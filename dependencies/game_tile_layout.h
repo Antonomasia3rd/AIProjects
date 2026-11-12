@@ -5,8 +5,12 @@
 #include <cmath>
 namespace aip { namespace content {
 inline bool GameUsesRssLayout(const TextPresentation& supplied){return RssUsesRichLayout(supplied);}
-inline std::size_t GameTileRows(int width,int height,const TextPresentation& supplied=TextPresentation{}){
-    return height<150?0u:GameUsesRssLayout(supplied)?RssRichTileRows(width,height):height>200?5u:width>200?3u:2u;
+// Default borrows RSS's readable typography, not its headline budget. A game
+// snapshot is a list of short label/value pairs, so every preset admits the
+// compact two/three/five resources. Windows omits a whole row group that
+// cannot fit, and the bitmap path measures and prunes the same way.
+inline std::size_t GameTileRows(int width,int height,const TextPresentation& =TextPresentation{}){
+    return height<150?0u:height>200?5u:width>200?3u:2u;
 }
 inline TextPresentation GameTextPresentation(const TextPresentation& supplied,int width=150,int height=150){auto value=supplied;
     if(GameUsesRssLayout(supplied)){
@@ -24,6 +28,13 @@ inline bool GameHasStatusHeader(const Snapshot& frame){return GameUsesRssLayout(
 inline std::size_t GameVisibleRowCount(const Snapshot& frame,int width,int height){
     const auto resources=GameTileRows(width,height,frame.presentation);
     return (std::min)(frame.detailRows.size(),resources+(resources&&GameHasStatusHeader(frame)?1u:0u));
+}
+// Row spacing is a preference, not a reason to lose a resource. Five Default
+// rows under RSS-sized titles only fit a Large tile when the gap is tight, so
+// Default narrows it there. Custom keeps the exact configured value.
+inline int GameEffectiveRowSpacing(const Snapshot& frame,int width,int height){
+    const int spacing=frame.presentation.rowSpacing;
+    return GameUsesRssLayout(frame.presentation)&&height>200&&GameVisibleRowCount(frame,width,height)>4?(std::min)(spacing,2):spacing;
 }
 inline TextPresentation GameRowPresentation(const Snapshot& frame,const TextPresentation& effective,std::size_t index,int width=150,int height=150){auto p=effective;
     if(GameHasStatusHeader(frame)){

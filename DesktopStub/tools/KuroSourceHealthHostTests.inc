@@ -23,9 +23,9 @@ static void TestKuroSourceHealthHost()
         const auto body=request.url.find(L"oauth/code")!=std::wstring::npos?std::string("{\"codes\":0,\"oauthCode\":\"FIXTURE-CODE\"}"):std::string("{\"code\":0,\"data\":{\"Europe\":")+aip::JsonEscape(details)+"}}";
         response.statusCode=200;response.body.assign(body.begin(),body.end());return true;};
     SmtcMediaSnapshot media;const auto healthy=ComposeTileInstance(cfg.tiles[0],state,media,true,false);
-    Check(healthy.detailRows.size()==2&&healthy.detailRows[0].primary==L"Waveplates","healthy WuWa layout retains original resource rows without stale-age clutter");
+    Check(healthy.detailRows.size()==2&&healthy.detailRows[0].primary==L"Waveplates 120/240"&&healthy.detailRows[0].secondary==L"Recovery unavailable","healthy WuWa layout retains original resource rows without stale-age clutter");
     offline=true;now=300000;state.forceRefresh=true;const auto stale=ComposeTileInstance(cfg.tiles[0],state,media,true,false);state.forceRefresh=false;
-    Check(stale.detailRows.size()==3&&stale.detailRows.front().primary.empty()&&stale.detailRows.front().secondary==L"Refreshed 5m ago"&&stale.detailRows[1].secondary.find(L"120/240")!=std::wstring::npos,"first failed composition keeps source data with a subtle last-success age row");
+    Check(stale.detailRows.size()==3&&stale.detailRows.front().primary.empty()&&stale.detailRows.front().secondary==L"Refreshed 5m ago"&&stale.detailRows[1].primary.find(L"120/240")!=std::wstring::npos,"first failed composition keeps source data with a subtle last-success age row");
     Check(stale.detailRows.front().secondary.find(L"Refresh delayed")==std::wstring::npos&&stale.sourceDiagnostic.find(L"last successful")!=std::wstring::npos,"quiet tile retry still exposes a separately labeled detailed diagnostic");
     const auto requests=calls;now=359999;const auto sameBucket=ComposeTileInstance(cfg.tiles[0],state,media,false,false);
     Check(calls==requests&&sameBucket.detailRows.front().secondary==stale.detailRows.front().secondary&&ContentSnapshotKey(sameBucket)==ContentSnapshotKey(stale),"same-minute stale polling neither refetches nor churns the rendered content key");

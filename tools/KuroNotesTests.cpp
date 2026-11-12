@@ -22,12 +22,12 @@ void ParseTests() {
     Check(result.state == State::Ok && result.current == 120 && result.maximum == 240 && result.recoverySeconds == 3600, "parse upstream Base waveplate fields and recovery timestamp");
     Check(result.refined == 20 && result.refinedMaximum == 480 && result.refinedRecoverySeconds == 7200, "millisecond refined-waveplate recovery timestamps");
     Check(result.activity == 60 && result.activityMaximum == 100 && result.activityUnlocked && result.weeklyChallengesRemaining == 2, "parse activity and remaining weekly challenges");
-    Check(result.rows.size() == 4 && result.rows[0].label == L"Waveplates" && result.rows[2].value == L"60/100", "compose game-specific detail rows without fabricated maxima");
+    Check(result.rows.size() == 4 && result.rows[0].label == L"Waveplates 120/240" && result.rows[0].value == L"Full in 1h 0m" && result.rows[2].value == L"60/100", "compose game-specific detail rows without fabricated maxima; the resource row matches the HoYo count-in-title shape");
     Check(result.playerId == L"12345" && result.playerName == L"Rover" && result.region == L"Europe", "retain selected role identity");
     result = ParseRoleResponse(RoleDocument(R"({"Id":12345,"Name":"Rover","Energy":240,"MaxEnergy":240})"), role, 1700000000);
-    Check(result.state == State::Full && result.recoverySeconds == 0 && result.line2 == L"Full", "full waveplates do not require a recovery timestamp");
+    Check(result.state == State::Full && result.recoverySeconds == 0 && result.line2 == L"Full" && result.rows[0].label == L"Waveplates 240/240" && result.rows[0].value == L"Full", "full waveplates do not require a recovery timestamp");
     result = ParseRoleResponse(RoleDocument(R"({"Id":12345,"Name":"Rover","Energy":1,"MaxEnergy":240})"), role, 1700000000);
-    Check(result.state == State::Ok && result.recoverySeconds == -1 && result.line2 == L"Recovery unavailable", "absent recovery remains unavailable instead of falsely Full");
+    Check(result.state == State::Ok && result.recoverySeconds == -1 && result.line2 == L"Recovery unavailable" && result.rows[0].value == L"Recovery unavailable", "absent recovery remains unavailable instead of falsely Full");
     result = ParseRoleResponse(RoleDocument(R"({"Id":12345,"Name":"Rover","Energy":1,"MaxEnergy":240,"Liveness":0,"LivenessMaxCount":100,"LivenessUnlock":false})"), role);
     Check(result.rows.size() == 2 && result.rows[1].value == L"Not unlocked", "locked activities have explicit state");
     result = ParseRoleResponse(RoleDocument(R"({"Id":12345,"Name":"Rover","Energy":1,"MaxEnergy":240,"EnergyRecoverTime":0,"StoreEnergy":0,"MaxStoreEnergy":0,"Liveness":0,"LivenessMaxCount":0,"LivenessUnlock":false})"), role);
@@ -200,7 +200,7 @@ void HealthProviderTests(){
     provider.Refresh(cfg,true);bool completed=false;auto result=provider.Read(cfg,&completed);
     Check(completed&&provider.HealthState().hasSuccess&&provider.HealthState().attempts==1&&result.rows.size()==4,"worker completion captures success time and useful rows before any age decoration");
     offline=true;now=300000;provider.Refresh(cfg,true,true);result=provider.Read(cfg);
-    Check(result.stale&&result.rows.front().value==L"Refreshed 5m ago"&&result.rows[1].value.find(L"120/240")!=std::wstring::npos,"stale presentation shows configurable last-success age without replacing original resource values");
+    Check(result.stale&&result.rows.front().value==L"Refreshed 5m ago"&&result.rows[1].label.find(L"120/240")!=std::wstring::npos,"stale presentation shows configurable last-success age without replacing original resource values");
     const auto failureCount=provider.HealthState().consecutiveFailures;const auto calls=requests;
     for(int i=0;i<50;++i)result=provider.Read(cfg);
     Check(provider.HealthState().consecutiveFailures==failureCount&&requests==calls,"many idle reads start no HTTP and add no failed source attempts");

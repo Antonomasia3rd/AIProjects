@@ -144,14 +144,14 @@ static void TestDateTimeTileHost(const std::wstring& directory,const std::wstrin
             (xml.find(L"headerNumeral")!=std::wstring::npos)==(size==1),"native Calendar uses its distinct per-size event form and keeps the numeral column only on Wide next-event");
         const auto gameText=GameTextPresentation(frame.presentation,widths[size],heights[size]);
         if(snapshot==&kuro)Check(frame.gameSource&&xml.find(L"<group><subgroup hint-textStacking=\"top\">")!=std::wstring::npos&&
-            xml.find(L"hint-style=\"base\" hint-wrap=\"true\" hint-maxLines=\""+std::to_wstring(gameText.primaryLines)+L"\" hint-align=\"left\">Waveplates</text>")!=std::wstring::npos&&
-            xml.find(L"hint-style=\"captionSubtle\" hint-wrap=\"true\" hint-maxLines=\""+std::to_wstring(gameText.secondaryLines)+L"\" hint-align=\"left\">120/240")!=std::wstring::npos&&
-            (xml.find(L"Daily activity")!=std::wstring::npos)==(size==2)&&xml.find(L"Wuthering Waves setup")==std::wstring::npos&&
+            xml.find(L"hint-style=\"base\" hint-wrap=\"true\" hint-maxLines=\""+std::to_wstring(gameText.primaryLines)+L"\" hint-align=\"left\">Waveplates 120/240</text>")!=std::wstring::npos&&
+            xml.find(L"hint-style=\"captionSubtle\" hint-wrap=\"true\" hint-maxLines=\""+std::to_wstring(gameText.secondaryLines)+L"\" hint-align=\"left\">Recovery unavailable</text>")!=std::wstring::npos&&
+            (xml.find(L"Daily activity")!=std::wstring::npos)==(size>=1)&&(xml.find(L"Weekly challenges remaining")!=std::wstring::npos)==(size==2)&&xml.find(L"Wuthering Waves setup")==std::wstring::npos&&
             xml.find(L" alt=\"")==std::wstring::npos,
             "native WuWa uses wrapped own-game groups, size-bounded rows and a text fallback without fabricated row icons");
         if(snapshot==&kuro){auto illustrated=frame;illustrated.detailRows.front().iconTopic=L"notes-genshin-resin_full";
             ContentRenderScope illustratedScope(&illustrated);const auto illustratedXml=BuildLiveTileXml(ParentDirectoryOfPath(bitmapPath),manifest,assets);
-            const auto rowText=illustratedXml.find(L">Waveplates</text>"),rowArt=illustratedXml.find(L" alt=\"Waveplates\"");
+            const auto rowText=illustratedXml.find(L">Waveplates 120/240</text>"),rowArt=illustratedXml.find(L" alt=\"Waveplates 120/240\"");
             const auto geometry=ComputeGameRowGeometry(widths[size],true,GameTextPresentation(illustrated.presentation,widths[size],heights[size]));
             Check(rowText!=std::wstring::npos&&rowArt!=std::wstring::npos&&rowText<rowArt&&
                 illustratedXml.find(L"<subgroup hint-weight=\""+std::to_wstring(geometry.iconWeight)+L"\" hint-textStacking=\"center\">")!=std::wstring::npos&&
@@ -160,7 +160,7 @@ static void TestDateTimeTileHost(const std::wstring& directory,const std::wstrin
         const auto status=TileSnapshotVisibleText(frame,heights[size],TileStatusLabels{},widths[size]);
         Check(frame.clockSource?(status.find(L"11:14 AM\r\nFriday\r\nSurabaya <fixture>")!=std::wstring::npos&&status.find(L"October 23, 2026")==std::wstring::npos):
             frame.calendarSource?(status.find(L"First meeting")!=std::wstring::npos&&(status.find(L"Third meeting")!=std::wstring::npos)==(size==2)):
-            status.find(L"Waveplates\r\n120/240")!=std::wstring::npos,"visible status mirrors semantic source content and current tile size");
+            status.find(L"Waveplates 120/240\r\nRecovery unavailable")!=std::wstring::npos,"visible status mirrors semantic source content and current tile size");
         if(gdi.ok()) {
             Gdiplus::Bitmap canvas(widths[size],heights[size],PixelFormat32bppARGB);
             {Gdiplus::Graphics graphics(&canvas);graphics.Clear(Gdiplus::Color(0,0,0,0));}

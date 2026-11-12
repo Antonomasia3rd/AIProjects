@@ -1,5 +1,9 @@
 # Game tiles and the RSS presentation baseline
 
+> Superseded in part on November 12: Default keeps this typography, but the
+> one/two/three entry capacity below was replaced by two/three/five. See
+> [games-tile-capacity-2026-11-12.md](games-tile-capacity-2026-11-12.md).
+
 The October 28 reminder exposed a real remaining difference. All four game
 types already routed to the same game renderer and put available resource art
 on the right, but their Default policy admitted two/three/five resources on
