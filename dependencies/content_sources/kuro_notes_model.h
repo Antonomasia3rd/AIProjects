@@ -102,7 +102,9 @@ inline void ComposeRows(Snapshot& result) {
     result.rows.clear();
     result.line1 = L"Waveplates " + Count(result.current, result.maximum);
     result.line2 = result.current >= result.maximum ? L"Full" : Recovery(result.recoverySeconds);
-    result.rows.push_back({L"Waveplates", Count(result.current, result.maximum) + L"\n" + result.line2, L"waveplates"});
+    // Same shape as the HoYo resource row: the count shares the title and the
+    // recovery state takes the single line below it.
+    result.rows.push_back({result.line1, result.current < result.maximum && result.recoverySeconds > 0 ? L"Full in " + result.line2 : result.line2, L"waveplates"});
     if (result.refined >= 0 && result.refinedMaximum > 0)
         result.rows.push_back({L"Refined waveplates", Count(result.refined, result.refinedMaximum), L"refined-waveplates"});
     if (result.activity >= 0 && (result.activityMaximum > 0 || !result.activityUnlocked))

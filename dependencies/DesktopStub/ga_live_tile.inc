@@ -415,7 +415,7 @@ static std::wstring BuildLiveTileXml(
                 rowIcons.push_back({icon, row.primary});
             }
             if(g_renderContent->gameSource&&aip::content::AppendGameTileBinding(xml,templateName,asset.w,asset.h,*g_renderContent,ContentHasTransparentBackground()?L"":uri,rowIcons,
-                GameRowSpacingUri(exeDir,asset.w,g_renderContent->presentation.rowSpacing))){hasUsableBinding=true;continue;}
+                GameRowSpacingUri(exeDir,asset.w,aip::content::GameEffectiveRowSpacing(*g_renderContent,asset.w,asset.h)))){hasUsableBinding=true;continue;}
             if (aip::content::AppendDetailRowsBinding(xml, templateName, asset.h, g_renderContent->detailRows,
                 ContentHasTransparentBackground() ? L"" : uri, L"", rowIcons)) {
                 hasUsableBinding = true; continue;

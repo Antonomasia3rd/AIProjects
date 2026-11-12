@@ -773,7 +773,7 @@ static bool RenderGameRowsSimulation(Graphics& graphics,const aip::content::Snap
     using namespace aip::content;auto presentation=GameTextPresentation(snapshot.presentation,width,height);const auto stacking=presentation.stacking;presentation.stacking=L"top";
     const auto count=GameVisibleRowCount(snapshot,width,height);if(!count)return true;
     Font font(L"Segoe UI",static_cast<REAL>(12*scale),FontStyleRegular,UnitPixel);if(font.GetLastStatus()!=Ok)return false;
-    const REAL margin=static_cast<REAL>(10*scale),bottom=static_cast<REAL>((height-25)*scale),spacing=static_cast<REAL>(presentation.rowSpacing*scale);
+    const REAL margin=static_cast<REAL>(10*scale),bottom=static_cast<REAL>((height-25)*scale),spacing=static_cast<REAL>(GameEffectiveRowSpacing(snapshot,width,height)*scale);
     const REAL labelGap=GameUsesRssLayout(snapshot.presentation)?0:static_cast<REAL>(2*scale);
     struct Prepared {const Text* row;std::unique_ptr<Bitmap> icon;GameRowGeometry geometry;REAL height;TextPresentation primary,secondary;};std::vector<Prepared> rows;REAL total=0;
     for(size_t index=0;index<count;++index){const auto& row=snapshot.detailRows[index];auto icon=presentation.iconPlacement==L"None"?std::unique_ptr<Bitmap>{}:LoadNotesTileIcon(row.iconTopic);
