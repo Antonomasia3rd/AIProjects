@@ -66,7 +66,25 @@ Native-content and generated-image cache markers advanced from `GameRows2` to
 (24420 checks, including the typed game routes, native XML, contents adapter
 and the real bitmap path). All transports and accounts were inert.
 
-Not done: no DesktopStub build was produced or installed, and nothing was
-checked on a live Start menu. Whether the fifth Large row actually clears the
-branding strip under Windows' own renderer is an estimate from one screenshot
-until it is seen on a pinned tile.
+## Local candidate 27.0.0.6 (November 14)
+
+Built from commit `40cfcad` in an isolated export of `DesktopStub` and
+`dependencies`, so the three executables carry their canonical names and
+version 27.0.0.6. They scanned clean with Defender and `--version` printed
+`DesktopStub-v27 (27.0.0.6)`. The resident was asked to exit with `--exit`,
+the previous 27.0.0.5 payload was backed up under
+`artifacts/desktopstub-games-update-20261114-114524`, the three executables
+were replaced, and the host was started again. Settings, assets and the
+registered package (still `27.0.0.5`) were left alone. The INI was rewritten
+once, by the resident itself while it shut down, at an unchanged size.
+
+After the restart the first batch published all four pinned source tiles
+(`frames=4 completed=4`), and the host generated `Assets/GameRows/v1/Gap-290x2.png`.
+That asset exists only when a Large Default game tile admits more than four
+rows, so the Genshin tile is on the new five-row path.
+
+Still not done: nothing was looked at on the live Start menu, so whether the
+fifth Large row actually clears the branding strip under Windows' own renderer
+remains an estimate from one screenshot. The WuWa row shape could not be seen
+either: every Kuro refresh since at least November 5 is rejected at OAuth
+(code -3), which is an account sign-in problem unrelated to this change.
