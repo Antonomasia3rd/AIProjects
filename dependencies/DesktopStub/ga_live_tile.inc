@@ -289,13 +289,14 @@ static const wchar_t* ContentLiveTileBrandingXmlValue()
     default: return ConfiguredLiveTileTemplateStyle() == LiveTileTemplateStyle::Windows81Preset ? L"name" : L"nameAndLogo";
     }
 }
-static std::wstring BuildLiveTileXml(
+// The tile XML before the private transport header. gameTrim is how much a
+// game binding gives up; BuildLiveTileXml raises it only when the full
+// payload would pass Windows' limit.
+static std::wstring BuildLiveTileXmlText(
     const std::wstring& exeDir,
-    const ManifestDisplayInfo& manifestInfo,
-    const std::vector<LiveTileUpdateAsset>& liveTileAssets)
+    const std::vector<LiveTileUpdateAsset>& liveTileAssets,
+    const aip::content::GameBindingTrim& gameTrim)
 {
-    (void)manifestInfo;
-
     std::wstring xml;
     bool hasUsableBinding = false;
     xml += L"<tile>\r\n";
@@ -415,7 +416,7 @@ static std::wstring BuildLiveTileXml(
                 rowIcons.push_back({icon, row.primary});
             }
             if(g_renderContent->gameSource&&aip::content::AppendGameTileBinding(xml,templateName,asset.w,asset.h,*g_renderContent,ContentHasTransparentBackground()?L"":uri,rowIcons,
-                GameRowSpacingUri(exeDir,asset.w,aip::content::GameEffectiveRowSpacing(*g_renderContent,asset.w,asset.h)))){hasUsableBinding=true;continue;}
+                gameTrim.rowGaps?GameRowSpacingUri(exeDir,asset.w,aip::content::GameEffectiveRowSpacing(*g_renderContent,asset.w,asset.h,gameTrim.rowCap)):std::wstring{},gameTrim)){hasUsableBinding=true;continue;}
             if (aip::content::AppendDetailRowsBinding(xml, templateName, asset.h, g_renderContent->detailRows,
                 ContentHasTransparentBackground() ? L"" : uri, L"", rowIcons)) {
                 hasUsableBinding = true; continue;
@@ -451,6 +452,46 @@ static std::wstring BuildLiveTileXml(
         g_renderContent->textMode == aip::content::TextMode::Auto && aip::content::RssUsesRichLayout(g_renderContent->presentation);
     if (LiveTileUsesAdaptiveXml() && g_renderContent && g_renderContent->presentation.Active() && !g_renderContent->discordAccountSource && !richRssPresentation && !g_renderContent->prayerSource && !g_renderContent->clockSource && !g_renderContent->calendarSource && !g_renderContent->mailSource && (!g_renderContent->gameSource || g_renderContent->detailRows.empty()) && !g_renderContent->batterySource)
         xml = aip::content::ApplyTextPresentationXml(xml, g_renderContent->presentation);
+    return xml;
+}
+
+static std::wstring BuildLiveTileXml(
+    const std::wstring& exeDir,
+    const ManifestDisplayInfo& manifestInfo,
+    const std::vector<LiveTileUpdateAsset>& liveTileAssets)
+{
+    (void)manifestInfo;
+
+    aip::content::GameBindingTrim gameTrim;
+    std::wstring xml = BuildLiveTileXmlText(exeDir, liveTileAssets, gameTrim);
+    if (xml.empty())
+        return L"";
+
+    // Windows stores an oversized notification and reports success, then Start
+    // draws nothing for it. Game rows are the payload that reaches the limit
+    // (three bindings of illustrated rows), so they give up detail until the
+    // whole notification fits. Any other oversized payload is at least named
+    // in the log instead of failing silently.
+    const std::size_t limit = aip::tile_notification::PlatformXmlUtf8Bytes;
+    const std::size_t fullBytes = aip::tile_notification::XmlUtf8Bytes(xml);
+    std::size_t bytes = fullBytes;
+    const bool gameRows = LiveTileUsesAdaptiveXml() && g_renderContent && g_renderContent->gameSource &&
+        !g_renderContent->detailRows.empty() && g_renderContent->textMode == aip::content::TextMode::Auto;
+    while (bytes > limit && gameRows && aip::content::NextGameBindingTrim(gameTrim)) {
+        std::wstring trimmed = BuildLiveTileXmlText(exeDir, liveTileAssets, gameTrim);
+        if (trimmed.empty()) break;
+        xml = std::move(trimmed);
+        bytes = aip::tile_notification::XmlUtf8Bytes(xml);
+    }
+    if (bytes != fullBytes) {
+        const std::wstring rows = gameTrim.rowCap == static_cast<std::size_t>(-1) ?
+            std::wstring(L"all rows kept") : L"at most " + std::to_wstring(gameTrim.rowCap) + L" rows per size";
+        Log(L"[i] Live Tile payload reduced from %zu to %zu bytes for Windows' %zu-byte limit: artwork alt text %ls, row gaps %ls, %ls.",
+            fullBytes, bytes, limit, gameTrim.iconAlt ? L"kept" : L"dropped", gameTrim.rowGaps ? L"kept" : L"dropped", rows.c_str());
+    }
+    if (bytes > limit)
+        Log(L"[!] Live Tile payload is %zu bytes. Windows draws an empty tile above %zu bytes.", bytes, limit);
+
     aip::tile_notification::Options options;
     if (g_renderContent) {
         options.queued = g_renderContent->nativeQueue;

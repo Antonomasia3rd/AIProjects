@@ -44,5 +44,50 @@ static void TestGameRssParityHost(){
         Check(xml.find(L"hint-style=\"subtitle\"")!=std::wstring::npos&&xml.find(L"Game setup")!=std::wstring::npos,
             "game setup/error fallback preserves explicit Custom style in the actual native publication path");
     }
+    {
+        // Windows draws an empty tile for a notification above its payload
+        // limit, so the real builder is measured with all three sizes at once.
+        const auto directory=aip::GetDirectoryName(g_iniPath)+L"\\GamePayloadBudget";const bool created=CreateDirectoryW(directory.c_str(),nullptr)!=FALSE;
+        Check(created,"payload budget fixture owns a new private asset directory");
+        const auto oldTemplate=g_liveTileTemplateStyle.load(),oldTarget=g_manifestCompatibilityTarget.load();
+        g_liveTileTemplateStyle=static_cast<int>(LiveTileTemplateStyle::Adaptive);g_manifestCompatibilityTarget=static_cast<int>(ManifestCompatibilityTarget::Windows10);
+        Snapshot full;full.active=true;full.gameSource=true;full.backgroundId=BackgroundId::Transparent;full.policy.included=false;
+        full.secondaryTileId=L"AipSource_genshin-0123456789abcdef";
+        full.activationArguments=L"--ini \"C:\\Users\\Example\\AppData\\Local\\Programs\\Scripts\\Projects\\DesktopStub\\build\\DesktopStub.ini\" --tile-setup genshin-0123456789abcdef";
+        full.detailRows={{L"Resin 200/200",L"Full",L"",L"notes-genshin-resin_full"},{L"Commissions",L"0/4",L"",L"notes-genshin-commission"},
+            {L"Expeditions ready",L"5/5",L"",L"notes-genshin-expedition"},{L"Realm",L"2000/2000",L"",L"notes-genshin-realm"},{L"Weekly Bosses",L"3/3",L"",L"notes-genshin-weekly_boss"}};
+        const std::vector<LiveTileUpdateAsset> assets{{L"LiveMediumTile",L"absent.png",L"TileMedium",L"absent-game-budget.png",150,150},
+            {L"LiveWideTile",L"absent.png",L"TileWide",L"absent-game-budget.png",310,150},{L"LiveLargeTile",L"absent.png",L"TileLarge",L"absent-game-budget.png",310,310}};
+        const auto published=[&](Snapshot& frame){ContentRenderScope scope(&frame);aip::tile_notification::Payload payload;std::wstring decodeError;
+            const auto transport=BuildLiveTileXml(directory,ManifestDisplayInfo{},assets);
+            Check(!transport.empty()&&aip::tile_notification::Decode(transport,payload,decodeError)&&payload.options.secondaryTileId==frame.secondaryTileId,
+                "a game notification is built for its secondary tile and decodes through the private transport");return payload.xml;};
+        const auto within=[](const std::wstring& text){return aip::tile_notification::XmlUtf8Bytes(text)<=aip::tile_notification::PlatformXmlUtf8Bytes;};
+        if(created){
+            const auto xml=published(full);
+            Check(within(xml)&&xml.find(L">Weekly Bosses</text>")!=std::wstring::npos&&xml.find(L" alt=\"Resin 200/200\"")!=std::wstring::npos&&
+                xml.find(L"Assets/GameRows/v1/Gap-290x2.png")!=std::wstring::npos&&xml.find(L"--tile-setup genshin-0123456789abcdef")!=std::wstring::npos,
+                "a full illustrated Genshin notification, all three sizes with its activation arguments, stays within Windows' payload limit untrimmed");
+            auto delayed=full;delayed.detailRows.insert(delayed.detailRows.begin(),{L"",L"Refreshed 2h ago\nRefresh delayed: the account service rejected this request (code -3). The saved login was kept; retry or check the account settings.",L""});
+            const auto delayedXml=published(delayed);
+            Check(within(delayedXml)&&delayedXml.find(L" alt=")==std::wstring::npos&&delayedXml.find(L"Refresh delayed")!=std::wstring::npos&&
+                delayedXml.find(L">Resin 200/200</text>")!=std::wstring::npos&&delayedXml.find(L">Realm</text>")!=std::wstring::npos,
+                "an overflowing freshness header is paid for with alternate text and gaps before resources in the real publication path");
+            auto verbose=full;verbose.detailRows.clear();
+            for(int row=0;row<6;++row)verbose.detailRows.push_back({std::wstring(120,static_cast<wchar_t>(L'A'+row)),std::wstring(120,static_cast<wchar_t>(L'a'+row)),L"",L"notes-genshin-resin_full"});
+            const auto verboseXml=published(verbose);
+            Check(within(verboseXml)&&verboseXml.find(std::wstring(120,L'A'))!=std::wstring::npos&&verboseXml.find(std::wstring(120,L'E'))==std::wstring::npos&&
+                verboseXml.find(L"<binding template=\"TileLarge\">")!=std::wstring::npos,
+                "rows that cannot all fit are capped until the notification does, and every size still publishes");
+            std::cout<<"Game notification bytes: full="<<aip::tile_notification::XmlUtf8Bytes(xml)<<"; delayed="<<aip::tile_notification::XmlUtf8Bytes(delayedXml)<<
+                "; verbose="<<aip::tile_notification::XmlUtf8Bytes(verboseXml)<<"; limit="<<aip::tile_notification::PlatformXmlUtf8Bytes<<"\n";
+            for(const auto* topic:{L"notes-genshin-resin_full",L"notes-genshin-commission",L"notes-genshin-expedition",L"notes-genshin-realm",L"notes-genshin-weekly_boss"})
+                DeleteFileW((directory+L"\\Assets\\NotesRows\\v1\\"+topic+L".png").c_str());
+            for(const auto* gap:{L"Gap-130x6.png",L"Gap-290x6.png",L"Gap-290x2.png"})DeleteFileW((directory+L"\\Assets\\GameRows\\v1\\"+gap).c_str());
+            for(const auto* relative:{L"\\Assets\\NotesRows\\v1",L"\\Assets\\NotesRows",L"\\Assets\\GameRows\\v1",L"\\Assets\\GameRows",L"\\Assets"})RemoveDirectoryW((directory+relative).c_str());
+            Check(RemoveDirectoryW(directory.c_str())!=FALSE,"payload budget fixture removes only its private generated files and directories");
+        }
+        g_liveTileTemplateStyle=oldTemplate;g_manifestCompatibilityTarget=oldTarget;
+    }
     g_notificationsEnabled=notifications;
 }

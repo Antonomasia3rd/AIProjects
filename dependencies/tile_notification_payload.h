@@ -11,6 +11,11 @@
 
 namespace aip { namespace tile_notification {
 inline constexpr std::size_t MaximumXmlUtf8Bytes = 64u * 1024u;
+// Windows' own limit is far below the transport bound. A local notification
+// above about 5 KB is still accepted and stored, but Start then draws an empty
+// tile for it, and the update reports success. WNS documents 5000 bytes, so
+// builders keep the whole payload (every size binding together) at or below it.
+inline constexpr std::size_t PlatformXmlUtf8Bytes = 5000u;
 inline constexpr std::size_t MaximumHeaderCharacters = 128u;
 inline constexpr wchar_t Marker[] = L"AIP-TILE-NOTIFICATION/1\t";
 inline constexpr wchar_t SecondaryMarker[] = L"AIP-TILE-NOTIFICATION/2\t";
@@ -24,6 +29,24 @@ struct Options {
     int badgeCount=-1; // -1 leaves the badge alone; 0 clears; positive updates.
 };
 struct Payload { Options options; std::wstring xml; };
+
+// Size of the XML as Windows stores it. An unpaired surrogate counts as the
+// three bytes of its replacement; ValidXmlText rejects it before delivery.
+inline std::size_t XmlUtf8Bytes(const std::wstring& xml)
+{
+    std::size_t bytes = 0;
+    for (std::size_t index = 0; index < xml.size(); ++index) {
+        const auto point = static_cast<unsigned long>(xml[index]);
+        if constexpr (sizeof(wchar_t) == 2) {
+            if (point >= 0xd800 && point <= 0xdbff && index + 1 < xml.size()) {
+                const auto low = static_cast<unsigned long>(xml[index + 1]);
+                if (low >= 0xdc00 && low <= 0xdfff) { bytes += 4u; ++index; continue; }
+            }
+        }
+        bytes += point <= 0x7f ? 1u : point <= 0x7ff ? 2u : point <= 0xffff ? 3u : 4u;
+    }
+    return bytes;
+}
 
 inline bool ValidOptions(const Options& options, std::wstring& error)
 {
