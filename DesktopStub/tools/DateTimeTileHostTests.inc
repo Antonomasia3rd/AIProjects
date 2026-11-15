@@ -143,9 +143,9 @@ static void TestDateTimeTileHost(const std::wstring& directory,const std::wstrin
             (xml.find(L"Third meeting")!=std::wstring::npos)==(size==2)&&
             (xml.find(L"headerNumeral")!=std::wstring::npos)==(size==1),"native Calendar uses its distinct per-size event form and keeps the numeral column only on Wide next-event");
         const auto gameText=GameTextPresentation(frame.presentation,widths[size],heights[size]);
-        if(snapshot==&kuro)Check(frame.gameSource&&xml.find(L"<group><subgroup>")!=std::wstring::npos&&
-            xml.find(L"hint-style=\"base\" hint-wrap=\"true\" hint-maxLines=\""+std::to_wstring(gameText.primaryLines)+L"\">Waveplates 120/240</text>")!=std::wstring::npos&&
-            xml.find(L"hint-style=\"captionSubtle\" hint-wrap=\"true\" hint-maxLines=\""+std::to_wstring(gameText.secondaryLines)+L"\">Recovery unavailable</text>")!=std::wstring::npos&&
+        if(snapshot==&kuro)Check(frame.gameSource&&xml.find(L"<group><subgroup hint-textStacking=\"top\">")!=std::wstring::npos&&
+            xml.find(L"hint-style=\"base\" hint-wrap=\"true\" hint-maxLines=\""+std::to_wstring(gameText.primaryLines)+L"\" hint-align=\"left\">Waveplates 120/240</text>")!=std::wstring::npos&&
+            xml.find(L"hint-style=\"captionSubtle\" hint-wrap=\"true\" hint-maxLines=\""+std::to_wstring(gameText.secondaryLines)+L"\" hint-align=\"left\">Recovery unavailable</text>")!=std::wstring::npos&&
             (xml.find(L"Daily activity")!=std::wstring::npos)==(size>=1)&&(xml.find(L"Weekly challenges remaining")!=std::wstring::npos)==(size==2)&&xml.find(L"Wuthering Waves setup")==std::wstring::npos&&
             xml.find(L" alt=\"")==std::wstring::npos,
             "native WuWa uses wrapped own-game groups, size-bounded rows and a text fallback without fabricated row icons");

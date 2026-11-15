@@ -1392,7 +1392,7 @@ static std::wstring BuildGenerationStateKey(const std::wstring& wallpaperPath)
                 for(const auto& field:{g_renderContent->batteryText.charge,g_renderContent->batteryText.status,g_renderContent->batteryText.runtime,g_renderContent->batteryText.wear,
                     g_renderContent->batteryText.metricLabel,g_renderContent->batteryText.metricValue,g_renderContent->batteryText.details})state+=L"battery="+std::to_wstring(field.size())+L":"+field;
             }
-            if(g_renderContent->gameSource)state+=L"GameRows4:"+aip::content::TextPresentationKey(g_renderContent->presentation)+L";";
+            if(g_renderContent->gameSource)state+=L"GameRows3:"+aip::content::TextPresentationKey(g_renderContent->presentation)+L";";
             if(g_renderContent->mailSource){
                 state+=L"MailNative1:"+std::to_wstring(g_renderContent->mailMessageIndex)+L":"+std::to_wstring(g_renderContent->mailIncludeLarge)+L";";
                 for(const auto& row:g_renderContent->mailRows)for(const auto& field:{row.primary,row.secondary})state+=L"mail="+std::to_wstring(field.size())+L":"+field;

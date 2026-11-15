@@ -68,8 +68,9 @@ Native-content and generated-image cache markers advanced from `GameRows2` to
 Correction (November 15): this section first said `ContentRuntimeTests`
 covered the typed game routes, native XML, contents adapter and bitmap path.
 It does not. Those host checks are compiled only into
-`ContentNewSourceHostTests`, which was not run for this change, so the edited
-host tests went unexercised until the payload fix below.
+`ContentNewSourceHostTests`, which was not run on November 12. It was built
+and run on November 15 against this same code and passes: 2596 checks, 0
+failures.
 
 ## Local candidate 27.0.0.6 (November 14)
 
@@ -94,55 +95,65 @@ remains an estimate from one screenshot. The WuWa row shape could not be seen
 either: every Kuro refresh since at least November 5 is rejected at OAuth
 (code -3), which is an account sign-in problem unrelated to this change.
 
-## Payload limit (November 15)
+## The blank tile (November 14 and 15)
+
+### What was seen
 
 The first look at the live Start menu, late on November 14, showed the Genshin
 tile empty: its name and corner logo, and no rows. The update had reported
-success. Windows had stored the notification, and at 5,520 UTF-8 bytes it was
-over the platform's tile payload limit (about 5 KB; WNS documents 5000 bytes).
-Start answers an oversized local notification by drawing nothing.
+success and Windows held the notification (5,520 bytes; Medium, Wide and Large
+bindings; 17 images). The WuWa, Battery and Now Playing tiles were drawn.
 
-The limit covers the whole notification, so the Medium, Wide and Large
-bindings count together: 2 + 3 + 5 illustrated rows at about 450 bytes each.
-27.0.0.5 sent six rows, about 3.4 KB, and was unaffected. 27.0.0.6 therefore
-turned "fewer rows" into "no rows" on any HoYo tile with five resources.
+### A wrong diagnosis, reverted
 
-The fix has two parts.
+The empty tile was first blamed on Windows' documented 5 KB notification
+limit. Commit `7e50e6f` (candidate 27.0.0.7) shortened the game XML to 4,848
+bytes and added a 5000-byte budget that gave up alternate text, gap images and
+then rows. After that install the tile was empty again, so the premise was
+tested directly and it is false. `7e50e6f` is reverted; the code is again what
+`40cfcad` shipped.
 
-- **Compact encoding.** Game bindings no longer restate Windows' defaults.
-  `hint-textStacking="top"` is left out wherever it was implied. Under the
-  Default preset `hint-align` is left out too: Default's alignment is never a
-  user choice, so the text follows the reading direction like any unstyled
-  tile text. Custom and RssHeadlines still write the alignment they name. The
-  reported payload drops from 5,520 to 4,848 bytes with nothing removed.
-- **A budget.** `BuildLiveTileXml` measures the finished XML against
-  `PlatformXmlUtf8Bytes` (5000). A game notification that is over is rebuilt
-  one `GameBindingTrim` step at a time: the artwork's alternate text (it
-  repeats the title), then the row-gap images, then resources, largest size
-  first, down to one per size. The log says what was given up. Any other
-  oversized payload is still published, but now with a warning in the log
-  instead of a plain success line.
+### What was measured
 
-Cache markers moved from `GameRows3` to `GameRows4`.
+Marked test notifications were sent straight to the pinned tile from the
+package context (`Invoke-CommandInDesktopPackage` running a small PowerShell
+publisher) and read back from Start:
 
-Rebuilt and run after clean Defender scans: `GameTileLayoutTests` (78 checks),
-`TileNotificationPayloadTests` (965), `ContentNewSourceHostTests` (2604, the
-fixture that holds the game host checks) and `ContentRuntimeTests` (24420).
-The real builder reports 4,841 bytes for a full illustrated Genshin
-notification with nothing trimmed, 4,846 for the same tile with a long
-"refresh delayed" header after giving up alternate text and gaps, and 3,919
-for six 120-character rows after capping. `ContentRuntimeTests` takes about
-42 seconds here against its own 45-second watchdog and timed out in two of
-four runs under load; the group that costs the time is the Discord advanced
-profile, not this change.
+| Probe | Bytes | Images | Result |
+| --- | --- | --- | --- |
+| 27.0.0.5 shape, 1 + 2 + 3 rows | 2,953 | 9 | drawn |
+| Large binding alone, five rows | 2,550 | 9 | drawn, all five rows clear the name strip |
+| Same, padded with spaces | 4,848 | 9 | drawn |
+| 27.0.0.7 payload, all three sizes | 4,850 | 17 | drawn |
+| 27.0.0.6 payload, all three sizes | 5,516 | 17 | drawn |
+| Same, padded | 9,000 | 17 | drawn |
+| Clear, wait two seconds, then update | 4,853 | 17 | drawn |
 
-### Other sources
+Windows accepts a tile notification of up to 25,599 bytes on this build
+(26200) and rejects 25,600 with "The size of the notification content is too
+large" thrown by `Update`. An oversized payload is therefore a logged delivery
+failure, not an empty tile, and nothing a game tile sends comes close.
 
-A read-only audit of the remaining builders, counted from string literals and
-not measured, puts the same limit within reach of ordinary content elsewhere:
-RSS under the Default preset with non-Latin feeds (about 5.7 KB for Cyrillic,
-7 KB for CJK), RSS under Custom (about 5.2 KB in English), Prayer under Custom
-with gap lines and the timetable (about 6.1 KB regardless of content), Mail
-with snippets, Discord with a raised preview length, and the legacy
-single-source Notes path through `AppendDetailRowsBinding`. None of these is
-trimmed yet. They get the log warning only.
+The five-row Large layout is confirmed on the real renderer: with the 2 px gap
+the fifth row ends well above the tile name.
+
+### What made the rows appear
+
+The user resized the tile (Large, Wide, Large) and Start drew the notification
+it already held. Every notification sent afterwards was drawn normally,
+including the app's own after a plain restart and after `AppxManifest.xml` was
+rewritten (the host republishes every tile when the manifest fingerprint
+changes).
+
+### Still unexplained
+
+Both empty episodes followed the first start after the executables were
+swapped under an unchanged package registration. In both, the host rewrote the
+manifest version, relaunched through the package entry, and sent the tile
+exactly one notification; all of the account's resources were capped, so
+nothing changed afterwards and no second notification came. A plain restart
+sent two batches and was drawn. Clear-then-update and a manifest rewrite did
+not reproduce it either. The cause on the Start side is not known.
+
+Until it is, a tile that stays empty after an update of the executables is
+repaired by anything that makes Start redraw it: resizing it, or any republish.
