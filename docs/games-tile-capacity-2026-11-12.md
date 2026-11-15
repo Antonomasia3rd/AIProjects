@@ -184,3 +184,7 @@ marked notification with images was sent two seconds later; after five minutes
 locked and an unlock it was drawn. A notification that arrives during modern
 standby and is not followed by another is the remaining suspect. That has not
 been tested.
+
+Closed on November 15 at the user's request: treated as a Start quirk and not
+pursued further. What comes next is in
+[the November 15 handoff](handoff-findings-2026-11-15.md).
