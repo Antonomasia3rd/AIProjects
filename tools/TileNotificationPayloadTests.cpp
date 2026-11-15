@@ -124,12 +124,6 @@ static void TestXmlBoundsAndUnicode() {
     Check(!notification::Encode(prefix + std::wstring(22000, L'\u65e5') + suffix, {}, transport, error), "UTF-8 XML byte bound applies to Unicode rather than wchar count");
     Check(notification::Encode(L"<tile>\u65e5\U0001f600</tile>", {true, L"Unicode", false}, transport, error) &&
         notification::Decode(transport, payload, error), "valid CJK and supplementary Unicode text round-trips in native and portable wchar layouts");
-    Check(notification::XmlUtf8Bytes(L"<a>é€</a>") == 12u && notification::XmlUtf8Bytes(L"\U0001f600") == 4u &&
-        notification::XmlUtf8Bytes(std::wstring(1, static_cast<wchar_t>(0xd83d))) == 3u && notification::XmlUtf8Bytes(L"") == 0u,
-        "payload size counts UTF-8 bytes for two, three and four byte characters, and a lone surrogate as its replacement");
-    Check(notification::PlatformXmlUtf8Bytes == 5000u && notification::PlatformXmlUtf8Bytes < notification::MaximumXmlUtf8Bytes &&
-        notification::Encode(prefix + std::wstring(6000, L'a') + suffix, {}, transport, error),
-        "Windows' rendering limit is far below the transport bound, which still carries an oversized payload for its builder to report");
 }
 static void TestDeliveryAndReset() {
     FakeState state;

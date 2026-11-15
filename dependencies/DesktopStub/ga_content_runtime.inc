@@ -689,7 +689,7 @@ static std::wstring ContentSnapshotKey(const aip::content::Snapshot& snapshot)
     key += L":" + std::to_wstring(snapshot.activationArguments.size()) + L":" + snapshot.activationArguments;
     key += L":branding:" + snapshot.secondaryBranding;
     if(snapshot.appLauncherSource)key+=L":launcher:"+aip::app_launcher::ConfigurationKey(snapshot.launcher);
-    if(snapshot.gameSource)key+=L":GameRows4:"+aip::content::TextPresentationKey(snapshot.presentation);
+    if(snapshot.gameSource)key+=L":GameRows3:"+aip::content::TextPresentationKey(snapshot.presentation);
     if(snapshot.discordAccountSource)key+=aip::content::DiscordAccountPresentationKey(snapshot)+L":"+FileFingerprint(snapshot.discordAvatarPath);
     if(snapshot.mailSource){
         key+=L":MailNative1:"+std::to_wstring(snapshot.mailMessageIndex)+L":"+std::to_wstring(snapshot.mailIncludeLarge)+
