@@ -177,6 +177,10 @@ What the two empty episodes may share instead is that nobody was at the
 machine. The 03:32 notification was published during modern standby (the
 System log shows standby from 23:30 until 03:32:32, and the tile was published
 at 03:32:07). For November 14 the log shows no standby at 11:45, and whether
-the screen was locked is not recorded. A notification with images that arrives
-while the shell is locked or asleep, and is not followed by another, is the
-remaining suspect. It has not been tested.
+the screen was locked is not recorded.
+
+A lock alone is not it: with the screen locked, the tile was cleared and a
+marked notification with images was sent two seconds later; after five minutes
+locked and an unlock it was drawn. A notification that arrives during modern
+standby and is not followed by another is the remaining suspect. That has not
+been tested.
