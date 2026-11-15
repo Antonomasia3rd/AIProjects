@@ -157,3 +157,26 @@ not reproduce it either. The cause on the Start side is not known.
 
 Until it is, a tile that stays empty after an update of the executables is
 repaired by anything that makes Start redraw it: resizing it, or any republish.
+
+## Local candidates 27.0.0.7 and 27.0.0.8 (November 15)
+
+27.0.0.7 was built from `7e50e6f` and installed at 03:32. 27.0.0.8 was built
+from the revert `bfab126`, scanned clean with Defender, and installed at 13:07
+the same way as 27.0.0.6: the resident was asked to exit, the three
+executables were replaced, and the host was started again. Settings and the
+registered 27.0.0.5 package were left alone. The earlier payloads are backed
+up under `artifacts/desktopstub-games-update-20261115-033204` and
+`artifacts/desktopstub-games-update-20261115-130710`. The active build folder
+holds 27.0.0.8.
+
+After the 27.0.0.8 start the Genshin tile was drawn with all five rows, from a
+single startup notification and with no help. An executable swap alone
+therefore does not empty the tile.
+
+What the two empty episodes may share instead is that nobody was at the
+machine. The 03:32 notification was published during modern standby (the
+System log shows standby from 23:30 until 03:32:32, and the tile was published
+at 03:32:07). For November 14 the log shows no standby at 11:45, and whether
+the screen was locked is not recorded. A notification with images that arrives
+while the shell is locked or asleep, and is not followed by another, is the
+remaining suspect. It has not been tested.
