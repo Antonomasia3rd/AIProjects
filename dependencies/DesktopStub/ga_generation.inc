@@ -19,6 +19,19 @@ static bool RenderDisableFitting() { return ScopedTileFlag(L"DisableFitting", g_
 static bool RenderIconForDisabled() { return ScopedTileFlag(L"GenerateDesktopIconForDisabledEntries", g_generateDesktopIconForDisabledEntries); }
 static bool RenderDeleteDisabled() { return ScopedTileFlag(L"DeleteDisabledAssets", g_deleteDisabledAssets); }
 static bool RenderScaleAuto() { return ScopedTileFlag(L"GenerateScaleAuto", g_generateScaleAuto); }
+// Compatibility.PayloadLimit of the frame being rendered, or [Settings]
+// LiveTilePayloadLimit for global and legacy profiles: "Disabled" or "5KB".
+// A value that does not normalize means Disabled.
+static std::wstring ConfiguredLiveTilePayloadLimit()
+{
+    std::wstring value;
+    if (g_renderContent && g_renderContent->policy.included)
+        value = g_renderContent->policy.Read(L"Settings", L"LiveTilePayloadLimit", L"Disabled");
+    else if (!aip::content::TryReadTilePolicy(L"Settings", L"LiveTilePayloadLimit", value))
+        value = IniReadS(L"Settings", L"LiveTilePayloadLimit", L"Disabled");
+    std::wstring error;
+    return aip::content::NormalizeTilePolicySetting(L"Compatibility.PayloadLimit", value, error) ? value : std::wstring(L"Disabled");
+}
 static Bitmap* RenderDisabledTileAsset(int width, int height, int logicalWidth, int logicalHeight)
 {
     if(g_renderContent&&g_renderContent->appLauncherSource){
@@ -1433,6 +1446,9 @@ static std::wstring BuildGenerationStateKey(const std::wstring& wallpaperPath)
     state += L"usePowerShell=" + IntToWString(UsePowerShell() ? 1 : 0) + L";";
     state += L"liveTileUpdateMode=" + LiveTileUpdateModeIniValue(ConfiguredLiveTileUpdateMode()) + L";";
     state += L"liveTileTemplateStyle=" + LiveTileTemplateStyleIniValue(ConfiguredLiveTileTemplateStyle()) + L";";
+    // Only a limit is recorded, so Disabled keeps every existing key unchanged.
+    if (const auto payloadLimit = ConfiguredLiveTilePayloadLimit(); payloadLimit != L"Disabled")
+        state += L"liveTilePayloadLimit=" + payloadLimit + L";";
     if (ShouldUseAdaptiveStaticTextFallback())
         state += L"adaptiveStaticText=1;";
     state += L"liveTileBranding=" + LiveTileBrandingIniValue(ConfiguredLiveTileBranding()) + L";";

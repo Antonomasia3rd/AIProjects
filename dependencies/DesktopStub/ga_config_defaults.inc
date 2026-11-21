@@ -103,6 +103,7 @@ static const IniDefault g_defaults[] = {
     {L"Settings",L"LiveTileDisabledWarning",L"Startup"},
     {L"Settings",L"LiveTileDisabledCheckSeconds",L"300"},
     {L"Settings",L"TileIconFont",L"Auto"},
+    {L"Settings",L"LiveTilePayloadLimit",L"Disabled"},
     {L"SMTC",L"SessionMode",L"Current"},
     {L"SMTC",L"SessionAppId",L""},
     {L"SMTC",L"SessionInstance",L"0"},

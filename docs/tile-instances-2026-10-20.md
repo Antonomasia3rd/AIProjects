@@ -242,6 +242,7 @@ DesktopStub.exe --configure-only --set "Tile.releases.Cache.MaxEntries=7" --set 
 | --- | --- |
 | `Delivery` | `Mode` (`Auto`, `LiveTile`, `Registration`), `Template` (`Adaptive`, `Windows81Preset`), `ClearOnShutdown`, and `ManifestTarget`. |
 | `Delivery` registration backend | `UsePowerShell`, `ComUseHelper`, `ComTimeoutMs`, `ComCancelWaitMs`, `PowerShellExe`, `PowerShellTimeoutMs`, `PowerShellPollMs`, `PowerShellTerminateWaitMs`, `PowerShellOutputLimitBytes`, `UnresolvedBlockMs`. |
+| `Compatibility` | `PayloadLimit` (`Disabled`, `5KB`). `5KB` keeps the notification XML at or below 5,000 UTF-8 bytes for Windows versions that enforce Microsoft's documented limit. The tray lists it under **Older Windows limits**. See [the README](../DesktopStub/README.md#notification-size-limit). |
 | `Cache` | `Enabled`, `MaxEntries` (0–4096), `Directory` (blank uses the application cache parent). Each tile has a separate cache partition and budget under that parent. |
 | `Assets` | `ScaleAuto`, `Scale100`, `Scale125`, `Scale150`, `Scale200`, `Scale400`, `StoreLogo`, `MediumTile`, `Square44x44Logo`, `Square30x30Logo`, `SmallTile`, `WideTile`, `LargeTile`, `SplashScreen`, `GenerateIconWhenDisabled`, `DeleteDisabled`. |
 | `Text` | `ApplyToMediumTile`, `ApplyToWideTile`, `ApplyToLargeTile`. |

@@ -7,7 +7,7 @@ $contentBuild = Join-Path $ReviewRoot $contentBuildDirectory
 $targets = @('HardwareProfileImportTests','NowPlayingProfileImportTests',
     'NotesSourceTests','PrayerTimesModelTests','PrayerTimesSourceTests','SmtcSourceTests','DiscordServiceTests','DiscordTileModelTests','DiscordReaderLayoutTests','DiscordAccountReaderTests','DiscordReaderHostTests','WinrtFactoryLifetimeTests','TransparentBackgroundTests','AdaptiveTileTextLayoutTests','AdaptiveTileTextRenderTests',
     'PngCrc32Tests','CaptureAttemptTests','ContentPresetTests','ContentQueueTests','SecondaryTileTests',
-    'TileVisualAssetsTests','TileVisualAssetsRenderTests','NotesTileRowsTests','MediaTileLayoutTests','GalleryEngineTests','GalleryInventoryTests','GalleryInventoryNativeTests','GalleryRuntimeTests','CapsBlinkEngineTests','TileNotificationPayloadTests','BoundedCaptureProcessTests','DiscordProfileEditTests',
+    'TileVisualAssetsTests','TileVisualAssetsRenderTests','NotesTileRowsTests','MediaTileLayoutTests','GalleryEngineTests','GalleryInventoryTests','GalleryInventoryNativeTests','GalleryRuntimeTests','CapsBlinkEngineTests','TileNotificationPayloadTests','TilePayloadLimitTests','BoundedCaptureProcessTests','DiscordProfileEditTests',
     'ContentRuntimeTests','ContentRevisionHostTests','ContentGalleryLifecycleHostTests','ContentNewSourceHostTests','ContentRuntimeNoHardwareTests','GalleryTransactionTests')
 foreach ($target in (@('DiscordService','DiscordEditor','AsusService') + $targets)) {
     # Optimizing the full host translation unit can exceed a minute on slower

@@ -24,6 +24,11 @@ static void TestFreshRegistrationHost(const std::wstring& image)
     Check(TileSnapshotUsesSeparateRegistration(old),"existing typed profiles without the new preference retain their separate-package behavior");
     auto bad=std::wstring(L"bad");Check(!NormalizeDesktopStubTypedSetting(L"Settings",L"TileIconFont",bad,error),"global icon-font control validates the same choices as the per-tile control");
     bad=L"vector";Check(NormalizeDesktopStubTypedSetting(L"Settings",L"TileIconFont",bad,error)&&bad==L"Vector","global icon-font choice canonicalizes through the portable policy table");
+    bad=L"6KB";Check(!NormalizeDesktopStubTypedSetting(L"Settings",L"LiveTilePayloadLimit",bad,error),"global payload limit validates the same choices as the per-tile control");
+    bad=L" 5kb ";Check(NormalizeDesktopStubTypedSetting(L"Settings",L"LiveTilePayloadLimit",bad,error)&&bad==L"5KB","global payload limit canonicalizes through the portable policy table");
+    bad=L"disabled";Check(NormalizeDesktopStubTypedSetting(L"Tile.desktop",L"Compatibility.PayloadLimit",bad,error)&&bad==L"Disabled","per-tile payload limit canonicalizes as a tile setting");
+    Check(read(L"Settings",L"LiveTilePayloadLimit",L"")==L"Disabled"&&tile.policy.Read(L"Settings",L"LiveTilePayloadLimit",L"")==L"Disabled",
+        "a fresh profile and its Desktop tile start with the payload limit Disabled");
 }
 static void TestSmtcApplicationsHost()
 {

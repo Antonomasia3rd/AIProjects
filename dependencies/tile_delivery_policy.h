@@ -39,6 +39,10 @@ inline constexpr TilePolicyField TilePolicyFields[] = {
     {L"Delivery.PowerShellTerminateWaitMs",L"Settings",L"PowerShellTerminateWaitMs",L"5000",L"PowerShell termination wait (milliseconds)",TilePolicyValueKind::Integer,0,60000},
     {L"Delivery.PowerShellOutputLimitBytes",L"Settings",L"PowerShellOutputLimitBytes",L"4194304",L"PowerShell output limit (bytes, 0=unbounded)",TilePolicyValueKind::Integer,0,67108864},
     {L"Delivery.UnresolvedBlockMs",L"Settings",L"RegistrationUnresolvedBlockMs",L"300000",L"Unresolved registration safety wait (milliseconds)",TilePolicyValueKind::Integer,0,3600000},
+    // 5KB keeps the tile XML at or below 5,000 UTF-8 bytes (tile_payload_limit.h)
+    // for Windows versions that enforce the documented limit. A Choice, so a
+    // measured figure for an older build can become another value.
+    {L"Compatibility.PayloadLimit",L"Settings",L"LiveTilePayloadLimit",L"Disabled",L"Keep notifications within Windows' size limit",TilePolicyValueKind::Choice,0,0,L"Disabled|5KB"},
     {L"Cache.Enabled",L"Settings",L"GeneratedAssetCache",L"1",L"Reuse generated image assets",TilePolicyValueKind::Boolean},
     {L"Cache.MaxEntries",L"Settings",L"GeneratedAssetCacheMaxEntries",L"32",L"Cached versions to keep (0-4096)",TilePolicyValueKind::Integer,0,4096},
     {L"Cache.Precache",L"Settings",L"GeneratedAssetPrecache",L"0",L"Pre-cache slideshow siblings",TilePolicyValueKind::Boolean},
