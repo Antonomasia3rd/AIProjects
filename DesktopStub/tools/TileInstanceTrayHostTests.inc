@@ -35,7 +35,7 @@ static void TestTileInstanceTrayHost()
         Check(containsCommand(freshMenu,command),"Properties highlight and caption controls are exposed through the real tray model");
     DestroyMenu(freshMenu);Check(WriteContentFixture(text),"legacy Quick Actions checks opt into their explicit enabled setting");
     HMENU completeMenu = CreatePopupMenu(); PopulateDesktopStubTrayMenu(completeMenu,true,false);
-    bool ownAuto=false,ownNative=false,ownStatic=false,ownTemplate=false,ownClear=false,ownCache=false;
+    bool ownAuto=false,ownNative=false,ownStatic=false,ownTemplate=false,ownClear=false,ownCache=false,ownLimitOff=false;UINT ownLimit=0;
     for(const auto& command:g_tileInstanceMenuCommands)if(command.second.id==L"feed-0"&&containsCommand(completeMenu,command.first)){
         const auto& item=command.second;
         ownAuto|=item.key==L"Delivery.Mode"&&item.value==L"Auto";
@@ -44,7 +44,14 @@ static void TestTileInstanceTrayHost()
         ownTemplate|=item.key==L"Delivery.Template";
         ownClear|=item.key==L"Delivery.ClearOnShutdown";
         ownCache|=item.key==L"Cache.MaxEntries";
+        ownLimitOff|=item.key==L"Compatibility.PayloadLimit"&&item.value==L"Disabled";
+        if(item.key==L"Compatibility.PayloadLimit"&&item.value==L"5KB")ownLimit=command.first;
     }
+    TrayMenuCommands completeCommands;InspectTrayMenu(completeMenu,completeCommands);const auto limitEntry=completeCommands.find(ownLimit);
+    Check(ownLimitOff&&ownLimit&&limitEntry!=completeCommands.end()&&
+        limitEntry->second.path.find(L"Older Windows limits / Keep notifications within Windows' size limit / 5KB")!=std::wstring::npos&&
+        limitEntry->second.path.find(L"Compatibility")==std::wstring::npos&&!(limitEntry->second.state&MFS_CHECKED),
+        "each tile offers its payload limit, unchecked, in a group named for what it does rather than a third Compatibility menu");
     Check(ownAuto&&ownNative&&ownStatic&&!containsCommand(completeMenu,ID_LIVE_TILE_MODE_AUTO),
         "instance delivery controls belong to each tile without the old application-wide runtime mode switch");
     Check(ownTemplate&&ownClear&&ownCache&&!containsCommand(completeMenu,ID_CLEAR_LIVE_TILE_ON_SHUTDOWN),
@@ -53,6 +60,12 @@ static void TestTileInstanceTrayHost()
         containsCommand(completeMenu,ID_QUICK_ACTIONS_PIN_ALL) && containsCommand(completeMenu,ID_QUICK_ACTIONS_VOLUME),
         "legacy Quick Actions retain existing pin/volume options while independent instances own their click actions");
     DestroyMenu(completeMenu);
+    {
+        TileInstanceConfiguration limited;std::wstring limitError;
+        Check(DispatchTileInstanceCommand(nullptr,ownLimit)&&ReadTileInstanceMenuConfiguration(limited,limitError)&&
+            limited.tiles[0].policy.Read(L"Settings",L"LiveTilePayloadLimit",L"")==L"5KB"&&limited.tiles[1].policy.Read(L"Settings",L"LiveTilePayloadLimit",L"")==L"Disabled",
+            "choosing 5KB writes only the selected tile's Compatibility.PayloadLimit");
+    }
     g_tileInstanceMenuPage = 0;
     HMENU menu = CreatePopupMenu(); AppendTileInstancesMenu(menu);
     Check(g_tileInstanceMenuCommands.size() < ID_TILE_INSTANCE_LAST-ID_TILE_INSTANCE_FIRST &&

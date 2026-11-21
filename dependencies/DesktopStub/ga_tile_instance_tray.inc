@@ -273,6 +273,9 @@ static void AppendTileInstancePolicyMenu(HMENU parent,const aip::content::TileIn
         aip::EndTrayNestedMenu(parent,menu,TileInstanceUi((L"TileInstancePolicy_"+std::wstring(prefix)).c_str(),title));
     };
     appendGroup(L"Delivery.",L"Delivery and exit behavior");
+    // "Compatibility" already names two other menus, so the group says what it
+    // does. Its key prefix stays clear of the Registration-only backend rule.
+    appendGroup(L"Compatibility.",L"Older Windows limits");
     appendGroup(L"Cache.",L"Image cache");
     appendGroup(L"Assets.",L"Generated assets and scales");
     appendGroup(L"Text.",L"Text on tile sizes");

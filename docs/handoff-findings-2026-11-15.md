@@ -71,6 +71,13 @@ Environment facts that are not in the repository:
 
 ## 3. Requested, not built: a payload-limit option
 
+Status, November 22: built, in the commit that adds `dependencies/tile_payload_limit.h`.
+The tray group is titled "Older Windows limits" (finding T9). Differences from
+the design below: after a row or size is removed, stage 3 is retried on the
+original text, so text is cut no more than the kept rows need; a text is cut
+only when that saves bytes; an empty `<text/>` counts as a blank line; removing
+an element also removes its indentation. Not tried on Windows 10 1809.
+
 ### The request
 
 "How about making this an option (make a new category called Compatibility or

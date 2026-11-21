@@ -430,6 +430,15 @@ The preset style emits version-4 Windows 10 notification XML with Windows 8 fall
 
 The displayed name comes from `ManifestDisplayName` (`Desktop` by default). Branding does not change the primary, secondary, or badge content configured under `[TileText]`. Windows 8/8.1 manifest targets retain their legacy branding behavior.
 
+### Notification size limit
+
+`Compatibility.PayloadLimit` in a tile's section (in the tray, the tile's **Older Windows limits** menu) keeps its notifications within a size limit. `[Settings] LiveTilePayloadLimit` does the same for global and legacy profiles, and is copied into any tile that has no value of its own yet: a new, converted or upgraded tile. After that, the tile's own value wins.
+
+- `Disabled` is the default. Notifications are sent exactly as built. Windows 11 build 26200 was measured accepting tile XML of up to 25,599 bytes.
+- `5KB` keeps the tile XML at or below 5,000 UTF-8 bytes, the limit Microsoft documents, which older Windows 10 builds may enforce. A notification under the limit is never changed. Over it, detail is given up cheapest first, stopping as soon as the notification fits: alternate text on images; then row-gap images and blank text lines; then text, shortened with an ellipsis no further than needed and never below 24 characters; then the last row of the largest tile size; then whole tile sizes, largest first. Each fit is logged with the sizes before and after. A notification that still does not fit, such as one whose RSS item link alone passes the limit, is sent in its smallest form with a `[!]` warning in the log.
+
+The limit covers the notification XML only, not the tile images it refers to. The Desktop tile's notification is about 700 bytes, so this option does not change it.
+
 ## RSS Feed Content Source
 
 Use **Tiles > Add tile... > RSS**, then the tile's **Source settings > RSS or Atom feed URL**. Each instance stores its own `RssFeed.FeedUrl` and `RssFeed.UpdateIntervalSeconds`. The new tile schema uses `[Tiles] Instances=...` and `[Tile.<id>] Type=RSS`, without numbered content entries. See the [five-feed example](../docs/tile-instances-2026-10-20.md#five-independent-rss-tiles).

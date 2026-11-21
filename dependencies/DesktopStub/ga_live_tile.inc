@@ -7,6 +7,7 @@
 #include "../datetime_tile_layout.h"
 #include "../game_tile_layout.h"
 #include "../discord_reader_tile_layout.h"
+#include "../tile_payload_limit.h"
 static bool CurrentProcessPackageFullName(std::wstring& packageFullName)
 {
     packageFullName.clear();
@@ -298,6 +299,7 @@ static std::wstring BuildLiveTileXml(
 
     std::wstring xml;
     bool hasUsableBinding = false;
+    std::vector<std::wstring> decorativeImageUris; // game row gaps, which a payload limit may drop
     xml += L"<tile>\r\n";
     if (LiveTileUsesAdaptiveXml())
     {
@@ -414,8 +416,11 @@ static std::wstring BuildLiveTileXml(
                 if (!g_renderContent->gameSource&&icon.empty() && !row.iconTopic.empty()) icon = MediaTopicUri(g_renderContent->detailTopic, exeDir);
                 rowIcons.push_back({icon, row.primary});
             }
-            if(g_renderContent->gameSource&&aip::content::AppendGameTileBinding(xml,templateName,asset.w,asset.h,*g_renderContent,ContentHasTransparentBackground()?L"":uri,rowIcons,
-                GameRowSpacingUri(exeDir,asset.w,aip::content::GameEffectiveRowSpacing(*g_renderContent,asset.w,asset.h)))){hasUsableBinding=true;continue;}
+            if(g_renderContent->gameSource){
+                const auto rowGap=GameRowSpacingUri(exeDir,asset.w,aip::content::GameEffectiveRowSpacing(*g_renderContent,asset.w,asset.h));
+                if(!rowGap.empty())decorativeImageUris.push_back(rowGap);
+                if(aip::content::AppendGameTileBinding(xml,templateName,asset.w,asset.h,*g_renderContent,ContentHasTransparentBackground()?L"":uri,rowIcons,rowGap)){hasUsableBinding=true;continue;}
+            }
             if (aip::content::AppendDetailRowsBinding(xml, templateName, asset.h, g_renderContent->detailRows,
                 ContentHasTransparentBackground() ? L"" : uri, L"", rowIcons)) {
                 hasUsableBinding = true; continue;
@@ -451,6 +456,21 @@ static std::wstring BuildLiveTileXml(
         g_renderContent->textMode == aip::content::TextMode::Auto && aip::content::RssUsesRichLayout(g_renderContent->presentation);
     if (LiveTileUsesAdaptiveXml() && g_renderContent && g_renderContent->presentation.Active() && !g_renderContent->discordAccountSource && !richRssPresentation && !g_renderContent->prayerSource && !g_renderContent->clockSource && !g_renderContent->calendarSource && !g_renderContent->mailSource && (!g_renderContent->gameSource || g_renderContent->detailRows.empty()) && !g_renderContent->batterySource)
         xml = aip::content::ApplyTextPresentationXml(xml, g_renderContent->presentation);
+    // Compatibility.PayloadLimit. Disabled, the default, sends the XML exactly as
+    // built. 5KB fits it to 5,000 bytes for Windows builds that enforce the
+    // documented limit, giving up the cheapest detail first.
+    if (const auto limit = aip::tile_payload::LimitBytes(ConfiguredLiveTilePayloadLimit())) {
+        aip::tile_payload::FitReport fit;
+        xml = aip::tile_payload::FitTileXml(xml, limit, decorativeImageUris, fit);
+        const std::wstring subject = !g_renderContent ? std::wstring(L"the main tile") : !g_renderContent->name.empty() ?
+            L"\"" + g_renderContent->name + L"\"" : g_renderContent->secondaryTileId.empty() ? std::wstring(L"the main tile") : g_renderContent->secondaryTileId;
+        if (fit.Changed())
+            Log(L"[i] Live Tile payload for %ls reduced from %zu to %zu bytes for the %zu-byte limit: %ls.",
+                subject.c_str(), fit.before, fit.after, limit, aip::tile_payload::DescribeFit(fit).c_str());
+        if (!fit.Fits())
+            Log(L"[!] Live Tile payload for %ls is still %zu bytes, over the 5KB payload limit of %zu bytes%ls. Windows may draw an empty tile.",
+                subject.c_str(), fit.after, limit, fit.parsed ? L"" : L"; its XML could not be read");
+    }
     aip::tile_notification::Options options;
     if (g_renderContent) {
         options.queued = g_renderContent->nativeQueue;
