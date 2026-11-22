@@ -2,7 +2,7 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.4.2
+// @version         0.4.3
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
@@ -15,6 +15,13 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.4.3: guards XamlLauncher::ShowStartView. With the Tablet Mode signal
+published, Windows 10 Tablet Mode paths such as dismissing an app from split
+view call it without launcher flag 8, and that branch reads a helper at
+this+0xA0 that Windows 11 leaves null: Explorer crashed at ShowStartView+0xC2
+when the user resized a split view. When the helper is missing the call now
+takes Windows 11's own flag-8 path. Exact twinui.pcshell build only.
 
 v0.4.2 (experimental): keeps the legacy top-edge listener (edge 2) shown in
 Tablet Mode. On 26200 every edge-layout pass hid all nine edge listeners even
@@ -4611,7 +4618,69 @@ bool InstallShellWindowManagementProfileHook() {
     return false;
 }
 
+// ---------------------------------------------------------------------------
+// XamlLauncher::ShowStartView crash guard (exact 25H2 twinui.pcshell build).
+//
+// Without launcher flag 8, ShowStartView first dismisses popup menus and then
+// asks the object at this+0xA0 whether the foreground is on the lock band.
+// Windows 11's own callers do not reach that branch with the object missing,
+// but the Windows 10 Tablet Mode callers the published signal revives do (an
+// app dismissed from split view, the last app closing): measured on 26200,
+// Explorer crashed with an access violation at ShowStartView+0xC2, reading
+// the null pointer at this+0xA0. With the object missing, take Windows 11's
+// flag-8 path, which opens Start without that pre-check.
+using ShowStartView_t = HRESULT(__cdecl*)(void* pThis, int method, int flags);
+ShowStartView_t XamlLauncher_ShowStartView_Original = nullptr;
+std::atomic<bool> g_startViewGuardQueued{false};
+std::atomic<unsigned long> g_startViewGuardHits{0};
+constexpr ptrdiff_t kXamlLauncherLockBandHelperOffset = 0xA0;
+constexpr int kLauncherShowFlagSkipForegroundCheck = 0x8;
+
+HRESULT __cdecl XamlLauncher_ShowStartView_Hook(void* pThis, int method,
+                                                int flags) {
+    if (pThis && (flags & kLauncherShowFlagSkipForegroundCheck) == 0) {
+        void* helper = *reinterpret_cast<void* const*>(
+            static_cast<BYTE*>(pThis) + kXamlLauncherLockBandHelperOffset);
+        if (!helper) {
+            flags |= kLauncherShowFlagSkipForegroundCheck;
+            const auto n =
+                g_startViewGuardHits.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (n <= 20) {
+                Wh_Log(L"[tablet-start] ShowStartView(method=%d) would read a null helper at +0xA0; using flag 8 #%lu",
+                       method, n);
+            }
+        }
+    }
+    return XamlLauncher_ShowStartView_Original(pThis, method, flags);
+}
+
+bool InstallStartViewGuardHook() {
+    if (g_startViewGuardQueued.load(std::memory_order_acquire)) return true;
+
+    HMODULE pcshell = GetModuleHandleW(L"twinui.pcshell.dll");
+    if (!pcshell) return false;
+
+    if (!IsValidated25H2PcshellLoaded()) {
+        Wh_Log(L"[tablet-start] ShowStartView guard not installed: the +0xA0 layout was measured on another twinui.pcshell.dll build");
+        g_startViewGuardQueued.store(true, std::memory_order_release);
+        return true;
+    }
+
+    ExactHook hooks[] = {
+        {L"?ShowStartView@XamlLauncher@@UEAAJW4IMMERSIVELAUNCHERSHOWMETHOD@@W4IMMERSIVELAUNCHERSHOWFLAGS@@@Z",
+         reinterpret_cast<void*>(&XamlLauncher_ShowStartView_Hook),
+         reinterpret_cast<void**>(&XamlLauncher_ShowStartView_Original),
+         L"XamlLauncher::ShowStartView (crash guard)", false},
+    };
+    const size_t installed =
+        InstallExactHooks(pcshell, hooks, ARRAYSIZE(hooks), L"twinui.pcshell.dll");
+    if (installed) g_startViewGuardQueued.store(true, std::memory_order_release);
+    return installed == ARRAYSIZE(hooks);
+}
+
 bool NeedDeferredPcshellHooks() {
+    const bool needStartGuard =
+        !g_startViewGuardQueued.load(std::memory_order_acquire);
     const bool needGesture =
         g_traceLegacyTabletWindowGestures.load(std::memory_order_relaxed) &&
         !g_pcshellGestureHooksQueued.load(std::memory_order_acquire);
@@ -4621,7 +4690,7 @@ bool NeedDeferredPcshellHooks() {
     const bool needWindowProfile =
         g_restoreLegacyWindowManagementProfile.load(std::memory_order_relaxed) &&
         !g_pcshellWindowManagementHookQueued.load(std::memory_order_acquire);
-    return needGesture || needTitlebar || needWindowProfile;
+    return needStartGuard || needGesture || needTitlebar || needWindowProfile;
 }
 
 bool InstallDeferredPcshellHooksIfReady() {
@@ -4632,6 +4701,10 @@ bool InstallDeferredPcshellHooksIfReady() {
 
     Wh_Log(L"[tablet-pcshell] twinui.pcshell.dll appeared at %p; installing deferred hooks",
            pcshell);
+
+    if (!g_startViewGuardQueued.load(std::memory_order_acquire)) {
+        InstallStartViewGuardHook();
+    }
 
     if (g_traceLegacyTabletWindowGestures.load(std::memory_order_relaxed) &&
         !g_pcshellGestureHooksQueued.load(std::memory_order_acquire)) {
@@ -5192,6 +5265,7 @@ BOOL Wh_ModInit() {
     }
 
     InstallExplorerCompatibilityHooks();
+    InstallStartViewGuardHook();
     InstallTabletWindowGestureTraceHooks();
 
     g_controllerBuildSupported = PrepareAndVerifyTwinui();
