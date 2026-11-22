@@ -2,7 +2,7 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.5.1
+// @version         0.5.2
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
@@ -16,6 +16,16 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.5.2: Tablet Mode can turn on on Windows 11 22H2/23H2 (twinui
+10.0.22621.6489) and 21H2 (twinui 10.0.22000.3147). Their controller refuses
+Tablet Mode while its availability byte is 0, as 26200's does; the layout
+table now knows that byte for both builds (found from Microsoft's symbol
+server copies through Winbindex). Untested on those builds. The rest of the
+26200 fixes stay off there: they check for the exact 26200 build. Title-bar
+drags on 22621 need more work (its kernel still hands them to the shell the
+Windows 10 way, but nothing in Windows 11's shell switches that on or
+receives it).
 
 v0.5.1: Task View hides its desktop bar in Tablet Mode. Windows 10's Task
 View showed no desktops there (it built its frames without the virtual
@@ -680,6 +690,19 @@ const ControllerPrivateLayout kControllerLayouts[] = {
       {0x21, 0x66, 0x01, 0xE9, 0xE3, 0xB6, 0x28, 0x4A}},
      1, 0x0008C090, 0x003D9D70, 0x240,
      L"Windows 10 22H2 / twinui 10.0.19041.3636"},
+    // Windows 11 21H2 and 22H2/23H2 (Winbindex, Microsoft's symbol server):
+    // SetMode -> SetModeInternal(this - 0x68) refuses Tablet Mode with
+    // 0x8007139F while object+0x2B0 is 0, as 26200 does with object+0x2B8.
+    {0x3D4F3484, 0x005AA000,
+     {0x6B64F818, 0x38A9, 0x3433,
+      {0x99, 0xDA, 0xCB, 0xB8, 0xDB, 0x05, 0x66, 0x6B}},
+     1, 0x0008BF70, 0x003DB470, 0x248,
+     L"Windows 11 21H2 / twinui 10.0.22000.3147"},
+    {0x54605963, 0x005AB000,
+     {0x06517E1D, 0xCF71, 0xE47B,
+      {0xF8, 0x88, 0xFD, 0x9C, 0xD4, 0x5B, 0x53, 0xF7}},
+     1, 0x0004AC90, 0x003DA7A0, 0x248,
+     L"Windows 11 22H2/23H2 / twinui 10.0.22621.6489"},
     {0xF6316973, 0x00517000,
      {0xDA5179B9, 0x6A98, 0xCC5D,
       {0x5C, 0x78, 0x43, 0xBE, 0x1F, 0xD3, 0x87, 0xE5}},
