@@ -1,8 +1,8 @@
 // ==WindhawkMod==
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
-// @description     Configurable native-style tweaks for Windows LogonUI system controls and user list
-// @version         0.1.0-alpha5g
+// @description     Configurable LogonUI controls, resource-based icon themes, and user-list tweaks
+// @version         0.1.0-alpha5h
 // @author          Vivo GKB
 // @github          https://github.com/pancakes.v2027
 // @include         logonui.exe
@@ -16,14 +16,18 @@
 /*
 # LogonUI Tweaks
 
-## alpha5g source candidate
+## alpha5h source candidate
 
 This workspace candidate validates the actual SystemProvider image on every
 startup and fixes battery-watcher rollback after partial initialization failure.
-It has passed inert x64 tests and a local build; those checks do not establish
-runtime compatibility. The inherited XAML cleanup-timeout issue remains open,
-so this candidate is not ready to install or hot-reload. It does not yet add the
-historical Back action. The installed alpha5f source remains a separate baseline.
+It adds optional legacy BatMeter and SndVol resource sources plus horizontal
+system-strip alignment. The supplied DLLs are read as resource data, not
+executed. The Battery override asks a matching, PDB-checked current BatMeter
+image to select an icon from the redirected resources for the live battery
+state. That path fails closed on other BatMeter images. The inherited XAML
+cleanup-timeout issue remains open, so this candidate is not ready to install
+or hot-reload. It does not yet add the historical Back action. The installed
+alpha5f source remains a separate baseline.
 
 Adds configurable native-style tweaks to Windows LogonUI while keeping the
 underlying behavior as close to Windows itself as practical. The original
@@ -180,6 +184,21 @@ user-list status module.
   (30 units by default) so fine 1% changes don't make scrolling feel sluggish.
 - Per-control visibility for Windows-owned IME mode, Input/language,
   Network sign-in, Disconnect, Network, Accessibility, and Power controls.
+- Optional resource-based icon sources for the Battery and Volume controls.
+  Battery can use Windows 8.1 bitmap strips from `BatMeter.dll` (resources
+  351-366). The currently loaded, PDB-checked BatMeter image maps live battery
+  state to those strips. The Battery override is enabled only for exact
+  Windows 10 1809, Windows 10 2004/22H2, and 26100.8117 PE identities that
+  were validated offline; other builds keep their native Battery icon.
+  Volume can use icon groups 120-125 from a user-supplied `SndVolSSO.dll` or
+  `.mun`. Supplied DLLs are read as resources and their code is not executed.
+  Reverse engineering the mounted Windows 8.1 AuthUI resources shows that its
+  Power, Network, Accessibility, and related bottom buttons use DirectUI glyphs
+  with Segoe UI Symbol, not those bitmap groups. The DLL sources don't replace
+  those Windows-owned glyphs.
+- Optional system-strip horizontal alignment: Windows default, left, center,
+  or right. The setting aligns the complete bottom strip as one group while
+  preserving the configured order within it.
 - Optional Battery and Volume percentage labels with configurable font, size,
   position, spacing, and formatting.
 - Configurable button order.
@@ -694,6 +713,28 @@ resolved addresses. Otherwise the Clock flyout fails closed.
     $name: Icon/percentage spacing (DIP)
   $name: Percentage label appearance (shared)
 
+- iconTheme:
+  - batteryResourceDllPath: ''
+    $name: Battery icon resource DLL
+    $description: >-
+      Optional path to a Windows 8.1 BatMeter.dll with bitmap strips 351-366.
+      For exact BatMeter PE identities validated against matching PDBs, the
+      mod redirects current BatMeter resource loads to this file and uses the
+      current GetBatteryImmersiveIcon helper to select the live battery state.
+      The supported target identities are Windows 10 1809, 19041/19045, and
+      BatMeter 10.0.26100.8117. Other images keep their native Battery icon.
+      Environment variables such as %ProgramData% are expanded. The supplied
+      DLL is loaded as a data resource; its code is not executed.
+  - volumeResourceFilePath: ''
+    $name: Volume icon resource file
+    $description: >-
+      Optional path to a SndVolSSO.dll or SndVolSSO.dll.mun with icon groups
+      120-125, such as a Windows 8.1 System32 DLL. Missing or invalid groups
+      fall back to the selected Windows renderer. The file is loaded as a
+      resource container only; its code is not executed. Environment variables
+      such as %ProgramData% are expanded.
+  $name: Resource-based icon sources
+
 - nativeButtons:
   - showImeMode: true
     $name: Show IME mode indicator
@@ -747,6 +788,17 @@ resolved addresses. Otherwise the Clock flyout fails closed.
   $name: Windows-owned system buttons
 
 - layout:
+  - horizontalPosition: native
+    $name: System strip position
+    $description: >-
+      Position the complete system-control strip inside its parent XAML layout.
+      Windows default preserves the current placement. Left, Center, and Right
+      set the strip's horizontal alignment.
+    $options:
+    - native: Windows default
+    - left: Left
+    - center: Center
+    - right: Right
   - buttonOrder: battery,volume,clock,ime,input,network-signin,disconnect,network,accessibility,power
     $name: System button order (left to right)
     $description: >-
@@ -1428,6 +1480,13 @@ enum class PercentagePosition : int {
     Left,
 };
 
+enum class SystemStripPosition : int {
+    Native = 0,
+    Left,
+    Center,
+    Right,
+};
+
 enum class AnchorSide : int {
     Automatic = 0,
     Above,
@@ -1461,6 +1520,8 @@ std::atomic<bool> g_showPowerButton{true};
 std::atomic<bool> g_showOtherNativeButtons{true};
 std::atomic<int> g_nativeImeInputSpacing{-1};
 std::atomic<int> g_imeModeVisualOffsetX{-4};
+std::atomic<SystemStripPosition> g_systemStripPosition{
+    SystemStripPosition::Native};
 std::atomic<bool> g_showBatteryPercentage{true};
 std::atomic<bool> g_showVolumePercentage{true};
 std::atomic<PercentagePosition> g_batteryPercentagePosition{
@@ -1537,12 +1598,17 @@ std::atomic<HMODULE> g_batMeterModule{nullptr};
 std::atomic<void*> g_queryBatteryDataTarget{nullptr};
 std::atomic<void*> g_updateBatteryDataTarget{nullptr};
 std::atomic<void*> g_cleanupBatteryDataTarget{nullptr};
+std::atomic<void*> g_getBatteryImmersiveIconTarget{nullptr};
 std::atomic<BatteryFlyoutResolveState> g_batteryFlyoutResolveState{
     BatteryFlyoutResolveState::NotStarted};
 HANDLE g_batteryResolverThread = nullptr;
 HANDLE g_batteryNotificationThread = nullptr;
 std::atomic<HWND> g_batteryUiBridgeWindow{nullptr};
 winrt::weak_ref<Controls::TextBlock> g_batteryPercentText;
+SRWLOCK g_batteryIconTargetsLock = SRWLOCK_INIT;
+winrt::weak_ref<Controls::Image> g_legacyBatteryIconImage;
+winrt::weak_ref<Controls::Image> g_nativeBatteryIconImage;
+std::atomic<UINT> g_batteryIconPixelSize{32};
 std::atomic<bool> g_launchPowerCplHookInstalled{false};
 std::atomic<bool> g_advancedPowerDialogActive{false};
 HANDLE g_advancedPowerThread = nullptr;
@@ -1578,6 +1644,12 @@ std::atomic<bool> g_dateTimeDialogActive{false};
 HANDLE g_dateTimeDialogThread = nullptr;
 std::atomic<DWORD> g_osBuild{0};
 SRWLOCK g_settingsLock = SRWLOCK_INIT;
+SRWLOCK g_batteryResourceRedirectLock = SRWLOCK_INIT;
+HMODULE g_legacyBatteryResourceModule = nullptr;
+using LoadImageW_t = HANDLE(WINAPI*)(HINSTANCE, LPCWSTR, UINT, int, int, UINT);
+LoadImageW_t g_LoadImageW_Original = nullptr;
+std::atomic<bool> g_batteryResourceRedirectLogged{false};
+std::atomic<bool> g_legacyBatteryThemeReady{false};
 SRWLOCK g_batteryAnchorLock = SRWLOCK_INIT;
 RECT g_batteryAnchorRect{};
 std::atomic<bool> g_batteryAnchorValid{false};
@@ -1592,6 +1664,8 @@ HANDLE g_clockWindowMonitorThread = nullptr;
 std::wstring g_buttonOrder = L"battery,volume,clock,ime,input,network-signin,disconnect,network,accessibility,power";
 std::wstring g_sndVolLaunchParameters = L"-f";
 std::wstring g_percentageFontFamily = L"Segoe UI";
+std::wstring g_legacyBatteryResourceDllPath;
+std::wstring g_legacyVolumeResourceFilePath;
 std::wstring g_xamlCaptureDirectory = L"C:\\Users\\Public\\Desktop";
 
 const wchar_t* VolumeRendererModeName(VolumeRendererMode mode) {
@@ -1752,6 +1826,35 @@ PercentagePosition ParsePercentagePosition(PCWSTR value) {
     return value && _wcsicmp(value, L"left") == 0
         ? PercentagePosition::Left
         : PercentagePosition::Right;
+}
+
+SystemStripPosition ParseSystemStripPosition(PCWSTR value) {
+    if (value) {
+        if (_wcsicmp(value, L"left") == 0) {
+            return SystemStripPosition::Left;
+        }
+        if (_wcsicmp(value, L"center") == 0) {
+            return SystemStripPosition::Center;
+        }
+        if (_wcsicmp(value, L"right") == 0) {
+            return SystemStripPosition::Right;
+        }
+    }
+    return SystemStripPosition::Native;
+}
+
+const wchar_t* SystemStripPositionName(SystemStripPosition position) {
+    switch (position) {
+        case SystemStripPosition::Native:
+            return L"Windows default";
+        case SystemStripPosition::Left:
+            return L"Left";
+        case SystemStripPosition::Center:
+            return L"Center";
+        case SystemStripPosition::Right:
+            return L"Right";
+    }
+    return L"Unknown";
 }
 
 const wchar_t* BatteryFlyoutPlacementModeName(
@@ -2433,6 +2536,18 @@ void LoadSettings() {
                                 : std::wstring(L"-f");
     Wh_FreeStringSetting(sndVolParametersSetting);
 
+    PCWSTR legacyBatteryResourceDllSetting =
+        Wh_GetStringSetting(L"iconTheme.batteryResourceDllPath");
+    std::wstring legacyBatteryResourceDllPath =
+        ExpandEnvironmentPathOrDefault(legacyBatteryResourceDllSetting, L"");
+    Wh_FreeStringSetting(legacyBatteryResourceDllSetting);
+
+    PCWSTR legacyVolumeResourceFileSetting =
+        Wh_GetStringSetting(L"iconTheme.volumeResourceFilePath");
+    std::wstring legacyVolumeResourceFilePath =
+        ExpandEnvironmentPathOrDefault(legacyVolumeResourceFileSetting, L"");
+    Wh_FreeStringSetting(legacyVolumeResourceFileSetting);
+
     PCWSTR buttonOrder = Wh_GetStringSetting(L"layout.buttonOrder");
     std::wstring order =
         (buttonOrder && *buttonOrder)
@@ -2440,12 +2555,32 @@ void LoadSettings() {
             : std::wstring(L"battery,volume,clock,ime,input,network-signin,disconnect,network,accessibility,power");
     Wh_FreeStringSetting(buttonOrder);
 
+    PCWSTR systemStripPositionSetting =
+        Wh_GetStringSetting(L"layout.horizontalPosition");
+    const auto systemStripPosition =
+        ParseSystemStripPosition(systemStripPositionSetting);
+    Wh_FreeStringSetting(systemStripPositionSetting);
+
     AcquireSRWLockExclusive(&g_settingsLock);
     g_buttonOrder = order;
     g_sndVolLaunchParameters = sndVolParameters;
     g_percentageFontFamily = percentageFontFamily;
+    g_legacyBatteryResourceDllPath = legacyBatteryResourceDllPath;
+    g_legacyVolumeResourceFilePath = legacyVolumeResourceFilePath;
     ReleaseSRWLockExclusive(&g_settingsLock);
+    g_systemStripPosition.store(
+        systemStripPosition, std::memory_order_relaxed);
     ModLog(L"Button order setting: %s", order.c_str());
+    ModLog(L"Legacy Battery resource DLL: %s",
+           legacyBatteryResourceDllPath.empty()
+               ? L"<native BatMeter resources>"
+               : legacyBatteryResourceDllPath.c_str());
+    ModLog(L"Legacy Volume resource file: %s",
+           legacyVolumeResourceFilePath.empty()
+               ? L"<native SndVolSSO resources>"
+               : legacyVolumeResourceFilePath.c_str());
+    ModLog(L"System strip position: %s",
+           SystemStripPositionName(systemStripPosition));
     ModLog(L"SndVol launch parameters: %s",
            sndVolParameters.empty() ? L"<empty>" : sndVolParameters.c_str());
     ModLog(L"Native visibility: ime=%d input=%d networkSignIn=%d disconnect=%d network=%d accessibility=%d power=%d other=%d",
@@ -2510,6 +2645,157 @@ std::wstring GetPercentageFontFamilySetting() {
     std::wstring value = g_percentageFontFamily;
     ReleaseSRWLockShared(&g_settingsLock);
     return value.empty() ? std::wstring(L"Segoe UI") : value;
+}
+
+std::wstring GetLegacyBatteryResourceDllPathSetting() {
+    AcquireSRWLockShared(&g_settingsLock);
+    std::wstring value = g_legacyBatteryResourceDllPath;
+    ReleaseSRWLockShared(&g_settingsLock);
+    return value;
+}
+
+std::wstring GetLegacyVolumeResourceFilePathSetting() {
+    AcquireSRWLockShared(&g_settingsLock);
+    std::wstring value = g_legacyVolumeResourceFilePath;
+    ReleaseSRWLockShared(&g_settingsLock);
+    return value;
+}
+
+bool LoadLegacyBatteryResourceDll() {
+    const std::wstring path = GetLegacyBatteryResourceDllPathSetting();
+    if (path.empty()) {
+        return true;
+    }
+
+    HMODULE module = LoadLibraryExW(
+        path.c_str(), nullptr,
+        LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    if (!module) {
+        ModLog(L"Couldn't load legacy Battery resource DLL as data: %s error=%lu",
+               path.c_str(), GetLastError());
+        return false;
+    }
+
+    // These are the common Battery strip resources used by the supported
+    // current BatMeter images. Windows 8.1 also has optional legacy strips
+    // 363-366; they can stay present without being required by newer targets.
+    for (UINT resourceId = 351; resourceId <= 362; ++resourceId) {
+        if (!FindResourceW(
+                module, MAKEINTRESOURCEW(resourceId), RT_BITMAP)) {
+            ModLog(L"Legacy Battery DLL is missing RT_BITMAP resource %u: %s",
+                   resourceId, path.c_str());
+            FreeLibrary(module);
+            return false;
+        }
+    }
+
+    AcquireSRWLockExclusive(&g_batteryResourceRedirectLock);
+    if (g_legacyBatteryResourceModule) {
+        FreeLibrary(g_legacyBatteryResourceModule);
+    }
+    g_legacyBatteryResourceModule = module;
+    g_batteryResourceRedirectLogged.store(false, std::memory_order_relaxed);
+    ReleaseSRWLockExclusive(&g_batteryResourceRedirectLock);
+
+    ModLog(L"Loaded legacy Battery resource DLL as data only: %s",
+           path.c_str());
+    return true;
+}
+
+HANDLE WINAPI LoadImageW_Hook(
+        HINSTANCE instance,
+        LPCWSTR name,
+        UINT type,
+        int width,
+        int height,
+        UINT loadFlags) {
+    LoadImageW_t original = g_LoadImageW_Original;
+    if (!original) {
+        return nullptr;
+    }
+
+    const bool integerName =
+        reinterpret_cast<ULONG_PTR>(name) <= 0xFFFF;
+    const UINT resourceId =
+        integerName ? LOWORD(reinterpret_cast<ULONG_PTR>(name)) : 0;
+    // The redirect is armed only after the backend cached BatMeter's handle
+    // (ResetLegacyBatteryIconResourceCache requires it), so the cached handle
+    // is enough here; no loader call on every LoadImageW in LogonUI.
+    HMODULE batMeter = g_batMeterModule.load(std::memory_order_acquire);
+    if (!batMeter || instance != batMeter || type != IMAGE_BITMAP ||
+        !integerName || resourceId < 351 || resourceId > 366) {
+        return original(
+            instance, name, type, width, height, loadFlags);
+    }
+
+    AcquireSRWLockShared(&g_batteryResourceRedirectLock);
+    HMODULE replacement = g_legacyBatteryResourceModule;
+    if (replacement) {
+        HANDLE image = original(
+            replacement, name, type, width, height, loadFlags);
+        ReleaseSRWLockShared(&g_batteryResourceRedirectLock);
+        if (image && !g_batteryResourceRedirectLogged.exchange(
+                         true, std::memory_order_relaxed)) {
+            ModLog(L"Redirected BatMeter RT_BITMAP %u to the legacy Battery resource DLL",
+                   resourceId);
+            return image;
+        }
+        if (!image) {
+            ModLog(L"Legacy Battery resource %u couldn't be loaded; falling back to the current BatMeter bitmap",
+                   resourceId);
+            return original(instance, name, type, width, height, loadFlags);
+        }
+        return image;
+    }
+    ReleaseSRWLockShared(&g_batteryResourceRedirectLock);
+
+    return original(instance, name, type, width, height, loadFlags);
+}
+
+bool EnsureLegacyBatteryResourceRedirectHook() {
+    AcquireSRWLockShared(&g_batteryResourceRedirectLock);
+    const bool enabled = g_legacyBatteryResourceModule != nullptr;
+    ReleaseSRWLockShared(&g_batteryResourceRedirectLock);
+    if (!enabled) {
+        return true;
+    }
+
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (!user32) {
+        user32 = LoadLibraryW(L"user32.dll");
+    }
+    const auto target = user32
+        ? reinterpret_cast<void*>(GetProcAddress(user32, "LoadImageW"))
+        : nullptr;
+    if (!target) {
+        ModLog(L"Legacy Battery resource redirect couldn't resolve user32!LoadImageW");
+        return false;
+    }
+
+    if (!Wh_SetFunctionHook(
+            target,
+            reinterpret_cast<void*>(LoadImageW_Hook),
+            reinterpret_cast<void**>(&g_LoadImageW_Original))) {
+        ModLog(L"Legacy Battery resource redirect couldn't hook user32!LoadImageW");
+        return false;
+    }
+
+    Wh_ApplyHookOperations();
+    ModLog(L"Legacy Battery resource redirect armed for BatMeter bitmap IDs 351-366");
+    return true;
+}
+
+void ReleaseLegacyBatteryResourceDll() {
+    AcquireSRWLockExclusive(&g_batteryResourceRedirectLock);
+    if (g_legacyBatteryResourceModule) {
+        FreeLibrary(g_legacyBatteryResourceModule);
+        g_legacyBatteryResourceModule = nullptr;
+    }
+    ReleaseSRWLockExclusive(&g_batteryResourceRedirectLock);
+}
+
+bool HasLegacyBatteryResourceDll() {
+    return g_legacyBatteryThemeReady.load(std::memory_order_acquire);
 }
 
 bool GetLoadedModulePeIdentity(HMODULE module,
@@ -3727,6 +4013,8 @@ bool EnsureBatMeterBackendLoaded() {
         GetProcAddress(module, "QueryBatteryData"));
     void* cleanup = reinterpret_cast<void*>(
         GetProcAddress(module, "CleanupBatteryData"));
+    void* getImmersiveIcon = reinterpret_cast<void*>(
+        GetProcAddress(module, "GetBatteryImmersiveIcon"));
 
     if (!update || !query) {
         ModLog(L"BatMeter.dll is missing UpdateBatteryData/QueryBatteryData exports; refusing classic Battery backend initialization");
@@ -3736,9 +4024,78 @@ bool EnsureBatMeterBackendLoaded() {
     g_updateBatteryDataTarget.store(update, std::memory_order_release);
     g_queryBatteryDataTarget.store(query, std::memory_order_release);
     g_cleanupBatteryDataTarget.store(cleanup, std::memory_order_release);
+    g_getBatteryImmersiveIconTarget.store(
+        getImmersiveIcon, std::memory_order_release);
 
-    ModLog(L"BatMeter backend resolved: UpdateBatteryData=%p QueryBatteryData=%p CleanupBatteryData=%p",
-           update, query, cleanup);
+    ModLog(L"BatMeter backend resolved: UpdateBatteryData=%p QueryBatteryData=%p CleanupBatteryData=%p GetBatteryImmersiveIcon=%p",
+           update, query, cleanup, getImmersiveIcon);
+    return true;
+}
+
+bool ResetLegacyBatteryIconResourceCache() {
+    HMODULE module = g_batMeterModule.load(std::memory_order_acquire);
+    if (!module) {
+        return false;
+    }
+
+    DWORD timestamp = 0;
+    DWORD sizeOfImage = 0;
+    if (!GetLoadedModulePeIdentity(module, &timestamp, &sizeOfImage)) {
+        ModLog(L"Legacy Battery resource redirection rejected: couldn't inspect the loaded BatMeter PE identity");
+        return false;
+    }
+
+    const bool knownImage =
+        (timestamp == 0x769BF73F && sizeOfImage == 0x0019D000) ||
+        (timestamp == 0x5F17E325 && sizeOfImage == 0x0000F000) ||
+        (timestamp == 0xD4F9AE16 && sizeOfImage == 0x0001E000);
+    if (!knownImage) {
+        ModLog(L"Legacy Battery icon ABI not validated for BatMeter image 0x%08X/0x%08X; keeping native Battery artwork",
+               timestamp, sizeOfImage);
+        return false;
+    }
+
+    auto reset = reinterpret_cast<void(WINAPI*)(UINT)>(
+        GetProcAddress(module, "BatMeterIconThemeReset"));
+    if (!reset) {
+        ModLog(L"BatMeterIconThemeReset export isn't available; Battery resource redirection disabled");
+        return false;
+    }
+
+    UINT dpi = 96;
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    auto getDpiForSystem = user32
+        ? reinterpret_cast<UINT(WINAPI*)()>(
+              GetProcAddress(user32, "GetDpiForSystem"))
+        : nullptr;
+    if (getDpiForSystem) {
+        const UINT systemDpi = getDpiForSystem();
+        if (systemDpi >= 48 && systemDpi <= 960) {
+            dpi = systemDpi;
+        }
+    }
+
+    reset(dpi);
+    ModLog(L"Reset validated BatMeter image 0x%08X/0x%08X Battery icon lists at %u DPI after arming resource redirection",
+           timestamp, sizeOfImage, dpi);
+    return true;
+}
+
+bool PrepareLegacyBatteryResourceTheme() {
+    if (GetLegacyBatteryResourceDllPathSetting().empty()) {
+        return true;
+    }
+
+    g_legacyBatteryThemeReady.store(false, std::memory_order_release);
+    if (!LoadLegacyBatteryResourceDll() ||
+        !EnsureBatMeterBackendLoaded() ||
+        !EnsureLegacyBatteryResourceRedirectHook() ||
+        !ResetLegacyBatteryIconResourceCache()) {
+        ReleaseLegacyBatteryResourceDll();
+        return false;
+    }
+
+    g_legacyBatteryThemeReady.store(true, std::memory_order_release);
     return true;
 }
 
@@ -5453,6 +5810,8 @@ void SetPercentageLabelText(
         const std::wstring& value,
         bool featureEnabled);
 
+void UpdateLegacyBatteryIconOnUiThread();
+
 constexpr UINT kBatteryUiRefreshMessage = WM_APP + 0x431;
 constexpr UINT kBatteryUiPercentMessage = WM_APP + 0x432;
 constexpr wchar_t kBatteryUiBridgeClass[] =
@@ -5479,6 +5838,7 @@ void QueueBatteryPercentUiUpdate(BYTE percent) {
 }
 
 void ApplyBatteryPercentageToCurrentLabel(BYTE percent) {
+    UpdateLegacyBatteryIconOnUiThread();
     auto label = g_batteryPercentText.get();
     if (!label) {
         return;
@@ -5674,7 +6034,11 @@ HWND EnsureBatteryUiBridgeWindow() {
 constexpr UINT_PTR kBatteryRefreshTimerId = 1;
 
 void HandleBatteryEventAfterDebounce() {
-    if (g_showBatteryPercentage.load(std::memory_order_relaxed)) {
+    if (g_showBatteryPercentage.load(std::memory_order_relaxed) ||
+        HasLegacyBatteryResourceDll()) {
+        if (HasLegacyBatteryResourceDll()) {
+            RefreshClassicBatteryStateFromCache();
+        }
         SYSTEM_POWER_STATUS status{};
         if (GetSystemPowerStatus(&status)) {
             QueueBatteryPercentUiUpdate(status.BatteryLifePercent);
@@ -5709,6 +6073,7 @@ LRESULT CALLBACK BatteryNotifyWndProc(
             wParam == PBT_POWERSETTINGCHANGE) {
             const bool needsBatteryEvent =
                 g_showBatteryPercentage.load(std::memory_order_relaxed) ||
+                HasLegacyBatteryResourceDll() ||
                 g_batteryFlyoutRefresh.load(std::memory_order_relaxed) ==
                     BatteryFlyoutRefreshMode::EventDriven;
             if (needsBatteryEvent) {
@@ -5821,6 +6186,7 @@ void EnsureBatteryNotificationWatcherStarted() {
     const bool needed =
         g_showBatteryButton.load(std::memory_order_relaxed) &&
         (g_showBatteryPercentage.load(std::memory_order_relaxed) ||
+         HasLegacyBatteryResourceDll() ||
          g_batteryFlyoutRefresh.load(std::memory_order_relaxed) ==
              BatteryFlyoutRefreshMode::EventDriven);
 
@@ -6432,6 +6798,7 @@ void AppendDword(std::vector<uint8_t>& out, DWORD value) {
 
 bool BuildSndVolGroupIco(UINT groupId,
                         SndVolResourceSource source,
+                        const std::wstring& resourcePathOverride,
                         std::vector<uint8_t>& icoBytes,
                         std::wstring* resourcePathOut = nullptr) {
     wchar_t windowsDir[MAX_PATH]{};
@@ -6458,15 +6825,17 @@ bool BuildSndVolGroupIco(UINT groupId,
     //   Open exactly the requested container. The caller generation-gates
     //   these diagnostic modes so DirectDll is only used where icons are
     //   embedded in the legacy DLL and DirectMun only where the MUN exists.
-    std::wstring resourcePath;
-    switch (source) {
-        case SndVolResourceSource::WindowsAutomatic:
-        case SndVolResourceSource::DirectDll:
-            resourcePath = dllPath;
-            break;
-        case SndVolResourceSource::DirectMun:
-            resourcePath = munPath;
-            break;
+    std::wstring resourcePath = resourcePathOverride;
+    if (resourcePath.empty()) {
+        switch (source) {
+            case SndVolResourceSource::WindowsAutomatic:
+            case SndVolResourceSource::DirectDll:
+                resourcePath = dllPath;
+                break;
+            case SndVolResourceSource::DirectMun:
+                resourcePath = munPath;
+                break;
+        }
     }
 
     HMODULE resourceModule = LoadLibraryExW(
@@ -6597,15 +6966,169 @@ bool BuildSndVolGroupIco(UINT groupId,
     return true;
 }
 
-Media::Imaging::BitmapImage LoadSndVolGroupBitmap(
-    UINT groupId,
-    SndVolResourceSource source) {
-    std::vector<uint8_t> icoBytes;
-    std::wstring resourcePath;
-    if (!BuildSndVolGroupIco(groupId, source, icoBytes, &resourcePath)) {
-        ModLog(L"Couldn't load SndVolSSO icon group %u using source mode %d",
-               groupId,
-               static_cast<int>(source));
+bool BuildIcoFromHIcon(HICON icon, std::vector<uint8_t>& icoBytes) {
+    if (!icon) {
+        return false;
+    }
+
+    ICONINFO iconInfo{};
+    if (!GetIconInfo(icon, &iconInfo)) {
+        return false;
+    }
+
+    struct IconBitmapGuard {
+        HBITMAP color = nullptr;
+        HBITMAP mask = nullptr;
+        ~IconBitmapGuard() {
+            if (color) DeleteObject(color);
+            if (mask) DeleteObject(mask);
+        }
+    } bitmapGuard{iconInfo.hbmColor, iconInfo.hbmMask};
+
+    BITMAP colorDescription{};
+    if (!iconInfo.hbmColor ||
+        GetObjectW(iconInfo.hbmColor, sizeof(colorDescription),
+                   &colorDescription) != sizeof(colorDescription) ||
+        colorDescription.bmWidth <= 0 || colorDescription.bmHeight <= 0 ||
+        colorDescription.bmWidth > 256 || colorDescription.bmHeight > 256) {
+        return false;
+    }
+
+    const DWORD width = static_cast<DWORD>(colorDescription.bmWidth);
+    const DWORD height = static_cast<DWORD>(colorDescription.bmHeight);
+    const DWORD pixelBytes = width * height * 4u;
+    const DWORD maskStride = ((width + 31u) / 32u) * 4u;
+    const DWORD maskBytes = maskStride * height;
+    std::vector<uint8_t> pixels(pixelBytes);
+    std::vector<uint8_t> maskBits(maskBytes, 0);
+
+    HDC screenDc = GetDC(nullptr);
+    if (!screenDc) {
+        return false;
+    }
+
+    BITMAPINFO pixelInfo{};
+    pixelInfo.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    pixelInfo.bmiHeader.biWidth = static_cast<LONG>(width);
+    pixelInfo.bmiHeader.biHeight = -static_cast<LONG>(height);
+    pixelInfo.bmiHeader.biPlanes = 1;
+    pixelInfo.bmiHeader.biBitCount = 32;
+    pixelInfo.bmiHeader.biCompression = BI_RGB;
+    const int pixelRows = GetDIBits(
+        screenDc, iconInfo.hbmColor, 0, height, pixels.data(),
+        &pixelInfo, DIB_RGB_COLORS);
+
+    bool maskAvailable = false;
+    if (iconInfo.hbmMask) {
+        struct OneBitBitmapInfo {
+            BITMAPINFOHEADER header;
+            RGBQUAD colors[2];
+        } oneBitInfo{};
+        oneBitInfo.header.biSize = sizeof(BITMAPINFOHEADER);
+        oneBitInfo.header.biWidth = static_cast<LONG>(width);
+        oneBitInfo.header.biHeight = -static_cast<LONG>(height);
+        oneBitInfo.header.biPlanes = 1;
+        oneBitInfo.header.biBitCount = 1;
+        oneBitInfo.header.biCompression = BI_RGB;
+        oneBitInfo.colors[0] = RGBQUAD{0, 0, 0, 0};
+        oneBitInfo.colors[1] = RGBQUAD{255, 255, 255, 0};
+        maskAvailable = GetDIBits(
+            screenDc, iconInfo.hbmMask, 0, height, maskBits.data(),
+            reinterpret_cast<BITMAPINFO*>(&oneBitInfo), DIB_RGB_COLORS) ==
+            static_cast<int>(height);
+    }
+    ReleaseDC(nullptr, screenDc);
+
+    if (pixelRows != static_cast<int>(height)) {
+        return false;
+    }
+
+    bool hasAlpha = false;
+    for (size_t i = 3; i < pixels.size(); i += 4) {
+        if (pixels[i] != 0) {
+            hasAlpha = true;
+            break;
+        }
+    }
+
+    if (!hasAlpha) {
+        for (DWORD y = 0; y < height; ++y) {
+            for (DWORD x = 0; x < width; ++x) {
+                bool transparent = false;
+                if (maskAvailable) {
+                    const DWORD row = y * maskStride;
+                    const uint8_t bit = static_cast<uint8_t>(0x80u >> (x & 7u));
+                    transparent = (maskBits[row + (x >> 3u)] & bit) != 0;
+                }
+                pixels[(y * width + x) * 4u + 3u] =
+                    transparent ? 0 : 255;
+            }
+        }
+        if (maskAvailable) {
+            maskBits.clear();
+            maskBits.resize(maskBytes, 0);
+        }
+    }
+
+    std::vector<uint8_t> bottomUpPixels(pixelBytes);
+    for (DWORD y = 0; y < height; ++y) {
+        CopyMemory(
+            bottomUpPixels.data() +
+                static_cast<size_t>(height - 1u - y) * width * 4u,
+            pixels.data() + static_cast<size_t>(y) * width * 4u,
+            static_cast<size_t>(width) * 4u);
+    }
+
+    std::vector<uint8_t> bottomUpMask(maskBytes, 0);
+    if (maskAvailable && hasAlpha) {
+        for (DWORD y = 0; y < height; ++y) {
+            CopyMemory(
+                bottomUpMask.data() +
+                    static_cast<size_t>(height - 1u - y) * maskStride,
+                maskBits.data() + static_cast<size_t>(y) * maskStride,
+                maskStride);
+        }
+    }
+
+    constexpr DWORD directorySize = 22;
+    const DWORD dibSize = sizeof(BITMAPINFOHEADER) + pixelBytes + maskBytes;
+    const DWORD totalSize = directorySize + dibSize;
+    icoBytes.clear();
+    icoBytes.reserve(totalSize);
+    AppendWord(icoBytes, 0);
+    AppendWord(icoBytes, 1);
+    AppendWord(icoBytes, 1);
+    icoBytes.push_back(width >= 256 ? 0 : static_cast<uint8_t>(width));
+    icoBytes.push_back(height >= 256 ? 0 : static_cast<uint8_t>(height));
+    icoBytes.push_back(0);
+    icoBytes.push_back(0);
+    AppendWord(icoBytes, 1);
+    AppendWord(icoBytes, 32);
+    AppendDword(icoBytes, dibSize);
+    AppendDword(icoBytes, directorySize);
+
+    AppendDword(icoBytes, sizeof(BITMAPINFOHEADER));
+    AppendDword(icoBytes, width);
+    AppendDword(icoBytes, height * 2u);
+    AppendWord(icoBytes, 1);
+    AppendWord(icoBytes, 32);
+    AppendDword(icoBytes, BI_RGB);
+    AppendDword(icoBytes, pixelBytes + maskBytes);
+    AppendDword(icoBytes, 0);
+    AppendDword(icoBytes, 0);
+    AppendDword(icoBytes, 0);
+    AppendDword(icoBytes, 0);
+    icoBytes.insert(icoBytes.end(),
+                    bottomUpPixels.begin(), bottomUpPixels.end());
+    icoBytes.insert(icoBytes.end(),
+                    bottomUpMask.begin(), bottomUpMask.end());
+    return icoBytes.size() == totalSize;
+}
+
+Media::Imaging::BitmapImage BitmapImageFromIcoBytes(
+        const std::vector<uint8_t>& icoBytes,
+        PCWSTR description) {
+    if (icoBytes.empty()) {
         return nullptr;
     }
 
@@ -6613,7 +7136,6 @@ Media::Imaging::BitmapImage LoadSndVolGroupBitmap(
     if (!memory) {
         return nullptr;
     }
-
     void* bytes = GlobalLock(memory);
     if (!bytes) {
         GlobalFree(memory);
@@ -6623,8 +7145,7 @@ Media::Imaging::BitmapImage LoadSndVolGroupBitmap(
     GlobalUnlock(memory);
 
     WRL::ComPtr<IStream> stream;
-    HRESULT hr =
-        CreateStreamOnHGlobal(memory, TRUE, stream.GetAddressOf());
+    HRESULT hr = CreateStreamOnHGlobal(memory, TRUE, stream.GetAddressOf());
     if (FAILED(hr)) {
         GlobalFree(memory);
         return nullptr;
@@ -6649,45 +7170,190 @@ Media::Imaging::BitmapImage LoadSndVolGroupBitmap(
 
     const auto winrtIid =
         winrt::guid_of<Streams::IRandomAccessStream>();
-    const GUID& iid =
-        reinterpret_cast<const GUID&>(winrtIid);
-
+    const GUID& iid = reinterpret_cast<const GUID&>(winrtIid);
     void* randomAccessRaw = nullptr;
-    hr = createRandomAccessStream(
-        stream.Get(), 0, iid, &randomAccessRaw);
+    hr = createRandomAccessStream(stream.Get(), 0, iid, &randomAccessRaw);
     if (FAILED(hr) || !randomAccessRaw) {
-        ModLog(
-            L"CreateRandomAccessStreamOverStream failed for "
-            L"SndVolSSO group %u: 0x%08X",
-            groupId,
-            static_cast<unsigned>(hr));
+        ModLog(L"CreateRandomAccessStreamOverStream failed for %s: 0x%08X",
+               description ? description : L"icon image",
+               static_cast<unsigned>(hr));
         return nullptr;
     }
 
     Streams::IRandomAccessStream randomAccessStream{
         randomAccessRaw, winrt::take_ownership_from_abi};
-
     try {
         Media::Imaging::BitmapImage bitmap;
         bitmap.SetSource(randomAccessStream);
-        ModLog(L"Loaded native SndVolSSO icon group %u from %s",
-               groupId,
-               resourcePath.c_str());
         return bitmap;
     } catch (const winrt::hresult_error& e) {
-        ModLog(
-            L"BitmapImage::SetSource failed for SndVolSSO group %u: "
-            L"0x%08X %s",
-            groupId,
-            static_cast<unsigned>(e.code().value),
-            e.message().c_str());
+        ModLog(L"BitmapImage::SetSource failed for %s: 0x%08X %s",
+               description ? description : L"icon image",
+               static_cast<unsigned>(e.code().value),
+               e.message().c_str());
     } catch (...) {
-        ModLog(
-            L"BitmapImage::SetSource failed for SndVolSSO group %u",
-            groupId);
+        ModLog(L"BitmapImage::SetSource failed for %s",
+               description ? description : L"icon image");
+    }
+    return nullptr;
+}
+
+Media::Imaging::BitmapImage LoadSndVolGroupBitmap(
+    UINT groupId,
+    SndVolResourceSource source,
+    const std::wstring& resourcePathOverride) {
+    std::vector<uint8_t> icoBytes;
+    std::wstring resourcePath;
+    if (!BuildSndVolGroupIco(
+            groupId, source, resourcePathOverride, icoBytes, &resourcePath)) {
+        ModLog(L"Couldn't load SndVolSSO icon group %u using source mode %d",
+               groupId,
+               static_cast<int>(source));
+        return nullptr;
+    }
+    auto bitmap = BitmapImageFromIcoBytes(
+        icoBytes, L"SndVolSSO icon group");
+    if (bitmap) {
+        ModLog(L"Loaded SndVolSSO icon group %u from %s",
+               groupId, resourcePath.c_str());
+    }
+    return bitmap;
+}
+
+Media::Imaging::BitmapImage LoadLegacyBatteryIconBitmap(
+        UINT iconPixelSize) {
+    if (!HasLegacyBatteryResourceDll() ||
+        !EnsureBatMeterBackendLoaded()) {
+        return nullptr;
     }
 
-    return nullptr;
+    void* target = g_getBatteryImmersiveIconTarget.load(
+        std::memory_order_acquire);
+    if (!target) {
+        ModLog(L"Legacy Battery icon unavailable: BatMeter lacks GetBatteryImmersiveIcon");
+        return nullptr;
+    }
+
+    using GetBatteryImmersiveIcon_t =
+        HRESULT(WINAPI*)(void*, UINT, UINT, UINT, HICON*);
+    auto getBatteryImmersiveIcon =
+        reinterpret_cast<GetBatteryImmersiveIcon_t>(target);
+
+    SYSTEM_POWER_STATUS powerStatus{};
+    const bool havePowerStatus = GetSystemPowerStatus(&powerStatus) != FALSE;
+    const bool batteryPresent =
+        havePowerStatus && powerStatus.BatteryFlag != 255 &&
+        (powerStatus.BatteryFlag & 0x80) == 0;
+    // Refresh the state cache without waiting for a device query. BatMeter's
+    // exported immersive icon helper then applies its own native state-to-icon
+    // mapping against the redirected bitmap resources.
+    RefreshClassicBatteryStateFromCache();
+    const UINT renderFlags = batteryPresent ? 0x40u : 0x80u;
+
+    // stobject!g_bs is resolved by a background thread and can still be
+    // unresolved, or stay unresolved without symbols. Never hand the private
+    // helper a null state: 10.0.26100.1 substitutes its own unprimed global,
+    // which would draw an icon for a battery nobody queried, and the other
+    // allow-listed images were not checked for null at all. Keep the native
+    // artwork until a real state exists.
+    void* batteryState =
+        g_stobjectBatteryState.load(std::memory_order_acquire);
+    if (!batteryState) {
+        return nullptr;
+    }
+
+    HICON icon = nullptr;
+    const HRESULT hr = getBatteryImmersiveIcon(
+        batteryState,
+        iconPixelSize,
+        iconPixelSize,
+        renderFlags,
+        &icon);
+    if (FAILED(hr) || !icon) {
+        ModLog(L"GetBatteryImmersiveIcon failed for legacy resource source: 0x%08X",
+               static_cast<unsigned>(hr));
+        if (icon) {
+            DestroyIcon(icon);
+        }
+        return nullptr;
+    }
+
+    std::vector<uint8_t> icoBytes;
+    const bool built = BuildIcoFromHIcon(icon, icoBytes);
+    DestroyIcon(icon);
+    if (!built) {
+        ModLog(L"Couldn't convert legacy BatMeter HICON into a XAML bitmap source");
+        return nullptr;
+    }
+
+    return BitmapImageFromIcoBytes(
+        icoBytes, L"legacy BatMeter Battery icon");
+}
+
+void UpdateLegacyBatteryIconOnUiThread() {
+    Controls::Image legacyImage{nullptr};
+    Controls::Image nativeImage{nullptr};
+    AcquireSRWLockShared(&g_batteryIconTargetsLock);
+    legacyImage = g_legacyBatteryIconImage.get();
+    nativeImage = g_nativeBatteryIconImage.get();
+    ReleaseSRWLockShared(&g_batteryIconTargetsLock);
+
+    if (!legacyImage || !HasLegacyBatteryResourceDll()) {
+        return;
+    }
+
+    const UINT iconPixelSize =
+        g_batteryIconPixelSize.load(std::memory_order_relaxed);
+    auto bitmap = LoadLegacyBatteryIconBitmap(iconPixelSize);
+    if (!bitmap) {
+        try {
+            legacyImage.Visibility(Visibility::Collapsed);
+            if (nativeImage) {
+                nativeImage.Visibility(Visibility::Visible);
+            }
+        } catch (...) {
+        }
+        return;
+    }
+
+    try {
+        legacyImage.Source(bitmap);
+        legacyImage.Visibility(Visibility::Visible);
+        if (nativeImage) {
+            nativeImage.Visibility(Visibility::Collapsed);
+        }
+    } catch (...) {
+    }
+}
+
+void ClearLegacyBatteryIconImages(
+        Controls::Image const& nativeImage,
+        Controls::Image const& legacyImage) {
+    AcquireSRWLockExclusive(&g_batteryIconTargetsLock);
+    auto activeLegacy = g_legacyBatteryIconImage.get();
+    if (!legacyImage || !activeLegacy ||
+        winrt::get_abi(activeLegacy) == winrt::get_abi(legacyImage)) {
+        auto activeNative = g_nativeBatteryIconImage.get();
+        if (!nativeImage || !activeNative ||
+            winrt::get_abi(activeNative) == winrt::get_abi(nativeImage)) {
+            g_legacyBatteryIconImage = {};
+            g_nativeBatteryIconImage = {};
+        }
+    }
+    ReleaseSRWLockExclusive(&g_batteryIconTargetsLock);
+}
+
+void SetLegacyBatteryIconImages(
+        Controls::Image const& nativeImage,
+        Controls::Image const& legacyImage) {
+    AcquireSRWLockExclusive(&g_batteryIconTargetsLock);
+    g_nativeBatteryIconImage = nativeImage
+        ? winrt::make_weak(nativeImage)
+        : winrt::weak_ref<Controls::Image>{};
+    g_legacyBatteryIconImage = legacyImage
+        ? winrt::make_weak(legacyImage)
+        : winrt::weak_ref<Controls::Image>{};
+    ReleaseSRWLockExclusive(&g_batteryIconTargetsLock);
 }
 
 struct NativeSndVolVisuals {
@@ -10236,11 +10902,21 @@ struct NativeElementSnapshot {
     bool restoreImeVisualOffset = false;
 };
 
+struct GridPositionSnapshot {
+    HorizontalAlignment alignment = HorizontalAlignment::Stretch;
+    double width = std::numeric_limits<double>::quiet_NaN();
+    double minWidth = 0.0;
+    double maxWidth = std::numeric_limits<double>::infinity();
+    HorizontalAlignment appliedAlignment = HorizontalAlignment::Stretch;
+    bool restore = false;
+};
+
 struct InjectionSession {
     winrt::weak_ref<Controls::UserControl> owner;
     winrt::weak_ref<Controls::Grid> grid;
     DWORD xamlThreadId = 0;
     void* ownerIdentity = nullptr;
+    GridPositionSnapshot stripPosition;
     uint32_t originalColumnCount = 0;
     std::vector<ColumnSizingSnapshot> originalColumns;
     std::vector<NativeElementSnapshot> nativeElements;
@@ -10248,6 +10924,8 @@ struct InjectionSession {
     Controls::Button batteryButton{nullptr};
     Controls::Button volumeButton{nullptr};
     Controls::Button clockButton{nullptr};
+    Controls::Image nativeBatteryIconImage{nullptr};
+    Controls::Image legacyBatteryIconImage{nullptr};
     event_token batteryClickToken{};
     event_token volumeClickToken{};
     event_token clockClickToken{};
@@ -11720,7 +12398,27 @@ void CleanupInjectionSession(
         session->clockClickAttached = false;
     }
 
+    ClearLegacyBatteryIconImages(
+        session->nativeBatteryIconImage,
+        session->legacyBatteryIconImage);
+
     if (restoreLayout && grid) {
+        if (session->stripPosition.restore) {
+            try {
+                if (grid.HorizontalAlignment() ==
+                    session->stripPosition.appliedAlignment) {
+                    grid.HorizontalAlignment(
+                        session->stripPosition.alignment);
+                    grid.Width(session->stripPosition.width);
+                    grid.MinWidth(session->stripPosition.minWidth);
+                    grid.MaxWidth(session->stripPosition.maxWidth);
+                }
+            } catch (...) {
+                ModLog(L"Hot-unload: couldn't restore native system strip position");
+            }
+            session->stripPosition.restore = false;
+        }
+
         try {
             auto children = grid.Children();
             auto removeInjected = [&](Controls::Button const& button) {
@@ -11801,6 +12499,8 @@ void CleanupInjectionSession(
     session->batteryButton = nullptr;
     session->volumeButton = nullptr;
     session->clockButton = nullptr;
+    session->nativeBatteryIconImage = nullptr;
+    session->legacyBatteryIconImage = nullptr;
     session->nativeElements.clear();
     session->originalColumns.clear();
 
@@ -12046,6 +12746,16 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
                 break;
         }
 
+        const std::wstring legacyVolumeResourceFilePath =
+            GetLegacyVolumeResourceFilePathSetting();
+        if (!legacyVolumeResourceFilePath.empty()) {
+            // A custom file path always selects the resource renderer, even
+            // when the current Windows generation normally uses a font glyph.
+            // The source is opened later as a data file; its code is not run.
+            useSndVolResources = true;
+            sndVolSource = SndVolResourceSource::WindowsAutomatic;
+        }
+
         // MDL2 has no exact single-color equivalent of Win10's multicolor
         // red-X no-endpoint artwork. Fluent does have VolumeDisabled U+EA85.
         const wchar_t noEndpointGlyph = useFluentDisabledGlyph
@@ -12108,6 +12818,42 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         batteryImage.Width(batteryIconSize);
         batteryImage.Height(batteryIconSize);
         ModLog(L"Battery visual size selected: %.1f DIP", batteryIconSize);
+        UINT batteryIconDpi = 96;
+        HMODULE user32ForBatteryIcon = GetModuleHandleW(L"user32.dll");
+        auto getDpiForSystemForBatteryIcon = user32ForBatteryIcon
+            ? reinterpret_cast<UINT(WINAPI*)()>(
+                  GetProcAddress(user32ForBatteryIcon, "GetDpiForSystem"))
+            : nullptr;
+        if (getDpiForSystemForBatteryIcon) {
+            const UINT systemDpi = getDpiForSystemForBatteryIcon();
+            if (systemDpi >= 48 && systemDpi <= 960) {
+                batteryIconDpi = systemDpi;
+            }
+        }
+        g_batteryIconPixelSize.store(
+            static_cast<UINT>(std::max(
+                1, MulDiv(static_cast<int>(std::lround(batteryIconSize)),
+                          static_cast<int>(batteryIconDpi), 96))),
+            std::memory_order_relaxed);
+
+        Controls::Image legacyBatteryIconImage;
+        legacyBatteryIconImage.HorizontalAlignment(
+            HorizontalAlignment::Center);
+        legacyBatteryIconImage.VerticalAlignment(
+            VerticalAlignment::Center);
+        legacyBatteryIconImage.Stretch(Media::Stretch::Uniform);
+        legacyBatteryIconImage.Width(batteryIconSize);
+        legacyBatteryIconImage.Height(batteryIconSize);
+        legacyBatteryIconImage.IsHitTestVisible(false);
+        legacyBatteryIconImage.Visibility(Visibility::Collapsed);
+
+        Controls::Grid batteryIconHost;
+        batteryIconHost.Width(batteryIconSize);
+        batteryIconHost.Height(batteryIconSize);
+        batteryIconHost.HorizontalAlignment(HorizontalAlignment::Center);
+        batteryIconHost.VerticalAlignment(VerticalAlignment::Center);
+        batteryIconHost.Children().Append(batteryImage);
+        batteryIconHost.Children().Append(legacyBatteryIconImage);
 
         try {
             auto dataContext = userControl.DataContext();
@@ -12278,9 +13024,9 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         batteryVisual.VerticalAlignment(VerticalAlignment::Center);
         if (batteryPercentagePosition == PercentagePosition::Left) {
             batteryVisual.Children().Append(batteryPercentText);
-            batteryVisual.Children().Append(batteryImage);
+            batteryVisual.Children().Append(batteryIconHost);
         } else {
-            batteryVisual.Children().Append(batteryImage);
+            batteryVisual.Children().Append(batteryIconHost);
             batteryVisual.Children().Append(batteryPercentText);
         }
 
@@ -12380,12 +13126,24 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
 
         NativeSndVolVisuals nativeSndVol{};
         if (useSndVolResources) {
-            nativeSndVol.muted = LoadSndVolGroupBitmap(kSndVolGroupMute, sndVolSource);
-            nativeSndVol.zero = LoadSndVolGroupBitmap(kSndVolGroup0, sndVolSource);
-            nativeSndVol.low = LoadSndVolGroupBitmap(kSndVolGroup1, sndVolSource);
-            nativeSndVol.medium = LoadSndVolGroupBitmap(kSndVolGroup2, sndVolSource);
-            nativeSndVol.high = LoadSndVolGroupBitmap(kSndVolGroup3, sndVolSource);
-            nativeSndVol.noEndpoint = LoadSndVolGroupBitmap(kSndVolGroupNoEndpoint, sndVolSource);
+            nativeSndVol.muted = LoadSndVolGroupBitmap(
+                kSndVolGroupMute, sndVolSource,
+                legacyVolumeResourceFilePath);
+            nativeSndVol.zero = LoadSndVolGroupBitmap(
+                kSndVolGroup0, sndVolSource,
+                legacyVolumeResourceFilePath);
+            nativeSndVol.low = LoadSndVolGroupBitmap(
+                kSndVolGroup1, sndVolSource,
+                legacyVolumeResourceFilePath);
+            nativeSndVol.medium = LoadSndVolGroupBitmap(
+                kSndVolGroup2, sndVolSource,
+                legacyVolumeResourceFilePath);
+            nativeSndVol.high = LoadSndVolGroupBitmap(
+                kSndVolGroup3, sndVolSource,
+                legacyVolumeResourceFilePath);
+            nativeSndVol.noEndpoint = LoadSndVolGroupBitmap(
+                kSndVolGroupNoEndpoint, sndVolSource,
+                legacyVolumeResourceFilePath);
 
             if (nativeSndVol.muted && nativeSndVol.zero &&
                 nativeSndVol.low && nativeSndVol.medium &&
@@ -12566,12 +13324,22 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         session->xamlThreadId = GetCurrentThreadId();
         session->ownerIdentity =
             reinterpret_cast<void*>(winrt::get_abi(userControl));
+        try {
+            session->stripPosition.alignment =
+                parentGrid.HorizontalAlignment();
+            session->stripPosition.width = parentGrid.Width();
+            session->stripPosition.minWidth = parentGrid.MinWidth();
+            session->stripPosition.maxWidth = parentGrid.MaxWidth();
+        } catch (...) {
+        }
         session->active.store(true, std::memory_order_release);
         session->originalColumnCount = columnCount;
         session->originalColumns = originalColumnSizing;
         session->batteryButton = batteryButton;
         session->volumeButton = volumeButton;
         session->clockButton = clockButton;
+        session->nativeBatteryIconImage = batteryImage;
+        session->legacyBatteryIconImage = legacyBatteryIconImage;
         session->batteryClickToken = batteryClickToken;
         session->volumeClickToken = volumeClickToken;
         session->clockClickToken = clockClickToken;
@@ -12623,6 +13391,48 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         }
 
         TrackInjectionSession(session);
+        const auto stripPosition =
+            g_systemStripPosition.load(std::memory_order_relaxed);
+        try {
+            HorizontalAlignment requestedAlignment =
+                session->stripPosition.alignment;
+            switch (stripPosition) {
+                case SystemStripPosition::Native:
+                    break;
+                case SystemStripPosition::Left:
+                    requestedAlignment = HorizontalAlignment::Left;
+                    break;
+                case SystemStripPosition::Center:
+                    requestedAlignment = HorizontalAlignment::Center;
+                    break;
+                case SystemStripPosition::Right:
+                    requestedAlignment = HorizontalAlignment::Right;
+                    break;
+            }
+
+            if (stripPosition != SystemStripPosition::Native) {
+                parentGrid.HorizontalAlignment(requestedAlignment);
+                parentGrid.Width(std::numeric_limits<double>::quiet_NaN());
+                parentGrid.MinWidth(0.0);
+                parentGrid.MaxWidth(std::numeric_limits<double>::infinity());
+                session->stripPosition.appliedAlignment = requestedAlignment;
+                session->stripPosition.restore = true;
+                ModLog(L"System strip horizontal alignment set to %s",
+                       SystemStripPositionName(stripPosition));
+            }
+        } catch (...) {
+            try {
+                parentGrid.HorizontalAlignment(
+                    session->stripPosition.alignment);
+                parentGrid.Width(session->stripPosition.width);
+                parentGrid.MinWidth(session->stripPosition.minWidth);
+                parentGrid.MaxWidth(session->stripPosition.maxWidth);
+            } catch (...) {
+            }
+            session->stripPosition.restore = false;
+            ModLog(L"System strip alignment failed; retaining the native position");
+        }
+
         try {
             auto weakSession = std::weak_ptr<InjectionSession>(session);
             session->ownerUnloadedToken = userControl.Unloaded(
@@ -13136,6 +13946,13 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         }
 
         if (!orderedIndices.empty()) {
+            if (showBattery && HasLegacyBatteryResourceDll()) {
+                SetLegacyBatteryIconImages(
+                    batteryImage, legacyBatteryIconImage);
+                EnsureBatteryUiBridgeWindow();
+                UpdateLegacyBatteryIconOnUiThread();
+            }
+
             ModLog(L"Inserted configurable Battery/Volume/Clock controls; battery=%d volume=%d clock=%d visible system strip spans cols=%d..%d",
                    showBattery ? 1 : 0,
                    showVolume ? 1 : 0,
@@ -26793,7 +27610,12 @@ BOOL Wh_ModInit() {
     g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!g_stopEvent) {
         ModLog(L"CreateEvent failed: %lu", GetLastError());
+        ReleaseLegacyBatteryResourceDll();
         return FALSE;
+    }
+
+    if (!PrepareLegacyBatteryResourceTheme()) {
+        ModLog(L"WARNING: the configured legacy BatMeter resource source wasn't validated; using the native Battery icon");
     }
 
     if (!UserStatus::Initialize()) {
@@ -26838,6 +27660,9 @@ BOOL Wh_ModInit() {
 
         UserStatus::BeforeUninit();
         UserStatus::Uninitialize();
+
+        ReleaseLegacyBatteryResourceDll();
+        g_legacyBatteryThemeReady.store(false, std::memory_order_release);
 
         CloseHandle(g_stopEvent);
         g_stopEvent = nullptr;
@@ -27017,4 +27842,7 @@ void Wh_ModUninit() {
         CloseHandle(g_stopEvent);
         g_stopEvent = nullptr;
     }
+
+    ReleaseLegacyBatteryResourceDll();
+    g_legacyBatteryThemeReady.store(false, std::memory_order_release);
 }
