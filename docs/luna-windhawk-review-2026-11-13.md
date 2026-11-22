@@ -535,12 +535,14 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   the relay is alive the mouse-hook path stands down. Verified 22:26-22:28 on
   the elevated Claude window: hand-off relayed, drag started every time, but
   some drags received no moves: the drag's picture (`ImmersiveDragVisual`,
-  band 7) sits over the catcher (band 1) and is hit-tested. The build after
-  that (not installed: the PC was locked) creates the catcher in band 7 with
-  `CreateWindowInBand`, raises it once the drag starts, forwards the cursor
+  band 7) sits over the catcher (band 1) and is hit-tested. The next build
+  creates the catcher in band 7 with `CreateWindowInBand` (accepted in the
+  shell's Explorer), raises it once the drag starts, forwards the cursor
   every 10 ms when no move arrived, and puts it away as soon as the drag
-  window finishes. Side borders (types 3/4, split-view resize) are relayed but
-  not acted on yet (TM12).
+  window finishes. Compiled by the user 04:50 on November 23; three elevated
+  drags right after (Windhawk's editor twice, Claude once) got 17, 113 and 76
+  moves, longest gap 16-141 ms, and ended at the release (log). Side borders
+  (types 3/4, split-view resize) are relayed but not acted on yet (TM12).
 - **TM16, implemented in 0.4.8, test pending.** A second display. Windows 10 22H2 allowed Tablet Mode only
   with exactly one display attached to the desktop
   (`TabletModeController::ComputeTabletModeAvailability`:
