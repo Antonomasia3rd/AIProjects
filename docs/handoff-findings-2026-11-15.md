@@ -65,6 +65,9 @@ Environment facts that are not in the repository:
   `LogonUITweaksResources/`), `docs/luna-windhawk-review-2026-11-13.md`,
   `docs/soft-lock-screen-native-path-audit.md`, and three stray object files in
   the repository root (`DIA2Dump.obj`, `PrintSymbol.obj`, `regs.obj`).
+  November 22: the Windhawk work and review were committed with the user's
+  go-ahead (`fc5bdbe`), and the audit note was folded into the review's
+  soft-lock section.
 - The machine runs DesktopStub 27.0.0.8 from `DesktopStub\build` (the `40cfcad`
   code). The registered package still says 27.0.0.5; the host rewrites the
   manifest version itself. Backups of earlier payloads are under `artifacts\`.
