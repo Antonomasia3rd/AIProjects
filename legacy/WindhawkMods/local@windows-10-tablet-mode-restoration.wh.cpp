@@ -2,7 +2,7 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.4.6
+// @version         0.4.7
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
@@ -15,6 +15,18 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.4.7: dragging a window's title bar with the mouse starts the Tablet Mode
+drag. 0.4.5 called TabletModeViewManager::MoveSizeAttempted, which opens the
+arrangement view but expects win32k to move the mouse input to Explorer, as
+Windows 10 did; on 26200 nothing appeared. A drag from the caption, top edge
+or a top corner of a marked window now calls TabletModeViewManager::StartDrag
+at the cursor, the call the working top-edge mouse drag makes, which creates
+the mouse input handler that follows the pointer. That handler takes the
+foreground and mouse capture, which Windows only allows the process that got
+the press; as Windows 10 moved the dragged window's input to the shell,
+Explorer shares the app's input queue for the length of that call (not when
+the app is not responding). Side-edge drags are unchanged.
 
 v0.4.6: Explorer no longer hangs after the split-view "choose a side"
 prompt. Windows 11's snap groups (TaskGroupManager) update the Alt+Tab and
@@ -1667,13 +1679,26 @@ DWORD WINAPI TabletMoveSizeThreadProc(void*) {
 // TabletModeViewManager::MoveSizeAttempted. On 26200 win32k reports the
 // delegation to DWM only, and TabletModeViewManagerProxy::MoveSizeAttempted
 // returns E_NOTIMPL, so a marked window just stays put. For a mouse drag that
-// starts on the caption or an edge of a marked window, the mod calls the real
-// TabletModeViewManager::MoveSizeAttempted on the view manager's thread.
-// Touch drags keep Windows' own top-edge path.
+// starts on the caption or an edge of a marked window, the mod starts the
+// Tablet Mode drag itself on the view manager's thread. Touch drags keep
+// Windows' own top-edge path.
+//
+// Moves (caption, top edge, top corners: types 2, 5, 6, 7) go through
+// TabletModeViewManager::StartDrag(POINT), the call the working top-edge
+// mouse drag makes (CTitleBarInvoker::v_StartDrag, slot 9 of the interface at
+// object + 0x68). It picks the app under the point (PtInRect against the app
+// layout) and creates a TabletModeInputHandler with mouse source 1 that
+// follows the mouse itself. MoveSizeAttempted(view, 2), used in 0.4.5, opens
+// the same arrangement view without that handler, because Windows 10 also
+// moved the mouse input to Explorer; on 26200 nothing appeared. Side edges
+// (types 3 and 4) still call MoveSizeAttempted.
 // ---------------------------------------------------------------------------
 constexpr DWORD kTabletViewManagerMoveSizeVtableRva = 0x7277A0;
 constexpr ptrdiff_t kTabletViewManagerMoveSizeInterfaceOffset = 0x58;
 constexpr int kTabletViewManagerMoveSizeSlot = 3;
+constexpr DWORD kTabletViewManagerDragVtableRva = 0x727718;
+constexpr ptrdiff_t kTabletViewManagerDragInterfaceOffset = 0x68;
+constexpr int kTabletViewManagerStartDragSlot = 9;
 constexpr int kApplicationViewCollectionGetViewForHwndSlot = 6;
 const GUID kIidApplicationViewCollection = {
     0x1841C6D7, 0x4F9D, 0x42C0,
@@ -1768,11 +1793,78 @@ void LogDragBridge(const wchar_t* format, ...) {
     Wh_Log(L"[tablet-dragbridge] %s", text);
 }
 
+bool IsTabletMoveType(int type) {
+    return type == 2 || type == 5 || type == 6 || type == 7;
+}
+
+// Runs on the view manager's thread. Starts the drag the top-edge mouse drag
+// starts, at the cursor, while the button that began it is still down.
+//
+// StartDrag's mouse input handler takes the foreground and mouse capture
+// (TabletModeInputHandler::TakeForeground is SetForegroundWindow). From the
+// top edge Explorer received the press, so win32k's CanForceForeground lets
+// it; from an app's title bar the app did, and the handler failed with
+// E_UNEXPECTED. Windows 10 moved the dragged window's input to the shell for
+// a delegated move (AdjustPwndPtiPqForDelegation). The equivalent here is to
+// share the foreground thread's input queue for the length of StartDrag.
+// A hung foreground window is left alone, so it cannot block this thread.
+void StartTabletMoveDrag(void* primary, HWND hwnd, int type) {
+    const int button = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+    if (!(GetAsyncKeyState(button) & 0x8000)) {
+        LogDragBridge(L"button released before the drag from hwnd=%p started", hwnd);
+        return;
+    }
+    HMODULE pcshell = GetModuleHandleW(L"twinui.pcshell.dll");
+    void* dragInterface =
+        static_cast<BYTE*>(primary) + kTabletViewManagerDragInterfaceOffset;
+    if (!pcshell || *reinterpret_cast<void**>(dragInterface) !=
+                        reinterpret_cast<BYTE*>(pcshell) +
+                            kTabletViewManagerDragVtableRva) {
+        LogDragBridge(L"drag interface vtable mismatch at %p; drag not started",
+                      dragInterface);
+        return;
+    }
+    POINT point{};
+    GetCursorPos(&point);
+
+    const DWORD self = GetCurrentThreadId();
+    const HWND foreground = GetForegroundWindow();
+    const DWORD foregroundThread =
+        foreground ? GetWindowThreadProcessId(foreground, nullptr) : 0;
+    bool attached = false;
+    if (foregroundThread && foregroundThread != self) {
+        if (IsHungAppWindow(foreground)) {
+            LogDragBridge(L"foreground %p is not responding; drag not started",
+                          foreground);
+            return;
+        }
+        attached = AttachThreadInput(self, foregroundThread, TRUE) != FALSE;
+        if (!attached) {
+            LogDragBridge(L"AttachThreadInput(%lu) failed: %lu", foregroundThread,
+                          GetLastError());
+        }
+    }
+
+    using StartDrag_t = HRESULT(__cdecl*)(void*, POINT);
+    auto startDrag = reinterpret_cast<StartDrag_t>(
+        (*reinterpret_cast<void***>(dragInterface))[kTabletViewManagerStartDragSlot]);
+    const HRESULT hr = startDrag(dragInterface, point);
+    if (attached) AttachThreadInput(self, foregroundThread, FALSE);
+    LogDragBridge(L"StartDrag hwnd=%p type=%d at (%ld,%ld) shared input=%d -> hr=0x%08X",
+                  hwnd, type, point.x, point.y, attached ? 1 : 0,
+                  static_cast<unsigned>(hr));
+}
+
 // Runs on the view manager's thread.
 void StartTabletDragOnViewManagerThread(HWND hwnd, int type) {
     void* primary = g_tabletViewManager.load();
     if (!primary || !IsTabletViewManagerObject(primary) || !IsWindow(hwnd)) {
         LogDragBridge(L"no view manager or window for hwnd=%p type=%d", hwnd, type);
+        return;
+    }
+
+    if (IsTabletMoveType(type)) {
+        StartTabletMoveDrag(primary, hwnd, type);
         return;
     }
 
