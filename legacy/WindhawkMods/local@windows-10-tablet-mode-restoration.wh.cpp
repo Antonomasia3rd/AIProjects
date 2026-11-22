@@ -2,7 +2,7 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.4.7
+// @version         0.4.8
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
@@ -15,6 +15,22 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.4.8: Windows 10's one-display rule. Windows 10 allowed Tablet Mode only
+with one display attached to the desktop (TabletModeController::
+GetConnectedMonitorCount, Duplicate counting as one): connecting another
+display switched to desktop mode, and disconnecting it switched back to
+Tablet Mode if that was why it had left. On 26200 the controller's display
+notifications are an empty stub, so Tablet Mode stayed on across displays.
+The mod now applies the rule, at startup and when displays change, without
+changing the mode remembered for "Use the mode from last time"; the optional
+tray icon and taskbar item cannot turn Tablet Mode on while it applies, as
+Windows 10's button could not. Setting: "Leave Tablet Mode while more than
+one display is connected" (on). Windows 10's notification is not reproduced.
+Also for title-bar drags: while the button is down the mouse hook hands every
+move to the drag's window as well (Windows 10 gave the shell all of the
+dragged window's mouse input), and delivers the button-up if that window did
+not get it; the log notes each drag window's moves and gaps.
 
 v0.4.7: dragging a window's title bar with the mouse starts the Tablet Mode
 drag. 0.4.5 called TabletModeViewManager::MoveSizeAttempted, which opens the
@@ -243,6 +259,9 @@ interfaces are validated only against the builds used during this project.
   - tablet: Switch to Tablet Mode
   - desktop: Stay in desktop mode
   - last: Use the mode from last time
+- oneDisplayOnly: true
+  $name: Leave Tablet Mode while more than one display is connected
+  $description: Windows 10 behaviour. Windows 10 allowed Tablet Mode only with one display (Duplicate counts as one) - extending to another display switched to desktop mode, and disconnecting it switched back to Tablet Mode. Windows 11's controller no longer does this. The notification Windows 10 showed is not reproduced.
 - publishTabletModeSignal: true
   $name: Tell apps when Tablet Mode is on
   $description: Publishes Windows 10's system-wide Tablet Mode state (WNF_TMCN_ISTABLETMODE) and its UserInteractionMode broadcast, so apps that ask UIViewSettings, such as Chrome, see touch mode as they did on Windows 10. Windows 11's controller no longer publishes it.
@@ -607,6 +626,7 @@ std::atomic<bool> g_restoreLegacyTitlebarMouseInvocationGate{true};
 std::atomic<bool> g_restoreTabletTitlebarOverlay{true};
 std::atomic<bool> g_restoreLegacyWindowManagementProfile{false};
 std::atomic<bool> g_tabletModeHandlesMoveSize{true};
+std::atomic<bool> g_oneDisplayOnly{true};
 std::atomic<bool> g_verbose{false};
 
 std::atomic<bool> g_afterInit{false};
@@ -1062,6 +1082,7 @@ void LoadSettings() {
     g_publishTabletModeSignal =
         Wh_GetIntSetting(L"publishTabletModeSignal") != 0;
     g_bypassAvailability = Wh_GetIntSetting(L"bypassAvailabilityGate") != 0;
+    g_oneDisplayOnly = Wh_GetIntSetting(L"oneDisplayOnly") != 0;
 
     int minAge = Wh_GetIntSetting(L"minimumExplorerAgeMs");
     if (minAge < 0) minAge = 0;
@@ -1728,6 +1749,26 @@ struct DragBridgePress {
 };
 DragBridgePress g_dragBridgePress;  // Bridge thread only.
 
+// The drag's window (TabletModeInputHandler's message-only window, which
+// holds mouse capture) while the button of a drag the bridge started is down.
+// Set on the view manager's thread, read by the mouse hook.
+std::atomic<HWND> g_bridgeDragWindow{nullptr};
+std::atomic<HWND> g_lastBridgedDragWindow{nullptr};
+// Set by the window procedure hook when a drag window gets its own button-up
+// or loses capture.
+std::atomic<HWND> g_dragWindowFinished{nullptr};
+std::atomic<bool> g_dragWindowProcHooked{false};
+std::atomic<unsigned long> g_forwardedDragMoves{0};
+constexpr ULONGLONG kForwardedMoveIntervalMs = 8;
+constexpr ULONGLONG kDragReleaseGraceMs = 250;
+struct PendingDragRelease {
+    HWND window = nullptr;
+    POINT point{};
+    ULONGLONG due = 0;
+};
+PendingDragRelease g_pendingDragRelease;   // Bridge thread only.
+ULONGLONG g_lastForwardedMoveTick = 0;     // Bridge thread only.
+
 using TabletViewManagerCtor_t = void*(__cdecl*)(void* pThis);
 using TabletViewManagerDtor_t = void(__cdecl*)(void* pThis);
 TabletViewManagerCtor_t TabletModeViewManager_Ctor_Original = nullptr;
@@ -1849,10 +1890,85 @@ void StartTabletMoveDrag(void* primary, HWND hwnd, int type) {
     auto startDrag = reinterpret_cast<StartDrag_t>(
         (*reinterpret_cast<void***>(dragInterface))[kTabletViewManagerStartDragSlot]);
     const HRESULT hr = startDrag(dragInterface, point);
+    // While the queues are shared, GetCapture returns the drag's window.
+    HWND dragWindow = nullptr;
+    if (SUCCEEDED(hr)) {
+        dragWindow = GetCapture();
+        if (dragWindow && GetWindowThreadProcessId(dragWindow, nullptr) != self) {
+            dragWindow = nullptr;
+        }
+    }
     if (attached) AttachThreadInput(self, foregroundThread, FALSE);
-    LogDragBridge(L"StartDrag hwnd=%p type=%d at (%ld,%ld) shared input=%d -> hr=0x%08X",
+    if (dragWindow) {
+        g_dragWindowFinished.store(nullptr, std::memory_order_release);
+        g_lastBridgedDragWindow.store(dragWindow, std::memory_order_release);
+        g_bridgeDragWindow.store(dragWindow, std::memory_order_release);
+    }
+    const HWND foregroundAfter = GetForegroundWindow();
+    LogDragBridge(L"StartDrag hwnd=%p type=%d at (%ld,%ld) shared input=%d -> hr=0x%08X; drag window %p, capture after %p, foreground %p thread %lu",
                   hwnd, type, point.x, point.y, attached ? 1 : 0,
-                  static_cast<unsigned>(hr));
+                  static_cast<unsigned>(hr), dragWindow, GetCapture(),
+                  foregroundAfter,
+                  foregroundAfter ? GetWindowThreadProcessId(foregroundAfter, nullptr) : 0);
+}
+
+// TabletModeInputHandler::v_WndProc, shared by identical-code folding with
+// DragInputHandler::v_WndProc: the mouse drag follows WM_MOUSEMOVE and drops
+// on WM_LBUTTONUP sent to its capture window. Records how each drag ended,
+// and how long the window went without a move, for the drag bridge.
+using DragInputHandlerWndProc_t = LRESULT(__cdecl*)(void* pThis, HWND hwnd,
+                                                    UINT message, WPARAM wParam,
+                                                    LPARAM lParam);
+DragInputHandlerWndProc_t TabletModeInputHandler_WndProc_Original = nullptr;
+struct DragWindowStats {
+    HWND window = nullptr;
+    unsigned moves = 0;
+    ULONGLONG lastMove = 0;
+    ULONGLONG longestGap = 0;
+    unsigned gapsLogged = 0;
+    bool ended = false;
+};
+DragWindowStats g_dragWindowStats;  // View manager thread only.
+
+LRESULT __cdecl TabletModeInputHandler_WndProc_Hook(void* pThis, HWND hwnd,
+                                                    UINT message, WPARAM wParam,
+                                                    LPARAM lParam) {
+    if (message == WM_MOUSEMOVE || message == WM_LBUTTONUP ||
+        message == WM_CAPTURECHANGED) {
+        DragWindowStats& stats = g_dragWindowStats;
+        if (stats.window != hwnd) {
+            stats = DragWindowStats{};
+            stats.window = hwnd;
+        }
+        const ULONGLONG now = GetTickCount64();
+        if (message == WM_MOUSEMOVE && !stats.ended) {
+            if (stats.moves) {
+                const ULONGLONG gap = now - stats.lastMove;
+                if (gap > stats.longestGap) stats.longestGap = gap;
+                if (gap >= 150 && stats.gapsLogged < 10) {
+                    ++stats.gapsLogged;
+                    LogDragBridge(L"drag window %p: no mouse move for %llu ms before move %u",
+                                  hwnd, gap, stats.moves + 1);
+                }
+            }
+            ++stats.moves;
+            stats.lastMove = now;
+        } else if (message != WM_MOUSEMOVE && !stats.ended) {
+            stats.ended = true;
+            g_dragWindowFinished.store(hwnd, std::memory_order_release);
+            LogDragBridge(L"drag window %p %s at (%d,%d) after %u moves, longest gap %llu ms, bridged=%d, forwarded moves so far %lu",
+                          hwnd,
+                          message == WM_LBUTTONUP ? L"got the button-up"
+                                                  : L"lost capture",
+                          static_cast<int>(static_cast<short>(LOWORD(lParam))),
+                          static_cast<int>(static_cast<short>(HIWORD(lParam))),
+                          stats.moves, stats.longestGap,
+                          g_lastBridgedDragWindow.load() == hwnd ? 1 : 0,
+                          g_forwardedDragMoves.load());
+        }
+    }
+    return TabletModeInputHandler_WndProc_Original(pThis, hwnd, message, wParam,
+                                                   lParam);
 }
 
 // Runs on the view manager's thread.
@@ -2041,6 +2157,20 @@ LRESULT CALLBACK DragBridgeMouseProc(int code, WPARAM wParam, LPARAM lParam) {
                 }
                 break;
             case WM_MOUSEMOVE:
+                // Windows 10 delivered the dragged window's mouse input to the
+                // shell for the whole move. Hand each move to the drag's
+                // window too, in case capture does not route it there.
+                if (HWND dragWindow =
+                        g_bridgeDragWindow.load(std::memory_order_acquire)) {
+                    const ULONGLONG now = GetTickCount64();
+                    if (now - g_lastForwardedMoveTick >= kForwardedMoveIntervalMs) {
+                        g_lastForwardedMoveTick = now;
+                        if (PostMessageW(dragWindow, WM_MOUSEMOVE, MK_LBUTTON,
+                                         MAKELPARAM(info->pt.x, info->pt.y))) {
+                            g_forwardedDragMoves.fetch_add(1, std::memory_order_relaxed);
+                        }
+                    }
+                }
                 if (press.active && !press.moved &&
                     (abs(info->pt.x - press.point.x) > GetSystemMetrics(SM_CXDRAG) ||
                      abs(info->pt.y - press.point.y) > GetSystemMetrics(SM_CYDRAG))) {
@@ -2050,10 +2180,33 @@ LRESULT CALLBACK DragBridgeMouseProc(int code, WPARAM wParam, LPARAM lParam) {
                 break;
             case WM_LBUTTONUP:
                 press.active = false;
+                if (HWND dragWindow = g_bridgeDragWindow.exchange(nullptr)) {
+                    g_pendingDragRelease.window = dragWindow;
+                    g_pendingDragRelease.point = info->pt;
+                    g_pendingDragRelease.due = GetTickCount64() + kDragReleaseGraceMs;
+                }
                 break;
         }
     }
     return CallNextHookEx(nullptr, code, wParam, lParam);
+}
+
+// Bridge thread. If the drag's window never saw the button-up, deliver it at
+// the point where the button went up, so the drop happens there.
+void DeliverPendingDragRelease() {
+    PendingDragRelease& pending = g_pendingDragRelease;
+    if (!pending.window || GetTickCount64() < pending.due) return;
+    const PendingDragRelease release = pending;
+    pending = PendingDragRelease{};
+    if (!g_dragWindowProcHooked.load(std::memory_order_acquire) ||
+        !IsWindow(release.window) ||
+        g_dragWindowFinished.load(std::memory_order_acquire) == release.window) {
+        return;
+    }
+    PostMessageW(release.window, WM_LBUTTONUP, 0,
+                 MAKELPARAM(release.point.x, release.point.y));
+    LogDragBridge(L"drag window %p missed the button-up; delivered it at (%ld,%ld)",
+                  release.window, release.point.x, release.point.y);
 }
 
 // Explorer creates its one TabletModeViewManager right after loading
@@ -2154,6 +2307,8 @@ DWORD WINAPI TabletDragBridgeThreadProc(void*) {
             UnhookWindowsHookEx(mouseHook);
             mouseHook = nullptr;
             g_dragBridgePress = DragBridgePress{};
+            g_bridgeDragWindow.store(nullptr, std::memory_order_release);
+            g_pendingDragRelease = PendingDragRelease{};
             Wh_Log(L"[tablet-dragbridge] mouse hook removed");
         }
         if (!g_tabletViewManager.load() && g_compatActive.load() &&
@@ -2177,6 +2332,7 @@ DWORD WINAPI TabletDragBridgeThreadProc(void*) {
                 DispatchMessageW(&msg);
             }
         }
+        DeliverPendingDragRelease();
     }
 
     if (mouseHook) UnhookWindowsHookEx(mouseHook);
@@ -2971,8 +3127,106 @@ int ReadControllerMode() {
     return mode;
 }
 
+// ---------------------------------------------------------------------------
+// Windows 10's one-display rule (TabletModeController, 22H2). Tablet Mode was
+// available only when GetConnectedMonitorCount() == 1, which counts the
+// EnumDisplayDevices entries attached to the desktop that are not mirroring
+// drivers (two displays in Extend count as two, Duplicate as one).
+// MonitorAdded and DisplaySettingsChange recomputed it, and
+// OnTabletModeAvailabiltyUpdated switched to desktop mode when it became
+// unavailable (ForceDesktopMode, reason 5, with a toast) and back to Tablet
+// Mode when it returned and the last change had been that one. On 26200 both
+// notifications are a `return 0` stub. The controller thread polls instead;
+// every function here runs on it. The toast is not reproduced.
+constexpr DWORD kDisplayPollMs = 750;
+bool g_leftTabletModeForDisplays = false;
+int g_displayCountSample = -1;
+int g_displayCountFailed = -1;
+
+int CountDesktopDisplays() {
+    int count = 0;
+    DISPLAY_DEVICEW device{};
+    device.cb = sizeof(device);
+    for (DWORD index = 0; EnumDisplayDevicesW(nullptr, index, &device, 0); ++index) {
+        if ((device.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) &&
+            !(device.StateFlags & DISPLAY_DEVICE_MIRRORING_DRIVER)) {
+            ++count;
+        }
+        device = DISPLAY_DEVICEW{};
+        device.cb = sizeof(device);
+    }
+    return count;
+}
+
+// A switch made for the rule keeps the mode remembered for "Use the mode from
+// last time", which is the user's choice.
+HRESULT ApplyModeKeepingLastMode(int mode) {
+    const int last = Wh_GetIntValue(kLastModeValue, -1);
+    const HRESULT hr = ApplyControllerMode(mode, true, true);
+    if (last == 0 || last == 1) {
+        Wh_SetIntValue(kLastModeValue, last);
+    } else {
+        Wh_DeleteValue(kLastModeValue);
+    }
+    NotifyTrayModeChanged();
+    return hr;
+}
+
+void CheckDisplayRule() {
+    if (!g_oneDisplayOnly.load(std::memory_order_relaxed)) {
+        g_leftTabletModeForDisplays = false;
+        return;
+    }
+    const int count = CountDesktopDisplays();
+    // Act on two equal readings, so a display that re-enumerates while it is
+    // being connected does not switch twice.
+    if (count != g_displayCountSample) {
+        g_displayCountSample = count;
+        g_displayCountFailed = -1;
+        return;
+    }
+    if (count == g_displayCountFailed) return;
+
+    if (count != 1) {
+        if (!TabletModeShownAsOn()) return;
+        Wh_Log(L"[tablet-display] %d displays attached to the desktop; leaving Tablet Mode, as Windows 10 did",
+               count);
+        const HRESULT hr = ApplyModeKeepingLastMode(0);
+        if (SUCCEEDED(hr)) {
+            g_leftTabletModeForDisplays = true;
+        } else {
+            g_displayCountFailed = count;
+            Wh_Log(L"[tablet-display] leaving Tablet Mode failed: 0x%08X",
+                   static_cast<unsigned>(hr));
+        }
+    } else if (g_leftTabletModeForDisplays) {
+        Wh_Log(L"[tablet-display] one display again; returning to Tablet Mode");
+        g_leftTabletModeForDisplays = false;
+        const HRESULT hr = ApplyModeKeepingLastMode(1);
+        if (FAILED(hr)) {
+            g_displayCountFailed = count;
+            Wh_Log(L"[tablet-display] returning to Tablet Mode failed: 0x%08X",
+                   static_cast<unsigned>(hr));
+        }
+    }
+}
+
 void ProcessToggleRequest() {
     const int target = TabletModeShownAsOn() ? 0 : 1;
+    if (target == 1 && g_oneDisplayOnly.load(std::memory_order_relaxed)) {
+        const int displays = CountDesktopDisplays();
+        if (displays != 1) {
+            // Windows 10 made Tablet Mode unavailable with more than one
+            // display; its Action Center button could not turn it on.
+            Wh_Log(L"[tablet-toggle] Tablet Mode is not available with %d displays (setting \"Leave Tablet Mode while more than one display is connected\")",
+                   displays);
+            g_togglePending.store(false, std::memory_order_release);
+            NotifyTrayModeChanged();
+            return;
+        }
+    }
+    // A switch the user asks for replaces one the display rule made.
+    g_leftTabletModeForDisplays = false;
     Wh_Log(L"[tablet-toggle] switching to %s",
            target == 1 ? L"Tablet Mode" : L"desktop mode");
     const HRESULT hr = ApplyControllerMode(target, true, true);
@@ -3017,6 +3271,20 @@ bool RunStartupTransition(int targetMode) {
                 target = ReadControllerMode();
                 if (target != 0 && target != 1) target = 0;
             }
+            // Windows 10 started in desktop mode while more than one display
+            // was connected, and switched to Tablet Mode when one was left.
+            bool startedForDisplays = false;
+            if (target == 1 && g_oneDisplayOnly.load(std::memory_order_relaxed)) {
+                const int displays = CountDesktopDisplays();
+                g_displayCountSample = displays;
+                if (displays != 1) {
+                    Wh_Log(L"[tablet-display] %d displays attached to the desktop at startup; starting in desktop mode, as Windows 10 did",
+                           displays);
+                    target = 0;
+                    startedForDisplays = true;
+                    g_leftTabletModeForDisplays = true;
+                }
+            }
 
             // A fresh Explorer can receive the Windhawk mod before
             // twinui.pcshell.dll is loaded. Give the serialized post-init
@@ -3036,7 +3304,8 @@ bool RunStartupTransition(int targetMode) {
                        GetModuleHandleW(L"twinui.pcshell.dll") ? 1 : 0);
             }
 
-            HRESULT hr = ApplyControllerMode(target, true, true);
+            HRESULT hr = startedForDisplays ? ApplyModeKeepingLastMode(target)
+                                            : ApplyControllerMode(target, true, true);
             if (SUCCEEDED(hr)) return true;
             if (!IsStartupTransientHr(hr)) {
                 Wh_Log(L"[tablet] SetMode failed with non-transient HRESULT 0x%08X; not retrying",
@@ -3080,12 +3349,20 @@ DWORD WINAPI ControllerThreadProc(void*) {
     if (!RunStartupTransition(target)) return 0;
     NotifyTrayModeChanged();
 
-    // Serve switch requests from the optional tray icon and taskbar menu item
-    // until the mod unloads. All transitions run on this one thread.
+    // Serve switch requests from the optional tray icon and taskbar menu item,
+    // and apply the one-display rule, until the mod unloads. All transitions
+    // run on this one thread.
     HANDLE waits[] = {g_stopEvent, g_toggleEvent};
     for (;;) {
+        const DWORD timeout =
+            g_oneDisplayOnly.load(std::memory_order_relaxed) ? kDisplayPollMs
+                                                             : INFINITE;
         const DWORD wait =
-            WaitForMultipleObjects(ARRAYSIZE(waits), waits, FALSE, INFINITE);
+            WaitForMultipleObjects(ARRAYSIZE(waits), waits, FALSE, timeout);
+        if (wait == WAIT_TIMEOUT) {
+            CheckDisplayRule();
+            continue;
+        }
         if (wait != WAIT_OBJECT_0 + 1 ||
             g_unloading.load(std::memory_order_acquire)) {
             return 0;
@@ -5791,18 +6068,21 @@ bool InstallTabletDragBridgeHooks() {
          reinterpret_cast<void*>(&TabletModeViewManager_Dtor_Hook),
          reinterpret_cast<void**>(&TabletModeViewManager_Dtor_Original),
          L"TabletModeViewManager::~TabletModeViewManager (drag bridge)", false},
+        {L"?v_WndProc@TabletModeInputHandler@@EEAA_JPEAUHWND__@@I_K_J@Z",
+         reinterpret_cast<void*>(&TabletModeInputHandler_WndProc_Hook),
+         reinterpret_cast<void**>(&TabletModeInputHandler_WndProc_Original),
+         L"TabletModeInputHandler::v_WndProc (drag bridge)", false},
     };
-    const size_t installed =
-        InstallExactHooks(pcshell, hooks, ARRAYSIZE(hooks), L"twinui.pcshell.dll");
+    InstallExactHooks(pcshell, hooks, ARRAYSIZE(hooks), L"twinui.pcshell.dll");
+    g_dragWindowProcHooked.store(hooks[2].installed, std::memory_order_release);
+    g_dragBridgeHooksQueued.store(true, std::memory_order_release);
     // Both or neither: the destructor hook is what keeps the pointer safe.
-    if (installed == ARRAYSIZE(hooks)) {
+    if (hooks[0].installed && hooks[1].installed) {
         g_dragBridgeLifetimeHooked.store(true, std::memory_order_release);
-        g_dragBridgeHooksQueued.store(true, std::memory_order_release);
         return true;
     }
-    Wh_Log(L"[tablet-dragbridge] view manager hooks not installed (%zu of %zu)",
-           installed, ARRAYSIZE(hooks));
-    g_dragBridgeHooksQueued.store(true, std::memory_order_release);
+    Wh_Log(L"[tablet-dragbridge] view manager hooks not installed (constructor %d, destructor %d)",
+           hooks[0].installed ? 1 : 0, hooks[1].installed ? 1 : 0);
     return false;
 }
 

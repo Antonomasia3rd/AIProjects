@@ -410,6 +410,14 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   window's input to the shell. Measured 17:23: StartDrag S_OK and the
   `ImmersiveDragVisual` window was under the cursor; moving and dropping it
   is not yet tested (computer use cannot drag over Explorer windows).
+  The user then found that the drag picture sometimes stops following the
+  mouse while the drop still happens where the button goes up. The mouse
+  handler follows `WM_MOUSEMOVE`/`WM_LBUTTONUP` sent to its capture window
+  (`TabletModeInputHandler::v_WndProc`, folded with `DragInputHandler`); its
+  `PointerUpdate` is the touch path and never runs for the mouse. 0.4.8 also
+  posts each move (at most every 8 ms) to the drag window from the bridge's
+  mouse hook, delivers the button-up if that window missed it, and logs each
+  drag window's moves, longest gap and how it ended. Not yet retested.
 - **TM11, fixed in 0.4.6 (confirmed).** The split-view "choose a side"
   prompt for an app that needs attention hung Explorer. A full dump of the
   hung Explorer (16:33, 26200) shows a self-deadlock in Windows 11's snap
@@ -448,7 +456,7 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   both. StartMenuExperienceHost 10:58 (0.4.0): ExplorerPatcher's `StartUI_`
   `TileListView::MeasureOverride` raised E_FAIL and XAML failed fast, a
   minute after Start began following the real mode; not seen since.
-- **TM16, open.** A second display. Windows 10 22H2 allowed Tablet Mode only
+- **TM16, implemented in 0.4.8, test pending.** A second display. Windows 10 22H2 allowed Tablet Mode only
   with exactly one display attached to the desktop
   (`TabletModeController::ComputeTabletModeAvailability`:
   `GetConnectedMonitorCount() == 1`, counting `EnumDisplayDevices` entries
@@ -458,8 +466,13 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   became unavailable, and back to Tablet Mode (`SetModeInternal(1, 6)`) when
   it returned and the last change had reason 5. On 26200 `MonitorAdded` and
   `DisplaySettingsChange` are folded into a `return 0` stub and the
-  availability functions are gone, so with the mod Tablet Mode stays on when
-  a monitor is connected, which Windows 10 never did.
+  availability functions are gone, so with the mod Tablet Mode stayed on when
+  a monitor was connected, which Windows 10 never did. 0.4.8 applies the rule
+  from the controller thread (the same count every 750 ms, acting on two
+  equal readings), at startup too, keeps the "last mode" value, and refuses
+  the optional toggles while it applies. Setting "Leave Tablet Mode while
+  more than one display is connected", on by default; Windows 10's toast is
+  not reproduced.
 
 ### Audio: `keep-session-audio-playing` 0.2.0 and `audio-session-mute-observer` 0.6.0
 
