@@ -2,11 +2,12 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.3.13
+// @version         0.4.0
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
-// @compilerOptions -lole32 -luser32
+// @architecture    x86-64
+// @compilerOptions -lole32 -luser32 -lshell32 -lgdi32 -ladvapi32
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
@@ -14,6 +15,34 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.4.0 merges the separate "Tablet Mode toggle for ExplorerPatcher" mod
+(explorerpatcher-tablet-mode-toggle 0.4.1) into this one; uninstall that mod.
+Tablet Mode can now be switched on and off while Explorer runs, and Start
+follows the real mode instead of always drawing itself in Tablet Mode:
+Explorer publishes the controller state and StartMenuExperienceHost reads it.
+
+- Every switch publishes Windows 10's system-wide Tablet Mode signal again:
+  the WNF state WNF_TMCN_ISTABLETMODE and the "UserInteractionMode" settings
+  broadcast. Windows 11's controller still changes mode but no longer
+  publishes either. Measured on 26200 with the controller in Tablet Mode: the
+  state stayed 0 and UIViewSettings told an app window "Mouse"; after
+  publishing 1 it said "Touch", and ExplorerPatcher's taskbar showed the
+  Windows 10 Tablet Mode menu with no hook involved. Apps that follow
+  UIViewSettings, such as Chrome's touch layout, see Tablet Mode this way.
+- "When Explorer starts" chooses the mode at startup: Tablet Mode (the
+  earlier behaviour), desktop mode, or the mode from last time.
+- The notification-area icon and the "Tablet mode" item in ExplorerPatcher's
+  taskbar menu come from the toggle mod. Windows never had either, so both are
+  optional and off by default.
+- The private availability write now runs only when twinui.dll matches one of
+  the toggle's symbolized layouts (Windows 10 1511, 1809 and 22H2, and two
+  Windows 11 25H2 images) and QueryService returned the in-process controller
+  whose vtable belongs to that image. Other builds still switch through the
+  public controller interface, without the write. Every Start, gesture and
+  titlebar hook keeps its own exact-build check.
+- ExplorerPatcher's taskbar module is found as any loaded `ep_taskbar.*.dll`
+  that exports the required methods, not only the `.ge` variant.
 
 v0.3.13 adds one opt-in 25H2-only per-HWND move/size-interception experiment.
 Static analysis shows GamingPosturePositioner queries the real
@@ -137,8 +166,22 @@ interfaces are validated only against the builds used during this project.
 
 // ==WindhawkModSettings==
 /*
-- enableRealTabletMode: true
-  $name: Enter real Windows Tablet Mode
+- startMode: tablet
+  $name: When Explorer starts
+  $description: The mode Explorer switches to when it starts or this mod loads.
+  $options:
+  - tablet: Switch to Tablet Mode
+  - desktop: Stay in desktop mode
+  - last: Use the mode from last time
+- publishTabletModeSignal: true
+  $name: Tell apps when Tablet Mode is on
+  $description: Publishes Windows 10's system-wide Tablet Mode state (WNF_TMCN_ISTABLETMODE) and its UserInteractionMode broadcast, so apps that ask UIViewSettings, such as Chrome, see touch mode as they did on Windows 10. Windows 11's controller no longer publishes it.
+- showTrayIcon: false
+  $name: Show a Tablet Mode icon in the notification area
+  $description: Not Windows behaviour (Windows 10 switched Tablet Mode from Action Center). The icon's menu turns Tablet Mode on and off.
+- showTaskbarMenuItem: false
+  $name: Add "Tablet mode" to ExplorerPatcher's taskbar menu
+  $description: Not Windows behaviour. Adds a checkable item to the taskbar's right-click menu. Needs a compatible ExplorerPatcher taskbar.
 - bypassAvailabilityGate: true
   $name: Enable the controller's cached Tablet Mode availability
   $description: Build-specific. Required on the tested Windows build where TabletModeController reports Tablet Mode unavailable.
@@ -291,9 +334,10 @@ interfaces are validated only against the builds used during this project.
     forcing is used. Leave OFF except for the controlled Notepad test.
 
 - forceStartPropertiesTabletMode: true
-  $name: Force StartProperties::IsTabletMode to true
+  $name: Show Start in Tablet Mode while Tablet Mode is on
+  $description: StartUI's own Tablet Mode property follows the mode Explorer publishes.
 - forceShellModeEventTabletMode: true
-  $name: Force StartUI shell-mode event IsTabletMode to true
+  $name: Pass the real mode to StartUI's shell-mode event
 - traceVerbPipeline: false
   $name: Trace TabletMode_OpenNewWindow verb pipeline
 - mapOpenNewWindowToTabletMode: true
@@ -328,12 +372,21 @@ interfaces are validated only against the builds used during this project.
 #include <windows.h>
 #include <objbase.h>
 #include <servprov.h>
+#include <shellapi.h>
+#include <tlhelp32.h>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <cwchar>
 #include <string>
 #include <windhawk_api.h>
+
+// Shared between the Explorer and StartMenuExperienceHost halves through
+// Windhawk's per-mod storage: 1 while the real controller is in Tablet Mode.
+constexpr wchar_t kPublishedTabletModeValue[] = L"tabletModeActive";
+// The last mode the user switched to, for "Use the mode from last time".
+constexpr wchar_t kLastModeValue[] = L"lastMode";
 
 namespace ExplorerHost {
 namespace {
@@ -372,7 +425,65 @@ constexpr uintptr_t kTwinuiEdgePointerUpdateIsTabletReturnRva = 0x001D1B86;
 // CEdgeUiManager::_IndexFromEdgeInput calls in the two surviving mouse-route callers.
 constexpr uintptr_t kTwinuiMouseHitIndexFromInputReturnRva = 0x00009BBB;
 constexpr uintptr_t kTwinuiMouseDragStartIndexFromInputReturnRva = 0x001CEC49;
-constexpr ptrdiff_t kAvailabilityOffsetFromITabletModeController = 0x250;
+
+// Exact images whose TabletModeController availability byte is known. Each
+// offset is relative to the queried ITabletModeController interface pointer and
+// was derived from that image's TabletModeController::SetMode ->
+// SetModeInternal disassembly (carried over from the toggle mod). Unknown or
+// updated images still switch modes through COM, without the private write.
+struct ControllerPrivateLayout {
+    DWORD timestamp;
+    DWORD imageSize;
+    GUID pdbGuid;
+    DWORD pdbAge;
+    uintptr_t getModeRva;
+    uintptr_t setModeRva;
+    ptrdiff_t availabilityOffset;
+    PCWSTR description;
+};
+
+const ControllerPrivateLayout kControllerLayouts[] = {
+    {0x56CC01C3, 0x00B0B000,
+     {0xF3A10074, 0xE913, 0x4D49,
+      {0x89, 0x44, 0xBE, 0xF7, 0x68, 0x60, 0xC1, 0x2E}},
+     1, 0x000625F0, 0x000303D0, 0x2A0,
+     L"Windows 10 1511 / twinui 10.0.10586.0"},
+    {0x87FD012A, 0x006AB000,
+     {0x5EE08652, 0xFE57, 0x6C43,
+      {0x57, 0x6A, 0x79, 0x23, 0x7A, 0x4F, 0x0A, 0x4B}},
+     1, 0x00088A00, 0x003D0AF0, 0x230,
+     L"Windows 10 1809 / twinui 10.0.17763.1"},
+    {0x15FB3EA7, 0x0061B000,
+     {0xF8BC0855, 0x7F2F, 0xC0C9,
+      {0x21, 0x66, 0x01, 0xE9, 0xE3, 0xB6, 0x28, 0x4A}},
+     1, 0x0008C090, 0x003D9D70, 0x240,
+     L"Windows 10 22H2 / twinui 10.0.19041.3636"},
+    {0xF6316973, 0x00517000,
+     {0xDA5179B9, 0x6A98, 0xCC5D,
+      {0x5C, 0x78, 0x43, 0xBE, 0x1F, 0xD3, 0x87, 0xE5}},
+     1, 0x000C3E40, 0x00356990, 0x258,
+     L"Windows 11 25H2 VHDX / twinui 10.0.26100.8328"},
+    {0x7827BEC5, 0x004FD000,
+     {0x703B71F3, 0x6094, 0x508A,
+      {0x2C, 0x32, 0x63, 0x4A, 0x12, 0xCB, 0x2D, 0xBC}},
+     1, 0x000C96A0, 0x00346E20, 0x250,
+     L"Windows 11 25H2 / twinui 10.0.26100.1"},
+};
+
+constexpr int kStartModeDesktop = 0;
+constexpr int kStartModeTablet = 1;
+constexpr int kStartModeLast = 2;
+
+// Optional, non-native toggles carried over from the toggle mod.
+constexpr UINT_PTR kTabletModeMenuCommand = 0x7E10;
+constexpr UINT kTrayCallbackMessage = WM_APP + 0x731;
+constexpr UINT kTrayModeChangedMessage = WM_APP + 0x732;
+constexpr UINT kTrayIconId = 1;
+constexpr wchar_t kTrayWindowClassName[] =
+    L"Windhawk.Win10TabletModeRestoration.TrayWindow";
+// "TabletMode" in Segoe MDL2 Assets, the glyph Windows 10's quick action used.
+constexpr wchar_t kTrayGlyphFace[] = L"Segoe MDL2 Assets";
+constexpr wchar_t kTabletModeGlyph[] = L"\xEBFC";
 
 // Legacy Windows 10 Tablet Mode state still consumed by the modern
 // ApplicationTileActivationBroker switch/reuse path. Windows 11 leaves this
@@ -387,7 +498,10 @@ constexpr DWORD kExpectedEpTaskbarTimestamp = 0x6A4A8711;
 constexpr DWORD kExpectedEpTaskbarSizeOfImage = 0x00958000;
 constexpr ptrdiff_t kEpTaskListTouchImprovementFlagOffset = 0x540;
 
-std::atomic<bool> g_enableRealTabletMode{true};
+std::atomic<int> g_startMode{kStartModeTablet};
+std::atomic<bool> g_showTrayIcon{false};
+std::atomic<bool> g_showTaskbarMenuItem{false};
+std::atomic<bool> g_publishTabletModeSignal{true};
 std::atomic<bool> g_bypassAvailability{true};
 std::atomic<DWORD> g_minimumExplorerAgeMs{10000};
 std::atomic<DWORD> g_shellStableMs{1500};
@@ -532,11 +646,30 @@ HANDLE g_perWindowInterceptThread = nullptr;
 HMODULE g_twinui = nullptr;
 bool g_loadedTwinui = false;
 bool g_controllerBuildSupported = false;
+const ControllerPrivateLayout* g_controllerLayout = nullptr;
+// The caller-RVA edge hooks were measured on one twinui.dll image only.
+bool g_twinuiIsValidatedBuild = false;
 
 std::atomic<int> g_originalMode{-1};
 std::atomic<int> g_originalAvailability{-1};
 std::atomic<bool> g_changedMode{false};
 std::atomic<bool> g_leftAvailabilityForced{false};
+
+// Toggle requests from the optional tray icon and taskbar menu item.
+HANDLE g_toggleEvent = nullptr;
+HANDLE g_trayThread = nullptr;
+std::atomic<bool> g_togglePending{false};
+std::atomic<HWND> g_trayWindow{nullptr};
+UINT g_taskbarCreatedMessage = 0;
+// Touched only on the tray UI thread.
+bool g_trayIconAdded = false;
+int g_trayNotifyVersion = 0;  // 4, 3, or 0 when the shell accepted neither
+bool g_trayMenuOpen = false;
+HICON g_trayGlyphOff = nullptr;
+HICON g_trayGlyphOn = nullptr;
+// True while the taskbar menu ExplorerPatcher built last carries this mod's
+// item. 0x7E10 is claimed only then, so ExplorerPatcher keeps its own commands.
+std::atomic<bool> g_taskbarMenuItemAppended{false};
 
 using MemberBool_t = bool(__cdecl*)(void* pThis);
 using StaticBool_t = bool(__cdecl*)();
@@ -617,6 +750,11 @@ MemberBool_t CTray_IsModeImmersive_Original = nullptr;
 MemberBool_t EP_TrayUI_IsTabletModeEnabled_Original = nullptr;
 MemberBool_t EP_CTaskBand_IsTabletModeEnabled_Original = nullptr;
 ComputeSingleButtonWidth_t EP_ComputeSingleButtonWidth_Original = nullptr;
+using BuildContextMenu_t = HMENU(__cdecl*)(void* pThis, int flags);
+using ContextMenuInvoke_t = void(__cdecl*)(void* pThis, int command,
+                                           const RECT* rect);
+BuildContextMenu_t EP_TrayUI_BuildContextMenu_Original = nullptr;
+ContextMenuInvoke_t EP_TrayUI_ContextMenuInvoke_Original = nullptr;
 RtlQueryWnfStateData_t RtlQueryWnfStateData_Original = nullptr;
 TrySwitchToAppIfTabletMode_t TrySwitchToAppIfTabletMode_Original = nullptr;
 IUnknown_QueryService_t IUnknown_QueryService_Original = nullptr;
@@ -828,7 +966,19 @@ bool ArmLegacyMouseBridgeFromInvoker(void* invoker, POINT point, PCWSTR reason) 
 }
 
 void LoadSettings() {
-    g_enableRealTabletMode = Wh_GetIntSetting(L"enableRealTabletMode") != 0;
+    PCWSTR startMode = Wh_GetStringSetting(L"startMode");
+    if (startMode && wcscmp(startMode, L"desktop") == 0) {
+        g_startMode = kStartModeDesktop;
+    } else if (startMode && wcscmp(startMode, L"last") == 0) {
+        g_startMode = kStartModeLast;
+    } else {
+        g_startMode = kStartModeTablet;
+    }
+    if (startMode) Wh_FreeStringSetting(startMode);
+    g_showTrayIcon = Wh_GetIntSetting(L"showTrayIcon") != 0;
+    g_showTaskbarMenuItem = Wh_GetIntSetting(L"showTaskbarMenuItem") != 0;
+    g_publishTabletModeSignal =
+        Wh_GetIntSetting(L"publishTabletModeSignal") != 0;
     g_bypassAvailability = Wh_GetIntSetting(L"bypassAvailabilityGate") != 0;
 
     int minAge = Wh_GetIntSetting(L"minimumExplorerAgeMs");
@@ -1311,6 +1461,87 @@ DWORD WINAPI PerWindowMoveSizeInterceptThreadProc(void*) {
     return 0;
 }
 
+IMAGE_NT_HEADERS* GetImageNtHeaders(HMODULE module) {
+    if (!module) return nullptr;
+
+    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(module);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) {
+        return nullptr;
+    }
+
+    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(
+        reinterpret_cast<BYTE*>(module) + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE ||
+        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
+        nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64) {
+        return nullptr;
+    }
+
+    return nt;
+}
+
+bool ReadCodeViewIdentity(HMODULE module, GUID* guid, DWORD* age) {
+    if (!guid || !age) return false;
+
+    IMAGE_NT_HEADERS* nt = GetImageNtHeaders(module);
+    if (!nt) return false;
+
+    const IMAGE_DATA_DIRECTORY& directory =
+        nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
+    if (!directory.VirtualAddress ||
+        directory.Size < sizeof(IMAGE_DEBUG_DIRECTORY) ||
+        directory.VirtualAddress + directory.Size >
+            nt->OptionalHeader.SizeOfImage) {
+        return false;
+    }
+
+    auto* records = reinterpret_cast<IMAGE_DEBUG_DIRECTORY*>(
+        reinterpret_cast<BYTE*>(module) + directory.VirtualAddress);
+    const size_t count = directory.Size / sizeof(IMAGE_DEBUG_DIRECTORY);
+    for (size_t i = 0; i < count; ++i) {
+        if (records[i].Type != IMAGE_DEBUG_TYPE_CODEVIEW ||
+            records[i].SizeOfData < 24 ||
+            records[i].AddressOfRawData + records[i].SizeOfData >
+                nt->OptionalHeader.SizeOfImage) {
+            continue;
+        }
+
+        auto* data = reinterpret_cast<const BYTE*>(module) +
+                     records[i].AddressOfRawData;
+        if (std::memcmp(data, "RSDS", 4) != 0) continue;
+
+        std::memcpy(guid, data + 4, sizeof(*guid));
+        std::memcpy(age, data + 20, sizeof(*age));
+        return true;
+    }
+
+    return false;
+}
+
+const ControllerPrivateLayout* FindControllerPrivateLayout(HMODULE module) {
+    IMAGE_NT_HEADERS* nt = GetImageNtHeaders(module);
+    if (!nt) return nullptr;
+
+    GUID guid{};
+    DWORD age = 0;
+    if (!ReadCodeViewIdentity(module, &guid, &age)) return nullptr;
+
+    for (const ControllerPrivateLayout& layout : kControllerLayouts) {
+        if (nt->FileHeader.TimeDateStamp == layout.timestamp &&
+            nt->OptionalHeader.SizeOfImage == layout.imageSize &&
+            IsEqualGUID(guid, layout.pdbGuid) && age == layout.pdbAge &&
+            layout.getModeRva < layout.imageSize &&
+            layout.setModeRva < layout.imageSize) {
+            return &layout;
+        }
+    }
+
+    return nullptr;
+}
+
+// Loads twinui.dll and recognizes its private controller layout. Mode changes
+// through the public controller interface work on any image; only the private
+// availability write needs a recognized layout.
 bool PrepareAndVerifyTwinui() {
     g_twinui = GetModuleHandleW(L"twinui.dll");
     if (!g_twinui) {
@@ -1325,31 +1556,101 @@ bool PrepareAndVerifyTwinui() {
         return false;
     }
 
-    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(g_twinui);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+    IMAGE_NT_HEADERS* nt = GetImageNtHeaders(g_twinui);
+    if (!nt) return false;
 
-    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(
-        reinterpret_cast<BYTE*>(g_twinui) + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
-
-    DWORD timestamp = nt->FileHeader.TimeDateStamp;
-    DWORD imageSize = nt->OptionalHeader.SizeOfImage;
     Wh_Log(L"[tablet] twinui image=%p timestamp=0x%08X size=0x%08X",
-           g_twinui, timestamp, imageSize);
+           g_twinui, nt->FileHeader.TimeDateStamp,
+           nt->OptionalHeader.SizeOfImage);
 
-    if (timestamp != kExpectedTwinuiTimestamp ||
-        imageSize != kExpectedTwinuiSizeOfImage) {
-        Wh_Log(L"[tablet] controller availability patch disabled: unsupported twinui.dll image");
-        return false;
+    g_twinuiIsValidatedBuild =
+        nt->FileHeader.TimeDateStamp == kExpectedTwinuiTimestamp &&
+        nt->OptionalHeader.SizeOfImage == kExpectedTwinuiSizeOfImage;
+    if (!g_twinuiIsValidatedBuild) {
+        Wh_Log(L"[tablet] edge-input compatibility hooks stay native: they were measured on twinui 10.0.26100.1 only");
+    }
+
+    g_controllerLayout = FindControllerPrivateLayout(g_twinui);
+    if (g_controllerLayout) {
+        Wh_Log(L"[tablet] controller layout recognized: %s, availability +0x%llX",
+               g_controllerLayout->description,
+               static_cast<unsigned long long>(
+                   g_controllerLayout->availabilityOffset));
+    } else {
+        Wh_Log(L"[tablet] unknown twinui.dll layout; modes still switch through the controller interface, without the private availability write");
     }
 
     return true;
 }
 
+bool IsExecutableImageAddress(const void* address, HMODULE image) {
+    IMAGE_NT_HEADERS* nt = GetImageNtHeaders(image);
+    if (!nt || !address) return false;
+
+    const uintptr_t base = reinterpret_cast<uintptr_t>(image);
+    const uintptr_t value = reinterpret_cast<uintptr_t>(address);
+    if (value < base || value - base >= nt->OptionalHeader.SizeOfImage) {
+        return false;
+    }
+
+    const uintptr_t rva = value - base;
+    const IMAGE_SECTION_HEADER* section = IMAGE_FIRST_SECTION(nt);
+    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
+        const uintptr_t begin = section[i].VirtualAddress;
+        const uintptr_t virtualSize = section[i].Misc.VirtualSize;
+        const uintptr_t rawSize = section[i].SizeOfRawData;
+        const uintptr_t size = virtualSize > rawSize ? virtualSize : rawSize;
+        if (rva >= begin && rva - begin < size) {
+            return (section[i].Characteristics & IMAGE_SCN_MEM_EXECUTE) != 0;
+        }
+    }
+
+    return false;
+}
+
+// The private byte is touched only when COM returned the in-process controller
+// of the recognized image: a marshalled proxy has other memory at that offset.
+bool CanReadAndWriteAvailability(ITabletModeController* controller) {
+    if (!controller || !g_twinui || !g_controllerLayout) return false;
+
+    IMAGE_NT_HEADERS* nt = GetImageNtHeaders(g_twinui);
+    if (!nt) return false;
+
+    void*** object = reinterpret_cast<void***>(controller);
+    const uintptr_t base = reinterpret_cast<uintptr_t>(g_twinui);
+    const uintptr_t vtable = object ? reinterpret_cast<uintptr_t>(*object) : 0;
+    if (!vtable || vtable < base ||
+        vtable - base >= nt->OptionalHeader.SizeOfImage ||
+        !IsExecutableImageAddress((*object)[3], g_twinui) ||
+        !IsExecutableImageAddress((*object)[4], g_twinui) ||
+        !IsExecutableImageAddress(
+            reinterpret_cast<void*>(base + g_controllerLayout->getModeRva),
+            g_twinui) ||
+        !IsExecutableImageAddress(
+            reinterpret_cast<void*>(base + g_controllerLayout->setModeRva),
+            g_twinui)) {
+        return false;
+    }
+
+    BYTE* target = reinterpret_cast<BYTE*>(controller) +
+                   g_controllerLayout->availabilityOffset;
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(target, &mbi, sizeof(mbi)) != sizeof(mbi) ||
+        mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD) != 0) {
+        return false;
+    }
+
+    const DWORD protection = mbi.Protect & 0xFF;
+    return protection == PAGE_READWRITE || protection == PAGE_WRITECOPY ||
+           protection == PAGE_EXECUTE_READWRITE ||
+           protection == PAGE_EXECUTE_WRITECOPY;
+}
+
+// Callers check CanReadAndWriteAvailability first.
 volatile BYTE* AvailabilityByte(ITabletModeController* controller) {
     return reinterpret_cast<volatile BYTE*>(
         reinterpret_cast<BYTE*>(controller) +
-        kAvailabilityOffsetFromITabletModeController);
+        g_controllerLayout->availabilityOffset);
 }
 
 BYTE ReadAvailability(ITabletModeController* controller) {
@@ -1359,6 +1660,37 @@ BYTE ReadAvailability(ITabletModeController* controller) {
 void WriteAvailability(ITabletModeController* controller, BYTE value) {
     *AvailabilityByte(controller) = value;
     MemoryBarrier();
+}
+
+using RtlPublishWnfStateData_t = LONG(NTAPI*)(
+    unsigned long long stateName, const void* typeId, const void* buffer,
+    ULONG length, const void* explicitScope);
+
+// Only the Explorer that owns the shell publishes, so a folder-window process
+// loading or unloading this mod never overwrites the shell's state.
+//
+// Windows 10's controller also announced every transition system-wide through
+// WNF_TMCN_ISTABLETMODE, which UIViewSettings.UserInteractionMode follows, and
+// a "UserInteractionMode" settings broadcast that tells running apps to ask
+// again. Windows 11's controller still changes mode but publishes neither;
+// measured on 26200: with the controller in Tablet Mode the state stayed 0 and
+// an app window was told Mouse, and publishing 1 turned that into Touch.
+void PublishTabletMode(bool active) {
+    Wh_SetIntValue(kPublishedTabletModeValue, active ? 1 : 0);
+    if (!g_publishTabletModeSignal.load(std::memory_order_relaxed)) return;
+
+    static const auto publish = reinterpret_cast<RtlPublishWnfStateData_t>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlPublishWnfStateData"));
+    const DWORD value = active ? 1 : 0;
+    const LONG status =
+        publish ? publish(kWnfTmcnIsTabletMode, nullptr, &value, sizeof(value),
+                          nullptr)
+                : -1;
+    const BOOL broadcast = SendNotifyMessageW(
+        HWND_BROADCAST, WM_SETTINGCHANGE, 0,
+        reinterpret_cast<LPARAM>(L"UserInteractionMode"));
+    Wh_Log(L"[tablet-signal] published WNF_TMCN_ISTABLETMODE=%lu status=0x%08lX, UserInteractionMode broadcast=%d",
+           value, static_cast<unsigned long>(status), broadcast ? 1 : 0);
 }
 
 void SetCompatActive(bool active, PCWSTR reason);
@@ -1382,15 +1714,18 @@ HRESULT ApplyControllerMode(int targetMode, bool rememberOriginal,
 
     int before = -1;
     HRESULT getBeforeHr = controller->GetMode(&before);
-    BYTE availabilityBefore = ReadAvailability(controller);
+    const bool privateAvailability = CanReadAndWriteAvailability(controller);
+    BYTE availabilityBefore =
+        privateAvailability ? ReadAvailability(controller) : 0xFF;
 
-    Wh_Log(L"[tablet] controller=%p GetMode before: hr=0x%08X mode=%d cachedAvailability=%u",
+    Wh_Log(L"[tablet] controller=%p GetMode before: hr=0x%08X mode=%d cachedAvailability=%d",
            controller, static_cast<unsigned>(getBeforeHr), before,
-           static_cast<unsigned>(availabilityBefore));
+           privateAvailability ? static_cast<int>(availabilityBefore) : -1);
 
     if (SUCCEEDED(getBeforeHr) && rememberOriginal && g_originalMode.load() < 0) {
         g_originalMode = before;
-        g_originalAvailability = availabilityBefore;
+        g_originalAvailability =
+            privateAvailability ? static_cast<int>(availabilityBefore) : -1;
     }
 
     if (FAILED(getBeforeHr)) {
@@ -1402,6 +1737,7 @@ HRESULT ApplyControllerMode(int targetMode, bool rememberOriginal,
     if (before == targetMode) {
         SetCompatActive(targetMode == 1,
                         L"controller already in requested mode");
+        PublishTabletMode(targetMode == 1);
         Wh_Log(L"[tablet] controller is already in requested mode %d; compatibility layer=%d",
                targetMode, g_compatActive.load() ? 1 : 0);
         controller->Release();
@@ -1410,13 +1746,13 @@ HRESULT ApplyControllerMode(int targetMode, bool rememberOriginal,
     }
 
     bool availabilityWasPatched = false;
-    if (targetMode == 1 && allowAvailabilityBypass &&
+    if (targetMode == 1 && allowAvailabilityBypass && privateAvailability &&
         g_bypassAvailability.load() && availabilityBefore == 0) {
         WriteAvailability(controller, 1);
         availabilityWasPatched = true;
         Wh_Log(L"[tablet] patched cached Tablet Mode availability 0 -> 1 at interface +0x%llX",
                static_cast<unsigned long long>(
-                   kAvailabilityOffsetFromITabletModeController));
+                   g_controllerLayout->availabilityOffset));
     }
 
     int trigger = g_modeTrigger.load();
@@ -1433,6 +1769,8 @@ HRESULT ApplyControllerMode(int targetMode, bool rememberOriginal,
     } else {
         SetCompatActive(false, L"pre-armed for leaving Tablet Mode");
     }
+    // StartMenuExperienceHost reads this while it handles the transition.
+    PublishTabletMode(targetMode == 1);
 
     Wh_Log(L"[tablet] calling real SetMode(%d, trigger=%d)", targetMode, trigger);
     hr = controller->SetMode(targetMode, trigger);
@@ -1440,9 +1778,10 @@ HRESULT ApplyControllerMode(int targetMode, bool rememberOriginal,
 
     int after = -1;
     HRESULT getAfterHr = controller->GetMode(&after);
-    Wh_Log(L"[tablet] GetMode after: hr=0x%08X mode=%d cachedAvailability=%u",
+    Wh_Log(L"[tablet] GetMode after: hr=0x%08X mode=%d cachedAvailability=%d",
            static_cast<unsigned>(getAfterHr), after,
-           static_cast<unsigned>(ReadAvailability(controller)));
+           privateAvailability ? static_cast<int>(ReadAvailability(controller))
+                               : -1);
 
     bool succeeded = SUCCEEDED(hr) && SUCCEEDED(getAfterHr) &&
                      after == targetMode;
@@ -1452,6 +1791,7 @@ HRESULT ApplyControllerMode(int targetMode, bool rememberOriginal,
         // intended state. Keep that state now that the controller confirms it.
         SetCompatActive(targetMode == 1,
                         L"real controller transition confirmed");
+        Wh_SetIntValue(kLastModeValue, targetMode);
 
         if (rememberOriginal && before != targetMode) {
             g_changedMode = true;
@@ -1468,6 +1808,7 @@ HRESULT ApplyControllerMode(int targetMode, bool rememberOriginal,
     } else {
         SetCompatActive(compatBefore,
                         L"real SetMode failed; rolled compatibility state back");
+        PublishTabletMode(compatBefore);
 
         if (availabilityWasPatched) {
             WriteAvailability(controller, availabilityBefore);
@@ -1485,6 +1826,438 @@ HRESULT ApplyControllerMode(int targetMode, bool rememberOriginal,
 bool NeedDeferredPcshellHooks();
 bool InstallDeferredPcshellHooksIfReady();
 
+// ---------------------------------------------------------------------------
+// Optional, non-native toggles (from the toggle mod): a notification-area icon
+// and an item in ExplorerPatcher's taskbar menu. Both only queue a request; the
+// controller thread performs every transition.
+
+void NotifyTrayModeChanged() {
+    HWND hwnd = g_trayWindow.load(std::memory_order_acquire);
+    if (hwnd) PostMessageW(hwnd, kTrayModeChangedMessage, 0, 0);
+}
+
+bool QueueToggleRequest() {
+    if (!g_toggleEvent ||
+        g_togglePending.exchange(true, std::memory_order_acq_rel)) {
+        return false;
+    }
+
+    if (SetEvent(g_toggleEvent)) {
+        NotifyTrayModeChanged();
+        return true;
+    }
+
+    g_togglePending.store(false, std::memory_order_release);
+    NotifyTrayModeChanged();
+    Wh_Log(L"[tablet-toggle] couldn't queue a mode change: %lu", GetLastError());
+    return false;
+}
+
+bool TabletModeShownAsOn() {
+    return g_compatActive.load(std::memory_order_acquire);
+}
+
+PCWSTR GetCurrentTrayTooltip() {
+    if (g_togglePending.load(std::memory_order_acquire)) {
+        return L"Tablet mode: switching";
+    }
+    return TabletModeShownAsOn() ? L"Tablet mode: on" : L"Tablet mode: off";
+}
+
+bool TaskbarUsesLightTheme() {
+    DWORD value = 0;
+    DWORD size = sizeof(value);
+    return RegGetValueW(
+               HKEY_CURRENT_USER,
+               L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+               L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &value,
+               &size) == ERROR_SUCCESS &&
+           value != 0;
+}
+
+// Renders the Tablet Mode glyph into a small alpha icon in the taskbar's
+// foreground tone, dimmed while Tablet Mode is off. Returns null when the font
+// or GDI is unavailable; the caller then uses a stock icon.
+HICON CreateTabletGlyphIcon(bool tabletOn) {
+    const int size = GetSystemMetrics(SM_CXSMICON);
+    if (size < 8 || size > 256) return nullptr;
+
+    HDC dc = CreateCompatibleDC(nullptr);
+    if (!dc) return nullptr;
+
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth = size;
+    info.bmiHeader.biHeight = -size;  // top-down rows
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+
+    void* bits = nullptr;
+    HBITMAP color =
+        CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    HBITMAP mask = CreateBitmap(size, size, 1, 1, nullptr);
+    HFONT font = CreateFontW(-size, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                             CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+                             DEFAULT_PITCH | FF_DONTCARE, kTrayGlyphFace);
+
+    bool drawn = false;
+    if (color && bits && mask && font) {
+        HGDIOBJ oldBitmap = SelectObject(dc, mask);
+        PatBlt(dc, 0, 0, size, size, BLACKNESS);
+        SelectObject(dc, color);
+        HGDIOBJ oldFont = SelectObject(dc, font);
+
+        // GDI substitutes a missing face silently and would draw another glyph.
+        wchar_t face[LF_FACESIZE] = L"";
+        GetTextFaceW(dc, ARRAYSIZE(face), face);
+        if (_wcsicmp(face, kTrayGlyphFace) == 0) {
+            std::memset(bits, 0, static_cast<size_t>(size) * size * 4);
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, RGB(255, 255, 255));
+            RECT rect{0, 0, size, size};
+            DrawTextW(dc, kTabletModeGlyph, 1, &rect,
+                      DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP |
+                          DT_NOPREFIX);
+            GdiFlush();
+
+            // Greyscale antialiasing leaves coverage in the colour channels;
+            // turn it into premultiplied alpha in the taskbar's tone.
+            const int tone = TaskbarUsesLightTheme() ? 0 : 255;
+            const int strength = tabletOn ? 255 : 140;
+            auto* pixel = static_cast<BYTE*>(bits);
+            bool anyAlpha = false;
+            for (int i = 0; i < size * size; ++i, pixel += 4) {
+                const int alpha = pixel[1] * strength / 255;
+                const BYTE premultiplied =
+                    static_cast<BYTE>(tone * alpha / 255);
+                pixel[0] = pixel[1] = pixel[2] = premultiplied;
+                pixel[3] = static_cast<BYTE>(alpha);
+                anyAlpha = anyAlpha || alpha != 0;
+            }
+            drawn = anyAlpha;
+        }
+
+        SelectObject(dc, oldFont);
+        SelectObject(dc, oldBitmap);
+    }
+
+    HICON icon = nullptr;
+    if (drawn) {
+        ICONINFO iconInfo{};
+        iconInfo.fIcon = TRUE;
+        iconInfo.hbmMask = mask;
+        iconInfo.hbmColor = color;
+        icon = CreateIconIndirect(&iconInfo);
+    }
+
+    if (font) DeleteObject(font);
+    if (mask) DeleteObject(mask);
+    if (color) DeleteObject(color);
+    DeleteDC(dc);
+    return icon;
+}
+
+void DestroyTrayGlyphIcons() {
+    if (g_trayGlyphOff) {
+        DestroyIcon(g_trayGlyphOff);
+        g_trayGlyphOff = nullptr;
+    }
+    if (g_trayGlyphOn) {
+        DestroyIcon(g_trayGlyphOn);
+        g_trayGlyphOn = nullptr;
+    }
+}
+
+HICON GetCurrentTrayIcon() {
+    const bool on = TabletModeShownAsOn();
+    HICON& glyph = on ? g_trayGlyphOn : g_trayGlyphOff;
+    if (!glyph) glyph = CreateTabletGlyphIcon(on);
+    return glyph ? glyph : LoadIconW(nullptr, IDI_APPLICATION);
+}
+
+void UpdateTrayIcon() {
+    HWND hwnd = g_trayWindow.load(std::memory_order_acquire);
+    if (!hwnd || !g_trayIconAdded) return;
+
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = hwnd;
+    nid.uID = kTrayIconId;
+    nid.uFlags = NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+    nid.hIcon = GetCurrentTrayIcon();
+    lstrcpynW(nid.szTip, GetCurrentTrayTooltip(), ARRAYSIZE(nid.szTip));
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+bool AddTrayIcon(HWND hwnd) {
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = hwnd;
+    nid.uID = kTrayIconId;
+    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+    nid.uCallbackMessage = kTrayCallbackMessage;
+    nid.hIcon = GetCurrentTrayIcon();
+    lstrcpynW(nid.szTip, GetCurrentTrayTooltip(), ARRAYSIZE(nid.szTip));
+
+    if (!nid.hIcon || !Shell_NotifyIconW(NIM_ADD, &nid)) {
+        Wh_Log(L"[tablet-toggle] couldn't add the notification-area icon: %lu",
+               GetLastError());
+        return false;
+    }
+
+    g_trayIconAdded = true;
+    // The callback layout depends on the accepted version; remember it.
+    g_trayNotifyVersion = 0;
+    nid.uVersion = NOTIFYICON_VERSION_4;
+    if (Shell_NotifyIconW(NIM_SETVERSION, &nid)) {
+        g_trayNotifyVersion = 4;
+    } else {
+        nid.uVersion = NOTIFYICON_VERSION;
+        if (Shell_NotifyIconW(NIM_SETVERSION, &nid)) g_trayNotifyVersion = 3;
+    }
+    Wh_Log(L"[tablet-toggle] notification-area icon added (callback version %d)",
+           g_trayNotifyVersion);
+    return true;
+}
+
+void RemoveTrayIcon(HWND hwnd) {
+    if (!g_trayIconAdded) return;
+
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = hwnd;
+    nid.uID = kTrayIconId;
+    Shell_NotifyIconW(NIM_DELETE, &nid);
+    g_trayIconAdded = false;
+}
+
+void ShowTrayToggleMenu(HWND hwnd) {
+    if (g_unloading.load(std::memory_order_acquire)) return;
+
+    // The menu loop dispatches more callback messages to this window, and one
+    // click can produce several of them, so never nest a second menu.
+    if (g_trayMenuOpen) return;
+    struct MenuOpenScope {
+        MenuOpenScope() { g_trayMenuOpen = true; }
+        ~MenuOpenScope() { g_trayMenuOpen = false; }
+    } menuOpenScope;
+
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+
+    UINT flags = MF_STRING;
+    if (TabletModeShownAsOn()) flags |= MF_CHECKED;
+    if (g_togglePending.load(std::memory_order_acquire)) flags |= MF_GRAYED;
+
+    if (!AppendMenuW(menu, flags, kTabletModeMenuCommand, L"Tablet mode")) {
+        DestroyMenu(menu);
+        return;
+    }
+
+    POINT cursor{};
+    GetCursorPos(&cursor);
+    SetForegroundWindow(hwnd);
+    const UINT command = TrackPopupMenu(
+        menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, cursor.x, cursor.y, 0, hwnd,
+        nullptr);
+    PostMessageW(hwnd, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+
+    if (command == kTabletModeMenuCommand) QueueToggleRequest();
+}
+
+LRESULT CALLBACK TabletModeTrayWindowProc(HWND hwnd, UINT message,
+                                           WPARAM wParam, LPARAM lParam) {
+    if (g_taskbarCreatedMessage && message == g_taskbarCreatedMessage) {
+        g_trayIconAdded = false;
+        if (!AddTrayIcon(hwnd)) SetTimer(hwnd, 1, 2000, nullptr);
+        return 0;
+    }
+
+    if (message == kTrayModeChangedMessage) {
+        UpdateTrayIcon();
+        return 0;
+    }
+
+    if (message == WM_TIMER && wParam == 1) {
+        if (AddTrayIcon(hwnd)) KillTimer(hwnd, 1);
+        return 0;
+    }
+
+    if (message == WM_SETTINGCHANGE && lParam &&
+        lstrcmpiW(reinterpret_cast<PCWSTR>(lParam), L"ImmersiveColorSet") ==
+            0) {
+        // Light/dark taskbar switch: redraw the glyph in the new tone.
+        DestroyTrayGlyphIcons();
+        UpdateTrayIcon();
+        return 0;
+    }
+
+    if (message == kTrayCallbackMessage) {
+        // Version 4 packs the event and icon id into lParam; earlier versions
+        // pass the id in wParam and the event in lParam.
+        const UINT event = g_trayNotifyVersion == 4
+                               ? LOWORD(lParam)
+                               : static_cast<UINT>(lParam);
+        const UINT iconId = g_trayNotifyVersion == 4
+                                ? HIWORD(lParam)
+                                : static_cast<UINT>(wParam);
+        if (iconId != kTrayIconId) return 0;
+
+        // Versions 3 and 4 report activation as NIN_SELECT/NIN_KEYSELECT and
+        // a right click as WM_CONTEXTMENU after the raw button messages;
+        // reacting to both would open the menu twice.
+        const bool open =
+            g_trayNotifyVersion != 0
+                ? (event == WM_CONTEXTMENU || event == NIN_SELECT ||
+                   event == NIN_KEYSELECT)
+                : (event == WM_RBUTTONUP || event == WM_LBUTTONUP);
+        if (open) ShowTrayToggleMenu(hwnd);
+        return 0;
+    }
+
+    if (message == WM_CLOSE) {
+        DestroyWindow(hwnd);
+        return 0;
+    }
+
+    if (message == WM_DESTROY) {
+        KillTimer(hwnd, 1);
+        RemoveTrayIcon(hwnd);
+        if (g_trayWindow.load(std::memory_order_acquire) == hwnd) {
+            g_trayWindow.store(nullptr, std::memory_order_release);
+        }
+        PostQuitMessage(0);
+        return 0;
+    }
+
+    return DefWindowProcW(hwnd, message, wParam, lParam);
+}
+
+// Waits until this Explorer owns both the shell and the taskbar.
+bool WaitForTrayHost() {
+    for (int i = 0; i < 1200; ++i) {
+        if (WaitForSingleObject(g_stopEvent, 0) != WAIT_TIMEOUT) return false;
+
+        HWND shell = GetShellWindow();
+        if (shell) {
+            DWORD shellPid = 0;
+            GetWindowThreadProcessId(shell, &shellPid);
+            if (shellPid != GetCurrentProcessId()) return false;
+
+            HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
+            DWORD trayPid = 0;
+            if (tray) GetWindowThreadProcessId(tray, &trayPid);
+            if (trayPid == GetCurrentProcessId()) return true;
+        }
+
+        if (WaitForSingleObject(g_stopEvent, 100) != WAIT_TIMEOUT) return false;
+    }
+    return false;
+}
+
+DWORD WINAPI TrayUiThreadProc(void*) {
+    if (!WaitForTrayHost()) return 0;
+
+    HINSTANCE instance = GetModuleHandleW(nullptr);
+    WNDCLASSEXW windowClass{};
+    windowClass.cbSize = sizeof(windowClass);
+    windowClass.lpfnWndProc = TabletModeTrayWindowProc;
+    windowClass.hInstance = instance;
+    windowClass.lpszClassName = kTrayWindowClassName;
+
+    if (!RegisterClassExW(&windowClass)) {
+        // An instance that did not unload cleanly leaves a class whose window
+        // procedure is gone. Replace it; this fails safely if a window of that
+        // class still exists.
+        if (GetLastError() != ERROR_CLASS_ALREADY_EXISTS ||
+            !UnregisterClassW(kTrayWindowClassName, instance) ||
+            !RegisterClassExW(&windowClass)) {
+            Wh_Log(L"[tablet-toggle] RegisterClassExW for the tray window failed: %lu",
+                   GetLastError());
+            return 0;
+        }
+    }
+
+    g_taskbarCreatedMessage = RegisterWindowMessageW(L"TaskbarCreated");
+    HWND hwnd = CreateWindowExW(
+        WS_EX_TOOLWINDOW, kTrayWindowClassName, L"Tablet mode",
+        WS_POPUP, -32000, -32000, 0, 0, nullptr, nullptr, instance, nullptr);
+    if (!hwnd) {
+        Wh_Log(L"[tablet-toggle] CreateWindowExW for the tray window failed: %lu",
+               GetLastError());
+        UnregisterClassW(kTrayWindowClassName, instance);
+        return 0;
+    }
+
+    g_trayWindow.store(hwnd, std::memory_order_release);
+    if (g_unloading.load(std::memory_order_acquire)) {
+        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+    }
+    if (!AddTrayIcon(hwnd)) SetTimer(hwnd, 1, 2000, nullptr);
+
+    MSG message{};
+    while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+
+    RemoveTrayIcon(hwnd);
+    if (IsWindow(hwnd)) DestroyWindow(hwnd);
+    g_trayWindow.store(nullptr, std::memory_order_release);
+    DestroyTrayGlyphIcons();
+    UnregisterClassW(kTrayWindowClassName, instance);
+    return 0;
+}
+
+void StopTrayUiThread() {
+    if (!g_trayThread) return;
+
+    HWND hwnd = g_trayWindow.load(std::memory_order_acquire);
+    if (hwnd) {
+        PostMessageW(hwnd, WM_CANCELMODE, 0, 0);
+        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+    }
+    const DWORD threadId = GetThreadId(g_trayThread);
+    if (threadId) PostThreadMessageW(threadId, WM_QUIT, 0, 0);
+    WaitForSingleObject(g_trayThread, 5000);
+    CloseHandle(g_trayThread);
+    g_trayThread = nullptr;
+    g_trayWindow.store(nullptr, std::memory_order_release);
+}
+
+int ReadControllerMode() {
+    HRESULT coHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool shouldUninitialize = SUCCEEDED(coHr);
+    if (coHr == RPC_E_CHANGED_MODE) coHr = S_OK;
+    if (FAILED(coHr)) return -1;
+
+    int mode = -1;
+    ITabletModeController* controller = nullptr;
+    if (SUCCEEDED(GetTabletModeController(&controller)) && controller) {
+        if (FAILED(controller->GetMode(&mode))) mode = -1;
+        controller->Release();
+    }
+
+    if (shouldUninitialize) CoUninitialize();
+    return mode;
+}
+
+void ProcessToggleRequest() {
+    const int target = TabletModeShownAsOn() ? 0 : 1;
+    Wh_Log(L"[tablet-toggle] switching to %s",
+           target == 1 ? L"Tablet Mode" : L"desktop mode");
+    const HRESULT hr = ApplyControllerMode(target, true, true);
+    if (FAILED(hr)) {
+        Wh_Log(L"[tablet-toggle] the switch failed: 0x%08X",
+               static_cast<unsigned>(hr));
+    }
+    g_togglePending.store(false, std::memory_order_release);
+    NotifyTrayModeChanged();
+}
+
 bool IsStartupTransientHr(HRESULT hr) {
     return hr == REGDB_E_CLASSNOTREG ||
            hr == CO_E_SERVER_EXEC_FAILURE ||
@@ -1492,16 +2265,13 @@ bool IsStartupTransientHr(HRESULT hr) {
            hr == HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE);
 }
 
-DWORD WINAPI ControllerThreadProc(void*) {
-    if (WaitForSingleObject(g_stopEvent, g_startupDelayMs.load()) != WAIT_TIMEOUT) {
-        return 0;
-    }
-
-    if (!WaitForSafeShellInitialization()) return 0;
-
+// Applies the startup mode. Returns false when the worker should stop (unload
+// or another Explorer owns the shell); true otherwise, even after a failed
+// transition, so later switch requests are still served.
+bool RunStartupTransition(int targetMode) {
     constexpr int kRetries = 12;
     for (int attempt = 1; attempt <= kRetries; ++attempt) {
-        if (WaitForSingleObject(g_stopEvent, 0) != WAIT_TIMEOUT) return 0;
+        if (WaitForSingleObject(g_stopEvent, 0) != WAIT_TIMEOUT) return false;
 
         if (!CurrentProcessOwnsShell(false)) {
             HWND shell = GetShellWindow();
@@ -1510,10 +2280,18 @@ DWORD WINAPI ControllerThreadProc(void*) {
                 GetWindowThreadProcessId(shell, &shellPid);
                 if (shellPid && shellPid != GetCurrentProcessId()) {
                     Wh_Log(L"[tablet] this explorer.exe does not own the shell; controller worker stopping");
-                    return 0;
+                    return false;
                 }
             }
         } else {
+            // "Use the mode from last time" with no record keeps the current
+            // mode and only aligns the compatibility layer with it.
+            int target = targetMode;
+            if (target < 0) {
+                target = ReadControllerMode();
+                if (target != 0 && target != 1) target = 0;
+            }
+
             // A fresh Explorer can receive the Windhawk mod before
             // twinui.pcshell.dll is loaded. Give the serialized post-init
             // worker a short opportunity to queue/apply its pcshell hooks
@@ -1524,7 +2302,7 @@ DWORD WINAPI ControllerThreadProc(void*) {
                 while (NeedDeferredPcshellHooks() &&
                        GetTickCount64() < pcshellDeadline) {
                     if (WaitForSingleObject(g_stopEvent, 50) != WAIT_TIMEOUT) {
-                        return 0;
+                        return false;
                     }
                 }
                 Wh_Log(L"[tablet-pcshell] before SetMode deferredReady=%d pcshellLoaded=%d",
@@ -1532,23 +2310,62 @@ DWORD WINAPI ControllerThreadProc(void*) {
                        GetModuleHandleW(L"twinui.pcshell.dll") ? 1 : 0);
             }
 
-            HRESULT hr = ApplyControllerMode(1, true, true);
-            if (SUCCEEDED(hr)) return 0;
+            HRESULT hr = ApplyControllerMode(target, true, true);
+            if (SUCCEEDED(hr)) return true;
             if (!IsStartupTransientHr(hr)) {
                 Wh_Log(L"[tablet] SetMode failed with non-transient HRESULT 0x%08X; not retrying",
                        static_cast<unsigned>(hr));
-                return 0;
+                return true;
             }
         }
 
         if (attempt != kRetries &&
             WaitForSingleObject(g_stopEvent, 500) != WAIT_TIMEOUT) {
-            return 0;
+            return false;
         }
     }
 
     Wh_Log(L"[tablet] controller worker gave up after startup retries");
-    return 0;
+    return true;
+}
+
+DWORD WINAPI ControllerThreadProc(void*) {
+    if (WaitForSingleObject(g_stopEvent, g_startupDelayMs.load()) != WAIT_TIMEOUT) {
+        return 0;
+    }
+
+    if (!WaitForSafeShellInitialization()) return 0;
+
+    int target = -1;
+    switch (g_startMode.load()) {
+        case kStartModeTablet:
+            target = 1;
+            break;
+        case kStartModeDesktop:
+            target = 0;
+            break;
+        default: {
+            const int last = Wh_GetIntValue(kLastModeValue, -1);
+            target = (last == 0 || last == 1) ? last : -1;
+            break;
+        }
+    }
+
+    if (!RunStartupTransition(target)) return 0;
+    NotifyTrayModeChanged();
+
+    // Serve switch requests from the optional tray icon and taskbar menu item
+    // until the mod unloads. All transitions run on this one thread.
+    HANDLE waits[] = {g_stopEvent, g_toggleEvent};
+    for (;;) {
+        const DWORD wait =
+            WaitForMultipleObjects(ARRAYSIZE(waits), waits, FALSE, INFINITE);
+        if (wait != WAIT_OBJECT_0 + 1 ||
+            g_unloading.load(std::memory_order_acquire)) {
+            return 0;
+        }
+        ProcessToggleRequest();
+    }
 }
 
 
@@ -1747,8 +2564,10 @@ void RestoreControllerState() {
 
     int originalMode = g_originalMode.load();
     int originalAvailability = g_originalAvailability.load();
+    const bool privateAvailability = CanReadAndWriteAvailability(controller);
 
-    if (g_leftAvailabilityForced.load() && ReadAvailability(controller) == 0) {
+    if (privateAvailability && g_leftAvailabilityForced.load() &&
+        ReadAvailability(controller) == 0) {
         WriteAvailability(controller, 1);
     }
 
@@ -1771,10 +2590,16 @@ void RestoreControllerState() {
                               : L"after restoring Desktop mode on unload");
     }
 
-    if (g_leftAvailabilityForced.load() && originalAvailability >= 0) {
+    if (privateAvailability && g_leftAvailabilityForced.load() &&
+        originalAvailability >= 0) {
         WriteAvailability(controller, static_cast<BYTE>(originalAvailability));
         Wh_Log(L"[tablet] restored cached Tablet Mode availability to %d",
                originalAvailability);
+    }
+
+    int finalMode = -1;
+    if (SUCCEEDED(controller->GetMode(&finalMode))) {
+        PublishTabletMode(finalMode == 1);
     }
 
     controller->Release();
@@ -1854,6 +2679,50 @@ bool __cdecl EP_CTaskBand_IsTabletModeEnabled_Hook(void* pThis) {
     return out;
 }
 
+
+// Non-native, optional: a checkable "Tablet mode" item at the end of
+// ExplorerPatcher's taskbar menu.
+HMENU __cdecl EP_TrayUI_BuildContextMenu_Hook(void* pThis, int flags) {
+    HMENU menu = EP_TrayUI_BuildContextMenu_Original
+                     ? EP_TrayUI_BuildContextMenu_Original(pThis, flags)
+                     : nullptr;
+    g_taskbarMenuItemAppended.store(false, std::memory_order_release);
+    if (!menu || !g_showTaskbarMenuItem.load(std::memory_order_relaxed)) {
+        return menu;
+    }
+
+    if (GetMenuState(menu, static_cast<UINT>(kTabletModeMenuCommand),
+                     MF_BYCOMMAND) != static_cast<UINT>(-1)) {
+        Wh_Log(L"[tablet-toggle] the taskbar menu already uses command 0x%X; leaving it to ExplorerPatcher",
+               static_cast<unsigned>(kTabletModeMenuCommand));
+        return menu;
+    }
+
+    UINT itemFlags = MF_STRING;
+    if (g_compatActive.load(std::memory_order_acquire)) itemFlags |= MF_CHECKED;
+    if (g_togglePending.load(std::memory_order_acquire)) itemFlags |= MF_GRAYED;
+
+    if (AppendMenuW(menu, MF_SEPARATOR, 0, nullptr) &&
+        AppendMenuW(menu, itemFlags, kTabletModeMenuCommand, L"Tablet mode")) {
+        g_taskbarMenuItemAppended.store(true, std::memory_order_release);
+    }
+
+    return menu;
+}
+
+void __cdecl EP_TrayUI_ContextMenuInvoke_Hook(void* pThis, int command,
+                                              const RECT* rect) {
+    if (static_cast<UINT_PTR>(command) == kTabletModeMenuCommand &&
+        g_taskbarMenuItemAppended.exchange(false, std::memory_order_acq_rel)) {
+        Wh_Log(L"[tablet-toggle] taskbar menu item chosen");
+        QueueToggleRequest();
+        return;
+    }
+
+    if (EP_TrayUI_ContextMenuInvoke_Original) {
+        EP_TrayUI_ContextMenuInvoke_Original(pThis, command, rect);
+    }
+}
 
 bool EpTaskbarImageMatchesTouchLayout(HMODULE ep) {
     if (!ep) return false;
@@ -2619,8 +3488,8 @@ void CEdgeUiInput_RegisterRawInput_Hook(void* pThis, bool enable) {
 int CEdgeUiManager_IndexFromEdgeInput_Hook(void* pThis, void* edgeInput) {
     const int real = CEdgeUiManager_IndexFromEdgeInput_Original(pThis, edgeInput);
     if (!g_restoreLegacyMouseDrag.load(std::memory_order_relaxed) ||
-        !g_compatActive.load(std::memory_order_acquire) || !g_twinui || real != 3 ||
-        !edgeInput) {
+        !g_compatActive.load(std::memory_order_acquire) || !g_twinui ||
+        !g_twinuiIsValidatedBuild || real != 3 || !edgeInput) {
         return real;
     }
 
@@ -3248,7 +4117,8 @@ void CEdgeUiInput_OnMouseUp_Hook(void* pThis, POINT point) {
 bool __cdecl Twinui_TabletModeHelpers_IsTabletMode_EdgeScoped_Hook() {
     const bool real = Twinui_TabletModeHelpers_IsTabletMode_Original();
     if (!g_restoreLegacyEdgeSwipeGate.load(std::memory_order_relaxed) ||
-        !g_compatActive.load(std::memory_order_acquire) || !g_twinui) {
+        !g_compatActive.load(std::memory_order_acquire) || !g_twinui ||
+        !g_twinuiIsValidatedBuild) {
         return real;
     }
 
@@ -4149,6 +5019,31 @@ bool InstallExplorerPatcherHooks(HMODULE ep) {
             L"CTaskListWnd::_ComputeSingleButtonWidth");
     }
 
+    // The optional menu item needs both menu methods or neither.
+    if (g_showTaskbarMenuItem.load(std::memory_order_relaxed)) {
+        FARPROC build = GetProcAddress(
+            ep,
+            "?BuildContextMenu@TrayUI@@UEAAPEAUHMENU__@@W4TrayContextMenuItemFlags@TrayCommon@@@Z");
+        FARPROC invoke = GetProcAddress(
+            ep, "?ContextMenuInvoke@TrayUI@@UEAAXHPEBUtagRECT@@@Z");
+        if (build && invoke) {
+            expected += 2;
+            installed += QueueEPExportHook(
+                ep,
+                "?BuildContextMenu@TrayUI@@UEAAPEAUHMENU__@@W4TrayContextMenuItemFlags@TrayCommon@@@Z",
+                reinterpret_cast<void*>(&EP_TrayUI_BuildContextMenu_Hook),
+                &EP_TrayUI_BuildContextMenu_Original,
+                L"TrayUI::BuildContextMenu");
+            installed += QueueEPExportHook(
+                ep, "?ContextMenuInvoke@TrayUI@@UEAAXHPEBUtagRECT@@@Z",
+                reinterpret_cast<void*>(&EP_TrayUI_ContextMenuInvoke_Hook),
+                &EP_TrayUI_ContextMenuInvoke_Original,
+                L"TrayUI::ContextMenuInvoke");
+        } else {
+            Wh_Log(L"[tablet-toggle] this ExplorerPatcher taskbar lacks the menu methods; no taskbar menu item");
+        }
+    }
+
     if (!installed) return false;
 
     if (!Wh_ApplyHookOperations()) {
@@ -4160,6 +5055,33 @@ bool InstallExplorerPatcherHooks(HMODULE ep) {
            static_cast<unsigned long long>(installed),
            static_cast<unsigned long long>(expected));
     return true;
+}
+
+// Any loaded ep_taskbar.<variant>.dll (.rs2, .co, .fe, .ni, .ge, ...). The hooks
+// above resolve exports by their decorated names, so only a variant that
+// exports them is hooked; the touch-width flag stays limited to the exact .ge.
+HMODULE FindExplorerPatcherTaskbarModule() {
+    HANDLE snapshot = CreateToolhelp32Snapshot(
+        TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, GetCurrentProcessId());
+    if (snapshot == INVALID_HANDLE_VALUE) return nullptr;
+
+    HMODULE found = nullptr;
+    MODULEENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    if (Module32FirstW(snapshot, &entry)) {
+        do {
+            const size_t nameLength = wcslen(entry.szModule);
+            if (_wcsnicmp(entry.szModule, L"ep_taskbar.", 11) == 0 &&
+                nameLength >= 4 &&
+                _wcsicmp(entry.szModule + nameLength - 4, L".dll") == 0) {
+                found = entry.hModule;
+                break;
+            }
+        } while (Module32NextW(snapshot, &entry));
+    }
+
+    CloseHandle(snapshot);
+    return found;
 }
 
 DWORD WINAPI ExplorerPatcherThreadProc(void*) {
@@ -4190,11 +5112,13 @@ DWORD WINAPI ExplorerPatcherThreadProc(void*) {
             }
 
             if (!epHooksAttempted) {
-                HMODULE ep = GetModuleHandleW(L"ep_taskbar.ge.dll");
+                HMODULE ep = FindExplorerPatcherTaskbarModule();
                 if (ep) {
                     epHooksAttempted = true;
-                    Wh_Log(L"[tablet-compat] ep_taskbar.ge.dll appeared at %p",
-                           ep);
+                    wchar_t name[MAX_PATH] = L"";
+                    GetModuleFileNameW(ep, name, ARRAYSIZE(name));
+                    Wh_Log(L"[tablet-compat] ExplorerPatcher taskbar %s appeared at %p",
+                           name, ep);
                     InstallExplorerPatcherHooks(ep);
                 }
             }
@@ -4270,15 +5194,29 @@ BOOL Wh_ModInit() {
            GetSystemMetrics(SM_CONVERTIBLESLATEMODE),
            GetSystemMetrics(SM_SYSTEMDOCKED));
 
-    if (g_enableRealTabletMode.load() && g_controllerBuildSupported) {
+    g_toggleEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!g_toggleEvent) {
+        Wh_Log(L"[tablet-toggle] CreateEvent failed: %lu", GetLastError());
+    }
+
+    if (g_controllerBuildSupported) {
         g_controllerThread =
             CreateThread(nullptr, 0, ControllerThreadProc, nullptr, 0, nullptr);
         if (!g_controllerThread) {
             Wh_Log(L"[tablet] CreateThread(controller) failed: %lu",
                    GetLastError());
         }
-    } else if (g_enableRealTabletMode.load()) {
-        Wh_Log(L"[tablet] real controller transition requested but this twinui.dll build is unsupported");
+    } else {
+        Wh_Log(L"[tablet] twinui.dll is unavailable; Tablet Mode cannot be switched");
+    }
+
+    if (g_showTrayIcon.load() && g_controllerThread && g_toggleEvent) {
+        g_trayThread =
+            CreateThread(nullptr, 0, TrayUiThreadProc, nullptr, 0, nullptr);
+        if (!g_trayThread) {
+            Wh_Log(L"[tablet-toggle] CreateThread(tray) failed: %lu",
+                   GetLastError());
+        }
     }
 
     g_epThread =
@@ -4306,6 +5244,8 @@ void Wh_ModBeforeUninit() {
     g_unloading = true;
 
     if (g_stopEvent) SetEvent(g_stopEvent);
+
+    StopTrayUiThread();
 
     if (g_dragIdentityThread) {
         WaitForSingleObject(g_dragIdentityThread, 2000);
@@ -4341,6 +5281,11 @@ void Wh_ModUninit() {
     if (g_stopEvent) {
         CloseHandle(g_stopEvent);
         g_stopEvent = nullptr;
+    }
+
+    if (g_toggleEvent) {
+        CloseHandle(g_toggleEvent);
+        g_toggleEvent = nullptr;
     }
 
     if (g_loadedTwinui && g_twinui) {
@@ -4599,6 +5544,14 @@ void LogBoolQuery(PCWSTR name, unsigned long callNo, bool realValue,
            GetCurrentThreadId());
 }
 
+// Explorer's half publishes the real controller mode (0 or 1). StartUI asks
+// while it handles a transition, so read it fresh each time. When the value
+// cannot be read (-1: never written, or storage unreachable from this
+// process), keep the pre-0.4.0 behaviour of drawing Start in Tablet Mode.
+bool StartTabletModeOn() {
+    return Wh_GetIntValue(kPublishedTabletModeValue, -1) != 0;
+}
+
 void ForceNativeStartPropertiesTabletByte(void* pThis) {
     if (!pThis ||
         !g_forceStartPropertiesTabletMode.load(std::memory_order_relaxed)) {
@@ -4610,7 +5563,7 @@ void ForceNativeStartPropertiesTabletByte(void* pThis) {
     auto* tabletByte =
         reinterpret_cast<volatile unsigned char*>(
             static_cast<unsigned char*>(pThis) + 0x51);
-    *tabletByte = 1;
+    *tabletByte = StartTabletModeOn() ? 1 : 0;
 }
 
 WH_PRESERVE_ALL bool StartProperties_IsTabletMode_Hook(void* pThis) {
@@ -4618,7 +5571,7 @@ WH_PRESERVE_ALL bool StartProperties_IsTabletMode_Hook(void* pThis) {
     const bool realValue = StartProperties_IsTabletMode_Original(pThis);
     const bool returnedValue =
         g_forceStartPropertiesTabletMode.load(std::memory_order_relaxed)
-            ? true
+            ? StartTabletModeOn()
             : realValue;
 
     const auto n =
@@ -4643,12 +5596,12 @@ StartProperties_IsFullScreenOrTabletMode_Hook(void* pThis) {
     const bool realValue =
         StartProperties_IsFullScreenOrTabletMode_Original(pThis);
 
-    // If we're explicitly forcing the Tablet Mode property, the semantic
-    // aggregate must also be true even if a caller reaches this helper without
-    // consulting IsTabletMode first.
+    // While Tablet Mode is on the aggregate must be true even if a caller
+    // reaches this helper without consulting IsTabletMode first; otherwise
+    // the real value already reflects the byte written above and full screen.
     const bool returnedValue =
         g_forceStartPropertiesTabletMode.load(std::memory_order_relaxed)
-            ? true
+            ? (StartTabletModeOn() || realValue)
             : realValue;
 
     const auto n =
@@ -4663,7 +5616,7 @@ bool __cdecl ShellModeChangedEventArgs_IsTabletMode_Hook(void* pThis) {
         ShellModeChangedEventArgs_IsTabletMode_Original(pThis);
     const bool returnedValue =
         g_forceShellModeEventTabletMode.load(std::memory_order_relaxed)
-            ? true
+            ? StartTabletModeOn()
             : realValue;
 
     const auto n =
@@ -4677,7 +5630,7 @@ WH_PRESERVE_ALL void
 StartProperties_SetIsTabletMode_Hook(void* pThis, bool value) {
     const bool force =
         g_forceStartPropertiesTabletMode.load(std::memory_order_relaxed);
-    const bool valueToStore = force ? true : value;
+    const bool valueToStore = force ? StartTabletModeOn() : value;
 
     const auto n =
         g_setTabletCalls.fetch_add(1, std::memory_order_relaxed) + 1;

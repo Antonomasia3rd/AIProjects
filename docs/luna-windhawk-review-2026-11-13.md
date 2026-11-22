@@ -133,6 +133,14 @@ Findings (all open):
 
 ## 3. `local@explorerpatcher-tablet-mode-toggle.wh.cpp` (new, now v0.4.0)
 
+November 22: merged into `local@windows-10-tablet-mode-restoration.wh.cpp`
+0.4.0 and removed. Its controller layouts and in-process check now guard the
+restoration mod's availability write (the restoration mod used to write at
+`+0x250` of whatever QueryService returned), its tray icon and taskbar menu
+item are opt-in settings there because Windows never had them, and the merged
+mod publishes the system-wide Tablet Mode signal that Windows 11 dropped. The
+findings below describe the toggle as it was.
+
 Verified on this machine: `twinui.dll` is `0x7827BEC5/0x4FD000`, PDB
 `703B71F3-6094-508A-2C32-634A12CB2DBC` age 1, matching the `+0x250` record,
 which is also the offset the older restoration mod used at run time.
