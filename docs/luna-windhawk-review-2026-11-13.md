@@ -1,0 +1,263 @@
+# Review of the Luna-written Windhawk mod changes
+
+Scope: the uncommitted `legacy/WindhawkMods` work produced in the Codex "Luna"
+threads of October 26-31. Method: reading each diff or new file in full,
+checking claims against the binaries on this machine (Windows 11 25H2 build
+26200.6584, ExplorerPatcher 26100.8457.70.4, Windhawk 1.7.3), and building each
+source the way Windhawk does. Nothing was installed, injected or hot-reloaded,
+and no mounted image of another Windows build was available, so per-build
+offsets for other builds are **not** re-verified here.
+
+Status legend: **fixed** = changed in the working tree by this review;
+**open** = reported, not changed.
+
+## Builds
+
+Each source was compiled and linked against `windhawk.lib` with only the
+options its own header declares, into a scratch directory:
+
+| Source | Result |
+| --- | --- |
+| `local@logonui-tweaks.wh.cpp` (alpha5h + L1) | links, 141 s |
+| `local@ep-colored-running-indicators.wh.cpp` (0.12) | links |
+| `local@explorerpatcher-tablet-mode-toggle.wh.cpp` (0.4.0) | links, no warnings with `-Wall -Wextra` |
+| `local@soft-lock-screen-native.wh.cpp` (0.1.0) | **failed to link as written**; links after S2 |
+| `local@window-band-preference.wh.cpp` (0.2.0) | links for x64 and x86, no warnings with `-Wall -Wextra` |
+
+A syntax-only pass with `-DWH_EDITING`, which the earlier sessions relied on,
+does not catch link errors.
+
+November 22, same method with `-Wall -Wextra`: `logonui-tweaks` with L3 links
+with no warnings; the tablet toggle 0.4.1 and `window-band-preference` 0.2.1
+link and were also compiled and installed by Windhawk itself. The four Luna
+sources this review never covered link too: `audio-session-mute-observer`
+0.6.0, `four-finger-touch-probe` 0.2.0, `rhythm-doctor-multiwindow-taskbar`
+0.5.3 (identical to the installed copy) and `window-lock-band.cpp` 2.1.0, which
+warns only that `IsHwndManagedByAnyRule` is unused. Their behaviour was not
+reviewed.
+
+## 1. `local@logonui-tweaks.wh.cpp` (alpha5h, +876/-63)
+
+What is installed: Windhawk has an identical alpha5h copy enabled, with
+`iconTheme.batteryResourceDllPath`, `iconTheme.volumeResourceFilePath` empty and
+`layout.horizontalPosition = native`. With those values none of the new
+features run. The only new code on the live path is the extra collapsed
+`Image` beside the Battery icon and early-returning update calls.
+
+Verified:
+
+- Both user-supplied files are opened with
+  `LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE` (lines 2672 and
+  6841). Their code is never executed, as claimed.
+- The Battery redirect fails closed: `ResetLegacyBatteryIconResourceCache`
+  refuses any BatMeter image outside three timestamp/size pairs, and on
+  failure the legacy module is released so the `LoadImageW` hook passes
+  everything through.
+- Strip position saves and restores `HorizontalAlignment`, `Width`,
+  `MinWidth` and `MaxWidth`, and only restores when the alignment is still the
+  one it applied.
+- On this machine's `BatMeter.dll` (10.0.26100.1) the two private exports have
+  the prototypes the code assumes. `GetBatteryImmersiveIcon` at RVA `0x3D60`
+  takes `(state, cx, cy, flags, HICON* out)` and tests flag `0x80`;
+  `BatMeterIconThemeReset` at RVA `0x5480` takes one DPI argument and passes it
+  to two metric lookups (indices `0x31`/`0x32`).
+
+Findings:
+
+- **L1, fixed (latent, medium).** `LoadLegacyBatteryIconBitmap` passed
+  `g_stobjectBatteryState` to the private `GetBatteryImmersiveIcon` without
+  checking it. That pointer is resolved by a background thread from
+  `stobject` symbols and can be null at injection time, or stay null without
+  symbols. On 10.0.26100.1 a null state is replaced by BatMeter's own unprimed
+  global, so the icon would describe a battery nobody queried; the Windows 10
+  images on the allow-list were never checked for null. The function now
+  returns early and the native icon stays.
+- **L2, open (feature gap).** The Battery override is allow-listed for
+  `0x769BF73F/0x19D000`, `0x5F17E325/0xF000` and `0xD4F9AE16/0x1E000`. This
+  machine's BatMeter is `0x2CCB22F8/0x1F000`, so setting the Battery DLL path
+  here does nothing. The earlier summary said unknown images keep native art
+  but did not say the user's own Windows is one of them. Enabling it needs the
+  image-list builder at RVA `0x5100` checked for resource ids 351-362 first.
+- **L3, fixed in the source November 22 (low); not installed.**
+  `LoadImageW_Hook` called `GetModuleHandleW("BatMeter.dll")` on every
+  `LoadImageW` call in LogonUI. It now reads `g_batMeterModule`, which the
+  redirect requires before it is armed. The installed copy is still the
+  pre-review alpha5h: a LogonUI mod was not installed while nobody could sign
+  in to check it.
+- **L4, open (usage).** A path on a mounted-image drive letter does not exist
+  at boot, and the load then falls back silently. Copy the legacy DLLs to a
+  permanent local folder. Only point these settings at trusted files: LogonUI
+  parses their resources as SYSTEM.
+- The source still carries the inherited XAML cleanup-timeout issue it
+  documents; this review did not look at it.
+
+## 2. `local@ep-colored-running-indicators.wh.cpp` (v0.12, +1131/-202)
+
+An identical copy is enabled in Windhawk and runs in Explorer here through the
+ExplorerPatcher backend. The whole diff was read; nothing was changed.
+
+Verified:
+
+- The embedded `ge` profile (PDB `ADADA389-D8C9-4DAB-B6BA-A0B2F52D922E` age 6,
+  `0x6A4A8711/0x958000`) matches this machine's `ep_taskbar.ge.dll`. The
+  transform call site is still discovered at run time and must equal the
+  profile's offset and target, otherwise nothing is hooked.
+- Hook registration is serialized and never retried after a partial attempt.
+  Walking each ordering (module present at init, loaded between init and
+  after-init, loaded later) ends with exactly one apply.
+- The new early returns in `ExtractEpHotTrackColor` release everything: the
+  screen DC is released before them and the bitmap and memory DC are deleted.
+- Pending task items are now keyed by button group and render-info address,
+  which removes a stale-association case.
+
+Findings (all open):
+
+- **E1 (low, theoretical; left unchanged November 22).** `HookExplorerPatcherTaskbar` holds
+  `g_epHookInitLock` across `GetProcAddress`. If the taskbar DLL were ever
+  loaded from inside another DLL's entry point while a second thread was in
+  the same function, the two locks would be taken in opposite orders. No sign
+  of this in ten days of use. The exports it resolves are `ep_taskbar`'s own,
+  not forwarded, so the lookup does not need the loader lock on current
+  Windows; changing a stable, running mod for it was not worth the risk.
+- **E2 (behaviour change, low; does not apply to the installed settings).** A
+  draw with no task-item mapping is now treated as the target call. With the
+  Fixed fallback selected it gets the fixed colour, where 0.10 left it native.
+  The installed copy uses `behavior.fallback = native`, so nothing changes
+  there.
+- **E3 (needs other builds).** The native Windows 10 families added here
+  (10240-17763 through UxTheme ordinal 121, 18362-18363) are byte-pattern
+  gates that fail closed; none could be checked without those Explorer
+  images. `HasUxThemeOrdinalColorCallContext` now also requires
+  `mov r13d,1` within 0xA0 bytes for builds after 16299, which could make the
+  previously supported 17763 fail closed. They do not run on this machine.
+
+## 3. `local@explorerpatcher-tablet-mode-toggle.wh.cpp` (new, now v0.4.0)
+
+Verified on this machine: `twinui.dll` is `0x7827BEC5/0x4FD000`, PDB
+`703B71F3-6094-508A-2C32-634A12CB2DBC` age 1, matching the `+0x250` record,
+which is also the offset the older restoration mod used at run time.
+`ep_taskbar.ge.dll` is `0x6A4A8711/0x958000`, PDB
+`ADADA389-D8C9-4DAB-B6BA-A0B2F52D922E` age 6, and exports all four required
+methods plus the optional `_ComputeSingleButtonWidth` from `.text`.
+
+- **T1, fixed.** The tray icon was `IDI_APPLICATION`, a generic icon that is
+  easy to miss, which fits the "no icons" report. It now renders the shell's
+  Tablet Mode glyph (Segoe MDL2 Assets U+EBFC), dimmed when off, and follows
+  the light/dark taskbar tone.
+- **T2, fixed.** The callback opened the menu on both the raw button message
+  and the `NIN_SELECT`/`WM_CONTEXTMENU` that follows it, and guessed the
+  callback layout per message. It now records the accepted notify-icon version
+  and guards against a nested menu.
+- **T3, fixed.** `twinui.dll` was loaded in `Wh_ModInit` in every Explorer
+  process, including folder-window processes that never own the taskbar. It
+  is now resolved on the controller thread after the taskbar-owner check.
+- **T4, fixed.** A window class left behind by an instance that did not
+  unload cleanly made the tray thread give up; it is now replaced.
+- **T5, fixed.** Dead `SetModeOverride` removed. The earlier
+  `IID_IServiceProvider` link error is gone.
+- **T6, settled November 22.** Run in Explorer here, `QueryService` hands the
+  worker thread the in-process controller: the availability byte at `+0x250`
+  was readable (`initial controller mode=0 availability=0`; the variable
+  starts at -1), the bypass engaged (`enabled controller availability at
+  interface +0x250`), and `SetMode(1)` then `SetMode(0)` from the tray toggle
+  both succeeded without restarting Explorer. Unloading restored the byte to 0.
+- **T7, hardened November 22 (0.4.1); the menu still needs a right-click.**
+  `0x7E10` appears in none of the menu resources of this machine's
+  `ep_taskbar.ge.dll` (the taskbar menu, resource 205, spans `0x193-0x272`;
+  `explorer.exe` has none). The hooks now claim `0x7E10` only when they
+  appended the item to the menu just built, so if ExplorerPatcher ever uses
+  that id its own command is no longer swallowed. Whether ExplorerPatcher
+  routes the command to `TrayUI::ContextMenuInvoke` was not exercised: the
+  session's Explorer grant allowed left clicks only.
+- **T8, open.** The four controller layouts for other Windows builds could not
+  be re-checked without their images.
+- The older mod's notes say this Windows reports Tablet Mode as unavailable
+  without the in-process workaround. A standalone preview therefore cannot
+  switch modes here.
+
+## 4. `local@soft-lock-screen-native.wh.cpp` (new, 0.1.0) and its audit note
+
+Verified on this machine: `LockController.dll` is `0x823859CD/0xAA000`, PDB
+`41CF54E0-9A56-5649-4A0C-7D21809BAD38` age 1, and `twinui.pcshell.dll` is
+`0x6A6F7B81/0x91E000`, PDB `01E019DF-9560-0CDC-17CC-1B4E93279255` age 1. Both
+match the constants in the source and the identities in
+[the audit note](soft-lock-screen-native-path-audit.md). The design is
+self-checking: every private vtable slot it calls is compared with the address
+of the matching PDB symbol first, and a marshalled proxy fails that comparison,
+so a mismatch does nothing.
+
+- **S1, fixed (high, against a standing rule).** The candidate called
+  `UpdateCredentialsRequired(0)` on the host before `Lock(1)`. The audit note
+  beside it says not to do that, and the user's rule is never to use it as a
+  visual toggle. The host returned by `GetController` can be the live
+  controller Windows later promotes for Win+L, so forcing "credentials not
+  required" changes authentication policy, not appearance. The call, its
+  symbol lookup and its vtable check are removed. The candidate now only calls
+  `Lock(1)` and the screen is dismissible only when Windows already treats the
+  session that way.
+- **S2, fixed (build).** The header declared no `@compilerOptions`, so a real
+  Windhawk build failed with undefined `CoInitializeEx`, `CoUninitialize` and
+  `CoCreateInstance`. `-lole32` added. The note's "it compiled" was true only
+  with flags the header did not carry.
+- **S3, open (needs a disposable system).** `CreateController` is given a
+  handle to Explorer itself as the process-lifetime handle. The note says the
+  static evidence does not show which process Windows passes. Whether a
+  controller created this way brings up LogonUI and LockApp correctly, and
+  what `Lock(1)` shows on a fresh controller without the removed call, is
+  unknown until it is run somewhere expendable.
+- **S4, open (low).** The once-per-process creation latch is reset when the
+  mod reloads, so a reload after a failed attempt can try again and leave a
+  second handle open until Explorer exits.
+- **S5, open (usage).** Ctrl+Shift+L is registered system-wide and takes that
+  shortcut from every application, for example Excel's filter toggle. Each
+  press also enumerates all LockController symbols three times; the first
+  press may wait on a symbol download.
+
+## 5. `local@window-band-preference.wh.cpp` (new, now v0.2.0)
+
+Verified on this machine: `user32.dll` exports `CreateWindowInBand` and
+`CreateWindowInBandEx`. The earlier session's own assessment holds: an
+ordinary process is refused protected bands and rarely calls these exports at
+all, so the mod does not put a normal window above the lock screen.
+
+- **W1, fixed (high, against a standing rule).** The mod declared
+  `@include *` and applied the chosen band in every process it was loaded
+  into, relying on the user to narrow Windhawk's inclusion list. The earlier
+  review of the other band mod faulted exactly this ("an empty process list
+  means all processes"). Shell hosts that hold window-band access are where an
+  override actually succeeds, so one setting could move Start, Search or lock
+  screen surfaces system-wide. The mod now has its own exact
+  `targetProcesses` list; an empty list, a blank row or a wildcard matches
+  nothing and no hooks are installed. A listed shell host logs a warning.
+- **W2, fixed (medium).** After any failure with the preferred band the hook
+  created the window again with the original band. A failure that came from
+  the window itself, after `WM_NCCREATE`/`WM_CREATE` had run, would run those
+  handlers twice with the same `lpParam`. Only `ERROR_ACCESS_DENIED` and
+  `ERROR_INVALID_PARAMETER` are retried now; other errors are returned as is.
+- **W3, fixed.** Settings changes now reload the mod in each process, so
+  removing a process from the list removes its hooks.
+- **W4, fixed November 22 (0.2.1, medium).** The target scan stopped at the
+  first blank row. Windhawk returns an empty string for a blank row and for a
+  missing one alike, and the default list is one blank row, so a name added
+  below it was never read and the mod silently did nothing. Blank rows are now
+  skipped; eight blank rows in a row end the list.
+- `legacy/WindhawkMods/README.md` was updated to describe the new behaviour.
+
+## What still needs something this review did not have
+
+- A right-click on the ExplorerPatcher taskbar to check the tablet toggle's
+  menu entry (T7), and a disposable matching system for the soft-lock
+  candidate (S3).
+- Images of other Windows builds for E3, T8 and the two Windows 10 BatMeter
+  identities behind L1/L2.
+- Installed November 22 through Windhawk's editor: `explorerpatcher-tablet-mode-toggle`
+  0.4.1 and `window-band-preference` 0.2.1, the latter with its inert default
+  settings (blank target list, pass through), both with logging on. The
+  LogonUI and colored-indicator copies that Windhawk is running are still the
+  pre-review sources; for LogonUI the differences are L1 and L3, neither
+  reachable with the current settings.
+- November 14: computer use was granted for the shell (`explorer.exe`, left
+  click only) and for Windhawk, but Windhawk's UI runs elevated under the same
+  account, so a normal session cannot click or type in it. Installing the
+  reviewed sources is therefore a manual paste and Compile Mod in that UI.
+  The session was stopped before any mod was installed or exercised.

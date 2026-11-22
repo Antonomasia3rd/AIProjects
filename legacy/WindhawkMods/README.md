@@ -11,7 +11,8 @@ the native Back restoration remain open. Its dedicated build and inert tests
 are separate from `TestWindhawkMods.cmd`.
 
 The original 2026-10-15 catalog covered 20 `.wh.cpp` files and 16 distinct mod
-IDs. With the alpha5g candidate it now lists **21 files and 17 distinct IDs**.
+IDs. With the alpha5g candidate and Window Band Preference it now lists **22
+files and 18 distinct IDs**.
 Names, versions and declared purposes come from the source headers. This
 metadata review does not verify runtime behavior, Windows build compatibility
 or safe combinations of mods.
@@ -33,6 +34,7 @@ or safe combinations of mods.
 | [local@mouse-7.wh.cpp](local@mouse-7.wh.cpp) | `mouse-7` | MOUSE-7 — Tablet Mode mouse diagnostic suite · 1.0.16 | Collects Tablet Mode mouse and shell window-management diagnostics. |
 | [local@snipping-tool-border-fix.wh.cpp](local@snipping-tool-border-fix.wh.cpp) | `snipping-tool-border-fix` | Snipping Tool Border Fix · 1.0 | Disables extended-frame-bound queries in Snipping Tool to avoid the Smart Crop border issue. |
 | [local@soft-lock-screen-combined-lab.wh.cpp](local@soft-lock-screen-combined-lab.wh.cpp) | `soft-lock-screen-combined-lab` | Soft Lock Screen Combined Lab · 0.3.0 | Experiments with dismissible lock-screen presentation and passive LockApp validation for a specific Windows build. |
+| [local@window-band-preference.wh.cpp](local@window-band-preference.wh.cpp) | `window-band-preference` | Window Band Preference · 0.2.1 | Replaces the requested ZBID for explicit banded window creation in explicitly listed processes without changing token privileges. |
 | [local@windows-10-tablet-mode-restoration.wh.cpp](local@windows-10-tablet-mode-restoration.wh.cpp) | `windows-10-tablet-mode-restoration` | Windows 10 Tablet Mode restoration · 0.3.13 | Restores surviving Tablet Mode shell, taskbar, Start and app-switch behavior on Windows 11. |
 | [local@windows-11-lockapp-styler.wh.cpp](local@windows-11-lockapp-styler.wh.cpp) | `windows-11-lockapp-styler` | Windows 11 Lock Screen Styler - Windows 10 layout · 1.0.3 | Windows 10 layout variant of the Lock Screen Styler. |
 | [local@word-hide-upgrade-your-plan.wh.cpp](local@word-hide-upgrade-your-plan.wh.cpp) | `word-hide-upgrade-your-plan` | Word - Remove Upgrade button · 1.1.0 | Removes Word's Upgrade button and reclaims its title-bar space. |
@@ -97,6 +99,18 @@ workers, so in-flight operations finish against one coherent generation while
 later operations use the replacement settings.
 Its service-broker path still cannot perfectly reproduce every caller-owned
 console, affinity, or job relationship, so test each allowlisted application.
+
+`window-band-preference` only rewrites the band argument supplied to the
+undocumented `CreateWindowInBand` and `CreateWindowInBandEx` exports, and only
+in processes named in its own exact "Target processes" list. An empty list
+installs no hooks anywhere, despite the mod's broad `@include *`. Blank rows
+are skipped, so a name added below the default blank row still counts. It does not
+change tokens or permissions, and it retries the application's original band
+only when Windows refuses the preferred one. ZBID values are Windows-defined;
+a selected protected band does not grant access to it and cannot by itself put
+a normal process above the lock screen. In a shell host that already holds
+window-band access an override does succeed and changes real shell z-order, so
+the mod logs a warning when one is listed.
 
 `appsfolder-unhide-hidden-apps` hooks shell AppsFolder enumeration in Explorer
 and shell hosts. It compares configured extra PIDLs through the AppsFolder

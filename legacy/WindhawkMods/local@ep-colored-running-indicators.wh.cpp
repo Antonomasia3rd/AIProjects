@@ -1,8 +1,8 @@
 // ==WindhawkMod==
 // @id              ep-colored-running-indicators
 // @name            Classic taskbar colored running indicators
-// @description     Restores and customizes per-app colored running indicators on ExplorerPatcher classic taskbars and native Windows 10/Server classic taskbars (17763, 19041-19045, 20348).
-// @version         0.10
+// @description     Restores and customizes per-app colored running indicators on ExplorerPatcher x64 classic taskbars and native classic taskbars (Windows 10 10240-17763, 18362-19045, Server 20348).
+// @version         0.12
 // @author          ChatGPT
 // @include         explorer.exe
 // @architecture    x86-64
@@ -183,6 +183,9 @@
 //
 // Safety / future compatibility:
 //   * any x64 module named ep_taskbar.*.dll is considered
+//   * exact ABI profiles for the packaged rs2/fe/ni/co/ge modules are keyed
+//     by CodeView GUID, PDB age, PE timestamp, and image size
+//   * an unknown module falls back to export and instruction discovery
 //   * required exported C++ methods/vtables must exist
 //   * private member offsets are discovered from the exported constructor
 //   * the transform call site is discovered from _DrawBar and must be unique
@@ -198,9 +201,10 @@
 //
 // Backends:
 //   * ExplorerPatcher ep_taskbar.*.dll: hardened v0.8 transform-call backend.
-//   * Native classic taskbar: 17763, 19041-19045 and Server 2022/20348.
-//     The 19041-19045 path is crash-dump/stress validated; 17763/20348 use
-//     statically validated branch variants and remain runtime-test candidates.
+//   * Native x64 classic taskbar: Windows 10 10240-17763, 18362-19045, and
+//     Server 2022/20348. Each family is gated by exact symbols plus guarded
+//     ABI and call-site checks; the newly added families have static evidence
+//     only and have not been runtime-accepted here.
 // ExplorerPatcher takes priority if present. Unknown native builds fail closed.
 
 #ifndef NOMINMAX
@@ -1355,14 +1359,58 @@ void* g_expectedTaskGroupHotTrackMethod = nullptr;
 const void* g_transformReturnAddress = nullptr;
 
 std::atomic<bool> g_epHooked = false;
+std::atomic<bool> g_epHooksApplied = false;
+std::atomic<bool> g_epHooksQueuedDuringModInit = false;
+std::atomic<bool> g_epApplyDeferredUntilAfterInit = false;
+std::atomic<bool> g_epHookApplyAttempted = false;
 std::atomic<bool> g_epModulePresent = false;
+std::atomic<bool> g_epHookAttempted = false;
+std::atomic<bool> g_modInitActive = false;
+std::atomic<bool> g_modAfterInitReached = false;
 std::atomic<bool> g_validationWarningLogged = false;
 std::atomic<bool> g_firstSubstitutionLogged = false;
+SRWLOCK g_epHookInitLock = SRWLOCK_INIT;
+SRWLOCK g_epHookApplyLock = SRWLOCK_INIT;
+
+struct ScopedSrwExclusiveLock {
+    SRWLOCK* lock;
+
+    explicit ScopedSrwExclusiveLock(SRWLOCK* value)
+        : lock(value) {
+        AcquireSRWLockExclusive(lock);
+    }
+
+    ~ScopedSrwExclusiveLock() {
+        ReleaseSRWLockExclusive(lock);
+    }
+
+    ScopedSrwExclusiveLock(const ScopedSrwExclusiveLock&) = delete;
+    ScopedSrwExclusiveLock& operator=(const ScopedSrwExclusiveLock&) = delete;
+};
+
+struct ScopedModInitState {
+    ScopedModInitState() {
+        g_modInitActive.store(
+            true,
+            std::memory_order_release);
+    }
+
+    ~ScopedModInitState() {
+        g_modInitActive.store(
+            false,
+            std::memory_order_release);
+    }
+
+    ScopedModInitState(const ScopedModInitState&) = delete;
+    ScopedModInitState& operator=(const ScopedModInitState&) = delete;
+};
+
 
 // New _DrawBar ABI does not receive ITaskItem*. _GetStatesFromRenderInfo does.
-// Keep a few recent renderInfo -> taskItem associations per UI thread instead
-// of assuming that the last prepared item is always the next one painted.
+// Keep recent (CTaskBtnGroup, renderInfo) -> taskItem associations per UI
+// thread instead of assuming the last prepared item is the next one painted.
 struct PendingTaskItem {
+    void* taskBtnGroup;
     const void* renderInfo;
     void* taskItem;
 };
@@ -1392,7 +1440,7 @@ thread_local unsigned g_drawBarContextDepth = 0;
 // draw.
 thread_local unsigned g_drawBarContextOverflowDepth = 0;
 
-// Exported member names observed in both supplied builds where applicable.
+// Exported member names observed in the packaged x64 EP taskbar variants.
 constexpr char kDrawBarOldExport[] =
     "?_DrawBar@CTaskBtnGroup@@AEAAXPEAUHDC__@@AEBUBUTTONRENDERINFO@@"
     "AEBUBUTTONRENDERINFOSTATES@@PEAUITaskItem@@@Z";
@@ -1426,6 +1474,62 @@ constexpr char kTaskListWndPrimaryVtableExport[] =
 
 constexpr char kTaskGroupITaskGroupVtableExport[] =
     "??_7CTaskGroup@@6BITaskGroup@@@";
+
+// Exact x64 ExplorerPatcher builds extracted from the installed ep_setup.exe.
+// These profiles make the ABI-critical offsets explicit in the mod source;
+// CodeView identity, PE timestamp, and image size must all match before one is
+// used. Unknown builds still go through the dynamic signature discovery below.
+struct EpBuildProfile {
+    const char* name;
+    GUID pdbGuid;
+    DWORD pdbAge;
+    DWORD timeDateStamp;
+    DWORD sizeOfImage;
+    SIZE_T taskListWndOffset;
+    SIZE_T taskBtnGroupInterfaceOffset;
+    SIZE_T taskGroupHotTrackSlot;
+    SIZE_T taskItemHotTrackSlot;
+    SIZE_T transformCallOffset;
+    DWORD transformTargetRva;
+};
+
+constexpr EpBuildProfile kEpBuildProfiles[] = {
+    {
+        "rs2",
+        {0xFC46A7ED, 0xCB7E, 0x4A95,
+         {0xA6, 0x3A, 0x56, 0x1F, 0xB6, 0xCD, 0xBD, 0xD2}},
+        6, 0x6A4A871E, 0x00934000,
+        0x28, 0x10, 0x178, 0x208, 0xD6, 0x00172488,
+    },
+    {
+        "fe",
+        {0xDC0FB68B, 0xFF03, 0x4270,
+         {0xA8, 0x98, 0x47, 0x13, 0xB8, 0x6D, 0xCC, 0x09}},
+        6, 0x6A4A871C, 0x00932000,
+        0x28, 0x10, 0x178, 0x208, 0x11A, 0x00172E38,
+    },
+    {
+        "ni",
+        {0x6D076DAF, 0x0D7C, 0x4E8A,
+         {0xAA, 0x9C, 0x88, 0xE8, 0x1A, 0xBC, 0xD0, 0xAB}},
+        6, 0x6A4A871F, 0x00957000,
+        0x28, 0x10, 0x178, 0x208, 0x11A, 0x00175248,
+    },
+    {
+        "co",
+        {0x212FE047, 0x891A, 0x475F,
+         {0x9E, 0x4B, 0xB1, 0x57, 0xFB, 0x4C, 0x38, 0x2C}},
+        6, 0x6A4A870D, 0x00934000,
+        0x28, 0x10, 0x178, 0x208, 0x11A, 0x00172F98,
+    },
+    {
+        "ge",
+        {0xADADA389, 0xD8C9, 0x4DAB,
+         {0xB6, 0xBA, 0xA0, 0xB2, 0xF5, 0x2D, 0x92, 0x2E}},
+        6, 0x6A4A8711, 0x00958000,
+        0x28, 0x10, 0x178, 0x208, 0x11A, 0x001749A0,
+    },
+};
 
 bool StartsWithI(const wchar_t* str, const wchar_t* prefix) {
     if (!str || !prefix) {
@@ -1601,6 +1705,177 @@ bool IsExecutableAddress(const void* address) {
            protection == PAGE_EXECUTE_WRITECOPY;
 }
 
+bool IsAddressInModule(
+    HMODULE module,
+    const void* address,
+    SIZE_T bytes) {
+
+    if (!module || !address || !bytes) {
+        return false;
+    }
+
+    MEMORY_BASIC_INFORMATION mbi = {};
+    if (!VirtualQuery(address, &mbi, sizeof(mbi)) ||
+        mbi.AllocationBase != module ||
+        !IsReadableMemory(address, bytes)) {
+        return false;
+    }
+
+    return true;
+}
+
+bool IsExecutableAddressInModule(
+    HMODULE module,
+    const void* address) {
+
+    return
+        IsAddressInModule(
+            module,
+            address,
+            1) &&
+        IsExecutableAddress(address);
+}
+
+const EpBuildProfile* FindEpBuildProfile(
+    HMODULE module) {
+
+    if (!module ||
+        !IsReadableMemory(
+            module,
+            sizeof(IMAGE_DOS_HEADER))) {
+        return nullptr;
+    }
+
+    auto* dosHeader =
+        reinterpret_cast<const IMAGE_DOS_HEADER*>(
+            module);
+
+    if (dosHeader->e_magic != IMAGE_DOS_SIGNATURE ||
+        dosHeader->e_lfanew <= 0) {
+        return nullptr;
+    }
+
+    const SIZE_T ntOffset =
+        static_cast<SIZE_T>(
+            dosHeader->e_lfanew);
+
+    if (ntOffset > 0x1000000 ||
+        !IsReadableMemory(
+            reinterpret_cast<const BYTE*>(module) + ntOffset,
+            sizeof(IMAGE_NT_HEADERS64))) {
+        return nullptr;
+    }
+
+    auto* ntHeaders =
+        reinterpret_cast<const IMAGE_NT_HEADERS64*>(
+            reinterpret_cast<const BYTE*>(module) +
+            ntOffset);
+
+    if (ntHeaders->Signature != IMAGE_NT_SIGNATURE ||
+        ntHeaders->FileHeader.Machine !=
+            IMAGE_FILE_MACHINE_AMD64 ||
+        ntHeaders->OptionalHeader.Magic !=
+            IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
+        ntHeaders->OptionalHeader.NumberOfRvaAndSizes <=
+            IMAGE_DIRECTORY_ENTRY_DEBUG) {
+        return nullptr;
+    }
+
+    const DWORD timeDateStamp =
+        ntHeaders->FileHeader.TimeDateStamp;
+    const DWORD sizeOfImage =
+        ntHeaders->OptionalHeader.SizeOfImage;
+    const IMAGE_DATA_DIRECTORY& debugDirectory =
+        ntHeaders->OptionalHeader.DataDirectory[
+            IMAGE_DIRECTORY_ENTRY_DEBUG];
+
+    if (!debugDirectory.VirtualAddress ||
+        debugDirectory.Size <
+            sizeof(IMAGE_DEBUG_DIRECTORY) ||
+        static_cast<uint64_t>(
+            debugDirectory.VirtualAddress) +
+                debugDirectory.Size >
+            sizeOfImage ||
+        !IsReadableMemory(
+            reinterpret_cast<const BYTE*>(module) +
+                debugDirectory.VirtualAddress,
+            debugDirectory.Size)) {
+        return nullptr;
+    }
+
+    const auto* debugEntries =
+        reinterpret_cast<const IMAGE_DEBUG_DIRECTORY*>(
+            reinterpret_cast<const BYTE*>(module) +
+            debugDirectory.VirtualAddress);
+
+    const SIZE_T debugEntryCount =
+        debugDirectory.Size /
+        sizeof(IMAGE_DEBUG_DIRECTORY);
+
+    for (SIZE_T i = 0;
+         i < debugEntryCount;
+         ++i) {
+        const IMAGE_DEBUG_DIRECTORY& entry =
+            debugEntries[i];
+
+        if (entry.Type != IMAGE_DEBUG_TYPE_CODEVIEW ||
+            entry.SizeOfData <
+                sizeof(DWORD) +
+                    sizeof(GUID) +
+                    sizeof(DWORD) ||
+            !entry.AddressOfRawData ||
+            static_cast<uint64_t>(
+                entry.AddressOfRawData) +
+                    entry.SizeOfData >
+                sizeOfImage) {
+            continue;
+        }
+
+        const auto* codeView =
+            reinterpret_cast<const BYTE*>(module) +
+            entry.AddressOfRawData;
+
+        if (!IsReadableMemory(
+                codeView,
+                entry.SizeOfData)) {
+            continue;
+        }
+
+        DWORD signature = 0;
+        memcpy(
+            &signature,
+            codeView,
+            sizeof(signature));
+
+        if (signature != 0x53445352) { // "RSDS"
+            continue;
+        }
+
+        GUID pdbGuid = {};
+        DWORD pdbAge = 0;
+        memcpy(
+            &pdbGuid,
+            codeView + sizeof(signature),
+            sizeof(pdbGuid));
+        memcpy(
+            &pdbAge,
+            codeView + sizeof(signature) + sizeof(pdbGuid),
+            sizeof(pdbAge));
+
+        for (const EpBuildProfile& profile :
+             kEpBuildProfiles) {
+            if (profile.pdbAge == pdbAge &&
+                profile.timeDateStamp == timeDateStamp &&
+                profile.sizeOfImage == sizeOfImage &&
+                IsEqualGUID(profile.pdbGuid, pdbGuid)) {
+                return &profile;
+            }
+        }
+    }
+
+    return nullptr;
+}
+
 bool ReadInterfaceSlot(
     void* object,
     SIZE_T slotOffset,
@@ -1690,7 +1965,7 @@ bool DiscoverTaskListWndOffset(
     }
 
     // x64 constructor argument #2 is CTaskListWnd* in RDX.
-    // Both supplied DLLs use:
+    // The packaged rs2/fe/ni/co/ge variants use:
     //     48 89 51 28       mov [rcx+28h], rdx
 
     for (SIZE_T i = 0; i + 4 <= 128; ++i) {
@@ -1751,7 +2026,7 @@ bool DiscoverTaskBtnGroupInterfaceOffset(
     // Find a RIP-relative LEA of the exported ITaskBtnGroup vtable followed
     // shortly by storing that pointer into the CTaskBtnGroup object.
     //
-    // Both supplied DLLs resolve this to +0x10.
+    // The packaged rs2/fe/ni/co/ge variants resolve this to +0x10.
 
     for (SIZE_T i = 0; i + 7 <= 128; ++i) {
         if (constructor[i] != 0x48 ||
@@ -1870,7 +2145,7 @@ bool DiscoverTaskGroupHotTrackSlot(
     }
 
     // CTaskListWnd::GetHotTrackColor_7 makes an indirect virtual call through
-    // ITaskGroup. Both supplied DLLs use slot +0x178.
+    // ITaskGroup. The packaged variants use slot +0x178.
     for (SIZE_T i = 0; i + 6 <= 128; ++i) {
         if (lazyGetter[i] == 0xFF &&
             lazyGetter[i + 1] == 0x90) {
@@ -1904,7 +2179,7 @@ bool DiscoverTaskItemHotTrackSlot(
     }
 
     // CTaskGroup::GetHotTrackColor_7 dispatches through ITaskItem when an item
-    // is supplied. Both supplied DLLs use slot +0x208.
+    // is supplied. The packaged variants use slot +0x208.
     for (SIZE_T i = 0; i + 7 <= 96; ++i) {
         if (taskGroupGetter[i] == 0x48 &&
             taskGroupGetter[i + 1] == 0xFF &&
@@ -1967,11 +2242,14 @@ const unsigned char* ResolveRelativeCallTarget(
 }
 
 bool DiscoverTransformCallSite(
+    HMODULE module,
     const unsigned char* drawBar,
+    const EpBuildProfile* profile,
     TransformIndicatorColor_t* transformOut,
     const void** returnAddressOut) {
 
-    if (!drawBar ||
+    if (!module ||
+        !drawBar ||
         !transformOut ||
         !returnAddressOut) {
         return false;
@@ -1981,7 +2259,7 @@ bool DiscoverTransformCallSite(
     const unsigned char* selectedTarget = nullptr;
     unsigned candidateCount = 0;
 
-    // Both supplied _DrawBar implementations contain exactly one:
+    // Each packaged modern _DrawBar implementation contains exactly one:
     //
     //     E8 xx xx xx xx       call TransformIndicatorColor
     //     44 8B C8             mov r9d, eax
@@ -2003,7 +2281,9 @@ bool DiscoverTransformCallSite(
                 drawBar + i);
 
         if (!target ||
-            !IsExecutableAddress(target)) {
+            !IsExecutableAddressInModule(
+                module,
+                target)) {
             continue;
         }
 
@@ -2018,6 +2298,22 @@ bool DiscoverTransformCallSite(
         return false;
     }
 
+    if (profile) {
+        const uintptr_t moduleBase =
+            reinterpret_cast<uintptr_t>(module);
+        const uintptr_t selectedTargetAddress =
+            reinterpret_cast<uintptr_t>(selectedTarget);
+
+        if (selectedTargetAddress < moduleBase ||
+            static_cast<SIZE_T>(
+                selectedCall - drawBar) !=
+                profile->transformCallOffset ||
+            selectedTargetAddress - moduleBase !=
+                profile->transformTargetRva) {
+            return false;
+        }
+    }
+
     *transformOut =
         reinterpret_cast<
             TransformIndicatorColor_t>(
@@ -2030,11 +2326,22 @@ bool DiscoverTransformCallSite(
 }
 
 void RecordPendingTaskItem(
+    void* taskBtnGroup,
     const void* renderInfo,
     void* taskItem) {
 
-    if (!renderInfo) {
+    if (!taskBtnGroup || !renderInfo) {
         return;
+    }
+
+    // renderInfo is commonly stack-backed and can be reused. Replace any
+    // pending association for this button group and address so an older
+    // association cannot win merely because it occupies a later ring slot.
+    for (PendingTaskItem& entry : g_pendingTaskItems) {
+        if (entry.taskBtnGroup == taskBtnGroup &&
+            entry.renderInfo == renderInfo) {
+            entry = {};
+        }
     }
 
     PendingTaskItem& slot =
@@ -2042,6 +2349,7 @@ void RecordPendingTaskItem(
             g_pendingTaskItemWriteIndex %
             kPendingTaskItemCount];
 
+    slot.taskBtnGroup = taskBtnGroup;
     slot.renderInfo = renderInfo;
     slot.taskItem = taskItem;
 
@@ -2049,10 +2357,11 @@ void RecordPendingTaskItem(
 }
 
 bool ConsumePendingTaskItem(
+    void* taskBtnGroup,
     const void* renderInfo,
     void** taskItemOut) {
 
-    if (!renderInfo || !taskItemOut) {
+    if (!taskBtnGroup || !renderInfo || !taskItemOut) {
         return false;
     }
 
@@ -2069,11 +2378,23 @@ bool ConsumePendingTaskItem(
         PendingTaskItem& slot =
             g_pendingTaskItems[index];
 
-        if (slot.renderInfo == renderInfo) {
+        if (slot.taskBtnGroup == taskBtnGroup &&
+            slot.renderInfo == renderInfo) {
             *taskItemOut = slot.taskItem;
+            slot.taskBtnGroup = nullptr;
             slot.renderInfo = nullptr;
             slot.taskItem = nullptr;
             return true;
+        }
+    }
+
+    // A renderInfo pointer can be reused by the caller with another button
+    // group. Once an unmatched draw proves that the old association cannot
+    // belong to this draw, discard same-address entries so a later stack
+    // reuse cannot inherit an unrelated task item.
+    for (PendingTaskItem& entry : g_pendingTaskItems) {
+        if (entry.renderInfo == renderInfo) {
+            entry = {};
         }
     }
 
@@ -2315,7 +2636,6 @@ DWORD __fastcall TransformIndicatorColor_Hook(
 
     const bool targetCall =
         context &&
-        context->hasTaskItemMapping &&
         returnAddress ==
             g_transformReturnAddress &&
         !context->consumed &&
@@ -2353,6 +2673,7 @@ DWORD __fastcall TransformIndicatorColor_Hook(
                 context->inColorLookup = true;
 
                 const bool gotIconColor =
+                    context->hasTaskItemMapping &&
                     TryGetIconHotTrackColor(
                         context->taskBtnGroup,
                         context->taskItem,
@@ -2538,6 +2859,7 @@ void __fastcall GetStatesFromRenderInfo_Hook(
         renderInfoStates);
 
     RecordPendingTaskItem(
+        pThis,
         renderInfo,
         taskItem);
 }
@@ -2552,6 +2874,7 @@ void __fastcall DrawBarNew_Hook(
 
     const bool hasTaskItemMapping =
         ConsumePendingTaskItem(
+            pThis,
             renderInfo,
             &taskItem);
 
@@ -2570,14 +2893,30 @@ void __fastcall DrawBarNew_Hook(
 }
 
 bool HookExplorerPatcherTaskbar(
-    HMODULE module) {
+    HMODULE module,
+    bool* hooksQueuedOut = nullptr) {
+
+    if (hooksQueuedOut) {
+        *hooksQueuedOut = false;
+    }
 
     if (!module) {
         return false;
     }
 
+    ScopedSrwExclusiveLock initLock(
+        &g_epHookInitLock);
+
     if (g_epHooked.load()) {
         return true;
+    }
+
+    if (g_epHookAttempted.load(
+            std::memory_order_acquire)) {
+        Wh_Log(
+            L"ExplorerPatcher hook initialization already failed; "
+            L"not retrying a possibly partial hook registration.");
+        return false;
     }
 
     wchar_t modulePath[MAX_PATH] = {};
@@ -2591,6 +2930,19 @@ bool HookExplorerPatcherTaskbar(
         modulePath[0]
             ? modulePath
             : L"(unknown path)");
+
+    const EpBuildProfile* profile =
+        FindEpBuildProfile(module);
+
+    if (profile) {
+        Wh_Log(
+            L"Matched embedded ExplorerPatcher ABI profile: %hs",
+            profile->name);
+    } else {
+        Wh_Log(
+            L"No embedded ExplorerPatcher ABI profile matched; "
+            L"using validated dynamic discovery.");
+    }
 
     auto* constructor =
         reinterpret_cast<
@@ -2642,18 +2994,65 @@ bool HookExplorerPatcherTaskbar(
         !getHotTrackColor ||
         !taskGroupGetHotTrackColor ||
         !taskBtnGroupInterfaceVtable ||
-        !taskListWndPrimaryVtable) {
+        !taskListWndPrimaryVtable ||
+        !taskGroupInterfaceVtable) {
         Wh_Log(
             L"Required EP exports aren't present; "
             L"leaving this build untouched.");
         return false;
     }
 
+    if (!IsAddressInModule(
+            module,
+            constructor,
+            128) ||
+        !IsExecutableAddressInModule(
+            module,
+            const_cast<unsigned char*>(constructor)) ||
+        !IsExecutableAddressInModule(
+            module,
+            reinterpret_cast<void*>(getGroup)) ||
+        !IsAddressInModule(
+            module,
+            reinterpret_cast<void*>(getHotTrackColor),
+            128) ||
+        !IsExecutableAddressInModule(
+            module,
+            reinterpret_cast<void*>(getHotTrackColor)) ||
+        !IsAddressInModule(
+            module,
+            taskGroupGetHotTrackColor,
+            96) ||
+        !IsExecutableAddressInModule(
+            module,
+            const_cast<unsigned char*>(
+                taskGroupGetHotTrackColor)) ||
+        !IsAddressInModule(
+            module,
+            taskBtnGroupInterfaceVtable,
+            sizeof(void*)) ||
+        !IsAddressInModule(
+            module,
+            taskListWndPrimaryVtable,
+            sizeof(void*)) ||
+        !IsAddressInModule(
+            module,
+            taskGroupInterfaceVtable,
+            sizeof(void*))) {
+        Wh_Log(
+            L"An EP export points outside its module image or an "
+            L"expected code/data range is unreadable.");
+        return false;
+    }
+
     SIZE_T taskListWndOffset = 0;
 
-    if (!DiscoverTaskListWndOffset(
-            constructor,
-            &taskListWndOffset)) {
+    if (profile) {
+        taskListWndOffset =
+            profile->taskListWndOffset;
+    } else if (!DiscoverTaskListWndOffset(
+                   constructor,
+                   &taskListWndOffset)) {
         Wh_Log(
             L"Couldn't safely discover the "
             L"CTaskListWnd member offset.");
@@ -2662,10 +3061,13 @@ bool HookExplorerPatcherTaskbar(
 
     SIZE_T taskBtnGroupInterfaceOffset = 0;
 
-    if (!DiscoverTaskBtnGroupInterfaceOffset(
-            constructor,
-            taskBtnGroupInterfaceVtable,
-            &taskBtnGroupInterfaceOffset)) {
+    if (profile) {
+        taskBtnGroupInterfaceOffset =
+            profile->taskBtnGroupInterfaceOffset;
+    } else if (!DiscoverTaskBtnGroupInterfaceOffset(
+                   constructor,
+                   taskBtnGroupInterfaceVtable,
+                   &taskBtnGroupInterfaceOffset)) {
         Wh_Log(
             L"Couldn't safely discover the "
             L"ITaskBtnGroup subobject offset.");
@@ -2684,11 +3086,14 @@ bool HookExplorerPatcherTaskbar(
 
     SIZE_T taskGroupHotTrackSlot = 0;
 
-    if (!DiscoverTaskGroupHotTrackSlot(
-            reinterpret_cast<
-                const unsigned char*>(
-                    getHotTrackColor),
-            &taskGroupHotTrackSlot)) {
+    if (profile) {
+        taskGroupHotTrackSlot =
+            profile->taskGroupHotTrackSlot;
+    } else if (!DiscoverTaskGroupHotTrackSlot(
+                   reinterpret_cast<
+                       const unsigned char*>(
+                           getHotTrackColor),
+                   &taskGroupHotTrackSlot)) {
         Wh_Log(
             L"Couldn't safely discover the "
             L"ITaskGroup hot-track virtual slot.");
@@ -2697,9 +3102,12 @@ bool HookExplorerPatcherTaskbar(
 
     SIZE_T taskItemHotTrackSlot = 0;
 
-    if (!DiscoverTaskItemHotTrackSlot(
-            taskGroupGetHotTrackColor,
-            &taskItemHotTrackSlot)) {
+    if (profile) {
+        taskItemHotTrackSlot =
+            profile->taskItemHotTrackSlot;
+    } else if (!DiscoverTaskItemHotTrackSlot(
+                   taskGroupGetHotTrackColor,
+                   &taskItemHotTrackSlot)) {
         Wh_Log(
             L"Couldn't safely discover the "
             L"ITaskItem hot-track virtual slot.");
@@ -2748,6 +3156,13 @@ bool HookExplorerPatcherTaskbar(
         return false;
     }
 
+    if (profile && !drawBarNew) {
+        Wh_Log(
+            L"Known EP profile does not expose its expected modern "
+            L"_DrawBar ABI.");
+        return false;
+    }
+
     // Prefer modern if a transitional build ever exposes both.
     const unsigned char* drawBarForDiscovery =
         reinterpret_cast<
@@ -2758,12 +3173,27 @@ bool HookExplorerPatcherTaskbar(
                     : reinterpret_cast<void*>(
                           drawBarOld));
 
+    if (!IsAddressInModule(
+            module,
+            drawBarForDiscovery,
+            0x240) ||
+        !IsExecutableAddressInModule(
+            module,
+            drawBarForDiscovery)) {
+        Wh_Log(
+            L"_DrawBar isn't a readable executable range within the "
+            L"ExplorerPatcher module.");
+        return false;
+    }
+
     TransformIndicatorColor_t
         transformIndicatorColor = nullptr;
     const void* transformReturnAddress = nullptr;
 
     if (!DiscoverTransformCallSite(
+            module,
             drawBarForDiscovery,
+            profile,
             &transformIndicatorColor,
             &transformReturnAddress)) {
         Wh_Log(
@@ -2834,6 +3264,12 @@ bool HookExplorerPatcherTaskbar(
             transformIndicatorColor),
         g_transformReturnAddress);
 
+    // From this point, some hook operations might be queued even if a later
+    // registration fails. Do not retry and accidentally queue duplicates.
+    g_epHookAttempted.store(
+        true,
+        std::memory_order_release);
+
     bool ok = true;
 
     // Hook the transform before _DrawBar. Hook application is batched until
@@ -2890,7 +3326,42 @@ bool HookExplorerPatcherTaskbar(
         return false;
     }
 
-    g_epHooked.store(true);
+    // A new queued hook batch needs its own ApplyHookOperations call if it was
+    // registered after Windhawk's automatic ModInit batch.
+    g_epHookApplyAttempted.store(
+        false,
+        std::memory_order_release);
+    g_epHooked.store(true, std::memory_order_release);
+    if (hooksQueuedOut) {
+        *hooksQueuedOut = true;
+    }
+    return true;
+}
+
+bool ApplyQueuedEpHookOperationsOnce() {
+    if (!g_modAfterInitReached.load(std::memory_order_acquire)) {
+        return false;
+    }
+
+    ScopedSrwExclusiveLock applyLock(
+        &g_epHookApplyLock);
+
+    if (g_epHookApplyAttempted.exchange(
+            true,
+            std::memory_order_acq_rel)) {
+        return false;
+    }
+
+    if (!Wh_ApplyHookOperations()) {
+        Wh_Log(
+            L"ExplorerPatcher hook operations could not be applied; "
+            L"the module remains unmodified.");
+        return false;
+    }
+
+    g_epHooksApplied.store(
+        true,
+        std::memory_order_release);
     return true;
 }
 
@@ -2902,7 +3373,8 @@ std::atomic<bool> g_finalOutputWarningLogged = false;
 
 enum class BuildFamily {
     None,
-    Win10_17763,
+    Win10_UxThemeOrdinal,
+    Win10_18362,
     Win10_19041,
     Server_20348,
 };
@@ -2963,6 +3435,11 @@ using TaskListTaskDestroyed_t = HRESULT(__fastcall*)(
     void* taskItem,
     int flags);
 
+using TaskListTaskDestroyedLegacy_t = HRESULT(__fastcall*)(
+    void* pThis,
+    void* taskGroup,
+    void* taskItem);
+
 using GetColorFromPreferenceImpl_t = DWORD(__fastcall*)(
     const void* preference,
     int colorType,
@@ -2974,6 +3451,11 @@ using ImageListGetIcon_t = HICON(WINAPI*)(
     int index,
     UINT flags);
 
+using ImageListGetIconSize_t = BOOL(WINAPI*)(
+    HIMAGELIST imageList,
+    int* width,
+    int* height);
+
 GetStatesFromRenderInfo_t
     g_GetStatesFromRenderInfo_Original = nullptr;
 DrawBar_t
@@ -2982,6 +3464,8 @@ TaskGroupSetIconId_t
     g_TaskGroupSetIconId_Original = nullptr;
 TaskListTaskDestroyed_t
     g_TaskListTaskDestroyed_Original = nullptr;
+TaskListTaskDestroyedLegacy_t
+    g_TaskListTaskDestroyedLegacy_Original = nullptr;
 GetColorFromPreferenceImpl_t
     g_ColorSource_Original = nullptr;
 
@@ -2994,6 +3478,9 @@ TaskBtnGroupGetGroup_t
 
 ImageListGetIcon_t
     g_ImageListGetIcon = nullptr;
+
+ImageListGetIconSize_t
+    g_ImageListGetIconSize = nullptr;
 
 struct Symbols {
     void* getStatesFromRenderInfo = nullptr;
@@ -3020,6 +3507,7 @@ int g_taskListMemberOffset = -1;
 // using exact vtable/member invariants before any call is made.
 std::atomic<long> g_taskListIconSubobjectOffset{-1};
 std::atomic<long> g_taskListHwndSubobjectOffset{-1};
+std::atomic<long> g_taskBandMemberOffset{-1};
 
 // -1 = not discovered yet, -2 = discovery failed.
 std::atomic<long>
@@ -3152,9 +3640,14 @@ bool IsApplicableBuild() {
         BuildFamily::None;
 
     if (version.dwMajorVersion == 10) {
-        if (version.dwBuildNumber == 17763) {
+        if (version.dwBuildNumber >= 10240 &&
+            version.dwBuildNumber <= 17763) {
             g_buildFamily =
-                BuildFamily::Win10_17763;
+                BuildFamily::Win10_UxThemeOrdinal;
+        } else if (version.dwBuildNumber == 18362 ||
+                   version.dwBuildNumber == 18363) {
+            g_buildFamily =
+                BuildFamily::Win10_18362;
         } else if (version.dwBuildNumber >= 19041 &&
                    version.dwBuildNumber <= 19045) {
             g_buildFamily =
@@ -3168,8 +3661,11 @@ bool IsApplicableBuild() {
     const wchar_t* familyName = L"unsupported";
 
     switch (g_buildFamily) {
-        case BuildFamily::Win10_17763:
-            familyName = L"17763";
+        case BuildFamily::Win10_UxThemeOrdinal:
+            familyName = L"10240-17763 (UxTheme ordinal 121)";
+            break;
+        case BuildFamily::Win10_18362:
+            familyName = L"18362-18363";
             break;
         case BuildFamily::Win10_19041:
             familyName = L"19041-19045";
@@ -3418,7 +3914,7 @@ bool ValidateTaskBandGetImageListAbi() {
         static_cast<const BYTE*>(
             g_symbols.taskBandGetImageList);
 
-    if (!IsReadableMemory(p, 14)) {
+    if (!IsReadableMemory(p, 24)) {
         return false;
     }
 
@@ -3434,10 +3930,10 @@ bool ValidateTaskBandGetImageListAbi() {
         p[5] == 0x8B &&
         p[6] == 0x89;
 
-    // 17763:
+    // 17763 / 18362:
     //   49 C7 00 00 00 00 00 mov qword ptr [r8],0
     //   48 8B 89 xx...        mov rcx,[rcx+...]
-    const bool legacy17763 =
+    const bool legacyOutClear =
         p[0] == 0x49 &&
         p[1] == 0xC7 &&
         p[2] == 0x00 &&
@@ -3449,7 +3945,38 @@ bool ValidateTaskBandGetImageListAbi() {
         p[8] == 0x8B &&
         p[9] == 0x89;
 
-    return modern || legacy17763;
+    // 10240 / 10586 save nonvolatile registers before clearing the out
+    // parameter through the zeroed r9d value.
+    static constexpr BYTE kSavedRegistersOutClear[] = {
+        0x48, 0x89, 0x5C, 0x24, 0x10,
+        0x48, 0x89, 0x6C, 0x24, 0x18,
+        0x57, 0x48, 0x83, 0xEC, 0x20,
+        0x45, 0x33, 0xC9, 0x49, 0x8B,
+        0xF8, 0x4D, 0x89, 0x08,
+    };
+    const bool savedRegistersOutClear =
+        memcmp(
+            p,
+            kSavedRegistersOutClear,
+            sizeof(kSavedRegistersOutClear)) == 0;
+
+    // 14393 / 15063 / 16299 clear the out parameter in a shorter prologue.
+    static constexpr BYTE kShortPrologueOutClear[] = {
+        0x48, 0x83, 0xEC, 0x28,
+        0x45, 0x33, 0xC9,
+        0x44, 0x8B, 0xDA,
+        0x4D, 0x89, 0x08,
+    };
+    const bool shortPrologueOutClear =
+        memcmp(
+            p,
+            kShortPrologueOutClear,
+            sizeof(kShortPrologueOutClear)) == 0;
+
+    return modern ||
+           legacyOutClear ||
+           savedRegistersOutClear ||
+           shortPrologueOutClear;
 }
 
 bool DiscoverTaskListMemberOffset() {
@@ -3466,7 +3993,7 @@ bool DiscoverTaskListMemberOffset() {
     int foundOffset = -1;
     unsigned count = 0;
 
-    // 17763 / 19041-family:
+    // 17134 / 17763 / 19041 / 20348-family:
     //   mov rcx,[rcx+disp8]
     //   mov edx,[rcx+1C4h]
     for (SIZE_T i = 0;
@@ -3528,6 +4055,113 @@ bool DiscoverTaskListMemberOffset() {
         }
     }
 
+    // Earlier Windows 10 classic taskbars kept the task-list pointer at
+    // CTaskBtnGroup+0x28 but used different CTaskListWnd mode fields. Match
+    // the build-family register/load pair, rather than assuming the later
+    // 1C4h field exists on these builds.
+    if (g_buildFamily == BuildFamily::Win10_UxThemeOrdinal &&
+        g_nativeBuild <= 16299) {
+        unsigned legacyMatches = 0;
+        int legacyOffset = -1;
+
+        for (SIZE_T i = 0;
+             i + 4 <= 0xB0;
+             ++i) {
+            const bool oldR15Load =
+                g_nativeBuild <= 10586 &&
+                start[i + 0] == 0x4C &&
+                start[i + 1] == 0x8B &&
+                start[i + 2] == 0x79;
+
+            const bool rs1R13Load =
+                g_nativeBuild == 14393 &&
+                start[i + 0] == 0x4C &&
+                start[i + 1] == 0x8B &&
+                start[i + 2] == 0x69;
+
+            const bool rs2R12Load =
+                g_nativeBuild >= 15063 &&
+                start[i + 0] == 0x4C &&
+                start[i + 1] == 0x8B &&
+                start[i + 2] == 0x61;
+
+            if (!oldR15Load &&
+                !rs1R13Load &&
+                !rs2R12Load) {
+                continue;
+            }
+
+            bool hasMatchingStateRead = false;
+            const SIZE_T end =
+                (i + 0x30 < 0xB0)
+                    ? i + 0x30
+                    : 0xB0;
+
+            for (SIZE_T j = i + 4;
+                 j + 7 <= end;
+                 ++j) {
+                if (oldR15Load &&
+                    start[j + 0] == 0x41 &&
+                    start[j + 1] == 0x8B &&
+                    start[j + 2] == 0x8F &&
+                    start[j + 3] == 0xE0 &&
+                    start[j + 4] == 0x01 &&
+                    start[j + 5] == 0x00 &&
+                    start[j + 6] == 0x00) {
+                    hasMatchingStateRead = true;
+                    break;
+                }
+
+                if (rs1R13Load &&
+                    start[j + 0] == 0x41 &&
+                    start[j + 1] == 0x8B &&
+                    start[j + 2] == 0x8D &&
+                    start[j + 3] == 0xA8 &&
+                    start[j + 4] == 0x01 &&
+                    start[j + 5] == 0x00 &&
+                    start[j + 6] == 0x00) {
+                    hasMatchingStateRead = true;
+                    break;
+                }
+
+                const bool rs2R12StateRead =
+                    start[j + 0] == 0x41 &&
+                    start[j + 1] == 0x8B &&
+                    (start[j + 2] == 0x84 ||
+                     start[j + 2] == 0x8C) &&
+                    start[j + 3] == 0x24 &&
+                    start[j + 4] == 0xB0 &&
+                    start[j + 5] == 0x01 &&
+                    start[j + 6] == 0x00 &&
+                    j + 8 <= end &&
+                    start[j + 7] == 0x00;
+
+                if (rs2R12Load &&
+                    rs2R12StateRead) {
+                    hasMatchingStateRead = true;
+                    break;
+                }
+            }
+
+            if (hasMatchingStateRead) {
+                const int candidateOffset =
+                    static_cast<int>(
+                        start[i + 3]);
+
+                if (candidateOffset == 0x28) {
+                    legacyOffset = candidateOffset;
+                    ++legacyMatches;
+                }
+            }
+        }
+
+        if (legacyMatches == 1 &&
+            legacyOffset >= 0) {
+            foundOffset = legacyOffset;
+            count = 1;
+        }
+    }
+
     if (count != 1 ||
         foundOffset < 0) {
         Wh_Log(
@@ -3544,6 +4178,76 @@ bool DiscoverTaskListMemberOffset() {
         L"Discovered native CTaskListWnd member offset: 0x%X",
         g_taskListMemberOffset);
 
+    return true;
+}
+
+bool DiscoverTaskBandMemberOffset() {
+    auto* getIconId =
+        static_cast<const BYTE*>(
+            g_symbols.taskListGetIconId);
+
+    if (!getIconId ||
+        !IsReadableMemory(
+            getIconId,
+            0x20)) {
+        return false;
+    }
+
+    SIZE_T expectedOffset = 0x30;
+    BYTE expectedLoad[] = {
+        0x48, 0x8B, 0x49, 0x30,
+    };
+
+    if (g_buildFamily == BuildFamily::Win10_UxThemeOrdinal) {
+        if (g_nativeBuild <= 10586) {
+            expectedOffset = 0x40;
+            expectedLoad[0] = 0x48;
+            expectedLoad[1] = 0x8B;
+            expectedLoad[2] = 0x79;
+            expectedLoad[3] = 0x40;
+        } else if (g_nativeBuild == 14393) {
+            expectedOffset = 0x28;
+            expectedLoad[0] = 0x48;
+            expectedLoad[1] = 0x8B;
+            expectedLoad[2] = 0x49;
+            expectedLoad[3] = 0x28;
+        }
+    } else if (g_buildFamily == BuildFamily::Server_20348) {
+        // Server 2022 loads the member through R10.
+        expectedOffset = 0x30;
+        expectedLoad[0] = 0x4C;
+        expectedLoad[1] = 0x8B;
+        expectedLoad[2] = 0x51;
+        expectedLoad[3] = 0x30;
+    }
+
+    unsigned matches = 0;
+    for (SIZE_T i = 0;
+         i + sizeof(expectedLoad) <= 0x20;
+         ++i) {
+        if (memcmp(
+                getIconId + i,
+                expectedLoad,
+                sizeof(expectedLoad)) == 0) {
+            ++matches;
+        }
+    }
+
+    if (matches != 1) {
+        Wh_Log(
+            L"Couldn't validate the task-band member in "
+            L"CTaskListWnd::GetIconId (family=%u matches=%u).",
+            static_cast<unsigned>(g_buildFamily),
+            matches);
+        return false;
+    }
+
+    g_taskBandMemberOffset.store(
+        static_cast<long>(expectedOffset),
+        std::memory_order_release);
+    Wh_Log(
+        L"Validated native task-band member offset: 0x%Ix",
+        expectedOffset);
     return true;
 }
 
@@ -3610,9 +4314,9 @@ bool ValidateTaskBandInterface(
     }
 
     // Native CTaskListWnd::GetIconId dispatches slot +0x20 and
-    // CTaskBand::GetImageList is the next slot (+0x28) on the validated
-    // 19041-family object. Requiring both exact public-symbol targets makes
-    // the discovery fail closed instead of guessing from layout alone.
+    // CTaskBand::GetImageList is the next slot (+0x28) in the validated native
+    // task-band interface. Requiring both exact public-symbol targets makes
+    // discovery fail closed instead of guessing from layout alone.
     void* getIconId =
         *reinterpret_cast<void**>(
             static_cast<BYTE*>(
@@ -3646,8 +4350,17 @@ bool DiscoverTaskListSubobjects(
             std::memory_order_acquire);
 
     if (iconKnown >= 0 &&
-        hwndKnown >= 0) {
+        hwndKnown >= 0 &&
+        g_taskBandMemberOffset.load(
+            std::memory_order_acquire) >= 0) {
         return true;
+    }
+
+    const long taskBandMemberOffset =
+        g_taskBandMemberOffset.load(
+            std::memory_order_acquire);
+    if (taskBandMemberOffset < 0) {
+        return false;
     }
 
     int iconCandidate = -1;
@@ -3656,9 +4369,9 @@ bool DiscoverTaskListSubobjects(
     int hwndCandidate = -1;
     unsigned hwndMatches = 0;
 
-    // The 19045 dump shows the relevant CTaskListWnd interface subobjects in
-    // the first 0x60 bytes. Scan a little farther but require exact vtable
-    // membership and member invariants.
+    // The supported x64 taskbar layouts place the relevant CTaskListWnd
+    // interface subobjects in the first 0x80 bytes. Require exact vtable
+    // membership and validate the task-band field and HWND before caching.
     for (int offset = 0;
          offset <= 0x80;
          offset +=
@@ -3684,16 +4397,17 @@ bool DiscoverTaskListSubobjects(
             continue;
         }
 
-        // GetIconId implementation starts with:
-        //   mov rcx,[rcx+30h]
-        // For the correct interface-this, that member must be the actual
+        // The validated family-specific GetIconId load identifies the task
+        // band member on its CTaskListWnd interface-this. The value must be
+        // the actual
         // CTaskBand interface whose slots +20/+28 are the exact symbols.
         if (VtableContainsExact(
                 vtable,
                 g_symbols.taskListGetIconId)) {
 
             auto* bandAddress =
-                subobject + 0x30;
+                subobject +
+                taskBandMemberOffset;
 
             if (IsReadableMemory(
                     bandAddress,
@@ -3801,7 +4515,9 @@ void* GetValidatedTaskBand(
         offset;
 
     auto* bandAddress =
-        subobject + 0x30;
+        subobject +
+        g_taskBandMemberOffset.load(
+            std::memory_order_acquire);
 
     if (!IsReadableMemory(
             bandAddress,
@@ -3897,36 +4613,68 @@ bool HasOrdinaryColorCallContext(
     return sawR9One && sawR8Zero;
 }
 
-bool Has17763OrdinaryColorCallContext(
+bool HasUxThemeOrdinalColorCallContext(
     const BYTE* start,
     SIZE_T callOffset) {
 
-    // The supplied 17763.1911 build uses:
-    //   mov r9d,r13d   ; r13d is the function's constant 1
-    //   xor r8d,r8d
-    //   mov edx,ebx
-    //   lea rcx,[rsp+78h]
-    //   call qword ptr [UxTheme ordinal 121 IAT]
-    //
-    // Require the distinctive register setup near the exact ordinal target.
+    bool sawR9One = false;
+    bool sawR9FromR12 = false;
     bool sawR9FromR13 = false;
+    bool sawR12One = false;
+    bool sawR13One = false;
     bool sawR8Zero = false;
     bool sawEdxFromEbx = false;
 
     const SIZE_T windowStart =
-        callOffset > 0x18
-            ? callOffset - 0x18
+        callOffset > 0xA0
+            ? callOffset - 0xA0
             : 0;
 
     for (SIZE_T j = windowStart;
          j < callOffset;
          ++j) {
+        if (j + 6 <= callOffset &&
+            start[j + 0] == 0x41 &&
+            start[j + 1] == 0xB9 &&
+            start[j + 2] == 0x01 &&
+            start[j + 3] == 0x00 &&
+            start[j + 4] == 0x00 &&
+            start[j + 5] == 0x00) {
+            sawR9One = true;
+        }
+
+        if (j + 3 <= callOffset &&
+            start[j + 0] == 0x45 &&
+            start[j + 1] == 0x8B &&
+            start[j + 2] == 0xCC) {
+            sawR9FromR12 = true;
+        }
 
         if (j + 3 <= callOffset &&
             start[j + 0] == 0x45 &&
             start[j + 1] == 0x8B &&
             start[j + 2] == 0xCD) {
             sawR9FromR13 = true;
+        }
+
+        if (j + 6 <= callOffset &&
+            start[j + 0] == 0x41 &&
+            start[j + 1] == 0xBC &&
+            start[j + 2] == 0x01 &&
+            start[j + 3] == 0x00 &&
+            start[j + 4] == 0x00 &&
+            start[j + 5] == 0x00) {
+            sawR12One = true;
+        }
+
+        if (j + 6 <= callOffset &&
+            start[j + 0] == 0x41 &&
+            start[j + 1] == 0xBD &&
+            start[j + 2] == 0x01 &&
+            start[j + 3] == 0x00 &&
+            start[j + 4] == 0x00 &&
+            start[j + 5] == 0x00) {
+            sawR13One = true;
         }
 
         if (j + 3 <= callOffset &&
@@ -3943,10 +4691,23 @@ bool Has17763OrdinaryColorCallContext(
         }
     }
 
-    return
-        sawR9FromR13 &&
-        sawR8Zero &&
-        sawEdxFromEbx;
+    bool sawExpectedR9Setup = false;
+    if (g_nativeBuild <= 10586) {
+        sawExpectedR9Setup =
+            sawR9FromR12 &&
+            sawR12One;
+    } else if (g_nativeBuild <= 16299) {
+        sawExpectedR9Setup =
+            sawR9One;
+    } else {
+        sawExpectedR9Setup =
+            sawR9FromR13 &&
+            sawR13One;
+    }
+
+    return sawExpectedR9Setup &&
+           sawR8Zero &&
+           sawEdxFromEbx;
 }
 
 bool DiscoverImmersiveImplColorCallsite() {
@@ -4026,7 +4787,7 @@ bool DiscoverImmersiveImplColorCallsite() {
     return true;
 }
 
-bool Discover17763UxThemeColorCallsite() {
+bool DiscoverUxThemeOrdinalColorCallsite() {
     HMODULE uxTheme =
         GetModuleHandleW(
             L"uxtheme.dll");
@@ -4047,13 +4808,19 @@ bool Discover17763UxThemeColorCallsite() {
                 uxTheme,
                 MAKEINTRESOURCEA(121)));
 
+    HMODULE explorer =
+        GetModuleHandleW(nullptr);
+
     auto* start =
         static_cast<BYTE*>(
             g_symbols.drawBar);
 
     if (!target ||
+        !explorer ||
         !start ||
-        !IsExecutableAddress(target) ||
+        !IsExecutableAddressInModule(
+            uxTheme,
+            target) ||
         !IsReadableMemory(
             start,
             0x240)) {
@@ -4061,30 +4828,42 @@ bool Discover17763UxThemeColorCallsite() {
     }
 
     BYTE* match = nullptr;
+    SIZE_T matchedCallLength = 0;
     unsigned count = 0;
 
     for (SIZE_T i = 0;
-         i + 7 <= 0x240;
+         i + 6 <= 0x240;
          ++i) {
 
-        // call qword ptr [rip+disp32]
-        if (start[i + 0] != 0x48 ||
-            start[i + 1] != 0xFF ||
-            start[i + 2] != 0x15) {
+        SIZE_T callLength = 0;
+        SIZE_T displacementOffset = 0;
+
+        if (i + 7 <= 0x240 &&
+            start[i + 0] == 0x48 &&
+            start[i + 1] == 0xFF &&
+            start[i + 2] == 0x15) {
+            callLength = 7;
+            displacementOffset = 3;
+        } else if (start[i + 0] == 0xFF &&
+                   start[i + 1] == 0x15) {
+            callLength = 6;
+            displacementOffset = 2;
+        } else {
             continue;
         }
 
         int32_t displacement = 0;
         memcpy(
             &displacement,
-            start + i + 3,
+            start + i + displacementOffset,
             sizeof(displacement));
 
         BYTE* iatSlot =
-            start + i + 7 +
+            start + i + callLength +
             displacement;
 
-        if (!IsReadableMemory(
+        if (!IsAddressInModule(
+                explorer,
                 iatSlot,
                 sizeof(void*))) {
             continue;
@@ -4095,34 +4874,35 @@ bool Discover17763UxThemeColorCallsite() {
                 iatSlot);
 
         if (destination != target ||
-            !Has17763OrdinaryColorCallContext(
+            !HasUxThemeOrdinalColorCallContext(
                 start,
                 i)) {
             continue;
         }
 
         match = start + i;
+        matchedCallLength = callLength;
         ++count;
     }
 
     if (count != 1 ||
         !match) {
         Wh_Log(
-            L"Expected exactly one ordinary 17763 UxTheme ordinal-121 "
+            L"Expected exactly one ordinary UxTheme ordinal-121 "
             L"call; found %u.",
             count);
         return false;
     }
 
     g_exactColorCallReturn =
-        match + 7;
+        match + matchedCallLength;
     g_colorSourceTarget =
         target;
     g_colorSourceHookKind =
         ColorSourceHookKind::UxThemeOrdinal121;
 
     Wh_Log(
-        L"Validated 17763 ordinary UxTheme ordinal-121 color call=%p "
+        L"Validated UxTheme ordinal-121 color call=%p "
         L"exact return=%p target=%p.",
         match,
         g_exactColorCallReturn,
@@ -4133,9 +4913,9 @@ bool Discover17763UxThemeColorCallsite() {
 
 bool DiscoverExactColorCallsite() {
     if (g_buildFamily ==
-        BuildFamily::Win10_17763) {
+        BuildFamily::Win10_UxThemeOrdinal) {
         return
-            Discover17763UxThemeColorCallsite();
+            DiscoverUxThemeOrdinalColorCallsite();
     }
 
     if (!g_symbols.getColorFromPreferenceImpl) {
@@ -4171,8 +4951,16 @@ bool ResolveImageListExport() {
                     comctl32,
                     "ImageList_GetIcon"));
 
+    g_ImageListGetIconSize =
+        reinterpret_cast<
+            ImageListGetIconSize_t>(
+                GetProcAddress(
+                    comctl32,
+                    "ImageList_GetIconSize"));
+
     return
-        g_ImageListGetIcon != nullptr;
+        g_ImageListGetIcon != nullptr &&
+        g_ImageListGetIconSize != nullptr;
 }
 
 // ---------------------------------------------------------------------------
@@ -4663,27 +5451,27 @@ void FreeAllHotColors() {
 // Exact ExplorerPatcher dominant-color extractor.
 // ---------------------------------------------------------------------------
 
-bool ExtractEpHotTrackColor(
+enum class ExtractColorResult {
+    InfrastructureFailure,
+    Color,
+    NoDominantColor,
+};
+
+ExtractColorResult ExtractEpHotTrackColor(
     HICON icon,
+    int width,
+    int height,
     DWORD* colorRefOut) {
 
-    if (!icon ||
-        !colorRefOut) {
-        return false;
+    if (!icon || !colorRefOut) {
+        return ExtractColorResult::InfrastructureFailure;
     }
-
-    int width =
-        GetSystemMetrics(
-            SM_CXICON);
-    int height =
-        GetSystemMetrics(
-            SM_CYICON);
 
     if (width <= 0 ||
         height <= 0 ||
         width > 256 ||
         height > 256) {
-        return false;
+        return ExtractColorResult::InfrastructureFailure;
     }
 
     BITMAPINFO bmi = {};
@@ -4704,7 +5492,7 @@ bool ExtractEpHotTrackColor(
         GetDC(nullptr);
 
     if (!screen) {
-        return false;
+        return ExtractColorResult::InfrastructureFailure;
     }
 
     HDC memory =
@@ -4738,13 +5526,20 @@ bool ExtractEpHotTrackColor(
             DeleteDC(memory);
         }
 
-        return false;
+        return ExtractColorResult::InfrastructureFailure;
     }
 
     HGDIOBJ oldBitmap =
         SelectObject(
             memory,
             bitmap);
+
+    if (!oldBitmap ||
+        oldBitmap == HGDI_ERROR) {
+        DeleteObject(bitmap);
+        DeleteDC(memory);
+        return ExtractColorResult::InfrastructureFailure;
+    }
 
     ZeroMemory(
         pixels,
@@ -4766,6 +5561,13 @@ bool ExtractEpHotTrackColor(
             nullptr,
             DI_NORMAL);
 
+    if (!drawn) {
+        SelectObject(memory, oldBitmap);
+        DeleteObject(bitmap);
+        DeleteDC(memory);
+        return ExtractColorResult::InfrastructureFailure;
+    }
+
     struct Bucket {
         uint32_t count = 0;
         uint64_t b = 0;
@@ -4776,7 +5578,7 @@ bool ExtractEpHotTrackColor(
     Bucket buckets[27] = {};
     uint32_t total = 0;
 
-    if (drawn) {
+    {
         BYTE* bytes =
             static_cast<BYTE*>(
                 pixels);
@@ -4889,7 +5691,7 @@ bool ExtractEpHotTrackColor(
         }
     }
 
-    bool success = false;
+    bool foundColor = false;
 
     if (total) {
         const Bucket* best = nullptr;
@@ -4941,7 +5743,7 @@ bool ExtractEpHotTrackColor(
                     (static_cast<DWORD>(b)
                      << 16);
 
-                success = true;
+                foundColor = true;
             }
         }
     }
@@ -4953,7 +5755,9 @@ bool ExtractEpHotTrackColor(
     DeleteObject(bitmap);
     DeleteDC(memory);
 
-    return success;
+    return foundColor
+        ? ExtractColorResult::Color
+        : ExtractColorResult::NoDominantColor;
 }
 
 // ---------------------------------------------------------------------------
@@ -4961,8 +5765,10 @@ bool ExtractEpHotTrackColor(
 //
 // Old EP does NOT invent a neutral color. It reads:
 //   GetThemeColor(taskListTheme, part 5, state 0, TMT_HOTTRACKING=1627)
-// and globally caches the result. If the task-list theme handle is null or the
-// query fails, it uses COLORREF 0x00FFFF00.
+// and caches the result. The mod re-queries the current task-list theme when it
+// needs this fallback, so a first failed query or later theme change cannot pin
+// an outdated color. If the theme handle is null or the query fails, it uses
+// COLORREF 0x00FFFF00.
 //
 // v0.7.2 uses the native CTaskListWnd's actual HWND and GetWindowTheme(), so
 // vertical/small-icon/composited TaskBand2 variants use the theme handle which
@@ -4970,31 +5776,11 @@ bool ExtractEpHotTrackColor(
 // of reopening a guessed base class.
 // ---------------------------------------------------------------------------
 
-INIT_ONCE
-    g_fallbackInitOnce =
-        INIT_ONCE_STATIC_INIT;
+DWORD GetEpFallbackColorRef(
+    HWND taskListHwnd) {
 
-DWORD
-    g_epFallbackColorRef =
-        0x00FFFF00;
-
-struct FallbackInitContext {
-    HWND taskListHwnd = nullptr;
-};
-
-BOOL CALLBACK InitEpFallbackColor(
-    PINIT_ONCE,
-    PVOID parameter,
-    PVOID*) {
-
-    auto* context =
-        static_cast<
-            FallbackInitContext*>(
-                parameter);
-
-    if (!context ||
-        !context->taskListHwnd) {
-        return TRUE;
+    if (!taskListHwnd) {
+        return 0x00FFFF00;
     }
 
     HMODULE uxTheme =
@@ -5002,13 +5788,7 @@ BOOL CALLBACK InitEpFallbackColor(
             L"uxtheme.dll");
 
     if (!uxTheme) {
-        uxTheme =
-            LoadLibraryW(
-                L"uxtheme.dll");
-    }
-
-    if (!uxTheme) {
-        return TRUE;
+        return 0x00FFFF00;
     }
 
     using GetWindowTheme_t =
@@ -5036,51 +5816,49 @@ BOOL CALLBACK InitEpFallbackColor(
                     uxTheme,
                     "GetThemeColor"));
 
-    if (getWindowTheme &&
-        getThemeColor) {
-
-        HANDLE theme =
-            getWindowTheme(
-                context->taskListHwnd);
-
-        if (theme) {
-            COLORREF color = 0;
-
-            constexpr int
-                kTmtHotTracking =
-                    1627;
-
-            if (SUCCEEDED(
-                    getThemeColor(
-                        theme,
-                        5,
-                        0,
-                        kTmtHotTracking,
-                        &color))) {
-
-                g_epFallbackColorRef =
-                    color;
-            }
-        }
+    if (!getWindowTheme ||
+        !getThemeColor) {
+        return 0x00FFFF00;
     }
 
-    return TRUE;
-}
+    HANDLE theme =
+        getWindowTheme(taskListHwnd);
+    if (!theme) {
+        return 0x00FFFF00;
+    }
 
-DWORD GetEpFallbackColorRef(
-    HWND taskListHwnd) {
+    struct FallbackCache {
+        HWND hwnd = nullptr;
+        HANDLE theme = nullptr;
+        DWORD color = 0x00FFFF00;
+        ULONGLONG validUntil = 0;
+    };
 
-    FallbackInitContext context = {};
-    context.taskListHwnd =
-        taskListHwnd;
+    thread_local FallbackCache cache;
+    const ULONGLONG now = GetTickCount64();
+    if (cache.hwnd == taskListHwnd &&
+        cache.theme == theme &&
+        now < cache.validUntil) {
+        return cache.color;
+    }
 
-    InitOnceExecuteOnce(
-        &g_fallbackInitOnce,
-        InitEpFallbackColor,
-        &context,
-        nullptr);
+    COLORREF color = 0;
+    constexpr int kTmtHotTracking = 1627;
+    if (FAILED(
+            getThemeColor(
+                theme,
+                5,
+                0,
+                kTmtHotTracking,
+                &color))) {
+        return 0x00FFFF00;
+    }
 
-    return g_epFallbackColorRef;
+    cache.hwnd = taskListHwnd;
+    cache.theme = theme;
+    cache.color = color;
+    cache.validUntil = now + 500;
+    return color;
 }
 
 // ---------------------------------------------------------------------------
@@ -5102,8 +5880,24 @@ UINT GetTaskListDpi(
             taskList);
 
     if (hwnd) {
+        using GetDpiForWindow_t =
+            UINT(WINAPI*)(HWND);
+
+        static GetDpiForWindow_t getDpiForWindow = [] {
+            HMODULE user32 =
+                GetModuleHandleW(L"user32.dll");
+            return user32
+                ? reinterpret_cast<GetDpiForWindow_t>(
+                      GetProcAddress(
+                          user32,
+                          "GetDpiForWindow"))
+                : nullptr;
+        }();
+
         UINT dpi =
-            GetDpiForWindow(hwnd);
+            getDpiForWindow
+                ? getDpiForWindow(hwnd)
+                : 0;
 
         if (dpi > 0 &&
             dpi <= 960) {
@@ -5140,7 +5934,8 @@ ResolveResult ResolveHotTrackColor(
         !colorRefOut ||
         !g_TaskBandGetIconId ||
         !g_TaskBandGetImageList ||
-        !g_ImageListGetIcon) {
+        !g_ImageListGetIcon ||
+        !g_ImageListGetIconSize) {
         return
             ResolveResult::
                 InfrastructureFailure;
@@ -5200,6 +5995,19 @@ ResolveResult ResolveHotTrackColor(
                 InfrastructureFailure;
     }
 
+    int iconWidth = 0;
+    int iconHeight = 0;
+    if (!g_ImageListGetIconSize(
+            imageList,
+            &iconWidth,
+            &iconHeight) ||
+        iconWidth <= 0 ||
+        iconHeight <= 0) {
+        return
+            ResolveResult::
+                InfrastructureFailure;
+    }
+
     constexpr UINT
         kEpImageListGetIconFlags =
             0x8001;
@@ -5218,14 +6026,24 @@ ResolveResult ResolveHotTrackColor(
 
     DWORD colorRef = 0;
 
-    bool extracted =
+    const ExtractColorResult extracted =
         ExtractEpHotTrackColor(
             icon,
+            iconWidth,
+            iconHeight,
             &colorRef);
 
     DestroyIcon(icon);
 
-    if (!extracted) {
+    if (extracted ==
+        ExtractColorResult::InfrastructureFailure) {
+        return
+            ResolveResult::
+                InfrastructureFailure;
+    }
+
+    if (extracted ==
+        ExtractColorResult::NoDominantColor) {
         return
             ResolveResult::
                 NoDominantColor;
@@ -5510,6 +6328,25 @@ TaskListTaskDestroyed_Hook(
             flags);
 }
 
+HRESULT __fastcall
+TaskListTaskDestroyedLegacy_Hook(
+    void* pThis,
+    void* taskGroup,
+    void* taskItem) {
+
+    if (!g_epModulePresent.load()) {
+        RemoveDestroyedHotColors(
+            taskGroup,
+            taskItem);
+    }
+
+    return
+        g_TaskListTaskDestroyedLegacy_Original(
+            pThis,
+            taskGroup,
+            taskItem);
+}
+
 void __fastcall
 DrawBar_Hook(
     void* pThis,
@@ -5781,6 +6618,7 @@ InitResult Initialize() {
     if (!ValidateGetGroupAbi() ||
         !ValidateTaskBandGetImageListAbi() ||
         !DiscoverTaskListMemberOffset() ||
+        !DiscoverTaskBandMemberOffset() ||
         !DiscoverExactColorCallsite() ||
         !ResolveImageListExport()) {
         Wh_Log(L"One or more native ABI/callsite validations failed; native backend failed closed.");
@@ -5801,9 +6639,24 @@ InitResult Initialize() {
     ok &= !!Wh_SetFunctionHook(g_symbols.taskGroupSetIconId,
         reinterpret_cast<void*>(TaskGroupSetIconId_Hook),
         reinterpret_cast<void**>(&g_TaskGroupSetIconId_Original));
-    ok &= !!Wh_SetFunctionHook(g_symbols.taskListTaskDestroyed,
-        reinterpret_cast<void*>(TaskListTaskDestroyed_Hook),
-        reinterpret_cast<void**>(&g_TaskListTaskDestroyed_Original));
+    if (g_nativeBuild >= 17763 ||
+        g_buildFamily == BuildFamily::Win10_18362 ||
+        g_buildFamily == BuildFamily::Win10_19041 ||
+        g_buildFamily == BuildFamily::Server_20348) {
+        ok &= !!Wh_SetFunctionHook(
+            g_symbols.taskListTaskDestroyed,
+            reinterpret_cast<void*>(
+                TaskListTaskDestroyed_Hook),
+            reinterpret_cast<void**>(
+                &g_TaskListTaskDestroyed_Original));
+    } else {
+        ok &= !!Wh_SetFunctionHook(
+            g_symbols.taskListTaskDestroyed,
+            reinterpret_cast<void*>(
+                TaskListTaskDestroyedLegacy_Hook),
+            reinterpret_cast<void**>(
+                &g_TaskListTaskDestroyedLegacy_Original));
+    }
     ok &= !!Wh_SetFunctionHook(g_colorSourceTarget,
         reinterpret_cast<void*>(GetColorFromPreferenceImpl_Hook),
         reinterpret_cast<void**>(&g_ColorSource_Original));
@@ -5817,8 +6670,11 @@ InitResult Initialize() {
 
     const wchar_t* familyName = L"unknown";
     switch (g_buildFamily) {
-        case BuildFamily::Win10_17763:
-            familyName = L"17763";
+        case BuildFamily::Win10_UxThemeOrdinal:
+            familyName = L"Windows 10 10240-17763 (UxTheme ordinal)";
+            break;
+        case BuildFamily::Win10_18362:
+            familyName = L"Windows 10 18362-18363";
             break;
         case BuildFamily::Win10_19041:
             familyName = L"19041-19045";
@@ -5837,7 +6693,8 @@ InitResult Initialize() {
         static_cast<int>(
             g_colorSourceHookKind));
 
-    if (g_buildFamily == BuildFamily::Win10_17763 ||
+    if (g_buildFamily == BuildFamily::Win10_UxThemeOrdinal ||
+        g_buildFamily == BuildFamily::Win10_18362 ||
         g_buildFamily == BuildFamily::Server_20348) {
         Wh_Log(
             L"Native family %s is statically validated against the supplied "
@@ -5871,10 +6728,38 @@ HMODULE WINAPI LoadLibraryExW_Hook(
 
         g_epModulePresent.store(true);
 
-        if (!g_epHooked.load() &&
-            HookExplorerPatcherTaskbar(
-                module)) {
-            Wh_ApplyHookOperations();
+        bool hooksQueued = false;
+        if (HookExplorerPatcherTaskbar(
+                module,
+                &hooksQueued) &&
+            hooksQueued) {
+            if (g_modAfterInitReached.load(
+                    std::memory_order_acquire)) {
+                ApplyQueuedEpHookOperationsOnce();
+            } else if (g_modInitActive.load(
+                           std::memory_order_acquire)) {
+                g_epHooksQueuedDuringModInit.store(
+                    true,
+                    std::memory_order_release);
+            } else {
+                // Hook operations cannot be explicitly applied from inside
+                // ModInit. Defer the explicit apply until Wh_ModAfterInit.
+                g_epApplyDeferredUntilAfterInit.store(
+                    true,
+                    std::memory_order_release);
+                if (g_modAfterInitReached.load(
+                        std::memory_order_acquire) &&
+                    g_epApplyDeferredUntilAfterInit.exchange(
+                        false,
+                        std::memory_order_acq_rel)) {
+                    ApplyQueuedEpHookOperationsOnce();
+                }
+            }
+        } else if (!g_epHooked.load()) {
+            Wh_Log(
+                L"ExplorerPatcher taskbar module was detected but its "
+                L"backend could not be initialized; leaving its taskbar "
+                L"unmodified.");
         }
     }
 
@@ -5884,6 +6769,7 @@ HMODULE WINAPI LoadLibraryExW_Hook(
 }  // namespace
 
 BOOL Wh_ModInit() {
+    ScopedModInitState initState;
     LoadSettings();
 
     HMODULE kernelBase = GetModuleHandleW(L"kernelbase.dll");
@@ -5909,10 +6795,18 @@ BOOL Wh_ModInit() {
 
     if (HMODULE module = FindLoadedExplorerPatcherTaskbarModule()) {
         g_epModulePresent.store(true);
-        if (!HookExplorerPatcherTaskbar(module)) {
+        bool hooksQueued = false;
+        if (!HookExplorerPatcherTaskbar(
+                module,
+                &hooksQueued)) {
             return FALSE;
         }
-        Wh_Log(L"Active backend: ExplorerPatcher.");
+        if (hooksQueued) {
+            g_epHooksQueuedDuringModInit.store(
+                true,
+                std::memory_order_release);
+        }
+        Wh_Log(L"ExplorerPatcher hook operations registered.");
         return TRUE;
     }
 
@@ -5931,12 +6825,46 @@ BOOL Wh_ModInit() {
 }
 
 void Wh_ModAfterInit() {
-    if (!g_epHooked.load()) {
+    g_modAfterInitReached.store(
+        true,
+        std::memory_order_release);
+
+    const bool hooksQueuedBeforeInitReturned =
+        g_epHooksQueuedDuringModInit.exchange(
+            false,
+            std::memory_order_acq_rel);
+    const bool applyDeferred =
+        g_epApplyDeferredUntilAfterInit.exchange(
+            false,
+            std::memory_order_acq_rel);
+
+    if (hooksQueuedBeforeInitReturned) {
+        // Windhawk applies operations queued during Wh_ModInit after it
+        // returns and before this callback.
+        g_epHooksApplied.store(
+            true,
+            std::memory_order_release);
+        g_epHookApplyAttempted.store(
+            true,
+            std::memory_order_release);
+    } else if (applyDeferred) {
+        // This batch may have been queued after Windhawk applied the original
+        // ModInit operations, so give the deferred batch its own apply pass.
+        g_epHookApplyAttempted.store(
+            false,
+            std::memory_order_release);
+        ApplyQueuedEpHookOperationsOnce();
+    }
+
+    if (!g_epHooked.load(std::memory_order_acquire)) {
         if (HMODULE module = FindLoadedExplorerPatcherTaskbarModule()) {
             g_epModulePresent.store(true);
-            if (HookExplorerPatcherTaskbar(module)) {
-                Wh_ApplyHookOperations();
-                Wh_Log(L"Active backend switched to ExplorerPatcher.");
+            bool hooksQueued = false;
+            if (HookExplorerPatcherTaskbar(
+                    module,
+                    &hooksQueued) &&
+                hooksQueued) {
+                ApplyQueuedEpHookOperationsOnce();
             }
         }
     }
@@ -5949,7 +6877,8 @@ void Wh_ModSettingsChanged() {
 
     const Settings settings = GetSettingsCopy();
     if (settings.refreshOnSettingsChange &&
-        (g_epHooked.load() || NativeWin10::IsHooked())) {
+        (g_epHooksApplied.load(std::memory_order_acquire) ||
+         NativeWin10::IsHooked())) {
         RefreshTaskbars();
     }
 }
