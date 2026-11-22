@@ -426,7 +426,12 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   all of StartDrag also shared the cursor, so a wait cursor set inside it
   showed over the app. 0.4.9 shares input only around
   `TabletModeInputHandler::RuntimeClassInitialize` and logs waits of 30 ms or
-  more with their callers. Not yet retested.
+  more with their callers. Retest: the busy cursor now showed during the whole
+  drag, and no wait was logged. Cause, measured with a two-thread probe: when
+  a thread detaches (AttachThreadInput FALSE) USER gives it a new input queue,
+  and a new queue starts with the wait cursor; the drag window holds the
+  capture, so no WM_SETCURSOR replaces it. 0.5.0 sets the arrow right after
+  detaching (the top-edge drag shows the arrow too).
 - **TM11, fixed in 0.4.6 (confirmed).** The split-view "choose a side"
   prompt for an app that needs attention hung Explorer. A full dump of the
   hung Explorer (16:33, 26200) shows a self-deadlock in Windows 11's snap
@@ -451,7 +456,10 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   in `xxxDWP_SetCursor` with the size bit) and overlap the divider.
 - **TM13, open.** Tablet Mode starts about 10 s after Explorer (the
   `minimumExplorerAgeMs` safety delay); ExplorerPatcher's Show Desktop button
-  stays visible in Tablet Mode.
+  stays visible in Tablet Mode. Every `InstallExactHooks` pass and every
+  `FindPrivateSymbolAddress` call walks a DLL's whole symbol table; 0.5.0
+  folds twinui's four lookups into its hook pass (lookup-only entries).
+  Merging the remaining passes per DLL is the next step.
 - **TM14, explained.** Chrome on Windows 11 ignores UIViewSettings and checks
   slate mode (`ConvertibleSlateMode`, SM_CONVERTIBLESLATEMODE) instead, so the
   published signal cannot switch its touch layout.
@@ -465,7 +473,8 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   both. StartMenuExperienceHost 10:58 (0.4.0): ExplorerPatcher's `StartUI_`
   `TileListView::MeasureOverride` raised E_FAIL and XAML failed fast, a
   minute after Start began following the real mode; not seen since.
-- **TM17, fixed in 0.4.9, test pending.** Task View's New desktop ended
+- **TM17, crash fixed in 0.4.9 (confirmed: New desktop now does nothing); bar
+  still shown.** Task View's New desktop ended
   Explorer in Tablet Mode (20:38, full dump in the CrashDumps folder: XAML
   fail-fast, stowed 0x8007139F from `CVirtualDesktopManager::
   CreateDesktopInternal` through `VirtualDesktopController::CreateDesktopW`).
@@ -480,13 +489,58 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   no-ops while Tablet Mode is on (New desktop hands back the current desktop
   through the controller's manager +0x58 slot 6 and adapter +0x68 slot 3).
   The desktop bar itself is still shown; hiding it needs Task View's own code.
-- **TM18, fixed in 0.4.9, test pending.** Caption buttons did nothing on the
-  top pixel rows: the clicks went to `EdgeUiInputTopWndClass` (15,0)-(1920,4),
-  the top-edge listener 0.4.2 keeps shown, whose `_OnMouseDown` takes them
-  (Windows 10's window procedure has no pass-through either). The bridge's
-  mouse hook now sends a click that starts and ends on the same caption
-  button under the listener to that window as WM_SYSCOMMAND (SC_CLOSE,
-  SC_MINIMIZE, SC_MAXIMIZE or SC_RESTORE).
+- **TM18, fixed the Windows 10 way in 0.5.0 (top-row drags confirmed in the
+  log).** Caption buttons did nothing on the top pixel rows: the clicks went
+  to `EdgeUiInputTopWndClass` (15,0)-(1920,4), the top-edge listener 0.4.2
+  keeps shown. 0.4.9's pass-through never fired (user: still broken). The
+  real difference is the listener's size: Windows 10's
+  `CEdgeUiInput::Position` gives edges 2 and 8 an empty rectangle
+  (`SetRectEmpty`; edge 2 only records a third of the monitor height as its
+  drag distance), so the shown listener covers nothing, the mouse side is
+  observed through raw input (`CTitleBarInvoker::v_Observed*`), and a drag
+  from y=0 is the app's own title-bar drag through the kernel's hand-off.
+  26200's `Position` builds a 4-pixel strip for both edges instead. 0.5.0
+  resets both listeners to the empty rectangle after `Position` and
+  `SetVisible` in Tablet Mode; the strip is an off-by-default option
+  (`topEdgeDragStrip`, not Windows 10 behaviour). Normal-app drags pressed at
+  y=5-14 started through the relayed hand-off at 22:28-22:33 (TM19).
+- **TM19, elevated apps: implemented in 0.5.0, partly verified.** Title-bar
+  drags did nothing for elevated apps (user report; Windows 10 handled them).
+  Windows 10's `DelegateMoveSizeToShell` (19041) did it in the kernel:
+  `ForceCapture` to the shell's window, `pti->TIF_flags |= 0x20`
+  (`TIF_ALLOWFOREGROUNDACTIVATE`) on the shell's thread, a button-up posted
+  to the app through `AdjustPwndPtiPqForDelegation`/`PostInputMessage`, and
+  `NotifyShellSimplePayload(4, type)`. 26200's (called from `xxxSysCommand`
+  before `xxxMoveSize`) checks only the per-window bits the mod sets, then
+  `DwmAsyncNotifyWindowMoveSizeIntercepted` (LPC 0x79 with hwnd, type,
+  point), `PostButtonUpToWindowForIntercept` and `ForceCapture(3, NULL)`;
+  nothing reaches the shell. Measured with an inert probe (scratchpad
+  `uipi-probe`): a normal-integrity process gets no low-level-hook or raw
+  input for an elevated window, `GetAsyncKeyState` reads "up" while it is in
+  front, AttachThreadInput is out of reach, and mouse moves alone do not
+  satisfy 26200's `CanForceForeground` (`TestLastWokenThread(ppi)`); out-of-
+  context WinEvents and mouse-message key flags (`MK_LBUTTON`) do arrive.
+  `NtUserDelegateInput` requires the window and thread in the caller's own
+  process. In DWM, `dwmredir!CWindowManager::ProcessKernelOnlyAsyncLpc` calls
+  `CWindowManager::NotifyMoveSizeIntercept(HWND, UINT, POINT)`, which only
+  feeds an in-process client (RDP RemoteApp or a test client). 0.5.0 loads a
+  small part of the mod into dwm.exe (the user approved one targeted process,
+  not `@include *`): one hook on that function, only on dwmredir.dll
+  0xF0FEE21D/0x3D000 after a byte check, posting each intercept to a
+  message-only window in the shell's Explorer. Explorer shows an invisible
+  catcher window (no redirection bitmap, like the edge listeners) over the
+  monitor; normal apps then start through the shared-input path, elevated
+  ones without the foreground (`TabletModeInputHandler::TakeForeground` may
+  fail for them) while the catcher routes the drag's moves and release. While
+  the relay is alive the mouse-hook path stands down. Verified 22:26-22:28 on
+  the elevated Claude window: hand-off relayed, drag started every time, but
+  some drags received no moves: the drag's picture (`ImmersiveDragVisual`,
+  band 7) sits over the catcher (band 1) and is hit-tested. The build after
+  that (not installed: the PC was locked) creates the catcher in band 7 with
+  `CreateWindowInBand`, raises it once the drag starts, forwards the cursor
+  every 10 ms when no move arrived, and puts it away as soon as the drag
+  window finishes. Side borders (types 3/4, split-view resize) are relayed but
+  not acted on yet (TM12).
 - **TM16, implemented in 0.4.8, test pending.** A second display. Windows 10 22H2 allowed Tablet Mode only
   with exactly one display attached to the desktop
   (`TabletModeController::ComputeTabletModeAvailability`:
