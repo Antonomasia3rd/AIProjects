@@ -2,10 +2,11 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.4.9
+// @version         0.5.0
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
+// @include         dwm.exe
 // @architecture    x86-64
 // @compilerOptions -lole32 -luser32 -lshell32 -lgdi32 -ladvapi32 -ldwmapi -lruntimeobject
 // ==/WindhawkMod==
@@ -15,6 +16,31 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.5.0:
+- Title-bar drags work the way Windows 10 started them, for elevated apps
+  too. Windows 10's kernel handed a title-bar drag in Tablet Mode to the
+  shell (DelegateMoveSizeToShell forced the mouse capture to it and let it
+  take the foreground). Windows 11's kernel still intercepts the drag but
+  tells only DWM, so the mod now also loads into dwm.exe, where one hook
+  (dwmredir!CWindowManager::NotifyMoveSizeIntercept, exact build only)
+  passes each intercept to Explorer. Normal apps then start the drag as in
+  0.4.7-0.4.9. Elevated apps were out of reach before: integrity levels hide
+  their input from Explorer's mouse hook, stop it attaching to their threads
+  and keep the foreground from it. Their drag now runs without the
+  foreground, while an invisible Explorer window in the shell's edge band,
+  over the monitor, routes the drag's moves and release.
+- The top-edge listener is shown with Windows 10's empty rectangle: Windows
+  10's CEdgeUiInput::Position gave the title-bar edge none, while 26200's
+  gives it a 4-pixel strip that caught clicks on caption buttons at the top
+  pixel row. A drag from that row is the app's own title-bar drag, as in
+  Windows 10. The strip is now an option, off by default.
+- No busy cursor during title-bar drags: when Explorer stopped sharing the
+  app's input, USER gave its thread a new input queue, and a new queue
+  starts with the wait cursor. The drag now sets the arrow, as the top-edge
+  drag shows (and relayed drags share no input at all).
+- Startup: four of twinui's symbol lookups now share the hook pass instead
+  of each walking all of twinui's symbols again.
 
 v0.4.9:
 - Task View no longer ends Explorer in Tablet Mode. Windows 10 and 11 both
@@ -345,12 +371,29 @@ interfaces are validated only against the builds used during this project.
     and CEdgeUiInput::_OnPointerUpdate while the real controller is in Tablet Mode. It deliberately
     leaves twinui.pcshell TabletModeViewManager and SnapServiceProvider gates untouched.
 - forceTopEdgeListener: true
-  $name: Keep the top-edge swipe and drag listener shown (experimental)
+  $name: Keep the top-edge listener shown in Tablet Mode
   $description: >-
-    Windows 10 shows its top-edge listener in Tablet Mode; the swipe down from
-    the top of an app starts there. Windows 11's edge layout hides every edge
-    listener even in Tablet Mode, so no top-edge gesture reaches the surviving
-    Tablet Mode drag code. Turn off if clicks along the top edge stop working.
+    Windows 10 behaviour. Windows 10 shows its top-edge (title bar) listener in
+    Tablet Mode, with an empty rectangle, so it covers nothing. Windows 11's
+    edge layout hides every edge listener even in Tablet Mode.
+- relayMoveSizeThroughDwm: true
+  $name: Drag apps from the title bar the way Windows 10 did
+  $description: >-
+    Windows 10 behaviour, for every app including elevated ones. In Tablet Mode
+    Windows 10's kernel handed a title-bar drag to the shell; Windows 11's
+    kernel still intercepts it but tells only the desktop window manager. This
+    loads a small part of the mod into dwm.exe that passes each intercepted
+    drag to Explorer (only on the dwmredir.dll build it was checked against).
+    Off: Explorer's mouse hook starts title-bar drags instead, which cannot
+    reach elevated apps.
+- topEdgeDragStrip: false
+  $name: Catch drags in a strip along the top of the screen
+  $description: >-
+    Not Windows 10 behaviour. Gives the top-edge listener Windows 11's
+    4-pixel strip across the top of the screen, so a drag from the very top
+    also works over apps without a title bar there. The strip covers the
+    caption buttons on the top pixel rows; clicks on them are passed on to
+    non-elevated apps only.
 - restoreLegacyMouseDrag: false
   $name: Deprecated edge-index mouse remap (leave OFF)
   $description: >-
@@ -518,6 +561,41 @@ constexpr wchar_t kPublishedTabletModeValue[] = L"tabletModeActive";
 // The last mode the user switched to, for "Use the mode from last time".
 constexpr wchar_t kLastModeValue[] = L"lastMode";
 
+// Shared between the Explorer and dwm.exe halves. In Tablet Mode, Windows
+// 10's win32k gave a title-bar or border drag to the shell itself:
+// xxxSysCommand -> DelegateMoveSizeToShell forced the mouse capture to the
+// shell's window, let the shell's thread take the foreground and told it
+// (NotifyShellSimplePayload). 26200's DelegateMoveSizeToShell does none of
+// that; it posts a button-up to the app, drops the capture and tells only DWM
+// (DwmAsyncNotifyWindowMoveSizeIntercepted, message 0x79, handled by
+// dwmredir!CWindowManager::ProcessKernelOnlyAsyncLpc ->
+// NotifyMoveSizeIntercept). The dwm.exe half posts each such intercept to
+// this message-only window in the shell's Explorer.
+constexpr wchar_t kMoveSizeRelayWindowClass[] = L"WindhawkTabletModeMoveSizeRelay";
+constexpr wchar_t kMoveSizeRelayMessageName[] = L"WindhawkTabletModeMoveSizeIntercept";
+// wParam: the relaying dwm.exe's process ID, or 0 when it stops relaying.
+constexpr wchar_t kMoveSizeRelayHelloName[] = L"WindhawkTabletModeMoveSizeRelayHello";
+
+// The intercept's lParam: x in bits 0-23 and y in bits 24-47 (signed 24-bit,
+// physical pixels), win32k's move/size type (1-8 borders, 9 move) in 48-55.
+inline LPARAM PackMoveSizeIntercept(UINT type, POINT point) {
+    const ULONG_PTR x = static_cast<ULONG_PTR>(static_cast<LONG_PTR>(point.x)) & 0xFFFFFF;
+    const ULONG_PTR y = static_cast<ULONG_PTR>(static_cast<LONG_PTR>(point.y)) & 0xFFFFFF;
+    return static_cast<LPARAM>(x | (y << 24) |
+                               (static_cast<ULONG_PTR>(type & 0xFF) << 48));
+}
+
+inline void UnpackMoveSizeIntercept(LPARAM lParam, UINT* type, POINT* point) {
+    const ULONG_PTR value = static_cast<ULONG_PTR>(lParam);
+    auto signed24 = [](ULONG_PTR raw) {
+        const LONG field = static_cast<LONG>(raw & 0xFFFFFF);
+        return (field & 0x800000) ? field - 0x1000000 : field;
+    };
+    point->x = signed24(value);
+    point->y = signed24(value >> 24);
+    *type = static_cast<UINT>((value >> 48) & 0xFF);
+}
+
 namespace ExplorerHost {
 namespace {
 
@@ -650,6 +728,8 @@ std::atomic<bool> g_traceLegacyTabletWindowGestures{true};
 std::atomic<bool> g_traceDesktopDragIdentity{true};
 std::atomic<bool> g_restoreLegacyEdgeSwipeGate{true};
 std::atomic<bool> g_forceTopEdgeListener{true};
+std::atomic<bool> g_topEdgeDragStrip{false};
+std::atomic<bool> g_relayMoveSizeThroughDwm{true};
 std::atomic<bool> g_restoreLegacyMouseDrag{false};
 std::atomic<bool> g_bridgeLegacyMouseWin32Path{false};
 std::atomic<bool> g_restoreLegacyTitlebarMouseInvocationGate{true};
@@ -872,6 +952,9 @@ using EdgeUiSimple_t = HRESULT(__cdecl*)(void* pThis);
 using EdgeUiInputObserveStart_t = HRESULT(__cdecl*)(void* pThis, void* edgeInput);
 using EdgeUiSetVisible_t = HRESULT(__cdecl*)(void* pThis, bool visible);
 using EdgeUiGetAssignedEdge_t = HRESULT(__cdecl*)(void* pThis, int* edge);
+using EdgeUiPosition_t = HRESULT(__cdecl*)(void* pThis, const RECT* monitor,
+                                           int reason, bool flag);
+using EdgeUiGetListenerHwnd_t = HWND(__cdecl*)(void* pThis);
 using EdgeUiRegisterRawInput_t = void(__cdecl*)(void* pThis, bool enable);
 using EdgeUiPointerDown_t = void(__cdecl*)(void* pThis, unsigned int pointerId, POINT point, bool isPrimary);
 using EdgeUiPointer_t = void(__cdecl*)(void* pThis, unsigned int pointerId, POINT point);
@@ -927,6 +1010,8 @@ EdgeUiSimple_t CEdgeUiManager_PerformDelayedInitialization_Original = nullptr;
 EdgeUiInputObserveStart_t CEdgeUiManager_InputObserveStart_Original = nullptr;
 EdgeUiSetVisible_t CEdgeUiInput_SetVisible_Original = nullptr;
 EdgeUiGetAssignedEdge_t CEdgeUiInput_GetAssignedEdge = nullptr;
+EdgeUiPosition_t CEdgeUiInput_Position_Original = nullptr;
+EdgeUiGetListenerHwnd_t CEdgeUiInput_GetListenerHwnd = nullptr;
 EdgeUiRegisterRawInput_t CEdgeUiInput_RegisterRawInput_Original = nullptr;
 EdgeUiPointerDown_t CEdgeUiInput_OnPointerDown_Original = nullptr;
 EdgeUiPointer_t CEdgeUiInput_OnPointerUpdate_Original = nullptr;
@@ -1161,6 +1246,9 @@ void LoadSettings() {
     g_restoreLegacyEdgeSwipeGate =
         Wh_GetIntSetting(L"restoreLegacyEdgeSwipeGate") != 0;
     g_forceTopEdgeListener = Wh_GetIntSetting(L"forceTopEdgeListener") != 0;
+    g_topEdgeDragStrip = Wh_GetIntSetting(L"topEdgeDragStrip") != 0;
+    g_relayMoveSizeThroughDwm =
+        Wh_GetIntSetting(L"relayMoveSizeThroughDwm") != 0;
     g_restoreLegacyMouseDrag =
         Wh_GetIntSetting(L"restoreLegacyMouseDrag") != 0;
     g_bridgeLegacyMouseWin32Path =
@@ -1767,6 +1855,20 @@ UINT g_dragBridgeMessage = 0;
 HHOOK g_dragBridgeMessageHook = nullptr;
 DWORD g_dragBridgeMessageHookThread = 0;
 HANDLE g_dragBridgeThread = nullptr;
+// The relayed kernel hand-off's input catcher (see ArmDragCatcher). A drag
+// request posted from it carries kDragRequestFromRelay; the view manager's
+// thread answers with kDragCatcherHide (wParam 1 if the drag started).
+std::atomic<HWND> g_dragCatcherWindow{nullptr};
+constexpr UINT kDragCatcherHide = WM_APP + 0x44;
+constexpr LPARAM kDragRequestTypeMask = 0xFF;
+constexpr LPARAM kDragRequestFromRelay = 0x100;
+// The dragged app runs at a higher integrity level (elevated): Explorer can
+// neither share its input nor take the foreground from it (26200's
+// CanForceForeground wants a key or button event, and the press went to the
+// app), so the drag catcher routes the drag's input instead.
+constexpr LPARAM kDragRequestElevated = 0x200;
+// The view manager thread starting such a drag; TakeForeground may fail there.
+std::atomic<DWORD> g_dragWithoutForegroundThread{0};
 
 struct DragBridgePress {
     bool active = false;
@@ -1901,11 +2003,16 @@ bool IsTabletMoveType(int type) {
 // a delegated move (AdjustPwndPtiPqForDelegation). The equivalent here is to
 // share the foreground thread's input queue for the length of StartDrag.
 // A hung foreground window is left alone, so it cannot block this thread.
-void StartTabletMoveDrag(void* primary, HWND hwnd, int type) {
+// A drag of an elevated app shares nothing and goes without the foreground;
+// Explorer's drag catcher routes its input (and USER hides the async button
+// state from Explorer while the elevated app is in front, so the catcher,
+// which saw the button in its mouse messages, has checked it instead).
+bool StartTabletMoveDrag(void* primary, HWND hwnd, int type, bool shareInput,
+                         bool elevated) {
     const int button = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
-    if (!(GetAsyncKeyState(button) & 0x8000)) {
+    if (!elevated && !(GetAsyncKeyState(button) & 0x8000)) {
         LogDragBridge(L"button released before the drag from hwnd=%p started", hwnd);
-        return;
+        return false;
     }
     HMODULE pcshell = GetModuleHandleW(L"twinui.pcshell.dll");
     void* dragInterface =
@@ -1915,7 +2022,7 @@ void StartTabletMoveDrag(void* primary, HWND hwnd, int type) {
                             kTabletViewManagerDragVtableRva) {
         LogDragBridge(L"drag interface vtable mismatch at %p; drag not started",
                       dragInterface);
-        return;
+        return false;
     }
     POINT point{};
     GetCursorPos(&point);
@@ -1924,10 +2031,11 @@ void StartTabletMoveDrag(void* primary, HWND hwnd, int type) {
     const HWND foreground = GetForegroundWindow();
     const DWORD foregroundThread =
         foreground ? GetWindowThreadProcessId(foreground, nullptr) : 0;
-    if (foregroundThread && foregroundThread != self && IsHungAppWindow(foreground)) {
+    if (shareInput && foregroundThread && foregroundThread != self &&
+        IsHungAppWindow(foreground)) {
         LogDragBridge(L"foreground %p is not responding; drag not started",
                       foreground);
-        return;
+        return false;
     }
 
     // The input handler's RuntimeClassInitialize hook shares the foreground
@@ -1935,12 +2043,14 @@ void StartTabletMoveDrag(void* primary, HWND hwnd, int type) {
     g_bridgeSharedInputUsed.store(false);
     g_bridgeDragWindowFromInit.store(nullptr);
     g_bridgeShareInputThread.store(
-        foregroundThread != self ? foregroundThread : 0);
+        shareInput && foregroundThread != self ? foregroundThread : 0);
     g_bridgeShareInputOwner.store(self);
+    if (elevated) g_dragWithoutForegroundThread.store(self);
     using StartDrag_t = HRESULT(__cdecl*)(void*, POINT);
     auto startDrag = reinterpret_cast<StartDrag_t>(
         (*reinterpret_cast<void***>(dragInterface))[kTabletViewManagerStartDragSlot]);
     const HRESULT hr = startDrag(dragInterface, point);
+    g_dragWithoutForegroundThread.store(0);
     g_bridgeShareInputOwner.store(0);
     g_bridgeShareInputThread.store(0);
     const bool attached = g_bridgeSharedInputUsed.load();
@@ -1951,11 +2061,13 @@ void StartTabletMoveDrag(void* primary, HWND hwnd, int type) {
         g_bridgeDragWindow.store(dragWindow, std::memory_order_release);
     }
     const HWND foregroundAfter = GetForegroundWindow();
-    LogDragBridge(L"StartDrag hwnd=%p type=%d at (%ld,%ld) shared input=%d -> hr=0x%08X; drag window %p, capture after %p, foreground %p thread %lu",
-                  hwnd, type, point.x, point.y, attached ? 1 : 0,
+    LogDragBridge(L"StartDrag hwnd=%p type=%d at (%ld,%ld) %s shared input=%d -> hr=0x%08X; drag window %p, capture after %p, foreground %p thread %lu",
+                  hwnd, type, point.x, point.y,
+                  elevated ? L"elevated" : L"shared", attached ? 1 : 0,
                   static_cast<unsigned>(hr), dragWindow, GetCapture(),
                   foregroundAfter,
                   foregroundAfter ? GetWindowThreadProcessId(foregroundAfter, nullptr) : 0);
+    return dragWindow != nullptr;
 }
 
 // TabletModeInputHandler::v_WndProc, shared by identical-code folding with
@@ -2099,17 +2211,17 @@ DWORD __cdecl Twinui_SHProcessMessagesUntilEventsEx_Hook(
 }
 
 
-// Runs on the view manager's thread.
-void StartTabletDragOnViewManagerThread(HWND hwnd, int type) {
+// Runs on the view manager's thread. Returns whether a move drag started.
+bool StartTabletDragOnViewManagerThread(HWND hwnd, int type, bool shareInput,
+                                        bool elevated) {
     void* primary = g_tabletViewManager.load();
     if (!primary || !IsTabletViewManagerObject(primary) || !IsWindow(hwnd)) {
         LogDragBridge(L"no view manager or window for hwnd=%p type=%d", hwnd, type);
-        return;
+        return false;
     }
 
     if (IsTabletMoveType(type)) {
-        StartTabletMoveDrag(primary, hwnd, type);
-        return;
+        return StartTabletMoveDrag(primary, hwnd, type, shareInput, elevated);
     }
 
     IServiceProvider* serviceProvider = nullptr;
@@ -2126,7 +2238,7 @@ void StartTabletDragOnViewManagerThread(HWND hwnd, int type) {
     if (FAILED(hr) || !collection) {
         LogDragBridge(L"IApplicationViewCollection unavailable hr=0x%08X",
                       static_cast<unsigned>(hr));
-        return;
+        return false;
     }
 
     using GetViewForHwnd_t =
@@ -2139,7 +2251,7 @@ void StartTabletDragOnViewManagerThread(HWND hwnd, int type) {
     if (FAILED(hr) || !view) {
         LogDragBridge(L"no application view for hwnd=%p hr=0x%08X", hwnd,
                       static_cast<unsigned>(hr));
-        return;
+        return false;
     }
 
     void* moveSizeInterface =
@@ -2151,6 +2263,7 @@ void StartTabletDragOnViewManagerThread(HWND hwnd, int type) {
     LogDragBridge(L"MoveSizeAttempted hwnd=%p view=%p type=%d -> hr=0x%08X", hwnd,
                   view, type, static_cast<unsigned>(hr));
     view->Release();
+    return false;
 }
 
 LRESULT CALLBACK DragBridgeGetMessageProc(int code, WPARAM wParam, LPARAM lParam) {
@@ -2158,9 +2271,17 @@ LRESULT CALLBACK DragBridgeGetMessageProc(int code, WPARAM wParam, LPARAM lParam
         MSG* msg = reinterpret_cast<MSG*>(lParam);
         if (msg && !msg->hwnd && msg->message == g_dragBridgeMessage) {
             const HWND target = reinterpret_cast<HWND>(msg->wParam);
-            const int type = static_cast<int>(msg->lParam);
+            const int type = static_cast<int>(msg->lParam & kDragRequestTypeMask);
+            const bool fromRelay = (msg->lParam & kDragRequestFromRelay) != 0;
+            const bool elevated = (msg->lParam & kDragRequestElevated) != 0;
             msg->message = WM_NULL;
-            StartTabletDragOnViewManagerThread(target, type);
+            const bool started =
+                StartTabletDragOnViewManagerThread(target, type, !elevated, elevated);
+            if (fromRelay) {
+                if (HWND catcher = g_dragCatcherWindow.load()) {
+                    PostMessageW(catcher, kDragCatcherHide, started ? 1 : 0, 0);
+                }
+            }
         }
     }
     return CallNextHookEx(nullptr, code, wParam, lParam);
@@ -2220,6 +2341,428 @@ int MoveSizeTypeFromHitTest(LRESULT hit) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Title-bar and top-border drags through the kernel's own hand-off.
+//
+// The mod marks the windows Tablet Mode arranges, so 26200's win32k
+// intercepts their move/size in xxxSysCommand (DelegateMoveSizeToShell) for
+// every app, elevated ones included, and the dwm.exe half relays it here.
+// Windows 10's win32k then forced the mouse capture to the shell; 26200's
+// only drops the app's capture and posts it a button-up, while the button is
+// still held. A window of Explorer's own, invisible and under the cursor,
+// takes the next mouse move instead: win32k's CanForceForeground lets a
+// process that received the last input take the foreground
+// (TestLastWokenThread checks the process), so StartDrag's input handler can
+// take the foreground and capture without sharing the app's input. That is
+// what elevated apps need: integrity levels stop Explorer's mouse hook from
+// seeing their input and stop it attaching to their threads, but not this.
+// ---------------------------------------------------------------------------
+constexpr UINT_PTR kDragCatcherTimer = 1;
+constexpr UINT_PTR kDragCatcherPollTimer = 2;
+constexpr wchar_t kDragCatcherClass[] = L"WindhawkTabletModeDragCatcher";
+// The drag's picture (ImmersiveDragVisual) is in this band (ZBID_IMMERSIVE_
+// EDGY, as are the shell's edge listeners) and is hit-tested, so the catcher
+// goes there too, above it.
+constexpr DWORD kDragCatcherBand = 7;
+
+UINT g_moveSizeRelayMessage = 0;
+UINT g_moveSizeRelayHello = 0;
+HWND g_moveSizeRelayWindow = nullptr;  // Bridge thread.
+std::atomic<DWORD> g_dwmRelayPid{0};
+
+struct DragCatcher {
+    bool armed = false;
+    bool requested = false;
+    bool elevated = false;
+    bool dragStarted = false;
+    HWND target = nullptr;
+    HWND dragWindow = nullptr;
+    int type = 0;
+    POINT press{};
+    POINT lastForwarded{};
+    ULONGLONG armedTick = 0;
+    ULONGLONG requestedTick = 0;
+    ULONGLONG lastMoveTick = 0;
+};
+DragCatcher g_dragCatcher;  // Bridge thread only.
+
+DWORD TokenIntegrity(HANDLE token) {
+    BYTE buffer[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE] = {};
+    DWORD length = 0;
+    if (!GetTokenInformation(token, TokenIntegrityLevel, buffer, sizeof(buffer), &length)) {
+        return 0;
+    }
+    auto* label = reinterpret_cast<TOKEN_MANDATORY_LABEL*>(buffer);
+    const UCHAR count = *GetSidSubAuthorityCount(label->Label.Sid);
+    return count ? *GetSidSubAuthority(label->Label.Sid, count - 1) : 0;
+}
+
+// Whether the window's process runs at a higher integrity level than
+// Explorer (an elevated app). If its token can't be read, it is treated as
+// one.
+bool IsHigherIntegrityWindow(HWND hwnd) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (!pid) return false;
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return true;
+    bool higher = true;
+    HANDLE token = nullptr;
+    HANDLE ownToken = nullptr;
+    if (OpenProcessToken(process, TOKEN_QUERY, &token) &&
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &ownToken)) {
+        const DWORD theirs = TokenIntegrity(token);
+        const DWORD ours = TokenIntegrity(ownToken);
+        higher = theirs == 0 || ours == 0 || theirs > ours;
+    }
+    if (ownToken) CloseHandle(ownToken);
+    if (token) CloseHandle(token);
+    CloseHandle(process);
+    return higher;
+}
+
+// Windows 10's MoveSizeTypeFromArrangementMessage: win32k's move/size type
+// (WMSZ_LEFT..WMSZ_BOTTOMRIGHT = 1..8, 9 = move) to MOVE_SIZE_TYPE.
+int TabletTypeFromWin32kMoveSize(UINT type) {
+    if (type == 9) return 2;
+    if (type >= 1 && type <= 8) return static_cast<int>(type) + 2;
+    return 0;
+}
+
+int PrimaryMouseButton() {
+    return GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+}
+
+// Whether a dwm.exe that announced itself is still running. Without it the
+// mouse hook path below starts the drags, for apps it can reach.
+bool DwmRelayAlive() {
+    if (!g_relayMoveSizeThroughDwm.load(std::memory_order_relaxed)) return false;
+    DWORD pid = g_dwmRelayPid.load();
+    if (!pid) return false;
+    HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (!process) {
+        if (GetLastError() == ERROR_ACCESS_DENIED) return true;
+        g_dwmRelayPid.compare_exchange_strong(pid, 0);
+        return false;
+    }
+    const bool alive = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+    CloseHandle(process);
+    if (!alive) g_dwmRelayPid.compare_exchange_strong(pid, 0);
+    return alive;
+}
+
+void HideDragCatcher(const wchar_t* reason) {
+    HWND catcher = g_dragCatcherWindow.load();
+    DragCatcher& state = g_dragCatcher;
+    if (!state.armed) return;
+    if (catcher) {
+        KillTimer(catcher, kDragCatcherTimer);
+        KillTimer(catcher, kDragCatcherPollTimer);
+        ShowWindow(catcher, SW_HIDE);
+    }
+    LogDragBridge(L"drag catcher for hwnd=%p put away (%s) after %llu ms", state.target,
+                  reason, GetTickCount64() - state.armedTick);
+    state = DragCatcher{};
+}
+
+void ArmDragCatcher(HWND target, int type, POINT press, bool elevated) {
+    HWND catcher = g_dragCatcherWindow.load();
+    if (!catcher) return;
+    POINT cursor{};
+    GetCursorPos(&cursor);
+    MONITORINFO info{sizeof(info)};
+    if (!GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &info)) {
+        return;
+    }
+    DragCatcher& state = g_dragCatcher;
+    state = DragCatcher{};
+    state.armed = true;
+    state.elevated = elevated;
+    state.target = target;
+    state.type = type;
+    state.press = press;
+    state.armedTick = GetTickCount64();
+    // One pixel short of the monitor, so nothing takes it for a full-screen
+    // window.
+    const RECT& rect = info.rcMonitor;
+    SetWindowPos(catcher, HWND_TOPMOST, rect.left, rect.top, rect.right - rect.left,
+                 rect.bottom - rect.top - 1, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    SetTimer(catcher, kDragCatcherTimer, 30, nullptr);
+    LogDragBridge(L"drag catcher armed for %s hwnd=%p type=%d pressed at (%ld,%ld), cursor (%ld,%ld)",
+                  elevated ? L"elevated" : L"normal", target, type, press.x, press.y,
+                  cursor.x, cursor.y);
+}
+
+void OnRelayedMoveSizeIntercept(HWND hwnd, UINT win32kType, POINT point) {
+    static std::atomic<unsigned long> relayed{0};
+    const auto n = relayed.fetch_add(1, std::memory_order_relaxed) + 1;
+    const int type = TabletTypeFromWin32kMoveSize(win32kType);
+    HWND root = hwnd ? GetAncestor(hwnd, GA_ROOT) : nullptr;
+    const bool ready = g_relayMoveSizeThroughDwm.load(std::memory_order_relaxed) &&
+                       g_compatActive.load(std::memory_order_acquire) &&
+                       g_tabletModeHandlesMoveSize.load(std::memory_order_relaxed) &&
+                       g_tabletViewManager.load() != nullptr;
+    if (n <= 40 || g_verbose.load(std::memory_order_relaxed)) {
+        LogDragBridge(L"kernel move/size hand-off #%lu from dwm.exe: hwnd=%p type=%u (%d) at (%ld,%ld) ready=%d",
+                      n, hwnd, win32kType, type, point.x, point.y, ready ? 1 : 0);
+    }
+    if (!ready || !root || !IsTabletArrangedWindow(root)) return;
+    // The mouse hook path may already have asked for this press's drag (before
+    // dwm.exe first announced itself); both run on this thread.
+    if (g_dragBridgePress.started || g_dragCatcher.armed ||
+        g_bridgeDragWindow.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (!IsTabletMoveType(type)) {
+        // Side borders (3, 4) resized split view in Windows 10; bottom ones did
+        // nothing. Not restored yet.
+        return;
+    }
+    // USER hides the async button state from Explorer while an elevated app
+    // is in front; for those the catcher reads it from its mouse messages.
+    const bool elevated = IsHigherIntegrityWindow(root);
+    if (!elevated && !(GetAsyncKeyState(PrimaryMouseButton()) & 0x8000)) return;
+    g_dragBridgePress = DragBridgePress{};
+    ArmDragCatcher(root, type, point, elevated);
+}
+
+// The drag of an elevated app goes without the foreground and so without an
+// effective capture; the catcher, under the cursor, hands it every move and
+// the release (a second button-up is ignored by the window procedure hook).
+void ForwardToElevatedDrag(UINT message, POINT screen) {
+    DragCatcher& state = g_dragCatcher;
+    HWND dragWindow = state.dragWindow;
+    if (!dragWindow) return;
+    if (message == WM_MOUSEMOVE) {
+        if (screen.x == state.lastForwarded.x && screen.y == state.lastForwarded.y) return;
+        state.lastForwarded = screen;
+    }
+    PostMessageW(dragWindow, message, message == WM_MOUSEMOVE ? MK_LBUTTON : 0,
+                 MAKELPARAM(screen.x, screen.y));
+}
+
+void OnDragCatcherMouse(UINT message, WPARAM keys) {
+    DragCatcher& state = g_dragCatcher;
+    if (!state.armed) return;
+    const DWORD position = GetMessagePos();
+    const POINT screen{static_cast<short>(LOWORD(position)),
+                       static_cast<short>(HIWORD(position))};
+    const WPARAM buttonFlag = GetSystemMetrics(SM_SWAPBUTTON) ? MK_RBUTTON : MK_LBUTTON;
+    if (message != WM_MOUSEMOVE || !(keys & buttonFlag)) {
+        if (state.elevated && state.dragStarted) {
+            ForwardToElevatedDrag(WM_LBUTTONUP, screen);
+        }
+        HideDragCatcher(L"button released");
+        return;
+    }
+    if ((static_cast<ULONG_PTR>(GetMessageExtraInfo()) & kPenOrTouchSignatureMask) ==
+        kPenOrTouchSignature) {
+        HideDragCatcher(L"pen or touch");
+        return;
+    }
+    if (state.requested) {
+        if (state.elevated && state.dragStarted) {
+            state.lastMoveTick = GetTickCount64();
+            ForwardToElevatedDrag(WM_MOUSEMOVE, screen);
+        }
+        return;
+    }
+    if (abs(screen.x - state.press.x) <= GetSystemMetrics(SM_CXDRAG) &&
+        abs(screen.y - state.press.y) <= GetSystemMetrics(SM_CYDRAG)) {
+        return;
+    }
+    if (!g_dragBridgeMessage || !EnsureViewManagerThreadHook()) {
+        HideDragCatcher(L"view manager thread unavailable");
+        return;
+    }
+    state.requested = true;
+    state.requestedTick = GetTickCount64();
+    // The catcher stays up, and keeps getting the moves, until the drag has
+    // the capture; for an elevated app, until the button goes up.
+    PostThreadMessageW(g_dragBridgeMessageHookThread, g_dragBridgeMessage,
+                       reinterpret_cast<WPARAM>(state.target),
+                       state.type | kDragRequestFromRelay |
+                           (state.elevated ? kDragRequestElevated : 0));
+    LogDragBridge(L"relayed drag from %s hwnd=%p type=%d at (%ld,%ld) sent to thread %lu",
+                  state.elevated ? L"elevated" : L"normal", state.target, state.type,
+                  screen.x, screen.y, g_dragBridgeMessageHookThread);
+}
+
+LRESULT CALLBACK DragCatcherWndProc(HWND hwnd, UINT message, WPARAM wParam,
+                                    LPARAM lParam) {
+    switch (message) {
+        case WM_MOUSEACTIVATE:
+            return MA_NOACTIVATE;
+        case WM_SETCURSOR:
+            SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+            return TRUE;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT:
+            ValidateRect(hwnd, nullptr);
+            return 0;
+        case WM_MOUSEMOVE:
+        case WM_LBUTTONUP:
+        case WM_RBUTTONUP:
+        case WM_LBUTTONDOWN:
+        case WM_RBUTTONDOWN:
+        case WM_MBUTTONDOWN:
+            OnDragCatcherMouse(message, wParam);
+            return 0;
+        case WM_CANCELMODE:
+            HideDragCatcher(L"cancelled");
+            return 0;
+        case WM_TIMER:
+            if (wParam == kDragCatcherPollTimer) {
+                // An elevated app's drag: whatever covers the catcher (the
+                // drag's own picture), the drag gets the cursor's moves.
+                DragCatcher& state = g_dragCatcher;
+                if (!state.armed || !state.dragStarted) {
+                    KillTimer(hwnd, kDragCatcherPollTimer);
+                } else if (!IsWindow(state.dragWindow) ||
+                           g_dragWindowFinished.load() == state.dragWindow) {
+                    HideDragCatcher(L"drag finished");
+                } else if (GetTickCount64() - state.lastMoveTick >= 12) {
+                    POINT cursor{};
+                    if (GetCursorPos(&cursor)) ForwardToElevatedDrag(WM_MOUSEMOVE, cursor);
+                }
+                return 0;
+            }
+            if (wParam == kDragCatcherTimer) {
+                const DragCatcher& state = g_dragCatcher;
+                const ULONGLONG now = GetTickCount64();
+                if (!state.armed) {
+                    KillTimer(hwnd, kDragCatcherTimer);
+                } else if (state.dragStarted &&
+                           (!IsWindow(state.dragWindow) ||
+                            g_dragWindowFinished.load() == state.dragWindow)) {
+                    HideDragCatcher(L"drag finished");
+                } else if (!state.elevated &&
+                           !(GetAsyncKeyState(PrimaryMouseButton()) & 0x8000)) {
+                    // (Hidden from Explorer while an elevated app is in front;
+                    // those catchers learn of the release from their messages.)
+                    HideDragCatcher(L"button released");
+                } else if (state.dragStarted ? now - state.requestedTick > 60000
+                           : state.requested ? now - state.requestedTick > 1500
+                                             : now - state.armedTick > 4000) {
+                    HideDragCatcher(L"timed out");
+                }
+            }
+            return 0;
+        default:
+            if (message == kDragCatcherHide) {
+                DragCatcher& state = g_dragCatcher;
+                if (wParam && state.armed && state.elevated) {
+                    // Stays under the cursor, above the drag's picture, and
+                    // routes the drag's input.
+                    state.dragStarted = true;
+                    state.dragWindow = g_lastBridgedDragWindow.load();
+                    state.lastMoveTick = GetTickCount64();
+                    GetCursorPos(&state.lastForwarded);
+                    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    SetTimer(hwnd, kDragCatcherPollTimer, 10, nullptr);
+                    LogDragBridge(L"drag of elevated hwnd=%p started (drag window %p); the catcher routes its input",
+                                  state.target, state.dragWindow);
+                } else {
+                    HideDragCatcher(wParam ? L"drag started" : L"drag not started");
+                }
+                return 0;
+            }
+            break;
+    }
+    return DefWindowProcW(hwnd, message, wParam, lParam);
+}
+
+LRESULT CALLBACK MoveSizeRelayWndProc(HWND hwnd, UINT message, WPARAM wParam,
+                                      LPARAM lParam) {
+    if (g_moveSizeRelayHello && message == g_moveSizeRelayHello) {
+        const DWORD pid = static_cast<DWORD>(wParam);
+        if (g_dwmRelayPid.exchange(pid) != pid) {
+            LogDragBridge(pid ? L"dwm.exe %lu relays the kernel's move/size hand-off"
+                              : L"dwm.exe stopped relaying the kernel's move/size hand-off",
+                          pid);
+        }
+        return 0;
+    }
+    if (g_moveSizeRelayMessage && message == g_moveSizeRelayMessage) {
+        UINT type = 0;
+        POINT point{};
+        UnpackMoveSizeIntercept(lParam, &type, &point);
+        OnRelayedMoveSizeIntercept(reinterpret_cast<HWND>(wParam), type, point);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, message, wParam, lParam);
+}
+
+// Bridge thread.
+void CreateMoveSizeRelayWindows() {
+    if (!g_relayMoveSizeThroughDwm.load(std::memory_order_relaxed)) return;
+    g_moveSizeRelayMessage = RegisterWindowMessageW(kMoveSizeRelayMessageName);
+    g_moveSizeRelayHello = RegisterWindowMessageW(kMoveSizeRelayHelloName);
+    HINSTANCE instance = GetThisModule();
+
+    WNDCLASSEXW relayClass{sizeof(relayClass)};
+    relayClass.lpfnWndProc = MoveSizeRelayWndProc;
+    relayClass.hInstance = instance;
+    relayClass.lpszClassName = kMoveSizeRelayWindowClass;
+    RegisterClassExW(&relayClass);
+    g_moveSizeRelayWindow = CreateWindowExW(0, kMoveSizeRelayWindowClass, nullptr, 0, 0, 0,
+                                            0, 0, HWND_MESSAGE, nullptr, instance, nullptr);
+
+    // The same kind of window as the shell's own edge listeners: no
+    // redirection bitmap, so it shows nothing, but it is hit-tested; and in
+    // their band, as the shell creates them (CreateWindowInBand).
+    WNDCLASSEXW catcherClass{sizeof(catcherClass)};
+    catcherClass.lpfnWndProc = DragCatcherWndProc;
+    catcherClass.hInstance = instance;
+    catcherClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    catcherClass.lpszClassName = kDragCatcherClass;
+    RegisterClassExW(&catcherClass);
+    constexpr DWORD exStyle =
+        WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+    using CreateWindowInBand_t =
+        HWND(WINAPI*)(DWORD, LPCWSTR, LPCWSTR, DWORD, int, int, int, int, HWND, HMENU,
+                      HINSTANCE, LPVOID, DWORD);
+    auto createWindowInBand = reinterpret_cast<CreateWindowInBand_t>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "CreateWindowInBand"));
+    HWND catcher = nullptr;
+    DWORD bandError = 0;
+    if (createWindowInBand) {
+        catcher = createWindowInBand(exStyle, kDragCatcherClass, nullptr, WS_POPUP, 0, 0, 0,
+                                     0, nullptr, nullptr, instance, nullptr,
+                                     kDragCatcherBand);
+        if (!catcher) bandError = GetLastError();
+    }
+    const bool banded = catcher != nullptr;
+    if (!catcher) {
+        catcher = CreateWindowExW(exStyle, kDragCatcherClass, nullptr, WS_POPUP, 0, 0, 0, 0,
+                                  nullptr, nullptr, instance, nullptr);
+    }
+    g_dragCatcherWindow.store(catcher);
+
+    // Messages from dwm.exe come from a higher integrity level, which UIPI
+    // allows; nothing else needs letting through.
+    Wh_Log(L"[tablet-dragbridge] move/size relay window %p, drag catcher %p (%s)",
+           g_moveSizeRelayWindow, catcher,
+           banded ? L"edge band" : (bandError ? L"topmost; band refused" : L"topmost"));
+    if (bandError) {
+        Wh_Log(L"[tablet-dragbridge] CreateWindowInBand(%lu) failed: %lu", kDragCatcherBand,
+               bandError);
+    }
+}
+
+void DestroyMoveSizeRelayWindows() {
+    if (HWND catcher = g_dragCatcherWindow.exchange(nullptr)) DestroyWindow(catcher);
+    if (g_moveSizeRelayWindow) {
+        DestroyWindow(g_moveSizeRelayWindow);
+        g_moveSizeRelayWindow = nullptr;
+    }
+    HINSTANCE instance = GetThisModule();
+    UnregisterClassW(kDragCatcherClass, instance);
+    UnregisterClassW(kMoveSizeRelayWindowClass, instance);
+}
+
 void TryStartBridgedDrag() {
     DragBridgePress& press = g_dragBridgePress;
     if (!press.active || !press.evaluated || !press.moved || press.started ||
@@ -2227,6 +2770,8 @@ void TryStartBridgedDrag() {
         return;
     }
     press.started = true;
+    // The kernel's hand-off, relayed by dwm.exe, starts the drag instead.
+    if (DwmRelayAlive()) return;
     if (!EnsureViewManagerThreadHook()) return;
     PostThreadMessageW(g_dragBridgeMessageHookThread, g_dragBridgeMessage,
                        reinterpret_cast<WPARAM>(press.root), press.type);
@@ -2239,6 +2784,10 @@ void EvaluateBridgePress() {
     DragBridgePress& press = g_dragBridgePress;
     if (!press.active || press.evaluated) return;
     press.evaluated = true;
+    if (DwmRelayAlive()) {
+        press.active = false;
+        return;
+    }
 
     HWND deepest = WindowFromPoint(press.point);
     HWND root = deepest ? GetAncestor(deepest, GA_ROOT) : nullptr;
@@ -2343,22 +2892,15 @@ bool IsOwnTopEdgeListener(HWND hwnd) {
     return wcscmp(className, L"EdgeUiInputTopWndClass") == 0;
 }
 
-HWND ArrangedWindowBelowAt(HWND above, POINT point) {
-    for (HWND hwnd = GetWindow(above, GW_HWNDNEXT); hwnd;
-         hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
-        if (!IsWindowVisible(hwnd)) continue;
-        BOOL cloaked = FALSE;
-        if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked,
-                                            sizeof(cloaked))) &&
-            cloaked) {
-            continue;
-        }
-        if (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) continue;
-        RECT rect{};
-        if (!GetWindowRect(hwnd, &rect) || !PtInRect(&rect, point)) continue;
-        return IsTabletArrangedWindow(hwnd) ? hwnd : nullptr;
-    }
-    return nullptr;
+// The app under the strip: the window just below it at the same x (caption
+// buttons are taller than the strip).
+HWND ArrangedWindowBelowStrip(HWND listener, POINT point) {
+    RECT strip{};
+    if (!GetWindowRect(listener, &strip)) return nullptr;
+    const POINT below{point.x, strip.bottom};
+    HWND deepest = WindowFromPoint(below);
+    HWND root = deepest ? GetAncestor(deepest, GA_ROOT) : nullptr;
+    return root && IsTabletArrangedWindow(root) ? root : nullptr;
 }
 
 LRESULT NcHitTestUnder(HWND root, POINT point) {
@@ -2395,8 +2937,12 @@ void DeliverTopEdgeCaptionClick() {
     }
     const HWND listener = WindowFromPoint(click.downPoint);
     if (!IsOwnTopEdgeListener(listener)) return;
-    const HWND target = ArrangedWindowBelowAt(listener, click.downPoint);
-    if (!target) return;
+    const HWND target = ArrangedWindowBelowStrip(listener, click.downPoint);
+    if (!target) {
+        LogDragBridge(L"click at (%ld,%ld) on the top-edge strip: no arranged window below",
+                      click.downPoint.x, click.downPoint.y);
+        return;
+    }
     const LRESULT hit = NcHitTestUnder(target, click.downPoint);
     if (hit != NcHitTestUnder(target, click.upPoint)) return;
     WPARAM command = 0;
@@ -2506,6 +3052,7 @@ DWORD WINAPI TabletDragBridgeThreadProc(void*) {
     g_dragBridgeMessage = RegisterWindowMessageW(L"WindhawkTabletModeDragBridge");
     MSG msg;
     PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);  // Create the queue.
+    CreateMoveSizeRelayWindows();
 
     HHOOK mouseHook = nullptr;
     bool missingViewManagerLogged = false;
@@ -2566,6 +3113,8 @@ DWORD WINAPI TabletDragBridgeThreadProc(void*) {
     }
 
     if (mouseHook) UnhookWindowsHookEx(mouseHook);
+    HideDragCatcher(L"bridge stopping");
+    DestroyMoveSizeRelayWindows();
     if (g_dragBridgeMessageHook) {
         UnhookWindowsHookEx(g_dragBridgeMessageHook);
         g_dragBridgeMessageHook = nullptr;
@@ -4383,9 +4932,33 @@ HRESULT TabletModeInputHandler_RuntimeClassInitialize_Hook(
             g_bridgeDragWindowFromInit.store(capture);
         }
     }
-    if (attached) AttachThreadInput(self, shareWith, FALSE);
+    if (attached) {
+        AttachThreadInput(self, shareWith, FALSE);
+        // Detaching gives this thread a new input queue, and USER starts every
+        // new queue with the wait cursor (measured on 26200). The drag window
+        // holds the capture, so no WM_SETCURSOR replaces it and the busy
+        // cursor showed for the whole drag. The top-edge drag, which shares
+        // no input, shows the arrow; set the same here.
+        SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+    }
     Wh_Log(L"[tablet-gesture] InputHandler::RuntimeClassInitialize #%lu -> hr=0x%08X",
            n, static_cast<unsigned>(hr));
+    return hr;
+}
+
+// TakeForeground is SetForegroundWindow on the handler's own window. For a
+// drag of an elevated app Windows refuses it (see kDragRequestElevated); the
+// drag catcher routes the input instead, so the refusal is not a failure.
+using TabletInputTakeForeground_t = HRESULT(__cdecl*)(void* pThis);
+TabletInputTakeForeground_t TabletModeInputHandler_TakeForeground_Original = nullptr;
+
+HRESULT TabletModeInputHandler_TakeForeground_Hook(void* pThis) {
+    const HRESULT hr = TabletModeInputHandler_TakeForeground_Original(pThis);
+    if (FAILED(hr) && g_dragWithoutForegroundThread.load() == GetCurrentThreadId()) {
+        LogDragBridge(L"TakeForeground refused (0x%08X) for an elevated app's drag; the drag catcher routes its input",
+                      static_cast<unsigned>(hr));
+        return S_OK;
+    }
     return hr;
 }
 
@@ -4847,6 +5420,8 @@ HRESULT CEdgeUiManager_InputObserveStart_Hook(void* pThis, void* edgeInput) {
     return hr;
 }
 
+void EmptyTopEdgeListener(void* edgeInput, const wchar_t* from);
+
 HRESULT CEdgeUiInput_SetVisible_Hook(void* pThis, bool visible) {
     const auto n =
         g_edgeSetVisibleCalls.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -4909,10 +5484,51 @@ HRESULT CEdgeUiInput_SetVisible_Hook(void* pThis, bool visible) {
     }
     const HRESULT hr = CEdgeUiInput_SetVisible_Original(pThis, visible);
     t_forceTabletWnfForEdgeSetVisible = previousWnfScope;
+    if (visible) EmptyTopEdgeListener(pThis, L"SetVisible");
 
     Wh_Log(L"[tablet-edge] CEdgeUiInput::SetVisible #%lu EXIT hr=0x%08X edge=%d edgeHr=0x%08X shim=%d",
            n, static_cast<unsigned>(hr), assignedEdge,
            static_cast<unsigned>(edgeHr), useWnfShim ? 1 : 0);
+    return hr;
+}
+
+// Windows 10's CEdgeUiInput::Position gives the title-bar edge (2) and its
+// sibling top edge (8) an empty rectangle (SetRectEmpty; edge 2 only records
+// a third of the monitor height as its drag distance). The listener is
+// shown in Tablet Mode but covers nothing, so a click on the top pixel row
+// reaches the app's caption, and a drag from there is the app's own title-bar
+// drag. 26200's Position gives both a 4-pixel strip across the top of the
+// monitor instead, which caught those clicks once the listener was shown.
+std::atomic<unsigned long> g_edgePositionEmptied{0};
+
+// On the listener's own thread (Position and SetVisible run there).
+void EmptyTopEdgeListener(void* edgeInput, const wchar_t* from) {
+    if (!edgeInput || !CEdgeUiInput_GetAssignedEdge || !CEdgeUiInput_GetListenerHwnd ||
+        g_topEdgeDragStrip.load(std::memory_order_relaxed) ||
+        !g_compatActive.load(std::memory_order_acquire)) {
+        return;
+    }
+    int edge = -1;
+    if (FAILED(CEdgeUiInput_GetAssignedEdge(edgeInput, &edge)) ||
+        (edge != 2 && edge != 8)) {
+        return;
+    }
+    HWND listener = CEdgeUiInput_GetListenerHwnd(edgeInput);
+    RECT rect{};
+    if (!listener || !GetWindowRect(listener, &rect) || IsRectEmpty(&rect)) return;
+    SetWindowPos(listener, nullptr, 0, 0, 0, 0,
+                 SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+    const auto n = g_edgePositionEmptied.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 20 || g_verbose.load(std::memory_order_relaxed)) {
+        Wh_Log(L"[tablet-edge] edge %d listener %p (%ld,%ld)-(%ld,%ld) given Windows 10's empty rectangle after %s #%lu",
+               edge, listener, rect.left, rect.top, rect.right, rect.bottom, from, n);
+    }
+}
+
+HRESULT CEdgeUiInput_Position_Hook(void* pThis, const RECT* monitor, int reason,
+                                   bool flag) {
+    const HRESULT hr = CEdgeUiInput_Position_Original(pThis, monitor, reason, flag);
+    EmptyTopEdgeListener(pThis, L"Position");
     return hr;
 }
 
@@ -5702,31 +6318,6 @@ void CEdgeUiInput_OnPointerUp_Hook(
     CEdgeUiInput_OnPointerUp_Original(pThis, pointerId, point);
 }
 
-void* FindPrivateSymbolAddress(HMODULE module, PCWSTR decoratedName) {
-    if (!module || !decoratedName) return nullptr;
-
-    WH_FIND_SYMBOL_OPTIONS options{};
-    options.optionsSize = sizeof(options);
-    options.noUndecoratedSymbols = TRUE;
-
-    WH_FIND_SYMBOL symbol{};
-    HANDLE search = Wh_FindFirstSymbol(module, &options, &symbol);
-    if (!search) return nullptr;
-
-    void* result = nullptr;
-    do {
-        PCWSTR decorated = symbol.symbolDecorated;
-        if (!decorated || !*decorated) decorated = symbol.symbol;
-        if (decorated && wcscmp(decorated, decoratedName) == 0) {
-            result = symbol.address;
-            break;
-        }
-    } while (Wh_FindNextSymbol(search, &symbol));
-
-    Wh_FindCloseSymbol(search);
-    return result;
-}
-
 struct ExactHook {
     PCWSTR decoratedName;
     void* hook;
@@ -5760,6 +6351,13 @@ size_t InstallExactHooks(HMODULE module, ExactHook* hooks, size_t hookCount,
             auto& h = hooks[i];
             if (h.installed || wcscmp(decorated, h.decoratedName) != 0) continue;
 
+            // No hook: only record the symbol's address, in the same pass
+            // over the module's symbols (each pass takes seconds).
+            if (!h.hook) {
+                *h.original = symbol.address;
+                h.installed = true;
+                break;
+            }
             if (Wh_SetFunctionHook(symbol.address, h.hook, h.original)) {
                 h.installed = true;
                 ++installed;
@@ -6630,6 +7228,10 @@ bool InstallTabletDragBridgeHooks() {
          reinterpret_cast<void*>(&TabletModeInputHandler_RuntimeClassInitialize_Hook),
          reinterpret_cast<void**>(&TabletModeInputHandler_RuntimeClassInitialize_Original),
          L"TabletModeInputHandler::RuntimeClassInitialize (drag bridge)", false},
+        {L"?TakeForeground@TabletModeInputHandler@@UEAAJXZ",
+         reinterpret_cast<void*>(&TabletModeInputHandler_TakeForeground_Hook),
+         reinterpret_cast<void**>(&TabletModeInputHandler_TakeForeground_Original),
+         L"TabletModeInputHandler::TakeForeground (elevated-app drags)", false},
     };
     InstallExactHooks(pcshell, hooks, ARRAYSIZE(hooks), L"twinui.pcshell.dll");
     g_dragWindowProcHooked.store(hooks[2].installed, std::memory_order_release);
@@ -6798,7 +7400,24 @@ bool InstallTwinuiEdgeInputTraceHooks() {
         return false;
     }
 
+    // Looked up in the same pass over twinui's symbols as the hooks.
+    void* disableTitlebarFlag = nullptr;
+    void* disableTopLeftFlag = nullptr;
+    void* disableTopRightFlag = nullptr;
+    void* getAssignedEdge = nullptr;
+    void* getListenerHwnd = nullptr;
+
     ExactHook hooks[] = {
+        {L"?s_fDisableTitlebarInvocation@CEdgeUiInput@@0_NA", nullptr,
+         &disableTitlebarFlag, L"CEdgeUiInput::s_fDisableTitlebarInvocation", false},
+        {L"?s_fDisableTopLeft@CEdgeUiInput@@0_NA", nullptr, &disableTopLeftFlag,
+         L"CEdgeUiInput::s_fDisableTopLeft", false},
+        {L"?s_fDisableTopRight@CEdgeUiInput@@0_NA", nullptr, &disableTopRightFlag,
+         L"CEdgeUiInput::s_fDisableTopRight", false},
+        {L"?GetAssignedEdge@CEdgeUiInput@@UEAAJPEAW4EDGEUI_INDEX@@@Z", nullptr,
+         &getAssignedEdge, L"CEdgeUiInput::GetAssignedEdge", false},
+        {L"?GetListenerHwnd@CEdgeUiInput@@UEAAPEAUHWND__@@XZ", nullptr,
+         &getListenerHwnd, L"CEdgeUiInput::GetListenerHwnd", false},
         {L"?IsTabletMode@TabletModeHelpers@@YA_NXZ",
          reinterpret_cast<void*>(&Twinui_TabletModeHelpers_IsTabletMode_EdgeScoped_Hook),
          reinterpret_cast<void**>(&Twinui_TabletModeHelpers_IsTabletMode_Original),
@@ -6819,6 +7438,10 @@ bool InstallTwinuiEdgeInputTraceHooks() {
          reinterpret_cast<void*>(&CEdgeUiInput_SetVisible_Hook),
          reinterpret_cast<void**>(&CEdgeUiInput_SetVisible_Original),
          L"CEdgeUiInput::SetVisible", false},
+        {L"?Position@CEdgeUiInput@@UEAAJPEBUtagRECT@@W4EDGEUI_LAYOUT_REASON@@_N@Z",
+         reinterpret_cast<void*>(&CEdgeUiInput_Position_Hook),
+         reinterpret_cast<void**>(&CEdgeUiInput_Position_Original),
+         L"CEdgeUiInput::Position (Windows 10's empty top listener)", false},
         {L"?_RegisterRawInput@CEdgeUiInput@@AEAAX_N@Z",
          reinterpret_cast<void*>(&CEdgeUiInput_RegisterRawInput_Hook),
          reinterpret_cast<void**>(&CEdgeUiInput_RegisterRawInput_Original),
@@ -6948,17 +7571,13 @@ bool InstallTwinuiEdgeInputTraceHooks() {
     const size_t installed =
         InstallExactHooks(twinui, hooks, ARRAYSIZE(hooks), L"twinui.dll");
 
-    g_disableTitlebarInvocationFlag = reinterpret_cast<volatile bool*>(
-        FindPrivateSymbolAddress(twinui, L"?s_fDisableTitlebarInvocation@CEdgeUiInput@@0_NA"));
-    g_disableTopLeftFlag = reinterpret_cast<volatile bool*>(
-        FindPrivateSymbolAddress(twinui, L"?s_fDisableTopLeft@CEdgeUiInput@@0_NA"));
-    g_disableTopRightFlag = reinterpret_cast<volatile bool*>(
-        FindPrivateSymbolAddress(twinui, L"?s_fDisableTopRight@CEdgeUiInput@@0_NA"));
+    g_disableTitlebarInvocationFlag = static_cast<volatile bool*>(disableTitlebarFlag);
+    g_disableTopLeftFlag = static_cast<volatile bool*>(disableTopLeftFlag);
+    g_disableTopRightFlag = static_cast<volatile bool*>(disableTopRightFlag);
     CEdgeUiInput_GetAssignedEdge =
-        reinterpret_cast<EdgeUiGetAssignedEdge_t>(
-            FindPrivateSymbolAddress(
-                twinui,
-                L"?GetAssignedEdge@CEdgeUiInput@@UEAAJPEAW4EDGEUI_INDEX@@@Z"));
+        reinterpret_cast<EdgeUiGetAssignedEdge_t>(getAssignedEdge);
+    CEdgeUiInput_GetListenerHwnd =
+        reinterpret_cast<EdgeUiGetListenerHwnd_t>(getListenerHwnd);
 
     if (g_restoreLegacyTitlebarMouseInvocationGate.load(
             std::memory_order_relaxed)) {
@@ -6978,10 +7597,10 @@ bool InstallTwinuiEdgeInputTraceHooks() {
     ApplyLegacyTitlebarMouseInvocationGate(
         g_compatActive.load(std::memory_order_acquire));
 
-    Wh_Log(L"[tablet-edge] installed %llu/%llu twinui edge/mouse-route/Win32-message/derived-invoker hooks; scopedEdgeGate=%d mouseIndexFix=%d titlebarMouseGate=%d (pcshell/snap gates untouched)",
+    Wh_Log(L"[tablet-edge] installed %llu/%llu twinui edge/mouse-route/Win32-message/derived-invoker hooks; scopedEdgeGate=%d mouseIndexFix=%d titlebarMouseGate=%d listenerHwnd=%p (pcshell/snap gates untouched)",
            static_cast<unsigned long long>(installed),
-           static_cast<unsigned long long>(ARRAYSIZE(hooks)),
-           gate ? 1 : 0, mouseFix ? 1 : 0, mouseGate ? 1 : 0);
+           static_cast<unsigned long long>(ARRAYSIZE(hooks) - 5),
+           gate ? 1 : 0, mouseFix ? 1 : 0, mouseGate ? 1 : 0, getListenerHwnd);
     return installed != 0;
 }
 
@@ -9029,12 +9648,185 @@ void Wh_ModUninit() {
 }
 }  // namespace StartHost
 
+// ---------------------------------------------------------------------------
+// dwm.exe: relays win32k's move/size hand-off to the shell's Explorer (see
+// kMoveSizeRelayWindowClass). One hook, on the dwmredir.dll build it was
+// checked against, after its bytes match; it keeps DWM's own handling and
+// only posts a message. Nothing else of this mod runs in dwm.exe.
+// ---------------------------------------------------------------------------
+namespace DwmHost {
+namespace {
+
+// dwmredir.dll 10.0.26100 on 26200.6584 (PE timestamp and image size).
+constexpr DWORD kDwmredirTimeDateStamp = 0xF0FEE21D;
+constexpr DWORD kDwmredirSizeOfImage = 0x0003D000;
+// CWindowManager::NotifyMoveSizeIntercept(HWND, unsigned int, POINT), called
+// by CWindowManager::ProcessKernelOnlyAsyncLpc for the kernel's message 0x79.
+constexpr DWORD kNotifyMoveSizeInterceptRva = 0x21AB4;
+constexpr BYTE kNotifyMoveSizeInterceptCode[] = {
+    0x48, 0x83, 0xEC, 0x28,                    // sub rsp, 28h
+    0x48, 0x8B, 0x0D, 0x69, 0x03, 0x01, 0x00,  // mov rcx, [g_windowManager+218h]
+    0x48, 0x85, 0xC9,                          // test rcx, rcx
+    0x74, 0x05,                                // je +5
+    0xE8, 0x7F, 0x2D, 0x00, 0x00,              // call OnMoveSizeIntercept
+    0x48, 0x83, 0xC4, 0x28,                    // add rsp, 28h
+    0xC3,                                      // ret
+};
+
+using NotifyMoveSizeIntercept_t = void(__cdecl*)(void* self, HWND hwnd, UINT type,
+                                                 POINT point);
+NotifyMoveSizeIntercept_t NotifyMoveSizeIntercept_Original = nullptr;
+
+std::atomic<bool> g_relayEnabled{false};
+std::atomic<bool> g_hookSet{false};
+std::atomic<HWND> g_relayWindow{nullptr};
+std::atomic<unsigned long> g_relayed{0};
+UINT g_relayMessage = 0;
+UINT g_helloMessage = 0;
+HANDLE g_stopEvent = nullptr;
+HANDLE g_waitThread = nullptr;
+
+HWND RelayWindow(bool* found) {
+    HWND window = g_relayWindow.load(std::memory_order_acquire);
+    if (window && IsWindow(window)) return window;
+    window = FindWindowExW(HWND_MESSAGE, nullptr, kMoveSizeRelayWindowClass, nullptr);
+    g_relayWindow.store(window, std::memory_order_release);
+    if (found) *found = window != nullptr;
+    return window;
+}
+
+void Announce(bool relaying) {
+    bool found = false;
+    if (HWND relay = RelayWindow(&found)) {
+        PostMessageW(relay, g_helloMessage, relaying ? GetCurrentProcessId() : 0, 0);
+    }
+}
+
+void __cdecl NotifyMoveSizeIntercept_Hook(void* self, HWND hwnd, UINT type,
+                                          POINT point) {
+    NotifyMoveSizeIntercept_Original(self, hwnd, type, point);
+    if (!g_relayEnabled.load(std::memory_order_relaxed)) return;
+    bool found = false;
+    HWND relay = RelayWindow(&found);
+    if (!relay) return;
+    if (found) PostMessageW(relay, g_helloMessage, GetCurrentProcessId(), 0);
+    PostMessageW(relay, g_relayMessage, reinterpret_cast<WPARAM>(hwnd),
+                 PackMoveSizeIntercept(type, point));
+    const auto n = g_relayed.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 10) {
+        Wh_Log(L"[tablet-dwm] relayed move/size hand-off #%lu hwnd=%p type=%u at (%ld,%ld)",
+               n, hwnd, type, point.x, point.y);
+    }
+}
+
+void* CheckedNotifyMoveSizeIntercept(HMODULE module) {
+    auto* base = reinterpret_cast<BYTE*>(module);
+    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) return nullptr;
+    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE ||
+        nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+        nt->FileHeader.TimeDateStamp != kDwmredirTimeDateStamp ||
+        nt->OptionalHeader.SizeOfImage != kDwmredirSizeOfImage) {
+        Wh_Log(L"[tablet-dwm] dwmredir.dll is not the checked build (timestamp 0x%08X, size 0x%08X); relay off",
+               nt->Signature == IMAGE_NT_SIGNATURE ? nt->FileHeader.TimeDateStamp : 0,
+               nt->Signature == IMAGE_NT_SIGNATURE ? nt->OptionalHeader.SizeOfImage : 0);
+        return nullptr;
+    }
+    BYTE* target = base + kNotifyMoveSizeInterceptRva;
+    if (memcmp(target, kNotifyMoveSizeInterceptCode, sizeof(kNotifyMoveSizeInterceptCode)) !=
+        0) {
+        Wh_Log(L"[tablet-dwm] NotifyMoveSizeIntercept's code differs; relay off");
+        return nullptr;
+    }
+    return target;
+}
+
+// Returns false while dwmredir.dll is not loaded yet.
+bool SetRelayHook(bool apply) {
+    HMODULE module = GetModuleHandleW(L"dwmredir.dll");
+    if (!module) return false;
+    void* target = CheckedNotifyMoveSizeIntercept(module);
+    if (!target) return true;
+    if (!Wh_SetFunctionHook(target, reinterpret_cast<void*>(&NotifyMoveSizeIntercept_Hook),
+                            reinterpret_cast<void**>(&NotifyMoveSizeIntercept_Original))) {
+        Wh_Log(L"[tablet-dwm] hooking NotifyMoveSizeIntercept failed; relay off");
+        return true;
+    }
+    if (apply) Wh_ApplyHookOperations();
+    g_hookSet = true;
+    Wh_Log(L"[tablet-dwm] relaying win32k's move/size hand-off from dwmredir!CWindowManager::NotifyMoveSizeIntercept (%p)",
+           target);
+    Announce(true);
+    return true;
+}
+
+// dwmredir.dll may load after Windhawk injects this mod into a starting DWM.
+DWORD WINAPI WaitForDwmredirThreadProc(void*) {
+    for (int i = 0; i < 600; ++i) {
+        if (WaitForSingleObject(g_stopEvent, 200) != WAIT_TIMEOUT) return 0;
+        if (SetRelayHook(true)) return 0;
+    }
+    Wh_Log(L"[tablet-dwm] dwmredir.dll did not load within 2 minutes; relay off");
+    return 0;
+}
+
+}  // namespace
+
+BOOL Wh_ModInit() {
+    g_relayEnabled = Wh_GetIntSetting(L"relayMoveSizeThroughDwm") != 0;
+    if (!g_relayEnabled) {
+        Wh_Log(L"[tablet-dwm] relay off by setting");
+        return TRUE;
+    }
+    g_relayMessage = RegisterWindowMessageW(kMoveSizeRelayMessageName);
+    g_helloMessage = RegisterWindowMessageW(kMoveSizeRelayHelloName);
+    if (!g_relayMessage || !g_helloMessage) return TRUE;
+    if (!SetRelayHook(false)) {
+        g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (g_stopEvent) {
+            g_waitThread =
+                CreateThread(nullptr, 0, WaitForDwmredirThreadProc, nullptr, 0, nullptr);
+        }
+    }
+    return TRUE;
+}
+
+BOOL Wh_ModSettingsChanged(BOOL* bReload) {
+    const bool enabled = Wh_GetIntSetting(L"relayMoveSizeThroughDwm") != 0;
+    if (enabled && !g_hookSet.load()) {
+        if (bReload) *bReload = TRUE;
+        return TRUE;
+    }
+    if (bReload) *bReload = FALSE;
+    if (enabled != g_relayEnabled.exchange(enabled) && g_helloMessage) Announce(enabled);
+    return TRUE;
+}
+
+void Wh_ModUninit() {
+    if (g_stopEvent) SetEvent(g_stopEvent);
+    if (g_waitThread) {
+        WaitForSingleObject(g_waitThread, 5000);
+        CloseHandle(g_waitThread);
+        g_waitThread = nullptr;
+    }
+    if (g_stopEvent) {
+        CloseHandle(g_stopEvent);
+        g_stopEvent = nullptr;
+    }
+    g_relayEnabled = false;
+    if (g_helloMessage) Announce(false);
+}
+
+}  // namespace DwmHost
+
 
 namespace {
 
 enum class HostProcess {
     Explorer,
     StartMenuExperienceHost,
+    Dwm,
     Unsupported,
 };
 
@@ -9054,6 +9846,9 @@ HostProcess DetectHostProcess() {
     if (_wcsicmp(base, L"StartMenuExperienceHost.exe") == 0) {
         return HostProcess::StartMenuExperienceHost;
     }
+    if (_wcsicmp(base, L"dwm.exe") == 0) {
+        return HostProcess::Dwm;
+    }
     return HostProcess::Unsupported;
 }
 
@@ -9070,6 +9865,9 @@ BOOL Wh_ModInit() {
         case HostProcess::StartMenuExperienceHost:
             Wh_Log(L"[tablet-merged] initializing StartUI subsystem");
             return StartHost::Wh_ModInit();
+        case HostProcess::Dwm:
+            Wh_Log(L"[tablet-merged] initializing the dwm.exe move/size relay");
+            return DwmHost::Wh_ModInit();
         default:
             Wh_Log(L"[tablet-merged] unsupported host process");
             return FALSE;
@@ -9095,6 +9893,8 @@ BOOL Wh_ModSettingsChanged(BOOL* bReload) {
             return ExplorerHost::Wh_ModSettingsChanged(bReload);
         case HostProcess::StartMenuExperienceHost:
             return StartHost::Wh_ModSettingsChanged(bReload);
+        case HostProcess::Dwm:
+            return DwmHost::Wh_ModSettingsChanged(bReload);
         default:
             if (bReload) *bReload = FALSE;
             return TRUE;
@@ -9121,6 +9921,9 @@ void Wh_ModUninit() {
             break;
         case HostProcess::StartMenuExperienceHost:
             StartHost::Wh_ModUninit();
+            break;
+        case HostProcess::Dwm:
+            DwmHost::Wh_ModUninit();
             break;
         default:
             break;
