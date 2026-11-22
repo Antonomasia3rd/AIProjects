@@ -2,12 +2,12 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.4.8
+// @version         0.4.9
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
 // @architecture    x86-64
-// @compilerOptions -lole32 -luser32 -lshell32 -lgdi32 -ladvapi32
+// @compilerOptions -lole32 -luser32 -lshell32 -lgdi32 -ladvapi32 -ldwmapi -lruntimeobject
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
@@ -15,6 +15,31 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.4.9:
+- Task View no longer ends Explorer in Tablet Mode. Windows 10 and 11 both
+  suspend virtual desktop changes in Tablet Mode (every window moves to the
+  current desktop); Windows 10's Task View offered none, but Windows 11's
+  still shows its desktop bar and threw on the refusal of New desktop. While
+  Tablet Mode is on, refused desktop changes from Task View now do nothing
+  (New desktop hands back the current desktop).
+- Caption buttons work on the top pixel rows again: the top-edge listener
+  Tablet Mode keeps shown covers them, so a click that starts and ends on the
+  same caption button under it is given to that window as the button's
+  command.
+- The one-display rule shows Windows 10's notification ("You've exited
+  tablet mode" / "Tablet mode isn't available while your device is connected
+  to multiple displays.", from twinui's own strings and app
+  Windows.System.Continuum), at most six times per user as Windows 10 did,
+  and removes it when Tablet Mode returns.
+- Title-bar drags share the app's input only while the drag handler takes
+  the foreground and mouse capture, not for all of StartDrag; the shared
+  cursor is the likely source of the brief busy cursor. A drag window that
+  missed the button-up drops about 100 ms after the release, and a second
+  button-up is ignored.
+- Diagnostics: Explorer's synchronous waits (SHProcessMessagesUntilEventsEx
+  in twinui.dll and twinui.pcshell.dll, the only code there that sets
+  IDC_WAIT) of 30 ms or more are logged with the code that started them.
 
 v0.4.8: Windows 10's one-display rule. Windows 10 allowed Tablet Mode only
 with one display attached to the desktop (TabletModeController::
@@ -261,7 +286,7 @@ interfaces are validated only against the builds used during this project.
   - last: Use the mode from last time
 - oneDisplayOnly: true
   $name: Leave Tablet Mode while more than one display is connected
-  $description: Windows 10 behaviour. Windows 10 allowed Tablet Mode only with one display (Duplicate counts as one) - extending to another display switched to desktop mode, and disconnecting it switched back to Tablet Mode. Windows 11's controller no longer does this. The notification Windows 10 showed is not reproduced.
+  $description: Windows 10 behaviour. Windows 10 allowed Tablet Mode only with one display (Duplicate counts as one) - extending to another display switched to desktop mode with the notification "You've exited tablet mode" (shown at most six times), and disconnecting it switched back to Tablet Mode. Windows 11's controller no longer does this.
 - publishTabletModeSignal: true
   $name: Tell apps when Tablet Mode is on
   $description: Publishes Windows 10's system-wide Tablet Mode state (WNF_TMCN_ISTABLETMODE) and its UserInteractionMode broadcast, so apps that ask UIViewSettings, such as Chrome, see touch mode as they did on Windows 10. Windows 11's controller no longer publishes it.
@@ -465,8 +490,13 @@ interfaces are validated only against the builds used during this project.
 // ==/WindhawkModSettings==
 
 #include <windows.h>
+#include <dwmapi.h>
 #include <objbase.h>
+#include <roapi.h>
 #include <servprov.h>
+#include <winstring.h>
+#include <windows.data.xml.dom.h>
+#include <windows.ui.notifications.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
 #include <atomic>
@@ -1760,7 +1790,9 @@ std::atomic<HWND> g_dragWindowFinished{nullptr};
 std::atomic<bool> g_dragWindowProcHooked{false};
 std::atomic<unsigned long> g_forwardedDragMoves{0};
 constexpr ULONGLONG kForwardedMoveIntervalMs = 8;
-constexpr ULONGLONG kDragReleaseGraceMs = 250;
+// A second button-up for a drag window is ignored (see the window procedure
+// hook), so the fallback can come soon after the real one would have.
+constexpr ULONGLONG kDragReleaseGraceMs = 100;
 struct PendingDragRelease {
     HWND window = nullptr;
     POINT point{};
@@ -1768,6 +1800,26 @@ struct PendingDragRelease {
 };
 PendingDragRelease g_pendingDragRelease;   // Bridge thread only.
 ULONGLONG g_lastForwardedMoveTick = 0;     // Bridge thread only.
+
+// Input sharing for a bridged StartDrag, limited to the drag input handler's
+// RuntimeClassInitialize (TakeForeground and SetCapture). Sharing for all of
+// StartDrag also shared the cursor, so the shell's waits inside it showed
+// their wait cursor over the app. Set and read on the view manager's thread.
+std::atomic<DWORD> g_bridgeShareInputOwner{0};
+std::atomic<DWORD> g_bridgeShareInputThread{0};
+std::atomic<bool> g_bridgeSharedInputUsed{false};
+std::atomic<HWND> g_bridgeDragWindowFromInit{nullptr};
+
+// A click on a caption button under the top-edge listener (see
+// DeliverTopEdgeCaptionClick). Bridge thread only.
+struct TopEdgeClick {
+    bool down = false;
+    bool up = false;
+    POINT downPoint{};
+    POINT upPoint{};
+};
+TopEdgeClick g_topEdgeClick;
+constexpr UINT kDragBridgeTopEdgeRelease = WM_APP + 0x43;
 
 using TabletViewManagerCtor_t = void*(__cdecl*)(void* pThis);
 using TabletViewManagerDtor_t = void(__cdecl*)(void* pThis);
@@ -1872,33 +1924,27 @@ void StartTabletMoveDrag(void* primary, HWND hwnd, int type) {
     const HWND foreground = GetForegroundWindow();
     const DWORD foregroundThread =
         foreground ? GetWindowThreadProcessId(foreground, nullptr) : 0;
-    bool attached = false;
-    if (foregroundThread && foregroundThread != self) {
-        if (IsHungAppWindow(foreground)) {
-            LogDragBridge(L"foreground %p is not responding; drag not started",
-                          foreground);
-            return;
-        }
-        attached = AttachThreadInput(self, foregroundThread, TRUE) != FALSE;
-        if (!attached) {
-            LogDragBridge(L"AttachThreadInput(%lu) failed: %lu", foregroundThread,
-                          GetLastError());
-        }
+    if (foregroundThread && foregroundThread != self && IsHungAppWindow(foreground)) {
+        LogDragBridge(L"foreground %p is not responding; drag not started",
+                      foreground);
+        return;
     }
 
+    // The input handler's RuntimeClassInitialize hook shares the foreground
+    // thread's input queue for the length of that call only.
+    g_bridgeSharedInputUsed.store(false);
+    g_bridgeDragWindowFromInit.store(nullptr);
+    g_bridgeShareInputThread.store(
+        foregroundThread != self ? foregroundThread : 0);
+    g_bridgeShareInputOwner.store(self);
     using StartDrag_t = HRESULT(__cdecl*)(void*, POINT);
     auto startDrag = reinterpret_cast<StartDrag_t>(
         (*reinterpret_cast<void***>(dragInterface))[kTabletViewManagerStartDragSlot]);
     const HRESULT hr = startDrag(dragInterface, point);
-    // While the queues are shared, GetCapture returns the drag's window.
-    HWND dragWindow = nullptr;
-    if (SUCCEEDED(hr)) {
-        dragWindow = GetCapture();
-        if (dragWindow && GetWindowThreadProcessId(dragWindow, nullptr) != self) {
-            dragWindow = nullptr;
-        }
-    }
-    if (attached) AttachThreadInput(self, foregroundThread, FALSE);
+    g_bridgeShareInputOwner.store(0);
+    g_bridgeShareInputThread.store(0);
+    const bool attached = g_bridgeSharedInputUsed.load();
+    const HWND dragWindow = SUCCEEDED(hr) ? g_bridgeDragWindowFromInit.load() : nullptr;
     if (dragWindow) {
         g_dragWindowFinished.store(nullptr, std::memory_order_release);
         g_lastBridgedDragWindow.store(dragWindow, std::memory_order_release);
@@ -1927,6 +1973,7 @@ struct DragWindowStats {
     ULONGLONG longestGap = 0;
     unsigned gapsLogged = 0;
     bool ended = false;
+    bool buttonUpSeen = false;
 };
 DragWindowStats g_dragWindowStats;  // View manager thread only.
 
@@ -1941,6 +1988,13 @@ LRESULT __cdecl TabletModeInputHandler_WndProc_Hook(void* pThis, HWND hwnd,
             stats.window = hwnd;
         }
         const ULONGLONG now = GetTickCount64();
+        if (message == WM_LBUTTONUP && stats.buttonUpSeen) {
+            // The real button-up and the bridge's fallback can both arrive;
+            // the drag has dropped on the first.
+            LogDragBridge(L"drag window %p: second button-up ignored", hwnd);
+            return 0;
+        }
+        if (message == WM_LBUTTONUP) stats.buttonUpSeen = true;
         if (message == WM_MOUSEMOVE && !stats.ended) {
             if (stats.moves) {
                 const ULONGLONG gap = now - stats.lastMove;
@@ -1970,6 +2024,80 @@ LRESULT __cdecl TabletModeInputHandler_WndProc_Hook(void* pThis, HWND hwnd,
     return TabletModeInputHandler_WndProc_Original(pThis, hwnd, message, wParam,
                                                    lParam);
 }
+
+// Diagnostics for the wait cursor. twinui.dll and twinui.pcshell.dll each
+// carry SHProcessMessagesUntilEventsEx, which their synchronous waits
+// (COperationWaiter::Wait, WaitForCompletion on IAsyncAction and
+// IAsyncOperation) pump messages through; it is the only code in either DLL
+// that sets IDC_WAIT, which it does over the waiting thread's windows. Long
+// waits are logged with the shell frames that called them.
+using ShellWait_t = DWORD(__cdecl*)(HWND hwnd, HANDLE* handles, DWORD count,
+                                    DWORD timeout, DWORD wakeMask, DWORD flags);
+ShellWait_t Pcshell_SHProcessMessagesUntilEventsEx_Original = nullptr;
+ShellWait_t Twinui_SHProcessMessagesUntilEventsEx_Original = nullptr;
+std::atomic<unsigned long> g_longShellWaits{0};
+constexpr ULONGLONG kLongShellWaitMs = 30;
+
+void LogLongShellWait(PCWSTR module, ULONGLONG elapsed, DWORD count,
+                      DWORD timeout) {
+    const auto n = g_longShellWaits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n > 200 && !g_verbose.load(std::memory_order_relaxed)) return;
+    void* frames[10] = {};
+    const USHORT captured =
+        RtlCaptureStackBackTrace(1, ARRAYSIZE(frames), frames, nullptr);
+    HMODULE pcshell = GetModuleHandleW(L"twinui.pcshell.dll");
+    HMODULE twinui = GetModuleHandleW(L"twinui.dll");
+    wchar_t stack[400] = L"";
+    size_t used = 0;
+    for (USHORT i = 0; i < captured && used + 32 < ARRAYSIZE(stack); ++i) {
+        const void* frame = frames[i];
+        int written = 0;
+        if (AddressInModule(pcshell, frame)) {
+            written = swprintf_s(stack + used, ARRAYSIZE(stack) - used, L" P+%llX",
+                                 static_cast<unsigned long long>(
+                                     static_cast<const BYTE*>(frame) -
+                                     reinterpret_cast<const BYTE*>(pcshell)));
+        } else if (AddressInModule(twinui, frame)) {
+            written = swprintf_s(stack + used, ARRAYSIZE(stack) - used, L" T+%llX",
+                                 static_cast<unsigned long long>(
+                                     static_cast<const BYTE*>(frame) -
+                                     reinterpret_cast<const BYTE*>(twinui)));
+        } else {
+            written = swprintf_s(stack + used, ARRAYSIZE(stack) - used, L" %p", frame);
+        }
+        if (written <= 0) break;
+        used += static_cast<size_t>(written);
+    }
+    Wh_Log(L"[tablet-wait] %s SHProcessMessagesUntilEventsEx waited %llu ms (handles %lu, timeout %lu) tid=%lu stack:%s",
+           module, elapsed, count, timeout, GetCurrentThreadId(), stack);
+}
+
+DWORD __cdecl Pcshell_SHProcessMessagesUntilEventsEx_Hook(
+    HWND hwnd, HANDLE* handles, DWORD count, DWORD timeout, DWORD wakeMask,
+    DWORD flags) {
+    const ULONGLONG start = GetTickCount64();
+    const DWORD result = Pcshell_SHProcessMessagesUntilEventsEx_Original(
+        hwnd, handles, count, timeout, wakeMask, flags);
+    const ULONGLONG elapsed = GetTickCount64() - start;
+    if (elapsed >= kLongShellWaitMs) {
+        LogLongShellWait(L"twinui.pcshell", elapsed, count, timeout);
+    }
+    return result;
+}
+
+DWORD __cdecl Twinui_SHProcessMessagesUntilEventsEx_Hook(
+    HWND hwnd, HANDLE* handles, DWORD count, DWORD timeout, DWORD wakeMask,
+    DWORD flags) {
+    const ULONGLONG start = GetTickCount64();
+    const DWORD result = Twinui_SHProcessMessagesUntilEventsEx_Original(
+        hwnd, handles, count, timeout, wakeMask, flags);
+    const ULONGLONG elapsed = GetTickCount64() - start;
+    if (elapsed >= kLongShellWaitMs) {
+        LogLongShellWait(L"twinui", elapsed, count, timeout);
+    }
+    return result;
+}
+
 
 // Runs on the view manager's thread.
 void StartTabletDragOnViewManagerThread(HWND hwnd, int type) {
@@ -2150,9 +2278,12 @@ LRESULT CALLBACK DragBridgeMouseProc(int code, WPARAM wParam, LPARAM lParam) {
         switch (wParam) {
             case WM_LBUTTONDOWN:
                 press = DragBridgePress{};
+                g_topEdgeClick = TopEdgeClick{};
                 if (!fromPenOrTouch) {
                     press.active = true;
                     press.point = info->pt;
+                    g_topEdgeClick.down = true;
+                    g_topEdgeClick.downPoint = info->pt;
                     PostThreadMessageW(GetCurrentThreadId(), kDragBridgeEvaluatePress, 0, 0);
                 }
                 break;
@@ -2180,6 +2311,11 @@ LRESULT CALLBACK DragBridgeMouseProc(int code, WPARAM wParam, LPARAM lParam) {
                 break;
             case WM_LBUTTONUP:
                 press.active = false;
+                if (g_topEdgeClick.down && !fromPenOrTouch) {
+                    g_topEdgeClick.up = true;
+                    g_topEdgeClick.upPoint = info->pt;
+                    PostThreadMessageW(GetCurrentThreadId(), kDragBridgeTopEdgeRelease, 0, 0);
+                }
                 if (HWND dragWindow = g_bridgeDragWindow.exchange(nullptr)) {
                     g_pendingDragRelease.window = dragWindow;
                     g_pendingDragRelease.point = info->pt;
@@ -2189,6 +2325,91 @@ LRESULT CALLBACK DragBridgeMouseProc(int code, WPARAM wParam, LPARAM lParam) {
         }
     }
     return CallNextHookEx(nullptr, code, wParam, lParam);
+}
+
+// Bridge thread. Tablet Mode's top-edge listener (EdgeUiInputTopWndClass, a
+// strip 4 px tall across the top of the screen, which forceTopEdgeListener
+// keeps shown) covers the caption buttons of a maximized window, so a click
+// on the top pixel rows went to the listener and the button did nothing. A
+// click that starts and ends on the same caption button under the listener is
+// given to that window as the button's command.
+bool IsOwnTopEdgeListener(HWND hwnd) {
+    if (!hwnd) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != GetCurrentProcessId()) return false;
+    wchar_t className[64] = L"";
+    GetClassNameW(hwnd, className, ARRAYSIZE(className));
+    return wcscmp(className, L"EdgeUiInputTopWndClass") == 0;
+}
+
+HWND ArrangedWindowBelowAt(HWND above, POINT point) {
+    for (HWND hwnd = GetWindow(above, GW_HWNDNEXT); hwnd;
+         hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
+        if (!IsWindowVisible(hwnd)) continue;
+        BOOL cloaked = FALSE;
+        if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked,
+                                            sizeof(cloaked))) &&
+            cloaked) {
+            continue;
+        }
+        if (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) continue;
+        RECT rect{};
+        if (!GetWindowRect(hwnd, &rect) || !PtInRect(&rect, point)) continue;
+        return IsTabletArrangedWindow(hwnd) ? hwnd : nullptr;
+    }
+    return nullptr;
+}
+
+LRESULT NcHitTestUnder(HWND root, POINT point) {
+    HWND deepest = root;
+    for (int depth = 0; depth < 16; ++depth) {
+        POINT client = point;
+        ScreenToClient(deepest, &client);
+        HWND child = ChildWindowFromPointEx(
+            deepest, client, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED | CWP_SKIPTRANSPARENT);
+        if (!child || child == deepest) break;
+        deepest = child;
+    }
+    LRESULT hit = HTNOWHERE;
+    for (HWND probe = deepest; probe;) {
+        DWORD_PTR result = 0;
+        if (!SendMessageTimeoutW(probe, WM_NCHITTEST, 0, MAKELPARAM(point.x, point.y),
+                                 SMTO_NORMAL | SMTO_ABORTIFHUNG, 200, &result)) {
+            break;
+        }
+        hit = static_cast<LRESULT>(static_cast<LONG>(result));
+        if (hit != HTTRANSPARENT || probe == root) break;
+        probe = GetAncestor(probe, GA_PARENT);
+    }
+    return hit;
+}
+
+void DeliverTopEdgeCaptionClick() {
+    const TopEdgeClick click = g_topEdgeClick;
+    g_topEdgeClick = TopEdgeClick{};
+    if (!click.down || !click.up) return;
+    if (abs(click.upPoint.x - click.downPoint.x) > GetSystemMetrics(SM_CXDRAG) ||
+        abs(click.upPoint.y - click.downPoint.y) > GetSystemMetrics(SM_CYDRAG)) {
+        return;
+    }
+    const HWND listener = WindowFromPoint(click.downPoint);
+    if (!IsOwnTopEdgeListener(listener)) return;
+    const HWND target = ArrangedWindowBelowAt(listener, click.downPoint);
+    if (!target) return;
+    const LRESULT hit = NcHitTestUnder(target, click.downPoint);
+    if (hit != NcHitTestUnder(target, click.upPoint)) return;
+    WPARAM command = 0;
+    switch (hit) {
+        case HTCLOSE: command = SC_CLOSE; break;
+        case HTMINBUTTON: command = SC_MINIMIZE; break;
+        case HTMAXBUTTON: command = IsZoomed(target) ? SC_RESTORE : SC_MAXIMIZE; break;
+        default: return;
+    }
+    PostMessageW(target, WM_SYSCOMMAND, command,
+                 MAKELPARAM(click.upPoint.x, click.upPoint.y));
+    LogDragBridge(L"click on caption button %ld of %p under the top-edge listener; sent WM_SYSCOMMAND 0x%04X",
+                  static_cast<long>(hit), target, static_cast<unsigned>(command));
 }
 
 // Bridge thread. If the drag's window never saw the button-up, deliver it at
@@ -2290,7 +2511,14 @@ DWORD WINAPI TabletDragBridgeThreadProc(void*) {
     bool missingViewManagerLogged = false;
     ULONGLONG nextScanTick = 0;
     for (;;) {
-        const DWORD wait = MsgWaitForMultipleObjects(1, &g_stopEvent, FALSE, 200,
+        DWORD timeout = 200;
+        if (g_pendingDragRelease.window) {
+            const ULONGLONG now = GetTickCount64();
+            const ULONGLONG due = g_pendingDragRelease.due;
+            timeout = due > now ? static_cast<DWORD>(std::min<ULONGLONG>(200, due - now))
+                                : 0;
+        }
+        const DWORD wait = MsgWaitForMultipleObjects(1, &g_stopEvent, FALSE, timeout,
                                                      QS_ALLINPUT);
         if (wait == WAIT_OBJECT_0) break;
 
@@ -2327,6 +2555,8 @@ DWORD WINAPI TabletDragBridgeThreadProc(void*) {
                 EvaluateBridgePress();
             } else if (!msg.hwnd && msg.message == kDragBridgeStartDrag) {
                 TryStartBridgedDrag();
+            } else if (!msg.hwnd && msg.message == kDragBridgeTopEdgeRelease) {
+                DeliverTopEdgeCaptionClick();
             } else {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -3158,6 +3388,177 @@ int CountDesktopDisplays() {
     return count;
 }
 
+// Windows 10's notification for the rule (TabletModeToast::
+// ShowTabletModeAvailabilityToast, 22H2): a ToastText02 toast from the app
+// "Windows.System.Continuum" (still registered on Windows 11, named by
+// twinui.dll string 12301) with twinui strings 12310 ("You've exited tablet
+// mode") and 12311 ("Tablet mode isn't available while your device is
+// connected to multiple displays."). Its task removed any earlier one first
+// and showed it while the per-user AvailabilityToastCount was 5 or less,
+// counting each one; OnTabletModeAvailabiltyUpdated removed it when Tablet
+// Mode came back. Windows 11 keeps the strings and the app registration but
+// not the code that showed it.
+constexpr wchar_t kContinuumAppId[] = L"Windows.System.Continuum";
+constexpr wchar_t kContinuumKey[] =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Continuum";
+constexpr wchar_t kAvailabilityToastCountValue[] = L"AvailabilityToastCount";
+constexpr UINT kExitedTabletModeTitleId = 12310;
+constexpr UINT kMultipleDisplaysBodyId = 12311;
+constexpr DWORD kMaxAvailabilityToastCount = 5;
+
+namespace toast_abi = ABI::Windows::UI::Notifications;
+namespace xml_abi = ABI::Windows::Data::Xml::Dom;
+
+class HStringReference {
+public:
+    explicit HStringReference(PCWSTR text) {
+        if (FAILED(WindowsCreateStringReference(
+                text, static_cast<UINT32>(wcslen(text)), &header_, &value_))) {
+            value_ = nullptr;
+        }
+    }
+    operator HSTRING() const { return value_; }
+
+private:
+    HSTRING_HEADER header_{};
+    HSTRING value_ = nullptr;
+};
+
+template <typename T>
+void ReleaseAndClear(T*& pointer) {
+    if (pointer) {
+        pointer->Release();
+        pointer = nullptr;
+    }
+}
+
+std::wstring LoadTwinuiString(UINT id) {
+    HMODULE twinui = g_twinui ? g_twinui : GetModuleHandleW(L"twinui.dll");
+    wchar_t buffer[512];
+    const int length = twinui ? LoadStringW(twinui, id, buffer, ARRAYSIZE(buffer)) : 0;
+    return length > 0 ? std::wstring(buffer, static_cast<size_t>(length)) : std::wstring();
+}
+
+void AppendXmlEscaped(std::wstring& out, const std::wstring& text) {
+    for (wchar_t ch : text) {
+        switch (ch) {
+            case L'&': out += L"&amp;"; break;
+            case L'<': out += L"&lt;"; break;
+            case L'>': out += L"&gt;"; break;
+            case L'"': out += L"&quot;"; break;
+            default: out += ch; break;
+        }
+    }
+}
+
+HRESULT GetToastManager(toast_abi::IToastNotificationManagerStatics** manager) {
+    return RoGetActivationFactory(
+        HStringReference(RuntimeClass_Windows_UI_Notifications_ToastNotificationManager),
+        __uuidof(toast_abi::IToastNotificationManagerStatics),
+        reinterpret_cast<void**>(manager));
+}
+
+void RemoveContinuumToasts() {
+    toast_abi::IToastNotificationManagerStatics* manager = nullptr;
+    toast_abi::IToastNotificationManagerStatics2* manager2 = nullptr;
+    toast_abi::IToastNotificationHistory* history = nullptr;
+    if (SUCCEEDED(GetToastManager(&manager)) &&
+        SUCCEEDED(manager->QueryInterface(
+            __uuidof(toast_abi::IToastNotificationManagerStatics2),
+            reinterpret_cast<void**>(&manager2))) &&
+        SUCCEEDED(manager2->get_History(&history))) {
+        history->ClearWithId(HStringReference(kContinuumAppId));
+    }
+    ReleaseAndClear(history);
+    ReleaseAndClear(manager2);
+    ReleaseAndClear(manager);
+}
+
+HRESULT ShowContinuumToast(const std::wstring& title, const std::wstring& body) {
+    std::wstring xml =
+        L"<toast><visual><binding template=\"ToastText02\"><text id=\"1\">";
+    AppendXmlEscaped(xml, title);
+    xml += L"</text><text id=\"2\">";
+    AppendXmlEscaped(xml, body);
+    xml += L"</text></binding></visual></toast>";
+
+    IInspectable* instance = nullptr;
+    xml_abi::IXmlDocument* document = nullptr;
+    xml_abi::IXmlDocumentIO* documentIo = nullptr;
+    toast_abi::IToastNotificationFactory* factory = nullptr;
+    toast_abi::IToastNotification* notification = nullptr;
+    toast_abi::IToastNotificationManagerStatics* manager = nullptr;
+    toast_abi::IToastNotifier* notifier = nullptr;
+
+    HRESULT hr = RoActivateInstance(
+        HStringReference(RuntimeClass_Windows_Data_Xml_Dom_XmlDocument), &instance);
+    if (SUCCEEDED(hr)) {
+        hr = instance->QueryInterface(__uuidof(xml_abi::IXmlDocument),
+                                      reinterpret_cast<void**>(&document));
+    }
+    if (SUCCEEDED(hr)) {
+        hr = instance->QueryInterface(__uuidof(xml_abi::IXmlDocumentIO),
+                                      reinterpret_cast<void**>(&documentIo));
+    }
+    if (SUCCEEDED(hr)) hr = documentIo->LoadXml(HStringReference(xml.c_str()));
+    if (SUCCEEDED(hr)) {
+        hr = RoGetActivationFactory(
+            HStringReference(RuntimeClass_Windows_UI_Notifications_ToastNotification),
+            __uuidof(toast_abi::IToastNotificationFactory),
+            reinterpret_cast<void**>(&factory));
+    }
+    if (SUCCEEDED(hr)) hr = factory->CreateToastNotification(document, &notification);
+    if (SUCCEEDED(hr)) hr = GetToastManager(&manager);
+    if (SUCCEEDED(hr)) {
+        hr = manager->CreateToastNotifierWithId(HStringReference(kContinuumAppId),
+                                                &notifier);
+    }
+    if (SUCCEEDED(hr)) hr = notifier->Show(notification);
+
+    ReleaseAndClear(notifier);
+    ReleaseAndClear(manager);
+    ReleaseAndClear(notification);
+    ReleaseAndClear(factory);
+    ReleaseAndClear(documentIo);
+    ReleaseAndClear(document);
+    ReleaseAndClear(instance);
+    return hr;
+}
+
+void ShowDisplayRuleToast() {
+    const HRESULT coHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    RemoveContinuumToasts();
+    DWORD count = 0;
+    DWORD size = sizeof(count);
+    if (RegGetValueW(HKEY_CURRENT_USER, kContinuumKey, kAvailabilityToastCountValue,
+                     RRF_RT_REG_DWORD, nullptr, &count, &size) != ERROR_SUCCESS) {
+        count = 0;
+    }
+    if (count > kMaxAvailabilityToastCount) {
+        Wh_Log(L"[tablet-display] notification already shown %lu times; not shown again, as in Windows 10",
+               count);
+    } else {
+        const std::wstring title = LoadTwinuiString(kExitedTabletModeTitleId);
+        const std::wstring body = LoadTwinuiString(kMultipleDisplaysBodyId);
+        HRESULT hr = E_FAIL;
+        if (!title.empty() && !body.empty()) hr = ShowContinuumToast(title, body);
+        if (SUCCEEDED(hr)) {
+            const DWORD next = count + 1;
+            RegSetKeyValueW(HKEY_CURRENT_USER, kContinuumKey, kAvailabilityToastCountValue,
+                            REG_DWORD, &next, sizeof(next));
+        }
+        Wh_Log(L"[tablet-display] notification \"%s\" -> 0x%08X (shown %lu before)",
+               title.c_str(), static_cast<unsigned>(hr), count);
+    }
+    if (SUCCEEDED(coHr)) CoUninitialize();
+}
+
+void RemoveDisplayRuleToast() {
+    const HRESULT coHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    RemoveContinuumToasts();
+    if (SUCCEEDED(coHr)) CoUninitialize();
+}
+
 // A switch made for the rule keeps the mode remembered for "Use the mode from
 // last time", which is the user's choice.
 HRESULT ApplyModeKeepingLastMode(int mode) {
@@ -3194,6 +3595,7 @@ void CheckDisplayRule() {
         const HRESULT hr = ApplyModeKeepingLastMode(0);
         if (SUCCEEDED(hr)) {
             g_leftTabletModeForDisplays = true;
+            ShowDisplayRuleToast();
         } else {
             g_displayCountFailed = count;
             Wh_Log(L"[tablet-display] leaving Tablet Mode failed: 0x%08X",
@@ -3202,6 +3604,7 @@ void CheckDisplayRule() {
     } else if (g_leftTabletModeForDisplays) {
         Wh_Log(L"[tablet-display] one display again; returning to Tablet Mode");
         g_leftTabletModeForDisplays = false;
+        RemoveDisplayRuleToast();
         const HRESULT hr = ApplyModeKeepingLastMode(1);
         if (FAILED(hr)) {
             g_displayCountFailed = count;
@@ -3957,8 +4360,30 @@ HRESULT TabletModeInputHandler_RuntimeClassInitialize_Hook(
            n, source, callback,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
            GetCurrentThreadId());
+    // A drag the bridge starts: TakeForeground (SetForegroundWindow) and
+    // SetCapture need the input of the app that got the press, as Windows 10's
+    // delegated move gave the shell. Share it for this call only.
+    const DWORD self = GetCurrentThreadId();
+    const bool bridged = g_bridgeShareInputOwner.load() == self;
+    const DWORD shareWith = bridged ? g_bridgeShareInputThread.load() : 0;
+    bool attached = false;
+    if (shareWith) {
+        attached = AttachThreadInput(self, shareWith, TRUE) != FALSE;
+        if (!attached) {
+            LogDragBridge(L"AttachThreadInput(%lu) failed: %lu", shareWith,
+                          GetLastError());
+        }
+        g_bridgeSharedInputUsed.store(attached);
+    }
     HRESULT hr = TabletModeInputHandler_RuntimeClassInitialize_Original(
         pThis, source, callback);
+    if (bridged && SUCCEEDED(hr)) {
+        HWND capture = GetCapture();
+        if (capture && GetWindowThreadProcessId(capture, nullptr) == self) {
+            g_bridgeDragWindowFromInit.store(capture);
+        }
+    }
+    if (attached) AttachThreadInput(self, shareWith, FALSE);
     Wh_Log(L"[tablet-gesture] InputHandler::RuntimeClassInitialize #%lu -> hr=0x%08X",
            n, static_cast<unsigned>(hr));
     return hr;
@@ -5632,6 +6057,23 @@ HRESULT __cdecl XamlLauncher_ShowStartView_Hook(void* pThis, int method,
     return XamlLauncher_ShowStartView_Original(pThis, method, flags);
 }
 
+// twinui.dll's copy of the wait helper (wait-cursor diagnostics, see
+// LogLongShellWait). The pcshell copy is hooked with the drag bridge.
+std::atomic<bool> g_twinuiShellWaitHookQueued{false};
+
+void InstallTwinuiShellWaitTraceHook() {
+    if (g_twinuiShellWaitHookQueued.exchange(true)) return;
+    HMODULE twinui = g_twinui ? g_twinui : GetModuleHandleW(L"twinui.dll");
+    if (!twinui) return;
+    ExactHook hooks[] = {
+        {L"?SHProcessMessagesUntilEventsEx@@YAKPEAUHWND__@@PEAPEAXKKKK@Z",
+         reinterpret_cast<void*>(&Twinui_SHProcessMessagesUntilEventsEx_Hook),
+         reinterpret_cast<void**>(&Twinui_SHProcessMessagesUntilEventsEx_Original),
+         L"twinui!SHProcessMessagesUntilEventsEx (wait-cursor trace)", false},
+    };
+    InstallExactHooks(twinui, hooks, ARRAYSIZE(hooks), L"twinui.dll");
+}
+
 bool InstallStartViewGuardHook() {
     if (g_startViewGuardQueued.load(std::memory_order_acquire)) return true;
 
@@ -5994,6 +6436,93 @@ HRESULT __cdecl TaskGroupsComponent_ViewVirtualDesktopChanged_Hook(
     return hr;
 }
 
+// ---------------------------------------------------------------------------
+// Task View desktop changes in Tablet Mode (exact 25H2 twinui.pcshell build).
+//
+// Windows 10 and 11 both suspend virtual desktop changes in Tablet Mode:
+// VirtualDesktopTabletModePolicy::TabletModeChanged moves every window to the
+// current desktop and raises the suspension count (AdjustSuspensionCount), and
+// CVirtualDesktopManager::CreateDesktopInternal then refuses with
+// ERROR_INVALID_STATE. Windows 10's Task View offered no desktop changes in
+// Tablet Mode. Windows 11's Task View still shows its desktop bar and throws
+// on the refusal: New desktop ended Explorer (XAML fail-fast through
+// WindowsInternal.ComposableShell.Experiences.Switcher, measured 20:38).
+// While Tablet Mode is on, a refused change becomes a no-op; New desktop
+// hands back the current desktop, which Task View then shows.
+constexpr HRESULT kDesktopChangesSuspended = HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+// VirtualDesktopController (validated build): +0x58 is the
+// IVirtualDesktopManagerInternal it creates desktops with (slot 6
+// GetCurrentDesktop, slot 11 CreateDesktopW), +0x68 the object whose slot 3
+// wraps an internal desktop for Task View.
+constexpr ptrdiff_t kVdcManagerOffset = 0x58;
+constexpr ptrdiff_t kVdcAdapterOffset = 0x68;
+constexpr int kManagerGetCurrentDesktopSlot = 6;
+constexpr int kAdapterWrapDesktopSlot = 3;
+using VdcCreateDesktop_t = HRESULT(__cdecl*)(void* pThis, IUnknown** desktop);
+using VdcTwoPointers_t = HRESULT(__cdecl*)(void* pThis, void* first, void* second);
+using VdcMoveDesktop_t = HRESULT(__cdecl*)(void* pThis, void* desktop, UINT index);
+VdcCreateDesktop_t VirtualDesktopController_CreateDesktop_Original = nullptr;
+VdcTwoPointers_t VirtualDesktopController_RemoveDesktop_Original = nullptr;
+VdcMoveDesktop_t VirtualDesktopController_MoveDesktop_Original = nullptr;
+VdcTwoPointers_t VirtualDesktopController_MoveSwitchItemToDesktop_Original = nullptr;
+std::atomic<unsigned long> g_taskViewRefusals{0};
+
+bool IsTabletModeDesktopRefusal(HRESULT hr, PCWSTR action) {
+    if (hr != kDesktopChangesSuspended || !TabletModeShownAsOn()) return false;
+    const auto n = g_taskViewRefusals.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 20) {
+        Wh_Log(L"[tablet-taskview] %s refused: desktop changes are suspended in Tablet Mode, as in Windows 10; ignored",
+               action);
+    }
+    return true;
+}
+
+HRESULT __cdecl VirtualDesktopController_CreateDesktop_Hook(void* pThis,
+                                                          IUnknown** desktop) {
+    const HRESULT hr = VirtualDesktopController_CreateDesktop_Original(pThis, desktop);
+    if (!desktop || !IsTabletModeDesktopRefusal(hr, L"New desktop")) return hr;
+    void* manager = *reinterpret_cast<void**>(static_cast<BYTE*>(pThis) +
+                                              kVdcManagerOffset);
+    void* adapter = *reinterpret_cast<void**>(static_cast<BYTE*>(pThis) +
+                                              kVdcAdapterOffset);
+    if (!manager || !adapter) return hr;
+    using GetCurrentDesktop_t = HRESULT(__cdecl*)(void*, IUnknown**);
+    using WrapDesktop_t = HRESULT(__cdecl*)(void*, IUnknown*, IUnknown**);
+    auto getCurrentDesktop = reinterpret_cast<GetCurrentDesktop_t>(
+        (*reinterpret_cast<void***>(manager))[kManagerGetCurrentDesktopSlot]);
+    auto wrapDesktop = reinterpret_cast<WrapDesktop_t>(
+        (*reinterpret_cast<void***>(adapter))[kAdapterWrapDesktopSlot]);
+    IUnknown* current = nullptr;
+    if (FAILED(getCurrentDesktop(manager, &current)) || !current) return hr;
+    const HRESULT wrapHr = wrapDesktop(adapter, current, desktop);
+    current->Release();
+    return SUCCEEDED(wrapHr) && *desktop ? S_OK : hr;
+}
+
+HRESULT __cdecl VirtualDesktopController_RemoveDesktop_Hook(void* pThis,
+                                                          void* desktop,
+                                                          void* fallback) {
+    const HRESULT hr =
+        VirtualDesktopController_RemoveDesktop_Original(pThis, desktop, fallback);
+    return IsTabletModeDesktopRefusal(hr, L"Close desktop") ? S_OK : hr;
+}
+
+HRESULT __cdecl VirtualDesktopController_MoveDesktop_Hook(void* pThis,
+                                                        void* desktop,
+                                                        UINT index) {
+    const HRESULT hr =
+        VirtualDesktopController_MoveDesktop_Original(pThis, desktop, index);
+    return IsTabletModeDesktopRefusal(hr, L"Reorder desktops") ? S_OK : hr;
+}
+
+HRESULT __cdecl VirtualDesktopController_MoveSwitchItemToDesktop_Hook(
+    void* pThis, void* item, void* desktop) {
+    const HRESULT hr =
+        VirtualDesktopController_MoveSwitchItemToDesktop_Original(pThis, item, desktop);
+    return IsTabletModeDesktopRefusal(hr, L"Move a window to another desktop") ? S_OK
+                                                                              : hr;
+}
+
 bool InstallTaskGroupsReentrancyGuardHooks() {
     if (g_taskGroupsGuardQueued.load(std::memory_order_acquire)) return true;
 
@@ -6032,6 +6561,23 @@ bool InstallTaskGroupsReentrancyGuardHooks() {
          reinterpret_cast<void*>(&TaskGroupsComponent_ViewVirtualDesktopChanged_Hook),
          reinterpret_cast<void**>(&TaskGroupsComponent_ViewVirtualDesktopChanged_Original),
          L"TaskGroupsComponent::ViewVirtualDesktopChanged (re-entrancy guard)", false},
+        // Task View desktop changes in Tablet Mode (see above).
+        {L"?CreateDesktopW@VirtualDesktopController@@UEAAJPEAPEAUIVirtualDesktop@Multitasking@ComposableShell@Internal@Windows@@@Z",
+         reinterpret_cast<void*>(&VirtualDesktopController_CreateDesktop_Hook),
+         reinterpret_cast<void**>(&VirtualDesktopController_CreateDesktop_Original),
+         L"VirtualDesktopController::CreateDesktopW (Tablet Mode)", false},
+        {L"?RemoveDesktop@VirtualDesktopController@@UEAAJPEAUIVirtualDesktop@Multitasking@ComposableShell@Internal@Windows@@0@Z",
+         reinterpret_cast<void*>(&VirtualDesktopController_RemoveDesktop_Hook),
+         reinterpret_cast<void**>(&VirtualDesktopController_RemoveDesktop_Original),
+         L"VirtualDesktopController::RemoveDesktop (Tablet Mode)", false},
+        {L"?MoveDesktop@VirtualDesktopController@@UEAAJPEAUIVirtualDesktop@Multitasking@ComposableShell@Internal@Windows@@I@Z",
+         reinterpret_cast<void*>(&VirtualDesktopController_MoveDesktop_Hook),
+         reinterpret_cast<void**>(&VirtualDesktopController_MoveDesktop_Original),
+         L"VirtualDesktopController::MoveDesktop (Tablet Mode)", false},
+        {L"?MoveSwitchItemToDesktop@VirtualDesktopController@@UEAAJPEAUISwitchItem@Multitasking@ComposableShell@Internal@Windows@@PEAUIVirtualDesktop@3456@@Z",
+         reinterpret_cast<void*>(&VirtualDesktopController_MoveSwitchItemToDesktop_Hook),
+         reinterpret_cast<void**>(&VirtualDesktopController_MoveSwitchItemToDesktop_Original),
+         L"VirtualDesktopController::MoveSwitchItemToDesktop (Tablet Mode)", false},
     };
     const size_t installed =
         InstallExactHooks(pcshell, hooks, ARRAYSIZE(hooks), L"twinui.pcshell.dll");
@@ -6072,6 +6618,18 @@ bool InstallTabletDragBridgeHooks() {
          reinterpret_cast<void*>(&TabletModeInputHandler_WndProc_Hook),
          reinterpret_cast<void**>(&TabletModeInputHandler_WndProc_Original),
          L"TabletModeInputHandler::v_WndProc (drag bridge)", false},
+        {L"?SHProcessMessagesUntilEventsEx@@YAKPEAUHWND__@@PEAPEAXKKKK@Z",
+         reinterpret_cast<void*>(&Pcshell_SHProcessMessagesUntilEventsEx_Hook),
+         reinterpret_cast<void**>(&Pcshell_SHProcessMessagesUntilEventsEx_Original),
+         L"twinui.pcshell!SHProcessMessagesUntilEventsEx (wait-cursor trace)", false},
+        // The gesture tracer hooks this too; take it here only when the
+        // tracer is off, so it is hooked once.
+        {g_traceLegacyTabletWindowGestures.load(std::memory_order_relaxed)
+             ? L"(installed by the gesture tracer)"
+             : L"?RuntimeClassInitialize@TabletModeInputHandler@@QEAAJW4SHOW_WINDOW_ARRANGEMENT_VIEW_SOURCE@@PEAUITabletModeInputCallback@@@Z",
+         reinterpret_cast<void*>(&TabletModeInputHandler_RuntimeClassInitialize_Hook),
+         reinterpret_cast<void**>(&TabletModeInputHandler_RuntimeClassInitialize_Original),
+         L"TabletModeInputHandler::RuntimeClassInitialize (drag bridge)", false},
     };
     InstallExactHooks(pcshell, hooks, ARRAYSIZE(hooks), L"twinui.pcshell.dll");
     g_dragWindowProcHooked.store(hooks[2].installed, std::memory_order_release);
@@ -6694,6 +7252,7 @@ BOOL Wh_ModInit() {
 
     g_controllerBuildSupported = PrepareAndVerifyTwinui();
     InstallTwinuiEdgeInputTraceHooks();
+    InstallTwinuiShellWaitTraceHook();
     InstallTitleBarStartDragServiceTraceHook();
     InstallTabletTitlebarOverlayHooks();
     InstallShellWindowManagementProfileHook();

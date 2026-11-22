@@ -417,7 +417,16 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   `PointerUpdate` is the touch path and never runs for the mouse. 0.4.8 also
   posts each move (at most every 8 ms) to the drag window from the bridge's
   mouse hook, delivers the button-up if that window missed it, and logs each
-  drag window's moves, longest gap and how it ended. Not yet retested.
+  drag window's moves, longest gap and how it ended. Confirmed by the user:
+  the picture follows; the log showed nearly every move came from the
+  forwarding (capture never routed the real moves). A brief busy cursor
+  remained, only in these drags, not from the top edge. The only IDC_WAIT in
+  twinui and twinui.pcshell is SHProcessMessagesUntilEventsEx (the pump of
+  COperationWaiter::Wait and WaitForCompletion); sharing the app's input for
+  all of StartDrag also shared the cursor, so a wait cursor set inside it
+  showed over the app. 0.4.9 shares input only around
+  `TabletModeInputHandler::RuntimeClassInitialize` and logs waits of 30 ms or
+  more with their callers. Not yet retested.
 - **TM11, fixed in 0.4.6 (confirmed).** The split-view "choose a side"
   prompt for an app that needs attention hung Explorer. A full dump of the
   hung Explorer (16:33, 26200) shows a self-deadlock in Windows 11's snap
@@ -456,6 +465,28 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   both. StartMenuExperienceHost 10:58 (0.4.0): ExplorerPatcher's `StartUI_`
   `TileListView::MeasureOverride` raised E_FAIL and XAML failed fast, a
   minute after Start began following the real mode; not seen since.
+- **TM17, fixed in 0.4.9, test pending.** Task View's New desktop ended
+  Explorer in Tablet Mode (20:38, full dump in the CrashDumps folder: XAML
+  fail-fast, stowed 0x8007139F from `CVirtualDesktopManager::
+  CreateDesktopInternal` through `VirtualDesktopController::CreateDesktopW`).
+  Windows 10 and 11 both suspend virtual desktop changes in Tablet Mode:
+  `VirtualDesktopTabletModePolicy::TabletModeChanged` moves every window to
+  the current desktop and raises the suspension count
+  (`AdjustSuspensionCount`), which `CreateDesktopInternal` checks
+  (+0xC4 > 0 -> ERROR_INVALID_STATE). Windows 10's Task View offered no desktop
+  changes in Tablet Mode; Windows 11's still shows the desktop bar (with no
+  desktop selected) and throws on the refusal. 0.4.9 turns refused
+  CreateDesktopW/RemoveDesktop/MoveDesktop/MoveSwitchItemToDesktop into
+  no-ops while Tablet Mode is on (New desktop hands back the current desktop
+  through the controller's manager +0x58 slot 6 and adapter +0x68 slot 3).
+  The desktop bar itself is still shown; hiding it needs Task View's own code.
+- **TM18, fixed in 0.4.9, test pending.** Caption buttons did nothing on the
+  top pixel rows: the clicks went to `EdgeUiInputTopWndClass` (15,0)-(1920,4),
+  the top-edge listener 0.4.2 keeps shown, whose `_OnMouseDown` takes them
+  (Windows 10's window procedure has no pass-through either). The bridge's
+  mouse hook now sends a click that starts and ends on the same caption
+  button under the listener to that window as WM_SYSCOMMAND (SC_CLOSE,
+  SC_MINIMIZE, SC_MAXIMIZE or SC_RESTORE).
 - **TM16, implemented in 0.4.8, test pending.** A second display. Windows 10 22H2 allowed Tablet Mode only
   with exactly one display attached to the desktop
   (`TabletModeController::ComputeTabletModeAvailability`:
@@ -471,8 +502,12 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   from the controller thread (the same count every 750 ms, acting on two
   equal readings), at startup too, keeps the "last mode" value, and refuses
   the optional toggles while it applies. Setting "Leave Tablet Mode while
-  more than one display is connected", on by default; Windows 10's toast is
-  not reproduced.
+  more than one display is connected", on by default. 0.4.9 adds Windows 10's
+  toast (TabletModeToast::ShowTabletModeAvailabilityToast): ToastText02 from
+  app `Windows.System.Continuum` (still registered on 26200), twinui strings
+  12310/12311 (still in 26200's twinui.dll.mui), shown while
+  `HKCU\...\Explorer\Continuum\AvailabilityToastCount` <= 5 and counted, and
+  removed when Tablet Mode returns.
 
 ### Audio: `keep-session-audio-playing` 0.2.0 and `audio-session-mute-observer` 0.6.0
 
