@@ -308,6 +308,11 @@ set "DESKTOPSTUB_VERSION_REVISION="
 if defined DESKTOPSTUB_VERSION (
     call :ParseDesktopStubVersion "%DESKTOPSTUB_VERSION%"
     if errorlevel 1 exit /b !ERRORLEVEL!
+    rem Only the major part ever changes; a new build takes the next major.
+    if not "!DESKTOPSTUB_VERSION_MINOR!.!DESKTOPSTUB_VERSION_BUILD!.!DESKTOPSTUB_VERSION_REVISION!"=="0.0.0" (
+        echo ERROR: DesktopStub versions change only in the major part. Use N.0.0.0 with the next major instead of "!DESKTOPSTUB_VERSION!".
+        exit /b 1
+    )
     if not defined DESKTOPSTUB_RELEASE_TAG set "DESKTOPSTUB_RELEASE_TAG=!DESKTOPSTUB_RELEASE_TAG_PREFIX!!DESKTOPSTUB_VERSION_MAJOR!"
     exit /b 0
 )

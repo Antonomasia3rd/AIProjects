@@ -26,4 +26,8 @@ Require ($taskDraft -notmatch 'release (edit|delete|upload)|draft=false|clobber'
 Require ($taskDraft.Contains('GITHUB_SHA') -and $taskDraft.Contains('FileVersion')) 'Draft assets must be version-checked and targeted to the built commit.'
 Require ($taskWorkflow.Contains("'-actions-' + "+'$env:GITHUB_RUN_ID'+" + '-' + "+'$env:GITHUB_RUN_ATTEMPT')) 'Draft test tags must be unique per workflow attempt.'
 Require ($taskWorkflow.Contains("contains(github.event.head_commit.message, '[ci-artifacts-only]') || inputs.desktopstub_draft_beta")) 'Artifacts-only consolidation must keep DesktopStub beta version metadata.'
+Require ($taskWorkflow -notmatch 'DESKTOPSTUB_VERSION=[0-9]+\.(?!0\.0\.0\b)') 'DesktopStub versions change only in the major part (N.0.0.0).'
+Require ($taskDraft.Contains('^[0-9]+\.0\.0\.0$') -and $taskDraft.Contains('-ne $env:BETA_VERSION')) 'Draft assets must carry the major-only beta version.'
+$taskBuildStub=Get-Content -LiteralPath (Join-Path $taskRoot 'DesktopStub/BuildDesktopStub.cmd') -Raw
+Require ($taskBuildStub.Contains('=="0.0.0" (')) 'BuildDesktopStub.cmd must refuse a version whose minor, build or revision part is not 0.'
 Write-Output ($script:taskChecks.ToString()+' DesktopStub release safety checks passed; no workflow dispatch or release API used.')

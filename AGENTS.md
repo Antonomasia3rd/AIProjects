@@ -19,3 +19,28 @@ describing a hosted release as successfully built or published.
 Repository consolidation does not authorize native package, account, Startup,
 hardware or LogonUI installation tests. Keep ordinary validation bounded and
 inert unless the user has explicitly authorized the relevant integration.
+
+# Native Windows behaviour
+
+Every program and mod here that recreates or extends a Windows feature must
+behave the way Windows itself does, or did for features Windows has since
+removed. Examples: Windows 10 Tablet Mode's original behaviour, the buttons
+and controls LogonUI Tweaks adds, and DesktopStub tiles that mimic an inbox
+app such as Calendar or World Clock. Check the original first (the mounted
+VHDX images of older Windows builds, the binaries and their PDBs) instead of
+guessing, and do not substitute a look-alike when the native behaviour cannot
+be reproduced; say so instead.
+
+Anything Windows never did, such as an extra tray icon or context-menu item,
+is non-native. Offer it only as an option that is off by default and say in
+its setting that it is not Windows behaviour. Do not delete a non-native extra
+the user relies on; turn it into such an option.
+
+# DesktopStub versions
+
+Only the major part of a DesktopStub version ever changes: every version is
+`N.0.0.0`, and a build that needs a new version takes the next unused major.
+Never raise the minor, build or revision part, for betas, local candidates or
+anything else. 27.0.0.1-27.0.0.8 were used before this rule was written down,
+so the next version is 28.0.0.0. `BuildDesktopStub.cmd` refuses any other
+custom version.

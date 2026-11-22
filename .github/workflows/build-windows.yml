@@ -116,6 +116,7 @@ jobs:
     runs-on: windows-2022
     outputs:
       desktopstub_beta_tag: ${{ steps.desktopstub-beta.outputs.tag }}
+      desktopstub_beta_version: ${{ steps.desktopstub-beta.outputs.version }}
     permissions:
       contents: read
 
@@ -192,11 +193,19 @@ jobs:
           if ($env:DRAFT_BETA -eq 'true' -and $env:SELECTED_PROJECT -ne 'DesktopStub') {
             throw 'Select DesktopStub when requesting a draft beta release test.'
           }
-          $tag = 'DesktopStub-v27-beta3'
+          # DesktopStub versions change only in the major part (N.0.0.0). Betas and
+          # local candidates already used 27.0.0.1-27.0.0.8, so the first major-only
+          # beta is 28; once a stable DesktopStub-vN tag reaches it, the beta is N+1.
+          $major = 28
+          $tagged = @(git tag --list 'DesktopStub-v*' | ForEach-Object { if ($_ -match '^DesktopStub-v([0-9]+)$') { [int]$Matches[1] } } | Sort-Object -Descending)
+          if ($tagged.Count -gt 0 -and $tagged[0] -ge $major) { $major = $tagged[0] + 1 }
+          $version = "$major.0.0.0"
+          $tag = "DesktopStub-v$major-beta"
           if ($env:DRAFT_BETA -eq 'true') { $tag += '-actions-' + $env:GITHUB_RUN_ID + '-' + $env:GITHUB_RUN_ATTEMPT }
-          "DESKTOPSTUB_VERSION=27.0.0.3" >> $env:GITHUB_ENV
+          "DESKTOPSTUB_VERSION=$version" >> $env:GITHUB_ENV
           "DESKTOPSTUB_RELEASE_TAG=$tag" >> $env:GITHUB_ENV
           "tag=$tag" >> $env:GITHUB_OUTPUT
+          "version=$version" >> $env:GITHUB_OUTPUT
 
       - name: Build
         shell: cmd
@@ -404,11 +413,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BETA_TAG: ${{ needs.build-windows.outputs.desktopstub_beta_tag }}
+          BETA_VERSION: ${{ needs.build-windows.outputs.desktopstub_beta_version }}
         run: |
-          if ($env:BETA_TAG -notmatch '^DesktopStub-v27-beta3-actions-[0-9]+-[0-9]+$') { throw 'Unexpected beta test tag.' }
+          if ($env:BETA_TAG -notmatch '^DesktopStub-v[0-9]+-beta-actions-[0-9]+-[0-9]+$') { throw 'Unexpected beta test tag.' }
+          if ($env:BETA_VERSION -notmatch '^[0-9]+\.0\.0\.0$') { throw 'The beta version must be N.0.0.0.' }
           $files = @('DesktopStub.exe','DesktopStubLiveTileBroker.exe','DesktopStubTileLauncher.exe') | ForEach-Object {
             $file = Get-Item -LiteralPath (Join-Path 'payload' $_) -ErrorAction Stop
-            if ($file.VersionInfo.FileVersion -ne '27.0.0.3') { throw ('Unexpected beta FileVersion: ' + $file.Name) }
+            if ($file.VersionInfo.FileVersion -ne $env:BETA_VERSION) { throw ('Unexpected beta FileVersion: ' + $file.Name) }
             $file.FullName
           }
           $files | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + [IO.Path]::GetFileName($_) } | Set-Content -LiteralPath payload/SHA256SUMS.txt
