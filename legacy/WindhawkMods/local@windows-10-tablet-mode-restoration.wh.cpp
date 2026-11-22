@@ -2,7 +2,7 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.5.0
+// @version         0.5.1
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
@@ -16,6 +16,12 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.5.1: Task View hides its desktop bar in Tablet Mode. Windows 10's Task
+View showed no desktops there (it built its frames without the virtual
+desktop data source while in Tablet Mode). Windows 11's Task View is told
+virtual desktops are off, its own switch for editions without them, and the
+bar returns when Tablet Mode ends. Exact Task View build only.
 
 v0.5.0:
 - Title-bar drags work the way Windows 10 started them, for elevated apps
@@ -386,6 +392,14 @@ interfaces are validated only against the builds used during this project.
     drag to Explorer (only on the dwmredir.dll build it was checked against).
     Off: Explorer's mouse hook starts title-bar drags instead, which cannot
     reach elevated apps.
+- hideTaskViewDesktopBar: true
+  $name: Hide Task View's desktop bar in Tablet Mode
+  $description: >-
+    Windows 10 behaviour. Windows 10 and 11 merge all windows onto one desktop
+    in Tablet Mode and block desktop changes; Windows 10's Task View showed no
+    desktops there. Windows 11's Task View still shows its desktop bar; this
+    hides it the way Windows 11 does on editions without virtual desktops
+    (only on the Task View build it was checked against).
 - topEdgeDragStrip: false
   $name: Catch drags in a strip along the top of the screen
   $description: >-
@@ -730,6 +744,7 @@ std::atomic<bool> g_restoreLegacyEdgeSwipeGate{true};
 std::atomic<bool> g_forceTopEdgeListener{true};
 std::atomic<bool> g_topEdgeDragStrip{false};
 std::atomic<bool> g_relayMoveSizeThroughDwm{true};
+std::atomic<bool> g_hideTaskViewDesktopBar{true};
 std::atomic<bool> g_restoreLegacyMouseDrag{false};
 std::atomic<bool> g_bridgeLegacyMouseWin32Path{false};
 std::atomic<bool> g_restoreLegacyTitlebarMouseInvocationGate{true};
@@ -1249,6 +1264,7 @@ void LoadSettings() {
     g_topEdgeDragStrip = Wh_GetIntSetting(L"topEdgeDragStrip") != 0;
     g_relayMoveSizeThroughDwm =
         Wh_GetIntSetting(L"relayMoveSizeThroughDwm") != 0;
+    g_hideTaskViewDesktopBar = Wh_GetIntSetting(L"hideTaskViewDesktopBar") != 0;
     g_restoreLegacyMouseDrag =
         Wh_GetIntSetting(L"restoreLegacyMouseDrag") != 0;
     g_bridgeLegacyMouseWin32Path =
@@ -3037,6 +3053,120 @@ void* FindTabletViewManagerInMemory() {
     return matches == 1 ? found : nullptr;
 }
 
+// ---------------------------------------------------------------------------
+// Task View's virtual desktop bar.
+//
+// Windows 10 and 11 both merge every window onto the current desktop in
+// Tablet Mode and suspend desktop changes. Windows 10's Task View showed no
+// desktops there: XamlAllUpViewHost::CreateFrameForMonitor passed null for the
+// controller's IVirtualDesktopDataSource and IVirtualDesktopController when
+// TabletModeHelpers::IsTabletMode. Windows 11's Task View
+// (WindowsInternal.ComposableShell.Experiences.Switcher.dll, no public
+// symbols) loads its desktop bar only while virtual desktops are enabled
+// (ShouldLoadVirtualDesktopBar, set at RVA 0x5D494) and asks once per process,
+// into a function-local static, whether they are (RVA 0x18EB40: the
+// licensing policy Shell-VirtualDesktop-Enabled, as on editions without
+// virtual desktops). While Tablet Mode is on the mod answers no, and keeps
+// the cached answer in step with the mode; the real answer is put back when
+// Tablet Mode ends or the mod unloads. Exact build only, after byte checks.
+// ---------------------------------------------------------------------------
+constexpr wchar_t kSwitcherModule[] =
+    L"WindowsInternal.ComposableShell.Experiences.Switcher.dll";
+constexpr DWORD kSwitcherTimeDateStamp = 0x75977810;  // 10.0.26100.5074
+constexpr DWORD kSwitcherSizeOfImage = 0x002F5000;
+constexpr DWORD kSwitcherDesktopsEnabledRva = 0x18EB40;
+constexpr BYTE kSwitcherDesktopsEnabledCode[] = {
+    0x40, 0x55, 0x48, 0x8B, 0xEC, 0x48, 0x83, 0xEC,
+    0x60, 0x48, 0x8B, 0x05, 0xB0, 0xC5, 0x10, 0x00};
+// cmp [guard], -1 / jne / call DesktopsEnabled / mov [cache], al / lea rcx, [guard]
+constexpr DWORD kSwitcherCachedCheckRva = 0x5D58F;
+constexpr BYTE kSwitcherCachedCheckCode[] = {
+    0x83, 0x3D, 0xDE, 0x7F, 0x26, 0x00, 0xFF, 0x75, 0x17, 0xE8, 0xA3, 0x15, 0x13, 0x00,
+    0x88, 0x05, 0xCD, 0x7F, 0x26, 0x00, 0x48, 0x8D, 0x0D, 0xCA, 0x7F, 0x26, 0x00};
+constexpr DWORD kSwitcherDesktopsEnabledCacheRva = 0x2C5570;
+constexpr DWORD kSwitcherDesktopsEnabledGuardRva = 0x2C5574;
+
+using SwitcherDesktopsEnabled_t = bool(__cdecl*)();
+SwitcherDesktopsEnabled_t Switcher_DesktopsEnabled_Original = nullptr;
+std::atomic<int> g_switcherRealDesktopsEnabled{-1};  // -1: not known yet
+volatile bool* g_switcherDesktopsEnabledCache = nullptr;
+volatile LONG* g_switcherDesktopsEnabledGuard = nullptr;
+std::atomic<bool> g_switcherHooked{false};
+
+bool __cdecl Switcher_DesktopsEnabled_Hook() {
+    const bool real = Switcher_DesktopsEnabled_Original();
+    g_switcherRealDesktopsEnabled.store(real ? 1 : 0);
+    const bool tablet = g_compatActive.load(std::memory_order_acquire);
+    Wh_Log(L"[tablet-taskview] Task View asked whether virtual desktops are enabled: %d%s",
+           real ? 1 : 0, real && tablet ? L", answered 0 (Tablet Mode)" : L"");
+    return real && !tablet;
+}
+
+// Bridge thread. Once Task View has asked (its static's guard is set), keeps
+// the cached answer at "no desktops" while Tablet Mode is on.
+void SyncTaskViewDesktopBar(bool restoreReal) {
+    if (!g_switcherHooked.load() || !g_switcherDesktopsEnabledCache ||
+        !g_switcherDesktopsEnabledGuard) {
+        return;
+    }
+    // MSVC thread-safe statics: 0 not initialised, -1 being initialised.
+    const LONG guard = *g_switcherDesktopsEnabledGuard;
+    if (guard == 0 || guard == -1) return;
+    int real = g_switcherRealDesktopsEnabled.load();
+    if (real < 0) {
+        // Task View asked before the hook was in place: the cache holds the
+        // real answer, untouched so far.
+        real = *g_switcherDesktopsEnabledCache ? 1 : 0;
+        g_switcherRealDesktopsEnabled.store(real);
+    }
+    const bool want = real && (restoreReal || !g_compatActive.load(std::memory_order_acquire));
+    if (*g_switcherDesktopsEnabledCache != want) {
+        *g_switcherDesktopsEnabledCache = want;
+        Wh_Log(L"[tablet-taskview] Task View's desktop bar %s",
+               want ? L"back (virtual desktops enabled)" : L"hidden for Tablet Mode, as in Windows 10");
+    }
+}
+
+// Bridge thread. True once there is nothing more to do (hooked, or not this
+// build); false while Task View's DLL is not loaded yet.
+bool InstallTaskViewDesktopBarHook() {
+    if (!g_hideTaskViewDesktopBar.load()) return true;
+    HMODULE switcher = GetModuleHandleW(kSwitcherModule);
+    if (!switcher) return false;
+    auto* base = reinterpret_cast<BYTE*>(switcher);
+    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
+    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || nt->Signature != IMAGE_NT_SIGNATURE ||
+        nt->FileHeader.TimeDateStamp != kSwitcherTimeDateStamp ||
+        nt->OptionalHeader.SizeOfImage != kSwitcherSizeOfImage) {
+        Wh_Log(L"[tablet-taskview] Task View's DLL is not the checked build; its desktop bar stays");
+        return true;
+    }
+    if (memcmp(base + kSwitcherDesktopsEnabledRva, kSwitcherDesktopsEnabledCode,
+               sizeof(kSwitcherDesktopsEnabledCode)) != 0 ||
+        memcmp(base + kSwitcherCachedCheckRva, kSwitcherCachedCheckCode,
+               sizeof(kSwitcherCachedCheckCode)) != 0) {
+        Wh_Log(L"[tablet-taskview] Task View's code differs from the checked build; its desktop bar stays");
+        return true;
+    }
+    g_switcherDesktopsEnabledCache =
+        reinterpret_cast<volatile bool*>(base + kSwitcherDesktopsEnabledCacheRva);
+    g_switcherDesktopsEnabledGuard =
+        reinterpret_cast<volatile LONG*>(base + kSwitcherDesktopsEnabledGuardRva);
+    if (!Wh_SetFunctionHook(base + kSwitcherDesktopsEnabledRva,
+                            reinterpret_cast<void*>(&Switcher_DesktopsEnabled_Hook),
+                            reinterpret_cast<void**>(&Switcher_DesktopsEnabled_Original))) {
+        Wh_Log(L"[tablet-taskview] hooking Task View's desktops check failed");
+        return true;
+    }
+    Wh_ApplyHookOperations();
+    g_switcherHooked.store(true);
+    Wh_Log(L"[tablet-taskview] Task View's desktop bar follows Tablet Mode (check %p, cache %p)",
+           base + kSwitcherDesktopsEnabledRva, base + kSwitcherDesktopsEnabledCacheRva);
+    SyncTaskViewDesktopBar(false);
+    return true;
+}
+
 DWORD WINAPI TabletDragBridgeThreadProc(void*) {
     // Only the shell's Explorer on the validated build has the view manager.
     for (;;) {
@@ -3057,6 +3187,8 @@ DWORD WINAPI TabletDragBridgeThreadProc(void*) {
     HHOOK mouseHook = nullptr;
     bool missingViewManagerLogged = false;
     ULONGLONG nextScanTick = 0;
+    bool taskViewHookDone = false;
+    ULONGLONG nextTaskViewCheck = 0;
     for (;;) {
         DWORD timeout = 200;
         if (g_pendingDragRelease.window) {
@@ -3086,6 +3218,13 @@ DWORD WINAPI TabletDragBridgeThreadProc(void*) {
             g_pendingDragRelease = PendingDragRelease{};
             Wh_Log(L"[tablet-dragbridge] mouse hook removed");
         }
+        // Task View's DLL loads when Task View is first needed.
+        if (!taskViewHookDone && GetTickCount64() >= nextTaskViewCheck) {
+            nextTaskViewCheck = GetTickCount64() + 1000;
+            taskViewHookDone = InstallTaskViewDesktopBarHook();
+        }
+        SyncTaskViewDesktopBar(false);
+
         if (!g_tabletViewManager.load() && g_compatActive.load() &&
             g_dragBridgeLifetimeHooked.load() && GetTickCount64() >= nextScanTick) {
             nextScanTick = GetTickCount64() + 60000;
@@ -3115,6 +3254,7 @@ DWORD WINAPI TabletDragBridgeThreadProc(void*) {
     if (mouseHook) UnhookWindowsHookEx(mouseHook);
     HideDragCatcher(L"bridge stopping");
     DestroyMoveSizeRelayWindows();
+    SyncTaskViewDesktopBar(true);  // Put Task View's real answer back.
     if (g_dragBridgeMessageHook) {
         UnhookWindowsHookEx(g_dragBridgeMessageHook);
         g_dragBridgeMessageHook = nullptr;

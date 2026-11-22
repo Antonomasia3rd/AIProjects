@@ -474,7 +474,21 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   `TileListView::MeasureOverride` raised E_FAIL and XAML failed fast, a
   minute after Start began following the real mode; not seen since.
 - **TM17, crash fixed in 0.4.9 (confirmed: New desktop now does nothing); bar
-  still shown.** Task View's New desktop ended
+  hidden in 0.5.1 (seen 05:03, November 23).** Windows 10's Task View showed
+  no desktops in Tablet Mode: `XamlAllUpViewHost::CreateFrameForMonitor`
+  passes null for `XamlAllUpViewController`'s `IVirtualDesktopDataSource` and
+  `IVirtualDesktopController` when `TabletModeHelpers::IsTabletMode`. Windows
+  11's Task View (`WindowsInternal.ComposableShell.Experiences.Switcher.dll`
+  10.0.26100.5074, no public PDB) loads its desktop bar only while
+  `ShouldLoadVirtualDesktopBar` (set at RVA 0x5D494), which needs a
+  once-per-process answer (static at 0x2C5570, guard 0x2C5574) from RVA
+  0x18EB40: a test-signing registry override, else the licensing policy
+  `Shell-VirtualDesktop-Enabled` (editions without virtual desktops say no).
+  0.5.1 hooks that check (byte-checked, exact build) to answer no while Tablet
+  Mode is on and keeps the cached answer in step with the mode, restoring the
+  real one when Tablet Mode ends or the mod unloads. Task View opened at 05:03
+  showed only the window grid. Not yet seen: the bar coming back in desktop
+  mode. Task View's New desktop ended
   Explorer in Tablet Mode (20:38, full dump in the CrashDumps folder: XAML
   fail-fast, stowed 0x8007139F from `CVirtualDesktopManager::
   CreateDesktopInternal` through `VirtualDesktopController::CreateDesktopW`).
@@ -504,7 +518,7 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   `SetVisible` in Tablet Mode; the strip is an off-by-default option
   (`topEdgeDragStrip`, not Windows 10 behaviour). Normal-app drags pressed at
   y=5-14 started through the relayed hand-off at 22:28-22:33 (TM19).
-- **TM19, elevated apps: implemented in 0.5.0, partly verified.** Title-bar
+- **TM19, elevated apps: fixed in 0.5.0 (confirmed by the user).** Title-bar
   drags did nothing for elevated apps (user report; Windows 10 handled them).
   Windows 10's `DelegateMoveSizeToShell` (19041) did it in the kernel:
   `ForceCapture` to the shell's window, `pti->TIF_flags |= 0x20`
