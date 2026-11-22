@@ -387,6 +387,28 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   found by use. The user reports the Windows 10 behaviour is not yet complete.
 - **TM9, open.** The desktop-drag observer runs in every Explorer process, so
   each event is logged twice.
+- **TM10, partly fixed (0.4.4-0.4.5).** Dragging or resizing a full-screen or
+  snapped window ran the desktop move/resize and Windows went back to Start.
+  win32k's `DelegateMoveSizeToShell` now checks per-window bits (tagWND+0x184:
+  0x2 move, 0x4 size) that only the gaming posture sets; 0.4.4 sets them on
+  resizable, unowned top-level windows in Tablet Mode, so the desktop move and
+  resize no longer run. On 26200 the hand-off goes only to DWM and
+  `TabletModeViewManagerProxy::MoveSizeAttempted` is an `E_NOTIMPL` stub. 0.4.5
+  calls the real `TabletModeViewManager::MoveSizeAttempted` on its thread for
+  mouse drags from the caption or edges (found by a heap scan for its
+  vtables); it returns S_OK but shows nothing, because Windows 10's win32k
+  also moved the mouse input to Explorer (`AdjustPwndPtiPqForDelegation`).
+  Mouse title-bar drags therefore do nothing; the top-edge drag works.
+- **TM11, open.** The split-view "choose a side" prompt for an app that needs
+  attention hangs Explorer. Needs a stack of the hung thread.
+- **TM12, open.** Window edges still show the resize cursor (Windows 10 hid it
+  in `xxxDWP_SetCursor` with the size bit) and overlap the divider.
+- **TM13, open.** Tablet Mode starts about 10 s after Explorer (the
+  `minimumExplorerAgeMs` safety delay); ExplorerPatcher's Show Desktop button
+  stays visible in Tablet Mode.
+- **TM14, explained.** Chrome on Windows 11 ignores UIViewSettings and checks
+  slate mode (`ConvertibleSlateMode`, SM_CONVERTIBLESLATEMODE) instead, so the
+  published signal cannot switch its touch layout.
 
 ### Audio: `keep-session-audio-playing` 0.2.0 and `audio-session-mute-observer` 0.6.0
 

@@ -2,7 +2,7 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.4.3
+// @version         0.4.5
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
@@ -15,6 +15,33 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.4.5: mouse drags reach Tablet Mode. In 0.4.4 a marked window stopped
+moving with the mouse: on 26200 win32k reports a delegated move only to DWM,
+and TabletModeViewManagerProxy::MoveSizeAttempted returns E_NOTIMPL, so
+nothing in Explorer starts the Tablet Mode drag (Windows 10 delivered it to
+TabletModePositionerManager, which mapped win32k's type to MOVE_SIZE_TYPE).
+When a mouse drag starts on the caption or a side or top edge of a marked
+window, the mod now calls the real TabletModeViewManager::MoveSizeAttempted on
+the view manager's thread with Windows 10's type (move 2, left 3, right 4, top
+5, top corners 6 and 7). Touch keeps Windows' own top-edge path. Explorer
+creates its one view manager before the deferred hooks apply, so the mod finds
+it by the four vtable pointers its constructor stores (a read-only scan of
+Explorer's heap), or when a split-view divider is dragged; the destructor hook
+forgets it.
+
+v0.4.4: Tablet Mode handles dragging and resizing windows again. Windows 10
+hands a title-bar drag or border resize to the shell (win32k
+DelegateMoveSizeToShell, then TabletModeViewManager::MoveSizeAttempted), which
+shrinks the window to drag it or resizes split view from the divider. On 26200
+that hand-off checks per-window bits that only the handheld gaming posture
+sets, so the desktop move or resize ran and Windows went back to Start. While
+Tablet Mode is on, the mod sets the move and size bits on resizable, unowned
+top-level windows through the shell's own IPrivilegedArrangementOperations,
+and clears them when Tablet Mode ends. This replaces the 0.3.13 experiment,
+which marked only the foreground maximized window and read the method's BOOL
+result as an HRESULT. Setting: "Let Tablet Mode handle dragging and resizing
+windows".
 
 v0.4.3: guards XamlLauncher::ShowStartView. With the Tablet Mode signal
 published, Windows 10 Tablet Mode paths such as dismissing an app from split
@@ -342,19 +369,17 @@ interfaces are validated only against the builds used during this project.
     0x400, all higher/newer Windows 11 bits, and every other scenario. Leave OFF
     except for the controlled maximized-window drag test.
 
-- restoreModernPerWindowMoveSizeIntercept: false
-  $name: Test modern per-window move/size interception (25H2 only)
+- tabletModeHandlesMoveSize: true
+  $name: Let Tablet Mode handle dragging and resizing windows
   $description: >-
-    Narrow opt-in compatibility experiment for the validated Windows 11 25H2 build.
-    Queries the real IPrivilegedArrangementOperations service from ImmersiveShell
-    using its exact native SID/IID and calls the same method/arguments used by
-    GamingPosturePositioner::SetInterceptMoveAndSize: mask 0x6, features 0x6 to
-    enable and mask 0x6, features 0 to disable. The policy is applied only to the
-    current foreground maximized top-level window when it belongs to another
-    process and real Tablet Mode compatibility is active, then removed when that
-    window is no longer eligible or the mod unloads. No COM vtable patching,
-    private-object construction, global WNF modification, or global behavior-profile
-    forcing is used. Leave OFF except for the controlled Notepad test.
+    Windows 10 hands a title-bar drag or border resize of an app window to
+    Tablet Mode: the window shrinks and follows your finger or mouse (drop it
+    on a side to snap, at the bottom to close), and snapped apps resize only
+    from the divider between them. Windows 11 does this only for windows the
+    shell marks, and its Tablet Mode marks none, so the desktop move and resize
+    ran and Windows went back to Start. This marks resizable app windows while
+    Tablet Mode is on and clears the marks when it ends. Validated
+    twinui.pcshell build only.
 
 - forceStartPropertiesTabletMode: true
   $name: Show Start in Tablet Mode while Tablet Mode is on
@@ -404,6 +429,11 @@ interfaces are validated only against the builds used during this project.
 #include <cstring>
 #include <cwchar>
 #include <string>
+#include <algorithm>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
 #include <windhawk_api.h>
 
 // Shared between the Explorer and StartMenuExperienceHost halves through
@@ -549,7 +579,7 @@ std::atomic<bool> g_bridgeLegacyMouseWin32Path{false};
 std::atomic<bool> g_restoreLegacyTitlebarMouseInvocationGate{true};
 std::atomic<bool> g_restoreTabletTitlebarOverlay{true};
 std::atomic<bool> g_restoreLegacyWindowManagementProfile{false};
-std::atomic<bool> g_restoreModernPerWindowMoveSizeIntercept{false};
+std::atomic<bool> g_tabletModeHandlesMoveSize{true};
 std::atomic<bool> g_verbose{false};
 
 std::atomic<bool> g_afterInit{false};
@@ -1064,8 +1094,8 @@ void LoadSettings() {
     g_restoreLegacyWindowManagementProfile =
         Wh_GetIntSetting(L"restoreLegacyWindowManagementProfile") != 0;
 
-    g_restoreModernPerWindowMoveSizeIntercept =
-        Wh_GetIntSetting(L"restoreModernPerWindowMoveSizeIntercept") != 0;
+    g_tabletModeHandlesMoveSize =
+        Wh_GetIntSetting(L"tabletModeHandlesMoveSize") != 0;
 
     g_verbose = Wh_GetIntSetting(L"verbose") != 0;
 }
@@ -1344,146 +1374,709 @@ HRESULT GetPrivilegedArrangementOperations(IUnknown** operations) {
     return hr;
 }
 
-using EnablePerWindowShellBehavior_t =
-    HRESULT(STDMETHODCALLTYPE*)(IUnknown* operations, HWND hwnd,
-                                unsigned int mask, unsigned int features);
+// Windows 10 Tablet Mode hands a title-bar drag or border resize to the shell
+// instead of running USER's own move/size loop: xxxSysCommand calls
+// DelegateMoveSizeToShell, and TabletModeViewManager::MoveSizeAttempted starts
+// the shrink-and-drag or the split-view resize. Windows 11 26200 keeps that
+// chain, but its DelegateMoveSizeToShell checks only the per-window behaviour
+// bits at tagWND+0x184 (0x2 move, 0x4 size), and only GamingPosturePositioner
+// sets them. Windows 10 checked desktop-wide bits (4 move, 8 size) for every
+// eligible window instead.
+constexpr unsigned int kInterceptMoveAndSizeMask = 0x6;
+constexpr wchar_t kMoveSizeInterceptDirtyValue[] = L"moveSizeInterceptApplied";
 
-HRESULT SetPerWindowMoveSizeIntercept(IUnknown* operations, HWND hwnd,
-                                      bool enable) {
-    if (!operations || !hwnd || !IsWindow(hwnd)) return E_INVALIDARG;
+// IPrivilegedArrangementOperations slot 8 is
+// CPrivilegedArrangementOperations::EnableShellWindowManagementBehavior on the
+// validated build (vtable checked against the PDB). It grants the calling
+// thread IAM access around user32!EnableWindowShellWindowManagementBehavior and
+// returns that BOOL unchanged, not an HRESULT.
+using EnableWindowShellBehavior_t =
+    BOOL(STDMETHODCALLTYPE*)(IUnknown* operations, HWND hwnd,
+                             unsigned int mask, unsigned int features);
 
-    void*** object = reinterpret_cast<void***>(operations);
-    if (!object || !*object) return E_POINTER;
-
-    // Exact 25H2 IPrivilegedArrangementOperations vtable slot used by
-    // GamingPosturePositioner::SetInterceptMoveAndSize: +0x40 == slot 8.
-    // This is a normal interface call through the real queried object; no
-    // vtable entry is modified.
-    auto enableBehavior = reinterpret_cast<EnablePerWindowShellBehavior_t>(
-        (*object)[8]);
-    if (!enableBehavior) return E_POINTER;
-
-    constexpr unsigned int kInterceptMoveAndSizeMask = 0x6;
-    const unsigned int features = enable ? 0x6u : 0u;
-    return enableBehavior(operations, hwnd, kInterceptMoveAndSizeMask, features);
+bool AddressInModule(HMODULE module, const void* address) {
+    if (!module || !address) return false;
+    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(module);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(
+        reinterpret_cast<BYTE*>(module) + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
+    const auto start = reinterpret_cast<ULONG_PTR>(module);
+    const auto value = reinterpret_cast<ULONG_PTR>(address);
+    return value >= start && value < start + nt->OptionalHeader.SizeOfImage;
 }
 
-bool IsPerWindowInterceptCandidate(HWND hwnd) {
-    if (!hwnd) return false;
-    hwnd = GetAncestor(hwnd, GA_ROOT);
-    if (!hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd)) return false;
+bool IsInProcessArrangementOperations(IUnknown* operations) {
+    if (!operations) return false;
+    HMODULE pcshell = GetModuleHandleW(L"twinui.pcshell.dll");
+    void** vtable = *reinterpret_cast<void***>(operations);
+    return vtable && AddressInModule(pcshell, vtable) &&
+           AddressInModule(pcshell, vtable[8]);
+}
 
-    DWORD pid = 0;
-    GetWindowThreadProcessId(hwnd, &pid);
-    if (!pid || pid == GetCurrentProcessId()) return false;
+bool SetMoveSizeIntercept(IUnknown* operations, HWND hwnd, bool enable,
+                          DWORD* error) {
+    if (error) *error = 0;
+    if (!operations || !hwnd || !IsWindow(hwnd)) {
+        if (error) *error = ERROR_INVALID_WINDOW_HANDLE;
+        return false;
+    }
 
-    // Keep this first experiment deliberately narrow: Win10's target case is
-    // dragging a maximized desktop app. Do not alter normal/restored windows.
-    if (!IsZoomed(hwnd)) return false;
+    auto enableBehavior = reinterpret_cast<EnableWindowShellBehavior_t>(
+        (*reinterpret_cast<void***>(operations))[8]);
+    SetLastError(0);
+    const BOOL ok = enableBehavior(operations, hwnd, kInterceptMoveAndSizeMask,
+                                   enable ? kInterceptMoveAndSizeMask : 0u);
+    if (!ok && error) *error = GetLastError();
+    return ok != FALSE;
+}
+
+// Windows 10 Tablet Mode arranges every resizable, unowned top-level app
+// window (full screen or snapped); dialogs and other owned or fixed-size
+// windows keep floating and keep USER's own move loop.
+bool IsTabletArrangedWindow(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+        return false;
+    }
+    if (GetAncestor(hwnd, GA_ROOT) != hwnd || GetWindow(hwnd, GW_OWNER)) {
+        return false;
+    }
 
     const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-    if ((style & WS_CAPTION) == 0) return false;
+    const LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if ((style & WS_CHILD) || (exStyle & WS_EX_TOOLWINDOW) ||
+        (style & WS_THICKFRAME) == 0) {
+        return false;
+    }
 
+    // The shell's own surfaces (cover window, drag visuals, desktop) are not
+    // app windows; File Explorer folder windows can share the shell process.
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == GetCurrentProcessId()) {
+        wchar_t cls[64] = L"";
+        GetClassNameW(hwnd, cls, ARRAYSIZE(cls));
+        if (wcscmp(cls, L"CabinetWClass") != 0) return false;
+    }
     return true;
 }
 
-void LogPerWindowInterceptTarget(const wchar_t* action, HWND hwnd, HRESULT hr) {
+BOOL CALLBACK CollectTopLevelWindow(HWND hwnd, LPARAM param) {
+    reinterpret_cast<std::vector<HWND>*>(param)->push_back(hwnd);
+    return TRUE;
+}
+
+bool ContainsWindow(const std::vector<HWND>& windows, HWND hwnd) {
+    return std::find(windows.begin(), windows.end(), hwnd) != windows.end();
+}
+
+void LogMoveSizeInterceptTarget(const wchar_t* action, HWND hwnd, bool ok,
+                                DWORD error) {
+    static std::atomic<unsigned long> logged{0};
+    if (logged.fetch_add(1, std::memory_order_relaxed) >= 200 &&
+        !g_verbose.load(std::memory_order_relaxed)) {
+        return;
+    }
+
     DWORD pid = 0;
-    GetWindowThreadProcessId(hwnd, &pid);
     wchar_t cls[128] = L"";
-    wchar_t title[256] = L"";
+    wchar_t title[128] = L"";
     if (hwnd && IsWindow(hwnd)) {
+        GetWindowThreadProcessId(hwnd, &pid);
         GetClassNameW(hwnd, cls, ARRAYSIZE(cls));
         GetWindowTextW(hwnd, title, ARRAYSIZE(title));
     }
-    Wh_Log(L"[tablet-window-intercept] %s hwnd=%p pid=%lu class='%s' title='%s' mask=0x00000006 features=0x%08X hr=0x%08X",
-           action, hwnd, pid, cls, title,
-           wcscmp(action, L"APPLY") == 0 ? 6u : 0u,
-           static_cast<unsigned>(hr));
+    Wh_Log(L"[tablet-movesize] %s hwnd=%p pid=%lu class='%s' title='%s' zoomed=%d ok=%d error=%lu",
+           action, hwnd, pid, cls, title, hwnd && IsZoomed(hwnd) ? 1 : 0,
+           ok ? 1 : 0, error);
 }
 
-DWORD WINAPI PerWindowMoveSizeInterceptThreadProc(void*) {
-    HRESULT coHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+// Marks the windows Tablet Mode arranges while it is on, and clears the marks
+// when it ends or the mod unloads. The marks live in win32k, so a local-storage
+// flag records that some are set: a later Explorer clears them if this one
+// ended without doing so, because a marked window cannot be dragged in desktop
+// mode (only the Tablet Mode positioner handles a delegated move).
+DWORD WINAPI TabletMoveSizeThreadProc(void*) {
+    const HRESULT coHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const bool shouldUninitialize = SUCCEEDED(coHr);
-    if (coHr == RPC_E_CHANGED_MODE) coHr = S_OK;
-    if (FAILED(coHr)) {
-        Wh_Log(L"[tablet-window-intercept] CoInitializeEx failed: 0x%08X",
+    if (FAILED(coHr) && coHr != RPC_E_CHANGED_MODE) {
+        Wh_Log(L"[tablet-movesize] CoInitializeEx failed: 0x%08X",
                static_cast<unsigned>(coHr));
         return 0;
     }
 
     IUnknown* operations = nullptr;
-    HWND appliedHwnd = nullptr;
-    ULONGLONG nextQueryTick = 0;
-    bool buildReadyLogged = false;
+    auto finish = [&](const wchar_t* reason) {
+        if (operations) operations->Release();
+        operations = nullptr;
+        if (shouldUninitialize) CoUninitialize();
+        Wh_Log(L"[tablet-movesize] worker stopped (%s) apply=%lu remove=%lu queryFailures=%lu",
+               reason,
+               g_perWindowInterceptApplyCalls.load(std::memory_order_relaxed),
+               g_perWindowInterceptRemoveCalls.load(std::memory_order_relaxed),
+               g_perWindowInterceptQueryFailures.load(std::memory_order_relaxed));
+        return 0;
+    };
 
-    Wh_Log(L"[tablet-window-intercept] worker started; setting=1 scope=foreground-maximized-non-Explorer mask=0x6 features=0x6");
+    // Only the Explorer that owns the shell hosts the arrangement service.
+    for (;;) {
+        if (WaitForSingleObject(g_stopEvent, 250) != WAIT_TIMEOUT) {
+            return finish(L"unloading");
+        }
+        if (ShellInitializationLooksReady()) break;
+        if (GetShellWindow() && !CurrentProcessOwnsShell(false)) {
+            return finish(L"not the shell's Explorer");
+        }
+    }
 
-    while (WaitForSingleObject(g_stopEvent, 50) == WAIT_TIMEOUT) {
+    if (!IsValidated25H2PcshellLoaded()) {
+        Wh_Log(L"[tablet-movesize] twinui.pcshell.dll isn't the validated build; dragging and resizing stay native");
+        return finish(L"unvalidated build");
+    }
+
+    while (!operations) {
+        const HRESULT hr = GetPrivilegedArrangementOperations(&operations);
+        if (SUCCEEDED(hr) && operations &&
+            !IsInProcessArrangementOperations(operations)) {
+            Wh_Log(L"[tablet-movesize] arrangement service %p isn't twinui.pcshell's in-process object; not used",
+                   operations);
+            operations->Release();
+            operations = nullptr;
+            return finish(L"service not in process");
+        }
+        if (FAILED(hr) || !operations) {
+            operations = nullptr;
+            const auto n = g_perWindowInterceptQueryFailures.fetch_add(
+                               1, std::memory_order_relaxed) + 1;
+            if (n <= 10) {
+                Wh_Log(L"[tablet-movesize] QueryService(IPrivilegedArrangementOperations) failed #%lu hr=0x%08X",
+                       n, static_cast<unsigned>(hr));
+            }
+            if (WaitForSingleObject(g_stopEvent, 1000) != WAIT_TIMEOUT) {
+                return finish(L"unloading");
+            }
+        }
+    }
+    Wh_Log(L"[tablet-movesize] using the shell's arrangement service %p", operations);
+
+    std::vector<HWND> applied;
+    std::vector<HWND> failed;
+    std::vector<HWND> topLevel;
+    std::vector<HWND> eligible;
+
+    bool dirty = Wh_GetIntValue(kMoveSizeInterceptDirtyValue, 0) != 0;
+    if (dirty) {
+        EnumWindows(CollectTopLevelWindow, reinterpret_cast<LPARAM>(&topLevel));
+        unsigned cleared = 0;
+        for (HWND hwnd : topLevel) {
+            if (SetMoveSizeIntercept(operations, hwnd, false, nullptr)) ++cleared;
+        }
+        Wh_Log(L"[tablet-movesize] cleared marks a previous Explorer left: %u of %zu windows",
+               cleared, topLevel.size());
+        Wh_SetIntValue(kMoveSizeInterceptDirtyValue, 0);
+        dirty = false;
+    }
+
+    while (WaitForSingleObject(g_stopEvent, 100) == WAIT_TIMEOUT) {
         const bool active =
-            g_restoreModernPerWindowMoveSizeIntercept.load(std::memory_order_relaxed) &&
-            g_compatActive.load(std::memory_order_acquire);
+            g_compatActive.load(std::memory_order_acquire) &&
+            g_tabletModeHandlesMoveSize.load(std::memory_order_relaxed);
 
-        const bool exactBuild = g_controllerBuildSupported &&
-                                IsValidated25H2PcshellLoaded();
-        if (active && exactBuild && !buildReadyLogged) {
-            buildReadyLogged = true;
-            Wh_Log(L"[tablet-window-intercept] exact 25H2 twinui/twinui.pcshell pair verified");
-        }
-
-        if (active && exactBuild && !operations && GetTickCount64() >= nextQueryTick) {
-            HRESULT hr = GetPrivilegedArrangementOperations(&operations);
-            if (FAILED(hr) || !operations) {
-                const auto n = g_perWindowInterceptQueryFailures.fetch_add(
-                                   1, std::memory_order_relaxed) + 1;
-                if (n <= 10 || g_verbose.load(std::memory_order_relaxed)) {
-                    Wh_Log(L"[tablet-window-intercept] QueryService(IPrivilegedArrangementOperations) failed #%lu hr=0x%08X",
-                           n, static_cast<unsigned>(hr));
-                }
-                operations = nullptr;
-                nextQueryTick = GetTickCount64() + 1000;
-            } else {
-                Wh_Log(L"[tablet-window-intercept] queried real IPrivilegedArrangementOperations service=%p",
-                       operations);
+        eligible.clear();
+        if (active) {
+            topLevel.clear();
+            EnumWindows(CollectTopLevelWindow, reinterpret_cast<LPARAM>(&topLevel));
+            for (HWND hwnd : topLevel) {
+                if (IsTabletArrangedWindow(hwnd)) eligible.push_back(hwnd);
             }
+        } else {
+            failed.clear();
         }
 
-        HWND candidate = nullptr;
-        if (active && exactBuild && operations) {
-            candidate = GetForegroundWindow();
-            candidate = candidate ? GetAncestor(candidate, GA_ROOT) : nullptr;
-            if (!IsPerWindowInterceptCandidate(candidate)) candidate = nullptr;
-        }
-
-        if (candidate != appliedHwnd) {
-            if (appliedHwnd && operations) {
-                HRESULT hr = SetPerWindowMoveSizeIntercept(operations, appliedHwnd, false);
+        for (auto it = applied.begin(); it != applied.end();) {
+            if (ContainsWindow(eligible, *it)) {
+                ++it;
+                continue;
+            }
+            if (IsWindow(*it)) {
+                DWORD error = 0;
+                const bool ok = SetMoveSizeIntercept(operations, *it, false, &error);
                 g_perWindowInterceptRemoveCalls.fetch_add(1, std::memory_order_relaxed);
-                LogPerWindowInterceptTarget(L"REMOVE", appliedHwnd, hr);
+                LogMoveSizeInterceptTarget(L"REMOVE", *it, ok, error);
             }
-            appliedHwnd = nullptr;
+            it = applied.erase(it);
+        }
 
-            if (candidate && operations) {
-                HRESULT hr = SetPerWindowMoveSizeIntercept(operations, candidate, true);
-                g_perWindowInterceptApplyCalls.fetch_add(1, std::memory_order_relaxed);
-                LogPerWindowInterceptTarget(L"APPLY", candidate, hr);
-                if (SUCCEEDED(hr)) appliedHwnd = candidate;
+        for (HWND hwnd : eligible) {
+            if (ContainsWindow(applied, hwnd) || ContainsWindow(failed, hwnd)) continue;
+            if (!dirty) {
+                Wh_SetIntValue(kMoveSizeInterceptDirtyValue, 1);
+                dirty = true;
+            }
+            DWORD error = 0;
+            const bool ok = SetMoveSizeIntercept(operations, hwnd, true, &error);
+            g_perWindowInterceptApplyCalls.fetch_add(1, std::memory_order_relaxed);
+            LogMoveSizeInterceptTarget(L"APPLY", hwnd, ok, error);
+            if (ok) {
+                applied.push_back(hwnd);
+            } else {
+                failed.push_back(hwnd);
+            }
+        }
+
+        if (dirty && applied.empty()) {
+            Wh_SetIntValue(kMoveSizeInterceptDirtyValue, 0);
+            dirty = false;
+        }
+    }
+
+    for (HWND hwnd : applied) {
+        if (!IsWindow(hwnd)) continue;
+        DWORD error = 0;
+        const bool ok = SetMoveSizeIntercept(operations, hwnd, false, &error);
+        g_perWindowInterceptRemoveCalls.fetch_add(1, std::memory_order_relaxed);
+        LogMoveSizeInterceptTarget(L"REMOVE-UNLOAD", hwnd, ok, error);
+    }
+    applied.clear();
+    Wh_SetIntValue(kMoveSizeInterceptDirtyValue, 0);
+    return finish(L"unloading");
+}
+
+// ---------------------------------------------------------------------------
+// Tablet Mode drag bridge (validated 26200 twinui.pcshell only).
+//
+// Windows 10 delivered a delegated move or resize to the shell, and
+// TabletModePositionerManager turned win32k's type into MOVE_SIZE_TYPE
+// (MoveSizeTypeFromArrangementMessage: move 2, left 3, right 4, top 5,
+// top-left 6, top-right 7, bottom edges 8-10) for
+// TabletModeViewManager::MoveSizeAttempted. On 26200 win32k reports the
+// delegation to DWM only, and TabletModeViewManagerProxy::MoveSizeAttempted
+// returns E_NOTIMPL, so a marked window just stays put. For a mouse drag that
+// starts on the caption or an edge of a marked window, the mod calls the real
+// TabletModeViewManager::MoveSizeAttempted on the view manager's thread.
+// Touch drags keep Windows' own top-edge path.
+// ---------------------------------------------------------------------------
+constexpr DWORD kTabletViewManagerMoveSizeVtableRva = 0x7277A0;
+constexpr ptrdiff_t kTabletViewManagerMoveSizeInterfaceOffset = 0x58;
+constexpr int kTabletViewManagerMoveSizeSlot = 3;
+constexpr int kApplicationViewCollectionGetViewForHwndSlot = 6;
+const GUID kIidApplicationViewCollection = {
+    0x1841C6D7, 0x4F9D, 0x42C0,
+    {0xAF, 0x41, 0x87, 0x47, 0x53, 0x8F, 0x10, 0xE5}};
+constexpr UINT kDragBridgeEvaluatePress = WM_APP + 0x41;
+constexpr UINT kDragBridgeStartDrag = WM_APP + 0x42;
+constexpr ULONG_PTR kPenOrTouchSignatureMask = 0xFFFFFF00;
+constexpr ULONG_PTR kPenOrTouchSignature = 0xFF515700;
+
+std::atomic<void*> g_tabletViewManager{nullptr};
+std::atomic<DWORD> g_tabletViewManagerThread{0};
+// Set only when the destructor hook is in place, which clears the pointer.
+std::atomic<bool> g_dragBridgeLifetimeHooked{false};
+UINT g_dragBridgeMessage = 0;
+HHOOK g_dragBridgeMessageHook = nullptr;
+DWORD g_dragBridgeMessageHookThread = 0;
+HANDLE g_dragBridgeThread = nullptr;
+
+struct DragBridgePress {
+    bool active = false;
+    bool evaluated = false;
+    bool moved = false;
+    bool started = false;
+    POINT point{};
+    HWND root = nullptr;
+    int type = 0;
+};
+DragBridgePress g_dragBridgePress;  // Bridge thread only.
+
+using TabletViewManagerCtor_t = void*(__cdecl*)(void* pThis);
+using TabletViewManagerDtor_t = void(__cdecl*)(void* pThis);
+TabletViewManagerCtor_t TabletModeViewManager_Ctor_Original = nullptr;
+TabletViewManagerDtor_t TabletModeViewManager_Dtor_Original = nullptr;
+
+bool IsTabletViewManagerObject(void* primary) {
+    HMODULE pcshell = GetModuleHandleW(L"twinui.pcshell.dll");
+    if (!primary || !pcshell) return false;
+    void* vtable = *reinterpret_cast<void**>(
+        static_cast<BYTE*>(primary) + kTabletViewManagerMoveSizeInterfaceOffset);
+    return vtable == reinterpret_cast<BYTE*>(pcshell) +
+                         kTabletViewManagerMoveSizeVtableRva;
+}
+
+void NoteTabletViewManager(void* primary, const wchar_t* source,
+                           bool onViewManagerThread = true) {
+    if (!g_dragBridgeLifetimeHooked.load(std::memory_order_acquire) ||
+        !IsTabletViewManagerObject(primary)) {
+        return;
+    }
+    void* previous = g_tabletViewManager.exchange(primary);
+    if (onViewManagerThread) g_tabletViewManagerThread.store(GetCurrentThreadId());
+    if (previous != primary) {
+        Wh_Log(L"[tablet-dragbridge] view manager %p from %s, thread %lu",
+               primary, source, GetCurrentThreadId());
+    }
+}
+
+// Called by the ShowAppResizeView trace hook: that method shares the
+// MoveSizeAttempted interface, so its this is the object + 0x58.
+void NoteTabletViewManagerInterface(void* moveSizeInterface) {
+    if (!moveSizeInterface) return;
+    NoteTabletViewManager(static_cast<BYTE*>(moveSizeInterface) -
+                              kTabletViewManagerMoveSizeInterfaceOffset,
+                          L"ShowAppResizeView");
+}
+
+void* __cdecl TabletModeViewManager_Ctor_Hook(void* pThis) {
+    void* result = TabletModeViewManager_Ctor_Original(pThis);
+    NoteTabletViewManager(pThis, L"constructor");
+    return result;
+}
+
+void __cdecl TabletModeViewManager_Dtor_Hook(void* pThis) {
+    void* expected = pThis;
+    if (g_tabletViewManager.compare_exchange_strong(expected, nullptr)) {
+        Wh_Log(L"[tablet-dragbridge] view manager %p destroyed", pThis);
+    }
+    TabletModeViewManager_Dtor_Original(pThis);
+}
+
+void LogDragBridge(const wchar_t* format, ...) {
+    static std::atomic<unsigned long> logged{0};
+    if (logged.fetch_add(1, std::memory_order_relaxed) >= 300 &&
+        !g_verbose.load(std::memory_order_relaxed)) {
+        return;
+    }
+    wchar_t text[512];
+    va_list args;
+    va_start(args, format);
+    _vsnwprintf_s(text, ARRAYSIZE(text), _TRUNCATE, format, args);
+    va_end(args);
+    Wh_Log(L"[tablet-dragbridge] %s", text);
+}
+
+// Runs on the view manager's thread.
+void StartTabletDragOnViewManagerThread(HWND hwnd, int type) {
+    void* primary = g_tabletViewManager.load();
+    if (!primary || !IsTabletViewManagerObject(primary) || !IsWindow(hwnd)) {
+        LogDragBridge(L"no view manager or window for hwnd=%p type=%d", hwnd, type);
+        return;
+    }
+
+    IServiceProvider* serviceProvider = nullptr;
+    HRESULT hr = CoCreateInstance(kClsidImmersiveShell, nullptr, CLSCTX_LOCAL_SERVER,
+                                  kIidServiceProvider,
+                                  reinterpret_cast<void**>(&serviceProvider));
+    IUnknown* collection = nullptr;
+    if (SUCCEEDED(hr)) {
+        hr = serviceProvider->QueryService(kIidApplicationViewCollection,
+                                           kIidApplicationViewCollection,
+                                           reinterpret_cast<void**>(&collection));
+        serviceProvider->Release();
+    }
+    if (FAILED(hr) || !collection) {
+        LogDragBridge(L"IApplicationViewCollection unavailable hr=0x%08X",
+                      static_cast<unsigned>(hr));
+        return;
+    }
+
+    using GetViewForHwnd_t =
+        HRESULT(STDMETHODCALLTYPE*)(IUnknown*, HWND, IUnknown**);
+    auto getViewForHwnd = reinterpret_cast<GetViewForHwnd_t>(
+        (*reinterpret_cast<void***>(collection))[kApplicationViewCollectionGetViewForHwndSlot]);
+    IUnknown* view = nullptr;
+    hr = getViewForHwnd(collection, hwnd, &view);
+    collection->Release();
+    if (FAILED(hr) || !view) {
+        LogDragBridge(L"no application view for hwnd=%p hr=0x%08X", hwnd,
+                      static_cast<unsigned>(hr));
+        return;
+    }
+
+    void* moveSizeInterface =
+        static_cast<BYTE*>(primary) + kTabletViewManagerMoveSizeInterfaceOffset;
+    using MoveSizeAttempted_t = HRESULT(__cdecl*)(void*, void*, int);
+    auto moveSizeAttempted = reinterpret_cast<MoveSizeAttempted_t>(
+        (*reinterpret_cast<void***>(moveSizeInterface))[kTabletViewManagerMoveSizeSlot]);
+    hr = moveSizeAttempted(moveSizeInterface, view, type);
+    LogDragBridge(L"MoveSizeAttempted hwnd=%p view=%p type=%d -> hr=0x%08X", hwnd,
+                  view, type, static_cast<unsigned>(hr));
+    view->Release();
+}
+
+LRESULT CALLBACK DragBridgeGetMessageProc(int code, WPARAM wParam, LPARAM lParam) {
+    if (code == HC_ACTION && wParam == PM_REMOVE && g_dragBridgeMessage) {
+        MSG* msg = reinterpret_cast<MSG*>(lParam);
+        if (msg && !msg->hwnd && msg->message == g_dragBridgeMessage) {
+            const HWND target = reinterpret_cast<HWND>(msg->wParam);
+            const int type = static_cast<int>(msg->lParam);
+            msg->message = WM_NULL;
+            StartTabletDragOnViewManagerThread(target, type);
+        }
+    }
+    return CallNextHookEx(nullptr, code, wParam, lParam);
+}
+
+HMODULE GetThisModule() {
+    HMODULE module = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&DragBridgeGetMessageProc),
+                       &module);
+    return module;
+}
+
+// The view manager's methods run on the thread that owns Explorer's
+// TabletModeCoverWindow (the gesture traces show the same thread).
+DWORD FindTabletViewManagerUiThread() {
+    for (HWND cover = FindWindowExW(nullptr, nullptr, L"TabletModeCoverWindow", nullptr);
+         cover;
+         cover = FindWindowExW(nullptr, cover, L"TabletModeCoverWindow", nullptr)) {
+        DWORD pid = 0;
+        const DWORD thread = GetWindowThreadProcessId(cover, &pid);
+        if (pid == GetCurrentProcessId() && thread) return thread;
+    }
+    return g_tabletViewManagerThread.load();
+}
+
+bool EnsureViewManagerThreadHook() {
+    const DWORD thread = FindTabletViewManagerUiThread();
+    if (!thread) return false;
+    if (g_dragBridgeMessageHook && g_dragBridgeMessageHookThread == thread) return true;
+    if (g_dragBridgeMessageHook) {
+        UnhookWindowsHookEx(g_dragBridgeMessageHook);
+        g_dragBridgeMessageHook = nullptr;
+    }
+    g_dragBridgeMessageHook = SetWindowsHookExW(WH_GETMESSAGE, DragBridgeGetMessageProc,
+                                                GetThisModule(), thread);
+    g_dragBridgeMessageHookThread = g_dragBridgeMessageHook ? thread : 0;
+    if (!g_dragBridgeMessageHook) {
+        LogDragBridge(L"SetWindowsHookEx(WH_GETMESSAGE, thread %lu) failed: %lu", thread,
+                      GetLastError());
+    }
+    return g_dragBridgeMessageHook != nullptr;
+}
+
+// Windows 10's map from the hit-test area that started the drag to
+// MOVE_SIZE_TYPE. Bottom edges map to types MoveSizeAttempted ignores.
+int MoveSizeTypeFromHitTest(LRESULT hit) {
+    switch (hit) {
+        case HTCAPTION: return 2;
+        case HTLEFT: return 3;
+        case HTRIGHT: return 4;
+        case HTTOP: return 5;
+        case HTTOPLEFT: return 6;
+        case HTTOPRIGHT: return 7;
+        default: return 0;
+    }
+}
+
+void TryStartBridgedDrag() {
+    DragBridgePress& press = g_dragBridgePress;
+    if (!press.active || !press.evaluated || !press.moved || press.started ||
+        !press.type) {
+        return;
+    }
+    press.started = true;
+    if (!EnsureViewManagerThreadHook()) return;
+    PostThreadMessageW(g_dragBridgeMessageHookThread, g_dragBridgeMessage,
+                       reinterpret_cast<WPARAM>(press.root), press.type);
+    LogDragBridge(L"drag from hwnd=%p type=%d at (%ld,%ld) sent to thread %lu",
+                  press.root, press.type, press.point.x, press.point.y,
+                  g_dragBridgeMessageHookThread);
+}
+
+void EvaluateBridgePress() {
+    DragBridgePress& press = g_dragBridgePress;
+    if (!press.active || press.evaluated) return;
+    press.evaluated = true;
+
+    HWND deepest = WindowFromPoint(press.point);
+    HWND root = deepest ? GetAncestor(deepest, GA_ROOT) : nullptr;
+    if (!root || !IsTabletArrangedWindow(root)) {
+        press.active = false;
+        return;
+    }
+
+    LRESULT hit = HTNOWHERE;
+    for (HWND probe = deepest; probe;) {
+        DWORD_PTR result = 0;
+        if (!SendMessageTimeoutW(probe, WM_NCHITTEST, 0,
+                                 MAKELPARAM(press.point.x, press.point.y),
+                                 SMTO_NORMAL | SMTO_ABORTIFHUNG, 200, &result)) {
+            break;
+        }
+        hit = static_cast<LRESULT>(static_cast<LONG>(result));
+        if (hit != HTTRANSPARENT || probe == root) break;
+        probe = GetAncestor(probe, GA_PARENT);
+    }
+
+    press.root = root;
+    press.type = MoveSizeTypeFromHitTest(hit);
+    if (!press.type) {
+        press.active = false;
+        return;
+    }
+    TryStartBridgedDrag();
+}
+
+LRESULT CALLBACK DragBridgeMouseProc(int code, WPARAM wParam, LPARAM lParam) {
+    if (code == HC_ACTION) {
+        const auto* info = reinterpret_cast<const MSLLHOOKSTRUCT*>(lParam);
+        const bool fromPenOrTouch =
+            (info->dwExtraInfo & kPenOrTouchSignatureMask) == kPenOrTouchSignature;
+        DragBridgePress& press = g_dragBridgePress;
+        switch (wParam) {
+            case WM_LBUTTONDOWN:
+                press = DragBridgePress{};
+                if (!fromPenOrTouch) {
+                    press.active = true;
+                    press.point = info->pt;
+                    PostThreadMessageW(GetCurrentThreadId(), kDragBridgeEvaluatePress, 0, 0);
+                }
+                break;
+            case WM_MOUSEMOVE:
+                if (press.active && !press.moved &&
+                    (abs(info->pt.x - press.point.x) > GetSystemMetrics(SM_CXDRAG) ||
+                     abs(info->pt.y - press.point.y) > GetSystemMetrics(SM_CYDRAG))) {
+                    press.moved = true;
+                    PostThreadMessageW(GetCurrentThreadId(), kDragBridgeStartDrag, 0, 0);
+                }
+                break;
+            case WM_LBUTTONUP:
+                press.active = false;
+                break;
+        }
+    }
+    return CallNextHookEx(nullptr, code, wParam, lParam);
+}
+
+// Explorer creates its one TabletModeViewManager right after loading
+// twinui.pcshell.dll, before the deferred hooks apply, and keeps it for its
+// lifetime; after a mod reload it already exists too. Find it by the vtable
+// pointers its constructor stores (object +0x00, +0x18, +0x58, +0x60).
+// ReadProcessMemory on this process fails instead of faulting on pages that
+// go away during the scan.
+void* FindTabletViewManagerInMemory() {
+    HMODULE pcshell = GetModuleHandleW(L"twinui.pcshell.dll");
+    if (!pcshell) return nullptr;
+    const auto base = reinterpret_cast<ULONG_PTR>(pcshell);
+    const ULONG_PTR vtable00 = base + 0x727618;
+    const ULONG_PTR vtable18 = base + 0x727980;
+    const ULONG_PTR vtable58 = base + kTabletViewManagerMoveSizeVtableRva;
+    const ULONG_PTR vtable60 = base + 0x7276D8;
+
+    constexpr SIZE_T kChunk = 0x10000;
+    constexpr SIZE_T kSpanQwords = 13;  // Reads up to object + 0x60.
+    constexpr SIZE_T kStep = kChunk - kSpanQwords * sizeof(ULONG_PTR);
+    std::vector<ULONG_PTR> buffer(kChunk / sizeof(ULONG_PTR));
+
+    SYSTEM_INFO info{};
+    GetSystemInfo(&info);
+    BYTE* address = static_cast<BYTE*>(info.lpMinimumApplicationAddress);
+    BYTE* const limit = static_cast<BYTE*>(info.lpMaximumApplicationAddress);
+    void* found = nullptr;
+    unsigned matches = 0;
+    SIZE_T scanned = 0;
+    MEMORY_BASIC_INFORMATION mbi{};
+    while (address < limit && VirtualQuery(address, &mbi, sizeof(mbi)) == sizeof(mbi)) {
+        BYTE* const regionEnd = static_cast<BYTE*>(mbi.BaseAddress) + mbi.RegionSize;
+        if (mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE &&
+            mbi.Protect == PAGE_READWRITE) {
+            for (BYTE* chunk = static_cast<BYTE*>(mbi.BaseAddress); chunk < regionEnd;
+                 chunk += kStep) {
+                const SIZE_T want =
+                    std::min<SIZE_T>(kChunk, static_cast<SIZE_T>(regionEnd - chunk));
+                SIZE_T read = 0;
+                if (!ReadProcessMemory(GetCurrentProcess(), chunk, buffer.data(), want,
+                                       &read)) {
+                    continue;
+                }
+                scanned += read;
+                const SIZE_T qwords = read / sizeof(ULONG_PTR);
+                for (SIZE_T i = 0; i + kSpanQwords <= qwords &&
+                                   i * sizeof(ULONG_PTR) < kStep;
+                     ++i) {
+                    if (buffer[i] == vtable00 && buffer[i + 11] == vtable58 &&
+                        buffer[i + 3] == vtable18 && buffer[i + 12] == vtable60) {
+                        found = chunk + i * sizeof(ULONG_PTR);
+                        ++matches;
+                    }
+                }
+            }
+        }
+        address = regionEnd;
+    }
+    Wh_Log(L"[tablet-dragbridge] memory scan: %u match(es) in %zu MB", matches,
+           scanned >> 20);
+    return matches == 1 ? found : nullptr;
+}
+
+DWORD WINAPI TabletDragBridgeThreadProc(void*) {
+    // Only the shell's Explorer on the validated build has the view manager.
+    for (;;) {
+        if (WaitForSingleObject(g_stopEvent, 250) != WAIT_TIMEOUT) return 0;
+        if (ShellInitializationLooksReady()) break;
+        if (GetShellWindow() && !CurrentProcessOwnsShell(false)) return 0;
+    }
+    if (!IsValidated25H2PcshellLoaded()) {
+        Wh_Log(L"[tablet-dragbridge] twinui.pcshell.dll isn't the validated build; bridge off");
+        return 0;
+    }
+
+    g_dragBridgeMessage = RegisterWindowMessageW(L"WindhawkTabletModeDragBridge");
+    MSG msg;
+    PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);  // Create the queue.
+
+    HHOOK mouseHook = nullptr;
+    bool missingViewManagerLogged = false;
+    ULONGLONG nextScanTick = 0;
+    for (;;) {
+        const DWORD wait = MsgWaitForMultipleObjects(1, &g_stopEvent, FALSE, 200,
+                                                     QS_ALLINPUT);
+        if (wait == WAIT_OBJECT_0) break;
+
+        const bool want =
+            g_compatActive.load(std::memory_order_acquire) &&
+            g_tabletModeHandlesMoveSize.load(std::memory_order_relaxed) &&
+            g_tabletViewManager.load() != nullptr;
+        if (want && !mouseHook) {
+            mouseHook = SetWindowsHookExW(WH_MOUSE_LL, DragBridgeMouseProc,
+                                          GetThisModule(), 0);
+            Wh_Log(L"[tablet-dragbridge] mouse hook %s (%lu)",
+                   mouseHook ? L"installed" : L"failed", mouseHook ? 0 : GetLastError());
+        } else if (!want && mouseHook) {
+            UnhookWindowsHookEx(mouseHook);
+            mouseHook = nullptr;
+            g_dragBridgePress = DragBridgePress{};
+            Wh_Log(L"[tablet-dragbridge] mouse hook removed");
+        }
+        if (!g_tabletViewManager.load() && g_compatActive.load() &&
+            g_dragBridgeLifetimeHooked.load() && GetTickCount64() >= nextScanTick) {
+            nextScanTick = GetTickCount64() + 60000;
+            if (void* found = FindTabletViewManagerInMemory()) {
+                NoteTabletViewManager(found, L"memory scan", false);
+            } else if (!missingViewManagerLogged) {
+                missingViewManagerLogged = true;
+                Wh_Log(L"[tablet-dragbridge] TabletModeViewManager not found yet; dragging a split-view divider once also finds it");
+            }
+        }
+
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (!msg.hwnd && msg.message == kDragBridgeEvaluatePress) {
+                EvaluateBridgePress();
+            } else if (!msg.hwnd && msg.message == kDragBridgeStartDrag) {
+                TryStartBridgedDrag();
+            } else {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
             }
         }
     }
 
-    if (appliedHwnd && operations) {
-        HRESULT hr = SetPerWindowMoveSizeIntercept(operations, appliedHwnd, false);
-        g_perWindowInterceptRemoveCalls.fetch_add(1, std::memory_order_relaxed);
-        LogPerWindowInterceptTarget(L"REMOVE-UNLOAD", appliedHwnd, hr);
+    if (mouseHook) UnhookWindowsHookEx(mouseHook);
+    if (g_dragBridgeMessageHook) {
+        UnhookWindowsHookEx(g_dragBridgeMessageHook);
+        g_dragBridgeMessageHook = nullptr;
     }
-    if (operations) operations->Release();
-    if (shouldUninitialize) CoUninitialize();
-
-    Wh_Log(L"[tablet-window-intercept] worker stopped apply=%lu remove=%lu queryFailures=%lu",
-           g_perWindowInterceptApplyCalls.load(std::memory_order_relaxed),
-           g_perWindowInterceptRemoveCalls.load(std::memory_order_relaxed),
-           g_perWindowInterceptQueryFailures.load(std::memory_order_relaxed));
     return 0;
 }
 
@@ -3114,6 +3707,7 @@ HRESULT TabletModeViewManager_CancelDrag_Hook(void* pThis) {
 
 HRESULT TabletModeViewManager_ShowAppResizeView_Hook(
     void* pThis, void* applicationView, int moveSizeType, POINT point) {
+    if (IsValidated25H2PcshellLoaded()) NoteTabletViewManagerInterface(pThis);
     const auto n = g_gestureShowAppResizeCalls.fetch_add(1, std::memory_order_relaxed) + 1;
     Wh_Log(L"[tablet-gesture] ViewManager::ShowAppResizeView #%lu appView=%p moveSizeType=%d pt=(%ld,%ld) compat=%d tid=%lu",
            n, applicationView, moveSizeType, point.x, point.y,
@@ -4678,7 +5272,49 @@ bool InstallStartViewGuardHook() {
     return installed == ARRAYSIZE(hooks);
 }
 
+// Captures the live TabletModeViewManager for the drag bridge.
+std::atomic<bool> g_dragBridgeHooksQueued{false};
+
+bool InstallTabletDragBridgeHooks() {
+    if (g_dragBridgeHooksQueued.load(std::memory_order_acquire)) return true;
+
+    HMODULE pcshell = GetModuleHandleW(L"twinui.pcshell.dll");
+    if (!pcshell) return false;
+
+    if (!g_tabletModeHandlesMoveSize.load(std::memory_order_relaxed) ||
+        !IsValidated25H2PcshellLoaded()) {
+        g_dragBridgeHooksQueued.store(true, std::memory_order_release);
+        return true;
+    }
+
+    ExactHook hooks[] = {
+        {L"??0TabletModeViewManager@@QEAA@XZ",
+         reinterpret_cast<void*>(&TabletModeViewManager_Ctor_Hook),
+         reinterpret_cast<void**>(&TabletModeViewManager_Ctor_Original),
+         L"TabletModeViewManager::TabletModeViewManager (drag bridge)", false},
+        {L"??1TabletModeViewManager@@UEAA@XZ",
+         reinterpret_cast<void*>(&TabletModeViewManager_Dtor_Hook),
+         reinterpret_cast<void**>(&TabletModeViewManager_Dtor_Original),
+         L"TabletModeViewManager::~TabletModeViewManager (drag bridge)", false},
+    };
+    const size_t installed =
+        InstallExactHooks(pcshell, hooks, ARRAYSIZE(hooks), L"twinui.pcshell.dll");
+    // Both or neither: the destructor hook is what keeps the pointer safe.
+    if (installed == ARRAYSIZE(hooks)) {
+        g_dragBridgeLifetimeHooked.store(true, std::memory_order_release);
+        g_dragBridgeHooksQueued.store(true, std::memory_order_release);
+        return true;
+    }
+    Wh_Log(L"[tablet-dragbridge] view manager hooks not installed (%zu of %zu)",
+           installed, ARRAYSIZE(hooks));
+    g_dragBridgeHooksQueued.store(true, std::memory_order_release);
+    return false;
+}
+
 bool NeedDeferredPcshellHooks() {
+    const bool needDragBridge =
+        g_tabletModeHandlesMoveSize.load(std::memory_order_relaxed) &&
+        !g_dragBridgeHooksQueued.load(std::memory_order_acquire);
     const bool needStartGuard =
         !g_startViewGuardQueued.load(std::memory_order_acquire);
     const bool needGesture =
@@ -4690,7 +5326,8 @@ bool NeedDeferredPcshellHooks() {
     const bool needWindowProfile =
         g_restoreLegacyWindowManagementProfile.load(std::memory_order_relaxed) &&
         !g_pcshellWindowManagementHookQueued.load(std::memory_order_acquire);
-    return needStartGuard || needGesture || needTitlebar || needWindowProfile;
+    return needDragBridge || needStartGuard || needGesture || needTitlebar ||
+           needWindowProfile;
 }
 
 bool InstallDeferredPcshellHooksIfReady() {
@@ -4704,6 +5341,10 @@ bool InstallDeferredPcshellHooksIfReady() {
 
     if (!g_startViewGuardQueued.load(std::memory_order_acquire)) {
         InstallStartViewGuardHook();
+    }
+
+    if (!g_dragBridgeHooksQueued.load(std::memory_order_acquire)) {
+        InstallTabletDragBridgeHooks();
     }
 
     if (g_traceLegacyTabletWindowGestures.load(std::memory_order_relaxed) &&
@@ -5266,6 +5907,7 @@ BOOL Wh_ModInit() {
 
     InstallExplorerCompatibilityHooks();
     InstallStartViewGuardHook();
+    InstallTabletDragBridgeHooks();
     InstallTabletWindowGestureTraceHooks();
 
     g_controllerBuildSupported = PrepareAndVerifyTwinui();
@@ -5284,14 +5926,19 @@ BOOL Wh_ModInit() {
         Wh_Log(L"[tablet-dragid] desktop drag identity observer disabled by setting");
     }
 
-    if (g_restoreModernPerWindowMoveSizeIntercept.load(std::memory_order_relaxed)) {
-        g_perWindowInterceptThread = CreateThread(
-            nullptr, 0, PerWindowMoveSizeInterceptThreadProc, nullptr, 0, nullptr);
-        if (!g_perWindowInterceptThread) {
-            Wh_Log(L"[tablet-window-intercept] CreateThread failed: %lu", GetLastError());
+    // The worker also runs with the setting off, so that it clears marks a
+    // previous Explorer left; it then marks nothing.
+    g_perWindowInterceptThread = CreateThread(
+        nullptr, 0, TabletMoveSizeThreadProc, nullptr, 0, nullptr);
+    if (!g_perWindowInterceptThread) {
+        Wh_Log(L"[tablet-movesize] CreateThread failed: %lu", GetLastError());
+    }
+    if (g_tabletModeHandlesMoveSize.load(std::memory_order_relaxed)) {
+        g_dragBridgeThread =
+            CreateThread(nullptr, 0, TabletDragBridgeThreadProc, nullptr, 0, nullptr);
+        if (!g_dragBridgeThread) {
+            Wh_Log(L"[tablet-dragbridge] CreateThread failed: %lu", GetLastError());
         }
-    } else {
-        Wh_Log(L"[tablet-window-intercept] modern per-window interception experiment disabled by setting");
     }
 
     Wh_Log(L"[tablet] public system metrics: SM_TABLETPC=%d SM_CONVERTIBLESLATEMODE=%d SM_SYSTEMDOCKED=%d",
@@ -5364,6 +6011,12 @@ void Wh_ModBeforeUninit() {
         g_perWindowInterceptThread = nullptr;
     }
 
+    if (g_dragBridgeThread) {
+        WaitForSingleObject(g_dragBridgeThread, 3000);
+        CloseHandle(g_dragBridgeThread);
+        g_dragBridgeThread = nullptr;
+    }
+
     if (g_controllerThread) {
         WaitForSingleObject(g_controllerThread, 5000);
         CloseHandle(g_controllerThread);
@@ -5399,7 +6052,7 @@ void Wh_ModUninit() {
     g_twinui = nullptr;
     g_loadedTwinui = false;
 
-    Wh_Log(L"[tablet-window-intercept] totals apply=%lu remove=%lu queryFailures=%lu",
+    Wh_Log(L"[tablet-movesize] totals apply=%lu remove=%lu queryFailures=%lu",
            g_perWindowInterceptApplyCalls.load(std::memory_order_relaxed),
            g_perWindowInterceptRemoveCalls.load(std::memory_order_relaxed),
            g_perWindowInterceptQueryFailures.load(std::memory_order_relaxed));
