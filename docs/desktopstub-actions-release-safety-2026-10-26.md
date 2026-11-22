@@ -1,5 +1,12 @@
 # DesktopStub Actions release safety, October 26
 
+November 22 update: DesktopStub versions change only in the major part. The
+beta step now builds `28.0.0.0` as `DesktopStub-v28-beta` (the next major
+after the 27.0.0.x betas and local candidates, or one past the newest stable
+`DesktopStub-vN` tag once that is higher), the draft job checks that version
+instead of a fixed string, and `BuildDesktopStub.cmd` refuses any custom
+version that is not `N.0.0.0`.
+
 October 28 update: the same gated workflow now builds beta3 metadata
 (`27.0.0.3`, `DesktopStub-v27-beta3`), and unique draft tags use the beta3 stem.
 The beta2 wording below records the initial setup; publication safeguards are
