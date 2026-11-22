@@ -2,7 +2,7 @@
 // @id              window-lock-band
 // @name            Window Lock Band
 // @description     Moves top-level windows of allowlisted processes into a configurable Z-order band (above the lock screen, alongside Action Center, etc.) based on user-defined triggers, via explorer.exe's IAM key. No UIAccess token elevation needed. Only explorer.exe must be in the Windhawk include list.
-// @version         2.1.0
+// @version         2.2.0
 // @author          local
 // @include         explorer.exe
 // @compilerOptions -luser32 -lwtsapi32
@@ -218,8 +218,10 @@ Migrating from the original targetBand / elevateOnlyWhenLocked settings
         $description: >-
           Which processes this rule applies to. Semicolon-separated list of
           executable names or full paths; wildcards (* and ?) and
-          %ENVIRONMENT_VARIABLES% are supported. Leave empty to match every
-          process. Examples: YouTube Music.exe;winver.exe
+          %ENVIRONMENT_VARIABLES% are supported. An empty list applies the
+          rule to no process; list every program explicitly, because a
+          band such as LOCK shows its windows over the lock screen.
+          Examples: YouTube Music.exe;winver.exe
   $name: Band rules
   $description: >-
     Each row applies its Band to matching windows when its Trigger is active.
@@ -363,7 +365,7 @@ struct BandRule {
     TriggerKind              kind;
     std::wstring             classNameFilter;   // only used when kind == WindowClass
     DWORD                    band;
-    std::vector<std::wstring> processPatterns;  // empty = match any process
+    std::vector<std::wstring> processPatterns;  // empty = match no process
 };
 
 // A window awaiting a band change, queued for the IAM piggyback to apply.
@@ -543,10 +545,11 @@ static std::vector<std::wstring> ParseProcessPatterns(const std::wstring& text) 
 }
 
 // Returns true if processPath matches at least one pattern from the list.
-// An empty list matches everything (rule applies to all processes).
+// An empty list matches nothing: with the default "Locked" -> LOCK rule, an
+// empty list used to put every process's windows above the lock screen.
 static bool IsProcessPathInPatterns(LPCWSTR processPath,
                                     const std::vector<std::wstring>& patterns) {
-    if (patterns.empty()) return true;
+    if (patterns.empty()) return false;
     if (!processPath || !*processPath) return false;
 
     std::wstring norm = processPath;
@@ -594,17 +597,6 @@ static std::wstring GetProcessPathForHwnd(HWND hwnd) {
         g_pidPathCache[pid] = path;
     }
     return path;
-}
-
-// Returns true if the process owning hwnd appears in ANY rule's process list
-// (regardless of whether that rule's trigger is currently active).  Used to
-// decide whether we should ever bother tracking a window at all.
-static bool IsHwndManagedByAnyRule(HWND hwnd) {
-    std::wstring path = GetProcessPathForHwnd(hwnd);
-    if (path.empty()) return false;
-    for (const auto& r : g_bandRules)
-        if (IsProcessPathInPatterns(path.c_str(), r.processPatterns)) return true;
-    return false;
 }
 
 // Per-window rule evaluation: iterate g_bandRules in order and return the
@@ -693,6 +685,9 @@ static void LoadBandRules() {
         std::wstring procsText = rawProcs ? rawProcs : L"";
         if (rawProcs) Wh_FreeStringSetting(rawProcs);
         g_bandRules.back().processPatterns = ParseProcessPatterns(procsText);
+        if (g_bandRules.back().processPatterns.empty()) {
+            Wh_Log(L"[LockBand] Rule row %d has no target processes, so it applies to none", i);
+        }
     }
 }
 
@@ -913,6 +908,13 @@ static LRESULT CALLBACK DispatchWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     }
 
     if (msg == WM_LB_SETTINGS_CHANGED) {
+        // wp == 1: new settings. Rebuild the rules here, on the thread that
+        // reads them, instead of on Windhawk's thread while this one iterates.
+        if (wp == 1) {
+            LoadSettings();
+            Wh_Log(L"[LockBand] Settings reloaded. %zu band rule(s)", g_bandRules.size());
+        }
+
         // (Re-)register the display-off watcher if a rule now needs it.
         if (g_hasDisplayOffRule && !g_powerNotifyHandle) {
             g_powerNotifyHandle = RegisterPowerSettingNotification(
@@ -1366,13 +1368,15 @@ BOOL Wh_ModInit() {
 }
 
 void Wh_ModSettingsChanged() {
-    LoadSettings();
-
-    Wh_Log(L"[LockBand] Settings reloaded. %zu band rule(s)", g_bandRules.size());
-
-    if (g_dispatchHwnd) {
-        PostMessage(g_dispatchHwnd, WM_LB_SETTINGS_CHANGED, 0, 0);
+    // The rules are read on the WinEvent/dispatch thread; rebuild them there.
+    if (g_dispatchHwnd &&
+        PostMessage(g_dispatchHwnd, WM_LB_SETTINGS_CHANGED, 1, 0)) {
+        return;
     }
+
+    // No dispatch thread yet, so nothing reads the rules concurrently.
+    LoadSettings();
+    Wh_Log(L"[LockBand] Settings reloaded. %zu band rule(s)", g_bandRules.size());
 }
 
 void Wh_ModBeforeUninit() {
