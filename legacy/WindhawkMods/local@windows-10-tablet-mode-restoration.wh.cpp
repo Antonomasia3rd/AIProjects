@@ -2,7 +2,7 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.4.1
+// @version         0.4.2
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
@@ -15,6 +15,11 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.4.2 (experimental): keeps the legacy top-edge listener (edge 2) shown in
+Tablet Mode. On 26200 every edge-layout pass hid all nine edge listeners even
+with Tablet Mode on, so no top-edge swipe or drag reached the Tablet Mode drag
+code. Setting: "Keep the top-edge swipe and drag listener shown".
 
 v0.4.1: with the Tablet Mode signal published, Start adds its own "Open new
 window" entry, so the OpenNewWindow -> TabletMode_OpenNewWindow mapping now
@@ -234,6 +239,13 @@ interfaces are validated only against the builds used during this project.
     Narrow experiment: reports Tablet Mode only to twinui.dll CEdgeUiManager::_LayoutEdgeUiInputs
     and CEdgeUiInput::_OnPointerUpdate while the real controller is in Tablet Mode. It deliberately
     leaves twinui.pcshell TabletModeViewManager and SnapServiceProvider gates untouched.
+- forceTopEdgeListener: true
+  $name: Keep the top-edge swipe and drag listener shown (experimental)
+  $description: >-
+    Windows 10 shows its top-edge listener in Tablet Mode; the swipe down from
+    the top of an app starts there. Windows 11's edge layout hides every edge
+    listener even in Tablet Mode, so no top-edge gesture reaches the surviving
+    Tablet Mode drag code. Turn off if clicks along the top edge stop working.
 - restoreLegacyMouseDrag: false
   $name: Deprecated edge-index mouse remap (leave OFF)
   $description: >-
@@ -524,6 +536,7 @@ std::atomic<DWORD> g_taskbarRefreshDelayMs{150};
 std::atomic<bool> g_traceLegacyTabletWindowGestures{true};
 std::atomic<bool> g_traceDesktopDragIdentity{true};
 std::atomic<bool> g_restoreLegacyEdgeSwipeGate{true};
+std::atomic<bool> g_forceTopEdgeListener{true};
 std::atomic<bool> g_restoreLegacyMouseDrag{false};
 std::atomic<bool> g_bridgeLegacyMouseWin32Path{false};
 std::atomic<bool> g_restoreLegacyTitlebarMouseInvocationGate{true};
@@ -1032,6 +1045,7 @@ void LoadSettings() {
         Wh_GetIntSetting(L"traceDesktopDragIdentity") != 0;
     g_restoreLegacyEdgeSwipeGate =
         Wh_GetIntSetting(L"restoreLegacyEdgeSwipeGate") != 0;
+    g_forceTopEdgeListener = Wh_GetIntSetting(L"forceTopEdgeListener") != 0;
     g_restoreLegacyMouseDrag =
         Wh_GetIntSetting(L"restoreLegacyMouseDrag") != 0;
     g_bridgeLegacyMouseWin32Path =
@@ -3446,6 +3460,18 @@ HRESULT CEdgeUiInput_SetVisible_Hook(void* pThis, bool visible) {
     HRESULT edgeHr = E_NOTIMPL;
     if (pThis && CEdgeUiInput_GetAssignedEdge) {
         edgeHr = CEdgeUiInput_GetAssignedEdge(pThis, &assignedEdge);
+    }
+
+    // Windows 10's layout shows the legacy top-edge listener (edge 2) in
+    // Tablet Mode; it is where the swipe-down / drag-from-top gesture starts.
+    // Measured on 26200 with Tablet Mode on and TabletModeHelpers::IsTabletMode
+    // answering 1: every _LayoutEdgeUiInputs pass still hid all nine edges and
+    // no gesture reached TabletModeInputHandler. Keep edge 2 shown instead.
+    if (!visible && compat && SUCCEEDED(edgeHr) && assignedEdge == 2 &&
+        g_forceTopEdgeListener.load(std::memory_order_relaxed)) {
+        visible = true;
+        Wh_Log(L"[tablet-edge] keeping the top-edge listener (edge 2) shown #%lu this=%p",
+               n, pThis);
     }
 
     DWORD wnfRaw = 0;
