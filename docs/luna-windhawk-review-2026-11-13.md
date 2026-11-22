@@ -399,6 +399,17 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   vtables); it returns S_OK but shows nothing, because Windows 10's win32k
   also moved the mouse input to Explorer (`AdjustPwndPtiPqForDelegation`).
   Mouse title-bar drags therefore do nothing; the top-edge drag works.
+  0.4.7 starts moves (caption, top edge, top corners) the way the working
+  top-edge drag does: `TabletModeViewManager::StartDrag(POINT)`, slot 9 of the
+  drag interface at object+0x68, which picks the app under the point and
+  creates a `TabletModeInputHandler` (mouse source 1) that follows the
+  pointer. That handler's `TakeForeground` is `SetForegroundWindow`, which
+  win32k's `CanForceForeground` refuses when the app got the press
+  (E_UNEXPECTED); Explorer now shares the foreground thread's input queue
+  (`AttachThreadInput`) for the length of `StartDrag`, as Windows 10 moved the
+  window's input to the shell. Measured 17:23: StartDrag S_OK and the
+  `ImmersiveDragVisual` window was under the cursor; moving and dropping it
+  is not yet tested (computer use cannot drag over Explorer windows).
 - **TM11, fixed in 0.4.6 (confirmed).** The split-view "choose a side"
   prompt for an app that needs attention hung Explorer. A full dump of the
   hung Explorer (16:33, 26200) shows a self-deadlock in Windows 11's snap
@@ -427,6 +438,28 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
 - **TM14, explained.** Chrome on Windows 11 ignores UIViewSettings and checks
   slate mode (`ConvertibleSlateMode`, SM_CONVERTIBLESLATEMODE) instead, so the
   published signal cannot switch its touch layout.
+- **TM15, checked.** WER keeps full crash dumps on this machine in
+  `D:\Users\Public\AppData\Local\CrashDumps` (crashes only; a hung app that
+  Windows closes leaves none). Explorer 11:10 (0.4.2): the TM6
+  `ShowStartView+0xC2` null-helper crash, reached from
+  `TabletModePositioner::InitializeAppLayoutForStartup` while
+  `XamlLauncher::InitializeStartExperienceManager` waited on COM, so it also
+  happens at startup, not only on split-view resize; the 0.4.3 guard covers
+  both. StartMenuExperienceHost 10:58 (0.4.0): ExplorerPatcher's `StartUI_`
+  `TileListView::MeasureOverride` raised E_FAIL and XAML failed fast, a
+  minute after Start began following the real mode; not seen since.
+- **TM16, open.** A second display. Windows 10 22H2 allowed Tablet Mode only
+  with exactly one display attached to the desktop
+  (`TabletModeController::ComputeTabletModeAvailability`:
+  `GetConnectedMonitorCount() == 1`, counting `EnumDisplayDevices` entries
+  attached to the desktop and not mirroring). `MonitorAdded` and
+  `DisplaySettingsChange` recomputed it; `OnTabletModeAvailabiltyUpdated`
+  switched to desktop mode (`ForceDesktopMode`, reason 5) with a toast when it
+  became unavailable, and back to Tablet Mode (`SetModeInternal(1, 6)`) when
+  it returned and the last change had reason 5. On 26200 `MonitorAdded` and
+  `DisplaySettingsChange` are folded into a `return 0` stub and the
+  availability functions are gone, so with the mod Tablet Mode stays on when
+  a monitor is connected, which Windows 10 never did.
 
 ### Audio: `keep-session-audio-playing` 0.2.0 and `audio-session-mute-observer` 0.6.0
 
