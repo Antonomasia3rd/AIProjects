@@ -175,16 +175,15 @@ methods plus the optional `_ComputeSingleButtonWidth` from `.text`.
   without the in-process workaround. A standalone preview therefore cannot
   switch modes here.
 
-## 4. `local@soft-lock-screen-native.wh.cpp` (new, 0.1.0) and its audit note
+## 4. `local@soft-lock-screen-native.wh.cpp` (new, 0.1.0)
 
 Verified on this machine: `LockController.dll` is `0x823859CD/0xAA000`, PDB
 `41CF54E0-9A56-5649-4A0C-7D21809BAD38` age 1, and `twinui.pcshell.dll` is
 `0x6A6F7B81/0x91E000`, PDB `01E019DF-9560-0CDC-17CC-1B4E93279255` age 1. Both
-match the constants in the source and the identities in
-[the audit note](soft-lock-screen-native-path-audit.md). The design is
-self-checking: every private vtable slot it calls is compared with the address
-of the matching PDB symbol first, and a marshalled proxy fails that comparison,
-so a mismatch does nothing.
+match the constants in the source and the identities in the native path audit
+below. The design is self-checking: every private vtable slot it calls is
+compared with the address of the matching PDB symbol first, and a marshalled
+proxy fails that comparison, so a mismatch does nothing.
 
 - **S1, fixed (high, against a standing rule).** The candidate called
   `UpdateCredentialsRequired(0)` on the host before `Lock(1)`. The audit note
@@ -212,6 +211,88 @@ so a mismatch does nothing.
   shortcut from every application, for example Excel's filter toggle. Each
   press also enumerates all LockController symbols three times; the first
   press may wait on a symbol download.
+
+### Native path audit (October 27)
+
+This static audit was kept in its own note until November 22; it lives here
+now. It called no private method, published no WNF state, activated no
+runtime class and loaded no mod.
+
+**Goal.** Show Windows' own dismissible lock screen on demand, first from
+Ctrl+Shift+L and later from an S3-resume trigger, through the real LockApp and
+its controller lifecycle, so Windows keeps gesture handling, input
+suppression, LogonUI, credentials UI, biometrics and shell OSD routing.
+
+**Sources.** The checked-in `local@soft-lock-screen-combined-lab.wh.cpp` is
+v0.3.0. The installed ModsSource copy was then v0.3.53f, a 12,577-line
+exact-build research lab. The two differ, and neither is a finished product.
+
+**Binaries reviewed** (build 26200, x64):
+
+| File | Identity |
+| --- | --- |
+| `LockController.dll` | 10.0.26100.5074, `0x823859CD/0xAA000`, PDB `41CF54E0-9A56-5649-4A0C-7D21809BAD38` age 1, SHA-256 `C04462D99B9A82AB987F25CA7B6E2734191BC619E1EDF64B30801C57CA3A46F2` (PDB SHA-256 `22BD88F2BA29098A65060A592261765371E81B9D56D4062809F7BA794F366DBE`) |
+| `LockApp.exe` | `0xA92624DD/0xAC9000`, PDB `C736BF66-8E51-A140-C174-9E5C7392C38F` age 1, SHA-256 `044102F2EC2319FD72A276E7542BD3860D1C89E99B5CE2D568D7ABC080576215` |
+| `twinui.pcshell.dll` | 10.0.26100.2033, `0x6A6F7B81/0x91E000`, PDB `01E019DF-9560-0CDC-17CC-1B4E93279255` age 1, SHA-256 `B8D9382E2C4B5E7425B4D814EB757BD99EE3C51F21CA7354AC3C7B4C38C4BEB9` |
+
+These identities say which symbols and disassembly were read, not that any
+other build or architecture matches.
+
+**Method contracts** (PDB names plus `dumpbin /DISASM` of the matching image):
+
+| Method | RVA | Finding |
+| --- | ---: | --- |
+| `LockScreenDirector::CreateController(__int64, ILockAppHost**)` | `0x10D80` | Creates and owns the controller and returns its native host; the first argument is a process-lifetime handle. |
+| `LockScreenControllerProxy::CreateController()` | `0x11320` | Builds the proxy's native presentation and controller graph. |
+| `LockScreenControllerProxy::Lock(int)` | `0x26300` | Uses the existing controller and calls `VisualsController::Show(bool, ILogonUIDataContext*, unsigned int)` at `0x26DF0`; `Lock(1)` passes false, `Lock(0)` passes true. |
+| `LockScreenControllerProxy::UpdateCredentialsRequired(int)` | `0x27710` | Needs the attached controller and forwards the credentials state into it. |
+| `LockScreenControllerProxy::SetLogonUIProcessHandle(__int64)` | `0x40980` | Stores LogonUI's process lifetime handle on the live proxy. |
+| `LockScreenDirector::GetController(ILockAppHost**)` | `0x28260` | Returns the director's current host, if any. |
+| `LockScreenControllerImpl::GetLockScreenDirector(ILockScreenDirectorPrivate**)` | `0x15D50` | Gets the ImmersiveShell `IServiceProvider` and queries the director service. |
+
+This explains what the combined lab lacks: it builds its own
+`VisualsController` and calls `Show(false, ...)` without the real director,
+process waiter, LogonUI handle, native host or active controller, so it can
+look right while missing the integrations above. The installed lab's comments
+also record earlier same-build traces (Power/Sleep soft lock uses the live
+controller that Win+L later promotes; credentials-required goes from 0 to 1;
+the controller gets `Lock(1)` then `Lock(0)`). Those are claims in source
+comments; their raw logs were not found.
+
+**The native route.** Native LockController code reaches the director like
+this, which avoids the debug-only `s_directorWeakRefForDebuggingOnly` pointer
+and a second `VisualsController`:
+
+1. `CoCreateInstance` of ImmersiveShell (`C2F03A33-21F5-47FA-B4BB-156362A2F239`,
+   `CLSCTX_LOCAL_SERVER`) for `IServiceProvider`.
+2. `QueryService` with service `6119BCC6-CAC2-4D37-9BBF-76A34697E7FB`
+   (`IID_ILockScreenDirector`) for `ILockScreenDirectorPrivate`
+   (`A2AA05AA-47AF-4B4A-8E77-6CD6EFE35CDA`). `twinui.pcshell.dll`'s
+   `LockScreenDirectorServiceProviderImpl::v_QueryService` checks the same
+   service GUID.
+3. Private director slot 3 is `CreateController`, public director slot 3 is
+   `GetController`; on the returned host, slot 8 is `Lock(int)`, slot 10
+   `UpdateCredentialsRequired(int)` and slot 19 `SetLogonUIProcessHandle`.
+
+**Still unknown.** Which process handle Windows itself passes to
+`CreateController` (the process waiter stores it for
+`RegisterWaitForSingleObject` and closes it on reset, so a caller needs its own
+synchronizable handle and must not close it after the call); whether a
+controller created from an unlocked Explorer session brings up LogonUI and
+LockApp correctly; and a safe credentials policy for a screen that must always
+dismiss. Microsoft documents that third-party apps cannot create a lock screen
+([Windows.ApplicationModel.LockScreen](https://learn.microsoft.com/en-us/uwp/api/windows.applicationmodel.lockscreen?view=winrt-26100)),
+so this route is private and build-specific.
+
+**Rules that follow.** Get the current controller first and call
+`CreateController` only when the director has none; keep unknown session
+states fail-closed; never call `UpdateCredentialsRequired(0)` (it changes
+authentication policy, see S1); do not substitute an overlay or a bare
+`LockWorkStation()` (an earlier lab handoff through it flashed the desktop and
+broke the native presentation, and was rolled back); leave the secure
+Win+L/Ctrl+Alt+Delete path alone. During the audit one malformed DIA2Dump
+`-sym` query crashed that sample helper; no Windows component crashed and no
+setting changed.
 
 ## 5. `local@window-band-preference.wh.cpp` (new, now v0.2.0)
 
