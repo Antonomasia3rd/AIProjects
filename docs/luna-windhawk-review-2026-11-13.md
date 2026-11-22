@@ -491,6 +491,28 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
     availability offset, TabletModeViewManager vtable RVAs and interface
     offsets, the drag interface slots) have to be re-derived per build;
     without them the mod's build gates keep those parts off.
+  - 0.5.2 (untested on those builds): controller layouts for twinui
+    22621.6489 (0x54605963/0x5AB000, PDB 06517E1D-CF71-E47B-F888-FD9CD45B53F7
+    age 1, GetMode 0x4AC90, SetMode 0x3DA7A0) and 22000.3147
+    (0x3D4F3484/0x5AA000, PDB 6B64F818-38A9-3433-99DA-CBB8DB05666B age 1,
+    GetMode 0x8BF70, SetMode 0x3DB470). Both `SetModeInternal(this - 0x68)`
+    refuse mode 1 with 0x8007139F while object+0x2B0 is 0 (26200: +0x2B8),
+    so the availability byte is interface+0x248. Regression check on 26200:
+    0.5.2 loaded 05:20 and still recognised its own layout.
+  - Drags on 22621, still to do: `xxxSysCommand` calls
+    `DelegateMoveSizeToShell` only when
+    `ShouldApplyShellWindowingBehaviorToSysCommand` holds: SC_MOVE or SC_SIZE,
+    `ShellWindowManagement::WindowSubjectToBehavior(pwnd, 0xC)`, a responsive
+    shell management window at pdesk+0x148, `CompositeAppHasForeground`, and
+    `ShellWindowManagement::BehaviorEnabled(pdesk, 4 move / 8 size)`
+    (pdesk+0x150, Windows 10's bits). Only `NtUserEnableShellWindowManagement
+    Behavior(mask, features)` sets them, from a thread with IAM access and
+    with the management window registered (else 0x139F). Nothing in 22621's
+    twinui.dll or twinui.pcshell.dll names or imports it, so the hand-off
+    stays off there; and its receivers (`CApplicationManager::`,
+    `TabletModePositionerManager::OnMoveSizeAttempted`) reach the view
+    manager by service lookup, where the proxy is the stub. Needs a 22621
+    machine to test.
 - **TM13, open.** Tablet Mode starts about 10 s after Explorer (the
   `minimumExplorerAgeMs` safety delay); ExplorerPatcher's Show Desktop button
   stays visible in Tablet Mode. Every `InstallExactHooks` pass and every
