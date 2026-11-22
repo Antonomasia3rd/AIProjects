@@ -9,6 +9,7 @@
 *.user
 *.suo
 *.pdb
+*.obj
 *.sha256
 
 # Build products: ignore every build directory, regardless of project/location.

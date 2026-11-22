@@ -1,4 +1,7 @@
-# Review of the Luna-written Windhawk mod changes
+# Review of the Windhawk mods
+
+Sections 1-5 review the Luna-written changes (November 13 and 22). Section 6
+covers every mod in `legacy/WindhawkMods` (November 22).
 
 Scope: the uncommitted `legacy/WindhawkMods` work produced in the Codex "Luna"
 threads of October 26-31. Method: reading each diff or new file in full,
@@ -332,21 +335,125 @@ all, so the mod does not put a normal window above the lock screen.
   skipped; eight blank rows in a row end the list.
 - `legacy/WindhawkMods/README.md` was updated to describe the new behaviour.
 
+## 6. All mods, November 22
+
+**Builds.** All 27 sources (22 top-level mods, the five `LockScreenWin10`
+variants) compile and link with Windhawk 1.7.3's clang and each header's own
+options under `-Wall -Wextra`, with no warnings after the `window-lock-band`
+cleanup below. `@architecture amd64` (six mods) is accepted by Windhawk; the
+installed LogonUI mods and the official `wobbly-windows` use it.
+
+**Depth.** Read in full or at every hook: the Tablet Mode pair, the audio pair,
+the window-band pair, `four-finger-touch-probe`, `snipping-tool-border-fix`.
+Built only, not re-read in this pass: `always-uiaccess`, `appsfolder-unhide`,
+`center-window-geometry`, `dwm-3d-experiment`, `lockapp-xaml-dumper`,
+`windows-11-lockapp-styler`, `logonui-battery-volume-controls`,
+`logonui-scale`, `mouse-7`, `rhythm-doctor-multiwindow-taskbar`,
+`soft-lock-screen-combined-lab` (deferred), `word-hide-upgrade-your-plan`;
+`ep-colored-running-indicators` and `logonui-tweaks` are sections 1-2.
+
+### Tablet Mode: `windows-10-tablet-mode-restoration` 0.4.3
+
+The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
+
+- **TM1, fixed (0.4.0).** Windows 11's controller enters Tablet Mode without
+  publishing Windows 10's system-wide signal: `WNF_TMCN_ISTABLETMODE` stayed
+  0 and UIViewSettings told an app window "Mouse" while Explorer's
+  `ImmersiveShell\TabletMode` said 1. Publishing 1 (allowed from a normal
+  process) made UIViewSettings answer "Touch" and ExplorerPatcher's taskbar
+  show the Windows 10 Tablet Mode menu with no hook. The mod now publishes the
+  state and the "UserInteractionMode" broadcast on every switch.
+- **TM2, fixed (0.4.0).** The availability write used `+0x250` of whatever
+  QueryService returned; it now needs one of the toggle's symbolized layouts
+  and the in-process controller of that image.
+- **TM3, fixed (0.4.0).** Start was always drawn in Tablet Mode while the mod
+  ran; it now follows the mode Explorer publishes.
+- **TM4, fixed (0.4.1).** "Open new window" appeared twice: with the signal
+  published, Start adds its own entry besides the mod's mapping.
+- **TM5, improved (0.4.2, experimental).** Every edge-layout pass hid all nine
+  edge listeners even in Tablet Mode. Keeping edge 2 shown made the Windows 10
+  top-edge drag work (confirmed by the user).
+- **TM6, fixed (0.4.3).** With the signal published, `TabletModeHelpers::
+  IsTabletMode` answers 1 for every caller, which revives Windows 10 Tablet
+  Mode paths. Resizing a split view crashed Explorer at
+  `XamlLauncher::ShowStartView+0xC2` (null helper at `this+0xA0` on the
+  no-flag-8 branch). The call now takes the flag-8 branch when the helper is
+  missing.
+- **TM7, open.** A mouse press on the shown top-edge listener reaches none of
+  `CEdgeUiInput`'s mouse, raw-input or pointer handlers (the 0.3.x bridge
+  experiments hit the same wall). Needs twinui's input routing compared with a
+  Windows 10 image.
+- **TM8, open.** Other legacy paths the signal revives are untested; TM6 was
+  found by use. The user reports the Windows 10 behaviour is not yet complete.
+- **TM9, open.** The desktop-drag observer runs in every Explorer process, so
+  each event is logged twice.
+
+### Audio: `keep-session-audio-playing` 0.2.0 and `audio-session-mute-observer` 0.6.0
+
+Both target the Audiosrv svchost to stop the session-switch mute.
+`keep-session-audio-playing` hooks one export (`WinStationQueryEnforcementCore`)
+so Audiosrv takes Windows' own multi-session path on Windows 8-11; the
+observer hooks five private functions by RVA on one exact
+`AudioSrvPolicyManager.dll`.
+
+- **AU1, open (merge).** Two mods for one job in the same process; keep the
+  export-based one and fold the observer's passive logging in as an option.
+  Needs a fast-user-switching test, which needs the user's go-ahead.
+- **AU2, open (observer).** It looks for `AudioSrvPolicyManager.dll` once in
+  `Wh_ModInit`. Windhawk injects into a fresh Audiosrv before that DLL loads,
+  so after a reboot or service restart the hooks never install.
+- **AU3, open (doc).** `keep-session-audio-playing` keeps its effect until
+  Audiosrv restarts after the mod is disabled, too; the readme only says so
+  for enabling.
+
+### Window bands: `window-band-preference` 0.2.1 and `window-lock-band` 2.2.0
+
+`window-lock-band` (renamed from `.cpp` to `.wh.cpp`) captures Explorer's IAM
+key and moves existing windows on triggers; `window-band-preference` only
+rewrites the band at creation. Codex compared them on October 27; its
+findings were still in the file.
+
+- **WB1, fixed (high).** An empty process list matched every process, and
+  the default rule is "Locked -> LOCK": with defaults, locking the PC would
+  have put every window above the lock screen. Empty now matches nothing and
+  is logged. (Not installed on this machine.)
+- **WB2, fixed.** Settings changes rebuilt the rule vector on Windhawk's
+  thread while the WinEvent thread iterated it; the rebuild now runs on that
+  thread.
+- **WB3, open (native rule).** The IAM key is captured by synthesizing
+  Win, then Escape, which flashes Start (full screen in Tablet Mode) at every
+  load.
+- **WB4, open.** Queued band changes are keyed by HWND only (stale or reused
+  handles), and a failed `GetWindowBand` baseline is restored as
+  `ZBID_DESKTOP`.
+- **WB5, open (merge).** One mod with a creation-time mode (default) and an
+  opt-in IAM mode would replace both.
+
+### Others
+
+- `four-finger-touch-probe`: a diagnostic that injects touch only on its
+  hotkey and releases contacts on unload; no findings.
+- `snipping-tool-border-fix`: makes `DWMWA_EXTENDED_FRAME_BOUNDS` fail for the
+  whole Snipping Tool process, as documented; no findings.
+- `lockapp-xaml-dumper` and `windows-11-lockapp-styler` exist both at the top
+  level and as `LockScreenWin10/builds` variants (the styler copies are the
+  same size); the LockScreenWin10 tooling generates the latter, so both are
+  kept.
+
 ## What still needs something this review did not have
 
-- A right-click on the ExplorerPatcher taskbar to check the tablet toggle's
-  menu entry (T7), and a disposable matching system for the soft-lock
-  candidate (S3).
+- A disposable matching system for the soft-lock candidate (S3), and a
+  fast-user-switching test for the audio pair (AU1).
 - Images of other Windows builds for E3, T8 and the two Windows 10 BatMeter
-  identities behind L1/L2.
-- Installed November 22 through Windhawk's editor: `explorerpatcher-tablet-mode-toggle`
-  0.4.1 and `window-band-preference` 0.2.1, the latter with its inert default
-  settings (blank target list, pass through), both with logging on. The
-  LogonUI and colored-indicator copies that Windhawk is running are still the
-  pre-review sources; for LogonUI the differences are L1 and L3, neither
-  reachable with the current settings.
-- November 14: computer use was granted for the shell (`explorer.exe`, left
-  click only) and for Windhawk, but Windhawk's UI runs elevated under the same
-  account, so a normal session cannot click or type in it. Installing the
-  reviewed sources is therefore a manual paste and Compile Mod in that UI.
-  The session was stopped before any mod was installed or exercised.
+  identities behind L1/L2 (the VHDX images were mounted on November 22 but
+  not used for these).
+- Installed in Windhawk on November 22: `windows-10-tablet-mode-restoration`
+  0.4.3 (the toggle is removed) and `window-band-preference` 0.2.1 with its
+  inert defaults. The LogonUI and colored-indicator copies Windhawk runs are
+  still the pre-review sources; for LogonUI the differences are L1 and L3,
+  neither reachable with the current settings.
+- Installing works by computer use at click level: open the mod's Details,
+  Edit, replace `C:\ProgramData\Windhawk\EditorWorkspace\mod.wh.cpp`, click
+  Compile Mod, then Exit Editing Mode and put back whatever draft the
+  workspace held. (November 14's note that Windhawk's UI cannot be clicked no
+  longer holds.)

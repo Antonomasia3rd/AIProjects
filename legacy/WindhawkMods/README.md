@@ -4,18 +4,18 @@ Source-only local Windhawk mods and the LockScreenWin10 research project.
 Windhawk manages their settings, loading and compilation; these sources remain
 under `legacy/` rather than the shared AIProjects application runtime.
 
-The 2026-10-26 [LogonUI Tweaks alpha5g candidate](LogonUiTweaksCandidate.md)
-adds a workspace copy of the installed alpha5f source with two audited fixes.
-It is not ready to install or hot-reload; its inherited XAML lifetime issue and
-the native Back restoration remain open. Its dedicated build and inert tests
-are separate from `TestWindhawkMods.cmd`.
+LogonUI Tweaks' candidate notes, build script and inert tests live in
+[LogonUITweaksResources](LogonUITweaksResources/LogonUiTweaksCandidate.md); its
+inherited XAML lifetime issue and the native Back restoration remain open, and
+they are separate from `TestWindhawkMods.cmd`.
 
-The original 2026-10-15 catalog covered 20 `.wh.cpp` files and 16 distinct mod
-IDs. With the alpha5g candidate and Window Band Preference it now lists **22
-files and 18 distinct IDs**.
-Names, versions and declared purposes come from the source headers. This
-metadata review does not verify runtime behavior, Windows build compatibility
-or safe combinations of mods.
+The catalog below lists the **22 top-level mod sources** (22 distinct IDs);
+`LockScreenWin10` adds 5 variant sources and one more ID. Names, versions and
+declared purposes come from the source headers. All 27 sources build with
+Windhawk's compiler (`-Wall -Wextra`, no warnings, November 22). Review
+findings and fixes are in
+[docs/luna-windhawk-review-2026-11-13.md](../../docs/luna-windhawk-review-2026-11-13.md);
+building does not establish runtime behavior or safe combinations of mods.
 
 ## Local mod catalog
 
@@ -23,19 +23,24 @@ or safe combinations of mods.
 | --- | --- | --- | --- |
 | [local@always-uiaccess.wh.cpp](local@always-uiaccess.wh.cpp) | `always-uiaccess` | Always UIAccess · 2.4.3 | Creates or patches allowlisted child processes as UIAccess from selected hook hosts. |
 | [local@appsfolder-unhide-hidden-apps.wh.cpp](local@appsfolder-unhide-hidden-apps.wh.cpp) | `appsfolder-unhide-hidden-apps` | AppsFolder Unhide Hidden Apps · 1.1 | Adds selected hidden AppUserModelIDs to `shell:AppsFolder` enumeration. |
-| [local@center-window-geometry.wh.cpp](local@center-window-geometry.wh.cpp) | `center-window-geometry` | Center Windows + Geometry · 0.1 | Centers new windows and displays position and dimensions while moving or resizing. |
+| [local@audio-session-mute-observer.wh.cpp](local@audio-session-mute-observer.wh.cpp) | `audio-session-mute-observer` | Audio Session Mute Observer / Multi-Session Probe · 0.6.0 | Research probe: observes (and optionally suppresses) Audiosrv's session-switch mute on one exact `AudioSrvPolicyManager.dll` build. Overlaps `keep-session-audio-playing`. |
+| [local@center-window-geometry.wh.cpp](local@center-window-geometry.wh.cpp) | `center-window-geometry` | Center Windows + Geometry · 0.2 | Centers new windows and displays position and dimensions while moving or resizing. |
 | [local@dwm-3d-experiment.wh.cpp](local@dwm-3d-experiment.wh.cpp) | `dwm-3d-experiment` | DWM 3D Transforms · 0.3 | Experiments with older Windows 3D animations through internal DWM visuals. |
-| [local@ep-colored-running-indicators.wh.cpp](local@ep-colored-running-indicators.wh.cpp) | `ep-colored-running-indicators` | Classic taskbar colored running indicators · 0.10 | Customizes per-app running indicators on ExplorerPatcher and selected native classic taskbars. |
+| [local@ep-colored-running-indicators.wh.cpp](local@ep-colored-running-indicators.wh.cpp) | `ep-colored-running-indicators` | Classic taskbar colored running indicators · 0.12 | Customizes per-app running indicators on ExplorerPatcher and selected native classic taskbars. |
+| [local@four-finger-touch-probe.wh.cpp](local@four-finger-touch-probe.wh.cpp) | `four-finger-touch-probe` | Four-Finger Touchscreen Hold Probe · 0.2.0 | Diagnostic: a hotkey injects four touchscreen contacts to test Windows 11's four-finger preview. |
 | [local@keep-session-audio.playing.wh.cpp](local@keep-session-audio.playing.wh.cpp) | `keep-session-audio-playing` | Keep audio playing in switched-away sessions · 0.2.0 | Prevents the previous console session's audio from being muted during user switching. |
 | [local@lockapp-xaml-dumper.wh.cpp](local@lockapp-xaml-dumper.wh.cpp) | `lockapp-xaml-dumper` | LockApp XAML Dumper · 0.5.0 | Records LockApp's XAML tree, properties, geometry and visual states for offline comparison. |
 | [local@logonui-battery-volume-controls.wh.cpp](local@logonui-battery-volume-controls.wh.cpp) | `logonui-battery-volume-controls` | LogonUI Battery & Volume Controls · 1.0.0 | Adds configurable battery and volume controls to sign-in and security screens. |
 | [local@logonui-scale.wh.cpp](local@logonui-scale.wh.cpp) | `logonui-scale` | LogonUI Custom Scale · 1.0.0 | Gives the sign-in screen independent XAML scaling and input-coordinate compensation. |
-| [local@logonui-tweaks.wh.cpp](local@logonui-tweaks.wh.cpp) | `logonui-tweaks` | LogonUI Tweaks · 0.1.0-alpha5g candidate | Adds native-style system-control and user-list tweaks; source candidate with unresolved lifecycle work. |
+| [local@logonui-tweaks.wh.cpp](local@logonui-tweaks.wh.cpp) | `logonui-tweaks` | LogonUI Tweaks · 0.1.0-alpha5h | Adds native-style system-control and user-list tweaks; candidate with unresolved lifecycle work. |
 | [local@mouse-7.wh.cpp](local@mouse-7.wh.cpp) | `mouse-7` | MOUSE-7 — Tablet Mode mouse diagnostic suite · 1.0.16 | Collects Tablet Mode mouse and shell window-management diagnostics. |
+| [local@rhythm-doctor-multiwindow-taskbar.wh.cpp](local@rhythm-doctor-multiwindow-taskbar.wh.cpp) | `rhythm-doctor-multiwindow-taskbar` | Rhythm Doctor multi-window taskbar entries · 0.5.3 | Exposes Rhythm Doctor's auxiliary windows on the taskbar, with an opt-in multi-monitor ownership experiment. |
 | [local@snipping-tool-border-fix.wh.cpp](local@snipping-tool-border-fix.wh.cpp) | `snipping-tool-border-fix` | Snipping Tool Border Fix · 1.0 | Disables extended-frame-bound queries in Snipping Tool to avoid the Smart Crop border issue. |
-| [local@soft-lock-screen-combined-lab.wh.cpp](local@soft-lock-screen-combined-lab.wh.cpp) | `soft-lock-screen-combined-lab` | Soft Lock Screen Combined Lab · 0.3.0 | Experiments with dismissible lock-screen presentation and passive LockApp validation for a specific Windows build. |
+| [local@soft-lock-screen-combined-lab.wh.cpp](local@soft-lock-screen-combined-lab.wh.cpp) | `soft-lock-screen-combined-lab` | Soft Lock Screen Combined Lab · 0.3.53f | Experiments with dismissible lock-screen presentation and passive LockApp validation for a specific Windows build. |
+| [local@soft-lock-screen-native.wh.cpp](local@soft-lock-screen-native.wh.cpp) | `soft-lock-screen-native` | Native Soft Lock Screen Trigger · 0.1.0 | Research candidate: asks Windows' own lock-screen controller for the dismissible lock screen (Ctrl+Shift+L) on one exact build. Deferred; not installed. |
 | [local@window-band-preference.wh.cpp](local@window-band-preference.wh.cpp) | `window-band-preference` | Window Band Preference · 0.2.1 | Replaces the requested ZBID for explicit banded window creation in explicitly listed processes without changing token privileges. |
-| [local@windows-10-tablet-mode-restoration.wh.cpp](local@windows-10-tablet-mode-restoration.wh.cpp) | `windows-10-tablet-mode-restoration` | Windows 10 Tablet Mode restoration · 0.4.2 | Restores surviving Tablet Mode shell, taskbar, Start and app-switch behavior on Windows 11, publishes the system-wide Tablet Mode signal, and switches modes at run time. Includes the former `explorerpatcher-tablet-mode-toggle` (its tray icon and taskbar menu item are opt-in). |
+| [local@window-lock-band.wh.cpp](local@window-lock-band.wh.cpp) | `window-lock-band` | Window Lock Band · 2.2.0 | Moves existing windows of listed processes into a chosen Z-order band on triggers (locked, display off, ...) through Explorer's IAM key. Overlaps `window-band-preference`. |
+| [local@windows-10-tablet-mode-restoration.wh.cpp](local@windows-10-tablet-mode-restoration.wh.cpp) | `windows-10-tablet-mode-restoration` | Windows 10 Tablet Mode restoration · 0.4.3 | Restores surviving Tablet Mode shell, taskbar, Start and app-switch behavior on Windows 11, publishes the system-wide Tablet Mode signal, and switches modes at run time. Includes the former `explorerpatcher-tablet-mode-toggle` (its tray icon and taskbar menu item are opt-in). |
 | [local@windows-11-lockapp-styler.wh.cpp](local@windows-11-lockapp-styler.wh.cpp) | `windows-11-lockapp-styler` | Windows 11 Lock Screen Styler - Windows 10 layout · 1.0.3 | Windows 10 layout variant of the Lock Screen Styler. |
 | [local@word-hide-upgrade-your-plan.wh.cpp](local@word-hide-upgrade-your-plan.wh.cpp) | `word-hide-upgrade-your-plan` | Word - Remove Upgrade button · 1.1.0 | Removes Word's Upgrade button and reclaims its title-bar space. |
 
