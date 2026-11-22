@@ -2,7 +2,7 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.4.5
+// @version         0.4.6
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
@@ -15,6 +15,21 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.4.6: Explorer no longer hangs after the split-view "choose a side"
+prompt. Windows 11's snap groups (TaskGroupManager) update the Alt+Tab and
+Task View data while holding their lock, and that update makes a COM call
+whose wait dispatches sent messages. The next window-arrangement notification
+then re-entered the snap-group code on the same thread and waited on the same
+lock for ever (measured from a dump of the hung Explorer on 26200). Tablet
+Mode's split-view flows send those notifications back to back. An event that
+arrives while another one is being handled on the same thread is now queued
+and delivered as soon as that one returns. This covers every snap-group event
+Explorer raises: window arrangement, split-view joint resize, Snap Assist
+completion, monitor migration, and view and virtual-desktop changes. Windows
+10 had no snap groups; outside Tablet Mode this only changes the order of such
+nested events, which also avoids the same hang there. Exact twinui.pcshell
+build only.
 
 v0.4.5: mouse drags reach Tablet Mode. In 0.4.4 a marked window stopped
 moving with the mouse: on 26200 win32k reports a delegated move only to DWM,
@@ -5272,6 +5287,394 @@ bool InstallStartViewGuardHook() {
     return installed == ARRAYSIZE(hooks);
 }
 
+// ---------------------------------------------------------------------------
+// Snap-group re-entrancy guard (exact 25H2 twinui.pcshell build).
+//
+// Windows 11's snap groups (TaskGroupManager in Windows.Internal.ShellCommon)
+// update the Alt+Tab and Task View data while TaskGroupManager::
+// OnTaskGroupUpdated holds the manager's lock (+0x18) exclusively. That update
+// resolves an agile delegate from another apartment, and the COM wait
+// dispatches sent messages, so the next window-arrangement notification
+// re-enters TaskGroupsComponent on the same thread and waits on the same lock
+// for ever. Measured on 26200 with a dump of the hung Explorer (split view, the
+// "choose a side" prompt): the shell components thread waited in
+// RtlAcquireSRWLockShared under TaskGroupManager::EvaluateWindowForGrouping,
+// nested inside its own OnTaskGroupUpdated. Tablet Mode's split-view flows send
+// these notifications back to back. An event that arrives while another one is
+// being handled on the same thread is queued and delivered, in order, when
+// that one returns, so none is lost and none runs under the lock. Windows 10
+// had no snap groups; outside Tablet Mode this only changes the order of such
+// nested events, which is what avoids the same hang there.
+//
+// Every TaskGroupsComponent method that raises a snap-group event is guarded:
+// window arrangement, split-view joint resize, Snap Assist completion, monitor
+// migration, and application-view and virtual-desktop changes. Any of them can
+// be the outer event whose COM wait lets the next one in.
+using TaskGroupsRefEvent_t = void(__cdecl*)(void* pThis, const void* first,
+                                            const void* args);
+using TaskGroupsViewChanged_t = HRESULT(__cdecl*)(void* pThis, IUnknown* view,
+                                                  int change, IUnknown* extra);
+using TaskGroupsViewEvent_t = HRESULT(__cdecl*)(void* pThis, IUnknown* view);
+TaskGroupsRefEvent_t TaskGroupsComponent_OnWindowArrangementEvent_Original = nullptr;
+TaskGroupsRefEvent_t TaskGroupsComponent_OnArrangedWindowJointResizeCompleted_Original = nullptr;
+TaskGroupsRefEvent_t TaskGroupsComponent_OnGuidedSnapAssistCompletedEvent_Original = nullptr;
+TaskGroupsRefEvent_t TaskGroupsComponent_OnWindowMigrationEvent_Original = nullptr;
+TaskGroupsViewChanged_t TaskGroupsComponent_OnApplicationViewChanged_Original = nullptr;
+TaskGroupsViewEvent_t TaskGroupsComponent_ViewVirtualDesktopChanged_Original = nullptr;
+std::atomic<bool> g_taskGroupsGuardQueued{false};
+std::atomic<DWORD> g_taskGroupsEventThread{0};
+std::atomic<unsigned long> g_taskGroupsQueued{0};
+std::atomic<unsigned long> g_taskGroupsDropped{0};
+// On the validated build the handlers read the dwords at +0x0, +0x8, +0xC and
+// +0x10 of WindowArrangementEventArgs and the dword at +0x0 of
+// ArrangedWindowJointResizeCompletedEventArgs; none of them reads its sender
+// or controller argument.
+constexpr size_t kWindowArrangementArgsBytes = 0x14;
+constexpr size_t kJointResizeArgsBytes = 0x4;
+constexpr size_t kMaxQueuedTaskGroupsEvents = 512;
+void* g_nullTaskGroupsSender = nullptr;
+
+enum class TaskGroupsEventKind {
+    WindowArrangement,
+    JointResizeCompleted,
+    GuidedSnapAssistCompleted,
+    WindowMigration,
+    ApplicationViewChanged,
+    ViewVirtualDesktopChanged,
+};
+
+struct QueuedTaskGroupsEvent {
+    TaskGroupsEventKind kind;
+    void* component;
+    BYTE args[0x18];   // copied event-args struct
+    IUnknown* object;  // view or event-args object, AddRef'd while queued
+    IUnknown* extra;   // OnApplicationViewChanged's last argument, AddRef'd
+    int change;
+};
+// Touched only by the thread recorded in g_taskGroupsEventThread.
+std::vector<QueuedTaskGroupsEvent> g_queuedTaskGroupsEvents;
+
+enum class TaskGroupsEntry { Outermost, Nested, OtherThread };
+
+TaskGroupsEntry EnterTaskGroupsEvent() {
+    const DWORD self = GetCurrentThreadId();
+    DWORD owner = g_taskGroupsEventThread.load(std::memory_order_acquire);
+    if (owner == self) return TaskGroupsEntry::Nested;
+    if (owner == 0 &&
+        g_taskGroupsEventThread.compare_exchange_strong(
+            owner, self, std::memory_order_acq_rel)) {
+        return TaskGroupsEntry::Outermost;
+    }
+    return TaskGroupsEntry::OtherThread;
+}
+
+void ReleaseQueuedTaskGroupsEvent(const QueuedTaskGroupsEvent& event) {
+    if (event.object) event.object->Release();
+    if (event.extra) event.extra->Release();
+}
+
+struct TaskGroupsOwnerScope {
+    ~TaskGroupsOwnerScope() {
+        // Normally empty here. If an exception left events queued, release
+        // them on this thread rather than let another thread deliver them.
+        if (!g_queuedTaskGroupsEvents.empty()) {
+            Wh_Log(L"[tablet-taskgroups] discarding %zu queued snap-group event(s) after an exception",
+                   g_queuedTaskGroupsEvents.size());
+            for (const auto& event : g_queuedTaskGroupsEvents) {
+                ReleaseQueuedTaskGroupsEvent(event);
+            }
+            g_queuedTaskGroupsEvents.clear();
+        }
+        g_taskGroupsEventThread.store(0, std::memory_order_release);
+    }
+};
+
+PCWSTR TaskGroupsEventName(TaskGroupsEventKind kind) {
+    switch (kind) {
+        case TaskGroupsEventKind::WindowArrangement:
+            return L"OnWindowArrangementEvent";
+        case TaskGroupsEventKind::JointResizeCompleted:
+            return L"OnArrangedWindowJointResizeCompleted";
+        case TaskGroupsEventKind::GuidedSnapAssistCompleted:
+            return L"OnGuidedSnapAssistCompletedEvent";
+        case TaskGroupsEventKind::WindowMigration:
+            return L"OnWindowMigrationEvent";
+        case TaskGroupsEventKind::ApplicationViewChanged:
+            return L"OnApplicationViewChanged";
+        case TaskGroupsEventKind::ViewVirtualDesktopChanged:
+            return L"ViewVirtualDesktopChanged";
+    }
+    return L"?";
+}
+
+QueuedTaskGroupsEvent MakeTaskGroupsEvent(TaskGroupsEventKind kind,
+                                          void* component) {
+    QueuedTaskGroupsEvent event{};
+    event.kind = kind;
+    event.component = component;
+    return event;
+}
+
+// Queues an event that arrived inside another one on the owning thread. The
+// references it holds are AddRef'd here and released after delivery.
+void QueueTaskGroupsEvent(const QueuedTaskGroupsEvent& event,
+                          unsigned long detail) {
+    PCWSTR name = TaskGroupsEventName(event.kind);
+    if (g_queuedTaskGroupsEvents.size() >= kMaxQueuedTaskGroupsEvents) {
+        const auto dropped =
+            g_taskGroupsDropped.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (dropped <= 20) {
+            Wh_Log(L"[tablet-taskgroups] %s dropped: %zu events already queued #%lu",
+                   name, g_queuedTaskGroupsEvents.size(), dropped);
+        }
+        return;
+    }
+    if (event.object) event.object->AddRef();
+    if (event.extra) event.extra->AddRef();
+    g_queuedTaskGroupsEvents.push_back(event);
+    const auto n = g_taskGroupsQueued.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 50 || n % 100 == 0) {
+        Wh_Log(L"[tablet-taskgroups] %s(%lu) arrived inside another snap-group event; queued #%lu",
+               name, detail, n);
+    }
+}
+
+void DeliverTaskGroupsEvent(QueuedTaskGroupsEvent& event) {
+    switch (event.kind) {
+        case TaskGroupsEventKind::WindowArrangement:
+            TaskGroupsComponent_OnWindowArrangementEvent_Original(
+                event.component, &g_nullTaskGroupsSender, event.args);
+            break;
+        case TaskGroupsEventKind::JointResizeCompleted:
+            TaskGroupsComponent_OnArrangedWindowJointResizeCompleted_Original(
+                event.component, &g_nullTaskGroupsSender, event.args);
+            break;
+        case TaskGroupsEventKind::GuidedSnapAssistCompleted:
+            // A projected event-args object is one interface pointer.
+            TaskGroupsComponent_OnGuidedSnapAssistCompletedEvent_Original(
+                event.component, &g_nullTaskGroupsSender, &event.object);
+            break;
+        case TaskGroupsEventKind::WindowMigration:
+            TaskGroupsComponent_OnWindowMigrationEvent_Original(
+                event.component, &g_nullTaskGroupsSender, &event.object);
+            break;
+        case TaskGroupsEventKind::ApplicationViewChanged:
+            TaskGroupsComponent_OnApplicationViewChanged_Original(
+                event.component, event.object, event.change, event.extra);
+            break;
+        case TaskGroupsEventKind::ViewVirtualDesktopChanged:
+            TaskGroupsComponent_ViewVirtualDesktopChanged_Original(
+                event.component, event.object);
+            break;
+    }
+    ReleaseQueuedTaskGroupsEvent(event);
+}
+
+void DeliverQueuedTaskGroupsEvents() {
+    size_t delivered = 0;
+    while (!g_queuedTaskGroupsEvents.empty()) {
+        QueuedTaskGroupsEvent event = g_queuedTaskGroupsEvents.front();
+        g_queuedTaskGroupsEvents.erase(g_queuedTaskGroupsEvents.begin());
+        DeliverTaskGroupsEvent(event);
+        ++delivered;
+    }
+    if (delivered && g_taskGroupsQueued.load(std::memory_order_relaxed) <= 200) {
+        Wh_Log(L"[tablet-taskgroups] delivered %zu queued snap-group event(s)",
+               delivered);
+    }
+}
+
+template <typename Run>
+void RunTaskGroupsEventAsOwner(Run&& run) {
+    TaskGroupsOwnerScope owner;
+    run();
+    DeliverQueuedTaskGroupsEvents();
+}
+
+unsigned long TaskGroupsArgsDword(const void* args, size_t offset) {
+    if (!args) return 0;
+    return *reinterpret_cast<const DWORD*>(static_cast<const BYTE*>(args) +
+                                           offset);
+}
+
+IUnknown* TaskGroupsProjectedObject(const void* ref) {
+    return ref ? *static_cast<IUnknown* const*>(ref) : nullptr;
+}
+
+void __cdecl TaskGroupsComponent_OnWindowArrangementEvent_Hook(
+    void* pThis, const void* sender, const void* args) {
+    const TaskGroupsEntry entry = EnterTaskGroupsEvent();
+    if (entry == TaskGroupsEntry::Nested) {
+        auto event =
+            MakeTaskGroupsEvent(TaskGroupsEventKind::WindowArrangement, pThis);
+        if (args) memcpy(event.args, args, kWindowArrangementArgsBytes);
+        QueueTaskGroupsEvent(event, TaskGroupsArgsDword(args, 8));
+        return;
+    }
+    if (entry == TaskGroupsEntry::OtherThread) {
+        TaskGroupsComponent_OnWindowArrangementEvent_Original(pThis, sender, args);
+        return;
+    }
+    RunTaskGroupsEventAsOwner([&] {
+        TaskGroupsComponent_OnWindowArrangementEvent_Original(pThis, sender, args);
+    });
+}
+
+void __cdecl TaskGroupsComponent_OnArrangedWindowJointResizeCompleted_Hook(
+    void* pThis, const void* sender, const void* args) {
+    const TaskGroupsEntry entry = EnterTaskGroupsEvent();
+    if (entry == TaskGroupsEntry::Nested) {
+        auto event =
+            MakeTaskGroupsEvent(TaskGroupsEventKind::JointResizeCompleted, pThis);
+        if (args) memcpy(event.args, args, kJointResizeArgsBytes);
+        QueueTaskGroupsEvent(event, TaskGroupsArgsDword(args, 0));
+        return;
+    }
+    if (entry == TaskGroupsEntry::OtherThread) {
+        TaskGroupsComponent_OnArrangedWindowJointResizeCompleted_Original(
+            pThis, sender, args);
+        return;
+    }
+    RunTaskGroupsEventAsOwner([&] {
+        TaskGroupsComponent_OnArrangedWindowJointResizeCompleted_Original(
+            pThis, sender, args);
+    });
+}
+
+void __cdecl TaskGroupsComponent_OnGuidedSnapAssistCompletedEvent_Hook(
+    void* pThis, const void* controller, const void* args) {
+    const TaskGroupsEntry entry = EnterTaskGroupsEvent();
+    if (entry == TaskGroupsEntry::Nested) {
+        auto event = MakeTaskGroupsEvent(
+            TaskGroupsEventKind::GuidedSnapAssistCompleted, pThis);
+        event.object = TaskGroupsProjectedObject(args);
+        QueueTaskGroupsEvent(event, 0);
+        return;
+    }
+    if (entry == TaskGroupsEntry::OtherThread) {
+        TaskGroupsComponent_OnGuidedSnapAssistCompletedEvent_Original(
+            pThis, controller, args);
+        return;
+    }
+    RunTaskGroupsEventAsOwner([&] {
+        TaskGroupsComponent_OnGuidedSnapAssistCompletedEvent_Original(
+            pThis, controller, args);
+    });
+}
+
+void __cdecl TaskGroupsComponent_OnWindowMigrationEvent_Hook(
+    void* pThis, const void* sender, const void* args) {
+    const TaskGroupsEntry entry = EnterTaskGroupsEvent();
+    if (entry == TaskGroupsEntry::Nested) {
+        auto event =
+            MakeTaskGroupsEvent(TaskGroupsEventKind::WindowMigration, pThis);
+        event.object = TaskGroupsProjectedObject(args);
+        QueueTaskGroupsEvent(event, 0);
+        return;
+    }
+    if (entry == TaskGroupsEntry::OtherThread) {
+        TaskGroupsComponent_OnWindowMigrationEvent_Original(pThis, sender, args);
+        return;
+    }
+    RunTaskGroupsEventAsOwner([&] {
+        TaskGroupsComponent_OnWindowMigrationEvent_Original(pThis, sender, args);
+    });
+}
+
+HRESULT __cdecl TaskGroupsComponent_OnApplicationViewChanged_Hook(
+    void* pThis, IUnknown* view, int change, IUnknown* extra) {
+    const TaskGroupsEntry entry = EnterTaskGroupsEvent();
+    if (entry == TaskGroupsEntry::Nested) {
+        auto event = MakeTaskGroupsEvent(
+            TaskGroupsEventKind::ApplicationViewChanged, pThis);
+        event.object = view;
+        event.extra = extra;
+        event.change = change;
+        QueueTaskGroupsEvent(event, static_cast<unsigned long>(change));
+        return S_OK;
+    }
+    if (entry == TaskGroupsEntry::OtherThread) {
+        return TaskGroupsComponent_OnApplicationViewChanged_Original(
+            pThis, view, change, extra);
+    }
+    HRESULT hr = S_OK;
+    RunTaskGroupsEventAsOwner([&] {
+        hr = TaskGroupsComponent_OnApplicationViewChanged_Original(pThis, view,
+                                                                   change, extra);
+    });
+    return hr;
+}
+
+HRESULT __cdecl TaskGroupsComponent_ViewVirtualDesktopChanged_Hook(
+    void* pThis, IUnknown* view) {
+    const TaskGroupsEntry entry = EnterTaskGroupsEvent();
+    if (entry == TaskGroupsEntry::Nested) {
+        auto event = MakeTaskGroupsEvent(
+            TaskGroupsEventKind::ViewVirtualDesktopChanged, pThis);
+        event.object = view;
+        QueueTaskGroupsEvent(event, 0);
+        return S_OK;
+    }
+    if (entry == TaskGroupsEntry::OtherThread) {
+        return TaskGroupsComponent_ViewVirtualDesktopChanged_Original(pThis, view);
+    }
+    HRESULT hr = S_OK;
+    RunTaskGroupsEventAsOwner([&] {
+        hr = TaskGroupsComponent_ViewVirtualDesktopChanged_Original(pThis, view);
+    });
+    return hr;
+}
+
+bool InstallTaskGroupsReentrancyGuardHooks() {
+    if (g_taskGroupsGuardQueued.load(std::memory_order_acquire)) return true;
+
+    HMODULE pcshell = GetModuleHandleW(L"twinui.pcshell.dll");
+    if (!pcshell) return false;
+
+    if (!IsValidated25H2PcshellLoaded()) {
+        Wh_Log(L"[tablet-taskgroups] snap-group re-entrancy guard not installed: the event layout was measured on another twinui.pcshell.dll build");
+        g_taskGroupsGuardQueued.store(true, std::memory_order_release);
+        return true;
+    }
+
+    g_queuedTaskGroupsEvents.reserve(64);
+    ExactHook hooks[] = {
+        {L"?OnWindowArrangementEvent@TaskGroupsComponent@implementation@TaskGroups@Shell@Internal@Windows@winrt@@AEAAXAEBUIWindowManagementEvents2@WindowManagementEvents@4567@AEBUWindowArrangementEventArgs@94567@@Z",
+         reinterpret_cast<void*>(&TaskGroupsComponent_OnWindowArrangementEvent_Hook),
+         reinterpret_cast<void**>(&TaskGroupsComponent_OnWindowArrangementEvent_Original),
+         L"TaskGroupsComponent::OnWindowArrangementEvent (re-entrancy guard)", false},
+        {L"?OnApplicationViewChanged@TaskGroupsComponent@implementation@TaskGroups@Shell@Internal@Windows@winrt@@UEAAJPEAUIApplicationView@@W4APPLICATION_VIEW_CHANGE@@PEAUIUnknown@@@Z",
+         reinterpret_cast<void*>(&TaskGroupsComponent_OnApplicationViewChanged_Hook),
+         reinterpret_cast<void**>(&TaskGroupsComponent_OnApplicationViewChanged_Original),
+         L"TaskGroupsComponent::OnApplicationViewChanged (re-entrancy guard)", false},
+        {L"?OnArrangedWindowJointResizeCompleted@TaskGroupsComponent@implementation@TaskGroups@Shell@Internal@Windows@winrt@@AEAAXAEBUIWindowManagementEvents2@WindowManagementEvents@4567@AEBUArrangedWindowJointResizeCompletedEventArgs@94567@@Z",
+         reinterpret_cast<void*>(&TaskGroupsComponent_OnArrangedWindowJointResizeCompleted_Hook),
+         reinterpret_cast<void**>(&TaskGroupsComponent_OnArrangedWindowJointResizeCompleted_Original),
+         L"TaskGroupsComponent::OnArrangedWindowJointResizeCompleted (re-entrancy guard)", false},
+        {L"?OnGuidedSnapAssistCompletedEvent@TaskGroupsComponent@implementation@TaskGroups@Shell@Internal@Windows@winrt@@AEAAXAEBUIGuidedSnapAssistController@WindowSnapping@4567@AEBUGuidedSnapAssistCompletedArgs@94567@@Z",
+         reinterpret_cast<void*>(&TaskGroupsComponent_OnGuidedSnapAssistCompletedEvent_Hook),
+         reinterpret_cast<void**>(&TaskGroupsComponent_OnGuidedSnapAssistCompletedEvent_Original),
+         L"TaskGroupsComponent::OnGuidedSnapAssistCompletedEvent (re-entrancy guard)", false},
+        {L"?OnWindowMigrationEvent@TaskGroupsComponent@implementation@TaskGroups@Shell@Internal@Windows@winrt@@AEAAXAEBUIWindowManagementEvents2@WindowManagementEvents@4567@AEBUWindowMigrationEventArgs@94567@@Z",
+         reinterpret_cast<void*>(&TaskGroupsComponent_OnWindowMigrationEvent_Hook),
+         reinterpret_cast<void**>(&TaskGroupsComponent_OnWindowMigrationEvent_Original),
+         L"TaskGroupsComponent::OnWindowMigrationEvent (re-entrancy guard)", false},
+        {L"?ViewVirtualDesktopChanged@TaskGroupsComponent@implementation@TaskGroups@Shell@Internal@Windows@winrt@@UEAAJPEAUIApplicationView@@@Z",
+         reinterpret_cast<void*>(&TaskGroupsComponent_ViewVirtualDesktopChanged_Hook),
+         reinterpret_cast<void**>(&TaskGroupsComponent_ViewVirtualDesktopChanged_Original),
+         L"TaskGroupsComponent::ViewVirtualDesktopChanged (re-entrancy guard)", false},
+    };
+    const size_t installed =
+        InstallExactHooks(pcshell, hooks, ARRAYSIZE(hooks), L"twinui.pcshell.dll");
+    // The hooks are independent; don't retry a partial set.
+    g_taskGroupsGuardQueued.store(true, std::memory_order_release);
+    if (installed != ARRAYSIZE(hooks)) {
+        Wh_Log(L"[tablet-taskgroups] re-entrancy guard hooks installed: %zu of %zu",
+               installed, ARRAYSIZE(hooks));
+    }
+    return installed == ARRAYSIZE(hooks);
+}
+
 // Captures the live TabletModeViewManager for the drag bridge.
 std::atomic<bool> g_dragBridgeHooksQueued{false};
 
@@ -5317,6 +5720,8 @@ bool NeedDeferredPcshellHooks() {
         !g_dragBridgeHooksQueued.load(std::memory_order_acquire);
     const bool needStartGuard =
         !g_startViewGuardQueued.load(std::memory_order_acquire);
+    const bool needTaskGroupsGuard =
+        !g_taskGroupsGuardQueued.load(std::memory_order_acquire);
     const bool needGesture =
         g_traceLegacyTabletWindowGestures.load(std::memory_order_relaxed) &&
         !g_pcshellGestureHooksQueued.load(std::memory_order_acquire);
@@ -5326,8 +5731,8 @@ bool NeedDeferredPcshellHooks() {
     const bool needWindowProfile =
         g_restoreLegacyWindowManagementProfile.load(std::memory_order_relaxed) &&
         !g_pcshellWindowManagementHookQueued.load(std::memory_order_acquire);
-    return needDragBridge || needStartGuard || needGesture || needTitlebar ||
-           needWindowProfile;
+    return needDragBridge || needStartGuard || needTaskGroupsGuard ||
+           needGesture || needTitlebar || needWindowProfile;
 }
 
 bool InstallDeferredPcshellHooksIfReady() {
@@ -5341,6 +5746,10 @@ bool InstallDeferredPcshellHooksIfReady() {
 
     if (!g_startViewGuardQueued.load(std::memory_order_acquire)) {
         InstallStartViewGuardHook();
+    }
+
+    if (!g_taskGroupsGuardQueued.load(std::memory_order_acquire)) {
+        InstallTaskGroupsReentrancyGuardHooks();
     }
 
     if (!g_dragBridgeHooksQueued.load(std::memory_order_acquire)) {
@@ -5907,6 +6316,7 @@ BOOL Wh_ModInit() {
 
     InstallExplorerCompatibilityHooks();
     InstallStartViewGuardHook();
+    InstallTaskGroupsReentrancyGuardHooks();
     InstallTabletDragBridgeHooks();
     InstallTabletWindowGestureTraceHooks();
 
