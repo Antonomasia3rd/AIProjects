@@ -399,7 +399,7 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   vtables); it returns S_OK but shows nothing, because Windows 10's win32k
   also moved the mouse input to Explorer (`AdjustPwndPtiPqForDelegation`).
   Mouse title-bar drags therefore do nothing; the top-edge drag works.
-- **TM11, fixed in 0.4.6, test pending.** The split-view "choose a side"
+- **TM11, fixed in 0.4.6 (confirmed).** The split-view "choose a side"
   prompt for an app that needs attention hung Explorer. A full dump of the
   hung Explorer (16:33, 26200) shows a self-deadlock in Windows 11's snap
   groups on the shell components thread:
@@ -415,8 +415,10 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   thread and delivers it when that one returns, for all six
   `TaskGroupsComponent` raisers (arrangement, joint resize, Snap Assist
   completion, migration, view and virtual-desktop changes). Windows 10 had no
-  snap groups. A second hang at 16:40 left only an AppHang signature, so its
-  cause is unknown.
+  snap groups. Retested by the user at 17:06-17:07 with no hang: the guard
+  queued eight nested `OnWindowArrangementEvent` calls, each of which would
+  have deadlocked, and delivered each 10-270 ms later. A second hang at 16:40,
+  before the fix, left only an AppHang signature, so its cause is unknown.
 - **TM12, open.** Window edges still show the resize cursor (Windows 10 hid it
   in `xxxDWP_SetCursor` with the size bit) and overlap the divider.
 - **TM13, open.** Tablet Mode starts about 10 s after Explorer (the
