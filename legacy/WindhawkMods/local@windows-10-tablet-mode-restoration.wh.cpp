@@ -2,7 +2,7 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.4.0
+// @version         0.4.1
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
@@ -15,6 +15,10 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.4.1: with the Tablet Mode signal published, Start adds its own "Open new
+window" entry, so the OpenNewWindow -> TabletMode_OpenNewWindow mapping now
+applies only while the signal is off. 0.4.0 showed the entry twice.
 
 v0.4.0 merges the separate "Tablet Mode toggle for ExplorerPatcher" mod
 (explorerpatcher-tablet-mode-toggle 0.4.1) into this one; uninstall that mod.
@@ -342,6 +346,7 @@ interfaces are validated only against the builds used during this project.
   $name: Trace TabletMode_OpenNewWindow verb pipeline
 - mapOpenNewWindowToTabletMode: true
   $name: Map OpenNewWindow to TabletMode_OpenNewWindow
+  $description: Used only while "Tell apps when Tablet Mode is on" is off. With that signal published, Start adds its own "Open new window" entry.
 - mapOpenVerbFallbackToTabletMode: false
   $name: Map shell Open fallback to TabletMode_OpenNewWindow
   $description: Leave OFF. Generic Open is not the genuine Tablet Mode command.
@@ -5369,6 +5374,8 @@ std::atomic<bool> g_forceStartPropertiesTabletMode{true};
 std::atomic<bool> g_forceShellModeEventTabletMode{true};
 std::atomic<bool> g_traceVerbPipeline{false};
 std::atomic<bool> g_mapOpenNewWindowToTabletMode{true};
+// Mirrors the Explorer half's publishTabletModeSignal setting.
+std::atomic<bool> g_tabletSignalPublished{true};
 std::atomic<bool> g_mapOpenVerbFallbackToTabletMode{false};
 std::atomic<bool> g_disableDirectLaunchForWin32Tiles{false};
 std::atomic<bool> g_restoreTabletOpenNewWindowIcon{true};
@@ -5480,6 +5487,8 @@ void LoadSettings() {
     g_traceVerbPipeline = Wh_GetIntSetting(L"traceVerbPipeline") != 0;
     g_mapOpenNewWindowToTabletMode =
         Wh_GetIntSetting(L"mapOpenNewWindowToTabletMode") != 0;
+    g_tabletSignalPublished =
+        Wh_GetIntSetting(L"publishTabletModeSignal") != 0;
     g_mapOpenVerbFallbackToTabletMode =
         Wh_GetIntSetting(L"mapOpenVerbFallbackToTabletMode") != 0;
     g_disableDirectLaunchForWin32Tiles =
@@ -5883,9 +5892,14 @@ LookupVerbMetadataByName_Hook(const wchar_t* canonicalName,
                    std::memory_order_relaxed) ? 1 : 0,
                g_currentVerbProducer);
 
+        // With the system-wide Tablet Mode signal published, StartUI adds
+        // its own TabletMode_OpenNewWindow verb; mapping this one as well
+        // showed "Open new window" twice. The mapping only stands in for the
+        // native verb when the signal is not published.
         if (!result && tabletResult &&
             g_mapOpenNewWindowToTabletMode.load(
-                std::memory_order_relaxed)) {
+                std::memory_order_relaxed) &&
+            !g_tabletSignalPublished.load(std::memory_order_relaxed)) {
             if (index) {
                 *index = tabletIndex;
             }
