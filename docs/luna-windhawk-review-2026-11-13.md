@@ -454,6 +454,43 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   before the fix, left only an AppHang signature, so its cause is unknown.
 - **TM12, open.** Window edges still show the resize cursor (Windows 10 hid it
   in `xxxDWP_SetCursor` with the size bit) and overlap the divider.
+- **TM20, older Windows 11 builds: surveyed (November 23), not supported
+  yet.** The newest x64 builds per Winbindex
+  (`winbindex.m417z.com/data/by_filename_compressed/<file>.json.gz`), fetched
+  from Microsoft's symbol server (`<file>/<timestamp %08X><SizeOfImage %x>/`):
+  twinui.pcshell 22000.3079 / 22621.6345, twinui 22000.3147 / 22621.6489,
+  win32kfull 22000.3260 / 22621.7711, dwmredir 22000.2713 / 22621.6630
+  (23H2 shares 22H2's 22621 files). The symbol server's copy of this
+  machine's 26200 twinui.pcshell is byte-identical to the installed file; the
+  22621 copies have the timestamp and size Winbindex lists but other hashes,
+  so anything derived from them must be byte-checked at run time, as the mod
+  already does.
+  - Kernel: 22000's and 22621's `DelegateMoveSizeToShell` is still Windows
+    10's (`ForceCapture` to the desktop's shell window, the shell thread's
+    `TIF_ALLOWFOREGROUNDACTIVATE`, `AdjustPwndPtiPqForDelegation` and
+    `PostInputMessage`, then `NotifyShell::TrackedWindowMoveSizeIntercept`).
+    The DWM-only hand-off (TM19) arrived with 24H2. On 21H2-23H2 a title-bar
+    drag, elevated apps included, needs no DWM relay or catcher.
+  - Explorer: `TabletModeViewManagerProxy::MoveSizeAttempted` is the same
+    `E_NOTIMPL` stub on 22000, 22621 and 26200, so the shell drops the
+    kernel's notification on every Windows 11 build. Support there means
+    routing it to the real `TabletModeViewManager::MoveSizeAttempted` (which
+    0.4.5 reached on 26200), with the input already the shell's.
+  - Names: of the 92 functions the mod hooks or looks up on 26200 (51 in
+    twinui.pcshell, 41 in twinui), 83 have the same decorated name on 22621
+    and 82 on 22000. Missing on both: `CEdgeUiInput::SetVisible` (22621 only;
+    22000 has it), `CEdgeUiInput::Position`, `CEdgeUiInput::_WndProc`,
+    `CEdgeUiManager::_LayoutEdgeUiInputs`, two `TaskGroupsComponent` raisers,
+    pcshell's `SHProcessMessagesUntilEventsEx`,
+    `ViewPresentationMediator::ComputeMaskAndFeaturesForScenarios`, and
+    `CDesktopPositioner::GetChromeConfigurationForView` under its 26200
+    adjustor name. 22000 also lacks `XamlLauncher::ShowStartView` and has
+    other signatures for `VirtualDesktopController::CreateDesktopW` and
+    `MoveDesktop`.
+  - Beyond names, the exact-build constants (controller layouts and the
+    availability offset, TabletModeViewManager vtable RVAs and interface
+    offsets, the drag interface slots) have to be re-derived per build;
+    without them the mod's build gates keep those parts off.
 - **TM13, open.** Tablet Mode starts about 10 s after Explorer (the
   `minimumExplorerAgeMs` safety delay); ExplorerPatcher's Show Desktop button
   stays visible in Tablet Mode. Every `InstallExactHooks` pass and every
