@@ -2,7 +2,7 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.5.2
+// @version         0.5.3
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
@@ -16,6 +16,10 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.5.3: the layout table also knows Windows 11 23H2 22631.6060 (twinui
+10.0.22621.6060; Explorer's file properties show 10.0.22621.3085, the
+version of its .mui file). Same availability byte as 22621.6489. Untested.
 
 v0.5.2: Tablet Mode can turn on on Windows 11 22H2/23H2 (twinui
 10.0.22621.6489) and 21H2 (twinui 10.0.22000.3147). Their controller refuses
@@ -703,6 +707,12 @@ const ControllerPrivateLayout kControllerLayouts[] = {
       {0xF8, 0x88, 0xFD, 0x9C, 0xD4, 0x5B, 0x53, 0xF7}},
      1, 0x0004AC90, 0x003DA7A0, 0x248,
      L"Windows 11 22H2/23H2 / twinui 10.0.22621.6489"},
+    // 22631.6060 install (its twinui.dll.mui still reports 10.0.22621.3085).
+    {0x23866CAB, 0x005A9000,
+     {0xAD21CE02, 0x9C21, 0x488A,
+      {0xA7, 0xF7, 0x88, 0x31, 0x5A, 0xE9, 0xB5, 0x44}},
+     1, 0x0005CEF0, 0x003D8340, 0x248,
+     L"Windows 11 22H2/23H2 / twinui 10.0.22621.6060"},
     {0xF6316973, 0x00517000,
      {0xDA5179B9, 0x6A98, 0xCC5D,
       {0x5C, 0x78, 0x43, 0xBE, 0x1F, 0xD3, 0x87, 0xE5}},
