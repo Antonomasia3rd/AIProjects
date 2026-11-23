@@ -499,13 +499,18 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
     refuse mode 1 with 0x8007139F while object+0x2B0 is 0 (26200: +0x2B8),
     so the availability byte is interface+0x248. Regression check on 26200:
     0.5.2 loaded 05:20 and still recognised its own layout.
-  - 0.5.3 (built, not installed or tested there): the user's 22631.6060 test
-    install has twinui 10.0.22621.6060 (0x23866CAB/0x5A9000, PDB
-    AD21CE02-9C21-488A-A7F7-88315AE9B544 age 1, GetMode 0x5CEF0, SetMode
-    0x3D8340), with the same +0x2B0 check, so interface+0x248. File
-    properties and `FileVersionInfo` show 10.0.22621.3085, which is the
-    version of its `twinui.dll.mui`. The symbol server's copy is
-    byte-identical to the installed file.
+  - 0.5.3, checked November 23 in the user's 22631.6060 VM (clean install,
+    Windhawk 1.7.3, no ExplorerPatcher): Explorer logged "controller layout
+    recognized ... 10.0.22621.6060, availability +0x248", patched the byte
+    0 -> 1, and `SetMode(1, 4)` returned S_OK with `GetMode` then 1. The
+    drag bridge, move/size worker, ShowStartView and snap-group guards
+    logged their build gates and stayed off; Start stays Windows 11's
+    without ExplorerPatcher. That install has twinui 10.0.22621.6060
+    (0x23866CAB/0x5A9000, PDB AD21CE02-9C21-488A-A7F7-88315AE9B544 age 1,
+    GetMode 0x5CEF0, SetMode 0x3D8340), with the same +0x2B0 check, so
+    interface+0x248. File properties and `FileVersionInfo` show
+    10.0.22621.3085, which is the version of its `twinui.dll.mui`. The
+    symbol server's copy is byte-identical to the installed file.
   - Drags on 22621, still to do: `xxxSysCommand` calls
     `DelegateMoveSizeToShell` only when
     `ShouldApplyShellWindowingBehaviorToSysCommand` holds: SC_MOVE or SC_SIZE,
