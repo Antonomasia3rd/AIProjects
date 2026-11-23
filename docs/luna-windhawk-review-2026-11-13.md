@@ -452,8 +452,29 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   queued eight nested `OnWindowArrangementEvent` calls, each of which would
   have deadlocked, and delivered each 10-270 ms later. A second hang at 16:40,
   before the fix, left only an AppHang signature, so its cause is unknown.
-- **TM12, open.** Window edges still show the resize cursor (Windows 10 hid it
-  in `xxxDWP_SetCursor` with the size bit) and overlap the divider.
+- **TM12, side-border resize: fixed in 0.5.4 (confirmed by the user, November
+  23); the edge cursor cannot be restored.** Dragging the side border of a
+  window in split view did nothing on 26200: the kernel took the size
+  (per-window bit 0x4), dwm.exe relayed types 3/4 (WMSZ_LEFT/RIGHT), and the
+  mod dropped them. 22631 does it natively (TM20):
+  `TabletModeViewManager::MoveSizeAttempted(view, 3/4)` ->
+  `ShowAppResizeView(view, type, GetPhysicalCursorPos())` -> `AppResizeView`
+  with a `TabletModeInputHandler` (source 1), released on
+  `ImmersiveDropFeedback`. 26200's `MoveSizeAttempted` is the same (types 3/4
+  call slot 9 of the +0x58 interface and return S_OK whatever it returns);
+  `ShowAppResizeView` refuses a border with no app beside it (E_UNEXPECTED,
+  from `ImmersiveApplicationLayout::ComputeAdjacentDisplayEdges`). 0.5.4 arms
+  the catcher for a relayed side border and asks for the resize at the press;
+  the view manager's thread calls `MoveSizeAttempted` with the drag's input
+  sharing (normal apps) or the catcher's routing (elevated). User: "Seems
+  like it works!"; log 10:42:18 on the elevated Claude window: type 3,
+  resize window 0x131390, 154 routed moves, ended at the button-up. The
+  cursor: 22621's `xxxDWP_SetCursor` checks the shell window (pdesk+0x148),
+  the size bit (pdesk+0x150) and `IsSemiMaximized` /
+  `IsLeftSemiMaximized` / `IsRightSemiMaximized` before showing a sizing
+  cursor; 26200's checks none of them. Each app's DefWindowProc sets that
+  cursor, so hiding it would take code in every app, which the mod does not
+  load (the user rejected `@include *`).
 - **TM20, older Windows 11 builds: surveyed (November 23), not supported
   yet.** The newest x64 builds per Winbindex
   (`winbindex.m417z.com/data/by_filename_compressed/<file>.json.gz`), fetched
@@ -635,7 +656,7 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   window finishes. Compiled by the user 04:50 on November 23; three elevated
   drags right after (Windhawk's editor twice, Claude once) got 17, 113 and 76
   moves, longest gap 16-141 ms, and ended at the release (log). Side borders
-  (types 3/4, split-view resize) are relayed but not acted on yet (TM12).
+  (types 3/4, split-view resize) are acted on since 0.5.4 (TM12).
 - **TM16, implemented in 0.4.8, test pending.** A second display. Windows 10 22H2 allowed Tablet Mode only
   with exactly one display attached to the desktop
   (`TabletModeController::ComputeTabletModeAvailability`:
