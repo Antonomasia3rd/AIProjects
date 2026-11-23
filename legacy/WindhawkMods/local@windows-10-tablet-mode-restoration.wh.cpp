@@ -19,7 +19,9 @@ Merged stable host mod for the Windows 10 Tablet Mode restoration project.
 
 v0.5.3: the layout table also knows Windows 11 23H2 22631.6060 (twinui
 10.0.22621.6060; Explorer's file properties show 10.0.22621.3085, the
-version of its .mui file). Same availability byte as 22621.6489. Untested.
+version of its .mui file). Same availability byte as 22621.6489. Checked in
+a 22631.6060 VM without ExplorerPatcher: the controller enters Tablet Mode
+(SetMode(1) returns S_OK, GetMode reports 1). The 26200-only parts stay off.
 
 v0.5.2: Tablet Mode can turn on on Windows 11 22H2/23H2 (twinui
 10.0.22621.6489) and 21H2 (twinui 10.0.22000.3147). Their controller refuses
