@@ -2,7 +2,7 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.5.3
+// @version         0.5.4
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
@@ -17,7 +17,17 @@
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
 
-v0.5.3: the layout table also knows Windows 11 23H2 22631.6060 (twinui
+v0.5.4: dragging the side border of a window in split view resizes the
+split, as Windows 10 did and 22631 still does. The kernel's size hand-off,
+relayed by dwm.exe, opens the shell's resize view at the press
+(TabletModeViewManager::MoveSizeAttempted -> ShowAppResizeView), which gets
+the input the way title-bar drags do; for elevated apps the drag catcher
+routes it. A side border with no app beside it and the bottom border still
+do nothing, as on Windows 10. Window edges still show the resize cursor:
+Windows 10's kernel hid it for snapped windows, 26200's no longer does, and
+only code inside every app could.
+
+v0.5.3:the layout table also knows Windows 11 23H2 22631.6060 (twinui
 10.0.22621.6060; Explorer's file properties show 10.0.22621.3085, the
 version of its .mui file). Same availability byte as 22621.6489. Checked in
 a 22631.6060 VM without ExplorerPatcher: the controller enters Tablet Mode
@@ -2043,8 +2053,60 @@ void LogDragBridge(const wchar_t* format, ...) {
     Wh_Log(L"[tablet-dragbridge] %s", text);
 }
 
+// TabletModeViewManager::MoveSizeAttempted: 2, 5, 6 and 7 (title bar, top
+// border, top corners) drag the window; 3 and 4 (side borders) resize split
+// view through ShowAppResizeView; the bottom border and corners do nothing.
 bool IsTabletMoveType(int type) {
     return type == 2 || type == 5 || type == 6 || type == 7;
+}
+
+bool IsTabletResizeType(int type) {
+    return type == 3 || type == 4;
+}
+
+// The input handler the shell creates for a drag or a resize view
+// (TabletModeInputHandler, source 1) takes the foreground and the mouse
+// capture in its RuntimeClassInitialize. Windows 10 moved the pressed app's
+// input to the shell for a delegated move or size
+// (AdjustPwndPtiPqForDelegation); here the foreground thread's input queue is
+// shared for that call (see TabletModeInputHandler_RuntimeClassInitialize_Hook).
+// An elevated app shares nothing and goes without the foreground; Explorer's
+// drag catcher routes its input. Returns false when the foreground window is
+// hung, so it cannot block this thread. View manager thread.
+bool BeginBridgedInput(bool shareInput, bool elevated) {
+    const DWORD self = GetCurrentThreadId();
+    const HWND foreground = GetForegroundWindow();
+    const DWORD foregroundThread =
+        foreground ? GetWindowThreadProcessId(foreground, nullptr) : 0;
+    if (shareInput && foregroundThread && foregroundThread != self &&
+        IsHungAppWindow(foreground)) {
+        LogDragBridge(L"foreground %p is not responding; drag not started",
+                      foreground);
+        return false;
+    }
+    g_bridgeSharedInputUsed.store(false);
+    g_bridgeDragWindowFromInit.store(nullptr);
+    g_bridgeShareInputThread.store(
+        shareInput && foregroundThread != self ? foregroundThread : 0);
+    g_bridgeShareInputOwner.store(self);
+    if (elevated) g_dragWithoutForegroundThread.store(self);
+    return true;
+}
+
+// Ends BeginBridgedInput. Returns the window holding the capture for the drag
+// or resize the shell started (its input handler's), or nullptr.
+HWND EndBridgedInput(HRESULT hr, bool* sharedInput) {
+    g_dragWithoutForegroundThread.store(0);
+    g_bridgeShareInputOwner.store(0);
+    g_bridgeShareInputThread.store(0);
+    if (sharedInput) *sharedInput = g_bridgeSharedInputUsed.load();
+    const HWND dragWindow = SUCCEEDED(hr) ? g_bridgeDragWindowFromInit.load() : nullptr;
+    if (dragWindow) {
+        g_dragWindowFinished.store(nullptr, std::memory_order_release);
+        g_lastBridgedDragWindow.store(dragWindow, std::memory_order_release);
+        g_bridgeDragWindow.store(dragWindow, std::memory_order_release);
+    }
+    return dragWindow;
 }
 
 // Runs on the view manager's thread. Starts the drag the top-edge mouse drag
@@ -2082,39 +2144,13 @@ bool StartTabletMoveDrag(void* primary, HWND hwnd, int type, bool shareInput,
     POINT point{};
     GetCursorPos(&point);
 
-    const DWORD self = GetCurrentThreadId();
-    const HWND foreground = GetForegroundWindow();
-    const DWORD foregroundThread =
-        foreground ? GetWindowThreadProcessId(foreground, nullptr) : 0;
-    if (shareInput && foregroundThread && foregroundThread != self &&
-        IsHungAppWindow(foreground)) {
-        LogDragBridge(L"foreground %p is not responding; drag not started",
-                      foreground);
-        return false;
-    }
-
-    // The input handler's RuntimeClassInitialize hook shares the foreground
-    // thread's input queue for the length of that call only.
-    g_bridgeSharedInputUsed.store(false);
-    g_bridgeDragWindowFromInit.store(nullptr);
-    g_bridgeShareInputThread.store(
-        shareInput && foregroundThread != self ? foregroundThread : 0);
-    g_bridgeShareInputOwner.store(self);
-    if (elevated) g_dragWithoutForegroundThread.store(self);
+    if (!BeginBridgedInput(shareInput, elevated)) return false;
     using StartDrag_t = HRESULT(__cdecl*)(void*, POINT);
     auto startDrag = reinterpret_cast<StartDrag_t>(
         (*reinterpret_cast<void***>(dragInterface))[kTabletViewManagerStartDragSlot]);
     const HRESULT hr = startDrag(dragInterface, point);
-    g_dragWithoutForegroundThread.store(0);
-    g_bridgeShareInputOwner.store(0);
-    g_bridgeShareInputThread.store(0);
-    const bool attached = g_bridgeSharedInputUsed.load();
-    const HWND dragWindow = SUCCEEDED(hr) ? g_bridgeDragWindowFromInit.load() : nullptr;
-    if (dragWindow) {
-        g_dragWindowFinished.store(nullptr, std::memory_order_release);
-        g_lastBridgedDragWindow.store(dragWindow, std::memory_order_release);
-        g_bridgeDragWindow.store(dragWindow, std::memory_order_release);
-    }
+    bool attached = false;
+    const HWND dragWindow = EndBridgedInput(hr, &attached);
     const HWND foregroundAfter = GetForegroundWindow();
     LogDragBridge(L"StartDrag hwnd=%p type=%d at (%ld,%ld) %s shared input=%d -> hr=0x%08X; drag window %p, capture after %p, foreground %p thread %lu",
                   hwnd, type, point.x, point.y,
@@ -2266,7 +2302,8 @@ DWORD __cdecl Twinui_SHProcessMessagesUntilEventsEx_Hook(
 }
 
 
-// Runs on the view manager's thread. Returns whether a move drag started.
+// Runs on the view manager's thread. Returns whether a drag or a resize
+// started.
 bool StartTabletDragOnViewManagerThread(HWND hwnd, int type, bool shareInput,
                                         bool elevated) {
     void* primary = g_tabletViewManager.load();
@@ -2314,11 +2351,36 @@ bool StartTabletDragOnViewManagerThread(HWND hwnd, int type, bool shareInput,
     using MoveSizeAttempted_t = HRESULT(__cdecl*)(void*, void*, int);
     auto moveSizeAttempted = reinterpret_cast<MoveSizeAttempted_t>(
         (*reinterpret_cast<void***>(moveSizeInterface))[kTabletViewManagerMoveSizeSlot]);
+    if (!IsTabletResizeType(type)) {
+        hr = moveSizeAttempted(moveSizeInterface, view, type);
+        LogDragBridge(L"MoveSizeAttempted hwnd=%p view=%p type=%d -> hr=0x%08X", hwnd,
+                      view, type, static_cast<unsigned>(hr));
+        view->Release();
+        return false;
+    }
+
+    // A side border. MoveSizeAttempted shows the resize view at the cursor
+    // (ShowAppResizeView, which refuses a border with no app beside it), and
+    // that view takes the input with its own handler, as on 22631, where the
+    // kernel's hand-off starts it.
+    const int button = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+    if (!elevated && !(GetAsyncKeyState(button) & 0x8000)) {
+        LogDragBridge(L"button released before the resize of hwnd=%p started", hwnd);
+        view->Release();
+        return false;
+    }
+    if (!BeginBridgedInput(shareInput, elevated)) {
+        view->Release();
+        return false;
+    }
     hr = moveSizeAttempted(moveSizeInterface, view, type);
-    LogDragBridge(L"MoveSizeAttempted hwnd=%p view=%p type=%d -> hr=0x%08X", hwnd,
-                  view, type, static_cast<unsigned>(hr));
+    bool attached = false;
+    const HWND resizeWindow = EndBridgedInput(hr, &attached);
+    LogDragBridge(L"resize hwnd=%p view=%p type=%d %s shared input=%d -> MoveSizeAttempted hr=0x%08X; resize window %p, capture after %p",
+                  hwnd, view, type, elevated ? L"elevated" : L"shared", attached ? 1 : 0,
+                  static_cast<unsigned>(hr), resizeWindow, GetCapture());
     view->Release();
-    return false;
+    return resizeWindow != nullptr;
 }
 
 LRESULT CALLBACK DragBridgeGetMessageProc(int code, WPARAM wParam, LPARAM lParam) {
@@ -2548,6 +2610,27 @@ void ArmDragCatcher(HWND target, int type, POINT press, bool elevated) {
                   cursor.x, cursor.y);
 }
 
+// Asks the view manager's thread to start the armed catcher's drag or resize.
+void RequestCatcherDrag(POINT screen) {
+    DragCatcher& state = g_dragCatcher;
+    if (!g_dragBridgeMessage || !EnsureViewManagerThreadHook()) {
+        HideDragCatcher(L"view manager thread unavailable");
+        return;
+    }
+    state.requested = true;
+    state.requestedTick = GetTickCount64();
+    // The catcher stays up, and keeps getting the moves, until the drag has
+    // the capture; for an elevated app, until the button goes up.
+    PostThreadMessageW(g_dragBridgeMessageHookThread, g_dragBridgeMessage,
+                       reinterpret_cast<WPARAM>(state.target),
+                       state.type | kDragRequestFromRelay |
+                           (state.elevated ? kDragRequestElevated : 0));
+    LogDragBridge(L"relayed %s from %s hwnd=%p type=%d at (%ld,%ld) sent to thread %lu",
+                  IsTabletResizeType(state.type) ? L"resize" : L"drag",
+                  state.elevated ? L"elevated" : L"normal", state.target, state.type,
+                  screen.x, screen.y, g_dragBridgeMessageHookThread);
+}
+
 void OnRelayedMoveSizeIntercept(HWND hwnd, UINT win32kType, POINT point) {
     static std::atomic<unsigned long> relayed{0};
     const auto n = relayed.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -2568,9 +2651,9 @@ void OnRelayedMoveSizeIntercept(HWND hwnd, UINT win32kType, POINT point) {
         g_bridgeDragWindow.load(std::memory_order_acquire)) {
         return;
     }
-    if (!IsTabletMoveType(type)) {
-        // Side borders (3, 4) resized split view in Windows 10; bottom ones did
-        // nothing. Not restored yet.
+    const bool resize = IsTabletResizeType(type);
+    if (!IsTabletMoveType(type) && !resize) {
+        // The bottom border and corners: MoveSizeAttempted ignores them.
         return;
     }
     // USER hides the async button state from Explorer while an elevated app
@@ -2579,6 +2662,9 @@ void OnRelayedMoveSizeIntercept(HWND hwnd, UINT win32kType, POINT point) {
     if (!elevated && !(GetAsyncKeyState(PrimaryMouseButton()) & 0x8000)) return;
     g_dragBridgePress = DragBridgePress{};
     ArmDragCatcher(root, type, point, elevated);
+    // A side border shows the resize view at the press, as 22631's shell does
+    // when the kernel hands the size over; a drag waits for the cursor to move.
+    if (resize && g_dragCatcher.armed) RequestCatcherDrag(point);
 }
 
 // The drag of an elevated app goes without the foreground and so without an
@@ -2626,21 +2712,7 @@ void OnDragCatcherMouse(UINT message, WPARAM keys) {
         abs(screen.y - state.press.y) <= GetSystemMetrics(SM_CYDRAG)) {
         return;
     }
-    if (!g_dragBridgeMessage || !EnsureViewManagerThreadHook()) {
-        HideDragCatcher(L"view manager thread unavailable");
-        return;
-    }
-    state.requested = true;
-    state.requestedTick = GetTickCount64();
-    // The catcher stays up, and keeps getting the moves, until the drag has
-    // the capture; for an elevated app, until the button goes up.
-    PostThreadMessageW(g_dragBridgeMessageHookThread, g_dragBridgeMessage,
-                       reinterpret_cast<WPARAM>(state.target),
-                       state.type | kDragRequestFromRelay |
-                           (state.elevated ? kDragRequestElevated : 0));
-    LogDragBridge(L"relayed drag from %s hwnd=%p type=%d at (%ld,%ld) sent to thread %lu",
-                  state.elevated ? L"elevated" : L"normal", state.target, state.type,
-                  screen.x, screen.y, g_dragBridgeMessageHookThread);
+    RequestCatcherDrag(screen);
 }
 
 LRESULT CALLBACK DragCatcherWndProc(HWND hwnd, UINT message, WPARAM wParam,
