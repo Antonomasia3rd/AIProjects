@@ -554,12 +554,54 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
     split `JointDivider` resized, and an app launched beside a split got the
     side prompt. So 22621/22631 need only the availability byte; 22000 is
     untested.
-- **TM13, open.** Tablet Mode starts about 10 s after Explorer (the
-  `minimumExplorerAgeMs` safety delay); ExplorerPatcher's Show Desktop button
-  stays visible in Tablet Mode. Every `InstallExactHooks` pass and every
-  `FindPrivateSymbolAddress` call walks a DLL's whole symbol table; 0.5.0
-  folds twinui's four lookups into its hook pass (lookup-only entries).
-  Merging the remaining passes per DLL is the next step.
+- **TM13, startup delay fixed in 0.5.5 (Explorer restarts confirmed by the
+  user, November 23; sign-in untested); ExplorerPatcher's Show Desktop button
+  still open.** Tablet Mode used to start about 11 s after Explorer: the
+  controller started in desktop mode and the mod switched after the
+  `minimumExplorerAgeMs` safety delay.
+  - Windows 10 (19041) chose the mode in
+    `TabletModeController::RuntimeClassInitialize`, before any shell
+    component existed. `CreateShellSessionSubKey(L"TabletModeControllerInitialized",
+    REG_OPTION_VOLATILE, &created)` on the volatile
+    `HKCU\...\Explorer\SessionInfo\<session>` key tells a new session from an
+    Explorer restart. A new session takes "When I sign in"
+    (`GetShellModePreference`, SignInMode), gated by the availability byte
+    (+0x2A8); a restart keeps `TabletModeHelpers::QueryTabletMode`
+    (WNF_TMCN_ISTABLETMODE). Then `PublishWnfStateData(mode)`.
+  - 22000-26200 keep the code but set mode 0 at every sign-in (22621/22631
+    keep an `IsPPIEdition` exception, Surface Hub). 26200's
+    `PerformDelayedInitialization` then forces desktop mode while the
+    availability byte (obj+0x2B8, written only by the constructor) is 0 and
+    the mode is 1 (`ShouldForceDesktopMode` -> `ForceDesktopMode` ->
+    `SetModeInternal(0, 5)`), before `SetWindowManagement`, `SaveMode` and
+    `UpdateHideWallpaperIconsForMode`.
+  - 0.5.5 hooks `RuntimeClassInitialize` and `CreateShellSessionSubKey`
+    (decorated on 26100+, plain on 22000-22631). After the original returns
+    it checks the object (interface at +0x68 whose vtable slots 3/4 are the
+    layout's GetMode/SetMode), sets the availability byte and the mode at
+    +0xC0, and publishes WNF without the UserInteractionMode broadcast; the
+    broadcast and the taskbar refresh follow once the shell is stable. A
+    restart keeps the current mode, as on Windows 10; the setting (labels
+    from 1511's Settings .pri) applies at sign-in. Windhawk injects into a
+    new Explorer 35-156 ms in, before the controller exists; a late load
+    keeps the delayed `SetMode` path. 26100.8328 stays on that path (its
+    controller skips this code behind the RLTM feature gate). An Explorer
+    with no shell window yet loads twinui.pcshell early, so the TM6/TM15
+    `ShowStartView` guard is in place before
+    `TabletModePositioner::InitializeAppLayoutForStartup` runs.
+  - User's restarts, 11:22 and 11:23: mod init at Explorer age 70-523 and
+    35-415 ms; `RuntimeClassInitialize` at 1571 and 1199 ms, "session key
+    already there: an Explorer restart"; the controller started in Tablet
+    Mode at 1574 and 1202 ms (availability 0 -> 1); taskbar refresh about
+    4 s in. User: "seems like it works!"
+  - Every `InstallExactHooks` pass walked a DLL's whole symbol table. 0.5.5
+    reads each DLL once per init (explorer.exe 15,927 symbols, twinui
+    57,734, twinui.pcshell 107,364) into sorted FNV-1a hashes: shell
+    Explorer init 3.46 s -> 0.79 s on a hot load, 0.38-0.45 s at a restart.
+  - Windhawk's log is not running at sign-in, so the mod writes one line
+    about the last shell start to its LocalStorage (`lastShellStart`).
+  - Still open: the Show Desktop button, the sign-in path, and 22000/22621
+    (native start untested there).
 - **TM14, explained.** Chrome on Windows 11 ignores UIViewSettings and checks
   slate mode (`ConvertibleSlateMode`, SM_CONVERTIBLESLATEMODE) instead, so the
   published signal cannot switch its touch layout.
