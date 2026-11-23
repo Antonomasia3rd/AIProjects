@@ -472,10 +472,10 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
     The DWM-only hand-off (TM19) arrived with 24H2. On 21H2-23H2 a title-bar
     drag, elevated apps included, needs no DWM relay or catcher.
   - Explorer: `TabletModeViewManagerProxy::MoveSizeAttempted` is the same
-    `E_NOTIMPL` stub on 22000, 22621 and 26200, so the shell drops the
-    kernel's notification on every Windows 11 build. Support there means
-    routing it to the real `TabletModeViewManager::MoveSizeAttempted` (which
-    0.4.5 reached on 26200), with the input already the shell's.
+    `E_NOTIMPL` stub on 22000, 22621 and 26200, but 22621's notification
+    does not go through it (corrected below: on 22631 it reaches the real
+    `TabletModeViewManager::MoveSizeAttempted`). On 26200 the kernel no
+    longer notifies the shell at all (TM19).
   - Names: of the 92 functions the mod hooks or looks up on 26200 (51 in
     twinui.pcshell, 41 in twinui), 83 have the same decorated name on 22621
     and 82 on 22000. Missing on both: `CEdgeUiInput::SetVisible` (22621 only;
@@ -511,20 +511,28 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
     interface+0x248. File properties and `FileVersionInfo` show
     10.0.22621.3085, which is the version of its `twinui.dll.mui`. The
     symbol server's copy is byte-identical to the installed file.
-  - Drags on 22621, still to do: `xxxSysCommand` calls
+  - Drags on 22621 work natively (checked November 23 on 22631.6060; the
+    earlier "still to do" analysis here was wrong). `xxxSysCommand` calls
     `DelegateMoveSizeToShell` only when
     `ShouldApplyShellWindowingBehaviorToSysCommand` holds: SC_MOVE or SC_SIZE,
     `ShellWindowManagement::WindowSubjectToBehavior(pwnd, 0xC)`, a responsive
     shell management window at pdesk+0x148, `CompositeAppHasForeground`, and
     `ShellWindowManagement::BehaviorEnabled(pdesk, 4 move / 8 size)`
-    (pdesk+0x150, Windows 10's bits). Only `NtUserEnableShellWindowManagement
-    Behavior(mask, features)` sets them, from a thread with IAM access and
-    with the management window registered (else 0x139F). Nothing in 22621's
-    twinui.dll or twinui.pcshell.dll names or imports it, so the hand-off
-    stays off there; and its receivers (`CApplicationManager::`,
-    `TabletModePositionerManager::OnMoveSizeAttempted`) reach the view
-    manager by service lookup, where the proxy is the stub. Needs a 22621
-    machine to test.
+    (pdesk+0x150, Windows 10's bits), which only
+    `NtUserEnableShellWindowManagementBehavior` sets. The earlier search
+    looked only for that win32u name. twinui.pcshell delay-loads user32's
+    unnamed export #2567, `EnableShellWindowManagementBehavior`, which wraps
+    it, and calls it from `ViewPresentationMediator::` and
+    `CPrivilegedTabletModeOperations::EnableShellWindowManagementBehavior`.
+    In the VM, title-bar drags (SC_MOVE 9; an elevated Task Manager
+    included) and border drags (1 and 2) reached
+    `ViewPresentationMediator::OnMoveSizeAttempted` ->
+    `TabletModePositionerManager::OnMoveSizeAttempted` ->
+    `ViewManager::MoveSizeAttempted` (moveSizeType 2, 3, 4), then
+    `ImmersiveDragVisual`, `ShowSnapAssist` or `ShowAppResizeView`; the
+    split `JointDivider` resized, and an app launched beside a split got the
+    side prompt. So 22621/22631 need only the availability byte; 22000 is
+    untested.
 - **TM13, open.** Tablet Mode starts about 10 s after Explorer (the
   `minimumExplorerAgeMs` safety delay); ExplorerPatcher's Show Desktop button
   stays visible in Tablet Mode. Every `InstallExactHooks` pass and every

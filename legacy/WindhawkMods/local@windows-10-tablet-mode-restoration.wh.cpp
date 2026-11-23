@@ -21,17 +21,21 @@ v0.5.3: the layout table also knows Windows 11 23H2 22631.6060 (twinui
 10.0.22621.6060; Explorer's file properties show 10.0.22621.3085, the
 version of its .mui file). Same availability byte as 22621.6489. Checked in
 a 22631.6060 VM without ExplorerPatcher: the controller enters Tablet Mode
-(SetMode(1) returns S_OK, GetMode reports 1). The 26200-only parts stay off.
+(SetMode(1) returns S_OK, GetMode reports 1), and Windows' own Tablet Mode
+window management then works there: new apps open full screen, and
+title-bar drags (elevated apps too), border resizes, the split divider,
+Snap Assist and the side prompt all behave as on Windows 10. 22621's shell
+still switches the kernel's drag hand-off on and receives it, so none of
+the 26200 drag work is needed there; those 26200-only parts stay off.
 
 v0.5.2: Tablet Mode can turn on on Windows 11 22H2/23H2 (twinui
 10.0.22621.6489) and 21H2 (twinui 10.0.22000.3147). Their controller refuses
 Tablet Mode while its availability byte is 0, as 26200's does; the layout
 table now knows that byte for both builds (found from Microsoft's symbol
 server copies through Winbindex). Untested on those builds. The rest of the
-26200 fixes stay off there: they check for the exact 26200 build. Title-bar
-drags on 22621 need more work (its kernel still hands them to the shell the
-Windows 10 way, but nothing in Windows 11's shell switches that on or
-receives it).
+26200 fixes stay off there: they check for the exact 26200 build. (This note
+used to say title-bar drags on 22621 needed more work; they turned out to
+work natively, see v0.5.3.)
 
 v0.5.1: Task View hides its desktop bar in Tablet Mode. Windows 10's Task
 View showed no desktops there (it built its frames without the virtual
