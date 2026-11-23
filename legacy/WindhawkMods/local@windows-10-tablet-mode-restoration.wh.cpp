@@ -2,7 +2,7 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.5.5
+// @version         0.5.6
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
@@ -16,6 +16,42 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.5.6:
+- Title-bar drags of desktop apps: pushing the mouse against the bottom of
+  the screen no longer sends the drag picture back up. The mod's mouse hook
+  passed on where the mouse would have gone before Windows clipped it
+  (y=1080 on a 1080-pixel screen); it now passes on the clipped position,
+  as the real mouse messages Windows 10 delivered were. Elevated apps,
+  whose drags take a different route, were not affected.
+- UWP apps: hovering at the top shows their title bar again, in full
+  screen (Win+Shift+Enter) too. Since 0.5.0 the top-edge listener has
+  Windows 10's empty rectangle, which on 26200 also cut off the shell's
+  title-bar invoker. It gets 26200's 4-pixel strip back while the cursor is
+  at the top of a monitor over a UWP app whose title bar is hidden. Windows
+  10 needed no strip for this and fed the invoker some other way, not found
+  yet. Once the title bar slides down the strip steps aside, so a press
+  reaches the title bar: a press on the strip then went to
+  CTitleBarInvoker::v_ContinueDrag with no drag started and nothing moved.
+- UWP apps: dragging the title bar (down to close, or to a side) and the
+  split-view border now start Tablet Mode's drag and resize, as for desktop
+  apps, instead of nothing or a desktop move. ApplicationFrameHost's frame
+  threads refuse to share their input with Explorer (AttachThreadInput:
+  access denied), so the shell's drag could not take the foreground and
+  gave up; it now starts without it, as an elevated app's drag does, and
+  the mouse hook hands it the moves and the release. A full-screen UWP
+  frame loses its sizing border, and is still treated as an arranged app.
+- Not fixed yet: the taskbar's Back button does not leave a UWP app that
+  has nothing to go back to (Windows 10 then went to the previous app or to
+  Start; desktop apps still do, and a UWP app's own back, such as closing a
+  dialog, works). twinui offers Back to the app first and reads the app's
+  answer; on 26200 the app answers S_OK, "handled", even then, so the
+  system back never runs. The mod logs each Back ([tablet-back]) for the
+  comparison with Windows 10 that is still to be done.
+- Turning the mod off in Tablet Mode leaves Start in desktop mode again.
+  The mod now publishes desktop mode before it switches back, as a normal
+  switch does, instead of after; Start read the old value, kept its
+  full-screen layout, and then lost the mod's hooks.
 
 v0.5.5: the shell starts in Tablet Mode the way Windows 10 started it,
 instead of starting in desktop mode and switching about 11 seconds later.
@@ -32,7 +68,9 @@ switch remains. An Explorer about to become the shell loads
 twinui.pcshell.dll early so the crash and hang guards are in place before
 its Tablet Mode startup code runs. Checked on 26200 with two Explorer
 restarts: the controller started in Tablet Mode about 1.2 seconds after
-Explorer did. The sign-in path is not tested yet. The mod also starts
+Explorer did. After a cold boot Windhawk itself started about 28 seconds
+after Explorer, too late for this, so that sign-in still used the delayed
+switch (about 33 seconds in). The mod also starts
 faster: it reads each DLL's symbols once instead of once per set of hooks
 (3.5 seconds down to under 1). Because Windhawk's log is not open at
 sign-in, the mod keeps one line about the last shell start in its storage
@@ -1754,6 +1792,13 @@ bool SetMoveSizeIntercept(IUnknown* operations, HWND hwnd, bool enable,
     return ok != FALSE;
 }
 
+// A UWP app's frame (ApplicationFrameHost's, or one the shell hosts).
+bool IsUwpFrameWindow(HWND hwnd) {
+    wchar_t cls[64] = L"";
+    return hwnd && GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) &&
+           wcscmp(cls, L"ApplicationFrameWindow") == 0;
+}
+
 // Windows 10 Tablet Mode arranges every resizable, unowned top-level app
 // window (full screen or snapped); dialogs and other owned or fixed-size
 // windows keep floating and keep USER's own move loop.
@@ -1767,10 +1812,13 @@ bool IsTabletArrangedWindow(HWND hwnd) {
 
     const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
     const LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    if ((style & WS_CHILD) || (exStyle & WS_EX_TOOLWINDOW) ||
-        (style & WS_THICKFRAME) == 0) {
-        return false;
-    }
+    if ((style & WS_CHILD) || (exStyle & WS_EX_TOOLWINDOW)) return false;
+    // A UWP app in full screen (Win+Shift+Enter, or its own full-screen mode)
+    // loses its frame's sizing border (CApplicationFrame::_UpdateWindowStyles
+    // replaces the WS_OVERLAPPEDWINDOW bits), but Tablet Mode still arranges
+    // it: a drag of its revealed title bar is Tablet Mode's drag, not USER's
+    // desktop move.
+    if ((style & WS_THICKFRAME) == 0 && !IsUwpFrameWindow(hwnd)) return false;
 
     // The shell's own surfaces (cover window, drag visuals, desktop) are not
     // app windows; File Explorer folder windows can share the shell process.
@@ -3037,6 +3085,207 @@ void EvaluateBridgePress() {
     TryStartBridgedDrag();
 }
 
+// A low-level mouse hook sees where a move would take the cursor before USER
+// clips it: pushing against the bottom of a 1080-pixel screen reports y=1080
+// and beyond. The cursor itself, and every mouse message Windows 10 delivered
+// to the shell's drag, stays on a monitor and inside the cursor clip, so a
+// forwarded move is clipped the same way. (A move past the bottom used to
+// send the drag picture back up, while the real release still closed the
+// app.)
+POINT ClipToCursorArea(POINT point) {
+    RECT clip{};
+    if (GetClipCursor(&clip) && !IsRectEmpty(&clip)) {
+        point.x = std::clamp(point.x, clip.left, clip.right - 1);
+        point.y = std::clamp(point.y, clip.top, clip.bottom - 1);
+    }
+    MONITORINFO monitor{sizeof(monitor)};
+    if (GetMonitorInfoW(MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST),
+                        &monitor)) {
+        point.x = std::clamp(point.x, monitor.rcMonitor.left,
+                             monitor.rcMonitor.right - 1);
+        point.y = std::clamp(point.y, monitor.rcMonitor.top,
+                             monitor.rcMonitor.bottom - 1);
+    }
+    return point;
+}
+
+// ---------------------------------------------------------------------------
+// The top-edge strip over UWP apps. Since 0.5.0 the top-edge listeners
+// (edges 2 and 8) get Windows 10's empty rectangle, so a click on a desktop
+// app's caption buttons at the top pixel rows reaches the app (TM18). On 26200
+// that strip is also the only way the shell's title-bar invoker
+// (CTitleBarInvoker) gets the mouse. Without it, hovering at the top of a UWP
+// app no longer slid its title bar down and a drag from the top no longer
+// started Tablet Mode's drag. A full-screen UWP app's own title bar took the
+// press instead and moved the window as on the desktop. Windows 10 had no
+// strip and fed the invoker some other way, not found yet. So while the
+// cursor is at the top of a monitor over a UWP frame (ApplicationFrameWindow),
+// that monitor's listeners get back the strip 26200's CEdgeUiInput::Position
+// gave them; elsewhere they keep the empty rectangle.
+//
+// Once the invoker has slid the title bar down, the strip steps aside again:
+// a press on it then went to CTitleBarInvoker::v_ContinueDrag with no drag
+// started (E_FAIL) and nothing moved, while a press on the title bar itself is
+// ApplicationFrame's own drag (CTitleBar::_TryToDragFrameWindow, SC_MOVE),
+// which the kernel hands to the shell as for any arranged window, as Windows
+// 10's empty listener let it. (A press on the strip before the title bar is
+// down starts the shell's own top-edge drag, except over a full-screen UWP
+// app, where CEdgeUiManager::MouseDragStart refuses it with E_INVALIDARG.)
+// ---------------------------------------------------------------------------
+struct TopEdgeStrip {
+    HWND listener = nullptr;
+    int edge = -1;
+    RECT strip{};
+};
+SRWLOCK g_topEdgeStripLock = SRWLOCK_INIT;
+TopEdgeStrip g_topEdgeStrips[8];
+std::atomic<size_t> g_topEdgeStripCount{0};  // Written under the lock.
+// The monitor whose listeners show their strip, or null.
+std::atomic<HMONITOR> g_topStripMonitor{nullptr};
+constexpr UINT kDragBridgeTopStrip = WM_APP + 0x45;
+bool g_cursorOverTopStrip = false;  // Bridge thread only.
+// A UWP title bar the shell has slid down, from CTitleBarInvoker::v_Invoke
+// until it is dismissed or the top edge stops observing the mouse.
+std::atomic<bool> g_uwpTitleBarShown{false};
+
+// Listener thread (the title-bar invoker runs there): the title bar is down,
+// so the strip goes before the press that follows reaches it.
+void EmptyTopEdgeStripsNow() {
+    TopEdgeStrip strips[ARRAYSIZE(g_topEdgeStrips)];
+    AcquireSRWLockShared(&g_topEdgeStripLock);
+    const size_t count = g_topEdgeStripCount;
+    std::copy(g_topEdgeStrips, g_topEdgeStrips + count, strips);
+    ReleaseSRWLockShared(&g_topEdgeStripLock);
+    g_topStripMonitor.store(nullptr);
+    for (size_t i = 0; i < count; ++i) {
+        RECT now{};
+        if (!IsWindow(strips[i].listener) ||
+            !GetWindowRect(strips[i].listener, &now) || IsRectEmpty(&now)) {
+            continue;
+        }
+        SetWindowPos(strips[i].listener, nullptr, 0, 0, 0, 0,
+                     SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+    }
+}
+
+void NoteUwpTitleBarShown(bool shown, const wchar_t* from) {
+    const bool was = g_uwpTitleBarShown.exchange(shown);
+    if (shown && !g_topEdgeDragStrip.load(std::memory_order_relaxed)) {
+        EmptyTopEdgeStripsNow();
+    }
+    if (was != shown) {
+        Wh_Log(L"[tablet-edge] UWP title bar %s (%s)%s", shown ? L"shown" : L"gone",
+               from, shown ? L"; the top-edge strip steps aside" : L"");
+    }
+}
+
+// Listener thread (Position and SetVisible run there).
+void RememberTopEdgeStrip(HWND listener, int edge, const RECT& strip) {
+    AcquireSRWLockExclusive(&g_topEdgeStripLock);
+    size_t slot = g_topEdgeStripCount;
+    for (size_t i = 0; i < g_topEdgeStripCount; ++i) {
+        if (g_topEdgeStrips[i].listener == listener) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == g_topEdgeStripCount) {
+        if (g_topEdgeStripCount < ARRAYSIZE(g_topEdgeStrips)) {
+            ++g_topEdgeStripCount;
+        } else {
+            slot = 0;  // A destroyed listener's entry, else the first.
+            for (size_t i = 0; i < g_topEdgeStripCount; ++i) {
+                if (!IsWindow(g_topEdgeStrips[i].listener)) {
+                    slot = i;
+                    break;
+                }
+            }
+        }
+    }
+    g_topEdgeStrips[slot] = {listener, edge, strip};
+    ReleaseSRWLockExclusive(&g_topEdgeStripLock);
+}
+
+bool UwpTopEdgeStripActive() {
+    return !g_topEdgeDragStrip.load(std::memory_order_relaxed) &&
+           g_compatActive.load(std::memory_order_acquire);
+}
+
+// Bridge thread: from its poll, and when the mouse hook sees the cursor reach
+// or leave a strip.
+void UpdateUwpTopEdgeStrip() {
+    if (!UwpTopEdgeStripActive()) {
+        g_topStripMonitor.store(nullptr);
+        g_uwpTitleBarShown.store(false);
+        return;
+    }
+    // Nothing changes while a button is held: a drag that began on the strip,
+    // or anything else the press began, keeps what it started with.
+    if (GetAsyncKeyState(PrimaryMouseButton()) & 0x8000) return;
+
+    TopEdgeStrip strips[ARRAYSIZE(g_topEdgeStrips)];
+    AcquireSRWLockShared(&g_topEdgeStripLock);
+    const size_t count = g_topEdgeStripCount;
+    std::copy(g_topEdgeStrips, g_topEdgeStrips + count, strips);
+    ReleaseSRWLockShared(&g_topEdgeStripLock);
+    if (!count) return;
+
+    POINT cursor{};
+    if (!GetCursorPos(&cursor)) return;
+    HMONITOR wanted = nullptr;
+    // While the title bar is down, presses belong to it.
+    for (size_t i = 0; i < count && !wanted && !g_uwpTitleBarShown.load(); ++i) {
+        const RECT& strip = strips[i].strip;
+        if (!PtInRect(&strip, cursor)) continue;
+        // The app just below the strip, in the cursor's column.
+        const POINT below{cursor.x, strip.bottom};
+        HWND deepest = WindowFromPoint(below);
+        HWND root = deepest ? GetAncestor(deepest, GA_ROOT) : nullptr;
+        if (IsUwpFrameWindow(root)) {
+            wanted = MonitorFromRect(&strip, MONITOR_DEFAULTTONEAREST);
+        }
+    }
+
+    const HMONITOR previous = g_topStripMonitor.exchange(wanted);
+    for (size_t i = 0; i < count; ++i) {
+        const TopEdgeStrip& entry = strips[i];
+        if (!IsWindow(entry.listener)) continue;
+        const bool show =
+            wanted &&
+            MonitorFromRect(&entry.strip, MONITOR_DEFAULTTONEAREST) == wanted;
+        const RECT target = show ? entry.strip : RECT{};
+        RECT now{};
+        if (GetWindowRect(entry.listener, &now) && EqualRect(&now, &target)) {
+            continue;
+        }
+        SetWindowPos(entry.listener, nullptr, target.left, target.top,
+                     target.right - target.left, target.bottom - target.top,
+                     SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE |
+                         SWP_ASYNCWINDOWPOS);
+    }
+    if (previous != wanted) {
+        Wh_Log(L"[tablet-edge] top-edge strip %s at (%ld,%ld)",
+               wanted ? L"shown over a UWP app" : L"emptied again", cursor.x,
+               cursor.y);
+    }
+}
+
+// Bridge thread (the mouse hook runs there).
+void NoteTopEdgeStripMove(POINT point) {
+    if (!UwpTopEdgeStripActive()) return;
+    point = ClipToCursorArea(point);
+    bool over = false;
+    AcquireSRWLockShared(&g_topEdgeStripLock);
+    for (size_t i = 0; i < g_topEdgeStripCount && !over; ++i) {
+        over = PtInRect(&g_topEdgeStrips[i].strip, point) != FALSE;
+    }
+    ReleaseSRWLockShared(&g_topEdgeStripLock);
+    if (over != g_cursorOverTopStrip) {
+        g_cursorOverTopStrip = over;
+        PostThreadMessageW(GetCurrentThreadId(), kDragBridgeTopStrip, 0, 0);
+    }
+}
+
 LRESULT CALLBACK DragBridgeMouseProc(int code, WPARAM wParam, LPARAM lParam) {
     if (code == HC_ACTION) {
         const auto* info = reinterpret_cast<const MSLLHOOKSTRUCT*>(lParam);
@@ -3056,6 +3305,7 @@ LRESULT CALLBACK DragBridgeMouseProc(int code, WPARAM wParam, LPARAM lParam) {
                 }
                 break;
             case WM_MOUSEMOVE:
+                if (!fromPenOrTouch) NoteTopEdgeStripMove(info->pt);
                 // Windows 10 delivered the dragged window's mouse input to the
                 // shell for the whole move. Hand each move to the drag's
                 // window too, in case capture does not route it there.
@@ -3064,8 +3314,9 @@ LRESULT CALLBACK DragBridgeMouseProc(int code, WPARAM wParam, LPARAM lParam) {
                     const ULONGLONG now = GetTickCount64();
                     if (now - g_lastForwardedMoveTick >= kForwardedMoveIntervalMs) {
                         g_lastForwardedMoveTick = now;
+                        const POINT cursor = ClipToCursorArea(info->pt);
                         if (PostMessageW(dragWindow, WM_MOUSEMOVE, MK_LBUTTON,
-                                         MAKELPARAM(info->pt.x, info->pt.y))) {
+                                         MAKELPARAM(cursor.x, cursor.y))) {
                             g_forwardedDragMoves.fetch_add(1, std::memory_order_relaxed);
                         }
                     }
@@ -3079,6 +3330,10 @@ LRESULT CALLBACK DragBridgeMouseProc(int code, WPARAM wParam, LPARAM lParam) {
                 break;
             case WM_LBUTTONUP:
                 press.active = false;
+                // The strip waits for the button (see UpdateUwpTopEdgeStrip).
+                if (UwpTopEdgeStripActive()) {
+                    PostThreadMessageW(GetCurrentThreadId(), kDragBridgeTopStrip, 0, 0);
+                }
                 if (g_topEdgeClick.down && !fromPenOrTouch) {
                     g_topEdgeClick.up = true;
                     g_topEdgeClick.upPoint = info->pt;
@@ -3086,7 +3341,7 @@ LRESULT CALLBACK DragBridgeMouseProc(int code, WPARAM wParam, LPARAM lParam) {
                 }
                 if (HWND dragWindow = g_bridgeDragWindow.exchange(nullptr)) {
                     g_pendingDragRelease.window = dragWindow;
-                    g_pendingDragRelease.point = info->pt;
+                    g_pendingDragRelease.point = ClipToCursorArea(info->pt);
                     g_pendingDragRelease.due = GetTickCount64() + kDragReleaseGraceMs;
                 }
                 break;
@@ -3393,11 +3648,13 @@ DWORD WINAPI TabletDragBridgeThreadProc(void*) {
     bool taskViewHookDone = false;
     ULONGLONG nextTaskViewCheck = 0;
     for (;;) {
-        DWORD timeout = 200;
+        // The UWP top-edge strip is also polled, for when the mouse hook is
+        // not installed yet (it waits for the view manager).
+        DWORD timeout = UwpTopEdgeStripActive() && g_topEdgeStripCount ? 50 : 200;
         if (g_pendingDragRelease.window) {
             const ULONGLONG now = GetTickCount64();
             const ULONGLONG due = g_pendingDragRelease.due;
-            timeout = due > now ? static_cast<DWORD>(std::min<ULONGLONG>(200, due - now))
+            timeout = due > now ? static_cast<DWORD>(std::min<ULONGLONG>(timeout, due - now))
                                 : 0;
         }
         const DWORD wait = MsgWaitForMultipleObjects(1, &g_stopEvent, FALSE, timeout,
@@ -3446,12 +3703,15 @@ DWORD WINAPI TabletDragBridgeThreadProc(void*) {
                 TryStartBridgedDrag();
             } else if (!msg.hwnd && msg.message == kDragBridgeTopEdgeRelease) {
                 DeliverTopEdgeCaptionClick();
+            } else if (!msg.hwnd && msg.message == kDragBridgeTopStrip) {
+                UpdateUwpTopEdgeStrip();
             } else {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
         }
         DeliverPendingDragRelease();
+        UpdateUwpTopEdgeStrip();
     }
 
     if (mouseHook) UnhookWindowsHookEx(mouseHook);
@@ -5147,6 +5407,13 @@ void RestoreControllerState() {
         int current = -1;
         if (SUCCEEDED(controller->GetMode(&current)) && current != originalMode) {
             Wh_Log(L"[tablet] restoring original controller mode %d", originalMode);
+            // As ApplyControllerMode does: StartMenuExperienceHost and the
+            // taskbar read the published state while they handle the
+            // transition SetMode broadcasts. Published only afterwards, Start
+            // still read Tablet Mode, kept its full-screen layout, and lost
+            // its hooks before any later change could correct it.
+            SetCompatActive(originalMode == 1, L"pre-armed for restoring on unload");
+            PublishTabletMode(originalMode == 1);
             HRESULT setHr =
                 controller->SetMode(originalMode, g_modeTrigger.load());
             Wh_Log(L"[tablet] restore SetMode returned 0x%08X",
@@ -5535,8 +5802,15 @@ HRESULT TabletModeInputHandler_RuntimeClassInitialize_Hook(
     if (shareWith) {
         attached = AttachThreadInput(self, shareWith, TRUE) != FALSE;
         if (!attached) {
-            LogDragBridge(L"AttachThreadInput(%lu) failed: %lu", shareWith,
-                          GetLastError());
+            // ApplicationFrameHost's frame threads (UWP apps) refuse to share
+            // their input (ERROR_ACCESS_DENIED), as elevated apps' threads are
+            // out of reach. The drag then starts without the foreground, as an
+            // elevated app's does; the mouse hook hands it the moves and the
+            // release (EndBridgedInput clears this again).
+            const DWORD error = GetLastError();
+            g_dragWithoutForegroundThread.store(self);
+            LogDragBridge(L"AttachThreadInput(%lu) failed: %lu; the drag starts without the foreground",
+                          shareWith, error);
         }
         g_bridgeSharedInputUsed.store(attached);
     }
@@ -5564,14 +5838,16 @@ HRESULT TabletModeInputHandler_RuntimeClassInitialize_Hook(
 
 // TakeForeground is SetForegroundWindow on the handler's own window. For a
 // drag of an elevated app Windows refuses it (see kDragRequestElevated); the
-// drag catcher routes the input instead, so the refusal is not a failure.
+// drag catcher routes the input instead, so the refusal is not a failure. The
+// same holds for an app whose thread refuses to share its input (UWP frames);
+// there the mouse hook hands the drag its input.
 using TabletInputTakeForeground_t = HRESULT(__cdecl*)(void* pThis);
 TabletInputTakeForeground_t TabletModeInputHandler_TakeForeground_Original = nullptr;
 
 HRESULT TabletModeInputHandler_TakeForeground_Hook(void* pThis) {
     const HRESULT hr = TabletModeInputHandler_TakeForeground_Original(pThis);
     if (FAILED(hr) && g_dragWithoutForegroundThread.load() == GetCurrentThreadId()) {
-        LogDragBridge(L"TakeForeground refused (0x%08X) for an elevated app's drag; the drag catcher routes its input",
+        LogDragBridge(L"TakeForeground refused (0x%08X); the drag goes on without the foreground",
                       static_cast<unsigned>(hr));
         return S_OK;
     }
@@ -6132,6 +6408,14 @@ void EmptyTopEdgeListener(void* edgeInput, const wchar_t* from) {
     HWND listener = CEdgeUiInput_GetListenerHwnd(edgeInput);
     RECT rect{};
     if (!listener || !GetWindowRect(listener, &rect) || IsRectEmpty(&rect)) return;
+    // 26200's strip, kept for UWP apps (see UpdateUwpTopEdgeStrip), and left
+    // in place while the cursor is on it over one.
+    RememberTopEdgeStrip(listener, edge, rect);
+    const HMONITOR stripMonitor = g_topStripMonitor.load();
+    if (stripMonitor &&
+        MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) == stripMonitor) {
+        return;
+    }
     SetWindowPos(listener, nullptr, 0, 0, 0, 0,
                  SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
     const auto n = g_edgePositionEmptied.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -6156,6 +6440,17 @@ void CEdgeUiInput_RegisterRawInput_Hook(void* pThis, bool enable) {
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
            GetCurrentThreadId());
     CEdgeUiInput_RegisterRawInput_Original(pThis, enable);
+
+    // The top edge observes the mouse exactly while a title bar it slid down
+    // is showing; when the observation ends, the title bar is gone.
+    int edge = -1;
+    if (pThis && CEdgeUiInput_GetAssignedEdge && UwpTopEdgeStripActive() &&
+        SUCCEEDED(CEdgeUiInput_GetAssignedEdge(
+            static_cast<BYTE*>(pThis) + kEdgeUiInputInterfaceOffset, &edge)) &&
+        (edge == 2 || edge == 8)) {
+        NoteUwpTitleBarShown(enable, enable ? L"top edge observing"
+                                            : L"top edge stopped observing");
+    }
 }
 
 int CEdgeUiManager_IndexFromEdgeInput_Hook(void* pThis, void* edgeInput) {
@@ -6759,6 +7054,10 @@ HRESULT CTitleBarInvoker_v_Invoke_Hook(void* pThis, bool a, POINT point, int raw
     const HRESULT hr = CTitleBarInvoker_v_Invoke_Original(pThis, a, point, rawType);
     Wh_Log(L"[tablet-mouse-winmsg] CTitleBarInvoker::v_Invoke #%lu EXIT hr=0x%08X",
            n, static_cast<unsigned>(hr));
+    // a: 1 slides the title bar down, 0 dismisses it.
+    if (SUCCEEDED(hr) && UwpTopEdgeStripActive()) {
+        NoteUwpTitleBarShown(a, a ? L"invoked" : L"dismissed");
+    }
     return hr;
 }
 
@@ -8182,6 +8481,122 @@ bool InstallTitleBarStartDragServiceTraceHook() {
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// The taskbar's Back button, logged only (investigation open). twinui's
+// BackTracker::InvokeBack first offers Back to a UWP app (its own back, such
+// as closing a dialog); a desktop app goes straight to InvokeSystemBack, the
+// switch to the previous app or to Start. The app's answer arrives as an
+// HRESULT (WinRTInAppBackHandler::AsyncCallResult::Invoke: S_OK -> response
+// 0, "handled"; E_NOTIMPL -> 1; other failures -> 2), and
+// BackTracker::InAppBackResult runs the system back only for a nonzero
+// response while its state (object+0x218: 1 not set up, 2 Tablet Mode, 3
+// desktop, from TabletModeController's TabletModeChanged notification) says
+// Tablet Mode. On 26200 a UWP app with nothing to go back to answers S_OK,
+// so Back never leaves it; Windows 10's app side has not been compared yet.
+// ---------------------------------------------------------------------------
+using BackTrackerTabletModeChanged_t = HRESULT(__cdecl*)(void* listener, int state);
+using BackTrackerInvokeBack_t = HRESULT(__cdecl*)(void* service, int flags);
+using BackTrackerInAppBackResult_t = HRESULT(__cdecl*)(void* notifications,
+                                                       void* view, int response);
+using BackTrackerInvokeSystemBack_t = HRESULT(__cdecl*)(void* object);
+BackTrackerTabletModeChanged_t BackTracker_TabletModeChanged_Original = nullptr;
+BackTrackerInvokeBack_t BackTracker_InvokeBack_Original = nullptr;
+BackTrackerInAppBackResult_t BackTracker_InAppBackResult_Original = nullptr;
+BackTrackerInvokeSystemBack_t BackTracker_InvokeSystemBack_Original = nullptr;
+
+// twinui 26200's BackTracker: IBackComponentService at +0x58,
+// IInAppBackHandlerNotifications at +0x60, ITabletModeChangeListener at +0x68
+// (each method's this adjustment), the state at +0x218.
+constexpr ptrdiff_t kBackTrackerServiceOffset = 0x58;
+constexpr ptrdiff_t kBackTrackerNotificationsOffset = 0x60;
+constexpr ptrdiff_t kBackTrackerListenerOffset = 0x68;
+constexpr ptrdiff_t kBackTrackerStateOffset = 0x218;
+
+// The offsets come from 26200's twinui: the controller layout with the
+// availability byte at interface+0x250 identifies it.
+bool BackTrackerLayoutKnown() {
+    return g_controllerLayout && g_controllerLayout->availabilityOffset == 0x250;
+}
+
+int ReadBackTrackerState(void* object) {
+    if (!object || !BackTrackerLayoutKnown()) return -1;
+    return *reinterpret_cast<volatile int*>(static_cast<BYTE*>(object) +
+                                            kBackTrackerStateOffset);
+}
+
+HRESULT __cdecl BackTracker_TabletModeChanged_Hook(void* listener, int state) {
+    void* object =
+        listener ? static_cast<BYTE*>(listener) - kBackTrackerListenerOffset : nullptr;
+    const int before = ReadBackTrackerState(object);
+    const HRESULT hr = BackTracker_TabletModeChanged_Original(listener, state);
+    Wh_Log(L"[tablet-back] BackTracker::TabletModeChanged(%d) state %d -> %d hr=0x%08X",
+           state, before, ReadBackTrackerState(object), static_cast<unsigned>(hr));
+    return hr;
+}
+
+HRESULT __cdecl BackTracker_InvokeBack_Hook(void* service, int flags) {
+    void* object =
+        service ? static_cast<BYTE*>(service) - kBackTrackerServiceOffset : nullptr;
+    const int state = ReadBackTrackerState(object);
+    const HRESULT hr = BackTracker_InvokeBack_Original(service, flags);
+    Wh_Log(L"[tablet-back] BackTracker::InvokeBack(flags=0x%X) state=%d (Tablet Mode %d) -> 0x%08X",
+           flags, state, g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
+           static_cast<unsigned>(hr));
+    return hr;
+}
+
+HRESULT __cdecl BackTracker_InAppBackResult_Hook(void* notifications, void* view,
+                                                 int response) {
+    void* object = notifications
+                       ? static_cast<BYTE*>(notifications) - kBackTrackerNotificationsOffset
+                       : nullptr;
+    const int state = ReadBackTrackerState(object);
+    const HRESULT hr =
+        BackTracker_InAppBackResult_Original(notifications, view, response);
+    Wh_Log(L"[tablet-back] BackTracker::InAppBackResult(view=%p, response=%d) state=%d -> 0x%08X",
+           view, response, state, static_cast<unsigned>(hr));
+    return hr;
+}
+
+HRESULT __cdecl BackTracker_InvokeSystemBack_Hook(void* object) {
+    const HRESULT hr = BackTracker_InvokeSystemBack_Original(object);
+    Wh_Log(L"[tablet-back] BackTracker::InvokeSystemBack -> 0x%08X",
+           static_cast<unsigned>(hr));
+    return hr;
+}
+
+bool InstallBackTrackerHooks() {
+    HMODULE twinui = g_twinui ? g_twinui : GetModuleHandleW(L"twinui.dll");
+    if (!twinui || !BackTrackerLayoutKnown()) {
+        Wh_Log(L"[tablet-back] BackTracker hooks not installed (twinui %p, layout %s)",
+               twinui, BackTrackerLayoutKnown() ? L"known" : L"not the 26200 one");
+        return false;
+    }
+    ExactHook hooks[] = {
+        {L"?TabletModeChanged@BackTracker@@UEAAJW4_TABLETMODESTATE@@@Z",
+         reinterpret_cast<void*>(&BackTracker_TabletModeChanged_Hook),
+         reinterpret_cast<void**>(&BackTracker_TabletModeChanged_Original),
+         L"BackTracker::TabletModeChanged", false},
+        {L"?InvokeBack@BackTracker@@UEAAJW4BACK_INVOKE_FLAGS@@@Z",
+         reinterpret_cast<void*>(&BackTracker_InvokeBack_Hook),
+         reinterpret_cast<void**>(&BackTracker_InvokeBack_Original),
+         L"BackTracker::InvokeBack", false},
+        {L"?InAppBackResult@BackTracker@@UEAAJPEAUIApplicationView@@W4InAppBackResponse@@@Z",
+         reinterpret_cast<void*>(&BackTracker_InAppBackResult_Hook),
+         reinterpret_cast<void**>(&BackTracker_InAppBackResult_Original),
+         L"BackTracker::InAppBackResult", false},
+        {L"?InvokeSystemBack@BackTracker@@AEAAJXZ",
+         reinterpret_cast<void*>(&BackTracker_InvokeSystemBack_Hook),
+         reinterpret_cast<void**>(&BackTracker_InvokeSystemBack_Original),
+         L"BackTracker::InvokeSystemBack", false},
+    };
+    const size_t installed =
+        InstallExactHooks(twinui, hooks, ARRAYSIZE(hooks), L"twinui.dll");
+    Wh_Log(L"[tablet-back] installed %zu/%zu BackTracker hooks", installed,
+           ARRAYSIZE(hooks));
+    return installed == ARRAYSIZE(hooks);
+}
+
 bool InstallTwinuiEdgeInputTraceHooks() {
     const bool trace = g_traceLegacyTabletWindowGestures.load(std::memory_order_relaxed);
     const bool gate = g_restoreLegacyEdgeSwipeGate.load(std::memory_order_relaxed);
@@ -8675,6 +9090,7 @@ BOOL Wh_ModInit() {
     InstallTabletWindowGestureTraceHooks();
 
     InstallTwinuiEdgeInputTraceHooks();
+    InstallBackTrackerHooks();
     InstallTwinuiShellWaitTraceHook();
     InstallTitleBarStartDragServiceTraceHook();
     InstallTabletTitlebarOverlayHooks();

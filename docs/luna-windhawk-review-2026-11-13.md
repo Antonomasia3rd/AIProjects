@@ -602,6 +602,85 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
     about the last shell start to its LocalStorage (`lastShellStart`).
   - Still open: the Show Desktop button, the sign-in path, and 22000/22621
     (native start untested there).
+  - Cold boot, November 23 12:56: Windhawk's own processes started about
+    28 s after Explorer, so the mod initialized at Explorer age 29.3 s,
+    after the controller, and that sign-in used the delayed switch (33 s;
+    `lastShellStart` recorded it). The native start helps only when
+    Windhawk is already running, as for an Explorer restart.
+- **TM21, desktop-app drags pushed against the bottom edge: fixed in 0.5.6
+  (confirmed by the user, November 23).** Pushing the mouse past the bottom
+  of the screen during a title-bar drag of a non-elevated app sent the drag
+  picture back up, while the release still closed the app. Nearly every move
+  of a shared-input drag comes from the bridge's low-level mouse hook (TM10),
+  which forwarded `MSLLHOOKSTRUCT.pt`, the position before USER clips the
+  cursor (y=1080 on a 1080-pixel screen). Elevated apps' drags take the
+  catcher's clipped positions and were unaffected. 0.5.6 clips forwarded
+  moves and the fallback release to `GetClipCursor` and the nearest monitor.
+- **TM22, UWP apps at the top edge: fixed in 0.5.6 (drags, resizes and hover
+  confirmed by the user, November 23).** Since 0.5.0 (TM18) the top-edge
+  listeners (edges 2 and 8) had Windows 10's empty rectangle. On 26200 that
+  cut the shell's `CTitleBarInvoker` off from the mouse: the log shows no
+  title-bar invoker input from then until the fix. Hovering at the top of a
+  UWP app no longer slid its title bar down, a drag from the top did nothing,
+  and a full-screen UWP app's own title bar moved the window as a desktop
+  drag. How Windows 10 fed the invoker with an empty listener was not found
+  (its `CEdgeUiInput::ForwardMessage` caller is unknown).
+  - 0.5.6 gives the listeners back 26200's strip (`Position`'s
+    (15,0)-(1920,4)) while the cursor is on it over an
+    `ApplicationFrameWindow`. The bridge thread decides from the mouse
+    hook's band transitions and a 50 ms poll.
+  - Once `CTitleBarInvoker::v_Invoke(1)` slides the title bar down, the
+    strip steps aside until the top edge's raw-input observation ends
+    (`_RegisterRawInput(false)`, edge 2 or 8). A press on the strip then
+    went to `v_ContinueDrag` with no drag started (E_FAIL) and was
+    cancelled; a press on the title bar itself is ApplicationFrame's
+    `CTitleBar::_TryToDragFrameWindow`, `WM_SYSCOMMAND` SC_MOVE, which the
+    kernel hands to the shell (TM19).
+  - That hand-off then failed: `AttachThreadInput` to the frame's
+    ApplicationFrameHost thread returns ERROR_ACCESS_DENIED, so the input
+    handler's `TakeForeground` failed and `StartDrag` /
+    `ShowAppResizeView` returned E_UNEXPECTED. Split-view border resizes
+    of UWP apps failed the same way. When the attach is refused, the drag
+    or resize now starts without the foreground, as an elevated app's
+    does, and the mouse hook supplies the moves and the release.
+  - A full-screen UWP frame (Win+Shift+Enter) loses its
+    `WS_OVERLAPPEDWINDOW` bits (`CApplicationFrame::_UpdateWindowStyles`)
+    and was left unmarked, hence the desktop move; `ApplicationFrameWindow`
+    now stays marked without `WS_THICKFRAME`. Without the strip, full
+    screen showed no title bar on hover (only `v_Invoke` with rawType 4,
+    which revealed nothing), so full-screen frames keep the strip. A quick
+    press on it before the reveal is refused there
+    (`CEdgeUiManager::MouseDragStart` E_INVALIDARG); after the reveal the
+    title bar drags.
+- **TM23, Start left in Tablet Mode after disabling the mod: fixed in 0.5.6
+  (order checked in the log; not yet seen by the user).** Since at least
+  0.4.4, `RestoreControllerState` called `SetMode(0)` before it published
+  `tabletModeActive=0`, while StartMenuExperienceHost's forced
+  `IsTabletMode` read that value during the transition: Start kept its
+  full-screen layout and lost the hooks before any later change. The unload
+  now pre-arms and publishes first, as `ApplyControllerMode` does (log
+  17:53:13: published 0, then `SetMode` returned S_OK).
+- **TM24, taskbar Back on UWP apps: open.** Back does not leave a UWP app
+  with nothing to go back to; desktop apps still go to the previous app or
+  Start, and a UWP app's own back (closing a Calculator dialog) works.
+  - twinui's `BackTracker::InvokeBack` asks a UWP view first. Its answer
+    comes back through `CTaskWindow::TryInvokeBack`'s handler (the view's
+    `Handled` flag: true -> S_OK, false -> E_FAIL), then
+    `WinRTInAppBackHandler::AsyncCallResult::Invoke` (S_OK -> 0, E_NOTIMPL
+    -> 1, other -> 2). `BackTracker::InAppBackResult` runs
+    `InvokeSystemBack` only for a nonzero answer while its state
+    (object+0x218) is 2, Tablet Mode.
+  - Logged 17:54: state 2, `InAppBackResult(response=0)` about 1 ms after
+    each `InvokeBack`, for Settings and Calculator, so no system back.
+    `BackTracker` does receive `TabletModeChanged(1)` (state 3 -> 2).
+  - Windows 10 (19041) has the same shell side: the `AsyncCallResult`
+    mapping, `s_TryBack`, `CTaskWindow`'s handler lambda, the window
+    wrapper's `v_TryBack` broker call and `OnBackComplete(bool)`, and
+    Windows.UI's `CCoreWindowSite::InvokeBackNavigation` raising the
+    handled flag as an event. So on 26200 the app side reports "handled"
+    even at a first page; where that value is set (the broker call's
+    `IAsyncOperation<bool>`, app process) is not traced yet. 0.5.6 logs
+    each Back (`[tablet-back]`).
 - **TM14, explained.** Chrome on Windows 11 ignores UIViewSettings and checks
   slate mode (`ConvertibleSlateMode`, SM_CONVERTIBLESLATEMODE) instead, so the
   published signal cannot switch its touch layout.
