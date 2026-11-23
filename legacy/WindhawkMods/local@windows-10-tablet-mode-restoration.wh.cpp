@@ -2,7 +2,7 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.5.4
+// @version         0.5.5
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
@@ -16,6 +16,27 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.5.5: the shell starts in Tablet Mode the way Windows 10 started it,
+instead of starting in desktop mode and switching about 11 seconds later.
+Windows 10's Tablet Mode controller chose the mode inside its own
+initialization, before any part of the shell existed: at sign-in from "When
+I sign in", after an Explorer restart the mode Explorer had. Windows 11
+still has that code but always picks desktop mode at sign-in. The mod now
+makes Windows 10's choice at that point (TabletModeController::
+RuntimeClassInitialize, on 22000, 22621/22631 and 26200), so the taskbar,
+Start and windows come up in Tablet Mode directly. Restarting Explorer now
+keeps the current mode, as on Windows 10; the setting applies at sign-in
+and when the mod loads into a running Explorer, where the old delayed
+switch remains. An Explorer about to become the shell loads
+twinui.pcshell.dll early so the crash and hang guards are in place before
+its Tablet Mode startup code runs. Checked on 26200 with two Explorer
+restarts: the controller started in Tablet Mode about 1.2 seconds after
+Explorer did. The sign-in path is not tested yet. The mod also starts
+faster: it reads each DLL's symbols once instead of once per set of hooks
+(3.5 seconds down to under 1). Because Windhawk's log is not open at
+sign-in, the mod keeps one line about the last shell start in its storage
+(lastShellStart).
 
 v0.5.4: dragging the side border of a window in split view resizes the
 split, as Windows 10 did and 22631 still does. The kernel's size hand-off,
@@ -340,12 +361,12 @@ interfaces are validated only against the builds used during this project.
 // ==WindhawkModSettings==
 /*
 - startMode: tablet
-  $name: When Explorer starts
-  $description: The mode Explorer switches to when it starts or this mod loads.
+  $name: When I sign in
+  $description: Windows 10's sign-in setting (these three choices are Windows 10 1511's). At sign-in the shell starts in this mode, as on Windows 10, with no switch after it has loaded; restarting Explorer keeps the mode it had. Also applied when this mod loads into a running Explorer.
   $options:
-  - tablet: Switch to Tablet Mode
-  - desktop: Stay in desktop mode
-  - last: Use the mode from last time
+  - tablet: Automatically switch to tablet mode
+  - desktop: Go to the desktop
+  - last: Remember what I used last
 - oneDisplayOnly: true
   $name: Leave Tablet Mode while more than one display is connected
   $description: Windows 10 behaviour. Windows 10 allowed Tablet Mode only with one display (Duplicate counts as one) - extending to another display switched to desktop mode with the notification "You've exited tablet mode" (shown at most six times), and disconnecting it switched back to Tablet Mode. Windows 11's controller no longer does this.
@@ -363,7 +384,7 @@ interfaces are validated only against the builds used during this project.
   $description: Build-specific. Required on the tested Windows build where TabletModeController reports Tablet Mode unavailable.
 - minimumExplorerAgeMs: 10000
   $name: Minimum Explorer age before the real mode transition (ms)
-  $description: Prevents the real mode-change broadcast from reaching twinui.pcshell listeners before their internal objects are initialized.
+  $description: Only when the mode has to be switched in a fresh Explorer, because its Tablet Mode controller started before this mod loaded. Prevents the real mode-change broadcast from reaching twinui.pcshell listeners before their internal objects are initialized. A controller that starts in the mode itself, as on Windows 10, needs no switch and no wait.
 - shellStableMs: 1500
   $name: Additional shell-stable time before transition (ms)
 - startupDelayMs: 500
@@ -692,6 +713,13 @@ struct ControllerPrivateLayout {
     uintptr_t setModeRva;
     ptrdiff_t availabilityOffset;
     PCWSTR description;
+    // TabletModeController::RuntimeClassInitialize still has Windows 10's
+    // shape on this build (checked by disassembly): the mode at object +0xC0,
+    // ITabletModeController at object +0x68, and the session key
+    // "TabletModeControllerInitialized" telling a sign-in from an Explorer
+    // restart. The startup mode can then be chosen there, as Windows 10 did
+    // (ChooseControllerStartupMode). Windows 10 makes that choice itself.
+    bool nativeStartup;
 };
 
 const ControllerPrivateLayout kControllerLayouts[] = {
@@ -699,17 +727,17 @@ const ControllerPrivateLayout kControllerLayouts[] = {
      {0xF3A10074, 0xE913, 0x4D49,
       {0x89, 0x44, 0xBE, 0xF7, 0x68, 0x60, 0xC1, 0x2E}},
      1, 0x000625F0, 0x000303D0, 0x2A0,
-     L"Windows 10 1511 / twinui 10.0.10586.0"},
+     L"Windows 10 1511 / twinui 10.0.10586.0", false},
     {0x87FD012A, 0x006AB000,
      {0x5EE08652, 0xFE57, 0x6C43,
       {0x57, 0x6A, 0x79, 0x23, 0x7A, 0x4F, 0x0A, 0x4B}},
      1, 0x00088A00, 0x003D0AF0, 0x230,
-     L"Windows 10 1809 / twinui 10.0.17763.1"},
+     L"Windows 10 1809 / twinui 10.0.17763.1", false},
     {0x15FB3EA7, 0x0061B000,
      {0xF8BC0855, 0x7F2F, 0xC0C9,
       {0x21, 0x66, 0x01, 0xE9, 0xE3, 0xB6, 0x28, 0x4A}},
      1, 0x0008C090, 0x003D9D70, 0x240,
-     L"Windows 10 22H2 / twinui 10.0.19041.3636"},
+     L"Windows 10 22H2 / twinui 10.0.19041.3636", false},
     // Windows 11 21H2 and 22H2/23H2 (Winbindex, Microsoft's symbol server):
     // SetMode -> SetModeInternal(this - 0x68) refuses Tablet Mode with
     // 0x8007139F while object+0x2B0 is 0, as 26200 does with object+0x2B8.
@@ -717,29 +745,35 @@ const ControllerPrivateLayout kControllerLayouts[] = {
      {0x6B64F818, 0x38A9, 0x3433,
       {0x99, 0xDA, 0xCB, 0xB8, 0xDB, 0x05, 0x66, 0x6B}},
      1, 0x0008BF70, 0x003DB470, 0x248,
-     L"Windows 11 21H2 / twinui 10.0.22000.3147"},
+     L"Windows 11 21H2 / twinui 10.0.22000.3147", true},
     {0x54605963, 0x005AB000,
      {0x06517E1D, 0xCF71, 0xE47B,
       {0xF8, 0x88, 0xFD, 0x9C, 0xD4, 0x5B, 0x53, 0xF7}},
      1, 0x0004AC90, 0x003DA7A0, 0x248,
-     L"Windows 11 22H2/23H2 / twinui 10.0.22621.6489"},
+     L"Windows 11 22H2/23H2 / twinui 10.0.22621.6489", true},
     // 22631.6060 install (its twinui.dll.mui still reports 10.0.22621.3085).
     {0x23866CAB, 0x005A9000,
      {0xAD21CE02, 0x9C21, 0x488A,
       {0xA7, 0xF7, 0x88, 0x31, 0x5A, 0xE9, 0xB5, 0x44}},
      1, 0x0005CEF0, 0x003D8340, 0x248,
-     L"Windows 11 22H2/23H2 / twinui 10.0.22621.6060"},
+     L"Windows 11 22H2/23H2 / twinui 10.0.22621.6060", true},
     {0xF6316973, 0x00517000,
      {0xDA5179B9, 0x6A98, 0xCC5D,
       {0x5C, 0x78, 0x43, 0xBE, 0x1F, 0xD3, 0x87, 0xE5}},
      1, 0x000C3E40, 0x00356990, 0x258,
-     L"Windows 11 25H2 VHDX / twinui 10.0.26100.8328"},
+     // Its RuntimeClassInitialize skips the whole mode setup while the
+     // RLTM feature is enabled, which the startup choice does not handle.
+     L"Windows 11 25H2 VHDX / twinui 10.0.26100.8328", false},
     {0x7827BEC5, 0x004FD000,
      {0x703B71F3, 0x6094, 0x508A,
       {0x2C, 0x32, 0x63, 0x4A, 0x12, 0xCB, 0x2D, 0xBC}},
      1, 0x000C96A0, 0x00346E20, 0x250,
-     L"Windows 11 25H2 / twinui 10.0.26100.1"},
+     L"Windows 11 25H2 / twinui 10.0.26100.1", true},
 };
+
+// Object offsets shared by every layout marked nativeStartup.
+constexpr ptrdiff_t kControllerInterfaceOffset = 0x68;
+constexpr ptrdiff_t kControllerModeOffset = 0xC0;
 
 constexpr int kStartModeDesktop = 0;
 constexpr int kStartModeTablet = 1;
@@ -930,6 +964,25 @@ std::atomic<int> g_originalMode{-1};
 std::atomic<int> g_originalAvailability{-1};
 std::atomic<bool> g_changedMode{false};
 std::atomic<bool> g_leftAvailabilityForced{false};
+
+// The mode the controller started in when the mod chose it inside the
+// controller's own initialization, as Windows 10 did
+// (ChooseControllerStartupMode); -1 when the controller had started before the
+// mod's hook, or the build has no such choice, so the controller thread
+// switches modes the usual way.
+std::atomic<int> g_nativeStartupMode{-1};
+// That choice left Tablet Mode for the one-display rule, with this many
+// displays; the controller thread takes them over as its own state.
+std::atomic<bool> g_nativeStartupLeftForDisplays{false};
+std::atomic<int> g_nativeStartupDisplays{-1};
+// twinui.pcshell.dll loaded by the mod for a shell that was about to start.
+HMODULE g_pcshellLoadedForStartup = nullptr;
+// Explorer's age when Wh_ModInit began and ended (~0 if unknown).
+ULONGLONG g_modInitStartAgeMs = ~0ULL;
+ULONGLONG g_modInitEndAgeMs = ~0ULL;
+// How the last shell start went, kept in the mod's storage so it can be read
+// after a sign-in, before any log viewer runs.
+constexpr wchar_t kLastShellStartValue[] = L"lastShellStart";
 
 // Toggle requests from the optional tray icon and taskbar menu item.
 HANDLE g_toggleEvent = nullptr;
@@ -1483,6 +1536,21 @@ ULONGLONG GetCurrentProcessAgeMs() {
     return (current.QuadPart - created.QuadPart) / 10000ULL;
 }
 
+void RecordShellStart(PCWSTR what) {
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    wchar_t text[600];
+    if (swprintf_s(text, ARRAYSIZE(text),
+                   L"%04u-%02u-%02u %02u:%02u:%02u explorer.exe PID %lu, mod init at age %llu-%llu ms: %s",
+                   now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute,
+                   now.wSecond, GetCurrentProcessId(),
+                   static_cast<unsigned long long>(g_modInitStartAgeMs),
+                   static_cast<unsigned long long>(g_modInitEndAgeMs),
+                   what) > 0) {
+        Wh_SetStringValue(kLastShellStartValue, text);
+    }
+}
+
 bool ShellInitializationLooksReady() {
     HWND shellWindow = GetShellWindow();
     HWND trayWindow = FindWindowW(L"Shell_TrayWnd", nullptr);
@@ -1498,16 +1566,40 @@ bool ShellInitializationLooksReady() {
     return shellPid == thisPid && trayPid == thisPid;
 }
 
+// A mode switch in a fresh Explorer waits until it is this old, so the switch's
+// broadcast does not reach twinui.pcshell listeners that are still being built.
+bool WaitForMinimumExplorerAge() {
+    const DWORD minAge = g_minimumExplorerAgeMs.load();
+    const ULONGLONG age = GetCurrentProcessAgeMs();
+    if (age == ~0ULL || age >= minAge) return true;
+    const DWORD waitMs = static_cast<DWORD>(minAge - age);
+    Wh_Log(L"[tablet] fresh Explorer detected (age=%llu ms); deferring real Tablet Mode for %lu ms",
+           static_cast<unsigned long long>(age), waitMs);
+    return WaitForSingleObject(g_stopEvent, waitMs) == WAIT_TIMEOUT;
+}
+
 bool WaitForSafeShellInitialization() {
-    DWORD minAge = g_minimumExplorerAgeMs.load();
+    // When the controller starts in its mode itself (ChooseControllerStartupMode,
+    // usually within Explorer's first second), nothing switches, so the
+    // fresh-Explorer delay ends there.
+    const DWORD minAge = g_minimumExplorerAgeMs.load();
     ULONGLONG age = GetCurrentProcessAgeMs();
-    if (age != ~0ULL && age < minAge) {
-        DWORD waitMs = static_cast<DWORD>(minAge - age);
-        Wh_Log(L"[tablet] fresh Explorer detected (age=%llu ms); deferring real Tablet Mode for %lu ms",
-               static_cast<unsigned long long>(age), waitMs);
-        if (WaitForSingleObject(g_stopEvent, waitMs) != WAIT_TIMEOUT) {
-            return false;
+    if (age != ~0ULL && age < minAge &&
+        g_nativeStartupMode.load(std::memory_order_acquire) < 0) {
+        Wh_Log(L"[tablet] fresh Explorer detected (age=%llu ms); deferring real Tablet Mode for %lu ms unless the controller starts in the mode itself",
+               static_cast<unsigned long long>(age),
+               static_cast<DWORD>(minAge - age));
+        while (age != ~0ULL && age < minAge &&
+               g_nativeStartupMode.load(std::memory_order_acquire) < 0) {
+            if (WaitForSingleObject(g_stopEvent, 50) != WAIT_TIMEOUT) {
+                return false;
+            }
+            age = GetCurrentProcessAgeMs();
         }
+    }
+    if (g_nativeStartupMode.load(std::memory_order_acquire) >= 0) {
+        Wh_Log(L"[tablet] the controller started in its mode; no switch to wait for (Explorer age=%llu ms)",
+               static_cast<unsigned long long>(GetCurrentProcessAgeMs()));
     }
 
     constexpr DWORD kPollMs = 100;
@@ -3587,7 +3679,10 @@ using RtlPublishWnfStateData_t = LONG(NTAPI*)(
 // again. Windows 11's controller still changes mode but publishes neither;
 // measured on 26200: with the controller in Tablet Mode the state stayed 0 and
 // an app window was told Mouse, and publishing 1 turned that into Touch.
-void PublishTabletMode(bool active) {
+// Without the broadcast for the controller's own initialization, which runs on
+// a thread that may already own windows: SendNotifyMessage calls their window
+// procedures right away. The controller thread broadcasts once the shell is up.
+void PublishTabletModeState(bool active, bool broadcast) {
     Wh_SetIntValue(kPublishedTabletModeValue, active ? 1 : 0);
     if (!g_publishTabletModeSignal.load(std::memory_order_relaxed)) return;
 
@@ -3598,11 +3693,20 @@ void PublishTabletMode(bool active) {
         publish ? publish(kWnfTmcnIsTabletMode, nullptr, &value, sizeof(value),
                           nullptr)
                 : -1;
-    const BOOL broadcast = SendNotifyMessageW(
+    if (!broadcast) {
+        Wh_Log(L"[tablet-signal] published WNF_TMCN_ISTABLETMODE=%lu status=0x%08lX (no broadcast yet)",
+               value, static_cast<unsigned long>(status));
+        return;
+    }
+    const BOOL sent = SendNotifyMessageW(
         HWND_BROADCAST, WM_SETTINGCHANGE, 0,
         reinterpret_cast<LPARAM>(L"UserInteractionMode"));
     Wh_Log(L"[tablet-signal] published WNF_TMCN_ISTABLETMODE=%lu status=0x%08lX, UserInteractionMode broadcast=%d",
-           value, static_cast<unsigned long>(status), broadcast ? 1 : 0);
+           value, static_cast<unsigned long>(status), sent ? 1 : 0);
+}
+
+void PublishTabletMode(bool active) {
+    PublishTabletModeState(active, true);
 }
 
 void SetCompatActive(bool active, PCWSTR reason);
@@ -4441,6 +4545,251 @@ void ProcessToggleRequest() {
     NotifyTrayModeChanged();
 }
 
+// ---------------------------------------------------------------------------
+// The startup mode, chosen where Windows 10 chose it.
+//
+// Windows 10's TabletModeController::RuntimeClassInitialize (19041) set the mode
+// Explorer starts in before any shell component existed. The first Explorer of
+// a sign-in (CreateShellSessionSubKey created the volatile key
+// "TabletModeControllerInitialized" under the session's SessionInfo key) used
+// the "When I sign in" preference (GetShellModePreference, value SignInMode),
+// gated by the cached availability (+0x2A8); a restarted Explorer kept the mode
+// it had (TabletModeHelpers::QueryTabletMode reads WNF_TMCN_ISTABLETMODE). It
+// published that mode and returned, and every component read the mode as it
+// initialized, so the shell came up in Tablet Mode with no transition.
+// Windows 11 (22000-26200) keeps that code but sets desktop mode at every
+// sign-in, and PerformDelayedInitialization (ShouldForceDesktopMode) forces
+// desktop mode while the availability byte is 0; on 26200 only the constructor
+// writes that byte. The mod makes Windows 10's choice at the same point, as the
+// original returns, before SubscribeToServices or any listener: the setting
+// stands in for SignInMode at a sign-in, and a restart keeps the mode the mod
+// last switched to (the published state, also when the signal is off).
+using CreateShellSessionSubKey_t = HRESULT(__cdecl*)(PCWSTR subKey,
+                                                      DWORD options,
+                                                      bool* created,
+                                                      HKEY* key);
+CreateShellSessionSubKey_t CreateShellSessionSubKey_Original = nullptr;
+CreateShellSessionSubKey_t CreateShellSessionSubKeyPublic_Original = nullptr;
+using TabletModeController_RuntimeClassInitialize_t =
+    HRESULT(__cdecl*)(void* self);
+TabletModeController_RuntimeClassInitialize_t
+    TabletModeController_RuntimeClassInitialize_Original = nullptr;
+
+thread_local bool t_inControllerInitialize = false;
+// 1: the session key was created (a sign-in); 0: it was there (an Explorer
+// restart); -1: not asked, which the controller treats as a sign-in (it asks
+// only when its WNF query succeeded).
+thread_local int t_controllerSessionKeyCreated = -1;
+
+HRESULT CreateShellSessionSubKeyCommon(CreateShellSessionSubKey_t original,
+                                       PCWSTR subKey, DWORD options,
+                                       bool* created, HKEY* key) {
+    const HRESULT hr = original(subKey, options, created, key);
+    if (t_inControllerInitialize && SUCCEEDED(hr) && created && subKey &&
+        _wcsicmp(subKey, L"TabletModeControllerInitialized") == 0) {
+        t_controllerSessionKeyCreated = *created ? 1 : 0;
+    }
+    return hr;
+}
+
+// 26100 and later name it with its C++ signature, 22000-22631 without.
+HRESULT __cdecl CreateShellSessionSubKey_Hook(PCWSTR subKey, DWORD options,
+                                              bool* created, HKEY* key) {
+    return CreateShellSessionSubKeyCommon(CreateShellSessionSubKey_Original,
+                                          subKey, options, created, key);
+}
+
+HRESULT __cdecl CreateShellSessionSubKeyPublic_Hook(PCWSTR subKey,
+                                                    DWORD options,
+                                                    bool* created, HKEY* key) {
+    return CreateShellSessionSubKeyCommon(
+        CreateShellSessionSubKeyPublic_Original, subKey, options, created, key);
+}
+
+// The fields are written directly only on the controller object of a layout
+// whose ITabletModeController slots are the known GetMode and SetMode.
+bool IsKnownControllerObject(void* self) {
+    const ControllerPrivateLayout* layout = g_controllerLayout;
+    if (!self || !g_twinui || !layout || !layout->nativeStartup) return false;
+    auto* controller = reinterpret_cast<ITabletModeController*>(
+        static_cast<BYTE*>(self) + kControllerInterfaceOffset);
+    if (!CanReadAndWriteAvailability(controller)) return false;
+    void** vtable = *reinterpret_cast<void***>(controller);
+    const uintptr_t base = reinterpret_cast<uintptr_t>(g_twinui);
+    return reinterpret_cast<uintptr_t>(vtable[3]) == base + layout->getModeRva &&
+           reinterpret_cast<uintptr_t>(vtable[4]) == base + layout->setModeRva;
+}
+
+void ChooseControllerStartupMode(void* self, int sessionKeyCreated) {
+    if (g_nativeStartupMode.load(std::memory_order_acquire) >= 0) return;
+    if (!IsKnownControllerObject(self)) {
+        Wh_Log(L"[tablet-start] controller %p is not the recognized layout; the mode is switched once the shell is up",
+               self);
+        return;
+    }
+
+    auto* controller = reinterpret_cast<ITabletModeController*>(
+        static_cast<BYTE*>(self) + kControllerInterfaceOffset);
+    auto* modeField = reinterpret_cast<volatile LONG*>(
+        static_cast<BYTE*>(self) + kControllerModeOffset);
+    const LONG windowsMode = *modeField;
+    if (windowsMode != 0 && windowsMode != 1) {
+        Wh_Log(L"[tablet-start] controller %p holds mode %ld; left as it is",
+               self, windowsMode);
+        return;
+    }
+
+    const bool signIn = sessionKeyCreated != 0;
+    const int last = Wh_GetIntValue(kLastModeValue, -1);
+    const int remembered = (last == 0 || last == 1) ? last : windowsMode;
+    int requested = remembered;
+    PCWSTR source = L"the mode before Explorer restarted";
+    if (signIn) {
+        switch (g_startMode.load()) {
+            case kStartModeTablet:
+                requested = 1;
+                source = L"the sign-in setting";
+                break;
+            case kStartModeDesktop:
+                requested = 0;
+                source = L"the sign-in setting";
+                break;
+            default:
+                source = L"the mode from last time";
+                break;
+        }
+    }
+
+    int target = requested;
+    int displays = -1;
+    bool leftForDisplays = false;
+    if (target == 1 && g_oneDisplayOnly.load(std::memory_order_relaxed)) {
+        displays = CountDesktopDisplays();
+        if (displays != 1) {
+            target = 0;
+            leftForDisplays = true;
+        }
+    }
+
+    const BYTE availabilityBefore = ReadAvailability(controller);
+    if (target == 1 && availabilityBefore == 0 &&
+        !g_bypassAvailability.load()) {
+        Wh_Log(L"[tablet-start] the controller reports Tablet Mode unavailable and \"Enable the controller's cached Tablet Mode availability\" is off");
+        target = 0;
+    }
+
+    bool patched = false;
+    if (target == 1 && availabilityBefore == 0) {
+        WriteAvailability(controller, 1);
+        patched = true;
+    }
+    if (windowsMode != target) {
+        *modeField = target;
+        MemoryBarrier();
+    }
+
+    // Unloading the mod returns to what Windows 11 has without it: desktop
+    // mode while the controller reports Tablet Mode unavailable.
+    const int withoutMod = availabilityBefore ? static_cast<int>(windowsMode) : 0;
+    g_originalMode = withoutMod;
+    g_originalAvailability = availabilityBefore;
+    g_changedMode = target != withoutMod;
+    g_leftAvailabilityForced = patched;
+
+    SetCompatActive(target == 1, target == 1
+                                     ? L"controller starts in Tablet Mode"
+                                     : L"controller starts in desktop mode");
+    PublishTabletModeState(target == 1, false);
+    if (target == requested) Wh_SetIntValue(kLastModeValue, target);
+
+    g_nativeStartupDisplays = displays;
+    g_nativeStartupLeftForDisplays = leftForDisplays;
+    g_nativeStartupMode.store(target, std::memory_order_release);
+
+    wchar_t summary[400];
+    swprintf_s(summary, ARRAYSIZE(summary),
+               L"%s: the controller started in %s at Explorer age %llu ms (%s: %d; Windows chose %ld; availability %u -> %u%s)",
+               signIn ? L"sign-in" : L"Explorer restart",
+               target == 1 ? L"Tablet Mode" : L"desktop mode",
+               static_cast<unsigned long long>(GetCurrentProcessAgeMs()),
+               source, requested, windowsMode,
+               static_cast<unsigned>(availabilityBefore),
+               static_cast<unsigned>(ReadAvailability(controller)),
+               leftForDisplays ? L"; more than one display, as Windows 10 required one"
+                               : L"");
+    Wh_Log(L"[tablet-start] %s", summary);
+    RecordShellStart(summary);
+}
+
+HRESULT __cdecl TabletModeController_RuntimeClassInitialize_Hook(void* self) {
+    t_inControllerInitialize = true;
+    t_controllerSessionKeyCreated = -1;
+    const HRESULT hr = TabletModeController_RuntimeClassInitialize_Original(self);
+    t_inControllerInitialize = false;
+    const int sessionKeyCreated = t_controllerSessionKeyCreated;
+    Wh_Log(L"[tablet-start] TabletModeController::RuntimeClassInitialize(%p) returned 0x%08X; session key %s (Explorer age %llu ms)",
+           self, static_cast<unsigned>(hr),
+           sessionKeyCreated == 1   ? L"created: a sign-in"
+           : sessionKeyCreated == 0 ? L"already there: an Explorer restart"
+                                    : L"not asked",
+           static_cast<unsigned long long>(GetCurrentProcessAgeMs()));
+    if (SUCCEEDED(hr)) ChooseControllerStartupMode(self, sessionKeyCreated);
+    if (g_nativeStartupMode.load(std::memory_order_acquire) < 0) {
+        RecordShellStart(L"the controller initialized, but its startup mode was not chosen (see the log)");
+    }
+    return hr;
+}
+
+// The controller started in `mode` (ChooseControllerStartupMode); nothing
+// switches, so the fresh-Explorer delay does not apply. Once the shell is up
+// this sends the broadcast the startup choice left out, aligns the
+// compatibility layer and lays the taskbar out for the mode.
+bool RunStartupTransition(int targetMode);
+
+bool FinishNativeStartup(int mode) {
+    g_displayCountSample = g_nativeStartupDisplays.load();
+    if (g_nativeStartupLeftForDisplays.load()) g_leftTabletModeForDisplays = true;
+
+    constexpr int kRetries = 12;
+    for (int attempt = 1; attempt <= kRetries; ++attempt) {
+        if (WaitForSingleObject(g_stopEvent, 0) != WAIT_TIMEOUT) return false;
+
+        if (!CurrentProcessOwnsShell(false)) {
+            HWND shell = GetShellWindow();
+            DWORD shellPid = 0;
+            if (shell) GetWindowThreadProcessId(shell, &shellPid);
+            if (shellPid && shellPid != GetCurrentProcessId()) {
+                Wh_Log(L"[tablet] this explorer.exe does not own the shell; controller worker stopping");
+                return false;
+            }
+        } else {
+            const int current = ReadControllerMode();
+            if (current == mode) {
+                ApplyControllerMode(mode, false, false);
+                if (mode == 1) {
+                    RefreshTaskbarLayoutAfterModeTransition(
+                        L"after the shell started in Tablet Mode");
+                }
+                return true;
+            }
+            if (current == 0 || current == 1) {
+                Wh_Log(L"[tablet-start] the controller is in mode %d, not its startup mode %d; switching the usual way",
+                       current, mode);
+                if (!WaitForMinimumExplorerAge()) return false;
+                return RunStartupTransition(mode);
+            }
+        }
+
+        if (attempt != kRetries &&
+            WaitForSingleObject(g_stopEvent, 500) != WAIT_TIMEOUT) {
+            return false;
+        }
+    }
+
+    Wh_Log(L"[tablet] controller worker could not reach the controller after startup");
+    return true;
+}
+
 bool IsStartupTransientHr(HRESULT hr) {
     return hr == REGDB_E_CLASSNOTREG ||
            hr == CO_E_SERVER_EXEC_FAILURE ||
@@ -4534,22 +4883,38 @@ DWORD WINAPI ControllerThreadProc(void*) {
 
     if (!WaitForSafeShellInitialization()) return 0;
 
-    int target = -1;
-    switch (g_startMode.load()) {
-        case kStartModeTablet:
-            target = 1;
-            break;
-        case kStartModeDesktop:
-            target = 0;
-            break;
-        default: {
-            const int last = Wh_GetIntValue(kLastModeValue, -1);
-            target = (last == 0 || last == 1) ? last : -1;
-            break;
+    const int nativeMode = g_nativeStartupMode.load(std::memory_order_acquire);
+    if (nativeMode >= 0) {
+        if (!FinishNativeStartup(nativeMode)) return 0;
+    } else {
+        // The controller had started before the mod's hook (the mod was
+        // enabled or updated in a running Explorer, or loaded late), so the
+        // mode is switched now.
+        const ULONGLONG age = GetCurrentProcessAgeMs();
+        if (age != ~0ULL && age < 60000) {
+            wchar_t what[200];
+            swprintf_s(what, ARRAYSIZE(what),
+                       L"the controller had started before the mod's hook; switching the mode at Explorer age %llu ms",
+                       static_cast<unsigned long long>(age));
+            RecordShellStart(what);
         }
-    }
+        int target = -1;
+        switch (g_startMode.load()) {
+            case kStartModeTablet:
+                target = 1;
+                break;
+            case kStartModeDesktop:
+                target = 0;
+                break;
+            default: {
+                const int last = Wh_GetIntValue(kLastModeValue, -1);
+                target = (last == 0 || last == 1) ? last : -1;
+                break;
+            }
+        }
 
-    if (!RunStartupTransition(target)) return 0;
+        if (!RunStartupTransition(target)) return 0;
+    }
     NotifyTrayModeChanged();
 
     // Serve switch requests from the optional tray icon and taskbar menu item,
@@ -6577,9 +6942,151 @@ struct ExactHook {
     bool installed;
 };
 
+// While a SymbolCacheScope is open, the first pass over a DLL keeps every
+// symbol's name hash and address, and later passes look names up there
+// instead of walking all of the DLL's symbols again. Each walk takes 0.3-0.6 s
+// on 26200, and mod init in a starting shell made about eight of them (TM13).
+// The cache is freed when the outermost scope closes.
+struct CachedSymbol {
+    uint64_t hash;
+    size_t length;
+    void* address;
+};
+
+struct ModuleSymbolCache {
+    HMODULE module;
+    // Sorted by hash and length; symbols with the same name keep walk order.
+    std::vector<CachedSymbol> symbols;
+};
+
+SRWLOCK g_symbolCacheLock = SRWLOCK_INIT;
+int g_symbolCacheScopes = 0;
+std::vector<ModuleSymbolCache> g_symbolCaches;
+
+uint64_t HashSymbolName(PCWSTR name) {
+    uint64_t hash = 14695981039346656037ULL;  // FNV-1a
+    for (; *name; ++name) {
+        hash ^= static_cast<uint16_t>(*name);
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+bool CachedSymbolLess(const CachedSymbol& a, const CachedSymbol& b) {
+    return a.hash != b.hash ? a.hash < b.hash : a.length < b.length;
+}
+
+class SymbolCacheScope {
+public:
+    SymbolCacheScope() {
+        AcquireSRWLockExclusive(&g_symbolCacheLock);
+        ++g_symbolCacheScopes;
+        ReleaseSRWLockExclusive(&g_symbolCacheLock);
+    }
+    ~SymbolCacheScope() {
+        AcquireSRWLockExclusive(&g_symbolCacheLock);
+        if (--g_symbolCacheScopes == 0) {
+            std::vector<ModuleSymbolCache>().swap(g_symbolCaches);
+        }
+        ReleaseSRWLockExclusive(&g_symbolCacheLock);
+    }
+    SymbolCacheScope(const SymbolCacheScope&) = delete;
+    SymbolCacheScope& operator=(const SymbolCacheScope&) = delete;
+};
+
+// Called with g_symbolCacheLock held.
+const ModuleSymbolCache* GetModuleSymbolCache(HMODULE module,
+                                              PCWSTR moduleName) {
+    for (const ModuleSymbolCache& cache : g_symbolCaches) {
+        if (cache.module == module) return &cache;
+    }
+
+    WH_FIND_SYMBOL_OPTIONS options{};
+    options.optionsSize = sizeof(options);
+    options.noUndecoratedSymbols = TRUE;
+    WH_FIND_SYMBOL symbol{};
+    HANDLE search = Wh_FindFirstSymbol(module, &options, &symbol);
+    if (!search) return nullptr;
+
+    ModuleSymbolCache cache{module, {}};
+    do {
+        PCWSTR decorated = symbol.symbolDecorated;
+        if (!decorated || !*decorated) decorated = symbol.symbol;
+        if (!decorated || !*decorated) continue;
+        cache.symbols.push_back(
+            {HashSymbolName(decorated), wcslen(decorated), symbol.address});
+    } while (Wh_FindNextSymbol(search, &symbol));
+    Wh_FindCloseSymbol(search);
+
+    std::stable_sort(cache.symbols.begin(), cache.symbols.end(),
+                     CachedSymbolLess);
+    Wh_Log(L"[tablet-compat] read %zu symbols of %s once for this and later passes",
+           cache.symbols.size(), moduleName);
+    g_symbolCaches.push_back(std::move(cache));
+    return &g_symbolCaches.back();
+}
+
+// Returns true when it installed a hook. An entry without a hook only records
+// the symbol's address (a lookup made in the same pass).
+bool InstallOneExactHook(ExactHook& h, void* address) {
+    if (!h.hook) {
+        *h.original = address;
+        h.installed = true;
+        return false;
+    }
+    if (Wh_SetFunctionHook(address, h.hook, h.original)) {
+        h.installed = true;
+        Wh_Log(L"[tablet-compat] hooked %s at %p", h.shortName, address);
+        return true;
+    }
+    Wh_Log(L"[tablet-compat] found %s but hook installation failed",
+           h.shortName);
+    return false;
+}
+
 size_t InstallExactHooks(HMODULE module, ExactHook* hooks, size_t hookCount,
                          PCWSTR moduleName) {
     if (!module) return 0;
+
+    AcquireSRWLockExclusive(&g_symbolCacheLock);
+    const ModuleSymbolCache* cache =
+        g_symbolCacheScopes > 0 ? GetModuleSymbolCache(module, moduleName)
+                                : nullptr;
+    if (cache) {
+        size_t installed = 0;
+        for (size_t i = 0; i < hookCount; ++i) {
+            ExactHook& h = hooks[i];
+            if (h.installed || !h.decoratedName) continue;
+
+            // The n-th entry naming a symbol takes the n-th symbol of that
+            // name, as the walk did.
+            size_t occurrence = 0;
+            for (size_t j = 0; j < i; ++j) {
+                if (hooks[j].decoratedName &&
+                    wcscmp(hooks[j].decoratedName, h.decoratedName) == 0) {
+                    ++occurrence;
+                }
+            }
+            const CachedSymbol key{HashSymbolName(h.decoratedName),
+                                   wcslen(h.decoratedName), nullptr};
+            void* address = nullptr;
+            for (auto it = std::lower_bound(cache->symbols.begin(),
+                                            cache->symbols.end(), key,
+                                            CachedSymbolLess);
+                 it != cache->symbols.end() && it->hash == key.hash &&
+                 it->length == key.length;
+                 ++it) {
+                if (occurrence-- == 0) {
+                    address = it->address;
+                    break;
+                }
+            }
+            if (address && InstallOneExactHook(h, address)) ++installed;
+        }
+        ReleaseSRWLockExclusive(&g_symbolCacheLock);
+        return installed;
+    }
+    ReleaseSRWLockExclusive(&g_symbolCacheLock);
 
     WH_FIND_SYMBOL_OPTIONS options{};
     options.optionsSize = sizeof(options);
@@ -6601,23 +7108,7 @@ size_t InstallExactHooks(HMODULE module, ExactHook* hooks, size_t hookCount,
         for (size_t i = 0; i < hookCount; ++i) {
             auto& h = hooks[i];
             if (h.installed || wcscmp(decorated, h.decoratedName) != 0) continue;
-
-            // No hook: only record the symbol's address, in the same pass
-            // over the module's symbols (each pass takes seconds).
-            if (!h.hook) {
-                *h.original = symbol.address;
-                h.installed = true;
-                break;
-            }
-            if (Wh_SetFunctionHook(symbol.address, h.hook, h.original)) {
-                h.installed = true;
-                ++installed;
-                Wh_Log(L"[tablet-compat] hooked %s at %p",
-                       h.shortName, symbol.address);
-            } else {
-                Wh_Log(L"[tablet-compat] found %s but hook installation failed",
-                       h.shortName);
-            }
+            if (InstallOneExactHook(h, symbol.address)) ++installed;
             break;
         }
     } while (Wh_FindNextSymbol(search, &symbol));
@@ -6921,6 +7412,61 @@ void InstallTwinuiShellWaitTraceHook() {
          L"twinui!SHProcessMessagesUntilEventsEx (wait-cursor trace)", false},
     };
     InstallExactHooks(twinui, hooks, ARRAYSIZE(hooks), L"twinui.dll");
+}
+
+// The controller's initialization (ChooseControllerStartupMode). The hooks act
+// only on a controller created after the mod loaded: an Explorer that
+// Windhawk loads the mod into as it starts.
+bool InstallControllerStartupHooks() {
+    if (!g_twinui || !g_controllerLayout || !g_controllerLayout->nativeStartup) {
+        Wh_Log(L"[tablet-start] the startup mode is not chosen at initialization on this twinui.dll build; it is switched once the shell is up");
+        return false;
+    }
+
+    ExactHook hooks[] = {
+        {L"?RuntimeClassInitialize@TabletModeController@@QEAAJXZ",
+         reinterpret_cast<void*>(&TabletModeController_RuntimeClassInitialize_Hook),
+         reinterpret_cast<void**>(&TabletModeController_RuntimeClassInitialize_Original),
+         L"TabletModeController::RuntimeClassInitialize", false},
+        {L"?CreateShellSessionSubKey@@YAJPEBGKPEA_NPEAPEAUHKEY__@@@Z",
+         reinterpret_cast<void*>(&CreateShellSessionSubKey_Hook),
+         reinterpret_cast<void**>(&CreateShellSessionSubKey_Original),
+         L"CreateShellSessionSubKey", false},
+        {L"CreateShellSessionSubKey",
+         reinterpret_cast<void*>(&CreateShellSessionSubKeyPublic_Hook),
+         reinterpret_cast<void**>(&CreateShellSessionSubKeyPublic_Original),
+         L"CreateShellSessionSubKey (undecorated)", false},
+    };
+    InstallExactHooks(g_twinui, hooks, ARRAYSIZE(hooks), L"twinui.dll");
+    const bool sessionKey = hooks[1].installed || hooks[2].installed;
+    Wh_Log(L"[tablet-start] controller startup hooks: initialization=%d session key=%d%s",
+           hooks[0].installed ? 1 : 0, sessionKey ? 1 : 0,
+           hooks[0].installed && !sessionKey
+               ? L" (every start then counts as a sign-in)"
+               : L"");
+    return hooks[0].installed;
+}
+
+// Starting in Tablet Mode runs twinui.pcshell's startup code in Tablet Mode,
+// as on Windows 10 (TabletModePositioner::InitializeAppLayoutForStartup shows
+// Start), and the TM6 ShowStartView crash is on that path. Hooked when the DLL
+// appears, the guards arrived about 250 ms after it loaded (26200, November
+// 22), so an Explorer that is about to become the shell loads it now and its
+// hooks go in with the others, before Explorer runs.
+void LoadPcshellForShellStartup() {
+    if (!g_controllerLayout || !g_controllerLayout->nativeStartup ||
+        GetShellWindow() || GetModuleHandleW(L"twinui.pcshell.dll")) {
+        return;
+    }
+    g_pcshellLoadedForStartup = LoadLibraryExW(
+        L"twinui.pcshell.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (g_pcshellLoadedForStartup) {
+        Wh_Log(L"[tablet-start] no shell yet; loaded twinui.pcshell.dll at %p so its hooks are in place before the shell starts",
+               g_pcshellLoadedForStartup);
+    } else {
+        Wh_Log(L"[tablet-start] couldn't load twinui.pcshell.dll: %lu; its hooks wait for the shell to load it",
+               GetLastError());
+    }
 }
 
 bool InstallStartViewGuardHook() {
@@ -7526,6 +8072,7 @@ bool InstallDeferredPcshellHooksIfReady() {
 
     Wh_Log(L"[tablet-pcshell] twinui.pcshell.dll appeared at %p; installing deferred hooks",
            pcshell);
+    SymbolCacheScope symbolCache;
 
     if (!g_startViewGuardQueued.load(std::memory_order_acquire)) {
         InstallStartViewGuardHook();
@@ -8104,8 +8651,10 @@ DWORD WINAPI ExplorerPatcherThreadProc(void*) {
 }  // namespace
 
 BOOL Wh_ModInit() {
+    g_modInitStartAgeMs = GetCurrentProcessAgeMs();
     Wh_Log(L"Loading merged Explorer Tablet Mode subsystem version %s",
            WH_MOD_VERSION);
+    SymbolCacheScope symbolCache;
     LoadSettings();
 
     g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -8115,12 +8664,16 @@ BOOL Wh_ModInit() {
     }
 
     InstallExplorerCompatibilityHooks();
+
+    g_controllerBuildSupported = PrepareAndVerifyTwinui();
+    InstallControllerStartupHooks();
+    LoadPcshellForShellStartup();
+
     InstallStartViewGuardHook();
     InstallTaskGroupsReentrancyGuardHooks();
     InstallTabletDragBridgeHooks();
     InstallTabletWindowGestureTraceHooks();
 
-    g_controllerBuildSupported = PrepareAndVerifyTwinui();
     InstallTwinuiEdgeInputTraceHooks();
     InstallTwinuiShellWaitTraceHook();
     InstallTitleBarStartDragServiceTraceHook();
@@ -8189,6 +8742,10 @@ BOOL Wh_ModInit() {
                GetLastError());
     }
 
+    g_modInitEndAgeMs = GetCurrentProcessAgeMs();
+    Wh_Log(L"[tablet-start] mod init ran from Explorer age %llu to %llu ms",
+           static_cast<unsigned long long>(g_modInitStartAgeMs),
+           static_cast<unsigned long long>(g_modInitEndAgeMs));
     return TRUE;
 }
 
@@ -8262,6 +8819,11 @@ void Wh_ModUninit() {
     }
     g_twinui = nullptr;
     g_loadedTwinui = false;
+
+    if (g_pcshellLoadedForStartup) {
+        FreeLibrary(g_pcshellLoadedForStartup);
+        g_pcshellLoadedForStartup = nullptr;
+    }
 
     Wh_Log(L"[tablet-movesize] totals apply=%lu remove=%lu queryFailures=%lu",
            g_perWindowInterceptApplyCalls.load(std::memory_order_relaxed),
