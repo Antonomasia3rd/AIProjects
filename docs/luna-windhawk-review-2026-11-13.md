@@ -938,6 +938,50 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   full-screen after several seconds" at 19:57:33 was mostly the mod's own
   start-up gate, which waited 2.1 s (1.5 s of a stable shell) before
   entering Tablet Mode.
+- **TM33, Save Changes left Tablet Mode and entered it again: fixed in
+  0.5.14.** From the user's question whether it is Windhawk's limit.
+  Windhawk applies settings by unloading the mod and loading it again
+  because Explorer's half asks for it (`Wh_ModSettingsChanged`, `bReload`),
+  and that half picks its hooks and threads from the settings at init. The
+  unload restored desktop mode and the new copy entered Tablet Mode after
+  its start-up gate, two switches about 3 s apart. A reload for settings
+  now keeps the mode: the unloading copy writes its bookkeeping to the mod's
+  storage and a reload marker (PID, tick count), keeps the compatibility
+  layer until its threads have stopped, and skips the restore; the next copy
+  in the same Explorer takes the bookkeeping over, skips the gate and only
+  re-arms the layer. The first build failed in a way worth recording: every
+  explorer.exe with the mod reloads, and the folder-window Explorer's new
+  copy read the shell's marker, ignored it and deleted it, so the shell's
+  copy started the usual way, found Tablet Mode on and took it for Windows'
+  own mode, and later copies stopped leaving it on unload. The marker is now
+  taken only by the process that wrote it, and while the mod has the mode
+  changed its bookkeeping stays in storage (`modeBookkeeping`), deleted only
+  once the mode is restored; a copy loading into a running shell adopts it
+  instead of the mode it finds. The machine's wrong bookkeeping was repaired
+  by writing the correct value there once. Checked 04:51 on 2026-11-30: a
+  saved setting reloaded the mod with no `SetMode` call, the taskbar kept
+  Tablet Mode, and the layer was transparent for 1.2 s (the new copy's
+  init). For tests with Start open (a click on the tray icon closes Start
+  first), the tray window now also takes the menu item's command as a
+  posted `WM_COMMAND` 0x7E10; `FindWindow` cannot see that window on this
+  machine (nor Progman), so a script finds it with `EnumWindows`. Switching
+  that way with Start open, Start followed in 197 ms to desktop mode and
+  456 ms to Tablet Mode (04:58:28 and 04:58:40), with no gap above the
+  tiles.
+- **TM34, Snap Assist did not open after a UWP app was dropped: fixed in
+  0.5.14, not yet checked by a drag.** From the user's report (Calculator).
+  Log 04:52:37 on 2026-11-30: `ForegroundStagingWindow.h(70)` returned
+  `E_ACCESSDENIED` with Calculator's `ApplicationFrameWindow` in front, as
+  with elevated apps (TM28): ApplicationFrameHost's frame threads refuse
+  `AttachThreadInput`, so the drag ran without the foreground and Explorer
+  had no right to it after the drop. The 0.5.11 bypass checked for an
+  elevated window only; it now lets the refusal through for any other
+  process's window in front during the mod's own request, and the loaded
+  Snap Assist again skips activating itself while that window keeps the
+  foreground. The other failure in that stretch (04:52:42,
+  `tabletmodepositioner.cpp(2897)`, `TYPE_E_ELEMENTNOTFOUND`) came after the
+  layout already had no empty side again, where Snap Assist rightly stays
+  closed.
 - **TM14, explained.** Chrome on Windows 11 ignores UIViewSettings and checks
   slate mode (`ConvertibleSlateMode`, SM_CONVERTIBLESLATEMODE) instead, so the
   published signal cannot switch its touch layout.
