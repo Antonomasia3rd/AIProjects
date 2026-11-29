@@ -2,7 +2,7 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.5.11
+// @version         0.5.12
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
@@ -17,6 +17,12 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.5.12: Full-screen Start no longer keeps a gap above its tiles after a
+switch into Tablet Mode. Start places the tiles from its grid's height,
+and placed them while the grid still had the menu's height; until Start
+restarted, the tiles sat lower. It places them again once its layout has
+settled.
 
 v0.5.11: Snap Assist opens next to elevated apps too. Windows 11's Snap
 Assist moves the foreground to Explorer and closes itself when it cannot,
@@ -10634,6 +10640,43 @@ std::atomic<HWND> g_startModeSyncWindow{nullptr};
 std::atomic<bool> g_startModeSyncTried{false};
 std::atomic<bool> g_startModeSyncPaused{false};  // While the mod unloads.
 
+// After a switch Start lays itself out again, and the tile grid reaches its
+// final height only over several layout passes, each stored by
+// FrameMetrics::TileGridHeight::set, which tells nobody. The tile groups'
+// positions are computed when ModeChanged fires and when the frame's metrics
+// change, and full-screen Start centres the grid vertically
+// (FrameMetrics::GetTotalFullScreenTopMargin: the larger of 5% of the height
+// and 45% of the height minus half the grid's). Positions computed while the
+// grid still had the menu's height (780 at 1040) left the tiles 26 px lower,
+// with a gap above them, until StartMenuExperienceHost restarted. Once the
+// grid height has stopped changing after a switch, ModeChanged fires once
+// more (StartProperties::FireModeChangeEvents, the switch's own call).
+constexpr UINT_PTR kStartLayoutSettleTimer = 2;
+constexpr UINT kStartLayoutSettleMs = 200;
+constexpr ptrdiff_t kFrameMetricsTileGridHeightOffset = 0x38;
+using StartPropertiesFire_t = void(__cdecl*)(void* pThis);
+StartPropertiesFire_t StartProperties_FireModeChangeEvents = nullptr;
+using FrameMetricsSetDouble_t = void(__cdecl*)(void* pThis, double value);
+FrameMetricsSetDouble_t FrameMetrics_SetTileGridHeight_Original = nullptr;
+std::atomic<bool> g_startLayoutSettlePending{false};
+
+void ArmStartLayoutSettle() {
+    if (HWND window = g_startModeSyncWindow.load(std::memory_order_acquire)) {
+        SetTimer(window, kStartLayoutSettleTimer, kStartLayoutSettleMs, nullptr);
+    }
+}
+
+// Start's UI thread, during layout.
+void __cdecl FrameMetrics_SetTileGridHeight_Hook(void* pThis, double value) {
+    const double before = *reinterpret_cast<const double*>(
+        static_cast<const BYTE*>(pThis) + kFrameMetricsTileGridHeightOffset);
+    FrameMetrics_SetTileGridHeight_Original(pThis, value);
+    if (value != before &&
+        g_startLayoutSettlePending.load(std::memory_order_acquire)) {
+        ArmStartLayoutSettle();
+    }
+}
+
 // Whether this thread runs a CoreWindow (Start's XAML UI thread).
 bool CurrentThreadHasCoreWindow() {
     thread_local int known = -1;
@@ -10675,12 +10718,28 @@ void ApplyStartTabletMode(bool tablet, const wchar_t* why) {
     Wh_Log(L"[start-tablet] Start switches to %s (%s): StartProperties::IsTabletMode %d -> %d, ModeChanged fires",
            tablet ? L"Tablet Mode" : L"desktop mode", why, before ? 1 : 0, tablet ? 1 : 0);
     StartProperties_SetIsTabletMode_Original(props, tablet);
+    // The next change of the grid height arms the settle timer, whenever
+    // Start lays itself out (at once, or when it next opens).
+    if (StartProperties_FireModeChangeEvents && FrameMetrics_SetTileGridHeight_Original) {
+        g_startLayoutSettlePending.store(true, std::memory_order_release);
+    }
 }
 
 LRESULT CALLBACK StartModeSyncWndProc(HWND hwnd, UINT message, WPARAM wParam,
                                       LPARAM lParam) {
     switch (message) {
         case WM_TIMER:
+            if (wParam == kStartLayoutSettleTimer) {
+                KillTimer(hwnd, kStartLayoutSettleTimer);
+                void* props = g_startProperties.load(std::memory_order_acquire);
+                if (props && StartProperties_FireModeChangeEvents &&
+                    !g_startModeSyncPaused.load(std::memory_order_acquire) &&
+                    g_startLayoutSettlePending.exchange(false, std::memory_order_acq_rel)) {
+                    Wh_Log(L"[start-tablet] Start's layout settled after the switch; ModeChanged fires again for the final grid height");
+                    StartProperties_FireModeChangeEvents(props);
+                }
+                return 0;
+            }
             if (wParam != kStartModeSyncTimer) break;
             [[fallthrough]];
         case kStartModeSyncNow:
@@ -11652,7 +11711,14 @@ size_t InstallExactHooks(HMODULE module, ExactHook* hooks, size_t hookCount) {
                 continue;
             }
 
-            if (Wh_SetFunctionHook(symbol.address, item.hook, item.original)) {
+            if (!item.hook) {
+                // An entry without a hook only records the address.
+                *item.original = symbol.address;
+                item.installed = true;
+                ++installed;
+                Wh_Log(L"[start-tablet] found %s at %p", item.shortName,
+                       symbol.address);
+            } else if (Wh_SetFunctionHook(symbol.address, item.hook, item.original)) {
                 item.installed = true;
                 ++installed;
                 Wh_Log(L"[start-tablet] queued %s at %p",
@@ -11778,6 +11844,20 @@ bool InstallHooks(HMODULE startUi) {
             reinterpret_cast<void*>(&StartProperties_Dtor_Hook),
             reinterpret_cast<void**>(&StartProperties_Dtor_Original),
             L"StartProperties::~StartProperties",
+            false,
+        },
+        {
+            L"?set@?QTileGridHeight@__IFrameMetricsPublicNonVirtuals@StartUI@@1FrameMetrics@3@UE$AAAXN@Z",
+            reinterpret_cast<void*>(&FrameMetrics_SetTileGridHeight_Hook),
+            reinterpret_cast<void**>(&FrameMetrics_SetTileGridHeight_Original),
+            L"FrameMetrics::set_TileGridHeight",
+            false,
+        },
+        {
+            L"?FireModeChangeEvents@StartProperties@StartUI@@AE$AAAXXZ",
+            nullptr,
+            reinterpret_cast<void**>(&StartProperties_FireModeChangeEvents),
+            L"StartProperties::FireModeChangeEvents (called, not hooked)",
             false,
         },
         {

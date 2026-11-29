@@ -891,6 +891,25 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   an elevated app flicked to the left edge). The setting "Keep an app on
   the pointer when it is let go while its drag starts" (off; not Windows
   behaviour) keeps the old click-to-drop.
+- **TM31, full-screen Start sometimes left a gap above its tiles: fixed in
+  0.5.12.** From the user's report: a tall empty band over the first group
+  until StartMenuExperienceHost restarted. Full-screen Start centres the
+  tile grid vertically (`FrameMetrics::GetTotalFullScreenTopMargin`, the
+  larger of 5% of the window's height and 45% of it minus half the grid's
+  height), and the groups' positions are computed when ModeChanged fires or
+  the frame's metrics change (`TileGroupViewModel::UpdatePixelBounds`).
+  After a switch the grid reaches its final height only over several layout
+  passes (`SplitViewFrame::OnLayoutUpdated` -> `TileGridHeight::set`, which
+  notifies nobody), so positions computed from the menu's grid height (780
+  at 1040) left the first header about 105 px down instead of 79 at 1080p.
+  After the mod switches Start's mode, the next change of the grid height
+  starts a 200 ms timer, and once the height has stopped changing
+  ModeChanged fires once more (`StartProperties::FireModeChangeEvents`, the
+  switch's own call). Checked 19:55:02 on 2026-11-29 after a switch from
+  the tray menu: the re-fire came 0.5 s later and the header sat at 79 px;
+  the Photos tile filled its square. On a Start whose names differ (Windows
+  10's `StartUI.dll`, unchecked) the two entries stay missing and nothing
+  changes.
 - **TM14, explained.** Chrome on Windows 11 ignores UIViewSettings and checks
   slate mode (`ConvertibleSlateMode`, SM_CONVERTIBLESLATEMODE) instead, so the
   published signal cannot switch its touch layout.
