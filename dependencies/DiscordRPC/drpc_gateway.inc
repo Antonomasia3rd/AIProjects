@@ -317,6 +317,8 @@ public:
     }
 
     bool AuthenticationFailed()const{return closeStatus_.load()==4004;}
+    // True once the latest Connect sent IDENTIFY, i.e. attempted a login.
+    bool IdentifySent()const{return identifySent_.load();}
 
     bool IsConnected() const
     {
@@ -344,6 +346,7 @@ public:
         heartbeatAcked_ = true;
         lastSequence_ = resume?retainedSequence:LLONG_MIN;
         closeStatus_=0;
+        identifySent_ = false;
 
         session_ = WinHttpOpen(
             options_.browserUserAgent.c_str(),
@@ -617,6 +620,7 @@ private:
     std::function<void(const std::string&)> observer_;
     std::wstring resumeSessionId_;
     std::atomic<unsigned> closeStatus_{0};
+    std::atomic<bool> identifySent_{ false };
     mutable std::mutex sendMutex_;
     std::mutex errorMutex_;
     std::thread reader_;
@@ -771,6 +775,7 @@ private:
         std::string data=aip::discord::BuildGatewayIdentifyBody(token_,properties,clientState,options_.capabilities,
             readerOnly_?std::string{}:BuildPresenceData(initialActivityJson,initialStatus),readerOnly_);
 
+        identifySent_ = true; // counted even if the send fails part-way
         SendPayload(2, data);
         if(!data.empty())SecureZeroMemory(&data[0],data.size());
         LogInfo(L"Gateway IDENTIFY sent.");
