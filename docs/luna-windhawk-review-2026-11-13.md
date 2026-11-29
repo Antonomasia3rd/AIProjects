@@ -910,6 +910,34 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   the Photos tile filled its square. On a Start whose names differ (Windows
   10's `StartUI.dll`, unchecked) the two entries stay missing and nothing
   changes.
+- **TM32, after the mod reloaded, Start could stay a menu in Tablet Mode:
+  fixed in 0.5.13.** From the user's test of a switch with Start open
+  (turning the mod off and on, 19:58:07 on 2026-11-29): the shell was back
+  in Tablet Mode at 19:58:09.7, but the open Start stayed the desktop menu
+  until it was closed at 20:16. A new copy of the mod attaches to Start only
+  when a hooked StartProperties getter runs on Start's UI thread, that is
+  when Start lays itself out; an open, idle Start never did, and the
+  previous copy had put Start into desktop mode as it unloaded. Windhawk's
+  Save Changes does not reload Start's part (its `Wh_ModSettingsChanged`
+  keeps `bReload` FALSE); turning the mod off and on, updates and recompiles
+  do. The copy that attaches now leaves a record on Start's CoreWindow
+  (`SetPropW`): a weak reference to StartProperties (C++/CX, so
+  `IWeakReferenceSource`), its COM identity, and the pointer StartUI's
+  getters receive, which is its `__IStartPropertiesPublicNonVirtuals`
+  interface (the ABI getter passes its own pointer to the internal one).
+  The next copy resolves the reference on Start's UI thread through a
+  one-shot `WH_GETMESSAGE` hook and attaches at once; a StartProperties
+  that has gone resolves to nothing, and Start is found at its next layout
+  as before. Start also learned of a switch only from its 250 ms
+  `WM_TIMER` poll, which waits behind every other message, so it followed
+  the taskbar 0.51 s late (19:57:35.59 -> 36.10); Explorer now posts
+  Start's sync window once `SetMode` has returned. Checked 20:19, compiling
+  the mod again with Start open: the new copy reattached 1.2 s after its
+  hooks, Start switched 55 ms after the shell (20:19:47.249 -> .304) and
+  stayed open full-screen with its header at 79 px. The user's "only
+  full-screen after several seconds" at 19:57:33 was mostly the mod's own
+  start-up gate, which waited 2.1 s (1.5 s of a stable shell) before
+  entering Tablet Mode.
 - **TM14, explained.** Chrome on Windows 11 ignores UIViewSettings and checks
   slate mode (`ConvertibleSlateMode`, SM_CONVERTIBLESLATEMODE) instead, so the
   published signal cannot switch its touch layout.
