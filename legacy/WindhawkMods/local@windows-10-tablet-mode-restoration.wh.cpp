@@ -2,7 +2,7 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.5.13
+// @version         0.5.14
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
@@ -17,6 +17,13 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.5.14: Saving the mod's settings no longer leaves Tablet Mode and enters
+it again. Windhawk applies settings by loading the mod again; the new copy
+now takes the mode over from the old one, so the shell stays in the mode it
+was in. Snap Assist also opens after a UWP app such as Calculator is snapped:
+like an elevated app, its frame does not share its input with the shell, so
+Explorer cannot take the foreground, and Snap Assist now opens without it.
 
 v0.5.13: Start follows Tablet Mode as soon as the mod is turned back on,
 updated or recompiled. The new copy of the mod found Start only when Start
@@ -505,7 +512,7 @@ interfaces are validated only against the builds used during this project.
   $description: Publishes Windows 10's system-wide Tablet Mode state (WNF_TMCN_ISTABLETMODE) and its UserInteractionMode broadcast, so apps that ask UIViewSettings, such as Chrome, see touch mode as they did on Windows 10. Windows 11's controller no longer publishes it.
 - showTrayIcon: false
   $name: Show a Tablet Mode icon in the notification area
-  $description: Not Windows behaviour (Windows 10 switched Tablet Mode from Action Center). The icon's menu turns Tablet Mode on and off.
+  $description: Not Windows behaviour (Windows 10 switched Tablet Mode from Action Center). The icon's menu turns Tablet Mode on and off. Scripts can do the same by posting WM_COMMAND with wParam 0x7E10 to the icon's window (class Windhawk.Win10TabletModeRestoration.TrayWindow), which switches without closing an open Start.
 - showTaskbarMenuItem: false
   $name: Add "Tablet mode" to ExplorerPatcher's taskbar menu
   $description: Not Windows behaviour. Adds a checkable item to the taskbar's right-click menu. Needs a compatible ExplorerPatcher taskbar.
@@ -1144,6 +1151,44 @@ std::atomic<int> g_originalMode{-1};
 std::atomic<int> g_originalAvailability{-1};
 std::atomic<bool> g_changedMode{false};
 std::atomic<bool> g_leftAvailabilityForced{false};
+// The one-display rule's state (controller thread only).
+bool g_leftTabletModeForDisplays = false;
+int g_displayCountSample = -1;
+
+// While the mod has the controller's mode changed, this bookkeeping (the mode
+// and availability to restore, and what the mod changed) is also kept in the
+// mod's storage, and deleted once the mode is restored. A copy of the mod
+// that loads into a running shell takes it from there instead of treating the
+// mode it finds as the original: after a reload for new settings, or an
+// unload that never restored (an early 0.5.14 build lost it on a settings
+// reload, and every later copy took Tablet Mode for Windows' own mode and
+// stopped leaving it on unload).
+constexpr wchar_t kModeBookkeepingValue[] = L"modeBookkeeping";
+
+int PackModeBookkeeping() {
+    return ((g_originalMode.load() + 1) & 0x3) |
+           (((g_originalAvailability.load() + 1) & 0x1FF) << 2) |
+           (g_changedMode.load() ? 1 << 11 : 0) |
+           (g_leftAvailabilityForced.load() ? 1 << 12 : 0) |
+           (g_leftTabletModeForDisplays ? 1 << 13 : 0);
+}
+
+void UnpackModeBookkeeping(int state) {
+    g_originalMode = (state & 0x3) - 1;
+    g_originalAvailability = ((state >> 2) & 0x1FF) - 1;
+    g_changedMode = (state & (1 << 11)) != 0;
+    g_leftAvailabilityForced = (state & (1 << 12)) != 0;
+    g_leftTabletModeForDisplays = (state & (1 << 13)) != 0;
+}
+
+// Only the Explorer that owns the shell changes the mode and calls this.
+void SaveModeBookkeeping() {
+    if (g_changedMode.load() || g_leftAvailabilityForced.load()) {
+        Wh_SetIntValue(kModeBookkeepingValue, PackModeBookkeeping());
+    } else {
+        Wh_DeleteValue(kModeBookkeepingValue);
+    }
+}
 
 // The mode the controller started in when the mod chose it inside the
 // controller's own initialization, as Windows 10 did
@@ -2378,15 +2423,18 @@ HRESULT __cdecl Pcshell_WilReturnCaughtException_Hook(void* callSite, unsigned l
     return hr;
 }
 
-// Snap Assist next to an elevated app. Before a multitasking view task is
-// queued, CMultitaskingViewServiceProvider::_EnsureForegroundRight moves the
-// foreground to Explorer's ForegroundStaging window with SetForegroundWindow,
-// and Windows refuses that while an elevated window is in front, so Snap
-// Assist never opened (E_ACCESSDENIED). Windows 10 had the shell receive the
-// dragged window's input, which gave it the foreground. During the mod's own
-// request, with an elevated window in front, the refusal is let through:
-// Snap Assist opens and works by touch and mouse, and the keyboard stays
-// with the elevated app.
+// Snap Assist next to an elevated app or a UWP app. Before a multitasking view
+// task is queued, CMultitaskingViewServiceProvider::_EnsureForegroundRight
+// moves the foreground to Explorer's ForegroundStaging window with
+// SetForegroundWindow, and Windows refuses that when the dragged app's drag
+// ran without the foreground: an elevated app's, and a UWP app's, whose frame
+// thread in ApplicationFrameHost refuses to share its input
+// (AttachThreadInput, ERROR_ACCESS_DENIED). Snap Assist then never opened
+// (E_ACCESSDENIED; for Calculator at 04:52:37 on 2026-11-30). Windows 10 had
+// the shell receive the dragged window's input, which gave it the foreground.
+// During the mod's own request, with another process's window in front, the
+// refusal is let through: Snap Assist opens and works by touch and mouse, and
+// the keyboard stays with the app.
 using EnsureForegroundRight_t = HRESULT(__cdecl*)(void* pThis, bool force);
 EnsureForegroundRight_t MultitaskingViewServiceProvider_EnsureForegroundRight_Original =
     nullptr;
@@ -2395,14 +2443,12 @@ EnsureForegroundRight_t MultitaskingViewServiceProvider_EnsureForegroundRight_Or
 std::atomic<ULONGLONG> g_snapAssistWithoutForegroundUntil{0};
 constexpr ULONGLONG kSnapAssistWithoutForegroundMs = 3000;
 
-HWND ElevatedForegroundWindow() {
+// The foreground window when another process owns it.
+HWND ForeignForegroundWindow() {
     const HWND foreground = GetForegroundWindow();
     DWORD pid = 0;
     if (foreground) GetWindowThreadProcessId(foreground, &pid);
-    return foreground && pid != GetCurrentProcessId() &&
-                   IsHigherIntegrityWindow(foreground)
-               ? foreground
-               : nullptr;
+    return foreground && pid && pid != GetCurrentProcessId() ? foreground : nullptr;
 }
 
 HRESULT __cdecl MultitaskingViewServiceProvider_EnsureForegroundRight_Hook(void* pThis,
@@ -2410,21 +2456,24 @@ HRESULT __cdecl MultitaskingViewServiceProvider_EnsureForegroundRight_Hook(void*
     const HRESULT hr =
         MultitaskingViewServiceProvider_EnsureForegroundRight_Original(pThis, force);
     if (hr != E_ACCESSDENIED || !t_inTabletShowSnapAssist) return hr;
-    const HWND elevated = ElevatedForegroundWindow();
-    if (!elevated) return hr;
+    const HWND foreground = ForeignForegroundWindow();
+    if (!foreground) return hr;
     g_snapAssistWithoutForegroundUntil.store(
         GetTickCount64() + kSnapAssistWithoutForegroundMs, std::memory_order_release);
-    Wh_Log(L"[tablet-snap] Windows won't let Explorer take the foreground from elevated %p; Snap Assist opens without it",
-           elevated);
+    wchar_t className[64] = {};
+    GetClassNameW(foreground, className, ARRAYSIZE(className));
+    Wh_Log(L"[tablet-snap] Windows won't let Explorer take the foreground from %p '%s'%s; Snap Assist opens without it",
+           foreground, className,
+           IsHigherIntegrityWindow(foreground) ? L" (elevated)" : L"");
     return S_OK;
 }
 
 // Once its view has loaded, the Snap Assist window activates itself
 // (XamlSnapAssistViewHost::ViewLoaded -> TryActivate, which only calls the
 // host window's TryActivate), and closes when that fails. Right after the
-// request above, with the elevated window still in front, it is not asked
-// to: it stays on the empty side, unfocused, until an app is tapped in it,
-// which activates it as any click does.
+// request above, with the app still in front, it is not asked to: it stays
+// on the empty side, unfocused, until an app is tapped in it, which
+// activates it as any click does.
 using SnapAssistHostTryActivate_t = bool(__cdecl*)(void* pThis);
 SnapAssistHostTryActivate_t XamlSnapAssistViewHost_TryActivate_Original = nullptr;
 
@@ -2432,10 +2481,10 @@ bool __cdecl XamlSnapAssistViewHost_TryActivate_Hook(void* pThis) {
     const ULONGLONG until =
         g_snapAssistWithoutForegroundUntil.load(std::memory_order_acquire);
     if (until && GetTickCount64() <= until) {
-        if (const HWND elevated = ElevatedForegroundWindow()) {
+        if (const HWND foreground = ForeignForegroundWindow()) {
             g_snapAssistWithoutForegroundUntil.store(0, std::memory_order_release);
-            Wh_Log(L"[tablet-snap] Snap Assist stays open without the foreground (elevated %p has it)",
-                   elevated);
+            Wh_Log(L"[tablet-snap] Snap Assist stays open without the foreground (%p has it)",
+                   foreground);
             return true;
         }
     }
@@ -4590,7 +4639,15 @@ HRESULT ApplyControllerMode(int targetMode, bool rememberOriginal,
            controller, static_cast<unsigned>(getBeforeHr), before,
            privateAvailability ? static_cast<int>(availabilityBefore) : -1);
 
-    if (SUCCEEDED(getBeforeHr) && rememberOriginal && g_originalMode.load() < 0) {
+    const int savedBookkeeping =
+        SUCCEEDED(getBeforeHr) && rememberOriginal && g_originalMode.load() < 0
+            ? Wh_GetIntValue(kModeBookkeepingValue, -1)
+            : -1;
+    if (savedBookkeeping >= 0) {
+        UnpackModeBookkeeping(savedBookkeeping);
+        Wh_Log(L"[tablet] an earlier copy of the mod left the mode changed; restoring returns to mode %d (availability %d)",
+               g_originalMode.load(), g_originalAvailability.load());
+    } else if (SUCCEEDED(getBeforeHr) && rememberOriginal && g_originalMode.load() < 0) {
         g_originalMode = before;
         g_originalAvailability =
             privateAvailability ? static_cast<int>(availabilityBefore) : -1;
@@ -4666,6 +4723,7 @@ HRESULT ApplyControllerMode(int targetMode, bool rememberOriginal,
             if (availabilityWasPatched) {
                 g_leftAvailabilityForced = true;
             }
+            SaveModeBookkeeping();
         }
 
         Wh_Log(L"[tablet] real Tablet Mode transition succeeded; compatibility layer=%d",
@@ -4951,6 +5009,14 @@ LRESULT CALLBACK TabletModeTrayWindowProc(HWND hwnd, UINT message,
         return 0;
     }
 
+    // The menu item's command posted by a script: a switch without the click
+    // on the icon, which would close an open Start first.
+    if (message == WM_COMMAND &&
+        LOWORD(wParam) == static_cast<WORD>(kTabletModeMenuCommand)) {
+        QueueToggleRequest();
+        return 0;
+    }
+
     if (message == WM_TIMER && wParam == 1) {
         if (AddTrayIcon(hwnd)) KillTimer(hwnd, 1);
         return 0;
@@ -5127,8 +5193,8 @@ int ReadControllerMode() {
 // notifications are a `return 0` stub. The controller thread polls instead;
 // every function here runs on it. The toast is not reproduced.
 constexpr DWORD kDisplayPollMs = 750;
-bool g_leftTabletModeForDisplays = false;
-int g_displayCountSample = -1;
+// g_leftTabletModeForDisplays and g_displayCountSample are declared with the
+// controller's bookkeeping.
 int g_displayCountFailed = -1;
 
 int CountDesktopDisplays() {
@@ -5549,6 +5615,7 @@ void ChooseControllerStartupMode(void* self, int sessionKeyCreated) {
     g_originalAvailability = availabilityBefore;
     g_changedMode = target != withoutMod;
     g_leftAvailabilityForced = patched;
+    SaveModeBookkeeping();
 
     SetCompatActive(target == 1, target == 1
                                      ? L"controller starts in Tablet Mode"
@@ -5730,16 +5797,103 @@ bool RunStartupTransition(int targetMode) {
     return true;
 }
 
-DWORD WINAPI ControllerThreadProc(void*) {
-    if (WaitForSingleObject(g_stopEvent, g_startupDelayMs.load()) != WAIT_TIMEOUT) {
-        return 0;
+// Windhawk applies changed settings by unloading the mod and loading it
+// again, which the Explorer half asks for (Wh_ModSettingsChanged). The unload
+// left Tablet Mode and the new copy entered it again after its start-up gate,
+// so every Save Changes switched the mode twice, about three seconds apart;
+// Windows 10 had no such step. A reload for settings now keeps the mode: the
+// unloading copy leaves its bookkeeping in the mod's storage instead of
+// restoring the mode, and the next copy in the same Explorer takes it over,
+// skips the start-up gate (the shell is up) and only re-arms the
+// compatibility layer for the mode the controller is in.
+constexpr wchar_t kReloadPidValue[] = L"settingsReloadPid";
+constexpr wchar_t kReloadTickValue[] = L"settingsReloadTick";
+constexpr DWORD kReloadHandoffMaxAgeMs = 60000;
+std::atomic<bool> g_settingsReloadPending{false};
+
+// Wh_ModBeforeUninit, after the controller thread has stopped. Returns
+// whether the mode was left for the next copy.
+bool LeaveModeForSettingsReload() {
+    if (!g_controllerBuildSupported || !CurrentProcessOwnsShell(false)) return false;
+    const int mode = ReadControllerMode();
+    if (mode != 0 && mode != 1) return false;
+    SaveModeBookkeeping();
+    Wh_SetIntValue(kReloadTickValue, static_cast<int>(GetTickCount()));
+    // Written last: the next copy reads nothing until it matches.
+    Wh_SetIntValue(kReloadPidValue, static_cast<int>(GetCurrentProcessId()));
+    Wh_Log(L"[tablet] reloading for new settings: mode %d stays for the next copy (original mode %d, changed=%d)",
+           mode, g_originalMode.load(), g_changedMode.load() ? 1 : 0);
+    return true;
+}
+
+// The controller thread of the next copy, first thing. Returns whether it
+// took the mode over.
+bool TakeOverFromSettingsReload() {
+    const int pid = Wh_GetIntValue(kReloadPidValue, 0);
+    if (!pid) return false;
+    const DWORD age =
+        GetTickCount() - static_cast<DWORD>(Wh_GetIntValue(kReloadTickValue, 0));
+    // Every explorer.exe with the mod reloads; only the shell's leaves a
+    // record, and only that process takes it, or drops it once it is stale.
+    if (static_cast<DWORD>(pid) != GetCurrentProcessId() &&
+        age <= kReloadHandoffMaxAgeMs) {
+        return false;
+    }
+    Wh_DeleteValue(kReloadPidValue);
+    Wh_DeleteValue(kReloadTickValue);
+    if (static_cast<DWORD>(pid) != GetCurrentProcessId() ||
+        age > kReloadHandoffMaxAgeMs || !CurrentProcessOwnsShell(false)) {
+        Wh_Log(L"[tablet] dropped a settings reload left by PID %d %lu ms ago",
+               pid, static_cast<unsigned long>(age));
+        return false;
+    }
+    const int mode = ReadControllerMode();
+    if (mode != 0 && mode != 1) return false;
+
+    // No saved bookkeeping: the previous copy had changed nothing, so the
+    // mode it left is the one to keep on unload too.
+    const int state = Wh_GetIntValue(kModeBookkeepingValue, -1);
+    if (state >= 0) {
+        UnpackModeBookkeeping(state);
+    } else {
+        g_originalMode = mode;
+    }
+    if (g_oneDisplayOnly.load(std::memory_order_relaxed)) {
+        g_displayCountSample = CountDesktopDisplays();
     }
 
-    if (!WaitForSafeShellInitialization()) return 0;
+    // The hooks are applied once Wh_ModInit has returned.
+    while (!g_afterInit.load(std::memory_order_acquire)) {
+        if (WaitForSingleObject(g_stopEvent, 20) != WAIT_TIMEOUT) return true;
+    }
+    ApplyControllerMode(mode, false, false);
+    Wh_Log(L"[tablet] took over after the reload for new settings: mode %d kept (original mode %d, changed=%d)",
+           mode, g_originalMode.load(), g_changedMode.load() ? 1 : 0);
+    return true;
+}
 
+bool RunControllerStartup();
+void ServeControllerRequests();
+
+DWORD WINAPI ControllerThreadProc(void*) {
+    if (TakeOverFromSettingsReload()) {
+        NotifyTrayModeChanged();
+    } else {
+        if (WaitForSingleObject(g_stopEvent, g_startupDelayMs.load()) != WAIT_TIMEOUT) {
+            return 0;
+        }
+        if (!WaitForSafeShellInitialization()) return 0;
+        if (!RunControllerStartup()) return 0;
+    }
+    ServeControllerRequests();
+    return 0;
+}
+
+// The usual start: the shell's own startup mode, or the mod's start mode.
+bool RunControllerStartup() {
     const int nativeMode = g_nativeStartupMode.load(std::memory_order_acquire);
     if (nativeMode >= 0) {
-        if (!FinishNativeStartup(nativeMode)) return 0;
+        if (!FinishNativeStartup(nativeMode)) return false;
     } else {
         // The controller had started before the mod's hook (the mod was
         // enabled or updated in a running Explorer, or loaded late), so the
@@ -5767,13 +5921,16 @@ DWORD WINAPI ControllerThreadProc(void*) {
             }
         }
 
-        if (!RunStartupTransition(target)) return 0;
+        if (!RunStartupTransition(target)) return false;
     }
     NotifyTrayModeChanged();
+    return true;
+}
 
-    // Serve switch requests from the optional tray icon and taskbar menu item,
-    // and apply the one-display rule, until the mod unloads. All transitions
-    // run on this one thread.
+// Serves switch requests from the optional tray icon and taskbar menu item,
+// and applies the one-display rule, until the mod unloads. All transitions
+// run on this one thread.
+void ServeControllerRequests() {
     HANDLE waits[] = {g_stopEvent, g_toggleEvent};
     for (;;) {
         const DWORD timeout =
@@ -5787,7 +5944,7 @@ DWORD WINAPI ControllerThreadProc(void*) {
         }
         if (wait != WAIT_OBJECT_0 + 1 ||
             g_unloading.load(std::memory_order_acquire)) {
-            return 0;
+            return;
         }
         ProcessToggleRequest();
     }
@@ -6033,6 +6190,10 @@ void RestoreControllerState() {
     int finalMode = -1;
     if (SUCCEEDED(controller->GetMode(&finalMode))) {
         PublishTabletMode(finalMode == 1);
+    }
+    // Restored: nothing for a later copy to undo.
+    if (finalMode == originalMode || originalMode < 0) {
+        Wh_DeleteValue(kModeBookkeepingValue);
     }
 
     controller->Release();
@@ -10297,11 +10458,17 @@ void Wh_ModAfterInit() {
 BOOL Wh_ModSettingsChanged(BOOL* bReload) {
     LoadSettings();
     *bReload = TRUE;
+    // The reload keeps the mode (see LeaveModeForSettingsReload).
+    g_settingsReloadPending.store(true, std::memory_order_release);
     return TRUE;
 }
 
 void Wh_ModBeforeUninit() {
-    SetCompatActive(false, L"mod unloading");
+    // A reload for new settings keeps the mode, so the compatibility layer
+    // keeps answering for it until the threads have stopped.
+    const bool settingsReload =
+        g_settingsReloadPending.load(std::memory_order_acquire);
+    if (!settingsReload) SetCompatActive(false, L"mod unloading");
     g_unloading = true;
 
     if (g_stopEvent) SetEvent(g_stopEvent);
@@ -10346,9 +10513,15 @@ void Wh_ModBeforeUninit() {
         g_epThread = nullptr;
     }
 
-    if (g_restoreOnUnload.load() &&
-        (g_changedMode.load() || g_leftAvailabilityForced.load())) {
-        RestoreControllerState();
+    if (settingsReload && LeaveModeForSettingsReload()) {
+        // The next copy takes the mode over.
+        SetCompatActive(false, L"mod reloading for new settings");
+    } else {
+        if (settingsReload) SetCompatActive(false, L"mod unloading");
+        if (g_restoreOnUnload.load() &&
+            (g_changedMode.load() || g_leftAvailabilityForced.load())) {
+            RestoreControllerState();
+        }
     }
 }
 
