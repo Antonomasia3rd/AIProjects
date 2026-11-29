@@ -25,6 +25,14 @@ struct Context {
 class Transport {
 public:
     virtual ~Transport() = default;
+    // Connection setup the service runs before every Send, outside the
+    // per-update deadline. `abort` reports only Stop and Reload, so the setup
+    // must bound itself. A Discord Gateway login belongs here: a personal
+    // account's READY measured 9.55 MiB and arrived 4.8 s after IDENTIFY,
+    // longer than the default 5000 ms update deadline. The default does nothing.
+    virtual void Prepare(const std::string& activityJson, const std::wstring& status, const Cancel& abort) {
+        (void)activityJson; (void)status; (void)abort;
+    }
     virtual void Send(const std::string& activityJson, const std::wstring& status, const Cancel& cancel) = 0;
     virtual void Clear(const std::wstring& status, const Cancel& cancel) = 0;
 };

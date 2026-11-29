@@ -85,11 +85,39 @@ class ActualTransport final : public Transport {
     CancellationRelay cancellation_; // Outlives client cleanup; callbacks also retain its state.
     std::unique_ptr<DiscordIpcClient> ipc_;
     std::unique_ptr<DiscordGatewayClient> gateway_;
-public:
-    void Send(const std::string& activity, const std::wstring& status, const Cancel& cancel) override {
-        auto operation = cancellation_.Begin(cancel);
+    static std::wstring ClientId() {
         const auto client = Trim(IniReadS(L"general", L"client_id", L""));
         if (client.empty()) throw std::runtime_error("Missing [general] client_id.");
+        return client;
+    }
+    void ConnectGateway(const std::wstring& client, const std::string& activity, const std::wstring& status) {
+        ipc_.reset();
+        if(!g_embeddedOptions||!g_embeddedOptions->experimentalGatewayAcknowledged)
+            throw std::runtime_error("Review the experimental personal-account warning before using Discord Gateway. No personal-token connection was started.");
+        if (!IniReadB(L"gateway", L"supported", true)) throw std::runtime_error("Gateway transport is disabled in the profile.");
+        // Credentials are never resolved in preview mode or by injected
+        // transports. No migration, encryption or configuration write occurs.
+        if (!gateway_) {
+            auto token = ResolveDiscordToken();
+            if (token.empty()) throw std::runtime_error("Gateway sending needs a configured token.");
+            gateway_.reset(new DiscordGatewayClient(token, client, false, LoadGatewayOptions(), cancellation_.Callback()));
+        }
+        if (!gateway_->IsConnected()) gateway_->Connect(activity, status);
+    }
+public:
+    // Gateway mode logs in here rather than in Send: READY can take longer
+    // than the update deadline. The Gateway's own connect, HELLO and READY
+    // timeouts bound the login, and Stop or Reload aborts it. IPC and the
+    // auto-mode fallback still connect inside Send.
+    void Prepare(const std::string& activity, const std::wstring& status, const Cancel& abort) override {
+        if (NormalizeTransportMode(IniReadS(L"general", L"transport_mode", L"ipc")) != L"gateway") return;
+        if (gateway_ && gateway_->IsConnected()) return;
+        auto operation = cancellation_.Begin(abort);
+        ConnectGateway(ClientId(), activity, status);
+    }
+    void Send(const std::string& activity, const std::wstring& status, const Cancel& cancel) override {
+        auto operation = cancellation_.Begin(cancel);
+        const auto client = ClientId();
         const auto ipc = [&] {
             gateway_.reset();
             if (!ipc_) ipc_.reset(new DiscordIpcClient(client, false, LoadIpcOptions(), cancellation_.Callback()));
@@ -97,18 +125,7 @@ public:
             ipc_->SetActivity(activity);
         };
         const auto gateway = [&] {
-            ipc_.reset();
-            if(!g_embeddedOptions||!g_embeddedOptions->experimentalGatewayAcknowledged)
-                throw std::runtime_error("Review the experimental personal-account warning before using Discord Gateway. No personal-token connection was started.");
-            if (!IniReadB(L"gateway", L"supported", true)) throw std::runtime_error("Gateway transport is disabled in the profile.");
-            // Credentials are never resolved in preview mode or by injected
-            // transports. No migration, encryption or configuration write occurs.
-            if (!gateway_) {
-                auto token = ResolveDiscordToken();
-                if (token.empty()) throw std::runtime_error("Gateway sending needs a configured token.");
-                gateway_.reset(new DiscordGatewayClient(token, client, false, LoadGatewayOptions(), cancellation_.Callback()));
-            }
-            if (!gateway_->IsConnected()) gateway_->Connect(activity, status);
+            ConnectGateway(client, activity, status);
             gateway_->SetPresence(activity, status);
         };
         const auto mode = NormalizeTransportMode(IniReadS(L"general", L"transport_mode", L"ipc"));
@@ -218,12 +235,18 @@ struct Service::Impl {
                     } else {
                         snapshot.phase = Phase::Sending;
                         Publish(state, snapshot);
-                        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(current.operationTimeoutMs);
-                        const Cancel cancel = [state, generation, deadline] {
-                            return state->stop.load() || state->generation.load() != generation || std::chrono::steady_clock::now() >= deadline;
+                        const Cancel abort = [state, generation] {
+                            return state->stop.load() || state->generation.load() != generation;
                         };
                         if (!transport) transport = current.transportFactory ? current.transportFactory() : std::unique_ptr<Transport>(new ActualTransport());
                         if (!transport) throw std::runtime_error("Transport factory returned no transport.");
+                        transport->Prepare(snapshot.activityJson, snapshot.status, abort);
+                        if (abort()) throw std::runtime_error("Presence update cancelled or timed out.");
+                        // The update deadline starts once connection setup is done.
+                        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(current.operationTimeoutMs);
+                        const Cancel cancel = [abort, deadline] {
+                            return abort() || std::chrono::steady_clock::now() >= deadline;
+                        };
                         transport->Send(snapshot.activityJson, snapshot.status, cancel);
                         if (cancel()) throw std::runtime_error("Presence update cancelled or timed out.");
                         snapshot.phase = Phase::Active;
