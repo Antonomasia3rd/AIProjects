@@ -11,8 +11,9 @@ Start, so a switch can be tested while Start is showing: run it with a delay,
 then open Start.
 
 Needs the mod's "Show a Tablet Mode icon in the notification area" option.
-FindWindow does not find that window on every machine (nor Progman on the one
-this was written on), so the window is looked up with EnumWindows.
+The window is found by its class. PowerShell passes $null to a native string
+parameter as an empty string, which FindWindow would read as "a window with
+no title"; [NullString]::Value passes a real NULL.
 
 .PARAMETER DelaySeconds
 Seconds to wait before switching.
@@ -25,11 +26,8 @@ param([double]$DelaySeconds = 0)
 
 if (-not ('TabletModeTesting.Native' -as [type])) {
     Add-Type -Namespace TabletModeTesting -Name Native -MemberDefinition @'
-public delegate bool EnumProc(System.IntPtr hwnd, System.IntPtr lParam);
-[DllImport("user32.dll")]
-public static extern bool EnumWindows(EnumProc proc, System.IntPtr lParam);
-[DllImport("user32.dll", CharSet = CharSet.Unicode)]
-public static extern int GetClassName(System.IntPtr hwnd, System.Text.StringBuilder name, int max);
+[DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "FindWindowW", ExactSpelling = true)]
+public static extern System.IntPtr FindWindow(string className, string windowName);
 [DllImport("user32.dll", SetLastError = true)]
 public static extern bool PostMessage(System.IntPtr hwnd, uint message, System.IntPtr wParam, System.IntPtr lParam);
 '@
@@ -43,25 +41,13 @@ if ($DelaySeconds -gt 0) {
     Start-Sleep -Milliseconds ([int]($DelaySeconds * 1000))
 }
 
-$script:trayWindow = [IntPtr]::Zero
-$callback = [TabletModeTesting.Native+EnumProc]{
-    param($hwnd, $lParam)
-    $name = New-Object System.Text.StringBuilder 64
-    [void][TabletModeTesting.Native]::GetClassName($hwnd, $name, $name.Capacity)
-    if ($name.ToString() -eq $trayWindowClass) {
-        $script:trayWindow = $hwnd
-        return $false
-    }
-    return $true
-}
-[void][TabletModeTesting.Native]::EnumWindows($callback, [IntPtr]::Zero)
-
-if ($script:trayWindow -eq [IntPtr]::Zero) {
+$trayWindow = [TabletModeTesting.Native]::FindWindow($trayWindowClass, [NullString]::Value)
+if ($trayWindow -eq [IntPtr]::Zero) {
     Write-Error "The mod's tray window was not found. Is the mod running with its notification-area icon on?"
     exit 1
 }
 if (-not [TabletModeTesting.Native]::PostMessage(
-        $script:trayWindow, $WM_COMMAND, [IntPtr]$tabletModeMenuCommand, [IntPtr]::Zero)) {
+        $trayWindow, $WM_COMMAND, [IntPtr]$tabletModeMenuCommand, [IntPtr]::Zero)) {
     Write-Error ("PostMessage failed: {0}" -f [Runtime.InteropServices.Marshal]::GetLastWin32Error())
     exit 2
 }

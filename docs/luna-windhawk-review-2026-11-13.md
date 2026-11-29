@@ -963,9 +963,11 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   Tablet Mode, and the layer was transparent for 1.2 s (the new copy's
   init). For tests with Start open (a click on the tray icon closes Start
   first), the tray window now also takes the menu item's command as a
-  posted `WM_COMMAND` 0x7E10; `FindWindow` cannot see that window on this
-  machine (nor Progman), so a script finds it with `EnumWindows`
-  (`testing/Switch-TabletMode.ps1`, with `-DelaySeconds`). Switching
+  posted `WM_COMMAND` 0x7E10 (`testing/Switch-TabletMode.ps1`, with
+  `-DelaySeconds`). An earlier note here said `FindWindow` could not see
+  that window or Progman; that was wrong: PowerShell passes `$null` to a
+  native string parameter as an empty string, so the lookups searched for an
+  empty title, and `[NullString]::Value` finds both. Switching
   that way with Start open, Start followed in 197 ms to desktop mode and
   456 ms to Tablet Mode (04:58:28 and 04:58:40), with no gap above the
   tiles.
