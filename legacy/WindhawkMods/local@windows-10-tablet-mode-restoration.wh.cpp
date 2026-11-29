@@ -2,7 +2,7 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.5.10
+// @version         0.5.11
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
@@ -17,6 +17,14 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.5.11: Snap Assist opens next to elevated apps too. Windows 11's Snap
+Assist moves the foreground to Explorer and closes itself when it cannot,
+and Windows refuses Explorer the foreground while an elevated app is in
+front, so nothing opened. It now opens anyway, unfocused, and stays on the
+empty side until an app is tapped in it; the keyboard stays with the
+elevated app. (Windows 10's shell received the dragged app's input and so
+could take the foreground.)
 
 v0.5.10: Explorer no longer crashes when Snap Assist is closed two ways at
 once, for example by pressing Back while it is open: the second close read
@@ -2350,6 +2358,70 @@ HRESULT __cdecl Pcshell_WilReturnCaughtException_Hook(void* callSite, unsigned l
     const HRESULT hr = Pcshell_WilReturnCaughtException_Original(callSite, line, file);
     LogSnapAssistRequestFailure(L"Return_CaughtException", callSite, line, file, hr);
     return hr;
+}
+
+// Snap Assist next to an elevated app. Before a multitasking view task is
+// queued, CMultitaskingViewServiceProvider::_EnsureForegroundRight moves the
+// foreground to Explorer's ForegroundStaging window with SetForegroundWindow,
+// and Windows refuses that while an elevated window is in front, so Snap
+// Assist never opened (E_ACCESSDENIED). Windows 10 had the shell receive the
+// dragged window's input, which gave it the foreground. During the mod's own
+// request, with an elevated window in front, the refusal is let through:
+// Snap Assist opens and works by touch and mouse, and the keyboard stays
+// with the elevated app.
+using EnsureForegroundRight_t = HRESULT(__cdecl*)(void* pThis, bool force);
+EnsureForegroundRight_t MultitaskingViewServiceProvider_EnsureForegroundRight_Original =
+    nullptr;
+// Until when the Snap Assist window, once loaded, skips activating itself
+// (set below; see XamlSnapAssistViewHost_TryActivate_Hook).
+std::atomic<ULONGLONG> g_snapAssistWithoutForegroundUntil{0};
+constexpr ULONGLONG kSnapAssistWithoutForegroundMs = 3000;
+
+HWND ElevatedForegroundWindow() {
+    const HWND foreground = GetForegroundWindow();
+    DWORD pid = 0;
+    if (foreground) GetWindowThreadProcessId(foreground, &pid);
+    return foreground && pid != GetCurrentProcessId() &&
+                   IsHigherIntegrityWindow(foreground)
+               ? foreground
+               : nullptr;
+}
+
+HRESULT __cdecl MultitaskingViewServiceProvider_EnsureForegroundRight_Hook(void* pThis,
+                                                                           bool force) {
+    const HRESULT hr =
+        MultitaskingViewServiceProvider_EnsureForegroundRight_Original(pThis, force);
+    if (hr != E_ACCESSDENIED || !t_inTabletShowSnapAssist) return hr;
+    const HWND elevated = ElevatedForegroundWindow();
+    if (!elevated) return hr;
+    g_snapAssistWithoutForegroundUntil.store(
+        GetTickCount64() + kSnapAssistWithoutForegroundMs, std::memory_order_release);
+    Wh_Log(L"[tablet-snap] Windows won't let Explorer take the foreground from elevated %p; Snap Assist opens without it",
+           elevated);
+    return S_OK;
+}
+
+// Once its view has loaded, the Snap Assist window activates itself
+// (XamlSnapAssistViewHost::ViewLoaded -> TryActivate, which only calls the
+// host window's TryActivate), and closes when that fails. Right after the
+// request above, with the elevated window still in front, it is not asked
+// to: it stays on the empty side, unfocused, until an app is tapped in it,
+// which activates it as any click does.
+using SnapAssistHostTryActivate_t = bool(__cdecl*)(void* pThis);
+SnapAssistHostTryActivate_t XamlSnapAssistViewHost_TryActivate_Original = nullptr;
+
+bool __cdecl XamlSnapAssistViewHost_TryActivate_Hook(void* pThis) {
+    const ULONGLONG until =
+        g_snapAssistWithoutForegroundUntil.load(std::memory_order_acquire);
+    if (until && GetTickCount64() <= until) {
+        if (const HWND elevated = ElevatedForegroundWindow()) {
+            g_snapAssistWithoutForegroundUntil.store(0, std::memory_order_release);
+            Wh_Log(L"[tablet-snap] Snap Assist stays open without the foreground (elevated %p has it)",
+                   elevated);
+            return true;
+        }
+    }
+    return XamlSnapAssistViewHost_TryActivate_Original(pThis);
 }
 
 // The Snap Assist window itself, and Windows 11's animated close of it.
@@ -8982,6 +9054,14 @@ bool InstallTabletDragBridgeHooks() {
          reinterpret_cast<void*>(&GuidedSnapAssistData_Initialize_Hook),
          reinterpret_cast<void**>(&GuidedSnapAssistData_Initialize_Original),
          L"GuidedSnapAssistData::Initialize (Snap Assist)", false},
+        {L"?_EnsureForegroundRight@CMultitaskingViewServiceProvider@@AEAAJ_N@Z",
+         reinterpret_cast<void*>(&MultitaskingViewServiceProvider_EnsureForegroundRight_Hook),
+         reinterpret_cast<void**>(&MultitaskingViewServiceProvider_EnsureForegroundRight_Original),
+         L"CMultitaskingViewServiceProvider::_EnsureForegroundRight (Snap Assist)", false},
+        {L"?TryActivate@XamlSnapAssistViewHost@@AEAA_NXZ",
+         reinterpret_cast<void*>(&XamlSnapAssistViewHost_TryActivate_Hook),
+         reinterpret_cast<void**>(&XamlSnapAssistViewHost_TryActivate_Original),
+         L"XamlSnapAssistViewHost::TryActivate (Snap Assist)", false},
         // TM28 diagnostics: the Snap Assist window, its animated close, and
         // the failures pcshell reports during the mod's own request.
         {L"?Show@XamlSnapAssistViewHost@@UEAAJPEAUtagRECT@@W4SNAP_ASSIST_VIEW_FLAGS@@@Z",
