@@ -71,6 +71,8 @@ Environment facts that are not in the repository:
 - The machine runs DesktopStub 27.0.0.8 from `DesktopStub\build` (the `40cfcad`
   code). The registered package still says 27.0.0.5; the host rewrites the
   manifest version itself. Backups of earlier payloads are under `artifacts\`.
+  November 30: local candidate 28.0.0.0 from `36edb94` replaced it (Discord
+  Gateway fix); see `docs/discord-gateway-tile-2026-11-29.md`.
 
 ## 3. Requested, not built: a payload-limit option
 
