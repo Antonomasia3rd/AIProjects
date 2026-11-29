@@ -803,6 +803,85 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
     monitor. After the mod loads into a running Start, the sync window
     appears only at Start's next layout, so the first opening may begin in
     the old layout for a moment.
+- **TM28, Snap Assist in Tablet Mode: fixed in 0.5.10 except for elevated
+  apps.** From the user's Discord post: Snap Assist should open on the empty
+  side after an app is dropped on a side, after a side is left (Back, or
+  closing an app), and again when the split divider is released. 26200's
+  `TabletModePositioner` still has Windows 10's `ShouldShowSnapAssist` and
+  `ShowLauncherOrSnapAssistInHole`; its `ShowSnapAssist` (RVA 0x4F9468) now
+  calls `CSnapAssistControllerBase::TriggerSnapAssistFromAppLayout` ->
+  `_SnapAssistTriggered` -> `GuidedSnapAssistControl::Show`, Windows 11's
+  Snap Assist. Windows 10's controller (`CSnapAssistViewController`, the
+  `{caeccf9d-...}` service) is gone, so it looks like Windows 11's.
+  - Closed at once after a drop: the dropped app's activation
+    (`GuidedSnapAssistViewController::HostWindowActivationChanged` ->
+    `DismissViewAnimated`) and the snap's layout change
+    (`CSnapAssistControllerBase::AppLayoutChanged`, which cancels unless
+    `GetNewAppLayout()->GetItemCountOfType(4)`, the holes, is 1). The mod
+    holds the call and makes it on the view manager's thread once the drop
+    has settled (450 ms, 250 ms after the last layout change).
+  - Nothing after Back: `GuidedSnapAssistData::Initialize` records
+    `GetForegroundWindow()` (+0x28) and sets +0x30 when its rectangle
+    overlaps the empty side ("the user put an app there"), and
+    `_SnapAssistTriggered` then only calls `EndGuidedSnapAssist`. After Back
+    the app taken away stays the foreground window, cloaked by the shell
+    (`DWMWA_CLOAKED` 2) over the side it left, which is also why the taskbar
+    kept showing it as active. During the mod's own request a cloaked,
+    hidden or minimized foreground window no longer counts. Checked 15:30
+    on 2026-11-29 with Calculator next to an elevated app: Back opened Snap
+    Assist; picking Calculator and pressing Back again opened it again.
+  - Explorer crashed (dump `explorer.exe.6220.dmp`, 10:51) in
+    `XamlSnapAssistViewHost::v_DismissView+0x2d`, which reads the
+    `SnapAssistState` (+0x2C0) without a null check.
+    `GuidedSnapAssistControl::CancelIfActive` queues a task that asks the
+    host `IsViewVisible` and then calls `DismissView`, each marshaled to the
+    host's thread; the animated dismissal finished in between and freed it.
+    A host already dismissed now ignores a second `DismissView` (the
+    function is shared with another host type, so only
+    `XamlSnapAssistViewHost`'s vtable is checked), and `v_DismissView` skips
+    a host with nothing left. The user's later Back presses with Snap Assist
+    open did not crash.
+  - Open: elevated apps. `ShowSnapAssist` returns E_ACCESSDENIED from
+    `CMultitaskingViewServiceProvider::_EnsureForegroundRight` ->
+    `ForegroundStagingWindow::SetActive`, a `SetForegroundWindow` that
+    Windows refuses while an elevated window is in front
+    (`ForegroundStagingWindow.h(70)`, then
+    `multitaskingviewserviceprovider.cpp(514, 230)`,
+    `snapassistcontroller.cpp(902, 264)`, `tabletmodepositioner.cpp(2897)`).
+    A debugger attached to Explorer hides this, as a debugged process may
+    always set the foreground. Windows 10 avoided it by handing the dragged
+    window's input to the shell during the drag.
+  - Tracing: the log now reports each layout change's hole count, the Snap
+    Assist window shown and dismissed (with the calling code), and the wil
+    failures twinui.pcshell reports during the mod's own request.
+- **TM29, Back on a UWP app hung Explorer and its taskbar: fixed in 0.5.10.**
+  Hit while testing TM28 (dump `explorer-hang-backcloak-152407.dmp`).
+  `CImmersiveApp::TryInvokeBack` holds the shell's window lock
+  (`CIAMGlobals`) while `UwpWindowWrapperBase::TryBack` runs, and the Back
+  operation can complete at once, running `OnBackComplete` inline. When the
+  app's answer from sihost.exe (TM24) had already arrived, the mod's hook
+  passed it on inline with handled=0: `WinRTInAppBackHandler` ran
+  `InAppBackResult` on the view manager's thread
+  (`CreationThreadDispatcher::RunSync`), whose system Back cloaks the app
+  (`TabletModePositioner::ApplyLayoutOperation` ->
+  `CClassicWindowManager::SetCloak`) and waited for that lock, while
+  ExplorerPatcher's taskbar thread waited for it too
+  (`CImmersiveApp::GetWindows`). Windows 11 itself always answers handled=1
+  there, so no system Back follows. The hook now holds that call too and
+  the relay thread makes it. Checked 15:29-15:30: Back from Calculator,
+  the taskbar kept answering.
+- **TM30, a quick title-bar flick left the app on the pointer: fixed in
+  0.5.10.** From the user's report ("you need to click once more"). Log
+  2026-11-29: hand-off #2 for a normal window, the catcher saw the button go
+  up after 219 ms, and the relayed `StartDrag` then took the capture with
+  the button already up, so its window saw no release until the next
+  click (313 moves later). Every release the bridge thread sees (its mouse
+  hook, and the catcher, which also sees elevated apps') is now counted; a
+  request records the count, a release before `StartDrag` means no drag,
+  and a release during it drops the app where the button went up (15:05:56,
+  an elevated app flicked to the left edge). The setting "Keep an app on
+  the pointer when it is let go while its drag starts" (off; not Windows
+  behaviour) keeps the old click-to-drop.
 - **TM14, explained.** Chrome on Windows 11 ignores UIViewSettings and checks
   slate mode (`ConvertibleSlateMode`, SM_CONVERTIBLESLATEMODE) instead, so the
   published signal cannot switch its touch layout.
