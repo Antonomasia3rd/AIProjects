@@ -452,7 +452,8 @@ public:
         }
         if (!connected_.load())
         {
-            throw std::runtime_error("Gateway disconnected before HELLO.");
+            const std::wstring helloError = GetLastConnectError();
+            throw std::runtime_error(helloError.empty() ? std::string("Gateway disconnected before HELLO.") : WideToUtf8(helloError));
         }
 
         try
@@ -1089,12 +1090,17 @@ private:
 
         if (op == 10)
         {
-            int interval = JsonExtractInt(json, "heartbeat_interval");
-            if (interval > 0)
+            // The interval is nested in "d"; a lookup on the whole payload
+            // never finds it, and the client then never sends IDENTIFY.
+            const int interval = aip::discord::GatewayHelloHeartbeatIntervalMs(json);
+            if (interval <= 0)
             {
-                heartbeatIntervalMs_ = interval;
-                LogInfo(L"Gateway HELLO received. Heartbeat interval: " + std::to_wstring(interval) + L"ms.");
+                SetLastConnectError(L"Gateway HELLO had no usable heartbeat_interval.");
+                connected_ = false;
+                return;
             }
+            heartbeatIntervalMs_ = interval;
+            LogInfo(L"Gateway HELLO received. Heartbeat interval: " + std::to_wstring(interval) + L"ms.");
             return;
         }
 
