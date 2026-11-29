@@ -761,6 +761,48 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   window (`ChildWindowFromPointEx`) claims as HTCLIENT as content.
   Read-only probe on the user's Terminal: (12,396) is the island, HTCLIENT;
   (1000,10) and (1500,16) are `DRAG_BAR_WINDOW_CLASS`, HTCAPTION.
+- **TM27, Start does not switch layout with Tablet Mode: fixed in 0.5.9.**
+  From the user's Discord post and their report that it happens only with
+  "Use Start full screen" off. Entering Tablet Mode crashed
+  StartMenuExperienceHost the next time Start opened (0xC000027B, 11/22,
+  11/23 and 2026-11-29 09:59:28; the 09:59 dump's second stowed exception,
+  nested type `XAML`, shows XAML's `MeasureOverrideFromCore+0x324`
+  recording E_FAIL from the tile panel's own measure under
+  `TileListView::MeasureOverride`). Leaving Tablet Mode, or turning the mod
+  off, left Start full screen until StartMenuExperienceHost was killed.
+  - StartUI_.dll 10.0.22621.3733 (the Windows 10 Start ExplorerPatcher
+    runs): `SplitViewFrame::OnShellModeChanged` queues, through
+    `RunOnUIThreadAsync`, a lambda that is the inlined
+    `StartProperties::IsTabletMode` setter: if +0x51 differs, store it and
+    call `FireModeChangeEvents`, whose ModeChanged event (subscribers:
+    NavigationPaneView, StartSizingFrameViewModel, TileListView,
+    ThemeManager, TileGroupViewModel and others) lays Start out again.
+  - Hardware breakpoints (no code patched, so the mod's hooks stay intact)
+    on OnShellModeChanged, the lambda, the setter and FireModeChangeEvents:
+    none ran across a switch out of Tablet Mode. Windows 11's shell sends
+    this Start no ShellModeChanged. The mod's getter hooks wrote +0x51
+    directly, so the setter never saw a change, ModeChanged never fired,
+    and the layout stayed; Start only looked tablet-like where code asked
+    the overridden getters. After the mod was turned off, live memory
+    showed `full=0 tablet=1` with Tablet Mode off. (A first try with
+    software breakpoints on hooked functions made all of the mod's Start
+    hooks fail to install; use `ba e1` there.)
+  - Fix: the getters return StartUI's own values. The first getter call on
+    a thread with a CoreWindow creates a message-only window there; on its
+    250 ms timer it calls the original setter with the published mode, the
+    call the ShellModeChanged lambda would make. At unload it sets desktop
+    mode the same way before the hooks go, and a `~StartProperties` hook
+    forgets a destroyed instance.
+  - Checked 10:23-10:25 with a Start process started in desktop mode,
+    turning the mod on and off as the user does: on, then Start opened,
+    "IsTabletMode 0 -> 1, ModeChanged fires" and a full-screen tablet
+    Start, with no crash; off, "1 -> 0 (mod unloading)" and the desktop
+    menu with its app list; on again in the same process, 0 -> 1 again.
+    Switching with the mod loaded (tray, taskbar menu, the one-display
+    rule) uses the same timer and is not tested; neither is a second
+    monitor. After the mod loads into a running Start, the sync window
+    appears only at Start's next layout, so the first opening may begin in
+    the old layout for a moment.
 - **TM14, explained.** Chrome on Windows 11 ignores UIViewSettings and checks
   slate mode (`ConvertibleSlateMode`, SM_CONVERTIBLESLATEMODE) instead, so the
   published signal cannot switch its touch layout.
