@@ -803,8 +803,8 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
     monitor. After the mod loads into a running Start, the sync window
     appears only at Start's next layout, so the first opening may begin in
     the old layout for a moment.
-- **TM28, Snap Assist in Tablet Mode: fixed in 0.5.10 except for elevated
-  apps.** From the user's Discord post: Snap Assist should open on the empty
+- **TM28, Snap Assist in Tablet Mode: fixed in 0.5.10, next to elevated
+  apps in 0.5.11.** From the user's Discord post: Snap Assist should open on the empty
   side after an app is dropped on a side, after a side is left (Back, or
   closing an app), and again when the split divider is released. 26200's
   `TabletModePositioner` still has Windows 10's `ShouldShowSnapAssist` and
@@ -841,7 +841,7 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
     `XamlSnapAssistViewHost`'s vtable is checked), and `v_DismissView` skips
     a host with nothing left. The user's later Back presses with Snap Assist
     open did not crash.
-  - Open: elevated apps. `ShowSnapAssist` returns E_ACCESSDENIED from
+  - Elevated apps (0.5.11). `ShowSnapAssist` returned E_ACCESSDENIED from
     `CMultitaskingViewServiceProvider::_EnsureForegroundRight` ->
     `ForegroundStagingWindow::SetActive`, a `SetForegroundWindow` that
     Windows refuses while an elevated window is in front
@@ -850,7 +850,16 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
     `snapassistcontroller.cpp(902, 264)`, `tabletmodepositioner.cpp(2897)`).
     A debugger attached to Explorer hides this, as a debugged process may
     always set the foreground. Windows 10 avoided it by handing the dragged
-    window's input to the shell during the drag.
+    window's input to the shell during the drag. Letting that refusal
+    through only produced a flash: `XamlSnapAssistViewHost::ViewLoaded`
+    closes the view when `TryActivate` (the host window's `TryActivate`)
+    fails. During the mod's own request with an elevated window in front,
+    the refusal is let through and, within 3 s, the loaded view does not
+    activate itself: Snap Assist stays on the empty side, unfocused, until
+    an app is tapped in it, and the keyboard stays with the elevated app.
+    Checked 15:41:55 on 2026-11-29: the user dropped the elevated Claude
+    window on the left, Snap Assist opened on the right and stayed, and
+    picking an app from it 9 s later worked.
   - Tracing: the log now reports each layout change's hole count, the Snap
     Assist window shown and dismissed (with the calling code), and the wil
     failures twinui.pcshell reports during the mod's own request.
