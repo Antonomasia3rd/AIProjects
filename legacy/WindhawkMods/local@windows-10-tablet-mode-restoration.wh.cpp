@@ -2,11 +2,12 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.5.6
+// @version         0.5.7
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
 // @include         dwm.exe
+// @include         sihost.exe
 // @architecture    x86-64
 // @compilerOptions -lole32 -luser32 -lshell32 -lgdi32 -ladvapi32 -ldwmapi -lruntimeobject
 // ==/WindhawkMod==
@@ -16,6 +17,22 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.5.7: the taskbar's Back button leaves a UWP app that has nothing to go
+back to, as on Windows 10: the shell then goes to the previous app or to
+Start. An app's own back (Groove going back a page) still comes first.
+Windows 10's Explorer asked the app and waited for its answer. Windows 11
+hears the answer only in sihost.exe (windowmanagement.dll's
+ViewManagerBridge, which Windows 10 had in Explorer), and Explorer's request
+reports "handled" the moment it is sent, so the shell never learned that an
+app such as Calculator had not handled Back. The mod now also loads into
+sihost.exe, where one hook (ViewManagerBridge::OnSystemKeyPressedComplete,
+exact windowmanagement.dll build only) passes each answer to Explorer.
+Explorer holds its own completion step (UwpWindowWrapperBase::OnBackComplete)
+until the answer comes, for at most 3 seconds, and then runs it with the
+app's answer. 0.5.6's note below was wrong about the cause: the app did not
+answer "handled"; nobody waited for its answer. Setting: "Let Back leave UWP
+apps the way Windows 10 did".
 
 v0.5.6:
 - Title-bar drags of desktop apps: pushing the mouse against the bottom of
@@ -481,6 +498,17 @@ interfaces are validated only against the builds used during this project.
     drag to Explorer (only on the dwmredir.dll build it was checked against).
     Off: Explorer's mouse hook starts title-bar drags instead, which cannot
     reach elevated apps.
+- relayBackThroughSihost: true
+  $name: Let Back leave UWP apps the way Windows 10 did
+  $description: >-
+    Windows 10 behaviour. The taskbar's Back button first asks the app to go
+    back inside itself; when the app has nothing to go back to, Windows 10
+    went to the previous app or to Start. Windows 11 hears the app's answer
+    only in sihost.exe and tells Explorer "handled" before the app answers,
+    so Back never left a UWP app. This loads a small part of the mod into
+    sihost.exe that passes each answer to Explorer (only on the
+    windowmanagement.dll build it was checked against). Off: Back stays
+    inside UWP apps, as on Windows 11.
 - hideTaskViewDesktopBar: true
   $name: Hide Task View's desktop bar in Tablet Mode
   $description: >-
@@ -699,6 +727,24 @@ inline void UnpackMoveSizeIntercept(LPARAM lParam, UINT* type, POINT* point) {
     *type = static_cast<UINT>((value >> 48) & 0xFF);
 }
 
+// Shared between the Explorer and sihost.exe halves (TM24). The taskbar's
+// Back first asks a UWP app to go back inside itself; only when the app says
+// it did not does the shell go to the previous app or to Start. Windows 10's
+// Explorer sent the key through its own ViewManagerBridge and completed the
+// request with the app's answer (ViewManagerBridge::OnSystemKeyPressedComplete).
+// 26200 moved that bridge into sihost.exe (windowmanagement.dll), and
+// Explorer's request (windowmanagementapi's UniversalAppModelInProcStatics::
+// SystemKeyPressedAsync, a one-way send) completes with "handled" as soon as
+// it is sent, so Back never left a UWP app. The sihost.exe half posts each
+// answer to this message-only window in the shell's Explorer: wParam the
+// view (the app's CoreWindow, the id Explorer asked about), lParam 1 if the
+// app handled Back.
+constexpr wchar_t kBackRelayWindowClass[] = L"WindhawkTabletModeBackRelay";
+constexpr wchar_t kBackRelayMessageName[] = L"WindhawkTabletModeBackAnswer";
+// Exists while a sihost.exe relays the answers; Explorer waits for an answer
+// only then.
+constexpr wchar_t kBackRelayPresenceName[] = L"Local\\WindhawkTabletModeBackRelay";
+
 namespace ExplorerHost {
 namespace {
 
@@ -865,6 +911,7 @@ std::atomic<bool> g_restoreLegacyEdgeSwipeGate{true};
 std::atomic<bool> g_forceTopEdgeListener{true};
 std::atomic<bool> g_topEdgeDragStrip{false};
 std::atomic<bool> g_relayMoveSizeThroughDwm{true};
+std::atomic<bool> g_relayBackThroughSihost{true};
 std::atomic<bool> g_hideTaskViewDesktopBar{true};
 std::atomic<bool> g_restoreLegacyMouseDrag{false};
 std::atomic<bool> g_bridgeLegacyMouseWin32Path{false};
@@ -1404,6 +1451,7 @@ void LoadSettings() {
     g_topEdgeDragStrip = Wh_GetIntSetting(L"topEdgeDragStrip") != 0;
     g_relayMoveSizeThroughDwm =
         Wh_GetIntSetting(L"relayMoveSizeThroughDwm") != 0;
+    g_relayBackThroughSihost = Wh_GetIntSetting(L"relayBackThroughSihost") != 0;
     g_hideTaskViewDesktopBar = Wh_GetIntSetting(L"hideTaskViewDesktopBar") != 0;
     g_restoreLegacyMouseDrag =
         Wh_GetIntSetting(L"restoreLegacyMouseDrag") != 0;
@@ -8482,17 +8530,17 @@ bool InstallTitleBarStartDragServiceTraceHook() {
 }
 
 // ---------------------------------------------------------------------------
-// The taskbar's Back button, logged only (investigation open). twinui's
-// BackTracker::InvokeBack first offers Back to a UWP app (its own back, such
-// as closing a dialog); a desktop app goes straight to InvokeSystemBack, the
-// switch to the previous app or to Start. The app's answer arrives as an
-// HRESULT (WinRTInAppBackHandler::AsyncCallResult::Invoke: S_OK -> response
-// 0, "handled"; E_NOTIMPL -> 1; other failures -> 2), and
+// The taskbar's Back button. twinui's BackTracker::InvokeBack first offers
+// Back to a UWP app (its own back, such as going back a page); a desktop app
+// goes straight to InvokeSystemBack, the switch to the previous app or to
+// Start. The app's answer arrives as an HRESULT
+// (WinRTInAppBackHandler::AsyncCallResult::Invoke: S_OK -> response 0,
+// "handled"; E_NOTIMPL -> 1; other failures -> 2), and
 // BackTracker::InAppBackResult runs the system back only for a nonzero
 // response while its state (object+0x218: 1 not set up, 2 Tablet Mode, 3
 // desktop, from TabletModeController's TabletModeChanged notification) says
-// Tablet Mode. On 26200 a UWP app with nothing to go back to answers S_OK,
-// so Back never leaves it; Windows 10's app side has not been compared yet.
+// Tablet Mode. These four hooks only log; the UWP answer itself is fixed
+// below (TM24).
 // ---------------------------------------------------------------------------
 using BackTrackerTabletModeChanged_t = HRESULT(__cdecl*)(void* listener, int state);
 using BackTrackerInvokeBack_t = HRESULT(__cdecl*)(void* service, int flags);
@@ -8563,6 +8611,291 @@ HRESULT __cdecl BackTracker_InvokeSystemBack_Hook(void* object) {
     Wh_Log(L"[tablet-back] BackTracker::InvokeSystemBack -> 0x%08X",
            static_cast<unsigned>(hr));
     return hr;
+}
+
+// TM24: a UWP app's Back, finished with the app's answer as on Windows 10.
+// pcshell's UwpWindowWrapperBase::TryBack (the same on Windows 10 apart from
+// offsets) runs a lambda on the MTA that refuses a second Back while one is
+// pending (+0xB8, E_PENDING), calls v_TryBack for an IAsyncOperation<bool>,
+// marks the Back pending, keeps the caller's handler as an agile reference
+// (+0xC0) and completes it from the operation's Completed handler:
+// OnBackComplete(handled) clears the mark under the wrapper's lock and
+// invokes the handler, which ends in BackTracker::InAppBackResult. Windows
+// 10's v_TryBack got an operation that completed when the app answered.
+// 26200's (UwpWindowWrapper::v_TryBack: [this+0x118] -> slot 19 -> slot 5 ->
+// UniversalAppModelInProcStatics::SystemKeyPressedAsync(view [this+0x128],
+// Back)) gets one that windowmanagementapi completes with true right after a
+// one-way send, so OnBackComplete(true) runs before the app is even asked.
+// While sihost.exe relays the answers (kBackRelayWindowClass), the mod holds
+// that OnBackComplete and makes the call with the app's answer instead; with
+// no answer within kUwpBackAnswerTimeoutMs it makes the held call as 26200
+// did. Validated 26200 pcshell only.
+using UwpWindowWrapperVTryBack_t = void(__cdecl*)(void* pThis, void** operation);
+using WrapperOnBackComplete_t = void(__cdecl*)(void* pThis, bool handled);
+UwpWindowWrapperVTryBack_t UwpWindowWrapper_v_TryBack_Original = nullptr;
+WrapperOnBackComplete_t UwpWindowWrapperBase_OnBackComplete_Original = nullptr;
+
+constexpr ptrdiff_t kUwpWrapperViewOffset = 0x128;
+constexpr ULONGLONG kUwpBackAnswerTimeoutMs = 3000;
+// Posted to the relay window when a Back starts waiting, so that its thread
+// recomputes the next deadline.
+constexpr UINT kBackRelayRecheck = WM_APP + 0x24;
+
+struct PendingUwpBack {
+    BYTE* wrapper;    // UwpWindowWrapperBase, also its IUnknown
+    UINT view;        // [wrapper+0x128], the app's CoreWindow
+    ULONGLONG since;  // when v_TryBack was called
+    bool held;        // OnBackComplete held back; the wrapper is AddRef'd
+    bool answered;    // the app answered before OnBackComplete ran
+    bool handled;     // that answer
+};
+
+SRWLOCK g_uwpBackLock = SRWLOCK_INIT;
+std::vector<PendingUwpBack> g_uwpBacks;  // g_uwpBackLock
+bool g_uwpBackRelayActive = false;       // g_uwpBackLock
+std::atomic<HWND> g_uwpBackRelayWindow{nullptr};
+HANDLE g_uwpBackRelayThread = nullptr;
+UINT g_uwpBackAnswerMessage = 0;
+
+bool SihostBackRelayPresent() {
+    HANDLE presence = OpenMutexW(SYNCHRONIZE, FALSE, kBackRelayPresenceName);
+    if (!presence) return false;
+    CloseHandle(presence);
+    return true;
+}
+
+void __cdecl UwpWindowWrapper_v_TryBack_Hook(void* pThis, void** operation) {
+    auto* wrapper = static_cast<BYTE*>(pThis);
+    const UINT view = *reinterpret_cast<const UINT*>(wrapper + kUwpWrapperViewOffset);
+    // Noted before the request goes out, so that even an answer arriving at
+    // once finds it.
+    const bool relay = SihostBackRelayPresent();
+    bool waiting = false;
+    if (relay) {
+        AcquireSRWLockExclusive(&g_uwpBackLock);
+        if (g_uwpBackRelayActive) {
+            // TryBack refuses a second Back while one is pending, so an older
+            // entry for this wrapper never reached OnBackComplete.
+            g_uwpBacks.erase(std::remove_if(g_uwpBacks.begin(), g_uwpBacks.end(),
+                                            [wrapper](const PendingUwpBack& pending) {
+                                                return pending.wrapper == wrapper &&
+                                                       !pending.held;
+                                            }),
+                             g_uwpBacks.end());
+            g_uwpBacks.push_back({wrapper, view, GetTickCount64(), false, false, false});
+            waiting = true;
+        }
+        ReleaseSRWLockExclusive(&g_uwpBackLock);
+    }
+    UwpWindowWrapper_v_TryBack_Original(pThis, operation);
+    if (waiting) {
+        if (HWND window = g_uwpBackRelayWindow.load(std::memory_order_acquire)) {
+            PostMessageW(window, kBackRelayRecheck, 0, 0);
+        }
+    }
+    Wh_Log(L"[tablet-back] UwpWindowWrapper::v_TryBack view=0x%X operation=%p; %s", view,
+           operation ? *operation : nullptr,
+           waiting ? L"waiting for the app's answer from sihost.exe"
+                   : (relay ? L"Explorer's relay window is not ready"
+                            : L"no answer relay (the sihost.exe part is not running)"));
+}
+
+void __cdecl UwpWindowWrapperBase_OnBackComplete_Hook(void* pThis, bool handled) {
+    auto* wrapper = static_cast<BYTE*>(pThis);
+    bool hold = false;
+    bool answered = false;
+    bool answer = false;
+    UINT view = 0;
+    AcquireSRWLockExclusive(&g_uwpBackLock);
+    if (g_uwpBackRelayActive) {
+        for (auto it = g_uwpBacks.begin(); it != g_uwpBacks.end(); ++it) {
+            if (it->wrapper != wrapper || it->held) continue;
+            view = it->view;
+            if (it->answered) {
+                answered = true;
+                answer = it->handled;
+                g_uwpBacks.erase(it);
+            } else {
+                // Keeps the wrapper alive until the held call is made.
+                reinterpret_cast<IUnknown*>(wrapper)->AddRef();
+                it->held = true;
+                hold = true;
+            }
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_uwpBackLock);
+    if (hold) {
+        Wh_Log(L"[tablet-back] OnBackComplete(handled=%d) for view 0x%X held until the app answers",
+               handled ? 1 : 0, view);
+        return;
+    }
+    if (answered) {
+        Wh_Log(L"[tablet-back] OnBackComplete for view 0x%X with the app's answer handled=%d (the operation said %d)",
+               view, answer ? 1 : 0, handled ? 1 : 0);
+        handled = answer;
+    } else {
+        Wh_Log(L"[tablet-back] UwpWindowWrapperBase::OnBackComplete(handled=%d)",
+               handled ? 1 : 0);
+    }
+    UwpWindowWrapperBase_OnBackComplete_Original(pThis, handled);
+}
+
+// Relay thread (MTA): the held call, as the operation's handler would have
+// made it.
+void CompleteHeldUwpBack(BYTE* wrapper, bool handled) {
+    UwpWindowWrapperBase_OnBackComplete_Original(wrapper, handled);
+    reinterpret_cast<IUnknown*>(wrapper)->Release();
+}
+
+// Relay thread.
+void OnUwpBackAnswer(UINT view, bool handled) {
+    BYTE* held = nullptr;
+    bool found = false;
+    ULONGLONG waited = 0;
+    AcquireSRWLockExclusive(&g_uwpBackLock);
+    for (auto it = g_uwpBacks.begin(); it != g_uwpBacks.end(); ++it) {
+        if (it->view != view || it->answered) continue;
+        found = true;
+        waited = GetTickCount64() - it->since;
+        if (it->held) {
+            held = it->wrapper;
+            g_uwpBacks.erase(it);
+        } else {
+            it->answered = true;
+            it->handled = handled;
+        }
+        break;
+    }
+    ReleaseSRWLockExclusive(&g_uwpBackLock);
+    Wh_Log(L"[tablet-back] sihost.exe: view 0x%X answered Back handled=%d after %llu ms; %s",
+           view, handled ? 1 : 0, static_cast<unsigned long long>(waited),
+           held ? L"completing the held Back"
+                : (found ? L"before OnBackComplete" : L"no Back is waiting for it"));
+    if (held) CompleteHeldUwpBack(held, handled);
+}
+
+// Relay thread. Returns the time until the next deadline.
+DWORD ExpireUwpBacks() {
+    std::vector<BYTE*> expired;
+    DWORD next = INFINITE;
+    const ULONGLONG now = GetTickCount64();
+    AcquireSRWLockExclusive(&g_uwpBackLock);
+    for (auto it = g_uwpBacks.begin(); it != g_uwpBacks.end();) {
+        const ULONGLONG age = now - it->since;
+        if (age >= kUwpBackAnswerTimeoutMs) {
+            if (it->held) expired.push_back(it->wrapper);
+            it = g_uwpBacks.erase(it);
+            continue;
+        }
+        next = std::min<DWORD>(next, static_cast<DWORD>(kUwpBackAnswerTimeoutMs - age));
+        ++it;
+    }
+    ReleaseSRWLockExclusive(&g_uwpBackLock);
+    for (BYTE* wrapper : expired) {
+        Wh_Log(L"[tablet-back] no answer within %llu ms; completing the held Back as handled, as 26200 does",
+               static_cast<unsigned long long>(kUwpBackAnswerTimeoutMs));
+        CompleteHeldUwpBack(wrapper, true);
+    }
+    return next;
+}
+
+// Relay thread, stopping: no Back waits any more.
+void FlushUwpBacks() {
+    std::vector<PendingUwpBack> pending;
+    AcquireSRWLockExclusive(&g_uwpBackLock);
+    g_uwpBackRelayActive = false;
+    pending.swap(g_uwpBacks);
+    ReleaseSRWLockExclusive(&g_uwpBackLock);
+    for (const PendingUwpBack& entry : pending) {
+        if (!entry.held) continue;
+        Wh_Log(L"[tablet-back] completing the held Back for view 0x%X as handled (relay stopping)",
+               entry.view);
+        CompleteHeldUwpBack(entry.wrapper, true);
+    }
+}
+
+LRESULT CALLBACK UwpBackRelayWndProc(HWND hwnd, UINT message, WPARAM wParam,
+                                     LPARAM lParam) {
+    if (g_uwpBackAnswerMessage && message == g_uwpBackAnswerMessage) {
+        OnUwpBackAnswer(static_cast<UINT>(wParam), lParam != 0);
+        return 0;
+    }
+    if (message == kBackRelayRecheck) return 0;  // The loop recomputes its wait.
+    return DefWindowProcW(hwnd, message, wParam, lParam);
+}
+
+DWORD WINAPI UwpBackRelayThreadProc(void*) {
+    // Only the shell's Explorer gets the answers.
+    for (;;) {
+        if (WaitForSingleObject(g_stopEvent, 250) != WAIT_TIMEOUT) return 0;
+        if (ShellInitializationLooksReady()) break;
+        if (GetShellWindow() && !CurrentProcessOwnsShell(false)) return 0;
+    }
+    // The held OnBackComplete resolves an agile reference and calls into
+    // BackTracker; natively it runs on the MTA too.
+    const HRESULT coInit = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    g_uwpBackAnswerMessage = RegisterWindowMessageW(kBackRelayMessageName);
+    HINSTANCE instance = GetThisModule();
+    WNDCLASSEXW relayClass{sizeof(relayClass)};
+    relayClass.lpfnWndProc = UwpBackRelayWndProc;
+    relayClass.hInstance = instance;
+    relayClass.lpszClassName = kBackRelayWindowClass;
+    RegisterClassExW(&relayClass);
+    HWND window = g_uwpBackAnswerMessage
+                      ? CreateWindowExW(0, kBackRelayWindowClass, nullptr, 0, 0, 0, 0, 0,
+                                        HWND_MESSAGE, nullptr, instance, nullptr)
+                      : nullptr;
+    if (!window) {
+        Wh_Log(L"[tablet-back] the Back answer relay window failed: %lu", GetLastError());
+    } else {
+        g_uwpBackRelayWindow.store(window, std::memory_order_release);
+        AcquireSRWLockExclusive(&g_uwpBackLock);
+        g_uwpBackRelayActive = true;
+        ReleaseSRWLockExclusive(&g_uwpBackLock);
+        Wh_Log(L"[tablet-back] UWP apps' Back answers from sihost.exe arrive at window %p (sihost.exe part %s)",
+               window, SihostBackRelayPresent() ? L"running" : L"not running yet");
+        DWORD timeout = INFINITE;
+        for (;;) {
+            const DWORD wait = MsgWaitForMultipleObjectsEx(1, &g_stopEvent, timeout,
+                                                           QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            if (wait == WAIT_OBJECT_0 || wait == WAIT_FAILED) break;
+            MSG msg;
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                DispatchMessageW(&msg);
+            }
+            timeout = ExpireUwpBacks();
+        }
+        FlushUwpBacks();
+        g_uwpBackRelayWindow.store(nullptr, std::memory_order_release);
+        DestroyWindow(window);
+    }
+    UnregisterClassW(kBackRelayWindowClass, instance);
+    if (SUCCEEDED(coInit)) CoUninitialize();
+    return 0;
+}
+
+bool InstallUwpBackHooks() {
+    HMODULE pcshell = GetModuleHandleW(L"twinui.pcshell.dll");
+    if (!pcshell || !IsValidated25H2PcshellLoaded()) {
+        Wh_Log(L"[tablet-back] UWP Back hooks not installed (pcshell %p, validated %d)",
+               pcshell, IsValidated25H2PcshellLoaded() ? 1 : 0);
+        return false;
+    }
+    ExactHook hooks[] = {
+        {L"?OnBackComplete@UwpWindowWrapperBase@@AEAAX_N@Z",
+         reinterpret_cast<void*>(&UwpWindowWrapperBase_OnBackComplete_Hook),
+         reinterpret_cast<void**>(&UwpWindowWrapperBase_OnBackComplete_Original),
+         L"UwpWindowWrapperBase::OnBackComplete", false},
+        {L"?v_TryBack@UwpWindowWrapper@@EEAAXPEAPEAU?$IAsyncOperation@_N@Foundation@Windows@@@Z",
+         reinterpret_cast<void*>(&UwpWindowWrapper_v_TryBack_Hook),
+         reinterpret_cast<void**>(&UwpWindowWrapper_v_TryBack_Original),
+         L"UwpWindowWrapper::v_TryBack", false},
+    };
+    const size_t installed =
+        InstallExactHooks(pcshell, hooks, ARRAYSIZE(hooks), L"twinui.pcshell.dll");
+    Wh_Log(L"[tablet-back] installed %zu/%zu UWP Back hooks", installed, ARRAYSIZE(hooks));
+    return installed == ARRAYSIZE(hooks);
 }
 
 bool InstallBackTrackerHooks() {
@@ -9091,6 +9424,15 @@ BOOL Wh_ModInit() {
 
     InstallTwinuiEdgeInputTraceHooks();
     InstallBackTrackerHooks();
+    if (!g_relayBackThroughSihost.load(std::memory_order_relaxed)) {
+        Wh_Log(L"[tablet-back] Back answers from sihost.exe off by setting");
+    } else if (InstallUwpBackHooks()) {
+        g_uwpBackRelayThread =
+            CreateThread(nullptr, 0, UwpBackRelayThreadProc, nullptr, 0, nullptr);
+        if (!g_uwpBackRelayThread) {
+            Wh_Log(L"[tablet-back] CreateThread(Back relay) failed: %lu", GetLastError());
+        }
+    }
     InstallTwinuiShellWaitTraceHook();
     InstallTitleBarStartDragServiceTraceHook();
     InstallTabletTitlebarOverlayHooks();
@@ -9182,6 +9524,14 @@ void Wh_ModBeforeUninit() {
     if (g_stopEvent) SetEvent(g_stopEvent);
 
     StopTrayUiThread();
+
+    // Makes any Back still waiting for an app's answer while the hooks and
+    // their trampolines are in place.
+    if (g_uwpBackRelayThread) {
+        WaitForSingleObject(g_uwpBackRelayThread, 10000);
+        CloseHandle(g_uwpBackRelayThread);
+        g_uwpBackRelayThread = nullptr;
+    }
 
     if (g_dragIdentityThread) {
         WaitForSingleObject(g_dragIdentityThread, 2000);
@@ -11049,6 +11399,198 @@ void Wh_ModUninit() {
 
 }  // namespace DwmHost
 
+// ---------------------------------------------------------------------------
+// sihost.exe: passes UWP apps' answers to the taskbar's Back to the shell's
+// Explorer (see kBackRelayWindowClass). One hook, on the windowmanagement.dll
+// build it was checked against, after its bytes match; it keeps sihost's own
+// handling and only posts a message. Nothing else of this mod runs in
+// sihost.exe.
+// ---------------------------------------------------------------------------
+namespace SihostHost {
+namespace {
+
+// windowmanagement.dll 10.0.26100.5074 on 26200.6584 (PE timestamp and image
+// size).
+constexpr DWORD kWindowManagementTimeDateStamp = 0x9689E30B;
+constexpr DWORD kWindowManagementSizeOfImage = 0x00268000;
+// ViewManagerBridge::OnSystemKeyPressedComplete(unsigned int view,
+// Navigation::SystemKey key, bool handled). CoreUI's navigation server calls
+// it with the app's answer (the app replies through
+// ClientRemoteTask::SystemKeyHandled); it passes the answer to the view's
+// AppView, where 26200 keeps it. Windows 10 had this bridge in Explorer.
+constexpr DWORD kOnSystemKeyPressedCompleteRva = 0x16D0E0;
+constexpr BYTE kOnSystemKeyPressedCompleteCode[] = {
+    0x48, 0x8B, 0xC4,        // mov rax, rsp
+    0x48, 0x89, 0x58, 0x10,  // mov [rax+10h], rbx
+    0x48, 0x89, 0x68, 0x18,  // mov [rax+18h], rbp
+    0x56,                    // push rsi
+    0x57,                    // push rdi
+    0x41, 0x56,              // push r14
+    0x48, 0x83, 0xEC, 0x30,  // sub rsp, 30h
+    0x41, 0x8A, 0xE9,        // mov bpl, r9b
+    0x45, 0x8B, 0xF0,        // mov r14d, r8d
+    0x8B, 0xFA,              // mov edi, edx
+    0x48, 0x8B, 0xF1,        // mov rsi, rcx
+};
+// CoreUI's Navigation::SystemKey::Back. ViewManagerAdapter::
+// OnSystemKeyPressedComplete passes only key 1 on, as windowmanagement's own
+// SystemKey 0 (Back), to AppView::SystemKeyPressedComplete.
+constexpr int kSystemKeyBack = 1;
+
+using OnSystemKeyPressedComplete_t = HRESULT(__cdecl*)(void* self, UINT view, int key,
+                                                       bool handled);
+OnSystemKeyPressedComplete_t OnSystemKeyPressedComplete_Original = nullptr;
+
+std::atomic<bool> g_hookSet{false};
+bool g_hookedInInit = false;
+std::atomic<HWND> g_relayWindow{nullptr};
+std::atomic<unsigned long> g_relayed{0};
+UINT g_answerMessage = 0;
+HANDLE g_presence = nullptr;
+HANDLE g_stopEvent = nullptr;
+HANDLE g_waitThread = nullptr;
+
+HWND RelayWindow() {
+    HWND window = g_relayWindow.load(std::memory_order_acquire);
+    if (window && IsWindow(window)) return window;
+    window = FindWindowExW(HWND_MESSAGE, nullptr, kBackRelayWindowClass, nullptr);
+    g_relayWindow.store(window, std::memory_order_release);
+    return window;
+}
+
+HRESULT __cdecl OnSystemKeyPressedComplete_Hook(void* self, UINT view, int key,
+                                                bool handled) {
+    const HRESULT hr = OnSystemKeyPressedComplete_Original(self, view, key, handled);
+    if (key != kSystemKeyBack) return hr;
+    HWND relay = RelayWindow();
+    const bool posted =
+        relay && PostMessageW(relay, g_answerMessage, view, handled ? 1 : 0);
+    const auto n = g_relayed.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 20) {
+        Wh_Log(L"[tablet-sihost] Back answer #%lu view=0x%X handled=%d %s", n, view,
+               handled ? 1 : 0,
+               posted ? L"passed to Explorer" : L"not passed (no Explorer relay window)");
+    }
+    return hr;
+}
+
+// Tells Explorer that answers will come.
+void Announce() {
+    if (g_presence) return;
+    g_presence = CreateMutexW(nullptr, FALSE, kBackRelayPresenceName);
+    if (!g_presence) {
+        Wh_Log(L"[tablet-sihost] CreateMutex(%s) failed: %lu", kBackRelayPresenceName,
+               GetLastError());
+    }
+}
+
+void* CheckedOnSystemKeyPressedComplete(HMODULE module) {
+    auto* base = reinterpret_cast<BYTE*>(module);
+    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) return nullptr;
+    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE ||
+        nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+        nt->FileHeader.TimeDateStamp != kWindowManagementTimeDateStamp ||
+        nt->OptionalHeader.SizeOfImage != kWindowManagementSizeOfImage) {
+        Wh_Log(L"[tablet-sihost] windowmanagement.dll is not the checked build (timestamp 0x%08X, size 0x%08X); relay off",
+               nt->Signature == IMAGE_NT_SIGNATURE ? nt->FileHeader.TimeDateStamp : 0,
+               nt->Signature == IMAGE_NT_SIGNATURE ? nt->OptionalHeader.SizeOfImage : 0);
+        return nullptr;
+    }
+    BYTE* target = base + kOnSystemKeyPressedCompleteRva;
+    if (memcmp(target, kOnSystemKeyPressedCompleteCode,
+               sizeof(kOnSystemKeyPressedCompleteCode)) != 0) {
+        Wh_Log(L"[tablet-sihost] OnSystemKeyPressedComplete's code differs; relay off");
+        return nullptr;
+    }
+    return target;
+}
+
+// Returns false while windowmanagement.dll is not loaded yet.
+bool SetRelayHook(bool apply) {
+    HMODULE module = GetModuleHandleW(L"windowmanagement.dll");
+    if (!module) return false;
+    void* target = CheckedOnSystemKeyPressedComplete(module);
+    if (!target) return true;
+    if (!Wh_SetFunctionHook(target, reinterpret_cast<void*>(&OnSystemKeyPressedComplete_Hook),
+                            reinterpret_cast<void**>(&OnSystemKeyPressedComplete_Original))) {
+        Wh_Log(L"[tablet-sihost] hooking OnSystemKeyPressedComplete failed; relay off");
+        return true;
+    }
+    if (apply) Wh_ApplyHookOperations();
+    g_hookSet = true;
+    Wh_Log(L"[tablet-sihost] passing UWP apps' Back answers on from windowmanagement!ViewManagerBridge::OnSystemKeyPressedComplete (%p)",
+           target);
+    if (apply) Announce();
+    return true;
+}
+
+// windowmanagement.dll may load after Windhawk injects this mod into a
+// starting sihost.exe.
+DWORD WINAPI WaitForWindowManagementThreadProc(void*) {
+    for (int i = 0; i < 600; ++i) {
+        if (WaitForSingleObject(g_stopEvent, 200) != WAIT_TIMEOUT) return 0;
+        if (SetRelayHook(true)) return 0;
+    }
+    Wh_Log(L"[tablet-sihost] windowmanagement.dll did not load within 2 minutes; relay off");
+    return 0;
+}
+
+}  // namespace
+
+BOOL Wh_ModInit() {
+    if (Wh_GetIntSetting(L"relayBackThroughSihost") == 0) {
+        Wh_Log(L"[tablet-sihost] relay off by setting");
+        return TRUE;
+    }
+    g_answerMessage = RegisterWindowMessageW(kBackRelayMessageName);
+    if (!g_answerMessage) return TRUE;
+    if (SetRelayHook(false)) {
+        g_hookedInInit = g_hookSet.load();
+    } else {
+        g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (g_stopEvent) {
+            g_waitThread = CreateThread(nullptr, 0, WaitForWindowManagementThreadProc,
+                                        nullptr, 0, nullptr);
+        }
+    }
+    return TRUE;
+}
+
+// The hook set in Wh_ModInit is in place now.
+void Wh_ModAfterInit() {
+    if (g_hookedInInit) Announce();
+}
+
+BOOL Wh_ModSettingsChanged(BOOL* bReload) {
+    if (bReload) *bReload = TRUE;
+    return TRUE;
+}
+
+// Explorer stops waiting for answers before the hook goes.
+void Wh_ModBeforeUninit() {
+    if (g_stopEvent) SetEvent(g_stopEvent);
+    if (g_waitThread) {
+        WaitForSingleObject(g_waitThread, 5000);
+        CloseHandle(g_waitThread);
+        g_waitThread = nullptr;
+    }
+    if (g_presence) {
+        CloseHandle(g_presence);
+        g_presence = nullptr;
+    }
+}
+
+void Wh_ModUninit() {
+    if (g_stopEvent) {
+        CloseHandle(g_stopEvent);
+        g_stopEvent = nullptr;
+    }
+}
+
+}  // namespace SihostHost
+
 
 namespace {
 
@@ -11056,6 +11598,7 @@ enum class HostProcess {
     Explorer,
     StartMenuExperienceHost,
     Dwm,
+    Sihost,
     Unsupported,
 };
 
@@ -11078,6 +11621,9 @@ HostProcess DetectHostProcess() {
     if (_wcsicmp(base, L"dwm.exe") == 0) {
         return HostProcess::Dwm;
     }
+    if (_wcsicmp(base, L"sihost.exe") == 0) {
+        return HostProcess::Sihost;
+    }
     return HostProcess::Unsupported;
 }
 
@@ -11097,6 +11643,9 @@ BOOL Wh_ModInit() {
         case HostProcess::Dwm:
             Wh_Log(L"[tablet-merged] initializing the dwm.exe move/size relay");
             return DwmHost::Wh_ModInit();
+        case HostProcess::Sihost:
+            Wh_Log(L"[tablet-merged] initializing the sihost.exe Back answer relay");
+            return SihostHost::Wh_ModInit();
         default:
             Wh_Log(L"[tablet-merged] unsupported host process");
             return FALSE;
@@ -11111,6 +11660,9 @@ void Wh_ModAfterInit() {
         case HostProcess::StartMenuExperienceHost:
             StartHost::Wh_ModAfterInit();
             break;
+        case HostProcess::Sihost:
+            SihostHost::Wh_ModAfterInit();
+            break;
         default:
             break;
     }
@@ -11124,6 +11676,8 @@ BOOL Wh_ModSettingsChanged(BOOL* bReload) {
             return StartHost::Wh_ModSettingsChanged(bReload);
         case HostProcess::Dwm:
             return DwmHost::Wh_ModSettingsChanged(bReload);
+        case HostProcess::Sihost:
+            return SihostHost::Wh_ModSettingsChanged(bReload);
         default:
             if (bReload) *bReload = FALSE;
             return TRUE;
@@ -11137,6 +11691,9 @@ void Wh_ModBeforeUninit() {
             break;
         case HostProcess::StartMenuExperienceHost:
             StartHost::Wh_ModBeforeUninit();
+            break;
+        case HostProcess::Sihost:
+            SihostHost::Wh_ModBeforeUninit();
             break;
         default:
             break;
@@ -11153,6 +11710,9 @@ void Wh_ModUninit() {
             break;
         case HostProcess::Dwm:
             DwmHost::Wh_ModUninit();
+            break;
+        case HostProcess::Sihost:
+            SihostHost::Wh_ModUninit();
             break;
         default:
             break;
