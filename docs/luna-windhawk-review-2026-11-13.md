@@ -964,12 +964,13 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   init). For tests with Start open (a click on the tray icon closes Start
   first), the tray window now also takes the menu item's command as a
   posted `WM_COMMAND` 0x7E10; `FindWindow` cannot see that window on this
-  machine (nor Progman), so a script finds it with `EnumWindows`. Switching
+  machine (nor Progman), so a script finds it with `EnumWindows`
+  (`testing/Switch-TabletMode.ps1`, with `-DelaySeconds`). Switching
   that way with Start open, Start followed in 197 ms to desktop mode and
   456 ms to Tablet Mode (04:58:28 and 04:58:40), with no gap above the
   tiles.
 - **TM34, Snap Assist did not open after a UWP app was dropped: fixed in
-  0.5.14, not yet checked by a drag.** From the user's report (Calculator).
+  0.5.14.** From the user's report (Calculator).
   Log 04:52:37 on 2026-11-30: `ForegroundStagingWindow.h(70)` returned
   `E_ACCESSDENIED` with Calculator's `ApplicationFrameWindow` in front, as
   with elevated apps (TM28): ApplicationFrameHost's frame threads refuse
@@ -981,7 +982,13 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   foreground. The other failure in that stretch (04:52:42,
   `tabletmodepositioner.cpp(2897)`, `TYPE_E_ELEMENTNOTFOUND`) came after the
   layout already had no empty side again, where Snap Assist rightly stays
-  closed.
+  closed. Checked by the user on 2026-11-30 (DbgViewMini log): Calculator
+  dropped on the left at 05:00:00 and on the right at 05:01:47; both times
+  the refusal was let through and Snap Assist opened on the other side
+  unfocused. The first was used to pick an app; the second closed when the
+  user pressed the taskbar's Back, which took Calculator off its side (the
+  layout had no empty side left), and that Back on a UWP app completed
+  without a hang (TM29).
 - **TM14, explained.** Chrome on Windows 11 ignores UIViewSettings and checks
   slate mode (`ConvertibleSlateMode`, SM_CONVERTIBLESLATEMODE) instead, so the
   published signal cannot switch its touch layout.
