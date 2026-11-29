@@ -2,7 +2,7 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.5.7
+// @version         0.5.8
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
@@ -17,6 +17,23 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.5.8:
+- Title-bar drags of elevated apps work every time, not only the first time
+  after another app was dragged. The mod kept an elevated app's finished
+  drag as "in progress" until its mouse hook saw a button-up, which it never
+  sees while an elevated app is in front, so later drags of that app did
+  nothing. The drag now ends with its own window's button-up.
+- Selecting text in Windows Terminal no longer starts a Tablet Mode drag.
+  After a mod reload or an Explorer restart, Explorer learned that dwm.exe
+  relays title-bar drags only at the next title-bar drag; until then the
+  mod's own fallback started drags, asking the window under the cursor
+  whether the press was on its title bar. Windows Terminal's top-level
+  window says yes for any point when asked that way (its text is a XAML
+  island that gets mouse input without asking). dwm.exe now leaves a marker
+  that Explorer finds at once, and the fallback (used when the dwm.exe part
+  is off) checks first whether a child window there, such as the island's,
+  claims the point as its content.
 
 v0.5.7: the taskbar's Back button leaves a UWP app that has nothing to go
 back to, as on Windows 10: the shell then goes to the previous app or to
@@ -671,6 +688,7 @@ interfaces are validated only against the builds used during this project.
 #include <winstring.h>
 #include <windows.data.xml.dom.h>
 #include <windows.ui.notifications.h>
+#include <sddl.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
 #include <atomic>
@@ -706,6 +724,10 @@ constexpr wchar_t kMoveSizeRelayWindowClass[] = L"WindhawkTabletModeMoveSizeRela
 constexpr wchar_t kMoveSizeRelayMessageName[] = L"WindhawkTabletModeMoveSizeIntercept";
 // wParam: the relaying dwm.exe's process ID, or 0 when it stops relaying.
 constexpr wchar_t kMoveSizeRelayHelloName[] = L"WindhawkTabletModeMoveSizeRelayHello";
+// Exists while a dwm.exe relays. Its hello reaches only an Explorer whose
+// relay window existed then; after a mod reload or an Explorer restart this
+// tells the new one at once instead of at dwm.exe's next hand-off.
+constexpr wchar_t kMoveSizeRelayPresenceName[] = L"Local\\WindhawkTabletModeMoveSizeRelay";
 
 // The intercept's lParam: x in bits 0-23 and y in bits 24-47 (signed 24-bit,
 // physical pixels), win32k's move/size type (1-8 borders, 9 move) in 48-55.
@@ -2401,6 +2423,12 @@ LRESULT __cdecl TabletModeInputHandler_WndProc_Hook(void* pThis, HWND hwnd,
         } else if (message != WM_MOUSEMOVE && !stats.ended) {
             stats.ended = true;
             g_dragWindowFinished.store(hwnd, std::memory_order_release);
+            // The bridge's drag is over too. The mouse hook clears it at the
+            // button-up it sees, but it sees none while an elevated app is in
+            // front, and every later drag of that app was refused (TM25).
+            HWND expected = hwnd;
+            g_bridgeDragWindow.compare_exchange_strong(expected, nullptr,
+                                                       std::memory_order_acq_rel);
             LogDragBridge(L"drag window %p %s at (%d,%d) after %u moves, longest gap %llu ms, bridged=%d, forwarded moves so far %lu",
                           hwnd,
                           message == WM_LBUTTONUP ? L"got the button-up"
@@ -2738,22 +2766,39 @@ int PrimaryMouseButton() {
     return GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
 }
 
-// Whether a dwm.exe that announced itself is still running. Without it the
-// mouse hook path below starts the drags, for apps it can reach.
+// dwm.exe's marker (kMoveSizeRelayPresenceName). Access denied also means it
+// exists: it belongs to dwm.exe's account.
+bool DwmRelayMarkerPresent() {
+    HANDLE marker = OpenMutexW(SYNCHRONIZE, FALSE, kMoveSizeRelayPresenceName);
+    if (marker) {
+        CloseHandle(marker);
+        return true;
+    }
+    return GetLastError() == ERROR_ACCESS_DENIED;
+}
+
+// Whether a dwm.exe relays the kernel's hand-off. Without it the mouse hook
+// path below starts the drags, for apps it can reach.
 bool DwmRelayAlive() {
     if (!g_relayMoveSizeThroughDwm.load(std::memory_order_relaxed)) return false;
     DWORD pid = g_dwmRelayPid.load();
-    if (!pid) return false;
-    HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, pid);
-    if (!process) {
-        if (GetLastError() == ERROR_ACCESS_DENIED) return true;
-        g_dwmRelayPid.compare_exchange_strong(pid, 0);
-        return false;
+    if (pid) {
+        HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, pid);
+        if (!process) {
+            if (GetLastError() == ERROR_ACCESS_DENIED) return true;
+            g_dwmRelayPid.compare_exchange_strong(pid, 0);
+        } else {
+            const bool alive = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+            CloseHandle(process);
+            if (alive) return true;
+            g_dwmRelayPid.compare_exchange_strong(pid, 0);
+        }
     }
-    const bool alive = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
-    CloseHandle(process);
-    if (!alive) g_dwmRelayPid.compare_exchange_strong(pid, 0);
-    return alive;
+    // A dwm.exe that began relaying before this Explorer's relay window
+    // existed (a mod reload, an Explorer restart) sends its hello only with
+    // its next hand-off. Until then the mouse hook path started drags of its
+    // own, also in Windows Terminal's text (see EvaluateBridgePress).
+    return DwmRelayMarkerPresent();
 }
 
 void HideDragCatcher(const wchar_t* reason) {
@@ -2833,10 +2878,22 @@ void OnRelayedMoveSizeIntercept(HWND hwnd, UINT win32kType, POINT point) {
                       n, hwnd, win32kType, type, point.x, point.y, ready ? 1 : 0);
     }
     if (!ready || !root || !IsTabletArrangedWindow(root)) return;
+    // A drag whose window has ended or gone is over, whether or not the mouse
+    // hook saw its button-up.
+    if (HWND dragWindow = g_bridgeDragWindow.load(std::memory_order_acquire)) {
+        if (!IsWindow(dragWindow) ||
+            g_dragWindowFinished.load(std::memory_order_acquire) == dragWindow) {
+            g_bridgeDragWindow.compare_exchange_strong(dragWindow, nullptr,
+                                                       std::memory_order_acq_rel);
+        }
+    }
     // The mouse hook path may already have asked for this press's drag (before
     // dwm.exe first announced itself); both run on this thread.
     if (g_dragBridgePress.started || g_dragCatcher.armed ||
         g_bridgeDragWindow.load(std::memory_order_acquire)) {
+        LogDragBridge(L"hand-off for hwnd=%p ignored: a drag is in progress (press %d, catcher %d, drag window %p)",
+                      root, g_dragBridgePress.started ? 1 : 0, g_dragCatcher.armed ? 1 : 0,
+                      g_bridgeDragWindow.load(std::memory_order_acquire));
         return;
     }
     const bool resize = IsTabletResizeType(type);
@@ -3058,9 +3115,10 @@ void CreateMoveSizeRelayWindows() {
 
     // Messages from dwm.exe come from a higher integrity level, which UIPI
     // allows; nothing else needs letting through.
-    Wh_Log(L"[tablet-dragbridge] move/size relay window %p, drag catcher %p (%s)",
+    Wh_Log(L"[tablet-dragbridge] move/size relay window %p, drag catcher %p (%s); dwm.exe relay %s",
            g_moveSizeRelayWindow, catcher,
-           banded ? L"edge band" : (bandError ? L"topmost; band refused" : L"topmost"));
+           banded ? L"edge band" : (bandError ? L"topmost; band refused" : L"topmost"),
+           DwmRelayMarkerPresent() ? L"running" : L"not running yet");
     if (bandError) {
         Wh_Log(L"[tablet-dragbridge] CreateWindowInBand(%lu) failed: %lu", kDragCatcherBand,
                bandError);
@@ -3109,6 +3167,27 @@ void EvaluateBridgePress() {
     if (!root || !IsTabletArrangedWindow(root)) {
         press.active = false;
         return;
+    }
+
+    // XAML island apps take mouse input in their content through an input
+    // site, without asking the top-level window. Windows Terminal's
+    // WindowFromPoint is its top-level window, which answers HTCAPTION for
+    // any client point when asked, while the island's own window
+    // (Windows.UI.Composition.DesktopWindowContentBridge) answers HTCLIENT.
+    // A child window there that answers HTCLIENT means the app's content.
+    if (deepest == root) {
+        POINT client = press.point;
+        ScreenToClient(root, &client);
+        HWND child = ChildWindowFromPointEx(root, client, CWP_SKIPINVISIBLE);
+        DWORD_PTR result = 0;
+        if (child && child != root &&
+            SendMessageTimeoutW(child, WM_NCHITTEST, 0,
+                                MAKELPARAM(press.point.x, press.point.y),
+                                SMTO_NORMAL | SMTO_ABORTIFHUNG, 200, &result) &&
+            static_cast<LONG>(result) == HTCLIENT) {
+            press.active = false;
+            return;
+        }
     }
 
     LRESULT hit = HTNOWHERE;
@@ -11264,6 +11343,8 @@ UINT g_relayMessage = 0;
 UINT g_helloMessage = 0;
 HANDLE g_stopEvent = nullptr;
 HANDLE g_waitThread = nullptr;
+SRWLOCK g_presenceLock = SRWLOCK_INIT;
+HANDLE g_presence = nullptr;  // g_presenceLock
 
 HWND RelayWindow(bool* found) {
     HWND window = g_relayWindow.load(std::memory_order_acquire);
@@ -11274,7 +11355,35 @@ HWND RelayWindow(bool* found) {
     return window;
 }
 
+// The marker Explorer checks (kMoveSizeRelayPresenceName). Explorer runs
+// under another account, so the marker lets everyone wait on it, nothing
+// more.
+void SetPresence(bool relaying) {
+    AcquireSRWLockExclusive(&g_presenceLock);
+    if (relaying && !g_presence) {
+        PSECURITY_DESCRIPTOR descriptor = nullptr;
+        SECURITY_ATTRIBUTES attributes{sizeof(attributes)};
+        if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                L"D:(A;;0x00100000;;;WD)", SDDL_REVISION_1, &descriptor, nullptr)) {
+            attributes.lpSecurityDescriptor = descriptor;
+        }
+        g_presence = CreateMutexW(descriptor ? &attributes : nullptr, FALSE,
+                                  kMoveSizeRelayPresenceName);
+        const DWORD error = g_presence ? 0 : GetLastError();
+        if (descriptor) LocalFree(descriptor);
+        if (!g_presence) {
+            Wh_Log(L"[tablet-dwm] CreateMutex(%s) failed: %lu; Explorer learns of the relay at its next hand-off",
+                   kMoveSizeRelayPresenceName, error);
+        }
+    } else if (!relaying && g_presence) {
+        CloseHandle(g_presence);
+        g_presence = nullptr;
+    }
+    ReleaseSRWLockExclusive(&g_presenceLock);
+}
+
 void Announce(bool relaying) {
+    SetPresence(relaying);
     bool found = false;
     if (HWND relay = RelayWindow(&found)) {
         PostMessageW(relay, g_helloMessage, relaying ? GetCurrentProcessId() : 0, 0);

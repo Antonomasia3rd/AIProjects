@@ -723,6 +723,44 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
     side reported "handled" even at a first page. The broker call's
     `IAsyncOperation<bool>` set it, without the app; see above.) 0.5.6 logs
     each Back (`[tablet-back]`).
+- **TM25, elevated apps' title-bar drags work only once: fixed in 0.5.8 (not
+  yet seen by the user).** Reported in the user's Discord post. Log of
+  2026-11-23 10:58-11:01: hand-off #15 for an elevated window armed the drag
+  catcher and its drag ran ("got the button-up"); #16-#19 for the same
+  window did nothing; a normal app's drag (#20) worked, and after it the
+  elevated window's #23 did again. `EndBridgedInput` sets
+  `g_bridgeDragWindow` for every bridged drag, and only the low-level mouse
+  hook's WM_LBUTTONUP cleared it. UIPI keeps an elevated foreground app's
+  input from that hook, so the next hand-off met "a drag in progress" and
+  returned. The drag window's own button-up or capture loss
+  (`TabletModeInputHandler::v_WndProc` hook) now clears it, and
+  `OnRelayedMoveSizeIntercept` drops a drag window that has finished or
+  gone (and logs a refusal). Checked only that an elevated Notepad's
+  hand-off arms the catcher (09:53); computer use cannot move the cursor
+  over Explorer's catcher with the button held, so a full drag needs the
+  user.
+- **TM26, selecting text in Windows Terminal starts a Tablet Mode drag:
+  fixed in 0.5.8.** Log 09:33-09:34: every press-and-drag in Terminal's text
+  was started by the mod's mouse-hook fallback (`drag from hwnd=... type=2
+  ... sent to thread`), not by the kernel. Explorer learns that dwm.exe
+  relays the kernel's hand-off from dwm.exe's hello, which dwm.exe sends
+  when its hook is set and again only with a hand-off after a failed
+  window lookup. After a mod reload (the two 0.5.7 installs) or an Explorer
+  restart, Explorer believed there was no relay until the next title-bar
+  drag (Chrome, 09:41), and the fallback ran. The fallback asks
+  `WindowFromPoint`'s window for `WM_NCHITTEST`; for Terminal that is the
+  top-level `CASCADIA_HOSTING_WINDOW_CLASS`, whose
+  `NonClientIslandWindow::_OnNcHitTest` answers HTCAPTION for any client
+  point (it expects to be asked only where the XAML island does not
+  cover). The island's `DesktopWindowContentBridge` answers HTCLIENT and
+  gets the real input through its InputSite. Fixes: dwm.exe holds a named
+  mutex (`Local\WindhawkTabletModeMoveSizeRelay`, Everyone SYNCHRONIZE)
+  while it relays, and `DwmRelayAlive` checks it (09:51:47 after the
+  reload: "dwm.exe relay running"). The fallback, used when the dwm.exe
+  part is off or not on its checked build, treats a point that a child
+  window (`ChildWindowFromPointEx`) claims as HTCLIENT as content.
+  Read-only probe on the user's Terminal: (12,396) is the island, HTCLIENT;
+  (1000,10) and (1500,16) are `DRAG_BAR_WINDOW_CLASS`, HTCAPTION.
 - **TM14, explained.** Chrome on Windows 11 ignores UIViewSettings and checks
   slate mode (`ConvertibleSlateMode`, SM_CONVERTIBLESLATEMODE) instead, so the
   published signal cannot switch its touch layout.
