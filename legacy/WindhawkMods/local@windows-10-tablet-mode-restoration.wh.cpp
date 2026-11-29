@@ -2,7 +2,7 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.5.9
+// @version         0.5.10
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
@@ -17,6 +17,28 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.5.10: Explorer no longer crashes when Snap Assist is closed two ways at
+once, for example by pressing Back while it is open: the second close read
+what the first had already freed. Back on a UWP app that answered at once
+no longer hangs Explorer and its taskbar: the mod passed the app's answer
+on while the shell held a lock that leaving the app needs. 26200's Tablet Mode also hands the empty
+side to Windows 11's Snap Assist while a drop on a side is still being
+committed; the dropped app then took the focus and the snap reported its
+layout change, and each of those closed Snap Assist at once. The mod now
+makes the same call once the drop has settled (about half a second after
+it). A side Back emptied showed no Snap Assist: Windows leaves the app
+Back took away as the foreground window, hidden but still over that side,
+and Windows 11's Snap Assist took it for an app the user had put there
+(the taskbar also kept showing that app as active). The mod no longer
+counts a hidden window as filling the side, so Snap Assist opens there,
+as on Windows 10. This is
+Windows 11's Snap Assist: Windows 10's own Snap Assist controller is no
+longer in Windows 11, so it looks like Windows 11's, not Windows 10's.
+Letting go of a title-bar drag while it was still starting left the app
+on the pointer until the next click; it now drops where the button went
+up, as on Windows 10. The new setting "Keep an app on the pointer when it
+is let go while its drag starts" (off) keeps the old behaviour.
 
 v0.5.9: Start switches between the menu and full-screen Start with Tablet
 Mode, as on Windows 10, also with "Use Start full screen" off. Leaving
@@ -531,6 +553,13 @@ interfaces are validated only against the builds used during this project.
     drag to Explorer (only on the dwmredir.dll build it was checked against).
     Off: Explorer's mouse hook starts title-bar drags instead, which cannot
     reach elevated apps.
+- keepDragAfterQuickRelease: false
+  $name: Keep an app on the pointer when it is let go while its drag starts
+  $description: >-
+    Not Windows behaviour. When the button goes up while a title-bar drag is
+    still starting (a quick flick), the app stays on the pointer until the
+    next click, which guards against snapping or closing it by accident.
+    Windows 10 dropped it where the button went up.
 - relayBackThroughSihost: true
   $name: Let Back leave UWP apps the way Windows 10 did
   $description: >-
@@ -950,6 +979,7 @@ std::atomic<bool> g_restoreLegacyEdgeSwipeGate{true};
 std::atomic<bool> g_forceTopEdgeListener{true};
 std::atomic<bool> g_topEdgeDragStrip{false};
 std::atomic<bool> g_relayMoveSizeThroughDwm{true};
+std::atomic<bool> g_keepDragAfterQuickRelease{false};
 std::atomic<bool> g_relayBackThroughSihost{true};
 std::atomic<bool> g_hideTaskViewDesktopBar{true};
 std::atomic<bool> g_restoreLegacyMouseDrag{false};
@@ -1490,6 +1520,8 @@ void LoadSettings() {
     g_topEdgeDragStrip = Wh_GetIntSetting(L"topEdgeDragStrip") != 0;
     g_relayMoveSizeThroughDwm =
         Wh_GetIntSetting(L"relayMoveSizeThroughDwm") != 0;
+    g_keepDragAfterQuickRelease =
+        Wh_GetIntSetting(L"keepDragAfterQuickRelease") != 0;
     g_relayBackThroughSihost = Wh_GetIntSetting(L"relayBackThroughSihost") != 0;
     g_hideTaskViewDesktopBar = Wh_GetIntSetting(L"hideTaskViewDesktopBar") != 0;
     g_restoreLegacyMouseDrag =
@@ -2159,8 +2191,214 @@ constexpr LPARAM kDragRequestFromRelay = 0x100;
 // CanForceForeground wants a key or button event, and the press went to the
 // app), so the drag catcher routes the drag's input instead.
 constexpr LPARAM kDragRequestElevated = 0x200;
+// Not a drag: the held TabletModePositioner::ShowSnapAssist (TM28).
+constexpr LPARAM kRequestShowSnapAssist = 0x400;
 // The view manager thread starting such a drag; TakeForeground may fail there.
 std::atomic<DWORD> g_dragWithoutForegroundThread{0};
+
+// ---------------------------------------------------------------------------
+// Snap Assist after a drop in Tablet Mode (TM28). The view manager calls
+// TabletModePositioner::ShowSnapAssist while it commits a drop on a side or a
+// divider release. 26200 passes the empty side to Windows 11's Snap Assist
+// (CSnapAssistControllerBase::TriggerSnapAssistFromAppLayout ->
+// _SnapAssistTriggered -> GuidedSnapAssistControl::Show), which opens before
+// the drop has settled, and the drop then closes it: the dropped app's
+// activation light-dismisses it (GuidedSnapAssistViewController::
+// HostWindowActivationChanged -> DismissViewAnimated), and the layout change
+// the snap reports afterwards cancels it (AppLayoutChanged ->
+// QueueSnapAssistDismissal -> GuidedSnapAssistControl::CancelIfActive).
+// Windows 10's Snap Assist controller (the {caeccf9d-...} service its
+// positioner asked for), which neither closed, is not in 26200, so the mod
+// makes 26200's own call once the drop has settled: kSnapAssistSettleMs after
+// the request and kSnapAssistLayoutSettleMs after the last layout change, on
+// the view manager's thread.
+// ---------------------------------------------------------------------------
+constexpr ULONGLONG kSnapAssistSettleMs = 450;
+constexpr ULONGLONG kSnapAssistLayoutSettleMs = 250;
+using ShowSnapAssistDeferred_t = HRESULT(__cdecl*)(void*);
+SRWLOCK g_pendingSnapAssistLock = SRWLOCK_INIT;
+void* g_pendingSnapAssist = nullptr;  // TabletModePositioner, AddRef'd
+ULONGLONG g_pendingSnapAssistDue = 0;
+bool g_pendingSnapAssistPosted = false;
+
+void* TakePendingSnapAssist() {
+    AcquireSRWLockExclusive(&g_pendingSnapAssistLock);
+    void* positioner = g_pendingSnapAssist;
+    g_pendingSnapAssist = nullptr;
+    g_pendingSnapAssistPosted = false;
+    ReleaseSRWLockExclusive(&g_pendingSnapAssistLock);
+    return positioner;
+}
+
+// Set while the mod's own TabletModePositioner::ShowSnapAssist call runs on
+// this thread.
+thread_local bool t_inTabletShowSnapAssist = false;
+
+// Windows 11's Snap Assist ends at once, without showing, when the foreground
+// window overlaps the empty side: the user has put an app there
+// (GuidedSnapAssistData::Initialize records GetForegroundWindow at +0x28 and
+// the overlap at +0x30; CSnapAssistControllerBase::_SnapAssistTriggered then
+// calls EndGuidedSnapAssist). When Back takes an app off one side, Windows
+// leaves that app as the foreground window, cloaked by the shell but still
+// over the side it left, so every request for that side ended, and the
+// taskbar kept showing the app as active. A cloaked, hidden or minimized
+// window fills nothing; Windows 10 opened Snap Assist there. The offsets are
+// from the validated build.
+constexpr size_t kGuidedDataForegroundOffset = 0x28;
+constexpr size_t kGuidedDataSideTakenOffset = 0x30;
+
+bool IsWindowGoneFromLayout(HWND hwnd) {
+    if (!IsWindow(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd)) return true;
+    DWORD cloaked = 0;
+    return SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked,
+                                           sizeof(cloaked))) &&
+           cloaked != 0;
+}
+
+using GuidedSnapAssistDataInitialize_t = void(__cdecl*)(void* pThis, void* windows,
+                                                        void* sessionRects,
+                                                        void* region, int index);
+GuidedSnapAssistDataInitialize_t GuidedSnapAssistData_Initialize_Original = nullptr;
+
+void __cdecl GuidedSnapAssistData_Initialize_Hook(void* pThis, void* windows,
+                                                  void* sessionRects, void* region,
+                                                  int index) {
+    GuidedSnapAssistData_Initialize_Original(pThis, windows, sessionRects, region, index);
+    if (!t_inTabletShowSnapAssist || !pThis) return;
+    BYTE* data = static_cast<BYTE*>(pThis);
+    const HWND foreground =
+        *reinterpret_cast<HWND*>(data + kGuidedDataForegroundOffset);
+    if (!data[kGuidedDataSideTakenOffset] || !foreground ||
+        !IsWindowGoneFromLayout(foreground)) {
+        return;
+    }
+    data[kGuidedDataSideTakenOffset] = 0;
+    Wh_Log(L"[tablet-snap] foreground window %p over the empty side is cloaked, hidden or minimized (an app taken off that side); it doesn't fill it",
+           foreground);
+}
+
+// Diagnostics for TM28. Snap Assist must take the foreground, and Windows
+// lets a process do that only in some cases, one of which is being debugged,
+// so a debugger attached to Explorer hides these failures; the log shows
+// them instead.
+bool IsHigherIntegrityWindow(HWND hwnd);
+
+unsigned long long PcshellRva(void* address) {
+    const auto pcshell =
+        reinterpret_cast<ULONG_PTR>(GetModuleHandleW(L"twinui.pcshell.dll"));
+    const auto value = reinterpret_cast<ULONG_PTR>(address);
+    return pcshell && value >= pcshell ? value - pcshell : 0;
+}
+
+void DescribeForeground(wchar_t* text, size_t size) {
+    const HWND foreground = GetForegroundWindow();
+    DWORD pid = 0;
+    wchar_t className[64] = L"";
+    if (foreground) {
+        GetWindowThreadProcessId(foreground, &pid);
+        GetClassNameW(foreground, className, ARRAYSIZE(className));
+    }
+    const bool elevated = foreground && pid != GetCurrentProcessId() &&
+                          IsHigherIntegrityWindow(foreground);
+    swprintf_s(text, size, L"foreground %p '%s' pid %lu%s", foreground, className, pid,
+               elevated ? L" (elevated)" : L"");
+}
+
+// Failures twinui.pcshell reports through wil while the mod's own Snap
+// Assist request runs on this thread (file, line, result, and the call site).
+void LogSnapAssistRequestFailure(const wchar_t* how, void* callSite, unsigned line,
+                                 const char* file, HRESULT hr) {
+    if (!t_inTabletShowSnapAssist) return;
+    const char* name = file ? strrchr(file, '\\') : nullptr;
+    Wh_Log(L"[tablet-snap] during the Snap Assist request: %s at %S(%u) -> 0x%08X, call site twinui.pcshell+0x%llX",
+           how, name ? name + 1 : (file ? file : "?"), line, static_cast<unsigned>(hr),
+           PcshellRva(callSite));
+}
+
+using WilReturnHr_t = void(__cdecl*)(void* callSite, unsigned line, const char* file,
+                                     HRESULT hr);
+WilReturnHr_t Pcshell_WilReturnHr_Original = nullptr;
+void __cdecl Pcshell_WilReturnHr_Hook(void* callSite, unsigned line, const char* file,
+                                      HRESULT hr) {
+    LogSnapAssistRequestFailure(L"Return_Hr", callSite, line, file, hr);
+    Pcshell_WilReturnHr_Original(callSite, line, file, hr);
+}
+
+using WilReturnGetLastError_t = HRESULT(__cdecl*)(void* callSite, unsigned line,
+                                                  const char* file);
+WilReturnGetLastError_t Pcshell_WilReturnGetLastError_Original = nullptr;
+HRESULT __cdecl Pcshell_WilReturnGetLastError_Hook(void* callSite, unsigned line,
+                                                   const char* file) {
+    const HRESULT hr = Pcshell_WilReturnGetLastError_Original(callSite, line, file);
+    LogSnapAssistRequestFailure(L"Return_GetLastError", callSite, line, file, hr);
+    return hr;
+}
+
+using WilReturnWin32_t = HRESULT(__cdecl*)(void* callSite, unsigned line,
+                                           const char* file, DWORD error);
+WilReturnWin32_t Pcshell_WilReturnWin32_Original = nullptr;
+HRESULT __cdecl Pcshell_WilReturnWin32_Hook(void* callSite, unsigned line,
+                                            const char* file, DWORD error) {
+    const HRESULT hr = Pcshell_WilReturnWin32_Original(callSite, line, file, error);
+    LogSnapAssistRequestFailure(L"Return_Win32", callSite, line, file, hr);
+    return hr;
+}
+
+WilReturnGetLastError_t Pcshell_WilReturnCaughtException_Original = nullptr;
+HRESULT __cdecl Pcshell_WilReturnCaughtException_Hook(void* callSite, unsigned line,
+                                                      const char* file) {
+    const HRESULT hr = Pcshell_WilReturnCaughtException_Original(callSite, line, file);
+    LogSnapAssistRequestFailure(L"Return_CaughtException", callSite, line, file, hr);
+    return hr;
+}
+
+// The Snap Assist window itself, and Windows 11's animated close of it.
+using SnapAssistHostShow_t = HRESULT(__cdecl*)(void* pThis, RECT* rect, int flags);
+SnapAssistHostShow_t XamlSnapAssistViewHost_Show_Original = nullptr;
+HRESULT __cdecl XamlSnapAssistViewHost_Show_Hook(void* pThis, RECT* rect, int flags) {
+    const HRESULT hr = XamlSnapAssistViewHost_Show_Original(pThis, rect, flags);
+    wchar_t foreground[200];
+    DescribeForeground(foreground, ARRAYSIZE(foreground));
+    const RECT shown = rect ? *rect : RECT{};
+    Wh_Log(L"[tablet-snap] Snap Assist window shown at (%ld,%ld)-(%ld,%ld) flags=0x%X -> 0x%08X; %s (tid=%lu)",
+           shown.left, shown.top, shown.right, shown.bottom, flags,
+           static_cast<unsigned>(hr), foreground, GetCurrentThreadId());
+    return hr;
+}
+
+using GuidedDismissViewAnimated_t = void(__cdecl*)(void* pThis, int options);
+GuidedDismissViewAnimated_t GuidedSnapAssistViewController_DismissViewAnimated_Original =
+    nullptr;
+void __cdecl GuidedSnapAssistViewController_DismissViewAnimated_Hook(void* pThis,
+                                                                     int options) {
+    wchar_t foreground[200];
+    DescribeForeground(foreground, ARRAYSIZE(foreground));
+    Wh_Log(L"[tablet-snap] Snap Assist closing (animated, options=%d) from twinui.pcshell+0x%llX; %s",
+           options, PcshellRva(__builtin_return_address(0)), foreground);
+    GuidedSnapAssistViewController_DismissViewAnimated_Original(pThis, options);
+}
+
+HRESULT CallTabletShowSnapAssist(ShowSnapAssistDeferred_t show, void* positioner) {
+    wchar_t foreground[200];
+    DescribeForeground(foreground, ARRAYSIZE(foreground));
+    Wh_Log(L"[tablet-snap] asking for Snap Assist; %s", foreground);
+    t_inTabletShowSnapAssist = true;
+    const HRESULT hr = show(positioner);
+    t_inTabletShowSnapAssist = false;
+    return hr;
+}
+
+// View manager thread (DragBridgeGetMessageProc).
+void RunDeferredSnapAssist(ShowSnapAssistDeferred_t show) {
+    void* positioner = TakePendingSnapAssist();
+    if (!positioner) return;
+    if (show && g_compatActive.load(std::memory_order_acquire)) {
+        const HRESULT hr = CallTabletShowSnapAssist(show, positioner);
+        Wh_Log(L"[tablet-snap] Snap Assist asked for once the drop settled -> 0x%08X",
+               static_cast<unsigned>(hr));
+    }
+    reinterpret_cast<IUnknown*>(positioner)->Release();
+}
 
 struct DragBridgePress {
     bool active = false;
@@ -2194,6 +2432,31 @@ struct PendingDragRelease {
 };
 PendingDragRelease g_pendingDragRelease;   // Bridge thread only.
 ULONGLONG g_lastForwardedMoveTick = 0;     // Bridge thread only.
+
+// Releases of the primary button the bridge thread has seen (its mouse hook,
+// and the drag catcher, which also sees them while an elevated app is in
+// front), and where the last one was. A drag request records the count it
+// was made at, so the view manager's thread learns of a release that came
+// before its drag's window held the capture.
+std::atomic<unsigned long> g_dragButtonUps{0};
+std::atomic<ULONG64> g_lastDragButtonUp{0};
+std::atomic<unsigned long> g_dragRequestButtonUps{0};
+
+void NoteDragButtonUp(POINT screen) {
+    g_lastDragButtonUp.store(
+        (static_cast<ULONG64>(static_cast<ULONG>(screen.x)) << 32) |
+            static_cast<ULONG>(screen.y),
+        std::memory_order_relaxed);
+    g_dragButtonUps.fetch_add(1);
+}
+
+POINT LastDragButtonUp() {
+    const ULONG64 packed = g_lastDragButtonUp.load(std::memory_order_relaxed);
+    return POINT{static_cast<LONG>(static_cast<ULONG>(packed >> 32)),
+                 static_cast<LONG>(static_cast<ULONG>(packed))};
+}
+
+POINT ClipToCursorArea(POINT point);
 
 // Input sharing for a bridged StartDrag, limited to the drag input handler's
 // RuntimeClassInitialize (TakeForeground and SetCapture). Sharing for all of
@@ -2351,10 +2614,35 @@ HWND EndBridgedInput(HRESULT hr, bool* sharedInput) {
 // Explorer's drag catcher routes its input (and USER hides the async button
 // state from Explorer while the elevated app is in front, so the catcher,
 // which saw the button in its mouse messages, has checked it instead).
+// The button can go up while StartDrag runs, before the drag's window holds
+// the capture. That window then never saw a release, and the app stayed on
+// the pointer until the next click. Windows 10's shell had the press from the
+// start, so letting go always dropped the app. View manager thread.
+void DropDragReleasedWhileStarting(HWND dragWindow, HWND target,
+                                   unsigned long upsAtRequest) {
+    // Pairs with the mouse hook and the catcher, which count a release
+    // before they look for the drag's window (stored by EndBridgedInput).
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (g_dragButtonUps.load() == upsAtRequest) return;
+    if (g_keepDragAfterQuickRelease.load(std::memory_order_relaxed)) {
+        LogDragBridge(L"button went up while the drag of hwnd=%p started; it stays on the pointer until the next click (setting)",
+                      target);
+        return;
+    }
+    const POINT point = ClipToCursorArea(LastDragButtonUp());
+    PostMessageW(dragWindow, WM_LBUTTONUP, 0, MAKELPARAM(point.x, point.y));
+    LogDragBridge(L"button went up while the drag of hwnd=%p started; dropped it at (%ld,%ld)",
+                  target, point.x, point.y);
+}
+
 bool StartTabletMoveDrag(void* primary, HWND hwnd, int type, bool shareInput,
                          bool elevated) {
     const int button = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
-    if (!elevated && !(GetAsyncKeyState(button) & 0x8000)) {
+    // The catcher's count also covers an elevated app, whose button state
+    // USER hides from Explorer.
+    const unsigned long upsAtRequest = g_dragRequestButtonUps.load();
+    if ((!elevated && !(GetAsyncKeyState(button) & 0x8000)) ||
+        g_dragButtonUps.load() != upsAtRequest) {
         LogDragBridge(L"button released before the drag from hwnd=%p started", hwnd);
         return false;
     }
@@ -2385,6 +2673,7 @@ bool StartTabletMoveDrag(void* primary, HWND hwnd, int type, bool shareInput,
                   static_cast<unsigned>(hr), dragWindow, GetCapture(),
                   foregroundAfter,
                   foregroundAfter ? GetWindowThreadProcessId(foregroundAfter, nullptr) : 0);
+    if (dragWindow) DropDragReleasedWhileStarting(dragWindow, hwnd, upsAtRequest);
     return dragWindow != nullptr;
 }
 
@@ -2619,7 +2908,11 @@ bool StartTabletDragOnViewManagerThread(HWND hwnd, int type, bool shareInput,
 LRESULT CALLBACK DragBridgeGetMessageProc(int code, WPARAM wParam, LPARAM lParam) {
     if (code == HC_ACTION && wParam == PM_REMOVE && g_dragBridgeMessage) {
         MSG* msg = reinterpret_cast<MSG*>(lParam);
-        if (msg && !msg->hwnd && msg->message == g_dragBridgeMessage) {
+        if (msg && !msg->hwnd && msg->message == g_dragBridgeMessage &&
+            (msg->lParam & kRequestShowSnapAssist)) {
+            msg->message = WM_NULL;
+            RunDeferredSnapAssist(TabletModePositioner_ShowSnapAssist_Original);
+        } else if (msg && !msg->hwnd && msg->message == g_dragBridgeMessage) {
             const HWND target = reinterpret_cast<HWND>(msg->wParam);
             const int type = static_cast<int>(msg->lParam & kDragRequestTypeMask);
             const bool fromRelay = (msg->lParam & kDragRequestFromRelay) != 0;
@@ -2869,6 +3162,7 @@ void RequestCatcherDrag(POINT screen) {
     }
     state.requested = true;
     state.requestedTick = GetTickCount64();
+    g_dragRequestButtonUps.store(g_dragButtonUps.load());
     // The catcher stays up, and keeps getting the moves, until the drag has
     // the capture; for an elevated app, until the button goes up.
     PostThreadMessageW(g_dragBridgeMessageHookThread, g_dragBridgeMessage,
@@ -2952,8 +3246,20 @@ void OnDragCatcherMouse(UINT message, WPARAM keys) {
                        static_cast<short>(HIWORD(position))};
     const WPARAM buttonFlag = GetSystemMetrics(SM_SWAPBUTTON) ? MK_RBUTTON : MK_LBUTTON;
     if (message != WM_MOUSEMOVE || !(keys & buttonFlag)) {
+        NoteDragButtonUp(screen);
         if (state.elevated && state.dragStarted) {
             ForwardToElevatedDrag(WM_LBUTTONUP, screen);
+        } else if (state.requested &&
+                   !g_keepDragAfterQuickRelease.load(std::memory_order_relaxed)) {
+            // Released after the view manager's thread checked for a release
+            // (DropDragReleasedWhileStarting) but before the catcher heard
+            // that the drag started: its window takes the release here.
+            if (HWND dragWindow = g_bridgeDragWindow.load()) {
+                const POINT point = ClipToCursorArea(screen);
+                PostMessageW(dragWindow, WM_LBUTTONUP, 0, MAKELPARAM(point.x, point.y));
+                LogDragBridge(L"button went up as the drag of hwnd=%p started; dropped it at (%ld,%ld)",
+                              state.target, point.x, point.y);
+            }
         }
         HideDragCatcher(L"button released");
         return;
@@ -3163,6 +3469,7 @@ void TryStartBridgedDrag() {
     // The kernel's hand-off, relayed by dwm.exe, starts the drag instead.
     if (DwmRelayAlive()) return;
     if (!EnsureViewManagerThreadHook()) return;
+    g_dragRequestButtonUps.store(g_dragButtonUps.load());
     PostThreadMessageW(g_dragBridgeMessageHookThread, g_dragBridgeMessage,
                        reinterpret_cast<WPARAM>(press.root), press.type);
     LogDragBridge(L"drag from hwnd=%p type=%d at (%ld,%ld) sent to thread %lu",
@@ -3474,6 +3781,9 @@ LRESULT CALLBACK DragBridgeMouseProc(int code, WPARAM wParam, LPARAM lParam) {
                 break;
             case WM_LBUTTONUP:
                 press.active = false;
+                // Counted before the drag's window is looked for below (see
+                // DropDragReleasedWhileStarting).
+                if (!fromPenOrTouch) NoteDragButtonUp(info->pt);
                 // The strip waits for the button (see UpdateUwpTopEdgeStrip).
                 if (UwpTopEdgeStripActive()) {
                     PostThreadMessageW(GetCurrentThreadId(), kDragBridgeTopStrip, 0, 0);
@@ -3769,6 +4079,40 @@ bool InstallTaskViewDesktopBarHook() {
     return true;
 }
 
+// Bridge thread. Drops a held Snap Assist request.
+void DropPendingSnapAssist(const wchar_t* why) {
+    if (void* positioner = TakePendingSnapAssist()) {
+        reinterpret_cast<IUnknown*>(positioner)->Release();
+        Wh_Log(L"[tablet-snap] held Snap Assist dropped (%s)", why);
+    }
+}
+
+// Bridge thread. Posts the held ShowSnapAssist to the view manager's thread
+// once it is due and no button is held (another drag, the divider); returns
+// how long to wait before looking again.
+DWORD ServicePendingSnapAssist() {
+    AcquireSRWLockExclusive(&g_pendingSnapAssistLock);
+    const bool pending = g_pendingSnapAssist && !g_pendingSnapAssistPosted;
+    const ULONGLONG due = g_pendingSnapAssistDue;
+    ReleaseSRWLockExclusive(&g_pendingSnapAssistLock);
+    if (!pending) return INFINITE;
+    const ULONGLONG now = GetTickCount64();
+    if (now < due) return static_cast<DWORD>(due - now);
+    if (GetAsyncKeyState(PrimaryMouseButton()) & 0x8000) return 50;
+    if (!g_dragBridgeMessage || !EnsureViewManagerThreadHook()) {
+        DropPendingSnapAssist(L"view manager thread unavailable");
+        return INFINITE;
+    }
+    AcquireSRWLockExclusive(&g_pendingSnapAssistLock);
+    g_pendingSnapAssistPosted = true;
+    ReleaseSRWLockExclusive(&g_pendingSnapAssistLock);
+    if (!PostThreadMessageW(g_dragBridgeMessageHookThread, g_dragBridgeMessage, 0,
+                            kRequestShowSnapAssist)) {
+        DropPendingSnapAssist(L"post failed");
+    }
+    return INFINITE;
+}
+
 DWORD WINAPI TabletDragBridgeThreadProc(void*) {
     // Only the shell's Explorer on the validated build has the view manager.
     for (;;) {
@@ -3801,6 +4145,7 @@ DWORD WINAPI TabletDragBridgeThreadProc(void*) {
             timeout = due > now ? static_cast<DWORD>(std::min<ULONGLONG>(timeout, due - now))
                                 : 0;
         }
+        timeout = std::min(timeout, ServicePendingSnapAssist());
         const DWORD wait = MsgWaitForMultipleObjects(1, &g_stopEvent, FALSE, timeout,
                                                      QS_ALLINPUT);
         if (wait == WAIT_OBJECT_0) break;
@@ -3860,6 +4205,7 @@ DWORD WINAPI TabletDragBridgeThreadProc(void*) {
 
     if (mouseHook) UnhookWindowsHookEx(mouseHook);
     HideDragCatcher(L"bridge stopping");
+    DropPendingSnapAssist(L"bridge stopping");
     DestroyMoveSizeRelayWindows();
     SyncTaskViewDesktopBar(true);  // Put Task View's real answer back.
     if (g_dragBridgeMessageHook) {
@@ -6194,12 +6540,121 @@ HRESULT SnapServiceProvider_HandleDesktopModeSnapping_Hook(
 
 HRESULT TabletModePositioner_ShowSnapAssist_Hook(void* pThis) {
     const auto n = g_showSnapAssistCalls.fetch_add(1, std::memory_order_relaxed) + 1;
+    // Held until the drop settles (see kSnapAssistSettleMs); the bridge
+    // thread makes the call on this thread.
+    if (pThis && g_compatActive.load(std::memory_order_acquire) && g_dragBridgeThread &&
+        g_dragBridgeMessage && IsValidated25H2PcshellLoaded()) {
+        reinterpret_cast<IUnknown*>(pThis)->AddRef();
+        AcquireSRWLockExclusive(&g_pendingSnapAssistLock);
+        void* previous = g_pendingSnapAssist;
+        g_pendingSnapAssist = pThis;
+        g_pendingSnapAssistDue = GetTickCount64() + kSnapAssistSettleMs;
+        g_pendingSnapAssistPosted = false;
+        ReleaseSRWLockExclusive(&g_pendingSnapAssistLock);
+        if (previous) reinterpret_cast<IUnknown*>(previous)->Release();
+        Wh_Log(L"[tablet-snap] TabletModePositioner::ShowSnapAssist #%lu held until the drop settles (tid=%lu)",
+               n, GetCurrentThreadId());
+        return S_OK;
+    }
     Wh_Log(L"[tablet-snap] TabletModePositioner::ShowSnapAssist #%lu compat=%d ENTER tid=%lu",
            n, g_compatActive.load(std::memory_order_acquire) ? 1 : 0, GetCurrentThreadId());
-    const HRESULT hr = TabletModePositioner_ShowSnapAssist_Original(pThis);
+    const HRESULT hr =
+        CallTabletShowSnapAssist(TabletModePositioner_ShowSnapAssist_Original, pThis);
     Wh_Log(L"[tablet-snap] TabletModePositioner::ShowSnapAssist #%lu EXIT hr=0x%08X",
            n, static_cast<unsigned>(hr));
     return hr;
+}
+
+// A layout change while Snap Assist is held pushes it back: the change that
+// follows a snap would otherwise cancel it (QueueSnapAssistDismissal).
+using SnapAssistAppLayoutChanged_t = HRESULT(__cdecl*)(void* pThis, void* monitor,
+                                                       void* operation);
+SnapAssistAppLayoutChanged_t CSnapAssistControllerBase_AppLayoutChanged_Original = nullptr;
+
+// The rule the original applies: Snap Assist stays only while the new layout
+// has exactly one hole (IAppLayoutOperation::GetNewAppLayout, slot 6, then
+// IAppLayout::GetItemCountOfType(4), slot 10, as on the validated build).
+// Logged for TM28; the same two calls the original makes next.
+void LogSnapAssistLayoutRule(void* operation) {
+    static std::atomic<unsigned long> logged{0};
+    if (!operation || logged.fetch_add(1, std::memory_order_relaxed) >= 400) return;
+    using GetNewAppLayout_t = HRESULT(__cdecl*)(void*, IUnknown**);
+    using GetItemCountOfType_t = int(__cdecl*)(void*, int);
+    IUnknown* layout = nullptr;
+    const auto getNewAppLayout = reinterpret_cast<GetNewAppLayout_t>(
+        (*reinterpret_cast<void***>(operation))[6]);
+    if (FAILED(getNewAppLayout(operation, &layout)) || !layout) return;
+    const auto getItemCountOfType = reinterpret_cast<GetItemCountOfType_t>(
+        (*reinterpret_cast<void***>(layout))[10]);
+    const int holes = getItemCountOfType(layout, 4);
+    layout->Release();
+    Wh_Log(L"[tablet-snap] app layout changed: %d hole(s), so Snap Assist %s (tid=%lu)",
+           holes, holes == 1 ? L"may stay" : L"is cancelled if open",
+           GetCurrentThreadId());
+}
+
+HRESULT __cdecl CSnapAssistControllerBase_AppLayoutChanged_Hook(void* pThis, void* monitor,
+                                                                void* operation) {
+    AcquireSRWLockExclusive(&g_pendingSnapAssistLock);
+    if (g_pendingSnapAssist && !g_pendingSnapAssistPosted) {
+        g_pendingSnapAssistDue = std::max(g_pendingSnapAssistDue,
+                                          GetTickCount64() + kSnapAssistLayoutSettleMs);
+    }
+    ReleaseSRWLockExclusive(&g_pendingSnapAssistLock);
+    LogSnapAssistLayoutRule(operation);
+    return CSnapAssistControllerBase_AppLayoutChanged_Original(pThis, monitor, operation);
+}
+
+// A second dismissal of Windows 11's Snap Assist host (TM28). Its controller
+// cancels from a work thread: GuidedSnapAssistControl::CancelIfActive queues a
+// task that asks the host IsViewVisible and then calls DismissView, each
+// marshaled to the host's thread, and the animated dismissal can finish in
+// between. XamlSnapAssistViewHost::v_DismissView then reads the SnapAssistState
+// the first dismissal freed, without a null check: Explorer crashed that way
+// when Back was pressed with Snap Assist open (explorer.exe.6220.dmp). A host
+// that is already dismissed now ignores the second call. The offsets and the
+// vtable are from the validated build.
+constexpr size_t kSnapAssistHostVisibleOffset = 0x70;  // IsViewVisible's byte
+constexpr size_t kSnapAssistHostStateOffset = 0x2C0;   // Show sets, v_DismissView frees
+constexpr size_t kXamlSnapAssistViewHostVtableRva = 0x892930;
+std::atomic<void*> g_xamlSnapAssistViewHostVtable{nullptr};
+
+using SnapAssistViewHostDismissView_t = HRESULT(__cdecl*)(void* pThis);
+SnapAssistViewHostDismissView_t SnapAssistViewHost_DismissView_Original = nullptr;
+using XamlSnapAssistViewHostTeardown_t = void(__cdecl*)(void* pThis);
+XamlSnapAssistViewHostTeardown_t XamlSnapAssistViewHost_v_DismissView_Original = nullptr;
+
+bool SnapAssistHostStateFreed(void* host) {
+    return *reinterpret_cast<void**>(static_cast<BYTE*>(host) +
+                                     kSnapAssistHostStateOffset) == nullptr;
+}
+
+// The linker shares this function with another host type; only the Snap
+// Assist host is checked.
+HRESULT __cdecl SnapAssistViewHost_DismissView_Hook(void* pThis) {
+    void* vtable = g_xamlSnapAssistViewHostVtable.load(std::memory_order_acquire);
+    if (pThis && vtable && *static_cast<void**>(pThis) == vtable) {
+        if (!static_cast<BYTE*>(pThis)[kSnapAssistHostVisibleOffset] &&
+            SnapAssistHostStateFreed(pThis)) {
+            Wh_Log(L"[tablet-snap] Snap Assist was already dismissed; ignored a second DismissView (tid=%lu)",
+                   GetCurrentThreadId());
+            return S_OK;
+        }
+        Wh_Log(L"[tablet-snap] Snap Assist window dismissed (visible=%d) from twinui.pcshell+0x%llX (tid=%lu)",
+               static_cast<BYTE*>(pThis)[kSnapAssistHostVisibleOffset],
+               PcshellRva(__builtin_return_address(0)), GetCurrentThreadId());
+    }
+    return SnapAssistViewHost_DismissView_Original(pThis);
+}
+
+// Backstop for a host that still reads visible with nothing left to free.
+void __cdecl XamlSnapAssistViewHost_v_DismissView_Hook(void* pThis) {
+    if (pThis && SnapAssistHostStateFreed(pThis)) {
+        Wh_Log(L"[tablet-snap] Snap Assist host had nothing left to tear down; skipped (tid=%lu)",
+               GetCurrentThreadId());
+        return;
+    }
+    XamlSnapAssistViewHost_v_DismissView_Original(pThis);
 }
 
 HRESULT TabletModeViewManager_CreateWindowArrangementViewForDrag_Hook(
@@ -8428,6 +8883,45 @@ bool InstallTaskGroupsReentrancyGuardHooks() {
     return installed == ARRAYSIZE(hooks);
 }
 
+// The Snap Assist double-dismissal guard (TM28). Installed whatever the
+// settings: it only changes a call that would otherwise crash Explorer.
+std::atomic<bool> g_snapAssistDismissGuardQueued{false};
+
+bool InstallSnapAssistDismissGuardHooks() {
+    if (g_snapAssistDismissGuardQueued.load(std::memory_order_acquire)) return true;
+
+    HMODULE pcshell = GetModuleHandleW(L"twinui.pcshell.dll");
+    if (!pcshell) return false;
+
+    // One attempt per load, as with the other guards.
+    g_snapAssistDismissGuardQueued.store(true, std::memory_order_release);
+    if (!IsValidated25H2PcshellLoaded()) {
+        Wh_Log(L"[tablet-snap] Snap Assist dismissal guard not installed: the host layout was measured on another twinui.pcshell.dll build");
+        return true;
+    }
+
+    g_xamlSnapAssistViewHostVtable.store(
+        reinterpret_cast<BYTE*>(pcshell) + kXamlSnapAssistViewHostVtableRva,
+        std::memory_order_release);
+    ExactHook hooks[] = {
+        {L"?DismissView@?$CMultitaskingViewHostBase@UISnapAssistViewHost@@@@UEAAJXZ",
+         reinterpret_cast<void*>(&SnapAssistViewHost_DismissView_Hook),
+         reinterpret_cast<void**>(&SnapAssistViewHost_DismissView_Original),
+         L"CMultitaskingViewHostBase<ISnapAssistViewHost>::DismissView (Snap Assist dismissal guard)", false},
+        {L"?v_DismissView@XamlSnapAssistViewHost@@MEAAXXZ",
+         reinterpret_cast<void*>(&XamlSnapAssistViewHost_v_DismissView_Hook),
+         reinterpret_cast<void**>(&XamlSnapAssistViewHost_v_DismissView_Original),
+         L"XamlSnapAssistViewHost::v_DismissView (Snap Assist dismissal guard)", false},
+    };
+    const size_t installed =
+        InstallExactHooks(pcshell, hooks, ARRAYSIZE(hooks), L"twinui.pcshell.dll");
+    if (installed != ARRAYSIZE(hooks)) {
+        Wh_Log(L"[tablet-snap] Snap Assist dismissal guard hooks installed: %zu of %zu",
+               installed, ARRAYSIZE(hooks));
+    }
+    return installed == ARRAYSIZE(hooks);
+}
+
 // Captures the live TabletModeViewManager for the drag bridge.
 std::atomic<bool> g_dragBridgeHooksQueued{false};
 
@@ -8472,6 +8966,48 @@ bool InstallTabletDragBridgeHooks() {
          reinterpret_cast<void*>(&TabletModeInputHandler_TakeForeground_Hook),
          reinterpret_cast<void**>(&TabletModeInputHandler_TakeForeground_Original),
          L"TabletModeInputHandler::TakeForeground (elevated-app drags)", false},
+        // Snap Assist after a drop (TM28). The gesture tracer hooks
+        // ShowSnapAssist too; take it here only when the tracer is off.
+        {g_traceLegacyTabletWindowGestures.load(std::memory_order_relaxed)
+             ? L"(installed by the gesture tracer)"
+             : L"?ShowSnapAssist@TabletModePositioner@@AEAAJXZ",
+         reinterpret_cast<void*>(&TabletModePositioner_ShowSnapAssist_Hook),
+         reinterpret_cast<void**>(&TabletModePositioner_ShowSnapAssist_Original),
+         L"TabletModePositioner::ShowSnapAssist (Snap Assist)", false},
+        {L"?AppLayoutChanged@CSnapAssistControllerBase@@UEAAJPEAUIImmersiveMonitor@@PEAUIAppLayoutOperation@@@Z",
+         reinterpret_cast<void*>(&CSnapAssistControllerBase_AppLayoutChanged_Hook),
+         reinterpret_cast<void**>(&CSnapAssistControllerBase_AppLayoutChanged_Original),
+         L"CSnapAssistControllerBase::AppLayoutChanged (Snap Assist)", false},
+        {L"?Initialize@GuidedSnapAssistData@@AEAAXAEBV?$vector@V?$ComPtr@UISnappedWindow@@@WRL@Microsoft@@V?$allocator@V?$ComPtr@UISnappedWindow@@@WRL@Microsoft@@@std@@@std@@AEBV?$deque@UtagRECT@@V?$allocator@UtagRECT@@@std@@@3@AEBUCRect@Geometry@@H@Z",
+         reinterpret_cast<void*>(&GuidedSnapAssistData_Initialize_Hook),
+         reinterpret_cast<void**>(&GuidedSnapAssistData_Initialize_Original),
+         L"GuidedSnapAssistData::Initialize (Snap Assist)", false},
+        // TM28 diagnostics: the Snap Assist window, its animated close, and
+        // the failures pcshell reports during the mod's own request.
+        {L"?Show@XamlSnapAssistViewHost@@UEAAJPEAUtagRECT@@W4SNAP_ASSIST_VIEW_FLAGS@@@Z",
+         reinterpret_cast<void*>(&XamlSnapAssistViewHost_Show_Hook),
+         reinterpret_cast<void**>(&XamlSnapAssistViewHost_Show_Original),
+         L"XamlSnapAssistViewHost::Show (Snap Assist trace)", false},
+        {L"?DismissViewAnimated@GuidedSnapAssistViewController@@QE$AAAXW4DismissOptions@@@Z",
+         reinterpret_cast<void*>(&GuidedSnapAssistViewController_DismissViewAnimated_Hook),
+         reinterpret_cast<void**>(&GuidedSnapAssistViewController_DismissViewAnimated_Original),
+         L"GuidedSnapAssistViewController::DismissViewAnimated (Snap Assist trace)", false},
+        {L"?Return_Hr@in1diag3@details@wil@@YAXPEAXIPEBDJ@Z",
+         reinterpret_cast<void*>(&Pcshell_WilReturnHr_Hook),
+         reinterpret_cast<void**>(&Pcshell_WilReturnHr_Original),
+         L"twinui.pcshell wil Return_Hr (Snap Assist trace)", false},
+        {L"?Return_GetLastError@in1diag3@details@wil@@YAJPEAXIPEBD@Z",
+         reinterpret_cast<void*>(&Pcshell_WilReturnGetLastError_Hook),
+         reinterpret_cast<void**>(&Pcshell_WilReturnGetLastError_Original),
+         L"twinui.pcshell wil Return_GetLastError (Snap Assist trace)", false},
+        {L"?Return_Win32@in1diag3@details@wil@@YAJPEAXIPEBDK@Z",
+         reinterpret_cast<void*>(&Pcshell_WilReturnWin32_Hook),
+         reinterpret_cast<void**>(&Pcshell_WilReturnWin32_Original),
+         L"twinui.pcshell wil Return_Win32 (Snap Assist trace)", false},
+        {L"?Return_CaughtException@in1diag3@details@wil@@YAJPEAXIPEBD@Z",
+         reinterpret_cast<void*>(&Pcshell_WilReturnCaughtException_Hook),
+         reinterpret_cast<void**>(&Pcshell_WilReturnCaughtException_Original),
+         L"twinui.pcshell wil Return_CaughtException (Snap Assist trace)", false},
     };
     InstallExactHooks(pcshell, hooks, ARRAYSIZE(hooks), L"twinui.pcshell.dll");
     g_dragWindowProcHooked.store(hooks[2].installed, std::memory_order_release);
@@ -8494,6 +9030,8 @@ bool NeedDeferredPcshellHooks() {
         !g_startViewGuardQueued.load(std::memory_order_acquire);
     const bool needTaskGroupsGuard =
         !g_taskGroupsGuardQueued.load(std::memory_order_acquire);
+    const bool needSnapAssistGuard =
+        !g_snapAssistDismissGuardQueued.load(std::memory_order_acquire);
     const bool needGesture =
         g_traceLegacyTabletWindowGestures.load(std::memory_order_relaxed) &&
         !g_pcshellGestureHooksQueued.load(std::memory_order_acquire);
@@ -8504,7 +9042,7 @@ bool NeedDeferredPcshellHooks() {
         g_restoreLegacyWindowManagementProfile.load(std::memory_order_relaxed) &&
         !g_pcshellWindowManagementHookQueued.load(std::memory_order_acquire);
     return needDragBridge || needStartGuard || needTaskGroupsGuard ||
-           needGesture || needTitlebar || needWindowProfile;
+           needSnapAssistGuard || needGesture || needTitlebar || needWindowProfile;
 }
 
 bool InstallDeferredPcshellHooksIfReady() {
@@ -8523,6 +9061,10 @@ bool InstallDeferredPcshellHooksIfReady() {
 
     if (!g_taskGroupsGuardQueued.load(std::memory_order_acquire)) {
         InstallTaskGroupsReentrancyGuardHooks();
+    }
+
+    if (!g_snapAssistDismissGuardQueued.load(std::memory_order_acquire)) {
+        InstallSnapAssistDismissGuardHooks();
     }
 
     if (!g_dragBridgeHooksQueued.load(std::memory_order_acquire)) {
@@ -8736,6 +9278,9 @@ constexpr ULONGLONG kUwpBackAnswerTimeoutMs = 3000;
 // Posted to the relay window when a Back starts waiting, so that its thread
 // recomputes the next deadline.
 constexpr UINT kBackRelayRecheck = WM_APP + 0x24;
+// Posted to the relay window when an OnBackComplete whose app had already
+// answered was held: the relay thread makes the call (see the hook).
+constexpr UINT kBackRelayCompleteAnswered = WM_APP + 0x25;
 
 struct PendingUwpBack {
     BYTE* wrapper;    // UwpWindowWrapperBase, also its IUnknown
@@ -8807,33 +9352,39 @@ void __cdecl UwpWindowWrapperBase_OnBackComplete_Hook(void* pThis, bool handled)
         for (auto it = g_uwpBacks.begin(); it != g_uwpBacks.end(); ++it) {
             if (it->wrapper != wrapper || it->held) continue;
             view = it->view;
-            if (it->answered) {
-                answered = true;
-                answer = it->handled;
-                g_uwpBacks.erase(it);
-            } else {
-                // Keeps the wrapper alive until the held call is made.
-                reinterpret_cast<IUnknown*>(wrapper)->AddRef();
-                it->held = true;
-                hold = true;
-            }
+            // Held even when the app has answered already: the call is made
+            // from the relay thread. This one can run inline in
+            // CImmersiveApp::TryInvokeBack, which holds the shell's window
+            // lock (CIAMGlobals) meanwhile, and a Back the app didn't handle
+            // goes on to cloak the app on the view manager's thread, which
+            // waits for that lock while this thread waits for it: Explorer
+            // and its taskbar hung (TM29).
+            answered = it->answered;
+            answer = it->handled;
+            // Keeps the wrapper alive until the held call is made.
+            reinterpret_cast<IUnknown*>(wrapper)->AddRef();
+            it->held = true;
+            hold = true;
             break;
         }
     }
     ReleaseSRWLockExclusive(&g_uwpBackLock);
+    if (hold && answered) {
+        Wh_Log(L"[tablet-back] OnBackComplete for view 0x%X: the app already answered handled=%d (the operation said %d); completing it from the relay thread",
+               view, answer ? 1 : 0, handled ? 1 : 0);
+        // If the post fails, ExpireUwpBacks makes the call with the answer.
+        if (HWND window = g_uwpBackRelayWindow.load(std::memory_order_acquire)) {
+            PostMessageW(window, kBackRelayCompleteAnswered, 0, 0);
+        }
+        return;
+    }
     if (hold) {
         Wh_Log(L"[tablet-back] OnBackComplete(handled=%d) for view 0x%X held until the app answers",
                handled ? 1 : 0, view);
         return;
     }
-    if (answered) {
-        Wh_Log(L"[tablet-back] OnBackComplete for view 0x%X with the app's answer handled=%d (the operation said %d)",
-               view, answer ? 1 : 0, handled ? 1 : 0);
-        handled = answer;
-    } else {
-        Wh_Log(L"[tablet-back] UwpWindowWrapperBase::OnBackComplete(handled=%d)",
-               handled ? 1 : 0);
-    }
+    Wh_Log(L"[tablet-back] UwpWindowWrapperBase::OnBackComplete(handled=%d)",
+           handled ? 1 : 0);
     UwpWindowWrapperBase_OnBackComplete_Original(pThis, handled);
 }
 
@@ -8871,16 +9422,34 @@ void OnUwpBackAnswer(UINT view, bool handled) {
     if (held) CompleteHeldUwpBack(held, handled);
 }
 
+// Relay thread: the held calls whose app had answered first.
+void CompleteAnsweredUwpBacks() {
+    std::vector<std::pair<BYTE*, bool>> ready;
+    AcquireSRWLockExclusive(&g_uwpBackLock);
+    for (auto it = g_uwpBacks.begin(); it != g_uwpBacks.end();) {
+        if (it->held && it->answered) {
+            ready.emplace_back(it->wrapper, it->handled);
+            it = g_uwpBacks.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_uwpBackLock);
+    for (const auto& [wrapper, handled] : ready) CompleteHeldUwpBack(wrapper, handled);
+}
+
 // Relay thread. Returns the time until the next deadline.
 DWORD ExpireUwpBacks() {
-    std::vector<BYTE*> expired;
+    std::vector<std::pair<BYTE*, bool>> expired;
     DWORD next = INFINITE;
     const ULONGLONG now = GetTickCount64();
     AcquireSRWLockExclusive(&g_uwpBackLock);
     for (auto it = g_uwpBacks.begin(); it != g_uwpBacks.end();) {
         const ULONGLONG age = now - it->since;
         if (age >= kUwpBackAnswerTimeoutMs) {
-            if (it->held) expired.push_back(it->wrapper);
+            if (it->held) {
+                expired.emplace_back(it->wrapper, it->answered ? it->handled : true);
+            }
             it = g_uwpBacks.erase(it);
             continue;
         }
@@ -8888,10 +9457,10 @@ DWORD ExpireUwpBacks() {
         ++it;
     }
     ReleaseSRWLockExclusive(&g_uwpBackLock);
-    for (BYTE* wrapper : expired) {
-        Wh_Log(L"[tablet-back] no answer within %llu ms; completing the held Back as handled, as 26200 does",
-               static_cast<unsigned long long>(kUwpBackAnswerTimeoutMs));
-        CompleteHeldUwpBack(wrapper, true);
+    for (const auto& [wrapper, handled] : expired) {
+        Wh_Log(L"[tablet-back] held Back still waiting after %llu ms; completing it as handled=%d",
+               static_cast<unsigned long long>(kUwpBackAnswerTimeoutMs), handled ? 1 : 0);
+        CompleteHeldUwpBack(wrapper, handled);
     }
     return next;
 }
@@ -8918,6 +9487,10 @@ LRESULT CALLBACK UwpBackRelayWndProc(HWND hwnd, UINT message, WPARAM wParam,
         return 0;
     }
     if (message == kBackRelayRecheck) return 0;  // The loop recomputes its wait.
+    if (message == kBackRelayCompleteAnswered) {
+        CompleteAnsweredUwpBacks();
+        return 0;
+    }
     return DefWindowProcW(hwnd, message, wParam, lParam);
 }
 
@@ -9515,6 +10088,7 @@ BOOL Wh_ModInit() {
 
     InstallStartViewGuardHook();
     InstallTaskGroupsReentrancyGuardHooks();
+    InstallSnapAssistDismissGuardHooks();
     InstallTabletDragBridgeHooks();
     InstallTabletWindowGestureTraceHooks();
 
