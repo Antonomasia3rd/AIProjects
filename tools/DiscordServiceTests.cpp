@@ -14,7 +14,7 @@ namespace {
 int checks = 0;
 void Check(bool value, const char* label) { ++checks; if (!value) throw std::runtime_error(label); }
 struct Traffic {
-    std::atomic<int> created{0}, sent{0}, cleared{0}, destroyed{0};
+    std::atomic<int> created{0}, prepared{0}, sent{0}, cleared{0}, destroyed{0};
     std::atomic<bool> fail{false}, block{false}, ignoreCancel{false}, release{false};
 };
 class FakeTransport final : public Transport {
@@ -32,6 +32,27 @@ public:
         }
     }
     void Clear(const std::wstring&, const Cancel& cancel) override { if (!cancel()) ++traffic_->cleared; }
+};
+// Connection setup that outlasts the update deadline, like a Gateway login.
+class SetupTransport final : public Transport {
+    std::shared_ptr<Traffic> traffic_;
+    int setupMs_;
+public:
+    SetupTransport(std::shared_ptr<Traffic> traffic, int setupMs) : traffic_(std::move(traffic)), setupMs_(setupMs) { ++traffic_->created; }
+    ~SetupTransport() override { ++traffic_->destroyed; }
+    void Prepare(const std::string&, const std::wstring&, const Cancel& abort) override {
+        ++traffic_->prepared;
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(setupMs_);
+        while (std::chrono::steady_clock::now() < until) {
+            if (abort()) throw std::runtime_error("fixture setup aborted");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    void Send(const std::string&, const std::wstring&, const Cancel& cancel) override {
+        if (cancel()) throw std::runtime_error("update deadline was spent on connection setup");
+        ++traffic_->sent;
+    }
+    void Clear(const std::wstring&, const Cancel&) override {}
 };
 Options Fixture(const std::wstring& details = L"ALPHA") {
     Options options;
@@ -167,6 +188,24 @@ void CancellationAndLifetime() {
     Check(service.Stop(1000), "pending transport can complete cleanup after its release");
     Check(traffic->created == traffic->destroyed, "pending cleanup retains no dead host references");
 }
+void SlowConnectionSetup() {
+    Service service; std::wstring error;
+    auto traffic = std::make_shared<Traffic>(); auto options = Fixture(); options.sendEnabled = true; options.refreshMs = 60000;
+    options.transportFactory = [traffic] { return std::unique_ptr<Transport>(new SetupTransport(traffic, 600)); };
+    Check(service.Start(options, error), "transport with slow connection setup starts");
+    const auto done = Wait(service, [](const Snapshot& s) { return s.phase == Phase::Active || s.phase == Phase::Error; });
+    Check(done.phase == Phase::Active && done.error.empty() && traffic->prepared == 1 && traffic->sent == 1,
+        "setup three times longer than the 200 ms update deadline still delivers the update");
+    Check(service.Stop(2000) && traffic->created == traffic->destroyed, "service stops after slow setup and releases the transport");
+    traffic = std::make_shared<Traffic>();
+    options.transportFactory = [traffic] { return std::unique_ptr<Transport>(new SetupTransport(traffic, 60000)); };
+    Check(service.Start(options, error), "transport with endless connection setup starts");
+    Wait(service, [traffic](const Snapshot&) { return traffic->prepared > 0; });
+    const auto before = std::chrono::steady_clock::now();
+    Check(service.Stop(2000) && std::chrono::steady_clock::now() - before < std::chrono::milliseconds(1000),
+        "Stop aborts connection setup that the update deadline does not bound");
+    Check(traffic->sent == 0 && traffic->created == traffic->destroyed, "aborted setup sends nothing and releases its transport");
+}
 void SnapshotStress() {
     Service first, second; std::wstring error;
     Check(first.Start(Fixture(L"FIRST"), error) && second.Start(Fixture(L"SECOND"), error), "independent profiles start together");
@@ -236,7 +275,7 @@ void CancellationRelayLifetime() {
 }
 }
 int main() {
-    try { FactoryDefaults(); PreviewAndReload(); SendingAndErrors(); CancellationAndLifetime(); SnapshotStress(); CancellationRelayLifetime();
+    try { FactoryDefaults(); PreviewAndReload(); SendingAndErrors(); CancellationAndLifetime(); SlowConnectionSetup(); SnapshotStress(); CancellationRelayLifetime();
         std::cout << "Discord service fixture tests passed (" << checks << " checks; 40000 snapshot reads; 80000 relay reads; no real network or token files).\n"; return 0;
     } catch (const std::exception& error) { std::cerr << "Discord service fixture failure after " << checks << " checks: " << error.what() << "\n"; return 1; }
 }

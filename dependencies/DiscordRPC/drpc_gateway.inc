@@ -988,7 +988,10 @@ private:
     {
         try
         {
-            static constexpr size_t kMaxGatewayInboundPayloadBytes = 1024 * 1024;
+            // A personal account's READY measured 9.55 MiB on 2026-11-29 (its
+            // guild list alone 8.9 MiB). The cap only bounds memory against a
+            // malformed or runaway stream.
+            static constexpr size_t kMaxGatewayInboundPayloadBytes = 64 * 1024 * 1024;
             std::vector<char> buffer(65536);
             while (connected_.load())
             {
@@ -1048,7 +1051,7 @@ private:
                             kMaxGatewayInboundPayloadBytes - bytesRead)
                         {
                             throw std::runtime_error(
-                                "Gateway inbound payload exceeds the 1 MiB safety limit.");
+                                "Gateway inbound payload exceeds the 64 MiB safety limit.");
                         }
                         message.append(buffer.data(), buffer.data() + bytesRead);
                     }
