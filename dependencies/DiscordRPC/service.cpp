@@ -1,6 +1,7 @@
 #include "service.h"
 #include "profile_edit.h"
 #include "service_cancel.h"
+#include "gateway_login_pacer.h"
 #define AIP_DISCORD_ENGINE_CONTEXT
 #include "drpc_environment.inc"
 #include <condition_variable>
@@ -85,6 +86,7 @@ class ActualTransport final : public Transport {
     CancellationRelay cancellation_; // Outlives client cleanup; callbacks also retain its state.
     std::unique_ptr<DiscordIpcClient> ipc_;
     std::unique_ptr<DiscordGatewayClient> gateway_;
+    GatewayLoginPacer* pacer_ = nullptr; // Owned by the service worker and outlives this transport.
     static std::wstring ClientId() {
         const auto client = Trim(IniReadS(L"general", L"client_id", L""));
         if (client.empty()) throw std::runtime_error("Missing [general] client_id.");
@@ -95,6 +97,15 @@ class ActualTransport final : public Transport {
         if(!g_embeddedOptions||!g_embeddedOptions->experimentalGatewayAcknowledged)
             throw std::runtime_error("Review the experimental personal-account warning before using Discord Gateway. No personal-token connection was started.");
         if (!IniReadB(L"gateway", L"supported", true)) throw std::runtime_error("Gateway transport is disabled in the profile.");
+        if (gateway_ && gateway_->IsConnected()) return;
+        // Each login is a full IDENTIFY and READY: pace them, so a failing
+        // or dropping connection does not log in again on every update.
+        if (pacer_) {
+            const auto now = std::chrono::steady_clock::now();
+            pacer_->ConnectionClosed(now);
+            std::chrono::steady_clock::duration wait{};
+            if (!pacer_->MayLogIn(now, wait)) throw std::runtime_error(pacer_->PausedText(wait));
+        }
         // Credentials are never resolved in preview mode or by injected
         // transports. No migration, encryption or configuration write occurs.
         if (!gateway_) {
@@ -102,9 +113,17 @@ class ActualTransport final : public Transport {
             if (token.empty()) throw std::runtime_error("Gateway sending needs a configured token.");
             gateway_.reset(new DiscordGatewayClient(token, client, false, LoadGatewayOptions(), cancellation_.Callback()));
         }
-        if (!gateway_->IsConnected()) gateway_->Connect(activity, status);
+        try {
+            gateway_->Connect(activity, status);
+        } catch (...) {
+            // A failure before IDENTIFY (network, TLS, HELLO) was no login.
+            if (pacer_ && gateway_->IdentifySent()) pacer_->LoginFailed(std::chrono::steady_clock::now(), gateway_->AuthenticationFailed());
+            throw;
+        }
+        if (pacer_) pacer_->LoggedIn(std::chrono::steady_clock::now());
     }
 public:
+    explicit ActualTransport(GatewayLoginPacer* pacer = nullptr) : pacer_(pacer) {}
     // Gateway mode logs in here rather than in Send: READY can take longer
     // than the update deadline. The Gateway's own connect, HELLO and READY
     // timeouts bound the login, and Stop or Reload aborts it. IPC and the
@@ -119,9 +138,12 @@ public:
         auto operation = cancellation_.Begin(cancel);
         const auto client = ClientId();
         const auto ipc = [&] {
-            gateway_.reset();
             if (!ipc_) ipc_.reset(new DiscordIpcClient(client, false, LoadIpcOptions(), cancellation_.Callback()));
             if (!ipc_->IsConnected()) ipc_->Connect();
+            // Drop the Gateway only once IPC works: auto mode keeps an open
+            // Gateway connection while IPC is unavailable instead of logging
+            // in again on every update.
+            gateway_.reset();
             ipc_->SetActivity(activity);
         };
         const auto gateway = [&] {
@@ -202,6 +224,9 @@ struct Service::Impl {
         state->snapshot = std::move(snapshot);
     }
     static void Run(std::shared_ptr<State> state) noexcept {
+        // Paces Gateway logins across transport resets; a Reload starts it
+        // afresh. Declared first so the transport is destroyed before it.
+        GatewayLoginPacer pacer;
         std::unique_ptr<Transport> transport;
         Options current;
         std::uint64_t generation = 0;
@@ -212,6 +237,7 @@ struct Service::Impl {
                 const auto requested = state->generation.load();
                 if (requested != generation) {
                     transport.reset();
+                    pacer = GatewayLoginPacer();
                     { std::lock_guard<std::mutex> lock(state->mutex); current = state->options; }
                     generation = requested;
                     g_iniPath = current.profilePath;
@@ -238,7 +264,7 @@ struct Service::Impl {
                         const Cancel abort = [state, generation] {
                             return state->stop.load() || state->generation.load() != generation;
                         };
-                        if (!transport) transport = current.transportFactory ? current.transportFactory() : std::unique_ptr<Transport>(new ActualTransport());
+                        if (!transport) transport = current.transportFactory ? current.transportFactory() : std::unique_ptr<Transport>(new ActualTransport(&pacer));
                         if (!transport) throw std::runtime_error("Transport factory returned no transport.");
                         transport->Prepare(snapshot.activityJson, snapshot.status, abort);
                         if (abort()) throw std::runtime_error("Presence update cancelled or timed out.");

@@ -1,6 +1,7 @@
 #include "../dependencies/DiscordRPC/service.h"
 #include "../dependencies/DiscordRPC/profile_edit.h"
 #include "../dependencies/DiscordRPC/service_cancel.h"
+#include "../dependencies/DiscordRPC/gateway_login_pacer.h"
 #include "../dependencies/content_sources/discord.h"
 #include "../dependencies/tile_instances.h"
 #include <atomic>
@@ -206,6 +207,38 @@ void SlowConnectionSetup() {
         "Stop aborts connection setup that the update deadline does not bound");
     Check(traffic->sent == 0 && traffic->created == traffic->destroyed, "aborted setup sends nothing and releases its transport");
 }
+void LoginPacing() {
+    using Clock = GatewayLoginPacer::Clock; using std::chrono::seconds; using std::chrono::minutes;
+    const auto t0 = Clock::now(); Clock::duration wait{};
+    GatewayLoginPacer pacer;
+    Check(pacer.MayLogIn(t0, wait) && wait == Clock::duration::zero(), "the first Gateway login is not delayed");
+    pacer.LoginFailed(t0, false);
+    Check(!pacer.MayLogIn(t0 + seconds(14), wait) && pacer.MayLogIn(t0 + seconds(15), wait), "a failed login waits 15 s before the next one");
+    auto now = t0 + seconds(15); bool doubling = true;
+    for (const long long expected : {30LL, 60LL, 120LL, 240LL, 480LL, 900LL, 900LL}) {
+        pacer.LoginFailed(now, false);
+        doubling = doubling && !pacer.MayLogIn(now + seconds(expected - 1), wait) && pacer.MayLogIn(now + seconds(expected), wait);
+        now += seconds(expected);
+    }
+    Check(doubling, "further failed logins wait 30 s, 1, 2, 4 and 8 min, then never more than 15 min");
+    Check(pacer.PausedText(seconds(150)) == "Gateway login paused after 8 failed or dropped logins; next attempt in about 3 min.", "the tile says when the next login is due");
+    pacer.LoggedIn(now);
+    pacer.ConnectionClosed(now + minutes(3));
+    Check(!pacer.MayLogIn(now + minutes(3) + seconds(899), wait) && pacer.MayLogIn(now + minutes(3) + seconds(900), wait),
+        "a connection that closes within 10 min keeps the backoff");
+    GatewayLoginPacer stable;
+    stable.LoginFailed(t0, false); stable.LoggedIn(t0 + seconds(20)); stable.ConnectionClosed(t0 + seconds(20) + minutes(10));
+    Check(stable.MayLogIn(t0 + seconds(20) + minutes(10), wait) && stable.Logins() == 0, "a connection open for 10 min lets the next login start at once");
+    stable.LoginFailed(t0 + minutes(11), false);
+    Check(!stable.MayLogIn(t0 + minutes(11) + seconds(14), wait) && stable.MayLogIn(t0 + minutes(11) + seconds(15), wait), "after a stable connection the backoff starts again at 15 s");
+    GatewayLoginPacer rejected;
+    rejected.LoginFailed(t0, true);
+    Check(!rejected.MayLogIn(t0 + std::chrono::hours(24), wait) && rejected.CredentialRejected() && wait == Clock::duration::zero(), "a token Discord rejected (4004) is not retried");
+    Check(rejected.PausedText(wait).find("4004") != std::string::npos, "the tile names the rejection");
+    GatewayLoginPacer idle;
+    idle.ConnectionClosed(t0);
+    Check(idle.MayLogIn(t0, wait) && idle.Logins() == 0, "closing without an open connection does not delay a login");
+}
 void SnapshotStress() {
     Service first, second; std::wstring error;
     Check(first.Start(Fixture(L"FIRST"), error) && second.Start(Fixture(L"SECOND"), error), "independent profiles start together");
@@ -275,7 +308,7 @@ void CancellationRelayLifetime() {
 }
 }
 int main() {
-    try { FactoryDefaults(); PreviewAndReload(); SendingAndErrors(); CancellationAndLifetime(); SlowConnectionSetup(); SnapshotStress(); CancellationRelayLifetime();
+    try { FactoryDefaults(); PreviewAndReload(); SendingAndErrors(); CancellationAndLifetime(); SlowConnectionSetup(); LoginPacing(); SnapshotStress(); CancellationRelayLifetime();
         std::cout << "Discord service fixture tests passed (" << checks << " checks; 40000 snapshot reads; 80000 relay reads; no real network or token files).\n"; return 0;
     } catch (const std::exception& error) { std::cerr << "Discord service fixture failure after " << checks << " checks: " << error.what() << "\n"; return 1; }
 }
