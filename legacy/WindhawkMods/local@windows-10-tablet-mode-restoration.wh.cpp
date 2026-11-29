@@ -2,7 +2,7 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.5.8
+// @version         0.5.9
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
@@ -17,6 +17,22 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.5.9: Start switches between the menu and full-screen Start with Tablet
+Mode, as on Windows 10, also with "Use Start full screen" off. Leaving
+Tablet Mode (or turning the mod off) no longer leaves Start half in its
+tablet layout, and entering Tablet Mode no longer crashes
+StartMenuExperienceHost the next time Start opens. Windows 10's shell told
+Start about the switch (ShellModeChanged), and Start set its own Tablet
+Mode property, whose change event lays out the navigation pane, the sizing
+frame, the tiles and the rest again. Windows 11's shell sends this Start no
+such event, and the mod's property overrides changed the value behind
+Start's back, so that event never fired: the old layout stayed, and the
+tiles were measured full screen with the menu's metrics (the crash in
+TileListView::MeasureOverride). The mod now makes Start's own setter call
+on Start's UI thread whenever the mode Explorer publishes changes, and puts
+desktop mode back when it unloads; Start's properties are no longer
+overridden.
 
 v0.5.8:
 - Title-bar drags of elevated apps work every time, not only the first time
@@ -687,6 +703,7 @@ interfaces are validated only against the builds used during this project.
 #include <servprov.h>
 #include <winstring.h>
 #include <windows.data.xml.dom.h>
+#include <windows.ui.core.h>
 #include <windows.ui.notifications.h>
 #include <sddl.h>
 #include <shellapi.h>
@@ -9924,41 +9941,186 @@ void LogBoolQuery(PCWSTR name, unsigned long callNo, bool realValue,
            GetCurrentThreadId());
 }
 
-// Explorer's half publishes the real controller mode (0 or 1). StartUI asks
-// while it handles a transition, so read it fresh each time. When the value
+// Explorer's half publishes the real controller mode (0 or 1). When the value
 // cannot be read (-1: never written, or storage unreachable from this
 // process), keep the pre-0.4.0 behaviour of drawing Start in Tablet Mode.
 bool StartTabletModeOn() {
     return Wh_GetIntValue(kPublishedTabletModeValue, -1) != 0;
 }
 
-void ForceNativeStartPropertiesTabletByte(void* pThis) {
-    if (!pThis ||
-        !g_forceStartPropertiesTabletMode.load(std::memory_order_relaxed)) {
+// ---------------------------------------------------------------------------
+// Start's own switch between the menu and full-screen Start (TM27). Windows
+// 10's shell told Start about Tablet Mode through IStartExperience::
+// ShellModeChanged: SplitViewFrame::OnShellModeChanged queued, onto Start's
+// UI thread, the inlined StartProperties::IsTabletMode setter, which stores
+// the new value (+0x51) and, only if it changed, calls FireModeChangeEvents.
+// Its ModeChanged event makes the navigation pane, the sizing frame, the tile
+// list and the rest lay themselves out again. Windows 11's shell raises no
+// ShellModeChanged for this Start (none arrived across a switch on 26200),
+// so the mod makes that same setter call whenever the mode Explorer
+// publishes changes, from a message-only window on Start's UI thread, and
+// puts desktop mode back when it unloads. Until 0.5.8 the getters below
+// wrote +0x51 themselves, so the setter never saw a change and ModeChanged
+// never fired: Start kept its old layout after a switch, and entering Tablet
+// Mode with "Use Start full screen" off measured full-screen tiles with the
+// menu's metrics and crashed (TileListView::MeasureOverride, E_FAIL).
+// ---------------------------------------------------------------------------
+constexpr ptrdiff_t kStartPropertiesTabletOffset = 0x51;  // +0x50 IsFullScreen
+constexpr wchar_t kStartModeSyncClass[] = L"WindhawkTabletModeStartModeSync";
+constexpr UINT kStartModeSyncNow = WM_APP + 0x31;
+constexpr UINT kStartModeRestore = WM_APP + 0x32;
+constexpr UINT_PTR kStartModeSyncTimer = 1;
+constexpr UINT kStartModeSyncIntervalMs = 250;
+
+using StartPropertiesDtor_t = void(__cdecl*)(void*);
+StartPropertiesDtor_t StartProperties_Dtor_Original = nullptr;
+
+std::atomic<void*> g_startProperties{nullptr};
+std::atomic<HWND> g_startModeSyncWindow{nullptr};
+std::atomic<bool> g_startModeSyncTried{false};
+std::atomic<bool> g_startModeSyncPaused{false};  // While the mod unloads.
+
+// Whether this thread runs a CoreWindow (Start's XAML UI thread).
+bool CurrentThreadHasCoreWindow() {
+    thread_local int known = -1;
+    if (known >= 0) return known == 1;
+    known = 0;
+    HSTRING className = nullptr;
+    static constexpr wchar_t kCoreWindow[] = L"Windows.UI.Core.CoreWindow";
+    if (FAILED(WindowsCreateString(kCoreWindow, ARRAYSIZE(kCoreWindow) - 1,
+                                   &className))) {
+        return false;
+    }
+    ABI::Windows::UI::Core::ICoreWindowStatic* statics = nullptr;
+    const HRESULT hr = RoGetActivationFactory(
+        className, __uuidof(ABI::Windows::UI::Core::ICoreWindowStatic),
+        reinterpret_cast<void**>(&statics));
+    WindowsDeleteString(className);
+    if (SUCCEEDED(hr) && statics) {
+        ABI::Windows::UI::Core::ICoreWindow* window = nullptr;
+        if (SUCCEEDED(statics->GetForCurrentThread(&window)) && window) {
+            known = 1;
+            window->Release();
+        }
+        statics->Release();
+    }
+    return known == 1;
+}
+
+bool StartPropertiesTabletByte(void* props) {
+    return *reinterpret_cast<volatile unsigned char*>(
+               static_cast<BYTE*>(props) + kStartPropertiesTabletOffset) != 0;
+}
+
+// Start's UI thread. The setter StartUI's own ShellModeChanged handler runs.
+void ApplyStartTabletMode(bool tablet, const wchar_t* why) {
+    void* props = g_startProperties.load(std::memory_order_acquire);
+    if (!props || !StartProperties_SetIsTabletMode_Original) return;
+    const bool before = StartPropertiesTabletByte(props);
+    if (before == tablet) return;
+    Wh_Log(L"[start-tablet] Start switches to %s (%s): StartProperties::IsTabletMode %d -> %d, ModeChanged fires",
+           tablet ? L"Tablet Mode" : L"desktop mode", why, before ? 1 : 0, tablet ? 1 : 0);
+    StartProperties_SetIsTabletMode_Original(props, tablet);
+}
+
+LRESULT CALLBACK StartModeSyncWndProc(HWND hwnd, UINT message, WPARAM wParam,
+                                      LPARAM lParam) {
+    switch (message) {
+        case WM_TIMER:
+            if (wParam != kStartModeSyncTimer) break;
+            [[fallthrough]];
+        case kStartModeSyncNow:
+            if (!g_startModeSyncPaused.load(std::memory_order_acquire) &&
+                g_forceStartPropertiesTabletMode.load(std::memory_order_relaxed)) {
+                ApplyStartTabletMode(StartTabletModeOn(),
+                                     message == WM_TIMER ? L"mode changed" : L"hooks installed");
+            }
+            return 0;
+        case kStartModeRestore:
+            KillTimer(hwnd, kStartModeSyncTimer);
+            // Windows 11 itself has no Tablet Mode Start.
+            ApplyStartTabletMode(false, L"mod unloading");
+            DestroyWindow(hwnd);
+            return 0;
+        default:
+            break;
+    }
+    return DefWindowProcW(hwnd, message, wParam, lParam);
+}
+
+// Getter hooks run on Start's UI thread during layout: the first one there
+// creates the sync window and asks for a sync right after this dispatch.
+void NoteStartProperties(void* props) {
+    if (!props || g_startModeSyncPaused.load(std::memory_order_relaxed)) return;
+    if (g_startModeSyncWindow.load(std::memory_order_acquire)) return;
+    if (g_startModeSyncTried.load(std::memory_order_relaxed) ||
+        !CurrentThreadHasCoreWindow() ||
+        g_startModeSyncTried.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
+    g_startProperties.store(props, std::memory_order_release);
+    HINSTANCE instance = GetModuleHandleW(nullptr);
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&StartModeSyncWndProc), &instance);
+    WNDCLASSEXW syncClass{sizeof(syncClass)};
+    syncClass.lpfnWndProc = StartModeSyncWndProc;
+    syncClass.hInstance = instance;
+    syncClass.lpszClassName = kStartModeSyncClass;
+    RegisterClassExW(&syncClass);
+    HWND window = CreateWindowExW(0, kStartModeSyncClass, nullptr, 0, 0, 0, 0, 0,
+                                  HWND_MESSAGE, nullptr, instance, nullptr);
+    if (!window) {
+        Wh_Log(L"[start-tablet] Start's mode sync window failed: %lu; Start keeps the layout it has",
+               GetLastError());
+        return;
+    }
+    SetTimer(window, kStartModeSyncTimer, kStartModeSyncIntervalMs, nullptr);
+    g_startModeSyncWindow.store(window, std::memory_order_release);
+    PostMessageW(window, kStartModeSyncNow, 0, 0);
+    Wh_Log(L"[start-tablet] Start's mode follows Tablet Mode from window %p on thread %lu (StartProperties %p)",
+           window, GetCurrentThreadId(), props);
+}
 
-    // Exact layout from this matching StartUI build:
-    // +0x50 IsFullScreen, +0x51 IsTabletMode.
-    auto* tabletByte =
-        reinterpret_cast<volatile unsigned char*>(
-            static_cast<unsigned char*>(pThis) + 0x51);
-    *tabletByte = StartTabletModeOn() ? 1 : 0;
+void __cdecl StartProperties_Dtor_Hook(void* pThis) {
+    void* expected = pThis;
+    g_startProperties.compare_exchange_strong(expected, nullptr,
+                                              std::memory_order_acq_rel);
+    StartProperties_Dtor_Original(pThis);
+}
+
+// Before the hooks go: desktop mode back on Start's UI thread, window gone.
+void StopStartModeSync() {
+    g_startModeSyncPaused.store(true, std::memory_order_release);
+    HWND window = g_startModeSyncWindow.exchange(nullptr, std::memory_order_acq_rel);
+    if (!window) return;
+    DWORD_PTR result = 0;
+    if (!SendMessageTimeoutW(window, kStartModeRestore, 0, 0,
+                             SMTO_NORMAL | SMTO_ABORTIFHUNG, 3000, &result)) {
+        // Start's UI thread is not answering: leave the window without any
+        // code of this mod behind it.
+        SetWindowLongPtrW(window, GWLP_WNDPROC,
+                          reinterpret_cast<LONG_PTR>(&DefWindowProcW));
+        Wh_Log(L"[start-tablet] Start did not answer the restore (%lu); its layout stays",
+               GetLastError());
+        return;
+    }
+    HINSTANCE instance = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&StartModeSyncWndProc), &instance)) {
+        UnregisterClassW(kStartModeSyncClass, instance);
+    }
 }
 
 WH_PRESERVE_ALL bool StartProperties_IsTabletMode_Hook(void* pThis) {
-    ForceNativeStartPropertiesTabletByte(pThis);
+    NoteStartProperties(pThis);
     const bool realValue = StartProperties_IsTabletMode_Original(pThis);
-    const bool returnedValue =
-        g_forceStartPropertiesTabletMode.load(std::memory_order_relaxed)
-            ? StartTabletModeOn()
-            : realValue;
-
     const auto n =
         g_tabletCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    LogBoolQuery(L"StartProperties::IsTabletMode", n, realValue, returnedValue,
+    LogBoolQuery(L"StartProperties::IsTabletMode", n, realValue, realValue,
                  __builtin_return_address(0));
-    return returnedValue;
+    return realValue;
 }
 
 WH_PRESERVE_ALL bool StartProperties_IsFullScreen_Hook(void* pThis) {
@@ -9970,25 +10132,18 @@ WH_PRESERVE_ALL bool StartProperties_IsFullScreen_Hook(void* pThis) {
     return realValue;
 }
 
+// StartUI's own value: it changes only with the ModeChanged that relays
+// Start out (see ApplyStartTabletMode).
 WH_PRESERVE_ALL bool
 StartProperties_IsFullScreenOrTabletMode_Hook(void* pThis) {
-    ForceNativeStartPropertiesTabletByte(pThis);
+    NoteStartProperties(pThis);
     const bool realValue =
         StartProperties_IsFullScreenOrTabletMode_Original(pThis);
-
-    // While Tablet Mode is on the aggregate must be true even if a caller
-    // reaches this helper without consulting IsTabletMode first; otherwise
-    // the real value already reflects the byte written above and full screen.
-    const bool returnedValue =
-        g_forceStartPropertiesTabletMode.load(std::memory_order_relaxed)
-            ? (StartTabletModeOn() || realValue)
-            : realValue;
-
     const auto n =
         g_combinedCalls.fetch_add(1, std::memory_order_relaxed) + 1;
     LogBoolQuery(L"StartProperties::IsFullScreenOrTabletMode", n, realValue,
-                 returnedValue, __builtin_return_address(0));
-    return returnedValue;
+                 realValue, __builtin_return_address(0));
+    return realValue;
 }
 
 bool __cdecl ShellModeChangedEventArgs_IsTabletMode_Hook(void* pThis) {
@@ -10965,6 +11120,13 @@ bool InstallHooks(HMODULE startUi) {
             false,
         },
         {
+            L"??1StartProperties@StartUI@@AE$AAA@XZ",
+            reinterpret_cast<void*>(&StartProperties_Dtor_Hook),
+            reinterpret_cast<void**>(&StartProperties_Dtor_Original),
+            L"StartProperties::~StartProperties",
+            false,
+        },
+        {
             L"?GetVerbCommand@?Q__IVerbAggregationEventPayloadPublicNonVirtuals@StartUI@@VerbAggregationEventPayload@2@UE$AAAPE$AAVVerbDelegateCommand@2@W4VerbCommandId@2@@Z",
             reinterpret_cast<void*>(
                 &VerbAggregationEventPayload_GetVerbCommand_Hook),
@@ -11160,8 +11322,9 @@ bool InstallHooks(HMODULE startUi) {
         return false;
     }
 
-    Wh_Log(L"[start-tablet] installed %llu/27 hooks; forceStartTablet=%d forceShellEvent=%d traceVerb=%d mapOpenNewWindow=%d mapOpenFallback=%d restoreIcon=%d disableDirectLaunch=%d traceTileActivation=%d forceWin10Surface=%d forceStartWindowId=%d focusExistingDesktop=%d",
+    Wh_Log(L"[start-tablet] installed %llu/%llu hooks; forceStartTablet=%d forceShellEvent=%d traceVerb=%d mapOpenNewWindow=%d mapOpenFallback=%d restoreIcon=%d disableDirectLaunch=%d traceTileActivation=%d forceWin10Surface=%d forceStartWindowId=%d focusExistingDesktop=%d",
            static_cast<unsigned long long>(installed),
+           static_cast<unsigned long long>(ARRAYSIZE(hooks)),
            g_forceStartPropertiesTabletMode.load() ? 1 : 0,
            g_forceShellModeEventTabletMode.load() ? 1 : 0,
            g_traceVerbPipeline.load() ? 1 : 0,
@@ -11287,6 +11450,8 @@ BOOL Wh_ModSettingsChanged(BOOL* bReload) {
 
 void Wh_ModBeforeUninit() {
     g_unloading.store(true, std::memory_order_release);
+    // While the hooks and the setter's trampoline are still in place.
+    StopStartModeSync();
     if (g_stopEvent) SetEvent(g_stopEvent);
     if (g_workerThread) WaitForSingleObject(g_workerThread, 3000);
 }
