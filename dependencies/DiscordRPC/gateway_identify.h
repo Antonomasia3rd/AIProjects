@@ -1,6 +1,7 @@
 #pragma once
-// Pure serialization shared by the native Gateway and its inert contract test.
-// The returned body contains the supplied secret: never log or persist it.
+// Pure serialization and parsing shared by the native Gateway and its inert
+// contract tests. The IDENTIFY body contains the supplied secret: never log or
+// persist it.
 #include "../desktop_app_baseline.h"
 namespace aip { namespace discord {
 inline std::string BuildGatewayIdentifyBody(const std::wstring& token,const std::string& properties,
@@ -9,5 +10,20 @@ inline std::string BuildGatewayIdentifyBody(const std::wstring& token,const std:
         ",\"properties\":"+properties+",\"compress\":false,\"client_state\":"+clientState;
     if(!readerOnly)data+=",\"presence\":"+presence;
     data+='}';return data;
+}
+// HELLO (op 10) carries heartbeat_interval inside "d":
+// {"t":null,"s":null,"op":10,"d":{"heartbeat_interval":41250,...}}.
+// aip::FindJsonFieldValue reads only the object it is given, so the field is
+// looked up inside "d". Returns 0 unless it is a positive JSON integer.
+inline int GatewayHelloHeartbeatIntervalMs(const std::string& hello){
+    size_t key=0,start=0,end=0;
+    if(!aip::FindJsonFieldValue(hello,"d",key,start,end)||start>=hello.size()||hello[start]!='{')return 0;
+    const std::string data=hello.substr(start,end-start);
+    if(!aip::FindJsonFieldValue(data,"heartbeat_interval",key,start,end))return 0;
+    while(end>start&&aip::JsonIsWhitespace(data[end-1]))--end;
+    if(start==end||end-start>9||!aip::JsonIsNonZeroDigit(data[start]))return 0;
+    int interval=0;
+    for(size_t pos=start;pos<end;++pos){if(!aip::JsonIsDigit(data[pos]))return 0;interval=interval*10+(data[pos]-'0');}
+    return interval;
 }
 } }

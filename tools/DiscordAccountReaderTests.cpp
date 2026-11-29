@@ -51,6 +51,15 @@ void Decoder(){
     Check(readerIdentify.find("\"presence\"")==std::string::npos&&readerIdentify.find("activities")==std::string::npos,"actual Gateway reader IDENTIFY serializer cannot include initial presence or activities");
     const auto presenceIdentify=BuildGatewayIdentifyBody(L"SYNTHETIC","{\"os\":\"fixture\"}","{}",65,"{\"activities\":[{}]}",false);
     Check(presenceIdentify.find("\"presence\":{\"activities\":[{}]}")!=std::string::npos,"legacy presence mode retains its explicit initial presence payload");
+    // Byte-for-byte HELLO from wss://gateway.discord.gg/?v=10&encoding=json, 2026-11-29.
+    const std::string hello="{\"t\":null,\"s\":null,\"op\":10,\"d\":{\"heartbeat_interval\":41250,\"_trace\":[\"[\\\"gateway-prd-arm-us-east1-c-h98p\\\",{\\\"micros\\\":0.0}]\"]}}";
+    Check(GatewayHelloHeartbeatIntervalMs(hello)==41250,"actual Discord HELLO yields the heartbeat interval nested in d");
+    Check(GatewayHelloHeartbeatIntervalMs("{ \"op\" : 10 , \"d\" : { \"heartbeat_interval\" : 45000 } }")==45000,"HELLO interval tolerates JSON whitespace");
+    Check(GatewayHelloHeartbeatIntervalMs("{\"op\":10,\"heartbeat_interval\":41250,\"d\":{}}")==0,"a top-level interval is not the HELLO field");
+    for(const char* bad:{"{\"op\":10,\"d\":null}","{\"op\":10}","{\"op\":10,\"d\":{\"heartbeat_interval\":0}}","{\"op\":10,\"d\":{\"heartbeat_interval\":-41250}}",
+        "{\"op\":10,\"d\":{\"heartbeat_interval\":41250.5}}","{\"op\":10,\"d\":{\"heartbeat_interval\":4.125e4}}","{\"op\":10,\"d\":{\"heartbeat_interval\":\"41250\"}}",
+        "{\"op\":10,\"d\":{\"heartbeat_interval\":9999999999}}","not json"})
+        Check(GatewayHelloHeartbeatIntervalMs(bad)==0,"HELLO without a positive integer interval in d is rejected");
     auto cfg=Configuration();auto binding=Binding();model::Capabilities caps;caps.backend=model::Backend::UserTokenExperimental;caps.identity=caps.channelMessages=caps.messageContent=caps.presence=caps.platformPresence=true;
     std::uint64_t sequence=0;ReaderDecodeState state;std::vector<model::Event> events;std::wstring error;model::Reducer reducer;Check(reducer.Reset(binding,cfg,error),"decoder model binding validates");
     Check(DecodeReaderDispatch(Envelope("READY",1,Ready()),binding,cfg,caps,state,sequence,1000,events,error),"READY projects bounded identity, relationships, visible platforms and selected read state");
