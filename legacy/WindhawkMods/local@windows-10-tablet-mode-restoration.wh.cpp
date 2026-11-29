@@ -2,7 +2,7 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.5.12
+// @version         0.5.13
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
@@ -17,6 +17,12 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.5.13: Start follows Tablet Mode as soon as the mod is turned back on,
+updated or recompiled. The new copy of the mod found Start only when Start
+next laid itself out, so an open Start could stay a menu with the shell in
+Tablet Mode; it now finds the Start the previous copy used at once. Start
+also switches with the taskbar instead of up to half a second after it.
 
 v0.5.12: Full-screen Start no longer keeps a gap above its tiles after a
 switch into Tablet Mode. Start places the tiles from its grid's height,
@@ -769,6 +775,12 @@ interfaces are validated only against the builds used during this project.
 constexpr wchar_t kPublishedTabletModeValue[] = L"tabletModeActive";
 // The last mode the user switched to, for "Use the mode from last time".
 constexpr wchar_t kLastModeValue[] = L"lastMode";
+// StartMenuExperienceHost's half follows that value from a message-only
+// window of this class on Start's UI thread (TM27). Explorer's half posts it
+// kStartModeSyncNow after each switch, so Start follows at once instead of at
+// its next poll.
+constexpr wchar_t kStartModeSyncClass[] = L"WindhawkTabletModeStartModeSync";
+constexpr UINT kStartModeSyncNow = WM_APP + 0x31;
 
 // Shared between the Explorer and dwm.exe halves. In Tablet Mode, Windows
 // 10's win32k gave a title-bar or border drag to the shell itself:
@@ -4537,6 +4549,18 @@ void PublishTabletMode(bool active) {
     PublishTabletModeState(active, true);
 }
 
+// Start's half checks the published mode every 250 ms on Start's UI thread,
+// where its WM_TIMER waits behind every other message, so Start followed a
+// switch up to half a second after the taskbar (0.51 s measured on 26200).
+// Windows 10's shell told Start during the switch itself
+// (IStartExperience::ShellModeChanged). Called once SetMode has returned, so
+// the shell has finished its part before Start lays itself out again.
+void TellStartTheModeChanged() {
+    if (HWND window = FindWindowExW(HWND_MESSAGE, nullptr, kStartModeSyncClass, nullptr)) {
+        PostMessageW(window, kStartModeSyncNow, 1, 0);
+    }
+}
+
 void SetCompatActive(bool active, PCWSTR reason);
 void RefreshTaskbarLayoutAfterModeTransition(PCWSTR reason);
 
@@ -4646,6 +4670,7 @@ HRESULT ApplyControllerMode(int targetMode, bool rememberOriginal,
 
         Wh_Log(L"[tablet] real Tablet Mode transition succeeded; compatibility layer=%d",
                g_compatActive.load() ? 1 : 0);
+        TellStartTheModeChanged();
         RefreshTaskbarLayoutAfterModeTransition(
             targetMode == 1 ? L"after entering Tablet Mode"
                             : L"after leaving Tablet Mode");
@@ -4653,6 +4678,7 @@ HRESULT ApplyControllerMode(int targetMode, bool rememberOriginal,
         SetCompatActive(compatBefore,
                         L"real SetMode failed; rolled compatibility state back");
         PublishTabletMode(compatBefore);
+        TellStartTheModeChanged();
 
         if (availabilityWasPatched) {
             WriteAvailability(controller, availabilityBefore);
@@ -5991,6 +6017,7 @@ void RestoreControllerState() {
     }
 
     if (restoredMode) {
+        TellStartTheModeChanged();
         RefreshTaskbarLayoutAfterModeTransition(
             originalMode == 1 ? L"after restoring Tablet Mode on unload"
                               : L"after restoring Desktop mode on unload");
@@ -10626,8 +10653,7 @@ bool StartTabletModeOn() {
 // menu's metrics and crashed (TileListView::MeasureOverride, E_FAIL).
 // ---------------------------------------------------------------------------
 constexpr ptrdiff_t kStartPropertiesTabletOffset = 0x51;  // +0x50 IsFullScreen
-constexpr wchar_t kStartModeSyncClass[] = L"WindhawkTabletModeStartModeSync";
-constexpr UINT kStartModeSyncNow = WM_APP + 0x31;
+// kStartModeSyncClass and kStartModeSyncNow are shared with Explorer's half.
 constexpr UINT kStartModeRestore = WM_APP + 0x32;
 constexpr UINT_PTR kStartModeSyncTimer = 1;
 constexpr UINT kStartModeSyncIntervalMs = 250;
@@ -10743,10 +10769,13 @@ LRESULT CALLBACK StartModeSyncWndProc(HWND hwnd, UINT message, WPARAM wParam,
             if (wParam != kStartModeSyncTimer) break;
             [[fallthrough]];
         case kStartModeSyncNow:
+            // wParam 1: Explorer's half posted it after a switch.
             if (!g_startModeSyncPaused.load(std::memory_order_acquire) &&
                 g_forceStartPropertiesTabletMode.load(std::memory_order_relaxed)) {
                 ApplyStartTabletMode(StartTabletModeOn(),
-                                     message == WM_TIMER ? L"mode changed" : L"hooks installed");
+                                     message == WM_TIMER ? L"mode changed"
+                                     : wParam        ? L"the shell switched"
+                                                     : L"Start found");
             }
             return 0;
         case kStartModeRestore:
@@ -10761,9 +10790,123 @@ LRESULT CALLBACK StartModeSyncWndProc(HWND hwnd, UINT message, WPARAM wParam,
     return DefWindowProcW(hwnd, message, wParam, lParam);
 }
 
+// A copy of the mod loaded into a running Start (turned off and on again,
+// updated or recompiled) found Start only when Start next laid itself out and
+// called one of the getters below. Until then Start kept the layout the
+// previous copy left, desktop mode from that copy's unload, while the shell
+// was in Tablet Mode: an open Start stayed a menu (TM32). The copy that finds
+// Start leaves a record on Start's CoreWindow, which outlives the mod: a weak
+// reference to StartProperties (a C++/CX object, so an IWeakReferenceSource)
+// and the pointer StartUI's getters receive, which is that object's
+// __IStartPropertiesPublicNonVirtuals interface (its ABI getters pass their
+// own pointer on). The next copy resolves the reference on Start's UI thread;
+// a StartProperties that has gone resolves to nothing, and Start is then
+// found at its next layout as before.
+constexpr wchar_t kStartReattachProp[] = L"WindhawkTabletModeStartReattach";
+
+const GUID kIidUnknownForStart = {
+    0x00000000, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+const GUID kIidInspectableForStart = {
+    0xAF86E2E0, 0xB12D, 0x4C6A, {0x9C, 0x5A, 0xD7, 0xAA, 0x65, 0x10, 0x1E, 0x90}};
+const GUID kIidWeakReferenceSource = {
+    0x00000038, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+
+struct WeakReferenceAbi : IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE Resolve(const GUID& riid,
+                                              IInspectable** object) = 0;
+};
+
+struct WeakReferenceSourceAbi : IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE GetWeakReference(WeakReferenceAbi** weak) = 0;
+};
+
+struct StartReattachRecord {
+    WeakReferenceAbi* weak;  // Owned by the record.
+    void* identity;          // StartProperties' IUnknown, only compared.
+    void* props;             // What StartUI's getters receive.
+};
+
+std::atomic<HWND> g_startCoreWindow{nullptr};
+std::atomic<HHOOK> g_startReattachHook{nullptr};
+
+HWND FindCoreWindowOfThread(DWORD threadId) {
+    HWND found = nullptr;
+    EnumThreadWindows(
+        threadId,
+        [](HWND hwnd, LPARAM lParam) -> BOOL {
+            wchar_t className[32] = {};
+            if (GetClassNameW(hwnd, className, ARRAYSIZE(className)) &&
+                wcscmp(className, L"Windows.UI.Core.CoreWindow") == 0) {
+                *reinterpret_cast<HWND*>(lParam) = hwnd;
+                return FALSE;
+            }
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&found));
+    return found;
+}
+
+void* ComIdentity(IUnknown* object) {
+    IUnknown* identity = nullptr;
+    if (FAILED(object->QueryInterface(kIidUnknownForStart,
+                                      reinterpret_cast<void**>(&identity))) ||
+        !identity) {
+        return nullptr;
+    }
+    identity->Release();
+    return identity;
+}
+
+// Start's UI thread, while props is alive (inside one of its getters).
+void LeaveStartForNextCopy(HWND coreWindow, void* props) {
+    auto* existing =
+        static_cast<StartReattachRecord*>(GetPropW(coreWindow, kStartReattachProp));
+    if (existing && existing->props == props && existing->weak) {
+        IInspectable* object = nullptr;
+        if (SUCCEEDED(existing->weak->Resolve(kIidInspectableForStart, &object)) &&
+            object) {
+            const bool same = ComIdentity(object) == existing->identity;
+            object->Release();
+            if (same) return;
+        }
+    }
+
+    auto* unknown = static_cast<IUnknown*>(props);
+    WeakReferenceSourceAbi* source = nullptr;
+    if (FAILED(unknown->QueryInterface(kIidWeakReferenceSource,
+                                       reinterpret_cast<void**>(&source))) ||
+        !source) {
+        Wh_Log(L"[start-tablet] StartProperties gives no weak reference; a later copy of the mod finds Start at its next layout");
+        return;
+    }
+    WeakReferenceAbi* weak = nullptr;
+    const HRESULT hr = source->GetWeakReference(&weak);
+    source->Release();
+    if (FAILED(hr) || !weak) return;
+
+    auto* record = static_cast<StartReattachRecord*>(
+        HeapAlloc(GetProcessHeap(), 0, sizeof(StartReattachRecord)));
+    if (!record) {
+        weak->Release();
+        return;
+    }
+    record->weak = weak;
+    record->identity = ComIdentity(unknown);
+    record->props = props;
+    if (!SetPropW(coreWindow, kStartReattachProp, record)) {
+        weak->Release();
+        HeapFree(GetProcessHeap(), 0, record);
+        return;
+    }
+    if (existing) {
+        if (existing->weak) existing->weak->Release();
+        HeapFree(GetProcessHeap(), 0, existing);
+    }
+}
+
 // Getter hooks run on Start's UI thread during layout: the first one there
 // creates the sync window and asks for a sync right after this dispatch.
-void NoteStartProperties(void* props) {
+void NoteStartProperties(void* props, PCWSTR how = L"Start laid itself out") {
     if (!props || g_startModeSyncPaused.load(std::memory_order_relaxed)) return;
     if (g_startModeSyncWindow.load(std::memory_order_acquire)) return;
     if (g_startModeSyncTried.load(std::memory_order_relaxed) ||
@@ -10791,8 +10934,77 @@ void NoteStartProperties(void* props) {
     SetTimer(window, kStartModeSyncTimer, kStartModeSyncIntervalMs, nullptr);
     g_startModeSyncWindow.store(window, std::memory_order_release);
     PostMessageW(window, kStartModeSyncNow, 0, 0);
-    Wh_Log(L"[start-tablet] Start's mode follows Tablet Mode from window %p on thread %lu (StartProperties %p)",
-           window, GetCurrentThreadId(), props);
+    HWND coreWindow = FindCoreWindowOfThread(GetCurrentThreadId());
+    if (coreWindow) {
+        g_startCoreWindow.store(coreWindow, std::memory_order_release);
+        LeaveStartForNextCopy(coreWindow, props);
+    }
+    Wh_Log(L"[start-tablet] Start's mode follows Tablet Mode from window %p on thread %lu (StartProperties %p, CoreWindow %p; %s)",
+           window, GetCurrentThreadId(), props, coreWindow, how);
+}
+
+// Start's UI thread, on the first message it takes after the hook went in.
+LRESULT CALLBACK StartReattachHookProc(int code, WPARAM wParam, LPARAM lParam) {
+    if (code >= 0) {
+        if (HHOOK hook = g_startReattachHook.exchange(nullptr, std::memory_order_acq_rel)) {
+            UnhookWindowsHookEx(hook);
+            HWND coreWindow = g_startCoreWindow.load(std::memory_order_acquire);
+            auto* record = coreWindow ? static_cast<StartReattachRecord*>(
+                                            GetPropW(coreWindow, kStartReattachProp))
+                                      : nullptr;
+            IInspectable* object = nullptr;
+            if (record && record->weak &&
+                !g_startModeSyncPaused.load(std::memory_order_acquire) &&
+                SUCCEEDED(record->weak->Resolve(kIidInspectableForStart, &object)) &&
+                object) {
+                // Held while Start's mode is first synced.
+                if (ComIdentity(object) == record->identity) {
+                    NoteStartProperties(record->props,
+                                        L"left by the previous copy of the mod");
+                }
+                object->Release();
+            } else if (record) {
+                Wh_Log(L"[start-tablet] the StartProperties the previous copy of the mod used is gone; Start is found at its next layout");
+            }
+        }
+    }
+    return CallNextHookEx(nullptr, code, wParam, lParam);
+}
+
+// Worker thread, once the hooks are in.
+void ReattachStartFromEarlierCopy() {
+    if (g_startModeSyncWindow.load(std::memory_order_acquire)) return;
+    HWND coreWindow = nullptr;
+    EnumWindows(
+        [](HWND hwnd, LPARAM lParam) -> BOOL {
+            DWORD processId = 0;
+            GetWindowThreadProcessId(hwnd, &processId);
+            if (processId == GetCurrentProcessId() &&
+                GetPropW(hwnd, kStartReattachProp)) {
+                *reinterpret_cast<HWND*>(lParam) = hwnd;
+                return FALSE;
+            }
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&coreWindow));
+    if (!coreWindow) return;
+
+    HINSTANCE module = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&StartReattachHookProc), &module);
+    const DWORD thread = GetWindowThreadProcessId(coreWindow, nullptr);
+    g_startCoreWindow.store(coreWindow, std::memory_order_release);
+    HHOOK hook = SetWindowsHookExW(WH_GETMESSAGE, StartReattachHookProc, module, thread);
+    if (!hook) {
+        Wh_Log(L"[start-tablet] could not reach Start's UI thread %lu (%lu); Start is found at its next layout",
+               thread, GetLastError());
+        return;
+    }
+    g_startReattachHook.store(hook, std::memory_order_release);
+    PostMessageW(coreWindow, WM_NULL, 0, 0);
+    Wh_Log(L"[start-tablet] the previous copy of the mod left Start's StartProperties on window %p; resolving it on thread %lu",
+           coreWindow, thread);
 }
 
 void __cdecl StartProperties_Dtor_Hook(void* pThis) {
@@ -10803,8 +11015,19 @@ void __cdecl StartProperties_Dtor_Hook(void* pThis) {
 }
 
 // Before the hooks go: desktop mode back on Start's UI thread, window gone.
+// The record on Start's CoreWindow stays for the next copy of the mod.
 void StopStartModeSync() {
     g_startModeSyncPaused.store(true, std::memory_order_release);
+    if (HHOOK hook = g_startReattachHook.exchange(nullptr, std::memory_order_acq_rel)) {
+        UnhookWindowsHookEx(hook);
+    }
+    // Whatever this copy already runs on Start's UI thread (a reattach, a
+    // getter's first sync) finishes before the sync window is looked at.
+    if (HWND coreWindow = g_startCoreWindow.load(std::memory_order_acquire)) {
+        DWORD_PTR ignored = 0;
+        SendMessageTimeoutW(coreWindow, WM_NULL, 0, 0,
+                            SMTO_NORMAL | SMTO_ABORTIFHUNG, 1000, &ignored);
+    }
     HWND window = g_startModeSyncWindow.exchange(nullptr, std::memory_order_acq_rel);
     if (!window) return;
     DWORD_PTR result = 0;
@@ -12104,6 +12327,7 @@ DWORD WINAPI WorkerThreadProc(void*) {
                 Wh_Log(L"[start-tablet] %s loaded at %p; resolving matching StartUI.pdb symbols",
                        moduleName, startUi);
                 startUiInstalled = InstallHooks(startUi);
+                if (startUiInstalled) ReattachStartFromEarlierCopy();
             }
         }
 
