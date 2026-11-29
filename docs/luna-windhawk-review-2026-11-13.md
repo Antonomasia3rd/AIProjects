@@ -660,10 +660,52 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   full-screen layout and lost the hooks before any later change. The unload
   now pre-arms and publishes first, as `ApplyControllerMode` does (log
   17:53:13: published 0, then `SetMode` returned S_OK).
-- **TM24, taskbar Back on UWP apps: open.** Back does not leave a UWP app
-  with nothing to go back to; desktop apps still go to the previous app or
-  Start, and a UWP app's own back (closing a Calculator dialog) works.
-  - twinui's `BackTracker::InvokeBack` asks a UWP view first. Its answer
+- **TM24, taskbar Back on UWP apps: fixed in 0.5.7 (checked on 26200 by
+  Claude; not yet seen by the user).** Back did not leave a UWP app with
+  nothing to go back to; desktop apps still went to the previous app or
+  Start.
+  - Cause: the app was never asked for an answer the shell waited for.
+    26200's `UwpWindowWrapper::v_TryBack` calls windowmanagementapi's
+    `UniversalAppModelInProcStatics::SystemKeyPressedAsync(view, Back)`,
+    whose lambda (+0xb5938) makes a one-way BAMO call and then completes
+    the `IAsyncOperation<bool>` with true. So `OnBackComplete(true)` ran
+    about 1 ms after `InvokeBack`, before the app saw the key. Windows 10's
+    windowmanagementapi has that function as an E_NOTIMPL stub; its
+    `WindowWrapper::v_TryBack` got an operation that completed with the
+    app's answer, through Explorer's own `ViewManagerBridge::
+    OnSystemKeyPressedComplete`.
+  - On 26200 that bridge is in sihost.exe (windowmanagement.dll). The app's
+    `NavigationClient::SystemKeyPressed` runs its BackRequested handlers
+    and replies (`ClientRemoteTask::SystemKeyHandled`, ETW
+    Microsoft-WindowsPhone-CoreUIComponents). CoreUI then calls
+    `ViewManagerBridge::OnSystemKeyPressedComplete(view, key, handled)`,
+    and `AppView::SystemKeyPressedComplete` stores the answer. Nothing
+    sends it to Explorer. The view is the app's CoreWindow handle, the same
+    value as Explorer's `[wrapper+0x128]`. CoreUI numbers Back 1;
+    `ViewManagerAdapter` passes only key 1 on, as windowmanagement's Back 0.
+  - "Back closes dialogs" in UWP apps was the dialog's light dismiss when
+    the app lost focus to the taskbar; the key did not reach Calculator
+    then.
+  - Fix: the mod also loads into sihost.exe. One hook there, on
+    `OnSystemKeyPressedComplete` (windowmanagement.dll 10.0.26100.5074,
+    timestamp 0x9689E30B, RVA 0x16D0E0, bytes checked), posts (view,
+    handled) to a message-only window in the shell's Explorer. A named
+    mutex (`Local\WindhawkTabletModeBackRelay`) tells Explorer that answers
+    will come. Explorer notes each `v_TryBack` and holds the early
+    `OnBackComplete` (the wrapper AddRef'd). When the answer arrives, or
+    after 3 s with none, it makes that call on its relay thread (MTA, where
+    the native call also runs) with the app's answer. pcshell's own
+    pending flag (+0xB8) and agile handler (+0xC0) do the rest, as on
+    Windows 10.
+  - Checked 08:54-08:55. Calculator answered `handled=0` in under 1 ms:
+    `InAppBackResult(response=2)`, `InvokeSystemBack`, and Start opened.
+    Groove on an album page answered `handled=1` after about 30 ms
+    (response 0): it went back a page and stayed open. Groove on its root
+    page answered `handled=0` and Start opened. The first build skipped
+    every answer: it took CoreUI's Back for 0; the 3 s fallback then
+    completed as "handled", which also exercised that path.
+  - The chain (from the 0.5.6 notes): twinui's `BackTracker::InvokeBack`
+    asks a UWP view first. Its answer
     comes back through `CTaskWindow::TryInvokeBack`'s handler (the view's
     `Handled` flag: true -> S_OK, false -> E_FAIL), then
     `WinRTInAppBackHandler::AsyncCallResult::Invoke` (S_OK -> 0, E_NOTIMPL
@@ -677,9 +719,9 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
     mapping, `s_TryBack`, `CTaskWindow`'s handler lambda, the window
     wrapper's `v_TryBack` broker call and `OnBackComplete(bool)`, and
     Windows.UI's `CCoreWindowSite::InvokeBackNavigation` raising the
-    handled flag as an event. So on 26200 the app side reports "handled"
-    even at a first page; where that value is set (the broker call's
-    `IAsyncOperation<bool>`, app process) is not traced yet. 0.5.6 logs
+    handled flag as an event. (0.5.6 concluded from this that the app
+    side reported "handled" even at a first page. The broker call's
+    `IAsyncOperation<bool>` set it, without the app; see above.) 0.5.6 logs
     each Back (`[tablet-back]`).
 - **TM14, explained.** Chrome on Windows 11 ignores UIViewSettings and checks
   slate mode (`ConvertibleSlateMode`, SM_CONVERTIBLESLATEMODE) instead, so the
