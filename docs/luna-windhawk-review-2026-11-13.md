@@ -1045,8 +1045,17 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   button comes back at once. The five taskbars in `ep_setup.exe` (rs2, fe, co,
   ni, ge) use the same message. What I told the user first, that the
   notification area ignores the flag, named the wrong place.
-- **TM37, "Show all notification icons" did nothing: cause found on 26200,
-  fixed in 0.5.16 (not run yet).** ExplorerPatcher's `ep_taskbar` has Windows
+  **But what brought it back after each switch was this mod (0.5.17 stops
+  it, not run yet).** Watched on November 30: Tablet Mode came on at
+  15:41:44.4, the taskbar hid the button by 15:41:45.46 and kept it hidden,
+  and it was back by 15:41:46.14, while the mod's taskbar refresh (done at
+  46.22) was broadcasting "TraySettings". The refresh no longer sends that when
+  Tablet Mode has come on and its signal is published; the taskbar had already
+  taken its Tablet Mode widths by 45.64 without it. Other settings and theme
+  changes still show the button until the next switch, which is
+  ExplorerPatcher's part.
+- **TM37, "Show all notification icons" did nothing: fixed in 0.5.16
+  (confirmed by the user, November 30).** ExplorerPatcher's `ep_taskbar` has Windows
   10's code: `TrayUI::ToggleNotificationIcons` writes
   `Explorer\Advanced\UseTabletModeNotificationIcons` and sends 0x415 to the
   notification area, which reads it back and, in Tablet Mode with the value
@@ -1057,8 +1066,11 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   hooked). 26200's `CTray::Command` has cases for 0x1B1-0x1B3, 0x1B8 and 0x1BB
   in that range and returns for the rest; 22631's `ITrayUI` still has a virtual
   `ToggleNotificationIcons`. The mod now sends the WM_COMMAND when the item
-  changed nothing. Whether the Tablet Mode notification area then shows has
-  not been seen. The same gap leaves 0x1B4-0x1B6 and 0x1BA (touch keyboard,
+  changed nothing. Watched from outside on November 30: unticked at
+  15:41:56.5, the setting became 1 and within 90 ms the Tablet Mode
+  notification area existed with two buttons, and the ordinary icons, the
+  overflow button and the pager were gone; ticked at 15:42:00.2, they came
+  back. The same gap leaves 0x1B4-0x1B6 and 0x1BA (touch keyboard,
   pen, touchpad, language); those are not Tablet Mode items and are left
   alone. Reported by the user on November 24.
 - **TM38, a live tile keeps its old size when the mode switches with Start
