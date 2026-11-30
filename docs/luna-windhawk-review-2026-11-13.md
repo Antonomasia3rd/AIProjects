@@ -475,8 +475,8 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   cursor; 26200's checks none of them. Each app's DefWindowProc sets that
   cursor, so hiding it would take code in every app, which the mod does not
   load (the user rejected `@include *`).
-- **TM20, older Windows 11 builds: surveyed (November 23), not supported
-  yet.** The newest x64 builds per Winbindex
+- **TM20, older Windows 11 builds: surveyed (November 23); supported since
+  0.5.15 (TM35), checked offline only.** The newest x64 builds per Winbindex
   (`winbindex.m417z.com/data/by_filename_compressed/<file>.json.gz`), fetched
   from Microsoft's symbol server (`<file>/<timestamp %08X><SizeOfImage %x>/`):
   twinui.pcshell 22000.3079 / 22621.6345, twinui 22000.3147 / 22621.6489,
@@ -991,6 +991,79 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   user pressed the taskbar's Back, which took Calculator off its side (the
   layout had no empty side left), and that Back on a UWP app completed
   without a hang (TM29).
+- **TM35, other Windows 11 builds: supported in 0.5.15 (offline checks only;
+  0.5.15 itself has not been run yet, 0.5.14 ran on 26200.6584 and 0.5.3 on
+  22631.6060).** November 30. What was tied
+  to exact images is read from the code or looked up. The readers were
+  compiled from the mod's own source into a small host and run on every x64
+  Windows 11 image Winbindex lists that Microsoft's symbol server has, and the
+  mod's symbol names were looked up in the PDBs.
+  - Controller (153 twinui images, 22000 to 28000.3620): one match each.
+    SetMode -> SetModeInternal(interface - 0x68), availability at object
+    +0x2B0 (21H2-23H2), +0x2B8 (24H2, 28000 up to .1836) or +0x2C0
+    (26200.8116 and 28000.1896 on). The table's 1511 offset was wrong (0x2A0;
+    the code says interface+0x238).
+  - twinui: all 54 names the mod uses are in all 152 PDBs. (TM20's list of
+    missing names was wrong for the edge-input functions and the snap-group
+    raisers; the latter are in all 144 pcshell PDBs.)
+  - pcshell (144 images): view manager vtables at +0x58/+0x68 everywhere;
+    lock band helper +0xA0 on 24H2 on, +0xB0/+0xB8 on 22H2/23H2 (inlined
+    check, a type hash before the call, and a split function on 22621.2361 to
+    .3447), none on 21H2 and the nine oldest 22H2 images, where there is no
+    flag 8 and every caller reads the object; Snap Assist host state +0x2B8/+0x2C0/+0x2C8
+    (none on 21H2); desktop controller +0x50/+0x60 with a monitor argument up
+    to early 22H2, +0x58/+0x68 after. Two early 24H2 images have a stub for
+    the marks' method, so dragging stays native there.
+  - dwmredir has `NotifyMoveSizeIntercept` on 44 of 44 images from 24H2 on and
+    on none before, which confirms TM19/TM20: below 26100 the relay, the
+    bridge and the marks stay off. 44 and 34 harvested addresses for dwm.exe
+    and sihost.exe, symbols as the fallback, the code checked either way.
+  - Task View's DLL is not on the symbol server. The finder (by the licensing
+    policy's name) matches the host's, 26200.9445's and 22631.6060's; 23H2
+    asks every time and keeps nothing.
+  - Not examined: UWP Back (TM24) below 26100, Task View's DLL on 21H2 and
+    22H2, Start (`StartUI_.dll`) builds other than the checked one, arm64.
+- **TM36, builds that remove Tablet Mode (feature RLTM): handled in 0.5.15,
+  never run on such a machine.** 26100/26200.8524, 26300 and 28000.2340 on
+  carry `Feature_RLTM` in twinui, twinui.pcshell and explorer.exe (about 40
+  checks in twinui alone on 26200.9445). Enabled, `IsTabletModeControllerEnabled` is
+  false, so no controller is created, and the controller's, positioners' and
+  view manager's `RuntimeClassInitialize` fail fast. All checks call
+  `FeatureImpl<RLTM>::__private_IsEnabled`, one function per DLL with the same
+  name in all 19 images that have it. A shell that starts with the mod loaded
+  is told it is off. A record kept until the shell is up turns this off again
+  if the shell does not come up.
+- **TM13 remainder, the Show Desktop button: an ExplorerPatcher bug, cause
+  established (November 30); not worked around.** `ep_taskbar`'s notification
+  area has Windows 10's handler: on message 0x5C7 it asks
+  `TrayUI::IsTabletModeEnabled` (read from the live process: its host's slot
+  0x260 is that function, which the mod hooks) and hides the button. But
+  `ExplorerPatcher.amd64.dll` subclasses the button (class
+  `TrayShowDesktopButtonWClass`), and on every WM_SETTINGCHANGE and
+  WM_THEMECHANGED shows or hides it by `TaskbarSd` alone (default: show).
+  `TrayUI::OnShellModeChanged` itself sends "TraySettings" right after, so the
+  button comes back at once. The five taskbars in `ep_setup.exe` (rs2, fe, co,
+  ni, ge) use the same message. What I told the user first, that the
+  notification area ignores the flag, named the wrong place.
+- **TM37, "Show all notification icons": not reproduced.** ExplorerPatcher
+  has Windows 10's code: the menu item writes
+  `Explorer\Advanced\UseTabletModeNotificationIcons` and sends 0x415 to the
+  notification area, which reads it back and, in Tablet Mode with the value
+  not 0, creates the Tablet Mode notification area. Read live on November 30:
+  value 0 ("show all"), read back as 0, and no area created, which is right
+  for that value. What happens when it is switched off in Tablet Mode has not
+  been watched. Reported by the user on November 24.
+- **TM38, a live tile keeps its old size when the mode switches with Start
+  open: open.** The user's November 29 screenshots (8:32 and 8:34 PM) show it:
+  the Photos picture stays about 204 pixels wide in a 252-pixel tile. I
+  misread them as fine and told the user several times that it was not
+  reproduced.
+- **TM39, Back, Search and Task View keep their desktop width in Tablet Mode
+  with ExplorerPatcher's taskbar: open**, reported on November 30; another
+  user reports the same on Windows 10 with `ep_taskbar.rs3.dll`. The
+  task buttons' wider layout (a flag at +0x540 that adds 16 pixels) exists in
+  co, ni and ge only; whether Windows 10 widened the three tray buttons has
+  not been checked.
 - **TM14, explained.** Chrome on Windows 11 ignores UIViewSettings and checks
   slate mode (`ConvertibleSlateMode`, SM_CONVERTIBLESLATEMODE) instead, so the
   published signal cannot switch its touch layout.

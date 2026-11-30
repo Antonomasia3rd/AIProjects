@@ -26,8 +26,8 @@ does not match a build stays off there and says so in the log. The addresses
 in dwm.exe and sihost.exe come from a table of Winbindex's images and fall
 back to Microsoft's symbols. Checked offline against every x64 image Winbindex
 lists for Windows 11 (153 of twinui.dll, 144 of twinui.pcshell.dll, 44 of
-dwmredir.dll, 34 of windowmanagement.dll); run only on 26200.6584 so far, and
-0.5.3 on 22631.6060. Up to 23H2 the kernel still hands drags to the shell, so
+dwmredir.dll, 34 of windowmanagement.dll). This version has not been run
+yet; 0.5.14 ran on 26200.6584 and 0.5.3 on 22631.6060. Up to 23H2 the kernel still hands drags to the shell, so
 the drag parts stay off there. Newer updates (26100/26200.8524, 26300 and
 28000.2340 on) carry a switch that removes Tablet Mode from the shell; a shell
 that starts with the mod keeps it. (Not tried on a machine where Windows has
@@ -10984,9 +10984,7 @@ bool InstallTwinuiEdgeInputTraceHooks() {
              nullptr, &callers[2], L"", false},
             {L"?MouseDragStart@CEdgeUiManager@@UEAAJPEAUIEdgeUiInput@@PEAPEAUIEdgeUiMouseInvocation@@@Z",
              nullptr, &callers[3], L"", false},
-            // Its name up to 23H2.
-            {L"?_LayoutEdgeUiInputs@CEdgeUiManager@@AEAAXXZ", nullptr, &callers[0], L"",
-             false},
+
         };
         InstallExactHooks(twinui, lookups, ARRAYSIZE(lookups), L"twinui.dll");
         g_twinuiCallers.layoutEdgeUiInputs = reinterpret_cast<uintptr_t>(callers[0]);
