@@ -2,7 +2,7 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.5.14
+// @version         0.5.15
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
@@ -17,6 +17,22 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.5.15: The mod works on Windows 11 21H2 to 26H1 instead of a few exact
+images. What it knows about Windows' code is now read from that code, the way
+LogonUI Tweaks finds its functions: the controller's layout, the Tablet Mode
+view manager, the Snap Assist, Start, Back and Task View parts. A part that
+does not match a build stays off there and says so in the log. The addresses
+in dwm.exe and sihost.exe come from a table of Winbindex's images and fall
+back to Microsoft's symbols. Checked offline against every x64 image Winbindex
+lists for Windows 11 (153 of twinui.dll, 144 of twinui.pcshell.dll, 44 of
+dwmredir.dll, 34 of windowmanagement.dll); run only on 26200.6584 so far, and
+0.5.3 on 22631.6060. Up to 23H2 the kernel still hands drags to the shell, so
+the drag parts stay off there. Newer updates (26100/26200.8524, 26300 and
+28000.2340 on) carry a switch that removes Tablet Mode from the shell; a shell
+that starts with the mod keeps it. (Not tried on a machine where Windows has
+that switch on; if the shell does not come up, the next one starts without
+it.)
 
 v0.5.14: Saving the mod's settings no longer leaves Tablet Mode and enters
 it again. Windhawk applies settings by loading the mod again; the new copy
@@ -846,6 +862,71 @@ constexpr wchar_t kBackRelayMessageName[] = L"WindhawkTabletModeBackAnswer";
 // only then.
 constexpr wchar_t kBackRelayPresenceName[] = L"Local\\WindhawkTabletModeBackRelay";
 
+namespace {
+
+// The Windows build, whatever version the process claims to support.
+DWORD OsBuild() {
+    static const DWORD build = [] {
+        using RtlGetVersion_t = LONG(NTAPI*)(OSVERSIONINFOW*);
+        const auto rtlGetVersion = reinterpret_cast<RtlGetVersion_t>(
+            GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion"));
+        OSVERSIONINFOW version{};
+        version.dwOSVersionInfoSize = sizeof(version);
+        return rtlGetVersion && rtlGetVersion(&version) == 0 ? version.dwBuildNumber
+                                                             : DWORD{0};
+    }();
+    return build;
+}
+
+// A function's address in images harvested from Winbindex (PE timestamp and
+// image size) and their public PDBs.
+struct HarvestedFunction {
+    DWORD timestamp;
+    DWORD imageSize;
+    DWORD rva;
+};
+
+// 0 when the table does not list the image.
+template <size_t N>
+DWORD HarvestedRva(HMODULE module, const HarvestedFunction (&table)[N]) {
+    auto* base = reinterpret_cast<const BYTE*>(module);
+    auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) return 0;
+    auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE ||
+        nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64) {
+        return 0;
+    }
+    for (const HarvestedFunction& entry : table) {
+        if (entry.timestamp == nt->FileHeader.TimeDateStamp &&
+            entry.imageSize == nt->OptionalHeader.SizeOfImage) {
+            return entry.rva;
+        }
+    }
+    return 0;
+}
+
+// Windhawk downloads the symbols when it does not have them yet, so this is
+// only called on a worker thread.
+void* FindFunctionSymbol(HMODULE module, PCWSTR decoratedName) {
+    WH_FIND_SYMBOL_OPTIONS options{};
+    options.optionsSize = sizeof(options);
+    options.noUndecoratedSymbols = TRUE;
+    WH_FIND_SYMBOL symbol{};
+    HANDLE search = Wh_FindFirstSymbol(module, &options, &symbol);
+    if (!search) return nullptr;
+    void* found = nullptr;
+    do {
+        PCWSTR decorated = symbol.symbolDecorated;
+        if (!decorated || !*decorated) decorated = symbol.symbol;
+        if (decorated && wcscmp(decorated, decoratedName) == 0) found = symbol.address;
+    } while (!found && Wh_FindNextSymbol(search, &symbol));
+    Wh_FindCloseSymbol(search);
+    return found;
+}
+
+}  // namespace
+
 namespace ExplorerHost {
 namespace {
 
@@ -874,15 +955,37 @@ constexpr DWORD kExpectedTwinuiTimestamp = 0x7827BEC5;
 constexpr DWORD kExpectedTwinuiSizeOfImage = 0x004FD000;
 constexpr DWORD kExpectedPcshellTimestamp = 0x6A6F7B81;
 constexpr DWORD kExpectedPcshellSizeOfImage = 0x0091E000;
-// Exact return RVAs immediately after TabletModeHelpers::IsTabletMode calls in
-// the validated Win11 twinui.dll image above. These two callsites belong only
-// to the legacy edge-input layout/update path; all other callers stay native.
-constexpr uintptr_t kTwinuiLayoutEdgeUiInputsIsTabletReturnRva = 0x0001C777;
-constexpr uintptr_t kTwinuiEdgePointerUpdateIsTabletReturnRva = 0x001D1B86;
-// Exact Win11 25H2 (twinui.dll timestamp 0x7827BEC5) return addresses after
-// CEdgeUiManager::_IndexFromEdgeInput calls in the two surviving mouse-route callers.
-constexpr uintptr_t kTwinuiMouseHitIndexFromInputReturnRva = 0x00009BBB;
-constexpr uintptr_t kTwinuiMouseDragStartIndexFromInputReturnRva = 0x001CEC49;
+// twinui.dll functions whose calls of TabletModeHelpers::IsTabletMode and
+// CEdgeUiManager::_IndexFromEdgeInput the edge-input hooks answer differently;
+// all other callers stay native. Looked up by symbol.
+struct TwinuiCallers {
+    uintptr_t layoutEdgeUiInputs = 0;  // CEdgeUiManager::_LayoutEdgeUiInputs
+    uintptr_t edgePointerUpdate = 0;   // CEdgeUiInput::_OnPointerUpdate
+    uintptr_t mouseHit = 0;            // CEdgeUiManager::MouseHitCornerOrEdge
+    uintptr_t mouseDragStart = 0;      // CEdgeUiManager::MouseDragStart
+};
+TwinuiCallers g_twinuiCallers;
+
+// The start of the function an address belongs to. A part of a function laid
+// out elsewhere names it through chained unwind data.
+uintptr_t FunctionStartOf(const void* address) {
+    DWORD64 base = 0;
+    PRUNTIME_FUNCTION function =
+        RtlLookupFunctionEntry(reinterpret_cast<DWORD64>(address), &base, nullptr);
+    for (int depth = 0; function && depth < 8; ++depth) {
+        if (function->UnwindData & 1) {
+            function = reinterpret_cast<PRUNTIME_FUNCTION>(
+                base + (function->UnwindData & ~DWORD{1}));
+            continue;
+        }
+        const BYTE* info = reinterpret_cast<const BYTE*>(base + function->UnwindData);
+        if (!((info[0] >> 3) & UNW_FLAG_CHAININFO)) return base + function->BeginAddress;
+        const size_t codes = info[2];
+        function = reinterpret_cast<PRUNTIME_FUNCTION>(
+            const_cast<BYTE*>(info) + 4 + ((codes + 1) & ~size_t{1}) * 2);
+    }
+    return 0;
+}
 
 // Exact images whose TabletModeController availability byte is known. Each
 // offset is relative to the queried ITabletModeController interface pointer and
@@ -948,9 +1051,10 @@ const ControllerPrivateLayout kControllerLayouts[] = {
      {0xDA5179B9, 0x6A98, 0xCC5D,
       {0x5C, 0x78, 0x43, 0xBE, 0x1F, 0xD3, 0x87, 0xE5}},
      1, 0x000C3E40, 0x00356990, 0x258,
-     // Its RuntimeClassInitialize skips the whole mode setup while the
-     // RLTM feature is enabled, which the startup choice does not handle.
-     L"Windows 11 25H2 VHDX / twinui 10.0.26100.8328", false},
+     // Its RuntimeClassInitialize has Windows 10's shape while the RLTM
+     // feature is off, and fails fast while it is on (see "Builds that remove
+     // Tablet Mode").
+     L"Windows 11 25H2 VHDX / twinui 10.0.26100.8328", true},
     {0x7827BEC5, 0x004FD000,
      {0x703B71F3, 0x6094, 0x508A,
       {0x2C, 0x32, 0x63, 0x4A, 0x12, 0xCB, 0x2D, 0xBC}},
@@ -1891,7 +1995,602 @@ HRESULT GetTabletModeController(ITabletModeController** controller) {
     return hr;
 }
 
+// [controller-resolver begin] (the offline check compiles this part by itself)
+// ---------------------------------------------------------------------------
+// The controller's layout on images the table above does not list, read from
+// the controller's own code. Every Tablet Mode controller, Windows 10 1809 to
+// Windows 11, has the same three functions:
+//   SetMode:         lea rcx,[interface-0x68] / call SetModeInternal
+//   SetModeInternal: cmp byte ptr [rcx+availability],0 / jne / ... 8007139Fh
+//   GetMode:         mov eax,[interface+mode]
+// with SetMode and GetMode in slots 4 and 3 of one vtable. Only a unique match
+// of the whole chain is used; anything else leaves the availability alone.
+struct ControllerCode {
+    uintptr_t getModeRva;
+    uintptr_t setModeRva;
+    ptrdiff_t interfaceOffset;     // of ITabletModeController in the object
+    ptrdiff_t modeOffset;          // in the object
+    ptrdiff_t availabilityOffset;  // in the object
+};
+
+struct CodeImage {
+    const BYTE* base = nullptr;
+    DWORD size = 0;
+    const IMAGE_SECTION_HEADER* sections = nullptr;
+    WORD sectionCount = 0;
+    const RUNTIME_FUNCTION* functions = nullptr;
+    size_t functionCount = 0;
+};
+
+bool OpenCodeImage(const IMAGE_NT_HEADERS* nt, const BYTE* base, CodeImage* image) {
+    const IMAGE_DATA_DIRECTORY& pdata =
+        nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    if (!pdata.VirtualAddress || pdata.Size < sizeof(RUNTIME_FUNCTION) ||
+        pdata.VirtualAddress >= nt->OptionalHeader.SizeOfImage ||
+        pdata.Size > nt->OptionalHeader.SizeOfImage - pdata.VirtualAddress) {
+        return false;
+    }
+    image->base = base;
+    image->size = nt->OptionalHeader.SizeOfImage;
+    image->sections = IMAGE_FIRST_SECTION(nt);
+    image->sectionCount = nt->FileHeader.NumberOfSections;
+    image->functions =
+        reinterpret_cast<const RUNTIME_FUNCTION*>(base + pdata.VirtualAddress);
+    image->functionCount = pdata.Size / sizeof(RUNTIME_FUNCTION);
+    return true;
+}
+
+// The mapped bytes of a section, clipped to the image.
+DWORD SectionSize(const CodeImage& image, const IMAGE_SECTION_HEADER& section) {
+    if (section.VirtualAddress >= image.size) return 0;
+    const DWORD size = section.Misc.VirtualSize ? section.Misc.VirtualSize
+                                                : section.SizeOfRawData;
+    return std::min(size, image.size - section.VirtualAddress);
+}
+
+bool IsCodeRva(const CodeImage& image, uintptr_t rva) {
+    for (WORD i = 0; i < image.sectionCount; ++i) {
+        const IMAGE_SECTION_HEADER& section = image.sections[i];
+        if ((section.Characteristics & IMAGE_SCN_MEM_EXECUTE) &&
+            rva >= section.VirtualAddress &&
+            rva - section.VirtualAddress < SectionSize(image, section)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The .pdata entry covering an address (the table is sorted by address).
+const RUNTIME_FUNCTION* FunctionAtRva(const CodeImage& image, uintptr_t rva) {
+    size_t low = 0;
+    size_t high = image.functionCount;
+    while (low < high) {
+        const size_t middle = low + (high - low) / 2;
+        if (image.functions[middle].BeginAddress <= rva) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    if (!low) return nullptr;
+    const RUNTIME_FUNCTION& function = image.functions[low - 1];
+    return rva < function.EndAddress && function.EndAddress <= image.size ? &function
+                                                                          : nullptr;
+}
+
+LONG ReadCodeLong(const BYTE* code) {
+    LONG value;
+    std::memcpy(&value, code, sizeof(value));
+    return value;
+}
+
+// mov r32, 8007139Fh (ERROR_INVALID_STATE) within `reach` bytes of `rva`.
+bool LoadsInvalidStateNear(const CodeImage& image, uintptr_t rva, size_t reach) {
+    for (size_t i = 0; i < reach; ++i) {
+        if (!IsCodeRva(image, rva + i) || !IsCodeRva(image, rva + i + 4)) return false;
+        const BYTE* code = image.base + rva + i;
+        if ((code[0] & 0xF8) == 0xB8 &&
+            static_cast<DWORD>(ReadCodeLong(code + 1)) == 0x8007139FUL) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// cmp byte ptr [reg+disp32],0 and a conditional jump, with the refusal on
+// either side of it (builds laid out from profiles move it away).
+bool IsAvailabilityCheck(const CodeImage& image, uintptr_t rva, LONG* displacement) {
+    if (!IsCodeRva(image, rva) || !IsCodeRva(image, rva + 12)) return false;
+    const BYTE* code = image.base + rva;
+    if (code[0] != 0x80 || (code[1] & 0xF8) != 0xB8 || (code[1] & 7) == 4 ||
+        code[6] != 0) {
+        return false;
+    }
+    const LONG value = ReadCodeLong(code + 2);
+    if (value < 0x100 || value > 0x1000) return false;
+    uintptr_t next;
+    uintptr_t target;
+    if (code[7] == 0x75 || code[7] == 0x74) {
+        next = rva + 9;
+        target = next + static_cast<signed char>(code[8]);
+    } else if (code[7] == 0x0F && (code[8] == 0x85 || code[8] == 0x84)) {
+        next = rva + 13;
+        target = next + ReadCodeLong(code + 9);
+    } else {
+        return false;
+    }
+    const bool refusesWhenEqual = code[7] == 0x75 || (code[7] == 0x0F && code[8] == 0x85);
+    if (!LoadsInvalidStateNear(image, refusesWhenEqual ? next : target, 0x30)) return false;
+    *displacement = value;
+    return true;
+}
+
+// GetMode's first 32-bit load from [reg+disp8], the mode.
+bool ReadModeDisplacement(const CodeImage& image, uintptr_t getModeRva, LONG* displacement) {
+    const RUNTIME_FUNCTION* function = FunctionAtRva(image, getModeRva);
+    const uintptr_t end = function ? function->EndAddress : getModeRva + 0x20;
+    for (uintptr_t rva = getModeRva; rva + 3 <= end && IsCodeRva(image, rva + 2); ++rva) {
+        const BYTE* code = image.base + rva;
+        if (!function && code[0] == 0xC3) return false;
+        if (code[0] != 0x8B || (code[1] & 0xF8) != 0x40 || (code[1] & 7) == 4) continue;
+        if (rva > getModeRva && (code[-1] & 0xF8) == 0x48) continue;  // 64-bit load
+        *displacement = static_cast<signed char>(code[2]);
+        return *displacement > 0;
+    }
+    return false;
+}
+
+// The controller's SetMode passes the object (the interface minus this
+// offset) to SetModeInternal.
+bool ReadInterfaceOffset(const CodeImage& image, uintptr_t callRva, uintptr_t functionRva,
+                         LONG* offset) {
+    const uintptr_t first = callRva - functionRva > 0x20 ? callRva - 0x20 : functionRva;
+    for (uintptr_t rva = callRva; rva-- > first;) {
+        const BYTE* code = image.base + rva;
+        const bool rex = code[0] == 0x48 || code[0] == 0x49;
+        // lea rcx,[reg-disp8], or sub rcx,imm8
+        if (rex && code[1] == 0x8D && (code[2] & 0xF8) == 0x48 && (code[2] & 7) != 4) {
+            *offset = -static_cast<signed char>(code[3]);
+            return *offset > 0;
+        }
+        if (code[0] == 0x48 && code[1] == 0x83 && code[2] == 0xE9) {
+            *offset = static_cast<signed char>(code[3]);
+            return *offset > 0;
+        }
+    }
+    return false;
+}
+
+// Returns how many different controllers the image's code describes; the first
+// is stored in *result.
+size_t ResolveControllerCode(const CodeImage& image, ControllerCode* result) {
+    struct Check {
+        uintptr_t functionRva;
+        LONG displacement;
+    };
+    std::vector<Check> checks;
+    for (WORD s = 0; s < image.sectionCount; ++s) {
+        const IMAGE_SECTION_HEADER& section = image.sections[s];
+        if (!(section.Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
+        const DWORD size = SectionSize(image, section);
+        const BYTE* bytes = image.base + section.VirtualAddress;
+        for (DWORD i = 0; i + 13 <= size; ++i) {
+            if (bytes[i] != 0x80 || (bytes[i + 1] & 0xF8) != 0xB8) continue;
+            LONG displacement = 0;
+            const uintptr_t rva = section.VirtualAddress + i;
+            if (!IsAvailabilityCheck(image, rva, &displacement)) continue;
+            const RUNTIME_FUNCTION* function = FunctionAtRva(image, rva);
+            if (function && rva - function->BeginAddress < 0x60) {
+                checks.push_back({function->BeginAddress, displacement});
+            }
+        }
+    }
+    if (checks.empty()) return 0;
+
+    struct Setter {
+        uintptr_t functionRva;
+        LONG interfaceOffset;
+        LONG displacement;
+    };
+    std::vector<Setter> setters;
+    for (WORD s = 0; s < image.sectionCount; ++s) {
+        const IMAGE_SECTION_HEADER& section = image.sections[s];
+        if (!(section.Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
+        const DWORD size = SectionSize(image, section);
+        const BYTE* bytes = image.base + section.VirtualAddress;
+        for (DWORD i = 0; i + 5 <= size; ++i) {
+            if (bytes[i] != 0xE8) continue;
+            const uintptr_t rva = section.VirtualAddress + i;
+            const uintptr_t target = rva + 5 + ReadCodeLong(bytes + i + 1);
+            for (const Check& check : checks) {
+                if (check.functionRva != target) continue;
+                const RUNTIME_FUNCTION* function = FunctionAtRva(image, rva);
+                LONG offset = 0;
+                if (function &&
+                    ReadInterfaceOffset(image, rva, function->BeginAddress, &offset)) {
+                    setters.push_back({function->BeginAddress, offset, check.displacement});
+                }
+            }
+        }
+    }
+
+    size_t found = 0;
+    for (WORD s = 0; s < image.sectionCount && !setters.empty(); ++s) {
+        const IMAGE_SECTION_HEADER& section = image.sections[s];
+        if (section.Characteristics & (IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_WRITE)) continue;
+        const DWORD size = SectionSize(image, section);
+        for (DWORD i = 4 * sizeof(ULONG_PTR); i + sizeof(ULONG_PTR) <= size;
+             i += sizeof(ULONG_PTR)) {
+            const ULONG_PTR* slot =
+                reinterpret_cast<const ULONG_PTR*>(image.base + section.VirtualAddress + i);
+            const ULONG_PTR value = *slot - reinterpret_cast<ULONG_PTR>(image.base);
+            if (value >= image.size) continue;
+            for (const Setter& setter : setters) {
+                if (setter.functionRva != value) continue;
+                const ULONG_PTR getMode =
+                    slot[-1] - reinterpret_cast<ULONG_PTR>(image.base);
+                LONG mode = 0;
+                if (getMode >= image.size || !IsCodeRva(image, getMode) ||
+                    !ReadModeDisplacement(image, getMode, &mode)) {
+                    continue;
+                }
+                const ControllerCode code{getMode, setter.functionRva, setter.interfaceOffset,
+                                          setter.interfaceOffset + mode,
+                                          setter.displacement};
+                if (found && code.getModeRva == result->getModeRva &&
+                    code.setModeRva == result->setModeRva &&
+                    code.interfaceOffset == result->interfaceOffset &&
+                    code.availabilityOffset == result->availabilityOffset) {
+                    continue;
+                }
+                if (!found) *result = code;
+                ++found;
+            }
+        }
+    }
+    return found;
+}
+// [controller-resolver end]
+
+// [pcshell-resolver begin] (the offline check compiles this part by itself)
+// ---------------------------------------------------------------------------
+// What the mod knows about twinui.pcshell.dll's objects, read from the code of
+// the functions it hooks anyway (found by symbol), so that it holds on every
+// build whose code still has the same shape. A part that does not match stays
+// 0, and what needs it stays off.
+struct PcshellSymbols {  // RVAs; 0 when the image has no such symbol
+    uintptr_t moveSizeAttempted = 0;     // TabletModeViewManager
+    uintptr_t startDrag = 0;             // TabletModeViewManager
+    uintptr_t showStartView = 0;         // XamlLauncher
+    uintptr_t foregroundOnLockBand = 0;  // ImmersiveMonitorHelper
+    uintptr_t snapHostDismiss = 0;       // XamlSnapAssistViewHost::v_DismissView
+    uintptr_t guidedDataInitialize = 0;  // GuidedSnapAssistData::Initialize
+    uintptr_t uwpTryBack = 0;            // UwpWindowWrapper::v_TryBack
+    uintptr_t createDesktop = 0;         // VirtualDesktopController::CreateDesktopW
+    uintptr_t arrangementEnable = 0;     // CPrivilegedArrangementOperations
+};
+
+struct PcshellLayout {
+    // TabletModeViewManager's interfaces with MoveSizeAttempted (slot 3) and
+    // StartDrag (slot 9): the vtables' RVAs and the interfaces' offsets.
+    uintptr_t moveSizeVtable = 0;
+    ptrdiff_t moveSizeInterface = 0;
+    uintptr_t dragVtable = 0;
+    ptrdiff_t dragInterface = 0;
+    // The object ShowStartView asks about the lock band without a null check.
+    ptrdiff_t launcherLockBandHelper = 0;
+    // XamlSnapAssistViewHost's SnapAssistState.
+    ptrdiff_t snapHostState = 0;
+    // GuidedSnapAssistData: the foreground window, and whether it overlaps
+    // the empty side.
+    ptrdiff_t guidedForeground = 0;
+    ptrdiff_t guidedSideTaken = 0;
+    // UwpWindowWrapper's view id (the app's CoreWindow).
+    ptrdiff_t uwpWrapperView = 0;
+    // VirtualDesktopController: the desktop manager (slot 6 is the current
+    // desktop) and the object whose slot 3 wraps one for Task View.
+    ptrdiff_t desktopManager = 0;
+    ptrdiff_t desktopAdapter = 0;
+    // CPrivilegedArrangementOperations::EnableShellWindowManagementBehavior,
+    // slot 8 of the service the move/size marks go through.
+    uintptr_t arrangementEnable = 0;
+    // Up to early 22H2 each display has its own desktops, and creating,
+    // moving and asking for one takes the monitor.
+    bool desktopsPerMonitor = false;
+};
+
+struct CodeSpan {
+    const BYTE* bytes = nullptr;
+    size_t size = 0;
+};
+
+// The bytes of the .pdata entry starting at a function's address.
+CodeSpan FunctionCode(const CodeImage& image, uintptr_t rva) {
+    const RUNTIME_FUNCTION* function = rva ? FunctionAtRva(image, rva) : nullptr;
+    if (!function || function->BeginAddress != rva || !IsCodeRva(image, rva)) return {};
+    return {image.base + rva, function->EndAddress - function->BeginAddress};
+}
+
+// All of a function's code: its own .pdata entry and the parts that builds
+// laid out from profiles moved elsewhere, whose unwind data chains to it.
+std::vector<CodeSpan> FunctionParts(const CodeImage& image, uintptr_t rva) {
+    std::vector<CodeSpan> parts;
+    const CodeSpan main = FunctionCode(image, rva);
+    if (!main.bytes) return parts;
+    parts.push_back(main);
+    for (size_t i = 0; i < image.functionCount; ++i) {
+        const RUNTIME_FUNCTION* entry = &image.functions[i];
+        if (entry->EndAddress > image.size || entry->BeginAddress >= entry->EndAddress ||
+            entry->BeginAddress == rva) {
+            continue;
+        }
+        const RUNTIME_FUNCTION* owner = entry;
+        for (int depth = 0; depth < 4; ++depth) {
+            const uintptr_t unwind = owner->UnwindData;
+            if ((unwind & 1) || unwind + 4 > image.size) break;
+            const BYTE* info = image.base + unwind;
+            const size_t chained = unwind + 4 + ((info[2] + 1) & ~size_t{1}) * 2;
+            if (!((info[0] >> 3) & UNW_FLAG_CHAININFO) ||
+                chained + sizeof(RUNTIME_FUNCTION) > image.size) {
+                break;
+            }
+            owner = reinterpret_cast<const RUNTIME_FUNCTION*>(image.base + chained);
+        }
+        if (owner != entry && owner->BeginAddress == rva) {
+            parts.push_back({image.base + entry->BeginAddress,
+                             entry->EndAddress - entry->BeginAddress});
+        }
+    }
+    return parts;
+}
+
+// The one vtable whose `slot` is `functionRva`. Its interface's offset in the
+// object comes from the thunk in slot 0 (QueryInterface): sub rcx, offset / jmp.
+bool FindInterfaceVtable(const CodeImage& image, uintptr_t functionRva, int slot,
+                         uintptr_t* vtableRva, ptrdiff_t* interfaceOffset) {
+    if (!functionRva) return false;
+    const ULONG_PTR base = reinterpret_cast<ULONG_PTR>(image.base);
+    size_t found = 0;
+    for (WORD s = 0; s < image.sectionCount; ++s) {
+        const IMAGE_SECTION_HEADER& section = image.sections[s];
+        if (section.Characteristics & (IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_WRITE)) continue;
+        const DWORD size = SectionSize(image, section);
+        for (DWORD i = static_cast<DWORD>(slot * sizeof(ULONG_PTR));
+             i + sizeof(ULONG_PTR) <= size; i += sizeof(ULONG_PTR)) {
+            const ULONG_PTR* entry =
+                reinterpret_cast<const ULONG_PTR*>(image.base + section.VirtualAddress + i);
+            if (*entry - base != functionRva) continue;
+            const ULONG_PTR first = entry[-slot] - base;
+            if (first >= image.size || !IsCodeRva(image, first) ||
+                !IsCodeRva(image, first + 8)) {
+                continue;
+            }
+            const BYTE* thunk = image.base + first;
+            ptrdiff_t offset = 0;
+            if (thunk[0] == 0x48 && thunk[1] == 0x83 && thunk[2] == 0xE9 &&
+                (thunk[4] == 0xE9 || thunk[4] == 0xEB)) {
+                offset = static_cast<signed char>(thunk[3]);
+            } else if (thunk[0] == 0x48 && thunk[1] == 0x81 && thunk[2] == 0xE9 &&
+                       (thunk[7] == 0xE9 || thunk[7] == 0xEB)) {
+                offset = ReadCodeLong(thunk + 3);
+            }
+            if (offset <= 0) continue;
+            ++found;
+            *vtableRva = section.VirtualAddress + i - slot * sizeof(ULONG_PTR);
+            *interfaceOffset = offset;
+        }
+    }
+    return found == 1;
+}
+
+// mov rcx,[this+offset] / mov rax,[rcx] / mov rax,[rax+38h] / call: the object
+// asked for the lock band check, which launcher flag 8 skips. (22H2 and 23H2
+// load a type hash into r10 in between, and inline the check itself.) The
+// launcher's own object, the one the function tests for null first, is not it.
+ptrdiff_t ReadLauncherLockBandHelper(const CodeImage& image, const PcshellSymbols& symbols) {
+    const std::vector<CodeSpan> parts = FunctionParts(image, symbols.showStartView);
+    if (parts.empty()) return 0;
+    bool testsFlag8 = false;
+    LONG launcher = 0;
+    for (size_t i = 0; i + 8 <= parts[0].size; ++i) {
+        const BYTE* b = parts[0].bytes + i;
+        if (b[0] == 0xF6 && (b[1] & 0xF8) == 0xC0 && b[2] == 8) testsFlag8 = true;
+        if (!launcher && b[0] == 0x48 && b[1] == 0x83 && b[2] == 0xB9 && b[7] == 0) {
+            launcher = ReadCodeLong(b + 3);
+        }
+    }
+    if (!testsFlag8) return 0;
+    LONG helper = 0;
+    for (const CodeSpan& code : parts) {
+        for (size_t i = 0; i + 30 <= code.size; ++i) {
+            const BYTE* b = code.bytes + i;
+            if ((b[0] & 0xFE) != 0x48 || b[1] != 0x8B || (b[2] & 0xF8) != 0x88 ||
+                (b[2] & 7) == 4 || b[7] != 0x48 || b[8] != 0x8B || b[9] != 0x01) {
+                continue;
+            }
+            size_t next = i + 10;
+            if (code.bytes[next] == 0x49 && code.bytes[next + 1] == 0xBA) next += 10;
+            const BYTE* slot = code.bytes + next;
+            if (slot[0] != 0x48 || slot[1] != 0x8B || slot[2] != 0x40 ||
+                (slot[4] != 0xE8 && !(slot[4] == 0xFF && slot[5] == 0x15))) {
+                continue;
+            }
+            const LONG offset = ReadCodeLong(b + 3);
+            if (offset == launcher) continue;
+            if (helper && helper != offset) return 0;
+            helper = offset;
+        }
+    }
+    return helper;
+}
+// mov this,rcx ... mov reg,[this+offset] / mov reg2,[reg+8]: the state the
+// second dismissal finds freed.
+ptrdiff_t ReadSnapHostState(const CodeImage& image, const PcshellSymbols& symbols) {
+    const CodeSpan code = FunctionCode(image, symbols.snapHostDismiss);
+    if (!code.bytes) return 0;
+    const size_t size = std::min<size_t>(code.size, 0x80);
+    int self = -1;
+    for (size_t i = 0; i + 7 <= size; ++i) {
+        const BYTE* b = code.bytes + i;
+        if ((b[0] & 0xF8) != 0x48 || b[1] != 0x8B) continue;
+        const int reg = ((b[2] >> 3) & 7) | ((b[0] & 4) ? 8 : 0);
+        const int rm = (b[2] & 7) | ((b[0] & 1) ? 8 : 0);
+        if (self < 0 && (b[2] & 0xC0) == 0xC0 && rm == 1) {
+            self = reg;
+        } else if (self >= 0 && (b[2] & 0xC0) == 0x80 && rm == self && (rm & 7) != 4) {
+            const LONG offset = ReadCodeLong(b + 3);
+            return offset > 0x100 && offset < 0x800 ? offset : 0;
+        }
+    }
+    return 0;
+}
+
+// call [GetForegroundWindow] / mov [this+offset],rax, and later
+// setne al / mov [this+offset+8],al.
+bool ReadGuidedDataFields(const CodeImage& image, const PcshellSymbols& symbols,
+                          ptrdiff_t* foreground, ptrdiff_t* sideTaken) {
+    const CodeSpan code = FunctionCode(image, symbols.guidedDataInitialize);
+    if (!code.bytes) return false;
+    for (size_t i = 0; i + 16 <= code.size; ++i) {
+        const BYTE* b = code.bytes + i;
+        size_t next = 0;
+        if (b[0] == 0x48 && b[1] == 0xFF && b[2] == 0x15) {
+            next = 7;
+        } else if (b[0] == 0xFF && b[1] == 0x15) {
+            next = 6;
+        } else {
+            continue;
+        }
+        if (b[next] == 0x0F && b[next + 1] == 0x1F && b[next + 2] == 0x44) next += 5;
+        const BYTE* store = b + next;
+        if (i + next + 4 > code.size || (store[0] & 0xFE) != 0x48 || store[1] != 0x89 ||
+            (store[2] & 0xF8) != 0x40 || (store[2] & 7) == 4) {
+            continue;
+        }
+        const int base = store[2] & 7;
+        const signed char offset = static_cast<signed char>(store[3]);
+        if (offset <= 0 || (offset & 7)) continue;
+        for (size_t j = i + next + 4; j + 6 <= code.size; ++j) {
+            const BYTE* set = code.bytes + j;
+            if (set[0] == 0x0F && set[1] == 0x95 && set[2] == 0xC0 &&
+                set[3] == 0x88 && (set[4] & 0xF8) == 0x40 && (set[4] & 7) == base &&
+                set[5] == offset + 8) {
+                *foreground = offset;
+                *sideTaken = offset + 8;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// mov edx,[this+offset]: the view passed to SystemKeyPressedAsync.
+ptrdiff_t ReadUwpWrapperView(const CodeImage& image, const PcshellSymbols& symbols) {
+    const CodeSpan code = FunctionCode(image, symbols.uwpTryBack);
+    LONG offset = 0;
+    size_t found = 0;
+    for (size_t i = 0; i + 6 <= code.size; ++i) {
+        const BYTE* b = code.bytes + i;
+        if (b[0] != 0x8B || (b[1] & 0xF8) != 0x90 || (b[1] & 7) == 4) continue;
+        if (i && (code.bytes[i - 1] & 0xF8) == 0x48) continue;  // a pointer
+        offset = ReadCodeLong(b + 2);
+        ++found;
+    }
+    return found == 1 && offset > 0x40 && offset < 0x400 ? offset : 0;
+}
+
+// mov manager,[this+a] / test manager,manager; mov reg,[rax+50h or 58h] (the
+// slot that creates a desktop); mov rcx,[this+b] / mov rax,[rcx] ...
+// mov rax,[rax+18h] (slot 3).
+bool ReadDesktopController(const CodeImage& image, const PcshellSymbols& symbols,
+                           ptrdiff_t* manager, ptrdiff_t* adapter) {
+    const CodeSpan code = FunctionCode(image, symbols.createDesktop);
+    ptrdiff_t first = 0;
+    bool createSlot = false;
+    for (size_t i = 0; i + 7 <= code.size; ++i) {
+        const BYTE* b = code.bytes + i;
+        if ((b[0] & 0xF8) != 0x48 || b[1] != 0x8B || (b[2] & 0xC0) != 0x40 ||
+            (b[2] & 7) == 4) {
+            continue;
+        }
+        const signed char offset = static_cast<signed char>(b[3]);
+        const int reg = ((b[2] >> 3) & 7) | ((b[0] & 4) ? 8 : 0);
+        const int base = (b[2] & 7) | ((b[0] & 1) ? 8 : 0);
+        if (!first) {
+            const BYTE rex = static_cast<BYTE>(0x48 | (reg & 8 ? 5 : 0));
+            const BYTE modrm = static_cast<BYTE>(0xC0 | (reg & 7) << 3 | (reg & 7));
+            if (b[4] == rex && b[5] == 0x85 && b[6] == modrm) first = offset;
+        } else if (!createSlot) {
+            if (base == 0 && (offset == 0x50 || offset == 0x58)) createSlot = true;
+        } else if (reg == 1 && b[4] == 0x48 && b[5] == 0x8B && b[6] == 0x01) {
+            for (size_t j = i + 7; j + 4 <= code.size && j < i + 0x28; ++j) {
+                const BYTE* slot = code.bytes + j;
+                if (slot[0] == 0x48 && slot[1] == 0x8B && slot[2] == 0x40 && slot[3] == 0x18) {
+                    *manager = first;
+                    *adapter = offset;
+                    return first > 0 && offset > 0;
+                }
+            }
+        }
+    }
+    return false;
+}
+void ReadPcshellLayout(const CodeImage& image, const PcshellSymbols& symbols,
+                       PcshellLayout* layout) {
+    if (!FindInterfaceVtable(image, symbols.moveSizeAttempted, 3, &layout->moveSizeVtable,
+                             &layout->moveSizeInterface) ||
+        !FindInterfaceVtable(image, symbols.startDrag, 9, &layout->dragVtable,
+                             &layout->dragInterface)) {
+        layout->moveSizeVtable = layout->dragVtable = 0;
+    }
+    // Early 24H2 images have a stub there (no .pdata entry), which marks nothing.
+    layout->arrangementEnable =
+        FunctionCode(image, symbols.arrangementEnable).bytes ? symbols.arrangementEnable : 0;
+    layout->launcherLockBandHelper = ReadLauncherLockBandHelper(image, symbols);
+    layout->snapHostState = ReadSnapHostState(image, symbols);
+    if (!ReadGuidedDataFields(image, symbols, &layout->guidedForeground,
+                              &layout->guidedSideTaken)) {
+        layout->guidedForeground = layout->guidedSideTaken = 0;
+    }
+    layout->uwpWrapperView = ReadUwpWrapperView(image, symbols);
+    if (!ReadDesktopController(image, symbols, &layout->desktopManager,
+                               &layout->desktopAdapter)) {
+        layout->desktopManager = layout->desktopAdapter = 0;
+    }
+}
+// [pcshell-resolver end]
+
+// The layout of the loaded twinui.pcshell.dll, read once (EnsurePcshellLayout)
+// before any hook that uses it is installed.
+PcshellLayout g_pcshellLayout;
+std::atomic<bool> g_pcshellLayoutRead{false};
+
+// The layout of 26200.6584's image, checked by hand; the one above is read
+// from the code and comes to the same on that image.
+constexpr PcshellLayout kValidatedPcshellLayout = {
+    0x7277A0, 0x58, 0x727718, 0x68, 0xA0, 0x2C0, 0x28, 0x30, 0x128, 0x58, 0x68, 0x3E9C70};
+
+// The drag bridge and everything that belongs to it. Up to 23H2 win32k hands a
+// Tablet Mode move or resize to the shell itself, as Windows 10 did; from 24H2
+// on it tells only DWM (TM19).
+bool DragBridgeLayoutKnown() {
+    return g_pcshellLayoutRead.load(std::memory_order_acquire) && OsBuild() >= 26100 &&
+           g_pcshellLayout.moveSizeVtable && g_pcshellLayout.dragVtable &&
+           g_pcshellLayout.arrangementEnable;
+}
+
+// Waits for the layout on a worker thread; false when the mod is unloading or
+// the DLL never loaded.
+bool WaitForPcshellLayout() {
+    for (int i = 0; i < 300; ++i) {
+        if (g_pcshellLayoutRead.load(std::memory_order_acquire)) return true;
+        if (WaitForSingleObject(g_stopEvent, 100) != WAIT_TIMEOUT) return false;
+    }
+    return false;
+}
+
 bool IsValidated25H2PcshellLoaded() {
+
     HMODULE module = GetModuleHandleW(L"twinui.pcshell.dll");
     if (!module) return false;
 
@@ -1963,8 +2662,8 @@ bool IsInProcessArrangementOperations(IUnknown* operations) {
     if (!operations) return false;
     HMODULE pcshell = GetModuleHandleW(L"twinui.pcshell.dll");
     void** vtable = *reinterpret_cast<void***>(operations);
-    return vtable && AddressInModule(pcshell, vtable) &&
-           AddressInModule(pcshell, vtable[8]);
+    return vtable && AddressInModule(pcshell, vtable) && g_pcshellLayout.arrangementEnable &&
+           vtable[8] == reinterpret_cast<BYTE*>(pcshell) + g_pcshellLayout.arrangementEnable;
 }
 
 bool SetMoveSizeIntercept(IUnknown* operations, HWND hwnd, bool enable,
@@ -2092,9 +2791,10 @@ DWORD WINAPI TabletMoveSizeThreadProc(void*) {
         }
     }
 
-    if (!IsValidated25H2PcshellLoaded()) {
-        Wh_Log(L"[tablet-movesize] twinui.pcshell.dll isn't the validated build; dragging and resizing stay native");
-        return finish(L"unvalidated build");
+    if (!WaitForPcshellLayout() || !DragBridgeLayoutKnown()) {
+        Wh_Log(L"[tablet-movesize] dragging and resizing stay native on this build (%lu; layout read %d)",
+               OsBuild(), g_pcshellLayoutRead.load() ? 1 : 0);
+        return finish(L"native on this build");
     }
 
     while (!operations) {
@@ -2229,11 +2929,7 @@ DWORD WINAPI TabletMoveSizeThreadProc(void*) {
 // moved the mouse input to Explorer; on 26200 nothing appeared. Side edges
 // (types 3 and 4) still call MoveSizeAttempted.
 // ---------------------------------------------------------------------------
-constexpr DWORD kTabletViewManagerMoveSizeVtableRva = 0x7277A0;
-constexpr ptrdiff_t kTabletViewManagerMoveSizeInterfaceOffset = 0x58;
 constexpr int kTabletViewManagerMoveSizeSlot = 3;
-constexpr DWORD kTabletViewManagerDragVtableRva = 0x727718;
-constexpr ptrdiff_t kTabletViewManagerDragInterfaceOffset = 0x68;
 constexpr int kTabletViewManagerStartDragSlot = 9;
 constexpr int kApplicationViewCollectionGetViewForHwndSlot = 6;
 const GUID kIidApplicationViewCollection = {
@@ -2317,8 +3013,6 @@ thread_local bool t_inTabletShowSnapAssist = false;
 // taskbar kept showing the app as active. A cloaked, hidden or minimized
 // window fills nothing; Windows 10 opened Snap Assist there. The offsets are
 // from the validated build.
-constexpr size_t kGuidedDataForegroundOffset = 0x28;
-constexpr size_t kGuidedDataSideTakenOffset = 0x30;
 
 bool IsWindowGoneFromLayout(HWND hwnd) {
     if (!IsWindow(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd)) return true;
@@ -2340,12 +3034,12 @@ void __cdecl GuidedSnapAssistData_Initialize_Hook(void* pThis, void* windows,
     if (!t_inTabletShowSnapAssist || !pThis) return;
     BYTE* data = static_cast<BYTE*>(pThis);
     const HWND foreground =
-        *reinterpret_cast<HWND*>(data + kGuidedDataForegroundOffset);
-    if (!data[kGuidedDataSideTakenOffset] || !foreground ||
+        *reinterpret_cast<HWND*>(data + g_pcshellLayout.guidedForeground);
+    if (!data[g_pcshellLayout.guidedSideTaken] || !foreground ||
         !IsWindowGoneFromLayout(foreground)) {
         return;
     }
-    data[kGuidedDataSideTakenOffset] = 0;
+    data[g_pcshellLayout.guidedSideTaken] = 0;
     Wh_Log(L"[tablet-snap] foreground window %p over the empty side is cloaked, hidden or minimized (an app taken off that side); it doesn't fill it",
            foreground);
 }
@@ -2628,9 +3322,9 @@ bool IsTabletViewManagerObject(void* primary) {
     HMODULE pcshell = GetModuleHandleW(L"twinui.pcshell.dll");
     if (!primary || !pcshell) return false;
     void* vtable = *reinterpret_cast<void**>(
-        static_cast<BYTE*>(primary) + kTabletViewManagerMoveSizeInterfaceOffset);
+        static_cast<BYTE*>(primary) + g_pcshellLayout.moveSizeInterface);
     return vtable == reinterpret_cast<BYTE*>(pcshell) +
-                         kTabletViewManagerMoveSizeVtableRva;
+                         g_pcshellLayout.moveSizeVtable;
 }
 
 void NoteTabletViewManager(void* primary, const wchar_t* source,
@@ -2652,7 +3346,7 @@ void NoteTabletViewManager(void* primary, const wchar_t* source,
 void NoteTabletViewManagerInterface(void* moveSizeInterface) {
     if (!moveSizeInterface) return;
     NoteTabletViewManager(static_cast<BYTE*>(moveSizeInterface) -
-                              kTabletViewManagerMoveSizeInterfaceOffset,
+                              g_pcshellLayout.moveSizeInterface,
                           L"ShowAppResizeView");
 }
 
@@ -2789,10 +3483,10 @@ bool StartTabletMoveDrag(void* primary, HWND hwnd, int type, bool shareInput,
     }
     HMODULE pcshell = GetModuleHandleW(L"twinui.pcshell.dll");
     void* dragInterface =
-        static_cast<BYTE*>(primary) + kTabletViewManagerDragInterfaceOffset;
+        static_cast<BYTE*>(primary) + g_pcshellLayout.dragInterface;
     if (!pcshell || *reinterpret_cast<void**>(dragInterface) !=
                         reinterpret_cast<BYTE*>(pcshell) +
-                            kTabletViewManagerDragVtableRva) {
+                            g_pcshellLayout.dragVtable) {
         LogDragBridge(L"drag interface vtable mismatch at %p; drag not started",
                       dragInterface);
         return false;
@@ -3010,7 +3704,7 @@ bool StartTabletDragOnViewManagerThread(HWND hwnd, int type, bool shareInput,
     }
 
     void* moveSizeInterface =
-        static_cast<BYTE*>(primary) + kTabletViewManagerMoveSizeInterfaceOffset;
+        static_cast<BYTE*>(primary) + g_pcshellLayout.moveSizeInterface;
     using MoveSizeAttempted_t = HRESULT(__cdecl*)(void*, void*, int);
     auto moveSizeAttempted = reinterpret_cast<MoveSizeAttempted_t>(
         (*reinterpret_cast<void***>(moveSizeInterface))[kTabletViewManagerMoveSizeSlot]);
@@ -4048,21 +4742,30 @@ void DeliverPendingDragRelease() {
 // Explorer creates its one TabletModeViewManager right after loading
 // twinui.pcshell.dll, before the deferred hooks apply, and keeps it for its
 // lifetime; after a mod reload it already exists too. Find it by the vtable
-// pointers its constructor stores (object +0x00, +0x18, +0x58, +0x60).
+// pointers its constructor stores for its two drag interfaces.
 // ReadProcessMemory on this process fails instead of faulting on pages that
 // go away during the scan.
+DWORD GetPcshellImageSize(HMODULE pcshell) {
+    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(pcshell);
+    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(
+        reinterpret_cast<BYTE*>(pcshell) + dos->e_lfanew);
+    return nt->OptionalHeader.SizeOfImage;
+}
+
 void* FindTabletViewManagerInMemory() {
     HMODULE pcshell = GetModuleHandleW(L"twinui.pcshell.dll");
     if (!pcshell) return nullptr;
     const auto base = reinterpret_cast<ULONG_PTR>(pcshell);
-    const ULONG_PTR vtable00 = base + 0x727618;
-    const ULONG_PTR vtable18 = base + 0x727980;
-    const ULONG_PTR vtable58 = base + kTabletViewManagerMoveSizeVtableRva;
-    const ULONG_PTR vtable60 = base + 0x7276D8;
+    const ULONG_PTR moveSizeVtable = base + g_pcshellLayout.moveSizeVtable;
+    const ULONG_PTR dragVtable = base + g_pcshellLayout.dragVtable;
+    const SIZE_T moveSizeIndex = g_pcshellLayout.moveSizeInterface / sizeof(ULONG_PTR);
+    const SIZE_T dragIndex = g_pcshellLayout.dragInterface / sizeof(ULONG_PTR);
+    // The object's first vtable is in the same image's read-only data.
+    const ULONG_PTR imageEnd = base + GetPcshellImageSize(pcshell);
 
     constexpr SIZE_T kChunk = 0x10000;
-    constexpr SIZE_T kSpanQwords = 13;  // Reads up to object + 0x60.
-    constexpr SIZE_T kStep = kChunk - kSpanQwords * sizeof(ULONG_PTR);
+    const SIZE_T kSpanQwords = std::max(moveSizeIndex, dragIndex) + 1;
+    const SIZE_T kStep = kChunk - kSpanQwords * sizeof(ULONG_PTR);
     std::vector<ULONG_PTR> buffer(kChunk / sizeof(ULONG_PTR));
 
     SYSTEM_INFO info{};
@@ -4091,8 +4794,9 @@ void* FindTabletViewManagerInMemory() {
                 for (SIZE_T i = 0; i + kSpanQwords <= qwords &&
                                    i * sizeof(ULONG_PTR) < kStep;
                      ++i) {
-                    if (buffer[i] == vtable00 && buffer[i + 11] == vtable58 &&
-                        buffer[i + 3] == vtable18 && buffer[i + 12] == vtable60) {
+                    if (buffer[i + moveSizeIndex] == moveSizeVtable &&
+                        buffer[i + dragIndex] == dragVtable && buffer[i] > base &&
+                        buffer[i] < imageEnd) {
                         found = chunk + i * sizeof(ULONG_PTR);
                         ++matches;
                     }
@@ -4121,23 +4825,111 @@ void* FindTabletViewManagerInMemory() {
 // licensing policy Shell-VirtualDesktop-Enabled, as on editions without
 // virtual desktops). While Tablet Mode is on the mod answers no, and keeps
 // the cached answer in step with the mode; the real answer is put back when
-// Tablet Mode ends or the mod unloads. Exact build only, after byte checks.
+// Tablet Mode ends or the mod unloads. (The RVAs are 10.0.26100.5074's; the
+// mod finds both places in the code, by the policy's name.)
 // ---------------------------------------------------------------------------
 constexpr wchar_t kSwitcherModule[] =
     L"WindowsInternal.ComposableShell.Experiences.Switcher.dll";
-constexpr DWORD kSwitcherTimeDateStamp = 0x75977810;  // 10.0.26100.5074
-constexpr DWORD kSwitcherSizeOfImage = 0x002F5000;
-constexpr DWORD kSwitcherDesktopsEnabledRva = 0x18EB40;
-constexpr BYTE kSwitcherDesktopsEnabledCode[] = {
-    0x40, 0x55, 0x48, 0x8B, 0xEC, 0x48, 0x83, 0xEC,
-    0x60, 0x48, 0x8B, 0x05, 0xB0, 0xC5, 0x10, 0x00};
-// cmp [guard], -1 / jne / call DesktopsEnabled / mov [cache], al / lea rcx, [guard]
-constexpr DWORD kSwitcherCachedCheckRva = 0x5D58F;
-constexpr BYTE kSwitcherCachedCheckCode[] = {
-    0x83, 0x3D, 0xDE, 0x7F, 0x26, 0x00, 0xFF, 0x75, 0x17, 0xE8, 0xA3, 0x15, 0x13, 0x00,
-    0x88, 0x05, 0xCD, 0x7F, 0x26, 0x00, 0x48, 0x8D, 0x0D, 0xCA, 0x7F, 0x26, 0x00};
-constexpr DWORD kSwitcherDesktopsEnabledCacheRva = 0x2C5570;
-constexpr DWORD kSwitcherDesktopsEnabledGuardRva = 0x2C5574;
+
+// [switcher-resolver begin] (the offline check compiles this part by itself)
+struct SwitcherCode {  // RVAs
+    uintptr_t desktopsEnabled = 0;
+    uintptr_t cache = 0;  // the function-local static, a bool
+    uintptr_t guard = 0;  // and its MSVC initialization guard, an int
+};
+
+// Finds the licensing check by the policy's name, and the one place that keeps
+// its answer: cmp [guard],-1 / jne / call check / mov [cache],al and lea
+// rcx,[guard] in either order. 23H2 asks every time and keeps nothing (cache
+// and guard 0). Returns false for anything else.
+bool FindSwitcherCode(const CodeImage& image, SwitcherCode* result) {
+    static constexpr wchar_t kPolicy[] = L"Shell-VirtualDesktop-Enabled";
+    std::vector<uintptr_t> names;
+    for (WORD s = 0; s < image.sectionCount; ++s) {
+        const IMAGE_SECTION_HEADER& section = image.sections[s];
+        if (section.Characteristics & (IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_WRITE)) continue;
+        const DWORD size = SectionSize(image, section);
+        const BYTE* bytes = image.base + section.VirtualAddress;
+        for (DWORD i = 0; i + sizeof(kPolicy) <= size; i += sizeof(wchar_t)) {
+            if (bytes[i] == 'S' && std::memcmp(bytes + i, kPolicy, sizeof(kPolicy)) == 0) {
+                names.push_back(section.VirtualAddress + i);
+            }
+        }
+    }
+    if (names.empty()) return false;
+
+    // The one function that takes the policy name's address.
+    uintptr_t check = 0;
+    for (WORD s = 0; s < image.sectionCount; ++s) {
+        const IMAGE_SECTION_HEADER& section = image.sections[s];
+        if (!(section.Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
+        const DWORD size = SectionSize(image, section);
+        const BYTE* bytes = image.base + section.VirtualAddress;
+        for (DWORD i = 0; i + 7 <= size; ++i) {
+            // lea reg,[rip+name]
+            if ((bytes[i] & 0xFB) != 0x48 || bytes[i + 1] != 0x8D ||
+                (bytes[i + 2] & 0xC7) != 0x05) {
+                continue;
+            }
+            const uintptr_t rva = section.VirtualAddress + i;
+            const uintptr_t target = rva + 7 + ReadCodeLong(bytes + i + 3);
+            if (std::find(names.begin(), names.end(), target) == names.end()) continue;
+            const RUNTIME_FUNCTION* function = FunctionAtRva(image, rva);
+            if (!function || (check && check != function->BeginAddress)) return false;
+            check = function->BeginAddress;
+        }
+    }
+    if (!check) return false;
+
+    size_t calls = 0;
+    size_t kept = 0;
+    *result = {check, 0, 0};
+    for (WORD s = 0; s < image.sectionCount; ++s) {
+        const IMAGE_SECTION_HEADER& section = image.sections[s];
+        if (!(section.Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
+        const DWORD size = SectionSize(image, section);
+        const BYTE* bytes = image.base + section.VirtualAddress;
+        for (DWORD i = 9; i + 0x20 <= size; ++i) {
+            const uintptr_t rva = section.VirtualAddress + i;
+            if (bytes[i] != 0xE8 || rva + 5 + ReadCodeLong(bytes + i + 1) != check) continue;
+            ++calls;
+            const BYTE* before = bytes + i - 9;  // cmp [guard],-1 / jne
+            const BYTE* after = bytes + i + 5;
+            const bool guarded = before[0] == 0x83 && before[1] == 0x3D &&
+                                 before[6] == 0xFF && before[7] == 0x75;
+            // mov [cache],al / lea rcx,[guard], or the other way round
+            const BYTE* store = nullptr;
+            const BYTE* lea = nullptr;
+            if (after[0] == 0x88 && after[1] == 0x05) {
+                store = after;
+                lea = after + 6;
+            } else if (after[7] == 0x88 && after[8] == 0x05) {
+                lea = after;
+                store = after + 7;
+            }
+            if (guarded && store && lea[0] == 0x48 && lea[1] == 0x8D && lea[2] == 0x0D) {
+                const uintptr_t storeRva = rva + 5 + (store - after);
+                const uintptr_t leaRva = rva + 5 + (lea - after);
+                const uintptr_t guard = rva - 2 + ReadCodeLong(before + 2);
+                const uintptr_t cache = storeRva + 6 + ReadCodeLong(store + 2);
+                if (guard != leaRva + 7 + ReadCodeLong(lea + 3) || guard + 4 > image.size ||
+                    cache >= image.size) {
+                    return false;
+                }
+                ++kept;
+                result->cache = cache;
+                result->guard = guard;
+                continue;
+            }
+            // An answer kept some other way is not one the mod could change.
+            for (int j = 0; j < 0x1A; ++j) {
+                if (after[j] == 0x88 && after[j + 1] == 0x05) return false;
+            }
+        }
+    }
+    return calls && kept <= 1 && (kept == 0 || calls == kept);
+}
+// [switcher-resolver end]
 
 using SwitcherDesktopsEnabled_t = bool(__cdecl*)();
 SwitcherDesktopsEnabled_t Switcher_DesktopsEnabled_Original = nullptr;
@@ -4189,24 +4981,18 @@ bool InstallTaskViewDesktopBarHook() {
     auto* base = reinterpret_cast<BYTE*>(switcher);
     auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
     auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+    CodeImage image;
+    SwitcherCode code;
     if (dos->e_magic != IMAGE_DOS_SIGNATURE || nt->Signature != IMAGE_NT_SIGNATURE ||
-        nt->FileHeader.TimeDateStamp != kSwitcherTimeDateStamp ||
-        nt->OptionalHeader.SizeOfImage != kSwitcherSizeOfImage) {
-        Wh_Log(L"[tablet-taskview] Task View's DLL is not the checked build; its desktop bar stays");
-        return true;
-    }
-    if (memcmp(base + kSwitcherDesktopsEnabledRva, kSwitcherDesktopsEnabledCode,
-               sizeof(kSwitcherDesktopsEnabledCode)) != 0 ||
-        memcmp(base + kSwitcherCachedCheckRva, kSwitcherCachedCheckCode,
-               sizeof(kSwitcherCachedCheckCode)) != 0) {
-        Wh_Log(L"[tablet-taskview] Task View's code differs from the checked build; its desktop bar stays");
+        !OpenCodeImage(nt, base, &image) || !FindSwitcherCode(image, &code)) {
+        Wh_Log(L"[tablet-taskview] Task View's desktops check was not found on this build; its desktop bar stays");
         return true;
     }
     g_switcherDesktopsEnabledCache =
-        reinterpret_cast<volatile bool*>(base + kSwitcherDesktopsEnabledCacheRva);
+        code.cache ? reinterpret_cast<volatile bool*>(base + code.cache) : nullptr;
     g_switcherDesktopsEnabledGuard =
-        reinterpret_cast<volatile LONG*>(base + kSwitcherDesktopsEnabledGuardRva);
-    if (!Wh_SetFunctionHook(base + kSwitcherDesktopsEnabledRva,
+        code.guard ? reinterpret_cast<volatile LONG*>(base + code.guard) : nullptr;
+    if (!Wh_SetFunctionHook(base + code.desktopsEnabled,
                             reinterpret_cast<void*>(&Switcher_DesktopsEnabled_Hook),
                             reinterpret_cast<void**>(&Switcher_DesktopsEnabled_Original))) {
         Wh_Log(L"[tablet-taskview] hooking Task View's desktops check failed");
@@ -4215,7 +5001,7 @@ bool InstallTaskViewDesktopBarHook() {
     Wh_ApplyHookOperations();
     g_switcherHooked.store(true);
     Wh_Log(L"[tablet-taskview] Task View's desktop bar follows Tablet Mode (check %p, cache %p)",
-           base + kSwitcherDesktopsEnabledRva, base + kSwitcherDesktopsEnabledCacheRva);
+           base + code.desktopsEnabled, base + code.cache);
     SyncTaskViewDesktopBar(false);
     return true;
 }
@@ -4261,8 +5047,16 @@ DWORD WINAPI TabletDragBridgeThreadProc(void*) {
         if (ShellInitializationLooksReady()) break;
         if (GetShellWindow() && !CurrentProcessOwnsShell(false)) return 0;
     }
-    if (!IsValidated25H2PcshellLoaded()) {
-        Wh_Log(L"[tablet-dragbridge] twinui.pcshell.dll isn't the validated build; bridge off");
+    if (!WaitForPcshellLayout() || !DragBridgeLayoutKnown()) {
+        Wh_Log(L"[tablet-dragbridge] not needed or not known on this build (%lu; layout read %d); bridge off",
+               OsBuild(), g_pcshellLayoutRead.load() ? 1 : 0);
+        // Task View's desktop bar does not depend on the bridge.
+        bool hooked = false;
+        while (WaitForSingleObject(g_stopEvent, 1000) == WAIT_TIMEOUT) {
+            if (!hooked) hooked = InstallTaskViewDesktopBarHook();
+            SyncTaskViewDesktopBar(false);
+        }
+        SyncTaskViewDesktopBar(true);
         return 0;
     }
 
@@ -4434,275 +5228,6 @@ const ControllerPrivateLayout* FindControllerPrivateLayout(HMODULE module) {
     return nullptr;
 }
 
-// [controller-resolver begin] (the offline check compiles this part by itself)
-// ---------------------------------------------------------------------------
-// The controller's layout on images the table above does not list, read from
-// the controller's own code. Every Tablet Mode controller, Windows 10 1809 to
-// Windows 11, has the same three functions:
-//   SetMode:         lea rcx,[interface-0x68] / call SetModeInternal
-//   SetModeInternal: cmp byte ptr [rcx+availability],0 / jne / ... 8007139Fh
-//   GetMode:         mov eax,[interface+mode]
-// with SetMode and GetMode in slots 4 and 3 of one vtable. Only a unique match
-// of the whole chain is used; anything else leaves the availability alone.
-struct ControllerCode {
-    uintptr_t getModeRva;
-    uintptr_t setModeRva;
-    ptrdiff_t interfaceOffset;     // of ITabletModeController in the object
-    ptrdiff_t modeOffset;          // in the object
-    ptrdiff_t availabilityOffset;  // in the object
-};
-
-struct CodeImage {
-    const BYTE* base = nullptr;
-    DWORD size = 0;
-    const IMAGE_SECTION_HEADER* sections = nullptr;
-    WORD sectionCount = 0;
-    const RUNTIME_FUNCTION* functions = nullptr;
-    size_t functionCount = 0;
-};
-
-bool OpenCodeImage(const IMAGE_NT_HEADERS* nt, const BYTE* base, CodeImage* image) {
-    const IMAGE_DATA_DIRECTORY& pdata =
-        nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
-    if (!pdata.VirtualAddress || pdata.Size < sizeof(RUNTIME_FUNCTION) ||
-        pdata.VirtualAddress >= nt->OptionalHeader.SizeOfImage ||
-        pdata.Size > nt->OptionalHeader.SizeOfImage - pdata.VirtualAddress) {
-        return false;
-    }
-    image->base = base;
-    image->size = nt->OptionalHeader.SizeOfImage;
-    image->sections = IMAGE_FIRST_SECTION(nt);
-    image->sectionCount = nt->FileHeader.NumberOfSections;
-    image->functions =
-        reinterpret_cast<const RUNTIME_FUNCTION*>(base + pdata.VirtualAddress);
-    image->functionCount = pdata.Size / sizeof(RUNTIME_FUNCTION);
-    return true;
-}
-
-// The mapped bytes of a section, clipped to the image.
-DWORD SectionSize(const CodeImage& image, const IMAGE_SECTION_HEADER& section) {
-    if (section.VirtualAddress >= image.size) return 0;
-    const DWORD size = section.Misc.VirtualSize ? section.Misc.VirtualSize
-                                                : section.SizeOfRawData;
-    return std::min(size, image.size - section.VirtualAddress);
-}
-
-bool IsCodeRva(const CodeImage& image, uintptr_t rva) {
-    for (WORD i = 0; i < image.sectionCount; ++i) {
-        const IMAGE_SECTION_HEADER& section = image.sections[i];
-        if ((section.Characteristics & IMAGE_SCN_MEM_EXECUTE) &&
-            rva >= section.VirtualAddress &&
-            rva - section.VirtualAddress < SectionSize(image, section)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// The .pdata entry covering an address (the table is sorted by address).
-const RUNTIME_FUNCTION* FunctionAtRva(const CodeImage& image, uintptr_t rva) {
-    size_t low = 0;
-    size_t high = image.functionCount;
-    while (low < high) {
-        const size_t middle = low + (high - low) / 2;
-        if (image.functions[middle].BeginAddress <= rva) {
-            low = middle + 1;
-        } else {
-            high = middle;
-        }
-    }
-    if (!low) return nullptr;
-    const RUNTIME_FUNCTION& function = image.functions[low - 1];
-    return rva < function.EndAddress && function.EndAddress <= image.size ? &function
-                                                                          : nullptr;
-}
-
-LONG ReadCodeLong(const BYTE* code) {
-    LONG value;
-    std::memcpy(&value, code, sizeof(value));
-    return value;
-}
-
-// mov r32, 8007139Fh (ERROR_INVALID_STATE) within `reach` bytes of `rva`.
-bool LoadsInvalidStateNear(const CodeImage& image, uintptr_t rva, size_t reach) {
-    for (size_t i = 0; i < reach; ++i) {
-        if (!IsCodeRva(image, rva + i) || !IsCodeRva(image, rva + i + 4)) return false;
-        const BYTE* code = image.base + rva + i;
-        if ((code[0] & 0xF8) == 0xB8 &&
-            static_cast<DWORD>(ReadCodeLong(code + 1)) == 0x8007139FUL) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// cmp byte ptr [reg+disp32],0 and a conditional jump, with the refusal on
-// either side of it (builds laid out from profiles move it away).
-bool IsAvailabilityCheck(const CodeImage& image, uintptr_t rva, LONG* displacement) {
-    if (!IsCodeRva(image, rva) || !IsCodeRva(image, rva + 12)) return false;
-    const BYTE* code = image.base + rva;
-    if (code[0] != 0x80 || (code[1] & 0xF8) != 0xB8 || (code[1] & 7) == 4 ||
-        code[6] != 0) {
-        return false;
-    }
-    const LONG value = ReadCodeLong(code + 2);
-    if (value < 0x100 || value > 0x1000) return false;
-    uintptr_t next;
-    uintptr_t target;
-    if (code[7] == 0x75 || code[7] == 0x74) {
-        next = rva + 9;
-        target = next + static_cast<signed char>(code[8]);
-    } else if (code[7] == 0x0F && (code[8] == 0x85 || code[8] == 0x84)) {
-        next = rva + 13;
-        target = next + ReadCodeLong(code + 9);
-    } else {
-        return false;
-    }
-    const bool refusesWhenEqual = code[7] == 0x75 || (code[7] == 0x0F && code[8] == 0x85);
-    if (!LoadsInvalidStateNear(image, refusesWhenEqual ? next : target, 0x30)) return false;
-    *displacement = value;
-    return true;
-}
-
-// GetMode's first 32-bit load from [reg+disp8], the mode.
-bool ReadModeDisplacement(const CodeImage& image, uintptr_t getModeRva, LONG* displacement) {
-    const RUNTIME_FUNCTION* function = FunctionAtRva(image, getModeRva);
-    const uintptr_t end = function ? function->EndAddress : getModeRva + 0x20;
-    for (uintptr_t rva = getModeRva; rva + 3 <= end && IsCodeRva(image, rva + 2); ++rva) {
-        const BYTE* code = image.base + rva;
-        if (!function && code[0] == 0xC3) return false;
-        if (code[0] != 0x8B || (code[1] & 0xF8) != 0x40 || (code[1] & 7) == 4) continue;
-        if (rva > getModeRva && (code[-1] & 0xF8) == 0x48) continue;  // 64-bit load
-        *displacement = static_cast<signed char>(code[2]);
-        return *displacement > 0;
-    }
-    return false;
-}
-
-// The controller's SetMode passes the object (the interface minus this
-// offset) to SetModeInternal.
-bool ReadInterfaceOffset(const CodeImage& image, uintptr_t callRva, uintptr_t functionRva,
-                         LONG* offset) {
-    const uintptr_t first = callRva - functionRva > 0x20 ? callRva - 0x20 : functionRva;
-    for (uintptr_t rva = callRva; rva-- > first;) {
-        const BYTE* code = image.base + rva;
-        const bool rex = code[0] == 0x48 || code[0] == 0x49;
-        // lea rcx,[reg-disp8], or sub rcx,imm8
-        if (rex && code[1] == 0x8D && (code[2] & 0xF8) == 0x48 && (code[2] & 7) != 4) {
-            *offset = -static_cast<signed char>(code[3]);
-            return *offset > 0;
-        }
-        if (code[0] == 0x48 && code[1] == 0x83 && code[2] == 0xE9) {
-            *offset = static_cast<signed char>(code[3]);
-            return *offset > 0;
-        }
-    }
-    return false;
-}
-
-// Returns how many different controllers the image's code describes; the first
-// is stored in *result.
-size_t ResolveControllerCode(const CodeImage& image, ControllerCode* result) {
-    struct Check {
-        uintptr_t functionRva;
-        LONG displacement;
-    };
-    std::vector<Check> checks;
-    for (WORD s = 0; s < image.sectionCount; ++s) {
-        const IMAGE_SECTION_HEADER& section = image.sections[s];
-        if (!(section.Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
-        const DWORD size = SectionSize(image, section);
-        const BYTE* bytes = image.base + section.VirtualAddress;
-        for (DWORD i = 0; i + 13 <= size; ++i) {
-            if (bytes[i] != 0x80 || (bytes[i + 1] & 0xF8) != 0xB8) continue;
-            LONG displacement = 0;
-            const uintptr_t rva = section.VirtualAddress + i;
-            if (!IsAvailabilityCheck(image, rva, &displacement)) continue;
-            const RUNTIME_FUNCTION* function = FunctionAtRva(image, rva);
-            if (function && rva - function->BeginAddress < 0x60) {
-                checks.push_back({function->BeginAddress, displacement});
-            }
-        }
-    }
-    if (checks.empty()) return 0;
-
-    struct Setter {
-        uintptr_t functionRva;
-        LONG interfaceOffset;
-        LONG displacement;
-    };
-    std::vector<Setter> setters;
-    for (WORD s = 0; s < image.sectionCount; ++s) {
-        const IMAGE_SECTION_HEADER& section = image.sections[s];
-        if (!(section.Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
-        const DWORD size = SectionSize(image, section);
-        const BYTE* bytes = image.base + section.VirtualAddress;
-        for (DWORD i = 0; i + 5 <= size; ++i) {
-            if (bytes[i] != 0xE8) continue;
-            const uintptr_t rva = section.VirtualAddress + i;
-            const uintptr_t target = rva + 5 + ReadCodeLong(bytes + i + 1);
-            for (const Check& check : checks) {
-                if (check.functionRva != target) continue;
-                const RUNTIME_FUNCTION* function = FunctionAtRva(image, rva);
-                LONG offset = 0;
-                if (function &&
-                    ReadInterfaceOffset(image, rva, function->BeginAddress, &offset)) {
-                    setters.push_back({function->BeginAddress, offset, check.displacement});
-                }
-            }
-        }
-    }
-
-    size_t found = 0;
-    for (WORD s = 0; s < image.sectionCount && !setters.empty(); ++s) {
-        const IMAGE_SECTION_HEADER& section = image.sections[s];
-        if (section.Characteristics & (IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_WRITE)) continue;
-        const DWORD size = SectionSize(image, section);
-        for (DWORD i = 4 * sizeof(ULONG_PTR); i + sizeof(ULONG_PTR) <= size;
-             i += sizeof(ULONG_PTR)) {
-            const ULONG_PTR* slot =
-                reinterpret_cast<const ULONG_PTR*>(image.base + section.VirtualAddress + i);
-            const ULONG_PTR value = *slot - reinterpret_cast<ULONG_PTR>(image.base);
-            if (value >= image.size) continue;
-            for (const Setter& setter : setters) {
-                if (setter.functionRva != value) continue;
-                const ULONG_PTR getMode =
-                    slot[-1] - reinterpret_cast<ULONG_PTR>(image.base);
-                LONG mode = 0;
-                if (getMode >= image.size || !IsCodeRva(image, getMode) ||
-                    !ReadModeDisplacement(image, getMode, &mode)) {
-                    continue;
-                }
-                const ControllerCode code{getMode, setter.functionRva, setter.interfaceOffset,
-                                          setter.interfaceOffset + mode,
-                                          setter.displacement};
-                if (found && code.getModeRva == result->getModeRva &&
-                    code.setModeRva == result->setModeRva &&
-                    code.interfaceOffset == result->interfaceOffset &&
-                    code.availabilityOffset == result->availabilityOffset) {
-                    continue;
-                }
-                if (!found) *result = code;
-                ++found;
-            }
-        }
-    }
-    return found;
-}
-// [controller-resolver end]
-
-// Windows 10's own controller chooses the mode it starts in; Windows 11's
-// needs the mod for that.
-bool IsWindows11OrNewer() {
-    using RtlGetVersion_t = LONG(NTAPI*)(OSVERSIONINFOW*);
-    const auto rtlGetVersion = reinterpret_cast<RtlGetVersion_t>(
-        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion"));
-    OSVERSIONINFOW version{};
-    version.dwOSVersionInfoSize = sizeof(version);
-    return rtlGetVersion && rtlGetVersion(&version) == 0 &&
-           version.dwBuildNumber >= 22000;
-}
-
 ControllerPrivateLayout g_resolvedControllerLayout{};
 
 const ControllerPrivateLayout* ResolveControllerPrivateLayout(HMODULE module) {
@@ -4731,7 +5256,8 @@ const ControllerPrivateLayout* ResolveControllerPrivateLayout(HMODULE module) {
     layout.setModeRva = code.setModeRva;
     layout.availabilityOffset = code.availabilityOffset - code.interfaceOffset;
     layout.description = L"read from the controller's code";
-    layout.nativeStartup = IsWindows11OrNewer() &&
+    // Windows 10's own controller chooses the mode it starts in.
+    layout.nativeStartup = OsBuild() >= 22000 &&
                            code.interfaceOffset == kControllerInterfaceOffset &&
                            code.modeOffset == kControllerModeOffset;
     return &layout;
@@ -4764,9 +5290,6 @@ bool PrepareAndVerifyTwinui() {
     g_twinuiIsValidatedBuild =
         nt->FileHeader.TimeDateStamp == kExpectedTwinuiTimestamp &&
         nt->OptionalHeader.SizeOfImage == kExpectedTwinuiSizeOfImage;
-    if (!g_twinuiIsValidatedBuild) {
-        Wh_Log(L"[tablet] edge-input compatibility hooks stay native: they were measured on twinui 10.0.26100.1 only");
-    }
 
     g_controllerLayout = FindControllerPrivateLayout(g_twinui);
     if (!g_controllerLayout) {
@@ -6182,6 +6705,7 @@ bool TakeOverFromSettingsReload() {
 
 bool RunControllerStartup();
 void ServeControllerRequests();
+void ForgetRemovedTabletModeAttempt();
 
 DWORD WINAPI ControllerThreadProc(void*) {
     if (TakeOverFromSettingsReload()) {
@@ -6191,6 +6715,7 @@ DWORD WINAPI ControllerThreadProc(void*) {
             return 0;
         }
         if (!WaitForSafeShellInitialization()) return 0;
+        ForgetRemovedTabletModeAttempt();
         if (!RunControllerStartup()) return 0;
     }
     ServeControllerRequests();
@@ -7045,7 +7570,7 @@ HRESULT TabletModeViewManager_CancelDrag_Hook(void* pThis) {
 
 HRESULT TabletModeViewManager_ShowAppResizeView_Hook(
     void* pThis, void* applicationView, int moveSizeType, POINT point) {
-    if (IsValidated25H2PcshellLoaded()) NoteTabletViewManagerInterface(pThis);
+    if (DragBridgeLayoutKnown()) NoteTabletViewManagerInterface(pThis);
     const auto n = g_gestureShowAppResizeCalls.fetch_add(1, std::memory_order_relaxed) + 1;
     Wh_Log(L"[tablet-gesture] ViewManager::ShowAppResizeView #%lu appView=%p moveSizeType=%d pt=(%ld,%ld) compat=%d tid=%lu",
            n, applicationView, moveSizeType, point.x, point.y,
@@ -7117,7 +7642,7 @@ HRESULT TabletModePositioner_ShowSnapAssist_Hook(void* pThis) {
     // Held until the drop settles (see kSnapAssistSettleMs); the bridge
     // thread makes the call on this thread.
     if (pThis && g_compatActive.load(std::memory_order_acquire) && g_dragBridgeThread &&
-        g_dragBridgeMessage && IsValidated25H2PcshellLoaded()) {
+        g_dragBridgeMessage && DragBridgeLayoutKnown()) {
         reinterpret_cast<IUnknown*>(pThis)->AddRef();
         AcquireSRWLockExclusive(&g_pendingSnapAssistLock);
         void* previous = g_pendingSnapAssist;
@@ -7189,7 +7714,6 @@ HRESULT __cdecl CSnapAssistControllerBase_AppLayoutChanged_Hook(void* pThis, voi
 // that is already dismissed now ignores the second call. The offsets and the
 // vtable are from the validated build.
 constexpr size_t kSnapAssistHostVisibleOffset = 0x70;  // IsViewVisible's byte
-constexpr size_t kSnapAssistHostStateOffset = 0x2C0;   // Show sets, v_DismissView frees
 constexpr size_t kXamlSnapAssistViewHostVtableRva = 0x892930;
 std::atomic<void*> g_xamlSnapAssistViewHostVtable{nullptr};
 
@@ -7200,7 +7724,7 @@ XamlSnapAssistViewHostTeardown_t XamlSnapAssistViewHost_v_DismissView_Original =
 
 bool SnapAssistHostStateFreed(void* host) {
     return *reinterpret_cast<void**>(static_cast<BYTE*>(host) +
-                                     kSnapAssistHostStateOffset) == nullptr;
+                                     g_pcshellLayout.snapHostState) == nullptr;
 }
 
 // The linker shares this function with another host type; only the Snap
@@ -7630,18 +8154,16 @@ int CEdgeUiManager_IndexFromEdgeInput_Hook(void* pThis, void* edgeInput) {
     const int real = CEdgeUiManager_IndexFromEdgeInput_Original(pThis, edgeInput);
     if (!g_restoreLegacyMouseDrag.load(std::memory_order_relaxed) ||
         !g_compatActive.load(std::memory_order_acquire) || !g_twinui ||
-        !g_twinuiIsValidatedBuild || real != 3 || !edgeInput) {
+        real != 3 || !edgeInput) {
         return real;
     }
 
     const auto caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
     const auto base = reinterpret_cast<uintptr_t>(g_twinui);
-    if (caller < base) return real;
-
     const uintptr_t rva = caller - base;
-    const bool mouseHit = rva == kTwinuiMouseHitIndexFromInputReturnRva;
-    const bool mouseDragStart =
-        rva == kTwinuiMouseDragStartIndexFromInputReturnRva;
+    const uintptr_t function = FunctionStartOf(__builtin_return_address(0));
+    const bool mouseHit = function && function == g_twinuiCallers.mouseHit;
+    const bool mouseDragStart = function && function == g_twinuiCallers.mouseDragStart;
     if (!mouseHit && !mouseDragStart) return real;
 
     bool allow = false;
@@ -8262,18 +8784,16 @@ void CEdgeUiInput_OnMouseUp_Hook(void* pThis, POINT point) {
 bool __cdecl Twinui_TabletModeHelpers_IsTabletMode_EdgeScoped_Hook() {
     const bool real = Twinui_TabletModeHelpers_IsTabletMode_Original();
     if (!g_restoreLegacyEdgeSwipeGate.load(std::memory_order_relaxed) ||
-        !g_compatActive.load(std::memory_order_acquire) || !g_twinui ||
-        !g_twinuiIsValidatedBuild) {
+        !g_compatActive.load(std::memory_order_acquire) || !g_twinui) {
         return real;
     }
 
     const auto caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
     const auto base = reinterpret_cast<uintptr_t>(g_twinui);
-    if (caller < base) return real;
-
     const uintptr_t rva = caller - base;
-    const bool edgeLayout = rva == kTwinuiLayoutEdgeUiInputsIsTabletReturnRva;
-    const bool edgeUpdate = rva == kTwinuiEdgePointerUpdateIsTabletReturnRva;
+    const uintptr_t function = FunctionStartOf(__builtin_return_address(0));
+    const bool edgeLayout = function && function == g_twinuiCallers.layoutEdgeUiInputs;
+    const bool edgeUpdate = function && function == g_twinuiCallers.edgePointerUpdate;
     if (!edgeLayout && !edgeUpdate) return real;
 
     const auto n = g_edgeTabletGateForcedCalls.fetch_add(
@@ -8589,6 +9109,73 @@ size_t InstallExactHooks(HMODULE module, ExactHook* hooks, size_t hookCount,
     return installed;
 }
 
+// Reads the layout of the loaded twinui.pcshell.dll, once. Called before the
+// hooks that use it are installed.
+void EnsurePcshellLayout() {
+    static std::atomic<bool> started{false};
+    if (g_pcshellLayoutRead.load(std::memory_order_acquire)) return;
+    HMODULE pcshell = GetModuleHandleW(L"twinui.pcshell.dll");
+    IMAGE_NT_HEADERS* nt = GetImageNtHeaders(pcshell);
+    if (!nt || started.exchange(true)) return;
+
+    if (IsValidated25H2PcshellLoaded()) {
+        g_pcshellLayout = kValidatedPcshellLayout;
+        g_pcshellLayoutRead.store(true, std::memory_order_release);
+        return;
+    }
+
+    void* found[10] = {};
+    ExactHook lookups[] = {
+        {L"?MoveSizeAttempted@TabletModeViewManager@@UEAAJPEAUIApplicationView@@W4MOVE_SIZE_TYPE@@@Z",
+         nullptr, &found[0], L"", false},
+        {L"?StartDrag@TabletModeViewManager@@UEAAJUtagPOINT@@@Z", nullptr, &found[1], L"",
+         false},
+        {L"?ShowStartView@XamlLauncher@@UEAAJW4IMMERSIVELAUNCHERSHOWMETHOD@@W4IMMERSIVELAUNCHERSHOWFLAGS@@@Z",
+         nullptr, &found[2], L"", false},
+        {L"?IsForegroundOnLockZBand@ImmersiveMonitorHelper@@QEBA_NXZ", nullptr, &found[3],
+         L"", false},
+        {L"?v_DismissView@XamlSnapAssistViewHost@@MEAAXXZ", nullptr, &found[4], L"", false},
+        {L"?Initialize@GuidedSnapAssistData@@AEAAXAEBV?$vector@V?$ComPtr@UISnappedWindow@@@WRL@Microsoft@@V?$allocator@V?$ComPtr@UISnappedWindow@@@WRL@Microsoft@@@std@@@std@@AEBV?$deque@UtagRECT@@V?$allocator@UtagRECT@@@std@@@3@AEBUCRect@Geometry@@H@Z",
+         nullptr, &found[5], L"", false},
+        {L"?v_TryBack@UwpWindowWrapper@@EEAAXPEAPEAU?$IAsyncOperation@_N@Foundation@Windows@@@Z",
+         nullptr, &found[6], L"", false},
+        {L"?CreateDesktopW@VirtualDesktopController@@UEAAJPEAPEAUIVirtualDesktop@Multitasking@ComposableShell@Internal@Windows@@@Z",
+         nullptr, &found[7], L"", false},
+        {L"?EnableShellWindowManagementBehavior@CPrivilegedArrangementOperations@@EEAAHPEAUHWND__@@W4__MIDL___MIDL_itf_privilegedoperations_0000_0004_0001@@1@Z",
+         nullptr, &found[8], L"", false},
+        {L"?CreateDesktopW@VirtualDesktopController@@UEAAJ_KPEAPEAUIVirtualDesktop@Multitasking@ComposableShell@Internal@Windows@@@Z",
+         nullptr, &found[9], L"", false},
+    };
+    InstallExactHooks(pcshell, lookups, ARRAYSIZE(lookups), L"twinui.pcshell.dll");
+    g_pcshellLayout.desktopsPerMonitor = !found[7] && found[9];
+    const auto rva = [&](int i) -> uintptr_t {
+        return found[i] ? reinterpret_cast<uintptr_t>(found[i]) -
+                              reinterpret_cast<uintptr_t>(pcshell)
+                        : 0;
+    };
+    const PcshellSymbols symbols{rva(0), rva(1), rva(2), rva(3), rva(4),
+                                 rva(5), rva(6), found[7] ? rva(7) : rva(9), rva(8)};
+    CodeImage image;
+    if (OpenCodeImage(nt, reinterpret_cast<const BYTE*>(pcshell), &image)) {
+        ReadPcshellLayout(image, symbols, &g_pcshellLayout);
+    }
+    const PcshellLayout& layout = g_pcshellLayout;
+    Wh_Log(L"[tablet-pcshell] layout read from the code: move/size vtable +0x%llX@%llX, drag vtable +0x%llX@%llX, lock band helper %llX, Snap Assist state %llX, guided data %llX/%llX, Back view %llX, desktops %llX/%llX, marks +0x%llX",
+           static_cast<unsigned long long>(layout.moveSizeVtable),
+           static_cast<unsigned long long>(layout.moveSizeInterface),
+           static_cast<unsigned long long>(layout.dragVtable),
+           static_cast<unsigned long long>(layout.dragInterface),
+           static_cast<unsigned long long>(layout.launcherLockBandHelper),
+           static_cast<unsigned long long>(layout.snapHostState),
+           static_cast<unsigned long long>(layout.guidedForeground),
+           static_cast<unsigned long long>(layout.guidedSideTaken),
+           static_cast<unsigned long long>(layout.uwpWrapperView),
+           static_cast<unsigned long long>(layout.desktopManager),
+           static_cast<unsigned long long>(layout.desktopAdapter),
+           static_cast<unsigned long long>(layout.arrangementEnable));
+    g_pcshellLayoutRead.store(true, std::memory_order_release);
+}
+
 bool InstallTabletWindowGestureTraceHooks() {
     if (!g_traceLegacyTabletWindowGestures.load(std::memory_order_relaxed)) {
         Wh_Log(L"[tablet-gesture] tracer disabled by setting");
@@ -8848,14 +9435,13 @@ using ShowStartView_t = HRESULT(__cdecl*)(void* pThis, int method, int flags);
 ShowStartView_t XamlLauncher_ShowStartView_Original = nullptr;
 std::atomic<bool> g_startViewGuardQueued{false};
 std::atomic<unsigned long> g_startViewGuardHits{0};
-constexpr ptrdiff_t kXamlLauncherLockBandHelperOffset = 0xA0;
 constexpr int kLauncherShowFlagSkipForegroundCheck = 0x8;
 
 HRESULT __cdecl XamlLauncher_ShowStartView_Hook(void* pThis, int method,
                                                 int flags) {
     if (pThis && (flags & kLauncherShowFlagSkipForegroundCheck) == 0) {
         void* helper = *reinterpret_cast<void* const*>(
-            static_cast<BYTE*>(pThis) + kXamlLauncherLockBandHelperOffset);
+            static_cast<BYTE*>(pThis) + g_pcshellLayout.launcherLockBandHelper);
         if (!helper) {
             flags |= kLauncherShowFlagSkipForegroundCheck;
             const auto n =
@@ -8884,6 +9470,119 @@ void InstallTwinuiShellWaitTraceHook() {
          L"twinui!SHProcessMessagesUntilEventsEx (wait-cursor trace)", false},
     };
     InstallExactHooks(twinui, hooks, ARRAYSIZE(hooks), L"twinui.dll");
+}
+
+// ---------------------------------------------------------------------------
+// Builds that remove Tablet Mode. From 26100.8524, 26300 and 28000.2340 on,
+// twinui.dll, twinui.pcshell.dll and explorer.exe carry a feature named RLTM.
+// While Windows has it enabled, the shell does not create the Tablet Mode
+// controller (pcshell's IsTabletModeControllerEnabled); the controller, its
+// positioners and its view manager fail fast if they are initialized anyway;
+// and TabletModeHelpers::IsTabletMode answers no. All of that code is still
+// there, behind FeatureImpl<RLTM>::__private_IsEnabled, one function per DLL
+// that every check calls. A shell that starts with the mod loaded is told the
+// feature is off, so it starts as earlier builds do. A shell that is already
+// running has no controller to switch, so it is left alone until Explorer
+// restarts.
+//
+// No machine where Windows enables the feature was at hand, so a start that
+// uses this is recorded until the shell is up. If that record is still there
+// at the next start, the shell did not come up, and this is left off until
+// Windows' twinui.dll changes or the mod's settings are saved.
+constexpr wchar_t kLegacyShellAttemptValue[] = L"removedTabletModeAttempt";
+constexpr wchar_t kLegacyShellBlockedValue[] = L"removedTabletModeBlocked";
+std::atomic<bool> g_keepRemovedTabletMode{false};
+std::atomic<bool> g_removedTabletModeUsed{false};
+std::atomic<int> g_removedTabletModeImage{0};
+
+using FeatureIsEnabled_t = bool(__cdecl*)(void* feature);
+enum RltmModule { kRltmExplorer, kRltmTwinui, kRltmPcshell, kRltmModuleCount };
+FeatureIsEnabled_t g_rltmIsEnabledOriginal[kRltmModuleCount] = {};
+std::atomic<bool> g_rltmQueued[kRltmModuleCount] = {};
+
+bool RltmIsEnabled(RltmModule module, void* feature) {
+    const bool enabled = g_rltmIsEnabledOriginal[module](feature);
+    if (!enabled || !g_keepRemovedTabletMode.load(std::memory_order_acquire)) {
+        return enabled;
+    }
+    if (!g_removedTabletModeUsed.exchange(true)) {
+        Wh_SetIntValue(kLegacyShellAttemptValue, g_removedTabletModeImage.load());
+        Wh_Log(L"[tablet-removed] Windows has removed Tablet Mode on this build (feature RLTM); this shell starts with it");
+    }
+    return false;
+}
+
+bool __cdecl ExplorerRltmIsEnabled_Hook(void* feature) {
+    return RltmIsEnabled(kRltmExplorer, feature);
+}
+bool __cdecl TwinuiRltmIsEnabled_Hook(void* feature) {
+    return RltmIsEnabled(kRltmTwinui, feature);
+}
+bool __cdecl PcshellRltmIsEnabled_Hook(void* feature) {
+    return RltmIsEnabled(kRltmPcshell, feature);
+}
+
+// Wh_ModInit, before the shell of this Explorer exists.
+void DecideRemovedTabletMode() {
+    IMAGE_NT_HEADERS* nt = GetImageNtHeaders(g_twinui);
+    if (!nt) return;
+    // 0 stands for "no record".
+    const int image = static_cast<int>(nt->FileHeader.TimeDateStamp | 1);
+    g_removedTabletModeImage = image;
+    if (GetShellWindow()) return;
+    if (Wh_GetIntValue(kLegacyShellAttemptValue, 0) == image) {
+        Wh_SetIntValue(kLegacyShellBlockedValue, image);
+        Wh_DeleteValue(kLegacyShellAttemptValue);
+    }
+    if (Wh_GetIntValue(kLegacyShellBlockedValue, 0) == image) {
+        Wh_Log(L"[tablet-removed] the last shell that kept Tablet Mode on this build did not come up; left to Windows (saving the mod's settings tries again)");
+        return;
+    }
+    g_keepRemovedTabletMode.store(true, std::memory_order_release);
+}
+
+// The shell is up (or this copy of the mod goes away): the start worked.
+void ForgetRemovedTabletModeAttempt() {
+    if (g_removedTabletModeUsed.load() &&
+        Wh_GetIntValue(kLegacyShellAttemptValue, 0) == g_removedTabletModeImage.load()) {
+        Wh_DeleteValue(kLegacyShellAttemptValue);
+        Wh_Log(L"[tablet-removed] the shell came up with Tablet Mode kept");
+    }
+}
+
+bool InstallRemovedTabletModeHook(RltmModule module) {
+    static constexpr PCWSTR kModuleNames[] = {L"explorer.exe", L"twinui.dll",
+                                              L"twinui.pcshell.dll"};
+    static void* const kHooks[] = {
+        reinterpret_cast<void*>(&ExplorerRltmIsEnabled_Hook),
+        reinterpret_cast<void*>(&TwinuiRltmIsEnabled_Hook),
+        reinterpret_cast<void*>(&PcshellRltmIsEnabled_Hook)};
+    if (!g_keepRemovedTabletMode.load(std::memory_order_acquire) ||
+        g_rltmQueued[module].load(std::memory_order_acquire)) {
+        return true;
+    }
+    HMODULE image = module == kRltmExplorer ? GetModuleHandleW(nullptr)
+                                            : GetModuleHandleW(kModuleNames[module]);
+    if (!image) return false;
+    g_rltmQueued[module].store(true, std::memory_order_release);
+    ExactHook hooks[] = {
+        {L"?__private_IsEnabled@?$FeatureImpl@U__WilFeatureTraits_Feature_RLTM@@@details@wil@@QEAA_NXZ",
+         kHooks[module], reinterpret_cast<void**>(&g_rltmIsEnabledOriginal[module]),
+         L"Feature_RLTM (Tablet Mode removal)", false},
+    };
+    InstallExactHooks(image, hooks, ARRAYSIZE(hooks), kModuleNames[module]);
+    return true;
+}
+
+// twinui.dll and twinui.pcshell.dll have to agree; if only one has the
+// feature's check under a known name, Windows' own answer stands in both.
+void CheckRemovedTabletModeHooks() {
+    const bool twinui = g_rltmIsEnabledOriginal[kRltmTwinui] != nullptr;
+    const bool pcshell = g_rltmIsEnabledOriginal[kRltmPcshell] != nullptr;
+    if (twinui == pcshell) return;
+    g_keepRemovedTabletMode.store(false, std::memory_order_release);
+    Wh_Log(L"[tablet-removed] Feature_RLTM found in %s only; left to Windows",
+           twinui ? L"twinui.dll" : L"twinui.pcshell.dll");
 }
 
 // The controller's initialization (ChooseControllerStartupMode). The hooks act
@@ -8947,8 +9646,11 @@ bool InstallStartViewGuardHook() {
     HMODULE pcshell = GetModuleHandleW(L"twinui.pcshell.dll");
     if (!pcshell) return false;
 
-    if (!IsValidated25H2PcshellLoaded()) {
-        Wh_Log(L"[tablet-start] ShowStartView guard not installed: the +0xA0 layout was measured on another twinui.pcshell.dll build");
+    EnsurePcshellLayout();
+    if (!g_pcshellLayout.launcherLockBandHelper) {
+        // 21H2 has no flag 8: every caller, Windows' own included, reads the
+        // object, so it is never missing there.
+        Wh_Log(L"[tablet-start] ShowStartView guard not installed: this build's ShowStartView has no lock band check to skip");
         g_startViewGuardQueued.store(true, std::memory_order_release);
         return true;
     }
@@ -9007,8 +9709,23 @@ std::atomic<unsigned long> g_taskGroupsDropped{0};
 // +0x10 of WindowArrangementEventArgs and the dword at +0x0 of
 // ArrangedWindowJointResizeCompletedEventArgs; none of them reads its sender
 // or controller argument.
+// Other builds' structs may be larger: there the queue copies kMaxArgsBytes,
+// all of it on the caller's stack, where these arguments are passed from.
 constexpr size_t kWindowArrangementArgsBytes = 0x14;
 constexpr size_t kJointResizeArgsBytes = 0x4;
+constexpr size_t kMaxArgsBytes = 0x40;
+
+// How much of an event's argument to copy: never past the thread's stack, and
+// only the known size when the argument is somewhere else.
+size_t TaskGroupsArgsBytes(const void* args, size_t known) {
+    if (IsValidated25H2PcshellLoaded()) return known;
+    ULONG_PTR low = 0;
+    ULONG_PTR high = 0;
+    GetCurrentThreadStackLimits(&low, &high);
+    const ULONG_PTR address = reinterpret_cast<ULONG_PTR>(args);
+    if (address < low || address >= high) return known;
+    return static_cast<size_t>(std::min<ULONG_PTR>(kMaxArgsBytes, high - address));
+}
 constexpr size_t kMaxQueuedTaskGroupsEvents = 512;
 void* g_nullTaskGroupsSender = nullptr;
 
@@ -9024,7 +9741,7 @@ enum class TaskGroupsEventKind {
 struct QueuedTaskGroupsEvent {
     TaskGroupsEventKind kind;
     void* component;
-    BYTE args[0x18];   // copied event-args struct
+    BYTE args[kMaxArgsBytes];  // copied event-args struct
     IUnknown* object;  // view or event-args object, AddRef'd while queued
     IUnknown* extra;   // OnApplicationViewChanged's last argument, AddRef'd
     int change;
@@ -9185,7 +9902,7 @@ void __cdecl TaskGroupsComponent_OnWindowArrangementEvent_Hook(
     if (entry == TaskGroupsEntry::Nested) {
         auto event =
             MakeTaskGroupsEvent(TaskGroupsEventKind::WindowArrangement, pThis);
-        if (args) memcpy(event.args, args, kWindowArrangementArgsBytes);
+        if (args) memcpy(event.args, args, TaskGroupsArgsBytes(args, kWindowArrangementArgsBytes));
         QueueTaskGroupsEvent(event, TaskGroupsArgsDword(args, 8));
         return;
     }
@@ -9204,7 +9921,7 @@ void __cdecl TaskGroupsComponent_OnArrangedWindowJointResizeCompleted_Hook(
     if (entry == TaskGroupsEntry::Nested) {
         auto event =
             MakeTaskGroupsEvent(TaskGroupsEventKind::JointResizeCompleted, pThis);
-        if (args) memcpy(event.args, args, kJointResizeArgsBytes);
+        if (args) memcpy(event.args, args, TaskGroupsArgsBytes(args, kJointResizeArgsBytes));
         QueueTaskGroupsEvent(event, TaskGroupsArgsDword(args, 0));
         return;
     }
@@ -9321,8 +10038,6 @@ constexpr HRESULT kDesktopChangesSuspended = HRESULT_FROM_WIN32(ERROR_INVALID_ST
 // IVirtualDesktopManagerInternal it creates desktops with (slot 6
 // GetCurrentDesktop, slot 11 CreateDesktopW), +0x68 the object whose slot 3
 // wraps an internal desktop for Task View.
-constexpr ptrdiff_t kVdcManagerOffset = 0x58;
-constexpr ptrdiff_t kVdcAdapterOffset = 0x68;
 constexpr int kManagerGetCurrentDesktopSlot = 6;
 constexpr int kAdapterWrapDesktopSlot = 3;
 using VdcCreateDesktop_t = HRESULT(__cdecl*)(void* pThis, IUnknown** desktop);
@@ -9332,6 +10047,13 @@ VdcCreateDesktop_t VirtualDesktopController_CreateDesktop_Original = nullptr;
 VdcTwoPointers_t VirtualDesktopController_RemoveDesktop_Original = nullptr;
 VdcMoveDesktop_t VirtualDesktopController_MoveDesktop_Original = nullptr;
 VdcTwoPointers_t VirtualDesktopController_MoveSwitchItemToDesktop_Original = nullptr;
+using VdcCreateDesktopOnMonitor_t = HRESULT(__cdecl*)(void* pThis, ULONG_PTR monitor,
+                                                      IUnknown** desktop);
+using VdcMoveDesktopOnMonitor_t = HRESULT(__cdecl*)(void* pThis, void* desktop,
+                                                    ULONG_PTR monitor, UINT index);
+VdcCreateDesktopOnMonitor_t VirtualDesktopController_CreateDesktopOnMonitor_Original =
+    nullptr;
+VdcMoveDesktopOnMonitor_t VirtualDesktopController_MoveDesktopOnMonitor_Original = nullptr;
 std::atomic<unsigned long> g_taskViewRefusals{0};
 
 bool IsTabletModeDesktopRefusal(HRESULT hr, PCWSTR action) {
@@ -9349,9 +10071,9 @@ HRESULT __cdecl VirtualDesktopController_CreateDesktop_Hook(void* pThis,
     const HRESULT hr = VirtualDesktopController_CreateDesktop_Original(pThis, desktop);
     if (!desktop || !IsTabletModeDesktopRefusal(hr, L"New desktop")) return hr;
     void* manager = *reinterpret_cast<void**>(static_cast<BYTE*>(pThis) +
-                                              kVdcManagerOffset);
+                                              g_pcshellLayout.desktopManager);
     void* adapter = *reinterpret_cast<void**>(static_cast<BYTE*>(pThis) +
-                                              kVdcAdapterOffset);
+                                              g_pcshellLayout.desktopAdapter);
     if (!manager || !adapter) return hr;
     using GetCurrentDesktop_t = HRESULT(__cdecl*)(void*, IUnknown**);
     using WrapDesktop_t = HRESULT(__cdecl*)(void*, IUnknown*, IUnknown**);
@@ -9364,6 +10086,39 @@ HRESULT __cdecl VirtualDesktopController_CreateDesktop_Hook(void* pThis,
     const HRESULT wrapHr = wrapDesktop(adapter, current, desktop);
     current->Release();
     return SUCCEEDED(wrapHr) && *desktop ? S_OK : hr;
+}
+
+// 21H2 and early 22H2: the same, for one display's desktops.
+HRESULT __cdecl VirtualDesktopController_CreateDesktopOnMonitor_Hook(
+    void* pThis, ULONG_PTR monitor, IUnknown** desktop) {
+    const HRESULT hr =
+        VirtualDesktopController_CreateDesktopOnMonitor_Original(pThis, monitor, desktop);
+    if (!desktop || !IsTabletModeDesktopRefusal(hr, L"New desktop")) return hr;
+    void* manager = *reinterpret_cast<void**>(static_cast<BYTE*>(pThis) +
+                                              g_pcshellLayout.desktopManager);
+    void* adapter = *reinterpret_cast<void**>(static_cast<BYTE*>(pThis) +
+                                              g_pcshellLayout.desktopAdapter);
+    if (!manager || !adapter) return hr;
+    using GetCurrentDesktop_t = HRESULT(__cdecl*)(void*, ULONG_PTR, IUnknown**);
+    using WrapDesktop_t = HRESULT(__cdecl*)(void*, IUnknown*, IUnknown**);
+    auto getCurrentDesktop = reinterpret_cast<GetCurrentDesktop_t>(
+        (*reinterpret_cast<void***>(manager))[kManagerGetCurrentDesktopSlot]);
+    auto wrapDesktop = reinterpret_cast<WrapDesktop_t>(
+        (*reinterpret_cast<void***>(adapter))[kAdapterWrapDesktopSlot]);
+    IUnknown* current = nullptr;
+    if (FAILED(getCurrentDesktop(manager, monitor, &current)) || !current) return hr;
+    const HRESULT wrapHr = wrapDesktop(adapter, current, desktop);
+    current->Release();
+    return SUCCEEDED(wrapHr) && *desktop ? S_OK : hr;
+}
+
+HRESULT __cdecl VirtualDesktopController_MoveDesktopOnMonitor_Hook(void* pThis,
+                                                                   void* desktop,
+                                                                   ULONG_PTR monitor,
+                                                                   UINT index) {
+    const HRESULT hr = VirtualDesktopController_MoveDesktopOnMonitor_Original(
+        pThis, desktop, monitor, index);
+    return IsTabletModeDesktopRefusal(hr, L"Reorder desktops") ? S_OK : hr;
 }
 
 HRESULT __cdecl VirtualDesktopController_RemoveDesktop_Hook(void* pThis,
@@ -9396,12 +10151,7 @@ bool InstallTaskGroupsReentrancyGuardHooks() {
     HMODULE pcshell = GetModuleHandleW(L"twinui.pcshell.dll");
     if (!pcshell) return false;
 
-    if (!IsValidated25H2PcshellLoaded()) {
-        Wh_Log(L"[tablet-taskgroups] snap-group re-entrancy guard not installed: the event layout was measured on another twinui.pcshell.dll build");
-        g_taskGroupsGuardQueued.store(true, std::memory_order_release);
-        return true;
-    }
-
+    EnsurePcshellLayout();
     g_queuedTaskGroupsEvents.reserve(64);
     ExactHook hooks[] = {
         {L"?OnWindowArrangementEvent@TaskGroupsComponent@implementation@TaskGroups@Shell@Internal@Windows@winrt@@AEAAXAEBUIWindowManagementEvents2@WindowManagementEvents@4567@AEBUWindowArrangementEventArgs@94567@@Z",
@@ -9429,7 +10179,19 @@ bool InstallTaskGroupsReentrancyGuardHooks() {
          reinterpret_cast<void**>(&TaskGroupsComponent_ViewVirtualDesktopChanged_Original),
          L"TaskGroupsComponent::ViewVirtualDesktopChanged (re-entrancy guard)", false},
         // Task View desktop changes in Tablet Mode (see above).
-        {L"?CreateDesktopW@VirtualDesktopController@@UEAAJPEAPEAUIVirtualDesktop@Multitasking@ComposableShell@Internal@Windows@@@Z",
+        {g_pcshellLayout.desktopManager && g_pcshellLayout.desktopsPerMonitor
+             ? L"?CreateDesktopW@VirtualDesktopController@@UEAAJ_KPEAPEAUIVirtualDesktop@Multitasking@ComposableShell@Internal@Windows@@@Z"
+             : L"(other builds)",
+         reinterpret_cast<void*>(&VirtualDesktopController_CreateDesktopOnMonitor_Hook),
+         reinterpret_cast<void**>(&VirtualDesktopController_CreateDesktopOnMonitor_Original),
+         L"VirtualDesktopController::CreateDesktopW (Tablet Mode, per display)", false},
+        {L"?MoveDesktop@VirtualDesktopController@@UEAAJPEAUIVirtualDesktop@Multitasking@ComposableShell@Internal@Windows@@_KI@Z",
+         reinterpret_cast<void*>(&VirtualDesktopController_MoveDesktopOnMonitor_Hook),
+         reinterpret_cast<void**>(&VirtualDesktopController_MoveDesktopOnMonitor_Original),
+         L"VirtualDesktopController::MoveDesktop (Tablet Mode, per display)", false},
+        {g_pcshellLayout.desktopManager && !g_pcshellLayout.desktopsPerMonitor
+             ? L"?CreateDesktopW@VirtualDesktopController@@UEAAJPEAPEAUIVirtualDesktop@Multitasking@ComposableShell@Internal@Windows@@@Z"
+             : L"(no known layout)",
          reinterpret_cast<void*>(&VirtualDesktopController_CreateDesktop_Hook),
          reinterpret_cast<void**>(&VirtualDesktopController_CreateDesktop_Original),
          L"VirtualDesktopController::CreateDesktopW (Tablet Mode)", false},
@@ -9469,16 +10231,24 @@ bool InstallSnapAssistDismissGuardHooks() {
 
     // One attempt per load, as with the other guards.
     g_snapAssistDismissGuardQueued.store(true, std::memory_order_release);
-    if (!IsValidated25H2PcshellLoaded()) {
-        Wh_Log(L"[tablet-snap] Snap Assist dismissal guard not installed: the host layout was measured on another twinui.pcshell.dll build");
+    EnsurePcshellLayout();
+    if (!g_pcshellLayout.snapHostState) {
+        Wh_Log(L"[tablet-snap] Snap Assist dismissal guard not installed: this build's host has no state the second dismissal would read");
         return true;
     }
 
-    g_xamlSnapAssistViewHostVtable.store(
-        reinterpret_cast<BYTE*>(pcshell) + kXamlSnapAssistViewHostVtableRva,
-        std::memory_order_release);
+    // DismissView's own check needs a byte read off the validated build; the
+    // check in v_DismissView, which every build gets, is what prevents the
+    // crash.
+    const bool validated = IsValidated25H2PcshellLoaded();
+    if (validated) {
+        g_xamlSnapAssistViewHostVtable.store(
+            reinterpret_cast<BYTE*>(pcshell) + kXamlSnapAssistViewHostVtableRva,
+            std::memory_order_release);
+    }
     ExactHook hooks[] = {
-        {L"?DismissView@?$CMultitaskingViewHostBase@UISnapAssistViewHost@@@@UEAAJXZ",
+        {validated ? L"?DismissView@?$CMultitaskingViewHostBase@UISnapAssistViewHost@@@@UEAAJXZ"
+                   : L"(validated build only)",
          reinterpret_cast<void*>(&SnapAssistViewHost_DismissView_Hook),
          reinterpret_cast<void**>(&SnapAssistViewHost_DismissView_Original),
          L"CMultitaskingViewHostBase<ISnapAssistViewHost>::DismissView (Snap Assist dismissal guard)", false},
@@ -9505,8 +10275,9 @@ bool InstallTabletDragBridgeHooks() {
     HMODULE pcshell = GetModuleHandleW(L"twinui.pcshell.dll");
     if (!pcshell) return false;
 
+    EnsurePcshellLayout();
     if (!g_tabletModeHandlesMoveSize.load(std::memory_order_relaxed) ||
-        !IsValidated25H2PcshellLoaded()) {
+        !DragBridgeLayoutKnown()) {
         g_dragBridgeHooksQueued.store(true, std::memory_order_release);
         return true;
     }
@@ -9552,7 +10323,9 @@ bool InstallTabletDragBridgeHooks() {
          reinterpret_cast<void*>(&CSnapAssistControllerBase_AppLayoutChanged_Hook),
          reinterpret_cast<void**>(&CSnapAssistControllerBase_AppLayoutChanged_Original),
          L"CSnapAssistControllerBase::AppLayoutChanged (Snap Assist)", false},
-        {L"?Initialize@GuidedSnapAssistData@@AEAAXAEBV?$vector@V?$ComPtr@UISnappedWindow@@@WRL@Microsoft@@V?$allocator@V?$ComPtr@UISnappedWindow@@@WRL@Microsoft@@@std@@@std@@AEBV?$deque@UtagRECT@@V?$allocator@UtagRECT@@@std@@@3@AEBUCRect@Geometry@@H@Z",
+        {!g_pcshellLayout.guidedForeground
+             ? L"(no known layout)"
+             : L"?Initialize@GuidedSnapAssistData@@AEAAXAEBV?$vector@V?$ComPtr@UISnappedWindow@@@WRL@Microsoft@@V?$allocator@V?$ComPtr@UISnappedWindow@@@WRL@Microsoft@@@std@@@std@@AEBV?$deque@UtagRECT@@V?$allocator@UtagRECT@@@std@@@3@AEBUCRect@Geometry@@H@Z",
          reinterpret_cast<void*>(&GuidedSnapAssistData_Initialize_Hook),
          reinterpret_cast<void**>(&GuidedSnapAssistData_Initialize_Original),
          L"GuidedSnapAssistData::Initialize (Snap Assist)", false},
@@ -9855,7 +10628,6 @@ using WrapperOnBackComplete_t = void(__cdecl*)(void* pThis, bool handled);
 UwpWindowWrapperVTryBack_t UwpWindowWrapper_v_TryBack_Original = nullptr;
 WrapperOnBackComplete_t UwpWindowWrapperBase_OnBackComplete_Original = nullptr;
 
-constexpr ptrdiff_t kUwpWrapperViewOffset = 0x128;
 constexpr ULONGLONG kUwpBackAnswerTimeoutMs = 3000;
 // Posted to the relay window when a Back starts waiting, so that its thread
 // recomputes the next deadline.
@@ -9889,7 +10661,7 @@ bool SihostBackRelayPresent() {
 
 void __cdecl UwpWindowWrapper_v_TryBack_Hook(void* pThis, void** operation) {
     auto* wrapper = static_cast<BYTE*>(pThis);
-    const UINT view = *reinterpret_cast<const UINT*>(wrapper + kUwpWrapperViewOffset);
+    const UINT view = *reinterpret_cast<const UINT*>(wrapper + g_pcshellLayout.uwpWrapperView);
     // Noted before the request goes out, so that even an answer arriving at
     // once finds it.
     const bool relay = SihostBackRelayPresent();
@@ -10128,9 +10900,12 @@ DWORD WINAPI UwpBackRelayThreadProc(void*) {
 
 bool InstallUwpBackHooks() {
     HMODULE pcshell = GetModuleHandleW(L"twinui.pcshell.dll");
-    if (!pcshell || !IsValidated25H2PcshellLoaded()) {
-        Wh_Log(L"[tablet-back] UWP Back hooks not installed (pcshell %p, validated %d)",
-               pcshell, IsValidated25H2PcshellLoaded() ? 1 : 0);
+    if (pcshell) EnsurePcshellLayout();
+    // Up to 23H2 the app's answer still reaches Explorer, as on Windows 10.
+    if (!pcshell || OsBuild() < 26100 || !g_pcshellLayout.uwpWrapperView) {
+        Wh_Log(L"[tablet-back] UWP Back hooks not installed (pcshell %p, build %lu, view id at +0x%llX)",
+               pcshell, OsBuild(),
+               static_cast<unsigned long long>(g_pcshellLayout.uwpWrapperView));
         return false;
     }
     ExactHook hooks[] = {
@@ -10192,6 +10967,27 @@ bool InstallTwinuiEdgeInputTraceHooks() {
     }
 
     HMODULE twinui = g_twinui ? g_twinui : GetModuleHandleW(L"twinui.dll");
+    if (twinui) {
+        void* callers[4] = {};
+        ExactHook lookups[] = {
+            {L"?_LayoutEdgeUiInputs@CEdgeUiManager@@AEAAJW4EDGEUI_LAYOUT_REASON@@@Z", nullptr,
+             &callers[0], L"", false},
+            {L"?_OnPointerUpdate@CEdgeUiInput@@AEAAXIUtagPOINT@@@Z", nullptr, &callers[1],
+             L"", false},
+            {L"?MouseHitCornerOrEdge@CEdgeUiManager@@UEAAJPEAUIEdgeUiInput@@_N1UtagPOINT@@PEA_NPEAPEAUIEdgeUiMouseInvocation@@@Z",
+             nullptr, &callers[2], L"", false},
+            {L"?MouseDragStart@CEdgeUiManager@@UEAAJPEAUIEdgeUiInput@@PEAPEAUIEdgeUiMouseInvocation@@@Z",
+             nullptr, &callers[3], L"", false},
+            // Its name up to 23H2.
+            {L"?_LayoutEdgeUiInputs@CEdgeUiManager@@AEAAXXZ", nullptr, &callers[0], L"",
+             false},
+        };
+        InstallExactHooks(twinui, lookups, ARRAYSIZE(lookups), L"twinui.dll");
+        g_twinuiCallers.layoutEdgeUiInputs = reinterpret_cast<uintptr_t>(callers[0]);
+        g_twinuiCallers.edgePointerUpdate = reinterpret_cast<uintptr_t>(callers[1]);
+        g_twinuiCallers.mouseHit = reinterpret_cast<uintptr_t>(callers[2]);
+        g_twinuiCallers.mouseDragStart = reinterpret_cast<uintptr_t>(callers[3]);
+    }
     if (!twinui) {
         Wh_Log(L"[tablet-edge] twinui.dll isn't loaded; edge-input tracer not installed");
         return false;
@@ -10665,8 +11461,13 @@ BOOL Wh_ModInit() {
     InstallExplorerCompatibilityHooks();
 
     g_controllerBuildSupported = PrepareAndVerifyTwinui();
+    DecideRemovedTabletMode();
     InstallControllerStartupHooks();
     LoadPcshellForShellStartup();
+    InstallRemovedTabletModeHook(kRltmExplorer);
+    InstallRemovedTabletModeHook(kRltmTwinui);
+    InstallRemovedTabletModeHook(kRltmPcshell);
+    CheckRemovedTabletModeHooks();
 
     InstallStartViewGuardHook();
     InstallTaskGroupsReentrancyGuardHooks();
@@ -10766,6 +11567,7 @@ void Wh_ModAfterInit() {
 BOOL Wh_ModSettingsChanged(BOOL* bReload) {
     LoadSettings();
     *bReload = TRUE;
+    Wh_DeleteValue(kLegacyShellBlockedValue);
     // The reload keeps the mode (see LeaveModeForSettingsReload).
     g_settingsReloadPending.store(true, std::memory_order_release);
     return TRUE;
@@ -10777,6 +11579,7 @@ void Wh_ModBeforeUninit() {
     const bool settingsReload =
         g_settingsReloadPending.load(std::memory_order_acquire);
     if (!settingsReload) SetCompatActive(false, L"mod unloading");
+    ForgetRemovedTabletModeAttempt();
     g_unloading = true;
 
     if (g_stopEvent) SetEvent(g_stopEvent);
@@ -12919,21 +13722,71 @@ void Wh_ModUninit() {
 namespace DwmHost {
 namespace {
 
-// dwmredir.dll 10.0.26100 on 26200.6584 (PE timestamp and image size).
-constexpr DWORD kDwmredirTimeDateStamp = 0xF0FEE21D;
-constexpr DWORD kDwmredirSizeOfImage = 0x0003D000;
 // CWindowManager::NotifyMoveSizeIntercept(HWND, unsigned int, POINT), called
 // by CWindowManager::ProcessKernelOnlyAsyncLpc for the kernel's message 0x79.
-constexpr DWORD kNotifyMoveSizeInterceptRva = 0x21AB4;
-constexpr BYTE kNotifyMoveSizeInterceptCode[] = {
-    0x48, 0x83, 0xEC, 0x28,                    // sub rsp, 28h
-    0x48, 0x8B, 0x0D, 0x69, 0x03, 0x01, 0x00,  // mov rcx, [g_windowManager+218h]
-    0x48, 0x85, 0xC9,                          // test rcx, rcx
-    0x74, 0x05,                                // je +5
-    0xE8, 0x7F, 0x2D, 0x00, 0x00,              // call OnMoveSizeIntercept
-    0x48, 0x83, 0xC4, 0x28,                    // add rsp, 28h
-    0xC3,                                      // ret
+// It came with 24H2: no earlier dwmredir.dll has it. Addresses harvested from
+// Winbindex's x64 images (24H2 to 26H1) and their public PDBs; a newer image
+// is looked up by symbol. Its code is checked either way.
+constexpr HarvestedFunction kNotifyMoveSizeIntercept[] = {
+    {0x02518F19, 0x00042000, 0x00026784},
+    {0x08C085F7, 0x00043000, 0x00027244},
+    {0x0FA512D5, 0x0003B000, 0x0001F340},
+    {0x1218177C, 0x00038000, 0x0001CF44},
+    {0x13E19517, 0x0003A000, 0x0001D844},
+    {0x191115C7, 0x00042000, 0x00026364},
+    {0x1BB25471, 0x00037000, 0x0001C5C4},
+    {0x215016C7, 0x00040000, 0x00024A64},
+    {0x22D12370, 0x00042000, 0x00026384},
+    {0x24FBF2D8, 0x0003F000, 0x000201B4},
+    {0x2D0F7590, 0x00040000, 0x000249E4},
+    {0x30D54A0E, 0x0003B000, 0x0001E464},
+    {0x359788E4, 0x0003B000, 0x0001F150},
+    {0x3C39C06A, 0x0003A000, 0x0001E0C4},
+    {0x400B3D13, 0x0003E000, 0x00021854},
+    {0x47BA0BBD, 0x00045000, 0x000289D4},
+    {0x51F61F78, 0x0003E000, 0x00021944},
+    {0x55831A8B, 0x0003B000, 0x0001F150},
+    {0x6E1275D9, 0x0003F000, 0x0001F5F4},
+    {0x7232053B, 0x00040000, 0x000248C4},
+    {0x75C40C36, 0x0003A000, 0x0001E0A4},
+    {0x784673FB, 0x0003F000, 0x000205F4},
+    {0x7DB786F0, 0x0003A000, 0x0001E4D0},
+    {0x8F81A450, 0x00043000, 0x00027354},
+    {0x924C6FDC, 0x0003B000, 0x0001EA90},
+    {0x981A2820, 0x0003A000, 0x0001EFD4},
+    {0x98B1CA28, 0x0003F000, 0x000218D4},
+    {0xA43D1D83, 0x00043000, 0x000270E4},
+    {0xB68AF28F, 0x00035000, 0x0001B324},
+    {0xB85B8BBA, 0x0003B000, 0x0001F320},
+    {0xBA9C9FDA, 0x0003F000, 0x00021DE4},
+    {0xC9FDAAE5, 0x00043000, 0x000272D4},
+    {0xCA1BB64E, 0x0003F000, 0x00020884},
+    {0xCCDB4A50, 0x0003D000, 0x000215D4},
+    {0xD2F688E4, 0x0003D000, 0x000207C4},
+    {0xD3079AE7, 0x0003F000, 0x0001F5F4},
+    {0xDD54E852, 0x00042000, 0x00026744},
+    {0xDE87331D, 0x00043000, 0x00027364},
+    {0xDFB6495E, 0x00043000, 0x00027184},
+    {0xE7112B34, 0x00041000, 0x00025D24},
+    {0xEDC89A13, 0x0003D000, 0x0001F374},
+    {0xF0FEE21D, 0x0003D000, 0x00021AB4},
+    {0xFC74B90F, 0x0003C000, 0x0001EE54},
+    {0xFF6DD0DA, 0x0003F000, 0x000205E4},
 };
+constexpr wchar_t kNotifyMoveSizeInterceptSymbol[] =
+    L"?NotifyMoveSizeIntercept@CWindowManager@@QEAAXPEAUHWND__@@IUtagPOINT@@@Z";
+
+// sub rsp,28h / mov rcx,[the move/size sink] / test rcx,rcx / je /
+// call OnMoveSizeIntercept / add rsp,28h / ret
+bool IsNotifyMoveSizeInterceptCode(const BYTE* code) {
+    static constexpr int kCode[] = {0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x0D, -1, -1,
+                                    -1,   -1,   0x48, 0x85, 0xC9, 0x74, 0x05, 0xE8, -1,
+                                    -1,   -1,   -1,   0x48, 0x83, 0xC4, 0x28, 0xC3};
+    for (size_t i = 0; i < ARRAYSIZE(kCode); ++i) {
+        if (kCode[i] >= 0 && code[i] != kCode[i]) return false;
+    }
+    return true;
+}
 
 using NotifyMoveSizeIntercept_t = void(__cdecl*)(void* self, HWND hwnd, UINT type,
                                                  POINT point);
@@ -13011,35 +13864,31 @@ void __cdecl NotifyMoveSizeIntercept_Hook(void* self, HWND hwnd, UINT type,
     }
 }
 
-void* CheckedNotifyMoveSizeIntercept(HMODULE module) {
-    auto* base = reinterpret_cast<BYTE*>(module);
-    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) return nullptr;
-    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE ||
-        nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
-        nt->FileHeader.TimeDateStamp != kDwmredirTimeDateStamp ||
-        nt->OptionalHeader.SizeOfImage != kDwmredirSizeOfImage) {
-        Wh_Log(L"[tablet-dwm] dwmredir.dll is not the checked build (timestamp 0x%08X, size 0x%08X); relay off",
-               nt->Signature == IMAGE_NT_SIGNATURE ? nt->FileHeader.TimeDateStamp : 0,
-               nt->Signature == IMAGE_NT_SIGNATURE ? nt->OptionalHeader.SizeOfImage : 0);
-        return nullptr;
-    }
-    BYTE* target = base + kNotifyMoveSizeInterceptRva;
-    if (memcmp(target, kNotifyMoveSizeInterceptCode, sizeof(kNotifyMoveSizeInterceptCode)) !=
-        0) {
-        Wh_Log(L"[tablet-dwm] NotifyMoveSizeIntercept's code differs; relay off");
-        return nullptr;
-    }
-    return target;
-}
-
-// Returns false while dwmredir.dll is not loaded yet.
+// Returns false while dwmredir.dll is not loaded yet, or (in Wh_ModInit) while
+// its function still has to be looked up by symbol, which may download them.
 bool SetRelayHook(bool apply) {
+    if (OsBuild() < 26100) {
+        Wh_Log(L"[tablet-dwm] win32k hands moves to the shell itself on build %lu; no relay needed",
+               OsBuild());
+        return true;
+    }
     HMODULE module = GetModuleHandleW(L"dwmredir.dll");
     if (!module) return false;
-    void* target = CheckedNotifyMoveSizeIntercept(module);
-    if (!target) return true;
+    BYTE* target = nullptr;
+    if (const DWORD rva = HarvestedRva(module, kNotifyMoveSizeIntercept)) {
+        target = reinterpret_cast<BYTE*>(module) + rva;
+    } else if (!apply) {
+        return false;
+    } else {
+        target = static_cast<BYTE*>(FindFunctionSymbol(module, kNotifyMoveSizeInterceptSymbol));
+        Wh_Log(L"[tablet-dwm] dwmredir.dll is a newer image; NotifyMoveSizeIntercept by symbol: %p",
+               target);
+    }
+    if (!target || !IsNotifyMoveSizeInterceptCode(target)) {
+        Wh_Log(L"[tablet-dwm] NotifyMoveSizeIntercept %s; relay off",
+               target ? L"has other code on this build" : L"was not found");
+        return true;
+    }
     if (!Wh_SetFunctionHook(target, reinterpret_cast<void*>(&NotifyMoveSizeIntercept_Hook),
                             reinterpret_cast<void**>(&NotifyMoveSizeIntercept_Original))) {
         Wh_Log(L"[tablet-dwm] hooking NotifyMoveSizeIntercept failed; relay off");
@@ -13122,29 +13971,65 @@ void Wh_ModUninit() {
 namespace SihostHost {
 namespace {
 
-// windowmanagement.dll 10.0.26100.5074 on 26200.6584 (PE timestamp and image
-// size).
-constexpr DWORD kWindowManagementTimeDateStamp = 0x9689E30B;
-constexpr DWORD kWindowManagementSizeOfImage = 0x00268000;
 // ViewManagerBridge::OnSystemKeyPressedComplete(unsigned int view,
 // Navigation::SystemKey key, bool handled). CoreUI's navigation server calls
 // it with the app's answer (the app replies through
 // ClientRemoteTask::SystemKeyHandled); it passes the answer to the view's
 // AppView, where 26200 keeps it. Windows 10 had this bridge in Explorer.
-constexpr DWORD kOnSystemKeyPressedCompleteRva = 0x16D0E0;
-constexpr BYTE kOnSystemKeyPressedCompleteCode[] = {
-    0x48, 0x8B, 0xC4,        // mov rax, rsp
-    0x48, 0x89, 0x58, 0x10,  // mov [rax+10h], rbx
-    0x48, 0x89, 0x68, 0x18,  // mov [rax+18h], rbp
-    0x56,                    // push rsi
-    0x57,                    // push rdi
-    0x41, 0x56,              // push r14
-    0x48, 0x83, 0xEC, 0x30,  // sub rsp, 30h
-    0x41, 0x8A, 0xE9,        // mov bpl, r9b
-    0x45, 0x8B, 0xF0,        // mov r14d, r8d
-    0x8B, 0xFA,              // mov edi, edx
-    0x48, 0x8B, 0xF1,        // mov rsi, rcx
+// Addresses harvested from Winbindex's x64 windowmanagement.dll images (24H2
+// to 26H1) and their public PDBs; a newer image is looked up by symbol.
+constexpr HarvestedFunction kOnSystemKeyPressedComplete[] = {
+    {0x0127C0CE, 0x0026D000, 0x0016ED00},
+    {0x0A8026DA, 0x0026B000, 0x0016F240},
+    {0x0D2D345A, 0x00268000, 0x0016D080},
+    {0x0E2AABA1, 0x00268000, 0x0016D0E0},
+    {0x15815C4F, 0x0026E000, 0x00171430},
+    {0x1E1C3D4B, 0x00268000, 0x0016D0E0},
+    {0x1F2F0E60, 0x00268000, 0x0016D080},
+    {0x20D64347, 0x00268000, 0x0016D140},
+    {0x2983E512, 0x0026A000, 0x0016DB90},
+    {0x2C3BBA23, 0x00261000, 0x00183E50},
+    {0x39AAB409, 0x0026A000, 0x0016DB80},
+    {0x421ABA0E, 0x0026D000, 0x00170000},
+    {0x4293CD6B, 0x0026B000, 0x0016F230},
+    {0x4A81B645, 0x00268000, 0x0016D140},
+    {0x51AC7655, 0x0026A000, 0x0016DB90},
+    {0x63C0BDD7, 0x0026B000, 0x0016F2F0},
+    {0x65594506, 0x0026D000, 0x00170520},
+    {0x743C1357, 0x0026B000, 0x0016F260},
+    {0x765BDC27, 0x0026B000, 0x0016ED00},
+    {0x7BBEFEDC, 0x0026A000, 0x0016E4B0},
+    {0x7D41E198, 0x00268000, 0x0016D080},
+    {0x8DEE7C99, 0x00273000, 0x00175000},
+    {0x9689E30B, 0x00268000, 0x0016D0E0},
+    {0x9B6822DC, 0x0026B000, 0x0016F260},
+    {0xA7A3D240, 0x00260000, 0x001838A0},
+    {0xADE89284, 0x00268000, 0x0016D0E0},
+    {0xB77407BB, 0x0026A000, 0x0016DB80},
+    {0xBB55FDD1, 0x00273000, 0x00175490},
+    {0xBF0551C9, 0x0026A000, 0x0016DB80},
+    {0xC2043BEC, 0x0026C000, 0x00170520},
+    {0xE8C7FF5E, 0x0026C000, 0x0016FC90},
+    {0xECFC8204, 0x00268000, 0x0016D080},
+    {0xF01A4038, 0x0026C000, 0x0016FBF0},
+    {0xF301E6C2, 0x0026A000, 0x0016E590},
 };
+constexpr wchar_t kOnSystemKeyPressedCompleteSymbol[] =
+    L"?OnSystemKeyPressedComplete@ViewManagerBridge@WindowManagement@ApplicationModel@Internal@Windows@@UEAAJIW4SystemKey@Navigation@@_N@Z";
+
+// Its prologue keeps the four arguments, in registers that differ from build
+// to build: a byte from r9, 32 bits from r8 and rdx, the object from rcx.
+bool IsOnSystemKeyPressedCompleteCode(const BYTE* code) {
+    bool handled = false, key = false, view = false, self = false;
+    for (size_t i = 0; i + 3 <= 0x28; ++i) {
+        const BYTE* b = code + i;
+        if ((b[0] & 0xFB) == 0x41 && b[1] == 0x8A && (b[2] & 0xC7) == 0xC1) handled = true;
+        if ((b[0] & 0xFB) == 0x41 && b[1] == 0x8B && (b[2] & 0xC7) == 0xC0) key = true;
+        if (b[0] == 0x8B && (b[1] & 0xC7) == 0xC2) view = true;
+        if ((b[0] & 0xFB) == 0x48 && b[1] == 0x8B && (b[2] & 0xC7) == 0xC1) self = true;
+    }
+    return handled && key && view && self;
+}
 // CoreUI's Navigation::SystemKey::Back. ViewManagerAdapter::
 // OnSystemKeyPressedComplete passes only key 1 on, as windowmanagement's own
 // SystemKey 0 (Back), to AppView::SystemKeyPressedComplete.
@@ -13197,35 +14082,31 @@ void Announce() {
     }
 }
 
-void* CheckedOnSystemKeyPressedComplete(HMODULE module) {
-    auto* base = reinterpret_cast<BYTE*>(module);
-    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) return nullptr;
-    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE ||
-        nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
-        nt->FileHeader.TimeDateStamp != kWindowManagementTimeDateStamp ||
-        nt->OptionalHeader.SizeOfImage != kWindowManagementSizeOfImage) {
-        Wh_Log(L"[tablet-sihost] windowmanagement.dll is not the checked build (timestamp 0x%08X, size 0x%08X); relay off",
-               nt->Signature == IMAGE_NT_SIGNATURE ? nt->FileHeader.TimeDateStamp : 0,
-               nt->Signature == IMAGE_NT_SIGNATURE ? nt->OptionalHeader.SizeOfImage : 0);
-        return nullptr;
-    }
-    BYTE* target = base + kOnSystemKeyPressedCompleteRva;
-    if (memcmp(target, kOnSystemKeyPressedCompleteCode,
-               sizeof(kOnSystemKeyPressedCompleteCode)) != 0) {
-        Wh_Log(L"[tablet-sihost] OnSystemKeyPressedComplete's code differs; relay off");
-        return nullptr;
-    }
-    return target;
-}
-
-// Returns false while windowmanagement.dll is not loaded yet.
+// Returns false while windowmanagement.dll is not loaded yet, or (in
+// Wh_ModInit) while its function still has to be looked up by symbol.
 bool SetRelayHook(bool apply) {
+    if (OsBuild() < 26100) {
+        Wh_Log(L"[tablet-sihost] no relay on build %lu", OsBuild());
+        return true;
+    }
     HMODULE module = GetModuleHandleW(L"windowmanagement.dll");
     if (!module) return false;
-    void* target = CheckedOnSystemKeyPressedComplete(module);
-    if (!target) return true;
+    BYTE* target = nullptr;
+    if (const DWORD rva = HarvestedRva(module, kOnSystemKeyPressedComplete)) {
+        target = reinterpret_cast<BYTE*>(module) + rva;
+    } else if (!apply) {
+        return false;
+    } else {
+        target =
+            static_cast<BYTE*>(FindFunctionSymbol(module, kOnSystemKeyPressedCompleteSymbol));
+        Wh_Log(L"[tablet-sihost] windowmanagement.dll is a newer image; OnSystemKeyPressedComplete by symbol: %p",
+               target);
+    }
+    if (!target || !IsOnSystemKeyPressedCompleteCode(target)) {
+        Wh_Log(L"[tablet-sihost] OnSystemKeyPressedComplete %s; relay off",
+               target ? L"has other code on this build" : L"was not found");
+        return true;
+    }
     if (!Wh_SetFunctionHook(target, reinterpret_cast<void*>(&OnSystemKeyPressedComplete_Hook),
                             reinterpret_cast<void**>(&OnSystemKeyPressedComplete_Original))) {
         Wh_Log(L"[tablet-sihost] hooking OnSystemKeyPressedComplete failed; relay off");
