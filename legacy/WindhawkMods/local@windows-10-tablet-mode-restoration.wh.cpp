@@ -911,7 +911,9 @@ const ControllerPrivateLayout kControllerLayouts[] = {
     {0x56CC01C3, 0x00B0B000,
      {0xF3A10074, 0xE913, 0x4D49,
       {0x89, 0x44, 0xBE, 0xF7, 0x68, 0x60, 0xC1, 0x2E}},
-     1, 0x000625F0, 0x000303D0, 0x2A0,
+     // SetMode passes interface-0x50, SetModeInternal checks object+0x288
+     // (0x2A0, used before 0.5.15, was another field).
+     1, 0x000625F0, 0x000303D0, 0x238,
      L"Windows 10 1511 / twinui 10.0.10586.0", false},
     {0x87FD012A, 0x006AB000,
      {0x5EE08652, 0xFE57, 0x6C43,
@@ -4432,6 +4434,309 @@ const ControllerPrivateLayout* FindControllerPrivateLayout(HMODULE module) {
     return nullptr;
 }
 
+// [controller-resolver begin] (the offline check compiles this part by itself)
+// ---------------------------------------------------------------------------
+// The controller's layout on images the table above does not list, read from
+// the controller's own code. Every Tablet Mode controller, Windows 10 1809 to
+// Windows 11, has the same three functions:
+//   SetMode:         lea rcx,[interface-0x68] / call SetModeInternal
+//   SetModeInternal: cmp byte ptr [rcx+availability],0 / jne / ... 8007139Fh
+//   GetMode:         mov eax,[interface+mode]
+// with SetMode and GetMode in slots 4 and 3 of one vtable. Only a unique match
+// of the whole chain is used; anything else leaves the availability alone.
+struct ControllerCode {
+    uintptr_t getModeRva;
+    uintptr_t setModeRva;
+    ptrdiff_t interfaceOffset;     // of ITabletModeController in the object
+    ptrdiff_t modeOffset;          // in the object
+    ptrdiff_t availabilityOffset;  // in the object
+};
+
+struct CodeImage {
+    const BYTE* base = nullptr;
+    DWORD size = 0;
+    const IMAGE_SECTION_HEADER* sections = nullptr;
+    WORD sectionCount = 0;
+    const RUNTIME_FUNCTION* functions = nullptr;
+    size_t functionCount = 0;
+};
+
+bool OpenCodeImage(const IMAGE_NT_HEADERS* nt, const BYTE* base, CodeImage* image) {
+    const IMAGE_DATA_DIRECTORY& pdata =
+        nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    if (!pdata.VirtualAddress || pdata.Size < sizeof(RUNTIME_FUNCTION) ||
+        pdata.VirtualAddress >= nt->OptionalHeader.SizeOfImage ||
+        pdata.Size > nt->OptionalHeader.SizeOfImage - pdata.VirtualAddress) {
+        return false;
+    }
+    image->base = base;
+    image->size = nt->OptionalHeader.SizeOfImage;
+    image->sections = IMAGE_FIRST_SECTION(nt);
+    image->sectionCount = nt->FileHeader.NumberOfSections;
+    image->functions =
+        reinterpret_cast<const RUNTIME_FUNCTION*>(base + pdata.VirtualAddress);
+    image->functionCount = pdata.Size / sizeof(RUNTIME_FUNCTION);
+    return true;
+}
+
+// The mapped bytes of a section, clipped to the image.
+DWORD SectionSize(const CodeImage& image, const IMAGE_SECTION_HEADER& section) {
+    if (section.VirtualAddress >= image.size) return 0;
+    const DWORD size = section.Misc.VirtualSize ? section.Misc.VirtualSize
+                                                : section.SizeOfRawData;
+    return std::min(size, image.size - section.VirtualAddress);
+}
+
+bool IsCodeRva(const CodeImage& image, uintptr_t rva) {
+    for (WORD i = 0; i < image.sectionCount; ++i) {
+        const IMAGE_SECTION_HEADER& section = image.sections[i];
+        if ((section.Characteristics & IMAGE_SCN_MEM_EXECUTE) &&
+            rva >= section.VirtualAddress &&
+            rva - section.VirtualAddress < SectionSize(image, section)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The .pdata entry covering an address (the table is sorted by address).
+const RUNTIME_FUNCTION* FunctionAtRva(const CodeImage& image, uintptr_t rva) {
+    size_t low = 0;
+    size_t high = image.functionCount;
+    while (low < high) {
+        const size_t middle = low + (high - low) / 2;
+        if (image.functions[middle].BeginAddress <= rva) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    if (!low) return nullptr;
+    const RUNTIME_FUNCTION& function = image.functions[low - 1];
+    return rva < function.EndAddress && function.EndAddress <= image.size ? &function
+                                                                          : nullptr;
+}
+
+LONG ReadCodeLong(const BYTE* code) {
+    LONG value;
+    std::memcpy(&value, code, sizeof(value));
+    return value;
+}
+
+// mov r32, 8007139Fh (ERROR_INVALID_STATE) within `reach` bytes of `rva`.
+bool LoadsInvalidStateNear(const CodeImage& image, uintptr_t rva, size_t reach) {
+    for (size_t i = 0; i < reach; ++i) {
+        if (!IsCodeRva(image, rva + i) || !IsCodeRva(image, rva + i + 4)) return false;
+        const BYTE* code = image.base + rva + i;
+        if ((code[0] & 0xF8) == 0xB8 &&
+            static_cast<DWORD>(ReadCodeLong(code + 1)) == 0x8007139FUL) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// cmp byte ptr [reg+disp32],0 and a conditional jump, with the refusal on
+// either side of it (builds laid out from profiles move it away).
+bool IsAvailabilityCheck(const CodeImage& image, uintptr_t rva, LONG* displacement) {
+    if (!IsCodeRva(image, rva) || !IsCodeRva(image, rva + 12)) return false;
+    const BYTE* code = image.base + rva;
+    if (code[0] != 0x80 || (code[1] & 0xF8) != 0xB8 || (code[1] & 7) == 4 ||
+        code[6] != 0) {
+        return false;
+    }
+    const LONG value = ReadCodeLong(code + 2);
+    if (value < 0x100 || value > 0x1000) return false;
+    uintptr_t next;
+    uintptr_t target;
+    if (code[7] == 0x75 || code[7] == 0x74) {
+        next = rva + 9;
+        target = next + static_cast<signed char>(code[8]);
+    } else if (code[7] == 0x0F && (code[8] == 0x85 || code[8] == 0x84)) {
+        next = rva + 13;
+        target = next + ReadCodeLong(code + 9);
+    } else {
+        return false;
+    }
+    const bool refusesWhenEqual = code[7] == 0x75 || (code[7] == 0x0F && code[8] == 0x85);
+    if (!LoadsInvalidStateNear(image, refusesWhenEqual ? next : target, 0x30)) return false;
+    *displacement = value;
+    return true;
+}
+
+// GetMode's first 32-bit load from [reg+disp8], the mode.
+bool ReadModeDisplacement(const CodeImage& image, uintptr_t getModeRva, LONG* displacement) {
+    const RUNTIME_FUNCTION* function = FunctionAtRva(image, getModeRva);
+    const uintptr_t end = function ? function->EndAddress : getModeRva + 0x20;
+    for (uintptr_t rva = getModeRva; rva + 3 <= end && IsCodeRva(image, rva + 2); ++rva) {
+        const BYTE* code = image.base + rva;
+        if (!function && code[0] == 0xC3) return false;
+        if (code[0] != 0x8B || (code[1] & 0xF8) != 0x40 || (code[1] & 7) == 4) continue;
+        if (rva > getModeRva && (code[-1] & 0xF8) == 0x48) continue;  // 64-bit load
+        *displacement = static_cast<signed char>(code[2]);
+        return *displacement > 0;
+    }
+    return false;
+}
+
+// The controller's SetMode passes the object (the interface minus this
+// offset) to SetModeInternal.
+bool ReadInterfaceOffset(const CodeImage& image, uintptr_t callRva, uintptr_t functionRva,
+                         LONG* offset) {
+    const uintptr_t first = callRva - functionRva > 0x20 ? callRva - 0x20 : functionRva;
+    for (uintptr_t rva = callRva; rva-- > first;) {
+        const BYTE* code = image.base + rva;
+        const bool rex = code[0] == 0x48 || code[0] == 0x49;
+        // lea rcx,[reg-disp8], or sub rcx,imm8
+        if (rex && code[1] == 0x8D && (code[2] & 0xF8) == 0x48 && (code[2] & 7) != 4) {
+            *offset = -static_cast<signed char>(code[3]);
+            return *offset > 0;
+        }
+        if (code[0] == 0x48 && code[1] == 0x83 && code[2] == 0xE9) {
+            *offset = static_cast<signed char>(code[3]);
+            return *offset > 0;
+        }
+    }
+    return false;
+}
+
+// Returns how many different controllers the image's code describes; the first
+// is stored in *result.
+size_t ResolveControllerCode(const CodeImage& image, ControllerCode* result) {
+    struct Check {
+        uintptr_t functionRva;
+        LONG displacement;
+    };
+    std::vector<Check> checks;
+    for (WORD s = 0; s < image.sectionCount; ++s) {
+        const IMAGE_SECTION_HEADER& section = image.sections[s];
+        if (!(section.Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
+        const DWORD size = SectionSize(image, section);
+        const BYTE* bytes = image.base + section.VirtualAddress;
+        for (DWORD i = 0; i + 13 <= size; ++i) {
+            if (bytes[i] != 0x80 || (bytes[i + 1] & 0xF8) != 0xB8) continue;
+            LONG displacement = 0;
+            const uintptr_t rva = section.VirtualAddress + i;
+            if (!IsAvailabilityCheck(image, rva, &displacement)) continue;
+            const RUNTIME_FUNCTION* function = FunctionAtRva(image, rva);
+            if (function && rva - function->BeginAddress < 0x60) {
+                checks.push_back({function->BeginAddress, displacement});
+            }
+        }
+    }
+    if (checks.empty()) return 0;
+
+    struct Setter {
+        uintptr_t functionRva;
+        LONG interfaceOffset;
+        LONG displacement;
+    };
+    std::vector<Setter> setters;
+    for (WORD s = 0; s < image.sectionCount; ++s) {
+        const IMAGE_SECTION_HEADER& section = image.sections[s];
+        if (!(section.Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
+        const DWORD size = SectionSize(image, section);
+        const BYTE* bytes = image.base + section.VirtualAddress;
+        for (DWORD i = 0; i + 5 <= size; ++i) {
+            if (bytes[i] != 0xE8) continue;
+            const uintptr_t rva = section.VirtualAddress + i;
+            const uintptr_t target = rva + 5 + ReadCodeLong(bytes + i + 1);
+            for (const Check& check : checks) {
+                if (check.functionRva != target) continue;
+                const RUNTIME_FUNCTION* function = FunctionAtRva(image, rva);
+                LONG offset = 0;
+                if (function &&
+                    ReadInterfaceOffset(image, rva, function->BeginAddress, &offset)) {
+                    setters.push_back({function->BeginAddress, offset, check.displacement});
+                }
+            }
+        }
+    }
+
+    size_t found = 0;
+    for (WORD s = 0; s < image.sectionCount && !setters.empty(); ++s) {
+        const IMAGE_SECTION_HEADER& section = image.sections[s];
+        if (section.Characteristics & (IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_WRITE)) continue;
+        const DWORD size = SectionSize(image, section);
+        for (DWORD i = 4 * sizeof(ULONG_PTR); i + sizeof(ULONG_PTR) <= size;
+             i += sizeof(ULONG_PTR)) {
+            const ULONG_PTR* slot =
+                reinterpret_cast<const ULONG_PTR*>(image.base + section.VirtualAddress + i);
+            const ULONG_PTR value = *slot - reinterpret_cast<ULONG_PTR>(image.base);
+            if (value >= image.size) continue;
+            for (const Setter& setter : setters) {
+                if (setter.functionRva != value) continue;
+                const ULONG_PTR getMode =
+                    slot[-1] - reinterpret_cast<ULONG_PTR>(image.base);
+                LONG mode = 0;
+                if (getMode >= image.size || !IsCodeRva(image, getMode) ||
+                    !ReadModeDisplacement(image, getMode, &mode)) {
+                    continue;
+                }
+                const ControllerCode code{getMode, setter.functionRva, setter.interfaceOffset,
+                                          setter.interfaceOffset + mode,
+                                          setter.displacement};
+                if (found && code.getModeRva == result->getModeRva &&
+                    code.setModeRva == result->setModeRva &&
+                    code.interfaceOffset == result->interfaceOffset &&
+                    code.availabilityOffset == result->availabilityOffset) {
+                    continue;
+                }
+                if (!found) *result = code;
+                ++found;
+            }
+        }
+    }
+    return found;
+}
+// [controller-resolver end]
+
+// Windows 10's own controller chooses the mode it starts in; Windows 11's
+// needs the mod for that.
+bool IsWindows11OrNewer() {
+    using RtlGetVersion_t = LONG(NTAPI*)(OSVERSIONINFOW*);
+    const auto rtlGetVersion = reinterpret_cast<RtlGetVersion_t>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion"));
+    OSVERSIONINFOW version{};
+    version.dwOSVersionInfoSize = sizeof(version);
+    return rtlGetVersion && rtlGetVersion(&version) == 0 &&
+           version.dwBuildNumber >= 22000;
+}
+
+ControllerPrivateLayout g_resolvedControllerLayout{};
+
+const ControllerPrivateLayout* ResolveControllerPrivateLayout(HMODULE module) {
+    IMAGE_NT_HEADERS* nt = GetImageNtHeaders(module);
+    CodeImage image;
+    if (!nt || !OpenCodeImage(nt, reinterpret_cast<const BYTE*>(module), &image)) {
+        return nullptr;
+    }
+    const ULONGLONG start = GetTickCount64();
+    ControllerCode code{};
+    const size_t found = ResolveControllerCode(image, &code);
+    Wh_Log(L"[tablet] controller code: %zu match(es) in %llu ms; GetMode +0x%llX, SetMode +0x%llX, interface +0x%llX, mode +0x%llX, availability +0x%llX",
+           found, static_cast<unsigned long long>(GetTickCount64() - start),
+           static_cast<unsigned long long>(code.getModeRva),
+           static_cast<unsigned long long>(code.setModeRva),
+           static_cast<unsigned long long>(code.interfaceOffset),
+           static_cast<unsigned long long>(code.modeOffset),
+           static_cast<unsigned long long>(code.availabilityOffset));
+    if (found != 1) return nullptr;
+
+    ControllerPrivateLayout& layout = g_resolvedControllerLayout;
+    layout.timestamp = nt->FileHeader.TimeDateStamp;
+    layout.imageSize = nt->OptionalHeader.SizeOfImage;
+    ReadCodeViewIdentity(module, &layout.pdbGuid, &layout.pdbAge);
+    layout.getModeRva = code.getModeRva;
+    layout.setModeRva = code.setModeRva;
+    layout.availabilityOffset = code.availabilityOffset - code.interfaceOffset;
+    layout.description = L"read from the controller's code";
+    layout.nativeStartup = IsWindows11OrNewer() &&
+                           code.interfaceOffset == kControllerInterfaceOffset &&
+                           code.modeOffset == kControllerModeOffset;
+    return &layout;
+}
+
 // Loads twinui.dll and recognizes its private controller layout. Mode changes
 // through the public controller interface work on any image; only the private
 // availability write needs a recognized layout.
@@ -4464,6 +4769,9 @@ bool PrepareAndVerifyTwinui() {
     }
 
     g_controllerLayout = FindControllerPrivateLayout(g_twinui);
+    if (!g_controllerLayout) {
+        g_controllerLayout = ResolveControllerPrivateLayout(g_twinui);
+    }
     if (g_controllerLayout) {
         Wh_Log(L"[tablet] controller layout recognized: %s, availability +0x%llX",
                g_controllerLayout->description,
@@ -9472,10 +9780,10 @@ constexpr ptrdiff_t kBackTrackerNotificationsOffset = 0x60;
 constexpr ptrdiff_t kBackTrackerListenerOffset = 0x68;
 constexpr ptrdiff_t kBackTrackerStateOffset = 0x218;
 
-// The offsets come from 26200's twinui: the controller layout with the
-// availability byte at interface+0x250 identifies it.
+// The offsets come from 26200's twinui. These hooks only log, so other builds
+// do without them.
 bool BackTrackerLayoutKnown() {
-    return g_controllerLayout && g_controllerLayout->availabilityOffset == 0x250;
+    return g_twinuiIsValidatedBuild;
 }
 
 int ReadBackTrackerState(void* object) {
