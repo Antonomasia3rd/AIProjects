@@ -1171,6 +1171,7 @@ resolved addresses. Otherwise the Clock flyout fails closed.
 #include <winrt/Windows.UI.Xaml.h>
 #include <winrt/Windows.UI.Xaml.Input.h>
 #include <winrt/Windows.UI.Xaml.Interop.h>
+#include <winrt/Windows.UI.Xaml.Markup.h>
 #include <winrt/Windows.UI.Input.h>
 #include <winrt/Windows.UI.Xaml.Automation.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
@@ -10657,6 +10658,226 @@ void* ResolveOnLoadedBySymbols(HMODULE module) {
     return target;
 }
 
+// View-model properties, read the way Windows' own pages read them.
+//
+// LogonUX's XAML binds to its view models by property name through a type
+// provider inside Windows.UI.Logon.dll. Reading through that same provider
+// needs no address, object offset or interface id, and a property a build
+// doesn't have is reported as missing instead of being read from a wrong
+// place. Every x64 Windows.UI.Logon.dll from Windows 10 1507 to Windows 11
+// 26H1 has the provider (checked in all 266 images Winbindex lists).
+namespace LogonTypes {
+
+namespace Markup = winrt::Windows::UI::Xaml::Markup;
+using winrt::Windows::Foundation::IInspectable;
+
+struct ThreadTypes {
+    DWORD threadId = 0;
+    Markup::IXamlMetadataProvider provider{nullptr};
+    std::map<std::wstring, Markup::IXamlMember> members;
+};
+
+SRWLOCK g_threadTypesLock = SRWLOCK_INIT;
+std::vector<std::shared_ptr<ThreadTypes>> g_threadTypes;
+
+Markup::IXamlMetadataProvider CreateProvider() {
+    HMODULE module = GetModuleHandleW(kTargetModule);
+    using GetFactory_t = HRESULT(WINAPI*)(void* classId, void** factory);
+    auto getFactory = module
+        ? reinterpret_cast<GetFactory_t>(
+              GetProcAddress(module, "DllGetActivationFactory"))
+        : nullptr;
+    if (!getFactory) {
+        return nullptr;
+    }
+
+    const winrt::hstring className(
+        L"LogonUX.logonux_XamlTypeInfo.XamlMetaDataProvider");
+    winrt::Windows::Foundation::IActivationFactory factory{nullptr};
+    if (FAILED(getFactory(
+            winrt::get_abi(className),
+            reinterpret_cast<void**>(winrt::put_abi(factory)))) ||
+        !factory) {
+        return nullptr;
+    }
+    return factory.ActivateInstance<Markup::IXamlMetadataProvider>();
+}
+
+std::shared_ptr<ThreadTypes> CurrentThreadTypes() {
+    const DWORD threadId = GetCurrentThreadId();
+    AcquireSRWLockShared(&g_threadTypesLock);
+    for (const auto& types : g_threadTypes) {
+        if (types->threadId == threadId) {
+            auto found = types;
+            ReleaseSRWLockShared(&g_threadTypesLock);
+            return found;
+        }
+    }
+    ReleaseSRWLockShared(&g_threadTypesLock);
+
+    auto types = std::make_shared<ThreadTypes>();
+    types->threadId = threadId;
+    try {
+        types->provider = CreateProvider();
+    } catch (...) {
+    }
+    if (!types->provider) {
+        ModLog(L"LogonUX type provider unavailable on thread %lu", threadId);
+    }
+    AcquireSRWLockExclusive(&g_threadTypesLock);
+    g_threadTypes.push_back(types);
+    ReleaseSRWLockExclusive(&g_threadTypesLock);
+    return types;
+}
+
+// Thread ids are reused, so a XAML thread that goes away must not leave its
+// provider behind for the next one.
+void ForgetThreadTypes(DWORD threadId) {
+    std::vector<std::shared_ptr<ThreadTypes>> removed;
+    AcquireSRWLockExclusive(&g_threadTypesLock);
+    for (auto it = g_threadTypes.begin(); it != g_threadTypes.end();) {
+        if (!threadId || (*it)->threadId == threadId) {
+            removed.push_back(std::move(*it));
+            it = g_threadTypes.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_threadTypesLock);
+}
+
+Markup::IXamlMember FindMember(std::wstring_view className,
+                               std::wstring_view property) {
+    const auto types = CurrentThreadTypes();
+    if (!types->provider) {
+        return nullptr;
+    }
+
+    std::wstring key(className);
+    key += L'.';
+    key += property;
+    const auto known = types->members.find(key);
+    if (known != types->members.end()) {
+        return known->second;
+    }
+
+    Markup::IXamlMember member{nullptr};
+    if (auto type = types->provider.GetXamlType(winrt::hstring(className))) {
+        member = type.GetMember(winrt::hstring(property));
+    }
+    types->members.emplace(std::move(key), member);
+    return member;
+}
+
+std::wstring ClassName(IInspectable const& object) {
+    if (!object) {
+        return {};
+    }
+    try {
+        const auto name = winrt::get_class_name(object);
+        return std::wstring(name.c_str(), name.size());
+    } catch (...) {
+        return {};
+    }
+}
+
+// The first property of the list that this build's class doesn't have, or null.
+const wchar_t* FirstMissingProperty(
+        const wchar_t* className,
+        std::initializer_list<const wchar_t*> properties) {
+    for (const wchar_t* property : properties) {
+        try {
+            if (FindMember(className, property)) {
+                continue;
+            }
+        } catch (...) {
+        }
+        return property;
+    }
+    return nullptr;
+}
+
+IInspectable Read(IInspectable const& object,
+                  const wchar_t* property,
+                  HRESULT* result = nullptr) {
+    HRESULT hr = E_POINTER;
+    IInspectable value{nullptr};
+    if (object && property) {
+        try {
+            if (auto member = FindMember(ClassName(object), property)) {
+                value = member.GetValue(object);
+                hr = S_OK;
+            } else {
+                hr = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+            }
+        } catch (const winrt::hresult_error& e) {
+            hr = e.code();
+        } catch (...) {
+            hr = E_FAIL;
+        }
+    }
+    if (result) {
+        *result = hr;
+    }
+    return value;
+}
+
+bool ReadBool(IInspectable const& object,
+              const wchar_t* property,
+              bool* value,
+              HRESULT* result = nullptr) {
+    HRESULT hr = S_OK;
+    const auto boxed = Read(object, property, &hr);
+    if (SUCCEEDED(hr)) {
+        hr = DISP_E_TYPEMISMATCH;
+        try {
+            auto propertyValue =
+                boxed.try_as<winrt::Windows::Foundation::IPropertyValue>();
+            if (propertyValue &&
+                propertyValue.Type() ==
+                    winrt::Windows::Foundation::PropertyType::Boolean) {
+                *value = propertyValue.GetBoolean();
+                hr = S_OK;
+            }
+        } catch (...) {
+        }
+    }
+    if (result) {
+        *result = hr;
+    }
+    return SUCCEEDED(hr);
+}
+
+std::wstring ReadString(IInspectable const& object,
+                        const wchar_t* property,
+                        HRESULT* result = nullptr) {
+    HRESULT hr = S_OK;
+    std::wstring value;
+    const auto boxed = Read(object, property, &hr);
+    // A null string is boxed as a null object.
+    if (SUCCEEDED(hr) && boxed) {
+        hr = DISP_E_TYPEMISMATCH;
+        try {
+            auto propertyValue =
+                boxed.try_as<winrt::Windows::Foundation::IPropertyValue>();
+            if (propertyValue &&
+                propertyValue.Type() ==
+                    winrt::Windows::Foundation::PropertyType::String) {
+                const auto text = propertyValue.GetString();
+                value.assign(text.c_str(), text.size());
+                hr = S_OK;
+            }
+        } catch (...) {
+        }
+    }
+    if (result) {
+        *result = hr;
+    }
+    return value;
+}
+
+} // namespace LogonTypes
+
 FrameworkElement FindByName(FrameworkElement root, const wchar_t* name) {
     if (!root) {
         return nullptr;
@@ -14935,6 +15156,7 @@ void HotCleanupOnUiThread() {
     // Weak refs themselves are mod-owned bookkeeping. The actual XAML event
     // handlers and controls above have already been detached on this thread.
     g_batteryPercentText = {};
+    LogonTypes::ForgetThreadTypes(currentThreadId);
 
     QueueHotCleanupFenceOnUiThread();
 }
@@ -15505,79 +15727,34 @@ SessionDetailsMode ParseSessionDetailsMode(PCWSTR value) {
     return SessionDetailsMode::Off;
 }
 
-constexpr wchar_t kTargetModule[] = L"Windows.UI.Logon.dll";
+struct VmProperty {
+    const wchar_t* name;
+};
 
-// Currently verified private UserViewModel ABI build.
-constexpr DWORD kFastTimeDateStamp = 0xF49AD882;
-constexpr DWORD kFastSizeOfImage   = 0x00402000;
+constexpr wchar_t kUserViewModelClass[] = L"LogonUX.UserViewModel";
+constexpr wchar_t kRootViewModelClass[] = L"LogonUX.RootViewModel";
+constexpr wchar_t kRequestViewModelClass[] =
+    L"LogonUX.RequestCredentialEntryViewModel";
 
-// Existing LogonUI Battery/Volume mod's tested fast path for 26200.6584.
+constexpr VmProperty kVmDisplayName{L"DisplayName"};
+constexpr VmProperty kVmEmailAddress{L"EmailAddress"};
+constexpr VmProperty kVmIsDomainNameVisible{L"IsDomainNameVisible"};
+constexpr VmProperty kVmIsEmailAddressVisible{L"IsEmailAddressVisible"};
+constexpr VmProperty kVmIsLoggedIn{L"IsLoggedIn"};
+constexpr VmProperty kVmIsLogonStatusVisible{L"IsLogonStatusVisible"};
+constexpr VmProperty kVmLogonStatus{L"LogonStatus"};
+constexpr VmProperty kVmQualifiedName{L"QualifiedName"};
+constexpr wchar_t kVmSmallUserTileImage[] = L"SmallUserTileImage";
+constexpr wchar_t kVmTileBitmapImage[] = L"BitmapImage";
 
-// Current matching-PDB UserViewModel ABI RVAs.
-// The three status-related RVAs were independently re-confirmed at runtime
-// by v0.2 against the currently loaded DLL.
-constexpr uintptr_t kRvaGetDisplayName          = 0x001112A0;
-constexpr uintptr_t kRvaGetEmailAddress          = 0x00111300;
-constexpr uintptr_t kRvaGetIsDomainNameVisible   = 0x00111420;
-constexpr uintptr_t kRvaGetIsEmailAddressVisible = 0x00111480;
-constexpr uintptr_t kRvaGetIsLoggedIn           = 0x001114E0;
-constexpr uintptr_t kRvaGetIsLogonStatusVisible = 0x00111540;
-constexpr uintptr_t kRvaGetLogonStatus          = 0x00111720;
-constexpr uintptr_t kRvaGetQualifiedName        = 0x00111780;
-constexpr uintptr_t kRvaGetSmallUserTileImage   = 0x00111960;
-
-// The user-list tile image is itself a CredentialCommon::UserTileImageViewModel.
-// These matching-PDB entries let alpha4d read its BitmapImage from the same
-// UserViewModel snapshot as the three visible text lines, eliminating the last
-// native-bound visual that can lag behind a recycled ListViewItemPresenter.
-constexpr uintptr_t kRvaUserTileImageVmPublicIid = 0x00344578;
-constexpr uintptr_t kRvaUserTileImageGetBitmapImage = 0x001026E0;
-
-// Matching PDB interface IIDs and ABI getters used to walk the modern VM chain.
-constexpr uintptr_t kRvaRootViewModelPublicIid       = 0x00342268;
-constexpr uintptr_t kRvaRequestCredentialVmPublicIid = 0x00344878;
-constexpr uintptr_t kRvaUserViewModelPublicIid       = 0x00344AD8;
-
-constexpr uintptr_t kRvaRootGetRequestCredentialsVm  = 0x0010F830;
-constexpr uintptr_t kRvaRequestGetSelectedUserOrV1   = 0x0010EB70;
-constexpr uintptr_t kRvaRequestGetUserAndV1List    = 0x0010EC90;
-
-using GetBoolAbi = HRESULT(__cdecl*)(void* self, unsigned char* value);
-using GetHStringAbi = HRESULT(__cdecl*)(void* self, void** value);
-using GetObjectAbi = HRESULT(__cdecl*)(void* self, void** value);
-
-using WindowsGetStringRawBuffer_t =
-    PCWSTR(WINAPI*)(void* hstring, UINT32* length);
-using WindowsDeleteString_t =
-    HRESULT(WINAPI*)(void* hstring);
-
-GetHStringAbi g_getDisplayName = nullptr;
-GetHStringAbi g_getEmailAddress = nullptr;
-GetBoolAbi g_getIsDomainNameVisible = nullptr;
-GetBoolAbi g_getIsEmailAddressVisible = nullptr;
-GetBoolAbi g_getIsLoggedIn = nullptr;
-GetBoolAbi g_getIsLogonStatusVisible = nullptr;
-GetHStringAbi g_getLogonStatus = nullptr;
-GetHStringAbi g_getQualifiedName = nullptr;
-GetObjectAbi g_getSmallUserTileImage = nullptr;
-GetObjectAbi g_userTileImageGetBitmapImage = nullptr;
-GetObjectAbi g_rootGetRequestCredentialsVm = nullptr;
-GetObjectAbi g_requestGetSelectedUserOrV1 = nullptr;
-GetObjectAbi g_requestGetUserAndV1List = nullptr;
-
-WindowsGetStringRawBuffer_t g_windowsGetStringRawBuffer = nullptr;
-WindowsDeleteString_t g_windowsDeleteString = nullptr;
-
-GUID g_rootViewModelPublicIid{};
-GUID g_requestCredentialVmPublicIid{};
-GUID g_userViewModelPublicIid{};
-GUID g_userTileImageVmPublicIid{};
-bool g_haveVmChainIids = false;
-
+// Whether this build's view models have every property above: unknown until
+// the XAML thread first asks.
+enum class VmSupport : int { Unknown, Ready, Missing };
+std::atomic<VmSupport> g_vmSupport{VmSupport::Unknown};
 std::atomic<bool> g_unloading{false};
 std::atomic<bool> g_enabled{true};
 std::atomic<bool> g_abiReady{false};
-std::atomic<bool> g_transientFeatureValidated{false};
+
 
 bool g_haveLastUserState = false;
 void* g_lastUserVmIdentity = nullptr;
@@ -16565,94 +16742,23 @@ bool GetPeIdentity(
     return true;
 }
 
-bool IsExecutableAddress(void* address) {
-    if (!address) {
-        return false;
-    }
-
-    MEMORY_BASIC_INFORMATION mbi{};
-    if (!VirtualQuery(address, &mbi, sizeof(mbi))) {
-        return false;
-    }
-
-    if (mbi.State != MEM_COMMIT ||
-        (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS))) {
-        return false;
-    }
-
-    const DWORD protect = mbi.Protect & 0xFF;
-    return protect == PAGE_EXECUTE ||
-           protect == PAGE_EXECUTE_READ ||
-           protect == PAGE_EXECUTE_READWRITE ||
-           protect == PAGE_EXECUTE_WRITECOPY;
-}
-
-
-
-void ResolveWinStringApis() {
-    HMODULE module = GetModuleHandleW(L"combase.dll");
-    if (!module) {
-        module = LoadLibraryExW(
-            L"combase.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    }
-
-    if (!module) {
-        ProbeLog(L"WINSTRING combase.dll unavailable error=%lu",
-                 GetLastError());
-        return;
-    }
-
-    g_windowsGetStringRawBuffer =
-        reinterpret_cast<WindowsGetStringRawBuffer_t>(
-            GetProcAddress(module, "WindowsGetStringRawBuffer"));
-    g_windowsDeleteString =
-        reinterpret_cast<WindowsDeleteString_t>(
-            GetProcAddress(module, "WindowsDeleteString"));
-
-    ProbeLog(
-        L"WINSTRING WindowsGetStringRawBuffer=%p WindowsDeleteString=%p",
-        reinterpret_cast<void*>(g_windowsGetStringRawBuffer),
-        reinterpret_cast<void*>(g_windowsDeleteString));
-}
-
-std::wstring CopyAndDeleteHString(void* hstring) {
-    if (!hstring) {
-        return L"";
-    }
-
-    std::wstring result;
-
-    if (g_windowsGetStringRawBuffer) {
-        UINT32 length = 0;
-        PCWSTR raw = g_windowsGetStringRawBuffer(hstring, &length);
-        if (raw) {
-            result.assign(raw, raw + length);
-        }
-    } else {
-        result = L"<WindowsGetStringRawBuffer unavailable>";
-    }
-
-    if (g_windowsDeleteString) {
-        g_windowsDeleteString(hstring);
-    }
-
-    return result;
+winrt::Windows::Foundation::IInspectable BorrowViewModel(void* viewModel) {
+    winrt::Windows::Foundation::IInspectable object{nullptr};
+    winrt::copy_from_abi(object, viewModel);
+    return object;
 }
 
 std::wstring ReadStringProperty(
-    GetHStringAbi getter,
+    VmProperty property,
     void* userVm,
     HRESULT* hrOut = nullptr) {
 
-    if (!getter || !userVm) {
-        if (hrOut) {
-            *hrOut = E_POINTER;
-        }
-        return L"<unavailable>";
-    }
-
-    void* hstring = nullptr;
-    HRESULT hr = getter(userVm, &hstring);
+    HRESULT hr = E_POINTER;
+    std::wstring value =
+        userVm
+            ? LogonTypes::ReadString(
+                  BorrowViewModel(userVm), property.name, &hr)
+            : std::wstring{};
 
     if (hrOut) {
         *hrOut = hr;
@@ -16666,23 +16772,20 @@ std::wstring ReadStringProperty(
         return buffer;
     }
 
-    return CopyAndDeleteHString(hstring);
+    return value;
 }
 
 int ReadBoolProperty(
-    GetBoolAbi getter,
+    VmProperty property,
     void* userVm,
     HRESULT* hrOut = nullptr) {
 
-    if (!getter || !userVm) {
-        if (hrOut) {
-            *hrOut = E_POINTER;
-        }
-        return -1;
+    HRESULT hr = E_POINTER;
+    bool value = false;
+    if (userVm) {
+        LogonTypes::ReadBool(
+            BorrowViewModel(userVm), property.name, &value, &hr);
     }
-
-    unsigned char value = 0;
-    HRESULT hr = getter(userVm, &value);
 
     if (hrOut) {
         *hrOut = hr;
@@ -16695,73 +16798,74 @@ Media::Imaging::BitmapImage ReadSmallUserTileBitmapImage(
     void* userVm,
     HRESULT* hrOut = nullptr) {
 
-    if (hrOut) {
-        *hrOut = E_FAIL;
-    }
-
-    if (!userVm ||
-        !g_getSmallUserTileImage ||
-        !g_userTileImageGetBitmapImage) {
-        if (hrOut) {
-            *hrOut = E_POINTER;
+    HRESULT hr = E_POINTER;
+    Media::Imaging::BitmapImage bitmap{nullptr};
+    if (userVm) {
+        const auto tile = LogonTypes::Read(
+            BorrowViewModel(userVm), kVmSmallUserTileImage, &hr);
+        if (tile) {
+            // CredentialCommon.UserTileImageViewModel, or LogonUX's own class
+            // of that name on Windows 10 1507 and 1511.
+            const auto image =
+                LogonTypes::Read(tile, kVmTileBitmapImage, &hr);
+            if (image) {
+                bitmap = image.try_as<Media::Imaging::BitmapImage>();
+            }
         }
-        return nullptr;
     }
-
-    void* tileObject = nullptr;
-    HRESULT hr =
-        g_getSmallUserTileImage(
-            userVm,
-            &tileObject);
-
-    if (FAILED(hr) || !tileObject) {
-        if (hrOut) {
-            *hrOut = hr;
-        }
-        return nullptr;
-    }
-
-    void* tileVm = nullptr;
-    hr = reinterpret_cast<IUnknown*>(
-             tileObject)->QueryInterface(
-                 g_userTileImageVmPublicIid,
-                 &tileVm);
-
-    reinterpret_cast<IUnknown*>(
-        tileObject)->Release();
-    tileObject = nullptr;
-
-    if (FAILED(hr) || !tileVm) {
-        if (hrOut) {
-            *hrOut = hr;
-        }
-        return nullptr;
-    }
-
-    void* bitmapRaw = nullptr;
-    hr = g_userTileImageGetBitmapImage(
-        tileVm,
-        &bitmapRaw);
-
-    reinterpret_cast<IUnknown*>(
-        tileVm)->Release();
-    tileVm = nullptr;
 
     if (hrOut) {
         *hrOut = hr;
     }
-
-    if (FAILED(hr) || !bitmapRaw) {
-        return nullptr;
-    }
-
-    // ABI getter returns the default BitmapImage interface with an owning
-    // reference. Hand that reference directly to the projected object.
-    return Media::Imaging::BitmapImage(
-        bitmapRaw,
-        winrt::take_ownership_from_abi);
+    return bitmap;
 }
 
+// Called on the XAML thread. Nothing is read from a view model before this
+// build is known to have every property the module uses.
+bool EnsureVmSupport() {
+    const VmSupport known = g_vmSupport.load(std::memory_order_acquire);
+    if (known != VmSupport::Unknown) {
+        return known == VmSupport::Ready;
+    }
+
+    const wchar_t* missingClass = kUserViewModelClass;
+    const wchar_t* missing = LogonTypes::FirstMissingProperty(
+        kUserViewModelClass,
+        {kVmDisplayName.name, kVmEmailAddress.name,
+         kVmIsDomainNameVisible.name, kVmIsEmailAddressVisible.name,
+         kVmIsLoggedIn.name, kVmIsLogonStatusVisible.name,
+         kVmLogonStatus.name, kVmQualifiedName.name, kVmSmallUserTileImage});
+    if (!missing) {
+        missingClass = kRootViewModelClass;
+        missing = LogonTypes::FirstMissingProperty(
+            kRootViewModelClass, {L"RequestCredentialsViewModel"});
+    }
+    if (!missing) {
+        missingClass = kRequestViewModelClass;
+        missing = LogonTypes::FirstMissingProperty(
+            kRequestViewModelClass,
+            {L"UserAndV1OrPLAPCredentialList",
+             L"SelectedUserOrV1OrPLAPCredential"});
+    }
+
+    if (missing) {
+        ProbeLog(
+            L"VM this Windows.UI.Logon.dll has no %s.%s; user-list tweaks stay off",
+            missingClass, missing);
+    } else {
+        ProbeLog(
+            L"VM every needed view-model property is available by name");
+    }
+    g_vmSupport.store(
+        missing ? VmSupport::Missing : VmSupport::Ready,
+        std::memory_order_release);
+    return !missing;
+}
+
+bool IsUserViewModel(
+    winrt::Windows::Foundation::IInspectable const& object) {
+    return LogonTypes::ClassName(object) == kUserViewModelClass;
+}
 std::wstring SafeClassName(
     winrt::Windows::Foundation::IInspectable const& object) {
 
@@ -16807,20 +16911,6 @@ FrameworkElement FindVisualRoot(FrameworkElement element) {
     return current;
 }
 
-std::wstring RuntimeClassNameFromUnknown(IUnknown* object) {
-    if (!object) {
-        return L"<null>";
-    }
-
-    try {
-        winrt::Windows::Foundation::IInspectable inspectable{nullptr};
-        winrt::copy_from_abi(inspectable, object);
-        return SafeClassName(inspectable);
-    } catch (...) {
-        return L"<class-name-error>";
-    }
-}
-
 void LogUserViewModel(void* userVm, const wchar_t* source) {
     if (!userVm) {
         ProbeLog(L"USERVM source=%s iface=<null>",
@@ -16835,25 +16925,25 @@ void LogUserViewModel(void* userVm, const wchar_t* source) {
 
     const std::wstring displayName =
         ReadStringProperty(
-            g_getDisplayName,
+            kVmDisplayName,
             userVm,
             &displayNameHr);
 
     const int loggedIn =
         ReadBoolProperty(
-            g_getIsLoggedIn,
+            kVmIsLoggedIn,
             userVm,
             &loggedInHr);
 
     const int visible =
         ReadBoolProperty(
-            g_getIsLogonStatusVisible,
+            kVmIsLogonStatusVisible,
             userVm,
             &visibleHr);
 
     const std::wstring status =
         ReadStringProperty(
-            g_getLogonStatus,
+            kVmLogonStatus,
             userVm,
             &statusHr);
 
@@ -18472,42 +18562,28 @@ void LogWtsSnapshot(
     }
 }
 
-void ProbeUserList(void* requestVm) {
-    if (!requestVm || !g_requestGetUserAndV1List) {
+void ProbeUserList(
+    winrt::Windows::Foundation::IInspectable const& requestVm) {
+    if (!requestVm) {
         return;
     }
 
-    void* listObject = nullptr;
-    HRESULT listHr =
-        g_requestGetUserAndV1List(
-            requestVm,
-            &listObject);
+    HRESULT listHr = E_FAIL;
+    const auto listInspectable = LogonTypes::Read(
+        requestVm, L"UserAndV1OrPLAPCredentialList", &listHr);
 
-    if (FAILED(listHr) || !listObject) {
+    if (FAILED(listHr) || !listInspectable) {
         ProbeLog(
-            L"USERLIST getter hr=0x%08X object=%p",
+            L"USERLIST property hr=0x%08X object=%p",
             static_cast<unsigned>(listHr),
-            listObject);
-
-        if (listObject) {
-            reinterpret_cast<IUnknown*>(listObject)->Release();
-        }
+            winrt::get_abi(listInspectable));
         return;
     }
 
     try {
-        winrt::Windows::Foundation::IInspectable listInspectable{nullptr};
-        winrt::copy_from_abi(
-            listInspectable,
-            listObject);
-
-        reinterpret_cast<IUnknown*>(listObject)->Release();
-        listObject = nullptr;
-
         auto vector =
             listInspectable.try_as<
                 winrt::Windows::UI::Xaml::Interop::IBindableVector>();
-
         if (!vector) {
             ProbeLog(
                 L"USERLIST object class=\"%s\" does not QI as IBindableVector",
@@ -18555,27 +18631,18 @@ void ProbeUserList(void* requestVm) {
                 continue;
             }
 
-            void* userVm = nullptr;
-            auto raw =
-                reinterpret_cast<IUnknown*>(
-                    winrt::get_abi(item));
-
-            HRESULT qiHr =
-                raw->QueryInterface(
-                    g_userViewModelPublicIid,
-                    &userVm);
-
             const std::wstring itemClass =
                 SafeClassName(item);
 
-            if (FAILED(qiHr) || !userVm) {
+            if (itemClass != kUserViewModelClass) {
                 ProbeLog(
-                    L"USERLIST_ITEM index=%u class=\"%s\" userVM_QI=0x%08X",
+                    L"USERLIST_ITEM index=%u class=\"%s\" is not a user",
                     i,
-                    itemClass.c_str(),
-                    static_cast<unsigned>(qiHr));
+                    itemClass.c_str());
                 continue;
             }
+
+            void* userVm = winrt::get_abi(item);
 
             HRESULT displayNameHr = E_FAIL;
             HRESULT qualifiedNameHr = E_FAIL;
@@ -18586,27 +18653,27 @@ void ProbeUserList(void* requestVm) {
             UserListState state{};
             state.displayName =
                 ReadStringProperty(
-                    g_getDisplayName,
+                    kVmDisplayName,
                     userVm,
                     &displayNameHr);
             state.qualifiedName =
                 ReadStringProperty(
-                    g_getQualifiedName,
+                    kVmQualifiedName,
                     userVm,
                     &qualifiedNameHr);
             state.loggedIn =
                 ReadBoolProperty(
-                    g_getIsLoggedIn,
+                    kVmIsLoggedIn,
                     userVm,
                     &loggedInHr);
             state.visible =
                 ReadBoolProperty(
-                    g_getIsLogonStatusVisible,
+                    kVmIsLogonStatusVisible,
                     userVm,
                     &visibleHr);
             state.status =
                 ReadStringProperty(
-                    g_getLogonStatus,
+                    kVmLogonStatus,
                     userVm,
                     &statusHr);
 
@@ -18711,7 +18778,6 @@ void ProbeUserList(void* requestVm) {
             }
 
             currentStates.push_back(std::move(state));
-            reinterpret_cast<IUnknown*>(userVm)->Release();
         }
 
         g_lastUserListStates = std::move(currentStates);
@@ -18723,10 +18789,6 @@ void ProbeUserList(void* requestVm) {
     } catch (...) {
         ProbeLog(
             L"USERLIST non-WinRT exception");
-    }
-
-    if (listObject) {
-        reinterpret_cast<IUnknown*>(listObject)->Release();
     }
 }
 
@@ -18976,31 +19038,21 @@ bool TryGetUserViewModelFromDataContext(
     *userVmOut = nullptr;
 
     if (!element ||
-        !g_haveVmChainIids) {
+        !EnsureVmSupport()) {
         return false;
     }
 
     try {
-        auto dataContext =
+        winrt::Windows::Foundation::IInspectable dataContext =
             element.DataContext();
 
-        if (!dataContext) {
+        if (!IsUserViewModel(dataContext)) {
             return false;
         }
 
-        auto raw =
-            reinterpret_cast<IUnknown*>(
-                winrt::get_abi(dataContext));
-
-        if (!raw) {
-            return false;
-        }
-
-        return SUCCEEDED(
-                   raw->QueryInterface(
-                       g_userViewModelPublicIid,
-                       userVmOut)) &&
-               *userVmOut;
+        // The caller releases it.
+        *userVmOut = winrt::detach_abi(dataContext);
+        return true;
     } catch (...) {
         return false;
     }
@@ -20769,49 +20821,49 @@ bool TryRestoreRemoteStatusInPresenter(
 
     const std::wstring displayName =
         ReadStringProperty(
-            g_getDisplayName,
+            kVmDisplayName,
             userVm,
             &displayNameHr);
 
     const std::wstring qualifiedName =
         ReadStringProperty(
-            g_getQualifiedName,
+            kVmQualifiedName,
             userVm,
             &qualifiedNameHr);
 
     const std::wstring emailAddress =
         ReadStringProperty(
-            g_getEmailAddress,
+            kVmEmailAddress,
             userVm,
             &emailAddressHr);
 
     const std::wstring builtInStatus =
         ReadStringProperty(
-            g_getLogonStatus,
+            kVmLogonStatus,
             userVm,
             &logonStatusHr);
 
     const int loggedIn =
         ReadBoolProperty(
-            g_getIsLoggedIn,
+            kVmIsLoggedIn,
             userVm,
             &loggedInHr);
 
     const int statusVisible =
         ReadBoolProperty(
-            g_getIsLogonStatusVisible,
+            kVmIsLogonStatusVisible,
             userVm,
             &statusVisibleHr);
 
     const int domainVisible =
         ReadBoolProperty(
-            g_getIsDomainNameVisible,
+            kVmIsDomainNameVisible,
             userVm,
             &domainVisibleHr);
 
     const int emailVisible =
         ReadBoolProperty(
-            g_getIsEmailAddressVisible,
+            kVmIsEmailAddressVisible,
             userVm,
             &emailVisibleHr);
 
@@ -22551,7 +22603,7 @@ FastTransientApplyStats ApplyFastNativeTransientStatus(
         HRESULT qualifiedNameHr = E_FAIL;
         const std::wstring qualifiedName =
             ReadStringProperty(
-                g_getQualifiedName,
+                kVmQualifiedName,
                 userVm,
                 &qualifiedNameHr);
         reinterpret_cast<IUnknown*>(
@@ -22724,7 +22776,7 @@ void CaptureVmCorrelationOnUiThread() {
     if (!g_vmStateCorrelationEnabled.load(std::memory_order_acquire) ||
         g_unloading.load(std::memory_order_acquire) ||
         !g_abiReady.load(std::memory_order_acquire) ||
-        !g_haveVmChainIids) return;
+        !EnsureVmSupport()) return;
     const unsigned reasons = g_vmCorrelationSourceMask.exchange(
         0, std::memory_order_acq_rel);
     const unsigned requests = g_vmCorrelationRequests.exchange(
@@ -22755,20 +22807,18 @@ void CaptureVmCorrelationOnUiThread() {
         if (!reg->active.load(std::memory_order_acquire)) continue;
         auto notify = reg->model.get();
         if (!notify) { ++failed; continue; }
-        void* vm = nullptr;
-        auto* raw = reinterpret_cast<IUnknown*>(winrt::get_abi(notify));
-        if (!raw || FAILED(raw->QueryInterface(g_userViewModelPublicIid, &vm)) ||
-            !vm) { ++failed; continue; }
+        winrt::Windows::Foundation::IInspectable model =
+            notify.try_as<winrt::Windows::Foundation::IInspectable>();
+        if (!IsUserViewModel(model)) { ++failed; continue; }
+        void* vm = winrt::get_abi(model);
         HRESULT loginHr = E_FAIL, visibleHr = E_FAIL,
                 domainHr = E_FAIL, statusHr = E_FAIL;
-        const int loggedIn = ReadBoolProperty(g_getIsLoggedIn, vm, &loginHr);
+        const int loggedIn = ReadBoolProperty(kVmIsLoggedIn, vm, &loginHr);
         const int visible = ReadBoolProperty(
-            g_getIsLogonStatusVisible, vm, &visibleHr);
+            kVmIsLogonStatusVisible, vm, &visibleHr);
         const int domainVisible = ReadBoolProperty(
-            g_getIsDomainNameVisible, vm, &domainHr);
-        std::wstring status = ReadStringProperty(g_getLogonStatus, vm, &statusHr);
-        reinterpret_cast<IUnknown*>(vm)->Release();
-        vm = nullptr;
+            kVmIsDomainNameVisible, vm, &domainHr);
+        std::wstring status = ReadStringProperty(kVmLogonStatus, vm, &statusHr);
         if (status.size() > 160) status.resize(160);
         for (auto& ch : status) {
             if (ch == L'\r' || ch == L'\n' || ch == L'\t') ch = L' ';
@@ -25284,7 +25334,7 @@ unsigned CleanupPatchedRowsRecursive(
 
                         nativeDomainVisible =
                             ReadBoolProperty(
-                                g_getIsDomainNameVisible,
+                                kVmIsDomainNameVisible,
                                 userVm,
                                 &nativeDomainVisibleHr);
 
@@ -25399,123 +25449,47 @@ bool CleanupCurrentXamlWindowOnUiThread() {
 
 
 bool ProbeRootViewModelObject(
-    IUnknown* rootUnknown,
+    winrt::Windows::Foundation::IInspectable const& root,
     const wchar_t* source) {
 
-    if (!rootUnknown ||
-        !g_haveVmChainIids ||
-        !g_rootGetRequestCredentialsVm ||
-        !g_requestGetSelectedUserOrV1) {
+    if (LogonTypes::ClassName(root) != kRootViewModelClass ||
+        !EnsureVmSupport()) {
         return false;
     }
 
-    void* rootVm = nullptr;
-    HRESULT rootQiHr =
-        rootUnknown->QueryInterface(
-            g_rootViewModelPublicIid,
-            &rootVm);
-
-    if (FAILED(rootQiHr) || !rootVm) {
-        return false;
-    }
+    HRESULT requestHr = E_FAIL;
+    const auto request = LogonTypes::Read(
+        root, L"RequestCredentialsViewModel", &requestHr);
 
     ProbeLog(
-        L"CHAIN source=%s RootViewModel QI ok iface=%p",
+        L"CHAIN source=%s Root.RequestCredentialsViewModel hr=0x%08X class=\"%s\"",
         source ? source : L"<unknown>",
-        rootVm);
+        static_cast<unsigned>(requestHr),
+        SafeClassName(request).c_str());
 
-    void* requestVmObject = nullptr;
-    HRESULT requestGetHr =
-        g_rootGetRequestCredentialsVm(
-            rootVm,
-            &requestVmObject);
-
-    reinterpret_cast<IUnknown*>(rootVm)->Release();
-    rootVm = nullptr;
-
-    ProbeLog(
-        L"CHAIN Root.RequestCredentialsViewModel hr=0x%08X object=%p class=\"%s\"",
-        static_cast<unsigned>(requestGetHr),
-        requestVmObject,
-        RuntimeClassNameFromUnknown(
-            reinterpret_cast<IUnknown*>(requestVmObject)).c_str());
-
-    if (FAILED(requestGetHr) || !requestVmObject) {
-        if (requestVmObject) {
-            reinterpret_cast<IUnknown*>(requestVmObject)->Release();
-        }
+    if (LogonTypes::ClassName(request) != kRequestViewModelClass) {
         return true;
     }
 
-    void* requestVm = nullptr;
-    HRESULT requestQiHr =
-        reinterpret_cast<IUnknown*>(requestVmObject)->QueryInterface(
-            g_requestCredentialVmPublicIid,
-            &requestVm);
+    ProbeUserList(request);
 
-    reinterpret_cast<IUnknown*>(requestVmObject)->Release();
-    requestVmObject = nullptr;
+    HRESULT selectedHr = E_FAIL;
+    const auto selected = LogonTypes::Read(
+        request, L"SelectedUserOrV1OrPLAPCredential", &selectedHr);
 
     ProbeLog(
-        L"CHAIN RequestCredentialEntryViewModel QI hr=0x%08X iface=%p",
-        static_cast<unsigned>(requestQiHr),
-        requestVm);
-
-    if (FAILED(requestQiHr) || !requestVm) {
-        return true;
-    }
-
-    ProbeUserList(requestVm);
-
-    void* selectedObject = nullptr;
-    HRESULT selectedHr =
-        g_requestGetSelectedUserOrV1(
-            requestVm,
-            &selectedObject);
-
-    reinterpret_cast<IUnknown*>(requestVm)->Release();
-    requestVm = nullptr;
-
-    ProbeLog(
-        L"CHAIN Request.SelectedUserOrV1OrPLAPCredential hr=0x%08X object=%p class=\"%s\"",
+        L"CHAIN Request.SelectedUserOrV1OrPLAPCredential hr=0x%08X class=\"%s\"",
         static_cast<unsigned>(selectedHr),
-        selectedObject,
-        RuntimeClassNameFromUnknown(
-            reinterpret_cast<IUnknown*>(selectedObject)).c_str());
+        SafeClassName(selected).c_str());
 
-    if (FAILED(selectedHr) || !selectedObject) {
-        if (selectedObject) {
-            reinterpret_cast<IUnknown*>(selectedObject)->Release();
-        }
-        return true;
-    }
-
-    void* userVm = nullptr;
-    HRESULT userQiHr =
-        reinterpret_cast<IUnknown*>(selectedObject)->QueryInterface(
-            g_userViewModelPublicIid,
-            &userVm);
-
-    ProbeLog(
-        L"CHAIN selected object -> IUserViewModelPublicNonVirtuals QI hr=0x%08X iface=%p",
-        static_cast<unsigned>(userQiHr),
-        userVm);
-
-    if (SUCCEEDED(userQiHr) && userVm) {
+    if (IsUserViewModel(selected)) {
         LogUserViewModel(
-            userVm,
+            winrt::get_abi(selected),
             L"Root.RequestCredentials.SelectedUserOrV1OrPLAPCredential");
-
-        reinterpret_cast<IUnknown*>(userVm)->Release();
-        userVm = nullptr;
     }
-
-    reinterpret_cast<IUnknown*>(selectedObject)->Release();
-    selectedObject = nullptr;
 
     return true;
 }
-
 bool ProbeRootViewModelFromTree(
     FrameworkElement const& element,
     int depth) {
@@ -25529,13 +25503,8 @@ bool ProbeRootViewModelFromTree(
             element.DataContext();
 
         if (dataContext) {
-            auto raw =
-                reinterpret_cast<IUnknown*>(
-                    winrt::get_abi(dataContext));
-
-            if (raw &&
-                ProbeRootViewModelObject(
-                    raw,
+            if (ProbeRootViewModelObject(
+                    dataContext,
                     L"XAML DataContext")) {
 
                 std::wstring elementName;
@@ -26314,227 +26283,6 @@ void ProbeCurrentVisualTree(void* sender) {
 
 
 
-bool PrepareInternalAbiTargets(HMODULE module) {
-    if (!module) {
-        return false;
-    }
-
-    DWORD timestamp = 0;
-    DWORD sizeOfImage = 0;
-
-    if (!GetPeIdentity(
-            module,
-            &timestamp,
-            &sizeOfImage)) {
-        return false;
-    }
-
-    if (timestamp != kFastTimeDateStamp ||
-        sizeOfImage != kFastSizeOfImage) {
-
-        ProbeLog(
-            L"User-list module currently knows the private UserViewModel IID/getter table for "
-            L"TimeDateStamp=0x%08X SizeOfImage=0x%08X; got 0x%08X/0x%08X",
-            kFastTimeDateStamp,
-            kFastSizeOfImage,
-            timestamp,
-            sizeOfImage);
-        return false;
-    }
-
-    auto base =
-        reinterpret_cast<BYTE*>(module);
-
-    g_getDisplayName =
-        reinterpret_cast<GetHStringAbi>(
-            base + kRvaGetDisplayName);
-    g_getEmailAddress =
-        reinterpret_cast<GetHStringAbi>(
-            base + kRvaGetEmailAddress);
-    g_getIsDomainNameVisible =
-        reinterpret_cast<GetBoolAbi>(
-            base + kRvaGetIsDomainNameVisible);
-    g_getIsEmailAddressVisible =
-        reinterpret_cast<GetBoolAbi>(
-            base + kRvaGetIsEmailAddressVisible);
-    g_getIsLoggedIn =
-        reinterpret_cast<GetBoolAbi>(
-            base + kRvaGetIsLoggedIn);
-    g_getIsLogonStatusVisible =
-        reinterpret_cast<GetBoolAbi>(
-            base + kRvaGetIsLogonStatusVisible);
-    g_getLogonStatus =
-        reinterpret_cast<GetHStringAbi>(
-            base + kRvaGetLogonStatus);
-    g_getQualifiedName =
-        reinterpret_cast<GetHStringAbi>(
-            base + kRvaGetQualifiedName);
-    g_getSmallUserTileImage =
-        reinterpret_cast<GetObjectAbi>(
-            base + kRvaGetSmallUserTileImage);
-    g_userTileImageGetBitmapImage =
-        reinterpret_cast<GetObjectAbi>(
-            base + kRvaUserTileImageGetBitmapImage);
-    g_rootGetRequestCredentialsVm =
-        reinterpret_cast<GetObjectAbi>(
-            base + kRvaRootGetRequestCredentialsVm);
-    g_requestGetSelectedUserOrV1 =
-        reinterpret_cast<GetObjectAbi>(
-            base + kRvaRequestGetSelectedUserOrV1);
-    g_requestGetUserAndV1List =
-        reinterpret_cast<GetObjectAbi>(
-            base + kRvaRequestGetUserAndV1List);
-
-    if (!IsExecutableAddress(
-            reinterpret_cast<void*>(g_getDisplayName)) ||
-        !IsExecutableAddress(
-            reinterpret_cast<void*>(g_getEmailAddress)) ||
-        !IsExecutableAddress(
-            reinterpret_cast<void*>(g_getIsDomainNameVisible)) ||
-        !IsExecutableAddress(
-            reinterpret_cast<void*>(g_getIsEmailAddressVisible)) ||
-        !IsExecutableAddress(
-            reinterpret_cast<void*>(g_getIsLoggedIn)) ||
-        !IsExecutableAddress(
-            reinterpret_cast<void*>(g_getIsLogonStatusVisible)) ||
-        !IsExecutableAddress(
-            reinterpret_cast<void*>(g_getLogonStatus)) ||
-        !IsExecutableAddress(
-            reinterpret_cast<void*>(g_getQualifiedName)) ||
-        !IsExecutableAddress(
-            reinterpret_cast<void*>(g_getSmallUserTileImage)) ||
-        !IsExecutableAddress(
-            reinterpret_cast<void*>(g_userTileImageGetBitmapImage)) ||
-        !IsExecutableAddress(
-            reinterpret_cast<void*>(g_rootGetRequestCredentialsVm)) ||
-        !IsExecutableAddress(
-            reinterpret_cast<void*>(g_requestGetSelectedUserOrV1)) ||
-        !IsExecutableAddress(
-            reinterpret_cast<void*>(g_requestGetUserAndV1List))) {
-
-        ProbeLog(
-            L"ABI getter executable-page validation failed");
-        return false;
-    }
-
-    auto ReadGuidAt = [&](uintptr_t rva, GUID* outGuid) -> bool {
-        if (!outGuid) {
-            return false;
-        }
-
-        const GUID* iid =
-            reinterpret_cast<const GUID*>(
-                base + rva);
-
-        MEMORY_BASIC_INFORMATION mbi{};
-        if (!VirtualQuery(
-                iid,
-                &mbi,
-                sizeof(mbi)) ||
-            mbi.State != MEM_COMMIT ||
-            (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS))) {
-
-            return false;
-        }
-
-        *outGuid = *iid;
-
-        const GUID zeroGuid{};
-        return !IsEqualGUID(
-            *outGuid,
-            zeroGuid);
-    };
-
-    if (!ReadGuidAt(
-            kRvaRootViewModelPublicIid,
-            &g_rootViewModelPublicIid) ||
-        !ReadGuidAt(
-            kRvaRequestCredentialVmPublicIid,
-            &g_requestCredentialVmPublicIid) ||
-        !ReadGuidAt(
-            kRvaUserViewModelPublicIid,
-            &g_userViewModelPublicIid) ||
-        !ReadGuidAt(
-            kRvaUserTileImageVmPublicIid,
-            &g_userTileImageVmPublicIid)) {
-
-        ProbeLog(
-            L"ABI one or more VM-chain IID reads failed");
-        return false;
-    }
-
-    g_haveVmChainIids = true;
-
-    wchar_t rootIidText[64]{};
-    wchar_t requestIidText[64]{};
-    wchar_t userIidText[64]{};
-    wchar_t userTileIidText[64]{};
-
-    StringFromGUID2(
-        g_rootViewModelPublicIid,
-        rootIidText,
-        _countof(rootIidText));
-    StringFromGUID2(
-        g_requestCredentialVmPublicIid,
-        requestIidText,
-        _countof(requestIidText));
-    StringFromGUID2(
-        g_userViewModelPublicIid,
-        userIidText,
-        _countof(userIidText));
-    StringFromGUID2(
-        g_userTileImageVmPublicIid,
-        userTileIidText,
-        _countof(userTileIidText));
-
-    ProbeLog(
-        L"ABI VM chain ready RootIID=%s RequestIID=%s UserIID=%s UserTileIID=%s",
-        rootIidText,
-        requestIidText,
-        userIidText,
-        userTileIidText);
-
-    ProbeLog(
-        L"ABI getters Root.RequestCredentials=0x%llX "
-        L"Request.SelectedUserOrV1=0x%llX Request.UserAndV1List=0x%llX "
-        L"DisplayName=0x%llX EmailAddress=0x%llX "
-        L"IsDomainNameVisible=0x%llX IsEmailAddressVisible=0x%llX "
-        L"QualifiedName=0x%llX IsLoggedIn=0x%llX "
-        L"IsLogonStatusVisible=0x%llX LogonStatus=0x%llX "
-        L"SmallUserTileImage=0x%llX Tile.BitmapImage=0x%llX",
-        static_cast<unsigned long long>(
-            kRvaRootGetRequestCredentialsVm),
-        static_cast<unsigned long long>(
-            kRvaRequestGetSelectedUserOrV1),
-        static_cast<unsigned long long>(
-            kRvaRequestGetUserAndV1List),
-        static_cast<unsigned long long>(
-            kRvaGetDisplayName),
-        static_cast<unsigned long long>(
-            kRvaGetEmailAddress),
-        static_cast<unsigned long long>(
-            kRvaGetIsDomainNameVisible),
-        static_cast<unsigned long long>(
-            kRvaGetIsEmailAddressVisible),
-        static_cast<unsigned long long>(
-            kRvaGetQualifiedName),
-        static_cast<unsigned long long>(
-            kRvaGetIsLoggedIn),
-        static_cast<unsigned long long>(
-            kRvaGetIsLogonStatusVisible),
-        static_cast<unsigned long long>(
-            kRvaGetLogonStatus),
-        static_cast<unsigned long long>(
-            kRvaGetSmallUserTileImage),
-        static_cast<unsigned long long>(
-            kRvaUserTileImageGetBitmapImage));
-
-    return true;
-}
-
-
-
-
 bool EnsurePrivateProcessWindowClass(
     const wchar_t* className,
     WNDPROC wndProc) {
@@ -26865,32 +26613,19 @@ DWORD WINAPI WorkerThreadProc(void*) {
             module, timestamp, sizeOfImage);
     }
 
-    const bool transientValidated =
-        havePeIdentity &&
-        timestamp == kFastTimeDateStamp &&
-        sizeOfImage == kFastSizeOfImage;
-    g_transientFeatureValidated.store(
-        transientValidated,
-        std::memory_order_release);
-
-    if (transientValidated &&
-        g_showNativeTransientStatus.load(
-            std::memory_order_acquire)) {
-        if (!InitializeTransientBridge()) {
-            ProbeLog(
-                L"TRANSIENT_BRIDGE unavailable; exact native transient override will fail closed while steady-state status behavior remains active");
-        }
-    } else if (g_showNativeTransientStatus.load(
-                   std::memory_order_acquire)) {
+    // The observer itself requires Windows' own StatusMessage text block inside
+    // one of the two message controls, bound to a DisplayMessageViewModel, so
+    // a build without them simply has nothing to observe.
+    if (g_showNativeTransientStatus.load(
+            std::memory_order_acquire) &&
+        !InitializeTransientBridge()) {
         ProbeLog(
-            L"TRANSIENT_BRIDGE exact-native observer disabled: Windows.UI.Logon.dll identity is not the validated 0x%08X/0x%08X image",
-            kFastTimeDateStamp,
-            kFastSizeOfImage);
+            L"TRANSIENT_BRIDGE unavailable; exact native transient override will fail closed while steady-state status behavior remains active");
     }
 
-    if (!PrepareInternalAbiTargets(module)) {
+    if (!GetProcAddress(module, "DllGetActivationFactory")) {
         ProbeLog(
-            L"WORKER private UserViewModel ABI setup failed; user-list tweaks disabled while other LogonUI Tweaks features remain active");
+            L"WORKER this Windows.UI.Logon.dll has no activation factory export; user-list tweaks disabled while other LogonUI Tweaks features remain active");
         return 0;
     }
 
@@ -26900,7 +26635,7 @@ DWORD WINAPI WorkerThreadProc(void*) {
         CreateSessionNotificationWindowOnWorkerThread();
 
     ProbeLog(
-        L"WORKER private ABI ready via shared SystemProvider hook; update mode=%s",
+        L"WORKER ready via shared SystemProvider hook; update mode=%s",
         haveSessionNotifications
             ? L"event-driven WTS session notifications"
             : L"periodic safety refresh fallback");
@@ -27548,9 +27283,7 @@ BOOL Initialize() {
     g_unloading.store(
         false,
         std::memory_order_release);
-    g_transientFeatureValidated.store(
-        false,
-        std::memory_order_release);
+    g_vmSupport.store(VmSupport::Unknown, std::memory_order_release);
 
     LoadSettings();
 
@@ -27586,7 +27319,6 @@ BOOL Initialize() {
             SM_REMOTESESSION),
         WTSGetActiveConsoleSessionId());
 
-    ResolveWinStringApis();
 
     g_stopEvent =
         CreateEventW(
@@ -27773,9 +27505,6 @@ void Uninitialize() {
         0,
         std::memory_order_release);
 
-    g_transientFeatureValidated.store(
-        false,
-        std::memory_order_release);
     ShutdownTransientBridge();
 
     UnregisterPrivateProcessWindowClass(
@@ -28136,6 +27865,8 @@ void Wh_ModUninit() {
         CloseHandle(g_stopEvent);
         g_stopEvent = nullptr;
     }
+
+    LogonTypes::ForgetThreadTypes(0);
 
     ReleaseLegacyBatteryResourceDll();
     g_legacyBatteryThemeReady.store(false, std::memory_order_release);
