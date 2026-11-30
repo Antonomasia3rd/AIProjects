@@ -2,7 +2,7 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.5.15
+// @version         0.5.16
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
@@ -17,6 +17,12 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.5.16: "Show all notification icons" in the taskbar's Tablet Mode menu
+works on 24H2 and later with ExplorerPatcher. Choosing it did nothing: the
+menu hands the item to Windows' own taskbar code, which no longer knows it,
+while ExplorerPatcher's handler waits for the command message that code used
+to act on. The mod sends that message when the item had no effect.
 
 v0.5.15: The mod works on Windows 11 21H2 to 26H1 instead of a few exact
 images. What it knows about Windows' code is now read from that code, the way
@@ -7134,6 +7140,41 @@ HMENU __cdecl EP_TrayUI_BuildContextMenu_Hook(void* pThis, int flags) {
     return menu;
 }
 
+// "Show all notification icons", in the taskbar's menu while Tablet Mode is on.
+// Windows 10 kept only the system icons in the notification area there until
+// it was chosen. ExplorerPatcher's taskbar has Windows 10's code and toggles
+// the setting when WM_COMMAND brings the item to the taskbar window
+// (TrayUI::_ModSubclassProc), but its menu calls ITrayUIHost's
+// CTray::Command instead. 22631's taskbar interface still has a method for it
+// (ITrayUI::ToggleNotificationIcons); 26200's does not, and its CTray::Command
+// has no case for the item and returns, so nothing happened.
+constexpr int kShowAllNotificationIconsCommand = 0x1B9;
+
+// 0 shows all icons, anything else or no value only the system ones.
+int ReadNotificationIconsSetting() {
+    DWORD value = 0;
+    DWORD size = sizeof(value);
+    return RegGetValueW(HKEY_CURRENT_USER,
+                        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+                        L"UseTabletModeNotificationIcons", RRF_RT_REG_DWORD, nullptr,
+                        &value, &size) == ERROR_SUCCESS
+               ? (value ? 1 : 0)
+               : -1;
+}
+
+// Taskbar thread. Passes the item on only if choosing it changed nothing, so a
+// build whose own code handles it is not toggled twice.
+void PassOnNotificationIconsCommand(int settingBefore) {
+    if (ReadNotificationIconsSetting() != settingBefore) return;
+    HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
+    DWORD pid = 0;
+    if (tray) GetWindowThreadProcessId(tray, &pid);
+    if (pid != GetCurrentProcessId()) return;
+    SendMessageW(tray, WM_COMMAND, kShowAllNotificationIconsCommand, 0);
+    Wh_Log(L"[tablet-tray] \"Show all notification icons\" had no effect on this build; sent it to the taskbar (setting %d -> %d)",
+           settingBefore, ReadNotificationIconsSetting());
+}
+
 void __cdecl EP_TrayUI_ContextMenuInvoke_Hook(void* pThis, int command,
                                               const RECT* rect) {
     if (static_cast<UINT_PTR>(command) == kTabletModeMenuCommand &&
@@ -7143,9 +7184,13 @@ void __cdecl EP_TrayUI_ContextMenuInvoke_Hook(void* pThis, int command,
         return;
     }
 
+    const bool notificationIcons = command == kShowAllNotificationIconsCommand &&
+                                   g_compatActive.load(std::memory_order_acquire);
+    const int setting = notificationIcons ? ReadNotificationIconsSetting() : 0;
     if (EP_TrayUI_ContextMenuInvoke_Original) {
         EP_TrayUI_ContextMenuInvoke_Original(pThis, command, rect);
     }
+    if (notificationIcons) PassOnNotificationIconsCommand(setting);
 }
 
 // cmp byte ptr [this+flag],0 / je ... mov r8d,96 / lea ecx,[r8-80] /
@@ -11319,26 +11364,31 @@ bool InstallExplorerPatcherHooks(HMODULE ep) {
             L"CTaskListWnd::_ComputeSingleButtonWidth");
     }
 
+    // Windows 10's "Show all notification icons" (see
+    // kShowAllNotificationIconsCommand).
+    const bool hasInvoke =
+        GetProcAddress(ep, "?ContextMenuInvoke@TrayUI@@UEAAXHPEBUtagRECT@@@Z") != nullptr;
+    if (hasInvoke) {
+        ++expected;
+        installed += QueueEPExportHook(
+            ep, "?ContextMenuInvoke@TrayUI@@UEAAXHPEBUtagRECT@@@Z",
+            reinterpret_cast<void*>(&EP_TrayUI_ContextMenuInvoke_Hook),
+            &EP_TrayUI_ContextMenuInvoke_Original, L"TrayUI::ContextMenuInvoke");
+    }
+
     // The optional menu item needs both menu methods or neither.
     if (g_showTaskbarMenuItem.load(std::memory_order_relaxed)) {
         FARPROC build = GetProcAddress(
             ep,
             "?BuildContextMenu@TrayUI@@UEAAPEAUHMENU__@@W4TrayContextMenuItemFlags@TrayCommon@@@Z");
-        FARPROC invoke = GetProcAddress(
-            ep, "?ContextMenuInvoke@TrayUI@@UEAAXHPEBUtagRECT@@@Z");
-        if (build && invoke) {
-            expected += 2;
+        if (build && hasInvoke) {
+            ++expected;
             installed += QueueEPExportHook(
                 ep,
                 "?BuildContextMenu@TrayUI@@UEAAPEAUHMENU__@@W4TrayContextMenuItemFlags@TrayCommon@@@Z",
                 reinterpret_cast<void*>(&EP_TrayUI_BuildContextMenu_Hook),
                 &EP_TrayUI_BuildContextMenu_Original,
                 L"TrayUI::BuildContextMenu");
-            installed += QueueEPExportHook(
-                ep, "?ContextMenuInvoke@TrayUI@@UEAAXHPEBUtagRECT@@@Z",
-                reinterpret_cast<void*>(&EP_TrayUI_ContextMenuInvoke_Hook),
-                &EP_TrayUI_ContextMenuInvoke_Original,
-                L"TrayUI::ContextMenuInvoke");
         } else {
             Wh_Log(L"[tablet-toggle] this ExplorerPatcher taskbar lacks the menu methods; no taskbar menu item");
         }
@@ -11359,7 +11409,7 @@ bool InstallExplorerPatcherHooks(HMODULE ep) {
 
 // Any loaded ep_taskbar.<variant>.dll (.rs2, .co, .fe, .ni, .ge, ...). The hooks
 // above resolve exports by their decorated names, so only a variant that
-// exports them is hooked; the touch-width flag stays limited to the exact .ge.
+// exports them is hooked.
 HMODULE FindExplorerPatcherTaskbarModule() {
     HANDLE snapshot = CreateToolhelp32Snapshot(
         TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, GetCurrentProcessId());

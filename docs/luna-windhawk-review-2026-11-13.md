@@ -1045,14 +1045,22 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   button comes back at once. The five taskbars in `ep_setup.exe` (rs2, fe, co,
   ni, ge) use the same message. What I told the user first, that the
   notification area ignores the flag, named the wrong place.
-- **TM37, "Show all notification icons": not reproduced.** ExplorerPatcher
-  has Windows 10's code: the menu item writes
+- **TM37, "Show all notification icons" did nothing: cause found on 26200,
+  fixed in 0.5.16 (not run yet).** ExplorerPatcher's `ep_taskbar` has Windows
+  10's code: `TrayUI::ToggleNotificationIcons` writes
   `Explorer\Advanced\UseTabletModeNotificationIcons` and sends 0x415 to the
   notification area, which reads it back and, in Tablet Mode with the value
-  not 0, creates the Tablet Mode notification area. Read live on November 30:
-  value 0 ("show all"), read back as 0, and no area created, which is right
-  for that value. What happens when it is switched off in Tablet Mode has not
-  been watched. Reported by the user on November 24.
+  not 0, creates the Tablet Mode notification area. It runs when WM_COMMAND
+  0x1B9 reaches the taskbar window (`TrayUI::_ModSubclassProc`). But
+  `TrayUI::_ContextMenu` calls `TrayUI::ContextMenuInvoke`, which calls
+  `ITrayUIHost` slot 27, `CTray::Command` (read from the live process, not
+  hooked). 26200's `CTray::Command` has cases for 0x1B1-0x1B3, 0x1B8 and 0x1BB
+  in that range and returns for the rest; 22631's `ITrayUI` still has a virtual
+  `ToggleNotificationIcons`. The mod now sends the WM_COMMAND when the item
+  changed nothing. Whether the Tablet Mode notification area then shows has
+  not been seen. The same gap leaves 0x1B4-0x1B6 and 0x1BA (touch keyboard,
+  pen, touchpad, language); those are not Tablet Mode items and are left
+  alone. Reported by the user on November 24.
 - **TM38, a live tile keeps its old size when the mode switches with Start
   open: open.** The user's November 29 screenshots (8:32 and 8:34 PM) show it:
   the Photos picture stays about 204 pixels wide in a 252-pixel tile. I
