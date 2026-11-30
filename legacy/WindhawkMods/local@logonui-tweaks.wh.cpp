@@ -1152,6 +1152,7 @@ resolved addresses. Otherwise the Clock flyout fails closed.
 #include <cstring>
 #include <cstddef>
 #include <cmath>
+#include <initializer_list>
 #include <memory>
 #include <map>
 #include <mutex>
@@ -2921,6 +2922,10 @@ bool IsClassicClockHideFlyoutSymbolName(PCWSTR symbol) {
     return value.find(L"CTrayClock::HideFlyout") != std::wstring_view::npos;
 }
 
+// The blocks between [x-resolver begin] and [x-resolver end] read build-specific
+// details from Windows' own code or data. They are self-contained so that a
+// host program can compile them and run them on images of any build offline.
+// [pe-resolver begin]
 struct StobjectPeView {
     BYTE* base = nullptr;
     const IMAGE_NT_HEADERS64* nt = nullptr;
@@ -3372,6 +3377,52 @@ void* ResolveShowBatteryUiStructurally(
            showBatteryUiRva;
 }
 
+DWORD FindImportIatRva(const StobjectPeView& view, const char* functionName) {
+    const auto& dir = view.nt->OptionalHeader
+                          .DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!functionName || !dir.VirtualAddress) {
+        return 0;
+    }
+
+    for (DWORD rva = dir.VirtualAddress;
+         IsPeRvaRangeValid(view, rva, sizeof(IMAGE_IMPORT_DESCRIPTOR));
+         rva += sizeof(IMAGE_IMPORT_DESCRIPTOR)) {
+        const auto* descriptor =
+            reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(view.base + rva);
+        if (!descriptor->Name) {
+            break;
+        }
+        // A loaded image's FirstThunk holds addresses, so names come from the
+        // import name table only.
+        if (!descriptor->OriginalFirstThunk) {
+            continue;
+        }
+        for (DWORD i = 0; i < 4096; ++i) {
+            const DWORD thunkRva = descriptor->OriginalFirstThunk +
+                                   i * static_cast<DWORD>(sizeof(ULONGLONG));
+            if (!IsPeRvaRangeValid(view, thunkRva, sizeof(ULONGLONG))) {
+                break;
+            }
+            ULONGLONG value = 0;
+            memcpy(&value, view.base + thunkRva, sizeof(value));
+            if (!value) {
+                break;
+            }
+            if (IMAGE_SNAP_BY_ORDINAL64(value) || value > MAXDWORD) {
+                continue;
+            }
+            const DWORD nameRva = static_cast<DWORD>(value) + 2;
+            const size_t length = strlen(functionName);
+            if (IsPeRvaRangeValid(view, nameRva, length + 1) &&
+                memcmp(view.base + nameRva, functionName, length + 1) == 0) {
+                return descriptor->FirstThunk +
+                       i * static_cast<DWORD>(sizeof(ULONGLONG));
+            }
+        }
+    }
+    return 0;
+}
+
 struct DelayImportDescriptorRva {
     DWORD attributes;
     DWORD dllNameRva;
@@ -3590,7 +3641,11 @@ void* ResolveStobjectBatteryStateStructurally(
             "BatMeter.dll",
             "QueryBatteryData",
             &queryBatteryDataIatRva)) {
-        ModLog(L"Symbol-free Battery resolver: couldn't locate BatMeter!QueryBatteryData delay-IAT slot");
+        // Windows 10 1507 imports it directly instead of delay-loading it.
+        queryBatteryDataIatRva = FindImportIatRva(view, "QueryBatteryData");
+    }
+    if (!queryBatteryDataIatRva) {
+        ModLog(L"Symbol-free Battery resolver: couldn't locate BatMeter!QueryBatteryData IAT slot");
         return nullptr;
     }
 
@@ -3816,6 +3871,200 @@ void* ResolveClassicBatteryFlyoutStructurally(
            static_cast<unsigned long long>(launchRva));
     return showBatteryUi;
 }
+
+bool RangeCallsIat(const StobjectPeView& view,
+                   DWORD begin,
+                   DWORD end,
+                   DWORD iatRva) {
+    if (!iatRva || begin >= end ||
+        !IsPeRvaRangeValid(view, begin, end - begin)) {
+        return false;
+    }
+    for (DWORD rva = begin; rva + 6 <= end; ++rva) {
+        const BYTE* p = view.base + rva;
+        int32_t displacement = 0;
+        if (p[0] != 0xFF || p[1] != 0x15) {
+            continue;
+        }
+        memcpy(&displacement, p + 2, sizeof(displacement));
+        if (static_cast<int64_t>(rva) + 6 + displacement == iatRva) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool RangeReferencesRva(const StobjectPeView& view,
+                        DWORD begin,
+                        DWORD end,
+                        DWORD targetRva) {
+    if (begin >= end || !IsPeRvaRangeValid(view, begin, end - begin)) {
+        return false;
+    }
+    for (DWORD rva = begin; rva + 7 <= end; ++rva) {
+        const BYTE* p = view.base + rva;
+        int32_t displacement = 0;
+        if ((p[0] & 0xF8) != 0x48 || p[1] != 0x8D || (p[2] & 0xC7) != 0x05) {
+            continue;
+        }
+        memcpy(&displacement, p + 3, sizeof(displacement));
+        if (static_cast<int64_t>(rva) + 7 + displacement == targetRva) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// timedate.cpl's CTrayClock::ShowFlyout is the one function that hands the
+// foreground back through the taskbar (FindWindowW(L"Shell_TrayWnd") and
+// SetForegroundWindow) and asks for the caller's window band. HideFlyout, the
+// next slot of the same vtable, ends the flyout's thread with
+// PostThreadMessageW, directly or (1703 to 22H2, Windows 11 21H2) by jumping
+// to _CloseUp from a leaf.
+bool FindClassicClockMethods(const StobjectPeView& view,
+                             DWORD* showRva,
+                             DWORD* hideRva) {
+    const auto literals = FindWideLiteralRvas(view, L"Shell_TrayWnd");
+    const DWORD findWindowIat = FindImportIatRva(view, "FindWindowW");
+    const DWORD setForegroundIat = FindImportIatRva(view, "SetForegroundWindow");
+    const DWORD windowBandIat = FindImportIatRva(view, "GetWindowBand");
+    const DWORD postThreadIat = FindImportIatRva(view, "PostThreadMessageW");
+    const auto& dir = view.nt->OptionalHeader
+                          .DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    if (literals.empty() || !findWindowIat || !setForegroundIat ||
+        !windowBandIat || !postThreadIat || !dir.VirtualAddress ||
+        !IsPeRvaRangeValid(view, dir.VirtualAddress, dir.Size)) {
+        return false;
+    }
+
+    const auto* functions = reinterpret_cast<const RUNTIME_FUNCTION*>(
+        view.base + dir.VirtualAddress);
+    std::vector<DWORD> candidates;
+    for (size_t i = 0; i < dir.Size / sizeof(RUNTIME_FUNCTION); ++i) {
+        const DWORD begin = functions[i].BeginAddress;
+        const DWORD end = functions[i].EndAddress;
+        if (begin >= end || end - begin > 0x400 ||
+            !RangeCallsIat(view, begin, end, setForegroundIat) ||
+            !RangeCallsIat(view, begin, end, findWindowIat) ||
+            !RangeCallsIat(view, begin, end, windowBandIat)) {
+            continue;
+        }
+        for (DWORD literal : literals) {
+            if (RangeReferencesRva(view, begin, end, literal)) {
+                PushUniqueRva(&candidates, begin);
+            }
+        }
+    }
+    if (candidates.size() != 1) {
+        return false;
+    }
+
+    const auto endsFlyoutThread = [&](DWORD rva) {
+        DWORD begin = 0;
+        DWORD end = 0;
+        if (FindContainingRuntimeFunction(view, rva, &begin, &end)) {
+            return begin == rva && RangeCallsIat(view, begin, end, postThreadIat);
+        }
+        // cmp dword ptr [rcx+disp8],0 ; jne _CloseUp ; xor eax,eax ; ret
+        if (!IsPeRvaRangeValid(view, rva, 13)) {
+            return false;
+        }
+        const BYTE* p = view.base + rva;
+        if (p[0] != 0x83 || p[1] != 0x79 || p[3] != 0x00 || p[4] != 0x0F ||
+            p[5] != 0x85 || p[10] != 0x33 || p[11] != 0xC0 || p[12] != 0xC3) {
+            return false;
+        }
+        int32_t displacement = 0;
+        memcpy(&displacement, p + 6, sizeof(displacement));
+        const int64_t target = static_cast<int64_t>(rva) + 10 + displacement;
+        return target > 0 && target < MAXDWORD &&
+               FindContainingRuntimeFunction(
+                   view, static_cast<DWORD>(target), &begin, &end) &&
+               begin == static_cast<DWORD>(target) &&
+               RangeCallsIat(view, begin, end, postThreadIat);
+    };
+
+    const ULONG_PTR base = reinterpret_cast<ULONG_PTR>(view.base);
+    std::vector<DWORD> hideCandidates;
+    for (WORD i = 0; i < view.sectionCount; ++i) {
+        const auto& section = view.sections[i];
+        if ((section.Characteristics & IMAGE_SCN_MEM_EXECUTE) ||
+            !(section.Characteristics & IMAGE_SCN_MEM_READ)) {
+            continue;
+        }
+        const DWORD span = static_cast<DWORD>(PeSectionVirtualSpan(section));
+        if (span < 16 ||
+            !IsPeRvaRangeValid(view, section.VirtualAddress, span)) {
+            continue;
+        }
+        for (DWORD offset = 0; offset + 16 <= span; offset += 8) {
+            ULONG_PTR slots[2]{};
+            memcpy(slots, view.base + section.VirtualAddress + offset,
+                   sizeof(slots));
+            if (slots[0] != base + candidates.front() || slots[1] <= base ||
+                slots[1] - base >= view.nt->OptionalHeader.SizeOfImage) {
+                continue;
+            }
+            const DWORD hide = static_cast<DWORD>(slots[1] - base);
+            if (endsFlyoutThread(hide)) {
+                PushUniqueRva(&hideCandidates, hide);
+            }
+        }
+    }
+    if (hideCandidates.size() != 1) {
+        return false;
+    }
+
+    *showRva = candidates.front();
+    *hideRva = hideCandidates.front();
+    return true;
+}
+
+// BatMeter.dll's bitmap table. Every x64 build from Windows 10 1507 to
+// Windows 11 26H1 has exactly one, with the strips the legacy resource DLL
+// must supply: 24, 32 and 44 pixels with bitmaps 357-359 and 360-362.
+bool HasExpectedBatteryIconTable(const StobjectPeView& view) {
+    struct ImmersiveBitmapRow {
+        DWORD size;
+        DWORD reserved0;
+        DWORD bitmapId;
+        DWORD reserved1;
+        ULONG_PTR imageList;
+        DWORD contrastBitmapId;
+        DWORD reserved2;
+        ULONG_PTR contrastImageList;
+    };
+    static_assert(sizeof(ImmersiveBitmapRow) == 0x28);
+    static constexpr DWORD kRows[3][3] = {
+        {24, 357, 360}, {32, 358, 361}, {44, 359, 362}};
+
+    unsigned matches = 0;
+    for (WORD i = 0; i < view.sectionCount; ++i) {
+        const auto& section = view.sections[i];
+        const DWORD span = static_cast<DWORD>(PeSectionVirtualSpan(section));
+        if (!(section.Characteristics & IMAGE_SCN_MEM_WRITE) ||
+            (section.Characteristics & IMAGE_SCN_MEM_EXECUTE) ||
+            span < sizeof(ImmersiveBitmapRow) * 3 ||
+            !IsPeRvaRangeValid(view, section.VirtualAddress, span)) {
+            continue;
+        }
+        for (DWORD offset = 0;
+             offset + sizeof(ImmersiveBitmapRow) * 3 <= span; offset += 8) {
+            ImmersiveBitmapRow rows[3];
+            memcpy(rows, view.base + section.VirtualAddress + offset,
+                   sizeof(rows));
+            bool equal = true;
+            for (int row = 0; row < 3 && equal; ++row) {
+                equal = rows[row].size == kRows[row][0] &&
+                        rows[row].bitmapId == kRows[row][1] &&
+                        rows[row].contrastBitmapId == kRows[row][2];
+            }
+            matches += equal ? 1 : 0;
+        }
+    }
+    return matches == 1;
+}
+// [pe-resolver end]
 
 void* ResolveShowBatteryUiBySymbols(HMODULE module) {
     ModLog(L"Resolving stobject!ShowBatteryUI from symbols");
@@ -4045,12 +4294,10 @@ bool ResetLegacyBatteryIconResourceCache() {
         return false;
     }
 
-    const bool knownImage =
-        (timestamp == 0x769BF73F && sizeOfImage == 0x0019D000) ||
-        (timestamp == 0x5F17E325 && sizeOfImage == 0x0000F000) ||
-        (timestamp == 0xD4F9AE16 && sizeOfImage == 0x0001E000);
-    if (!knownImage) {
-        ModLog(L"Legacy Battery icon ABI not validated for BatMeter image 0x%08X/0x%08X; keeping native Battery artwork",
+    StobjectPeView view{};
+    if (!GetStobjectPeView(module, &view) ||
+        !HasExpectedBatteryIconTable(view)) {
+        ModLog(L"Legacy Battery icon table not found in BatMeter image 0x%08X/0x%08X; keeping native Battery artwork",
                timestamp, sizeOfImage);
         return false;
     }
@@ -5152,8 +5399,28 @@ bool ResolveClassicClockAbiBlocking() {
     uintptr_t showRva = 0;
     uintptr_t hideRva = 0;
     bool ok = GetLoadedModulePeIdentity(module, &timestamp, &sizeOfImage);
+    StobjectPeView view{};
+    DWORD structuralShow = 0;
+    DWORD structuralHide = 0;
     if (!ok) {
         ModLog(L"Classic Clock: ABI prefetch couldn't read timedate.cpl identity");
+    } else if (GetStobjectPeView(module, &view) &&
+               FindClassicClockMethods(
+                   view, &structuralShow, &structuralHide)) {
+        // The code decides; the table and the symbols below only stand in
+        // where this doesn't find exactly one match.
+        showRva = structuralShow;
+        hideRva = structuralHide;
+        uintptr_t tableShow = 0;
+        uintptr_t tableHide = 0;
+        const bool inTable = LookupKnownClassicClockAbi(
+            timestamp, sizeOfImage, &tableShow, &tableHide);
+        ModLog(L"Classic Clock: read from code ShowFlyout=0x%X HideFlyout=0x%X (timedate.cpl 0x%08X/0x%X, table %s)",
+               structuralShow, structuralHide, timestamp, sizeOfImage,
+               !inTable ? L"has no entry"
+               : tableShow == structuralShow && tableHide == structuralHide
+                   ? L"agrees"
+                   : L"differs and is ignored");
     } else if (LookupKnownClassicClockAbi(
                    timestamp, sizeOfImage, &showRva, &hideRva)) {
         ok = showRva < sizeOfImage && hideRva < sizeOfImage;
@@ -10092,13 +10359,18 @@ bool IsOnLoadedSymbolName(PCWSTR symbol) {
 }
 
 
+// [onloaded-resolver begin]
 bool IsExpectedOnLoadedMemberOffset(DWORD offset) {
-    // Harvested/validated SystemProviderUserControl::_OnLoaded generations:
-    //   17763: 0x1D0
-    //   18362/19041/22000: 0x1E0
-    //   22621: 0x1D8 / 0x1E8
-    //   26100 / current 26200 builds: 0x1D8 / 0x1E0
+    // SystemProviderUserControl::_OnLoaded's first member, by generation:
+    //   10240, 10586: 0x120    14393: 0x138    15063: 0x158    16299: 0x178
+    //   17134: 0x1B0           17763: 0x1D0    18362/19041/22000: 0x1E0
+    //   22621: 0x1D8 / 0x1E8   26100 to 28000: 0x1D8 / 0x1E0
     switch (offset) {
+        case 0x120:
+        case 0x138:
+        case 0x158:
+        case 0x178:
+        case 0x1B0:
         case 0x1D0:
         case 0x1D8:
         case 0x1E0:
@@ -10117,7 +10389,7 @@ bool MatchOnLoadedStructuralCandidate(
         DWORD* memberOffset) {
     if (!shapeLabel || !memberOffset ||
         functionEnd <= rva ||
-        !IsPeRvaRangeValid(view, rva, 64)) {
+        !IsPeRvaRangeValid(view, rva, 80)) {
         return false;
     }
 
@@ -10129,79 +10401,97 @@ bool MatchOnLoadedStructuralCandidate(
     }
 
     const BYTE* p = view.base + rva;
-
-    // Legacy compiler shape observed throughout Windows 10 1809 and 1903
-    // (17763 / 18362). Relative call targets and the class member offset are
-    // intentionally not hard-coded.
-    static constexpr BYTE kLegacyPrefix[] = {
-        0x48, 0x8B, 0xC4,                         // mov rax,rsp
-        0x55, 0x57, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57,
-        0x48, 0x8B, 0xEC,                         // mov rbp,rsp
-        0x48, 0x83, 0xEC, 0x40,                   // sub rsp,40h
-        0x48, 0xC7, 0x45, 0xE0, 0xFE, 0xFF, 0xFF, 0xFF,
-        0x48, 0x89, 0x58, 0x10,
-        0x48, 0x89, 0x70, 0x18
-    };
-
-    if (memcmp(p, kLegacyPrefix, sizeof(kLegacyPrefix)) == 0) {
-        // mov r14/r15, rcx
-        if (p[34] != 0x4C || p[35] != 0x8B ||
-            (p[36] != 0xF1 && p[36] != 0xF9) ||
-            memcmp(p + 37, "\x83\x65\x30\x00", 4) != 0 ||
-            memcmp(p + 41, "\x4C\x8D\xA1", 3) != 0) {
-            return false;
+    size_t at = 0;
+    const auto take = [&](std::initializer_list<int> bytes) {
+        size_t i = 0;
+        for (int value : bytes) {
+            if (value >= 0 && p[at + i] != static_cast<BYTE>(value)) {
+                return false;
+            }
+            ++i;
         }
-
-        DWORD offset = 0;
-        memcpy(&offset, p + 44, sizeof(offset));
-        if (!IsExpectedOnLoadedMemberOffset(offset) ||
-            memcmp(p + 48, "\x49\x83\x3C\x24\x00", 5) != 0 ||
-            p[53] != 0x0F ||
-            (p[54] != 0x84 && p[54] != 0x85)) {
-            return false;
-        }
-
-        *shapeLabel = L"legacy 17763/18362 family";
-        *memberOffset = offset;
+        at += i;
         return true;
-    }
-
-    // Later compiler shape: Windows 10 2004/22H2 and Windows 11 families.
-    // 19041 uses a 30h stack frame; 22000+ uses 40h in every harvested sample.
-    static constexpr BYTE kModernPrefix[] = {
-        0x48, 0x89, 0x5C, 0x24, 0x10,
-        0x48, 0x89, 0x74, 0x24, 0x18,
-        0x55, 0x57, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57,
-        0x48, 0x8B, 0xEC
     };
 
-    if (memcmp(p, kModernPrefix, sizeof(kModernPrefix)) != 0 ||
-        p[21] != 0x48 || p[22] != 0x83 || p[23] != 0xEC ||
-        (p[24] != 0x30 && p[24] != 0x40) ||
-        p[25] != 0x4C || p[26] != 0x8B ||
-        (p[27] != 0xF1 && p[27] != 0xF9) ||
-        memcmp(p + 28, "\x83\x65\x30\x00", 4) != 0 ||
-        memcmp(p + 32, "\x4C\x8D\xA1", 3) != 0) {
+    // The prologues of every harvested generation. Relative call targets and
+    // the registers the body picks are intentionally not hard-coded.
+    if (take({0x48, 0x8B, 0xC4, 0x55, 0x57, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57,
+              0x48, 0x8B, 0xEC, 0x48, 0x83, 0xEC, 0x40,
+              0x48, 0xC7, 0x45, 0xE0, 0xFE, 0xFF, 0xFF, 0xFF,
+              0x48, 0x89, 0x58, 0x10, 0x48, 0x89, 0x70, 0x18})) {
+        *shapeLabel = L"legacy 10586/15063-18362 family";
+    } else if (take({0x48, 0x8B, 0xC4, 0x55, 0x57, 0x41, 0x55, 0x41, 0x56,
+                     0x41, 0x57, 0x48, 0x8B, 0xEC, 0x48, 0x83, 0xEC, 0x40,
+                     0x48, 0xC7, 0x45, 0xE0, 0xFE, 0xFF, 0xFF, 0xFF,
+                     0x48, 0x89, 0x58, 0x10, 0x48, 0x89, 0x70, 0x18})) {
+        *shapeLabel = L"legacy 10240 family";
+    } else if (take({0x48, 0x8B, 0xC4, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41,
+                     0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8B, 0xEC,
+                     0x48, 0x83, 0xEC, 0x40,
+                     0x48, 0xC7, 0x45, 0xE0, 0xFE, 0xFF, 0xFF, 0xFF,
+                     0x48, 0x89, 0x58, 0x10})) {
+        *shapeLabel = L"legacy 14393 family";
+    } else if (take({0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24,
+                     0x18, 0x55, 0x57, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57,
+                     0x48, 0x8B, 0xEC, 0x48, 0x83, 0xEC}) &&
+               (p[at] == 0x30 || p[at] == 0x40)) {
+        *shapeLabel = p[at] == 0x30 ? L"modern Win10 19041 family"
+                                    : L"modern Win11 22000+ family";
+        ++at;
+    } else {
         return false;
     }
 
+    // mov reg,rcx
+    if ((p[at] != 0x48 && p[at] != 0x4C) || p[at + 1] != 0x8B ||
+        (p[at + 2] & 0xC7) != 0xC1) {
+        return false;
+    }
+    at += 3;
+
+    // and dword ptr [rbp+30h/40h],0 ; 28000: mov dword ptr [rbp+30h],0
+    if (!take({0x83, 0x65, 0x30, 0x00}) && !take({0x83, 0x65, 0x40, 0x00}) &&
+        !take({0xC7, 0x45, 0x30, 0x00, 0x00, 0x00, 0x00})) {
+        return false;
+    }
+
+    // lea reg,[rcx+member]
+    if ((p[at] != 0x48 && p[at] != 0x4C) || p[at + 1] != 0x8D ||
+        (p[at + 2] & 0xC7) != 0x81) {
+        return false;
+    }
+    const bool extended = p[at] == 0x4C;
+    const BYTE reg = (p[at + 2] >> 3) & 7;
     DWORD offset = 0;
-    memcpy(&offset, p + 35, sizeof(offset));
-    if (!IsExpectedOnLoadedMemberOffset(offset) ||
-        memcmp(p + 39, "\x49\x83\x3C\x24\x00", 5) != 0 ||
-        p[44] != 0x0F ||
-        (p[45] != 0x84 && p[45] != 0x85)) {
+    memcpy(&offset, p + at + 3, sizeof(offset));
+    if (!IsExpectedOnLoadedMemberOffset(offset)) {
+        return false;
+    }
+    at += 7;
+
+    // 14393 loads a method's address first: lea r12,[rip+rel32]
+    if (p[at] == 0x4C && p[at + 1] == 0x8D && p[at + 2] == 0x25) {
+        at += 7;
+    }
+
+    // cmp qword ptr [reg],0 ; jz/jnz rel32
+    if (p[at] != (extended ? 0x49 : 0x48) || p[at + 1] != 0x83 ||
+        p[at + 2] != (0x38 | reg)) {
+        return false;
+    }
+    at += 3;
+    if (reg == 4 && p[at++] != 0x24) {
+        return false;
+    }
+    if (p[at] != 0x00 || p[at + 1] != 0x0F ||
+        (p[at + 2] != 0x84 && p[at + 2] != 0x85)) {
         return false;
     }
 
-    *shapeLabel =
-        p[24] == 0x30
-            ? L"modern Win10 19041 family"
-            : L"modern Win11 22000+ family";
     *memberOffset = offset;
     return true;
 }
-
 void* ResolveOnLoadedByStructure(HMODULE module) {
     StobjectPeView view{};
     if (!GetStobjectPeView(module, &view)) {
@@ -10249,12 +10539,12 @@ void* ResolveOnLoadedByStructure(HMODULE module) {
 
     // Enumerating x64 unwind-function starts is both faster and safer than
     // byte-scanning arbitrary instruction interiors. The harvested target is
-    // a real runtime-function start on every validated 17763+ sample.
+    // a real runtime-function start on every validated sample.
     for (size_t i = 0; i < functionCount; ++i) {
         const DWORD candidateRva = functions[i].BeginAddress;
         const DWORD functionEnd = functions[i].EndAddress;
         if (candidateRva < textRva ||
-            static_cast<uint64_t>(candidateRva) + 64 > textEnd ||
+            static_cast<uint64_t>(candidateRva) + 80 > textEnd ||
             functionEnd <= candidateRva) {
             continue;
         }
@@ -10301,6 +10591,8 @@ void* ResolveOnLoadedByStructure(HMODULE module) {
 
     return view.base + rva;
 }
+
+// [onloaded-resolver end]
 
 void* ResolveOnLoadedBySymbols(HMODULE module) {
     ModLog(L"Resolving SystemProviderUserControl::_OnLoaded from Windows.UI.Logon symbols");
