@@ -2,7 +2,7 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.5.16
+// @version         0.5.17
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
@@ -17,6 +17,12 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.5.17: The mod no longer brings the Show Desktop button back in Tablet Mode
+with ExplorerPatcher. The taskbar hides it when the mode changes, as Windows
+10 did, but the mod's taskbar refresh then sent a settings notice on which
+ExplorerPatcher shows the button whatever the mode. Other settings and theme
+changes can still bring it back until the next switch.
 
 v0.5.16: "Show all notification icons" in the taskbar's Tablet Mode menu
 works on 24H2 and later with ExplorerPatcher. Choosing it did nothing: the
@@ -6928,9 +6934,18 @@ void RefreshTaskbarLayoutAfterModeTransition(PCWSTR reason) {
     // ExplorerPatcher's own UI refresh path broadcasts "TraySettings". Do it
     // before the physical size pulse so tray children invalidate their cached
     // settings before Windows delivers the real WM_SIZE/WM_WINDOWPOSCHANGED.
-    const BOOL traySettingsOk = SendNotifyMessageW(
-        HWND_BROADCAST, WM_SETTINGCHANGE, 0,
-        reinterpret_cast<LPARAM>(L"TraySettings"));
+    // Not when Tablet Mode has come on with its signal published: the taskbar
+    // then gets Windows' own notice (TrayUI::OnShellModeChanged), which lays
+    // it out and hides the Show Desktop button as Windows 10 did, and
+    // ExplorerPatcher shows that button again on this broadcast, whatever the
+    // mode (TM13).
+    const bool sendTraySettings =
+        !(g_compatActive.load(std::memory_order_acquire) &&
+          g_publishTabletModeSignal.load(std::memory_order_relaxed));
+    const BOOL traySettingsOk =
+        sendTraySettings &&
+        SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, 0,
+                           reinterpret_cast<LPARAM>(L"TraySettings"));
 
     const BOOL pulseOk = SetWindowPos(
         tray, nullptr, pulseX, pulseY, pulseWidth, pulseHeight,
@@ -6961,7 +6976,7 @@ void RefreshTaskbarLayoutAfterModeTransition(PCWSTR reason) {
            reason ? reason : L"refresh", tray, TrayDockEdgeName(edge),
            windowWidth, windowHeight, clientWidth, clientHeight,
            pulseOk ? 1 : 0, restoreOk ? 1 : 0,
-           traySettingsOk ? 1 : 0,
+           sendTraySettings ? (traySettingsOk ? 1 : 0) : -1,
            static_cast<long long>(compositionOk), redrawOk ? 1 : 0);
 }
 
