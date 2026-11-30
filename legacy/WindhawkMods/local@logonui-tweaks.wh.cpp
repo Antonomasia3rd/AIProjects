@@ -10502,7 +10502,7 @@ void ConfigurePercentageTextBlock(
     }
 }
 
-void AllowInjectedButtonToDynamicallySizeForPercentage(
+void AllowInjectedButtonToDynamicallySize(
         Controls::Button const& button,
         double nativeButtonWidth) {
     if (!button) {
@@ -10513,10 +10513,13 @@ void AllowInjectedButtonToDynamicallySizeForPercentage(
         // Override fixed Width from the native Power button style while
         // preserving its template. The content and Auto Grid column now drive
         // the width continuously, similar to variable-width taskbar buttons.
+        // Windows 10's CustomSystemProviderButtonStyle (checked on 1511, 1809
+        // and 22H2) sets Width=48 with 8 DIP of padding on each side, which
+        // leaves 32 DIP of content; Windows 11's sets only MinWidth=40.
         button.Width(std::numeric_limits<double>::quiet_NaN());
         button.MinWidth(std::max(0.0, nativeButtonWidth));
 
-        ModLog(L"Percentage layout: dynamic width enabled nativeMinWidth=%.1f",
+        ModLog(L"Injected button: dynamic width enabled nativeMinWidth=%.1f",
                nativeButtonWidth);
     } catch (...) {
     }
@@ -13034,7 +13037,7 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         CopySafeVisualProperties(powerButton, batteryButton);
 
         if (g_showBatteryPercentage.load(std::memory_order_relaxed)) {
-            AllowInjectedButtonToDynamicallySizeForPercentage(
+            AllowInjectedButtonToDynamicallySize(
                 batteryButton,
                 actualWidth);
             g_batteryPercentText = winrt::make_weak(batteryPercentText);
@@ -13189,7 +13192,7 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         CopySafeVisualProperties(powerButton, volumeButton);
 
         if (g_showVolumePercentage.load(std::memory_order_relaxed)) {
-            AllowInjectedButtonToDynamicallySizeForPercentage(
+            AllowInjectedButtonToDynamicallySize(
                 volumeButton,
                 actualWidth);
         }
@@ -13249,10 +13252,9 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
 
         clockButton.Content(clockText);
         CopySafeVisualProperties(powerButton, clockButton);
-        try {
-            clockButton.MinWidth(actualWidth);
-        } catch (...) {
-        }
+        // Without this the two text lines are clipped to the native button's
+        // fixed width on Windows 10.
+        AllowInjectedButtonToDynamicallySize(clockButton, actualWidth);
 
         auto weakClockButton = winrt::make_weak(clockButton);
         auto clockClickToken = clockButton.Click(RoutedEventHandler(
