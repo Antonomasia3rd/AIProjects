@@ -1087,13 +1087,10 @@ constexpr wchar_t kTabletModeGlyph[] = L"\xEBFC";
 constexpr unsigned long long kWnfTmcnIsTabletMode =
     0x0F850339A3BC0835ULL;
 
-// Exact ExplorerPatcher build supplied for this experiment. The touch-friendly
-// task-button path below relies on CTaskListWnd's private +0x540 flag, so it is
-// enabled only for this exact image.
-constexpr DWORD kExpectedEpTaskbarTimestamp = 0x6A4A8711;
-constexpr DWORD kExpectedEpTaskbarSizeOfImage = 0x00958000;
-constexpr ptrdiff_t kEpTaskListTouchImprovementFlagOffset = 0x540;
-
+// CTaskListWnd's private touch flag in the loaded ExplorerPatcher taskbar, read
+// from CTaskListWnd::_ComputeSingleButtonWidth (FindEpTouchWidthFlag); 0 when
+// that variant has none.
+std::atomic<ptrdiff_t> g_epTouchWidthFlag{0};
 std::atomic<int> g_startMode{kStartModeTablet};
 std::atomic<bool> g_showTrayIcon{false};
 std::atomic<bool> g_showTaskbarMenuItem{false};
@@ -7151,31 +7148,41 @@ void __cdecl EP_TrayUI_ContextMenuInvoke_Hook(void* pThis, int command,
     }
 }
 
-bool EpTaskbarImageMatchesTouchLayout(HMODULE ep) {
-    if (!ep) return false;
-
-    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(ep);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
-
-    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(
-        reinterpret_cast<BYTE*>(ep) + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
-
-    const DWORD timestamp = nt->FileHeader.TimeDateStamp;
-    const DWORD imageSize = nt->OptionalHeader.SizeOfImage;
-
-    Wh_Log(L"[tablet-touch] ep_taskbar.ge.dll timestamp=0x%08X size=0x%08X",
-           timestamp, imageSize);
-
-    if (timestamp != kExpectedEpTaskbarTimestamp ||
-        imageSize != kExpectedEpTaskbarSizeOfImage) {
-        Wh_Log(L"[tablet-touch] private touch-width compatibility disabled: unrecognized ExplorerPatcher build");
-        return false;
+// cmp byte ptr [this+flag],0 / je ... mov r8d,96 / lea ecx,[r8-80] /
+// call MulDiv: the 16 pixels at 96 DPI that the flag adds to a button. The
+// co, ni and ge variants (21H2 to 26H1) have it; fe and rs2 do not.
+bool FindEpTouchWidthFlag(HMODULE ep) {
+    const auto* function = reinterpret_cast<const BYTE*>(GetProcAddress(
+        ep,
+        "?_ComputeSingleButtonWidth@CTaskListWnd@@IEAAHW4eTBGROUPTYPE@@PEAUITaskBtnGroup@@PEAH@Z"));
+    ptrdiff_t flag = 0;
+    for (size_t i = 0; function && i < 0x400; ++i) {
+        const BYTE* b = function + i;
+        if (!AddressInModule(ep, b + 0x40)) break;
+        if (b[0] != 0x80 || (b[1] & 0xF8) != 0xB8 || (b[1] & 7) == 4 || b[6] != 0 ||
+            b[7] != 0x74) {
+            continue;
+        }
+        LONG offset;
+        std::memcpy(&offset, b + 2, sizeof(offset));
+        static constexpr BYTE kSixteen[] = {0x41, 0xB8, 0x60, 0x00, 0x00, 0x00,
+                                            0x41, 0x8D, 0x48, 0xB0};
+        bool adds = false;
+        for (size_t j = 9; j < 0x30 && !adds; ++j) {
+            adds = std::memcmp(b + j, kSixteen, sizeof(kSixteen)) == 0;
+        }
+        if (!adds || offset <= 0x100 || offset > 0x1000) continue;
+        if (flag && flag != offset) {
+            flag = 0;
+            break;
+        }
+        flag = offset;
     }
-
-    return true;
+    g_epTouchWidthFlag.store(flag);
+    Wh_Log(L"[tablet-touch] ExplorerPatcher's touch-width flag: %s+0x%llX",
+           flag ? L"" : L"none, ", static_cast<unsigned long long>(flag));
+    return flag != 0;
 }
-
 int __cdecl EP_ComputeSingleButtonWidth_Hook(void* pThis, int groupType,
                                              void* taskBtnGroup,
                                              int* constrainedWidth) {
@@ -7187,8 +7194,7 @@ int __cdecl EP_ComputeSingleButtonWidth_Hook(void* pThis, int groupType,
     BYTE oldFlag = 0;
 
     if (force && pThis) {
-        touchFlag = reinterpret_cast<BYTE*>(pThis) +
-                    kEpTaskListTouchImprovementFlagOffset;
+        touchFlag = reinterpret_cast<BYTE*>(pThis) + g_epTouchWidthFlag.load();
         oldFlag = *touchFlag;
 
         // EP's own implementation checks this flag and, when true, adds
@@ -11305,7 +11311,7 @@ bool InstallExplorerPatcherHooks(HMODULE ep) {
         &EP_CTaskBand_IsTabletModeEnabled_Original,
         L"CTaskBand::IsTabletModeEnabled");
 
-    if (EpTaskbarImageMatchesTouchLayout(ep)) {
+    if (FindEpTouchWidthFlag(ep)) {
         ++expected;
         installed += QueueEPExportHook(
             ep,

@@ -1,4 +1,4 @@
-﻿# WindhawkMods
+# WindhawkMods
 
 Source-only local Windhawk mods and the LockScreenWin10 research project.
 Windhawk manages their settings, loading and compilation; these sources remain
