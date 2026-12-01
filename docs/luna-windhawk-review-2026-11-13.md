@@ -1129,8 +1129,10 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   Left as is: Windows 10 hands over a fixed-size window that has a maximize box
   and then ignores the drag (read, not run); with the mod it moves.
 - **TM43, choosing the icons Tablet Mode keeps while "Show all notification
-  icons" is off: two non-native settings in 0.5.20, off by default.** Asked for
-  on December 1, for EarTrumpet and for Windows 10 itself.
+  icons" is off, and their order: a non-native setting, off by default (more
+  icons in 0.5.20, confirmed by the user on December 1; the order in 0.5.21,
+  not run yet).** Asked for on December 1, for EarTrumpet and for Windows 10
+  itself.
   `TabletModeNotificationArea` has six fixed places (Meet Now, location,
   battery, network, volume, microphone, from the left), each found by its
   icon's GUID. The taskbar tells it about every icon
@@ -1149,11 +1151,21 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   - 0.5.19, a working copy the user installed at 18:38, replaced Windows' icons
     with the listed ones, which surprised the user: listing only EarTrumpet.exe
     left only EarTrumpet. It showed that the hook, the listing again and the
-    reload work on 26200 with `ep_taskbar.ge`. 0.5.20 adds to Windows' icons
-    and has separate switches that leave Windows' own out.
-  - The placement is tested by simulation with the mod's own code: scenarios,
-    4,000 random runs of 400 steps, and ten deliberate mistakes, all caught.
-    0.5.20 itself has not run yet, and nothing of this has run on Windows 10.
+    reload work on 26200 with `ep_taskbar.ge`. 0.5.20 adds to Windows' icons.
+    Its second setting, switches that left Windows' own icons out, went again
+    in 0.5.21: the user pointed out that Windows has its own.
+  - The order (0.5.21): the area lays its buttons out, sets their Tab order
+    (`LayoutButtons`) and moves the focus (`CycleHotItem`) in the order of its
+    six members. While one of these runs, the members hold the buttons in the
+    list's order, and then their own again, so the GUIDs keep finding theirs
+    (flyouts ask for their icon's rectangle). Windows' icons can be listed by
+    name. Both functions are found by name in the 48 explorer.exe images and by
+    pattern in the five ExplorerPatcher variants. The first pattern for
+    `LayoutButtons` matched two functions in each; now its caller must look a
+    member up, too. Windows 10 itself never had an order of one's own there.
+  - Placement and order are tested by simulation with the mod's own code:
+    scenarios, 4,000 random runs of 400 steps, and thirteen deliberate
+    mistakes, all caught. Nothing of this has run on Windows 10.
   - Limits that come with Windows 10's buttons: they pass on clicks,
     right-clicks and tooltips but not the mouse's movements, so EarTrumpet's
     mouse wheel does not work there, and Shell_NotifyIconGetRect finds only
