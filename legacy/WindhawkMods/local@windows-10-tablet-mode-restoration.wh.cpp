@@ -2,7 +2,7 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.5.21
+// @version         0.5.22
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
@@ -17,6 +17,8 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.5.22: Several icons may share an entry of that list, separated by commas.
 
 v0.5.21: The list of notification icons in Tablet Mode also sets their order,
 and Windows' own icons can be listed to move them. The switches of 0.5.20 that
@@ -581,8 +583,9 @@ interfaces are validated only against the builds used during this project.
     Not Windows behaviour. While "Show all notification icons" is off, Tablet
     Mode keeps only Windows' own icons (Meet Now, location, battery, network,
     volume and microphone, each only when it is there). The icons of programs
-    listed here stay as well. An entry is a program's file name, such as
-    EarTrumpet.exe, or an icon's GUID in braces; the mod's log names every icon
+    listed here stay as well. Use an entry for each icon, or separate them by
+    commas. An icon is listed by its program's file name, such as
+    EarTrumpet.exe, or by its GUID in braces; the mod's log names every icon
     while this is in use. To move one of Windows' icons, list it by its name -
     meetnow, location, battery, network, volume or microphone. From the left,
     the listed icons come first, in the list's order, and Windows' other ones
@@ -11881,36 +11884,47 @@ int TabletIconSystemPlace(const GUID& guid) {
     return -1;
 }
 
+void AddTabletIconRule(std::wstring entry) {
+    const size_t first = entry.find_first_not_of(L" \t\"");
+    if (first == std::wstring::npos) return;
+    entry = entry.substr(first, entry.find_last_not_of(L" \t\"") - first + 1);
+    TabletIconRule rule;
+    for (int place = 0; place < kTabletIconPlaceCount; ++place) {
+        if (_wcsicmp(entry.c_str(), kTabletIconPlaces[place].name) == 0 ||
+            _wcsicmp(entry.c_str(), kTabletIconPlaces[place].otherName) == 0) {
+            rule.systemPlace = place;
+        }
+    }
+    if (rule.systemPlace < 0 && entry[0] == L'{') {
+        if (FAILED(CLSIDFromString(entry.c_str(), &rule.guid))) {
+            Wh_Log(L"[tablet-icons] '%s' is not a GUID; ignored", entry.c_str());
+            return;
+        }
+        rule.systemPlace = TabletIconSystemPlace(rule.guid);
+    } else if (rule.systemPlace < 0) {
+        const size_t slash = entry.find_last_of(L"\\/");
+        rule.program = slash == std::wstring::npos ? entry : entry.substr(slash + 1);
+    }
+    g_tabletIconRules.push_back(rule);
+    Wh_Log(L"[tablet-icons] entry %d: %s%s", static_cast<int>(g_tabletIconRules.size()),
+           rule.systemPlace >= 0 ? L"Windows' " : L"the icon of ",
+           rule.systemPlace >= 0 ? kTabletIconPlaces[rule.systemPlace].name : entry.c_str());
+}
+
 void LoadTabletIconSettings() {
     for (int i = 0;; ++i) {
         PCWSTR setting = Wh_GetStringSetting(L"tabletModeIcons[%d]", i);
-        std::wstring entry = setting ? setting : L"";
+        const std::wstring item = setting ? setting : L"";
         if (setting) Wh_FreeStringSetting(setting);
-        const size_t first = entry.find_first_not_of(L" \t\"");
-        if (first == std::wstring::npos) break;
-        entry = entry.substr(first, entry.find_last_not_of(L" \t\"") - first + 1);
-        TabletIconRule rule;
-        for (int place = 0; place < kTabletIconPlaceCount; ++place) {
-            if (_wcsicmp(entry.c_str(), kTabletIconPlaces[place].name) == 0 ||
-                _wcsicmp(entry.c_str(), kTabletIconPlaces[place].otherName) == 0) {
-                rule.systemPlace = place;
-            }
+        if (item.empty()) break;
+        for (size_t start = 0; start < item.size();) {
+            const size_t end = std::min(item.find_first_of(L",;", start), item.size());
+            AddTabletIconRule(item.substr(start, end - start));
+            start = end + 1;
         }
-        if (rule.systemPlace < 0 && entry[0] == L'{') {
-            if (FAILED(CLSIDFromString(entry.c_str(), &rule.guid))) {
-                Wh_Log(L"[tablet-icons] '%s' is not a GUID; ignored", entry.c_str());
-                continue;
-            }
-            rule.systemPlace = TabletIconSystemPlace(rule.guid);
-        } else if (rule.systemPlace < 0) {
-            const size_t slash = entry.find_last_of(L"\\/");
-            rule.program = slash == std::wstring::npos ? entry : entry.substr(slash + 1);
-        }
-        g_tabletIconRules.push_back(rule);
     }
     g_tabletIconsActive.store(!g_tabletIconRules.empty(), std::memory_order_release);
 }
-
 void ListTabletIconsAgain() {
     if (g_tabletIconsEvent) SetEvent(g_tabletIconsEvent);
 }

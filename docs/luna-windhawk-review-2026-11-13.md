@@ -1131,8 +1131,8 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
 - **TM43, choosing the icons Tablet Mode keeps while "Show all notification
   icons" is off, and their order: a non-native setting, off by default (more
   icons in 0.5.20, confirmed by the user on December 1; the order in 0.5.21,
-  not run yet).** Asked for on December 1, for EarTrumpet and for Windows 10
-  itself.
+  whose hooks went in on 26200, the order itself not confirmed yet).** Asked
+  for on December 1, for EarTrumpet and for Windows 10 itself.
   `TabletModeNotificationArea` has six fixed places (Meet Now, location,
   battery, network, volume, microphone, from the left), each found by its
   icon's GUID. The taskbar tells it about every icon
@@ -1163,6 +1163,9 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
     pattern in the five ExplorerPatcher variants. The first pattern for
     `LayoutButtons` matched two functions in each; now its caller must look a
     member up, too. Windows 10 itself never had an order of one's own there.
+    The user then wrote `battery,network,EarTrumpet.exe` into one entry, which
+    0.5.21 took for one program, so EarTrumpet was gone; 0.5.22 splits entries
+    at commas and semicolons and logs what it read.
   - Placement and order are tested by simulation with the mod's own code:
     scenarios, 4,000 random runs of 400 steps, and thirteen deliberate
     mistakes, all caught. Nothing of this has run on Windows 10.
