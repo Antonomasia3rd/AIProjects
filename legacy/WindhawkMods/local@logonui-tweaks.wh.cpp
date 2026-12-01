@@ -501,6 +501,16 @@ resolved addresses. Otherwise the Clock flyout fails closed.
 - volume:
   - showButton: true
     $name: Show Volume button
+  - keyDisplay: false
+    $name: Volume display of Windows 8.1
+    $description: >-
+      Shows the volume display on the sign-in and password screens when a volume
+      key is pressed, as the LogonUI of Windows 8 and 8.1 did. Windows 10 and 11
+      still react to the keys there, without showing anything. Position, size,
+      font, colors, duration and dragging are those of Windows 8.1, whose code
+      Windows 10 and 11 don't have any more; the mod draws it itself.
+      Nothing is shown if the keys are turned off with EnableLogonHIDControls=0
+      under HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Audio.
   - clickAction: launch
     $name: Click action
     $description: >-
@@ -29326,6 +29336,509 @@ void CleanupOnUiThread() {
 
 } // namespace BackButton
 
+namespace VolumeOsd {
+
+// The volume display of Windows 8 and 8.1's LogonUI (CHardwareButtonFlyout in
+// authui.dll). Windows 10 1511 still contains it, but only the DirectUI LogonUI
+// frame starts it, and Windows 10 doesn't create that frame any more.
+//
+// What is kept of it: it appears for the volume keys only, 65 x 140 pixels at
+// 50, 60 of the primary monitor (scaled, mirrored for right-to-left languages),
+// shows the level as a slider and a number, or an X when muted, the slider can
+// be dragged, it never takes the focus, and it goes away after the time Windows
+// shows notifications for, between 3 and 15 seconds, unless the pointer is on
+// it. The measures, font and colors are those of authui's UIFILE 8801 and of
+// the TouchSlider in dui70's ImmersiveStyles (Dark); the mod draws them itself.
+//
+// LogonUI's window passes the keys to SndVolSSO's AudioHIDProcessAppCommand,
+// which changes the volume. It is export 4 from Windows 8.1 to Windows 11 26H1,
+// and Windows doesn't call it when EnableLogonHIDControls under
+// HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Audio turns the keys off.
+
+constexpr wchar_t kWindowClass[] = L"Windhawk.LogonUITweaks.VolumeOsd";
+constexpr UINT kShowMessage = WM_APP + 1;
+constexpr UINT_PTR kDismissTimer = 100;
+constexpr UINT_PTR kFadeTimer = 101;
+constexpr UINT_PTR kRefreshTimer = 102;
+constexpr int kWidth = 65;
+constexpr int kHeight = 140;
+// AudioSliderContainer is 65 x 100 with padding 7,3,0,0; the vertical slider in
+// it is 51 wide with padding 19,16,19,0, and its track is 13 wide with an
+// invisible border of 1.
+constexpr RECT kSlider = {7, 3, 58, 100};
+constexpr RECT kTrack = {27, 20, 38, 99};
+constexpr int kThumb = 11;
+// VolumeStatusElement is 65 x 40 with padding 20,7,20,15.
+constexpr RECT kNumber = {20, 107, 45, 125};
+constexpr int kFontPoints = 10;
+
+std::atomic<bool> g_enabled{false};
+std::atomic<HWND> g_window{nullptr};
+HANDLE g_thread = nullptr;
+std::atomic<DWORD> g_threadId{0};
+std::atomic<unsigned> g_callsInFlight{0};
+
+using AudioHIDProcessAppCommand_t = BOOL(WINAPI*)(UINT);
+AudioHIDProcessAppCommand_t g_processAppCommand = nullptr;
+
+struct State {
+    winrt::com_ptr<IAudioEndpointVolume> volume;
+    int level = 0;
+    bool muted = false;
+    BYTE alpha = 255;
+    bool hover = false;
+    bool dragging = false;
+};
+
+UINT SystemDpi() {
+    using GetDpiForSystem_t = UINT(WINAPI*)();
+    const auto getDpi = reinterpret_cast<GetDpiForSystem_t>(GetProcAddress(
+        GetModuleHandleW(L"user32.dll"), "GetDpiForSystem"));
+    if (getDpi) {
+        return getDpi();
+    }
+    const HDC dc = GetDC(nullptr);
+    const int dpi = dc ? GetDeviceCaps(dc, LOGPIXELSX) : 96;
+    if (dc) {
+        ReleaseDC(nullptr, dc);
+    }
+    return static_cast<UINT>(dpi);
+}
+
+int Scale(int pixels) {
+    return MulDiv(pixels, static_cast<int>(SystemDpi()), 96);
+}
+
+RECT ScaleRect(const RECT& rect) {
+    return {Scale(rect.left), Scale(rect.top), Scale(rect.right),
+            Scale(rect.bottom)};
+}
+
+// 0xAABBGGRR
+DWORD ImmersiveColor(const std::wstring& name, DWORD fallback) {
+    using GetColor_t = DWORD(WINAPI*)(UINT, UINT, BOOL, UINT);
+    using GetType_t = UINT(WINAPI*)(PCWSTR);
+    using GetColorSet_t = UINT(WINAPI*)(BOOL, BOOL);
+    const HMODULE module = GetModuleHandleW(L"uxtheme.dll");
+    const auto getColor = reinterpret_cast<GetColor_t>(
+        module ? GetProcAddress(module, MAKEINTRESOURCEA(95)) : nullptr);
+    const auto getType = reinterpret_cast<GetType_t>(
+        module ? GetProcAddress(module, MAKEINTRESOURCEA(96)) : nullptr);
+    const auto getSet = reinterpret_cast<GetColorSet_t>(
+        module ? GetProcAddress(module, MAKEINTRESOURCEA(98)) : nullptr);
+    if (!getColor || !getType || !getSet) {
+        return fallback;
+    }
+    const UINT type = getType((L"Immersive" + name).c_str());
+    return type == MAXUINT ? fallback
+                           : getColor(getSet(FALSE, FALSE), type, FALSE, 0);
+}
+bool Refresh(State& state) {
+    if (!state.volume) {
+        winrt::com_ptr<IMMDeviceEnumerator> enumerator;
+        winrt::com_ptr<IMMDevice> device;
+        if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr,
+                                    CLSCTX_ALL, IID_PPV_ARGS(enumerator.put()))) ||
+            FAILED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole,
+                                                       device.put())) ||
+            FAILED(device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL,
+                                    nullptr, state.volume.put_void()))) {
+            state.volume = nullptr;
+            return false;
+        }
+    }
+    float level = 0;
+    BOOL muted = FALSE;
+    if (FAILED(state.volume->GetMasterVolumeLevelScalar(&level)) ||
+        FAILED(state.volume->GetMute(&muted))) {
+        state.volume = nullptr;
+        return false;
+    }
+    state.level = static_cast<int>(level * 100.0f + 0.5f);
+    state.muted = muted != FALSE;
+    return true;
+}
+
+// A layered window wants premultiplied colors.
+void Fill(DWORD* pixels, const SIZE& size, const RECT& rect, DWORD color) {
+    const DWORD alpha = color >> 24;
+    const auto scaled = [&](int shift) {
+        return (color >> shift & 0xFF) * alpha / 255;
+    };
+    const DWORD value =
+        alpha << 24 | scaled(0) << 16 | scaled(8) << 8 | scaled(16);
+    for (LONG y = std::max(rect.top, 0L); y < std::min(rect.bottom, size.cy);
+         ++y) {
+        for (LONG x = std::max(rect.left, 0L);
+             x < std::min(rect.right, size.cx); ++x) {
+            pixels[y * size.cx + x] = value;
+        }
+    }
+}
+
+HBITMAP CreatePixels(HDC dc, const SIZE& size, DWORD** pixels) {
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth = size.cx;
+    info.bmiHeader.biHeight = -size.cy;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    return CreateDIBSection(dc, &info, DIB_RGB_COLORS,
+                            reinterpret_cast<void**>(pixels), nullptr, 0);
+}
+
+// GDI doesn't write alpha, so draw the text white on black and take that as how
+// much of each pixel it covers.
+void DrawNumber(HDC dc, DWORD* pixels, const SIZE& size, const State& state) {
+    DWORD* mask = nullptr;
+    const HBITMAP bitmap = CreatePixels(dc, size, &mask);
+    if (!bitmap) {
+        return;
+    }
+    const HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
+    LOGFONTW font{};
+    font.lfHeight = -MulDiv(kFontPoints, static_cast<int>(SystemDpi()), 72);
+    font.lfWeight = FW_NORMAL;
+    font.lfCharSet = DEFAULT_CHARSET;
+    font.lfQuality = ANTIALIASED_QUALITY;
+    wcscpy_s(font.lfFaceName, L"Segoe UI Symbol");
+    const HFONT textFont = CreateFontIndirectW(&font);
+    const HGDIOBJ oldFont = SelectObject(dc, textFont);
+    wchar_t label[16];
+    if (state.muted) {
+        wcscpy_s(label, L"\uE0A4");
+    } else {
+        swprintf_s(label, L"%d", state.level);
+    }
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(255, 255, 255));
+    RECT number = ScaleRect(kNumber);
+    DrawTextW(dc, label, -1, &number,
+              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP);
+    GdiFlush();
+    SelectObject(dc, oldFont);
+    DeleteObject(textFont);
+    SelectObject(dc, oldBitmap);
+
+    const DWORD color = ImmersiveColor(L"HardwareClockText", 0xFFFFFFFF);
+    const DWORD source[] = {color >> 16 & 0xFF, color >> 8 & 0xFF, color & 0xFF,
+                            0xFF};
+    for (LONG i = 0; i < size.cx * size.cy; ++i) {
+        const DWORD coverage = mask[i] >> 8 & 0xFF;
+        if (!coverage) {
+            continue;
+        }
+        DWORD result = 0;
+        for (int channel = 0; channel < 4; ++channel) {
+            const DWORD under = pixels[i] >> (channel * 8) & 0xFF;
+            result |= ((source[channel] * coverage + under * (255 - coverage)) /
+                       255)
+                      << (channel * 8);
+        }
+        pixels[i] = result;
+    }
+    DeleteObject(bitmap);
+}
+
+void Paint(HWND window, const State& state) {
+    SIZE size = {Scale(kWidth), Scale(kHeight)};
+    DWORD* pixels = nullptr;
+    const HDC screen = GetDC(nullptr);
+    const HDC dc = CreateCompatibleDC(screen);
+    const HBITMAP bitmap = dc ? CreatePixels(dc, size, &pixels) : nullptr;
+    if (bitmap) {
+        // Muted, the slider has its disabled colors.
+        const std::wstring suffix = state.muted      ? L"Disabled"
+                                    : state.dragging ? L"Pressed"
+                                    : state.hover    ? L"Hover"
+                                                     : L"Rest";
+        const std::wstring slider = L"ControlDarkSlider";
+        Fill(pixels, size, {0, 0, size.cx, size.cy},
+             ImmersiveColor(L"HardwareClockBackground", 0xF2111111));
+        const RECT track = ScaleRect(kTrack);
+        const int thumb = Scale(kThumb);
+        RECT thumbRect = track;
+        thumbRect.top = track.bottom - thumb -
+                        MulDiv(track.bottom - track.top - thumb,
+                               std::clamp(state.level, 0, 100), 100);
+        thumbRect.bottom = thumbRect.top + thumb;
+        RECT filled = track;
+        filled.top = thumbRect.bottom;
+        Fill(pixels, size, track,
+             ImmersiveColor(slider + L"TrackBackground" + suffix,
+                            state.muted ? 0xFF363636 : 0xFF6A6A6A));
+        Fill(pixels, size, filled,
+             ImmersiveColor(slider + L"TrackFill" + suffix,
+                            state.muted ? 0xFF515151 : 0xFFD77800));
+        Fill(pixels, size, thumbRect,
+             ImmersiveColor(slider + L"ThumbBorder" + suffix,
+                            state.muted ? 0xFF6A6A6A : 0xFFFFFFFF));
+        InflateRect(&thumbRect, -Scale(1), -Scale(1));
+        Fill(pixels, size, thumbRect,
+             ImmersiveColor(slider + L"Thumb" + suffix,
+                            state.muted ? 0xFF6A6A6A : 0xFFFFFFFF));
+        DrawNumber(dc, pixels, size, state);
+
+        const HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
+        POINT source{};
+        BLENDFUNCTION blend = {AC_SRC_OVER, 0, state.alpha, AC_SRC_ALPHA};
+        UpdateLayeredWindow(window, screen, nullptr, &size, dc, &source, 0,
+                            &blend, ULW_ALPHA);
+        SelectObject(dc, oldBitmap);
+        DeleteObject(bitmap);
+    }
+    if (dc) {
+        DeleteDC(dc);
+    }
+    ReleaseDC(nullptr, screen);
+}
+UINT ActiveTime() {
+    ULONG seconds = 5;
+    SystemParametersInfoW(SPI_GETMESSAGEDURATION, 0, &seconds, 0);
+    return std::clamp<UINT>(seconds * 1000, 3000, 15000);
+}
+
+void Hide(HWND window, State& state) {
+    KillTimer(window, kDismissTimer);
+    KillTimer(window, kFadeTimer);
+    KillTimer(window, kRefreshTimer);
+    ShowWindow(window, SW_HIDE);
+    // The default device can be another one next time.
+    state.volume = nullptr;
+    state.hover = false;
+    state.dragging = false;
+}
+
+bool PointerInside(HWND window) {
+    POINT point{};
+    RECT rect{};
+    return GetCursorPos(&point) && GetWindowRect(window, &rect) &&
+           PtInRect(&rect, point);
+}
+
+void Show(HWND window, State& state) {
+    if (!Refresh(state)) {
+        return;
+    }
+    const bool rightToLeft = [] {
+        DWORD layout = 0;
+        return GetLocaleInfoW(MAKELCID(GetUserDefaultUILanguage(), SORT_DEFAULT),
+                              LOCALE_IREADINGLAYOUT | LOCALE_RETURN_NUMBER,
+                              reinterpret_cast<LPWSTR>(&layout),
+                              sizeof(layout) / sizeof(wchar_t)) &&
+               layout == 1;
+    }();
+    const int x = rightToLeft
+                      ? GetSystemMetrics(SM_CXSCREEN) - Scale(50 + kWidth)
+                      : Scale(50);
+    state.alpha = 255;
+    KillTimer(window, kFadeTimer);
+    SetWindowPos(window, HWND_TOPMOST, x, Scale(60), Scale(kWidth),
+                 Scale(kHeight), SWP_NOACTIVATE);
+    Paint(window, state);
+    ShowWindow(window, SW_SHOWNA);
+    SetTimer(window, kDismissTimer, ActiveTime(), nullptr);
+    SetTimer(window, kRefreshTimer, 30, nullptr);
+}
+
+void DragTo(HWND window, State& state, int y) {
+    const RECT track = ScaleRect(kTrack);
+    const int half = Scale(kThumb) / 2;
+    const int top = track.top + half;
+    const int bottom = track.bottom - half;
+    const float level = std::clamp(
+        static_cast<float>(bottom - y) / static_cast<float>(bottom - top), 0.0f,
+        1.0f);
+    if (state.volume) {
+        state.volume->SetMasterVolumeLevelScalar(level, nullptr);
+    }
+    if (Refresh(state)) {
+        Paint(window, state);
+    }
+}
+
+LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
+                            LPARAM lParam) {
+    auto* state =
+        reinterpret_cast<State*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (!state) {
+        return DefWindowProcW(window, message, wParam, lParam);
+    }
+    switch (message) {
+        case kShowMessage:
+            Show(window, *state);
+            return 0;
+        case WM_MOUSEACTIVATE:
+            return MA_NOACTIVATE;
+        case WM_LBUTTONDOWN: {
+            const RECT slider = ScaleRect(kSlider);
+            const POINT point = {static_cast<short>(LOWORD(lParam)),
+                                 static_cast<short>(HIWORD(lParam))};
+            if (PtInRect(&slider, point)) {
+                state->dragging = true;
+                SetCapture(window);
+                DragTo(window, *state, point.y);
+            }
+            return 0;
+        }
+        case WM_MOUSEMOVE: {
+            const RECT slider = ScaleRect(kSlider);
+            const POINT point = {static_cast<short>(LOWORD(lParam)),
+                                 static_cast<short>(HIWORD(lParam))};
+            const bool hover = PtInRect(&slider, point);
+            if (state->dragging) {
+                state->hover = hover;
+                DragTo(window, *state, point.y);
+            } else if (hover != state->hover) {
+                state->hover = hover;
+                Paint(window, *state);
+            }
+            TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE, window, 0};
+            TrackMouseEvent(&track);
+            return 0;
+        }
+        case WM_MOUSELEAVE:
+            if (state->hover) {
+                state->hover = false;
+                Paint(window, *state);
+            }
+            return 0;
+        case WM_LBUTTONUP:
+        case WM_CAPTURECHANGED:
+            if (state->dragging) {
+                state->dragging = false;
+                if (message == WM_LBUTTONUP) {
+                    ReleaseCapture();
+                }
+                SetTimer(window, kDismissTimer, ActiveTime(), nullptr);
+                Paint(window, *state);
+            }
+            return 0;
+        case WM_TIMER:
+            if (wParam == kRefreshTimer) {
+                const int level = state->level;
+                const bool muted = state->muted;
+                if (!Refresh(*state)) {
+                    Hide(window, *state);
+                } else if (level != state->level || muted != state->muted) {
+                    Paint(window, *state);
+                }
+            } else if (wParam == kDismissTimer) {
+                if (!state->dragging && !PointerInside(window)) {
+                    KillTimer(window, kDismissTimer);
+                    SetTimer(window, kFadeTimer, 15, nullptr);
+                }
+            } else if (wParam == kFadeTimer) {
+                if (state->alpha <= 25) {
+                    Hide(window, *state);
+                } else {
+                    state->alpha = static_cast<BYTE>(state->alpha - 25);
+                    Paint(window, *state);
+                }
+            }
+            return 0;
+    }
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+DWORD WINAPI ThreadProc(void*) {
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const HINSTANCE instance = GetModuleHandleW(nullptr);
+    WNDCLASSEXW windowClass{};
+    windowClass.cbSize = sizeof(windowClass);
+    windowClass.lpfnWndProc = WindowProc;
+    windowClass.hInstance = instance;
+    windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    windowClass.lpszClassName = kWindowClass;
+    State state;
+    HWND window = nullptr;
+    if (RegisterClassExW(&windowClass)) {
+        window = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST |
+                                     WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                                 kWindowClass, L"", WS_POPUP, 0, 0, 0, 0,
+                                 nullptr, nullptr, instance, nullptr);
+    }
+    if (window) {
+        SetWindowLongPtrW(window, GWLP_USERDATA,
+                          reinterpret_cast<LONG_PTR>(&state));
+        g_window.store(window, std::memory_order_release);
+        MSG message;
+        while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        g_window.store(nullptr, std::memory_order_release);
+        SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+        DestroyWindow(window);
+    } else {
+        ModLog(L"Volume display: couldn't create the window: %lu",
+               GetLastError());
+    }
+    state.volume = nullptr;
+    UnregisterClassW(kWindowClass, instance);
+    if (SUCCEEDED(com)) {
+        CoUninitialize();
+    }
+    return 0;
+}
+
+BOOL WINAPI AudioHIDProcessAppCommand_Hook(UINT command) {
+    g_callsInFlight.fetch_add(1, std::memory_order_acq_rel);
+    const BOOL result = g_processAppCommand(command);
+    if (command == APPCOMMAND_VOLUME_MUTE ||
+        command == APPCOMMAND_VOLUME_DOWN || command == APPCOMMAND_VOLUME_UP) {
+        if (const HWND window = g_window.load(std::memory_order_acquire)) {
+            PostMessageW(window, kShowMessage, command, 0);
+        }
+    }
+    g_callsInFlight.fetch_sub(1, std::memory_order_acq_rel);
+    return result;
+}
+
+void Start() {
+    if (!g_enabled.load(std::memory_order_relaxed)) {
+        return;
+    }
+    // LogonUI's window loads this module for the same purpose.
+    const HMODULE module = LoadLibraryExW(L"SndVolSSO.dll", nullptr,
+                                          LOAD_LIBRARY_SEARCH_SYSTEM32);
+    void* target = reinterpret_cast<void*>(
+        module ? GetProcAddress(module, MAKEINTRESOURCEA(4)) : nullptr);
+    if (!target ||
+        !Wh_SetFunctionHook(
+            target, reinterpret_cast<void*>(AudioHIDProcessAppCommand_Hook),
+            reinterpret_cast<void**>(&g_processAppCommand))) {
+        ModLog(L"Volume display: couldn't hook SndVolSSO's volume key function");
+        return;
+    }
+    DWORD threadId = 0;
+    g_thread = CreateThread(nullptr, 0, ThreadProc, nullptr, 0, &threadId);
+    g_threadId.store(threadId, std::memory_order_release);
+}
+
+void Stop() {
+    if (!g_thread) {
+        return;
+    }
+    const DWORD threadId = g_threadId.load(std::memory_order_acquire);
+    // The thread may not have its message queue yet.
+    while (!PostThreadMessageW(threadId, WM_QUIT, 0, 0) &&
+           WaitForSingleObject(g_thread, 10) == WAIT_TIMEOUT) {
+    }
+    WaitForSingleObject(g_thread, INFINITE);
+    CloseHandle(g_thread);
+    g_thread = nullptr;
+}
+
+// Once Windhawk has taken the hook away.
+void WaitForCalls() {
+    while (g_callsInFlight.load(std::memory_order_acquire) != 0) {
+        Sleep(10);
+    }
+}
+
+} // namespace VolumeOsd
+
 void OnLoaded_Hook(void* pThis, void* sender, void* args) {
     RememberXamlThread(GetCurrentThreadId(), true);
     ModLog(L"SystemProviderUserControl::_OnLoaded hook fired on XAML thread=%lu",
@@ -29434,6 +29947,8 @@ BOOL Wh_ModInit() {
     g_hotCleanupProbeThreadId.store(0, std::memory_order_release);
     LoadSettings();
     LockScreen::LoadSettings();
+    VolumeOsd::g_enabled.store(Wh_GetIntSetting(L"volume.keyDisplay") != 0,
+                               std::memory_order_relaxed);
     ModLog(L"Init");
 
     g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -29501,6 +30016,7 @@ BOOL Wh_ModInit() {
         return FALSE;
     }
 
+    VolumeOsd::Start();
     return TRUE;
 }
 
@@ -29524,6 +30040,7 @@ void Wh_ModBeforeUninit() {
     StopBrightnessWorker();
 
     UserStatus::BeforeUninit();
+    VolumeOsd::Stop();
 
     g_lateAttachPending.store(false, std::memory_order_release);
     DetachLateAttachRendezvousHooks();
@@ -29568,6 +30085,7 @@ void Wh_ModUninit() {
     StopBrightnessWorker();
     UserStatus::Uninitialize();
     LockScreen::RestoreIdleTimeout();
+    VolumeOsd::WaitForCalls();
     ModLog(L"Uninit");
 
     g_lateAttachPending.store(false, std::memory_order_release);
