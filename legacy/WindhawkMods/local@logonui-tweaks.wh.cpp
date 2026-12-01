@@ -685,6 +685,21 @@ resolved addresses. Otherwise the Clock flyout fails closed.
     $name: Full Date and Time dialog
   $name: Clock
 
+- backButton:
+  - showButton: false
+    $name: Show the Back button of Windows 8.1
+    $description: >-
+      The Back button that Windows 8.1 has next to the user tile, placed among
+      the system buttons. Its action follows Windows 8.1: Cancel on the
+      password change, network sign-in and Ctrl+Alt+Del pages; on the sign-in and
+      unlock pages Cancel, which returns to the lock screen or ends a remote
+      sign-in, or, where Ctrl+Alt+Del is required, Switch user at unlock. It is
+      hidden when there is nothing to do. Alt+B and the keyboard's Back key work
+      too. It presses Windows' own buttons, or asks Windows to return to the lock
+      screen, which Windows 10 1507 and 1511 can't do. The way back to the list
+      of users isn't needed, because Windows 10 and 11 always show that list.
+  $name: Back button
+
 - precisionScrolling:
   - stepPercent: 1
     $name: Precision touchpad / high-resolution scroll step (%)
@@ -799,12 +814,13 @@ resolved addresses. Otherwise the Clock flyout fails closed.
     - left: Left
     - center: Center
     - right: Right
-  - buttonOrder: battery,volume,clock,ime,input,network-signin,disconnect,network,accessibility,power
+  - buttonOrder: back,battery,volume,clock,ime,input,network-signin,disconnect,network,accessibility,power
     $name: System button order (left to right)
     $description: >-
-      Comma-separated order. Named tokens are ime, input, battery, volume, clock,
-      network-signin, disconnect, network, accessibility, power, plus
-      native1/native2/... when an unknown native slot is discovered.
+      Comma-separated order. Named tokens are back, ime, input, battery, volume,
+      clock, network-signin, disconnect, network, accessibility, power, plus
+      native1/native2/... when an unknown native slot is discovered. An order
+      without back puts the Back button first.
   $name: System strip layout
 
 - lockScreen:
@@ -1205,6 +1221,7 @@ resolved addresses. Otherwise the Clock flyout fails closed.
 #include <mutex>
 #include <string>
 #include <new>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -1221,6 +1238,8 @@ resolved addresses. Otherwise the Clock flyout fails closed.
 #include <winrt/Windows.UI.Xaml.Markup.h>
 #include <winrt/Windows.UI.Input.h>
 #include <winrt/Windows.UI.Xaml.Automation.h>
+#include <winrt/Windows.UI.Xaml.Automation.Peers.h>
+#include <winrt/Windows.UI.Xaml.Automation.Provider.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Windows.UI.Xaml.Data.h>
@@ -1245,6 +1264,7 @@ constexpr wchar_t kTargetModule[] = L"Windows.UI.Logon.dll";
 constexpr wchar_t kInjectedBatteryName[] = L"WindhawkLogonUITweaksBatteryVisual";
 constexpr wchar_t kInjectedVolumeName[] = L"WindhawkLogonUITweaksVolumeVisual";
 constexpr wchar_t kInjectedClockName[] = L"WindhawkLogonUITweaksClockVisual";
+constexpr wchar_t kInjectedBackName[] = L"WindhawkLogonUITweaksBackVisual";
 
 #ifndef FILE_DEVICE_VIDEO
 #define FILE_DEVICE_VIDEO 0x00000023
@@ -1310,6 +1330,14 @@ std::vector<DWORD> g_knownXamlThreads;
 namespace UserStatus {
 void OnSystemProviderLoaded(void* sender);
 [[maybe_unused]] void OnSystemProviderUnloaded();
+}
+
+namespace BackButton {
+void Attach(Controls::UserControl const& systemProvider,
+            Controls::Button const& button);
+void DetachButton(Controls::Button const& button);
+void CleanupOnUiThread();
+std::vector<DWORD> SnapshotThreads();
 }
 
 namespace LockScreen {
@@ -1669,6 +1697,7 @@ std::atomic<bool> g_launchPowerCplHookInstalled{false};
 std::atomic<bool> g_advancedPowerDialogActive{false};
 HANDLE g_advancedPowerThread = nullptr;
 std::atomic<bool> g_showClockButton{true};
+std::atomic<bool> g_showBackButton{false};
 std::atomic<bool> g_clockShowSeconds{false};
 std::atomic<bool> g_clockShowDate{true};
 std::atomic<ClockClickAction> g_clockClickAction{
@@ -1717,7 +1746,7 @@ SRWLOCK g_clockAnchorLock = SRWLOCK_INIT;
 RECT g_clockAnchorRect{};
 std::atomic<bool> g_clockAnchorValid{false};
 HANDLE g_clockWindowMonitorThread = nullptr;
-std::wstring g_buttonOrder = L"battery,volume,clock,ime,input,network-signin,disconnect,network,accessibility,power";
+std::wstring g_buttonOrder = L"back,battery,volume,clock,ime,input,network-signin,disconnect,network,accessibility,power";
 std::wstring g_sndVolLaunchParameters = L"-f";
 std::wstring g_percentageFontFamily = L"Segoe UI";
 std::wstring g_legacyBatteryResourceDllPath;
@@ -2367,6 +2396,9 @@ void LoadSettings() {
            volumeMuteAtZero ? 1 : 0,
            volumeWheelReverse ? 1 : 0);
 
+    g_showBackButton.store(
+        Wh_GetIntSetting(L"backButton.showButton") != 0,
+        std::memory_order_relaxed);
     g_showClockButton.store(
         Wh_GetIntSetting(L"clock.showButton") != 0);
     g_clockShowSeconds.store(
@@ -4232,6 +4264,29 @@ bool FindLogonControllerLockRoutines(const StobjectPeView& view,
         return false;
     }
     return true;
+}
+
+// WNF_LOGN_RETURN_TO_LOCK, which LogonController subscribes to from Windows 10
+// 1607 on.
+bool ContainsReturnToLockState(const StobjectPeView& view) {
+    static constexpr BYTE kState[] = {0x35, 0x18, 0xBC, 0xA3,
+                                      0x21, 0x01, 0x81, 0x0F};
+    for (WORD i = 0; i < view.sectionCount; ++i) {
+        const auto& section = view.sections[i];
+        const DWORD span = static_cast<DWORD>(PeSectionVirtualSpan(section));
+        if (span < sizeof(kState) ||
+            !IsPeRvaRangeValid(view, section.VirtualAddress, span)) {
+            continue;
+        }
+        const BYTE* data = view.base + section.VirtualAddress;
+        for (DWORD offset = 0; offset + sizeof(kState) <= span; ++offset) {
+            if (data[offset] == kState[0] &&
+                memcmp(data + offset, kState, sizeof(kState)) == 0) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 // [lock-resolver end]
 
@@ -7075,6 +7130,7 @@ std::wstring NormalizeButtonOrderToken(std::wstring token) {
     if (compact == L"network" || compact == L"net") return L"network";
     if (compact == L"accessibility" || compact == L"easeofaccess" ||
         compact == L"ease" || compact == L"a11y") return L"accessibility";
+    if (compact == L"back") return L"back";
     if (compact == L"battery") return L"battery";
     if (compact == L"volume" || compact == L"audio" || compact == L"speaker") return L"volume";
     if (compact == L"clock" || compact == L"time" || compact == L"datetime") return L"clock";
@@ -11608,6 +11664,7 @@ struct InjectionSession {
     Controls::Button batteryButton{nullptr};
     Controls::Button volumeButton{nullptr};
     Controls::Button clockButton{nullptr};
+    Controls::Button backButton{nullptr};
     Controls::Image nativeBatteryIconImage{nullptr};
     Controls::Image legacyBatteryIconImage{nullptr};
     event_token batteryClickToken{};
@@ -12440,7 +12497,8 @@ void CollectNativeButtonsForDynamicDiagnostics(
                     (!name.empty() &&
                      (_wcsicmp(name.c_str(), kInjectedBatteryName) == 0 ||
                       _wcsicmp(name.c_str(), kInjectedVolumeName) == 0 ||
-                      _wcsicmp(name.c_str(), kInjectedClockName) == 0));
+                      _wcsicmp(name.c_str(), kInjectedClockName) == 0 ||
+                      _wcsicmp(name.c_str(), kInjectedBackName) == 0));
             } catch (...) {
             }
 
@@ -12923,7 +12981,8 @@ void AttachLayoutRetry(Controls::UserControl const& userControl) {
 
                     if (FindByName(root, kInjectedBatteryName) ||
                         FindByName(root, kInjectedVolumeName) ||
-                        FindByName(root, kInjectedClockName)) {
+                        FindByName(root, kInjectedClockName) ||
+                        FindByName(root, kInjectedBackName)) {
                         DetachLayoutRetryRegistration(registration, true);
                         ModLog(
                             L"Lazy-load retry detached: visuals already present");
@@ -13081,6 +13140,9 @@ void CleanupInjectionSession(
         }
         session->clockClickAttached = false;
     }
+    if (session->backButton) {
+        BackButton::DetachButton(session->backButton);
+    }
 
     ClearLegacyBatteryIconImages(
         session->nativeBatteryIconImage,
@@ -13115,6 +13177,7 @@ void CleanupInjectionSession(
             removeInjected(session->batteryButton);
             removeInjected(session->volumeButton);
             removeInjected(session->clockButton);
+            removeInjected(session->backButton);
         } catch (...) {
             ModLog(L"Hot-unload: couldn't remove one or more injected controls");
         }
@@ -13183,6 +13246,7 @@ void CleanupInjectionSession(
     session->batteryButton = nullptr;
     session->volumeButton = nullptr;
     session->clockButton = nullptr;
+    session->backButton = nullptr;
     session->nativeBatteryIconImage = nullptr;
     session->legacyBatteryIconImage = nullptr;
     session->nativeElements.clear();
@@ -13287,7 +13351,8 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         const bool injectedVisualPresent =
             FindByName(root, kInjectedBatteryName) ||
             FindByName(root, kInjectedVolumeName) ||
-            FindByName(root, kInjectedClockName);
+            FindByName(root, kInjectedClockName) ||
+            FindByName(root, kInjectedBackName);
         if (existingSession && injectedVisualPresent) {
             existingSession->active.store(true, std::memory_order_release);
             ModLog(L"Battery/Volume visuals already exist; retained session revalidated and duplicate skipped");
@@ -13964,6 +14029,28 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
                 }
             }));
 
+        Controls::Button backButton;
+        backButton.Name(kInjectedBackName);
+        backButton.IsHitTestVisible(true);
+        try {
+            backButton.IsTabStop(powerButton.IsTabStop());
+            backButton.TabIndex(powerButton.TabIndex());
+        } catch (...) {
+            backButton.IsTabStop(true);
+        }
+        backButton.HorizontalAlignment(powerButton.HorizontalAlignment());
+        backButton.VerticalAlignment(powerButton.VerticalAlignment());
+        Controls::TextBlock backGlyph;
+        CopyNativeGlyphTypography(nativePowerGlyph, backGlyph);
+        // Back, or Forward where the page runs from right to left. Segoe MDL2
+        // Assets and Segoe Fluent Icons have both at the same place.
+        backGlyph.Text(userControl.FlowDirection() ==
+                               FlowDirection::RightToLeft
+                           ? L"\uE72A"
+                           : L"\uE72B");
+        backButton.Content(backGlyph);
+        CopySafeVisualProperties(powerButton, backButton);
+
         // PowerOptions is expected to occupy the rightmost Grid column on the
         // tested builds. We still extend by two Power-sized columns, but the
         // final Grid.Column assignment for every system button is determined by
@@ -14023,6 +14110,7 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         session->batteryButton = batteryButton;
         session->volumeButton = volumeButton;
         session->clockButton = clockButton;
+        session->backButton = backButton;
         session->nativeBatteryIconImage = batteryImage;
         session->legacyBatteryIconImage = legacyBatteryIconImage;
         session->batteryClickToken = batteryClickToken;
@@ -14171,11 +14259,16 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
                             FindByName(root, kInjectedVolumeName);
                         const bool clockPresent = root &&
                             FindByName(root, kInjectedClockName);
+                        const bool backExpected =
+                            g_showBackButton.load(std::memory_order_relaxed);
+                        const bool backPresent = root &&
+                            FindByName(root, kInjectedBackName);
                         const bool retainedVisualsValid =
                             power &&
                             (!batteryExpected || batteryPresent) &&
                             (!volumeExpected || volumePresent) &&
-                            (!clockExpected || clockPresent);
+                            (!clockExpected || clockPresent) &&
+                            (!backExpected || backPresent);
 
                         if (retainedVisualsValid) {
                             session->active.store(
@@ -14248,6 +14341,8 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
             g_showVolumeButton.load(std::memory_order_relaxed);
         const bool showClock =
             g_showClockButton.load(std::memory_order_relaxed);
+        const bool showBack =
+            g_showBackButton.load(std::memory_order_relaxed);
         const bool showBatteryPercentage =
             g_showBatteryPercentage.load(std::memory_order_relaxed);
         const bool showVolumePercentage =
@@ -14273,6 +14368,12 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
             CleanupInjectionSession(session, true, false);
             return;
         }
+        if (showBack &&
+            !appendClonedColumn(true)) {
+            ModLog(L"Couldn't create Back column sizing; refusing layout mutation");
+            CleanupInjectionSession(session, true, false);
+            return;
+        }
 
         Controls::Grid::SetRow(batteryButton, row);
         Controls::Grid::SetRowSpan(batteryButton, rowSpan);
@@ -14285,6 +14386,10 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         Controls::Grid::SetRow(clockButton, row);
         Controls::Grid::SetRowSpan(clockButton, rowSpan);
         Controls::Grid::SetColumnSpan(clockButton, columnSpan);
+
+        Controls::Grid::SetRow(backButton, row);
+        Controls::Grid::SetRowSpan(backButton, rowSpan);
+        Controls::Grid::SetColumnSpan(backButton, columnSpan);
 
         auto children = parentGrid.Children();
 
@@ -14321,7 +14426,26 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
             allGroups.push_back(std::move(clockGroup));
         }
 
+        if (showBack) {
+            children.Append(backButton);
+
+            SystemButtonGroup backGroup;
+            backGroup.key = L"back";
+            backGroup.originalColumn = column + (showBattery ? 1 : 0) +
+                                       (showVolume ? 1 : 0) +
+                                       (showClock ? 1 : 0);
+            backGroup.elements.push_back(backButton);
+            allGroups.push_back(std::move(backGroup));
+        }
+
         auto requestedOrder = ParseButtonOrderSetting(GetButtonOrderSetting());
+        // An order that was saved before the Back button existed doesn't name
+        // it. It belongs in front then.
+        if (showBack &&
+            std::find(requestedOrder.begin(), requestedOrder.end(), L"back") ==
+                requestedOrder.end()) {
+            requestedOrder.insert(requestedOrder.begin(), L"back");
+        }
         std::vector<size_t> orderedIndices;
 
         auto findGroup = [&](const std::wstring& key) -> size_t {
@@ -14348,6 +14472,8 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
                 enabled = showVolume;
             } else if (group.key == L"clock") {
                 enabled = showClock;
+            } else if (group.key == L"back") {
+                enabled = showBack;
             } else {
                 enabled = IsSystemButtonGroupEnabled(group.key);
             }
@@ -14399,7 +14525,7 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         // explicitly named. Unknown native slots therefore can't jump ahead of
         // the user's battery/volume/network ordering.
         static constexpr const wchar_t* kFallbackOrder[] = {
-            L"battery", L"volume", L"clock", L"ime", L"input",
+            L"back", L"battery", L"volume", L"clock", L"ime", L"input",
             L"network-signin", L"disconnect", L"network",
             L"accessibility", L"power"
         };
@@ -14435,6 +14561,7 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
                 const bool isBattery = group.key == L"battery";
                 const bool isVolume = group.key == L"volume";
                 const bool isClock = group.key == L"clock";
+                const bool isBack = group.key == L"back";
                 const bool dynamicInjected =
                     (isBattery && showBatteryPercentage) ||
                     (isVolume && showVolumePercentage) ||
@@ -14455,8 +14582,9 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
 
                     // Optional/lazy-loaded native controls must not reserve a
                     // blank 40-DIP slot while hidden, but must be able to grow
-                    // when Windows materializes them later.
-                    if (dynamicNative) {
+                    // when Windows materializes them later. Back comes and
+                    // goes with its action.
+                    if (dynamicNative || isBack) {
                         target.Width(GridLengthHelper::Auto());
                         target.MinWidth(0.0);
                         target.MaxWidth(
@@ -14464,7 +14592,7 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
                         return;
                     }
 
-                    if (!isBattery && !isVolume && !isClock &&
+                    if (!isBattery && !isVolume && !isClock && !isBack &&
                         group.originalColumn >= 0 &&
                         static_cast<size_t>(group.originalColumn) <
                             originalColumnSizing.size()) {
@@ -14631,6 +14759,10 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         }
 
         if (!orderedIndices.empty()) {
+            if (showBack) {
+                BackButton::Attach(userControl, backButton);
+            }
+
             if (showBattery && HasLegacyBatteryResourceDll()) {
                 SetLegacyBatteryIconImages(
                     batteryImage, legacyBatteryIconImage);
@@ -14638,10 +14770,11 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
                 UpdateLegacyBatteryIconOnUiThread();
             }
 
-            ModLog(L"Inserted configurable Battery/Volume/Clock controls; battery=%d volume=%d clock=%d visible system strip spans cols=%d..%d",
+            ModLog(L"Inserted configurable Battery/Volume/Clock/Back controls; battery=%d volume=%d clock=%d back=%d visible system strip spans cols=%d..%d",
                    showBattery ? 1 : 0,
                    showVolume ? 1 : 0,
                    showClock ? 1 : 0,
+                   showBack ? 1 : 0,
                    firstSystemColumn,
                    firstSystemColumn +
                        static_cast<int>(orderedIndices.size()) - 1);
@@ -15293,6 +15426,7 @@ void SweepOrphanInjectedVisualsOnCurrentXamlThread() {
         removeNamed(kInjectedBatteryName);
         removeNamed(kInjectedVolumeName);
         removeNamed(kInjectedClockName);
+        removeNamed(kInjectedBackName);
         if (removed) {
             ModLog(L"Hot-unload orphan sweep removed %u injected control(s) on XAML thread=%lu",
                    removed, GetCurrentThreadId());
@@ -15311,6 +15445,7 @@ void HotCleanupOnUiThread() {
     CleanupInjectionSessionsOnCurrentThread(true);
     SweepOrphanInjectedVisualsOnCurrentXamlThread();
     LockScreen::CleanupOnUiThread();
+    BackButton::CleanupOnUiThread();
 
     // The bridge window is thread-affine. Destroy it only from its owning
     // thread; RequestHotCleanupOnUiThread explicitly includes that thread.
@@ -15442,6 +15577,9 @@ std::vector<HotCleanupTarget> CollectHotCleanupTargets() {
         AddHotCleanupTarget(&targets, threadId, nullptr, true);
     }
     for (DWORD threadId : LockScreen::SnapshotThreads()) {
+        AddHotCleanupTarget(&targets, threadId, nullptr, true);
+    }
+    for (DWORD threadId : BackButton::SnapshotThreads()) {
         AddHotCleanupTarget(&targets, threadId, nullptr, true);
     }
     if (DWORD captureThreadId = GetOutstandingXamlCaptureThreadId()) {
@@ -28536,6 +28674,556 @@ void InstallLockRoutineHook() {
 }
 
 } // namespace LockScreen
+namespace BackButton {
+
+namespace Peers = winrt::Windows::UI::Xaml::Automation::Peers;
+namespace Provider = winrt::Windows::UI::Xaml::Automation::Provider;
+using winrt::Windows::Foundation::IInspectable;
+
+// [backbutton-xaml begin]
+// What CLogonFrame::_GetOptionsFlags and _SetOptions decide in Windows 8.1 and,
+// unused but unchanged, still in Windows 10 1511. The first of these that
+// applies becomes the Back button's action, otherwise there is no button:
+//   1     Switch user
+//   2     Other tiles, back to the list of users or credentials
+//   0x20  Cancel, the request ends with ERROR_CANCELLED
+// Sign-in: Cancel, except on the console when Ctrl+Alt+Del is required.
+// Unlock:  Ctrl+Alt+Del not required: Cancel. Required: Switch user, if it is
+//          allowed and the PC is a domain member or has several users.
+// Change password, network sign-in, security options: Cancel.
+// The list of users is always in sight in Windows 10 and 11, so action 2 has
+// nothing left to do there.
+enum class Choice { None, Cancel, SwitchUser };
+
+struct Context {
+    bool unlock = false;           // somebody is signed in to this session
+    bool remote = false;
+    bool secureAttention = false;  // Ctrl+Alt+Del is required
+    bool switchAllowed = false;
+    bool domainMember = false;
+    bool severalUsers = false;
+};
+
+constexpr Choice Choose(const Context& context) {
+    if (context.unlock) {
+        if (!context.secureAttention) {
+            return Choice::Cancel;
+        }
+        return context.switchAllowed &&
+                       (context.domainMember || context.severalUsers)
+                   ? Choice::SwitchUser
+                   : Choice::None;
+    }
+    return !context.secureAttention || context.remote ? Choice::Cancel
+                                                      : Choice::None;
+}
+
+// Windows' own controls, by AutomationId. SecurityOptionsCancel has the name
+// Cancel and no AutomationId on Windows 10 1511.
+constexpr const wchar_t* kCancelButtons[] = {
+    L"CancelChangePasswordButton", L"CancelPLAPButton",
+    L"SecurityOptionsCancel", L"Cancel"};
+constexpr const wchar_t* kSwitchButtons[] = {L"SwitchUserButton",
+                                             L"SwitchUserLink"};
+
+struct Binding {
+    DWORD threadId = 0;
+    winrt::weak_ref<Controls::UserControl> page;
+    Controls::Button button{nullptr};
+    Controls::ToolTip toolTip{nullptr};
+    winrt::event_token click{};
+    FrameworkElement layoutOwner{nullptr};
+    winrt::event_token layoutUpdated{};
+    Data::INotifyPropertyChanged root{nullptr};
+    winrt::event_token rootChanged{};
+    winrt::Windows::UI::Core::CoreDispatcher dispatcher{nullptr};
+    winrt::event_token accelerator{};
+    std::vector<Controls::Button> cancelButtons;
+    std::vector<Controls::Button> switchButtons;
+    ULONGLONG nextSearch = 0;
+    bool returnToLockAvailable = false;
+    Context context;
+    Controls::Button target{nullptr};
+    bool returnToLock = false;
+    bool active = true;
+};
+
+bool IsOneOf(std::wstring_view name, std::span<const wchar_t* const> names) {
+    for (const wchar_t* candidate : names) {
+        if (name == candidate) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void CollectNativeButtons(Binding& binding, DependencyObject const& root) {
+    const int count = Media::VisualTreeHelper::GetChildrenCount(root);
+    for (int i = 0; i < count; ++i) {
+        const auto child = Media::VisualTreeHelper::GetChild(root, i);
+        if (const auto button = child.try_as<Controls::Button>()) {
+            auto id = Automation::AutomationProperties::GetAutomationId(button);
+            if (id.empty()) {
+                id = button.Name();
+            }
+            if (IsOneOf(id, kCancelButtons)) {
+                binding.cancelButtons.push_back(button);
+            } else if (IsOneOf(id, kSwitchButtons)) {
+                binding.switchButtons.push_back(button);
+            }
+            continue;
+        }
+        CollectNativeButtons(binding, child);
+    }
+}
+
+// Nothing from the element up to the ancestor is hidden. Null is the root.
+bool IsShown(DependencyObject const& element,
+             DependencyObject const& ancestor) {
+    DependencyObject current = element;
+    while (current && current != ancestor) {
+        const auto visual = current.try_as<UIElement>();
+        if (visual && visual.Visibility() != Visibility::Visible) {
+            return false;
+        }
+        current = Media::VisualTreeHelper::GetParent(current);
+    }
+    return current == ancestor;
+}
+
+Controls::Button FirstUsable(std::vector<Controls::Button> const& buttons,
+                             Controls::UserControl const& page) {
+    for (const auto& button : buttons) {
+        if (button.IsEnabled() && IsShown(button, page)) {
+            return button;
+        }
+    }
+    return nullptr;
+}
+
+std::wstring ButtonText(Controls::Button const& button) {
+    winrt::hstring text;
+    if (button) {
+        const auto content = button.Content();
+        text = winrt::unbox_value_or<winrt::hstring>(content, L"");
+        if (text.empty()) {
+            if (const auto block = content.try_as<Controls::TextBlock>()) {
+                text = block.Text();
+            }
+        }
+        if (text.empty()) {
+            text = Automation::AutomationProperties::GetName(button);
+        }
+    }
+    return std::wstring(text.c_str(), text.size());
+}
+
+// Windows' own localized "Cancel" is on its button even while that is hidden.
+std::wstring CancelText(const Binding& binding) {
+    for (const auto& button : binding.cancelButtons) {
+        auto text = ButtonText(button);
+        if (!text.empty()) {
+            return text;
+        }
+    }
+    using MB_GetString_t = LPCWSTR(WINAPI*)(UINT);
+    const auto getString = reinterpret_cast<MB_GetString_t>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "MB_GetString"));
+    const LPCWSTR text = getString ? getString(IDCANCEL - 1) : nullptr;
+    return text && *text ? text : L"Cancel";
+}
+
+void Show(Binding& binding, const std::wstring& text) {
+    const auto& button = binding.button;
+    const auto visibility =
+        text.empty() ? Visibility::Collapsed : Visibility::Visible;
+    if (button.Visibility() != visibility) {
+        button.Visibility(visibility);
+    }
+    if (!text.empty() &&
+        Automation::AutomationProperties::GetName(button) != text) {
+        Automation::AutomationProperties::SetName(button, text);
+        binding.toolTip.Content(box_value(winrt::hstring(text)));
+    }
+}
+
+void Refresh(Binding& binding) {
+    const auto page = binding.page.get();
+    if (!binding.active || !page) {
+        return;
+    }
+    if (binding.cancelButtons.empty() || binding.switchButtons.empty()) {
+        // Parts of the page are created later. Don't search on every layout.
+        const ULONGLONG now = GetTickCount64();
+        if (now >= binding.nextSearch) {
+            binding.nextSearch = now + 250;
+            binding.cancelButtons.clear();
+            binding.switchButtons.clear();
+            CollectNativeButtons(binding, page);
+        }
+    }
+
+    binding.returnToLock = false;
+    binding.target = FirstUsable(binding.cancelButtons, page);
+    std::wstring text = ButtonText(binding.target);
+    bool changePassword = false;
+    bool asking = false;
+    if (!binding.target && binding.root &&
+        LogonTypes::ReadBool(binding.root, L"IsAskingForCredentials",
+                             &asking) &&
+        asking) {
+        const auto request =
+            LogonTypes::Read(binding.root, L"RequestCredentialsViewModel");
+        Context context = binding.context;
+        if (request &&
+            LogonTypes::ReadBool(request, L"IsChangePasswordScenario",
+                                 &changePassword) &&
+            !changePassword &&
+            LogonTypes::ReadBool(request, L"UserListVisibility",
+                                 &context.severalUsers)) {
+            const auto switchButton = FirstUsable(binding.switchButtons, page);
+            context.switchAllowed = switchButton != nullptr;
+            switch (Choose(context)) {
+                case Choice::SwitchUser:
+                    binding.target = switchButton;
+                    text = ButtonText(switchButton);
+                    break;
+                case Choice::Cancel:
+                    binding.returnToLock = binding.returnToLockAvailable;
+                    text = binding.returnToLock ? CancelText(binding)
+                                                : std::wstring{};
+                    break;
+                case Choice::None:
+                    break;
+            }
+        }
+    }
+    Show(binding, text);
+}
+
+void InvokeNative(Controls::Button const& button) {
+    const auto peer =
+        Peers::FrameworkElementAutomationPeer::CreatePeerForElement(button);
+    const auto pattern =
+        peer ? peer.GetPattern(Peers::PatternInterface::Invoke) : nullptr;
+    if (const auto invoke =
+            pattern ? pattern.try_as<Provider::IInvokeProvider>() : nullptr) {
+        invoke.Invoke();
+    }
+}
+// [backbutton-xaml end]
+
+// Windows 10 1607 and later: LogonController ends the running credential
+// request with ERROR_CANCELLED when this state is published in its session,
+// the result that 8.1's Cancel had. Windows lets SYSTEM publish it.
+constexpr ULONGLONG kReturnToLockState = 0x0F810121A3BC1835;
+
+void RequestReturnToLock() {
+    using RtlPublishWnfStateData_t = LONG(NTAPI*)(
+        ULONGLONG, const void*, const void*, ULONG, const void*);
+    const auto publish = reinterpret_cast<RtlPublishWnfStateData_t>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"),
+                       "RtlPublishWnfStateData"));
+    const LONG status =
+        publish ? publish(kReturnToLockState, nullptr, nullptr, 0, nullptr)
+                : static_cast<LONG>(0xC0000139);
+    ModLog(L"Back: asked to return to the lock screen, status 0x%08X",
+           static_cast<unsigned>(status));
+}
+
+bool IsReturnToLockAvailable() {
+    StobjectPeView view{};
+    return GetStobjectPeView(GetModuleHandleW(L"LogonController.dll"), &view) &&
+           ContainsReturnToLockState(view);
+}
+
+// winlogon's IsSASRequired.
+bool IsSecureAttentionRequired() {
+    DWORD session = 0;
+    if (GetSystemMetrics(SM_REMOTESESSION) ||
+        !ProcessIdToSessionId(GetCurrentProcessId(), &session) ||
+        session != WTSGetActiveConsoleSessionId()) {
+        return false;
+    }
+    wchar_t product[32]{};
+    DWORD size = sizeof(product);
+    const bool workstation =
+        RegGetValueW(HKEY_LOCAL_MACHINE,
+                     L"SYSTEM\\CurrentControlSet\\Control\\ProductOptions",
+                     L"ProductType", RRF_RT_REG_SZ, nullptr, product,
+                     &size) == ERROR_SUCCESS &&
+        _wcsicmp(product, L"WinNT") == 0;
+    DWORD disabled = workstation ? 1 : 0;
+    for (PCWSTR key :
+         {L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
+          L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System"}) {
+        DWORD value = 0;
+        size = sizeof(value);
+        if (RegGetValueW(HKEY_LOCAL_MACHINE, key, L"DisableCAD",
+                         RRF_RT_REG_DWORD, nullptr, &value,
+                         &size) == ERROR_SUCCESS) {
+            disabled = value;
+        }
+    }
+    return disabled == 0;
+}
+
+bool IsDomainMember() {
+    using NetGetJoinInformation_t =
+        DWORD(WINAPI*)(LPCWSTR, LPWSTR*, int* /* NETSETUP_JOIN_STATUS */);
+    using NetApiBufferFree_t = DWORD(WINAPI*)(LPVOID);
+    const HMODULE module = LoadLibraryExW(L"netapi32.dll", nullptr,
+                                          LOAD_LIBRARY_SEARCH_SYSTEM32);
+    const auto getJoin = reinterpret_cast<NetGetJoinInformation_t>(
+        module ? GetProcAddress(module, "NetGetJoinInformation") : nullptr);
+    const auto freeBuffer = reinterpret_cast<NetApiBufferFree_t>(
+        module ? GetProcAddress(module, "NetApiBufferFree") : nullptr);
+    LPWSTR name = nullptr;
+    int status = 0;
+    const bool member = getJoin && freeBuffer &&
+                        getJoin(nullptr, &name, &status) == 0 &&
+                        status == 3;  // NetSetupDomainName
+    if (name) {
+        freeBuffer(name);
+    }
+    if (module) {
+        FreeLibrary(module);
+    }
+    return member;
+}
+
+bool IsSomebodySignedIn() {
+    LPWSTR name = nullptr;
+    DWORD size = 0;
+    const bool signedIn =
+        WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE,
+                                    WTS_CURRENT_SESSION, WTSUserName, &name,
+                                    &size) &&
+        name && *name;
+    if (name) {
+        WTSFreeMemory(name);
+    }
+    return signedIn;
+}
+
+SRWLOCK g_bindingsLock = SRWLOCK_INIT;
+// Holds XAML objects, so it must not be destroyed when the process exits.
+[[clang::no_destroy]] std::vector<std::shared_ptr<Binding>> g_bindings;
+
+void UpdateContext(Binding& binding) {
+    auto& context = binding.context;
+    context.unlock = IsSomebodySignedIn();
+    context.remote = GetSystemMetrics(SM_REMOTESESSION) != 0;
+    context.secureAttention = IsSecureAttentionRequired();
+    // Only this combination needs the answer, which can take a while at boot.
+    if (context.unlock && context.secureAttention) {
+        static const bool domainMember = IsDomainMember();
+        context.domainMember = domainMember;
+    }
+    static const bool returnToLockAvailable = IsReturnToLockAvailable();
+    binding.returnToLockAvailable = returnToLockAvailable;
+}
+
+void Activate(Binding& binding) {
+    Refresh(binding);
+    if (binding.target) {
+        ModLog(L"Back: invoking Windows' own control \"%s\"",
+               ButtonText(binding.target).c_str());
+        InvokeNative(binding.target);
+    } else if (binding.returnToLock) {
+        RequestReturnToLock();
+    }
+}
+
+void Detach(std::shared_ptr<Binding> const& binding) {
+    binding->active = false;
+    AcquireSRWLockExclusive(&g_bindingsLock);
+    std::erase(g_bindings, binding);
+    ReleaseSRWLockExclusive(&g_bindingsLock);
+    try {
+        if (binding->click.value) {
+            binding->button.Click(binding->click);
+        }
+    } catch (...) {
+    }
+    try {
+        if (binding->layoutUpdated.value) {
+            binding->layoutOwner.LayoutUpdated(binding->layoutUpdated);
+        }
+    } catch (...) {
+    }
+    try {
+        if (binding->rootChanged.value) {
+            binding->root.PropertyChanged(binding->rootChanged);
+        }
+    } catch (...) {
+    }
+    try {
+        if (binding->accelerator.value) {
+            binding->dispatcher.AcceleratorKeyActivated(binding->accelerator);
+        }
+    } catch (...) {
+    }
+    binding->cancelButtons.clear();
+    binding->switchButtons.clear();
+    binding->target = nullptr;
+    binding->button = nullptr;
+    binding->toolTip = nullptr;
+    binding->layoutOwner = nullptr;
+    binding->root = nullptr;
+    binding->dispatcher = nullptr;
+}
+
+std::vector<std::shared_ptr<Binding>> SnapshotBindings() {
+    AcquireSRWLockShared(&g_bindingsLock);
+    auto bindings = g_bindings;
+    ReleaseSRWLockShared(&g_bindingsLock);
+    return bindings;
+}
+
+// The button is the mod's, so its session calls this before it lets it go.
+void DetachButton(Controls::Button const& button) {
+    for (const auto& binding : SnapshotBindings()) {
+        if (binding->button == button) {
+            Detach(binding);
+        }
+    }
+}
+
+void Attach(Controls::UserControl const& systemProvider,
+            Controls::Button const& button) {
+    Controls::UserControl page{nullptr};
+    for (DependencyObject current = systemProvider; current && !page;
+         current = Media::VisualTreeHelper::GetParent(current)) {
+        const auto name = winrt::get_class_name(current);
+        if (name == L"LogonUX.RequestCredentialUserControl" ||
+            name == L"LogonUX.PicturePasswordLogonView" ||
+            name == L"LogonUX.SecurityOptionsUserControl") {
+            page = current.try_as<Controls::UserControl>();
+        }
+    }
+    button.Visibility(Visibility::Collapsed);
+    if (!page) {
+        return;
+    }
+
+    auto binding = std::make_shared<Binding>();
+    binding->threadId = GetCurrentThreadId();
+    binding->page = winrt::make_weak(page);
+    binding->button = button;
+    binding->toolTip = Controls::ToolTip();
+    Controls::ToolTipService::SetToolTip(button, binding->toolTip);
+    if (LogonTypes::ClassName(page.DataContext()) == L"LogonUX.RootViewModel") {
+        binding->root =
+            page.DataContext().try_as<Data::INotifyPropertyChanged>();
+    }
+    UpdateContext(*binding);
+    AcquireSRWLockExclusive(&g_bindingsLock);
+    g_bindings.push_back(binding);
+    ReleaseSRWLockExclusive(&g_bindingsLock);
+
+    const std::weak_ptr<Binding> weak = binding;
+    const auto refresh = [weak](bool context) {
+        const auto binding = weak.lock();
+        if (!binding || !binding->active ||
+            g_unloading.load(std::memory_order_acquire)) {
+            return;
+        }
+        try {
+            if (context) {
+                UpdateContext(*binding);
+            }
+            Refresh(*binding);
+        } catch (winrt::hresult_error const& error) {
+            ModLog(L"Back: couldn't update the button 0x%08X",
+                   static_cast<unsigned>(error.code().value));
+        } catch (...) {
+        }
+    };
+    binding->click = button.Click([weak](auto&&, auto&&) {
+        const auto binding = weak.lock();
+        if (binding && binding->active &&
+            !g_unloading.load(std::memory_order_acquire)) {
+            try {
+                Activate(*binding);
+            } catch (...) {
+                ModLog(L"Back: the action failed");
+            }
+        }
+    });
+    binding->layoutOwner = page;
+    binding->layoutUpdated =
+        page.LayoutUpdated([refresh](auto&&, auto&&) { refresh(false); });
+    if (binding->root) {
+        binding->rootChanged = binding->root.PropertyChanged(
+            [refresh](auto&&, Data::PropertyChangedEventArgs const& args) {
+                const auto name = args.PropertyName();
+                refresh(name.empty() || name == L"IsAskingForCredentials" ||
+                        name == L"IsAuthenticating" ||
+                        name == L"RequestCredentialsViewModel");
+            });
+    }
+    // 8.1 takes Alt+B and the keyboard's Back key as well.
+    binding->dispatcher = page.Dispatcher();
+    if (binding->dispatcher) {
+        binding->accelerator = binding->dispatcher.AcceleratorKeyActivated(
+            [weak](auto&&,
+                   winrt::Windows::UI::Core::AcceleratorKeyEventArgs const&
+                       args) {
+                using winrt::Windows::System::VirtualKey;
+                using winrt::Windows::UI::Core::CoreAcceleratorKeyEventType;
+                const auto type = args.EventType();
+                const bool back =
+                    args.VirtualKey() == VirtualKey::GoBack &&
+                    (type == CoreAcceleratorKeyEventType::KeyDown ||
+                     type == CoreAcceleratorKeyEventType::SystemKeyDown);
+                const bool altB =
+                    args.VirtualKey() == VirtualKey::B &&
+                    type == CoreAcceleratorKeyEventType::SystemKeyDown &&
+                    args.KeyStatus().IsMenuKeyDown;
+                const auto binding = weak.lock();
+                const auto page = binding ? binding->page.get() : nullptr;
+                if ((!back && !altB) || args.Handled() || !page ||
+                    !binding->active ||
+                    g_unloading.load(std::memory_order_acquire)) {
+                    return;
+                }
+                try {
+                    if (IsShown(binding->button, page) &&
+                        IsShown(page, nullptr)) {
+                        args.Handled(true);
+                        Activate(*binding);
+                    }
+                } catch (...) {
+                    ModLog(L"Back: the keyboard action failed");
+                }
+            });
+    }
+    refresh(false);
+}
+
+std::vector<DWORD> SnapshotThreads() {
+    std::vector<DWORD> threads;
+    for (const auto& binding : SnapshotBindings()) {
+        if (std::find(threads.begin(), threads.end(), binding->threadId) ==
+            threads.end()) {
+            threads.push_back(binding->threadId);
+        }
+    }
+    return threads;
+}
+
+void CleanupOnUiThread() {
+    const DWORD threadId = GetCurrentThreadId();
+    for (const auto& binding : SnapshotBindings()) {
+        if (binding->threadId == threadId) {
+            Detach(binding);
+        }
+    }
+}
+
+} // namespace BackButton
+
 void OnLoaded_Hook(void* pThis, void* sender, void* args) {
     RememberXamlThread(GetCurrentThreadId(), true);
     ModLog(L"SystemProviderUserControl::_OnLoaded hook fired on XAML thread=%lu",
