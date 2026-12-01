@@ -2,7 +2,7 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.5.20
+// @version         0.5.21
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
@@ -18,14 +18,17 @@
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
 
+v0.5.21: The list of notification icons in Tablet Mode also sets their order,
+and Windows' own icons can be listed to move them. The switches of 0.5.20 that
+left Windows' icons out are gone, as Windows has its own.
+
 v0.5.20: While "Show all notification icons" is off, Windows 10 keeps only its
-own icons in Tablet Mode. Two new settings add programs' icons to them, such
-as EarTrumpet's, and leave some of Windows' own out, such as volume. Both are
-off by default, as Windows had neither. They work with ExplorerPatcher's
-taskbar and with Windows' old one. On Windows 10 itself the mod now leaves
-Tablet Mode and Start alone and has only these settings and the divider fix of
-0.5.18. (Read from Windows 10's code and checked offline; not run on Windows
-10.)
+own icons in Tablet Mode. A new setting adds programs' icons to them, such as
+EarTrumpet's. It is off by default, as Windows had no such thing, and works
+with ExplorerPatcher's taskbar and with Windows' old one. On Windows 10 itself
+the mod now leaves Tablet Mode and Start alone and has only this setting and
+the divider fix of 0.5.18. (Read from Windows 10's code and checked offline;
+not run on Windows 10.)
 
 v0.5.18: Three fixes.
 - Dragging the split divider to the edge of the screen no longer crashes
@@ -573,36 +576,20 @@ interfaces are validated only against the builds used during this project.
   $name: Add "Tablet mode" to ExplorerPatcher's taskbar menu
   $description: Not Windows behaviour. Adds a checkable item to the taskbar's right-click menu. Needs a compatible ExplorerPatcher taskbar.
 - tabletModeIcons: [""]
-  $name: More notification icons in Tablet Mode
+  $name: More notification icons in Tablet Mode, and their order
   $description: >-
     Not Windows behaviour. While "Show all notification icons" is off, Tablet
     Mode keeps only Windows' own icons (Meet Now, location, battery, network,
-    volume and microphone, each only when it is there). The icons listed here
-    stay as well. An entry is a program's file name, such as EarTrumpet.exe, or
-    an icon's GUID in braces; the mod's log names every icon while this is in
-    use. There are six places, one for each of Windows' icons. Listed icons get
-    those that are not in use, in the list's order, and the last ones go when
-    Windows needs the place. They pass on clicks and tooltips as Windows' own
-    do, but not the mouse wheel. Also works on Windows 10.
-- tabletModeIconsLeftOut:
-  - meetNow: false
-    $name: Meet Now
-  - location: false
-    $name: Location
-  - battery: false
-    $name: Battery
-  - network: false
-    $name: Network
-  - volume: false
-    $name: Volume
-  - microphone: false
-    $name: Microphone
-  $name: Windows' notification icons left out in Tablet Mode
-  $description: >-
-    Not Windows behaviour. While "Show all notification icons" is off, leaves
-    out these icons of Windows' own and gives their places to the icons listed
-    above. With Volume left out, for example, EarTrumpet takes its place. Also
-    works on Windows 10.
+    volume and microphone, each only when it is there). The icons of programs
+    listed here stay as well. An entry is a program's file name, such as
+    EarTrumpet.exe, or an icon's GUID in braces; the mod's log names every icon
+    while this is in use. To move one of Windows' icons, list it by its name -
+    meetnow, location, battery, network, volume or microphone. From the left,
+    the listed icons come first, in the list's order, and Windows' other ones
+    after them. There are six places in all; the last programs of the list have
+    none while Windows' icons need them. Programs' icons pass on clicks and
+    tooltips as Windows' own do, but not the mouse wheel. Also works on Windows
+    10.
 - bypassAvailabilityGate: true
   $name: Enable the controller's cached Tablet Mode availability
   $description: Build-specific. Required on the tested Windows build where TabletModeController reports Tablet Mode unavailable.
@@ -2678,6 +2665,8 @@ struct TrayIconsCode {  // RVAs
     uintptr_t notify = 0;           // Notify, slot 3 of the vtable
     uintptr_t getButtonMember = 0;  // GetButtonMemberForGuid(GUID)
     uintptr_t vtable = 0;
+    uintptr_t layoutButtons = 0;  // LayoutButtons(); 0 if it was not found
+    uintptr_t cycleHotItem = 0;   // CycleHotItem(HWND, int); likewise
 };
 
 // The system icons it can show are {7820AExx-23E3-4229-82C1-E41CB67D5B9C}.
@@ -2701,6 +2690,71 @@ uintptr_t OwningFunction(const CodeImage& image, uintptr_t rva) {
     return entry && IsCodeRva(image, entry->BeginAddress) ? entry->BeginAddress : 0;
 }
 
+// LayoutButtons goes through all six members, asks BeginDeferWindowPos for the
+// number of windows at +0x78, and is called by functions that look a member up
+// too (the ones that add and remove a button). A button's v_CycleHotItem passes
+// its window and the direction on to the CycleHotItem of its area.
+void FindTrayIconsOrder(const CodeImage& image, TrayIconsCode* result) {
+    std::vector<uintptr_t> candidates;
+    std::vector<uintptr_t> lookups;
+    size_t cycles = 0;
+    for (WORD s = 0; s < image.sectionCount; ++s) {
+        const IMAGE_SECTION_HEADER& section = image.sections[s];
+        if (!(section.Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
+        const DWORD size = SectionSize(image, section);
+        const BYTE* bytes = image.base + section.VirtualAddress;
+        for (DWORD i = 0; i + 23 <= size; ++i) {
+            const BYTE* b = bytes + i;
+            const uintptr_t rva = section.VirtualAddress + i;
+            if (b[0] == 0xE8 && rva + 5 + ReadCodeLong(b + 1) == result->getButtonMember) {
+                lookups.push_back(OwningFunction(image, rva));
+            }
+            // mov ecx,[this+78h] / call [BeginDeferWindowPos]
+            if (b[0] == 0x8B && (b[1] & 0xF8) == 0x48 && b[2] == 0x78 && b[3] == 0xFF &&
+                b[4] == 0x15) {
+                const uintptr_t function = OwningFunction(image, rva);
+                unsigned members = 0;
+                for (const CodeSpan& code : FunctionParts(image, function)) {
+                    for (size_t j = 0; j + 4 <= code.size; ++j) {
+                        const BYTE* c = code.bytes + j;
+                        if ((c[0] & 0xF8) == 0x48 && c[1] == 0x8B && (c[2] & 0xC0) == 0x40 &&
+                            (c[2] & 7) != 4 && c[3] >= 0x40 && c[3] <= 0x68 && !(c[3] & 7)) {
+                            members |= 1u << ((c[3] - 0x40) / 8);
+                        }
+                    }
+                }
+                if (members == 0x3F) candidates.push_back(function);
+            }
+            // sub rsp,28h / mov r8d,edx / mov rdx,[rcx+8] / mov rcx,[rcx+area] / call
+            static constexpr BYTE kCycle[] = {0x48, 0x83, 0xEC, 0x28, 0x44, 0x8B, 0xC2,
+                                              0x48, 0x8B, 0x51, 0x08, 0x48, 0x8B, 0x89};
+            if (std::memcmp(b, kCycle, sizeof(kCycle)) == 0 && b[18] == 0xE8) {
+                const uintptr_t target = rva + 23 + ReadCodeLong(b + 19);
+                if (OwningFunction(image, target) == target) {
+                    result->cycleHotItem = target;
+                    ++cycles;
+                }
+            }
+        }
+    }
+    bool ambiguous = false;
+    for (const uintptr_t caller : lookups) {
+        for (const CodeSpan& code : FunctionParts(image, caller)) {
+            const uintptr_t start = code.bytes - image.base;
+            for (size_t i = 0; i + 5 <= code.size; ++i) {
+                if (code.bytes[i] != 0xE8) continue;
+                const uintptr_t target = start + i + 5 + ReadCodeLong(code.bytes + i + 1);
+                if (std::find(candidates.begin(), candidates.end(), target) == candidates.end()) {
+                    continue;
+                }
+                ambiguous |= result->layoutButtons && result->layoutButtons != target;
+                result->layoutButtons = target;
+            }
+        }
+    }
+    if (ambiguous) result->layoutButtons = 0;
+    if (cycles != 1) result->cycleHotItem = 0;
+}
 bool FindTrayIconsCode(const CodeImage& image, TrayIconsCode* result) {
     static constexpr BYTE kTail[] = {0xAE, 0x20, 0x78, 0xE3, 0x23, 0x29, 0x42, 0x82,
                                      0xC1, 0xE4, 0x1C, 0xB6, 0x7D, 0x5B, 0x9C};
@@ -2818,7 +2872,9 @@ bool FindTrayIconsCode(const CodeImage& image, TrayIconsCode* result) {
             }
         }
     }
-    return found == 1;
+    if (found != 1) return false;
+    FindTrayIconsOrder(image, result);
+    return true;
 }
 // [trayicons-resolver end]
 
@@ -11707,7 +11763,8 @@ bool InstallExplorerCompatibilityHooks() {
 }
 
 // ---------------------------------------------------------------------------
-// More or fewer notification icons in Tablet Mode (optional, non-native; TM43).
+// More notification icons in Tablet Mode, and their order (optional,
+// non-native; TM43).
 //
 // While "Show all notification icons" is off, Windows 10's taskbar replaces the
 // notification area in Tablet Mode with TabletModeNotificationArea: up to six
@@ -11720,26 +11777,29 @@ bool InstallExplorerCompatibilityHooks() {
 // (CTrayItemIdentity), which gets the icon's own GUID back. Such a button passes
 // on clicks, right-clicks and tooltips, not the mouse's movements, and
 // Shell_NotifyIconGetRect finds only Windows' own icons there.
-// Only Notify is hooked: explorer.exe calls the functions behind it with
-// registers it expects them to leave alone, which a hook would not.
+// The order is that of the area's members, for the layout, the Tab key
+// (LayoutButtons) and the arrow keys (CycleHotItem). While one of these runs,
+// the members hold the buttons in the list's order.
+// The functions that look a member up are not hooked: explorer.exe calls them
+// with registers it expects them to leave alone, which a hook would not. These
+// three are virtual or lead into other DLLs, where it cannot expect that.
 struct TabletIconPlace {
     BYTE id;  // {7820AExx-23E3-4229-82C1-E41CB67D5B9C}
     PCWSTR name;
-    PCWSTR leftOutSetting;
+    PCWSTR otherName;
 };
 // From the left. Not every build has all six.
 constexpr TabletIconPlace kTabletIconPlaces[] = {
-    {0x83, L"Meet Now", L"tabletModeIconsLeftOut.meetNow"},
-    {0x77, L"location", L"tabletModeIconsLeftOut.location"},
-    {0x75, L"battery", L"tabletModeIconsLeftOut.battery"},
-    {0x74, L"network", L"tabletModeIconsLeftOut.network"},
-    {0x73, L"volume", L"tabletModeIconsLeftOut.volume"},
-    {0x82, L"microphone", L"tabletModeIconsLeftOut.microphone"},
+    {0x83, L"meetnow", L"Meet Now"}, {0x77, L"location", L""},
+    {0x75, L"battery", L"power"},    {0x74, L"network", L""},
+    {0x73, L"volume", L""},          {0x82, L"microphone", L""},
 };
 constexpr int kTabletIconPlaceCount = static_cast<int>(ARRAYSIZE(kTabletIconPlaces));
 
-// An entry of the list: a program's file name, or an icon's GUID.
+// An entry of the list: one of Windows' icons, a program's file name, or the
+// GUID of a program's icon.
 struct TabletIconRule {
+    int systemPlace = -1;
     std::wstring program;
     GUID guid{};
 };
@@ -11772,11 +11832,15 @@ static_assert(offsetof(NotifyItem, hwnd) == 0x18 && offsetof(NotifyItem, id) == 
               offsetof(NotifyItem, version) == 0x44);
 
 using TabletIconsNotify_t = HRESULT(__cdecl*)(void* area, DWORD message, NotifyItem* item);
+using TabletIconsLayout_t = void(__cdecl*)(void* area);
+using TabletIconsCycle_t = void(__cdecl*)(void* area, HWND from, int direction);
 // GetButtonMemberForGuid: only called, see above.
 using TabletIconsMember_t = void**(__cdecl*)(void* area, const GUID* id);
 
 struct TabletIconsTarget {
     TabletIconsNotify_t notify = nullptr;
+    TabletIconsLayout_t layout = nullptr;
+    TabletIconsCycle_t cycle = nullptr;
     TabletIconsMember_t member = nullptr;
     HMODULE module = nullptr;
     void* vtable = nullptr;
@@ -11790,15 +11854,15 @@ TabletIconsTarget g_tabletIconsTargets[kTabletIconsModuleCount];
 
 // Set before the hooks are, and not changed after that.
 std::vector<TabletIconRule> g_tabletIconRules;
-bool g_tabletIconLeftOut[kTabletIconPlaceCount];
 std::atomic<bool> g_tabletIconsActive{false};
 HANDLE g_tabletIconsEvent = nullptr;  // asks for the icons to be listed again
 HANDLE g_tabletIconsThread = nullptr;
 // Taskbar thread only.
 void* g_tabletIconsArea = nullptr;
 TabletIconGuest g_tabletIconGuests[kTabletIconPlaceCount];
-bool g_tabletIconsListing = false;  // the icons are being listed again
-bool g_tabletIconsWaiting = false;  // a listed icon has no place
+bool g_tabletIconsListing = false;   // the icons are being listed again
+bool g_tabletIconsWaiting = false;   // a listed icon has no place
+bool g_tabletIconsOrdering = false;  // the members are in the list's order
 unsigned g_tabletIconsLogged = 0;
 
 GUID TabletIconPlaceGuid(int place) {
@@ -11826,22 +11890,25 @@ void LoadTabletIconSettings() {
         if (first == std::wstring::npos) break;
         entry = entry.substr(first, entry.find_last_not_of(L" \t\"") - first + 1);
         TabletIconRule rule;
-        if (entry[0] != L'{') {
+        for (int place = 0; place < kTabletIconPlaceCount; ++place) {
+            if (_wcsicmp(entry.c_str(), kTabletIconPlaces[place].name) == 0 ||
+                _wcsicmp(entry.c_str(), kTabletIconPlaces[place].otherName) == 0) {
+                rule.systemPlace = place;
+            }
+        }
+        if (rule.systemPlace < 0 && entry[0] == L'{') {
+            if (FAILED(CLSIDFromString(entry.c_str(), &rule.guid))) {
+                Wh_Log(L"[tablet-icons] '%s' is not a GUID; ignored", entry.c_str());
+                continue;
+            }
+            rule.systemPlace = TabletIconSystemPlace(rule.guid);
+        } else if (rule.systemPlace < 0) {
             const size_t slash = entry.find_last_of(L"\\/");
             rule.program = slash == std::wstring::npos ? entry : entry.substr(slash + 1);
-        } else if (FAILED(CLSIDFromString(entry.c_str(), &rule.guid)) ||
-                   TabletIconSystemPlace(rule.guid) >= 0) {
-            Wh_Log(L"[tablet-icons] '%s' is not a program's icon; ignored", entry.c_str());
-            continue;
         }
         g_tabletIconRules.push_back(rule);
     }
-    bool active = !g_tabletIconRules.empty();
-    for (int i = 0; i < kTabletIconPlaceCount; ++i) {
-        g_tabletIconLeftOut[i] = Wh_GetIntSetting(kTabletIconPlaces[i].leftOutSetting) != 0;
-        active |= g_tabletIconLeftOut[i];
-    }
-    g_tabletIconsActive.store(active, std::memory_order_release);
+    g_tabletIconsActive.store(!g_tabletIconRules.empty(), std::memory_order_release);
 }
 
 void ListTabletIconsAgain() {
@@ -11862,11 +11929,11 @@ void RemoveTabletIcon(const TabletIconsTarget& target, void* area, int place) {
     g_tabletIconGuests[place] = TabletIconGuest{};
 }
 
-// Gives the listed icons, in the list's order, the places that none of Windows'
-// icons is in: first those of the icons that are left out, then the others from
-// the left. reserved is the place of a Windows icon that is about to appear, and
-// newRule the entry of one that is about to get its button (-1: none). Returns
-// the new icon's place, or -1. The caller lets Windows lay the buttons out.
+// Gives the listed programs' icons, in the list's order, the places that none of
+// Windows' icons is in, from the left. reserved is the place of a Windows icon
+// that is about to appear, and newRule the entry of one that is about to get its
+// button (-1: none). Returns the new icon's place, or -1. The caller lets
+// Windows lay the buttons out.
 int ArrangeTabletIcons(const TabletIconsTarget& target, void* area, int reserved, int newRule) {
     struct Entry {
         TabletIconGuest guest;
@@ -11875,15 +11942,12 @@ int ArrangeTabletIcons(const TabletIconsTarget& target, void* area, int reserved
     };
     std::vector<Entry> entries;
     std::vector<int> places;
-    for (const bool leftOut : {true, false}) {
-        for (int place = 0; place < kTabletIconPlaceCount; ++place) {
-            if (g_tabletIconLeftOut[place] != leftOut) continue;
-            void** const button = TabletIconButton(target, area, place);
-            if (!button) continue;
-            const bool guest = g_tabletIconGuests[place].rule >= 0;
-            if (guest) entries.push_back({g_tabletIconGuests[place], place, *button});
-            if (place != reserved && (guest || !*button)) places.push_back(place);
-        }
+    for (int place = 0; place < kTabletIconPlaceCount; ++place) {
+        void** const button = TabletIconButton(target, area, place);
+        if (!button) continue;
+        const bool guest = g_tabletIconGuests[place].rule >= 0;
+        if (guest) entries.push_back({g_tabletIconGuests[place], place, *button});
+        if (place != reserved && (guest || !*button)) places.push_back(place);
     }
     if (newRule >= 0) {
         TabletIconGuest guest;
@@ -11898,8 +11962,6 @@ int ArrangeTabletIcons(const TabletIconsTarget& target, void* area, int reserved
         entries.pop_back();
         g_tabletIconsWaiting = true;
     }
-    places.resize(entries.size());
-    std::sort(places.begin(), places.end());
 
     for (const Entry& entry : entries) {
         if (!entry.button) continue;
@@ -11918,7 +11980,48 @@ int ArrangeTabletIcons(const TabletIconsTarget& target, void* area, int reserved
     return newPlace;
 }
 
+// Has the buttons in their members in the list's order, from the left, while
+// Windows goes through them: the listed ones, and then Windows' other icons.
+class TabletIconOrder {
+public:
+    TabletIconOrder(const TabletIconsTarget& target, void* area) {
+        if (g_tabletIconsOrdering || !g_tabletIconsActive.load(std::memory_order_acquire)) return;
+        std::vector<std::pair<int, void*>> order;
+        for (int place = 0; place < kTabletIconPlaceCount; ++place) {
+            void** const member = TabletIconButton(target, area, place);
+            if (!member || !*member) continue;
+            const int rule = area == g_tabletIconsArea ? g_tabletIconGuests[place].rule : -1;
+            order.push_back({rule >= 0 ? rule : SystemIconOrder(place), *member});
+            m_members.push_back({member, *member});
+        }
+        std::sort(order.begin(), order.end());
+        for (size_t i = 0; i < order.size(); ++i) *m_members[i].first = order[i].second;
+        g_tabletIconsOrdering = true;
+        m_ordering = true;
+    }
+    ~TabletIconOrder() {
+        if (!m_ordering) return;
+        for (const auto& [member, button] : m_members) *member = button;
+        g_tabletIconsOrdering = false;
+    }
+    TabletIconOrder(const TabletIconOrder&) = delete;
+    TabletIconOrder& operator=(const TabletIconOrder&) = delete;
+
+private:
+    static int SystemIconOrder(int place) {
+        const int count = static_cast<int>(g_tabletIconRules.size());
+        for (int i = 0; i < count; ++i) {
+            if (g_tabletIconRules[i].systemPlace == place) return i;
+        }
+        return count + place;
+    }
+
+    std::vector<std::pair<void**, void*>> m_members;
+    bool m_ordering = false;
+};
+
 bool TabletIconMatches(const TabletIconRule& rule, const NotifyItem& item) {
+    if (rule.systemPlace >= 0) return false;
     if (rule.program.empty()) return SameGuid(rule.guid, item.guid);
     if (!item.exeName) return false;
     const wchar_t* name = wcsrchr(item.exeName, L'\\');
@@ -11981,6 +12084,10 @@ HRESULT TabletIconsNotify(TabletIconsModule module, void* area, DWORD message,
         message > NIM_DELETE) {
         return target.notify(area, message, item);
     }
+    if (g_tabletIconsOrdering) {  // not expected: the members are out of place
+        ListTabletIconsAgain();
+        return S_OK;
+    }
 
     // Buttons of an area that is gone.
     for (int place = 0; place < kTabletIconPlaceCount; ++place) {
@@ -11993,9 +12100,9 @@ HRESULT TabletIconsNotify(TabletIconsModule module, void* area, DWORD message,
 
     const int system = TabletIconSystemPlace(item->guid);
     if (system >= 0) {
-        const bool leftOut = g_tabletIconLeftOut[system];
-        if (message == NIM_ADD) LogTabletIcon(*item, leftOut ? L"left out" : L"Windows' own", L"");
-        if (leftOut) return S_OK;
+        if (message == NIM_ADD) {
+            LogTabletIcon(*item, L"Windows' own, ", kTabletIconPlaces[system].name);
+        }
         if (g_tabletIconGuests[system].rule >= 0) {
             if (message == NIM_DELETE || item->index < 0) return S_OK;
             ArrangeTabletIcons(target, area, system, -1);
@@ -12053,12 +12160,47 @@ HRESULT TabletIconsNotify(TabletIconsModule module, void* area, DWORD message,
     return hr;
 }
 
-HRESULT __cdecl TabletIconsNotifyExplorer_Hook(void* area, DWORD message, NotifyItem* item) {
-    return TabletIconsNotify(kTabletIconsExplorer, area, message, item);
+template <TabletIconsModule module>
+HRESULT __cdecl TabletIconsNotify_Hook(void* area, DWORD message, NotifyItem* item) {
+    return TabletIconsNotify(module, area, message, item);
 }
-HRESULT __cdecl TabletIconsNotifyExplorerPatcher_Hook(void* area, DWORD message,
-                                                      NotifyItem* item) {
-    return TabletIconsNotify(kTabletIconsExplorerPatcher, area, message, item);
+
+template <TabletIconsModule module>
+void __cdecl TabletIconsLayout_Hook(void* area) {
+    const TabletIconsTarget& target = g_tabletIconsTargets[module];
+    const TabletIconOrder order(target, area);
+    target.layout(area);
+}
+
+template <TabletIconsModule module>
+void __cdecl TabletIconsCycle_Hook(void* area, HWND from, int direction) {
+    const TabletIconsTarget& target = g_tabletIconsTargets[module];
+    const TabletIconOrder order(target, area);
+    target.cycle(area, from, direction);
+}
+
+// The caller applies the hooks. Without the last two, the icons have Windows'
+// order.
+template <TabletIconsModule module>
+bool HookTabletIcons(void* notify, void* layout, void* cycle, PCWSTR name) {
+    TabletIconsTarget& target = g_tabletIconsTargets[module];
+    if (!Wh_SetFunctionHook(notify, reinterpret_cast<void*>(&TabletIconsNotify_Hook<module>),
+                            reinterpret_cast<void**>(&target.notify))) {
+        Wh_Log(L"[tablet-icons] %s's Tablet Mode icons could not be hooked", name);
+        return false;
+    }
+    const bool order =
+        layout && Wh_SetFunctionHook(layout, reinterpret_cast<void*>(&TabletIconsLayout_Hook<module>),
+                                     reinterpret_cast<void**>(&target.layout));
+    const bool keys =
+        order && cycle &&
+        Wh_SetFunctionHook(cycle, reinterpret_cast<void*>(&TabletIconsCycle_Hook<module>),
+                           reinterpret_cast<void**>(&target.cycle));
+    Wh_Log(L"[tablet-icons] %s's Tablet Mode icons hooked; the list %s", name,
+           keys    ? L"sets their order"
+           : order ? L"sets their order, except for the arrow keys"
+                   : L"cannot set their order on this build");
+    return true;
 }
 
 // Windows' own taskbar from Windows 10: explorer.exe up to Windows 11 23H2.
@@ -12067,22 +12209,22 @@ void InstallTabletIconsExplorerHook() {
     HMODULE explorer = GetModuleHandleW(nullptr);
     TabletIconsTarget& target = g_tabletIconsTargets[kTabletIconsExplorer];
     void* notify = nullptr;
+    void* layout = nullptr;
+    void* cycle = nullptr;
     ExactHook lookups[] = {
         {L"?Notify@TabletModeNotificationArea@@UEAAJKPEAUtagNOTIFYITEM@@@Z", nullptr,
          &notify, L"", false},
         {L"?GetButtonMemberForGuid@TabletModeNotificationArea@@AEAAPEAV?$unique_ptr@VTrayNotifyButton@@U?$default_delete@VTrayNotifyButton@@@wistd@@@wistd@@U_GUID@@@Z",
          nullptr, reinterpret_cast<void**>(&target.member), L"", false},
         {L"??_7TabletModeNotificationArea@@6B@", nullptr, &target.vtable, L"", false},
+        {L"?LayoutButtons@TabletModeNotificationArea@@AEAAXXZ", nullptr, &layout, L"", false},
+        {L"?CycleHotItem@TabletModeNotificationArea@@QEAAXPEAUHWND__@@H@Z", nullptr, &cycle,
+         L"", false},
     };
     InstallExactHooks(explorer, lookups, ARRAYSIZE(lookups), L"explorer.exe");
     if (!notify || !target.member || !target.vtable) return;
     target.module = explorer;
-    if (!Wh_SetFunctionHook(notify, reinterpret_cast<void*>(&TabletIconsNotifyExplorer_Hook),
-                            reinterpret_cast<void**>(&target.notify))) {
-        Wh_Log(L"[tablet-icons] the taskbar's Tablet Mode icons could not be hooked");
-        return;
-    }
-    Wh_Log(L"[tablet-icons] explorer.exe's Tablet Mode icons hooked");
+    HookTabletIcons<kTabletIconsExplorer>(notify, layout, cycle, L"explorer.exe");
 }
 
 // The caller applies the hook.
@@ -12100,15 +12242,9 @@ bool InstallTabletIconsExplorerPatcherHook(HMODULE ep) {
     target.member = reinterpret_cast<TabletIconsMember_t>(base + code.getButtonMember);
     target.vtable = base + code.vtable;
     target.module = ep;
-    if (!Wh_SetFunctionHook(base + code.notify,
-                            reinterpret_cast<void*>(&TabletIconsNotifyExplorerPatcher_Hook),
-                            reinterpret_cast<void**>(&target.notify))) {
-        Wh_Log(L"[tablet-icons] ExplorerPatcher's Tablet Mode icons could not be hooked");
-        return false;
-    }
-    Wh_Log(L"[tablet-icons] ExplorerPatcher's Tablet Mode icons hooked (+0x%llX)",
-           static_cast<unsigned long long>(code.notify));
-    return true;
+    return HookTabletIcons<kTabletIconsExplorerPatcher>(
+        base + code.notify, code.layoutButtons ? base + code.layoutButtons : nullptr,
+        code.cycleHotItem ? base + code.cycleHotItem : nullptr, L"ExplorerPatcher");
 }
 
 bool IsReadableMemory(const void* address, size_t size) {
@@ -12157,6 +12293,7 @@ constexpr int kTrayNotifyUnregisterSlot = 4;
 // Taskbar thread. Removes the buttons the area has and registers it again: the
 // taskbar then tells it about every icon, as when it is made.
 void RefreshTabletIcons() {
+    if (g_tabletIconsOrdering) return;
     for (const TabletIconsTarget& target : g_tabletIconsTargets) {
         if (!target.notify || !target.member) continue;
         BYTE* area = static_cast<BYTE*>(FindTabletIconsArea(target));
