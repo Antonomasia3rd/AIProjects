@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Configurable LogonUI controls, resource-based icon themes, and user-list tweaks
-// @version         0.1.0-alpha5h
+// @version         0.1.0-alpha5i
 // @author          Vivo GKB
 // @github          https://github.com/pancakes.v2027
 // @include         logonui.exe
@@ -15,6 +15,16 @@
 // ==WindhawkModReadme==
 /*
 # LogonUI Tweaks
+
+## alpha5i
+
+Build-specific details are read from Windows' own code, so the user list works on
+every build, and the Clock isn't cut off on Windows 10. New, all off by default:
+the Back button of Windows 8.1, a Lock screen button, the volume display of
+Windows 8.1, and the Lock screen settings (password screen transition, idle time,
+LogonUI's own lock screen instead of the lock app, the user list on the lock
+screen). Checked offline only, untested on a real LogonUI. Where the text below
+still speaks of build limits for the user list, Battery or Clock, this replaces it.
 
 ## alpha5h source candidate
 
