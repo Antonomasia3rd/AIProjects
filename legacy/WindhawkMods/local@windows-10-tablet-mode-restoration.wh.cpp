@@ -2,7 +2,7 @@
 // @id              windows-10-tablet-mode-restoration
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
-// @version         0.5.17
+// @version         0.5.18
 // @author          AI-assisted reverse-engineering experiment
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
@@ -17,6 +17,25 @@
 # Windows 10 Tablet Mode restoration
 
 Merged stable host mod for the Windows 10 Tablet Mode restoration project.
+
+v0.5.18: Three fixes.
+- Dragging the split divider to the edge of the screen no longer crashes
+  Explorer now and then. When the drag starts, Windows asks both apps for
+  their size limits. If an answer arrived while the divider was at the edge,
+  Windows made its resize data anew from the preview of the drop, which has
+  only one app left there, failed, and read the data it did not have. Windows
+  10 has the same code. The data it had is now kept.
+- Task Manager's "Always on top" window moves by its title bar again. The mod
+  let Tablet Mode drag every resizable window, so that drag took the app
+  behind it. Windows 10 handed a drag to the shell only for windows in the
+  desktop's or the apps' z-order band that can be maximized, and "Always on
+  top" puts Task Manager in the system tools' band. The mod now uses the same
+  test.
+- The optional notification-area icon no longer gets lost when Windows
+  announces the taskbar again with its icons still there, as it does when the
+  display's scale changes. The mod tried to add the icon again every two
+  seconds, which Windows refuses for an icon it has, and the icon stopped
+  following the mode.
 
 v0.5.17: The mod no longer brings the Show Desktop button back in Tablet Mode
 with ExplorerPatcher. The taskbar hides it when the mode changes, as Windows
@@ -1332,6 +1351,7 @@ std::atomic<HWND> g_trayWindow{nullptr};
 UINT g_taskbarCreatedMessage = 0;
 // Touched only on the tray UI thread.
 bool g_trayIconAdded = false;
+unsigned g_trayAddFailures = 0;  // in a row
 int g_trayNotifyVersion = 0;  // 4, 3, or 0 when the shell accepted neither
 bool g_trayMenuOpen = false;
 HICON g_trayGlyphOff = nullptr;
@@ -2277,6 +2297,7 @@ struct PcshellSymbols {  // RVAs; 0 when the image has no such symbol
     uintptr_t uwpTryBack = 0;            // UwpWindowWrapper::v_TryBack
     uintptr_t createDesktop = 0;         // VirtualDesktopController::CreateDesktopW
     uintptr_t arrangementEnable = 0;     // CPrivilegedArrangementOperations
+    uintptr_t initAppResizeData = 0;     // AppResizeView
 };
 
 struct PcshellLayout {
@@ -2303,6 +2324,8 @@ struct PcshellLayout {
     // CPrivilegedArrangementOperations::EnableShellWindowManagementBehavior,
     // slot 8 of the service the move/size marks go through.
     uintptr_t arrangementEnable = 0;
+    // AppResizeView's resize data (TM40).
+    ptrdiff_t appResizeData = 0;
     // Up to early 22H2 each display has its own desktops, and creating,
     // moving and asking for one takes the monitor.
     bool desktopsPerMonitor = false;
@@ -2544,6 +2567,38 @@ bool ReadDesktopController(const CodeImage& image, const PcshellSymbols& symbols
     }
     return false;
 }
+
+// lea slot,[this+offset] ... mov rcx,[this+layout] / mov r8,slot / call
+// AppResizeData_CreateInstance: where AppResizeView keeps its resize data.
+ptrdiff_t ReadAppResizeData(const CodeImage& image, const PcshellSymbols& symbols) {
+    const CodeSpan code = FunctionCode(image, symbols.initAppResizeData);
+    LONG found = 0;
+    for (size_t i = 0; i + 8 <= code.size; ++i) {
+        const BYTE* b = code.bytes + i;
+        if ((b[0] & 0xFE) != 0x48 || b[1] != 0x8B || (b[2] & 0xF8) != 0x48 ||
+            (b[2] & 7) == 4 || (b[4] & 0xFE) != 0x4C || b[5] != 0x8B ||
+            (b[6] & 0xF8) != 0xC0 || b[7] != 0xE8) {
+            continue;
+        }
+        const int self = (b[2] & 7) | (b[0] & 1) << 3;
+        const int slot = (b[6] & 7) | (b[4] & 1) << 3;
+        for (size_t j = 0; j + 4 <= i; ++j) {
+            const BYTE* lea = code.bytes + j;
+            if ((lea[0] & 0xF8) != 0x48 || lea[1] != 0x8D || (lea[2] & 0xC0) != 0x40 ||
+                (lea[2] & 7) == 4) {
+                continue;
+            }
+            const int reg = ((lea[2] >> 3) & 7) | (lea[0] & 4) << 1;
+            const int base = (lea[2] & 7) | (lea[0] & 1) << 3;
+            if (reg != slot || base != self) continue;
+            const LONG offset = static_cast<signed char>(lea[3]);
+            if (offset <= 0 || (offset & 7) || (found && found != offset)) return 0;
+            found = offset;
+        }
+    }
+    return found;
+}
+
 void ReadPcshellLayout(const CodeImage& image, const PcshellSymbols& symbols,
                        PcshellLayout* layout) {
     if (!FindInterfaceVtable(image, symbols.moveSizeAttempted, 3, &layout->moveSizeVtable,
@@ -2566,6 +2621,7 @@ void ReadPcshellLayout(const CodeImage& image, const PcshellSymbols& symbols,
                                &layout->desktopAdapter)) {
         layout->desktopManager = layout->desktopAdapter = 0;
     }
+    layout->appResizeData = ReadAppResizeData(image, symbols);
 }
 // [pcshell-resolver end]
 
@@ -2577,7 +2633,8 @@ std::atomic<bool> g_pcshellLayoutRead{false};
 // The layout of 26200.6584's image, checked by hand; the one above is read
 // from the code and comes to the same on that image.
 constexpr PcshellLayout kValidatedPcshellLayout = {
-    0x7277A0, 0x58, 0x727718, 0x68, 0xA0, 0x2C0, 0x28, 0x30, 0x128, 0x58, 0x68, 0x3E9C70};
+    0x7277A0, 0x58, 0x727718, 0x68, 0xA0, 0x2C0, 0x28, 0x30, 0x128, 0x58, 0x68, 0x3E9C70,
+    0x40};
 
 // The drag bridge and everything that belongs to it. Up to 23H2 win32k hands a
 // Tablet Mode move or resize to the shell itself, as Windows 10 did; from 24H2
@@ -2699,9 +2756,27 @@ bool IsUwpFrameWindow(HWND hwnd) {
            wcscmp(cls, L"ApplicationFrameWindow") == 0;
 }
 
-// Windows 10 Tablet Mode arranges every resizable, unowned top-level app
-// window (full screen or snapped); dialogs and other owned or fixed-size
-// windows keep floating and keep USER's own move loop.
+// A window's z-order band (ZBID). user32 exports the function, but the headers
+// lack it. 1, the desktop's band, if it cannot be read.
+DWORD WindowBand(HWND hwnd) {
+    using GetWindowBand_t = BOOL(WINAPI*)(HWND hwnd, DWORD* band);
+    static const auto getWindowBand = reinterpret_cast<GetWindowBand_t>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetWindowBand"));
+    DWORD band = 1;
+    return getWindowBand && getWindowBand(hwnd, &band) ? band : 1;
+}
+
+// The windows Windows 10 arranges in Tablet Mode (full screen or snapped) and
+// hands the drags of to the shell: resizable, unowned top-level app windows.
+// Dialogs and other owned or fixed-size windows keep floating and keep USER's
+// own move loop. Its kernel asks for a taskbar window with a maximize box in
+// the desktop's band (1) or an app band (8-11, 13) (win32kfull's
+// EligibleWindow, 19041), its shell for WS_THICKFRAME, WS_MAXIMIZEBOX and not
+// the UIAccess or system tools' band (2, 16)
+// (TabletModePositionerHelpers::IsOperableWindow, 26200 too). Task Manager's
+// "Always on top" moves its window to band 16, so it floats there and moves as
+// on the desktop. The marks bypass that test in 26200's kernel, so it is made
+// here.
 bool IsTabletArrangedWindow(HWND hwnd) {
     if (!hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd)) {
         return false;
@@ -2713,12 +2788,18 @@ bool IsTabletArrangedWindow(HWND hwnd) {
     const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
     const LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     if ((style & WS_CHILD) || (exStyle & WS_EX_TOOLWINDOW)) return false;
+    if ((exStyle & WS_EX_NOACTIVATE) && !(exStyle & WS_EX_APPWINDOW)) return false;
     // A UWP app in full screen (Win+Shift+Enter, or its own full-screen mode)
     // loses its frame's sizing border (CApplicationFrame::_UpdateWindowStyles
     // replaces the WS_OVERLAPPEDWINDOW bits), but Tablet Mode still arranges
     // it: a drag of its revealed title bar is Tablet Mode's drag, not USER's
     // desktop move.
-    if ((style & WS_THICKFRAME) == 0 && !IsUwpFrameWindow(hwnd)) return false;
+    constexpr LONG_PTR kArrangedStyles = WS_THICKFRAME | WS_MAXIMIZEBOX;
+    if ((style & kArrangedStyles) != kArrangedStyles && !IsUwpFrameWindow(hwnd)) {
+        return false;
+    }
+    const DWORD band = WindowBand(hwnd);
+    if (band != 1 && !(band >= 8 && band <= 11) && band != 13) return false;
 
     // The shell's own surfaces (cover window, drag visuals, desktop) are not
     // app windows; File Explorer folder windows can share the shell process.
@@ -5769,12 +5850,23 @@ bool AddTrayIcon(HWND hwnd) {
     nid.hIcon = GetCurrentTrayIcon();
     lstrcpynW(nid.szTip, GetCurrentTrayTooltip(), ARRAYSIZE(nid.szTip));
 
+    // Windows also announces the taskbar (TaskbarCreated) with its icons still
+    // there, for example when the display's scale changes, and refuses to add
+    // an icon it has. A change to the icon then tells whether it is there.
+    bool stillThere = false;
     if (!nid.hIcon || !Shell_NotifyIconW(NIM_ADD, &nid)) {
-        Wh_Log(L"[tablet-toggle] couldn't add the notification-area icon: %lu",
-               GetLastError());
-        return false;
+        const DWORD error = GetLastError();
+        stillThere = nid.hIcon && Shell_NotifyIconW(NIM_MODIFY, &nid);
+        if (!stillThere) {
+            if (++g_trayAddFailures == 1) {
+                Wh_Log(L"[tablet-toggle] couldn't add the notification-area icon: %lu; trying again every two seconds for a minute, then once a minute",
+                       error);
+            }
+            return false;
+        }
     }
 
+    g_trayAddFailures = 0;
     g_trayIconAdded = true;
     // The callback layout depends on the accepted version; remember it.
     g_trayNotifyVersion = 0;
@@ -5785,8 +5877,8 @@ bool AddTrayIcon(HWND hwnd) {
         nid.uVersion = NOTIFYICON_VERSION;
         if (Shell_NotifyIconW(NIM_SETVERSION, &nid)) g_trayNotifyVersion = 3;
     }
-    Wh_Log(L"[tablet-toggle] notification-area icon added (callback version %d)",
-           g_trayNotifyVersion);
+    Wh_Log(L"[tablet-toggle] notification-area icon %s (callback version %d)",
+           stillThere ? L"was still there" : L"added", g_trayNotifyVersion);
     return true;
 }
 
@@ -5840,7 +5932,12 @@ LRESULT CALLBACK TabletModeTrayWindowProc(HWND hwnd, UINT message,
                                            WPARAM wParam, LPARAM lParam) {
     if (g_taskbarCreatedMessage && message == g_taskbarCreatedMessage) {
         g_trayIconAdded = false;
-        if (!AddTrayIcon(hwnd)) SetTimer(hwnd, 1, 2000, nullptr);
+        g_trayAddFailures = 0;
+        if (AddTrayIcon(hwnd)) {
+            KillTimer(hwnd, 1);
+        } else {
+            SetTimer(hwnd, 1, 2000, nullptr);
+        }
         return 0;
     }
 
@@ -5858,7 +5955,11 @@ LRESULT CALLBACK TabletModeTrayWindowProc(HWND hwnd, UINT message,
     }
 
     if (message == WM_TIMER && wParam == 1) {
-        if (AddTrayIcon(hwnd)) KillTimer(hwnd, 1);
+        if (AddTrayIcon(hwnd)) {
+            KillTimer(hwnd, 1);
+        } else if (g_trayAddFailures == 30) {
+            SetTimer(hwnd, 1, 60000, nullptr);
+        }
         return 0;
     }
 
@@ -9190,7 +9291,7 @@ void EnsurePcshellLayout() {
         return;
     }
 
-    void* found[10] = {};
+    void* found[11] = {};
     ExactHook lookups[] = {
         {L"?MoveSizeAttempted@TabletModeViewManager@@UEAAJPEAUIApplicationView@@W4MOVE_SIZE_TYPE@@@Z",
          nullptr, &found[0], L"", false},
@@ -9211,6 +9312,8 @@ void EnsurePcshellLayout() {
          nullptr, &found[8], L"", false},
         {L"?CreateDesktopW@VirtualDesktopController@@UEAAJ_KPEAPEAUIVirtualDesktop@Multitasking@ComposableShell@Internal@Windows@@@Z",
          nullptr, &found[9], L"", false},
+        {L"?InitAppResizeData@AppResizeView@@AEAAJAEBUCPoint@Geometry@@@Z", nullptr,
+         &found[10], L"", false},
     };
     InstallExactHooks(pcshell, lookups, ARRAYSIZE(lookups), L"twinui.pcshell.dll");
     g_pcshellLayout.desktopsPerMonitor = !found[7] && found[9];
@@ -9220,13 +9323,14 @@ void EnsurePcshellLayout() {
                         : 0;
     };
     const PcshellSymbols symbols{rva(0), rva(1), rva(2), rva(3), rva(4),
-                                 rva(5), rva(6), found[7] ? rva(7) : rva(9), rva(8)};
+                                 rva(5), rva(6), found[7] ? rva(7) : rva(9), rva(8),
+                                 rva(10)};
     CodeImage image;
     if (OpenCodeImage(nt, reinterpret_cast<const BYTE*>(pcshell), &image)) {
         ReadPcshellLayout(image, symbols, &g_pcshellLayout);
     }
     const PcshellLayout& layout = g_pcshellLayout;
-    Wh_Log(L"[tablet-pcshell] layout read from the code: move/size vtable +0x%llX@%llX, drag vtable +0x%llX@%llX, lock band helper %llX, Snap Assist state %llX, guided data %llX/%llX, Back view %llX, desktops %llX/%llX, marks +0x%llX",
+    Wh_Log(L"[tablet-pcshell] layout read from the code: move/size vtable +0x%llX@%llX, drag vtable +0x%llX@%llX, lock band helper %llX, Snap Assist state %llX, guided data %llX/%llX, Back view %llX, desktops %llX/%llX, marks +0x%llX, resize data %llX",
            static_cast<unsigned long long>(layout.moveSizeVtable),
            static_cast<unsigned long long>(layout.moveSizeInterface),
            static_cast<unsigned long long>(layout.dragVtable),
@@ -9238,7 +9342,8 @@ void EnsurePcshellLayout() {
            static_cast<unsigned long long>(layout.uwpWrapperView),
            static_cast<unsigned long long>(layout.desktopManager),
            static_cast<unsigned long long>(layout.desktopAdapter),
-           static_cast<unsigned long long>(layout.arrangementEnable));
+           static_cast<unsigned long long>(layout.arrangementEnable),
+           static_cast<unsigned long long>(layout.appResizeData));
     g_pcshellLayoutRead.store(true, std::memory_order_release);
 }
 
@@ -10332,6 +10437,70 @@ bool InstallSnapAssistDismissGuardHooks() {
     return installed == ARRAYSIZE(hooks);
 }
 
+// ---------------------------------------------------------------------------
+// The split divider's crash guard (TM40). AppResizeView, the view behind a
+// divider drag, keeps the resize data (AppResizeData) it finds the drop in, and
+// the app layout, which UpdateDropFeedback replaces at every move with the one
+// a drop would give. When the drag starts, the shell asks every app in the
+// split for its size limits (UpdateLayoutItemsSizeConstraints). An answer that
+// changes them raises APPLICATION_VIEW_CHANGE 15 (SizeConstraintsQueried), and
+// the view then computes its drop targets again and makes new resize data from
+// that layout. With the divider at the screen's edge that is a layout with one
+// app, for which ComputeRightMinWidthMagnetRect fails (E_INVALIDARG): no data
+// was left, and the next mouse move read it. Two Explorer dumps of December 1,
+// 2026 (26200) are in UpdateAppResizeData+0x11A that way. Windows 10 has the
+// same code (1809 and 22H2 checked). The data that was about to be replaced has
+// the new limits by then, so it stays.
+using AppResizeView_InitAppResizeData_t = HRESULT(__cdecl*)(void* pThis,
+                                                            const POINT* point);
+AppResizeView_InitAppResizeData_t AppResizeView_InitAppResizeData_Original = nullptr;
+std::atomic<bool> g_appResizeGuardQueued{false};
+std::atomic<unsigned long> g_appResizeGuardHits{0};
+
+HRESULT __cdecl AppResizeView_InitAppResizeData_Hook(void* pThis, const POINT* point) {
+    IUnknown** const data = reinterpret_cast<IUnknown**>(
+        static_cast<BYTE*>(pThis) + g_pcshellLayout.appResizeData);
+    IUnknown* const previous = *data;
+    if (previous) previous->AddRef();
+    const HRESULT hr = AppResizeView_InitAppResizeData_Original(pThis, point);
+    if (!previous) return hr;
+    if (FAILED(hr) && !*data) {
+        *data = previous;
+        const auto n = g_appResizeGuardHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 20) {
+            Wh_Log(L"[tablet-divider] Windows could not make new resize data (0x%08X) while the divider was dragged; it keeps the data it had #%lu",
+                   static_cast<unsigned>(hr), n);
+        }
+    } else {
+        previous->Release();
+    }
+    return hr;
+}
+
+// Installed whatever the settings, as the other crash guards are.
+bool InstallAppResizeGuardHook() {
+    if (g_appResizeGuardQueued.load(std::memory_order_acquire)) return true;
+
+    HMODULE pcshell = GetModuleHandleW(L"twinui.pcshell.dll");
+    if (!pcshell) return false;
+
+    // One attempt per load, as with the other guards.
+    g_appResizeGuardQueued.store(true, std::memory_order_release);
+    EnsurePcshellLayout();
+    if (!g_pcshellLayout.appResizeData) {
+        Wh_Log(L"[tablet-divider] divider crash guard not installed: this build's resize view was not recognized");
+        return true;
+    }
+    ExactHook hooks[] = {
+        {L"?InitAppResizeData@AppResizeView@@AEAAJAEBUCPoint@Geometry@@@Z",
+         reinterpret_cast<void*>(&AppResizeView_InitAppResizeData_Hook),
+         reinterpret_cast<void**>(&AppResizeView_InitAppResizeData_Original),
+         L"AppResizeView::InitAppResizeData (divider crash guard)", false},
+    };
+    return InstallExactHooks(pcshell, hooks, ARRAYSIZE(hooks), L"twinui.pcshell.dll") ==
+           ARRAYSIZE(hooks);
+}
+
 // Captures the live TabletModeViewManager for the drag bridge.
 std::atomic<bool> g_dragBridgeHooksQueued{false};
 
@@ -10453,6 +10622,8 @@ bool NeedDeferredPcshellHooks() {
         !g_taskGroupsGuardQueued.load(std::memory_order_acquire);
     const bool needSnapAssistGuard =
         !g_snapAssistDismissGuardQueued.load(std::memory_order_acquire);
+    const bool needAppResizeGuard =
+        !g_appResizeGuardQueued.load(std::memory_order_acquire);
     const bool needGesture =
         g_traceLegacyTabletWindowGestures.load(std::memory_order_relaxed) &&
         !g_pcshellGestureHooksQueued.load(std::memory_order_acquire);
@@ -10463,7 +10634,8 @@ bool NeedDeferredPcshellHooks() {
         g_restoreLegacyWindowManagementProfile.load(std::memory_order_relaxed) &&
         !g_pcshellWindowManagementHookQueued.load(std::memory_order_acquire);
     return needDragBridge || needStartGuard || needTaskGroupsGuard ||
-           needSnapAssistGuard || needGesture || needTitlebar || needWindowProfile;
+           needSnapAssistGuard || needAppResizeGuard || needGesture || needTitlebar ||
+           needWindowProfile;
 }
 
 bool InstallDeferredPcshellHooksIfReady() {
@@ -10486,6 +10658,10 @@ bool InstallDeferredPcshellHooksIfReady() {
 
     if (!g_snapAssistDismissGuardQueued.load(std::memory_order_acquire)) {
         InstallSnapAssistDismissGuardHooks();
+    }
+
+    if (!g_appResizeGuardQueued.load(std::memory_order_acquire)) {
+        InstallAppResizeGuardHook();
     }
 
     if (!g_dragBridgeHooksQueued.load(std::memory_order_acquire)) {
@@ -11541,6 +11717,7 @@ BOOL Wh_ModInit() {
     InstallStartViewGuardHook();
     InstallTaskGroupsReentrancyGuardHooks();
     InstallSnapAssistDismissGuardHooks();
+    InstallAppResizeGuardHook();
     InstallTabletDragBridgeHooks();
     InstallTabletWindowGestureTraceHooks();
 
