@@ -1045,15 +1045,17 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   button comes back at once. The five taskbars in `ep_setup.exe` (rs2, fe, co,
   ni, ge) use the same message. What I told the user first, that the
   notification area ignores the flag, named the wrong place.
-  **But what brought it back after each switch was this mod (0.5.17 stops
-  it, not run yet).** Watched on November 30: Tablet Mode came on at
-  15:41:44.4, the taskbar hid the button by 15:41:45.46 and kept it hidden,
-  and it was back by 15:41:46.14, while the mod's taskbar refresh (done at
-  46.22) was broadcasting "TraySettings". The refresh no longer sends that when
-  Tablet Mode has come on and its signal is published; the taskbar had already
-  taken its Tablet Mode widths by 45.64 without it. Other settings and theme
-  changes still show the button until the next switch, which is
-  ExplorerPatcher's part.
+  **The mod itself probably brought it back after each switch, too (by the
+  timing; 0.5.17 leaves that out).** Watched on November 30: Tablet Mode came
+  on at 15:41:44.4, the taskbar hid the button by 15:41:45.46 and kept it
+  hidden, and it was back by 15:41:46.14, while the mod's taskbar refresh (done
+  at 46.22) was broadcasting "TraySettings". The refresh no longer sends that
+  when Tablet Mode has come on and its signal is published; the taskbar had
+  already taken its Tablet Mode widths by 45.64 without it. Other settings and
+  theme changes still show the button until the next switch, which is
+  ExplorerPatcher's part. It is not a full cure: on December 1 the mode was
+  switched on at 18:38:31 without that broadcast (the log's `traySettings=-1`),
+  and the button was visible at about 18:55. What showed it was not watched.
 - **TM37, "Show all notification icons" did nothing: fixed in 0.5.16
   (confirmed by the user, November 30).** ExplorerPatcher's `ep_taskbar` has Windows
   10's code: `TrayUI::ToggleNotificationIcons` writes
@@ -1074,16 +1076,90 @@ The toggle (section 3) is merged into it (0.4.0) and removed from Windhawk.
   pen, touchpad, language); those are not Tablet Mode items and are left
   alone. Reported by the user on November 24.
 - **TM38, a live tile keeps its old size when the mode switches with Start
-  open: open.** The user's November 29 screenshots (8:32 and 8:34 PM) show it:
-  the Photos picture stays about 204 pixels wide in a 252-pixel tile. I
-  misread them as fine and told the user several times that it was not
-  reproduced.
+  open: the user can't reproduce it any more (December 1).** The user's
+  November 29 screenshots (8:32 and 8:34 PM) show it: the Photos picture stays
+  about 204 pixels wide in a 252-pixel tile. I misread them as fine and told
+  the user several times that it was not reproduced. Nothing was changed for
+  it, so whether a later fix cured it or Windows 10 had it too is not known.
 - **TM39, Back, Search and Task View keep their desktop width in Tablet Mode
-  with ExplorerPatcher's taskbar: open**, reported on November 30; another
+  with ExplorerPatcher's taskbar: ExplorerPatcher's, not pursued (the user,
+  December 1)**; reported on November 30; another
   user reports the same on Windows 10 with `ep_taskbar.rs3.dll`. The
   task buttons' wider layout (a flag at +0x540 that adds 16 pixels) exists in
   co, ni and ge only; whether Windows 10 widened the three tray buttons has
   not been checked.
+- **TM40, Explorer crashes when the split divider is dragged to the edge: a
+  Windows bug, Windows 10's too; guarded in 0.5.18 (the guard has not had to
+  act yet).** Two dumps of December 1 (09:11 and 10:15, 26200.6584, mod
+  0.5.16), both a read of null `AppResizeView+0x40` at
+  `UpdateAppResizeData+0x11A` with the pointer at x=1919 and x=1898; one came
+  when the user swiped the divider to the right to minimize an app. Found in the
+  dump and in the code:
+  `UpdateDropFeedback` replaces the view's layout (+0x48) by the one a drop
+  would give, at the edge one with a single app. `ShowAppResizeView` ends by
+  asking both apps for their size limits. An answer that changes them
+  (`SizeConstraintsQueried`, APPLICATION_VIEW_CHANGE 15) makes
+  `OnApplicationViewChanged` -> `UpdateAppResizeData(7)` release the resize
+  data and make it anew from that layout; `ComputeRightMinWidthMagnetRect`
+  asks it for the second app and fails (the view's WIL record has the
+  E_INVALIDARG at +0xE2, under `\TMAppResize\RaiseApplicationViewChange`), and
+  the next pointer move reads the data that is not there. 22H2 has the same
+  code in every step; 1809's `InitAppResizeData` is the same (both read, not
+  run). The guard gives the view back the data it had when `InitAppResizeData`
+  fails; it is on on Windows 10 too. Offline: its name and the +0x40 in 42 of
+  42 images from 1803 to 28000.3614; 1607 to 1709 have no such function.
+- **TM41, "couldn't add the notification-area icon: 2147500037" every two
+  seconds: fixed in 0.5.18.** The taskbar still had the icon (its entry was
+  found in Explorer's memory, read-only) and refuses to add one it has; the mod
+  had taken its icon for gone. Only a TaskbarCreated broadcast makes it do so;
+  what sent that is not known. The icon no longer followed the mode, and
+  unloading would have left it behind. After a refusal the mod now changes the
+  icon instead, which tells whether it is there, and tries less and less often.
+  On December 1 the spam ended with 0.5.18's load; that case has not come up
+  again since.
+- **TM42, dragging Task Manager's "Always on top" window dragged the app behind
+  it: fixed in 0.5.18 (not confirmed yet).** The mod marked every resizable
+  window for Tablet Mode's drags. "Always on top" puts Task Manager into z-order
+  band 16 (system tools). Windows 10's kernel hands a drag to the shell only
+  for a taskbar window with a maximize box in band 1, 8-11 or 13
+  (`win32kfull!EligibleWindow`, 19041), and the shell takes only windows with
+  WS_THICKFRAME, WS_MAXIMIZEBOX and not in band 2 or 16
+  (`TabletModePositionerHelpers::IsOperableWindow`, 22H2 and 26200). 26200's
+  kernel skips the test for a window with the mod's marks, so the mod makes it.
+  Left as is: Windows 10 hands over a fixed-size window that has a maximize box
+  and then ignores the drag (read, not run); with the mod it moves.
+- **TM43, choosing the icons Tablet Mode keeps while "Show all notification
+  icons" is off: two non-native settings in 0.5.20, off by default.** Asked for
+  on December 1, for EarTrumpet and for Windows 10 itself.
+  `TabletModeNotificationArea` has six fixed places (Meet Now, location,
+  battery, network, volume, microphone, from the left), each found by its
+  icon's GUID. The taskbar tells it about every icon
+  (`INotificationCB::Notify`). The mod hooks that method only: a listed
+  program's icon is passed on with the GUID of a place not in use and gets that
+  button, whose copy of the icon's identity (`CTrayItemIdentity`) gets the
+  icon's own GUID back. When Windows' icon appears, the button moves to another
+  place or goes. The copy also has the callback version of the moment it was
+  made, and programs set theirs after adding the icon (NIM_SETVERSION does not
+  reach the area), so the area is registered again a second after such an icon.
+  - Found by name in explorer.exe (48 of 48 images from 10240 to 22621.7714;
+    24H2 and later have no such code) and by pattern in ExplorerPatcher's five
+    variants, which have no symbols. In all of them the registration is at
+    +0x8 (cookie) and +0x10 (ITrayNotify, slots 3 and 4); the identity is at
+    +0x88 up to 1607, +0x90 after, in a button of 0x4F0 to 0x508 bytes.
+  - 0.5.19, a working copy the user installed at 18:38, replaced Windows' icons
+    with the listed ones, which surprised the user: listing only EarTrumpet.exe
+    left only EarTrumpet. It showed that the hook, the listing again and the
+    reload work on 26200 with `ep_taskbar.ge`. 0.5.20 adds to Windows' icons
+    and has separate switches that leave Windows' own out.
+  - The placement is tested by simulation with the mod's own code: scenarios,
+    4,000 random runs of 400 steps, and ten deliberate mistakes, all caught.
+    0.5.20 itself has not run yet, and nothing of this has run on Windows 10.
+  - Limits that come with Windows 10's buttons: they pass on clicks,
+    right-clicks and tooltips but not the mouse's movements, so EarTrumpet's
+    mouse wheel does not work there, and Shell_NotifyIconGetRect finds only
+    Windows' own icons.
+  - On Windows 10 the mod now installs only this and TM40's guard; its other
+    parts belong to Windows 11.
 - **TM14, explained.** Chrome on Windows 11 ignores UIViewSettings and checks
   slate mode (`ConvertibleSlateMode`, SM_CONVERTIBLESLATEMODE) instead, so the
   published signal cannot switch its touch layout.
