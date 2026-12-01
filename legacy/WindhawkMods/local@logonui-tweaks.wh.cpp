@@ -807,6 +807,53 @@ resolved addresses. Otherwise the Clock flyout fails closed.
       native1/native2/... when an unknown native slot is discovered.
   $name: System strip layout
 
+- lockScreen:
+  - passwordTransition: windows
+    $name: Password screen transition
+    $description: >-
+      What happens to the picture when the password screen opens. Windows
+      enlarges it by 2 percent and, depending on the version, darkens it or
+      covers it with the blur, over half a second. Instant keeps the result and
+      drops the animation. Picture unchanged leaves the picture as it was on the
+      lock screen, without zoom, darkening or blur; text may be harder to read
+      on a bright picture. Windows 10 1511 and older have no such transition.
+      Only the first choice is Windows behavior.
+    $options:
+    - windows: Windows default
+    - instant: Instant (non-native)
+    - unchanged: Picture unchanged (non-native)
+  - idleSeconds: 0
+    $name: Seconds until the lock screen returns
+    $description: >-
+      How long the password screen waits without input before the lock screen
+      comes back. 0 leaves Windows alone, which waits 30 seconds. -1 means
+      never. This is Windows' own value IdleTimeout under
+      HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI,
+      which Windows offers no setting for; winlogon reads it, so it applies from
+      the next password screen on. Set this back to 0 before you remove the mod:
+      LogonUI must run once more to put the previous value back. Windows ignores
+      it when Ctrl+Alt+Del is required (2 minutes) or the lock screen is turned
+      off.
+  - useLogonUi: false
+    $name: Use LogonUI's lock screen instead of the lock app (non-native)
+    $description: >-
+      Locking shows the plain lock screen that LogonUI draws itself, the one
+      Windows shows after a restart, without starting the lock app. Windows does
+      this on its own only when the lock app is missing or fails, after a delay.
+      Spotlight pictures, widgets and notifications belong to the lock app and
+      are not shown. The lock screen that Windows shows before it actually locks
+      (a sign-in delay after the screen turns off) stays the lock app.
+  - keepUserList: false
+    $name: Keep the user list on the lock screen (non-native)
+    $description: >-
+      The lock app has a live copy of LogonUI behind it, where Windows hides
+      everything but the picture. This leaves the user list visible there, and
+      on LogonUI's own lock screen. Account names are then visible before any
+      key is pressed. It is only a picture there, clicking it opens the password
+      screen as usual. Not available on Windows 10 1511 and older, and not
+      visible if the sign-in screen's background picture is turned off.
+  $name: Lock screen
+
 - userList:
   - enabled: true
     $name: Enable user-list status tweaks
@@ -1178,6 +1225,7 @@ resolved addresses. Otherwise the Clock flyout fails closed.
 #include <winrt/Windows.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Windows.UI.Xaml.Data.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
+#include <winrt/Windows.UI.Xaml.Media.Animation.h>
 #include <winrt/Windows.UI.Xaml.Media.Imaging.h>
 #include <winrt/Windows.UI.Xaml.Shapes.h>
 #include <winrt/base.h>
@@ -1262,6 +1310,12 @@ std::vector<DWORD> g_knownXamlThreads;
 namespace UserStatus {
 void OnSystemProviderLoaded(void* sender);
 [[maybe_unused]] void OnSystemProviderUnloaded();
+}
+
+namespace LockScreen {
+void AttachToPage(Controls::UserControl const& systemProvider);
+void CleanupOnUiThread();
+std::vector<DWORD> SnapshotThreads();
 }
 
 void RememberXamlThread(DWORD threadId, bool hostsSystemProvider) {
@@ -4066,6 +4120,120 @@ bool HasExpectedBatteryIconTable(const StobjectPeView& view) {
     return matches == 1;
 }
 // [pe-resolver end]
+
+// winlogon asks LogonUI for the lock screen over one RPC interface of
+// LogonController: f3f09ffd-fbcf-4291-944d-70ad6e0e73bb 1.0, or on Windows 10
+// 1507 a029d605-f442-4cf2-ba8d-cc0d4f45acdf 1.0. The manager routines stand in
+// protocol order in the interface's routine table, so no address or symbol is
+// needed to find them.
+// [lock-resolver begin]
+struct LogonControllerLockRoutines {
+    void* displayLocked = nullptr;
+    void* secureDisplayLocked = nullptr;
+    DWORD routineCount = 0;
+};
+
+bool ReadImagePointer(const StobjectPeView& view,
+                      DWORD rva,
+                      size_t targetSize,
+                      DWORD* targetRva) {
+    ULONGLONG value = 0;
+    if (!IsPeRvaRangeValid(view, rva, sizeof(value))) {
+        return false;
+    }
+    memcpy(&value, view.base + rva, sizeof(value));
+    const ULONGLONG base = reinterpret_cast<ULONGLONG>(view.base);
+    if (value < base ||
+        value - base >= view.nt->OptionalHeader.SizeOfImage) {
+        return false;
+    }
+    *targetRva = static_cast<DWORD>(value - base);
+    return IsPeRvaRangeValid(view, *targetRva, targetSize);
+}
+
+bool FindLogonControllerLockRoutines(const StobjectPeView& view,
+                                     LogonControllerLockRoutines* routines) {
+    // RPC_SERVER_INTERFACE: Length, then the interface GUID and version 1.0.
+    static constexpr BYTE kHeaders[][24] = {
+        {0x60, 0x00, 0x00, 0x00,
+         0xFD, 0x9F, 0xF0, 0xF3, 0xCF, 0xFB, 0x91, 0x42,
+         0x94, 0x4D, 0x70, 0xAD, 0x6E, 0x0E, 0x73, 0xBB,
+         0x01, 0x00, 0x00, 0x00},
+        {0x60, 0x00, 0x00, 0x00,
+         0x05, 0xD6, 0x29, 0xA0, 0x42, 0xF4, 0xF2, 0x4C,
+         0xBA, 0x8D, 0xCC, 0x0D, 0x4F, 0x45, 0xAC, 0xDF,
+         0x01, 0x00, 0x00, 0x00}};
+
+    *routines = {};
+    unsigned matches = 0;
+    for (WORD i = 0; i < view.sectionCount; ++i) {
+        const auto& section = view.sections[i];
+        const DWORD span = static_cast<DWORD>(PeSectionVirtualSpan(section));
+        if (section.Characteristics & IMAGE_SCN_MEM_EXECUTE ||
+            span < 0x60 ||
+            !IsPeRvaRangeValid(view, section.VirtualAddress, span)) {
+            continue;
+        }
+        for (DWORD offset = 0; offset + 0x60 <= span; offset += 8) {
+            const DWORD rva = section.VirtualAddress + offset;
+            if (memcmp(view.base + rva, kHeaders[0],
+                       sizeof(kHeaders[0])) != 0 &&
+                memcmp(view.base + rva, kHeaders[1],
+                       sizeof(kHeaders[1])) != 0) {
+                continue;
+            }
+            // A client interface has neither a dispatch table nor a routine
+            // table.
+            DWORD dispatch = 0, server = 0, table = 0;
+            if (!ReadImagePointer(view, rva + 0x30, 16, &dispatch) ||
+                !ReadImagePointer(view, rva + 0x50, 16, &server)) {
+                continue;
+            }
+            DWORD count = 0;
+            memcpy(&count, view.base + dispatch, sizeof(count));
+            if (count < 20 || count > 64 ||
+                !ReadImagePointer(view, server + 8,
+                                  count * sizeof(void*), &table)) {
+                continue;
+            }
+            bool allCode = true;
+            for (DWORD slot = 0; slot < count && allCode; ++slot) {
+                DWORD routine = 0;
+                const auto* codeSection =
+                    ReadImagePointer(view,
+                                     table + slot *
+                                         static_cast<DWORD>(sizeof(void*)),
+                                     1, &routine)
+                        ? FindPeSectionForRva(view, routine)
+                        : nullptr;
+                allCode = codeSection &&
+                          (codeSection->Characteristics &
+                           IMAGE_SCN_MEM_EXECUTE);
+            }
+            if (!allCode) {
+                continue;
+            }
+            ++matches;
+            const auto slotRoutine = [&](DWORD slot) {
+                void* routine = nullptr;
+                memcpy(&routine,
+                       view.base + table +
+                           slot * static_cast<DWORD>(sizeof(void*)),
+                       sizeof(routine));
+                return routine;
+            };
+            routines->routineCount = count;
+            routines->secureDisplayLocked = slotRoutine(1);
+            routines->displayLocked = slotRoutine(2);
+        }
+    }
+    if (matches != 1) {
+        *routines = {};
+        return false;
+    }
+    return true;
+}
+// [lock-resolver end]
 
 void* ResolveShowBatteryUiBySymbols(HMODULE module) {
     ModLog(L"Resolving stobject!ShowBatteryUI from symbols");
@@ -13091,6 +13259,8 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
             return;
         }
 
+        LockScreen::AttachToPage(userControl);
+
         auto root = userControl.Content().try_as<FrameworkElement>();
         if (!root) {
             ModLog(L"SystemProviderUserControl content isn't a FrameworkElement");
@@ -15140,6 +15310,7 @@ void HotCleanupOnUiThread() {
     DetachLayoutRetriesOnCurrentThread();
     CleanupInjectionSessionsOnCurrentThread(true);
     SweepOrphanInjectedVisualsOnCurrentXamlThread();
+    LockScreen::CleanupOnUiThread();
 
     // The bridge window is thread-affine. Destroy it only from its owning
     // thread; RequestHotCleanupOnUiThread explicitly includes that thread.
@@ -15268,6 +15439,9 @@ std::vector<HotCleanupTarget> CollectHotCleanupTargets() {
         AddHotCleanupTarget(&targets, threadId, nullptr, true);
     }
     for (DWORD threadId : SnapshotLayoutRetryThreads()) {
+        AddHotCleanupTarget(&targets, threadId, nullptr, true);
+    }
+    for (DWORD threadId : LockScreen::SnapshotThreads()) {
         AddHotCleanupTarget(&targets, threadId, nullptr, true);
     }
     if (DWORD captureThreadId = GetOutstandingXamlCaptureThreadId()) {
@@ -27521,6 +27695,847 @@ void Uninitialize() {
 
 
 
+namespace LockScreen {
+
+namespace Animation = winrt::Windows::UI::Xaml::Media::Animation;
+using winrt::Windows::Foundation::IInspectable;
+using winrt::Windows::Foundation::IReference;
+
+// [lockscreen-xaml begin]
+// LogonUX.RequestCredentialUserControl holds the picture, the password panel,
+// the user list and the system buttons. Its resources animate the change from
+// the lock screen to the password screen, and its visual state "LockLayout"
+// collapses both orientation grids while a lock screen is shown. Everything
+// here is looked up by name, so a page without these parts is left alone.
+constexpr wchar_t kLandscapeGrid[] = L"RequestCredentialUserControlGridLandscape";
+constexpr wchar_t kPortraitGrid[] = L"RequestCredentialUserControlGridPortrait";
+constexpr wchar_t kLockLayout[] = L"LockLayout";
+constexpr double kRevealSeconds = 0.5;
+
+// XAML drops the wrapper of an object nobody holds, although the object itself
+// lives on, and a weak reference to it dies then. So everything that has to be
+// found again is held strongly until the page is let go on its own thread.
+struct SavedAnimation {
+    Animation::DoubleAnimation animation{nullptr};
+    Animation::Storyboard storyboard{nullptr};
+    IReference<double> from{nullptr};
+    IReference<double> to{nullptr};
+    Duration duration{};
+};
+
+struct SavedKeyFrame {
+    Animation::ObjectKeyFrame keyFrame{nullptr};
+    IInspectable value{nullptr};
+};
+
+struct HiddenElement {
+    UIElement element{nullptr};
+    IInspectable localOpacity{nullptr};
+};
+
+struct DimmedRow {
+    Controls::Primitives::ListViewItemPresenter presenter{nullptr};
+    Controls::Control item{nullptr};
+    double opacity = 1.0;
+};
+
+struct Page {
+    DWORD threadId = 0;
+    void* identity = nullptr;
+    winrt::weak_ref<Controls::UserControl> control;
+    FrameworkElement content{nullptr};
+    std::vector<SavedAnimation> animations;
+
+    // Only set while the user list is kept on the lock screen.
+    VisualStateGroup layoutStates{nullptr};
+    VisualState lockLayout{nullptr};
+    SavedKeyFrame landscape;
+    SavedKeyFrame portrait;
+    winrt::event_token stateChanged{};
+    winrt::event_token sizeChanged{};
+    bool listShown = false;
+    bool listShownLandscape = false;
+    std::vector<HiddenElement> hidden;
+    std::vector<DimmedRow> rows;
+    FrameworkElement list{nullptr};
+    winrt::event_token listLayoutUpdated{};
+    Animation::Storyboard fade{nullptr};
+    winrt::event_token fadeCompleted{};
+};
+
+Animation::Storyboard FindStoryboard(Controls::UserControl const& page,
+                                     PCWSTR name) {
+    const auto key = box_value(winrt::hstring(name));
+    const FrameworkElement owners[] = {
+        page.as<FrameworkElement>(),
+        page.Content().try_as<FrameworkElement>()};
+    for (const auto& owner : owners) {
+        const auto resources = owner ? owner.Resources() : nullptr;
+        if (resources && resources.HasKey(key)) {
+            return resources.Lookup(key).try_as<Animation::Storyboard>();
+        }
+    }
+    return page.FindName(name).try_as<Animation::Storyboard>();
+}
+
+// A storyboard keeps holding its values after it has played. Stop it for the
+// edit and put it back at its end, so that the edit shows at once.
+template <typename Edit>
+void EditStoryboard(Animation::Storyboard const& storyboard, Edit&& edit) {
+    const bool playing =
+        storyboard.GetCurrentState() != Animation::ClockState::Stopped;
+    if (playing) {
+        storyboard.Stop();
+    }
+    edit();
+    if (playing) {
+        storyboard.Begin();
+        storyboard.SkipToFill();
+    }
+}
+
+void SaveAnimation(Page& page,
+                   Animation::Storyboard const& storyboard,
+                   Animation::DoubleAnimation const& animation) {
+    for (const auto& saved : page.animations) {
+        if (saved.animation == animation) {
+            return;
+        }
+    }
+    page.animations.push_back({animation, storyboard, animation.From(),
+                               animation.To(), animation.Duration()});
+}
+
+VisualState FindLayoutState(FrameworkElement const& content,
+                            PCWSTR name,
+                            VisualStateGroup* ownerGroup) {
+    for (const auto& group : VisualStateManager::GetVisualStateGroups(content)) {
+        for (const auto& state : group.States()) {
+            if (state.Name() == name) {
+                if (ownerGroup) {
+                    *ownerGroup = group;
+                }
+                return state;
+            }
+        }
+    }
+    return nullptr;
+}
+
+bool IsInLockLayout(FrameworkElement const& content) {
+    VisualStateGroup group{nullptr};
+    if (!content || !FindLayoutState(content, kLockLayout, &group)) {
+        return false;
+    }
+    const auto state = group.CurrentState();
+    return state && state.Name() == kLockLayout;
+}
+
+// Both reveals and LockReveal animate the same picture. Whichever belongs to
+// the current layout must be put back last.
+std::vector<Animation::Storyboard> FindTransitionStoryboards(
+        Controls::UserControl const& control) {
+    const bool locked =
+        IsInLockLayout(control.Content().try_as<FrameworkElement>());
+    const PCWSTR names[] = {locked ? L"LandscapeGridReveal" : L"LockReveal",
+                            locked ? L"PortraitGridReveal"
+                                   : L"LandscapeGridReveal",
+                            locked ? L"LockReveal" : L"PortraitGridReveal"};
+    std::vector<Animation::Storyboard> storyboards;
+    for (PCWSTR name : names) {
+        if (const auto storyboard = FindStoryboard(control, name)) {
+            storyboards.push_back(storyboard);
+        }
+    }
+    return storyboards;
+}
+
+void ApplyTransition(Page& page,
+                     Controls::UserControl const& control,
+                     bool instant) {
+    const auto storyboards = FindTransitionStoryboards(control);
+    if (storyboards.empty()) {
+        ModLog(L"Lock screen: this page has no transition to change");
+        return;
+    }
+
+    // LockReveal brings the black layer over the picture back to the strength
+    // it has on the lock screen.
+    double lockScreenMask = 0.2;
+    if (const auto lockReveal = FindStoryboard(control, L"LockReveal")) {
+        for (const auto& timeline : lockReveal.Children()) {
+            const auto animation =
+                timeline.try_as<Animation::DoubleAnimation>();
+            if (animation && animation.To() &&
+                Animation::Storyboard::GetTargetName(animation) ==
+                    L"ImageMask") {
+                lockScreenMask = animation.To().Value();
+            }
+        }
+    }
+
+    unsigned edited = 0;
+    for (const auto& storyboard : storyboards) {
+        EditStoryboard(storyboard, [&] {
+            for (const auto& timeline : storyboard.Children()) {
+                const auto animation =
+                    timeline.try_as<Animation::DoubleAnimation>();
+                if (!animation) {
+                    continue;
+                }
+                const std::wstring_view target =
+                    Animation::Storyboard::GetTargetName(animation);
+                const auto property =
+                    Animation::Storyboard::GetTargetProperty(animation);
+                const bool zoom =
+                    std::wstring_view(property).find(L"Scale") !=
+                    std::wstring_view::npos;
+                const bool dim = target == L"ImageMask";
+                const bool blur = target == L"LogonBackgroundBackdrop";
+                if (!instant && !zoom && !dim && !blur) {
+                    continue;
+                }
+                SaveAnimation(page, storyboard, animation);
+                ++edited;
+                if (instant) {
+                    animation.Duration(DurationHelper::FromTimeSpan(
+                        winrt::Windows::Foundation::TimeSpan{0}));
+                    continue;
+                }
+                const double value = zoom ? 1.0 : dim ? lockScreenMask : 0.0;
+                if (animation.From()) {
+                    animation.From(value);
+                }
+                animation.To(value);
+            }
+        });
+    }
+    ModLog(L"Lock screen: changed %u transition animations in %zu storyboards",
+           edited, storyboards.size());
+}
+
+void RestoreAnimations(Page& page, Controls::UserControl const& control) {
+    if (control) {
+        for (const auto& storyboard : FindTransitionStoryboards(control)) {
+            EditStoryboard(storyboard, [&] {
+                for (const auto& saved : page.animations) {
+                    if (saved.storyboard == storyboard) {
+                        saved.animation.From(saved.from);
+                        saved.animation.To(saved.to);
+                        saved.animation.Duration(saved.duration);
+                    }
+                }
+            });
+        }
+    }
+    page.animations.clear();
+}
+
+bool ContainsElement(DependencyObject const& root, UIElement const& element) {
+    for (DependencyObject current = element; current;
+         current = Media::VisualTreeHelper::GetParent(current)) {
+        if (current == root) {
+            return true;
+        }
+    }
+    return false;
+}
+
+FrameworkElement FindByClass(DependencyObject const& root, PCWSTR className) {
+    const int count = Media::VisualTreeHelper::GetChildrenCount(root);
+    for (int i = 0; i < count; ++i) {
+        const auto child = Media::VisualTreeHelper::GetChild(root, i);
+        if (winrt::get_class_name(child) == className) {
+            return child.try_as<FrameworkElement>();
+        }
+        if (auto found = FindByClass(child, className)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+void HideElement(Page& page, UIElement const& element) {
+    for (const auto& hidden : page.hidden) {
+        if (hidden.element == element) {
+            return;
+        }
+    }
+    page.hidden.push_back(
+        {element, element.ReadLocalValue(UIElement::OpacityProperty())});
+    element.Opacity(0.0);
+}
+
+void StopFade(Page& page) {
+    if (page.fade) {
+        page.fade.Completed(page.fadeCompleted);
+        page.fade.Stop();
+        page.fade = nullptr;
+        page.fadeCompleted = {};
+    }
+}
+
+void ShowHiddenElements(Page& page) {
+    StopFade(page);
+    for (const auto& hidden : page.hidden) {
+        if (hidden.localOpacity == DependencyProperty::UnsetValue()) {
+            hidden.element.ClearValue(UIElement::OpacityProperty());
+        } else {
+            hidden.element.SetValue(UIElement::OpacityProperty(),
+                                    hidden.localOpacity);
+        }
+    }
+    page.hidden.clear();
+}
+
+// Windows disables the page while it is behind a lock screen, which dims the
+// rows. A row applies its dimming when it enters the state, so enter it again.
+void SetRowDimming(Controls::Primitives::ListViewItemPresenter const& presenter,
+                   Controls::Control const& item,
+                   double opacity) {
+    presenter.DisabledOpacity(opacity);
+    if (!item.IsEnabled()) {
+        VisualStateManager::GoToState(item, L"Enabled", false);
+        VisualStateManager::GoToState(item, L"Disabled", false);
+    }
+}
+
+void UndimRows(Page& page, DependencyObject const& root) {
+    const int count = Media::VisualTreeHelper::GetChildrenCount(root);
+    for (int i = 0; i < count; ++i) {
+        const auto child = Media::VisualTreeHelper::GetChild(root, i);
+        const auto presenter =
+            child.try_as<Controls::Primitives::ListViewItemPresenter>();
+        if (!presenter) {
+            UndimRows(page, child);
+            continue;
+        }
+        const auto item =
+            Media::VisualTreeHelper::GetParent(presenter)
+                .try_as<Controls::Control>();
+        const double opacity = presenter.DisabledOpacity();
+        if (item && opacity < 1.0) {
+            page.rows.push_back({presenter, item, opacity});
+            SetRowDimming(presenter, item, 1.0);
+        }
+    }
+}
+
+void RestoreRows(Page& page) {
+    for (const auto& row : page.rows) {
+        SetRowDimming(row.presenter, row.item, row.opacity);
+    }
+    page.rows.clear();
+}
+
+void DetachFromList(Page& page) {
+    if (page.list && page.listLayoutUpdated.value) {
+        page.list.LayoutUpdated(page.listLayoutUpdated);
+    }
+    page.listLayoutUpdated = {};
+    page.list = nullptr;
+    RestoreRows(page);
+}
+
+Animation::DoubleAnimation FindGridReveal(
+        Animation::Storyboard const& storyboard,
+        PCWSTR gridName) {
+    for (const auto& timeline : storyboard.Children()) {
+        const auto animation = timeline.try_as<Animation::DoubleAnimation>();
+        if (animation &&
+            Animation::Storyboard::GetTargetName(animation) == gridName &&
+            Animation::Storyboard::GetTargetProperty(animation) == L"Opacity") {
+            return animation;
+        }
+    }
+    return nullptr;
+}
+
+bool IsLandscape(FrameworkElement const& content) {
+    return content.ActualWidth() >= content.ActualHeight();
+}
+
+// LockLayout collapses both grids. Let it leave the one in use visible.
+void SetLockLayoutGrid(Page& page, bool landscape) {
+    const auto set = [](SavedKeyFrame const& saved, bool visible) {
+        if (saved.keyFrame) {
+            saved.keyFrame.Value(visible ? box_value(L"Visible") : saved.value);
+        }
+    };
+    set(page.landscape, landscape);
+    set(page.portrait, !landscape);
+}
+
+// A state's storyboard takes a changed key frame when it starts.
+void RestartLockLayout(Page& page) {
+    const auto storyboard =
+        page.lockLayout ? page.lockLayout.Storyboard() : nullptr;
+    if (storyboard && IsInLockLayout(page.content)) {
+        storyboard.Stop();
+        storyboard.Begin();
+    }
+}
+
+void KeepListOnLockScreen(Page& page) {
+    const auto control = page.control.get();
+    if (!control || !page.content) {
+        return;
+    }
+    const bool landscape = IsLandscape(page.content);
+    if (page.listShown && page.listShownLandscape == landscape) {
+        return;
+    }
+
+    const PCWSTR gridName = landscape ? kLandscapeGrid : kPortraitGrid;
+    const auto grid =
+        control.FindName(gridName).try_as<Controls::Grid>();
+    const auto list =
+        grid ? FindByClass(grid, L"LogonUX.UsersListUserControl") : nullptr;
+    if (!list) {
+        ModLog(L"Lock screen: no user list in %s", gridName);
+        return;
+    }
+
+    ShowHiddenElements(page);
+    DetachFromList(page);
+    page.listShown = true;
+    page.listShownLandscape = landscape;
+
+    // Only the list stays. Everything beside it in the grid, and beside it in
+    // its own panel, belongs to the password screen.
+    for (DependencyObject panel = grid; panel && panel != list;) {
+        DependencyObject next{nullptr};
+        const auto children = panel.try_as<Controls::Panel>();
+        if (!children) {
+            break;
+        }
+        for (const auto& child : children.Children()) {
+            if (ContainsElement(child, list)) {
+                next = child;
+            } else {
+                HideElement(page, child);
+            }
+        }
+        panel = next;
+    }
+
+    // Windows fades the whole grid in when the password screen opens. Keep the
+    // grid visible and fade in only what was hidden, so the list stays.
+    grid.Opacity(1.0);
+    const PCWSTR revealName =
+        landscape ? L"LandscapeGridReveal" : L"PortraitGridReveal";
+    if (const auto reveal = FindStoryboard(control, revealName)) {
+        if (const auto animation = FindGridReveal(reveal, gridName)) {
+            SaveAnimation(page, reveal, animation);
+            if (reveal.GetCurrentState() != Animation::ClockState::Stopped) {
+                reveal.Stop();
+            }
+            animation.From(1.0);
+        }
+    }
+
+    UndimRows(page, list);
+    page.list = list;
+}
+
+void FadeInHiddenElements(Page& page, std::weak_ptr<Page> const& weakPage) {
+    StopFade(page);
+    if (page.hidden.empty()) {
+        return;
+    }
+
+    bool instant = false;
+    for (const auto& saved : page.animations) {
+        const auto duration = saved.animation.Duration();
+        instant = instant || (duration.Type == DurationType::TimeSpan &&
+                              duration.TimeSpan.count() == 0);
+    }
+    if (instant) {
+        ShowHiddenElements(page);
+        return;
+    }
+
+    Animation::Storyboard fade;
+    for (const auto& hidden : page.hidden) {
+        const double opacity =
+            winrt::unbox_value_or<double>(hidden.localOpacity, 1.0);
+        Animation::DoubleAnimation animation;
+        animation.From(0.0);
+        animation.To(opacity);
+        animation.Duration(DurationHelper::FromTimeSpan(
+            std::chrono::milliseconds(static_cast<int>(kRevealSeconds * 1000))));
+        Animation::Storyboard::SetTarget(animation, hidden.element);
+        Animation::Storyboard::SetTargetProperty(animation, L"Opacity");
+        fade.Children().Append(animation);
+    }
+    page.fade = fade;
+    page.fadeCompleted = fade.Completed([weakPage](auto&&, auto&&) {
+        if (const auto page = weakPage.lock()) {
+            try {
+                ShowHiddenElements(*page);
+            } catch (...) {
+            }
+        }
+    });
+    fade.Begin();
+}
+
+void OnLayoutState(std::shared_ptr<Page> const& page, bool locked) {
+    if (locked) {
+        KeepListOnLockScreen(*page);
+        if (page->listShown && page->list && !page->listLayoutUpdated.value) {
+            // Rows can be created after the lock screen has appeared.
+            std::weak_ptr<Page> weakPage = page;
+            page->listLayoutUpdated =
+                page->list.LayoutUpdated([weakPage](auto&&, auto&&) {
+                    const auto page = weakPage.lock();
+                    if (page && page->list) {
+                        try {
+                            UndimRows(*page, page->list);
+                        } catch (...) {
+                        }
+                    }
+                });
+        }
+    } else if (page->listShown) {
+        page->listShown = false;
+        DetachFromList(*page);
+        FadeInHiddenElements(*page, page);
+    }
+}
+
+bool AttachUserList(std::shared_ptr<Page> const& page,
+                    Controls::UserControl const& control) {
+    const auto content = control.Content().try_as<FrameworkElement>();
+    VisualStateGroup group{nullptr};
+    const auto state =
+        content ? FindLayoutState(content, kLockLayout, &group) : nullptr;
+    if (!state || !state.Storyboard()) {
+        ModLog(L"Lock screen: this page has no LockLayout, the user list can't be kept");
+        return false;
+    }
+    for (const auto& timeline : state.Storyboard().Children()) {
+        const auto frames =
+            timeline.try_as<Animation::ObjectAnimationUsingKeyFrames>();
+        if (!frames || frames.KeyFrames().Size() != 1 ||
+            Animation::Storyboard::GetTargetProperty(frames) != L"Visibility") {
+            continue;
+        }
+        const auto name = Animation::Storyboard::GetTargetName(frames);
+        SavedKeyFrame* saved = name == kLandscapeGrid  ? &page->landscape
+                               : name == kPortraitGrid ? &page->portrait
+                                                       : nullptr;
+        if (saved) {
+            const auto keyFrame = frames.KeyFrames().GetAt(0);
+            saved->keyFrame = keyFrame;
+            saved->value = keyFrame.Value();
+        }
+    }
+    if (!page->landscape.keyFrame || !page->portrait.keyFrame) {
+        ModLog(L"Lock screen: LockLayout doesn't hide the grids as expected, the user list can't be kept");
+        return false;
+    }
+
+    page->layoutStates = group;
+    page->lockLayout = state;
+    SetLockLayoutGrid(*page, IsLandscape(content));
+    std::weak_ptr<Page> weakPage = page;
+    page->stateChanged = group.CurrentStateChanged(
+        [weakPage](auto&&, VisualStateChangedEventArgs const& args) {
+            const auto page = weakPage.lock();
+            if (!page) {
+                return;
+            }
+            try {
+                const auto state = args.NewState();
+                OnLayoutState(page, state && state.Name() == kLockLayout);
+            } catch (winrt::hresult_error const& error) {
+                ModLog(L"Lock screen: layout change failed 0x%08X",
+                       static_cast<unsigned>(error.code().value));
+            } catch (...) {
+            }
+        });
+    page->sizeChanged = content.SizeChanged([weakPage](auto&&, auto&&) {
+        const auto page = weakPage.lock();
+        if (!page || !page->content) {
+            return;
+        }
+        try {
+            SetLockLayoutGrid(*page, IsLandscape(page->content));
+            if (IsInLockLayout(page->content)) {
+                RestartLockLayout(*page);
+                OnLayoutState(page, true);
+            }
+        } catch (...) {
+        }
+    });
+    if (IsInLockLayout(content)) {
+        RestartLockLayout(*page);
+        OnLayoutState(page, true);
+    }
+    return true;
+}
+
+void DetachUserList(Page& page) {
+    if (page.layoutStates && page.stateChanged.value) {
+        page.layoutStates.CurrentStateChanged(page.stateChanged);
+    }
+    page.stateChanged = {};
+    if (page.content && page.sizeChanged.value) {
+        page.content.SizeChanged(page.sizeChanged);
+    }
+    page.sizeChanged = {};
+    page.listShown = false;
+    DetachFromList(page);
+    ShowHiddenElements(page);
+    for (auto* saved : {&page.landscape, &page.portrait}) {
+        if (saved->keyFrame) {
+            saved->keyFrame.Value(saved->value);
+        }
+        saved->keyFrame = nullptr;
+        saved->value = nullptr;
+    }
+    RestartLockLayout(page);
+    page.layoutStates = nullptr;
+    page.lockLayout = nullptr;
+}
+// [lockscreen-xaml end]
+
+constexpr wchar_t kPageClass[] = L"LogonUX.RequestCredentialUserControl";
+
+enum class Transition { Windows, Instant, Unchanged };
+
+struct Settings {
+    Transition transition = Transition::Windows;
+    bool keepUserList = false;
+    bool useLogonUi = false;
+    int idleSeconds = 0;
+};
+
+Settings g_settings;
+
+SRWLOCK g_pagesLock = SRWLOCK_INIT;
+// Holds XAML objects, so it must not be destroyed when the process exits.
+[[clang::no_destroy]] std::vector<std::shared_ptr<Page>> g_pages;
+
+void LoadSettings() {
+    PCWSTR transition =
+        Wh_GetStringSetting(L"lockScreen.passwordTransition");
+    g_settings.transition =
+        _wcsicmp(transition, L"instant") == 0     ? Transition::Instant
+        : _wcsicmp(transition, L"unchanged") == 0 ? Transition::Unchanged
+                                                  : Transition::Windows;
+    Wh_FreeStringSetting(transition);
+    g_settings.keepUserList =
+        Wh_GetIntSetting(L"lockScreen.keepUserList") != 0;
+    g_settings.useLogonUi =
+        Wh_GetIntSetting(L"lockScreen.useLogonUi") != 0;
+    g_settings.idleSeconds =
+        Wh_GetIntSetting(L"lockScreen.idleSeconds");
+}
+
+std::vector<std::shared_ptr<Page>> SnapshotPages() {
+    AcquireSRWLockShared(&g_pagesLock);
+    auto pages = g_pages;
+    ReleaseSRWLockShared(&g_pagesLock);
+    return pages;
+}
+
+std::vector<DWORD> SnapshotThreads() {
+    std::vector<DWORD> threads;
+    for (const auto& page : SnapshotPages()) {
+        if (std::find(threads.begin(), threads.end(), page->threadId) ==
+            threads.end()) {
+            threads.push_back(page->threadId);
+        }
+    }
+    return threads;
+}
+
+void AttachToPage(Controls::UserControl const& systemProvider) {
+    if (g_settings.transition == Transition::Windows &&
+        !g_settings.keepUserList) {
+        return;
+    }
+    try {
+        Controls::UserControl control{nullptr};
+        for (DependencyObject current = systemProvider; current;
+             current = Media::VisualTreeHelper::GetParent(current)) {
+            if (winrt::get_class_name(current) == kPageClass) {
+                control = current.try_as<Controls::UserControl>();
+                break;
+            }
+        }
+        if (!control) {
+            return;
+        }
+
+        void* const identity = winrt::get_abi(control);
+        const DWORD threadId = GetCurrentThreadId();
+        for (const auto& page : SnapshotPages()) {
+            if (page->identity == identity && page->threadId == threadId &&
+                page->control.get()) {
+                return;
+            }
+        }
+
+        auto page = std::make_shared<Page>();
+        page->threadId = threadId;
+        page->identity = identity;
+        page->control = winrt::make_weak(control);
+        page->content = control.Content().try_as<FrameworkElement>();
+        RememberXamlThread(threadId, false);
+        AcquireSRWLockExclusive(&g_pagesLock);
+        g_pages.push_back(page);
+        ReleaseSRWLockExclusive(&g_pagesLock);
+
+        if (g_settings.transition != Transition::Windows) {
+            ApplyTransition(*page, control,
+                            g_settings.transition == Transition::Instant);
+        }
+        if (g_settings.keepUserList) {
+            AttachUserList(page, control);
+        }
+    } catch (winrt::hresult_error const& error) {
+        ModLog(L"Lock screen: couldn't attach to the page 0x%08X",
+               static_cast<unsigned>(error.code().value));
+    } catch (...) {
+        ModLog(L"Lock screen: couldn't attach to the page");
+    }
+}
+
+void CleanupOnUiThread() {
+    const DWORD threadId = GetCurrentThreadId();
+    for (const auto& page : SnapshotPages()) {
+        if (page->threadId != threadId) {
+            continue;
+        }
+        try {
+            const auto control = page->control.get();
+            DetachUserList(*page);
+            RestoreAnimations(*page, control);
+        } catch (...) {
+            ModLog(L"Lock screen: couldn't restore the page completely");
+        }
+        page->content = nullptr;
+        AcquireSRWLockExclusive(&g_pagesLock);
+        std::erase(g_pages, page);
+        ReleaseSRWLockExclusive(&g_pagesLock);
+    }
+}
+
+// winlogon goes back to the lock screen after this many milliseconds without
+// input on the password screen, 30000 if the value is missing. It reads the
+// value itself, so a change stays in effect while no LogonUI runs.
+constexpr wchar_t kLogonUiKey[] =
+    L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Authentication\\LogonUI";
+constexpr wchar_t kIdleTimeoutValue[] = L"IdleTimeout";
+
+bool ReadIdleTimeout(DWORD* value) {
+    DWORD size = sizeof(*value);
+    return RegGetValueW(HKEY_LOCAL_MACHINE, kLogonUiKey, kIdleTimeoutValue,
+                        RRF_RT_REG_DWORD, nullptr, value,
+                        &size) == ERROR_SUCCESS;
+}
+
+bool WriteIdleTimeout(const DWORD* value) {
+    HKEY key = nullptr;
+    LSTATUS status = RegOpenKeyExW(HKEY_LOCAL_MACHINE, kLogonUiKey, 0,
+                                   KEY_SET_VALUE | KEY_WOW64_64KEY, &key);
+    if (status == ERROR_SUCCESS) {
+        status = value ? RegSetValueExW(key, kIdleTimeoutValue, 0, REG_DWORD,
+                                        reinterpret_cast<const BYTE*>(value),
+                                        sizeof(*value))
+                       : RegDeleteValueW(key, kIdleTimeoutValue);
+        RegCloseKey(key);
+    }
+    if (status != ERROR_SUCCESS) {
+        ModLog(L"Lock screen: couldn't change IdleTimeout: %ld", status);
+    }
+    return status == ERROR_SUCCESS;
+}
+
+// The mod's storage remembers what was there before: 1 = no value, 2 = one.
+void RestoreIdleTimeout() {
+    const int owned = Wh_GetIntValue(L"idleTimeoutOwned", 0);
+    if (!owned) {
+        return;
+    }
+    const DWORD written =
+        static_cast<DWORD>(Wh_GetIntValue(L"idleTimeoutWritten", 0));
+    const DWORD previous =
+        static_cast<DWORD>(Wh_GetIntValue(L"idleTimeoutPrevious", 0));
+    DWORD current = 0;
+    // A value somebody else has written since is not ours to change.
+    if (ReadIdleTimeout(&current) && current == written) {
+        WriteIdleTimeout(owned == 2 ? &previous : nullptr);
+    }
+    Wh_DeleteValue(L"idleTimeoutOwned");
+    Wh_DeleteValue(L"idleTimeoutWritten");
+    Wh_DeleteValue(L"idleTimeoutPrevious");
+}
+
+void ApplyIdleTimeout() {
+    if (g_settings.idleSeconds == 0) {
+        RestoreIdleTimeout();
+        return;
+    }
+    const DWORD value =
+        g_settings.idleSeconds < 0
+            ? INFINITE
+            : static_cast<DWORD>(std::min(g_settings.idleSeconds, 86400)) *
+                  1000;
+    DWORD current = 0;
+    const bool present = ReadIdleTimeout(&current);
+    if (present && current == value) {
+        return;
+    }
+    if (!Wh_GetIntValue(L"idleTimeoutOwned", 0)) {
+        Wh_SetIntValue(L"idleTimeoutPrevious", static_cast<int>(current));
+        Wh_SetIntValue(L"idleTimeoutOwned", present ? 2 : 1);
+    }
+    Wh_SetIntValue(L"idleTimeoutWritten", static_cast<int>(value));
+    if (WriteIdleTimeout(&value)) {
+        ModLog(L"Lock screen: IdleTimeout set to %lu ms", value);
+    }
+}
+
+// The lock state of winlogon asks for the lock app with WluirDisplayLocked. If
+// that fails it switches to the secure desktop and asks for LogonUI's own lock
+// screen with WluirSecureDisplayLocked, which is what Windows does when the
+// lock app is missing. The session is locked either way.
+void* g_displayLockedOriginal = nullptr;
+
+HRESULT WINAPI DisplayLocked_Hook() {
+    return E_FAIL;
+}
+
+void InstallLockRoutineHook() {
+    if (!g_settings.useLogonUi) {
+        return;
+    }
+    // LogonUI loads this module for its whole life. winlogon calls right after
+    // that, so hook before the process starts to run.
+    const HMODULE module = LoadLibraryExW(L"LogonController.dll", nullptr,
+                                          LOAD_LIBRARY_SEARCH_SYSTEM32);
+    StobjectPeView view{};
+    LogonControllerLockRoutines routines{};
+    if (!module || !GetStobjectPeView(module, &view) ||
+        !FindLogonControllerLockRoutines(view, &routines)) {
+        ModLog(L"Lock screen: LogonController's routine table wasn't recognized, the lock app stays");
+        return;
+    }
+    if (!Wh_SetFunctionHook(routines.displayLocked,
+                            reinterpret_cast<void*>(DisplayLocked_Hook),
+                            &g_displayLockedOriginal)) {
+        ModLog(L"Lock screen: couldn't hook the lock routine, the lock app stays");
+        return;
+    }
+    ModLog(L"Lock screen: LogonUI's own lock screen will be used (%lu routines)",
+           routines.routineCount);
+}
+
+} // namespace LockScreen
 void OnLoaded_Hook(void* pThis, void* sender, void* args) {
     RememberXamlThread(GetCurrentThreadId(), true);
     ModLog(L"SystemProviderUserControl::_OnLoaded hook fired on XAML thread=%lu",
@@ -27628,6 +28643,7 @@ BOOL Wh_ModInit() {
     g_lateAttachProbeThreadId.store(0, std::memory_order_release);
     g_hotCleanupProbeThreadId.store(0, std::memory_order_release);
     LoadSettings();
+    LockScreen::LoadSettings();
     ModLog(L"Init");
 
     g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -27644,6 +28660,9 @@ BOOL Wh_ModInit() {
     if (!UserStatus::Initialize()) {
         ModLog(L"WARNING: user-list status module initialization failed; continuing with system-control tweaks only");
     }
+
+    LockScreen::ApplyIdleTimeout();
+    LockScreen::InstallLockRoutineHook();
 
     // Start stobject symbol acquisition immediately on a worker. On an exact
     // known build this resolves essentially instantly; on an unknown build
@@ -27758,6 +28777,7 @@ void Wh_ModBeforeUninit() {
 void Wh_ModUninit() {
     StopBrightnessWorker();
     UserStatus::Uninitialize();
+    LockScreen::RestoreIdleTimeout();
     ModLog(L"Uninit");
 
     g_lateAttachPending.store(false, std::memory_order_release);
