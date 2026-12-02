@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Configurable LogonUI controls, resource-based icon themes, and user-list tweaks
-// @version         0.1.0-alpha5o
+// @version         0.1.0-alpha5p
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -15,6 +15,19 @@
 // ==WindhawkModReadme==
 /*
 # LogonUI Tweaks
+
+## alpha5p
+
+The media controls' arrow to the next app appears only while more than one
+app plays media, as in 8.1, points right (it pointed left) and turns near
+white under the pointer. The display's text now matches Windows' own volume
+display (ExplorerPatcher shows Windows 11's) to the pixel: font sizes round to
+whole pixels and the title and artist keep DirectUI's overhang inset; the
+volume slider's thumb rounds up as Windows' does. New, not Windows behaviour:
+clicking the Volume button can open the hardware button display
+(volume.clickAction "Open the hardware button display"), for PCs without
+volume or media keys. Checked off-screen and against Windows' own display on
+the desktop.
 
 ## alpha5o
 
@@ -620,9 +633,14 @@ resolved addresses. Otherwise the Clock flyout fails closed.
     $description: >-
       Launch SndVol using the configured parameters, or disable clicking.
       SndVol itself decides what happens when a full Volume Mixer already
-      exists, preserving version-specific Windows behavior.
+      exists, preserving version-specific Windows behavior. Opening the
+      hardware button display is not Windows behaviour: Windows 8.1 showed it
+      only for the keys. It shows the display with its media controls, for
+      PCs without volume or media keys, and needs "Hardware button display of
+      Windows 8.1"; without it the click launches SndVol.
     $options:
     - launch: Launch SndVol
+    - display: Open the hardware button display (not Windows behaviour)
     - none: Do nothing
   - middleClickAction: toggle-mute
     $name: Middle-click action
@@ -1479,6 +1497,10 @@ void CleanupOnUiThread();
 std::vector<DWORD> SnapshotThreads();
 }
 
+namespace VolumeOsd {
+bool ShowFromButton();
+}
+
 void RememberXamlThread(DWORD threadId, bool hostsSystemProvider) {
     if (!threadId) return;
 
@@ -1633,6 +1655,8 @@ enum class BatteryFlyoutRefreshMode : int {
 enum class VolumeClickAction : int {
     Launch = 0,
     None,
+    // Not Windows behaviour.
+    Display,
 };
 
 enum class VolumeMiddleClickAction : int {
@@ -1960,6 +1984,8 @@ const wchar_t* VolumeClickActionName(VolumeClickAction action) {
             return L"Launch SndVol";
         case VolumeClickAction::None:
             return L"Do nothing";
+        case VolumeClickAction::Display:
+            return L"Open the hardware button display";
     }
     return L"Unknown";
 }
@@ -2456,6 +2482,9 @@ void LoadSettings() {
     if (volumeClickSetting &&
         _wcsicmp(volumeClickSetting, L"none") == 0) {
         volumeClickAction = VolumeClickAction::None;
+    } else if (volumeClickSetting &&
+               _wcsicmp(volumeClickSetting, L"display") == 0) {
+        volumeClickAction = VolumeClickAction::Display;
     }
     Wh_FreeStringSetting(volumeClickSetting);
     g_volumeClickAction.store(volumeClickAction);
@@ -7154,9 +7183,15 @@ void UpdateSndVolAnchorRect(const RECT& anchorRect) {
 }
 
 bool HandleVolumeClickBeforeLaunch() {
-    if (g_volumeClickAction.load(std::memory_order_relaxed) ==
-        VolumeClickAction::None) {
+    const VolumeClickAction action =
+        g_volumeClickAction.load(std::memory_order_relaxed);
+    if (action == VolumeClickAction::None) {
         ModLog(L"Volume click ignored by setting");
+        return true;
+    }
+    // Without the hardware button display, SndVol as before.
+    if (action == VolumeClickAction::Display && VolumeOsd::ShowFromButton()) {
+        ModLog(L"Volume click opens the hardware button display");
         return true;
     }
 
@@ -30209,12 +30244,15 @@ const Font& TextFont() {
 // and below it idStreamName over idArtistName (289 wide, padding 3,0,20,0 and
 // 7,0,20,0, end ellipsis); idAlbumArtContainer (130 x 140, padding 0,0,20,0)
 // holds the 100 x 100 idAlbumArt in its middle; idSwitcher, 40 wide, is on the
-// right edge. 8.1 never hides it: "Next application" makes the broker switch
-// to the next media app (OnNextApp).
+// right edge while more than one app plays media: LoadElements leaves it out
+// (layoutpos none) and _BindSwitcher_Lockscreen puts it on the right when the
+// lock screen's MTCSessionCount is above 1. "Next application" makes the
+// broker switch to the next media app (OnNextApp). Windows 11's twinui, whose
+// volume display ExplorerPatcher can show, has the same markup and fonts.
 constexpr int kMediaGap = 5;
 constexpr int kSwitcherWidth = 40;
-// _InitializeSwitcherButton, left to right and right to left.
-constexpr const wchar_t* kSwitcherGlyphs[] = {L"\uE0E2", L"\uE0E3"};
+// _InitializeSwitcherButton: U+E0E3 left to right, U+E0E2 right to left.
+constexpr const wchar_t* kSwitcherGlyphs[] = {L"\uE0E3", L"\uE0E2"};
 constexpr int kMediaPadding = 20;
 constexpr int kMetadataWidth = 289;
 constexpr int kArtBoxWidth = 130;
@@ -30469,9 +30507,22 @@ void UnloadText(Text& text) {
     text.writeModule = nullptr;
 }
 
+// DirectUI's Element::GetFontSize: whole pixels, rounded.
 float FontPixels(const Font& font) {
-    return static_cast<float>(font.points * static_cast<int>(SystemDpi())) /
-           72.0f;
+    return std::floor(static_cast<float>(font.points *
+                                         static_cast<int>(SystemDpi())) /
+                          72.0f +
+                      0.5f);
+}
+
+// RichText leaves room for overhanging glyphs on either side of its text: the
+// font's pixels / 6, rounded up (RichText::_GetDefaultOverhang). Windows' own
+// volume display (ExplorerPatcher shows Windows 11's) has its title 5 pixels
+// and its artist 2 pixels further in than the markup's padding.
+RECT Overhung(RECT box, const Font& font) {
+    const int overhang = static_cast<int>(std::ceil(FontPixels(font) / 6.0f));
+    InflateRect(&box, -overhang, 0);
+    return box;
 }
 
 // Centred, or (leading) at the start of the first line with an ellipsis where
@@ -30758,9 +30809,13 @@ void PaintSlider(DWORD* pixels, const SIZE& size, const State& state,
     OffsetRect(&track, left, 0);
     const int thumb = Scale(kThumb);
     RECT thumbRect = track;
+    // The filled part rounds up, as on Windows 11's volume display (at 60, 62
+    // and 64 its thumb is 1 pixel higher than rounding would put it).
     thumbRect.top = track.bottom - thumb -
-                    MulDiv(track.bottom - track.top - thumb,
-                           std::clamp(level, 0, 100), 100);
+                    ((track.bottom - track.top - thumb) *
+                         std::clamp(level, 0, 100) +
+                     99) /
+                        100;
     thumbRect.bottom = thumbRect.top + thumb;
     RECT filled = track;
     filled.top = thumbRect.bottom;
@@ -30972,9 +31027,15 @@ bool RefreshMedia(State& state) {
     return changed || visible != state.mediaVisible;
 }
 
-int MediaWidth() {
+// The switcher is there only for more than one media session.
+bool HasSwitcher(const State& state) {
+    return state.media.sessions > 1;
+}
+
+int MediaWidth(const State& state) {
     return Scale(kMediaGap) + Scale(kMediaPadding) + Scale(kMetadataWidth) +
-           Scale(kArtBoxWidth) + Scale(kSwitcherWidth);
+           Scale(kArtBoxWidth) +
+           (HasSwitcher(state) ? Scale(kSwitcherWidth) : 0);
 }
 
 struct MediaLayout {
@@ -31030,8 +31091,10 @@ MediaLayout LayoutMedia(const State& state, const SIZE& size) {
     layout.art = place(
         {artLeft, artTop, artLeft + Scale(kArtSize), artTop + Scale(kArtSize)});
     const int switcherLeft = metadataRight + Scale(kArtBoxWidth);
-    layout.switcher =
-        place({switcherLeft, 0, switcherLeft + Scale(kSwitcherWidth), size.cy});
+    if (HasSwitcher(state)) {
+        layout.switcher = place(
+            {switcherLeft, 0, switcherLeft + Scale(kSwitcherWidth), size.cy});
+    }
     return layout;
 }
 
@@ -31053,14 +31116,14 @@ int MediaHit(const State& state, POINT point) {
     if (state.panel != Panel::Volume || !state.mediaVisible) {
         return -1;
     }
-    const MediaLayout layout = LayoutMedia(state, {Scale(kWidth) + MediaWidth(),
-                                                   Scale(kHeight)});
+    const MediaLayout layout = LayoutMedia(
+        state, {Scale(kWidth) + MediaWidth(state), Scale(kHeight)});
     for (int button = 0; button < 3; ++button) {
         if (PtInRect(&layout.buttons[button], point)) {
             return button;
         }
     }
-    return PtInRect(&layout.switcher, point) ? 3 : -1;
+    return HasSwitcher(state) && PtInRect(&layout.switcher, point) ? 3 : -1;
 }
 
 // Over what is already there, as a translucent TouchButton background.
@@ -31181,19 +31244,29 @@ void DrawMedia(HDC dc, DWORD* pixels, const SIZE& size, const State& state,
         }
     }
     DrawLabel(dc, pixels, size, state.text, state.media.title.c_str(),
-              layout.title, kTitleFont, state.rightToLeft, {0, true});
+              Overhung(layout.title, kTitleFont), kTitleFont,
+              state.rightToLeft, {0, true});
     DrawLabel(dc, pixels, size, state.text, state.media.artist.c_str(),
-              layout.artist, kArtistFont, state.rightToLeft, {0, true});
+              Overhung(layout.artist, kArtistFont), kArtistFont,
+              state.rightToLeft, {0, true});
     DrawArt(pixels, size, state.media, layout.art);
-    const bool pressed = state.mediaPressed == 3 && state.mediaHover == 3;
+    if (!HasSwitcher(state)) {
+        return;
+    }
+    // tcStyles' idSwitcher rules: mousefocused, pressed, at rest.
+    const bool hover = state.mediaHover == 3;
+    const bool pressed = hover && state.mediaPressed == 3;
     FillOver(pixels, size, layout.switcher,
              pressed ? ImmersiveColor(L"HardwareFlipViewFillPressed", 0xBD292929)
+             : hover ? ImmersiveColor(L"HardwareFlipViewFillHover", 0xF0D7D7D7)
                      : ImmersiveColor(L"HardwareFlipViewFillRest", 0x59D5D5D5));
     DrawLabel(dc, pixels, size, state.text,
               kSwitcherGlyphs[state.rightToLeft ? 1 : 0], layout.switcher,
               kGlyphFont, state.rightToLeft,
               {pressed ? ImmersiveColor(L"HardwareFlipViewGlyphPressed",
                                         0xFFFFFFFF)
+               : hover ? ImmersiveColor(L"HardwareFlipViewGlyphHover",
+                                        0xFF000000)
                        : ImmersiveColor(L"HardwareFlipViewGlyphRest",
                                         0xFF000000)});
 }
@@ -31207,7 +31280,7 @@ SIZE PanelSize(const State& state) {
         return state.size;
     }
     return {Scale(kWidth) + (state.panel == Panel::Volume && state.mediaVisible
-                                 ? MediaWidth()
+                                 ? MediaWidth(state)
                                  : 0),
             Scale(kHeight)};
 }
@@ -31217,7 +31290,7 @@ SIZE PanelSize(const State& state) {
 int VolumeLeft(const State& state) {
     return state.panel == Panel::Volume && state.mediaVisible &&
                    state.rightToLeft
-               ? MediaWidth()
+               ? MediaWidth(state)
                : 0;
 }
 
@@ -31742,14 +31815,15 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
                 }
                 const int level = state->level;
                 const bool muted = state->muted;
-                const bool media = state->mediaVisible;
+                const LONG width = PanelSize(*state).cx;
                 if (!Refresh(*state)) {
                     Hide(window, *state);
                     return 0;
                 }
-                // The media controls follow the session while shown.
+                // The media controls follow the session while shown; they and
+                // the switcher come and go with it.
                 const bool mediaChanged = RefreshMedia(*state);
-                if (media != state->mediaVisible) {
+                if (width != PanelSize(*state).cx) {
                     state->mediaHover = -1;
                     Place(window, *state);
                 }
@@ -32004,6 +32078,13 @@ void WaitForCalls() {
     while (g_callsInFlight.load(std::memory_order_acquire) != 0) {
         Sleep(10);
     }
+}
+
+// The Volume button opens the display when so set (not Windows behaviour);
+// whether the display is there to take it.
+bool ShowFromButton() {
+    const HWND window = g_window.load(std::memory_order_acquire);
+    return window && PostMessageW(window, kShowMessage, 0, 0);
 }
 
 } // namespace VolumeOsd
