@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Configurable LogonUI controls, resource-based icon themes, and user-list tweaks
-// @version         0.1.0-alpha5p
+// @version         0.1.0-alpha5q
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -15,6 +15,13 @@
 // ==WindhawkModReadme==
 /*
 # LogonUI Tweaks
+
+## alpha5q
+
+The hardware button display's text uses the typography DirectUI gives all
+its text, "ss20=1,kern=1,dlig=1": Segoe UI's stylistic set 20, kerning and
+discretionary ligatures, so "fi" joins as in Windows' own display. Checked
+against Windows' own volume display on the desktop.
 
 ## alpha5p
 
@@ -30580,15 +30587,35 @@ HFONT CreateGdiFont(const Font& font) {
     return CreateFontIndirectW(&logFont);
 }
 
+// RichText's default typography, "ss20=1,kern=1,dlig=1" (DirectUI's
+// svDefaultTypography, the same in 8.1, 1511 and 11 25H2): Segoe UI's
+// stylistic set 20, kerning, and discretionary ligatures such as Segoe UI's
+// "fi".
+void SetRichTextTypography(const Text* text, IDWriteTextLayout* layout,
+                           UINT32 length) {
+    winrt::com_ptr<IDWriteTypography> typography;
+    if (SUCCEEDED(text->write->CreateTypography(typography.put())) &&
+        SUCCEEDED(typography->AddFontFeature(
+            {DWRITE_FONT_FEATURE_TAG_STYLISTIC_SET_20, 1})) &&
+        SUCCEEDED(typography->AddFontFeature(
+            {DWRITE_FONT_FEATURE_TAG_KERNING, 1})) &&
+        SUCCEEDED(typography->AddFontFeature(
+            {DWRITE_FONT_FEATURE_TAG_DISCRETIONARY_LIGATURES, 1}))) {
+        layout->SetTypography(typography.get(), {0, length});
+    }
+}
+
 // The size a RichText element gives the text.
 SIZE MeasureLabel(const Text* text, const wchar_t* label, const Font& font) {
     const auto format = CreateFormat(text, font, false);
     winrt::com_ptr<IDWriteTextLayout> layout;
     DWRITE_TEXT_METRICS metrics{};
+    const UINT32 length = static_cast<UINT32>(wcslen(label));
     if (format &&
-        SUCCEEDED(text->write->CreateTextLayout(
-            label, static_cast<UINT32>(wcslen(label)), format.get(), 100000.0f,
-            100000.0f, layout.put())) &&
+        SUCCEEDED(text->write->CreateTextLayout(label, length, format.get(),
+                                                100000.0f, 100000.0f,
+                                                layout.put())) &&
+        (SetRichTextTypography(text, layout.get(), length), true) &&
         SUCCEEDED(layout->GetMetrics(&metrics))) {
         return {static_cast<LONG>(
                     std::ceil(metrics.widthIncludingTrailingWhitespace)),
@@ -30634,6 +30661,7 @@ bool DrawWithDirectWrite(const Text* text, HDC dc, const SIZE& size,
             static_cast<float>(box.bottom - box.top), textLayout.put()))) {
         return false;
     }
+    SetRichTextTypography(text, textLayout.get(), length);
     winrt::com_ptr<ID2D1DCRenderTarget> target;
     winrt::com_ptr<ID2D1SolidColorBrush> brush;
     D2D1_RENDER_TARGET_PROPERTIES properties{};
