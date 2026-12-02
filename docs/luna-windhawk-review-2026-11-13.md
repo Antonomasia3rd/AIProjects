@@ -114,7 +114,16 @@ Findings:
   while muted and 0 doesn't mute. Not reproduced: 8.1 also showed it for the
   media keys with the playing app's controls, and LogonUI in 10 and 11 has no
   source for those (see L9). The user's test of alpha5i on a real LogonUI
-  showed the volume display, without media controls (December 2).
+  showed the volume display, without media controls (December 2). On alpha5k
+  the user saw the fade start too late and run too fast: the timing was not
+  8.1's. `27133c6` uses authui's: `_ComputeNotificationDuration` (at least 5
+  s of notification duration, less 3 s, at most 15 s; 2 s by default) and a
+  765 ms fade (`TimerProc`, alpha less 1 per 1000 / 255 ms); Windows 10's
+  twinui has the same constants. Also `27133c6`, at the user's request for
+  choices by Windows version: `volume.keyDisplaySlider`, 8.1's slider
+  (default) or Windows 10's, which 1511's authui and 1809's twinui share:
+  enabled while muted (the markup's "Mute" rule) and `SetMute(level == 0)`
+  after each move.
 - **L8, open (user test).** On the user's 1511 no volume display appeared.
   1511's `CXamlHostWindow::_EnsureInitializeAudioHIDIfNecessary` passes the
   keys to SndVolSSO only when `EnableLogonHIDControls` reads non-zero, and a
