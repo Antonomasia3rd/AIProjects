@@ -525,10 +525,11 @@ resolved addresses. Otherwise the Clock flyout fails closed.
     $name: Hardware button display of Windows 8.1
     $description: >-
       Shows the display of Windows 8 and 8.1's LogonUI on the sign-in and
-      password screens when a volume or brightness key is pressed: the volume or
-      brightness slider. Windows 10 and 11 still react to these keys there,
-      without showing anything. Position, size, font, colors, icons, duration
-      and dragging are those of Windows 8.1, whose code Windows 10 and 11 don't
+      password screens when a volume or brightness key or the rotation lock
+      button is pressed: the volume or brightness slider, or "Autorotate on" or
+      "off". Windows 10 and 11 still react to these keys there, without showing
+      anything. Position, size, font, colors, icons, texts, duration and
+      dragging are those of Windows 8.1, whose code Windows 10 and 11 don't
       have any more; the mod draws it itself. As in 8.1, the volume slider is
       disabled while the sound is muted, dragging it to 0 doesn't mute, and
       dragging the brightness slider sets the brightness of the current power
@@ -29398,6 +29399,14 @@ namespace VolumeOsd {
 //   slider writes it to the active power scheme for the power source Windows
 //   last reported, as authui's CBacklightController did. The panel is the
 //   volume one with imageres icon 5411 (16 pixels) below the slider.
+// - Rotation lock: SHELLHOOK code 0x32
+//   (CRotationMgr::RotationLockTogglePressed). GetAutoRotationState chooses
+//   "Autorotate on" or "Autorotate off"; in any other state nothing is shown,
+//   as in 8.1.
+// This panel is a 36 pixel imageres icon (5402-5405) in a 56 x 60 box with
+// padding 20,12,0,12 and the text beside it in 20 pt Segoe UI Light with
+// padding 20,12,20,14. The texts are 8.1's; twinui.dll keeps them under the
+// same numbers from Windows 10 to 11 24H2, and without them no panel is shown.
 // Icons for high contrast with a white window color are the dark ones, as in
 // 8.1.
 //
@@ -29422,6 +29431,7 @@ constexpr UINT_PTR kDismissTimer = 100;
 constexpr UINT_PTR kFadeTimer = 101;
 constexpr UINT_PTR kRefreshTimer = 102;
 // SHELLHOOK codes.
+constexpr WPARAM kShellHookRotationLock = 0x32;
 constexpr WPARAM kShellHookBrightness = 0x37;
 constexpr int kWidth = 65;
 constexpr int kHeight = 140;
@@ -29437,10 +29447,21 @@ constexpr int kFontPoints = 10;
 // BrightnessIconElement is 65 x 40 with padding 24,7,23,15.
 constexpr RECT kBrightnessIcon = {24, 107, 42, 125};
 constexpr int kBrightnessIconSize = 16;
-
+// AutoLockIconElement and AirplaneIconElement; LockStateElement and
+// RadioStateElement.
+constexpr int kIconBoxWidth = 56;
+constexpr int kIconBoxHeight = 60;
+constexpr RECT kIconPadding = {20, 12, 0, 12};
+constexpr int kIconSize = 36;
+constexpr RECT kTextPadding = {20, 12, 20, 14};
+constexpr int kTextPoints = 20;
+// twinui.dll strings (authui.dll's numbers in 8.1).
+constexpr UINT kAutorotateOnText = 8805;
+constexpr UINT kAutorotateOffText = 8806;
 // imageres.dll icons: {normal, dark}.
 constexpr WORD kBrightnessIcons[2] = {5411, 5412};
-
+constexpr WORD kAutorotateOnIcons[2] = {5402, 5404};
+constexpr WORD kAutorotateOffIcons[2] = {5403, 5405};
 // GUID_VIDEO_SUBGROUP, GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS,
 // GUID_ACDC_POWER_SOURCE
 constexpr GUID kVideoSubgroup = {
@@ -29477,6 +29498,7 @@ struct PowerApi {
     DWORD(WINAPI* apply)(const GUID*, const GUID*) = nullptr;
 };
 PowerApi g_power;
+BOOL(WINAPI* g_getAutoRotationState)(PAR_STATE) = GetAutoRotationState;
 
 // DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS
 struct PowerSubscription {
@@ -29500,8 +29522,9 @@ struct Font {
     int points;
 };
 constexpr Font kNumberFont = {L"Segoe UI Symbol", 400, kFontPoints};
+constexpr Font kTextFont = {L"Segoe UI", 300, kTextPoints};
 
-enum class Panel { Volume, Brightness };
+enum class Panel { Volume, Brightness, Rotation };
 
 struct State {
     const Text* text = nullptr;
@@ -29511,7 +29534,10 @@ struct State {
     bool muted = false;
     int brightness = 0;
     DWORD powerSource = 0;
+    std::wstring message;
     HICON icon = nullptr;
+    // Of the rotation lock panel.
+    SIZE size = {};
     bool rightToLeft = false;
     BYTE alpha = 255;
     bool hover = false;
@@ -29519,6 +29545,7 @@ struct State {
     UINT shellHookMessage = 0;
     HPOWERNOTIFY brightnessNotification = nullptr;
     HPOWERNOTIFY powerSourceNotification = nullptr;
+    HMODULE strings = nullptr;
     HMODULE icons = nullptr;
 };
 
@@ -29723,6 +29750,41 @@ HFONT CreateGdiFont(const Font& font) {
     return CreateFontIndirectW(&logFont);
 }
 
+// The size a RichText element gives the text.
+SIZE MeasureLabel(const Text* text, const wchar_t* label, const Font& font) {
+    const auto format = CreateFormat(text, font, false);
+    winrt::com_ptr<IDWriteTextLayout> layout;
+    DWRITE_TEXT_METRICS metrics{};
+    if (format &&
+        SUCCEEDED(text->write->CreateTextLayout(
+            label, static_cast<UINT32>(wcslen(label)), format.get(), 100000.0f,
+            100000.0f, layout.put())) &&
+        SUCCEEDED(layout->GetMetrics(&metrics))) {
+        return {static_cast<LONG>(
+                    std::ceil(metrics.widthIncludingTrailingWhitespace)),
+                static_cast<LONG>(std::ceil(metrics.height))};
+    }
+    SIZE size = {};
+    const HDC dc = CreateCompatibleDC(nullptr);
+    const HFONT gdiFont = CreateGdiFont(font);
+    if (dc && gdiFont) {
+        const HGDIOBJ oldFont = SelectObject(dc, gdiFont);
+        TEXTMETRICW textMetrics{};
+        GetTextExtentPoint32W(dc, label, static_cast<int>(wcslen(label)),
+                              &size);
+        GetTextMetricsW(dc, &textMetrics);
+        size.cy = textMetrics.tmHeight;
+        SelectObject(dc, oldFont);
+    }
+    if (gdiFont) {
+        DeleteObject(gdiFont);
+    }
+    if (dc) {
+        DeleteDC(dc);
+    }
+    return size;
+}
+
 // DirectUI's RichText, which shows the texts in 8.1, is drawn by DirectWrite.
 // Direct2D lays the text out the same way and draws it in shades of gray, as
 // the window has per-pixel alpha.
@@ -29913,8 +29975,13 @@ void PaintSlider(DWORD* pixels, const SIZE& size, const State& state,
                         disabled ? 0xFF6A6A6A : 0xFFFFFFFF));
 }
 
-SIZE PanelSize(const State&) {
-    return {Scale(kWidth), Scale(kHeight)};
+bool HasSlider(Panel panel) {
+    return panel == Panel::Volume || panel == Panel::Brightness;
+}
+
+SIZE PanelSize(const State& state) {
+    return HasSlider(state.panel) ? SIZE{Scale(kWidth), Scale(kHeight)}
+                                  : state.size;
 }
 
 void Paint(HWND window, const State& state) {
@@ -29939,7 +30006,7 @@ void Paint(HWND window, const State& state) {
             }
             DrawLabel(dc, pixels, size, state.text, label, ScaleRect(kNumber),
                       kNumberFont, false);
-        } else {
+        } else if (state.panel == Panel::Brightness) {
             PaintSlider(pixels, size, state, state.brightness, false);
             const RECT box =
                 Mirror(ScaleRect(kBrightnessIcon), size.cx, state.rightToLeft);
@@ -29947,6 +30014,24 @@ void Paint(HWND window, const State& state) {
             DrawIconPixels(dc, pixels, size, state.icon,
                            box.left + (box.right - box.left - icon) / 2,
                            box.top + (box.bottom - box.top - icon) / 2);
+        } else {
+            const int iconBox = Scale(kIconBoxWidth);
+            RECT iconRect = {Scale(kIconPadding.left), Scale(kIconPadding.top),
+                             iconBox - Scale(kIconPadding.right),
+                             size.cy - Scale(kIconPadding.bottom)};
+            RECT textRect = {iconBox + Scale(kTextPadding.left),
+                             Scale(kTextPadding.top),
+                             size.cx - Scale(kTextPadding.right),
+                             size.cy - Scale(kTextPadding.bottom)};
+            iconRect = Mirror(iconRect, size.cx, state.rightToLeft);
+            textRect = Mirror(textRect, size.cx, state.rightToLeft);
+            const int icon = Scale(kIconSize);
+            DrawIconPixels(
+                dc, pixels, size, state.icon,
+                iconRect.left + (iconRect.right - iconRect.left - icon) / 2,
+                iconRect.top + (iconRect.bottom - iconRect.top - icon) / 2);
+            DrawLabel(dc, pixels, size, state.text, state.message.c_str(),
+                      textRect, kTextFont, state.rightToLeft);
         }
 
         const HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
@@ -30138,6 +30223,49 @@ void ShowBrightness(HWND window, State& state) {
     ShowPanel(window, state);
 }
 
+// The rotation lock panel.
+bool ShowText(HWND window, State& state, Panel panel, UINT text,
+              const WORD (&icons)[2]) {
+    if (!state.strings) {
+        state.strings = LoadLibraryExW(
+            L"twinui.dll", nullptr,
+            LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE |
+                LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+    wchar_t message[256];
+    if (!state.strings ||
+        LoadStringW(state.strings, text, message, ARRAYSIZE(message)) <= 0) {
+        ModLog(L"Hardware button display: twinui.dll has no string %u", text);
+        return false;
+    }
+    EndDrag(state);
+    state.hover = false;
+    state.panel = panel;
+    state.message = message;
+    state.rightToLeft = RightToLeft();
+    SetIcon(state, icons[UseDarkIcons()], Scale(kIconSize));
+    const SIZE textSize = MeasureLabel(state.text, message, kTextFont);
+    state.size = {Scale(kIconBoxWidth) + Scale(kTextPadding.left) +
+                      textSize.cx + Scale(kTextPadding.right),
+                  std::max<LONG>(Scale(kIconBoxHeight),
+                                 Scale(kTextPadding.top) + textSize.cy +
+                                     Scale(kTextPadding.bottom))};
+    ShowPanel(window, state);
+    return true;
+}
+
+void ShowRotation(HWND window, State& state) {
+    AR_STATE rotation = AR_ENABLED;
+    if (!g_getAutoRotationState || !g_getAutoRotationState(&rotation) ||
+        (rotation != AR_ENABLED && rotation != AR_DISABLED)) {
+        return;
+    }
+    const bool on = rotation == AR_ENABLED;
+    ShowText(window, state, Panel::Rotation,
+             on ? kAutorotateOnText : kAutorotateOffText,
+             on ? kAutorotateOnIcons : kAutorotateOffIcons);
+}
+
 // What 8.1 does when the sound is muted during a drag.
 void CancelDrag(HWND window, State& state) {
     if (!state.dragging) {
@@ -30192,6 +30320,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
     if (state->shellHookMessage && message == state->shellHookMessage) {
         if (wParam == kShellHookBrightness) {
             ShowBrightness(window, *state);
+        } else if (wParam == kShellHookRotationLock) {
+            ShowRotation(window, *state);
         }
         return 0;
     }
@@ -30226,7 +30356,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
             const RECT slider = ScaleRect(kSlider);
             const POINT point = {static_cast<short>(LOWORD(lParam)),
                                  static_cast<short>(HIWORD(lParam))};
-            const bool hover = PtInRect(&slider, point);
+            const bool hover =
+                HasSlider(state->panel) && PtInRect(&slider, point);
             if (state->dragging) {
                 state->hover = hover;
                 DragTo(window, *state, point.y);
@@ -30348,12 +30479,13 @@ DWORD WINAPI ThreadProc(void*) {
         SetWindowLongPtrW(window, GWLP_USERDATA,
                           reinterpret_cast<LONG_PTR>(&state));
         g_window.store(window, std::memory_order_release);
-        // 8.1's flyout learned of the brightness keys as a shell hook window.
+        // 8.1's flyout learned of the brightness and rotation lock keys as a
+        // shell hook window.
         state.shellHookMessage = RegisterWindowMessageW(L"SHELLHOOK");
         if (!state.shellHookMessage || !RegisterShellHookWindow(window)) {
             state.shellHookMessage = 0;
             ModLog(L"Hardware button display: couldn't register for the "
-                   L"brightness keys: %lu",
+                   L"brightness and rotation lock keys: %lu",
                    GetLastError());
         }
         MSG message;
@@ -30377,8 +30509,10 @@ DWORD WINAPI ThreadProc(void*) {
     if (state.icon) {
         DestroyIcon(state.icon);
     }
-    if (state.icons) {
-        FreeLibrary(state.icons);
+    for (HMODULE module : {state.strings, state.icons}) {
+        if (module) {
+            FreeLibrary(module);
+        }
     }
     if (ownPower) {
         UnloadPowerApi();
