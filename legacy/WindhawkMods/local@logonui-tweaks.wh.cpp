@@ -21,10 +21,7 @@
 The media controls now appear. alpha5n's LogonUI couldn't confirm that the
 shared media was the signed-in user's: asking Windows for the user's token
 needs a privilege that winlogon removes from LogonUI. It now looks the user up
-by name. Under the lock app the volume display is Windows' own; the hardware
-button display, media controls included, shows on the password screen, and on
-the lock screen with "Use LogonUI's lock screen instead of the lock app".
-Checked off-screen only.
+by name. Checked off-screen only.
 
 ## alpha5n
 
@@ -615,10 +612,9 @@ resolved addresses. Otherwise the Clock flyout fails closed.
       previous, play or pause and next buttons, and the media keys show the
       display and control that app; the arrow on the right switches to the next
       app. LogonUI can't see the user's media apps, so for this the mod also
-      runs in the user's explorer.exe, which passes them on. They appear on the
-      password screen of a locked session (and on LogonUI's own lock screen),
-      not under the lock app, whose volume display is Windows' own, and not on
-      a sign-in screen where no one is signed in yet.
+      runs in the user's explorer.exe, which passes them on. They appear when
+      the user's session is locked, not on a sign-in screen where no one is
+      signed in yet.
   - clickAction: launch
     $name: Click action
     $description: >-
