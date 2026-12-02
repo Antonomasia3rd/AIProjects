@@ -139,8 +139,14 @@ Findings:
   the user's session (`LockScreenNotificationBroker`, an
   `mtcnotificationstatus` provider under `LogonUI\AccessPage\StatusProviders`);
   on 25H2 neither class is registered and that key is empty, and no LogonUI
-  binary of Windows 10 or 11 24H2 refers to media transport controls. Feeding
-  them from the user's SMTC sessions instead would be new and is unexplored.
+  binary of Windows 10 or 11 24H2 refers to media transport controls. LogonUI
+  can't read the user's SMTC sessions itself: on 25H2 a probe running as SYSTEM
+  in the user's session (on the Winlogon desktop too, also impersonating the
+  user, also with cloaking) gets 0x80070424 from
+  `GlobalSystemMediaTransportControlsSessionManager::RequestAsync`, because the
+  API looks for the caller's own per-user Now Playing Session Manager service
+  (`NPSMSvc_*`); as the user it lists the sessions. Media controls would need
+  a broker in the user's session again, as in 8.1.
 - **L10, lock screen settings.** `26b2c92`, `8a2bacc`: password screen
   transition, idle seconds (winlogon's `IdleTimeout`), LogonUI's own lock
   screen (slot 2 `WluirDisplayLocked` fails) and "Keep on the lock screen"
