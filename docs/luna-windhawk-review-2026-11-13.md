@@ -175,14 +175,31 @@ Findings:
   `eb88249` (alpha5o) looks the session's user up by name instead; a probe as
   SYSTEM with those privileges removed reads the installed broker's section.
   Off-screen test xt5: 77 checks, its broker against a media session of the
-  test itself. Untested: nothing in a real LogonUI yet, nor the media keys'
-  path to the display's shell hook window.
+  test itself. The user saw alpha5o's media controls on the real lock screen
+  (December 3). `8ecc28a`, `d593b70` (alpha5p, alpha5q): 8.1's "Next
+  application" arrow only with two or more sessions (`_BindSwitcher_Lockscreen`
+  reads `MTCSessionCount`), pointing right, with its hover colours; text as
+  DirectUI's RichText draws it (whole-pixel font sizes, an inset of a sixth of
+  the font size, typography `ss20=1,kern=1,dlig=1`); the slider thumb's
+  rounding. Windows 11's own volume display (twinui's UIFILE 8801, same markup
+  and fonts as 8.1, shown here through ExplorerPatcher) and the mod's render
+  differ in no pixel; the user saw the same on the lock screen. Not Windows
+  behaviour, off by default: the Volume button can open the display
+  (`volume.clickAction`), and `4d5befc` (alpha5r, `screenshots.printScreen`)
+  saves a screenshot on Print Screen; the user's test saved one. Untested: the
+  media keys' path to the display's shell hook window, and the rotation lock
+  and airplane mode panels (the user has none of these keys). Not done: 8.1's
+  app name and logo when a session has no title or art (`_BindAppDetails`).
+  Not checked: what clicking the song did in 8.1 (`_SwitchAppIfTargetHit`),
+  and whether the rotation and airplane panels are wider by the text's
+  overhang.
 - **L10, lock screen settings.** `26b2c92`, `8a2bacc`: password screen
   transition, idle seconds (winlogon's `IdleTimeout`), LogonUI's own lock
   screen (slot 2 `WluirDisplayLocked` fails) and "Keep on the lock screen"
   (user list, buttons at the bottom right). Whether the buttons stay visible
   while locked (`SysViewModel.IsVisible`) and look enabled there is not
-  established.
+  established. The user reports them visible and greyed out while locked,
+  as 1507 and 1511 show their own (December 3).
 - **L11, open.** Merging LogonUI Custom Scale into this mod was decided (its
   input fix covers `ButtonBase` only) but not started.
 - Also in alpha5i: the Clock is no longer cut off on Windows 10 (`47894f6`),
