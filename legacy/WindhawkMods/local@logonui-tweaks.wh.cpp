@@ -885,15 +885,26 @@ resolved addresses. Otherwise the Clock flyout fails closed.
       Spotlight pictures, widgets and notifications belong to the lock app and
       are not shown. The lock screen that Windows shows before it actually locks
       (a sign-in delay after the screen turns off) stays the lock app.
-  - keepUserList: false
-    $name: Keep the user list on the lock screen (non-native)
+  - keep:
+    - userList: false
+      $name: User list
+      $description: >-
+        Account names are then visible before any key is pressed. On Windows 10
+        the lock screen's clock is in the same corner.
+    - systemButtons: false
+      $name: Buttons at the bottom right
+      $description: >-
+        Network, Ease of Access, Power and this mod's buttons, as the password
+        screen arranges them. The lock screen shows its own network and battery
+        icons in the same corner.
+    $name: Keep on the lock screen (non-native)
     $description: >-
       The lock app has a live copy of LogonUI behind it, where Windows hides
-      everything but the picture. This leaves the user list visible there, and
-      on LogonUI's own lock screen. Account names are then visible before any
-      key is pressed. It is only a picture there, clicking it opens the password
-      screen as usual. Not available on Windows 10 1511 and older, and not
-      visible if the sign-in screen's background picture is turned off.
+      everything but the picture. What is turned on here stays visible there,
+      and on LogonUI's own lock screen. It is only a picture there, clicking it
+      opens the password screen as usual. Not available on Windows 10 1511 and
+      older, and not visible if the sign-in screen's background picture is
+      turned off.
   $name: Lock screen
 
 - userList:
@@ -27908,6 +27919,7 @@ struct SavedAnimation {
 struct SavedKeyFrame {
     Animation::ObjectKeyFrame keyFrame{nullptr};
     IInspectable value{nullptr};
+    bool shown = false;
 };
 
 struct HiddenElement {
@@ -27928,15 +27940,17 @@ struct Page {
     FrameworkElement content{nullptr};
     std::vector<SavedAnimation> animations;
 
-    // Only set while the user list is kept on the lock screen.
+    // What is kept on the lock screen, and what that needs.
+    bool keepUserList = false;
+    bool keepButtons = false;
     VisualStateGroup layoutStates{nullptr};
     VisualState lockLayout{nullptr};
     SavedKeyFrame landscape;
     SavedKeyFrame portrait;
     winrt::event_token stateChanged{};
     winrt::event_token sizeChanged{};
-    bool listShown = false;
-    bool listShownLandscape = false;
+    bool keeping = false;
+    bool keepingLandscape = false;
     std::vector<HiddenElement> hidden;
     std::vector<DimmedRow> rows;
     FrameworkElement list{nullptr};
@@ -28237,15 +28251,20 @@ bool IsLandscape(FrameworkElement const& content) {
     return content.ActualWidth() >= content.ActualHeight();
 }
 
-// LockLayout collapses both grids. Let it leave the one in use visible.
-void SetLockLayoutGrid(Page& page, bool landscape) {
-    const auto set = [](SavedKeyFrame const& saved, bool visible) {
-        if (saved.keyFrame) {
+// LockLayout collapses both grids. Let it leave the one in use visible, or with
+// keep false neither, as in Windows. Returns whether a key frame changed.
+bool SetLockLayoutGrid(Page& page, bool landscape, bool keep = true) {
+    bool changed = false;
+    const auto set = [&changed](SavedKeyFrame& saved, bool visible) {
+        if (saved.keyFrame && saved.shown != visible) {
             saved.keyFrame.Value(visible ? box_value(L"Visible") : saved.value);
+            saved.shown = visible;
+            changed = true;
         }
     };
-    set(page.landscape, landscape);
-    set(page.portrait, !landscape);
+    set(page.landscape, keep && landscape);
+    set(page.portrait, keep && !landscape);
+    return changed;
 }
 
 // A state's storyboard takes a changed key frame when it starts.
@@ -28258,51 +28277,87 @@ void RestartLockLayout(Page& page) {
     }
 }
 
-void KeepListOnLockScreen(Page& page) {
+// Everything in the grid that neither is nor holds a kept element belongs to
+// the password screen.
+void HideAllBut(Page& page, DependencyObject const& parent,
+                std::span<const FrameworkElement> kept) {
+    const auto panel = parent.try_as<Controls::Panel>();
+    if (!panel) {
+        return;
+    }
+    for (const auto& child : panel.Children()) {
+        bool keep = false;
+        bool holds = false;
+        for (const auto& element : kept) {
+            keep = keep || child == element;
+            holds = holds || ContainsElement(child, element);
+        }
+        if (keep) {
+            continue;
+        }
+        if (holds) {
+            HideAllBut(page, child, kept);
+        } else {
+            HideElement(page, child);
+        }
+    }
+}
+
+void KeepOnLockScreen(Page& page) {
     const auto control = page.control.get();
     if (!control || !page.content) {
         return;
     }
     const bool landscape = IsLandscape(page.content);
-    if (page.listShown && page.listShownLandscape == landscape) {
+    if (page.keeping && page.keepingLandscape == landscape) {
         return;
     }
 
     const PCWSTR gridName = landscape ? kLandscapeGrid : kPortraitGrid;
     const auto grid =
         control.FindName(gridName).try_as<Controls::Grid>();
-    const auto list =
-        grid ? FindByClass(grid, L"LogonUX.UsersListUserControl") : nullptr;
-    if (!list) {
-        ModLog(L"Lock screen: no user list in %s", gridName);
+    if (!grid) {
+        ModLog(L"Lock screen: no %s", gridName);
         return;
+    }
+    const FrameworkElement list =
+        page.keepUserList ? FindByClass(grid, L"LogonUX.UsersListUserControl")
+                          : nullptr;
+    const FrameworkElement buttons =
+        page.keepButtons
+            ? FindByClass(grid, L"LogonUX.SystemProviderUserControl")
+            : nullptr;
+    if (page.keepUserList && !list) {
+        ModLog(L"Lock screen: no user list in %s", gridName);
+    }
+    if (page.keepButtons && !buttons) {
+        ModLog(L"Lock screen: no buttons in %s", gridName);
+    }
+    std::vector<FrameworkElement> kept;
+    for (const auto& element : {list, buttons}) {
+        if (element) {
+            kept.push_back(element);
+        }
+    }
+    if (kept.empty()) {
+        // Nothing to keep in this grid: LockLayout hides it, as in Windows.
+        if (SetLockLayoutGrid(page, landscape, false)) {
+            RestartLockLayout(page);
+        }
+        return;
+    }
+    if (SetLockLayoutGrid(page, landscape)) {
+        RestartLockLayout(page);
     }
 
     ShowHiddenElements(page);
     DetachFromList(page);
-    page.listShown = true;
-    page.listShownLandscape = landscape;
-
-    // Only the list stays. Everything beside it in the grid, and beside it in
-    // its own panel, belongs to the password screen.
-    for (DependencyObject panel = grid; panel && panel != list;) {
-        DependencyObject next{nullptr};
-        const auto children = panel.try_as<Controls::Panel>();
-        if (!children) {
-            break;
-        }
-        for (const auto& child : children.Children()) {
-            if (ContainsElement(child, list)) {
-                next = child;
-            } else {
-                HideElement(page, child);
-            }
-        }
-        panel = next;
-    }
+    page.keeping = true;
+    page.keepingLandscape = landscape;
+    HideAllBut(page, grid, kept);
 
     // Windows fades the whole grid in when the password screen opens. Keep the
-    // grid visible and fade in only what was hidden, so the list stays.
+    // grid visible and fade in only what was hidden, so the kept parts stay.
     grid.Opacity(1.0);
     const PCWSTR revealName =
         landscape ? L"LandscapeGridReveal" : L"PortraitGridReveal";
@@ -28316,8 +28371,10 @@ void KeepListOnLockScreen(Page& page) {
         }
     }
 
-    UndimRows(page, list);
-    page.list = list;
+    if (list) {
+        UndimRows(page, list);
+        page.list = list;
+    }
 }
 
 void FadeInHiddenElements(Page& page, std::weak_ptr<Page> const& weakPage) {
@@ -28364,8 +28421,8 @@ void FadeInHiddenElements(Page& page, std::weak_ptr<Page> const& weakPage) {
 
 void OnLayoutState(std::shared_ptr<Page> const& page, bool locked) {
     if (locked) {
-        KeepListOnLockScreen(*page);
-        if (page->listShown && page->list && !page->listLayoutUpdated.value) {
+        KeepOnLockScreen(*page);
+        if (page->keeping && page->list && !page->listLayoutUpdated.value) {
             // Rows can be created after the lock screen has appeared.
             std::weak_ptr<Page> weakPage = page;
             page->listLayoutUpdated =
@@ -28379,21 +28436,24 @@ void OnLayoutState(std::shared_ptr<Page> const& page, bool locked) {
                     }
                 });
         }
-    } else if (page->listShown) {
-        page->listShown = false;
+    } else if (page->keeping) {
+        page->keeping = false;
         DetachFromList(*page);
         FadeInHiddenElements(*page, page);
     }
 }
 
-bool AttachUserList(std::shared_ptr<Page> const& page,
-                    Controls::UserControl const& control) {
+bool AttachKeptElements(std::shared_ptr<Page> const& page,
+                        Controls::UserControl const& control) {
+    if (!page->keepUserList && !page->keepButtons) {
+        return false;
+    }
     const auto content = control.Content().try_as<FrameworkElement>();
     VisualStateGroup group{nullptr};
     const auto state =
         content ? FindLayoutState(content, kLockLayout, &group) : nullptr;
     if (!state || !state.Storyboard()) {
-        ModLog(L"Lock screen: this page has no LockLayout, the user list can't be kept");
+        ModLog(L"Lock screen: this page has no LockLayout, nothing can be kept");
         return false;
     }
     for (const auto& timeline : state.Storyboard().Children()) {
@@ -28414,7 +28474,7 @@ bool AttachUserList(std::shared_ptr<Page> const& page,
         }
     }
     if (!page->landscape.keyFrame || !page->portrait.keyFrame) {
-        ModLog(L"Lock screen: LockLayout doesn't hide the grids as expected, the user list can't be kept");
+        ModLog(L"Lock screen: LockLayout doesn't hide the grids as expected, nothing can be kept");
         return false;
     }
 
@@ -28458,7 +28518,7 @@ bool AttachUserList(std::shared_ptr<Page> const& page,
     return true;
 }
 
-void DetachUserList(Page& page) {
+void DetachKeptElements(Page& page) {
     if (page.layoutStates && page.stateChanged.value) {
         page.layoutStates.CurrentStateChanged(page.stateChanged);
     }
@@ -28467,7 +28527,7 @@ void DetachUserList(Page& page) {
         page.content.SizeChanged(page.sizeChanged);
     }
     page.sizeChanged = {};
-    page.listShown = false;
+    page.keeping = false;
     DetachFromList(page);
     ShowHiddenElements(page);
     for (auto* saved : {&page.landscape, &page.portrait}) {
@@ -28476,6 +28536,7 @@ void DetachUserList(Page& page) {
         }
         saved->keyFrame = nullptr;
         saved->value = nullptr;
+        saved->shown = false;
     }
     RestartLockLayout(page);
     page.layoutStates = nullptr;
@@ -28490,6 +28551,7 @@ enum class Transition { Windows, Instant, Unchanged };
 struct Settings {
     Transition transition = Transition::Windows;
     bool keepUserList = false;
+    bool keepButtons = false;
     bool useLogonUi = false;
     int idleSeconds = 0;
 };
@@ -28509,7 +28571,9 @@ void LoadSettings() {
                                                   : Transition::Windows;
     Wh_FreeStringSetting(transition);
     g_settings.keepUserList =
-        Wh_GetIntSetting(L"lockScreen.keepUserList") != 0;
+        Wh_GetIntSetting(L"lockScreen.keep.userList") != 0;
+    g_settings.keepButtons =
+        Wh_GetIntSetting(L"lockScreen.keep.systemButtons") != 0;
     g_settings.useLogonUi =
         Wh_GetIntSetting(L"lockScreen.useLogonUi") != 0;
     g_settings.idleSeconds =
@@ -28535,8 +28599,8 @@ std::vector<DWORD> SnapshotThreads() {
 }
 
 void AttachToPage(Controls::UserControl const& systemProvider) {
-    if (g_settings.transition == Transition::Windows &&
-        !g_settings.keepUserList) {
+    const bool keep = g_settings.keepUserList || g_settings.keepButtons;
+    if (g_settings.transition == Transition::Windows && !keep) {
         return;
     }
     try {
@@ -28575,8 +28639,10 @@ void AttachToPage(Controls::UserControl const& systemProvider) {
             ApplyTransition(*page, control,
                             g_settings.transition == Transition::Instant);
         }
-        if (g_settings.keepUserList) {
-            AttachUserList(page, control);
+        if (keep) {
+            page->keepUserList = g_settings.keepUserList;
+            page->keepButtons = g_settings.keepButtons;
+            AttachKeptElements(page, control);
         }
     } catch (winrt::hresult_error const& error) {
         ModLog(L"Lock screen: couldn't attach to the page 0x%08X",
@@ -28594,7 +28660,7 @@ void CleanupOnUiThread() {
         }
         try {
             const auto control = page->control.get();
-            DetachUserList(*page);
+            DetachKeptElements(*page);
             RestoreAnimations(*page, control);
         } catch (...) {
             ModLog(L"Lock screen: couldn't restore the page completely");
