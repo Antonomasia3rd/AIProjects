@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Configurable LogonUI controls, resource-based icon themes, and user-list tweaks
-// @version         0.1.0-alpha5q
+// @version         0.1.0-alpha5r
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -15,6 +15,14 @@
 // ==WindhawkModReadme==
 /*
 # LogonUI Tweaks
+
+## alpha5r
+
+New, not Windows behaviour, off by default: Print Screen on the screens
+LogonUI shows saves a screenshot of the whole screen as a PNG file
+(Screenshots: screenshots.printScreen), in %PUBLIC%\Pictures\LogonUI unless
+another folder is set (screenshots.folder). Windows takes none there. Checked
+off-screen; not yet tried on a real lock screen.
 
 ## alpha5q
 
@@ -1252,6 +1260,22 @@ resolved addresses. Otherwise the Clock flyout fails closed.
       Transient status mirroring and anonymous-session diagnostics remain
       separate optional settings under User list for backward compatibility.
   $name: Non-native user-list customizations
+
+- screenshots:
+  - printScreen: false
+    $name: Print Screen saves a screenshot (not Windows behaviour)
+    $description: >-
+      Windows takes no screenshot of the screens LogonUI shows. With this on,
+      Print Screen there saves the whole screen as a PNG file in the folder
+      below, where anyone who can open that folder can see it. This is not
+      Windows behaviour.
+  - folder: '%PUBLIC%\Pictures\LogonUI'
+    $name: Screenshot folder
+    $description: >-
+      Created when needed. Environment variables such as %PUBLIC% are
+      expanded; LogonUI runs as SYSTEM, so %USERPROFILE% isn't the signed-in
+      user's folder.
+  $name: Screenshots (non-native)
 
 - diagnostics:
   - windhawkLogging: false
@@ -32117,6 +32141,190 @@ bool ShowFromButton() {
 
 } // namespace VolumeOsd
 
+// Print Screen on LogonUI's screens, which Windows ignores there (not Windows
+// behaviour, off by default): a thread on LogonUI's desktop registers it as a
+// hot key and saves what the screens show as a PNG file.
+namespace Screenshots {
+
+constexpr int kHotKey = 1;
+// CLSID_WICImagingFactory, GUID_ContainerFormatPng,
+// GUID_WICPixelFormat32bppBGRA (which the PNG encoder takes as it is).
+constexpr GUID kImagingFactory = {
+    0xcacaf262, 0x9370, 0x4615,
+    {0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a}};
+constexpr GUID kPng = {0x1b7cfaf4, 0x713f, 0x473c,
+                       {0xbb, 0xcd, 0x61, 0x37, 0x42, 0x5f, 0xae, 0xaf}};
+constexpr GUID kBgra = {0x6fddc324, 0x4e03, 0x4bfe,
+                        {0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x0f}};
+
+std::atomic<bool> g_enabled{false};
+// screenshots.folder, expanded.
+std::wstring g_folder;
+HANDLE g_thread = nullptr;
+std::atomic<DWORD> g_threadId{0};
+
+// Each folder of the path that doesn't exist yet.
+bool MakeFolder(std::wstring folder) {
+    while (folder.size() > 3 && folder.back() == L'\\') {
+        folder.pop_back();
+    }
+    for (size_t at = folder.find(L'\\', 3);; at = folder.find(L'\\', at + 1)) {
+        const std::wstring part = folder.substr(0, at);
+        if (!CreateDirectoryW(part.c_str(), nullptr) &&
+            GetLastError() != ERROR_ALREADY_EXISTS) {
+            return false;
+        }
+        if (at == std::wstring::npos) {
+            return true;
+        }
+    }
+}
+
+// The whole virtual screen as GDI sees LogonUI's desktop, in a new file named
+// after the time.
+bool Save(const std::wstring& folder, std::wstring& path) {
+    const int left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const int top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const int width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    const int height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    if (width <= 0 || height <= 0 || folder.empty() || !MakeFolder(folder)) {
+        return false;
+    }
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    wchar_t name[64];
+    swprintf_s(name, L"LogonUI %04u-%02u-%02u %02u-%02u-%02u", now.wYear,
+               now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
+    const std::wstring base =
+        folder + (folder.back() == L'\\' ? L"" : L"\\") + name;
+    path = base + L".png";
+    for (int number = 2; GetFileAttributesW(path.c_str()) !=
+                         INVALID_FILE_ATTRIBUTES;
+         ++number) {
+        path = base + L" (" + std::to_wstring(number) + L").png";
+    }
+    const HDC screen = GetDC(nullptr);
+    const HDC dc = screen ? CreateCompatibleDC(screen) : nullptr;
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    void* bits = nullptr;
+    const HBITMAP bitmap =
+        dc ? CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0)
+           : nullptr;
+    bool saved = false;
+    if (bitmap) {
+        const HGDIOBJ old = SelectObject(dc, bitmap);
+        if (BitBlt(dc, 0, 0, width, height, screen, left, top,
+                   SRCCOPY | CAPTUREBLT)) {
+            GdiFlush();
+            // The screen has no transparency.
+            DWORD* pixel = static_cast<DWORD*>(bits);
+            for (size_t i = 0; i < static_cast<size_t>(width) * height; ++i) {
+                pixel[i] |= 0xFF000000;
+            }
+            winrt::com_ptr<IWICImagingFactory> factory;
+            winrt::com_ptr<IWICStream> stream;
+            winrt::com_ptr<IWICBitmapEncoder> encoder;
+            winrt::com_ptr<IWICBitmapFrameEncode> frame;
+            WICPixelFormatGUID format = kBgra;
+            const UINT stride = static_cast<UINT>(width) * 4;
+            saved =
+                SUCCEEDED(CoCreateInstance(kImagingFactory, nullptr,
+                                           CLSCTX_INPROC_SERVER,
+                                           __uuidof(IWICImagingFactory),
+                                           factory.put_void())) &&
+                SUCCEEDED(factory->CreateStream(stream.put())) &&
+                SUCCEEDED(stream->InitializeFromFilename(path.c_str(),
+                                                         GENERIC_WRITE)) &&
+                SUCCEEDED(factory->CreateEncoder(kPng, nullptr, encoder.put())) &&
+                SUCCEEDED(encoder->Initialize(stream.get(),
+                                              WICBitmapEncoderNoCache)) &&
+                SUCCEEDED(encoder->CreateNewFrame(frame.put(), nullptr)) &&
+                SUCCEEDED(frame->Initialize(nullptr)) &&
+                SUCCEEDED(frame->SetSize(static_cast<UINT>(width),
+                                         static_cast<UINT>(height))) &&
+                SUCCEEDED(frame->SetPixelFormat(&format)) &&
+                IsEqualGUID(format, kBgra) &&
+                SUCCEEDED(frame->WritePixels(static_cast<UINT>(height), stride,
+                                             stride * static_cast<UINT>(height),
+                                             static_cast<BYTE*>(bits))) &&
+                SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit());
+        }
+        SelectObject(dc, old);
+        DeleteObject(bitmap);
+    }
+    if (dc) {
+        DeleteDC(dc);
+    }
+    if (screen) {
+        ReleaseDC(nullptr, screen);
+    }
+    if (!saved) {
+        DeleteFileW(path.c_str());
+    }
+    return saved;
+}
+
+DWORD WINAPI ThreadProc(void*) {
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    MSG message;
+    // The thread's queue, for the hot key and for Stop.
+    PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE);
+    const bool registered =
+        RegisterHotKey(nullptr, kHotKey, MOD_NOREPEAT, VK_SNAPSHOT) != FALSE;
+    if (!registered) {
+        ModLog(L"Screenshots: couldn't register Print Screen: %lu",
+               GetLastError());
+    }
+    while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+        if (message.message == WM_HOTKEY && message.wParam == kHotKey) {
+            std::wstring path;
+            if (Save(g_folder, path)) {
+                ModLog(L"Screenshots: saved %s", path.c_str());
+            } else {
+                ModLog(L"Screenshots: couldn't save in %s: %lu",
+                       g_folder.c_str(), GetLastError());
+            }
+        }
+    }
+    if (registered) {
+        UnregisterHotKey(nullptr, kHotKey);
+    }
+    if (SUCCEEDED(com)) {
+        CoUninitialize();
+    }
+    return 0;
+}
+
+void Start() {
+    if (!g_enabled.load(std::memory_order_relaxed)) {
+        return;
+    }
+    DWORD threadId = 0;
+    g_thread = CreateThread(nullptr, 0, ThreadProc, nullptr, 0, &threadId);
+    g_threadId.store(threadId, std::memory_order_release);
+}
+
+void Stop() {
+    if (!g_thread) {
+        return;
+    }
+    const DWORD threadId = g_threadId.load(std::memory_order_acquire);
+    // The thread may not have its message queue yet.
+    while (!PostThreadMessageW(threadId, WM_QUIT, 0, 0) &&
+           WaitForSingleObject(g_thread, 10) == WAIT_TIMEOUT) {
+    }
+    WaitForSingleObject(g_thread, INFINITE);
+    CloseHandle(g_thread);
+    g_thread = nullptr;
+}
+
+} // namespace Screenshots
+
 void OnLoaded_Hook(void* pThis, void* sender, void* args) {
     RememberXamlThread(GetCurrentThreadId(), true);
     ModLog(L"SystemProviderUserControl::_OnLoaded hook fired on XAML thread=%lu",
@@ -32316,6 +32524,15 @@ BOOL Wh_ModInit() {
     }
 
     VolumeOsd::Start();
+
+    Screenshots::g_enabled.store(
+        Wh_GetIntSetting(L"screenshots.printScreen") != 0,
+        std::memory_order_relaxed);
+    PCWSTR screenshotFolder = Wh_GetStringSetting(L"screenshots.folder");
+    Screenshots::g_folder = ExpandEnvironmentPathOrDefault(
+        screenshotFolder, L"%PUBLIC%\\Pictures\\LogonUI");
+    Wh_FreeStringSetting(screenshotFolder);
+    Screenshots::Start();
     return TRUE;
 }
 
@@ -32344,6 +32561,7 @@ void Wh_ModBeforeUninit() {
 
     UserStatus::BeforeUninit();
     VolumeOsd::Stop();
+    Screenshots::Stop();
 
     g_lateAttachPending.store(false, std::memory_order_release);
     DetachLateAttachRendezvousHooks();
