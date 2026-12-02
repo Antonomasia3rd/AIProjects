@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Configurable LogonUI controls, resource-based icon themes, and user-list tweaks
-// @version         0.1.0-alpha5l
+// @version         0.1.0-alpha5m
 // @author          Vivo GKB
 // @github          https://github.com/pancakes.v2027
 // @include         logonui.exe
@@ -15,6 +15,13 @@
 // ==WindhawkModReadme==
 /*
 # LogonUI Tweaks
+
+## alpha5m
+
+New choice, "Text of the hardware button display" (volume.keyDisplayText):
+Windows 8.1, the default and also Windows 10's, or Windows 8, whose display
+wrote its texts in Segoe UI Semilight and the volume level in 9 pt. The rest
+of Windows 8's display is the same as 8.1's. Checked offline only.
 
 ## alpha5l
 
