@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Configurable LogonUI controls, resource-based icon themes, and user-list tweaks
-// @version         0.1.0-alpha5i
+// @version         0.1.0-alpha5j
 // @author          Vivo GKB
 // @github          https://github.com/pancakes.v2027
 // @include         logonui.exe
@@ -15,6 +15,16 @@
 // ==WindhawkModReadme==
 /*
 # LogonUI Tweaks
+
+## alpha5j
+
+LogonUI no longer crashes when it exits. Back is hidden at the unlock of a
+remote session, as in 8.1, and now also works on Windows 10 1507 and 1511. The
+Lock button is gone; Back does the same. The volume display draws its number as
+Windows 8.1 did, and its slider is disabled while the sound is muted. "Keep on
+the lock screen" replaces the user list setting: the user list and the buttons
+at the bottom right can each be kept (lockScreen.keepUserList is not read any
+more). Checked offline only, untested on a real LogonUI.
 
 ## alpha5i
 
