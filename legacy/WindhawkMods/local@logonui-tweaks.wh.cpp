@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Configurable LogonUI controls, resource-based icon themes, and user-list tweaks
-// @version         0.1.0-alpha5j
+// @version         0.1.0-alpha5k
 // @author          Vivo GKB
 // @github          https://github.com/pancakes.v2027
 // @include         logonui.exe
@@ -15,6 +15,16 @@
 // ==WindhawkModReadme==
 /*
 # LogonUI Tweaks
+
+## alpha5k
+
+The volume display is now the whole hardware button display of Windows 8.1:
+the brightness keys show the brightness slider, the rotation lock button
+"Autorotate on" or "off", and a change of airplane mode "Airplane mode on" or
+"off", with the texts and icons Windows still has. The setting is now called
+"Hardware button display of Windows 8.1" (still volume.keyDisplay, off by
+default). 8.1's media controls and camera notice are not included. Checked
+offline only; the new panels are untested on a real LogonUI.
 
 ## alpha5j
 
