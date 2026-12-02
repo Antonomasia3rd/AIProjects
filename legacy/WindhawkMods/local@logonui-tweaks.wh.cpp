@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Configurable LogonUI controls, resource-based icon themes, and user-list tweaks
-// @version         0.1.0-alpha5k
+// @version         0.1.0-alpha5l
 // @author          Vivo GKB
 // @github          https://github.com/pancakes.v2027
 // @include         logonui.exe
@@ -15,6 +15,16 @@
 // ==WindhawkModReadme==
 /*
 # LogonUI Tweaks
+
+## alpha5l
+
+The hardware button display keeps 8.1's timing: it starts to fade 3 seconds
+before the time Windows shows notifications for ends, counted as at least 5
+seconds (so after 2 seconds by default), and fades out over 765 ms; alpha5k
+waited 5 seconds and faded in about 150 ms. New choice, "Volume slider of the
+hardware button display" (volume.keyDisplaySlider): Windows 8.1, the default,
+disables the slider while muted; Windows 10 keeps it usable, mutes at 0 and
+unmutes above. Checked offline only.
 
 ## alpha5k
 
