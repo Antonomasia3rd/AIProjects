@@ -518,9 +518,13 @@ resolved addresses. Otherwise the Clock flyout fails closed.
       key is pressed, as the LogonUI of Windows 8 and 8.1 did. Windows 10 and 11
       still react to the keys there, without showing anything. Position, size,
       font, colors, duration and dragging are those of Windows 8.1, whose code
-      Windows 10 and 11 don't have any more; the mod draws it itself.
-      Nothing is shown if the keys are turned off with EnableLogonHIDControls=0
-      under HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Audio.
+      Windows 10 and 11 don't have any more; the mod draws it itself. As in
+      8.1, the slider is disabled while the sound is muted, and dragging it to
+      0 doesn't mute. The media controls that 8.1 showed with it are not
+      included. Nothing is shown when Windows ignores the keys: when
+      EnableLogonHIDControls under
+      HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Audio is 0, and on Windows
+      10 1511 also when it is missing.
   - clickAction: launch
     $name: Click action
     $description: >-
@@ -1220,6 +1224,8 @@ resolved addresses. Otherwise the Clock flyout fails closed.
 #include <dbt.h>
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
+#include <d2d1.h>
+#include <dwrite.h>
 #include <objidl.h>
 #include <propsys.h>
 #include <wrl.h>
@@ -29294,13 +29300,21 @@ namespace VolumeOsd {
 // authui.dll). Windows 10 1511 still contains it, but only the DirectUI LogonUI
 // frame starts it, and Windows 10 doesn't create that frame any more.
 //
-// What is kept of it: it appears for the volume keys only, 65 x 140 pixels at
-// 50, 60 of the primary monitor (scaled, mirrored for right-to-left languages),
-// shows the level as a slider and a number, or an X when muted, the slider can
-// be dragged, it never takes the focus, and it goes away after the time Windows
-// shows notifications for, between 3 and 15 seconds, unless the pointer is on
-// it. The measures, font and colors are those of authui's UIFILE 8801 and of
-// the TouchSlider in dui70's ImmersiveStyles (Dark); the mod draws them itself.
+// What is kept of it: it appears for the volume keys, 65 x 140 pixels at 50, 60
+// of the primary monitor (scaled, mirrored for right-to-left languages), shows
+// the level as a slider and a number, or an X (U+E0A4) when muted, the slider
+// can be dragged but is disabled while muted, it never takes the focus, and it
+// goes away after the time Windows shows notifications for, between 3 and 15
+// seconds, unless the pointer is on it. Dragging to 0 doesn't mute. The
+// measures, font and colors are those of authui's UIFILE 8801 and of the
+// TouchSlider in dui70's ImmersiveStyles (Dark). 8.1 drew it with DirectUI;
+// that markup is gone from authui after 1511, so the mod draws the same shapes
+// itself and the number with DirectWrite, as DirectUI's RichText does.
+//
+// Not kept: 8.1 also showed it for the media keys, with the playing app's
+// controls (CTransportControlsManager, fed by the lock screen). LogonUI in
+// Windows 10 and 11 has no such source, and the mod doesn't reach into the
+// signed-in user's media sessions.
 //
 // LogonUI's window passes the keys to SndVolSSO's AudioHIDProcessAppCommand,
 // which changes the volume. It is export 4 from Windows 8.1 to Windows 11 26H1,
@@ -29333,7 +29347,16 @@ std::atomic<unsigned> g_callsInFlight{0};
 using AudioHIDProcessAppCommand_t = BOOL(WINAPI*)(UINT);
 AudioHIDProcessAppCommand_t g_processAppCommand = nullptr;
 
+// Direct2D and DirectWrite, loaded by the display's thread.
+struct Text {
+    HMODULE d2dModule = nullptr;
+    HMODULE writeModule = nullptr;
+    winrt::com_ptr<ID2D1Factory> d2d;
+    winrt::com_ptr<IDWriteFactory> write;
+};
+
 struct State {
+    const Text* text = nullptr;
     winrt::com_ptr<IAudioEndpointVolume> volume;
     int level = 0;
     bool muted = false;
@@ -29439,8 +29462,94 @@ HBITMAP CreatePixels(HDC dc, const SIZE& size, DWORD** pixels) {
                             reinterpret_cast<void**>(pixels), nullptr, 0);
 }
 
-// GDI doesn't write alpha, so draw the text white on black and take that as how
-// much of each pixel it covers.
+void LoadText(Text& text) {
+    using D2D1CreateFactory_t = HRESULT(WINAPI*)(
+        D2D1_FACTORY_TYPE, REFIID, const D2D1_FACTORY_OPTIONS*, void**);
+    using DWriteCreateFactory_t =
+        HRESULT(WINAPI*)(DWRITE_FACTORY_TYPE, REFIID, IUnknown**);
+    text.d2dModule =
+        LoadLibraryExW(L"d2d1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    text.writeModule =
+        LoadLibraryExW(L"dwrite.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    const auto createD2d = reinterpret_cast<D2D1CreateFactory_t>(
+        text.d2dModule ? GetProcAddress(text.d2dModule, "D2D1CreateFactory")
+                       : nullptr);
+    const auto createWrite = reinterpret_cast<DWriteCreateFactory_t>(
+        text.writeModule
+            ? GetProcAddress(text.writeModule, "DWriteCreateFactory")
+            : nullptr);
+    if (!createD2d || !createWrite ||
+        FAILED(createD2d(D2D1_FACTORY_TYPE_SINGLE_THREADED,
+                         __uuidof(ID2D1Factory), nullptr,
+                         text.d2d.put_void())) ||
+        FAILED(createWrite(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                           reinterpret_cast<IUnknown**>(
+                               text.write.put_void())))) {
+        text.d2d = nullptr;
+        text.write = nullptr;
+    }
+}
+
+void UnloadText(Text& text) {
+    text.d2d = nullptr;
+    text.write = nullptr;
+    if (text.d2dModule) {
+        FreeLibrary(text.d2dModule);
+    }
+    if (text.writeModule) {
+        FreeLibrary(text.writeModule);
+    }
+    text.d2dModule = nullptr;
+    text.writeModule = nullptr;
+}
+
+// DirectUI's RichText, which shows the number in 8.1, is drawn by DirectWrite.
+// Direct2D lays the text out the same way and draws it in shades of gray, as
+// the window has per-pixel alpha.
+bool DrawWithDirectWrite(const Text* text, HDC dc, const SIZE& size,
+                         const RECT& box, const wchar_t* label, float pixels) {
+    if (!text || !text->d2d || !text->write) {
+        return false;
+    }
+    winrt::com_ptr<IDWriteTextFormat> format;
+    winrt::com_ptr<ID2D1DCRenderTarget> target;
+    winrt::com_ptr<ID2D1SolidColorBrush> brush;
+    D2D1_RENDER_TARGET_PROPERTIES properties{};
+    properties.type = D2D1_RENDER_TARGET_TYPE_SOFTWARE;
+    properties.pixelFormat = {DXGI_FORMAT_B8G8R8A8_UNORM,
+                              D2D1_ALPHA_MODE_IGNORE};
+    properties.dpiX = 96.0f;
+    properties.dpiY = 96.0f;
+    const RECT bounds = {0, 0, size.cx, size.cy};
+    const D2D1_COLOR_F black = {0.0f, 0.0f, 0.0f, 1.0f};
+    const D2D1_COLOR_F white = {1.0f, 1.0f, 1.0f, 1.0f};
+    if (FAILED(text->write->CreateTextFormat(
+            L"Segoe UI Symbol", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, pixels, L"",
+            format.put())) ||
+        FAILED(format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)) ||
+        FAILED(format->SetParagraphAlignment(
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER)) ||
+        FAILED(format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)) ||
+        FAILED(text->d2d->CreateDCRenderTarget(&properties, target.put())) ||
+        FAILED(target->BindDC(dc, &bounds)) ||
+        FAILED(target->CreateSolidColorBrush(&white, nullptr, brush.put()))) {
+        return false;
+    }
+    const D2D1_RECT_F layout = {
+        static_cast<float>(box.left), static_cast<float>(box.top),
+        static_cast<float>(box.right), static_cast<float>(box.bottom)};
+    target->BeginDraw();
+    target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    target->Clear(&black);
+    target->DrawText(label, static_cast<UINT32>(wcslen(label)), format.get(),
+                     &layout, brush.get(), D2D1_DRAW_TEXT_OPTIONS_NONE,
+                     DWRITE_MEASURING_MODE_NATURAL);
+    return SUCCEEDED(target->EndDraw());
+}
+
+// The text is drawn white on black, and that is taken as how much of each pixel
+// it covers.
 void DrawNumber(HDC dc, DWORD* pixels, const SIZE& size, const State& state) {
     DWORD* mask = nullptr;
     const HBITMAP bitmap = CreatePixels(dc, size, &mask);
@@ -29448,28 +29557,34 @@ void DrawNumber(HDC dc, DWORD* pixels, const SIZE& size, const State& state) {
         return;
     }
     const HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
-    LOGFONTW font{};
-    font.lfHeight = -MulDiv(kFontPoints, static_cast<int>(SystemDpi()), 72);
-    font.lfWeight = FW_NORMAL;
-    font.lfCharSet = DEFAULT_CHARSET;
-    font.lfQuality = ANTIALIASED_QUALITY;
-    wcscpy_s(font.lfFaceName, L"Segoe UI Symbol");
-    const HFONT textFont = CreateFontIndirectW(&font);
-    const HGDIOBJ oldFont = SelectObject(dc, textFont);
     wchar_t label[16];
     if (state.muted) {
         wcscpy_s(label, L"\uE0A4");
     } else {
         swprintf_s(label, L"%d", state.level);
     }
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, RGB(255, 255, 255));
     RECT number = ScaleRect(kNumber);
-    DrawTextW(dc, label, -1, &number,
-              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP);
+    const int dpi = static_cast<int>(SystemDpi());
+    if (!DrawWithDirectWrite(state.text, dc, size, number, label,
+                             static_cast<float>(kFontPoints * dpi) / 72.0f)) {
+        // Without Direct2D, GDI draws it.
+        LOGFONTW font{};
+        font.lfHeight = -MulDiv(kFontPoints, dpi, 72);
+        font.lfWeight = FW_NORMAL;
+        font.lfCharSet = DEFAULT_CHARSET;
+        font.lfQuality = ANTIALIASED_QUALITY;
+        wcscpy_s(font.lfFaceName, L"Segoe UI Symbol");
+        const HFONT textFont = CreateFontIndirectW(&font);
+        const HGDIOBJ oldFont = SelectObject(dc, textFont);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, RGB(255, 255, 255));
+        DrawTextW(dc, label, -1, &number,
+                  DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX |
+                      DT_NOCLIP);
+        SelectObject(dc, oldFont);
+        DeleteObject(textFont);
+    }
     GdiFlush();
-    SelectObject(dc, oldFont);
-    DeleteObject(textFont);
     SelectObject(dc, oldBitmap);
 
     const DWORD color = ImmersiveColor(L"HardwareClockText", 0xFFFFFFFF);
@@ -29593,6 +29708,16 @@ void Show(HWND window, State& state) {
     SetTimer(window, kRefreshTimer, 30, nullptr);
 }
 
+// What 8.1 does when the sound is muted during a drag.
+void CancelDrag(HWND window, State& state) {
+    if (!state.dragging) {
+        return;
+    }
+    state.dragging = false;
+    ReleaseCapture();
+    SetTimer(window, kDismissTimer, ActiveTime(), nullptr);
+}
+
 void DragTo(HWND window, State& state, int y) {
     const RECT track = ScaleRect(kTrack);
     const int half = Scale(kThumb) / 2;
@@ -29601,12 +29726,16 @@ void DragTo(HWND window, State& state, int y) {
     const float level = std::clamp(
         static_cast<float>(bottom - y) / static_cast<float>(bottom - top), 0.0f,
         1.0f);
-    if (state.volume) {
+    if (!Refresh(state)) {
+        return;
+    }
+    if (state.muted) {
+        CancelDrag(window, state);
+    } else {
         state.volume->SetMasterVolumeLevelScalar(level, nullptr);
+        Refresh(state);
     }
-    if (Refresh(state)) {
-        Paint(window, state);
-    }
+    Paint(window, state);
 }
 
 LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
@@ -29626,7 +29755,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
             const RECT slider = ScaleRect(kSlider);
             const POINT point = {static_cast<short>(LOWORD(lParam)),
                                  static_cast<short>(HIWORD(lParam))};
-            if (PtInRect(&slider, point)) {
+            // Muted, 8.1's slider is disabled.
+            if (!state->muted && PtInRect(&slider, point)) {
                 state->dragging = true;
                 SetCapture(window);
                 DragTo(window, *state, point.y);
@@ -29673,6 +29803,9 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
                 if (!Refresh(*state)) {
                     Hide(window, *state);
                 } else if (level != state->level || muted != state->muted) {
+                    if (state->muted) {
+                        CancelDrag(window, *state);
+                    }
                     Paint(window, *state);
                 }
             } else if (wParam == kDismissTimer) {
@@ -29702,7 +29835,10 @@ DWORD WINAPI ThreadProc(void*) {
     windowClass.hInstance = instance;
     windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     windowClass.lpszClassName = kWindowClass;
+    Text text;
+    LoadText(text);
     State state;
+    state.text = &text;
     HWND window = nullptr;
     if (RegisterClassExW(&windowClass)) {
         window = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST |
@@ -29727,6 +29863,8 @@ DWORD WINAPI ThreadProc(void*) {
                GetLastError());
     }
     state.volume = nullptr;
+    state.text = nullptr;
+    UnloadText(text);
     UnregisterClassW(kWindowClass, instance);
     if (SUCCEEDED(com)) {
         CoUninitialize();
