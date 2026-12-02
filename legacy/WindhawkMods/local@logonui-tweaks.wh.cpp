@@ -2,10 +2,11 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Configurable LogonUI controls, resource-based icon themes, and user-list tweaks
-// @version         0.1.0-alpha5m
+// @version         0.1.0-alpha5n
 // @author          Vivo GKB
 // @github          https://github.com/pancakes.v2027
 // @include         logonui.exe
+// @include         explorer.exe
 // @architecture    amd64
 // @compilerOptions -ladvapi32 -lole32 -loleaut32 -lruntimeobject -lgdi32 -lwtsapi32
 // @license         MIT
@@ -15,6 +16,17 @@
 // ==WindhawkModReadme==
 /*
 # LogonUI Tweaks
+
+## alpha5n
+
+The hardware button display has Windows 8.1's media controls: while an app of
+the signed-in user plays media, the volume display also shows its title,
+artist and album art with the previous, play or pause and next buttons and the
+arrow that switches to the next app, and the media keys show the display and
+control that app. New setting "Media controls of the hardware button display"
+(volume.keyDisplayMedia, on). For this the mod also runs in explorer.exe,
+where it only passes the user's media sessions to LogonUI. Checked off-screen
+only; not yet seen on a real lock screen.
 
 ## alpha5m
 
@@ -560,8 +572,8 @@ resolved addresses. Otherwise the Clock flyout fails closed.
       Windows 8.1, whose code Windows 10 and 11 don't have any more; the mod
       draws it itself. As in 8.1, dragging the brightness slider sets the
       brightness of the current power plan; how the volume slider behaves while
-      the sound is muted is chosen below. The media controls
-      and the camera notice that 8.1 also showed are not included. The volume
+      the sound is muted is chosen below, as are the media controls. The camera
+      notice that 8.1 also showed is not included. The volume
       display doesn't appear when Windows ignores the volume keys: when
       EnableLogonHIDControls under
       HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Audio is 0, and on Windows
@@ -586,6 +598,17 @@ resolved addresses. Otherwise the Clock flyout fails closed.
     $options:
     - windows81: Windows 8.1
     - windows8: Windows 8
+  - keyDisplayMedia: true
+    $name: Media controls of the hardware button display
+    $description: >-
+      As in Windows 8.1, while an app of the signed-in user plays media, the
+      volume display also shows its title, artist and album art with the
+      previous, play or pause and next buttons, and the media keys show the
+      display and control that app; the arrow on the right switches to the next
+      app. LogonUI can't see the user's media apps, so for this the mod also
+      runs in the user's explorer.exe, which passes them on. They appear when
+      the user's session is locked, not on a sign-in screen where no one is
+      signed in yet.
   - clickAction: launch
     $name: Click action
     $description: >-
@@ -1293,6 +1316,9 @@ resolved addresses. Otherwise the Clock flyout fails closed.
 #include <windows.h>
 #include <unknwn.h>
 #include <wtsapi32.h>
+#include <aclapi.h>
+#include <sddl.h>
+#include <wincodec.h>
 #include <dbt.h>
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
@@ -1329,6 +1355,7 @@ resolved addresses. Otherwise the Clock flyout fails closed.
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Storage.Streams.h>
+#include <winrt/Windows.Media.Control.h>
 #include <winrt/Windows.UI.h>
 #include <winrt/Windows.System.h>
 #include <winrt/Windows.UI.Core.h>
@@ -29421,6 +29448,548 @@ void CleanupOnUiThread() {
 
 } // namespace BackButton
 
+// Shared by the media broker in explorer.exe and the hardware button display in
+// LogonUI.
+namespace MediaShare {
+
+// LogonUI runs as SYSTEM and can't open the signed-in user's media sessions:
+// GlobalSystemMediaTransportControlsSessionManager asks the caller's own
+// per-user Now Playing Session Manager service (NPSMSvc_*) and fails with
+// 0x80070424 for SYSTEM, also while impersonating the user. 8.1's LogonUI got
+// the playing app from a broker in the user's session (authui's
+// CLockScreenNotificationBroker and the LockScreenNotificationBroker class),
+// which Windows 10 and 11 don't register. So the mod also runs in the user's
+// explorer.exe, follows the current media session there and writes it into a
+// section of the session's namespace, owned by the user, which LogonUI reads.
+// Album art arrives as pixels: LogonUI never decodes data from the user's
+// session. LogonUI's media commands go back the same way.
+constexpr wchar_t kSectionName[] = L"Local\\Windhawk.LogonUITweaks.Media";
+constexpr wchar_t kCommandEventName[] =
+    L"Local\\Windhawk.LogonUITweaks.MediaCommand";
+constexpr UINT32 kVersion = 1;
+constexpr UINT32 kMaxArt = 256;
+constexpr UINT32 kTextLength = 256;
+// GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing
+constexpr UINT32 kPlaying = 4;
+// The command of 8.1's "Next application" button: the next media session.
+constexpr LONG kNextApplication = 0x10000;
+enum Controls : UINT32 {
+    kPrevious = 1,
+    kNext = 2,
+    kPlay = 4,
+    kPause = 8,
+    kToggle = 16,
+};
+
+struct Section {
+    // Odd while the broker writes.
+    volatile LONG sequence;
+    UINT32 version;
+    // 0 without a current session.
+    UINT32 sessions;
+    UINT32 status;
+    UINT32 controls;
+    UINT32 artWidth;
+    UINT32 artHeight;
+    WCHAR title[kTextLength];
+    WCHAR artist[kTextLength];
+    // Premultiplied BGRA, artWidth pixels per row.
+    UINT32 art[kMaxArt * kMaxArt];
+    // An APPCOMMAND from LogonUI, 0 once the broker took it.
+    volatile LONG command;
+};
+
+// authui's _IsAppMediaCommand.
+bool IsMediaCommand(UINT command) {
+    return (command >= APPCOMMAND_MEDIA_NEXTTRACK &&
+            command <= APPCOMMAND_MEDIA_PLAY_PAUSE) ||
+           (command >= APPCOMMAND_MEDIA_PLAY &&
+            command <= APPCOMMAND_MEDIA_CHANNEL_DOWN);
+}
+
+// The section and the event belong to the user and SYSTEM only.
+std::wstring SecurityDescriptor() {
+    HANDLE token = nullptr;
+    BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    DWORD size = 0;
+    LPWSTR sid = nullptr;
+    std::wstring result;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token) &&
+        GetTokenInformation(token, TokenUser, buffer, sizeof(buffer), &size) &&
+        ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buffer)->User.Sid,
+                               &sid)) {
+        result = std::wstring(L"O:") + sid + L"D:P(A;;GA;;;SY)(A;;GA;;;" +
+                 sid + L")";
+    }
+    if (sid) {
+        LocalFree(sid);
+    }
+    if (token) {
+        CloseHandle(token);
+    }
+    return result;
+}
+
+}  // namespace MediaShare
+
+// In the user's explorer.exe: follows the current media session for LogonUI.
+namespace MediaBroker {
+
+namespace Control = winrt::Windows::Media::Control;
+using Session = Control::GlobalSystemMediaTransportControlsSession;
+
+std::atomic<bool> g_enabled{false};
+HANDLE g_thread = nullptr;
+HANDLE g_stop = nullptr;
+std::atomic<bool> g_followCurrent{false};
+// The event handlers Windows holds, so that the mod isn't unloaded under one.
+std::atomic<unsigned> g_handlers{0};
+
+// Wakes the broker for a media event.
+struct Handler {
+    HANDLE changed;
+    // From CurrentSessionChanged: Windows chose another session.
+    bool followCurrent;
+    Handler(HANDLE event, bool current) : changed(event), followCurrent(current) {
+        g_handlers.fetch_add(1, std::memory_order_acq_rel);
+    }
+    Handler(const Handler& other) : Handler(other.changed, other.followCurrent) {}
+    Handler& operator=(const Handler&) = delete;
+    ~Handler() { g_handlers.fetch_sub(1, std::memory_order_acq_rel); }
+    template <typename Sender, typename Args>
+    void operator()(const Sender&, const Args&) const {
+        if (followCurrent) {
+            g_followCurrent.store(true, std::memory_order_release);
+        }
+        SetEvent(changed);
+    }
+};
+
+// CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA
+constexpr GUID kImagingFactory = {
+    0xcacaf262, 0x9370, 0x4615,
+    {0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a}};
+constexpr GUID kPremultipliedBgra = {
+    0x6fddc324, 0x4e03, 0x4bfe,
+    {0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x10}};
+
+bool InExplorer() {
+    wchar_t path[MAX_PATH];
+    const DWORD length = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
+    const wchar_t* name = wcsrchr(path, L'\\');
+    return length && length < ARRAYSIZE(path) && name &&
+           _wcsicmp(name + 1, L"explorer.exe") == 0;
+}
+
+void Execute(const Session& session, LONG command) {
+    switch (command) {
+        case APPCOMMAND_MEDIA_NEXTTRACK:
+            session.TrySkipNextAsync();
+            break;
+        case APPCOMMAND_MEDIA_PREVIOUSTRACK:
+            session.TrySkipPreviousAsync();
+            break;
+        case APPCOMMAND_MEDIA_STOP:
+            session.TryStopAsync();
+            break;
+        case APPCOMMAND_MEDIA_PLAY_PAUSE:
+            session.TryTogglePlayPauseAsync();
+            break;
+        case APPCOMMAND_MEDIA_PLAY:
+            session.TryPlayAsync();
+            break;
+        case APPCOMMAND_MEDIA_PAUSE:
+            session.TryPauseAsync();
+            break;
+        case APPCOMMAND_MEDIA_RECORD:
+            session.TryRecordAsync();
+            break;
+        case APPCOMMAND_MEDIA_FAST_FORWARD:
+            session.TryFastForwardAsync();
+            break;
+        case APPCOMMAND_MEDIA_REWIND:
+            session.TryRewindAsync();
+            break;
+        case APPCOMMAND_MEDIA_CHANNEL_UP:
+            session.TryChangeChannelUpAsync();
+            break;
+        case APPCOMMAND_MEDIA_CHANNEL_DOWN:
+            session.TryChangeChannelDownAsync();
+            break;
+    }
+}
+// The off-screen test puts a stand-in here, so that it never controls media.
+void (*g_execute)(const Session&, LONG) = Execute;
+
+struct Broker {
+    MediaShare::Section* view = nullptr;
+    HANDLE changed = nullptr;
+    HMODULE shcore = nullptr;
+    Control::GlobalSystemMediaTransportControlsSessionManager manager{nullptr};
+    // The session shown: Windows' current one, or the one "Next application"
+    // switched to until Windows changes its current session.
+    Session session{nullptr};
+    Session chosen{nullptr};
+    winrt::event_token sessionsToken{};
+    winrt::event_token currentToken{};
+    winrt::event_token propertiesToken{};
+    winrt::event_token playbackToken{};
+    bool reported = false;
+};
+
+// Where the session is in the list, or the list's size. The manager gives
+// another object for its current session than its list has for the same
+// session, so then it is found by its app.
+UINT32 IndexOf(
+    const winrt::Windows::Foundation::Collections::IVectorView<Session>& list,
+    const Session& session) {
+    const UINT32 count = list.Size();
+    for (UINT32 i = 0; i < count; ++i) {
+        if (list.GetAt(i) == session) {
+            return i;
+        }
+    }
+    for (UINT32 i = 0; session && i < count; ++i) {
+        if (list.GetAt(i).SourceAppUserModelId() ==
+            session.SourceAppUserModelId()) {
+            return i;
+        }
+    }
+    return count;
+}
+
+// The media sessions may not be there yet while Windows starts.
+void Connect(Broker& broker) {
+    try {
+        auto request =
+            Control::GlobalSystemMediaTransportControlsSessionManager::
+                RequestAsync();
+        if (request.wait_for(std::chrono::seconds(10)) !=
+            winrt::Windows::Foundation::AsyncStatus::Completed) {
+            return;
+        }
+        broker.manager = request.GetResults();
+        broker.sessionsToken =
+            broker.manager.SessionsChanged(Handler(broker.changed, false));
+        broker.currentToken =
+            broker.manager.CurrentSessionChanged(Handler(broker.changed, true));
+        SetEvent(broker.changed);
+    } catch (const winrt::hresult_error& error) {
+        if (!broker.reported) {
+            broker.reported = true;
+            ModLog(L"Media broker: no media sessions: %08X",
+                   static_cast<unsigned>(error.code()));
+        }
+        if (broker.manager) {
+            broker.manager.SessionsChanged(broker.sessionsToken);
+            broker.manager.CurrentSessionChanged(broker.currentToken);
+            broker.manager = nullptr;
+        }
+        broker.sessionsToken = broker.currentToken = {};
+    }
+}
+
+void Follow(Broker& broker, const Session& current) {
+    if (broker.session == current) {
+        return;
+    }
+    if (broker.session) {
+        broker.session.MediaPropertiesChanged(broker.propertiesToken);
+        broker.session.PlaybackInfoChanged(broker.playbackToken);
+    }
+    broker.session = current;
+    broker.propertiesToken = broker.playbackToken = {};
+    if (current) {
+        broker.propertiesToken =
+            current.MediaPropertiesChanged(Handler(broker.changed, false));
+        broker.playbackToken =
+            current.PlaybackInfoChanged(Handler(broker.changed, false));
+    }
+}
+
+// Made no larger than kMaxArt, keeping its proportions; LogonUI scales it to
+// its box as authui's s_GetScaledSize did.
+bool DecodeArt(Broker& broker,
+               const winrt::Windows::Storage::Streams::
+                   IRandomAccessStreamReference& reference,
+               std::vector<UINT32>& pixels, UINT32& width, UINT32& height) {
+    using Create_t = HRESULT(WINAPI*)(IUnknown*, REFIID, void**);
+    if (!broker.shcore) {
+        broker.shcore = LoadLibraryExW(L"shcore.dll", nullptr,
+                                       LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+    const auto create = reinterpret_cast<Create_t>(
+        broker.shcore
+            ? GetProcAddress(broker.shcore, "CreateStreamOverRandomAccessStream")
+            : nullptr);
+    winrt::Windows::Storage::Streams::IRandomAccessStreamWithContentType stream{
+        nullptr};
+    try {
+        auto open = reference.OpenReadAsync();
+        if (!create || open.wait_for(std::chrono::seconds(2)) !=
+                           winrt::Windows::Foundation::AsyncStatus::Completed) {
+            return false;
+        }
+        stream = open.GetResults();
+    } catch (const winrt::hresult_error&) {
+        return false;
+    }
+    winrt::com_ptr<IStream> source;
+    winrt::com_ptr<IWICImagingFactory> factory;
+    winrt::com_ptr<IWICBitmapDecoder> decoder;
+    winrt::com_ptr<IWICBitmapFrameDecode> frame;
+    winrt::com_ptr<IWICBitmapScaler> scaler;
+    winrt::com_ptr<IWICFormatConverter> converter;
+    UINT frameWidth = 0;
+    UINT frameHeight = 0;
+    if (FAILED(create(static_cast<IUnknown*>(winrt::get_abi(stream)),
+                      __uuidof(IStream), source.put_void())) ||
+        FAILED(CoCreateInstance(kImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                __uuidof(IWICImagingFactory),
+                                factory.put_void())) ||
+        FAILED(factory->CreateDecoderFromStream(source.get(), nullptr,
+                                                WICDecodeMetadataCacheOnDemand,
+                                                decoder.put())) ||
+        FAILED(decoder->GetFrame(0, frame.put())) ||
+        FAILED(frame->GetSize(&frameWidth, &frameHeight)) || !frameWidth ||
+        !frameHeight) {
+        return false;
+    }
+    const float ratio =
+        std::min(1.0f, static_cast<float>(MediaShare::kMaxArt) /
+                           static_cast<float>(std::max(frameWidth, frameHeight)));
+    width = std::clamp<UINT32>(static_cast<UINT32>(frameWidth * ratio), 1,
+                               MediaShare::kMaxArt);
+    height = std::clamp<UINT32>(static_cast<UINT32>(frameHeight * ratio), 1,
+                                MediaShare::kMaxArt);
+    pixels.resize(static_cast<size_t>(width) * height);
+    return SUCCEEDED(factory->CreateBitmapScaler(scaler.put())) &&
+           SUCCEEDED(scaler->Initialize(frame.get(), width, height,
+                                        WICBitmapInterpolationModeFant)) &&
+           SUCCEEDED(factory->CreateFormatConverter(converter.put())) &&
+           SUCCEEDED(converter->Initialize(
+               scaler.get(), kPremultipliedBgra, WICBitmapDitherTypeNone,
+               nullptr, 0.0, WICBitmapPaletteTypeCustom)) &&
+           SUCCEEDED(converter->CopyPixels(
+               nullptr, width * 4, width * height * 4,
+               reinterpret_cast<BYTE*>(pixels.data())));
+}
+
+void Publish(Broker& broker) {
+    UINT32 sessions = 0;
+    UINT32 status = 0;
+    UINT32 controls = 0;
+    UINT32 width = 0;
+    UINT32 height = 0;
+    std::wstring title;
+    std::wstring artist;
+    std::vector<UINT32> art;
+    try {
+        const auto list = broker.manager.GetSessions();
+        auto current = broker.manager.GetCurrentSession();
+        if (broker.chosen) {
+            const UINT32 index = IndexOf(list, broker.chosen);
+            if (index < list.Size()) {
+                current = list.GetAt(index);
+            } else {
+                broker.chosen = nullptr;
+            }
+        }
+        Follow(broker, current);
+        if (current) {
+            sessions = list.Size();
+            const auto info = current.GetPlaybackInfo();
+            const auto buttons = info.Controls();
+            status = static_cast<UINT32>(info.PlaybackStatus());
+            controls =
+                (buttons.IsPreviousEnabled() ? MediaShare::kPrevious : 0) |
+                (buttons.IsNextEnabled() ? MediaShare::kNext : 0) |
+                (buttons.IsPlayEnabled() ? MediaShare::kPlay : 0) |
+                (buttons.IsPauseEnabled() ? MediaShare::kPause : 0) |
+                (buttons.IsPlayPauseToggleEnabled() ? MediaShare::kToggle : 0);
+            // Without them the controls still show.
+            try {
+                auto request = current.TryGetMediaPropertiesAsync();
+                if (request.wait_for(std::chrono::seconds(2)) ==
+                    winrt::Windows::Foundation::AsyncStatus::Completed) {
+                    const auto properties = request.GetResults();
+                    title = properties.Title();
+                    artist = properties.Artist();
+                    if (const auto thumbnail = properties.Thumbnail();
+                        thumbnail &&
+                        !DecodeArt(broker, thumbnail, art, width, height)) {
+                        art.clear();
+                    }
+                }
+            } catch (const winrt::hresult_error&) {
+                art.clear();
+            }
+        }
+    } catch (const winrt::hresult_error& error) {
+        ModLog(L"Media broker: couldn't read the media session: %08X",
+               static_cast<unsigned>(error.code()));
+        sessions = 0;
+    } catch (...) {
+        sessions = 0;
+    }
+    MediaShare::Section* view = broker.view;
+    InterlockedIncrement(&view->sequence);
+    view->sessions = sessions;
+    view->status = status;
+    view->controls = controls;
+    wcsncpy_s(view->title, MediaShare::kTextLength, title.c_str(), _TRUNCATE);
+    wcsncpy_s(view->artist, MediaShare::kTextLength, artist.c_str(),
+              _TRUNCATE);
+    view->artWidth = art.empty() ? 0 : width;
+    view->artHeight = art.empty() ? 0 : height;
+    if (!art.empty()) {
+        memcpy(view->art, art.data(), art.size() * sizeof(UINT32));
+    }
+    InterlockedIncrement(&view->sequence);
+}
+
+DWORD WINAPI ThreadProc(void*) {
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    Broker broker;
+    const std::wstring security = MediaShare::SecurityDescriptor();
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    SECURITY_ATTRIBUTES attributes = {sizeof(attributes), nullptr, FALSE};
+    HANDLE section = nullptr;
+    HANDLE command = nullptr;
+    if (!security.empty() &&
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            security.c_str(), SDDL_REVISION_1, &descriptor, nullptr)) {
+        attributes.lpSecurityDescriptor = descriptor;
+        // Another explorer.exe of the session may have it; try again later.
+        while (!section) {
+            section = CreateFileMappingW(INVALID_HANDLE_VALUE, &attributes,
+                                         PAGE_READWRITE, 0,
+                                         sizeof(MediaShare::Section),
+                                         MediaShare::kSectionName);
+            if (section && GetLastError() == ERROR_ALREADY_EXISTS) {
+                CloseHandle(section);
+                section = nullptr;
+            }
+            if (!section &&
+                WaitForSingleObject(g_stop, 10000) != WAIT_TIMEOUT) {
+                break;
+            }
+        }
+    }
+    if (section) {
+        broker.view = static_cast<MediaShare::Section*>(
+            MapViewOfFile(section, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0,
+                          sizeof(MediaShare::Section)));
+        command = CreateEventW(&attributes, FALSE, FALSE,
+                               MediaShare::kCommandEventName);
+        broker.changed = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    }
+    if (broker.view && command && broker.changed) {
+        broker.view->version = MediaShare::kVersion;
+        const HANDLE waits[] = {g_stop, broker.changed, command};
+        for (;;) {
+            if (!broker.manager) {
+                Connect(broker);
+            }
+            const DWORD result =
+                WaitForMultipleObjects(ARRAYSIZE(waits), waits, FALSE,
+                                       broker.manager ? INFINITE : 60000);
+            if (result == WAIT_OBJECT_0 + 1 && broker.manager) {
+                if (g_followCurrent.exchange(false, std::memory_order_acq_rel)) {
+                    broker.chosen = nullptr;
+                }
+                Publish(broker);
+            } else if (result == WAIT_OBJECT_0 + 2) {
+                const LONG request =
+                    InterlockedExchange(&broker.view->command, 0);
+                try {
+                    if (request == MediaShare::kNextApplication &&
+                        broker.manager) {
+                        // authui's OnNextApp: the session after the shown one.
+                        const auto list = broker.manager.GetSessions();
+                        const UINT32 count = list.Size();
+                        const UINT32 index = IndexOf(list, broker.session);
+                        if (count > 1) {
+                            broker.chosen = list.GetAt((index + 1) % count);
+                            Publish(broker);
+                        }
+                    } else if (broker.session &&
+                               MediaShare::IsMediaCommand(
+                                   static_cast<UINT>(request))) {
+                        g_execute(broker.session, request);
+                    }
+                } catch (...) {
+                }
+            } else if (result != WAIT_OBJECT_0 + 1 && result != WAIT_TIMEOUT) {
+                break;
+            }
+        }
+        // Removing handlers doesn't throw.
+        Follow(broker, nullptr);
+        if (broker.manager) {
+            broker.manager.SessionsChanged(broker.sessionsToken);
+            broker.manager.CurrentSessionChanged(broker.currentToken);
+        }
+        broker.chosen = nullptr;
+        broker.manager = nullptr;
+        // LogonUI may still hold the section.
+        InterlockedIncrement(&broker.view->sequence);
+        broker.view->sessions = 0;
+        InterlockedIncrement(&broker.view->sequence);
+    }
+    // An event under way still holds its handler.
+    for (ULONGLONG next = GetTickCount64() + 5000;
+         g_handlers.load(std::memory_order_acquire) != 0; Sleep(10)) {
+        if (GetTickCount64() >= next) {
+            ModLog(L"Media broker: waiting for %u event handlers",
+                   g_handlers.load(std::memory_order_relaxed));
+            next = GetTickCount64() + 5000;
+        }
+    }
+    if (broker.view) {
+        UnmapViewOfFile(broker.view);
+    }
+    for (HANDLE handle : {section, command, broker.changed}) {
+        if (handle) {
+            CloseHandle(handle);
+        }
+    }
+    if (broker.shcore) {
+        FreeLibrary(broker.shcore);
+    }
+    if (descriptor) {
+        LocalFree(descriptor);
+    }
+    if (SUCCEEDED(com)) {
+        CoUninitialize();
+    }
+    return 0;
+}
+
+void Start() {
+    if (!g_enabled.load(std::memory_order_relaxed)) {
+        return;
+    }
+    g_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    g_thread = g_stop ? CreateThread(nullptr, 0, ThreadProc, nullptr, 0, nullptr)
+                      : nullptr;
+}
+
+void Stop() {
+    if (g_thread) {
+        SetEvent(g_stop);
+        WaitForSingleObject(g_thread, INFINITE);
+        CloseHandle(g_thread);
+        g_thread = nullptr;
+    }
+    if (g_stop) {
+        CloseHandle(g_stop);
+        g_stop = nullptr;
+    }
+}
+
+}  // namespace MediaBroker
+
 namespace VolumeOsd {
 
 // The hardware button display of Windows 8 and 8.1's LogonUI
@@ -29473,12 +30042,18 @@ namespace VolumeOsd {
 // Icons for high contrast with a white window color are the dark ones, as in
 // 8.1.
 //
-// Not kept: 8.1 also showed it for the media keys, with the playing app's
-// controls (CTransportControlsManager, fed by the lock screen). LogonUI in
-// Windows 10 and 11 has no such source, and the mod doesn't reach into the
-// signed-in user's media sessions. The camera privacy panel
-// (CPrivacyUIController) isn't included: its trigger, the stream state of a
-// camera without a light, hasn't been reproduced.
+// Media: as 8.1's CTransportControlsManager did, the volume panel also shows
+// the controls of the media app the broker reports (MediaShare), and the media
+// keys show the display and go to that app. Not included yet: the app's logo
+// and name, which 8.1 showed without a title (_BindAppDetails), and switching
+// to the app from its title (_SwitchAppIfTargetHit). Windows 8 had them too,
+// with other markup (no switcher, no gap or padding before them, title padding
+// 4, the art box's padding 10,0,20,0); its code wasn't compared, and its
+// layout isn't offered.
+//
+// The camera privacy panel (CPrivacyUIController) isn't included: its
+// trigger, the stream state of a camera without a light, hasn't been
+// reproduced.
 //
 // LogonUI's window passes the volume keys to SndVolSSO's
 // AudioHIDProcessAppCommand, which changes the volume. It is export 4 from
@@ -29554,6 +30129,8 @@ std::atomic<bool> g_enabled{false};
 std::atomic<bool> g_windows10Slider{false};
 // volume.keyDisplayText
 std::atomic<bool> g_windows8Text{false};
+// volume.keyDisplayMedia
+std::atomic<bool> g_mediaEnabled{false};
 std::atomic<HWND> g_window{nullptr};
 HANDLE g_thread = nullptr;
 std::atomic<DWORD> g_threadId{0};
@@ -29618,6 +30195,77 @@ const Font& TextFont() {
                                                           : kTextFont;
 }
 
+// The media controls (8.1's UIFILE 8801, tcStyles): idTransportControls lies
+// right of the volume, 5 pixels apart (margin), with padding 20 on the left;
+// in it idMtcStandard on the left holds the row of buttons on top
+// (TransportControlsContainer, padding 9,20,0,12: idPrevious, a 40 pixel
+// idButtonSpacer, idPlayPause, a spacer, idNext, each TouchButton 40 x 40)
+// and below it idStreamName over idArtistName (289 wide, padding 3,0,20,0 and
+// 7,0,20,0, end ellipsis); idAlbumArtContainer (130 x 140, padding 0,0,20,0)
+// holds the 100 x 100 idAlbumArt in its middle; idSwitcher, 40 wide, is on the
+// right edge. 8.1 never hides it: "Next application" makes the broker switch
+// to the next media app (OnNextApp).
+constexpr int kMediaGap = 5;
+constexpr int kSwitcherWidth = 40;
+// _InitializeSwitcherButton, left to right and right to left.
+constexpr const wchar_t* kSwitcherGlyphs[] = {L"\uE0E2", L"\uE0E3"};
+constexpr int kMediaPadding = 20;
+constexpr int kMetadataWidth = 289;
+constexpr int kArtBoxWidth = 130;
+constexpr int kArtBoxPadding = 20;
+constexpr int kArtSize = 100;
+constexpr int kButtonSize = 40;
+constexpr RECT kButtonRowPadding = {9, 20, 0, 12};
+constexpr RECT kTitlePadding = {3, 0, 20, 0};
+constexpr RECT kArtistPadding = {7, 0, 20, 0};
+// authui.dll strings 8819, 8818 and 8820.
+constexpr Font kTitleFont = {L"Segoe UI", 300, 20};
+constexpr Font kArtistFont = {L"Segoe UI", 400, 9};
+constexpr Font kGlyphFont = {L"Segoe UI Symbol", 400, 14};
+// CTransportControlsElement::_LoadButtonGlyph: a disc, a ring and the symbol
+// (previous, play, pause, next) of Segoe UI Symbol; at rest and disabled the
+// disc is left out.
+constexpr const wchar_t* kGlyphs[] = {L"\uE17F\uE17E\uE100",
+                                      L"\uE17F\uE17E\uE102",
+                                      L"\uE17F\uE17E\uE103",
+                                      L"\uE17F\uE17E\uE101"};
+// Its colour runs for rest, hover, pressed and disabled.
+struct GlyphRun {
+    UINT32 start;
+    UINT32 length;
+    const wchar_t* color;
+    DWORD fallback;
+};
+constexpr GlyphRun kGlyphRuns[4][3] = {
+    {{0, 1, L"HardwareDarkRoundButtonOutlineLayerRest", 0xFFFFFFFF},
+     {1, 1, L"HardwareDarkRoundButtonGlyphLayerRest", 0xFFFFFFFF},
+     {0, 0, nullptr, 0}},
+    {{0, 1, L"HardwareDarkRoundButtonFillLayerHover", 0xFF3D3D3D},
+     {1, 1, L"HardwareDarkRoundButtonOutlineLayerHover", 0xFFFFFFFF},
+     {2, 2, L"HardwareDarkRoundButtonGlyphLayerHover", 0xFFFFFFFF}},
+    {{0, 1, L"HardwareDarkRoundButtonFillLayerPressed", 0xFFFFFFFF},
+     {1, 1, L"HardwareDarkRoundButtonOutlineLayerPressed", 0xFFFFFFFF},
+     {2, 2, L"HardwareDarkRoundButtonGlyphLayerPressed", 0xFF000000}},
+    {{0, 1, L"HardwareDarkRoundButtonOutlineDisabled", 0xFF7D7D7D},
+     {1, 1, L"HardwareDarkRoundButtonGlyphDisabled", 0xFF7D7D7D},
+     {0, 0, nullptr, 0}},
+};
+
+// The media session the broker in the user's session publishes.
+struct Media {
+    HANDLE section = nullptr;
+    MediaShare::Section* view = nullptr;
+    LONG sequence = -1;
+    UINT32 sessions = 0;
+    UINT32 status = 0;
+    UINT32 controls = 0;
+    std::wstring title;
+    std::wstring artist;
+    UINT32 artWidth = 0;
+    UINT32 artHeight = 0;
+    std::vector<UINT32> art;
+};
+
 enum class Panel { Volume, Brightness, Rotation, Airplane };
 
 struct State {
@@ -29642,6 +30290,12 @@ struct State {
     HPOWERNOTIFY powerSourceNotification = nullptr;
     HMODULE strings = nullptr;
     HMODULE icons = nullptr;
+    Media media;
+    // With the volume panel.
+    bool mediaVisible = false;
+    // 0 previous, 1 play or pause, 2 next, -1 none.
+    int mediaHover = -1;
+    int mediaPressed = -1;
 };
 
 UINT SystemDpi() {
@@ -29814,26 +30468,50 @@ float FontPixels(const Font& font) {
            72.0f;
 }
 
+// Centred, or (leading) at the start of the first line with an ellipsis where
+// it doesn't fit, as RichText with EndEllipsis.
 winrt::com_ptr<IDWriteTextFormat> CreateFormat(const Text* text,
                                                const Font& font,
-                                               bool rightToLeft) {
+                                               bool rightToLeft,
+                                               bool leading = false) {
     winrt::com_ptr<IDWriteTextFormat> format;
+    winrt::com_ptr<IDWriteInlineObject> ellipsis;
+    const DWRITE_TRIMMING trimming = {DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0,
+                                      0};
     if (!text || !text->write ||
         FAILED(text->write->CreateTextFormat(
             font.family, nullptr, static_cast<DWRITE_FONT_WEIGHT>(font.weight),
             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
             FontPixels(font), L"", format.put())) ||
-        FAILED(format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)) ||
+        FAILED(format->SetTextAlignment(leading
+                                            ? DWRITE_TEXT_ALIGNMENT_LEADING
+                                            : DWRITE_TEXT_ALIGNMENT_CENTER)) ||
         FAILED(format->SetParagraphAlignment(
-            DWRITE_PARAGRAPH_ALIGNMENT_CENTER)) ||
+            leading ? DWRITE_PARAGRAPH_ALIGNMENT_NEAR
+                    : DWRITE_PARAGRAPH_ALIGNMENT_CENTER)) ||
         FAILED(format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)) ||
         FAILED(format->SetReadingDirection(
             rightToLeft ? DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
-                        : DWRITE_READING_DIRECTION_LEFT_TO_RIGHT))) {
+                        : DWRITE_READING_DIRECTION_LEFT_TO_RIGHT)) ||
+        (leading &&
+         (FAILED(text->write->CreateEllipsisTrimmingSign(format.get(),
+                                                         ellipsis.put())) ||
+          FAILED(format->SetTrimming(&trimming, ellipsis.get()))))) {
         return nullptr;
     }
     return format;
 }
+
+// How DrawLabel lays out and colours a text: by default in
+// HardwareClockText, centred, all of it.
+struct LabelStyle {
+    DWORD color = 0;
+    bool leading = false;
+    // A colour run, as RichText's font colour runs: only these characters are
+    // drawn, where the whole text puts them.
+    UINT32 runStart = 0;
+    UINT32 runLength = UINT32_MAX;
+};
 
 HFONT CreateGdiFont(const Font& font) {
     LOGFONTW logFont{};
@@ -29885,9 +30563,18 @@ SIZE MeasureLabel(const Text* text, const wchar_t* label, const Font& font) {
 // the window has per-pixel alpha.
 bool DrawWithDirectWrite(const Text* text, HDC dc, const SIZE& size,
                          const RECT& box, const wchar_t* label,
-                         const Font& font, bool rightToLeft) {
-    const auto format = CreateFormat(text, font, rightToLeft);
+                         const Font& font, bool rightToLeft,
+                         const LabelStyle& style) {
+    const auto format = CreateFormat(text, font, rightToLeft, style.leading);
     if (!format || !text->d2d) {
+        return false;
+    }
+    const UINT32 length = static_cast<UINT32>(wcslen(label));
+    winrt::com_ptr<IDWriteTextLayout> textLayout;
+    if (FAILED(text->write->CreateTextLayout(
+            label, length, format.get(),
+            static_cast<float>(box.right - box.left),
+            static_cast<float>(box.bottom - box.top), textLayout.put()))) {
         return false;
     }
     winrt::com_ptr<ID2D1DCRenderTarget> target;
@@ -29906,15 +30593,24 @@ bool DrawWithDirectWrite(const Text* text, HDC dc, const SIZE& size,
         FAILED(target->CreateSolidColorBrush(&white, nullptr, brush.put()))) {
         return false;
     }
-    const D2D1_RECT_F layout = {
-        static_cast<float>(box.left), static_cast<float>(box.top),
-        static_cast<float>(box.right), static_cast<float>(box.bottom)};
+    // Outside the run the text is drawn black, that is not at all.
+    winrt::com_ptr<ID2D1SolidColorBrush> hidden;
+    if (style.runStart != 0 || style.runLength < length) {
+        if (FAILED(target->CreateSolidColorBrush(&black, nullptr,
+                                                 hidden.put())) ||
+            FAILED(textLayout->SetDrawingEffect(hidden.get(), {0, length})) ||
+            FAILED(textLayout->SetDrawingEffect(
+                brush.get(), {style.runStart, style.runLength}))) {
+            return false;
+        }
+    }
     target->BeginDraw();
     target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     target->Clear(&black);
-    target->DrawText(label, static_cast<UINT32>(wcslen(label)), format.get(),
-                     &layout, brush.get(), D2D1_DRAW_TEXT_OPTIONS_NONE,
-                     DWRITE_MEASURING_MODE_NATURAL);
+    target->DrawTextLayout({static_cast<float>(box.left),
+                            static_cast<float>(box.top)},
+                           textLayout.get(), brush.get(),
+                           D2D1_DRAW_TEXT_OPTIONS_NONE);
     return SUCCEEDED(target->EndDraw());
 }
 
@@ -29922,29 +30618,35 @@ bool DrawWithDirectWrite(const Text* text, HDC dc, const SIZE& size,
 // it covers.
 void DrawLabel(HDC dc, DWORD* pixels, const SIZE& size, const Text* text,
                const wchar_t* label, RECT box, const Font& font,
-               bool rightToLeft) {
+               bool rightToLeft, const LabelStyle& style = {}) {
     DWORD* mask = nullptr;
     const HBITMAP bitmap = CreatePixels(dc, size, &mask);
     if (!bitmap) {
         return;
     }
     const HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
-    if (!DrawWithDirectWrite(text, dc, size, box, label, font, rightToLeft)) {
-        // Without Direct2D, GDI draws it.
+    if (!DrawWithDirectWrite(text, dc, size, box, label, font, rightToLeft,
+                             style)) {
+        // Without Direct2D, GDI draws it, a colour run in the colour of the
+        // first.
         const HFONT gdiFont = CreateGdiFont(font);
         const HGDIOBJ oldFont = SelectObject(dc, gdiFont);
         SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, RGB(255, 255, 255));
+        SetTextColor(dc, style.runStart == 0 ? RGB(255, 255, 255) : 0);
         DrawTextW(dc, label, -1, &box,
-                  DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX |
-                      DT_NOCLIP | (rightToLeft ? DT_RTLREADING : 0));
+                  (style.leading ? DT_LEFT | DT_TOP | DT_END_ELLIPSIS
+                                 : DT_CENTER | DT_VCENTER) |
+                      DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP |
+                      (rightToLeft ? DT_RTLREADING : 0));
         SelectObject(dc, oldFont);
         DeleteObject(gdiFont);
     }
     GdiFlush();
     SelectObject(dc, oldBitmap);
 
-    const DWORD color = ImmersiveColor(L"HardwareClockText", 0xFFFFFFFF);
+    const DWORD color = style.color ? style.color
+                                    : ImmersiveColor(L"HardwareClockText",
+                                                     0xFFFFFFFF);
     const DWORD source[] = {color >> 16 & 0xFF, color >> 8 & 0xFF, color & 0xFF,
                             0xFF};
     for (LONG i = 0; i < size.cx * size.cy; ++i) {
@@ -30039,14 +30741,15 @@ void DrawIconPixels(HDC dc, DWORD* pixels, const SIZE& size, HICON icon,
 }
 
 void PaintSlider(DWORD* pixels, const SIZE& size, const State& state,
-                 int level, bool disabled) {
+                 int level, bool disabled, int left = 0) {
     // Muted, the slider has its disabled colors.
     const std::wstring suffix = disabled         ? L"Disabled"
                                 : state.dragging ? L"Pressed"
                                 : state.hover    ? L"Hover"
                                                  : L"Rest";
     const std::wstring slider = L"ControlDarkSlider";
-    const RECT track = ScaleRect(kTrack);
+    RECT track = ScaleRect(kTrack);
+    OffsetRect(&track, left, 0);
     const int thumb = Scale(kThumb);
     RECT thumbRect = track;
     thumbRect.top = track.bottom - thumb -
@@ -30070,13 +30773,394 @@ void PaintSlider(DWORD* pixels, const SIZE& size, const State& state,
                         disabled ? 0xFF6A6A6A : 0xFFFFFFFF));
 }
 
+// Whether the section is the session user's, whose explorer.exe runs the
+// broker. LogonUI, as SYSTEM, gets the user's token; the off-screen test runs
+// as that user.
+bool OwnedBySessionUser(HANDLE object) {
+    PSID owner = nullptr;
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (GetSecurityInfo(object, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION,
+                        &owner, nullptr, nullptr, nullptr,
+                        &descriptor) != ERROR_SUCCESS) {
+        return false;
+    }
+    DWORD session = 0;
+    HANDLE token = nullptr;
+    ProcessIdToSessionId(GetCurrentProcessId(), &session);
+    if (!WTSQueryUserToken(session, &token)) {
+        token = nullptr;
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token);
+    }
+    BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    DWORD size = 0;
+    const bool same =
+        token &&
+        GetTokenInformation(token, TokenUser, buffer, sizeof(buffer), &size) &&
+        EqualSid(reinterpret_cast<TOKEN_USER*>(buffer)->User.Sid, owner);
+    if (token) {
+        CloseHandle(token);
+    }
+    LocalFree(descriptor);
+    return same;
+}
+
+void CloseMedia(Media& media) {
+    if (media.view) {
+        UnmapViewOfFile(media.view);
+    }
+    if (media.section) {
+        CloseHandle(media.section);
+    }
+    media = Media();
+}
+
+// Takes what the broker published; whether anything changed. Everything is
+// copied and checked, as it comes from the user's session.
+bool ReadMedia(Media& media) {
+    if (!media.view) {
+        const HANDLE section =
+            g_mediaEnabled.load(std::memory_order_relaxed)
+                ? OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE | READ_CONTROL,
+                                   FALSE, MediaShare::kSectionName)
+                : nullptr;
+        auto* view =
+            section && OwnedBySessionUser(section)
+                ? static_cast<MediaShare::Section*>(MapViewOfFile(
+                      section, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0,
+                      sizeof(MediaShare::Section)))
+                : nullptr;
+        if (!view) {
+            if (section) {
+                CloseHandle(section);
+            }
+            const bool had = media.sessions != 0;
+            media.sessions = 0;
+            return had;
+        }
+        media.section = section;
+        media.view = view;
+        media.sequence = -1;
+    }
+    MediaShare::Section* shared = media.view;
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        const LONG before = InterlockedCompareExchange(&shared->sequence, 0, 0);
+        if (before & 1) {
+            YieldProcessor();
+            continue;
+        }
+        if (before == media.sequence) {
+            return false;
+        }
+        const UINT32 version = shared->version;
+        const UINT32 sessions = shared->sessions;
+        const UINT32 status = shared->status;
+        const UINT32 controls = shared->controls;
+        UINT32 width = shared->artWidth;
+        UINT32 height = shared->artHeight;
+        WCHAR title[MediaShare::kTextLength];
+        WCHAR artist[MediaShare::kTextLength];
+        memcpy(title, shared->title, sizeof(title));
+        memcpy(artist, shared->artist, sizeof(artist));
+        title[MediaShare::kTextLength - 1] = 0;
+        artist[MediaShare::kTextLength - 1] = 0;
+        if (!width || !height || width > MediaShare::kMaxArt ||
+            height > MediaShare::kMaxArt) {
+            width = height = 0;
+        }
+        std::vector<UINT32> art(shared->art,
+                                shared->art + static_cast<size_t>(width) * height);
+        MemoryBarrier();
+        if (InterlockedCompareExchange(&shared->sequence, 0, 0) != before) {
+            continue;
+        }
+        media.sequence = before;
+        media.sessions = version == MediaShare::kVersion ? sessions : 0;
+        media.status = status;
+        media.controls = controls;
+        media.title = title;
+        media.artist = artist;
+        media.artWidth = width;
+        media.artHeight = height;
+        media.art = std::move(art);
+        return true;
+    }
+    return false;
+}
+
+void SendMediaCommand(Media& media, LONG command) {
+    if (!media.view) {
+        return;
+    }
+    InterlockedExchange(&media.view->command, command);
+    if (const HANDLE event = OpenEventW(EVENT_MODIFY_STATE, FALSE,
+                                        MediaShare::kCommandEventName)) {
+        SetEvent(event);
+        CloseHandle(event);
+    }
+}
+
+// Whether the media controls appear, go or change.
+bool RefreshMedia(State& state) {
+    const bool visible = state.mediaVisible;
+    const bool changed = ReadMedia(state.media);
+    state.mediaVisible = g_mediaEnabled.load(std::memory_order_relaxed) &&
+                         state.media.sessions != 0;
+    return changed || visible != state.mediaVisible;
+}
+
+int MediaWidth() {
+    return Scale(kMediaGap) + Scale(kMediaPadding) + Scale(kMetadataWidth) +
+           Scale(kArtBoxWidth) + Scale(kSwitcherWidth);
+}
+
+struct MediaLayout {
+    RECT volume;
+    RECT panel;
+    // idPrevious, idPlayPause, idNext
+    RECT buttons[3];
+    RECT title;
+    RECT artist;
+    RECT art;
+    RECT switcher;
+};
+
+// DirectUI's border layout of the markup, mirrored for right to left.
+MediaLayout LayoutMedia(const State& state, const SIZE& size) {
+    const auto place = [&](RECT rect) {
+        return Mirror(rect, size.cx, state.rightToLeft);
+    };
+    MediaLayout layout{};
+    layout.volume = place({0, 0, Scale(kWidth), size.cy});
+    const int left = Scale(kWidth) + Scale(kMediaGap);
+    layout.panel = place({left, 0, size.cx, size.cy});
+    const int content = left + Scale(kMediaPadding);
+    const int rowTop = Scale(kButtonRowPadding.top);
+    int x = content + Scale(kButtonRowPadding.left);
+    for (RECT& button : layout.buttons) {
+        button = place(
+            {x, rowTop, x + Scale(kButtonSize), rowTop + Scale(kButtonSize)});
+        x += 2 * Scale(kButtonSize);
+    }
+    const auto lineHeight = [&](const std::wstring& text, const Font& font) {
+        return MeasureLabel(state.text, text.empty() ? L" " : text.c_str(),
+                            font)
+            .cy;
+    };
+    const int textTop =
+        rowTop + Scale(kButtonSize) + Scale(kButtonRowPadding.bottom);
+    const int titleHeight = lineHeight(state.media.title, kTitleFont);
+    const int artistHeight = lineHeight(state.media.artist, kArtistFont);
+    const int metadataRight = content + Scale(kMetadataWidth);
+    layout.title = place({content + Scale(kTitlePadding.left), textTop,
+                          metadataRight - Scale(kTitlePadding.right),
+                          textTop + titleHeight});
+    layout.artist =
+        place({content + Scale(kArtistPadding.left), textTop + titleHeight,
+               metadataRight - Scale(kArtistPadding.right),
+               textTop + titleHeight + artistHeight});
+    const int artBoxRight =
+        metadataRight + Scale(kArtBoxWidth) - Scale(kArtBoxPadding);
+    const int artLeft =
+        metadataRight + (artBoxRight - metadataRight - Scale(kArtSize)) / 2;
+    const int artTop = (size.cy - Scale(kArtSize)) / 2;
+    layout.art = place(
+        {artLeft, artTop, artLeft + Scale(kArtSize), artTop + Scale(kArtSize)});
+    const int switcherLeft = metadataRight + Scale(kArtBoxWidth);
+    layout.switcher =
+        place({switcherLeft, 0, switcherLeft + Scale(kSwitcherWidth), size.cy});
+    return layout;
+}
+
+bool MediaButtonEnabled(const State& state, int button) {
+    const UINT32 controls = state.media.controls;
+    if (button == 0) {
+        return (controls & MediaShare::kPrevious) != 0;
+    }
+    if (button == 2) {
+        return (controls & MediaShare::kNext) != 0;
+    }
+    return state.media.status == MediaShare::kPlaying
+               ? (controls & (MediaShare::kPause | MediaShare::kToggle)) != 0
+               : (controls & (MediaShare::kPlay | MediaShare::kToggle)) != 0;
+}
+
+// 0-2 the buttons, 3 the switcher, -1 elsewhere.
+int MediaHit(const State& state, POINT point) {
+    if (state.panel != Panel::Volume || !state.mediaVisible) {
+        return -1;
+    }
+    const MediaLayout layout = LayoutMedia(state, {Scale(kWidth) + MediaWidth(),
+                                                   Scale(kHeight)});
+    for (int button = 0; button < 3; ++button) {
+        if (PtInRect(&layout.buttons[button], point)) {
+            return button;
+        }
+    }
+    return PtInRect(&layout.switcher, point) ? 3 : -1;
+}
+
+// Over what is already there, as a translucent TouchButton background.
+void FillOver(DWORD* pixels, const SIZE& size, const RECT& rect, DWORD color) {
+    const DWORD alpha = color >> 24;
+    const DWORD source[4] = {(color >> 16 & 0xFF) * alpha / 255,
+                             (color >> 8 & 0xFF) * alpha / 255,
+                             (color & 0xFF) * alpha / 255, alpha};
+    for (LONG y = std::max(rect.top, 0L); y < std::min(rect.bottom, size.cy);
+         ++y) {
+        for (LONG x = std::max(rect.left, 0L);
+             x < std::min(rect.right, size.cx); ++x) {
+            DWORD& under = pixels[y * size.cx + x];
+            DWORD result = 0;
+            for (int channel = 0; channel < 4; ++channel) {
+                const DWORD below = under >> (channel * 8) & 0xFF;
+                result |= std::min<DWORD>(
+                              source[channel] + below * (255 - alpha) / 255, 255)
+                          << (channel * 8);
+            }
+            under = result;
+        }
+    }
+}
+
+// authui's s_GetScaledSize: the longer side fills the box; each pixel is the
+// average of those it covers.
+void DrawArt(DWORD* pixels, const SIZE& size, const Media& media,
+             const RECT& box) {
+    if (!media.artWidth || !media.artHeight ||
+        media.art.size() < static_cast<size_t>(media.artWidth) * media.artHeight) {
+        return;
+    }
+    const int boxWidth = box.right - box.left;
+    const int boxHeight = box.bottom - box.top;
+    const float ratio = static_cast<float>(std::min(boxWidth, boxHeight)) /
+                        static_cast<float>(std::max(media.artWidth, media.artHeight));
+    const int width = std::max(1, static_cast<int>(media.artWidth * ratio));
+    const int height = std::max(1, static_cast<int>(media.artHeight * ratio));
+    const int left = box.left + (boxWidth - width) / 2;
+    const int top = box.top + (boxHeight - height) / 2;
+    for (int y = 0; y < height; ++y) {
+        const UINT32 y0 = static_cast<UINT32>(y) * media.artHeight / height;
+        const UINT32 y1 = std::max(
+            y0 + 1, static_cast<UINT32>(y + 1) * media.artHeight / height);
+        for (int x = 0; x < width; ++x) {
+            const LONG px = left + x;
+            const LONG py = top + y;
+            if (px < 0 || py < 0 || px >= size.cx || py >= size.cy) {
+                continue;
+            }
+            const UINT32 x0 = static_cast<UINT32>(x) * media.artWidth / width;
+            const UINT32 x1 = std::max(
+                x0 + 1, static_cast<UINT32>(x + 1) * media.artWidth / width);
+            DWORD sum[4] = {};
+            DWORD count = 0;
+            for (UINT32 sy = y0; sy < y1 && sy < media.artHeight; ++sy) {
+                for (UINT32 sx = x0; sx < x1 && sx < media.artWidth; ++sx) {
+                    const UINT32 source =
+                        media.art[static_cast<size_t>(sy) * media.artWidth + sx];
+                    for (int channel = 0; channel < 4; ++channel) {
+                        sum[channel] += source >> (channel * 8) & 0xFF;
+                    }
+                    ++count;
+                }
+            }
+            if (!count) {
+                continue;
+            }
+            const DWORD alpha = sum[3] / count;
+            DWORD& under = pixels[py * size.cx + px];
+            DWORD result = 0;
+            for (int channel = 0; channel < 4; ++channel) {
+                const DWORD below = under >> (channel * 8) & 0xFF;
+                result |= std::min<DWORD>(sum[channel] / count +
+                                              below * (255 - alpha) / 255,
+                                          255)
+                          << (channel * 8);
+            }
+            under = result;
+        }
+    }
+}
+
+void DrawMedia(HDC dc, DWORD* pixels, const SIZE& size, const State& state,
+               const MediaLayout& layout) {
+    Fill(pixels, size, layout.panel,
+         ImmersiveColor(L"HardwareClockBackground", 0xF2111111));
+    const bool playing = state.media.status == MediaShare::kPlaying;
+    for (int button = 0; button < 3; ++button) {
+        // A TouchButton looks pressed while held with the pointer on it.
+        const int look = !MediaButtonEnabled(state, button) ? 3
+                         : state.mediaPressed == button &&
+                                 state.mediaHover == button
+                             ? 2
+                         : state.mediaHover == button ? 1
+                                                      : 0;
+        // tcStyles: a pressed or disabled TouchButton has a background.
+        if (look == 2) {
+            FillOver(pixels, size, layout.buttons[button],
+                     ImmersiveColor(L"HardwareFlipViewFillPressed", 0xBD292929));
+        } else if (look == 3) {
+            FillOver(pixels, size, layout.buttons[button],
+                     ImmersiveColor(L"HardwareFlipViewFillRest", 0x59D5D5D5));
+        }
+        // _LoadButtonGlyph: previous and next swap for right to left.
+        const int glyph = button == 1 ? (playing ? 2 : 1)
+                          : (button == 0) != state.rightToLeft ? 0
+                                                               : 3;
+        const wchar_t* label = kGlyphs[glyph] + (look == 0 || look == 3 ? 1 : 0);
+        for (const GlyphRun& run : kGlyphRuns[look]) {
+            if (run.color) {
+                DrawLabel(dc, pixels, size, state.text, label,
+                          layout.buttons[button], kGlyphFont, state.rightToLeft,
+                          {ImmersiveColor(run.color, run.fallback), false,
+                           run.start, run.length});
+            }
+        }
+    }
+    DrawLabel(dc, pixels, size, state.text, state.media.title.c_str(),
+              layout.title, kTitleFont, state.rightToLeft, {0, true});
+    DrawLabel(dc, pixels, size, state.text, state.media.artist.c_str(),
+              layout.artist, kArtistFont, state.rightToLeft, {0, true});
+    DrawArt(pixels, size, state.media, layout.art);
+    const bool pressed = state.mediaPressed == 3 && state.mediaHover == 3;
+    FillOver(pixels, size, layout.switcher,
+             pressed ? ImmersiveColor(L"HardwareFlipViewFillPressed", 0xBD292929)
+                     : ImmersiveColor(L"HardwareFlipViewFillRest", 0x59D5D5D5));
+    DrawLabel(dc, pixels, size, state.text,
+              kSwitcherGlyphs[state.rightToLeft ? 1 : 0], layout.switcher,
+              kGlyphFont, state.rightToLeft,
+              {pressed ? ImmersiveColor(L"HardwareFlipViewGlyphPressed",
+                                        0xFFFFFFFF)
+                       : ImmersiveColor(L"HardwareFlipViewGlyphRest",
+                                        0xFF000000)});
+}
+
 bool HasSlider(Panel panel) {
     return panel == Panel::Volume || panel == Panel::Brightness;
 }
 
 SIZE PanelSize(const State& state) {
-    return HasSlider(state.panel) ? SIZE{Scale(kWidth), Scale(kHeight)}
-                                  : state.size;
+    if (!HasSlider(state.panel)) {
+        return state.size;
+    }
+    return {Scale(kWidth) + (state.panel == Panel::Volume && state.mediaVisible
+                                 ? MediaWidth()
+                                 : 0),
+            Scale(kHeight)};
+}
+
+// The volume's own box, which right to left is on the right of the media
+// controls.
+int VolumeLeft(const State& state) {
+    return state.panel == Panel::Volume && state.mediaVisible &&
+                   state.rightToLeft
+               ? MediaWidth()
+               : 0;
+}
+
+RECT SliderRect(const State& state) {
+    RECT slider = ScaleRect(kSlider);
+    OffsetRect(&slider, VolumeLeft(state), 0);
+    return slider;
 }
 
 void Paint(HWND window, const State& state) {
@@ -30089,20 +31173,31 @@ void Paint(HWND window, const State& state) {
     const HDC dc = CreateCompatibleDC(screen);
     const HBITMAP bitmap = dc ? CreatePixels(dc, size, &pixels) : nullptr;
     if (bitmap) {
-        Fill(pixels, size, {0, 0, size.cx, size.cy},
+        // With the media controls, 5 pixels between the boxes stay clear.
+        const bool media = state.panel == Panel::Volume && state.mediaVisible;
+        const MediaLayout mediaLayout =
+            media ? LayoutMedia(state, size) : MediaLayout{};
+        Fill(pixels, size, media ? mediaLayout.volume : RECT{0, 0, size.cx, size.cy},
              ImmersiveColor(L"HardwareClockBackground", 0xF2111111));
         if (state.panel == Panel::Volume) {
+            const int left = VolumeLeft(state);
+            if (media) {
+                DrawMedia(dc, pixels, size, state, mediaLayout);
+            }
             PaintSlider(pixels, size, state, state.level,
                         state.muted && !g_windows10Slider.load(
-                                           std::memory_order_relaxed));
+                                           std::memory_order_relaxed),
+                        left);
             wchar_t label[16];
             if (state.muted) {
                 wcscpy_s(label, L"");
             } else {
                 swprintf_s(label, L"%d", state.level);
             }
-            DrawLabel(dc, pixels, size, state.text, label, ScaleRect(kNumber),
-                      NumberFont(), false);
+            RECT number = ScaleRect(kNumber);
+            OffsetRect(&number, left, 0);
+            DrawLabel(dc, pixels, size, state.text, label, number, NumberFont(),
+                      false);
         } else if (state.panel == Panel::Brightness) {
             PaintSlider(pixels, size, state, state.brightness, false);
             const RECT box =
@@ -30145,13 +31240,21 @@ void Paint(HWND window, const State& state) {
     ReleaseDC(nullptr, screen);
 }
 
-// authui's _ComputeNotificationDuration when no media controls are shown.
-UINT ActiveTime() {
+// authui's _ComputeNotificationDuration: a second longer with media controls.
+UINT ActiveTime(bool media = false) {
     ULONG seconds = 0;
     if (!SystemParametersInfoW(SPI_GETMESSAGEDURATION, 0, &seconds, 0)) {
-        return 2000;
+        return media ? 3000 : 2000;
     }
-    return std::min<UINT>(std::max<UINT>(seconds * 1000, 5000) - 3000, 15000);
+    return std::min<UINT>(
+        std::max<UINT>(seconds * 1000, 5000) - (media ? 2000 : 3000), 15000);
+}
+
+UINT DismissTime(HWND window) {
+    const auto* state =
+        reinterpret_cast<const State*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    return ActiveTime(state && state->panel == Panel::Volume &&
+                      state->mediaVisible);
 }
 
 void Hide(HWND window, State& state) {
@@ -30159,8 +31262,13 @@ void Hide(HWND window, State& state) {
     KillTimer(window, kFadeTimer);
     KillTimer(window, kRefreshTimer);
     ShowWindow(window, SW_HIDE);
-    // The default device can be another one next time.
+    // The default device can be another one next time, and the broker may
+    // have gone.
     state.volume = nullptr;
+    CloseMedia(state.media);
+    state.mediaVisible = false;
+    state.mediaHover = -1;
+    state.mediaPressed = -1;
     state.hover = false;
     state.dragging = false;
 }
@@ -30179,19 +31287,23 @@ void EndDrag(State& state) {
     }
 }
 
-// Shows the panel in state.panel, in place of the one shown before.
-void ShowPanel(HWND window, State& state) {
+void Place(HWND window, const State& state) {
     const SIZE size = PanelSize(state);
     const int x = state.rightToLeft
                       ? GetSystemMetrics(SM_CXSCREEN) - Scale(50) - size.cx
                       : Scale(50);
-    state.alpha = 255;
-    KillTimer(window, kFadeTimer);
     SetWindowPos(window, HWND_TOPMOST, x, Scale(60), size.cx, size.cy,
                  SWP_NOACTIVATE);
+}
+
+// Shows the panel in state.panel, in place of the one shown before.
+void ShowPanel(HWND window, State& state) {
+    state.alpha = 255;
+    KillTimer(window, kFadeTimer);
+    Place(window, state);
     Paint(window, state);
     ShowWindow(window, SW_SHOWNA);
-    SetTimer(window, kDismissTimer, ActiveTime(), nullptr);
+    SetTimer(window, kDismissTimer, DismissTime(window), nullptr);
     if (state.panel == Panel::Volume) {
         SetTimer(window, kRefreshTimer, 30, nullptr);
     } else {
@@ -30199,11 +31311,12 @@ void ShowPanel(HWND window, State& state) {
     }
 }
 
-// The volume keys.
+// The volume keys, and the media keys.
 void Show(HWND window, State& state) {
     if (!Refresh(state)) {
         return;
     }
+    RefreshMedia(state);
     if (state.panel != Panel::Volume) {
         EndDrag(state);
         state.hover = false;
@@ -30373,7 +31486,7 @@ void CancelDrag(HWND window, State& state) {
     }
     state.dragging = false;
     ReleaseCapture();
-    SetTimer(window, kDismissTimer, ActiveTime(), nullptr);
+    SetTimer(window, kDismissTimer, DismissTime(window), nullptr);
 }
 
 void DragTo(HWND window, State& state, int y) {
@@ -30434,6 +31547,20 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
             ShowBrightness(window, *state);
         } else if (wParam == kShellHookRotationLock) {
             ShowRotation(window, *state);
+        } else if (wParam == HSHELL_APPCOMMAND) {
+            // As authui's ShowFlyoutFromShellHook: a media key shows the volume
+            // display, and the media app gets the command. LogonUI doesn't
+            // pass these keys to SndVolSSO.
+            const UINT command =
+                static_cast<UINT>(GET_APPCOMMAND_LPARAM(lParam));
+            if (g_mediaEnabled.load(std::memory_order_relaxed) &&
+                MediaShare::IsMediaCommand(command)) {
+                RefreshMedia(*state);
+                if (state->mediaVisible) {
+                    SendMediaCommand(state->media, static_cast<LONG>(command));
+                }
+                Show(window, *state);
+            }
         }
         return 0;
     }
@@ -30460,9 +31587,17 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;
         case WM_LBUTTONDOWN: {
-            const RECT slider = ScaleRect(kSlider);
+            const RECT slider = SliderRect(*state);
             const POINT point = {static_cast<short>(LOWORD(lParam)),
                                  static_cast<short>(HIWORD(lParam))};
+            const int hit = MediaHit(*state, point);
+            if (hit == 3 || (hit >= 0 && MediaButtonEnabled(*state, hit))) {
+                state->mediaPressed = hit;
+                state->mediaHover = hit;
+                SetCapture(window);
+                Paint(window, *state);
+                return 0;
+            }
             // Muted, 8.1's volume slider is disabled; Windows 10's isn't.
             if (SliderEnabled(*state) && PtInRect(&slider, point)) {
                 state->dragging = true;
@@ -30472,15 +31607,18 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
             return 0;
         }
         case WM_MOUSEMOVE: {
-            const RECT slider = ScaleRect(kSlider);
+            const RECT slider = SliderRect(*state);
             const POINT point = {static_cast<short>(LOWORD(lParam)),
                                  static_cast<short>(HIWORD(lParam))};
             const bool hover =
                 HasSlider(state->panel) && PtInRect(&slider, point);
+            const int mediaHover = MediaHit(*state, point);
+            const bool mediaChanged = mediaHover != state->mediaHover;
+            state->mediaHover = mediaHover;
             if (state->dragging) {
                 state->hover = hover;
                 DragTo(window, *state, point.y);
-            } else if (hover != state->hover) {
+            } else if (hover != state->hover || mediaChanged) {
                 state->hover = hover;
                 Paint(window, *state);
             }
@@ -30489,19 +31627,46 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
             return 0;
         }
         case WM_MOUSELEAVE:
-            if (state->hover) {
+            if (state->hover || state->mediaHover >= 0) {
                 state->hover = false;
+                state->mediaHover = -1;
                 Paint(window, *state);
             }
             return 0;
         case WM_LBUTTONUP:
         case WM_CAPTURECHANGED:
+            if (state->mediaPressed >= 0) {
+                // A TouchButton acts when let go on it.
+                const int pressed = state->mediaPressed;
+                state->mediaPressed = -1;
+                if (message == WM_LBUTTONUP) {
+                    const POINT point = {static_cast<short>(LOWORD(lParam)),
+                                         static_cast<short>(HIWORD(lParam))};
+                    ReleaseCapture();
+                    if (MediaHit(*state, point) == pressed) {
+                        const bool playing =
+                            state->media.status == MediaShare::kPlaying;
+                        const LONG play =
+                            state->media.controls & MediaShare::kToggle
+                                ? APPCOMMAND_MEDIA_PLAY_PAUSE
+                            : playing ? APPCOMMAND_MEDIA_PAUSE
+                                      : APPCOMMAND_MEDIA_PLAY;
+                        const LONG commands[] = {
+                            APPCOMMAND_MEDIA_PREVIOUSTRACK, play,
+                            APPCOMMAND_MEDIA_NEXTTRACK,
+                            MediaShare::kNextApplication};
+                        SendMediaCommand(state->media, commands[pressed]);
+                    }
+                }
+                Paint(window, *state);
+                return 0;
+            }
             if (state->dragging) {
                 state->dragging = false;
                 if (message == WM_LBUTTONUP) {
                     ReleaseCapture();
                 }
-                SetTimer(window, kDismissTimer, ActiveTime(), nullptr);
+                SetTimer(window, kDismissTimer, DismissTime(window), nullptr);
                 Paint(window, *state);
             }
             return 0;
@@ -30513,12 +31678,23 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
                 }
                 const int level = state->level;
                 const bool muted = state->muted;
+                const bool media = state->mediaVisible;
                 if (!Refresh(*state)) {
                     Hide(window, *state);
-                } else if (level != state->level || muted != state->muted) {
+                    return 0;
+                }
+                // The media controls follow the session while shown.
+                const bool mediaChanged = RefreshMedia(*state);
+                if (media != state->mediaVisible) {
+                    state->mediaHover = -1;
+                    Place(window, *state);
+                }
+                if (level != state->level || muted != state->muted) {
                     if (state->muted) {
                         CancelDrag(window, *state);
                     }
+                    Paint(window, *state);
+                } else if (mediaChanged) {
                     Paint(window, *state);
                 }
             } else if (wParam == kDismissTimer) {
@@ -30679,6 +31855,7 @@ DWORD WINAPI ThreadProc(void*) {
         g_window.store(nullptr, std::memory_order_release);
         UnsubscribeFromRadio(radio);
         UnregisterForBrightness(state);
+        CloseMedia(state.media);
         if (state.shellHookMessage) {
             DeregisterShellHookWindow(window);
         }
@@ -30869,14 +32046,24 @@ DWORD WINAPI HookThreadProc(void*) {
 } // namespace
 
 BOOL Wh_ModInit() {
+    const bool keyDisplay = Wh_GetIntSetting(L"volume.keyDisplay") != 0;
+    const bool keyDisplayMedia =
+        Wh_GetIntSetting(L"volume.keyDisplayMedia") != 0;
+    // In explorer.exe the mod only passes the media sessions to LogonUI.
+    if (MediaBroker::InExplorer()) {
+        MediaBroker::g_enabled.store(keyDisplay && keyDisplayMedia,
+                                     std::memory_order_relaxed);
+        MediaBroker::Start();
+        return TRUE;
+    }
     g_unloading.store(false, std::memory_order_release);
     ClearKnownXamlThreads();
     g_lateAttachProbeThreadId.store(0, std::memory_order_release);
     g_hotCleanupProbeThreadId.store(0, std::memory_order_release);
     LoadSettings();
     LockScreen::LoadSettings();
-    VolumeOsd::g_enabled.store(Wh_GetIntSetting(L"volume.keyDisplay") != 0,
-                               std::memory_order_relaxed);
+    VolumeOsd::g_enabled.store(keyDisplay, std::memory_order_relaxed);
+    VolumeOsd::g_mediaEnabled.store(keyDisplayMedia, std::memory_order_relaxed);
     PCWSTR volumeSliderSetting =
         Wh_GetStringSetting(L"volume.keyDisplaySlider");
     VolumeOsd::g_windows10Slider.store(
@@ -30968,6 +32155,10 @@ BOOL Wh_ModSettingsChanged(BOOL* bReload) {
 }
 
 void Wh_ModBeforeUninit() {
+    if (MediaBroker::InExplorer()) {
+        MediaBroker::Stop();
+        return;
+    }
     g_unloading.store(true, std::memory_order_release);
     ModLog(L"BeforeUninit: beginning hot-unload-safe teardown");
 
@@ -31021,6 +32212,12 @@ void Wh_ModBeforeUninit() {
 }
 
 void Wh_ModUninit() {
+    if (MediaBroker::InExplorer()) {
+        // Wh_ModBeforeUninit stopped the broker; this is in case it wasn't
+        // called.
+        MediaBroker::Stop();
+        return;
+    }
     StopBrightnessWorker();
     UserStatus::Uninitialize();
     LockScreen::RestoreIdleTimeout();
