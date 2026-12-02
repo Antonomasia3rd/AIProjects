@@ -569,6 +569,16 @@ resolved addresses. Otherwise the Clock flyout fails closed.
     $options:
     - windows81: Windows 8.1
     - windows10: Windows 10
+  - keyDisplayText: windows81
+    $name: Text of the hardware button display
+    $description: >-
+      Windows 8.1, like Windows 10, writes "Autorotate" and "Airplane mode" in 20
+      pt Segoe UI Light and the volume level in 10 pt Segoe UI Symbol. Windows 8
+      used 20 pt Segoe UI Semilight and 9 pt; the rest of its display is the
+      same as 8.1's.
+    $options:
+    - windows81: Windows 8.1
+    - windows8: Windows 8
   - clickAction: launch
     $name: Click action
     $description: >-
@@ -29427,7 +29437,11 @@ namespace VolumeOsd {
 //
 // The volume slider can instead be Windows 10's (1511 and later, whose display
 // is otherwise 8.1's): its markup's "Mute" rule leaves it enabled, and its
-// CDUIHost::OnEvent sets the level, then mutes at 0 and unmutes above it.
+// CDUIHost::OnEvent sets the level, then mutes at 0 and unmutes above it. The
+// text can instead be Windows 8's: its authui writes the panels in 20 pt
+// Segoe UI Semilight and the volume in 9 pt (strings 8823-8825). The rest of
+// 8's display is 8.1's, the icons byte for byte; its high contrast border is
+// transparent in other colour sets, as 8.1's SetBorder only draws it then.
 //
 // The other panels appear when Windows reports what 8.1's flyout listened to:
 // - Brightness: win32k posts SHELLHOOK code 0x37 to the shell hook windows of
@@ -29531,6 +29545,8 @@ constexpr GUID kPowerSource = {
 std::atomic<bool> g_enabled{false};
 // volume.keyDisplaySlider
 std::atomic<bool> g_windows10Slider{false};
+// volume.keyDisplayText
+std::atomic<bool> g_windows8Text{false};
 std::atomic<HWND> g_window{nullptr};
 HANDLE g_thread = nullptr;
 std::atomic<DWORD> g_threadId{0};
@@ -29581,6 +29597,19 @@ struct Font {
 };
 constexpr Font kNumberFont = {L"Segoe UI Symbol", 400, kFontPoints};
 constexpr Font kTextFont = {L"Segoe UI", 300, kTextPoints};
+// Windows 8's authui.dll strings 8825 and 8823/8824.
+constexpr Font kWindows8NumberFont = {L"Segoe UI Symbol", 400, 9};
+constexpr Font kWindows8TextFont = {L"Segoe UI", 350, kTextPoints};
+
+const Font& NumberFont() {
+    return g_windows8Text.load(std::memory_order_relaxed) ? kWindows8NumberFont
+                                                          : kNumberFont;
+}
+
+const Font& TextFont() {
+    return g_windows8Text.load(std::memory_order_relaxed) ? kWindows8TextFont
+                                                          : kTextFont;
+}
 
 enum class Panel { Volume, Brightness, Rotation, Airplane };
 
@@ -30066,7 +30095,7 @@ void Paint(HWND window, const State& state) {
                 swprintf_s(label, L"%d", state.level);
             }
             DrawLabel(dc, pixels, size, state.text, label, ScaleRect(kNumber),
-                      kNumberFont, false);
+                      NumberFont(), false);
         } else if (state.panel == Panel::Brightness) {
             PaintSlider(pixels, size, state, state.brightness, false);
             const RECT box =
@@ -30092,7 +30121,7 @@ void Paint(HWND window, const State& state) {
                 iconRect.left + (iconRect.right - iconRect.left - icon) / 2,
                 iconRect.top + (iconRect.bottom - iconRect.top - icon) / 2);
             DrawLabel(dc, pixels, size, state.text, state.message.c_str(),
-                      textRect, kTextFont, state.rightToLeft);
+                      textRect, TextFont(), state.rightToLeft);
         }
 
         const HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
@@ -30308,7 +30337,7 @@ bool ShowText(HWND window, State& state, Panel panel, UINT text,
     state.message = message;
     state.rightToLeft = RightToLeft();
     SetIcon(state, icons[UseDarkIcons()], Scale(kIconSize));
-    const SIZE textSize = MeasureLabel(state.text, message, kTextFont);
+    const SIZE textSize = MeasureLabel(state.text, message, TextFont());
     state.size = {Scale(kIconBoxWidth) + Scale(kTextPadding.left) +
                       textSize.cx + Scale(kTextPadding.right),
                   std::max<LONG>(Scale(kIconBoxHeight),
@@ -30847,6 +30876,11 @@ BOOL Wh_ModInit() {
         volumeSliderSetting && wcscmp(volumeSliderSetting, L"windows10") == 0,
         std::memory_order_relaxed);
     Wh_FreeStringSetting(volumeSliderSetting);
+    PCWSTR volumeTextSetting = Wh_GetStringSetting(L"volume.keyDisplayText");
+    VolumeOsd::g_windows8Text.store(
+        volumeTextSetting && wcscmp(volumeTextSetting, L"windows8") == 0,
+        std::memory_order_relaxed);
+    Wh_FreeStringSetting(volumeTextSetting);
     ModLog(L"Init");
 
     g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
