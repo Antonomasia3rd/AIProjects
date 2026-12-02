@@ -541,14 +541,24 @@ resolved addresses. Otherwise the Clock flyout fails closed.
       10 and 11 still react to these there, without showing anything. Position,
       size, font, colors, icons, texts, duration and dragging are those of
       Windows 8.1, whose code Windows 10 and 11 don't have any more; the mod
-      draws it itself. As in 8.1, the volume slider is disabled while the sound
-      is muted, dragging it to 0 doesn't mute, and dragging the brightness
-      slider sets the brightness of the current power plan. The media controls
+      draws it itself. As in 8.1, dragging the brightness slider sets the
+      brightness of the current power plan; how the volume slider behaves while
+      the sound is muted is chosen below. The media controls
       and the camera notice that 8.1 also showed are not included. The volume
       display doesn't appear when Windows ignores the volume keys: when
       EnableLogonHIDControls under
       HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Audio is 0, and on Windows
       10 1511 also when it is missing.
+  - keyDisplaySlider: windows81
+    $name: Volume slider of the hardware button display
+    $description: >-
+      Windows 8.1 disables the volume slider while the sound is muted, and
+      dragging it never mutes or unmutes. Windows 10 (1511 and later), whose
+      display otherwise looks like 8.1's, keeps the slider usable while muted:
+      dragging it to 0 mutes, and any other level unmutes.
+    $options:
+    - windows81: Windows 8.1
+    - windows10: Windows 10
   - clickAction: launch
     $name: Click action
     $description: >-
@@ -29395,12 +29405,19 @@ namespace VolumeOsd {
 // of the primary monitor (scaled, mirrored for right-to-left languages), shows
 // the level as a slider and a number, or an X (U+E0A4) when muted, the slider
 // can be dragged but is disabled while muted, it never takes the focus, and it
-// goes away after the time Windows shows notifications for, between 3 and 15
-// seconds, unless the pointer is on it. Dragging to 0 doesn't mute. The
+// starts to fade out 3 seconds before the time Windows shows notifications for
+// ends, counted as at least 5 seconds (2 seconds by default, at most 15),
+// unless the pointer is on it. The fade takes 765 ms: authui lowers the window
+// alpha by 1 every 1000 / 255 ms (_ComputeNotificationDuration, TimerProc).
+// Dragging to 0 doesn't mute. The
 // measures, font and colors are those of authui's UIFILE 8801 and of the
 // TouchSlider in dui70's ImmersiveStyles (Dark). 8.1 drew it with DirectUI;
 // that markup is gone from authui after 1511, so the mod draws the same shapes
 // itself and the text with DirectWrite, as DirectUI's RichText does.
+//
+// The volume slider can instead be Windows 10's (1511 and later, whose display
+// is otherwise 8.1's): its markup's "Mute" rule leaves it enabled, and its
+// CDUIHost::OnEvent sets the level, then mutes at 0 and unmutes above it.
 //
 // The other panels appear when Windows reports what 8.1's flyout listened to:
 // - Brightness: win32k posts SHELLHOOK code 0x37 to the shell hook windows of
@@ -29446,6 +29463,8 @@ constexpr UINT kRadioMessage = WM_APP + 4;
 constexpr UINT_PTR kDismissTimer = 100;
 constexpr UINT_PTR kFadeTimer = 101;
 constexpr UINT_PTR kRefreshTimer = 102;
+// authui fades over 1000 ms in 255 steps of whole milliseconds.
+constexpr UINT kFadeStep = 1000 / 255;
 // SHELLHOOK codes.
 constexpr WPARAM kShellHookRotationLock = 0x32;
 constexpr WPARAM kShellHookBrightness = 0x37;
@@ -29500,6 +29519,8 @@ constexpr GUID kPowerSource = {
     {0xa6, 0xbd, 0xff, 0x34, 0xff, 0x51, 0x65, 0x48}};
 
 std::atomic<bool> g_enabled{false};
+// volume.keyDisplaySlider
+std::atomic<bool> g_windows10Slider{false};
 std::atomic<HWND> g_window{nullptr};
 HANDLE g_thread = nullptr;
 std::atomic<DWORD> g_threadId{0};
@@ -29567,6 +29588,7 @@ struct State {
     SIZE size = {};
     bool rightToLeft = false;
     BYTE alpha = 255;
+    ULONGLONG fadeStart = 0;
     bool hover = false;
     bool dragging = false;
     UINT shellHookMessage = 0;
@@ -30024,7 +30046,9 @@ void Paint(HWND window, const State& state) {
         Fill(pixels, size, {0, 0, size.cx, size.cy},
              ImmersiveColor(L"HardwareClockBackground", 0xF2111111));
         if (state.panel == Panel::Volume) {
-            PaintSlider(pixels, size, state, state.level, state.muted);
+            PaintSlider(pixels, size, state, state.level,
+                        state.muted && !g_windows10Slider.load(
+                                           std::memory_order_relaxed));
             wchar_t label[16];
             if (state.muted) {
                 wcscpy_s(label, L"");
@@ -30075,10 +30099,13 @@ void Paint(HWND window, const State& state) {
     ReleaseDC(nullptr, screen);
 }
 
+// authui's _ComputeNotificationDuration when no media controls are shown.
 UINT ActiveTime() {
-    ULONG seconds = 5;
-    SystemParametersInfoW(SPI_GETMESSAGEDURATION, 0, &seconds, 0);
-    return std::clamp<UINT>(seconds * 1000, 3000, 15000);
+    ULONG seconds = 0;
+    if (!SystemParametersInfoW(SPI_GETMESSAGEDURATION, 0, &seconds, 0)) {
+        return 2000;
+    }
+    return std::min<UINT>(std::max<UINT>(seconds * 1000, 5000) - 3000, 15000);
 }
 
 void Hide(HWND window, State& state) {
@@ -30323,7 +30350,17 @@ void DragTo(HWND window, State& state, int y) {
     if (!Refresh(state)) {
         return;
     }
-    if (state.muted) {
+    if (g_windows10Slider.load(std::memory_order_relaxed)) {
+        // Windows 10 sets the level, then mutes at 0 and unmutes above it;
+        // the mute ends the drag, as RespondToAudioChangeNotification does.
+        const int value = static_cast<int>(level * 100.0f + 0.5f);
+        state.volume->SetMasterVolumeLevelScalar(level, nullptr);
+        state.volume->SetMute(value == 0 ? TRUE : FALSE, nullptr);
+        Refresh(state);
+        if (state.muted) {
+            CancelDrag(window, state);
+        }
+    } else if (state.muted) {
         CancelDrag(window, state);
     } else {
         state.volume->SetMasterVolumeLevelScalar(level, nullptr);
@@ -30334,7 +30371,9 @@ void DragTo(HWND window, State& state, int y) {
 
 bool SliderEnabled(const State& state) {
     return state.panel == Panel::Brightness ||
-           (state.panel == Panel::Volume && !state.muted);
+           (state.panel == Panel::Volume &&
+            (!state.muted ||
+             g_windows10Slider.load(std::memory_order_relaxed)));
 }
 
 LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
@@ -30378,7 +30417,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
             const RECT slider = ScaleRect(kSlider);
             const POINT point = {static_cast<short>(LOWORD(lParam)),
                                  static_cast<short>(HIWORD(lParam))};
-            // Muted, 8.1's volume slider is disabled.
+            // Muted, 8.1's volume slider is disabled; Windows 10's isn't.
             if (SliderEnabled(*state) && PtInRect(&slider, point)) {
                 state->dragging = true;
                 SetCapture(window);
@@ -30439,13 +30478,16 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
             } else if (wParam == kDismissTimer) {
                 if (!state->dragging && !PointerInside(window)) {
                     KillTimer(window, kDismissTimer);
-                    SetTimer(window, kFadeTimer, 15, nullptr);
+                    state->fadeStart = GetTickCount64();
+                    SetTimer(window, kFadeTimer, kFadeStep, nullptr);
                 }
             } else if (wParam == kFadeTimer) {
-                if (state->alpha <= 25) {
+                const ULONGLONG steps =
+                    (GetTickCount64() - state->fadeStart) / kFadeStep;
+                if (steps >= 255) {
                     Hide(window, *state);
                 } else {
-                    state->alpha = static_cast<BYTE>(state->alpha - 25);
+                    state->alpha = static_cast<BYTE>(255 - steps);
                     Paint(window, *state);
                 }
             }
@@ -30789,6 +30831,12 @@ BOOL Wh_ModInit() {
     LockScreen::LoadSettings();
     VolumeOsd::g_enabled.store(Wh_GetIntSetting(L"volume.keyDisplay") != 0,
                                std::memory_order_relaxed);
+    PCWSTR volumeSliderSetting =
+        Wh_GetStringSetting(L"volume.keyDisplaySlider");
+    VolumeOsd::g_windows10Slider.store(
+        volumeSliderSetting && wcscmp(volumeSliderSetting, L"windows10") == 0,
+        std::memory_order_relaxed);
+    Wh_FreeStringSetting(volumeSliderSetting);
     ModLog(L"Init");
 
     g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
