@@ -714,10 +714,12 @@ resolved addresses. Otherwise the Clock flyout fails closed.
       password change, network sign-in and Ctrl+Alt+Del pages; on the sign-in and
       unlock pages Cancel, which returns to the lock screen or ends a remote
       sign-in, or, where Ctrl+Alt+Del is required, Switch user at unlock. It is
-      hidden when there is nothing to do. Alt+B and the keyboard's Back key work
-      too. It presses Windows' own buttons, or asks Windows to return to the lock
-      screen, which Windows 10 1507 and 1511 can't do. The way back to the list
-      of users isn't needed, because Windows 10 and 11 always show that list.
+      hidden when there is nothing to do, also at the unlock of a remote
+      session, which has no lock screen. Alt+B and the keyboard's Back key work
+      too. It presses Windows' own buttons or asks Windows to return to the lock
+      screen; on Windows 10 1507 and 1511 it cancels through LogonUX instead.
+      The way back to the list of users isn't needed, because Windows 10 and 11
+      always show that list.
   $name: Back button
 
 - precisionScrolling:
@@ -28728,7 +28730,9 @@ using winrt::Windows::Foundation::IInspectable;
 //          allowed and the PC is a domain member or has several users.
 // Change password, network sign-in, security options: Cancel.
 // The list of users is always in sight in Windows 10 and 11, so action 2 has
-// nothing left to do there.
+// nothing left to do there. A remote session has no lock screen to go back to
+// in Windows 10 and 11: Cancel at a remote unlock only asks again, so Back is
+// hidden there, as it is in 8.1.
 enum class Choice { None, Cancel, SwitchUser };
 
 struct Context {
@@ -28742,6 +28746,9 @@ struct Context {
 
 constexpr Choice Choose(const Context& context) {
     if (context.unlock) {
+        if (context.remote) {
+            return Choice::None;
+        }
         if (!context.secureAttention) {
             return Choice::Cancel;
         }
@@ -28781,6 +28788,11 @@ struct Binding {
     Context context;
     Controls::Button target{nullptr};
     bool returnToLock = false;
+    // Windows 10 1507 and 1511 have no return-to-lock signal. There Cancel
+    // uses LogonUX's own cancel of the password change, which ends any
+    // credential request with ERROR_CANCELLED (RootViewModel::
+    // _OnChangePasswordCancel doesn't look at the scenario).
+    Input::ICommand cancelCommand{nullptr};
     bool active = true;
 };
 
@@ -28900,6 +28912,7 @@ void Refresh(Binding& binding) {
     }
 
     binding.returnToLock = false;
+    binding.cancelCommand = nullptr;
     binding.target = FirstUsable(binding.cancelButtons, page);
     std::wstring text = ButtonText(binding.target);
     bool changePassword = false;
@@ -28926,8 +28939,19 @@ void Refresh(Binding& binding) {
                     break;
                 case Choice::Cancel:
                     binding.returnToLock = binding.returnToLockAvailable;
-                    text = binding.returnToLock ? CancelText(binding)
-                                                : std::wstring{};
+                    if (!binding.returnToLock) {
+                        binding.cancelCommand =
+                            LogonTypes::Read(request,
+                                             L"OnCancelChangePasswordCommand")
+                                .try_as<Input::ICommand>();
+                        if (binding.cancelCommand &&
+                            !binding.cancelCommand.CanExecute(nullptr)) {
+                            binding.cancelCommand = nullptr;
+                        }
+                    }
+                    text = binding.returnToLock || binding.cancelCommand
+                               ? CancelText(binding)
+                               : std::wstring{};
                     break;
                 case Choice::None:
                     break;
@@ -29068,6 +29092,9 @@ void Activate(Binding& binding) {
         InvokeNative(binding.target);
     } else if (binding.returnToLock) {
         RequestReturnToLock();
+    } else if (binding.cancelCommand) {
+        ModLog(L"Back: cancelling the request through LogonUX");
+        binding.cancelCommand.Execute(nullptr);
     }
 }
 
@@ -29103,6 +29130,7 @@ void Detach(std::shared_ptr<Binding> const& binding) {
     binding->cancelButtons.clear();
     binding->switchButtons.clear();
     binding->target = nullptr;
+    binding->cancelCommand = nullptr;
     binding->button = nullptr;
     binding->toolTip = nullptr;
     binding->layoutOwner = nullptr;
