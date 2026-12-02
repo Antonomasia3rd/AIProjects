@@ -522,16 +522,18 @@ resolved addresses. Otherwise the Clock flyout fails closed.
   - showButton: true
     $name: Show Volume button
   - keyDisplay: false
-    $name: Volume display of Windows 8.1
+    $name: Hardware button display of Windows 8.1
     $description: >-
-      Shows the volume display on the sign-in and password screens when a volume
-      key is pressed, as the LogonUI of Windows 8 and 8.1 did. Windows 10 and 11
-      still react to the keys there, without showing anything. Position, size,
-      font, colors, duration and dragging are those of Windows 8.1, whose code
-      Windows 10 and 11 don't have any more; the mod draws it itself. As in
-      8.1, the slider is disabled while the sound is muted, and dragging it to
-      0 doesn't mute. The media controls that 8.1 showed with it are not
-      included. Nothing is shown when Windows ignores the keys: when
+      Shows the display of Windows 8 and 8.1's LogonUI on the sign-in and
+      password screens when a volume or brightness key is pressed: the volume or
+      brightness slider. Windows 10 and 11 still react to these keys there,
+      without showing anything. Position, size, font, colors, icons, duration
+      and dragging are those of Windows 8.1, whose code Windows 10 and 11 don't
+      have any more; the mod draws it itself. As in 8.1, the volume slider is
+      disabled while the sound is muted, dragging it to 0 doesn't mute, and
+      dragging the brightness slider sets the brightness of the current power
+      plan. The media controls that 8.1 showed with it are not included. The
+      volume display doesn't appear when Windows ignores the volume keys: when
       EnableLogonHIDControls under
       HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Audio is 0, and on Windows
       10 1511 also when it is missing.
@@ -29372,9 +29374,10 @@ void CleanupOnUiThread() {
 
 namespace VolumeOsd {
 
-// The volume display of Windows 8 and 8.1's LogonUI (CHardwareButtonFlyout in
-// authui.dll). Windows 10 1511 still contains it, but only the DirectUI LogonUI
-// frame starts it, and Windows 10 doesn't create that frame any more.
+// The hardware button display of Windows 8 and 8.1's LogonUI
+// (CHardwareButtonFlyout in authui.dll). Windows 10 1511 still contains it,
+// but only the DirectUI LogonUI frame starts it, and Windows 10 doesn't create
+// that frame any more.
 //
 // What is kept of it: it appears for the volume keys, 65 x 140 pixels at 50, 60
 // of the primary monitor (scaled, mirrored for right-to-left languages), shows
@@ -29385,34 +29388,70 @@ namespace VolumeOsd {
 // measures, font and colors are those of authui's UIFILE 8801 and of the
 // TouchSlider in dui70's ImmersiveStyles (Dark). 8.1 drew it with DirectUI;
 // that markup is gone from authui after 1511, so the mod draws the same shapes
-// itself and the number with DirectWrite, as DirectUI's RichText does.
+// itself and the text with DirectWrite, as DirectUI's RichText does.
+//
+// The other panels appear when Windows reports what 8.1's flyout listened to:
+// - Brightness: win32k posts SHELLHOOK code 0x37 to the shell hook windows of
+//   the input desktop when a brightness key is pressed (from
+//   NtUserSetInformationThread; 1511 to 11 24H2 checked). The level is the
+//   power setting GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS, and dragging the
+//   slider writes it to the active power scheme for the power source Windows
+//   last reported, as authui's CBacklightController did. The panel is the
+//   volume one with imageres icon 5411 (16 pixels) below the slider.
+// Icons for high contrast with a white window color are the dark ones, as in
+// 8.1.
 //
 // Not kept: 8.1 also showed it for the media keys, with the playing app's
 // controls (CTransportControlsManager, fed by the lock screen). LogonUI in
 // Windows 10 and 11 has no such source, and the mod doesn't reach into the
-// signed-in user's media sessions.
+// signed-in user's media sessions. The camera privacy panel
+// (CPrivacyUIController) isn't included: its trigger, the stream state of a
+// camera without a light, hasn't been reproduced.
 //
-// LogonUI's window passes the keys to SndVolSSO's AudioHIDProcessAppCommand,
-// which changes the volume. It is export 4 from Windows 8.1 to Windows 11 26H1,
-// and Windows doesn't call it when EnableLogonHIDControls under
+// LogonUI's window passes the volume keys to SndVolSSO's
+// AudioHIDProcessAppCommand, which changes the volume. It is export 4 from
+// Windows 8.1 to Windows 11 26H1, and Windows doesn't call it when
+// EnableLogonHIDControls under
 // HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Audio turns the keys off.
 
 constexpr wchar_t kWindowClass[] = L"Windhawk.LogonUITweaks.VolumeOsd";
 constexpr UINT kShowMessage = WM_APP + 1;
+constexpr UINT kBrightnessMessage = WM_APP + 2;
+constexpr UINT kPowerSourceMessage = WM_APP + 3;
 constexpr UINT_PTR kDismissTimer = 100;
 constexpr UINT_PTR kFadeTimer = 101;
 constexpr UINT_PTR kRefreshTimer = 102;
+// SHELLHOOK codes.
+constexpr WPARAM kShellHookBrightness = 0x37;
 constexpr int kWidth = 65;
 constexpr int kHeight = 140;
 // AudioSliderContainer is 65 x 100 with padding 7,3,0,0; the vertical slider in
 // it is 51 wide with padding 19,16,19,0, and its track is 13 wide with an
-// invisible border of 1.
+// invisible border of 1. BrightnessSliderContainer is the same.
 constexpr RECT kSlider = {7, 3, 58, 100};
 constexpr RECT kTrack = {27, 20, 38, 99};
 constexpr int kThumb = 11;
 // VolumeStatusElement is 65 x 40 with padding 20,7,20,15.
 constexpr RECT kNumber = {20, 107, 45, 125};
 constexpr int kFontPoints = 10;
+// BrightnessIconElement is 65 x 40 with padding 24,7,23,15.
+constexpr RECT kBrightnessIcon = {24, 107, 42, 125};
+constexpr int kBrightnessIconSize = 16;
+
+// imageres.dll icons: {normal, dark}.
+constexpr WORD kBrightnessIcons[2] = {5411, 5412};
+
+// GUID_VIDEO_SUBGROUP, GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS,
+// GUID_ACDC_POWER_SOURCE
+constexpr GUID kVideoSubgroup = {
+    0x7516b95f, 0xf776, 0x4464,
+    {0x8c, 0x53, 0x06, 0x16, 0x7f, 0x40, 0xcc, 0x99}};
+constexpr GUID kVideoBrightness = {
+    0xaded5e82, 0xb909, 0x4619,
+    {0x99, 0x49, 0xf5, 0xd7, 0x1d, 0xac, 0x0b, 0xcb}};
+constexpr GUID kPowerSource = {
+    0x5d3e9a59, 0xe9d5, 0x4b00,
+    {0xa6, 0xbd, 0xff, 0x34, 0xff, 0x51, 0x65, 0x48}};
 
 std::atomic<bool> g_enabled{false};
 std::atomic<HWND> g_window{nullptr};
@@ -29423,6 +29462,30 @@ std::atomic<unsigned> g_callsInFlight{0};
 using AudioHIDProcessAppCommand_t = BOOL(WINAPI*)(UINT);
 AudioHIDProcessAppCommand_t g_processAppCommand = nullptr;
 
+// powrprof.dll, loaded by the display's thread. The off-screen tests put
+// stand-ins here, so that they never change the brightness.
+struct PowerApi {
+    HMODULE module = nullptr;
+    DWORD(WINAPI* registerNotification)(LPCGUID, DWORD, HANDLE,
+                                        PHPOWERNOTIFY) = nullptr;
+    DWORD(WINAPI* unregisterNotification)(HPOWERNOTIFY) = nullptr;
+    DWORD(WINAPI* getActiveScheme)(HKEY, GUID**) = nullptr;
+    DWORD(WINAPI* writeAC)(HKEY, const GUID*, const GUID*, const GUID*,
+                           DWORD) = nullptr;
+    DWORD(WINAPI* writeDC)(HKEY, const GUID*, const GUID*, const GUID*,
+                           DWORD) = nullptr;
+    DWORD(WINAPI* apply)(const GUID*, const GUID*) = nullptr;
+};
+PowerApi g_power;
+
+// DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS
+struct PowerSubscription {
+    ULONG(CALLBACK* callback)(void*, ULONG, void*);
+    void* context;
+};
+constexpr DWORD kDeviceNotifyCallback = 2;
+
+
 // Direct2D and DirectWrite, loaded by the display's thread.
 struct Text {
     HMODULE d2dModule = nullptr;
@@ -29431,14 +29494,32 @@ struct Text {
     winrt::com_ptr<IDWriteFactory> write;
 };
 
+struct Font {
+    const wchar_t* family;
+    int weight;  // DWRITE_FONT_WEIGHT, LOGFONT's lfWeight
+    int points;
+};
+constexpr Font kNumberFont = {L"Segoe UI Symbol", 400, kFontPoints};
+
+enum class Panel { Volume, Brightness };
+
 struct State {
     const Text* text = nullptr;
     winrt::com_ptr<IAudioEndpointVolume> volume;
+    Panel panel = Panel::Volume;
     int level = 0;
     bool muted = false;
+    int brightness = 0;
+    DWORD powerSource = 0;
+    HICON icon = nullptr;
+    bool rightToLeft = false;
     BYTE alpha = 255;
     bool hover = false;
     bool dragging = false;
+    UINT shellHookMessage = 0;
+    HPOWERNOTIFY brightnessNotification = nullptr;
+    HPOWERNOTIFY powerSourceNotification = nullptr;
+    HMODULE icons = nullptr;
 };
 
 UINT SystemDpi() {
@@ -29465,6 +29546,13 @@ RECT ScaleRect(const RECT& rect) {
             Scale(rect.bottom)};
 }
 
+// DirectUI mirrors an element for a right-to-left language.
+RECT Mirror(const RECT& rect, LONG width, bool mirror) {
+    return mirror ? RECT{width - rect.right, rect.top, width - rect.left,
+                         rect.bottom}
+                  : rect;
+}
+
 // 0xAABBGGRR
 DWORD ImmersiveColor(const std::wstring& name, DWORD fallback) {
     using GetColor_t = DWORD(WINAPI*)(UINT, UINT, BOOL, UINT);
@@ -29484,6 +29572,26 @@ DWORD ImmersiveColor(const std::wstring& name, DWORD fallback) {
     return type == MAXUINT ? fallback
                            : getColor(getSet(FALSE, FALSE), type, FALSE, 0);
 }
+
+bool RightToLeft() {
+    DWORD layout = 0;
+    return GetLocaleInfoW(MAKELCID(GetUserDefaultUILanguage(), SORT_DEFAULT),
+                          LOCALE_IREADINGLAYOUT | LOCALE_RETURN_NUMBER,
+                          reinterpret_cast<LPWSTR>(&layout),
+                          sizeof(layout) / sizeof(wchar_t)) &&
+           layout == 1;
+}
+
+// authui's UseDarkIcons.
+bool UseDarkIcons() {
+    HIGHCONTRASTW contrast{};
+    contrast.cbSize = sizeof(contrast);
+    return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast),
+                                 &contrast, 0) &&
+           (contrast.dwFlags & HCF_HIGHCONTRASTON) &&
+           GetSysColor(COLOR_WINDOW) == 0xFFFFFF;
+}
+
 bool Refresh(State& state) {
     if (!state.volume) {
         winrt::com_ptr<IMMDeviceEnumerator> enumerator;
@@ -29579,15 +29687,52 @@ void UnloadText(Text& text) {
     text.writeModule = nullptr;
 }
 
-// DirectUI's RichText, which shows the number in 8.1, is drawn by DirectWrite.
+float FontPixels(const Font& font) {
+    return static_cast<float>(font.points * static_cast<int>(SystemDpi())) /
+           72.0f;
+}
+
+winrt::com_ptr<IDWriteTextFormat> CreateFormat(const Text* text,
+                                               const Font& font,
+                                               bool rightToLeft) {
+    winrt::com_ptr<IDWriteTextFormat> format;
+    if (!text || !text->write ||
+        FAILED(text->write->CreateTextFormat(
+            font.family, nullptr, static_cast<DWRITE_FONT_WEIGHT>(font.weight),
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+            FontPixels(font), L"", format.put())) ||
+        FAILED(format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)) ||
+        FAILED(format->SetParagraphAlignment(
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER)) ||
+        FAILED(format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)) ||
+        FAILED(format->SetReadingDirection(
+            rightToLeft ? DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+                        : DWRITE_READING_DIRECTION_LEFT_TO_RIGHT))) {
+        return nullptr;
+    }
+    return format;
+}
+
+HFONT CreateGdiFont(const Font& font) {
+    LOGFONTW logFont{};
+    logFont.lfHeight = -MulDiv(font.points, static_cast<int>(SystemDpi()), 72);
+    logFont.lfWeight = font.weight;
+    logFont.lfCharSet = DEFAULT_CHARSET;
+    logFont.lfQuality = ANTIALIASED_QUALITY;
+    wcscpy_s(logFont.lfFaceName, font.family);
+    return CreateFontIndirectW(&logFont);
+}
+
+// DirectUI's RichText, which shows the texts in 8.1, is drawn by DirectWrite.
 // Direct2D lays the text out the same way and draws it in shades of gray, as
 // the window has per-pixel alpha.
 bool DrawWithDirectWrite(const Text* text, HDC dc, const SIZE& size,
-                         const RECT& box, const wchar_t* label, float pixels) {
-    if (!text || !text->d2d || !text->write) {
+                         const RECT& box, const wchar_t* label,
+                         const Font& font, bool rightToLeft) {
+    const auto format = CreateFormat(text, font, rightToLeft);
+    if (!format || !text->d2d) {
         return false;
     }
-    winrt::com_ptr<IDWriteTextFormat> format;
     winrt::com_ptr<ID2D1DCRenderTarget> target;
     winrt::com_ptr<ID2D1SolidColorBrush> brush;
     D2D1_RENDER_TARGET_PROPERTIES properties{};
@@ -29599,15 +29744,7 @@ bool DrawWithDirectWrite(const Text* text, HDC dc, const SIZE& size,
     const RECT bounds = {0, 0, size.cx, size.cy};
     const D2D1_COLOR_F black = {0.0f, 0.0f, 0.0f, 1.0f};
     const D2D1_COLOR_F white = {1.0f, 1.0f, 1.0f, 1.0f};
-    if (FAILED(text->write->CreateTextFormat(
-            L"Segoe UI Symbol", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, pixels, L"",
-            format.put())) ||
-        FAILED(format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)) ||
-        FAILED(format->SetParagraphAlignment(
-            DWRITE_PARAGRAPH_ALIGNMENT_CENTER)) ||
-        FAILED(format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)) ||
-        FAILED(text->d2d->CreateDCRenderTarget(&properties, target.put())) ||
+    if (FAILED(text->d2d->CreateDCRenderTarget(&properties, target.put())) ||
         FAILED(target->BindDC(dc, &bounds)) ||
         FAILED(target->CreateSolidColorBrush(&white, nullptr, brush.put()))) {
         return false;
@@ -29626,39 +29763,26 @@ bool DrawWithDirectWrite(const Text* text, HDC dc, const SIZE& size,
 
 // The text is drawn white on black, and that is taken as how much of each pixel
 // it covers.
-void DrawNumber(HDC dc, DWORD* pixels, const SIZE& size, const State& state) {
+void DrawLabel(HDC dc, DWORD* pixels, const SIZE& size, const Text* text,
+               const wchar_t* label, RECT box, const Font& font,
+               bool rightToLeft) {
     DWORD* mask = nullptr;
     const HBITMAP bitmap = CreatePixels(dc, size, &mask);
     if (!bitmap) {
         return;
     }
     const HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
-    wchar_t label[16];
-    if (state.muted) {
-        wcscpy_s(label, L"\uE0A4");
-    } else {
-        swprintf_s(label, L"%d", state.level);
-    }
-    RECT number = ScaleRect(kNumber);
-    const int dpi = static_cast<int>(SystemDpi());
-    if (!DrawWithDirectWrite(state.text, dc, size, number, label,
-                             static_cast<float>(kFontPoints * dpi) / 72.0f)) {
+    if (!DrawWithDirectWrite(text, dc, size, box, label, font, rightToLeft)) {
         // Without Direct2D, GDI draws it.
-        LOGFONTW font{};
-        font.lfHeight = -MulDiv(kFontPoints, dpi, 72);
-        font.lfWeight = FW_NORMAL;
-        font.lfCharSet = DEFAULT_CHARSET;
-        font.lfQuality = ANTIALIASED_QUALITY;
-        wcscpy_s(font.lfFaceName, L"Segoe UI Symbol");
-        const HFONT textFont = CreateFontIndirectW(&font);
-        const HGDIOBJ oldFont = SelectObject(dc, textFont);
+        const HFONT gdiFont = CreateGdiFont(font);
+        const HGDIOBJ oldFont = SelectObject(dc, gdiFont);
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, RGB(255, 255, 255));
-        DrawTextW(dc, label, -1, &number,
+        DrawTextW(dc, label, -1, &box,
                   DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX |
-                      DT_NOCLIP);
+                      DT_NOCLIP | (rightToLeft ? DT_RTLREADING : 0));
         SelectObject(dc, oldFont);
-        DeleteObject(textFont);
+        DeleteObject(gdiFont);
     }
     GdiFlush();
     SelectObject(dc, oldBitmap);
@@ -29683,44 +29807,147 @@ void DrawNumber(HDC dc, DWORD* pixels, const SIZE& size, const State& state) {
     DeleteObject(bitmap);
 }
 
+// The icon is laid over the background with its own transparency.
+void DrawIconPixels(HDC dc, DWORD* pixels, const SIZE& size, HICON icon,
+                    int left, int top) {
+    ICONINFO info{};
+    if (!icon || !GetIconInfo(icon, &info)) {
+        return;
+    }
+    BITMAP bitmap{};
+    if (info.hbmColor &&
+        GetObjectW(info.hbmColor, sizeof(bitmap), &bitmap) ==
+            static_cast<int>(sizeof(bitmap)) &&
+        bitmap.bmWidth > 0 && bitmap.bmHeight > 0) {
+        const int width = bitmap.bmWidth;
+        const int height = bitmap.bmHeight;
+        BITMAPINFO format{};
+        format.bmiHeader.biSize = sizeof(format.bmiHeader);
+        format.bmiHeader.biWidth = width;
+        format.bmiHeader.biHeight = -height;
+        format.bmiHeader.biPlanes = 1;
+        format.bmiHeader.biBitCount = 32;
+        std::vector<DWORD> color(static_cast<size_t>(width) * height);
+        std::vector<DWORD> mask(color.size());
+        const bool haveColor = GetDIBits(dc, info.hbmColor, 0, height,
+                                         color.data(), &format,
+                                         DIB_RGB_COLORS) == height;
+        const bool alpha =
+            std::any_of(color.begin(), color.end(),
+                        [](DWORD pixel) { return (pixel >> 24) != 0; });
+        BITMAPINFO maskFormat = format;
+        const bool haveMask =
+            alpha || (info.hbmMask &&
+                      GetDIBits(dc, info.hbmMask, 0, height, mask.data(),
+                                &maskFormat, DIB_RGB_COLORS) == height);
+        for (int y = 0; haveColor && haveMask && y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                const LONG px = left + x;
+                const LONG py = top + y;
+                if (px < 0 || py < 0 || px >= size.cx || py >= size.cy) {
+                    continue;
+                }
+                const DWORD source = color[static_cast<size_t>(y) * width + x];
+                const DWORD a =
+                    alpha ? source >> 24
+                          : ((mask[static_cast<size_t>(y) * width + x] &
+                              0xFFFFFF) != 0
+                                 ? 0
+                                 : 255);
+                if (!a) {
+                    continue;
+                }
+                DWORD& under = pixels[py * size.cx + px];
+                DWORD result = 0;
+                for (int channel = 0; channel < 4; ++channel) {
+                    const DWORD value =
+                        channel == 3
+                            ? a
+                            : (source >> (channel * 8) & 0xFF) * a / 255;
+                    const DWORD below = under >> (channel * 8) & 0xFF;
+                    result |= std::min<DWORD>(value + below * (255 - a) / 255,
+                                              255)
+                              << (channel * 8);
+                }
+                under = result;
+            }
+        }
+    }
+    if (info.hbmColor) {
+        DeleteObject(info.hbmColor);
+    }
+    if (info.hbmMask) {
+        DeleteObject(info.hbmMask);
+    }
+}
+
+void PaintSlider(DWORD* pixels, const SIZE& size, const State& state,
+                 int level, bool disabled) {
+    // Muted, the slider has its disabled colors.
+    const std::wstring suffix = disabled         ? L"Disabled"
+                                : state.dragging ? L"Pressed"
+                                : state.hover    ? L"Hover"
+                                                 : L"Rest";
+    const std::wstring slider = L"ControlDarkSlider";
+    const RECT track = ScaleRect(kTrack);
+    const int thumb = Scale(kThumb);
+    RECT thumbRect = track;
+    thumbRect.top = track.bottom - thumb -
+                    MulDiv(track.bottom - track.top - thumb,
+                           std::clamp(level, 0, 100), 100);
+    thumbRect.bottom = thumbRect.top + thumb;
+    RECT filled = track;
+    filled.top = thumbRect.bottom;
+    Fill(pixels, size, track,
+         ImmersiveColor(slider + L"TrackBackground" + suffix,
+                        disabled ? 0xFF363636 : 0xFF6A6A6A));
+    Fill(pixels, size, filled,
+         ImmersiveColor(slider + L"TrackFill" + suffix,
+                        disabled ? 0xFF515151 : 0xFFD77800));
+    Fill(pixels, size, thumbRect,
+         ImmersiveColor(slider + L"ThumbBorder" + suffix,
+                        disabled ? 0xFF6A6A6A : 0xFFFFFFFF));
+    InflateRect(&thumbRect, -Scale(1), -Scale(1));
+    Fill(pixels, size, thumbRect,
+         ImmersiveColor(slider + L"Thumb" + suffix,
+                        disabled ? 0xFF6A6A6A : 0xFFFFFFFF));
+}
+
+SIZE PanelSize(const State&) {
+    return {Scale(kWidth), Scale(kHeight)};
+}
+
 void Paint(HWND window, const State& state) {
-    SIZE size = {Scale(kWidth), Scale(kHeight)};
+    SIZE size = PanelSize(state);
+    if (size.cx <= 0 || size.cy <= 0) {
+        return;
+    }
     DWORD* pixels = nullptr;
     const HDC screen = GetDC(nullptr);
     const HDC dc = CreateCompatibleDC(screen);
     const HBITMAP bitmap = dc ? CreatePixels(dc, size, &pixels) : nullptr;
     if (bitmap) {
-        // Muted, the slider has its disabled colors.
-        const std::wstring suffix = state.muted      ? L"Disabled"
-                                    : state.dragging ? L"Pressed"
-                                    : state.hover    ? L"Hover"
-                                                     : L"Rest";
-        const std::wstring slider = L"ControlDarkSlider";
         Fill(pixels, size, {0, 0, size.cx, size.cy},
              ImmersiveColor(L"HardwareClockBackground", 0xF2111111));
-        const RECT track = ScaleRect(kTrack);
-        const int thumb = Scale(kThumb);
-        RECT thumbRect = track;
-        thumbRect.top = track.bottom - thumb -
-                        MulDiv(track.bottom - track.top - thumb,
-                               std::clamp(state.level, 0, 100), 100);
-        thumbRect.bottom = thumbRect.top + thumb;
-        RECT filled = track;
-        filled.top = thumbRect.bottom;
-        Fill(pixels, size, track,
-             ImmersiveColor(slider + L"TrackBackground" + suffix,
-                            state.muted ? 0xFF363636 : 0xFF6A6A6A));
-        Fill(pixels, size, filled,
-             ImmersiveColor(slider + L"TrackFill" + suffix,
-                            state.muted ? 0xFF515151 : 0xFFD77800));
-        Fill(pixels, size, thumbRect,
-             ImmersiveColor(slider + L"ThumbBorder" + suffix,
-                            state.muted ? 0xFF6A6A6A : 0xFFFFFFFF));
-        InflateRect(&thumbRect, -Scale(1), -Scale(1));
-        Fill(pixels, size, thumbRect,
-             ImmersiveColor(slider + L"Thumb" + suffix,
-                            state.muted ? 0xFF6A6A6A : 0xFFFFFFFF));
-        DrawNumber(dc, pixels, size, state);
+        if (state.panel == Panel::Volume) {
+            PaintSlider(pixels, size, state, state.level, state.muted);
+            wchar_t label[16];
+            if (state.muted) {
+                wcscpy_s(label, L"");
+            } else {
+                swprintf_s(label, L"%d", state.level);
+            }
+            DrawLabel(dc, pixels, size, state.text, label, ScaleRect(kNumber),
+                      kNumberFont, false);
+        } else {
+            PaintSlider(pixels, size, state, state.brightness, false);
+            const RECT box =
+                Mirror(ScaleRect(kBrightnessIcon), size.cx, state.rightToLeft);
+            const int icon = Scale(kBrightnessIconSize);
+            DrawIconPixels(dc, pixels, size, state.icon,
+                           box.left + (box.right - box.left - icon) / 2,
+                           box.top + (box.bottom - box.top - icon) / 2);
+        }
 
         const HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
         POINT source{};
@@ -29735,6 +29962,7 @@ void Paint(HWND window, const State& state) {
     }
     ReleaseDC(nullptr, screen);
 }
+
 UINT ActiveTime() {
     ULONG seconds = 5;
     SystemParametersInfoW(SPI_GETMESSAGEDURATION, 0, &seconds, 0);
@@ -29759,29 +29987,155 @@ bool PointerInside(HWND window) {
            PtInRect(&rect, point);
 }
 
+void EndDrag(State& state) {
+    if (state.dragging) {
+        state.dragging = false;
+        ReleaseCapture();
+    }
+}
+
+// Shows the panel in state.panel, in place of the one shown before.
+void ShowPanel(HWND window, State& state) {
+    const SIZE size = PanelSize(state);
+    const int x = state.rightToLeft
+                      ? GetSystemMetrics(SM_CXSCREEN) - Scale(50) - size.cx
+                      : Scale(50);
+    state.alpha = 255;
+    KillTimer(window, kFadeTimer);
+    SetWindowPos(window, HWND_TOPMOST, x, Scale(60), size.cx, size.cy,
+                 SWP_NOACTIVATE);
+    Paint(window, state);
+    ShowWindow(window, SW_SHOWNA);
+    SetTimer(window, kDismissTimer, ActiveTime(), nullptr);
+    if (state.panel == Panel::Volume) {
+        SetTimer(window, kRefreshTimer, 30, nullptr);
+    } else {
+        KillTimer(window, kRefreshTimer);
+    }
+}
+
+// The volume keys.
 void Show(HWND window, State& state) {
     if (!Refresh(state)) {
         return;
     }
-    const bool rightToLeft = [] {
-        DWORD layout = 0;
-        return GetLocaleInfoW(MAKELCID(GetUserDefaultUILanguage(), SORT_DEFAULT),
-                              LOCALE_IREADINGLAYOUT | LOCALE_RETURN_NUMBER,
-                              reinterpret_cast<LPWSTR>(&layout),
-                              sizeof(layout) / sizeof(wchar_t)) &&
-               layout == 1;
-    }();
-    const int x = rightToLeft
-                      ? GetSystemMetrics(SM_CXSCREEN) - Scale(50 + kWidth)
-                      : Scale(50);
-    state.alpha = 255;
-    KillTimer(window, kFadeTimer);
-    SetWindowPos(window, HWND_TOPMOST, x, Scale(60), Scale(kWidth),
-                 Scale(kHeight), SWP_NOACTIVATE);
-    Paint(window, state);
-    ShowWindow(window, SW_SHOWNA);
-    SetTimer(window, kDismissTimer, ActiveTime(), nullptr);
-    SetTimer(window, kRefreshTimer, 30, nullptr);
+    if (state.panel != Panel::Volume) {
+        EndDrag(state);
+        state.hover = false;
+    }
+    state.panel = Panel::Volume;
+    state.rightToLeft = RightToLeft();
+    ShowPanel(window, state);
+}
+
+void SetIcon(State& state, WORD id, int size) {
+    if (state.icon) {
+        DestroyIcon(state.icon);
+        state.icon = nullptr;
+    }
+    if (!state.icons) {
+        state.icons = LoadLibraryExW(
+            L"imageres.dll", nullptr,
+            LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE |
+                LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+    if (!state.icons) {
+        return;
+    }
+    // authui used LoadIconWithScaleDown, which LogonUI's common controls 6
+    // have.
+    using LoadIconWithScaleDown_t =
+        HRESULT(WINAPI*)(HINSTANCE, PCWSTR, int, int, HICON*);
+    const HMODULE controls = GetModuleHandleW(L"comctl32.dll");
+    const auto loadIcon = reinterpret_cast<LoadIconWithScaleDown_t>(
+        controls ? GetProcAddress(controls, "LoadIconWithScaleDown") : nullptr);
+    if (!loadIcon || FAILED(loadIcon(state.icons, MAKEINTRESOURCEW(id), size,
+                                     size, &state.icon))) {
+        state.icon = static_cast<HICON>(LoadImageW(
+            state.icons, MAKEINTRESOURCEW(id), IMAGE_ICON, size, size, 0));
+    }
+}
+
+ULONG CALLBACK PowerSettingCallback(void*, ULONG type, void* data) {
+    g_callsInFlight.fetch_add(1, std::memory_order_acq_rel);
+    const auto* setting = static_cast<const POWERBROADCAST_SETTING*>(data);
+    const HWND window = g_window.load(std::memory_order_acquire);
+    if (type == PBT_POWERSETTINGCHANGE && setting && window &&
+        setting->DataLength >= sizeof(DWORD)) {
+        DWORD value = 0;
+        memcpy(&value, setting->Data, sizeof(value));
+        if (setting->PowerSetting == kVideoBrightness) {
+            PostMessageW(window, kBrightnessMessage, value, 0);
+        } else if (setting->PowerSetting == kPowerSource) {
+            PostMessageW(window, kPowerSourceMessage, value, 0);
+        }
+    }
+    g_callsInFlight.fetch_sub(1, std::memory_order_acq_rel);
+    return ERROR_SUCCESS;
+}
+
+PowerSubscription g_powerSubscription = {PowerSettingCallback, nullptr};
+
+// authui's RegisterForBrightnessChangeNotifications, at the first brightness
+// key. Windows reports the current values right away.
+void RegisterForBrightness(State& state) {
+    if (state.brightnessNotification || !g_power.registerNotification) {
+        return;
+    }
+    if (g_power.registerNotification(&kVideoBrightness, kDeviceNotifyCallback,
+                                     &g_powerSubscription,
+                                     &state.brightnessNotification) !=
+        ERROR_SUCCESS) {
+        state.brightnessNotification = nullptr;
+        ModLog(L"Hardware button display: couldn't follow the brightness");
+        return;
+    }
+    if (g_power.registerNotification(&kPowerSource, kDeviceNotifyCallback,
+                                     &g_powerSubscription,
+                                     &state.powerSourceNotification) !=
+        ERROR_SUCCESS) {
+        state.powerSourceNotification = nullptr;
+    }
+}
+
+void UnregisterForBrightness(State& state) {
+    for (HPOWERNOTIFY* notification :
+         {&state.brightnessNotification, &state.powerSourceNotification}) {
+        if (*notification && g_power.unregisterNotification) {
+            g_power.unregisterNotification(*notification);
+        }
+        *notification = nullptr;
+    }
+}
+
+// authui's CBacklightController::SetBrightness.
+void SetBrightness(const State& state, int level) {
+    GUID* scheme = nullptr;
+    if (!g_power.getActiveScheme || !g_power.writeAC || !g_power.writeDC ||
+        !g_power.apply ||
+        g_power.getActiveScheme(nullptr, &scheme) != ERROR_SUCCESS) {
+        return;
+    }
+    const auto write = state.powerSource == 0 ? g_power.writeAC
+                                              : g_power.writeDC;
+    if (write(nullptr, scheme, &kVideoSubgroup, &kVideoBrightness,
+              static_cast<DWORD>(level)) == ERROR_SUCCESS) {
+        g_power.apply(&kVideoSubgroup, &kVideoBrightness);
+    }
+    LocalFree(scheme);
+}
+
+void ShowBrightness(HWND window, State& state) {
+    RegisterForBrightness(state);
+    if (state.panel != Panel::Brightness) {
+        EndDrag(state);
+        state.hover = false;
+    }
+    state.panel = Panel::Brightness;
+    state.rightToLeft = RightToLeft();
+    SetIcon(state, kBrightnessIcons[UseDarkIcons()],
+            Scale(kBrightnessIconSize));
+    ShowPanel(window, state);
 }
 
 // What 8.1 does when the sound is muted during a drag.
@@ -29802,6 +30156,15 @@ void DragTo(HWND window, State& state, int y) {
     const float level = std::clamp(
         static_cast<float>(bottom - y) / static_cast<float>(bottom - top), 0.0f,
         1.0f);
+    if (state.panel == Panel::Brightness) {
+        const int value = static_cast<int>(level * 100.0f + 0.5f);
+        if (value != state.brightness) {
+            state.brightness = value;
+            SetBrightness(state, value);
+        }
+        Paint(window, state);
+        return;
+    }
     if (!Refresh(state)) {
         return;
     }
@@ -29814,6 +30177,11 @@ void DragTo(HWND window, State& state, int y) {
     Paint(window, state);
 }
 
+bool SliderEnabled(const State& state) {
+    return state.panel == Panel::Brightness ||
+           (state.panel == Panel::Volume && !state.muted);
+}
+
 LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
                             LPARAM lParam) {
     auto* state =
@@ -29821,9 +30189,24 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
     if (!state) {
         return DefWindowProcW(window, message, wParam, lParam);
     }
+    if (state->shellHookMessage && message == state->shellHookMessage) {
+        if (wParam == kShellHookBrightness) {
+            ShowBrightness(window, *state);
+        }
+        return 0;
+    }
     switch (message) {
         case kShowMessage:
             Show(window, *state);
+            return 0;
+        case kBrightnessMessage:
+            state->brightness = static_cast<int>(std::min<WPARAM>(wParam, 100));
+            if (state->panel == Panel::Brightness && IsWindowVisible(window)) {
+                Paint(window, *state);
+            }
+            return 0;
+        case kPowerSourceMessage:
+            state->powerSource = static_cast<DWORD>(wParam);
             return 0;
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;
@@ -29831,8 +30214,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
             const RECT slider = ScaleRect(kSlider);
             const POINT point = {static_cast<short>(LOWORD(lParam)),
                                  static_cast<short>(HIWORD(lParam))};
-            // Muted, 8.1's slider is disabled.
-            if (!state->muted && PtInRect(&slider, point)) {
+            // Muted, 8.1's volume slider is disabled.
+            if (SliderEnabled(*state) && PtInRect(&slider, point)) {
                 state->dragging = true;
                 SetCapture(window);
                 DragTo(window, *state, point.y);
@@ -29874,6 +30257,10 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
             return 0;
         case WM_TIMER:
             if (wParam == kRefreshTimer) {
+                if (state->panel != Panel::Volume) {
+                    KillTimer(window, kRefreshTimer);
+                    return 0;
+                }
                 const int level = state->level;
                 const bool muted = state->muted;
                 if (!Refresh(*state)) {
@@ -29902,6 +30289,40 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
     return DefWindowProcW(window, message, wParam, lParam);
 }
 
+// Returns whether it loaded powrprof itself.
+bool LoadPowerApi() {
+    if (g_power.registerNotification) {
+        return false;
+    }
+    PowerApi api;
+    api.module =
+        LoadLibraryExW(L"powrprof.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!api.module) {
+        return false;
+    }
+    const auto get = [&](auto& function, const char* name) {
+        function =
+            reinterpret_cast<std::remove_reference_t<decltype(function)>>(
+                GetProcAddress(api.module, name));
+    };
+    get(api.registerNotification, "PowerSettingRegisterNotification");
+    get(api.unregisterNotification, "PowerSettingUnregisterNotification");
+    get(api.getActiveScheme, "PowerGetActiveScheme");
+    get(api.writeAC, "PowerWriteACValueIndex");
+    get(api.writeDC, "PowerWriteDCValueIndex");
+    get(api.apply, "PowerApplySettingChanges");
+    g_power = api;
+    return true;
+}
+
+void UnloadPowerApi() {
+    const HMODULE module = g_power.module;
+    g_power = {};
+    if (module) {
+        FreeLibrary(module);
+    }
+}
+
 DWORD WINAPI ThreadProc(void*) {
     const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const HINSTANCE instance = GetModuleHandleW(nullptr);
@@ -29913,6 +30334,7 @@ DWORD WINAPI ThreadProc(void*) {
     windowClass.lpszClassName = kWindowClass;
     Text text;
     LoadText(text);
+    const bool ownPower = LoadPowerApi();
     State state;
     state.text = &text;
     HWND window = nullptr;
@@ -29926,12 +30348,24 @@ DWORD WINAPI ThreadProc(void*) {
         SetWindowLongPtrW(window, GWLP_USERDATA,
                           reinterpret_cast<LONG_PTR>(&state));
         g_window.store(window, std::memory_order_release);
+        // 8.1's flyout learned of the brightness keys as a shell hook window.
+        state.shellHookMessage = RegisterWindowMessageW(L"SHELLHOOK");
+        if (!state.shellHookMessage || !RegisterShellHookWindow(window)) {
+            state.shellHookMessage = 0;
+            ModLog(L"Hardware button display: couldn't register for the "
+                   L"brightness keys: %lu",
+                   GetLastError());
+        }
         MSG message;
         while (GetMessageW(&message, nullptr, 0, 0) > 0) {
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
         g_window.store(nullptr, std::memory_order_release);
+        UnregisterForBrightness(state);
+        if (state.shellHookMessage) {
+            DeregisterShellHookWindow(window);
+        }
         SetWindowLongPtrW(window, GWLP_USERDATA, 0);
         DestroyWindow(window);
     } else {
@@ -29940,6 +30374,15 @@ DWORD WINAPI ThreadProc(void*) {
     }
     state.volume = nullptr;
     state.text = nullptr;
+    if (state.icon) {
+        DestroyIcon(state.icon);
+    }
+    if (state.icons) {
+        FreeLibrary(state.icons);
+    }
+    if (ownPower) {
+        UnloadPowerApi();
+    }
     UnloadText(text);
     UnregisterClassW(kWindowClass, instance);
     if (SUCCEEDED(com)) {
@@ -29974,8 +30417,8 @@ void Start() {
         !Wh_SetFunctionHook(
             target, reinterpret_cast<void*>(AudioHIDProcessAppCommand_Hook),
             reinterpret_cast<void**>(&g_processAppCommand))) {
+        // The other panels don't need it.
         ModLog(L"Volume display: couldn't hook SndVolSSO's volume key function");
-        return;
     }
     DWORD threadId = 0;
     g_thread = CreateThread(nullptr, 0, ThreadProc, nullptr, 0, &threadId);
@@ -29996,7 +30439,8 @@ void Stop() {
     g_thread = nullptr;
 }
 
-// Once Windhawk has taken the hook away.
+// Once Windhawk has taken the hook away, and the display's thread has stopped
+// the brightness notifications.
 void WaitForCalls() {
     while (g_callsInFlight.load(std::memory_order_acquire) != 0) {
         Sleep(10);
