@@ -75,12 +75,16 @@ Findings:
   global, so the icon would describe a battery nobody queried; the Windows 10
   images on the allow-list were never checked for null. The function now
   returns early and the native icon stays.
-- **L2, open (feature gap).** The Battery override is allow-listed for
+- **L2, fixed in the source December 1 (feature gap); untested.** The Battery
+  override was allow-listed for
   `0x769BF73F/0x19D000`, `0x5F17E325/0xF000` and `0xD4F9AE16/0x1E000`. This
   machine's BatMeter is `0x2CCB22F8/0x1F000`, so setting the Battery DLL path
   here does nothing. The earlier summary said unknown images keep native art
   but did not say the user's own Windows is one of them. Enabling it needs the
   image-list builder at RVA `0x5100` checked for resource ids 351-362 first.
+  `c9f2826` replaces the three identities with a check of BatMeter's own
+  bitmap table, which is there exactly once in 59 of 59 BatMeter images from
+  1507 to 26H1.
 - **L3, fixed in the source November 22 (low); not installed.**
   `LoadImageW_Hook` called `GetModuleHandleW("BatMeter.dll")` on every
   `LoadImageW` call in LogonUI. It now reads `g_batMeterModule`, which the
