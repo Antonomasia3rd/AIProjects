@@ -2,9 +2,8 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Configurable LogonUI controls, resource-based icon themes, and user-list tweaks
-// @version         0.1.0-alpha5n
-// @author          Vivo GKB
-// @github          https://github.com/pancakes.v2027
+// @version         0.1.0-alpha5o
+// @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
 // @architecture    amd64
@@ -16,6 +15,16 @@
 // ==WindhawkModReadme==
 /*
 # LogonUI Tweaks
+
+## alpha5o
+
+The media controls now appear. alpha5n's LogonUI couldn't confirm that the
+shared media was the signed-in user's: asking Windows for the user's token
+needs a privilege that winlogon removes from LogonUI. It now looks the user up
+by name. Under the lock app the volume display is Windows' own; the hardware
+button display, media controls included, shows on the password screen, and on
+the lock screen with "Use LogonUI's lock screen instead of the lock app".
+Checked off-screen only.
 
 ## alpha5n
 
@@ -606,9 +615,10 @@ resolved addresses. Otherwise the Clock flyout fails closed.
       previous, play or pause and next buttons, and the media keys show the
       display and control that app; the arrow on the right switches to the next
       app. LogonUI can't see the user's media apps, so for this the mod also
-      runs in the user's explorer.exe, which passes them on. They appear when
-      the user's session is locked, not on a sign-in screen where no one is
-      signed in yet.
+      runs in the user's explorer.exe, which passes them on. They appear on the
+      password screen of a locked session (and on LogonUI's own lock screen),
+      not under the lock app, whose volume display is Windows' own, and not on
+      a sign-in screen where no one is signed in yet.
   - clickAction: launch
     $name: Click action
     $description: >-
@@ -30773,9 +30783,60 @@ void PaintSlider(DWORD* pixels, const SIZE& size, const State& state,
                         disabled ? 0xFF6A6A6A : 0xFFFFFFFF));
 }
 
+// The SID of the session's user, found once. LogonUI can't ask for the user's
+// token: winlogon removes SeTcbPrivilege, which WTSQueryUserToken needs, from
+// the token it starts LogonUI with (with 12 other privileges, in WinMain). The
+// user name Windows keeps for the session needs no privilege.
+bool SessionUserSid(std::vector<BYTE>& sid) {
+    // Only the display's thread asks.
+    static std::vector<BYTE> found;
+    if (found.empty()) {
+        DWORD session = 0;
+        LPWSTR user = nullptr;
+        LPWSTR domain = nullptr;
+        DWORD bytes = 0;
+        std::wstring account;
+        if (ProcessIdToSessionId(GetCurrentProcessId(), &session) &&
+            WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session,
+                                        WTSUserName, &user, &bytes) &&
+            WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session,
+                                        WTSDomainName, &domain, &bytes) &&
+            user[0]) {
+            account = domain[0] ? std::wstring(domain) + L"\\" + user
+                                : std::wstring(user);
+        }
+        if (user) {
+            WTSFreeMemory(user);
+        }
+        if (domain) {
+            WTSFreeMemory(domain);
+        }
+        // No one is signed in to the session.
+        if (account.empty()) {
+            return false;
+        }
+        DWORD sidSize = 0;
+        DWORD domainSize = 0;
+        SID_NAME_USE use = SidTypeUnknown;
+        LookupAccountNameW(nullptr, account.c_str(), nullptr, &sidSize, nullptr,
+                           &domainSize, &use);
+        std::vector<BYTE> lookedUp(sidSize);
+        std::wstring referenced(domainSize, L'\0');
+        if (!sidSize ||
+            !LookupAccountNameW(nullptr, account.c_str(), lookedUp.data(),
+                                &sidSize, referenced.data(), &domainSize,
+                                &use) ||
+            use != SidTypeUser) {
+            return false;
+        }
+        found = std::move(lookedUp);
+    }
+    sid = found;
+    return true;
+}
+
 // Whether the section is the session user's, whose explorer.exe runs the
-// broker. LogonUI, as SYSTEM, gets the user's token; the off-screen test runs
-// as that user.
+// broker.
 bool OwnedBySessionUser(HANDLE object) {
     PSID owner = nullptr;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -30784,24 +30845,26 @@ bool OwnedBySessionUser(HANDLE object) {
                         &descriptor) != ERROR_SUCCESS) {
         return false;
     }
-    DWORD session = 0;
-    HANDLE token = nullptr;
-    ProcessIdToSessionId(GetCurrentProcessId(), &session);
-    if (!WTSQueryUserToken(session, &token)) {
-        token = nullptr;
-        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token);
-    }
-    BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
-    DWORD size = 0;
-    const bool same =
-        token &&
-        GetTokenInformation(token, TokenUser, buffer, sizeof(buffer), &size) &&
-        EqualSid(reinterpret_cast<TOKEN_USER*>(buffer)->User.Sid, owner);
-    if (token) {
-        CloseHandle(token);
-    }
+    std::vector<BYTE> user;
+    const bool same = SessionUserSid(user) && EqualSid(user.data(), owner);
     LocalFree(descriptor);
     return same;
+}
+
+// Says in the diagnostics log, once, why the media controls can't be shown.
+void ReportMedia(int problem, DWORD error) {
+    static int reported = 0;
+    if (problem == reported) {
+        return;
+    }
+    reported = problem;
+    if (problem == 1) {
+        ModLog(L"Media controls: no media from explorer.exe (%lu)", error);
+    } else if (problem == 2) {
+        ModLog(L"Media controls: the shared media isn't the session user's");
+    } else if (problem == 3) {
+        ModLog(L"Media controls: couldn't map the shared media (%lu)", error);
+    }
 }
 
 void CloseMedia(Media& media) {
@@ -30818,17 +30881,22 @@ void CloseMedia(Media& media) {
 // copied and checked, as it comes from the user's session.
 bool ReadMedia(Media& media) {
     if (!media.view) {
+        const bool enabled = g_mediaEnabled.load(std::memory_order_relaxed);
         const HANDLE section =
-            g_mediaEnabled.load(std::memory_order_relaxed)
-                ? OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE | READ_CONTROL,
-                                   FALSE, MediaShare::kSectionName)
-                : nullptr;
-        auto* view =
-            section && OwnedBySessionUser(section)
-                ? static_cast<MediaShare::Section*>(MapViewOfFile(
-                      section, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0,
-                      sizeof(MediaShare::Section)))
-                : nullptr;
+            enabled ? OpenFileMappingW(
+                          FILE_MAP_READ | FILE_MAP_WRITE | READ_CONTROL, FALSE,
+                          MediaShare::kSectionName)
+                    : nullptr;
+        const DWORD openError = section ? 0 : GetLastError();
+        const bool owned = section && OwnedBySessionUser(section);
+        auto* view = owned ? static_cast<MediaShare::Section*>(MapViewOfFile(
+                                 section, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0,
+                                 sizeof(MediaShare::Section)))
+                           : nullptr;
+        if (enabled) {
+            ReportMedia(!section ? 1 : !owned ? 2 : !view ? 3 : 0,
+                        !section ? openError : GetLastError());
+        }
         if (!view) {
             if (section) {
                 CloseHandle(section);
