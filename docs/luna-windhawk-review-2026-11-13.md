@@ -111,10 +111,10 @@ Findings:
 - **L7, the volume display of 8.1.** `d73f384`, `9aa2249`: the measures,
   colors, timing and dragging of 8.1's `CHardwareButtonFlyout`; the number is
   drawn with DirectWrite, as DirectUI's RichText does; the slider is disabled
-  while muted and 0 doesn't mute. Not reproduced: 8.1 also showed it for the
-  media keys with the playing app's controls, and LogonUI in 10 and 11 has no
-  source for those (see L9). The user's test of alpha5i on a real LogonUI
-  showed the volume display, without media controls (December 2). On alpha5k
+  while muted and 0 doesn't mute. 8.1 also showed it for the media keys with
+  the playing app's controls; for those see L9. The user's test of alpha5i on
+  a real LogonUI showed the volume display, without media controls (December
+  2). On alpha5k
   the user saw the fade start too late and run too fast: the timing was not
   8.1's. `27133c6` uses authui's: `_ComputeNotificationDuration` (at least 5
   s of notification duration, less 3 s, at most 15 s; 2 s by default) and a
@@ -161,8 +161,22 @@ Findings:
   user, also with cloaking) gets 0x80070424 from
   `GlobalSystemMediaTransportControlsSessionManager::RequestAsync`, because the
   API looks for the caller's own per-user Now Playing Session Manager service
-  (`NPSMSvc_*`); as the user it lists the sessions. Media controls would need
-  a broker in the user's session again, as in 8.1.
+  (`NPSMSvc_*`); as the user it lists the sessions. So `f849f94` (alpha5n,
+  `volume.keyDisplayMedia`, on) also runs the mod in the user's explorer.exe:
+  it follows the current SMTC session (or the one 8.1's "Next application"
+  arrow chose) and publishes title, artist, status, buttons and album art as
+  pixels (at most 256 x 256) in a section owned by the user, open to SYSTEM and
+  the user only; LogonUI copies and checks it and sends commands back. Layout
+  from 8.1's UIFILE 8801 (`tcStyles`); Windows 8 had the controls too, with
+  other markup (no switcher, other padding), not offered. The user's alpha5n
+  showed no media controls: LogonUI checked the section's owner against
+  `WTSQueryUserToken`, which needs SeTcbPrivilege, and winlogon's WinMain
+  removes it, with 12 other privileges, from the token it starts LogonUI with.
+  `eb88249` (alpha5o) looks the session's user up by name instead; a probe as
+  SYSTEM with those privileges removed reads the installed broker's section.
+  Off-screen test xt5: 77 checks, its broker against a media session of the
+  test itself. Untested: nothing in a real LogonUI yet, nor the media keys'
+  path to the display's shell hook window.
 - **L10, lock screen settings.** `26b2c92`, `8a2bacc`: password screen
   transition, idle seconds (winlogon's `IdleTimeout`), LogonUI's own lock
   screen (slot 2 `WluirDisplayLocked` fails) and "Keep on the lock screen"
