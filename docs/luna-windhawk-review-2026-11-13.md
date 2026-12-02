@@ -123,7 +123,14 @@ Findings:
   choices by Windows version: `volume.keyDisplaySlider`, 8.1's slider
   (default) or Windows 10's, which 1511's authui and 1809's twinui share:
   enabled while muted (the markup's "Mute" rule) and `SetMute(level == 0)`
-  after each move.
+  after each move. `533d231` (alpha5m) adds `volume.keyDisplayText`, 8.1's
+  text (default, also Windows 10's) or Windows 8's: 8.0's authui (9200, from
+  the user's DVD) writes the panels in 20 pt Segoe UI Semilight and the
+  volume in 9 pt. Otherwise 8.0's display matches what the mod shows of
+  8.1's, timing, airplane callback, drag and the imageres icons (byte for
+  byte, also on 25H2) included. Open: 8.0 and 8.1 draw a 2 px border in
+  high contrast (8.0's markup in `ControlHighContrastBTNTEXT`, transparent
+  otherwise; 8.1's `SetBorder`), which the mod doesn't.
 - **L8, open (user test).** On the user's 1511 no volume display appeared.
   1511's `CXamlHostWindow::_EnsureInitializeAudioHIDIfNecessary` passes the
   keys to SndVolSSO only when `EnableLogonHIDControls` reads non-zero, and a
