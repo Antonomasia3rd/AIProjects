@@ -526,15 +526,16 @@ resolved addresses. Otherwise the Clock flyout fails closed.
     $description: >-
       Shows the display of Windows 8 and 8.1's LogonUI on the sign-in and
       password screens when a volume or brightness key or the rotation lock
-      button is pressed: the volume or brightness slider, or "Autorotate on" or
-      "off". Windows 10 and 11 still react to these keys there, without showing
-      anything. Position, size, font, colors, icons, texts, duration and
-      dragging are those of Windows 8.1, whose code Windows 10 and 11 don't
-      have any more; the mod draws it itself. As in 8.1, the volume slider is
-      disabled while the sound is muted, dragging it to 0 doesn't mute, and
-      dragging the brightness slider sets the brightness of the current power
-      plan. The media controls that 8.1 showed with it are not included. The
-      volume display doesn't appear when Windows ignores the volume keys: when
+      button is pressed, or airplane mode changes: the volume or brightness
+      slider, "Autorotate on" or "off", or "Airplane mode on" or "off". Windows
+      10 and 11 still react to these there, without showing anything. Position,
+      size, font, colors, icons, texts, duration and dragging are those of
+      Windows 8.1, whose code Windows 10 and 11 don't have any more; the mod
+      draws it itself. As in 8.1, the volume slider is disabled while the sound
+      is muted, dragging it to 0 doesn't mute, and dragging the brightness
+      slider sets the brightness of the current power plan. The media controls
+      and the camera notice that 8.1 also showed are not included. The volume
+      display doesn't appear when Windows ignores the volume keys: when
       EnableLogonHIDControls under
       HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Audio is 0, and on Windows
       10 1511 also when it is missing.
@@ -29403,7 +29404,11 @@ namespace VolumeOsd {
 //   (CRotationMgr::RotationLockTogglePressed). GetAutoRotationState chooses
 //   "Autorotate on" or "Autorotate off"; in any other state nothing is shown,
 //   as in 8.1.
-// This panel is a 36 pixel imageres icon (5402-5405) in a 56 x 60 box with
+// - Airplane mode: 8.1's authui subscribed to the WNF state
+//   WNF_SRC_SYSTEM_RADIO_CHANGED, whose 12 bytes the Radio Management API still
+//   publishes on Windows 10 and 11 (1511's authui no longer listened). As in
+//   8.1, a change is shown only when its third value is set.
+// These panels are a 36 pixel imageres icon (5402-5409) in a 56 x 60 box with
 // padding 20,12,0,12 and the text beside it in 20 pt Segoe UI Light with
 // padding 20,12,20,14. The texts are 8.1's; twinui.dll keeps them under the
 // same numbers from Windows 10 to 11 24H2, and without them no panel is shown.
@@ -29427,12 +29432,16 @@ constexpr wchar_t kWindowClass[] = L"Windhawk.LogonUITweaks.VolumeOsd";
 constexpr UINT kShowMessage = WM_APP + 1;
 constexpr UINT kBrightnessMessage = WM_APP + 2;
 constexpr UINT kPowerSourceMessage = WM_APP + 3;
+constexpr UINT kRadioMessage = WM_APP + 4;
 constexpr UINT_PTR kDismissTimer = 100;
 constexpr UINT_PTR kFadeTimer = 101;
 constexpr UINT_PTR kRefreshTimer = 102;
 // SHELLHOOK codes.
 constexpr WPARAM kShellHookRotationLock = 0x32;
 constexpr WPARAM kShellHookBrightness = 0x37;
+// The states authui's ShowFlyout took for airplane mode.
+constexpr WPARAM kAirplaneOn = 3;
+constexpr WPARAM kAirplaneOff = 4;
 constexpr int kWidth = 65;
 constexpr int kHeight = 140;
 // AudioSliderContainer is 65 x 100 with padding 7,3,0,0; the vertical slider in
@@ -29458,10 +29467,16 @@ constexpr int kTextPoints = 20;
 // twinui.dll strings (authui.dll's numbers in 8.1).
 constexpr UINT kAutorotateOnText = 8805;
 constexpr UINT kAutorotateOffText = 8806;
+constexpr UINT kAirplaneOnText = 8821;
+constexpr UINT kAirplaneOffText = 8822;
 // imageres.dll icons: {normal, dark}.
 constexpr WORD kBrightnessIcons[2] = {5411, 5412};
 constexpr WORD kAutorotateOnIcons[2] = {5402, 5404};
 constexpr WORD kAutorotateOffIcons[2] = {5403, 5405};
+constexpr WORD kAirplaneOnIcons[2] = {5406, 5408};
+constexpr WORD kAirplaneOffIcons[2] = {5407, 5409};
+// WNF_SRC_SYSTEM_RADIO_CHANGED
+constexpr ULONGLONG kRadioChangedState = 0x41851C3EA3BC0875;
 // GUID_VIDEO_SUBGROUP, GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS,
 // GUID_ACDC_POWER_SOURCE
 constexpr GUID kVideoSubgroup = {
@@ -29507,6 +29522,8 @@ struct PowerSubscription {
 };
 constexpr DWORD kDeviceNotifyCallback = 2;
 
+using WnfCallback_t = LONG(NTAPI*)(ULONGLONG, ULONG, const void*, void*,
+                                   const void*, ULONG);
 
 // Direct2D and DirectWrite, loaded by the display's thread.
 struct Text {
@@ -29524,7 +29541,7 @@ struct Font {
 constexpr Font kNumberFont = {L"Segoe UI Symbol", 400, kFontPoints};
 constexpr Font kTextFont = {L"Segoe UI", 300, kTextPoints};
 
-enum class Panel { Volume, Brightness, Rotation };
+enum class Panel { Volume, Brightness, Rotation, Airplane };
 
 struct State {
     const Text* text = nullptr;
@@ -29536,7 +29553,7 @@ struct State {
     DWORD powerSource = 0;
     std::wstring message;
     HICON icon = nullptr;
-    // Of the rotation lock panel.
+    // Of the rotation and airplane panels.
     SIZE size = {};
     bool rightToLeft = false;
     BYTE alpha = 255;
@@ -30223,7 +30240,7 @@ void ShowBrightness(HWND window, State& state) {
     ShowPanel(window, state);
 }
 
-// The rotation lock panel.
+// The rotation lock and airplane mode panels.
 bool ShowText(HWND window, State& state, Panel panel, UINT text,
               const WORD (&icons)[2]) {
     if (!state.strings) {
@@ -30338,6 +30355,13 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
         case kPowerSourceMessage:
             state->powerSource = static_cast<DWORD>(wParam);
             return 0;
+        case kRadioMessage: {
+            const bool on = wParam == kAirplaneOn;
+            ShowText(window, *state, Panel::Airplane,
+                     on ? kAirplaneOnText : kAirplaneOffText,
+                     on ? kAirplaneOnIcons : kAirplaneOffIcons);
+            return 0;
+        }
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;
         case WM_LBUTTONDOWN: {
@@ -30420,6 +30444,66 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
     return DefWindowProcW(window, message, wParam, lParam);
 }
 
+// What authui's s_RadioChangeCallback did with the 12 bytes: the first value
+// says whether the radios are on, and only a change with the third value set
+// is shown.
+LONG NTAPI RadioChangeCallback(ULONGLONG, ULONG, const void*, void*,
+                               const void* buffer, ULONG length) {
+    g_callsInFlight.fetch_add(1, std::memory_order_acq_rel);
+    ULONG data[3] = {};
+    const HWND window = g_window.load(std::memory_order_acquire);
+    if (window && buffer && length == sizeof(data)) {
+        memcpy(data, buffer, sizeof(data));
+        if (data[2]) {
+            PostMessageW(window, kRadioMessage,
+                         data[0] ? kAirplaneOff : kAirplaneOn, 0);
+        }
+    }
+    g_callsInFlight.fetch_sub(1, std::memory_order_acq_rel);
+    return 0;
+}
+
+LONG NTAPI IgnoreWnfData(ULONGLONG, ULONG, const void*, void*, const void*,
+                         ULONG) {
+    return 0;
+}
+
+// From the current change on, as authui subscribed.
+void* SubscribeToRadio() {
+    using Query_t = LONG(NTAPI*)(ULONG*, ULONGLONG, WnfCallback_t, void*,
+                                 const void*);
+    using Subscribe_t = LONG(NTAPI*)(void**, ULONGLONG, ULONG, WnfCallback_t,
+                                     void*, const void*, ULONG, ULONG);
+    const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    const auto query = reinterpret_cast<Query_t>(
+        ntdll ? GetProcAddress(ntdll, "RtlQueryWnfStateData") : nullptr);
+    const auto subscribe = reinterpret_cast<Subscribe_t>(
+        ntdll ? GetProcAddress(ntdll, "RtlSubscribeWnfStateChangeNotification")
+              : nullptr);
+    ULONG changeStamp = 0;
+    void* subscription = nullptr;
+    if (!query || !subscribe ||
+        query(&changeStamp, kRadioChangedState, IgnoreWnfData, nullptr,
+              nullptr) < 0 ||
+        subscribe(&subscription, kRadioChangedState, changeStamp,
+                  RadioChangeCallback, nullptr, nullptr, 0, 0) < 0) {
+        ModLog(L"Hardware button display: couldn't follow airplane mode");
+        return nullptr;
+    }
+    return subscription;
+}
+
+void UnsubscribeFromRadio(void* subscription) {
+    using Unsubscribe_t = LONG(NTAPI*)(void*);
+    const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    const auto unsubscribe = reinterpret_cast<Unsubscribe_t>(
+        ntdll ? GetProcAddress(ntdll, "RtlUnsubscribeWnfStateChangeNotification")
+              : nullptr);
+    if (subscription && unsubscribe) {
+        unsubscribe(subscription);
+    }
+}
+
 // Returns whether it loaded powrprof itself.
 bool LoadPowerApi() {
     if (g_power.registerNotification) {
@@ -30488,12 +30572,14 @@ DWORD WINAPI ThreadProc(void*) {
                    L"brightness and rotation lock keys: %lu",
                    GetLastError());
         }
+        void* radio = SubscribeToRadio();
         MSG message;
         while (GetMessageW(&message, nullptr, 0, 0) > 0) {
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
         g_window.store(nullptr, std::memory_order_release);
+        UnsubscribeFromRadio(radio);
         UnregisterForBrightness(state);
         if (state.shellHookMessage) {
             DeregisterShellHookWindow(window);
@@ -30574,7 +30660,7 @@ void Stop() {
 }
 
 // Once Windhawk has taken the hook away, and the display's thread has stopped
-// the brightness notifications.
+// the brightness and airplane mode notifications.
 void WaitForCalls() {
     while (g_callsInFlight.load(std::memory_order_acquire) != 0) {
         Sleep(10);
