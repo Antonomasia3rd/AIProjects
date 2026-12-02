@@ -1718,10 +1718,12 @@ std::atomic<BatteryFlyoutResolveState> g_batteryFlyoutResolveState{
 HANDLE g_batteryResolverThread = nullptr;
 HANDLE g_batteryNotificationThread = nullptr;
 std::atomic<HWND> g_batteryUiBridgeWindow{nullptr};
-winrt::weak_ref<Controls::TextBlock> g_batteryPercentText;
+// Globals that hold XAML or LogonUX objects are never destroyed: at exit their
+// DLLs have already shut down when this one's destructors would run.
+[[clang::no_destroy]] winrt::weak_ref<Controls::TextBlock> g_batteryPercentText;
 SRWLOCK g_batteryIconTargetsLock = SRWLOCK_INIT;
-winrt::weak_ref<Controls::Image> g_legacyBatteryIconImage;
-winrt::weak_ref<Controls::Image> g_nativeBatteryIconImage;
+[[clang::no_destroy]] winrt::weak_ref<Controls::Image> g_legacyBatteryIconImage;
+[[clang::no_destroy]] winrt::weak_ref<Controls::Image> g_nativeBatteryIconImage;
 std::atomic<UINT> g_batteryIconPixelSize{32};
 std::atomic<bool> g_launchPowerCplHookInstalled{false};
 std::atomic<bool> g_advancedPowerDialogActive{false};
@@ -10937,28 +10939,40 @@ struct ThreadTypes {
 };
 
 SRWLOCK g_threadTypesLock = SRWLOCK_INIT;
-std::vector<std::shared_ptr<ThreadTypes>> g_threadTypes;
+[[clang::no_destroy]] std::vector<std::shared_ptr<ThreadTypes>> g_threadTypes;
+
+// The first DllGetActivationFactory call for a class caches the new factory in
+// a slot that Windows.UI.Logon's module releases when the DLL detaches, and
+// hands the caller that same reference instead of one of its own. Releasing it
+// left the slot pointing at a freed object, and LogonUI crashed as it exited.
+// The reference is therefore kept for the life of the process.
+void* ProviderFactory() {
+    static void* const factory = [] {
+        HMODULE module = GetModuleHandleW(kTargetModule);
+        using GetFactory_t = HRESULT(WINAPI*)(void* classId, void** factory);
+        auto getFactory = module
+            ? reinterpret_cast<GetFactory_t>(
+                  GetProcAddress(module, "DllGetActivationFactory"))
+            : nullptr;
+        const winrt::hstring className(
+            L"LogonUX.logonux_XamlTypeInfo.XamlMetaDataProvider");
+        void* result = nullptr;
+        if (!getFactory ||
+            FAILED(getFactory(winrt::get_abi(className), &result))) {
+            result = nullptr;
+        }
+        return result;
+    }();
+    return factory;
+}
 
 Markup::IXamlMetadataProvider CreateProvider() {
-    HMODULE module = GetModuleHandleW(kTargetModule);
-    using GetFactory_t = HRESULT(WINAPI*)(void* classId, void** factory);
-    auto getFactory = module
-        ? reinterpret_cast<GetFactory_t>(
-              GetProcAddress(module, "DllGetActivationFactory"))
-        : nullptr;
-    if (!getFactory) {
+    void* const raw = ProviderFactory();
+    if (!raw) {
         return nullptr;
     }
-
-    const winrt::hstring className(
-        L"LogonUX.logonux_XamlTypeInfo.XamlMetaDataProvider");
     winrt::Windows::Foundation::IActivationFactory factory{nullptr};
-    if (FAILED(getFactory(
-            winrt::get_abi(className),
-            reinterpret_cast<void**>(winrt::put_abi(factory)))) ||
-        !factory) {
-        return nullptr;
-    }
+    winrt::copy_from_abi(factory, raw);
     return factory.ActivateInstance<Markup::IXamlMetadataProvider>();
 }
 
@@ -11730,7 +11744,8 @@ struct InjectionSession {
 };
 
 SRWLOCK g_injectionSessionsLock = SRWLOCK_INIT;
-std::vector<std::shared_ptr<InjectionSession>> g_injectionSessions;
+[[clang::no_destroy]] std::vector<std::shared_ptr<InjectionSession>>
+    g_injectionSessions;
 
 void TrackInjectionSession(
         std::shared_ptr<InjectionSession> const& session) {
@@ -12316,7 +12331,8 @@ struct XamlCaptureWaitState {
 };
 
 SRWLOCK g_xamlCaptureWaitLock = SRWLOCK_INIT;
-std::shared_ptr<XamlCaptureWaitState> g_xamlCaptureWaitState;
+[[clang::no_destroy]] std::shared_ptr<XamlCaptureWaitState>
+    g_xamlCaptureWaitState;
 
 [[maybe_unused]] void StopXamlCaptureWait(std::shared_ptr<XamlCaptureWaitState> const& state) {
     if (!state) {
@@ -12895,7 +12911,7 @@ struct LayoutRetryRegistration {
 };
 
 SRWLOCK g_layoutRetryRegistrationsLock = SRWLOCK_INIT;
-std::vector<std::shared_ptr<LayoutRetryRegistration>>
+[[clang::no_destroy]] std::vector<std::shared_ptr<LayoutRetryRegistration>>
     g_layoutRetryRegistrations;
 
 void TrackLayoutRetryRegistration(
@@ -16337,7 +16353,7 @@ struct InitialLayoutRetryRegistration {
 };
 
 SRWLOCK g_initialLayoutRetriesLock = SRWLOCK_INIT;
-std::vector<std::shared_ptr<InitialLayoutRetryRegistration>>
+[[clang::no_destroy]] std::vector<std::shared_ptr<InitialLayoutRetryRegistration>>
     g_initialLayoutRetries;
 
 // Diagnostic-only alpha5d identity comparisons. These record numeric COM
@@ -16411,7 +16427,7 @@ struct PresenterDataContextRegistration {
 };
 
 SRWLOCK g_presenterDataContextLock = SRWLOCK_INIT;
-std::vector<std::shared_ptr<PresenterDataContextRegistration>>
+[[clang::no_destroy]] std::vector<std::shared_ptr<PresenterDataContextRegistration>>
     g_presenterDataContextRegistrations;
 
 // Diagnostic-only WinRT INotifyPropertyChanged subscriptions. These are
@@ -16442,7 +16458,7 @@ struct VmPropertyProbeRegistration {
     USHORT correlationProtocol = 0xFFFF;
 };
 SRWLOCK g_vmPropertyProbeLock = SRWLOCK_INIT;
-std::vector<std::shared_ptr<VmPropertyProbeRegistration>>
+[[clang::no_destroy]] std::vector<std::shared_ptr<VmPropertyProbeRegistration>>
     g_vmPropertyProbeRegistrations;
 
 std::atomic<HHOOK> g_uiRendezvousHook{nullptr};
@@ -16560,10 +16576,10 @@ struct TransientStatusRootRegistration {
 };
 
 SRWLOCK g_transientStatusObserverLock = SRWLOCK_INIT;
-std::vector<std::shared_ptr<TransientStatusTextObserverRegistration>>
+[[clang::no_destroy]] std::vector<std::shared_ptr<TransientStatusTextObserverRegistration>>
     g_transientStatusTextObservers;
 SRWLOCK g_transientStatusRootLock = SRWLOCK_INIT;
-std::vector<std::shared_ptr<TransientStatusRootRegistration>>
+[[clang::no_destroy]] std::vector<std::shared_ptr<TransientStatusRootRegistration>>
     g_transientStatusRootRegistrations;
 
 // The bridge publication, console UI write, and XAML CompositionTarget.Rendering
@@ -16581,7 +16597,7 @@ struct TransientRenderProbeRegistration {
     unsigned sampledFrames = 0;
 };
 SRWLOCK g_transientRenderProbeLock = SRWLOCK_INIT;
-std::vector<std::shared_ptr<TransientRenderProbeRegistration>>
+[[clang::no_destroy]] std::vector<std::shared_ptr<TransientRenderProbeRegistration>>
     g_transientRenderProbes;
 std::atomic<ULONGLONG> g_renderWriterSerial{0};
 std::atomic<ULONGLONG> g_renderWriterTick{0};
