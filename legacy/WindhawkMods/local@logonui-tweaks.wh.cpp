@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Configurable LogonUI controls, resource-based icon themes, and user-list tweaks
-// @version         0.1.0-alpha5r
+// @version         0.1.0-alpha5s
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -15,6 +15,20 @@
 // ==WindhawkModReadme==
 /*
 # LogonUI Tweaks
+
+## alpha5s
+
+New, not Windows behaviour, off by default: Windows' own Switch user button
+can be shown with the list of users on the unlock page
+(backButton.showSwitchUser). Windows 10 and 11 show it only while that list is
+hidden. With it, Back can return to the lock screen while this button switches
+users (8.1's Back led to the list of users when there were others). The
+rotation lock and airplane mode panels of the hardware button display are as
+wide as Windows' (10 pixels wider at 100 %): DirectUI's text keeps room for
+overhanging glyphs on both sides. The readme and settings no longer say that
+the user list, the Battery icon or the Clock flyout work only on certain
+builds: since alpha5i they read what they need from Windows' own code on every
+build from 1507 to 26H1 (see Compatibility). Checked offline only.
 
 ## alpha5r
 
@@ -106,8 +120,7 @@ every build, and the Clock isn't cut off on Windows 10. New, all off by default:
 the Back button of Windows 8.1, the volume display of Windows 8.1, and the
 Lock screen settings (password screen transition, idle time,
 LogonUI's own lock screen instead of the lock app, the user list on the lock
-screen). Checked offline only, untested on a real LogonUI. Where the text below
-still speaks of build limits for the user list, Battery or Clock, this replaces it.
+screen). Checked offline only, untested on a real LogonUI.
 
 ## alpha5h source candidate
 
@@ -124,8 +137,8 @@ alpha5f source remains a separate baseline.
 
 Adds configurable native-style tweaks to Windows LogonUI while keeping the
 underlying behavior as close to Windows itself as practical. The original
-Battery/Volume/Clock system-control module is joined by an independently fail-closed
-user-list status module.
+Battery/Volume/Clock system-control module is joined by a user-list status
+module.
 
 ## Features
 
@@ -199,7 +212,7 @@ user-list status module.
   validated unchanged results may be reused when exact COM identity overlap
   has been proven within the current lifecycle generation. No timers, new
   hooks or native Windows control mutation are introduced; off by default.
-- On the validated Windows 11 25H2 build, exact transient LogonUX status text
+- Exact transient LogonUX status text
   (such as `Welcome`, `Preparing Windows`, and `Please wait for ...`) is
   observed read-only from the native `StatusMessage` TextBlock and bridged
   across LogonUI processes by WTS session ID. While a live native transient is
@@ -264,10 +277,10 @@ user-list status module.
   classic battery flyout, or no action).
 - Optional Clock button with taskbar-style locale-formatted time + short date; seconds/date are configurable.
 - Clock left-click uses the genuine legacy CTrayClock/ClockFlyoutWindow
-  backend through timedate.cpl's own COM class factory. A harvested x64
-  timedate.cpl/PDB corpus supplies tested fast paths across Windows 10/11;
-  unknown builds are accepted only when Windhawk symbols uniquely resolve the
-  same CTrayClock ShowFlyout/HideFlyout ABI and the live COM vtable matches.
+  backend through timedate.cpl's own COM class factory. CTrayClock's
+  ShowFlyout/HideFlyout are read from timedate.cpl's own code; a harvested
+  table of known images and Windhawk symbols only stand in where that fails,
+  and the live COM vtable must match.
 - Mouse-wheel and precision-touchpad two-finger scrolling over the Battery
   button to adjust internal-display brightness. The WMI backend matches
   `WmiMonitorBrightness` and `WmiMonitorBrightnessMethods` by `InstanceName`
@@ -279,10 +292,9 @@ user-list status module.
   Network sign-in, Disconnect, Network, Accessibility, and Power controls.
 - Optional resource-based icon sources for the Battery and Volume controls.
   Battery can use Windows 8.1 bitmap strips from `BatMeter.dll` (resources
-  351-366). The currently loaded, PDB-checked BatMeter image maps live battery
-  state to those strips. The Battery override is enabled only for exact
-  Windows 10 1809, Windows 10 2004/22H2, and 26100.8117 PE identities that
-  were validated offline; other builds keep their native Battery icon.
+  351-366). The currently loaded BatMeter image maps live battery state to
+  those strips wherever it has its usual bitmap table, which every x64 build
+  from Windows 10 1507 to 11 26H1 has; otherwise the native Battery icon stays.
   Volume can use icon groups 120-125 from a user-supplied `SndVolSSO.dll` or
   `.mun`. Supplied DLLs are read as resources and their code is not executed.
   Reverse engineering the mounted Windows 8.1 AuthUI resources shows that its
@@ -367,57 +379,34 @@ moving the first valid control to the end.
 
 ## Compatibility
 
-The intended support floor is **Windows 10 1809 (17763) and newer**. Older
-Windows releases use substantially different LogonUX/XAML implementations and
-aren't supported by the structural SystemProvider resolver.
+Windows 10 1507 (10240) to Windows 11 26H1 (28000), x64. The mod has no list
+of builds; the OS build and UBR are only logged. Where it needs details of
+Windows' private code, it reads them from the loaded images themselves. These
+readers were run offline on every x64 image that Winbindex lists and
+Microsoft's symbol server has, and agree with the PDBs:
 
-The **system-controls** feature set keeps that compatibility policy. The new
-**user-list status** feature currently has a stricter private-ABI gate and is
-validated only for the supplied Windows 11 25H2 build 26200.6584
-(`Windows.UI.Logon.dll` timestamp `0xF49AD882`, SizeOfImage `0x00402000`). On
-other builds it fails closed without disabling Battery/Volume or native-button
-features.
+- SystemProvider hook (`Windows.UI.Logon.dll`): one match on 266 of 266.
+- Classic Clock flyout (`timedate.cpl`): 71 of 71. A table of known images
+  and Windhawk symbols only stand in where the reader fails, and the live COM
+  object's vtable must match.
+- Classic Battery flyout (`stobject.dll`): 132 of 132. Symbols only stand in
+  where the reader fails.
+- Battery resource DLL (`BatMeter.dll`): its bitmap table is there exactly
+  once in 59 of 59.
+- User list: every property it reads is in all 266 `Windows.UI.Logon.dll`
+  images. The user row's layout was compared on Windows 10 1511, 1809 and
+  22H2 and Windows 11 22H2, 24H2 and 25H2; a row of another shape is left as
+  Windows draws it.
 
-The mod has no Windows-build allowlist. SystemProvider hook discovery always
-validates the actual loaded AMD64 image using the unique structural resolver,
-with matching symbols as a fallback. OS build and UBR are diagnostic only.
-Other internal features retain their independent image/ABI validation policies.
-An unresolved feature fails closed instead of guessing an address.
+A feature whose reader finds nothing stays off and says so in the log; the
+others keep working. The media controls of the hardware button display need
+Windows 10 1809 or later, which brought the API for media sessions.
 
-**End-to-end runtime-tested builds:**
-
-- Windows 10 1809 / build 17763.2114
-- Windows 10 22H2 / build 19045.7725
-- Windows 11 25H2 / build 26200.6584
-- Windows 11 25H2 / build 26200.9445
-
-The final hot-load/hot-unload lifecycle was additionally stress-tested on
-Windows 10 22H2 with a persistent LogonUI process, including rapid repeated
+**Run on a real LogonUI** (earlier alphas): Windows 10 1511, 1809
+(17763.2114) and 22H2 (19045.7725), Windows 11 25H2 (26200.6584 and
+26200.9445). The hot-load/hot-unload lifecycle was stress-tested on Windows 10
+22H2 with a persistent LogonUI process, including rapid repeated
 enable/disable cycles and the language/IME selector's nested UI state.
-
-**Offline structurally validated implementation families:**
-
-- 17763
-- 18362
-- 19041
-- 22000
-- 22621
-- 26100
-
-For the classic Battery flyout, unknown `stobject.dll` builds first use a
-symbol-free structural resolver that recognizes Windows' own BatMeterFlyout,
-BATTERY_STATE, and Power Options relationships; symbols are only a fallback if
-that validation fails. The SystemProvider resolver validates a unique x64
-runtime-function start and implementation shape before hooking.
-
-The genuine classic Clock flyout is backed by a harvested x64
-`timedate.cpl`/public-PDB corpus. 110 PDB-backed images independently confirmed
-an unchanged `CTrayClock::ShowFlyout(HWND, const RECT*)` ABI and stable COM
-vtable slots 3/4 for ShowFlyout/HideFlyout, spanning Windows 10 10240 through
-modern Windows 11 images in the corpus. Known image identities use validated
-RVA fast paths; unknown images are accepted only when Windhawk symbols resolve
-the same methods uniquely and the live COM object's vtable matches those
-resolved addresses. Otherwise the Clock flyout fails closed.
 
 
 ## Notes
@@ -786,8 +775,9 @@ resolved addresses. Otherwise the Clock flyout fails closed.
     $name: Click action
     $description: >-
       Classic flyout invokes Windows' own legacy CTrayClock/ClockFlyoutWindow
-      backend from timedate.cpl. Tested timedate.cpl builds use validated
-      corpus fast paths; unknown builds can fall back to matching symbols.
+      backend from timedate.cpl. Its ShowFlyout and HideFlyout are read from
+      timedate.cpl's own code; a table of known images and matching symbols
+      only stand in where that fails.
       The live CTrayClock vtable is always validated before private methods are
       called. The full Date and Time Control Panel remains an explicit
       alternative because LogonUI is privileged and that dialog exposes
@@ -847,6 +837,17 @@ resolved addresses. Otherwise the Clock flyout fails closed.
       screen; on Windows 10 1507 and 1511 it cancels through LogonUX instead.
       The way back to the list of users isn't needed, because Windows 10 and 11
       always show that list.
+  - showSwitchUser: false
+    $name: Show Windows' Switch user button with the list of users (not Windows behaviour)
+    $description: >-
+      Windows 10 and 11 have a Switch user button of their own under the list
+      of users, but show it only while that list is hidden. This shows it on
+      the unlock page together with the list, so Back can return to the lock
+      screen while this button switches users (Windows 8.1's Back led to the
+      list of users when there were others). A click does what Windows' own
+      button does, including Windows' warning on low-memory PCs, where the
+      signed-in user has to sign out first. It works without the Back button
+      too.
   $name: Back button
 
 - precisionScrolling:
@@ -882,11 +883,11 @@ resolved addresses. Otherwise the Clock flyout fails closed.
     $name: Battery icon resource DLL
     $description: >-
       Optional path to a Windows 8.1 BatMeter.dll with bitmap strips 351-366.
-      For exact BatMeter PE identities validated against matching PDBs, the
-      mod redirects current BatMeter resource loads to this file and uses the
+      Where the current BatMeter.dll has its usual bitmap table (every x64
+      build from Windows 10 1507 to 11 26H1 has exactly one), the mod
+      redirects current BatMeter resource loads to this file and uses the
       current GetBatteryImmersiveIcon helper to select the live battery state.
-      The supported target identities are Windows 10 1809, 19041/19045, and
-      BatMeter 10.0.26100.8117. Other images keep their native Battery icon.
+      Otherwise the native Battery icon stays.
       Environment variables such as %ProgramData% are expanded. The supplied
       DLL is loaded as a data resource; its code is not executed.
   - volumeResourceFilePath: ''
@@ -1034,9 +1035,10 @@ resolved addresses. Otherwise the Clock flyout fails closed.
   - enabled: true
     $name: Enable user-list status tweaks
     $description: >-
-      Enables the independently fail-closed user-list module. If the private
-      Windows.UI.Logon UserViewModel ABI isn't validated on this Windows build,
-      this module disables itself while the system-control tweaks keep working.
+      Enables the user-list module. It reads Windows' own user list by property
+      name, and every Windows 10 and 11 build from 1507 to 26H1 has the
+      properties it reads. If a build lacks one, the module turns itself off and
+      the log names the property, while the other tweaks keep working.
   - showStatus: true
     $name: Show status for signed-in users
     $description: >-
@@ -1045,9 +1047,8 @@ resolved addresses. Otherwise the Clock flyout fails closed.
   - showNativeTransientStatus: false
     $name: Mirror native transient messages into user rows (non-native)
     $description: >-
-      Optional non-native live enhancement (off by default). On the currently
-      validated Windows 11 build, temporarily prefer the exact
-      LogonUX StatusMessage text Windows is already displaying (for example
+      Optional non-native live enhancement (off by default). Temporarily prefer
+      the exact LogonUX StatusMessage text Windows is already displaying (for example
       Welcome, Preparing Windows, Please wait for a service, or any other text
       Windows supplies there). The observer is read-only and uses a cross-process
       session bridge; it does
@@ -1523,6 +1524,12 @@ std::vector<DWORD> SnapshotThreads();
 }
 
 namespace LockScreen {
+void AttachToPage(Controls::UserControl const& systemProvider);
+void CleanupOnUiThread();
+std::vector<DWORD> SnapshotThreads();
+}
+
+namespace SwitchUser {
 void AttachToPage(Controls::UserControl const& systemProvider);
 void CleanupOnUiThread();
 std::vector<DWORD> SnapshotThreads();
@@ -13539,6 +13546,7 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         }
 
         LockScreen::AttachToPage(userControl);
+        SwitchUser::AttachToPage(userControl);
 
         auto root = userControl.Content().try_as<FrameworkElement>();
         if (!root) {
@@ -15661,6 +15669,7 @@ void HotCleanupOnUiThread() {
     SweepOrphanInjectedVisualsOnCurrentXamlThread();
     LockScreen::CleanupOnUiThread();
     BackButton::CleanupOnUiThread();
+    SwitchUser::CleanupOnUiThread();
 
     // The bridge window is thread-affine. Destroy it only from its owning
     // thread; RequestHotCleanupOnUiThread explicitly includes that thread.
@@ -15795,6 +15804,9 @@ std::vector<HotCleanupTarget> CollectHotCleanupTargets() {
         AddHotCleanupTarget(&targets, threadId, nullptr, true);
     }
     for (DWORD threadId : BackButton::SnapshotThreads()) {
+        AddHotCleanupTarget(&targets, threadId, nullptr, true);
+    }
+    for (DWORD threadId : SwitchUser::SnapshotThreads()) {
         AddHotCleanupTarget(&targets, threadId, nullptr, true);
     }
     if (DWORD captureThreadId = GetOutstandingXamlCaptureThreadId()) {
@@ -15999,8 +16011,8 @@ bool RequestHotCleanupOnUiThread() {
 // User-list status / remote-session module
 // Derived from the validated LogonUI Remote Status Restore Lab v0.18.2a.
 // It deliberately reuses the shared SystemProvider::_OnLoaded hook instead of
-// installing a second hook on the same Windows.UI.Logon target. The private
-// UserViewModel ABI remains independently fail-closed.
+// installing a second hook on the same Windows.UI.Logon target. It reads the
+// view models by property name and stays off where a build lacks one.
 // -----------------------------------------------------------------------------
 namespace UserStatus {
 
@@ -27779,7 +27791,7 @@ void OnSystemProviderLoaded(void* sender) {
     EnsureTransientFastUiBridgeWindow();
 
     // The native transient observer uses only safe XAML projection. Attach it
-    // even if the build-specific UserViewModel ABI worker hasn't completed yet.
+    // even if the check of this build's view-model properties hasn't run yet.
     AttachTransientStatusFromSystemProviderSender(
         sender);
 
@@ -27815,7 +27827,7 @@ BOOL Initialize() {
     LoadSettings();
 
     if (!g_enabled.load(std::memory_order_acquire)) {
-        ProbeLog(L"disabled by setting; private UserViewModel ABI will not be touched");
+        ProbeLog(L"disabled by setting; Windows' user list will not be read");
         return TRUE;
     }
 
@@ -29520,6 +29532,273 @@ void CleanupOnUiThread() {
 
 } // namespace BackButton
 
+// Windows 10 and 11 have a Switch user button of their own under the list of
+// users: LogonUX.SwitchUserWarningUserControl and the button in it from 1809, a
+// plain button on 1511. Their visibility is bound to RequestCredentialsViewModel
+// .SwitchButtonVisibility, which is false while that list is shown. Not Windows
+// behaviour, off by default: show them on the unlock page together with the
+// list. A click runs LogonUX's own OnSwitchUserClick: Windows' sign-out warning
+// where RequestCredentialsViewModel.IsLowMemoryDevice is true, otherwise
+// RequestCredentialEntryViewModel::SwitchUser.
+namespace SwitchUser {
+
+constexpr wchar_t kPageClass[] = L"LogonUX.RequestCredentialUserControl";
+
+// [switchuser-xaml begin]
+constexpr wchar_t kVisibilityPath[] =
+    L"RequestCredentialsViewModel.SwitchButtonVisibility";
+
+struct Shown {
+    winrt::weak_ref<FrameworkElement> element;
+    Data::Binding binding{nullptr};
+};
+
+struct Page {
+    DWORD threadId = 0;
+    void* identity = nullptr;
+    winrt::weak_ref<Controls::UserControl> control;
+    Data::INotifyPropertyChanged root{nullptr};
+    winrt::event_token rootChanged{};
+    FrameworkElement layoutOwner{nullptr};
+    winrt::event_token layoutUpdated{};
+    // Windows' elements while they are shown, with the bindings they had.
+    std::vector<Shown> shown;
+    ULONGLONG nextSearch = 0;
+    bool unlock = false;
+    bool remote = false;
+    bool active = true;
+};
+
+std::atomic<bool> g_enabled{false};
+SRWLOCK g_pagesLock = SRWLOCK_INIT;
+// Holds XAML objects, so it must not be destroyed when the process exits.
+[[clang::no_destroy]] std::vector<std::shared_ptr<Page>> g_pages;
+
+void LoadSettings() {
+    g_enabled.store(Wh_GetIntSetting(L"backButton.showSwitchUser") != 0,
+                    std::memory_order_relaxed);
+}
+
+std::vector<std::shared_ptr<Page>> SnapshotPages() {
+    AcquireSRWLockShared(&g_pagesLock);
+    auto pages = g_pages;
+    ReleaseSRWLockShared(&g_pagesLock);
+    return pages;
+}
+
+std::vector<DWORD> SnapshotThreads() {
+    std::vector<DWORD> threads;
+    for (const auto& page : SnapshotPages()) {
+        if (std::find(threads.begin(), threads.end(), page->threadId) ==
+            threads.end()) {
+            threads.push_back(page->threadId);
+        }
+    }
+    return threads;
+}
+
+void Collect(Page& page, DependencyObject const& parent) {
+    const int count = Media::VisualTreeHelper::GetChildrenCount(parent);
+    for (int i = 0; i < count; ++i) {
+        const auto child = Media::VisualTreeHelper::GetChild(parent, i);
+        if (const auto element = child.try_as<FrameworkElement>()) {
+            const auto expression =
+                element.GetBindingExpression(UIElement::VisibilityProperty());
+            const auto binding =
+                expression ? expression.ParentBinding() : nullptr;
+            const auto path = binding ? binding.Path() : nullptr;
+            if (path && path.Path() == kVisibilityPath) {
+                page.shown.push_back({winrt::make_weak(element), binding});
+            }
+        }
+        Collect(page, child);
+    }
+}
+
+void Show(Page& page, Controls::UserControl const& control) {
+    if (page.shown.empty()) {
+        // Parts of the page are created later. Don't search on every layout.
+        const ULONGLONG now = GetTickCount64();
+        if (now < page.nextSearch) {
+            return;
+        }
+        page.nextSearch = now + 250;
+        Collect(page, control);
+        if (page.shown.empty()) {
+            return;
+        }
+        ModLog(L"Switch user: showing Windows' button (%zu elements)",
+               page.shown.size());
+    }
+    for (const auto& shown : page.shown) {
+        if (const auto element = shown.element.get()) {
+            if (element.Visibility() != Visibility::Visible) {
+                element.Visibility(Visibility::Visible);
+            }
+        }
+    }
+}
+
+// Gives Windows its bindings back.
+void Restore(Page& page) {
+    for (const auto& shown : page.shown) {
+        try {
+            if (const auto element = shown.element.get()) {
+                element.SetBinding(UIElement::VisibilityProperty(),
+                                   shown.binding);
+            }
+        } catch (...) {
+        }
+    }
+    page.shown.clear();
+}
+// [switchuser-xaml end]
+
+void Refresh(Page& page) {
+    const auto control = page.control.get();
+    if (!page.active || !control) {
+        return;
+    }
+    bool want = false;
+    bool asking = false;
+    if (page.unlock && !page.remote && page.root &&
+        LogonTypes::ReadBool(page.root, L"IsAskingForCredentials", &asking) &&
+        asking) {
+        const auto request =
+            LogonTypes::Read(page.root, L"RequestCredentialsViewModel");
+        bool changePassword = true;
+        bool listShown = false;
+        bool switchEnabled = false;
+        want = request &&
+               LogonTypes::ReadBool(request, L"IsChangePasswordScenario",
+                                    &changePassword) &&
+               !changePassword &&
+               LogonTypes::ReadBool(request, L"UserListVisibility",
+                                    &listShown) &&
+               listShown &&
+               LogonTypes::ReadBool(request, L"UserSwitchEnabled",
+                                    &switchEnabled) &&
+               switchEnabled;
+    }
+    if (want) {
+        Show(page, control);
+    } else if (!page.shown.empty()) {
+        Restore(page);
+    }
+}
+
+void Detach(std::shared_ptr<Page> const& page) {
+    page->active = false;
+    AcquireSRWLockExclusive(&g_pagesLock);
+    std::erase(g_pages, page);
+    ReleaseSRWLockExclusive(&g_pagesLock);
+    try {
+        if (page->layoutUpdated.value) {
+            page->layoutOwner.LayoutUpdated(page->layoutUpdated);
+        }
+    } catch (...) {
+    }
+    try {
+        if (page->rootChanged.value) {
+            page->root.PropertyChanged(page->rootChanged);
+        }
+    } catch (...) {
+    }
+    Restore(*page);
+    page->layoutOwner = nullptr;
+    page->root = nullptr;
+}
+
+void AttachToPage(Controls::UserControl const& systemProvider) {
+    if (!g_enabled.load(std::memory_order_relaxed)) {
+        return;
+    }
+    try {
+        Controls::UserControl control{nullptr};
+        for (DependencyObject current = systemProvider; current;
+             current = Media::VisualTreeHelper::GetParent(current)) {
+            if (winrt::get_class_name(current) == kPageClass) {
+                control = current.try_as<Controls::UserControl>();
+                break;
+            }
+        }
+        if (!control) {
+            return;
+        }
+        void* const identity = winrt::get_abi(control);
+        const DWORD threadId = GetCurrentThreadId();
+        for (const auto& page : SnapshotPages()) {
+            if (page->identity == identity && page->threadId == threadId &&
+                page->control.get()) {
+                return;
+            }
+        }
+
+        auto page = std::make_shared<Page>();
+        page->threadId = threadId;
+        page->identity = identity;
+        page->control = winrt::make_weak(control);
+        if (LogonTypes::ClassName(control.DataContext()) ==
+            L"LogonUX.RootViewModel") {
+            page->root =
+                control.DataContext().try_as<Data::INotifyPropertyChanged>();
+        }
+        page->unlock = BackButton::IsSomebodySignedIn();
+        page->remote = GetSystemMetrics(SM_REMOTESESSION) != 0;
+        RememberXamlThread(threadId, false);
+        AcquireSRWLockExclusive(&g_pagesLock);
+        g_pages.push_back(page);
+        ReleaseSRWLockExclusive(&g_pagesLock);
+
+        const std::weak_ptr<Page> weak = page;
+        const auto refresh = [weak](bool context) {
+            const auto page = weak.lock();
+            if (!page || !page->active ||
+                g_unloading.load(std::memory_order_acquire)) {
+                return;
+            }
+            try {
+                if (context) {
+                    page->unlock = BackButton::IsSomebodySignedIn();
+                }
+                Refresh(*page);
+            } catch (winrt::hresult_error const& error) {
+                ModLog(L"Switch user: couldn't update the button 0x%08X",
+                       static_cast<unsigned>(error.code().value));
+            } catch (...) {
+            }
+        };
+        page->layoutOwner = control;
+        page->layoutUpdated = control.LayoutUpdated(
+            [refresh](auto&&, auto&&) { refresh(false); });
+        if (page->root) {
+            page->rootChanged = page->root.PropertyChanged(
+                [refresh](auto&&, Data::PropertyChangedEventArgs const& args) {
+                    const auto name = args.PropertyName();
+                    refresh(name.empty() || name == L"IsAskingForCredentials" ||
+                            name == L"RequestCredentialsViewModel");
+                });
+        }
+        refresh(false);
+    } catch (winrt::hresult_error const& error) {
+        ModLog(L"Switch user: couldn't attach to the page 0x%08X",
+               static_cast<unsigned>(error.code().value));
+    } catch (...) {
+        ModLog(L"Switch user: couldn't attach to the page");
+    }
+}
+
+void CleanupOnUiThread() {
+    const DWORD threadId = GetCurrentThreadId();
+    for (const auto& page : SnapshotPages()) {
+        if (page->threadId == threadId) {
+            Detach(page);
+        }
+    }
+}
+
+} // namespace SwitchUser
+
 // Shared by the media broker in explorer.exe and the hardware button display in
 // LogonUI.
 namespace MediaShare {
@@ -30549,10 +30828,14 @@ float FontPixels(const Font& font) {
 // RichText leaves room for overhanging glyphs on either side of its text: the
 // font's pixels / 6, rounded up (RichText::_GetDefaultOverhang). Windows' own
 // volume display (ExplorerPatcher shows Windows 11's) has its title 5 pixels
-// and its artist 2 pixels further in than the markup's padding.
+// and its artist 2 pixels further in than the markup's padding, and
+// RichText::GetContentSize adds both sides to the width it asks for.
+int OverhangPixels(const Font& font) {
+    return static_cast<int>(std::ceil(FontPixels(font) / 6.0f));
+}
+
 RECT Overhung(RECT box, const Font& font) {
-    const int overhang = static_cast<int>(std::ceil(FontPixels(font) / 6.0f));
-    InflateRect(&box, -overhang, 0);
+    InflateRect(&box, -OverhangPixels(font), 0);
     return box;
 }
 
@@ -31646,9 +31929,13 @@ bool ShowText(HWND window, State& state, Panel panel, UINT text,
     state.message = message;
     state.rightToLeft = RightToLeft();
     SetIcon(state, icons[UseDarkIcons()], Scale(kIconSize));
+    // LockStateElement and RadioStateElement keep RichText's overhang (only
+    // the media buttons' glyphs turn it off), so their width holds it on both
+    // sides; the text stays centred.
     const SIZE textSize = MeasureLabel(state.text, message, TextFont());
     state.size = {Scale(kIconBoxWidth) + Scale(kTextPadding.left) +
-                      textSize.cx + Scale(kTextPadding.right),
+                      textSize.cx + 2 * OverhangPixels(TextFont()) +
+                      Scale(kTextPadding.right),
                   std::max<LONG>(Scale(kIconBoxHeight),
                                  Scale(kTextPadding.top) + textSize.cy +
                                      Scale(kTextPadding.bottom))};
@@ -32342,8 +32629,8 @@ void OnLoaded_Hook(void* pThis, void* sender, void* args) {
     InjectVisual(sender);
 
     // User-list status uses the same validated SystemProvider lifecycle hook.
-    // Its private UserViewModel ABI is independently gated, so failure here
-    // never disables Battery/Volume or native system-button tweaks.
+    // It stays off on its own where a build lacks a property it reads, so
+    // failure here never disables Battery/Volume or native system-button tweaks.
     UserStatus::OnSystemProviderLoaded(sender);
 }
 
@@ -32443,6 +32730,7 @@ BOOL Wh_ModInit() {
     g_hotCleanupProbeThreadId.store(0, std::memory_order_release);
     LoadSettings();
     LockScreen::LoadSettings();
+    SwitchUser::LoadSettings();
     VolumeOsd::g_enabled.store(keyDisplay, std::memory_order_relaxed);
     VolumeOsd::g_mediaEnabled.store(keyDisplayMedia, std::memory_order_relaxed);
     PCWSTR volumeSliderSetting =
