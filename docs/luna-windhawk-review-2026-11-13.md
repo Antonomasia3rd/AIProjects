@@ -91,6 +91,48 @@ Findings:
   at boot, and the load then falls back silently. Copy the legacy DLLs to a
   permanent local folder. Only point these settings at trusted files: LogonUI
   parses their resources as SYSTEM.
+- **L5, fixed December 2 (high).** With alpha5i LogonUI crashed on every
+  exit. `Windows.UI.Logon`'s `DllGetActivationFactory` (vccorlib) caches a new
+  factory in its shared `__abi_no_factory_cache` slot and hands out that one
+  reference; the mod released it, and `~Module` released the freed object at
+  DLL detach. The mod now keeps that reference, and globals holding XAML or
+  LogonUX objects are `[[clang::no_destroy]]` (`a6d16b4`).
+- **L6, Back of 8.1 (`CLogonFrame::_GetOptionsFlags`).** Added in `f916e50`.
+  `9b6efad` hides it at the unlock of a remote session, as 8.1 does (the user
+  saw it there on 1809, doing nothing). Where the WNF return-to-lock state is
+  missing (1507, 1511), Cancel runs LogonUX's `OnCancelChangePasswordCommand`,
+  which ends any request with `ERROR_CANCELLED`; whether 1511 then shows its
+  lock screen is not established. The Lock button (`d2188a9`) was removed
+  again (`f40b67d`) because Back does the same.
+- **L7, the volume display of 8.1.** `d73f384`, `9aa2249`: the measures,
+  colors, timing and dragging of 8.1's `CHardwareButtonFlyout`; the number is
+  drawn with DirectWrite, as DirectUI's RichText does; the slider is disabled
+  while muted and 0 doesn't mute. Not reproduced: 8.1 also showed it for the
+  media keys with the playing app's controls, and LogonUI in 10 and 11 has no
+  source for those.
+- **L8, open (user test).** On the user's 1511 no volume display appeared.
+  1511's `CXamlHostWindow::_EnsureInitializeAudioHIDIfNecessary` passes the
+  keys to SndVolSSO only when `EnableLogonHIDControls` reads non-zero, and a
+  missing value counts as off. Whether that 1511 has it set (this machine has
+  1) could not be read offline.
+- **L9, open (feature gap).** 8.1's flyout also had brightness (shell hook
+  code `0x37`, `PowerSettingRegisterNotification`, `PowerWriteAC/DCValueIndex`
+  and `PowerApplySettingChanges`), rotation lock (shell hook `0x32`,
+  `GetAutoRotationState`), airplane mode and camera panels. Their icons are
+  still in imageres.dll (groups 5402-5409, 5411 and 5412 on every image from
+  8.1 to 26100); their strings ("Autorotate on", "Airplane mode on") exist
+  only up to 1511's authui.
+- **L10, lock screen settings.** `26b2c92`, `8a2bacc`: password screen
+  transition, idle seconds (winlogon's `IdleTimeout`), LogonUI's own lock
+  screen (slot 2 `WluirDisplayLocked` fails) and "Keep on the lock screen"
+  (user list, buttons at the bottom right). Whether the buttons stay visible
+  while locked (`SysViewModel.IsVisible`) and look enabled there is not
+  established.
+- **L11, open.** Merging LogonUI Custom Scale into this mod was decided (its
+  input fix covers `ButtonBase` only) but not started.
+- Also in alpha5i: the Clock is no longer cut off on Windows 10 (`47894f6`),
+  and build-specific details are read from Windows' code instead of private
+  addresses (`c9f2826`, `14121c4`).
 - The source still carries the inherited XAML cleanup-timeout issue it
   documents; this review did not look at it.
 
