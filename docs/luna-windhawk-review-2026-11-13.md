@@ -113,19 +113,34 @@ Findings:
   drawn with DirectWrite, as DirectUI's RichText does; the slider is disabled
   while muted and 0 doesn't mute. Not reproduced: 8.1 also showed it for the
   media keys with the playing app's controls, and LogonUI in 10 and 11 has no
-  source for those.
+  source for those (see L9). The user's test of alpha5i on a real LogonUI
+  showed the volume display, without media controls (December 2).
 - **L8, open (user test).** On the user's 1511 no volume display appeared.
   1511's `CXamlHostWindow::_EnsureInitializeAudioHIDIfNecessary` passes the
   keys to SndVolSSO only when `EnableLogonHIDControls` reads non-zero, and a
   missing value counts as off. Whether that 1511 has it set (this machine has
   1) could not be read offline.
-- **L9, open (feature gap).** 8.1's flyout also had brightness (shell hook
-  code `0x37`, `PowerSettingRegisterNotification`, `PowerWriteAC/DCValueIndex`
-  and `PowerApplySettingChanges`), rotation lock (shell hook `0x32`,
-  `GetAutoRotationState`), airplane mode and camera panels. Their icons are
-  still in imageres.dll (groups 5402-5409, 5411 and 5412 on every image from
-  8.1 to 26100); their strings ("Autorotate on", "Airplane mode on") exist
-  only up to 1511's authui.
+- **L9, the rest of 8.1's hardware button display.** `55d8dff`, `c169628`,
+  `3b14c54`, alpha5k. Brightness: win32k posts shell hook code `0x37` from
+  `NtUserSetInformationThread` after moving the thread to the input desktop
+  (1511 to 24H2), so LogonUI's shell hook window gets it; the level and the
+  slider's writes go through `GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS` as in
+  authui's `CBacklightController`. Rotation lock: shell hook `0x32` from
+  `RotationLockTogglePressed` (10 to 24H2); `GetAutoRotationState` 0 or 1
+  only. Airplane mode: 8.1's authui (not 1511's) subscribed to
+  `WNF_SRC_SYSTEM_RADIO_CHANGED`, which 10 and 11 still publish (12 bytes on
+  25H2). The strings are not only in old authui: twinui.dll keeps 8805/8806
+  and 8821/8822 from 1511 to 24H2; icons are imageres.dll 5402-5412.
+  Off-screen test xt5: 35 checks with stand-ins for powrprof and the rotation
+  state. Untested: nothing ran in a real LogonUI, and no real brightness key,
+  rotation lock press or airplane mode change was seen. Not reproduced: the
+  camera notice (`CPrivacyUIController`), whose trigger wasn't reproduced, and
+  the media controls. 8.1's LogonUI got the playing app from a COM broker in
+  the user's session (`LockScreenNotificationBroker`, an
+  `mtcnotificationstatus` provider under `LogonUI\AccessPage\StatusProviders`);
+  on 25H2 neither class is registered and that key is empty, and no LogonUI
+  binary of Windows 10 or 11 24H2 refers to media transport controls. Feeding
+  them from the user's SMTC sessions instead would be new and is unexplored.
 - **L10, lock screen settings.** `26b2c92`, `8a2bacc`: password screen
   transition, idle seconds (winlogon's `IdleTimeout`), LogonUI's own lock
   screen (slot 2 `WluirDisplayLocked` fails) and "Keep on the lock screen"
