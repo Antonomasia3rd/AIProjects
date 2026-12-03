@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Configurable LogonUI controls, resource-based icon themes, and user-list tweaks
-// @version         0.6.4
+// @version         0.6.5
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -15,6 +15,12 @@
 // ==WindhawkModReadme==
 /*
 # LogonUI Tweaks
+
+## 0.6.5
+
+In high contrast the hardware button display has 8.1's border: 2 pixels in
+its text colour around the display and around the media controls. Checked
+off-screen only.
 
 ## 0.6.4
 
@@ -34485,6 +34491,17 @@ bool RightToLeft() {
            layout == 1;
 }
 
+// CHardwareButtonFlyout::IsHighContrast. The off-screen tests put a stand-in
+// here, so that they never turn high contrast on.
+bool IsHighContrast() {
+    HIGHCONTRASTW contrast{};
+    contrast.cbSize = sizeof(contrast);
+    return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast),
+                                 &contrast, 0) &&
+           (contrast.dwFlags & HCF_HIGHCONTRASTON);
+}
+bool (*g_isHighContrast)() = IsHighContrast;
+
 // authui's UseDarkIcons.
 bool UseDarkIcons() {
     HIGHCONTRASTW contrast{};
@@ -35570,6 +35587,18 @@ RECT SliderRect(const State& state) {
     return slider;
 }
 
+void DrawFrame(DWORD* pixels, const SIZE& size, const RECT& rect, int width,
+               DWORD color) {
+    Fill(pixels, size, {rect.left, rect.top, rect.right, rect.top + width},
+         color);
+    Fill(pixels, size, {rect.left, rect.bottom - width, rect.right, rect.bottom},
+         color);
+    Fill(pixels, size, {rect.left, rect.top, rect.left + width, rect.bottom},
+         color);
+    Fill(pixels, size, {rect.right - width, rect.top, rect.right, rect.bottom},
+         color);
+}
+
 void Paint(HWND window, const State& state) {
     SIZE size = PanelSize(state);
     if (size.cx <= 0 || size.cy <= 0) {
@@ -35638,6 +35667,20 @@ void Paint(HWND window, const State& state) {
             }
             DrawLabel(dc, pixels, size, state.text, state.message.c_str(),
                       textRect, TextFont(), state.rightToLeft);
+        }
+        // CHardwareButtonFlyout::SetBorder: in high contrast only, the root
+        // (the whole window) and the media controls
+        // (CTransportControlsElement::SetBorder) get a border of 2 pixels in
+        // HardwareClockText (8.1 type 278), opaque. Windows 8's markup had
+        // the same border in ControlHighContrastBTNTEXT, transparent outside
+        // high contrast.
+        if (g_isHighContrast()) {
+            const DWORD color =
+                ImmersiveColor(L"HardwareClockText", 0xFFFFFFFF) | 0xFF000000;
+            DrawFrame(pixels, size, {0, 0, size.cx, size.cy}, 2, color);
+            if (media) {
+                DrawFrame(pixels, size, mediaLayout.panel, 2, color);
+            }
         }
 
         const HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
