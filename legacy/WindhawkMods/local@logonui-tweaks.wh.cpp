@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Configurable LogonUI controls, resource-based icon themes, and user-list tweaks
-// @version         0.6.0
+// @version         0.6.1
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -15,6 +15,15 @@
 // ==WindhawkModReadme==
 /*
 # LogonUI Tweaks
+
+## 0.6.1
+
+The hardware button display has 8.1's tooltips. While the volume slider is
+dragged, its level appears beside the thumb: on its left with a mouse, on its
+right with touch, as 8.1 placed it (the brightness slider has none, as in
+8.1). A title or artist cut off by its ellipsis shows all of itself above the
+pointer when the mouse rests on it. Their look, distances, timing and
+placement are those of 8.1's DirectUI tooltips. Checked off-screen only.
 
 ## 0.6.0
 
@@ -33877,13 +33886,13 @@ namespace VolumeOsd {
 // 8.1.
 //
 // Media: as 8.1's CTransportControlsManager did, the volume panel also shows
-// the controls of the media app the broker reports (MediaShare), and the media
-// keys show the display and go to that app. Not included yet: the app's logo
-// and name, which 8.1 showed without a title (_BindAppDetails), and switching
-// to the app from its title (_SwitchAppIfTargetHit). Windows 8 had them too,
-// with other markup (no switcher, no gap or padding before them, title padding
-// 4, the art box's padding 10,0,20,0); its code wasn't compared, and its
-// layout isn't offered.
+// the controls of the media app the broker reports (MediaShare), with the
+// app's name and logo when the session has no title, artist or art
+// (_BindAppDetails), and the media keys show the display and go to that app.
+// 8.1 also switched to the app on a click on its title
+// (_SwitchAppIfTargetHit), which has nothing to switch to while locked.
+// Windows 8's layout (no switcher, no gap or padding before the controls,
+// title padding 4, the art box's padding 10,0,20,0) is a choice.
 //
 // The camera privacy panel (CPrivacyUIController) isn't included: its
 // trigger, the stream state of a camera without a light, hasn't been
@@ -34098,6 +34107,59 @@ constexpr GlyphRun kGlyphRuns[4][3] = {
      {0, 0, nullptr, 0}},
 };
 
+// 8.1's touch tooltips (dui70's TouchTooltip, the same code in 1511):
+// - While the volume slider is dragged, its level appears beside the thumb
+//   once the thumb moves (TouchSlider::HandleMouseClickOrTouch,
+//   TranslateThumbValueToFeedbackText "%d"), until it is let go
+//   (EraseFeedback). authui turns the brightness slider's off
+//   (RemoveRichDuiTooltip). It keeps 12 pixels from the thumb with a mouse
+//   and 32 with touch (SetProgrammaticOffset), and sits on its left with a
+//   mouse and on its right with touch (ShowTooltipOnRightForLTRBuild, which
+//   authui sets, applies to touch only; mirrored right to left), centred on
+//   it, within the monitor.
+// - A title or artist cut off by its ellipsis shows all of itself when the
+//   mouse rests on it: TouchHWNDElement takes a RichText whose text is
+//   trimmed (_TargetElementFromEventInfo, _IsElementContentTruncated), after
+//   twice the mouse hover time (1.5 times when one was just shown), above a
+//   40 x 40 box around the pointer (ShowNearMousePoint), for as long as
+//   Windows shows notifications (TouchTooltipTimings), within the display's
+//   window (ConstraintFromWindow).
+// Both are white with a 2 pixel grey border (ImmersiveControlTooltipBackground
+// and ...Border) and padding 6 above and 7 below. The level is 11 pt Segoe UI
+// Semibold (dui70 string 1001) in ImmersiveControlSliderTooltipText with
+// tabular figures ("tnum=1"), 10 pixels in from the sides (option 2,
+// SetOverhangOffset); the text 9 pt Segoe UI (string 1000) in
+// ImmersiveControlTooltipText, wrapped at 380 pixels, 10 in from the sides
+// counting RichText's overhang. QueryRelativePosition tries the side asked
+// for, then the opposite one, then the others, and keeps 5 pixels from the
+// edges. Each appears and goes with a PVL fade, whose length wasn't read;
+// hiding takes 200 ms (TouchTooltip::Hide). Touch's press-and-hold tooltip
+// for a cut-off text isn't included.
+constexpr Font kTooltipFont = {L"Segoe UI", 400, 9};
+constexpr Font kSliderTooltipFont = {L"Segoe UI", 600, 11};
+constexpr int kTooltipBorder = 2;
+constexpr int kTooltipInset = 10;
+constexpr int kTooltipPaddingTop = 6;
+constexpr int kTooltipPaddingBottom = 7;
+constexpr int kTooltipMaxWidth = 380;
+constexpr int kSliderTooltipMouseGap = 12;
+constexpr int kSliderTooltipTouchGap = 32;
+constexpr int kTooltipPointerBox = 20;
+// Not scaled.
+constexpr int kTooltipEdge = 5;
+constexpr UINT kTooltipFadeIn = 167;
+constexpr UINT kTooltipFadeOut = 200;
+constexpr UINT kTooltipFadeStep = 15;
+constexpr UINT_PTR kTooltipShowTimer = 103;
+constexpr UINT_PTR kTooltipHideTimer = 104;
+constexpr UINT_PTR kTooltipFadeTimer = 105;
+constexpr wchar_t kTooltipClass[] = L"Windhawk.LogonUITweaks.Tooltip";
+// QueryRelativePosition's sides.
+constexpr int kAbove = 1;
+constexpr int kBelow = 2;
+constexpr int kLeft = 3;
+constexpr int kRight = 4;
+
 // The media session the broker in the user's session publishes.
 struct Media {
     HANDLE section = nullptr;
@@ -34116,6 +34178,27 @@ struct Media {
 };
 
 enum class Panel { Volume, Brightness, Rotation, Airplane };
+
+// The display's one tooltip window, for the slider's level or a cut-off text.
+struct Tooltip {
+    HWND window = nullptr;
+    // Showing, fading in or fading out.
+    bool shown = false;
+    bool fadingOut = false;
+    // The slider's level (option 2), not a text.
+    bool slider = false;
+    std::wstring text;
+    // On the screen.
+    RECT bounds = {};
+    BYTE alpha = 0;
+    ULONGLONG fadeStart = 0;
+    // The cut-off text the mouse rests on: 0 the title, 1 the artist, -1
+    // none; where it last moved to, in the window.
+    int target = -1;
+    POINT point = {};
+    // Whether the drag that shows the level began with touch.
+    bool touch = false;
+};
 
 struct State {
     const Text* text = nullptr;
@@ -34145,6 +34228,7 @@ struct State {
     // 0 previous, 1 play or pause, 2 next, -1 none.
     int mediaHover = -1;
     int mediaPressed = -1;
+    Tooltip tooltip;
 };
 
 UINT SystemDpi() {
@@ -34335,11 +34419,13 @@ RECT Overhung(RECT box, const Font& font) {
 }
 
 // Centred, or (leading) at the start of the first line with an ellipsis where
-// it doesn't fit, as RichText with EndEllipsis.
+// it doesn't fit, as RichText with EndEllipsis; wrapped onto more lines as
+// with WrapLeft.
 winrt::com_ptr<IDWriteTextFormat> CreateFormat(const Text* text,
                                                const Font& font,
                                                bool rightToLeft,
-                                               bool leading = false) {
+                                               bool leading = false,
+                                               bool wrap = false) {
     winrt::com_ptr<IDWriteTextFormat> format;
     winrt::com_ptr<IDWriteInlineObject> ellipsis;
     const DWRITE_TRIMMING trimming = {DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0,
@@ -34355,7 +34441,8 @@ winrt::com_ptr<IDWriteTextFormat> CreateFormat(const Text* text,
         FAILED(format->SetParagraphAlignment(
             leading ? DWRITE_PARAGRAPH_ALIGNMENT_NEAR
                     : DWRITE_PARAGRAPH_ALIGNMENT_CENTER)) ||
-        FAILED(format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)) ||
+        FAILED(format->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP
+                                            : DWRITE_WORD_WRAPPING_NO_WRAP)) ||
         FAILED(format->SetReadingDirection(
             rightToLeft ? DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
                         : DWRITE_READING_DIRECTION_LEFT_TO_RIGHT)) ||
@@ -34377,6 +34464,10 @@ struct LabelStyle {
     // drawn, where the whole text puts them.
     UINT32 runStart = 0;
     UINT32 runLength = UINT32_MAX;
+    // Onto more lines (WrapLeft), and with tabular figures alone instead of
+    // RichText's typography (the slider's tooltip).
+    bool wrap = false;
+    bool tabular = false;
 };
 
 HFONT CreateGdiFont(const Font& font) {
@@ -34393,34 +34484,45 @@ HFONT CreateGdiFont(const Font& font) {
 // svDefaultTypography, the same in 8.1, 1511 and 11 25H2): Segoe UI's
 // stylistic set 20, kerning, and discretionary ligatures such as Segoe UI's
 // "fi".
+// The slider's tooltip sets "tnum=1" in its place (TouchTooltip option 2).
 void SetRichTextTypography(const Text* text, IDWriteTextLayout* layout,
-                           UINT32 length) {
+                           UINT32 length, bool tabular = false) {
     winrt::com_ptr<IDWriteTypography> typography;
-    if (SUCCEEDED(text->write->CreateTypography(typography.put())) &&
-        SUCCEEDED(typography->AddFontFeature(
-            {DWRITE_FONT_FEATURE_TAG_STYLISTIC_SET_20, 1})) &&
-        SUCCEEDED(typography->AddFontFeature(
-            {DWRITE_FONT_FEATURE_TAG_KERNING, 1})) &&
-        SUCCEEDED(typography->AddFontFeature(
-            {DWRITE_FONT_FEATURE_TAG_DISCRETIONARY_LIGATURES, 1}))) {
+    if (FAILED(text->write->CreateTypography(typography.put()))) {
+        return;
+    }
+    const bool added =
+        tabular ? SUCCEEDED(typography->AddFontFeature(
+                      {DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1}))
+                : SUCCEEDED(typography->AddFontFeature(
+                      {DWRITE_FONT_FEATURE_TAG_STYLISTIC_SET_20, 1})) &&
+                      SUCCEEDED(typography->AddFontFeature(
+                          {DWRITE_FONT_FEATURE_TAG_KERNING, 1})) &&
+                      SUCCEEDED(typography->AddFontFeature(
+                          {DWRITE_FONT_FEATURE_TAG_DISCRETIONARY_LIGATURES, 1}));
+    if (added) {
         layout->SetTypography(typography.get(), {0, length});
     }
 }
 
-// The size a RichText element gives the text.
-SIZE MeasureLabel(const Text* text, const wchar_t* label, const Font& font) {
-    const auto format = CreateFormat(text, font, false);
+// The size a RichText element gives the text; wrapped, as wide as its widest
+// line within the width given.
+SIZE MeasureLabel(const Text* text, const wchar_t* label, const Font& font,
+                  float maxWidth = 100000.0f, bool wrap = false,
+                  bool tabular = false) {
+    const auto format = CreateFormat(text, font, false, wrap, wrap);
     winrt::com_ptr<IDWriteTextLayout> layout;
     DWRITE_TEXT_METRICS metrics{};
     const UINT32 length = static_cast<UINT32>(wcslen(label));
     if (format &&
         SUCCEEDED(text->write->CreateTextLayout(label, length, format.get(),
-                                                100000.0f, 100000.0f,
+                                                maxWidth, 100000.0f,
                                                 layout.put())) &&
-        (SetRichTextTypography(text, layout.get(), length), true) &&
+        (SetRichTextTypography(text, layout.get(), length, tabular), true) &&
         SUCCEEDED(layout->GetMetrics(&metrics))) {
-        return {static_cast<LONG>(
-                    std::ceil(metrics.widthIncludingTrailingWhitespace)),
+        return {static_cast<LONG>(std::ceil(
+                    wrap ? metrics.width
+                         : metrics.widthIncludingTrailingWhitespace)),
                 static_cast<LONG>(std::ceil(metrics.height))};
     }
     SIZE size = {};
@@ -34451,7 +34553,8 @@ bool DrawWithDirectWrite(const Text* text, HDC dc, const SIZE& size,
                          const RECT& box, const wchar_t* label,
                          const Font& font, bool rightToLeft,
                          const LabelStyle& style) {
-    const auto format = CreateFormat(text, font, rightToLeft, style.leading);
+    const auto format =
+        CreateFormat(text, font, rightToLeft, style.leading, style.wrap);
     if (!format || !text->d2d) {
         return false;
     }
@@ -34463,7 +34566,7 @@ bool DrawWithDirectWrite(const Text* text, HDC dc, const SIZE& size,
             static_cast<float>(box.bottom - box.top), textLayout.put()))) {
         return false;
     }
-    SetRichTextTypography(text, textLayout.get(), length);
+    SetRichTextTypography(text, textLayout.get(), length, style.tabular);
     winrt::com_ptr<ID2D1DCRenderTarget> target;
     winrt::com_ptr<ID2D1SolidColorBrush> brush;
     D2D1_RENDER_TARGET_PROPERTIES properties{};
@@ -34521,9 +34624,11 @@ void DrawLabel(HDC dc, DWORD* pixels, const SIZE& size, const Text* text,
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, style.runStart == 0 ? RGB(255, 255, 255) : 0);
         DrawTextW(dc, label, -1, &box,
-                  (style.leading ? DT_LEFT | DT_TOP | DT_END_ELLIPSIS
-                                 : DT_CENTER | DT_VCENTER) |
-                      DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP |
+                  (style.wrap      ? DT_LEFT | DT_TOP | DT_WORDBREAK
+                   : style.leading ? DT_LEFT | DT_TOP | DT_END_ELLIPSIS |
+                                         DT_SINGLELINE
+                                   : DT_CENTER | DT_VCENTER | DT_SINGLELINE) |
+                      DT_NOPREFIX | DT_NOCLIP |
                       (rightToLeft ? DT_RTLREADING : 0));
         SelectObject(dc, oldFont);
         DeleteObject(gdiFont);
@@ -34627,14 +34732,7 @@ void DrawIconPixels(HDC dc, DWORD* pixels, const SIZE& size, HICON icon,
     }
 }
 
-void PaintSlider(DWORD* pixels, const SIZE& size, const State& state,
-                 int level, bool disabled, int left = 0) {
-    // Muted, the slider has its disabled colors.
-    const std::wstring suffix = disabled         ? L"Disabled"
-                                : state.dragging ? L"Pressed"
-                                : state.hover    ? L"Hover"
-                                                 : L"Rest";
-    const std::wstring slider = L"ControlDarkSlider";
+RECT ThumbRect(int level, int left) {
     RECT track = ScaleRect(kTrack);
     OffsetRect(&track, left, 0);
     const int thumb = Scale(kThumb);
@@ -34647,6 +34745,20 @@ void PaintSlider(DWORD* pixels, const SIZE& size, const State& state,
                      99) /
                         100;
     thumbRect.bottom = thumbRect.top + thumb;
+    return thumbRect;
+}
+
+void PaintSlider(DWORD* pixels, const SIZE& size, const State& state,
+                 int level, bool disabled, int left = 0) {
+    // Muted, the slider has its disabled colors.
+    const std::wstring suffix = disabled         ? L"Disabled"
+                                : state.dragging ? L"Pressed"
+                                : state.hover    ? L"Hover"
+                                                 : L"Rest";
+    const std::wstring slider = L"ControlDarkSlider";
+    RECT track = ScaleRect(kTrack);
+    OffsetRect(&track, left, 0);
+    RECT thumbRect = ThumbRect(level, left);
     RECT filled = track;
     filled.top = thumbRect.bottom;
     Fill(pixels, size, track,
@@ -34991,8 +35103,12 @@ struct MediaLayout {
     RECT panel;
     // idPrevious, idPlayPause, idNext
     RECT buttons[3];
+    // Inside their padding.
     RECT title;
     RECT artist;
+    // idStreamName and idArtistName themselves, which the pointer can rest on.
+    RECT titleElement;
+    RECT artistElement;
     RECT art;
     RECT switcher;
 };
@@ -35033,6 +35149,10 @@ MediaLayout LayoutMedia(const State& state, const SIZE& size) {
         place({content + Scale(kArtistPadding.left), textTop + titleHeight,
                metadataRight - Scale(kArtistPadding.right),
                textTop + titleHeight + artistHeight});
+    layout.titleElement =
+        place({content, textTop, metadataRight, textTop + titleHeight});
+    layout.artistElement = place({content, textTop + titleHeight, metadataRight,
+                                  textTop + titleHeight + artistHeight});
     const int artBoxRight =
         metadataRight + Scale(kArtBoxWidth) - Scale(kArtBoxPadding);
     // Windows 8 centres the art in the 100 x 140 left inside its padding; the
@@ -35333,6 +35453,344 @@ void Paint(HWND window, const State& state) {
     ReleaseDC(nullptr, screen);
 }
 
+// Whether the mouse message being handled came from touch: Windows marks
+// those it makes from pen and touch input (GetMessageExtraInfo's
+// 0xFF5157xx), touch with 0x80.
+bool FromTouch() {
+    return (static_cast<DWORD>(GetMessageExtraInfo()) & 0xFFFFFF80) ==
+           0xFF515780;
+}
+
+const Font& TooltipFont(bool slider) {
+    return slider ? kSliderTooltipFont : kTooltipFont;
+}
+
+// From the border to the text: the slider's tooltip has no padding there and
+// an overhang of 10; a text's has padding 10 - px / 6 (whole pixels) and
+// RichText's own overhang.
+int TooltipInset(bool slider) {
+    if (slider) {
+        return Scale(kTooltipInset);
+    }
+    return Scale(kTooltipInset) -
+           static_cast<int>(FontPixels(kTooltipFont)) / 6 +
+           OverhangPixels(kTooltipFont);
+}
+
+SIZE TooltipSize(const Text* text, const std::wstring& label, bool slider) {
+    const int border = Scale(kTooltipBorder);
+    const int inset = TooltipInset(slider);
+    const int widest =
+        std::max(1, Scale(kTooltipMaxWidth) - 2 * (border + inset));
+    const SIZE content =
+        MeasureLabel(text, label.empty() ? L" " : label.c_str(),
+                     TooltipFont(slider),
+                     slider ? 100000.0f : static_cast<float>(widest), !slider,
+                     slider);
+    return {std::min<LONG>(content.cx, widest) + 2 * (border + inset),
+            content.cy + 2 * border + Scale(kTooltipPaddingTop) +
+                Scale(kTooltipPaddingBottom)};
+}
+
+// Windows::UI::Immersive::QueryRelativePosition: next to the anchor on a side
+// (MoveNearRect), centred along it (Vertically/HorizontallyCenterRect), moved
+// inside the container if it sticks out (ShiftRectIntoContainer). The side
+// asked for is taken if the room beside the anchor holds the tooltip
+// (CanPositionRelativeOnSide), else the opposite one, else above or below
+// (for left and right) or left or right (for above and below, left first
+// unless menus drop to the right).
+RECT PlaceBeside(const RECT& anchor, SIZE size, int side, RECT container) {
+    InflateRect(&container, -kTooltipEdge, -kTooltipEdge);
+    size.cx = std::clamp<LONG>(size.cx, 0, container.right - container.left);
+    size.cy = std::clamp<LONG>(size.cy, 0, container.bottom - container.top);
+    const auto fits = [&](int at) {
+        const LONG width = at == kLeft    ? anchor.left - container.left
+                           : at == kRight ? container.right - anchor.right
+                                          : container.right - container.left;
+        const LONG height = at == kAbove   ? anchor.top - container.top
+                            : at == kBelow ? container.bottom - anchor.bottom
+                                           : container.bottom - container.top;
+        return width >= size.cx && height >= size.cy;
+    };
+    const auto put = [&](int at) {
+        LONG x = 0;
+        LONG y = 0;
+        if (at == kLeft || at == kRight) {
+            x = at == kLeft ? anchor.left - size.cx : anchor.right;
+            y = (anchor.top + anchor.bottom - size.cy) / 2;
+        } else {
+            x = (anchor.left + anchor.right - size.cx) / 2;
+            y = at == kAbove ? anchor.top - size.cy : anchor.bottom;
+        }
+        x = std::clamp<LONG>(x, container.left,
+                             std::max(container.left, container.right - size.cx));
+        y = std::clamp<LONG>(y, container.top,
+                             std::max(container.top, container.bottom - size.cy));
+        return RECT{x, y, x + size.cx, y + size.cy};
+    };
+    BOOL menusRight = FALSE;
+    SystemParametersInfoW(SPI_GETMENUDROPALIGNMENT, 0, &menusRight, 0);
+    const int across = menusRight ? kRight : kLeft;
+    const int order[4] = {
+        side,
+        side == kAbove   ? kBelow
+        : side == kBelow ? kAbove
+        : side == kLeft  ? kRight
+                         : kLeft,
+        side == kLeft || side == kRight ? kAbove : across,
+        side == kLeft || side == kRight ? kBelow
+        : across == kLeft               ? kRight
+                                        : kLeft};
+    for (const int at : order) {
+        if (fits(at)) {
+            return put(at);
+        }
+    }
+    return put(side);
+}
+
+void PaintTooltip(const State& state) {
+    const Tooltip& tip = state.tooltip;
+    SIZE size = {tip.bounds.right - tip.bounds.left,
+                 tip.bounds.bottom - tip.bounds.top};
+    if (!tip.window || size.cx <= 0 || size.cy <= 0) {
+        return;
+    }
+    DWORD* pixels = nullptr;
+    const HDC screen = GetDC(nullptr);
+    const HDC dc = CreateCompatibleDC(screen);
+    const HBITMAP bitmap = dc ? CreatePixels(dc, size, &pixels) : nullptr;
+    if (bitmap) {
+        const int border = Scale(kTooltipBorder);
+        const int inset = TooltipInset(tip.slider);
+        Fill(pixels, size, {0, 0, size.cx, size.cy},
+             ImmersiveColor(L"ControlTooltipBorder", 0xFF808080));
+        Fill(pixels, size, {border, border, size.cx - border, size.cy - border},
+             ImmersiveColor(L"ControlTooltipBackground", 0xFFFFFFFF));
+        const RECT box = {border + inset, border + Scale(kTooltipPaddingTop),
+                          size.cx - border - inset,
+                          size.cy - border - Scale(kTooltipPaddingBottom)};
+        LabelStyle style;
+        style.color =
+            tip.slider ? ImmersiveColor(L"ControlSliderTooltipText", 0xFF000000)
+                       : ImmersiveColor(L"ControlTooltipText", 0xFF666666);
+        style.leading = !tip.slider;
+        style.wrap = !tip.slider;
+        style.tabular = tip.slider;
+        DrawLabel(dc, pixels, size, state.text, tip.text.c_str(), box,
+                  TooltipFont(tip.slider), state.rightToLeft, style);
+        const HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
+        POINT source{};
+        BLENDFUNCTION blend = {AC_SRC_OVER, 0, tip.alpha, AC_SRC_ALPHA};
+        UpdateLayeredWindow(tip.window, screen, nullptr, &size, dc, &source, 0,
+                            &blend, ULW_ALPHA);
+        SelectObject(dc, oldBitmap);
+        DeleteObject(bitmap);
+    }
+    if (dc) {
+        DeleteDC(dc);
+    }
+    ReleaseDC(nullptr, screen);
+}
+
+void ShowTooltip(HWND window, State& state, const std::wstring& label,
+                 bool slider, const RECT& anchor, int side,
+                 const RECT& container) {
+    Tooltip& tip = state.tooltip;
+    if (!tip.window) {
+        return;
+    }
+    tip.text = label;
+    tip.slider = slider;
+    tip.bounds = PlaceBeside(anchor, TooltipSize(state.text, label, slider),
+                             side, container);
+    // A tooltip already up only moves (_ShowWorker); one fading out comes
+    // back from where it was.
+    if (!tip.shown || tip.fadingOut) {
+        tip.fadeStart = GetTickCount64() -
+                        static_cast<ULONGLONG>(tip.shown ? tip.alpha : 0) *
+                            kTooltipFadeIn / 255;
+        tip.shown = true;
+        tip.fadingOut = false;
+        SetTimer(window, kTooltipFadeTimer, kTooltipFadeStep, nullptr);
+    }
+    SetWindowPos(tip.window, HWND_TOPMOST, tip.bounds.left, tip.bounds.top,
+                 tip.bounds.right - tip.bounds.left,
+                 tip.bounds.bottom - tip.bounds.top, SWP_NOACTIVATE);
+    PaintTooltip(state);
+    ShowWindow(tip.window, SW_SHOWNA);
+}
+
+void HideTooltip(HWND window, State& state, bool fade = true) {
+    Tooltip& tip = state.tooltip;
+    KillTimer(window, kTooltipHideTimer);
+    if (!tip.shown) {
+        return;
+    }
+    if (fade && tip.alpha > 0) {
+        if (!tip.fadingOut) {
+            tip.fadingOut = true;
+            tip.fadeStart = GetTickCount64() -
+                            static_cast<ULONGLONG>(255 - tip.alpha) *
+                                kTooltipFadeOut / 255;
+            SetTimer(window, kTooltipFadeTimer, kTooltipFadeStep, nullptr);
+        }
+        return;
+    }
+    KillTimer(window, kTooltipFadeTimer);
+    tip.shown = false;
+    tip.fadingOut = false;
+    tip.alpha = 0;
+    if (tip.window) {
+        ShowWindow(tip.window, SW_HIDE);
+    }
+}
+
+void StepTooltipFade(HWND window, State& state) {
+    Tooltip& tip = state.tooltip;
+    const ULONGLONG elapsed = GetTickCount64() - tip.fadeStart;
+    const UINT length = tip.fadingOut ? kTooltipFadeOut : kTooltipFadeIn;
+    if (!tip.shown) {
+        KillTimer(window, kTooltipFadeTimer);
+        return;
+    }
+    if (elapsed >= length) {
+        KillTimer(window, kTooltipFadeTimer);
+        if (tip.fadingOut) {
+            HideTooltip(window, state, false);
+            return;
+        }
+        tip.alpha = 255;
+    } else {
+        const BYTE part = static_cast<BYTE>(elapsed * 255 / length);
+        tip.alpha = tip.fadingOut ? static_cast<BYTE>(255 - part) : part;
+    }
+    PaintTooltip(state);
+}
+
+// TouchTooltipTimings for the mouse: SPI_GETMOUSEHOVERTIME times 2, or 1.5
+// right after another one; then SPI_GETMESSAGEDURATION seconds.
+UINT TooltipDelay(bool again) {
+    UINT hover = 0;
+    if (!SystemParametersInfoW(SPI_GETMOUSEHOVERTIME, 0, &hover, 0)) {
+        hover = 400;
+    }
+    return static_cast<UINT>(static_cast<float>(hover) * (again ? 1.5f : 2.0f));
+}
+
+UINT TooltipDuration() {
+    ULONG seconds = 0;
+    if (!SystemParametersInfoW(SPI_GETMESSAGEDURATION, 0, &seconds, 0)) {
+        seconds = 5;
+    }
+    return seconds * 1000;
+}
+
+// 0 the title, 1 the artist: the cut-off text at the point, -1 none.
+int TooltipTarget(const State& state, POINT point) {
+    if (state.panel != Panel::Volume || !state.mediaVisible) {
+        return -1;
+    }
+    const MediaLayout layout = LayoutMedia(state, PanelSize(state));
+    const std::wstring* const texts[] = {&state.media.title,
+                                         &state.media.artist};
+    const RECT elements[] = {layout.titleElement, layout.artistElement};
+    const RECT boxes[] = {Overhung(layout.title, kTitleFont),
+                          Overhung(layout.artist, kArtistFont)};
+    const Font* const fonts[] = {&kTitleFont, &kArtistFont};
+    for (int i = 0; i < 2; ++i) {
+        if (PtInRect(&elements[i], point) && !texts[i]->empty() &&
+            MeasureLabel(state.text, texts[i]->c_str(), *fonts[i]).cx >
+                boxes[i].right - boxes[i].left) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// The mouse moved, with no button down: a cut-off text it reaches gets its
+// timer, and the tooltip of one it leaves goes.
+void TrackTooltipTarget(HWND window, State& state, POINT point) {
+    Tooltip& tip = state.tooltip;
+    tip.point = point;
+    const int target = TooltipTarget(state, point);
+    if (target == tip.target) {
+        return;
+    }
+    const bool again = tip.shown && !tip.slider && !tip.fadingOut;
+    KillTimer(window, kTooltipShowTimer);
+    if (!tip.slider) {
+        HideTooltip(window, state);
+    }
+    tip.target = target;
+    if (target >= 0) {
+        SetTimer(window, kTooltipShowTimer, TooltipDelay(again), nullptr);
+    }
+}
+
+// The show timer: above the pointer, within the display's window.
+void ShowTextTooltip(HWND window, State& state) {
+    Tooltip& tip = state.tooltip;
+    KillTimer(window, kTooltipShowTimer);
+    if (tip.target < 0 || state.dragging || state.mediaPressed >= 0 ||
+        TooltipTarget(state, tip.point) != tip.target) {
+        return;
+    }
+    RECT windowRect{};
+    GetWindowRect(window, &windowRect);
+    MONITORINFO monitor = {sizeof(monitor)};
+    GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST),
+                    &monitor);
+    RECT container{};
+    IntersectRect(&container, &windowRect, &monitor.rcMonitor);
+    const POINT point = {windowRect.left + tip.point.x,
+                         windowRect.top + tip.point.y};
+    const int box = Scale(kTooltipPointerBox);
+    const RECT anchor = {point.x - box, point.y - box, point.x + box,
+                         point.y + box};
+    ShowTooltip(window, state,
+                tip.target == 0 ? state.media.title : state.media.artist,
+                false, anchor, kAbove, container);
+    SetTimer(window, kTooltipHideTimer, TooltipDuration(), nullptr);
+}
+
+// The volume slider's level beside its thumb, within the monitor.
+void ShowSliderTooltip(HWND window, State& state) {
+    Tooltip& tip = state.tooltip;
+    if (state.panel != Panel::Volume) {
+        return;
+    }
+    KillTimer(window, kTooltipShowTimer);
+    KillTimer(window, kTooltipHideTimer);
+    RECT windowRect{};
+    GetWindowRect(window, &windowRect);
+    RECT anchor = ThumbRect(state.level, VolumeLeft(state));
+    OffsetRect(&anchor, windowRect.left, windowRect.top);
+    const int gap =
+        Scale(tip.touch ? kSliderTooltipTouchGap : kSliderTooltipMouseGap);
+    InflateRect(&anchor, gap, gap);
+    MONITORINFO monitor = {sizeof(monitor)};
+    GetMonitorInfoW(MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST),
+                    &monitor);
+    wchar_t label[16];
+    swprintf_s(label, L"%d", state.level);
+    ShowTooltip(window, state, label, true, anchor,
+                tip.touch != state.rightToLeft ? kRight : kLeft,
+                monitor.rcMonitor);
+}
+
+// The tooltip takes no input, as dui70's (WS_EX_TRANSPARENT).
+LRESULT CALLBACK TooltipProc(HWND window, UINT message, WPARAM wParam,
+                             LPARAM lParam) {
+    if (message == WM_NCHITTEST) {
+        return HTTRANSPARENT;
+    }
+    if (message == WM_MOUSEACTIVATE) {
+        return MA_NOACTIVATE;
+    }
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
 // authui's _ComputeNotificationDuration: a second longer with media controls.
 UINT ActiveTime(bool media = false) {
     ULONG seconds = 0;
@@ -35354,6 +35812,9 @@ void Hide(HWND window, State& state) {
     KillTimer(window, kDismissTimer);
     KillTimer(window, kFadeTimer);
     KillTimer(window, kRefreshTimer);
+    KillTimer(window, kTooltipShowTimer);
+    HideTooltip(window, state, false);
+    state.tooltip.target = -1;
     ShowWindow(window, SW_HIDE);
     // The default device can be another one next time, and the broker may
     // have gone.
@@ -35393,6 +35854,11 @@ void Place(HWND window, const State& state) {
 void ShowPanel(HWND window, State& state) {
     state.alpha = 255;
     KillTimer(window, kFadeTimer);
+    if (state.panel != Panel::Volume) {
+        KillTimer(window, kTooltipShowTimer);
+        HideTooltip(window, state, false);
+        state.tooltip.target = -1;
+    }
     Place(window, state);
     Paint(window, state);
     ShowWindow(window, SW_SHOWNA);
@@ -35583,10 +36049,12 @@ void CancelDrag(HWND window, State& state) {
     }
     state.dragging = false;
     ReleaseCapture();
+    HideTooltip(window, state);
     SetTimer(window, kDismissTimer, DismissTime(window), nullptr);
 }
 
-void DragTo(HWND window, State& state, int y) {
+// moved: by a drag rather than the press, which shows no level.
+void DragTo(HWND window, State& state, int y, bool moved = false) {
     const RECT track = ScaleRect(kTrack);
     const int half = Scale(kThumb) / 2;
     const int top = track.top + half;
@@ -35606,6 +36074,7 @@ void DragTo(HWND window, State& state, int y) {
     if (!Refresh(state)) {
         return;
     }
+    const int before = state.level;
     if (g_windows10Slider.load(std::memory_order_relaxed)) {
         // Windows 10 sets the level, then mutes at 0 and unmutes above it;
         // the mute ends the drag, as RespondToAudioChangeNotification does.
@@ -35623,6 +36092,9 @@ void DragTo(HWND window, State& state, int y) {
         Refresh(state);
     }
     Paint(window, state);
+    if (moved && state.dragging && state.level != before) {
+        ShowSliderTooltip(window, state);
+    }
 }
 
 bool SliderEnabled(const State& state) {
@@ -35687,6 +36159,11 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
             const RECT slider = SliderRect(*state);
             const POINT point = {static_cast<short>(LOWORD(lParam)),
                                  static_cast<short>(HIWORD(lParam))};
+            // A press puts a text's tooltip away (TouchTooltip's mouse hook);
+            // it comes back only for another text.
+            KillTimer(window, kTooltipShowTimer);
+            HideTooltip(window, *state);
+            state->tooltip.touch = FromTouch();
             const int hit = MediaHit(*state, point);
             if (hit == 3 || (hit >= 0 && MediaButtonEnabled(*state, hit))) {
                 state->mediaPressed = hit;
@@ -35714,16 +36191,26 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
             state->mediaHover = mediaHover;
             if (state->dragging) {
                 state->hover = hover;
-                DragTo(window, *state, point.y);
-            } else if (hover != state->hover || mediaChanged) {
-                state->hover = hover;
-                Paint(window, *state);
+                DragTo(window, *state, point.y, true);
+            } else {
+                if (hover != state->hover || mediaChanged) {
+                    state->hover = hover;
+                    Paint(window, *state);
+                }
+                if (state->mediaPressed < 0 && !(wParam & MK_LBUTTON)) {
+                    TrackTooltipTarget(window, *state, point);
+                }
             }
             TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE, window, 0};
             TrackMouseEvent(&track);
             return 0;
         }
         case WM_MOUSELEAVE:
+            KillTimer(window, kTooltipShowTimer);
+            if (!state->tooltip.slider) {
+                HideTooltip(window, *state);
+            }
+            state->tooltip.target = -1;
             if (state->hover || state->mediaHover >= 0) {
                 state->hover = false;
                 state->mediaHover = -1;
@@ -35763,6 +36250,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
                 if (message == WM_LBUTTONUP) {
                     ReleaseCapture();
                 }
+                // TouchSlider::EraseFeedback
+                HideTooltip(window, *state);
                 SetTimer(window, kDismissTimer, DismissTime(window), nullptr);
                 Paint(window, *state);
             }
@@ -35787,6 +36276,14 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
                     state->mediaHover = -1;
                     Place(window, *state);
                 }
+                if (mediaChanged) {
+                    // The text under the pointer may be another one now.
+                    KillTimer(window, kTooltipShowTimer);
+                    if (!state->tooltip.slider) {
+                        HideTooltip(window, *state);
+                    }
+                    state->tooltip.target = -1;
+                }
                 if (level != state->level || muted != state->muted) {
                     if (state->muted) {
                         CancelDrag(window, *state);
@@ -35795,6 +36292,13 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
                 } else if (mediaChanged) {
                     Paint(window, *state);
                 }
+            } else if (wParam == kTooltipShowTimer) {
+                ShowTextTooltip(window, *state);
+            } else if (wParam == kTooltipHideTimer) {
+                // Not again until the pointer moves to another text.
+                HideTooltip(window, *state);
+            } else if (wParam == kTooltipFadeTimer) {
+                StepTooltipFade(window, *state);
             } else if (wParam == kDismissTimer) {
                 if (!state->dragging && !PointerInside(window)) {
                     KillTimer(window, kDismissTimer);
@@ -35919,6 +36423,12 @@ DWORD WINAPI ThreadProc(void*) {
     windowClass.hInstance = instance;
     windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     windowClass.lpszClassName = kWindowClass;
+    WNDCLASSEXW tooltipClass{};
+    tooltipClass.cbSize = sizeof(tooltipClass);
+    tooltipClass.lpfnWndProc = TooltipProc;
+    tooltipClass.hInstance = instance;
+    tooltipClass.lpszClassName = kTooltipClass;
+    const bool tooltips = RegisterClassExW(&tooltipClass) != 0;
     Text text;
     LoadText(text);
     const bool ownPower = LoadPowerApi();
@@ -35932,6 +36442,14 @@ DWORD WINAPI ThreadProc(void*) {
                                  nullptr, nullptr, instance, nullptr);
     }
     if (window) {
+        // Owned by the display, so it stays above it.
+        state.tooltip.window =
+            tooltips ? CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST |
+                                           WS_EX_TOOLWINDOW |
+                                           WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                                       kTooltipClass, L"", WS_POPUP, 0, 0, 0,
+                                       0, window, nullptr, instance, nullptr)
+                     : nullptr;
         SetWindowLongPtrW(window, GWLP_USERDATA,
                           reinterpret_cast<LONG_PTR>(&state));
         g_window.store(window, std::memory_order_release);
@@ -35958,6 +36476,10 @@ DWORD WINAPI ThreadProc(void*) {
             DeregisterShellHookWindow(window);
         }
         SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+        if (state.tooltip.window) {
+            DestroyWindow(state.tooltip.window);
+            state.tooltip.window = nullptr;
+        }
         DestroyWindow(window);
     } else {
         ModLog(L"Volume display: couldn't create the window: %lu",
@@ -35978,6 +36500,9 @@ DWORD WINAPI ThreadProc(void*) {
     }
     UnloadText(text);
     UnregisterClassW(kWindowClass, instance);
+    if (tooltips) {
+        UnregisterClassW(kTooltipClass, instance);
+    }
     if (SUCCEEDED(com)) {
         CoUninitialize();
     }
