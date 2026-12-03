@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Configurable LogonUI controls, resource-based icon themes, and user-list tweaks
-// @version         0.1.0-alpha5y
+// @version         0.6.0
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -15,6 +15,15 @@
 // ==WindhawkModReadme==
 /*
 # LogonUI Tweaks
+
+## 0.6.0
+
+Versions now count 0.6.0, 0.6.1 and so on (they were 0.1.0-alpha5a to
+0.1.0-alpha5y). A packaged app's logo in the media controls is its small
+tile logo on its tile colour, as 8.1 shows it, so it keeps the margin the app
+drew around it; it was the app's Start icon, which filled the whole box for
+apps such as Claude. Desktop apps keep their Start icon. Checked off-screen
+only.
 
 ## alpha5y
 
@@ -33155,8 +33164,16 @@ constexpr PROPERTYKEY kTileLongDisplayName = {
 constexpr PROPERTYKEY kTileBackground = {
     {0x86d40b4d, 0x9069, 0x443c, {0x81, 0x9a, 0x2a, 0x54, 0x09, 0x0d, 0xcc, 0xec}},
     4};
-// 8.1's album art box (idAlbumArt), which the logo fills.
+// 8.1's album art box (idAlbumArt), which the logo fills; authui asks its
+// broker for the logo at this size.
 constexpr int kLogoBox = 100;
+// A packaged app's logo (8.1's broker, Mtc_GetAppLogoPath): its small tile
+// logo (System.Tile.Square70x70LogoPath), else its medium one
+// (Square150x150LogoPath), the file its package resources pick for the
+// display (Mtc_GetFullyQualifiedFilePath: GetMRTFilePath, else the install
+// folder). Tile logos carry their own margins, so the art fills about two
+// thirds of the box, as in Windows' own display. Desktop apps have no package,
+// so 8.1 had no logo for them; they keep their Start icon.
 
 struct AppDetails {
     std::wstring aumid;
@@ -33174,6 +33191,8 @@ struct Broker {
     HANDLE changed = nullptr;
     HMODULE shcore = nullptr;
     HMODULE shell = nullptr;
+    HMODULE propsys = nullptr;
+    HMODULE shlwapi = nullptr;
     // The last app looked up, for as long as it plays.
     AppDetails app;
     Control::GlobalSystemMediaTransportControlsSessionManager manager{nullptr};
@@ -33380,6 +33399,126 @@ bool BitmapPixels(HBITMAP bitmap, std::vector<UINT32>& pixels, UINT32& width,
     return true;
 }
 
+// A string property of the app's entry, by its canonical name.
+std::wstring ItemString(Broker& broker, IShellItem2* item, PCWSTR name) {
+    using KeyFromName_t = HRESULT(WINAPI*)(PCWSTR, PROPERTYKEY*);
+    if (!broker.propsys) {
+        broker.propsys = LoadLibraryExW(L"propsys.dll", nullptr,
+                                        LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+    const auto keyFromName = reinterpret_cast<KeyFromName_t>(
+        broker.propsys
+            ? GetProcAddress(broker.propsys, "PSGetPropertyKeyFromName")
+            : nullptr);
+    PROPERTYKEY key{};
+    PWSTR value = nullptr;
+    std::wstring result;
+    if (keyFromName && SUCCEEDED(keyFromName(name, &key)) &&
+        SUCCEEDED(item->GetString(key, &value)) && value) {
+        result = value;
+    }
+    CoTaskMemFree(value);
+    return result;
+}
+
+// The image file at the given size (longer side), as premultiplied BGRA.
+bool DecodeFileAt(const std::wstring& path, int side,
+                  std::vector<UINT32>& pixels, UINT32& width,
+                  UINT32& height) {
+    winrt::com_ptr<IWICImagingFactory> factory;
+    winrt::com_ptr<IWICBitmapDecoder> decoder;
+    winrt::com_ptr<IWICBitmapFrameDecode> frame;
+    winrt::com_ptr<IWICBitmapScaler> scaler;
+    winrt::com_ptr<IWICFormatConverter> converter;
+    UINT frameWidth = 0;
+    UINT frameHeight = 0;
+    if (FAILED(CoCreateInstance(kImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                __uuidof(IWICImagingFactory),
+                                factory.put_void())) ||
+        FAILED(factory->CreateDecoderFromFilename(
+            path.c_str(), nullptr, GENERIC_READ,
+            WICDecodeMetadataCacheOnDemand, decoder.put())) ||
+        FAILED(decoder->GetFrame(0, frame.put())) ||
+        FAILED(frame->GetSize(&frameWidth, &frameHeight)) || !frameWidth ||
+        !frameHeight) {
+        return false;
+    }
+    const float ratio = static_cast<float>(side) /
+                        static_cast<float>(std::max(frameWidth, frameHeight));
+    width = std::clamp<UINT32>(
+        static_cast<UINT32>(std::lround(frameWidth * ratio)), 1,
+        MediaShare::kMaxArt);
+    height = std::clamp<UINT32>(
+        static_cast<UINT32>(std::lround(frameHeight * ratio)), 1,
+        MediaShare::kMaxArt);
+    pixels.resize(static_cast<size_t>(width) * height);
+    return SUCCEEDED(factory->CreateBitmapScaler(scaler.put())) &&
+           SUCCEEDED(scaler->Initialize(frame.get(), width, height,
+                                        WICBitmapInterpolationModeFant)) &&
+           SUCCEEDED(factory->CreateFormatConverter(converter.put())) &&
+           SUCCEEDED(converter->Initialize(
+               scaler.get(), kPremultipliedBgra, WICBitmapDitherTypeNone,
+               nullptr, 0.0, WICBitmapPaletteTypeCustom)) &&
+           SUCCEEDED(converter->CopyPixels(
+               nullptr, width * 4, width * height * 4,
+               reinterpret_cast<BYTE*>(pixels.data())));
+}
+
+// A packaged app's tile logo, as 8.1's broker finds it.
+bool TileLogo(Broker& broker, IShellItem2* item, AppDetails& app) {
+    using LoadIndirect_t = HRESULT(WINAPI*)(PCWSTR, PWSTR, UINT, void**);
+    const std::wstring package =
+        ItemString(broker, item, L"System.AppUserModel.PackageFullName");
+    if (package.empty()) {
+        return false;
+    }
+    std::wstring relative =
+        ItemString(broker, item, L"System.Tile.Square70x70LogoPath");
+    if (relative.empty()) {
+        relative = ItemString(broker, item, L"System.Tile.Square150x150LogoPath");
+    }
+    if (relative.empty()) {
+        return false;
+    }
+    if (!broker.shlwapi) {
+        broker.shlwapi = LoadLibraryExW(L"shlwapi.dll", nullptr,
+                                        LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+    const auto loadIndirect = reinterpret_cast<LoadIndirect_t>(
+        broker.shlwapi ? GetProcAddress(broker.shlwapi, "SHLoadIndirectString")
+                       : nullptr);
+    // The package's resources pick the file for this display:
+    // @{full name?ms-resource://name/Files/relative path}.
+    std::wstring resource = relative;
+    std::replace(resource.begin(), resource.end(), L'\\', L'/');
+    const std::wstring source = L"@{" + package + L"?ms-resource://" +
+                                package.substr(0, package.find(L'_')) +
+                                L"/Files/" + resource + L"}";
+    wchar_t found[MAX_PATH * 2] = {};
+    std::wstring path;
+    if (loadIndirect &&
+        SUCCEEDED(loadIndirect(source.c_str(), found, ARRAYSIZE(found),
+                               nullptr)) &&
+        found[0]) {
+        path = found;
+    } else {
+        const std::wstring install =
+            ItemString(broker, item, L"System.AppUserModel.PackageInstallPath");
+        if (!install.empty()) {
+            path = install + L"\\" + relative;
+        }
+    }
+    const int side = std::min<int>(
+        MediaShare::kMaxArt,
+        MulDiv(kLogoBox, static_cast<int>(GetDpiForSystem()), 96));
+    if (path.empty() ||
+        !DecodeFileAt(path, side, app.logo, app.width, app.height)) {
+        app.logo.clear();
+        return false;
+    }
+    return true;
+}
+
 void LoadAppDetails(Broker& broker, AppDetails& app) {
     using Create_t = HRESULT(WINAPI*)(REFKNOWNFOLDERID, DWORD, PCWSTR, REFIID,
                                       void**);
@@ -33418,6 +33557,9 @@ void LoadAppDetails(Broker& broker, AppDetails& app) {
     if (SUCCEEDED(item->GetUInt32(kTileBackground, &background)) &&
         background >> 24) {
         app.background = background;
+    }
+    if (TileLogo(broker, item.get(), app)) {
+        return;
     }
     const auto factory = item.try_as<IShellItemImageFactory>();
     const int size = std::min<int>(
@@ -33644,8 +33786,10 @@ DWORD WINAPI ThreadProc(void*) {
         FreeLibrary(broker.shcore);
     }
     broker.app = {};
-    if (broker.shell) {
-        FreeLibrary(broker.shell);
+    for (HMODULE module : {broker.shell, broker.propsys, broker.shlwapi}) {
+        if (module) {
+            FreeLibrary(module);
+        }
     }
     if (descriptor) {
         LocalFree(descriptor);
