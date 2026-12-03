@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Configurable LogonUI controls, resource-based icon themes, and user-list tweaks
-// @version         0.1.0-alpha5x
+// @version         0.1.0-alpha5y
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -15,6 +15,13 @@
 // ==WindhawkModReadme==
 /*
 # LogonUI Tweaks
+
+## alpha5y
+
+The touch keyboard option works: alpha5w and 5x never found the feature check
+it needs, because Windhawk names that function's template argument with its
+kind ("struct"); it is now matched either way. The first LogonUI after the
+update searches the symbols again once. Checked off-screen only.
 
 ## alpha5x
 
@@ -32691,6 +32698,31 @@ static void __fastcall OnTouchKeyboardChanged_Hook(void* self,
     OnTouchKeyboardChanged_Original(self, sender, &scaled);
 }
 
+// The full undecorated form names template arguments' kinds
+// (FeatureImpl<struct __WilFeatureTraits_...>); the short form doesn't.
+std::wstring WithoutArgumentKinds(std::wstring_view value) {
+    std::wstring result;
+    result.reserve(value.size());
+    for (size_t i = 0; i < value.size(); ++i) {
+        if (i > 0 && (value[i - 1] == L'<' || value[i - 1] == L',')) {
+            bool skipped = false;
+            for (std::wstring_view kind :
+                 {L"struct ", L"class ", L"enum ", L"union "}) {
+                if (value.substr(i, kind.size()) == kind) {
+                    i += kind.size() - 1;
+                    skipped = true;
+                    break;
+                }
+            }
+            if (skipped) {
+                continue;
+            }
+        }
+        result += value[i];
+    }
+    return result;
+}
+
 // Whether a symbol Windhawk lists is the named function itself, in the short
 // or the full undecorated form, and not one of its EH helpers or statics
 // (`name'::`1'::dtor$0).
@@ -32698,10 +32730,9 @@ bool IsSymbol(PCWSTR symbol, std::wstring_view name) {
     if (!symbol) {
         return false;
     }
-    const std::wstring_view value(symbol);
+    const std::wstring value = WithoutArgumentKinds(symbol);
     const size_t at = value.find(name);
-    if (at == std::wstring_view::npos ||
-        (at != 0 && value[at - 1] != L' ')) {
+    if (at == std::wstring::npos || (at != 0 && value[at - 1] != L' ')) {
         return false;
     }
     const size_t after = at + name.size();
@@ -32846,7 +32877,10 @@ constexpr const wchar_t* kNames[] = {
     L"wil::details::FeatureImpl<__WilFeatureTraits_Feature_ShowKeyboardOnLogon>::__private_IsEnabled",
     L"IsGamingHandheldSku",
 };
-constexpr wchar_t kCacheKey[] = L"logonSymbols";
+// alpha5x kept "logonSymbols" without the feature check, which it missed by
+// its full name; that entry is dropped.
+constexpr wchar_t kCacheKey[] = L"logonSymbols2";
+constexpr wchar_t kOldCacheKey[] = L"logonSymbols";
 
 bool Identity(HMODULE module, DWORD* stamp, DWORD* size) {
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(module);
@@ -32873,6 +32907,7 @@ Found Resolve(HMODULE module) {
         return found;
     }
     BYTE* const base = reinterpret_cast<BYTE*>(module);
+    Wh_DeleteValue(kOldCacheKey);
     // "stamp size handler feature handheld", in hex; 0 for not there.
     wchar_t cache[128] = {};
     Wh_GetStringValue(kCacheKey, cache, ARRAYSIZE(cache));
