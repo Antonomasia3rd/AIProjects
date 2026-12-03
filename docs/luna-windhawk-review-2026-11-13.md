@@ -107,7 +107,16 @@ Findings:
   missing (1507, 1511), Cancel runs LogonUX's `OnCancelChangePasswordCommand`,
   which ends any request with `ERROR_CANCELLED`; whether 1511 then shows its
   lock screen is not established. The Lock button (`d2188a9`) was removed
-  again (`f40b67d`) because Back does the same.
+  again (`f40b67d`) because Back does the same. The user noted that 8.1's
+  Back at a locked PC with other accounts led to the list of users (flag 2,
+  which the mod skips because Windows 10 and 11 always show that list) and
+  asked to keep Back's way to the lock screen as well. `0ce6e2a` (alpha5s,
+  `backButton.showSwitchUser`, off, not Windows behaviour) shows Windows'
+  own Switch user button on the unlock page with the list: LogonUX binds its
+  visibility to `SwitchButtonVisibility`, false while the list is shown, and
+  its click (`OnSwitchUserClick`) warns on low-memory PCs, otherwise calls
+  `RequestCredentialEntryViewModel::SwitchUser`. Off-screen test xt7;
+  untested in a real LogonUI.
 - **L7, the volume display of 8.1.** `d73f384`, `9aa2249`: the measures,
   colors, timing and dragging of 8.1's `CHardwareButtonFlyout`; the number is
   drawn with DirectWrite, as DirectUI's RichText does; the slider is disabled
@@ -188,11 +197,15 @@ Findings:
   (`volume.clickAction`), and `4d5befc` (alpha5r, `screenshots.printScreen`)
   saves a screenshot on Print Screen; the user's test saved one. Untested: the
   media keys' path to the display's shell hook window, and the rotation lock
-  and airplane mode panels (the user has none of these keys). Not done: 8.1's
-  app name and logo when a session has no title or art (`_BindAppDetails`).
-  Not checked: what clicking the song did in 8.1 (`_SwitchAppIfTargetHit`),
-  and whether the rotation and airplane panels are wider by the text's
-  overhang.
+  and airplane mode panels (the user has none of these keys). `0ce6e2a`
+  (alpha5s): those two panels are 2 x ceil(px / 6) wider, as
+  `RichText::GetContentSize` adds the overhang on both sides and their text
+  elements keep it. Not done: 8.1's lock screen (1511's authui, same code)
+  shows the app's name when a session has neither title nor artist
+  (`_UseDefaultTitleIfNessesary`, `_BindAppDetails`) and asks its broker for
+  the app's logo, on a background, when there is no thumbnail (`MTCAppId`,
+  `_BindAlbumArt_LockScreen`). A click on the song runs
+  `SwitchToCurrentMediaApp`, which has nothing to switch to while locked.
 - **L10, lock screen settings.** `26b2c92`, `8a2bacc`: password screen
   transition, idle seconds (winlogon's `IdleTimeout`), LogonUI's own lock
   screen (slot 2 `WluirDisplayLocked` fails) and "Keep on the lock screen"
