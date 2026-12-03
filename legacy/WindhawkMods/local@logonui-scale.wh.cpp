@@ -2,7 +2,7 @@
 // @id              logonui-scale
 // @name            LogonUI Custom Scale
 // @description     Set an independent XAML scale for the Windows sign-in screen without changing system DPI, with input-coordinate compensation and fail-closed Windows 10/11 compatibility checks.
-// @version         1.0.0
+// @version         1.0.1
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         logonui.exe
@@ -15,6 +15,10 @@
 // ==WindhawkModReadme==
 /*
 # LogonUI Custom Scale
+
+**Merged into LogonUI Tweaks** (0.1.0-alpha5v and later, the "Custom scale"
+group, `scale.*`). Use one or the other, not both: while this mod is loaded,
+LogonUI Tweaks' Custom scale stays off. This mod is unchanged otherwise.
 
 Set the Windows sign-in screen to an independent XAML scale without changing
 the system DPI. The mod also compensates pointer coordinates so buttons remain
@@ -123,7 +127,7 @@ desktop scaling setting, or global Windows DPI configuration.
 #include <string.h>
 
 static constexpr PCWSTR BUILD =
-    L"LogonUI Custom Scale v1.0.0 - fail-closed multi-build XAML scaling";
+    L"LogonUI Custom Scale v1.0.1 - fail-closed multi-build XAML scaling";
 
 // -------------------------------------------------------------------------
 // Windows.UI.Xaml build resolution.
