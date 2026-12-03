@@ -222,7 +222,8 @@ Findings:
   while locked (`SysViewModel.IsVisible`) and look enabled there is not
   established. The user reports them visible and greyed out while locked,
   as 1507 and 1511 show their own (December 3).
-- **L11, merged December 3 (`d961a10`, alpha5v); untested in LogonUI.**
+- **L11, merged December 3 (`d961a10`, alpha5v); the user confirmed it on
+  the real lock screen the same day.**
   LogonUI Custom Scale (its input fix covers `ButtonBase` only) is the
   Custom scale group (`scale.*`, off by default, not Windows behaviour), its
   code copied unchanged into `namespace CustomScale`. Because this mod
@@ -233,7 +234,10 @@ Findings:
   so no frame of the mod waits out a dispatch. With the standalone mod
   loaded too (1.0.1 says it is merged), Custom scale stays off. Off-screen
   test xt8: this PC's `Windows.UI.Xaml.dll` resolves (exact build, family
-  11).
+  11). Open (queued by the user): with the touch keyboard up, the page moves
+  too high under Custom scale, the PIN box above the top of the screen in
+  the user's screenshot; presumably the keyboard's height arrives in the
+  window's own units and XAML applies it at the custom scale. Not examined.
 - Also in alpha5i: the Clock is no longer cut off on Windows 10 (`47894f6`),
   and build-specific details are read from Windows' code instead of private
   addresses (`c9f2826`, `14121c4`).
