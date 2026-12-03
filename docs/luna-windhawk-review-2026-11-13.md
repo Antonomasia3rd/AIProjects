@@ -177,7 +177,8 @@ Findings:
   pixels (at most 256 x 256) in a section owned by the user, open to SYSTEM and
   the user only; LogonUI copies and checks it and sends commands back. Layout
   from 8.1's UIFILE 8801 (`tcStyles`); Windows 8 had the controls too, with
-  other markup (no switcher, other padding), not offered. The user's alpha5n
+  other markup (no switcher, other padding), offered since `062f65b`
+  (alpha5u, `volume.keyDisplayMediaLayout`). The user's alpha5n
   showed no media controls: LogonUI checked the section's owner against
   `WTSQueryUserToken`, which needs SeTcbPrivilege, and winlogon's WinMain
   removes it, with 12 other privileges, from the token it starts LogonUI with.
@@ -200,11 +201,19 @@ Findings:
   and airplane mode panels (the user has none of these keys). `0ce6e2a`
   (alpha5s): those two panels are 2 x ceil(px / 6) wider, as
   `RichText::GetContentSize` adds the overhang on both sides and their text
-  elements keep it. Not done: 8.1's lock screen (1511's authui, same code)
-  shows the app's name when a session has neither title nor artist
-  (`_UseDefaultTitleIfNessesary`, `_BindAppDetails`) and asks its broker for
-  the app's logo, on a background, when there is no thumbnail (`MTCAppId`,
-  `_BindAlbumArt_LockScreen`). A click on the song runs
+  elements keep it. `9ef32bf` (alpha5t): as 8.1's lock screen (1511's
+  authui, same code), a session with neither title nor artist shows the
+  app's name on the artist line (`_UseDefaultTitleIfNessesary`,
+  `_BindAppDetails`), and one without a thumbnail its logo, the box filled
+  with its tile colour (`_BindAlbumArt_LockScreen`, the broker's
+  `GetAppLogoBitmapStream`); the mod's broker reads the app's
+  `FOLDERID_AppsFolder` entry as authui's did (`System.Tile.LongDisplayName`,
+  `System.Tile.Background`). The owner check now takes the session user's
+  SID from the session's interactive logon (LSA), with the name lookup as
+  fallback; not probed as SYSTEM with winlogon's privileges removed.
+  `062f65b` (alpha5u): Windows 8's layout as a choice, from 9200's authui
+  (no switcher, no gap or inner padding, title 4 and art 10 pixels in, no
+  logo: its `_BindAlbumArt` has none). A click on the song runs
   `SwitchToCurrentMediaApp`, which has nothing to switch to while locked.
 - **L10, lock screen settings.** `26b2c92`, `8a2bacc`: password screen
   transition, idle seconds (winlogon's `IdleTimeout`), LogonUI's own lock
