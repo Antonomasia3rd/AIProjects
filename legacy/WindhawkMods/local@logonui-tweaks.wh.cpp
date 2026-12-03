@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Configurable LogonUI controls, resource-based icon themes, and user-list tweaks
-// @version         0.1.0-alpha5w
+// @version         0.1.0-alpha5x
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -15,6 +15,16 @@
 // ==WindhawkModReadme==
 /*
 # LogonUI Tweaks
+
+## alpha5x
+
+The media controls' disabled and pressed buttons no longer get a grey square:
+8.1 draws them with their glyph alone, a grey ring when disabled and a white
+disc when pressed; the square came from the next-app arrow's own rules.
+Custom scale's touch keyboard fix and the touch keyboard option now share one
+search of Windows.UI.Logon's symbols, kept for that exact file, so later locks
+hook at once instead of possibly after the password box already got focus.
+Checked off-screen only.
 
 ## alpha5w
 
@@ -32698,39 +32708,22 @@ bool IsSymbol(PCWSTR symbol, std::wstring_view name) {
     return after == value.size() || value[after] == L'(';
 }
 
-static bool IsTouchKeyboardHandlerName(PCWSTR symbol) {
-    return IsSymbol(
-        symbol,
-        L"LogonUX::RequestCredentialUserControl::_OnTouchKeyboardChanged");
+// Whether Custom scale wants the touch keyboard handler hooked.
+bool WantsTouchKeyboardHandler() {
+    return g_enableScaleOverride && !StandaloneModLoaded();
 }
 
-// From LogonUI Tweaks' hook thread once Windows.UI.Logon.dll is loaded. The
-// handler is private, so it is found through the symbols; it is called through
-// its event delegate, so it keeps the standard calling convention.
-void HookTouchKeyboard(HMODULE logon) {
-    // The XAML hooks may still be on their way (Windows.UI.Logon.dll loads
-    // XAML); this hook passes everything on until the scale is overridden.
-    if (!logon || !g_enableScaleOverride || StandaloneModLoaded()) {
+// From LogonUI Tweaks' hook thread once Windows.UI.Logon.dll is loaded, with
+// the handler LogonSymbols found. It is private, but called through its event
+// delegate, so it keeps the standard calling convention. The XAML hooks may
+// still be on their way; this one passes everything on until the scale is
+// overridden.
+void HookTouchKeyboard(void* target) {
+    if (!WantsTouchKeyboardHandler()) {
         return;
     }
-    WH_FIND_SYMBOL found{};
-    HANDLE search = Wh_FindFirstSymbol(logon, nullptr, &found);
-    if (!search) {
-        ModLog(L"Custom scale: no Windows.UI.Logon symbols; the touch keyboard keeps moving the page too far");
-        return;
-    }
-    void* target = nullptr;
-    bool ambiguous = false;
-    do {
-        if (IsTouchKeyboardHandlerName(found.symbol) && found.address) {
-            ambiguous = ambiguous || (target && target != found.address);
-            target = found.address;
-        }
-    } while (Wh_FindNextSymbol(search, &found));
-    Wh_FindCloseSymbol(search);
-    if (!target || ambiguous) {
-        ModLog(L"Custom scale: RequestCredentialUserControl::_OnTouchKeyboardChanged %s; the touch keyboard keeps moving the page too far",
-               ambiguous ? L"is ambiguous" : L"wasn't found");
+    if (!target) {
+        ModLog(L"Custom scale: RequestCredentialUserControl::_OnTouchKeyboardChanged wasn't found; the touch keyboard keeps moving the page too far");
         return;
     }
     if (!Wh_SetFunctionHook(target,
@@ -32805,39 +32798,15 @@ bool __fastcall Yes(void*) {
     return true;
 }
 
-// From the hook thread once Windows.UI.Logon.dll is loaded.
-void Hook(HMODULE logon) {
-    if (!logon || !g_enabled.load(std::memory_order_relaxed)) {
+// From the hook thread once Windows.UI.Logon.dll is loaded, with the checks
+// LogonSymbols found.
+void Hook(void* feature, void* handheld) {
+    if (!g_enabled.load(std::memory_order_relaxed)) {
         return;
     }
-    WH_FIND_SYMBOL found{};
-    HANDLE search = Wh_FindFirstSymbol(logon, nullptr, &found);
-    if (!search) {
-        ModLog(L"Touch keyboard: no Windows.UI.Logon symbols; it opens as Windows decides");
-        return;
-    }
-    void* feature = nullptr;
-    void* handheld = nullptr;
-    bool ambiguous = false;
-    do {
-        if (!found.address) {
-            continue;
-        }
-        if (CustomScale::IsSymbol(
-                found.symbol,
-                L"wil::details::FeatureImpl<__WilFeatureTraits_Feature_ShowKeyboardOnLogon>::__private_IsEnabled")) {
-            ambiguous = ambiguous || (feature && feature != found.address);
-            feature = found.address;
-        } else if (CustomScale::IsSymbol(found.symbol,
-                                         L"IsGamingHandheldSku")) {
-            ambiguous = ambiguous || (handheld && handheld != found.address);
-            handheld = found.address;
-        }
-    } while (Wh_FindNextSymbol(search, &found));
-    Wh_FindCloseSymbol(search);
-    if (!feature || !handheld || ambiguous) {
-        ModLog(L"Touch keyboard: this Windows.UI.Logon has no handheld keyboard path (feature %p, handheld check %p%s); it opens as Windows decides",
-               feature, handheld, ambiguous ? L", ambiguous" : L"");
+    if (!feature || !handheld) {
+        ModLog(L"Touch keyboard: this Windows.UI.Logon has no handheld keyboard path (feature %p, handheld check %p); it opens as Windows decides",
+               feature, handheld);
         return;
     }
     if (!Wh_SetFunctionHook(feature, reinterpret_cast<void*>(Yes),
@@ -32857,6 +32826,106 @@ void Hook(HMODULE logon) {
 }
 
 } // namespace TouchKeyboard
+
+// The private LogonUX functions those two hook, found in one pass over
+// Windows.UI.Logon's symbols, which can take seconds, while the password box
+// may get focus right away. What a pass found is kept in the mod's storage
+// for this exact image (time stamp and size), so later LogonUIs hook at once.
+// A pass that couldn't read the symbols isn't kept; one that found nothing is,
+// so builds without this code aren't searched every time.
+namespace LogonSymbols {
+
+struct Found {
+    void* touchKeyboardHandler = nullptr;
+    void* keyboardFeature = nullptr;
+    void* handheldCheck = nullptr;
+};
+
+constexpr const wchar_t* kNames[] = {
+    L"LogonUX::RequestCredentialUserControl::_OnTouchKeyboardChanged",
+    L"wil::details::FeatureImpl<__WilFeatureTraits_Feature_ShowKeyboardOnLogon>::__private_IsEnabled",
+    L"IsGamingHandheldSku",
+};
+constexpr wchar_t kCacheKey[] = L"logonSymbols";
+
+bool Identity(HMODULE module, DWORD* stamp, DWORD* size) {
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(module);
+    if (!module || dos->e_magic != IMAGE_DOS_SIGNATURE) {
+        return false;
+    }
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(
+        reinterpret_cast<const BYTE*>(module) + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) {
+        return false;
+    }
+    *stamp = nt->FileHeader.TimeDateStamp;
+    *size = nt->OptionalHeader.SizeOfImage;
+    return true;
+}
+
+Found Resolve(HMODULE module) {
+    Found found;
+    void** slots[] = {&found.touchKeyboardHandler, &found.keyboardFeature,
+                      &found.handheldCheck};
+    DWORD stamp = 0;
+    DWORD size = 0;
+    if (!Identity(module, &stamp, &size)) {
+        return found;
+    }
+    BYTE* const base = reinterpret_cast<BYTE*>(module);
+    // "stamp size handler feature handheld", in hex; 0 for not there.
+    wchar_t cache[128] = {};
+    Wh_GetStringValue(kCacheKey, cache, ARRAYSIZE(cache));
+    unsigned long values[5] = {};
+    if (swscanf_s(cache, L"%lx %lx %lx %lx %lx", &values[0], &values[1],
+                  &values[2], &values[3], &values[4]) == 5 &&
+        values[0] == stamp && values[1] == size) {
+        for (int i = 0; i < 3; ++i) {
+            *slots[i] = values[i + 2] && values[i + 2] < size
+                            ? base + values[i + 2]
+                            : nullptr;
+        }
+        ModLog(L"Windows.UI.Logon symbols from the mod's storage");
+        return found;
+    }
+    WH_FIND_SYMBOL symbol{};
+    HANDLE search = Wh_FindFirstSymbol(module, nullptr, &symbol);
+    if (!search) {
+        ModLog(L"Windows.UI.Logon symbols unavailable; Custom scale's keyboard fix and the touch keyboard option stay off");
+        return found;
+    }
+    bool ambiguous[3] = {};
+    do {
+        if (!symbol.address) {
+            continue;
+        }
+        for (int i = 0; i < 3; ++i) {
+            if (CustomScale::IsSymbol(symbol.symbol, kNames[i])) {
+                ambiguous[i] = ambiguous[i] ||
+                               (*slots[i] && *slots[i] != symbol.address);
+                *slots[i] = symbol.address;
+            }
+        }
+    } while (Wh_FindNextSymbol(search, &symbol));
+    Wh_FindCloseSymbol(search);
+    unsigned long rvas[3] = {};
+    for (int i = 0; i < 3; ++i) {
+        if (ambiguous[i]) {
+            ModLog(L"%s is ambiguous; not hooked", kNames[i]);
+            *slots[i] = nullptr;
+        }
+        rvas[i] = *slots[i] ? static_cast<unsigned long>(
+                                  static_cast<BYTE*>(*slots[i]) - base)
+                            : 0;
+    }
+    swprintf_s(cache, L"%lx %lx %lx %lx %lx", stamp, size, rvas[0], rvas[1],
+               rvas[2]);
+    Wh_SetStringValue(kCacheKey, cache);
+    ModLog(L"Windows.UI.Logon symbols found and kept: %s", cache);
+    return found;
+}
+
+} // namespace LogonSymbols
 
 // Shared by the media broker in explorer.exe and the hardware button display in
 // LogonUI.
@@ -34932,14 +35001,11 @@ void DrawMedia(HDC dc, DWORD* pixels, const SIZE& size, const State& state,
                              ? 2
                          : state.mediaHover == button ? 1
                                                       : 0;
-        // tcStyles: a pressed or disabled TouchButton has a background.
-        if (look == 2) {
-            FillOver(pixels, size, layout.buttons[button],
-                     ImmersiveColor(L"HardwareFlipViewFillPressed", 0xBD292929));
-        } else if (look == 3) {
-            FillOver(pixels, size, layout.buttons[button],
-                     ImmersiveColor(L"HardwareFlipViewFillRest", 0x59D5D5D5));
-        }
+        // No background in any state: in tcStyles only idSwitcher has
+        // background rules (8.1's authui and 11's twinui UIFILE 8801), and the
+        // base sheet (dui70's ImmersiveStyles, Dark) gives TouchButtons
+        // backgrounds only by class, never commandButton. A pressed button's
+        // white disc and a disabled one's grey ring are its glyph's runs.
         // _LoadButtonGlyph: previous and next swap for right to left.
         const int glyph = button == 1 ? (playing ? 2 : 1)
                           : (button == 0) != state.rightToLeft ? 0
@@ -36081,10 +36147,14 @@ DWORD WINAPI HookThreadProc(void*) {
         if (!InstallHook(module, build, ubr)) {
             ModLog(L"Couldn't resolve/hook _OnLoaded on this system; leaving LogonUI untouched");
         }
-        // These search the symbols, which may take a while; each only with
-        // its option on.
-        CustomScale::HookTouchKeyboard(module);
-        TouchKeyboard::Hook(module);
+        // Only with an option that needs them: the symbol search may take a
+        // while the first time.
+        if (CustomScale::WantsTouchKeyboardHandler() ||
+            TouchKeyboard::g_enabled.load(std::memory_order_relaxed)) {
+            const auto found = LogonSymbols::Resolve(module);
+            CustomScale::HookTouchKeyboard(found.touchKeyboardHandler);
+            TouchKeyboard::Hook(found.keyboardFeature, found.handheldCheck);
+        }
         return 0;
     }
 
