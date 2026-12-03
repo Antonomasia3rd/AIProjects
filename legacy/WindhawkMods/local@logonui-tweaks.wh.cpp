@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Configurable LogonUI controls, resource-based icon themes, and user-list tweaks
-// @version         0.6.3
+// @version         0.6.4
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -15,6 +15,14 @@
 // ==WindhawkModReadme==
 /*
 # LogonUI Tweaks
+
+## 0.6.4
+
+Account pictures are sharp under Custom scale. LogonUI picks the picture by
+the tile's size times the window's own scale, which Custom scale left alone,
+so a picture made for the window's scale was stretched to the custom one;
+LogonUI's own question for that scale now gets the custom one. Checked
+off-screen only.
 
 ## 0.6.3
 
@@ -32822,6 +32830,122 @@ void HookTouchKeyboard(void* target) {
     ModLog(L"Custom scale: touch keyboard handler hooked at %p", target);
 }
 
+// Account pictures (the user found them blurry under Custom scale): LogonUX
+// picks the picture by size, the tile's size times the window's own scale
+// (UserTileImageProvider::GetLargeImage and _GetScaledUserTileSize call
+// GetScaleFactorForWindow, shcore #244, delay-loaded from
+// api-ms-win-shcore-scaling-l1-1-1), so a picture made for the window's scale
+// was stretched to the custom one. LogonUX's own import of it is pointed here,
+// which gives the custom scale while it applies; LogonUI's other callers keep
+// theirs (the touch keyboard's is converted above).
+using GetScaleFactorForWindow_t = HRESULT(WINAPI*)(HWND, int*);
+static GetScaleFactorForWindow_t GetScaleFactorForWindow_Original = nullptr;
+static void** g_scaleFactorSlot = nullptr;
+static void* g_scaleFactorSlotValue = nullptr;
+
+static HRESULT WINAPI GetScaleFactorForWindow_Hook(HWND window, int* scale) {
+    CallGuard guard;
+    const HRESULT hr = GetScaleFactorForWindow_Original(window, scale);
+    if (SUCCEEDED(hr) && scale && g_scaleOverrideActive) {
+        const int before = *scale;
+        *scale = static_cast<int>(std::lround(before * InputScaleRatio()));
+        if (g_diagnosticLogging) {
+            ModLog(L"Custom scale: account picture scale %d%% -> %d%%", before,
+                   *scale);
+        }
+    }
+    return hr;
+}
+
+// IMAGE_DELAYLOAD_DESCRIPTOR
+struct DelayImportDescriptor {
+    DWORD attributes;
+    DWORD dllName;
+    DWORD moduleHandle;
+    DWORD addressTable;
+    DWORD nameTable;
+    DWORD boundTable;
+    DWORD unloadTable;
+    DWORD timeStamp;
+};
+
+// The delay-load slot of a module's import, by ordinal or name, from a DLL
+// whose name starts with the prefix.
+static void** DelayImportSlot(HMODULE module, const char* dllPrefix,
+                              WORD ordinal, const char* name) {
+    auto* base = reinterpret_cast<BYTE*>(module);
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    const auto* nt =
+        reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+    const IMAGE_DATA_DIRECTORY& directory =
+        nt->OptionalHeader
+            .DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
+    if (!directory.VirtualAddress) {
+        return nullptr;
+    }
+    for (auto* descriptor = reinterpret_cast<const DelayImportDescriptor*>(
+             base + directory.VirtualAddress);
+         descriptor->dllName; ++descriptor) {
+        const char* dll = reinterpret_cast<const char*>(base + descriptor->dllName);
+        if (_strnicmp(dll, dllPrefix, strlen(dllPrefix)) != 0) {
+            continue;
+        }
+        const auto* names =
+            reinterpret_cast<const ULONGLONG*>(base + descriptor->nameTable);
+        auto** slots = reinterpret_cast<void**>(base + descriptor->addressTable);
+        for (size_t i = 0; names[i]; ++i) {
+            const ULONGLONG value = names[i];
+            const bool byOrdinal = (value >> 63) != 0;
+            if (byOrdinal ? (value & 0xFFFF) == ordinal
+                          : strcmp(reinterpret_cast<const char*>(
+                                       base + (value & 0x7FFFFFFF) + 2),
+                                   name) == 0) {
+                return &slots[i];
+            }
+        }
+    }
+    return nullptr;
+}
+
+// From LogonUI Tweaks' hook thread once Windows.UI.Logon.dll is loaded.
+void HookAccountPictureScale(HMODULE logonUx) {
+    if (!WantsTouchKeyboardHandler() || !logonUx || g_scaleFactorSlot) {
+        return;
+    }
+    void** slot = DelayImportSlot(logonUx, "api-ms-win-shcore-scaling-l1-1-",
+                                  244, "GetScaleFactorForWindow");
+    const HMODULE scaling = LoadLibraryExW(
+        L"api-ms-win-shcore-scaling-l1-1-1.dll", nullptr,
+        LOAD_LIBRARY_SEARCH_SYSTEM32);
+    const auto original = reinterpret_cast<GetScaleFactorForWindow_t>(
+        scaling ? GetProcAddress(scaling, MAKEINTRESOURCEA(244)) : nullptr);
+    DWORD protection = 0;
+    if (!slot || !original ||
+        !VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &protection)) {
+        ModLog(L"Custom scale: LogonUX's GetScaleFactorForWindow wasn't found; account pictures stay sized for the window's own scale");
+        return;
+    }
+    GetScaleFactorForWindow_Original = original;
+    g_scaleFactorSlotValue = InterlockedExchangePointer(
+        slot, reinterpret_cast<void*>(GetScaleFactorForWindow_Hook));
+    VirtualProtect(slot, sizeof(void*), protection, &protection);
+    g_scaleFactorSlot = slot;
+    ModLog(L"Custom scale: account pictures follow the custom scale");
+}
+
+// Before the mod unloads: LogonUX calls Windows' function again.
+void UnhookAccountPictureScale() {
+    DWORD protection = 0;
+    if (!g_scaleFactorSlot ||
+        !VirtualProtect(g_scaleFactorSlot, sizeof(void*), PAGE_READWRITE,
+                        &protection)) {
+        return;
+    }
+    InterlockedExchangePointer(g_scaleFactorSlot, g_scaleFactorSlotValue);
+    VirtualProtect(g_scaleFactorSlot, sizeof(void*), protection, &protection);
+    g_scaleFactorSlot = nullptr;
+}
+
 // Wh_ModInit in LogonUI. Nothing is hooked while the option is off.
 void Init() {
     LoadSettings();
@@ -37360,6 +37484,7 @@ DWORD WINAPI HookThreadProc(void*) {
         if (!InstallHook(module, build, ubr)) {
             ModLog(L"Couldn't resolve/hook _OnLoaded on this system; leaving LogonUI untouched");
         }
+        CustomScale::HookAccountPictureScale(module);
         // Only with an option that needs them: the symbol search may take a
         // while the first time.
         if (CustomScale::WantsTouchKeyboardHandler() ||
@@ -37528,6 +37653,7 @@ void Wh_ModBeforeUninit() {
     VolumeOsd::Stop();
     Screenshots::Stop();
     SecondaryMonitors::Stop();
+    CustomScale::UnhookAccountPictureScale();
 
     g_lateAttachPending.store(false, std::memory_order_release);
     DetachLateAttachRendezvousHooks();
@@ -37611,6 +37737,10 @@ void Wh_ModUninit() {
         CloseHandle(g_hookThread);
         g_hookThread = nullptr;
     }
+    // In case the hook thread pointed LogonUX's import here after
+    // Wh_ModBeforeUninit.
+    CustomScale::UnhookAccountPictureScale();
+    CustomScale::WaitForCalls();
 
     if (g_lateAttachCompletedEvent) {
         CloseHandle(g_lateAttachCompletedEvent);
