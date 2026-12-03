@@ -215,6 +215,15 @@ Findings:
   (no switcher, no gap or inner padding, title 4 and art 10 pixels in, no
   logo: its `_BindAlbumArt` has none). A click on the song runs
   `SwitchToCurrentMediaApp`, which has nothing to switch to while locked.
+  `c5f0c90` (0.6.0; versions now count 0.6.x, as the user asked): the
+  logo was the app's Start icon, which for Claude filled the whole box
+  (the user: too big). 8.1's broker takes a packaged app's small tile logo
+  (`Mtc_GetAppLogoPath`: `System.Tile.Square70x70LogoPath`, else
+  `Square150x150LogoPath`, through its package resources) and authui asks
+  for it at the box's size; the mod's broker now does the same, so the logo
+  keeps its own margin (Claude's: 66 of 100 px, as in the user's
+  screenshot of Windows' own display). Desktop apps keep their Start icon.
+  Checked off-screen only.
 - **L10, lock screen settings.** `26b2c92`, `8a2bacc`: password screen
   transition, idle seconds (winlogon's `IdleTimeout`), LogonUI's own lock
   screen (slot 2 `WluirDisplayLocked` fails) and "Keep on the lock screen"
@@ -238,8 +247,9 @@ Findings:
   (the PIN box above the screen in the user's screenshot): LogonUX
   subtracts the keyboard's height, made at the window's own scale by
   Windows.UI.XamlHost, from the page's height at the custom scale.
-  `6a040da` (alpha5w) converts it in `_OnTouchKeyboardChanged`; untested in
-  LogonUI. Open (queued by the user): account pictures look blurry under
+  `6a040da` (alpha5w) converts it in `_OnTouchKeyboardChanged`; the user
+  confirmed it on the lock screen (December 3). Open (queued by the user):
+  account pictures look blurry under
   Custom scale; presumably LogonUX picks the picture size for the window's
   own scale. Not examined.
 - Also in alpha5i: the Clock is no longer cut off on Windows 10 (`47894f6`),
