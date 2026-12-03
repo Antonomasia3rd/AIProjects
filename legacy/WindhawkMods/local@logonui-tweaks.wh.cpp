@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Configurable LogonUI controls, resource-based icon themes, and user-list tweaks
-// @version         0.1.0-alpha5v
+// @version         0.1.0-alpha5w
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -15,6 +15,17 @@
 // ==WindhawkModReadme==
 /*
 # LogonUI Tweaks
+
+## alpha5w
+
+Custom scale no longer pushes the password screen too high when the touch
+keyboard comes up: Windows gives LogonUI the keyboard's height at the display's
+own scale, which Custom scale now converts to its own (this was in the LogonUI
+Custom Scale mod from the start). New, not Windows behaviour on most PCs, off
+by default: the touch keyboard can open with the password box
+(lockScreen.showTouchKeyboard), as Windows does by itself on gaming handhelds,
+through Windows' own code for it. Both need Windows.UI.Logon's symbols. Checked
+off-screen only.
 
 ## alpha5v
 
@@ -1054,6 +1065,15 @@ enable/disable cycles and the language/IME selector's nested UI state.
       Spotlight pictures, widgets and notifications belong to the lock app and
       are not shown. The lock screen that Windows shows before it actually locks
       (a sign-in delay after the screen turns off) stays the lock app.
+  - showTouchKeyboard: false
+    $name: Open the touch keyboard with the password box (not Windows behaviour on most PCs)
+    $description: >-
+      On gaming handhelds Windows opens the touch keyboard by itself when the
+      password or PIN box gets focus, and closes it when the box loses focus or
+      you sign in. This makes LogonUI do the same on any PC, through Windows'
+      own code for it. Windows builds without that code are left as they are.
+      It needs Windows.UI.Logon's symbols, so the first lock after a Windows
+      update may be too early for it.
   - keep:
     - userList: false
       $name: User list
@@ -32617,6 +32637,113 @@ static bool InstallLdrHook() {
         reinterpret_cast<void**>(&LdrLoadDll_Original));
 }
 
+// LogonUX moves the password page up for the touch keyboard in
+// RequestCredentialUserControl::_OnTouchKeyboardChanged: it takes the
+// keyboard's height from XamlPresenter.Bounds.Height. The host
+// (Windows.UI.XamlHost's TouchKeyboardProvider) converts the keyboard's
+// rectangle with the window's own scale (GetScaleFactorForWindow,
+// RelativeRectFromPhysicalRectWithScales), but the page is laid out at the
+// custom scale, so the page went up target/native times too far. The
+// rectangle is converted to the custom scale for LogonUX.
+struct KeyboardAttributes {
+    float x;
+    float y;
+    float width;
+    float height;
+    BYTE flags[4];
+    INT32 state;  // 1 = hidden
+};
+static_assert(sizeof(KeyboardAttributes) == 24);
+
+using OnTouchKeyboardChanged_t =
+    void(__fastcall*)(void* self, void* sender, KeyboardAttributes* value);
+static OnTouchKeyboardChanged_t OnTouchKeyboardChanged_Original = nullptr;
+
+static void __fastcall OnTouchKeyboardChanged_Hook(void* self,
+                                                   void* sender,
+                                                   KeyboardAttributes* value) {
+    CallGuard guard;
+    if (!value || !g_scaleOverrideActive) {
+        OnTouchKeyboardChanged_Original(self, sender, value);
+        return;
+    }
+    // A copy: the event may hand the same value to other handlers.
+    KeyboardAttributes scaled = *value;
+    const float factor = static_cast<float>(1.0 / InputScaleRatio());
+    scaled.x *= factor;
+    scaled.y *= factor;
+    scaled.width *= factor;
+    scaled.height *= factor;
+    if (g_diagnosticLogging) {
+        ModLog(L"Custom scale: touch keyboard height %.1f -> %.1f",
+               value->height, scaled.height);
+    }
+    OnTouchKeyboardChanged_Original(self, sender, &scaled);
+}
+
+// Whether a symbol Windhawk lists is the named function itself, in the short
+// or the full undecorated form, and not one of its EH helpers or statics
+// (`name'::`1'::dtor$0).
+bool IsSymbol(PCWSTR symbol, std::wstring_view name) {
+    if (!symbol) {
+        return false;
+    }
+    const std::wstring_view value(symbol);
+    const size_t at = value.find(name);
+    if (at == std::wstring_view::npos ||
+        (at != 0 && value[at - 1] != L' ')) {
+        return false;
+    }
+    const size_t after = at + name.size();
+    return after == value.size() || value[after] == L'(';
+}
+
+static bool IsTouchKeyboardHandlerName(PCWSTR symbol) {
+    return IsSymbol(
+        symbol,
+        L"LogonUX::RequestCredentialUserControl::_OnTouchKeyboardChanged");
+}
+
+// From LogonUI Tweaks' hook thread once Windows.UI.Logon.dll is loaded. The
+// handler is private, so it is found through the symbols; it is called through
+// its event delegate, so it keeps the standard calling convention.
+void HookTouchKeyboard(HMODULE logon) {
+    // The XAML hooks may still be on their way (Windows.UI.Logon.dll loads
+    // XAML); this hook passes everything on until the scale is overridden.
+    if (!logon || !g_enableScaleOverride || StandaloneModLoaded()) {
+        return;
+    }
+    WH_FIND_SYMBOL found{};
+    HANDLE search = Wh_FindFirstSymbol(logon, nullptr, &found);
+    if (!search) {
+        ModLog(L"Custom scale: no Windows.UI.Logon symbols; the touch keyboard keeps moving the page too far");
+        return;
+    }
+    void* target = nullptr;
+    bool ambiguous = false;
+    do {
+        if (IsTouchKeyboardHandlerName(found.symbol) && found.address) {
+            ambiguous = ambiguous || (target && target != found.address);
+            target = found.address;
+        }
+    } while (Wh_FindNextSymbol(search, &found));
+    Wh_FindCloseSymbol(search);
+    if (!target || ambiguous) {
+        ModLog(L"Custom scale: RequestCredentialUserControl::_OnTouchKeyboardChanged %s; the touch keyboard keeps moving the page too far",
+               ambiguous ? L"is ambiguous" : L"wasn't found");
+        return;
+    }
+    if (!Wh_SetFunctionHook(target,
+                            reinterpret_cast<void*>(OnTouchKeyboardChanged_Hook),
+                            reinterpret_cast<void**>(
+                                &OnTouchKeyboardChanged_Original))) {
+        ModLog(L"Custom scale: couldn't hook _OnTouchKeyboardChanged");
+        return;
+    }
+    Wh_ApplyHookOperations();
+    ModLog(L"Custom scale: touch keyboard handler hooked at %p", target);
+}
+
 // Wh_ModInit in LogonUI. Nothing is hooked while the option is off.
 void Init() {
     LoadSettings();
@@ -32654,6 +32781,82 @@ void WaitForCalls() {
 }
 
 } // namespace CustomScale
+
+// On gaming handhelds LogonUX opens the touch keyboard itself when the password
+// box gets focus (RequestCredentialUserControl::_PasswordBox_GotFocus, when
+// the ShowKeyboardOnLogon feature is on and IsGamingHandheldSku says so),
+// through Windows' shell (ShellViewCoordinator.TryShowAsync), and closes it
+// when the box loses focus, the credentials go or the page unloads (the same
+// feature check). Not Windows behaviour on other PCs, off by default
+// (lockScreen.showTouchKeyboard): both checks answer yes, so LogonUX's own
+// path runs. IsGamingHandheldSku has that one caller in Windows.UI.Logon, and
+// this feature only guards that keyboard; all their callers only test the
+// returned byte (checked on 26200), so a hook that returns it keeps their
+// registers.
+namespace TouchKeyboard {
+
+std::atomic<bool> g_enabled{false};
+
+using Check_t = bool(__fastcall*)(void* self);
+Check_t g_featureOriginal = nullptr;
+Check_t g_handheldOriginal = nullptr;
+
+bool __fastcall Yes(void*) {
+    return true;
+}
+
+// From the hook thread once Windows.UI.Logon.dll is loaded.
+void Hook(HMODULE logon) {
+    if (!logon || !g_enabled.load(std::memory_order_relaxed)) {
+        return;
+    }
+    WH_FIND_SYMBOL found{};
+    HANDLE search = Wh_FindFirstSymbol(logon, nullptr, &found);
+    if (!search) {
+        ModLog(L"Touch keyboard: no Windows.UI.Logon symbols; it opens as Windows decides");
+        return;
+    }
+    void* feature = nullptr;
+    void* handheld = nullptr;
+    bool ambiguous = false;
+    do {
+        if (!found.address) {
+            continue;
+        }
+        if (CustomScale::IsSymbol(
+                found.symbol,
+                L"wil::details::FeatureImpl<__WilFeatureTraits_Feature_ShowKeyboardOnLogon>::__private_IsEnabled")) {
+            ambiguous = ambiguous || (feature && feature != found.address);
+            feature = found.address;
+        } else if (CustomScale::IsSymbol(found.symbol,
+                                         L"IsGamingHandheldSku")) {
+            ambiguous = ambiguous || (handheld && handheld != found.address);
+            handheld = found.address;
+        }
+    } while (Wh_FindNextSymbol(search, &found));
+    Wh_FindCloseSymbol(search);
+    if (!feature || !handheld || ambiguous) {
+        ModLog(L"Touch keyboard: this Windows.UI.Logon has no handheld keyboard path (feature %p, handheld check %p%s); it opens as Windows decides",
+               feature, handheld, ambiguous ? L", ambiguous" : L"");
+        return;
+    }
+    if (!Wh_SetFunctionHook(feature, reinterpret_cast<void*>(Yes),
+                            reinterpret_cast<void**>(&g_featureOriginal))) {
+        ModLog(L"Touch keyboard: couldn't hook the feature check");
+        return;
+    }
+    if (!Wh_SetFunctionHook(handheld, reinterpret_cast<void*>(Yes),
+                            reinterpret_cast<void**>(&g_handheldOriginal))) {
+        // Both or neither.
+        Wh_RemoveFunctionHook(feature);
+        ModLog(L"Touch keyboard: couldn't hook the handheld check");
+        return;
+    }
+    Wh_ApplyHookOperations();
+    ModLog(L"Touch keyboard: opens with the password box, as on gaming handhelds");
+}
+
+} // namespace TouchKeyboard
 
 // Shared by the media broker in explorer.exe and the hardware button display in
 // LogonUI.
@@ -35878,6 +36081,10 @@ DWORD WINAPI HookThreadProc(void*) {
         if (!InstallHook(module, build, ubr)) {
             ModLog(L"Couldn't resolve/hook _OnLoaded on this system; leaving LogonUI untouched");
         }
+        // These search the symbols, which may take a while; each only with
+        // its option on.
+        CustomScale::HookTouchKeyboard(module);
+        TouchKeyboard::Hook(module);
         return 0;
     }
 
@@ -35912,6 +36119,9 @@ BOOL Wh_ModInit() {
     SwitchUser::LoadSettings();
     // Before XAML loads, which asks for its scale once at start.
     CustomScale::Init();
+    TouchKeyboard::g_enabled.store(
+        Wh_GetIntSetting(L"lockScreen.showTouchKeyboard") != 0,
+        std::memory_order_relaxed);
     VolumeOsd::g_enabled.store(keyDisplay, std::memory_order_relaxed);
     VolumeOsd::g_mediaEnabled.store(keyDisplayMedia, std::memory_order_relaxed);
     PCWSTR volumeSliderSetting =
