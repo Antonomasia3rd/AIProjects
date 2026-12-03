@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Configurable LogonUI controls, resource-based icon themes, and user-list tweaks
-// @version         0.6.1
+// @version         0.6.2
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -15,6 +15,15 @@
 // ==WindhawkModReadme==
 /*
 # LogonUI Tweaks
+
+## 0.6.2
+
+The other monitors show 8.1's colour while the lock or sign-in screen is up
+(Lock screen > Other monitors): 8.1's LogonUI covered every monitor but the
+main one with a window of its Start background colour, which on Windows 10
+and 11 is the Start menu's colour. The accent colour or a colour of your own
+can be chosen instead (not Windows behaviour), or the monitors left as
+Windows 10 and 11 leave them. Checked off-screen only.
 
 ## 0.6.1
 
@@ -1109,6 +1118,24 @@ enable/disable cycles and the language/IME selector's nested UI state.
       own code for it. Windows builds without that code are left as they are.
       It needs Windows.UI.Logon's symbols, so the first lock after a Windows
       update may be too early for it.
+  - secondaryMonitors: windows81
+    $name: Other monitors
+    $description: >-
+      What the monitors other than the main one show while the lock or sign-in
+      screen is up. Windows 8.1 covered each with its Start background colour;
+      on Windows 10 and 11 that colour is the Start menu's, a darker shade of
+      the accent colour. Windows 10 and 11 leave them to LogonUI's transparent
+      backdrop. The accent colour and a colour of your own are not Windows
+      behaviour.
+    $options:
+    - windows81: Windows 8.1 (Start background colour)
+    - windows10: Windows 10 and 11 (left as they are)
+    - accent: Accent colour (non-native)
+    - custom: The colour below (non-native)
+  - secondaryMonitorColor: "#000000"
+    $name: Colour for the other monitors (non-native)
+    $description: >-
+      With "The colour below", as #RRGGBB.
   - keep:
     - userList: false
       $name: User list
@@ -36758,6 +36785,292 @@ void Stop() {
 
 } // namespace Screenshots
 
+// ---------------------------------------------------------------------------
+// The other monitors (lockScreen.secondaryMonitors)
+// ---------------------------------------------------------------------------
+// 8.1's LogonUI covered every monitor but the main one with a window of its
+// own: authui's CLogonFrame::_CreateSecondaryMonitorFrames, called from
+// CLogonFrame::_Initialize and, when the monitors change, from
+// CLogonNativeHWNDHost::FrameResize, lists the monitors when there is more
+// than one (EnumDisplayMonitors with _GetSecondaryMonitorRect, which takes
+// each monitor not at 0,0), and CLogonSecondaryMonitorFrame::Create covers
+// each with a disabled popup window filled with CImmersiveColor::GetColor(0),
+// that is GetColorFromPreference(GetUserColorPreference(), type 0), 8.1's
+// ImmersiveStartBackground. They are windows of LogonUI itself, not
+// processes. Windows 10 and 11's LogonUI asks for its colours the same way
+// (Windows.UI.Logon imports both functions, LogonController hands it the
+// user's preference), where the Start background is the Start menu's colour,
+// a darker shade of the accent colour. Their LogonUI leaves the other
+// monitors to its transparent backdrop. The windows here are topmost, as
+// LogonUI's own window may be made after them; the colour is read again every
+// few seconds, as LogonController may hand over the user's colours later.
+namespace SecondaryMonitors {
+
+enum Mode { kWindows10, kWindows81, kAccent, kCustom };
+std::atomic<int> g_mode{kWindows81};
+// COLORREF, for kCustom.
+std::atomic<COLORREF> g_custom{RGB(0, 0, 0)};
+HANDLE g_thread = nullptr;
+std::atomic<DWORD> g_threadId{0};
+constexpr wchar_t kWindowClass[] = L"Windhawk.LogonUITweaks.OtherMonitor";
+constexpr UINT_PTR kRebuildTimer = 1;
+constexpr UINT_PTR kColorTimer = 2;
+constexpr UINT kColorCheck = 3000;
+
+// IMMERSIVE_COLOR_PREFERENCE
+struct ColorPreference {
+    DWORD color1;
+    DWORD color2;
+};
+
+struct Frames {
+    // Receives WM_DISPLAYCHANGE, also with one monitor.
+    HWND listener = nullptr;
+    std::vector<HWND> windows;
+    COLORREF color = RGB(0, 0, 0);
+    HBRUSH brush = nullptr;
+};
+Frames* g_frames = nullptr;
+
+// CImmersiveColor::GetColor: the colour of the user's preference, as a
+// COLORREF.
+COLORREF PreferenceColor(PCWSTR name, COLORREF fallback) {
+    using GetPreference_t = HRESULT(WINAPI*)(ColorPreference*, BOOL);
+    using FromPreference_t =
+        DWORD(WINAPI*)(const ColorPreference*, UINT, BOOL, UINT);
+    using GetType_t = UINT(WINAPI*)(PCWSTR);
+    const HMODULE uxtheme = GetModuleHandleW(L"uxtheme.dll");
+    const auto getPreference = reinterpret_cast<GetPreference_t>(
+        uxtheme ? GetProcAddress(uxtheme, "GetUserColorPreference") : nullptr);
+    const auto fromPreference = reinterpret_cast<FromPreference_t>(
+        uxtheme ? GetProcAddress(uxtheme, "GetColorFromPreference") : nullptr);
+    const auto getType = reinterpret_cast<GetType_t>(
+        uxtheme ? GetProcAddress(uxtheme, MAKEINTRESOURCEA(96)) : nullptr);
+    ColorPreference preference{};
+    const UINT type = getType ? getType(name) : MAXUINT;
+    if (!getPreference || !fromPreference || type == MAXUINT ||
+        FAILED(getPreference(&preference, FALSE))) {
+        return fallback;
+    }
+    return fromPreference(&preference, type, FALSE, 1) & 0x00FFFFFF;
+}
+
+COLORREF FillColor() {
+    switch (g_mode.load(std::memory_order_relaxed)) {
+        case kAccent:
+            return PreferenceColor(L"ImmersiveSystemAccent", RGB(0, 120, 215));
+        case kCustom:
+            return g_custom.load(std::memory_order_relaxed);
+        default:
+            return PreferenceColor(L"ImmersiveStartBackground",
+                                   RGB(24, 0, 82));
+    }
+}
+
+// _GetSecondaryMonitorRect
+BOOL CALLBACK AddMonitor(HMONITOR, HDC, LPRECT rect, LPARAM data) {
+    if (rect->left != 0 || rect->top != 0) {
+        reinterpret_cast<std::vector<RECT>*>(data)->push_back(*rect);
+    }
+    return TRUE;
+}
+
+// CLogonSecondaryMonitorFrame::Create, for each monitor.
+void CreateFrames(Frames& frames, HINSTANCE instance,
+                  const std::vector<RECT>& rects) {
+    for (const RECT& rect : rects) {
+        const HWND window = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, kWindowClass,
+            L"", WS_POPUP | WS_DISABLED, rect.left, rect.top,
+            rect.right - rect.left, rect.bottom - rect.top, nullptr, nullptr,
+            instance, nullptr);
+        if (window) {
+            ShowWindow(window, SW_SHOWNA);
+            frames.windows.push_back(window);
+        }
+    }
+}
+
+void Rebuild(Frames& frames, HINSTANCE instance) {
+    for (const HWND window : frames.windows) {
+        DestroyWindow(window);
+    }
+    frames.windows.clear();
+    if (GetSystemMetrics(SM_CMONITORS) <= 1) {
+        return;
+    }
+    std::vector<RECT> rects;
+    EnumDisplayMonitors(nullptr, nullptr, AddMonitor,
+                        reinterpret_cast<LPARAM>(&rects));
+    CreateFrames(frames, instance, rects);
+    ModLog(L"Other monitors: %u covered with #%02X%02X%02X",
+           static_cast<unsigned>(frames.windows.size()),
+           GetRValue(frames.color), GetGValue(frames.color),
+           GetBValue(frames.color));
+}
+
+void UpdateColor(Frames& frames) {
+    const COLORREF color = FillColor();
+    if (frames.brush && color == frames.color) {
+        return;
+    }
+    const HBRUSH brush = CreateSolidBrush(color);
+    if (!brush) {
+        return;
+    }
+    if (frames.brush) {
+        DeleteObject(frames.brush);
+    }
+    frames.brush = brush;
+    frames.color = color;
+    for (const HWND window : frames.windows) {
+        InvalidateRect(window, nullptr, TRUE);
+    }
+}
+
+LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
+                            LPARAM lParam) {
+    Frames* frames = g_frames;
+    switch (message) {
+        case WM_ERASEBKGND:
+            if (frames && frames->brush) {
+                RECT rect{};
+                GetClientRect(window, &rect);
+                FillRect(reinterpret_cast<HDC>(wParam), &rect, frames->brush);
+                return 1;
+            }
+            break;
+        case WM_PAINT: {
+            PAINTSTRUCT paint;
+            BeginPaint(window, &paint);
+            EndPaint(window, &paint);
+            return 0;
+        }
+        case WM_MOUSEACTIVATE:
+            return MA_NOACTIVATE;
+        case WM_DISPLAYCHANGE:
+            // Once for all the windows that hear it.
+            if (frames && window == frames->listener) {
+                SetTimer(window, kRebuildTimer, 200, nullptr);
+            }
+            return 0;
+        case WM_TIMER:
+            if (frames && window == frames->listener) {
+                if (wParam == kRebuildTimer) {
+                    KillTimer(window, kRebuildTimer);
+                    UpdateColor(*frames);
+                    Rebuild(*frames, GetModuleHandleW(nullptr));
+                } else if (wParam == kColorTimer) {
+                    UpdateColor(*frames);
+                }
+            }
+            return 0;
+    }
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+DWORD WINAPI ThreadProc(void*) {
+    const HINSTANCE instance = GetModuleHandleW(nullptr);
+    WNDCLASSEXW windowClass{};
+    windowClass.cbSize = sizeof(windowClass);
+    windowClass.lpfnWndProc = WindowProc;
+    windowClass.hInstance = instance;
+    windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    windowClass.lpszClassName = kWindowClass;
+    MSG message;
+    PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE);
+    Frames frames;
+    if (!RegisterClassExW(&windowClass)) {
+        ModLog(L"Other monitors: couldn't register the window class: %lu",
+               GetLastError());
+        return 0;
+    }
+    g_frames = &frames;
+    // Never shown.
+    frames.listener =
+        CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kWindowClass, L"",
+                        WS_POPUP | WS_DISABLED, 0, 0, 0, 0, nullptr, nullptr,
+                        instance, nullptr);
+    UpdateColor(frames);
+    Rebuild(frames, instance);
+    if (frames.listener) {
+        SetTimer(frames.listener, kColorTimer, kColorCheck, nullptr);
+    }
+    while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+    for (const HWND window : frames.windows) {
+        DestroyWindow(window);
+    }
+    frames.windows.clear();
+    if (frames.listener) {
+        DestroyWindow(frames.listener);
+    }
+    g_frames = nullptr;
+    if (frames.brush) {
+        DeleteObject(frames.brush);
+    }
+    UnregisterClassW(kWindowClass, instance);
+    return 0;
+}
+
+// "#RRGGBB" or "RRGGBB"; black otherwise.
+COLORREF ParseColor(PCWSTR text) {
+    if (!text) {
+        return RGB(0, 0, 0);
+    }
+    while (*text == L' ') {
+        ++text;
+    }
+    if (*text == L'#') {
+        ++text;
+    }
+    wchar_t* end = nullptr;
+    const unsigned long value = wcstoul(text, &end, 16);
+    if (end != text + 6) {
+        return RGB(0, 0, 0);
+    }
+    return RGB(value >> 16 & 0xFF, value >> 8 & 0xFF, value & 0xFF);
+}
+
+void LoadSettings() {
+    PCWSTR mode = Wh_GetStringSetting(L"lockScreen.secondaryMonitors");
+    g_mode.store(!mode || !wcscmp(mode, L"windows81") ? kWindows81
+                 : !wcscmp(mode, L"accent")           ? kAccent
+                 : !wcscmp(mode, L"custom")           ? kCustom
+                                                      : kWindows10,
+                 std::memory_order_relaxed);
+    Wh_FreeStringSetting(mode);
+    PCWSTR color = Wh_GetStringSetting(L"lockScreen.secondaryMonitorColor");
+    g_custom.store(ParseColor(color), std::memory_order_relaxed);
+    Wh_FreeStringSetting(color);
+}
+
+void Start() {
+    if (g_mode.load(std::memory_order_relaxed) == kWindows10) {
+        return;
+    }
+    DWORD threadId = 0;
+    g_thread = CreateThread(nullptr, 0, ThreadProc, nullptr, 0, &threadId);
+    g_threadId.store(threadId, std::memory_order_release);
+}
+
+void Stop() {
+    if (!g_thread) {
+        return;
+    }
+    const DWORD threadId = g_threadId.load(std::memory_order_acquire);
+    while (!PostThreadMessageW(threadId, WM_QUIT, 0, 0) &&
+           WaitForSingleObject(g_thread, 10) == WAIT_TIMEOUT) {
+    }
+    WaitForSingleObject(g_thread, INFINITE);
+    CloseHandle(g_thread);
+    g_thread = nullptr;
+}
+
+} // namespace SecondaryMonitors
+
 void OnLoaded_Hook(void* pThis, void* sender, void* args) {
     RememberXamlThread(GetCurrentThreadId(), true);
     ModLog(L"SystemProviderUserControl::_OnLoaded hook fired on XAML thread=%lu",
@@ -36891,6 +37204,7 @@ BOOL Wh_ModInit() {
     LoadSettings();
     LockScreen::LoadSettings();
     SwitchUser::LoadSettings();
+    SecondaryMonitors::LoadSettings();
     // Before XAML loads, which asks for its scale once at start.
     CustomScale::Init();
     TouchKeyboard::g_enabled.store(
@@ -36978,6 +37292,7 @@ BOOL Wh_ModInit() {
     }
 
     VolumeOsd::Start();
+    SecondaryMonitors::Start();
 
     Screenshots::g_enabled.store(
         Wh_GetIntSetting(L"screenshots.printScreen") != 0,
@@ -37016,6 +37331,7 @@ void Wh_ModBeforeUninit() {
     UserStatus::BeforeUninit();
     VolumeOsd::Stop();
     Screenshots::Stop();
+    SecondaryMonitors::Stop();
 
     g_lateAttachPending.store(false, std::memory_order_release);
     DetachLateAttachRendezvousHooks();
