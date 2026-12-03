@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Configurable LogonUI controls, resource-based icon themes, and user-list tweaks
-// @version         0.6.2
+// @version         0.6.3
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -15,6 +15,13 @@
 // ==WindhawkModReadme==
 /*
 # LogonUI Tweaks
+
+## 0.6.3
+
+The hardware button display has 8.1's camera notice: on PCs whose camera has
+no light of its own (NoPhysicalCameraLED), "Camera on" shows when a camera
+starts while the display can be seen, and "Camera off" when it stops, with
+8.1's glyphs and timing. Checked off-screen only.
 
 ## 0.6.2
 
@@ -681,8 +688,10 @@ enable/disable cycles and the language/IME selector's nested UI state.
       Windows 8.1, whose code Windows 10 and 11 don't have any more; the mod
       draws it itself. As in 8.1, dragging the brightness slider sets the
       brightness of the current power plan; how the volume slider behaves while
-      the sound is muted is chosen below, as are the media controls. The camera
-      notice that 8.1 also showed is not included. The volume
+      the sound is muted is chosen below, as are the media controls. On PCs
+      whose camera has no light of its own (NoPhysicalCameraLED under
+      HKLM\SOFTWARE\Microsoft\OEM\Device\Capture), "Camera on" and "Camera off"
+      show when a camera starts or stops, as in 8.1. The volume
       display doesn't appear when Windows ignores the volume keys: when
       EnableLogonHIDControls under
       HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Audio is 0, and on Windows
@@ -33921,9 +33930,9 @@ namespace VolumeOsd {
 // Windows 8's layout (no switcher, no gap or padding before the controls,
 // title padding 4, the art box's padding 10,0,20,0) is a choice.
 //
-// The camera privacy panel (CPrivacyUIController) isn't included: its
-// trigger, the stream state of a camera without a light, hasn't been
-// reproduced.
+// - Camera: "Camera on" and "Camera off" for a camera without a light of its
+//   own, from the stream states ks.sys publishes for such cameras, as 8.1's
+//   CPrivacyUIController did (kCameraStreamState below).
 //
 // LogonUI's window passes the volume keys to SndVolSSO's
 // AudioHIDProcessAppCommand, which changes the volume. It is export 4 from
@@ -33936,6 +33945,8 @@ constexpr UINT kShowMessage = WM_APP + 1;
 constexpr UINT kBrightnessMessage = WM_APP + 2;
 constexpr UINT kPowerSourceMessage = WM_APP + 3;
 constexpr UINT kRadioMessage = WM_APP + 4;
+// wParam: whether a camera stream is on.
+constexpr UINT kCameraMessage = WM_APP + 5;
 constexpr UINT_PTR kDismissTimer = 100;
 constexpr UINT_PTR kFadeTimer = 101;
 constexpr UINT_PTR kRefreshTimer = 102;
@@ -33980,6 +33991,23 @@ constexpr WORD kAutorotateOnIcons[2] = {5402, 5404};
 constexpr WORD kAutorotateOffIcons[2] = {5403, 5405};
 constexpr WORD kAirplaneOnIcons[2] = {5406, 5408};
 constexpr WORD kAirplaneOffIcons[2] = {5407, 5409};
+// The camera notice of 8.1 (CPrivacyUIController, ShowFlyout kind 5), for
+// cameras without a light of their own: ks.sys publishes the state of the
+// video streams in WNF_KSV_STREAMSTATE only when the device says so
+// (NoPhysicalCameraLED under HKLM\SOFTWARE\Microsoft\OEM\Device\Capture). The
+// panel is the rotation panel's with a glyph for the icon:
+// PrivacyUIHwIconElement, 20 pt Segoe UI Symbol (authui string 8832), U+E116
+// on and U+E2F4 off, and PrivacyUIHwDescriptionElement "Camera on" or
+// "Camera off". twinui.dll keeps these strings under 8.1's numbers.
+// "Camera on" shows when a stream starts; a timer of the media display time
+// plus a second then holds back "Camera off" (_StartTimer,
+// _OnLockUIChangesTimeout); while on, each new report shows it again.
+constexpr ULONGLONG kCameraStreamState = 0x41901D26A3BC0875;
+constexpr UINT kCameraOnText = 8833;
+constexpr UINT kCameraOffText = 8834;
+constexpr UINT kCameraOnGlyph = 8835;
+constexpr UINT kCameraOffGlyph = 8836;
+constexpr UINT_PTR kCameraTimer = 106;
 // WNF_SRC_SYSTEM_RADIO_CHANGED
 constexpr ULONGLONG kRadioChangedState = 0x41851C3EA3BC0875;
 // GUID_VIDEO_SUBGROUP, GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS,
@@ -34204,7 +34232,21 @@ struct Media {
     std::vector<UINT32> art;
 };
 
-enum class Panel { Volume, Brightness, Rotation, Airplane };
+enum class Panel { Volume, Brightness, Rotation, Airplane, Camera };
+
+// authui string 8832.
+constexpr Font kCameraGlyphFont = {L"Segoe UI Symbol", 400, 20};
+
+// CPrivacyUIController's flags.
+struct Camera {
+    // A stream is on now; "Camera on" was shown last; the timer runs; the
+    // stream went off while it ran.
+    bool active = false;
+    bool shown = false;
+    bool timer = false;
+    bool offDuringTimer = false;
+    std::wstring glyph;
+};
 
 // The display's one tooltip window, for the slider's level or a cut-off text.
 struct Tooltip {
@@ -34256,6 +34298,7 @@ struct State {
     int mediaHover = -1;
     int mediaPressed = -1;
     Tooltip tooltip;
+    Camera camera;
 };
 
 UINT SystemDpi() {
@@ -35458,10 +35501,17 @@ void Paint(HWND window, const State& state) {
             iconRect = Mirror(iconRect, size.cx, state.rightToLeft);
             textRect = Mirror(textRect, size.cx, state.rightToLeft);
             const int icon = Scale(kIconSize);
-            DrawIconPixels(
-                dc, pixels, size, state.icon,
-                iconRect.left + (iconRect.right - iconRect.left - icon) / 2,
-                iconRect.top + (iconRect.bottom - iconRect.top - icon) / 2);
+            if (state.panel == Panel::Camera) {
+                // PrivacyUIHwIconElement is a RichText, centred.
+                DrawLabel(dc, pixels, size, state.text,
+                          state.camera.glyph.c_str(), iconRect,
+                          kCameraGlyphFont, state.rightToLeft);
+            } else {
+                DrawIconPixels(
+                    dc, pixels, size, state.icon,
+                    iconRect.left + (iconRect.right - iconRect.left - icon) / 2,
+                    iconRect.top + (iconRect.bottom - iconRect.top - icon) / 2);
+            }
             DrawLabel(dc, pixels, size, state.text, state.message.c_str(),
                       textRect, TextFont(), state.rightToLeft);
         }
@@ -36022,6 +36072,18 @@ void ShowBrightness(HWND window, State& state) {
     ShowPanel(window, state);
 }
 
+// LockStateElement, RadioStateElement and PrivacyUIHwDescriptionElement keep
+// RichText's overhang (only the media buttons' glyphs turn it off), so their
+// width holds it on both sides; the text stays centred.
+SIZE TextPanelSize(const Text* text, const wchar_t* message) {
+    const SIZE textSize = MeasureLabel(text, message, TextFont());
+    return {Scale(kIconBoxWidth) + Scale(kTextPadding.left) + textSize.cx +
+                2 * OverhangPixels(TextFont()) + Scale(kTextPadding.right),
+            std::max<LONG>(Scale(kIconBoxHeight),
+                           Scale(kTextPadding.top) + textSize.cy +
+                               Scale(kTextPadding.bottom))};
+}
+
 // The rotation lock and airplane mode panels.
 bool ShowText(HWND window, State& state, Panel panel, UINT text,
               const WORD (&icons)[2]) {
@@ -36043,18 +36105,75 @@ bool ShowText(HWND window, State& state, Panel panel, UINT text,
     state.message = message;
     state.rightToLeft = RightToLeft();
     SetIcon(state, icons[UseDarkIcons()], Scale(kIconSize));
-    // LockStateElement and RadioStateElement keep RichText's overhang (only
-    // the media buttons' glyphs turn it off), so their width holds it on both
-    // sides; the text stays centred.
-    const SIZE textSize = MeasureLabel(state.text, message, TextFont());
-    state.size = {Scale(kIconBoxWidth) + Scale(kTextPadding.left) +
-                      textSize.cx + 2 * OverhangPixels(TextFont()) +
-                      Scale(kTextPadding.right),
-                  std::max<LONG>(Scale(kIconBoxHeight),
-                                 Scale(kTextPadding.top) + textSize.cy +
-                                     Scale(kTextPadding.bottom))};
+    state.size = TextPanelSize(state.text, message);
     ShowPanel(window, state);
     return true;
+}
+
+// CHardwareButtonFlyout::ShowFlyout for the camera (kind 5).
+bool ShowCameraPanel(HWND window, State& state, bool on) {
+    if (!state.strings) {
+        state.strings = LoadLibraryExW(
+            L"twinui.dll", nullptr,
+            LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE |
+                LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+    wchar_t message[256];
+    wchar_t glyph[8];
+    if (!state.strings ||
+        LoadStringW(state.strings, on ? kCameraOnText : kCameraOffText,
+                    message, ARRAYSIZE(message)) <= 0 ||
+        LoadStringW(state.strings, on ? kCameraOnGlyph : kCameraOffGlyph,
+                    glyph, ARRAYSIZE(glyph)) <= 0) {
+        ModLog(L"Hardware button display: twinui.dll has no camera strings");
+        return false;
+    }
+    EndDrag(state);
+    state.hover = false;
+    state.panel = Panel::Camera;
+    state.message = message;
+    state.camera.glyph = glyph;
+    state.rightToLeft = RightToLeft();
+    state.size = TextPanelSize(state.text, message);
+    ShowPanel(window, state);
+    return true;
+}
+
+void StartCameraTimer(HWND window, State& state) {
+    state.camera.timer = true;
+    SetTimer(window, kCameraTimer, ActiveTime(true) + 1000, nullptr);
+}
+
+// CPrivacyUIController's task for each report, then
+// _TryTriggerPrivacyUINotificationWithLock: "Camera on" when a stream starts,
+// and whatever is now true if on was shown last, unless the timer holds it.
+void OnCameraReport(HWND window, State& state, bool active) {
+    Camera& camera = state.camera;
+    camera.active = active;
+    camera.offDuringTimer = camera.timer && !active;
+    if (camera.timer ? !camera.shown && active : camera.shown || active) {
+        camera.shown = active;
+        if (active) {
+            StartCameraTimer(window, state);
+        }
+        ShowCameraPanel(window, state, active);
+    }
+}
+
+// _OnLockUIChangesTimeout: "Camera off" if the stream went off meanwhile; the
+// timer goes on while the camera is on.
+void OnCameraTimer(HWND window, State& state) {
+    Camera& camera = state.camera;
+    KillTimer(window, kCameraTimer);
+    camera.timer = false;
+    if (camera.offDuringTimer && camera.active != camera.shown) {
+        camera.shown = camera.active;
+        ShowCameraPanel(window, state, camera.shown);
+    }
+    if (camera.shown) {
+        StartCameraTimer(window, state);
+    }
+    camera.offDuringTimer = false;
 }
 
 void ShowRotation(HWND window, State& state) {
@@ -36180,6 +36299,9 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
                      on ? kAirplaneOnIcons : kAirplaneOffIcons);
             return 0;
         }
+        case kCameraMessage:
+            OnCameraReport(window, *state, wParam != 0);
+            return 0;
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;
         case WM_LBUTTONDOWN: {
@@ -36326,6 +36448,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
                 HideTooltip(window, *state);
             } else if (wParam == kTooltipFadeTimer) {
                 StepTooltipFade(window, *state);
+            } else if (wParam == kCameraTimer) {
+                OnCameraTimer(window, *state);
             } else if (wParam == kDismissTimer) {
                 if (!state->dragging && !PointerInside(window)) {
                     KillTimer(window, kDismissTimer);
@@ -36391,6 +36515,72 @@ void* SubscribeToRadio() {
         subscribe(&subscription, kRadioChangedState, changeStamp,
                   RadioChangeCallback, nullptr, nullptr, 0, 0) < 0) {
         ModLog(L"Hardware button display: couldn't follow airplane mode");
+        return nullptr;
+    }
+    return subscription;
+}
+
+// The camera streams ks.sys reports in WNF_KSV_STREAMSTATE: 16 bytes each, a
+// key (8 bytes) and a state (1 on). Kept per key, as Windows 11's twinui
+// does (PrivacyFlyoutHelper::_ApplicationCameraState).
+SRWLOCK g_cameraLock = SRWLOCK_INIT;
+std::vector<std::pair<ULONGLONG, ULONG>> g_cameraStreams;
+
+LONG NTAPI CameraStreamCallback(ULONGLONG, ULONG, const void*, void*,
+                                const void* buffer, ULONG length) {
+    g_callsInFlight.fetch_add(1, std::memory_order_acq_rel);
+    const auto* bytes = static_cast<const BYTE*>(buffer);
+    AcquireSRWLockExclusive(&g_cameraLock);
+    for (ULONG offset = 0; bytes && offset + 16 <= length; offset += 16) {
+        ULONGLONG key = 0;
+        ULONG state = 0;
+        memcpy(&key, bytes + offset, sizeof(key));
+        memcpy(&state, bytes + offset + 8, sizeof(state));
+        const auto found =
+            std::find_if(g_cameraStreams.begin(), g_cameraStreams.end(),
+                         [&](const auto& stream) { return stream.first == key; });
+        if (found != g_cameraStreams.end()) {
+            found->second = state;
+        } else {
+            g_cameraStreams.push_back({key, state});
+        }
+    }
+    std::erase_if(g_cameraStreams,
+                  [](const auto& stream) { return stream.second != 1; });
+    const bool active = !g_cameraStreams.empty();
+    ReleaseSRWLockExclusive(&g_cameraLock);
+    const HWND window = g_window.load(std::memory_order_acquire);
+    if (window && bytes && length >= 16) {
+        PostMessageW(window, kCameraMessage, active, 0);
+    }
+    g_callsInFlight.fetch_sub(1, std::memory_order_acq_rel);
+    return 0;
+}
+
+// As authui's _SubscribeToCameraStateChanges: the current report too.
+void* SubscribeToCamera() {
+    using Query_t = LONG(NTAPI*)(ULONG*, ULONGLONG, WnfCallback_t, void*,
+                                 const void*);
+    using Subscribe_t = LONG(NTAPI*)(void**, ULONGLONG, ULONG, WnfCallback_t,
+                                     void*, const void*, ULONG, ULONG);
+    const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    const auto query = reinterpret_cast<Query_t>(
+        ntdll ? GetProcAddress(ntdll, "RtlQueryWnfStateData") : nullptr);
+    const auto subscribe = reinterpret_cast<Subscribe_t>(
+        ntdll ? GetProcAddress(ntdll, "RtlSubscribeWnfStateChangeNotification")
+              : nullptr);
+    ULONG changeStamp = 0;
+    void* subscription = nullptr;
+    if (!query || !subscribe) {
+        return nullptr;
+    }
+    if (query(&changeStamp, kCameraStreamState, CameraStreamCallback, nullptr,
+              nullptr) < 0) {
+        changeStamp = 0;
+    }
+    if (subscribe(&subscription, kCameraStreamState, changeStamp,
+                  CameraStreamCallback, nullptr, nullptr, 0, 0) < 0) {
+        ModLog(L"Hardware button display: couldn't follow the camera");
         return nullptr;
     }
     return subscription;
@@ -36490,6 +36680,7 @@ DWORD WINAPI ThreadProc(void*) {
                    GetLastError());
         }
         void* radio = SubscribeToRadio();
+        void* camera = SubscribeToCamera();
         MSG message;
         while (GetMessageW(&message, nullptr, 0, 0) > 0) {
             TranslateMessage(&message);
@@ -36497,6 +36688,11 @@ DWORD WINAPI ThreadProc(void*) {
         }
         g_window.store(nullptr, std::memory_order_release);
         UnsubscribeFromRadio(radio);
+        // The same call ends any subscription.
+        UnsubscribeFromRadio(camera);
+        AcquireSRWLockExclusive(&g_cameraLock);
+        g_cameraStreams.clear();
+        ReleaseSRWLockExclusive(&g_cameraLock);
         UnregisterForBrightness(state);
         CloseMedia(state.media);
         if (state.shellHookMessage) {
