@@ -222,8 +222,18 @@ Findings:
   while locked (`SysViewModel.IsVisible`) and look enabled there is not
   established. The user reports them visible and greyed out while locked,
   as 1507 and 1511 show their own (December 3).
-- **L11, open.** Merging LogonUI Custom Scale into this mod was decided (its
-  input fix covers `ButtonBase` only) but not started.
+- **L11, merged December 3 (`d961a10`, alpha5v); untested in LogonUI.**
+  LogonUI Custom Scale (its input fix covers `ButtonBase` only) is the
+  Custom scale group (`scale.*`, off by default, not Windows behaviour), its
+  code copied unchanged into `namespace CustomScale`. Because this mod
+  reloads on every settings change, its `QueryScalePercentage`,
+  `ButtonBase::IsValidPointerPosition` and `LdrLoadDll` hooks count their
+  calls and `Wh_ModUninit` waits for them; the `DispatchMessageW` hook hands
+  over with a tail call instead of clearing its sample after the dispatch,
+  so no frame of the mod waits out a dispatch. With the standalone mod
+  loaded too (1.0.1 says it is merged), Custom scale stays off. Off-screen
+  test xt8: this PC's `Windows.UI.Xaml.dll` resolves (exact build, family
+  11).
 - Also in alpha5i: the Clock is no longer cut off on Windows 10 (`47894f6`),
   and build-specific details are read from Windows' code instead of private
   addresses (`c9f2826`, `14121c4`).
