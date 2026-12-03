@@ -234,10 +234,14 @@ Findings:
   so no frame of the mod waits out a dispatch. With the standalone mod
   loaded too (1.0.1 says it is merged), Custom scale stays off. Off-screen
   test xt8: this PC's `Windows.UI.Xaml.dll` resolves (exact build, family
-  11). Open (queued by the user): with the touch keyboard up, the page moves
-  too high under Custom scale, the PIN box above the top of the screen in
-  the user's screenshot; presumably the keyboard's height arrives in the
-  window's own units and XAML applies it at the custom scale. Not examined.
+  11). With the touch keyboard up the page moved too high under Custom scale
+  (the PIN box above the screen in the user's screenshot): LogonUX
+  subtracts the keyboard's height, made at the window's own scale by
+  Windows.UI.XamlHost, from the page's height at the custom scale.
+  `6a040da` (alpha5w) converts it in `_OnTouchKeyboardChanged`; untested in
+  LogonUI. Open (queued by the user): account pictures look blurry under
+  Custom scale; presumably LogonUX picks the picture size for the window's
+  own scale. Not examined.
 - Also in alpha5i: the Clock is no longer cut off on Windows 10 (`47894f6`),
   and build-specific details are read from Windows' code instead of private
   addresses (`c9f2826`, `14121c4`).
