@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Configurable LogonUI controls, resource-based icon themes, and user-list tweaks
-// @version         0.1.0-alpha5t
+// @version         0.1.0-alpha5u
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -15,6 +15,15 @@
 // ==WindhawkModReadme==
 /*
 # LogonUI Tweaks
+
+## alpha5u
+
+New choice, "Media controls layout of the hardware button display"
+(volume.keyDisplayMediaLayout): Windows 8.1, the default, or Windows 8, from
+Windows 8's own markup: the media controls join the volume without 8.1's gap
+and inner room, there is no arrow to switch apps, the title starts 1 pixel and
+the album art 5 pixels further right, and an app without album art shows none
+(Windows 8 had no logo there). Checked off-screen only.
 
 ## alpha5t
 
@@ -628,6 +637,18 @@ enable/disable cycles and the language/IME selector's nested UI state.
       pt Segoe UI Light and the volume level in 10 pt Segoe UI Symbol. Windows 8
       used 20 pt Segoe UI Semilight and 9 pt; the rest of its display is the
       same as 8.1's.
+    $options:
+    - windows81: Windows 8.1
+    - windows8: Windows 8
+  - keyDisplayMediaLayout: windows81
+    $name: Media controls layout of the hardware button display
+    $description: >-
+      Windows 8.1 sets the media controls 5 pixels apart from the volume with
+      20 pixels of room inside, shows an arrow to switch apps while more than
+      one plays, and shows the app's logo on its tile colour when there is no
+      album art. Windows 8 joins them to the volume, has no such arrow and
+      leaves the album art empty; its title starts 1 pixel and its album art
+      5 pixels further right.
     $options:
     - windows81: Windows 8.1
     - windows8: Windows 8
@@ -29905,6 +29926,8 @@ namespace Control = winrt::Windows::Media::Control;
 using Session = Control::GlobalSystemMediaTransportControlsSession;
 
 std::atomic<bool> g_enabled{false};
+// 8.1's logo without album art; Windows 8's layout has none.
+std::atomic<bool> g_logo{true};
 HANDLE g_thread = nullptr;
 HANDLE g_stop = nullptr;
 std::atomic<bool> g_followCurrent{false};
@@ -30348,7 +30371,8 @@ void Publish(Broker& broker) {
     // _BindAlbumArt_LockScreen): without title and artist the app's name is
     // on the artist line, without a thumbnail its logo is on its tile colour.
     const bool unnamed = title.empty() && artist.empty();
-    if (sessions && (unnamed || art.empty())) {
+    const bool logo = art.empty() && g_logo.load(std::memory_order_relaxed);
+    if (sessions && (unnamed || logo)) {
         if (!broker.app.loaded || broker.app.aumid != app) {
             broker.app = {};
             broker.app.aumid = app;
@@ -30357,7 +30381,7 @@ void Publish(Broker& broker) {
         if (unnamed) {
             artist = broker.app.name;
         }
-        if (art.empty() && !broker.app.logo.empty()) {
+        if (logo && !broker.app.logo.empty()) {
             art = broker.app.logo;
             width = broker.app.width;
             height = broker.app.height;
@@ -30666,6 +30690,8 @@ std::atomic<bool> g_enabled{false};
 std::atomic<bool> g_windows10Slider{false};
 // volume.keyDisplayText
 std::atomic<bool> g_windows8Text{false};
+// volume.keyDisplayMediaLayout
+std::atomic<bool> g_windows8Media{false};
 // volume.keyDisplayMedia
 std::atomic<bool> g_mediaEnabled{false};
 std::atomic<HWND> g_window{nullptr};
@@ -30758,6 +30784,14 @@ constexpr int kButtonSize = 40;
 constexpr RECT kButtonRowPadding = {9, 20, 0, 12};
 constexpr RECT kTitlePadding = {3, 0, 20, 0};
 constexpr RECT kArtistPadding = {7, 0, 20, 0};
+// Windows 8's UIFILE 8801 (9200, the user's DVD) differs in tcStyles only:
+// idTransportControls has neither margin nor padding, idStreamName is padded
+// 4,0,20,0, idAlbumArt is itself the 130 x 140 box, padded 10,0,20,0, and
+// there is no idSwitcher. Its _BindAlbumArt shows only a thumbnail (no logo,
+// no SetAlbumArtBackground); its _BindStreamName and _BindArtistName name the
+// app on the artist line as 8.1 does.
+constexpr int kWindows8TitlePadding = 4;
+constexpr int kWindows8ArtPadding = 10;
 // authui.dll strings 8819, 8818 and 8820.
 constexpr Font kTitleFont = {L"Segoe UI", 300, 20};
 constexpr Font kArtistFont = {L"Segoe UI", 400, 9};
@@ -31656,13 +31690,25 @@ bool RefreshMedia(State& state) {
     return changed || visible != state.mediaVisible;
 }
 
-// The switcher is there only for more than one media session.
+bool Windows8Media() {
+    return g_windows8Media.load(std::memory_order_relaxed);
+}
+
+int MediaGap() {
+    return Windows8Media() ? 0 : Scale(kMediaGap);
+}
+
+int MediaPadding() {
+    return Windows8Media() ? 0 : Scale(kMediaPadding);
+}
+
+// The switcher is there only for more than one media session, and only in 8.1.
 bool HasSwitcher(const State& state) {
-    return state.media.sessions > 1;
+    return !Windows8Media() && state.media.sessions > 1;
 }
 
 int MediaWidth(const State& state) {
-    return Scale(kMediaGap) + Scale(kMediaPadding) + Scale(kMetadataWidth) +
+    return MediaGap() + MediaPadding() + Scale(kMetadataWidth) +
            Scale(kArtBoxWidth) +
            (HasSwitcher(state) ? Scale(kSwitcherWidth) : 0);
 }
@@ -31685,9 +31731,9 @@ MediaLayout LayoutMedia(const State& state, const SIZE& size) {
     };
     MediaLayout layout{};
     layout.volume = place({0, 0, Scale(kWidth), size.cy});
-    const int left = Scale(kWidth) + Scale(kMediaGap);
+    const int left = Scale(kWidth) + MediaGap();
     layout.panel = place({left, 0, size.cx, size.cy});
-    const int content = left + Scale(kMediaPadding);
+    const int content = left + MediaPadding();
     const int rowTop = Scale(kButtonRowPadding.top);
     int x = content + Scale(kButtonRowPadding.left);
     for (RECT& button : layout.buttons) {
@@ -31705,7 +31751,9 @@ MediaLayout LayoutMedia(const State& state, const SIZE& size) {
     const int titleHeight = lineHeight(state.media.title, kTitleFont);
     const int artistHeight = lineHeight(state.media.artist, kArtistFont);
     const int metadataRight = content + Scale(kMetadataWidth);
-    layout.title = place({content + Scale(kTitlePadding.left), textTop,
+    const int titlePadding =
+        Windows8Media() ? kWindows8TitlePadding : kTitlePadding.left;
+    layout.title = place({content + Scale(titlePadding), textTop,
                           metadataRight - Scale(kTitlePadding.right),
                           textTop + titleHeight});
     layout.artist =
@@ -31714,8 +31762,12 @@ MediaLayout LayoutMedia(const State& state, const SIZE& size) {
                textTop + titleHeight + artistHeight});
     const int artBoxRight =
         metadataRight + Scale(kArtBoxWidth) - Scale(kArtBoxPadding);
+    // Windows 8 centres the art in the 100 x 140 left inside its padding; the
+    // scaling only looks at the shorter side, which is the same 100.
     const int artLeft =
-        metadataRight + (artBoxRight - metadataRight - Scale(kArtSize)) / 2;
+        Windows8Media()
+            ? metadataRight + Scale(kWindows8ArtPadding)
+            : metadataRight + (artBoxRight - metadataRight - Scale(kArtSize)) / 2;
     const int artTop = (size.cy - Scale(kArtSize)) / 2;
     layout.art = place(
         {artLeft, artTop, artLeft + Scale(kArtSize), artTop + Scale(kArtSize)});
@@ -33017,9 +33069,15 @@ BOOL Wh_ModInit() {
     const bool keyDisplayMedia =
         Wh_GetIntSetting(L"volume.keyDisplayMedia") != 0;
     // In explorer.exe the mod only passes the media sessions to LogonUI.
+    PCWSTR mediaLayoutSetting =
+        Wh_GetStringSetting(L"volume.keyDisplayMediaLayout");
+    const bool windows8Media =
+        mediaLayoutSetting && wcscmp(mediaLayoutSetting, L"windows8") == 0;
+    Wh_FreeStringSetting(mediaLayoutSetting);
     if (MediaBroker::InExplorer()) {
         MediaBroker::g_enabled.store(keyDisplay && keyDisplayMedia,
                                      std::memory_order_relaxed);
+        MediaBroker::g_logo.store(!windows8Media, std::memory_order_relaxed);
         MediaBroker::Start();
         return TRUE;
     }
@@ -33043,6 +33101,7 @@ BOOL Wh_ModInit() {
         volumeTextSetting && wcscmp(volumeTextSetting, L"windows8") == 0,
         std::memory_order_relaxed);
     Wh_FreeStringSetting(volumeTextSetting);
+    VolumeOsd::g_windows8Media.store(windows8Media, std::memory_order_relaxed);
     ModLog(L"Init");
 
     g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
