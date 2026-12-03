@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Configurable LogonUI controls, resource-based icon themes, and user-list tweaks
-// @version         0.1.0-alpha5s
+// @version         0.1.0-alpha5t
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -15,6 +15,16 @@
 // ==WindhawkModReadme==
 /*
 # LogonUI Tweaks
+
+## alpha5t
+
+The media controls do what 8.1's lock screen did when an app gives less: with
+neither title nor artist the artist line shows the app's name, and without
+album art the app's logo shows on its tile colour, both from the app's Start
+menu entry. The check that the shared media is the signed-in user's now takes
+the user from the session's own sign-in instead of looking the account up by
+name, so domain and work or school accounts work too (the name lookup stays as
+a fallback). Checked off-screen only.
 
 ## alpha5s
 
@@ -627,8 +637,10 @@ enable/disable cycles and the language/IME selector's nested UI state.
       As in Windows 8.1, while an app of the signed-in user plays media, the
       volume display also shows its title, artist and album art with the
       previous, play or pause and next buttons, and the media keys show the
-      display and control that app; the arrow on the right switches to the next
-      app. LogonUI can't see the user's media apps, so for this the mod also
+      display and control that app; while more than one app plays, the arrow
+      on the right switches to the next one. An app without title and artist
+      shows its name, one without album art its logo on its tile colour, from
+      its Start menu entry. LogonUI can't see the user's media apps, so for this the mod also
       runs in the user's explorer.exe, which passes them on. They appear when
       the user's session is locked, not on a sign-in screen where no one is
       signed in yet.
@@ -1382,6 +1394,7 @@ enable/disable cycles and the language/IME selector's nested UI state.
 #include <dwrite.h>
 #include <objidl.h>
 #include <propsys.h>
+#include <shobjidl.h>
 #include <wrl.h>
 #include <winternl.h>
 #include <winioctl.h>
@@ -29817,7 +29830,7 @@ namespace MediaShare {
 constexpr wchar_t kSectionName[] = L"Local\\Windhawk.LogonUITweaks.Media";
 constexpr wchar_t kCommandEventName[] =
     L"Local\\Windhawk.LogonUITweaks.MediaCommand";
-constexpr UINT32 kVersion = 1;
+constexpr UINT32 kVersion = 2;
 constexpr UINT32 kMaxArt = 256;
 constexpr UINT32 kTextLength = 256;
 // GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing
@@ -29842,6 +29855,8 @@ struct Section {
     UINT32 controls;
     UINT32 artWidth;
     UINT32 artHeight;
+    // Behind an app's logo: its tile colour, 0xAABBGGRR; 0 for none.
+    UINT32 artBackground;
     WCHAR title[kTextLength];
     WCHAR artist[kTextLength];
     // Premultiplied BGRA, artWidth pixels per row.
@@ -29972,10 +29987,43 @@ void Execute(const Session& session, LONG command) {
 // The off-screen test puts a stand-in here, so that it never controls media.
 void (*g_execute)(const Session&, LONG) = Execute;
 
+// 8.1's lock screen falls back to the playing app's Start menu entry: its name
+// when the session gives neither title nor artist, its logo on its tile colour
+// when there is no thumbnail. authui's broker reads them from the
+// FOLDERID_AppsFolder item of the app's AUMID
+// (CLockScreenNotificationBroker::GetAppDisplayName: System.Tile
+// .LongDisplayName; GetAppLogoBitmapStream; Mtc_GetLogoBackground: System.Tile
+// .Background, 0xAABBGGRR).
+constexpr GUID kAppsFolder = {
+    0x1e87508d, 0x89c2, 0x42f0,
+    {0x8a, 0x7e, 0x64, 0x5a, 0x0f, 0x50, 0xca, 0x58}};
+constexpr PROPERTYKEY kTileLongDisplayName = {
+    {0x86d40b4d, 0x9069, 0x443c, {0x81, 0x9a, 0x2a, 0x54, 0x09, 0x0d, 0xcc, 0xec}},
+    11};
+constexpr PROPERTYKEY kTileBackground = {
+    {0x86d40b4d, 0x9069, 0x443c, {0x81, 0x9a, 0x2a, 0x54, 0x09, 0x0d, 0xcc, 0xec}},
+    4};
+// 8.1's album art box (idAlbumArt), which the logo fills.
+constexpr int kLogoBox = 100;
+
+struct AppDetails {
+    std::wstring aumid;
+    bool loaded = false;
+    std::wstring name;
+    // Premultiplied BGRA, width pixels per row.
+    std::vector<UINT32> logo;
+    UINT32 width = 0;
+    UINT32 height = 0;
+    UINT32 background = 0;
+};
+
 struct Broker {
     MediaShare::Section* view = nullptr;
     HANDLE changed = nullptr;
     HMODULE shcore = nullptr;
+    HMODULE shell = nullptr;
+    // The last app looked up, for as long as it plays.
+    AppDetails app;
     Control::GlobalSystemMediaTransportControlsSessionManager manager{nullptr};
     // The session shown: Windows' current one, or the one "Next application"
     // switched to until Windows changes its current session.
@@ -30126,14 +30174,126 @@ bool DecodeArt(Broker& broker,
                reinterpret_cast<BYTE*>(pixels.data())));
 }
 
+// A shell bitmap's pixels as premultiplied BGRA. Shell bitmaps are
+// premultiplied where they have alpha; one without any is opaque.
+bool BitmapPixels(HBITMAP bitmap, std::vector<UINT32>& pixels, UINT32& width,
+                  UINT32& height) {
+    BITMAP info{};
+    if (!GetObjectW(bitmap, sizeof(info), &info) || info.bmWidth <= 0 ||
+        info.bmHeight == 0) {
+        return false;
+    }
+    width = static_cast<UINT32>(info.bmWidth);
+    height = static_cast<UINT32>(std::abs(info.bmHeight));
+    if (width > MediaShare::kMaxArt || height > MediaShare::kMaxArt) {
+        return false;
+    }
+    BITMAPINFO header{};
+    header.bmiHeader.biSize = sizeof(header.bmiHeader);
+    header.bmiHeader.biWidth = static_cast<LONG>(width);
+    header.bmiHeader.biHeight = -static_cast<LONG>(height);
+    header.bmiHeader.biPlanes = 1;
+    header.bmiHeader.biBitCount = 32;
+    header.bmiHeader.biCompression = BI_RGB;
+    pixels.assign(static_cast<size_t>(width) * height, 0);
+    const HDC dc = GetDC(nullptr);
+    const int lines =
+        dc ? GetDIBits(dc, bitmap, 0, height, pixels.data(), &header,
+                       DIB_RGB_COLORS)
+           : 0;
+    if (dc) {
+        ReleaseDC(nullptr, dc);
+    }
+    if (lines != static_cast<int>(height)) {
+        return false;
+    }
+    bool alpha = false;
+    bool straight = false;
+    for (const UINT32 pixel : pixels) {
+        const UINT32 a = pixel >> 24;
+        alpha = alpha || a;
+        straight = straight || (pixel >> 16 & 0xFF) > a ||
+                   (pixel >> 8 & 0xFF) > a || (pixel & 0xFF) > a;
+    }
+    for (UINT32& pixel : pixels) {
+        if (!alpha) {
+            pixel |= 0xFF000000;
+        } else if (straight) {
+            const UINT32 a = pixel >> 24;
+            pixel = a << 24 | ((pixel >> 16 & 0xFF) * a / 255) << 16 |
+                    ((pixel >> 8 & 0xFF) * a / 255) << 8 |
+                    (pixel & 0xFF) * a / 255;
+        }
+    }
+    return true;
+}
+
+void LoadAppDetails(Broker& broker, AppDetails& app) {
+    using Create_t = HRESULT(WINAPI*)(REFKNOWNFOLDERID, DWORD, PCWSTR, REFIID,
+                                      void**);
+    app.loaded = true;
+    if (!broker.shell) {
+        broker.shell = LoadLibraryExW(L"shell32.dll", nullptr,
+                                      LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+    const auto create = reinterpret_cast<Create_t>(
+        broker.shell ? GetProcAddress(broker.shell, "SHCreateItemInKnownFolder")
+                     : nullptr);
+    // KF_FLAG_DONT_VERIFY, as authui passes it.
+    constexpr DWORD kDontVerify = 0x4000;
+    winrt::com_ptr<IShellItem2> item;
+    if (app.aumid.empty() || !create ||
+        FAILED(create(kAppsFolder, kDontVerify, app.aumid.c_str(),
+                      __uuidof(IShellItem2), item.put_void()))) {
+        return;
+    }
+    // Desktop apps have no long display name; their entry's name is the
+    // same one Start shows.
+    PWSTR text = nullptr;
+    if (FAILED(item->GetString(kTileLongDisplayName, &text)) || !text ||
+        !*text) {
+        CoTaskMemFree(text);
+        text = nullptr;
+        if (FAILED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &text))) {
+            text = nullptr;
+        }
+    }
+    if (text) {
+        app.name = text;
+        CoTaskMemFree(text);
+    }
+    ULONG background = 0;
+    if (SUCCEEDED(item->GetUInt32(kTileBackground, &background)) &&
+        background >> 24) {
+        app.background = background;
+    }
+    const auto factory = item.try_as<IShellItemImageFactory>();
+    const int size = std::min<int>(
+        MediaShare::kMaxArt,
+        MulDiv(kLogoBox, static_cast<int>(GetDpiForSystem()), 96));
+    HBITMAP bitmap = nullptr;
+    if (factory &&
+        SUCCEEDED(factory->GetImage({size, size},
+                                    SIIGBF_RESIZETOFIT | SIIGBF_ICONONLY,
+                                    &bitmap)) &&
+        bitmap) {
+        if (!BitmapPixels(bitmap, app.logo, app.width, app.height)) {
+            app.logo.clear();
+        }
+        DeleteObject(bitmap);
+    }
+}
+
 void Publish(Broker& broker) {
     UINT32 sessions = 0;
     UINT32 status = 0;
     UINT32 controls = 0;
     UINT32 width = 0;
     UINT32 height = 0;
+    UINT32 background = 0;
     std::wstring title;
     std::wstring artist;
+    std::wstring app;
     std::vector<UINT32> art;
     try {
         const auto list = broker.manager.GetSessions();
@@ -30149,6 +30309,7 @@ void Publish(Broker& broker) {
         Follow(broker, current);
         if (current) {
             sessions = list.Size();
+            app = current.SourceAppUserModelId();
             const auto info = current.GetPlaybackInfo();
             const auto buttons = info.Controls();
             status = static_cast<UINT32>(info.PlaybackStatus());
@@ -30183,6 +30344,26 @@ void Publish(Broker& broker) {
     } catch (...) {
         sessions = 0;
     }
+    // 8.1's lock screen (authui's _UseDefaultTitleIfNessesary and
+    // _BindAlbumArt_LockScreen): without title and artist the app's name is
+    // on the artist line, without a thumbnail its logo is on its tile colour.
+    const bool unnamed = title.empty() && artist.empty();
+    if (sessions && (unnamed || art.empty())) {
+        if (!broker.app.loaded || broker.app.aumid != app) {
+            broker.app = {};
+            broker.app.aumid = app;
+            LoadAppDetails(broker, broker.app);
+        }
+        if (unnamed) {
+            artist = broker.app.name;
+        }
+        if (art.empty() && !broker.app.logo.empty()) {
+            art = broker.app.logo;
+            width = broker.app.width;
+            height = broker.app.height;
+            background = broker.app.background;
+        }
+    }
     MediaShare::Section* view = broker.view;
     InterlockedIncrement(&view->sequence);
     view->sessions = sessions;
@@ -30193,6 +30374,7 @@ void Publish(Broker& broker) {
               _TRUNCATE);
     view->artWidth = art.empty() ? 0 : width;
     view->artHeight = art.empty() ? 0 : height;
+    view->artBackground = art.empty() ? 0 : background;
     if (!art.empty()) {
         memcpy(view->art, art.data(), art.size() * sizeof(UINT32));
     }
@@ -30307,6 +30489,10 @@ DWORD WINAPI ThreadProc(void*) {
     }
     if (broker.shcore) {
         FreeLibrary(broker.shcore);
+    }
+    broker.app = {};
+    if (broker.shell) {
+        FreeLibrary(broker.shell);
     }
     if (descriptor) {
         LocalFree(descriptor);
@@ -30617,6 +30803,8 @@ struct Media {
     std::wstring artist;
     UINT32 artWidth = 0;
     UINT32 artHeight = 0;
+    // An app's tile colour behind its logo, 0xAABBGGRR; 0 for none.
+    UINT32 artBackground = 0;
     std::vector<UINT32> art;
 };
 
@@ -31169,10 +31357,109 @@ void PaintSlider(DWORD* pixels, const SIZE& size, const State& state,
                         disabled ? 0xFF6A6A6A : 0xFFFFFFFF));
 }
 
+// LSA_UNICODE_STRING and SECURITY_LOGON_SESSION_DATA (ntsecapi.h), as far as
+// they are read here.
+struct LsaText {
+    USHORT length;
+    USHORT maximumLength;
+    PWSTR buffer;
+};
+
+struct LogonSessionData {
+    ULONG size;
+    LUID logonId;
+    LsaText userName;
+    LsaText logonDomain;
+    LsaText authenticationPackage;
+    ULONG logonType;
+    ULONG session;
+    PSID sid;
+};
+
+bool SameText(const LsaText& text, const wchar_t* value) {
+    const int length = static_cast<int>(wcslen(value));
+    return text.buffer &&
+           text.length / sizeof(WCHAR) == static_cast<USHORT>(length) &&
+           CompareStringOrdinal(text.buffer, length, value, length, TRUE) ==
+               CSTR_EQUAL;
+}
+
+// A person's account: S-1-5-21-... (local, Microsoft and domain accounts) or
+// S-1-12-... (work or school accounts), not DWM's or the font driver's.
+bool IsPersonSid(PSID sid) {
+    const BYTE* authority = GetSidIdentifierAuthority(sid)->Value;
+    const bool nt = authority[0] == 0 && authority[1] == 0 &&
+                    authority[2] == 0 && authority[3] == 0 &&
+                    authority[4] == 0;
+    return nt && (authority[5] == 12 ||
+                  (authority[5] == 5 && *GetSidSubAuthorityCount(sid) >= 1 &&
+                   *GetSidSubAuthority(sid, 0) == 21));
+}
+
+// The SID of the session user's interactive logon, which LSA gives SYSTEM
+// without translating a name: so domain accounts with no domain controller in
+// reach and work or school accounts work too. The session's names pick it
+// when several people have one there (runas); a Microsoft account's logon
+// carries its e-mail address instead, so a single person is taken as is.
+bool LogonSessionSid(DWORD session, const wchar_t* user, const wchar_t* domain,
+                     std::vector<BYTE>& sid) {
+    using Enumerate_t = LONG(NTAPI*)(PULONG, PLUID*);
+    using GetData_t = LONG(NTAPI*)(PLUID, LogonSessionData**);
+    using Free_t = LONG(NTAPI*)(PVOID);
+    const HMODULE secur32 = LoadLibraryExW(L"secur32.dll", nullptr,
+                                           LOAD_LIBRARY_SEARCH_SYSTEM32);
+    const auto enumerate = reinterpret_cast<Enumerate_t>(
+        secur32 ? GetProcAddress(secur32, "LsaEnumerateLogonSessions")
+                : nullptr);
+    const auto getData = reinterpret_cast<GetData_t>(
+        secur32 ? GetProcAddress(secur32, "LsaGetLogonSessionData") : nullptr);
+    const auto freeBuffer = reinterpret_cast<Free_t>(
+        secur32 ? GetProcAddress(secur32, "LsaFreeReturnBuffer") : nullptr);
+    ULONG count = 0;
+    PLUID ids = nullptr;
+    std::vector<BYTE> named;
+    std::vector<BYTE> single;
+    bool several = false;
+    if (enumerate && getData && freeBuffer && enumerate(&count, &ids) == 0) {
+        for (ULONG i = 0; i < count; ++i) {
+            LogonSessionData* data = nullptr;
+            if (getData(&ids[i], &data) != 0 || !data) {
+                continue;
+            }
+            // Interactive, RemoteInteractive, CachedInteractive,
+            // CachedRemoteInteractive.
+            const ULONG type = data->logonType;
+            if (data->session == session && data->sid &&
+                IsValidSid(data->sid) && IsPersonSid(data->sid) &&
+                (type == 2 || type == 10 || type == 11 || type == 13)) {
+                const BYTE* bytes = static_cast<const BYTE*>(data->sid);
+                const std::vector<BYTE> found(bytes,
+                                              bytes + GetLengthSid(data->sid));
+                if (SameText(data->userName, user) &&
+                    SameText(data->logonDomain, domain)) {
+                    named = found;
+                }
+                if (single.empty()) {
+                    single = found;
+                } else if (single != found) {
+                    several = true;
+                }
+            }
+            freeBuffer(data);
+        }
+        freeBuffer(ids);
+    }
+    if (secur32) {
+        FreeLibrary(secur32);
+    }
+    sid = !named.empty() ? named : several ? std::vector<BYTE>{} : single;
+    return !sid.empty();
+}
+
 // The SID of the session's user, found once. LogonUI can't ask for the user's
 // token: winlogon removes SeTcbPrivilege, which WTSQueryUserToken needs, from
 // the token it starts LogonUI with (with 12 other privileges, in WinMain). The
-// user name Windows keeps for the session needs no privilege.
+// session's logon and the user name Windows keeps for it need no privilege.
 bool SessionUserSid(std::vector<BYTE>& sid) {
     // Only the display's thread asks.
     static std::vector<BYTE> found;
@@ -31182,6 +31469,7 @@ bool SessionUserSid(std::vector<BYTE>& sid) {
         LPWSTR domain = nullptr;
         DWORD bytes = 0;
         std::wstring account;
+        std::vector<BYTE> logon;
         if (ProcessIdToSessionId(GetCurrentProcessId(), &session) &&
             WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session,
                                         WTSUserName, &user, &bytes) &&
@@ -31190,6 +31478,7 @@ bool SessionUserSid(std::vector<BYTE>& sid) {
             user[0]) {
             account = domain[0] ? std::wstring(domain) + L"\\" + user
                                 : std::wstring(user);
+            LogonSessionSid(session, user, domain, logon);
         }
         if (user) {
             WTSFreeMemory(user);
@@ -31201,21 +31490,24 @@ bool SessionUserSid(std::vector<BYTE>& sid) {
         if (account.empty()) {
             return false;
         }
-        DWORD sidSize = 0;
-        DWORD domainSize = 0;
-        SID_NAME_USE use = SidTypeUnknown;
-        LookupAccountNameW(nullptr, account.c_str(), nullptr, &sidSize, nullptr,
-                           &domainSize, &use);
-        std::vector<BYTE> lookedUp(sidSize);
-        std::wstring referenced(domainSize, L'\0');
-        if (!sidSize ||
-            !LookupAccountNameW(nullptr, account.c_str(), lookedUp.data(),
-                                &sidSize, referenced.data(), &domainSize,
-                                &use) ||
-            use != SidTypeUser) {
-            return false;
+        if (logon.empty()) {
+            DWORD sidSize = 0;
+            DWORD domainSize = 0;
+            SID_NAME_USE use = SidTypeUnknown;
+            LookupAccountNameW(nullptr, account.c_str(), nullptr, &sidSize,
+                               nullptr, &domainSize, &use);
+            std::vector<BYTE> lookedUp(sidSize);
+            std::wstring referenced(domainSize, L'\0');
+            if (!sidSize ||
+                !LookupAccountNameW(nullptr, account.c_str(), lookedUp.data(),
+                                    &sidSize, referenced.data(), &domainSize,
+                                    &use) ||
+                use != SidTypeUser) {
+                return false;
+            }
+            logon = std::move(lookedUp);
         }
-        found = std::move(lookedUp);
+        found = std::move(logon);
     }
     sid = found;
     return true;
@@ -31311,6 +31603,7 @@ bool ReadMedia(Media& media) {
         const UINT32 controls = shared->controls;
         UINT32 width = shared->artWidth;
         UINT32 height = shared->artHeight;
+        const UINT32 background = shared->artBackground;
         WCHAR title[MediaShare::kTextLength];
         WCHAR artist[MediaShare::kTextLength];
         memcpy(title, shared->title, sizeof(title));
@@ -31335,6 +31628,7 @@ bool ReadMedia(Media& media) {
         media.artist = artist;
         media.artWidth = width;
         media.artHeight = height;
+        media.artBackground = width ? background : 0;
         media.art = std::move(art);
         return true;
     }
@@ -31491,6 +31785,11 @@ void DrawArt(DWORD* pixels, const SIZE& size, const Media& media,
     if (!media.artWidth || !media.artHeight ||
         media.art.size() < static_cast<size_t>(media.artWidth) * media.artHeight) {
         return;
+    }
+    // An app's logo: 8.1's SetAlbumArtBackground fills the box with its tile
+    // colour first.
+    if (media.artBackground >> 24) {
+        FillOver(pixels, size, box, media.artBackground);
     }
     const int boxWidth = box.right - box.left;
     const int boxHeight = box.bottom - box.top;
