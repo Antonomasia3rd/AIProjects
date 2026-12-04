@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.7.3
+// @version         0.7.4
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -60,8 +60,9 @@ with the other PC's name under their names, as older Windows did.
   Battery and Volume icons from Windows 8.1's files.
 - **Sign-in and lock screen extras**: LogonUI's own lock screen instead of
   the lock app, the list of users and the buttons kept on the lock screen,
-  the password screen transition, the touch keyboard with the password box,
-  and Windows' Switch user button with the list of users.
+  the transitions between the lock and password screens, the touch keyboard
+  with the password box, and Windows' Switch user button with the list of
+  users.
 - **User list extras**: live status updates, Windows' passing messages,
   sign-ins in progress, full account names, session details, a row layout of
   your own and experiments.
@@ -124,9 +125,15 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   clock is in the user list's corner, and the lock screen shows its own
   network and battery icons in the buttons' corner. Not visible when the
   sign-in screen's background picture is turned off.
-- Password screen transition: Windows enlarges the picture by 2 percent and
-  darkens or blurs it; Instant keeps the result without the animation.
-  Windows 10 1511 and older have none.
+- Transitions: for the password screen Windows enlarges the picture by 2
+  percent, fades in a layer that dims or blurs it while lifting the lock
+  screen's own slight dimming, and fades in the controls, each over half a
+  second; back on the lock screen the picture's part reverses. LogonUI also
+  sets the end result outright whenever it lays the page out again, so Off
+  for darkening clips the layer away and holds the lock screen's dimming
+  instead of only changing the animation. Picture fades: a new picture fades
+  in over 2 seconds, black for the first half second, and one that turns
+  off fades out over 1 second. Windows 10 1511 and older have none of these.
 - Touch keyboard: it closes when the box loses focus or you sign in. It goes
   through Windows' own code for handhelds, found in Windows.UI.Logon's
   symbols, so the first lock after a Windows update may be too early for it.
@@ -240,6 +247,12 @@ rest of what 0.6.0 to 0.7.3 added was checked outside LogonUI.
 
 ## Recent changes
 
+- 0.7.4: the password screen transition is split into picture zoom, picture
+  darkening, the controls' fade-in and the picture's own fades, each Windows
+  default or Instant, zoom and darkening also Off. Darkening off now holds
+  when LogonUI sets the picture's look outright (it turned dark after a
+  moment), and the picture's fade-in when LogonUI starts can be instant. The
+  old setting doesn't carry over: the new ones start from Windows default.
 - 0.7.3: bottom-right buttons that don't fit, as on Picture Password or
   small screens, continue on a row above; "/" in Order starts a row by hand.
 - 0.7.2: account pictures stay sharp under Custom scale also when LogonUI
@@ -366,15 +379,42 @@ the mod's source in LogonUITweaksResources.
     $description: >-
       Shown on the lock screen as a picture; a click still opens the password
       screen. Not on Windows 10 1511 and older.
-  - passwordTransition: windows
-    $name: Password screen transition
-    $description: >-
-      Windows enlarges and darkens or blurs the picture over half a second.
-      Picture unchanged can make text harder to read.
-    $options:
-    - windows: Windows default
-    - instant: Instant
-    - unchanged: Picture unchanged
+  - transitions:
+    - zoom: windows
+      $name: Picture zoom
+      $description: >-
+        Windows enlarges the picture by 2 percent for the password screen and
+        back for the lock screen, over half a second.
+      $options:
+      - windows: Windows default
+      - instant: Instant
+      - none: "Off"
+    - darkening: windows
+      $name: Picture darkening
+      $description: >-
+        Windows dims or blurs the picture behind the password screen over half
+        a second. Off keeps it as on the lock screen.
+      $options:
+      - windows: Windows default
+      - instant: Instant
+      - none: "Off"
+    - panel: windows
+      $name: Password screen fade-in
+      $description: >-
+        The password box, the list of users and the buttons fade in over half
+        a second.
+      $options:
+      - windows: Windows default
+      - instant: Instant
+    - picture: windows
+      $name: Picture fades
+      $description: >-
+        When LogonUI shows a picture, changes it or turns it off, Windows
+        fades it over up to 2 seconds.
+      $options:
+      - windows: Windows default
+      - instant: Instant
+    $name: Transitions
   - showTouchKeyboard: false
     $name: Touch keyboard with the password box
     $description: >-
@@ -28189,6 +28229,31 @@ constexpr wchar_t kLandscapeGrid[] = L"RequestCredentialUserControlGridLandscape
 constexpr wchar_t kPortraitGrid[] = L"RequestCredentialUserControlGridPortrait";
 constexpr wchar_t kLockLayout[] = L"LockLayout";
 constexpr double kRevealSeconds = 0.5;
+// LogonUI fades the picture in when it first shows one and when it changes
+// (up to 2 seconds, half of a second of it black) or turns off. Not the
+// first of these: nothing starts it.
+constexpr PCWSTR kPictureStoryboards[] = {
+    L"LockLogonImageFadeInOnStart", L"LockLogonImageChange",
+    L"LockLogonImageDisabledToImageEnabled",
+    L"LockLogonImageEnabledToImageDisabled"};
+// An instant storyboard runs this much faster: 2 seconds take 2 ms, done by
+// the first frame.
+constexpr double kInstantSpeed = 1000.0;
+
+// Each part of the change between the lock and the password screens.
+enum class Transition { Windows, Instant, Off };
+
+struct Transitions {
+    Transition zoom = Transition::Windows;       // the picture's 2 percent
+    Transition darkening = Transition::Windows;  // the layer, the lock mask
+    Transition panel = Transition::Windows;      // the controls fading in
+    Transition picture = Transition::Windows;    // the picture's own fades
+    bool Any() const {
+        return zoom != Transition::Windows ||
+               darkening != Transition::Windows ||
+               panel != Transition::Windows || picture != Transition::Windows;
+    }
+};
 
 // XAML drops the wrapper of an object nobody holds, although the object itself
 // lives on, and a weak reference to it dies then. So everything that has to be
@@ -28218,12 +28283,27 @@ struct DimmedRow {
     double opacity = 1.0;
 };
 
+struct SavedSpeed {
+    Animation::Storyboard storyboard{nullptr};
+    double ratio = 1.0;
+};
+
 struct Page {
     DWORD threadId = 0;
     void* identity = nullptr;
     winrt::weak_ref<Controls::UserControl> control;
     FrameworkElement content{nullptr};
     std::vector<SavedAnimation> animations;
+    std::vector<SavedSpeed> speeds;  // the picture's fades made instant
+    bool instantPanel = false;
+
+    // Darkening off: the layer clipped to nothing and the lock screen's mask
+    // kept, also where LogonUI sets them outright.
+    UIElement backdrop{nullptr};
+    IInspectable backdropClip{nullptr};  // its own Clip before, or unset
+    UIElement mask{nullptr};
+    int64_t maskCallback = 0;
+    double lockMask = 0.2;
 
     // What is kept on the lock screen, and what that needs.
     bool keepUserList = false;
@@ -28331,31 +28411,91 @@ std::vector<Animation::Storyboard> FindTransitionStoryboards(
     return storyboards;
 }
 
-void ApplyTransition(Page& page,
-                     Controls::UserControl const& control,
-                     bool instant) {
-    const auto storyboards = FindTransitionStoryboards(control);
-    if (storyboards.empty()) {
-        ModLog(L"Lock screen: this page has no transition to change");
-        return;
-    }
-
-    // LockReveal brings the black layer over the picture back to the strength
-    // it has on the lock screen.
-    double lockScreenMask = 0.2;
+// The lock screen's dimming, as LockReveal brings it back (0.2 in Windows).
+double LockScreenMask(Page const& page, Controls::UserControl const& control) {
+    double value = 0.2;
     if (const auto lockReveal = FindStoryboard(control, L"LockReveal")) {
         for (const auto& timeline : lockReveal.Children()) {
             const auto animation =
                 timeline.try_as<Animation::DoubleAnimation>();
-            if (animation && animation.To() &&
-                Animation::Storyboard::GetTargetName(animation) ==
+            if (!animation ||
+                Animation::Storyboard::GetTargetName(animation) !=
                     L"ImageMask") {
-                lockScreenMask = animation.To().Value();
+                continue;
+            }
+            IReference<double> to = animation.To();
+            for (const auto& saved : page.animations) {
+                if (saved.animation == animation) {
+                    to = saved.to;  // Windows' own, not an earlier edit
+                }
+            }
+            if (to) {
+                value = to.Value();
             }
         }
     }
+    return value;
+}
+
+// Darkening off. LogonUI lays a dimming or blurring layer over the picture
+// and lifts the lock screen's mask for the password screen, by animation
+// and, whenever it lays the page out again, outright. So the layer is
+// clipped to nothing and the mask's own value kept at the lock screen's.
+void KeepLockScreenPicture(Page& page, Controls::UserControl const& control) {
+    if (const auto backdrop =
+            control.FindName(L"LogonBackgroundBackdrop").try_as<UIElement>()) {
+        page.backdrop = backdrop;
+        page.backdropClip = backdrop.ReadLocalValue(UIElement::ClipProperty());
+        Media::RectangleGeometry nothing;
+        nothing.Rect({0, 0, 0, 0});
+        backdrop.Clip(nothing);
+    }
+    if (const auto mask = control.FindName(L"ImageMask").try_as<UIElement>()) {
+        page.mask = mask;
+        const double value = page.lockMask;
+        mask.Opacity(value);
+        page.maskCallback = mask.RegisterPropertyChangedCallback(
+            UIElement::OpacityProperty(),
+            [value](DependencyObject const& sender,
+                    DependencyProperty const& property) {
+                const auto local =
+                    sender.ReadLocalValue(property).try_as<IReference<double>>();
+                if (!local || std::fabs(local.Value() - value) > 1e-6) {
+                    sender.SetValue(property, box_value(value));
+                }
+            });
+    }
+}
+
+void ReleaseLockScreenPicture(Page& page) {
+    if (page.backdrop) {
+        if (page.backdropClip == DependencyProperty::UnsetValue()) {
+            page.backdrop.ClearValue(UIElement::ClipProperty());
+        } else {
+            page.backdrop.SetValue(UIElement::ClipProperty(), page.backdropClip);
+        }
+    }
+    if (page.mask && page.maskCallback) {
+        page.mask.UnregisterPropertyChangedCallback(
+            UIElement::OpacityProperty(), page.maskCallback);
+        // What LogonUI shows: the mask on the lock screen, none behind the
+        // password screen.
+        page.mask.Opacity(IsInLockLayout(page.content) ? page.lockMask : 0.0);
+    }
+    page.backdrop = nullptr;
+    page.backdropClip = nullptr;
+    page.mask = nullptr;
+    page.maskCallback = 0;
+}
+
+void ApplyTransition(Page& page,
+                     Controls::UserControl const& control,
+                     Transitions const& choice) {
+    page.instantPanel = choice.panel == Transition::Instant;
+    page.lockMask = LockScreenMask(page, control);
 
     unsigned edited = 0;
+    const auto storyboards = FindTransitionStoryboards(control);
     for (const auto& storyboard : storyboards) {
         EditStoryboard(storyboard, [&] {
             for (const auto& timeline : storyboard.Children()) {
@@ -28366,24 +28506,33 @@ void ApplyTransition(Page& page,
                 }
                 const std::wstring_view target =
                     Animation::Storyboard::GetTargetName(animation);
-                const auto property =
+                const std::wstring_view property =
                     Animation::Storyboard::GetTargetProperty(animation);
                 const bool zoom =
-                    std::wstring_view(property).find(L"Scale") !=
-                    std::wstring_view::npos;
-                const bool dim = target == L"ImageMask";
-                const bool blur = target == L"LogonBackgroundBackdrop";
-                if (!instant && !zoom && !dim && !blur) {
+                    property.find(L"Scale") != std::wstring_view::npos;
+                const bool mask = target == L"ImageMask";
+                const bool layer = target == L"LogonBackgroundBackdrop";
+                const bool panel =
+                    (target == kLandscapeGrid || target == kPortraitGrid) &&
+                    property == L"Opacity";
+                const Transition how = zoom              ? choice.zoom
+                                       : mask || layer   ? choice.darkening
+                                       : panel           ? choice.panel
+                                                         : Transition::Windows;
+                // The layer's off is its clip; its own fade can stay.
+                if (how == Transition::Windows ||
+                    (how == Transition::Off && layer)) {
                     continue;
                 }
                 SaveAnimation(page, storyboard, animation);
                 ++edited;
-                if (instant) {
+                if (how == Transition::Instant) {
                     animation.Duration(DurationHelper::FromTimeSpan(
                         winrt::Windows::Foundation::TimeSpan{0}));
                     continue;
                 }
-                const double value = zoom ? 1.0 : dim ? lockScreenMask : 0.0;
+                // Off: the picture keeps its size, the mask the lock screen's.
+                const double value = zoom ? 1.0 : page.lockMask;
                 if (animation.From()) {
                     animation.From(value);
                 }
@@ -28391,8 +28540,36 @@ void ApplyTransition(Page& page,
             }
         });
     }
-    ModLog(L"Lock screen: changed %u transition animations in %zu storyboards",
-           edited, storyboards.size());
+    if (storyboards.empty()) {
+        ModLog(L"Lock screen: this page has no transition to change");
+    }
+
+    unsigned instantFades = 0;
+    if (choice.picture == Transition::Instant) {
+        for (PCWSTR name : kPictureStoryboards) {
+            const auto storyboard = FindStoryboard(control, name);
+            if (!storyboard) {
+                continue;
+            }
+            bool saved = false;
+            for (const auto& speed : page.speeds) {
+                saved = saved || speed.storyboard == storyboard;
+            }
+            if (!saved) {
+                page.speeds.push_back({storyboard, storyboard.SpeedRatio()});
+            }
+            EditStoryboard(storyboard,
+                           [&] { storyboard.SpeedRatio(kInstantSpeed); });
+            ++instantFades;
+        }
+    }
+
+    if (choice.darkening == Transition::Off && !page.mask && !page.backdrop) {
+        KeepLockScreenPicture(page, control);
+    }
+    ModLog(L"Lock screen: changed %u transition animations in %zu storyboards, %u picture fades instant, the layer %s",
+           edited, storyboards.size(), instantFades,
+           page.backdrop ? L"clipped" : L"as Windows has it");
 }
 
 void RestoreAnimations(Page& page, Controls::UserControl const& control) {
@@ -28408,8 +28585,14 @@ void RestoreAnimations(Page& page, Controls::UserControl const& control) {
                 }
             });
         }
+        for (const auto& speed : page.speeds) {
+            EditStoryboard(speed.storyboard,
+                           [&] { speed.storyboard.SpeedRatio(speed.ratio); });
+        }
+        ReleaseLockScreenPicture(page);
     }
     page.animations.clear();
+    page.speeds.clear();
 }
 
 bool ContainsElement(DependencyObject const& root, UIElement const& element) {
@@ -28668,13 +28851,8 @@ void FadeInHiddenElements(Page& page, std::weak_ptr<Page> const& weakPage) {
         return;
     }
 
-    bool instant = false;
-    for (const auto& saved : page.animations) {
-        const auto duration = saved.animation.Duration();
-        instant = instant || (duration.Type == DurationType::TimeSpan &&
-                              duration.TimeSpan.count() == 0);
-    }
-    if (instant) {
+    // The rest of the password screen comes as the panel would.
+    if (page.instantPanel) {
         ShowHiddenElements(page);
         return;
     }
@@ -28831,10 +29009,8 @@ void DetachKeptElements(Page& page) {
 
 constexpr wchar_t kPageClass[] = L"LogonUX.RequestCredentialUserControl";
 
-enum class Transition { Windows, Instant, Unchanged };
-
 struct Settings {
-    Transition transition = Transition::Windows;
+    Transitions transitions;
     bool keepUserList = false;
     bool keepButtons = false;
     bool useLogonUi = false;
@@ -28847,14 +29023,29 @@ SRWLOCK g_pagesLock = SRWLOCK_INIT;
 // Holds XAML objects, so it must not be destroyed when the process exits.
 [[clang::no_destroy]] std::vector<std::shared_ptr<Page>> g_pages;
 
+// "windows", "instant" or "none" (Off; "off" would be a boolean in YAML).
+Transition ReadTransition(PCWSTR name) {
+    PCWSTR value = Wh_GetStringSetting(name);
+    const Transition transition =
+        _wcsicmp(value, L"instant") == 0 ? Transition::Instant
+        : _wcsicmp(value, L"none") == 0  ? Transition::Off
+                                         : Transition::Windows;
+    Wh_FreeStringSetting(value);
+    return transition;
+}
+
 void LoadSettings() {
-    PCWSTR transition =
-        Wh_GetStringSetting(L"lockScreen.passwordTransition");
-    g_settings.transition =
-        _wcsicmp(transition, L"instant") == 0     ? Transition::Instant
-        : _wcsicmp(transition, L"unchanged") == 0 ? Transition::Unchanged
-                                                  : Transition::Windows;
-    Wh_FreeStringSetting(transition);
+    auto& transitions = g_settings.transitions;
+    transitions.zoom = ReadTransition(L"lockScreen.transitions.zoom");
+    transitions.darkening = ReadTransition(L"lockScreen.transitions.darkening");
+    transitions.panel = ReadTransition(L"lockScreen.transitions.panel");
+    transitions.picture = ReadTransition(L"lockScreen.transitions.picture");
+    // Neither of these has an off.
+    for (auto* part : {&transitions.panel, &transitions.picture}) {
+        if (*part == Transition::Off) {
+            *part = Transition::Windows;
+        }
+    }
     g_settings.keepUserList =
         Wh_GetIntSetting(L"lockScreen.keep.userList") != 0;
     g_settings.keepButtons =
@@ -28885,7 +29076,7 @@ std::vector<DWORD> SnapshotThreads() {
 
 void AttachToPage(Controls::UserControl const& systemProvider) {
     const bool keep = g_settings.keepUserList || g_settings.keepButtons;
-    if (g_settings.transition == Transition::Windows && !keep) {
+    if (!g_settings.transitions.Any() && !keep) {
         return;
     }
     try {
@@ -28920,9 +29111,8 @@ void AttachToPage(Controls::UserControl const& systemProvider) {
         g_pages.push_back(page);
         ReleaseSRWLockExclusive(&g_pagesLock);
 
-        if (g_settings.transition != Transition::Windows) {
-            ApplyTransition(*page, control,
-                            g_settings.transition == Transition::Instant);
+        if (g_settings.transitions.Any()) {
+            ApplyTransition(*page, control, g_settings.transitions);
         }
         if (keep) {
             page->keepUserList = g_settings.keepUserList;
