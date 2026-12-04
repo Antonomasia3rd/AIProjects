@@ -8,6 +8,30 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.7.16
+
+- The user's test of 0.7.15 (screenshots): the video sat in a band with
+  black bars above and below, looked low in resolution, flickered between
+  bars and full screen under the password screen's blur, and the static
+  picture showed for a moment first.
+- The bars and the blur: MediaPlayer.GetSurface without SetSurfaceSize
+  gives a surface of Media Foundation's own size and shape, small, with
+  the video letterboxed inside (and a transparent strip through which the
+  picture showed); UniformToFill then stretched that surface, bars and all.
+  Seen on screen with xt15: Media Foundation's own size gave black bands
+  (brightness 0) at the top and bottom and sharpness 1.55; the surface
+  now made only once the video has opened, with SetSurfaceSize to its
+  natural size (1920x1080 here), gave no band at any of four moments and
+  sharpness 2.26.
+- The static picture: LogonUX keeps the previous picture in
+  SwapLockLogonImage under LockLogonImage while the picture fades in (as
+  when LogonUI starts); it showed through while the video, now part of
+  LockLogonImage, faded in. Under Until it plays' black choices it is
+  clipped away while the video plays (given back when the video stops or,
+  for black-then-picture, fails), so the fade-in starts from black.
+- Checked: xt3 144 passed (the swap picture covered and given back, left
+  alone under the picture choice); xt15 as above.
+
 ### 0.7.15
 
 - The live wallpaper didn't play in 0.7.14 (the user's finding). The log:
