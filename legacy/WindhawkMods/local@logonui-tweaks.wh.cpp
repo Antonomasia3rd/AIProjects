@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.7.15
+// @version         0.7.16
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -284,7 +284,7 @@ Run on a real LogonUI: Windows 10 1511, 1809 and 22H2 (earlier versions) and
 Windows 11 25H2. The hardware button display with its media controls and
 media keys, Back, Switch user, Custom scale with sharp account pictures, the
 transitions, the touch keyboard, rows of bottom-right buttons and Print
-Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.7.15 added was checked outside
+Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.7.16 added was checked outside
 LogonUI.
 
 ## Good to know
@@ -299,6 +299,9 @@ LogonUI.
 
 ## Recent changes
 
+- 0.7.16: the live wallpaper fills the screen at the video's own
+  resolution, without black bars or flicker, and fades in from black
+  rather than over the static picture.
 - 0.7.15: the live wallpaper plays again: 0.7.14 opened its file on a
   thread that ended, which closes the file for Windows' player.
 - 0.7.14: Blur behind the password screen applies from the first password
@@ -28600,6 +28603,8 @@ struct Video {
     Composition::ContainerVisual container{nullptr};
     Composition::SpriteVisual curtain{nullptr};  // black under it, or none
     Composition::SpriteVisual sprite{nullptr};   // the video
+    UIElement swap{nullptr};  // SwapLockLogonImage, clipped away under black
+    IInspectable swapClip{nullptr};
     Playback::MediaPlayer player{nullptr};
     Playback::MediaPlayerSurface surface{nullptr};
     winrt::event_token sizeChanged{};
@@ -29544,6 +29549,7 @@ void StopVideo(Page& page) {
         } catch (...) {
         }
     }
+    PutClipBack(video.swap, video.swapClip);
     if (video.surface) {
         try {
             video.surface.Close();
@@ -29571,6 +29577,9 @@ void UpdateVideo(Page& page) {
     if (!video.container || video.failed) {
         return;
     }
+    if (!video.player) {
+        video.player = video.source.player();  // empty while being made
+    }
     const auto session =
         video.player ? video.player.PlaybackSession() : nullptr;
     const bool ready = session && session.NaturalVideoHeight() > 0;
@@ -29591,19 +29600,24 @@ void UpdateVideo(Page& page) {
         }
         return;
     }
-    if (!video.player) {
-        const auto player = video.source.player();
-        if (!player) {
-            return;  // still being made
-        }
-        video.player = player;
-        video.surface = player.GetSurface(video.container.Compositor());
+    if (!ready) {
+        return;  // no player yet, or still opening
+    }
+    if (!video.surface) {
+        // Unless told, Media Foundation draws into a surface of a size of its
+        // own, small and letterboxed where it isn't the video's shape: the
+        // user saw black bars, a blurry video, and on the password screen's
+        // blur a flicker between the two.
+        video.player.SetSurfaceSize(
+            {static_cast<float>(session.NaturalVideoWidth()),
+             static_cast<float>(session.NaturalVideoHeight())});
+        video.surface =
+            video.player.GetSurface(video.container.Compositor());
         if (video.loading != VideoLoading::Picture) {
             AttachVideoBrush(video);  // black under it until its frames come
         }
-        return;
     }
-    if (!video.shown && ready &&
+    if (!video.shown &&
         session.PlaybackState() == Playback::MediaPlaybackState::Playing &&
         session.Position().count() > 0) {
         video.shown = true;
@@ -29656,6 +29670,13 @@ bool StartVideo(std::shared_ptr<Page> const& page,
         video.curtain.Brush(
             compositor.CreateColorBrush(winrt::Windows::UI::Colors::Black()));
         video.container.Children().InsertAtTop(video.curtain);
+        // The picture LogonUX keeps under it for fades shows while the picture
+        // (with the video) fades in, as when LogonUI starts: black instead.
+        if (const auto swap =
+                control.FindName(L"SwapLockLogonImage").try_as<UIElement>()) {
+            video.swap = swap;
+            video.swapClip = ClipAway(swap);
+        }
     }
     video.sprite = compositor.CreateSpriteVisual();
     video.container.Children().InsertAtTop(video.sprite);
