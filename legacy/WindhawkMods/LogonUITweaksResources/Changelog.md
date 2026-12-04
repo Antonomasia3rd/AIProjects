@@ -8,6 +8,30 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.7.9
+
+With Picture darkening Off the picture still brightened sometimes, past the
+lock screen's look (the user, December 4). The lock screen options
+attached from SystemProviderUserControl's load, and the buttons are
+collapsed with their grid on the lock screen: they load only once
+LogonUX's _ChangeLayout has begun the reveal, whose ImageMask animation
+(to 0) then ran unedited; in one log the edits came a second after the
+buttons' first load. Two changes:
+- Darkening off clips Windows' ImageMask away like the layer and lays a
+  Rectangle of the mod's own over the picture (LogonUITweaksImageMask:
+  ImageMask's brush, the lock screen's opacity from LockReveal), which
+  nothing in LogonUI animates or sets, so a reveal that began earlier, or
+  a value LogonUI sets outright, can't show. The property-changed callback
+  that held ImageMask's value is gone; unloading removes the Rectangle and
+  unclips both.
+- The options attach when the page itself loads, on the lock screen:
+  LogonUX::RequestCredentialUserControl::_OnLoaded (Object^, RoutedEventArgs^,
+  the same shape as the buttons' handler) found with the other
+  Windows.UI.Logon symbols (cache logonSymbols4) when a lock screen option
+  is on; the buttons' load stays the fallback.
+Checked off-screen (xt3: 97 passed, also an attach in the middle of the
+reveal).
+
 ### 0.7.8
 
 In portrait the bottom-right buttons never wrapped (the user's screenshots
