@@ -8,6 +8,25 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.7.10
+
+Blur behind the password screen (the user, December 4: their PC has the
+DisableAcrylicBackgroundOnLogon policy, and they asked to turn the blur on
+or off without it and to have it on the lock screen too). LogonUX's
+RequestCredentialEntryViewModel::LogonBackgroundBrush getter returns its
+AcrylicBrush (made in the constructor) only when a virtual check passes,
+_IsAcrylicBackgroundOnLogonDisabled (RegGetValueW of the policy) says no,
+transparency effects are on and the device can draw acrylic
+(CredentialCommon::IsDeviceCapableOfAcrylic, DComposition frame
+statistics, also on OnDWMCompositionCapabilitiesWnf); otherwise its plain
+brush. lockScreen.blur.passwordScreen On or Off hooks
+_IsAcrylicBackgroundOnLogonDisabled (found with the other Windows.UI.Logon
+symbols, cache logonSymbols5) and answers in the policy's place.
+lockScreen.blur.lockScreen (an extra, off) makes LockLayout's Visibility
+key frame for LogonBackgroundBackdrop Visible and lets the reveals fade the
+layer from where it is instead of from 0. Checked off-screen (xt3: 105
+passed with the lock screen layer cases); the policy hook only by build.
+
 ### 0.7.9
 
 With Picture darkening Off the picture still brightened sometimes, past the
