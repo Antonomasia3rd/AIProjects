@@ -32,9 +32,12 @@ guessing, and do not substitute a look-alike when the native behaviour cannot
 be reproduced; say so instead.
 
 Anything Windows never did, such as an extra tray icon or context-menu item,
-is non-native. Offer it only as an option that is off by default and say in
-its setting that it is not Windows behaviour. Do not delete a non-native extra
-the user relies on; turn it into such an option.
+is non-native. Offer it only as an option and say that it is not Windows
+behaviour: in its setting, or in the name of the settings category that holds
+it, in which case the options inside need no label of their own. Non-native
+extras are off by default, except in a mod whose purpose is to add them, such
+as LogonUI Tweaks, where they may be on by default. Do not delete a non-native
+extra the user relies on; turn it into such an option.
 
 # DesktopStub versions
 
