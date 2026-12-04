@@ -8,6 +8,47 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.7.13
+
+- Live wallpaper (Discord todo D9: "live wallpaper on lockscreen,
+  compatible with Windows' zoom in / out / blur animations"):
+  lockScreen.video.file and lockScreen.video.onBattery.
+  - A MediaElement named LogonUITweaksVideo goes into LockLogonImageGrid
+    right under ImageMask, over SwapLockLogonImage and LockLogonImage. So
+    the grid's ScaleTransform (the 2 percent zoom of the reveals and
+    LockReveal), ImageMask (the lock screen's 0.2 dimming), the
+    LogonBackgroundBackdrop layer (acrylic or the plain dark brush) and the
+    mod's transition, darkening-off and blur options apply to it as to the
+    picture. Darkening Off's own mask goes after ImageMask, so it covers
+    the video too.
+  - MediaElement rather than MediaPlayerElement: it exists from 1507 and
+    raises MediaOpened and MediaFailed on the XAML thread, so nothing of
+    the mod runs on Media Foundation's threads. Muted, looping, AutoPlay
+    off, no input, the picture's Stretch (UniformToFill). The file is
+    opened with shcore's CreateRandomAccessStreamOnFile and given to
+    SetSource with a MIME type from its extension ("" otherwise, which
+    lets MediaElement find out). Opacity 0 until MediaOpened, then a fade
+    to 1 over 0.5 s; a file without a picture, or MediaFailed, takes the
+    element away again, so the picture stays.
+  - A DispatcherTimer on the page's thread asks every second whether it
+    may play: not while the display is off (GUID_CONSOLE_DISPLAY_STATE 0),
+    not on battery power (GUID_ACDC_POWER_SOURCE not 0) unless allowed.
+    powrprof's PowerSettingRegisterNotification with a callback that only
+    stores the two values (Windows reports them at once), unregistered in
+    Wh_ModBeforeUninit after waiting for callbacks in flight. Nor while
+    LogonUI's session isn't the console's (WTSGetActiveConsoleSessionId):
+    Windows keeps the LogonUI of a session that Switch user disconnected
+    (seen on the user's PC: the other account's session 12, its LogonUI
+    alive since the evening before, with the mod loaded). Paused, the
+    current frame stays. No video in a remote session.
+  - The user confirmed on screen that Windows' acrylic blurs the playing
+    video live (xt13, a LogonUX-shaped page with an in-app acrylic layer;
+    PrintWindow captures only ever show one frame of the video, on screen
+    or off).
+  - With the lock app the video can only show from the password screen on
+    (the lock app draws its own picture over LogonUI); with LogonUI's own
+    lock screen it shows there too.
+
 ### 0.7.12
 
 - Switch user on PCs with one account (the user's finding): no button

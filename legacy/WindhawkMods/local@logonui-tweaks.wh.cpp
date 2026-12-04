@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.7.12
+// @version         0.7.13
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -62,8 +62,8 @@ with the other PC's name under their names, as older Windows did.
   the lock app, the list of users and the buttons kept on the lock screen,
   the transitions between the lock and password screens, the blur behind
   the password screen whatever the policy says and on the lock screen too,
-  the touch keyboard with the password box, and Windows' Switch user button
-  on every unlock.
+  a video in place of the picture, the touch keyboard with the password box,
+  and Windows' Switch user button on every unlock.
 - **User list extras**: live status updates, Windows' passing messages,
   sign-ins in progress, full account names, session details, a row layout of
   your own and experiments.
@@ -146,6 +146,21 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   place (found in Windows.UI.Logon's symbols); they leave the policy itself
   alone and can't make a device draw acrylic. On the lock screen, the
   layer is LogonUI's own: the lock app draws its own picture.
+- Live wallpaper: the video takes the picture's place in LogonUI, under
+  Windows' dimming and the password screen's layer, so the zoom, the
+  dimming, the blur and the transition options work on it as on the
+  picture; it fills the screen the way the picture does and fades in over
+  it once it starts. It shows on the sign-in and password screens and on
+  LogonUI's own lock screen; the lock app draws its own picture, so with it
+  the video appears as the password screen comes up. It is muted, loops,
+  stays still on its current frame while the display is off, while its
+  session isn't the one on the screen (Windows keeps the LogonUI of a
+  session left by Switch user) and on battery power unless allowed, and
+  isn't used in a remote session. MP4
+  with H.264 plays on every Windows; other formats need their codecs
+  installed for all users. If the file can't be opened or played, the
+  picture stays and the log says why. Windows' setting that turns the
+  sign-in screen's picture off doesn't hide the video.
 - Touch keyboard: it closes when the box loses focus or you sign in. It goes
   through Windows' own code for handhelds, found in Windows.UI.Logon's
   symbols, so the first lock after a Windows update may be too early for it.
@@ -263,7 +278,7 @@ Run on a real LogonUI: Windows 10 1511, 1809 and 22H2 (earlier versions) and
 Windows 11 25H2. The hardware button display with its media controls and
 media keys, Back, Switch user, Custom scale with sharp account pictures, the
 transitions, the touch keyboard, rows of bottom-right buttons and Print
-Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.7.12 added was checked outside
+Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.7.13 added was checked outside
 LogonUI.
 
 ## Good to know
@@ -278,6 +293,8 @@ LogonUI.
 
 ## Recent changes
 
+- 0.7.13: Live wallpaper: a video in place of LogonUI's picture, with
+  Windows' zoom, dimming and blur.
 - 0.7.12: the Switch user button shows on every unlock where Windows 8.1
   offered Switch user, also on PCs with a single account; it used to show
   only beside the list of users.
@@ -489,6 +506,20 @@ the mod's source in LogonUITweaksResources.
         The password screen's blur, or its plain dark layer without it, over
         the lock screen's picture too.
     $name: Blur behind the password screen
+  - video:
+    - file: ""
+      $name: Video file
+      $description: >-
+        A video that plays, muted and looping, in place of LogonUI's picture,
+        with Windows' zoom, dimming and blur; empty for the picture. LogonUI
+        runs as SYSTEM: use a local file, such as one in %PUBLIC%\Videos.
+    - onBattery: false
+      $name: Play on battery power
+      $description: >-
+        Otherwise the video stays still on battery power, as it does while
+        the display is off. Windows' lock screen slideshow has the same
+        choice.
+    $name: Live wallpaper
   - showTouchKeyboard: false
     $name: Touch keyboard with the password box
     $description: >-
@@ -28524,6 +28555,20 @@ struct SavedSpeed {
     double ratio = 1.0;
 };
 
+// Live wallpaper: the video, its place and what it listens to.
+struct Video {
+    Controls::MediaElement element{nullptr};
+    Controls::Panel panel{nullptr};
+    winrt::Windows::Storage::Streams::IRandomAccessStream stream{nullptr};
+    winrt::event_token opened{};
+    winrt::event_token failed{};
+    DispatcherTimer timer{nullptr};
+    winrt::event_token tick{};
+    Animation::Storyboard fade{nullptr};
+    bool ready = false;    // opened
+    bool playing = false;  // asked to play rather than to stay still
+};
+
 struct Page {
     DWORD threadId = 0;
     void* identity = nullptr;
@@ -28564,6 +28609,8 @@ struct Page {
     winrt::event_token listLayoutUpdated{};
     Animation::Storyboard fade{nullptr};
     winrt::event_token fadeCompleted{};
+
+    Video video;
 };
 
 Animation::Storyboard FindStoryboard(Controls::UserControl const& page,
@@ -29348,6 +29395,211 @@ void DetachKeptElements(Page& page) {
     page.layoutStates = nullptr;
     page.lockLayout = nullptr;
 }
+
+// Live wallpaper, an extra: a video in place of LogonUI's picture. It lies in
+// the picture's grid (LockLogonImageGrid) right under ImageMask, over both
+// pictures, so the grid's zoom, the lock screen's dimming, the password
+// screen's layer with its blur and the options above work on it as they do
+// on the picture. Muted and looping, it fades in over the picture once it
+// has opened; where it can't play, the picture stays. A timer on the page's
+// thread asks every second whether it may play (the display is on, and the
+// power source allows it); otherwise it stays still on its current frame.
+constexpr wchar_t kVideoName[] = L"LogonUITweaksVideo";
+constexpr std::chrono::milliseconds kVideoFade{500};
+constexpr std::chrono::seconds kVideoCheck{1};
+
+void StopVideo(Page& page) {
+    auto& video = page.video;
+    if (video.timer) {
+        video.timer.Stop();
+        if (video.tick.value) {
+            video.timer.Tick(video.tick);
+        }
+    }
+    if (video.fade) {
+        video.fade.Stop();
+    }
+    if (const auto element = video.element) {
+        if (video.opened.value) {
+            element.MediaOpened(video.opened);
+        }
+        if (video.failed.value) {
+            element.MediaFailed(video.failed);
+        }
+        try {
+            element.Stop();
+            element.Source(nullptr);
+        } catch (...) {
+        }
+        uint32_t index = 0;
+        if (video.panel && video.panel.Children().IndexOf(element, index)) {
+            video.panel.Children().RemoveAt(index);
+        }
+    }
+    if (video.stream) {
+        try {
+            video.stream.Close();
+        } catch (...) {
+        }
+    }
+    video = {};
+}
+
+void UpdateVideo(Page& page, bool mayPlay) {
+    auto& video = page.video;
+    if (!video.element || (video.ready && mayPlay == video.playing)) {
+        video.playing = mayPlay;
+        return;
+    }
+    video.playing = mayPlay;
+    if (!video.ready) {
+        return;  // MediaOpened applies it
+    }
+    if (mayPlay) {
+        video.element.Play();
+    } else {
+        video.element.Pause();
+    }
+}
+
+void ShowVideo(Page& page) {
+    auto& video = page.video;
+    const auto element = video.element;
+    if (element.NaturalVideoWidth() <= 0 || element.NaturalVideoHeight() <= 0) {
+        ModLog(L"Live wallpaper: the file has no picture; the picture stays");
+        StopVideo(page);
+        return;
+    }
+    video.ready = true;
+    if (video.playing) {
+        element.Play();
+    }
+    Animation::DoubleAnimation fade;
+    fade.From(0.0);
+    fade.To(1.0);
+    fade.Duration(DurationHelper::FromTimeSpan(kVideoFade));
+    Animation::Storyboard::SetTarget(fade, element);
+    Animation::Storyboard::SetTargetProperty(fade, L"Opacity");
+    Animation::Storyboard storyboard;
+    storyboard.Children().Append(fade);
+    element.Opacity(1.0);
+    storyboard.Begin();
+    video.fade = storyboard;
+    ModLog(L"Live wallpaper: %dx%d, %.1f s, %s", element.NaturalVideoWidth(),
+           element.NaturalVideoHeight(),
+           static_cast<double>(element.NaturalDuration().TimeSpan.count()) /
+               1e7,
+           video.playing ? L"playing"
+                         : L"still for now (display off or battery power)");
+}
+
+bool StartVideo(std::shared_ptr<Page> const& page,
+                Controls::UserControl const& control,
+                winrt::Windows::Storage::Streams::IRandomAccessStream const&
+                    stream,
+                winrt::hstring const& mimeType,
+                bool (*mayPlay)()) {
+    const auto mask = control.FindName(L"ImageMask").try_as<FrameworkElement>();
+    const auto panel =
+        mask ? Media::VisualTreeHelper::GetParent(mask).try_as<Controls::Panel>()
+             : nullptr;
+    uint32_t index = 0;
+    if (!panel || !panel.Children().IndexOf(mask, index)) {
+        ModLog(L"Live wallpaper: no picture found to play the video over; the picture stays");
+        return false;
+    }
+    Controls::MediaElement element;
+    element.Name(kVideoName);
+    element.IsHitTestVisible(false);
+    element.AreTransportControlsEnabled(false);
+    element.AutoPlay(false);
+    element.IsLooping(true);
+    element.IsMuted(true);
+    const auto picture =
+        control.FindName(L"LockLogonImage").try_as<Controls::Image>();
+    element.Stretch(picture ? picture.Stretch()
+                            : Media::Stretch::UniformToFill);
+    element.Opacity(0.0);
+    Controls::Grid::SetRow(element, Controls::Grid::GetRow(mask));
+    Controls::Grid::SetRowSpan(element, Controls::Grid::GetRowSpan(mask));
+    Controls::Grid::SetColumn(element, Controls::Grid::GetColumn(mask));
+    Controls::Grid::SetColumnSpan(element, Controls::Grid::GetColumnSpan(mask));
+    panel.Children().InsertAt(index, element);
+
+    auto& video = page->video;
+    video.element = element;
+    video.panel = panel;
+    video.stream = stream;
+    const std::weak_ptr<Page> weakPage = page;
+    video.opened = element.MediaOpened([weakPage](auto&&, auto&&) {
+        const auto page = weakPage.lock();
+        if (!page || !page->video.element) {
+            return;
+        }
+        try {
+            ShowVideo(*page);
+        } catch (winrt::hresult_error const& error) {
+            ModLog(L"Live wallpaper: couldn't show the video 0x%08X",
+                   static_cast<unsigned>(error.code().value));
+        } catch (...) {
+        }
+    });
+    video.failed = element.MediaFailed(
+        [weakPage](auto&&, ExceptionRoutedEventArgs const& args) {
+            const auto page = weakPage.lock();
+            if (!page || !page->video.element) {
+                return;
+            }
+            try {
+                ModLog(L"Live wallpaper: the video can't be played (%s); the picture stays",
+                       args.ErrorMessage().c_str());
+                StopVideo(*page);
+            } catch (...) {
+            }
+        });
+    video.timer = DispatcherTimer();
+    video.timer.Interval(kVideoCheck);
+    video.tick = video.timer.Tick([weakPage, mayPlay](auto&&, auto&&) {
+        const auto page = weakPage.lock();
+        if (!page || !page->video.element) {
+            return;
+        }
+        try {
+            if (!page->control.get()) {
+                StopVideo(*page);  // LogonUI let the page go
+                return;
+            }
+            UpdateVideo(*page, mayPlay());
+        } catch (...) {
+        }
+    });
+    video.timer.Start();
+    UpdateVideo(*page, mayPlay());
+    element.SetSource(stream, mimeType);
+    return true;
+}
+
+// MediaElement's MIME type for a file, by its extension; "" lets it find out.
+winrt::hstring VideoMimeType(std::wstring_view path) {
+    const size_t dot = path.find_last_of(L'.');
+    const std::wstring_view extension =
+        dot == std::wstring_view::npos ? std::wstring_view{} : path.substr(dot);
+    static constexpr std::pair<std::wstring_view, std::wstring_view> kTypes[] = {
+        {L".mp4", L"video/mp4"},         {L".m4v", L"video/mp4"},
+        {L".mov", L"video/quicktime"},   {L".wmv", L"video/x-ms-wmv"},
+        {L".asf", L"video/x-ms-asf"},    {L".avi", L"video/x-msvideo"},
+        {L".mkv", L"video/x-matroska"},  {L".webm", L"video/webm"},
+        {L".3gp", L"video/3gpp"},        {L".3g2", L"video/3gpp2"},
+        {L".ts", L"video/mp2t"},         {L".m2ts", L"video/mp2t"},
+    };
+    for (const auto& [ending, type] : kTypes) {
+        if (extension.size() == ending.size() &&
+            _wcsnicmp(extension.data(), ending.data(), ending.size()) == 0) {
+            return winrt::hstring(type);
+        }
+    }
+    return {};
+}
 // [lockscreen-xaml end]
 
 constexpr wchar_t kPageClass[] = L"LogonUX.RequestCredentialUserControl";
@@ -29364,6 +29616,8 @@ struct Settings {
     int idleSeconds = 0;
     Blur blur = Blur::Windows;
     bool layerOnLock = false;
+    std::wstring videoFile;  // live wallpaper, expanded; empty for none
+    bool videoOnBattery = false;
 };
 
 Settings g_settings;
@@ -29410,6 +29664,125 @@ void LoadSettings() {
     Wh_FreeStringSetting(blur);
     g_settings.layerOnLock =
         Wh_GetIntSetting(L"lockScreen.blur.lockScreen") != 0;
+    PCWSTR video = Wh_GetStringSetting(L"lockScreen.video.file");
+    std::wstring path = video ? video : L"";
+    Wh_FreeStringSetting(video);
+    // A path pasted with spaces or quotes around it.
+    const size_t first = path.find_first_not_of(L" \t\"");
+    const size_t last = path.find_last_not_of(L" \t\"");
+    path = first == std::wstring::npos ? std::wstring{}
+                                       : path.substr(first, last - first + 1);
+    g_settings.videoFile = ExpandEnvironmentPathOrDefault(path.c_str(), L"");
+    g_settings.videoOnBattery =
+        Wh_GetIntSetting(L"lockScreen.video.onBattery") != 0;
+}
+
+// Live wallpaper: whether the display is on and the PC runs on AC power, from
+// Windows' power setting notifications, which report the current values right
+// away. The callback only stores them; the page's timer reads them.
+constexpr GUID kConsoleDisplayState = {  // GUID_CONSOLE_DISPLAY_STATE
+    0x6fe69556, 0x704a, 0x47a0, {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}};
+constexpr GUID kAcDcPowerSource = {  // GUID_ACDC_POWER_SOURCE
+    0x5d3e9a59, 0xe9d5, 0x4b00, {0xa6, 0xbd, 0xff, 0x34, 0xff, 0x51, 0x65, 0x48}};
+std::atomic<DWORD> g_displayState{1};  // 0 off, 1 on, 2 dimmed
+std::atomic<DWORD> g_powerSource{0};   // 0 AC, 1 battery, 2 short-term (UPS)
+std::atomic<unsigned> g_powerCallsInFlight{0};
+std::atomic<bool> g_powerWatched{false};
+HMODULE g_powrprof = nullptr;
+HPOWERNOTIFY g_displayNotification = nullptr;
+HPOWERNOTIFY g_sourceNotification = nullptr;
+
+ULONG CALLBACK VideoPowerCallback(void*, ULONG type, void* data) {
+    g_powerCallsInFlight.fetch_add(1, std::memory_order_acq_rel);
+    const auto* setting = static_cast<const POWERBROADCAST_SETTING*>(data);
+    if (type == PBT_POWERSETTINGCHANGE && setting &&
+        setting->DataLength >= sizeof(DWORD)) {
+        DWORD value = 0;
+        memcpy(&value, setting->Data, sizeof(value));
+        if (setting->PowerSetting == kConsoleDisplayState) {
+            g_displayState.store(value, std::memory_order_release);
+        } else if (setting->PowerSetting == kAcDcPowerSource) {
+            g_powerSource.store(value, std::memory_order_release);
+        }
+    }
+    g_powerCallsInFlight.fetch_sub(1, std::memory_order_acq_rel);
+    return ERROR_SUCCESS;
+}
+
+struct VideoPowerSubscription {  // DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS
+    ULONG(CALLBACK* callback)(void*, ULONG, void*);
+    void* context;
+};
+VideoPowerSubscription g_videoPowerSubscription = {VideoPowerCallback, nullptr};
+
+// On the page's thread, with the first video.
+void StartPowerWatch() {
+    if (g_powerWatched.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    SYSTEM_POWER_STATUS status{};
+    if (GetSystemPowerStatus(&status) && status.ACLineStatus == 0) {
+        g_powerSource.store(1, std::memory_order_release);
+    }
+    using Register_t = DWORD(WINAPI*)(const GUID*, DWORD, HANDLE, HPOWERNOTIFY*);
+    g_powrprof = LoadLibraryExW(L"powrprof.dll", nullptr,
+                                LOAD_LIBRARY_SEARCH_SYSTEM32);
+    const auto registerNotification = reinterpret_cast<Register_t>(
+        g_powrprof ? GetProcAddress(g_powrprof, "PowerSettingRegisterNotification")
+                   : nullptr);
+    for (auto [guid, notification] :
+         {std::pair{&kConsoleDisplayState, &g_displayNotification},
+          std::pair{&kAcDcPowerSource, &g_sourceNotification}}) {
+        if (!registerNotification ||
+            registerNotification(guid, 2 /* DEVICE_NOTIFY_CALLBACK */,
+                                 &g_videoPowerSubscription,
+                                 notification) != ERROR_SUCCESS) {
+            *notification = nullptr;
+        }
+    }
+    if (!g_displayNotification) {
+        ModLog(L"Live wallpaper: can't follow the display; the video also plays while it's off");
+    }
+}
+
+void StopPowerWatch() {
+    if (!g_powerWatched.exchange(false, std::memory_order_acq_rel)) {
+        return;
+    }
+    using Unregister_t = DWORD(WINAPI*)(HPOWERNOTIFY);
+    const auto unregisterNotification = reinterpret_cast<Unregister_t>(
+        g_powrprof
+            ? GetProcAddress(g_powrprof, "PowerSettingUnregisterNotification")
+            : nullptr);
+    for (HPOWERNOTIFY* notification :
+         {&g_displayNotification, &g_sourceNotification}) {
+        if (*notification && unregisterNotification) {
+            unregisterNotification(*notification);
+        }
+        *notification = nullptr;
+    }
+    while (g_powerCallsInFlight.load(std::memory_order_acquire) != 0) {
+        Sleep(1);
+    }
+    if (g_powrprof) {
+        FreeLibrary(g_powrprof);
+        g_powrprof = nullptr;
+    }
+}
+
+bool VideoMayPlay() {
+    // A session that Switch user disconnected keeps its LogonUI, which nobody
+    // sees until the session is on the console again.
+    static const DWORD session = [] {
+        DWORD id = 0;
+        return ProcessIdToSessionId(GetCurrentProcessId(), &id) ? id : 0;
+    }();
+    if (session != WTSGetActiveConsoleSessionId() ||
+        g_displayState.load(std::memory_order_acquire) == 0) {
+        return false;
+    }
+    return g_powerSource.load(std::memory_order_acquire) == 0 ||
+           g_settings.videoOnBattery;
 }
 
 // LogonUX's RequestCredentialEntryViewModel gives the layer behind the
@@ -29471,7 +29844,8 @@ std::vector<DWORD> SnapshotThreads() {
 // thread then hooks the load of (LogonSymbols).
 bool WantsPageHook() {
     return g_settings.transitions.Any() || g_settings.keepUserList ||
-           g_settings.keepButtons || g_settings.layerOnLock;
+           g_settings.keepButtons || g_settings.layerOnLock ||
+           !g_settings.videoFile.empty();
 }
 
 // Whether the lock screen options need Windows.UI.Logon's symbols at all.
@@ -29479,9 +29853,53 @@ bool WantsSymbols() {
     return WantsPageHook() || g_settings.blur != Blur::Windows;
 }
 
+// The video's file, opened by Windows' own stream for files (shcore), which
+// MediaElement takes; nothing in a remote session, as Windows itself drops
+// animations there.
+void StartVideoFor(std::shared_ptr<Page> const& page,
+                   Controls::UserControl const& control) {
+    const std::wstring& path = g_settings.videoFile;
+    if (path.empty()) {
+        return;
+    }
+    if (GetSystemMetrics(SM_REMOTESESSION)) {
+        ModLog(L"Live wallpaper: not in a remote session; the picture stays");
+        return;
+    }
+    using CreateStream_t = HRESULT(WINAPI*)(PCWSTR, DWORD, REFIID, void**);
+    HMODULE shcore = GetModuleHandleW(L"shcore.dll");
+    if (!shcore) {
+        shcore = LoadLibraryExW(L"shcore.dll", nullptr,
+                                LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+    const auto createStream = reinterpret_cast<CreateStream_t>(
+        shcore ? GetProcAddress(shcore, "CreateRandomAccessStreamOnFile")
+               : nullptr);
+    winrt::Windows::Storage::Streams::IRandomAccessStream stream{nullptr};
+    const winrt::guid iid =
+        winrt::guid_of<winrt::Windows::Storage::Streams::IRandomAccessStream>();
+    const HRESULT hr =
+        createStream ? createStream(path.c_str(), 0 /* FileAccessMode::Read */,
+                                    reinterpret_cast<const IID&>(iid),
+                                    winrt::put_abi(stream))
+                     : E_NOINTERFACE;
+    if (FAILED(hr) || !stream) {
+        ModLog(L"Live wallpaper: couldn't open \"%s\" (0x%08X); the picture stays",
+               path.c_str(), static_cast<unsigned>(hr));
+        return;
+    }
+    StartPowerWatch();
+    if (StartVideo(page, control, stream, VideoMimeType(path), VideoMayPlay)) {
+        ModLog(L"Live wallpaper: opening \"%s\"", path.c_str());
+    } else {
+        stream.Close();
+    }
+}
+
 void AttachToSignInPage(Controls::UserControl const& control) {
     const bool keep = g_settings.keepUserList || g_settings.keepButtons;
-    if (!g_settings.transitions.Any() && !keep && !g_settings.layerOnLock) {
+    if (!g_settings.transitions.Any() && !keep && !g_settings.layerOnLock &&
+        g_settings.videoFile.empty()) {
         return;
     }
     try {
@@ -29519,6 +29937,7 @@ void AttachToSignInPage(Controls::UserControl const& control) {
             page->keepButtons = g_settings.keepButtons;
             AttachKeptElements(page, control);
         }
+        StartVideoFor(page, control);
     } catch (winrt::hresult_error const& error) {
         ModLog(L"Lock screen: couldn't attach to the page 0x%08X",
                static_cast<unsigned>(error.code().value));
@@ -29547,6 +29966,10 @@ void CleanupOnUiThread() {
     for (const auto& page : SnapshotPages()) {
         if (page->threadId != threadId) {
             continue;
+        }
+        try {
+            StopVideo(*page);
+        } catch (...) {
         }
         try {
             const auto control = page->control.get();
@@ -38630,6 +39053,7 @@ void Wh_ModBeforeUninit() {
     if (!cleaned) {
         ModLog(L"WARNING: hot-unload UI cleanup couldn't be fully confirmed before hook removal");
     }
+    LockScreen::StopPowerWatch();
 
     ShutdownClassicClockBackend();
 
@@ -38669,6 +39093,7 @@ void Wh_ModUninit() {
     StopBrightnessWorker();
     UserStatus::Uninitialize();
     LockScreen::RestoreIdleTimeout();
+    LockScreen::StopPowerWatch();  // if Wh_ModBeforeUninit didn't
     VolumeOsd::WaitForCalls();
     CustomScale::WaitForCalls();
     ModLog(L"Uninit");
