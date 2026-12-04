@@ -105,8 +105,11 @@ Findings:
   `9b6efad` hides it at the unlock of a remote session, as 8.1 does (the user
   saw it there on 1809, doing nothing). Where the WNF return-to-lock state is
   missing (1507, 1511), Cancel runs LogonUX's `OnCancelChangePasswordCommand`,
-  which ends any request with `ERROR_CANCELLED`; whether 1511 then shows its
-  lock screen is not established. The Lock button (`d2188a9`) was removed
+  which ends any request with `ERROR_CANCELLED`. 1511 then shows its lock
+  screen again (checked December 4 in its winlogon, public PDB):
+  `WLGeneric_Request_Unlock_Credz_Execute` turns `ERROR_CANCELLED` into
+  signal 0x21, which its transition table sends to `WLGeneric_Locked`, whose
+  `Execute` calls `WluiDisplayLocked`. The Lock button (`d2188a9`) was removed
   again (`f40b67d`) because Back does the same. The user noted that 8.1's
   Back at a locked PC with other accounts led to the list of users (flag 2,
   which the mod skips because Windows 10 and 11 always show that list) and
@@ -137,14 +140,25 @@ Findings:
   the user's DVD) writes the panels in 20 pt Segoe UI Semilight and the
   volume in 9 pt. Otherwise 8.0's display matches what the mod shows of
   8.1's, timing, airplane callback, drag and the imageres icons (byte for
-  byte, also on 25H2) included. Open: 8.0 and 8.1 draw a 2 px border in
-  high contrast (8.0's markup in `ControlHighContrastBTNTEXT`, transparent
-  otherwise; 8.1's `SetBorder`), which the mod doesn't.
-- **L8, open (user test).** On the user's 1511 no volume display appeared.
-  1511's `CXamlHostWindow::_EnsureInitializeAudioHIDIfNecessary` passes the
-  keys to SndVolSSO only when `EnableLogonHIDControls` reads non-zero, and a
-  missing value counts as off. Whether that 1511 has it set (this machine has
-  1) could not be read offline.
+  byte, also on 25H2) included. 8.0 and 8.1 draw a 2 px border in high
+  contrast (8.0's markup in `ControlHighContrastBTNTEXT`, transparent
+  otherwise); `51f8efc` (0.6.5) draws 8.1's: `CHardwareButtonFlyout::
+  SetBorder` gives the root and the media controls 2 px in type 278,
+  `ImmersiveHardwareClockText`, while `SPI_GETHIGHCONTRAST` is on. Checked
+  off-screen only.
+- **L8, 1511 (checked offline December 4).** On the user's 1511, a VM, no
+  volume display appeared. 1511's
+  `CXamlHostWindow::_EnsureInitializeAudioHIDIfNecessary` passes the keys to
+  SndVolSSO only when `EnableLogonHIDControls` reads non-zero, a missing
+  value counting as off; that VM's `SOFTWARE` hive, read offline, has 1,
+  Windows' stock value, so it wasn't the cause. Its LogonUX view processes
+  audio (`GetProcessAudioMessage`, set in its view definition), and for
+  `HSHELL_APPCOMMAND` volume commands its window calls SndVolSSO's ordinal
+  4, which the mod hooks (the same ordinal on 1511), once ordinal 1,
+  `AudioHIDInitialize`, has succeeded; that needs the MMDevice enumerator
+  and a raw-input registration, no sound device. Raw HID reports go to
+  ordinal 3 instead. So by the code the display appears on 1511 whenever the
+  keys reach LogonUI as app commands; why it didn't in the VM isn't known.
 - **L9, the rest of 8.1's hardware button display.** `55d8dff`, `c169628`,
   `3b14c54`, alpha5k. Brightness: win32k posts shell hook code `0x37` from
   `NtUserSetInformationThread` after moving the thread to the input desktop
@@ -196,9 +210,10 @@ Findings:
   differ in no pixel; the user saw the same on the lock screen. Not Windows
   behaviour, off by default: the Volume button can open the display
   (`volume.clickAction`), and `4d5befc` (alpha5r, `screenshots.printScreen`)
-  saves a screenshot on Print Screen; the user's test saved one. Untested: the
-  media keys' path to the display's shell hook window, and the rotation lock
-  and airplane mode panels (the user has none of these keys). `0ce6e2a`
+  saves a screenshot on Print Screen; the user's test saved one. The media
+  keys reach the display on the real lock screen (the user, December 4, with
+  a phone as a Bluetooth keyboard). Untested: the rotation lock and airplane
+  mode panels (the user has none of these keys). `0ce6e2a`
   (alpha5s): those two panels are 2 x ceil(px / 6) wider, as
   `RichText::GetContentSize` adds the overhang on both sides and their text
   elements keep it. `9ef32bf` (alpha5t): as 8.1's lock screen (1511's
@@ -210,7 +225,9 @@ Findings:
   `FOLDERID_AppsFolder` entry as authui's did (`System.Tile.LongDisplayName`,
   `System.Tile.Background`). The owner check now takes the session user's
   SID from the session's interactive logon (LSA), with the name lookup as
-  fallback; not probed as SYSTEM with winlogon's privileges removed.
+  fallback. A probe with 0.6.5's code, as SYSTEM in the user's session with
+  winlogon's 13 privileges removed (December 4), gets the same SID from LSA
+  as from the name, and it matches the installed broker's section.
   `062f65b` (alpha5u): Windows 8's layout as a choice, from 9200's authui
   (no switcher, no gap or inner padding, title 4 and art 10 pixels in, no
   logo: its `_BindAlbumArt` has none). A click on the song runs
@@ -223,14 +240,36 @@ Findings:
   for it at the box's size; the mod's broker now does the same, so the logo
   keeps its own margin (Claude's: 66 of 100 px, as in the user's
   screenshot of Windows' own display). Desktop apps keep their Start icon.
-  Checked off-screen only.
+  Checked off-screen only. `c7d97d0` (0.6.1): 8.1's tooltips, from its
+  dui70 (`TouchTooltip`, `TouchSlider`): while the volume slider is dragged
+  its level shows beside the thumb (left with a mouse, right with touch, 12
+  or 32 px away), and a title or artist cut off by its ellipsis shows whole
+  above the pointer after twice the hover time; colours
+  `ImmersiveControlTooltip*`, fonts dui70 strings 1000 and 1001. Touch
+  press-and-hold on a cut-off text isn't done, and the fade lengths are not
+  read from dui70. `6a96686` (0.6.3): the camera notice, as 8.1's
+  `CPrivacyUIController` showed it for a camera without a light of its own
+  (`NoPhysicalCameraLED`): "Camera on"/"Camera off" (authui 8833/8834,
+  glyphs U+E116/U+E2F4), from the stream states ks.sys still publishes
+  (`WNF_KSV_STREAMSTATE`). Both checked off-screen only; the user's test of
+  the camera notice waits, because with that value set ExplorerPatcher's
+  taskbar crashes Explorer when a camera starts (a separate mod is under way).
 - **L10, lock screen settings.** `26b2c92`, `8a2bacc`: password screen
   transition, idle seconds (winlogon's `IdleTimeout`), LogonUI's own lock
   screen (slot 2 `WluirDisplayLocked` fails) and "Keep on the lock screen"
   (user list, buttons at the bottom right). Whether the buttons stay visible
   while locked (`SysViewModel.IsVisible`) and look enabled there is not
   established. The user reports them visible and greyed out while locked,
-  as 1507 and 1511 show their own (December 3).
+  as 1507 and 1511 show their own (December 3). `9d2de42` (0.6.2,
+  `lockScreen.secondaryMonitors`): 8.1's LogonUI covered every monitor but
+  the main one with a window of its own (`CLogonFrame::
+  _CreateSecondaryMonitorFrames`, `CLogonSecondaryMonitorFrame`), disabled
+  and filled with the Start background of the user's colours; the mod does
+  the same by default; Windows 10's way (no window there), the accent colour
+  or a colour of the user's own are the other choices. On a virtual second monitor the user
+  added (December 4) the window covered exactly that monitor, the screen
+  read back the Start background, and the window went when the monitor was
+  removed. Untested in LogonUI.
 - **L11, merged December 3 (`d961a10`, alpha5v); the user confirmed it on
   the real lock screen the same day.**
   LogonUI Custom Scale (its input fix covers `ButtonBase` only) is the
@@ -248,10 +287,12 @@ Findings:
   subtracts the keyboard's height, made at the window's own scale by
   Windows.UI.XamlHost, from the page's height at the custom scale.
   `6a040da` (alpha5w) converts it in `_OnTouchKeyboardChanged`; the user
-  confirmed it on the lock screen (December 3). Open (queued by the user):
-  account pictures look blurry under
-  Custom scale; presumably LogonUX picks the picture size for the window's
-  own scale. Not examined.
+  confirmed it on the lock screen (December 3). Account pictures looked
+  blurry under Custom scale: LogonUX's `UserTileImageProvider` sizes them by
+  `GetScaleFactorForWindow` (shcore ordinal 244, delay-loaded through
+  api-ms-win-shcore-scaling-l1-1-1), the window's real scale. `80e4840`
+  (0.6.4) points that delay-load slot at a stand-in that reports the custom
+  scale. Off-screen test xt8; untested in LogonUI.
 - Also in alpha5i: the Clock is no longer cut off on Windows 10 (`47894f6`),
   and build-specific details are read from Windows' code instead of private
   addresses (`c9f2826`, `14121c4`).
