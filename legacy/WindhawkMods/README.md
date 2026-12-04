@@ -9,10 +9,11 @@ LogonUI Tweaks' candidate notes, build script and inert tests live in
 separate from `TestWindhawkMods.cmd`. Its inherited XAML lifetime issue remains
 open; the native Back has since been restored (review entry L6).
 
-The catalog below lists the **22 top-level mod sources** (22 distinct IDs);
+The catalog below lists the **23 top-level mod sources** (23 distinct IDs);
 `LockScreenWin10` adds 5 variant sources and one more ID. Names, versions and
-declared purposes come from the source headers. All 27 sources build with
-Windhawk's compiler (`-Wall -Wextra`, no warnings, November 22). Review
+declared purposes come from the source headers. The 27 sources present on
+November 22 built with Windhawk's compiler (`-Wall -Wextra`, no warnings), and
+`ep-camera-osd-fix` does too (December 4). Review
 findings and fixes are in
 [docs/luna-windhawk-review-2026-11-13.md](../../docs/luna-windhawk-review-2026-11-13.md);
 building does not establish runtime behavior or safe combinations of mods.
@@ -26,6 +27,7 @@ building does not establish runtime behavior or safe combinations of mods.
 | [local@audio-session-mute-observer.wh.cpp](local@audio-session-mute-observer.wh.cpp) | `audio-session-mute-observer` | Audio Session Mute Observer / Multi-Session Probe · 0.6.0 | Research probe: observes (and optionally suppresses) Audiosrv's session-switch mute on one exact `AudioSrvPolicyManager.dll` build. Overlaps `keep-session-audio-playing`. |
 | [local@center-window-geometry.wh.cpp](local@center-window-geometry.wh.cpp) | `center-window-geometry` | Center Windows + Geometry · 0.2 | Centers new windows and displays position and dimensions while moving or resizing. |
 | [local@dwm-3d-experiment.wh.cpp](local@dwm-3d-experiment.wh.cpp) | `dwm-3d-experiment` | DWM 3D Transforms · 0.3 | Experiments with older Windows 3D animations through internal DWM visuals. |
+| [local@ep-camera-osd-fix.wh.cpp](local@ep-camera-osd-fix.wh.cpp) | `ep-camera-osd-fix` | ExplorerPatcher camera notice fix · 1.0.0 | Stops ExplorerPatcher's taskbar (`ep_taskbar.*.dll`) from crashing Explorer when an app turns the camera on or off with `NoPhysicalCameraLED` set, and makes its camera notice hide on the lock screen as Windows 10's did. Changes only code it finds exactly; checked against ExplorerPatcher 26100.8457.70.4. |
 | [local@ep-colored-running-indicators.wh.cpp](local@ep-colored-running-indicators.wh.cpp) | `ep-colored-running-indicators` | Classic taskbar colored running indicators · 0.12 | Customizes per-app running indicators on ExplorerPatcher and selected native classic taskbars. |
 | [local@four-finger-touch-probe.wh.cpp](local@four-finger-touch-probe.wh.cpp) | `four-finger-touch-probe` | Four-Finger Touchscreen Hold Probe · 0.2.0 | Diagnostic: a hotkey injects four touchscreen contacts to test Windows 11's four-finger preview. |
 | [local@keep-session-audio.playing.wh.cpp](local@keep-session-audio.playing.wh.cpp) | `keep-session-audio-playing` | Keep audio playing in switched-away sessions · 0.2.0 | Prevents the previous console session's audio from being muted during user switching. |

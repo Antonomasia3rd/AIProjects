@@ -1,0 +1,625 @@
+// ==WindhawkMod==
+// @id              ep-camera-osd-fix
+// @name            ExplorerPatcher camera notice fix
+// @description     Stops ExplorerPatcher's taskbar from crashing Explorer when an app turns the camera on or off, and shows its camera notice the way Windows 10 did
+// @version         1.0.0
+// @author          AI-assisted reverse-engineering experiment
+// @include         explorer.exe
+// @architecture    x86-64
+// @compilerOptions -luser32
+// ==/WindhawkMod==
+
+// ==WindhawkModReadme==
+/*
+# ExplorerPatcher camera notice fix
+
+On a PC whose camera has no light of its own, Windows tells the shell
+whenever an app opens the camera, starts it or stops it. Windows 10 then
+showed "Camera on" or "Camera off" in the same flyout as the volume. PC makers
+declare such a camera with the DWORD value `NoPhysicalCameraLED` = 1 under
+`HKLM\SOFTWARE\Microsoft\OEM\Device\Capture`; you can set it yourself to get
+the notice on any PC.
+
+ExplorerPatcher's taskbar for Windows 11 24H2 and later (`ep_taskbar.*.dll`)
+carries a copy of Windows 10's code for that notice, but its copy reads
+Windows' report wrongly: it takes the process ID of each app that uses the
+camera for a memory address. Explorer crashes as soon as an app opens the
+camera, and again after every restart while the value is set.
+
+This mod changes two things in that copy, nothing else:
+
+- It hands the report to ExplorerPatcher's code in the form that code
+  expects, so the crash is gone and the notice works: "Camera on" when an app
+  starts the camera, "Camera off" once every app has stopped it, with Windows
+  10's text, glyph, panel and timing.
+- When the lock screen comes up, Windows 10 hid the flyout. ExplorerPatcher
+  sends its flyout a different state there, which it shows as "Camera
+  disabled". The mod makes it send Windows 10's state.
+
+The mod looks for the exact code it changes. If your ExplorerPatcher version
+differs (checked against 26100.8457.70.4, `ep_taskbar.ge.dll`), it changes
+nothing and says so in its log. It has no settings.
+*/
+// ==/WindhawkModReadme==
+
+// How the pieces fit (checked offline on 2026-12-04):
+//
+// - ks.sys publishes WNF_KSV_STREAMSTATE only while NoPhysicalCameraLED is
+//   set (CKsNotification::FireNotification). The data is one 16-byte entry
+//   per process with a camera open: process ID, 0, state, 0. State 0 = open
+//   but not streaming, 1 = streaming, 2 = streaming while the display is off
+//   (CKsNotification::SetStreamMode, called on display power changes).
+// - Windows 10's twinui (1809, 22H2) and Windows 11 23H2's subscribe in
+//   CPrivacyUIController and walk the entries 16 bytes at a time
+//   (_OnCameraStateChangeWithLock). Windows 11 24H2 removed the class.
+// - ExplorerPatcher 26100.8457.70.4's ep_taskbar.ge.dll has a copy of that
+//   class. Its _OnCameraStateChangeWithLock (RVA 0xA728) still counts the
+//   entries as size / 16, but loads entry i with `mov r14, [rdx+rax*8]` and
+//   reads the state at [r14+8]: each entry's process ID becomes a pointer.
+//   All five crash dumps of 2026-12-04 fault there, reading pid + 8. The rest
+//   of the copy matches twinui 22H2: per-app tracking (keyed by process ID
+//   instead of app ID, which changes no notice), the notice lock of
+//   max(SPI_GETMESSAGEDURATION, 5 s) - 3 s (at most 15 s) + 1 s, the strings
+//   8833-8838 and font 8832 from twinui.dll, and the PrivacyUIRoot markup.
+// - The mod calls ExplorerPatcher's function with an array of pointers to the
+//   entries, which is what its loop reads, and leaves the size as it was.
+// - _ShowCameraStateWithLock posts 0x423 to the flyout: 1 for on, 0 for off,
+//   and a third value while the lock screen is active (WNF_SHEL_LOCKSCREEN_
+//   ACTIVE, which the copy also subscribes to). Windows 10 1809-22H2 and
+//   Windows 11 23H2 post 4 there; their ShowFlyout hides the flyout for 4 and
+//   shows "Camera disabled" (string 8838) for 2. 1511 posted 2 but had no
+//   8837/8838. ExplorerPatcher's copy posts 2 to a 22H2 ShowFlyout, so the
+//   mod changes that immediate to 4.
+
+#include <windows.h>
+#include <psapi.h>
+
+#include <atomic>
+#include <cstdint>
+#include <cstring>
+#include <cwchar>
+
+namespace {
+
+// One WNF_KSV_STREAMSTATE entry as ks.sys writes it.
+struct KsvStreamStateEntry {
+    DWORD processId;
+    DWORD reserved1;
+    DWORD state;
+    DWORD reserved2;
+};
+static_assert(sizeof(KsvStreamStateEntry) == 16);
+
+// WNF state data is at most 4 KB: 256 entries.
+constexpr ULONG kStackEntrySlots = 256;
+
+constexpr UINT kPrivacyUiMessage = 0x423;
+constexpr uint8_t kLockScreenStateEp = 2;
+constexpr uint8_t kLockScreenStateWindows10 = 4;
+
+// -1 matches any byte.
+using Pattern = int16_t;
+
+// ExplorerPatcher's _OnCameraStateChangeWithLock: the faulty entry load
+// (mov r14, [rdx+rax*8]; test r15b, r15b; jne; cmp [r14+8], edi).
+constexpr Pattern kEntryLoad[] = {
+    0x4C, 0x8B, 0x34, 0xC2, 0x45, 0x84, 0xFF, 0x75, -1,
+    0x41, 0x39, 0x7E, 0x08,
+};
+
+// Its prologue, up to `mov r12d, r8d` (size), `mov [rbp-8], rdx` (data) and
+// `mov rbx, rcx` (controller).
+constexpr Pattern kCameraStatePrologue[] = {
+    0x48, 0x89, 0x5C, 0x24, 0x18, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55,
+    0x41, 0x56, 0x41, 0x57, 0x48, 0x8B, 0xEC, 0x48, 0x83, 0xEC, -1,
+    0x45, 0x8B, 0xE0, 0x48, 0x89, 0x55, 0xF8, 0x48, 0x8B, 0xD9,
+};
+
+// cmp r12d, 10h; jb (size check), and shr r12d, 4 (entry count).
+constexpr Pattern kSizeCheck[] = {0x41, 0x83, 0xFC, 0x10, 0x0F, 0x82};
+constexpr Pattern kEntryCount[] = {0x41, 0xC1, 0xEC, 0x04};
+
+// ExplorerPatcher's _ShowCameraStateWithLock up to `call [PostMessageW]`.
+constexpr Pattern kShowCameraState[] = {
+    0x48, 0x83, 0xEC, 0x28,              // sub rsp, 28h
+    0x80, 0x79, 0x74, 0x00,              // cmp byte ptr [rcx+74h], 0
+    0x74, 0x08,                          // je
+    0x41, 0xB8, 0x02, 0x00, 0x00, 0x00,  // mov r8d, 2
+    0xEB, 0x0B,                          // jmp
+    0x45, 0x33, 0xC0,                    // xor r8d, r8d
+    0x44, 0x38, 0x41, 0x68,              // cmp [rcx+68h], r8b
+    0x41, 0x0F, 0x95, 0xC0,              // setne r8b
+    0x48, 0x8B, 0x49, 0x40,              // mov rcx, [rcx+40h]
+    0x45, 0x33, 0xC9,                    // xor r9d, r9d
+    0xBA, 0x23, 0x04, 0x00, 0x00,        // mov edx, 423h
+    0xFF, 0x15,                          // call qword ptr [rip+...]
+};
+constexpr size_t kShowCameraStateImmediate = 12;
+constexpr size_t kShowCameraStateCallRel = 43;
+static_assert(kShowCameraState[kShowCameraStateImmediate] == kLockScreenStateEp);
+static_assert(kShowCameraState[37] == (kPrivacyUiMessage & 0xFF) &&
+              kShowCameraState[38] == (kPrivacyUiMessage >> 8));
+
+using OnCameraStateChange_t = void(WINAPI*)(void* controller,
+                                            const void* data,
+                                            ULONG size);
+using LoadLibraryExW_t = HMODULE(WINAPI*)(LPCWSTR, HANDLE, DWORD);
+
+OnCameraStateChange_t g_onCameraStateChangeOriginal;
+LoadLibraryExW_t g_loadLibraryExWOriginal;
+
+SRWLOCK g_epLock = SRWLOCK_INIT;
+std::atomic<bool> g_epHandled;
+uint8_t* g_patchedImmediate;
+
+std::atomic<bool> g_afterInit;
+std::atomic<bool> g_applyPending;
+
+struct ModuleImage {
+    const uint8_t* base;
+    size_t size;
+    const IMAGE_NT_HEADERS64* nt;
+};
+
+struct Range {
+    const uint8_t* begin;
+    const uint8_t* end;
+};
+
+bool GetModuleImage(HMODULE module, ModuleImage* image) {
+    auto* base = reinterpret_cast<const uint8_t*>(module);
+    auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) {
+        return false;
+    }
+    auto* nt =
+        reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE ||
+        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+        return false;
+    }
+    image->base = base;
+    image->size = nt->OptionalHeader.SizeOfImage;
+    image->nt = nt;
+    return true;
+}
+
+template <typename Callback>
+void ForEachSection(const ModuleImage& image, bool executable, Callback cb) {
+    auto* section = IMAGE_FIRST_SECTION(image.nt);
+    for (WORD i = 0; i < image.nt->FileHeader.NumberOfSections;
+         i++, section++) {
+        bool isCode = (section->Characteristics & IMAGE_SCN_MEM_EXECUTE) != 0;
+        if (isCode != executable) {
+            continue;
+        }
+        size_t start = section->VirtualAddress;
+        size_t length = section->Misc.VirtualSize;
+        if (start >= image.size) {
+            continue;
+        }
+        if (length > image.size - start) {
+            length = image.size - start;
+        }
+        cb(Range{image.base + start, image.base + start + length});
+    }
+}
+
+template <size_t N>
+bool MatchAt(const uint8_t* p, const Range& range, const Pattern (&pattern)[N]) {
+    if (static_cast<size_t>(range.end - p) < N) {
+        return false;
+    }
+    for (size_t i = 0; i < N; i++) {
+        if (pattern[i] >= 0 && p[i] != static_cast<uint8_t>(pattern[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+template <size_t N, typename Callback>
+void ForEachMatch(const Range& range,
+                  const Pattern (&pattern)[N],
+                  Callback cb) {
+    static_assert(N > 0);
+    const uint8_t first = static_cast<uint8_t>(pattern[0]);
+    const uint8_t* p = range.begin;
+    while (static_cast<size_t>(range.end - p) >= N) {
+        p = static_cast<const uint8_t*>(
+            memchr(p, first, static_cast<size_t>(range.end - p) - N + 1));
+        if (!p) {
+            return;
+        }
+        if (MatchAt(p, range, pattern) && !cb(p)) {
+            return;
+        }
+        p++;
+    }
+}
+
+template <size_t N>
+bool RangeContains(const Range& range, const Pattern (&pattern)[N]) {
+    bool found = false;
+    ForEachMatch(range, pattern, [&](const uint8_t*) {
+        found = true;
+        return false;
+    });
+    return found;
+}
+
+// The function containing `address`, from the module's exception directory.
+bool LookupFunction(const ModuleImage& image,
+                    const uint8_t* address,
+                    Range* function) {
+    const auto& dir =
+        image.nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    if (!dir.VirtualAddress || dir.Size < 12 ||
+        dir.VirtualAddress >= image.size ||
+        dir.Size > image.size - dir.VirtualAddress) {
+        return false;
+    }
+    struct RuntimeFunction {
+        DWORD begin;
+        DWORD end;
+        DWORD unwind;
+    };
+    auto* table =
+        reinterpret_cast<const RuntimeFunction*>(image.base + dir.VirtualAddress);
+    size_t count = dir.Size / sizeof(RuntimeFunction);
+    DWORD rva = static_cast<DWORD>(address - image.base);
+    size_t lo = 0;
+    size_t hi = count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (table[mid].begin <= rva) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if (lo == 0) {
+        return false;
+    }
+    const RuntimeFunction& entry = table[lo - 1];
+    if (rva >= entry.end || entry.end > image.size) {
+        return false;
+    }
+    function->begin = image.base + entry.begin;
+    function->end = image.base + entry.end;
+    return true;
+}
+
+// Does the function load L"%lu" with `lea rdx, [rip+...]`, as the copy does to
+// key its per-app state by process ID?
+bool LoadsProcessIdFormat(const ModuleImage& image, const Range& function) {
+    static const wchar_t kFormat[] = L"%lu";
+    constexpr Pattern kLeaRdx[] = {0x48, 0x8D, 0x15};
+    bool found = false;
+    ForEachMatch(function, kLeaRdx, [&](const uint8_t* p) {
+        if (function.end - p < 7) {
+            return true;
+        }
+        int32_t rel;
+        memcpy(&rel, p + 3, sizeof(rel));
+        const uint8_t* target = p + 7 + rel;
+        if (target >= image.base &&
+            target + sizeof(kFormat) <= image.base + image.size &&
+            memcmp(target, kFormat, sizeof(kFormat)) == 0) {
+            found = true;
+            return false;
+        }
+        return true;
+    });
+    return found;
+}
+
+void* FindCameraStateHandler(const ModuleImage& image) {
+    void* result = nullptr;
+    int candidates = 0;
+    ForEachSection(image, true, [&](const Range& code) {
+        ForEachMatch(code, kEntryLoad, [&](const uint8_t* p) {
+            Range function;
+            if (!LookupFunction(image, p, &function)) {
+                Wh_Log(L"Entry load at RVA 0x%X has no function entry",
+                       static_cast<unsigned>(p - image.base));
+                return true;
+            }
+            unsigned rva = static_cast<unsigned>(function.begin - image.base);
+            if (!MatchAt(function.begin, function, kCameraStatePrologue) ||
+                !RangeContains(function, kSizeCheck) ||
+                !RangeContains(function, kEntryCount) ||
+                !LoadsProcessIdFormat(image, function)) {
+                Wh_Log(L"Function at RVA 0x%X has the entry load but not "
+                       L"the rest of the camera state handler",
+                       rva);
+                return true;
+            }
+            candidates++;
+            result = const_cast<uint8_t*>(function.begin);
+            Wh_Log(L"Camera state handler at RVA 0x%X", rva);
+            return true;
+        });
+    });
+    return candidates == 1 ? result : nullptr;
+}
+
+uint8_t* FindLockScreenStateImmediate(const ModuleImage& image) {
+    uint8_t* result = nullptr;
+    int candidates = 0;
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    void* postMessageW =
+        user32 ? reinterpret_cast<void*>(GetProcAddress(user32, "PostMessageW"))
+               : nullptr;
+    ForEachSection(image, true, [&](const Range& code) {
+        ForEachMatch(code, kShowCameraState, [&](const uint8_t* p) {
+            unsigned rva = static_cast<unsigned>(p - image.base);
+            Range function;
+            if (!LookupFunction(image, p, &function) || function.begin != p ||
+                function.end - p < static_cast<ptrdiff_t>(
+                                       kShowCameraStateCallRel + 4)) {
+                Wh_Log(L"Show camera state match at RVA 0x%X is not a "
+                       L"function start",
+                       rva);
+                return true;
+            }
+            int32_t rel;
+            memcpy(&rel, p + kShowCameraStateCallRel, sizeof(rel));
+            const uint8_t* slot = p + kShowCameraStateCallRel + 4 + rel;
+            void* callee = nullptr;
+            if (slot >= image.base &&
+                slot + sizeof(void*) <= image.base + image.size) {
+                memcpy(&callee, slot, sizeof(callee));
+            }
+            if (!postMessageW || callee != postMessageW) {
+                Wh_Log(L"Show camera state match at RVA 0x%X does not call "
+                       L"PostMessageW",
+                       rva);
+                return true;
+            }
+            candidates++;
+            result = const_cast<uint8_t*>(p) + kShowCameraStateImmediate;
+            Wh_Log(L"Show camera state at RVA 0x%X", rva);
+            return true;
+        });
+    });
+    return candidates == 1 ? result : nullptr;
+}
+
+bool WriteCodeByte(uint8_t* address, uint8_t value) {
+    DWORD oldProtect;
+    if (!VirtualProtect(address, 1, PAGE_EXECUTE_READWRITE, &oldProtect)) {
+        Wh_Log(L"VirtualProtect failed: %u", GetLastError());
+        return false;
+    }
+    *reinterpret_cast<volatile uint8_t*>(address) = value;
+    DWORD ignored;
+    VirtualProtect(address, 1, oldProtect, &ignored);
+    FlushInstructionCache(GetCurrentProcess(), address, 1);
+    return true;
+}
+
+void WINAPI OnCameraStateChange_Hook(void* controller,
+                                     const void* data,
+                                     ULONG size) {
+    if (!data || size < sizeof(KsvStreamStateEntry)) {
+        g_onCameraStateChangeOriginal(controller, data, size);
+        return;
+    }
+
+    ULONG count = size / sizeof(KsvStreamStateEntry);
+    auto* entries = static_cast<const KsvStreamStateEntry*>(data);
+
+    WCHAR summary[160] = L"";
+    size_t used = 0;
+    for (ULONG i = 0; i < count && i < 4; i++) {
+        int written = swprintf(summary + used, ARRAYSIZE(summary) - used,
+                               L" %u:%u", static_cast<unsigned>(entries[i].processId),
+                               static_cast<unsigned>(entries[i].state));
+        if (written < 0) {
+            break;
+        }
+        used += static_cast<size_t>(written);
+    }
+    Wh_Log(L"Camera state, %u entries (process:state)%s%s", count, summary,
+           count > 4 ? L" ..." : L"");
+
+    // The copy reads entry i as ((const KsvStreamStateEntry**)data)[i] and
+    // takes the count from the size, so give it the pointers it expects.
+    const KsvStreamStateEntry* stackSlots[kStackEntrySlots];
+    const KsvStreamStateEntry** slots = stackSlots;
+    void* heap = nullptr;
+    if (count > kStackEntrySlots) {
+        heap = HeapAlloc(GetProcessHeap(), 0, count * sizeof(*slots));
+        if (!heap) {
+            Wh_Log(L"Out of memory for %u entries; notification skipped",
+                   count);
+            return;
+        }
+        slots = static_cast<const KsvStreamStateEntry**>(heap);
+    }
+    for (ULONG i = 0; i < count; i++) {
+        slots[i] = &entries[i];
+    }
+
+    g_onCameraStateChangeOriginal(controller, slots, size);
+
+    if (heap) {
+        HeapFree(GetProcessHeap(), 0, heap);
+    }
+}
+
+bool IsEpTaskbarFileName(const WCHAR* path) {
+    const WCHAR* name = wcsrchr(path, L'\\');
+    name = name ? name + 1 : path;
+    constexpr WCHAR kPrefix[] = L"ep_taskbar.";
+    constexpr size_t kPrefixLength = ARRAYSIZE(kPrefix) - 1;
+    size_t length = wcslen(name);
+    return length > kPrefixLength + 4 &&
+           _wcsnicmp(name, kPrefix, kPrefixLength) == 0 &&
+           _wcsicmp(name + length - 4, L".dll") == 0;
+}
+
+// Cheap test on the name passed to LoadLibraryExW: does it mention
+// "ep_taskbar." anywhere? The module's own path decides.
+bool MentionsEpTaskbar(const WCHAR* name) {
+    constexpr WCHAR kPrefix[] = L"ep_taskbar.";
+    constexpr size_t kPrefixLength = ARRAYSIZE(kPrefix) - 1;
+    for (const WCHAR* p = name; *p; p++) {
+        if (_wcsnicmp(p, kPrefix, kPrefixLength) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool IsEpTaskbarModule(HMODULE module) {
+    WCHAR path[MAX_PATH];
+    DWORD length = GetModuleFileNameW(module, path, ARRAYSIZE(path));
+    return length > 0 && length < ARRAYSIZE(path) && IsEpTaskbarFileName(path);
+}
+
+HMODULE FindLoadedEpTaskbar() {
+    HMODULE modules[1024];
+    DWORD needed = 0;
+    if (!K32EnumProcessModules(GetCurrentProcess(), modules, sizeof(modules),
+                               &needed)) {
+        return nullptr;
+    }
+    DWORD count = needed / sizeof(HMODULE);
+    if (count > ARRAYSIZE(modules)) {
+        count = ARRAYSIZE(modules);
+    }
+    for (DWORD i = 0; i < count; i++) {
+        if (IsEpTaskbarModule(modules[i])) {
+            return modules[i];
+        }
+    }
+    return nullptr;
+}
+
+// Sets up both changes for the module once. Returns true if a function hook
+// was queued and still needs Wh_ApplyHookOperations (after init).
+bool HandleEpTaskbar(HMODULE module) {
+    AcquireSRWLockExclusive(&g_epLock);
+    if (g_epHandled.load()) {
+        ReleaseSRWLockExclusive(&g_epLock);
+        return false;
+    }
+    g_epHandled.store(true);
+
+    WCHAR path[MAX_PATH] = L"";
+    GetModuleFileNameW(module, path, ARRAYSIZE(path));
+    Wh_Log(L"ExplorerPatcher taskbar: %s", path);
+
+    bool hookQueued = false;
+    ModuleImage image;
+    if (!GetModuleImage(module, &image)) {
+        Wh_Log(L"Not a 64-bit image; left alone");
+        ReleaseSRWLockExclusive(&g_epLock);
+        return false;
+    }
+
+    // Keep the module for the life of the process, so the hook and the patch
+    // never outlive it.
+    HMODULE pinned;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_PIN,
+                       reinterpret_cast<LPCWSTR>(module), &pinned);
+
+    if (void* handler = FindCameraStateHandler(image)) {
+        if (Wh_SetFunctionHook(
+                handler, reinterpret_cast<void*>(OnCameraStateChange_Hook),
+                reinterpret_cast<void**>(&g_onCameraStateChangeOriginal))) {
+            hookQueued = true;
+        } else {
+            Wh_Log(L"Hooking the camera state handler failed");
+        }
+    } else {
+        Wh_Log(L"Camera state handler not found (none or several matches); "
+               L"its crash is not fixed in this version");
+    }
+
+    if (uint8_t* immediate = FindLockScreenStateImmediate(image)) {
+        if (*immediate == kLockScreenStateEp &&
+            WriteCodeByte(immediate, kLockScreenStateWindows10)) {
+            g_patchedImmediate = immediate;
+            Wh_Log(L"Lock screen state now %u, as in Windows 10",
+                   kLockScreenStateWindows10);
+        }
+    } else {
+        Wh_Log(L"Show camera state not found (none or several matches); "
+               L"lock screen state left as it is");
+    }
+
+    ReleaseSRWLockExclusive(&g_epLock);
+    return hookQueued;
+}
+
+void ApplyHooksWhenAllowed() {
+    // Wh_ApplyHookOperations may only run after Wh_ModInit has returned;
+    // Wh_ModAfterInit applies what was queued before it.
+    g_applyPending.store(true);
+    if (g_afterInit.load() && g_applyPending.exchange(false)) {
+        Wh_ApplyHookOperations();
+    }
+}
+
+HMODULE WINAPI LoadLibraryExW_Hook(LPCWSTR fileName,
+                                   HANDLE file,
+                                   DWORD flags) {
+    HMODULE module = g_loadLibraryExWOriginal(fileName, file, flags);
+    if (module && fileName && !g_epHandled.load() &&
+        (reinterpret_cast<ULONG_PTR>(module) & 3) == 0 &&
+        MentionsEpTaskbar(fileName) && IsEpTaskbarModule(module)) {
+        if (HandleEpTaskbar(module)) {
+            ApplyHooksWhenAllowed();
+        }
+    }
+    return module;
+}
+
+}  // namespace
+
+BOOL Wh_ModInit() {
+    Wh_Log(L"Init");
+
+    HMODULE kernelBase = GetModuleHandleW(L"kernelbase.dll");
+    auto loadLibraryExW =
+        kernelBase ? reinterpret_cast<LoadLibraryExW_t>(
+                         GetProcAddress(kernelBase, "LoadLibraryExW"))
+                   : nullptr;
+    if (!loadLibraryExW ||
+        !Wh_SetFunctionHook(reinterpret_cast<void*>(loadLibraryExW),
+                            reinterpret_cast<void*>(LoadLibraryExW_Hook),
+                            reinterpret_cast<void**>(&g_loadLibraryExWOriginal))) {
+        Wh_Log(L"Hooking LoadLibraryExW failed");
+        return FALSE;
+    }
+
+    // Hooks queued here are applied when Wh_ModInit returns.
+    if (HMODULE module = FindLoadedEpTaskbar()) {
+        HandleEpTaskbar(module);
+    } else {
+        Wh_Log(L"Waiting for ExplorerPatcher's taskbar to load");
+    }
+    return TRUE;
+}
+
+void Wh_ModAfterInit() {
+    g_afterInit.store(true);
+    if (g_applyPending.exchange(false)) {
+        Wh_ApplyHookOperations();
+    }
+}
+
+void Wh_ModUninit() {
+    AcquireSRWLockExclusive(&g_epLock);
+    if (g_patchedImmediate &&
+        *g_patchedImmediate == kLockScreenStateWindows10) {
+        WriteCodeByte(g_patchedImmediate, kLockScreenStateEp);
+    }
+    g_patchedImmediate = nullptr;
+    ReleaseSRWLockExclusive(&g_epLock);
+    Wh_Log(L"Uninit");
+}
