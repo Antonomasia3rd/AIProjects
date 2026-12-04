@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.7.8
+// @version         0.7.9
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -130,10 +130,14 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   screen's own slight dimming, and fades in the controls, each over half a
   second; back on the lock screen the picture's part reverses. LogonUI also
   sets the end result outright whenever it lays the page out again, so Off
-  for darkening clips the layer away and holds the lock screen's dimming
-  instead of only changing the animation. Picture fades: a new picture fades
-  in over 2 seconds, black for the first half second, and one that turns
-  off fades out over 1 second. Windows 10 1511 and older have none of these.
+  for darkening clips the layer and Windows' dimming away and lays a
+  dimming of the mod's own, as on the lock screen, over the picture, which
+  nothing in LogonUI changes. The options attach when the sign-in page
+  loads, found in Windows.UI.Logon's symbols like the touch keyboard's;
+  without them, when the buttons load, which may be after the transition
+  has begun. Picture fades: a new picture fades in over 2 seconds, black
+  for the first half second, and one that turns off fades out over 1
+  second. Windows 10 1511 and older have none of these.
 - Touch keyboard: it closes when the box loses focus or you sign in. It goes
   through Windows' own code for handhelds, found in Windows.UI.Logon's
   symbols, so the first lock after a Windows update may be too early for it.
@@ -244,7 +248,7 @@ Run on a real LogonUI: Windows 10 1511, 1809 and 22H2 (earlier versions) and
 Windows 11 25H2. The hardware button display with its media controls and
 media keys, Back, Switch user, Custom scale with sharp account pictures, the
 transitions, the touch keyboard, rows of bottom-right buttons and Print
-Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.7.8 added was checked outside
+Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.7.9 added was checked outside
 LogonUI.
 
 ## Good to know
@@ -259,6 +263,10 @@ LogonUI.
 
 ## Recent changes
 
+- 0.7.9: Picture darkening Off no longer lets the picture brighten past the
+  lock screen's look: the mod dims it with a mask of its own, and the lock
+  screen options attach when the sign-in page loads instead of once the
+  password screen has started to appear.
 - 0.7.8: in portrait the bottom-right buttons wrap at half the width
   instead of squeezing the user list and running off the screen.
 - 0.7.7: rows of bottom-right buttons are as far apart as Windows' buttons
@@ -1142,6 +1150,8 @@ std::vector<DWORD> SnapshotThreads();
 
 namespace LockScreen {
 void AttachToPage(Controls::UserControl const& systemProvider);
+void AttachToSignInPage(Controls::UserControl const& control);
+bool WantsPageHook();
 void CleanupOnUiThread();
 std::vector<DWORD> SnapshotThreads();
 }
@@ -28465,12 +28475,13 @@ struct Page {
     std::vector<SavedSpeed> speeds;  // the picture's fades made instant
     bool instantPanel = false;
 
-    // Darkening off: the layer clipped to nothing and the lock screen's mask
-    // kept, also where LogonUI sets them outright.
+    // Darkening off: the layer and Windows' mask clipped to nothing, and a
+    // mask of the mod's own with the lock screen's dimming over the picture.
     UIElement backdrop{nullptr};
     IInspectable backdropClip{nullptr};  // its own Clip before, or unset
     UIElement mask{nullptr};
-    int64_t maskCallback = 0;
+    IInspectable maskClip{nullptr};  // likewise
+    Shapes::Rectangle ownMask{nullptr};
     double lockMask = 0.2;
 
     // What is kept on the lock screen, and what that needs.
@@ -28605,55 +28616,82 @@ double LockScreenMask(Page const& page, Controls::UserControl const& control) {
     return value;
 }
 
+constexpr wchar_t kOwnMaskName[] = L"LogonUITweaksImageMask";
+
+// An element clipped to nothing; its own Clip is kept to put back.
+IInspectable ClipAway(UIElement const& element) {
+    const auto before = element.ReadLocalValue(UIElement::ClipProperty());
+    Media::RectangleGeometry nothing;
+    nothing.Rect({0, 0, 0, 0});
+    element.Clip(nothing);
+    return before;
+}
+
+void PutClipBack(UIElement const& element, IInspectable const& before) {
+    if (!element) {
+        return;
+    }
+    if (before == DependencyProperty::UnsetValue()) {
+        element.ClearValue(UIElement::ClipProperty());
+    } else {
+        element.SetValue(UIElement::ClipProperty(), before);
+    }
+}
+
 // Darkening off. LogonUI lays a dimming or blurring layer over the picture
 // and lifts the lock screen's mask for the password screen, by animation
-// and, whenever it lays the page out again, outright. So the layer is
-// clipped to nothing and the mask's own value kept at the lock screen's.
+// and, whenever it lays the page out again, outright; and an animation that
+// began before the mod attached wins over any value the mod sets. So the
+// layer and Windows' mask are both clipped to nothing, and a mask of the
+// mod's own lies over the picture instead: Windows' brush at the lock
+// screen's opacity, which nothing in LogonUI knows or animates.
 void KeepLockScreenPicture(Page& page, Controls::UserControl const& control) {
     if (const auto backdrop =
             control.FindName(L"LogonBackgroundBackdrop").try_as<UIElement>()) {
         page.backdrop = backdrop;
-        page.backdropClip = backdrop.ReadLocalValue(UIElement::ClipProperty());
-        Media::RectangleGeometry nothing;
-        nothing.Rect({0, 0, 0, 0});
-        backdrop.Clip(nothing);
+        page.backdropClip = ClipAway(backdrop);
     }
-    if (const auto mask = control.FindName(L"ImageMask").try_as<UIElement>()) {
-        page.mask = mask;
-        const double value = page.lockMask;
-        mask.Opacity(value);
-        page.maskCallback = mask.RegisterPropertyChangedCallback(
-            UIElement::OpacityProperty(),
-            [value](DependencyObject const& sender,
-                    DependencyProperty const& property) {
-                const auto local =
-                    sender.ReadLocalValue(property).try_as<IReference<double>>();
-                if (!local || std::fabs(local.Value() - value) > 1e-6) {
-                    sender.SetValue(property, box_value(value));
-                }
-            });
+    const auto mask = control.FindName(L"ImageMask").try_as<Shapes::Shape>();
+    const auto panel =
+        mask ? Media::VisualTreeHelper::GetParent(mask).try_as<Controls::Panel>()
+             : nullptr;
+    uint32_t index = 0;
+    if (!panel || !panel.Children().IndexOf(mask, index)) {
+        ModLog(L"Lock screen: no picture mask found; its dimming stays Windows'");
+        return;
     }
+    Shapes::Rectangle own;
+    own.Name(kOwnMaskName);
+    own.Fill(mask.Fill());
+    own.Opacity(page.lockMask);
+    own.IsHitTestVisible(false);
+    Controls::Grid::SetRow(own, Controls::Grid::GetRow(mask));
+    Controls::Grid::SetRowSpan(own, Controls::Grid::GetRowSpan(mask));
+    Controls::Grid::SetColumn(own, Controls::Grid::GetColumn(mask));
+    Controls::Grid::SetColumnSpan(own, Controls::Grid::GetColumnSpan(mask));
+    panel.Children().InsertAt(index + 1, own);
+    page.mask = mask;
+    page.maskClip = ClipAway(mask);
+    page.ownMask = own;
 }
 
 void ReleaseLockScreenPicture(Page& page) {
-    if (page.backdrop) {
-        if (page.backdropClip == DependencyProperty::UnsetValue()) {
-            page.backdrop.ClearValue(UIElement::ClipProperty());
-        } else {
-            page.backdrop.SetValue(UIElement::ClipProperty(), page.backdropClip);
+    PutClipBack(page.backdrop, page.backdropClip);
+    PutClipBack(page.mask, page.maskClip);
+    if (page.ownMask) {
+        if (const auto panel = Media::VisualTreeHelper::GetParent(page.ownMask)
+                                   .try_as<Controls::Panel>()) {
+            uint32_t index = 0;
+            if (panel.Children().IndexOf(page.ownMask, index)) {
+                panel.Children().RemoveAt(index);
+            }
         }
-    }
-    if (page.mask && page.maskCallback) {
-        page.mask.UnregisterPropertyChangedCallback(
-            UIElement::OpacityProperty(), page.maskCallback);
-        // What LogonUI shows: the mask on the lock screen, none behind the
-        // password screen.
-        page.mask.Opacity(IsInLockLayout(page.content) ? page.lockMask : 0.0);
     }
     page.backdrop = nullptr;
     page.backdropClip = nullptr;
     page.mask = nullptr;
-    page.maskCallback = 0;
+    page.maskClip = nullptr;
+    page.ownMask = nullptr;
 }
 
 void ApplyTransition(Page& page,
@@ -28732,12 +28770,14 @@ void ApplyTransition(Page& page,
         }
     }
 
-    if (choice.darkening == Transition::Off && !page.mask && !page.backdrop) {
+    if (choice.darkening == Transition::Off && !page.ownMask &&
+        !page.backdrop) {
         KeepLockScreenPicture(page, control);
     }
-    ModLog(L"Lock screen: changed %u transition animations in %zu storyboards, %u picture fades instant, the layer %s",
+    ModLog(L"Lock screen: changed %u transition animations in %zu storyboards, %u picture fades instant, the layer %s, the picture's mask %s",
            edited, storyboards.size(), instantFades,
-           page.backdrop ? L"clipped" : L"as Windows has it");
+           page.backdrop ? L"clipped" : L"as Windows has it",
+           page.ownMask ? L"the mod's own" : L"Windows'");
 }
 
 void RestoreAnimations(Page& page, Controls::UserControl const& control) {
@@ -29242,21 +29282,20 @@ std::vector<DWORD> SnapshotThreads() {
     return threads;
 }
 
-void AttachToPage(Controls::UserControl const& systemProvider) {
+// Whether an option needs the sign-in page, which LogonUI Tweaks' hook
+// thread then hooks the load of (LogonSymbols).
+bool WantsPageHook() {
+    return g_settings.transitions.Any() || g_settings.keepUserList ||
+           g_settings.keepButtons;
+}
+
+void AttachToSignInPage(Controls::UserControl const& control) {
     const bool keep = g_settings.keepUserList || g_settings.keepButtons;
     if (!g_settings.transitions.Any() && !keep) {
         return;
     }
     try {
-        Controls::UserControl control{nullptr};
-        for (DependencyObject current = systemProvider; current;
-             current = Media::VisualTreeHelper::GetParent(current)) {
-            if (winrt::get_class_name(current) == kPageClass) {
-                control = current.try_as<Controls::UserControl>();
-                break;
-            }
-        }
-        if (!control) {
+        if (!control || winrt::get_class_name(control) != kPageClass) {
             return;
         }
 
@@ -29292,6 +29331,21 @@ void AttachToPage(Controls::UserControl const& systemProvider) {
                static_cast<unsigned>(error.code().value));
     } catch (...) {
         ModLog(L"Lock screen: couldn't attach to the page");
+    }
+}
+
+// The buttons load only once LogonUI reveals the password screen, so this
+// is the fallback for when the page's own load wasn't hooked.
+void AttachToPage(Controls::UserControl const& systemProvider) {
+    try {
+        for (DependencyObject current = systemProvider; current;
+             current = Media::VisualTreeHelper::GetParent(current)) {
+            if (winrt::get_class_name(current) == kPageClass) {
+                AttachToSignInPage(current.try_as<Controls::UserControl>());
+                return;
+            }
+        }
+    } catch (...) {
     }
 }
 
@@ -33587,6 +33641,7 @@ struct Found {
     void* keyboardFeature = nullptr;
     void* handheldCheck = nullptr;
     void* createCoordinator = nullptr;
+    void* pageLoaded = nullptr;
 };
 
 constexpr const wchar_t* kNames[] = {
@@ -33594,12 +33649,14 @@ constexpr const wchar_t* kNames[] = {
     L"wil::details::FeatureImpl<__WilFeatureTraits_Feature_ShowKeyboardOnLogon>::__private_IsEnabled",
     L"IsGamingHandheldSku",
     L"CreateShellViewCoordinator",
+    L"LogonUX::RequestCredentialUserControl::_OnLoaded",
 };
 // alpha5x kept "logonSymbols" without the feature check, which it missed by
 // its full name; that entry is dropped.
-// logonSymbols2 had three of them.
-constexpr wchar_t kCacheKey[] = L"logonSymbols3";
-constexpr wchar_t kOldCacheKeys[][16] = {L"logonSymbols", L"logonSymbols2"};
+// logonSymbols2 had three of them, logonSymbols3 four.
+constexpr wchar_t kCacheKey[] = L"logonSymbols4";
+constexpr wchar_t kOldCacheKeys[][16] = {L"logonSymbols", L"logonSymbols2",
+                                         L"logonSymbols3"};
 constexpr int kCount = ARRAYSIZE(kNames);
 
 bool Identity(HMODULE module, DWORD* stamp, DWORD* size) {
@@ -33620,7 +33677,9 @@ bool Identity(HMODULE module, DWORD* stamp, DWORD* size) {
 Found Resolve(HMODULE module) {
     Found found;
     void** slots[] = {&found.touchKeyboardHandler, &found.keyboardFeature,
-                      &found.handheldCheck, &found.createCoordinator};
+                      &found.handheldCheck, &found.createCoordinator,
+                      &found.pageLoaded};
+    static_assert(ARRAYSIZE(slots) == static_cast<size_t>(kCount));
     DWORD stamp = 0;
     DWORD size = 0;
     if (!Identity(module, &stamp, &size)) {
@@ -33630,14 +33689,14 @@ Found Resolve(HMODULE module) {
     for (const auto* old : kOldCacheKeys) {
         Wh_DeleteValue(old);
     }
-    // "stamp size handler feature handheld coordinator", in hex; 0 for not
-    // there.
+    // "stamp size handler feature handheld coordinator page", in hex; 0 for
+    // not there.
     wchar_t cache[128] = {};
     Wh_GetStringValue(kCacheKey, cache, ARRAYSIZE(cache));
     unsigned long values[2 + kCount] = {};
-    if (swscanf_s(cache, L"%lx %lx %lx %lx %lx %lx", &values[0], &values[1],
-                  &values[2], &values[3], &values[4], &values[5]) ==
-            2 + kCount &&
+    if (swscanf_s(cache, L"%lx %lx %lx %lx %lx %lx %lx", &values[0],
+                  &values[1], &values[2], &values[3], &values[4], &values[5],
+                  &values[6]) == 2 + kCount &&
         values[0] == stamp && values[1] == size) {
         for (int i = 0; i < kCount; ++i) {
             *slots[i] = values[i + 2] && values[i + 2] < size
@@ -33650,7 +33709,7 @@ Found Resolve(HMODULE module) {
     WH_FIND_SYMBOL symbol{};
     HANDLE search = Wh_FindFirstSymbol(module, nullptr, &symbol);
     if (!search) {
-        ModLog(L"Windows.UI.Logon symbols unavailable; Custom scale's keyboard fix and the touch keyboard option stay off");
+        ModLog(L"Windows.UI.Logon symbols unavailable; Custom scale's keyboard fix and the touch keyboard option stay off, and the lock screen options attach when the buttons load");
         return found;
     }
     bool ambiguous[kCount] = {};
@@ -33677,8 +33736,8 @@ Found Resolve(HMODULE module) {
                                   static_cast<BYTE*>(*slots[i]) - base)
                             : 0;
     }
-    swprintf_s(cache, L"%lx %lx %lx %lx %lx %lx", stamp, size, rvas[0],
-               rvas[1], rvas[2], rvas[3]);
+    swprintf_s(cache, L"%lx %lx %lx %lx %lx %lx %lx", stamp, size, rvas[0],
+               rvas[1], rvas[2], rvas[3], rvas[4]);
     Wh_SetStringValue(kCacheKey, cache);
     ModLog(L"Windows.UI.Logon symbols found and kept: %s", cache);
     return found;
@@ -37996,6 +38055,52 @@ void OnLoaded_Hook(void* pThis, void* sender, void* args) {
     UserStatus::OnSystemProviderLoaded(sender);
 }
 
+using PageLoaded_t = void (*)(void* pThis, void* sender, void* args);
+PageLoaded_t g_PageLoaded_Original = nullptr;
+
+// RequestCredentialUserControl::_OnLoaded: the sign-in page itself, which
+// loads while the lock screen still shows. The buttons load only once
+// LogonUI reveals the password screen, after the reveal has begun, so the
+// lock screen's options attach here first; the buttons' load stays the
+// fallback. Same shape as the buttons' handler; the sender is the page or,
+// should a build hand it to a child, below it.
+void PageLoaded_Hook(void* pThis, void* sender, void* args) {
+    g_PageLoaded_Original(pThis, sender, args);
+    if (g_unloading.load(std::memory_order_acquire) || !sender) {
+        return;
+    }
+    try {
+        winrt::Windows::Foundation::IUnknown unknown;
+        winrt::copy_from_abi(unknown, sender);
+        for (auto current = unknown.try_as<DependencyObject>(); current;
+             current = Media::VisualTreeHelper::GetParent(current)) {
+            if (winrt::get_class_name(current) == LockScreen::kPageClass) {
+                LockScreen::AttachToSignInPage(
+                    current.try_as<Controls::UserControl>());
+                break;
+            }
+        }
+    } catch (...) {
+    }
+}
+
+void HookSignInPage(void* target) {
+    if (!LockScreen::WantsPageHook()) {
+        return;
+    }
+    if (!target) {
+        ModLog(L"Lock screen: the sign-in page's load wasn't found; its options attach when the buttons load");
+        return;
+    }
+    if (!Wh_SetFunctionHook(target, reinterpret_cast<void*>(PageLoaded_Hook),
+                            reinterpret_cast<void**>(&g_PageLoaded_Original))) {
+        ModLog(L"Lock screen: couldn't hook the sign-in page's load");
+        return;
+    }
+    Wh_ApplyHookOperations();
+    ModLog(L"Lock screen: options attach when the sign-in page loads");
+}
+
 bool InstallHook(HMODULE module, DWORD build, DWORD ubr) {
     if (g_hookInstalled.load()) {
         return true;
@@ -38072,11 +38177,13 @@ DWORD WINAPI HookThreadProc(void*) {
         // Only with an option that needs them: the symbol search may take a
         // while the first time.
         if (CustomScale::WantsTouchKeyboardHandler() ||
-            TouchKeyboard::g_enabled.load(std::memory_order_relaxed)) {
+            TouchKeyboard::g_enabled.load(std::memory_order_relaxed) ||
+            LockScreen::WantsPageHook()) {
             const auto found = LogonSymbols::Resolve(module);
             CustomScale::HookTouchKeyboard(found.touchKeyboardHandler);
             TouchKeyboard::Hook(found.keyboardFeature, found.handheldCheck);
             TouchKeyboard::SetCoordinatorFactory(found.createCoordinator);
+            HookSignInPage(found.pageLoaded);
         }
         return 0;
     }
