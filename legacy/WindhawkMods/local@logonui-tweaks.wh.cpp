@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.7.13
+// @version         0.7.14
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -144,23 +144,29 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   transparency effects on and on a device that can draw acrylic, and a
   plain dark brush otherwise. On and Off answer the policy question in its
   place (found in Windows.UI.Logon's symbols); they leave the policy itself
-  alone and can't make a device draw acrylic. On the lock screen, the
-  layer is LogonUI's own: the lock app draws its own picture.
-- Live wallpaper: the video takes the picture's place in LogonUI, under
-  Windows' dimming and the password screen's layer, so the zoom, the
-  dimming, the blur and the transition options work on it as on the
-  picture; it fills the screen the way the picture does and fades in over
-  it once it starts. It shows on the sign-in and password screens and on
-  LogonUI's own lock screen; the lock app draws its own picture, so with it
-  the video appears as the password screen comes up. It is muted, loops,
+  alone and can't make a device draw acrylic. LogonUI asks once, as it
+  builds the password screen, so the mod answers from the moment
+  Windows.UI.Logon loads; on the first LogonUI after a Windows update,
+  while the mod still looks for Windows' code, it asks LogonUI for the
+  brush again when the page loads. On the lock screen, the layer is
+  LogonUI's own: the lock app draws its own picture.
+- Live wallpaper: the video becomes part of LogonUI's picture, drawn into
+  it, so whatever Windows does to the picture it does to the video: the
+  fade-in when LogonUI starts and when the picture changes, the zoom, the
+  lock screen's dimming, the password screen's blur, the transition
+  options, and Windows' setting that turns the sign-in screen's picture
+  off. It fills the screen the way the picture does. The mod opens it as
+  soon as it loads in LogonUI, so it is usually ready by the time the page
+  shows; Until it plays sets what shows before that, and if it can't play.
+  It shows on the sign-in and password screens and on LogonUI's own lock
+  screen; the lock app draws its own picture, so with it the video appears
+  as the password screen comes up. It is muted and loops without a gap; it
   stays still on its current frame while the display is off, while its
   session isn't the one on the screen (Windows keeps the LogonUI of a
   session left by Switch user) and on battery power unless allowed, and
-  isn't used in a remote session. MP4
-  with H.264 plays on every Windows; other formats need their codecs
-  installed for all users. If the file can't be opened or played, the
-  picture stays and the log says why. Windows' setting that turns the
-  sign-in screen's picture off doesn't hide the video.
+  isn't used in a remote session. MP4 with H.264 plays on every Windows;
+  other formats need their codecs installed for all users. If the file
+  can't be opened or played, the log says why. Windows 10 1607 or later.
 - Touch keyboard: it closes when the box loses focus or you sign in. It goes
   through Windows' own code for handhelds, found in Windows.UI.Logon's
   symbols, so the first lock after a Windows update may be too early for it.
@@ -278,7 +284,7 @@ Run on a real LogonUI: Windows 10 1511, 1809 and 22H2 (earlier versions) and
 Windows 11 25H2. The hardware button display with its media controls and
 media keys, Back, Switch user, Custom scale with sharp account pictures, the
 transitions, the touch keyboard, rows of bottom-right buttons and Print
-Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.7.13 added was checked outside
+Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.7.14 added was checked outside
 LogonUI.
 
 ## Good to know
@@ -293,6 +299,10 @@ LogonUI.
 
 ## Recent changes
 
+- 0.7.14: Blur behind the password screen applies from the first password
+  screen. The live wallpaper is drawn into Windows' picture, so it fades in
+  and zooms with it; it opens as LogonUI starts, loops without a gap, and
+  Until it plays chooses black or the picture before it plays.
 - 0.7.13: Live wallpaper: a video in place of LogonUI's picture, with
   Windows' zoom, dimming and blur.
 - 0.7.12: the Switch user button shows on every unlock where Windows 8.1
@@ -510,9 +520,17 @@ the mod's source in LogonUITweaksResources.
     - file: ""
       $name: Video file
       $description: >-
-        A video that plays, muted and looping, in place of LogonUI's picture,
-        with Windows' zoom, dimming and blur; empty for the picture. LogonUI
+        A video that plays, muted and looping, as LogonUI's picture, with
+        Windows' fades, zoom, dimming and blur; empty for the picture. LogonUI
         runs as SYSTEM: use a local file, such as one in %PUBLIC%\Videos.
+    - loading: black
+      $name: Until it plays
+      $description: >-
+        What shows while the video loads, and if it can't play.
+      $options:
+      - black: Black, then the picture if it can't play
+      - picture: Windows' picture
+      - blackAlways: Black
     - onBattery: false
       $name: Play on battery power
       $description: >-
@@ -1110,6 +1128,9 @@ the mod's source in LogonUITweaksResources.
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Storage.Streams.h>
 #include <winrt/Windows.Media.Control.h>
+#include <winrt/Windows.Media.Core.h>
+#include <winrt/Windows.Media.Playback.h>
+#include <winrt/Windows.UI.Composition.h>
 #include <winrt/Windows.UI.h>
 #include <winrt/Windows.System.h>
 #include <winrt/Windows.UI.Core.h>
@@ -1124,6 +1145,7 @@ the mod's source in LogonUITweaksResources.
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Windows.UI.Xaml.Data.h>
+#include <winrt/Windows.UI.Xaml.Hosting.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
 #include <winrt/Windows.UI.Xaml.Media.Animation.h>
 #include <winrt/Windows.UI.Xaml.Media.Imaging.h>
@@ -28555,18 +28577,39 @@ struct SavedSpeed {
     double ratio = 1.0;
 };
 
-// Live wallpaper: the video, its place and what it listens to.
+namespace Playback = winrt::Windows::Media::Playback;
+namespace Composition = winrt::Windows::UI::Composition;
+namespace XamlHosting = winrt::Windows::UI::Xaml::Hosting;
+
+// Live wallpaper: what shows while the video loads, or if it can't play.
+enum class VideoLoading { Black, Picture, BlackAlways };
+
+// What a page asks of the mod's player, which opens as soon as the mod loads
+// in LogonUI, before there is a page.
+struct VideoSource {
+    Playback::MediaPlayer (*player)() = nullptr;  // empty until it exists
+    bool (*mayPlay)() = nullptr;
+    bool (*failed)() = nullptr;  // it can't be played
+};
+
+// The video on a page: visuals of LogonUX's picture itself.
 struct Video {
-    Controls::MediaElement element{nullptr};
-    Controls::Panel panel{nullptr};
-    winrt::Windows::Storage::Streams::IRandomAccessStream stream{nullptr};
-    winrt::event_token opened{};
-    winrt::event_token failed{};
+    FrameworkElement picture{nullptr};  // LockLogonImage
+    Composition::ContainerVisual container{nullptr};
+    Composition::SpriteVisual curtain{nullptr};  // black under it, or none
+    Composition::SpriteVisual sprite{nullptr};   // the video
+    Playback::MediaPlayer player{nullptr};
+    Playback::MediaPlayerSurface surface{nullptr};
+    winrt::event_token sizeChanged{};
     DispatcherTimer timer{nullptr};
     winrt::event_token tick{};
-    Animation::Storyboard fade{nullptr};
-    bool ready = false;    // opened
+    VideoLoading loading = VideoLoading::Black;
+    VideoSource source;
+    ULONGLONG started = 0;
+    bool shown = false;    // its frames are on the picture
+    bool primed = false;   // played for a first frame while it may not play
     bool playing = false;  // asked to play rather than to stay still
+    bool failed = false;
 };
 
 struct Page {
@@ -29396,17 +29439,87 @@ void DetachKeptElements(Page& page) {
     page.lockLayout = nullptr;
 }
 
-// Live wallpaper, an extra: a video in place of LogonUI's picture. It lies in
-// the picture's grid (LockLogonImageGrid) right under ImageMask, over both
-// pictures, so the grid's zoom, the lock screen's dimming, the password
-// screen's layer with its blur and the options above work on it as they do
-// on the picture. Muted and looping, it fades in over the picture once it
-// has opened; where it can't play, the picture stays. A timer on the page's
-// thread asks every second whether it may play (the display is on, and the
-// power source allows it); otherwise it stays still on its current frame.
-constexpr wchar_t kVideoName[] = L"LogonUITweaksVideo";
-constexpr std::chrono::milliseconds kVideoFade{500};
-constexpr std::chrono::seconds kVideoCheck{1};
+// Live wallpaper, an extra: a video in place of LogonUI's picture. It becomes
+// part of the picture itself, a visual child of LogonUX's LockLogonImage, so
+// what Windows does to the picture it does to the video: its fades (the first
+// picture fades in when LogonUI starts), its own transforms, the grid's zoom,
+// the lock screen's dimming above it and the password screen's layer with its
+// blur; with Windows' sign-in picture turned off it is off too. One player,
+// muted and repeating without a gap, opens as soon as the mod loads in
+// LogonUI; each page draws it through a MediaPlayerSurface. Until its frames
+// come, and if it can't play, the picture or black shows. A timer on the
+// page's thread lets it play only while it may (the display is on, its session
+// is on the console, the power source allows it); otherwise its current frame
+// stays.
+constexpr std::chrono::milliseconds kVideoCheck{250};
+constexpr std::chrono::seconds kVideoSettled{1};
+constexpr ULONGLONG kVideoOpenLimit = 15000;  // ms until it counts as failed
+
+// How a player reports that it can't play: a list's item, a file that isn't
+// a video it can play, fails with the list's ItemFailed, the player's own
+// trouble with MediaFailed. Called on Media Foundation's threads.
+using VideoFailed_t = void (*)(winrt::hstring const& what, int32_t code);
+
+struct VideoFailureTokens {
+    winrt::event_token player{};
+    winrt::event_token item{};
+};
+
+// The player as the mod and its tests make it. A MediaPlaybackList repeats
+// without the stall of IsLoopingEnabled, which seeks back to the start and
+// skips the first frames. Failures are reported from the moment it opens.
+Playback::MediaPlayer CreateVideoPlayer(
+    winrt::Windows::Storage::Streams::IRandomAccessStream const& stream,
+    winrt::hstring const& mimeType,
+    VideoFailed_t onFailed,
+    VideoFailureTokens* tokens) {
+    namespace MediaCore = winrt::Windows::Media::Core;
+    Playback::MediaPlaybackList list;
+    tokens->item = list.ItemFailed(
+        [onFailed](auto&&,
+                   Playback::MediaPlaybackItemFailedEventArgs const& args) {
+            static constexpr PCWSTR kErrors[] = {
+                L"no error", L"aborted", L"a network error", L"not decodable",
+                L"a format it doesn't play", L"encrypted"};
+            const auto error = args.Error();
+            const auto index = static_cast<size_t>(error.ErrorCode());
+            onFailed(index < ARRAYSIZE(kErrors) ? kErrors[index] : L"an error",
+                     error.ExtendedError().value);
+        });
+    list.Items().Append(Playback::MediaPlaybackItem(
+        MediaCore::MediaSource::CreateFromStream(stream, mimeType)));
+    list.AutoRepeatEnabled(true);
+    Playback::MediaPlayer player;
+    player.CommandManager().IsEnabled(false);  // no media session of LogonUI's
+    player.IsMuted(true);
+    player.AutoPlay(false);
+    tokens->player = player.MediaFailed(
+        [onFailed](auto&&, Playback::MediaPlayerFailedEventArgs const& args) {
+            onFailed(args.ErrorMessage(), args.ExtendedErrorCode().value);
+        });
+    player.Source(list);
+    return player;
+}
+
+void RevokeVideoFailure(Playback::MediaPlayer const& player,
+                        VideoFailureTokens const& tokens) {
+    if (const auto list =
+            player.Source().try_as<Playback::MediaPlaybackList>()) {
+        list.ItemFailed(tokens.item);
+    }
+    player.MediaFailed(tokens.player);
+}
+
+void SizeVideo(Video& video) {
+    const winrt::Windows::Foundation::Numerics::float2 size{
+        static_cast<float>(video.picture.ActualWidth()),
+        static_cast<float>(video.picture.ActualHeight())};
+    video.container.Size(size);
+    if (video.curtain) {
+        video.curtain.Size(size);
+    }
+    video.sprite.Size(size);
+}
 
 void StopVideo(Page& page) {
     auto& video = page.video;
@@ -29416,152 +29529,152 @@ void StopVideo(Page& page) {
             video.timer.Tick(video.tick);
         }
     }
-    if (video.fade) {
-        video.fade.Stop();
-    }
-    if (const auto element = video.element) {
-        if (video.opened.value) {
-            element.MediaOpened(video.opened);
-        }
-        if (video.failed.value) {
-            element.MediaFailed(video.failed);
+    if (video.picture) {
+        if (video.sizeChanged.value) {
+            video.picture.SizeChanged(video.sizeChanged);
         }
         try {
-            element.Stop();
-            element.Source(nullptr);
+            if (XamlHosting::ElementCompositionPreview::GetElementChildVisual(
+                    video.picture) == video.container) {
+                XamlHosting::ElementCompositionPreview::SetElementChildVisual(
+                    video.picture, nullptr);
+            }
         } catch (...) {
         }
-        uint32_t index = 0;
-        if (video.panel && video.panel.Children().IndexOf(element, index)) {
-            video.panel.Children().RemoveAt(index);
+    }
+    if (video.surface) {
+        try {
+            video.surface.Close();
+        } catch (...) {
         }
     }
-    if (video.stream) {
+    if (video.player && video.playing) {
         try {
-            video.stream.Close();
+            video.player.Pause();  // nobody sees it now
         } catch (...) {
         }
     }
     video = {};
 }
 
-void UpdateVideo(Page& page, bool mayPlay) {
-    auto& video = page.video;
-    if (!video.element || (video.ready && mayPlay == video.playing)) {
-        video.playing = mayPlay;
-        return;
-    }
-    video.playing = mayPlay;
-    if (!video.ready) {
-        return;  // MediaOpened applies it
-    }
-    if (mayPlay) {
-        video.element.Play();
-    } else {
-        video.element.Pause();
-    }
+void AttachVideoBrush(Video& video) {
+    const auto brush = video.container.Compositor().CreateSurfaceBrush(
+        video.surface.CompositionSurface());
+    brush.Stretch(Composition::CompositionStretch::UniformToFill);
+    video.sprite.Brush(brush);
 }
 
-void ShowVideo(Page& page) {
+void UpdateVideo(Page& page) {
     auto& video = page.video;
-    const auto element = video.element;
-    if (element.NaturalVideoWidth() <= 0 || element.NaturalVideoHeight() <= 0) {
-        ModLog(L"Live wallpaper: the file has no picture; the picture stays");
-        StopVideo(page);
+    if (!video.container || video.failed) {
         return;
     }
-    video.ready = true;
-    if (video.playing) {
-        element.Play();
+    const auto session =
+        video.player ? video.player.PlaybackSession() : nullptr;
+    const bool ready = session && session.NaturalVideoHeight() > 0;
+    if (video.source.failed() ||
+        (!ready && GetTickCount64() - video.started > kVideoOpenLimit)) {
+        video.failed = true;
+        if (!video.source.failed()) {
+            ModLog(L"Live wallpaper: the video didn't open within %llu seconds",
+                   kVideoOpenLimit / 1000);
+        }
+        if (video.loading == VideoLoading::BlackAlways) {
+            video.sprite.Brush(nullptr);
+            video.timer.Stop();
+            ModLog(L"Live wallpaper: black stays, as chosen");
+        } else {
+            ModLog(L"Live wallpaper: the picture stays");
+            StopVideo(page);
+        }
+        return;
     }
-    Animation::DoubleAnimation fade;
-    fade.From(0.0);
-    fade.To(1.0);
-    fade.Duration(DurationHelper::FromTimeSpan(kVideoFade));
-    Animation::Storyboard::SetTarget(fade, element);
-    Animation::Storyboard::SetTargetProperty(fade, L"Opacity");
-    Animation::Storyboard storyboard;
-    storyboard.Children().Append(fade);
-    element.Opacity(1.0);
-    storyboard.Begin();
-    video.fade = storyboard;
-    ModLog(L"Live wallpaper: %dx%d, %.1f s, %s", element.NaturalVideoWidth(),
-           element.NaturalVideoHeight(),
-           static_cast<double>(element.NaturalDuration().TimeSpan.count()) /
-               1e7,
-           video.playing ? L"playing"
-                         : L"still for now (display off or battery power)");
+    if (!video.player) {
+        const auto player = video.source.player();
+        if (!player) {
+            return;  // still being made
+        }
+        video.player = player;
+        video.surface = player.GetSurface(video.container.Compositor());
+        if (video.loading != VideoLoading::Picture) {
+            AttachVideoBrush(video);  // black under it until its frames come
+        }
+        return;
+    }
+    if (!video.shown && ready &&
+        session.PlaybackState() == Playback::MediaPlaybackState::Playing &&
+        session.Position().count() > 0) {
+        video.shown = true;
+        if (!video.sprite.Brush()) {
+            AttachVideoBrush(video);  // the picture until now
+        }
+        video.timer.Interval(kVideoSettled);
+        ModLog(L"Live wallpaper: %ux%u, %.1f s, on the picture",
+               session.NaturalVideoWidth(), session.NaturalVideoHeight(),
+               static_cast<double>(session.NaturalDuration().count()) / 1e7);
+    }
+    // Until its first frames are there it plays, also where it may not, for a
+    // frame to stay still on.
+    const bool play = video.source.mayPlay() || (ready && !video.shown);
+    if (play != video.playing) {
+        video.playing = play;
+        if (play) {
+            video.player.Play();
+        } else {
+            video.player.Pause();
+        }
+    }
 }
 
 bool StartVideo(std::shared_ptr<Page> const& page,
                 Controls::UserControl const& control,
-                winrt::Windows::Storage::Streams::IRandomAccessStream const&
-                    stream,
-                winrt::hstring const& mimeType,
-                bool (*mayPlay)()) {
-    const auto mask = control.FindName(L"ImageMask").try_as<FrameworkElement>();
-    const auto panel =
-        mask ? Media::VisualTreeHelper::GetParent(mask).try_as<Controls::Panel>()
-             : nullptr;
-    uint32_t index = 0;
-    if (!panel || !panel.Children().IndexOf(mask, index)) {
-        ModLog(L"Live wallpaper: no picture found to play the video over; the picture stays");
+                VideoLoading loading,
+                VideoSource const& source) {
+    const auto picture =
+        control.FindName(L"LockLogonImage").try_as<FrameworkElement>();
+    if (!picture) {
+        ModLog(L"Live wallpaper: no picture found to play the video in; the picture stays");
         return false;
     }
-    Controls::MediaElement element;
-    element.Name(kVideoName);
-    element.IsHitTestVisible(false);
-    element.AreTransportControlsEnabled(false);
-    element.AutoPlay(false);
-    element.IsLooping(true);
-    element.IsMuted(true);
-    const auto picture =
-        control.FindName(L"LockLogonImage").try_as<Controls::Image>();
-    element.Stretch(picture ? picture.Stretch()
-                            : Media::Stretch::UniformToFill);
-    element.Opacity(0.0);
-    Controls::Grid::SetRow(element, Controls::Grid::GetRow(mask));
-    Controls::Grid::SetRowSpan(element, Controls::Grid::GetRowSpan(mask));
-    Controls::Grid::SetColumn(element, Controls::Grid::GetColumn(mask));
-    Controls::Grid::SetColumnSpan(element, Controls::Grid::GetColumnSpan(mask));
-    panel.Children().InsertAt(index, element);
-
+    if (XamlHosting::ElementCompositionPreview::GetElementChildVisual(picture)) {
+        ModLog(L"Live wallpaper: the picture already has a visual of its own; the picture stays");
+        return false;
+    }
+    const auto compositor =
+        XamlHosting::ElementCompositionPreview::GetElementVisual(picture)
+            .Compositor();
     auto& video = page->video;
-    video.element = element;
-    video.panel = panel;
-    video.stream = stream;
+    video.picture = picture;
+    video.loading = loading;
+    video.source = source;
+    video.started = GetTickCount64();
+    video.container = compositor.CreateContainerVisual();
+    if (loading != VideoLoading::Picture) {
+        video.curtain = compositor.CreateSpriteVisual();
+        video.curtain.Brush(
+            compositor.CreateColorBrush(winrt::Windows::UI::Colors::Black()));
+        video.container.Children().InsertAtTop(video.curtain);
+    }
+    video.sprite = compositor.CreateSpriteVisual();
+    video.container.Children().InsertAtTop(video.sprite);
+    SizeVideo(video);
     const std::weak_ptr<Page> weakPage = page;
-    video.opened = element.MediaOpened([weakPage](auto&&, auto&&) {
+    video.sizeChanged = picture.SizeChanged([weakPage](auto&&, auto&&) {
         const auto page = weakPage.lock();
-        if (!page || !page->video.element) {
-            return;
-        }
-        try {
-            ShowVideo(*page);
-        } catch (winrt::hresult_error const& error) {
-            ModLog(L"Live wallpaper: couldn't show the video 0x%08X",
-                   static_cast<unsigned>(error.code().value));
-        } catch (...) {
-        }
-    });
-    video.failed = element.MediaFailed(
-        [weakPage](auto&&, ExceptionRoutedEventArgs const& args) {
-            const auto page = weakPage.lock();
-            if (!page || !page->video.element) {
-                return;
-            }
+        if (page && page->video.container) {
             try {
-                ModLog(L"Live wallpaper: the video can't be played (%s); the picture stays",
-                       args.ErrorMessage().c_str());
-                StopVideo(*page);
+                SizeVideo(page->video);
             } catch (...) {
             }
-        });
+        }
+    });
+    XamlHosting::ElementCompositionPreview::SetElementChildVisual(
+        picture, video.container);
     video.timer = DispatcherTimer();
     video.timer.Interval(kVideoCheck);
-    video.tick = video.timer.Tick([weakPage, mayPlay](auto&&, auto&&) {
+    video.tick = video.timer.Tick([weakPage](auto&&, auto&&) {
         const auto page = weakPage.lock();
-        if (!page || !page->video.element) {
+        if (!page || !page->video.container) {
             return;
         }
         try {
@@ -29569,17 +29682,21 @@ bool StartVideo(std::shared_ptr<Page> const& page,
                 StopVideo(*page);  // LogonUI let the page go
                 return;
             }
-            UpdateVideo(*page, mayPlay());
+            UpdateVideo(*page);
+        } catch (winrt::hresult_error const& error) {
+            ModLog(L"Live wallpaper: the video stopped 0x%08X; the picture stays",
+                   static_cast<unsigned>(error.code().value));
+            StopVideo(*page);
         } catch (...) {
+            StopVideo(*page);
         }
     });
     video.timer.Start();
-    UpdateVideo(*page, mayPlay());
-    element.SetSource(stream, mimeType);
+    UpdateVideo(*page);
     return true;
 }
 
-// MediaElement's MIME type for a file, by its extension; "" lets it find out.
+// The MIME type for a file, by its extension; "" lets Windows find out.
 winrt::hstring VideoMimeType(std::wstring_view path) {
     const size_t dot = path.find_last_of(L'.');
     const std::wstring_view extension =
@@ -29617,6 +29734,7 @@ struct Settings {
     Blur blur = Blur::Windows;
     bool layerOnLock = false;
     std::wstring videoFile;  // live wallpaper, expanded; empty for none
+    VideoLoading videoLoading = VideoLoading::Black;
     bool videoOnBattery = false;
 };
 
@@ -29673,6 +29791,12 @@ void LoadSettings() {
     path = first == std::wstring::npos ? std::wstring{}
                                        : path.substr(first, last - first + 1);
     g_settings.videoFile = ExpandEnvironmentPathOrDefault(path.c_str(), L"");
+    PCWSTR loading = Wh_GetStringSetting(L"lockScreen.video.loading");
+    g_settings.videoLoading =
+        _wcsicmp(loading, L"picture") == 0       ? VideoLoading::Picture
+        : _wcsicmp(loading, L"blackAlways") == 0 ? VideoLoading::BlackAlways
+                                                 : VideoLoading::Black;
+    Wh_FreeStringSetting(loading);
     g_settings.videoOnBattery =
         Wh_GetIntSetting(L"lockScreen.video.onBattery") != 0;
 }
@@ -29792,6 +29916,7 @@ bool VideoMayPlay() {
 // With Blur On or Off the mod answers in the policy's place.
 using IsAcrylicDisabled_t = bool (*)(void*);
 IsAcrylicDisabled_t g_isAcrylicDisabledOriginal = nullptr;
+std::atomic<bool> g_blurHooked{false};
 
 bool IsAcrylicDisabled_Hook(void* self) {
     switch (g_settings.blur) {
@@ -29818,8 +29943,41 @@ void HookBlur(void* target) {
         return;
     }
     Wh_ApplyHookOperations();
+    g_blurHooked.store(true, std::memory_order_release);
     ModLog(L"Lock screen: blur behind the password screen %s, whatever the policy says",
            g_settings.blur == Blur::Always ? L"on" : L"off");
+}
+
+// LogonUX asks for the layer's brush (LogonBackgroundBrush, which asks the
+// policy check) when it binds the page, and again only when the page is
+// shown anew. A page bound before the hook was in place, as on the first
+// LogonUI after a Windows update while the mod looks for Windows' code, asks
+// again here.
+void RefreshLayerBrush(Controls::UserControl const& control) {
+    if (g_settings.blur == Blur::Windows ||
+        !g_blurHooked.load(std::memory_order_acquire)) {
+        return;
+    }
+    const auto layer =
+        control.FindName(L"LogonBackgroundBackdrop").try_as<Controls::Panel>();
+    if (!layer) {
+        return;
+    }
+    if (const auto expression =
+            layer.GetBindingExpression(Controls::Panel::BackgroundProperty())) {
+        layer.SetBinding(Controls::Panel::BackgroundProperty(),
+                         expression.ParentBinding());
+        return;
+    }
+    // A compiled binding: the view model's brush, asked for again.
+    const auto request = LogonTypes::Read(control.DataContext(),
+                                          L"RequestCredentialsViewModel");
+    const auto brush = LogonTypes::Read(request, L"LogonBackgroundBrush")
+                           .try_as<Media::Brush>();
+    if (brush && brush != layer.Background()) {
+        layer.Background(brush);
+        ModLog(L"Lock screen: the layer's brush asked for again");
+    }
 }
 
 std::vector<std::shared_ptr<Page>> SnapshotPages() {
@@ -29853,19 +30011,45 @@ bool WantsSymbols() {
     return WantsPageHook() || g_settings.blur != Blur::Windows;
 }
 
-// The video's file, opened by Windows' own stream for files (shcore), which
-// MediaElement takes; nothing in a remote session, as Windows itself drops
-// animations there.
-void StartVideoFor(std::shared_ptr<Page> const& page,
-                   Controls::UserControl const& control) {
+// Live wallpaper's player for this LogonUI, made on a thread of its own as
+// soon as the mod loads, so that the video has opened by the time the sign-in
+// page shows. Its file is opened by Windows' own stream for files (shcore).
+// Nothing in a remote session, where Windows itself leaves animations out.
+SRWLOCK g_videoLock = SRWLOCK_INIT;
+// Hold WinRT objects, so they must not be destroyed when the process exits.
+[[clang::no_destroy]] Playback::MediaPlayer g_videoPlayer{nullptr};
+[[clang::no_destroy]] winrt::Windows::Storage::Streams::IRandomAccessStream
+    g_videoStream{nullptr};
+VideoFailureTokens g_videoFailureTokens{};
+std::atomic<bool> g_videoFailed{false};
+std::atomic<unsigned> g_videoCallsInFlight{0};
+HANDLE g_videoThread = nullptr;
+
+Playback::MediaPlayer VideoPlayer() {
+    AcquireSRWLockShared(&g_videoLock);
+    auto player = g_videoPlayer;
+    ReleaseSRWLockShared(&g_videoLock);
+    return player;
+}
+
+bool VideoFailed() {
+    return g_videoFailed.load(std::memory_order_acquire);
+}
+
+// On one of Media Foundation's threads.
+void OnVideoFailed(winrt::hstring const& what, int32_t code) {
+    g_videoCallsInFlight.fetch_add(1, std::memory_order_acq_rel);
+    if (!g_unloading.load(std::memory_order_acquire)) {
+        ModLog(L"Live wallpaper: the video can't be played: %s (0x%08X)",
+               what.c_str(), static_cast<unsigned>(code));
+    }
+    g_videoFailed.store(true, std::memory_order_release);
+    g_videoCallsInFlight.fetch_sub(1, std::memory_order_acq_rel);
+}
+
+DWORD WINAPI OpenVideoThread(void*) {
     const std::wstring& path = g_settings.videoFile;
-    if (path.empty()) {
-        return;
-    }
-    if (GetSystemMetrics(SM_REMOTESESSION)) {
-        ModLog(L"Live wallpaper: not in a remote session; the picture stays");
-        return;
-    }
+    winrt::init_apartment(winrt::apartment_type::multi_threaded);
     using CreateStream_t = HRESULT(WINAPI*)(PCWSTR, DWORD, REFIID, void**);
     HMODULE shcore = GetModuleHandleW(L"shcore.dll");
     if (!shcore) {
@@ -29884,22 +30068,101 @@ void StartVideoFor(std::shared_ptr<Page> const& page,
                                     winrt::put_abi(stream))
                      : E_NOINTERFACE;
     if (FAILED(hr) || !stream) {
-        ModLog(L"Live wallpaper: couldn't open \"%s\" (0x%08X); the picture stays",
-               path.c_str(), static_cast<unsigned>(hr));
+        ModLog(L"Live wallpaper: couldn't open \"%s\" (0x%08X)", path.c_str(),
+               static_cast<unsigned>(hr));
+        g_videoFailed.store(true, std::memory_order_release);
+        return 0;
+    }
+    try {
+        VideoFailureTokens tokens;
+        const auto player =
+            CreateVideoPlayer(stream, VideoMimeType(path), OnVideoFailed, &tokens);
+        AcquireSRWLockExclusive(&g_videoLock);
+        g_videoPlayer = player;
+        g_videoStream = stream;
+        g_videoFailureTokens = tokens;
+        ReleaseSRWLockExclusive(&g_videoLock);
+        ModLog(L"Live wallpaper: opening \"%s\"", path.c_str());
+    } catch (winrt::hresult_error const& error) {
+        ModLog(L"Live wallpaper: no player (0x%08X); it needs Windows 10 1607 or later",
+               static_cast<unsigned>(error.code().value));
+        g_videoFailed.store(true, std::memory_order_release);
+        try {
+            stream.Close();
+        } catch (...) {
+        }
+    }
+    return 0;
+}
+
+// Wh_ModInit in LogonUI.
+void StartVideoPlayer() {
+    if (g_settings.videoFile.empty() || GetSystemMetrics(SM_REMOTESESSION)) {
         return;
     }
+    g_videoFailed.store(false, std::memory_order_release);
     StartPowerWatch();
-    if (StartVideo(page, control, stream, VideoMimeType(path), VideoMayPlay)) {
-        ModLog(L"Live wallpaper: opening \"%s\"", path.c_str());
-    } else {
-        stream.Close();
+    g_videoThread = CreateThread(nullptr, 0, OpenVideoThread, nullptr, 0, nullptr);
+    if (!g_videoThread) {
+        ModLog(L"Live wallpaper: couldn't start: %lu", GetLastError());
+        g_videoFailed.store(true, std::memory_order_release);
+    }
+}
+
+// Wh_ModBeforeUninit, after the pages let go of it, and Wh_ModUninit.
+void StopVideoPlayer() {
+    if (g_videoThread) {
+        WaitForSingleObject(g_videoThread, INFINITE);
+        CloseHandle(g_videoThread);
+        g_videoThread = nullptr;
+    }
+    AcquireSRWLockExclusive(&g_videoLock);
+    const auto player = g_videoPlayer;
+    const auto stream = g_videoStream;
+    const auto tokens = g_videoFailureTokens;
+    g_videoPlayer = nullptr;
+    g_videoStream = nullptr;
+    g_videoFailureTokens = {};
+    ReleaseSRWLockExclusive(&g_videoLock);
+    if (player) {
+        try {
+            RevokeVideoFailure(player, tokens);
+        } catch (...) {
+        }
+        while (g_videoCallsInFlight.load(std::memory_order_acquire) != 0) {
+            Sleep(1);
+        }
+        try {
+            player.Pause();
+            player.Source(nullptr);
+            player.Close();
+        } catch (...) {
+        }
+    }
+    if (stream) {
+        try {
+            stream.Close();
+        } catch (...) {
+        }
+    }
+}
+
+// A page shows the player's video on its picture.
+void StartVideoFor(std::shared_ptr<Page> const& page,
+                   Controls::UserControl const& control) {
+    if (g_settings.videoFile.empty() || GetSystemMetrics(SM_REMOTESESSION)) {
+        return;
+    }
+    if (StartVideo(page, control, g_settings.videoLoading,
+                   {VideoPlayer, VideoMayPlay, VideoFailed})) {
+        ModLog(L"Live wallpaper: in the sign-in page's picture");
     }
 }
 
 void AttachToSignInPage(Controls::UserControl const& control) {
     const bool keep = g_settings.keepUserList || g_settings.keepButtons;
     if (!g_settings.transitions.Any() && !keep && !g_settings.layerOnLock &&
-        g_settings.videoFile.empty()) {
+        g_settings.videoFile.empty() && g_settings.blur == Blur::Windows) {
         return;
     }
     try {
@@ -29937,6 +30200,7 @@ void AttachToSignInPage(Controls::UserControl const& control) {
             page->keepButtons = g_settings.keepButtons;
             AttachKeptElements(page, control);
         }
+        RefreshLayerBrush(control);
         StartVideoFor(page, control);
     } catch (winrt::hresult_error const& error) {
         ModLog(L"Lock screen: couldn't attach to the page 0x%08X",
@@ -34357,12 +34621,48 @@ bool Identity(HMODULE module, DWORD* stamp, DWORD* size) {
     return true;
 }
 
-Found Resolve(HMODULE module) {
-    Found found;
+void** Slots(Found& found, int index) {
     void** slots[] = {&found.touchKeyboardHandler, &found.keyboardFeature,
                       &found.handheldCheck, &found.createCoordinator,
                       &found.pageLoaded, &found.acrylicPolicy};
     static_assert(ARRAYSIZE(slots) == static_cast<size_t>(kCount));
+    return slots[index];
+}
+
+// What an earlier pass kept for this exact image; no time at all.
+bool FromStorage(HMODULE module, Found* found) {
+    DWORD stamp = 0;
+    DWORD size = 0;
+    if (!Identity(module, &stamp, &size)) {
+        return false;
+    }
+    BYTE* const base = reinterpret_cast<BYTE*>(module);
+    // "stamp size handler feature handheld coordinator page acrylic", in
+    // hex; 0 for not there.
+    wchar_t cache[160] = {};
+    Wh_GetStringValue(kCacheKey, cache, ARRAYSIZE(cache));
+    unsigned long values[2 + kCount] = {};
+    if (swscanf_s(cache, L"%lx %lx %lx %lx %lx %lx %lx %lx", &values[0],
+                  &values[1], &values[2], &values[3], &values[4], &values[5],
+                  &values[6], &values[7]) != 2 + kCount ||
+        values[0] != stamp || values[1] != size) {
+        return false;
+    }
+    for (int i = 0; i < kCount; ++i) {
+        *Slots(*found, i) = values[i + 2] && values[i + 2] < size
+                                ? base + values[i + 2]
+                                : nullptr;
+    }
+    ModLog(L"Windows.UI.Logon symbols from the mod's storage");
+    return true;
+}
+
+Found Resolve(HMODULE module) {
+    Found found;
+    void** slots[kCount];
+    for (int i = 0; i < kCount; ++i) {
+        slots[i] = Slots(found, i);
+    }
     DWORD stamp = 0;
     DWORD size = 0;
     if (!Identity(module, &stamp, &size)) {
@@ -34372,23 +34672,10 @@ Found Resolve(HMODULE module) {
     for (const auto* old : kOldCacheKeys) {
         Wh_DeleteValue(old);
     }
-    // "stamp size handler feature handheld coordinator page acrylic", in
-    // hex; 0 for not there.
-    wchar_t cache[160] = {};
-    Wh_GetStringValue(kCacheKey, cache, ARRAYSIZE(cache));
-    unsigned long values[2 + kCount] = {};
-    if (swscanf_s(cache, L"%lx %lx %lx %lx %lx %lx %lx %lx", &values[0],
-                  &values[1], &values[2], &values[3], &values[4], &values[5],
-                  &values[6], &values[7]) == 2 + kCount &&
-        values[0] == stamp && values[1] == size) {
-        for (int i = 0; i < kCount; ++i) {
-            *slots[i] = values[i + 2] && values[i + 2] < size
-                            ? base + values[i + 2]
-                            : nullptr;
-        }
-        ModLog(L"Windows.UI.Logon symbols from the mod's storage");
+    if (FromStorage(module, &found)) {
         return found;
     }
+    wchar_t cache[160] = {};
     WH_FIND_SYMBOL symbol{};
     HANDLE search = Wh_FindFirstSymbol(module, nullptr, &symbol);
     if (!search) {
@@ -38866,20 +39153,34 @@ DWORD WINAPI HookThreadProc(void*) {
 
         // First: it takes no time, and LogonUX may soon ask for pictures.
         CustomScale::HookAccountPictureScale(module);
-        if (!InstallHook(module, build, ubr)) {
-            ModLog(L"Couldn't resolve/hook _OnLoaded on this system; leaving LogonUI untouched");
-        }
         // Only with an option that needs them: the symbol search may take a
         // while the first time.
-        if (CustomScale::WantsTouchKeyboardHandler() ||
+        const bool wantsSymbols =
+            CustomScale::WantsTouchKeyboardHandler() ||
             TouchKeyboard::g_enabled.load(std::memory_order_relaxed) ||
-            LockScreen::WantsSymbols()) {
-            const auto found = LogonSymbols::Resolve(module);
+            LockScreen::WantsSymbols();
+        const auto hookFound = [](LogonSymbols::Found const& found) {
             CustomScale::HookTouchKeyboard(found.touchKeyboardHandler);
             TouchKeyboard::Hook(found.keyboardFeature, found.handheldCheck);
             TouchKeyboard::SetCoordinatorFactory(found.createCoordinator);
             HookSignInPage(found.pageLoaded);
             LockScreen::HookBlur(found.acrylicPolicy);
+        };
+        // Kept from an earlier pass, they are hooked before anything else:
+        // LogonUX reads the blur's policy answer once per password screen,
+        // when it builds the page, and InstallHook's recovery of a page that
+        // loaded before the mod can take seconds.
+        LogonSymbols::Found found;
+        const bool stored =
+            wantsSymbols && LogonSymbols::FromStorage(module, &found);
+        if (stored) {
+            hookFound(found);
+        }
+        if (!InstallHook(module, build, ubr)) {
+            ModLog(L"Couldn't resolve/hook _OnLoaded on this system; leaving LogonUI untouched");
+        }
+        if (wantsSymbols && !stored) {
+            hookFound(LogonSymbols::Resolve(module));
         }
         return 0;
     }
@@ -38952,6 +39253,7 @@ BOOL Wh_ModInit() {
 
     LockScreen::ApplyIdleTimeout();
     LockScreen::InstallLockRoutineHook();
+    LockScreen::StartVideoPlayer();
 
     // Start stobject symbol acquisition immediately on a worker. On an exact
     // known build this resolves essentially instantly; on an unknown build
@@ -39053,6 +39355,7 @@ void Wh_ModBeforeUninit() {
     if (!cleaned) {
         ModLog(L"WARNING: hot-unload UI cleanup couldn't be fully confirmed before hook removal");
     }
+    LockScreen::StopVideoPlayer();
     LockScreen::StopPowerWatch();
 
     ShutdownClassicClockBackend();
@@ -39093,7 +39396,8 @@ void Wh_ModUninit() {
     StopBrightnessWorker();
     UserStatus::Uninitialize();
     LockScreen::RestoreIdleTimeout();
-    LockScreen::StopPowerWatch();  // if Wh_ModBeforeUninit didn't
+    LockScreen::StopVideoPlayer();  // if Wh_ModBeforeUninit didn't
+    LockScreen::StopPowerWatch();
     VolumeOsd::WaitForCalls();
     CustomScale::WaitForCalls();
     ModLog(L"Uninit");

@@ -8,6 +8,60 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.7.14
+
+- Blur behind the password screen missed the first password screen (the
+  user's finding; going back to the lock screen and up again applied it).
+  The log showed why: HookBlur came 2.5 to 4.3 s after each LogonUI
+  started, because HookThreadProc ran InstallHook, whose recovery of a page
+  that loaded before the mod retries for seconds, before it hooked what
+  LogonSymbols found. LogonUX had bound LogonBackgroundBrush by then and
+  kept Windows' answer (the plain brush) for that page. Now addresses kept
+  in the mod's storage (LogonSymbols::FromStorage) are hooked first, within
+  50 ms of Windows.UI.Logon.dll loading: the page's load, the blur's
+  policy check and the touch keyboard's. Without them (the first LogonUI
+  after an update) the old order stays, and RefreshLayerBrush asks again
+  when the page attaches: it applies a {Binding} anew, or sets the view
+  model's brush for a compiled one.
+- Live wallpaper, reworked after the user's test (it came late, with the
+  static picture showing for seconds; it should take the picture's place
+  so that it fades in and zooms like it; its loop hitched):
+  - The loop: measured in frame server mode (scratchpad looptest),
+    IsLoopingEnabled stalls 83 ms at the loop point and skips the first
+    77 ms of the video; a MediaPlaybackList with AutoRepeatEnabled goes on
+    after 17 ms, one frame at 60 fps. The test video's first and last
+    frames match (MediaComposition thumbnails), so the hitch was the
+    looping. The player now plays such a list.
+  - Drawn into the picture: a ContainerVisual set as the child visual of
+    LockLogonImage (ElementCompositionPreview::SetElementChildVisual), with
+    a black sprite under a sprite whose brush is the player's
+    MediaPlayerSurface (UniformToFill), sized with the picture. Windows'
+    picture storyboards (the fade-in as LogonUI starts, the changes and
+    turning it off and on), the picture's own transforms, the grid's zoom,
+    ImageMask and the layer above now work on the video as on the picture;
+    with Windows' sign-in picture turned off, the video is off too. A
+    picture that already has a child visual is left alone.
+  - Opened early: one MediaPlayer per LogonUI, made on a thread of its own
+    at Wh_ModInit (shcore's file stream, MediaSource::CreateFromStream,
+    muted, AutoPlay off, CommandManager off so it is no media session);
+    the page asks for its surface. 0.7.13 opened the file 1.1 to 1.7 s
+    after LogonUI started, when the buttons loaded, and it played 0.5 to
+    3.3 s later.
+  - lockScreen.video.loading (Until it plays): black (default, the picture
+    if it can't play), picture, or blackAlways. While it may not play it
+    still plays until its first frames show, then stays still on one.
+  - Failures: a list item that can't play fails through the list's
+    ItemFailed, not MediaPlayer.MediaFailed, so both are hooked (on Media
+    Foundation's threads they only store the failure, counted in flight
+    for the unload); one that doesn't open within 15 s counts as failed.
+  - Needs Windows 10 1607 or later (MediaPlayer.GetSurface).
+  - Tests: xt3 141 checks (the player as the mod makes it, all three
+    choices, a player made after the page, a first frame while still,
+    sizes, loop, failure, pages left alone); xt14 on screen, reading the
+    screen's own pixels because PrintWindow never shows more than one
+    frame of a video: the frames and the acrylic over them change, and the
+    video dims with the picture's opacity.
+
 ### 0.7.13
 
 - Live wallpaper (Discord todo D9: "live wallpaper on lockscreen,
