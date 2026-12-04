@@ -8,6 +8,48 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.7.12
+
+- Switch user on PCs with one account (the user's finding): no button
+  there. The mod showed Windows' button only while the list of users was
+  visible, which LogonUX hides with nobody else to list, and Windows 11
+  25H2 never shows its own by default. From the PDBs:
+  - LogonUX's SwitchButtonVisibility is UserSwitchEnabled (byte +0x130 of
+    RequestCredentialEntryViewModel) and +0x134. RootViewModel::
+    _UpdateChildViewVisibility turns UserSwitchEnabled on whenever the
+    password view shows in its normal state (no password change, no
+    status) and _OnCredentialReceived turns it off: it doesn't count
+    accounts, so 0.7.11's note that Windows turns it off with nobody else
+    to switch to was wrong. UserListVisibility is UserSwitchEnabled and the
+    list's own +0x133.
+  - +0x134 (_UpdateUserSwitchingFlags) needs +0x138, an unlock,
+    LogonController's IsUserSwitchingAllowed and no Shared PC mode. +0x138
+    is LogonUX's request flag 4, which LogonController's
+    WluiFlagsToLogonFlags makes from winlogon's flag 8.
+    WLGeneric_Request_Unlock_Credz_Execute sets that only with
+    `DisableBackButton` non-zero under HKLM\SOFTWARE\Microsoft\Windows
+    NT\CurrentVersion\Winlogon, on a workstation, in the console session,
+    with the User Manager service, without the HideFastUserSwitching and
+    DontDisplayLastUserName policies (or for an automatic Azure AD
+    connect). The value is in every winlogon.exe from 1511 to 25H2; the
+    user's PC has it set to 1.
+  - IsUserSwitchingAllowed: not remote at an unlock, the licence value
+    TerminalServices-RemoteConnectionManager-AllowMultipleSessions not 0,
+    bit 0x10 of the embedded SKU policy at an unlock, no
+    HideFastUserSwitching while somebody is signed in, no Edu primary or
+    shared user.
+  - Windows 8.1 (authui 6.3.9600.17031): CLogonFrame::_IsSwitchUserAllowed
+    is not remote, AllowMultipleSessions not 0 (when it can be read) and no
+    HideFastUserSwitching. It decides the locked screen's
+    SwitchUserLockedScreen button and the Ctrl+Alt+Del screen's Switch
+    user without counting accounts; only the Back button's switch at an
+    unlock that needs Ctrl+Alt+Del counts them (see alpha5s). _OnSwitchUser
+    ends in WTSDisconnectSession, as LogonUX's SwitchUser does.
+  - The mod now shows Windows' button on every unlock where 8.1's test
+    passes and UserSwitchEnabled is on, with or without the list. The log
+    line says whether the password page is ready or busy and whether
+    switching is allowed.
+
 ### 0.7.11
 
 - The crash the user saw once (December 4, 20:24:43, with 0.7.7): LogonUI
