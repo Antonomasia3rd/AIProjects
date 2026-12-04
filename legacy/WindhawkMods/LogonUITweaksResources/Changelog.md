@@ -8,6 +8,21 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.7.8
+
+In portrait the bottom-right buttons never wrapped (the user's screenshots
+of December 4: one row squeezing the user list to nothing, Power cut off
+at the right edge). LogonUX's portrait layout puts SystemProviderUserControl
+in an Auto column beside the user list (RequestCredentialUserControlGrid-
+Portrait, rows 4*/1*; the bottom row a Grid of columns 1*, Auto; read with
+xt11, which now prints each element's Grid cell). An Auto column measures
+its content without a width limit, so the strip had none to wrap at. Where
+that happens beside other columns, the rows now wrap at half of that
+Grid's width (less the control's margin), leaving the list at least the
+other half. In landscape the strip spans columns 2* and 1* of 1*, 2*, 1*,
+which limit it, so small landscape screens already wrapped. Checked
+off-screen (xt10 with a portrait-shaped stand-in: 163 passed).
+
 ### 0.7.7
 
 The user confirmed 0.7.6's rows on the real lock screen and asked for space
