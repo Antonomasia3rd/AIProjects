@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.7.16
+// @version         0.8.0
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -55,9 +55,10 @@ with the other PC's name under their names, as older Windows did.
 - **Battery, Volume and Clock buttons** at the bottom right. They open
   Windows' own classic battery flyout, SndVol and clock flyout, change the
   brightness or volume when scrolled over, and show percentages.
-- **Bottom-right buttons**: hide or reorder Windows' own buttons, put them
-  on more than one row, move them, style the percentage labels, take the
-  Battery and Volume icons from Windows 8.1's files.
+- **Bottom-right buttons**: hide or reorder Windows' own buttons, also by
+  dragging them on screen, put them on more than one row, move them, style
+  the percentage labels, take the Battery and Volume icons from Windows
+  8.1's files.
 - **Sign-in and lock screen extras**: LogonUI's own lock screen instead of
   the lock app, the list of users and the buttons kept on the lock screen,
   the transitions between the lock and password screens, the blur behind
@@ -212,6 +213,16 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   between rows sets it. Each button keeps its size, and hidden buttons never
   make a row of their own. The log says how many rows there are, how far
   apart, and the width they had.
+- Rearranging on screen: right-click a button, press and hold it, or press
+  its menu key, then Drag to rearrange. The buttons get outlines; drag one
+  to another place or row, or above the top row for a row of its own, and
+  it moves there as you let go. Done, Esc, a click beside the buttons or the
+  menu again ends it. The mod keeps the order you made (in its storage, with
+  every row as it was then) and uses it instead of Order, in every LogonUI,
+  until Reset order in the same menu or a change to Order; the log shows
+  that order in Order's own form, to copy into the setting. Buttons this PC
+  doesn't show keep their places. The keyboard can't move buttons; Order
+  can.
 - Windows shows Network sign-in and Disconnect only when a sign-in needs
   them; the IME mode indicator may stay empty unless the input method has a
   mode to show.
@@ -284,7 +295,7 @@ Run on a real LogonUI: Windows 10 1511, 1809 and 22H2 (earlier versions) and
 Windows 11 25H2. The hardware button display with its media controls and
 media keys, Back, Switch user, Custom scale with sharp account pictures, the
 transitions, the touch keyboard, rows of bottom-right buttons and Print
-Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.7.16 added was checked outside
+Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.8.0 added was checked outside
 LogonUI.
 
 ## Good to know
@@ -299,6 +310,9 @@ LogonUI.
 
 ## Recent changes
 
+- 0.8.0: Rearrange on screen: right-click the bottom-right buttons for Drag
+  to rearrange, then drag them to other places and rows; Reset order goes
+  back to the Order setting.
 - 0.7.16: the live wallpaper fills the screen at the video's own
   resolution, without black bars or flicker, and fades in from black
   rather than over the static picture.
@@ -818,7 +832,14 @@ the mod's source in LogonUITweaksResources.
     $description: >-
       Comma-separated button names, listed in the readme; "/" breaks the row,
       and rows read from top to bottom. Without back, the Back button comes
-      first.
+      first. An order dragged on screen replaces this until Reset order or a
+      change here.
+  - rearrange: true
+    $name: Rearrange on screen
+    $description: >-
+      Right-click a button, or press and hold it, for Drag to rearrange and
+      Reset order. Anyone at the sign-in screen can use it; off, the Order
+      setting alone applies.
   - wrap: true
     $name: Wrap buttons that don't fit
     $description: >-
@@ -1685,6 +1706,8 @@ std::atomic<bool> g_wrapButtons{true};
 // buttons.rowSpacing: DIP between rows; -1 for the space Windows leaves
 // between buttons (the Power button's left margin).
 std::atomic<int> g_rowSpacing{-1};
+// buttons.rearrange: the buttons' menu for dragging them into another order.
+std::atomic<bool> g_rearrangeButtons{true};
 std::wstring g_sndVolLaunchParameters = L"-f";
 std::wstring g_percentageFontFamily = L"Segoe UI";
 std::wstring g_legacyBatteryResourceDllPath;
@@ -2590,6 +2613,8 @@ void LoadSettings() {
     const int rowSpacing =
         std::clamp(Wh_GetIntSetting(L"buttons.rowSpacing"), -1, 32);
     g_rowSpacing.store(rowSpacing, std::memory_order_relaxed);
+    g_rearrangeButtons.store(Wh_GetIntSetting(L"buttons.rearrange") != 0,
+                             std::memory_order_relaxed);
 
     PCWSTR systemStripPositionSetting =
         Wh_GetStringSetting(L"buttons.position");
@@ -2625,6 +2650,8 @@ void LoadSettings() {
                g_wrapButtons.load(std::memory_order_relaxed) ? 1 : 0,
                rowSpacing);
     }
+    ModLog(L"Rearranging the buttons on screen: %s",
+           g_rearrangeButtons.load(std::memory_order_relaxed) ? L"on" : L"off");
     ModLog(L"SndVol launch parameters: %s",
            sndVolParameters.empty() ? L"<empty>" : sndVolParameters.c_str());
     ModLog(L"Native visibility: ime=%d input=%d networkSignIn=%d disconnect=%d network=%d accessibility=%d power=%d other=%d",
@@ -2676,6 +2703,50 @@ std::wstring GetButtonOrderSetting() {
     ReleaseSRWLockShared(&g_settingsLock);
     return value;
 }
+
+// The order dragged on screen (buttons.rearrange), in the mod's storage with
+// the Order setting it was made from: a changed Order setting wins, and the
+// dragged order is dropped then. Every LogonUI reads it when it sets up the
+// buttons.
+namespace ArrangedOrder {
+constexpr wchar_t kOrder[] = L"arrangedOrder";
+constexpr wchar_t kFrom[] = L"arrangedOrderFrom";
+
+std::wstring Stored(const wchar_t* name) {
+    wchar_t value[1024] = {};
+    Wh_GetStringValue(name, value, ARRAYSIZE(value));
+    return value;
+}
+
+// The dragged order that applies now, or nothing.
+std::wstring Current() {
+    if (!g_rearrangeButtons.load(std::memory_order_relaxed)) {
+        return {};
+    }
+    std::wstring order = Stored(kOrder);
+    if (order.empty()) {
+        return {};
+    }
+    if (Stored(kFrom) != GetButtonOrderSetting()) {
+        Wh_DeleteValue(kOrder);
+        Wh_DeleteValue(kFrom);
+        ModLog(L"The order dragged on screen (%s) is dropped: the Order setting changed since",
+               order.c_str());
+        return {};
+    }
+    return order;
+}
+
+void Save(std::wstring const& order) {
+    Wh_SetStringValue(kFrom, GetButtonOrderSetting().c_str());
+    Wh_SetStringValue(kOrder, order.c_str());
+}
+
+void Reset() {
+    Wh_DeleteValue(kOrder);
+    Wh_DeleteValue(kFrom);
+}
+}  // namespace ArrangedOrder
 
 std::wstring GetSndVolLaunchParameters() {
     AcquireSRWLockShared(&g_settingsLock);
@@ -7778,6 +7849,1288 @@ bool Update(Layout& layout) {
 // [striprows-xaml end]
 }  // namespace StripRows
 
+namespace Rearrange {
+// [rearrange-xaml begin]
+// Rearranging the bottom-right buttons on screen (buttons.rearrange; not
+// Windows behaviour). Right-clicking a button, pressing and holding it, or
+// its menu key opens a menu with "Drag to rearrange" and "Reset order".
+// While dragging is on, a Popup over the whole page outlines the buttons. A
+// button dragged to another place or row goes there; above the top row it
+// starts a row of its own. The mod keeps the order that makes, with "/"
+// between the rows as they are then, and injects the buttons again with it;
+// it replaces the Order setting until "Reset order" or a change to Order.
+// Done, Esc, a click beside the buttons or the menu turns dragging off. The
+// Popup isn't a child of the strip, whose children the rows and the IME
+// spacing read, and nothing of Windows' changes while dragging: the dragged
+// button's outline darkens and a picture of it follows the pointer.
+
+using Rows = std::vector<std::vector<std::wstring>>;
+using winrt::Windows::Foundation::Point;
+using winrt::Windows::Foundation::Rect;
+
+// A button as the order names it, with what shows it on screen.
+struct Button {
+    std::wstring key;
+    std::vector<FrameworkElement> elements;
+};
+
+// The strip as it is now.
+struct Strip {
+    Controls::Grid grid{nullptr};
+    std::vector<Button> buttons;       // in order
+    std::vector<size_t> rowOf;         // each button's row, the top one 0
+    std::vector<std::wstring> tokens;  // the order it was made from
+};
+
+// Where a dragged button goes.
+struct Target {
+    bool newRow = false;  // a row of its own above the others
+    size_t row = 0;       // the top row 0
+    size_t before = 0;    // its place among all of the row's buttons
+};
+
+// The mod's side.
+struct Host {
+    bool (*read)(Controls::UserControl const& owner, Strip* strip) = nullptr;
+    void (*apply)(Controls::UserControl const& owner,
+                  std::wstring const& order) = nullptr;
+    void (*reset)(Controls::UserControl const& owner) = nullptr;
+    bool (*arranged)() = nullptr;
+};
+
+// The rows, top first, as their buttons' keys.
+Rows RowsOf(Strip const& strip) {
+    Rows rows;
+    for (size_t i = 0; i < strip.buttons.size(); ++i) {
+        const size_t row = i < strip.rowOf.size() ? strip.rowOf[i] : 0;
+        if (rows.size() <= row) {
+            rows.resize(row + 1);
+        }
+        rows[row].push_back(strip.buttons[i].key);
+    }
+    return rows;
+}
+
+// The rows once `key` went to `target`. A row left without a button that
+// shows joins the row below it (above it, at the bottom), as hidden buttons
+// never make a row of their own.
+Rows Moved(Rows rows, std::wstring const& key, Target target,
+           std::vector<std::wstring> const& shown) {
+    size_t from = rows.size();
+    size_t at = 0;
+    for (size_t r = 0; r < rows.size() && from == rows.size(); ++r) {
+        const auto found = std::find(rows[r].begin(), rows[r].end(), key);
+        if (found != rows[r].end()) {
+            from = r;
+            at = static_cast<size_t>(found - rows[r].begin());
+        }
+    }
+    if (from == rows.size()) {
+        return rows;
+    }
+    if (!target.newRow && target.row == from && at < target.before) {
+        --target.before;
+    }
+    rows[from].erase(rows[from].begin() + static_cast<ptrdiff_t>(at));
+    if (target.newRow) {
+        rows.insert(rows.begin(), std::vector<std::wstring>{key});
+    } else {
+        auto& row = rows[std::min(target.row, rows.size() - 1)];
+        row.insert(row.begin() + static_cast<ptrdiff_t>(
+                                     std::min(target.before, row.size())),
+                   key);
+    }
+    auto shows = [&](std::wstring const& name) {
+        return std::find(shown.begin(), shown.end(), name) != shown.end();
+    };
+    for (size_t r = 0; r < rows.size() && rows.size() > 1;) {
+        if (std::any_of(rows[r].begin(), rows[r].end(), shows)) {
+            ++r;
+            continue;
+        }
+        if (r + 1 < rows.size()) {
+            rows[r + 1].insert(rows[r + 1].begin(), rows[r].begin(),
+                               rows[r].end());
+        } else {
+            rows[r - 1].insert(rows[r - 1].end(), rows[r].begin(),
+                               rows[r].end());
+        }
+        rows.erase(rows.begin() + static_cast<ptrdiff_t>(r));
+    }
+    return rows;
+}
+
+// The Order text for `rows`: "/" between the rows, and each name the strip
+// doesn't show here (a button turned off, one this PC doesn't have) after
+// the name it followed in `before`, so it keeps its place where it shows.
+std::wstring OrderText(Rows const& rows,
+                       std::vector<std::wstring> const& before) {
+    std::vector<std::wstring> tokens;
+    for (size_t r = 0; r < rows.size(); ++r) {
+        if (r > 0) {
+            tokens.push_back(kRowBreak);
+        }
+        tokens.insert(tokens.end(), rows[r].begin(), rows[r].end());
+    }
+    auto find = [&](std::wstring const& name) {
+        return std::find(tokens.begin(), tokens.end(), name);
+    };
+    for (size_t i = 0; i < before.size(); ++i) {
+        if (before[i] == kRowBreak || find(before[i]) != tokens.end()) {
+            continue;
+        }
+        size_t place = 0;
+        for (size_t j = i; j-- > 0;) {
+            const auto found = find(before[j]);
+            if (before[j] != kRowBreak && found != tokens.end()) {
+                place = static_cast<size_t>(found - tokens.begin()) + 1;
+                break;
+            }
+        }
+        tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(place),
+                      before[i]);
+    }
+    std::wstring text;
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        if (tokens[i] != kRowBreak && i > 0 && tokens[i - 1] != kRowBreak) {
+            text += L',';
+        }
+        text += tokens[i];
+    }
+    return text;
+}
+
+// A button's place on screen, in the page's DIP (the overlay's too).
+struct Place {
+    size_t button = 0;  // in Strip::buttons
+    Rect bounds{};
+};
+
+std::vector<Place> PlacesOf(Strip const& strip) {
+    std::vector<Place> places;
+    for (size_t i = 0; i < strip.buttons.size(); ++i) {
+        double left = std::numeric_limits<double>::infinity();
+        double top = left;
+        double right = -left;
+        double bottom = -left;
+        for (const auto& element : strip.buttons[i].elements) {
+            try {
+                if (!element || element.Visibility() != Visibility::Visible) {
+                    continue;
+                }
+                const double width = element.ActualWidth();
+                const double height = element.ActualHeight();
+                if (!(width > 0.0) || !(height > 0.0)) {
+                    continue;
+                }
+                const auto box =
+                    element.TransformToVisual(nullptr).TransformBounds(
+                        {0.0f, 0.0f, static_cast<float>(width),
+                         static_cast<float>(height)});
+                left = std::min(left, static_cast<double>(box.X));
+                top = std::min(top, static_cast<double>(box.Y));
+                right = std::max(right,
+                                 static_cast<double>(box.X + box.Width));
+                bottom = std::max(bottom,
+                                  static_cast<double>(box.Y + box.Height));
+            } catch (...) {
+            }
+        }
+        if (right > left && bottom > top) {
+            places.push_back(
+                {i,
+                 {static_cast<float>(left), static_cast<float>(top),
+                  static_cast<float>(right - left),
+                  static_cast<float>(bottom - top)}});
+        }
+    }
+    return places;
+}
+
+const Place* PlaceOf(std::vector<Place> const& places, size_t button) {
+    for (const auto& place : places) {
+        if (place.button == button) {
+            return &place;
+        }
+    }
+    return nullptr;
+}
+
+size_t RowOf(Strip const& strip, size_t button) {
+    return button < strip.rowOf.size() ? strip.rowOf[button] : 0;
+}
+
+bool Contains(Rect const& bounds, Point point) {
+    return point.X >= bounds.X && point.X < bounds.X + bounds.Width &&
+           point.Y >= bounds.Y && point.Y < bounds.Y + bounds.Height;
+}
+
+bool RightToLeft(Strip const& strip) {
+    try {
+        return strip.grid &&
+               strip.grid.FlowDirection() == FlowDirection::RightToLeft;
+    } catch (...) {
+    }
+    return false;
+}
+
+// Each row's extent on screen.
+struct Band {
+    bool any = false;
+    double left = 0.0;
+    double top = 0.0;
+    double right = 0.0;
+    double bottom = 0.0;
+};
+
+std::vector<Band> BandsOf(Strip const& strip,
+                          std::vector<Place> const& places) {
+    std::vector<Band> bands;
+    for (const auto& place : places) {
+        const size_t row = RowOf(strip, place.button);
+        if (bands.size() <= row) {
+            bands.resize(row + 1);
+        }
+        auto& band = bands[row];
+        const double left = place.bounds.X;
+        const double top = place.bounds.Y;
+        const double right = left + place.bounds.Width;
+        const double bottom = top + place.bounds.Height;
+        if (!band.any) {
+            band = {true, left, top, right, bottom};
+            continue;
+        }
+        band.left = std::min(band.left, left);
+        band.top = std::min(band.top, top);
+        band.right = std::max(band.right, right);
+        band.bottom = std::max(band.bottom, bottom);
+    }
+    return bands;
+}
+
+// Where a button dragged with its middle at `centre` goes. The dragged
+// button itself is nobody's neighbour.
+Target Locate(Strip const& strip, std::vector<Place> const& places,
+              size_t dragged, Point centre) {
+    Target target;
+    const auto bands = BandsOf(strip, places);
+    size_t row = bands.size();
+    for (size_t r = 0; r < bands.size(); ++r) {
+        if (bands[r].any) {
+            row = r;
+            break;
+        }
+    }
+    if (row == bands.size()) {
+        return target;
+    }
+    if (centre.Y < bands[row].top) {
+        target.newRow = true;
+        return target;
+    }
+    // The row whose band, widened halfway to the next, holds the centre.
+    for (size_t r = row + 1; r < bands.size(); ++r) {
+        if (!bands[r].any) {
+            continue;
+        }
+        if (centre.Y < (bands[row].bottom + bands[r].top) / 2.0) {
+            break;
+        }
+        row = r;
+    }
+    target.row = row;
+    const bool rightToLeft = RightToLeft(strip);
+    size_t k = 0;
+    for (size_t i = 0; i < strip.buttons.size(); ++i) {
+        if (RowOf(strip, i) != row) {
+            continue;
+        }
+        if (i != dragged) {
+            if (const auto* place = PlaceOf(places, i)) {
+                const double middle =
+                    place->bounds.X + place->bounds.Width / 2.0;
+                if (rightToLeft ? middle < centre.X : middle > centre.X) {
+                    target.before = k;
+                    return target;
+                }
+            }
+        }
+        ++k;
+    }
+    target.before = k;
+    return target;
+}
+
+// The line that shows where the button goes: between two buttons, or over
+// the top row for a new one.
+Rect CaretOf(Strip const& strip, std::vector<Place> const& places,
+             size_t dragged, Target const& target) {
+    constexpr double kThickness = 2.0;
+    const auto bands = BandsOf(strip, places);
+    if (target.newRow) {
+        for (const auto& band : bands) {
+            if (band.any) {
+                return {static_cast<float>(band.left),
+                        static_cast<float>(band.top - 3.0 * kThickness),
+                        static_cast<float>(band.right - band.left),
+                        static_cast<float>(kThickness)};
+            }
+        }
+        return {};
+    }
+    if (target.row >= bands.size() || !bands[target.row].any) {
+        return {};
+    }
+    const auto& band = bands[target.row];
+    const bool rightToLeft = RightToLeft(strip);
+    const Place* previous = nullptr;
+    const Place* next = nullptr;
+    size_t k = 0;
+    for (size_t i = 0; i < strip.buttons.size(); ++i) {
+        if (RowOf(strip, i) != target.row) {
+            continue;
+        }
+        if (i != dragged) {
+            if (const auto* place = PlaceOf(places, i)) {
+                if (k < target.before) {
+                    previous = place;
+                } else if (!next) {
+                    next = place;
+                }
+            }
+        }
+        ++k;
+    }
+    auto leading = [&](Place const* place) {
+        return rightToLeft ? place->bounds.X + place->bounds.Width
+                           : place->bounds.X;
+    };
+    auto trailing = [&](Place const* place) {
+        return rightToLeft ? place->bounds.X
+                           : place->bounds.X + place->bounds.Width;
+    };
+    const double outward = rightToLeft ? 1.0 : -1.0;
+    double x = (band.left + band.right) / 2.0;
+    if (previous && next) {
+        x = (trailing(previous) + leading(next)) / 2.0;
+    } else if (next) {
+        x = leading(next) + outward * kThickness * 1.5;
+    } else if (previous) {
+        x = trailing(previous) - outward * kThickness * 1.5;
+    }
+    return {static_cast<float>(x - kThickness / 2.0),
+            static_cast<float>(band.top), static_cast<float>(kThickness),
+            static_cast<float>(band.bottom - band.top)};
+}
+
+// The overlay: Windows' theme brushes, so High Contrast has its own.
+constexpr wchar_t kOverlay[] = LR"XAML(<Canvas xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="Transparent" RequestedTheme="Dark" FlowDirection="LeftToRight">
+<Canvas.Resources>
+<Style x:Key="Outline" TargetType="Rectangle"><Setter Property="Stroke" Value="{ThemeResource SystemControlForegroundBaseHighBrush}"/><Setter Property="StrokeThickness" Value="1"/><Setter Property="Fill" Value="{ThemeResource SystemControlBackgroundBaseLowBrush}"/><Setter Property="IsHitTestVisible" Value="False"/></Style>
+<Style x:Key="Moving" TargetType="Rectangle"><Setter Property="Stroke" Value="{ThemeResource SystemControlForegroundBaseHighBrush}"/><Setter Property="StrokeThickness" Value="1"/><Setter Property="Fill" Value="{ThemeResource SystemControlBackgroundAltMediumHighBrush}"/><Setter Property="IsHitTestVisible" Value="False"/></Style>
+</Canvas.Resources>
+<Rectangle x:Name="Caret" Canvas.ZIndex="4" Visibility="Collapsed" IsHitTestVisible="False" Fill="{ThemeResource SystemControlForegroundBaseHighBrush}"/>
+<Border x:Name="Ghost" Canvas.ZIndex="3" Visibility="Collapsed" IsHitTestVisible="False" Opacity="0.85" BorderThickness="1" BorderBrush="{ThemeResource SystemControlForegroundBaseHighBrush}" Background="{ThemeResource SystemControlBackgroundBaseLowBrush}"><Image x:Name="Picture" Stretch="Fill"/></Border>
+<StackPanel x:Name="Bar" Canvas.ZIndex="1" Orientation="Horizontal">
+<TextBlock VerticalAlignment="Center" Margin="0,0,12,0" Foreground="{ThemeResource SystemControlForegroundBaseHighBrush}" Text="Drag a button to move it, or above the top row for a row of its own"/>
+<Button x:Name="Done" Content="Done" MinWidth="80"/>
+</StackPanel>
+</Canvas>)XAML";
+
+// Dragging on, for one SystemProvider.
+struct Mode {
+    DWORD threadId = 0;
+    std::weak_ptr<Mode> self;
+    winrt::weak_ref<Controls::UserControl> owner;
+    Host host{};
+    Strip strip;
+    std::vector<Place> places;
+    ULONGLONG seen = 0;  // when the strip was last there
+    Controls::Primitives::Popup popup{nullptr};
+    Controls::Canvas surface{nullptr};
+    Style outlineStyle{nullptr};
+    Style movingStyle{nullptr};
+    Shapes::Rectangle caret{nullptr};
+    Controls::Border ghost{nullptr};
+    Controls::Image picture{nullptr};
+    FrameworkElement bar{nullptr};
+    Controls::Button done{nullptr};
+    std::vector<Shapes::Rectangle> outlines;  // one per place
+    DispatcherTimer timer{nullptr};
+    UIElement::PointerPressed_revoker pressedEvent;
+    UIElement::PointerMoved_revoker movedEvent;
+    UIElement::PointerReleased_revoker releasedEvent;
+    UIElement::PointerCaptureLost_revoker lostEvent;
+    UIElement::PointerCanceled_revoker canceledEvent;
+    UIElement::RightTapped_revoker rightTappedEvent;
+    UIElement::KeyDown_revoker keyEvent;
+    Controls::Primitives::ButtonBase::Click_revoker doneEvent;
+    // Every frame: the rows move buttons by RenderTransform, which no
+    // layout pass follows.
+    Media::CompositionTarget::Rendering_revoker renderingEvent;
+    DispatcherTimer::Tick_revoker tickEvent;
+    // A press on a button and, a few DIP on, its drag.
+    bool down = false;
+    bool dragging = false;
+    uint32_t pointer = 0;
+    size_t button = 0;  // in strip.buttons
+    Point start{};
+    Point offset{};  // of the press from the button's corner
+    double threshold = 4.0;
+    Target target{};
+};
+
+// The menu last opened on a thread.
+struct Menu {
+    DWORD threadId = 0;
+    Controls::MenuFlyout flyout{nullptr};
+    Controls::MenuFlyoutItem::Click_revoker toggleEvent;
+    Controls::MenuFlyoutItem::Click_revoker resetEvent;
+};
+
+SRWLOCK g_lock = SRWLOCK_INIT;
+[[clang::no_destroy]] std::vector<std::shared_ptr<Mode>> g_modes;
+[[clang::no_destroy]] std::vector<std::shared_ptr<Menu>> g_menus;
+
+std::shared_ptr<Mode> Find(Controls::UserControl const& owner) {
+    std::vector<std::shared_ptr<Mode>> modes;
+    AcquireSRWLockShared(&g_lock);
+    modes = g_modes;
+    ReleaseSRWLockShared(&g_lock);
+    const DWORD threadId = GetCurrentThreadId();
+    for (const auto& mode : modes) {
+        if (mode->threadId == threadId && mode->owner.get() == owner) {
+            return mode;
+        }
+    }
+    return nullptr;
+}
+
+bool Differs(double current, double wanted) {
+    return std::isnan(current) || std::fabs(current - wanted) > 0.25;
+}
+
+void PutAt(UIElement const& element, double left, double top) {
+    if (Differs(Controls::Canvas::GetLeft(element), left)) {
+        Controls::Canvas::SetLeft(element, left);
+    }
+    if (Differs(Controls::Canvas::GetTop(element), top)) {
+        Controls::Canvas::SetTop(element, top);
+    }
+}
+
+void SizeTo(FrameworkElement const& element, double width, double height) {
+    if (Differs(element.Width(), width)) {
+        element.Width(width);
+    }
+    if (Differs(element.Height(), height)) {
+        element.Height(height);
+    }
+}
+
+// The page's size: the overlay covers all of it.
+winrt::Windows::Foundation::Size AreaOf(UIElement const& element) {
+    try {
+        if (auto root = element.XamlRoot()) {
+            const auto size = root.Size();
+            if (size.Width > 0.0f && size.Height > 0.0f) {
+                return size;
+            }
+        }
+    } catch (...) {
+        // Before Windows 10 1903.
+    }
+    try {
+        if (auto window = Window::Current()) {
+            const auto bounds = window.Bounds();
+            if (bounds.Width > 0.0f && bounds.Height > 0.0f) {
+                return {bounds.Width, bounds.Height};
+            }
+        }
+    } catch (...) {
+    }
+    try {
+        FrameworkElement top{nullptr};
+        for (DependencyObject current = element; current;
+             current = Media::VisualTreeHelper::GetParent(current)) {
+            if (auto framework = current.try_as<FrameworkElement>()) {
+                top = framework;
+            }
+        }
+        if (top) {
+            return {static_cast<float>(top.ActualWidth()),
+                    static_cast<float>(top.ActualHeight())};
+        }
+    } catch (...) {
+    }
+    return {0.0f, 0.0f};
+}
+
+// The buttons' corners, for their outlines: the Power button's, else the
+// first one's.
+double CornerOf(Strip const& strip) {
+    double corner = -1.0;
+    for (const auto& button : strip.buttons) {
+        for (const auto& element : button.elements) {
+            try {
+                if (auto control = element.try_as<Controls::Control>()) {
+                    if (button.key == L"power" || corner < 0.0) {
+                        corner = control.CornerRadius().TopLeft;
+                    }
+                    break;
+                }
+            } catch (...) {
+                // Before Windows 10 1809: square.
+            }
+        }
+    }
+    return std::max(corner, 0.0);
+}
+
+// Whether the strip is on screen: loaded, and nothing above it hidden.
+bool Showing(UIElement const& element) {
+    try {
+        for (DependencyObject current = element; current;
+             current = Media::VisualTreeHelper::GetParent(current)) {
+            if (auto shown = current.try_as<UIElement>()) {
+                if (shown.Visibility() != Visibility::Visible ||
+                    !(shown.Opacity() > 0.0)) {
+                    return false;
+                }
+            }
+        }
+    } catch (...) {
+        return false;
+    }
+    try {
+        if (auto framework = element.try_as<FrameworkElement>()) {
+            return framework.IsLoaded();
+        }
+    } catch (...) {
+        // Before Windows 10 1809.
+    }
+    return true;
+}
+
+// Above the top row, at its end: what to do, and Done.
+void PlaceBar(Mode& mode, std::vector<Band> const& bands,
+              winrt::Windows::Foundation::Size area) {
+    if (!mode.bar) {
+        return;
+    }
+    mode.bar.Measure({std::numeric_limits<float>::infinity(),
+                      std::numeric_limits<float>::infinity()});
+    const auto size = mode.bar.DesiredSize();
+    double left = area.Width - size.Width - 24.0;
+    double top = area.Height - size.Height - 120.0;
+    const Band* first = nullptr;
+    double start = std::numeric_limits<double>::infinity();
+    double end = -start;
+    for (const auto& band : bands) {
+        if (!band.any) {
+            continue;
+        }
+        if (!first) {
+            first = &band;
+        }
+        start = std::min(start, band.left);
+        end = std::max(end, band.right);
+    }
+    if (first) {
+        top = first->top - (first->bottom - first->top) - 16.0 - size.Height;
+        left = RightToLeft(mode.strip) ? start : end - size.Width;
+    }
+    left = std::clamp(left, 8.0, std::max(8.0, area.Width - size.Width - 8.0));
+    top = std::max(top, 8.0);
+    PutAt(mode.bar, left, top);
+}
+
+// The outlines where the buttons are now (the strip may have been injected
+// again, and rows move).
+void Layout(Mode& mode) {
+    if (!mode.surface) {
+        return;
+    }
+    if (auto owner = mode.owner.get()) {
+        Strip strip;
+        if (mode.host.read && mode.host.read(owner, &strip) && strip.grid) {
+            mode.strip = std::move(strip);
+            mode.seen = GetTickCount64();
+        }
+    }
+    if (mode.dragging) {
+        return;
+    }
+    mode.places = PlacesOf(mode.strip);
+    const auto area =
+        AreaOf(mode.strip.grid ? UIElement(mode.strip.grid)
+                               : UIElement(mode.surface));
+    if (area.Width > 0.0f && area.Height > 0.0f) {
+        SizeTo(mode.surface, area.Width, area.Height);
+    }
+    auto children = mode.surface.Children();
+    while (mode.outlines.size() < mode.places.size()) {
+        Shapes::Rectangle outline;
+        outline.Style(mode.outlineStyle);
+        Media::DoubleCollection dash;
+        dash.Append(2.0);
+        dash.Append(2.0);
+        outline.StrokeDashArray(dash);
+        children.Append(outline);
+        mode.outlines.push_back(outline);
+    }
+    while (mode.outlines.size() > mode.places.size()) {
+        uint32_t index = 0;
+        if (children.IndexOf(mode.outlines.back(), index)) {
+            children.RemoveAt(index);
+        }
+        mode.outlines.pop_back();
+    }
+    const double corner = CornerOf(mode.strip);
+    for (size_t i = 0; i < mode.places.size(); ++i) {
+        auto& outline = mode.outlines[i];
+        const auto& bounds = mode.places[i].bounds;
+        PutAt(outline, bounds.X, bounds.Y);
+        SizeTo(outline, bounds.Width, bounds.Height);
+        if (outline.RadiusX() != corner) {
+            outline.RadiusX(corner);
+            outline.RadiusY(corner);
+        }
+    }
+    PlaceBar(mode, BandsOf(mode.strip, mode.places), area);
+}
+
+// What a press at `point` hit.
+enum class Pressed { Button, Bar, Beside };
+
+Pressed Press(Mode& mode, Point point, uint32_t pointer, bool touch) {
+    try {
+        if (mode.bar) {
+            const Rect bar{
+                static_cast<float>(Controls::Canvas::GetLeft(mode.bar)),
+                static_cast<float>(Controls::Canvas::GetTop(mode.bar)),
+                static_cast<float>(mode.bar.ActualWidth()),
+                static_cast<float>(mode.bar.ActualHeight())};
+            if (Contains(bar, point)) {
+                return Pressed::Bar;
+            }
+        }
+    } catch (...) {
+    }
+    for (const auto& place : mode.places) {
+        if (Contains(place.bounds, point)) {
+            mode.down = true;
+            mode.dragging = false;
+            mode.pointer = pointer;
+            mode.button = place.button;
+            mode.start = point;
+            mode.offset = {point.X - place.bounds.X, point.Y - place.bounds.Y};
+            // Fingers wobble more than mice and pens.
+            mode.threshold = touch ? 8.0 : 4.0;
+            return Pressed::Button;
+        }
+    }
+    return Pressed::Beside;
+}
+
+// A picture of the dragged button: of its template's root, as the button's
+// own RenderTransform (the rows') would move it out of the picture.
+void TakePicture(Mode& mode) {
+    if (!mode.picture || mode.button >= mode.strip.buttons.size()) {
+        return;
+    }
+    try {
+        for (const auto& element : mode.strip.buttons[mode.button].elements) {
+            if (!element || element.Visibility() != Visibility::Visible ||
+                !(element.ActualWidth() > 0.0)) {
+                continue;
+            }
+            UIElement source = element;
+            if (Media::VisualTreeHelper::GetChildrenCount(element) > 0) {
+                if (auto child = Media::VisualTreeHelper::GetChild(element, 0)
+                                     .try_as<UIElement>()) {
+                    source = child;
+                }
+            }
+            Media::Imaging::RenderTargetBitmap bitmap;
+            // Shown once rendered; nothing of the mod waits for it.
+            bitmap.RenderAsync(source);
+            mode.picture.Source(bitmap);
+            return;
+        }
+    } catch (...) {
+    }
+}
+
+void BeginDrag(Mode& mode) {
+    const auto* place = PlaceOf(mode.places, mode.button);
+    if (!place) {
+        mode.down = false;
+        return;
+    }
+    mode.dragging = true;
+    TakePicture(mode);
+    SizeTo(mode.ghost, place->bounds.Width, place->bounds.Height);
+    mode.ghost.Visibility(Visibility::Visible);
+    for (size_t i = 0; i < mode.places.size() && i < mode.outlines.size();
+         ++i) {
+        if (mode.places[i].button == mode.button) {
+            mode.outlines[i].Style(mode.movingStyle);
+        }
+    }
+}
+
+void Move(Mode& mode, Point point) {
+    if (!mode.down) {
+        return;
+    }
+    if (!mode.dragging) {
+        const double x = point.X - mode.start.X;
+        const double y = point.Y - mode.start.Y;
+        if (std::sqrt(x * x + y * y) < mode.threshold) {
+            return;
+        }
+        BeginDrag(mode);
+        if (!mode.dragging) {
+            return;
+        }
+    }
+    const auto* place = PlaceOf(mode.places, mode.button);
+    if (!place) {
+        return;
+    }
+    const double left = point.X - mode.offset.X;
+    const double top = point.Y - mode.offset.Y;
+    PutAt(mode.ghost, left, top);
+    const Point centre{static_cast<float>(left + place->bounds.Width / 2.0),
+                       static_cast<float>(top + place->bounds.Height / 2.0)};
+    mode.target = Locate(mode.strip, mode.places, mode.button, centre);
+    const auto caret =
+        CaretOf(mode.strip, mode.places, mode.button, mode.target);
+    if (caret.Width > 0.0f && caret.Height > 0.0f) {
+        PutAt(mode.caret, caret.X, caret.Y);
+        SizeTo(mode.caret, caret.Width, caret.Height);
+        mode.caret.Visibility(Visibility::Visible);
+    } else {
+        mode.caret.Visibility(Visibility::Collapsed);
+    }
+}
+
+void EndDrag(Mode& mode) {
+    mode.down = false;
+    mode.dragging = false;
+    try {
+        if (mode.ghost) {
+            mode.ghost.Visibility(Visibility::Collapsed);
+        }
+        if (mode.picture) {
+            mode.picture.Source(nullptr);
+        }
+        if (mode.caret) {
+            mode.caret.Visibility(Visibility::Collapsed);
+        }
+        for (auto& outline : mode.outlines) {
+            if (outline.Style() != mode.outlineStyle) {
+                outline.Style(mode.outlineStyle);
+            }
+        }
+    } catch (...) {
+    }
+}
+
+// The dragged button goes to `target`: the order that makes is kept and the
+// buttons are injected again with it.
+void Drop(Mode& mode, size_t button, Target const& target) {
+    if (button >= mode.strip.buttons.size()) {
+        return;
+    }
+    std::vector<std::wstring> shown;
+    for (const auto& place : mode.places) {
+        shown.push_back(mode.strip.buttons[place.button].key);
+    }
+    const auto key = mode.strip.buttons[button].key;
+    const auto before = RowsOf(mode.strip);
+    const auto after = Moved(before, key, target, shown);
+    if (after == before) {
+        return;
+    }
+    auto owner = mode.owner.get();
+    if (!owner || !mode.host.apply) {
+        return;
+    }
+    const auto order = OrderText(after, mode.strip.tokens);
+    ModLog(L"Rearrange: %s moved; order now %s", key.c_str(), order.c_str());
+    mode.host.apply(owner, order);
+    Layout(mode);
+}
+
+void Release(Mode& mode, Point point) {
+    if (!mode.down) {
+        return;
+    }
+    Move(mode, point);
+    const bool dragged = mode.dragging;
+    const size_t button = mode.button;
+    const Target target = mode.target;
+    EndDrag(mode);
+    if (dragged) {
+        Drop(mode, button, target);
+    }
+}
+
+// Dragging off: the overlay closes and lets go of everything.
+void Close(Mode& mode) {
+    EndDrag(mode);
+    mode.pressedEvent.revoke();
+    mode.movedEvent.revoke();
+    mode.releasedEvent.revoke();
+    mode.lostEvent.revoke();
+    mode.canceledEvent.revoke();
+    mode.rightTappedEvent.revoke();
+    mode.keyEvent.revoke();
+    mode.doneEvent.revoke();
+    mode.renderingEvent.revoke();
+    mode.tickEvent.revoke();
+    try {
+        if (mode.timer) {
+            mode.timer.Stop();
+        }
+    } catch (...) {
+    }
+    try {
+        if (mode.surface) {
+            mode.surface.ReleasePointerCaptures();
+        }
+        if (mode.popup) {
+            mode.popup.IsOpen(false);
+            mode.popup.Child(nullptr);
+        }
+    } catch (...) {
+    }
+    mode.outlines.clear();
+    mode.places.clear();
+    mode.strip = {};
+    mode.timer = nullptr;
+    mode.popup = nullptr;
+    mode.surface = nullptr;
+    mode.caret = nullptr;
+    mode.ghost = nullptr;
+    mode.picture = nullptr;
+    mode.bar = nullptr;
+    mode.done = nullptr;
+    mode.outlineStyle = nullptr;
+    mode.movingStyle = nullptr;
+}
+
+void Stop(std::shared_ptr<Mode> const& mode) {
+    if (!mode) {
+        return;
+    }
+    AcquireSRWLockExclusive(&g_lock);
+    g_modes.erase(std::remove(g_modes.begin(), g_modes.end(), mode),
+                  g_modes.end());
+    ReleaseSRWLockExclusive(&g_lock);
+    Close(*mode);
+    ModLog(L"Rearrange: dragging off");
+}
+
+// Still worth showing: the SystemProvider is there and its strip on screen.
+// While the buttons are injected again the strip is briefly not there.
+bool Alive(Mode& mode) {
+    auto owner = mode.owner.get();
+    if (!owner) {
+        return false;
+    }
+    Strip strip;
+    if (!mode.host.read || !mode.host.read(owner, &strip) || !strip.grid) {
+        return GetTickCount64() - mode.seen < 2000;
+    }
+    mode.seen = GetTickCount64();
+    return Showing(strip.grid);
+}
+
+void ShowMenu(Controls::UserControl const& owner, UIElement const& target,
+              Point const* at, Host const& host);
+
+void OnPressed(std::shared_ptr<Mode> const& mode,
+               Input::PointerRoutedEventArgs const& args) {
+    const auto pointer = args.Pointer();
+    const auto point = args.GetCurrentPoint(mode->surface);
+    const bool mouse =
+        pointer.PointerDeviceType() ==
+        winrt::Windows::Devices::Input::PointerDeviceType::Mouse;
+    if (mouse && !point.Properties().IsLeftButtonPressed()) {
+        // The right button's menu comes with RightTapped.
+        return;
+    }
+    switch (Press(*mode, point.Position(), pointer.PointerId(), !mouse)) {
+        case Pressed::Button:
+            mode->surface.CapturePointer(pointer);
+            args.Handled(true);
+            break;
+        case Pressed::Beside:
+            // A click beside the buttons turns dragging off, as a click
+            // beside a menu closes it.
+            args.Handled(true);
+            Stop(mode);
+            break;
+        case Pressed::Bar:
+            break;
+    }
+}
+
+bool Start(Controls::UserControl const& owner, Host const& host) {
+    if (Find(owner)) {
+        return true;
+    }
+    auto mode = std::make_shared<Mode>();
+    mode->threadId = GetCurrentThreadId();
+    mode->self = mode;
+    mode->owner = winrt::make_weak(owner);
+    mode->host = host;
+    if (!host.read || !host.read(owner, &mode->strip) || !mode->strip.grid) {
+        ModLog(L"Rearrange: the buttons aren't there");
+        return false;
+    }
+    mode->seen = GetTickCount64();
+    std::weak_ptr<Mode> weak = mode;
+    try {
+        mode->surface = winrt::Windows::UI::Xaml::Markup::XamlReader::Load(
+                            kOverlay)
+                            .as<Controls::Canvas>();
+        auto resources = mode->surface.Resources();
+        mode->outlineStyle =
+            resources.Lookup(winrt::box_value(L"Outline")).as<Style>();
+        mode->movingStyle =
+            resources.Lookup(winrt::box_value(L"Moving")).as<Style>();
+        mode->caret = mode->surface.FindName(L"Caret").as<Shapes::Rectangle>();
+        mode->ghost = mode->surface.FindName(L"Ghost").as<Controls::Border>();
+        mode->picture =
+            mode->surface.FindName(L"Picture").as<Controls::Image>();
+        mode->bar = mode->surface.FindName(L"Bar").as<FrameworkElement>();
+        mode->done = mode->surface.FindName(L"Done").as<Controls::Button>();
+        mode->popup = Controls::Primitives::Popup();
+        mode->popup.Child(mode->surface);
+        try {
+            mode->popup.XamlRoot(mode->strip.grid.XamlRoot());
+        } catch (...) {
+            // Before Windows 10 1903 the window's own.
+        }
+
+        mode->pressedEvent = mode->surface.PointerPressed(
+            winrt::auto_revoke, [weak](auto const&, auto const& args) {
+                if (g_unloading.load(std::memory_order_acquire)) {
+                    return;
+                }
+                if (auto mode = weak.lock()) {
+                    try {
+                        OnPressed(mode, args);
+                    } catch (...) {
+                    }
+                }
+            });
+        mode->movedEvent = mode->surface.PointerMoved(
+            winrt::auto_revoke, [weak](auto const&, auto const& args) {
+                if (g_unloading.load(std::memory_order_acquire)) {
+                    return;
+                }
+                auto mode = weak.lock();
+                if (!mode || !mode->down ||
+                    args.Pointer().PointerId() != mode->pointer) {
+                    return;
+                }
+                try {
+                    Move(*mode,
+                         args.GetCurrentPoint(mode->surface).Position());
+                    args.Handled(true);
+                } catch (...) {
+                }
+            });
+        mode->releasedEvent = mode->surface.PointerReleased(
+            winrt::auto_revoke, [weak](auto const&, auto const& args) {
+                if (g_unloading.load(std::memory_order_acquire)) {
+                    return;
+                }
+                auto mode = weak.lock();
+                if (!mode || !mode->down ||
+                    args.Pointer().PointerId() != mode->pointer) {
+                    return;
+                }
+                try {
+                    Release(*mode,
+                            args.GetCurrentPoint(mode->surface).Position());
+                    args.Handled(true);
+                    if (mode->surface) {
+                        mode->surface.ReleasePointerCapture(args.Pointer());
+                    }
+                } catch (...) {
+                }
+            });
+        mode->lostEvent = mode->surface.PointerCaptureLost(
+            winrt::auto_revoke, [weak](auto const&, auto const&) {
+                if (auto mode = weak.lock()) {
+                    EndDrag(*mode);
+                }
+            });
+        mode->canceledEvent = mode->surface.PointerCanceled(
+            winrt::auto_revoke, [weak](auto const&, auto const&) {
+                if (auto mode = weak.lock()) {
+                    EndDrag(*mode);
+                }
+            });
+        mode->rightTappedEvent = mode->surface.RightTapped(
+            winrt::auto_revoke, [weak](auto const&, auto const& args) {
+                if (g_unloading.load(std::memory_order_acquire)) {
+                    return;
+                }
+                auto mode = weak.lock();
+                auto owner = mode ? mode->owner.get() : nullptr;
+                if (!owner) {
+                    return;
+                }
+                try {
+                    EndDrag(*mode);
+                    mode->surface.ReleasePointerCaptures();
+                    const auto point = args.GetPosition(mode->surface);
+                    ShowMenu(owner, mode->surface, &point, mode->host);
+                    args.Handled(true);
+                } catch (...) {
+                }
+            });
+        mode->keyEvent = mode->surface.KeyDown(
+            winrt::auto_revoke, [weak](auto const&, auto const& args) {
+                if (g_unloading.load(std::memory_order_acquire) ||
+                    args.Key() != winrt::Windows::System::VirtualKey::Escape) {
+                    return;
+                }
+                auto mode = weak.lock();
+                if (!mode) {
+                    return;
+                }
+                args.Handled(true);
+                try {
+                    if (mode->down) {
+                        // Esc lets go of a drag first.
+                        EndDrag(*mode);
+                        mode->surface.ReleasePointerCaptures();
+                    } else {
+                        Stop(mode);
+                    }
+                } catch (...) {
+                }
+            });
+        mode->doneEvent = mode->done.Click(
+            winrt::auto_revoke, [weak](auto const&, auto const&) {
+                if (auto mode = weak.lock()) {
+                    Stop(mode);
+                }
+            });
+
+        mode->popup.IsOpen(true);
+    } catch (winrt::hresult_error const& error) {
+        ModLog(L"Rearrange: couldn't show the outlines 0x%08X %s",
+               static_cast<unsigned>(error.code().value),
+               error.message().c_str());
+        Close(*mode);
+        return false;
+    } catch (...) {
+        ModLog(L"Rearrange: couldn't show the outlines");
+        Close(*mode);
+        return false;
+    }
+
+    AcquireSRWLockExclusive(&g_lock);
+    g_modes.push_back(mode);
+    ReleaseSRWLockExclusive(&g_lock);
+    try {
+        Layout(*mode);
+        mode->done.Focus(FocusState::Programmatic);
+        mode->renderingEvent = Media::CompositionTarget::Rendering(
+            winrt::auto_revoke, [weak](auto const&, auto const&) {
+                if (g_unloading.load(std::memory_order_acquire)) {
+                    return;
+                }
+                if (auto mode = weak.lock()) {
+                    try {
+                        Layout(*mode);
+                    } catch (...) {
+                    }
+                }
+            });
+        mode->timer = DispatcherTimer();
+        mode->timer.Interval(std::chrono::milliseconds(500));
+        mode->tickEvent = mode->timer.Tick(
+            winrt::auto_revoke, [weak](auto const&, auto const&) {
+                if (g_unloading.load(std::memory_order_acquire)) {
+                    return;
+                }
+                auto mode = weak.lock();
+                if (mode && !Alive(*mode)) {
+                    Stop(mode);
+                }
+            });
+        mode->timer.Start();
+    } catch (...) {
+    }
+    ModLog(L"Rearrange: dragging on, %u buttons outlined",
+           static_cast<unsigned>(mode->places.size()));
+    return true;
+}
+
+void CloseMenus(DWORD threadId) {
+    std::vector<std::shared_ptr<Menu>> menus;
+    AcquireSRWLockExclusive(&g_lock);
+    for (auto it = g_menus.begin(); it != g_menus.end();) {
+        if ((*it)->threadId == threadId) {
+            menus.push_back(*it);
+            it = g_menus.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+    for (const auto& menu : menus) {
+        menu->toggleEvent.revoke();
+        menu->resetEvent.revoke();
+        try {
+            if (menu->flyout) {
+                menu->flyout.Hide();
+            }
+        } catch (...) {
+        }
+        menu->flyout = nullptr;
+    }
+}
+
+// The menu looks like Windows' own Power menu where that one is at hand.
+void LikePowerMenu(Controls::UserControl const& owner,
+                   Controls::MenuFlyout const& flyout) {
+    try {
+        auto content = owner.Content().try_as<FrameworkElement>();
+        auto power =
+            content ? content.FindName(L"PowerOptions").try_as<Controls::Button>()
+                    : nullptr;
+        auto menu = power ? power.Flyout().try_as<Controls::MenuFlyout>()
+                          : nullptr;
+        if (menu) {
+            if (auto style = menu.MenuFlyoutPresenterStyle()) {
+                flyout.MenuFlyoutPresenterStyle(style);
+            }
+        }
+    } catch (...) {
+    }
+}
+
+void ShowMenu(Controls::UserControl const& owner, UIElement const& target,
+              Point const* at, Host const& host) {
+    const DWORD threadId = GetCurrentThreadId();
+    CloseMenus(threadId);
+    try {
+        auto menu = std::make_shared<Menu>();
+        menu->threadId = threadId;
+        Controls::MenuFlyout flyout;
+        LikePowerMenu(owner, flyout);
+        Controls::ToggleMenuFlyoutItem toggle;
+        toggle.Text(L"Drag to rearrange");
+        toggle.IsChecked(Find(owner) != nullptr);
+        Controls::MenuFlyoutItem reset;
+        reset.Text(L"Reset order");
+        reset.IsEnabled(host.arranged && host.arranged());
+        flyout.Items().Append(toggle);
+        flyout.Items().Append(reset);
+        auto weakOwner = winrt::make_weak(owner);
+        menu->toggleEvent = toggle.Click(
+            winrt::auto_revoke, [weakOwner, host](auto const&, auto const&) {
+                if (g_unloading.load(std::memory_order_acquire)) {
+                    return;
+                }
+                auto owner = weakOwner.get();
+                if (!owner) {
+                    return;
+                }
+                if (auto mode = Find(owner)) {
+                    Stop(mode);
+                } else {
+                    Start(owner, host);
+                }
+            });
+        menu->resetEvent = reset.Click(
+            winrt::auto_revoke, [weakOwner, host](auto const&, auto const&) {
+                if (g_unloading.load(std::memory_order_acquire)) {
+                    return;
+                }
+                auto owner = weakOwner.get();
+                if (!owner || !host.reset) {
+                    return;
+                }
+                host.reset(owner);
+                if (auto mode = Find(owner)) {
+                    Layout(*mode);
+                }
+            });
+        menu->flyout = flyout;
+        AcquireSRWLockExclusive(&g_lock);
+        g_menus.push_back(menu);
+        ReleaseSRWLockExclusive(&g_lock);
+        bool shown = false;
+        if (at) {
+            try {
+                flyout.ShowAt(target, *at);
+                shown = true;
+            } catch (...) {
+            }
+        }
+        if (!shown) {
+            if (auto element = target.try_as<FrameworkElement>()) {
+                flyout.ShowAt(element);
+            }
+        }
+    } catch (winrt::hresult_error const& error) {
+        ModLog(L"Rearrange: couldn't show the menu 0x%08X %s",
+               static_cast<unsigned>(error.code().value),
+               error.message().c_str());
+    } catch (...) {
+        ModLog(L"Rearrange: couldn't show the menu");
+    }
+}
+
+// Hot unload: no overlay, menu or handler of the mod stays behind.
+void CleanupOnUiThread() {
+    const DWORD threadId = GetCurrentThreadId();
+    std::vector<std::shared_ptr<Mode>> modes;
+    AcquireSRWLockExclusive(&g_lock);
+    for (auto it = g_modes.begin(); it != g_modes.end();) {
+        if ((*it)->threadId == threadId) {
+            modes.push_back(*it);
+            it = g_modes.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+    for (const auto& mode : modes) {
+        Close(*mode);
+    }
+    CloseMenus(threadId);
+}
+
+std::vector<DWORD> SnapshotThreads() {
+    std::vector<DWORD> threads;
+    AcquireSRWLockShared(&g_lock);
+    for (const auto& mode : g_modes) {
+        threads.push_back(mode->threadId);
+    }
+    for (const auto& menu : g_menus) {
+        threads.push_back(menu->threadId);
+    }
+    ReleaseSRWLockShared(&g_lock);
+    std::sort(threads.begin(), threads.end());
+    threads.erase(std::unique(threads.begin(), threads.end()), threads.end());
+    return threads;
+}
+// [rearrange-xaml end]
+}  // namespace Rearrange
+
 using OnLoaded_t = void(*)(void* pThis, void* sender, void* args);
 OnLoaded_t g_OnLoaded_Original = nullptr;
 
@@ -12257,6 +13610,14 @@ struct InjectionSession {
     std::shared_ptr<StripRows::Layout> rowsLayout;
     event_token rowsLayoutToken{};
     bool rowsLayoutAttached = false;
+    // Rearranging on screen: the order the strip was made from, its buttons
+    // in that order, and the menu on the strip Grid (ContextRequested, or
+    // RightTapped before Windows 10 1607).
+    std::vector<std::wstring> orderTokens;
+    std::vector<Rearrange::Button> orderButtons;
+    event_token contextToken{};
+    bool contextAttached = false;
+    bool contextByRightTap = false;
     event_token diagnosticsLayoutToken{};
     bool diagnosticsLayoutAttached = false;
     event_token ownerUnloadedToken{};
@@ -13681,6 +15042,17 @@ void CleanupInjectionSession(
         }
         session->rowsLayoutAttached = false;
     }
+    if (grid && session->contextAttached) {
+        try {
+            if (session->contextByRightTap) {
+                grid.RightTapped(session->contextToken);
+            } else {
+                grid.ContextRequested(session->contextToken);
+            }
+        } catch (...) {
+        }
+        session->contextAttached = false;
+    }
 
     session->active.store(false, std::memory_order_release);
     StopVolumeMonitor(session->volumeState);
@@ -13838,6 +15210,7 @@ void CleanupInjectionSession(
     }
 
     session->rowsLayout.reset();
+    session->orderButtons.clear();
     session->batteryButton = nullptr;
     session->volumeButton = nullptr;
     session->clockButton = nullptr;
@@ -13886,6 +15259,143 @@ void RetireInactiveInjectionSessionsOnThread(
         ModLog(L"Retiring stale inactive SystemProvider session on XAML thread=%lu owner=%p",
                threadId, session->ownerIdentity);
         CleanupInjectionSession(session, false, false);
+    }
+}
+
+// Rearranging on screen (buttons.rearrange): a SystemProvider's strip as
+// its injection session has it, and what a drop or "Reset order" does.
+bool ReadStripForRearrange(Controls::UserControl const& owner,
+                           Rearrange::Strip* strip) {
+    if (!strip || !owner) {
+        return false;
+    }
+    auto session = FindInjectionSessionForOwner(
+        reinterpret_cast<void*>(winrt::get_abi(owner)));
+    if (!session || !session->active.load(std::memory_order_acquire)) {
+        return false;
+    }
+    auto grid = session->grid.get();
+    if (!grid) {
+        return false;
+    }
+    strip->grid = grid;
+    strip->buttons = session->orderButtons;
+    strip->tokens = session->orderTokens;
+    strip->rowOf.assign(strip->buttons.size(), 0);
+    const auto& layout = session->rowsLayout;
+    if (layout && layout->rows &&
+        layout->shownRows.size() == strip->buttons.size()) {
+        // StripRows counts from the bottom row; here the top one is 0.
+        size_t top = 0;
+        for (size_t row : layout->shownRows) {
+            top = std::max(top, row);
+        }
+        for (size_t i = 0; i < strip->buttons.size(); ++i) {
+            strip->rowOf[i] = top - layout->shownRows[i];
+        }
+    }
+    return true;
+}
+
+// The buttons once more, in the order that applies now.
+void ReinjectButtons(Controls::UserControl const& owner) {
+    void* const identity = reinterpret_cast<void*>(winrt::get_abi(owner));
+    if (auto session = FindInjectionSessionForOwner(identity)) {
+        CleanupInjectionSession(session, true, false);
+    }
+    InjectVisual(identity, true);
+}
+
+void ApplyRearrangedOrder(Controls::UserControl const& owner,
+                          std::wstring const& order) {
+    ArrangedOrder::Save(order);
+    ModLog(L"Bottom-right buttons rearranged on screen: %s", order.c_str());
+    ReinjectButtons(owner);
+}
+
+void ResetRearrangedOrder(Controls::UserControl const& owner) {
+    ArrangedOrder::Reset();
+    ModLog(L"Bottom-right buttons: the order dragged on screen is reset; the Order setting applies");
+    ReinjectButtons(owner);
+}
+
+bool HasRearrangedOrder() {
+    return !ArrangedOrder::Current().empty();
+}
+
+Rearrange::Host RearrangeHost() {
+    Rearrange::Host host;
+    host.read = ReadStripForRearrange;
+    host.apply = ApplyRearrangedOrder;
+    host.reset = ResetRearrangedOrder;
+    host.arranged = HasRearrangedOrder;
+    return host;
+}
+
+// The menu of the buttons: right-click, press and hold, or the menu key.
+void AttachRearrangeMenu(std::shared_ptr<InjectionSession> const& session,
+                         Controls::UserControl const& owner,
+                         Controls::Grid const& grid) {
+    auto weakOwner = winrt::make_weak(owner);
+    try {
+        session->contextToken = grid.ContextRequested(
+            [weakOwner](UIElement const& sender,
+                        Input::ContextRequestedEventArgs const& args) {
+                if (g_unloading.load(std::memory_order_acquire)) {
+                    return;
+                }
+                auto owner = weakOwner.get();
+                if (!owner) {
+                    return;
+                }
+                try {
+                    UIElement target = sender;
+                    if (auto source =
+                            args.OriginalSource().try_as<UIElement>()) {
+                        target = source;
+                    }
+                    winrt::Windows::Foundation::Point point{};
+                    const bool at = args.TryGetPosition(target, point);
+                    Rearrange::ShowMenu(owner, target, at ? &point : nullptr,
+                                        RearrangeHost());
+                    args.Handled(true);
+                } catch (...) {
+                }
+            });
+        session->contextAttached = true;
+        session->contextByRightTap = false;
+        return;
+    } catch (...) {
+    }
+    // Before Windows 10 1607: right-click and press and hold.
+    try {
+        session->contextToken = grid.RightTapped(
+            [weakOwner](auto const& sender,
+                        Input::RightTappedRoutedEventArgs const& args) {
+                if (g_unloading.load(std::memory_order_acquire)) {
+                    return;
+                }
+                auto owner = weakOwner.get();
+                if (!owner) {
+                    return;
+                }
+                try {
+                    UIElement target = sender.template as<UIElement>();
+                    if (auto source =
+                            args.OriginalSource().try_as<UIElement>()) {
+                        target = source;
+                    }
+                    const auto point = args.GetPosition(target);
+                    Rearrange::ShowMenu(owner, target, &point,
+                                        RearrangeHost());
+                    args.Handled(true);
+                } catch (...) {
+                }
+            });
+        session->contextAttached = true;
+        session->contextByRightTap = true;
+    } catch (...) {
+        ModLog(L"Couldn't attach the buttons' menu for rearranging them");
     }
 }
 
@@ -15035,7 +16545,15 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
             allGroups.push_back(std::move(backGroup));
         }
 
-        auto requestedOrder = ParseButtonOrderSetting(GetButtonOrderSetting());
+        // The order dragged on screen, while it was made from the Order
+        // setting as it is now; else the setting.
+        std::wstring orderText = ArrangedOrder::Current();
+        if (orderText.empty()) {
+            orderText = GetButtonOrderSetting();
+        } else {
+            ModLog(L"Button order dragged on screen: %s", orderText.c_str());
+        }
+        auto requestedOrder = ParseButtonOrderSetting(orderText);
         // An order that was saved before the Back button existed doesn't name
         // it. It belongs in front then.
         if (showBack &&
@@ -15331,6 +16849,25 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
                     });
                 session->rowsLayoutAttached = true;
             }
+        }
+
+        // For rearranging on screen: the order as it was asked for and the
+        // buttons as they came out of it.
+        session->orderTokens = requestedOrder;
+        session->orderButtons.clear();
+        for (size_t slot = 0; slot < orderedIndices.size(); ++slot) {
+            const auto& group = allGroups[orderedIndices[slot]];
+            Rearrange::Button button;
+            button.key = group.key;
+            for (const auto& element : group.elements) {
+                if (element) {
+                    button.elements.push_back(element);
+                }
+            }
+            session->orderButtons.push_back(std::move(button));
+        }
+        if (g_rearrangeButtons.load(std::memory_order_relaxed)) {
+            AttachRearrangeMenu(session, userControl, parentGrid);
         }
 
         // IME/Input are native UserControl containers that normally sit at the
@@ -16108,6 +17645,7 @@ void HotCleanupOnUiThread() {
 
     StopOutstandingXamlCaptureWaitOnUiThread();
     DetachLayoutRetriesOnCurrentThread();
+    Rearrange::CleanupOnUiThread();
     CleanupInjectionSessionsOnCurrentThread(true);
     SweepOrphanInjectedVisualsOnCurrentXamlThread();
     LockScreen::CleanupOnUiThread();
@@ -16254,6 +17792,9 @@ std::vector<HotCleanupTarget> CollectHotCleanupTargets() {
         AddHotCleanupTarget(&targets, threadId, nullptr, true);
     }
     for (DWORD threadId : TouchKeyboard::SnapshotThreads()) {
+        AddHotCleanupTarget(&targets, threadId, nullptr, true);
+    }
+    for (DWORD threadId : Rearrange::SnapshotThreads()) {
         AddHotCleanupTarget(&targets, threadId, nullptr, true);
     }
     if (DWORD captureThreadId = GetOutstandingXamlCaptureThreadId()) {
