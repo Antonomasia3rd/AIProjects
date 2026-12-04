@@ -5,9 +5,9 @@ Windhawk manages their settings, loading and compilation; these sources remain
 under `legacy/` rather than the shared AIProjects application runtime.
 
 LogonUI Tweaks' candidate notes, build script and inert tests live in
-[LogonUITweaksResources](LogonUITweaksResources/LogonUiTweaksCandidate.md); its
-inherited XAML lifetime issue and the native Back restoration remain open, and
-they are separate from `TestWindhawkMods.cmd`.
+[LogonUITweaksResources](LogonUITweaksResources/LogonUiTweaksCandidate.md),
+separate from `TestWindhawkMods.cmd`. Its inherited XAML lifetime issue remains
+open; the native Back has since been restored (review entry L6).
 
 The catalog below lists the **22 top-level mod sources** (22 distinct IDs);
 `LockScreenWin10` adds 5 variant sources and one more ID. Names, versions and

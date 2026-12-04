@@ -4,7 +4,7 @@ param(
     [string]$OutputDirectory
 )
 $ErrorActionPreference = 'Stop'
-$source = Join-Path $PSScriptRoot 'local@logonui-tweaks.wh.cpp'
+$source = Join-Path $PSScriptRoot '..\local@logonui-tweaks.wh.cpp'
 $compiler = Join-Path $Windhawk 'Compiler\bin\clang++.exe'
 $engine = Get-ChildItem -LiteralPath (Join-Path $Windhawk 'Engine') -Directory |
     Where-Object { $_.Name -match '^\d+\.\d+\.\d+$' } |
@@ -15,7 +15,7 @@ foreach ($inputPath in @($source, $compiler, $importLibrary)) {
     if (-not (Test-Path -LiteralPath $inputPath -PathType Leaf)) { throw "Missing input: $inputPath" }
 }
 if (-not $OutputDirectory) {
-    $OutputDirectory = Join-Path $PSScriptRoot '..\..\analysis\logonui-back-2026-10-26\candidate-validation'
+    $OutputDirectory = Join-Path $PSScriptRoot '..\..\..\analysis\logonui-back-2026-10-26\candidate-validation'
 }
 $OutputDirectory = [System.IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
@@ -25,10 +25,20 @@ if (-not $versionMatch.Success) { throw 'Candidate version metadata is missing.'
 $version = $versionMatch.Groups[1].Value
 $before = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
 $output = Join-Path $OutputDirectory "logonui-tweaks-$version-x64-candidate.dll"
+# Windows PowerShell (and PowerShell before 7.3) drops the inner quotes of
+# native arguments unless they are escaped; PowerShell 7.3 and later passes them.
+$escapeQuotes = $PSVersionTable.PSVersion -lt [version]'7.3' -or
+    $PSNativeCommandArgumentPassing -eq 'Legacy'
+function Get-StringMacro([string]$name, [string]$value) {
+    $definition = '-D' + $name + '=L"' + $value + '"'
+    if ($escapeQuotes) { return $definition.Replace('"', '\"') }
+    return $definition
+}
 $arguments = @('-std=c++23', '-O2', '-shared', '-target', 'x86_64-w64-mingw32',
     '-DUNICODE', '-D_UNICODE', '-DWINVER=0x0A00', '-D_WIN32_WINNT=0x0A00',
     '-D_WIN32_IE=0x0A00', '-DNTDDI_VERSION=0x0A000008', '-D__USE_MINGW_ANSI_STDIO=0',
-    '-DWH_MOD', '-DWH_MOD_ID=L"logonui-tweaks"', ('-DWH_MOD_VERSION=L"' + $version + '"'),
+    '-DWH_MOD', (Get-StringMacro 'WH_MOD_ID' 'logonui-tweaks'),
+    (Get-StringMacro 'WH_MOD_VERSION' $version),
     '-include', 'windhawk_api.h', $source, $importLibrary,
     '-ladvapi32', '-lole32', '-loleaut32', '-lruntimeobject', '-lgdi32', '-lwtsapi32',
     '-Wl,--export-all-symbols', '-o', $output)
