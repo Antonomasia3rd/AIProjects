@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.7.0
+// @version         0.7.1
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -20,28 +20,6 @@ Brings parts of Windows 8.1's sign-in and lock screens back to Windows 10 and
 11, and adds controls of its own to them. The settings come in two kinds:
 categories that do what Windows itself does or did, and categories whose name
 says "not Windows behaviour", for extras Windows never had.
-
-## Upgrading to 0.7.0
-
-The settings are grouped anew. Settings that moved have new names in
-Windhawk's storage and start from their defaults once, so set these again if
-you had changed them:
-
-- the hardware button display and its choices (now its own category, on by
-  default);
-- the Back button (on by default), Seconds until the lock screen returns and
-  Other monitors with its colour (now Sign-in and lock screens);
-- Switch user with the list of users (now Sign-in and lock screen extras);
-- what was under Windows-owned system buttons, System strip layout,
-  Percentage label appearance, Precision scrolling and Resource-based icon
-  sources (now Bottom-right buttons);
-- the user list's extras, row layout, detail lines and experiments (now User
-  list extras);
-- the Volume button's UI handoff (now Diagnostics).
-
-`MigrateSettings-0.7.ps1`, next to the mod's source in
-LogonUITweaksResources, copies the earlier values over: run it as
-administrator after the update, then turn the mod off and on once.
 
 ## What it does
 
@@ -92,7 +70,136 @@ with the other PC's name under their names, as older Windows did.
 - **Screenshots**: Print Screen saves the screen as a PNG file.
 
 Diagnostics log what the mod finds, also to a file, which helps because
-LogonUI runs on the secure desktop.
+LogonUI runs on the secure desktop. Screenshots, the log and captures go to
+the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
+
+## Settings in detail
+
+**Hardware button display**
+
+- The camera notice shows on PCs whose camera has no light of its own:
+  `NoPhysicalCameraLED` under `HKLM\SOFTWARE\Microsoft\OEM\Device\Capture`.
+- Dragging the brightness slider sets the current power plan's brightness,
+  as in 8.1.
+- No volume display appears where Windows ignores the volume keys:
+  `EnableLogonHIDControls` under
+  `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Audio` set to 0 (or, on
+  Windows 10 1511, missing).
+- Media controls: LogonUI can't see the user's media apps, so the mod also
+  runs in the user's explorer.exe, which passes them on. They show while the
+  user's session is locked, not on a sign-in screen where no one is signed
+  in. An app with neither title nor artist shows its name, one without album
+  art its logo on its tile colour. Windows 10 1809 or later.
+- Text: Windows 8.1 and 10 write "Autorotate" and "Airplane mode" in 20 pt
+  Segoe UI Light and the volume level in 10 pt; Windows 8 used Segoe UI
+  Semilight and 9 pt.
+- Media controls layout: Windows 8 joins them to the volume, without 8.1's
+  arrow and logo; its title starts 1 pixel and its album art 5 pixels
+  further right.
+
+**Sign-in and lock screens**
+
+- Back: on the sign-in and unlock pages it returns to the lock screen or ends
+  a remote sign-in; where Ctrl+Alt+Del is required it switches users at an
+  unlock instead; on the password change, network sign-in and Ctrl+Alt+Del
+  pages it cancels. It hides when there is nothing to do, as at the unlock of
+  a remote session. Alt+B and the keyboard's Back key work too; its place is
+  set by Bottom-right buttons, Order.
+- Seconds until the lock screen returns is `IdleTimeout` under
+  `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI`.
+  It applies from the next password screen, and Windows ignores it when
+  Ctrl+Alt+Del is required or the lock screen is turned off. Before removing
+  the mod, set it back to 0 and let LogonUI run once more, so Windows'
+  previous value comes back.
+- Other monitors: the Start background colour is, on Windows 10 and 11, the
+  Start menu's colour, a darker shade of the accent colour.
+
+**Sign-in and lock screen extras**
+
+- LogonUI's own lock screen is the one Windows shows after a restart; Windows
+  uses it by itself only when the lock app is missing or fails. The lock
+  screen shown before Windows actually locks stays the lock app.
+- Keep on the lock screen: the lock app has a live LogonUI behind it, where
+  Windows hides everything but the picture. On Windows 10 the lock screen's
+  clock is in the user list's corner, and the lock screen shows its own
+  network and battery icons in the buttons' corner. Not visible when the
+  sign-in screen's background picture is turned off.
+- Password screen transition: Windows enlarges the picture by 2 percent and
+  darkens or blurs it; Instant keeps the result without the animation.
+  Windows 10 1511 and older have none.
+- Touch keyboard: it closes when the box loses focus or you sign in. It goes
+  through Windows' own code for handhelds, found in Windows.UI.Logon's
+  symbols, so the first lock after a Windows update may be too early for it.
+- Switch user: a click does what Windows' own button does, its warning on
+  low-memory PCs included. 8.1's Back led to the list of users when there
+  were others; with this, Back can keep its way to the lock screen.
+
+**Battery, Volume and Clock buttons**
+
+- Brightness scrolling changes every built-in display that supports it.
+- Unmute while scrolling: Windows 10 unmutes when you scroll up while muted
+  and stays muted when you scroll down; Windows 8 never unmutes. The other
+  two are extras.
+- SndVol decides itself what happens when a Volume Mixer is already open.
+- Date and Time runs as SYSTEM, like LogonUI, and can change the system time.
+
+**Bottom-right buttons**
+
+- Order names: back, battery, volume, clock, ime, input, network-signin,
+  disconnect, network, accessibility and power, plus native1, native2 and so
+  on for Windows buttons the mod doesn't know.
+- Windows shows Network sign-in and Disconnect only when a sign-in needs
+  them; the IME mode indicator may stay empty unless the input method has a
+  mode to show.
+- Space before a moved IME or input button: -1 follows Windows' own (8 on
+  Windows 11, 0 on Windows 10 1809).
+- Icon files: Windows 8.1's `BatMeter.dll` (bitmaps 351-366) for the Battery,
+  a `SndVolSSO.dll` or `.mun` with icon groups 120-125 for the Volume; missing
+  groups fall back to the Volume button's Icon setting. Environment variables
+  such as `%ProgramData%` work. LogonUI reads them as resources and never
+  runs them, as SYSTEM: use trusted files in a local folder (a mounted image
+  isn't there at boot).
+
+**User list extras**
+
+- Row layout rule: comma-separated lines, up to 16; `first(a,b,...)` takes the
+  first that has a value. Sources: name, qualified, status, lockedStatus,
+  remoteStatus, nativeStatus, custom, sessionId, connection, wtsState,
+  station, protocol, lockState, vmLoggedIn, vmStatusVisible and
+  vmLogonStatus. name is required and empty lines are skipped; a rule that
+  doesn't parse falls back to `name,status,qualified`. Example:
+  `name,first(lockedStatus,remoteStatus,qualified),custom`. Line order can
+  follow when this LogonUI first saw each line's value.
+- Text for custom, by account: `PC\User|Text` entries separated by
+  semicolons, for example `PC\Alex|Owner;PC\Guest|Guest`.
+- Session details, Full: the state, session number and origin plus the
+  station, protocol, lock state and Windows' own status.
+- Experiments: fewer repeated row repairs spaces out repairs that find
+  nothing to fix (150 or 300 ms instead of 75 ms); sharing row repairs reuses
+  a repair from the last 50 ms where both of LogonUI's copies of the list
+  provably show the same plain rows. The safety refresh adds a timer to
+  Windows' session events.
+
+**Custom scale, Screenshots, Diagnostics**
+
+- Custom scale below Windows' own scale needs two-way click correction,
+  which is experimental; strict compatibility refuses it.
+- The screenshot folder is created when needed. LogonUI runs as SYSTEM, so
+  `%USERPROFILE%` isn't the signed-in user's folder.
+- The log file's and the capture folder must exist. The account-entry probe
+  logs at most 256 changes per account; the comparison of account state logs
+  IsLoggedIn, IsLogonStatusVisible, IsDomainNameVisible and LogonStatus next
+  to the session state and turns the property log on too.
+
+## Upgrading from 0.6
+
+0.7.0 grouped the settings anew. Settings that moved have new names in
+Windhawk's storage and start from their defaults once: the hardware button
+display, Back, Seconds until the lock screen returns, Other monitors, Switch
+user, everything now under Bottom-right buttons and User list extras, and the
+Volume button's UI handoff. `MigrateSettings-0.7.ps1`, next to the mod's
+source in LogonUITweaksResources, copies the earlier values over: run it as
+administrator after the update, then turn the mod off and on once.
 
 ## Compatibility
 
@@ -112,7 +219,7 @@ so in the log; the others keep working. The media controls need Windows 10
 Run on a real LogonUI: Windows 10 1511, 1809 and 22H2 (earlier versions) and
 Windows 11 25H2. The hardware button display with its media controls and
 media keys, Back, Switch user, Custom scale, the touch keyboard and Print
-Screen were confirmed on a real lock screen; what 0.6.0 to 0.7.0 added was
+Screen were confirmed on a real lock screen; what 0.6.0 to 0.7.1 added was
 checked outside LogonUI.
 
 ## Good to know
@@ -121,16 +228,15 @@ checked outside LogonUI.
   already showing.
 - The mod runs in LogonUI, as SYSTEM, and in explorer.exe, where it only
   passes the user's media sessions on to LogonUI.
-- Icon files are read as resources and never run, by LogonUI as SYSTEM: use
-  trusted files in a local folder (a mounted image isn't there at boot).
-- Before removing the mod, set Seconds until the lock screen returns back to 0
-  and let LogonUI run once more, so Windows' previous value comes back.
 - Still open: when the mod is turned off or reloaded while LogonUI runs, its
   cleanup of XAML callbacks relies on a timeout, an issue inherited from the
   original module.
 
 ## Recent changes
 
+- 0.7.1: Switch user with the list of users is on by default; screenshots go
+  to the Public desktop like the log; setting descriptions are short, with
+  the details here.
 - 0.7.0: the settings are grouped by category, with "not Windows behaviour"
   on the categories of extras instead of on each option; the hardware button
   display and Back are on by default; this readme describes the mod instead
@@ -154,55 +260,34 @@ the mod's source in LogonUITweaksResources.
   - enabled: true
     $name: Show the display
     $description: >-
-      When a volume or brightness key or the rotation lock button is pressed,
-      or airplane mode changes, the sign-in and lock screens show Windows 8.1's
-      display for it: the volume or brightness slider, "Autorotate on/off" or
-      "Airplane mode on/off". Windows 10 and 11 still react to these there but
-      show nothing. On PCs whose camera has no light of its own
-      (NoPhysicalCameraLED under HKLM\SOFTWARE\Microsoft\OEM\Device\Capture),
-      "Camera on" and "Camera off" show when a camera starts or stops. Looks,
-      timing, tooltips and dragging are 8.1's, drawn by the mod because Windows
-      10 and 11 no longer have that code; dragging the brightness slider sets
-      the current power plan's brightness, as in 8.1. No volume display appears
-      where Windows ignores the volume keys: when EnableLogonHIDControls under
-      HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Audio is 0, and on Windows
-      10 1511 also when it is missing.
+      Windows 8.1's display for the volume, brightness and media keys, rotation
+      lock, airplane mode and the camera. Windows 10 and 11 show none there.
   - media: true
     $name: Media controls
     $description: >-
-      While an app of the signed-in user plays media, the volume display also
-      shows its title, artist and album art with the previous, play or pause
-      and next buttons, and the media keys show the display and control that
-      app, as in 8.1. While more than one app plays, the arrow on the right
-      switches to the next one. An app with neither title nor artist shows its
-      name, one without album art its logo. For this the mod also runs in the
-      user's explorer.exe, which passes the media sessions on to LogonUI, so
-      they show while the user's session is locked. Windows 10 1809 or later.
+      The playing app's title, art and buttons with the volume, as in 8.1;
+      shown while the user's session is locked (Windows 10 1809 or later).
   - slider: windows81
     $name: Volume slider
     $description: >-
-      Windows 8.1 disables the slider while the sound is muted, and dragging it
-      never mutes or unmutes. Windows 10 keeps it usable while muted: dragging
-      it to 0 mutes, any other level unmutes.
+      Windows 8.1 disables it while muted; Windows 10 keeps it usable, muting
+      at 0 and unmuting above.
     $options:
     - windows81: Windows 8.1
     - windows10: Windows 10
   - text: windows81
     $name: Text
     $description: >-
-      Windows 8.1, like Windows 10, writes "Autorotate" and "Airplane mode" in
-      20 pt Segoe UI Light and the volume level in 10 pt. Windows 8 used Segoe
-      UI Semilight and 9 pt.
+      Windows 8.1 and 10 write the panels in Segoe UI Light; Windows 8 used
+      Segoe UI Semilight and a smaller volume number.
     $options:
     - windows81: Windows 8.1
     - windows8: Windows 8
   - mediaLayout: windows81
     $name: Media controls layout
     $description: >-
-      Windows 8.1 sets the media controls 5 pixels apart from the volume,
-      shows an arrow to switch apps while more than one plays, and an app's
-      logo on its tile colour when it has no album art. Windows 8 joins them to
-      the volume, with no arrow and no logo.
+      Windows 8.1 sets them apart, with an arrow to switch apps and the app's
+      logo without album art; Windows 8 joins them to the volume.
     $options:
     - windows81: Windows 8.1
     - windows8: Windows 8
@@ -212,31 +297,18 @@ the mod's source in LogonUITweaksResources.
   - backButton: true
     $name: Back button of Windows 8.1
     $description: >-
-      Windows 8.1's Back button, among the buttons at the bottom right (its
-      place is set under Bottom-right buttons, Order). On the sign-in and
-      unlock pages it returns to the lock screen or ends a remote sign-in;
-      where Ctrl+Alt+Del is required it switches users at an unlock instead.
-      On the password change, network sign-in and Ctrl+Alt+Del pages it
-      cancels. It hides when there is nothing to do, as at the unlock of a
-      remote session. Alt+B and the keyboard's Back key work too.
+      Among the buttons at the bottom right: back to the lock screen from the
+      password screen, or Cancel where 8.1 cancelled. Alt+B works too.
   - idleSeconds: 0
     $name: Seconds until the lock screen returns
     $description: >-
-      How long the password screen waits without input before the lock screen
-      comes back. 0 leaves Windows' 30 seconds; -1 means never. This is
-      Windows' own IdleTimeout value under
-      HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI,
-      which Windows has no setting for; it applies from the next password
-      screen. Set it back to 0 before removing the mod and let LogonUI run once
-      more, so the previous value comes back. Windows ignores it when
-      Ctrl+Alt+Del is required or the lock screen is turned off.
+      Windows' own IdleTimeout, which has no setting in Windows: 0 keeps its
+      30 seconds, -1 means never. Set 0 before removing the mod.
   - otherMonitors: windows81
     $name: Other monitors
     $description: >-
-      What the monitors other than the main one show while LogonUI is up.
-      Windows 8.1 covered each with its Start background colour, which on
-      Windows 10 and 11 is the Start menu's, a darker shade of the accent
-      colour. Windows 10 and 11 leave them to LogonUI's transparent backdrop.
+      Windows 8.1 covered them with the Start background colour while LogonUI
+      was up; Windows 10 and 11 leave them as they are.
     $options:
     - windows81: Windows 8.1 (Start background colour)
     - windows10: Windows 10 and 11 (left as they are)
@@ -252,22 +324,18 @@ the mod's source in LogonUITweaksResources.
   - enabled: true
     $name: Change the list of users
     $description: >-
-      Lets the mod change the list of users: the status below and the options
-      under User list extras. Off leaves the list to Windows. The mod reads
-      Windows' own list by property name; on a build without one of them it
-      turns this off and names the property in the log.
+      Lets the mod change the list of users, also for User list extras. Off
+      leaves the list to Windows.
   - showStatus: true
     $name: Status of signed-in accounts
     $description: >-
-      A status line under each signed-in account, as older Windows showed:
-      "Signed in", "Locked" or "Signed in remotely from" with the other PC's
-      name.
+      "Signed in", "Locked" or "Signed in remotely from" another PC under each
+      signed-in account, as older Windows showed.
   - statusBehavior: legacy-authui
     $name: Status style
     $description: >-
-      Older Windows works the status out from the sessions themselves. Windows
-      11 keeps Windows 11's own status for local accounts and adds the remote
-      PC's name.
+      Older Windows works the status out from the sessions; Windows 11 keeps
+      its own status and adds the remote PC's name.
     $options:
     - legacy-authui: Older Windows
     - windows11: Windows 11
@@ -277,39 +345,22 @@ the mod's source in LogonUITweaksResources.
   - useLogonUi: false
     $name: LogonUI's own lock screen instead of the lock app
     $description: >-
-      Locking shows the plain lock screen that LogonUI draws itself, the one
-      Windows shows after a restart, without starting the lock app; Windows
-      does that only when the lock app is missing or fails. Spotlight
-      pictures, widgets and notifications belong to the lock app and don't
-      show. The lock screen Windows shows before it actually locks stays the
-      lock app.
+      The plain lock screen Windows shows after a restart, without Spotlight,
+      widgets or notifications, which belong to the lock app.
   - keep:
     - userList: false
       $name: User list
-      $description: >-
-        Account names are then visible before any key is pressed. On Windows
-        10 the lock screen's clock is in the same corner.
     - systemButtons: false
       $name: Buttons at the bottom right
-      $description: >-
-        Network, Ease of Access, Power and this mod's buttons, as the password
-        screen arranges them. The lock screen shows its own network and battery
-        icons in the same corner.
     $name: Keep on the lock screen
     $description: >-
-      The lock app has a live LogonUI behind it, where Windows hides everything
-      but the picture. What is turned on here stays visible there, and on
-      LogonUI's own lock screen, as a picture: a click still opens the password
-      screen. Not on Windows 10 1511 and older, nor when the sign-in screen's
-      background picture is turned off.
+      Shown on the lock screen as a picture; a click still opens the password
+      screen. Not on Windows 10 1511 and older.
   - passwordTransition: windows
     $name: Password screen transition
     $description: >-
-      What happens to the picture when the password screen opens. Windows
-      enlarges it by 2 percent and darkens or blurs it, over half a second.
-      Instant keeps the result without the animation. Picture unchanged leaves
-      it as on the lock screen; text may then be harder to read on a bright
-      picture. Windows 10 1511 and older have no transition.
+      Windows enlarges and darkens or blurs the picture over half a second.
+      Picture unchanged can make text harder to read.
     $options:
     - windows: Windows default
     - instant: Instant
@@ -317,19 +368,13 @@ the mod's source in LogonUITweaksResources.
   - showTouchKeyboard: false
     $name: Touch keyboard with the password box
     $description: >-
-      Opens the touch keyboard when the password or PIN box gets focus and
-      closes it when the box loses focus or you sign in, as Windows does by
-      itself on gaming handhelds, through Windows' own code for it. It needs
-      Windows.UI.Logon's symbols, so the first lock after a Windows update may
-      be too early for it.
-  - switchUser: false
+      Opens the touch keyboard when the password or PIN box gets focus, as
+      Windows does by itself on gaming handhelds.
+  - switchUser: true
     $name: Switch user button with the list of users
     $description: >-
-      Windows 10 and 11 show their Switch user button only while the list of
-      users is hidden. This shows it on the unlock page with the list, so Back
-      can return to the lock screen while this button switches users (8.1's
-      Back led to the list of users when there were others). A click does what
-      Windows' own button does, its warning on low-memory PCs included.
+      Windows shows its Switch user button only while the list is hidden; this
+      shows it with the list, so Back can go to the lock screen.
   $name: Sign-in and lock screen extras (not Windows behaviour)
 
 - battery:
@@ -356,8 +401,8 @@ the mod's source in LogonUITweaksResources.
     - action: adjust
       $name: Scrolling over the button
       $description: >-
-        A mouse wheel or two-finger touchpad scroll over the Battery button
-        changes the brightness of the built-in displays.
+        A mouse wheel or touchpad scroll changes the built-in displays'
+        brightness.
       $options:
       - none: Do nothing
       - adjust: Change brightness
@@ -400,9 +445,6 @@ the mod's source in LogonUITweaksResources.
       - event-driven: Rebuild on power changes while open
     - eventDebounceDelayMs: 500
       $name: Wait before a rebuild (ms)
-      $description: >-
-        How long to wait after a power change before rebuilding the open
-        flyout. It doesn't poll.
     $name: Classic battery flyout
   - advancedPower:
     - action: advanced
@@ -434,10 +476,8 @@ the mod's source in LogonUITweaksResources.
   - clickAction: launch
     $name: Click
     $description: >-
-      SndVol opens with the parameters under SndVol and itself decides what
-      happens when a Volume Mixer is already open. Opening the hardware button
-      display is for PCs without volume or media keys (8.1 showed it only for
-      the keys); with the display turned off, the click opens SndVol.
+      Opening the hardware button display suits PCs without volume keys; with
+      the display turned off, the click opens SndVol.
     $options:
     - launch: Open SndVol
     - display: Open the hardware button display
@@ -451,8 +491,7 @@ the mod's source in LogonUITweaksResources.
     - action: adjust
       $name: Scrolling over the button
       $description: >-
-        A mouse wheel or two-finger touchpad scroll over the Volume button
-        changes the volume.
+        A mouse wheel or touchpad scroll changes the volume.
       $options:
       - none: Do nothing
       - adjust: Change the volume
@@ -460,9 +499,6 @@ the mod's source in LogonUITweaksResources.
       $name: Step per wheel notch (%)
     - unmuteBehavior: increase
       $name: Unmute while scrolling
-      $description: >-
-        Windows 10 unmutes when you scroll up while muted and stays muted when
-        you scroll down. Windows 8 never unmutes.
       $options:
       - increase: When scrolling up (Windows 10)
       - never: Never (Windows 8)
@@ -471,13 +507,11 @@ the mod's source in LogonUITweaksResources.
     - unmuteThresholdSteps: 1
       $name: Steps before unmuting
       $description: >-
-        Scroll steps in that direction before muted sound unmutes; 1 is Windows
-        10's. Changing direction starts the count again.
+        1 is Windows 10's. Changing direction starts the count again.
     - muteAtZero: true
       $name: Mute at 0%
       $description: >-
-        Mutes when scrolling reaches 0%, for devices that still play a little
-        at volume 0.
+        For devices that still play a little at volume 0.
     - reverse: false
       $name: Reverse direction
     $name: Volume scrolling
@@ -497,8 +531,8 @@ the mod's source in LogonUITweaksResources.
   - renderer: automatic
     $name: Icon
     $description: >-
-      Where the Volume icon comes from. Automatic follows the Windows version
-      and falls back to SndVol's own icons.
+      Automatic follows the Windows version and falls back to SndVol's own
+      icons.
     $options:
     - automatic: Automatic (recommended)
     - mdl2: Segoe MDL2 Assets
@@ -555,14 +589,11 @@ the mod's source in LogonUITweaksResources.
     $name: Show seconds
   - showDate: true
     $name: Show the date
-    $description: >-
-      The short date under the time, as on the taskbar.
   - clickAction: flyout
     $name: Click
     $description: >-
-      The classic clock flyout is Windows' own, from timedate.cpl. Date and
-      Time is experimental: LogonUI runs as SYSTEM, and that dialog can change
-      the system time.
+      Date and Time is experimental: LogonUI runs as SYSTEM, and that dialog
+      can change the system time.
     $options:
     - flyout: Open the classic clock flyout
     - timedate: Open Date and Time (experimental)
@@ -607,14 +638,10 @@ the mod's source in LogonUITweaksResources.
   - order: back,battery,volume,clock,ime,input,network-signin,disconnect,network,accessibility,power
     $name: Order (left to right)
     $description: >-
-      Comma-separated: back, battery, volume, clock, ime, input,
-      network-signin, disconnect, network, accessibility and power, plus
-      native1, native2 and so on for Windows buttons the mod doesn't know.
-      Without back, the Back button comes first.
+      Comma-separated button names; the readme lists them. Without back, the
+      Back button comes first.
   - position: native
     $name: Position
-    $description: >-
-      Where the row of buttons sits. Windows default leaves it in place.
     $options:
     - native: Windows default
     - left: Left
@@ -623,18 +650,12 @@ the mod's source in LogonUITweaksResources.
   - windows:
     - imeMode: true
       $name: IME mode indicator
-      $description: >-
-        May stay empty unless the input method has a mode to show.
     - input: true
       $name: Input language (such as ENG)
     - networkSignIn: true
       $name: Network sign-in
-      $description: >-
-        Windows shows it only when a sign-in needs it.
     - disconnect: true
       $name: Disconnect
-      $description: >-
-        Windows shows it only when a sign-in needs it.
     - network: true
       $name: Network
     - accessibility: true
@@ -643,18 +664,15 @@ the mod's source in LogonUITweaksResources.
       $name: Power
     - other: true
       $name: Other Windows buttons
-      $description: >-
-        Windows buttons the mod doesn't recognise.
     - imeInputSpacing: -1
       $name: Space before a moved IME or input button (DIP)
       $description: >-
-        -1 follows Windows' own spacing (8 on Windows 11, 0 on Windows 10
-        1809); 0 to 32 set it.
+        -1 follows Windows' own spacing; 0 to 32 set it.
     - imeModeOffsetX: -4
       $name: IME mode glyph offset (DIP)
       $description: >-
-        Moves the IME mode glyph sideways without moving where it can be
-        clicked; negative is to the left.
+        Moves the glyph sideways, not where it can be clicked; negative is to
+        the left.
     $name: Windows' own buttons
     $description: >-
       Off hides a button; on leaves it to Windows.
@@ -672,8 +690,8 @@ the mod's source in LogonUITweaksResources.
     - stepPercent: 1
       $name: Step (%)
       $description: >-
-        For precision touchpads and high-resolution wheels over the Battery and
-        Volume buttons; ordinary wheel notches use each button's own step.
+        For precision touchpads and high-resolution wheels; ordinary wheel
+        notches use each button's own step.
     - deltaPerStep: 30
       $name: Movement per step
       $description: >-
@@ -683,16 +701,13 @@ the mod's source in LogonUITweaksResources.
     - battery: ''
       $name: Battery icons
       $description: >-
-        Path to a Windows 8.1 BatMeter.dll, whose bitmaps 351-366 then draw the
-        Battery icon. Environment variables such as %ProgramData% work. The
-        file is read as resources, never run, by LogonUI as SYSTEM: use a
-        trusted file in a local folder (a mounted image isn't there at boot).
+        Path to Windows 8.1's BatMeter.dll, read as resources only. Use a
+        trusted file in a local folder.
     - volume: ''
       $name: Volume icons
       $description: >-
-        Path to a SndVolSSO.dll or SndVolSSO.dll.mun with icon groups 120-125,
-        such as Windows 8.1's. Missing groups fall back to the Volume button's
-        Icon setting. Read as resources, never run.
+        Path to a SndVolSSO.dll or .mun with icon groups 120-125, such as
+        Windows 8.1's, read as resources only.
     $name: Icon files
   $name: Bottom-right buttons (not Windows behaviour)
 
@@ -700,32 +715,23 @@ the mod's source in LogonUITweaksResources.
   - liveUpdates: false
     $name: Update the status while the list is shown
     $description: >-
-      Off keeps each account's status as it was when the list appeared, until
-      LogonUI restarts, like older Windows. On updates it whenever a session
-      connects, disconnects, locks, unlocks, signs in or signs out.
+      Off keeps each status as it was when the list appeared, like older
+      Windows; on follows every session change.
   - transientMessages: false
     $name: Windows' passing messages in the account's row
     $description: >-
-      Shows the message Windows displays for a session, such as Welcome,
-      Preparing Windows or Please wait, in that account's row while it lasts.
+      Such as Welcome, Preparing Windows or Please wait, while they last.
   - pendingSessions: false
     $name: Sign-ins without an account yet
     $description: >-
-      Lists sign-ins in progress that have no account yet, local or remote,
-      under the list of users, with Windows' message for them while passing
-      messages are on.
+      Lists sign-ins in progress, local or remote, that have no account yet.
   - qualifiedNames: false
     $name: Always show DOMAIN\User or PC\User
-    $description: >-
-      Shows the full account name under each account, also where Windows
-      hides it.
   - sessionDetails: off
     $name: Session details under signed-in accounts
     $description: >-
-      Summary adds the state (such as Locked or Disconnected), the session
-      number and where it is connected from. Full adds the station, protocol,
-      lock state and Windows' own status. Custom shows the lines chosen under
-      Detail lines.
+      Summary: state, session number and origin. Full adds more; Custom shows
+      the lines chosen under Detail lines.
     $options:
     - off: Off
     - summary: Summary
@@ -752,8 +758,7 @@ the mod's source in LogonUITweaksResources.
       $name: Windows' own status text
     $name: Detail lines
     $description: >-
-      With session details set to Custom. Session lines need a matching
-      session; Windows' lines show for any account.
+      With session details set to Custom.
   - compactRows: false
     $name: Smaller rows for accounts not signed in
   - compactRowHeight: 48
@@ -763,23 +768,13 @@ the mod's source in LogonUITweaksResources.
   - rowLayout:
     - enabled: false
       $name: Lay rows out by the rule below
-      $description: >-
-        Builds each row from the rule below instead of Windows' layout.
-        Windows' own state is still read to match accounts and sessions.
     - lines: 'name,first(lockedStatus,qualified)'
       $name: Rule
       $description: >-
-        Comma-separated lines, up to 16; first(a,b,...) takes the first that
-        has a value. Sources: name, qualified, status, lockedStatus,
-        remoteStatus, nativeStatus, custom, sessionId, connection, wtsState,
-        station, protocol, lockState, vmLoggedIn, vmStatusVisible and
-        vmLogonStatus. name is required and empty lines are skipped; a rule
-        that doesn't parse falls back to name,status,qualified. Example:
-        name,first(lockedStatus,remoteStatus,qualified),custom.
+        Comma-separated lines; first(a,b) takes the first with a value. The
+        readme lists the sources.
     - order: manual
       $name: Line order
-      $description: >-
-        As written, or by when this LogonUI first saw each line's value.
       $options:
       - manual: As written
       - first: Oldest first
@@ -787,31 +782,25 @@ the mod's source in LogonUITweaksResources.
     - customText: ''
       $name: Text for custom
       $description: >-
-        Up to 160 characters. It shows on the sign-in screen for anyone to see.
+        Up to 160 characters, visible to anyone at the sign-in screen.
     - customAccountTexts: ''
       $name: Text for custom, by account
       $description: >-
-        PC\User|Text entries separated by semicolons, for example
-        PC\Alex|Owner;PC\Guest|Guest.
+        PC\User|Text entries separated by semicolons.
     $name: Row layout
   - experiments:
     - repairCoalescing: false
       $name: Fewer repeated row repairs
       $description: >-
-        While rows stay unchanged, spaces out repairs that find nothing to fix
-        (150 or 300 ms instead of 75 ms). Turn it off if rows look stale.
+        Turn it off if rows look stale.
     - rowReuse: false
       $name: Share row repairs between LogonUI's two copies of the list
       $description: >-
-        Where both copies provably show the same rows, reuses a repair made in
-        the last 50 ms; only with plain rows (no live updates, passing
-        messages, row layout or details), and anything unexpected falls back
-        to repairing each. Turn it off if rows look stale.
+        Turn it off if rows look stale.
     - refreshIntervalMs: 0
       $name: Safety refresh (ms)
       $description: >-
-        Updates come from Windows' session events; 1000 to 60000 also refreshes
-        on a timer, 0 never.
+        0 never; 1000 to 60000 also refresh on a timer.
     $name: Experiments
   $name: User list extras (not Windows behaviour)
 
@@ -819,92 +808,65 @@ the mod's source in LogonUITweaksResources.
   - enabled: false
     $name: Custom scale
     $description: >-
-      Scales what LogonUI shows (sign-in, lock and password screens) to the
-      percentage below without changing the display's own scaling, and
-      corrects where clicks land on buttons. This is the LogonUI Custom Scale
-      mod, merged in: turn that mod off first, or this stays off.
+      LogonUI at the scale below, with clicks corrected. The LogonUI Custom
+      Scale mod, merged in: turn that mod off first.
   - percent: 150
     $name: Scale (%)
     $description: >-
-      50 to 500. Below Windows' own scale only with strict compatibility off,
-      which is experimental.
+      50 to 500; below Windows' own scale only with strict compatibility off.
   - inputCoordinateFix: true
     $name: Correct clicks on buttons
-    $description: >-
-      Keeps buttons' click areas in line with their scaled size; without it,
-      clicks near a button's edge can miss it.
   - strictCompatibility: true
     $name: Strict compatibility
     $description: >-
-      Recommended. Refuses scales below Windows' own, which need experimental
-      two-way click correction. The checks of Windows' private code stay on
-      either way.
+      Recommended. Refuses scales below Windows' own.
   - discoverBuilds: true
     $name: Recognize unlisted XAML builds
     $description: >-
-      Recommended. For a Windows.UI.Xaml.dll that isn't in the mod's list of
-      checked builds, look for one of the known implementations, and refuse
-      anything ambiguous or different.
+      Recommended. Looks for a known implementation in unlisted builds and
+      refuses anything unclear.
   $name: Custom scale (not Windows behaviour)
 
 - screenshots:
   - printScreen: false
     $name: Print Screen saves a screenshot
     $description: >-
-      Windows takes no screenshots of LogonUI's screens. With this on, Print
-      Screen there saves the whole screen as a PNG file in the folder below,
-      where anyone who can open that folder can see it.
-  - folder: '%PUBLIC%\Pictures\LogonUI'
+      As a PNG file in the folder below, where anyone who can open that folder
+      can see it.
+  - folder: '%PUBLIC%\Desktop'
     $name: Folder
-    $description: >-
-      Created when needed. Environment variables such as %PUBLIC% work;
-      LogonUI runs as SYSTEM, so %USERPROFILE% isn't the signed-in user's.
   $name: Screenshots (not Windows behaviour)
 
 - diagnostics:
   - windhawkLogging: false
     $name: Log to Windhawk
-    $description: >-
-      Short messages about what the mod found and did, and its errors.
   - fileLogging: false
     $name: Log to a file
     $description: >-
-      Also writes the log to the file below, which can be read although
-      LogonUI runs on the secure desktop. The file grows without limit;
-      delete it now and then.
+      Readable although LogonUI runs on the secure desktop. It grows without
+      limit; delete it now and then.
   - fileLogPath: '%PUBLIC%\Desktop\LogonUITweaks.log'
     $name: Log file
-    $description: >-
-      Environment variables such as %PUBLIC% work; the folder must exist.
   - verbose: false
     $name: Verbose
     $description: >-
-      Large dumps of the buttons and of XAML trees, for reverse engineering.
-      Needs one of the logs above.
+      Large dumps for reverse engineering; needs one of the logs above.
   - vmPropertyProbe: false
     $name: Log changes of Windows' account entries
     $description: >-
-      Logs which properties of Windows' own account entries change (at most
-      256 per account), changing nothing. Logs then contain account names.
+      Logs contain account names then.
   - vmStateCorrelation: false
     $name: Compare Windows' account state with session events
     $description: >-
-      Logs Windows' IsLoggedIn, IsLogonStatusVisible, IsDomainNameVisible and
-      LogonStatus next to the session state at each change, changing nothing;
-      turns the log above on too. Don't leave it on.
+      Don't leave it on.
   - rowIdentityProbe: false
     $name: Compare LogonUI's two copies of the list
     $description: >-
-      Logs whether both copies use the same row objects, changing nothing.
       Turn it off after a short test.
   - xamlCapture: false
     $name: Capture the buttons as pictures
-    $description: >-
-      Saves BMP pictures of the bottom-right buttons for troubleshooting.
   - xamlCaptureDirectory: '%PUBLIC%\Desktop'
     $name: Picture folder
-    $description: >-
-      Environment variables work; the folder must exist.
   - volumeUiHandoff: automatic
     $name: Volume updates reach the screen through
     $options:
@@ -37047,7 +37009,7 @@ BOOL Wh_ModInit() {
         std::memory_order_relaxed);
     PCWSTR screenshotFolder = Wh_GetStringSetting(L"screenshots.folder");
     Screenshots::g_folder = ExpandEnvironmentPathOrDefault(
-        screenshotFolder, L"%PUBLIC%\\Pictures\\LogonUI");
+        screenshotFolder, L"%PUBLIC%\\Desktop");
     Wh_FreeStringSetting(screenshotFolder);
     Screenshots::Start();
     return TRUE;
