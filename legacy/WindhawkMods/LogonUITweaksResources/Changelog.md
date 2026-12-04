@@ -8,6 +8,24 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.7.4
+
+The password screen transition is split by part, after what LogonUI 25H2
+really has (its XAML read off screen, its code from the PDB): Picture zoom
+(LockLogonImageGrid's ScaleTransform, 2 percent), Picture darkening (the
+LogonBackgroundBackdrop layer and the lock screen's ImageMask), Password
+screen fade-in (the grids' opacity) and Picture fades (LockLogonImageChange
+and the other picture storyboards), each Windows default or Instant, zoom
+and darkening also Off (lockScreen.transitions.*; the old
+lockScreen.passwordTransition is no longer read). LogonUX's _ChangeLayout
+plays the reveal only when it comes from LockLayout, and otherwise sets the
+end state as local values (layer 1, mask 0); "Picture unchanged" had changed
+only the reveal, so the picture turned dark once the reveal let go.
+Darkening off now clips the layer to nothing and keeps ImageMask's own
+value at the lock screen's (a property-changed callback puts it back);
+unloading puts both back. Instant picture fades run those storyboards 1000
+times faster. Checked off-screen only (xt3).
+
 ### 0.7.3
 
 Bottom-right buttons that don't fit their place (Picture Password's narrow
