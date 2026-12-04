@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.7.1
+// @version         0.7.2
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -219,7 +219,7 @@ so in the log; the others keep working. The media controls need Windows 10
 Run on a real LogonUI: Windows 10 1511, 1809 and 22H2 (earlier versions) and
 Windows 11 25H2. The hardware button display with its media controls and
 media keys, Back, Switch user, Custom scale, the touch keyboard and Print
-Screen were confirmed on a real lock screen; what 0.6.0 to 0.7.1 added was
+Screen were confirmed on a real lock screen; what 0.6.0 to 0.7.2 added was
 checked outside LogonUI.
 
 ## Good to know
@@ -234,6 +234,8 @@ checked outside LogonUI.
 
 ## Recent changes
 
+- 0.7.2: account pictures stay sharp under Custom scale also when LogonUI
+  asks for them early.
 - 0.7.1: Switch user with the list of users is on by default; screenshots go
   to the Public desktop like the log; setting descriptions are short, with
   the details here.
@@ -32002,6 +32004,8 @@ using LdrLoadDll_t =
         PHANDLE);
 static LdrLoadDll_t LdrLoadDll_Original = nullptr;
 
+static void HookAccountPictureScaleIfLoaded();
+
 static NTSTATUS NTAPI LdrLoadDll_Hook(
     PWSTR pathToFile,
     ULONG flags,
@@ -32028,6 +32032,12 @@ static NTSTATUS NTAPI LdrLoadDll_Hook(
                     L"Failed to apply late Windows.UI.Xaml hook operations.");
             }
         }
+    }
+
+    // LogonUX's account pictures follow the custom scale from its first view
+    // on; the hook thread may only get to it after the first pictures.
+    if (status >= 0) {
+        HookAccountPictureScaleIfLoaded();
     }
 
     return status;
@@ -32194,13 +32204,22 @@ using GetScaleFactorForWindow_t = HRESULT(WINAPI*)(HWND, int*);
 static GetScaleFactorForWindow_t GetScaleFactorForWindow_Original = nullptr;
 static void** g_scaleFactorSlot = nullptr;
 static void* g_scaleFactorSlotValue = nullptr;
+// Taken by the first of the hook thread and LdrLoadDll to hook the import, and
+// never given back while the mod is loaded, so it is hooked at most once.
+static std::atomic<bool> g_accountPictureClaimed{false};
 
+// Decided as QueryScalePercentage decides for XAML, but from the window's own
+// scale, so that a picture asked for before XAML's first query is sized for
+// the custom scale too: one sized for more than it is shown at stays sharp,
+// one sized for less is blurry.
 static HRESULT WINAPI GetScaleFactorForWindow_Hook(HWND window, int* scale) {
     CallGuard guard;
     const HRESULT hr = GetScaleFactorForWindow_Original(window, scale);
-    if (SUCCEEDED(hr) && scale && g_scaleOverrideActive) {
+    if (SUCCEEDED(hr) && scale && g_enableScaleOverride && *scale > 0 &&
+        IsSupportedOverridePair(static_cast<UINT>(*scale)) &&
+        *scale != g_rootScalePercent) {
         const int before = *scale;
-        *scale = static_cast<int>(std::lround(before * InputScaleRatio()));
+        *scale = g_rootScalePercent;
         if (g_diagnosticLogging) {
             ModLog(L"Custom scale: account picture scale %d%% -> %d%%", before,
                    *scale);
@@ -32259,9 +32278,13 @@ static void** DelayImportSlot(HMODULE module, const char* dllPrefix,
     return nullptr;
 }
 
-// From LogonUI Tweaks' hook thread once Windows.UI.Logon.dll is loaded.
+// From LogonUI Tweaks' hook thread once Windows.UI.Logon.dll is loaded, and
+// from LdrLoadDll right after it loads.
 void HookAccountPictureScale(HMODULE logonUx) {
-    if (!WantsTouchKeyboardHandler() || !logonUx || g_scaleFactorSlot) {
+    // Claimed before the check, which walks every module, so that it runs once.
+    if (!logonUx ||
+        g_accountPictureClaimed.exchange(true, std::memory_order_acq_rel) ||
+        !WantsTouchKeyboardHandler()) {
         return;
     }
     void** slot = DelayImportSlot(logonUx, "api-ms-win-shcore-scaling-l1-1-",
@@ -32283,6 +32306,15 @@ void HookAccountPictureScale(HMODULE logonUx) {
     VirtualProtect(slot, sizeof(void*), protection, &protection);
     g_scaleFactorSlot = slot;
     ModLog(L"Custom scale: account pictures follow the custom scale");
+}
+
+static void HookAccountPictureScaleIfLoaded() {
+    if (g_accountPictureClaimed.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (const HMODULE logonUx = GetModuleHandleW(L"Windows.UI.Logon.dll")) {
+        HookAccountPictureScale(logonUx);
+    }
 }
 
 // Before the mod unloads: LogonUX calls Windows' function again.
@@ -36870,10 +36902,11 @@ DWORD WINAPI HookThreadProc(void*) {
             continue;
         }
 
+        // First: it takes no time, and LogonUX may soon ask for pictures.
+        CustomScale::HookAccountPictureScale(module);
         if (!InstallHook(module, build, ubr)) {
             ModLog(L"Couldn't resolve/hook _OnLoaded on this system; leaving LogonUI untouched");
         }
-        CustomScale::HookAccountPictureScale(module);
         // Only with an option that needs them: the symbol search may take a
         // while the first time.
         if (CustomScale::WantsTouchKeyboardHandler() ||
