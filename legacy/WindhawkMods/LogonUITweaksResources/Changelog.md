@@ -8,6 +8,28 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.7.6
+
+Rows of bottom-right buttons, after the first run on a real lock screen
+(Picture Password, December 4). LogonUX's strip is a stretching Grid inside
+SystemProviderUserControl, which sits at the bottom right (Right, Bottom,
+margin 0,0,24,22) and so is only as wide as the strip asks to be. 0.7.3
+took the width to wrap at from the strip's layout slot, which after the
+first pass was the rows' own width: the log showed "the widest 267 of 280"
+and then "267 of 267". A label that grew (Volume at 100%) then added a
+third row, and the rows never went back to one when there was room. The
+width is now what the parent measured the strip with
+(LayoutInformation.GetAvailableSize, Windows 10 1607 and later; the slot
+before). The rows followed the strip's own alignment, Stretch, so they
+started at the left; while the strip stretches they now follow its
+parent's, which is Right. And they fill from the end of the order: the
+last buttons, Windows' own in the default order, keep the bottom row and
+their corner, the ones before them move up, and the rows read from top to
+bottom, so "/" puts the buttons before it above those after it (0.7.3 had
+the first buttons at the bottom). Checked off-screen (xt10 with a stand-in
+shaped like LogonUX's: 120 passed; the same test fails on 0.7.5 for the
+width, the growing label, one row again and the alignment).
+
 ### 0.7.5
 
 The touch keyboard (Touch keyboard with the password box) opens whenever a

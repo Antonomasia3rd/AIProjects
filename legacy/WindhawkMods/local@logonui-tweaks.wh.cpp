@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.7.5
+// @version         0.7.6
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -158,12 +158,15 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
 - Order names: back, battery, volume, clock, ime, input, network-signin,
   disconnect, network, accessibility and power, plus native1, native2 and so
   on for Windows buttons the mod doesn't know.
-- Rows: the first buttons in the order stay on the bottom row, and those that
-  don't fit continue on a row above. A "/" in Order starts a row by hand:
-  `back,battery,volume,clock/network,accessibility,power` puts the last
-  three above the first four. Every row is aligned like the buttons'
-  Position and each button keeps its size; hidden buttons never make a row
-  of their own. The log says how many rows there are and the width they had.
+- Rows: they read from top to bottom. The last buttons in the order keep the
+  bottom row, so Windows' own stay in their corner in the default order, and
+  those before them that don't fit move to a row above. A "/" in Order
+  breaks the row by hand:
+  `back,battery,volume,clock/ime,input,network,accessibility,power` puts the
+  first four on a row above the rest. The rows line up at the right like
+  Windows' buttons, or as Position sets; each button keeps its size, and
+  hidden buttons never make a row of their own. The log says how many rows
+  there are and the width they had.
 - Windows shows Network sign-in and Disconnect only when a sign-in needs
   them; the IME mode indicator may stay empty unless the input method has a
   mode to show.
@@ -235,8 +238,9 @@ so in the log; the others keep working. The media controls need Windows 10
 Run on a real LogonUI: Windows 10 1511, 1809 and 22H2 (earlier versions) and
 Windows 11 25H2. The hardware button display with its media controls and
 media keys, Back, Switch user, Custom scale with sharp account pictures, the
-touch keyboard and Print Screen were confirmed on a real lock screen; the
-rest of what 0.6.0 to 0.7.3 added was checked outside LogonUI.
+transitions, the touch keyboard and Print Screen were confirmed on a real
+lock screen; the rest of what 0.6.0 to 0.7.6 added was checked outside
+LogonUI.
 
 ## Good to know
 
@@ -250,6 +254,12 @@ rest of what 0.6.0 to 0.7.3 added was checked outside LogonUI.
 
 ## Recent changes
 
+- 0.7.6: rows of bottom-right buttons read from top to bottom, so the last
+  buttons, Windows' own by default, keep the bottom row and their corner;
+  rows line up at the right like Windows' buttons; they no longer narrow
+  themselves to their own width, which added a third row when a label grew
+  (Volume at 100%) and kept the rows when there was room again. "/" now
+  puts the buttons before it above those after it.
 - 0.7.5: the touch keyboard opens whenever a sign-in field gets focus or is
   pressed, with any input, also after it was closed.
 - 0.7.4: the password screen transition is split into picture zoom, picture
@@ -693,13 +703,14 @@ the mod's source in LogonUITweaksResources.
   - order: back,battery,volume,clock,ime,input,network-signin,disconnect,network,accessibility,power
     $name: Order (left to right)
     $description: >-
-      Comma-separated button names, listed in the readme; "/" starts a new row
-      above. Without back, the Back button comes first.
+      Comma-separated button names, listed in the readme; "/" breaks the row,
+      and rows read from top to bottom. Without back, the Back button comes
+      first.
   - wrap: true
     $name: Wrap buttons that don't fit
     $description: >-
-      Buttons that don't fit, as on Picture Password or small screens,
-      continue on a new row above.
+      Buttons that don't fit, as on Picture Password or small screens, move
+      to a row above; the last ones keep the bottom row.
   - position: native
     $name: Position
     $options:
@@ -1541,7 +1552,8 @@ RECT g_clockAnchorRect{};
 std::atomic<bool> g_clockAnchorValid{false};
 HANDLE g_clockWindowMonitorThread = nullptr;
 std::wstring g_buttonOrder = L"back,battery,volume,clock,ime,input,network-signin,disconnect,network,accessibility,power";
-// buttons.wrap: buttons that don't fit continue on a row above.
+// buttons.wrap: buttons that don't fit move to a row above; the last ones
+// keep the bottom row.
 std::atomic<bool> g_wrapButtons{true};
 std::wstring g_sndVolLaunchParameters = L"-f";
 std::wstring g_percentageFontFamily = L"Segoe UI";
@@ -7057,17 +7069,19 @@ std::vector<std::wstring> ParseButtonOrderSetting(const std::wstring& text) {
 namespace StripRows {
 // [striprows-xaml begin]
 // More rows for the buttons at the bottom right (not Windows behaviour): a "/"
-// in buttons.order starts a row by hand, and with buttons.wrap the buttons
-// that don't fit continue on a row above (Picture Password's narrow pane,
-// small screens). Windows' strip is one Grid row with a column per button.
-// While there is more than one row, the strip's columns but the last are 0
-// wide and the last is Auto; every button keeps its column but spans to the
-// last, so all start at the same edge, sits in the Grid row of its row,
-// left-aligned, and a TranslateTransform moves it to its place. Each button
-// keeps the width one row gave it: a button that filled a fixed column gets
-// that width as its own. Nothing leaves its parent, and the columns stay as
-// the IME/input spacing reads them. A star row on top keeps the rows on the
-// bottom edge. One row again puts everything back.
+// in buttons.order breaks the row by hand, and with buttons.wrap the buttons
+// that don't fit (Picture Password's narrow pane, small screens) move to a
+// row above. The rows read from top to bottom, so the last buttons, Windows'
+// own in the default order, keep the bottom row and their corner, and every
+// row lines up as the strip does. Windows' strip is one Grid row with a
+// column per button. While there is more than one row, the strip's columns
+// but the last are 0 wide and the last is Auto; every button keeps its
+// column but spans to the last, so all start at the same edge, sits in the
+// Grid row of its row, left-aligned, and a TranslateTransform moves it to its
+// place. Each button keeps the width one row gave it: a button that filled a
+// fixed column gets that width as its own. Nothing leaves its parent, and the
+// columns stay as the IME/input spacing reads them. A star row on top keeps
+// the rows on the bottom edge. One row again puts everything back.
 
 struct Group {
     std::vector<FrameworkElement> elements;
@@ -7128,19 +7142,18 @@ struct Layout {
     std::vector<double> shownX;     // each element's offset
 };
 
-// The rows, bottom first, as lists of groups. A row starts where the order
-// breaks it by hand or where the next button doesn't fit. Hidden buttons
-// (width 0) never start one, so no row is empty.
+// The rows, bottom first, each a list of groups in order. They fill from the
+// end of the order: the last groups keep the bottom row, and going back from
+// there a row ends after a group the order starts a row with by hand, or
+// where the group before doesn't fit. Hidden buttons (width 0) never start a
+// row, so no row is empty.
 std::vector<std::vector<size_t>> Arrange(const std::vector<double>& widths,
                                          const std::vector<size_t>& breaks,
                                          bool wrap, double available) {
     std::vector<std::vector<size_t>> rows(1);
     double used = 0.0;
-    bool broken = false;
-    for (size_t i = 0; i < widths.size(); ++i) {
-        if (std::find(breaks.begin(), breaks.end(), i) != breaks.end()) {
-            broken = true;
-        }
+    bool broken = false;  // a group after this one starts its row
+    for (size_t i = widths.size(); i-- > 0;) {
         if (widths[i] > 0.0) {
             if (used > 0.0 &&
                 (broken || (wrap && used + widths[i] > available + 0.5))) {
@@ -7151,6 +7164,12 @@ std::vector<std::vector<size_t>> Arrange(const std::vector<double>& widths,
         }
         rows.back().push_back(i);
         used += widths[i];
+        if (std::find(breaks.begin(), breaks.end(), i) != breaks.end()) {
+            broken = true;
+        }
+    }
+    for (auto& row : rows) {
+        std::reverse(row.begin(), row.end());
     }
     return rows;
 }
@@ -7231,20 +7250,56 @@ double Leading(Layout const& layout) {
     return width;
 }
 
-// The width the strip's parent gives the buttons.
+// The width the strip's parent offers the buttons: the width it measured the
+// strip with. The slot it then arranged the strip in is only as wide as the
+// strip asked to be when the strip sits at one side (LogonUX's
+// SystemProviderUserControl is right-aligned), so the rows would keep
+// themselves as narrow as they were. Before Windows 10 1607 there is only
+// the slot.
 double Available(Layout const& layout, double leading) {
+    double spacing = leading + PaddingWidth(layout.grid);
     try {
-        const auto slot =
-            Controls::Primitives::LayoutInformation::GetLayoutSlot(layout.grid);
         const auto margin = layout.grid.Margin();
-        const double width = slot.Width - margin.Left - margin.Right -
-                             PaddingWidth(layout.grid) - leading;
-        if (slot.Width > 0.0 && std::isfinite(width)) {
-            return std::max(width, 0.0);
+        spacing += margin.Left + margin.Right;
+    } catch (...) {
+    }
+    try {
+        const double offered =
+            Controls::Primitives::LayoutInformation::GetAvailableSize(
+                layout.grid)
+                .Width;
+        if (std::isinf(offered)) {
+            return std::numeric_limits<double>::infinity();
+        }
+        if (offered > 0.0) {
+            return std::max(offered - spacing, 0.0);
+        }
+    } catch (...) {
+    }
+    try {
+        const double slot =
+            Controls::Primitives::LayoutInformation::GetLayoutSlot(layout.grid)
+                .Width;
+        if (slot > 0.0 && std::isfinite(slot)) {
+            return std::max(slot - spacing, 0.0);
         }
     } catch (...) {
     }
     return std::numeric_limits<double>::infinity();
+}
+
+// How the strip sits in its parent, which the rows follow: its own
+// alignment, which Position sets, or while it stretches, that of the control
+// around it (LogonUX's SystemProviderUserControl, at the right).
+HorizontalAlignment Placement(Controls::Grid const& grid) {
+    auto alignment = grid.HorizontalAlignment();
+    if (alignment == HorizontalAlignment::Stretch) {
+        if (auto parent = Media::VisualTreeHelper::GetParent(grid)
+                              .try_as<FrameworkElement>()) {
+            alignment = parent.HorizontalAlignment();
+        }
+    }
+    return alignment;
 }
 
 void Save(Layout& layout) {
@@ -7407,11 +7462,11 @@ bool Update(Layout& layout) {
     try {
         area = std::max(widest,
                         layout.grid.ActualWidth() - padding - leading);
-        alignment = layout.grid.HorizontalAlignment();
+        alignment = Placement(layout.grid);
     } catch (...) {
     }
     // Each row is placed in the strip as the strip is in its parent; a strip
-    // that stretches has its one row at the start.
+    // that stretches along with its parent has its one row at the start.
     std::vector<size_t> rowOf(widths.size(), 0);
     std::vector<double> groupX(widths.size(), 0.0);
     for (size_t r = 0; r < rows.size(); ++r) {
