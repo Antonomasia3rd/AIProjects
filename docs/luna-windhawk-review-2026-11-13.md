@@ -293,6 +293,20 @@ Findings:
   api-ms-win-shcore-scaling-l1-1-1), the window's real scale. `80e4840`
   (0.6.4) points that delay-load slot at a stand-in that reports the custom
   scale. Off-screen test xt8; untested in LogonUI.
+- **L12, settings and readme (0.7.0, December 4).** At the user's request
+  the settings are grouped by category: what Windows does or did first
+  (Hardware button display of Windows 8.1, Sign-in and lock screens, User
+  list), then categories of extras whose name says "not Windows behaviour",
+  so their options no longer repeat it, then Diagnostics; AGENTS.md now
+  allows that, and allows a mod whose purpose is extras to turn them on by
+  default (`8d75baa`). The display and Back are on by default. 55 settings
+  moved and got new keys (Windhawk keeps stored values per key);
+  `LogonUITweaksResources/MigrateSettings-0.7.ps1` copies the old values,
+  checked on a scratch registry key. The readme describes the mod; its
+  version history and implementation notes moved, unchanged, to
+  `LogonUITweaksResources/Changelog.md`. Built without warnings; xt3, xt4,
+  xt5, xt7, xt8, xt9 and the resources' inert tests pass. Untested in
+  Windhawk's settings page and in LogonUI.
 - Also in alpha5i: the Clock is no longer cut off on Windows 10 (`47894f6`),
   and build-specific details are read from Windows' code instead of private
   addresses (`c9f2826`, `14121c4`).

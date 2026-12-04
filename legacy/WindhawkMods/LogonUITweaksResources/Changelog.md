@@ -1,0 +1,585 @@
+# LogonUI Tweaks: version history and implementation notes
+
+The mod's readme carried these until 0.6.5. From 0.7.0 the readme
+describes what the mod does; its history and the notes on how it works
+inside are kept here, as they were written, with the setting names of
+their time (0.7.0 moved many settings; see the readme's "Upgrading to
+0.7.0").
+
+## Versions
+
+### 0.7.0
+
+The settings are grouped by category: first what Windows itself does or
+did (Hardware button display of Windows 8.1, Sign-in and lock screens,
+User list), then categories of extras whose name says "not Windows
+behaviour" (Sign-in and lock screen extras; Battery, Volume and Clock
+buttons; Bottom-right buttons; User list extras; Custom scale;
+Screenshots), then Diagnostics. Options inside an extras category no
+longer repeat the label. The hardware button display and the Back button
+are on by default. Settings that moved got new keys
+(MigrateSettings-0.7.ps1 copies the old values). The readme now describes
+the mod; its earlier history and internals moved here.
+
+### 0.6.5
+
+In high contrast the hardware button display has 8.1's border: 2 pixels in
+its text colour around the display and around the media controls. Checked
+off-screen only.
+
+### 0.6.4
+
+Account pictures are sharp under Custom scale. LogonUI picks the picture by
+the tile's size times the window's own scale, which Custom scale left alone,
+so a picture made for the window's scale was stretched to the custom one;
+LogonUI's own question for that scale now gets the custom one. Checked
+off-screen only.
+
+### 0.6.3
+
+The hardware button display has 8.1's camera notice: on PCs whose camera has
+no light of its own (NoPhysicalCameraLED), "Camera on" shows when a camera
+starts while the display can be seen, and "Camera off" when it stops, with
+8.1's glyphs and timing. Checked off-screen only.
+
+### 0.6.2
+
+The other monitors show 8.1's colour while the lock or sign-in screen is up
+(Lock screen > Other monitors): 8.1's LogonUI covered every monitor but the
+main one with a window of its Start background colour, which on Windows 10
+and 11 is the Start menu's colour. The accent colour or a colour of your own
+can be chosen instead (not Windows behaviour), or the monitors left as
+Windows 10 and 11 leave them. Checked off-screen only.
+
+### 0.6.1
+
+The hardware button display has 8.1's tooltips. While the volume slider is
+dragged, its level appears beside the thumb: on its left with a mouse, on its
+right with touch, as 8.1 placed it (the brightness slider has none, as in
+8.1). A title or artist cut off by its ellipsis shows all of itself above the
+pointer when the mouse rests on it. Their look, distances, timing and
+placement are those of 8.1's DirectUI tooltips. Checked off-screen only.
+
+### 0.6.0
+
+Versions now count 0.6.0, 0.6.1 and so on (they were 0.1.0-alpha5a to
+0.1.0-alpha5y). A packaged app's logo in the media controls is its small
+tile logo on its tile colour, as 8.1 shows it, so it keeps the margin the app
+drew around it; it was the app's Start icon, which filled the whole box for
+apps such as Claude. Desktop apps keep their Start icon. Checked off-screen
+only.
+
+### alpha5y
+
+The touch keyboard option works: alpha5w and 5x never found the feature check
+it needs, because Windhawk names that function's template argument with its
+kind ("struct"); it is now matched either way. The first LogonUI after the
+update searches the symbols again once. Checked off-screen only.
+
+### alpha5x
+
+The media controls' disabled and pressed buttons no longer get a grey square:
+8.1 draws them with their glyph alone, a grey ring when disabled and a white
+disc when pressed; the square came from the next-app arrow's own rules.
+Custom scale's touch keyboard fix and the touch keyboard option now share one
+search of Windows.UI.Logon's symbols, kept for that exact file, so later locks
+hook at once instead of possibly after the password box already got focus.
+Checked off-screen only.
+
+### alpha5w
+
+Custom scale no longer pushes the password screen too high when the touch
+keyboard comes up: Windows gives LogonUI the keyboard's height at the display's
+own scale, which Custom scale now converts to its own (this was in the LogonUI
+Custom Scale mod from the start). New, not Windows behaviour on most PCs, off
+by default: the touch keyboard can open with the password box
+(lockScreen.showTouchKeyboard), as Windows does by itself on gaming handhelds,
+through Windows' own code for it. Both need Windows.UI.Logon's symbols. Checked
+off-screen only.
+
+### alpha5v
+
+The LogonUI Custom Scale mod is merged in as "Custom scale" (scale group, not
+Windows behaviour, off by default): XAML's own scale for what LogonUI shows,
+set to a percentage, with clicks on buttons corrected to match. Its code is
+unchanged but for the settings, the logging and guards that let this mod
+unload safely while a thread is in one of its hooks. Turn the standalone mod
+off before turning this on; while that mod is loaded this stays off. Settings:
+scale.enabled, scale.percent (its rootScalePercent), scale.inputCoordinateFix,
+scale.strictCompatibility, scale.discoverBuilds; its diagnostic logging is
+the Diagnostics group's verbose switch. Built and checked offline only.
+
+### alpha5u
+
+New choice, "Media controls layout of the hardware button display"
+(volume.keyDisplayMediaLayout): Windows 8.1, the default, or Windows 8, from
+Windows 8's own markup: the media controls join the volume without 8.1's gap
+and inner room, there is no arrow to switch apps, the title starts 1 pixel and
+the album art 5 pixels further right, and an app without album art shows none
+(Windows 8 had no logo there). Checked off-screen only.
+
+### alpha5t
+
+The media controls do what 8.1's lock screen did when an app gives less: with
+neither title nor artist the artist line shows the app's name, and without
+album art the app's logo shows on its tile colour, both from the app's Start
+menu entry. The check that the shared media is the signed-in user's now takes
+the user from the session's own sign-in instead of looking the account up by
+name, so domain and work or school accounts work too (the name lookup stays as
+a fallback). Checked off-screen only.
+
+### alpha5s
+
+New, not Windows behaviour, off by default: Windows' own Switch user button
+can be shown with the list of users on the unlock page
+(backButton.showSwitchUser). Windows 10 and 11 show it only while that list is
+hidden. With it, Back can return to the lock screen while this button switches
+users (8.1's Back led to the list of users when there were others). The
+rotation lock and airplane mode panels of the hardware button display are as
+wide as Windows' (10 pixels wider at 100 %): DirectUI's text keeps room for
+overhanging glyphs on both sides. The readme and settings no longer say that
+the user list, the Battery icon or the Clock flyout work only on certain
+builds: since alpha5i they read what they need from Windows' own code on every
+build from 1507 to 26H1 (see Compatibility). Checked offline only.
+
+### alpha5r
+
+New, not Windows behaviour, off by default: Print Screen on the screens
+LogonUI shows saves a screenshot of the whole screen as a PNG file
+(Screenshots: screenshots.printScreen), in %PUBLIC%\Pictures\LogonUI unless
+another folder is set (screenshots.folder). Windows takes none there. Checked
+off-screen; not yet tried on a real lock screen.
+
+### alpha5q
+
+The hardware button display's text uses the typography DirectUI gives all
+its text, "ss20=1,kern=1,dlig=1": Segoe UI's stylistic set 20, kerning and
+discretionary ligatures, so "fi" joins as in Windows' own display. Checked
+against Windows' own volume display on the desktop.
+
+### alpha5p
+
+The media controls' arrow to the next app appears only while more than one
+app plays media, as in 8.1, points right (it pointed left) and turns near
+white under the pointer. The display's text now matches Windows' own volume
+display (ExplorerPatcher shows Windows 11's) to the pixel: font sizes round to
+whole pixels and the title and artist keep DirectUI's overhang inset; the
+volume slider's thumb rounds up as Windows' does. New, not Windows behaviour:
+clicking the Volume button can open the hardware button display
+(volume.clickAction "Open the hardware button display"), for PCs without
+volume or media keys. Checked off-screen and against Windows' own display on
+the desktop.
+
+### alpha5o
+
+The media controls now appear. alpha5n's LogonUI couldn't confirm that the
+shared media was the signed-in user's: asking Windows for the user's token
+needs a privilege that winlogon removes from LogonUI. It now looks the user up
+by name. Checked off-screen only.
+
+### alpha5n
+
+The hardware button display has Windows 8.1's media controls: while an app of
+the signed-in user plays media, the volume display also shows its title,
+artist and album art with the previous, play or pause and next buttons and the
+arrow that switches to the next app, and the media keys show the display and
+control that app. New setting "Media controls of the hardware button display"
+(volume.keyDisplayMedia, on). For this the mod also runs in explorer.exe,
+where it only passes the user's media sessions to LogonUI. Checked off-screen
+only; not yet seen on a real lock screen.
+
+### alpha5m
+
+New choice, "Text of the hardware button display" (volume.keyDisplayText):
+Windows 8.1, the default and also Windows 10's, or Windows 8, whose display
+wrote its texts in Segoe UI Semilight and the volume level in 9 pt. The rest
+of Windows 8's display is the same as 8.1's. Checked offline only.
+
+### alpha5l
+
+The hardware button display keeps 8.1's timing: it starts to fade 3 seconds
+before the time Windows shows notifications for ends, counted as at least 5
+seconds (so after 2 seconds by default), and fades out over 765 ms; alpha5k
+waited 5 seconds and faded in about 150 ms. New choice, "Volume slider of the
+hardware button display" (volume.keyDisplaySlider): Windows 8.1, the default,
+disables the slider while muted; Windows 10 keeps it usable, mutes at 0 and
+unmutes above. Checked offline only.
+
+### alpha5k
+
+The volume display is now the whole hardware button display of Windows 8.1:
+the brightness keys show the brightness slider, the rotation lock button
+"Autorotate on" or "off", and a change of airplane mode "Airplane mode on" or
+"off", with the texts and icons Windows still has. The setting is now called
+"Hardware button display of Windows 8.1" (still volume.keyDisplay, off by
+default). 8.1's media controls and camera notice are not included. Checked
+offline only; the new panels are untested on a real LogonUI.
+
+### alpha5j
+
+LogonUI no longer crashes when it exits. Back is hidden at the unlock of a
+remote session, as in 8.1, and now also works on Windows 10 1507 and 1511. The
+Lock button is gone; Back does the same. The volume display draws its number as
+Windows 8.1 did, and its slider is disabled while the sound is muted. "Keep on
+the lock screen" replaces the user list setting: the user list and the buttons
+at the bottom right can each be kept (lockScreen.keepUserList is not read any
+more). Checked offline only, untested on a real LogonUI.
+
+### alpha5i
+
+Build-specific details are read from Windows' own code, so the user list works on
+every build, and the Clock isn't cut off on Windows 10. New, all off by default:
+the Back button of Windows 8.1, the volume display of Windows 8.1, and the
+Lock screen settings (password screen transition, idle time,
+LogonUI's own lock screen instead of the lock app, the user list on the lock
+screen). Checked offline only, untested on a real LogonUI.
+
+### alpha5h source candidate
+
+This workspace candidate validates the actual SystemProvider image on every
+startup and fixes battery-watcher rollback after partial initialization failure.
+It adds optional legacy BatMeter and SndVol resource sources plus horizontal
+system-strip alignment. The supplied DLLs are read as resource data, not
+executed. The Battery override asks a matching, PDB-checked current BatMeter
+image to select an icon from the redirected resources for the live battery
+state. That path fails closed on other BatMeter images. The inherited XAML
+cleanup-timeout issue remains open, so this candidate is not ready to install
+or hot-reload. It does not yet add the historical Back action. The installed
+alpha5f source remains a separate baseline.
+
+Adds configurable native-style tweaks to Windows LogonUI while keeping the
+underlying behavior as close to Windows itself as practical. The original
+Battery/Volume/Clock system-control module is joined by a user-list status
+module.
+
+## Implementation notes (as of 0.6.5)
+
+### Features
+
+- Restores per-user signed-in status in the modern user list. The default
+  `Legacy AuthUI-style` mode is now process-local snapshot-based: after the
+  first account rows are realized, further WTS connect/disconnect/lock/login
+  events do not automatically mutate those account status rows. This is an
+  approximation of legacy AuthUI behavior, not a claim of exact Windows 7/8/8.1
+  implementation parity. Enable `Non-native user-list customizations ->
+  Continuously refresh existing account status rows` to restore alpha4u's
+  live WTS behavior. Native transient messages and anonymous-session Footer
+  are independent non-native options, disabled by default for new settings.
+  `Legacy AuthUI-style` reconstructs `Signed in`, `Locked`, and
+  `Signed in remotely from <client>` from native Windows session state. RDP
+  lock/unlock notifications are retained as an event-backed lock-state override
+  because WTSSessionInfoEx can lag the corresponding WTS event.
+  In this mode, membership in the native WTS session table is authoritative
+  for whether the status row exists, avoiding delayed `UserViewModel.IsLoggedIn`
+  transitions during live logon/logoff while the user list stays visible.
+- An optional `Windows 11 UserViewModel` mode keeps the current-OS local
+  `UserViewModel.LogonStatus` behavior while still restoring the remote-client
+  text that modern LogonUI no longer exposes.
+- Active RDP users are matched by `UserViewModel.QualifiedName` against the
+  native WTS session table.
+- Patched user-list rows render DisplayName, status, qualified name, and the
+  48-DIP profile picture from one UserViewModel snapshot. A per-presenter
+  `DataContextChanged` watcher re-arms the bounded repair bridge when ListView
+  virtualization retargets a realized container, preventing stale row ownership.
+- Optional always-visible qualified account names (`DOMAIN\User` /
+  `COMPUTER\User`) and optional compact unsigned-user rows. The qualified-name
+  forcing option is off by default; when disabled the display respects
+  UserViewModel.IsDomainNameVisible while still using the full account name
+  internally for WTS session matching.
+- Optional custom account-row ordering: display-name, qualified name, and
+  steady-state status can be shown in any valid order, including conditional
+  two-line presets for signed-in vs signed-out accounts. A custom token can
+  replace the visible status line with a literal non-native message, optionally
+  overridden by exact qualified account name. Windows-owned view-model values
+  are never mutated. Off by default, including for upgrades that use defaults.
+- Optional per-user session detail rows. `Summary` and `Full diagnostics`
+  retain their existing WTS/UserViewModel semantics. `Custom` adds independent
+  opt-in controls for nine WTS and UserViewModel diagnostic lines, with no
+  change to the main status source. All extra details remain off by default.
+- Optional read-only native UserViewModel.PropertyChanged observer for RE.
+  On each realized account presenter it uses the documented WinRT
+  Windows.UI.Xaml.Data.INotifyPropertyChanged interface, records native property
+  names (with account association and per-subscription event caps), and does
+  NOT change or refresh UI status. The probe is off by default; enable file
+  logging to capture transitions on the secure desktop. Subscriptions are
+  detached on presenter Unloaded, row DataContext replacement, and hot-unload
+  on the XAML thread.
+  The presence of this interface does not guarantee LogonStatus emits events.
+  A failed hot-unload XAML rendezvous must be treated as an unsafe cleanup
+  diagnostic rather than assuming event detachment succeeded.
+- alpha5c adds opt-in adaptive coalescing for redundant XAML lifecycle
+  user-row repairs. It never skips a new repair generation's first traversal,
+  retains the initial realization/virtualized presenter observers and all
+  legacy AuthUI-style snapshot semantics, preserves native transient priority,
+  and settles only after two stable post-grace passes. The optimization is
+  disabled by default pending real Windows measurements; a diagnostic log
+  summarizes executed clean/dirty passes and callbacks suppressed by its
+  bounded cooldown. It does not change native Windows credential state.
+- alpha5d adds an opt-in, read-only identity comparison to distinguish
+  duplicated XAML traversal scopes from genuinely separate user-row presenters.
+  It piggybacks on existing repair walks, does not poll or change the repair
+  schedule, and logs only when a bounded per-root identity set changes.
+  Disabled by default. Identity overlap alone does not authorize skipping
+  root-specific work or modifying Windows-owned elements.
+- alpha5e adds an opt-in, fail-closed per-presenter reuse experiment.
+  Both XAML roots still traverse their rows; only very recent, fully
+  validated unchanged results may be reused when exact COM identity overlap
+  has been proven within the current lifecycle generation. No timers, new
+  hooks or native Windows control mutation are introduced; off by default.
+- Exact transient LogonUX status text
+  (such as `Welcome`, `Preparing Windows`, and `Please wait for ...`) is
+  observed read-only from the native `StatusMessage` TextBlock and bridged
+  across LogonUI processes by WTS session ID. While a live native transient is
+  present it outranks reconstructed `Signed in` / `Locked` / `Disconnected`
+  text; when Windows clears/unloads the native message, the normal WTS-backed
+  steady-state semantics resume. The bridge retains the last proven session identity
+  through native sign-out long enough to carry `Signing out`, and a new WTS session
+  incarnation resets that remembered identity. No `RootViewModel::DisplayStatus`
+  detour is used. alpha4k added a status-only UI fast path so bridge updates
+  mirror the latest native StatusMessage without rebuilding every user row.
+  alpha4u eliminates the separate lower pending-status overlay (which
+  could overlap Windows' native Welcome and was invisible for multiple
+  concurrent unassigned sessions). Pending sessions now show native text
+  only in their existing mod-owned ListView Footer Status: field; the newest
+  session is listed first. Once WTS assigns a user, that user's existing
+  status row is the only mod-owned destination for native text. Footer
+  visibility depends on the native ListView viewport; no scrolling or
+  virtualized-row insertion is forced.
+  alpha4t closes a disconnected-status filtering gap in the full user-row
+  refresh path: the same generic native "Please wait"/"Locking" exclusion
+  now applies during live identity lookup, and WTSDisconnected cannot be
+  overridden by a temporarily stale writer snapshot. Exact native service
+  messages and "Signing out" remain supported. No synthetic delays are used.
+  alpha4s extends pre-identity diagnostics to live, nonterminal LogonUI
+  sessions with no WTS-assigned username, including local console sign-in and
+  the first sign-in after boot. Transport is labelled RDP, local console, or
+  unknown from observed WTS evidence; it never calls protocol=0 remote. The
+  existing Windhawk setting key is retained for backwards compatibility.
+  alpha4l presents the optional pre-identity remote diagnostic through the
+  supported UsersListView/ListViewBase Footer property instead of mutating the
+  virtualizing ItemsStackPanel. alpha4n promotes the exact pending native
+  StatusMessage into that Footer's headline so short-lived messages remain
+  visible before an account row exists, and revalidates live transient text at
+  row-apply time so an older full-refresh snapshot cannot overwrite a newer
+  status/clear publication. alpha4o gives exact native transient bursts
+  scheduling priority over structural/WTS repair passes, deferring the
+  expensive six-row lifecycle walk until native StatusMessage text clears.
+  It also mirrors a pre-identity pending status into an owned ListViewBase
+  Header so the exact Windows text remains visible near the top of a long
+  diagnostic user list while the account identity is still unavailable.
+  alpha4p fixes the duplicated fallback Header/Footer label: the Header now
+  exists only for a nonempty native message, while the Footer retains session
+  diagnostics. The Header follows its exact originating RDP session across
+  the WTS account-identity handoff until that process reports a native
+  clear/unload, preventing an off-screen user row from prematurely replacing
+  the only visible text. Optional bounded CompositionTarget.Rendering traces
+  compare XAML render-pass timing against text-property/console-apply times;
+  no arbitrary display dwell, fake Windows status, UpdateLayout, or synthetic
+  LogonUX model is introduced. alpha4p1 fixes WinRT UInt32 boxing for MinGW
+  (DWORD is unsigned long, whereas C++/WinRT UInt32 uses uint32_t).
+- Live Battery icon using Windows-owned LogonUX battery state.
+- `Automatic` Battery visibility follows Windows' native
+  `IsBatteryStatusVisible` decision; Always show and Hide are also available.
+- Genuine classic Windows battery flyout.
+- Live master-volume icon using event-driven Core Audio notifications.
+- Genuine `SndVol.exe -f` compact volume flyout and classic Volume Mixer.
+- Mouse-wheel and precision-touchpad two-finger scrolling over the Volume
+  button to adjust master volume, with configurable Windows 10-style or
+  Windows 8-style mute/unmute behavior.
+- EarTrumpet-style Volume middle-click toggles mute by default.
+- Battery middle-click is independently configurable (Advanced Power Options,
+  classic battery flyout, or no action).
+- Optional Clock button with taskbar-style locale-formatted time + short date; seconds/date are configurable.
+- Clock left-click uses the genuine legacy CTrayClock/ClockFlyoutWindow
+  backend through timedate.cpl's own COM class factory. CTrayClock's
+  ShowFlyout/HideFlyout are read from timedate.cpl's own code; a harvested
+  table of known images and Windhawk symbols only stand in where that fails,
+  and the live COM vtable must match.
+- Mouse-wheel and precision-touchpad two-finger scrolling over the Battery
+  button to adjust internal-display brightness. The WMI backend matches
+  `WmiMonitorBrightness` and `WmiMonitorBrightnessMethods` by `InstanceName`
+  and adjusts all active internal brightness-capable displays.
+- Precision-touchpad / high-resolution wheel streams use a shared percentage
+  step (1% by default) plus a separately configurable delta threshold
+  (30 units by default) so fine 1% changes don't make scrolling feel sluggish.
+- Per-control visibility for Windows-owned IME mode, Input/language,
+  Network sign-in, Disconnect, Network, Accessibility, and Power controls.
+- Optional resource-based icon sources for the Battery and Volume controls.
+  Battery can use Windows 8.1 bitmap strips from `BatMeter.dll` (resources
+  351-366). The currently loaded BatMeter image maps live battery state to
+  those strips wherever it has its usual bitmap table, which every x64 build
+  from Windows 10 1507 to 11 26H1 has; otherwise the native Battery icon stays.
+  Volume can use icon groups 120-125 from a user-supplied `SndVolSSO.dll` or
+  `.mun`. Supplied DLLs are read as resources and their code is not executed.
+  Reverse engineering the mounted Windows 8.1 AuthUI resources shows that its
+  Power, Network, Accessibility, and related bottom buttons use DirectUI glyphs
+  with Segoe UI Symbol, not those bitmap groups. The DLL sources don't replace
+  those Windows-owned glyphs.
+- Optional system-strip horizontal alignment: Windows default, left, center,
+  or right. The setting aligns the complete bottom strip as one group while
+  preserving the configured order within it.
+- Optional Battery and Volume percentage labels with configurable font, size,
+  position, spacing, and formatting.
+- Configurable button order.
+- Independent placement controls for the Battery flyout, compact SndVol,
+  Volume Mixer, and Advanced Power Options.
+- Direct Advanced Power Options hosting for the classic battery flyout on the
+  secure desktop.
+- Hot-disable teardown detaches persistent XAML/Core Audio callbacks on the
+  LogonUI UI thread and restores the native button strip before the mod DLL is
+  unloaded. Process-local helper window classes are explicitly unregistered so
+  a later hot-load cannot reuse a stale WNDPROC from an unloaded mod image.
+- Optional shared file logging is useful for console/Secure Desktop sessions
+  whose Windhawk output isn't visible to the interactive user. Its full path
+  is configurable and defaults to
+  `%PUBLIC%\Desktop\LogonUITweaks.log`, alongside the default
+  diagnostic XAML-capture directory.
+- Settings are grouped into Battery, Volume, shared scrolling/percentage
+  appearance, Windows-owned buttons, layout, and diagnostics. Saving settings
+  requests a controlled mod reload so visual and behavioral changes apply
+  consistently to an already-running LogonUI.
+
+### Native behavior
+
+The default user-list status mode is modeled after the older AuthUI distinction
+between `Signed in`, `Locked`, and remote-client status, while using current
+Windows WTS session information as the backend. `Locked` is reserved for the
+active console session when native WTS state reports that session locked;
+other matched local signed-in sessions show `Signed in`. The optional Windows
+11 mode instead uses `UserViewModel.LogonStatus` for local users.
+
+Primary left-click behavior remains deliberately native-oriented:
+
+- Battery left-click opens the genuine classic Windows battery flyout.
+- Volume left-click launches `SndVol.exe` with the configured parameters.
+
+Secondary input is configurable: Volume middle-click can toggle mute and
+Battery middle-click can open Advanced Power Options or the classic battery
+flyout.
+
+This preserves Windows-version-specific SndVol behavior. For example, newer
+Windows versions can open the compact `-f` flyout while the full Volume Mixer
+is already open, while older versions may instead focus the existing Mixer.
+
+### Live updates and input
+
+Normal operation does not poll continuously:
+
+- Volume state uses Core Audio callbacks.
+- Battery percentage/state uses Windows power notifications.
+- Optional Battery flyout live refresh uses a one-shot debounce after an
+  actual power notification.
+- Wheel/touchpad volume adjustment reacts only to routed pointer-wheel events.
+- The optional Clock display uses a XAML DispatcherTimer (1-second tick, with
+  text updated only when the formatted value changes).
+
+Traditional mouse-wheel detents use the per-control defaults: 2% for Volume
+and 10% for Battery brightness. Precision-touchpad / high-resolution wheel
+streams use a shared 1% step every 30 accumulated wheel-delta units by
+default, which is roughly four 1% changes per traditional 120-unit detent of
+finger travel. Windows doesn't expose a reliable "this wheel event came from
+a touchpad" flag here, so the mod classifies high-resolution streams from
+their wheel-delta pattern.
+
+Rapid WMI brightness gestures keep a short-lived desired-brightness cache
+per active internal display so multiple fine scroll packets build on the last
+requested value instead of a possibly stale WMI read. The monitor/method
+instances are paired by `InstanceName`, and the cache automatically
+resynchronizes after an idle pause.
+
+The button-order parser is defensive: duplicate/unknown tokens are ignored and
+an accidental leading `buttonOrder:` label is tolerated rather than silently
+moving the first valid control to the end.
+
+### Compatibility
+
+Windows 10 1507 (10240) to Windows 11 26H1 (28000), x64. The mod has no list
+of builds; the OS build and UBR are only logged. Where it needs details of
+Windows' private code, it reads them from the loaded images themselves. These
+readers were run offline on every x64 image that Winbindex lists and
+Microsoft's symbol server has, and agree with the PDBs:
+
+- SystemProvider hook (`Windows.UI.Logon.dll`): one match on 266 of 266.
+- Classic Clock flyout (`timedate.cpl`): 71 of 71. A table of known images
+  and Windhawk symbols only stand in where the reader fails, and the live COM
+  object's vtable must match.
+- Classic Battery flyout (`stobject.dll`): 132 of 132. Symbols only stand in
+  where the reader fails.
+- Battery resource DLL (`BatMeter.dll`): its bitmap table is there exactly
+  once in 59 of 59.
+- User list: every property it reads is in all 266 `Windows.UI.Logon.dll`
+  images. The user row's layout was compared on Windows 10 1511, 1809 and
+  22H2 and Windows 11 22H2, 24H2 and 25H2; a row of another shape is left as
+  Windows draws it.
+
+A feature whose reader finds nothing stays off and says so in the log; the
+others keep working. The media controls of the hardware button display need
+Windows 10 1809 or later, which brought the API for media sessions.
+
+**Run on a real LogonUI** (earlier alphas): Windows 10 1511, 1809
+(17763.2114) and 22H2 (19045.7725), Windows 11 25H2 (26200.6584 and
+26200.9445). The hot-load/hot-unload lifecycle was stress-tested on Windows 10
+22H2 with a persistent LogonUI process, including rapid repeated
+enable/disable cycles and the language/IME selector's nested UI state.
+
+### Notes
+
+- The percentage text is an intentional non-native addition. It uses `Segoe UI`
+  by default and can be changed in Settings.
+- `Automatic` Volume renderer follows the native generation where possible and
+  can fall back to Windows SndVol resources.
+- The optional event-driven classic Battery flyout refresh rebuilds the genuine
+  flyout after a power event. On some versions this can produce a brief visual
+  refresh/flicker.
+- Battery brightness scrolling prefers the Windows `ROOT\\WMI`
+  `WmiMonitorBrightness` / `WmiMonitorBrightnessMethods` interface, pairs
+  active value/method instances by `InstanceName`, and adjusts every matched
+  internal brightness-capable display. It uses WMI's Automation-compatible
+  integer types for method parameters, with the legacy `\\.\LCD` backlight
+  IOCTL path as a fallback when WMI isn't usable.
+- Windows 11 can keep the Input/language button visually empty until a
+  credential text box is activated. The mod identifies the containing
+  `LogonUX.InputSwitchUserControl` up front, so visibility/order settings do not
+  depend on the inner button having been lazy-loaded yet. Dormant IME/Input
+  slots collapse instead of leaving blank gaps when reordered. External spacing
+  before a reordered Input/standalone-IME control is configurable and defaults
+  to Automatic, derived from the native Power button's left margin so Windows
+  10 and Windows 11 keep their own generation-specific spacing. An adjacent
+  IME+Input pair is treated as one group, and the narrow IME-mode glyph has a
+  separate visual-only X offset so it can be tightened without shrinking the
+  native hit target.
+- Windows 11 exposes the IME mode indicator as a separate Windows-owned
+  `LogonUX.ImeModeIndicatorUserControl` with its own visibility/order token.
+  The tested Windows 10 1809 and Windows 10 22H2 layouts have no separate
+  IME-mode container; their language/IME state is represented by
+  `LogonUX.InputSwitchUserControl` alone.
+- On the tested Windows 10/11 layouts, the two auxiliary direct-button slots
+  immediately before Network are exposed as `network-signin` and `disconnect`.
+  Unknown extra native slots remain available as `native1`, `native2`, etc.
+- Diagnostic logging is disabled by default. Normal logging keeps resolver,
+  backend, layout, and error information concise. `Verbose diagnostics`
+  enables the large native-button/XAML-tree traces used for reverse
+  engineering and can write through either Windhawk logging or shared file
+  logging. Shared-file logging defaults to
+  `%PUBLIC%\Desktop\LogonUITweaks.log`; its path is
+  configurable and the file isn't automatically rotated. Diagnostic XAML
+  capture is independent, captures only the SystemProvider subtree, and
+  defaults to `%PUBLIC%\Desktop`; its output directory is configurable.
+- Transient `SystemProvider.Unloaded` events are treated as non-terminal:
+  the injection session and its callbacks are retained and revalidated on the
+  matching `Loaded` event. Callbacks are detached when a session is actually
+  retired or during hot-unload. Duplicate PowerOptions lazy-load retries for
+  the same SystemProvider instance are coalesced.
+- Hot-load/reload recovery uses both queued and sent HWND messages plus
+  GETMESSAGE/CALLWNDPROC rendezvous hooks, with a unique probe cookie for each
+  attempt. It fans probes out to active/focused/fallback HWNDs and the thread
+  queue, then performs bounded delayed rescans if a transient nested UI (such
+  as the language/IME selector) still delays the first probe.
+- Native Windows controls are never removed/reinserted merely to implement
+  keyboard traversal. Visual order uses Grid.Column and keyboard order uses
+  TabIndex, avoiding native Unloaded/Loaded side effects during hot-load and
+  hot-unload.
+- Saving settings requests a controlled Windhawk reload of the mod. This uses
+  the same hot-unload-safe teardown path and ensures button visibility, order,
+  renderer, placement, diagnostics, and interaction settings all take effect
+  immediately on an already-running LogonUI.
