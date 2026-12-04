@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.7.7
+// @version         0.7.8
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -160,7 +160,10 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   on for Windows buttons the mod doesn't know.
 - Rows: they read from top to bottom. The last buttons in the order keep the
   bottom row, so Windows' own stay in their corner in the default order, and
-  those before them that don't fit move to a row above. A "/" in Order
+  those before them that don't fit move to a row above. In landscape the
+  buttons have three quarters of the width, the user list the rest; in
+  portrait Windows lets them take any width beside the user list, squeezing
+  it, so there they wrap at half the width. A "/" in Order
   breaks the row by hand:
   `back,battery,volume,clock/ime,input,network,accessibility,power` puts the
   first four on a row above the rest. The rows line up at the right like
@@ -241,7 +244,7 @@ Run on a real LogonUI: Windows 10 1511, 1809 and 22H2 (earlier versions) and
 Windows 11 25H2. The hardware button display with its media controls and
 media keys, Back, Switch user, Custom scale with sharp account pictures, the
 transitions, the touch keyboard, rows of bottom-right buttons and Print
-Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.7.7 added was checked outside
+Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.7.8 added was checked outside
 LogonUI.
 
 ## Good to know
@@ -256,6 +259,8 @@ LogonUI.
 
 ## Recent changes
 
+- 0.7.8: in portrait the bottom-right buttons wrap at half the width
+  instead of squeezing the user list and running off the screen.
 - 0.7.7: rows of bottom-right buttons are as far apart as Windows' buttons
   are (8 DIP on Windows 11), or as the new Space between rows sets.
 - 0.7.6: rows of bottom-right buttons read from top to bottom, so the last
@@ -713,8 +718,9 @@ the mod's source in LogonUITweaksResources.
   - wrap: true
     $name: Wrap buttons that don't fit
     $description: >-
-      Buttons that don't fit, as on Picture Password or small screens, move
-      to a row above; the last ones keep the bottom row.
+      Buttons that don't fit (Picture Password, small screens, more than half
+      the width beside the user list in portrait) move to a row above; the
+      last ones keep the bottom row.
   - rowSpacing: -1
     $name: Space between rows (DIP)
     $description: >-
@@ -7278,6 +7284,50 @@ double Leading(Layout const& layout) {
     return width;
 }
 
+// Beside other columns, the buttons' share of a Grid that measures them
+// without a width limit.
+constexpr double kShareBesideOthers = 0.5;
+
+// The width for the buttons where the strip's parent measures it without a
+// limit. LogonUX's portrait layout puts the strip's control in an Auto
+// column beside the user list (columns 1*, Auto): one row then takes all
+// the width it wants and squeezes the list to nothing, so the rows wrap at
+// half of that Grid's width instead. In landscape the strip has columns of
+// its own (2* and 1* of 1*, 2*, 1*), which do limit it. Elsewhere there is
+// no limit.
+double BesideOthers(Layout const& layout, double spacing) {
+    try {
+        FrameworkElement element = layout.grid;
+        double margins = 0.0;  // of the control around the strip
+        // The strip itself, then the control around it.
+        for (int depth = 0; element && depth < 2; ++depth) {
+            if (depth > 0) {
+                const auto margin = element.Margin();
+                margins += margin.Left + margin.Right;
+            }
+            const auto parent = Media::VisualTreeHelper::GetParent(element);
+            if (auto grid = parent.try_as<Controls::Grid>()) {
+                auto columns = grid.ColumnDefinitions();
+                const int column = Controls::Grid::GetColumn(element);
+                const double width = grid.ActualWidth();
+                if (columns.Size() > 1 && column >= 0 &&
+                    static_cast<uint32_t>(column) < columns.Size() &&
+                    columns.GetAt(static_cast<uint32_t>(column))
+                            .Width()
+                            .GridUnitType == GridUnitType::Auto &&
+                    width > 0.0 && std::isfinite(width)) {
+                    return std::max(
+                        width * kShareBesideOthers - margins - spacing, 0.0);
+                }
+                break;
+            }
+            element = parent.try_as<FrameworkElement>();
+        }
+    } catch (...) {
+    }
+    return std::numeric_limits<double>::infinity();
+}
+
 // The width the strip's parent offers the buttons: the width it measured the
 // strip with. The slot it then arranged the strip in is only as wide as the
 // strip asked to be when the strip sits at one side (LogonUX's
@@ -7297,7 +7347,7 @@ double Available(Layout const& layout, double leading) {
                 layout.grid)
                 .Width;
         if (std::isinf(offered)) {
-            return std::numeric_limits<double>::infinity();
+            return BesideOthers(layout, spacing);
         }
         if (offered > 0.0) {
             return std::max(offered - spacing, 0.0);
