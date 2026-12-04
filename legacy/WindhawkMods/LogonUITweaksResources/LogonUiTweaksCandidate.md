@@ -1,5 +1,11 @@
 # LogonUI Tweaks alpha5g workspace candidate
 
+These are the October notes of the alpha5g checkpoint. The scripts here now
+build and check the current mod in the parent folder
+(`../local@logonui-tweaks.wh.cpp`, 0.6.5 on December 4), in Windows PowerShell
+and PowerShell 7; the Back restoration has since been done (review entry L6
+in [the review](../../../docs/luna-windhawk-review-2026-11-13.md)).
+
 This is a reviewable source candidate based on the installed alpha5f file,
 SHA-256 `3F8F6E78E9EFFD2F3E058BDF8E291115A18FA59F0FAEB6BBD25D336913377915`.
 The installed file under `C:\ProgramData\Windhawk\ModsSource` has not been changed.
@@ -35,7 +41,10 @@ the complete mod or invoke Windhawk.
 The startup cases replace every Windows/feature side effect with mocks and verify
 the signal/join/close ordering, event lifetime, class cleanup, event-creation
 failure, and successful startup. The mock rejects closing worker handles before
-joining them. There are 47 assertions in the current startup suite.
+joining them. Since December 4 it also stands in for the settings and features
+`Wh_ModInit` gained (media, lock screen, other monitors, Custom scale) and checks
+that the display, other monitors and screenshots start only after a successful
+start. There are 53 assertions in the current startup suite.
 
 The resolver cases read the mounted F:/E:/K: `Windows.UI.Logon.dll` files into
 ordinary data buffers. Their expected targets were independently named by the
@@ -70,12 +79,12 @@ the analysis directory. It never copies the DLL into Windhawk or loads it.
 - The P1 callback-lifetime issue spans user-list and system-control event
   revocation, actual registration-owner threads, queued delegates, dispatcher
   fences, and failed initialization. A timeout or a module pin alone is not a fix.
-  See [the lifecycle design](../../analysis/logonui-back-2026-10-26/lifecycle/design-and-candidate-review.md).
+  See [the lifecycle design](../../../analysis/logonui-back-2026-10-26/lifecycle/design-and-candidate-review.md).
 - The native Back investigation distinguishes ordinary async cancellation,
   explicit cancellation errors, and Windows' return-to-lock intent. An additional
   arrow or a generic disconnect/cancel operation would not establish native parity.
 - The requested Windows 8+ x86/x64 and supported-ARM64 range still requires
   per-family implementations and behavioral validation.
 
-See [the main audit](../../docs/logonui-back-button-audit.md) and the controller,
+See [the main audit](../../../docs/logonui-back-button-audit.md) and the controller,
 producer, and publisher evidence under `analysis/logonui-back-2026-10-26`.

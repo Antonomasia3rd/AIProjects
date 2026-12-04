@@ -99,6 +99,43 @@ BOOL Initialize() { return TRUE; }
 void BeforeUninit() { require(stopSignaled, "UserStatus teardown began before shared stop"); }
 void Uninitialize() {}
 }
+// The rest of what Wh_ModInit calls since 0.1.0-alpha5i: settings and
+// features that start no worker the rollback has to join.
+unsigned featuresStarted = 0, batteryReleases = 0;
+int Wh_GetIntSetting(const wchar_t*, ...) { return 1; }
+const wchar_t* Wh_GetStringSetting(const wchar_t*, ...) { return L""; }
+void Wh_FreeStringSetting(const wchar_t*) {}
+void ReleaseLegacyBatteryResourceDll() { ++batteryReleases; }
+bool PrepareLegacyBatteryResourceTheme() { return true; }
+std::atomic<bool> g_legacyBatteryThemeReady{false};
+std::wstring ExpandEnvironmentPathOrDefault(const wchar_t*, const wchar_t* fallback) { return fallback; }
+namespace MediaBroker {
+std::atomic<bool> g_enabled{false}, g_logo{false};
+bool InExplorer() { return false; }
+void Start() { require(false, "the media broker started outside explorer.exe"); }
+}
+namespace LockScreen {
+void LoadSettings() {}
+void ApplyIdleTimeout() {}
+void InstallLockRoutineHook() {}
+}
+namespace SwitchUser { void LoadSettings() {} }
+namespace CustomScale { void Init() {} }
+namespace TouchKeyboard { std::atomic<bool> g_enabled{false}; }
+namespace VolumeOsd {
+std::atomic<bool> g_enabled{false}, g_mediaEnabled{false}, g_windows10Slider{false},
+    g_windows8Text{false}, g_windows8Media{false};
+void Start() { ++featuresStarted; }
+}
+namespace SecondaryMonitors {
+void LoadSettings() {}
+void Start() { ++featuresStarted; }
+}
+namespace Screenshots {
+std::atomic<bool> g_enabled{false};
+std::wstring g_folder;
+void Start() { ++featuresStarted; }
+}
 #include "logonui-init-excerpt.inc"
 
 void reset() {
@@ -108,6 +145,7 @@ void reset() {
     stopSignaled = classRegistered = false;
     liveWorkers.clear();
     joinedWorkers.clear();
+    featuresStarted = batteryReleases = 0;
 }
 void run() {
     for (bool watcher : {false, true}) {
@@ -119,17 +157,21 @@ void run() {
         require(stopSignaled, "rollback did not signal stop");
         require(!g_stopEvent && liveWorkers.empty(), "rollback retained event or worker");
         require(!g_batteryNotificationThread && !classRegistered, "battery rollback incomplete");
+        require(featuresStarted == 0, "display, monitors or screenshots started after a failed start");
+        require(batteryReleases > 0, "rollback kept the legacy battery resources");
     }
     reset();
     failEvent = true;
     require(!Wh_ModInit(), "injected event failure unexpectedly succeeded");
     require(liveWorkers.empty(), "event failure started producers");
+    require(featuresStarted == 0 && batteryReleases > 0, "event failure started features or kept resources");
     reset();
     failEvent = false;
     failHook = false;
     needBattery = true;
     require(Wh_ModInit(), "successful mock startup failed");
     require(!stopSignaled && liveWorkers.size() == 4, "normal startup unexpectedly rolled back");
+    require(featuresStarted == 3, "display, other monitors and screenshots didn't all start");
     reset(); // Mock resources only; no OS worker/handle was created.
     std::printf("Initialization rollback: %u checks passed (all Win32 effects mocked).\n", checks);
 }
