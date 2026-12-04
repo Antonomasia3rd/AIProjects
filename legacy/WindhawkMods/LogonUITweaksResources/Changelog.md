@@ -8,6 +8,25 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.7.15
+
+- The live wallpaper didn't play in 0.7.14 (the user's finding). The log:
+  the list's item failed 24 ms after opening, "a format it doesn't play"
+  (0xC00D36C4, MF_E_UNSUPPORTED_BYTESTREAM_TYPE), and in another LogonUI
+  with 0x80070323 (ERROR_OPLOCK_HANDLE_CLOSED) and then MediaFailed
+  0xC00D36D6 (MF_E_NOT_AVAILABLE). The handle under shcore's
+  CreateRandomAccessStreamOnFile stream closes when the thread that opened
+  it ends, and 0.7.14's thread ended right after making the player.
+  Reproduced outside LogonUI (scratchpad tt\earlyopen.cpp, the user's file
+  in Public Videos): a thread that ends fails 3 times of 3 with
+  0x80070323; one that stays opens it (1920x1080), as the user and as
+  SYSTEM (PsExec -s). 0.7.13 never met it: its page thread lived on.
+- The thread now keeps the player and its file until the mod unloads
+  (Wh_ModBeforeUninit sets its stop event, and it closes them itself).
+- Checked: xt14 on screen with the player made on such a thread and the
+  page on the XAML thread: frames and the acrylic over them change, and
+  the video dims with the picture's opacity.
+
 ### 0.7.14
 
 - Blur behind the password screen missed the first password screen (the
