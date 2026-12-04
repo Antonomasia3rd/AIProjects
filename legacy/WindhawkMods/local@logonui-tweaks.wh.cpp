@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.7.2
+// @version         0.7.3
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -55,9 +55,9 @@ with the other PC's name under their names, as older Windows did.
 - **Battery, Volume and Clock buttons** at the bottom right. They open
   Windows' own classic battery flyout, SndVol and clock flyout, change the
   brightness or volume when scrolled over, and show percentages.
-- **Bottom-right buttons**: hide or reorder Windows' own buttons, move the
-  row, style the percentage labels, take the Battery and Volume icons from
-  Windows 8.1's files.
+- **Bottom-right buttons**: hide or reorder Windows' own buttons, put them
+  on more than one row, move them, style the percentage labels, take the
+  Battery and Volume icons from Windows 8.1's files.
 - **Sign-in and lock screen extras**: LogonUI's own lock screen instead of
   the lock app, the list of users and the buttons kept on the lock screen,
   the password screen transition, the touch keyboard with the password box,
@@ -148,6 +148,12 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
 - Order names: back, battery, volume, clock, ime, input, network-signin,
   disconnect, network, accessibility and power, plus native1, native2 and so
   on for Windows buttons the mod doesn't know.
+- Rows: the first buttons in the order stay on the bottom row, and those that
+  don't fit continue on a row above. A "/" in Order starts a row by hand:
+  `back,battery,volume,clock/network,accessibility,power` puts the last
+  three above the first four. Every row is aligned like the buttons'
+  Position and each button keeps its size; hidden buttons never make a row
+  of their own. The log says how many rows there are and the width they had.
 - Windows shows Network sign-in and Disconnect only when a sign-in needs
   them; the IME mode indicator may stay empty unless the input method has a
   mode to show.
@@ -218,9 +224,9 @@ so in the log; the others keep working. The media controls need Windows 10
 
 Run on a real LogonUI: Windows 10 1511, 1809 and 22H2 (earlier versions) and
 Windows 11 25H2. The hardware button display with its media controls and
-media keys, Back, Switch user, Custom scale, the touch keyboard and Print
-Screen were confirmed on a real lock screen; what 0.6.0 to 0.7.2 added was
-checked outside LogonUI.
+media keys, Back, Switch user, Custom scale with sharp account pictures, the
+touch keyboard and Print Screen were confirmed on a real lock screen; the
+rest of what 0.6.0 to 0.7.3 added was checked outside LogonUI.
 
 ## Good to know
 
@@ -234,6 +240,8 @@ checked outside LogonUI.
 
 ## Recent changes
 
+- 0.7.3: bottom-right buttons that don't fit, as on Picture Password or
+  small screens, continue on a row above; "/" in Order starts a row by hand.
 - 0.7.2: account pictures stay sharp under Custom scale also when LogonUI
   asks for them early.
 - 0.7.1: Switch user with the list of users is on by default; screenshots go
@@ -640,8 +648,13 @@ the mod's source in LogonUITweaksResources.
   - order: back,battery,volume,clock,ime,input,network-signin,disconnect,network,accessibility,power
     $name: Order (left to right)
     $description: >-
-      Comma-separated button names; the readme lists them. Without back, the
-      Back button comes first.
+      Comma-separated button names, listed in the readme; "/" starts a new row
+      above. Without back, the Back button comes first.
+  - wrap: true
+    $name: Wrap buttons that don't fit
+    $description: >-
+      Buttons that don't fit, as on Picture Password or small screens,
+      continue on a new row above.
   - position: native
     $name: Position
     $options:
@@ -1477,6 +1490,8 @@ RECT g_clockAnchorRect{};
 std::atomic<bool> g_clockAnchorValid{false};
 HANDLE g_clockWindowMonitorThread = nullptr;
 std::wstring g_buttonOrder = L"back,battery,volume,clock,ime,input,network-signin,disconnect,network,accessibility,power";
+// buttons.wrap: buttons that don't fit continue on a row above.
+std::atomic<bool> g_wrapButtons{true};
 std::wstring g_sndVolLaunchParameters = L"-f";
 std::wstring g_percentageFontFamily = L"Segoe UI";
 std::wstring g_legacyBatteryResourceDllPath;
@@ -2377,6 +2392,8 @@ void LoadSettings() {
             ? std::wstring(buttonOrder)
             : std::wstring(L"battery,volume,clock,ime,input,network-signin,disconnect,network,accessibility,power");
     Wh_FreeStringSetting(buttonOrder);
+    g_wrapButtons.store(Wh_GetIntSetting(L"buttons.wrap") != 0,
+                        std::memory_order_relaxed);
 
     PCWSTR systemStripPositionSetting =
         Wh_GetStringSetting(L"buttons.position");
@@ -6891,6 +6908,9 @@ std::wstring NormalizeButtonOrderToken(std::wstring token) {
     return {};
 }
 
+// In ParseButtonOrderSetting's result: the buttons after it start a new row.
+constexpr wchar_t kRowBreak[] = L"/";
+
 std::vector<std::wstring> ParseButtonOrderSetting(const std::wstring& text) {
     std::vector<std::wstring> result;
     std::wstring token;
@@ -6966,13 +6986,490 @@ std::vector<std::wstring> ParseButtonOrderSetting(const std::wstring& text) {
     for (wchar_t ch : text) {
         if (ch == L',' || ch == L';' || ch == L'>' || ch == L'|') {
             flush();
+        } else if (ch == L'/') {
+            // A row of its own from here on (kRowBreak between the names).
+            flush();
+            if (!result.empty() && result.back() != kRowBreak) {
+                result.push_back(kRowBreak);
+            }
         } else {
             token.push_back(ch);
         }
     }
     flush();
+    if (!result.empty() && result.back() == kRowBreak) {
+        result.pop_back();
+    }
     return result;
 }
+
+namespace StripRows {
+// [striprows-xaml begin]
+// More rows for the buttons at the bottom right (not Windows behaviour): a "/"
+// in buttons.order starts a row by hand, and with buttons.wrap the buttons
+// that don't fit continue on a row above (Picture Password's narrow pane,
+// small screens). Windows' strip is one Grid row with a column per button.
+// While there is more than one row, the strip's columns but the last are 0
+// wide and the last is Auto; every button keeps its column but spans to the
+// last, so all start at the same edge, sits in the Grid row of its row,
+// left-aligned, and a TranslateTransform moves it to its place. Each button
+// keeps the width one row gave it: a button that filled a fixed column gets
+// that width as its own. Nothing leaves its parent, and the columns stay as
+// the IME/input spacing reads them. A star row on top keeps the rows on the
+// bottom edge. One row again puts everything back.
+
+struct Group {
+    std::vector<FrameworkElement> elements;
+};
+
+// A property's own value on an object, to put back as it was: when it had
+// none, it is cleared again, so styles and defaults apply as before.
+struct Kept {
+    DependencyProperty property{nullptr};
+    winrt::Windows::Foundation::IInspectable value{nullptr};
+};
+
+Kept Keep(DependencyObject const& target, DependencyProperty const& property) {
+    return {property, target.ReadLocalValue(property)};
+}
+
+void PutBack(DependencyObject const& target, Kept const& kept) {
+    if (kept.value == DependencyProperty::UnsetValue()) {
+        target.ClearValue(kept.property);
+    } else {
+        target.SetValue(kept.property, kept.value);
+    }
+}
+
+struct SavedElement {
+    FrameworkElement element{nullptr};
+    int column = 0;
+    HorizontalAlignment alignment = HorizontalAlignment::Stretch;
+    double width = 0.0;
+    std::vector<Kept> kept;  // what the rows change
+    Media::TranslateTransform ours{nullptr};
+};
+
+struct SavedLength {
+    GridLength length{};
+    double minimum = 0.0;
+    double maximum = 0.0;
+};
+
+struct Layout {
+    Controls::Grid grid{nullptr};
+    std::vector<Group> groups;   // in the configured order
+    std::vector<size_t> breaks;  // groups that start a row by hand
+    int firstColumn = 0;
+    bool wrap = true;
+    // While there is more than one row.
+    bool rows = false;
+    std::vector<SavedElement> elements;
+    std::vector<SavedLength> columns;  // the strip's, from firstColumn on
+    std::vector<std::vector<Kept>> columnsKept;
+    std::vector<Controls::RowDefinition> rowDefinitions;  // Windows' own
+    std::vector<Kept> gridKept;
+    double minWidth = 0.0;
+    size_t rowCount = 0;     // rows the mod's RowDefinitions are for
+    double available = 0.0;  // the width the buttons had (for the log)
+    double widest = 0.0;     // the widest row (for the log)
+    std::vector<size_t> shownRows;  // each group's row, 0 at the bottom
+    std::vector<double> shownX;     // each element's offset
+};
+
+// The rows, bottom first, as lists of groups. A row starts where the order
+// breaks it by hand or where the next button doesn't fit. Hidden buttons
+// (width 0) never start one, so no row is empty.
+std::vector<std::vector<size_t>> Arrange(const std::vector<double>& widths,
+                                         const std::vector<size_t>& breaks,
+                                         bool wrap, double available) {
+    std::vector<std::vector<size_t>> rows(1);
+    double used = 0.0;
+    bool broken = false;
+    for (size_t i = 0; i < widths.size(); ++i) {
+        if (std::find(breaks.begin(), breaks.end(), i) != breaks.end()) {
+            broken = true;
+        }
+        if (widths[i] > 0.0) {
+            if (used > 0.0 &&
+                (broken || (wrap && used + widths[i] > available + 0.5))) {
+                rows.emplace_back();
+                used = 0.0;
+            }
+            broken = false;
+        }
+        rows.back().push_back(i);
+        used += widths[i];
+    }
+    return rows;
+}
+
+uint32_t FirstColumn(Layout const& layout) {
+    return static_cast<uint32_t>(std::max(layout.firstColumn, 0));
+}
+
+// A column's sizing as one row has it.
+SavedLength Sizing(Layout const& layout, int column) {
+    const int index = column - static_cast<int>(FirstColumn(layout));
+    if (layout.rows && index >= 0 &&
+        static_cast<size_t>(index) < layout.columns.size()) {
+        return layout.columns[static_cast<size_t>(index)];
+    }
+    try {
+        auto columns = layout.grid.ColumnDefinitions();
+        if (column >= 0 && static_cast<uint32_t>(column) < columns.Size()) {
+            auto definition = columns.GetAt(static_cast<uint32_t>(column));
+            return {definition.Width(), definition.MinWidth(),
+                    definition.MaxWidth()};
+        }
+    } catch (...) {
+    }
+    return {GridLengthHelper::Auto(), 0.0,
+            std::numeric_limits<double>::infinity()};
+}
+
+// The width an element has in one row, its margins included: its column's
+// when that is fixed, else what it asks for, within the column's limits.
+double SlotWidth(Layout const& layout, int column,
+                 FrameworkElement const& element) {
+    const auto sizing = Sizing(layout, column);
+    double width = sizing.length.GridUnitType == GridUnitType::Pixel
+                       ? sizing.length.Value
+                       : static_cast<double>(element.DesiredSize().Width);
+    width = std::min(width, sizing.maximum);
+    return std::max(width, sizing.minimum);
+}
+
+// What a group takes in a row: its widest shown element's place.
+double GroupWidth(Layout const& layout, const Group& group) {
+    double width = 0.0;
+    for (const auto& element : group.elements) {
+        try {
+            if (element && element.Visibility() == Visibility::Visible) {
+                width = std::max(
+                    width, SlotWidth(layout, Controls::Grid::GetColumn(element),
+                                     element));
+            }
+        } catch (...) {
+        }
+    }
+    return width;
+}
+
+// The strip Grid's padding, left plus right.
+double PaddingWidth(Controls::Grid const& grid) {
+    try {
+        const auto padding = grid.Padding();
+        return padding.Left + padding.Right;
+    } catch (...) {
+    }
+    return 0.0;
+}
+
+// The columns in front of the strip's.
+double Leading(Layout const& layout) {
+    double width = 0.0;
+    try {
+        auto columns = layout.grid.ColumnDefinitions();
+        const uint32_t count = std::min(columns.Size(), FirstColumn(layout));
+        for (uint32_t i = 0; i < count; ++i) {
+            width += columns.GetAt(i).ActualWidth();
+        }
+    } catch (...) {
+    }
+    return width;
+}
+
+// The width the strip's parent gives the buttons.
+double Available(Layout const& layout, double leading) {
+    try {
+        const auto slot =
+            Controls::Primitives::LayoutInformation::GetLayoutSlot(layout.grid);
+        const auto margin = layout.grid.Margin();
+        const double width = slot.Width - margin.Left - margin.Right -
+                             PaddingWidth(layout.grid) - leading;
+        if (slot.Width > 0.0 && std::isfinite(width)) {
+            return std::max(width, 0.0);
+        }
+    } catch (...) {
+    }
+    return std::numeric_limits<double>::infinity();
+}
+
+void Save(Layout& layout) {
+    // All that Restore needs is taken before anything changes.
+    layout.elements.clear();
+    for (const auto& group : layout.groups) {
+        for (const auto& element : group.elements) {
+            SavedElement saved;
+            saved.element = element;
+            saved.column = Controls::Grid::GetColumn(element);
+            saved.alignment = element.HorizontalAlignment();
+            saved.width = element.Width();
+            saved.kept = {
+                Keep(element, Controls::Grid::RowProperty()),
+                Keep(element, Controls::Grid::RowSpanProperty()),
+                Keep(element, Controls::Grid::ColumnSpanProperty()),
+                Keep(element, FrameworkElement::HorizontalAlignmentProperty()),
+                Keep(element, FrameworkElement::WidthProperty()),
+                Keep(element, UIElement::RenderTransformProperty()),
+            };
+            saved.ours = Media::TranslateTransform();
+            layout.elements.push_back(saved);
+        }
+    }
+    auto columns = layout.grid.ColumnDefinitions();
+    layout.columns.clear();
+    layout.columnsKept.clear();
+    for (uint32_t i = FirstColumn(layout); i < columns.Size(); ++i) {
+        auto column = columns.GetAt(i);
+        layout.columns.push_back(
+            {column.Width(), column.MinWidth(), column.MaxWidth()});
+        layout.columnsKept.push_back({
+            Keep(column, Controls::ColumnDefinition::WidthProperty()),
+            Keep(column, Controls::ColumnDefinition::MinWidthProperty()),
+            Keep(column, Controls::ColumnDefinition::MaxWidthProperty()),
+        });
+    }
+    layout.rowDefinitions.clear();
+    auto definitions = layout.grid.RowDefinitions();
+    for (uint32_t i = 0; i < definitions.Size(); ++i) {
+        layout.rowDefinitions.push_back(definitions.GetAt(i));
+    }
+    layout.minWidth = layout.grid.MinWidth();
+    layout.gridKept = {
+        Keep(layout.grid, FrameworkElement::MinWidthProperty()),
+        Keep(layout.grid, FrameworkElement::HeightProperty()),
+        Keep(layout.grid, FrameworkElement::MaxHeightProperty()),
+    };
+    layout.rowCount = 0;
+    layout.rows = true;
+
+    // Only the rows decide the width now: every button starts at the first
+    // of these columns and spans to the last.
+    for (uint32_t i = FirstColumn(layout); i < columns.Size(); ++i) {
+        auto column = columns.GetAt(i);
+        const bool last = i + 1 == columns.Size();
+        column.Width(last ? GridLengthHelper::Auto()
+                          : GridLengthHelper::FromPixels(0.0));
+        column.MinWidth(0.0);
+        column.MaxWidth(last ? std::numeric_limits<double>::infinity() : 0.0);
+    }
+    // More rows need more than one row's height.
+    layout.grid.Height(std::numeric_limits<double>::quiet_NaN());
+    layout.grid.MaxHeight(std::numeric_limits<double>::infinity());
+}
+
+// Back to one row, as it was set up.
+void Restore(Layout& layout) {
+    if (!layout.rows) {
+        return;
+    }
+    layout.rows = false;
+    for (const auto& saved : layout.elements) {
+        for (const auto& kept : saved.kept) {
+            try {
+                PutBack(saved.element, kept);
+            } catch (...) {
+            }
+        }
+    }
+    try {
+        auto columns = layout.grid.ColumnDefinitions();
+        for (size_t i = 0; i < layout.columnsKept.size(); ++i) {
+            const uint32_t index =
+                FirstColumn(layout) + static_cast<uint32_t>(i);
+            if (index >= columns.Size()) {
+                break;
+            }
+            auto column = columns.GetAt(index);
+            for (const auto& kept : layout.columnsKept[i]) {
+                PutBack(column, kept);
+            }
+        }
+    } catch (...) {
+    }
+    try {
+        // Windows' own RowDefinitions, not copies: names and states keep
+        // pointing at them.
+        auto definitions = layout.grid.RowDefinitions();
+        definitions.Clear();
+        for (const auto& row : layout.rowDefinitions) {
+            definitions.Append(row);
+        }
+    } catch (...) {
+    }
+    for (const auto& kept : layout.gridKept) {
+        try {
+            PutBack(layout.grid, kept);
+        } catch (...) {
+        }
+    }
+    layout.elements.clear();
+    layout.columns.clear();
+    layout.columnsKept.clear();
+    layout.rowDefinitions.clear();
+    layout.gridKept.clear();
+    layout.rowCount = 0;
+    layout.shownRows.clear();
+    layout.shownX.clear();
+}
+
+// After a layout pass: the rows the widths call for. Returns whether the
+// rows or places changed (the pass that follows then comes back here and
+// finds nothing to do).
+bool Update(Layout& layout) {
+    if (!layout.grid) {
+        return false;
+    }
+    std::vector<double> widths;
+    widths.reserve(layout.groups.size());
+    for (const auto& group : layout.groups) {
+        widths.push_back(GroupWidth(layout, group));
+    }
+    const double leading = Leading(layout);
+    const double available = Available(layout, leading);
+    const auto rows = Arrange(widths, layout.breaks, layout.wrap, available);
+    layout.available = available;
+    if (rows.size() < 2) {
+        if (layout.rows) {
+            Restore(layout);
+            return true;
+        }
+        return false;
+    }
+
+    std::vector<double> rowWidths;
+    double widest = 0.0;
+    for (const auto& row : rows) {
+        double width = 0.0;
+        for (size_t index : row) {
+            width += widths[index];
+        }
+        rowWidths.push_back(width);
+        widest = std::max(widest, width);
+    }
+    layout.widest = widest;
+    const double padding = PaddingWidth(layout.grid);
+    double area = widest;
+    HorizontalAlignment alignment = HorizontalAlignment::Right;
+    try {
+        area = std::max(widest,
+                        layout.grid.ActualWidth() - padding - leading);
+        alignment = layout.grid.HorizontalAlignment();
+    } catch (...) {
+    }
+    // Each row is placed in the strip as the strip is in its parent; a strip
+    // that stretches has its one row at the start.
+    std::vector<size_t> rowOf(widths.size(), 0);
+    std::vector<double> groupX(widths.size(), 0.0);
+    for (size_t r = 0; r < rows.size(); ++r) {
+        double x = alignment == HorizontalAlignment::Right
+                       ? area - rowWidths[r]
+                   : alignment == HorizontalAlignment::Center
+                       ? (area - rowWidths[r]) / 2.0
+                       : 0.0;
+        for (size_t index : rows[r]) {
+            rowOf[index] = r;
+            groupX[index] = x;
+            x += widths[index];
+        }
+    }
+
+    if (!layout.rows) {
+        Save(layout);
+    }
+    std::vector<double> elementX;
+    elementX.reserve(layout.elements.size());
+    size_t savedIndex = 0;
+    for (size_t index = 0; index < layout.groups.size(); ++index) {
+        for (size_t e = 0; e < layout.groups[index].elements.size();
+             ++e, ++savedIndex) {
+            auto& saved = layout.elements[savedIndex];
+            double inner = 0.0;
+            try {
+                const bool fixed = Sizing(layout, saved.column)
+                                       .length.GridUnitType ==
+                                   GridUnitType::Pixel;
+                if (saved.alignment == HorizontalAlignment::Stretch && fixed &&
+                    std::isnan(saved.width)) {
+                    // It filled its fixed column: that width is its own now.
+                    const auto margin = saved.element.Margin();
+                    const double width = std::max(
+                        0.0, widths[index] - margin.Left - margin.Right);
+                    const double current = saved.element.Width();
+                    if (std::isnan(current) ||
+                        std::fabs(current - width) >= 0.01) {
+                        saved.element.Width(width);
+                    }
+                } else if (saved.alignment != HorizontalAlignment::Left) {
+                    // Centred in its place (as Windows does with a stretching
+                    // button that has a width of its own) or at its end.
+                    const double free =
+                        widths[index] -
+                        static_cast<double>(saved.element.DesiredSize().Width);
+                    inner = std::max(
+                        0.0, saved.alignment == HorizontalAlignment::Right
+                                 ? free
+                                 : free / 2.0);
+                }
+            } catch (...) {
+            }
+            elementX.push_back(groupX[index] + inner);
+        }
+    }
+    if (layout.rowCount == rows.size() && rowOf == layout.shownRows &&
+        elementX.size() == layout.shownX.size()) {
+        bool same = true;
+        for (size_t i = 0; i < elementX.size() && same; ++i) {
+            same = std::fabs(elementX[i] - layout.shownX[i]) < 0.5;
+        }
+        if (same) {
+            return false;
+        }
+    }
+
+    if (layout.rowCount != rows.size()) {
+        auto definitions = layout.grid.RowDefinitions();
+        definitions.Clear();
+        Controls::RowDefinition top;
+        top.Height(GridLengthHelper::FromValueAndType(1.0, GridUnitType::Star));
+        definitions.Append(top);
+        for (size_t r = 0; r < rows.size(); ++r) {
+            Controls::RowDefinition row;
+            row.Height(GridLengthHelper::Auto());
+            definitions.Append(row);
+        }
+        layout.rowCount = rows.size();
+    }
+    layout.grid.MinWidth(
+        std::max(layout.minWidth, leading + widest + padding));
+    const int columnCount =
+        static_cast<int>(layout.grid.ColumnDefinitions().Size());
+    savedIndex = 0;
+    for (size_t index = 0; index < layout.groups.size(); ++index) {
+        // The star row is 0 and the bottom row the last.
+        const int gridRow = static_cast<int>(rows.size() - rowOf[index]);
+        for (size_t e = 0; e < layout.groups[index].elements.size();
+             ++e, ++savedIndex) {
+            auto& saved = layout.elements[savedIndex];
+            Controls::Grid::SetRow(saved.element, gridRow);
+            Controls::Grid::SetRowSpan(saved.element, 1);
+            Controls::Grid::SetColumnSpan(
+                saved.element, std::max(1, columnCount - saved.column));
+            saved.element.HorizontalAlignment(HorizontalAlignment::Left);
+            if (saved.element.RenderTransform() != saved.ours) {
+                saved.element.RenderTransform(saved.ours);
+            }
+            saved.ours.X(elementX[savedIndex]);
+        }
+    }
+    layout.shownRows = rowOf;
+    layout.shownX = elementX;
+    return true;
+}
+// [striprows-xaml end]
+}  // namespace StripRows
 
 using OnLoaded_t = void(*)(void* pThis, void* sender, void* args);
 OnLoaded_t g_OnLoaded_Original = nullptr;
@@ -11435,6 +11932,10 @@ struct InjectionSession {
 
     event_token spacingLayoutToken{};
     bool spacingLayoutAttached = false;
+    // On the native strip Grid: more rows for the buttons.
+    std::shared_ptr<StripRows::Layout> rowsLayout;
+    event_token rowsLayoutToken{};
+    bool rowsLayoutAttached = false;
     event_token diagnosticsLayoutToken{};
     bool diagnosticsLayoutAttached = false;
     event_token ownerUnloadedToken{};
@@ -12851,6 +13352,14 @@ void CleanupInjectionSession(
             session->ownerLoadedAttached = false;
         }
     }
+    // The strip Grid is Windows' too.
+    if (grid && session->rowsLayoutAttached) {
+        try {
+            grid.LayoutUpdated(session->rowsLayoutToken);
+        } catch (...) {
+        }
+        session->rowsLayoutAttached = false;
+    }
 
     session->active.store(false, std::memory_order_release);
     StopVolumeMonitor(session->volumeState);
@@ -12904,6 +13413,15 @@ void CleanupInjectionSession(
         session->legacyBatteryIconImage);
 
     if (restoreLayout && grid) {
+        // One row again first: the rows put back the MinWidth they found,
+        // which the strip position's own restore then sets right.
+        if (session->rowsLayout) {
+            try {
+                StripRows::Restore(*session->rowsLayout);
+            } catch (...) {
+            }
+        }
+
         if (session->stripPosition.restore) {
             try {
                 if (grid.HorizontalAlignment() ==
@@ -12998,6 +13516,7 @@ void CleanupInjectionSession(
         // in place instead.
     }
 
+    session->rowsLayout.reset();
     session->batteryButton = nullptr;
     session->volumeButton = nullptr;
     session->clockButton = nullptr;
@@ -14258,7 +14777,18 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
                    group.key.c_str());
         }
 
+        // Where a row starts by hand ("/" in the order), as places in
+        // orderedIndices.
+        std::vector<size_t> rowBreaks;
         for (const auto& key : requestedOrder) {
+            if (key == kRowBreak) {
+                if (!orderedIndices.empty() &&
+                    (rowBreaks.empty() ||
+                     rowBreaks.back() != orderedIndices.size())) {
+                    rowBreaks.push_back(orderedIndices.size());
+                }
+                continue;
+            }
             const size_t index = findGroup(key);
             if (index == static_cast<size_t>(-1)) {
                 if (key == L"ime" &&
@@ -14422,6 +14952,56 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
             }
         }
         ModLog(L"Native TabIndex aligned with configured visual order without reparenting Windows-owned controls");
+
+        // More rows when the order asks for them or the buttons don't fit;
+        // decided after each layout pass, from the buttons' own widths.
+        {
+            auto rowsLayout = std::make_shared<StripRows::Layout>();
+            rowsLayout->grid = parentGrid;
+            rowsLayout->firstColumn = firstSystemColumn;
+            rowsLayout->wrap = g_wrapButtons.load(std::memory_order_relaxed);
+            rowsLayout->breaks = rowBreaks;
+            for (size_t slot = 0; slot < orderedIndices.size(); ++slot) {
+                StripRows::Group rowGroup;
+                for (const auto& element :
+                     allGroups[orderedIndices[slot]].elements) {
+                    if (element) {
+                        rowGroup.elements.push_back(element);
+                    }
+                }
+                rowsLayout->groups.push_back(std::move(rowGroup));
+            }
+            if (!rowBreaks.empty() || rowsLayout->wrap) {
+                session->rowsLayout = rowsLayout;
+                // Weak: the layout holds the Grid, which holds this handler.
+                std::weak_ptr<StripRows::Layout> weakLayout = rowsLayout;
+                session->rowsLayoutToken = parentGrid.LayoutUpdated(
+                    [weakLayout](auto const&, auto const&) {
+                        if (g_unloading.load(std::memory_order_acquire)) {
+                            return;
+                        }
+                        const auto layout = weakLayout.lock();
+                        if (!layout) {
+                            return;
+                        }
+                        try {
+                            if (StripRows::Update(*layout)) {
+                                if (layout->rows) {
+                                    ModLog(L"Bottom-right buttons: %u rows, the widest %.0f of %.0f DIP",
+                                           static_cast<unsigned>(
+                                               layout->rowCount),
+                                           layout->widest,
+                                           layout->available);
+                                } else {
+                                    ModLog(L"Bottom-right buttons: one row");
+                                }
+                            }
+                        } catch (...) {
+                        }
+                    });
+                session->rowsLayoutAttached = true;
+            }
+        }
 
         // IME/Input are native UserControl containers that normally sit at the
         // left edge of the Windows strip and therefore don't carry the ordinary
