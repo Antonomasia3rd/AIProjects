@@ -8,6 +8,36 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.7.3
+
+Bottom-right buttons that don't fit their place (Picture Password's narrow
+pane, small screens) continue on a row above, the first ones in the order
+staying at the bottom (Bottom-right buttons, Wrap buttons that don't fit;
+on by default); a "/" in Order starts a row by hand. The buttons stay in
+Windows' strip Grid: while there is more than one row, the strip's columns
+but the last are 0 wide and the last is Auto, every button keeps its
+column (so the IME/input spacing sees the same neighbours) and spans to
+the last one, sits in the Grid row of its row over a star row, and a
+TranslateTransform moves it to its place. A button that filled a fixed
+column gets that width as its own. Each row is aligned like the strip.
+One row again, or unloading the mod, puts back each property as it was,
+clearing what had no value of its own, and Windows' own RowDefinitions.
+Checked off-screen only (xt10).
+
+### 0.7.2
+
+Account pictures stay sharp under Custom scale also when LogonUI asks for
+them early: LogonUX's GetScaleFactorForWindow import is hooked before the
+buttons' hook and as soon as Windows.UI.Logon.dll loads, and the stand-in
+answers from the window's own scale. Confirmed by the user on the lock
+screen.
+
+### 0.7.1
+
+Setting descriptions are at most about two lines, with the details in the
+readme's "Settings in detail"; Switch user with the list of users is on by
+default; screenshots go to the Public desktop like the log.
+
 ### 0.7.0
 
 The settings are grouped by category: first what Windows itself does or
