@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.7.11
+// @version         0.7.12
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -63,7 +63,7 @@ with the other PC's name under their names, as older Windows did.
   the transitions between the lock and password screens, the blur behind
   the password screen whatever the policy says and on the lock screen too,
   the touch keyboard with the password box, and Windows' Switch user button
-  with the list of users.
+  on every unlock.
 - **User list extras**: live status updates, Windows' passing messages,
   sign-ins in progress, full account names, session details, a row layout of
   your own and experiments.
@@ -152,9 +152,16 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   Windows opens it only as the password box gets focus; here a field that
   keeps focus after the keyboard was closed opens it again when pressed,
   with a mouse or pen too, and so do the other fields of the page.
-- Switch user: a click does what Windows' own button does, its warning on
-  low-memory PCs included. 8.1's Back led to the list of users when there
-  were others; with this, Back can keep its way to the lock screen.
+- Switch user: Windows (11 25H2 at least) shows its own button at an unlock
+  only when the Winlogon value `DisableBackButton` is set and a few policies
+  allow it, whatever the number of accounts. The mod shows it wherever
+  Windows 8.1 offered Switch user: not in a remote session, with a licence
+  that allows a second session and without the `HideFastUserSwitching`
+  policy, so also with a single account. A click does what Windows' own
+  button does: it disconnects the session for the sign-in screen, as
+  Ctrl+Alt+Del's Switch user does, with Windows' warning on low-memory PCs.
+  8.1's Back led to the list of users when there were others; with this,
+  Back can keep its way to the lock screen.
 
 **Battery, Volume and Clock buttons**
 
@@ -256,7 +263,7 @@ Run on a real LogonUI: Windows 10 1511, 1809 and 22H2 (earlier versions) and
 Windows 11 25H2. The hardware button display with its media controls and
 media keys, Back, Switch user, Custom scale with sharp account pictures, the
 transitions, the touch keyboard, rows of bottom-right buttons and Print
-Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.7.11 added was checked outside
+Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.7.12 added was checked outside
 LogonUI.
 
 ## Good to know
@@ -271,6 +278,9 @@ LogonUI.
 
 ## Recent changes
 
+- 0.7.12: the Switch user button shows on every unlock where Windows 8.1
+  offered Switch user, also on PCs with a single account; it used to show
+  only beside the list of users.
 - 0.7.11: LogonUI no longer crashes when a volume change reaches it while it
   closes after an unlock; the volume slider's level tooltip fades in while
   you drag instead of appearing late and at once; the log says why Switch
@@ -485,10 +495,10 @@ the mod's source in LogonUITweaksResources.
       Opens the touch keyboard whenever a sign-in field gets focus or is
       pressed, with any input; Windows does it on gaming handhelds.
   - switchUser: true
-    $name: Switch user button with the list of users
+    $name: Switch user button
     $description: >-
-      Windows shows its Switch user button only while the list is hidden; this
-      shows it with the list, so Back can go to the lock screen.
+      Windows' Switch user button on every unlock where switching is allowed,
+      as in Windows 8.1: with one account too, and beside the list of users.
   $name: Sign-in and lock screen extras (not Windows behaviour)
 
 - battery:
@@ -30240,14 +30250,22 @@ void CleanupOnUiThread() {
 
 } // namespace BackButton
 
-// Windows 10 and 11 have a Switch user button of their own under the list of
+// Windows 10 and 11 have a Switch user button of their own beside the list of
 // users: LogonUX.SwitchUserWarningUserControl and the button in it from 1809, a
 // plain button on 1511. Their visibility is bound to RequestCredentialsViewModel
-// .SwitchButtonVisibility, which is false while that list is shown. Not Windows
-// behaviour, off by default: show them on the unlock page together with the
-// list. A click runs LogonUX's own OnSwitchUserClick: Windows' sign-out warning
+// .SwitchButtonVisibility. On 11 25H2 that is UserSwitchEnabled (the password
+// page in its normal state) and a flag of the unlock request that winlogon
+// sets only with the Winlogon value DisableBackButton, on the console, without
+// the HideFastUserSwitching and DontDisplayLastUserName policies, and that
+// LogonController's IsUserSwitchingAllowed confirms: by default never,
+// whatever the number of accounts. Windows 8.1 offered Switch user (its locked
+// screen's button, its Ctrl+Alt+Del screen) wherever
+// CLogonFrame::_IsSwitchUserAllowed agreed, without counting accounts. Not
+// Windows behaviour as such: the button on every unlock that this test allows.
+// A click runs LogonUX's own OnSwitchUserClick: Windows' sign-out warning
 // where RequestCredentialsViewModel.IsLowMemoryDevice is true, otherwise
-// RequestCredentialEntryViewModel::SwitchUser.
+// RequestCredentialEntryViewModel::SwitchUser, which disconnects the session
+// like 8.1's CLogonFrame::_OnSwitchUser.
 namespace SwitchUser {
 
 constexpr wchar_t kPageClass[] = L"LogonUX.RequestCredentialUserControl";
@@ -30274,6 +30292,7 @@ struct Page {
     ULONGLONG nextSearch = 0;
     bool unlock = false;
     bool remote = false;
+    bool allowed = false;  // IsSwitchingAllowed
     bool active = true;
     int lastWhy = -1;  // what Refresh last logged
 };
@@ -30363,6 +30382,42 @@ void Restore(Page& page) {
 }
 // [switchuser-xaml end]
 
+// Windows 8.1's CLogonFrame::_IsSwitchUserAllowed, less its remote session
+// test, which the page makes: no licence that refuses a second session, and
+// no HideFastUserSwitching policy.
+bool IsSwitchingAllowed() {
+    static const bool licensed = [] {
+        using SLGetWindowsInformationDWORD_t = HRESULT(WINAPI*)(PCWSTR, DWORD*);
+        const HMODULE module =
+            LoadLibraryExW(L"slc.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        const auto get = reinterpret_cast<SLGetWindowsInformationDWORD_t>(
+            module ? GetProcAddress(module, "SLGetWindowsInformationDWORD")
+                   : nullptr);
+        DWORD sessions = 1;
+        // 8.1 refuses only a value it could read, and only 0.
+        const bool refused =
+            get &&
+            SUCCEEDED(get(L"TerminalServices-RemoteConnectionManager-"
+                          L"AllowMultipleSessions",
+                          &sessions)) &&
+            sessions == 0;
+        if (module) {
+            FreeLibrary(module);
+        }
+        return !refused;
+    }();
+    DWORD hidden = 0;
+    DWORD size = sizeof(hidden);
+    if (RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
+            L"HideFastUserSwitching", RRF_RT_REG_DWORD, nullptr, &hidden,
+            &size) != ERROR_SUCCESS) {
+        hidden = 0;
+    }
+    return licensed && hidden == 0;
+}
+
 void Refresh(Page& page) {
     const auto control = page.control.get();
     if (!page.active || !control) {
@@ -30384,22 +30439,25 @@ void Refresh(Page& page) {
                                  &switchEnabled);
         }
     }
-    const bool want = page.unlock && !page.remote && asking &&
-                      !changePassword && listShown && switchEnabled;
-    // Windows shows its button by itself while the list is hidden, and
-    // neither while switching is off: with nobody else to switch to.
+    // UserSwitchEnabled is off while a sign-in is under way or the page shows
+    // something else; it doesn't count accounts. The list doesn't matter.
+    const bool want = page.unlock && !page.remote && page.allowed && asking &&
+                      !changePassword && switchEnabled;
     const int why = (page.unlock ? 1 : 0) | (page.remote ? 2 : 0) |
                     (asking ? 4 : 0) | (changePassword ? 8 : 0) |
-                    (listShown ? 16 : 0) | (switchEnabled ? 32 : 0);
+                    (listShown ? 16 : 0) | (switchEnabled ? 32 : 0) |
+                    (page.allowed ? 64 : 0);
     if (asking && why != page.lastWhy) {
         page.lastWhy = why;
-        ModLog(L"Switch user: %s, list %s, switching %s%s -> %s",
+        ModLog(L"Switch user: %s, list %s, password page %s, switching %s%s "
+               L"-> %s",
                page.remote   ? L"remote session"
                : page.unlock ? L"a session to unlock"
                              : L"nobody signed in",
                listShown ? L"shown" : L"hidden",
-               switchEnabled ? L"on"
-                             : L"off (Windows hides the button and the list)",
+               switchEnabled ? L"ready" : L"busy",
+               page.allowed ? L"allowed"
+                            : L"turned off (licence or HideFastUserSwitching)",
                changePassword ? L", changing a password" : L"",
                want ? L"the mod shows Windows' button" : L"left to Windows");
     }
@@ -30468,6 +30526,7 @@ void AttachToPage(Controls::UserControl const& systemProvider) {
         }
         page->unlock = BackButton::IsSomebodySignedIn();
         page->remote = GetSystemMetrics(SM_REMOTESESSION) != 0;
+        page->allowed = IsSwitchingAllowed();
         RememberXamlThread(threadId, false);
         AcquireSRWLockExclusive(&g_pagesLock);
         g_pages.push_back(page);
@@ -30483,6 +30542,7 @@ void AttachToPage(Controls::UserControl const& systemProvider) {
             try {
                 if (context) {
                     page->unlock = BackButton::IsSomebodySignedIn();
+                    page->allowed = IsSwitchingAllowed();
                 }
                 Refresh(*page);
             } catch (winrt::hresult_error const& error) {
