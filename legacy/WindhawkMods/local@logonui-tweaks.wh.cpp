@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.7.6
+// @version         0.7.7
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -164,9 +164,11 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   breaks the row by hand:
   `back,battery,volume,clock/ime,input,network,accessibility,power` puts the
   first four on a row above the rest. The rows line up at the right like
-  Windows' buttons, or as Position sets; each button keeps its size, and
-  hidden buttons never make a row of their own. The log says how many rows
-  there are and the width they had.
+  Windows' buttons, or as Position sets, and are as far apart as Windows'
+  buttons are (8 DIP on Windows 11, none on Windows 10 1809) unless Space
+  between rows sets it. Each button keeps its size, and hidden buttons never
+  make a row of their own. The log says how many rows there are, how far
+  apart, and the width they had.
 - Windows shows Network sign-in and Disconnect only when a sign-in needs
   them; the IME mode indicator may stay empty unless the input method has a
   mode to show.
@@ -238,8 +240,8 @@ so in the log; the others keep working. The media controls need Windows 10
 Run on a real LogonUI: Windows 10 1511, 1809 and 22H2 (earlier versions) and
 Windows 11 25H2. The hardware button display with its media controls and
 media keys, Back, Switch user, Custom scale with sharp account pictures, the
-transitions, the touch keyboard and Print Screen were confirmed on a real
-lock screen; the rest of what 0.6.0 to 0.7.6 added was checked outside
+transitions, the touch keyboard, rows of bottom-right buttons and Print
+Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.7.7 added was checked outside
 LogonUI.
 
 ## Good to know
@@ -254,6 +256,8 @@ LogonUI.
 
 ## Recent changes
 
+- 0.7.7: rows of bottom-right buttons are as far apart as Windows' buttons
+  are (8 DIP on Windows 11), or as the new Space between rows sets.
 - 0.7.6: rows of bottom-right buttons read from top to bottom, so the last
   buttons, Windows' own by default, keep the bottom row and their corner;
   rows line up at the right like Windows' buttons; they no longer narrow
@@ -711,6 +715,11 @@ the mod's source in LogonUITweaksResources.
     $description: >-
       Buttons that don't fit, as on Picture Password or small screens, move
       to a row above; the last ones keep the bottom row.
+  - rowSpacing: -1
+    $name: Space between rows (DIP)
+    $description: >-
+      -1 follows Windows' own space between buttons (8 on Windows 11, 0 on
+      Windows 10 1809); 0 to 32 set it.
   - position: native
     $name: Position
     $options:
@@ -1555,6 +1564,9 @@ std::wstring g_buttonOrder = L"back,battery,volume,clock,ime,input,network-signi
 // buttons.wrap: buttons that don't fit move to a row above; the last ones
 // keep the bottom row.
 std::atomic<bool> g_wrapButtons{true};
+// buttons.rowSpacing: DIP between rows; -1 for the space Windows leaves
+// between buttons (the Power button's left margin).
+std::atomic<int> g_rowSpacing{-1};
 std::wstring g_sndVolLaunchParameters = L"-f";
 std::wstring g_percentageFontFamily = L"Segoe UI";
 std::wstring g_legacyBatteryResourceDllPath;
@@ -2457,6 +2469,9 @@ void LoadSettings() {
     Wh_FreeStringSetting(buttonOrder);
     g_wrapButtons.store(Wh_GetIntSetting(L"buttons.wrap") != 0,
                         std::memory_order_relaxed);
+    const int rowSpacing =
+        std::clamp(Wh_GetIntSetting(L"buttons.rowSpacing"), -1, 32);
+    g_rowSpacing.store(rowSpacing, std::memory_order_relaxed);
 
     PCWSTR systemStripPositionSetting =
         Wh_GetStringSetting(L"buttons.position");
@@ -2484,6 +2499,14 @@ void LoadSettings() {
                : legacyVolumeResourceFilePath.c_str());
     ModLog(L"System strip position: %s",
            SystemStripPositionName(systemStripPosition));
+    if (rowSpacing < 0) {
+        ModLog(L"Button rows: wrap=%d, space between rows as between buttons",
+               g_wrapButtons.load(std::memory_order_relaxed) ? 1 : 0);
+    } else {
+        ModLog(L"Button rows: wrap=%d, space between rows %d DIP",
+               g_wrapButtons.load(std::memory_order_relaxed) ? 1 : 0,
+               rowSpacing);
+    }
     ModLog(L"SndVol launch parameters: %s",
            sndVolParameters.empty() ? L"<empty>" : sndVolParameters.c_str());
     ModLog(L"Native visibility: ime=%d input=%d networkSignIn=%d disconnect=%d network=%d accessibility=%d power=%d other=%d",
@@ -7081,7 +7104,10 @@ namespace StripRows {
 // place. Each button keeps the width one row gave it: a button that filled a
 // fixed column gets that width as its own. Nothing leaves its parent, and the
 // columns stay as the IME/input spacing reads them. A star row on top keeps
-// the rows on the bottom edge. One row again puts everything back.
+// the rows on the bottom edge, and Grid rows as high as the gap lie between
+// them (buttons.rowSpacing; by default the space Windows leaves between
+// buttons, so rows are as far apart as buttons are). One row again puts
+// everything back.
 
 struct Group {
     std::vector<FrameworkElement> elements;
@@ -7127,6 +7153,7 @@ struct Layout {
     std::vector<size_t> breaks;  // groups that start a row by hand
     int firstColumn = 0;
     bool wrap = true;
+    double gap = 0.0;  // between rows (buttons.rowSpacing)
     // While there is more than one row.
     bool rows = false;
     std::vector<SavedElement> elements;
@@ -7136,6 +7163,7 @@ struct Layout {
     std::vector<Kept> gridKept;
     double minWidth = 0.0;
     size_t rowCount = 0;     // rows the mod's RowDefinitions are for
+    double rowsGap = 0.0;    // and the gap between them
     double available = 0.0;  // the width the buttons had (for the log)
     double widest = 0.0;     // the widest row (for the log)
     std::vector<size_t> shownRows;  // each group's row, 0 at the bottom
@@ -7524,7 +7552,9 @@ bool Update(Layout& layout) {
             elementX.push_back(groupX[index] + inner);
         }
     }
-    if (layout.rowCount == rows.size() && rowOf == layout.shownRows &&
+    const double gap = std::max(layout.gap, 0.0);
+    if (layout.rowCount == rows.size() && layout.rowsGap == gap &&
+        rowOf == layout.shownRows &&
         elementX.size() == layout.shownX.size()) {
         bool same = true;
         for (size_t i = 0; i < elementX.size() && same; ++i) {
@@ -7535,18 +7565,26 @@ bool Update(Layout& layout) {
         }
     }
 
-    if (layout.rowCount != rows.size()) {
+    // With a gap, a Grid row of its height between every two rows.
+    const size_t stride = gap > 0.0 ? 2 : 1;
+    if (layout.rowCount != rows.size() || layout.rowsGap != gap) {
         auto definitions = layout.grid.RowDefinitions();
         definitions.Clear();
         Controls::RowDefinition top;
         top.Height(GridLengthHelper::FromValueAndType(1.0, GridUnitType::Star));
         definitions.Append(top);
         for (size_t r = 0; r < rows.size(); ++r) {
+            if (r > 0 && gap > 0.0) {
+                Controls::RowDefinition space;
+                space.Height(GridLengthHelper::FromPixels(gap));
+                definitions.Append(space);
+            }
             Controls::RowDefinition row;
             row.Height(GridLengthHelper::Auto());
             definitions.Append(row);
         }
         layout.rowCount = rows.size();
+        layout.rowsGap = gap;
     }
     layout.grid.MinWidth(
         std::max(layout.minWidth, leading + widest + padding));
@@ -7554,8 +7592,9 @@ bool Update(Layout& layout) {
         static_cast<int>(layout.grid.ColumnDefinitions().Size());
     savedIndex = 0;
     for (size_t index = 0; index < layout.groups.size(); ++index) {
-        // The star row is 0 and the bottom row the last.
-        const int gridRow = static_cast<int>(rows.size() - rowOf[index]);
+        // The star row is 0, the top row 1 and the bottom row the last.
+        const int gridRow = static_cast<int>(
+            1 + stride * (rows.size() - 1 - rowOf[index]));
         for (size_t e = 0; e < layout.groups[index].elements.size();
              ++e, ++savedIndex) {
             auto& saved = layout.elements[savedIndex];
@@ -15068,6 +15107,13 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
             rowsLayout->firstColumn = firstSystemColumn;
             rowsLayout->wrap = g_wrapButtons.load(std::memory_order_relaxed);
             rowsLayout->breaks = rowBreaks;
+            // Rows as far apart as Windows' buttons are: the Power button's
+            // left margin (8 DIP on Windows 11, 0 on Windows 10 1809).
+            const int rowSpacing =
+                g_rowSpacing.load(std::memory_order_relaxed);
+            rowsLayout->gap = rowSpacing < 0
+                                  ? std::max(0.0, margin.Left)
+                                  : static_cast<double>(rowSpacing);
             for (size_t slot = 0; slot < orderedIndices.size(); ++slot) {
                 StripRows::Group rowGroup;
                 for (const auto& element :
@@ -15094,9 +15140,10 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
                         try {
                             if (StripRows::Update(*layout)) {
                                 if (layout->rows) {
-                                    ModLog(L"Bottom-right buttons: %u rows, the widest %.0f of %.0f DIP",
+                                    ModLog(L"Bottom-right buttons: %u rows %.0f DIP apart, the widest %.0f of %.0f DIP",
                                            static_cast<unsigned>(
                                                layout->rowCount),
+                                           layout->rowsGap,
                                            layout->widest,
                                            layout->available);
                                 } else {

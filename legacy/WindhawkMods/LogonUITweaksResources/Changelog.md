@@ -8,6 +8,17 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.7.7
+
+The user confirmed 0.7.6's rows on the real lock screen and asked for space
+between the rows on Windows 11, to match the space between buttons. Rows
+are now as far apart as Windows' buttons are: the gap is the Power
+button's left margin (8 DIP on Windows 11, 0 on Windows 10 1809), the same
+measure the IME/input spacing follows, or buttons.rowSpacing (Space
+between rows, -1 for Windows' own, 0 to 32). It is a Grid row of that
+height between every two rows; with no gap there is none. Checked
+off-screen (xt10: 157 passed, with gaps of 8, 16 and 0).
+
 ### 0.7.6
 
 Rows of bottom-right buttons, after the first run on a real lock screen
