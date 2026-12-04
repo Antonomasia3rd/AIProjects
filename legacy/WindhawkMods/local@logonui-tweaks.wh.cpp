@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.7.9
+// @version         0.7.10
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -60,9 +60,10 @@ with the other PC's name under their names, as older Windows did.
   Battery and Volume icons from Windows 8.1's files.
 - **Sign-in and lock screen extras**: LogonUI's own lock screen instead of
   the lock app, the list of users and the buttons kept on the lock screen,
-  the transitions between the lock and password screens, the touch keyboard
-  with the password box, and Windows' Switch user button with the list of
-  users.
+  the transitions between the lock and password screens, the blur behind
+  the password screen whatever the policy says and on the lock screen too,
+  the touch keyboard with the password box, and Windows' Switch user button
+  with the list of users.
 - **User list extras**: live status updates, Windows' passing messages,
   sign-ins in progress, full account names, session details, a row layout of
   your own and experiments.
@@ -138,6 +139,13 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   has begun. Picture fades: a new picture fades in over 2 seconds, black
   for the first half second, and one that turns off fades out over 1
   second. Windows 10 1511 and older have none of these.
+- Blur: Windows gives the layer behind the password screen its acrylic blur
+  only without the DisableAcrylicBackgroundOnLogon policy, with
+  transparency effects on and on a device that can draw acrylic, and a
+  plain dark brush otherwise. On and Off answer the policy question in its
+  place (found in Windows.UI.Logon's symbols); they leave the policy itself
+  alone and can't make a device draw acrylic. On the lock screen, the
+  layer is LogonUI's own: the lock app draws its own picture.
 - Touch keyboard: it closes when the box loses focus or you sign in. It goes
   through Windows' own code for handhelds, found in Windows.UI.Logon's
   symbols, so the first lock after a Windows update may be too early for it.
@@ -248,7 +256,7 @@ Run on a real LogonUI: Windows 10 1511, 1809 and 22H2 (earlier versions) and
 Windows 11 25H2. The hardware button display with its media controls and
 media keys, Back, Switch user, Custom scale with sharp account pictures, the
 transitions, the touch keyboard, rows of bottom-right buttons and Print
-Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.7.9 added was checked outside
+Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.7.10 added was checked outside
 LogonUI.
 
 ## Good to know
@@ -263,6 +271,9 @@ LogonUI.
 
 ## Recent changes
 
+- 0.7.10: Blur behind the password screen: on or off whatever the
+  DisableAcrylicBackgroundOnLogon policy says, and also on LogonUI's own
+  lock screen.
 - 0.7.9: Picture darkening Off no longer lets the picture brighten past the
   lock screen's look: the mod dims it with a mask of its own, and the lock
   screen options attach when the sign-in page loads instead of once the
@@ -447,6 +458,23 @@ the mod's source in LogonUITweaksResources.
       - windows: Windows default
       - instant: Instant
     $name: Transitions
+  - blur:
+    - passwordScreen: windows
+      $name: Password screen
+      $description: >-
+        Windows blurs the picture unless the DisableAcrylicBackgroundOnLogon
+        policy is set; it also needs transparency effects and a capable
+        graphics device. Picture darkening Off removes it too.
+      $options:
+      - windows: Windows default (the policy)
+      - always: "On"
+      - never: "Off"
+    - lockScreen: false
+      $name: Also on LogonUI's own lock screen
+      $description: >-
+        The password screen's blur, or its plain dark layer without it, over
+        the lock screen's picture too.
+    $name: Blur behind the password screen
   - showTouchKeyboard: false
     $name: Touch keyboard with the password box
     $description: >-
@@ -1152,6 +1180,8 @@ namespace LockScreen {
 void AttachToPage(Controls::UserControl const& systemProvider);
 void AttachToSignInPage(Controls::UserControl const& control);
 bool WantsPageHook();
+bool WantsSymbols();
+void HookBlur(void* target);
 void CleanupOnUiThread();
 std::vector<DWORD> SnapshotThreads();
 }
@@ -28484,6 +28514,11 @@ struct Page {
     Shapes::Rectangle ownMask{nullptr};
     double lockMask = 0.2;
 
+    // The password screen's layer also on the lock screen: LockLayout's key
+    // frame that collapses it, made Visible.
+    SavedKeyFrame layerOnLock;
+    VisualState layerLockState{nullptr};
+
     // What is kept on the lock screen, and what that needs.
     bool keepUserList = false;
     bool keepButtons = false;
@@ -28780,7 +28815,79 @@ void ApplyTransition(Page& page,
            page.ownMask ? L"the mod's own" : L"Windows'");
 }
 
+// A state's storyboard takes a changed key frame when it starts again.
+void RestartState(VisualState const& state, FrameworkElement const& content) {
+    const auto storyboard = state ? state.Storyboard() : nullptr;
+    if (storyboard && IsInLockLayout(content)) {
+        storyboard.Stop();
+        storyboard.Begin();
+    }
+}
+
+// The password screen's layer (Windows' blur, or its plain dark layer
+// without acrylic) also over LogonUI's own lock screen, an extra. LockLayout
+// collapses the layer: that key frame is made Visible, and the reveals,
+// which fade the layer in from nothing, fade it from where it is instead.
+void KeepLayerOnLock(Page& page, Controls::UserControl const& control) {
+    const auto content = control.Content().try_as<FrameworkElement>();
+    const auto state =
+        content ? FindLayoutState(content, kLockLayout, nullptr) : nullptr;
+    if (!state || !state.Storyboard()) {
+        ModLog(L"Lock screen: this page has no LockLayout; the layer stays off the lock screen");
+        return;
+    }
+    for (const auto& timeline : state.Storyboard().Children()) {
+        const auto frames =
+            timeline.try_as<Animation::ObjectAnimationUsingKeyFrames>();
+        if (!frames || frames.KeyFrames().Size() != 1 ||
+            Animation::Storyboard::GetTargetProperty(frames) != L"Visibility" ||
+            Animation::Storyboard::GetTargetName(frames) !=
+                L"LogonBackgroundBackdrop") {
+            continue;
+        }
+        const auto keyFrame = frames.KeyFrames().GetAt(0);
+        page.layerOnLock.keyFrame = keyFrame;
+        page.layerOnLock.value = keyFrame.Value();
+        keyFrame.Value(box_value(Visibility::Visible));
+    }
+    if (!page.layerOnLock.keyFrame) {
+        ModLog(L"Lock screen: LockLayout doesn't hide the layer as expected; it stays off the lock screen");
+        return;
+    }
+    for (PCWSTR name : {L"LandscapeGridReveal", L"PortraitGridReveal"}) {
+        const auto storyboard = FindStoryboard(control, name);
+        if (!storyboard) {
+            continue;
+        }
+        EditStoryboard(storyboard, [&] {
+            for (const auto& timeline : storyboard.Children()) {
+                const auto animation =
+                    timeline.try_as<Animation::DoubleAnimation>();
+                if (animation && Animation::Storyboard::GetTargetName(
+                                     animation) == L"LogonBackgroundBackdrop") {
+                    SaveAnimation(page, storyboard, animation);
+                    animation.From(nullptr);
+                }
+            }
+        });
+    }
+    page.layerLockState = state;
+    RestartState(state, content);
+    ModLog(L"Lock screen: the password screen's layer is also on the lock screen");
+}
+
+void ReleaseLayerOnLock(Page& page) {
+    if (page.layerOnLock.keyFrame) {
+        page.layerOnLock.keyFrame.Value(page.layerOnLock.value);
+        RestartState(page.layerLockState, page.content);
+    }
+    page.layerOnLock.keyFrame = nullptr;
+    page.layerOnLock.value = nullptr;
+    page.layerLockState = nullptr;
+}
+
 void RestoreAnimations(Page& page, Controls::UserControl const& control) {
+    ReleaseLayerOnLock(page);
     if (control) {
         for (const auto& storyboard : FindTransitionStoryboards(control)) {
             EditStoryboard(storyboard, [&] {
@@ -29217,12 +29324,18 @@ void DetachKeptElements(Page& page) {
 
 constexpr wchar_t kPageClass[] = L"LogonUX.RequestCredentialUserControl";
 
+// lockScreen.blur.passwordScreen: Windows' answer about the policy, or the
+// user's.
+enum class Blur { Windows, Always, Never };
+
 struct Settings {
     Transitions transitions;
     bool keepUserList = false;
     bool keepButtons = false;
     bool useLogonUi = false;
     int idleSeconds = 0;
+    Blur blur = Blur::Windows;
+    bool layerOnLock = false;
 };
 
 Settings g_settings;
@@ -29262,6 +29375,50 @@ void LoadSettings() {
         Wh_GetIntSetting(L"lockScreen.useLogonUi") != 0;
     g_settings.idleSeconds =
         Wh_GetIntSetting(L"signIn.idleSeconds");
+    PCWSTR blur = Wh_GetStringSetting(L"lockScreen.blur.passwordScreen");
+    g_settings.blur = _wcsicmp(blur, L"always") == 0  ? Blur::Always
+                      : _wcsicmp(blur, L"never") == 0 ? Blur::Never
+                                                      : Blur::Windows;
+    Wh_FreeStringSetting(blur);
+    g_settings.layerOnLock =
+        Wh_GetIntSetting(L"lockScreen.blur.lockScreen") != 0;
+}
+
+// LogonUX's RequestCredentialEntryViewModel gives the layer behind the
+// password screen its acrylic brush only when _IsAcrylicBackgroundOnLogonDisabled
+// says no (it reads the DisableAcrylicBackgroundOnLogon policy), transparency
+// effects are on and the device can draw acrylic; otherwise a plain brush.
+// With Blur On or Off the mod answers in the policy's place.
+using IsAcrylicDisabled_t = bool (*)(void*);
+IsAcrylicDisabled_t g_isAcrylicDisabledOriginal = nullptr;
+
+bool IsAcrylicDisabled_Hook(void* self) {
+    switch (g_settings.blur) {
+        case Blur::Always:
+            return false;
+        case Blur::Never:
+            return true;
+        default:
+            return g_isAcrylicDisabledOriginal(self);
+    }
+}
+
+void HookBlur(void* target) {
+    if (g_settings.blur == Blur::Windows) {
+        return;
+    }
+    if (!target) {
+        ModLog(L"Lock screen: Windows' acrylic policy check wasn't found; the blur stays Windows'");
+        return;
+    }
+    if (!Wh_SetFunctionHook(target, reinterpret_cast<void*>(IsAcrylicDisabled_Hook),
+                            reinterpret_cast<void**>(&g_isAcrylicDisabledOriginal))) {
+        ModLog(L"Lock screen: couldn't hook Windows' acrylic policy check");
+        return;
+    }
+    Wh_ApplyHookOperations();
+    ModLog(L"Lock screen: blur behind the password screen %s, whatever the policy says",
+           g_settings.blur == Blur::Always ? L"on" : L"off");
 }
 
 std::vector<std::shared_ptr<Page>> SnapshotPages() {
@@ -29286,12 +29443,17 @@ std::vector<DWORD> SnapshotThreads() {
 // thread then hooks the load of (LogonSymbols).
 bool WantsPageHook() {
     return g_settings.transitions.Any() || g_settings.keepUserList ||
-           g_settings.keepButtons;
+           g_settings.keepButtons || g_settings.layerOnLock;
+}
+
+// Whether the lock screen options need Windows.UI.Logon's symbols at all.
+bool WantsSymbols() {
+    return WantsPageHook() || g_settings.blur != Blur::Windows;
 }
 
 void AttachToSignInPage(Controls::UserControl const& control) {
     const bool keep = g_settings.keepUserList || g_settings.keepButtons;
-    if (!g_settings.transitions.Any() && !keep) {
+    if (!g_settings.transitions.Any() && !keep && !g_settings.layerOnLock) {
         return;
     }
     try {
@@ -29320,6 +29482,9 @@ void AttachToSignInPage(Controls::UserControl const& control) {
 
         if (g_settings.transitions.Any()) {
             ApplyTransition(*page, control, g_settings.transitions);
+        }
+        if (g_settings.layerOnLock) {
+            KeepLayerOnLock(*page, control);
         }
         if (keep) {
             page->keepUserList = g_settings.keepUserList;
@@ -33642,6 +33807,7 @@ struct Found {
     void* handheldCheck = nullptr;
     void* createCoordinator = nullptr;
     void* pageLoaded = nullptr;
+    void* acrylicPolicy = nullptr;
 };
 
 constexpr const wchar_t* kNames[] = {
@@ -33650,13 +33816,14 @@ constexpr const wchar_t* kNames[] = {
     L"IsGamingHandheldSku",
     L"CreateShellViewCoordinator",
     L"LogonUX::RequestCredentialUserControl::_OnLoaded",
+    L"LogonUX::RequestCredentialEntryViewModel::_IsAcrylicBackgroundOnLogonDisabled",
 };
 // alpha5x kept "logonSymbols" without the feature check, which it missed by
 // its full name; that entry is dropped.
-// logonSymbols2 had three of them, logonSymbols3 four.
-constexpr wchar_t kCacheKey[] = L"logonSymbols4";
+// logonSymbols2 had three of them, logonSymbols3 four, logonSymbols4 five.
+constexpr wchar_t kCacheKey[] = L"logonSymbols5";
 constexpr wchar_t kOldCacheKeys[][16] = {L"logonSymbols", L"logonSymbols2",
-                                         L"logonSymbols3"};
+                                         L"logonSymbols3", L"logonSymbols4"};
 constexpr int kCount = ARRAYSIZE(kNames);
 
 bool Identity(HMODULE module, DWORD* stamp, DWORD* size) {
@@ -33678,7 +33845,7 @@ Found Resolve(HMODULE module) {
     Found found;
     void** slots[] = {&found.touchKeyboardHandler, &found.keyboardFeature,
                       &found.handheldCheck, &found.createCoordinator,
-                      &found.pageLoaded};
+                      &found.pageLoaded, &found.acrylicPolicy};
     static_assert(ARRAYSIZE(slots) == static_cast<size_t>(kCount));
     DWORD stamp = 0;
     DWORD size = 0;
@@ -33689,14 +33856,14 @@ Found Resolve(HMODULE module) {
     for (const auto* old : kOldCacheKeys) {
         Wh_DeleteValue(old);
     }
-    // "stamp size handler feature handheld coordinator page", in hex; 0 for
-    // not there.
-    wchar_t cache[128] = {};
+    // "stamp size handler feature handheld coordinator page acrylic", in
+    // hex; 0 for not there.
+    wchar_t cache[160] = {};
     Wh_GetStringValue(kCacheKey, cache, ARRAYSIZE(cache));
     unsigned long values[2 + kCount] = {};
-    if (swscanf_s(cache, L"%lx %lx %lx %lx %lx %lx %lx", &values[0],
+    if (swscanf_s(cache, L"%lx %lx %lx %lx %lx %lx %lx %lx", &values[0],
                   &values[1], &values[2], &values[3], &values[4], &values[5],
-                  &values[6]) == 2 + kCount &&
+                  &values[6], &values[7]) == 2 + kCount &&
         values[0] == stamp && values[1] == size) {
         for (int i = 0; i < kCount; ++i) {
             *slots[i] = values[i + 2] && values[i + 2] < size
@@ -33736,8 +33903,8 @@ Found Resolve(HMODULE module) {
                                   static_cast<BYTE*>(*slots[i]) - base)
                             : 0;
     }
-    swprintf_s(cache, L"%lx %lx %lx %lx %lx %lx %lx", stamp, size, rvas[0],
-               rvas[1], rvas[2], rvas[3], rvas[4]);
+    swprintf_s(cache, L"%lx %lx %lx %lx %lx %lx %lx %lx", stamp, size,
+               rvas[0], rvas[1], rvas[2], rvas[3], rvas[4], rvas[5]);
     Wh_SetStringValue(kCacheKey, cache);
     ModLog(L"Windows.UI.Logon symbols found and kept: %s", cache);
     return found;
@@ -38178,12 +38345,13 @@ DWORD WINAPI HookThreadProc(void*) {
         // while the first time.
         if (CustomScale::WantsTouchKeyboardHandler() ||
             TouchKeyboard::g_enabled.load(std::memory_order_relaxed) ||
-            LockScreen::WantsPageHook()) {
+            LockScreen::WantsSymbols()) {
             const auto found = LogonSymbols::Resolve(module);
             CustomScale::HookTouchKeyboard(found.touchKeyboardHandler);
             TouchKeyboard::Hook(found.keyboardFeature, found.handheldCheck);
             TouchKeyboard::SetCoordinatorFactory(found.createCoordinator);
             HookSignInPage(found.pageLoaded);
+            LockScreen::HookBlur(found.acrylicPolicy);
         }
         return 0;
     }
