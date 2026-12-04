@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.0
+// @version         0.8.1
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -67,7 +67,7 @@ with the other PC's name under their names, as older Windows did.
   and Windows' Switch user button on every unlock.
 - **User list extras**: live status updates, Windows' passing messages,
   sign-ins in progress, full account names, session details, a row layout of
-  your own and experiments.
+  your own, more room for the list on portrait screens and experiments.
 - **Custom scale**: LogonUI at a scale of its own, with clicks corrected (the
   LogonUI Custom Scale mod, merged in).
 - **Screenshots**: Print Screen saves the screen as a PNG file.
@@ -258,7 +258,9 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
 **Custom scale, Screenshots, Diagnostics**
 
 - Custom scale below Windows' own scale needs two-way click correction,
-  which is experimental; strict compatibility refuses it.
+  which is experimental; strict compatibility refuses it. A LogonUI that is
+  already showing takes a changed scale at once, and Windows' own when the
+  mod is turned off.
 - The screenshot folder is created when needed. LogonUI runs as SYSTEM, so
   `%USERPROFILE%` isn't the signed-in user's folder.
 - The log file's and the capture folder must exist. The account-entry probe
@@ -295,7 +297,7 @@ Run on a real LogonUI: Windows 10 1511, 1809 and 22H2 (earlier versions) and
 Windows 11 25H2. The hardware button display with its media controls and
 media keys, Back, Switch user, Custom scale with sharp account pictures, the
 transitions, the touch keyboard, rows of bottom-right buttons and Print
-Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.8.0 added was checked outside
+Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.8.1 added was checked outside
 LogonUI.
 
 ## Good to know
@@ -310,6 +312,9 @@ LogonUI.
 
 ## Recent changes
 
+- 0.8.1: Custom scale applies to a LogonUI that is already showing, and
+  goes away with the mod; Room for the list on a portrait screen gives the
+  list of users a third or half of the height.
 - 0.8.0: Rearrange on screen: right-click the bottom-right buttons for Drag
   to rearrange, then drag them to other places and rows; Reset order goes
   back to the Order setting.
@@ -976,6 +981,14 @@ the mod's source in LogonUITweaksResources.
     $name: Their height (DIP)
     $description: >-
       48 to 60; account pictures are 48.
+  - portraitRoom: windows
+    $name: Room for the list on a portrait screen
+    $description: >-
+      Windows gives the list and the buttons the bottom fifth of the height.
+    $options:
+    - windows: Windows default (a fifth)
+    - third: A third
+    - half: Half
   - rowLayout:
     - enabled: false
       $name: Lay rows out by the rule below
@@ -30201,6 +30214,13 @@ struct Page {
     Animation::Storyboard fade{nullptr};
     winrt::event_token fadeCompleted{};
 
+    // More room for the list in portrait: Windows' two rows and their own
+    // heights before (unset when they had none).
+    Controls::RowDefinition portraitTop{nullptr};
+    Controls::RowDefinition portraitBottom{nullptr};
+    IInspectable portraitTopHeight{nullptr};
+    IInspectable portraitBottomHeight{nullptr};
+
     Video video;
 };
 
@@ -30987,6 +31007,59 @@ void DetachKeptElements(Page& page) {
     page.lockLayout = nullptr;
 }
 
+// More room for the list of users in portrait (userListExtras.portraitRoom,
+// an extra). Windows' portrait grid, RequestCredentialUserControlGridPortrait,
+// has two rows, 4* and 1*: the selected account above, the list and the
+// buttons in the bottom fifth, where a few accounts already scroll. The rows
+// share the height as asked instead; their own values come back after.
+bool GivePortraitListRoom(Page& page, Controls::UserControl const& control,
+                          double share) {
+    if (!(share > 0.0 && share < 1.0) || page.portraitTop) {
+        return false;
+    }
+    auto content = control.Content().try_as<FrameworkElement>();
+    auto grid = content ? content.FindName(kPortraitGrid).try_as<Controls::Grid>()
+                        : nullptr;
+    if (!grid || grid.RowDefinitions().Size() != 2) {
+        return false;
+    }
+    auto rows = grid.RowDefinitions();
+    page.portraitTop = rows.GetAt(0);
+    page.portraitBottom = rows.GetAt(1);
+    page.portraitTopHeight = page.portraitTop.ReadLocalValue(
+        Controls::RowDefinition::HeightProperty());
+    page.portraitBottomHeight = page.portraitBottom.ReadLocalValue(
+        Controls::RowDefinition::HeightProperty());
+    page.portraitTop.Height(
+        GridLengthHelper::FromValueAndType(1.0 - share, GridUnitType::Star));
+    page.portraitBottom.Height(
+        GridLengthHelper::FromValueAndType(share, GridUnitType::Star));
+    return true;
+}
+
+void PutBackPortraitRows(Page& page) {
+    const auto putBack = [](Controls::RowDefinition const& row,
+                            IInspectable const& value) {
+        if (!row) {
+            return;
+        }
+        if (!value || value == DependencyProperty::UnsetValue()) {
+            row.ClearValue(Controls::RowDefinition::HeightProperty());
+        } else {
+            row.SetValue(Controls::RowDefinition::HeightProperty(), value);
+        }
+    };
+    try {
+        putBack(page.portraitTop, page.portraitTopHeight);
+        putBack(page.portraitBottom, page.portraitBottomHeight);
+    } catch (...) {
+    }
+    page.portraitTop = nullptr;
+    page.portraitBottom = nullptr;
+    page.portraitTopHeight = nullptr;
+    page.portraitBottomHeight = nullptr;
+}
+
 // Live wallpaper, an extra: a video in place of LogonUI's picture. It becomes
 // part of the picture itself, a visual child of LogonUX's LockLogonImage, so
 // what Windows does to the picture it does to the video: its fades (the first
@@ -31300,6 +31373,8 @@ struct Settings {
     std::wstring videoFile;  // live wallpaper, expanded; empty for none
     VideoLoading videoLoading = VideoLoading::Black;
     bool videoOnBattery = false;
+    // The list's share of a portrait screen's height; 0 leaves Windows' own.
+    double portraitListShare = 0.0;
 };
 
 Settings g_settings;
@@ -31363,6 +31438,11 @@ void LoadSettings() {
     Wh_FreeStringSetting(loading);
     g_settings.videoOnBattery =
         Wh_GetIntSetting(L"lockScreen.video.onBattery") != 0;
+    PCWSTR room = Wh_GetStringSetting(L"userListExtras.portraitRoom");
+    g_settings.portraitListShare = _wcsicmp(room, L"third") == 0  ? 1.0 / 3.0
+                                   : _wcsicmp(room, L"half") == 0 ? 0.5
+                                                                  : 0.0;
+    Wh_FreeStringSetting(room);
 }
 
 // Live wallpaper: whether the display is on and the PC runs on AC power, from
@@ -31567,7 +31647,7 @@ std::vector<DWORD> SnapshotThreads() {
 bool WantsPageHook() {
     return g_settings.transitions.Any() || g_settings.keepUserList ||
            g_settings.keepButtons || g_settings.layerOnLock ||
-           !g_settings.videoFile.empty();
+           !g_settings.videoFile.empty() || g_settings.portraitListShare > 0.0;
 }
 
 // Whether the lock screen options need Windows.UI.Logon's symbols at all.
@@ -31749,7 +31829,8 @@ void StartVideoFor(std::shared_ptr<Page> const& page,
 void AttachToSignInPage(Controls::UserControl const& control) {
     const bool keep = g_settings.keepUserList || g_settings.keepButtons;
     if (!g_settings.transitions.Any() && !keep && !g_settings.layerOnLock &&
-        g_settings.videoFile.empty() && g_settings.blur == Blur::Windows) {
+        g_settings.videoFile.empty() && g_settings.blur == Blur::Windows &&
+        !(g_settings.portraitListShare > 0.0)) {
         return;
     }
     try {
@@ -31789,6 +31870,11 @@ void AttachToSignInPage(Controls::UserControl const& control) {
         }
         RefreshLayerBrush(control);
         StartVideoFor(page, control);
+        if (GivePortraitListRoom(*page, control,
+                                 g_settings.portraitListShare)) {
+            ModLog(L"User list: %.0f%% of a portrait screen's height",
+                   g_settings.portraitListShare * 100.0);
+        }
     } catch (winrt::hresult_error const& error) {
         ModLog(L"Lock screen: couldn't attach to the page 0x%08X",
                static_cast<unsigned>(error.code().value));
@@ -31822,6 +31908,7 @@ void CleanupOnUiThread() {
             StopVideo(*page);
         } catch (...) {
         }
+        PutBackPortraitRows(*page);
         try {
             const auto control = page->control.get();
             DetachKeptElements(*page);
@@ -35870,6 +35957,48 @@ void Init() {
 
     // If XAML was already loaded before the mod initialized, register now.
     InstallXamlHooks();
+}
+
+// XAML asks for its scale as it starts, and again whenever its own message
+// window (class XAMLMessageWindowClass, one per XAML thread) gets 0x8001:
+// DXamlCore::MessageWindowProc calls UpdateScaleFactor, QueryScaleFactor and
+// QueryScalePercentage then (Windows 10 1511, 1809, 2004 and Windows 11
+// 22H2, 24H2 and 25H2 alike). A LogonUI that runs already takes the hook's
+// scale, or Windows' own once the hook is gone, after that message.
+void RequeryXamlScale(const wchar_t* why) {
+    const DWORD processId = GetCurrentProcessId();
+    unsigned posted = 0;
+    for (HWND window = FindWindowExW(HWND_MESSAGE, nullptr,
+                                     L"XAMLMessageWindowClass", nullptr);
+         window; window = FindWindowExW(HWND_MESSAGE, window,
+                                        L"XAMLMessageWindowClass", nullptr)) {
+        DWORD owner = 0;
+        GetWindowThreadProcessId(window, &owner);
+        if (owner == processId && PostMessageW(window, 0x8001, 0, 0)) {
+            ++posted;
+        }
+    }
+    if (posted) {
+        ModLog(L"Custom scale: XAML asked for its scale again (%s, %u window%s)",
+               why, posted, posted == 1 ? L"" : L"s");
+    }
+}
+
+// Wh_ModAfterInit: the hooks are in place. A LogonUI that was running
+// before the mod loaded (a setting changed, or the mod turned on) takes the
+// custom scale now instead of when it next starts.
+void AfterInit() {
+    if (g_enableScaleOverride && g_xamlHooksRegistered) {
+        RequeryXamlScale(L"the mod loaded");
+    }
+}
+
+// Wh_ModUninit, after Windhawk removed the hooks: XAML goes back to
+// Windows' own scale.
+void AfterUnhook() {
+    if (g_enableScaleOverride && g_xamlHooksRegistered) {
+        RequeryXamlScale(L"the mod unloaded");
+    }
 }
 
 // Wh_ModUninit, after Windhawk removed the hooks: calls already in them return
@@ -40903,6 +41032,14 @@ BOOL Wh_ModInit() {
     return TRUE;
 }
 
+// After Windhawk applied the hooks of Wh_ModInit.
+void Wh_ModAfterInit() {
+    if (MediaBroker::InExplorer()) {
+        return;
+    }
+    CustomScale::AfterInit();
+}
+
 BOOL Wh_ModSettingsChanged(BOOL* bReload) {
     ModLog(L"SettingsChanged: requesting a controlled mod reload so all visual, layout, interaction, and diagnostic settings apply consistently");
     if (bReload) {
@@ -41022,6 +41159,7 @@ void Wh_ModUninit() {
     // Wh_ModBeforeUninit.
     CustomScale::UnhookAccountPictureScale();
     CustomScale::WaitForCalls();
+    CustomScale::AfterUnhook();
 
     if (g_lateAttachCompletedEvent) {
         CloseHandle(g_lateAttachCompletedEvent);

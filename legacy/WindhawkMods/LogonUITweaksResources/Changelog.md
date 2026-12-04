@@ -8,6 +8,32 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.1
+
+- D12 of the user's todo, Custom scale not hot-reloadable: the scale hook
+  (DXamlCore::QueryScalePercentage) only counts when XAML asks, which it
+  does as it starts, so a LogonUI already showing kept its old scale after
+  a settings change, and the custom one after the mod was turned off. XAML
+  asks again when its own message window (class XAMLMessageWindowClass, a
+  message-only window per XAML thread, made in DXamlCore::InitializeInstance)
+  gets 0x8001: DXamlCore::MessageWindowProc -> UpdateScaleFactor(0) ->
+  QueryScaleFactor -> QueryScalePercentage, then RootScale::SetSystemScale
+  -> SetScale -> ApplyScale where the scale changed. The same check of
+  0x8001 is in Windows.UI.Xaml 10586, 17763, 19041, 22621, 26100 and this
+  PC's 25H2. The mod now posts 0x8001 to its process's windows of that class
+  in Wh_ModAfterInit (new; after Windhawk applied the hooks, only when the
+  hooks went in at init, i.e. XAML was loaded already) and in Wh_ModUninit
+  after the hooks are gone. Checked: an island test under cdb with a
+  breakpoint on QueryScalePercentage: one call at start, a second right
+  after the post. An island's own scale doesn't follow (XamlIslandRootScale
+  takes the host's); LogonUX runs on the CoreWindow root, whose system scale
+  is this one, which is why Custom scale works at all. Untested in LogonUI.
+- Item 22, portrait user list (an extra, userListExtras.portraitRoom: Windows
+  default / a third / half): RequestCredentialUserControlGridPortrait's two
+  rows 4* and 1* become 2*/1* or 1*/1* (as shares of the height), on the
+  sign-in page's attach (the page hook is now wanted for it too); their own
+  values come back on unload. xt3: 150 passed (6 new).
+
 ### 0.8.0
 
 - D5 of the user's Discord todo: drag the bottom-right buttons into another
