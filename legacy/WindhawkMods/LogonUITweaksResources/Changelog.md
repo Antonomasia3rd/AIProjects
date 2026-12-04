@@ -8,6 +8,57 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.0
+
+- D5 of the user's Discord todo: drag the bottom-right buttons into another
+  order on screen instead of typing Order, with right-click to turn
+  dragging on and off (buttons.rearrange, on by default, as the mod's
+  extras may be; not Windows behaviour, under the category that says so).
+- The menu: ContextRequested on Windows' strip Grid (RightTapped before
+  Windows 10 1607), so right-click, press and hold and the menu key all
+  open it; a MenuFlyout with Drag to rearrange (a toggle) and Reset order,
+  using the Power menu's presenter style when LogonUX gives the Power button
+  a MenuFlyout.
+- Dragging on: a parentless Popup (XamlRoot from the strip on 1903 and
+  later) over the whole page, not a child of the strip, whose children the
+  rows and the IME spacing read. Dashed outlines over the shown buttons in
+  Windows' theme brushes (SystemControlForegroundBaseHigh, BackgroundBaseLow;
+  High Contrast gets its own), corners like the Power button's. A press
+  that moves 4 DIP (8 for touch and pen) starts a drag: the button's
+  outline darkens (AltMediumHigh), a RenderTargetBitmap of its template
+  root follows the pointer (the button's own RenderTransform, the rows',
+  would move it out of the picture), and a line shows where it goes:
+  between two buttons of the row under it, or over the top row for a row
+  of its own. Nothing of Windows' changes while dragging.
+- A drop: the rows as they are, with the button moved, become an Order
+  text with "/" between every two rows; a row left with hidden buttons only
+  joins its neighbour; names this PC doesn't show (turned off, not there)
+  go after the name they followed, so they keep their places elsewhere. The
+  text goes to the mod's storage (arrangedOrder, with arrangedOrderFrom =
+  the Order setting it was made from) and the strip is injected again
+  (CleanupInjectionSession with the layout put back, then InjectVisual),
+  so the rows, the column sizes, the IME spacing and the tab order come
+  from the injection's own code. Every LogonUI reads the stored order when
+  it sets up the buttons; a different Order setting drops it.
+- The outlines follow the buttons on every frame (CompositionTarget
+  .Rendering while dragging is on): the rows move buttons by
+  RenderTransform, which no layout pass follows; xt16 caught outlines left
+  behind after a drop into two rows when they followed LayoutUpdated.
+- Done (focused, so Esc works), Esc (lets go of a drag first), a click
+  beside the buttons, or the menu turns it off; so does the strip going
+  away (a 500 ms check: the SystemProvider gone, the strip hidden or not
+  loaded; 2 s of grace while the buttons are injected again). Hot unload
+  closes the overlay and the menu and revokes every handler on each UI
+  thread (Rearrange::SnapshotThreads joins the rendezvous).
+- xt16 (xt\xt16.ps1, a XAML island with the mod's Order parser and
+  StripRows standing in for the injection): 73 checks: the order maths,
+  outlines where the buttons are, a click isn't a drag, a drop between two
+  buttons, above the top row, into the top row, back to one row, right to
+  left, the menu (Reset order, the toggle via automation peers), Done, the
+  strip going away, the unload's clean-up. `-Mode screen` saves pictures
+  of it on screen. xt10 (rows): 163 passed.
+- Not tried in a real LogonUI yet.
+
 ### 0.7.16
 
 - The user's test of 0.7.15 (screenshots): the video sat in a band with
