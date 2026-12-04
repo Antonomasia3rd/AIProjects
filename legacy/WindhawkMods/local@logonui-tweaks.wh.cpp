@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.7.14
+// @version         0.7.15
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -284,7 +284,7 @@ Run on a real LogonUI: Windows 10 1511, 1809 and 22H2 (earlier versions) and
 Windows 11 25H2. The hardware button display with its media controls and
 media keys, Back, Switch user, Custom scale with sharp account pictures, the
 transitions, the touch keyboard, rows of bottom-right buttons and Print
-Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.7.14 added was checked outside
+Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.7.15 added was checked outside
 LogonUI.
 
 ## Good to know
@@ -299,6 +299,8 @@ LogonUI.
 
 ## Recent changes
 
+- 0.7.15: the live wallpaper plays again: 0.7.14 opened its file on a
+  thread that ended, which closes the file for Windows' player.
 - 0.7.14: Blur behind the password screen applies from the first password
   screen. The live wallpaper is drawn into Windows' picture, so it fades in
   and zooms with it; it opens as LogonUI starts, loops without a gap, and
@@ -30013,8 +30015,11 @@ bool WantsSymbols() {
 
 // Live wallpaper's player for this LogonUI, made on a thread of its own as
 // soon as the mod loads, so that the video has opened by the time the sign-in
-// page shows. Its file is opened by Windows' own stream for files (shcore).
-// Nothing in a remote session, where Windows itself leaves animations out.
+// page shows. Its file is opened by Windows' own stream for files (shcore),
+// whose handle closes when the thread that opened it ends (0.7.14: the file
+// "can't be played", ERROR_OPLOCK_HANDLE_CLOSED); so that thread keeps the
+// player until the mod unloads, and closes it then. Nothing in a remote
+// session, where Windows itself leaves animations out.
 SRWLOCK g_videoLock = SRWLOCK_INIT;
 // Hold WinRT objects, so they must not be destroyed when the process exits.
 [[clang::no_destroy]] Playback::MediaPlayer g_videoPlayer{nullptr};
@@ -30024,6 +30029,7 @@ VideoFailureTokens g_videoFailureTokens{};
 std::atomic<bool> g_videoFailed{false};
 std::atomic<unsigned> g_videoCallsInFlight{0};
 HANDLE g_videoThread = nullptr;
+HANDLE g_videoStop = nullptr;  // manual reset: the mod unloads
 
 Playback::MediaPlayer VideoPlayer() {
     AcquireSRWLockShared(&g_videoLock);
@@ -30045,6 +30051,39 @@ void OnVideoFailed(winrt::hstring const& what, int32_t code) {
     }
     g_videoFailed.store(true, std::memory_order_release);
     g_videoCallsInFlight.fetch_sub(1, std::memory_order_acq_rel);
+}
+
+// Takes the player from the pages and closes it with its file.
+void CloseVideoPlayer() {
+    AcquireSRWLockExclusive(&g_videoLock);
+    const auto player = g_videoPlayer;
+    const auto stream = g_videoStream;
+    const auto tokens = g_videoFailureTokens;
+    g_videoPlayer = nullptr;
+    g_videoStream = nullptr;
+    g_videoFailureTokens = {};
+    ReleaseSRWLockExclusive(&g_videoLock);
+    if (player) {
+        try {
+            RevokeVideoFailure(player, tokens);
+        } catch (...) {
+        }
+        while (g_videoCallsInFlight.load(std::memory_order_acquire) != 0) {
+            Sleep(1);
+        }
+        try {
+            player.Pause();
+            player.Source(nullptr);
+            player.Close();
+        } catch (...) {
+        }
+    }
+    if (stream) {
+        try {
+            stream.Close();
+        } catch (...) {
+        }
+    }
 }
 
 DWORD WINAPI OpenVideoThread(void*) {
@@ -30091,7 +30130,11 @@ DWORD WINAPI OpenVideoThread(void*) {
             stream.Close();
         } catch (...) {
         }
+        return 0;
     }
+    // The file's handle lives as long as this thread.
+    WaitForSingleObject(g_videoStop, INFINITE);
+    CloseVideoPlayer();
     return 0;
 }
 
@@ -30102,7 +30145,10 @@ void StartVideoPlayer() {
     }
     g_videoFailed.store(false, std::memory_order_release);
     StartPowerWatch();
-    g_videoThread = CreateThread(nullptr, 0, OpenVideoThread, nullptr, 0, nullptr);
+    g_videoStop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    g_videoThread = g_videoStop ? CreateThread(nullptr, 0, OpenVideoThread,
+                                               nullptr, 0, nullptr)
+                                : nullptr;
     if (!g_videoThread) {
         ModLog(L"Live wallpaper: couldn't start: %lu", GetLastError());
         g_videoFailed.store(true, std::memory_order_release);
@@ -30111,40 +30157,19 @@ void StartVideoPlayer() {
 
 // Wh_ModBeforeUninit, after the pages let go of it, and Wh_ModUninit.
 void StopVideoPlayer() {
+    if (g_videoStop) {
+        SetEvent(g_videoStop);
+    }
     if (g_videoThread) {
         WaitForSingleObject(g_videoThread, INFINITE);
         CloseHandle(g_videoThread);
         g_videoThread = nullptr;
     }
-    AcquireSRWLockExclusive(&g_videoLock);
-    const auto player = g_videoPlayer;
-    const auto stream = g_videoStream;
-    const auto tokens = g_videoFailureTokens;
-    g_videoPlayer = nullptr;
-    g_videoStream = nullptr;
-    g_videoFailureTokens = {};
-    ReleaseSRWLockExclusive(&g_videoLock);
-    if (player) {
-        try {
-            RevokeVideoFailure(player, tokens);
-        } catch (...) {
-        }
-        while (g_videoCallsInFlight.load(std::memory_order_acquire) != 0) {
-            Sleep(1);
-        }
-        try {
-            player.Pause();
-            player.Source(nullptr);
-            player.Close();
-        } catch (...) {
-        }
+    if (g_videoStop) {
+        CloseHandle(g_videoStop);
+        g_videoStop = nullptr;
     }
-    if (stream) {
-        try {
-            stream.Close();
-        } catch (...) {
-        }
-    }
+    CloseVideoPlayer();  // if its thread couldn't
 }
 
 // A page shows the player's video on its picture.
