@@ -8,6 +8,27 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.7.11
+
+- The crash the user saw once (December 4, 20:24:43, with 0.7.7): LogonUI
+  ended with 0xC000027B in CoreMessaging.dll, WER's bucket combase.dll
+  8000FFFF (E_UNEXPECTED), a second after a session unlock and the
+  buttons' unload: a stowed WinRT error from a DispatcherQueue callback.
+  The volume monitor queues its readings and endpoint rebinds onto the
+  XAML thread, and ApplyVolumeReading sets XAML properties without a
+  catch; XAML answers E_UNEXPECTED once it shuts down. The queued
+  callbacks (DispatcherQueue and CoreDispatcher) now catch everything.
+  No dump: LocalDumps is set, but WER kept its minidump only in WER\Temp.
+- The volume slider's level tooltip: its fade ran on WM_TIMER, which comes
+  only when the queue is otherwise empty, never while dragging (mouse
+  moves, volume notifications), so it stayed invisible and appeared at
+  once on the first pause. Each paint now catches the fade up.
+- Switch user logs why it shows or not (a session to unlock or nobody,
+  list shown, switching on). LogonUX's SwitchButtonVisibility and
+  UserListVisibility both need UserSwitchEnabled (one byte of
+  RequestCredentialEntryViewModel), which Windows turns off with nobody
+  else to switch to: then neither shows.
+
 ### 0.7.10
 
 Blur behind the password screen (the user, December 4: their PC has the

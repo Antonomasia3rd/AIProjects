@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.7.10
+// @version         0.7.11
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -256,7 +256,7 @@ Run on a real LogonUI: Windows 10 1511, 1809 and 22H2 (earlier versions) and
 Windows 11 25H2. The hardware button display with its media controls and
 media keys, Back, Switch user, Custom scale with sharp account pictures, the
 transitions, the touch keyboard, rows of bottom-right buttons and Print
-Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.7.10 added was checked outside
+Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.7.11 added was checked outside
 LogonUI.
 
 ## Good to know
@@ -271,6 +271,10 @@ LogonUI.
 
 ## Recent changes
 
+- 0.7.11: LogonUI no longer crashes when a volume change reaches it while it
+  closes after an unlock; the volume slider's level tooltip fades in while
+  you drag instead of appearing late and at once; the log says why Switch
+  user shows or not.
 - 0.7.10: Blur behind the password screen: on or off whatever the
   DisableAcrylicBackgroundOnLogon policy says, and also on LogonUI's own
   lock screen.
@@ -8962,8 +8966,15 @@ void QueueVolumeReading(std::shared_ptr<VolumeMonitorState> const& state,
             try {
                 if (state->dispatcherQueue.TryEnqueue(
                         [weak, scalar, muted]() {
-                            if (auto locked = weak.lock()) {
-                                ApplyVolumeReading(locked, scalar, muted);
+                            // Nothing may leave a queued callback: the
+                            // dispatcher ends LogonUI over it (0xC000027B),
+                            // and XAML answers E_UNEXPECTED once it shuts
+                            // down, as after an unlock.
+                            try {
+                                if (auto locked = weak.lock()) {
+                                    ApplyVolumeReading(locked, scalar, muted);
+                                }
+                            } catch (...) {
                             }
                         })) {
                     return;
@@ -8992,8 +9003,11 @@ void QueueVolumeReading(std::shared_ptr<VolumeMonitorState> const& state,
                 state->coreDispatcher.TryRunAsync(
                     Core::CoreDispatcherPriority::Normal,
                     [weak, scalar, muted]() {
-                        if (auto locked = weak.lock()) {
-                            ApplyVolumeReading(locked, scalar, muted);
+                        try {
+                            if (auto locked = weak.lock()) {
+                                ApplyVolumeReading(locked, scalar, muted);
+                            }
+                        } catch (...) {
                         }
                     });
             } catch (const winrt::hresult_error& e) {
@@ -9287,13 +9301,15 @@ void QueueEndpointRebind(std::shared_ptr<VolumeMonitorState> const& state) {
 
     std::weak_ptr<VolumeMonitorState> weak = state;
     auto work = [weak]() {
-        if (auto locked = weak.lock()) {
-            locked->rebindPending.store(false);
-            if (locked->stopping.load()) {
-                return;
-            }
-            HRESULT hr = RebindDefaultPlaybackEndpoint(locked);
-            if (FAILED(hr)) {
+        // Queued like the readings: nothing may leave it.
+        try {
+            if (auto locked = weak.lock()) {
+                locked->rebindPending.store(false);
+                if (locked->stopping.load()) {
+                    return;
+                }
+                HRESULT hr = RebindDefaultPlaybackEndpoint(locked);
+                if (FAILED(hr)) {
                     ModLog(L"Volume endpoint rebind failed: 0x%08X",
                            static_cast<unsigned>(hr));
                 } else if (hr == S_FALSE) {
@@ -9301,6 +9317,8 @@ void QueueEndpointRebind(std::shared_ptr<VolumeMonitorState> const& state) {
                 } else {
                     ModLog(L"Default playback endpoint changed; live Volume rebound");
                 }
+            }
+        } catch (...) {
         }
     };
 
@@ -30257,6 +30275,7 @@ struct Page {
     bool unlock = false;
     bool remote = false;
     bool active = true;
+    int lastWhy = -1;  // what Refresh last logged
 };
 
 std::atomic<bool> g_enabled{false};
@@ -30349,26 +30368,40 @@ void Refresh(Page& page) {
     if (!page.active || !control) {
         return;
     }
-    bool want = false;
     bool asking = false;
-    if (page.unlock && !page.remote && page.root &&
+    bool changePassword = true;
+    bool listShown = false;
+    bool switchEnabled = false;
+    if (page.root &&
         LogonTypes::ReadBool(page.root, L"IsAskingForCredentials", &asking) &&
         asking) {
-        const auto request =
-            LogonTypes::Read(page.root, L"RequestCredentialsViewModel");
-        bool changePassword = true;
-        bool listShown = false;
-        bool switchEnabled = false;
-        want = request &&
-               LogonTypes::ReadBool(request, L"IsChangePasswordScenario",
-                                    &changePassword) &&
-               !changePassword &&
-               LogonTypes::ReadBool(request, L"UserListVisibility",
-                                    &listShown) &&
-               listShown &&
-               LogonTypes::ReadBool(request, L"UserSwitchEnabled",
-                                    &switchEnabled) &&
-               switchEnabled;
+        if (const auto request =
+                LogonTypes::Read(page.root, L"RequestCredentialsViewModel")) {
+            LogonTypes::ReadBool(request, L"IsChangePasswordScenario",
+                                 &changePassword);
+            LogonTypes::ReadBool(request, L"UserListVisibility", &listShown);
+            LogonTypes::ReadBool(request, L"UserSwitchEnabled",
+                                 &switchEnabled);
+        }
+    }
+    const bool want = page.unlock && !page.remote && asking &&
+                      !changePassword && listShown && switchEnabled;
+    // Windows shows its button by itself while the list is hidden, and
+    // neither while switching is off: with nobody else to switch to.
+    const int why = (page.unlock ? 1 : 0) | (page.remote ? 2 : 0) |
+                    (asking ? 4 : 0) | (changePassword ? 8 : 0) |
+                    (listShown ? 16 : 0) | (switchEnabled ? 32 : 0);
+    if (asking && why != page.lastWhy) {
+        page.lastWhy = why;
+        ModLog(L"Switch user: %s, list %s, switching %s%s -> %s",
+               page.remote   ? L"remote session"
+               : page.unlock ? L"a session to unlock"
+                             : L"nobody signed in",
+               listShown ? L"shown" : L"hidden",
+               switchEnabled ? L"on"
+                             : L"off (Windows hides the button and the list)",
+               changePassword ? L", changing a password" : L"",
+               want ? L"the mod shows Windows' button" : L"left to Windows");
     }
     if (want) {
         Show(page, control);
@@ -36603,6 +36636,23 @@ void PaintTooltip(const State& state) {
     ReleaseDC(nullptr, screen);
 }
 
+// The fade's alpha now; whether it is over. The fade timer's WM_TIMER comes
+// only when the queue is otherwise empty, which it isn't while the slider is
+// dragged (mouse moves, volume notifications): the tooltip then stayed
+// invisible and appeared at once on the first pause. So every paint while it
+// shows catches the fade up as well.
+bool CatchUpTooltipFade(Tooltip& tip) {
+    const ULONGLONG elapsed = GetTickCount64() - tip.fadeStart;
+    const UINT length = tip.fadingOut ? kTooltipFadeOut : kTooltipFadeIn;
+    if (elapsed >= length) {
+        tip.alpha = tip.fadingOut ? 0 : 255;
+        return true;
+    }
+    const BYTE part = static_cast<BYTE>(elapsed * 255 / length);
+    tip.alpha = tip.fadingOut ? static_cast<BYTE>(255 - part) : part;
+    return false;
+}
+
 void ShowTooltip(HWND window, State& state, const std::wstring& label,
                  bool slider, const RECT& anchor, int side,
                  const RECT& container) {
@@ -36627,6 +36677,7 @@ void ShowTooltip(HWND window, State& state, const std::wstring& label,
     SetWindowPos(tip.window, HWND_TOPMOST, tip.bounds.left, tip.bounds.top,
                  tip.bounds.right - tip.bounds.left,
                  tip.bounds.bottom - tip.bounds.top, SWP_NOACTIVATE);
+    CatchUpTooltipFade(tip);
     PaintTooltip(state);
     ShowWindow(tip.window, SW_SHOWNA);
 }
@@ -36658,22 +36709,16 @@ void HideTooltip(HWND window, State& state, bool fade = true) {
 
 void StepTooltipFade(HWND window, State& state) {
     Tooltip& tip = state.tooltip;
-    const ULONGLONG elapsed = GetTickCount64() - tip.fadeStart;
-    const UINT length = tip.fadingOut ? kTooltipFadeOut : kTooltipFadeIn;
     if (!tip.shown) {
         KillTimer(window, kTooltipFadeTimer);
         return;
     }
-    if (elapsed >= length) {
+    if (CatchUpTooltipFade(tip)) {
         KillTimer(window, kTooltipFadeTimer);
         if (tip.fadingOut) {
             HideTooltip(window, state, false);
             return;
         }
-        tip.alpha = 255;
-    } else {
-        const BYTE part = static_cast<BYTE>(elapsed * 255 / length);
-        tip.alpha = tip.fadingOut ? static_cast<BYTE>(255 - part) : part;
     }
     PaintTooltip(state);
 }
