@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.7.4
+// @version         0.7.5
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -137,6 +137,9 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
 - Touch keyboard: it closes when the box loses focus or you sign in. It goes
   through Windows' own code for handhelds, found in Windows.UI.Logon's
   symbols, so the first lock after a Windows update may be too early for it.
+  Windows opens it only as the password box gets focus; here a field that
+  keeps focus after the keyboard was closed opens it again when pressed,
+  with a mouse or pen too, and so do the other fields of the page.
 - Switch user: a click does what Windows' own button does, its warning on
   low-memory PCs included. 8.1's Back led to the list of users when there
   were others; with this, Back can keep its way to the lock screen.
@@ -247,6 +250,8 @@ rest of what 0.6.0 to 0.7.3 added was checked outside LogonUI.
 
 ## Recent changes
 
+- 0.7.5: the touch keyboard opens whenever a sign-in field gets focus or is
+  pressed, with any input, also after it was closed.
 - 0.7.4: the password screen transition is split into picture zoom, picture
   darkening, the controls' fade-in and the picture's own fades, each Windows
   default or Instant, zoom and darkening also Off. Darkening off now holds
@@ -418,8 +423,8 @@ the mod's source in LogonUITweaksResources.
   - showTouchKeyboard: false
     $name: Touch keyboard with the password box
     $description: >-
-      Opens the touch keyboard when the password or PIN box gets focus, as
-      Windows does by itself on gaming handhelds.
+      Opens the touch keyboard whenever a sign-in field gets focus or is
+      pressed, with any input; Windows does it on gaming handhelds.
   - switchUser: true
     $name: Switch user button with the list of users
     $description: >-
@@ -1116,6 +1121,12 @@ std::vector<DWORD> SnapshotThreads();
 }
 
 namespace SwitchUser {
+void AttachToPage(Controls::UserControl const& systemProvider);
+void CleanupOnUiThread();
+std::vector<DWORD> SnapshotThreads();
+}
+
+namespace TouchKeyboard {
 void AttachToPage(Controls::UserControl const& systemProvider);
 void CleanupOnUiThread();
 std::vector<DWORD> SnapshotThreads();
@@ -13639,6 +13650,7 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
 
         LockScreen::AttachToPage(userControl);
         SwitchUser::AttachToPage(userControl);
+        TouchKeyboard::AttachToPage(userControl);
 
         auto root = userControl.Content().try_as<FrameworkElement>();
         if (!root) {
@@ -15823,6 +15835,7 @@ void HotCleanupOnUiThread() {
     LockScreen::CleanupOnUiThread();
     BackButton::CleanupOnUiThread();
     SwitchUser::CleanupOnUiThread();
+    TouchKeyboard::CleanupOnUiThread();
 
     // The bridge window is thread-affine. Destroy it only from its owning
     // thread; RequestHotCleanupOnUiThread explicitly includes that thread.
@@ -15960,6 +15973,9 @@ std::vector<HotCleanupTarget> CollectHotCleanupTargets() {
         AddHotCleanupTarget(&targets, threadId, nullptr, true);
     }
     for (DWORD threadId : SwitchUser::SnapshotThreads()) {
+        AddHotCleanupTarget(&targets, threadId, nullptr, true);
+    }
+    for (DWORD threadId : TouchKeyboard::SnapshotThreads()) {
         AddHotCleanupTarget(&targets, threadId, nullptr, true);
     }
     if (DWORD captureThreadId = GetOutstandingXamlCaptureThreadId()) {
@@ -33188,6 +33204,222 @@ void Hook(void* feature, void* handheld) {
     ModLog(L"Touch keyboard: opens with the password box, as on gaming handhelds");
 }
 
+// LogonUX opens the keyboard only as the password box gets focus, so a field
+// that has it already (the keyboard closed with its own button, say) opened
+// nothing. Here any text field of the page opens it as it gets focus or is
+// pressed, by any input. LogonUX's _ShowTouchKeyboard makes a
+// ShellViewCoordinator (CreateShellViewCoordinator, which catches its own
+// errors) and LaunchTouchKeyboard calls its TryShowAsync, which would throw
+// a failure into the caller; the mod makes the same call through the
+// interface and checks the HRESULT instead.
+using CreateCoordinator_t = ::IInspectable*(__fastcall*)();
+// Set by the hook thread once the symbols are known, read on the UI thread.
+std::atomic<CreateCoordinator_t> g_createCoordinator{nullptr};
+
+// WindowsUdk.UI.Shell's, as Windows.UI.Logon 26200 has them.
+constexpr GUID kShellViewCoordinator = {
+    0xbc6fd3a4, 0x3561, 0x5629,
+    {0xab, 0xdd, 0x17, 0x0a, 0xb2, 0x89, 0xef, 0x2f}};
+constexpr GUID kShowShellViewOptions = {
+    0x8f3c6994, 0xb3e4, 0x52a3,
+    {0x97, 0x5c, 0xaf, 0x26, 0x6b, 0x6c, 0x6d, 0x8a}};
+// IShellViewCoordinator::TryShowAsync(options, operation).
+constexpr size_t kTryShowAsync = 11;
+
+void SetCoordinatorFactory(void* create) {
+    if (g_enabled.load(std::memory_order_relaxed)) {
+        g_createCoordinator.store(reinterpret_cast<CreateCoordinator_t>(create),
+                                  std::memory_order_release);
+    }
+}
+
+bool Show() {
+    const auto create = g_createCoordinator.load(std::memory_order_acquire);
+    if (!create) {
+        return false;
+    }
+    try {
+        winrt::com_ptr<::IInspectable> coordinator;
+        coordinator.attach(create());
+        winrt::com_ptr<::IUnknown> view;
+        if (!coordinator ||
+            FAILED(coordinator->QueryInterface(kShellViewCoordinator,
+                                               view.put_void()))) {
+            return false;
+        }
+        const auto options =
+            winrt::get_activation_factory<
+                winrt::Windows::Foundation::IActivationFactory>(
+                L"WindowsUdk.UI.Shell.ShowShellViewOptions")
+                .ActivateInstance<winrt::Windows::Foundation::IInspectable>();
+        winrt::com_ptr<::IUnknown> showOptions;
+        if (FAILED(static_cast<::IUnknown*>(winrt::get_abi(options))
+                       ->QueryInterface(kShowShellViewOptions,
+                                        showOptions.put_void()))) {
+            return false;
+        }
+        using TryShow_t = HRESULT(STDMETHODCALLTYPE*)(void*, void*, void**);
+        const auto tryShow = reinterpret_cast<TryShow_t>(
+            (*reinterpret_cast<void***>(view.get()))[kTryShowAsync]);
+        void* operation = nullptr;
+        const HRESULT result =
+            tryShow(view.get(), showOptions.get(), &operation);
+        if (operation) {
+            static_cast<::IUnknown*>(operation)->Release();
+        }
+        return SUCCEEDED(result);
+    } catch (...) {
+        return false;
+    }
+}
+
+// [touchkeyboard-xaml begin]
+constexpr wchar_t kPageClass[] = L"LogonUX.RequestCredentialUserControl";
+
+struct Page {
+    DWORD threadId = 0;
+    void* identity = nullptr;
+    winrt::weak_ref<Controls::UserControl> control;
+    winrt::Windows::Foundation::IInspectable pressed{nullptr};  // the boxed handler, for RemoveHandler
+    winrt::event_token focus{};
+};
+
+SRWLOCK g_pagesLock = SRWLOCK_INIT;
+// Holds XAML objects, so it must not be destroyed when the process exits.
+[[clang::no_destroy]] std::vector<std::shared_ptr<Page>> g_pages;
+
+std::vector<std::shared_ptr<Page>> SnapshotPages() {
+    AcquireSRWLockShared(&g_pagesLock);
+    auto pages = g_pages;
+    ReleaseSRWLockShared(&g_pagesLock);
+    return pages;
+}
+
+std::vector<DWORD> SnapshotThreads() {
+    std::vector<DWORD> threads;
+    for (const auto& page : SnapshotPages()) {
+        if (std::find(threads.begin(), threads.end(), page->threadId) ==
+            threads.end()) {
+            threads.push_back(page->threadId);
+        }
+    }
+    return threads;
+}
+
+// The password or edit field an element belongs to, if any.
+Controls::Control TextField(winrt::Windows::Foundation::IInspectable const& source) {
+    for (auto current = source.try_as<DependencyObject>(); current;
+         current = Media::VisualTreeHelper::GetParent(current)) {
+        if (current.try_as<Controls::PasswordBox>() ||
+            current.try_as<Controls::TextBox>()) {
+            return current.try_as<Controls::Control>();
+        }
+        if (winrt::get_class_name(current) == kPageClass) {
+            break;
+        }
+    }
+    return nullptr;
+}
+
+// A press on a field that has focus already: no GotFocus follows. Without
+// focus, the press gives it, and that opens the keyboard.
+bool OnFieldPressed(winrt::Windows::Foundation::IInspectable const& source) {
+    const auto field = TextField(source);
+    return field && field.FocusState() != FocusState::Unfocused && Show();
+}
+
+bool OnFieldFocused(winrt::Windows::Foundation::IInspectable const& source) {
+    return TextField(source) && Show();
+}
+
+void AttachToPage(Controls::UserControl const& systemProvider) {
+    // The symbols may come later; Show does nothing until they do.
+    if (!g_enabled.load(std::memory_order_relaxed)) {
+        return;
+    }
+    try {
+        Controls::UserControl control{nullptr};
+        for (DependencyObject current = systemProvider; current;
+             current = Media::VisualTreeHelper::GetParent(current)) {
+            if (winrt::get_class_name(current) == kPageClass) {
+                control = current.try_as<Controls::UserControl>();
+                break;
+            }
+        }
+        if (!control) {
+            return;
+        }
+        void* const identity = winrt::get_abi(control);
+        const DWORD threadId = GetCurrentThreadId();
+        for (const auto& page : SnapshotPages()) {
+            if (page->identity == identity && page->threadId == threadId &&
+                page->control.get()) {
+                return;
+            }
+        }
+        auto page = std::make_shared<Page>();
+        page->threadId = threadId;
+        page->identity = identity;
+        page->control = winrt::make_weak(control);
+        // A press on a field that has focus already: no GotFocus follows.
+        page->pressed = winrt::box_value(Input::PointerEventHandler(
+            [](winrt::Windows::Foundation::IInspectable const&, Input::PointerRoutedEventArgs const& args) {
+                if (g_unloading.load(std::memory_order_acquire)) {
+                    return;
+                }
+                try {
+                    OnFieldPressed(args.OriginalSource());
+                } catch (...) {
+                }
+            }));
+        control.AddHandler(UIElement::PointerPressedEvent(), page->pressed,
+                           true);
+        page->focus = control.GotFocus(
+            [](winrt::Windows::Foundation::IInspectable const&, RoutedEventArgs const& args) {
+                if (g_unloading.load(std::memory_order_acquire)) {
+                    return;
+                }
+                try {
+                    OnFieldFocused(args.OriginalSource());
+                } catch (...) {
+                }
+            });
+        RememberXamlThread(threadId, false);
+        AcquireSRWLockExclusive(&g_pagesLock);
+        g_pages.push_back(page);
+        ReleaseSRWLockExclusive(&g_pagesLock);
+        ModLog(L"Touch keyboard: opens whenever a field of the sign-in page gets focus or is pressed");
+    } catch (...) {
+        ModLog(L"Touch keyboard: couldn't attach to the page");
+    }
+}
+
+void CleanupOnUiThread() {
+    const DWORD threadId = GetCurrentThreadId();
+    for (const auto& page : SnapshotPages()) {
+        if (page->threadId != threadId) {
+            continue;
+        }
+        if (const auto control = page->control.get()) {
+            try {
+                if (page->pressed) {
+                    control.RemoveHandler(UIElement::PointerPressedEvent(),
+                                          page->pressed);
+                }
+                if (page->focus.value) {
+                    control.GotFocus(page->focus);
+                }
+            } catch (...) {
+            }
+        }
+        page->pressed = nullptr;
+        AcquireSRWLockExclusive(&g_pagesLock);
+        std::erase(g_pages, page);
+        ReleaseSRWLockExclusive(&g_pagesLock);
+    }
+}
+// [touchkeyboard-xaml end]
+
 } // namespace TouchKeyboard
 
 // The private LogonUX functions those two hook, found in one pass over
@@ -33202,17 +33434,21 @@ struct Found {
     void* touchKeyboardHandler = nullptr;
     void* keyboardFeature = nullptr;
     void* handheldCheck = nullptr;
+    void* createCoordinator = nullptr;
 };
 
 constexpr const wchar_t* kNames[] = {
     L"LogonUX::RequestCredentialUserControl::_OnTouchKeyboardChanged",
     L"wil::details::FeatureImpl<__WilFeatureTraits_Feature_ShowKeyboardOnLogon>::__private_IsEnabled",
     L"IsGamingHandheldSku",
+    L"CreateShellViewCoordinator",
 };
 // alpha5x kept "logonSymbols" without the feature check, which it missed by
 // its full name; that entry is dropped.
-constexpr wchar_t kCacheKey[] = L"logonSymbols2";
-constexpr wchar_t kOldCacheKey[] = L"logonSymbols";
+// logonSymbols2 had three of them.
+constexpr wchar_t kCacheKey[] = L"logonSymbols3";
+constexpr wchar_t kOldCacheKeys[][16] = {L"logonSymbols", L"logonSymbols2"};
+constexpr int kCount = ARRAYSIZE(kNames);
 
 bool Identity(HMODULE module, DWORD* stamp, DWORD* size) {
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(module);
@@ -33232,22 +33468,26 @@ bool Identity(HMODULE module, DWORD* stamp, DWORD* size) {
 Found Resolve(HMODULE module) {
     Found found;
     void** slots[] = {&found.touchKeyboardHandler, &found.keyboardFeature,
-                      &found.handheldCheck};
+                      &found.handheldCheck, &found.createCoordinator};
     DWORD stamp = 0;
     DWORD size = 0;
     if (!Identity(module, &stamp, &size)) {
         return found;
     }
     BYTE* const base = reinterpret_cast<BYTE*>(module);
-    Wh_DeleteValue(kOldCacheKey);
-    // "stamp size handler feature handheld", in hex; 0 for not there.
+    for (const auto* old : kOldCacheKeys) {
+        Wh_DeleteValue(old);
+    }
+    // "stamp size handler feature handheld coordinator", in hex; 0 for not
+    // there.
     wchar_t cache[128] = {};
     Wh_GetStringValue(kCacheKey, cache, ARRAYSIZE(cache));
-    unsigned long values[5] = {};
-    if (swscanf_s(cache, L"%lx %lx %lx %lx %lx", &values[0], &values[1],
-                  &values[2], &values[3], &values[4]) == 5 &&
+    unsigned long values[2 + kCount] = {};
+    if (swscanf_s(cache, L"%lx %lx %lx %lx %lx %lx", &values[0], &values[1],
+                  &values[2], &values[3], &values[4], &values[5]) ==
+            2 + kCount &&
         values[0] == stamp && values[1] == size) {
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < kCount; ++i) {
             *slots[i] = values[i + 2] && values[i + 2] < size
                             ? base + values[i + 2]
                             : nullptr;
@@ -33261,12 +33501,12 @@ Found Resolve(HMODULE module) {
         ModLog(L"Windows.UI.Logon symbols unavailable; Custom scale's keyboard fix and the touch keyboard option stay off");
         return found;
     }
-    bool ambiguous[3] = {};
+    bool ambiguous[kCount] = {};
     do {
         if (!symbol.address) {
             continue;
         }
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < kCount; ++i) {
             if (CustomScale::IsSymbol(symbol.symbol, kNames[i])) {
                 ambiguous[i] = ambiguous[i] ||
                                (*slots[i] && *slots[i] != symbol.address);
@@ -33275,8 +33515,8 @@ Found Resolve(HMODULE module) {
         }
     } while (Wh_FindNextSymbol(search, &symbol));
     Wh_FindCloseSymbol(search);
-    unsigned long rvas[3] = {};
-    for (int i = 0; i < 3; ++i) {
+    unsigned long rvas[kCount] = {};
+    for (int i = 0; i < kCount; ++i) {
         if (ambiguous[i]) {
             ModLog(L"%s is ambiguous; not hooked", kNames[i]);
             *slots[i] = nullptr;
@@ -33285,8 +33525,8 @@ Found Resolve(HMODULE module) {
                                   static_cast<BYTE*>(*slots[i]) - base)
                             : 0;
     }
-    swprintf_s(cache, L"%lx %lx %lx %lx %lx", stamp, size, rvas[0], rvas[1],
-               rvas[2]);
+    swprintf_s(cache, L"%lx %lx %lx %lx %lx %lx", stamp, size, rvas[0],
+               rvas[1], rvas[2], rvas[3]);
     Wh_SetStringValue(kCacheKey, cache);
     ModLog(L"Windows.UI.Logon symbols found and kept: %s", cache);
     return found;
@@ -37684,6 +37924,7 @@ DWORD WINAPI HookThreadProc(void*) {
             const auto found = LogonSymbols::Resolve(module);
             CustomScale::HookTouchKeyboard(found.touchKeyboardHandler);
             TouchKeyboard::Hook(found.keyboardFeature, found.handheldCheck);
+            TouchKeyboard::SetCoordinatorFactory(found.createCoordinator);
         }
         return 0;
     }

@@ -8,6 +8,19 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.7.5
+
+The touch keyboard (Touch keyboard with the password box) opens whenever a
+text field of the sign-in page gets focus or is pressed while it has focus,
+with any input. LogonUX opens it only from _PasswordBox_GotFocus, so a box
+that kept focus after the keyboard was closed opened nothing again. The mod
+handles GotFocus and PointerPressed (handled events too) on
+RequestCredentialUserControl and makes the call _ShowTouchKeyboard makes:
+CreateShellViewCoordinator (found with the other Windows.UI.Logon symbols;
+cache key logonSymbols3) and IShellViewCoordinator::TryShowAsync through
+the interface with its HRESULT checked, since LogonUX's LaunchTouchKeyboard
+would throw a failure into its caller. Checked off-screen only (xt12).
+
 ### 0.7.4
 
 The password screen transition is split by part, after what LogonUI 25H2
