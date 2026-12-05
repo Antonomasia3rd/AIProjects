@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.3
+// @version         0.8.4
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -307,7 +307,7 @@ Run on a real LogonUI: Windows 10 1511, 1809 and 22H2 (earlier versions) and
 Windows 11 25H2. The hardware button display with its media controls and
 media keys, Back, Switch user, Custom scale with sharp account pictures, the
 transitions, the touch keyboard, rows of bottom-right buttons and Print
-Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.8.3
+Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.8.4
 added was checked outside LogonUI.
 
 ## Good to know
@@ -316,12 +316,15 @@ added was checked outside LogonUI.
   already showing.
 - The mod runs in LogonUI, as SYSTEM, and in explorer.exe, where it only
   passes the user's media sessions on to LogonUI.
-- Still open: when the mod is turned off or reloaded while LogonUI runs, its
-  cleanup of XAML callbacks relies on a timeout, an issue inherited from the
-  original module.
+- Turning the mod off or saving its settings while LogonUI runs waits until
+  each of LogonUI's screens has let go of the mod's code, however long the
+  screen takes to answer.
 
 ## Recent changes
 
+- 0.8.4: LogonUI no longer crashes when the mod is turned off or reloaded
+  while LogonUI's screen is busy: the user list's callbacks were left
+  behind when its own cleanup gave up after 1.2 seconds.
 - 0.8.3: the sign-in page's options, Blur, Custom scale's touch keyboard fix
   and the touch keyboard option no longer wait for Windows' symbols, which
   were downloaded on the first LogonUI after each Windows update, slowly,
@@ -1308,6 +1311,8 @@ std::vector<DWORD> g_knownXamlThreads;
 namespace UserStatus {
 void OnSystemProviderLoaded(void* sender);
 [[maybe_unused]] void OnSystemProviderUnloaded();
+bool CleanupCurrentXamlWindowOnUiThread();
+std::vector<DWORD> SnapshotCallbackThreads();
 }
 
 namespace BackButton {
@@ -18007,6 +18012,11 @@ void HotCleanupOnUiThread() {
     BackButton::CleanupOnUiThread();
     SwitchUser::CleanupOnUiThread();
     TouchKeyboard::CleanupOnUiThread();
+    // The user list's own rendezvous (UserStatus::BeforeUninit) gives up
+    // after 1.2 s, and a LogonUI UI thread can be busy for longer (binding a
+    // Remote Audio endpoint took 8 s); its XAML callbacks then outlived the
+    // DLL and LogonUI crashed. This wait has no such limit.
+    UserStatus::CleanupCurrentXamlWindowOnUiThread();
 
     // The bridge window is thread-affine. Destroy it only from its owning
     // thread; RequestHotCleanupOnUiThread explicitly includes that thread.
@@ -18150,6 +18160,9 @@ std::vector<HotCleanupTarget> CollectHotCleanupTargets() {
         AddHotCleanupTarget(&targets, threadId, nullptr, true);
     }
     for (DWORD threadId : Rearrange::SnapshotThreads()) {
+        AddHotCleanupTarget(&targets, threadId, nullptr, true);
+    }
+    for (DWORD threadId : UserStatus::SnapshotCallbackThreads()) {
         AddHotCleanupTarget(&targets, threadId, nullptr, true);
     }
     if (DWORD captureThreadId = GetOutstandingXamlCaptureThreadId()) {
@@ -28327,6 +28340,40 @@ bool CleanupCurrentXamlWindowOnUiThread() {
     } catch (...) {
         return false;
     }
+}
+
+// The XAML threads that still hold one of this module's callbacks: the mod's
+// hot-unload cleanup must run CleanupCurrentXamlWindowOnUiThread on each
+// before the DLL goes.
+std::vector<DWORD> SnapshotCallbackThreads() {
+    std::vector<DWORD> threads;
+    const auto add = [&threads](DWORD threadId) {
+        if (threadId &&
+            std::find(threads.begin(), threads.end(), threadId) == threads.end()) {
+            threads.push_back(threadId);
+        }
+    };
+    const auto collect = [&add](SRWLOCK* lock, auto const& registrations) {
+        AcquireSRWLockShared(lock);
+        for (const auto& registration : registrations) {
+            if (registration &&
+                registration->active.load(std::memory_order_acquire)) {
+                add(registration->xamlThreadId);
+            }
+        }
+        ReleaseSRWLockShared(lock);
+    };
+    collect(&g_initialLayoutRetriesLock, g_initialLayoutRetries);
+    collect(&g_presenterDataContextLock, g_presenterDataContextRegistrations);
+    collect(&g_vmPropertyProbeLock, g_vmPropertyProbeRegistrations);
+    collect(&g_transientStatusObserverLock, g_transientStatusTextObservers);
+    collect(&g_transientStatusRootLock, g_transientStatusRootRegistrations);
+    collect(&g_transientRenderProbeLock, g_transientRenderProbes);
+    if (const HWND bridge =
+            g_transientFastUiBridgeWindow.load(std::memory_order_acquire)) {
+        add(GetWindowThreadProcessId(bridge, nullptr));
+    }
+    return threads;
 }
 
 

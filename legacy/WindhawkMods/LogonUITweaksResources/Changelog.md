@@ -8,6 +8,34 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.4
+
+- The user: 0.8.3 crashed LogonUI when the mod was turned off while it ran
+  (hot reload itself was fine). Two dumps (16:13 and 16:15) with the same
+  stack: XAML raising LayoutUpdated on LogonUI's UI thread into a delegate
+  whose vtable lies in the unloaded mod. The delegate's captures matched
+  UserStatus's InitialLayoutRetryRegistration (the user list's retained
+  LayoutUpdated bridge on the XAML root: weak root, rootIdentity at +0x18,
+  active +0x20, callbacks +0x24, bootstrapComplete +0x28,
+  observedRepairGeneration +0x2c).
+- The log: both unloads came a few seconds after the mod loaded, while
+  LogonUI's UI thread sat for about 8 s in RebindDefaultPlaybackEndpoint on
+  the session's "Remote Audio" endpoint (an RDP session; rdpendp in the
+  dump). UserStatus::BeforeUninit's own UI rendezvous gives up after 1.2 s
+  ("cleanup rendezvous matched XAML windows=0"); the general hot-unload
+  cleanup then waited for the thread (no limit for threads that own mod
+  callbacks) but never detached UserStatus's callbacks, so the bridge, its
+  other XAML callbacks and its TransientFastUiBridge window (UnregisterClass
+  failed with 1412) outlived the DLL.
+- Fix: HotCleanupOnUiThread also runs
+  UserStatus::CleanupCurrentXamlWindowOnUiThread, and
+  UserStatus::SnapshotCallbackThreads (the threads of its six callback
+  registries and its bridge window) are required cleanup targets, waited
+  for without a limit like the others.
+- The readme's "still open" note about cleanup relying on a timeout is
+  gone: no callback-owning thread is left to a timeout now.
+- Not yet run in a real LogonUI. The 8 s UI freeze while the volume button
+  binds a Remote Audio endpoint is a separate issue.
 ### 0.8.3
 
 - The user (S1): some features only worked with symbols; read them from the
