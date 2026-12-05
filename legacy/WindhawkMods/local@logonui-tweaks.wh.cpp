@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.1
+// @version         0.8.2
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -156,12 +156,15 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   fade-in when LogonUI starts and when the picture changes, the zoom, the
   lock screen's dimming, the password screen's blur, the transition
   options, and Windows' setting that turns the sign-in screen's picture
-  off. It fills the screen the way the picture does. The mod opens it as
-  soon as it loads in LogonUI, so it is usually ready by the time the page
-  shows; Until it plays sets what shows before that, and if it can't play.
+  off. It fills the screen the way the picture does. The mod decodes the
+  file itself, on the GPU where it can, a few frames ahead, and shows each
+  at its time; it opens it as soon as it loads in LogonUI, so it is usually
+  ready by the time the page shows; Until it plays sets what shows before
+  that, and if it can't play.
   It shows on the sign-in and password screens and on LogonUI's own lock
   screen; the lock app draws its own picture, so with it the video appears
-  as the password screen comes up. It is muted and loops without a gap; it
+  as the password screen comes up. It is muted and loops without a seam,
+  the first frame right after the last; it
   stays still on its current frame while the display is off, while its
   session isn't the one on the screen (Windows keeps the LogonUI of a
   session left by Switch user) and on battery power unless allowed, and
@@ -213,11 +216,13 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   between rows sets it. Each button keeps its size, and hidden buttons never
   make a row of their own. The log says how many rows there are, how far
   apart, and the width they had.
-- Rearranging on screen: right-click a button, press and hold it, or press
-  its menu key, then Drag to rearrange. The buttons get outlines; drag one
-  to another place or row, or above the top row for a row of its own, and
-  it moves there as you let go. Done, Esc, a click beside the buttons or the
-  menu again ends it. The mod keeps the order you made (in its storage, with
+- Rearranging on screen: drag a button to another place or row, or above
+  the top row for a row of its own, and it moves there as you let go; a
+  drag starts once the pointer has moved a little (more for a finger), so
+  clicks stay clicks. Or right-click a button, press and hold it, or press
+  its menu key, then Drag to rearrange: the buttons get outlines and can be
+  dragged one after another, until Done, Esc, a click beside the buttons or
+  the menu again. Rearrange on screen chooses either way, both or neither. The mod keeps the order you made (in its storage, with
   every row as it was then) and uses it instead of Order, in every LogonUI,
   until Reset order in the same menu or a change to Order; the log shows
   that order in Order's own form, to copy into the setting. Buttons this PC
@@ -297,7 +302,7 @@ Run on a real LogonUI: Windows 10 1511, 1809 and 22H2 (earlier versions) and
 Windows 11 25H2. The hardware button display with its media controls and
 media keys, Back, Switch user, Custom scale with sharp account pictures, the
 transitions, the touch keyboard, rows of bottom-right buttons and Print
-Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.8.1 added was checked outside
+Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.8.2 added was checked outside
 LogonUI.
 
 ## Good to know
@@ -312,6 +317,11 @@ LogonUI.
 
 ## Recent changes
 
+- 0.8.2: the live wallpaper no longer makes LogonUI lag on the password
+  screen after a while, and loops without a seam: the mod decodes the
+  video itself instead of Windows' player. With Custom scale, clicking a
+  button no longer ends dragging; buttons can be dragged straight away, and
+  Rearrange on screen chooses dragging, the right-click menu, both or off.
 - 0.8.1: Custom scale applies to a LogonUI that is already showing, and
   goes away with the mod; Room for the list on a portrait screen gives the
   list of users a third or half of the height.
@@ -839,12 +849,17 @@ the mod's source in LogonUITweaksResources.
       and rows read from top to bottom. Without back, the Back button comes
       first. An order dragged on screen replaces this until Reset order or a
       change here.
-  - rearrange: true
+  - rearrangeBy: both
     $name: Rearrange on screen
     $description: >-
-      Right-click a button, or press and hold it, for Drag to rearrange and
-      Reset order. Anyone at the sign-in screen can use it; off, the Order
-      setting alone applies.
+      Drag a button to another place or row, or right-click one (press and
+      hold it) for Drag to rearrange and Reset order. Anyone at the sign-in
+      screen can use it; off, the Order setting alone applies.
+    $options:
+    - both: Drag a button, and the right-click menu
+    - drag: Drag a button
+    - menu: Right-click menu
+    - off: Off
   - wrap: true
     $name: Wrap buttons that don't fit
     $description: >-
@@ -1132,6 +1147,7 @@ the mod's source in LogonUITweaksResources.
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
 #include <d2d1.h>
+#include <d3d11.h>
 #include <dwrite.h>
 #include <objidl.h>
 #include <propsys.h>
@@ -1165,6 +1181,8 @@ the mod's source in LogonUITweaksResources.
 #undef GetCurrentTime
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Graphics.DirectX.h>
+#include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 #include <winrt/Windows.Storage.Streams.h>
 #include <winrt/Windows.Media.Control.h>
 #include <winrt/Windows.Media.Core.h>
@@ -1190,6 +1208,14 @@ the mod's source in LogonUITweaksResources.
 #include <winrt/Windows.UI.Xaml.Media.Imaging.h>
 #include <winrt/Windows.UI.Xaml.Shapes.h>
 #include <winrt/base.h>
+// Media Foundation's Source Reader for the live wallpaper. Last, with its
+// GUIDs defined here, so no import library of Media Foundation is needed;
+// its functions are looked up at run time.
+#include <initguid.h>
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
+#include <mferror.h>
 
 using namespace winrt;
 using namespace winrt::Windows::UI::Xaml;
@@ -1719,8 +1745,11 @@ std::atomic<bool> g_wrapButtons{true};
 // buttons.rowSpacing: DIP between rows; -1 for the space Windows leaves
 // between buttons (the Power button's left margin).
 std::atomic<int> g_rowSpacing{-1};
-// buttons.rearrange: the buttons' menu for dragging them into another order.
-std::atomic<bool> g_rearrangeButtons{true};
+// buttons.rearrangeBy: how the buttons are dragged into another order, by a
+// drag that begins on one of them, from their right-click menu, or both.
+std::atomic<bool> g_rearrangeButtons{true};  // either of the two
+std::atomic<bool> g_rearrangeMenu{true};
+std::atomic<bool> g_rearrangeDrag{true};
 std::wstring g_sndVolLaunchParameters = L"-f";
 std::wstring g_percentageFontFamily = L"Segoe UI";
 std::wstring g_legacyBatteryResourceDllPath;
@@ -2626,8 +2655,16 @@ void LoadSettings() {
     const int rowSpacing =
         std::clamp(Wh_GetIntSetting(L"buttons.rowSpacing"), -1, 32);
     g_rowSpacing.store(rowSpacing, std::memory_order_relaxed);
-    g_rearrangeButtons.store(Wh_GetIntSetting(L"buttons.rearrange") != 0,
-                             std::memory_order_relaxed);
+    {
+        PCWSTR by = Wh_GetStringSetting(L"buttons.rearrangeBy");
+        const bool off = _wcsicmp(by, L"off") == 0;
+        const bool menuOnly = _wcsicmp(by, L"menu") == 0;
+        const bool dragOnly = _wcsicmp(by, L"drag") == 0;
+        Wh_FreeStringSetting(by);
+        g_rearrangeMenu.store(!off && !dragOnly, std::memory_order_relaxed);
+        g_rearrangeDrag.store(!off && !menuOnly, std::memory_order_relaxed);
+        g_rearrangeButtons.store(!off, std::memory_order_relaxed);
+    }
 
     PCWSTR systemStripPositionSetting =
         Wh_GetStringSetting(L"buttons.position");
@@ -2664,7 +2701,10 @@ void LoadSettings() {
                rowSpacing);
     }
     ModLog(L"Rearranging the buttons on screen: %s",
-           g_rearrangeButtons.load(std::memory_order_relaxed) ? L"on" : L"off");
+           !g_rearrangeButtons.load(std::memory_order_relaxed) ? L"off"
+           : !g_rearrangeDrag.load(std::memory_order_relaxed)  ? L"right-click menu"
+           : !g_rearrangeMenu.load(std::memory_order_relaxed)  ? L"dragging a button"
+                                                               : L"dragging a button and the right-click menu");
     ModLog(L"SndVol launch parameters: %s",
            sndVolParameters.empty() ? L"<empty>" : sndVolParameters.c_str());
     ModLog(L"Native visibility: ime=%d input=%d networkSignIn=%d disconnect=%d network=%d accessibility=%d power=%d other=%d",
@@ -7909,7 +7949,31 @@ struct Host {
                   std::wstring const& order) = nullptr;
     void (*reset)(Controls::UserControl const& owner) = nullptr;
     bool (*arranged)() = nullptr;
+    // Custom scale's requested/native ratio while it scales LogonUI, else 1:
+    // XAML then reports pointer positions as physicalPoint - logicalOrigin
+    // where physicalPoint / ratio - logicalOrigin is right (see CustomScale).
+    double (*pointerScale)() = nullptr;
 };
+
+// A pointer position XAML reported relative to `element` (nullptr: the
+// page), as it is in the page's layout. With Custom scale on, a click on a
+// button was reported beyond it, beside the buttons, which ended dragging
+// for the user.
+Point FromPointer(Host const& host, UIElement const& element, Point point) {
+    const double scale = host.pointerScale ? host.pointerScale() : 1.0;
+    if (!(scale > 0.0) || std::fabs(scale - 1.0) < 0.001) {
+        return point;
+    }
+    Point origin{0.0f, 0.0f};
+    try {
+        if (element) {
+            origin = element.TransformToVisual(nullptr).TransformPoint(origin);
+        }
+    } catch (...) {
+    }
+    return {static_cast<float>((point.X + origin.X) / scale - origin.X),
+            static_cast<float>((point.Y + origin.Y) / scale - origin.Y)};
+}
 
 // The rows, top first, as their buttons' keys.
 Rows RowsOf(Strip const& strip) {
@@ -8254,6 +8318,8 @@ constexpr wchar_t kOverlay[] = LR"XAML(<Canvas xmlns="http://schemas.microsoft.c
 struct Mode {
     DWORD threadId = 0;
     std::weak_ptr<Mode> self;
+    // For one drag that began on a button: no Done, gone when it ends.
+    bool transient = false;
     winrt::weak_ref<Controls::UserControl> owner;
     Host host{};
     Strip strip;
@@ -8744,7 +8810,9 @@ void Stop(std::shared_ptr<Mode> const& mode) {
                   g_modes.end());
     ReleaseSRWLockExclusive(&g_lock);
     Close(*mode);
-    ModLog(L"Rearrange: dragging off");
+    if (!mode->transient) {
+        ModLog(L"Rearrange: dragging off");
+    }
 }
 
 // Still worth showing: the SystemProvider is there and its strip on screen.
@@ -8776,7 +8844,8 @@ void OnPressed(std::shared_ptr<Mode> const& mode,
         // The right button's menu comes with RightTapped.
         return;
     }
-    switch (Press(*mode, point.Position(), pointer.PointerId(), !mouse)) {
+    switch (Press(*mode, FromPointer(mode->host, mode->surface, point.Position()),
+                  pointer.PointerId(), !mouse)) {
         case Pressed::Button:
             mode->surface.CapturePointer(pointer);
             args.Handled(true);
@@ -8792,13 +8861,15 @@ void OnPressed(std::shared_ptr<Mode> const& mode,
     }
 }
 
-bool Start(Controls::UserControl const& owner, Host const& host) {
+bool Start(Controls::UserControl const& owner, Host const& host,
+           bool transient = false) {
     if (Find(owner)) {
         return true;
     }
     auto mode = std::make_shared<Mode>();
     mode->threadId = GetCurrentThreadId();
     mode->self = mode;
+    mode->transient = transient;
     mode->owner = winrt::make_weak(owner);
     mode->host = host;
     if (!host.read || !host.read(owner, &mode->strip) || !mode->strip.grid) {
@@ -8854,7 +8925,9 @@ bool Start(Controls::UserControl const& owner, Host const& host) {
                 }
                 try {
                     Move(*mode,
-                         args.GetCurrentPoint(mode->surface).Position());
+                         FromPointer(mode->host, mode->surface,
+                                     args.GetCurrentPoint(mode->surface)
+                                         .Position()));
                     args.Handled(true);
                 } catch (...) {
                 }
@@ -8871,24 +8944,37 @@ bool Start(Controls::UserControl const& owner, Host const& host) {
                 }
                 try {
                     Release(*mode,
-                            args.GetCurrentPoint(mode->surface).Position());
+                            FromPointer(mode->host, mode->surface,
+                                        args.GetCurrentPoint(mode->surface)
+                                            .Position()));
                     args.Handled(true);
                     if (mode->surface) {
                         mode->surface.ReleasePointerCapture(args.Pointer());
+                    }
+                    if (mode->transient) {
+                        Stop(mode);  // that drag was all it was for
                     }
                 } catch (...) {
                 }
             });
         mode->lostEvent = mode->surface.PointerCaptureLost(
             winrt::auto_revoke, [weak](auto const&, auto const&) {
-                if (auto mode = weak.lock()) {
+                auto mode = weak.lock();
+                if (mode && mode->down) {
                     EndDrag(*mode);
+                    if (mode->transient) {
+                        Stop(mode);
+                    }
                 }
             });
         mode->canceledEvent = mode->surface.PointerCanceled(
             winrt::auto_revoke, [weak](auto const&, auto const&) {
-                if (auto mode = weak.lock()) {
+                auto mode = weak.lock();
+                if (mode && mode->down) {
                     EndDrag(*mode);
+                    if (mode->transient) {
+                        Stop(mode);
+                    }
                 }
             });
         mode->rightTappedEvent = mode->surface.RightTapped(
@@ -8904,7 +8990,9 @@ bool Start(Controls::UserControl const& owner, Host const& host) {
                 try {
                     EndDrag(*mode);
                     mode->surface.ReleasePointerCaptures();
-                    const auto point = args.GetPosition(mode->surface);
+                    const auto point = FromPointer(
+                        mode->host, mode->surface,
+                        args.GetPosition(mode->surface));
                     ShowMenu(owner, mode->surface, &point, mode->host);
                     args.Handled(true);
                 } catch (...) {
@@ -8922,7 +9010,7 @@ bool Start(Controls::UserControl const& owner, Host const& host) {
                 }
                 args.Handled(true);
                 try {
-                    if (mode->down) {
+                    if (mode->down && !mode->transient) {
                         // Esc lets go of a drag first.
                         EndDrag(*mode);
                         mode->surface.ReleasePointerCaptures();
@@ -8957,7 +9045,13 @@ bool Start(Controls::UserControl const& owner, Host const& host) {
     ReleaseSRWLockExclusive(&g_lock);
     try {
         Layout(*mode);
-        mode->done.Focus(FocusState::Programmatic);
+        if (transient) {
+            // One drag that began on a button: nothing to say, and the
+            // password box keeps its focus.
+            mode->bar.Visibility(Visibility::Collapsed);
+        } else {
+            mode->done.Focus(FocusState::Programmatic);
+        }
         mode->renderingEvent = Media::CompositionTarget::Rendering(
             winrt::auto_revoke, [weak](auto const&, auto const&) {
                 if (g_unloading.load(std::memory_order_acquire)) {
@@ -8985,9 +9079,155 @@ bool Start(Controls::UserControl const& owner, Host const& host) {
         mode->timer.Start();
     } catch (...) {
     }
-    ModLog(L"Rearrange: dragging on, %u buttons outlined",
-           static_cast<unsigned>(mode->places.size()));
+    if (!transient) {
+        ModLog(L"Rearrange: dragging on, %u buttons outlined",
+               static_cast<unsigned>(mode->places.size()));
+    }
     return true;
+}
+
+// Dragging a button straight away (buttons.rearrangeBy drag or both): a press
+// on one of the buttons that goes on beyond a few DIP becomes a drag of that
+// button, in an overlay that comes for the drag and goes with it. The strip
+// Grid reports the press and the moves with handledEventsToo, as the button
+// itself handles them; when the drag begins the button lets go of the
+// pointer, so it doesn't click, and the overlay takes it.
+struct StripPress {
+    bool down = false;
+    uint32_t pointer = 0;
+    bool touch = false;
+    Point start{};  // in the page's layout
+};
+
+// Farther than a click's wobble: the buttons are clicked far more often.
+constexpr double kDirectDragMouse = 8.0;
+constexpr double kDirectDragTouch = 16.0;
+
+bool BeginDirectDrag(Controls::UserControl const& owner, Host const& host,
+                     size_t button, Point start, Point now, uint32_t pointerId,
+                     Input::Pointer const& pointer) {
+    if (!Start(owner, host, true)) {
+        return false;
+    }
+    auto mode = Find(owner);
+    if (!mode) {
+        return false;
+    }
+    Layout(*mode);
+    const auto* place = PlaceOf(mode->places, button);
+    if (!place) {
+        Stop(mode);
+        return false;
+    }
+    mode->down = true;
+    mode->dragging = false;
+    mode->pointer = pointerId;
+    mode->button = button;
+    mode->start = start;
+    mode->offset = {start.X - place->bounds.X, start.Y - place->bounds.Y};
+    mode->threshold = 0.0;  // a drag already
+    try {
+        if (pointer) {
+            mode->surface.CapturePointer(pointer);
+        }
+    } catch (...) {
+        // The strip's own moves carry on.
+    }
+    Move(*mode, now);
+    return true;
+}
+
+// A drag that began on a button ends: it goes where it was let go, and its
+// overlay goes with it.
+void FinishTransient(std::shared_ptr<Mode> const& mode, Point at) {
+    Release(*mode, at);
+    if (mode->transient) {
+        Stop(mode);
+    }
+}
+
+// The button an element of the strip belongs to lets go of the pointer.
+void LetGoOfPointer(winrt::Windows::Foundation::IInspectable const& source,
+                    Input::Pointer const& pointer) {
+    try {
+        for (DependencyObject current = source.try_as<DependencyObject>();
+             current; current = Media::VisualTreeHelper::GetParent(current)) {
+            if (auto button = current.try_as<Controls::Primitives::ButtonBase>()) {
+                button.ReleasePointerCapture(pointer);
+                return;
+            }
+        }
+    } catch (...) {
+    }
+}
+
+void StripPressed(StripPress& press, Host const& host,
+                  Input::PointerRoutedEventArgs const& args) {
+    const auto pointer = args.Pointer();
+    const auto point = args.GetCurrentPoint(nullptr);
+    const bool mouse =
+        pointer.PointerDeviceType() ==
+        winrt::Windows::Devices::Input::PointerDeviceType::Mouse;
+    if (mouse && !point.Properties().IsLeftButtonPressed()) {
+        return;
+    }
+    press = {true, pointer.PointerId(), !mouse,
+             FromPointer(host, nullptr, point.Position())};
+}
+
+void StripMoved(StripPress& press, Controls::UserControl const& owner,
+                Host const& host, Input::PointerRoutedEventArgs const& args) {
+    const auto pointer = args.Pointer();
+    const Point now =
+        FromPointer(host, nullptr, args.GetCurrentPoint(nullptr).Position());
+    if (auto mode = Find(owner)) {
+        // A drag that began here, while the button kept the pointer.
+        if (mode->transient && mode->down &&
+            pointer.PointerId() == mode->pointer) {
+            Move(*mode, now);
+            args.Handled(true);
+        }
+        return;
+    }
+    if (!press.down || pointer.PointerId() != press.pointer) {
+        return;
+    }
+    const double x = now.X - press.start.X;
+    const double y = now.Y - press.start.Y;
+    if (std::sqrt(x * x + y * y) <
+        (press.touch ? kDirectDragTouch : kDirectDragMouse)) {
+        return;
+    }
+    press.down = false;
+    Strip strip;
+    if (!host.read || !host.read(owner, &strip)) {
+        return;
+    }
+    for (const auto& place : PlacesOf(strip)) {
+        if (Contains(place.bounds, press.start)) {
+            LetGoOfPointer(args.OriginalSource(), pointer);
+            if (BeginDirectDrag(owner, host, place.button, press.start, now,
+                                pointer.PointerId(), pointer)) {
+                args.Handled(true);
+            }
+            return;
+        }
+    }
+}
+
+void StripReleased(StripPress& press, Controls::UserControl const& owner,
+                   Host const& host, Input::PointerRoutedEventArgs const& args) {
+    const auto pointer = args.Pointer();
+    if (pointer.PointerId() == press.pointer) {
+        press.down = false;
+    }
+    auto mode = Find(owner);
+    if (mode && mode->transient && mode->down &&
+        pointer.PointerId() == mode->pointer) {
+        FinishTransient(mode, FromPointer(host, nullptr,
+                                          args.GetCurrentPoint(nullptr).Position()));
+        args.Handled(true);
+    }
 }
 
 void CloseMenus(DWORD threadId) {
@@ -13631,6 +13871,11 @@ struct InjectionSession {
     event_token contextToken{};
     bool contextAttached = false;
     bool contextByRightTap = false;
+    // Dragging a button straight away: the strip Grid's pointer handlers,
+    // added with handledEventsToo (boxed, the same objects to remove).
+    winrt::Windows::Foundation::IInspectable pressHandler{nullptr};
+    winrt::Windows::Foundation::IInspectable moveHandler{nullptr};
+    winrt::Windows::Foundation::IInspectable releaseHandler{nullptr};
     event_token diagnosticsLayoutToken{};
     bool diagnosticsLayoutAttached = false;
     event_token ownerUnloadedToken{};
@@ -15066,6 +15311,26 @@ void CleanupInjectionSession(
         }
         session->contextAttached = false;
     }
+    if (grid) {
+        try {
+            if (session->pressHandler) {
+                grid.RemoveHandler(UIElement::PointerPressedEvent(),
+                                   session->pressHandler);
+            }
+            if (session->moveHandler) {
+                grid.RemoveHandler(UIElement::PointerMovedEvent(),
+                                   session->moveHandler);
+            }
+            if (session->releaseHandler) {
+                grid.RemoveHandler(UIElement::PointerReleasedEvent(),
+                                   session->releaseHandler);
+            }
+        } catch (...) {
+        }
+    }
+    session->pressHandler = nullptr;
+    session->moveHandler = nullptr;
+    session->releaseHandler = nullptr;
 
     session->active.store(false, std::memory_order_release);
     StopVolumeMonitor(session->volumeState);
@@ -15336,13 +15601,74 @@ bool HasRearrangedOrder() {
     return !ArrangedOrder::Current().empty();
 }
 
+namespace CustomScale {
+double PointerScale();
+}
+
 Rearrange::Host RearrangeHost() {
     Rearrange::Host host;
     host.read = ReadStripForRearrange;
     host.apply = ApplyRearrangedOrder;
     host.reset = ResetRearrangedOrder;
     host.arranged = HasRearrangedOrder;
+    host.pointerScale = CustomScale::PointerScale;
     return host;
+}
+
+// Dragging a button straight away.
+void AttachRearrangeDrag(std::shared_ptr<InjectionSession> const& session,
+                         Controls::UserControl const& owner,
+                         Controls::Grid const& grid) {
+    auto weakOwner = winrt::make_weak(owner);
+    auto press = std::make_shared<Rearrange::StripPress>();
+    try {
+        session->pressHandler = winrt::box_value(Input::PointerEventHandler(
+            [press](auto const&, Input::PointerRoutedEventArgs const& args) {
+                if (g_unloading.load(std::memory_order_acquire)) {
+                    return;
+                }
+                try {
+                    Rearrange::StripPressed(*press, RearrangeHost(), args);
+                } catch (...) {
+                }
+            }));
+        session->moveHandler = winrt::box_value(Input::PointerEventHandler(
+            [press, weakOwner](auto const&,
+                               Input::PointerRoutedEventArgs const& args) {
+                if (g_unloading.load(std::memory_order_acquire)) {
+                    return;
+                }
+                if (auto owner = weakOwner.get()) {
+                    try {
+                        Rearrange::StripMoved(*press, owner, RearrangeHost(),
+                                              args);
+                    } catch (...) {
+                    }
+                }
+            }));
+        session->releaseHandler = winrt::box_value(Input::PointerEventHandler(
+            [press, weakOwner](auto const&,
+                               Input::PointerRoutedEventArgs const& args) {
+                if (g_unloading.load(std::memory_order_acquire)) {
+                    return;
+                }
+                if (auto owner = weakOwner.get()) {
+                    try {
+                        Rearrange::StripReleased(*press, owner,
+                                                 RearrangeHost(), args);
+                    } catch (...) {
+                    }
+                }
+            }));
+        grid.AddHandler(UIElement::PointerPressedEvent(),
+                        session->pressHandler, true);
+        grid.AddHandler(UIElement::PointerMovedEvent(), session->moveHandler,
+                        true);
+        grid.AddHandler(UIElement::PointerReleasedEvent(),
+                        session->releaseHandler, true);
+    } catch (...) {
+        ModLog(L"Couldn't attach dragging the buttons");
+    }
 }
 
 // The menu of the buttons: right-click, press and hold, or the menu key.
@@ -15369,8 +15695,10 @@ void AttachRearrangeMenu(std::shared_ptr<InjectionSession> const& session,
                     }
                     winrt::Windows::Foundation::Point point{};
                     const bool at = args.TryGetPosition(target, point);
+                    const auto host = RearrangeHost();
+                    point = Rearrange::FromPointer(host, target, point);
                     Rearrange::ShowMenu(owner, target, at ? &point : nullptr,
-                                        RearrangeHost());
+                                        host);
                     args.Handled(true);
                 } catch (...) {
                 }
@@ -15398,9 +15726,10 @@ void AttachRearrangeMenu(std::shared_ptr<InjectionSession> const& session,
                             args.OriginalSource().try_as<UIElement>()) {
                         target = source;
                     }
-                    const auto point = args.GetPosition(target);
-                    Rearrange::ShowMenu(owner, target, &point,
-                                        RearrangeHost());
+                    const auto host = RearrangeHost();
+                    const auto point = Rearrange::FromPointer(
+                        host, target, args.GetPosition(target));
+                    Rearrange::ShowMenu(owner, target, &point, host);
                     args.Handled(true);
                 } catch (...) {
                 }
@@ -16879,8 +17208,11 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
             }
             session->orderButtons.push_back(std::move(button));
         }
-        if (g_rearrangeButtons.load(std::memory_order_relaxed)) {
+        if (g_rearrangeMenu.load(std::memory_order_relaxed)) {
             AttachRearrangeMenu(session, userControl, parentGrid);
+        }
+        if (g_rearrangeDrag.load(std::memory_order_relaxed)) {
+            AttachRearrangeDrag(session, userControl, parentGrid);
         }
 
         // IME/Input are native UserControl containers that normally sit at the
@@ -30143,13 +30475,17 @@ namespace XamlHosting = winrt::Windows::UI::Xaml::Hosting;
 // Live wallpaper: what shows while the video loads, or if it can't play.
 enum class VideoLoading { Black, Picture, BlackAlways };
 
-// What a page asks of the mod's player, which opens as soon as the mod loads
-// in LogonUI, before there is a page.
+// What a page asks of the mod's decoder, which opens the file as soon as the
+// mod loads in LogonUI, before there is a page.
 struct VideoSource {
-    Playback::MediaPlayer (*player)() = nullptr;  // empty until it exists
+    // The size and length, once it has them.
+    bool (*ready)(UINT* width, UINT* height, int64_t* duration) = nullptr;
+    void (*play)(bool play) = nullptr;
     bool (*mayPlay)() = nullptr;
     bool (*failed)() = nullptr;  // it can't be played
 };
+
+struct FrameTarget;
 
 // The video on a page: visuals of LogonUX's picture itself.
 struct Video {
@@ -30159,8 +30495,7 @@ struct Video {
     Composition::SpriteVisual sprite{nullptr};   // the video
     UIElement swap{nullptr};  // SwapLockLogonImage, clipped away under black
     IInspectable swapClip{nullptr};
-    Playback::MediaPlayer player{nullptr};
-    Playback::MediaPlayerSurface surface{nullptr};
+    std::shared_ptr<FrameTarget> frames;  // where the mod draws its frames
     winrt::event_token sizeChanged{};
     DispatcherTimer timer{nullptr};
     winrt::event_token tick{};
@@ -30168,7 +30503,6 @@ struct Video {
     VideoSource source;
     ULONGLONG started = 0;
     bool shown = false;    // its frames are on the picture
-    bool primed = false;   // played for a first frame while it may not play
     bool playing = false;  // asked to play rather than to stay still
     bool failed = false;
 };
@@ -31067,68 +31401,725 @@ void PutBackPortraitRows(Page& page) {
 // the lock screen's dimming above it and the password screen's layer with its
 // blur; with Windows' sign-in picture turned off it is off too. One player,
 // muted and repeating without a gap, opens as soon as the mod loads in
-// LogonUI; each page draws it through a MediaPlayerSurface. Until its frames
-// come, and if it can't play, the picture or black shows. A timer on the
-// page's thread lets it play only while it may (the display is on, its session
-// is on the console, the power source allows it); otherwise its current frame
-// stays.
+// LogonUI; the mod draws its frames into a surface of each page's own. Until
+// its frames come, and if it can't play, the picture or black shows. A timer
+// on the page's thread lets it play only while it may (the display is on, its
+// session is on the console, the power source allows it); otherwise its
+// current frame stays.
 constexpr std::chrono::milliseconds kVideoCheck{250};
 constexpr std::chrono::seconds kVideoSettled{1};
 constexpr ULONGLONG kVideoOpenLimit = 15000;  // ms until it counts as failed
 
-// How a player reports that it can't play: a list's item, a file that isn't
-// a video it can play, fails with the list's ItemFailed, the player's own
-// trouble with MediaFailed. Called on Media Foundation's threads.
-using VideoFailed_t = void (*)(winrt::hstring const& what, int32_t code);
+// The video, decoded by the mod (0.8.2). Until 0.8.1 Windows' MediaPlayer
+// played it: its renderer (mfsvr, behind MediaPlayer.GetSurface) times every
+// frame through DirectComposition's presented content and reads statistics
+// back (DCompositionGetStatistics) under a lock that presenting the next frame
+// waits for. The user's dump of LogonUI lagging on the password screen after
+// half an hour had one thread in that call and two waiting on the lock, and a
+// soak test showed the video's position gaining ~0.15 s on every loop: the end
+// of each loop skipped. MediaPlayer's frame server (it decodes, the caller
+// copies each frame) didn't loop cleanly either: 50 to 150 ms and a few frames
+// lost at every wrap, however the list or a second player took over. So the
+// mod decodes the file itself: Media Foundation's Source Reader turns it into
+// BGRA frames on the mod's Direct3D device (in hardware where the driver can),
+// a few frames are always decoded ahead into textures of the mod's own, and a
+// thread of the mod's shows each at its time in every page's
+// CompositionDrawingSurface, which XAML composes as it does any picture. At
+// the end of the file the reader goes back to its start while frames are
+// still queued, so the loop has no seam; the timeline goes on across loops.
 
-struct VideoFailureTokens {
-    winrt::event_token player{};
-    winrt::event_token item{};
+// Windows' interfaces for drawing into composition, as the Windows SDK's
+// windows.ui.composition.interop.h has them (MinGW's lacks the second).
+struct CompositorInterop : ::IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE CreateCompositionSurfaceForHandle(
+        HANDLE swapChain, void** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateCompositionSurfaceForSwapChain(
+        ::IUnknown* swapChain, void** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateGraphicsDevice(
+        ::IUnknown* renderingDevice, void** result) = 0;
+};
+struct DrawingSurfaceInterop : ::IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE BeginDraw(const RECT* updateRect,
+                                                REFIID iid, void** updateObject,
+                                                POINT* updateOffset) = 0;
+    virtual HRESULT STDMETHODCALLTYPE EndDraw() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Resize(SIZE sizePixels) = 0;
+    virtual HRESULT STDMETHODCALLTYPE Scroll(const RECT* scrollRect,
+                                             const RECT* clipRect, int offsetX,
+                                             int offsetY) = 0;
+    virtual HRESULT STDMETHODCALLTYPE ResumeDraw() = 0;
+    virtual HRESULT STDMETHODCALLTYPE SuspendDraw() = 0;
+};
+struct Multithread : ::IUnknown {  // ID3D10Multithread
+    virtual void STDMETHODCALLTYPE Enter() = 0;
+    virtual void STDMETHODCALLTYPE Leave() = 0;
+    virtual BOOL STDMETHODCALLTYPE SetMultithreadProtected(BOOL on) = 0;
+    virtual BOOL STDMETHODCALLTYPE GetMultithreadProtected() = 0;
+};
+constexpr GUID kCompositorInterop = {
+    0x25297d5c, 0x3ad4, 0x4c9c, {0xb5, 0xcf, 0xe3, 0x6a, 0x38, 0x51, 0x23, 0x30}};
+constexpr GUID kDrawingSurfaceInterop = {
+    0xfd04e6e3, 0xfe0c, 0x4c3c, {0xab, 0x19, 0xa0, 0x76, 0x01, 0xa5, 0x76, 0xee}};
+constexpr GUID kMultithread = {
+    0x9b7e4e00, 0x342c, 0x4106, {0xa1, 0x9f, 0x4f, 0x27, 0x04, 0xf6, 0x89, 0xf0}};
+constexpr GUID kTexture2D = {  // ID3D11Texture2D
+    0x6f15aaf2, 0xd208, 0x4e89, {0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c}};
+constexpr GUID kDxgiBuffer = {  // IMFDXGIBuffer
+    0xe7174cfa, 0x1c9e, 0x48b1, {0x88, 0x66, 0x62, 0x62, 0x26, 0xbf, 0xc2, 0x58}};
+constexpr GUID k2DBuffer = {  // IMF2DBuffer
+    0x7dc9d5f9, 0x9ed9, 0x44ec, {0x9b, 0xbf, 0x06, 0x00, 0xbb, 0x58, 0x9f, 0xbb}};
+
+// A page's surface for the frames.
+struct FrameTarget {
+    Composition::CompositionDrawingSurface surface{nullptr};
+    winrt::com_ptr<DrawingSurfaceInterop> interop;
+    UINT width = 0;
+    UINT height = 0;
+    std::atomic<bool> drawn{false};  // a frame is in it
 };
 
-// The player as the mod and its tests make it. A MediaPlaybackList repeats
-// without the stall of IsLoopingEnabled, which seeks back to the start and
-// skips the first frames. Failures are reported from the moment it opens.
-Playback::MediaPlayer CreateVideoPlayer(
-    winrt::Windows::Storage::Streams::IRandomAccessStream const& stream,
-    winrt::hstring const& mimeType,
-    VideoFailed_t onFailed,
-    VideoFailureTokens* tokens) {
-    namespace MediaCore = winrt::Windows::Media::Core;
-    Playback::MediaPlaybackList list;
-    tokens->item = list.ItemFailed(
-        [onFailed](auto&&,
-                   Playback::MediaPlaybackItemFailedEventArgs const& args) {
-            static constexpr PCWSTR kErrors[] = {
-                L"no error", L"aborted", L"a network error", L"not decodable",
-                L"a format it doesn't play", L"encrypted"};
-            const auto error = args.Error();
-            const auto index = static_cast<size_t>(error.ErrorCode());
-            onFailed(index < ARRAYSIZE(kErrors) ? kErrors[index] : L"an error",
-                     error.ExtendedError().value);
-        });
-    list.Items().Append(Playback::MediaPlaybackItem(
-        MediaCore::MediaSource::CreateFromStream(stream, mimeType)));
-    list.AutoRepeatEnabled(true);
-    Playback::MediaPlayer player;
-    player.CommandManager().IsEnabled(false);  // no media session of LogonUI's
-    player.IsMuted(true);
-    player.AutoPlay(false);
-    tokens->player = player.MediaFailed(
-        [onFailed](auto&&, Playback::MediaPlayerFailedEventArgs const& args) {
-            onFailed(args.ErrorMessage(), args.ExtendedErrorCode().value);
-        });
-    player.Source(list);
-    return player;
+SRWLOCK g_framesLock = SRWLOCK_INIT;
+// Hold COM and WinRT objects: not destroyed when the process exits.
+[[clang::no_destroy]] std::vector<std::shared_ptr<FrameTarget>> g_frameTargets;
+[[clang::no_destroy]] winrt::com_ptr<ID3D11Device> g_frameDevice;
+[[clang::no_destroy]] winrt::com_ptr<ID3D11DeviceContext> g_frameContext;
+std::atomic<bool> g_framesBroken{false};  // no device, or it was lost
+// For the log and the tests: frames shown and the longest time between two
+// while it plays.
+std::atomic<uint64_t> g_framesDrawn{0};
+std::atomic<int64_t> g_frameLastTicks{0};
+std::atomic<int64_t> g_frameLongestGapTicks{0};
+
+HMODULE SystemModule(const wchar_t* name) {
+    HMODULE module = GetModuleHandleW(name);
+    return module ? module
+                  : LoadLibraryExW(name, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
 }
 
-void RevokeVideoFailure(Playback::MediaPlayer const& player,
-                        VideoFailureTokens const& tokens) {
-    if (const auto list =
-            player.Source().try_as<Playback::MediaPlaybackList>()) {
-        list.ItemFailed(tokens.item);
+// Under g_framesLock. Several threads use it, so Direct3D serializes them.
+ID3D11Device* FrameDevice() {
+    if (g_frameDevice || g_framesBroken.load(std::memory_order_acquire)) {
+        return g_frameDevice.get();
     }
-    player.MediaFailed(tokens.player);
+    using Create_t = HRESULT(WINAPI*)(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE,
+                                      UINT, const D3D_FEATURE_LEVEL*, UINT, UINT,
+                                      ID3D11Device**, D3D_FEATURE_LEVEL*,
+                                      ID3D11DeviceContext**);
+    const HMODULE d3d11 = SystemModule(L"d3d11.dll");
+    const auto create = reinterpret_cast<Create_t>(
+        d3d11 ? GetProcAddress(d3d11, "D3D11CreateDevice") : nullptr);
+    HRESULT hr = E_NOINTERFACE;
+    winrt::com_ptr<ID3D11Device> device;
+    winrt::com_ptr<ID3D11DeviceContext> context;
+    // Composition needs BGRA, the decoder video support; WARP decodes in
+    // software where there is no GPU.
+    struct Attempt {
+        D3D_DRIVER_TYPE type;
+        UINT flags;
+    };
+    for (const Attempt attempt :
+         {Attempt{D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_BGRA_SUPPORT |
+                                                D3D11_CREATE_DEVICE_VIDEO_SUPPORT},
+          Attempt{D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_BGRA_SUPPORT},
+          Attempt{D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_BGRA_SUPPORT}}) {
+        if (!create) {
+            break;
+        }
+        device = nullptr;
+        context = nullptr;
+        hr = create(nullptr, attempt.type, nullptr, attempt.flags, nullptr, 0,
+                    D3D11_SDK_VERSION, device.put(), nullptr, context.put());
+        if (SUCCEEDED(hr)) {
+            break;
+        }
+    }
+    if (FAILED(hr) || !device) {
+        ModLog(L"Live wallpaper: no Direct3D device (0x%08X)",
+               static_cast<unsigned>(hr));
+        g_framesBroken.store(true, std::memory_order_release);
+        return nullptr;
+    }
+    winrt::com_ptr<Multithread> multithread;
+    if (SUCCEEDED(device->QueryInterface(kMultithread,
+                                         multithread.put_void()))) {
+        multithread->SetMultithreadProtected(TRUE);
+    }
+    g_frameDevice = device;
+    g_frameContext = context;
+    return g_frameDevice.get();
+}
+
+// A page's surface, in the page's compositor, the video's size.
+std::shared_ptr<FrameTarget> AddFrameTarget(
+    Composition::Compositor const& compositor, UINT width, UINT height) {
+    namespace DirectX = winrt::Windows::Graphics::DirectX;
+    auto target = std::make_shared<FrameTarget>();
+    target->width = width;
+    target->height = height;
+    AcquireSRWLockExclusive(&g_framesLock);
+    try {
+        winrt::com_ptr<CompositorInterop> interop;
+        ID3D11Device* const device = FrameDevice();
+        Composition::CompositionGraphicsDevice graphics{nullptr};
+        if (device &&
+            SUCCEEDED(winrt::get_unknown(compositor)->QueryInterface(
+                kCompositorInterop, interop.put_void())) &&
+            SUCCEEDED(interop->CreateGraphicsDevice(device,
+                                                    winrt::put_abi(graphics))) &&
+            graphics) {
+            const winrt::Windows::Foundation::Size size{
+                static_cast<float>(width), static_cast<float>(height)};
+            // The video is opaque: alpha ignored where composition allows it.
+            try {
+                target->surface = graphics.CreateDrawingSurface(
+                    size, DirectX::DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                    DirectX::DirectXAlphaMode::Ignore);
+            } catch (...) {
+                target->surface = graphics.CreateDrawingSurface(
+                    size, DirectX::DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                    DirectX::DirectXAlphaMode::Premultiplied);
+            }
+            winrt::get_unknown(target->surface)
+                ->QueryInterface(kDrawingSurfaceInterop,
+                                 target->interop.put_void());
+        }
+    } catch (...) {
+    }
+    const bool ok = target->surface && target->interop;
+    if (ok) {
+        g_frameTargets.push_back(target);
+    }
+    ReleaseSRWLockExclusive(&g_framesLock);
+    if (!ok) {
+        ModLog(L"Live wallpaper: no surface to draw the frames in");
+        return nullptr;
+    }
+    return target;
+}
+
+void RemoveFrameTarget(std::shared_ptr<FrameTarget> const& target) {
+    AcquireSRWLockExclusive(&g_framesLock);
+    std::erase(g_frameTargets, target);
+    ReleaseSRWLockExclusive(&g_framesLock);
+}
+
+bool FramesBroken() {
+    return g_framesBroken.load(std::memory_order_acquire);
+}
+
+// A frame into every page's surface (onlyNew: those without one yet).
+void DrawFrame(ID3D11Texture2D* frame, UINT width, UINT height, bool onlyNew) {
+    AcquireSRWLockExclusive(&g_framesLock);
+    for (const auto& target : g_frameTargets) {
+        if (!target->interop ||
+            (onlyNew && target->drawn.load(std::memory_order_acquire))) {
+            continue;
+        }
+        winrt::com_ptr<ID3D11Texture2D> texture;
+        POINT offset{};
+        const HRESULT hr = target->interop->BeginDraw(
+            nullptr, kTexture2D, texture.put_void(), &offset);
+        if (FAILED(hr)) {
+            if (hr == DXGI_ERROR_DEVICE_REMOVED ||
+                hr == DXGI_ERROR_DEVICE_RESET) {
+                g_framesBroken.store(true, std::memory_order_release);
+                ModLog(L"Live wallpaper: the Direct3D device was lost (0x%08X)",
+                       static_cast<unsigned>(hr));
+                break;
+            }
+            continue;
+        }
+        const D3D11_BOX box{0, 0, 0, std::min(width, target->width),
+                            std::min(height, target->height), 1};
+        g_frameContext->CopySubresourceRegion(
+            texture.get(), 0, static_cast<UINT>(offset.x),
+            static_cast<UINT>(offset.y), 0, frame, 0, &box);
+        target->interop->EndDraw();
+        target->drawn.store(true, std::memory_order_release);
+    }
+    ReleaseSRWLockExclusive(&g_framesLock);
+    if (onlyNew) {
+        return;
+    }
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    const int64_t last =
+        g_frameLastTicks.exchange(now.QuadPart, std::memory_order_acq_rel);
+    if (last && now.QuadPart - last >
+                    g_frameLongestGapTicks.load(std::memory_order_relaxed)) {
+        g_frameLongestGapTicks.store(now.QuadPart - last,
+                                     std::memory_order_relaxed);
+    }
+    g_framesDrawn.fetch_add(1, std::memory_order_relaxed);
+}
+
+// When the mod unloads, after the pages let go of their surfaces.
+void ReleaseFrames() {
+    AcquireSRWLockExclusive(&g_framesLock);
+    g_frameTargets.clear();
+    g_frameContext = nullptr;
+    g_frameDevice = nullptr;
+    ReleaseSRWLockExclusive(&g_framesLock);
+}
+
+// For the log: the longest time between two frames shown while playing (ms).
+double LongestFrameGapMs() {
+    LARGE_INTEGER frequency{};
+    QueryPerformanceFrequency(&frequency);
+    return frequency.QuadPart
+               ? g_frameLongestGapTicks.load(std::memory_order_relaxed) *
+                     1000.0 / static_cast<double>(frequency.QuadPart)
+               : 0.0;
+}
+
+// Frames decoded ahead: this many bytes, 4 to 8 frames (8 of 1080p, 5 of
+// the user's 2878x1644 test), well over the time going back to the start
+// takes.
+constexpr size_t kDecodeAheadBytes = 96u << 20;
+
+struct DecodedFrame {
+    winrt::com_ptr<ID3D11Texture2D> texture;
+    int64_t time = 0;  // 100 ns on the mod's timeline: each loop adds on
+};
+
+struct Decoder {
+    std::wstring path;
+    HANDLE decodeThread = nullptr;
+    HANDLE showThread = nullptr;
+    std::atomic<bool> ready{false};
+    std::atomic<bool> failed{false};
+    UINT width = 0;  // shown size, after the decoder's own padding
+    UINT height = 0;
+    int64_t duration = 0;  // 100 ns
+    // The ring of frames decoded and not yet shown, under lock.
+    SRWLOCK lock = SRWLOCK_INIT;
+    CONDITION_VARIABLE changed = CONDITION_VARIABLE_INIT;
+    std::vector<DecodedFrame> frames;
+    size_t head = 0;
+    size_t count = 0;
+    bool playing = false;
+    bool rebase = true;  // the clock starts again at the next frame
+    bool stop = false;
+};
+[[clang::no_destroy]] Decoder g_decoder;
+
+void DecoderFails(const wchar_t* what, HRESULT hr) {
+    ModLog(L"Live wallpaper: %s (0x%08X); the picture stays", what,
+           static_cast<unsigned>(hr));
+    g_decoder.failed.store(true, std::memory_order_release);
+    AcquireSRWLockExclusive(&g_decoder.lock);
+    WakeAllConditionVariable(&g_decoder.changed);
+    ReleaseSRWLockExclusive(&g_decoder.lock);
+}
+
+// The decoder's thread: opens the file, then keeps the ring full. A file
+// that opens but has no frame Windows can decode fails here.
+DWORD WINAPI DecodeThread(void*) {
+    auto& d = g_decoder;
+    winrt::init_apartment(winrt::apartment_type::multi_threaded);
+    const HMODULE mfplat = SystemModule(L"mfplat.dll");
+    const HMODULE mfreadwrite = SystemModule(L"mfreadwrite.dll");
+    const auto startup = reinterpret_cast<decltype(&MFStartup)>(
+        mfplat ? GetProcAddress(mfplat, "MFStartup") : nullptr);
+    const auto shutdown = reinterpret_cast<decltype(&MFShutdown)>(
+        mfplat ? GetProcAddress(mfplat, "MFShutdown") : nullptr);
+    const auto createManager =
+        reinterpret_cast<decltype(&MFCreateDXGIDeviceManager)>(
+            mfplat ? GetProcAddress(mfplat, "MFCreateDXGIDeviceManager")
+                   : nullptr);
+    const auto createAttributes = reinterpret_cast<decltype(&MFCreateAttributes)>(
+        mfplat ? GetProcAddress(mfplat, "MFCreateAttributes") : nullptr);
+    const auto createType = reinterpret_cast<decltype(&MFCreateMediaType)>(
+        mfplat ? GetProcAddress(mfplat, "MFCreateMediaType") : nullptr);
+    const auto createReader =
+        reinterpret_cast<decltype(&MFCreateSourceReaderFromURL)>(
+            mfreadwrite
+                ? GetProcAddress(mfreadwrite, "MFCreateSourceReaderFromURL")
+                : nullptr);
+    if (!startup || !shutdown || !createManager || !createAttributes ||
+        !createType || !createReader) {
+        DecoderFails(L"Media Foundation isn't there", E_NOINTERFACE);
+        return 0;
+    }
+    HRESULT hr = startup(MF_VERSION, MFSTARTUP_LITE);
+    if (FAILED(hr)) {
+        DecoderFails(L"Media Foundation didn't start", hr);
+        return 0;
+    }
+    {
+        AcquireSRWLockExclusive(&g_framesLock);
+        winrt::com_ptr<ID3D11Device> device;
+        device.copy_from(FrameDevice());
+        ReleaseSRWLockExclusive(&g_framesLock);
+        winrt::com_ptr<IMFDXGIDeviceManager> manager;
+        winrt::com_ptr<IMFAttributes> attributes;
+        winrt::com_ptr<IMFSourceReader> reader;
+        UINT token = 0;
+        hr = device ? createManager(&token, manager.put()) : E_FAIL;
+        if (SUCCEEDED(hr)) {
+            hr = manager->ResetDevice(device.get(), token);
+        }
+        if (SUCCEEDED(hr)) {
+            hr = createAttributes(attributes.put(), 3);
+        }
+        if (SUCCEEDED(hr)) {
+            attributes->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, manager.get());
+            attributes->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
+            // Its own conversion to BGRA, on the GPU with the device above.
+            attributes->SetUINT32(
+                MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE);
+            hr = createReader(d.path.c_str(), attributes.get(), reader.put());
+        }
+        if (FAILED(hr)) {
+            DecoderFails(L"couldn't open the video file", hr);
+        }
+        const DWORD stream = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
+        if (SUCCEEDED(hr)) {
+            reader->SetStreamSelection(
+                static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
+            hr = reader->SetStreamSelection(stream, TRUE);
+        }
+        winrt::com_ptr<IMFMediaType> type;
+        if (SUCCEEDED(hr)) {
+            hr = createType(type.put());
+        }
+        if (SUCCEEDED(hr)) {
+            type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+            type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_ARGB32);
+            hr = reader->SetCurrentMediaType(stream, nullptr, type.get());
+            if (FAILED(hr)) {
+                type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+                hr = reader->SetCurrentMediaType(stream, nullptr, type.get());
+            }
+            if (FAILED(hr)) {
+                DecoderFails(L"no video Windows can decode in that file", hr);
+            }
+        }
+        winrt::com_ptr<IMFMediaType> current;
+        UINT64 packedSize = 0;
+        if (SUCCEEDED(hr)) {
+            hr = reader->GetCurrentMediaType(stream, current.put());
+        }
+        if (SUCCEEDED(hr)) {
+            hr = current->GetUINT64(MF_MT_FRAME_SIZE, &packedSize);
+        }
+        // The shown part: decoders pad (1080 rows come as 1088).
+        D3D11_BOX crop{0, 0, 0, static_cast<UINT>(packedSize >> 32),
+                       static_cast<UINT>(packedSize & 0xffffffffu), 1};
+        int64_t frameTime = 333333;  // 30 frames a second, unless it says
+        if (SUCCEEDED(hr)) {
+            MFVideoArea area{};
+            if (SUCCEEDED(current->GetBlob(MF_MT_MINIMUM_DISPLAY_APERTURE,
+                                           reinterpret_cast<UINT8*>(&area),
+                                           sizeof(area), nullptr)) &&
+                area.Area.cx > 0 && area.Area.cy > 0) {
+                crop.left = static_cast<UINT>(std::max<SHORT>(area.OffsetX.value, 0));
+                crop.top = static_cast<UINT>(std::max<SHORT>(area.OffsetY.value, 0));
+                crop.right = std::min<UINT>(crop.right,
+                                            crop.left + static_cast<UINT>(area.Area.cx));
+                crop.bottom = std::min<UINT>(crop.bottom,
+                                             crop.top + static_cast<UINT>(area.Area.cy));
+            }
+            UINT64 rate = 0;
+            if (SUCCEEDED(current->GetUINT64(MF_MT_FRAME_RATE, &rate)) &&
+                (rate >> 32) && (rate & 0xffffffffu)) {
+                frameTime = static_cast<int64_t>(
+                    10'000'000.0 * static_cast<double>(rate & 0xffffffffu) /
+                    static_cast<double>(rate >> 32));
+            }
+            PROPVARIANT value{};
+            if (SUCCEEDED(reader->GetPresentationAttribute(
+                    static_cast<DWORD>(MF_SOURCE_READER_MEDIASOURCE),
+                    MF_PD_DURATION, &value)) &&
+                value.vt == VT_UI8) {
+                d.duration = static_cast<int64_t>(value.uhVal.QuadPart);
+            }
+            d.width = crop.right - crop.left;
+            d.height = crop.bottom - crop.top;
+            if (!d.width || !d.height) {
+                hr = E_UNEXPECTED;
+                DecoderFails(L"the video has no size", hr);
+            }
+        }
+        // The ring of textures the frames are decoded ahead into.
+        if (SUCCEEDED(hr)) {
+            const size_t bytes = static_cast<size_t>(d.width) * d.height * 4;
+            const size_t count =
+                std::clamp<size_t>(kDecodeAheadBytes / std::max<size_t>(bytes, 1),
+                                   4, 8);
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width = d.width;
+            desc.Height = d.height;
+            desc.MipLevels = 1;
+            desc.ArraySize = 1;
+            desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            desc.SampleDesc.Count = 1;
+            desc.Usage = D3D11_USAGE_DEFAULT;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            std::vector<DecodedFrame> frames(count);
+            for (auto& frame : frames) {
+                if (SUCCEEDED(hr)) {
+                    hr = device->CreateTexture2D(&desc, nullptr,
+                                                 frame.texture.put());
+                }
+            }
+            if (FAILED(hr)) {
+                DecoderFails(L"no room for the decoded frames", hr);
+            } else {
+                AcquireSRWLockExclusive(&d.lock);
+                d.frames = std::move(frames);
+                d.head = 0;
+                d.count = 0;
+                ReleaseSRWLockExclusive(&d.lock);
+                d.ready.store(true, std::memory_order_release);
+                ModLog(L"Live wallpaper: %ux%u, %.1f s, decoded %u frames ahead",
+                       d.width, d.height, static_cast<double>(d.duration) / 1e7,
+                       static_cast<unsigned>(count));
+            }
+        }
+        // Decoding, until the mod unloads. Each loop begins where the last
+        // frame of the one before ends, whatever time the file gives its first
+        // frame (the user's 30 fps test starts at about 67 ms, as files with
+        // B-frames do): no empty stretch at the seam.
+        int64_t loopStart = 0;    // added to the file's times
+        int64_t timelineEnd = 0;  // where the last frame decoded ends
+        bool looped = false;      // the next frame is the file's first again
+        int emptyLoops = 0;       // back at the start without a frame between
+        while (SUCCEEDED(hr)) {
+            AcquireSRWLockExclusive(&d.lock);
+            while (!d.stop && d.count == d.frames.size()) {
+                SleepConditionVariableSRW(&d.changed, &d.lock, INFINITE, 0);
+            }
+            const bool stop = d.stop;
+            const size_t slot = (d.head + d.count) % std::max<size_t>(d.frames.size(), 1);
+            ReleaseSRWLockExclusive(&d.lock);
+            if (stop) {
+                break;
+            }
+            DWORD actual = 0;
+            DWORD flags = 0;
+            LONGLONG time = 0;
+            winrt::com_ptr<IMFSample> sample;
+            hr = reader->ReadSample(stream, 0, &actual, &flags, &time,
+                                    sample.put());
+            if (FAILED(hr) || (flags & MF_SOURCE_READERF_ERROR)) {
+                DecoderFails(L"decoding failed", FAILED(hr) ? hr : E_FAIL);
+                hr = E_FAIL;
+                break;
+            }
+            if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
+                // Back to the start while the ring still shows frames.
+                if (++emptyLoops > 3) {
+                    DecoderFails(L"the video has no frames to loop", E_FAIL);
+                    hr = E_FAIL;
+                    break;
+                }
+                looped = true;
+                PROPVARIANT start{};
+                start.vt = VT_I8;
+                start.hVal.QuadPart = 0;
+                constexpr GUID kHundredNanoseconds{};  // GUID_NULL
+                hr = reader->SetCurrentPosition(kHundredNanoseconds, start);
+                if (FAILED(hr)) {
+                    DecoderFails(L"couldn't go back to the start", hr);
+                }
+                continue;
+            }
+            if (!sample) {
+                continue;  // a gap in the stream
+            }
+            emptyLoops = 0;
+            LONGLONG length = 0;
+            if (FAILED(sample->GetSampleDuration(&length)) || length <= 0) {
+                length = frameTime;
+            }
+            winrt::com_ptr<IMFMediaBuffer> buffer;
+            winrt::com_ptr<IMFDXGIBuffer> gpu;
+            winrt::com_ptr<ID3D11Texture2D> decoded;
+            UINT index = 0;
+            auto& target = d.frames[slot];
+            if (SUCCEEDED(sample->GetBufferByIndex(0, buffer.put())) &&
+                SUCCEEDED(buffer->QueryInterface(kDxgiBuffer, gpu.put_void())) &&
+                SUCCEEDED(gpu->GetResource(kTexture2D, decoded.put_void())) &&
+                SUCCEEDED(gpu->GetSubresourceIndex(&index))) {
+                g_frameContext->CopySubresourceRegion(target.texture.get(), 0, 0,
+                                                      0, 0, decoded.get(), index,
+                                                      &crop);
+            } else if (buffer) {
+                // Decoded in memory (no GPU decoder): rows into the texture.
+                winrt::com_ptr<IMF2DBuffer> rows;
+                BYTE* bits = nullptr;
+                LONG pitch = 0;
+                if (SUCCEEDED(buffer->QueryInterface(k2DBuffer, rows.put_void())) &&
+                    SUCCEEDED(rows->Lock2D(&bits, &pitch))) {
+                    g_frameContext->UpdateSubresource(
+                        target.texture.get(), 0, nullptr,
+                        bits + static_cast<ptrdiff_t>(crop.top) * pitch +
+                            crop.left * 4,
+                        static_cast<UINT>(pitch), 0);
+                    rows->Unlock2D();
+                } else {
+                    continue;
+                }
+            } else {
+                continue;
+            }
+            if (looped) {
+                looped = false;
+                loopStart = timelineEnd - time;
+            }
+            target.time = loopStart + time;
+            timelineEnd = target.time + length;
+            AcquireSRWLockExclusive(&d.lock);
+            ++d.count;
+            WakeAllConditionVariable(&d.changed);
+            ReleaseSRWLockExclusive(&d.lock);
+        }
+        reader = nullptr;
+        if (manager) {
+            manager = nullptr;
+        }
+    }
+    shutdown();
+    return 0;
+}
+
+// Shows each decoded frame at its time; while paused, a page without a frame
+// yet gets the next one as a still.
+DWORD WINAPI ShowThread(void*) {
+    auto& d = g_decoder;
+    HANDLE timer = CreateWaitableTimerExW(
+        nullptr, nullptr, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */,
+        TIMER_ALL_ACCESS);
+    if (!timer) {
+        timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+    }
+    LARGE_INTEGER frequency{};
+    QueryPerformanceFrequency(&frequency);
+    int64_t clockStart = 0;  // ticks when the clock started
+    int64_t clockBase = 0;   // the timeline then
+    AcquireSRWLockExclusive(&d.lock);
+    while (!d.stop) {
+        if (d.count == 0 || d.failed.load(std::memory_order_acquire)) {
+            SleepConditionVariableSRW(&d.changed, &d.lock, 100, 0);
+            continue;
+        }
+        DecodedFrame& frame = d.frames[d.head];
+        if (!d.playing) {
+            ReleaseSRWLockExclusive(&d.lock);
+            DrawFrame(frame.texture.get(), d.width, d.height, true);
+            AcquireSRWLockExclusive(&d.lock);
+            SleepConditionVariableSRW(&d.changed, &d.lock, 100, 0);
+            continue;
+        }
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        if (d.rebase) {
+            d.rebase = false;
+            clockBase = frame.time;
+            clockStart = now.QuadPart;
+            g_frameLastTicks.store(0, std::memory_order_relaxed);
+        }
+        const int64_t due =
+            clockStart + (frame.time - clockBase) * frequency.QuadPart / 10'000'000;
+        if (due - now.QuadPart > frequency.QuadPart / 1000) {
+            ReleaseSRWLockExclusive(&d.lock);
+            LARGE_INTEGER wait{};
+            wait.QuadPart = -std::max<int64_t>(
+                (due - now.QuadPart) * 10'000'000 / frequency.QuadPart, 1);
+            if (timer && SetWaitableTimer(timer, &wait, 0, nullptr, nullptr, FALSE)) {
+                WaitForSingleObject(timer, 1000);
+            } else {
+                Sleep(1);
+            }
+            AcquireSRWLockExclusive(&d.lock);
+            continue;
+        }
+        if (now.QuadPart - due > frequency.QuadPart / 4) {
+            d.rebase = true;  // a quarter second behind: the clock starts here
+        }
+        ReleaseSRWLockExclusive(&d.lock);
+        DrawFrame(frame.texture.get(), d.width, d.height, false);
+        AcquireSRWLockExclusive(&d.lock);
+        d.head = (d.head + 1) % d.frames.size();
+        --d.count;
+        WakeAllConditionVariable(&d.changed);
+    }
+    ReleaseSRWLockExclusive(&d.lock);
+    if (timer) {
+        CloseHandle(timer);
+    }
+    return 0;
+}
+
+// Wh_ModInit in LogonUI: opening and decoding start now, so that frames are
+// there by the time the sign-in page shows.
+bool StartDecoder(std::wstring const& path) {
+    auto& d = g_decoder;
+    d.path = path;
+    d.ready.store(false, std::memory_order_release);
+    d.failed.store(false, std::memory_order_release);
+    d.stop = false;
+    d.playing = false;
+    d.rebase = true;
+    g_framesBroken.store(false, std::memory_order_release);
+    d.decodeThread = CreateThread(nullptr, 0, DecodeThread, nullptr, 0, nullptr);
+    d.showThread = d.decodeThread
+                       ? CreateThread(nullptr, 0, ShowThread, nullptr, 0, nullptr)
+                       : nullptr;
+    if (!d.decodeThread || !d.showThread) {
+        DecoderFails(L"couldn't start", HRESULT_FROM_WIN32(GetLastError()));
+        return false;
+    }
+    return true;
+}
+
+// When the mod unloads: both threads end, and the frames go.
+void StopDecoder() {
+    auto& d = g_decoder;
+    AcquireSRWLockExclusive(&d.lock);
+    d.stop = true;
+    WakeAllConditionVariable(&d.changed);
+    ReleaseSRWLockExclusive(&d.lock);
+    for (HANDLE* thread : {&d.showThread, &d.decodeThread}) {
+        if (*thread) {
+            WaitForSingleObject(*thread, INFINITE);
+            CloseHandle(*thread);
+            *thread = nullptr;
+        }
+    }
+    AcquireSRWLockExclusive(&d.lock);
+    d.frames.clear();
+    d.head = 0;
+    d.count = 0;
+    ReleaseSRWLockExclusive(&d.lock);
+    d.ready.store(false, std::memory_order_release);
+}
+
+// What a page asks of the decoder.
+bool DecoderReady(UINT* width, UINT* height, int64_t* duration) {
+    if (!g_decoder.ready.load(std::memory_order_acquire)) {
+        return false;
+    }
+    *width = g_decoder.width;
+    *height = g_decoder.height;
+    *duration = g_decoder.duration;
+    return true;
+}
+
+void DecoderPlay(bool play) {
+    auto& d = g_decoder;
+    AcquireSRWLockExclusive(&d.lock);
+    if (d.playing != play) {
+        d.playing = play;
+        d.rebase = true;
+    }
+    WakeAllConditionVariable(&d.changed);
+    ReleaseSRWLockExclusive(&d.lock);
+}
+
+bool DecoderFailed() {
+    return g_decoder.failed.load(std::memory_order_acquire);
 }
 
 void SizeVideo(Video& video) {
@@ -31164,24 +32155,22 @@ void StopVideo(Page& page) {
         }
     }
     PutClipBack(video.swap, video.swapClip);
-    if (video.surface) {
-        try {
-            video.surface.Close();
-        } catch (...) {
-        }
+    if (video.frames) {
+        RemoveFrameTarget(video.frames);
+        ModLog(L"Live wallpaper: %llu frames drawn, at most %.0f ms apart",
+               static_cast<unsigned long long>(
+                   g_framesDrawn.load(std::memory_order_relaxed)),
+               LongestFrameGapMs());
     }
-    if (video.player && video.playing) {
-        try {
-            video.player.Pause();  // nobody sees it now
-        } catch (...) {
-        }
+    if (video.playing && video.source.play) {
+        video.source.play(false);  // nobody sees it now
     }
     video = {};
 }
 
 void AttachVideoBrush(Video& video) {
     const auto brush = video.container.Compositor().CreateSurfaceBrush(
-        video.surface.CompositionSurface());
+        video.frames->surface);
     brush.Stretch(Composition::CompositionStretch::UniformToFill);
     video.sprite.Brush(brush);
 }
@@ -31191,16 +32180,15 @@ void UpdateVideo(Page& page) {
     if (!video.container || video.failed) {
         return;
     }
-    if (!video.player) {
-        video.player = video.source.player();  // empty while being made
-    }
-    const auto session =
-        video.player ? video.player.PlaybackSession() : nullptr;
-    const bool ready = session && session.NaturalVideoHeight() > 0;
-    if (video.source.failed() ||
+    UINT width = 0;
+    UINT height = 0;
+    int64_t duration = 0;
+    const bool ready = video.source.ready &&
+                       video.source.ready(&width, &height, &duration);
+    if (video.source.failed() || FramesBroken() ||
         (!ready && GetTickCount64() - video.started > kVideoOpenLimit)) {
         video.failed = true;
-        if (!video.source.failed()) {
+        if (!video.source.failed() && !FramesBroken()) {
             ModLog(L"Live wallpaper: the video didn't open within %llu seconds",
                    kVideoOpenLimit / 1000);
         }
@@ -31215,44 +32203,35 @@ void UpdateVideo(Page& page) {
         return;
     }
     if (!ready) {
-        return;  // no player yet, or still opening
+        return;  // still opening
     }
-    if (!video.surface) {
-        // Unless told, Media Foundation draws into a surface of a size of its
-        // own, small and letterboxed where it isn't the video's shape: the
-        // user saw black bars, a blurry video, and on the password screen's
-        // blur a flicker between the two.
-        video.player.SetSurfaceSize(
-            {static_cast<float>(session.NaturalVideoWidth()),
-             static_cast<float>(session.NaturalVideoHeight())});
-        video.surface =
-            video.player.GetSurface(video.container.Compositor());
+    if (!video.frames) {
+        // The video's own size: the surface is stretched as the picture is.
+        video.frames =
+            AddFrameTarget(video.container.Compositor(), width, height);
+        if (!video.frames) {
+            g_framesBroken.store(true, std::memory_order_release);
+            return;  // the next check gives up
+        }
         if (video.loading != VideoLoading::Picture) {
             AttachVideoBrush(video);  // black under it until its frames come
         }
     }
-    if (!video.shown &&
-        session.PlaybackState() == Playback::MediaPlaybackState::Playing &&
-        session.Position().count() > 0) {
+    if (!video.shown && video.frames->drawn.load(std::memory_order_acquire)) {
         video.shown = true;
         if (!video.sprite.Brush()) {
             AttachVideoBrush(video);  // the picture until now
         }
         video.timer.Interval(kVideoSettled);
-        ModLog(L"Live wallpaper: %ux%u, %.1f s, on the picture",
-               session.NaturalVideoWidth(), session.NaturalVideoHeight(),
-               static_cast<double>(session.NaturalDuration().count()) / 1e7);
+        ModLog(L"Live wallpaper: %ux%u, %.1f s, on the picture", width, height,
+               static_cast<double>(duration) / 1e7);
     }
-    // Until its first frames are there it plays, also where it may not, for a
-    // frame to stay still on.
-    const bool play = video.source.mayPlay() || (ready && !video.shown);
+    // Paused, a page still gets a frame to stay still on (the decoder's
+    // ShowThread).
+    const bool play = video.source.mayPlay();
     if (play != video.playing) {
         video.playing = play;
-        if (play) {
-            video.player.Play();
-        } else {
-            video.player.Pause();
-        }
+        video.source.play(play);
     }
 }
 
@@ -31333,27 +32312,6 @@ bool StartVideo(std::shared_ptr<Page> const& page,
     return true;
 }
 
-// The MIME type for a file, by its extension; "" lets Windows find out.
-winrt::hstring VideoMimeType(std::wstring_view path) {
-    const size_t dot = path.find_last_of(L'.');
-    const std::wstring_view extension =
-        dot == std::wstring_view::npos ? std::wstring_view{} : path.substr(dot);
-    static constexpr std::pair<std::wstring_view, std::wstring_view> kTypes[] = {
-        {L".mp4", L"video/mp4"},         {L".m4v", L"video/mp4"},
-        {L".mov", L"video/quicktime"},   {L".wmv", L"video/x-ms-wmv"},
-        {L".asf", L"video/x-ms-asf"},    {L".avi", L"video/x-msvideo"},
-        {L".mkv", L"video/x-matroska"},  {L".webm", L"video/webm"},
-        {L".3gp", L"video/3gpp"},        {L".3g2", L"video/3gpp2"},
-        {L".ts", L"video/mp2t"},         {L".m2ts", L"video/mp2t"},
-    };
-    for (const auto& [ending, type] : kTypes) {
-        if (extension.size() == ending.size() &&
-            _wcsnicmp(extension.data(), ending.data(), ending.size()) == 0) {
-            return winrt::hstring(type);
-        }
-    }
-    return {};
-}
 // [lockscreen-xaml end]
 
 constexpr wchar_t kPageClass[] = L"LogonUX.RequestCredentialUserControl";
@@ -31655,177 +32613,44 @@ bool WantsSymbols() {
     return WantsPageHook() || g_settings.blur != Blur::Windows;
 }
 
-// Live wallpaper's player for this LogonUI, made on a thread of its own as
-// soon as the mod loads, so that the video has opened by the time the sign-in
-// page shows. Its file is opened by Windows' own stream for files (shcore),
-// whose handle closes when the thread that opened it ends (0.7.14: the file
-// "can't be played", ERROR_OPLOCK_HANDLE_CLOSED); so that thread keeps the
-// player until the mod unloads, and closes it then. Nothing in a remote
-// session, where Windows itself leaves animations out.
-SRWLOCK g_videoLock = SRWLOCK_INIT;
-// Hold WinRT objects, so they must not be destroyed when the process exits.
-[[clang::no_destroy]] Playback::MediaPlayer g_videoPlayer{nullptr};
-[[clang::no_destroy]] winrt::Windows::Storage::Streams::IRandomAccessStream
-    g_videoStream{nullptr};
-VideoFailureTokens g_videoFailureTokens{};
-std::atomic<bool> g_videoFailed{false};
-std::atomic<unsigned> g_videoCallsInFlight{0};
-HANDLE g_videoThread = nullptr;
-HANDLE g_videoStop = nullptr;  // manual reset: the mod unloads
-
-Playback::MediaPlayer VideoPlayer() {
-    AcquireSRWLockShared(&g_videoLock);
-    auto player = g_videoPlayer;
-    ReleaseSRWLockShared(&g_videoLock);
-    return player;
-}
-
-bool VideoFailed() {
-    return g_videoFailed.load(std::memory_order_acquire);
-}
-
-// On one of Media Foundation's threads.
-void OnVideoFailed(winrt::hstring const& what, int32_t code) {
-    g_videoCallsInFlight.fetch_add(1, std::memory_order_acq_rel);
-    if (!g_unloading.load(std::memory_order_acquire)) {
-        ModLog(L"Live wallpaper: the video can't be played: %s (0x%08X)",
-               what.c_str(), static_cast<unsigned>(code));
-    }
-    g_videoFailed.store(true, std::memory_order_release);
-    g_videoCallsInFlight.fetch_sub(1, std::memory_order_acq_rel);
-}
-
-// Takes the player from the pages and closes it with its file.
-void CloseVideoPlayer() {
-    AcquireSRWLockExclusive(&g_videoLock);
-    const auto player = g_videoPlayer;
-    const auto stream = g_videoStream;
-    const auto tokens = g_videoFailureTokens;
-    g_videoPlayer = nullptr;
-    g_videoStream = nullptr;
-    g_videoFailureTokens = {};
-    ReleaseSRWLockExclusive(&g_videoLock);
-    if (player) {
-        try {
-            RevokeVideoFailure(player, tokens);
-        } catch (...) {
-        }
-        while (g_videoCallsInFlight.load(std::memory_order_acquire) != 0) {
-            Sleep(1);
-        }
-        try {
-            player.Pause();
-            player.Source(nullptr);
-            player.Close();
-        } catch (...) {
-        }
-    }
-    if (stream) {
-        try {
-            stream.Close();
-        } catch (...) {
-        }
-    }
-}
-
-DWORD WINAPI OpenVideoThread(void*) {
-    const std::wstring& path = g_settings.videoFile;
-    winrt::init_apartment(winrt::apartment_type::multi_threaded);
-    using CreateStream_t = HRESULT(WINAPI*)(PCWSTR, DWORD, REFIID, void**);
-    HMODULE shcore = GetModuleHandleW(L"shcore.dll");
-    if (!shcore) {
-        shcore = LoadLibraryExW(L"shcore.dll", nullptr,
-                                LOAD_LIBRARY_SEARCH_SYSTEM32);
-    }
-    const auto createStream = reinterpret_cast<CreateStream_t>(
-        shcore ? GetProcAddress(shcore, "CreateRandomAccessStreamOnFile")
-               : nullptr);
-    winrt::Windows::Storage::Streams::IRandomAccessStream stream{nullptr};
-    const winrt::guid iid =
-        winrt::guid_of<winrt::Windows::Storage::Streams::IRandomAccessStream>();
-    const HRESULT hr =
-        createStream ? createStream(path.c_str(), 0 /* FileAccessMode::Read */,
-                                    reinterpret_cast<const IID&>(iid),
-                                    winrt::put_abi(stream))
-                     : E_NOINTERFACE;
-    if (FAILED(hr) || !stream) {
-        ModLog(L"Live wallpaper: couldn't open \"%s\" (0x%08X)", path.c_str(),
-               static_cast<unsigned>(hr));
-        g_videoFailed.store(true, std::memory_order_release);
-        return 0;
-    }
-    try {
-        VideoFailureTokens tokens;
-        const auto player =
-            CreateVideoPlayer(stream, VideoMimeType(path), OnVideoFailed, &tokens);
-        AcquireSRWLockExclusive(&g_videoLock);
-        g_videoPlayer = player;
-        g_videoStream = stream;
-        g_videoFailureTokens = tokens;
-        ReleaseSRWLockExclusive(&g_videoLock);
-        ModLog(L"Live wallpaper: opening \"%s\"", path.c_str());
-    } catch (winrt::hresult_error const& error) {
-        ModLog(L"Live wallpaper: no player (0x%08X); it needs Windows 10 1607 or later",
-               static_cast<unsigned>(error.code().value));
-        g_videoFailed.store(true, std::memory_order_release);
-        try {
-            stream.Close();
-        } catch (...) {
-        }
-        return 0;
-    }
-    // The file's handle lives as long as this thread.
-    WaitForSingleObject(g_videoStop, INFINITE);
-    CloseVideoPlayer();
-    return 0;
-}
+// Live wallpaper for this LogonUI: the mod's decoder opens the file as soon
+// as the mod loads, so that frames are ready by the time the sign-in page
+// shows, and keeps decoding a few ahead until the mod unloads. Nothing in a
+// remote session, where Windows itself leaves animations out.
+bool g_videoStarted = false;
 
 // Wh_ModInit in LogonUI.
 void StartVideoPlayer() {
     if (g_settings.videoFile.empty() || GetSystemMetrics(SM_REMOTESESSION)) {
         return;
     }
-    g_videoFailed.store(false, std::memory_order_release);
     StartPowerWatch();
-    g_videoStop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    g_videoThread = g_videoStop ? CreateThread(nullptr, 0, OpenVideoThread,
-                                               nullptr, 0, nullptr)
-                                : nullptr;
-    if (!g_videoThread) {
-        ModLog(L"Live wallpaper: couldn't start: %lu", GetLastError());
-        g_videoFailed.store(true, std::memory_order_release);
-    }
+    g_videoStarted = StartDecoder(g_settings.videoFile);
+    ModLog(L"Live wallpaper: opening \"%s\"", g_settings.videoFile.c_str());
 }
 
-// Wh_ModBeforeUninit, after the pages let go of it, and Wh_ModUninit.
+// Wh_ModBeforeUninit, after the pages let go of their surfaces, and
+// Wh_ModUninit.
 void StopVideoPlayer() {
-    if (g_videoStop) {
-        SetEvent(g_videoStop);
+    if (!g_videoStarted) {
+        return;
     }
-    if (g_videoThread) {
-        WaitForSingleObject(g_videoThread, INFINITE);
-        CloseHandle(g_videoThread);
-        g_videoThread = nullptr;
-    }
-    if (g_videoStop) {
-        CloseHandle(g_videoStop);
-        g_videoStop = nullptr;
-    }
-    CloseVideoPlayer();  // if its thread couldn't
+    g_videoStarted = false;
+    StopDecoder();
+    ReleaseFrames();
 }
 
-// A page shows the player's video on its picture.
+// A page shows the decoder's frames on its picture.
 void StartVideoFor(std::shared_ptr<Page> const& page,
                    Controls::UserControl const& control) {
     if (g_settings.videoFile.empty() || GetSystemMetrics(SM_REMOTESESSION)) {
         return;
     }
     if (StartVideo(page, control, g_settings.videoLoading,
-                   {VideoPlayer, VideoMayPlay, VideoFailed})) {
+                   {DecoderReady, DecoderPlay, VideoMayPlay, DecoderFailed})) {
         ModLog(L"Live wallpaper: in the sign-in page's picture");
     }
 }
-
 void AttachToSignInPage(Controls::UserControl const& control) {
     const bool keep = g_settings.keepUserList || g_settings.keepButtons;
     if (!g_settings.transitions.Any() && !keep && !g_settings.layerOnLock &&
@@ -34970,6 +35795,14 @@ static double InputScaleRatio() {
         return 1.0;
     return static_cast<double>(g_rootScalePercent) /
            static_cast<double>(observed);
+}
+
+// For the mod's own overlays (Rearrange): while the scale override is on,
+// XAML reports pointer positions as physicalPoint - logicalOrigin, as for
+// ButtonBase below; this ratio turns them back (else 1).
+double PointerScale() {
+    return g_enableScaleOverride && g_scaleOverrideActive ? InputScaleRatio()
+                                                          : 1.0;
 }
 
 static bool IsSupportedOverridePair(UINT observed) {
