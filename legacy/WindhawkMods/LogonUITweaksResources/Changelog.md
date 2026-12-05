@@ -8,6 +8,26 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.5
+
+- The user's "Remaining" list (Discord, Dec 5 8:09 PM, edited 8:48 PM),
+  with two of the mod's own Print Screen captures
+  (LogonUI_2026-12-05_19-13-34/-54.png):
+- D5c: the right-click menu opened near the middle of the screen, at about
+  the click point divided by Custom scale's ratio. 0.8.2 had put the menu's
+  position through FromPointer, the correction pointer events need; the
+  position ContextRequested (and RightTapped, before 1607 and in the
+  overlay) gives needs none: in 0.8.0, without it, the menu wasn't
+  reported misplaced. Either way the position XAML gives is the right one
+  to pass to ShowAt. The overlay's pointer events keep FromPointer (D5b).
+- D5d: while dragging the battery, the drop line stood in the middle of
+  the battery's own darkened place, over its icon: CaretOf put the line
+  midway between the dragged button's neighbours. Right before or after
+  its own place the button stays put (Drop does nothing), so there is no
+  line now.
+- xt16: 84 passed (new: a drag 16 DIP off its own place shows no line and
+  dropping there applies nothing).
+- Not yet run in a real LogonUI with Custom scale.
 ### 0.8.4
 
 - The user: 0.8.3 crashed LogonUI when the mod was turned off while it ran
