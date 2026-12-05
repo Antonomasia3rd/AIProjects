@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.6
+// @version         0.8.7
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -309,7 +309,7 @@ Run on a real LogonUI: Windows 10 1511, 1809 and 22H2 (earlier versions) and
 Windows 11 25H2. The hardware button display with its media controls and
 media keys, Back, Switch user, Custom scale with sharp account pictures, the
 transitions, the touch keyboard, rows of bottom-right buttons and Print
-Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.8.6
+Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.8.7
 added was checked outside LogonUI.
 
 ## Good to know
@@ -324,6 +324,9 @@ added was checked outside LogonUI.
 
 ## Recent changes
 
+- 0.8.7: in a Remote Desktop session LogonUI no longer freezes for about 8
+  seconds after it starts: the Volume button's first contact with the
+  session's Remote Audio device happens off LogonUI's UI thread.
 - 0.8.6: the live wallpaper no longer goes black and fades in again when
   another user is chosen in the list, and black under it covers the picture
   from the start, so the static picture can't show for a moment as LogonUI
@@ -10778,10 +10781,115 @@ HRESULT QueryEndpointVolume(IAudioEndpointVolume* endpoint,
     return S_OK;
 }
 
+// [volume-warmup begin]
+void QueueEndpointRebind(std::shared_ptr<VolumeMonitorState> const& state);
+
+// The first activation of an endpoint's volume in a LogonUI can take seconds:
+// an RDP session's "Remote Audio" took 8 s the first time in each LogonUI and
+// 2 to 50 ms afterwards (27 binds in the user's log). On the UI thread that
+// froze LogonUI, and the mod's unload had to wait for it. So it happens once
+// on a thread pool thread; the Volume buttons bind on their UI thread when it
+// is done.
+std::atomic<bool> g_endpointWarm{false};
+SRWLOCK g_endpointWarmLock = SRWLOCK_INIT;
+PTP_WORK g_endpointWarmWork = nullptr;
+[[clang::no_destroy]] std::vector<std::weak_ptr<VolumeMonitorState>>
+    g_endpointWarmWaiting;
+
+VOID CALLBACK WarmUpDefaultEndpoint(PTP_CALLBACK_INSTANCE, PVOID, PTP_WORK) {
+    const ULONGLONG started = GetTickCount64();
+    const HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    HRESULT hr = E_FAIL;
+    {
+        WRL::ComPtr<IMMDeviceEnumerator> enumerator;
+        WRL::ComPtr<IMMDevice> device;
+        WRL::ComPtr<IAudioEndpointVolume> volume;
+        hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr,
+                              CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&enumerator));
+        if (SUCCEEDED(hr)) {
+            hr = enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, &device);
+            if (FAILED(hr)) {
+                hr = enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device);
+            }
+        }
+        if (SUCCEEDED(hr)) {
+            hr = device->Activate(__uuidof(IAudioEndpointVolume),
+                                  CLSCTX_INPROC_SERVER, nullptr,
+                                  reinterpret_cast<void**>(volume.GetAddressOf()));
+        }
+        if (SUCCEEDED(hr)) {
+            float level = 0.0f;
+            hr = volume->GetMasterVolumeLevelScalar(&level);
+        }
+    }
+    if (SUCCEEDED(init)) {
+        CoUninitialize();
+    }
+    std::vector<std::weak_ptr<VolumeMonitorState>> waiting;
+    AcquireSRWLockExclusive(&g_endpointWarmLock);
+    g_endpointWarm.store(true, std::memory_order_release);
+    waiting.swap(g_endpointWarmWaiting);
+    ReleaseSRWLockExclusive(&g_endpointWarmLock);
+    ModLog(L"Volume: the endpoint's first activation took %llu ms off the UI thread (0x%08X); %zu button(s) bind now",
+           GetTickCount64() - started, static_cast<unsigned>(hr),
+           waiting.size());
+    for (const auto& weak : waiting) {
+        if (const auto state = weak.lock()) {
+            QueueEndpointRebind(state);
+        }
+    }
+}
+
+// Whether the endpoint may be bound on the UI thread now; if not, `state`
+// binds once the first activation is done.
+bool EndpointWarmOrWait(std::shared_ptr<VolumeMonitorState> const& state) {
+    if (g_endpointWarm.load(std::memory_order_acquire)) {
+        return true;
+    }
+    bool warm = false;
+    AcquireSRWLockExclusive(&g_endpointWarmLock);
+    if (g_endpointWarm.load(std::memory_order_acquire)) {
+        warm = true;
+    } else if (!g_endpointWarmWork) {
+        g_endpointWarmWork =
+            CreateThreadpoolWork(WarmUpDefaultEndpoint, nullptr, nullptr);
+        if (g_endpointWarmWork) {
+            g_endpointWarmWaiting.push_back(state);
+            SubmitThreadpoolWork(g_endpointWarmWork);
+        } else {
+            warm = true;  // as before: on the UI thread
+            g_endpointWarm.store(true, std::memory_order_release);
+        }
+    } else {
+        g_endpointWarmWaiting.push_back(state);
+    }
+    ReleaseSRWLockExclusive(&g_endpointWarmLock);
+    return warm;
+}
+
+// Wh_ModBeforeUninit, before the UI cleanup and its fence, so that the
+// bindings it queued run first; and Wh_ModUninit.
+void WaitForEndpointWarmUp() {
+    PTP_WORK work = nullptr;
+    AcquireSRWLockExclusive(&g_endpointWarmLock);
+    std::swap(work, g_endpointWarmWork);
+    g_endpointWarmWaiting.clear();
+    ReleaseSRWLockExclusive(&g_endpointWarmLock);
+    if (work) {
+        WaitForThreadpoolWorkCallbacks(work, FALSE);
+        CloseThreadpoolWork(work);
+    }
+}
+
+// [volume-warmup end]
+
 HRESULT RebindDefaultPlaybackEndpoint(
     std::shared_ptr<VolumeMonitorState> const& state) {
     if (!state || state->stopping.load() || !state->enumerator) {
         return E_ABORT;
+    }
+    if (!EndpointWarmOrWait(state)) {
+        return E_PENDING;  // bound once the first activation is done
     }
 
     WRL::ComPtr<IMMDevice> device;
@@ -10928,7 +11036,9 @@ LRESULT CALLBACK LegacyVolumeUiWndProc(HWND hwnd, UINT message,
             state->rebindPending.store(false);
             if (!state->stopping.load()) {
                 HRESULT hr = RebindDefaultPlaybackEndpoint(state);
-                if (FAILED(hr)) {
+                if (hr == E_PENDING) {
+                    ModLog(L"Volume endpoint rebind waits for the endpoint's first activation");
+                } else if (FAILED(hr)) {
                     ModLog(L"Volume endpoint rebind failed: 0x%08X",
                            static_cast<unsigned>(hr));
                 } else if (hr == S_FALSE) {
@@ -11015,7 +11125,9 @@ void QueueEndpointRebind(std::shared_ptr<VolumeMonitorState> const& state) {
                     return;
                 }
                 HRESULT hr = RebindDefaultPlaybackEndpoint(locked);
-                if (FAILED(hr)) {
+                if (hr == E_PENDING) {
+                    ModLog(L"Volume endpoint rebind waits for the endpoint's first activation");
+                } else if (FAILED(hr)) {
                     ModLog(L"Volume endpoint rebind failed: 0x%08X",
                            static_cast<unsigned>(hr));
                 } else if (hr == S_FALSE) {
@@ -12688,6 +12800,10 @@ std::shared_ptr<VolumeMonitorState> StartVolumeMonitor(Controls::UserControl con
         }
 
         hr = RebindDefaultPlaybackEndpoint(state);
+        if (hr == E_PENDING) {
+            ModLog(L"Live Volume watcher started; it binds once the endpoint's first activation is done off the UI thread");
+            return state;
+        }
         if (FAILED(hr)) {
             if (hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
                 ModLog(L"No default playback endpoint yet (0x%08X); showing native disabled-audio state and remaining armed for device arrival",
@@ -42841,6 +42957,9 @@ void Wh_ModBeforeUninit() {
         SetEvent(g_lateAttachCompletedEvent);
     }
 
+    // A Volume endpoint's first activation may still run (seconds on Remote
+    // Audio); what it queues for the UI thread must come before the fence.
+    WaitForEndpointWarmUp();
     const bool cleaned = RequestHotCleanupOnUiThread();
     if (!cleaned) {
         ModLog(L"WARNING: hot-unload UI cleanup couldn't be fully confirmed before hook removal");
@@ -42884,6 +43003,7 @@ void Wh_ModUninit() {
         return;
     }
     StopBrightnessWorker();
+    WaitForEndpointWarmUp();  // if Wh_ModBeforeUninit didn't
     UserStatus::Uninitialize();
     LockScreen::RestoreIdleTimeout();
     LockScreen::StopVideoPlayer();  // if Wh_ModBeforeUninit didn't

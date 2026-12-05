@@ -8,6 +8,30 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.7
+
+- Found in the logs of 0.8.4's crash (not reported by the user): right
+  after LogonUI loaded in an RDP session, its UI thread spent about 8 s in
+  RebindDefaultPlaybackEndpoint on the session's "Remote Audio" endpoint
+  (between the friendly name and the first reading: Activate,
+  RegisterControlChangeNotify, the query; rdpendp in the dump), so LogonUI
+  froze, and the user list's 1.2 s unload rendezvous timed out (0.8.4).
+- The log's 229 binds: Speakers and headphones 0-55 ms; Remote Audio 27
+  binds, 8038-8158 ms the first time in each LogonUI and 2-50 ms after it
+  in the same process. A one-time cost per process.
+- So the first activation (enumerator, default render endpoint,
+  IAudioEndpointVolume, one read) runs once on a thread pool work item
+  (MTA). Until it is done, RebindDefaultPlaybackEndpoint answers E_PENDING
+  and the button is put on a waiting list; when it is done, each waiting
+  button's binding is queued to its UI thread (QueueEndpointRebind), where
+  the activation is now quick. Wh_ModBeforeUninit waits for the work item
+  before the UI cleanup and its fence, so a binding it queued runs first;
+  Wh_ModUninit too.
+- xt18 (new, block [volume-warmup]): against this PC's endpoint (16 ms):
+  the first button waits without holding the UI thread, waiting buttons
+  are asked to bind from the pool, not one whose page went; afterwards
+  buttons bind at once; the unload wait closes the work. 9 passed.
+- Not yet run in a real LogonUI in an RDP session.
 ### 0.8.6
 
 - The user's "Remaining" (Discord, Dec 5): choosing another user in the
