@@ -8,6 +8,69 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.2
+
+- The user, on 0.7.16 and 0.8.0: the live wallpaper's loop still had a gap,
+  and LogonUI lagged after prolonged use, on the password screen (with the
+  acrylic layer), without much CPU or GPU use; a full dump of that LogonUI
+  (37 minutes up) came with it.
+- The dump: the busiest threads spent their time in the kernel (52.7 s and
+  25.9 s of 37 min); one was in mfsvr's
+  PresentedContentPresentationHandler::ProcessPresentationStatistics ->
+  DCompositionGetStatistics, two more (CSimpleVRStreamSink::PresentFrame,
+  PresentFrameInternal) waited on its lock. MediaPlayer.GetSurface's
+  renderer times each frame through DirectComposition's presented content
+  and reads its statistics back; a stall there is a lag without load.
+  Committed memory ~774 MB, no sign of a leak (a 15 min soak of 0.7.16's
+  path: memory, handles and threads flat) - but that soak showed the
+  position gaining ~0.15 s per loop: the end of each loop skipped.
+- MediaPlayer's frame server instead (the caller copies each frame,
+  CopyFrameToVideoSurface, 4-11 ms a copy) didn't loop cleanly whatever was
+  tried (tt\looptest2-6): copying in VideoFrameAvailable, 70-150 ms and 2-4
+  frames lost at every wrap; on a worker thread, all 60 frames a second but
+  still 65-100 ms at the wrap; two prefetched items, 50-100 ms; two players
+  taking turns, one frame at 60 fps but ~0.1 s lost at 30 fps (the player
+  drops frames for its own start latency). (The first soak's "30 frames a
+  second" was the user's file: 30 fps, as they pointed out; their 60 fps
+  test file, 2878x1644, is C:\Users\Public\Videos\dwraeklntryhtjndkrmlsge.mp4.)
+- So the mod decodes the file itself: Media Foundation's Source Reader
+  (MFCreateSourceReaderFromURL with MF_SOURCE_READER_D3D_MANAGER on the mod's
+  device, hardware transforms, advanced video processing to ARGB32; the
+  display aperture crops the decoder's padding), a ring of 4-8 textures
+  (96 MB worth) decoded ahead on a thread of the mod's, and a second thread
+  that shows each frame at its time (a high-resolution waitable timer) in
+  every page's CompositionDrawingSurface (AlphaMode Ignore where allowed).
+  At the end of the file the reader seeks to 0 while frames are queued, and
+  the next loop's first frame is put right after the last one's end on the
+  timeline, whatever time the file gives it (the 30 fps test starts at about
+  67 ms, which made a 100 ms hold until that was done). Paused, a page with
+  no frame yet still gets one (the old "primed" play). A quarter of a second
+  behind, the clock starts again rather than racing. No MediaPlayer, no
+  mfsvr, no presented content. Media Foundation is looked up at run time;
+  its GUIDs are defined in the mod (initguid before mfapi.h), so the
+  compiler options are unchanged. Remove: CreateVideoPlayer, the shcore
+  stream and its thread, VideoMimeType.
+- Measured (xt3, off screen): the 30 fps file 465 frames in 15.5 s through a
+  loop, never more than 38 ms apart; the 60 fps file 481 frames in 8 s, at
+  most 22 ms. xt17 soak with the 60 fps file under an acrylic layer: 60.1
+  frames a second, gaps 21-45 ms, private memory flat at ~420 MB.
+- D5 bug: clicking a button while dragging was on ended it. With Custom
+  scale, XAML reports pointer positions as physicalPoint - logicalOrigin
+  where physicalPoint / R - logicalOrigin is right (the ButtonBase fix's own
+  model; R = requested/native); the overlay took them as they came, so a
+  click on a button landed beyond it, "beside the buttons". The overlay and
+  the menu positions now go through FromPointer (Host::pointerScale =
+  CustomScale::PointerScale, 1 while the override is off).
+- D5 request: dragging straight away. buttons.rearrangeBy (both, drag, menu,
+  off; replaces the boolean rearrange, which falls back to both): the strip
+  Grid's PointerPressed/Moved/Released with handledEventsToo; past 8 DIP (16
+  for touch and pen) a press on a button becomes a drag in a transient
+  overlay (no Done, no focus taken from the password box), the button lets
+  go of the pointer so it doesn't click, and the overlay goes when the drag
+  ends.
+- xt16: 81 passed (FromPointer with a 1.25 ratio, a straight-away drag
+  through BeginDirectDrag/FinishTransient). xt3: 151 passed.
+
 ### 0.8.1
 
 - D12 of the user's todo, Custom scale not hot-reloadable: the scale hook
