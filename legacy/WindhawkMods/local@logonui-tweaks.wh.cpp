@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.7
+// @version         0.8.8
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -159,10 +159,19 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   off. It fills the screen the way the picture does, whatever the shape of
   the user's own picture. Choosing another user in the list changes nothing:
   Windows fades a new picture in over the previous one, and the video is in
-  both. The mod decodes the file itself, on the GPU where it can, a few frames ahead, and shows each
-  at its time; it opens it as soon as it loads in LogonUI, so it is usually
-  ready by the time the page shows; Until it plays sets what shows before
-  that, and if it can't play.
+  both. Under the video the picture itself is empty: XAML fades a picture
+  and what is drawn into it each on its own, so the picture would show
+  through during the fades. With Until it plays set to black, LogonUI
+  doesn't load its picture at all (Windows 10 1607 and later): the lock
+  screen store Windows asks for it answers with an empty image, so the file
+  is neither read nor decoded; Windows' picture is loaded after all if the
+  video can't play and you chose the picture then, and when the mod is
+  turned off. LogonUI's screens that show its picture without the video,
+  such as the one asking for Ctrl+Alt+Delete, then show none. The mod
+  decodes the file itself, on the GPU where it can, a few frames ahead, and
+  shows each at its time; it opens it as soon as it loads in LogonUI, so it
+  is usually ready by the time the page shows; Until it plays sets what
+  shows before that, and if it can't play.
   It shows on the sign-in and password screens and on LogonUI's own lock
   screen; the lock app draws its own picture, so with it the video appears
   as the password screen comes up. It is muted and loops without a seam,
@@ -309,7 +318,7 @@ Run on a real LogonUI: Windows 10 1511, 1809 and 22H2 (earlier versions) and
 Windows 11 25H2. The hardware button display with its media controls and
 media keys, Back, Switch user, Custom scale with sharp account pictures, the
 transitions, the touch keyboard, rows of bottom-right buttons and Print
-Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.8.7
+Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.8.8
 added was checked outside LogonUI.
 
 ## Good to know
@@ -324,6 +333,11 @@ added was checked outside LogonUI.
 
 ## Recent changes
 
+- 0.8.8: with a live wallpaper, LogonUI's own picture no longer shows
+  through the video when another user is chosen (a quarter of it halfway
+  through Windows' fade) or as LogonUI starts: with Until it plays set to
+  black LogonUI doesn't load its picture at all, and under the video the
+  picture is always empty.
 - 0.8.7: in a Remote Desktop session LogonUI no longer freezes for about 8
   seconds after it starts: the Volume button's first contact with the
   session's Remote Audio device happens off LogonUI's UI thread.
@@ -586,7 +600,8 @@ the mod's source in LogonUITweaksResources.
     - loading: black
       $name: Until it plays
       $description: >-
-        What shows while the video loads, and if it can't play.
+        What shows while the video loads, and if it can't play. With black,
+        LogonUI doesn't load its own picture at all.
       $options:
       - black: Black, then the picture if it can't play
       - picture: Windows' picture
@@ -30676,6 +30691,9 @@ struct VideoSource {
     void (*play)(bool play) = nullptr;
     bool (*mayPlay)() = nullptr;
     bool (*failed)() = nullptr;  // it can't be played
+    // Windows' picture, loaded now, where the mod kept LogonUI from loading
+    // it; null where it didn't.
+    Media::ImageSource (*picture)() = nullptr;
 };
 
 struct FrameTarget;
@@ -30696,6 +30714,11 @@ struct Video {
     Composition::SpriteVisual swapCurtain{nullptr};
     Composition::SpriteVisual swapSprite{nullptr};
     std::shared_ptr<FrameTarget> frames;  // where the mod draws its frames
+    // Under the video both pictures hold an empty image of the mod's, and
+    // Windows' own picture comes back when the video stops.
+    Media::ImageSource empty{nullptr};
+    Media::ImageSource realPicture{nullptr};
+    bool emptying = false;
     winrt::event_token sizeChanged{};
     winrt::event_token swapSizeChanged{};
     winrt::event_token gridSizeChanged{};
@@ -31688,6 +31711,8 @@ SRWLOCK g_framesLock = SRWLOCK_INIT;
 [[clang::no_destroy]] winrt::com_ptr<ID3D11Device> g_frameDevice;
 [[clang::no_destroy]] winrt::com_ptr<ID3D11DeviceContext> g_frameContext;
 std::atomic<bool> g_framesBroken{false};  // no device, or it was lost
+// A page gave the video up, whatever the reason: Windows' picture from then on.
+std::atomic<bool> g_videoGaveUp{false};
 // For the log and the tests: frames shown and the longest time between two
 // while it plays.
 std::atomic<uint64_t> g_framesDrawn{0};
@@ -32267,6 +32292,7 @@ bool StartDecoder(std::wstring const& path) {
     d.playing = false;
     d.rebase = true;
     g_framesBroken.store(false, std::memory_order_release);
+    g_videoGaveUp.store(false, std::memory_order_release);
     d.decodeThread = CreateThread(nullptr, 0, DecodeThread, nullptr, 0, nullptr);
     d.showThread = d.decodeThread
                        ? CreateThread(nullptr, 0, ShowThread, nullptr, 0, nullptr)
@@ -32428,6 +32454,66 @@ void RemoveLayer(FrameworkElement const& element,
     }
 }
 
+// XAML fades an element and its child visual each on its own, not as one
+// layer, so a picture under the video showed through it during Windows' fades:
+// a quarter of the new picture halfway through the 2-second change to another
+// user's (the user's finding), and the first picture during the fade-in when
+// LogonUI starts. While the video is on them, LogonUX's pictures hold an empty
+// image of the mod's instead, one transparent pixel: the fades then show what
+// they would under the picture. Windows' own picture is kept for when the
+// video stops; the picture kept for fades only ever holds a copy.
+void EmptyPicture(FrameworkElement const& element, Video& video, bool top) {
+    const auto image = element ? element.try_as<Controls::Image>() : nullptr;
+    if (!image || !video.empty) {
+        return;
+    }
+    const auto source = image.Source();
+    if (!source || source == video.empty) {
+        return;
+    }
+    if (top) {
+        video.realPicture = source;
+    }
+    image.Source(video.empty);
+}
+
+void StartEmptying(Video& video) {
+    if (video.emptying || !video.empty) {
+        return;
+    }
+    video.emptying = true;
+    EmptyPicture(video.picture, video, true);
+    EmptyPicture(video.swap, video, false);
+}
+
+// Windows' picture back where the mod's empty image still is: the one it had,
+// or, if the mod kept LogonUI from loading it, the picture loaded now. Not
+// for a page LogonUI let go.
+void RestorePictures(Page& page) {
+    auto& video = page.video;
+    if (!video.emptying || !page.control.get()) {
+        return;
+    }
+    try {
+        if (video.source.picture) {
+            if (auto picture = video.source.picture()) {
+                video.realPicture = picture;
+            }
+        }
+        const auto top =
+            video.picture ? video.picture.try_as<Controls::Image>() : nullptr;
+        if (top && top.Source() == video.empty) {
+            top.Source(video.realPicture);
+        }
+        const auto under =
+            video.swap ? video.swap.try_as<Controls::Image>() : nullptr;
+        if (under && under.Source() == video.empty) {
+            under.Source(nullptr);
+        }
+    } catch (...) {
+    }
+}
+
 void StopVideo(Page& page) {
     auto& video = page.video;
     if (video.timer) {
@@ -32440,6 +32526,10 @@ void StopVideo(Page& page) {
                 video.pictureSource);
     RemoveLayer(video.swap, video.swapContainer, video.swapSizeChanged,
                 video.swapSource);
+    // Also what makes XAML draw a frame without the video: a child visual
+    // taken off alone doesn't (the screen kept the video's last frame until
+    // something else changed), the picture put back does.
+    RestorePictures(page);
     if (video.grid && video.gridSizeChanged.value) {
         try {
             video.grid.SizeChanged(video.gridSizeChanged);
@@ -32482,6 +32572,7 @@ void UpdateVideo(Page& page) {
     if (video.source.failed() || FramesBroken() ||
         (!ready && GetTickCount64() - video.started > kVideoOpenLimit)) {
         video.failed = true;
+        g_videoGaveUp.store(true, std::memory_order_release);
         if (!video.source.failed() && !FramesBroken()) {
             ModLog(L"Live wallpaper: the video didn't open within %llu seconds",
                    kVideoOpenLimit / 1000);
@@ -32494,7 +32585,7 @@ void UpdateVideo(Page& page) {
             video.timer.Stop();
             ModLog(L"Live wallpaper: black stays, as chosen");
         } else {
-            ModLog(L"Live wallpaper: the picture stays");
+            ModLog(L"Live wallpaper: Windows' picture instead");
             StopVideo(page);
         }
         return;
@@ -32519,6 +32610,7 @@ void UpdateVideo(Page& page) {
         if (!video.sprite.Brush()) {
             AttachVideoBrush(video);  // the picture until now
         }
+        StartEmptying(video);
         video.timer.Interval(kVideoSettled);
         ModLog(L"Live wallpaper: %ux%u, %.1f s, on the picture", width, height,
                static_cast<double>(duration) / 1e7);
@@ -32582,6 +32674,8 @@ bool StartVideo(std::shared_ptr<Page> const& page,
         video.swapSprite = compositor.CreateSpriteVisual();
         video.swapContainer.Children().InsertAtTop(video.swapSprite);
     }
+    // A pixel with nothing in it (a new bitmap's pixels are all zero).
+    video.empty = Media::Imaging::WriteableBitmap(1, 1);
     SizeVideo(video);
     const std::weak_ptr<Page> weakPage = page;
     const auto resize = [weakPage]() {
@@ -32593,10 +32687,24 @@ bool StartVideo(std::shared_ptr<Page> const& page,
             }
         }
     };
+    // Windows' new picture: emptied before it can be drawn (setting the
+    // property again from its own callback; that call finds the empty image).
+    const auto changed = [weakPage, resize](bool top) {
+        if (const auto page = weakPage.lock();
+            page && page->video.container && page->video.emptying) {
+            try {
+                EmptyPicture(top ? page->video.picture : page->video.swap,
+                             page->video, top);
+            } catch (...) {
+            }
+        }
+        resize();
+    };
     video.sizeChanged = picture.SizeChanged([resize](auto&&, auto&&) { resize(); });
     if (picture.try_as<Controls::Image>()) {
         video.pictureSource = picture.RegisterPropertyChangedCallback(
-            Controls::Image::SourceProperty(), [resize](auto&&, auto&&) { resize(); });
+            Controls::Image::SourceProperty(),
+            [changed](auto&&, auto&&) { changed(true); });
     }
     if (video.grid) {
         video.gridSizeChanged =
@@ -32608,13 +32716,18 @@ bool StartVideo(std::shared_ptr<Page> const& page,
         if (video.swap.try_as<Controls::Image>()) {
             video.swapSource = video.swap.RegisterPropertyChangedCallback(
                 Controls::Image::SourceProperty(),
-                [resize](auto&&, auto&&) { resize(); });
+                [changed](auto&&, auto&&) { changed(false); });
         }
         XamlHosting::ElementCompositionPreview::SetElementChildVisual(
             video.swap, video.swapContainer);
     }
     XamlHosting::ElementCompositionPreview::SetElementChildVisual(
         picture, video.container);
+    // Black until it plays: Windows' picture never shows. With the picture
+    // until it plays, once the video's frames come.
+    if (loading != VideoLoading::Picture) {
+        StartEmptying(video);
+    }
     video.timer = DispatcherTimer();
     video.timer.Interval(kVideoCheck);
     video.tick = video.timer.Tick([weakPage](auto&&, auto&&) {
@@ -32629,7 +32742,7 @@ bool StartVideo(std::shared_ptr<Page> const& page,
             }
             UpdateVideo(*page);
         } catch (winrt::hresult_error const& error) {
-            ModLog(L"Live wallpaper: the video stopped 0x%08X; the picture stays",
+            ModLog(L"Live wallpaper: the video stopped 0x%08X; Windows' picture instead",
                    static_cast<unsigned>(error.code().value));
             StopVideo(*page);
         } catch (...) {
@@ -32970,6 +33083,224 @@ void StopVideoPlayer() {
     ReleaseFrames();
 }
 
+// [picture-store begin]
+// Live wallpaper, black until it plays: LogonUI doesn't load its picture at
+// all. LogonUX asks the "LogonUI Lock Screen Store" of Windows.UI.Immersive.dll
+// for the selected user's picture, on a thread of the pool, each time it
+// shows one (Windows 10 1607 and later; 1507 and 1511 have no store and load
+// it as before, the video then covering it). While the video takes the
+// picture's place the store's answer is an empty image, one transparent
+// pixel, so the file is neither read nor decoded, and there is nothing to
+// show before the video covers the screen (the user's finding: the picture
+// for a moment as LogonUI started). With "Black, then the picture" it is
+// loaded after all once the video can't play, and when the mod unloads.
+constexpr CLSID kLockScreenStore = {
+    0xc3d48774, 0x5f69, 0x4580, {0xb5, 0x1b, 0x50, 0x20, 0xc2, 0xb4, 0xae, 0xc2}};
+constexpr IID kLockScreenStoreIid = {
+    0x1a067db1, 0x78b9, 0x44fa, {0x85, 0xd4, 0xb5, 0x91, 0xea, 0x00, 0x04, 0x31}};
+
+// The store's first method, as Windows.UI.Logon calls it: the user's SID (or
+// null), the picture's size in pixels, flags, and the interface wanted.
+using StoreGetStream_t = HRESULT(STDMETHODCALLTYPE*)(void* self, PCWSTR sid,
+                                                     UINT width, UINT height,
+                                                     UINT flags, REFIID riid,
+                                                     void** result);
+StoreGetStream_t g_storeGetStream_Original = nullptr;
+
+std::atomic<bool> g_keepPictures{false};  // the store answers with nothing
+std::atomic<bool> g_pictureKept{false};   // it did, in this LogonUI
+std::atomic<unsigned> g_storeCallsInFlight{0};
+HANDLE g_storeHookThread = nullptr;
+// The last picture asked for, to load it after all.
+SRWLOCK g_keptLock = SRWLOCK_INIT;
+std::wstring g_keptSid;
+UINT g_keptWidth = 0;
+UINT g_keptHeight = 0;
+UINT g_keptFlags = 0;
+
+// One transparent pixel, as PNG.
+constexpr BYTE kEmptyPng[] = {
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+    0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
+    0x0B, 0x49, 0x44, 0x41, 0x54, 0x78, 0xDA, 0x63, 0x60, 0x00, 0x02, 0x00,
+    0x00, 0x05, 0x00, 0x01, 0xE9, 0xFA, 0xDC, 0xD8, 0x00, 0x00, 0x00, 0x00,
+    0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82};
+
+bool KeepsPictures() {
+    return g_keepPictures.load(std::memory_order_acquire) &&
+           !g_unloading.load(std::memory_order_acquire) &&
+           !(g_settings.videoLoading == VideoLoading::Black &&
+             (DecoderFailed() ||
+              g_videoGaveUp.load(std::memory_order_acquire)));
+}
+
+// The empty image as the store would give a picture: a stream, which
+// Windows.UI.Logon asks for as IUnknown and uses as IRandomAccessStream.
+HRESULT EmptyPictureStream(REFIID riid, void** result) {
+    using MemStream_t = IStream*(WINAPI*)(const BYTE*, UINT);
+    using OverStream_t = HRESULT(WINAPI*)(IStream*, int, REFIID, void**);
+    static const HMODULE shcore = SystemModule(L"shcore.dll");
+    static const auto memStream = reinterpret_cast<MemStream_t>(
+        shcore ? GetProcAddress(shcore, "SHCreateMemStream") : nullptr);
+    static const auto overStream = reinterpret_cast<OverStream_t>(
+        shcore ? GetProcAddress(shcore, "CreateRandomAccessStreamOverStream")
+               : nullptr);
+    if (!memStream || !overStream) {
+        return E_NOTIMPL;
+    }
+    winrt::com_ptr<IStream> stream;
+    stream.attach(memStream(kEmptyPng, sizeof(kEmptyPng)));
+    if (!stream) {
+        return E_OUTOFMEMORY;
+    }
+    const auto iid = reinterpret_cast<const IID&>(
+        winrt::guid_of<winrt::Windows::Storage::Streams::IRandomAccessStream>());
+    winrt::com_ptr<::IUnknown> randomAccess;
+    const HRESULT hr =
+        overStream(stream.get(), 0 /* BSOS_DEFAULT */, iid, randomAccess.put_void());
+    if (FAILED(hr)) {
+        return hr;
+    }
+    if (riid == __uuidof(::IUnknown) || riid == iid) {
+        *result = randomAccess.detach();  // the stream interface itself
+        return S_OK;
+    }
+    return randomAccess->QueryInterface(riid, result);
+}
+
+HRESULT STDMETHODCALLTYPE StoreGetStream_Hook(void* self, PCWSTR sid,
+                                              UINT width, UINT height,
+                                              UINT flags, REFIID riid,
+                                              void** result) {
+    g_storeCallsInFlight.fetch_add(1, std::memory_order_acq_rel);
+    HRESULT hr = E_FAIL;
+    bool kept = false;
+    if (result && KeepsPictures()) {
+        *result = nullptr;
+        hr = EmptyPictureStream(riid, result);
+        kept = SUCCEEDED(hr);
+    }
+    if (kept) {
+        AcquireSRWLockExclusive(&g_keptLock);
+        g_keptSid = sid ? sid : L"";
+        g_keptWidth = width;
+        g_keptHeight = height;
+        g_keptFlags = flags;
+        ReleaseSRWLockExclusive(&g_keptLock);
+        if (!g_pictureKept.exchange(true, std::memory_order_acq_rel)) {
+            ModLog(L"Live wallpaper: LogonUI's picture (%ux%u) not loaded; the video takes its place",
+                   width, height);
+        }
+    } else {
+        hr = g_storeGetStream_Original(self, sid, width, height, flags, riid,
+                                       result);
+    }
+    g_storeCallsInFlight.fetch_sub(1, std::memory_order_acq_rel);
+    return hr;
+}
+
+// Hooks the store's method, found in an instance of its own (COM keeps the
+// code where it is; the module is pinned so that it stays).
+DWORD WINAPI StoreHookThreadProc(void*) {
+    if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {
+        return 0;
+    }
+    {
+        winrt::com_ptr<::IUnknown> store;
+        const HRESULT hr =
+            CoCreateInstance(kLockScreenStore, nullptr, CLSCTX_INPROC_SERVER,
+                             kLockScreenStoreIid, store.put_void());
+        HMODULE owner = nullptr;
+        void* const target =
+            SUCCEEDED(hr) ? (*reinterpret_cast<void***>(store.get()))[3]
+                          : nullptr;
+        if (!target) {
+            ModLog(L"Live wallpaper: no lock screen store (0x%08X); LogonUI loads its picture under the video",
+                   static_cast<unsigned>(hr));
+        } else if (!GetModuleHandleExW(
+                       GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_PIN,
+                       static_cast<LPCWSTR>(target), &owner) ||
+                   !Wh_SetFunctionHook(
+                       target, reinterpret_cast<void*>(StoreGetStream_Hook),
+                       reinterpret_cast<void**>(&g_storeGetStream_Original))) {
+            ModLog(L"Live wallpaper: couldn't hook the lock screen store; LogonUI loads its picture under the video");
+        } else {
+            Wh_ApplyHookOperations();
+            g_keepPictures.store(true, std::memory_order_release);
+        }
+    }
+    CoUninitialize();
+    return 0;
+}
+
+// Wh_ModAfterInit, once Windhawk applied the init hooks.
+void StartKeepingPictures() {
+    if (!g_videoStarted || g_settings.videoLoading == VideoLoading::Picture) {
+        return;
+    }
+    g_storeHookThread =
+        CreateThread(nullptr, 0, StoreHookThreadProc, nullptr, 0, nullptr);
+}
+
+// Wh_ModUninit, after Windhawk took the hooks off.
+void StopKeepingPictures() {
+    g_keepPictures.store(false, std::memory_order_release);
+    if (g_storeHookThread) {
+        WaitForSingleObject(g_storeHookThread, INFINITE);
+        CloseHandle(g_storeHookThread);
+        g_storeHookThread = nullptr;
+    }
+    while (g_storeCallsInFlight.load(std::memory_order_acquire) != 0) {
+        Sleep(1);
+    }
+}
+
+// On a page's thread, when its video stops: the picture the store kept from
+// LogonUI, from the store now, as Windows.UI.Logon makes it (decoded at the
+// size it asked for). Null if nothing was kept.
+Media::ImageSource KeptPicture() {
+    if (!g_pictureKept.load(std::memory_order_acquire) ||
+        !g_storeGetStream_Original) {
+        return nullptr;
+    }
+    AcquireSRWLockShared(&g_keptLock);
+    const std::wstring sid = g_keptSid;
+    const UINT width = g_keptWidth;
+    const UINT height = g_keptHeight;
+    const UINT flags = g_keptFlags;
+    ReleaseSRWLockShared(&g_keptLock);
+    winrt::com_ptr<::IUnknown> store;
+    if (FAILED(CoCreateInstance(kLockScreenStore, nullptr,
+                                CLSCTX_INPROC_SERVER, kLockScreenStoreIid,
+                                store.put_void()))) {
+        return nullptr;
+    }
+    winrt::com_ptr<::IUnknown> answer;
+    const HRESULT hr = g_storeGetStream_Original(
+        store.get(), sid.empty() ? nullptr : sid.c_str(), width, height, flags,
+        __uuidof(::IUnknown), answer.put_void());
+    winrt::Windows::Storage::Streams::IRandomAccessStream stream{nullptr};
+    const auto iid = reinterpret_cast<const IID&>(
+        winrt::guid_of<winrt::Windows::Storage::Streams::IRandomAccessStream>());
+    if (FAILED(hr) || !answer ||
+        FAILED(answer->QueryInterface(iid, winrt::put_abi(stream)))) {
+        ModLog(L"Live wallpaper: Windows' picture didn't load 0x%08X",
+               static_cast<unsigned>(hr));
+        return nullptr;
+    }
+    Media::Imaging::BitmapImage bitmap;
+    if (width && height) {
+        bitmap.DecodePixelWidth(static_cast<int32_t>(width));
+        bitmap.DecodePixelHeight(static_cast<int32_t>(height));
+    }
+    bitmap.SetSourceAsync(stream);
+    ModLog(L"Live wallpaper: Windows' picture loaded after all");
+    return bitmap;
+}
+// [picture-store end]
+
 // A page shows the decoder's frames on its picture.
 void StartVideoFor(std::shared_ptr<Page> const& page,
                    Controls::UserControl const& control) {
@@ -32977,7 +33308,8 @@ void StartVideoFor(std::shared_ptr<Page> const& page,
         return;
     }
     if (StartVideo(page, control, g_settings.videoLoading,
-                   {DecoderReady, DecoderPlay, VideoMayPlay, DecoderFailed})) {
+                   {DecoderReady, DecoderPlay, VideoMayPlay, DecoderFailed,
+                    KeptPicture})) {
         ModLog(L"Live wallpaper: in the sign-in page's picture");
     }
 }
@@ -42920,6 +43252,7 @@ void Wh_ModAfterInit() {
         return;
     }
     CustomScale::AfterInit();
+    LockScreen::StartKeepingPictures();
 }
 
 BOOL Wh_ModSettingsChanged(BOOL* bReload) {
@@ -43008,6 +43341,7 @@ void Wh_ModUninit() {
     LockScreen::RestoreIdleTimeout();
     LockScreen::StopVideoPlayer();  // if Wh_ModBeforeUninit didn't
     LockScreen::StopPowerWatch();
+    LockScreen::StopKeepingPictures();
     VolumeOsd::WaitForCalls();
     CustomScale::WaitForCalls();
     ModLog(L"Uninit");

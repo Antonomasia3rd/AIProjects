@@ -8,6 +8,58 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.8
+
+- The user (Dec 6, screenshot of the password screen mid-switch): choosing
+  another user no longer goes black (0.8.6), but the static picture fades
+  in for a few seconds; and Discord's D9d, the static picture for a moment
+  as LogonUI starts, is still there. They asked for the static picture not
+  to be loaded at all.
+- Cause, reproduced on screen (xt19, solid red/green pictures, BitBlt): the
+  video is a child visual of LogonUX's Image, and XAML applies the
+  element's opacity to its own content and to the child visual each on its
+  own, not as one layer. During LockLogonImageChange (top picture 0 -> 0 at
+  0.5 s -> 1 at 2 s) the screen is a*video + (1-a)*(a*picture + (1-a)*under),
+  so the new picture shows with weight a(1-a): 25 % at mid-fade (51 of 204
+  in the test), none at either end. The same during
+  LockLogonImageFadeInOnStart. The layers' sizes were right all along
+  (xt3's new three-switch block with LogonUX's own storyboards: 170 passed
+  before the change too).
+- Under the video both pictures now hold an empty image of the mod's (a
+  1x1 WriteableBitmap, transparent): set from the Source property-changed
+  callbacks, synchronously, as Windows sets a picture (the callback's own
+  set finds the empty image). Windows' last picture is kept and put back
+  when the video stops; the swap gets null. Black modes empty from the
+  start, "Windows' picture" once the video's frames come.
+- LogonUX's picture comes from the "LogonUI Lock Screen Store"
+  (CLSID {c3d48774-5f69-4580-b51b-5020c2b4aec2}, Windows.UI.Immersive.dll;
+  IID {1a067db1-78b9-44fa-85d4-b591ea000431}), created by
+  GetLockScreenImageStreamAsync's lambda on a pool thread: its first method
+  (sid, width, height, flags 12, or 4 for a slideshow, riid IUnknown, out)
+  returns the picture as a stream, which RequestCredentialEntryViewModel::
+  UpdateLockLogonImage decodes into a BitmapImage at the screen's size. Every
+  Windows.UI.Logon from 14393 to 28000 uses the same CLSID and IID (232
+  images); 10240 and 10586 don't (34).
+- With "Until it plays" black, the mod hooks that method (found in a store of
+  its own, made on a thread from Wh_ModAfterInit; Windows.UI.Immersive.dll
+  pinned) and answers with a 1x1 transparent PNG (SHCreateMemStream +
+  CreateRandomAccessStreamOverStream, the stream interface itself for
+  IUnknown, as the store's own answer is). The file (here 2.69 MB, 1920x1080)
+  is neither read nor decoded. With "Black, then the picture", once the
+  decoder failed or a page gave the video up, the store is passed through,
+  and the page loads the picture itself (the store's original method with
+  the last request's arguments, a BitmapImage at that decode size); also
+  when the mod unloads.
+- XAML draws no new frame when only a child visual is taken off (the screen
+  kept the video's last frame; InvalidateArrange and
+  Compositor.RequestCommitAsync didn't change that); the picture put back
+  does, and LogonUX's pictures always get one back now.
+- Checked: xt3 170 passed (new: three switches with LogonUX's own
+  storyboards), xt19 (new, on screen) 21 passed, xt20 (new, block
+  [picture-store], against this PC's store) 15 passed; builds with -Wall
+  -Wextra and with the editor's flags without warnings.
+- Untested: a real LogonUI.
+
 ### 0.8.7
 
 - Found in the logs of 0.8.4's crash (not reported by the user): right
