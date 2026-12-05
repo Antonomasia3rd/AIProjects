@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.2
+// @version         0.8.3
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -135,22 +135,22 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   for darkening clips the layer and Windows' dimming away and lays a
   dimming of the mod's own, as on the lock screen, over the picture, which
   nothing in LogonUI changes. The options attach when the sign-in page
-  loads, found in Windows.UI.Logon's symbols like the touch keyboard's;
-  without them, when the buttons load, which may be after the transition
-  has begun. Picture fades: a new picture fades in over 2 seconds, black
+  loads, which the mod finds in Windows.UI.Logon's code like the touch
+  keyboard's; where it can't, when the buttons load, which may be after the
+  transition has begun. Picture fades: a new picture fades in over 2 seconds, black
   for the first half second, and one that turns off fades out over 1
   second. Windows 10 1511 and older have none of these.
 - Blur: Windows gives the layer behind the password screen its acrylic blur
   only without the DisableAcrylicBackgroundOnLogon policy, with
   transparency effects on and on a device that can draw acrylic, and a
   plain dark brush otherwise. On and Off answer the policy question in its
-  place (found in Windows.UI.Logon's symbols); they leave the policy itself
+  place (found in Windows.UI.Logon's code); they leave the policy itself
   alone and can't make a device draw acrylic. LogonUI asks once, as it
   builds the password screen, so the mod answers from the moment
-  Windows.UI.Logon loads; on the first LogonUI after a Windows update,
-  while the mod still looks for Windows' code, it asks LogonUI for the
-  brush again when the page loads. On the lock screen, the layer is
-  LogonUI's own: the lock app draws its own picture.
+  Windows.UI.Logon loads; should LogonUI ask before the mod has found
+  Windows' code, the mod asks LogonUI for the brush again when the page
+  loads. On the lock screen, the layer is LogonUI's own: the lock app draws
+  its own picture.
 - Live wallpaper: the video becomes part of LogonUI's picture, drawn into
   it, so whatever Windows does to the picture it does to the video: the
   fade-in when LogonUI starts and when the picture changes, the zoom, the
@@ -172,11 +172,12 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   other formats need their codecs installed for all users. If the file
   can't be opened or played, the log says why. Windows 10 1607 or later.
 - Touch keyboard: it closes when the box loses focus or you sign in. It goes
-  through Windows' own code for handhelds, found in Windows.UI.Logon's
-  symbols, so the first lock after a Windows update may be too early for it.
-  Windows opens it only as the password box gets focus; here a field that
-  keeps focus after the keyboard was closed opens it again when pressed,
-  with a mouse or pen too, and so do the other fields of the page.
+  through Windows' own code for handhelds, which Windows.UI.Logon has from
+  version 26100.5074 on (Windows 11 24H2, 25H2 and 26H1); with an older one
+  the option does nothing. Windows opens it only as the password box gets
+  focus; here a field that keeps focus after the keyboard was closed opens
+  it again when pressed, with a mouse or pen too, and so do the other fields
+  of the page.
 - Switch user: Windows (11 25H2 at least) shows its own button at an unlock
   only when the Winlogon value `DisableBackButton` is set and a few policies
   allow it, whatever the number of accounts. The mod shows it wherever
@@ -289,21 +290,25 @@ Windows 10 1507 (10240) to Windows 11 26H1 (28000), x64. The mod has no list of
 builds. Where it needs details of Windows' private code, it reads them from the
 loaded images themselves; these readers were run offline on every x64 image
 that Winbindex lists and Microsoft's symbol server has, and agree with the
-PDBs: the buttons' hook in `Windows.UI.Logon.dll` (266 of 266), the classic
-clock flyout in `timedate.cpl` (71 of 71), the classic battery flyout in
-`stobject.dll` (132 of 132) and the Battery icon resources in `BatMeter.dll`
-(59 of 59). The user list reads properties every one of the 266
-`Windows.UI.Logon.dll` images has, and leaves a row of a shape it doesn't know
-as Windows draws it. A feature whose reader finds nothing stays off and says
-so in the log; the others keep working. The media controls need Windows 10
-1809 or later.
+PDBs: the buttons' hook in `Windows.UI.Logon.dll` (266 of 266); the sign-in
+page's load and its touch keyboard handler, the handheld keyboard's two
+checks and the acrylic policy there (265 of 265, all that have a PDB,
+including the versions that rightly have no handheld keyboard or policy);
+the classic clock flyout in `timedate.cpl` (71 of 71), the classic battery
+flyout in `stobject.dll` (132 of 132) and the Battery icon resources in
+`BatMeter.dll` (59 of 59). Windows' symbols only stand in where a reader
+finds nothing in a version that should have the code. The user list reads
+properties every one of the 266 `Windows.UI.Logon.dll` images has, and
+leaves a row of a shape it doesn't know as Windows draws it. A feature whose
+reader finds nothing stays off and says so in the log; the others keep
+working. The media controls need Windows 10 1809 or later.
 
 Run on a real LogonUI: Windows 10 1511, 1809 and 22H2 (earlier versions) and
 Windows 11 25H2. The hardware button display with its media controls and
 media keys, Back, Switch user, Custom scale with sharp account pictures, the
 transitions, the touch keyboard, rows of bottom-right buttons and Print
-Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.8.2 added was checked outside
-LogonUI.
+Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.8.3
+added was checked outside LogonUI.
 
 ## Good to know
 
@@ -317,6 +322,11 @@ LogonUI.
 
 ## Recent changes
 
+- 0.8.3: the sign-in page's options, Blur, Custom scale's touch keyboard fix
+  and the touch keyboard option no longer wait for Windows' symbols, which
+  were downloaded on the first LogonUI after each Windows update, slowly,
+  and not at all offline: the mod reads what it needs from
+  Windows.UI.Logon's code, in a few milliseconds.
 - 0.8.2: the live wallpaper no longer makes LogonUI lag on the password
   screen after a while, and loops without a seam: the mod decodes the
   video itself instead of Windows' player. With Custom scale, clicking a
@@ -1312,7 +1322,7 @@ namespace LockScreen {
 void AttachToPage(Controls::UserControl const& systemProvider);
 void AttachToSignInPage(Controls::UserControl const& control);
 bool WantsPageHook();
-bool WantsSymbols();
+bool WantsLogonFunctions();
 void HookBlur(void* target);
 void CleanupOnUiThread();
 std::vector<DWORD> SnapshotThreads();
@@ -32608,8 +32618,9 @@ bool WantsPageHook() {
            !g_settings.videoFile.empty() || g_settings.portraitListShare > 0.0;
 }
 
-// Whether the lock screen options need Windows.UI.Logon's symbols at all.
-bool WantsSymbols() {
+// Whether the lock screen options need Windows.UI.Logon's private functions
+// (LogonSymbols) at all.
+bool WantsLogonFunctions() {
     return WantsPageHook() || g_settings.blur != Blur::Windows;
 }
 
@@ -36868,6 +36879,10 @@ void WaitForCalls() {
 namespace TouchKeyboard {
 
 std::atomic<bool> g_enabled{false};
+// Whether this Windows.UI.Logon has the handheld keyboard, so the page's
+// fields may open it too (Show). Set by the hook thread once
+// Windows.UI.Logon is read, read on the UI thread.
+std::atomic<bool> g_canShow{false};
 
 using Check_t = bool(__fastcall*)(void* self);
 Check_t g_featureOriginal = nullptr;
@@ -36888,6 +36903,9 @@ void Hook(void* feature, void* handheld) {
                feature, handheld);
         return;
     }
+    // This Windows.UI.Logon opens the keyboard itself: the page's fields may
+    // too (Show).
+    g_canShow.store(true, std::memory_order_release);
     if (!Wh_SetFunctionHook(feature, reinterpret_cast<void*>(Yes),
                             reinterpret_cast<void**>(&g_featureOriginal))) {
         ModLog(L"Touch keyboard: couldn't hook the feature check");
@@ -36908,43 +36926,69 @@ void Hook(void* feature, void* handheld) {
 // that has it already (the keyboard closed with its own button, say) opened
 // nothing. Here any text field of the page opens it as it gets focus or is
 // pressed, by any input. LogonUX's _ShowTouchKeyboard makes a
-// ShellViewCoordinator (CreateShellViewCoordinator, which catches its own
-// errors) and LaunchTouchKeyboard calls its TryShowAsync, which would throw
-// a failure into the caller; the mod makes the same call through the
-// interface and checks the HRESULT instead.
-using CreateCoordinator_t = ::IInspectable*(__fastcall*)();
-// Set by the hook thread once the symbols are known, read on the UI thread.
-std::atomic<CreateCoordinator_t> g_createCoordinator{nullptr};
+// ShellViewCoordinator for the touch keyboard (CreateShellViewCoordinator:
+// the class's factory, view 28) and LaunchTouchKeyboard calls its
+// TryShowAsync, which would throw a failure into the caller; the mod makes
+// the same calls through the interfaces and checks the HRESULTs instead. Only
+// where Windows.UI.Logon has the handheld keyboard: all of those builds
+// (26100.5074 to 28000, 33 images) ask for view 28 through this factory
+// (g_canShow).
 
-// WindowsUdk.UI.Shell's, as Windows.UI.Logon 26200 has them.
+// WindowsUdk.UI.Shell's, as Windows.UI.Logon 26100.5074 to 28000 have them.
+constexpr GUID kShellViewCoordinatorFactory = {
+    0xbb8446e1, 0x05d0, 0x5510,
+    {0x80, 0xdd, 0x96, 0xe9, 0xeb, 0xd9, 0xe0, 0x06}};
 constexpr GUID kShellViewCoordinator = {
     0xbc6fd3a4, 0x3561, 0x5629,
     {0xab, 0xdd, 0x17, 0x0a, 0xb2, 0x89, 0xef, 0x2f}};
 constexpr GUID kShowShellViewOptions = {
     0x8f3c6994, 0xb3e4, 0x52a3,
     {0x97, 0x5c, 0xaf, 0x26, 0x6b, 0x6c, 0x6d, 0x8a}};
+// IShellViewCoordinatorFactory's first method: (view, coordinator).
+constexpr size_t kCreateCoordinator = 6;
+// The touch keyboard's view.
+constexpr INT32 kTouchKeyboardView = 28;
 // IShellViewCoordinator::TryShowAsync(options, operation).
 constexpr size_t kTryShowAsync = 11;
 
-void SetCoordinatorFactory(void* create) {
-    if (g_enabled.load(std::memory_order_relaxed)) {
-        g_createCoordinator.store(reinterpret_cast<CreateCoordinator_t>(create),
-                                  std::memory_order_release);
+// The touch keyboard's ShellViewCoordinator, made as CreateShellViewCoordinator
+// makes it; null where that fails. Making it shows nothing.
+winrt::com_ptr<::IUnknown> KeyboardView() {
+    winrt::com_ptr<::IUnknown> view;
+    try {
+        const auto activation = winrt::get_activation_factory<
+            winrt::Windows::Foundation::IActivationFactory>(
+            L"WindowsUdk.UI.Shell.ShellViewCoordinator");
+        winrt::com_ptr<::IUnknown> factory;
+        if (FAILED(static_cast<::IUnknown*>(winrt::get_abi(activation))
+                       ->QueryInterface(kShellViewCoordinatorFactory,
+                                        factory.put_void()))) {
+            return nullptr;
+        }
+        using Create_t = HRESULT(STDMETHODCALLTYPE*)(void*, INT32, void**);
+        const auto createCoordinator = reinterpret_cast<Create_t>(
+            (*reinterpret_cast<void***>(factory.get()))[kCreateCoordinator]);
+        winrt::com_ptr<::IUnknown> coordinator;
+        if (FAILED(createCoordinator(factory.get(), kTouchKeyboardView,
+                                     coordinator.put_void())) ||
+            !coordinator ||
+            FAILED(coordinator->QueryInterface(kShellViewCoordinator,
+                                               view.put_void()))) {
+            return nullptr;
+        }
+    } catch (...) {
+        return nullptr;
     }
+    return view;
 }
 
 bool Show() {
-    const auto create = g_createCoordinator.load(std::memory_order_acquire);
-    if (!create) {
+    if (!g_canShow.load(std::memory_order_acquire)) {
         return false;
     }
     try {
-        winrt::com_ptr<::IInspectable> coordinator;
-        coordinator.attach(create());
-        winrt::com_ptr<::IUnknown> view;
-        if (!coordinator ||
-            FAILED(coordinator->QueryInterface(kShellViewCoordinator,
-                                               view.put_void()))) {
+        const auto view = KeyboardView();
+        if (!view) {
             return false;
         }
         const auto options =
@@ -37033,7 +37077,7 @@ bool OnFieldFocused(winrt::Windows::Foundation::IInspectable const& source) {
 }
 
 void AttachToPage(Controls::UserControl const& systemProvider) {
-    // The symbols may come later; Show does nothing until they do.
+    // Windows.UI.Logon may not be read yet; Show does nothing until it is.
     if (!g_enabled.load(std::memory_order_relaxed)) {
         return;
     }
@@ -37122,38 +37166,671 @@ void CleanupOnUiThread() {
 
 } // namespace TouchKeyboard
 
-// The private LogonUX functions those two hook, found in one pass over
-// Windows.UI.Logon's symbols, which can take seconds, while the password box
-// may get focus right away. What a pass found is kept in the mod's storage
-// for this exact image (time stamp and size), so later LogonUIs hook at once.
-// A pass that couldn't read the symbols isn't kept; one that found nothing is,
-// so builds without this code aren't searched every time.
+// Windows.UI.Logon's private functions read from its code instead of its
+// symbols: the symbols need Windows' PDB, which Windhawk downloads on the
+// first LogonUI after every Windows update, slowly, and not at all offline.
+// Each reader below agrees with the PDB of every x64 Windows.UI.Logon.dll
+// that Winbindex lists (265 with a PDB), also where a version rightly lacks
+// the function; one that finds nothing returns 0, and LogonSymbols asks the
+// symbols only if that version should have it.
+namespace LogonResolve {
+// [logonresolve-resolver begin]
+struct Image {
+    const BYTE* base = nullptr;
+    DWORD size = 0;  // SizeOfImage
+    const IMAGE_NT_HEADERS64* nt = nullptr;
+};
+
+bool Open(HMODULE module, Image* image) {
+    const BYTE* base = reinterpret_cast<const BYTE*>(
+        reinterpret_cast<ULONG_PTR>(module) & ~static_cast<ULONG_PTR>(3));
+    if (!base) {
+        return false;
+    }
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) {
+        return false;
+    }
+    const auto* nt =
+        reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE ||
+        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+        return false;
+    }
+    image->base = base;
+    image->size = nt->OptionalHeader.SizeOfImage;
+    image->nt = nt;
+    return true;
+}
+
+bool InRange(const Image& image, DWORD rva, DWORD length) {
+    return rva <= image.size && length <= image.size - rva;
+}
+
+const IMAGE_SECTION_HEADER* Section(const Image& image, const char* name) {
+    const auto* section = IMAGE_FIRST_SECTION(image.nt);
+    for (WORD i = 0; i < image.nt->FileHeader.NumberOfSections; ++i) {
+        if (strncmp(reinterpret_cast<const char*>(section[i].Name), name,
+                    IMAGE_SIZEOF_SHORT_NAME) == 0) {
+            return &section[i];
+        }
+    }
+    return nullptr;
+}
+
+// The runtime functions (.pdata); a function's cold parts have entries of
+// their own, chained to the function's own entry.
+const RUNTIME_FUNCTION* Functions(const Image& image, size_t* count) {
+    const auto& directory =
+        image.nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    *count = 0;
+    if (!directory.VirtualAddress ||
+        !InRange(image, directory.VirtualAddress, directory.Size)) {
+        return nullptr;
+    }
+    *count = directory.Size / sizeof(RUNTIME_FUNCTION);
+    return reinterpret_cast<const RUNTIME_FUNCTION*>(image.base +
+                                                     directory.VirtualAddress);
+}
+
+// The start of the function a runtime function entry belongs to.
+DWORD Primary(const Image& image, const RUNTIME_FUNCTION& entry) {
+    const RUNTIME_FUNCTION* current = &entry;
+    for (int depth = 0; depth < 8; ++depth) {
+        const DWORD unwind = current->UnwindData & ~1u;
+        if (!InRange(image, unwind, 4)) {
+            break;
+        }
+        const BYTE* info = image.base + unwind;
+        if (((info[0] >> 3) & UNW_FLAG_CHAININFO) == 0) {
+            break;
+        }
+        const DWORD chained = unwind + 4 + ((info[2] + 1u) & ~1u) * 2;
+        if (!InRange(image, chained, sizeof(RUNTIME_FUNCTION))) {
+            break;
+        }
+        current = reinterpret_cast<const RUNTIME_FUNCTION*>(image.base + chained);
+    }
+    return current->BeginAddress;
+}
+
+// Every copy of a NUL-terminated UTF-16 string in the read-only data (the
+// compiler may keep one per function that uses it).
+std::vector<DWORD> FindWideStrings(const Image& image, const wchar_t* text) {
+    std::vector<DWORD> found;
+    const auto* rdata = Section(image, ".rdata");
+    if (!rdata) {
+        return found;
+    }
+    const size_t length = (wcslen(text) + 1) * sizeof(wchar_t);
+    const DWORD start = rdata->VirtualAddress;
+    const DWORD end = start + std::min(rdata->Misc.VirtualSize, rdata->SizeOfRawData);
+    if (!InRange(image, start, end - start) || end - start < length) {
+        return found;
+    }
+    for (DWORD rva = start; rva + length <= end; rva += 2) {
+        if (memcmp(image.base + rva, text, length) == 0) {
+            found.push_back(rva);
+        }
+    }
+    return found;
+}
+
+// Every copy of a NUL-terminated ASCII string in the read-only data.
+std::vector<DWORD> FindAsciiStrings(const Image& image, const char* text) {
+    std::vector<DWORD> found;
+    const auto* rdata = Section(image, ".rdata");
+    if (!rdata) {
+        return found;
+    }
+    const size_t length = strlen(text) + 1;
+    const DWORD start = rdata->VirtualAddress;
+    const DWORD end = start + std::min(rdata->Misc.VirtualSize, rdata->SizeOfRawData);
+    if (!InRange(image, start, end - start) || end - start < length) {
+        return found;
+    }
+    for (DWORD rva = start; rva + length <= end; ++rva) {
+        if (memcmp(image.base + rva, text, length) == 0) {
+            found.push_back(rva);
+        }
+    }
+    return found;
+}
+
+// The runtime function that starts at `rva`, if one does (.pdata is sorted).
+const RUNTIME_FUNCTION* FunctionAt(const Image& image, DWORD rva) {
+    size_t count = 0;
+    const RUNTIME_FUNCTION* functions = Functions(image, &count);
+    size_t low = 0;
+    size_t high = count;
+    while (low < high) {
+        const size_t middle = (low + high) / 2;
+        if (functions[middle].BeginAddress < rva) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    return functions && low < count && functions[low].BeginAddress == rva
+               ? &functions[low]
+               : nullptr;
+}
+
+bool StartsFunction(const Image& image, DWORD rva) {
+    return FunctionAt(image, rva) != nullptr;
+}
+
+// The calls in [begin, end): direct ones to function starts, and through
+// import slots; `slot` gets the last import called.
+int Calls(const Image& image, DWORD begin, DWORD end, DWORD* slot) {
+    int calls = 0;
+    for (DWORD at = begin; at + 6 <= end; ++at) {
+        const BYTE* p = image.base + at;
+        int32_t displacement = 0;
+        if (p[0] == 0xE8) {
+            memcpy(&displacement, p + 1, 4);
+            if (StartsFunction(image, at + 5 + displacement)) {
+                ++calls;
+            }
+        } else if (p[0] == 0xFF && p[1] == 0x15) {
+            memcpy(&displacement, p + 2, 4);
+            ++calls;
+            *slot = at + 6 + displacement;
+        }
+    }
+    return calls;
+}
+
+// The import address slot of a function imported by name (also delay-loaded).
+DWORD ImportSlot(const Image& image, const char* function) {
+    const auto& imports =
+        image.nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (imports.VirtualAddress && InRange(image, imports.VirtualAddress, imports.Size)) {
+        for (auto* descriptor = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(
+                 image.base + imports.VirtualAddress);
+             InRange(image, static_cast<DWORD>(reinterpret_cast<const BYTE*>(descriptor) -
+                                               image.base),
+                     sizeof(*descriptor)) &&
+             descriptor->Name;
+             ++descriptor) {
+            const DWORD names = descriptor->OriginalFirstThunk
+                                    ? descriptor->OriginalFirstThunk
+                                    : descriptor->FirstThunk;
+            for (DWORD i = 0;; ++i) {
+                const DWORD at = names + i * 8;
+                if (!InRange(image, at, 8)) {
+                    break;
+                }
+                const ULONGLONG entry = *reinterpret_cast<const ULONGLONG*>(image.base + at);
+                if (!entry) {
+                    break;
+                }
+                if (entry & IMAGE_ORDINAL_FLAG64) {
+                    continue;
+                }
+                const DWORD name = static_cast<DWORD>(entry) + 2;
+                if (InRange(image, name, 1) &&
+                    strcmp(reinterpret_cast<const char*>(image.base + name), function) == 0) {
+                    return descriptor->FirstThunk + i * 8;
+                }
+            }
+        }
+    }
+    const auto& delayed =
+        image.nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
+    if (delayed.VirtualAddress && InRange(image, delayed.VirtualAddress, delayed.Size)) {
+        for (auto* descriptor = reinterpret_cast<const IMAGE_DELAYLOAD_DESCRIPTOR*>(
+                 image.base + delayed.VirtualAddress);
+             InRange(image, static_cast<DWORD>(reinterpret_cast<const BYTE*>(descriptor) -
+                                               image.base),
+                     sizeof(*descriptor)) &&
+             descriptor->DllNameRVA;
+             ++descriptor) {
+            for (DWORD i = 0;; ++i) {
+                const DWORD at = descriptor->ImportNameTableRVA + i * 8;
+                if (!InRange(image, at, 8)) {
+                    break;
+                }
+                const ULONGLONG entry = *reinterpret_cast<const ULONGLONG*>(image.base + at);
+                if (!entry) {
+                    break;
+                }
+                if (entry & IMAGE_ORDINAL_FLAG64) {
+                    continue;
+                }
+                const DWORD name = static_cast<DWORD>(entry) + 2;
+                if (InRange(image, name, 1) &&
+                    strcmp(reinterpret_cast<const char*>(image.base + name), function) == 0) {
+                    return descriptor->ImportAddressTableRVA + i * 8;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+// The RVA a RIP-relative operand at `at` points to: lea/mov r64,[rip+d]
+// (7 bytes), call/jmp [rip+d] (6), cmp dword [rip+d],imm8 (7). 0 otherwise.
+DWORD RipTarget(const Image& image, DWORD at, BYTE* kind) {
+    const BYTE* p = image.base + at;
+    int32_t displacement = 0;
+    if ((p[0] == 0x48 || p[0] == 0x4C) && (p[1] == 0x8D || p[1] == 0x8B) &&
+        (p[2] & 0xC7) == 0x05) {
+        memcpy(&displacement, p + 3, 4);
+        *kind = p[1];
+        return at + 7 + displacement;
+    }
+    if (p[0] == 0xFF && (p[1] == 0x15 || p[1] == 0x25)) {
+        memcpy(&displacement, p + 2, 4);
+        *kind = 0xFF;
+        return at + 6 + displacement;
+    }
+    if (p[0] == 0x83 && p[1] == 0x3D) {
+        memcpy(&displacement, p + 2, 4);
+        *kind = 0x83;
+        return at + 7 + displacement;
+    }
+    return 0;
+}
+
+// Functions whose code points at `target` (through `kind` of instruction),
+// optionally also matching `also`; unique starts.
+template <typename Also>
+std::vector<DWORD> Referencing(const Image& image, DWORD target, BYTE kind,
+                               Also&& also) {
+    std::vector<DWORD> found;
+    size_t count = 0;
+    const RUNTIME_FUNCTION* functions = Functions(image, &count);
+    for (size_t i = 0; functions && i < count; ++i) {
+        const DWORD begin = functions[i].BeginAddress;
+        const DWORD end = functions[i].EndAddress;
+        if (end <= begin || !InRange(image, begin, end - begin + 8)) {
+            continue;
+        }
+        bool hit = false;
+        for (DWORD at = begin; at + 7 <= end && !hit; ++at) {
+            BYTE seen = 0;
+            hit = RipTarget(image, at, &seen) == target && seen == kind;
+        }
+        if (!hit) {
+            continue;
+        }
+        const DWORD start = Primary(image, functions[i]);
+        if (std::find(found.begin(), found.end(), start) == found.end() &&
+            also(start, begin, end)) {
+            found.push_back(start);
+        }
+    }
+    return found;
+}
+
+// LogonUX::RequestCredentialEntryViewModel::_IsAcrylicBackgroundOnLogonDisabled,
+// which reads HKLM\SOFTWARE\Policies\Microsoft\Windows\System\
+// DisableAcrylicBackgroundOnLogon. Until 25H2 its only call is RegGetValueW
+// (Windows 11 21H2 reads the value inside LogonBackgroundBrush::get instead,
+// which calls much more and must not be taken for it); 26H1 wraps it in a
+// telemetry activity named after it and reads the value with
+// SHRegGetBOOLWithREGSAM, and adds ReadDisableAcrylicOnLogonPolicy, which
+// opens the key itself.
+DWORD FindAcrylicPolicy(const Image& image) {
+    const DWORD read = ImportSlot(image, "RegGetValueW");
+    const auto names = FindWideStrings(image, L"DisableAcrylicBackgroundOnLogon");
+    std::vector<DWORD> activity;  // functions naming the activity
+    for (const DWORD text : FindAsciiStrings(
+             image,
+             "RequestCredentialEntryViewModel__IsAcrylicBackgroundOnLogonDisabled_Activity")) {
+        for (const DWORD start : Referencing(image, text, 0x8D,
+                                             [](DWORD, DWORD, DWORD) { return true; })) {
+            activity.push_back(start);
+        }
+    }
+    std::vector<DWORD> found;
+    for (const DWORD name : names) {
+        for (const DWORD start : Referencing(
+                 image, name, 0x8D, [&](DWORD start, DWORD begin, DWORD end) {
+                     if (std::find(activity.begin(), activity.end(), start) !=
+                         activity.end()) {
+                         return true;
+                     }
+                     DWORD slot = 0;
+                     return read && end - begin < 0x200 &&
+                            Calls(image, begin, end, &slot) == 1 &&
+                            slot == read;
+                 })) {
+            if (std::find(found.begin(), found.end(), start) == found.end()) {
+                found.push_back(start);
+            }
+        }
+    }
+    return found.size() == 1 ? found.front() : 0;
+}
+
+// IsGamingHandheldSku: calls RtlGetDeviceFamilyInfoEnum once and compares the
+// device form it keeps with 46 (cmp dword [rip+x],2Eh; sete al).
+DWORD FindHandheldCheck(const Image& image) {
+    const DWORD slot = ImportSlot(image, "RtlGetDeviceFamilyInfoEnum");
+    if (!slot) {
+        return 0;
+    }
+    const auto found = Referencing(
+        image, slot, 0xFF, [&](DWORD, DWORD begin, DWORD end) {
+            for (DWORD at = begin; at + 10 <= end; ++at) {
+                const BYTE* p = image.base + at;
+                if (p[0] == 0x83 && p[1] == 0x3D && p[6] == 0x2E &&
+                    p[7] == 0x0F && p[8] == 0x94 && p[9] == 0xC0) {
+                    return true;
+                }
+            }
+            return false;
+        });
+    return found.size() == 1 ? found.front() : 0;
+}
+
+// Calls `visit(begin, end)` for each part of the function that starts at
+// `start` (its own runtime function entry and those chained to it).
+template <typename Visit>
+void ForEachPart(const Image& image, DWORD start, Visit&& visit) {
+    size_t count = 0;
+    const RUNTIME_FUNCTION* functions = Functions(image, &count);
+    for (size_t i = 0; functions && i < count; ++i) {
+        const DWORD begin = functions[i].BeginAddress;
+        const DWORD end = functions[i].EndAddress;
+        if (end > begin && InRange(image, begin, end - begin + 8) &&
+            Primary(image, functions[i]) == start) {
+            visit(begin, end);
+        }
+    }
+}
+
+// Whether the function at `rva` saves xmm6 to xmm9 in its prologue
+// (movaps [rax-48h],xmm6 ... [rax-78h],xmm9), as one that works with
+// rectangles does.
+bool SavesXmm6To9(const Image& image, DWORD rva) {
+    static constexpr BYTE kSave[] = {0x0F, 0x29, 0x70, 0xB8, 0x0F, 0x29,
+                                     0x78, 0xA8, 0x44, 0x0F, 0x29, 0x40,
+                                     0x98, 0x44, 0x0F, 0x29, 0x48, 0x88};
+    const RUNTIME_FUNCTION* function = FunctionAt(image, rva);
+    if (!function) {
+        return false;
+    }
+    // Only its own prologue: a small function may lie right before another.
+    const DWORD end = std::min<DWORD>(function->EndAddress, rva + 0x48 + sizeof(kSave));
+    if (end <= rva || !InRange(image, rva, end - rva)) {
+        return false;
+    }
+    for (DWORD at = rva; at + sizeof(kSave) <= end; ++at) {
+        if (memcmp(image.base + at, kSave, sizeof(kSave)) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// LogonUX::RequestCredentialUserControl::_OnLoaded, which subscribes the
+// sign-in page to the touch keyboard: it looks up the provider by name
+// (L"TouchKeyboardStatusProvider"; L"TouchKeyboardViewModel" in 1507 and
+// 1511) and passes the page's handler, _OnTouchKeyboardChanged, to the
+// handler's constructor. Of the functions _OnLoaded points at, the handler is
+// the only one that saves xmm6 to xmm9 (it works out the keyboard's
+// rectangle). Both come from here.
+bool FindSignInPage(const Image& image, DWORD* page, DWORD* handler) {
+    *page = 0;
+    *handler = 0;
+    std::vector<DWORD> pages;
+    std::vector<DWORD> handlers;
+    for (const wchar_t* provider :
+         {L"TouchKeyboardStatusProvider", L"TouchKeyboardViewModel"}) {
+        for (const DWORD name : FindWideStrings(image, provider)) {
+            for (const DWORD start : Referencing(
+                     image, name, 0x8D, [](DWORD, DWORD, DWORD) { return true; })) {
+                if (std::find(pages.begin(), pages.end(), start) != pages.end()) {
+                    continue;
+                }
+                std::vector<DWORD> saving;
+                ForEachPart(image, start, [&](DWORD begin, DWORD end) {
+                    for (DWORD at = begin; at + 7 <= end; ++at) {
+                        BYTE kind = 0;
+                        const DWORD target = RipTarget(image, at, &kind);
+                        if (kind == 0x8D && target && StartsFunction(image, target) &&
+                            SavesXmm6To9(image, target) &&
+                            std::find(saving.begin(), saving.end(), target) ==
+                                saving.end()) {
+                            saving.push_back(target);
+                        }
+                    }
+                });
+                if (saving.size() == 1) {
+                    pages.push_back(start);
+                    handlers.push_back(saving.front());
+                }
+            }
+        }
+    }
+    if (pages.size() != 1) {
+        return false;
+    }
+    *page = pages.front();
+    *handler = handlers.front();
+    return true;
+}
+
+// The functions that call one of `targets` directly; unique starts.
+std::vector<DWORD> Callers(const Image& image, const std::vector<DWORD>& targets) {
+    std::vector<DWORD> found;
+    size_t count = 0;
+    const RUNTIME_FUNCTION* functions = Functions(image, &count);
+    for (size_t i = 0; functions && i < count; ++i) {
+        const DWORD begin = functions[i].BeginAddress;
+        const DWORD end = functions[i].EndAddress;
+        if (end <= begin || !InRange(image, begin, end - begin + 8)) {
+            continue;
+        }
+        for (DWORD at = begin; at + 5 <= end; ++at) {
+            const BYTE* p = image.base + at;
+            if (p[0] != 0xE8) {
+                continue;
+            }
+            int32_t displacement = 0;
+            memcpy(&displacement, p + 1, 4);
+            if (std::find(targets.begin(), targets.end(), at + 5 + displacement) !=
+                targets.end()) {
+                const DWORD start = Primary(image, functions[i]);
+                if (std::find(found.begin(), found.end(), start) == found.end()) {
+                    found.push_back(start);
+                }
+                break;
+            }
+        }
+    }
+    return found;
+}
+
+// wil::details::FeatureImpl<__WilFeatureTraits_Feature_ShowKeyboardOnLogon>::
+// __private_IsEnabled, the check of the ShowKeyboardOnLogon feature, which
+// only builds with the handheld keyboard have. Two of WIL's helpers for the
+// feature hold its ID, 58060627, as an immediate: GetCurrentFeatureEnabledState
+// and ReportUsage. GetCachedFeatureEnabledState calls the first and is called
+// by ReportUsage and __private_IsEnabled, which calls ReportUsage too: of the
+// functions that call a holder, __private_IsEnabled is the one that also
+// calls another of them.
+DWORD FindKeyboardFeature(const Image& image) {
+    constexpr DWORD kFeatureId = 0x375EF53;
+    std::vector<DWORD> holders;  // mov r32,58060627
+    size_t count = 0;
+    const RUNTIME_FUNCTION* functions = Functions(image, &count);
+    for (size_t i = 0; functions && i < count; ++i) {
+        const DWORD begin = functions[i].BeginAddress;
+        const DWORD end = functions[i].EndAddress;
+        if (end <= begin || !InRange(image, begin, end - begin + 8)) {
+            continue;
+        }
+        for (DWORD at = begin; at + 5 <= end; ++at) {
+            const BYTE* p = image.base + at;
+            DWORD value = 0;
+            memcpy(&value, p + 1, 4);
+            if (p[0] >= 0xB8 && p[0] <= 0xBF && value == kFeatureId) {
+                const DWORD start = Primary(image, functions[i]);
+                if (std::find(holders.begin(), holders.end(), start) == holders.end()) {
+                    holders.push_back(start);
+                }
+                break;
+            }
+        }
+    }
+    if (holders.empty()) {
+        return 0;
+    }
+    const std::vector<DWORD> callers = Callers(image, holders);
+    std::vector<DWORD> found;
+    for (const DWORD caller : callers) {
+        bool callsAnother = false;
+        ForEachPart(image, caller, [&](DWORD begin, DWORD end) {
+            for (DWORD at = begin; at + 5 <= end && !callsAnother; ++at) {
+                const BYTE* p = image.base + at;
+                int32_t displacement = 0;
+                memcpy(&displacement, p + 1, 4);
+                const DWORD target = at + 5 + displacement;
+                callsAnother = p[0] == 0xE8 && target != caller &&
+                               std::find(callers.begin(), callers.end(), target) !=
+                                   callers.end();
+            }
+        });
+        if (callsAnother) {
+            found.push_back(caller);
+        }
+    }
+    return found.size() == 1 ? found.front() : 0;
+}
+
+// The image's file version from its own version resource (not through the
+// resource loader, which may answer from the language file): major, minor,
+// build and revision in 16 bits each; 0 if it has none.
+ULONGLONG FileVersion(const Image& image) {
+    const auto& directory =
+        image.nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_RESOURCE];
+    const DWORD root = directory.VirtualAddress;
+    if (!root || !InRange(image, root, sizeof(IMAGE_RESOURCE_DIRECTORY))) {
+        return 0;
+    }
+    // Type RT_VERSION, then its first name and first language.
+    DWORD level = root;
+    for (int depth = 0; depth < 3; ++depth) {
+        const auto* table =
+            reinterpret_cast<const IMAGE_RESOURCE_DIRECTORY*>(image.base + level);
+        const DWORD entries = table->NumberOfNamedEntries + table->NumberOfIdEntries;
+        const DWORD first = level + sizeof(IMAGE_RESOURCE_DIRECTORY);
+        if (!entries ||
+            !InRange(image, first, entries * sizeof(IMAGE_RESOURCE_DIRECTORY_ENTRY))) {
+            return 0;
+        }
+        const auto* entry =
+            reinterpret_cast<const IMAGE_RESOURCE_DIRECTORY_ENTRY*>(image.base + first);
+        const IMAGE_RESOURCE_DIRECTORY_ENTRY* chosen = depth ? entry : nullptr;
+        for (DWORD i = 0; !depth && i < entries; ++i) {
+            if (!entry[i].NameIsString &&
+                entry[i].Id == reinterpret_cast<ULONG_PTR>(RT_VERSION)) {
+                chosen = &entry[i];
+            }
+        }
+        if (!chosen) {
+            return 0;
+        }
+        const DWORD next = root + chosen->OffsetToDirectory;
+        if (depth < 2) {
+            if (!chosen->DataIsDirectory ||
+                !InRange(image, next, sizeof(IMAGE_RESOURCE_DIRECTORY))) {
+                return 0;
+            }
+            level = next;
+            continue;
+        }
+        if (chosen->DataIsDirectory ||
+            !InRange(image, root + chosen->OffsetToData,
+                     sizeof(IMAGE_RESOURCE_DATA_ENTRY))) {
+            return 0;
+        }
+        const auto* data = reinterpret_cast<const IMAGE_RESOURCE_DATA_ENTRY*>(
+            image.base + root + chosen->OffsetToData);
+        if (!InRange(image, data->OffsetToData, data->Size)) {
+            return 0;
+        }
+        for (DWORD at = 0; at + sizeof(VS_FIXEDFILEINFO) <= data->Size; at += 4) {
+            VS_FIXEDFILEINFO info;
+            memcpy(&info, image.base + data->OffsetToData + at, sizeof(info));
+            if (info.dwSignature == VS_FFI_SIGNATURE) {
+                return static_cast<ULONGLONG>(info.dwFileVersionMS) << 32 |
+                       info.dwFileVersionLS;
+            }
+        }
+    }
+    return 0;
+}
+// [logonresolve-resolver end]
+}  // namespace LogonResolve
+
+// The private LogonUX functions the options hook: the sign-in page's touch
+// keyboard handler (Custom scale), the handheld keyboard's two checks (the
+// touch keyboard option), the page's load and the acrylic policy (lock screen
+// options). LogonResolve reads them from Windows.UI.Logon's code, in a few
+// milliseconds. Windows' symbols, which can take seconds while the password
+// box may get focus right away, and fail offline, only stand in for one the
+// code doesn't give in a build that should have it. What was found is kept in
+// the mod's storage for this exact image (time stamp and size), so later
+// LogonUIs hook at once; a symbol pass that couldn't read the symbols isn't
+// kept.
 namespace LogonSymbols {
 
 struct Found {
     void* touchKeyboardHandler = nullptr;
     void* keyboardFeature = nullptr;
     void* handheldCheck = nullptr;
-    void* createCoordinator = nullptr;
     void* pageLoaded = nullptr;
     void* acrylicPolicy = nullptr;
 };
 
+enum Index { kHandler, kFeature, kHandheld, kPage, kAcrylic };
 constexpr const wchar_t* kNames[] = {
     L"LogonUX::RequestCredentialUserControl::_OnTouchKeyboardChanged",
     L"wil::details::FeatureImpl<__WilFeatureTraits_Feature_ShowKeyboardOnLogon>::__private_IsEnabled",
     L"IsGamingHandheldSku",
-    L"CreateShellViewCoordinator",
     L"LogonUX::RequestCredentialUserControl::_OnLoaded",
     L"LogonUX::RequestCredentialEntryViewModel::_IsAcrylicBackgroundOnLogonDisabled",
 };
-// alpha5x kept "logonSymbols" without the feature check, which it missed by
-// its full name; that entry is dropped.
-// logonSymbols2 had three of them, logonSymbols3 four, logonSymbols4 five.
-constexpr wchar_t kCacheKey[] = L"logonSymbols5";
+// logonSymbols5 also kept CreateShellViewCoordinator, which the mod no longer
+// calls; logonSymbols2 to 4 kept fewer, and alpha5x's logonSymbols missed the
+// feature check by its full name.
+constexpr wchar_t kCacheKey[] = L"logonSymbols6";
 constexpr wchar_t kOldCacheKeys[][16] = {L"logonSymbols", L"logonSymbols2",
-                                         L"logonSymbols3", L"logonSymbols4"};
+                                         L"logonSymbols3", L"logonSymbols4",
+                                         L"logonSymbols5"};
 constexpr int kCount = ARRAYSIZE(kNames);
+
+constexpr ULONGLONG Version(WORD major, WORD minor, WORD build, WORD revision) {
+    return static_cast<ULONGLONG>(major) << 48 |
+           static_cast<ULONGLONG>(minor) << 32 |
+           static_cast<ULONGLONG>(build) << 16 | revision;
+}
+
+// Whether a Windows.UI.Logon of this file version has the function, as all
+// the images Winbindex lists show: the page's load and its handler always;
+// the acrylic policy from 1903's update 18362.207 on, except in Windows 11
+// 21H2, which reads it inside LogonBackgroundBrush::get; the handheld
+// keyboard's checks from 26100.5074 on. Without a version, all of them.
+bool Expected(int index, ULONGLONG version) {
+    if (!version) {
+        return true;
+    }
+    switch (index) {
+        case kFeature:
+        case kHandheld:
+            return version >= Version(10, 0, 26100, 5074);
+        case kAcrylic:
+            return version >= Version(10, 0, 18362, 207) &&
+                   (version >> 16 & 0xFFFF) != 22000;
+        default:
+            return true;
+    }
+}
 
 bool Identity(HMODULE module, DWORD* stamp, DWORD* size) {
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(module);
@@ -37172,28 +37849,51 @@ bool Identity(HMODULE module, DWORD* stamp, DWORD* size) {
 
 void** Slots(Found& found, int index) {
     void** slots[] = {&found.touchKeyboardHandler, &found.keyboardFeature,
-                      &found.handheldCheck, &found.createCoordinator,
-                      &found.pageLoaded, &found.acrylicPolicy};
+                      &found.handheldCheck, &found.pageLoaded,
+                      &found.acrylicPolicy};
     static_assert(ARRAYSIZE(slots) == static_cast<size_t>(kCount));
     return slots[index];
 }
 
-// What an earlier pass kept for this exact image; no time at all.
+// "stamp size handler feature handheld page acrylic", in hex; 0 for not
+// there.
+void Store(HMODULE module, Found& found) {
+    DWORD stamp = 0;
+    DWORD size = 0;
+    if (!Identity(module, &stamp, &size)) {
+        return;
+    }
+    unsigned long rvas[kCount] = {};
+    for (int i = 0; i < kCount; ++i) {
+        void* const address = *Slots(found, i);
+        rvas[i] = address ? static_cast<unsigned long>(
+                                static_cast<BYTE*>(address) -
+                                reinterpret_cast<BYTE*>(module))
+                          : 0;
+    }
+    wchar_t cache[160] = {};
+    swprintf_s(cache, L"%lx %lx %lx %lx %lx %lx %lx", stamp, size, rvas[0],
+               rvas[1], rvas[2], rvas[3], rvas[4]);
+    Wh_SetStringValue(kCacheKey, cache);
+}
+
+// What an earlier LogonUI kept for this exact image; no time at all.
 bool FromStorage(HMODULE module, Found* found) {
+    for (const auto* old : kOldCacheKeys) {
+        Wh_DeleteValue(old);
+    }
     DWORD stamp = 0;
     DWORD size = 0;
     if (!Identity(module, &stamp, &size)) {
         return false;
     }
     BYTE* const base = reinterpret_cast<BYTE*>(module);
-    // "stamp size handler feature handheld coordinator page acrylic", in
-    // hex; 0 for not there.
     wchar_t cache[160] = {};
     Wh_GetStringValue(kCacheKey, cache, ARRAYSIZE(cache));
     unsigned long values[2 + kCount] = {};
-    if (swscanf_s(cache, L"%lx %lx %lx %lx %lx %lx %lx %lx", &values[0],
+    if (swscanf_s(cache, L"%lx %lx %lx %lx %lx %lx %lx", &values[0],
                   &values[1], &values[2], &values[3], &values[4], &values[5],
-                  &values[6], &values[7]) != 2 + kCount ||
+                  &values[6]) != 2 + kCount ||
         values[0] != stamp || values[1] != size) {
         return false;
     }
@@ -37202,64 +37902,92 @@ bool FromStorage(HMODULE module, Found* found) {
                                 ? base + values[i + 2]
                                 : nullptr;
     }
-    ModLog(L"Windows.UI.Logon symbols from the mod's storage");
+    ModLog(L"Windows.UI.Logon functions from the mod's storage");
     return true;
 }
 
-Found Resolve(HMODULE module) {
-    Found found;
-    void** slots[kCount];
-    for (int i = 0; i < kCount; ++i) {
-        slots[i] = Slots(found, i);
+// Read from the image's code. False if one that this version should have
+// wasn't found (`missing`); `found` has what was found either way.
+bool FromCode(HMODULE module, Found* found, bool* missing) {
+    LogonResolve::Image image;
+    if (!LogonResolve::Open(module, &image)) {
+        std::fill(missing, missing + kCount, true);
+        return false;
     }
-    DWORD stamp = 0;
-    DWORD size = 0;
-    if (!Identity(module, &stamp, &size)) {
-        return found;
-    }
+    LARGE_INTEGER frequency{};
+    LARGE_INTEGER started{};
+    LARGE_INTEGER ended{};
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&started);
+    DWORD rvas[kCount] = {};
+    LogonResolve::FindSignInPage(image, &rvas[kPage], &rvas[kHandler]);
+    rvas[kFeature] = LogonResolve::FindKeyboardFeature(image);
+    rvas[kHandheld] = LogonResolve::FindHandheldCheck(image);
+    rvas[kAcrylic] = LogonResolve::FindAcrylicPolicy(image);
+    const ULONGLONG version = LogonResolve::FileVersion(image);
+    QueryPerformanceCounter(&ended);
     BYTE* const base = reinterpret_cast<BYTE*>(module);
-    for (const auto* old : kOldCacheKeys) {
-        Wh_DeleteValue(old);
+    bool complete = true;
+    for (int i = 0; i < kCount; ++i) {
+        *Slots(*found, i) = rvas[i] ? base + rvas[i] : nullptr;
+        missing[i] = !rvas[i] && Expected(i, version);
+        complete = complete && !missing[i];
     }
-    if (FromStorage(module, &found)) {
-        return found;
+    ModLog(L"Windows.UI.Logon %u.%u.%u.%u read from its code in %lld ms: handler %lx feature %lx handheld %lx page %lx acrylic %lx%s",
+           static_cast<unsigned>(version >> 48),
+           static_cast<unsigned>(version >> 32 & 0xFFFF),
+           static_cast<unsigned>(version >> 16 & 0xFFFF),
+           static_cast<unsigned>(version & 0xFFFF),
+           frequency.QuadPart
+               ? (ended.QuadPart - started.QuadPart) * 1000 / frequency.QuadPart
+               : 0,
+           rvas[kHandler], rvas[kFeature], rvas[kHandheld], rvas[kPage],
+           rvas[kAcrylic],
+           complete ? L"" : L"; asking the symbols for what this version should have");
+    if (complete) {
+        Store(module, *found);
     }
-    wchar_t cache[160] = {};
+    return complete;
+}
+
+// The ones the code didn't give, from one pass over Windows.UI.Logon's
+// symbols.
+void FromSymbols(HMODULE module, Found* found, const bool* missing) {
     WH_FIND_SYMBOL symbol{};
     HANDLE search = Wh_FindFirstSymbol(module, nullptr, &symbol);
     if (!search) {
-        ModLog(L"Windows.UI.Logon symbols unavailable; Custom scale's keyboard fix and the touch keyboard option stay off, and the lock screen options attach when the buttons load");
-        return found;
+        ModLog(L"Windows.UI.Logon symbols unavailable; the options that need what its code didn't give stay off this time");
+        return;
     }
+    void* seen[kCount] = {};
     bool ambiguous[kCount] = {};
     do {
         if (!symbol.address) {
             continue;
         }
         for (int i = 0; i < kCount; ++i) {
-            if (CustomScale::IsSymbol(symbol.symbol, kNames[i])) {
-                ambiguous[i] = ambiguous[i] ||
-                               (*slots[i] && *slots[i] != symbol.address);
-                *slots[i] = symbol.address;
+            if (missing[i] && CustomScale::IsSymbol(symbol.symbol, kNames[i])) {
+                ambiguous[i] = ambiguous[i] || (seen[i] && seen[i] != symbol.address);
+                seen[i] = symbol.address;
             }
         }
     } while (Wh_FindNextSymbol(search, &symbol));
     Wh_FindCloseSymbol(search);
-    unsigned long rvas[kCount] = {};
     for (int i = 0; i < kCount; ++i) {
+        if (!missing[i]) {
+            continue;
+        }
         if (ambiguous[i]) {
             ModLog(L"%s is ambiguous; not hooked", kNames[i]);
-            *slots[i] = nullptr;
+            seen[i] = nullptr;
         }
-        rvas[i] = *slots[i] ? static_cast<unsigned long>(
-                                  static_cast<BYTE*>(*slots[i]) - base)
-                            : 0;
+        if (seen[i]) {
+            // The reader missed it: this build is new to it.
+            ModLog(L"The symbols found %s, which its code didn't give", kNames[i]);
+        }
+        *Slots(*found, i) = seen[i];
     }
-    swprintf_s(cache, L"%lx %lx %lx %lx %lx %lx %lx %lx", stamp, size,
-               rvas[0], rvas[1], rvas[2], rvas[3], rvas[4], rvas[5]);
-    Wh_SetStringValue(kCacheKey, cache);
-    ModLog(L"Windows.UI.Logon symbols found and kept: %s", cache);
-    return found;
+    Store(module, *found);
 }
 
 } // namespace LogonSymbols
@@ -41702,34 +42430,36 @@ DWORD WINAPI HookThreadProc(void*) {
 
         // First: it takes no time, and LogonUX may soon ask for pictures.
         CustomScale::HookAccountPictureScale(module);
-        // Only with an option that needs them: the symbol search may take a
-        // while the first time.
-        const bool wantsSymbols =
+        // Only with an option that needs them.
+        const bool wantsFunctions =
             CustomScale::WantsTouchKeyboardHandler() ||
             TouchKeyboard::g_enabled.load(std::memory_order_relaxed) ||
-            LockScreen::WantsSymbols();
+            LockScreen::WantsLogonFunctions();
         const auto hookFound = [](LogonSymbols::Found const& found) {
             CustomScale::HookTouchKeyboard(found.touchKeyboardHandler);
             TouchKeyboard::Hook(found.keyboardFeature, found.handheldCheck);
-            TouchKeyboard::SetCoordinatorFactory(found.createCoordinator);
             HookSignInPage(found.pageLoaded);
             LockScreen::HookBlur(found.acrylicPolicy);
         };
-        // Kept from an earlier pass, they are hooked before anything else:
-        // LogonUX reads the blur's policy answer once per password screen,
-        // when it builds the page, and InstallHook's recovery of a page that
-        // loaded before the mod can take seconds.
+        // Kept from an earlier LogonUI or read from the code, they are hooked
+        // before anything else: LogonUX reads the blur's policy answer once
+        // per password screen, when it builds the page, and InstallHook's
+        // recovery of a page that loaded before the mod can take seconds.
+        // Symbols, which may take seconds too, come after.
         LogonSymbols::Found found;
-        const bool stored =
-            wantsSymbols && LogonSymbols::FromStorage(module, &found);
-        if (stored) {
+        bool missing[LogonSymbols::kCount] = {};
+        const bool known =
+            wantsFunctions && (LogonSymbols::FromStorage(module, &found) ||
+                               LogonSymbols::FromCode(module, &found, missing));
+        if (known) {
             hookFound(found);
         }
         if (!InstallHook(module, build, ubr)) {
             ModLog(L"Couldn't resolve/hook _OnLoaded on this system; leaving LogonUI untouched");
         }
-        if (wantsSymbols && !stored) {
-            hookFound(LogonSymbols::Resolve(module));
+        if (wantsFunctions && !known) {
+            LogonSymbols::FromSymbols(module, &found, missing);
+            hookFound(found);
         }
         return 0;
     }

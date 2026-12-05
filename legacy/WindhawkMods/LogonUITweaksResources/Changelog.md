@@ -8,6 +8,66 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.3
+
+- The user (S1): some features only worked with symbols; read them from the
+  code, by offsets or patterns, so they load faster and still fit every
+  build. The six Windows.UI.Logon functions LogonSymbols looked up (the
+  sign-in page's _OnTouchKeyboardChanged and _OnLoaded, the
+  ShowKeyboardOnLogon feature check, IsGamingHandheldSku,
+  CreateShellViewCoordinator, _IsAcrylicBackgroundOnLogonDisabled) came only
+  from Windows' PDB, which Windhawk downloads on the first LogonUI after each
+  Windows update, slowly, and not at all offline. Everything else already
+  read code first (the buttons' hook, the classic clock and battery
+  flyouts).
+- Ground truth: the 266 x64 Windows.UI.Logon.dll images Winbindex lists
+  (10240.16384 to 28000.3614), 265 with a PDB on Microsoft's symbol server;
+  dbghelp gave each function's RVA (wbx\tools\truth.exe), and the readers
+  ran against every image offline (s1harness, s1.ps1).
+- Readers (LogonResolve), each exact on all 265, also where a version
+  rightly lacks the function:
+  - _OnLoaded looks up the touch keyboard provider by name
+    (L"TouchKeyboardStatusProvider"; L"TouchKeyboardViewModel" in 1507 and
+    1511) and leas exactly one function that saves xmm6-xmm9 in its
+    prologue: _OnTouchKeyboardChanged, which comes from the same place. In
+    the newest 26100 and 28000 builds a small function lies right before
+    the handler, so the prologue check stops at the function's own end.
+  - The feature check: WIL keeps the feature's ID, 58060627, as an
+    immediate in GetCurrentFeatureEnabledState and ReportUsage; of the
+    functions that call one of those, __private_IsEnabled is the one that
+    also calls another (GetCachedFeatureEnabledState). 26100 builds keep no
+    descriptor with the ID in their data, so a descriptor search found
+    nothing there.
+  - IsGamingHandheldSku calls RtlGetDeviceFamilyInfoEnum through its import
+    and compares the device form with 46 (cmp dword [rip+x],2Eh; sete al).
+  - The acrylic policy references L"DisableAcrylicBackgroundOnLogon", is
+    under 0x200 bytes and calls only RegGetValueW; 26H1 wraps it in a
+    telemetry activity named after it. Windows 11 21H2 reads the value
+    inside LogonBackgroundBrush::get and has no such function.
+- CreateShellViewCoordinator is no longer needed: all 33 images with the
+  handheld keyboard (26100.5074 to 28000.3614) make the coordinator the same
+  way (factory {bb8446e1-05d0-5510-80dd-96e9ebd9e006}, its first method,
+  view 28), so the mod does the same (TouchKeyboard::KeyboardView), and only
+  where Windows.UI.Logon has the handheld keyboard.
+- Symbols only stand in: LogonSymbols::Expected says which functions a file
+  version has (the page and its handler always; the acrylic policy from
+  18362.207 on except 22000; the handheld checks from 26100.5074 on), which
+  matches all 265; a reader that finds nothing in a version that should
+  have the function sends just that one to the symbols. The version comes
+  from the image's own version resource (right for all 266). Kept in the
+  mod's storage as before: logonSymbols6 with five values (logonSymbols5 is
+  deleted).
+- Time, warm: 15-26 ms on average, under 100 ms for the largest images; 32
+  ms for this PC's 26100.5074, once per Windows update.
+- xt8 cuts from the last opening of CustomScale (0.8.2's forward
+  declaration had broken its cut) and leaves the page's XAML code to xt12;
+  it reads this PC's Windows.UI.Logon from its code with no symbol search,
+  takes the result back from storage, asks the symbols only for what's
+  missing, and makes the keyboard's coordinator through its factory without
+  showing it: 0 failed.
+- Not yet run in a real LogonUI: the hooks go to the same functions as
+  before, only found differently; the touch keyboard's own coordinator on
+  the lock screen.
 ### 0.8.2
 
 - The user, on 0.7.16 and 0.8.0: the live wallpaper's loop still had a gap,
