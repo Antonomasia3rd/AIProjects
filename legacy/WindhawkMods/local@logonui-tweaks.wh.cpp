@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.5
+// @version         0.8.6
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -156,8 +156,10 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   fade-in when LogonUI starts and when the picture changes, the zoom, the
   lock screen's dimming, the password screen's blur, the transition
   options, and Windows' setting that turns the sign-in screen's picture
-  off. It fills the screen the way the picture does. The mod decodes the
-  file itself, on the GPU where it can, a few frames ahead, and shows each
+  off. It fills the screen the way the picture does, whatever the shape of
+  the user's own picture. Choosing another user in the list changes nothing:
+  Windows fades a new picture in over the previous one, and the video is in
+  both. The mod decodes the file itself, on the GPU where it can, a few frames ahead, and shows each
   at its time; it opens it as soon as it loads in LogonUI, so it is usually
   ready by the time the page shows; Until it plays sets what shows before
   that, and if it can't play.
@@ -307,7 +309,7 @@ Run on a real LogonUI: Windows 10 1511, 1809 and 22H2 (earlier versions) and
 Windows 11 25H2. The hardware button display with its media controls and
 media keys, Back, Switch user, Custom scale with sharp account pictures, the
 transitions, the touch keyboard, rows of bottom-right buttons and Print
-Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.8.5
+Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.8.6
 added was checked outside LogonUI.
 
 ## Good to know
@@ -322,6 +324,11 @@ added was checked outside LogonUI.
 
 ## Recent changes
 
+- 0.8.6: the live wallpaper no longer goes black and fades in again when
+  another user is chosen in the list, and black under it covers the picture
+  from the start, so the static picture can't show for a moment as LogonUI
+  starts; it fills the screen also where the user's picture has another
+  shape, instead of zooming in.
 - 0.8.5: with Custom scale, the buttons' right-click menu opens where you
   click again, not far up and to the left; while dragging a button, no line
   crosses its own place when it would stay where it is.
@@ -30557,16 +30564,27 @@ struct VideoSource {
 
 struct FrameTarget;
 
-// The video on a page: visuals of LogonUX's picture itself.
+// The video on a page: visuals of LogonUX's pictures themselves.
 struct Video {
     FrameworkElement picture{nullptr};  // LockLogonImage
+    FrameworkElement grid{nullptr};     // LockLogonImageGrid: the screen
     Composition::ContainerVisual container{nullptr};
     Composition::SpriteVisual curtain{nullptr};  // black under it, or none
     Composition::SpriteVisual sprite{nullptr};   // the video
-    UIElement swap{nullptr};  // SwapLockLogonImage, clipped away under black
-    IInspectable swapClip{nullptr};
+    // SwapLockLogonImage, where LogonUX keeps the previous picture while a
+    // new one (another user's) fades in over it: the video there too, so it
+    // fades from the video into the video, as Windows does from a picture
+    // into the same picture.
+    FrameworkElement swap{nullptr};
+    Composition::ContainerVisual swapContainer{nullptr};
+    Composition::SpriteVisual swapCurtain{nullptr};
+    Composition::SpriteVisual swapSprite{nullptr};
     std::shared_ptr<FrameTarget> frames;  // where the mod draws its frames
     winrt::event_token sizeChanged{};
+    winrt::event_token swapSizeChanged{};
+    winrt::event_token gridSizeChanged{};
+    int64_t pictureSource = 0;  // Source property callbacks
+    int64_t swapSource = 0;
     DispatcherTimer timer{nullptr};
     winrt::event_token tick{};
     VideoLoading loading = VideoLoading::Black;
@@ -32192,15 +32210,106 @@ bool DecoderFailed() {
     return g_decoder.failed.load(std::memory_order_acquire);
 }
 
-void SizeVideo(Video& video) {
-    const winrt::Windows::Foundation::Numerics::float2 size{
-        static_cast<float>(video.picture.ActualWidth()),
-        static_cast<float>(video.picture.ActualHeight())};
-    video.container.Size(size);
-    if (video.curtain) {
-        video.curtain.Size(size);
+// Whether one of LogonUX's pictures shows something: an Image with a source
+// (set before the image opens, so the layer is there before the picture can
+// show), anything else with a size.
+bool ShowsPicture(FrameworkElement const& element) {
+    if (const auto image = element.try_as<Controls::Image>()) {
+        return image.Source() != nullptr;
     }
-    video.sprite.Size(size);
+    return element.ActualWidth() > 0.0 && element.ActualHeight() > 0.0;
+}
+
+// A layer of the video on one of LogonUX's pictures. While the picture shows
+// something, the layer covers the pictures' grid, the screen: the video
+// fills it as a picture does, whatever size the picture's own image gives the
+// element (UniformToFill makes it larger than the screen for another shape),
+// and the same in both pictures. It sits at the element's layout offset,
+// before the element's own transforms, so it moves with them. Without a
+// picture it has no size: nothing shows, as with Windows' picture turned off.
+// Sized only to the element, the black under the video began at nothing while
+// the picture was still empty, and the picture showed for a moment as LogonUI
+// started (the user's finding).
+void SizeLayer(Composition::ContainerVisual const& container,
+               Composition::SpriteVisual const& curtain,
+               Composition::SpriteVisual const& sprite,
+               FrameworkElement const& element, FrameworkElement const& grid) {
+    if (!container || !element) {
+        return;
+    }
+    winrt::Windows::Foundation::Numerics::float3 offset{0.0f, 0.0f, 0.0f};
+    winrt::Windows::Foundation::Numerics::float2 size{0.0f, 0.0f};
+    if (ShowsPicture(element)) {
+        if (!grid) {
+            size = {static_cast<float>(element.ActualWidth()),
+                    static_cast<float>(element.ActualHeight())};
+        } else {
+            bool placed = false;
+            winrt::Windows::Foundation::Numerics::float3 at{0.0f, 0.0f, 0.0f};
+            try {
+                at = element.ActualOffset();  // Windows 10 1903 on
+                placed = true;
+            } catch (...) {
+            }
+            if (!placed) {
+                try {
+                    const auto point =
+                        element.TransformToVisual(grid).TransformPoint({0.0f, 0.0f});
+                    at = {point.X, point.Y, 0.0f};
+                    placed = true;
+                } catch (...) {
+                }
+            }
+            if (placed) {
+                offset = {-at.x, -at.y, 0.0f};
+                size = {static_cast<float>(grid.ActualWidth()),
+                        static_cast<float>(grid.ActualHeight())};
+            }
+        }
+    }
+    container.Offset(offset);
+    container.Size(size);
+    if (curtain) {
+        curtain.Size(size);
+    }
+    if (sprite) {
+        sprite.Size(size);
+    }
+}
+
+void SizeVideo(Video& video) {
+    SizeLayer(video.container, video.curtain, video.sprite, video.picture,
+              video.grid);
+    SizeLayer(video.swapContainer, video.swapCurtain, video.swapSprite,
+              video.swap, video.grid);
+}
+
+// Takes the mod's layer off one of the pictures, if it is still the mod's.
+void RemoveLayer(FrameworkElement const& element,
+                 Composition::ContainerVisual const& container,
+                 winrt::event_token sizeChanged, int64_t sourceCallback) {
+    if (!element) {
+        return;
+    }
+    try {
+        if (sizeChanged.value) {
+            element.SizeChanged(sizeChanged);
+        }
+        if (sourceCallback) {
+            element.UnregisterPropertyChangedCallback(
+                Controls::Image::SourceProperty(), sourceCallback);
+        }
+    } catch (...) {
+    }
+    try {
+        if (container &&
+            XamlHosting::ElementCompositionPreview::GetElementChildVisual(
+                element) == container) {
+            XamlHosting::ElementCompositionPreview::SetElementChildVisual(
+                element, nullptr);
+        }
+    } catch (...) {
+    }
 }
 
 void StopVideo(Page& page) {
@@ -32211,20 +32320,16 @@ void StopVideo(Page& page) {
             video.timer.Tick(video.tick);
         }
     }
-    if (video.picture) {
-        if (video.sizeChanged.value) {
-            video.picture.SizeChanged(video.sizeChanged);
-        }
+    RemoveLayer(video.picture, video.container, video.sizeChanged,
+                video.pictureSource);
+    RemoveLayer(video.swap, video.swapContainer, video.swapSizeChanged,
+                video.swapSource);
+    if (video.grid && video.gridSizeChanged.value) {
         try {
-            if (XamlHosting::ElementCompositionPreview::GetElementChildVisual(
-                    video.picture) == video.container) {
-                XamlHosting::ElementCompositionPreview::SetElementChildVisual(
-                    video.picture, nullptr);
-            }
+            video.grid.SizeChanged(video.gridSizeChanged);
         } catch (...) {
         }
     }
-    PutClipBack(video.swap, video.swapClip);
     if (video.frames) {
         RemoveFrameTarget(video.frames);
         ModLog(L"Live wallpaper: %llu frames drawn, at most %.0f ms apart",
@@ -32243,6 +32348,9 @@ void AttachVideoBrush(Video& video) {
         video.frames->surface);
     brush.Stretch(Composition::CompositionStretch::UniformToFill);
     video.sprite.Brush(brush);
+    if (video.swapSprite) {
+        video.swapSprite.Brush(brush);  // the same frames in both pictures
+    }
 }
 
 void UpdateVideo(Page& page) {
@@ -32264,6 +32372,9 @@ void UpdateVideo(Page& page) {
         }
         if (video.loading == VideoLoading::BlackAlways) {
             video.sprite.Brush(nullptr);
+            if (video.swapSprite) {
+                video.swapSprite.Brush(nullptr);
+            }
             video.timer.Stop();
             ModLog(L"Live wallpaper: black stays, as chosen");
         } else {
@@ -32324,28 +32435,40 @@ bool StartVideo(std::shared_ptr<Page> const& page,
             .Compositor();
     auto& video = page->video;
     video.picture = picture;
+    video.grid = Media::VisualTreeHelper::GetParent(picture).try_as<FrameworkElement>();
     video.loading = loading;
     video.source = source;
     video.started = GetTickCount64();
+    const auto black =
+        loading != VideoLoading::Picture
+            ? compositor.CreateColorBrush(winrt::Windows::UI::Colors::Black())
+            : nullptr;
     video.container = compositor.CreateContainerVisual();
-    if (loading != VideoLoading::Picture) {
+    if (black) {
         video.curtain = compositor.CreateSpriteVisual();
-        video.curtain.Brush(
-            compositor.CreateColorBrush(winrt::Windows::UI::Colors::Black()));
+        video.curtain.Brush(black);
         video.container.Children().InsertAtTop(video.curtain);
-        // The picture LogonUX keeps under it for fades shows while the picture
-        // (with the video) fades in, as when LogonUI starts: black instead.
-        if (const auto swap =
-                control.FindName(L"SwapLockLogonImage").try_as<UIElement>()) {
-            video.swap = swap;
-            video.swapClip = ClipAway(swap);
-        }
     }
     video.sprite = compositor.CreateSpriteVisual();
     video.container.Children().InsertAtTop(video.sprite);
+    // The picture LogonUX keeps under it for fades, unless something else
+    // has put a visual there.
+    if (const auto swap =
+            control.FindName(L"SwapLockLogonImage").try_as<FrameworkElement>();
+        swap && !XamlHosting::ElementCompositionPreview::GetElementChildVisual(swap)) {
+        video.swap = swap;
+        video.swapContainer = compositor.CreateContainerVisual();
+        if (black) {
+            video.swapCurtain = compositor.CreateSpriteVisual();
+            video.swapCurtain.Brush(black);
+            video.swapContainer.Children().InsertAtTop(video.swapCurtain);
+        }
+        video.swapSprite = compositor.CreateSpriteVisual();
+        video.swapContainer.Children().InsertAtTop(video.swapSprite);
+    }
     SizeVideo(video);
     const std::weak_ptr<Page> weakPage = page;
-    video.sizeChanged = picture.SizeChanged([weakPage](auto&&, auto&&) {
+    const auto resize = [weakPage]() {
         const auto page = weakPage.lock();
         if (page && page->video.container) {
             try {
@@ -32353,7 +32476,27 @@ bool StartVideo(std::shared_ptr<Page> const& page,
             } catch (...) {
             }
         }
-    });
+    };
+    video.sizeChanged = picture.SizeChanged([resize](auto&&, auto&&) { resize(); });
+    if (picture.try_as<Controls::Image>()) {
+        video.pictureSource = picture.RegisterPropertyChangedCallback(
+            Controls::Image::SourceProperty(), [resize](auto&&, auto&&) { resize(); });
+    }
+    if (video.grid) {
+        video.gridSizeChanged =
+            video.grid.SizeChanged([resize](auto&&, auto&&) { resize(); });
+    }
+    if (video.swap) {
+        video.swapSizeChanged =
+            video.swap.SizeChanged([resize](auto&&, auto&&) { resize(); });
+        if (video.swap.try_as<Controls::Image>()) {
+            video.swapSource = video.swap.RegisterPropertyChangedCallback(
+                Controls::Image::SourceProperty(),
+                [resize](auto&&, auto&&) { resize(); });
+        }
+        XamlHosting::ElementCompositionPreview::SetElementChildVisual(
+            video.swap, video.swapContainer);
+    }
     XamlHosting::ElementCompositionPreview::SetElementChildVisual(
         picture, video.container);
     video.timer = DispatcherTimer();
