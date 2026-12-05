@@ -8,6 +8,42 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.6
+
+- The user's "Remaining" (Discord, Dec 5): choosing another user in the
+  list, the live wallpaper went abruptly black and faded in again (with
+  Picture fades = Instant a black flash stayed) (D9c); with Until it plays
+  = Black, even with a wrong path, the static picture still showed for a
+  split second as LogonUI started, then black (D9d).
+- LogonUX (26100.5074, _LockLogonImageChanged, storyboard fields in markup
+  order: +0x198 FadeInOnStart, +0x1A0 LockLogonImageChange, +0x1A8
+  DisabledToImageEnabled, +0x1B0 EnabledToImageDisabled; +0x260
+  LockLogonImage, +0x258 SwapLockLogonImage): a new picture, as when
+  another user is chosen, begins LockLogonImageChange, which drops
+  LockLogonImage to opacity 0 and fades it in from 0.5 s to 2 s while
+  SwapLockLogonImage keeps the previous picture under it (its Source null
+  at 2 s); the sources come from the view model's bindings. The video was
+  only in LockLogonImage, and the swap picture was clipped away under the
+  black choices (0.7.16), hence the black.
+- Now the video has a layer in each picture, the same surface brush, so a
+  new picture fades from the video into the video, as Windows does from a
+  picture into the same picture; the swap picture is no longer clipped.
+- Both layers cover the pictures' grid (the screen) while their picture
+  has a Source, watched through a property-changed callback, so the black
+  is there the moment LogonUX sets a picture, before it can open; and
+  nothing without one (Windows' picture turned off, or the swap between
+  fades). Before, the layer had the picture element's size: 0x0 until the
+  centred, empty Image got its source, and a picture of another shape
+  (UniformToFill, e.g. 4:3 on 16:9: 1280x960 at y=-120) zoomed the video.
+  The layer sits at the element's layout offset (ActualOffset, 1903 on;
+  TransformToVisual before), so the picture's own transforms still move it.
+- xt3: 161 passed (new: LogonUX-like centred Images, empty at first;
+  black over the screen as soon as a Source is set; the layer covers
+  exactly the screen for a 4:3 picture; the swap layer only while it holds
+  a picture; nothing after a Source is cleared or the video stopped).
+- Not yet run in a real LogonUI. If the start-up flash remains, the
+  picture is shown before the sign-in page's Loaded, where the mod
+  attaches.
 ### 0.8.5
 
 - The user's "Remaining" list (Discord, Dec 5 8:09 PM, edited 8:48 PM),
