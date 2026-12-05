@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.4
+// @version         0.8.5
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -307,7 +307,7 @@ Run on a real LogonUI: Windows 10 1511, 1809 and 22H2 (earlier versions) and
 Windows 11 25H2. The hardware button display with its media controls and
 media keys, Back, Switch user, Custom scale with sharp account pictures, the
 transitions, the touch keyboard, rows of bottom-right buttons and Print
-Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.8.4
+Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.8.5
 added was checked outside LogonUI.
 
 ## Good to know
@@ -322,6 +322,9 @@ added was checked outside LogonUI.
 
 ## Recent changes
 
+- 0.8.5: with Custom scale, the buttons' right-click menu opens where you
+  click again, not far up and to the left; while dragging a button, no line
+  crosses its own place when it would stay where it is.
 - 0.8.4: LogonUI no longer crashes when the mod is turned off or reloaded
   while LogonUI's screen is busy: the user list's callbacks were left
   behind when its own cleanup gave up after 1.2 seconds.
@@ -8282,6 +8285,12 @@ Rect CaretOf(Strip const& strip, std::vector<Place> const& places,
         if (RowOf(strip, i) != target.row) {
             continue;
         }
+        // Right before or after its own place the button stays where it is:
+        // no line, which would cross its own place (the user saw it over
+        // the icon).
+        if (i == dragged && (target.before == k || target.before == k + 1)) {
+            return {};
+        }
         if (i != dragged) {
             if (const auto* place = PlaceOf(places, i)) {
                 if (k < target.before) {
@@ -9005,9 +9014,10 @@ bool Start(Controls::UserControl const& owner, Host const& host,
                 try {
                     EndDrag(*mode);
                     mode->surface.ReleasePointerCaptures();
-                    const auto point = FromPointer(
-                        mode->host, mode->surface,
-                        args.GetPosition(mode->surface));
+                    // A right tap's position needs no correction, unlike
+                    // the pointer events': corrected, the menu opened far
+                    // from the click with Custom scale.
+                    const auto point = args.GetPosition(mode->surface);
                     ShowMenu(owner, mode->surface, &point, mode->host);
                     args.Handled(true);
                 } catch (...) {
@@ -15708,10 +15718,13 @@ void AttachRearrangeMenu(std::shared_ptr<InjectionSession> const& session,
                             args.OriginalSource().try_as<UIElement>()) {
                         target = source;
                     }
+                    // As XAML gives it: unlike the pointer positions the
+                    // overlay corrects (FromPointer), with Custom scale
+                    // this one put the menu where it belongs; corrected,
+                    // the menu opened far up and to the left (0.8.2-0.8.4).
                     winrt::Windows::Foundation::Point point{};
                     const bool at = args.TryGetPosition(target, point);
                     const auto host = RearrangeHost();
-                    point = Rearrange::FromPointer(host, target, point);
                     Rearrange::ShowMenu(owner, target, at ? &point : nullptr,
                                         host);
                     args.Handled(true);
@@ -15741,9 +15754,9 @@ void AttachRearrangeMenu(std::shared_ptr<InjectionSession> const& session,
                             args.OriginalSource().try_as<UIElement>()) {
                         target = source;
                     }
+                    // As XAML gives it, like ContextRequested's above.
                     const auto host = RearrangeHost();
-                    const auto point = Rearrange::FromPointer(
-                        host, target, args.GetPosition(target));
+                    const auto point = args.GetPosition(target);
                     Rearrange::ShowMenu(owner, target, &point, host);
                     args.Handled(true);
                 } catch (...) {
