@@ -8,6 +8,29 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.15
+
+- The user tested 0.8.14: the lock screen turned up after 3 s. They only
+  want the screen to stay dim and asked to remove the brightening outright
+  and see what Windows does.
+- From the code (ntoskrnl, 26200): SetThreadExecutionState with
+  ES_CONTINUOUS only applies the thread's legacy power request
+  (PopApplyLegacyPowerRequestFlags); without it, ES_DISPLAY_REQUIRED calls
+  PopNotifyConsoleUserPresent. A display request that begins reaches
+  PopPowerRequestCallbackDisplayRequired and TtmNotifySessionDisplayRequiredChange,
+  which on the session's 0 to 1 publishes WNF_PO_DISPLAY_REQUEST_ACTIVE and
+  PoSessionEngagementUpdate: what turned the dimmed screen up. win32k sends
+  its inactivity message while a display request is held only with
+  SystemParametersInfo 0x1027 (SPI_SETBLOCKSENDINPUTRESETS, session +0x4A80).
+- The mod: the hold makes no display request any more: it keeps the PC
+  awake (ES_CONTINUOUS | ES_SYSTEM_REQUIRED) and turns the display off after
+  the chosen time as before; 0.8.14's 3 s lead is gone.
+- Checked: xt22 177 passed (in use): system required while held, no display
+  request, powercfg /requests lists the test under SYSTEM only. Builds with
+  -Wall -Wextra and the editor's flags.
+- Untested: what Windows does with the lock screen without the request (it
+  may turn the screen off after its timeouts; the user tests it).
+
 ### 0.8.14
 
 - The user corrected 0.8.13's note that a held display can't stay dimmed:
