@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.18
+// @version         0.8.19
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -67,10 +67,8 @@ with the other PC's name under their names, as older Windows did.
   the password screen whatever the policy says and on the lock screen too,
   a video in place of the picture, the lock screen instead of a dark screen
   when the PC is inactive or after you lock it, whatever the lock screen
-  shows and with a sign-in delay of its own, a soft lock by hotkey (the lock
-  screen without a lock, swiped away without signing in), the touch keyboard
-  with the password box, and
-  Windows' Switch user button on every unlock.
+  shows, the touch keyboard with the password box, and Windows' Switch user
+  button on every unlock.
 - **User list extras**: live status updates, Windows' passing messages,
   sign-ins in progress, full account names, session details, a row layout of
   your own, more room for the list on portrait screens and experiments.
@@ -201,31 +199,18 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   the slideshow is the lock screen's background; choosing a picture or
   Windows spotlight turns Windows' lock off. When the PC is inactive turns it
   on for the session, from the user's explorer.exe, whatever the background:
-  5 seconds before the display would turn off, except while something keeps
-  the display on, such as a video playing, Windows then does what it does
-  when the display turns off, so with "Require sign-in" on its sign-in delay
-  decides. Every time, which setting up Windows Hello chooses, locks the PC.
-  A delay (Modern Standby's "If you've been away") brings up the lock screen
-  without locking, swiped away without signing in until the delay ends: a
-  soft lock, which is the lock app's, so the live wallpaper doesn't show
-  there. PCs without Modern Standby have no delay, and then Windows does
-  nothing at all (from Windows' code; with "Require sign-in" set to Never it
-  shows the lock screen for 5 seconds, then locks). Require sign-in after
-  gives this lock screen a delay of its own instead: the mod sets Windows'
-  delay 3 seconds before Windows reads it and puts Windows' own back when
-  the lock screen goes, or when the PC is used first or no lock screen
-  comes; a delay needs "Require sign-in" on, and on a domain member the
-  `AllowDomainDelayLock` policy. Windows' slideshow then keeps the screen
-  on, and the PC awake, while it plays and turns the screen off after the
-  time set for it; with any other lock screen the mod does the same, after
-  such a lock and, with When you lock the PC, after a lock that comes within
-  10 seconds of using the PC (not a screen saver's or Dynamic lock's), until
-  you sign in again or the lock screen has been left alone for that long. A
-  dimmed screen (an inactive PC's) is never turned up: asking Windows to
-  keep it on would, as the slideshow's request does when it starts, so it
-  stays dim and goes off after Windows' own time, as with the slideshow when
-  it doesn't play (on battery, say); with Turn a dimmed screen up and keep
-  it on, it turns up at once and stays on. It lets go as soon as the
+  5 seconds before the display would turn off, Windows locks the PC instead,
+  except while something keeps the display on, such as a video playing.
+  Where Windows asks for sign-in only after a delay (Modern Standby's "If
+  you've been away"), that lock screen first comes up without locking, as
+  when the display turns off, and can be swiped away; the mod covers it too,
+  but it is the lock app's, so the live wallpaper doesn't show there.
+  Windows' slideshow then keeps the screen on, and the PC awake, while it
+  plays and turns the screen off after the time set for it; with any other
+  lock screen the mod does the same, after such a lock and, with When you
+  lock the PC, after a lock that comes within 10 seconds of using the PC
+  (not a screen saver's or Dynamic lock's), until you sign in again or the
+  lock screen has been left alone for that long. It lets go as soon as the
   screen goes off some other way, such as with the power button, or the PC
   sleeps, so a PC that wakes by itself goes back to sleep. As in Windows,
   there's no lock while a screen saver is set or the
@@ -237,26 +222,6 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Lock Screen`, which
   Settings shows only while the slideshow is chosen; without it the screen
   stays on until the PC is used.
-- Soft lock: Windows shows its lock screen without locking only by itself,
-  when the screen turns off on a Modern Standby PC with a sign-in delay
-  ("If you've been away, when should Windows require you to sign in
-  again?"); apps can't ask for it. The hotkey has Windows do it on any PC:
-  the mod sets Windows' sign-in delay (`DelayLockInterval` under
-  `HKCU\Control Panel\Desktop`) to Require sign-in after, turns the screen
-  off, turns it on again as soon as the lock screen is up, and puts the
-  delay back when that lock screen goes. Swipe it away and you're back
-  without signing in; once the time is up, the PC locks. Windows allows 15
-  minutes at most, so there is no Never; Every time locks at once, as Win+L
-  does. It is the lock
-  app's lock screen, so the live wallpaper doesn't show there, and When you
-  lock the PC keeps it on as after a lock by hand. It works without Modern
-  Standby and with Windows Hello, whose setup on a Modern Standby PC sets
-  the delay to every time. Not with "Require sign-in" set to Never (Windows
-  shows no lock screen then), nor on a domain member unless the
-  `AllowDomainDelayLock` policy allows it, and only on the PC's own screen.
-  Should explorer.exe end during a soft lock, the delay is put back when it
-  starts again. A hotkey another program already has can't be used; the
-  log says so.
 - Touch keyboard: it closes when the box loses focus or you sign in. It goes
   through Windows' own code for handhelds, which Windows.UI.Logon has from
   version 26100.5074 on (Windows 11 24H2, 25H2 and 26H1); with an older one
@@ -394,9 +359,9 @@ Windows 11 25H2. The hardware button display with its media controls and
 media keys, Back, Switch user, Custom scale with sharp account pictures, the
 transitions, the touch keyboard, rows of bottom-right buttons and Print
 Screen were confirmed on a real lock screen, and so were 0.8.8's live
-wallpaper, 0.8.9's Windows 11 style, the lock screen for an inactive PC
-(0.8.10 and 0.8.11) and the soft lock by hotkey (0.8.12); the rest of what
-0.6.0 to 0.8.18 added was checked outside LogonUI.
+wallpaper, 0.8.9's Windows 11 style and the lock screen for an inactive PC
+(0.8.10 and 0.8.11); the rest of what 0.6.0 to 0.8.19 added was checked
+outside LogonUI.
 
 ## Good to know
 
@@ -404,7 +369,7 @@ wallpaper, 0.8.9's Windows 11 style, the lock screen for an inactive PC
   already showing.
 - The mod runs in LogonUI, as SYSTEM, and in explorer.exe, where it only
   passes the user's media sessions on to LogonUI and does what Lock screen
-  instead of a dark screen and Soft lock need. Its log lines go to Windhawk's log, and to
+  instead of a dark screen needs. Its log lines go to Windhawk's log, and to
   the log file only where the user may write (not on the Public desktop).
 - Turning the mod off or saving its settings while LogonUI runs waits until
   each of LogonUI's screens has let go of the mod's code, however long the
@@ -412,27 +377,10 @@ wallpaper, 0.8.9's Windows 11 style, the lock screen for an inactive PC
 
 ## Recent changes
 
-- 0.8.18: 0.8.17's option is Turn a dimmed screen up and keep it on, as it
-  behaves: the screen doesn't dim again.
-- 0.8.17: an option for an inactive PC's dimmed lock screen to be turned
-  up and kept on, instead of going off after Windows' own time.
-- 0.8.16: a lock by hand keeps the screen on again (0.8.15 had lost it); a
-  dimmed screen stays dim and goes off after Windows' own time, as with the
-  slideshow when it doesn't play.
-- 0.8.15: Lock screen instead of a dark screen no longer asks Windows to
-  keep the screen on, which turned a dimmed screen up; it keeps the PC awake
-  and leaves the screen to Windows.
-- 0.8.14: Lock screen instead of a dark screen keeps a dimmed screen dim
-  for the first 3 seconds, as Windows' slideshow does until it starts,
-  instead of turning it up at once.
-- 0.8.13: When the PC is inactive has a Require sign-in after of its own
-  (Windows' setting by default, Every time, or 1 to 15 minutes of the soft
-  lock, also with Windows Hello and without Modern Standby); the soft lock's
-  hotkey has Every time too.
-- 0.8.12: Soft lock: a hotkey for Windows' lock screen without a lock, as
-  Modern Standby PCs show it with a sign-in delay, on any PC and with
-  Windows Hello: swiped away without signing in until the PC locks after 1
-  to 15 minutes.
+- 0.8.19: back to 0.8.11's lock screen instead of a dark screen. 0.8.12 to
+  0.8.18's soft lock hotkey, sign-in delay for an inactive PC and dimmed
+  screen options are gone from this mod; the soft lock is to become a mod
+  of its own.
 - 0.8.11: Lock screen instead of a dark screen also keeps the lock screen on
   after you lock the PC (When you lock the PC), covers the lock screen that
   comes up before Windows locks where sign-in waits for a delay, and lets go
@@ -746,21 +694,6 @@ the mod's source in LogonUITweaksResources.
         slideshow, with any lock screen: Windows spotlight, a picture, the
         live wallpaper or LogonUI's own lock screen. A screen saver still
         comes first, as in Windows.
-    - signInAfter: windows
-      $name: Require sign-in after
-      $description: >-
-        For that lock screen. Until then it's Windows' soft lock, as on Modern
-        Standby PCs with a sign-in delay: swipe it away and you're back
-        without signing in. Windows' own setting stays as it is: Every time
-        with Windows Hello, none without Modern Standby (then Windows doesn't
-        lock at all). Needs "Require sign-in" on (not Never).
-      $options:
-      - windows: Windows' setting
-      - everyTime: Every time
-      - 1m: 1 minute
-      - 3m: 3 minutes
-      - 5m: 5 minutes
-      - 15m: 15 minutes (the longest Windows allows)
     - byHand: false
       $name: When you lock the PC
       $description: >-
@@ -772,43 +705,14 @@ the mod's source in LogonUITweaksResources.
       $description: >-
         The PC doesn't sleep while the lock screen stays on, as with Windows'
         slideshow. With the slideshow in the lock app, its own setting
-        applies. A dimmed screen stays dim and goes off after Windows' own
-        time, unless turned up below.
+        applies.
       $options:
       - windows: The slideshow's setting in Windows
       - never: Don't turn off
       - 30m: 30 minutes
       - 1h: 1 hour
       - 3h: 3 hours
-    - keepDimmedOn: false
-      $name: Turn a dimmed screen up and keep it on
-      $description: >-
-        An inactive PC's lock screen comes up dimmed. Off, it stays dim and
-        goes off after Windows' own time, as with the slideshow when it
-        doesn't play. On, it turns up at once and stays on until the time
-        above.
     $name: Lock screen instead of a dark screen
-  - softLock:
-    - hotkey: ""
-      $name: Hotkey
-      $description: >-
-        For example Shift+Win+L; empty for none. Shows Windows' lock screen
-        without locking, as Modern Standby PCs do with a sign-in delay: swipe
-        it away and you're back without signing in. Windows starts it only
-        when the screen turns off, so the screen goes dark for a moment
-        first. Needs "Require sign-in" on (not Never).
-    - signInAfter: 1m
-      $name: Require sign-in after
-      $description: >-
-        Then the PC locks; with Every time it locks at once, as Win+L does.
-        Windows' own sign-in delay setting stays as it is.
-      $options:
-      - everyTime: Every time
-      - 1m: 1 minute
-      - 3m: 3 minutes
-      - 5m: 5 minutes
-      - 15m: 15 minutes (the longest Windows allows)
-    $name: Soft lock
   - showTouchKeyboard: false
     $name: Touch keyboard with the password box
     $description: >-
@@ -39720,15 +39624,12 @@ void Stop() {
 //   SlideshowDuration milliseconds (0 or missing: Don't turn off) lets go and
 //   turns the monitor off (WM_SYSCOMMAND, SC_MONITORPOWER, 2).
 // - winlogon's lock isn't always a lock at once. Where "Require sign-in" is
-//   on (g_fLockConsoleOnWake, the power plan's CONSOLELOCK, on any PC) the
-//   message goes exactly the way the display turning off does (signal 0x22,
-//   WLGeneric_DelayLock_Execute), so the sign-in delay decides
-//   (DelayLockInterval, Modern Standby's 1 to 15 minutes): with one the lock
-//   screen comes up first without locking, swiped away without signing in,
-//   and the session locks when the delay ends; with 0 (every time) it locks;
-//   with none, as on PCs without Modern Standby, nothing happens at all, as
-//   when their display turns off. With "Require sign-in" Never (signal 0x24)
-//   the lock screen shows for 5 seconds before it locks. Apps
+//   on (g_fLockConsoleOnWake) the message goes the way the display turning
+//   off does (signal 0x22, WLGeneric_DelayLock_Execute): with a sign-in delay
+//   (DelayLockInterval, Modern Standby's 1 to 15 minutes) the lock screen
+//   comes up first without locking, swiped away without signing in, and the
+//   session locks when the delay ends; without one, it locks. Elsewhere
+//   (signal 0x24) the lock screen shows for 5 seconds before it locks. Apps
 //   hear of a lock (WTS_SESSION_LOCK) only once it is real, but LogonUI
 //   publishes WNF_SHEL_LOCKSCREEN_ACTIVE (per session; the shell and the lock
 //   app listen to it) for both: CLogonController::_Lock and _DelayLock set it
@@ -39743,44 +39644,10 @@ void Stop() {
 // data). So the mod reads the flag every 10 seconds and turns it on again;
 // win32k locks at least 55 seconds after the last input, which Settings just
 // had. When a lock screen comes up, soft or not, after inactivity or (with
-// the option) by hand, and the slideshow doesn't play, the mod keeps the PC
-// awake and the display on (unless dimmed: see the end) and turns it off
-// after the slideshow's time, until the session is unlocked or left,
+// the option) by hand, and the slideshow doesn't play, the mod does with the
+// display what the slideshow does, until the session is unlocked or left,
 // the lock screen goes, the display goes off some other way or the PC
 // sleeps: a wake in a bag mustn't stay awake.
-// The soft lock by hotkey (not Windows behaviour). Windows shows its lock
-// screen without locking only of itself: winlogon takes its messages from the
-// kernel (WmsgkRpcSecurityCallback: kernel-mode callers only) and SYSTEM
-// (WmsgRpcSecurityCallback), and starts a soft lock for inactivity (above) or
-// when the console's display turns off: win32kbase!UpdateDisplayState sends
-// it 0x105 for every display off but the grace period's and proximity's, on
-// any PC, and WMsgPSPHandler hands that to WMsgDisplayOffHandler. What follows
-// is the user's DelayLockInterval (DWORD seconds under HKCU\Control
-// Panel\Desktop, read then by WlLockGetDelayLockSettings): 60 to 900 a soft
-// lock that long, 0 a lock, missing nothing. Settings offers it on Modern
-// Standby PCs only, and setting up Windows Hello there writes 0
-// (WinBioDataModel!OOBEBioEnrollment::SuppressDelayLock); winlogon itself
-// checks neither. A domain member gets 0 unless the AllowDomainDelayLock
-// policy is 1. So the hotkey sets DelayLockInterval to the chosen time (the
-// mod's storage keeps what was there, named after the user), turns the
-// display off as the slideshow does, turns it on again when LogonUI's notice
-// says the lock screen is up, and puts the value back when it goes; winlogon
-// caps the delay at 900 seconds, so there is no Never. Every time is a lock,
-// as Win+L (LockWorkStation).
-// The inactive PC's sign-in delay (not Windows behaviour either): winlogon
-// reads DelayLockInterval when win32k's message comes, so with a time of the
-// mod's the value goes in 3 seconds before (the display's timeout less 8
-// seconds since the last input), is watched every second, and goes back when
-// input comes first, when no lock screen comes within win32k's 10 seconds or
-// when the lock screen goes. The slideshow's display request
-// (CSlideshowManager::InitializeAsync, then StartSlideshow) turns a dimmed
-// display up as it starts: a display request that begins counts as the
-// session engaged (ntoskrnl, TtmNotifySessionDisplayRequiredChange). So the
-// hold asks for the display only while it isn't dimmed (a lock by hand, the
-// hotkey's); a dimmed one (the inactive PC's) is left to Windows' own time,
-// as with the slideshow when it doesn't play, unless Turn a dimmed screen up
-// and keep it on asks anyway: it turns up and stays on (the user saw no
-// second dimming then).
 namespace InactiveLock {
 
 // SystemParametersInfo actions Windows doesn't publish.
@@ -39805,25 +39672,9 @@ constexpr wchar_t kMutexName[] = L"Local\\LogonUITweaks.InactiveLock";
 constexpr wchar_t kDesktopKey[] = L"Control Panel\\Desktop";
 constexpr wchar_t kLockScreenKey[] =
     L"Software\\Microsoft\\Windows\\CurrentVersion\\Lock Screen";
-// The soft lock's hotkey and timer; winlogon may have to start LogonUI first.
-constexpr int kSoftLockHotkey = 1;
-constexpr UINT_PTR kSoftLockTimer = 2;
-constexpr DWORD kSoftLockWait = 5000;
-constexpr wchar_t kDelayValue[] = L"DelayLockInterval";
-constexpr GUID kLockOnWake = {  // GUID_LOCK_CONSOLE_ON_WAKE: "Require sign-in"
-    0x0e796bdb, 0x100d, 0x47d6, {0xa2, 0xd5, 0xf7, 0xd2, 0xda, 0xa5, 0x1f, 0x51}};
-// The inactive PC's sign-in delay goes in this long before win32k's
-// message, and the time around it is watched this often.
-constexpr DWORD kDelayLead = 3000;
-constexpr DWORD kInactiveWatch = 1000;
-constexpr UINT_PTR kInactiveTimer = 3;
-// Require sign-in after: Windows' own setting, left as it is (Every time is 0).
-constexpr DWORD kWindowsDelay = 0xFFFFFFFF;
 
 // When the PC is inactive: Windows' lock on, and the lock screen kept on.
 std::atomic<bool> g_whenInactive{false};
-// Its Require sign-in after: seconds, 0 every time, kWindowsDelay Windows'.
-std::atomic<DWORD> g_inactiveSignIn{kWindowsDelay};
 // When you lock the PC: the lock screen kept on.
 std::atomic<bool> g_byHand{false};
 // Turn off the screen after: the slideshow's own time, or g_duration.
@@ -39831,14 +39682,6 @@ std::atomic<bool> g_slideshowDuration{true};
 std::atomic<DWORD> g_duration{0};
 // LogonUI's own lock screen: the lock app's slideshow never plays.
 std::atomic<bool> g_logonUiLockScreen{false};
-// Turn a dimmed screen up and keep it on: the display request even when
-// dimmed.
-std::atomic<bool> g_keepDimmedOn{false};
-// Soft lock: its hotkey (no key: none) and the sign-in delay it gives (0:
-// every time, a lock).
-std::atomic<UINT> g_hotkeyModifiers{0};
-std::atomic<UINT> g_hotkeyKey{0};
-std::atomic<DWORD> g_signInAfter{60};
 HANDLE g_thread = nullptr;
 HANDLE g_stop = nullptr;
 
@@ -39847,28 +39690,8 @@ HWND g_window = nullptr;
 bool g_holding = false;
 DWORD g_holdDuration = 0;
 bool g_displayOn = true;
-bool g_displayDimmed = false;
 // As apps are told: a soft lock isn't one.
 bool g_sessionLocked = false;
-// LogonUI's notice: a lock screen is up.
-bool g_lockScreenUp = false;
-// "Require sign-in" (winlogon's g_fLockConsoleOnWake).
-bool g_lockOnWake = true;
-enum class SoftLock { None, Waiting, Showing };
-SoftLock g_softLock = SoftLock::None;
-DWORD g_softLockDelay = 0;
-// The display was turned on for the soft lock's lock screen.
-bool g_softLockWoke = false;
-// The soft lock came of inactivity (Windows' lock, the mod's delay), not of
-// the hotkey; the idle time when its delay went in (less later is input).
-bool g_softLockInactive = false;
-DWORD g_softLockIdle = 0;
-// Windows didn't lock the inactive PC: nothing more until it is used.
-bool g_inactiveSpent = false;
-// The thread is ending: no new delay goes in.
-bool g_stopping = false;
-// The user's SID, which names what the mod's storage keeps of the user's.
-std::wstring g_user;
 
 bool ReadDword(HKEY root, PCWSTR key, PCWSTR name, DWORD* value) {
     DWORD size = sizeof(*value);
@@ -39957,264 +39780,17 @@ void TurnOffMonitor(HWND window) {
     PostMessageW(window, WM_SYSCOMMAND, SC_MONITORPOWER, 2);
 }
 
-// Input turns the display on, as a key would: a mouse move of nothing.
-void WakeDisplay() {
-    SetThreadExecutionState(ES_DISPLAY_REQUIRED);
-    INPUT input = {};
-    input.type = INPUT_MOUSE;
-    input.mi.dwFlags = MOUSEEVENTF_MOVE;
-    SendInput(1, &input, sizeof(input));
-}
-
-// winlogon's rule (WlLockGetDelayLockInterval): the AllowDomainDelayLock
-// policy where set, otherwise no sign-in delay on a domain member.
-bool DomainForbidsDelay() {
-    DWORD allow = 0;
-    if (ReadDword(HKEY_LOCAL_MACHINE,
-                  L"Software\\Policies\\Microsoft\\Windows\\System",
-                  L"AllowDomainDelayLock", &allow)) {
-        return allow == 0;
-    }
-    using Join = DWORD(WINAPI*)(LPCWSTR, LPWSTR*, int*);
-    using Free = DWORD(WINAPI*)(LPVOID);
-    HMODULE netapi = LoadLibraryExW(L"netapi32.dll", nullptr,
-                                    LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!netapi) {
-        return false;
-    }
-    const auto join = reinterpret_cast<Join>(
-        GetProcAddress(netapi, "NetGetJoinInformation"));
-    const auto release =
-        reinterpret_cast<Free>(GetProcAddress(netapi, "NetApiBufferFree"));
-    bool member = false;
-    LPWSTR name = nullptr;
-    int status = 0;
-    if (join && release && join(nullptr, &name, &status) == 0) {
-        member = status == 3;  // NetSetupDomainName
-        release(name);
-    }
-    FreeLibrary(netapi);
-    return member;
-}
-
 // The off-screen test puts stand-ins here.
 DWORD (*g_idleTime)() = IdleTime;
 bool (*g_displayTimeout)(DWORD*) = DisplayTimeout;
 void (*g_turnOff)(HWND) = TurnOffMonitor;
-void (*g_wake)() = WakeDisplay;
-bool (*g_domainForbids)() = DomainForbidsDelay;
-bool (*g_skipsLock)() = WindowsSkipsLock;
-BOOL(WINAPI* g_lockWorkStation)() = LockWorkStation;
-EXECUTION_STATE(WINAPI* g_executionState)(EXECUTION_STATE) =
-    SetThreadExecutionState;
 BOOL(WINAPI* g_systemParameters)(UINT, UINT, PVOID, UINT) =
     SystemParametersInfoW;
-// How often the flag is read, how long a soft lock may take to show, and how
-// often the inactive PC's delay is watched.
+// How often the flag is read.
 DWORD g_checkInterval = 10000;
-DWORD g_softLockWait = kSoftLockWait;
-DWORD g_inactiveWatch = kInactiveWatch;
 // Names of its own for the test, beside a mod that may be running.
 const wchar_t* g_windowClass = kWindowClass;
 const wchar_t* g_mutexName = kMutexName;
-const wchar_t* g_delayKey = kDesktopKey;
-
-// "Shift+Win+L": modifiers and one key, a letter, a digit, F1 to F24 or a
-// name.
-bool ParseHotkeyParts(const wchar_t* text, UINT* modifiers, UINT* key) {
-    const std::wstring_view all = text;
-    const struct {
-        const wchar_t* name;
-        UINT code;
-    } names[] = {
-        {L"space", VK_SPACE},       {L"enter", VK_RETURN},
-        {L"tab", VK_TAB},           {L"esc", VK_ESCAPE},
-        {L"escape", VK_ESCAPE},     {L"insert", VK_INSERT},
-        {L"delete", VK_DELETE},     {L"home", VK_HOME},
-        {L"end", VK_END},           {L"pageup", VK_PRIOR},
-        {L"pagedown", VK_NEXT},     {L"up", VK_UP},
-        {L"down", VK_DOWN},         {L"left", VK_LEFT},
-        {L"right", VK_RIGHT},       {L"pause", VK_PAUSE},
-        {L"scrolllock", VK_SCROLL},
-    };
-    size_t start = 0;
-    for (;;) {
-        const size_t plus = all.find(L'+', start);
-        std::wstring_view part = all.substr(
-            start, plus == std::wstring_view::npos ? std::wstring_view::npos
-                                                   : plus - start);
-        const size_t first = part.find_first_not_of(L" \t");
-        if (first == std::wstring_view::npos) {
-            return false;
-        }
-        part = part.substr(first, part.find_last_not_of(L" \t") - first + 1);
-        std::wstring word(part);
-        for (wchar_t& c : word) {
-            if (c >= L'A' && c <= L'Z') {
-                c = c - L'A' + L'a';
-            }
-        }
-        UINT modifier = 0;
-        if (word == L"ctrl" || word == L"control") {
-            modifier = MOD_CONTROL;
-        } else if (word == L"alt") {
-            modifier = MOD_ALT;
-        } else if (word == L"shift") {
-            modifier = MOD_SHIFT;
-        } else if (word == L"win" || word == L"windows") {
-            modifier = MOD_WIN;
-        }
-        if (modifier) {
-            *modifiers |= modifier;
-        } else {
-            UINT code = 0;
-            if (word.size() == 1 && ((word[0] >= L'a' && word[0] <= L'z') ||
-                                     (word[0] >= L'0' && word[0] <= L'9'))) {
-                code = word[0] >= L'a' ? word[0] - L'a' + L'A' : word[0];
-            } else if (word.size() >= 2 && word.size() <= 3 &&
-                       word[0] == L'f' &&
-                       word.find_first_not_of(L"0123456789", 1) ==
-                           std::wstring::npos) {
-                const int number = _wtoi(word.c_str() + 1);
-                if (number >= 1 && number <= 24) {
-                    code = VK_F1 + number - 1;
-                }
-            } else {
-                for (const auto& name : names) {
-                    if (word == name.name) {
-                        code = name.code;
-                    }
-                }
-            }
-            if (!code || *key) {
-                return false;  // not a key, or a second one
-            }
-            *key = code;
-        }
-        if (plus == std::wstring_view::npos) {
-            break;
-        }
-        start = plus + 1;
-    }
-    return *key != 0;
-}
-
-// Empty is none (true, no key); a wrong one is none too (false).
-bool ParseHotkey(const wchar_t* text, UINT* modifiers, UINT* key) {
-    *modifiers = 0;
-    *key = 0;
-    const std::wstring_view all = text ? text : L"";
-    if (all.find_first_not_of(L" \t") == std::wstring_view::npos) {
-        return true;
-    }
-    UINT parsedModifiers = 0;
-    UINT parsedKey = 0;
-    if (!ParseHotkeyParts(text, &parsedModifiers, &parsedKey)) {
-        return false;
-    }
-    *modifiers = parsedModifiers;
-    *key = parsedKey;
-    return true;
-}
-
-std::wstring UserSid() {
-    std::wstring sid;
-    HANDLE token = nullptr;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
-        return sid;
-    }
-    alignas(void*) BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
-    DWORD size = 0;
-    LPWSTR text = nullptr;
-    if (GetTokenInformation(token, TokenUser, buffer, sizeof(buffer), &size) &&
-        ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buffer)->User.Sid,
-                               &text)) {
-        sid = text;
-        LocalFree(text);
-    }
-    CloseHandle(token);
-    return sid;
-}
-
-// The mod's storage is the machine's: what it keeps of a user's is named
-// after the user.
-std::wstring Stored(const wchar_t* name) {
-    return std::wstring(name) + L"." + g_user;
-}
-
-bool ReadDelay(DWORD* value) {
-    return ReadDword(HKEY_CURRENT_USER, g_delayKey, kDelayValue, value);
-}
-
-bool WriteDelay(const DWORD* value) {
-    HKEY key = nullptr;
-    LSTATUS status = RegOpenKeyExW(HKEY_CURRENT_USER, g_delayKey, 0,
-                                   KEY_SET_VALUE, &key);
-    if (status == ERROR_SUCCESS) {
-        status = value ? RegSetValueExW(key, kDelayValue, 0, REG_DWORD,
-                                        reinterpret_cast<const BYTE*>(value),
-                                        sizeof(*value))
-                       : RegDeleteValueW(key, kDelayValue);
-        RegCloseKey(key);
-    }
-    if (status != ERROR_SUCCESS) {
-        ModLog(L"Soft lock: couldn't change DelayLockInterval (%ld)", status);
-    }
-    return status == ERROR_SUCCESS;
-}
-
-// Puts back what was there (the mod's storage: 1 = no value, 2 = one), as
-// long as nobody has written another value since.
-void RestoreDelay() {
-    const int owned = Wh_GetIntValue(Stored(L"softLockOwned").c_str(), 0);
-    if (!owned) {
-        return;
-    }
-    const DWORD written = static_cast<DWORD>(
-        Wh_GetIntValue(Stored(L"softLockWritten").c_str(), 0));
-    const DWORD previous = static_cast<DWORD>(
-        Wh_GetIntValue(Stored(L"softLockPrevious").c_str(), 0));
-    DWORD current = 0;
-    if (ReadDelay(&current) && current == written &&
-        WriteDelay(owned == 2 ? &previous : nullptr)) {
-        if (owned == 2) {
-            ModLog(L"Soft lock: Windows' sign-in delay back at %lu s", previous);
-        } else {
-            ModLog(L"Soft lock: Windows' sign-in delay unset again");
-        }
-    }
-    Wh_DeleteValue(Stored(L"softLockOwned").c_str());
-    Wh_DeleteValue(Stored(L"softLockWritten").c_str());
-    Wh_DeleteValue(Stored(L"softLockPrevious").c_str());
-}
-
-// Remembers what was there before it writes, should explorer.exe end before
-// it is put back.
-bool SetDelay(DWORD delay) {
-    DWORD current = 0;
-    const bool present = ReadDelay(&current);
-    if (present && current == delay) {
-        return true;  // nothing to change, or to put back
-    }
-    const bool kept =
-        Wh_GetIntValue(Stored(L"softLockOwned").c_str(), 0) ||
-        (Wh_SetIntValue(Stored(L"softLockPrevious").c_str(),
-                        static_cast<int>(current)) &&
-         Wh_SetIntValue(Stored(L"softLockOwned").c_str(), present ? 2 : 1));
-    if (!kept || !Wh_SetIntValue(Stored(L"softLockWritten").c_str(),
-                                 static_cast<int>(delay))) {
-        ModLog(L"Soft lock: the mod's storage can't keep Windows' value");
-        Wh_DeleteValue(Stored(L"softLockOwned").c_str());
-        Wh_DeleteValue(Stored(L"softLockWritten").c_str());
-        Wh_DeleteValue(Stored(L"softLockPrevious").c_str());
-        return false;
-    }
-    if (!WriteDelay(&delay)) {
-        RestoreDelay();  // unchanged: only forgets
-        return false;
-    }
-    return true;
-}
 
 // Whether a lock this long after the last input came of win32k's inactivity
 // lock, which comes moments after the display's timeout less 5 seconds.
@@ -40265,25 +39841,19 @@ void StopHold() {
         return;
     }
     KillTimer(g_window, kTurnOffTimer);
-    g_executionState(ES_CONTINUOUS);
+    SetThreadExecutionState(ES_CONTINUOUS);
     g_holding = false;
 }
 
-// The PC kept awake, and the display kept on unless it is dimmed: a display
-// request would turn a dimmed display up, so that one is left to Windows'
-// own time, as with the slideshow when it doesn't play.
 void StartHold(PCWSTR why) {
     g_holdDuration = Duration();
+    SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED |
+                            ES_SYSTEM_REQUIRED);
     g_holding = true;
-    const bool dimmed =
-        g_displayDimmed && !g_keepDimmedOn.load(std::memory_order_relaxed);
-    g_executionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED |
-                     (dimmed ? 0 : ES_DISPLAY_REQUIRED));
     if (g_holdDuration) {
         SetTimer(g_window, kTurnOffTimer, g_holdDuration, nullptr);
     }
-    ModLog(L"Lock screen (%s): %s for %lu ms (0: until used)", why,
-           dimmed ? L"dimmed, so only the PC kept awake" : L"kept on",
+    ModLog(L"Lock screen (%s): stays on for %lu ms (0: until used)", why,
            g_holdDuration);
 }
 
@@ -40317,7 +39887,7 @@ void OnLockScreen(bool soft) {
             ModLog(L"Lock screen: the display's timeout is unknown");
         } else {
             // Not a screen saver's lock.
-            inactive = CameOfInactivity(idle, timeout) && !g_skipsLock();
+            inactive = CameOfInactivity(idle, timeout) && !WindowsSkipsLock();
         }
     }
     const bool byHand =
@@ -40333,187 +39903,6 @@ void OnLockScreen(bool soft) {
     StartHold(inactive ? (soft ? L"inactive PC, not locked yet"
                                : L"inactive PC")
                        : L"locked by hand");
-}
-
-// When the PC is inactive, with a Require sign-in after of the mod's.
-bool InactiveDelayChosen() {
-    return g_whenInactive.load(std::memory_order_relaxed) &&
-           g_inactiveSignIn.load(std::memory_order_relaxed) != kWindowsDelay;
-}
-
-// The inactive PC's delay goes in, unless Windows wouldn't use it: once until
-// the next input, whatever comes of it.
-void StartInactiveDelay(DWORD idle) {
-    g_inactiveSpent = true;
-    if (!g_lockOnWake) {
-        ModLog(L"Inactive PC: \"Require sign-in\" is Never, and then Windows "
-               L"locks it without a sign-in delay");
-        return;
-    }
-    const DWORD delay = g_inactiveSignIn.load(std::memory_order_relaxed);
-    if (delay && g_domainForbids()) {
-        ModLog(L"Inactive PC: on a domain Windows gives a sign-in delay only "
-               L"with the AllowDomainDelayLock policy");
-        return;
-    }
-    if (g_skipsLock() || !SetDelay(delay)) {
-        return;  // a screen saver comes instead, or the value can't change
-    }
-    g_softLock = SoftLock::Waiting;
-    g_softLockInactive = true;
-    g_softLockDelay = delay;
-    g_softLockIdle = idle;
-    SetTimer(g_window, kInactiveTimer, g_inactiveWatch, nullptr);
-    ModLog(L"Inactive PC: Windows' sign-in delay %lu s for its lock screen",
-           delay);
-}
-
-// win32k's message comes once the display's timeout less 5 seconds has passed
-// without input, and winlogon reads the sign-in delay then: the timer fires 3
-// seconds before.
-void ScheduleInactive() {
-    if (g_stopping || g_softLock != SoftLock::None) {
-        return;  // a soft lock has timers of its own
-    }
-    KillTimer(g_window, kInactiveTimer);
-    DWORD timeout = 0;
-    if (!InactiveDelayChosen() || g_lockScreenUp || g_sessionLocked ||
-        !g_displayOn || !g_displayTimeout(&timeout) ||
-        timeout <= kLockLead + kDelayLead) {
-        return;  // the display never turns off, or too soon to be sure
-    }
-    const DWORD idle = g_idleTime();
-    const DWORD at = timeout - kLockLead - kDelayLead;
-    if (idle < at) {
-        g_inactiveSpent = false;
-        SetTimer(g_window, kInactiveTimer, at - idle, nullptr);
-    } else if (!g_inactiveSpent) {
-        if (idle + 500 < timeout - kLockLead) {
-            StartInactiveDelay(idle);
-        } else {
-            g_inactiveSpent = true;  // too late: winlogon may have read it
-        }
-    }
-}
-
-// The soft lock is over (its lock screen went, a real lock came, the session
-// was left, or the mod stops): Windows' own sign-in delay back.
-void EndSoftLock() {
-    if (g_softLock == SoftLock::None) {
-        return;
-    }
-    KillTimer(g_window, kSoftLockTimer);
-    KillTimer(g_window, kInactiveTimer);
-    g_softLock = SoftLock::None;
-    g_softLockWoke = false;
-    g_softLockInactive = false;
-    RestoreDelay();
-    ScheduleInactive();
-}
-
-// Between the inactive PC's delay going in and its lock screen.
-void WatchInactive() {
-    const DWORD idle = g_idleTime();
-    DWORD timeout = 0;
-    if (idle < g_softLockIdle) {
-        ModLog(L"Inactive PC: used again before Windows locked it");
-        EndSoftLock();
-    } else if (!g_displayTimeout(&timeout) || idle > timeout + kLockGrace) {
-        ModLog(L"Inactive PC: Windows didn't lock it (something kept the "
-               L"display on?)");
-        EndSoftLock();  // spent: nothing more until the next input
-    } else {
-        SetTimer(g_window, kInactiveTimer, g_inactiveWatch, nullptr);
-    }
-}
-
-void OnInactiveTimer() {
-    KillTimer(g_window, kInactiveTimer);
-    if (g_softLock == SoftLock::Waiting && g_softLockInactive) {
-        WatchInactive();
-    } else {
-        ScheduleInactive();
-    }
-}
-
-void StartSoftLock() {
-    if (g_softLock == SoftLock::Waiting && g_softLockInactive) {
-        EndSoftLock();  // the key press is input: the inactive PC's turn ends
-    }
-    if (g_softLock != SoftLock::None) {
-        return;  // under way
-    }
-    DWORD session = 0;
-    if (g_lockScreenUp || g_sessionLocked || !g_displayOn ||
-        !ProcessIdToSessionId(GetCurrentProcessId(), &session) ||
-        WTSGetActiveConsoleSessionId() != session) {
-        ModLog(L"Soft lock: not now (a lock screen is up, the display is off "
-               L"or the session isn't on the screen)");
-        return;
-    }
-    const DWORD delay = g_signInAfter.load(std::memory_order_relaxed);
-    if (!delay) {
-        ModLog(L"Soft lock: Every time, so a lock, as Win+L");
-        if (!g_lockWorkStation()) {
-            ModLog(L"Soft lock: the PC couldn't be locked (%lu)",
-                   GetLastError());
-        }
-        return;
-    }
-    if (!g_lockOnWake) {
-        ModLog(L"Soft lock: \"Require sign-in\" is Never, and then Windows "
-               L"shows no lock screen when the display turns off");
-        return;
-    }
-    if (g_domainForbids()) {
-        ModLog(L"Soft lock: on a domain Windows gives a sign-in delay only "
-               L"with the AllowDomainDelayLock policy");
-        return;
-    }
-    if (!SetDelay(delay)) {
-        return;
-    }
-    g_softLock = SoftLock::Waiting;
-    g_softLockInactive = false;
-    g_softLockDelay = delay;
-    SetTimer(g_window, kSoftLockTimer, g_softLockWait, nullptr);
-    ModLog(L"Soft lock: display off for Windows' lock screen, sign-in after "
-           L"%lu s",
-           delay);
-    g_turnOff(g_window);
-}
-
-// LogonUI's lock screen is up: the soft lock, if one was asked for, or the
-// inactive PC's.
-void OnSoftLockShown() {
-    if (g_softLock != SoftLock::Waiting) {
-        return;
-    }
-    g_softLock = SoftLock::Showing;
-    KillTimer(g_window, kInactiveTimer);
-    // Windows' delay stays until the lock screen goes: winlogon reads it
-    // again if the display goes off meanwhile. The timer is in case nothing
-    // says it went.
-    SetTimer(g_window, kSoftLockTimer, (g_softLockDelay + 60) * 1000, nullptr);
-    if (g_softLockInactive) {
-        ModLog(L"Inactive PC: the lock screen is up, sign-in after %lu s",
-               g_softLockDelay);
-        return;  // the display is on already
-    }
-    g_softLockWoke = true;
-    ModLog(L"Soft lock: the lock screen is up, display on");
-    g_wake();
-}
-
-void OnSoftLockTimer() {
-    KillTimer(g_window, kSoftLockTimer);
-    if (g_softLock == SoftLock::Waiting && !g_softLockInactive) {
-        ModLog(L"Soft lock: Windows showed no lock screen");
-        EndSoftLock();
-        g_wake();
-        return;
-    }
-    EndSoftLock();
 }
 
 // WNF_SHEL_LOCKSCREEN_ACTIVE changed, on a thread of ntdll's: on to the
@@ -40532,8 +39921,7 @@ LONG NTAPI OnLockScreenActive(ULONGLONG, ULONG, PVOID, PVOID context,
 using WnfCallback = LONG(NTAPI*)(ULONGLONG, ULONG, PVOID, PVOID, const VOID*,
                                  ULONG);
 
-PVOID SubscribeLockScreen(HWND window, DWORD* current) {
-    *current = 0;
+PVOID SubscribeLockScreen(HWND window) {
     using Subscribe = LONG(NTAPI*)(PVOID*, ULONGLONG, ULONG, WnfCallback,
                                    PVOID, PVOID, ULONG, ULONG);
     using Query = LONG(NTAPI*)(const ULONGLONG*, PVOID, const VOID*, ULONG*,
@@ -40553,8 +39941,6 @@ PVOID SubscribeLockScreen(HWND window, DWORD* current) {
     ULONG size = sizeof(value);
     if (query(&name, nullptr, nullptr, &stamp, &value, &size) < 0) {
         stamp = 0;
-    } else if (size >= sizeof(value)) {
-        *current = value;
     }
     PVOID subscription = nullptr;
     if (subscribe(&subscription, name, stamp, OnLockScreenActive, window,
@@ -40563,9 +39949,6 @@ PVOID SubscribeLockScreen(HWND window, DWORD* current) {
     }
     return subscription;
 }
-
-// The off-screen test's stand-in keeps a real lock screen out of its checks.
-PVOID (*g_subscribe)(HWND, DWORD*) = SubscribeLockScreen;
 
 void UnsubscribeLockScreen(PVOID subscription) {
     using Unsubscribe = LONG(NTAPI*)(PVOID);
@@ -40583,10 +39966,6 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
         case WM_WTSSESSION_CHANGE:
             if (wParam == WTS_SESSION_LOCK) {
                 g_sessionLocked = true;
-                if (g_softLock == SoftLock::Waiting && !g_softLockInactive) {
-                    g_wake();  // Windows locked at once
-                }
-                EndSoftLock();
                 OnLockScreen(false);
             } else if (wParam == WTS_SESSION_UNLOCK ||
                        wParam == WTS_SESSION_LOGOFF ||
@@ -40595,51 +39974,27 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
                 if (wParam == WTS_SESSION_UNLOCK) {
                     g_sessionLocked = false;
                 }
-                EndSoftLock();
                 StopHold();
-                ScheduleInactive();
             }
             return 0;
         case kLockScreenMessage:
-            g_lockScreenUp = wParam != 0;
             if (wParam) {
-                OnSoftLockShown();
                 OnLockScreen(!g_sessionLocked);
             } else {
-                EndSoftLock();
                 StopHold();  // swiped away, or unlocked
-                ScheduleInactive();
-            }
-            return 0;
-        case WM_HOTKEY:
-            if (wParam == kSoftLockHotkey) {
-                StartSoftLock();
             }
             return 0;
         case WM_POWERBROADCAST:
             if (wParam == PBT_POWERSETTINGCHANGE) {
                 const auto* setting =
                     reinterpret_cast<const POWERBROADCAST_SETTING*>(lParam);
-                DWORD value = 0;
-                if (setting && setting->DataLength >= sizeof(value)) {
-                    memcpy(&value, setting->Data, sizeof(value));
-                    if (IsEqualGUID(setting->PowerSetting, kDisplayState)) {
-                        g_displayOn = value != 0;  // 0 off, 1 on, 2 dimmed
-                        g_displayDimmed = value == 2;
-                        if (!g_displayOn) {
-                            StopHold();
-                        } else if (g_softLockWoke) {
-                            // On for the soft lock's lock screen: kept on as
-                            // after a lock by hand.
-                            g_softLockWoke = false;
-                            if (g_lockScreenUp) {
-                                OnLockScreen(true);
-                            }
-                        }
-                        ScheduleInactive();
-                    } else if (IsEqualGUID(setting->PowerSetting,
-                                           kLockOnWake)) {
-                        g_lockOnWake = value != 0;
+                if (setting && IsEqualGUID(setting->PowerSetting, kDisplayState) &&
+                    setting->DataLength >= sizeof(DWORD)) {
+                    DWORD state = 0;  // 0 off, 1 on, 2 dimmed
+                    memcpy(&state, setting->Data, sizeof(state));
+                    g_displayOn = state != 0;
+                    if (!g_displayOn) {
+                        StopHold();
                     }
                 }
             } else if (wParam == PBT_APMSUSPEND) {
@@ -40649,14 +40004,6 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
         case WM_TIMER:
             if (wParam == kTurnOffTimer) {
                 OnTurnOffTimer();
-                return 0;
-            }
-            if (wParam == kSoftLockTimer) {
-                OnSoftLockTimer();
-                return 0;
-            }
-            if (wParam == kInactiveTimer) {
-                OnInactiveTimer();
                 return 0;
             }
             break;
@@ -40704,14 +40051,7 @@ DWORD WINAPI ThreadProc(void*) {
     }
     // The current state comes at once.
     g_displayOn = true;
-    g_displayDimmed = false;
     g_sessionLocked = false;
-    g_lockOnWake = true;
-    g_softLock = SoftLock::None;
-    g_softLockWoke = false;
-    g_softLockInactive = false;
-    g_inactiveSpent = false;
-    g_stopping = false;
     HPOWERNOTIFY display =
         g_window ? RegisterPowerSettingNotification(
                        g_window, &kDisplayState, DEVICE_NOTIFY_WINDOW_HANDLE)
@@ -40720,38 +40060,14 @@ DWORD WINAPI ThreadProc(void*) {
         g_window ? RegisterSuspendResumeNotification(
                        g_window, DEVICE_NOTIFY_WINDOW_HANDLE)
                  : nullptr;
-    DWORD up = 0;
-    PVOID lockScreen = g_window ? g_subscribe(g_window, &up) : nullptr;
-    g_lockScreenUp = up != 0;
+    PVOID lockScreen = g_window ? SubscribeLockScreen(g_window) : nullptr;
     if (!lockScreen) {
         ModLog(L"Lock screen: no word of soft locks (WNF)");
     }
-    // An explorer.exe that ended during a soft lock left Windows' sign-in
-    // delay changed.
-    g_user = UserSid();
-    RestoreDelay();
-    const UINT hotkeyKey = g_hotkeyKey.load(std::memory_order_relaxed);
-    const bool hotkey =
-        g_window && hotkeyKey &&
-        RegisterHotKey(g_window, kSoftLockHotkey,
-                       g_hotkeyModifiers.load(std::memory_order_relaxed) |
-                           MOD_NOREPEAT,
-                       hotkeyKey);
-    if (hotkeyKey && !hotkey) {
-        ModLog(L"Soft lock: the hotkey couldn't be registered (%lu: another "
-               L"program has it?)",
-               GetLastError());
-    }
-    HPOWERNOTIFY lockOnWake =
-        g_window && (hotkey || InactiveDelayChosen())
-            ? RegisterPowerSettingNotification(g_window, &kLockOnWake,
-                                               DEVICE_NOTIFY_WINDOW_HANDLE)
-            : nullptr;
     const bool whenInactive = g_whenInactive.load(std::memory_order_relaxed);
     if (whenInactive) {
         TurnOnAutoLock();
     }
-    ScheduleInactive();
     ULONGLONG checked = GetTickCount64();
     for (;;) {
         const ULONGLONG since = GetTickCount64() - checked;
@@ -40768,26 +40084,14 @@ DWORD WINAPI ThreadProc(void*) {
             }
         } else if (result == WAIT_TIMEOUT) {
             TurnOnAutoLock();
-            ScheduleInactive();
             checked = GetTickCount64();
         } else {
             break;
         }
     }
-    g_stopping = true;
     // No callback after this.
     UnsubscribeLockScreen(lockScreen);
-    if (g_softLock == SoftLock::Waiting && !g_softLockInactive) {
-        g_wake();
-    }
-    EndSoftLock();
     StopHold();
-    if (lockOnWake) {
-        UnregisterPowerSettingNotification(lockOnWake);
-    }
-    if (hotkey) {
-        UnregisterHotKey(g_window, kSoftLockHotkey);
-    }
     if (suspend) {
         UnregisterSuspendResumeNotification(suspend);
     }
@@ -40810,30 +40114,6 @@ DWORD WINAPI ThreadProc(void*) {
     ReleaseMutex(mutex);
     CloseHandle(mutex);
     return 0;
-}
-
-// Windows' choices for Require sign-in after: Every time (0) or a delay
-// (winlogon allows 60 to 900 seconds); anything else is the fallback.
-DWORD ReadSignIn(PCWSTR name, DWORD fallback) {
-    PCWSTR text = Wh_GetStringSetting(name);
-    DWORD seconds = fallback;
-    if (text) {
-        const struct {
-            PCWSTR name;
-            DWORD seconds;
-        } choices[] = {{L"everyTime", 0},
-                       {L"1m", 60},
-                       {L"3m", 180},
-                       {L"5m", 300},
-                       {L"15m", 900}};
-        for (const auto& choice : choices) {
-            if (wcscmp(text, choice.name) == 0) {
-                seconds = choice.seconds;
-            }
-        }
-    }
-    Wh_FreeStringSetting(text);
-    return seconds;
 }
 
 void LoadSettings() {
@@ -40861,30 +40141,11 @@ void LoadSettings() {
     g_duration.store(minutes * 60000, std::memory_order_relaxed);
     g_logonUiLockScreen.store(Wh_GetIntSetting(L"lockScreen.useLogonUi") != 0,
                               std::memory_order_relaxed);
-    g_keepDimmedOn.store(
-        Wh_GetIntSetting(L"lockScreen.inactive.keepDimmedOn") != 0,
-        std::memory_order_relaxed);
-    PCWSTR hotkey = Wh_GetStringSetting(L"lockScreen.softLock.hotkey");
-    UINT modifiers = 0;
-    UINT key = 0;
-    if (!ParseHotkey(hotkey, &modifiers, &key)) {
-        ModLog(L"Soft lock: \"%s\" isn't a hotkey (for example Shift+Win+L)",
-               hotkey ? hotkey : L"");
-    }
-    Wh_FreeStringSetting(hotkey);
-    g_hotkeyModifiers.store(modifiers, std::memory_order_relaxed);
-    g_hotkeyKey.store(key, std::memory_order_relaxed);
-    g_signInAfter.store(ReadSignIn(L"lockScreen.softLock.signInAfter", 60),
-                        std::memory_order_relaxed);
-    g_inactiveSignIn.store(
-        ReadSignIn(L"lockScreen.inactive.signInAfter", kWindowsDelay),
-        std::memory_order_relaxed);
 }
 
 void Start() {
     if (!g_whenInactive.load(std::memory_order_relaxed) &&
-        !g_byHand.load(std::memory_order_relaxed) &&
-        !g_hotkeyKey.load(std::memory_order_relaxed)) {
+        !g_byHand.load(std::memory_order_relaxed)) {
         return;
     }
     g_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
