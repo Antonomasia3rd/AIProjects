@@ -8,6 +8,31 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.24
+
+- The user asked what Status of signed-in accounts was for now that the rows
+  can be changed. Since 0.8.21 it only emptied the Status source (and with
+  it Windows' passing messages, which replace the status), while Locked and
+  Signed in remotely from only, and Windows' own status text, ignored it. At
+  their word it is gone (userList.showStatus, g_showLogonStatusForAllLoggedIn):
+  the status is worked out whenever a line asks for it. Change the list of
+  users and Status style now describe the status.
+- They also asked to look for other obsolete features. Every setting group
+  was read: diagnostics.rowIdentityProbe ("Compare LogonUI's two copies of the
+  list") served only the rowReuse experiment removed in 0.8.23, so its
+  setting is gone and the comparison stays off. Still needed:
+  scale.discoverBuilds (Custom Scale keeps a list of known
+  Windows.UI.Xaml builds and discovers others), the experiments
+  repairCoalescing and refreshIntervalMs, compactRows (two lines fit in its
+  48 DIP), liveUpdates (the Older Windows style's snapshot). Left:
+  MigrateSettings-0.7.ps1 still maps 0.6 names to some 0.7 names that 0.8.21
+  removed (harmless); the reuse and row identity code, now off, is left for
+  a later cleanup.
+- Checked: builds with -Wall -Wextra (the two older MONITORINFO warnings) and
+  the editor's flags (none); xt23 31 passed; Windhawk's YAML parser reads the
+  settings.
+- Untested: on a real sign-in screen.
+
 ### 0.8.23
 
 - The user asked to finish the audit of the user list code (and to remove
