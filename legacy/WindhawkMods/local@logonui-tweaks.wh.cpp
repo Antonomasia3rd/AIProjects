@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.8
+// @version         0.8.9
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -23,7 +23,7 @@ says "not Windows behaviour", for extras Windows never had.
 
 ## What it does
 
-### Hardware button display of Windows 8.1
+### Hardware button display
 
 When a volume, brightness or media key or the rotation lock button is
 pressed, or airplane mode changes, the sign-in and lock screens show the
@@ -34,7 +34,9 @@ playing in the locked session. Windows 10 and 11 still react to these there
 but show nothing, and their code for this display is gone, so the mod draws it
 with 8.1's measures, colours, fonts, timing and dragging, and 8.1's border in
 high contrast. Windows 8's text and media controls layout and Windows 10's
-volume slider are choices.
+volume slider are choices. So is Windows 11's own display, which Windows 11
+shows only on the desktop: drawn after its markup and code, at the bottom
+centre, for the volume, brightness, airplane mode and the camera.
 
 ### Sign-in and lock screens
 
@@ -99,6 +101,16 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
 - Media controls layout: Windows 8 joins them to the volume, without 8.1's
   arrow and logo; its title starts 1 pixel and its album art 5 pixels
   further right.
+- Style, Windows 11: the measures, colours, place and slide of Windows 11's
+  own display (Windows.Internal.HardwareConfirmator.dll and its markup in
+  Windows.UI.PCShell.pri). Its icon mutes and unmutes, its slider mutes at
+  0 and unmutes above, and it slides away after the time Windows shows
+  notifications for, less 3 seconds, as on the desktop. Windows animates
+  the icons; the mod shows each step's still glyph. The background is the
+  colour Windows uses for that acrylic without transparency effects, and
+  the display is dark, as LogonUI is. Windows 11 has nothing for the
+  rotation lock and no media controls in this display, so neither does
+  this style.
 
 **Sign-in and lock screens**
 
@@ -166,12 +178,10 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   screen store Windows asks for it answers with an empty image, so the file
   is neither read nor decoded; Windows' picture is loaded after all if the
   video can't play and you chose the picture then, and when the mod is
-  turned off. LogonUI's screens that show its picture without the video,
-  such as the one asking for Ctrl+Alt+Delete, then show none. The mod
-  decodes the file itself, on the GPU where it can, a few frames ahead, and
-  shows each at its time; it opens it as soon as it loads in LogonUI, so it
-  is usually ready by the time the page shows; Until it plays sets what
-  shows before that, and if it can't play.
+  turned off. The mod decodes the file itself, on the GPU where it can, a
+  few frames ahead, and shows each at its time; it opens it as soon as it
+  loads in LogonUI, so it is usually ready by the time the page shows; Until
+  it plays sets what shows before that, and if it can't play.
   It shows on the sign-in and password screens and on LogonUI's own lock
   screen; the lock app draws its own picture, so with it the video appears
   as the password screen comes up. It is muted and loops without a seam,
@@ -318,8 +328,9 @@ Run on a real LogonUI: Windows 10 1511, 1809 and 22H2 (earlier versions) and
 Windows 11 25H2. The hardware button display with its media controls and
 media keys, Back, Switch user, Custom scale with sharp account pictures, the
 transitions, the touch keyboard, rows of bottom-right buttons and Print
-Screen were confirmed on a real lock screen; the rest of what 0.6.0 to 0.8.8
-added was checked outside LogonUI.
+Screen were confirmed on a real lock screen, and so was 0.8.8's live
+wallpaper; the rest of what 0.6.0 to 0.8.9 added was checked outside
+LogonUI.
 
 ## Good to know
 
@@ -333,6 +344,10 @@ added was checked outside LogonUI.
 
 ## Recent changes
 
+- 0.8.9: the hardware button display can be Windows 11's (Style): its
+  volume and brightness panels at the bottom centre, sliding up, with the
+  mute button and the slider, and its airplane mode and camera notices,
+  drawn after Windows 11's own markup and code.
 - 0.8.8: with a live wallpaper, LogonUI's own picture no longer shows
   through the video when another user is chosen (a quarter of it halfway
   through Windows' fade) or as LogonUI starts: with Until it plays set to
@@ -441,13 +456,25 @@ the mod's source in LogonUITweaksResources.
   - enabled: true
     $name: Show the display
     $description: >-
-      Windows 8.1's display for the volume, brightness and media keys, rotation
-      lock, airplane mode and the camera. Windows 10 and 11 show none there.
+      The display for the volume, brightness and media keys, rotation lock,
+      airplane mode and the camera, as Windows 8.1 showed it on the sign-in
+      and lock screens. Windows 10 and 11 show none there.
+  - style: windows81
+    $name: Style
+    $description: >-
+      Windows 8.1's display, which Windows 10 showed on the desktop too, at
+      the top left; or Windows 11's at the bottom centre, for the volume,
+      brightness, airplane mode and the camera, without media controls. The
+      options below are for 8.1's.
+    $options:
+    - windows81: Windows 8.1 and 10
+    - windows11: Windows 11
   - media: true
     $name: Media controls
     $description: >-
       The playing app's title, art and buttons with the volume, as in 8.1;
       shown while the user's session is locked (Windows 10 1809 or later).
+      The media keys go to the app with either style.
   - slider: windows81
     $name: Volume slider
     $description: >-
@@ -472,7 +499,7 @@ the mod's source in LogonUITweaksResources.
     $options:
     - windows81: Windows 8.1
     - windows8: Windows 8
-  $name: Hardware button display of Windows 8.1
+  $name: Hardware button display
 
 - signIn:
   - backButton: true
@@ -39656,6 +39683,8 @@ std::atomic<bool> g_windows10Slider{false};
 std::atomic<bool> g_windows8Text{false};
 // keyDisplay.mediaLayout
 std::atomic<bool> g_windows8Media{false};
+// keyDisplay.style: Windows 11's display instead of 8.1's.
+std::atomic<bool> g_windows11{false};
 // keyDisplay.media
 std::atomic<bool> g_mediaEnabled{false};
 std::atomic<HWND> g_window{nullptr};
@@ -39699,6 +39728,10 @@ struct Text {
     HMODULE writeModule = nullptr;
     winrt::com_ptr<ID2D1Factory> d2d;
     winrt::com_ptr<IDWriteFactory> write;
+    // Windows 11's display: the first installed of the families WinUI's
+    // SymbolThemeFontFamily and ContentControlThemeFontFamily name.
+    const wchar_t* iconFamily = L"Segoe MDL2 Assets";
+    const wchar_t* bodyFamily = L"Segoe UI";
 };
 
 struct Font {
@@ -39926,6 +39959,17 @@ struct State {
     int mediaPressed = -1;
     Tooltip tooltip;
     Camera camera;
+    // Windows 11's display: how far below its place the panel is (0 in
+    // place), and its slide there or away.
+    float slide = 0.0f;
+    float slideFrom = 0.0f;
+    float slideTo = 0.0f;
+    ULONGLONG slideStart = 0;
+    UINT slideTime = 0;
+    bool slidingOut = false;
+    // Its volume icon's button, which mutes and unmutes.
+    bool buttonHover = false;
+    bool buttonPressed = false;
 };
 
 UINT SystemDpi() {
@@ -40088,6 +40132,22 @@ void LoadText(Text& text) {
                                text.write.put_void())))) {
         text.d2d = nullptr;
         text.write = nullptr;
+        return;
+    }
+    winrt::com_ptr<IDWriteFontCollection> fonts;
+    const auto installed = [&](const wchar_t* family) {
+        UINT32 index = 0;
+        BOOL exists = FALSE;
+        return fonts && SUCCEEDED(fonts->FindFamilyName(family, &index, &exists)) &&
+               exists;
+    };
+    if (SUCCEEDED(text.write->GetSystemFontCollection(fonts.put(), FALSE))) {
+        if (installed(L"Segoe Fluent Icons")) {
+            text.iconFamily = L"Segoe Fluent Icons";
+        }
+        if (installed(L"Segoe UI Variable Text")) {
+            text.bodyFamily = L"Segoe UI Variable Text";
+        }
     }
 }
 
@@ -41096,7 +41156,483 @@ void DrawFrame(DWORD* pixels, const SIZE& size, const RECT& rect, int width,
          color);
 }
 
+// Windows 11's display (keyDisplay.style), from its own markup and code:
+// HWConfirmatorUI.ConfirmatorHostControl (the 79th XBF in
+// SystemResources\Windows.UI.PCShell\Windows.UI.PCShell.pri) and
+// Windows.Internal.HardwareConfirmator.dll 26100, which twinui's
+// CAudioFlyoutController shows on the desktop; LogonUI shows none.
+// - The panel: 129 to 280 pixels wide and 48 high, corner radius 8
+//   (OverlayCornerRadius), a 1-pixel SurfaceStrokeColorFlyout border (2 in
+//   high contrast) over AcrylicInAppFillColorDefault, drawn here in that
+//   acrylic's fallback colour, which Windows shows without transparency
+//   effects; a shadow (ThemeShadow at 32) in the 20 pixels its window keeps
+//   on either side (ConfirmatorShadowPadding) and the 13 below.
+// - Volume (padding 5,3,0,3): a 32-pixel button (corner radius 4, subtle
+//   hover and pressed fills) whose 16-pixel icon mutes and unmutes
+//   (VolumeIconButtonClicked), a 110-pixel slider with a 4-pixel rounded
+//   track and no thumb, which mutes at 0 and unmutes above it
+//   (VolumeConfirmatorViewModel::put_Volume), and the level in 14-pixel
+//   Segoe UI Variable Text (BodyTextBlockStyle), at least 40 wide.
+// - Brightness (padding 15,3,15,3): the 16-pixel icon, 14 apart, and the
+//   slider; no number.
+// - Airplane mode and the camera: a 16-pixel glyph, 14 apart, and the text on
+//   at most two lines, padding 15,13,15,13. Windows 11 has no panel for the
+//   rotation lock and no media controls in its display.
+// - Placed in the middle, 13 pixels above the bottom of the work area
+//   (HardwareConfirmatorHost::GetPositionRect; the primary monitor, whose
+//   work area is all of it in LogonUI). It slides up from below its window
+//   in 333 ms, cubic-bezier(0,0,0,1), and back down in 167 ms,
+//   cubic-bezier(1,0,1,1), at once with animations off
+//   (ConfirmatorHostControl::AnimateConfirmator: Offset.Y), once the time
+//   Windows shows notifications for, less 3 seconds, has passed
+//   (CAudioFlyoutController::StartTimer, _ComputeNotificationDuration).
+// Windows animates its icons (Lottie: QS_16_Volume, QS_17_Brightness); the
+// mod draws each state's still glyph in Segoe Fluent Icons (Segoe MDL2
+// Assets on Windows 10): muted, then 0, 1 to 32, 33 to 65 and 66 to 100
+// (UpdateLottieVolumeIconState). Windows 11 follows the system's light or
+// dark mode; LogonUI is dark, and so is the display.
+constexpr UINT_PTR kSlideTimer = 107;
+constexpr float kW11MinWidth = 129.0f;
+constexpr float kW11MaxWidth = 280.0f;
+constexpr float kW11Height = 48.0f;
+constexpr float kW11Radius = 8.0f;
+constexpr float kW11Side = 20.0f;
+constexpr float kW11Bottom = 13.0f;
+constexpr float kW11Button = 32.0f;
+constexpr float kW11ButtonRadius = 4.0f;
+constexpr float kW11Icon = 16.0f;
+constexpr float kW11Slider = 110.0f;
+constexpr float kW11Track = 4.0f;
+constexpr float kW11NumberWidth = 40.0f;
+constexpr float kW11IconGap = 14.0f;
+constexpr float kW11TextPadding = 15.0f;
+constexpr float kW11TextPixels = 14.0f;
+constexpr float kW11LineHeight = 20.0f;
+constexpr UINT kW11ShowTime = 333;
+constexpr UINT kW11HideTime = 167;
+constexpr wchar_t kW11VolumeGlyphs[] = {0xE74F, 0xE992, 0xE993, 0xE994,
+                                        0xE995};
+constexpr wchar_t kW11BrightnessGlyph = 0xE706;
+constexpr wchar_t kW11AirplaneGlyph = 0xE709;
+constexpr wchar_t kW11CameraOnGlyph = 0xE722;
+constexpr wchar_t kW11CameraOffGlyph = 0xE678;
+
+bool Windows11() {
+    return g_windows11.load(std::memory_order_relaxed);
+}
+
+// Windows 11's display has nothing for the rotation lock.
+bool ShownByWindows11(Panel panel) {
+    return panel != Panel::Rotation;
+}
+
+wchar_t VolumeGlyph(const State& state) {
+    if (state.muted) {
+        return kW11VolumeGlyphs[0];
+    }
+    return state.level <= 0   ? kW11VolumeGlyphs[1]
+           : state.level < 33 ? kW11VolumeGlyphs[2]
+           : state.level < 66 ? kW11VolumeGlyphs[3]
+                              : kW11VolumeGlyphs[4];
+}
+
+// Where everything is, in the window's pixels, the slide included.
+struct Layout11 {
+    SIZE window = {};
+    float scale = 1.0f;
+    D2D1_RECT_F panel = {};
+    D2D1_RECT_F button = {};  // the volume icon's; empty for the others
+    D2D1_RECT_F icon = {};
+    D2D1_RECT_F track = {};   // empty without a slider
+    D2D1_RECT_F slider = {};  // where the slider takes the pointer
+    D2D1_RECT_F label = {};   // the volume level or the text
+    std::wstring glyph;
+    std::wstring caption;
+    bool wrap = false;        // the text, onto two lines at most
+};
+
+winrt::com_ptr<IDWriteTextFormat> Windows11Format(const Text* text, bool icon,
+                                                  float pixels, bool wrap,
+                                                  bool rightToLeft) {
+    winrt::com_ptr<IDWriteTextFormat> format;
+    if (!text || !text->write ||
+        FAILED(text->write->CreateTextFormat(
+            icon ? text->iconFamily : text->bodyFamily, nullptr,
+            DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, pixels, L"", format.put()))) {
+        return nullptr;
+    }
+    format->SetTextAlignment(wrap ? DWRITE_TEXT_ALIGNMENT_LEADING
+                                  : DWRITE_TEXT_ALIGNMENT_CENTER);
+    format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    format->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP
+                                 : DWRITE_WORD_WRAPPING_NO_WRAP);
+    format->SetReadingDirection(rightToLeft
+                                    ? DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+                                    : DWRITE_READING_DIRECTION_LEFT_TO_RIGHT);
+    if (!icon) {
+        format->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM,
+                               kW11LineHeight * pixels / kW11TextPixels,
+                               0.8f * kW11LineHeight * pixels / kW11TextPixels);
+    }
+    return format;
+}
+
+// The text's width and height in DIPs, wrapped within the widest the panel
+// allows.
+D2D1_SIZE_F MeasureWindows11Text(const Text* text, const std::wstring& label,
+                                 float maxWidth) {
+    const auto format =
+        Windows11Format(text, false, kW11TextPixels, true, false);
+    winrt::com_ptr<IDWriteTextLayout> layout;
+    DWRITE_TEXT_METRICS metrics{};
+    if (!format ||
+        FAILED(text->write->CreateTextLayout(
+            label.c_str(), static_cast<UINT32>(label.size()), format.get(),
+            maxWidth, 2.0f * kW11LineHeight, layout.put())) ||
+        FAILED(layout->GetMetrics(&metrics))) {
+        return {std::min(maxWidth, 7.0f * static_cast<float>(label.size())),
+                kW11LineHeight};
+    }
+    return {std::ceil(metrics.width),
+            std::min(2.0f * kW11LineHeight, std::ceil(metrics.height))};
+}
+
+Layout11 LayoutWindows11(const State& state) {
+    Layout11 l;
+    l.scale = static_cast<float>(SystemDpi()) / 96.0f;
+    // In DIPs, from the panel's top left, left to right.
+    float width = 0.0f;
+    D2D1_RECT_F button = {}, icon = {}, track = {}, slider = {}, label = {};
+    if (state.panel == Panel::Volume) {
+        // The row (button 32, slider 40 + 1, text 20 + 2) is 41 high in the
+        // 40 inside the border and padding, so it starts half a pixel up.
+        button = {6.0f, 8.0f, 6.0f + kW11Button, 8.0f + kW11Button};
+        icon = {button.left + 8.0f, 15.5f, button.left + 8.0f + kW11Icon,
+                15.5f + kW11Icon};
+        const float left = button.right + 5.0f;
+        track = {left, 21.5f, left + kW11Slider, 21.5f + kW11Track};
+        slider = {left, 0.0f, left + kW11Slider, kW11Height};
+        label = {left + kW11Slider, 13.0f,
+                 left + kW11Slider + kW11NumberWidth, 33.0f};
+        width = label.right + 1.0f;
+        l.glyph.assign(1, VolumeGlyph(state));
+        l.caption = std::to_wstring(std::clamp(state.level, 0, 100));
+    } else if (state.panel == Panel::Brightness) {
+        icon = {16.0f, 16.0f, 16.0f + kW11Icon, 16.0f + kW11Icon};
+        const float left = icon.right + kW11IconGap;
+        track = {left, 21.5f, left + kW11Slider, 21.5f + kW11Track};
+        slider = {left, 0.0f, left + kW11Slider, kW11Height};
+        width = track.right + kW11TextPadding + 1.0f;
+        l.glyph.assign(1, kW11BrightnessGlyph);
+    } else {
+        icon = {16.0f, 16.0f, 16.0f + kW11Icon, 16.0f + kW11Icon};
+        const float left = icon.right + kW11IconGap;
+        const float room = kW11MaxWidth - left - kW11TextPadding - 1.0f;
+        const D2D1_SIZE_F text =
+            MeasureWindows11Text(state.text, state.message, room);
+        label = {left, (kW11Height - text.height) / 2.0f, left + room,
+                 (kW11Height + text.height) / 2.0f};
+        width = left + text.width + kW11TextPadding + 1.0f;
+        l.wrap = true;
+        l.caption = state.message;
+        l.glyph.assign(1, state.panel == Panel::Airplane ? kW11AirplaneGlyph
+                          : state.camera.shown            ? kW11CameraOnGlyph
+                                                          : kW11CameraOffGlyph);
+    }
+    width = std::clamp(width, kW11MinWidth, kW11MaxWidth);
+    // FlowDirection RightToLeft mirrors the row.
+    const auto place = [&](D2D1_RECT_F r) {
+        if (state.rightToLeft && r.right > r.left) {
+            r = {width - r.right, r.top, width - r.left, r.bottom};
+        }
+        const float s = l.scale;
+        const float x = kW11Side * s;
+        const float y = state.slide;
+        return D2D1_RECT_F{x + r.left * s, y + r.top * s, x + r.right * s,
+                           y + r.bottom * s};
+    };
+    l.panel = place({0.0f, 0.0f, width, kW11Height});
+    if (state.panel == Panel::Volume) {
+        l.button = place(button);
+    }
+    l.icon = place(icon);
+    if (track.right > track.left) {
+        l.track = place(track);
+        l.slider = place(slider);
+    }
+    if (label.right > label.left) {
+        l.label = place(label);
+    }
+    l.window = {static_cast<LONG>(std::lround((width + 2.0f * kW11Side) *
+                                              l.scale)),
+                static_cast<LONG>(std::lround((kW11Height + kW11Bottom) *
+                                              l.scale))};
+    return l;
+}
+
+D2D1_COLOR_F Argb(DWORD argb) {
+    return {static_cast<float>(argb >> 16 & 0xFF) / 255.0f,
+            static_cast<float>(argb >> 8 & 0xFF) / 255.0f,
+            static_cast<float>(argb & 0xFF) / 255.0f,
+            static_cast<float>(argb >> 24) / 255.0f};
+}
+
+D2D1_COLOR_F SystemColor(int index) {
+    const COLORREF color = GetSysColor(index);
+    return {GetRValue(color) / 255.0f, GetGValue(color) / 255.0f,
+            GetBValue(color) / 255.0f, 1.0f};
+}
+
+// WinUI's Dark theme resources, and the high contrast ones of its markup.
+struct Colors11 {
+    D2D1_COLOR_F panel, border, text, track, value, button, buttonHover,
+        buttonPressed, iconHover, iconPressed;
+    float border_ = 1.0f;
+};
+
+Colors11 Windows11Colors() {
+    Colors11 c{};
+    if (g_isHighContrast()) {
+        c.panel = SystemColor(COLOR_WINDOW);
+        c.border = SystemColor(COLOR_WINDOWTEXT);
+        c.text = SystemColor(COLOR_WINDOWTEXT);
+        c.track = SystemColor(COLOR_BTNTEXT);
+        c.value = SystemColor(COLOR_HIGHLIGHT);
+        c.button = SystemColor(COLOR_BTNFACE);
+        c.buttonHover = SystemColor(COLOR_HIGHLIGHTTEXT);
+        c.buttonPressed = SystemColor(COLOR_WINDOW);
+        c.iconHover = SystemColor(COLOR_HIGHLIGHT);
+        c.iconPressed = SystemColor(COLOR_HIGHLIGHT);
+        c.border_ = 2.0f;
+        return c;
+    }
+    // AcrylicInAppFillColorDefault's fallback; SurfaceStrokeColorFlyout;
+    // TextFillColorPrimary; ControlStrongFillColorDefault for the track;
+    // AccentFillColorDefault (the accent's second lighter shade) for the
+    // level; SubtleFillColorTransparent, Secondary and Tertiary for the
+    // button; TextFillColorSecondary while it is pressed.
+    c.panel = Argb(0xFF2C2C2C);
+    c.border = Argb(0x33000000);
+    c.text = Argb(0xFFFFFFFF);
+    c.track = Argb(0x8BFFFFFF);
+    const DWORD accent = ImmersiveColor(L"SystemAccentLight2", 0xFFFFC24C);
+    c.value = {static_cast<float>(accent & 0xFF) / 255.0f,
+               static_cast<float>(accent >> 8 & 0xFF) / 255.0f,
+               static_cast<float>(accent >> 16 & 0xFF) / 255.0f, 1.0f};
+    c.button = Argb(0x00FFFFFF);
+    c.buttonHover = Argb(0x0FFFFFFF);
+    c.buttonPressed = Argb(0x0AFFFFFF);
+    c.iconHover = c.text;
+    c.iconPressed = Argb(0xC5FFFFFF);
+    return c;
+}
+
+bool RenderWindows11(const State& state, const Layout11& l, HDC dc) {
+    const Text* text = state.text;
+    if (!text || !text->d2d || !text->write) {
+        return false;
+    }
+    D2D1_RENDER_TARGET_PROPERTIES properties{};
+    properties.type = D2D1_RENDER_TARGET_TYPE_SOFTWARE;
+    properties.pixelFormat = {DXGI_FORMAT_B8G8R8A8_UNORM,
+                              D2D1_ALPHA_MODE_PREMULTIPLIED};
+    properties.dpiX = 96.0f;
+    properties.dpiY = 96.0f;
+    winrt::com_ptr<ID2D1DCRenderTarget> target;
+    winrt::com_ptr<ID2D1SolidColorBrush> brush;
+    const RECT bounds = {0, 0, l.window.cx, l.window.cy};
+    const D2D1_COLOR_F clear = {0.0f, 0.0f, 0.0f, 0.0f};
+    if (FAILED(text->d2d->CreateDCRenderTarget(&properties, target.put())) ||
+        FAILED(target->BindDC(dc, &bounds)) ||
+        FAILED(target->CreateSolidColorBrush(&clear, nullptr, brush.put()))) {
+        return false;
+    }
+    const float s = l.scale;
+    const Colors11 colors = Windows11Colors();
+    const auto fill = [&](const D2D1_RECT_F& rect, float radius,
+                          const D2D1_COLOR_F& color) {
+        if (color.a <= 0.0f || rect.right <= rect.left) {
+            return;
+        }
+        brush->SetColor(&color);
+        const D2D1_ROUNDED_RECT rounded = {rect, radius, radius};
+        target->FillRoundedRectangle(&rounded, brush.get());
+    };
+    target->BeginDraw();
+    target->Clear(&clear);
+    target->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    // The shadow: a dark edge fading out over 10 pixels, a little lower.
+    for (int k = 10; k >= 1; --k) {
+        const float grow = static_cast<float>(k) * s;
+        D2D1_RECT_F around = l.panel;
+        around.left -= grow;
+        around.right += grow;
+        around.top -= grow - 2.0f * s;
+        around.bottom += grow + 2.0f * s;
+        fill(around, kW11Radius * s + grow, {0.0f, 0.0f, 0.0f, 0.024f});
+    }
+    fill(l.panel, kW11Radius * s, colors.panel);
+    {
+        const float half = colors.border_ * s / 2.0f;
+        const D2D1_RECT_F edge = {l.panel.left + half, l.panel.top + half,
+                                  l.panel.right - half, l.panel.bottom - half};
+        brush->SetColor(&colors.border);
+        const D2D1_ROUNDED_RECT rounded = {edge, kW11Radius * s - half,
+                                           kW11Radius * s - half};
+        target->DrawRoundedRectangle(&rounded, brush.get(),
+                                     colors.border_ * s);
+    }
+    D2D1_COLOR_F iconColor = colors.text;
+    if (l.button.right > l.button.left) {
+        fill(l.button, kW11ButtonRadius * s,
+             state.buttonPressed ? colors.buttonPressed
+             : state.buttonHover ? colors.buttonHover
+                                 : colors.button);
+        iconColor = state.buttonPressed ? colors.iconPressed
+                    : state.buttonHover ? colors.iconHover
+                                        : colors.text;
+    }
+    const auto draw = [&](const std::wstring& label, const D2D1_RECT_F& box,
+                          bool icon, const D2D1_COLOR_F& color) {
+        const auto format =
+            Windows11Format(text, icon, (icon ? kW11Icon : kW11TextPixels) * s,
+                            !icon && l.wrap, state.rightToLeft);
+        if (!format || label.empty()) {
+            return;
+        }
+        brush->SetColor(&color);
+        target->DrawTextW(label.c_str(), static_cast<UINT32>(label.size()),
+                          format.get(), &box, brush.get(),
+                          D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    };
+    draw(l.glyph, l.icon, true, iconColor);
+    if (l.track.right > l.track.left) {
+        fill(l.track, kW11Track * s / 2.0f, colors.track);
+        const int level = state.panel == Panel::Brightness ? state.brightness
+                                                           : state.level;
+        const float filled = (l.track.right - l.track.left) *
+                             static_cast<float>(std::clamp(level, 0, 100)) /
+                             100.0f;
+        D2D1_RECT_F value = l.track;
+        if (state.rightToLeft) {
+            value.left = value.right - filled;
+        } else {
+            value.right = value.left + filled;
+        }
+        fill(value, kW11Track * s / 2.0f, colors.value);
+    }
+    if (l.label.right > l.label.left) {
+        draw(l.caption, l.label, false, colors.text);
+    }
+    return SUCCEEDED(target->EndDraw());
+}
+
+void PaintWindows11(HWND window, const State& state) {
+    const Layout11 layout = LayoutWindows11(state);
+    const SIZE size = layout.window;
+    DWORD* pixels = nullptr;
+    const HDC screen = GetDC(nullptr);
+    const HDC dc = CreateCompatibleDC(screen);
+    const HBITMAP bitmap = dc ? CreatePixels(dc, size, &pixels) : nullptr;
+    if (bitmap) {
+        const HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
+        if (RenderWindows11(state, layout, dc)) {
+            GdiFlush();
+            POINT source{};
+            SIZE windowSize = size;
+            BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+            UpdateLayeredWindow(window, screen, nullptr, &windowSize, dc,
+                                &source, 0, &blend, ULW_ALPHA);
+        }
+        SelectObject(dc, oldBitmap);
+        DeleteObject(bitmap);
+    }
+    if (dc) {
+        DeleteDC(dc);
+    }
+    ReleaseDC(nullptr, screen);
+}
+
+void PlaceWindows11(HWND window, const State& state) {
+    const Layout11 layout = LayoutWindows11(state);
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    RECT work = {0, 0, GetSystemMetrics(SM_CXSCREEN),
+                 GetSystemMetrics(SM_CYSCREEN)};
+    if (GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY),
+                        &monitor)) {
+        work = monitor.rcWork;
+    }
+    SetWindowPos(window, HWND_TOPMOST,
+                 work.left + (work.right - work.left - layout.window.cx) / 2,
+                 work.bottom - layout.window.cy, layout.window.cx,
+                 layout.window.cy, SWP_NOACTIVATE);
+}
+
+// The y of a cubic Bézier easing at the time t (its x), as Windows'
+// CubicBezierEasingFunction: x found by halving, both from 0 to 1.
+float CubicBezier(float x1, float y1, float x2, float y2, float t) {
+    float low = 0.0f;
+    float high = 1.0f;
+    float u = t;
+    for (int i = 0; i < 32; ++i) {
+        u = (low + high) / 2.0f;
+        const float x = 3.0f * (1.0f - u) * (1.0f - u) * u * x1 +
+                        3.0f * (1.0f - u) * u * u * x2 + u * u * u;
+        (x < t ? low : high) = u;
+    }
+    return 3.0f * (1.0f - u) * (1.0f - u) * u * y1 +
+           3.0f * (1.0f - u) * u * u * y2 + u * u * u;
+}
+
+// UISettings.AnimationsEnabled, which AnimateConfirmator asks.
+bool AnimationsEnabled() {
+    BOOL enabled = TRUE;
+    return !SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0) ||
+           enabled;
+}
+
+void Paint(HWND window, const State& state);
+void Hide(HWND window, State& state);
+
+void StepSlide(HWND window, State& state) {
+    const ULONGLONG elapsed = GetTickCount64() - state.slideStart;
+    const float t = state.slideTime ? std::min(1.0f, static_cast<float>(elapsed) /
+                                                         state.slideTime)
+                                    : 1.0f;
+    const float eased = state.slidingOut ? CubicBezier(1.0f, 0.0f, 1.0f, 1.0f, t)
+                                         : CubicBezier(0.0f, 0.0f, 0.0f, 1.0f, t);
+    state.slide = state.slideFrom + (state.slideTo - state.slideFrom) * eased;
+    if (t >= 1.0f) {
+        KillTimer(window, kSlideTimer);
+        if (state.slidingOut) {
+            Hide(window, state);
+            return;
+        }
+    }
+    Paint(window, state);
+}
+
+// Up from below its window, or back down and away.
+void StartSlide(HWND window, State& state, bool out) {
+    const float hidden = static_cast<float>(LayoutWindows11(state).window.cy);
+    state.slidingOut = out;
+    state.slideFrom = out ? state.slide : hidden;
+    state.slideTo = out ? hidden : 0.0f;
+    state.slideStart = GetTickCount64();
+    state.slideTime = !AnimationsEnabled() ? 0 : out ? kW11HideTime : kW11ShowTime;
+    state.slide = state.slideFrom;
+    SetTimer(window, kSlideTimer, 10, nullptr);
+    StepSlide(window, state);
+}
+
 void Paint(HWND window, const State& state) {
+    if (Windows11()) {
+        PaintWindows11(window, state);
+        return;
+    }
     SIZE size = PanelSize(state);
     if (size.cx <= 0 || size.cy <= 0) {
         return;
@@ -41557,15 +42093,20 @@ UINT ActiveTime(bool media = false) {
 UINT DismissTime(HWND window) {
     const auto* state =
         reinterpret_cast<const State*>(GetWindowLongPtrW(window, GWLP_USERDATA));
-    return ActiveTime(state && state->panel == Panel::Volume &&
+    return ActiveTime(!Windows11() && state && state->panel == Panel::Volume &&
                       state->mediaVisible);
 }
 
 void Hide(HWND window, State& state) {
     KillTimer(window, kDismissTimer);
     KillTimer(window, kFadeTimer);
+    KillTimer(window, kSlideTimer);
     KillTimer(window, kRefreshTimer);
     KillTimer(window, kTooltipShowTimer);
+    state.slide = 0.0f;
+    state.slidingOut = false;
+    state.buttonHover = false;
+    state.buttonPressed = false;
     HideTooltip(window, state, false);
     state.tooltip.target = -1;
     ShowWindow(window, SW_HIDE);
@@ -41595,6 +42136,10 @@ void EndDrag(State& state) {
 }
 
 void Place(HWND window, const State& state) {
+    if (Windows11()) {
+        PlaceWindows11(window, state);
+        return;
+    }
     const SIZE size = PanelSize(state);
     const int x = state.rightToLeft
                       ? GetSystemMetrics(SM_CXSCREEN) - Scale(50) - size.cx
@@ -41603,8 +42148,37 @@ void Place(HWND window, const State& state) {
                  SWP_NOACTIVATE);
 }
 
+// Windows 11's: the panel slides up when it wasn't showing (from below,
+// again, if it was on its way down), and stays for the same time.
+void ShowPanelWindows11(HWND window, State& state) {
+    if (!ShownByWindows11(state.panel)) {
+        return;
+    }
+    KillTimer(window, kTooltipShowTimer);
+    HideTooltip(window, state, false);
+    state.tooltip.target = -1;
+    const bool showing = IsWindowVisible(window) && !state.slidingOut;
+    PlaceWindows11(window, state);
+    if (showing) {
+        Paint(window, state);
+    } else {
+        StartSlide(window, state, false);
+    }
+    ShowWindow(window, SW_SHOWNA);
+    SetTimer(window, kDismissTimer, DismissTime(window), nullptr);
+    if (state.panel == Panel::Volume) {
+        SetTimer(window, kRefreshTimer, 30, nullptr);
+    } else {
+        KillTimer(window, kRefreshTimer);
+    }
+}
+
 // Shows the panel in state.panel, in place of the one shown before.
 void ShowPanel(HWND window, State& state) {
+    if (Windows11()) {
+        ShowPanelWindows11(window, state);
+        return;
+    }
     state.alpha = 255;
     KillTimer(window, kFadeTimer);
     if (state.panel != Panel::Volume) {
@@ -41853,6 +42427,9 @@ void OnCameraTimer(HWND window, State& state) {
 }
 
 void ShowRotation(HWND window, State& state) {
+    if (Windows11() && !ShownByWindows11(Panel::Rotation)) {
+        return;  // Windows 11 has no panel for it
+    }
     AR_STATE rotation = AR_ENABLED;
     if (!g_getAutoRotationState || !g_getAutoRotationState(&rotation) ||
         (rotation != AR_ENABLED && rotation != AR_DISABLED)) {
@@ -41926,6 +42503,122 @@ bool SliderEnabled(const State& state) {
              g_windows10Slider.load(std::memory_order_relaxed)));
 }
 
+// Windows 11's display under the pointer: 1 the volume icon's button, 2 the
+// slider, 0 neither.
+int HitWindows11(const State& state, POINT point) {
+    const Layout11 layout = LayoutWindows11(state);
+    const auto inside = [&](const D2D1_RECT_F& rect) {
+        return rect.right > rect.left && point.x >= rect.left &&
+               point.x < rect.right && point.y >= rect.top &&
+               point.y < rect.bottom;
+    };
+    return inside(layout.button) ? 1 : inside(layout.slider) ? 2 : 0;
+}
+
+// The slider at the pointer: VolumeConfirmatorViewModel::put_Volume sets a
+// new level, muting at 0 and unmuting above it; the brightness as on 8.1's.
+// Right to left it grows to the left.
+void DragWindows11(HWND window, State& state, int x) {
+    const Layout11 layout = LayoutWindows11(state);
+    float level = (static_cast<float>(x) - layout.track.left) /
+                  std::max(1.0f, layout.track.right - layout.track.left);
+    if (state.rightToLeft) {
+        level = 1.0f - level;
+    }
+    const int value =
+        static_cast<int>(std::clamp(level, 0.0f, 1.0f) * 100.0f + 0.5f);
+    if (state.panel == Panel::Brightness) {
+        if (value != state.brightness) {
+            state.brightness = value;
+            SetBrightness(state, value);
+        }
+        Paint(window, state);
+        return;
+    }
+    if (!Refresh(state)) {
+        return;
+    }
+    if (value != state.level) {
+        if (value == 0) {
+            state.volume->SetMute(TRUE, nullptr);
+        } else if (state.muted) {
+            state.volume->SetMute(FALSE, nullptr);
+        }
+        state.volume->SetMasterVolumeLevelScalar(
+            static_cast<float>(value) / 100.0f, nullptr);
+        Refresh(state);
+    }
+    Paint(window, state);
+}
+
+// The pointer on Windows 11's display: the button acts when let go on it;
+// each use keeps the display up for the whole time again
+// (CAudioFlyoutController::OnControlInteractedWith). No tooltips.
+LRESULT MouseWindows11(HWND window, State& state, UINT message,
+                       LPARAM lParam) {
+    const POINT point = {static_cast<short>(LOWORD(lParam)),
+                         static_cast<short>(HIWORD(lParam))};
+    switch (message) {
+        case WM_LBUTTONDOWN: {
+            const int hit = HitWindows11(state, point);
+            if (hit == 1) {
+                state.buttonPressed = true;
+                SetCapture(window);
+                Paint(window, state);
+            } else if (hit == 2) {
+                state.dragging = true;
+                SetCapture(window);
+                DragWindows11(window, state, point.x);
+            }
+            return 0;
+        }
+        case WM_MOUSEMOVE: {
+            if (state.dragging) {
+                DragWindows11(window, state, point.x);
+            } else {
+                const bool hover = HitWindows11(state, point) == 1;
+                if (hover != state.buttonHover) {
+                    state.buttonHover = hover;
+                    Paint(window, state);
+                }
+            }
+            TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE, window, 0};
+            TrackMouseEvent(&track);
+            return 0;
+        }
+        case WM_MOUSELEAVE:
+            if (state.buttonHover) {
+                state.buttonHover = false;
+                Paint(window, state);
+            }
+            return 0;
+        case WM_LBUTTONUP:
+        case WM_CAPTURECHANGED:
+            if (state.buttonPressed) {
+                state.buttonPressed = false;
+                if (message == WM_LBUTTONUP) {
+                    ReleaseCapture();
+                    if (HitWindows11(state, point) == 1 && Refresh(state)) {
+                        state.volume->SetMute(state.muted ? FALSE : TRUE,
+                                              nullptr);
+                        Refresh(state);
+                    }
+                }
+                SetTimer(window, kDismissTimer, DismissTime(window), nullptr);
+                Paint(window, state);
+            } else if (state.dragging) {
+                state.dragging = false;
+                if (message == WM_LBUTTONUP) {
+                    ReleaseCapture();
+                }
+                SetTimer(window, kDismissTimer, DismissTime(window), nullptr);
+                Paint(window, state);
+            }
+            return 0;
+    }
+    return 0;
+}
+
 LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
                             LPARAM lParam) {
     auto* state =
@@ -41950,7 +42643,13 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
                 if (state->mediaVisible) {
                     SendMediaCommand(state->media, static_cast<LONG>(command));
                 }
-                Show(window, *state);
+                if (!Windows11()) {
+                    Show(window, *state);
+                } else if (!IsWindowVisible(window)) {
+                    // Windows 11 shows nothing for them.
+                    CloseMedia(state->media);
+                    state->mediaVisible = false;
+                }
             }
         }
         return 0;
@@ -41980,6 +42679,17 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
             return 0;
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;
+        case WM_LBUTTONDOWN:
+        case WM_MOUSEMOVE:
+        case WM_MOUSELEAVE:
+        case WM_LBUTTONUP:
+        case WM_CAPTURECHANGED:
+            if (Windows11()) {
+                return MouseWindows11(window, *state, message, lParam);
+            }
+            break;
+    }
+    switch (message) {
         case WM_LBUTTONDOWN: {
             const RECT slider = SliderRect(*state);
             const POINT point = {static_cast<short>(LOWORD(lParam)),
@@ -42110,7 +42820,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
                     state->tooltip.target = -1;
                 }
                 if (level != state->level || muted != state->muted) {
-                    if (state->muted) {
+                    // Windows 11's slider mutes at 0 and goes on.
+                    if (state->muted && !Windows11()) {
                         CancelDrag(window, *state);
                     }
                     Paint(window, *state);
@@ -42127,11 +42838,18 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
             } else if (wParam == kCameraTimer) {
                 OnCameraTimer(window, *state);
             } else if (wParam == kDismissTimer) {
-                if (!state->dragging && !PointerInside(window)) {
+                if (!state->dragging && !state->buttonPressed &&
+                    !PointerInside(window)) {
                     KillTimer(window, kDismissTimer);
-                    state->fadeStart = GetTickCount64();
-                    SetTimer(window, kFadeTimer, kFadeStep, nullptr);
+                    if (Windows11()) {
+                        StartSlide(window, *state, true);
+                    } else {
+                        state->fadeStart = GetTickCount64();
+                        SetTimer(window, kFadeTimer, kFadeStep, nullptr);
+                    }
                 }
+            } else if (wParam == kSlideTimer) {
+                StepSlide(window, *state);
             } else if (wParam == kFadeTimer) {
                 const ULONGLONG steps =
                     (GetTickCount64() - state->fadeStart) / kFadeStep;
@@ -43164,6 +43882,11 @@ BOOL Wh_ModInit() {
         std::memory_order_relaxed);
     Wh_FreeStringSetting(volumeTextSetting);
     VolumeOsd::g_windows8Media.store(windows8Media, std::memory_order_relaxed);
+    PCWSTR keyDisplayStyle = Wh_GetStringSetting(L"keyDisplay.style");
+    VolumeOsd::g_windows11.store(
+        keyDisplayStyle && wcscmp(keyDisplayStyle, L"windows11") == 0,
+        std::memory_order_relaxed);
+    Wh_FreeStringSetting(keyDisplayStyle);
     ModLog(L"Init");
 
     g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
