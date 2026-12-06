@@ -8,6 +8,50 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.22
+
+- The user found Status style still vague: Windows 11's LogonUI is Windows
+  10's, styled anew. They asked for an audit of the rest of the user list
+  code.
+- From Windows' code (26200): credprovhost.dll has older Windows' words,
+  "Signed in", "Signed in remotely from %s" and "Locked"
+  (CLogonStatusHelper::GetLogonStatusString). s_CreatePropStoreFromAccount
+  sets PKEY_Identity_LogonStatusString to "Signed in" or the remote text
+  (s_GetLogonStatusString(false, PKEY_LOGON_ClientName)) for an account whose
+  PKEY_LOGON_Status is 0 or 4; s_CreatePropStoreFromFullNameAndSid sets
+  "Locked" under a flag. In Windows.UI.Logon, UserViewModel.LogonStatus is
+  that string and IsLogonStatusVisible is "the string isn't empty". The mod's
+  log on the user's PC: the locked account has IsLoggedIn 1, visible 1,
+  "Locked". So both styles show the same words; Older Windows works them out
+  from WTS, Windows 10 and 11 takes Windows' own. The option is now "Windows
+  10 and 11" (value windows11 kept) and the description says so; the log
+  names it "Windows 10 and 11 UserViewModel".
+- The audit (notes in the session's user-list-audit.md): a refresh only
+  makes sure the root has its LayoutUpdated registration; the rows are
+  repaired inside LayoutUpdated, once for each repair generation that WTS
+  events and others mark. Fixed:
+  - A rendezvous request's completion wasn't tied to it: one that timed out
+    could finish later and its signal be taken by the next request, which
+    then stopped waiting and removed its hooks before running. Completion
+    now carries the request's cookie (g_uiRendezvousDone).
+  - A refresh that timed out was dropped; it is now tried again three
+    times, 500 ms apart, and so is the first hot-attach.
+  - After a session event the repair waited for the next layout pass, which
+    a still sign-in screen may not have soon; the refresh now calls
+    InvalidateArrange on the root.
+  - Safety refresh's timer and a transient writer process ending ran the
+    refresh without a new repair generation: they repaired nothing. Every
+    regular refresh now marks one.
+  - Seen, not changed: rows found by text, work done twice per row, the
+    non-layout path unreachable since 0.8.21, the account's first session
+    taken when it has two, the two styles differing in liveness with live
+    updates off. The transient bridge, pending sessions, the reparenting and
+    cleanup code weren't read closely.
+- Checked: builds with -Wall -Wextra (the two older MONITORINFO warnings) and
+  the editor's flags (none). The rendezvous and refresh changes have no
+  off-screen test: they need LogonUI's XAML thread.
+- Untested: all of it on a real sign-in screen.
+
 ### 0.8.21
 
 - The user asked what Status style is and how Older Windows and Windows 11

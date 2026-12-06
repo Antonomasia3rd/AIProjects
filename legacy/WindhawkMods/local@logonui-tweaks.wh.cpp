@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.21
+// @version         0.8.22
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -369,7 +369,7 @@ media keys, Back, Switch user, Custom scale with sharp account pictures, the
 transitions, the touch keyboard, rows of bottom-right buttons and Print
 Screen were confirmed on a real lock screen, and so were 0.8.8's live
 wallpaper, 0.8.9's Windows 11 style and the lock screen for an inactive PC
-(0.8.10 and 0.8.11); the rest of what 0.6.0 to 0.8.21 added was checked
+(0.8.10 and 0.8.11); the rest of what 0.6.0 to 0.8.22 added was checked
 outside LogonUI.
 
 ## Good to know
@@ -386,6 +386,11 @@ outside LogonUI.
 
 ## Recent changes
 
+- 0.8.22: Status style says what its choices do, and Windows 11 is now
+  Windows 10 and 11, whose LogonUI it is. The user list's refreshes: each
+  waits for its own answer from LogonUI's screen, one that timed out is
+  tried again, a repair runs at once instead of with the next change on
+  screen, and Safety refresh repairs the rows at last.
 - 0.8.21: Lines in each account's row, a list with a dropdown or two per
   line, lays out every account's row; by default the display name, then the
   status or, for an account that isn't signed in, the account name. It
@@ -606,16 +611,14 @@ the mod's source in LogonUITweaksResources.
   - statusBehavior: legacy-authui
     $name: Status style
     $description: >-
-      Older Windows works the status out from Windows' sessions, as older
-      Windows showed it: Locked for the account locked on this screen, Signed
-      in for any other signed-in account, as soon as a session starts or
-      ends. Windows 11 shows Windows 11's own status text, where Windows shows
-      one, once Windows counts the account as signed in (at times seconds
-      later). Both show "Signed in remotely from" and the PC's name for a
-      Remote Desktop session.
+      Who works out the text. Windows 10 and 11 still have older Windows'
+      words ("Signed in", "Locked", "Signed in remotely from" a PC) but no
+      longer show them in the list. Older Windows: the mod, from Windows' list
+      of sessions. Windows 10 and 11: Windows itself, as it gives the list the
+      text, which can lag a few seconds behind a sign-in or sign-out.
     $options:
     - legacy-authui: Older Windows
-    - windows11: Windows 11
+    - windows11: Windows 10 and 11
   $name: User list
 
 - lockScreen:
@@ -18667,7 +18670,7 @@ const wchar_t* StatusBehaviorName(StatusBehavior behavior) {
         case StatusBehavior::LegacyAuthUi:
             return L"Legacy AuthUI-style";
         case StatusBehavior::Windows11UserViewModel:
-            return L"Windows 11 UserViewModel";
+            return L"Windows 10 and 11 UserViewModel";
     }
     return L"Unknown";
 }
@@ -19293,7 +19296,11 @@ std::atomic<bool> g_uiRendezvousPending{false};
 std::atomic<int> g_uiRendezvousAction{
     static_cast<int>(UiRendezvousAction::None)};
 std::atomic<DWORD> g_uiRendezvousThreadId{0};
-std::atomic<bool> g_uiRendezvousMatched{false};
+// The last request a UI thread finished: its cookie shifted left by one, and
+// 1 when it matched. A request that timed out can still finish later and
+// signal g_uiRendezvousCompletedEvent; the cookie tells it from the request
+// that is waiting then.
+std::atomic<ULONG_PTR> g_uiRendezvousDone{0};
 std::atomic<ULONG_PTR> g_uiRendezvousCookie{0};
 std::atomic<ULONG_PTR> g_uiRendezvousCookieCounter{1};
 UINT g_uiRendezvousMessage = 0;
@@ -29064,6 +29071,12 @@ bool RefreshCurrentXamlWindowOnUiThread() {
             root);
         EnsureTransientFastUiBridgeWindow();
 
+        // The rows are repaired in the root's LayoutUpdated, once for each
+        // repair generation. Without a layout pass the repair waited for the
+        // next change on screen, which may not come on a still sign-in
+        // screen: ask for one now.
+        root.InvalidateArrange();
+
         return true;
     } catch (...) {
         return false;
@@ -29144,8 +29157,8 @@ bool TryHandleUiRendezvous(
             CleanupCurrentXamlWindowOnUiThread();
     }
 
-    g_uiRendezvousMatched.store(
-        matched,
+    g_uiRendezvousDone.store(
+        (static_cast<ULONG_PTR>(wParam) << 1) | (matched ? 1u : 0u),
         std::memory_order_release);
 
     if (g_uiRendezvousCompletedEvent) {
@@ -29321,10 +29334,6 @@ unsigned RequestUiRendezvousAction(
         ResetEvent(
             g_uiRendezvousCompletedEvent);
 
-        g_uiRendezvousMatched.store(
-            false,
-            std::memory_order_release);
-
         g_uiRendezvousThreadId.store(
             candidate.threadId,
             std::memory_order_release);
@@ -29447,15 +29456,38 @@ unsigned RequestUiRendezvousAction(
             continue;
         }
 
-        const DWORD wait =
-            WaitForSingleObject(
-                g_uiRendezvousCompletedEvent,
-                timeoutMs);
-
-        const bool rendezvousMatched =
-            wait == WAIT_OBJECT_0 &&
-            g_uiRendezvousMatched.load(
-                std::memory_order_acquire);
+        // Wait for this request's own completion. An earlier request that
+        // timed out may finish meanwhile and signal the event too: then the
+        // event is reset and the wait goes on, its completion checked first,
+        // since it sets g_uiRendezvousDone before the event.
+        const ULONG_PTR doneKey = cookie << 1;
+        const ULONGLONG waitStart = GetTickCount64();
+        bool rendezvousMatched = false;
+        for (;;) {
+            const ULONG_PTR done =
+                g_uiRendezvousDone.load(std::memory_order_acquire);
+            if ((done & ~static_cast<ULONG_PTR>(1)) == doneKey) {
+                rendezvousMatched = (done & 1) != 0;
+                break;
+            }
+            const ULONGLONG elapsed = GetTickCount64() - waitStart;
+            if (elapsed >= timeoutMs) {
+                break;
+            }
+            if (WaitForSingleObject(
+                    g_uiRendezvousCompletedEvent,
+                    static_cast<DWORD>(timeoutMs - elapsed)) !=
+                WAIT_OBJECT_0) {
+                const ULONG_PTR last =
+                    g_uiRendezvousDone.load(std::memory_order_acquire);
+                if ((last & ~static_cast<ULONG_PTR>(1)) == doneKey) {
+                    rendezvousMatched = (last & 1) != 0;
+                }
+                break;
+            }
+            ResetEvent(
+                g_uiRendezvousCompletedEvent);
+        }
 
         if (rendezvousMatched) {
             ++matchedCount;
@@ -29924,9 +29956,10 @@ DWORD WINAPI WorkerThreadProc(void*) {
             : L"periodic safety refresh fallback");
 
     // Initial hot-attach. _OnLoaded remains armed for future XAML surfaces.
-    RequestUiRendezvousAction(
-        UiRendezvousAction::Refresh,
-        900);
+    const bool attached =
+        RequestUiRendezvousAction(
+            UiRendezvousAction::Refresh,
+            900) != 0;
 
     std::vector<HANDLE> transientWriterWatches =
         OpenTransientWriterWatchesForConsoleReader();
@@ -29940,6 +29973,10 @@ DWORD WINAPI WorkerThreadProc(void*) {
     bool stop = false;
 
     bool deferredStructuralRefresh = false;
+
+    // A refresh that found no XAML thread in time (busy, or none yet) is
+    // tried again this many times, 500 ms apart; before, it was dropped.
+    unsigned refreshRetries = attached ? 0 : 3;
 
     while (!stop &&
            !g_unloading.load(
@@ -29968,6 +30005,11 @@ DWORD WINAPI WorkerThreadProc(void*) {
         if (!haveSessionNotifications &&
             timeout == INFINITE) {
             timeout = 1000;
+        }
+
+        if (refreshRetries != 0 &&
+            (timeout == INFINITE || timeout > 500)) {
+            timeout = 500;
         }
 
         std::vector<HANDLE> waits;
@@ -30004,6 +30046,8 @@ DWORD WINAPI WorkerThreadProc(void*) {
                 QS_ALLINPUT);
 
         bool regularRefresh = false;
+        const bool retryRefresh =
+            wait == WAIT_TIMEOUT && refreshRetries != 0;
         bool transientFastRefresh = false;
         ULONGLONG transientWakeSerial = 0;
         ULONGLONG transientWakePrevious = 0;
@@ -30226,10 +30270,27 @@ DWORD WINAPI WorkerThreadProc(void*) {
         }
 
         if (regularRefresh) {
-            RequestUiRendezvousAction(
-                UiRendezvousAction::Refresh,
-                300,
-                true);
+            // The rows are repaired once for each repair generation. A session
+            // event has marked one already; the safety refresh's timer and a
+            // writer process ending need one too, or nothing was repaired.
+            g_layoutRepairGeneration.fetch_add(
+                1,
+                std::memory_order_acq_rel);
+            InvalidateRecentCleanPresenterPass();
+
+            const unsigned matched =
+                RequestUiRendezvousAction(
+                    UiRendezvousAction::Refresh,
+                    300,
+                    true);
+
+            if (matched != 0) {
+                refreshRetries = 0;
+            } else if (retryRefresh) {
+                --refreshRetries;
+            } else {
+                refreshRetries = 3;
+            }
 
             CloseTransientWriterWatches(
                 &transientWriterWatches);
