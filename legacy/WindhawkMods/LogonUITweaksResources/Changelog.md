@@ -8,6 +8,63 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.11
+
+- The user tested 0.8.10 on their Modern Standby laptop with the
+  fingerprint removed (Windows Hello forces "Require sign-in" to every
+  time) and a sign-in delay: it works; the live wallpaper doesn't show on
+  that lock screen, which is the lock app's (expected until LockApp
+  injection, Discord D2/D4). The readme now lists 0.8.10's lock screen for
+  an inactive PC as confirmed. They asked whether the "soft" lock screen is
+  covered and for the hold after locking by hand as an option.
+- The soft lock, from the code (26100): winlogon's WMsgDisplayOffHandler
+  sends the inactivity message (0x400 with 3) to signal 0x22 when
+  g_fLockConsoleOnWake ("Require sign-in" on), else 0x24.
+  WLGeneric_DelayLock_Execute: for 0x22, WlLockGetDelayLockInterval (EAS,
+  screen saver SPIs, the user's DelayLockInterval, 60..900 s, -1 never; 0
+  unless allowed for domain members): 0 locks at once (signal 0xC); more
+  sets an IR timeout and shows the lock screen without locking
+  (WluiDelayLocked -> LogonUI, LockWindowStation, WluiWaitForLockScreenDismiss,
+  UnlockWindowStation when swiped away). For 0x24 with 1 it shows it for 5 s
+  (ToSetTimeout 5000), then locks. No WTS notification in that path.
+  LogonController.dll (LogonUI): CLogonController::_Lock and _DelayLock call
+  _SetLockScreenActive(1), whose scope exits set 0; it publishes
+  WNF_SHEL_LOCKSCREEN_ACTIVE (0x0D83063EA3BC5835, a DWORD, session scope;
+  twinui, LockController, NotificationController and others read it) and
+  sets SPI 0xAB. LockController.dll runs in explorer.exe and publishes
+  WNF_SHEL_LOCKAPPHOST_ACTIVE from LockScreenDirector::CreateController /
+  DestroyController. LogonController has the WNF name in 1511, 1809, 22H2,
+  23H2, 25H2 and 26100. ntdll's RtlUnsubscribeWnfStateChangeNotification
+  waits for a callback running on another thread
+  (RtlUnsubscribeWnfNotificationWaitForCompletion).
+- The mod: subscribes to WNF_SHEL_LOCKSCREEN_ACTIVE (from the current
+  change stamp, as wil does); the callback posts to the thread's window. A
+  lock screen (WTS_SESSION_LOCK or the notice's 1) gets the hold when it came
+  of inactivity (as before) or, with the new lockScreen.inactive.byHand
+  ("When you lock the PC"), within 10 s of the last input (not a screen
+  saver's or Dynamic lock's). A soft lock counts as the lock app's for the
+  slideshow check. One hold per lock screen. It lets go on the notice's 0,
+  unlock, logoff, console disconnect, remote connect, the display state
+  (GUID_CONSOLE_DISPLAY_STATE via RegisterPowerSettingNotification) going
+  to 0 and PBT_APMSUSPEND (RegisterSuspendResumeNotification), and starts
+  nothing while the display is off, so an unattended wake goes back to
+  sleep. Windows' lock flag is touched only with When the PC is inactive.
+  The group is now "Lock screen instead of a dark screen" (keys unchanged).
+- explorer.exe now reads the diagnostics settings, so its lines reach
+  Windhawk's log; the default log file on the Public desktop isn't writable
+  for the user (INTERACTIVE has RX), so the file gets them only elsewhere.
+- Test fix: xt22 uses names of its own (window class, mutex), because a
+  running copy of the mod in explorer.exe had the real ones: the first run
+  sent its messages to the user's 0.8.10 window (harmless there: 0.8.10 used
+  the real idle time, so nothing was held) and turned the user's flag off
+  twice for a moment (their copy turned it on again within 10 s). It now
+  leaves Windows' flag alone while a copy runs.
+- Checked: xt22 75 passed (with a stand-in flag; the user's copy was
+  running), including a message-only window getting the display state on
+  registration and a real subscription. Builds with -Wall -Wextra and the
+  editor's flags.
+- Untested: a real lock with 0.8.11; a soft lock with 0.8.11.
+
 ### 0.8.10
 
 - Discord's D14: Windows' "When my PC is inactive, show the lock screen
