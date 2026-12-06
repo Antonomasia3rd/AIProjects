@@ -8,6 +8,55 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.9
+
+- Discord's D15: Windows 11's OSD in LogonUI, as a choice named by version
+  (keyDisplay.style: windows81, "Windows 8.1 and 10", the default, or
+  windows11). On 11 the OSD is the "HardwareConfirmator": twinui's
+  CAudioFlyoutController (RegisterConfirmatorHost) shows
+  Windows.Internal.HardwareConfirmator.dll's ConfirmatorHostControl on the
+  desktop only; its markup is the 79th XBF in SystemResources\
+  Windows.UI.PCShell\Windows.UI.PCShell.pri.
+- Measures from that markup: ConfirmatorMainGrid MinWidth 129, MinHeight 48,
+  MaxWidth 280, OverlayCornerRadius 8, a 1-pixel SurfaceStrokeColorFlyout
+  border (2 in high contrast), AcrylicInAppFillColorDefault, ThemeShadow at
+  Translation z 32, ConfirmatorShadowPadding 20,0,20,0. Volume: padding
+  5,3,0,3, a 32 x 32 VolumeButtonStyle button (corner 4, subtle fills) with
+  the 16-pixel AnimatedIcon (margin 0,0,0,1), a 110-pixel CustomThumbSlider
+  (a 4-pixel track, radius 2, the thumb collapsed), the level in
+  BodyTextBlockStyle at MinWidth 40. Brightness: padding 15,3,15,3, the icon
+  with margin 0,0,14,0, the slider. Text panels: padding 15,13,15,13, a
+  16-pixel glyph, up to 2 lines.
+- Behaviour from the code: HardwareConfirmatorHost::GetPositionRect puts it
+  in the middle, 13 pixels above the work area's bottom (60 when host+0xEC
+  is set; feature 48103152 reads HKCU ...\SystemSettings\...\PositionIndex,
+  2 TopLeft, 3 TopCenter). ConfirmatorHostControl::AnimateConfirmator drives
+  the panel's Offset.Y: show from the canvas height to 0 in 333 ms with
+  cubic-bezier(0,0,0,1), hide in 167 ms with (1,0,1,1), 1 ms without
+  animations; no fade. CAudioFlyoutController::StartTimer hides it after
+  _ComputeNotificationDuration (the message duration, at least 5 s, minus
+  3 s; 2 s by default), the same formula as authui's.
+  VolumeConfirmatorViewModel: UpdateLottieVolumeIconState steps at muted,
+  0, below 33, below 66, the rest; VolumeIconButtonClicked toggles the mute;
+  put_Volume mutes at 0 and unmutes above it. Glyphs found in the DLL: E709
+  airplane, E722 camera, E678 camera off (rendered to check).
+- The mod draws it in its own layered window with Direct2D (premultiplied):
+  the acrylic as its fallback colour #2C2C2C, a soft shadow of 10 rounded
+  layers, Segoe Fluent Icons (Segoe MDL2 Assets on 10) still glyphs for the
+  Lottie icons, Segoe UI Variable Text (Segoe UI on 10), the accent's
+  SystemAccentLight2 for the level, dark as LogonUI. No rotation lock panel
+  and no media controls (Windows 11 has neither there); media keys still
+  go to the app.
+- Checked: xt21 (new, off screen, the real window procedure): sizes 194 and
+  172 (+40 x 61) pixels, the place, the slide in (7.7 of 61 pixels left
+  after 110 ms) and out (gone after 250 ms with 15 ms timers), the mute
+  button, the slider muting at 0 and unmuting while the drag goes on, right
+  to left, the text panels, nothing for rotation, 8.1's display unchanged;
+  31 passed, frames looked at. xt5 131 passed; 1 failed only because
+  another app's media session was current (the broker's stand-in refused to
+  press its button). Builds with -Wall -Wextra and the editor's flags.
+- Untested: a real LogonUI.
+
 ### 0.8.8
 
 - The user (Dec 6, screenshot of the password screen mid-switch): choosing
