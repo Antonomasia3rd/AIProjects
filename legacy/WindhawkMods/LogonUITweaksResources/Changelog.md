@@ -8,6 +8,43 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.20
+
+- The user had rewound the chat to just after 0.8.12; that put the working
+  files back to 0.8.12's text at 21:17:53 (the findings tracker and the
+  hand-over memory too), while git kept 0.8.13 to 0.8.19. They asked:
+  "revert to 0.8.11, but for 'locked by hand', make it always apply so the
+  mod doesn't discriminate at all", then that the soft lock work should move
+  to a separate mod (the Winlogon Tweaks session, started before the
+  rewind), and "Force revert". The three files were put back to HEAD
+  (0.8.19, 0.8.11's code); nothing in them was new.
+- The mod: When you lock the PC (lockScreen.inactive.byHand) is gone. With
+  When the PC is inactive on, every lock screen that comes up on the PC's
+  own screen while it is on gets the hold, soft or not, however it came:
+  inactivity, a lock by hand, a screen saver's lock, Dynamic lock, a lock
+  long after the last input. The lock app's slideshow, which the hold
+  stands in for, doesn't ask either. Gone with the guesswork:
+  CameOfInactivity (an idle time from the display's timeout less 7 s to
+  plus 10 s), the 10 s by-hand window, WindowsSkipsLock (the screen saver
+  and NoLockScreenSlideshow rules, used only to tell the kinds apart) and
+  the read of the display's timeout. The log names a hold "locked" or "not
+  locked yet". A byHand still in Windhawk's storage does nothing.
+- The 0.8.11 comment and readme said winlogon locks where there is no
+  sign-in delay; 0.8.13's reading of the code (no DelayLockInterval gives
+  -1 and nothing happens; 0 locks) is carried over to both, without 0.8.13's
+  feature.
+- Checked: xt22 57 passed, rewritten for this code (0.8.12's soft lock test
+  is kept as xt22-0.8.12-softlock.cpp for the new mod): every kind of lock
+  held without an idle time asked, including a lock 400 s after the last
+  input and a soft lock 30 s after use, which 0.8.11 left alone; the
+  turn-off timing, display off, sleep, session switch and the WNF callback
+  as before. The thread's part now runs only while the screen is on and no
+  lock screen is up (its display request is real). Builds: -Wall -Wextra
+  gives only two missing-field-initializers warnings of older MONITORINFO
+  code, which the editor's flags turn off; the editor's flags give none.
+- Untested: a real lock screen with 0.8.20 (the user confirmed 0.8.11's
+  hold).
+
 ### 0.8.19
 
 - The user decided to go back: "do 0.8.11 but don't discriminate the 'Turn
