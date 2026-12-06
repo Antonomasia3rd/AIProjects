@@ -8,6 +8,48 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.23
+
+- The user asked to finish the audit of the user list code (and to remove
+  the code that had died). Notes: user-list-audit.md in the session's notes
+  folder.
+- Read this time: the row takeover (EnsureStackedUserTextLayout,
+  EnsureOwnedUserTileVisual, CopyUserTextTypography), the unload cleanup
+  (CleanupPatchedRowsRecursive), the repair walk (RefreshRemoteStatusRows),
+  the DataContext watchers, the transient bridge's publishing and sharing,
+  the fast path and pending sign-ins.
+- Fixed: Sign-ins without an account yet did nothing unless Windows' passing
+  messages was on too: the bridge, its observers and publishing, and the
+  footer's updates were all behind transientMessages. They now follow
+  TransientBridgeWanted() (either option); the messages still reach the
+  accounts' rows only with transientMessages.
+- Fixed: EnsureStackedUserTextLayout called textGrid.UpdateLayout() and
+  SynchronizeOwnedUserRowVisuals grid.UpdateLayout(), a forced layout pass up
+  to three times per row at every repair, from inside LayoutUpdated. Nothing
+  reads the sizes afterwards but the diagnostics log, so the pass now runs
+  only with layout diagnostics on.
+- Removed (473 lines out, 79 in): the non-layout row path that 0.8.21 left
+  unreachable (session details modes and splitSessionSummary's state words,
+  qualified-name forcing, ArrangeOwnedUserRowCore, ShowDetailLine,
+  SessionDetailsMode and its globals); the alpha4b and older row-shape
+  upgrades in EnsureStackedUserTextLayout and their cleanup branches; the
+  experiments.rowReuse setting, which required no row layout and so could
+  never run since 0.8.21 (its code stays, off).
+- Seen, fine: the DataContext watchers (weak, detached on their thread,
+  pruned); the bridge's mapping, mutex and events have the default DACL of
+  LogonUI's SYSTEM token, and standard users can't create Global objects
+  first, so only SYSTEM and administrators write to it; its strings are
+  bounded and read under its mutex.
+- Seen, left: the repair walk visits the whole tree (2500 elements) and asks
+  each element's class name; the copied typography (Foreground and so on)
+  doesn't follow later theme or state changes; the cleanup puts Windows'
+  three text blocks back in name, status, account order, whatever their
+  order was, and stops after 3000 elements.
+- Checked: builds with -Wall -Wextra (the two older MONITORINFO warnings) and
+  the editor's flags (none); xt23 31 passed; Windhawk's YAML parser reads
+  the settings (139 engine defaults, no rowReuse).
+- Untested: all of it on a real sign-in screen.
+
 ### 0.8.22
 
 - The user found Status style still vague: Windows 11's LogonUI is Windows
