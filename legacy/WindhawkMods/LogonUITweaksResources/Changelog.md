@@ -8,6 +8,20 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.18
+
+- The user tried 0.8.17's option: the screen turns up and doesn't dim
+  again. They and their tester had mixed up the versions: the screen
+  staying dim past the display timeout was 0.8.15/0.8.16 (no display
+  request; it stays dim until the console lock timeout, 90 s on the user's
+  PC, then goes off), not 0.8.13.
+- The option keeps its key (lockScreen.inactive.keepDimmedOn) and now says
+  what it does: Turn a dimmed screen up and keep it on (at once, until Turn
+  off the screen after), for those who want the screen bright. No code
+  change.
+- Checked: xt22 182 passed; builds with -Wall -Wextra and the editor's
+  flags.
+
 ### 0.8.17
 
 - The user's tester found that the earlier versions (display request at
