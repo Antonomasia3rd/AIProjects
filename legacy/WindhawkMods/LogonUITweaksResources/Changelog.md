@@ -8,6 +8,22 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.16
+
+- The user tested 0.8.15: the dimming works as they wanted (dims at about
+  75 s, the lock screen at about 85-90 s still dimmed, which stays dimmed
+  for the 90 s of their console lock timeout), "literally the same" as
+  Windows' slideshow when it may not play on battery.
+- 0.8.15 had also stopped keeping the screen on after a lock by hand (When
+  you lock the PC, Turn off the screen after). The hold now asks for the
+  display only while it isn't dimmed (GUID_CONSOLE_DISPLAY_STATE 2): a lock
+  by hand or the hotkey's soft lock stays on as in 0.8.11, and an inactive
+  PC's dimmed lock screen keeps Windows' own time.
+- Checked: xt22 179 passed (in use): a dimmed inactivity lock asks for no
+  display, a lock by hand with the display on asks for it, both let go.
+  Builds with -Wall -Wextra and the editor's flags.
+- Untested: the lock by hand on a real lock screen with 0.8.16.
+
 ### 0.8.15
 
 - The user tested 0.8.14: the lock screen turned up after 3 s. They only

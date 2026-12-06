@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.15
+// @version         0.8.16
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -217,13 +217,14 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   comes; a delay needs "Require sign-in" on, and on a domain member the
   `AllowDomainDelayLock` policy. Windows' slideshow then keeps the screen
   on, and the PC awake, while it plays and turns the screen off after the
-  time set for it; with any other lock screen the mod keeps the PC awake and
-  turns the screen off after that time, after such a lock and, with When you
-  lock the PC, after a lock that comes within 10 seconds of using the PC (not
-  a screen saver's or Dynamic lock's), until you sign in again or the lock
-  screen has been left alone for that long. It doesn't ask Windows to keep
-  the screen on: that request turns a dimmed screen up, as the slideshow's
-  does when it starts, so the screen is left to Windows. It lets go as soon as the
+  time set for it; with any other lock screen the mod does the same, after
+  such a lock and, with When you lock the PC, after a lock that comes within
+  10 seconds of using the PC (not a screen saver's or Dynamic lock's), until
+  you sign in again or the lock screen has been left alone for that long. A
+  dimmed screen (an inactive PC's) is never turned up: asking Windows to
+  keep it on would, as the slideshow's request does when it starts, so it
+  stays dim and goes off after Windows' own time, as with the slideshow when
+  it doesn't play (on battery, say). It lets go as soon as the
   screen goes off some other way, such as with the power button, or the PC
   sleeps, so a PC that wakes by itself goes back to sleep. As in Windows,
   there's no lock while a screen saver is set or the
@@ -394,7 +395,7 @@ transitions, the touch keyboard, rows of bottom-right buttons and Print
 Screen were confirmed on a real lock screen, and so were 0.8.8's live
 wallpaper, 0.8.9's Windows 11 style, the lock screen for an inactive PC
 (0.8.10 and 0.8.11) and the soft lock by hotkey (0.8.12); the rest of what
-0.6.0 to 0.8.15 added was checked outside LogonUI.
+0.6.0 to 0.8.16 added was checked outside LogonUI.
 
 ## Good to know
 
@@ -410,6 +411,9 @@ wallpaper, 0.8.9's Windows 11 style, the lock screen for an inactive PC
 
 ## Recent changes
 
+- 0.8.16: a lock by hand keeps the screen on again (0.8.15 had lost it); a
+  dimmed screen stays dim and goes off after Windows' own time, as with the
+  slideshow when it doesn't play.
 - 0.8.15: Lock screen instead of a dark screen no longer asks Windows to
   keep the screen on, which turned a dimmed screen up; it keeps the PC awake
   and leaves the screen to Windows.
@@ -763,7 +767,8 @@ the mod's source in LogonUITweaksResources.
       $description: >-
         The PC doesn't sleep while the lock screen stays on, as with Windows'
         slideshow. With the slideshow in the lock app, its own setting
-        applies.
+        applies. A dimmed screen stays dim and goes off after Windows' own
+        time.
       $options:
       - windows: The slideshow's setting in Windows
       - never: Don't turn off
@@ -39727,8 +39732,8 @@ void Stop() {
 // win32k locks at least 55 seconds after the last input, which Settings just
 // had. When a lock screen comes up, soft or not, after inactivity or (with
 // the option) by hand, and the slideshow doesn't play, the mod keeps the PC
-// awake and turns the display off after the slideshow's time (it asks for no
-// display: see the end), until the session is unlocked or left,
+// awake and the display on (unless dimmed: see the end) and turns it off
+// after the slideshow's time, until the session is unlocked or left,
 // the lock screen goes, the display goes off some other way or the PC
 // sleeps: a wake in a bag mustn't stay awake.
 // The soft lock by hotkey (not Windows behaviour). Windows shows its lock
@@ -39758,8 +39763,10 @@ void Stop() {
 // when the lock screen goes. The slideshow's display request
 // (CSlideshowManager::InitializeAsync, then StartSlideshow) turns a dimmed
 // display up as it starts: a display request that begins counts as the
-// session engaged (ntoskrnl, TtmNotifySessionDisplayRequiredChange). The
-// hold makes none: it keeps the PC awake and leaves the display to Windows.
+// session engaged (ntoskrnl, TtmNotifySessionDisplayRequiredChange). So the
+// hold asks for the display only while it isn't dimmed (a lock by hand, the
+// hotkey's); a dimmed one (the inactive PC's) is left to Windows' own time,
+// as with the slideshow when it doesn't play.
 namespace InactiveLock {
 
 // SystemParametersInfo actions Windows doesn't publish.
@@ -39823,6 +39830,7 @@ HWND g_window = nullptr;
 bool g_holding = false;
 DWORD g_holdDuration = 0;
 bool g_displayOn = true;
+bool g_displayDimmed = false;
 // As apps are told: a soft lock isn't one.
 bool g_sessionLocked = false;
 // LogonUI's notice: a lock screen is up.
@@ -40244,16 +40252,20 @@ void StopHold() {
     g_holding = false;
 }
 
-// The PC kept awake; the display is left as it is: a display request would
-// turn a dimmed display up.
+// The PC kept awake, and the display kept on unless it is dimmed: a display
+// request would turn a dimmed display up, so that one is left to Windows'
+// own time, as with the slideshow when it doesn't play.
 void StartHold(PCWSTR why) {
     g_holdDuration = Duration();
     g_holding = true;
-    g_executionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+    const bool dimmed = g_displayDimmed;
+    g_executionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED |
+                     (dimmed ? 0 : ES_DISPLAY_REQUIRED));
     if (g_holdDuration) {
         SetTimer(g_window, kTurnOffTimer, g_holdDuration, nullptr);
     }
-    ModLog(L"Lock screen (%s): PC kept awake for %lu ms (0: until used)", why,
+    ModLog(L"Lock screen (%s): %s for %lu ms (0: until used)", why,
+           dimmed ? L"dimmed, so only the PC kept awake" : L"kept on",
            g_holdDuration);
 }
 
@@ -40595,6 +40607,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
                     memcpy(&value, setting->Data, sizeof(value));
                     if (IsEqualGUID(setting->PowerSetting, kDisplayState)) {
                         g_displayOn = value != 0;  // 0 off, 1 on, 2 dimmed
+                        g_displayDimmed = value == 2;
                         if (!g_displayOn) {
                             StopHold();
                         } else if (g_softLockWoke) {
@@ -40673,6 +40686,7 @@ DWORD WINAPI ThreadProc(void*) {
     }
     // The current state comes at once.
     g_displayOn = true;
+    g_displayDimmed = false;
     g_sessionLocked = false;
     g_lockOnWake = true;
     g_softLock = SoftLock::None;
