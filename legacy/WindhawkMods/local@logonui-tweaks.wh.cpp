@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.23
+// @version         0.8.24
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -303,8 +303,9 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   when that has nothing, a second one. By default the display name, then the
   status of a signed-in account or else the account name: Alex over Locked,
   or Alex over PC\Alex for an account that isn't signed in. Sources: the
-  display name; Status, as Status of signed-in accounts and Status style give
-  it; the account name (DOMAIN\User or PC\User); Locked or Signed in remotely
+  display name; Status, as Status style gives it, or Windows' passing
+  message while there is one (with that option); the account name
+  (DOMAIN\User or PC\User); Locked or Signed in remotely
   from, each only then; Windows' own status text; Text for custom; the
   session's number, where it is connected from, its connection state,
   station name, protocol and lock state; and three of Windows' own values
@@ -367,7 +368,7 @@ media keys, Back, Switch user, Custom scale with sharp account pictures, the
 transitions, the touch keyboard, rows of bottom-right buttons and Print
 Screen were confirmed on a real lock screen, and so were 0.8.8's live
 wallpaper, 0.8.9's Windows 11 style and the lock screen for an inactive PC
-(0.8.10 and 0.8.11); the rest of what 0.6.0 to 0.8.23 added was checked
+(0.8.10 and 0.8.11); the rest of what 0.6.0 to 0.8.24 added was checked
 outside LogonUI.
 
 ## Good to know
@@ -384,6 +385,11 @@ outside LogonUI.
 
 ## Recent changes
 
+- 0.8.24: Status of signed-in accounts is gone: the status shows wherever a
+  line of Lines in each account's row asks for it, and Windows' passing
+  messages no longer depend on it. So is the diagnostic that compared
+  LogonUI's two copies of the list, which only served the experiment that
+  went in 0.8.23.
 - 0.8.23: the rest of the user list audit. Sign-ins without an account yet
   works without Windows' passing messages turned on too; rows no longer force
   a layout pass, several times each, at every repair; the experiment that
@@ -605,21 +611,18 @@ the mod's source in LogonUITweaksResources.
   - enabled: true
     $name: Change the list of users
     $description: >-
-      Lets the mod change the list of users, also for User list extras. Off
-      leaves the list to Windows.
-  - showStatus: true
-    $name: Status of signed-in accounts
-    $description: >-
-      "Signed in", "Locked" or "Signed in remotely from" another PC under each
-      signed-in account, as older Windows showed.
+      Older Windows' status under each signed-in account ("Signed in",
+      "Locked" or "Signed in remotely from" another PC), where Lines in each
+      account's row shows Status, and User list extras. Off leaves the list to
+      Windows.
   - statusBehavior: legacy-authui
     $name: Status style
     $description: >-
-      Who works out the text. Windows 10 and 11 still have older Windows'
-      words ("Signed in", "Locked", "Signed in remotely from" a PC) but no
-      longer show them in the list. Older Windows: the mod, from Windows' list
-      of sessions. Windows 10 and 11: Windows itself, as it gives the list the
-      text, which can lag a few seconds behind a sign-in or sign-out.
+      Who works out that status. Windows 10 and 11 still have older Windows'
+      words but no longer show them in the list. Older Windows: the mod, from
+      Windows' list of sessions. Windows 10 and 11: Windows itself, as it gives
+      the list the text, which can lag a few seconds behind a sign-in or
+      sign-out.
     $options:
     - legacy-authui: Older Windows
     - windows11: Windows 10 and 11
@@ -1170,8 +1173,8 @@ the mod's source in LogonUITweaksResources.
     $description: >-
       From the top, up to 16; add an item for another line. A line shows its
       first choice, or the second when the first has nothing, such as Status
-      for an account that isn't signed in. Status follows Status of signed-in
-      accounts and Status style. The display name always has a line.
+      for an account that isn't signed in. Status follows Status style. The
+      display name always has a line.
   - lineOrder: manual
     $name: Line order
     $description: >-
@@ -1269,10 +1272,6 @@ the mod's source in LogonUITweaksResources.
     $name: Compare Windows' account state with session events
     $description: >-
       Don't leave it on.
-  - rowIdentityProbe: false
-    $name: Compare LogonUI's two copies of the list
-    $description: >-
-      Turn it off after a short test.
   - xamlCapture: false
     $name: Capture the buttons as pictures
   - xamlCaptureDirectory: '%PUBLIC%\Desktop'
@@ -18999,7 +18998,6 @@ struct UserListState {
 std::vector<UserListState> g_lastUserListStates;
 std::atomic<bool> g_userListReady{false};
 std::atomic<bool> g_layoutDumped{false};
-std::atomic<bool> g_showLogonStatusForAllLoggedIn{true};
 std::atomic<bool> g_showNativeTransientStatus{false};
 std::atomic<bool> g_showPendingRemoteAttempt{false};
 
@@ -23958,11 +23956,10 @@ bool TryRestoreRemoteStatusInPresenter(
         ++stats.remoteRows;
     }
 
+    // The Status source of Lines in each account's row: a line that wants no
+    // status doesn't ask for it (Status of signed-in accounts, which turned it
+    // off, went in 0.8.24).
     std::wstring desiredStatus;
-
-    const bool showStatus =
-        g_showLogonStatusForAllLoggedIn.load(
-            std::memory_order_relaxed);
 
     const StatusBehavior statusBehavior =
         g_statusBehavior.load(
@@ -24036,13 +24033,12 @@ bool TryRestoreRemoteStatusInPresenter(
          (session->lockState == WtsLockState::Unknown &&
           builtInReportsLocked));
 
-    if (showStatus && remote) {
+    if (remote) {
         desiredStatus =
             L"Signed in remotely from " +
             session->clientName;
-    } else if (showStatus &&
-               statusBehavior ==
-                   StatusBehavior::LegacyAuthUi) {
+    } else if (statusBehavior ==
+               StatusBehavior::LegacyAuthUi) {
         if (session) {
             // Legacy AuthUI semantics are session semantics. Normally, once
             // WTS membership disappears the status row disappears immediately
@@ -24055,7 +24051,7 @@ bool TryRestoreRemoteStatusInPresenter(
                     ? L"Locked"
                     : L"Signed in";
         }
-    } else if (showStatus && isLoggedIn) {
+    } else if (isLoggedIn) {
         // Windows 11 mode deliberately follows the current UserViewModel
         // visibility/text contract. Remote-client text above remains WTS-backed.
         if (SUCCEEDED(statusVisibleHr) &&
@@ -24072,8 +24068,7 @@ bool TryRestoreRemoteStatusInPresenter(
     // are rejected immediately; empty/unloaded native messages clear the live
     // override. Remembered identity can persist until the next CREATE boundary,
     // but identity alone never creates a visible transient row.
-    if (showStatus &&
-        g_showNativeTransientStatus.load(
+    if (g_showNativeTransientStatus.load(
             std::memory_order_relaxed) &&
         hasNativeTransientStatus) {
         desiredStatus =
@@ -29929,10 +29924,6 @@ void LoadSettings() {
     const bool enabled =
         Wh_GetIntSetting(L"userList.enabled") != 0;
 
-    const bool showStatus =
-        Wh_GetIntSetting(
-            L"userList.showStatus") != 0;
-
     const bool showNativeTransientStatus =
         Wh_GetIntSetting(
             L"userListExtras.transientMessages") != 0;
@@ -29956,8 +29947,10 @@ void LoadSettings() {
         Wh_GetIntSetting(L"diagnostics.vmPropertyProbe") != 0;
     const bool nativeVmStateCorrelation =
         Wh_GetIntSetting(L"diagnostics.vmStateCorrelation") != 0;
-    const bool rowIdentityProbe =
-        Wh_GetIntSetting(L"diagnostics.rowIdentityProbe") != 0;
+    // The comparison of LogonUI's two copies of the list served the rowReuse
+    // experiment only; with that gone (0.8.23), its setting went in 0.8.24
+    // and the comparison stays off.
+    const bool rowIdentityProbe = false;
 
     // Lines in each account's row lays every row out (0.8.21); it took the
     // place of the row layout rule, the qualified names and session details
@@ -30008,9 +30001,6 @@ void LoadSettings() {
         g_enableVerboseDiagnostics.load(std::memory_order_relaxed);
 
     g_enabled.store(enabled, std::memory_order_release);
-    g_showLogonStatusForAllLoggedIn.store(
-        showStatus,
-        std::memory_order_release);
     g_showNativeTransientStatus.store(
         showNativeTransientStatus,
         std::memory_order_release);
@@ -30091,12 +30081,11 @@ void LoadSettings() {
         1;
 
     ProbeLog(
-        L"SETTINGS generation=%u enabled=%u showStatus=%u nativeTransient=%u pendingRemoteAttempt=%u liveSessionRows=%u statusBehavior=%s "
+        L"SETTINGS generation=%u enabled=%u nativeTransient=%u pendingRemoteAttempt=%u liveSessionRows=%u statusBehavior=%s "
         L"customRowLayout=%u vmPropertyProbe=%u rowLayoutRules=%u detailMask=0x%03X fallbackRefreshIntervalMs=%d compactUnsignedRows=%u "
         L"compactUnsignedRowHeight=%d layoutDiagnostics=%u adaptiveRepair=%u rowIdentityProbe=%u identityReuse=%u",
         generation,
         enabled ? 1u : 0u,
-        showStatus ? 1u : 0u,
         showNativeTransientStatus ? 1u : 0u,
         showPendingRemoteAttempt ? 1u : 0u,
         liveSessionRowUpdates ? 1u : 0u,
