@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.19
+// @version         0.8.20
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -199,18 +199,22 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   the slideshow is the lock screen's background; choosing a picture or
   Windows spotlight turns Windows' lock off. When the PC is inactive turns it
   on for the session, from the user's explorer.exe, whatever the background:
-  5 seconds before the display would turn off, Windows locks the PC instead,
-  except while something keeps the display on, such as a video playing.
-  Where Windows asks for sign-in only after a delay (Modern Standby's "If
-  you've been away"), that lock screen first comes up without locking, as
-  when the display turns off, and can be swiped away; the mod covers it too,
-  but it is the lock app's, so the live wallpaper doesn't show there.
-  Windows' slideshow then keeps the screen on, and the PC awake, while it
-  plays and turns the screen off after the time set for it; with any other
-  lock screen the mod does the same, after such a lock and, with When you
-  lock the PC, after a lock that comes within 10 seconds of using the PC
-  (not a screen saver's or Dynamic lock's), until you sign in again or the
-  lock screen has been left alone for that long. It lets go as soon as the
+  5 seconds before the display would turn off, except while something keeps
+  the display on, such as a video playing, Windows then does what it does
+  when the display turns off, so with "Require sign-in" on its sign-in delay
+  decides. Every time, which setting up Windows Hello chooses, locks the PC.
+  A delay (Modern Standby's "If you've been away") brings up the lock screen
+  without locking, swiped away without signing in until the delay ends; the
+  mod covers it too, but it is the lock app's, so the live wallpaper doesn't
+  show there. PCs without Modern Standby have no delay, and then Windows
+  does nothing at all (from Windows' code; with "Require sign-in" set to
+  Never it shows the lock screen for 5 seconds, then locks). Windows'
+  slideshow keeps the screen on, and the PC awake, while it plays, however
+  the lock screen came, and turns the screen off after the time set for it;
+  with any other lock screen the mod does the same after every lock, whether
+  the PC was inactive, you locked it, or a screen saver or Dynamic lock did,
+  until you sign in again or the lock screen has been left alone for that
+  long. It lets go as soon as the
   screen goes off some other way, such as with the power button, or the PC
   sleeps, so a PC that wakes by itself goes back to sleep. As in Windows,
   there's no lock while a screen saver is set or the
@@ -360,7 +364,7 @@ media keys, Back, Switch user, Custom scale with sharp account pictures, the
 transitions, the touch keyboard, rows of bottom-right buttons and Print
 Screen were confirmed on a real lock screen, and so were 0.8.8's live
 wallpaper, 0.8.9's Windows 11 style and the lock screen for an inactive PC
-(0.8.10 and 0.8.11); the rest of what 0.6.0 to 0.8.19 added was checked
+(0.8.10 and 0.8.11); the rest of what 0.6.0 to 0.8.20 added was checked
 outside LogonUI.
 
 ## Good to know
@@ -377,6 +381,10 @@ outside LogonUI.
 
 ## Recent changes
 
+- 0.8.20: with When the PC is inactive, every lock screen stays on until
+  Turn off the screen after, as with Windows' slideshow, however it came:
+  after inactivity, a lock by hand, a screen saver or Dynamic lock. When you
+  lock the PC is gone.
 - 0.8.19: back to 0.8.11's lock screen instead of a dark screen. 0.8.12 to
   0.8.18's soft lock hotkey, sign-in delay for an inactive PC and dimmed
   screen options are gone from this mod; the soft lock is to become a mod
@@ -693,13 +701,10 @@ the mod's source in LogonUITweaksResources.
         turning off the screen", which Windows offers only with its
         slideshow, with any lock screen: Windows spotlight, a picture, the
         live wallpaper or LogonUI's own lock screen. A screen saver still
-        comes first, as in Windows.
-    - byHand: false
-      $name: When you lock the PC
-      $description: >-
-        After you lock it, the lock screen stays on, as with Windows'
-        slideshow, instead of turning off after the time Windows gives a
-        locked PC (a minute by default).
+        comes first, as in Windows. As with the slideshow, every lock screen
+        then stays on, however it came, also after you lock the PC, instead
+        of turning off after the time Windows gives a locked PC (a minute by
+        default).
     - turnOffAfter: windows
       $name: Turn off the screen after
       $description: >-
@@ -39628,13 +39633,16 @@ void Stop() {
 //   off does (signal 0x22, WLGeneric_DelayLock_Execute): with a sign-in delay
 //   (DelayLockInterval, Modern Standby's 1 to 15 minutes) the lock screen
 //   comes up first without locking, swiped away without signing in, and the
-//   session locks when the delay ends; without one, it locks. Elsewhere
-//   (signal 0x24) the lock screen shows for 5 seconds before it locks. Apps
-//   hear of a lock (WTS_SESSION_LOCK) only once it is real, but LogonUI
-//   publishes WNF_SHEL_LOCKSCREEN_ACTIVE (per session; the shell and the lock
-//   app listen to it) for both: CLogonController::_Lock and _DelayLock set it
-//   to 1, and it goes back to 0 when they end (LogonController.dll, from
-//   Windows 10 1511 on). A soft lock always shows the lock app.
+//   session locks when the delay ends; a delay of 0 (Every time, which
+//   setting up Windows Hello chooses) locks, and without the value (PCs
+//   without Modern Standby; WlLockGetDelayLockInterval gives -1, signal 0)
+//   nothing happens at all. With "Require sign-in" Never (signal 0x24) the
+//   lock screen shows for 5 seconds before it locks. Apps hear of a lock
+//   (WTS_SESSION_LOCK) only once it is real, but LogonUI publishes
+//   WNF_SHEL_LOCKSCREEN_ACTIVE (per session; the shell and the lock app
+//   listen to it) for both: CLogonController::_Lock and _DelayLock set it to
+//   1, and it goes back to 0 when they end (LogonController.dll, from Windows
+//   10 1511 on). A soft lock always shows the lock app.
 // In the user's explorer.exe the mod turns 0xA9 on for the session without
 // storing it, so Windows' own value is back at the next sign-in and when the
 // mod goes. Settings turns it off again whenever a background is chosen or
@@ -39643,22 +39651,17 @@ void Stop() {
 // already there (Windows doesn't report a value rewritten with the same
 // data). So the mod reads the flag every 10 seconds and turns it on again;
 // win32k locks at least 55 seconds after the last input, which Settings just
-// had. When a lock screen comes up, soft or not, after inactivity or (with
-// the option) by hand, and the slideshow doesn't play, the mod does with the
-// display what the slideshow does, until the session is unlocked or left,
-// the lock screen goes, the display goes off some other way or the PC
-// sleeps: a wake in a bag mustn't stay awake.
+// had. When a lock screen comes up, soft or not, and the slideshow doesn't
+// play, the mod does with the display what the slideshow does, which doesn't
+// ask how the lock screen came (inactivity, a lock by hand, a screen saver,
+// Dynamic lock), until the session is unlocked or left, the lock screen goes,
+// the display goes off some other way or the PC sleeps: a wake in a bag
+// mustn't stay awake.
 namespace InactiveLock {
 
 // SystemParametersInfo actions Windows doesn't publish.
 constexpr UINT kGetAutoLock = 0xA8;
 constexpr UINT kSetAutoLock = 0xA9;
-// win32k locks this long before the display would turn off...
-constexpr DWORD kLockLead = 5000;
-// ...and then keeps the display on this long.
-constexpr DWORD kLockGrace = 10000;
-// A lock this soon after the last input was made by hand.
-constexpr DWORD kByHand = 10000;
 constexpr UINT_PTR kTurnOffTimer = 1;
 // From the WNF callback: wParam 1 when LogonUI shows a lock screen, 0 when
 // it goes.
@@ -39673,10 +39676,8 @@ constexpr wchar_t kDesktopKey[] = L"Control Panel\\Desktop";
 constexpr wchar_t kLockScreenKey[] =
     L"Software\\Microsoft\\Windows\\CurrentVersion\\Lock Screen";
 
-// When the PC is inactive: Windows' lock on, and the lock screen kept on.
+// When the PC is inactive: Windows' lock on, and every lock screen kept on.
 std::atomic<bool> g_whenInactive{false};
-// When you lock the PC: the lock screen kept on.
-std::atomic<bool> g_byHand{false};
 // Turn off the screen after: the slideshow's own time, or g_duration.
 std::atomic<bool> g_slideshowDuration{true};
 std::atomic<DWORD> g_duration{0};
@@ -39706,69 +39707,12 @@ bool ReadText(HKEY root, PCWSTR key, PCWSTR name, wchar_t* text,
                         &size) == ERROR_SUCCESS;
 }
 
-bool HasValue(HKEY root, PCWSTR key, PCWSTR name) {
-    return RegGetValueW(root, key, name, RRF_RT_ANY, nullptr, nullptr,
-                        nullptr) == ERROR_SUCCESS;
-}
-
 // Windows' own value, as stored: what win32k loads at sign-in.
 bool StoredAutoLock() {
     wchar_t text[16] = {};
     return ReadText(HKEY_CURRENT_USER, kDesktopKey,
                     L"LockScreenAutoLockActive", text, ARRAYSIZE(text)) &&
            _wtoi(text) != 0;
-}
-
-// winlogon's IsLockScreenSlideshowAutoLockDisabled.
-bool WindowsSkipsLock(bool policy, const wchar_t* policySaverActive,
-                      bool policySaver, bool userSaver) {
-    if (policy) {
-        return true;
-    }
-    if (policySaverActive && wcscmp(policySaverActive, L"0") == 0) {
-        return false;
-    }
-    return policySaver || userSaver;
-}
-
-bool WindowsSkipsLock() {
-    constexpr wchar_t kPolicyDesktop[] =
-        L"Software\\Policies\\Microsoft\\Windows\\Control Panel\\Desktop";
-    DWORD policy = 0;
-    const bool byPolicy =
-        ReadDword(HKEY_LOCAL_MACHINE,
-                  L"Software\\Policies\\Microsoft\\Windows\\Personalization",
-                  L"NoLockScreenSlideshow", &policy) &&
-        policy == 1;
-    wchar_t active[16] = {};
-    const bool hasActive =
-        ReadText(HKEY_CURRENT_USER, kPolicyDesktop, L"ScreenSaveActive",
-                 active, ARRAYSIZE(active));
-    return WindowsSkipsLock(
-        byPolicy, hasActive ? active : nullptr,
-        HasValue(HKEY_CURRENT_USER, kPolicyDesktop, L"SCRNSAVE.EXE"),
-        HasValue(HKEY_CURRENT_USER, kDesktopKey, L"SCRNSAVE.EXE"));
-}
-
-// The display's inactivity timeout in milliseconds, 0 for never.
-bool DisplayTimeout(DWORD* timeout) {
-    using Call = LONG(WINAPI*)(POWER_INFORMATION_LEVEL, PVOID, ULONG, PVOID,
-                               ULONG);
-    HMODULE powrprof = LoadLibraryExW(L"powrprof.dll", nullptr,
-                                      LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!powrprof) {
-        return false;
-    }
-    const auto call = reinterpret_cast<Call>(
-        GetProcAddress(powrprof, "CallNtPowerInformation"));
-    SYSTEM_POWER_POLICY policy = {};
-    const bool known = call && call(SystemPowerPolicyCurrent, nullptr, 0,
-                                    &policy, sizeof(policy)) == 0;
-    FreeLibrary(powrprof);
-    if (known) {
-        *timeout = policy.VideoTimeout * 1000;
-    }
-    return known;
 }
 
 DWORD IdleTime() {
@@ -39782,7 +39726,6 @@ void TurnOffMonitor(HWND window) {
 
 // The off-screen test puts stand-ins here.
 DWORD (*g_idleTime)() = IdleTime;
-bool (*g_displayTimeout)(DWORD*) = DisplayTimeout;
 void (*g_turnOff)(HWND) = TurnOffMonitor;
 BOOL(WINAPI* g_systemParameters)(UINT, UINT, PVOID, UINT) =
     SystemParametersInfoW;
@@ -39791,16 +39734,6 @@ DWORD g_checkInterval = 10000;
 // Names of its own for the test, beside a mod that may be running.
 const wchar_t* g_windowClass = kWindowClass;
 const wchar_t* g_mutexName = kMutexName;
-
-// Whether a lock this long after the last input came of win32k's inactivity
-// lock, which comes moments after the display's timeout less 5 seconds.
-bool CameOfInactivity(DWORD idle, DWORD timeout) {
-    if (timeout <= kLockLead) {
-        return false;  // never: Windows doesn't lock
-    }
-    return idle + 2000 >= timeout - kLockLead &&
-           idle <= timeout + kLockGrace;
-}
 
 // The lock app's slideshow, which keeps the display on itself.
 bool SlideshowPlays(bool lockApp) {
@@ -39871,38 +39804,21 @@ void OnTurnOffTimer() {
 }
 
 // A lock screen came up: a lock, or LogonUI's lock screen, which with a
-// sign-in delay comes before the lock (soft).
+// sign-in delay comes before the lock (soft). Any of them, however it came,
+// as with the slideshow.
 void OnLockScreen(bool soft) {
     DWORD session = 0;
     if (g_holding || !g_displayOn ||
         !ProcessIdToSessionId(GetCurrentProcessId(), &session) ||
         WTSGetActiveConsoleSessionId() != session) {
-        return;  // Windows locks for inactivity only on the console
-    }
-    const DWORD idle = g_idleTime();
-    bool inactive = false;
-    if (g_whenInactive.load(std::memory_order_relaxed)) {
-        DWORD timeout = 0;
-        if (!g_displayTimeout(&timeout)) {
-            ModLog(L"Lock screen: the display's timeout is unknown");
-        } else {
-            // Not a screen saver's lock.
-            inactive = CameOfInactivity(idle, timeout) && !WindowsSkipsLock();
-        }
-    }
-    const bool byHand =
-        g_byHand.load(std::memory_order_relaxed) && idle < kByHand;
-    if (!inactive && !byHand) {
-        return;
+        return;  // only the PC's own screen, not a remote session's
     }
     if (SlideshowPlays(soft ||
                        !g_logonUiLockScreen.load(std::memory_order_relaxed))) {
         ModLog(L"Lock screen: the slideshow keeps the display on");
         return;
     }
-    StartHold(inactive ? (soft ? L"inactive PC, not locked yet"
-                               : L"inactive PC")
-                       : L"locked by hand");
+    StartHold(soft ? L"not locked yet" : L"locked");
 }
 
 // WNF_SHEL_LOCKSCREEN_ACTIVE changed, on a thread of ntdll's: on to the
@@ -40119,8 +40035,6 @@ DWORD WINAPI ThreadProc(void*) {
 void LoadSettings() {
     g_whenInactive.store(Wh_GetIntSetting(L"lockScreen.inactive.show") != 0,
                          std::memory_order_relaxed);
-    g_byHand.store(Wh_GetIntSetting(L"lockScreen.inactive.byHand") != 0,
-                   std::memory_order_relaxed);
     PCWSTR after = Wh_GetStringSetting(L"lockScreen.inactive.turnOffAfter");
     DWORD minutes = 0;
     bool slideshow = true;
@@ -40144,8 +40058,7 @@ void LoadSettings() {
 }
 
 void Start() {
-    if (!g_whenInactive.load(std::memory_order_relaxed) &&
-        !g_byHand.load(std::memory_order_relaxed)) {
+    if (!g_whenInactive.load(std::memory_order_relaxed)) {
         return;
     }
     g_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
