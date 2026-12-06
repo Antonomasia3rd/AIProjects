@@ -8,6 +8,31 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.19
+
+- The user decided to go back: "do 0.8.11 but don't discriminate the 'Turn
+  off the screen after' between inactive and by-hand locks", and to move
+  the whole soft lock to a separate mod (working name Winlogon Tweaks; an
+  existing Windhawk mod, something like "Sleep & Logon Fade Restorer", is
+  related). They had found that the lock app's slideshow already gives the
+  dim lock screen they want.
+- The mod file is 0.8.11's (29c468e) again, as 0.8.19: When the PC is
+  inactive, When you lock the PC, Turn off the screen after (the same hold
+  for both kinds of lock, as in 0.8.11), soft lock screens through
+  LogonUI's notice, letting go on display off and sleep, explorer's log
+  lines. Gone with 0.8.12 to 0.8.18: the soft lock hotkey, the inactive
+  PC's Require sign-in after, the 3 s lead, the dimmed-screen rules and
+  option. Their code and research stay in git (e22a6c5, 6f8e498, f8a6ed9,
+  c99d6ce, 2d860cf, 3cc95ed, 02c8bf4) and in the entries below.
+- Note: 0.8.10's slideshow check (SlideshowPlays) never depended on Turn
+  off the screen after; 0.8.11 only made soft locks count as the lock
+  app's. An earlier answer to the user said otherwise and was corrected.
+- 0.8.18 (02c8bf4) came from a chat branch the user rewound; the working
+  file had been put back to 0.8.17's text 29 s after that commit.
+- Checked: builds with -Wall -Wextra and the editor's flags. xt22 isn't
+  rerun: it was rewritten for 0.8.12 to 0.8.17's code; 0.8.11's own run
+  passed 75 and the user confirmed 0.8.11 on their PC.
+
 ### 0.8.18
 
 - The user tried 0.8.17's option: the screen turns up and doesn't dim
