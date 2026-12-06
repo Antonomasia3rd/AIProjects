@@ -8,6 +8,43 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.14
+
+- The user corrected 0.8.13's note that a held display can't stay dimmed:
+  with the slideshow and "show the lock screen when inactive" the lock
+  screen comes up still dimmed, and the screen turns up only about 3 s later,
+  as the first slide shows (with the slideshow disallowed on battery, a
+  static lock screen just stays dimmed). Some apps (Honkai: Star Rail,
+  Moonlight) keep the screen on but let it dim.
+- From the code (LockScreenContent.dll, 26200): the slideshow asks for the
+  display only as it starts: CSlideshowManager::InitializeAsync calls
+  SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED |
+  ES_SYSTEM_REQUIRED) as it begins loading (keeping the old state at +0x164),
+  and StartSlideshow, once the first picture is up, calls
+  _PreventDisplayFromPoweringOff, which asks again and starts the
+  SlideshowDuration timer. Windows documents the request as resetting the
+  display idle timer, which turns a dimmed display up; a request held from
+  before (as those apps make it while the screen is bright) leaves the
+  dimming alone and only keeps the screen from turning off.
+- The mod: the hold (StartHold) now asks 3 s after the lock screen came
+  (kHoldLead, a timer; win32k keeps the display on for 10 s after its
+  inactivity message), and counts its time from then, so a dimmed screen
+  stays dim at first, as before the slideshow's first picture. Stand-ins
+  for SetThreadExecutionState and the WNF subscription, for the test.
+- Test fix: an xt22 run while the user was away at a lock screen (about
+  18:43) moved the mouse by nothing and held the display for some seconds,
+  which lit their screen up; the thread also saw the real lock screen
+  notice and refused its own checks (11 failures). xt22 now asks for the
+  display and moves the mouse only while the PC is in use (no lock screen
+  up, input within a minute), records the hold's requests otherwise, and
+  gives the thread no real subscription.
+- Checked: xt22 179 passed (in use; Shift+Win+L skipped: the user's copy
+  holds it): no display request at once, the request after the lead (0.3 s
+  in the test), the turn-off counted from it (3.14 s for 0.3 + 1.5 s used
+  0.2 s before its end + 1.3 s), everything of 0.8.13. Builds with -Wall
+  -Wextra and the editor's flags.
+- Untested: a real dimmed lock screen staying dim for 3 s.
+
 ### 0.8.13
 
 - The user tested 0.8.12's hotkey: "It works!" (with Windows Hello set up,

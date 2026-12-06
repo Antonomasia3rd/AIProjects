@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.13
+// @version         0.8.14
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -221,8 +221,9 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   such a lock and, with When you lock the PC, after a lock that comes within
   10 seconds of using the PC (not a screen saver's or Dynamic lock's), until
   you sign in again or the lock screen has been left alone for that long.
-  Keeping the screen on also ends its dimming, for the slideshow too: the
-  request that keeps it on turns it up. It lets go as soon as the
+  As with the slideshow, the lock screen first shows as dim as the screen
+  was and turns up a few seconds later (3 here), when the screen is asked to
+  stay on: the slideshow asks as it starts. It lets go as soon as the
   screen goes off some other way, such as with the power button, or the PC
   sleeps, so a PC that wakes by itself goes back to sleep. As in Windows,
   there's no lock while a screen saver is set or the
@@ -393,7 +394,7 @@ transitions, the touch keyboard, rows of bottom-right buttons and Print
 Screen were confirmed on a real lock screen, and so were 0.8.8's live
 wallpaper, 0.8.9's Windows 11 style, the lock screen for an inactive PC
 (0.8.10 and 0.8.11) and the soft lock by hotkey (0.8.12); the rest of what
-0.6.0 to 0.8.13 added was checked outside LogonUI.
+0.6.0 to 0.8.14 added was checked outside LogonUI.
 
 ## Good to know
 
@@ -409,6 +410,9 @@ wallpaper, 0.8.9's Windows 11 style, the lock screen for an inactive PC
 
 ## Recent changes
 
+- 0.8.14: Lock screen instead of a dark screen keeps a dimmed screen dim
+  for the first 3 seconds, as Windows' slideshow does until it starts,
+  instead of turning it up at once.
 - 0.8.13: When the PC is inactive has a Require sign-in after of its own
   (Windows' setting by default, Every time, or 1 to 15 minutes of the soft
   lock, also with Windows Hello and without Modern Standby); the soft lock's
@@ -39747,9 +39751,12 @@ void Stop() {
 // mod's the value goes in 3 seconds before (the display's timeout less 8
 // seconds since the last input), is watched every second, and goes back when
 // input comes first, when no lock screen comes within win32k's 10 seconds or
-// when the lock screen goes. Keeping the lock screen on (as the slideshow
-// does) ends the display's dimming: the display request that keeps it on
-// also turns it up, for the slideshow too.
+// when the lock screen goes. Keeping the lock screen on ends the display's
+// dimming, for the slideshow too: SetThreadExecutionState's display request
+// "resets the display idle timer". The slideshow makes it only as it starts
+// (CSlideshowManager::InitializeAsync, and again with its first picture in
+// StartSlideshow), a few seconds after the lock screen comes up, so the hold
+// asks 3 seconds after it, within win32k's 10.
 namespace InactiveLock {
 
 // SystemParametersInfo actions Windows doesn't publish.
@@ -39762,6 +39769,11 @@ constexpr DWORD kLockGrace = 10000;
 // A lock this soon after the last input was made by hand.
 constexpr DWORD kByHand = 10000;
 constexpr UINT_PTR kTurnOffTimer = 1;
+// The slideshow asks for the display only as it starts, a few seconds after
+// the lock screen comes up, and the request turns a dimmed display up: the
+// hold asks this long after the lock screen came, within win32k's 10 s.
+constexpr DWORD kHoldLead = 3000;
+constexpr UINT_PTR kHoldTimer = 4;
 // From the WNF callback: wParam 1 when LogonUI shows a lock screen, 0 when
 // it goes.
 constexpr UINT kLockScreenMessage = WM_APP + 1;
@@ -39970,6 +39982,8 @@ void (*g_wake)() = WakeDisplay;
 bool (*g_domainForbids)() = DomainForbidsDelay;
 bool (*g_skipsLock)() = WindowsSkipsLock;
 BOOL(WINAPI* g_lockWorkStation)() = LockWorkStation;
+EXECUTION_STATE(WINAPI* g_executionState)(EXECUTION_STATE) =
+    SetThreadExecutionState;
 BOOL(WINAPI* g_systemParameters)(UINT, UINT, PVOID, UINT) =
     SystemParametersInfoW;
 // How often the flag is read, how long a soft lock may take to show, and how
@@ -39977,6 +39991,7 @@ BOOL(WINAPI* g_systemParameters)(UINT, UINT, PVOID, UINT) =
 DWORD g_checkInterval = 10000;
 DWORD g_softLockWait = kSoftLockWait;
 DWORD g_inactiveWatch = kInactiveWatch;
+DWORD g_holdLead = kHoldLead;
 // Names of its own for the test, beside a mod that may be running.
 const wchar_t* g_windowClass = kWindowClass;
 const wchar_t* g_mutexName = kMutexName;
@@ -40227,21 +40242,34 @@ void StopHold() {
     if (!g_holding) {
         return;
     }
+    KillTimer(g_window, kHoldTimer);
     KillTimer(g_window, kTurnOffTimer);
-    SetThreadExecutionState(ES_CONTINUOUS);
+    g_executionState(ES_CONTINUOUS);
     g_holding = false;
 }
 
+// Until the request the lock screen stays as dim as the display was, as
+// before the slideshow's first picture.
 void StartHold(PCWSTR why) {
     g_holdDuration = Duration();
-    SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED |
-                            ES_SYSTEM_REQUIRED);
     g_holding = true;
+    SetTimer(g_window, kHoldTimer, g_holdLead, nullptr);
+    ModLog(L"Lock screen (%s): kept on from %lu ms, for %lu ms (0: until used)",
+           why, g_holdLead, g_holdDuration);
+}
+
+// What the slideshow does as it starts (CSlideshowManager::InitializeAsync
+// and _PreventDisplayFromPoweringOff): the display and the PC kept on, the
+// time counted from then.
+void OnHoldTimer() {
+    KillTimer(g_window, kHoldTimer);
+    if (!g_holding) {
+        return;
+    }
+    g_executionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
     if (g_holdDuration) {
         SetTimer(g_window, kTurnOffTimer, g_holdDuration, nullptr);
     }
-    ModLog(L"Lock screen (%s): stays on for %lu ms (0: until used)", why,
-           g_holdDuration);
 }
 
 void OnTurnOffTimer() {
@@ -40521,6 +40549,9 @@ PVOID SubscribeLockScreen(HWND window, DWORD* current) {
     return subscription;
 }
 
+// The off-screen test's stand-in keeps a real lock screen out of its checks.
+PVOID (*g_subscribe)(HWND, DWORD*) = SubscribeLockScreen;
+
 void UnsubscribeLockScreen(PVOID subscription) {
     using Unsubscribe = LONG(NTAPI*)(PVOID);
     const auto unsubscribe = reinterpret_cast<Unsubscribe>(
@@ -40612,6 +40643,10 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
                 OnInactiveTimer();
                 return 0;
             }
+            if (wParam == kHoldTimer) {
+                OnHoldTimer();
+                return 0;
+            }
             break;
     }
     return DefWindowProcW(window, message, wParam, lParam);
@@ -40673,7 +40708,7 @@ DWORD WINAPI ThreadProc(void*) {
                        g_window, DEVICE_NOTIFY_WINDOW_HANDLE)
                  : nullptr;
     DWORD up = 0;
-    PVOID lockScreen = g_window ? SubscribeLockScreen(g_window, &up) : nullptr;
+    PVOID lockScreen = g_window ? g_subscribe(g_window, &up) : nullptr;
     g_lockScreenUp = up != 0;
     if (!lockScreen) {
         ModLog(L"Lock screen: no word of soft locks (WNF)");
