@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.16
+// @version         0.8.17
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -224,7 +224,9 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   dimmed screen (an inactive PC's) is never turned up: asking Windows to
   keep it on would, as the slideshow's request does when it starts, so it
   stays dim and goes off after Windows' own time, as with the slideshow when
-  it doesn't play (on battery, say). It lets go as soon as the
+  it doesn't play (on battery, say); with Keep a dimmed screen on it is kept
+  on as games keep a screen on: it turns up for a moment, then dims again
+  and stays on. It lets go as soon as the
   screen goes off some other way, such as with the power button, or the PC
   sleeps, so a PC that wakes by itself goes back to sleep. As in Windows,
   there's no lock while a screen saver is set or the
@@ -395,7 +397,7 @@ transitions, the touch keyboard, rows of bottom-right buttons and Print
 Screen were confirmed on a real lock screen, and so were 0.8.8's live
 wallpaper, 0.8.9's Windows 11 style, the lock screen for an inactive PC
 (0.8.10 and 0.8.11) and the soft lock by hotkey (0.8.12); the rest of what
-0.6.0 to 0.8.16 added was checked outside LogonUI.
+0.6.0 to 0.8.17 added was checked outside LogonUI.
 
 ## Good to know
 
@@ -411,6 +413,9 @@ wallpaper, 0.8.9's Windows 11 style, the lock screen for an inactive PC
 
 ## Recent changes
 
+- 0.8.17: Keep a dimmed screen on: an inactive PC's dimmed lock screen
+  kept on as games keep a screen on (it turns up for a moment, then dims
+  again), instead of going off after Windows' own time.
 - 0.8.16: a lock by hand keeps the screen on again (0.8.15 had lost it); a
   dimmed screen stays dim and goes off after Windows' own time, as with the
   slideshow when it doesn't play.
@@ -768,13 +773,21 @@ the mod's source in LogonUITweaksResources.
         The PC doesn't sleep while the lock screen stays on, as with Windows'
         slideshow. With the slideshow in the lock app, its own setting
         applies. A dimmed screen stays dim and goes off after Windows' own
-        time.
+        time, unless kept on below.
       $options:
       - windows: The slideshow's setting in Windows
       - never: Don't turn off
       - 30m: 30 minutes
       - 1h: 1 hour
       - 3h: 3 hours
+    - keepDimmedOn: false
+      $name: Keep a dimmed screen on
+      $description: >-
+        An inactive PC's lock screen comes up dimmed. Off, it stays dim and
+        goes off after Windows' own time, as with the slideshow when it
+        doesn't play. On, it stays on until the time above, as games keep a
+        screen on: it turns up for a moment, since Windows does that when
+        asked to keep a screen on, then dims again.
     $name: Lock screen instead of a dark screen
   - softLock:
     - hotkey: ""
@@ -39766,7 +39779,9 @@ void Stop() {
 // session engaged (ntoskrnl, TtmNotifySessionDisplayRequiredChange). So the
 // hold asks for the display only while it isn't dimmed (a lock by hand, the
 // hotkey's); a dimmed one (the inactive PC's) is left to Windows' own time,
-// as with the slideshow when it doesn't play.
+// as with the slideshow when it doesn't play, unless Keep a dimmed screen on
+// asks anyway: it turns up, Windows dims it again before its timeout, and it
+// stays on dimmed, as under the display request games hold.
 namespace InactiveLock {
 
 // SystemParametersInfo actions Windows doesn't publish.
@@ -39817,6 +39832,9 @@ std::atomic<bool> g_slideshowDuration{true};
 std::atomic<DWORD> g_duration{0};
 // LogonUI's own lock screen: the lock app's slideshow never plays.
 std::atomic<bool> g_logonUiLockScreen{false};
+// Keep a dimmed screen on: the display request even though it turns the
+// display up.
+std::atomic<bool> g_keepDimmedOn{false};
 // Soft lock: its hotkey (no key: none) and the sign-in delay it gives (0:
 // every time, a lock).
 std::atomic<UINT> g_hotkeyModifiers{0};
@@ -40258,7 +40276,8 @@ void StopHold() {
 void StartHold(PCWSTR why) {
     g_holdDuration = Duration();
     g_holding = true;
-    const bool dimmed = g_displayDimmed;
+    const bool dimmed =
+        g_displayDimmed && !g_keepDimmedOn.load(std::memory_order_relaxed);
     g_executionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED |
                      (dimmed ? 0 : ES_DISPLAY_REQUIRED));
     if (g_holdDuration) {
@@ -40843,6 +40862,9 @@ void LoadSettings() {
     g_duration.store(minutes * 60000, std::memory_order_relaxed);
     g_logonUiLockScreen.store(Wh_GetIntSetting(L"lockScreen.useLogonUi") != 0,
                               std::memory_order_relaxed);
+    g_keepDimmedOn.store(
+        Wh_GetIntSetting(L"lockScreen.inactive.keepDimmedOn") != 0,
+        std::memory_order_relaxed);
     PCWSTR hotkey = Wh_GetStringSetting(L"lockScreen.softLock.hotkey");
     UINT modifiers = 0;
     UINT key = 0;

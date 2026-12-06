@@ -8,6 +8,21 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.17
+
+- The user's tester found that the earlier versions (display request at
+  once, 0.8.13) kept the dimmed lock screen on past the timeout, as games
+  do: it turns up, Windows dims it again before its timeout, and the held
+  request keeps it from going off. The user asked for that as an option.
+- The mod: lockScreen.inactive.keepDimmedOn (off by default): the hold
+  asks for the display even when it is dimmed, at once, as 0.8.13 did; off,
+  0.8.16's behaviour (a dimmed screen keeps Windows' own time).
+- Checked: xt22 182 passed: the setting, a dimmed inactivity lock asking
+  for the display with the option. Builds with -Wall -Wextra and the
+  editor's flags.
+- Untested: the option on a real lock screen with 0.8.17 (the tester saw
+  the behaviour with 0.8.13).
+
 ### 0.8.16
 
 - The user tested 0.8.15: the dimming works as they wanted (dims at about
