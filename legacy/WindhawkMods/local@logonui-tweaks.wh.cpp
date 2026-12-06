@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.20
+// @version         0.8.21
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -69,9 +69,10 @@ with the other PC's name under their names, as older Windows did.
   when the PC is inactive or after you lock it, whatever the lock screen
   shows, the touch keyboard with the password box, and Windows' Switch user
   button on every unlock.
-- **User list extras**: live status updates, Windows' passing messages,
-  sign-ins in progress, full account names, session details, a row layout of
-  your own, more room for the list on portrait screens and experiments.
+- **User list extras**: the lines in each account's row, chosen from lists
+  (by default the account name under accounts that aren't signed in), live
+  status updates, Windows' passing messages, sign-ins in progress, more room
+  for the list on portrait screens and experiments.
 - **Custom scale**: LogonUI at a scale of its own, with clicks corrected (the
   LogonUI Custom Scale mod, merged in).
 - **Screenshots**: Print Screen saves the screen as a PNG file.
@@ -298,18 +299,22 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
 
 **User list extras**
 
-- Row layout rule: comma-separated lines, up to 16; `first(a,b,...)` takes the
-  first that has a value. Sources: name, qualified, status, lockedStatus,
-  remoteStatus, nativeStatus, custom, sessionId, connection, wtsState,
-  station, protocol, lockState, vmLoggedIn, vmStatusVisible and
-  vmLogonStatus. name is required and empty lines are skipped; a rule that
-  doesn't parse falls back to `name,status,qualified`. Example:
-  `name,first(lockedStatus,remoteStatus,qualified),custom`. Line order can
-  follow when this LogonUI first saw each line's value.
+- Lines in each account's row: from the top, each with a source and, for
+  when that has nothing, a second one. By default the display name, then the
+  status of a signed-in account or else the account name: Alex over Locked,
+  or Alex over PC\Alex for an account that isn't signed in. Sources: the
+  display name; Status, as Status of signed-in accounts and Status style give
+  it; the account name (DOMAIN\User or PC\User); Locked or Signed in remotely
+  from, each only then; Windows' own status text; Text for custom; the
+  session's number, where it is connected from, its connection state,
+  station name, protocol and lock state; and three of Windows' own values
+  for diagnostics. A line with nothing to show isn't there, a line that
+  repeats another is skipped, and the display name always has a line, at the
+  top when none has it; the log says when it changed the list. Windhawk's
+  list can't move items: change what a line shows instead. Line order can
+  follow when this LogonUI first saw each line's text.
 - Text for custom, by account: `PC\User|Text` entries separated by
   semicolons, for example `PC\Alex|Owner;PC\Guest|Guest`.
-- Session details, Full: the state, session number and origin plus the
-  station, protocol, lock state and Windows' own status.
 - Experiments: fewer repeated row repairs spaces out repairs that find
   nothing to fix (150 or 300 ms instead of 75 ms); sharing row repairs reuses
   a repair from the last 50 ms where both of LogonUI's copies of the list
@@ -364,7 +369,7 @@ media keys, Back, Switch user, Custom scale with sharp account pictures, the
 transitions, the touch keyboard, rows of bottom-right buttons and Print
 Screen were confirmed on a real lock screen, and so were 0.8.8's live
 wallpaper, 0.8.9's Windows 11 style and the lock screen for an inactive PC
-(0.8.10 and 0.8.11); the rest of what 0.6.0 to 0.8.20 added was checked
+(0.8.10 and 0.8.11); the rest of what 0.6.0 to 0.8.21 added was checked
 outside LogonUI.
 
 ## Good to know
@@ -381,6 +386,12 @@ outside LogonUI.
 
 ## Recent changes
 
+- 0.8.21: Lines in each account's row, a list with a dropdown or two per
+  line, lays out every account's row; by default the display name, then the
+  status or, for an account that isn't signed in, the account name. It
+  takes the place of Row layout, Always show DOMAIN\User or PC\User, Session
+  details and Detail lines: choose those lines in the list again. Text for
+  custom and Line order keep their meaning, as settings of their own.
 - 0.8.20: with When the PC is inactive, every lock screen stays on until
   Turn off the screen after, as with Windows' slideshow, however it came:
   after inactivity, a lock by hand, a screen saver or Dynamic lock. When you
@@ -595,8 +606,13 @@ the mod's source in LogonUITweaksResources.
   - statusBehavior: legacy-authui
     $name: Status style
     $description: >-
-      Older Windows works the status out from the sessions; Windows 11 keeps
-      its own status and adds the remote PC's name.
+      Older Windows works the status out from Windows' sessions, as older
+      Windows showed it: Locked for the account locked on this screen, Signed
+      in for any other signed-in account, as soon as a session starts or
+      ends. Windows 11 shows Windows 11's own status text, where Windows shows
+      one, once Windows counts the account as signed in (at times seconds
+      later). Both show "Signed in remotely from" and the PC's name for a
+      Remote Desktop session.
     $options:
     - legacy-authui: Older Windows
     - windows11: Windows 11
@@ -1102,40 +1118,69 @@ the mod's source in LogonUITweaksResources.
     $name: Sign-ins without an account yet
     $description: >-
       Lists sign-ins in progress, local or remote, that have no account yet.
-  - qualifiedNames: false
-    $name: Always show DOMAIN\User or PC\User
-  - sessionDetails: off
-    $name: Session details under signed-in accounts
+  - lines:
+    - - show: name
+        $name: Show
+        $options:
+        - name: Display name
+        - status: Status (Signed in, Locked, Signed in remotely from)
+        - qualified: Account name (DOMAIN\User or PC\User)
+        - lockedStatus: Locked, only then
+        - remoteStatus: Signed in remotely from, only then
+        - nativeStatus: Windows' own status text
+        - custom: Text for custom
+        - sessionId: Session number
+        - connection: Connected from
+        - wtsState: Connection state
+        - station: Station name
+        - protocol: Protocol
+        - lockState: Lock state
+        - vmLoggedIn: Windows' IsLoggedIn (diagnostic)
+        - vmStatusVisible: Windows' IsLogonStatusVisible (diagnostic)
+        - vmLogonStatus: Windows' LogonStatus (diagnostic)
+      - otherwise: none
+        $name: When that has nothing, show
+        $options:
+        - none: Nothing (no line)
+        - status: Status (Signed in, Locked, Signed in remotely from)
+        - qualified: Account name (DOMAIN\User or PC\User)
+        - lockedStatus: Locked, only then
+        - remoteStatus: Signed in remotely from, only then
+        - nativeStatus: Windows' own status text
+        - custom: Text for custom
+        - sessionId: Session number
+        - connection: Connected from
+        - wtsState: Connection state
+        - station: Station name
+        - protocol: Protocol
+        - lockState: Lock state
+        - vmLoggedIn: Windows' IsLoggedIn (diagnostic)
+        - vmStatusVisible: Windows' IsLogonStatusVisible (diagnostic)
+        - vmLogonStatus: Windows' LogonStatus (diagnostic)
+    - - show: status
+      - otherwise: qualified
+    $name: Lines in each account's row
     $description: >-
-      Summary: state, session number and origin. Full adds more; Custom shows
-      the lines chosen under Detail lines.
+      From the top, up to 16; add an item for another line. A line shows its
+      first choice, or the second when the first has nothing, such as Status
+      for an account that isn't signed in. Status follows Status of signed-in
+      accounts and Status style. The display name always has a line.
+  - lineOrder: manual
+    $name: Line order
+    $description: >-
+      Oldest and newest go by when this LogonUI first saw each line's text.
     $options:
-    - off: Off
-    - summary: Summary
-    - full: Full
-    - custom: Custom
-  - details:
-    - sessionId: false
-      $name: Session ID
-    - connection: false
-      $name: Connected from
-    - wtsState: false
-      $name: Connection state
-    - station: false
-      $name: Station name
-    - protocol: false
-      $name: Protocol
-    - lockState: false
-      $name: Lock state
-    - vmLoggedIn: false
-      $name: Windows' IsLoggedIn
-    - vmStatusVisible: false
-      $name: Windows' IsLogonStatusVisible
-    - vmLogonStatus: false
-      $name: Windows' own status text
-    $name: Detail lines
+    - manual: As listed
+    - first: Oldest first
+    - last: Newest first
+  - customText: ''
+    $name: Text for custom
     $description: >-
-      With session details set to Custom.
+      Up to 160 characters, visible to anyone at the sign-in screen.
+  - customAccountTexts: ''
+    $name: Text for custom, by account
+    $description: >-
+      PC\User|Text entries separated by semicolons.
   - compactRows: false
     $name: Smaller rows for accounts not signed in
   - compactRowHeight: 48
@@ -1150,29 +1195,6 @@ the mod's source in LogonUITweaksResources.
     - windows: Windows default (a fifth)
     - third: A third
     - half: Half
-  - rowLayout:
-    - enabled: false
-      $name: Lay rows out by the rule below
-    - lines: 'name,first(lockedStatus,qualified)'
-      $name: Rule
-      $description: >-
-        Comma-separated lines; first(a,b) takes the first with a value. The
-        readme lists the sources.
-    - order: manual
-      $name: Line order
-      $options:
-      - manual: As written
-      - first: Oldest first
-      - last: Newest first
-    - customText: ''
-      $name: Text for custom
-      $description: >-
-        Up to 160 characters, visible to anyone at the sign-in screen.
-    - customAccountTexts: ''
-      $name: Text for custom, by account
-      $description: >-
-        PC\User|Text entries separated by semicolons.
-    $name: Row layout
   - experiments:
     - repairCoalescing: false
       $name: Fewer repeated row repairs
@@ -18657,14 +18679,21 @@ StatusBehavior ParseStatusBehavior(PCWSTR value) {
     return StatusBehavior::LegacyAuthUi;
 }
 
-// Unified row layout: a single registry for native VM, derived WTS and
-// diagnostics. Expressions are evaluated from one row snapshot; no polling.
+// [row-lines begin]
+// The lines of each account's row (User list extras, Lines in each account's
+// row), from one row snapshot; no polling. Each line of the setting is a
+// source and, optionally, a second one for when the first has nothing: the
+// line shows the first of them that has a value, or isn't there at all.
 enum class RowField : unsigned char {
     Name, Qualified, Status, LockedStatus, RemoteStatus, NativeStatus,
     Custom, SessionId, Connection, WtsState, Station, Protocol, LockState,
     VmLoggedIn, VmStatusVisible, VmLogonStatus
 };
+constexpr unsigned kRowFieldCount =
+    static_cast<unsigned>(RowField::VmLogonStatus) + 1;
 constexpr unsigned kUnifiedMaxLines = 16;
+// How many of the setting's items are read, empty ones included.
+constexpr int kRowLineItemsRead = 64;
 struct RowRule {
     std::wstring expression;
     std::vector<RowField> candidates;
@@ -18682,28 +18711,30 @@ std::wstring TrimRowLayoutToken(std::wstring token) {
     return token.substr(first, last - first + 1);
 }
 
+// The setting's values for each source.
+constexpr std::pair<const wchar_t*, RowField> kRowFieldKeys[] = {
+    {L"name", RowField::Name},
+    {L"qualified", RowField::Qualified},
+    {L"status", RowField::Status},
+    {L"lockedStatus", RowField::LockedStatus},
+    {L"remoteStatus", RowField::RemoteStatus},
+    {L"nativeStatus", RowField::NativeStatus},
+    {L"custom", RowField::Custom},
+    {L"sessionId", RowField::SessionId},
+    {L"connection", RowField::Connection},
+    {L"wtsState", RowField::WtsState},
+    {L"station", RowField::Station},
+    {L"protocol", RowField::Protocol},
+    {L"lockState", RowField::LockState},
+    {L"vmLoggedIn", RowField::VmLoggedIn},
+    {L"vmStatusVisible", RowField::VmStatusVisible},
+    {L"vmLogonStatus", RowField::VmLogonStatus},
+};
+
 bool ParseRowField(const std::wstring& raw, RowField* result) {
     if (!result) return false;
-    constexpr std::pair<const wchar_t*, RowField> fields[] = {
-        {L"name", RowField::Name},
-        {L"qualified", RowField::Qualified},
-        {L"status", RowField::Status},
-        {L"lockedStatus", RowField::LockedStatus},
-        {L"remoteStatus", RowField::RemoteStatus},
-        {L"nativeStatus", RowField::NativeStatus},
-        {L"custom", RowField::Custom},
-        {L"sessionId", RowField::SessionId},
-        {L"connection", RowField::Connection},
-        {L"wtsState", RowField::WtsState},
-        {L"station", RowField::Station},
-        {L"protocol", RowField::Protocol},
-        {L"lockState", RowField::LockState},
-        {L"vmLoggedIn", RowField::VmLoggedIn},
-        {L"vmStatusVisible", RowField::VmStatusVisible},
-        {L"vmLogonStatus", RowField::VmLogonStatus},
-    };
     auto field = TrimRowLayoutToken(raw);
-    for (const auto& item : fields) {
+    for (const auto& item : kRowFieldKeys) {
         if (_wcsicmp(field.c_str(), item.first) == 0) {
             *result = item.second;
             return true;
@@ -18712,79 +18743,159 @@ bool ParseRowField(const std::wstring& raw, RowField* result) {
     return false;
 }
 
-std::shared_ptr<const RowLayoutPlan> ParseRowLayoutPlan(
-    PCWSTR text, PCWSTR orderText) {
-    auto fallback = [] {
-        auto plan = std::make_shared<RowLayoutPlan>();
-        plan->rules = {
-            {L"name", {RowField::Name}},
-            {L"status", {RowField::Status}},
-            {L"qualified", {RowField::Qualified}}};
-        return plan;
-    };
-    if (!text || !*text || wcslen(text) > 1024) return fallback();
+const wchar_t* RowFieldKey(RowField field) {
+    for (const auto& item : kRowFieldKeys) {
+        if (item.second == field) return item.first;
+    }
+    return L"?";
+}
+
+// One item of the setting, as Windhawk stores it.
+struct RowLineSetting {
+    std::wstring show;
+    std::wstring otherwise;
+};
+
+// The lines as the mod lays them out: items with nothing chosen and values it
+// doesn't know are skipped; a second source that is the first again, or the
+// display name (which always has a line of its own), is left out; a line that
+// repeats an earlier one is skipped, since a source is a single text block in
+// the row; at most 16 lines; the display name goes on top when no line shows
+// it. Each change is added to notes.
+std::shared_ptr<const RowLayoutPlan> BuildRowLayoutPlan(
+    const std::vector<RowLineSetting>& lines, const wchar_t* orderText,
+    std::vector<std::wstring>* notes) {
     auto plan = std::make_shared<RowLayoutPlan>();
     if (orderText && _wcsicmp(orderText, L"first") == 0)
         plan->order = RowOrder::FirstObserved;
     else if (orderText && _wcsicmp(orderText, L"last") == 0)
         plan->order = RowOrder::LastObserved;
-
-    const std::wstring input(text);
-    size_t begin = 0;
-    unsigned depth = 0;
+    const auto note = [notes](std::wstring text) {
+        if (notes) notes->push_back(std::move(text));
+    };
     bool haveName = false;
-    for (size_t i = 0; i <= input.size(); ++i) {
-        const wchar_t c = i < input.size() ? input[i] : L',';
-        if (c == L'(') { if (++depth > 1) return fallback(); }
-        if (c == L')') { if (depth == 0) return fallback(); --depth; }
-        if (c != L',' || depth != 0) continue;
-        std::wstring expression = TrimRowLayoutToken(input.substr(begin, i-begin));
-        if (expression.empty() || plan->rules.size() >= kUnifiedMaxLines)
-            return fallback();
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const std::wstring item = L"line " + std::to_wstring(i + 1);
+        const auto show = TrimRowLayoutToken(lines[i].show);
+        if (show.empty()) {
+            continue;  // added, nothing chosen yet
+        }
+        RowField first{};
+        if (!ParseRowField(show, &first)) {
+            note(item + L": \"" + show + L"\" isn't a source; skipped");
+            continue;
+        }
         RowRule rule;
-        rule.expression = expression;
-        const bool isFirst = expression.size() > 7 &&
-            _wcsnicmp(expression.c_str(), L"first(", 6) == 0 &&
-            expression.back() == L')';
-        std::wstring candidatesText = isFirst
-            ? expression.substr(6, expression.size()-7) : expression;
-        if (isFirst && candidatesText.find_first_of(L"()") != std::wstring::npos)
-            return fallback();
-        size_t a = 0;
-        for (;;) {
-            const size_t b = candidatesText.find(L',', a);
-            RowField field{};
-            if (!ParseRowField(candidatesText.substr(a,
-                b == std::wstring::npos ? b : b-a), &field)) return fallback();
-            if (field == RowField::Name && isFirst) return fallback();
-            if (field == RowField::Name) haveName = true;
-            if (std::find(rule.candidates.begin(), rule.candidates.end(), field)
-                != rule.candidates.end()) return fallback();
-            rule.candidates.push_back(field);
-            const auto index = static_cast<unsigned>(field);
-            if (index >= static_cast<unsigned>(RowField::SessionId))
-                plan->neededDetailMask |= 1u <<
-                    (index-static_cast<unsigned>(RowField::SessionId));
-            if (rule.candidates.size() > kUnifiedMaxLines) return fallback();
-            if (b == std::wstring::npos) break;
-            a = b+1;
+        rule.candidates.push_back(first);
+        const auto otherwise = TrimRowLayoutToken(lines[i].otherwise);
+        RowField second{};
+        if (first != RowField::Name && !otherwise.empty() &&
+            _wcsicmp(otherwise.c_str(), L"none") != 0) {
+            if (!ParseRowField(otherwise, &second)) {
+                note(item + L": \"" + otherwise +
+                     L"\" isn't a source; the line goes without it");
+            } else if (second == RowField::Name) {
+                note(item + L": the display name has a line of its own; the "
+                            L"line goes without it");
+            } else if (second != first) {
+                rule.candidates.push_back(second);
+            }
         }
-        if (isFirst && rule.candidates.size() < 2) return fallback();
-        if (!isFirst && rule.candidates.size() != 1) return fallback();
+        rule.expression = RowFieldKey(first);
+        if (rule.candidates.size() > 1) {
+            rule.expression = L"first(" + rule.expression + L"," +
+                              RowFieldKey(second) + L")";
+        }
+        bool repeated = false;
         for (const auto& old : plan->rules) {
-            if (_wcsicmp(old.expression.c_str(), rule.expression.c_str()) == 0)
-                return fallback();
-            // A direct field maps to one XAML control and must never be
-            // appended twice to the same children collection.
-            if (old.candidates.size()==1 && rule.candidates.size()==1 &&
-                old.candidates.front()==rule.candidates.front()) return fallback();
+            if (old.expression == rule.expression ||
+                (old.candidates.size() == 1 && rule.candidates.size() == 1 &&
+                 old.candidates.front() == rule.candidates.front())) {
+                repeated = true;
+                break;
+            }
         }
-        plan->rules.emplace_back(std::move(rule));
-        begin = i+1;
+        if (repeated) {
+            note(item + L" (" + rule.expression +
+                 L") repeats an earlier line; skipped");
+            continue;
+        }
+        if (plan->rules.size() >= kUnifiedMaxLines) {
+            note(item + L" and those after it: 16 lines at most; skipped");
+            break;
+        }
+        haveName = haveName || first == RowField::Name;
+        plan->rules.push_back(std::move(rule));
     }
-    if (depth != 0 || !haveName) return fallback();
+    if (!haveName) {
+        if (plan->rules.size() >= kUnifiedMaxLines) {
+            plan->rules.pop_back();
+        }
+        plan->rules.insert(plan->rules.begin(),
+                           RowRule{L"name", {RowField::Name}});
+        note(L"no line shows the display name; it goes on top");
+    }
+    for (const auto& rule : plan->rules) {
+        for (RowField field : rule.candidates) {
+            const auto index = static_cast<unsigned>(field);
+            if (index >= static_cast<unsigned>(RowField::SessionId)) {
+                plan->neededDetailMask |=
+                    1u << (index - static_cast<unsigned>(RowField::SessionId));
+            }
+        }
+    }
     return plan;
 }
+
+// Lines in each account's row and Line order, from Windhawk's settings.
+std::shared_ptr<const RowLayoutPlan> LoadRowLayoutPlan() {
+    std::vector<RowLineSetting> lines;
+    size_t used = 0;
+    for (int i = 0; i < kRowLineItemsRead; ++i) {
+        PCWSTR show = Wh_GetStringSetting(L"userListExtras.lines[%d].show", i);
+        PCWSTR otherwise =
+            Wh_GetStringSetting(L"userListExtras.lines[%d].otherwise", i);
+        lines.push_back({show ? show : L"", otherwise ? otherwise : L""});
+        Wh_FreeStringSetting(show);
+        Wh_FreeStringSetting(otherwise);
+        if (!lines.back().show.empty() || !lines.back().otherwise.empty()) {
+            used = lines.size();
+        }
+    }
+    lines.resize(used);
+    PCWSTR order = Wh_GetStringSetting(L"userListExtras.lineOrder");
+    std::vector<std::wstring> notes;
+    auto plan = BuildRowLayoutPlan(lines, order, &notes);
+    Wh_FreeStringSetting(order);
+    for (const auto& note : notes) {
+        ModLog(L"Lines in each account's row: %s", note.c_str());
+    }
+    return plan;
+}
+
+// The texts of one row's sources, by RowField.
+struct RowFieldTexts {
+    std::wstring text[kRowFieldCount];
+};
+
+// A line's text: that of its first source with one. False when none has any:
+// the line isn't shown.
+bool RowLineText(const RowRule& rule, const RowFieldTexts& texts,
+                 std::wstring* value, RowField* selected) {
+    for (RowField field : rule.candidates) {
+        const auto& text = texts.text[static_cast<unsigned>(field)];
+        if (!text.empty()) {
+            *value = text;
+            *selected = field;
+            return true;
+        }
+    }
+    value->clear();
+    *selected = rule.candidates.empty() ? RowField::Name
+                                        : rule.candidates.front();
+    return false;
+}
+// [row-lines end]
 
 struct CustomRowTextSettings {
     std::wstring defaultText;
@@ -18863,19 +18974,6 @@ const wchar_t* SessionDetailsModeName(SessionDetailsMode mode) {
             return L"Custom";
     }
     return L"Unknown";
-}
-
-SessionDetailsMode ParseSessionDetailsMode(PCWSTR value) {
-    if (value && _wcsicmp(value, L"summary") == 0) {
-        return SessionDetailsMode::Summary;
-    }
-    if (value && _wcsicmp(value, L"full") == 0) {
-        return SessionDetailsMode::Full;
-    }
-    if (value && _wcsicmp(value, L"custom") == 0) {
-        return SessionDetailsMode::Custom;
-    }
-    return SessionDetailsMode::Off;
 }
 
 struct VmProperty {
@@ -23429,16 +23527,16 @@ bool ApplyUnifiedUserRowLayout(
             if (found!=g_rowFirstSeen.end()) firstSeen=found->second;
         }
         bool changed=false;
+        RowFieldTexts texts;
+        for (unsigned f=0;f<kRowFieldCount;++f) {
+            texts.text[f]=UnifiedRowFieldText(static_cast<RowField>(f),
+                displayName,qualifiedName,status,details,extra);
+        }
         for (size_t i=0;i<plan.rules.size();++i) {
             const auto& rule=plan.rules[i];
             std::wstring value;
-            RowField selected=rule.candidates.front();
-            for (RowField field:rule.candidates) {
-                value=UnifiedRowFieldText(field,displayName,qualifiedName,
-                                          status,details,extra);
-                if (!value.empty()) {selected=field;break;}
-            }
-            if (value.empty()) continue;
+            RowField selected{};
+            if (!RowLineText(rule,texts,&value,&selected)) continue;
             std::wstring elementName;
             if (rule.candidates.size()==1) {
                 const wchar_t* known=UnifiedRowFieldOwnedName(selected);
@@ -30191,16 +30289,15 @@ void LoadSettings() {
     const bool rowIdentityProbe =
         Wh_GetIntSetting(L"diagnostics.rowIdentityProbe") != 0;
 
-    const bool customRowLayoutEnabled =
-        Wh_GetIntSetting(L"userListExtras.rowLayout.enabled") != 0;
-    PCWSTR ruleLines = Wh_GetStringSetting(L"userListExtras.rowLayout.lines");
-    PCWSTR ruleOrder = Wh_GetStringSetting(L"userListExtras.rowLayout.order");
-    PCWSTR customText = Wh_GetStringSetting(L"userListExtras.rowLayout.customText");
-    PCWSTR customAccountTexts = Wh_GetStringSetting(L"userListExtras.rowLayout.customAccountTexts");
-    auto rowLayoutPlan = ParseRowLayoutPlan(ruleLines, ruleOrder);
+    // Lines in each account's row lays every row out (0.8.21); it took the
+    // place of the row layout rule, the qualified names and session details
+    // options, whose values Windhawk may still keep and the mod ignores.
+    const bool customRowLayoutEnabled = true;
+    auto rowLayoutPlan = LoadRowLayoutPlan();
+    PCWSTR customText = Wh_GetStringSetting(L"userListExtras.customText");
+    PCWSTR customAccountTexts =
+        Wh_GetStringSetting(L"userListExtras.customAccountTexts");
     auto customRowTextSettings = ParseCustomRowTexts(customText, customAccountTexts);
-    Wh_FreeStringSetting(ruleLines);
-    Wh_FreeStringSetting(ruleOrder);
     Wh_FreeStringSetting(customText);
     Wh_FreeStringSetting(customAccountTexts);
 
@@ -30210,40 +30307,6 @@ void LoadSettings() {
     const StatusBehavior statusBehavior =
         ParseStatusBehavior(statusBehaviorSetting);
     Wh_FreeStringSetting(statusBehaviorSetting);
-
-    const bool alwaysQualified =
-        Wh_GetIntSetting(
-            L"userListExtras.qualifiedNames") != 0;
-
-    PCWSTR sessionDetailsSetting =
-        Wh_GetStringSetting(
-            L"userListExtras.sessionDetails");
-    const SessionDetailsMode sessionDetailsMode =
-        ParseSessionDetailsMode(
-            sessionDetailsSetting);
-    Wh_FreeStringSetting(
-        sessionDetailsSetting);
-
-    // Keep all detail switches presentation-only. A single atomic mask keeps
-    // a single row's Custom line selection consistent during each refresh.
-    uint32_t customDetailFlags = 0;
-    struct DetailSettingSpec { const wchar_t* key; uint32_t flag; };
-    const DetailSettingSpec sourceSettings[] = {
-        {L"userListExtras.details.sessionId", kDetailSessionId},
-        {L"userListExtras.details.connection", kDetailConnection},
-        {L"userListExtras.details.wtsState", kDetailWtsState},
-        {L"userListExtras.details.station", kDetailStation},
-        {L"userListExtras.details.protocol", kDetailProtocol},
-        {L"userListExtras.details.lockState", kDetailLockState},
-        {L"userListExtras.details.vmLoggedIn", kDetailVmLoggedIn},
-        {L"userListExtras.details.vmStatusVisible", kDetailVmVisible},
-        {L"userListExtras.details.vmLogonStatus", kDetailVmLogonStatus},
-    };
-    for (const auto& sourceSetting : sourceSettings) {
-        if (Wh_GetIntSetting(sourceSetting.key) != 0) {
-            customDetailFlags |= sourceSetting.flag;
-        }
-    }
 
     int fallbackRefreshInterval =
         Wh_GetIntSetting(
@@ -30336,20 +30399,6 @@ void LoadSettings() {
     std::atomic_store_explicit(&g_customRowTextSettings,
         std::move(customRowTextSettings), std::memory_order_release);
 
-    g_alwaysShowQualifiedName.store(
-        alwaysQualified,
-        std::memory_order_release);
-    g_sessionDetailsMode.store(
-        sessionDetailsMode,
-        std::memory_order_release);
-    g_customRowDetailFlags.store(
-        customDetailFlags,
-        std::memory_order_release);
-    if (sessionDetailsMode != SessionDetailsMode::Off) {
-        g_sessionDetailsEverEnabled.store(
-            true,
-            std::memory_order_release);
-    }
     g_fallbackRefreshIntervalMs.store(
         fallbackRefreshInterval,
         std::memory_order_release);
@@ -30376,7 +30425,7 @@ void LoadSettings() {
 
     ProbeLog(
         L"SETTINGS generation=%u enabled=%u showStatus=%u nativeTransient=%u pendingRemoteAttempt=%u liveSessionRows=%u statusBehavior=%s "
-        L"alwaysQualified=%u customRowLayout=%u vmPropertyProbe=%u rowLayoutRules=%u sessionDetails=%s customDetailMask=0x%03X fallbackRefreshIntervalMs=%d compactUnsignedRows=%u "
+        L"customRowLayout=%u vmPropertyProbe=%u rowLayoutRules=%u detailMask=0x%03X fallbackRefreshIntervalMs=%d compactUnsignedRows=%u "
         L"compactUnsignedRowHeight=%d layoutDiagnostics=%u adaptiveRepair=%u rowIdentityProbe=%u identityReuse=%u",
         generation,
         enabled ? 1u : 0u,
@@ -30385,13 +30434,12 @@ void LoadSettings() {
         showPendingRemoteAttempt ? 1u : 0u,
         liveSessionRowUpdates ? 1u : 0u,
         StatusBehaviorName(statusBehavior),
-        alwaysQualified ? 1u : 0u,
         customRowLayoutEnabled ? 1u : 0u,
         (nativeVmPropertyProbe || nativeVmStateCorrelation) ? 1u : 0u,
         static_cast<unsigned>(std::atomic_load_explicit(
             &g_rowLayoutPlan, std::memory_order_acquire)->rules.size()),
-        SessionDetailsModeName(sessionDetailsMode),
-        customDetailFlags,
+        std::atomic_load_explicit(
+            &g_rowLayoutPlan, std::memory_order_acquire)->neededDetailMask,
         fallbackRefreshInterval,
         compactUnsigned ? 1u : 0u,
         compactHeight,

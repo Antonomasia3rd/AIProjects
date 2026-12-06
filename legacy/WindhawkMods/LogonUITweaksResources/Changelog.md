@@ -8,6 +8,51 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.21
+
+- The user asked what Status style is and how Older Windows and Windows 11
+  differ, and for these defaults in the user list: a signed-in account
+  shows its display name over its status (Locked or another), one that
+  isn't signed in its display name over PC\User; and for the lines to be
+  reorderable, with dropdowns and Windhawk's list of items. They added that
+  the user list code came from ChatGPT and might need a full rework.
+- Status style, from the code: Older Windows (legacy-authui, the default)
+  works the status out from the WTS sessions, at once with their events:
+  Locked for the console session when it is locked, Signed in for any other
+  account with a session. Windows 11 shows UserViewModel.LogonStatus where
+  IsLogonStatusVisible is 1, for accounts whose IsLoggedIn is 1 (which can
+  lag). Both show "Signed in remotely from <client>" for an RDP session
+  (WTS). The setting's description now says so.
+- The mod: userListExtras.lines, a list of {show, otherwise} items (a
+  Windhawk object array: the form uses the first item as the template, and
+  items can be added and removed but not moved), by default [name, none],
+  [status, qualified]. LoadRowLayoutPlan reads up to 64 items, empty ones
+  skipped, and BuildRowLayoutPlan makes the plan of the existing row engine:
+  unknown values skipped, the display name never a second source and always
+  a line (on top when missing), repeats skipped, 16 lines at most, a log line
+  for each change. It lays out every row (g_customRowLayoutEnabled is always
+  true). userListExtras.lineOrder, customText and customAccountTexts take
+  the place of rowLayout.order, customText and customAccountTexts. Gone:
+  rowLayout.enabled and the text rule (ParseRowLayoutPlan), qualifiedNames,
+  sessionDetails and details.*; values of theirs left in Windhawk's storage
+  are ignored. A line's text (its first source with one) is now chosen by
+  RowLineText, which ApplyUnifiedUserRowLayout calls; the rest of the user
+  list code is as it was.
+- With the rows laid out by a plan, Windows' passing messages
+  (transientMessages, off by default) skip their fast path and come with
+  the full row refresh, as they did with Row layout on.
+- Checked: xt23 (new) 31 passed: the defaults show Alex over Locked, Signed
+  in or the remote PC, and over PC\Alex when not signed in; the list's edge
+  cases, 16 lines, the order and the session details needed; and the
+  settings' defaults match the test's list. Windhawk's own YAML parser (the
+  js-yaml its UI bundles) reads the settings: engine defaults
+  lines[0] name/none and lines[1] status/qualified, 16 choices in each
+  dropdown. Builds: -Wall -Wextra gives only the two older MONITORINFO
+  warnings; the editor's flags none (ParseSessionDetailsMode, unused now,
+  removed).
+- Untested: the rows on a real lock screen. Row layout was off by default
+  until now, so this path of the user list code saw little use.
+
 ### 0.8.20
 
 - The user had rewound the chat to just after 0.8.12; that put the working
