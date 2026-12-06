@@ -8,6 +8,76 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.10
+
+- Discord's D14: Windows' "When my PC is inactive, show the lock screen
+  instead of turning off the screen" with every lock screen, not only the
+  slideshow (lockScreen.inactive.show, off by default, and
+  lockScreen.inactive.turnOffAfter: windows = SlideshowDuration, never, 30m,
+  1h, 3h). An extra: in "Sign-in and lock screen extras (not Windows
+  behaviour)".
+- How Windows does it (26100.5074, from the code; the same names are in
+  8.1's SettingsHandlers.dll, win32k.sys and winlogon.exe, and in 1511's,
+  1809's, 22H2's, 23H2's and 25H2's SettingsHandlers_nt.dll, win32kbase.sys
+  and winlogon.exe, all with SystemParametersInfo 0xA9 calls in Settings):
+  - Settings: CSlideshowAutoLock::SetValue stores SlideshowAutoLock under
+    HKCU\...\Lock Screen (CRegBoolSetting) and calls SystemParametersInfo
+    0xA9 (uiParam on/off, SPIF_UPDATEINIFILE), on only if
+    CSlideshowSingleton::IsSlideshowEnabled.
+    LockScreenChooseBackgroundType::EnableLockScreenSlideshow(true) turns it
+    on when SlideshowAutoLock is on or missing; (false) and
+    EnableLockScreenRotatingImages (Spotlight) turn it off, writing
+    SlideshowEnabled before or after. No WM_SETTINGCHANGE.
+  - win32kfull: the 0xA9 case of xxxSystemParametersInfoWorker sets the
+    session's flag (+0x10230) and with SPIF_UPDATEINIFILE writes
+    LockScreenAutoLockActive (resource string 0xCD of win32kbase) to
+    HKCU\Control Panel\Desktop as text; 0xA8 reads it.
+    DoPowerStateAndMonitor: with the flag, once the time since the last
+    input reaches the display timeout (+0xA78) less 5000 ms, and no display
+    request is held (PowerIsDisplayRequired, unless +0x4A80), it posts
+    winlogon 0x400 with 3 (PostWinlogonMessage) and then keeps the display
+    on for 10 s (the +0xBE0 window).
+  - winlogon: WMsgKMessageHandler, 0x400 with 3 on the console's session:
+    IsLockScreenSlideshowAutoLockDisabled (NoLockScreenSlideshow = 1 under
+    HKLM\Software\Policies\Microsoft\Windows\Personalization; else the
+    policy ScreenSaveActive "0" says no; else SCRNSAVE.EXE in HKCU's policy
+    Control Panel\Desktop or Control Panel\Desktop says yes), then
+    WMsgDisplayOffHandler(1): signal 0x24, WLGeneric_DelayLock_
+    DisplayOffHandler_Enter, SetSessionLocked, lock now with DelayLockInterval
+    0.
+  - LockScreenContent.dll, CSlideshowManager: InitializeAsync and
+    StartSlideshow -> _PreventDisplayFromPoweringOff: SetThreadExecutionState
+    (ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED); Setup reads
+    SlideshowDuration (ms) into the timer; at its WM_TIMER 1 it restores the
+    execution state and posts WM_SYSCOMMAND SC_MONITORPOWER 2 to its
+    message-only window. Settings' choices (_sc_rgridpDURATIONS): 1800000,
+    3600000, 10800000 and 0, the default (Don't turn off).
+  - win32kfull!xxxSysCommand: SC_MONITORPOWER 2 queues a monitor-off power
+    request (QueuePowerRequest), with no check of the input desktop.
+- The mod, in explorer.exe (one per session by the mutex
+  Local\LogonUITweaks.InactiveLock): 0xA9 on without SPIF_UPDATEINIFILE
+  (Windows' stored value untouched, put back on stop); reads 0xA8 every 10 s
+  and turns it on again (Settings turns it off at every background choice;
+  rewriting a registry value with the same data notifies no watch, checked
+  on 26100 for both keys). WTS_SESSION_LOCK on a message-only window: a lock
+  that came GetLastInputInfo idle >= the display timeout
+  (CallNtPowerInformation SystemPowerPolicyCurrent, VideoTimeout) less 7 s
+  and <= the timeout plus 10 s, without the lock app's slideshow
+  (SlideshowEnabled and not lockScreen.useLogonUi) and without winlogon's
+  screen saver exceptions, gets the slideshow's execution state and timer;
+  input meanwhile restarts the time from that input; unlock, logoff,
+  console disconnect or remote connect let go.
+- Checked: xt22 (new, off screen): 57 passed with Windows' real flag (on
+  for about 6 s while the last input was far from the 90 s display timeout;
+  the stored value never changed), the lock and unlock from messages to the
+  mod's window with stand-ins for the idle time, the timeout and the
+  monitor turning off; powercfg /requests listed the test under DISPLAY and
+  SYSTEM only while held; the turn-off came at 2.83 s for a 1.5 s hold used
+  200 ms before its end. Builds with -Wall -Wextra and the editor's flags.
+- Untested: a real inactivity lock (the PC wasn't locked).
+- Also: the user confirmed 0.8.9's Windows 11 style on the real lock
+  screen; the readme says so.
+
 ### 0.8.9
 
 - Discord's D15: Windows 11's OSD in LogonUI, as a choice named by version
