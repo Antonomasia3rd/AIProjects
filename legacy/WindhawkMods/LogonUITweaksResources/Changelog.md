@@ -8,6 +8,66 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.13
+
+- The user tested 0.8.12's hotkey: "It works!" (with Windows Hello set up,
+  so the mod's DelayLockInterval write held there too). They asked for the
+  same with When the PC is inactive, whose lock screen follows Windows'
+  delay (every time with Windows Hello), as an option defaulting to
+  Windows' setting; for Never and Every time among the choices, as in
+  Settings ("maximum possible" if Never can't be done); why the screen
+  brightens from the dim when the inactivity lock screen comes; and for an
+  explanation of how it all works. They also found that Windows' own
+  "Require sign-in: Never" shows no soft lock at all.
+- From the code (26200): winlogon registers GUID_LOCK_CONSOLE_ON_WAKE
+  (CONSOLELOCK) in WinMain on every PC (PowerSettingRegisterNotification;
+  PowerSettingLockConsoleOnWakeCallback sets g_fLockConsoleOnWake). With it
+  on, WMsgDisplayOffHandler sends signal 0x22 whatever its argument, so
+  win32k's inactivity message and a display off go the same way:
+  WLGeneric_DelayLock_Execute, WlLockGetDelayLockInterval: -1 (no
+  DelayLockInterval, as without Modern Standby) does nothing (signal 0, no
+  lock), 0 locks, otherwise a soft lock; values under 60 become 0 and over
+  900 become 900 (cmova 0x384), so there is no Never. A second 0x22 during a
+  soft lock reads the value again but doesn't restart the timer
+  (g_fIgnoreLockEvent+3). So Windows' slideshow option does nothing on a PC
+  without Modern Standby while "Require sign-in" is on; with Never (signal
+  0x24) the inactivity message shows the lock screen for 5 s, then locks
+  (0.8.11). Settings' Never is CONSOLELOCK 0: a display off then does
+  nothing at all, as the user saw. The 0.8.11 comment ("without one, it
+  locks") was wrong for a missing value; the readme said the same and is
+  corrected.
+- The dimming: win32k's 10 s after its message only keep the display from
+  turning off (DoPowerStateAndMonitor's +0xBE0 window, no display request);
+  the hold's SetThreadExecutionState(ES_DISPLAY_REQUIRED) turns a dimmed
+  display up, as LockScreenContent's slideshow does with the same call. Left
+  as it is: a display can't be held on and stay dimmed.
+- The mod: lockScreen.inactive.signInAfter (windows by default, everyTime,
+  1m, 3m, 5m, 15m). A timer at the display's timeout less 8 s since the last
+  input (win32k's 5 s plus 3 s) sets DelayLockInterval (SetDelay, the
+  hotkey's storage and restore), then watches every second: input (an idle
+  time below the one at the write) or no lock screen by the timeout plus
+  10 s puts it back, and nothing more until the next input; LogonUI's notice
+  keeps it until the lock screen goes, without turning the display on; seen
+  less than 0.5 s before win32k's message, left alone. Not with "Require
+  sign-in" Never, on a domain member without AllowDomainDelayLock (a delay)
+  or with a screen saver set. The 10 s check, the display coming on, unlock
+  and the lock screen going reschedule; the hotkey meanwhile ends it and
+  starts its own. lockScreen.softLock.signInAfter everyTime is
+  LockWorkStation. 15 minutes is labelled the longest Windows allows.
+- Checked: xt22 177 passed (Shift+Win+L skipped: the user's running copy
+  holds it as its hotkey; Windows' flag through the stand-in): the
+  settings, Every time on the hotkey (a stand-in for LockWorkStation, never
+  a real lock), and the inactive PC's delay with the timers sent by the
+  test: written at 52.5 s of a 60 s timeout, kept while the lock screen
+  shows, back when it's swiped away, when the PC is used first, when no lock
+  screen comes and nothing again until input, too late, Every time with a
+  real lock, Never, the domain rule, a screen saver, Windows' setting, a
+  lock screen already up, the hotkey meanwhile, stopped meanwhile; Windows'
+  own DelayLockInterval untouched. Builds with -Wall -Wextra and the
+  editor's flags.
+- Untested: a real inactivity lock with a delay of the mod's; a PC without
+  Modern Standby.
+
 ### 0.8.12
 
 - The user tested 0.8.11 on their laptop: "it still works". They asked
