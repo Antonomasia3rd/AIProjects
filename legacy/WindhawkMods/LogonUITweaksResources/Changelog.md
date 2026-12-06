@@ -8,6 +8,69 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.12
+
+- The user tested 0.8.11 on their laptop: "it still works". They asked
+  for a hotkey that brings up the soft lock screen where Windows never shows
+  one (Windows Hello, PCs without Modern Standby).
+- How Windows starts a soft lock, from the code (26200): winlogon takes its
+  messages from the kernel (WMsgK, WmsgkRpcSecurityCallback: RPC call
+  attributes, KernelModeCaller only) and SYSTEM (WMsg,
+  WmsgRpcSecurityCallback: IsRpcCallerLocalSystem), so explorer.exe can't
+  ask for one. Two things start it: the inactivity message (0x400 with 3,
+  win32k, see 0.8.10) and the console's display turning off:
+  win32kbase!UpdateDisplayState sends winlogon 0x105 (0x104 when on) for
+  every display off except reasons 0x11 (grace period) and 0x16 (near
+  proximity), with no Modern Standby check; WMsgPSPHandler's case 0x105
+  calls WMsgDisplayOffHandler(0) unless ShouldDisconnectOnSleep; with
+  g_fLockConsoleOnWake that is signal 0x22, WLGeneric_DelayLock_Execute,
+  WlLockGetDelayLockInterval. The interval: WlLockGetDelayLockSettings
+  reads DelayLockInterval (REG_DWORD) under the user's Control Panel\Desktop
+  (.DEFAULT without a user), missing = -1; AllowDomainDelayLock under
+  HKLM\Software\Policies\Microsoft\Windows\System (default 1 off a domain,
+  0 on one) 0 gives 0; -1 does nothing at all (no lock, no lock screen), 0
+  locks (signal 0xC), otherwise clamped to 60..900 s, capped by a secure
+  screen saver's or EAS's time, and the lock screen shows without a lock
+  for that long (ToSetIRTimeout). No Windows Hello or Modern Standby check
+  there. Settings offers the delay on Modern Standby PCs only; enrolling
+  Windows Hello on one writes DelayLockInterval 0
+  (WinBioDataModel!OOBEBioEnrollment::SuppressDelayLock, only when
+  GetPwrCapabilities says AoAc). So a display turned off with a delay set
+  gives the soft lock on any PC.
+- The mod (InactiveLock block, lockScreen.softLock.hotkey, empty by
+  default, and signInAfter 1m/3m/5m/15m): RegisterHotKey on the thread's
+  window (MOD_NOREPEAT); the thread runs for the hotkey alone too. On the
+  hotkey, unless a lock screen is up, the session is locked, the display is
+  off, the session isn't the console's, "Require sign-in" is off
+  (GUID_LOCK_CONSOLE_ON_WAKE through RegisterPowerSettingNotification, which
+  sends the current source's value at once) or the domain rule forbids a
+  delay (NetGetJoinInformation, as winlogon's rule): DelayLockInterval set to
+  the chosen time (the mod's storage keeps the old value, 1 = none, 2 =
+  one, under names with the user's SID since the storage is the machine's;
+  put back only while the written value is still there), SC_MONITORPOWER 2,
+  then wait up to 5 s for WNF_SHEL_LOCKSCREEN_ACTIVE; at 1 the display is
+  turned on (SetThreadExecutionState(ES_DISPLAY_REQUIRED) and a zero mouse
+  move, which counts as input) and, with When you lock the PC, held as
+  after a lock by hand once it is on; the value stays until the lock screen
+  goes (WNF 0, a real lock, unlock, logoff, disconnect), with a timer of the
+  delay plus 60 s, and goes back at the thread's end and, if explorer.exe
+  ended meanwhile, at the next start. No lock screen within 5 s, or a lock at
+  once: display on, value back.
+- Ctrl+Win+L, the first example, is taken on the user's PC (so is
+  Ctrl+Shift+Win+L); Shift+Win+L is free there and is the example now.
+- Checked: xt22 141 passed: the parser, the settings, the stored value in a
+  key of the test's own (none, 900, unchanged, changed by someone else
+  since, storage refusing), the user's SID, the domain rule here, Require
+  sign-in arriving on registration as the plan has it, a zero mouse move
+  restarting the idle time, the thread with Ctrl+Alt+Shift+F24 (held by it,
+  let go at the end), a value left over put back at the start, the soft lock
+  shown, swiped away, ending in a real lock, not shown, a lock at once,
+  refused while not possible, stopped while waiting; Windows' own
+  DelayLockInterval untouched. Builds with -Wall -Wextra and the editor's
+  flags.
+- Untested: a real soft lock from the hotkey (the display turning off and
+  on, the lock app's lock screen); a PC without Modern Standby.
+
 ### 0.8.11
 
 - The user tested 0.8.10 on their Modern Standby laptop with the
