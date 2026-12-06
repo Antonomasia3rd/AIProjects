@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.22
+// @version         0.8.23
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -316,10 +316,8 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
 - Text for custom, by account: `PC\User|Text` entries separated by
   semicolons, for example `PC\Alex|Owner;PC\Guest|Guest`.
 - Experiments: fewer repeated row repairs spaces out repairs that find
-  nothing to fix (150 or 300 ms instead of 75 ms); sharing row repairs reuses
-  a repair from the last 50 ms where both of LogonUI's copies of the list
-  provably show the same plain rows. The safety refresh adds a timer to
-  Windows' session events.
+  nothing to fix (150 or 300 ms instead of 75 ms). The safety refresh adds a
+  timer to Windows' session events.
 
 **Custom scale, Screenshots, Diagnostics**
 
@@ -369,7 +367,7 @@ media keys, Back, Switch user, Custom scale with sharp account pictures, the
 transitions, the touch keyboard, rows of bottom-right buttons and Print
 Screen were confirmed on a real lock screen, and so were 0.8.8's live
 wallpaper, 0.8.9's Windows 11 style and the lock screen for an inactive PC
-(0.8.10 and 0.8.11); the rest of what 0.6.0 to 0.8.22 added was checked
+(0.8.10 and 0.8.11); the rest of what 0.6.0 to 0.8.23 added was checked
 outside LogonUI.
 
 ## Good to know
@@ -386,6 +384,12 @@ outside LogonUI.
 
 ## Recent changes
 
+- 0.8.23: the rest of the user list audit. Sign-ins without an account yet
+  works without Windows' passing messages turned on too; rows no longer force
+  a layout pass, several times each, at every repair; the experiment that
+  shared repairs between the list's two copies is gone (it couldn't run
+  since 0.8.21), and so is code that 0.8.21 and the early alpha builds left
+  behind.
 - 0.8.22: Status style says what its choices do, and Windows 11 is now
   Windows 10 and 11, whose LogonUI it is. The user list's refreshes: each
   waits for its own answer from LogonUI's screen, one that timed out is
@@ -1201,10 +1205,6 @@ the mod's source in LogonUITweaksResources.
   - experiments:
     - repairCoalescing: false
       $name: Fewer repeated row repairs
-      $description: >-
-        Turn it off if rows look stale.
-    - rowReuse: false
-      $name: Share row repairs between LogonUI's two copies of the list
       $description: >-
         Turn it off if rows look stale.
     - refreshIntervalMs: 0
@@ -18938,15 +18938,9 @@ std::shared_ptr<const CustomRowTextSettings> ParseCustomRowTexts(
     return settings;
 }
 
-enum class SessionDetailsMode : int {
-    Off = 0,
-    Summary,
-    Full,
-    Custom,
-};
-
-// These flags control *only* mod-owned diagnostic presentation. The native
-// UserViewModel, WTS session identity and status-selection inputs remain intact.
+// The session details a row's lines need (RowLayoutPlan::neededDetailMask),
+// in RowField order from SessionId. Presentation only: the native
+// UserViewModel, WTS session identity and status selection stay as they are.
 constexpr uint32_t kDetailSessionId     = 1u << 0;
 constexpr uint32_t kDetailConnection    = 1u << 1;
 constexpr uint32_t kDetailWtsState      = 1u << 2;
@@ -18956,28 +18950,6 @@ constexpr uint32_t kDetailLockState     = 1u << 5;
 constexpr uint32_t kDetailVmLoggedIn    = 1u << 6;
 constexpr uint32_t kDetailVmVisible     = 1u << 7;
 constexpr uint32_t kDetailVmLogonStatus = 1u << 8;
-
-bool ShowDetailLine(SessionDetailsMode mode, uint32_t customFlags,
-                    uint32_t sourceFlag, bool isSummaryLine) {
-    if (mode == SessionDetailsMode::Full) return true;
-    if (mode == SessionDetailsMode::Summary) return isSummaryLine;
-    return mode == SessionDetailsMode::Custom &&
-           (customFlags & sourceFlag) != 0;
-}
-
-const wchar_t* SessionDetailsModeName(SessionDetailsMode mode) {
-    switch (mode) {
-        case SessionDetailsMode::Off:
-            return L"Off";
-        case SessionDetailsMode::Summary:
-            return L"Summary";
-        case SessionDetailsMode::Full:
-            return L"Full diagnostics";
-        case SessionDetailsMode::Custom:
-            return L"Custom";
-    }
-    return L"Unknown";
-}
 
 struct VmProperty {
     const wchar_t* name;
@@ -19030,6 +19002,16 @@ std::atomic<bool> g_layoutDumped{false};
 std::atomic<bool> g_showLogonStatusForAllLoggedIn{true};
 std::atomic<bool> g_showNativeTransientStatus{false};
 std::atomic<bool> g_showPendingRemoteAttempt{false};
+
+// The bridge between LogonUI processes, and the observers that feed it, carry
+// Windows' passing messages; sign-ins without an account yet are found among
+// them too. So either option needs them (before 0.8.23 only the first set
+// them up, and Sign-ins without an account yet alone did nothing); only
+// Windows' passing messages shows the messages in the accounts' rows.
+bool TransientBridgeWanted() {
+    return g_showNativeTransientStatus.load(std::memory_order_acquire) ||
+           g_showPendingRemoteAttempt.load(std::memory_order_acquire);
+}
 std::atomic<bool> g_liveSessionRowUpdates{false};
 std::atomic<bool> g_adaptiveRepairCoalescing{false};
 std::atomic<StatusBehavior> g_statusBehavior{StatusBehavior::LegacyAuthUi};
@@ -19052,10 +19034,6 @@ std::wstring CustomRowTextForAccount(const std::wstring& qualifiedName) {
 }
 
 
-std::atomic<bool> g_alwaysShowQualifiedName{false};
-std::atomic<SessionDetailsMode> g_sessionDetailsMode{SessionDetailsMode::Off};
-std::atomic<uint32_t> g_customRowDetailFlags{0};
-std::atomic<bool> g_sessionDetailsEverEnabled{false};
 std::atomic<int> g_fallbackRefreshIntervalMs{0};
 std::atomic<bool> g_compactUnsignedRows{false};
 std::atomic<bool> g_compactRowsEverEnabled{false};
@@ -20878,8 +20856,7 @@ bool QueryWtsConnectStateForBridge(
 }
 
 bool InitializeTransientBridge() {
-    if (!g_showNativeTransientStatus.load(
-            std::memory_order_acquire)) {
+    if (!TransientBridgeWanted()) {
         return true;
     }
 
@@ -21165,8 +21142,7 @@ bool PublishNativeTransientStatus(
     const std::wstring& textValue,
     const wchar_t* reason) {
 
-    if (!g_showNativeTransientStatus.load(
-            std::memory_order_acquire) ||
+    if (!TransientBridgeWanted() ||
         !g_transientBridge ||
         g_unloading.load(
             std::memory_order_acquire)) {
@@ -23066,152 +23042,13 @@ unsigned EnsureStackedUserTextLayout(
         auto stackChildren =
             stack.Children();
 
-        // Upgrade an alpha4b row in place if a hot reload ever leaves one
-        // around: alpha4b stashed only native Status + QualifiedName and kept
-        // Microsoft's DisplayName visible. Move that DisplayName into the stash
-        // and replace it with our own text before any refresh writes to it.
-        if (nativeStash &&
-            stackChildren.Size() == 3 &&
-            nativeStash.Children().Size() == 2) {
-
-            auto nativeDisplaySlot =
-                stackChildren.GetAt(0)
-                    .try_as<
-                        winrt::Windows::UI::Xaml::Controls::TextBlock>();
-
-            if (!nativeDisplaySlot) {
-                return 0;
-            }
-
-            winrt::Windows::UI::Xaml::Controls::TextBlock
-                injectedDisplay;
-            injectedDisplay.Name(
-                kInjectedDisplayTextName);
-            CopyUserTextTypography(
-                nativeDisplaySlot,
-                injectedDisplay);
-            injectedDisplay.Text(
-                winrt::hstring(
-                    displayName));
-            injectedDisplay.Visibility(
-                Visibility::Visible);
-
-            stackChildren.RemoveAt(0);
-            nativeStash.Children().InsertAt(
-                0,
-                nativeDisplaySlot);
-            stackChildren.InsertAt(
-                0,
-                injectedDisplay);
-
-            displaySlot =
-                injectedDisplay;
-            layoutAction =
-                L"upgraded-alpha4b";
-
-            if (structureChanged) {
-                *structureChanged = true;
-            }
-
-            ProbeLog(
-                L"LAYOUT_STACKPANEL upgraded alpha4b row to all-owned visible text DisplayName=\"%s\"",
-                displayName.c_str());
-        } else if (!nativeStash &&
-                   stackChildren.Size() == 3) {
-
-            // Compatibility upgrade for the older pre-alpha4b shape where our
-            // named StackPanel contained all three Microsoft TextBlocks and no
-            // native stash existed.
-            auto nativeDisplaySlot = displaySlot;
-            auto nativeStatusSlot = statusSlot;
-            auto nativeQualifiedSlot = qualifiedSlot;
-
-            winrt::Windows::UI::Xaml::Controls::TextBlock
-                injectedDisplay;
-            injectedDisplay.Name(
-                kInjectedDisplayTextName);
-            CopyUserTextTypography(
-                nativeDisplaySlot,
-                injectedDisplay);
-            injectedDisplay.Text(
-                winrt::hstring(
-                    displayName));
-            injectedDisplay.Visibility(
-                Visibility::Visible);
-
-            winrt::Windows::UI::Xaml::Controls::TextBlock
-                injectedStatus;
-            injectedStatus.Name(
-                kInjectedStatusTextName);
-            CopyUserTextTypography(
-                nativeStatusSlot,
-                injectedStatus);
-            injectedStatus.Text(
-                winrt::hstring());
-            injectedStatus.Visibility(
-                Visibility::Collapsed);
-
-            winrt::Windows::UI::Xaml::Controls::TextBlock
-                injectedQualified;
-            injectedQualified.Name(
-                kInjectedQualifiedTextName);
-            CopyUserTextTypography(
-                nativeQualifiedSlot,
-                injectedQualified);
-            injectedQualified.Text(
-                winrt::hstring(
-                    qualifiedName));
-            injectedQualified.Visibility(
-                nativeQualifiedSlot.Visibility());
-
-            nativeStash =
-                winrt::Windows::UI::Xaml::Controls::StackPanel();
-            nativeStash.Name(
-                kNativeUserTextStashName);
-            nativeStash.Visibility(
-                Visibility::Collapsed);
-            nativeStash.IsHitTestVisible(
-                false);
-
-            stackChildren.Clear();
-            stackChildren.Append(
-                injectedDisplay);
-            stackChildren.Append(
-                injectedStatus);
-            stackChildren.Append(
-                injectedQualified);
-
-            nativeStash.Children().Append(
-                nativeDisplaySlot);
-            nativeStash.Children().Append(
-                nativeStatusSlot);
-            nativeStash.Children().Append(
-                nativeQualifiedSlot);
-
-            children.Append(
-                nativeStash);
-
-            displaySlot =
-                injectedDisplay;
-            statusSlot =
-                injectedStatus;
-            qualifiedSlot =
-                injectedQualified;
-            layoutAction =
-                L"upgraded-legacy";
-
-            if (structureChanged) {
-                *structureChanged = true;
-            }
-
-            ProbeLog(
-                L"LAYOUT_STACKPANEL upgraded legacy row to all-owned visible text DisplayName=\"%s\"",
-                displayName.c_str());
-        } else if (!nativeStash ||
-                   nativeStash.Children().Size() != 3 ||
-                   stackChildren.Size() < 3 ||
-                   ElementName(displaySlot) !=
-                       kInjectedDisplayTextName) {
+        // Rows of the alpha builds' shapes (alpha4b and before) are no
+        // longer upgraded: no LogonUI running now has them.
+        if (!nativeStash ||
+            nativeStash.Children().Size() != 3 ||
+            stackChildren.Size() < 3 ||
+            ElementName(displaySlot) !=
+                kInjectedDisplayTextName) {
 
             ProbeLog(
                 L"LAYOUT_STACKPANEL fail: patched row shape isn't alpha4c-compatible");
@@ -23229,13 +23066,15 @@ unsigned EnsureStackedUserTextLayout(
         }
     }
 
-    try {
-        textGrid.UpdateLayout();
-    } catch (...) {
-    }
-
+    // Sizes are only logged: no layout pass is forced for them otherwise,
+    // since this runs in LayoutUpdated, several times for each row.
     if (g_enableLayoutDiagnostics.load(
             std::memory_order_relaxed)) {
+
+        try {
+            textGrid.UpdateLayout();
+        } catch (...) {
+        }
 
         ProbeLog(
             L"LAYOUT_STACKPANEL %s visibleLines=%u "
@@ -23253,54 +23092,6 @@ unsigned EnsureStackedUserTextLayout(
     }
 
     return visibleLines;
-}
-
-// Only reorder our three named core TextBlocks; preserve diagnostic lines
-// (which follow them) and the separate native Microsoft TextBlock stash.
-// Identity is always recovered by element Name, never by visual index.
-bool ArrangeOwnedUserRowCore(
-    const Controls::StackPanel& stack, uint32_t templateSpec) {
-    if (!stack) return false;
-    try {
-        const auto children = stack.Children();
-        if (children.Size() < 3) return false;
-        std::array<Controls::TextBlock, 4> core{nullptr, nullptr, nullptr, nullptr};
-        for (uint32_t i = 0; i < children.Size(); ++i) {
-            auto tb = children.GetAt(i).try_as<Controls::TextBlock>();
-            if (!tb) continue;
-            const auto name = ElementName(tb);
-            if (name == kInjectedDisplayTextName) core[1] = tb;
-            else if (name == kInjectedStatusTextName) core[2] = tb;
-            else if (name == kInjectedQualifiedTextName) core[3] = tb;
-        }
-        if (!core[1] || !core[2] || !core[3]) return false;
-        std::vector<winrt::Windows::UI::Xaml::UIElement> ordered;
-        unsigned seen = 0;
-        for (unsigned i = 0; i < 3; ++i) {
-            const unsigned token = (templateSpec >> (3 * i)) & 7u;
-            if (token >= 1 && token <= 3 && !(seen & (1u << token))) {
-                ordered.push_back(core[token]);
-                seen |= 1u << token;
-            }
-        }
-        for (unsigned token : {1u, 2u, 3u}) {
-            if (!(seen & (1u << token))) ordered.push_back(core[token]);
-        }
-        if (ordered.size() != 3) return false;
-        bool identical = true;
-        for (uint32_t i = 0; i < 3; ++i) {
-            if (children.GetAt(i) != ordered[i]) {
-                identical = false;
-                break;
-            }
-        }
-        if (identical) return false;
-        for (uint32_t i = 3; i < children.Size(); ++i)
-            ordered.push_back(children.GetAt(i));
-        children.Clear();
-        for (const auto& element : ordered) children.Append(element);
-        return true;
-    } catch (...) { return false; }
 }
 
 struct SessionDetailPresentation {
@@ -23910,8 +23701,6 @@ OwnedUserVisualSyncResult SynchronizeOwnedUserRowVisuals(
                     stack, qualifiedSlot, *rowPlan,
                     displayName, qualifiedName, desiredStatus,
                     sessionDetails, extra)) result.changed = true;
-        } else if (ArrangeOwnedUserRowCore(stack, 1u | (2u << 3) | (3u << 6))) {
-            result.changed = true;
         }
 
         if (smallUserTileBitmap) {
@@ -23929,10 +23718,8 @@ OwnedUserVisualSyncResult SynchronizeOwnedUserRowVisuals(
             }
         }
 
-        try {
-            grid.UpdateLayout();
-        } catch (...) {
-        }
+        // No forced layout pass: this runs in LayoutUpdated, and nothing
+        // here reads the sizes after it.
     }
 
     if (result.branches > 1 ||
@@ -23967,8 +23754,6 @@ void ApplyUserRowHeightMode(
     // Leave Windows sizing untouched until either compact rows or session
     // detail expansion has actually been enabled in this process.
     if (!g_compactRowsEverEnabled.load(
-            std::memory_order_acquire) &&
-        !g_sessionDetailsEverEnabled.load(
             std::memory_order_acquire) &&
         !g_customRowLayoutEnabled.load(std::memory_order_acquire)) {
         return;
@@ -24183,8 +23968,6 @@ bool TryRestoreRemoteStatusInPresenter(
         g_statusBehavior.load(
             std::memory_order_relaxed);
 
-    const SessionDetailsMode sessionDetailsMode =
-        g_sessionDetailsMode.load(std::memory_order_relaxed);
     const bool customLayout =
         g_customRowLayoutEnabled.load(std::memory_order_acquire);
     const auto rowPlan = std::atomic_load_explicit(
@@ -24253,57 +24036,7 @@ bool TryRestoreRemoteStatusInPresenter(
          (session->lockState == WtsLockState::Unknown &&
           builtInReportsLocked));
 
-    const bool splitSessionSummary =
-        session &&
-        statusBehavior == StatusBehavior::LegacyAuthUi &&
-        (sessionDetailsMode == SessionDetailsMode::Summary ||
-         sessionDetailsMode == SessionDetailsMode::Full);
-
-    if (showStatus && splitSessionSummary) {
-        // Diagnostic/session-summary mode deliberately separates session
-        // lifecycle state from connection origin. A disconnected local
-        // session must not look identical to the active console session just
-        // because both report protocol type 0. Lock state is meaningful while
-        // the WTS session itself is Active; non-Active WTS states take
-        // precedence in the summary line.
-        switch (session->state) {
-            case WTSActive:
-                desiredStatus =
-                    anySessionLocked
-                        ? L"Locked"
-                        : L"Signed in";
-                break;
-            case WTSConnected:
-                desiredStatus = L"Connected";
-                break;
-            case WTSConnectQuery:
-                desiredStatus = L"Connecting";
-                break;
-            case WTSShadow:
-                desiredStatus = L"Shadowed";
-                break;
-            case WTSDisconnected:
-                desiredStatus = L"Disconnected";
-                break;
-            case WTSIdle:
-                desiredStatus = L"Idle";
-                break;
-            case WTSReset:
-                desiredStatus = L"Resetting";
-                break;
-            case WTSDown:
-                desiredStatus = L"Down";
-                break;
-            case WTSInit:
-                desiredStatus = L"Initializing";
-                break;
-            case WTSListen:
-            default:
-                desiredStatus =
-                    std::wstring(WtsStateName(session->state));
-                break;
-        }
-    } else if (showStatus && remote) {
+    if (showStatus && remote) {
         desiredStatus =
             L"Signed in remotely from " +
             session->clientName;
@@ -24347,40 +24080,21 @@ bool TryRestoreRemoteStatusInPresenter(
             liveTransient.text;
     }
 
-    // A Custom diagnostic source never silently changes primary status
-    // wording. The existing Summary/Full presets retain alpha4w behavior.
-    const uint32_t customDetailFlags =
-        g_customRowDetailFlags.load(std::memory_order_relaxed);
+    // Session details are lines of Lines in each account's row: worked out
+    // only where a line asks for them.
     const uint32_t rowDetailMask =
         customLayout && rowPlan ? rowPlan->neededDetailMask : 0;
 
-    const bool detailSessionId = customLayout
-        ? (rowDetailMask & kDetailSessionId) != 0
-        : ShowDetailLine(sessionDetailsMode, customDetailFlags, kDetailSessionId, true);
-    const bool detailConnection = customLayout
-        ? (rowDetailMask & kDetailConnection) != 0
-        : ShowDetailLine(sessionDetailsMode, customDetailFlags, kDetailConnection, true);
-    const bool detailWtsState = customLayout
-        ? (rowDetailMask & kDetailWtsState) != 0
-        : ShowDetailLine(sessionDetailsMode, customDetailFlags, kDetailWtsState, false);
-    const bool detailStation = customLayout
-        ? (rowDetailMask & kDetailStation) != 0
-        : ShowDetailLine(sessionDetailsMode, customDetailFlags, kDetailStation, false);
-    const bool detailProtocol = customLayout
-        ? (rowDetailMask & kDetailProtocol) != 0
-        : ShowDetailLine(sessionDetailsMode, customDetailFlags, kDetailProtocol, false);
-    const bool detailLockState = customLayout
-        ? (rowDetailMask & kDetailLockState) != 0
-        : ShowDetailLine(sessionDetailsMode, customDetailFlags, kDetailLockState, false);
-    const bool detailVmLoggedIn = customLayout
-        ? (rowDetailMask & kDetailVmLoggedIn) != 0
-        : ShowDetailLine(sessionDetailsMode, customDetailFlags, kDetailVmLoggedIn, false);
-    const bool detailVmVisible = customLayout
-        ? (rowDetailMask & kDetailVmVisible) != 0
-        : ShowDetailLine(sessionDetailsMode, customDetailFlags, kDetailVmVisible, false);
-    const bool detailVmLogonStatus = customLayout
-        ? (rowDetailMask & kDetailVmLogonStatus) != 0
-        : ShowDetailLine(sessionDetailsMode, customDetailFlags, kDetailVmLogonStatus, false);
+    const bool detailSessionId = (rowDetailMask & kDetailSessionId) != 0;
+    const bool detailConnection = (rowDetailMask & kDetailConnection) != 0;
+    const bool detailWtsState = (rowDetailMask & kDetailWtsState) != 0;
+    const bool detailStation = (rowDetailMask & kDetailStation) != 0;
+    const bool detailProtocol = (rowDetailMask & kDetailProtocol) != 0;
+    const bool detailLockState = (rowDetailMask & kDetailLockState) != 0;
+    const bool detailVmLoggedIn = (rowDetailMask & kDetailVmLoggedIn) != 0;
+    const bool detailVmVisible = (rowDetailMask & kDetailVmVisible) != 0;
+    const bool detailVmLogonStatus =
+        (rowDetailMask & kDetailVmLogonStatus) != 0;
 
     SessionDetailPresentation sessionDetails;
 
@@ -24455,13 +24169,9 @@ bool TryRestoreRemoteStatusInPresenter(
         }
     }
 
-    // In Full mode, preserve alpha4w's matched-WTS-session requirement.
-    // In Custom mode, explicitly requested UserViewModel lines may appear
-    // even for an account that has not yet acquired any WTS session.
-    const bool includeVmDiagnostics =
-        (sessionDetailsMode == SessionDetailsMode::Full && session) ||
-        sessionDetailsMode == SessionDetailsMode::Custom || customLayout;
-    if (includeVmDiagnostics) {
+    // Windows' own values, where a line asks for them, also for an account
+    // without a session.
+    if (customLayout) {
         if (detailVmLoggedIn) {
             sessionDetails.vmLoggedInLine =
                 L"VM IsLoggedIn: " +
@@ -24487,16 +24197,11 @@ bool TryRestoreRemoteStatusInPresenter(
         }
     }
 
-    const bool forceQualifiedName =
-        g_alwaysShowQualifiedName.load(
-            std::memory_order_relaxed);
-
     const bool nativeQualifiedVisible =
         SUCCEEDED(domainVisibleHr) &&
         domainVisible == 1;
 
     bool desiredQualifiedVisible =
-        forceQualifiedName ||
         nativeQualifiedVisible;
 
     // Layout rules affect only mod-owned presentation. Neither WTS matching
@@ -24534,7 +24239,6 @@ bool TryRestoreRemoteStatusInPresenter(
         if (desiredStatus.empty() &&
             sessionDetails.Empty() &&
             !customLayout &&
-            !forceQualifiedName &&
             !wantsCompactRow) {
             return false;
         }
@@ -24598,8 +24302,6 @@ bool TryRestoreRemoteStatusInPresenter(
         !desiredStatus.empty() ||
         customLayout ||
         !sessionDetails.Empty() ||
-        (forceQualifiedName &&
-         !nativeQualifiedVisible) ||
         wantsCompactRow;
 
     // Once we take ownership of the visible text triplet, the native 48x48
@@ -24731,11 +24433,6 @@ bool TryRestoreRemoteStatusInPresenter(
             changed = true;
         }
 
-        if (forceQualifiedName &&
-            desiredQualifiedVisible) {
-            ++stats.qualifiedNameRows;
-        }
-
         if (!desiredStatus.empty()) {
             if (TextBlockText(statusSlot) !=
                 desiredStatus) {
@@ -24828,7 +24525,7 @@ bool TryRestoreRemoteStatusInPresenter(
         ProbeLog(
             L"RESTORE_ROW updated DisplayName=\"%s\" "
             L"QualifiedName=\"%s\" loggedIn=%d effectiveLoggedIn=%u remote=%u "
-            L"statusBehavior=%s sessionDetails=%s session=%s%lu lockState=%s "
+            L"statusBehavior=%s session=%s%lu lockState=%s "
             L"status=\"%s\" nativeTransient=\"%s\" transientWriterPid=%lu transientSerial=%llu "
             L"qualifiedVisible=%u lines=%u tile=%s",
             displayName.c_str(),
@@ -24837,7 +24534,6 @@ bool TryRestoreRemoteStatusInPresenter(
             effectiveLoggedIn ? 1u : 0u,
             remote ? 1u : 0u,
             StatusBehaviorName(statusBehavior),
-            SessionDetailsModeName(sessionDetailsMode),
             session ? L"" : L"<none>/",
             session ? session->sessionId : 0,
             session
@@ -24865,12 +24561,11 @@ bool TryRestoreRemoteStatusInPresenter(
 
         ProbeLog(
             L"RESTORE_ROW unchanged DisplayName=\"%s\" "
-            L"loggedIn=%d effectiveLoggedIn=%u remote=%u sessionDetails=%s lines=%u",
+            L"loggedIn=%d effectiveLoggedIn=%u remote=%u lines=%u",
             displayName.c_str(),
             loggedIn,
             effectiveLoggedIn ? 1u : 0u,
             remote ? 1u : 0u,
-            SessionDetailsModeName(sessionDetailsMode),
             visibleLines);
     }
 
@@ -25750,8 +25445,7 @@ FastTransientApplyStats ApplyFastNativeTransientStatus(
     FastTransientApplyStats stats{};
 
     if (!root ||
-        !g_showNativeTransientStatus.load(
-            std::memory_order_acquire)) {
+        !TransientBridgeWanted()) {
         return stats;
     }
 
@@ -25797,6 +25491,12 @@ FastTransientApplyStats ApplyFastNativeTransientStatus(
     stats.pendingRowVisible =
         UpdatePendingRemoteAttemptRow(
             root, snapshot, &stats.pendingSlots);
+
+    // Sign-ins without an account yet alone: the messages stay out of the
+    // accounts' rows.
+    if (!g_showNativeTransientStatus.load(std::memory_order_acquire)) {
+        return stats;
+    }
 
     // A clear/unload publication must restore the normal reconstructed row.
     // That computation needs WTS/UserViewModel state, so hand only this rare
@@ -26794,8 +26494,7 @@ RestoreStats RefreshRemoteStatusRows(
     if (identityCapturePtr) ReportRowIdentityCapture(
         root, stats, std::move(identityCapture));
 
-    if (g_showNativeTransientStatus.load(
-            std::memory_order_acquire)) {
+    if (TransientBridgeWanted()) {
         const auto transientSnapshot =
             CaptureTransientBridgeSnapshot();
         unsigned pendingCount = 0;
@@ -27019,8 +26718,7 @@ void DetachTransientStatusTextObserver(
 void PublishBestNativeTransientStatusOnCurrentThread(
     const wchar_t* reason) {
 
-    if (!g_showNativeTransientStatus.load(
-            std::memory_order_acquire) ||
+    if (!TransientBridgeWanted() ||
         !g_transientBridge ||
         g_unloading.load(
             std::memory_order_acquire)) {
@@ -27159,7 +26857,7 @@ void PublishBestNativeTransientStatusOnCurrentThread(
 
 void EnsureTransientRenderProbeOnCurrentThread() {
     if (!g_enableLayoutDiagnostics.load(std::memory_order_relaxed) ||
-        !g_showNativeTransientStatus.load(std::memory_order_acquire) ||
+        !TransientBridgeWanted() ||
         g_unloading.load(std::memory_order_acquire)) {
         return;
     }
@@ -27520,8 +27218,7 @@ void ScanNativeTransientStatusObservers(
     const wchar_t* reason) {
 
     if (!root ||
-        !g_showNativeTransientStatus.load(
-            std::memory_order_acquire) ||
+        !TransientBridgeWanted() ||
         !g_transientBridge ||
         g_unloading.load(
             std::memory_order_acquire)) {
@@ -27649,8 +27346,7 @@ void AttachTransientStatusRootObserver(
     const FrameworkElement& root) {
 
     if (!root ||
-        !g_showNativeTransientStatus.load(
-            std::memory_order_acquire) ||
+        !TransientBridgeWanted() ||
         !g_transientBridge ||
         g_unloading.load(
             std::memory_order_acquire)) {
@@ -27754,8 +27450,7 @@ void AttachTransientStatusFromSystemProviderSender(
     void* sender) {
 
     if (!sender ||
-        !g_showNativeTransientStatus.load(
-            std::memory_order_acquire) ||
+        !TransientBridgeWanted() ||
         !g_transientBridge ||
         g_unloading.load(
             std::memory_order_acquire)) {
@@ -28475,8 +28170,8 @@ unsigned CleanupPatchedRowsRecursive(
                 if (visibleChildren.Size() >= 3 &&
                     stashChildren.Size() == 3) {
 
-                    // alpha4c: every visible line is mod-owned. Restore all
-                    // three original Microsoft controls from the hidden stash.
+                    // Every visible line is mod-owned. Restore all three
+                    // original Microsoft controls from the hidden stash.
                     nativeDisplaySlot =
                         stashChildren.GetAt(0)
                             .try_as<
@@ -28487,25 +28182,6 @@ unsigned CleanupPatchedRowsRecursive(
                                 winrt::Windows::UI::Xaml::Controls::TextBlock>();
                     nativeQualifiedSlot =
                         stashChildren.GetAt(2)
-                            .try_as<
-                                winrt::Windows::UI::Xaml::Controls::TextBlock>();
-                } else if (
-                    visibleChildren.Size() == 3 &&
-                    stashChildren.Size() == 2) {
-
-                    // alpha4b compatibility: DisplayName was still Microsoft's
-                    // native visible TextBlock, while Status/QualifiedName were
-                    // the two stashed originals.
-                    nativeDisplaySlot =
-                        visibleChildren.GetAt(0)
-                            .try_as<
-                                winrt::Windows::UI::Xaml::Controls::TextBlock>();
-                    nativeStatusSlot =
-                        stashChildren.GetAt(0)
-                            .try_as<
-                                winrt::Windows::UI::Xaml::Controls::TextBlock>();
-                    nativeQualifiedSlot =
-                        stashChildren.GetAt(1)
                             .try_as<
                                 winrt::Windows::UI::Xaml::Controls::TextBlock>();
                 }
@@ -28551,74 +28227,6 @@ unsigned CleanupPatchedRowsRecursive(
                     ++restored;
                 }
 
-            } else if (visibleStack &&
-                       children.Size() == 1) {
-
-                // Compatibility cleanup for a row left in the pre-alpha4b
-                // three-native-TextBlock StackPanel layout.
-                auto stackChildren =
-                    visibleStack.Children();
-
-                std::vector<
-                    winrt::Windows::UI::Xaml::Controls::TextBlock>
-                    slots;
-
-                for (uint32_t i = 0;
-                     i < stackChildren.Size();
-                     ++i) {
-
-                    if (auto tb =
-                            stackChildren.GetAt(i)
-                                .try_as<
-                                    winrt::Windows::UI::Xaml::Controls::TextBlock>()) {
-                        slots.push_back(tb);
-                    }
-                }
-
-                if (slots.size() == 3) {
-                    auto displaySlot = slots[0];
-                    auto statusSlot = slots[1];
-                    auto qualifiedSlot = slots[2];
-
-                    int nativeDomainVisible = 0;
-                    HRESULT nativeDomainVisibleHr = E_FAIL;
-
-                    void* userVm = nullptr;
-                    if (TryGetUserViewModelFromDataContext(
-                            grid,
-                            &userVm)) {
-
-                        nativeDomainVisible =
-                            ReadBoolProperty(
-                                kVmIsDomainNameVisible,
-                                userVm,
-                                &nativeDomainVisibleHr);
-
-                        reinterpret_cast<IUnknown*>(
-                            userVm)->Release();
-                    }
-
-                    displaySlot.Visibility(
-                        Visibility::Visible);
-                    statusSlot.Text(
-                        winrt::hstring());
-                    statusSlot.Visibility(
-                        Visibility::Collapsed);
-                    qualifiedSlot.Visibility(
-                        SUCCEEDED(nativeDomainVisibleHr) &&
-                        nativeDomainVisible == 1
-                            ? Visibility::Visible
-                            : Visibility::Collapsed);
-
-                    stackChildren.Clear();
-                    children.Clear();
-
-                    for (const auto& tb : slots) {
-                        children.Append(tb);
-                    }
-
-                    ++restored;
-                }
             }
         }
 
@@ -29931,8 +29539,7 @@ DWORD WINAPI WorkerThreadProc(void*) {
     // The observer itself requires Windows' own StatusMessage text block inside
     // one of the two message controls, bound to a DisplayMessageViewModel, so
     // a build without them simply has nothing to observe.
-    if (g_showNativeTransientStatus.load(
-            std::memory_order_acquire) &&
+    if (TransientBridgeWanted() &&
         !InitializeTransientBridge()) {
         ProbeLog(
             L"TRANSIENT_BRIDGE unavailable; exact native transient override will fail closed while steady-state status behavior remains active");
@@ -30340,8 +29947,10 @@ void LoadSettings() {
     const bool adaptiveRepairCoalescing =
         Wh_GetIntSetting(
             L"userListExtras.experiments.repairCoalescing") != 0;
-    const bool identityGuardedRowReuse =
-        Wh_GetIntSetting(L"userListExtras.experiments.rowReuse") != 0;
+    // Sharing row repairs between the list's two copies (the rowReuse
+    // experiment) worked only without a row layout; since 0.8.21 every row
+    // has one, so the setting is gone and the reuse code stays off.
+    const bool identityGuardedRowReuse = false;
 
     const bool nativeVmPropertyProbe =
         Wh_GetIntSetting(L"diagnostics.vmPropertyProbe") != 0;
@@ -30419,9 +30028,6 @@ void LoadSettings() {
     std::atomic_store_explicit(&g_recentCleanPresenterPass,
         std::shared_ptr<const RecentCleanPresenterPass>{},
         std::memory_order_release);
-    if (identityGuardedRowReuse) {
-        ProbeLog(L"ROW_REUSE enabled: identity/VM guarded clean result reuse; both root traversals retained");
-    }
     if (adaptiveRepairCoalescing) {
         ProbeLog(L"REPAIR_COALESCE enabled: adaptive clean-pass cooldown; generation guards and native transient priority unchanged");
     }
