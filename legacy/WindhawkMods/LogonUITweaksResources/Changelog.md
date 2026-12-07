@@ -8,6 +8,43 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.25
+
+- The user found the lock screen staying on after every lock with Turn off
+  the screen after set to the slideshow's setting: SlideshowDuration is
+  missing on their PC, which is Don't turn off. They asked to make Windows'
+  "Play a slideshow when using battery power" choosable (never or always),
+  so an inactive PC shows the lock screen without keeping the screen on,
+  also plugged in. They also asked whether When the PC is inactive uses
+  Windows' own API or workarounds.
+- From Windows' code (26200): Settings' CSlideshowEnabledOnBattery is a
+  CRegBoolSetting; LockAppBroker.dll reads it:
+  CLockSlideshowProvider::IsSlideshowAllowedOnBattery is
+  SHRegGetBOOLWithREGSAM(HKCU, "Software\Microsoft\Windows\CurrentVersion\
+  Lock Screen", "SlideshowEnabledOnBattery"), missing false;
+  get_IsSlideshowEnabled is CheckIfSlideshowOptionEnabled() and, unless
+  allowed on battery, GetSystemPowerStatus's ACLineStatus == 1;
+  StartOrTerminateSlideshowForPowerSourceChange starts or stops it as the
+  power source changes. LockScreenContent.dll doesn't read it.
+- The mod: lockScreen.inactive.keepOn (windows by default, always,
+  pluggedIn, never). KeepsOn() decides with PluggedIn (ACLineStatus 1) and
+  SlideshowOnBattery (that value); OnLockScreen holds only then, logging
+  why not. SlideshowPlays now also needs plugged in or allowed on battery,
+  as Windows decides. GUID_ACDC_POWER_SOURCE notifications: a hold that is
+  no longer allowed lets go; a lock screen that is up (g_lockScreenUp, from
+  locks and LogonUI's notice) is held once allowed. Never still turns
+  Windows' inactivity lock on: the lock screen comes, then the screen turns
+  off after the console lock timeout. Turn off the screen after says the
+  slideshow's setting is Don't turn off unless chosen.
+- Checked: xt22 78 passed: the setting's values, PluggedIn and
+  SlideshowOnBattery against this PC (ACLineStatus 1, the value missing),
+  and the thread: on battery without the setting not held, plugged in
+  meanwhile held, unplugged let go, the battery setting held on battery,
+  no lock screen nothing, always, only plugged in, never (also for a soft
+  lock, with Windows' flag still on). Builds with -Wall -Wextra (the two
+  older MONITORINFO warnings) and the editor's flags (none).
+- Untested: on a real lock screen.
+
 ### 0.8.24
 
 - The user asked what Status of signed-in accounts was for now that the rows
