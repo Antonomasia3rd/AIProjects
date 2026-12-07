@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.24
+// @version         0.8.25
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -215,7 +215,13 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   with any other lock screen the mod does the same after every lock, whether
   the PC was inactive, you locked it, or a screen saver or Dynamic lock did,
   until you sign in again or the lock screen has been left alone for that
-  long. It lets go as soon as the
+  long. The slideshow plays on battery power only with "Play a slideshow
+  when using battery power" (`SlideshowEnabledOnBattery`, off unless
+  chosen; from LockAppBroker's code) and starts or stops as the PC is
+  plugged in or unplugged; Keep the screen on follows it, or always, only
+  when plugged in or never keeps the screen on. Without it the lock screen
+  still comes when the PC is inactive, and the screen turns off after the
+  time Windows gives a locked PC. It lets go as soon as the
   screen goes off some other way, such as with the power button, or the PC
   sleeps, so a PC that wakes by itself goes back to sleep. As in Windows,
   there's no lock while a screen saver is set or the
@@ -368,7 +374,7 @@ media keys, Back, Switch user, Custom scale with sharp account pictures, the
 transitions, the touch keyboard, rows of bottom-right buttons and Print
 Screen were confirmed on a real lock screen, and so were 0.8.8's live
 wallpaper, 0.8.9's Windows 11 style and the lock screen for an inactive PC
-(0.8.10 and 0.8.11); the rest of what 0.6.0 to 0.8.24 added was checked
+(0.8.10 and 0.8.11); the rest of what 0.6.0 to 0.8.25 added was checked
 outside LogonUI.
 
 ## Good to know
@@ -385,6 +391,12 @@ outside LogonUI.
 
 ## Recent changes
 
+- 0.8.25: Keep the screen on, for Lock screen instead of a dark screen: as
+  Windows' slideshow (on battery power only with "Play a slideshow when
+  using battery power", which is off unless chosen), always, only when
+  plugged in, or never, so that an inactive PC can show the lock screen and
+  still let the screen turn off as after any lock. It starts or stops as
+  the PC is plugged in or unplugged, as the slideshow does.
 - 0.8.24: Status of signed-in accounts is gone: the status shows wherever a
   line of Lines in each account's row asks for it, and Windows' passing
   messages no longer depend on it. So is the diagnostic that compared
@@ -727,16 +739,28 @@ the mod's source in LogonUITweaksResources.
         turning off the screen", which Windows offers only with its
         slideshow, with any lock screen: Windows spotlight, a picture, the
         live wallpaper or LogonUI's own lock screen. A screen saver still
-        comes first, as in Windows. As with the slideshow, every lock screen
-        then stays on, however it came, also after you lock the PC, instead
-        of turning off after the time Windows gives a locked PC (a minute by
-        default).
+        comes first, as in Windows. Every lock screen, however it came, also
+        after you lock the PC, then stays on as Keep the screen on says.
+    - keepOn: windows
+      $name: Keep the screen on
+      $description: >-
+        While the lock screen shows, as Windows' slideshow does, until Turn
+        off the screen after. Windows' slideshow does it on battery power
+        only with "Play a slideshow when using battery power", which is off
+        unless chosen, and starts or stops as you plug in or unplug.
+        Otherwise the screen turns off after the time Windows gives a locked
+        PC (a minute by default).
+      $options:
+      - windows: As Windows' slideshow
+      - always: Always
+      - pluggedIn: Only when plugged in
+      - never: Never
     - turnOffAfter: windows
       $name: Turn off the screen after
       $description: >-
         The PC doesn't sleep while the lock screen stays on, as with Windows'
-        slideshow. With the slideshow in the lock app, its own setting
-        applies.
+        slideshow. The slideshow's setting is Don't turn off unless one was
+        chosen. With the slideshow in the lock app, its own setting applies.
       $options:
       - windows: The slideshow's setting in Windows
       - never: Don't turn off
@@ -39374,14 +39398,22 @@ constexpr UINT kLockScreenMessage = WM_APP + 1;
 constexpr ULONGLONG kLockScreenActive = 0x0D83063EA3BC5835;
 constexpr GUID kDisplayState = {  // GUID_CONSOLE_DISPLAY_STATE
     0x6fe69556, 0x704a, 0x47a0, {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}};
+constexpr GUID kPowerSource = {  // GUID_ACDC_POWER_SOURCE
+    0x5d3e9a59, 0xe9d5, 0x4b00, {0xa6, 0xbd, 0xff, 0x34, 0xff, 0x51, 0x65, 0x48}};
 constexpr wchar_t kWindowClass[] = L"LogonUITweaks.InactiveLock";
 constexpr wchar_t kMutexName[] = L"Local\\LogonUITweaks.InactiveLock";
 constexpr wchar_t kDesktopKey[] = L"Control Panel\\Desktop";
 constexpr wchar_t kLockScreenKey[] =
     L"Software\\Microsoft\\Windows\\CurrentVersion\\Lock Screen";
 
-// When the PC is inactive: Windows' lock on, and every lock screen kept on.
+// When the PC is inactive: Windows' lock on, and every lock screen kept on
+// as Keep the screen on says.
 std::atomic<bool> g_whenInactive{false};
+// Keep the screen on: as Windows' slideshow (plugged in, or on battery power
+// with "Play a slideshow when using battery power"), always, only plugged
+// in, or never.
+enum class KeepOn { Windows, Always, PluggedIn, Never };
+std::atomic<KeepOn> g_keepOn{KeepOn::Windows};
 // Turn off the screen after: the slideshow's own time, or g_duration.
 std::atomic<bool> g_slideshowDuration{true};
 std::atomic<DWORD> g_duration{0};
@@ -39397,6 +39429,8 @@ DWORD g_holdDuration = 0;
 bool g_displayOn = true;
 // As apps are told: a soft lock isn't one.
 bool g_sessionLocked = false;
+// A lock screen, soft or not, is up on this session.
+bool g_lockScreenUp = false;
 
 bool ReadDword(HKEY root, PCWSTR key, PCWSTR name, DWORD* value) {
     DWORD size = sizeof(*value);
@@ -39428,9 +39462,29 @@ void TurnOffMonitor(HWND window) {
     PostMessageW(window, WM_SYSCOMMAND, SC_MONITORPOWER, 2);
 }
 
+// Plugged in, as Windows' slideshow asks (LockAppBroker,
+// CLockSlideshowProvider::get_IsSlideshowEnabled: GetSystemPowerStatus,
+// ACLineStatus 1).
+bool PluggedIn() {
+    SYSTEM_POWER_STATUS status = {};
+    return GetSystemPowerStatus(&status) && status.ACLineStatus == 1;
+}
+
+// Windows' "Play a slideshow when using battery power"
+// (CLockSlideshowProvider::IsSlideshowAllowedOnBattery: SlideshowEnabledOnBattery
+// under the Lock Screen key, missing is off).
+bool SlideshowOnBattery() {
+    DWORD value = 0;
+    return ReadDword(HKEY_CURRENT_USER, kLockScreenKey,
+                     L"SlideshowEnabledOnBattery", &value) &&
+           value != 0;
+}
+
 // The off-screen test puts stand-ins here.
 DWORD (*g_idleTime)() = IdleTime;
 void (*g_turnOff)(HWND) = TurnOffMonitor;
+bool (*g_pluggedIn)() = PluggedIn;
+bool (*g_slideshowOnBattery)() = SlideshowOnBattery;
 BOOL(WINAPI* g_systemParameters)(UINT, UINT, PVOID, UINT) =
     SystemParametersInfoW;
 // How often the flag is read.
@@ -39439,13 +39493,29 @@ DWORD g_checkInterval = 10000;
 const wchar_t* g_windowClass = kWindowClass;
 const wchar_t* g_mutexName = kMutexName;
 
-// The lock app's slideshow, which keeps the display on itself.
+// The lock app's slideshow, which keeps the display on itself: chosen, and
+// plugged in or allowed on battery power, as Windows decides.
 bool SlideshowPlays(bool lockApp) {
     DWORD enabled = 0;
     return lockApp &&
            ReadDword(HKEY_CURRENT_USER, kLockScreenKey, L"SlideshowEnabled",
                      &enabled) &&
-           enabled != 0;
+           enabled != 0 && (g_pluggedIn() || g_slideshowOnBattery());
+}
+
+// Whether Keep the screen on keeps it on now.
+bool KeepsOn() {
+    switch (g_keepOn.load(std::memory_order_relaxed)) {
+        case KeepOn::Always:
+            return true;
+        case KeepOn::Never:
+            return false;
+        case KeepOn::PluggedIn:
+            return g_pluggedIn();
+        case KeepOn::Windows:
+            break;
+    }
+    return g_pluggedIn() || g_slideshowOnBattery();
 }
 
 DWORD Duration() {
@@ -39522,6 +39592,12 @@ void OnLockScreen(bool soft) {
         ModLog(L"Lock screen: the slideshow keeps the display on");
         return;
     }
+    if (!KeepsOn()) {
+        ModLog(L"Lock screen: not kept on (Keep the screen on, %s); Windows "
+               L"turns it off as after any lock",
+               g_pluggedIn() ? L"plugged in" : L"on battery power");
+        return;
+    }
     StartHold(soft ? L"not locked yet" : L"locked");
 }
 
@@ -39586,6 +39662,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
         case WM_WTSSESSION_CHANGE:
             if (wParam == WTS_SESSION_LOCK) {
                 g_sessionLocked = true;
+                g_lockScreenUp = true;
                 OnLockScreen(false);
             } else if (wParam == WTS_SESSION_UNLOCK ||
                        wParam == WTS_SESSION_LOGOFF ||
@@ -39594,10 +39671,12 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
                 if (wParam == WTS_SESSION_UNLOCK) {
                     g_sessionLocked = false;
                 }
+                g_lockScreenUp = false;
                 StopHold();
             }
             return 0;
         case kLockScreenMessage:
+            g_lockScreenUp = wParam != 0;
             if (wParam) {
                 OnLockScreen(!g_sessionLocked);
             } else {
@@ -39615,6 +39694,17 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
                     g_displayOn = state != 0;
                     if (!g_displayOn) {
                         StopHold();
+                    }
+                } else if (setting &&
+                           IsEqualGUID(setting->PowerSetting, kPowerSource)) {
+                    // Windows' slideshow starts or stops as the power source
+                    // changes (StartOrTerminateSlideshowForPowerSourceChange).
+                    if (g_holding && !KeepsOn()) {
+                        StopHold();
+                        ModLog(L"Lock screen: on battery power, no longer kept "
+                               L"on");
+                    } else if (!g_holding && g_lockScreenUp && KeepsOn()) {
+                        OnLockScreen(!g_sessionLocked);
                     }
                 }
             } else if (wParam == PBT_APMSUSPEND) {
@@ -39672,9 +39762,14 @@ DWORD WINAPI ThreadProc(void*) {
     // The current state comes at once.
     g_displayOn = true;
     g_sessionLocked = false;
+    g_lockScreenUp = false;
     HPOWERNOTIFY display =
         g_window ? RegisterPowerSettingNotification(
                        g_window, &kDisplayState, DEVICE_NOTIFY_WINDOW_HANDLE)
+                 : nullptr;
+    HPOWERNOTIFY power =
+        g_window ? RegisterPowerSettingNotification(
+                       g_window, &kPowerSource, DEVICE_NOTIFY_WINDOW_HANDLE)
                  : nullptr;
     HPOWERNOTIFY suspend =
         g_window ? RegisterSuspendResumeNotification(
@@ -39715,6 +39810,9 @@ DWORD WINAPI ThreadProc(void*) {
     if (suspend) {
         UnregisterSuspendResumeNotification(suspend);
     }
+    if (power) {
+        UnregisterPowerSettingNotification(power);
+    }
     if (display) {
         UnregisterPowerSettingNotification(display);
     }
@@ -39739,6 +39837,17 @@ DWORD WINAPI ThreadProc(void*) {
 void LoadSettings() {
     g_whenInactive.store(Wh_GetIntSetting(L"lockScreen.inactive.show") != 0,
                          std::memory_order_relaxed);
+    PCWSTR keepOn = Wh_GetStringSetting(L"lockScreen.inactive.keepOn");
+    KeepOn keep = KeepOn::Windows;
+    if (keepOn && wcscmp(keepOn, L"always") == 0) {
+        keep = KeepOn::Always;
+    } else if (keepOn && wcscmp(keepOn, L"pluggedIn") == 0) {
+        keep = KeepOn::PluggedIn;
+    } else if (keepOn && wcscmp(keepOn, L"never") == 0) {
+        keep = KeepOn::Never;
+    }
+    Wh_FreeStringSetting(keepOn);
+    g_keepOn.store(keep, std::memory_order_relaxed);
     PCWSTR after = Wh_GetStringSetting(L"lockScreen.inactive.turnOffAfter");
     DWORD minutes = 0;
     bool slideshow = true;
