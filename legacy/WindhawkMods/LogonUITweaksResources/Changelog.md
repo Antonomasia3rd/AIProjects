@@ -8,6 +8,37 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.31
+
+- Added multi-monitor lock screen slideshow on secondary monitors (`D1`,
+  `namespace SecondarySlideshow` integrated with `namespace SecondaryMonitors`):
+  - Extended `signIn.otherMonitors` with `windows81Slideshow` (native 8.1
+    lock-screen slideshow returning to the Start colour on sign-in) and
+    `slideshow` (always active on lock and sign-in screens), plus
+    `signIn.otherMonitorsSlideshowFolder` and
+    `signIn.otherMonitorsSlideshowLayout` (`windows` 1–3 photo collages with
+    `10 px` gutters, or `single` photo per monitor).
+  - Decodes Windows' `HKU\<session-SID>\Software\Microsoft\Windows\CurrentVersion\Lock Screen`
+    `SlideshowDirectoryPath1`..`10` PIDLs via `LockScreenContent!TextToBinary`
+    (LSB-first 6-bit stream -> `SHCreateMemStream` -> `ILLoadFromStreamEx` ->
+    `SHGetPathFromIDListW`) without requiring `SeTcbPrivilege`, honours
+    `NoLockScreenSlideshow` policy, AC/battery power (`SlideshowEnabledOnBattery`),
+    `SlideshowTransitionTimerInterval`, and display power state
+    (`GUID_CONSOLE_DISPLAY_STATE`), and crossfades rendered WIC/DIB surfaces on
+    secondary monitors while LogonUI or LockApp is up.
+- Added the Windows 10 1507 / 1511 lock screen and sign-in style (`D3`,
+  `namespace LockScreen1511`, under `lockScreen.style: windows10_1511`):
+  - Turns LogonUI's `LockScreenContent` (and `RequireCADSecureLockScreenUserControl`)
+    into an opaque sliding wallpaper curtain (`LogonUITweaks1511Curtain`) synced
+    to `LockLogonImage.Source` with the 20% black dim scrim, restores bottom-left
+    1511 `Segoe UI Light` `128`/`56` clock and `Margin="0,0,36,99"` / bottom-right
+    `Margin="0,0,36,28"` status icon layout across responsive viewports, hides the
+    Windows 11 CAD gesture icon, and places a separate un-blurred, un-zoomed
+    `LogonUITweaks1511SignInBg` background (`accent`, custom `image` file via
+    `CreateRandomAccessStreamOnFile`, or `customColor`) behind sign-in grids,
+    leaving High Contrast untouched and restoring all modified properties and
+    tokens cleanly on unload.
+
 ### 0.8.30
 
 - Added a general-purpose LogonUI XAML styler (`namespace XamlStyler`, under
