@@ -8,6 +8,43 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.27
+
+- Added split bottom-button layouts (`buttons.position` options `windows81` and
+  `split`, plus `buttons.leftButtons` and `buttons.centerButtons`), modeled on
+  Windows 8 and 8.1's `authui.dll` (UIFILE 12400): `windows81` places Ease of
+  Access (`accessibility`), Network sign-in (`network-signin`), and Disconnect
+  (`disconnect`) at the bottom left and the remaining controls at the bottom
+  right; `split` places configured tokens into Left, Centre, and Right zones
+  against the full XAML page while preserving Portrait (`1*, Auto`) user-list
+  width.
+- Extended `StripRows` with per-zone wrapping, visual-margin compensation (so
+  native margins align against the page inset and centre), and shared
+  bottom-row baseline alignment across Left, Centre, and Right zones even when
+  one zone wraps onto multiple rows.
+- Extended full-page user-list and row-0 `Switch user` upward overlap
+  avoidance to test each non-empty zone independently (`PageRect` per zone), so
+  buttons in non-overlapping zones do not push unrelated controls.
+- Extended on-screen dragging (`Rearrange`) and persisted `ArrangedOrder`
+  storage (`arrangedLeftOrder`, `arrangedCenterOrder`, `arrangedRightOrder`)
+  to operate per zone while compacting raw baseline row indices and preserving
+  hidden tokens inside each zone.
+- Built as an x64 Windhawk DLL without installing; Windhawk editor syntax check
+  passed with 0 warnings (and `-Wall -Wextra` emitted only the two older
+  `MONITORINFO` warnings). `TestLogonUiTweaks.ps1` passed 125 initialization
+  rollback checks, 9 user-list identity checks, 54 system strip position checks
+  (including split budget, zone start X, and multi-zone overlap checks), and
+  all three ISO/Winbindex resolver checks (Windows 10 22H2 `0x472A0`, Windows
+  11 26H2 `0x39D70`, Windows 10 1809 `0x494E0`). `lt-settings-check.js` passed
+  (`141` engine defaults), and off-screen XAML island/unit harnesses passed:
+  `xt10` (163/163), `xt16` (84/84), `xt23` (31/31), and `xt24` (24/24 covering
+  Landscape/Portrait split layouts, multi-row baseline alignment, live
+  `VisualTreeHelper::FindElementsInHostCoordinates` hit-testing, user-list +
+  `Switch user` separation, zone-aware `Rearrange`, and `Restore`); `xt22`
+  passed 76 with 2 non-elevated `powercfg /requests` failures and 1 skipped live
+  flag check. Real LogonUI verification of `0.8.27` split bottom buttons is
+  still pending.
+
 ### 0.8.26
 
 - Preserved the modern Back publisher. The user confirmed the existing

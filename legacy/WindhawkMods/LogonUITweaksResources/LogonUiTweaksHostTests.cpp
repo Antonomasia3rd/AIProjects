@@ -319,7 +319,14 @@ void run() {
 }
 
 namespace SystemStripPositionTest {
-enum class SystemStripPosition : int { Native = 0, Left, Center, Right };
+enum class SystemStripPosition : int {
+    Native = 0,
+    Windows81,
+    Left,
+    Center,
+    Right,
+    Split,
+};
 #include "logonui-strip-position-excerpt.inc"
 
 unsigned checks = 0;
@@ -410,6 +417,108 @@ void run() {
                                           50.0, 90.0, 16.0, 16.0,
                                           &shiftY),
           "invalid user-list bounds were accepted");
+
+    check(!ComputeSystemStripScreenOffset(SystemStripPosition::Windows81,
+                                          1280.0, 320.0, 720.0,
+                                          24.0, 24.0, &offset),
+          "windows81 split position unexpectedly used single-strip offset");
+    check(!ComputeSystemStripScreenOffset(SystemStripPosition::Split,
+                                          1280.0, 320.0, 720.0,
+                                          24.0, 24.0, &offset),
+          "split position unexpectedly used single-strip offset");
+
+    SplitZoneBudgets budgets{};
+    // Two zones only (Windows 8/8.1 / Split without center):
+    // usable = 1280 - 48 = 1232, pairSpace = 1232 - 16 = 1216, half = 608.
+    check(ComputeSplitZoneBudgets(1280.0, 24.0, 16.0, 136.0, 0.0, 200.0,
+                                  &budgets),
+          "balanced 2-zone split budgets failed");
+    assertNear(budgets.leftAvailable, 1016.0,
+               "left 2-zone budget did not leave right zone space");
+    assertNear(budgets.centerAvailable, 0.0,
+               "empty center zone received non-zero budget");
+    assertNear(budgets.rightAvailable, 1080.0,
+               "right 2-zone budget did not leave left zone space");
+
+    // Two wide zones competing for limited width split down around half:
+    check(ComputeSplitZoneBudgets(480.0, 24.0, 16.0, 300.0, 0.0, 300.0,
+                                  &budgets),
+          "tight 2-zone split budgets failed");
+    assertNear(budgets.leftAvailable, 208.0,
+               "tight 2-zone left budget exceeded pair midpoint");
+    assertNear(budgets.rightAvailable, 208.0,
+               "tight 2-zone right budget exceeded pair midpoint");
+
+    // Three zones (Left, Center, Right): usable = 1232.
+    check(ComputeSplitZoneBudgets(1280.0, 24.0, 16.0, 136.0, 200.0, 184.0,
+                                  &budgets),
+          "3-zone split budgets failed");
+    assertNear(budgets.centerAvailable, 832.0,
+               "3-zone center budget did not reserve wider side zone");
+    assertNear(budgets.leftAvailable, 500.0,
+               "3-zone left budget did not fit centered content");
+    assertNear(budgets.rightAvailable, 500.0,
+               "3-zone right budget did not fit centered content");
+
+    // Single active center zone receives full usable width:
+    check(ComputeSplitZoneBudgets(1000.0, 20.0, 16.0, 0.0, 250.0, 0.0,
+                                  &budgets),
+          "single-center split budget failed");
+    assertNear(budgets.leftAvailable, 0.0, "empty left got budget");
+    assertNear(budgets.centerAvailable, 960.0,
+               "sole center zone didn't receive full usable width");
+    assertNear(budgets.rightAvailable, 0.0, "empty right got budget");
+
+    // Invalid inputs rejected:
+    check(!ComputeSplitZoneBudgets(0.0, 24.0, 16.0, 100.0, 0.0, 100.0, &budgets),
+          "zero page width was accepted by split budgets");
+    check(!ComputeSplitZoneBudgets(1280.0, -1.0, 16.0, 100.0, 0.0, 100.0,
+                                   &budgets),
+          "negative inset was accepted by split budgets");
+
+    double startX = 0.0;
+    check(ComputeZoneRowStartPageX(SystemButtonZone::Left, 1280.0, 24.0,
+                                   136.0, 8.0, &startX),
+          "left zone start X failed");
+    assertNear(startX, 16.0,
+               "left zone start X did not subtract leading margin");
+    check(ComputeZoneRowStartPageX(SystemButtonZone::Center, 1280.0, 24.0,
+                                   100.0, 8.0, &startX),
+          "center zone start X failed");
+    assertNear(startX, 582.0,
+               "center zone start X did not center visually");
+    check(ComputeZoneRowStartPageX(SystemButtonZone::Right, 1280.0, 24.0,
+                                   136.0, 8.0, &startX),
+          "right zone start X failed");
+    assertNear(startX, 1112.0,
+               "right zone start X did not align visually with inset");
+    // Very narrow page clamps Right visual start to inset rather than negative:
+    check(ComputeZoneRowStartPageX(SystemButtonZone::Right, 200.0, 24.0,
+                                   190.0, 8.0, &startX),
+          "clamped right zone start X failed");
+    assertNear(startX, 16.0,
+               "narrow right zone was not clamped to left inset");
+
+    // Per-zone user-list separation:
+    // Center/Right buttons beside user list [24..220] do NOT overlap horizontally.
+    check(ComputeUserListSeparationShiftForRects(
+              PageRect{24.0, 300.0, 220.0, 690.0},
+              {PageRect{540.0, 650.0, 740.0, 696.0},
+               PageRect{1120.0, 650.0, 1256.0, 696.0}},
+              16.0, 16.0, &shiftY),
+          "disjoint multi-zone user-list separation check failed");
+    assertNear(shiftY, 0.0,
+               "non-overlapping Center/Right zones shifted Portrait user list");
+
+    // Multi-zone overlap picks the worst (most upward) shift needed:
+    check(ComputeUserListSeparationShiftForRects(
+              PageRect{24.0, 300.0, 660.0, 690.0},
+              {PageRect{24.0, 650.0, 160.0, 696.0},
+               PageRect{590.0, 594.0, 690.0, 696.0}},
+              16.0, 16.0, &shiftY),
+          "multi-zone overlapping user-list separation failed");
+    assertNear(shiftY, -112.0,
+               "multi-zone user-list separation didn't clear tallest overlapping zone");
 
     std::printf("System strip position: %u checks passed.\n", checks);
 }
