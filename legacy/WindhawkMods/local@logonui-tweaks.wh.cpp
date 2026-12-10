@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.27
+// @version         0.8.28
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -46,6 +46,11 @@ centre, for the volume, brightness, airplane mode and the camera.
   which Windows has no setting for.
 - **Other monitors**: covered with the Start background colour while LogonUI
   is up, as in 8.1.
+- **Status screens and sign-in style**: force full-screen status screens (8.1
+  style), choose their background colour (8.1, 10, 11 black, accent or custom),
+  put the status spinner beside its text (8.1 style), keep 10's dotted status
+  spinner on 26H2+ builds, and restore Windows 10's sharp corners on sign-in
+  fields and buttons.
 
 ### User list
 
@@ -250,6 +255,17 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   Ctrl+Alt+Del's Switch user does, with Windows' warning on low-memory PCs.
   8.1's Back led to the list of users when there were others; with this,
   Back can keep its way to the lock screen.
+- **Status screens**: Always full-screen colour flips `DisplayLogonStatus`'s
+  layout choice from the wallpaper+tile card back to full-screen mode (8/8.1);
+  Always wallpaper and account picture redirects desktop `DisplayStatus` calls
+  through `DisplayStatusAndForceCredentialPage` on Windows 10 1903+ (`18362+`),
+  leaving High Contrast mode's own system colour untouched.
+- **Status spinner layout and sharp corners**: Beside text turns LogonUI's
+  vertical spinner/message grid into a two-column centered row (40 px spinner on
+  the left, left-aligned text on the right). Dotted ring replaces
+  `SolidProgressRingTemplate` with `ProgressRingTemplate` where 26H2+ adds the
+  solid ring. Sharp corners zeroes non-circular `CornerRadius` values (`<= 12`)
+  while preserving rounded account pictures and restoring local values on unload.
 
 **Battery, Volume and Clock buttons**
 
@@ -373,6 +389,13 @@ PDBs: the buttons' hook in `Windows.UI.Logon.dll` (266 of 266); the sign-in
 page's load and its touch keyboard handler, the handheld keyboard's two
 checks and the acrylic policy there (265 of 265, all that have a PDB,
 including the versions that rightly have no handheld keyboard or policy);
+the status layout/theme targets (`_DisplayLogonStatus`,
+`_UpdateChildViewVisibility`, `ILogonUXViewModel::DisplayStatus`,
+`DisplayStatusAndForceCredentialPage`, `Frame::InitializeComponent`,
+`DisplayMessageUserControl::InitializeComponent`,
+`CredentialDisplayMessageUserControl::InitializeComponent`, and
+`UserThemeViewModel::BackgroundColor::set`) across 269 PDB-backed images
+(`10240` to `28000`, `0` wrong);
 the classic clock flyout in `timedate.cpl` (71 of 71), the classic battery
 flyout in `stobject.dll` (132 of 132) and the Battery icon resources in
 `BatMeter.dll` (59 of 59). Windows' symbols only stand in where a reader
@@ -419,6 +442,13 @@ it doesn't require mounted F:/E:/K: drives.
 
 ## Recent changes
 
+- 0.8.28: adds the `statusScreen` settings group (`view`, `background`,
+  `customColor`, `spinnerLayout`, `spinnerStyle`, `sharpCorners`), symbol-free
+  resolvers for all 8 status/theme targets in `Windows.UI.Logon.dll` (verified
+  across 269 PDB-backed images, `10240` to `28000`, with 0 wrong), horizontal
+  spinner layout + restore across `DisplayMessageUserControl` and
+  `CredentialDisplayMessageUserControl`, Windows 10 dotted ring selector
+  override on 26H2+, and sharp corners restoration for sign-in controls.
 - 0.8.26 candidate: uses the current WNF lock-screen value and WTS session-lock
   state when Explorer starts, validates the supplied Battery DIBs before
   installing the resource hook, releases its BatMeter loader reference after
@@ -1379,6 +1409,50 @@ the mod's source in LogonUITweaksResources.
     - coredispatcher: Windows.UI.Core.CoreDispatcher
     - legacy-message-window: A message window
   $name: Diagnostics
+- statusScreen:
+  - view: windows
+    $name: Status screen style
+    $description: >-
+      Whether status screens (such as "Preparing Windows" or "Shutting down")
+      show only a solid colour or keep the wallpaper and account picture.
+    $options:
+    - windows: Same as Windows
+    - fullScreen: Always full-screen colour (Windows 8 and 8.1)
+    - credentialPage: Always wallpaper and account picture (even from desktop)
+  - background: windows
+    $name: Full-screen status background colour
+    $description: >-
+      Background colour behind full-screen status messages and transitions
+      (Windows' High Contrast colour is always kept when active).
+    $options:
+    - windows: Same as Windows
+    - windows81: Windows 8.1 (Start background colour)
+    - windows10: Windows 10 (dark accent colour)
+    - windows11: Windows 11 (black)
+    - accent: Accent colour (not Windows behaviour)
+    - custom: Custom colour (not Windows behaviour)
+  - customColor: '#0078D7'
+    $name: Custom background colour
+    $description: Hex #RRGGBB colour used when Custom colour is chosen above.
+  - spinnerLayout: windows
+    $name: Status spinner position
+    $options:
+    - windows: Above text (Windows 10 and 11)
+    - beside: Beside text (Windows 8 and 8.1)
+  - spinnerStyle: windows
+    $name: Status spinner style
+    $description: >-
+      Restores Windows 10's dotted ProgressRing on builds that added a solid
+      ring template (such as Windows 11 26H2).
+    $options:
+    - windows: Same as Windows
+    - windows10: Windows 10 (dotted ring)
+  - sharpCorners: false
+    $name: Windows 10 sharp corners
+    $description: >-
+      Removes rounded corners on sign-in fields, buttons and panels while keeping
+      circular account pictures intact (not Windows 11 default).
+  $name: Status screens & sign-in style
 */
 // ==/WindhawkModSettings==
 
@@ -1610,6 +1684,31 @@ std::vector<DWORD> SnapshotThreads();
 
 namespace VolumeOsd {
 bool ShowFromButton();
+}
+
+namespace SecondaryMonitors {
+COLORREF PreferenceColor(PCWSTR name,
+                         COLORREF fallback,
+                         UINT fallbackType = MAXUINT);
+}
+
+namespace StatusScreen {
+void LoadSettings();
+bool WantsLogonFunctions();
+bool WantsPageHook();
+void Hook(void* displayLogonStatus,
+          void* updateChildViewVisibility,
+          void* abiDisplayStatus,
+          void* abiDisplayStatusAndForce,
+          void* frameInit,
+          void* displayMessageInit,
+          void* credDisplayMessageInit,
+          void* backgroundColorSet);
+void AttachFromVisualTree(DependencyObject const& root);
+void NotifyCredentialPageLoaded();
+void CleanupOnUiThread();
+std::vector<DWORD> SnapshotThreads();
+void WaitForCalls();
 }
 
 void RememberXamlThread(DWORD threadId, bool hostsSystemProvider) {
@@ -15087,6 +15186,33 @@ IInspectable Read(IInspectable const& object,
     return value;
 }
 
+bool Write(IInspectable const& object,
+           const wchar_t* property,
+           IInspectable const& value,
+           HRESULT* result = nullptr) {
+    HRESULT hr = E_POINTER;
+    bool written = false;
+    if (object && property) {
+        try {
+            if (auto member = FindMember(ClassName(object), property)) {
+                member.SetValue(object, value);
+                written = true;
+                hr = S_OK;
+            } else {
+                hr = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+            }
+        } catch (const winrt::hresult_error& e) {
+            hr = e.code();
+        } catch (...) {
+            hr = E_FAIL;
+        }
+    }
+    if (result) {
+        *result = hr;
+    }
+    return written;
+}
+
 bool ReadBool(IInspectable const& object,
               const wchar_t* property,
               bool* value,
@@ -18846,6 +18972,8 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         LockScreen::AttachToPage(userControl);
         SwitchUser::AttachToPage(userControl);
         TouchKeyboard::AttachToPage(userControl);
+        StatusScreen::NotifyCredentialPageLoaded();
+        StatusScreen::AttachFromVisualTree(userControl);
 
         auto root = userControl.Content().try_as<FrameworkElement>();
         if (!root) {
@@ -21404,6 +21532,7 @@ void HotCleanupOnUiThread() {
     BackButton::CleanupOnUiThread();
     SwitchUser::CleanupOnUiThread();
     TouchKeyboard::CleanupOnUiThread();
+    StatusScreen::CleanupOnUiThread();
     // The user list's own rendezvous (UserStatus::BeforeUninit) gives up
     // after 1.2 s, and a LogonUI UI thread can be busy for longer (binding a
     // Remote Audio endpoint took 8 s); its XAML callbacks then outlived the
@@ -21570,6 +21699,9 @@ std::vector<HotCleanupTarget> CollectHotCleanupTargets() {
         AddHotCleanupTarget(&targets, threadId, nullptr, true);
     }
     for (DWORD threadId : TouchKeyboard::SnapshotThreads()) {
+        AddHotCleanupTarget(&targets, threadId, nullptr, true);
+    }
+    for (DWORD threadId : StatusScreen::SnapshotThreads()) {
         AddHotCleanupTarget(&targets, threadId, nullptr, true);
     }
     for (DWORD threadId : Rearrange::SnapshotThreads()) {
@@ -37190,6 +37322,1627 @@ void InstallLockRoutineHook() {
 }
 
 } // namespace LockScreen
+
+namespace StatusScreen {
+
+using winrt::Windows::Foundation::IInspectable;
+
+// [statusscreen-logic begin]
+enum class ViewMode { kWindows, kFullScreen, kCredentialPage };
+enum class BackgroundMode {
+    kWindows,
+    kWindows81,
+    kWindows10,
+    kWindows11,
+    kAccent,
+    kCustom,
+};
+enum class SpinnerLayout { kWindows, kBeside };
+enum class SpinnerStyle { kWindows, kWindows10 };
+
+ViewMode ParseViewMode(PCWSTR value) {
+    if (!value) return ViewMode::kWindows;
+    if (wcscmp(value, L"fullScreen") == 0) return ViewMode::kFullScreen;
+    if (wcscmp(value, L"credentialPage") == 0) return ViewMode::kCredentialPage;
+    return ViewMode::kWindows;
+}
+
+BackgroundMode ParseBackgroundMode(PCWSTR value) {
+    if (!value) return BackgroundMode::kWindows;
+    if (wcscmp(value, L"windows81") == 0) return BackgroundMode::kWindows81;
+    if (wcscmp(value, L"windows10") == 0) return BackgroundMode::kWindows10;
+    if (wcscmp(value, L"windows11") == 0) return BackgroundMode::kWindows11;
+    if (wcscmp(value, L"accent") == 0) return BackgroundMode::kAccent;
+    if (wcscmp(value, L"custom") == 0) return BackgroundMode::kCustom;
+    return BackgroundMode::kWindows;
+}
+
+SpinnerLayout ParseSpinnerLayout(PCWSTR value) {
+    if (value && wcscmp(value, L"beside") == 0) return SpinnerLayout::kBeside;
+    return SpinnerLayout::kWindows;
+}
+
+SpinnerStyle ParseSpinnerStyle(PCWSTR value) {
+    if (value && wcscmp(value, L"windows10") == 0) {
+        return SpinnerStyle::kWindows10;
+    }
+    return SpinnerStyle::kWindows;
+}
+
+COLORREF ParseHexColorRgb(PCWSTR value, COLORREF fallback = RGB(0, 120, 215)) {
+    if (!value) return fallback;
+    std::wstring_view text(value);
+    while (!text.empty() && (text.front() == L' ' || text.front() == L'\t')) {
+        text.remove_prefix(1);
+    }
+    while (!text.empty() && (text.back() == L' ' || text.back() == L'\t')) {
+        text.remove_suffix(1);
+    }
+    if (!text.empty() && text.front() == L'#') {
+        text.remove_prefix(1);
+    }
+    if (text.size() != 6) {
+        return fallback;
+    }
+    DWORD rgb = 0;
+    for (wchar_t ch : text) {
+        int digit = -1;
+        if (ch >= L'0' && ch <= L'9') digit = ch - L'0';
+        else if (ch >= L'a' && ch <= L'f') digit = 10 + (ch - L'a');
+        else if (ch >= L'A' && ch <= L'F') digit = 10 + (ch - L'A');
+        else return fallback;
+        rgb = (rgb << 4) | static_cast<DWORD>(digit);
+    }
+    return RGB((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+}
+
+bool ShouldForceFullScreenView(ViewMode mode,
+                               bool inDisplayLogonStatus,
+                               uint32_t viewBits) {
+    return mode == ViewMode::kFullScreen && inDisplayLogonStatus &&
+           viewBits == 9;
+}
+
+bool ShouldForceCredentialPage(ViewMode mode,
+                               bool hasForceTarget,
+                               bool credentialPageActive,
+                               bool alreadyForcedOnRoot) {
+    return mode == ViewMode::kCredentialPage && hasForceTarget &&
+           !credentialPageActive && !alreadyForcedOnRoot;
+}
+
+bool ShouldZeroCornerRadius(double topLeft,
+                            double topRight,
+                            double bottomRight,
+                            double bottomLeft) {
+    const double minCorner =
+        std::min({topLeft, topRight, bottomRight, bottomLeft});
+    const double maxCorner =
+        std::max({topLeft, topRight, bottomRight, bottomLeft});
+    return minCorner >= 0.0 && maxCorner > 0.0 && maxCorner <= 12.0;
+}
+// [statusscreen-logic end]
+
+// [statusscreen-xaml begin]
+void* ComIdentity(IInspectable const& object) {
+    if (!object) {
+        return nullptr;
+    }
+    const auto unk = object.try_as<winrt::Windows::Foundation::IUnknown>();
+    return unk ? winrt::get_abi(unk) : winrt::get_abi(object);
+}
+
+struct SavedProperty {
+    DependencyProperty property{nullptr};
+    IInspectable value{nullptr};
+};
+
+void SavePropertyOnce(DependencyObject const& object,
+                      DependencyProperty const& property,
+                      std::vector<SavedProperty>* list) {
+    if (!object || !property || !list) {
+        return;
+    }
+    for (const auto& entry : *list) {
+        if (entry.property == property) {
+            return;
+        }
+    }
+    list->push_back({property, object.ReadLocalValue(property)});
+}
+
+void RestoreProperties(DependencyObject const& object,
+                       const std::vector<SavedProperty>& list) {
+    if (!object) {
+        return;
+    }
+    const IInspectable unset = DependencyProperty::UnsetValue();
+    for (const auto& entry : list) {
+        if (!entry.property) {
+            continue;
+        }
+        try {
+            if (entry.value == unset) {
+                object.ClearValue(entry.property);
+            } else {
+                object.SetValue(entry.property, entry.value);
+            }
+        } catch (...) {
+        }
+    }
+}
+
+void AppendChildElements(DependencyObject const& parent,
+                         std::vector<DependencyObject>* out) {
+    if (!parent || !out) {
+        return;
+    }
+    const int visualCount = Media::VisualTreeHelper::GetChildrenCount(parent);
+    if (visualCount > 0) {
+        for (int i = 0; i < visualCount; ++i) {
+            if (auto child = Media::VisualTreeHelper::GetChild(parent, i)) {
+                out->push_back(child);
+            }
+        }
+        return;
+    }
+    if (const auto panel = parent.try_as<Controls::Panel>()) {
+        for (const auto& child : panel.Children()) {
+            if (child) {
+                out->push_back(child);
+            }
+        }
+        return;
+    }
+    if (const auto border = parent.try_as<Controls::Border>()) {
+        if (const auto child = border.Child()) {
+            out->push_back(child);
+        }
+        return;
+    }
+    if (const auto cc = parent.try_as<Controls::ContentControl>()) {
+        if (const auto child = cc.Content().try_as<DependencyObject>()) {
+            out->push_back(child);
+        }
+        return;
+    }
+    if (const auto uc = parent.try_as<Controls::UserControl>()) {
+        if (const auto child = uc.Content().try_as<DependencyObject>()) {
+            out->push_back(child);
+        }
+        return;
+    }
+}
+
+template <typename Fn>
+void VisitSubtree(DependencyObject const& root, size_t maxNodes, Fn&& visitor) {
+    if (!root) {
+        return;
+    }
+    std::vector<DependencyObject> queue;
+    std::vector<void*> visited;
+    queue.push_back(root);
+    visited.push_back(winrt::get_abi(root));
+    std::vector<DependencyObject> children;
+    for (size_t i = 0; i < queue.size() && visited.size() <= maxNodes; ++i) {
+        const DependencyObject current = queue[i];
+        if (!visitor(current)) {
+            break;
+        }
+        children.clear();
+        AppendChildElements(current, &children);
+        for (const auto& child : children) {
+            if (!child || visited.size() >= maxNodes) {
+                continue;
+            }
+            void* const abi = ComIdentity(child);
+            if (std::find(visited.begin(), visited.end(), abi) != visited.end()) {
+                continue;
+            }
+            visited.push_back(abi);
+            queue.push_back(child);
+        }
+    }
+}
+
+Controls::TextBlock FindStatusTextInScrollViewer(
+        Controls::ScrollViewer const& scrollViewer) {
+    Controls::TextBlock found{nullptr};
+    const auto content = scrollViewer.Content().try_as<DependencyObject>();
+    VisitSubtree(content, 64, [&](DependencyObject const& node) {
+        if (const auto tb = node.try_as<Controls::TextBlock>()) {
+            if (tb.Name() == L"StatusMessage") {
+                found = tb;
+                return false;
+            }
+        }
+        return true;
+    });
+    return found;
+}
+
+bool LocateStatusLayoutNodes(Controls::UserControl const& control,
+                             Controls::Grid* gridOut,
+                             FrameworkElement* spinnerOut,
+                             Controls::ScrollViewer* scrollOut,
+                             Controls::TextBlock* textOut) {
+    *gridOut = nullptr;
+    *spinnerOut = nullptr;
+    *scrollOut = nullptr;
+    *textOut = nullptr;
+    if (!control) {
+        return false;
+    }
+
+    const auto root = control.Content().try_as<DependencyObject>();
+    bool found = false;
+    VisitSubtree(root, 256, [&](DependencyObject const& node) {
+        const auto grid = node.try_as<Controls::Grid>();
+        if (!grid) {
+            return true;
+        }
+        const auto children = grid.Children();
+        if (children.Size() < 2) {
+            return true;
+        }
+        Controls::ScrollViewer sv{nullptr};
+        Controls::TextBlock tb{nullptr};
+        for (const auto& child : children) {
+            if (const auto candSv = child.try_as<Controls::ScrollViewer>()) {
+                if (const auto candTb = FindStatusTextInScrollViewer(candSv)) {
+                    sv = candSv;
+                    tb = candTb;
+                    break;
+                }
+            }
+        }
+        if (!sv || !tb) {
+            return true;
+        }
+        FrameworkElement spinner{nullptr};
+        for (const auto& child : children) {
+            if (child == sv) {
+                continue;
+            }
+            if (const auto fe = child.try_as<FrameworkElement>()) {
+                if (fe.try_as<Controls::ProgressRing>() ||
+                    fe.try_as<Controls::ContentControl>()) {
+                    spinner = fe;
+                    break;
+                }
+            }
+        }
+        if (!spinner) {
+            return true;
+        }
+        *gridOut = grid;
+        *spinnerOut = spinner;
+        *scrollOut = sv;
+        *textOut = tb;
+        found = true;
+        return false;
+    });
+    return found;
+}
+
+struct SavedSpinnerLayout {
+    bool applied = false;
+    winrt::weak_ref<Controls::Grid> grid;
+    std::vector<SavedProperty> gridProps;
+    std::vector<GridLength> rowHeights;
+    uint32_t originalColumnCount = 0;
+    uint32_t addedColumns = 0;
+
+    winrt::weak_ref<FrameworkElement> spinner;
+    std::vector<SavedProperty> spinnerProps;
+
+    winrt::weak_ref<Controls::ScrollViewer> scrollViewer;
+    std::vector<SavedProperty> scrollProps;
+
+    winrt::weak_ref<Controls::TextBlock> statusMessage;
+    std::vector<SavedProperty> textProps;
+};
+
+void RestoreSpinnerLayout(SavedSpinnerLayout& saved) {
+    if (!saved.applied) {
+        return;
+    }
+    try {
+        if (const auto text = saved.statusMessage.get()) {
+            RestoreProperties(text, saved.textProps);
+        }
+        if (const auto sv = saved.scrollViewer.get()) {
+            RestoreProperties(sv, saved.scrollProps);
+        }
+        if (const auto spinner = saved.spinner.get()) {
+            RestoreProperties(spinner, saved.spinnerProps);
+        }
+        if (const auto grid = saved.grid.get()) {
+            RestoreProperties(grid, saved.gridProps);
+            const auto rows = grid.RowDefinitions();
+            const uint32_t restoreCount = std::min<uint32_t>(
+                rows.Size(), static_cast<uint32_t>(saved.rowHeights.size()));
+            for (uint32_t i = 0; i < restoreCount; ++i) {
+                rows.GetAt(i).Height(saved.rowHeights[i]);
+            }
+            const auto cols = grid.ColumnDefinitions();
+            while (saved.addedColumns > 0 &&
+                   cols.Size() > saved.originalColumnCount) {
+                cols.RemoveAtEnd();
+                --saved.addedColumns;
+            }
+        }
+    } catch (...) {
+    }
+    saved = {};
+}
+
+bool ApplySpinnerLayout(Controls::UserControl const& control,
+                        bool fullScreenControl,
+                        SpinnerLayout layout,
+                        SavedSpinnerLayout* saved) {
+    if (!control || !saved) {
+        return false;
+    }
+    if (layout == SpinnerLayout::kWindows) {
+        RestoreSpinnerLayout(*saved);
+        return true;
+    }
+
+    try {
+        Controls::Grid grid{nullptr};
+        FrameworkElement spinner{nullptr};
+        Controls::ScrollViewer scrollViewer{nullptr};
+        Controls::TextBlock statusMessage{nullptr};
+        if (!LocateStatusLayoutNodes(control, &grid, &spinner, &scrollViewer,
+                                     &statusMessage)) {
+            return false;
+        }
+
+        if (!saved->applied) {
+            saved->grid = winrt::make_weak(grid);
+            SavePropertyOnce(grid, FrameworkElement::HorizontalAlignmentProperty(),
+                             &saved->gridProps);
+            SavePropertyOnce(grid, FrameworkElement::VerticalAlignmentProperty(),
+                             &saved->gridProps);
+            SavePropertyOnce(grid, FrameworkElement::MarginProperty(),
+                             &saved->gridProps);
+            for (const auto& row : grid.RowDefinitions()) {
+                saved->rowHeights.push_back(row.Height());
+            }
+            saved->originalColumnCount = grid.ColumnDefinitions().Size();
+
+            saved->spinner = winrt::make_weak(spinner);
+            SavePropertyOnce(spinner, Controls::Grid::RowProperty(),
+                             &saved->spinnerProps);
+            SavePropertyOnce(spinner, Controls::Grid::ColumnProperty(),
+                             &saved->spinnerProps);
+            SavePropertyOnce(spinner,
+                             FrameworkElement::HorizontalAlignmentProperty(),
+                             &saved->spinnerProps);
+            SavePropertyOnce(spinner,
+                             FrameworkElement::VerticalAlignmentProperty(),
+                             &saved->spinnerProps);
+            SavePropertyOnce(spinner, FrameworkElement::MarginProperty(),
+                             &saved->spinnerProps);
+            SavePropertyOnce(spinner, FrameworkElement::WidthProperty(),
+                             &saved->spinnerProps);
+            SavePropertyOnce(spinner, FrameworkElement::HeightProperty(),
+                             &saved->spinnerProps);
+            SavePropertyOnce(spinner, FrameworkElement::MinWidthProperty(),
+                             &saved->spinnerProps);
+            SavePropertyOnce(spinner, FrameworkElement::MinHeightProperty(),
+                             &saved->spinnerProps);
+
+            saved->scrollViewer = winrt::make_weak(scrollViewer);
+            SavePropertyOnce(scrollViewer, Controls::Grid::RowProperty(),
+                             &saved->scrollProps);
+            SavePropertyOnce(scrollViewer, Controls::Grid::ColumnProperty(),
+                             &saved->scrollProps);
+            SavePropertyOnce(scrollViewer,
+                             FrameworkElement::HorizontalAlignmentProperty(),
+                             &saved->scrollProps);
+            SavePropertyOnce(scrollViewer,
+                             FrameworkElement::VerticalAlignmentProperty(),
+                             &saved->scrollProps);
+            SavePropertyOnce(scrollViewer, FrameworkElement::MarginProperty(),
+                             &saved->scrollProps);
+
+            saved->statusMessage = winrt::make_weak(statusMessage);
+            SavePropertyOnce(statusMessage, FrameworkElement::MarginProperty(),
+                             &saved->textProps);
+            SavePropertyOnce(statusMessage,
+                             Controls::TextBlock::TextAlignmentProperty(),
+                             &saved->textProps);
+            SavePropertyOnce(statusMessage,
+                             FrameworkElement::HorizontalAlignmentProperty(),
+                             &saved->textProps);
+            SavePropertyOnce(statusMessage,
+                             FrameworkElement::VerticalAlignmentProperty(),
+                             &saved->textProps);
+        }
+
+        grid.HorizontalAlignment(HorizontalAlignment::Center);
+        grid.VerticalAlignment(VerticalAlignment::Center);
+
+        const auto rows = grid.RowDefinitions();
+        if (rows.Size() >= 1) {
+            rows.GetAt(0).Height(GridLength{1.0, GridUnitType::Auto});
+            for (uint32_t i = 1; i < rows.Size(); ++i) {
+                rows.GetAt(i).Height(GridLength{0.0, GridUnitType::Pixel});
+            }
+        }
+        const auto cols = grid.ColumnDefinitions();
+        while (cols.Size() < 2) {
+            Controls::ColumnDefinition col;
+            col.Width(GridLength{1.0, GridUnitType::Auto});
+            cols.Append(col);
+            ++saved->addedColumns;
+        }
+
+        Controls::Grid::SetRow(spinner, 0);
+        Controls::Grid::SetColumn(spinner, 0);
+        spinner.HorizontalAlignment(HorizontalAlignment::Center);
+        spinner.VerticalAlignment(VerticalAlignment::Center);
+        if (fullScreenControl) {
+            spinner.Width(40.0);
+            spinner.Height(40.0);
+            spinner.MinWidth(40.0);
+            spinner.MinHeight(40.0);
+        }
+
+        Controls::Grid::SetRow(scrollViewer, 0);
+        Controls::Grid::SetColumn(scrollViewer, 1);
+        scrollViewer.HorizontalAlignment(HorizontalAlignment::Left);
+        scrollViewer.VerticalAlignment(VerticalAlignment::Center);
+        scrollViewer.Margin(Thickness{0.0, 0.0, 0.0, 0.0});
+
+        statusMessage.Margin(Thickness{16.0, 0.0, 0.0, 0.0});
+        statusMessage.TextAlignment(TextAlignment::Left);
+        statusMessage.HorizontalAlignment(HorizontalAlignment::Left);
+        statusMessage.VerticalAlignment(VerticalAlignment::Center);
+
+        saved->applied = true;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+struct SavedSelectorOverride {
+    winrt::weak_ref<IInspectable> selector;
+    void* abi = nullptr;
+    IInspectable originalSolid{nullptr};
+    DataTemplate dottedTemplate{nullptr};
+};
+
+struct SavedContentTemplateOverride {
+    winrt::weak_ref<Controls::ContentControl> control;
+    void* abi = nullptr;
+    IInspectable originalTemplate{nullptr};
+};
+
+struct SavedSpinnerStyle {
+    bool applied = false;
+    std::vector<SavedSelectorOverride> selectors;
+    std::vector<SavedContentTemplateOverride> controls;
+};
+
+void RestoreSpinnerStyle(SavedSpinnerStyle& saved) {
+    if (!saved.applied) {
+        return;
+    }
+    try {
+        for (const auto& entry : saved.selectors) {
+            if (const auto selector = entry.selector.get()) {
+                LogonTypes::Write(selector, L"SolidProgressRingTemplate",
+                                  entry.originalSolid);
+            }
+        }
+        const IInspectable unset = DependencyProperty::UnsetValue();
+        const auto dp = Controls::ContentControl::ContentTemplateProperty();
+        for (const auto& entry : saved.controls) {
+            if (const auto cc = entry.control.get()) {
+                if (entry.originalTemplate == unset) {
+                    cc.ClearValue(dp);
+                } else {
+                    cc.SetValue(dp, entry.originalTemplate);
+                }
+            }
+        }
+    } catch (...) {
+    }
+    saved = {};
+}
+
+bool ApplySpinnerStyle(Controls::UserControl const& control,
+                       SpinnerStyle style,
+                       SavedSpinnerStyle* saved) {
+    if (!control || !saved) {
+        return false;
+    }
+    if (style == SpinnerStyle::kWindows) {
+        RestoreSpinnerStyle(*saved);
+        return true;
+    }
+
+    try {
+        const auto resources = control.Resources();
+        if (resources) {
+            for (const wchar_t* key :
+                 {L"ProgressSpinnerSelector",
+                  L"ShutdownProgressSpinnerSelector"}) {
+                const IInspectable selector =
+                    resources.TryLookup(winrt::box_value(key));
+                if (!selector) {
+                    continue;
+                }
+                void* const selectorAbi = ComIdentity(selector);
+                bool known = false;
+                for (const auto& existing : saved->selectors) {
+                    if (existing.abi == selectorAbi) {
+                        known = true;
+                        break;
+                    }
+                }
+                if (known) {
+                    continue;
+                }
+                HRESULT solidHr = E_FAIL;
+                HRESULT dottedHr = E_FAIL;
+                const IInspectable solid = LogonTypes::Read(
+                    selector, L"SolidProgressRingTemplate", &solidHr);
+                const IInspectable dotted = LogonTypes::Read(
+                    selector, L"ProgressRingTemplate", &dottedHr);
+                const auto dottedTemplate = dotted.try_as<DataTemplate>();
+                if (SUCCEEDED(solidHr) && SUCCEEDED(dottedHr) && solid &&
+                    dottedTemplate && ComIdentity(solid) != ComIdentity(dotted)) {
+                    SavedSelectorOverride entry;
+                    entry.selector = winrt::make_weak(selector);
+                    entry.abi = selectorAbi;
+                    entry.originalSolid = solid;
+                    entry.dottedTemplate = dottedTemplate;
+                    LogonTypes::Write(selector, L"SolidProgressRingTemplate",
+                                      dotted);
+                    saved->selectors.push_back(std::move(entry));
+                }
+            }
+        }
+
+        if (saved->selectors.empty()) {
+            return false;
+        }
+
+        const auto dp = Controls::ContentControl::ContentTemplateProperty();
+        VisitSubtree(control.Content().try_as<DependencyObject>(), 256,
+                     [&](DependencyObject const& node) {
+                         const auto cc = node.try_as<Controls::ContentControl>();
+                         if (!cc) {
+                             return true;
+                         }
+                         const auto activeSelector =
+                             cc.ContentTemplateSelector();
+                         if (!activeSelector) {
+                             return true;
+                         }
+                         void* const activeAbi = ComIdentity(activeSelector);
+                         DataTemplate targetTemplate{nullptr};
+                         for (const auto& s : saved->selectors) {
+                             if (s.abi == activeAbi) {
+                                 targetTemplate = s.dottedTemplate;
+                                 break;
+                             }
+                         }
+                         if (!targetTemplate) {
+                             return true;
+                         }
+                         void* const ccAbi = ComIdentity(cc);
+                         bool alreadySaved = false;
+                         for (const auto& c : saved->controls) {
+                             if (c.abi == ccAbi) {
+                                 alreadySaved = true;
+                                 break;
+                             }
+                         }
+                         if (!alreadySaved) {
+                             saved->controls.push_back(
+                                 {winrt::make_weak(cc), ccAbi,
+                                  cc.ReadLocalValue(dp)});
+                         }
+                         if (cc.ContentTemplate() != targetTemplate) {
+                             cc.ContentTemplate(targetTemplate);
+                         }
+                         return true;
+                     });
+        saved->applied = true;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+template <typename Class, typename Statics, typename Getter>
+DependencyProperty TryCornerRadiusProperty(Getter getter) {
+    try {
+        if (const auto factory =
+                winrt::try_get_activation_factory<Class, Statics>()) {
+            return getter(factory);
+        }
+    } catch (...) {
+    }
+    return nullptr;
+}
+
+struct CornerRadiusProps {
+    DependencyProperty border{nullptr};
+    DependencyProperty control{nullptr};
+    DependencyProperty presenter{nullptr};
+    DependencyProperty grid{nullptr};
+    DependencyProperty stackPanel{nullptr};
+};
+
+CornerRadiusProps QueryCornerRadiusProperties() {
+    CornerRadiusProps props;
+    try {
+        props.border = Controls::Border::CornerRadiusProperty();
+    } catch (...) {
+    }
+    props.control =
+        TryCornerRadiusProperty<Controls::Control, Controls::IControlStatics7>(
+            [](Controls::IControlStatics7 const& f) {
+                return f.CornerRadiusProperty();
+            });
+    props.presenter =
+        TryCornerRadiusProperty<Controls::ContentPresenter,
+                                Controls::IContentPresenterStatics4>(
+            [](Controls::IContentPresenterStatics4 const& f) {
+                return f.CornerRadiusProperty();
+            });
+    props.grid =
+        TryCornerRadiusProperty<Controls::Grid, Controls::IGridStatics2>(
+            [](Controls::IGridStatics2 const& f) {
+                return f.CornerRadiusProperty();
+            });
+    props.stackPanel =
+        TryCornerRadiusProperty<Controls::StackPanel,
+                                Controls::IStackPanelStatics2>(
+            [](Controls::IStackPanelStatics2 const& f) {
+                return f.CornerRadiusProperty();
+            });
+    return props;
+}
+
+struct SavedCorner {
+    winrt::weak_ref<DependencyObject> element;
+    void* elementAbi = nullptr;
+    DependencyProperty property{nullptr};
+    void* propAbi = nullptr;
+    IInspectable originalValue{nullptr};
+};
+
+struct SavedCorners {
+    std::vector<SavedCorner> entries;
+};
+
+void RestoreSharpCorners(SavedCorners& saved) {
+    if (saved.entries.empty()) {
+        return;
+    }
+    const IInspectable unset = DependencyProperty::UnsetValue();
+    for (const auto& entry : saved.entries) {
+        try {
+            const auto element = entry.element.get();
+            if (!element || !entry.property) {
+                continue;
+            }
+            if (entry.originalValue == unset) {
+                element.ClearValue(entry.property);
+            } else {
+                element.SetValue(entry.property, entry.originalValue);
+            }
+        } catch (...) {
+        }
+    }
+    saved.entries.clear();
+}
+
+void TryZeroCornerElement(DependencyObject const& element,
+                          DependencyProperty const& dp,
+                          CornerRadius const& radius,
+                          SavedCorners* saved) {
+    if (!element || !dp || !saved ||
+        !ShouldZeroCornerRadius(radius.TopLeft, radius.TopRight,
+                                 radius.BottomRight, radius.BottomLeft)) {
+        return;
+    }
+    void* const elementAbi = ComIdentity(element);
+    void* const propAbi = ComIdentity(dp);
+    for (const auto& existing : saved->entries) {
+        if (existing.elementAbi == elementAbi && existing.propAbi == propAbi) {
+            return;
+        }
+    }
+    const IInspectable prev = element.ReadLocalValue(dp);
+    saved->entries.push_back(
+        {winrt::make_weak(element), elementAbi, dp, propAbi, prev});
+    element.SetValue(dp, winrt::box_value(CornerRadius{0.0, 0.0, 0.0, 0.0}));
+}
+
+bool ApplySharpCorners(DependencyObject const& root,
+                       bool enable,
+                       SavedCorners* saved) {
+    if (!saved) {
+        return false;
+    }
+    if (!enable) {
+        RestoreSharpCorners(*saved);
+        return true;
+    }
+    if (!root) {
+        return false;
+    }
+
+    try {
+        const CornerRadiusProps props = QueryCornerRadiusProperties();
+        VisitSubtree(root, 4096, [&](DependencyObject const& node) {
+            if (const auto border = node.try_as<Controls::Border>()) {
+                TryZeroCornerElement(node, props.border, border.CornerRadius(),
+                                     saved);
+            }
+            if (props.control) {
+                if (const auto ctrl = node.try_as<Controls::IControl7>()) {
+                    TryZeroCornerElement(node, props.control,
+                                         ctrl.CornerRadius(), saved);
+                }
+            }
+            if (props.presenter) {
+                if (const auto cp =
+                        node.try_as<Controls::IContentPresenter4>()) {
+                    TryZeroCornerElement(node, props.presenter,
+                                         cp.CornerRadius(), saved);
+                }
+            }
+            if (props.grid) {
+                if (const auto g = node.try_as<Controls::IGrid2>()) {
+                    TryZeroCornerElement(node, props.grid, g.CornerRadius(),
+                                         saved);
+                }
+            }
+            if (props.stackPanel) {
+                if (const auto sp = node.try_as<Controls::IStackPanel2>()) {
+                    TryZeroCornerElement(node, props.stackPanel,
+                                         sp.CornerRadius(), saved);
+                }
+            }
+            return true;
+        });
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+// [statusscreen-xaml end]
+
+struct Settings {
+    ViewMode view = ViewMode::kWindows;
+    BackgroundMode background = BackgroundMode::kWindows;
+    COLORREF customColor = RGB(0, 120, 215);
+    SpinnerLayout spinnerLayout = SpinnerLayout::kWindows;
+    SpinnerStyle spinnerStyle = SpinnerStyle::kWindows;
+    bool sharpCorners = false;
+};
+
+Settings g_settings{};
+
+std::atomic<LONG> g_inFlightHooks{0};
+
+struct HookCallGuard {
+    HookCallGuard() {
+        g_inFlightHooks.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~HookCallGuard() {
+        g_inFlightHooks.fetch_sub(1, std::memory_order_acq_rel);
+    }
+    HookCallGuard(const HookCallGuard&) = delete;
+    HookCallGuard& operator=(const HookCallGuard&) = delete;
+};
+
+void WaitForCalls() {
+    while (g_inFlightHooks.load(std::memory_order_acquire) != 0) {
+        Sleep(10);
+    }
+}
+
+void LoadSettings() {
+    PCWSTR view = GuardedWhGetStringSetting(L"statusScreen.view");
+    g_settings.view = ParseViewMode(view);
+    GuardedWhFreeStringSetting(view);
+
+    PCWSTR background = GuardedWhGetStringSetting(L"statusScreen.background");
+    g_settings.background = ParseBackgroundMode(background);
+    GuardedWhFreeStringSetting(background);
+
+    PCWSTR customColor = GuardedWhGetStringSetting(L"statusScreen.customColor");
+    g_settings.customColor = ParseHexColorRgb(customColor, RGB(0, 120, 215));
+    GuardedWhFreeStringSetting(customColor);
+
+    PCWSTR spinnerLayout =
+        GuardedWhGetStringSetting(L"statusScreen.spinnerLayout");
+    g_settings.spinnerLayout = ParseSpinnerLayout(spinnerLayout);
+    GuardedWhFreeStringSetting(spinnerLayout);
+
+    PCWSTR spinnerStyle =
+        GuardedWhGetStringSetting(L"statusScreen.spinnerStyle");
+    g_settings.spinnerStyle = ParseSpinnerStyle(spinnerStyle);
+    GuardedWhFreeStringSetting(spinnerStyle);
+
+    g_settings.sharpCorners =
+        GuardedWhGetIntSetting(L"statusScreen.sharpCorners") != 0;
+}
+
+bool WantsLogonFunctions() {
+    return g_settings.view != ViewMode::kWindows ||
+           g_settings.background != BackgroundMode::kWindows ||
+           g_settings.spinnerLayout != SpinnerLayout::kWindows ||
+           g_settings.spinnerStyle != SpinnerStyle::kWindows ||
+           g_settings.sharpCorners;
+}
+
+bool WantsPageHook() {
+    return g_settings.view != ViewMode::kWindows ||
+           g_settings.background != BackgroundMode::kWindows ||
+           g_settings.spinnerLayout != SpinnerLayout::kWindows ||
+           g_settings.spinnerStyle != SpinnerStyle::kWindows ||
+           g_settings.sharpCorners;
+}
+
+SRWLOCK g_stateLock = SRWLOCK_INIT;
+
+struct TrackedControl {
+    DWORD threadId = 0;
+    void* identity = nullptr;
+    bool fullScreen = false;
+    winrt::weak_ref<Controls::UserControl> control;
+    bool loadedAttached = false;
+    winrt::event_token loadedToken{};
+    SavedSpinnerLayout layout;
+    SavedSpinnerStyle style;
+    SavedCorners corners;
+};
+
+struct TrackedFrame {
+    DWORD threadId = 0;
+    void* identity = nullptr;
+    winrt::weak_ref<Controls::Page> frame;
+    bool loadedAttached = false;
+    winrt::event_token loadedToken{};
+};
+
+struct TrackedCornerScope {
+    DWORD threadId = 0;
+    void* identity = nullptr;
+    SavedCorners corners;
+};
+
+struct TrackedThemeVm {
+    DWORD threadId = 0;
+    void* identity = nullptr;
+    winrt::weak_ref<IInspectable> vm;
+    Media::Brush nativeBrush{nullptr};
+    bool overridden = false;
+};
+
+[[clang::no_destroy]] std::vector<DWORD> g_threads;
+[[clang::no_destroy]] std::vector<std::shared_ptr<TrackedControl>> g_controls;
+[[clang::no_destroy]] std::vector<std::shared_ptr<TrackedFrame>> g_frames;
+[[clang::no_destroy]] std::vector<std::shared_ptr<TrackedCornerScope>>
+    g_cornerScopes;
+[[clang::no_destroy]] std::vector<std::shared_ptr<TrackedThemeVm>> g_themeVms;
+
+std::atomic<bool> g_credentialPageLoaded{false};
+std::atomic<void*> g_lastForcedRootVm{nullptr};
+
+void RememberThread(DWORD threadId) {
+    if (!threadId) {
+        return;
+    }
+    AcquireSRWLockExclusive(&g_stateLock);
+    if (std::find(g_threads.begin(), g_threads.end(), threadId) ==
+        g_threads.end()) {
+        g_threads.push_back(threadId);
+    }
+    ReleaseSRWLockExclusive(&g_stateLock);
+}
+
+std::vector<DWORD> SnapshotThreads() {
+    AcquireSRWLockShared(&g_stateLock);
+    auto threads = g_threads;
+    ReleaseSRWLockShared(&g_stateLock);
+    return threads;
+}
+
+void NotifyCredentialPageLoaded() {
+    g_credentialPageLoaded.store(true, std::memory_order_release);
+}
+
+COLORREF ResolveBackgroundColor(BackgroundMode mode,
+                                COLORREF customRgb,
+                                bool* valid) {
+    *valid = false;
+    HIGHCONTRASTW hc{};
+    hc.cbSize = sizeof(hc);
+    if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) &&
+        (hc.dwFlags & HCF_HIGHCONTRASTON) != 0) {
+        return 0;
+    }
+    *valid = true;
+    switch (mode) {
+        case BackgroundMode::kWindows81:
+            return SecondaryMonitors::PreferenceColor(
+                L"ImmersiveStartBackground", RGB(24, 0, 82));
+        case BackgroundMode::kWindows10:
+            return SecondaryMonitors::PreferenceColor(
+                L"ImmersiveSystemAccentDark1", RGB(0, 90, 158), 5);
+        case BackgroundMode::kWindows11:
+            return RGB(0, 0, 0);
+        case BackgroundMode::kAccent:
+            return SecondaryMonitors::PreferenceColor(
+                L"ImmersiveSystemAccent", RGB(0, 120, 215));
+        case BackgroundMode::kCustom:
+            return customRgb;
+        default:
+            *valid = false;
+            return 0;
+    }
+}
+
+thread_local bool g_inDisplayLogonStatus = false;
+thread_local bool g_restoringBackgroundColor = false;
+thread_local bool g_applyingBackgroundColor = false;
+
+using DisplayLogonStatus_t = void (*)(void* pThis,
+                                      HSTRING text,
+                                      bool forceCredPage);
+using UpdateChildViewVisibility_t = void (*)(void* pThis,
+                                             uint32_t viewBits,
+                                             bool force);
+using AbiDisplayStatus_t = HRESULT (*)(void* pThis,
+                                       int32_t state,
+                                       HSTRING text,
+                                       void* operationComplete);
+using AbiDisplayStatusAndForce_t = HRESULT (*)(void* pThis,
+                                               uint32_t credProvFlags,
+                                               uint32_t extraFlags,
+                                               void* userSid,
+                                               int32_t state,
+                                               HSTRING text,
+                                               void* operationComplete);
+using InitializeComponent_t = void (*)(void* pThis);
+using BackgroundColorSet_t = void (*)(void* pThis, void* brushAbi);
+
+DisplayLogonStatus_t g_DisplayLogonStatus_Original = nullptr;
+UpdateChildViewVisibility_t g_UpdateChildViewVisibility_Original = nullptr;
+AbiDisplayStatus_t g_AbiDisplayStatus_Original = nullptr;
+AbiDisplayStatusAndForce_t g_AbiDisplayStatusAndForce = nullptr;
+InitializeComponent_t g_FrameInit_Original = nullptr;
+InitializeComponent_t g_DisplayMessageInit_Original = nullptr;
+InitializeComponent_t g_CredDisplayMessageInit_Original = nullptr;
+BackgroundColorSet_t g_BackgroundColorSet_Original = nullptr;
+
+std::shared_ptr<TrackedThemeVm> EnsureTrackedThemeVm(void* identity,
+                                                     IInspectable const& vm,
+                                                     DWORD threadId) {
+    AcquireSRWLockExclusive(&g_stateLock);
+    std::shared_ptr<TrackedThemeVm> found;
+    for (const auto& entry : g_themeVms) {
+        if (entry->identity == identity) {
+            found = entry;
+            break;
+        }
+    }
+    if (!found) {
+        found = std::make_shared<TrackedThemeVm>();
+        found->identity = identity;
+        found->threadId = threadId;
+        if (vm) {
+            found->vm = winrt::make_weak(vm);
+        }
+        g_themeVms.push_back(found);
+    } else if (!found->threadId && threadId) {
+        found->threadId = threadId;
+    }
+    ReleaseSRWLockExclusive(&g_stateLock);
+    return found;
+}
+
+void ApplyBackgroundToThemeVm(IInspectable const& vm) {
+    if (!vm || g_settings.background == BackgroundMode::kWindows ||
+        g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+    bool valid = false;
+    const COLORREF rgb = ResolveBackgroundColor(
+        g_settings.background, g_settings.customColor, &valid);
+    if (!valid) {
+        return;
+    }
+    try {
+        void* const identity = ComIdentity(vm);
+        const DWORD threadId = GetCurrentThreadId();
+        RememberThread(threadId);
+        RememberXamlThread(threadId, false);
+        const auto entry = EnsureTrackedThemeVm(identity, vm, threadId);
+        if (entry->overridden) {
+            return;
+        }
+        if (!entry->nativeBrush) {
+            entry->nativeBrush =
+                LogonTypes::Read(vm, L"BackgroundColor").try_as<Media::Brush>();
+        }
+        Media::SolidColorBrush overrideBrush(
+            winrt::Windows::UI::Color{255, GetRValue(rgb), GetGValue(rgb),
+                                      GetBValue(rgb)});
+        Media::Brush baseBrush = overrideBrush;
+        entry->overridden = true;
+        g_applyingBackgroundColor = true;
+        const bool wrote =
+            LogonTypes::Write(vm, L"BackgroundColor", baseBrush);
+        g_applyingBackgroundColor = false;
+        if (!wrote && g_BackgroundColorSet_Original) {
+            g_applyingBackgroundColor = true;
+            g_BackgroundColorSet_Original(winrt::get_abi(vm),
+                                          winrt::get_abi(baseBrush));
+            g_applyingBackgroundColor = false;
+        }
+    } catch (...) {
+        g_applyingBackgroundColor = false;
+    }
+}
+
+void TryApplyFrameBackground(Controls::Page const& frame) {
+    if (!frame || g_settings.background == BackgroundMode::kWindows) {
+        return;
+    }
+    try {
+        IInspectable vm{nullptr};
+        if (const auto grid = frame.Content().try_as<FrameworkElement>()) {
+            if (const auto expr = grid.GetBindingExpression(
+                    Controls::Panel::BackgroundProperty())) {
+                vm = expr.DataItem();
+            }
+        }
+        if (!vm) {
+            if (const auto resources = frame.Resources()) {
+                vm = resources.TryLookup(
+                    winrt::box_value(L"UserThemeViewModel"));
+            }
+        }
+        if (vm) {
+            ApplyBackgroundToThemeVm(vm);
+        }
+    } catch (...) {
+    }
+}
+
+void ApplyToTrackedControl(std::shared_ptr<TrackedControl> const& entry,
+                           Controls::UserControl const& control) {
+    if (!entry || !control || g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (g_settings.spinnerLayout != SpinnerLayout::kWindows) {
+        ApplySpinnerLayout(control, entry->fullScreen,
+                           g_settings.spinnerLayout, &entry->layout);
+    }
+    if (g_settings.spinnerStyle != SpinnerStyle::kWindows) {
+        ApplySpinnerStyle(control, g_settings.spinnerStyle, &entry->style);
+    }
+    if (g_settings.sharpCorners) {
+        ApplySharpCorners(control, true, &entry->corners);
+    }
+}
+
+void TrackStatusControl(Controls::UserControl const& control, bool fullScreen) {
+    if (!control || g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+    try {
+        void* const identity = ComIdentity(control);
+        const DWORD threadId = GetCurrentThreadId();
+        RememberThread(threadId);
+        RememberXamlThread(threadId, false);
+
+        std::shared_ptr<TrackedControl> entry;
+        AcquireSRWLockExclusive(&g_stateLock);
+        for (const auto& existing : g_controls) {
+            if (existing->identity == identity &&
+                existing->threadId == threadId && existing->control.get()) {
+                entry = existing;
+                break;
+            }
+        }
+        if (!entry) {
+            entry = std::make_shared<TrackedControl>();
+            entry->threadId = threadId;
+            entry->identity = identity;
+            entry->fullScreen = fullScreen;
+            entry->control = winrt::make_weak(control);
+            g_controls.push_back(entry);
+        }
+        ReleaseSRWLockExclusive(&g_stateLock);
+
+        ApplyToTrackedControl(entry, control);
+        if (!entry->loadedAttached) {
+            const std::weak_ptr<TrackedControl> weakEntry = entry;
+            entry->loadedToken = control.Loaded(
+                [weakEntry](IInspectable const&, RoutedEventArgs const&) {
+                    if (g_unloading.load(std::memory_order_acquire)) {
+                        return;
+                    }
+                    if (const auto locked = weakEntry.lock()) {
+                        if (const auto ctrl = locked->control.get()) {
+                            ApplyToTrackedControl(locked, ctrl);
+                        }
+                    }
+                });
+            entry->loadedAttached = true;
+        }
+    } catch (...) {
+    }
+}
+
+void TrackFrame(Controls::Page const& frame) {
+    if (!frame || g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+    try {
+        void* const identity = ComIdentity(frame);
+        const DWORD threadId = GetCurrentThreadId();
+        RememberThread(threadId);
+        RememberXamlThread(threadId, false);
+
+        std::shared_ptr<TrackedFrame> entry;
+        AcquireSRWLockExclusive(&g_stateLock);
+        for (const auto& existing : g_frames) {
+            if (existing->identity == identity &&
+                existing->threadId == threadId && existing->frame.get()) {
+                entry = existing;
+                break;
+            }
+        }
+        if (!entry) {
+            entry = std::make_shared<TrackedFrame>();
+            entry->threadId = threadId;
+            entry->identity = identity;
+            entry->frame = winrt::make_weak(frame);
+            g_frames.push_back(entry);
+        }
+        ReleaseSRWLockExclusive(&g_stateLock);
+
+        TryApplyFrameBackground(frame);
+        if (g_settings.sharpCorners) {
+            AcquireSRWLockExclusive(&g_stateLock);
+            std::shared_ptr<TrackedCornerScope> scope;
+            for (const auto& existing : g_cornerScopes) {
+                if (existing->identity == identity &&
+                    existing->threadId == threadId) {
+                    scope = existing;
+                    break;
+                }
+            }
+            if (!scope) {
+                scope = std::make_shared<TrackedCornerScope>();
+                scope->threadId = threadId;
+                scope->identity = identity;
+                g_cornerScopes.push_back(scope);
+            }
+            ReleaseSRWLockExclusive(&g_stateLock);
+            ApplySharpCorners(frame, true, &scope->corners);
+        }
+        if (!entry->loadedAttached) {
+            const std::weak_ptr<TrackedFrame> weakEntry = entry;
+            entry->loadedToken = frame.Loaded(
+                [weakEntry](IInspectable const&, RoutedEventArgs const&) {
+                    if (g_unloading.load(std::memory_order_acquire)) {
+                        return;
+                    }
+                    if (const auto locked = weakEntry.lock()) {
+                        if (const auto f = locked->frame.get()) {
+                            TryApplyFrameBackground(f);
+                            AttachFromVisualTree(f);
+                        }
+                    }
+                });
+            entry->loadedAttached = true;
+        }
+    } catch (...) {
+    }
+}
+
+void AttachFromVisualTree(DependencyObject const& root) {
+    if (!root || g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (!WantsPageHook()) {
+        return;
+    }
+    try {
+        DependencyObject top = root;
+        Controls::Page frame{nullptr};
+        for (DependencyObject cur = root; cur;
+             cur = Media::VisualTreeHelper::GetParent(cur)) {
+            top = cur;
+            if (winrt::get_class_name(cur) == L"LogonUX.Frame") {
+                frame = cur.try_as<Controls::Page>();
+                break;
+            }
+        }
+        if (frame) {
+            TrackFrame(frame);
+        }
+        const DWORD threadId = GetCurrentThreadId();
+        RememberThread(threadId);
+        VisitSubtree(top, 4096, [&](DependencyObject const& node) {
+            try {
+                const auto name = winrt::get_class_name(node);
+                if (name == L"LogonUX.DisplayMessageUserControl") {
+                    TrackStatusControl(node.try_as<Controls::UserControl>(),
+                                       true);
+                } else if (name == L"LogonUX.CredentialDisplayMessageUserControl") {
+                    TrackStatusControl(node.try_as<Controls::UserControl>(),
+                                       false);
+                }
+            } catch (...) {
+            }
+            return true;
+        });
+
+        if (g_settings.sharpCorners) {
+            void* const identity = ComIdentity(top);
+            AcquireSRWLockExclusive(&g_stateLock);
+            std::shared_ptr<TrackedCornerScope> scope;
+            for (const auto& existing : g_cornerScopes) {
+                if (existing->identity == identity &&
+                    existing->threadId == threadId) {
+                    scope = existing;
+                    break;
+                }
+            }
+            if (!scope) {
+                scope = std::make_shared<TrackedCornerScope>();
+                scope->threadId = threadId;
+                scope->identity = identity;
+                g_cornerScopes.push_back(scope);
+            }
+            ReleaseSRWLockExclusive(&g_stateLock);
+            ApplySharpCorners(top, true, &scope->corners);
+        }
+    } catch (...) {
+    }
+}
+
+void __cdecl DisplayLogonStatus_Hook(void* pThis,
+                                     HSTRING text,
+                                     bool forceCredPage) {
+    HookCallGuard guard;
+    const bool previous = g_inDisplayLogonStatus;
+    g_inDisplayLogonStatus = true;
+    struct ResetGuard {
+        bool& flag;
+        bool prior;
+        ~ResetGuard() {
+            flag = prior;
+        }
+    } reset{g_inDisplayLogonStatus, previous};
+    g_DisplayLogonStatus_Original(pThis, text, forceCredPage);
+}
+
+void __cdecl UpdateChildViewVisibility_Hook(void* pThis,
+                                            uint32_t viewBits,
+                                            bool force) {
+    HookCallGuard guard;
+    if (!g_unloading.load(std::memory_order_acquire) &&
+        ShouldForceFullScreenView(g_settings.view, g_inDisplayLogonStatus,
+                                  viewBits)) {
+        viewBits = 8;
+    }
+    g_UpdateChildViewVisibility_Original(pThis, viewBits, force);
+}
+
+HRESULT __cdecl AbiDisplayStatus_Hook(void* pThis,
+                                      int32_t state,
+                                      HSTRING text,
+                                      void* operationComplete) {
+    HookCallGuard guard;
+    if (!g_unloading.load(std::memory_order_acquire) &&
+        ShouldForceCredentialPage(
+            g_settings.view, g_AbiDisplayStatusAndForce != nullptr,
+            g_credentialPageLoaded.load(std::memory_order_acquire),
+            g_lastForcedRootVm.load(std::memory_order_acquire) == pThis)) {
+        g_lastForcedRootVm.store(pThis, std::memory_order_release);
+        return g_AbiDisplayStatusAndForce(pThis, 0, 0, nullptr, state, text,
+                                          operationComplete);
+    }
+    return g_AbiDisplayStatus_Original(pThis, state, text, operationComplete);
+}
+
+void __cdecl BackgroundColorSet_Hook(void* pThis, void* brushAbi) {
+    HookCallGuard guard;
+    if (g_restoringBackgroundColor ||
+        g_unloading.load(std::memory_order_acquire) ||
+        g_settings.background == BackgroundMode::kWindows) {
+        g_BackgroundColorSet_Original(pThis, brushAbi);
+        return;
+    }
+
+    try {
+        winrt::Windows::Foundation::IUnknown vmUnknown;
+        winrt::copy_from_abi(vmUnknown, pThis);
+        const auto vm = vmUnknown.try_as<IInspectable>();
+        void* const identity = vm ? ComIdentity(vm) : pThis;
+        const DWORD threadId = GetCurrentThreadId();
+        RememberThread(threadId);
+        RememberXamlThread(threadId, false);
+        const auto entry = EnsureTrackedThemeVm(identity, vm, threadId);
+
+        if (!g_applyingBackgroundColor && brushAbi) {
+            winrt::Windows::Foundation::IUnknown brushUnk;
+            winrt::copy_from_abi(brushUnk, brushAbi);
+            if (const auto native = brushUnk.try_as<Media::Brush>()) {
+                entry->nativeBrush = native;
+            }
+        }
+
+        bool valid = false;
+        const COLORREF rgb = ResolveBackgroundColor(
+            g_settings.background, g_settings.customColor, &valid);
+        if (valid) {
+            Media::SolidColorBrush overrideBrush(
+                winrt::Windows::UI::Color{255, GetRValue(rgb), GetGValue(rgb),
+                                          GetBValue(rgb)});
+            Media::Brush baseBrush = overrideBrush;
+            entry->overridden = true;
+            g_BackgroundColorSet_Original(pThis, winrt::get_abi(baseBrush));
+            return;
+        }
+    } catch (...) {
+    }
+    g_BackgroundColorSet_Original(pThis, brushAbi);
+}
+
+void __cdecl DisplayMessageInit_Hook(void* pThis) {
+    HookCallGuard guard;
+    g_DisplayMessageInit_Original(pThis);
+    if (g_unloading.load(std::memory_order_acquire) || !pThis) {
+        return;
+    }
+    try {
+        winrt::Windows::Foundation::IUnknown unknown;
+        winrt::copy_from_abi(unknown, pThis);
+        if (const auto control = unknown.try_as<Controls::UserControl>()) {
+            TrackStatusControl(control, true);
+        }
+    } catch (...) {
+    }
+}
+
+void __cdecl CredDisplayMessageInit_Hook(void* pThis) {
+    HookCallGuard guard;
+    g_CredDisplayMessageInit_Original(pThis);
+    if (g_unloading.load(std::memory_order_acquire) || !pThis) {
+        return;
+    }
+    try {
+        winrt::Windows::Foundation::IUnknown unknown;
+        winrt::copy_from_abi(unknown, pThis);
+        if (const auto control = unknown.try_as<Controls::UserControl>()) {
+            TrackStatusControl(control, false);
+        }
+    } catch (...) {
+    }
+}
+
+void __cdecl FrameInit_Hook(void* pThis) {
+    HookCallGuard guard;
+    g_FrameInit_Original(pThis);
+    if (g_unloading.load(std::memory_order_acquire) || !pThis) {
+        return;
+    }
+    try {
+        winrt::Windows::Foundation::IUnknown unknown;
+        winrt::copy_from_abi(unknown, pThis);
+        if (const auto frame = unknown.try_as<Controls::Page>()) {
+            TrackFrame(frame);
+        }
+    } catch (...) {
+    }
+}
+
+void Hook(void* displayLogonStatus,
+          void* updateChildViewVisibility,
+          void* abiDisplayStatus,
+          void* abiDisplayStatusAndForce,
+          void* frameInit,
+          void* displayMessageInit,
+          void* credDisplayMessageInit,
+          void* backgroundColorSet) {
+    bool anyHook = false;
+    auto install = [&](void* target, void* detour, void** original,
+                       PCWSTR label) {
+        if (!target) {
+            return;
+        }
+        if (GuardedWhSetFunctionHook(target, detour, original)) {
+            anyHook = true;
+        } else {
+            ModLog(L"StatusScreen: couldn't hook %s", label);
+        }
+    };
+
+    if (g_settings.view == ViewMode::kFullScreen) {
+        install(displayLogonStatus,
+                reinterpret_cast<void*>(DisplayLogonStatus_Hook),
+                reinterpret_cast<void**>(&g_DisplayLogonStatus_Original),
+                L"_DisplayLogonStatus");
+        install(updateChildViewVisibility,
+                reinterpret_cast<void*>(UpdateChildViewVisibility_Hook),
+                reinterpret_cast<void**>(&g_UpdateChildViewVisibility_Original),
+                L"_UpdateChildViewVisibility");
+    } else if (g_settings.view == ViewMode::kCredentialPage) {
+        g_AbiDisplayStatusAndForce =
+            reinterpret_cast<AbiDisplayStatusAndForce_t>(
+                abiDisplayStatusAndForce);
+        if (g_AbiDisplayStatusAndForce) {
+            install(abiDisplayStatus,
+                    reinterpret_cast<void*>(AbiDisplayStatus_Hook),
+                    reinterpret_cast<void**>(&g_AbiDisplayStatus_Original),
+                    L"ILogonUXViewModel::DisplayStatus");
+        } else {
+            ModLog(L"StatusScreen: DisplayStatusAndForceCredentialPage unavailable on this Windows build; keeping native desktop status screen");
+        }
+    }
+
+    if (g_settings.background != BackgroundMode::kWindows) {
+        install(backgroundColorSet,
+                reinterpret_cast<void*>(BackgroundColorSet_Hook),
+                reinterpret_cast<void**>(&g_BackgroundColorSet_Original),
+                L"UserThemeViewModel::BackgroundColor::set");
+        install(frameInit, reinterpret_cast<void*>(FrameInit_Hook),
+                reinterpret_cast<void**>(&g_FrameInit_Original),
+                L"Frame::InitializeComponent");
+    }
+
+    if (g_settings.spinnerLayout != SpinnerLayout::kWindows ||
+        g_settings.spinnerStyle != SpinnerStyle::kWindows ||
+        g_settings.sharpCorners) {
+        install(displayMessageInit,
+                reinterpret_cast<void*>(DisplayMessageInit_Hook),
+                reinterpret_cast<void**>(&g_DisplayMessageInit_Original),
+                L"DisplayMessageUserControl::InitializeComponent");
+        install(credDisplayMessageInit,
+                reinterpret_cast<void*>(CredDisplayMessageInit_Hook),
+                reinterpret_cast<void**>(&g_CredDisplayMessageInit_Original),
+                L"CredentialDisplayMessageUserControl::InitializeComponent");
+        if (g_settings.sharpCorners &&
+            g_settings.background == BackgroundMode::kWindows) {
+            install(frameInit, reinterpret_cast<void*>(FrameInit_Hook),
+                    reinterpret_cast<void**>(&g_FrameInit_Original),
+                    L"Frame::InitializeComponent");
+        }
+    }
+
+    if (anyHook) {
+        GuardedWhApplyHookOperations();
+    }
+}
+
+void CleanupOnUiThread() {
+    const DWORD threadId = GetCurrentThreadId();
+    g_lastForcedRootVm.store(nullptr, std::memory_order_release);
+
+    std::vector<std::shared_ptr<TrackedControl>> controls;
+    std::vector<std::shared_ptr<TrackedFrame>> frames;
+    std::vector<std::shared_ptr<TrackedCornerScope>> scopes;
+    std::vector<std::shared_ptr<TrackedThemeVm>> vms;
+
+    AcquireSRWLockExclusive(&g_stateLock);
+    for (auto it = g_controls.begin(); it != g_controls.end();) {
+        if ((*it)->threadId == threadId) {
+            controls.push_back(std::move(*it));
+            it = g_controls.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = g_frames.begin(); it != g_frames.end();) {
+        if ((*it)->threadId == threadId) {
+            frames.push_back(std::move(*it));
+            it = g_frames.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = g_cornerScopes.begin(); it != g_cornerScopes.end();) {
+        if ((*it)->threadId == threadId) {
+            scopes.push_back(std::move(*it));
+            it = g_cornerScopes.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = g_themeVms.begin(); it != g_themeVms.end();) {
+        if ((*it)->threadId == threadId) {
+            vms.push_back(std::move(*it));
+            it = g_themeVms.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    std::erase(g_threads, threadId);
+    ReleaseSRWLockExclusive(&g_stateLock);
+
+    for (const auto& entry : controls) {
+        if (entry->loadedAttached) {
+            try {
+                if (const auto ctrl = entry->control.get()) {
+                    ctrl.Loaded(entry->loadedToken);
+                }
+            } catch (...) {
+                MarkCallbackRevocationFailure(
+                    L"StatusScreen control Loaded handler");
+            }
+            entry->loadedAttached = false;
+        }
+        RestoreSpinnerLayout(entry->layout);
+        RestoreSpinnerStyle(entry->style);
+        RestoreSharpCorners(entry->corners);
+    }
+
+    for (const auto& entry : frames) {
+        if (entry->loadedAttached) {
+            try {
+                if (const auto frame = entry->frame.get()) {
+                    frame.Loaded(entry->loadedToken);
+                }
+            } catch (...) {
+                MarkCallbackRevocationFailure(
+                    L"StatusScreen Frame Loaded handler");
+            }
+            entry->loadedAttached = false;
+        }
+    }
+
+    for (const auto& scope : scopes) {
+        RestoreSharpCorners(scope->corners);
+    }
+
+    for (const auto& entry : vms) {
+        if (entry->overridden && entry->nativeBrush) {
+            const bool previous = g_restoringBackgroundColor;
+            g_restoringBackgroundColor = true;
+            struct ResetRestore {
+                bool& flag;
+                bool prior;
+                ~ResetRestore() {
+                    flag = prior;
+                }
+            } resetRestore{g_restoringBackgroundColor, previous};
+            try {
+                if (const auto vm = entry->vm.get()) {
+                    if (!LogonTypes::Write(vm, L"BackgroundColor",
+                                           entry->nativeBrush) &&
+                        g_BackgroundColorSet_Original) {
+                        g_BackgroundColorSet_Original(
+                            winrt::get_abi(vm),
+                            winrt::get_abi(entry->nativeBrush));
+                    }
+                }
+            } catch (...) {
+            }
+        }
+    }
+}
+
+} // namespace StatusScreen
 namespace BackButton {
 
 namespace Peers = winrt::Windows::UI::Xaml::Automation::Peers;
@@ -42099,6 +43852,347 @@ ULONGLONG FileVersion(const Image& image) {
     }
     return 0;
 }
+
+DWORD RvaFromImagePointer(const Image& image, ULONGLONG value) {
+    const ULONGLONG loadedBase =
+        static_cast<ULONGLONG>(reinterpret_cast<ULONG_PTR>(image.base));
+    if (value >= loadedBase && value - loadedBase < image.size) {
+        return static_cast<DWORD>(value - loadedBase);
+    }
+    const ULONGLONG peBase = image.nt->OptionalHeader.ImageBase;
+    if (value >= peBase && value - peBase < image.size) {
+        return static_cast<DWORD>(value - peBase);
+    }
+    return 0;
+}
+
+bool UnwrapAdjustorThunk(const Image& image,
+                         DWORD rva,
+                         DWORD* targetOut,
+                         DWORD* adjustOut) {
+    if (!rva || !InRange(image, rva, 12)) {
+        return false;
+    }
+    const BYTE* p = image.base + rva;
+    int32_t displacement = 0;
+    if (p[0] == 0x48 && p[1] == 0x83 && p[2] == 0xE9 && p[4] == 0xE9) {
+        memcpy(&displacement, p + 5, 4);
+        *adjustOut = p[3];
+        *targetOut = rva + 9 + displacement;
+        return StartsFunction(image, *targetOut);
+    }
+    if (p[0] == 0x48 && p[1] == 0x81 && p[2] == 0xE9 && p[7] == 0xE9) {
+        DWORD adjust = 0;
+        memcpy(&adjust, p + 3, 4);
+        memcpy(&displacement, p + 8, 4);
+        *adjustOut = adjust;
+        *targetOut = rva + 12 + displacement;
+        return StartsFunction(image, *targetOut);
+    }
+    return false;
+}
+
+bool HasExceptionHandler(const Image& image, DWORD rva) {
+    const RUNTIME_FUNCTION* fn = FunctionAt(image, rva);
+    if (!fn) {
+        return false;
+    }
+    const DWORD unwind = fn->UnwindData & ~1u;
+    if (!InRange(image, unwind, 1)) {
+        return false;
+    }
+    const BYTE flags = image.base[unwind] >> 3;
+    return (flags & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER)) != 0;
+}
+
+DWORD PrimaryChunkSize(const Image& image, DWORD rva) {
+    const RUNTIME_FUNCTION* fn = FunctionAt(image, rva);
+    if (!fn || fn->EndAddress <= fn->BeginAddress) {
+        return 0;
+    }
+    return fn->EndAddress - fn->BeginAddress;
+}
+
+std::vector<DWORD> DirectCallees(const Image& image, DWORD start) {
+    std::vector<DWORD> out;
+    ForEachPart(image, start, [&](DWORD begin, DWORD end) {
+        for (DWORD at = begin; at + 5 <= end; ++at) {
+            const BYTE* p = image.base + at;
+            if (p[0] != 0xE8) {
+                continue;
+            }
+            int32_t displacement = 0;
+            memcpy(&displacement, p + 1, 4);
+            const DWORD target = at + 5 + displacement;
+            if (StartsFunction(image, target) &&
+                std::find(out.begin(), out.end(), target) == out.end()) {
+                out.push_back(target);
+            }
+        }
+    });
+    return out;
+}
+
+bool CallsWithR8Flag(const Image& image,
+                     DWORD caller,
+                     DWORD target,
+                     bool valueTrue) {
+    bool matched = false;
+    ForEachPart(image, caller, [&](DWORD begin, DWORD end) {
+        for (DWORD at = begin; at + 5 <= end && !matched; ++at) {
+            const BYTE* p = image.base + at;
+            if (p[0] != 0xE8) {
+                continue;
+            }
+            int32_t displacement = 0;
+            memcpy(&displacement, p + 1, 4);
+            if (at + 5 + displacement != target) {
+                continue;
+            }
+            const DWORD scanStart = at > begin + 20 ? at - 20 : begin;
+            for (DWORD j = scanStart; j < at; ++j) {
+                const BYTE* q = image.base + j;
+                if (valueTrue) {
+                    if (j + 3 <= at && q[0] == 0x41 && q[1] == 0xB0 &&
+                        q[2] == 0x01) {
+                        matched = true;
+                        break;
+                    }
+                } else {
+                    if (j + 3 <= at && q[0] == 0x45 &&
+                        (q[1] == 0x33 || q[1] == 0x31) && q[2] == 0xC0) {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    return matched;
+}
+
+void AppendUnique(std::vector<DWORD>* dst, const std::vector<DWORD>& src) {
+    for (DWORD v : src) {
+        if (std::find(dst->begin(), dst->end(), v) == dst->end()) {
+            dst->push_back(v);
+        }
+    }
+}
+
+bool ContainsRva(const std::vector<DWORD>& list, DWORD value) {
+    return std::find(list.begin(), list.end(), value) != list.end();
+}
+
+DWORD FindUniqueLeaCaller(const Image& image,
+                          const std::vector<DWORD>& stringRvas,
+                          DWORD maxPrimarySize = 0) {
+    std::vector<DWORD> found;
+    for (const DWORD text : stringRvas) {
+        AppendUnique(&found,
+                     Referencing(image, text, 0x8D,
+                                 [&](DWORD start, DWORD, DWORD) {
+                                     if (!maxPrimarySize) {
+                                         return true;
+                                     }
+                                     const DWORD sz =
+                                         PrimaryChunkSize(image, start);
+                                     return sz > 0 && sz < maxPrimarySize;
+                                 }));
+    }
+    return found.size() == 1 ? found.front() : 0;
+}
+
+// LogonUX::RootViewModel::_DisplayLogonStatus,
+// _UpdateChildViewVisibility, and the ILogonUXViewModel vtable entries
+// __abi_...DisplayStatus / __abi_...DisplayStatusAndForceCredentialPage.
+void FindStatusFunctions(const Image& image,
+                         DWORD* displayLogonStatusOut,
+                         DWORD* updateChildViewVisibilityOut,
+                         DWORD* abiDisplayStatusOut,
+                         DWORD* abiDisplayStatusAndForceOut) {
+    *displayLogonStatusOut = 0;
+    *updateChildViewVisibilityOut = 0;
+    *abiDisplayStatusOut = 0;
+    *abiDisplayStatusAndForceOut = 0;
+
+    std::vector<DWORD> uxTargets;
+    for (const wchar_t* name : {L"UXState", L"IsDisplayFullScreenMessage"}) {
+        for (const DWORD text : FindWideStrings(image, name)) {
+            AppendUnique(&uxTargets,
+                         Referencing(image, text, 0x8D,
+                                     [](DWORD, DWORD, DWORD) { return true; }));
+        }
+    }
+    std::vector<DWORD> actRefs;
+    for (const DWORD text : FindAsciiStrings(image, "DisplayStatusActivity")) {
+        AppendUnique(&actRefs,
+                     Referencing(image, text, 0x8D,
+                                 [](DWORD, DWORD, DWORD) { return true; }));
+    }
+
+    auto findPairInCandidates = [&](const std::vector<DWORD>& candidates,
+                                    DWORD* dlsOut,
+                                    DWORD* ucvvOut) {
+        struct Pair {
+            DWORD dls;
+            DWORD ucvv;
+        };
+        std::vector<Pair> pairs;
+        for (const DWORD cand : candidates) {
+            std::vector<DWORD> matchingCallees;
+            for (const DWORD callee : DirectCallees(image, cand)) {
+                if (ContainsRva(uxTargets, callee)) {
+                    matchingCallees.push_back(callee);
+                }
+            }
+            if (matchingCallees.size() == 1) {
+                pairs.push_back({cand, matchingCallees.front()});
+            }
+        }
+        if (pairs.size() == 1) {
+            *dlsOut = pairs.front().dls;
+            *ucvvOut = pairs.front().ucvv;
+            return true;
+        }
+        return false;
+    };
+
+    DWORD dls = 0;
+    DWORD ucvv = 0;
+    if (!findPairInCandidates(actRefs, &dls, &ucvv)) {
+        // Pre-1709 builds don't inline DisplayStatusActivity::Start into
+        // _DisplayLogonStatus (1507 is 1 hop away; 1511 puts the string
+        // inside a telemetry helper 2 hops away).
+        const std::vector<DWORD> actCallers1 = Callers(image, actRefs);
+        if (!findPairInCandidates(actCallers1, &dls, &ucvv)) {
+            findPairInCandidates(Callers(image, actCallers1), &dls, &ucvv);
+        }
+    }
+    *displayLogonStatusOut = dls;
+    *updateChildViewVisibilityOut = ucvv;
+    if (!dls) {
+        return;
+    }
+
+    const std::vector<DWORD> dlsCallers = Callers(image, {dls});
+    std::vector<DWORD> directDs;
+    std::vector<DWORD> directDsf;
+    for (const DWORD caller : dlsCallers) {
+        if (CallsWithR8Flag(image, caller, dls, false)) {
+            directDs.push_back(caller);
+        }
+        if (CallsWithR8Flag(image, caller, dls, true)) {
+            directDsf.push_back(caller);
+        }
+    }
+    if (directDs.empty()) {
+        // 1507 and 1511 _DisplayLogonStatus have no 3rd `forceCredPage` (r8)
+        // parameter, so callers don't clear r8d before calling it.
+        directDs = dlsCallers;
+    }
+    std::vector<DWORD> abiCands = directDs;
+    AppendUnique(&abiCands, Callers(image, directDs));
+    std::vector<DWORD> dsfCands = directDsf;
+    AppendUnique(&dsfCands, Callers(image, directDsf));
+
+    struct VtableHit {
+        DWORD slotRva;
+        DWORD target;
+        DWORD adjust;
+        bool hasEh;
+        DWORD nextTarget;
+    };
+    std::vector<VtableHit> hits;
+    for (const char* secName : {".data", ".rdata"}) {
+        const auto* sec = Section(image, secName);
+        if (!sec) {
+            continue;
+        }
+        const DWORD rawSize = std::min(sec->Misc.VirtualSize, sec->SizeOfRawData);
+        if (!InRange(image, sec->VirtualAddress, rawSize) || rawSize < 16) {
+            continue;
+        }
+        for (DWORD off = 0; off + 16 <= rawSize; off += 8) {
+            ULONGLONG slotVal = 0;
+            memcpy(&slotVal, image.base + sec->VirtualAddress + off, 8);
+            const DWORD thunkRva = RvaFromImagePointer(image, slotVal);
+            DWORD target = 0;
+            DWORD adjust = 0;
+            if (!UnwrapAdjustorThunk(image, thunkRva, &target, &adjust) ||
+                !ContainsRva(abiCands, target)) {
+                continue;
+            }
+            DWORD nextTarget = 0;
+            ULONGLONG nextVal = 0;
+            memcpy(&nextVal, image.base + sec->VirtualAddress + off + 8, 8);
+            const DWORD nextThunkRva = RvaFromImagePointer(image, nextVal);
+            DWORD nextTargetRaw = 0;
+            DWORD nextAdjust = 0;
+            if (UnwrapAdjustorThunk(image, nextThunkRva, &nextTargetRaw,
+                                    &nextAdjust) &&
+                nextAdjust == adjust &&
+                ContainsRva(dsfCands, nextTargetRaw)) {
+                nextTarget = nextTargetRaw;
+            }
+            hits.push_back({sec->VirtualAddress + off, target, adjust,
+                            HasExceptionHandler(image, target), nextTarget});
+        }
+    }
+
+    if (hits.empty()) {
+        return;
+    }
+    std::sort(hits.begin(), hits.end(),
+              [](const VtableHit& a, const VtableHit& b) {
+                  return a.slotRva < b.slotRva;
+              });
+    // RootViewModel emits two matching vtable hits (first: __abi_DisplayStatus
+    // with EH flags; second: C++/CX DisplayStatus ~0x40..0xC0 later) or a
+    // single EH-flagged hit.
+    const VtableHit* chosen = nullptr;
+    if (hits.size() == 2 && hits[0].adjust == hits[1].adjust &&
+        hits[1].slotRva - hits[0].slotRva >= 0x40 &&
+        hits[1].slotRva - hits[0].slotRva <= 0xC0 && hits[0].hasEh) {
+        chosen = &hits[0];
+    } else {
+        std::vector<const VtableHit*> ehHits;
+        for (const auto& h : hits) {
+            if (h.hasEh) {
+                ehHits.push_back(&h);
+            }
+        }
+        if (ehHits.size() == 1) {
+            chosen = ehHits[0];
+        } else if (hits.size() == 1) {
+            chosen = &hits[0];
+        }
+    }
+    if (chosen) {
+        *abiDisplayStatusOut = chosen->target;
+        *abiDisplayStatusAndForceOut = chosen->nextTarget;
+    }
+}
+
+void FindStatusControls(const Image& image,
+                        DWORD* frameInitOut,
+                        DWORD* displayMessageInitOut,
+                        DWORD* credDisplayMessageInitOut,
+                        DWORD* backgroundColorSetOut) {
+    *frameInitOut = FindUniqueLeaCaller(
+        image, FindWideStrings(image, L"ms-appx://Windows.UI.Logon/Frame.xaml"));
+    *displayMessageInitOut = FindUniqueLeaCaller(
+        image,
+        FindWideStrings(
+            image,
+            L"ms-appx://Windows.UI.Logon/DisplayMessageUserControl.xaml"));
+    *credDisplayMessageInitOut = FindUniqueLeaCaller(
+        image,
+        FindWideStrings(
+            image,
+            L"ms-appx://Windows.UI.Logon/CredentialDisplayMessageUserControl.xaml"));
+    *backgroundColorSetOut = FindUniqueLeaCaller(
+        image, FindWideStrings(image, L"BackgroundColor"), 0x100);
+}
 // [logonresolve-resolver end]
 }  // namespace LogonResolve
 
@@ -42120,23 +44214,54 @@ struct Found {
     void* handheldCheck = nullptr;
     void* pageLoaded = nullptr;
     void* acrylicPolicy = nullptr;
+    void* displayLogonStatus = nullptr;
+    void* updateChildViewVisibility = nullptr;
+    void* abiDisplayStatus = nullptr;
+    void* abiDisplayStatusAndForce = nullptr;
+    void* frameInit = nullptr;
+    void* displayMessageInit = nullptr;
+    void* credDisplayMessageInit = nullptr;
+    void* backgroundColorSet = nullptr;
 };
 
-enum Index { kHandler, kFeature, kHandheld, kPage, kAcrylic };
+enum Index {
+    kHandler,
+    kFeature,
+    kHandheld,
+    kPage,
+    kAcrylic,
+    kDisplayLogonStatus,
+    kUpdateChildViewVisibility,
+    kAbiDisplayStatus,
+    kAbiDisplayStatusAndForce,
+    kFrameInit,
+    kDisplayMessageInit,
+    kCredDisplayMessageInit,
+    kBackgroundColorSet,
+};
 constexpr const wchar_t* kNames[] = {
     L"LogonUX::RequestCredentialUserControl::_OnTouchKeyboardChanged",
     L"wil::details::FeatureImpl<__WilFeatureTraits_Feature_ShowKeyboardOnLogon>::__private_IsEnabled",
     L"IsGamingHandheldSku",
     L"LogonUX::RequestCredentialUserControl::_OnLoaded",
     L"LogonUX::RequestCredentialEntryViewModel::_IsAcrylicBackgroundOnLogonDisabled",
+    L"LogonUX::RootViewModel::_DisplayLogonStatus",
+    L"LogonUX::RootViewModel::_UpdateChildViewVisibility",
+    L"LogonUX::RootViewModel::[Windows::Internal::UI::Logon::LogonUX::ILogonUXViewModel]::__abi_Windows_Internal_UI_Logon_LogonUX_ILogonUXViewModel____abi_DisplayStatus",
+    L"LogonUX::RootViewModel::[Windows::Internal::UI::Logon::LogonUX::ILogonUXViewModel]::__abi_Windows_Internal_UI_Logon_LogonUX_ILogonUXViewModel____abi_DisplayStatusAndForceCredentialPage",
+    L"LogonUX::Frame::[LogonUX::__IFramePublicNonVirtuals]::InitializeComponent",
+    L"LogonUX::DisplayMessageUserControl::[LogonUX::__IDisplayMessageUserControlPublicNonVirtuals]::InitializeComponent",
+    L"LogonUX::CredentialDisplayMessageUserControl::[LogonUX::__ICredentialDisplayMessageUserControlPublicNonVirtuals]::InitializeComponent",
+    L"LogonUX::UserThemeViewModel::BackgroundColor::[LogonUX::__IUserThemeViewModelPublicNonVirtuals::BackgroundColor]::set",
 };
 // logonSymbols5 also kept CreateShellViewCoordinator, which the mod no longer
-// calls; logonSymbols2 to 4 kept fewer, and alpha5x's logonSymbols missed the
-// feature check by its full name.
-constexpr wchar_t kCacheKey[] = L"logonSymbols6";
+// calls; logonSymbols2 to 4 kept fewer, logonSymbols6 kept the 5 pre-0.8.28
+// targets, and alpha5x's logonSymbols missed the feature check by its full
+// name.
+constexpr wchar_t kCacheKey[] = L"logonSymbols7";
 constexpr wchar_t kOldCacheKeys[][16] = {L"logonSymbols", L"logonSymbols2",
                                          L"logonSymbols3", L"logonSymbols4",
-                                         L"logonSymbols5"};
+                                         L"logonSymbols5", L"logonSymbols6"};
 constexpr int kCount = ARRAYSIZE(kNames);
 
 constexpr ULONGLONG Version(WORD major, WORD minor, WORD build, WORD revision) {
@@ -42146,9 +44271,10 @@ constexpr ULONGLONG Version(WORD major, WORD minor, WORD build, WORD revision) {
 }
 
 // Whether a Windows.UI.Logon of this file version has the function, as all
-// the images Winbindex lists show: the page's load and its handler always;
-// the acrylic policy from 1903's update 18362.207 on, except in Windows 11
-// 21H2, which reads it inside LogonBackgroundBrush::get; the handheld
+// the images Winbindex lists show: the page's load, handler, status functions
+// and control InitializeComponents/BackgroundColor::set always; the acrylic
+// policy from 1903's update 18362.207 on (except Windows 11 21H2);
+// DisplayStatusAndForceCredentialPage from 1903 (18362) on; the handheld
 // keyboard's checks from 26100.5074 on. Without a version, all of them.
 bool Expected(int index, ULONGLONG version) {
     if (!version) {
@@ -42158,6 +44284,8 @@ bool Expected(int index, ULONGLONG version) {
         case kFeature:
         case kHandheld:
             return version >= Version(10, 0, 26100, 5074);
+        case kAbiDisplayStatusAndForce:
+            return version >= Version(10, 0, 18362, 1);
         case kAcrylic:
             return version >= Version(10, 0, 18362, 207) &&
                    (version >> 16 & 0xFFFF) != 22000;
@@ -42182,32 +44310,47 @@ bool Identity(HMODULE module, DWORD* stamp, DWORD* size) {
 }
 
 void** Slots(Found& found, int index) {
-    void** slots[] = {&found.touchKeyboardHandler, &found.keyboardFeature,
-                      &found.handheldCheck, &found.pageLoaded,
-                      &found.acrylicPolicy};
+    void** slots[] = {&found.touchKeyboardHandler,
+                      &found.keyboardFeature,
+                      &found.handheldCheck,
+                      &found.pageLoaded,
+                      &found.acrylicPolicy,
+                      &found.displayLogonStatus,
+                      &found.updateChildViewVisibility,
+                      &found.abiDisplayStatus,
+                      &found.abiDisplayStatusAndForce,
+                      &found.frameInit,
+                      &found.displayMessageInit,
+                      &found.credDisplayMessageInit,
+                      &found.backgroundColorSet};
     static_assert(ARRAYSIZE(slots) == static_cast<size_t>(kCount));
     return slots[index];
 }
 
-// "stamp size handler feature handheld page acrylic", in hex; 0 for not
-// there.
+// "stamp size <kCount RVAs>", in hex; 0 for not there.
 void Store(HMODULE module, Found& found) {
     DWORD stamp = 0;
     DWORD size = 0;
     if (!Identity(module, &stamp, &size)) {
         return;
     }
-    unsigned long rvas[kCount] = {};
-    for (int i = 0; i < kCount; ++i) {
+    wchar_t cache[256] = {};
+    int pos = swprintf_s(cache, L"%lx %lx", stamp, size);
+    for (int i = 0; i < kCount && pos > 0 &&
+                    static_cast<size_t>(pos) < ARRAYSIZE(cache);
+         ++i) {
         void* const address = *Slots(found, i);
-        rvas[i] = address ? static_cast<unsigned long>(
-                                static_cast<BYTE*>(address) -
-                                reinterpret_cast<BYTE*>(module))
-                          : 0;
+        const unsigned long rva = address ? static_cast<unsigned long>(
+                                                static_cast<BYTE*>(address) -
+                                                reinterpret_cast<BYTE*>(module))
+                                          : 0;
+        const int added =
+            swprintf_s(cache + pos, ARRAYSIZE(cache) - pos, L" %lx", rva);
+        if (added < 0) {
+            return;
+        }
+        pos += added;
     }
-    wchar_t cache[160] = {};
-    swprintf_s(cache, L"%lx %lx %lx %lx %lx %lx %lx", stamp, size, rvas[0],
-               rvas[1], rvas[2], rvas[3], rvas[4]);
     GuardedWhSetStringValue(kCacheKey, cache);
 }
 
@@ -42222,13 +44365,30 @@ bool FromStorage(HMODULE module, Found* found) {
         return false;
     }
     BYTE* const base = reinterpret_cast<BYTE*>(module);
-    wchar_t cache[160] = {};
+    wchar_t cache[256] = {};
     GuardedWhGetStringValue(kCacheKey, cache, ARRAYSIZE(cache));
     unsigned long values[2 + kCount] = {};
-    if (swscanf_s(cache, L"%lx %lx %lx %lx %lx %lx %lx", &values[0],
-                  &values[1], &values[2], &values[3], &values[4], &values[5],
-                  &values[6]) != 2 + kCount ||
-        values[0] != stamp || values[1] != size) {
+    const wchar_t* cursor = cache;
+    int parsed = 0;
+    for (; parsed < 2 + kCount; ++parsed) {
+        while (*cursor == L' ') {
+            ++cursor;
+        }
+        if (!*cursor) {
+            break;
+        }
+        wchar_t* next = nullptr;
+        values[parsed] = wcstoul(cursor, &next, 16);
+        if (next == cursor || (*next != L' ' && *next != L'\0')) {
+            break;
+        }
+        cursor = next;
+    }
+    while (*cursor == L' ') {
+        ++cursor;
+    }
+    if (parsed != 2 + kCount || *cursor != L'\0' || values[0] != stamp ||
+        values[1] != size) {
         return false;
     }
     for (int i = 0; i < kCount; ++i) {
@@ -42258,6 +44418,12 @@ bool FromCode(HMODULE module, Found* found, bool* missing) {
     rvas[kFeature] = LogonResolve::FindKeyboardFeature(image);
     rvas[kHandheld] = LogonResolve::FindHandheldCheck(image);
     rvas[kAcrylic] = LogonResolve::FindAcrylicPolicy(image);
+    LogonResolve::FindStatusFunctions(
+        image, &rvas[kDisplayLogonStatus], &rvas[kUpdateChildViewVisibility],
+        &rvas[kAbiDisplayStatus], &rvas[kAbiDisplayStatusAndForce]);
+    LogonResolve::FindStatusControls(
+        image, &rvas[kFrameInit], &rvas[kDisplayMessageInit],
+        &rvas[kCredDisplayMessageInit], &rvas[kBackgroundColorSet]);
     const ULONGLONG version = LogonResolve::FileVersion(image);
     QueryPerformanceCounter(&ended);
     BYTE* const base = reinterpret_cast<BYTE*>(module);
@@ -42267,7 +44433,7 @@ bool FromCode(HMODULE module, Found* found, bool* missing) {
         missing[i] = !rvas[i] && Expected(i, version);
         complete = complete && !missing[i];
     }
-    ModLog(L"Windows.UI.Logon %u.%u.%u.%u read from its code in %lld ms: handler %lx feature %lx handheld %lx page %lx acrylic %lx%s",
+    ModLog(L"Windows.UI.Logon %u.%u.%u.%u read from its code in %lld ms: handler %lx feature %lx handheld %lx page %lx acrylic %lx status %lx/%lx/%lx/%lx controls %lx/%lx/%lx/%lx%s",
            static_cast<unsigned>(version >> 48),
            static_cast<unsigned>(version >> 32 & 0xFFFF),
            static_cast<unsigned>(version >> 16 & 0xFFFF),
@@ -42276,7 +44442,11 @@ bool FromCode(HMODULE module, Found* found, bool* missing) {
                ? (ended.QuadPart - started.QuadPart) * 1000 / frequency.QuadPart
                : 0,
            rvas[kHandler], rvas[kFeature], rvas[kHandheld], rvas[kPage],
-           rvas[kAcrylic],
+           rvas[kAcrylic], rvas[kDisplayLogonStatus],
+           rvas[kUpdateChildViewVisibility], rvas[kAbiDisplayStatus],
+           rvas[kAbiDisplayStatusAndForce], rvas[kFrameInit],
+           rvas[kDisplayMessageInit], rvas[kCredDisplayMessageInit],
+           rvas[kBackgroundColorSet],
            complete ? L"" : L"; asking the symbols for what this version should have");
     if (complete) {
         Store(module, *found);
@@ -42293,11 +44463,25 @@ void FromSymbols(HMODULE module, Found* found, const bool* missing) {
         ModLog(L"Windows.UI.Logon symbols unavailable; the options that need what its code didn't give stay off this time");
         return;
     }
+    DWORD stamp = 0;
+    DWORD imageSize = 0;
+    Identity(module, &stamp, &imageSize);
+    const BYTE* const modBase = reinterpret_cast<const BYTE*>(module);
     void* seen[kCount] = {};
     bool ambiguous[kCount] = {};
     do {
-        if (!symbol.address) {
+        if (!symbol.address || wcsstr(symbol.symbol, L"adjustor{")) {
             continue;
+        }
+        const auto* const addrBytes = static_cast<const BYTE*>(symbol.address);
+        if (imageSize >= 12 && addrBytes >= modBase &&
+            addrBytes + 12 <= modBase + imageSize) {
+            if ((addrBytes[0] == 0x48 && addrBytes[1] == 0x83 &&
+                 addrBytes[2] == 0xE9 && addrBytes[4] == 0xE9) ||
+                (addrBytes[0] == 0x48 && addrBytes[1] == 0x81 &&
+                 addrBytes[2] == 0xE9 && addrBytes[7] == 0xE9)) {
+                continue;
+            }
         }
         for (int i = 0; i < kCount; ++i) {
             if (missing[i] && CustomScale::IsSymbol(symbol.symbol, kNames[i])) {
@@ -47724,7 +49908,7 @@ Frames* g_frames = nullptr;
 
 // CImmersiveColor::GetColor: the colour of the user's preference, as a
 // COLORREF.
-COLORREF PreferenceColor(PCWSTR name, COLORREF fallback) {
+COLORREF PreferenceColor(PCWSTR name, COLORREF fallback, UINT fallbackType) {
     using GetPreference_t = HRESULT(WINAPI*)(ColorPreference*, BOOL);
     using FromPreference_t =
         DWORD(WINAPI*)(const ColorPreference*, UINT, BOOL, UINT);
@@ -47737,7 +49921,10 @@ COLORREF PreferenceColor(PCWSTR name, COLORREF fallback) {
     const auto getType = reinterpret_cast<GetType_t>(
         uxtheme ? GetProcAddress(uxtheme, MAKEINTRESOURCEA(96)) : nullptr);
     ColorPreference preference{};
-    const UINT type = getType ? getType(name) : MAXUINT;
+    UINT type = getType ? getType(name) : MAXUINT;
+    if (type == MAXUINT) {
+        type = fallbackType;
+    }
     if (!getPreference || !fromPreference || type == MAXUINT ||
         FAILED(getPreference(&preference, FALSE))) {
         return fallback;
@@ -47993,6 +50180,7 @@ PageLoaded_t g_PageLoaded_Original = nullptr;
 // fallback. Same shape as the buttons' handler; the sender is the page or,
 // should a build hand it to a child, below it.
 void PageLoaded_Hook(void* pThis, void* sender, void* args) {
+    StatusScreen::NotifyCredentialPageLoaded();
     g_PageLoaded_Original(pThis, sender, args);
     if (g_unloading.load(std::memory_order_acquire) || !sender) {
         return;
@@ -48000,12 +50188,20 @@ void PageLoaded_Hook(void* pThis, void* sender, void* args) {
     try {
         winrt::Windows::Foundation::IUnknown unknown;
         winrt::copy_from_abi(unknown, sender);
+        bool attached = false;
         for (auto current = unknown.try_as<DependencyObject>(); current;
              current = Media::VisualTreeHelper::GetParent(current)) {
             if (winrt::get_class_name(current) == LockScreen::kPageClass) {
                 LockScreen::AttachToSignInPage(
                     current.try_as<Controls::UserControl>());
+                StatusScreen::AttachFromVisualTree(current);
+                attached = true;
                 break;
+            }
+        }
+        if (!attached) {
+            if (const auto dobj = unknown.try_as<DependencyObject>()) {
+                StatusScreen::AttachFromVisualTree(dobj);
             }
         }
     } catch (...) {
@@ -48013,20 +50209,24 @@ void PageLoaded_Hook(void* pThis, void* sender, void* args) {
 }
 
 void HookSignInPage(void* target) {
-    if (!LockScreen::WantsPageHook()) {
+    if (!LockScreen::WantsPageHook() && !StatusScreen::WantsPageHook()) {
         return;
     }
     if (!target) {
-        ModLog(L"Lock screen: the sign-in page's load wasn't found; its options attach when the buttons load");
+        if (LockScreen::WantsPageHook()) {
+            ModLog(L"Lock screen: the sign-in page's load wasn't found; its options attach when the buttons load");
+        }
         return;
     }
     if (!GuardedWhSetFunctionHook(target, reinterpret_cast<void*>(PageLoaded_Hook),
                             reinterpret_cast<void**>(&g_PageLoaded_Original))) {
-        ModLog(L"Lock screen: couldn't hook the sign-in page's load");
+        ModLog(L"Sign-in page: couldn't hook _OnLoaded");
         return;
     }
     GuardedWhApplyHookOperations();
-    ModLog(L"Lock screen: options attach when the sign-in page loads");
+    if (LockScreen::WantsPageHook()) {
+        ModLog(L"Lock screen: options attach when the sign-in page loads");
+    }
 }
 
 bool InstallHook(HMODULE module, DWORD build, DWORD ubr) {
@@ -48103,12 +50303,18 @@ DWORD WINAPI HookThreadProc(void*) {
         const bool wantsFunctions =
             CustomScale::WantsTouchKeyboardHandler() ||
             TouchKeyboard::g_enabled.load(std::memory_order_relaxed) ||
-            LockScreen::WantsLogonFunctions();
+            LockScreen::WantsLogonFunctions() ||
+            StatusScreen::WantsLogonFunctions();
         const auto hookFound = [](LogonSymbols::Found const& found) {
             CustomScale::HookTouchKeyboard(found.touchKeyboardHandler);
             TouchKeyboard::Hook(found.keyboardFeature, found.handheldCheck);
             HookSignInPage(found.pageLoaded);
             LockScreen::HookBlur(found.acrylicPolicy);
+            StatusScreen::Hook(
+                found.displayLogonStatus, found.updateChildViewVisibility,
+                found.abiDisplayStatus, found.abiDisplayStatusAndForce,
+                found.frameInit, found.displayMessageInit,
+                found.credDisplayMessageInit, found.backgroundColorSet);
         };
         // Kept from an earlier LogonUI or read from the code, they are hooked
         // before anything else: LogonUX reads the blur's policy answer once
@@ -48181,6 +50387,7 @@ BOOL Wh_ModInit() {
     LockScreen::LoadSettings();
     SwitchUser::LoadSettings();
     SecondaryMonitors::LoadSettings();
+    StatusScreen::LoadSettings();
     // Before XAML loads, which asks for its scale once at start.
     CustomScale::Init();
     TouchKeyboard::g_enabled.store(
@@ -48276,6 +50483,7 @@ BOOL Wh_ModInit() {
         LockScreen::StopVideoPlayer();
         ShutdownClassicClockBackend();
         CustomScale::WaitForCalls();
+        StatusScreen::WaitForCalls();
         CustomScale::AfterUnhook();
         RemoveLegacyBatteryResourceRedirectHook();
         WaitForLoadImageHookCalls();
@@ -48453,6 +50661,7 @@ void Wh_ModUninit() {
     LockScreen::StopKeepingPictures();
     VolumeOsd::WaitForCalls();
     CustomScale::WaitForCalls();
+    StatusScreen::WaitForCalls();
     ModLog(L"Uninit");
 
     g_lateAttachPending.store(false, std::memory_order_release);
@@ -48488,6 +50697,7 @@ void Wh_ModUninit() {
     // Wh_ModBeforeUninit.
     CustomScale::UnhookAccountPictureScale();
     CustomScale::WaitForCalls();
+    StatusScreen::WaitForCalls();
     CustomScale::AfterUnhook();
 
     if (g_lateAttachCompletedEvent) {

@@ -39,6 +39,10 @@ $identity = (Get-Excerpt 'bool EqualsInsensitive(' 'void LogWtsSnapshot(') +
 [System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-userlist-identity-excerpt.inc'), $identity, $encoding)
 $positioning = Get-Excerpt 'bool ComputeSystemStripScreenOffset(' 'const wchar_t* BatteryFlyoutPlacementModeName('
 [System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-strip-position-excerpt.inc'), $positioning, $encoding)
+$statusLogic = Get-Excerpt '// [statusscreen-logic begin]' '// [statusscreen-logic end]'
+[System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-status-logic-excerpt.inc'), $statusLogic, $encoding)
+$logonResolve = Get-Excerpt '// [logonresolve-resolver begin]' '// [logonresolve-resolver end]'
+[System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-logonresolve-excerpt.inc'), $logonResolve, $encoding)
 
 if (-not $SkipSyntaxCheck) {
     $syntaxArgs = @('-x', 'c++', '-std=c++23', '-target', 'x86_64-w64-mingw32',

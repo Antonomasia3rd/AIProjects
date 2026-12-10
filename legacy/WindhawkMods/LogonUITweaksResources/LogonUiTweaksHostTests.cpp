@@ -15,10 +15,17 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 void ModLog(const wchar_t*, ...) {}
 #include "logonui-resolver-excerpt.inc"
+namespace StatusScreen {
+#include "logonui-status-logic-excerpt.inc"
+}
+namespace LogonResolve {
+#include "logonui-logonresolve-excerpt.inc"
+}
 
 namespace RollbackTest {
 enum class Resource : uintptr_t { Stop = 1, Battery, BatteryResolver, ClockResolver, Hook };
@@ -175,6 +182,10 @@ namespace SecondaryMonitors {
 void LoadSettings() {}
 void Start() { ++featuresStarted; }
 void Stop() {}
+}
+namespace StatusScreen {
+void LoadSettings() {}
+void WaitForCalls() {}
 }
 namespace Screenshots {
 std::atomic<bool> g_enabled{false};
@@ -524,6 +535,66 @@ void run() {
 }
 }
 
+namespace StatusScreenTest {
+void run() {
+    using namespace StatusScreen;
+    unsigned checks = 0;
+    auto check = [&](bool cond, const char* msg) {
+        ++checks;
+        if (!cond) throw std::runtime_error(msg);
+    };
+
+    check(ParseViewMode(L"windows") == ViewMode::kWindows, "view windows");
+    check(ParseViewMode(L"fullScreen") == ViewMode::kFullScreen, "view fullScreen");
+    check(ParseViewMode(L"credentialPage") == ViewMode::kCredentialPage, "view credentialPage");
+    check(ParseViewMode(L"bogus") == ViewMode::kWindows, "view fallback");
+    check(ParseViewMode(nullptr) == ViewMode::kWindows, "view null");
+
+    check(ParseBackgroundMode(L"windows81") == BackgroundMode::kWindows81, "bg 81");
+    check(ParseBackgroundMode(L"windows10") == BackgroundMode::kWindows10, "bg 10");
+    check(ParseBackgroundMode(L"windows11") == BackgroundMode::kWindows11, "bg 11");
+    check(ParseBackgroundMode(L"accent") == BackgroundMode::kAccent, "bg accent");
+    check(ParseBackgroundMode(L"custom") == BackgroundMode::kCustom, "bg custom");
+    check(ParseBackgroundMode(nullptr) == BackgroundMode::kWindows, "bg null");
+
+    check(ParseSpinnerLayout(L"beside") == SpinnerLayout::kBeside, "spinner beside");
+    check(ParseSpinnerLayout(L"windows") == SpinnerLayout::kWindows, "spinner windows");
+    check(ParseSpinnerLayout(nullptr) == SpinnerLayout::kWindows, "spinner null");
+
+    check(ParseSpinnerStyle(L"windows10") == SpinnerStyle::kWindows10, "style w10");
+    check(ParseSpinnerStyle(L"windows") == SpinnerStyle::kWindows, "style windows");
+    check(ParseSpinnerStyle(nullptr) == SpinnerStyle::kWindows, "style null");
+
+    check(ParseHexColorRgb(L"#123456") == RGB(0x12, 0x34, 0x56), "hex #");
+    check(ParseHexColorRgb(L"ABCDEF") == RGB(0xAB, 0xCD, 0xEF), "hex bare");
+    check(ParseHexColorRgb(L"  #1a2B3c ") == RGB(0x1A, 0x2B, 0x3C), "hex spaces/mixed");
+    check(ParseHexColorRgb(L"#12345", RGB(1, 2, 3)) == RGB(1, 2, 3), "hex short fallback");
+    check(ParseHexColorRgb(L"#12345G", RGB(1, 2, 3)) == RGB(1, 2, 3), "hex bad char fallback");
+    check(ParseHexColorRgb(nullptr, RGB(1, 2, 3)) == RGB(1, 2, 3), "hex null fallback");
+
+    check(ShouldForceFullScreenView(ViewMode::kFullScreen, true, 9), "force fullscreen on 9");
+    check(!ShouldForceFullScreenView(ViewMode::kFullScreen, true, 8), "no force on 8");
+    check(!ShouldForceFullScreenView(ViewMode::kFullScreen, false, 9), "no force outside dls");
+    check(!ShouldForceFullScreenView(ViewMode::kCredentialPage, true, 9), "no force when cred mode");
+
+    check(ShouldForceCredentialPage(ViewMode::kCredentialPage, true, false, false), "force cred from desktop");
+    check(!ShouldForceCredentialPage(ViewMode::kCredentialPage, false, false, false), "no force without target");
+    check(!ShouldForceCredentialPage(ViewMode::kCredentialPage, true, true, false), "no force when cred page active");
+    check(!ShouldForceCredentialPage(ViewMode::kCredentialPage, true, false, true), "no force repeat rootvm");
+    check(!ShouldForceCredentialPage(ViewMode::kWindows, true, false, false), "no force in windows mode");
+
+    check(ShouldZeroCornerRadius(4.0, 4.0, 4.0, 4.0), "zero Fluent 4");
+    check(ShouldZeroCornerRadius(3.0, 3.0, 3.0, 3.0), "zero Fluent 3");
+    check(ShouldZeroCornerRadius(12.0, 0.0, 0.0, 12.0), "zero mixed <=12");
+    check(!ShouldZeroCornerRadius(0.0, 0.0, 0.0, 0.0), "skip zero");
+    check(!ShouldZeroCornerRadius(96.0, 96.0, 96.0, 96.0), "preserve circular 96");
+    check(!ShouldZeroCornerRadius(20.0, 20.0, 20.0, 20.0), "preserve circular 20");
+    check(!ShouldZeroCornerRadius(-1.0, 4.0, 4.0, 4.0), "reject negative radius");
+
+    std::printf("Status screen logic: %u checks passed.\n", checks);
+}
+}
+
 static void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
@@ -599,6 +670,50 @@ static void testImage(const wchar_t* path, DWORD expected) {
     require(!ResolveOnLoadedByStructure(module), "ambiguous handler candidates were accepted");
     std::wprintf(L"Resolver: %ls => 0x%lX; architecture, changed-prefix, missing-unwind, ambiguity rejection passed.\n",
                  path, static_cast<unsigned long>(expected));
+
+    LogonResolve::Image resolveImg{};
+    require(LogonResolve::Open(module, &resolveImg), "LogonResolve::Open rejected mapped image");
+    DWORD dls = 0, ucvv = 0, abiDs = 0, abiDsf = 0;
+    DWORD frameInit = 0, dmInit = 0, cdmInit = 0, bgSet = 0;
+    LogonResolve::FindStatusFunctions(resolveImg, &dls, &ucvv, &abiDs, &abiDsf);
+    LogonResolve::FindStatusControls(resolveImg, &frameInit, &dmInit, &cdmInit, &bgSet);
+    const ULONGLONG ver = LogonResolve::FileVersion(resolveImg);
+    const WORD build = static_cast<WORD>((ver >> 16) & 0xFFFF);
+    require(dls && LogonResolve::StartsFunction(resolveImg, dls), "missing _DisplayLogonStatus");
+    require(ucvv && LogonResolve::StartsFunction(resolveImg, ucvv), "missing _UpdateChildViewVisibility");
+    require(abiDs && LogonResolve::StartsFunction(resolveImg, abiDs), "missing __abi_DisplayStatus");
+    if (build >= 18362) {
+        require(abiDsf && LogonResolve::StartsFunction(resolveImg, abiDsf),
+                "missing __abi_DisplayStatusAndForceCredentialPage on 18362+");
+    } else {
+        require(abiDsf == 0, "unexpected DisplayStatusAndForce on pre-18362 build");
+    }
+    require(frameInit && LogonResolve::StartsFunction(resolveImg, frameInit), "missing Frame::InitializeComponent");
+    require(dmInit && LogonResolve::StartsFunction(resolveImg, dmInit), "missing DisplayMessageUserControl::InitializeComponent");
+    require(cdmInit && LogonResolve::StartsFunction(resolveImg, cdmInit), "missing CredentialDisplayMessageUserControl::InitializeComponent");
+    require(bgSet && LogonResolve::StartsFunction(resolveImg, bgSet), "missing UserThemeViewModel::BackgroundColor::set");
+
+    if (expected == 0x494E0) {
+        require(dls == 0x249CC && ucvv == 0x2A780 && abiDs == 0x22A34 &&
+                    abiDsf == 0 && frameInit == 0x453A0 && dmInit == 0x70C50 &&
+                    cdmInit == 0x42CC0 && bgSet == 0x77FD0,
+                "1809 LogonResolve status/control RVA mismatch");
+    } else if (expected == 0x472A0) {
+        require(dls == 0x1B6A8 && ucvv == 0x1E950 && abiDs == 0x1A4B8 &&
+                    abiDsf == 0x110EFC && frameInit == 0x175E0 &&
+                    dmInit == 0x6E850 && cdmInit == 0x69CD0 && bgSet == 0x75C10,
+                "22H2 LogonResolve status/control RVA mismatch");
+    } else if (expected == 0x39D70) {
+        require(dls == 0x44B20 && ucvv == 0x45E3C && abiDs == 0x49828 &&
+                    abiDsf == 0x144F30 && frameInit == 0xA0980 &&
+                    dmInit == 0xAB470 && cdmInit == 0x3C2A0 && bgSet == 0xA9010,
+                "26H2 LogonResolve status/control RVA mismatch");
+    }
+    std::wprintf(L"Status/control resolvers: %ls => dls=0x%lX ucvv=0x%lX abi=0x%lX force=0x%lX frame=0x%lX dm=0x%lX cdm=0x%lX bg=0x%lX passed.\n",
+                 path, static_cast<unsigned long>(dls), static_cast<unsigned long>(ucvv),
+                 static_cast<unsigned long>(abiDs), static_cast<unsigned long>(abiDsf),
+                 static_cast<unsigned long>(frameInit), static_cast<unsigned long>(dmInit),
+                 static_cast<unsigned long>(cdmInit), static_cast<unsigned long>(bgSet));
 }
 
 int wmain(int argc, wchar_t** argv) {
@@ -606,6 +721,7 @@ int wmain(int argc, wchar_t** argv) {
         RollbackTest::run();
         UserListIdentityTest::run();
         SystemStripPositionTest::run();
+        StatusScreenTest::run();
         if (argc == 2 && wcscmp(argv[1], L"--rollback-only") == 0) {
             std::printf("Resolver tests skipped by request; lifecycle rollback suite completed.\n");
             return 0;
