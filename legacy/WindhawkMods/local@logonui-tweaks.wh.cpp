@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.26
+// @version         0.8.27
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -296,6 +296,15 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   mode to show.
 - Space before a moved IME or input button: -1 follows Windows' own (8 on
   Windows 11, 0 on Windows 10 1809).
+- Position: Windows 8 and 8.1 places Ease of Access (`accessibility`), Network
+  sign-in (`network-signin`) and Disconnect (`disconnect`) at the bottom left
+  and the rest at the bottom right, as Windows 8 and 8.1's `authui.dll` did.
+  Split puts the names in `buttons.leftButtons` at the bottom left, the names
+  in `buttons.centerButtons` at the bottom centre, and the rest at the bottom
+  right (same names as Order; `/` breaks a row in each zone). Left, Centre
+  and Right align the whole strip against the full LogonUI page. When any
+  bottom buttons overlap the user list or Switch user buttons, the mod moves
+  those overlapping list controls upward above them.
 - Icon files: Windows 8.1's `BatMeter.dll` (bitmaps 351-366) for the Battery,
   a `SndVolSSO.dll` or `.mun` with icon groups 120-125 for the Volume; missing
   groups fall back to the Volume button's Icon setting. Environment variables
@@ -1108,14 +1117,27 @@ the mod's source in LogonUITweaksResources.
   - position: native
     $name: Position
     $description: >-
-      Aligns the complete bottom button strip against the full LogonUI page,
-      even when Windows places its button host in an off-center column. The
-      user list and credential fields stay where Windows put them.
+      Windows 8 and 8.1 places Ease of Access, Network sign-in and Disconnect at
+      the bottom left and the rest at the bottom right. Split uses Left buttons
+      and Centre buttons below. Left, Centre and Right move the whole strip
+      against the full LogonUI page.
     $options:
-    - native: Windows default
-    - left: Left
-    - center: Centre
-    - right: Right
+    - native: Windows 10 and 11 (bottom right)
+    - windows81: Windows 8 and 8.1 (split left and right)
+    - left: Left (all buttons; not Windows behaviour)
+    - center: Centre (all buttons; not Windows behaviour)
+    - right: Right (all buttons; not Windows behaviour)
+    - split: Split (Left buttons and Centre buttons; not Windows behaviour)
+  - leftButtons: accessibility,network-signin,disconnect
+    $name: Left buttons (when Position is Split)
+    $description: >-
+      Comma-separated button names placed at the bottom left when Position is
+      Split (same names as Order; "/" breaks the row).
+  - centerButtons: ''
+    $name: Centre buttons (when Position is Split)
+    $description: >-
+      Comma-separated button names placed at the bottom centre when Position is
+      Split (same names as Order; "/" breaks the row).
   - showOnChangePassword: true
     $name: Show on Change a password screen
     $description: >-
@@ -2039,10 +2061,17 @@ enum class PercentagePosition : int {
 
 enum class SystemStripPosition : int {
     Native = 0,
+    Windows81,
     Left,
     Center,
     Right,
+    Split,
 };
+
+bool IsSplitSystemStripPosition(SystemStripPosition position) {
+    return position == SystemStripPosition::Windows81 ||
+           position == SystemStripPosition::Split;
+}
 
 enum class AnchorSide : int {
     Automatic = 0,
@@ -2225,6 +2254,8 @@ RECT g_clockAnchorRect{};
 std::atomic<bool> g_clockAnchorValid{false};
 HANDLE g_clockWindowMonitorThread = nullptr;
 std::wstring g_buttonOrder = L"back,battery,volume,clock,ime,input,network-signin,disconnect,network,accessibility,power";
+std::wstring g_leftButtons = L"accessibility,network-signin,disconnect";
+std::wstring g_centerButtons;
 // buttons.wrap: buttons that don't fit move to a row above; the last ones
 // keep the bottom row.
 std::atomic<bool> g_wrapButtons{true};
@@ -2409,6 +2440,9 @@ PercentagePosition ParsePercentagePosition(PCWSTR value) {
 
 SystemStripPosition ParseSystemStripPosition(PCWSTR value) {
     if (value) {
+        if (_wcsicmp(value, L"windows81") == 0) {
+            return SystemStripPosition::Windows81;
+        }
         if (_wcsicmp(value, L"left") == 0) {
             return SystemStripPosition::Left;
         }
@@ -2418,6 +2452,9 @@ SystemStripPosition ParseSystemStripPosition(PCWSTR value) {
         if (_wcsicmp(value, L"right") == 0) {
             return SystemStripPosition::Right;
         }
+        if (_wcsicmp(value, L"split") == 0) {
+            return SystemStripPosition::Split;
+        }
     }
     return SystemStripPosition::Native;
 }
@@ -2425,13 +2462,17 @@ SystemStripPosition ParseSystemStripPosition(PCWSTR value) {
 const wchar_t* SystemStripPositionName(SystemStripPosition position) {
     switch (position) {
         case SystemStripPosition::Native:
-            return L"Windows default";
+            return L"Windows 10 and 11 (bottom right)";
+        case SystemStripPosition::Windows81:
+            return L"Windows 8 and 8.1 (split left and right)";
         case SystemStripPosition::Left:
             return L"Left";
         case SystemStripPosition::Center:
             return L"Center";
         case SystemStripPosition::Right:
             return L"Right";
+        case SystemStripPosition::Split:
+            return L"Split (Left and Centre buttons)";
     }
     return L"Unknown";
 }
@@ -2473,11 +2514,117 @@ bool ComputeSystemStripScreenOffset(
                 leftInset, rootWidth - rightInset - visualWidth);
             break;
         case SystemStripPosition::Native:
+        case SystemStripPosition::Windows81:
+        case SystemStripPosition::Split:
             return false;
     }
 
     *offset = targetLeft - visualLeft;
     return std::isfinite(*offset);
+}
+
+enum class SystemButtonZone : int {
+    Left = 0,
+    Center = 1,
+    Right = 2,
+};
+
+struct SplitZoneBudgets {
+    double leftAvailable = 0.0;
+    double centerAvailable = 0.0;
+    double rightAvailable = 0.0;
+};
+
+bool ComputeSplitZoneBudgets(
+    double pageWidth,
+    double inset,
+    double zoneGap,
+    double leftNatural,
+    double centerNatural,
+    double rightNatural,
+    SplitZoneBudgets* out) {
+    if (!out || !std::isfinite(pageWidth) || pageWidth <= 0.0 ||
+        !std::isfinite(inset) || inset < 0.0 ||
+        !std::isfinite(zoneGap) || zoneGap < 0.0 ||
+        !std::isfinite(leftNatural) || leftNatural < 0.0 ||
+        !std::isfinite(centerNatural) || centerNatural < 0.0 ||
+        !std::isfinite(rightNatural) || rightNatural < 0.0) {
+        return false;
+    }
+
+    *out = {};
+    const double usable = std::max(0.0, pageWidth - 2.0 * inset);
+    const bool hasLeft = leftNatural > 0.0;
+    const bool hasCenter = centerNatural > 0.0;
+    const bool hasRight = rightNatural > 0.0;
+
+    if (!hasCenter) {
+        if (hasLeft && hasRight) {
+            const double pairSpace = std::max(0.0, usable - zoneGap);
+            const double half = pairSpace * 0.5;
+            const double leftMinTake = std::min(leftNatural, half);
+            const double rightMinTake = std::min(rightNatural, half);
+            out->leftAvailable = std::max(0.0, pairSpace - rightMinTake);
+            out->rightAvailable = std::max(0.0, pairSpace - leftMinTake);
+        } else if (hasLeft) {
+            out->leftAvailable = usable;
+        } else if (hasRight) {
+            out->rightAvailable = usable;
+        }
+        return true;
+    }
+
+    if (!hasLeft && !hasRight) {
+        out->centerAvailable = usable;
+        return true;
+    }
+
+    const double fairThird = std::max(0.0, (usable - 2.0 * zoneGap) / 3.0);
+    const double maxSideNatural = std::max(leftNatural, rightNatural);
+    const double sideReserve = std::min(maxSideNatural, fairThird);
+    out->centerAvailable = std::max(
+        fairThird, std::max(0.0, usable - 2.0 * (zoneGap + sideReserve)));
+    const double expectedCenter =
+        std::min(centerNatural, out->centerAvailable);
+    const double sideBudget = std::max(
+        0.0, usable * 0.5 - zoneGap - expectedCenter * 0.5);
+    if (hasLeft) {
+        out->leftAvailable = sideBudget;
+    }
+    if (hasRight) {
+        out->rightAvailable = sideBudget;
+    }
+    return true;
+}
+
+bool ComputeZoneRowStartPageX(
+    SystemButtonZone zone,
+    double pageWidth,
+    double inset,
+    double rowVisualWidth,
+    double leadingMargin,
+    double* startPageX) {
+    if (!startPageX || !std::isfinite(pageWidth) || pageWidth <= 0.0 ||
+        !std::isfinite(inset) || inset < 0.0 ||
+        !std::isfinite(rowVisualWidth) || !(rowVisualWidth > 0.0) ||
+        !std::isfinite(leadingMargin) || leadingMargin < 0.0) {
+        return false;
+    }
+
+    double visualLeft = inset;
+    switch (zone) {
+        case SystemButtonZone::Left:
+            visualLeft = inset;
+            break;
+        case SystemButtonZone::Center:
+            visualLeft = (pageWidth - rowVisualWidth) / 2.0;
+            break;
+        case SystemButtonZone::Right:
+            visualLeft = std::max(inset, pageWidth - inset - rowVisualWidth);
+            break;
+    }
+    *startPageX = visualLeft - leadingMargin;
+    return std::isfinite(*startPageX);
 }
 
 // Convert a page-space movement into the two local TranslateTransform axes.
@@ -2546,6 +2693,50 @@ bool ComputeUserListSeparationShift(
     const double availableShift =
         std::max(0.0, groupTop - std::max(0.0, topInset));
     *shiftY = -std::min(requiredShift, availableShift);
+    return std::isfinite(*shiftY);
+}
+
+struct PageRect {
+    double left = 0.0;
+    double top = 0.0;
+    double right = 0.0;
+    double bottom = 0.0;
+};
+
+bool ComputeUserListSeparationShiftForRects(
+    PageRect const& groupBounds,
+    std::vector<PageRect> const& zoneRects,
+    double topInset,
+    double gap,
+    double* shiftY) {
+    if (!shiftY || !std::isfinite(groupBounds.left) ||
+        !std::isfinite(groupBounds.right) || !std::isfinite(groupBounds.top) ||
+        !std::isfinite(groupBounds.bottom) ||
+        groupBounds.right <= groupBounds.left ||
+        groupBounds.bottom <= groupBounds.top) {
+        return false;
+    }
+
+    double bestShift = 0.0;
+    for (const auto& zoneRect : zoneRects) {
+        if (!std::isfinite(zoneRect.left) || !std::isfinite(zoneRect.right) ||
+            !std::isfinite(zoneRect.top) || !std::isfinite(zoneRect.bottom) ||
+            zoneRect.right <= zoneRect.left ||
+            zoneRect.bottom <= zoneRect.top) {
+            continue;
+        }
+        const bool horizontalOverlap =
+            groupBounds.left < zoneRect.right &&
+            groupBounds.right > zoneRect.left;
+        double zoneShift = 0.0;
+        if (!ComputeUserListSeparationShift(
+                horizontalOverlap, groupBounds.top, groupBounds.bottom,
+                zoneRect.top, zoneRect.bottom, topInset, gap, &zoneShift)) {
+            return false;
+        }
+        bestShift = std::min(bestShift, zoneShift);
+    }
+    *shiftY = bestShift;
     return std::isfinite(*shiftY);
 }
 
@@ -3281,8 +3472,23 @@ void LoadSettings() {
         ParseSystemStripPosition(systemStripPositionSetting);
     GuardedWhFreeStringSetting(systemStripPositionSetting);
 
+    PCWSTR leftButtonsSetting =
+        GuardedWhGetStringSetting(L"buttons.leftButtons");
+    std::wstring leftButtons =
+        leftButtonsSetting ? std::wstring(leftButtonsSetting) : std::wstring{};
+    GuardedWhFreeStringSetting(leftButtonsSetting);
+
+    PCWSTR centerButtonsSetting =
+        GuardedWhGetStringSetting(L"buttons.centerButtons");
+    std::wstring centerButtons =
+        centerButtonsSetting ? std::wstring(centerButtonsSetting)
+                             : std::wstring{};
+    GuardedWhFreeStringSetting(centerButtonsSetting);
+
     AcquireSRWLockExclusive(&g_settingsLock);
     g_buttonOrder = order;
+    g_leftButtons = leftButtons;
+    g_centerButtons = centerButtons;
     g_sndVolLaunchParameters = sndVolParameters;
     g_percentageFontFamily = percentageFontFamily;
     g_legacyBatteryResourceDllPath = legacyBatteryResourceDllPath;
@@ -3366,6 +3572,20 @@ std::wstring GetButtonOrderSetting() {
     return value;
 }
 
+std::wstring GetLeftButtonsSetting() {
+    AcquireSRWLockShared(&g_settingsLock);
+    std::wstring value = g_leftButtons;
+    ReleaseSRWLockShared(&g_settingsLock);
+    return value;
+}
+
+std::wstring GetCenterButtonsSetting() {
+    AcquireSRWLockShared(&g_settingsLock);
+    std::wstring value = g_centerButtons;
+    ReleaseSRWLockShared(&g_settingsLock);
+    return value;
+}
+
 // The order dragged on screen (buttons.rearrange), in the mod's storage with
 // the Order setting it was made from: a changed Order setting wins, and the
 // dragged order is dropped then. Every LogonUI reads it when it sets up the
@@ -3373,6 +3593,12 @@ std::wstring GetButtonOrderSetting() {
 namespace ArrangedOrder {
 constexpr wchar_t kOrder[] = L"arrangedOrder";
 constexpr wchar_t kFrom[] = L"arrangedOrderFrom";
+constexpr wchar_t kLeftOrder[] = L"arrangedLeftOrder";
+constexpr wchar_t kLeftFrom[] = L"arrangedLeftOrderFrom";
+constexpr wchar_t kCenterOrder[] = L"arrangedCenterOrder";
+constexpr wchar_t kCenterFrom[] = L"arrangedCenterOrderFrom";
+constexpr wchar_t kRightOrder[] = L"arrangedRightOrder";
+constexpr wchar_t kRightFrom[] = L"arrangedRightOrderFrom";
 
 std::wstring Stored(const wchar_t* name) {
     wchar_t value[1024] = {};
@@ -3382,6 +3608,23 @@ std::wstring Stored(const wchar_t* name) {
     }
     ReleaseSRWLockShared(&g_windhawkApiLock);
     return value;
+}
+
+std::wstring ZoneSourceSetting(int zone, SystemStripPosition position) {
+    if (zone == 0) {
+        return position == SystemStripPosition::Windows81
+            ? std::wstring(L"windows81:accessibility,network-signin,disconnect")
+            : GetLeftButtonsSetting();
+    }
+    if (zone == 1) {
+        return GetCenterButtonsSetting();
+    }
+    if (IsSplitSystemStripPosition(position)) {
+        return std::wstring(SystemStripPositionName(position)) + L"|" +
+               GetButtonOrderSetting() + L"|" + GetLeftButtonsSetting() +
+               L"|" + GetCenterButtonsSetting();
+    }
+    return GetButtonOrderSetting();
 }
 
 // The dragged order that applies now, or nothing.
@@ -3407,6 +3650,36 @@ std::wstring Current() {
     return order;
 }
 
+std::wstring CurrentZone(int zone, SystemStripPosition position) {
+    if (!g_rearrangeButtons.load(std::memory_order_relaxed)) {
+        return {};
+    }
+    if (!IsSplitSystemStripPosition(position) ||
+        (zone != 0 && zone != 1 && zone != 2)) {
+        return Current();
+    }
+    const wchar_t* orderKey =
+        zone == 0 ? kLeftOrder : zone == 1 ? kCenterOrder : kRightOrder;
+    const wchar_t* fromKey =
+        zone == 0 ? kLeftFrom : zone == 1 ? kCenterFrom : kRightFrom;
+    std::wstring order = Stored(orderKey);
+    if (order.empty()) {
+        return {};
+    }
+    if (Stored(fromKey) != ZoneSourceSetting(zone, position)) {
+        AcquireSRWLockShared(&g_windhawkApiLock);
+        if (!g_windhawkApiDetached.load(std::memory_order_acquire)) {
+            GuardedWhDeleteValue(orderKey);
+            GuardedWhDeleteValue(fromKey);
+        }
+        ReleaseSRWLockShared(&g_windhawkApiLock);
+        ModLog(L"The zone order dragged on screen (%s) is dropped: its setting changed since",
+               order.c_str());
+        return {};
+    }
+    return order;
+}
+
 void Save(std::wstring const& order) {
     AcquireSRWLockShared(&g_windhawkApiLock);
     if (!g_windhawkApiDetached.load(std::memory_order_acquire)) {
@@ -3416,13 +3689,51 @@ void Save(std::wstring const& order) {
     ReleaseSRWLockShared(&g_windhawkApiLock);
 }
 
+void SaveZone(int zone, SystemStripPosition position,
+              std::wstring const& order) {
+    if (!IsSplitSystemStripPosition(position) ||
+        (zone != 0 && zone != 1 && zone != 2)) {
+        Save(order);
+        return;
+    }
+    const wchar_t* orderKey =
+        zone == 0 ? kLeftOrder : zone == 1 ? kCenterOrder : kRightOrder;
+    const wchar_t* fromKey =
+        zone == 0 ? kLeftFrom : zone == 1 ? kCenterFrom : kRightFrom;
+    const std::wstring fromValue = ZoneSourceSetting(zone, position);
+    AcquireSRWLockShared(&g_windhawkApiLock);
+    if (!g_windhawkApiDetached.load(std::memory_order_acquire)) {
+        GuardedWhSetStringValue(fromKey, fromValue.c_str());
+        GuardedWhSetStringValue(orderKey, order.c_str());
+    }
+    ReleaseSRWLockShared(&g_windhawkApiLock);
+}
+
 void Reset() {
     AcquireSRWLockShared(&g_windhawkApiLock);
     if (!g_windhawkApiDetached.load(std::memory_order_acquire)) {
         GuardedWhDeleteValue(kOrder);
         GuardedWhDeleteValue(kFrom);
+        GuardedWhDeleteValue(kLeftOrder);
+        GuardedWhDeleteValue(kLeftFrom);
+        GuardedWhDeleteValue(kCenterOrder);
+        GuardedWhDeleteValue(kCenterFrom);
+        GuardedWhDeleteValue(kRightOrder);
+        GuardedWhDeleteValue(kRightFrom);
     }
     ReleaseSRWLockShared(&g_windhawkApiLock);
+}
+
+bool HasAny(SystemStripPosition position) {
+    if (IsSplitSystemStripPosition(position)) {
+        if (!CurrentZone(0, position).empty() ||
+            !CurrentZone(2, position).empty()) {
+            return true;
+        }
+        return position == SystemStripPosition::Split &&
+               !CurrentZone(1, position).empty();
+    }
+    return !Current().empty();
 }
 }  // namespace ArrangedOrder
 
@@ -8158,6 +8469,7 @@ namespace StripRows {
 
 struct Group {
     std::vector<FrameworkElement> elements;
+    int zone = 2;  // 0 = Left, 1 = Center, 2 = Right
 };
 
 // A property's own value on an object, to put back as it was: when it had
@@ -8182,6 +8494,8 @@ void PutBack(DependencyObject const& target, Kept const& kept) {
 struct SavedElement {
     FrameworkElement element{nullptr};
     int column = 0;
+    int row = 0;
+    int rowSpan = 1;
     HorizontalAlignment alignment = HorizontalAlignment::Stretch;
     double width = 0.0;
     std::vector<Kept> kept;  // what the rows change
@@ -8203,7 +8517,20 @@ struct Layout {
     double gap = 0.0;  // between rows (buttons.rowSpacing)
     bool hasRowAlignment = false;
     HorizontalAlignment rowAlignment = HorizontalAlignment::Right;
-    // While there is more than one row.
+    bool splitMode = false;
+    double splitPageWidth = 0.0;
+    double splitPageInset = 0.0;
+    double splitGridOriginPageX = 0.0;
+    double splitLocalScaleX = 1.0;
+    bool (*computeSplitBudgets)(double pageWidth, double inset, double zoneGap,
+                                double leftNatural, double centerNatural,
+                                double rightNatural, double* leftOut,
+                                double* centerOut,
+                                double* rightOut) = nullptr;
+    bool (*computeZoneRowStart)(int zone, double pageWidth, double inset,
+                                double rowVisualWidth, double leadingMargin,
+                                double* startPageX) = nullptr;
+    // While there is more than one row (or splitMode layout is active).
     bool rows = false;
     std::vector<SavedElement> elements;
     std::vector<SavedLength> columns;  // the strip's, from firstColumn on
@@ -8216,26 +8543,97 @@ struct Layout {
     double available = 0.0;  // the width the buttons had (for the log)
     double widest = 0.0;     // the widest row (for the log)
     std::vector<size_t> shownRows;  // each group's row, 0 at the bottom
+    std::vector<int> shownZones;    // each group's zone when split
     std::vector<double> shownX;     // each element's offset
+    double splitRenderedPageWidth = 0.0;
+    double splitRenderedPageInset = 0.0;
+    double splitRenderedPageOriginX = 0.0;
+    double splitRenderedLocalScaleX = 0.0;
 };
+
+struct SplitZoneBudgetsLocal {
+    double leftAvailable = 0.0;
+    double centerAvailable = 0.0;
+    double rightAvailable = 0.0;
+};
+
+SplitZoneBudgetsLocal ComputeSplitZoneBudgetsLocal(
+    double pageWidth, double inset, double zoneGap,
+    double leftNatural, double centerNatural, double rightNatural) {
+    SplitZoneBudgetsLocal out;
+    const double usable = std::max(0.0, pageWidth - 2.0 * inset);
+    const bool hasLeft = leftNatural > 0.0;
+    const bool hasCenter = centerNatural > 0.0;
+    const bool hasRight = rightNatural > 0.0;
+    if (!hasCenter) {
+        if (hasLeft && hasRight) {
+            const double pairSpace = std::max(0.0, usable - zoneGap);
+            const double half = pairSpace * 0.5;
+            const double leftMinTake = std::min(leftNatural, half);
+            const double rightMinTake = std::min(rightNatural, half);
+            out.leftAvailable = std::max(0.0, pairSpace - rightMinTake);
+            out.rightAvailable = std::max(0.0, pairSpace - leftMinTake);
+        } else if (hasLeft) {
+            out.leftAvailable = usable;
+        } else if (hasRight) {
+            out.rightAvailable = usable;
+        }
+        return out;
+    }
+    if (!hasLeft && !hasRight) {
+        out.centerAvailable = usable;
+        return out;
+    }
+    const double fairThird = std::max(0.0, (usable - 2.0 * zoneGap) / 3.0);
+    const double maxSideNatural = std::max(leftNatural, rightNatural);
+    const double sideReserve = std::min(maxSideNatural, fairThird);
+    out.centerAvailable = std::max(
+        fairThird, std::max(0.0, usable - 2.0 * (zoneGap + sideReserve)));
+    const double expectedCenter = std::min(centerNatural, out.centerAvailable);
+    const double sideBudget =
+        std::max(0.0, usable * 0.5 - zoneGap - expectedCenter * 0.5);
+    if (hasLeft) {
+        out.leftAvailable = sideBudget;
+    }
+    if (hasRight) {
+        out.rightAvailable = sideBudget;
+    }
+    return out;
+}
 
 // The rows, bottom first, each a list of groups in order. They fill from the
 // end of the order: the last groups keep the bottom row, and going back from
 // there a row ends after a group the order starts a row with by hand, or
 // where the group before doesn't fit. Hidden buttons (width 0) never start a
 // row, so no row is empty.
-std::vector<std::vector<size_t>> Arrange(const std::vector<double>& widths,
-                                         const std::vector<size_t>& breaks,
-                                         bool wrap, double available) {
+std::vector<std::vector<size_t>> Arrange(
+    const std::vector<double>& widths,
+    const std::vector<size_t>& breaks,
+    bool wrap, double available,
+    const std::vector<double>& leadMargins = {},
+    const std::vector<double>& trailMargins = {}) {
     std::vector<std::vector<size_t>> rows(1);
     double used = 0.0;
+    double rowTrail = 0.0;
+    bool hasVisibleInRow = false;
     bool broken = false;  // a group after this one starts its row
     for (size_t i = widths.size(); i-- > 0;) {
         if (widths[i] > 0.0) {
-            if (used > 0.0 &&
-                (broken || (wrap && used + widths[i] > available + 0.5))) {
+            const double lead =
+                i < leadMargins.size() ? std::max(0.0, leadMargins[i]) : 0.0;
+            const double visualUsed = used + widths[i] - lead - rowTrail;
+            if (hasVisibleInRow && used > 0.0 &&
+                (broken || (wrap && visualUsed > available + 0.5))) {
                 rows.emplace_back();
                 used = 0.0;
+                rowTrail = 0.0;
+                hasVisibleInRow = false;
+            }
+            if (!hasVisibleInRow) {
+                rowTrail = i < trailMargins.size()
+                               ? std::max(0.0, trailMargins[i])
+                               : 0.0;
+                hasVisibleInRow = true;
             }
             broken = false;
         }
@@ -8308,6 +8706,14 @@ double PaddingWidth(Controls::Grid const& grid) {
     try {
         const auto padding = grid.Padding();
         return padding.Left + padding.Right;
+    } catch (...) {
+    }
+    return 0.0;
+}
+
+double PaddingLeft(Controls::Grid const& grid) {
+    try {
+        return grid.Padding().Left;
     } catch (...) {
     }
     return 0.0;
@@ -8431,6 +8837,8 @@ void Save(Layout& layout) {
             SavedElement saved;
             saved.element = element;
             saved.column = Controls::Grid::GetColumn(element);
+            saved.row = Controls::Grid::GetRow(element);
+            saved.rowSpan = Controls::Grid::GetRowSpan(element);
             saved.alignment = element.HorizontalAlignment();
             saved.width = element.Width();
             saved.kept = {
@@ -8469,8 +8877,16 @@ void Save(Layout& layout) {
         Keep(layout.grid, FrameworkElement::HeightProperty()),
         Keep(layout.grid, FrameworkElement::MaxHeightProperty()),
     };
+    if (layout.splitMode) {
+        layout.gridKept.push_back(
+            Keep(layout.grid, FrameworkElement::HorizontalAlignmentProperty()));
+    }
     layout.rowCount = 0;
     layout.rows = true;
+
+    if (layout.splitMode) {
+        layout.grid.HorizontalAlignment(HorizontalAlignment::Stretch);
+    }
 
     // Only the rows decide the width now: every button starts at the first
     // of these columns and spans to the last.
@@ -8539,7 +8955,370 @@ void Restore(Layout& layout) {
     layout.gridKept.clear();
     layout.rowCount = 0;
     layout.shownRows.clear();
+    layout.shownZones.clear();
     layout.shownX.clear();
+    layout.splitRenderedPageWidth = 0.0;
+    layout.splitRenderedPageInset = 0.0;
+    layout.splitRenderedPageOriginX = 0.0;
+    layout.splitRenderedLocalScaleX = 0.0;
+}
+
+void ApplySplitRowDefinitions(Layout& layout, size_t maxRows, double gap) {
+    if (maxRows >= 2) {
+        if (layout.rowCount != maxRows || layout.rowsGap != gap) {
+            auto definitions = layout.grid.RowDefinitions();
+            definitions.Clear();
+            Controls::RowDefinition top;
+            top.Height(
+                GridLengthHelper::FromValueAndType(1.0, GridUnitType::Star));
+            definitions.Append(top);
+            for (size_t r = 0; r < maxRows; ++r) {
+                if (r > 0 && gap > 0.0) {
+                    Controls::RowDefinition space;
+                    space.Height(GridLengthHelper::FromPixels(gap));
+                    definitions.Append(space);
+                }
+                Controls::RowDefinition row;
+                row.Height(GridLengthHelper::Auto());
+                definitions.Append(row);
+            }
+            layout.rowCount = maxRows;
+            layout.rowsGap = gap;
+        }
+    } else {
+        if (layout.rowCount > 1) {
+            try {
+                auto definitions = layout.grid.RowDefinitions();
+                definitions.Clear();
+                for (const auto& row : layout.rowDefinitions) {
+                    definitions.Append(row);
+                }
+            } catch (...) {
+            }
+        }
+        layout.rowCount = 1;
+        layout.rowsGap = 0.0;
+    }
+}
+
+bool UpdateSplit(Layout& layout, const std::vector<double>& widths) {
+    const double scaleX = layout.splitLocalScaleX;
+    const double scaleAbs = std::fabs(scaleX);
+    if (!(layout.splitPageWidth > 0.0) ||
+        !std::isfinite(layout.splitPageWidth) || !std::isfinite(scaleX) ||
+        scaleAbs < 0.0001) {
+        return false;
+    }
+
+    std::vector<double> groupLead(layout.groups.size(), 0.0);
+    std::vector<double> groupTrail(layout.groups.size(), 0.0);
+    size_t scanSavedIndex = 0;
+    for (size_t g = 0; g < layout.groups.size(); ++g) {
+        double minLead = std::numeric_limits<double>::infinity();
+        double minTrail = std::numeric_limits<double>::infinity();
+        bool anyVisible = false;
+        for (size_t e = 0; e < layout.groups[g].elements.size();
+             ++e, ++scanSavedIndex) {
+            const auto& element = layout.groups[g].elements[e];
+            try {
+                if (!element || element.Visibility() != Visibility::Visible ||
+                    !(widths[g] > 0.0)) {
+                    continue;
+                }
+                const int col = layout.rows &&
+                                        scanSavedIndex < layout.elements.size()
+                                    ? layout.elements[scanSavedIndex].column
+                                    : Controls::Grid::GetColumn(element);
+                const auto origAlignment =
+                    layout.rows && scanSavedIndex < layout.elements.size()
+                        ? layout.elements[scanSavedIndex].alignment
+                        : element.HorizontalAlignment();
+                const double origWidth =
+                    layout.rows && scanSavedIndex < layout.elements.size()
+                        ? layout.elements[scanSavedIndex].width
+                        : element.Width();
+                const bool fixed =
+                    Sizing(layout, col).length.GridUnitType ==
+                    GridUnitType::Pixel;
+                const auto margin = element.Margin();
+                double inner = 0.0;
+                double visWidth = 0.0;
+                if (origAlignment == HorizontalAlignment::Stretch && fixed &&
+                    std::isnan(origWidth)) {
+                    visWidth = std::max(
+                        0.0, widths[g] - margin.Left - margin.Right);
+                } else {
+                    const double desired =
+                        static_cast<double>(element.DesiredSize().Width);
+                    if (origAlignment != HorizontalAlignment::Left) {
+                        const double free = widths[g] - desired;
+                        inner = std::max(
+                            0.0, origAlignment == HorizontalAlignment::Right
+                                     ? free
+                                     : free / 2.0);
+                    }
+                    const double actual =
+                        static_cast<double>(element.ActualWidth());
+                    const double rawVis =
+                        actual > 0.0
+                            ? actual
+                            : std::max(0.0,
+                                       desired - margin.Left - margin.Right);
+                    visWidth = std::max(
+                        0.0, std::min(widths[g] - inner - margin.Left, rawVis));
+                }
+                const double elLead = std::max(0.0, inner + margin.Left);
+                const double elTrail = std::max(
+                    0.0, widths[g] - (elLead + visWidth));
+                minLead = std::min(minLead, elLead);
+                minTrail = std::min(minTrail, elTrail);
+                anyVisible = true;
+            } catch (...) {
+            }
+        }
+        if (anyVisible) {
+            groupLead[g] = minLead;
+            groupTrail[g] = minTrail;
+        }
+    }
+
+    std::vector<size_t> zoneGroups[3];
+    for (size_t g = 0; g < layout.groups.size(); ++g) {
+        const int z = std::clamp(layout.groups[g].zone, 0, 2);
+        zoneGroups[z].push_back(g);
+    }
+
+    std::vector<double> zWidths[3], zLeads[3], zTrails[3];
+    std::vector<size_t> zBreaks[3];
+    double zNaturalPage[3] = {0.0, 0.0, 0.0};
+    for (int z = 0; z < 3; ++z) {
+        double rawSum = 0.0;
+        bool hasVis = false;
+        double firstLead = 0.0;
+        double lastTrail = 0.0;
+        for (size_t localIdx = 0; localIdx < zoneGroups[z].size();
+             ++localIdx) {
+            const size_t g = zoneGroups[z][localIdx];
+            const double w = widths[g];
+            zWidths[z].push_back(w);
+            zLeads[z].push_back(groupLead[g]);
+            zTrails[z].push_back(groupTrail[g]);
+            if (localIdx > 0 &&
+                std::find(layout.breaks.begin(), layout.breaks.end(), g) !=
+                    layout.breaks.end()) {
+                zBreaks[z].push_back(localIdx);
+            }
+            rawSum += w;
+            if (w > 0.0) {
+                if (!hasVis) {
+                    firstLead = groupLead[g];
+                    hasVis = true;
+                }
+                lastTrail = groupTrail[g];
+            }
+        }
+        if (hasVis) {
+            const double naturalLocal =
+                std::max(0.0, rawSum - firstLead - lastTrail);
+            zNaturalPage[z] = naturalLocal * scaleAbs;
+        }
+    }
+
+    const double gap = std::max(layout.gap, 0.0);
+    const double inset = std::max(0.0, layout.splitPageInset);
+    const double zoneGap = std::max(16.0, gap * scaleAbs);
+    double zBudgetPage[3] = {0.0, 0.0, 0.0};
+    if (!layout.computeSplitBudgets ||
+        !layout.computeSplitBudgets(layout.splitPageWidth, inset, zoneGap,
+                                    zNaturalPage[0], zNaturalPage[1],
+                                    zNaturalPage[2], &zBudgetPage[0],
+                                    &zBudgetPage[1], &zBudgetPage[2])) {
+        const auto budgets = ComputeSplitZoneBudgetsLocal(
+            layout.splitPageWidth, inset, zoneGap,
+            zNaturalPage[0], zNaturalPage[1], zNaturalPage[2]);
+        zBudgetPage[0] = budgets.leftAvailable;
+        zBudgetPage[1] = budgets.centerAvailable;
+        zBudgetPage[2] = budgets.rightAvailable;
+    }
+
+    std::vector<std::vector<size_t>> zRows[3];
+    size_t maxRows = 1;
+    double widestZonePage = 0.0;
+    double maxBudgetPage = 0.0;
+    for (int z = 0; z < 3; ++z) {
+        if (zoneGroups[z].empty()) {
+            continue;
+        }
+        const double zAvailLocal = zBudgetPage[z] / scaleAbs;
+        zRows[z] = Arrange(zWidths[z], zBreaks[z], layout.wrap, zAvailLocal,
+                           zLeads[z], zTrails[z]);
+        maxRows = std::max(maxRows, zRows[z].size());
+        maxBudgetPage = std::max(maxBudgetPage, zBudgetPage[z]);
+    }
+
+    const double leading = Leading(layout);
+    const double slotOriginPageX =
+        layout.splitGridOriginPageX +
+        (leading + PaddingLeft(layout.grid)) * scaleX;
+    std::vector<size_t> rowOf(widths.size(), 0);
+    std::vector<int> zoneOf(widths.size(), 2);
+    std::vector<double> groupX(widths.size(), 0.0);
+
+    for (int z = 0; z < 3; ++z) {
+        for (size_t r = 0; r < zRows[z].size(); ++r) {
+            double rawRowWidth = 0.0;
+            bool hasVis = false;
+            double firstLead = 0.0;
+            double lastTrail = 0.0;
+            for (size_t localIdx : zRows[z][r]) {
+                const double w = zWidths[z][localIdx];
+                rawRowWidth += w;
+                if (w > 0.0) {
+                    if (!hasVis) {
+                        firstLead = zLeads[z][localIdx];
+                        hasVis = true;
+                    }
+                    lastTrail = zTrails[z][localIdx];
+                }
+            }
+            double x = 0.0;
+            if (hasVis) {
+                const double rowVisualLocal =
+                    std::max(0.0, rawRowWidth - firstLead - lastTrail);
+                const double rowVisualPage = rowVisualLocal * scaleAbs;
+                widestZonePage = std::max(widestZonePage, rowVisualPage);
+                double targetVisualLeftPageX = inset;
+                if (!layout.computeZoneRowStart ||
+                    !layout.computeZoneRowStart(z, layout.splitPageWidth, inset,
+                                                rowVisualPage, 0.0,
+                                                &targetVisualLeftPageX)) {
+                    if (z == 1) {
+                        targetVisualLeftPageX =
+                            (layout.splitPageWidth - rowVisualPage) / 2.0;
+                    } else if (z == 2) {
+                        targetVisualLeftPageX = std::max(
+                            inset,
+                            layout.splitPageWidth - inset - rowVisualPage);
+                    }
+                }
+                if (scaleX > 0.0) {
+                    x = (targetVisualLeftPageX - slotOriginPageX) / scaleX -
+                        firstLead;
+                } else {
+                    x = ((targetVisualLeftPageX + rowVisualPage) -
+                         slotOriginPageX) /
+                            scaleX -
+                        firstLead;
+                }
+            }
+            for (size_t localIdx : zRows[z][r]) {
+                const size_t gIdx = zoneGroups[z][localIdx];
+                rowOf[gIdx] = r;
+                zoneOf[gIdx] = z;
+                groupX[gIdx] = x;
+                x += zWidths[z][localIdx];
+            }
+        }
+    }
+
+    if (!layout.rows) {
+        Save(layout);
+    }
+
+    std::vector<double> elementX;
+    elementX.reserve(layout.elements.size());
+    size_t savedIndex = 0;
+    for (size_t index = 0; index < layout.groups.size(); ++index) {
+        for (size_t e = 0; e < layout.groups[index].elements.size();
+             ++e, ++savedIndex) {
+            auto& saved = layout.elements[savedIndex];
+            double inner = 0.0;
+            try {
+                const bool fixed = Sizing(layout, saved.column)
+                                       .length.GridUnitType ==
+                                   GridUnitType::Pixel;
+                if (saved.alignment == HorizontalAlignment::Stretch && fixed &&
+                    std::isnan(saved.width)) {
+                    const auto margin = saved.element.Margin();
+                    const double width = std::max(
+                        0.0, widths[index] - margin.Left - margin.Right);
+                    const double current = saved.element.Width();
+                    if (std::isnan(current) ||
+                        std::fabs(current - width) >= 0.01) {
+                        saved.element.Width(width);
+                    }
+                } else if (saved.alignment != HorizontalAlignment::Left) {
+                    const double free =
+                        widths[index] -
+                        static_cast<double>(saved.element.DesiredSize().Width);
+                    inner = std::max(
+                        0.0, saved.alignment == HorizontalAlignment::Right
+                                 ? free
+                                 : free / 2.0);
+                }
+            } catch (...) {
+            }
+            elementX.push_back(groupX[index] + inner);
+        }
+    }
+
+    if (layout.rowCount == maxRows &&
+        (maxRows < 2 || layout.rowsGap == gap) &&
+        rowOf == layout.shownRows &&
+        zoneOf == layout.shownZones &&
+        elementX.size() == layout.shownX.size() &&
+        std::fabs(layout.splitRenderedPageWidth - layout.splitPageWidth) <
+            0.25 &&
+        std::fabs(layout.splitRenderedPageInset - inset) < 0.25 &&
+        std::fabs(layout.splitRenderedPageOriginX -
+                  layout.splitGridOriginPageX) < 0.25 &&
+        std::fabs(layout.splitRenderedLocalScaleX - scaleX) < 0.001) {
+        bool same = true;
+        for (size_t i = 0; i < elementX.size() && same; ++i) {
+            same = std::fabs(elementX[i] - layout.shownX[i]) < 0.5;
+        }
+        if (same) {
+            return false;
+        }
+    }
+
+    ApplySplitRowDefinitions(layout, maxRows, gap);
+    // Keep the Grid's native MinWidth so Portrait's (1*, Auto) user-list
+    // column isn't squeezed by spanning split buttons.
+    layout.grid.MinWidth(layout.minWidth);
+    const size_t stride = gap > 0.0 ? 2 : 1;
+    const int columnCount =
+        static_cast<int>(layout.grid.ColumnDefinitions().Size());
+    savedIndex = 0;
+    for (size_t index = 0; index < layout.groups.size(); ++index) {
+        const int multiRow =
+            static_cast<int>(1 + stride * (maxRows - 1 - rowOf[index]));
+        for (size_t e = 0; e < layout.groups[index].elements.size();
+             ++e, ++savedIndex) {
+            auto& saved = layout.elements[savedIndex];
+            Controls::Grid::SetRow(saved.element,
+                                   maxRows >= 2 ? multiRow : saved.row);
+            Controls::Grid::SetRowSpan(saved.element,
+                                       maxRows >= 2 ? 1 : saved.rowSpan);
+            Controls::Grid::SetColumnSpan(
+                saved.element, std::max(1, columnCount - saved.column));
+            saved.element.HorizontalAlignment(HorizontalAlignment::Left);
+            if (saved.element.RenderTransform() != saved.ours) {
+                saved.element.RenderTransform(saved.ours);
+            }
+            saved.ours.X(elementX[savedIndex]);
+        }
+    }
+    layout.available = maxBudgetPage;
+    layout.widest = widestZonePage;
+    layout.shownRows = std::move(rowOf);
+    layout.shownZones = std::move(zoneOf);
+    layout.shownX = std::move(elementX);
+    layout.splitRenderedPageWidth = layout.splitPageWidth;
+    layout.splitRenderedPageInset = inset;
+    layout.splitRenderedPageOriginX = layout.splitGridOriginPageX;
+    layout.splitRenderedLocalScaleX = scaleX;
+    return true;
 }
 
 // After a layout pass: the rows the widths call for. Returns whether the
@@ -8553,6 +9332,9 @@ bool Update(Layout& layout) {
     widths.reserve(layout.groups.size());
     for (const auto& group : layout.groups) {
         widths.push_back(GroupWidth(layout, group));
+    }
+    if (layout.splitMode) {
+        return UpdateSplit(layout, widths);
     }
     const double leading = Leading(layout);
     const double available = Available(layout, leading);
@@ -8741,6 +9523,8 @@ struct Strip {
     std::vector<Button> buttons;       // in order
     std::vector<size_t> rowOf;         // each button's row, the top one 0
     std::vector<std::wstring> tokens;  // the order it was made from
+    std::vector<int> zoneOf;           // each button's zone when split
+    std::vector<std::vector<std::wstring>> zoneTokens;  // per-zone tokens
 };
 
 // Where a dragged button goes.
@@ -8761,6 +9545,8 @@ struct Host {
     // XAML then reports pointer positions as physicalPoint - logicalOrigin
     // where physicalPoint / ratio - logicalOrigin is right (see CustomScale).
     double (*pointerScale)() = nullptr;
+    void (*applyZone)(Controls::UserControl const& owner, int zone,
+                      std::wstring const& order) = nullptr;
 };
 
 // A pointer position XAML reported relative to `element` (nullptr: the
@@ -8943,6 +9729,63 @@ const Place* PlaceOf(std::vector<Place> const& places, size_t button) {
 
 size_t RowOf(Strip const& strip, size_t button) {
     return button < strip.rowOf.size() ? strip.rowOf[button] : 0;
+}
+
+bool SplitByZone(Strip const& strip) {
+    return strip.zoneOf.size() == strip.buttons.size() &&
+           !strip.zoneOf.empty();
+}
+
+int ZoneOf(Strip const& strip, size_t button) {
+    return button < strip.zoneOf.size() ? strip.zoneOf[button] : 2;
+}
+
+struct ZoneView {
+    Strip strip;
+    std::vector<Place> places;
+    size_t dragged = 0;
+    bool valid = false;
+};
+
+ZoneView BuildZoneView(Strip const& strip, std::vector<Place> const& places,
+                       size_t dragged, int zone) {
+    ZoneView view;
+    view.strip.grid = strip.grid;
+    view.strip.tokens =
+        zone >= 0 && static_cast<size_t>(zone) < strip.zoneTokens.size()
+            ? strip.zoneTokens[static_cast<size_t>(zone)]
+            : strip.tokens;
+    std::vector<size_t> rawRows;
+    std::vector<size_t> localOf(strip.buttons.size(),
+                                std::numeric_limits<size_t>::max());
+    for (size_t i = 0; i < strip.buttons.size(); ++i) {
+        if (ZoneOf(strip, i) != zone) {
+            continue;
+        }
+        const size_t localIndex = view.strip.buttons.size();
+        localOf[i] = localIndex;
+        view.strip.buttons.push_back(strip.buttons[i]);
+        const size_t rawRow = RowOf(strip, i);
+        view.strip.rowOf.push_back(rawRow);
+        rawRows.push_back(rawRow);
+        if (i == dragged) {
+            view.dragged = localIndex;
+            view.valid = true;
+        }
+    }
+    std::sort(rawRows.begin(), rawRows.end());
+    rawRows.erase(std::unique(rawRows.begin(), rawRows.end()), rawRows.end());
+    for (size_t& row : view.strip.rowOf) {
+        const auto it = std::lower_bound(rawRows.begin(), rawRows.end(), row);
+        row = static_cast<size_t>(it - rawRows.begin());
+    }
+    for (const auto& place : places) {
+        if (place.button < localOf.size() &&
+            localOf[place.button] != std::numeric_limits<size_t>::max()) {
+            view.places.push_back({localOf[place.button], place.bounds});
+        }
+    }
+    return view;
 }
 
 bool Contains(Rect const& bounds, Point point) {
@@ -9515,9 +10358,22 @@ void Move(Mode& mode, Point point) {
     PutAt(mode.ghost, left, top);
     const Point centre{static_cast<float>(left + place->bounds.Width / 2.0),
                        static_cast<float>(top + place->bounds.Height / 2.0)};
-    mode.target = Locate(mode.strip, mode.places, mode.button, centre);
-    const auto caret =
-        CaretOf(mode.strip, mode.places, mode.button, mode.target);
+    Rect caret{};
+    if (SplitByZone(mode.strip)) {
+        const int zone = ZoneOf(mode.strip, mode.button);
+        const auto view =
+            BuildZoneView(mode.strip, mode.places, mode.button, zone);
+        if (view.valid) {
+            mode.target =
+                Locate(view.strip, view.places, view.dragged, centre);
+            caret = CaretOf(view.strip, view.places, view.dragged, mode.target);
+        } else {
+            mode.target = {};
+        }
+    } else {
+        mode.target = Locate(mode.strip, mode.places, mode.button, centre);
+        caret = CaretOf(mode.strip, mode.places, mode.button, mode.target);
+    }
     if (caret.Width > 0.0f && caret.Height > 0.0f) {
         PutAt(mode.caret, caret.X, caret.Y);
         SizeTo(mode.caret, caret.Width, caret.Height);
@@ -9555,6 +10411,34 @@ void Drop(Mode& mode, size_t button, Target const& target) {
     if (button >= mode.strip.buttons.size()) {
         return;
     }
+    auto owner = mode.owner.get();
+    if (!owner) {
+        return;
+    }
+    if (SplitByZone(mode.strip)) {
+        const int zone = ZoneOf(mode.strip, button);
+        const auto view =
+            BuildZoneView(mode.strip, mode.places, button, zone);
+        if (!view.valid || !mode.host.applyZone) {
+            return;
+        }
+        std::vector<std::wstring> shown;
+        for (const auto& place : view.places) {
+            shown.push_back(view.strip.buttons[place.button].key);
+        }
+        const auto key = view.strip.buttons[view.dragged].key;
+        const auto before = RowsOf(view.strip);
+        const auto after = Moved(before, key, target, shown);
+        if (after == before) {
+            return;
+        }
+        const auto order = OrderText(after, view.strip.tokens);
+        ModLog(L"Rearrange: %s moved in zone %d; order now %s",
+               key.c_str(), zone, order.c_str());
+        mode.host.applyZone(owner, zone, order);
+        Layout(mode);
+        return;
+    }
     std::vector<std::wstring> shown;
     for (const auto& place : mode.places) {
         shown.push_back(mode.strip.buttons[place.button].key);
@@ -9565,8 +10449,7 @@ void Drop(Mode& mode, size_t button, Target const& target) {
     if (after == before) {
         return;
     }
-    auto owner = mode.owner.get();
-    if (!owner || !mode.host.apply) {
+    if (!mode.host.apply) {
         return;
     }
     const auto order = OrderText(after, mode.strip.tokens);
@@ -14839,6 +15722,64 @@ struct NativeElementSnapshot {
     bool restoreImeVisualOffset = false;
 };
 
+struct SavedDependencyProperty {
+    DependencyProperty property{nullptr};
+    Data::Binding binding{nullptr};
+    winrt::Windows::Foundation::IInspectable localValue{nullptr};
+    bool hasBinding = false;
+    bool hasLocalValue = false;
+};
+
+void CaptureDependencyProperty(
+    DependencyObject const& target,
+    DependencyProperty const& property,
+    SavedDependencyProperty* out) {
+    if (!out || !target || !property) {
+        return;
+    }
+    *out = {};
+    out->property = property;
+    if (auto fe = target.try_as<FrameworkElement>()) {
+        try {
+            if (const auto expression = fe.GetBindingExpression(property)) {
+                if (const auto binding = expression.ParentBinding()) {
+                    out->binding = binding;
+                    out->hasBinding = true;
+                    return;
+                }
+            }
+        } catch (...) {
+        }
+    }
+    try {
+        const auto localValue = target.ReadLocalValue(property);
+        if (localValue != DependencyProperty::UnsetValue()) {
+            out->localValue = localValue;
+            out->hasLocalValue = true;
+        }
+    } catch (...) {
+    }
+}
+
+void RestoreDependencyProperty(
+    DependencyObject const& target,
+    SavedDependencyProperty const& saved) {
+    if (!target || !saved.property) {
+        return;
+    }
+    if (saved.hasBinding && saved.binding) {
+        if (auto fe = target.try_as<FrameworkElement>()) {
+            fe.SetBinding(saved.property, saved.binding);
+            return;
+        }
+    }
+    if (saved.hasLocalValue) {
+        target.SetValue(saved.property, saved.localValue);
+    } else {
+        target.ClearValue(saved.property);
+    }
+}
+
 struct ElementPositionSnapshot {
     HorizontalAlignment alignment = HorizontalAlignment::Stretch;
     Data::Binding binding{nullptr};
@@ -14853,9 +15794,18 @@ struct ElementPositionSnapshot {
     bool hasRenderTransformBinding = false;
     bool hasRenderTransformLocalValue = false;
     bool renderTransformApplied = false;
+    SavedDependencyProperty originalGridColumn;
+    SavedDependencyProperty originalGridColumnSpan;
+    SavedDependencyProperty originalMargin;
+    Thickness originalMarginValue{};
+    int appliedGridColumn = 0;
+    int appliedGridColumnSpan = 1;
+    Thickness appliedMargin{};
+    bool splitSpanApplied = false;
     double lastLoggedRootWidth = -1.0;
     double lastLoggedVisualLeft = std::numeric_limits<double>::quiet_NaN();
     double lastLoggedVisualRight = std::numeric_limits<double>::quiet_NaN();
+    double lastLoggedSplitInset = std::numeric_limits<double>::quiet_NaN();
     double nativePageInset = std::numeric_limits<double>::quiet_NaN();
     SystemStripPosition lastLoggedPosition = SystemStripPosition::Native;
     bool restore = false;
@@ -14927,6 +15877,30 @@ void RestoreSystemProviderPosition(
         }
     }
 
+    if (snapshot.splitSpanApplied) {
+        try {
+            if (Controls::Grid::GetColumn(owner) == snapshot.appliedGridColumn) {
+                RestoreDependencyProperty(owner, snapshot.originalGridColumn);
+            }
+            if (Controls::Grid::GetColumnSpan(owner) ==
+                snapshot.appliedGridColumnSpan) {
+                RestoreDependencyProperty(owner,
+                                          snapshot.originalGridColumnSpan);
+            }
+            const auto currentMargin = owner.Margin();
+            const auto& appliedMargin = snapshot.appliedMargin;
+            if (std::fabs(currentMargin.Left - appliedMargin.Left) < 0.01 &&
+                std::fabs(currentMargin.Top - appliedMargin.Top) < 0.01 &&
+                std::fabs(currentMargin.Right - appliedMargin.Right) < 0.01 &&
+                std::fabs(currentMargin.Bottom - appliedMargin.Bottom) < 0.01) {
+                RestoreDependencyProperty(owner, snapshot.originalMargin);
+            }
+        } catch (...) {
+            ModLog(L"Hot-unload: couldn't restore native SystemProvider split span");
+        }
+        snapshot.splitSpanApplied = false;
+    }
+
     if (snapshot.renderTransformApplied) {
         try {
             if (owner.RenderTransform() == snapshot.appliedRenderTransform) {
@@ -14948,6 +15922,63 @@ void RestoreSystemProviderPosition(
         snapshot.renderTransformApplied = false;
     }
     snapshot.restore = false;
+}
+
+bool ApplySplitSystemProviderSpan(
+    Controls::UserControl const& owner,
+    ElementPositionSnapshot& snapshot) {
+    if (!owner) {
+        return false;
+    }
+    try {
+        if (!snapshot.splitSpanApplied) {
+            CaptureDependencyProperty(
+                owner, Controls::Grid::ColumnProperty(),
+                &snapshot.originalGridColumn);
+            CaptureDependencyProperty(
+                owner, Controls::Grid::ColumnSpanProperty(),
+                &snapshot.originalGridColumnSpan);
+            CaptureDependencyProperty(
+                owner, FrameworkElement::MarginProperty(),
+                &snapshot.originalMargin);
+            snapshot.originalMarginValue = owner.Margin();
+        }
+        int targetColumn = 0;
+        int targetColumnSpan = 1;
+        if (auto parent = Media::VisualTreeHelper::GetParent(owner)) {
+            if (auto parentGrid = parent.try_as<Controls::Grid>()) {
+                const uint32_t cols = parentGrid.ColumnDefinitions().Size();
+                targetColumnSpan = cols > 0 ? static_cast<int>(cols) : 1;
+            }
+        }
+        if (Controls::Grid::GetColumn(owner) != targetColumn) {
+            Controls::Grid::SetColumn(owner, targetColumn);
+        }
+        if (Controls::Grid::GetColumnSpan(owner) != targetColumnSpan) {
+            Controls::Grid::SetColumnSpan(owner, targetColumnSpan);
+        }
+        if (owner.HorizontalAlignment() != HorizontalAlignment::Stretch) {
+            owner.HorizontalAlignment(HorizontalAlignment::Stretch);
+        }
+        Thickness targetMargin{0.0, snapshot.originalMarginValue.Top, 0.0,
+                               snapshot.originalMarginValue.Bottom};
+        const auto currentMargin = owner.Margin();
+        if (std::fabs(currentMargin.Left - targetMargin.Left) >= 0.01 ||
+            std::fabs(currentMargin.Top - targetMargin.Top) >= 0.01 ||
+            std::fabs(currentMargin.Right - targetMargin.Right) >= 0.01 ||
+            std::fabs(currentMargin.Bottom - targetMargin.Bottom) >= 0.01) {
+            owner.Margin(targetMargin);
+        }
+        snapshot.appliedAlignment = HorizontalAlignment::Stretch;
+        snapshot.appliedGridColumn = targetColumn;
+        snapshot.appliedGridColumnSpan = targetColumnSpan;
+        snapshot.appliedMargin = targetMargin;
+        snapshot.splitSpanApplied = true;
+        snapshot.restore = true;
+        return true;
+    } catch (...) {
+    }
+    return false;
 }
 
 struct InjectionSession {
@@ -14989,6 +16020,7 @@ struct InjectionSession {
     // in that order, and the menu on the strip Grid (ContextRequested, or
     // RightTapped before Windows 10 1607).
     std::vector<std::wstring> orderTokens;
+    std::vector<std::vector<std::wstring>> zoneTokens;
     std::vector<Rearrange::Button> orderButtons;
     event_token contextToken{};
     bool contextAttached = false;
@@ -15296,12 +16328,13 @@ void RestorePageUserListPositionsOnCurrentThread() {
 
 void UpdatePageUserListPosition(
     FrameworkElement const& root,
-    double stripLeft,
-    double stripRight,
-    double stripTop,
-    double stripBottom) {
+    std::vector<PageRect> const& zoneRects) {
     if (!root || root.ActualWidth() <= 0.0 ||
         root.ActualHeight() <= 0.0) {
+        return;
+    }
+    if (zoneRects.empty()) {
+        RestorePageUserListPosition(root);
         return;
     }
 
@@ -15430,12 +16463,11 @@ void UpdatePageUserListPosition(
         state ? state->appliedPageShiftY : 0.0;
     const double originalGroupTop = groupTop - alreadyAppliedShiftY;
     const double originalGroupBottom = groupBottom - alreadyAppliedShiftY;
-    const bool horizontalOverlap =
-        groupLeft < stripRight && groupRight > stripLeft;
     double desiredShiftY = 0.0;
-    if (!ComputeUserListSeparationShift(
-            horizontalOverlap, originalGroupTop, originalGroupBottom,
-            stripTop, stripBottom, 16.0, 16.0, &desiredShiftY)) {
+    if (!ComputeUserListSeparationShiftForRects(
+            PageRect{groupLeft, originalGroupTop, groupRight,
+                     originalGroupBottom},
+            zoneRects, 16.0, 16.0, &desiredShiftY)) {
         RestorePageUserListPosition(root);
         return;
     }
@@ -15509,9 +16541,20 @@ void UpdatePageUserListPosition(
     state->appliedPageShiftY = desiredShiftY;
     if (!std::isfinite(state->lastLoggedShiftY) ||
         std::fabs(state->lastLoggedShiftY - desiredShiftY) >= 0.5) {
-        ModLog(L"User list moved above the system button strip: bounds=(%.1f,%.1f..%.1f,%.1f) strip=(%.1f,%.1f..%.1f,%.1f) shiftY=%.1f targets=%u",
+        double envLeft = std::numeric_limits<double>::infinity();
+        double envTop = std::numeric_limits<double>::infinity();
+        double envRight = -std::numeric_limits<double>::infinity();
+        double envBottom = -std::numeric_limits<double>::infinity();
+        for (const auto& r : zoneRects) {
+            envLeft = std::min(envLeft, r.left);
+            envTop = std::min(envTop, r.top);
+            envRight = std::max(envRight, r.right);
+            envBottom = std::max(envBottom, r.bottom);
+        }
+        ModLog(L"User list moved above the system button strip: bounds=(%.1f,%.1f..%.1f,%.1f) strip=(%.1f,%.1f..%.1f,%.1f) zones=%u shiftY=%.1f targets=%u",
                groupLeft, originalGroupTop, groupRight, originalGroupBottom,
-               stripLeft, stripTop, stripRight, stripBottom, desiredShiftY,
+               envLeft, envTop, envRight, envBottom,
+               static_cast<unsigned>(zoneRects.size()), desiredShiftY,
                static_cast<unsigned>(state->targets.size()));
         state->lastLoggedShiftY = desiredShiftY;
     }
@@ -15548,6 +16591,9 @@ bool UpdateSystemProviderScreenPosition(
                     session->stripPosition.positionTranslation.X(0.0);
                     session->stripPosition.positionTranslation.Y(0.0);
                 }
+                if (session->stripPosition.splitSpanApplied) {
+                    RestoreSystemProviderPosition(owner, session->stripPosition);
+                }
                 const auto window = Window::Current();
                 const auto root = window
                     ? window.Content().try_as<FrameworkElement>()
@@ -15558,6 +16604,145 @@ bool UpdateSystemProviderScreenPosition(
             } catch (...) {
                 ModLog(L"System strip default position couldn't restore the native layout");
             }
+        }
+        return false;
+    }
+
+    if (IsSplitSystemStripPosition(position)) {
+        if (!owner ||
+            !LockScreen::IsSystemProviderVisibleInPageBranch(owner, false)) {
+            return false;
+        }
+        auto grid = session->grid.get();
+        auto layout = session->rowsLayout;
+        if (!grid || !layout || !layout->splitMode) {
+            return false;
+        }
+        if (!ApplySplitSystemProviderSpan(owner, session->stripPosition)) {
+            return false;
+        }
+        try {
+            const auto window = Window::Current();
+            const auto root = window
+                ? window.Content().try_as<FrameworkElement>()
+                : FrameworkElement{nullptr};
+            if (!root || root.ActualWidth() <= 0.0 ||
+                root.ActualHeight() <= 0.0) {
+                return false;
+            }
+            const auto p0 =
+                grid.TransformToVisual(root).TransformPoint({0.0f, 0.0f});
+            const auto p1 =
+                grid.TransformToVisual(root).TransformPoint({100.0f, 0.0f});
+            const double localScaleX =
+                (static_cast<double>(p1.X) - p0.X) / 100.0;
+            if (!std::isfinite(localScaleX) ||
+                std::fabs(localScaleX) < 0.0001) {
+                ModLog(L"Split system strip alignment has a degenerate XAML X axis (scaleX=%.4f)",
+                       localScaleX);
+                return false;
+            }
+            const double scaleAbs = std::fabs(localScaleX);
+            const auto& origMargin =
+                session->stripPosition.originalMarginValue;
+            const double fallbackInset =
+                std::max(origMargin.Left, origMargin.Right) * scaleAbs;
+            const double nativeInset =
+                std::isfinite(session->stripPosition.nativePageInset)
+                    ? session->stripPosition.nativePageInset
+                    : fallbackInset;
+
+            layout->splitPageWidth = root.ActualWidth();
+            layout->splitPageInset = std::max(0.0, nativeInset);
+            layout->splitGridOriginPageX = static_cast<double>(p0.X);
+            layout->splitLocalScaleX = localScaleX;
+
+            const bool changed = StripRows::Update(*layout);
+            if (changed) {
+                ModLog(L"Split bottom buttons laid out: rows=%u gap=%.0f DIP widestZone=%.0f of %.0f DIP",
+                       static_cast<unsigned>(layout->rowCount),
+                       layout->rowsGap, layout->widest, layout->available);
+            }
+
+            std::vector<PageRect> zoneRects(3);
+            std::vector<bool> hasZoneRect(3, false);
+            for (size_t g = 0; g < layout->groups.size(); ++g) {
+                const int z = std::clamp(layout->groups[g].zone, 0, 2);
+                for (const auto& element : layout->groups[g].elements) {
+                    if (!element ||
+                        !IsPositionElementVisibleInTree(element, root)) {
+                        continue;
+                    }
+                    winrt::Windows::Foundation::Rect bounds{};
+                    if (!GetPositionElementBounds(element, root, &bounds)) {
+                        continue;
+                    }
+                    const double bLeft = static_cast<double>(bounds.X);
+                    const double bTop = static_cast<double>(bounds.Y);
+                    const double bRight =
+                        bLeft + static_cast<double>(bounds.Width);
+                    const double bBottom =
+                        bTop + static_cast<double>(bounds.Height);
+                    if (!hasZoneRect[z]) {
+                        zoneRects[z] = {bLeft, bTop, bRight, bBottom};
+                        hasZoneRect[z] = true;
+                    } else {
+                        zoneRects[z].left =
+                            std::min(zoneRects[z].left, bLeft);
+                        zoneRects[z].top = std::min(zoneRects[z].top, bTop);
+                        zoneRects[z].right =
+                            std::max(zoneRects[z].right, bRight);
+                        zoneRects[z].bottom =
+                            std::max(zoneRects[z].bottom, bBottom);
+                    }
+                }
+            }
+            std::vector<PageRect> activeZoneRects;
+            for (int z = 0; z < 3; ++z) {
+                if (hasZoneRect[z]) {
+                    activeZoneRects.push_back(zoneRects[z]);
+                }
+            }
+            if (!activeZoneRects.empty()) {
+                UpdatePageUserListPosition(root, activeZoneRects);
+            } else {
+                RestorePageUserListPosition(root);
+            }
+
+            const bool logChanged =
+                changed ||
+                session->stripPosition.lastLoggedPosition != position ||
+                std::fabs(session->stripPosition.lastLoggedRootWidth -
+                          root.ActualWidth()) >= 0.5 ||
+                !std::isfinite(session->stripPosition.lastLoggedSplitInset) ||
+                std::fabs(session->stripPosition.lastLoggedSplitInset -
+                          nativeInset) >= 0.5;
+            if (logChanged) {
+                auto formatRect = [&](int z) -> std::wstring {
+                    if (!hasZoneRect[z]) return L"none";
+                    wchar_t buf[96];
+                    _snwprintf_s(buf, ARRAYSIZE(buf), _TRUNCATE,
+                                 L"%.1f..%.1f,%.1f..%.1f", zoneRects[z].left,
+                                 zoneRects[z].right, zoneRects[z].top,
+                                 zoneRects[z].bottom);
+                    return buf;
+                };
+                ModLog(L"Split system strip aligned to full XAML page: position=%s root=%.1fx%.1f inset=%.1f scaleX=%.3f left=(%s) center=(%s) right=(%s) rows=%u",
+                       SystemStripPositionName(position), root.ActualWidth(),
+                       root.ActualHeight(), nativeInset, localScaleX,
+                       formatRect(0).c_str(), formatRect(1).c_str(),
+                       formatRect(2).c_str(),
+                       static_cast<unsigned>(layout->rowCount));
+                session->stripPosition.lastLoggedPosition = position;
+                session->stripPosition.lastLoggedRootWidth = root.ActualWidth();
+                session->stripPosition.lastLoggedSplitInset = nativeInset;
+            }
+            return true;
+        } catch (const winrt::hresult_error& e) {
+            ModLog(L"Split system strip page alignment couldn't measure XAML geometry: 0x%08X %s",
+                   static_cast<unsigned>(e.code().value), e.message().c_str());
+        } catch (...) {
+            ModLog(L"Split system strip page alignment couldn't measure XAML geometry");
         }
         return false;
     }
@@ -15708,9 +16893,9 @@ bool UpdateSystemProviderScreenPosition(
 
         const double targetVisualLeft = visualLeft + screenOffset;
         const double targetVisualRight = visualRight + screenOffset;
-        UpdatePageUserListPosition(root, targetVisualLeft,
-                                   targetVisualRight,
-                                   visualTop, visualBottom);
+        UpdatePageUserListPosition(
+            root, {PageRect{targetVisualLeft, visualTop, targetVisualRight,
+                            visualBottom}});
 
         const bool logChanged =
             session->stripPosition.lastLoggedPosition != position ||
@@ -17439,6 +18624,11 @@ bool ReadStripForRearrange(Controls::UserControl const& owner,
         for (size_t i = 0; i < strip->buttons.size(); ++i) {
             strip->rowOf[i] = top - layout->shownRows[i];
         }
+        if (layout->splitMode &&
+            layout->shownZones.size() == strip->buttons.size()) {
+            strip->zoneOf = layout->shownZones;
+            strip->zoneTokens = session->zoneTokens;
+        }
     }
     return true;
 }
@@ -17459,6 +18649,16 @@ void ApplyRearrangedOrder(Controls::UserControl const& owner,
     ReinjectButtons(owner);
 }
 
+void ApplyRearrangedZoneOrder(Controls::UserControl const& owner,
+                              int zone,
+                              std::wstring const& order) {
+    const auto position =
+        g_systemStripPosition.load(std::memory_order_relaxed);
+    ArrangedOrder::SaveZone(zone, position, order);
+    ModLog(L"Bottom buttons rearranged in zone %d: %s", zone, order.c_str());
+    ReinjectButtons(owner);
+}
+
 void ResetRearrangedOrder(Controls::UserControl const& owner) {
     ArrangedOrder::Reset();
     ModLog(L"Bottom-right buttons: the order dragged on screen is reset; the Order setting applies");
@@ -17466,7 +18666,8 @@ void ResetRearrangedOrder(Controls::UserControl const& owner) {
 }
 
 bool HasRearrangedOrder() {
-    return !ArrangedOrder::Current().empty();
+    return ArrangedOrder::HasAny(
+        g_systemStripPosition.load(std::memory_order_relaxed));
 }
 
 namespace CustomScale {
@@ -17477,6 +18678,7 @@ Rearrange::Host RearrangeHost() {
     Rearrange::Host host;
     host.read = ReadStripForRearrange;
     host.apply = ApplyRearrangedOrder;
+    host.applyZone = ApplyRearrangedZoneOrder;
     host.reset = ResetRearrangedOrder;
     host.arranged = HasRearrangedOrder;
     host.pointerScale = CustomScale::PointerScale;
@@ -18556,8 +19758,23 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         TrackInjectionSession(session);
         const auto stripPosition =
             g_systemStripPosition.load(std::memory_order_relaxed);
+        const bool isSplitPosition =
+            IsSplitSystemStripPosition(stripPosition);
         try {
-            if (stripPosition != SystemStripPosition::Native) {
+            if (isSplitPosition) {
+                if (!ApplySplitSystemProviderSpan(
+                        userControl, session->stripPosition)) {
+                    RestoreSystemProviderPosition(
+                        userControl, session->stripPosition);
+                    ModLog(L"Split system strip alignment unavailable; retaining the native position");
+                } else {
+                    ModLog(L"System strip split layout armed for full page: position=%s nativeInset=%.1f",
+                           SystemStripPositionName(stripPosition),
+                           std::isfinite(session->stripPosition.nativePageInset)
+                               ? session->stripPosition.nativePageInset
+                               : -1.0);
+                }
+            } else if (stripPosition != SystemStripPosition::Native) {
                 // Start from the left edge of whatever Grid cell LogonUX gave
                 // this host. The layout callback then translates the rendered
                 // buttons against the full XAML page bounds; aligning only
@@ -18603,7 +19820,8 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
             try {
                 session->stripPosition.restore = true;
                 session->stripPosition.appliedAlignment =
-                    HorizontalAlignment::Left;
+                    isSplitPosition ? HorizontalAlignment::Stretch
+                                    : HorizontalAlignment::Left;
                 RestoreSystemProviderPosition(
                     userControl, session->stripPosition);
             } catch (...) {
@@ -18846,35 +20064,12 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
             allGroups.push_back(std::move(backGroup));
         }
 
-        // The order dragged on screen, while it was made from the Order
-        // setting as it is now; else the setting.
-        std::wstring orderText = ArrangedOrder::Current();
-        if (orderText.empty()) {
-            orderText = GetButtonOrderSetting();
-        } else {
-            ModLog(L"Button order dragged on screen: %s", orderText.c_str());
-        }
-        auto requestedOrder = ParseButtonOrderSetting(orderText);
-        // An order that was saved before the Back button existed doesn't name
-        // it. It belongs in front then.
-        if (showBack &&
-            std::find(requestedOrder.begin(), requestedOrder.end(), L"back") ==
-                requestedOrder.end()) {
-            requestedOrder.insert(requestedOrder.begin(), L"back");
-        }
-        std::vector<size_t> orderedIndices;
-
         auto findGroup = [&](const std::wstring& key) -> size_t {
             for (size_t i = 0; i < allGroups.size(); ++i) {
                 if (allGroups[i].key == key) return i;
             }
             return static_cast<size_t>(-1);
         };
-        auto alreadyOrdered = [&](size_t index) {
-            return std::find(orderedIndices.begin(), orderedIndices.end(), index) !=
-                   orderedIndices.end();
-        };
-
         std::vector<bool> groupEnabled(
             allGroups.size(), true);
         size_t enabledGroupCount = 0;
@@ -18918,55 +20113,242 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
                    group.key.c_str());
         }
 
-        // Where a row starts by hand ("/" in the order), as places in
-        // orderedIndices.
-        std::vector<size_t> rowBreaks;
-        for (const auto& key : requestedOrder) {
-            if (key == kRowBreak) {
-                if (!orderedIndices.empty() &&
-                    (rowBreaks.empty() ||
-                     rowBreaks.back() != orderedIndices.size())) {
-                    rowBreaks.push_back(orderedIndices.size());
-                }
-                continue;
-            }
-            const size_t index = findGroup(key);
-            if (index == static_cast<size_t>(-1)) {
-                if (key == L"ime" &&
-                    findGroup(L"input") != static_cast<size_t>(-1)) {
-                    ModLog(L"Standalone IME mode container isn't present on this LogonUI layout; current IME/input state is handled by InputSwitchUserControl, so the 'ime' order token is skipped");
-                } else {
-                    ModLog(L"Button-order token isn't present on this LogonUI instance: %s",
-                           key.c_str());
-                }
-                continue;
-            }
-            if (!groupEnabled[index]) {
-                continue;
-            }
-            if (!alreadyOrdered(index)) orderedIndices.push_back(index);
-        }
-
-        // A malformed/partial setting never hides a button. First honor the
-        // requested named order exactly; then append anything that wasn't
-        // explicitly named. Unknown native slots therefore can't jump ahead of
-        // the user's battery/volume/network ordering.
         static constexpr const wchar_t* kFallbackOrder[] = {
             L"back", L"battery", L"volume", L"clock", L"ime", L"input",
             L"network-signin", L"disconnect", L"network",
             L"accessibility", L"power"
         };
-        for (const wchar_t* key : kFallbackOrder) {
-            const size_t index = findGroup(key);
-            if (index != static_cast<size_t>(-1) &&
-                groupEnabled[index] &&
-                !alreadyOrdered(index)) {
-                orderedIndices.push_back(index);
+
+        std::vector<std::wstring> requestedOrder;
+        std::vector<size_t> orderedIndices;
+        std::vector<int> orderedZones;
+        std::vector<size_t> rowBreaks;
+        auto alreadyOrdered = [&](size_t index) {
+            return std::find(orderedIndices.begin(), orderedIndices.end(),
+                             index) != orderedIndices.end();
+        };
+
+        if (!isSplitPosition) {
+            // The order dragged on screen, while it was made from the Order
+            // setting as it is now; else the setting.
+            std::wstring orderText = ArrangedOrder::Current();
+            if (orderText.empty()) {
+                orderText = GetButtonOrderSetting();
+            } else {
+                ModLog(L"Button order dragged on screen: %s", orderText.c_str());
             }
-        }
-        for (size_t i = 0; i < allGroups.size(); ++i) {
-            if (groupEnabled[i] && !alreadyOrdered(i)) {
-                orderedIndices.push_back(i);
+            requestedOrder = ParseButtonOrderSetting(orderText);
+            // An order that was saved before the Back button existed doesn't
+            // name it. It belongs in front then.
+            if (showBack &&
+                std::find(requestedOrder.begin(), requestedOrder.end(),
+                          L"back") == requestedOrder.end()) {
+                requestedOrder.insert(requestedOrder.begin(), L"back");
+            }
+            for (const auto& key : requestedOrder) {
+                if (key == kRowBreak) {
+                    if (!orderedIndices.empty() &&
+                        (rowBreaks.empty() ||
+                         rowBreaks.back() != orderedIndices.size())) {
+                        rowBreaks.push_back(orderedIndices.size());
+                    }
+                    continue;
+                }
+                const size_t index = findGroup(key);
+                if (index == static_cast<size_t>(-1)) {
+                    if (key == L"ime" &&
+                        findGroup(L"input") != static_cast<size_t>(-1)) {
+                        ModLog(L"Standalone IME mode container isn't present on this LogonUI layout; current IME/input state is handled by InputSwitchUserControl, so the 'ime' order token is skipped");
+                    } else {
+                        ModLog(L"Button-order token isn't present on this LogonUI instance: %s",
+                               key.c_str());
+                    }
+                    continue;
+                }
+                if (!groupEnabled[index]) {
+                    continue;
+                }
+                if (!alreadyOrdered(index)) orderedIndices.push_back(index);
+            }
+
+            // A malformed/partial setting never hides a button. First honor
+            // the requested named order exactly; then append anything that
+            // wasn't explicitly named.
+            for (const wchar_t* key : kFallbackOrder) {
+                const size_t index = findGroup(key);
+                if (index != static_cast<size_t>(-1) &&
+                    groupEnabled[index] &&
+                    !alreadyOrdered(index)) {
+                    orderedIndices.push_back(index);
+                }
+            }
+            for (size_t i = 0; i < allGroups.size(); ++i) {
+                if (groupEnabled[i] && !alreadyOrdered(i)) {
+                    orderedIndices.push_back(i);
+                }
+            }
+            orderedZones.assign(orderedIndices.size(), 2);
+            session->zoneTokens.clear();
+        } else {
+            std::wstring leftText =
+                ArrangedOrder::CurrentZone(0, stripPosition);
+            if (leftText.empty()) {
+                leftText =
+                    stripPosition == SystemStripPosition::Windows81
+                        ? L"accessibility,network-signin,disconnect"
+                        : GetLeftButtonsSetting();
+            } else {
+                ModLog(L"Left-zone button order dragged on screen: %s",
+                       leftText.c_str());
+            }
+            std::wstring centerText;
+            if (stripPosition == SystemStripPosition::Split) {
+                centerText = ArrangedOrder::CurrentZone(1, stripPosition);
+                if (centerText.empty()) {
+                    centerText = GetCenterButtonsSetting();
+                } else {
+                    ModLog(L"Centre-zone button order dragged on screen: %s",
+                           centerText.c_str());
+                }
+            }
+            std::wstring rightText =
+                ArrangedOrder::CurrentZone(2, stripPosition);
+            if (rightText.empty()) {
+                rightText = GetButtonOrderSetting();
+            } else {
+                ModLog(L"Right-zone button order dragged on screen: %s",
+                       rightText.c_str());
+            }
+
+            auto leftTokens = ParseButtonOrderSetting(leftText);
+            auto centerTokens = ParseButtonOrderSetting(centerText);
+            auto rightTokens = ParseButtonOrderSetting(rightText);
+
+            auto hasToken = [](std::vector<std::wstring> const& list,
+                               PCWSTR needle) {
+                return std::find(list.begin(), list.end(), needle) !=
+                       list.end();
+            };
+            if (showBack && !hasToken(leftTokens, L"back") &&
+                !hasToken(centerTokens, L"back") &&
+                !hasToken(rightTokens, L"back")) {
+                rightTokens.insert(rightTokens.begin(), L"back");
+            }
+
+            std::vector<std::wstring> earlierClaimedKeys;
+            auto isClaimedEarlier = [&](std::wstring const& key) {
+                return std::find(earlierClaimedKeys.begin(),
+                                 earlierClaimedKeys.end(),
+                                 key) != earlierClaimedKeys.end();
+            };
+            session->zoneTokens.assign(3, {});
+
+            auto appendZone = [&](int zone,
+                                  std::vector<std::wstring> const& tokens,
+                                  bool includeFallback) {
+                std::vector<std::wstring> zoneKeysThisPass;
+                auto& filtered = session->zoneTokens[static_cast<size_t>(zone)];
+                bool addedVisibleInZone = false;
+                bool pendingBreakInZone = false;
+                bool pendingFilteredBreak = false;
+
+                for (const auto& key : tokens) {
+                    if (key == kRowBreak) {
+                        if (addedVisibleInZone) {
+                            pendingBreakInZone = true;
+                        }
+                        if (!filtered.empty() && filtered.back() != kRowBreak) {
+                            pendingFilteredBreak = true;
+                        }
+                        continue;
+                    }
+                    if (isClaimedEarlier(key)) {
+                        continue;
+                    }
+                    if (std::find(zoneKeysThisPass.begin(),
+                                  zoneKeysThisPass.end(),
+                                  key) == zoneKeysThisPass.end()) {
+                        zoneKeysThisPass.push_back(key);
+                        if (pendingFilteredBreak && !filtered.empty() &&
+                            filtered.back() != kRowBreak) {
+                            filtered.push_back(kRowBreak);
+                        }
+                        pendingFilteredBreak = false;
+                        filtered.push_back(key);
+                    }
+                    const size_t index = findGroup(key);
+                    if (index == static_cast<size_t>(-1)) {
+                        if (key == L"ime" &&
+                            findGroup(L"input") != static_cast<size_t>(-1)) {
+                            ModLog(L"Standalone IME mode container isn't present on this LogonUI layout; current IME/input state is handled by InputSwitchUserControl, so the 'ime' order token is skipped");
+                        } else {
+                            ModLog(L"Button-order token isn't present on this LogonUI instance: %s",
+                                   key.c_str());
+                        }
+                        continue;
+                    }
+                    if (!groupEnabled[index] || alreadyOrdered(index)) {
+                        continue;
+                    }
+                    if (pendingBreakInZone) {
+                        rowBreaks.push_back(orderedIndices.size());
+                        pendingBreakInZone = false;
+                    }
+                    orderedIndices.push_back(index);
+                    orderedZones.push_back(zone);
+                    addedVisibleInZone = true;
+                }
+
+                if (includeFallback) {
+                    auto appendMissingRightGroup = [&](size_t index) {
+                        if (pendingBreakInZone) {
+                            rowBreaks.push_back(orderedIndices.size());
+                            pendingBreakInZone = false;
+                        }
+                        orderedIndices.push_back(index);
+                        orderedZones.push_back(zone);
+                        addedVisibleInZone = true;
+                        const auto& k = allGroups[index].key;
+                        if (!isClaimedEarlier(k) &&
+                            std::find(filtered.begin(), filtered.end(), k) ==
+                                filtered.end()) {
+                            filtered.push_back(k);
+                        }
+                    };
+                    for (const wchar_t* key : kFallbackOrder) {
+                        const size_t index = findGroup(key);
+                        if (index != static_cast<size_t>(-1) &&
+                            groupEnabled[index] && !alreadyOrdered(index)) {
+                            appendMissingRightGroup(index);
+                        }
+                    }
+                    for (size_t i = 0; i < allGroups.size(); ++i) {
+                        if (groupEnabled[i] && !alreadyOrdered(i)) {
+                            appendMissingRightGroup(i);
+                        }
+                    }
+                }
+
+                for (const auto& k : zoneKeysThisPass) {
+                    if (!isClaimedEarlier(k)) {
+                        earlierClaimedKeys.push_back(k);
+                    }
+                }
+            };
+
+            appendZone(0, leftTokens, false);
+            appendZone(1, centerTokens, false);
+            appendZone(2, rightTokens, true);
+            for (int z = 0; z < 3; ++z) {
+                const auto& zt = session->zoneTokens[static_cast<size_t>(z)];
+                if (!zt.empty()) {
+                    if (!requestedOrder.empty() &&
+                        requestedOrder.back() != kRowBreak) {
+                        requestedOrder.push_back(kRowBreak);
+                    }
+                    requestedOrder.insert(requestedOrder.end(), zt.begin(),
+                                          zt.end());
+                }
             }
         }
 
@@ -19102,6 +20484,37 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
             rowsLayout->firstColumn = firstSystemColumn;
             rowsLayout->wrap = g_wrapButtons.load(std::memory_order_relaxed);
             rowsLayout->breaks = rowBreaks;
+            rowsLayout->splitMode = isSplitPosition;
+            if (isSplitPosition) {
+                rowsLayout->computeSplitBudgets =
+                    [](double pageWidth, double inset, double zoneGap,
+                       double leftNatural, double centerNatural,
+                       double rightNatural, double* leftOut,
+                       double* centerOut, double* rightOut) -> bool {
+                    SplitZoneBudgets budgets{};
+                    if (!ComputeSplitZoneBudgets(
+                            pageWidth, inset, zoneGap, leftNatural,
+                            centerNatural, rightNatural, &budgets)) {
+                        return false;
+                    }
+                    *leftOut = budgets.leftAvailable;
+                    *centerOut = budgets.centerAvailable;
+                    *rightOut = budgets.rightAvailable;
+                    return true;
+                };
+                rowsLayout->computeZoneRowStart =
+                    [](int zone, double pageWidth, double inset,
+                       double rowVisualWidth, double leadingMargin,
+                       double* startPageX) -> bool {
+                    const auto z =
+                        zone == 0 ? SystemButtonZone::Left
+                        : zone == 1 ? SystemButtonZone::Center
+                                    : SystemButtonZone::Right;
+                    return ComputeZoneRowStartPageX(
+                        z, pageWidth, inset, rowVisualWidth, leadingMargin,
+                        startPageX);
+                };
+            }
             if (stripPosition == SystemStripPosition::Left) {
                 rowsLayout->hasRowAlignment = true;
                 rowsLayout->rowAlignment = HorizontalAlignment::Left;
@@ -19121,6 +20534,9 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
                                   : static_cast<double>(rowSpacing);
             for (size_t slot = 0; slot < orderedIndices.size(); ++slot) {
                 StripRows::Group rowGroup;
+                rowGroup.zone = isSplitPosition && slot < orderedZones.size()
+                                    ? orderedZones[slot]
+                                    : 2;
                 for (const auto& element :
                      allGroups[orderedIndices[slot]].elements) {
                     if (element) {
@@ -19132,6 +20548,9 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
             if (!rowBreaks.empty() || rowsLayout->wrap ||
                 stripPosition != SystemStripPosition::Native) {
                 session->rowsLayout = rowsLayout;
+                if (isSplitPosition) {
+                    UpdateSystemProviderScreenPosition(session);
+                }
                 // Weak: the layout holds the Grid, which holds this handler.
                 std::weak_ptr<StripRows::Layout> weakLayout = rowsLayout;
                 std::weak_ptr<InjectionSession> weakSession = session;
@@ -19142,6 +20561,12 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
                         }
                         const auto layout = weakLayout.lock();
                         if (!layout) {
+                            return;
+                        }
+                        if (layout->splitMode) {
+                            if (const auto session = weakSession.lock()) {
+                                UpdateSystemProviderScreenPosition(session);
+                            }
                             return;
                         }
                         try {
