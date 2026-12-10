@@ -26,6 +26,9 @@ namespace StatusScreen {
 namespace Biometrics {
 #include "logonui-biometrics-logic-excerpt.inc"
 }
+namespace XamlStyler {
+#include "logonui-xamlstyler-logic-excerpt.inc"
+}
 namespace LogonResolve {
 #include "logonui-logonresolve-excerpt.inc"
 }
@@ -193,6 +196,9 @@ void WaitForCalls() {}
 namespace Biometrics {
 void Init() {}
 void WaitForCalls() {}
+}
+namespace XamlStyler {
+void LoadSettings() {}
 }
 namespace Screenshots {
 std::atomic<bool> g_enabled{false};
@@ -709,6 +715,220 @@ void run() {
 }
 }
 
+namespace XamlStylerTest {
+void run() {
+    using namespace XamlStyler;
+    unsigned checks = 0;
+    auto check = [&](bool cond, const char* msg) {
+        ++checks;
+        if (!cond) throw std::runtime_error(msg);
+    };
+
+    const auto constants = ParseStyleConstants({
+        L"",
+        L"// comment line",
+        L"Accent = #FF112233",
+        L"123bad = nope",
+        L"=missingName",
+        L"noEqualsHere",
+        L" _pad_1 = 4,8 ",
+        L"Accent = #FF445566",
+    });
+    check(constants.size() == 2 && constants[0].name == L"Accent" &&
+              constants[0].value == L"#FF445566" &&
+              constants[1].name == L"_pad_1" && constants[1].value == L"4,8",
+          "ParseStyleConstants");
+    check(ExpandStyleConstants(L"Color=$Accent Margin=$_pad_1 Missing=$Nope",
+                               constants) ==
+              L"Color=#FF445566 Margin=4,8 Missing=$Nope",
+          "ExpandStyleConstants");
+    check(ExpandStyleConstants(L"$_pad_1/$_pad_10", constants) ==
+              L"4,8/$_pad_10",
+          "ExpandStyleConstants identifier boundary");
+
+    const auto targets = SplitTargets(
+        L"Border#Foo[Margin=4,8,4,8], TextBlock#Bar");
+    check(targets.size() == 2 &&
+              targets[0] == L"Border#Foo[Margin=4,8,4,8]" &&
+              targets[1] == L"TextBlock#Bar",
+          "SplitTargets preserves bracketed commas");
+    check(SplitTargets(L"// commented out").empty(), "SplitTargets comments");
+
+    ParsedTarget pt;
+    check(ParseSingleTarget(
+              L"Windows.UI.Xaml.Controls.Button#Submit[2][Tag=Primary]@CommonStates",
+              &pt) &&
+              pt.segments.size() == 1 &&
+              pt.segments[0].className == L"Windows.UI.Xaml.Controls.Button" &&
+              pt.segments[0].elementName == L"Submit" &&
+              pt.segments[0].childIndex == 2 &&
+              pt.segments[0].predicates.size() == 1 &&
+              pt.segments[0].predicates[0].property == L"Tag" &&
+              pt.segments[0].predicates[0].value == L"Primary" &&
+              pt.segments[0].visualStateGroup == L"CommonStates" &&
+              pt.visualStateSegmentIndex == 0,
+          "ParseSingleTarget full segment");
+
+    check(ParseSingleTarget(L"[Padding=4,8]@StateGrp", &pt) &&
+              pt.segments.size() == 1 && pt.segments[0].className.empty() &&
+              pt.segments[0].predicates.size() == 1 &&
+              pt.segments[0].predicates[0].value == L"4,8" &&
+              pt.segments[0].visualStateGroup == L"StateGrp",
+          "ParseSingleTarget bracket predicates before @group");
+
+    check(ParseSingleTarget(L":root > Grid > * > TextBlock#Title", &pt) &&
+              pt.segments.size() == 4 && pt.segments[0].isRoot &&
+              pt.segments[1].className == L"Grid" &&
+              pt.segments[2].isAnyAncestor &&
+              pt.segments[3].className == L"TextBlock" &&
+              pt.segments[3].elementName == L"Title",
+          "ParseSingleTarget root + combinators");
+
+    for (const wchar_t* bad :
+         {L"", L"// note", L":root", L":root > *", L"* > Button", L"Grid > *",
+          L"Grid > * > * > Button", L"Button#A#B", L"Button@G1@G2",
+          L"Button[0][1]", L"Button[-1]", L"Button[Unclosed", L"Button[]",
+          L"Button[=val]"}) {
+        check(!ParseSingleTarget(bad, &pt), "ParseSingleTarget rejects invalid");
+    }
+
+    check(ClassNameMatches(L"Windows.UI.Xaml.Controls.Button", L"Button"),
+          "ClassNameMatches short name");
+    check(ClassNameMatches(L"Windows.UI.Xaml.Controls.Button", L"*"),
+          "ClassNameMatches wildcard");
+    check(ClassNameMatches(L"Windows.UI.Xaml.Controls.Button",
+                           L"Windows.UI.Xaml.Controls.Button"),
+          "ClassNameMatches qualified");
+    check(!ClassNameMatches(L"Windows.UI.Xaml.Controls.Button",
+                            L"LogonUX.Button"),
+          "ClassNameMatches rejects wrong namespace");
+    check(!ClassNameMatches(L"Windows.UI.Xaml.Controls.Button", L"TextBlock"),
+          "ClassNameMatches rejects mismatch");
+
+    const wchar_t* chainClasses[] = {
+        L"Windows.UI.Xaml.Controls.Button",
+        L"Windows.UI.Xaml.Controls.Grid",
+        L"LogonUX.OuterBorder",
+        L"Windows.UI.Xaml.Controls.Frame",
+    };
+    auto matchSeg = [&](const TargetSegment& seg, size_t idx) -> bool {
+        if (!seg.className.empty() &&
+            !ClassNameMatches(chainClasses[idx], seg.className)) {
+            return false;
+        }
+        return true;
+    };
+    int vsIdx = -1;
+    check(ParseSingleTarget(L":root > Frame > OuterBorder > Grid > Button", &pt) &&
+              MatchTargetChain(pt, 4, matchSeg, &vsIdx) && vsIdx == -1,
+          "MatchTargetChain :root full chain");
+    check(ParseSingleTarget(L":root > OuterBorder > Grid > Button", &pt) &&
+              !MatchTargetChain(pt, 4, matchSeg, &vsIdx),
+          "MatchTargetChain :root anchored");
+    check(ParseSingleTarget(L"Frame > * > Button", &pt) &&
+              MatchTargetChain(pt, 4, matchSeg, &vsIdx),
+          "MatchTargetChain * ancestor");
+    check(ParseSingleTarget(L"OuterBorder@CommonStates > Grid > Button", &pt) &&
+              MatchTargetChain(pt, 4, matchSeg, &vsIdx) && vsIdx == 2,
+          "MatchTargetChain returns visualStateChainIndex");
+    check(ParseSingleTarget(L"TextBlock > * > Button", &pt) &&
+              !MatchTargetChain(pt, 4, matchSeg, &vsIdx),
+          "MatchTargetChain rejects missing ancestor");
+
+    StyleRule sr;
+    check(ParseStyleRule(L"Background := <SolidColorBrush Color=\"$Accent\"/>",
+                         constants, &sr) &&
+              sr.property == L"Background" && sr.isXaml && !sr.isClear &&
+              sr.visualState.empty() &&
+              sr.value == L"<SolidColorBrush Color=\"#FF445566\"/>",
+          "ParseStyleRule XAML + constant");
+    check(ParseStyleRule(L"Opacity@PointerOver = 0.8", constants, &sr) &&
+              sr.property == L"Opacity" && sr.visualState == L"PointerOver" &&
+              sr.value == L"0.8" && !sr.isXaml && !sr.isClear,
+          "ParseStyleRule @VisualState");
+    check(ParseStyleRule(L"CornerRadius :=", constants, &sr) &&
+              sr.property == L"CornerRadius" && sr.isXaml && sr.isClear &&
+              sr.value.empty(),
+          "ParseStyleRule := clear");
+    check(!ParseStyleRule(L"// Opacity = 0.5", constants, &sr) &&
+              !ParseStyleRule(L"= 1", constants, &sr) &&
+              !ParseStyleRule(L"Prop@", constants, &sr),
+          "ParseStyleRule rejects comments/invalid");
+
+    ResourceRule rr;
+    check(ParseResourceRule(L"SystemAccentColor@dark = $Accent", constants,
+                            &rr) &&
+              rr.key == L"SystemAccentColor" && rr.theme == L"Dark" &&
+              rr.value == L"#FF445566" && !rr.isXaml && !rr.isClear,
+          "ParseResourceRule @theme normalization");
+    check(ParseResourceRule(L"OldKey :=", constants, &rr) &&
+              rr.key == L"OldKey" && rr.isXaml && rr.isClear,
+          "ParseResourceRule := clear");
+    check(!ParseResourceRule(L"Key@BadTheme = 1", constants, &rr),
+          "ParseResourceRule rejects unknown theme");
+
+    check(NormalizeNumericEnumValue(L"Visibility", L"1") == L"Collapsed",
+          "NormalizeNumericEnumValue Visibility");
+    check(NormalizeNumericEnumValue(L"Grid.Visibility", L"0") == L"Visible",
+          "NormalizeNumericEnumValue qualified prop");
+    check(NormalizeNumericEnumValue(L"HorizontalAlignment", L"1") == L"Center",
+          "NormalizeNumericEnumValue HorizontalAlignment");
+    check(NormalizeNumericEnumValue(L"VerticalAlignment", L"3") == L"Stretch",
+          "NormalizeNumericEnumValue VerticalAlignment");
+    check(NormalizeNumericEnumValue(L"Orientation", L"1") == L"Horizontal",
+          "NormalizeNumericEnumValue Orientation");
+    check(NormalizeNumericEnumValue(L"TextAlignment", L"2") == L"Right",
+          "NormalizeNumericEnumValue TextAlignment");
+    check(NormalizeNumericEnumValue(L"TextWrapping", L"3") ==
+              L"WrapWholeWords",
+          "NormalizeNumericEnumValue TextWrapping");
+    check(NormalizeNumericEnumValue(L"Opacity", L"0") == L"0",
+          "NormalizeNumericEnumValue leaves non-enums alone");
+
+    const std::wstring attrStyle = BuildSetterStyleXaml(
+        L"Button", L"", L"Tag", L"\"A\"&<B>", false);
+    check(attrStyle.find(L"Value=\"&quot;A&quot;&amp;&lt;B&gt;\"") !=
+              std::wstring::npos,
+          "BuildSetterStyleXaml escapes XML attr");
+    const std::wstring elemStyle = BuildSetterStyleXaml(
+        L"t:Custom", L"xmlns:t=\"using:LogonUX\"", L"Background",
+        L"<SolidColorBrush Color=\"#FF112233\"/>", true);
+    check(elemStyle.find(L"xmlns:t=\"using:LogonUX\" TargetType=\"t:Custom\"") !=
+                  std::wstring::npos &&
+              elemStyle.find(L"<Setter.Value><SolidColorBrush") !=
+                  std::wstring::npos,
+          "BuildSetterStyleXaml element XAML + extra xmlns");
+    check(BuildResourceDictionaryXaml(
+              L"Accent", L"<SolidColorBrush Color=\"#FF112233\"/>")
+                  .find(L"<SolidColorBrush x:Key=\"Accent\" Color=\"#FF112233\"/>") !=
+              std::wstring::npos,
+          "BuildResourceDictionaryXaml injects x:Key");
+    check(BuildResourceDictionaryXaml(L"Accent", L"not xml").empty(),
+          "BuildResourceDictionaryXaml rejects non-element");
+
+    const Config disabled = CompileConfig(
+        false, false, {L"A=1"}, {{L"Button", {L"Opacity=0.5"}}}, {L"R=1"});
+    check(!disabled.enabled && disabled.controlStyles.empty() &&
+              disabled.resourceVariables.empty(),
+          "CompileConfig disabled returns empty");
+    const Config dumpOnly = CompileConfig(false, true, {}, {}, {});
+    check(!dumpOnly.enabled && dumpOnly.dumpVisualTree,
+          "CompileConfig dumpVisualTree only");
+    const Config enabledCfg = CompileConfig(
+        true, false, {L"Pad=8"},
+        {{L"Button#Ok, TextBlock#Msg", {L"// skip", L"Margin=$Pad"}}},
+        {L"TestBrush=#FF000000"});
+    check(enabledCfg.enabled && enabledCfg.controlStyles.size() == 1 &&
+              enabledCfg.controlStyles[0].targets.size() == 2 &&
+              enabledCfg.controlStyles[0].rules.size() == 1 &&
+              enabledCfg.controlStyles[0].rules[0].value == L"8" &&
+              enabledCfg.resourceVariables.size() == 1,
+          "CompileConfig enabled populates parsed targets/rules/resources");
+
+    std::printf("XamlStyler logic: %u checks passed.\n", checks);
+}
+}
+
 static void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
@@ -845,6 +1065,7 @@ int wmain(int argc, wchar_t** argv) {
         SystemStripPositionTest::run();
         StatusScreenTest::run();
         BiometricsTest::run();
+        XamlStylerTest::run();
         if (argc == 2 && wcscmp(argv[1], L"--rollback-only") == 0) {
             std::printf("Resolver tests skipped by request; lifecycle rollback suite completed.\n");
             return 0;

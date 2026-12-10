@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.29
+// @version         0.8.30
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -87,6 +87,9 @@ with the other PC's name under their names, as older Windows did.
   for the list on portrait screens and experiments.
 - **Custom scale**: LogonUI at a scale of its own, with clicks corrected (the
   LogonUI Custom Scale mod, merged in).
+- **XAML styler**: general-purpose target/property/visual-state/resource styler
+  for LogonUI's XAML visual tree and open popups, plus an optional log dump of
+  live element names and visual state groups.
 - **Screenshots**: Print Screen saves the screen as a PNG file.
 
 Diagnostics log what the mod finds, also to a file, which helps because
@@ -385,6 +388,43 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   nothing to fix (150 or 300 ms instead of 75 ms). The safety refresh adds a
   timer to Windows' session events.
 
+**XAML styler**
+
+- Target selectors match elements in LogonUI's visual tree and open popups:
+  - `Class` or `Class#Name` (short name like `Grid`, `Button#PowerOptions`, or
+    full WinRT name like `LogonUX.UsersListView#UsersList`).
+  - `[index]` for child position in its parent (0-based, e.g.
+    `Button#PowerOptions[6]`), and `[Property=Value]` for property predicates
+    (e.g. `TextBlock[Text=Sign in]`).
+  - `Parent > Child` for direct parent, `Parent > * > Child` for any ancestor,
+    and `:root > Child` for the root element of a visual tree.
+  - `@VisualStateGroup` on any target segment (once per target) to match state
+    rules (`Property@StateName=Value`).
+  - Multiple targets may be comma-separated (commas inside `[...]` are kept
+    with the property value); targets or rules starting with `//` are ignored.
+- Style rules use `Property=Value`, `Property:=<XamlObject/>`, `Property:=` (to
+  clear the local value), or `Property@VisualState=Value`. Numeric Windhawk
+  enum shortcuts such as `Visibility=1` (`Collapsed`), `HorizontalAlignment=0..3`,
+  `VerticalAlignment=0..3`, `FlowDirection=1`, `Orientation=1`, `Stretch=0..3`,
+  `TextAlignment=0..3`, and `TextWrapping=1..3` are converted automatically.
+  `$Name` expands style constants defined under Style constants (e.g.
+  `accent=#FF0078D7`). Standard UWP XAML objects such as `<SolidColorBrush>`,
+  `<AcrylicBrush>`, and `<TranslateTransform>` work in `:=` rules and resources.
+- Resource variables override entries in `Application.Resources` (using
+  `Key=Value`, `Key:=<Xaml/>`, or `Key:=` to remove) or in `ThemeDictionaries`
+  via `Key@Dark=...`, `Key@Light=...`, `Key@Default=...`, or `Key@HighContrast=...`.
+- Common LogonUX element names: `UserControlPageRoot`, `LockLogonImageGrid`,
+  `ImageMask`, `LogonBackgroundBackdrop`,
+  `RequestCredentialUserControlGridLandscape`,
+  `RequestCredentialUserControlGridPortrait`,
+  `SelectedUserOrV1OrPLAPContentGridLandscape`, `PowerOptions`,
+  `ImeModeIndicatorUserControl`, `InputSwitchUserControl`, `StatusMessage`,
+  `LogonUX.UsersListView`, and `LogonUX.SystemProviderUserControl`. Enable
+  "Dump LogonUI XAML tree to the log file" once with logging on to inspect the
+  live tree and `VisualStateGroups` on your Windows build. Every modified
+  property, resource and visual-state callback is restored on mod unload or
+  settings reload.
+
 **Custom scale, Screenshots, Diagnostics**
 
 - Custom scale below Windows' own scale needs two-way click correction,
@@ -471,6 +511,13 @@ it doesn't require mounted F:/E:/K: drives.
 
 ## Recent changes
 
+- 0.8.30: adds the general-purpose LogonUI XAML styler (`styler` settings group,
+  off by default): control selectors (`Class#Name`, `[index]`, `[Property=Value]`,
+  `>`, `> * >`, `:root >`, `@VisualStateGroup`, comma targets, `//` comments),
+  property/XAML/clear/`@VisualState` rules, numeric enum shortcuts, style
+  constants (`$Name`), theme-aware resource variables (`@Dark`/`@Light`), and
+  one-shot XAML visual tree dump with clean unload restoration across
+  `LogonUI.exe` pages and popups.
 - 0.8.29: adds parallel biometrics controls for Windows 11 26H2+
   (`signIn.parallelBiometrics` for `Feature_HelloParallelAuth` and
   `signIn.tieredModalityUx` for `Feature_TieredModalityUx` via an early-latched
@@ -1525,6 +1572,44 @@ the mod's source in LogonUITweaksResources.
       Removes rounded corners on sign-in fields, buttons and panels while keeping
       circular account pictures intact (not Windows 11 default).
   $name: Status screens & sign-in style
+- styler:
+  - enabled: false
+    $name: Enable XAML styler
+    $description: >-
+      Applies custom XAML control styles and resource overrides to LogonUI's
+      visual tree. Off leaves LogonUI's XAML untouched.
+  - controlStyles:
+    - - target: ""
+        $name: Target
+        $description: >-
+          Selector such as Grid#LogonBackgroundBackdrop, Button#PowerOptions, or
+          Parent > * > TextBlock[Text=Sign in]. Supports #Name, [index],
+          [Property=Value], >, > * >, :root >, @VisualStateGroup, commas, and //
+          comments.
+      - styles: [""]
+        $name: Styles
+        $description: >-
+          Rules such as CornerRadius=0, Opacity=0.8, Visibility=Collapsed,
+          Background:=<SolidColorBrush Color="#80000000"/>, Background:=
+          (clear), or Background@PointerOver=#40FFFFFF.
+    $name: Control styles
+  - styleConstants: [""]
+    $name: Style constants
+    $description: >-
+      Constants written as Name=Value (referenced as $Name in Styles and Resource
+      variables), e.g. accent=#FF0078D7.
+  - resourceVariables: [""]
+    $name: Resource variables
+    $description: >-
+      Overrides Application.Resources entries as Key=Value, Key:=<Xaml/>,
+      Key:= (remove), or Key@Dark=Value / Key@Light=Value for ThemeDictionaries.
+  - dumpVisualTree: false
+    $name: Dump LogonUI XAML tree to the log file
+    $description: >-
+      Logs element class names, #Names, child indices and VisualStateGroups
+      once per loaded LogonUI page (needs Log to Windhawk or Log to a file) so
+      you can write selectors without UWPSpy.
+  $name: XAML styler (not Windows behaviour)
 */
 // ==/WindhawkModSettings==
 
@@ -1587,6 +1672,8 @@ the mod's source in LogonUITweaksResources.
 #include <new>
 #include <span>
 #include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #undef GetCurrentTime
@@ -1788,6 +1875,15 @@ void Init();
 bool WantsLogonFunctions();
 void HookDefaultSelector(void* target);
 void WaitForCalls();
+}
+
+namespace XamlStyler {
+void LoadSettings();
+bool WantsLogonFunctions();
+bool WantsPageHook();
+void AttachFromVisualTree(DependencyObject const& root);
+void CleanupOnUiThread();
+std::vector<DWORD> SnapshotThreads();
 }
 
 void RememberXamlThread(DWORD threadId, bool hostsSystemProvider) {
@@ -19053,6 +19149,7 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         TouchKeyboard::AttachToPage(userControl);
         StatusScreen::NotifyCredentialPageLoaded();
         StatusScreen::AttachFromVisualTree(userControl);
+        XamlStyler::AttachFromVisualTree(userControl);
 
         auto root = userControl.Content().try_as<FrameworkElement>();
         if (!root) {
@@ -21612,6 +21709,7 @@ void HotCleanupOnUiThread() {
     SwitchUser::CleanupOnUiThread();
     TouchKeyboard::CleanupOnUiThread();
     StatusScreen::CleanupOnUiThread();
+    XamlStyler::CleanupOnUiThread();
     // The user list's own rendezvous (UserStatus::BeforeUninit) gives up
     // after 1.2 s, and a LogonUI UI thread can be busy for longer (binding a
     // Remote Audio endpoint took 8 s); its XAML callbacks then outlived the
@@ -21781,6 +21879,9 @@ std::vector<HotCleanupTarget> CollectHotCleanupTargets() {
         AddHotCleanupTarget(&targets, threadId, nullptr, true);
     }
     for (DWORD threadId : StatusScreen::SnapshotThreads()) {
+        AddHotCleanupTarget(&targets, threadId, nullptr, true);
+    }
+    for (DWORD threadId : XamlStyler::SnapshotThreads()) {
         AddHotCleanupTarget(&targets, threadId, nullptr, true);
     }
     for (DWORD threadId : Rearrange::SnapshotThreads()) {
@@ -38798,7 +38899,12 @@ void __cdecl DisplayMessageInit_Hook(void* pThis) {
         winrt::Windows::Foundation::IUnknown unknown;
         winrt::copy_from_abi(unknown, pThis);
         if (const auto control = unknown.try_as<Controls::UserControl>()) {
-            TrackStatusControl(control, true);
+            if (g_settings.spinnerLayout != SpinnerLayout::kWindows ||
+                g_settings.spinnerStyle != SpinnerStyle::kWindows ||
+                g_settings.sharpCorners) {
+                TrackStatusControl(control, true);
+            }
+            XamlStyler::AttachFromVisualTree(control);
         }
     } catch (...) {
     }
@@ -38814,7 +38920,12 @@ void __cdecl CredDisplayMessageInit_Hook(void* pThis) {
         winrt::Windows::Foundation::IUnknown unknown;
         winrt::copy_from_abi(unknown, pThis);
         if (const auto control = unknown.try_as<Controls::UserControl>()) {
-            TrackStatusControl(control, false);
+            if (g_settings.spinnerLayout != SpinnerLayout::kWindows ||
+                g_settings.spinnerStyle != SpinnerStyle::kWindows ||
+                g_settings.sharpCorners) {
+                TrackStatusControl(control, false);
+            }
+            XamlStyler::AttachFromVisualTree(control);
         }
     } catch (...) {
     }
@@ -38830,7 +38941,11 @@ void __cdecl FrameInit_Hook(void* pThis) {
         winrt::Windows::Foundation::IUnknown unknown;
         winrt::copy_from_abi(unknown, pThis);
         if (const auto frame = unknown.try_as<Controls::Page>()) {
-            TrackFrame(frame);
+            if (g_settings.background != BackgroundMode::kWindows ||
+                g_settings.sharpCorners) {
+                TrackFrame(frame);
+            }
+            XamlStyler::AttachFromVisualTree(frame);
         }
     } catch (...) {
     }
@@ -38880,19 +38995,27 @@ void Hook(void* displayLogonStatus,
         }
     }
 
+    bool frameHooked = false;
+    const auto hookFrame = [&]() {
+        if (!frameHooked && frameInit) {
+            frameHooked = true;
+            install(frameInit, reinterpret_cast<void*>(FrameInit_Hook),
+                    reinterpret_cast<void**>(&g_FrameInit_Original),
+                    L"Frame::InitializeComponent");
+        }
+    };
     if (g_settings.background != BackgroundMode::kWindows) {
         install(backgroundColorSet,
                 reinterpret_cast<void*>(BackgroundColorSet_Hook),
                 reinterpret_cast<void**>(&g_BackgroundColorSet_Original),
                 L"UserThemeViewModel::BackgroundColor::set");
-        install(frameInit, reinterpret_cast<void*>(FrameInit_Hook),
-                reinterpret_cast<void**>(&g_FrameInit_Original),
-                L"Frame::InitializeComponent");
+        hookFrame();
     }
 
+    const bool stylerWantsStatusHooks = XamlStyler::WantsLogonFunctions();
     if (g_settings.spinnerLayout != SpinnerLayout::kWindows ||
         g_settings.spinnerStyle != SpinnerStyle::kWindows ||
-        g_settings.sharpCorners) {
+        g_settings.sharpCorners || stylerWantsStatusHooks) {
         install(displayMessageInit,
                 reinterpret_cast<void*>(DisplayMessageInit_Hook),
                 reinterpret_cast<void**>(&g_DisplayMessageInit_Original),
@@ -38901,11 +39024,8 @@ void Hook(void* displayLogonStatus,
                 reinterpret_cast<void*>(CredDisplayMessageInit_Hook),
                 reinterpret_cast<void**>(&g_CredDisplayMessageInit_Original),
                 L"CredentialDisplayMessageUserControl::InitializeComponent");
-        if (g_settings.sharpCorners &&
-            g_settings.background == BackgroundMode::kWindows) {
-            install(frameInit, reinterpret_cast<void*>(FrameInit_Hook),
-                    reinterpret_cast<void**>(&g_FrameInit_Original),
-                    L"Frame::InitializeComponent");
+        if (g_settings.sharpCorners || stylerWantsStatusHooks) {
+            hookFrame();
         }
     }
 
@@ -39287,6 +39407,2316 @@ void WaitForCalls() {
 }
 
 } // namespace Biometrics
+
+// ---------------------------------------------------------------------------
+// General-purpose LogonUI XAML styler (D8)
+// ---------------------------------------------------------------------------
+namespace XamlStyler {
+
+// [xamlstyler-logic begin]
+constexpr size_t kMaxRules = 256;
+constexpr size_t kMaxConstants = 128;
+
+bool IsAsciiSpace(wchar_t ch) {
+    return ch == L' ' || ch == L'\t' || ch == L'\r' || ch == L'\n';
+}
+
+bool IsAsciiDigit(wchar_t ch) {
+    return ch >= L'0' && ch <= L'9';
+}
+
+bool IsAsciiAlpha(wchar_t ch) {
+    return (ch >= L'A' && ch <= L'Z') || (ch >= L'a' && ch <= L'z');
+}
+
+bool IsIdentChar(wchar_t ch) {
+    return IsAsciiAlpha(ch) || IsAsciiDigit(ch) || ch == L'_';
+}
+
+wchar_t ToAsciiLower(wchar_t ch) {
+    return (ch >= L'A' && ch <= L'Z') ? static_cast<wchar_t>(ch + 32) : ch;
+}
+
+bool EqualsIgnoreCase(std::wstring_view a, std::wstring_view b) {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (ToAsciiLower(a[i]) != ToAsciiLower(b[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::wstring_view TrimView(std::wstring_view s) {
+    while (!s.empty() && IsAsciiSpace(s.front())) {
+        s.remove_prefix(1);
+    }
+    while (!s.empty() && IsAsciiSpace(s.back())) {
+        s.remove_suffix(1);
+    }
+    return s;
+}
+
+struct StyleConstant {
+    std::wstring name;
+    std::wstring value;
+};
+
+bool IsValidIdentifier(std::wstring_view name) {
+    if (name.empty() || (!IsAsciiAlpha(name[0]) && name[0] != L'_')) {
+        return false;
+    }
+    for (wchar_t ch : name) {
+        if (!IsIdentChar(ch)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::vector<StyleConstant> ParseStyleConstants(
+    const std::vector<std::wstring>& lines) {
+    std::vector<StyleConstant> result;
+    for (const std::wstring& line : lines) {
+        if (result.size() >= kMaxConstants) {
+            break;
+        }
+        const std::wstring_view trimmed = TrimView(line);
+        if (trimmed.empty() || trimmed.starts_with(L"//")) {
+            continue;
+        }
+        const size_t eq = trimmed.find(L'=');
+        if (eq == std::wstring_view::npos || eq == 0) {
+            continue;
+        }
+        const std::wstring_view name = TrimView(trimmed.substr(0, eq));
+        if (!IsValidIdentifier(name)) {
+            continue;
+        }
+        const std::wstring_view val = TrimView(trimmed.substr(eq + 1));
+        bool replaced = false;
+        for (auto& existing : result) {
+            if (existing.name == name) {
+                existing.value.assign(val);
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced) {
+            result.push_back({std::wstring(name), std::wstring(val)});
+        }
+    }
+    return result;
+}
+
+std::wstring ExpandStyleConstants(std::wstring_view input,
+                                  const std::vector<StyleConstant>& constants) {
+    if (constants.empty() || input.find(L'$') == std::wstring_view::npos) {
+        return std::wstring(input);
+    }
+    std::wstring out;
+    out.reserve(input.size());
+    for (size_t i = 0; i < input.size();) {
+        if (input[i] == L'$' && i + 1 < input.size() &&
+            (IsAsciiAlpha(input[i + 1]) || input[i + 1] == L'_')) {
+            size_t end = i + 2;
+            while (end < input.size() && IsIdentChar(input[end])) {
+                ++end;
+            }
+            const std::wstring_view token = input.substr(i + 1, end - (i + 1));
+            const std::wstring* match = nullptr;
+            for (const auto& c : constants) {
+                if (c.name == token) {
+                    match = &c.value;
+                    break;
+                }
+            }
+            if (match) {
+                out.append(*match);
+            } else {
+                out.append(input.substr(i, end - i));
+            }
+            i = end;
+        } else {
+            out.push_back(input[i]);
+            ++i;
+        }
+    }
+    return out;
+}
+
+struct PropertyPredicate {
+    std::wstring property;
+    std::wstring value;
+};
+
+struct TargetSegment {
+    bool isRoot = false;
+    bool isAnyAncestor = false;
+    std::wstring className;
+    std::wstring elementName;
+    int childIndex = -1;
+    std::vector<PropertyPredicate> predicates;
+    std::wstring visualStateGroup;
+};
+
+struct ParsedTarget {
+    std::vector<TargetSegment> segments;
+    int visualStateSegmentIndex = -1;
+};
+
+std::vector<std::wstring> SplitOutsideBrackets(std::wstring_view raw,
+                                               wchar_t delim) {
+    std::vector<std::wstring> parts;
+    int depth = 0;
+    size_t start = 0;
+    for (size_t i = 0; i < raw.size(); ++i) {
+        const wchar_t ch = raw[i];
+        if (ch == L'[') {
+            ++depth;
+        } else if (ch == L']' && depth > 0) {
+            --depth;
+        } else if (depth == 0 && ch == delim) {
+            parts.emplace_back(TrimView(raw.substr(start, i - start)));
+            start = i + 1;
+        }
+    }
+    parts.emplace_back(TrimView(raw.substr(start)));
+    return parts;
+}
+
+std::vector<std::wstring> SplitTargets(std::wstring_view raw) {
+    std::vector<std::wstring> result;
+    const std::wstring_view trimmed = TrimView(raw);
+    if (trimmed.empty() || trimmed.starts_with(L"//")) {
+        return result;
+    }
+    for (auto& part : SplitOutsideBrackets(trimmed, L',')) {
+        const std::wstring_view t = TrimView(part);
+        if (!t.empty()) {
+            result.emplace_back(t);
+        }
+    }
+    return result;
+}
+
+bool ParseNonNegativeInt(std::wstring_view s, int* out) {
+    if (s.empty()) {
+        return false;
+    }
+    int val = 0;
+    for (wchar_t ch : s) {
+        if (!IsAsciiDigit(ch)) {
+            return false;
+        }
+        if (val > 100000) {
+            return false;
+        }
+        val = val * 10 + (ch - L'0');
+    }
+    *out = val;
+    return true;
+}
+
+bool ParseSingleTarget(std::wstring_view raw, ParsedTarget* out) {
+    if (!out) {
+        return false;
+    }
+    *out = {};
+    const std::wstring_view trimmed = TrimView(raw);
+    if (trimmed.empty() || trimmed.starts_with(L"//")) {
+        return false;
+    }
+    const std::vector<std::wstring> rawParts =
+        SplitOutsideBrackets(trimmed, L'>');
+    if (rawParts.empty()) {
+        return false;
+    }
+    for (size_t i = 0; i < rawParts.size(); ++i) {
+        const std::wstring_view part = TrimView(rawParts[i]);
+        if (part.empty()) {
+            return false;
+        }
+        if (part == L":root") {
+            if (i != 0 || rawParts.size() < 2 || TrimView(rawParts[1]) == L"*") {
+                return false;
+            }
+            TargetSegment seg;
+            seg.isRoot = true;
+            out->segments.push_back(std::move(seg));
+            continue;
+        }
+        if (part == L"*") {
+            if (i == 0 || i + 1 >= rawParts.size() ||
+                out->segments.back().isAnyAncestor) {
+                return false;
+            }
+            TargetSegment seg;
+            seg.isAnyAncestor = true;
+            out->segments.push_back(std::move(seg));
+            continue;
+        }
+
+        TargetSegment seg;
+        std::wstring head;
+        size_t pos = 0;
+        bool hasBracket = false;
+        while (pos < part.size()) {
+            const size_t open = part.find(L'[', pos);
+            if (open == std::wstring_view::npos) {
+                if (hasBracket) {
+                    const std::wstring_view tail = TrimView(part.substr(pos));
+                    if (!tail.empty()) {
+                        // Allow @VisualStateGroup after [...] brackets.
+                        if (tail[0] == L'@') {
+                            head.append(tail);
+                        } else {
+                            return false;
+                        }
+                    }
+                } else {
+                    head.append(part.substr(pos));
+                }
+                break;
+            }
+            if (!hasBracket) {
+                head.append(part.substr(pos, open - pos));
+            } else {
+                if (!TrimView(part.substr(pos, open - pos)).empty()) {
+                    return false;
+                }
+            }
+            hasBracket = true;
+            const size_t close = part.find(L']', open + 1);
+            if (close == std::wstring_view::npos) {
+                return false;
+            }
+            const std::wstring_view inside =
+                TrimView(part.substr(open + 1, close - open - 1));
+            if (inside.empty()) {
+                return false;
+            }
+            const size_t eq = inside.find(L'=');
+            if (eq == std::wstring_view::npos) {
+                int idx = -1;
+                if (seg.childIndex >= 0 || !ParseNonNegativeInt(inside, &idx)) {
+                    return false;
+                }
+                seg.childIndex = idx;
+            } else {
+                const std::wstring_view pName = TrimView(inside.substr(0, eq));
+                const std::wstring_view pVal = TrimView(inside.substr(eq + 1));
+                if (pName.empty()) {
+                    return false;
+                }
+                seg.predicates.push_back(
+                    {std::wstring(pName), std::wstring(pVal)});
+            }
+            pos = close + 1;
+        }
+
+        std::wstring_view headView = TrimView(head);
+        const size_t at = headView.find(L'@');
+        if (at != std::wstring_view::npos) {
+            if (out->visualStateSegmentIndex >= 0 ||
+                headView.find(L'@', at + 1) != std::wstring_view::npos) {
+                return false;
+            }
+            const std::wstring_view group = TrimView(headView.substr(at + 1));
+            if (group.empty()) {
+                return false;
+            }
+            seg.visualStateGroup.assign(group);
+            out->visualStateSegmentIndex =
+                static_cast<int>(out->segments.size());
+            headView = TrimView(headView.substr(0, at));
+        }
+
+        const size_t hash = headView.find(L'#');
+        if (hash != std::wstring_view::npos) {
+            if (headView.find(L'#', hash + 1) != std::wstring_view::npos) {
+                return false;
+            }
+            const std::wstring_view name = TrimView(headView.substr(hash + 1));
+            if (name.empty()) {
+                return false;
+            }
+            seg.elementName.assign(name);
+            seg.className.assign(TrimView(headView.substr(0, hash)));
+        } else {
+            seg.className.assign(headView);
+        }
+
+        if (seg.className.empty() && seg.elementName.empty() &&
+            seg.childIndex < 0 && seg.predicates.empty()) {
+            return false;
+        }
+        out->segments.push_back(std::move(seg));
+    }
+    return !out->segments.empty();
+}
+
+bool ClassNameMatches(std::wstring_view actualFullClass,
+                      std::wstring_view expectedPattern) {
+    if (expectedPattern.empty() || expectedPattern == L"*") {
+        return true;
+    }
+    if (expectedPattern.find(L'.') != std::wstring_view::npos) {
+        return actualFullClass == expectedPattern;
+    }
+    const size_t dot = actualFullClass.rfind(L'.');
+    const std::wstring_view shortActual =
+        dot == std::wstring_view::npos ? actualFullClass
+                                       : actualFullClass.substr(dot + 1);
+    return shortActual == expectedPattern;
+}
+
+template <typename MatchSegmentFn>
+bool MatchTargetChainRecursive(const ParsedTarget& target,
+                               int segIdx,
+                               size_t chainIdx,
+                               size_t chainLength,
+                               MatchSegmentFn&& matchSegment,
+                               int* visualStateChainIndexOut) {
+    if (segIdx < 0) {
+        return true;
+    }
+    const TargetSegment& seg = target.segments[static_cast<size_t>(segIdx)];
+    if (seg.isRoot) {
+        return segIdx == 0 && chainIdx == chainLength;
+    }
+    if (seg.isAnyAncestor) {
+        if (segIdx <= 0) {
+            return false;
+        }
+        const TargetSegment& prevSeg =
+            target.segments[static_cast<size_t>(segIdx - 1)];
+        for (size_t k = chainIdx; k < chainLength; ++k) {
+            if (matchSegment(prevSeg, k) &&
+                MatchTargetChainRecursive(target, segIdx - 2, k + 1,
+                                          chainLength, matchSegment,
+                                          visualStateChainIndexOut)) {
+                if (segIdx - 1 == target.visualStateSegmentIndex &&
+                    visualStateChainIndexOut) {
+                    *visualStateChainIndexOut = static_cast<int>(k);
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+    if (chainIdx >= chainLength || !matchSegment(seg, chainIdx)) {
+        return false;
+    }
+    if (!MatchTargetChainRecursive(target, segIdx - 1, chainIdx + 1,
+                                   chainLength, matchSegment,
+                                   visualStateChainIndexOut)) {
+        return false;
+    }
+    if (segIdx == target.visualStateSegmentIndex && visualStateChainIndexOut) {
+        *visualStateChainIndexOut = static_cast<int>(chainIdx);
+    }
+    return true;
+}
+
+template <typename MatchSegmentFn>
+bool MatchTargetChain(const ParsedTarget& target,
+                      size_t chainLength,
+                      MatchSegmentFn&& matchSegment,
+                      int* visualStateChainIndexOut = nullptr) {
+    if (visualStateChainIndexOut) {
+        *visualStateChainIndexOut = -1;
+    }
+    if (target.segments.empty() || chainLength == 0) {
+        return false;
+    }
+    return MatchTargetChainRecursive(
+        target, static_cast<int>(target.segments.size()) - 1, 0, chainLength,
+        matchSegment, visualStateChainIndexOut);
+}
+
+struct StyleRule {
+    std::wstring property;
+    std::wstring visualState;
+    std::wstring value;
+    bool isXaml = false;
+    bool isClear = false;
+};
+
+bool ParseStyleRule(std::wstring_view raw,
+                    const std::vector<StyleConstant>& constants,
+                    StyleRule* out) {
+    if (!out) {
+        return false;
+    }
+    *out = {};
+    const std::wstring_view trimmed = TrimView(raw);
+    if (trimmed.empty() || trimmed.starts_with(L"//")) {
+        return false;
+    }
+    const size_t eq = trimmed.find(L'=');
+    if (eq == std::wstring_view::npos || eq == 0) {
+        return false;
+    }
+    const bool isXaml = eq > 0 && trimmed[eq - 1] == L':';
+    std::wstring_view lhs = TrimView(trimmed.substr(0, isXaml ? eq - 1 : eq));
+    if (lhs.empty()) {
+        return false;
+    }
+    const size_t at = lhs.find(L'@');
+    if (at != std::wstring_view::npos) {
+        if (lhs.find(L'@', at + 1) != std::wstring_view::npos) {
+            return false;
+        }
+        const std::wstring_view state = TrimView(lhs.substr(at + 1));
+        lhs = TrimView(lhs.substr(0, at));
+        if (lhs.empty() || state.empty()) {
+            return false;
+        }
+        out->visualState.assign(state);
+    }
+    out->property.assign(lhs);
+    out->isXaml = isXaml;
+    const std::wstring_view rhs = TrimView(trimmed.substr(eq + 1));
+    std::wstring expanded = ExpandStyleConstants(rhs, constants);
+    out->value.assign(TrimView(expanded));
+    out->isClear = isXaml && out->value.empty();
+    return true;
+}
+
+struct ResourceRule {
+    std::wstring key;
+    std::wstring theme;  // Empty, "Dark", "Light", "Default", or "HighContrast"
+    std::wstring value;
+    bool isXaml = false;
+    bool isClear = false;
+};
+
+std::wstring NormalizeThemeKey(std::wstring_view raw) {
+    if (EqualsIgnoreCase(raw, L"Dark")) return L"Dark";
+    if (EqualsIgnoreCase(raw, L"Light")) return L"Light";
+    if (EqualsIgnoreCase(raw, L"Default")) return L"Default";
+    if (EqualsIgnoreCase(raw, L"HighContrast")) return L"HighContrast";
+    return {};
+}
+
+bool ParseResourceRule(std::wstring_view raw,
+                       const std::vector<StyleConstant>& constants,
+                       ResourceRule* out) {
+    if (!out) {
+        return false;
+    }
+    *out = {};
+    const std::wstring_view trimmed = TrimView(raw);
+    if (trimmed.empty() || trimmed.starts_with(L"//")) {
+        return false;
+    }
+    const size_t eq = trimmed.find(L'=');
+    if (eq == std::wstring_view::npos || eq == 0) {
+        return false;
+    }
+    const bool isXaml = eq > 0 && trimmed[eq - 1] == L':';
+    std::wstring_view lhs = TrimView(trimmed.substr(0, isXaml ? eq - 1 : eq));
+    if (lhs.empty()) {
+        return false;
+    }
+    const size_t at = lhs.find(L'@');
+    if (at != std::wstring_view::npos) {
+        if (lhs.find(L'@', at + 1) != std::wstring_view::npos) {
+            return false;
+        }
+        const std::wstring theme = NormalizeThemeKey(TrimView(lhs.substr(at + 1)));
+        lhs = TrimView(lhs.substr(0, at));
+        if (lhs.empty() || theme.empty()) {
+            return false;
+        }
+        out->theme = theme;
+    }
+    out->key.assign(lhs);
+    out->isXaml = isXaml;
+    const std::wstring_view rhs = TrimView(trimmed.substr(eq + 1));
+    std::wstring expanded = ExpandStyleConstants(rhs, constants);
+    out->value.assign(TrimView(expanded));
+    out->isClear = isXaml && out->value.empty();
+    return true;
+}
+
+std::wstring_view StripPropertyQualifier(std::wstring_view property) {
+    const size_t dot = property.rfind(L'.');
+    return dot == std::wstring_view::npos ? property : property.substr(dot + 1);
+}
+
+std::wstring NormalizeNumericEnumValue(std::wstring_view property,
+                                       std::wstring_view value) {
+    const std::wstring_view shortProp = StripPropertyQualifier(property);
+    if (value.size() != 1 || !IsAsciiDigit(value[0])) {
+        return std::wstring(value);
+    }
+    const wchar_t d = value[0];
+    if (shortProp == L"Visibility") {
+        if (d == L'0') return L"Visible";
+        if (d == L'1') return L"Collapsed";
+    } else if (shortProp == L"HorizontalAlignment" ||
+               shortProp == L"HorizontalContentAlignment") {
+        if (d == L'0') return L"Left";
+        if (d == L'1') return L"Center";
+        if (d == L'2') return L"Right";
+        if (d == L'3') return L"Stretch";
+    } else if (shortProp == L"VerticalAlignment" ||
+               shortProp == L"VerticalContentAlignment") {
+        if (d == L'0') return L"Top";
+        if (d == L'1') return L"Center";
+        if (d == L'2') return L"Bottom";
+        if (d == L'3') return L"Stretch";
+    } else if (shortProp == L"FlowDirection") {
+        if (d == L'0') return L"LeftToRight";
+        if (d == L'1') return L"RightToLeft";
+    } else if (shortProp == L"Orientation") {
+        if (d == L'0') return L"Vertical";
+        if (d == L'1') return L"Horizontal";
+    } else if (shortProp == L"Stretch") {
+        if (d == L'0') return L"None";
+        if (d == L'1') return L"Fill";
+        if (d == L'2') return L"Uniform";
+        if (d == L'3') return L"UniformToFill";
+    } else if (shortProp == L"TextAlignment") {
+        if (d == L'0') return L"Center";
+        if (d == L'1') return L"Left";
+        if (d == L'2') return L"Right";
+        if (d == L'3') return L"Justify";
+    } else if (shortProp == L"TextWrapping") {
+        if (d == L'1') return L"NoWrap";
+        if (d == L'2') return L"Wrap";
+        if (d == L'3') return L"WrapWholeWords";
+    }
+    return std::wstring(value);
+}
+
+std::wstring EscapeXmlAttr(std::wstring_view text) {
+    std::wstring out;
+    out.reserve(text.size());
+    for (wchar_t ch : text) {
+        switch (ch) {
+            case L'&':
+                out.append(L"&amp;");
+                break;
+            case L'"':
+                out.append(L"&quot;");
+                break;
+            case L'<':
+                out.append(L"&lt;");
+                break;
+            case L'>':
+                out.append(L"&gt;");
+                break;
+            default:
+                out.push_back(ch);
+                break;
+        }
+    }
+    return out;
+}
+
+std::wstring BuildSetterStyleXaml(std::wstring_view targetTypeXml,
+                                  std::wstring_view xmlnsExtra,
+                                  std::wstring_view property,
+                                  std::wstring_view value,
+                                  bool isXaml) {
+    std::wstring xaml;
+    xaml.reserve(192 + targetTypeXml.size() + xmlnsExtra.size() +
+                 property.size() + value.size());
+    xaml.append(
+        L"<Style xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" "
+        L"xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\"");
+    if (!xmlnsExtra.empty()) {
+        xaml.push_back(L' ');
+        xaml.append(xmlnsExtra);
+    }
+    xaml.append(L" TargetType=\"");
+    xaml.append(EscapeXmlAttr(targetTypeXml));
+    xaml.append(L"\">");
+
+    const std::wstring_view vTrim = TrimView(value);
+    if (isXaml && !vTrim.empty() && vTrim.front() == L'<') {
+        xaml.append(L"<Setter Property=\"");
+        xaml.append(EscapeXmlAttr(property));
+        xaml.append(L"\"><Setter.Value>");
+        xaml.append(vTrim);
+        xaml.append(L"</Setter.Value></Setter>");
+    } else {
+        const std::wstring effectiveVal =
+            isXaml ? std::wstring(vTrim)
+                   : NormalizeNumericEnumValue(property, vTrim);
+        xaml.append(L"<Setter Property=\"");
+        xaml.append(EscapeXmlAttr(property));
+        xaml.append(L"\" Value=\"");
+        xaml.append(EscapeXmlAttr(effectiveVal));
+        xaml.append(L"\"/>");
+    }
+    xaml.append(L"</Style>");
+    return xaml;
+}
+
+std::wstring BuildResourceDictionaryXaml(std::wstring_view key,
+                                         std::wstring_view xamlObject) {
+    const std::wstring_view trimmed = TrimView(xamlObject);
+    if (key.empty() || trimmed.size() < 3 || trimmed.front() != L'<' ||
+        trimmed[1] == L'/' || trimmed[1] == L'!' || trimmed[1] == L'?') {
+        return {};
+    }
+    size_t tagEnd = 1;
+    while (tagEnd < trimmed.size() && !IsAsciiSpace(trimmed[tagEnd]) &&
+           trimmed[tagEnd] != L'/' && trimmed[tagEnd] != L'>') {
+        ++tagEnd;
+    }
+    if (tagEnd == 1 || tagEnd >= trimmed.size()) {
+        return {};
+    }
+    std::wstring out;
+    out.reserve(160 + trimmed.size() + key.size());
+    out.append(
+        L"<ResourceDictionary "
+        L"xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" "
+        L"xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\">");
+    out.append(trimmed.substr(0, tagEnd));
+    out.append(L" x:Key=\"");
+    out.append(EscapeXmlAttr(key));
+    out.push_back(L'"');
+    out.append(trimmed.substr(tagEnd));
+    out.append(L"</ResourceDictionary>");
+    return out;
+}
+
+struct ControlStyleEntry {
+    std::vector<ParsedTarget> targets;
+    std::vector<StyleRule> rules;
+};
+
+struct Config {
+    bool enabled = false;
+    bool dumpVisualTree = false;
+    std::vector<StyleConstant> constants;
+    std::vector<ControlStyleEntry> controlStyles;
+    std::vector<ResourceRule> resourceVariables;
+};
+
+Config CompileConfig(
+    bool enabled,
+    bool dumpVisualTree,
+    const std::vector<std::wstring>& rawConstants,
+    const std::vector<std::pair<std::wstring, std::vector<std::wstring>>>&
+        rawControlStyles,
+    const std::vector<std::wstring>& rawResources) {
+    Config cfg;
+    cfg.enabled = enabled;
+    cfg.dumpVisualTree = dumpVisualTree;
+    if (!enabled && !dumpVisualTree) {
+        return cfg;
+    }
+    cfg.constants = ParseStyleConstants(rawConstants);
+    for (const auto& rawEntry : rawControlStyles) {
+        if (cfg.controlStyles.size() >= kMaxRules) {
+            break;
+        }
+        ControlStyleEntry entry;
+        for (const std::wstring& targetStr : SplitTargets(rawEntry.first)) {
+            ParsedTarget parsed;
+            if (ParseSingleTarget(targetStr, &parsed)) {
+                entry.targets.push_back(std::move(parsed));
+            }
+        }
+        if (entry.targets.empty()) {
+            continue;
+        }
+        for (const std::wstring& styleLine : rawEntry.second) {
+            if (entry.rules.size() >= kMaxRules) {
+                break;
+            }
+            StyleRule rule;
+            if (ParseStyleRule(styleLine, cfg.constants, &rule)) {
+                entry.rules.push_back(std::move(rule));
+            }
+        }
+        if (!entry.rules.empty()) {
+            cfg.controlStyles.push_back(std::move(entry));
+        }
+    }
+    for (const std::wstring& resLine : rawResources) {
+        if (cfg.resourceVariables.size() >= kMaxRules) {
+            break;
+        }
+        ResourceRule rule;
+        if (ParseResourceRule(resLine, cfg.constants, &rule)) {
+            cfg.resourceVariables.push_back(std::move(rule));
+        }
+    }
+    return cfg;
+}
+// [xamlstyler-logic end]
+
+// [xamlstyler-xaml begin]
+using winrt::Windows::Foundation::IInspectable;
+
+void* ComIdentity(IInspectable const& object) {
+    if (!object) {
+        return nullptr;
+    }
+    const auto unk = object.try_as<winrt::Windows::Foundation::IUnknown>();
+    return unk ? winrt::get_abi(unk) : winrt::get_abi(object);
+}
+
+struct CandidateTargetType {
+    std::wstring targetType;
+    std::wstring xmlnsExtra;
+};
+
+void AppendUniqueCandidate(std::vector<CandidateTargetType>* list,
+                           std::wstring_view targetType,
+                           std::wstring_view xmlnsExtra = L"") {
+    for (const auto& existing : *list) {
+        if (existing.targetType == targetType &&
+            existing.xmlnsExtra == xmlnsExtra) {
+            return;
+        }
+    }
+    list->push_back({std::wstring(targetType), std::wstring(xmlnsExtra)});
+}
+
+std::vector<CandidateTargetType> BuildCandidateTargetTypes(
+    DependencyObject const& element,
+    std::wstring_view className) {
+    std::vector<CandidateTargetType> list;
+    if (!className.empty()) {
+        if (className.starts_with(L"Windows.UI.Xaml.")) {
+            const size_t dot = className.rfind(L'.');
+            AppendUniqueCandidate(&list, className.substr(dot + 1));
+        } else {
+            const size_t dot = className.rfind(L'.');
+            if (dot != std::wstring_view::npos && dot > 0) {
+                const std::wstring_view ns = className.substr(0, dot);
+                const std::wstring_view shortName = className.substr(dot + 1);
+                std::wstring extra = L"xmlns:t=\"using:";
+                extra.append(ns);
+                extra.push_back(L'"');
+                std::wstring prefixed = L"t:";
+                prefixed.append(shortName);
+                AppendUniqueCandidate(&list, prefixed, extra);
+            }
+        }
+    }
+    if (element.try_as<Controls::Button>()) {
+        AppendUniqueCandidate(&list, L"Button");
+    }
+    if (element.try_as<Controls::Primitives::ButtonBase>()) {
+        AppendUniqueCandidate(&list, L"ButtonBase");
+    }
+    if (element.try_as<Controls::TextBlock>()) {
+        AppendUniqueCandidate(&list, L"TextBlock");
+    }
+    if (element.try_as<Controls::TextBox>()) {
+        AppendUniqueCandidate(&list, L"TextBox");
+    }
+    if (element.try_as<Controls::PasswordBox>()) {
+        AppendUniqueCandidate(&list, L"PasswordBox");
+    }
+    if (element.try_as<Controls::Image>()) {
+        AppendUniqueCandidate(&list, L"Image");
+    }
+    if (element.try_as<Controls::UserControl>()) {
+        AppendUniqueCandidate(&list, L"UserControl");
+    }
+    if (element.try_as<Controls::Page>()) {
+        AppendUniqueCandidate(&list, L"Page");
+    }
+    if (element.try_as<Controls::ContentPresenter>()) {
+        AppendUniqueCandidate(&list, L"ContentPresenter");
+    }
+    if (element.try_as<Controls::ContentControl>()) {
+        AppendUniqueCandidate(&list, L"ContentControl");
+    }
+    if (element.try_as<Controls::Grid>()) {
+        AppendUniqueCandidate(&list, L"Grid");
+    }
+    if (element.try_as<Controls::StackPanel>()) {
+        AppendUniqueCandidate(&list, L"StackPanel");
+    }
+    if (element.try_as<Controls::Panel>()) {
+        AppendUniqueCandidate(&list, L"Panel");
+    }
+    if (element.try_as<Controls::Border>()) {
+        AppendUniqueCandidate(&list, L"Border");
+    }
+    if (element.try_as<Shapes::Shape>()) {
+        AppendUniqueCandidate(&list, L"Shape");
+    }
+    if (element.try_as<Controls::Control>()) {
+        AppendUniqueCandidate(&list, L"Control");
+    }
+    if (element.try_as<FrameworkElement>()) {
+        AppendUniqueCandidate(&list, L"FrameworkElement");
+    }
+    if (element.try_as<UIElement>()) {
+        AppendUniqueCandidate(&list, L"UIElement");
+    }
+    return list;
+}
+
+bool TryLookupResourceValue(ResourceDictionary const& appResources,
+                            std::wstring_view key,
+                            IInspectable* out) {
+    if (!appResources || key.empty() || !out) {
+        return false;
+    }
+    try {
+        const auto boxKey = winrt::box_value(winrt::hstring(key));
+        const wchar_t* themeName = L"Dark";
+        try {
+            if (const auto app = Application::Current()) {
+                themeName = app.RequestedTheme() == ApplicationTheme::Light
+                                ? L"Light"
+                                : L"Dark";
+            }
+        } catch (...) {
+        }
+        if (const auto themes = appResources.ThemeDictionaries()) {
+            for (const wchar_t* candidate : {themeName, L"Default"}) {
+                if (const auto rawDict =
+                        themes.TryLookup(winrt::box_value(winrt::hstring(candidate)))) {
+                    if (const auto dict = rawDict.try_as<ResourceDictionary>()) {
+                        if (const auto val = dict.TryLookup(boxKey)) {
+                            *out = val;
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        if (const auto val = appResources.TryLookup(boxKey)) {
+            *out = val;
+            return true;
+        }
+    } catch (...) {
+    }
+    return false;
+}
+
+bool ParseResourceRefKey(std::wstring_view value, std::wstring_view* keyOut) {
+    const std::wstring_view t = TrimView(value);
+    for (std::wstring_view prefix :
+         {std::wstring_view(L"{ThemeResource "),
+          std::wstring_view(L"{StaticResource ")}) {
+        if (t.starts_with(prefix) && t.ends_with(L"}")) {
+            std::wstring_view inner =
+                TrimView(t.substr(prefix.size(), t.size() - prefix.size() - 1));
+            if (!inner.empty()) {
+                *keyOut = inner;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+std::wstring FormatNumberClean(double v) {
+    wchar_t buf[64]{};
+    const double rounded = std::round(v);
+    if (std::fabs(v - rounded) < 1e-6 && rounded >= -1e9 && rounded <= 1e9) {
+        _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"%lld",
+                     static_cast<long long>(rounded));
+    } else {
+        _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"%g", v);
+    }
+    return buf;
+}
+
+std::wstring FormatThickness(Thickness const& t) {
+    return FormatNumberClean(t.Left) + L"," + FormatNumberClean(t.Top) + L"," +
+           FormatNumberClean(t.Right) + L"," + FormatNumberClean(t.Bottom);
+}
+
+std::wstring FormatCornerRadius(CornerRadius const& c) {
+    return FormatNumberClean(c.TopLeft) + L"," +
+           FormatNumberClean(c.TopRight) + L"," +
+           FormatNumberClean(c.BottomRight) + L"," +
+           FormatNumberClean(c.BottomLeft);
+}
+
+bool ExpandUniformQuad(std::wstring_view raw, std::wstring* quadOut) {
+    const std::wstring_view t = TrimView(raw);
+    if (t.empty() || t.find(L',') != std::wstring_view::npos) {
+        return false;
+    }
+    *quadOut = std::wstring(t) + L"," + std::wstring(t) + L"," +
+               std::wstring(t) + L"," + std::wstring(t);
+    return true;
+}
+
+std::wstring InspectableToString(IInspectable const& val) {
+    if (!val) {
+        return {};
+    }
+    if (const auto s = val.try_as<winrt::Windows::Foundation::IReference<winrt::hstring>>()) {
+        return std::wstring(s.Value());
+    }
+    if (const auto b = val.try_as<winrt::Windows::Foundation::IReference<bool>>()) {
+        return b.Value() ? L"True" : L"False";
+    }
+    if (const auto d = val.try_as<winrt::Windows::Foundation::IReference<double>>()) {
+        return FormatNumberClean(d.Value());
+    }
+    if (const auto i = val.try_as<winrt::Windows::Foundation::IReference<int32_t>>()) {
+        return std::to_wstring(i.Value());
+    }
+    if (const auto t = val.try_as<winrt::Windows::Foundation::IReference<Thickness>>()) {
+        return FormatThickness(t.Value());
+    }
+    if (const auto c = val.try_as<winrt::Windows::Foundation::IReference<CornerRadius>>()) {
+        return FormatCornerRadius(c.Value());
+    }
+    if (const auto v = val.try_as<winrt::Windows::Foundation::IReference<Visibility>>()) {
+        return v.Value() == Visibility::Collapsed ? L"Collapsed" : L"Visible";
+    }
+    if (const auto ha = val.try_as<winrt::Windows::Foundation::IReference<HorizontalAlignment>>()) {
+        switch (ha.Value()) {
+            case HorizontalAlignment::Left: return L"Left";
+            case HorizontalAlignment::Center: return L"Center";
+            case HorizontalAlignment::Right: return L"Right";
+            default: return L"Stretch";
+        }
+    }
+    if (const auto va = val.try_as<winrt::Windows::Foundation::IReference<VerticalAlignment>>()) {
+        switch (va.Value()) {
+            case VerticalAlignment::Top: return L"Top";
+            case VerticalAlignment::Center: return L"Center";
+            case VerticalAlignment::Bottom: return L"Bottom";
+            default: return L"Stretch";
+        }
+    }
+    try {
+        return winrt::unbox_value_or<winrt::hstring>(val, L"").c_str();
+    } catch (...) {
+        return {};
+    }
+}
+
+bool TryResolveSetterProperty(DependencyObject const& element,
+                              std::wstring_view className,
+                              std::wstring_view property,
+                              std::wstring_view value,
+                              bool isXaml,
+                              std::unordered_map<std::wstring, DependencyProperty>* dpCache,
+                              DependencyProperty* dpOut,
+                              IInspectable* valueOut) {
+    if (!element || property.empty() || !dpOut || !valueOut) {
+        return false;
+    }
+    *dpOut = nullptr;
+    *valueOut = nullptr;
+
+    const auto candidates = BuildCandidateTargetTypes(element, className);
+    const std::wstring cacheKey =
+        std::wstring(className) + L"|" + std::wstring(property);
+
+    for (const auto& cand : candidates) {
+        try {
+            const std::wstring xaml = BuildSetterStyleXaml(
+                cand.targetType, cand.xmlnsExtra, property, value, isXaml);
+            const auto loaded = Markup::XamlReader::Load(winrt::hstring(xaml));
+            if (const auto style = loaded.try_as<Style>()) {
+                const auto setters = style.Setters();
+                if (setters && setters.Size() > 0) {
+                    if (const auto setter = setters.GetAt(0).try_as<Setter>()) {
+                        if (const auto dp = setter.Property()) {
+                            *dpOut = dp;
+                            *valueOut = setter.Value();
+                            if (dpCache) {
+                                dpCache->insert_or_assign(cacheKey, dp);
+                            }
+                            return true;
+                        }
+                    }
+                }
+            }
+        } catch (...) {
+        }
+    }
+    return false;
+}
+
+bool ResolveClearDependencyProperty(
+    DependencyObject const& element,
+    std::wstring_view className,
+    std::wstring_view property,
+    std::unordered_map<std::wstring, DependencyProperty>* dpCache,
+    DependencyProperty* dpOut) {
+    if (!dpOut) {
+        return false;
+    }
+    *dpOut = nullptr;
+    const std::wstring cacheKey =
+        std::wstring(className) + L"|" + std::wstring(property);
+    if (dpCache) {
+        const auto it = dpCache->find(cacheKey);
+        if (it != dpCache->end() && it->second) {
+            *dpOut = it->second;
+            return true;
+        }
+    }
+    IInspectable ignored{nullptr};
+    for (const wchar_t* probe :
+         {L"{x:Null}", L"0", L"Visible", L"Left", L"Top", L"Auto",
+          L"Transparent", L""}) {
+        if (TryResolveSetterProperty(element, className, property, probe, false,
+                                     dpCache, dpOut, &ignored)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ResolveSetter(DependencyObject const& element,
+                   std::wstring_view className,
+                   const StyleRule& rule,
+                   ResourceDictionary const& appResources,
+                   std::unordered_map<std::wstring, DependencyProperty>* dpCache,
+                   DependencyProperty* dpOut,
+                   IInspectable* valueOut) {
+    if (!dpOut || !valueOut) {
+        return false;
+    }
+    *dpOut = nullptr;
+    *valueOut = nullptr;
+    if (rule.isClear) {
+        return ResolveClearDependencyProperty(element, className, rule.property,
+                                              dpCache, dpOut);
+    }
+    std::wstring_view refKey;
+    if (!rule.isXaml && ParseResourceRefKey(rule.value, &refKey) &&
+        appResources) {
+        IInspectable looked{nullptr};
+        if (TryLookupResourceValue(appResources, refKey, &looked) &&
+            ResolveClearDependencyProperty(element, className, rule.property,
+                                           dpCache, dpOut)) {
+            *valueOut = looked;
+            return true;
+        }
+    }
+    return TryResolveSetterProperty(element, className, rule.property,
+                                    rule.value, rule.isXaml, dpCache, dpOut,
+                                    valueOut);
+}
+
+std::wstring ReadElementPropertyAsString(
+    DependencyObject const& element,
+    std::wstring_view className,
+    std::wstring_view propName,
+    std::unordered_map<std::wstring, DependencyProperty>* dpCache) {
+    if (!element) {
+        return {};
+    }
+    try {
+        if (propName == L"Name") {
+            if (const auto fe = element.try_as<FrameworkElement>()) {
+                return std::wstring(fe.Name());
+            }
+        } else if (propName == L"Text") {
+            if (const auto tb = element.try_as<Controls::TextBlock>()) {
+                return std::wstring(tb.Text());
+            }
+            if (const auto box = element.try_as<Controls::TextBox>()) {
+                return std::wstring(box.Text());
+            }
+        } else if (propName == L"Visibility") {
+            if (const auto uie = element.try_as<UIElement>()) {
+                return uie.Visibility() == Visibility::Collapsed ? L"Collapsed"
+                                                                 : L"Visible";
+            }
+        } else if (propName == L"AutomationProperties.Name") {
+            return std::wstring(Automation::AutomationProperties::GetName(element));
+        } else if (propName == L"Grid.Row") {
+            if (const auto fe = element.try_as<FrameworkElement>()) {
+                return std::to_wstring(Controls::Grid::GetRow(fe));
+            }
+        } else if (propName == L"Grid.Column") {
+            if (const auto fe = element.try_as<FrameworkElement>()) {
+                return std::to_wstring(Controls::Grid::GetColumn(fe));
+            }
+        } else if (propName == L"Grid.RowSpan") {
+            if (const auto fe = element.try_as<FrameworkElement>()) {
+                return std::to_wstring(Controls::Grid::GetRowSpan(fe));
+            }
+        } else if (propName == L"Grid.ColumnSpan") {
+            if (const auto fe = element.try_as<FrameworkElement>()) {
+                return std::to_wstring(Controls::Grid::GetColumnSpan(fe));
+            }
+        }
+        DependencyProperty dp{nullptr};
+        if (ResolveClearDependencyProperty(element, className, propName,
+                                           dpCache, &dp) &&
+            dp) {
+            return InspectableToString(element.GetValue(dp));
+        }
+    } catch (...) {
+    }
+    return {};
+}
+
+bool MatchesPredicate(
+    DependencyObject const& element,
+    std::wstring_view className,
+    const PropertyPredicate& pred,
+    std::unordered_map<std::wstring, DependencyProperty>* dpCache) {
+    const std::wstring actual =
+        ReadElementPropertyAsString(element, className, pred.property, dpCache);
+    const std::wstring normalized =
+        NormalizeNumericEnumValue(pred.property, pred.value);
+    if (actual == pred.value || actual == normalized) {
+        return true;
+    }
+    const std::wstring_view shortProp = StripPropertyQualifier(pred.property);
+    if (shortProp == L"Margin" || shortProp == L"Padding" ||
+        shortProp == L"CornerRadius") {
+        std::wstring quad;
+        if (ExpandUniformQuad(pred.value, &quad) && actual == quad) {
+            return true;
+        }
+    }
+    return false;
+}
+
+VisualStateGroup FindVisualStateGroup(DependencyObject const& target,
+                                      std::wstring_view groupName) {
+    if (!target || groupName.empty()) {
+        return nullptr;
+    }
+    auto searchOn = [&](DependencyObject const& obj) -> VisualStateGroup {
+        const auto fe = obj.try_as<FrameworkElement>();
+        if (!fe) {
+            return nullptr;
+        }
+        try {
+            const auto groups = VisualStateManager::GetVisualStateGroups(fe);
+            if (!groups) {
+                return nullptr;
+            }
+            for (const auto& group : groups) {
+                if (group && group.Name() == groupName) {
+                    return group;
+                }
+            }
+        } catch (...) {
+        }
+        return nullptr;
+    };
+    if (auto direct = searchOn(target)) {
+        return direct;
+    }
+    try {
+        if (Media::VisualTreeHelper::GetChildrenCount(target) > 0) {
+            if (const auto child0 = Media::VisualTreeHelper::GetChild(target, 0)) {
+                return searchOn(child0);
+            }
+        }
+    } catch (...) {
+    }
+    return nullptr;
+}
+
+struct SavedProperty {
+    winrt::weak_ref<DependencyObject> element;
+    void* elementIdentity = nullptr;
+    DependencyProperty dp{nullptr};
+    void* dpIdentity = nullptr;
+    IInspectable originalValue{nullptr};
+    bool hasBaseRuleValue = false;
+    IInspectable baseRuleValue{nullptr};
+    bool baseRuleIsClear = false;
+    DWORD threadId = 0;
+};
+
+struct StateBinding {
+    winrt::weak_ref<DependencyObject> targetElement;
+    void* targetIdentity = nullptr;
+    std::wstring targetClassName;
+    winrt::weak_ref<VisualStateGroup> group;
+    void* groupIdentity = nullptr;
+    winrt::event_token token{};
+    bool tokenAttached = false;
+    std::vector<StyleRule> rules;
+    DWORD threadId = 0;
+};
+
+struct SavedResource {
+    ResourceDictionary dictionary{nullptr};
+    void* dictIdentity = nullptr;
+    IInspectable keyBoxed{nullptr};
+    std::wstring key;
+    bool hadOriginal = false;
+    IInspectable originalValue{nullptr};
+    DWORD threadId = 0;
+};
+
+struct AttachedRoot {
+    winrt::weak_ref<FrameworkElement> root;
+    void* identity = nullptr;
+    winrt::event_token loadedToken{};
+    bool loadedAttached = false;
+    winrt::event_token layoutUpdatedToken{};
+    bool layoutUpdatedAttached = false;
+    ULONGLONG lastLayoutScanTick = 0;
+    bool dumped = false;
+    DWORD threadId = 0;
+};
+
+struct AppliedEntry {
+    winrt::weak_ref<DependencyObject> element;
+    size_t entryIndex = 0;
+    bool baseApplied = false;
+    bool stateAttached = false;
+};
+
+struct ThreadState {
+    DWORD threadId = 0;
+    std::unordered_map<std::wstring, DependencyProperty> dpCache;
+    std::unordered_map<void*, std::vector<AppliedEntry>> appliedEntries;
+    std::vector<SavedProperty> savedProperties;
+    std::vector<StateBinding> stateBindings;
+    std::vector<SavedResource> savedResources;
+    std::vector<AttachedRoot> attachedRoots;
+    bool resourcesApplied = false;
+};
+
+bool BuildParsedResourceObject(std::wstring_view key,
+                               std::wstring_view rawValue,
+                               bool hadOriginal,
+                               IInspectable const& originalValue,
+                               ResourceDictionary const& appResources,
+                               IInspectable* valueOut) {
+    if (!valueOut) {
+        return false;
+    }
+    std::wstring_view refKey;
+    if (ParseResourceRefKey(rawValue, &refKey)) {
+        if (TryLookupResourceValue(appResources, refKey, valueOut)) {
+            return true;
+        }
+    }
+
+    const std::wstring_view t = TrimView(rawValue);
+    auto loadWrapped = [&](std::wstring_view xmlBody) -> bool {
+        const std::wstring dictXaml = BuildResourceDictionaryXaml(key, xmlBody);
+        if (dictXaml.empty()) {
+            return false;
+        }
+        try {
+            const auto loaded =
+                Markup::XamlReader::Load(winrt::hstring(dictXaml));
+            if (const auto dict = loaded.try_as<ResourceDictionary>()) {
+                if (const auto val =
+                        dict.TryLookup(winrt::box_value(winrt::hstring(key)))) {
+                    *valueOut = val;
+                    return true;
+                }
+            }
+        } catch (...) {
+        }
+        return false;
+    };
+
+    if (hadOriginal && originalValue) {
+        if (originalValue.try_as<Media::SolidColorBrush>()) {
+            return loadWrapped(L"<SolidColorBrush Color=\"" +
+                               EscapeXmlAttr(t) + L"\"/>");
+        }
+        if (originalValue.try_as<winrt::Windows::Foundation::IReference<winrt::Windows::UI::Color>>()) {
+            return loadWrapped(L"<Color>" + EscapeXmlAttr(t) + L"</Color>");
+        }
+        if (originalValue.try_as<winrt::Windows::Foundation::IReference<Thickness>>()) {
+            return loadWrapped(L"<Thickness>" + EscapeXmlAttr(t) +
+                               L"</Thickness>");
+        }
+        if (originalValue.try_as<winrt::Windows::Foundation::IReference<CornerRadius>>()) {
+            return loadWrapped(L"<CornerRadius>" + EscapeXmlAttr(t) +
+                               L"</CornerRadius>");
+        }
+        if (originalValue.try_as<winrt::Windows::Foundation::IReference<double>>()) {
+            return loadWrapped(L"<x:Double>" + EscapeXmlAttr(t) +
+                               L"</x:Double>");
+        }
+        if (originalValue.try_as<winrt::Windows::Foundation::IReference<int32_t>>()) {
+            return loadWrapped(L"<x:Int32>" + EscapeXmlAttr(t) + L"</x:Int32>");
+        }
+        if (originalValue.try_as<winrt::Windows::Foundation::IReference<bool>>()) {
+            return loadWrapped(L"<x:Boolean>" + EscapeXmlAttr(t) +
+                               L"</x:Boolean>");
+        }
+        if (originalValue.try_as<Media::FontFamily>()) {
+            return loadWrapped(L"<FontFamily>" + EscapeXmlAttr(t) +
+                               L"</FontFamily>");
+        }
+        if (originalValue.try_as<winrt::Windows::Foundation::IReference<GridLength>>()) {
+            return loadWrapped(L"<GridLength>" + EscapeXmlAttr(t) +
+                               L"</GridLength>");
+        }
+    }
+
+    if (t.starts_with(L"#") &&
+        (t.size() == 7 || t.size() == 9 || t.size() == 4 || t.size() == 5)) {
+        if (loadWrapped(L"<Color>" + EscapeXmlAttr(t) + L"</Color>")) {
+            return true;
+        }
+    }
+    if (!t.empty()) {
+        wchar_t* end = nullptr;
+        const double num = wcstod(std::wstring(t).c_str(), &end);
+        if (end && *end == L'\0' && std::isfinite(num)) {
+            if (loadWrapped(L"<x:Double>" + EscapeXmlAttr(t) +
+                            L"</x:Double>")) {
+                return true;
+            }
+        }
+    }
+    *valueOut = winrt::box_value(winrt::hstring(t));
+    return true;
+}
+
+void ApplyResourceVariables(ResourceDictionary const& appResources,
+                            const std::vector<ResourceRule>& rules,
+                            ThreadState& state) {
+    if (!appResources || rules.empty()) {
+        return;
+    }
+    for (const auto& rule : rules) {
+        try {
+            ResourceDictionary targetDict{nullptr};
+            if (rule.theme.empty()) {
+                targetDict = appResources;
+            } else {
+                const auto themes = appResources.ThemeDictionaries();
+                if (!themes) {
+                    continue;
+                }
+                const auto themeKey =
+                    winrt::box_value(winrt::hstring(rule.theme));
+                if (const auto existing = themes.TryLookup(themeKey)) {
+                    targetDict = existing.try_as<ResourceDictionary>();
+                }
+                if (!targetDict && !rule.isClear) {
+                    ResourceDictionary created;
+                    themes.Insert(themeKey, created);
+                    targetDict = created;
+                }
+            }
+            if (!targetDict) {
+                continue;
+            }
+
+            void* const dictId = ComIdentity(targetDict);
+            const auto keyBox = winrt::box_value(winrt::hstring(rule.key));
+            const bool alreadySaved = std::any_of(
+                state.savedResources.begin(), state.savedResources.end(),
+                [&](const SavedResource& s) {
+                    return s.dictIdentity == dictId && s.key == rule.key;
+                });
+
+            bool hadOriginal = false;
+            IInspectable orig{nullptr};
+            if (targetDict.HasKey(keyBox)) {
+                hadOriginal = true;
+                orig = targetDict.TryLookup(keyBox);
+            }
+            if (!alreadySaved) {
+                state.savedResources.push_back(
+                    {targetDict, dictId, keyBox, rule.key, hadOriginal, orig,
+                     state.threadId});
+            }
+
+            if (rule.isClear) {
+                if (targetDict.HasKey(keyBox)) {
+                    targetDict.Remove(keyBox);
+                }
+                continue;
+            }
+
+            IInspectable newValue{nullptr};
+            if (rule.isXaml) {
+                if (TrimView(rule.value).starts_with(L"<")) {
+                    const std::wstring dictXaml =
+                        BuildResourceDictionaryXaml(rule.key, rule.value);
+                    if (!dictXaml.empty()) {
+                        const auto loaded = Markup::XamlReader::Load(
+                            winrt::hstring(dictXaml));
+                        if (const auto temp =
+                                loaded.try_as<ResourceDictionary>()) {
+                            newValue = temp.TryLookup(keyBox);
+                        }
+                    }
+                } else {
+                    BuildParsedResourceObject(rule.key, rule.value, hadOriginal,
+                                              orig, appResources, &newValue);
+                }
+            } else {
+                BuildParsedResourceObject(rule.key, rule.value, hadOriginal,
+                                          orig, appResources, &newValue);
+            }
+            if (newValue) {
+                targetDict.Insert(keyBox, newValue);
+            }
+        } catch (...) {
+        }
+    }
+}
+
+void RestoreResources(ThreadState& state) {
+    for (auto it = state.savedResources.rbegin();
+         it != state.savedResources.rend(); ++it) {
+        try {
+            if (!it->dictionary || !it->keyBoxed) {
+                continue;
+            }
+            if (it->hadOriginal) {
+                it->dictionary.Insert(it->keyBoxed, it->originalValue);
+            } else if (it->dictionary.HasKey(it->keyBoxed)) {
+                it->dictionary.Remove(it->keyBoxed);
+            }
+        } catch (...) {
+        }
+    }
+    state.savedResources.clear();
+    state.resourcesApplied = false;
+}
+
+SavedProperty* EnsureSavedProperty(ThreadState& state,
+                                   DependencyObject const& element,
+                                   void* elementId,
+                                   DependencyProperty const& dp) {
+    void* const dpId = ComIdentity(dp);
+    for (auto& existing : state.savedProperties) {
+        if (existing.elementIdentity == elementId &&
+            existing.dpIdentity == dpId) {
+            return &existing;
+        }
+    }
+    IInspectable orig = DependencyProperty::UnsetValue();
+    try {
+        orig = element.ReadLocalValue(dp);
+    } catch (...) {
+    }
+    state.savedProperties.push_back(
+        {winrt::make_weak(element), elementId, dp, dpId, orig, false, nullptr,
+         false, state.threadId});
+    return &state.savedProperties.back();
+}
+
+void SetDependencyProperty(DependencyObject const& element,
+                           DependencyProperty const& dp,
+                           IInspectable const& value,
+                           bool isClear) {
+    if (!element || !dp) {
+        return;
+    }
+    try {
+        if (isClear || !value || value == DependencyProperty::UnsetValue()) {
+            element.ClearValue(dp);
+        } else {
+            element.SetValue(dp, value);
+        }
+    } catch (...) {
+    }
+}
+
+void ApplyVisualStateForGroup(DependencyObject const& targetElement,
+                              std::wstring_view targetClassName,
+                              std::wstring_view currentStateName,
+                              const std::vector<StyleRule>& rules,
+                              ResourceDictionary const& appResources,
+                              ThreadState& state) {
+    if (!targetElement) {
+        return;
+    }
+
+    void* const elemId = ComIdentity(targetElement);
+    // First collect every DP touched by any state rule in this binding.
+    std::vector<DependencyProperty> touchedDps;
+    for (const auto& rule : rules) {
+        if (rule.visualState.empty()) {
+            continue;
+        }
+        DependencyProperty dp{nullptr};
+        if (ResolveClearDependencyProperty(targetElement, targetClassName,
+                                           rule.property, &state.dpCache, &dp) &&
+            dp) {
+            if (std::find_if(touchedDps.begin(), touchedDps.end(),
+                             [&](DependencyProperty const& d) {
+                                 return ComIdentity(d) == ComIdentity(dp);
+                             }) == touchedDps.end()) {
+                touchedDps.push_back(dp);
+            }
+        }
+    }
+
+    // Track which DPs match the active visual state; restore others to base/original.
+    std::unordered_set<void*> matchedDpIds;
+    for (const auto& rule : rules) {
+        if (rule.visualState.empty() || rule.visualState != currentStateName) {
+            continue;
+        }
+        DependencyProperty dp{nullptr};
+        IInspectable val{nullptr};
+        if (!ResolveSetter(targetElement, targetClassName, rule, appResources,
+                           &state.dpCache, &dp, &val) ||
+            !dp) {
+            continue;
+        }
+        EnsureSavedProperty(state, targetElement, elemId, dp);
+        SetDependencyProperty(targetElement, dp, val, rule.isClear);
+        matchedDpIds.insert(ComIdentity(dp));
+    }
+
+    for (const auto& dp : touchedDps) {
+        void* const dpId = ComIdentity(dp);
+        if (matchedDpIds.contains(dpId)) {
+            continue;
+        }
+        for (const auto& saved : state.savedProperties) {
+            if (saved.elementIdentity == elemId && saved.dpIdentity == dpId) {
+                if (saved.hasBaseRuleValue) {
+                    SetDependencyProperty(targetElement, dp, saved.baseRuleValue,
+                                          saved.baseRuleIsClear);
+                } else {
+                    SetDependencyProperty(targetElement, dp, saved.originalValue,
+                                          false);
+                }
+                break;
+            }
+        }
+    }
+}
+
+void ApplyRulesToElement(DependencyObject const& element,
+                         const std::vector<DependencyObject>& chain,
+                         const std::vector<std::wstring>& classChain,
+                         const std::vector<int>& childIndexChain,
+                         const Config& config,
+                         ResourceDictionary const& appResources,
+                         std::shared_ptr<ThreadState> const& state) {
+    if (!element || chain.empty() || !state) {
+        return;
+    }
+    void* const elemId = ComIdentity(element);
+    if (!elemId) {
+        return;
+    }
+
+    auto& bucket = state->appliedEntries[elemId];
+    bucket.erase(
+        std::remove_if(bucket.begin(), bucket.end(),
+                       [](const AppliedEntry& ae) {
+                           return !ae.element.get();
+                       }),
+        bucket.end());
+
+    auto matchSegment = [&](const TargetSegment& seg, size_t idx) -> bool {
+        if (idx >= chain.size()) {
+            return false;
+        }
+        if (seg.childIndex >= 0 && childIndexChain[idx] != seg.childIndex) {
+            return false;
+        }
+        const std::wstring& cls = classChain[idx];
+        if (!seg.className.empty() && !ClassNameMatches(cls, seg.className)) {
+            return false;
+        }
+        if (!seg.elementName.empty()) {
+            const auto fe = chain[idx].try_as<FrameworkElement>();
+            if (!fe || fe.Name() != seg.elementName) {
+                return false;
+            }
+        }
+        for (const auto& pred : seg.predicates) {
+            if (!MatchesPredicate(chain[idx], cls, pred, &state->dpCache)) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    for (size_t entryIndex = 0; entryIndex < config.controlStyles.size();
+         ++entryIndex) {
+        const auto& entry = config.controlStyles[entryIndex];
+        AppliedEntry* applied = nullptr;
+        for (auto& existing : bucket) {
+            if (existing.entryIndex == entryIndex &&
+                existing.element.get() == element) {
+                applied = &existing;
+                break;
+            }
+        }
+        if (applied && applied->baseApplied && applied->stateAttached) {
+            continue;
+        }
+
+        int vsChainIdx = -1;
+        std::wstring vsGroupName;
+        bool matched = false;
+        for (const auto& target : entry.targets) {
+            int candidateVsIdx = -1;
+            if (MatchTargetChain(target, chain.size(), matchSegment,
+                                 &candidateVsIdx)) {
+                matched = true;
+                vsChainIdx = candidateVsIdx;
+                if (candidateVsIdx >= 0 &&
+                    target.visualStateSegmentIndex >= 0) {
+                    vsGroupName = target.segments[static_cast<size_t>(
+                        target.visualStateSegmentIndex)].visualStateGroup;
+                }
+                break;
+            }
+        }
+        if (!matched) {
+            continue;
+        }
+
+        if (!applied) {
+            bucket.push_back(
+                {winrt::make_weak(element), entryIndex, false, false});
+            applied = &bucket.back();
+        }
+
+        // Base rules apply once and set saved.hasBaseRuleValue so state transitions
+        // restore to the base styler value when leaving a state.
+        std::vector<StyleRule> stateRules;
+        for (const auto& rule : entry.rules) {
+            if (!rule.visualState.empty()) {
+                stateRules.push_back(rule);
+                continue;
+            }
+            if (applied->baseApplied) {
+                continue;
+            }
+            DependencyProperty dp{nullptr};
+            IInspectable val{nullptr};
+            if (!ResolveSetter(element, classChain[0], rule, appResources,
+                               &state->dpCache, &dp, &val) ||
+                !dp) {
+                continue;
+            }
+            auto* saved = EnsureSavedProperty(*state, element, elemId, dp);
+            saved->hasBaseRuleValue = true;
+            saved->baseRuleValue = val;
+            saved->baseRuleIsClear = rule.isClear;
+            SetDependencyProperty(element, dp, val, rule.isClear);
+        }
+        applied->baseApplied = true;
+
+        if (stateRules.empty()) {
+            applied->stateAttached = true;
+        } else if (!applied->stateAttached && vsChainIdx >= 0 &&
+                   static_cast<size_t>(vsChainIdx) < chain.size() &&
+                   !vsGroupName.empty()) {
+            const VisualStateGroup group =
+                FindVisualStateGroup(chain[static_cast<size_t>(vsChainIdx)],
+                                     vsGroupName);
+            if (group) {
+                void* const groupId = ComIdentity(group);
+                state->stateBindings.push_back(
+                    {winrt::make_weak(element), elemId, classChain[0],
+                     winrt::make_weak(group), groupId, {}, false, stateRules,
+                     state->threadId});
+                auto& binding = state->stateBindings.back();
+                const auto weakTarget = binding.targetElement;
+                const auto rulesCopy = binding.rules;
+                const auto classCopy = binding.targetClassName;
+                const ResourceDictionary resCopy = appResources;
+                const std::weak_ptr<ThreadState> weakState = state;
+                try {
+                    binding.token = group.CurrentStateChanged(
+                        [weakTarget, classCopy, rulesCopy, resCopy, weakState](
+                            IInspectable const& sender,
+                            VisualStateChangedEventArgs const& args) {
+                            if (g_unloading.load(std::memory_order_acquire)) {
+                                return;
+                            }
+                            const auto lockedState = weakState.lock();
+                            const auto targetObj = weakTarget.get();
+                            if (!targetObj || !lockedState) {
+                                return;
+                            }
+                            std::wstring nextState;
+                            try {
+                                if (args) {
+                                    if (const auto newState = args.NewState()) {
+                                        nextState.assign(newState.Name());
+                                    }
+                                } else if (const auto grp =
+                                               sender.try_as<VisualStateGroup>()) {
+                                    if (const auto cur = grp.CurrentState()) {
+                                        nextState.assign(cur.Name());
+                                    }
+                                }
+                            } catch (...) {
+                            }
+                            ApplyVisualStateForGroup(
+                                targetObj, classCopy, nextState, rulesCopy,
+                                resCopy, *lockedState);
+                        });
+                    binding.tokenAttached = true;
+                } catch (...) {
+                }
+                std::wstring initialState;
+                try {
+                    if (const auto cur = group.CurrentState()) {
+                        initialState.assign(cur.Name());
+                    }
+                } catch (...) {
+                }
+                ApplyVisualStateForGroup(element, classChain[0], initialState,
+                                         stateRules, appResources, *state);
+                applied->stateAttached = true;
+            }
+        }
+    }
+}
+
+void ScanSubtreeRecursive(DependencyObject const& node,
+                          int childIndex,
+                          size_t depth,
+                          size_t* visitedCount,
+                          std::vector<DependencyObject>* revChain,
+                          std::vector<std::wstring>* revClassChain,
+                          std::vector<int>* revIndexChain,
+                          const Config& config,
+                          ResourceDictionary const& appResources,
+                          std::shared_ptr<ThreadState> const& state) {
+    if (!node || depth > 48 || *visitedCount >= 4096) {
+        return;
+    }
+    ++(*visitedCount);
+
+    std::wstring cls;
+    try {
+        cls.assign(winrt::get_class_name(node));
+    } catch (...) {
+    }
+    revChain->push_back(node);
+    revClassChain->push_back(std::move(cls));
+    revIndexChain->push_back(childIndex);
+
+    // Reverse into leaf-first order [node, parent, ..., root] for MatchTargetChain.
+    if (!config.controlStyles.empty()) {
+        std::vector<DependencyObject> chain(revChain->rbegin(), revChain->rend());
+        std::vector<std::wstring> classes(revClassChain->rbegin(),
+                                          revClassChain->rend());
+        std::vector<int> indices(revIndexChain->rbegin(), revIndexChain->rend());
+        ApplyRulesToElement(node, chain, classes, indices, config, appResources,
+                            state);
+    }
+
+    int visualCount = 0;
+    try {
+        visualCount = Media::VisualTreeHelper::GetChildrenCount(node);
+    } catch (...) {
+    }
+    for (int i = 0; i < visualCount && *visitedCount < 4096; ++i) {
+        try {
+            if (const auto child = Media::VisualTreeHelper::GetChild(node, i)) {
+                ScanSubtreeRecursive(child, i, depth + 1, visitedCount,
+                                     revChain, revClassChain, revIndexChain,
+                                     config, appResources, state);
+            }
+        } catch (...) {
+        }
+    }
+
+    revChain->pop_back();
+    revClassChain->pop_back();
+    revIndexChain->pop_back();
+}
+
+void CollectOpenPopupRoots(DependencyObject const& reference,
+                           std::vector<DependencyObject>* roots) {
+    auto addPopups = [&](auto const& popups) {
+        if (!popups) {
+            return;
+        }
+        for (const auto& popup : popups) {
+            try {
+                if (popup && popup.IsOpen()) {
+                    if (const auto child = popup.Child()) {
+                        roots->push_back(child);
+                    }
+                }
+            } catch (...) {
+            }
+        }
+    };
+    if (const auto ui = reference.try_as<UIElement>()) {
+        try {
+            if (const auto ui10 = ui.try_as<IUIElement10>()) {
+                if (const auto xamlRoot = ui10.XamlRoot()) {
+                    addPopups(Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(
+                        xamlRoot));
+                }
+            }
+        } catch (...) {
+        }
+    }
+    try {
+        if (const auto window = Window::Current()) {
+            addPopups(Media::VisualTreeHelper::GetOpenPopups(window));
+        }
+    } catch (...) {
+    }
+}
+
+void ScanTree(DependencyObject const& root,
+              const Config& config,
+              ResourceDictionary const& appResources,
+              std::shared_ptr<ThreadState> const& state) {
+    if (!root || !state || g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+    DependencyObject effectiveRoot = root;
+    try {
+        while (effectiveRoot) {
+            const auto parent =
+                Media::VisualTreeHelper::GetParent(effectiveRoot);
+            if (!parent) {
+                break;
+            }
+            effectiveRoot = parent;
+        }
+    } catch (...) {
+    }
+    std::vector<DependencyObject> scanRoots{effectiveRoot};
+    CollectOpenPopupRoots(effectiveRoot, &scanRoots);
+
+    size_t visitedCount = 0;
+    for (const auto& r : scanRoots) {
+        std::vector<DependencyObject> revChain;
+        std::vector<std::wstring> revClassChain;
+        std::vector<int> revIndexChain;
+        ScanSubtreeRecursive(r, -1, 0, &visitedCount, &revChain, &revClassChain,
+                             &revIndexChain, config, appResources, state);
+    }
+}
+
+void DumpVisualTreeNode(DependencyObject const& node,
+                        int childIndex,
+                        size_t depth,
+                        size_t* dumpedCount) {
+    if (!node || depth > 24 || *dumpedCount >= 400) {
+        return;
+    }
+    ++(*dumpedCount);
+
+    std::wstring cls;
+    std::wstring name;
+    std::wstring vis;
+    std::wstring statesText;
+    try {
+        cls.assign(winrt::get_class_name(node));
+        if (const auto fe = node.try_as<FrameworkElement>()) {
+            name.assign(fe.Name());
+            try {
+                const auto groups = VisualStateManager::GetVisualStateGroups(fe);
+                if (groups) {
+                    for (const auto& g : groups) {
+                        if (g && !g.Name().empty()) {
+                            if (!statesText.empty()) {
+                                statesText.push_back(L',');
+                            }
+                            statesText.append(g.Name());
+                        }
+                    }
+                }
+            } catch (...) {
+            }
+        }
+        if (const auto uie = node.try_as<UIElement>()) {
+            vis = uie.Visibility() == Visibility::Collapsed ? L" [Collapsed]"
+                                                            : L"";
+        }
+    } catch (...) {
+    }
+
+    std::wstring indent(depth * 2, L' ');
+    std::wstring idxPart =
+        childIndex >= 0 ? (L"[" + std::to_wstring(childIndex) + L"]") : L"";
+    std::wstring namePart = name.empty() ? L"" : (L"#" + name);
+    std::wstring groupPart =
+        statesText.empty() ? L"" : (L" @" + statesText);
+    ModLog(L"XamlStyler tree: %s%s%s%s%s%s", indent.c_str(), cls.c_str(),
+           namePart.c_str(), idxPart.c_str(), groupPart.c_str(), vis.c_str());
+
+    int count = 0;
+    try {
+        count = Media::VisualTreeHelper::GetChildrenCount(node);
+    } catch (...) {
+    }
+    for (int i = 0; i < count && *dumpedCount < 400; ++i) {
+        try {
+            if (const auto child = Media::VisualTreeHelper::GetChild(node, i)) {
+                DumpVisualTreeNode(child, i, depth + 1, dumpedCount);
+            }
+        } catch (...) {
+        }
+    }
+}
+
+void DumpVisualTree(DependencyObject const& root) {
+    if (!root) {
+        return;
+    }
+    size_t dumped = 0;
+    DumpVisualTreeNode(root, -1, 0, &dumped);
+}
+
+bool RestoreThreadState(ThreadState& state) {
+    bool allRevoked = true;
+    for (auto& root : state.attachedRoots) {
+        if (const auto fe = root.root.get()) {
+            if (root.loadedAttached) {
+                try {
+                    fe.Loaded(root.loadedToken);
+                } catch (...) {
+                    allRevoked = false;
+                }
+                root.loadedAttached = false;
+            }
+            if (root.layoutUpdatedAttached) {
+                try {
+                    fe.LayoutUpdated(root.layoutUpdatedToken);
+                } catch (...) {
+                    allRevoked = false;
+                }
+                root.layoutUpdatedAttached = false;
+            }
+        }
+    }
+    state.attachedRoots.clear();
+
+    for (auto& binding : state.stateBindings) {
+        if (binding.tokenAttached) {
+            if (const auto grp = binding.group.get()) {
+                try {
+                    grp.CurrentStateChanged(binding.token);
+                } catch (...) {
+                    allRevoked = false;
+                }
+            }
+            binding.tokenAttached = false;
+        }
+    }
+    state.stateBindings.clear();
+
+    for (auto it = state.savedProperties.rbegin();
+         it != state.savedProperties.rend(); ++it) {
+        if (const auto el = it->element.get()) {
+            if (it->dp) {
+                SetDependencyProperty(el, it->dp, it->originalValue, false);
+            }
+        }
+    }
+    state.savedProperties.clear();
+    RestoreResources(state);
+    state.appliedEntries.clear();
+    return allRevoked;
+}
+// [xamlstyler-xaml end]
+
+SRWLOCK g_configLock = SRWLOCK_INIT;
+Config g_config;
+std::atomic<bool> g_active{false};
+
+SRWLOCK g_threadsLock = SRWLOCK_INIT;
+[[clang::no_destroy]] std::vector<std::shared_ptr<ThreadState>> g_threadStates;
+
+std::vector<std::wstring> ReadStringArraySetting(PCWSTR format, size_t maxCount) {
+    std::vector<std::wstring> result;
+    size_t emptyRun = 0;
+    for (size_t i = 0; i < maxCount; ++i) {
+        PCWSTR val = GuardedWhGetStringSetting(format, static_cast<int>(i));
+        const bool nonEmpty = val && *val != L'\0';
+        if (nonEmpty) {
+            result.emplace_back(val);
+            emptyRun = 0;
+        } else {
+            ++emptyRun;
+        }
+        GuardedWhFreeStringSetting(val);
+        if (emptyRun >= 8) {
+            break;
+        }
+    }
+    return result;
+}
+
+void LoadSettings() {
+    const bool enabled = GuardedWhGetIntSetting(L"styler.enabled") != 0;
+    const bool dumpTree = GuardedWhGetIntSetting(L"styler.dumpVisualTree") != 0;
+    std::vector<std::wstring> constants;
+    std::vector<std::pair<std::wstring, std::vector<std::wstring>>> controlStyles;
+    std::vector<std::wstring> resources;
+
+    if (enabled || dumpTree) {
+        if (enabled) {
+            constants = ReadStringArraySetting(L"styler.styleConstants[%d]",
+                                               kMaxConstants);
+            resources = ReadStringArraySetting(L"styler.resourceVariables[%d]",
+                                               kMaxRules);
+            size_t emptyTargets = 0;
+            for (size_t i = 0; i < kMaxRules; ++i) {
+                PCWSTR targetStr = GuardedWhGetStringSetting(
+                    L"styler.controlStyles[%d].target", static_cast<int>(i));
+                std::wstring targetCopy = targetStr ? targetStr : L"";
+                GuardedWhFreeStringSetting(targetStr);
+
+                std::vector<std::wstring> styles;
+                if (!TrimView(targetCopy).empty()) {
+                    emptyTargets = 0;
+                    size_t emptyStyles = 0;
+                    for (size_t j = 0; j < kMaxRules; ++j) {
+                        PCWSTR styleStr = GuardedWhGetStringSetting(
+                            L"styler.controlStyles[%d].styles[%d]",
+                            static_cast<int>(i), static_cast<int>(j));
+                        if (styleStr && *styleStr != L'\0') {
+                            styles.emplace_back(styleStr);
+                            emptyStyles = 0;
+                        } else {
+                            ++emptyStyles;
+                        }
+                        GuardedWhFreeStringSetting(styleStr);
+                        if (emptyStyles >= 8) {
+                            break;
+                        }
+                    }
+                    controlStyles.emplace_back(std::move(targetCopy),
+                                               std::move(styles));
+                } else {
+                    ++emptyTargets;
+                }
+                if (emptyTargets >= 8) {
+                    break;
+                }
+            }
+        }
+    }
+
+    Config compiled =
+        CompileConfig(enabled, dumpTree, constants, controlStyles, resources);
+    const bool active =
+        (compiled.enabled &&
+         (!compiled.controlStyles.empty() || !compiled.resourceVariables.empty())) ||
+        compiled.dumpVisualTree;
+
+    AcquireSRWLockExclusive(&g_configLock);
+    g_config = std::move(compiled);
+    ReleaseSRWLockExclusive(&g_configLock);
+    g_active.store(active, std::memory_order_release);
+}
+
+bool WantsLogonFunctions() {
+    return g_active.load(std::memory_order_relaxed);
+}
+
+bool WantsPageHook() {
+    return g_active.load(std::memory_order_relaxed);
+}
+
+std::shared_ptr<ThreadState> EnsureThreadState(DWORD threadId) {
+    AcquireSRWLockExclusive(&g_threadsLock);
+    for (const auto& entry : g_threadStates) {
+        if (entry->threadId == threadId) {
+            ReleaseSRWLockExclusive(&g_threadsLock);
+            return entry;
+        }
+    }
+    auto entry = std::make_shared<ThreadState>();
+    entry->threadId = threadId;
+    g_threadStates.push_back(entry);
+    ReleaseSRWLockExclusive(&g_threadsLock);
+    return entry;
+}
+
+ResourceDictionary CurrentAppResources() {
+    try {
+        if (const auto app = Application::Current()) {
+            return app.Resources();
+        }
+    } catch (...) {
+    }
+    return nullptr;
+}
+
+FrameworkElement HighestAncestorFrameworkElement(DependencyObject const& node) {
+    DependencyObject current = node;
+    try {
+        while (current) {
+            const auto parent = Media::VisualTreeHelper::GetParent(current);
+            if (!parent) {
+                break;
+            }
+            current = parent;
+        }
+    } catch (...) {
+    }
+    return current.try_as<FrameworkElement>();
+}
+
+void AttachFromVisualTree(DependencyObject const& node) {
+    if (!WantsLogonFunctions() || !node ||
+        g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    Config cfg;
+    AcquireSRWLockShared(&g_configLock);
+    cfg = g_config;
+    ReleaseSRWLockShared(&g_configLock);
+
+    const DWORD threadId = GetCurrentThreadId();
+    RememberXamlThread(threadId, false);
+    const auto state = EnsureThreadState(threadId);
+    const ResourceDictionary appResources = CurrentAppResources();
+
+    if (cfg.enabled && !cfg.resourceVariables.empty() &&
+        !state->resourcesApplied && appResources) {
+        ApplyResourceVariables(appResources, cfg.resourceVariables, *state);
+        state->resourcesApplied = true;
+    }
+
+    FrameworkElement rootFe = HighestAncestorFrameworkElement(node);
+    if (!rootFe) {
+        rootFe = node.try_as<FrameworkElement>();
+    }
+    if (!rootFe) {
+        return;
+    }
+    void* const rootId = ComIdentity(rootFe);
+    if (!rootId) {
+        return;
+    }
+
+    auto findOrAddRoot = [&]() -> AttachedRoot* {
+        for (auto& r : state->attachedRoots) {
+            if (r.identity == rootId && r.root.get()) {
+                return &r;
+            }
+        }
+        state->attachedRoots.push_back(
+            {winrt::make_weak(rootFe), rootId, {}, false, {}, false, 0, false,
+             threadId});
+        return &state->attachedRoots.back();
+    };
+
+    AttachedRoot* tracked = findOrAddRoot();
+    if (cfg.enabled) {
+        ScanTree(rootFe, cfg, appResources, state);
+    }
+    if (cfg.dumpVisualTree && !tracked->dumped) {
+        tracked->dumped = true;
+        DumpVisualTree(rootFe);
+    }
+
+    if (cfg.enabled && !tracked->loadedAttached) {
+        const std::weak_ptr<ThreadState> weakState = state;
+        const winrt::weak_ref<FrameworkElement> weakRoot = tracked->root;
+        try {
+            tracked->loadedToken = rootFe.Loaded(
+                [weakState, weakRoot](IInspectable const&,
+                                      RoutedEventArgs const&) {
+                    if (g_unloading.load(std::memory_order_acquire)) {
+                        return;
+                    }
+                    const auto lockedState = weakState.lock();
+                    const auto lockedRoot = weakRoot.get();
+                    if (!lockedState || !lockedRoot) {
+                        return;
+                    }
+                    Config localCfg;
+                    AcquireSRWLockShared(&g_configLock);
+                    localCfg = g_config;
+                    ReleaseSRWLockShared(&g_configLock);
+                    ScanTree(lockedRoot, localCfg, CurrentAppResources(),
+                             lockedState);
+                });
+            tracked->loadedAttached = true;
+        } catch (...) {
+        }
+    }
+
+    if (cfg.enabled && !tracked->layoutUpdatedAttached) {
+        const std::weak_ptr<ThreadState> weakState = state;
+        const winrt::weak_ref<FrameworkElement> weakRoot = tracked->root;
+        try {
+            tracked->layoutUpdatedToken = rootFe.LayoutUpdated(
+                [weakState, weakRoot, rootId](IInspectable const&,
+                                              IInspectable const&) {
+                    if (g_unloading.load(std::memory_order_acquire)) {
+                        return;
+                    }
+                    const auto lockedState = weakState.lock();
+                    const auto lockedRoot = weakRoot.get();
+                    if (!lockedState || !lockedRoot) {
+                        return;
+                    }
+                    const ULONGLONG now = GetTickCount64();
+                    for (auto& r : lockedState->attachedRoots) {
+                        if (r.identity == rootId) {
+                            if (now - r.lastLayoutScanTick < 100) {
+                                return;
+                            }
+                            r.lastLayoutScanTick = now;
+                            break;
+                        }
+                    }
+                    Config localCfg;
+                    AcquireSRWLockShared(&g_configLock);
+                    localCfg = g_config;
+                    ReleaseSRWLockShared(&g_configLock);
+                    ScanTree(lockedRoot, localCfg, CurrentAppResources(),
+                             lockedState);
+                });
+            tracked->layoutUpdatedAttached = true;
+        } catch (...) {
+        }
+    }
+}
+
+void CleanupOnUiThread() {
+    const DWORD threadId = GetCurrentThreadId();
+    std::shared_ptr<ThreadState> removed;
+    AcquireSRWLockExclusive(&g_threadsLock);
+    for (auto it = g_threadStates.begin(); it != g_threadStates.end(); ++it) {
+        if ((*it)->threadId == threadId) {
+            removed = std::move(*it);
+            g_threadStates.erase(it);
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_threadsLock);
+
+    if (removed && !RestoreThreadState(*removed)) {
+        MarkCallbackRevocationFailure(L"XamlStyler UI callbacks");
+    }
+}
+
+std::vector<DWORD> SnapshotThreads() {
+    std::vector<DWORD> result;
+    AcquireSRWLockShared(&g_threadsLock);
+    for (const auto& entry : g_threadStates) {
+        if (entry->threadId) {
+            result.push_back(entry->threadId);
+        }
+    }
+    ReleaseSRWLockShared(&g_threadsLock);
+    return result;
+}
+
+} // namespace XamlStyler
 
 namespace BackButton {
 
@@ -50651,6 +53081,7 @@ void PageLoaded_Hook(void* pThis, void* sender, void* args) {
                 LockScreen::AttachToSignInPage(
                     current.try_as<Controls::UserControl>());
                 StatusScreen::AttachFromVisualTree(current);
+                XamlStyler::AttachFromVisualTree(current);
                 attached = true;
                 break;
             }
@@ -50658,6 +53089,7 @@ void PageLoaded_Hook(void* pThis, void* sender, void* args) {
         if (!attached) {
             if (const auto dobj = unknown.try_as<DependencyObject>()) {
                 StatusScreen::AttachFromVisualTree(dobj);
+                XamlStyler::AttachFromVisualTree(dobj);
             }
         }
     } catch (...) {
@@ -50665,7 +53097,8 @@ void PageLoaded_Hook(void* pThis, void* sender, void* args) {
 }
 
 void HookSignInPage(void* target) {
-    if (!LockScreen::WantsPageHook() && !StatusScreen::WantsPageHook()) {
+    if (!LockScreen::WantsPageHook() && !StatusScreen::WantsPageHook() &&
+        !XamlStyler::WantsPageHook()) {
         return;
     }
     if (!target) {
@@ -50761,7 +53194,8 @@ DWORD WINAPI HookThreadProc(void*) {
             TouchKeyboard::g_enabled.load(std::memory_order_relaxed) ||
             LockScreen::WantsLogonFunctions() ||
             StatusScreen::WantsLogonFunctions() ||
-            Biometrics::WantsLogonFunctions();
+            Biometrics::WantsLogonFunctions() ||
+            XamlStyler::WantsLogonFunctions();
         const auto hookFound = [](LogonSymbols::Found const& found) {
             CustomScale::HookTouchKeyboard(found.touchKeyboardHandler);
             TouchKeyboard::Hook(found.keyboardFeature, found.handheldCheck);
@@ -50846,6 +53280,7 @@ BOOL Wh_ModInit() {
     SwitchUser::LoadSettings();
     SecondaryMonitors::LoadSettings();
     StatusScreen::LoadSettings();
+    XamlStyler::LoadSettings();
     // Before XAML loads, which asks for its scale once at start.
     CustomScale::Init();
     Biometrics::Init();
