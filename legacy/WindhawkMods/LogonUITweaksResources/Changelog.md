@@ -8,6 +8,44 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.32
+
+- Added LockApp elements back inside LogonUI's lock screen (`D2`,
+  `namespace LockAppElements`, `namespace LockAppBridge`, under
+  `lockScreen.showLockAppElements`):
+  - Supports `detailedStatus` (app status lines `Detail1..3`, weather
+    location/temperature/condition, and speed-bump prompt), `spotlightCaption`
+    (with `HKU\<session-SID>\...\Lock Screen\Creative\CreativeJson` fallback when
+    `LockApp.exe` has not run), `alarmIndicator` (alarm glyph and time), and
+    interactive `mediaControls` (track/artist + Previous / Play-Pause / Next
+    buttons wired directly via Explorer's `MediaShare` section even when
+    `keyDisplay.media` is off, using thread-safe `VolumeOsd::SessionUserSid`).
+  - Note: Windows 11 24H2+ `VelocityContainedAdaptiveCardHost` widgets in
+    `LockApp` cannot run cross-process on `LogonUI`'s secure desktop; native
+    text status, weather, and Spotlight `CreativeJson` fallbacks are used.
+- Added `LockApp.exe` host injection (`D4`, `namespace LockAppHost`,
+  `// @include LockApp.exe`):
+  - Attaches to `LockApp.exe`'s `CoreWindow` UI thread via `WH_GETMESSAGE`
+    without colliding with `InitializeXamlDiagnosticsEx`, handles PLM
+    suspend/resume timestamp gaps and `Window::Current().Visible()`, brings
+    live wallpaper (`LockScreen::StartVideoForElements` refactored over an
+    aliasing `shared_ptr<Video>`) to Modern Standby soft lock screens
+    (`LockScrollViewer` -> `LockScreenContent`), applies Windows 10 1507 /
+    1511 clock/status layout on `LockApp.MainPage`, supports LockApp XAML styling
+    (`styler.applyToLockApp`, `styler.lockAppControlStyles`,
+    `styler.lockAppDumpVisualTree`), and atomically writes `lockapp-snapshot.bin`
+    (`LAS1`, FNV-1a checksum) under `Wh_GetModStoragePath`.
+- Added live wallpaper renderer selection (`D6`, `lockScreen.wallpaperRenderer`:
+  `auto`, `logonui`, `lockapp`):
+  - `auto` lets `LockApp` play while pausing `LogonUI`'s decoder on active
+    lock screens, and falls back to clearing `LockApp`'s `*Password` layers on
+    AppContainer video-open failure (`kSnapshotVideoDenied`).
+  - `logonui` clears only `BackgroundImagePassword` /
+    `SwapBackgroundImagePassword` / `SlideshowContentPassword` on password locks
+    to show `LogonUI` through `LockHostingFramework`, while never clearing
+    `*NoPassword` layers used by Modern Standby soft locks.
+  - `lockapp` keeps lock-screen playback in `LockApp` while active.
+
 ### 0.8.31
 
 - Added multi-monitor lock screen slideshow on secondary monitors (`D1`,

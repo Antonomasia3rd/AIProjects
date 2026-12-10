@@ -161,6 +161,12 @@ bool InExplorer() { return false; }
 void Start() { require(false, "the media broker started outside explorer.exe"); }
 }
 namespace InactiveLock { void LoadSettings() {} void Start() {} }
+namespace LockAppElements { void LoadSettings() {} }
+namespace LockAppHost {
+bool InLockApp() { return false; }
+void LoadSettings() {}
+void Start() { require(false, "LockAppHost started outside LockApp.exe"); }
+}
 namespace LockScreen {
 void LoadSettings() {}
 void ApplyIdleTimeout() {}
@@ -1177,6 +1183,210 @@ void run() {
 }
 }
 
+namespace LockAppBridge {
+#include "logonui-lockapp-logic-excerpt.inc"
+}
+
+namespace LockAppBridgeTest {
+void run() {
+    using namespace LockAppBridge;
+    unsigned checks = 0;
+    auto check = [&](bool ok, const char* msg) {
+        if (!ok) {
+            throw std::runtime_error(msg);
+        }
+        ++checks;
+    };
+
+    check(ParseWallpaperRenderer(nullptr) == WallpaperRenderer::kAuto,
+          "null renderer defaults to auto");
+    check(ParseWallpaperRenderer(L"") == WallpaperRenderer::kAuto,
+          "empty renderer defaults to auto");
+    check(ParseWallpaperRenderer(L"unknown") == WallpaperRenderer::kAuto,
+          "unknown renderer defaults to auto");
+    check(ParseWallpaperRenderer(L"LogonUI") == WallpaperRenderer::kLogonUi,
+          "case-insensitive logonui renderer");
+    check(ParseWallpaperRenderer(L"LockApp") == WallpaperRenderer::kLockApp,
+          "case-insensitive lockapp renderer");
+    check(wcscmp(WallpaperRendererName(WallpaperRenderer::kAuto), L"auto") == 0 &&
+              wcscmp(WallpaperRendererName(WallpaperRenderer::kLogonUi), L"logonui") == 0 &&
+              wcscmp(WallpaperRendererName(WallpaperRenderer::kLockApp), L"lockapp") == 0,
+          "WallpaperRendererName");
+
+    // ResolveWallpaperRenderer decision matrix (D6)
+    {
+        const auto noVid = ResolveWallpaperRenderer(
+            WallpaperRenderer::kAuto, false, true, false, false);
+        check(!noVid.logonUiPlaysVideo && !noVid.lockAppPlaysVideo &&
+                  !noVid.lockAppClearsPasswordImage &&
+                  !noVid.logonUiPausesWhenLockScreenActive,
+              "no video leaves both hosts off");
+
+        const auto autoUseLogonUi = ResolveWallpaperRenderer(
+            WallpaperRenderer::kAuto, true, true, true, false);
+        check(autoUseLogonUi.logonUiPlaysVideo &&
+                  !autoUseLogonUi.logonUiPausesWhenLockScreenActive &&
+                  !autoUseLogonUi.lockAppPlaysVideo &&
+                  !autoUseLogonUi.lockAppClearsPasswordImage,
+              "auto + useLogonUi keeps video in LogonUI only");
+
+        const auto autoPwHealthy = ResolveWallpaperRenderer(
+            WallpaperRenderer::kAuto, false, true, true, false);
+        check(autoPwHealthy.logonUiPlaysVideo &&
+                  autoPwHealthy.logonUiPausesWhenLockScreenActive &&
+                  autoPwHealthy.lockAppPlaysVideo &&
+                  !autoPwHealthy.lockAppClearsPasswordImage,
+              "auto password lock plays in LockApp and pauses LogonUI");
+
+        const auto autoPwDenied = ResolveWallpaperRenderer(
+            WallpaperRenderer::kAuto, false, true, true, true);
+        check(autoPwDenied.logonUiPlaysVideo &&
+                  !autoPwDenied.logonUiPausesWhenLockScreenActive &&
+                  !autoPwDenied.lockAppPlaysVideo &&
+                  autoPwDenied.lockAppClearsPasswordImage,
+              "auto AppContainer fallback clears password image and unpauses LogonUI");
+
+        const auto autoSoftDenied = ResolveWallpaperRenderer(
+            WallpaperRenderer::kAuto, false, false, true, true);
+        check(!autoSoftDenied.lockAppPlaysVideo &&
+                  !autoSoftDenied.lockAppClearsPasswordImage,
+              "soft lock AppContainer fallback never clears NoPassword layers");
+
+        const auto logonPw = ResolveWallpaperRenderer(
+            WallpaperRenderer::kLogonUi, false, true, true, false);
+        check(logonPw.logonUiPlaysVideo &&
+                  !logonPw.logonUiPausesWhenLockScreenActive &&
+                  !logonPw.lockAppPlaysVideo &&
+                  logonPw.lockAppClearsPasswordImage,
+              "renderer=logonui clears password image in LockApp");
+
+        const auto logonSoft = ResolveWallpaperRenderer(
+            WallpaperRenderer::kLogonUi, false, false, true, false);
+        check(!logonSoft.logonUiPausesWhenLockScreenActive &&
+                  logonSoft.lockAppPlaysVideo &&
+                  !logonSoft.lockAppClearsPasswordImage,
+              "renderer=logonui still renders soft-lock video in LockApp");
+
+        const auto lockAppMode = ResolveWallpaperRenderer(
+            WallpaperRenderer::kLockApp, false, true, true, false);
+        check(lockAppMode.logonUiPausesWhenLockScreenActive &&
+                  lockAppMode.lockAppPlaysVideo &&
+                  !lockAppMode.lockAppClearsPasswordImage,
+              "renderer=lockapp owns playback when active");
+    }
+
+    check(!ShouldLogonUiPauseVideoForLockApp(WallpaperRenderer::kAuto, false, false),
+          "LogonUI never pauses when lock screen is inactive");
+    check(!ShouldLogonUiPauseVideoForLockApp(WallpaperRenderer::kAuto, true, true),
+          "LogonUI never pauses when useLogonUi is enabled");
+    check(!ShouldLogonUiPauseVideoForLockApp(WallpaperRenderer::kLogonUi, false, true),
+          "LogonUI never pauses when renderer=logonui");
+    check(!ShouldLogonUiPauseVideoForLockApp(WallpaperRenderer::kAuto, false, true, true),
+          "LogonUI never pauses under auto when LockApp hit ACL fallback");
+    check(ShouldLogonUiPauseVideoForLockApp(WallpaperRenderer::kAuto, false, true, false),
+          "LogonUI pauses while healthy LockApp renders active lock screen");
+
+    // Snapshot binary validation, corruption checks, and atomic file round-trip
+    {
+        SnapshotRecord rec{};
+        ZeroSnapshotRecord(&rec);
+        rec.capturedTickMs = 50000;
+        rec.flags = kSnapshotIsPasswordLock | kSnapshotHasAlarm |
+                    kSnapshotHasWeather | kSnapshotVideoDenied;
+        CopyBoundedText(rec.alarmGlyph, L"\uE823");
+        CopyBoundedText(rec.alarmText, L"7:00 AM");
+        CopyBoundedText(rec.detail1, L"Next meeting at 9:00");
+        CopyBoundedText(rec.weatherLocation, L"Seattle");
+        CopyBoundedText(rec.weatherTemp, L"58\x00B0" L"F");
+        CopyBoundedText(rec.weatherCondition, L"Cloudy");
+        CopyBoundedText(rec.spotlightTitle, L"Alpine Lake");
+        CopyBoundedText(rec.spotlightCaption, L"\x00A9 Nature Photo");
+        FinalizeSnapshot(&rec);
+
+        check(ValidateSnapshot(rec, sizeof(rec)), "valid snapshot accepted");
+        check(!ValidateSnapshot(rec, sizeof(rec) - 1),
+              "truncated snapshot size rejected");
+
+        auto corruptChecksum = rec;
+        corruptChecksum.flags ^= kSnapshotHasMedia;
+        check(!ValidateSnapshot(corruptChecksum, sizeof(corruptChecksum)),
+              "checksum detects modified flags");
+
+        auto corruptVersion = rec;
+        corruptVersion.version = 99;
+        FinalizeSnapshot(&corruptVersion);
+        corruptVersion.version = 99;
+        check(!ValidateSnapshot(corruptVersion, sizeof(corruptVersion)),
+              "unsupported snapshot version rejected");
+
+        auto noNull = rec;
+        std::fill(std::begin(noNull.alarmText), std::end(noNull.alarmText), L'X');
+        noNull.checksum = ComputeSnapshotChecksum(noNull);
+        check(!ValidateSnapshot(noNull, sizeof(noNull)),
+              "unterminated string rejected even with matching checksum");
+
+        check(IsSnapshotVideoDeniedRecently(rec, 60000),
+              "recent denied flag honored");
+        check(!IsSnapshotVideoDeniedRecently(rec, 50000 + 20ull * 60ull * 1000ull),
+              "expired denied flag ignored");
+        check(!IsSnapshotVideoDeniedRecently(rec, 40000),
+              "future-tick denied flag rejected");
+
+        wchar_t tempBase[MAX_PATH] = {};
+        check(GetTempPathW(ARRAYSIZE(tempBase), tempBase) > 0, "GetTempPathW");
+        const std::wstring dir =
+            std::wstring(tempBase) + L"lt-snap-test-" +
+            std::to_wstring(GetCurrentProcessId());
+        DWORD err = 0;
+        check(WriteSnapshotFile(dir.c_str(), rec, &err),
+              "WriteSnapshotFile succeeded");
+        SnapshotRecord loaded{};
+        check(ReadSnapshotFile(dir.c_str(), &loaded),
+              "ReadSnapshotFile succeeded");
+        check(wcscmp(loaded.alarmText, L"7:00 AM") == 0 &&
+                  wcscmp(loaded.detail1, L"Next meeting at 9:00") == 0 &&
+                  wcscmp(loaded.weatherLocation, L"Seattle") == 0 &&
+                  wcscmp(loaded.spotlightTitle, L"Alpine Lake") == 0,
+              "snapshot text round-trip preserved");
+        const std::wstring snapFile = JoinSnapshotPath(dir.c_str(), kSnapshotFileName);
+        const std::wstring tmpFile = JoinSnapshotPath(dir.c_str(), kSnapshotTempFileName);
+        check(GetFileAttributesW(tmpFile.c_str()) == INVALID_FILE_ATTRIBUTES,
+              "temp snapshot file cleaned after atomic rename");
+        DeleteFileW(snapFile.c_str());
+        RemoveDirectoryW(dir.c_str());
+    }
+
+    // CreativeJson Spotlight parser
+    {
+        std::wstring title, caption;
+        const std::wstring spotlightJson =
+            LR"({"ad":{"items":[{"properties":{"title_text":{"tx":"  Mount Rainier  "},"copyright_text":{"tx":"\u00A9 National Park \"Photo\"\nLine2"}}}]}})";
+        check(ParseCreativeJsonText(spotlightJson, &title, &caption),
+              "nested CreativeJson parsed");
+        check(title == L"Mount Rainier", "nested Spotlight title trimmed");
+        check(caption == L"\x00A9 National Park \"Photo\" Line2",
+              "Spotlight caption unescaped \\uXXXX, quote, and newline");
+
+        const std::wstring flatJson =
+            LR"({"title":"Ocean Mist","description":"Pacific Coast"})";
+        check(ParseCreativeJsonText(flatJson, &title, &caption) &&
+                  title == L"Ocean Mist" && caption == L"Pacific Coast",
+              "flat title/description parsed");
+
+        const std::wstring dupJson =
+            LR"({"title":"Same","caption":"Same"})";
+        check(ParseCreativeJsonText(dupJson, &title, &caption) &&
+                  title == L"Same" && caption.empty(),
+              "duplicate caption suppressed");
+
+        check(!ParseCreativeJsonText(L"{invalid", &title, &caption),
+              "malformed CreativeJson rejected");
+    }
+
+    std::printf("LockAppBridge logic: %u checks passed.\n", checks);
+}
+}
+
 static void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
@@ -1316,6 +1526,7 @@ int wmain(int argc, wchar_t** argv) {
         XamlStylerTest::run();
         SecondarySlideshowTest::run();
         LockScreen1511Test::run();
+        LockAppBridgeTest::run();
         if (argc == 2 && wcscmp(argv[1], L"--rollback-only") == 0) {
             std::printf("Resolver tests skipped by request; lifecycle rollback suite completed.\n");
             return 0;

@@ -2,10 +2,11 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.31
+// @version         0.8.32
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
+// @include         LockApp.exe
 // @architecture    amd64
 // @compilerOptions -ladvapi32 -lole32 -loleaut32 -lruntimeobject -lgdi32 -lwtsapi32
 // @license         MIT
@@ -79,10 +80,14 @@ with the other PC's name under their names, as older Windows did.
   the percentage labels, take the Battery and Volume icons from Windows
   8.1's files.
 - **Sign-in and lock screen extras**: LogonUI's own lock screen instead of
-  the lock app, the list of users and the buttons kept on the lock screen,
+  the lock app, LockApp elements on LogonUI's lock screen (detailed status
+  snapshot, Spotlight caption, live media controls, and alarm indicator),
+  the list of users and the buttons kept on the lock screen,
   the transitions between the lock and password screens, the blur behind
   the password screen whatever the policy says and on the lock screen too,
-  a video in place of the picture, the lock screen instead of a dark screen
+  a video in place of the picture (on LogonUI, LockApp including Modern
+  Standby soft locks, or selectable via Wallpaper renderer), the lock screen
+  instead of a dark screen
   when the PC is inactive or after you lock it, whatever the lock screen
   shows, the touch keyboard with the password box, keeping PIN or password
   selected instead of the last-used sign-in method (so Fingerprint stays active
@@ -95,8 +100,8 @@ with the other PC's name under their names, as older Windows did.
 - **Custom scale**: LogonUI at a scale of its own, with clicks corrected (the
   LogonUI Custom Scale mod, merged in).
 - **XAML styler**: general-purpose target/property/visual-state/resource styler
-  for LogonUI's XAML visual tree and open popups, plus an optional log dump of
-  live element names and visual state groups.
+  for LogonUI and LockApp's XAML visual trees and open popups, plus optional
+  log dumps of live element names and visual state groups.
 - **Screenshots**: Print Screen saves the screen as a PNG file.
 
 Diagnostics log what the mod finds, also to a file, which helps because
@@ -244,8 +249,34 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   session isn't the one on the screen (Windows keeps the LogonUI of a
   session left by Switch user) and on battery power unless allowed, and
   isn't used in a remote session. MP4 with H.264 plays on every Windows;
-  other formats need their codecs installed for all users. If the file
+  other formats need their codecs installed for all users. Note that LockApp
+  runs inside an AppContainer sandbox, so a video path also needs Read access
+  granted to `ALL APPLICATION PACKAGES` if stored outside public user-readable
+  locations. If the file
   can't be opened or played, the log says why. Windows 10 1607 or later.
+- **Wallpaper renderer and LockApp injection**: with **Wallpaper renderer** set
+  to *Automatic* (default), LockApp renders live video on the lock screen
+  (including Modern Standby soft lock screens where LogonUI is absent) while
+  LogonUI renders it on the password/sign-in screen; if LockApp cannot read the
+  file due to AppContainer permissions on a password lock, LockApp's password
+  wallpaper hides so LogonUI's video underneath stays visible. *LogonUI* hides
+  LockApp's password-lock wallpaper layers (`BackgroundImagePassword`,
+  `SwapBackgroundImagePassword`, `DimmingOverlayPassword`,
+  `SlideshowContentPassword`) so LogonUI renders through on password locks while
+  keeping soft lock screens working. *LockApp* pauses LogonUI's decoder while
+  LockApp is active. Enabling `styler.applyToLockApp`,
+  `styler.lockAppControlStyles`, `styler.lockAppDumpVisualTree`, or
+  `lockScreen.style` (`windows10_1511`) also styles `LockApp.exe` directly via a
+  `CoreWindow` message hook that leaves `InitializeXamlDiagnosticsEx`-based
+  LockApp stylers untouched.
+- **LockApp elements on LogonUI's lock screen**: brings detailed status
+  lines (`Detail1`..`3` captured from LockApp), Windows Spotlight photo title
+  and caption (parsed natively from `CreativeJson` under the session user's
+  `Lock Screen\Creative` key), live `MediaBroker` media controls card
+  (Prev/Play-Pause/Next), and the alarm indicator icon to LogonUI's own
+  in-process lock screen. Interactive web AdaptiveCard widgets (`BingSearch` /
+  `VelocityContainedAdaptiveCardHost`) require AppContainer web/WinUI runtimes
+  that do not run on LogonUI's secure desktop and are omitted cleanly.
 - Lock screen instead of a dark screen: Windows' "When my PC is inactive,
   show the lock screen instead of turning off the screen" only works while
   the slideshow is the lock screen's background; choosing a picture or
@@ -534,6 +565,16 @@ it doesn't require mounted F:/E:/K: drives.
 
 ## Recent changes
 
+- 0.8.32: adds LockApp injection and LockApp-side features (`// @include LockApp.exe`
+  via conflict-free `CoreWindow` `WH_GETMESSAGE` UI attachment): live video
+  wallpaper on `LockApp.exe` including Modern Standby soft lock screens,
+  `lockScreen.wallpaperRenderer` choice (`auto`, `logonui`, `lockapp`) with
+  automatic AppContainer fallback on password locks, `LockApp` XAML styler
+  rules/tree dump (`styler.applyToLockApp`, `styler.lockAppControlStyles`,
+  `styler.lockAppDumpVisualTree`), 1507/1511 clock layout on LockApp, and
+  `lockScreen.showLockAppElements` bringing LockApp detailed status
+  snapshots, Spotlight `CreativeJson` captions, live `MediaBroker` controls,
+  and alarm indicator onto LogonUI's own lock screen.
 - 0.8.31: adds multi-monitor lock screen slideshow on secondary monitors
   (`signIn.otherMonitors` slideshow modes, folder override, and collage/single
   layout reading Windows' session-SID slideshow albums and PIDLs without
@@ -875,6 +916,30 @@ the mod's source in LogonUITweaksResources.
     $description: >-
       The plain lock screen Windows shows after a restart, without Spotlight,
       widgets or notifications, which belong to the lock app.
+  - wallpaperRenderer: auto
+    $name: Wallpaper renderer (not Windows behaviour)
+    $description: >-
+      Chooses whether LockApp or LogonUI draws a configured video wallpaper on
+      the lock screen. Automatic lets LockApp render while falling back to
+      LogonUI on password locks if LockApp cannot read the video file.
+    $options:
+    - auto: Automatic (LockApp on lock screen, LogonUI on sign-in)
+    - logonui: LogonUI (hide LockApp wallpaper on password locks)
+    - lockapp: LockApp (pause LogonUI video while LockApp shows)
+  - showLockAppElements:
+    - detailedStatus: false
+      $name: Detailed status text (calendar, mail, weather snapshot)
+    - spotlightCaption: false
+      $name: Windows Spotlight photo title and caption
+    - mediaControls: false
+      $name: Lock screen media controls card
+    - alarmIndicator: false
+      $name: Alarm indicator beside clock
+    $name: LockApp elements on LogonUI's lock screen (not Windows behaviour)
+    $description: >-
+      Shows LockApp-only elements on LogonUI's own lock screen. Interactive
+      web widgets require AppContainer web runtimes and cannot run on the
+      secure desktop.
   - style: windows
     $name: Lock screen and sign-in style
     $description: >-
@@ -1681,6 +1746,24 @@ the mod's source in LogonUITweaksResources.
       Logs element class names, #Names, child indices and VisualStateGroups
       once per loaded LogonUI page (needs Log to Windhawk or Log to a file) so
       you can write selectors without UWPSpy.
+  - applyToLockApp: false
+    $name: Also apply LogonUI styler rules to LockApp.exe
+    $description: >-
+      Applies styler.controlStyles, styleConstants, and resourceVariables inside
+      LockApp.exe in addition to LogonUI.exe.
+  - lockAppControlStyles:
+    - - target: ""
+        $name: Target
+        $description: Selector inside LockApp.MainPage visual tree (e.g. TextBlock#Time).
+      - styles: [""]
+        $name: Styles
+        $description: Property/XAML/@VisualState setters as in Control styles.
+    $name: LockApp.exe control styles
+  - lockAppDumpVisualTree: false
+    $name: Dump LockApp.exe XAML tree to the log file
+    $description: >-
+      Logs LockApp.MainPage element class names, #Names, indices and
+      VisualStateGroups once per lock session.
   $name: XAML styler (not Windows behaviour)
 */
 // ==/WindhawkModSettings==
@@ -1736,6 +1819,7 @@ the mod's source in LogonUITweaksResources.
 #include <cstddef>
 #include <cstdint>
 #include <cmath>
+#include <functional>
 #include <initializer_list>
 #include <memory>
 #include <map>
@@ -1967,6 +2051,22 @@ bool WantsPageHook();
 void AttachFromVisualTree(DependencyObject const& root);
 void CleanupOnUiThread();
 std::vector<DWORD> SnapshotThreads();
+}
+
+namespace LockAppElements {
+void LoadSettings();
+bool WantsLogonFunctions();
+bool WantsPageHook();
+void AttachFromVisualTree(DependencyObject const& root);
+void CleanupOnUiThread();
+std::vector<DWORD> SnapshotThreads();
+}
+
+namespace LockAppHost {
+bool InLockApp();
+void LoadSettings();
+void Start();
+void Stop();
 }
 
 void RememberXamlThread(DWORD threadId, bool hostsSystemProvider) {
@@ -2205,6 +2305,16 @@ BOOL GuardedWhDeleteValue(PCWSTR name) {
     const BOOL result =
         !g_windhawkApiDetached.load(std::memory_order_acquire) &&
         Wh_DeleteValue(name);
+    ReleaseSRWLockShared(&g_windhawkApiLock);
+    return result;
+}
+
+size_t GuardedWhGetModStoragePath(PWSTR pathBuffer, size_t bufferChars) {
+    AcquireSRWLockShared(&g_windhawkApiLock);
+    const size_t result =
+        !g_windhawkApiDetached.load(std::memory_order_acquire)
+            ? Wh_GetModStoragePath(pathBuffer, bufferChars)
+            : 0;
     ReleaseSRWLockShared(&g_windhawkApiLock);
     return result;
 }
@@ -19234,6 +19344,7 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         StatusScreen::AttachFromVisualTree(userControl);
         XamlStyler::AttachFromVisualTree(userControl);
         LockScreen1511::AttachFromVisualTree(userControl);
+        LockAppElements::AttachFromVisualTree(userControl);
 
         auto root = userControl.Content().try_as<FrameworkElement>();
         if (!root) {
@@ -21795,6 +21906,7 @@ void HotCleanupOnUiThread() {
     StatusScreen::CleanupOnUiThread();
     XamlStyler::CleanupOnUiThread();
     LockScreen1511::CleanupOnUiThread();
+    LockAppElements::CleanupOnUiThread();
     // The user list's own rendezvous (UserStatus::BeforeUninit) gives up
     // after 1.2 s, and a LogonUI UI thread can be busy for longer (binding a
     // Remote Audio endpoint took 8 s); its XAML callbacks then outlived the
@@ -21970,6 +22082,9 @@ std::vector<HotCleanupTarget> CollectHotCleanupTargets() {
         AddHotCleanupTarget(&targets, threadId, nullptr, true);
     }
     for (DWORD threadId : LockScreen1511::SnapshotThreads()) {
+        AddHotCleanupTarget(&targets, threadId, nullptr, true);
+    }
+    for (DWORD threadId : LockAppElements::SnapshotThreads()) {
         AddHotCleanupTarget(&targets, threadId, nullptr, true);
     }
     for (DWORD threadId : Rearrange::SnapshotThreads()) {
@@ -34114,7 +34229,619 @@ void Uninitialize() {
 
 } // namespace UserStatus
 
+namespace LockAppBridge {
 
+// [lockapp-logic begin]
+enum class WallpaperRenderer { kAuto = 0, kLogonUi = 1, kLockApp = 2 };
+
+inline WallpaperRenderer ParseWallpaperRenderer(PCWSTR value) {
+    if (value && _wcsicmp(value, L"logonui") == 0) {
+        return WallpaperRenderer::kLogonUi;
+    }
+    if (value && _wcsicmp(value, L"lockapp") == 0) {
+        return WallpaperRenderer::kLockApp;
+    }
+    return WallpaperRenderer::kAuto;
+}
+
+inline PCWSTR WallpaperRendererName(WallpaperRenderer renderer) {
+    switch (renderer) {
+        case WallpaperRenderer::kLogonUi:
+            return L"logonui";
+        case WallpaperRenderer::kLockApp:
+            return L"lockapp";
+        default:
+            return L"auto";
+    }
+}
+
+struct RendererDecision {
+    bool logonUiPlaysVideo = false;
+    bool logonUiPausesWhenLockScreenActive = false;
+    bool lockAppPlaysVideo = false;
+    bool lockAppClearsPasswordImage = false;
+};
+
+inline RendererDecision ResolveWallpaperRenderer(WallpaperRenderer renderer,
+                                                 bool useLogonUi,
+                                                 bool isPasswordLock,
+                                                 bool hasVideo,
+                                                 bool lockAppDenied) {
+    RendererDecision d{};
+    if (!hasVideo) {
+        return d;
+    }
+    switch (renderer) {
+        case WallpaperRenderer::kLogonUi:
+            d.logonUiPlaysVideo = true;
+            d.logonUiPausesWhenLockScreenActive = false;
+            d.lockAppPlaysVideo = !isPasswordLock && !useLogonUi && !lockAppDenied;
+            d.lockAppClearsPasswordImage = isPasswordLock && !useLogonUi;
+            break;
+        case WallpaperRenderer::kLockApp:
+            d.logonUiPlaysVideo = true;
+            d.logonUiPausesWhenLockScreenActive = !useLogonUi;
+            d.lockAppPlaysVideo = !lockAppDenied;
+            d.lockAppClearsPasswordImage = false;
+            break;
+        case WallpaperRenderer::kAuto:
+        default:
+            if (useLogonUi) {
+                d.logonUiPlaysVideo = true;
+                d.logonUiPausesWhenLockScreenActive = false;
+                d.lockAppPlaysVideo = false;
+                d.lockAppClearsPasswordImage = false;
+            } else {
+                d.logonUiPlaysVideo = true;
+                d.logonUiPausesWhenLockScreenActive = !lockAppDenied;
+                d.lockAppPlaysVideo = !lockAppDenied;
+                d.lockAppClearsPasswordImage = lockAppDenied && isPasswordLock;
+            }
+            break;
+    }
+    return d;
+}
+
+inline bool ShouldLogonUiPauseVideoForLockApp(WallpaperRenderer renderer,
+                                              bool useLogonUi,
+                                              bool lockScreenActive,
+                                              bool lockAppDenied = false) {
+    if (!lockScreenActive || useLogonUi) {
+        return false;
+    }
+    if (renderer == WallpaperRenderer::kLogonUi) {
+        return false;
+    }
+    if (renderer == WallpaperRenderer::kAuto && lockAppDenied) {
+        return false;
+    }
+    return true;
+}
+
+enum SnapshotFlags : uint32_t {
+    kSnapshotHasAlarm = 1u << 0,
+    kSnapshotIsPasswordLock = 1u << 1,
+    kSnapshotHasDetail1 = 1u << 2,
+    kSnapshotHasDetail2 = 1u << 3,
+    kSnapshotHasDetail3 = 1u << 4,
+    kSnapshotHasWeather = 1u << 5,
+    kSnapshotHasMedia = 1u << 6,
+    kSnapshotHasSpotlight = 1u << 7,
+    kSnapshotVideoDenied = 1u << 8,
+    kSnapshotHasSpeedBump = 1u << 9,
+};
+
+constexpr uint32_t kSnapshotMagic = 0x4C415331u;  // 'LAS1'
+constexpr uint32_t kSnapshotVersion = 1u;
+constexpr wchar_t kSnapshotFileName[] = L"lockapp-snapshot.bin";
+constexpr wchar_t kSnapshotTempFileName[] = L"lockapp-snapshot.tmp";
+
+struct SnapshotRecord {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t sizeBytes;
+    uint32_t checksum;
+    uint32_t flags;
+    uint32_t reserved;
+    uint64_t capturedTickMs;
+    wchar_t alarmGlyph[16];
+    wchar_t alarmText[128];
+    wchar_t detail1[256];
+    wchar_t detail2[256];
+    wchar_t detail3[256];
+    wchar_t weatherLocation[128];
+    wchar_t weatherTemp[64];
+    wchar_t weatherCondition[128];
+    wchar_t speedBump[128];
+    wchar_t spotlightTitle[256];
+    wchar_t spotlightCaption[512];
+};
+
+inline void ZeroSnapshotRecord(SnapshotRecord* record) {
+    if (record) {
+        memset(record, 0, sizeof(*record));
+    }
+}
+
+template <size_t N>
+inline void CopyBoundedText(wchar_t (&dst)[N], PCWSTR src) {
+    if constexpr (N == 0) {
+        return;
+    }
+    memset(dst, 0, sizeof(dst));
+    if (!src) {
+        return;
+    }
+    size_t i = 0;
+    for (; i + 1 < N && src[i] != L'\0'; ++i) {
+        dst[i] = src[i];
+    }
+    dst[i] = L'\0';
+}
+
+inline uint32_t ComputeSnapshotChecksum(const SnapshotRecord& record) {
+    SnapshotRecord copy = record;
+    copy.checksum = 0;
+    const auto* bytes = reinterpret_cast<const uint8_t*>(&copy);
+    uint32_t hash = 0x811c9dc5u;
+    for (size_t i = 0; i < sizeof(copy); ++i) {
+        hash ^= bytes[i];
+        hash *= 0x01000193u;
+    }
+    return hash;
+}
+
+inline void FinalizeSnapshot(SnapshotRecord* record) {
+    if (!record) {
+        return;
+    }
+    record->magic = kSnapshotMagic;
+    record->version = kSnapshotVersion;
+    record->sizeBytes = static_cast<uint32_t>(sizeof(SnapshotRecord));
+    record->reserved = 0;
+    record->checksum = ComputeSnapshotChecksum(*record);
+}
+
+template <size_t N>
+inline bool HasNullTerminator(const wchar_t (&arr)[N]) {
+    for (size_t i = 0; i < N; ++i) {
+        if (arr[i] == L'\0') {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline bool ValidateSnapshot(const SnapshotRecord& record, size_t actualSize) {
+    if (actualSize != sizeof(SnapshotRecord) ||
+        record.magic != kSnapshotMagic ||
+        record.version != kSnapshotVersion ||
+        record.sizeBytes != sizeof(SnapshotRecord)) {
+        return false;
+    }
+    if (ComputeSnapshotChecksum(record) != record.checksum) {
+        return false;
+    }
+    return HasNullTerminator(record.alarmGlyph) &&
+           HasNullTerminator(record.alarmText) &&
+           HasNullTerminator(record.detail1) &&
+           HasNullTerminator(record.detail2) &&
+           HasNullTerminator(record.detail3) &&
+           HasNullTerminator(record.weatherLocation) &&
+           HasNullTerminator(record.weatherTemp) &&
+           HasNullTerminator(record.weatherCondition) &&
+           HasNullTerminator(record.speedBump) &&
+           HasNullTerminator(record.spotlightTitle) &&
+           HasNullTerminator(record.spotlightCaption);
+}
+
+inline bool IsSnapshotVideoDeniedRecently(
+    const SnapshotRecord& record,
+    uint64_t nowTickMs,
+    uint64_t maxAgeMs = 15ull * 60ull * 1000ull) {
+    if ((record.flags & kSnapshotVideoDenied) == 0) {
+        return false;
+    }
+    if (record.capturedTickMs > nowTickMs) {
+        return false;
+    }
+    return (nowTickMs - record.capturedTickMs) <= maxAgeMs;
+}
+
+inline std::wstring JoinSnapshotPath(PCWSTR dirPath, PCWSTR fileName) {
+    std::wstring path = dirPath ? dirPath : L"";
+    while (!path.empty() &&
+           (path.back() == L'\\' || path.back() == L'/')) {
+        path.pop_back();
+    }
+    if (path.empty()) {
+        return L"";
+    }
+    path.push_back(L'\\');
+    path.append(fileName);
+    return path;
+}
+
+inline bool WriteSnapshotFile(PCWSTR dirPath,
+                              const SnapshotRecord& record,
+                              DWORD* lastErrorOut = nullptr) {
+    if (!dirPath || !*dirPath) {
+        if (lastErrorOut) {
+            *lastErrorOut = ERROR_INVALID_PARAMETER;
+        }
+        return false;
+    }
+    if (!CreateDirectoryW(dirPath, nullptr)) {
+        const DWORD err = GetLastError();
+        if (err != ERROR_ALREADY_EXISTS) {
+            if (lastErrorOut) {
+                *lastErrorOut = err;
+            }
+            return false;
+        }
+    }
+    const std::wstring tmpPath = JoinSnapshotPath(dirPath, kSnapshotTempFileName);
+    const std::wstring finalPath = JoinSnapshotPath(dirPath, kSnapshotFileName);
+    if (tmpPath.empty() || finalPath.empty()) {
+        if (lastErrorOut) {
+            *lastErrorOut = ERROR_INVALID_PARAMETER;
+        }
+        return false;
+    }
+    HANDLE h = CreateFileW(tmpPath.c_str(), GENERIC_WRITE, 0, nullptr,
+                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        if (lastErrorOut) {
+            *lastErrorOut = GetLastError();
+        }
+        return false;
+    }
+    DWORD written = 0;
+    const BOOL okWrite =
+        WriteFile(h, &record, static_cast<DWORD>(sizeof(record)), &written,
+                  nullptr);
+    const DWORD writeErr = okWrite ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(h);
+    if (!okWrite || written != sizeof(record)) {
+        DeleteFileW(tmpPath.c_str());
+        if (lastErrorOut) {
+            *lastErrorOut = okWrite ? ERROR_WRITE_FAULT : writeErr;
+        }
+        return false;
+    }
+    if (!MoveFileExW(tmpPath.c_str(), finalPath.c_str(),
+                     MOVEFILE_REPLACE_EXISTING)) {
+        const DWORD moveErr = GetLastError();
+        DeleteFileW(tmpPath.c_str());
+        if (lastErrorOut) {
+            *lastErrorOut = moveErr;
+        }
+        return false;
+    }
+    if (lastErrorOut) {
+        *lastErrorOut = ERROR_SUCCESS;
+    }
+    return true;
+}
+
+inline bool ReadSnapshotFile(PCWSTR dirPath, SnapshotRecord* outRecord) {
+    if (!dirPath || !*dirPath || !outRecord) {
+        return false;
+    }
+    const std::wstring finalPath = JoinSnapshotPath(dirPath, kSnapshotFileName);
+    if (finalPath.empty()) {
+        return false;
+    }
+    HANDLE h = CreateFileW(
+        finalPath.c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    LARGE_INTEGER fileSize{};
+    SnapshotRecord temp{};
+    DWORD bytesRead = 0;
+    const BOOL okSize = GetFileSizeEx(h, &fileSize);
+    const BOOL okRead =
+        okSize &&
+        fileSize.QuadPart == static_cast<LONGLONG>(sizeof(SnapshotRecord)) &&
+        ReadFile(h, &temp, static_cast<DWORD>(sizeof(temp)), &bytesRead, nullptr);
+    CloseHandle(h);
+    if (!okRead || !ValidateSnapshot(temp, bytesRead)) {
+        return false;
+    }
+    *outRecord = temp;
+    return true;
+}
+
+inline std::wstring TrimJsonWhitespace(const std::wstring& s) {
+    size_t b = 0;
+    while (b < s.size() &&
+           (s[b] == L' ' || s[b] == L'\t' || s[b] == L'\r' || s[b] == L'\n')) {
+        ++b;
+    }
+    size_t e = s.size();
+    while (e > b &&
+           (s[e - 1] == L' ' || s[e - 1] == L'\t' || s[e - 1] == L'\r' ||
+            s[e - 1] == L'\n')) {
+        --e;
+    }
+    return s.substr(b, e - b);
+}
+
+inline bool ParseHex4(const std::wstring& s, size_t pos, uint16_t* out) {
+    if (pos + 4 > s.size()) {
+        return false;
+    }
+    uint16_t val = 0;
+    for (size_t i = 0; i < 4; ++i) {
+        const wchar_t ch = s[pos + i];
+        uint16_t nib = 0;
+        if (ch >= L'0' && ch <= L'9') {
+            nib = static_cast<uint16_t>(ch - L'0');
+        } else if (ch >= L'a' && ch <= L'f') {
+            nib = static_cast<uint16_t>(ch - L'a' + 10);
+        } else if (ch >= L'A' && ch <= L'F') {
+            nib = static_cast<uint16_t>(ch - L'A' + 10);
+        } else {
+            return false;
+        }
+        val = static_cast<uint16_t>((val << 4) | nib);
+    }
+    *out = val;
+    return true;
+}
+
+inline bool ReadJsonStringLiteral(const std::wstring& json,
+                                  size_t openQuotePos,
+                                  std::wstring* outStr,
+                                  size_t* outEndPos) {
+    if (openQuotePos >= json.size() || json[openQuotePos] != L'"') {
+        return false;
+    }
+    std::wstring result;
+    size_t i = openQuotePos + 1;
+    while (i < json.size()) {
+        const wchar_t ch = json[i++];
+        if (ch == L'"') {
+            if (outStr) {
+                *outStr = result;
+            }
+            if (outEndPos) {
+                *outEndPos = i;
+            }
+            return true;
+        }
+        if (ch == L'\\') {
+            if (i >= json.size()) {
+                return false;
+            }
+            const wchar_t esc = json[i++];
+            switch (esc) {
+                case L'"':
+                case L'\\':
+                case L'/':
+                    result.push_back(esc);
+                    break;
+                case L'b':
+                    result.push_back(L'\b');
+                    break;
+                case L'f':
+                    result.push_back(L'\f');
+                    break;
+                case L'n':
+                    result.push_back(L' ');
+                    break;
+                case L'r':
+                    break;
+                case L't':
+                    result.push_back(L' ');
+                    break;
+                case L'u': {
+                    uint16_t unit = 0;
+                    if (!ParseHex4(json, i, &unit)) {
+                        return false;
+                    }
+                    i += 4;
+                    result.push_back(static_cast<wchar_t>(unit));
+                    break;
+                }
+                default:
+                    result.push_back(esc);
+                    break;
+            }
+        } else {
+            result.push_back(ch);
+        }
+    }
+    return false;
+}
+
+inline size_t SkipJsonWhitespace(const std::wstring& json, size_t pos) {
+    while (pos < json.size() &&
+           (json[pos] == L' ' || json[pos] == L'\t' || json[pos] == L'\r' ||
+            json[pos] == L'\n')) {
+        ++pos;
+    }
+    return pos;
+}
+
+inline bool FindJsonObjectExtent(const std::wstring& json,
+                                 size_t openBracePos,
+                                 size_t* outEndPos) {
+    if (openBracePos >= json.size() || json[openBracePos] != L'{') {
+        return false;
+    }
+    int depth = 0;
+    size_t i = openBracePos;
+    while (i < json.size()) {
+        if (json[i] == L'"') {
+            size_t endQuote = 0;
+            if (!ReadJsonStringLiteral(json, i, nullptr, &endQuote)) {
+                return false;
+            }
+            i = endQuote;
+            continue;
+        }
+        if (json[i] == L'{') {
+            ++depth;
+        } else if (json[i] == L'}') {
+            --depth;
+            if (depth == 0) {
+                if (outEndPos) {
+                    *outEndPos = i + 1;
+                }
+                return true;
+            }
+        }
+        ++i;
+    }
+    return false;
+}
+
+inline std::wstring ExtractJsonFieldValue(const std::wstring& json,
+                                          PCWSTR targetKey,
+                                          PCWSTR nestedKey = L"tx") {
+    if (!targetKey || !*targetKey) {
+        return L"";
+    }
+    size_t i = 0;
+    while (i < json.size()) {
+        if (json[i] != L'"') {
+            ++i;
+            continue;
+        }
+        std::wstring key;
+        size_t afterKey = 0;
+        if (!ReadJsonStringLiteral(json, i, &key, &afterKey)) {
+            return L"";
+        }
+        i = afterKey;
+        const size_t colonPos = SkipJsonWhitespace(json, i);
+        if (colonPos >= json.size() || json[colonPos] != L':') {
+            continue;
+        }
+        const size_t valPos = SkipJsonWhitespace(json, colonPos + 1);
+        if (valPos >= json.size()) {
+            return L"";
+        }
+        if (key == targetKey) {
+            if (json[valPos] == L'"') {
+                std::wstring val;
+                if (ReadJsonStringLiteral(json, valPos, &val, nullptr)) {
+                    val = TrimJsonWhitespace(val);
+                    if (!val.empty()) {
+                        return val;
+                    }
+                }
+            } else if (json[valPos] == L'{' && nestedKey && *nestedKey) {
+                size_t objEnd = 0;
+                if (FindJsonObjectExtent(json, valPos, &objEnd)) {
+                    const std::wstring objSlice =
+                        json.substr(valPos, objEnd - valPos);
+                    std::wstring nestedVal =
+                        ExtractJsonFieldValue(objSlice, nestedKey, nullptr);
+                    if (!nestedVal.empty()) {
+                        return nestedVal;
+                    }
+                }
+            }
+        }
+    }
+    return L"";
+}
+
+inline bool ParseCreativeJsonText(const std::wstring& json,
+                                  std::wstring* outTitle,
+                                  std::wstring* outCaption) {
+    if (outTitle) {
+        outTitle->clear();
+    }
+    if (outCaption) {
+        outCaption->clear();
+    }
+    if (json.empty()) {
+        return false;
+    }
+    std::wstring title = ExtractJsonFieldValue(json, L"title_text");
+    if (title.empty()) {
+        title = ExtractJsonFieldValue(json, L"title");
+    }
+    std::wstring caption = ExtractJsonFieldValue(json, L"copyright_text");
+    if (caption.empty()) {
+        caption = ExtractJsonFieldValue(json, L"caption");
+    }
+    if (caption.empty()) {
+        caption = ExtractJsonFieldValue(json, L"description");
+    }
+    if (title == caption) {
+        caption.clear();
+    }
+    if (outTitle) {
+        *outTitle = std::move(title);
+    }
+    if (outCaption) {
+        *outCaption = std::move(caption);
+    }
+    return !(outTitle && outTitle->empty() &&
+             outCaption && outCaption->empty());
+}
+// [lockapp-logic end]
+
+inline std::wstring SnapshotStorageDirectory() {
+    wchar_t buf[MAX_PATH] = {};
+    const size_t chars = GuardedWhGetModStoragePath(buf, ARRAYSIZE(buf));
+    if (chars == 0 || chars >= ARRAYSIZE(buf)) {
+        return L"";
+    }
+    return std::wstring(buf, chars);
+}
+
+inline bool PublishSnapshot(const SnapshotRecord& record,
+                            DWORD* lastErrorOut = nullptr) {
+    const std::wstring dir = SnapshotStorageDirectory();
+    if (dir.empty()) {
+        if (lastErrorOut) {
+            *lastErrorOut = ERROR_PATH_NOT_FOUND;
+        }
+        return false;
+    }
+    return WriteSnapshotFile(dir.c_str(), record, lastErrorOut);
+}
+
+inline bool LoadSnapshot(SnapshotRecord* outRecord) {
+    const std::wstring dir = SnapshotStorageDirectory();
+    if (dir.empty()) {
+        return false;
+    }
+    return ReadSnapshotFile(dir.c_str(), outRecord);
+}
+
+inline bool QueryLockScreenActiveWnf() {
+    static constexpr ULONGLONG kWnfLockScreenActive = 0x0D83063EA3BC5835ULL;
+    using NtQueryWnf_t = LONG(NTAPI*)(const ULONGLONG*, const void*,
+                                      const void*, ULONG*, void*, ULONG*);
+    static const auto queryWnf = []() -> NtQueryWnf_t {
+        const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        return reinterpret_cast<NtQueryWnf_t>(
+            ntdll ? GetProcAddress(ntdll, "NtQueryWnfStateData") : nullptr);
+    }();
+    if (!queryWnf) {
+        return false;
+    }
+    ULONG stamp = 0;
+    DWORD value = 0;
+    ULONG size = sizeof(value);
+    if (queryWnf(&kWnfLockScreenActive, nullptr, nullptr, &stamp, &value,
+                 &size) == 0 &&
+        size >= sizeof(DWORD)) {
+        return value != 0;
+    }
+    return false;
+}
+
+}  // namespace LockAppBridge
 
 namespace LockScreen {
 
@@ -34244,6 +34971,7 @@ struct Video {
     winrt::event_token tick{};
     VideoLoading loading = VideoLoading::Black;
     VideoSource source;
+    winrt::weak_ref<FrameworkElement> owner;
     ULONGLONG started = 0;
     bool shown = false;    // its frames are on the picture
     bool playing = false;  // asked to play rather than to stay still
@@ -36512,9 +37240,8 @@ void StartEmptying(Video& video) {
 // Windows' picture back where the mod's empty image still is: the one it had,
 // or, if the mod kept LogonUI from loading it, the picture loaded now. Not
 // for a page LogonUI let go.
-void RestorePictures(Page& page) {
-    auto& video = page.video;
-    if (!video.emptying || !page.control.get()) {
+void RestorePictures(Video& video) {
+    if (!video.emptying || !video.owner.get()) {
         return;
     }
     try {
@@ -36537,8 +37264,11 @@ void RestorePictures(Page& page) {
     }
 }
 
-void StopVideo(Page& page) {
-    auto& video = page.video;
+[[maybe_unused]] void RestorePictures(Page& page) {
+    RestorePictures(page.video);
+}
+
+void StopVideo(Video& video) {
     if (video.timer) {
         video.timer.Stop();
         if (video.tick.value) {
@@ -36552,7 +37282,7 @@ void StopVideo(Page& page) {
     // Also what makes XAML draw a frame without the video: a child visual
     // taken off alone doesn't (the screen kept the video's last frame until
     // something else changed), the picture put back does.
-    RestorePictures(page);
+    RestorePictures(video);
     if (video.grid && video.gridSizeChanged.value) {
         try {
             video.grid.SizeChanged(video.gridSizeChanged);
@@ -36572,6 +37302,10 @@ void StopVideo(Page& page) {
     video = {};
 }
 
+void StopVideo(Page& page) {
+    StopVideo(page.video);
+}
+
 void AttachVideoBrush(Video& video) {
     const auto brush = video.container.Compositor().CreateSurfaceBrush(
         video.frames->surface);
@@ -36582,8 +37316,7 @@ void AttachVideoBrush(Video& video) {
     }
 }
 
-void UpdateVideo(Page& page) {
-    auto& video = page.video;
+void UpdateVideo(Video& video) {
     if (!video.container || video.failed) {
         return;
     }
@@ -36609,7 +37342,7 @@ void UpdateVideo(Page& page) {
             ModLog(L"Live wallpaper: black stays, as chosen");
         } else {
             ModLog(L"Live wallpaper: Windows' picture instead");
-            StopVideo(page);
+            StopVideo(video);
         }
         return;
     }
@@ -36647,13 +37380,17 @@ void UpdateVideo(Page& page) {
     }
 }
 
-bool StartVideo(std::shared_ptr<Page> const& page,
-                Controls::UserControl const& control,
-                VideoLoading loading,
-                VideoSource const& source) {
-    const auto picture =
-        control.FindName(L"LockLogonImage").try_as<FrameworkElement>();
-    if (!picture) {
+[[maybe_unused]] void UpdateVideo(Page& page) {
+    UpdateVideo(page.video);
+}
+
+bool StartVideoForElements(std::shared_ptr<Video> const& videoPtr,
+                           FrameworkElement const& owner,
+                           FrameworkElement const& picture,
+                           FrameworkElement const& swap,
+                           VideoLoading loading,
+                           VideoSource const& source) {
+    if (!videoPtr || !owner || !picture) {
         ModLog(L"Live wallpaper: no picture found to play the video in; the picture stays");
         return false;
     }
@@ -36664,7 +37401,8 @@ bool StartVideo(std::shared_ptr<Page> const& page,
     const auto compositor =
         XamlHosting::ElementCompositionPreview::GetElementVisual(picture)
             .Compositor();
-    auto& video = page->video;
+    auto& video = *videoPtr;
+    video.owner = winrt::make_weak(owner);
     video.picture = picture;
     video.grid = Media::VisualTreeHelper::GetParent(picture).try_as<FrameworkElement>();
     video.loading = loading;
@@ -36684,9 +37422,7 @@ bool StartVideo(std::shared_ptr<Page> const& page,
     video.container.Children().InsertAtTop(video.sprite);
     // The picture LogonUX keeps under it for fades, unless something else
     // has put a visual there.
-    if (const auto swap =
-            control.FindName(L"SwapLockLogonImage").try_as<FrameworkElement>();
-        swap && !XamlHosting::ElementCompositionPreview::GetElementChildVisual(swap)) {
+    if (swap && !XamlHosting::ElementCompositionPreview::GetElementChildVisual(swap)) {
         video.swap = swap;
         video.swapContainer = compositor.CreateContainerVisual();
         if (black) {
@@ -36700,24 +37436,24 @@ bool StartVideo(std::shared_ptr<Page> const& page,
     // A pixel with nothing in it (a new bitmap's pixels are all zero).
     video.empty = Media::Imaging::WriteableBitmap(1, 1);
     SizeVideo(video);
-    const std::weak_ptr<Page> weakPage = page;
-    const auto resize = [weakPage]() {
-        const auto page = weakPage.lock();
-        if (page && page->video.container) {
+    const std::weak_ptr<Video> weakVideo = videoPtr;
+    const auto resize = [weakVideo]() {
+        const auto video = weakVideo.lock();
+        if (video && video->container) {
             try {
-                SizeVideo(page->video);
+                SizeVideo(*video);
             } catch (...) {
             }
         }
     };
     // Windows' new picture: emptied before it can be drawn (setting the
     // property again from its own callback; that call finds the empty image).
-    const auto changed = [weakPage, resize](bool top) {
-        if (const auto page = weakPage.lock();
-            page && page->video.container && page->video.emptying) {
+    const auto changed = [weakVideo, resize](bool top) {
+        if (const auto video = weakVideo.lock();
+            video && video->container && video->emptying) {
             try {
-                EmptyPicture(top ? page->video.picture : page->video.swap,
-                             page->video, top);
+                EmptyPicture(top ? video->picture : video->swap,
+                             *video, top);
             } catch (...) {
             }
         }
@@ -36753,28 +37489,41 @@ bool StartVideo(std::shared_ptr<Page> const& page,
     }
     video.timer = DispatcherTimer();
     video.timer.Interval(kVideoCheck);
-    video.tick = video.timer.Tick([weakPage](auto&&, auto&&) {
-        const auto page = weakPage.lock();
-        if (!page || !page->video.container) {
+    video.tick = video.timer.Tick([weakVideo](auto&&, auto&&) {
+        const auto video = weakVideo.lock();
+        if (!video || !video->container) {
             return;
         }
         try {
-            if (!page->control.get()) {
-                StopVideo(*page);  // LogonUI let the page go
+            if (!video->owner.get()) {
+                StopVideo(*video);  // owner let go
                 return;
             }
-            UpdateVideo(*page);
+            UpdateVideo(*video);
         } catch (winrt::hresult_error const& error) {
             ModLog(L"Live wallpaper: the video stopped 0x%08X; Windows' picture instead",
                    static_cast<unsigned>(error.code().value));
-            StopVideo(*page);
+            StopVideo(*video);
         } catch (...) {
-            StopVideo(*page);
+            StopVideo(*video);
         }
     });
     video.timer.Start();
-    UpdateVideo(*page);
+    UpdateVideo(video);
     return true;
+}
+
+bool StartVideo(std::shared_ptr<Page> const& page,
+                Controls::UserControl const& control,
+                VideoLoading loading,
+                VideoSource const& source) {
+    const auto picture =
+        control.FindName(L"LockLogonImage").try_as<FrameworkElement>();
+    const auto swap =
+        control.FindName(L"SwapLockLogonImage").try_as<FrameworkElement>();
+    std::shared_ptr<Video> videoPtr(page, &page->video);
+    return StartVideoForElements(videoPtr, control, picture, swap, loading,
+                                 source);
 }
 
 // [lockscreen-xaml end]
@@ -36796,6 +37545,8 @@ struct Settings {
     std::wstring videoFile;  // live wallpaper, expanded; empty for none
     VideoLoading videoLoading = VideoLoading::Black;
     bool videoOnBattery = false;
+    LockAppBridge::WallpaperRenderer wallpaperRenderer =
+        LockAppBridge::WallpaperRenderer::kAuto;
     // The list's share of a portrait screen's height; 0 leaves Windows' own.
     double portraitListShare = 0.0;
 };
@@ -36861,6 +37612,10 @@ void LoadSettings() {
     GuardedWhFreeStringSetting(loading);
     g_settings.videoOnBattery =
         GuardedWhGetIntSetting(L"lockScreen.video.onBattery") != 0;
+    PCWSTR renderer = GuardedWhGetStringSetting(L"lockScreen.wallpaperRenderer");
+    g_settings.wallpaperRenderer =
+        LockAppBridge::ParseWallpaperRenderer(renderer);
+    GuardedWhFreeStringSetting(renderer);
     PCWSTR room = GuardedWhGetStringSetting(L"userListExtras.portraitRoom");
     g_settings.portraitListShare = _wcsicmp(room, L"third") == 0  ? 1.0 / 3.0
                                    : _wcsicmp(room, L"half") == 0 ? 0.5
@@ -36972,9 +37727,9 @@ void StopPowerWatch() {
     }
 }
 
-bool VideoMayPlay() {
-    // A session that Switch user disconnected keeps its LogonUI, which nobody
-    // sees until the session is on the console again.
+bool VideoHostMayPlay() {
+    // A session that Switch user disconnected keeps its process idle until the
+    // session is on the console again.
     static const DWORD session = [] {
         DWORD id = 0;
         return ProcessIdToSessionId(GetCurrentProcessId(), &id) ? id : 0;
@@ -36985,6 +37740,44 @@ bool VideoMayPlay() {
     }
     return g_powerSource.load(std::memory_order_acquire) == 0 ||
            g_settings.videoOnBattery;
+}
+
+bool VideoMayPlay() {
+    if (!VideoHostMayPlay()) {
+        return false;
+    }
+    const bool lockActive =
+        g_lockLayoutActive.load(std::memory_order_acquire) ||
+        LockAppBridge::QueryLockScreenActiveWnf();
+    if (!lockActive || g_settings.useLogonUi ||
+        g_settings.wallpaperRenderer ==
+            LockAppBridge::WallpaperRenderer::kLogonUi) {
+        return true;
+    }
+    static ULONGLONG lastSnapshotCheckTick = 0;
+    static bool lastLockAppDenied = false;
+    const ULONGLONG now = GetTickCount64();
+    if (g_settings.wallpaperRenderer == LockAppBridge::WallpaperRenderer::kAuto &&
+        (lastSnapshotCheckTick == 0 || now - lastSnapshotCheckTick >= 1000)) {
+        lastSnapshotCheckTick = now;
+        LockAppBridge::SnapshotRecord snap{};
+        lastLockAppDenied =
+            LockAppBridge::LoadSnapshot(&snap) &&
+            LockAppBridge::IsSnapshotVideoDeniedRecently(snap, now);
+    }
+    const bool pauseForLockApp =
+        LockAppBridge::ShouldLogonUiPauseVideoForLockApp(
+            g_settings.wallpaperRenderer, g_settings.useLogonUi, lockActive,
+            lastLockAppDenied);
+    static bool loggedPause = false;
+    if (pauseForLockApp != loggedPause) {
+        loggedPause = pauseForLockApp;
+        ModLog(L"Live wallpaper: LogonUI %s while LockApp owns lock screen (renderer=%s, denied=%u)",
+               pauseForLockApp ? L"paused" : L"resumed",
+               LockAppBridge::WallpaperRendererName(g_settings.wallpaperRenderer),
+               lastLockAppDenied ? 1u : 0u);
+    }
+    return !pauseForLockApp;
 }
 
 // LogonUX's RequestCredentialEntryViewModel gives the layer behind the
@@ -37097,9 +37890,31 @@ bool WantsLogonFunctions() {
 // remote session, where Windows itself leaves animations out.
 bool g_videoStarted = false;
 
-// Wh_ModInit in LogonUI.
+std::wstring ConfiguredVideoFile() {
+    return g_settings.videoFile;
+}
+
+VideoLoading ConfiguredVideoLoading() {
+    return g_settings.videoLoading;
+}
+
+bool ConfiguredUseLogonUi() {
+    return g_settings.useLogonUi;
+}
+
+LockAppBridge::WallpaperRenderer ConfiguredWallpaperRenderer() {
+    return g_settings.wallpaperRenderer;
+}
+
+VideoSource LockAppVideoSource(bool (*mayPlay)()) {
+    return {DecoderReady, DecoderPlay, mayPlay ? mayPlay : VideoHostMayPlay,
+            DecoderFailed, nullptr};
+}
+
+// Wh_ModInit in LogonUI, or on demand in LockApp.
 void StartVideoPlayer() {
-    if (g_settings.videoFile.empty() || GetSystemMetrics(SM_REMOTESESSION)) {
+    if (g_videoStarted || g_settings.videoFile.empty() ||
+        GetSystemMetrics(SM_REMOTESESSION)) {
         return;
     }
     StartPowerWatch();
@@ -39047,6 +39862,7 @@ void __cdecl FrameInit_Hook(void* pThis) {
             }
             XamlStyler::AttachFromVisualTree(frame);
             LockScreen1511::AttachFromVisualTree(frame);
+            LockAppElements::AttachFromVisualTree(frame);
         }
     } catch (...) {
     }
@@ -39112,7 +39928,8 @@ void Hook(void* displayLogonStatus,
                 L"UserThemeViewModel::BackgroundColor::set");
         hookFrame();
     }
-    if (LockScreen1511::WantsLogonFunctions()) {
+    if (LockScreen1511::WantsLogonFunctions() ||
+        LockAppElements::WantsLogonFunctions()) {
         hookFrame();
     }
 
@@ -51230,55 +52047,65 @@ bool LogonSessionSid(DWORD session, const wchar_t* user, const wchar_t* domain,
 // the token it starts LogonUI with (with 12 other privileges, in WinMain). The
 // session's logon and the user name Windows keeps for it need no privilege.
 bool SessionUserSid(std::vector<BYTE>& sid) {
-    // Only the display's thread asks.
+    static SRWLOCK sidLock = SRWLOCK_INIT;
     static std::vector<BYTE> found;
-    if (found.empty()) {
-        DWORD session = 0;
-        LPWSTR user = nullptr;
-        LPWSTR domain = nullptr;
-        DWORD bytes = 0;
-        std::wstring account;
-        std::vector<BYTE> logon;
-        if (ProcessIdToSessionId(GetCurrentProcessId(), &session) &&
-            WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session,
-                                        WTSUserName, &user, &bytes) &&
-            WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session,
-                                        WTSDomainName, &domain, &bytes) &&
-            user[0]) {
-            account = domain[0] ? std::wstring(domain) + L"\\" + user
-                                : std::wstring(user);
-            LogonSessionSid(session, user, domain, logon);
-        }
-        if (user) {
-            WTSFreeMemory(user);
-        }
-        if (domain) {
-            WTSFreeMemory(domain);
-        }
-        // No one is signed in to the session.
-        if (account.empty()) {
+    AcquireSRWLockShared(&sidLock);
+    if (!found.empty()) {
+        sid = found;
+        ReleaseSRWLockShared(&sidLock);
+        return true;
+    }
+    ReleaseSRWLockShared(&sidLock);
+
+    DWORD session = 0;
+    LPWSTR user = nullptr;
+    LPWSTR domain = nullptr;
+    DWORD bytes = 0;
+    std::wstring account;
+    std::vector<BYTE> logon;
+    if (ProcessIdToSessionId(GetCurrentProcessId(), &session) &&
+        WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session,
+                                    WTSUserName, &user, &bytes) &&
+        WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session,
+                                    WTSDomainName, &domain, &bytes) &&
+        user[0]) {
+        account = domain[0] ? std::wstring(domain) + L"\\" + user
+                            : std::wstring(user);
+        LogonSessionSid(session, user, domain, logon);
+    }
+    if (user) {
+        WTSFreeMemory(user);
+    }
+    if (domain) {
+        WTSFreeMemory(domain);
+    }
+    // No one is signed in to the session.
+    if (account.empty()) {
+        return false;
+    }
+    if (logon.empty()) {
+        DWORD sidSize = 0;
+        DWORD domainSize = 0;
+        SID_NAME_USE use = SidTypeUnknown;
+        LookupAccountNameW(nullptr, account.c_str(), nullptr, &sidSize, nullptr,
+                           &domainSize, &use);
+        std::vector<BYTE> lookedUp(sidSize);
+        std::wstring referenced(domainSize, L'\0');
+        if (!sidSize ||
+            !LookupAccountNameW(nullptr, account.c_str(), lookedUp.data(),
+                                &sidSize, referenced.data(), &domainSize,
+                                &use) ||
+            use != SidTypeUser) {
             return false;
         }
-        if (logon.empty()) {
-            DWORD sidSize = 0;
-            DWORD domainSize = 0;
-            SID_NAME_USE use = SidTypeUnknown;
-            LookupAccountNameW(nullptr, account.c_str(), nullptr, &sidSize,
-                               nullptr, &domainSize, &use);
-            std::vector<BYTE> lookedUp(sidSize);
-            std::wstring referenced(domainSize, L'\0');
-            if (!sidSize ||
-                !LookupAccountNameW(nullptr, account.c_str(), lookedUp.data(),
-                                    &sidSize, referenced.data(), &domainSize,
-                                    &use) ||
-                use != SidTypeUser) {
-                return false;
-            }
-            logon = std::move(lookedUp);
-        }
+        logon = std::move(lookedUp);
+    }
+    AcquireSRWLockExclusive(&sidLock);
+    if (found.empty()) {
         found = std::move(logon);
     }
     sid = found;
+    ReleaseSRWLockExclusive(&sidLock);
     return true;
 }
 
@@ -55510,6 +56337,2158 @@ void Stop() {
 
 } // namespace SecondaryMonitors
 
+namespace LockAppElements {
+
+// [lockappelements-xaml begin]
+namespace Peers = winrt::Windows::UI::Xaml::Automation::Peers;
+using winrt::Windows::Foundation::IInspectable;
+
+struct Config {
+    bool detailedStatus = false;
+    bool spotlightCaption = false;
+    bool mediaControls = false;
+    bool alarmIndicator = false;
+    bool align1511BottomLeft = false;
+    bool Any() const {
+        return detailedStatus || spotlightCaption || mediaControls ||
+               alarmIndicator;
+    }
+};
+
+struct MediaData {
+    bool active = false;
+    bool playing = false;
+    uint32_t controls = 0;
+    std::wstring title;
+    std::wstring artist;
+};
+
+struct SnapshotInput {
+    LockAppBridge::SnapshotRecord snapshot{};
+    bool hasSnapshot = false;
+    std::wstring registrySpotlightTitle;
+    std::wstring registrySpotlightCaption;
+    MediaData media;
+    bool lockActiveKnown = false;
+    bool lockActive = true;
+};
+
+constexpr wchar_t kOverlayName[] = L"LogonUiTweaksLockAppElementsOverlay";
+
+struct HostState {
+    DWORD threadId = 0;
+    std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+    winrt::weak_ref<Controls::Panel> hostPanel;
+    Controls::Grid overlayGrid{nullptr};
+    Controls::StackPanel alarmPanel{nullptr};
+    Controls::FontIcon alarmGlyph{nullptr};
+    Controls::TextBlock alarmText{nullptr};
+    Controls::StackPanel detailPanel{nullptr};
+    std::array<Controls::TextBlock, 4> detailLines{
+        Controls::TextBlock{nullptr}, Controls::TextBlock{nullptr},
+        Controls::TextBlock{nullptr}, Controls::TextBlock{nullptr}};
+    Controls::Border spotlightBorder{nullptr};
+    Controls::TextBlock spotlightTitle{nullptr};
+    Controls::TextBlock spotlightCaption{nullptr};
+    Controls::Border mediaBorder{nullptr};
+    Controls::TextBlock mediaTitle{nullptr};
+    Controls::TextBlock mediaArtist{nullptr};
+    Controls::Button mediaPrevBtn{nullptr};
+    Controls::Button mediaPlayPauseBtn{nullptr};
+    Controls::Button mediaNextBtn{nullptr};
+    winrt::event_token prevClickToken{};
+    winrt::event_token playPauseClickToken{};
+    winrt::event_token nextClickToken{};
+    winrt::weak_ref<VisualStateGroup> lockStateGroup;
+    winrt::event_token lockStateToken{};
+    bool lockStateAttached = false;
+    bool lockStateKnown = false;
+    bool lockStateActive = false;
+    DispatcherTimer pollTimer{nullptr};
+    winrt::event_token pollTickToken{};
+    bool pollTickAttached = false;
+    std::function<void(LONG)> mediaCommandFn;
+    bool lastMediaPlaying = false;
+    uint32_t lastMediaControls = 0;
+};
+
+template <typename Fn>
+inline DependencyObject WalkSubtree(DependencyObject const& root,
+                                    int depth,
+                                    Fn&& fn) {
+    if (!root || depth > 48) {
+        return nullptr;
+    }
+    if (fn(root)) {
+        return root;
+    }
+    int count = 0;
+    try {
+        count = Media::VisualTreeHelper::GetChildrenCount(root);
+    } catch (...) {
+        return nullptr;
+    }
+    for (int i = 0; i < count; ++i) {
+        DependencyObject child{nullptr};
+        try {
+            child = Media::VisualTreeHelper::GetChild(root, i);
+        } catch (...) {
+            continue;
+        }
+        if (const auto hit = WalkSubtree(child, depth + 1, fn)) {
+            return hit;
+        }
+    }
+    return nullptr;
+}
+
+inline DependencyObject HighestAncestor(DependencyObject const& node) {
+    DependencyObject cur = node;
+    try {
+        while (cur) {
+            const auto parent = Media::VisualTreeHelper::GetParent(cur);
+            if (!parent) {
+                break;
+            }
+            cur = parent;
+        }
+    } catch (...) {
+    }
+    return cur;
+}
+
+inline DependencyObject FindNamedInSubtree(DependencyObject const& scope,
+                                           PCWSTR name) {
+    if (!scope || !name) {
+        return nullptr;
+    }
+    return WalkSubtree(scope, 0, [&](DependencyObject const& node) {
+        if (const auto fe = node.try_as<FrameworkElement>()) {
+            try {
+                if (fe.Name() == name) {
+                    return true;
+                }
+            } catch (...) {
+            }
+        }
+        return false;
+    });
+}
+
+inline VisualStateGroup FindLockLayoutStateGroup(DependencyObject const& root,
+                                                 bool* isActiveOut) {
+    const DependencyObject top = HighestAncestor(root);
+    VisualStateGroup found{nullptr};
+    WalkSubtree(top, 0, [&](DependencyObject const& node) {
+        const auto fe = node.try_as<FrameworkElement>();
+        if (!fe) {
+            return false;
+        }
+        try {
+            for (const auto& group :
+                 VisualStateManager::GetVisualStateGroups(fe)) {
+                for (const auto& state : group.States()) {
+                    if (state.Name() == L"LockLayout") {
+                        found = group;
+                        if (isActiveOut) {
+                            const auto cur = group.CurrentState();
+                            *isActiveOut = cur && cur.Name() == L"LockLayout";
+                        }
+                        return true;
+                    }
+                }
+            }
+        } catch (...) {
+        }
+        return false;
+    });
+    return found;
+}
+
+inline Controls::Panel FindLockOverlayHost(DependencyObject const& root,
+                                           bool* hasTopClockOut = nullptr) {
+    const DependencyObject top = HighestAncestor(root);
+    if (hasTopClockOut) {
+        *hasTopClockOut = false;
+        if (const auto tc = FindNamedInSubtree(top, L"TimeContainer")
+                                .try_as<FrameworkElement>()) {
+            try {
+                *hasTopClockOut =
+                    tc.VerticalAlignment() == VerticalAlignment::Top;
+            } catch (...) {
+            }
+        }
+    }
+    if (const auto lockRoot =
+            FindNamedInSubtree(top, L"LockScreenRoot")
+                .try_as<Controls::UserControl>()) {
+        if (const auto panel = lockRoot.Content().try_as<Controls::Panel>()) {
+            return panel;
+        }
+    }
+    if (const auto credRoot =
+            WalkSubtree(top, 0, [](DependencyObject const& node) {
+                try {
+                    return winrt::get_class_name(node) ==
+                           L"LogonUX.RequestCredentialUserControl";
+                } catch (...) {
+                    return false;
+                }
+            }).try_as<Controls::UserControl>()) {
+        if (const auto panel = credRoot.Content().try_as<Controls::Panel>()) {
+            return panel;
+        }
+    }
+    if (const auto uc = top.try_as<Controls::UserControl>()) {
+        if (const auto panel = uc.Content().try_as<Controls::Panel>()) {
+            return panel;
+        }
+    }
+    if (const auto directPanel = top.try_as<Controls::Panel>()) {
+        return directPanel;
+    }
+    return WalkSubtree(top, 0, [](DependencyObject const& node) {
+        return node.try_as<Controls::Panel>() != nullptr;
+    }).try_as<Controls::Panel>();
+}
+
+inline Controls::TextBlock MakeStyledTextBlock(
+    double fontSize,
+    uint8_t alpha,
+    winrt::Windows::UI::Text::FontWeight weight = {400}) {
+    Controls::TextBlock tb;
+    tb.FontFamily(Media::FontFamily(L"Segoe UI"));
+    tb.FontSize(fontSize);
+    tb.FontWeight(weight);
+    tb.Foreground(Media::SolidColorBrush(
+        winrt::Windows::UI::Color{alpha, 0xFF, 0xFF, 0xFF}));
+    tb.TextWrapping(TextWrapping::Wrap);
+    return tb;
+}
+
+inline Controls::Button MakeMediaIconButton(PCWSTR glyph,
+                                            PCWSTR accessibleName,
+                                            double radius) {
+    Controls::Button btn;
+    Controls::FontIcon icon;
+    icon.FontFamily(Media::FontFamily(L"Segoe MDL2 Assets"));
+    icon.FontSize(15.0);
+    icon.Glyph(glyph);
+    btn.Content(icon);
+    btn.Foreground(Media::SolidColorBrush(
+        winrt::Windows::UI::Color{0xFF, 0xFF, 0xFF, 0xFF}));
+    btn.Background(Media::SolidColorBrush(
+        winrt::Windows::UI::Color{0x24, 0xFF, 0xFF, 0xFF}));
+    btn.BorderBrush(Media::SolidColorBrush(
+        winrt::Windows::UI::Color{0x38, 0xFF, 0xFF, 0xFF}));
+    btn.BorderThickness(Thickness{1.0, 1.0, 1.0, 1.0});
+    btn.CornerRadius(CornerRadius{radius, radius, radius, radius});
+    btn.Width(34.0);
+    btn.Height(30.0);
+    btn.Padding(Thickness{0.0, 0.0, 0.0, 0.0});
+    if (accessibleName) {
+        Automation::AutomationProperties::SetName(btn, accessibleName);
+    }
+    return btn;
+}
+
+inline bool EnsureOverlayCreated(HostState& state,
+                                 Controls::Panel const& hostPanel,
+                                 bool alignBottomLeft) {
+    if (!hostPanel) {
+        return false;
+    }
+    if (state.overlayGrid) {
+        const auto currentHost = state.hostPanel.get();
+        if (currentHost == hostPanel) {
+            return true;
+        }
+        // Host changed (or torn down): detach cleanly from previous parent first.
+        try {
+            if (currentHost) {
+                uint32_t idx = 0;
+                if (currentHost.Children().IndexOf(state.overlayGrid, idx)) {
+                    currentHost.Children().RemoveAt(idx);
+                }
+            }
+        } catch (...) {
+        }
+        state.hostPanel = winrt::make_weak(hostPanel);
+        if (const auto grid = hostPanel.try_as<Controls::Grid>()) {
+            const int32_t cols =
+                std::max<int32_t>(1, static_cast<int32_t>(grid.ColumnDefinitions().Size()));
+            const int32_t rows =
+                std::max<int32_t>(1, static_cast<int32_t>(grid.RowDefinitions().Size()));
+            Controls::Grid::SetColumnSpan(state.overlayGrid, cols);
+            Controls::Grid::SetRowSpan(state.overlayGrid, rows);
+        }
+        hostPanel.Children().Append(state.overlayGrid);
+        return true;
+    }
+
+    Controls::Grid overlay;
+    overlay.Name(kOverlayName);
+    overlay.Background(nullptr);
+    overlay.HorizontalAlignment(HorizontalAlignment::Stretch);
+    overlay.VerticalAlignment(VerticalAlignment::Stretch);
+    if (const auto grid = hostPanel.try_as<Controls::Grid>()) {
+        const int32_t cols = std::max<int32_t>(
+            1, static_cast<int32_t>(grid.ColumnDefinitions().Size()));
+        const int32_t rows = std::max<int32_t>(
+            1, static_cast<int32_t>(grid.RowDefinitions().Size()));
+        Controls::Grid::SetColumn(overlay, 0);
+        Controls::Grid::SetRow(overlay, 0);
+        Controls::Grid::SetColumnSpan(overlay, cols);
+        Controls::Grid::SetRowSpan(overlay, rows);
+    }
+
+    // Alarm badge
+    Controls::StackPanel alarmPanel;
+    alarmPanel.Name(L"LogonUiTweaksLockAppAlarmPanel");
+    alarmPanel.Orientation(Controls::Orientation::Horizontal);
+    alarmPanel.Visibility(Visibility::Collapsed);
+    Controls::FontIcon alarmGlyph;
+    alarmGlyph.FontFamily(Media::FontFamily(L"Segoe MDL2 Assets"));
+    alarmGlyph.FontSize(18.0);
+    alarmGlyph.Glyph(L"\uE823");
+    alarmGlyph.Foreground(Media::SolidColorBrush(
+        winrt::Windows::UI::Color{0xFF, 0xFF, 0xFF, 0xFF}));
+    alarmGlyph.Margin(Thickness{0.0, 2.0, 8.0, 0.0});
+    Controls::TextBlock alarmText = MakeStyledTextBlock(16.0, 0xEE, {500});
+    alarmPanel.Children().Append(alarmGlyph);
+    alarmPanel.Children().Append(alarmText);
+    overlay.Children().Append(alarmPanel);
+
+    // Detailed status stack (apps + weather + speedbump)
+    Controls::StackPanel detailPanel;
+    detailPanel.Name(L"LogonUiTweaksLockAppDetailPanel");
+    detailPanel.MaxWidth(520.0);
+    detailPanel.Visibility(Visibility::Collapsed);
+    for (size_t i = 0; i < state.detailLines.size(); ++i) {
+        auto tb = MakeStyledTextBlock(i == 0 ? 18.0 : 15.0,
+                                      i == 0 ? 0xF2 : 0xD8,
+                                      i == 0 ? winrt::Windows::UI::Text::FontWeight{500}
+                                             : winrt::Windows::UI::Text::FontWeight{400});
+        tb.Margin(Thickness{0.0, 2.0, 0.0, 2.0});
+        tb.Visibility(Visibility::Collapsed);
+        detailPanel.Children().Append(tb);
+        state.detailLines[i] = tb;
+    }
+    overlay.Children().Append(detailPanel);
+
+    // Spotlight creative card (top-right)
+    const double radius = alignBottomLeft ? 0.0 : 4.0;
+    Controls::Border spotlightBorder;
+    spotlightBorder.Name(L"LogonUiTweaksLockAppSpotlightCard");
+    spotlightBorder.HorizontalAlignment(HorizontalAlignment::Right);
+    spotlightBorder.VerticalAlignment(VerticalAlignment::Top);
+    spotlightBorder.Margin(Thickness{0.0, 36.0, 36.0, 0.0});
+    spotlightBorder.MaxWidth(360.0);
+    spotlightBorder.Padding(Thickness{14.0, 10.0, 14.0, 10.0});
+    spotlightBorder.Background(Media::SolidColorBrush(
+        winrt::Windows::UI::Color{0x9E, 0x10, 0x10, 0x10}));
+    spotlightBorder.BorderBrush(Media::SolidColorBrush(
+        winrt::Windows::UI::Color{0x33, 0xFF, 0xFF, 0xFF}));
+    spotlightBorder.BorderThickness(Thickness{1.0, 1.0, 1.0, 1.0});
+    spotlightBorder.CornerRadius(CornerRadius{radius, radius, radius, radius});
+    spotlightBorder.Visibility(Visibility::Collapsed);
+    Controls::StackPanel spotStack;
+    Controls::TextBlock spotTitle = MakeStyledTextBlock(14.0, 0xFF, {600});
+    Controls::TextBlock spotCaption = MakeStyledTextBlock(12.0, 0xD8, {400});
+    spotCaption.Margin(Thickness{0.0, 3.0, 0.0, 0.0});
+    spotStack.Children().Append(spotTitle);
+    spotStack.Children().Append(spotCaption);
+    spotlightBorder.Child(spotStack);
+    overlay.Children().Append(spotlightBorder);
+
+    // Media transport card (bottom-right)
+    Controls::Border mediaBorder;
+    mediaBorder.Name(L"LogonUiTweaksLockAppMediaCard");
+    mediaBorder.HorizontalAlignment(HorizontalAlignment::Right);
+    mediaBorder.VerticalAlignment(VerticalAlignment::Bottom);
+    mediaBorder.Margin(Thickness{0.0, 0.0, 36.0, 96.0});
+    mediaBorder.MinWidth(260.0);
+    mediaBorder.MaxWidth(340.0);
+    mediaBorder.Padding(Thickness{14.0, 10.0, 14.0, 10.0});
+    mediaBorder.Background(Media::SolidColorBrush(
+        winrt::Windows::UI::Color{0xB2, 0x14, 0x14, 0x14}));
+    mediaBorder.BorderBrush(Media::SolidColorBrush(
+        winrt::Windows::UI::Color{0x38, 0xFF, 0xFF, 0xFF}));
+    mediaBorder.BorderThickness(Thickness{1.0, 1.0, 1.0, 1.0});
+    const double mediaRadius = alignBottomLeft ? 0.0 : 6.0;
+    mediaBorder.CornerRadius(
+        CornerRadius{mediaRadius, mediaRadius, mediaRadius, mediaRadius});
+    mediaBorder.Visibility(Visibility::Collapsed);
+
+    Controls::StackPanel mediaStack;
+    Controls::TextBlock mediaTitle = MakeStyledTextBlock(14.0, 0xFF, {600});
+    mediaTitle.TextWrapping(TextWrapping::NoWrap);
+    mediaTitle.TextTrimming(TextTrimming::CharacterEllipsis);
+    Controls::TextBlock mediaArtist = MakeStyledTextBlock(12.0, 0xCC, {400});
+    mediaArtist.TextWrapping(TextWrapping::NoWrap);
+    mediaArtist.TextTrimming(TextTrimming::CharacterEllipsis);
+    mediaArtist.Margin(Thickness{0.0, 2.0, 0.0, 8.0});
+
+    Controls::StackPanel btnRow;
+    btnRow.Orientation(Controls::Orientation::Horizontal);
+    btnRow.HorizontalAlignment(HorizontalAlignment::Left);
+    auto prevBtn =
+        MakeMediaIconButton(L"\uE892", L"Previous track", mediaRadius);
+    prevBtn.Name(L"LogonUiTweaksLockAppMediaPrev");
+    prevBtn.Margin(Thickness{0.0, 0.0, 8.0, 0.0});
+    auto playPauseBtn =
+        MakeMediaIconButton(L"\uE768", L"Play or pause", mediaRadius);
+    playPauseBtn.Name(L"LogonUiTweaksLockAppMediaPlayPause");
+    playPauseBtn.Margin(Thickness{0.0, 0.0, 8.0, 0.0});
+    auto nextBtn = MakeMediaIconButton(L"\uE893", L"Next track", mediaRadius);
+    nextBtn.Name(L"LogonUiTweaksLockAppMediaNext");
+    btnRow.Children().Append(prevBtn);
+    btnRow.Children().Append(playPauseBtn);
+    btnRow.Children().Append(nextBtn);
+
+    mediaStack.Children().Append(mediaTitle);
+    mediaStack.Children().Append(mediaArtist);
+    mediaStack.Children().Append(btnRow);
+    mediaBorder.Child(mediaStack);
+    overlay.Children().Append(mediaBorder);
+
+    const std::weak_ptr<bool> weakAlive = state.alive;
+    HostState* rawState = &state;
+    state.prevClickToken = prevBtn.Click([weakAlive, rawState](auto&&, auto&&) {
+        if (!weakAlive.lock()) {
+            return;
+        }
+        if (rawState->mediaCommandFn) {
+            rawState->mediaCommandFn(APPCOMMAND_MEDIA_PREVIOUSTRACK);
+        }
+    });
+    state.playPauseClickToken =
+        playPauseBtn.Click([weakAlive, rawState](auto&&, auto&&) {
+            if (!weakAlive.lock()) {
+                return;
+            }
+            if (rawState->mediaCommandFn) {
+                const uint32_t c = rawState->lastMediaControls;
+                const bool playing = rawState->lastMediaPlaying;
+                const LONG cmd =
+                    (c & MediaShare::kToggle) ? APPCOMMAND_MEDIA_PLAY_PAUSE
+                    : playing && (c & MediaShare::kPause)
+                        ? APPCOMMAND_MEDIA_PAUSE
+                    : !playing && (c & MediaShare::kPlay)
+                        ? APPCOMMAND_MEDIA_PLAY
+                        : APPCOMMAND_MEDIA_PLAY_PAUSE;
+                rawState->mediaCommandFn(cmd);
+            }
+        });
+    state.nextClickToken = nextBtn.Click([weakAlive, rawState](auto&&, auto&&) {
+        if (!weakAlive.lock()) {
+            return;
+        }
+        if (rawState->mediaCommandFn) {
+            rawState->mediaCommandFn(APPCOMMAND_MEDIA_NEXTTRACK);
+        }
+    });
+
+    state.overlayGrid = overlay;
+    state.hostPanel = winrt::make_weak(hostPanel);
+    state.alarmPanel = alarmPanel;
+    state.alarmGlyph = alarmGlyph;
+    state.alarmText = alarmText;
+    state.detailPanel = detailPanel;
+    state.spotlightBorder = spotlightBorder;
+    state.spotlightTitle = spotTitle;
+    state.spotlightCaption = spotCaption;
+    state.mediaBorder = mediaBorder;
+    state.mediaTitle = mediaTitle;
+    state.mediaArtist = mediaArtist;
+    state.mediaPrevBtn = prevBtn;
+    state.mediaPlayPauseBtn = playPauseBtn;
+    state.mediaNextBtn = nextBtn;
+
+    hostPanel.Children().Append(overlay);
+    return true;
+}
+
+inline void ApplyOrUpdateElements(HostState& state,
+                                  DependencyObject const& root,
+                                  const Config& cfg,
+                                  const SnapshotInput& input,
+                                  std::function<void(LONG)> mediaCommandCb) {
+    if (!root || !cfg.Any()) {
+        if (state.overlayGrid) {
+            state.overlayGrid.Visibility(Visibility::Collapsed);
+        }
+        return;
+    }
+    state.mediaCommandFn = std::move(mediaCommandCb);
+
+    bool hasTopClock = false;
+    const Controls::Panel hostPanel = FindLockOverlayHost(root, &hasTopClock);
+    if (!hostPanel) {
+        return;
+    }
+
+    if (!state.lockStateAttached) {
+        bool groupActive = false;
+        if (const auto grp = FindLockLayoutStateGroup(root, &groupActive)) {
+            state.lockStateGroup = winrt::make_weak(grp);
+            state.lockStateKnown = true;
+            state.lockStateActive = groupActive;
+            const std::weak_ptr<bool> weakAlive = state.alive;
+            HostState* rawState = &state;
+            state.lockStateToken = grp.CurrentStateChanged(
+                [weakAlive, rawState](IInspectable const&,
+                                      VisualStateChangedEventArgs const& args) {
+                    if (!weakAlive.lock()) {
+                        return;
+                    }
+                    try {
+                        const auto next = args.NewState();
+                        rawState->lockStateActive =
+                            next && next.Name() == L"LockLayout";
+                        if (rawState->overlayGrid) {
+                            rawState->overlayGrid.Visibility(
+                                rawState->lockStateActive ? Visibility::Visible
+                                                          : Visibility::Collapsed);
+                        }
+                    } catch (...) {
+                    }
+                });
+            state.lockStateAttached = true;
+        }
+    }
+
+    const bool bottomLeft = cfg.align1511BottomLeft || !hasTopClock;
+    if (!EnsureOverlayCreated(state, hostPanel, cfg.align1511BottomLeft)) {
+        return;
+    }
+
+    const bool lockVisible = input.lockActiveKnown ? input.lockActive
+                             : state.lockStateKnown ? state.lockStateActive
+                                                    : true;
+    state.overlayGrid.Visibility(lockVisible ? Visibility::Visible
+                                             : Visibility::Collapsed);
+    if (!lockVisible) {
+        return;
+    }
+
+    const auto& snap = input.snapshot;
+    const bool validSnap = input.hasSnapshot;
+
+    // Position alarm + detailed status according to clock geometry.
+    if (bottomLeft) {
+        state.alarmPanel.HorizontalAlignment(HorizontalAlignment::Left);
+        state.alarmPanel.VerticalAlignment(VerticalAlignment::Bottom);
+        state.alarmPanel.Margin(Thickness{38.0, 0.0, 32.0, 268.0});
+        state.detailPanel.HorizontalAlignment(HorizontalAlignment::Left);
+        state.detailPanel.VerticalAlignment(VerticalAlignment::Bottom);
+        state.detailPanel.Margin(Thickness{38.0, 0.0, 32.0, 298.0});
+    } else {
+        state.alarmPanel.HorizontalAlignment(HorizontalAlignment::Center);
+        state.alarmPanel.VerticalAlignment(VerticalAlignment::Top);
+        state.alarmPanel.Margin(Thickness{32.0, 212.0, 32.0, 0.0});
+        state.detailPanel.HorizontalAlignment(HorizontalAlignment::Center);
+        state.detailPanel.VerticalAlignment(VerticalAlignment::Top);
+        state.detailPanel.Margin(Thickness{32.0, 244.0, 32.0, 0.0});
+    }
+
+    // 1) Alarm indicator
+    const bool showAlarm =
+        cfg.alarmIndicator && validSnap &&
+        ((snap.flags & LockAppBridge::kSnapshotHasAlarm) != 0);
+    if (showAlarm) {
+        state.alarmGlyph.Glyph(snap.alarmGlyph[0] ? snap.alarmGlyph : L"\uE823");
+        state.alarmText.Text(snap.alarmText);
+        state.alarmText.Visibility(snap.alarmText[0] ? Visibility::Visible
+                                                     : Visibility::Collapsed);
+        state.alarmPanel.Visibility(Visibility::Visible);
+    } else {
+        state.alarmPanel.Visibility(Visibility::Collapsed);
+    }
+
+    // 2) Detailed status + weather + speed bump
+    std::vector<std::wstring> lines;
+    if (cfg.detailedStatus && validSnap) {
+        if ((snap.flags & LockAppBridge::kSnapshotHasDetail1) != 0 &&
+            snap.detail1[0]) {
+            lines.emplace_back(snap.detail1);
+        }
+        if ((snap.flags & LockAppBridge::kSnapshotHasDetail2) != 0 &&
+            snap.detail2[0]) {
+            lines.emplace_back(snap.detail2);
+        }
+        if ((snap.flags & LockAppBridge::kSnapshotHasDetail3) != 0 &&
+            snap.detail3[0]) {
+            lines.emplace_back(snap.detail3);
+        }
+        if ((snap.flags & LockAppBridge::kSnapshotHasWeather) != 0) {
+            std::wstring weather;
+            if (snap.weatherTemp[0]) {
+                weather.append(snap.weatherTemp);
+            }
+            if (snap.weatherCondition[0]) {
+                if (!weather.empty()) {
+                    weather.append(L" \x00B7 ");
+                }
+                weather.append(snap.weatherCondition);
+            }
+            if (snap.weatherLocation[0]) {
+                if (!weather.empty()) {
+                    weather.append(L" \x2014 ");
+                }
+                weather.append(snap.weatherLocation);
+            }
+            if (!weather.empty()) {
+                lines.push_back(std::move(weather));
+            }
+        }
+        if ((snap.flags & LockAppBridge::kSnapshotHasSpeedBump) != 0 &&
+            snap.speedBump[0]) {
+            lines.emplace_back(snap.speedBump);
+        }
+    }
+    for (size_t i = 0; i < state.detailLines.size(); ++i) {
+        if (i < lines.size()) {
+            state.detailLines[i].Text(lines[i]);
+            state.detailLines[i].TextAlignment(
+                bottomLeft ? TextAlignment::Left : TextAlignment::Center);
+            state.detailLines[i].Visibility(Visibility::Visible);
+        } else {
+            state.detailLines[i].Visibility(Visibility::Collapsed);
+        }
+    }
+    state.detailPanel.Visibility(lines.empty() ? Visibility::Collapsed
+                                               : Visibility::Visible);
+
+    // 3) Spotlight creative caption (snapshot preferred, registry fallback)
+    std::wstring spotTitle;
+    std::wstring spotCap;
+    if (cfg.spotlightCaption) {
+        if (validSnap &&
+            (snap.flags & LockAppBridge::kSnapshotHasSpotlight) != 0 &&
+            (snap.spotlightTitle[0] || snap.spotlightCaption[0])) {
+            spotTitle = snap.spotlightTitle;
+            spotCap = snap.spotlightCaption;
+        } else if (!input.registrySpotlightTitle.empty() ||
+                   !input.registrySpotlightCaption.empty()) {
+            spotTitle = input.registrySpotlightTitle;
+            spotCap = input.registrySpotlightCaption;
+        }
+    }
+    if (!spotTitle.empty() || !spotCap.empty()) {
+        const double radius = cfg.align1511BottomLeft ? 0.0 : 4.0;
+        state.spotlightBorder.CornerRadius(
+            CornerRadius{radius, radius, radius, radius});
+        state.spotlightTitle.Text(spotTitle);
+        state.spotlightTitle.Visibility(
+            spotTitle.empty() ? Visibility::Collapsed : Visibility::Visible);
+        state.spotlightCaption.Text(spotCap);
+        state.spotlightCaption.Visibility(
+            spotCap.empty() ? Visibility::Collapsed : Visibility::Visible);
+        state.spotlightBorder.Visibility(Visibility::Visible);
+    } else {
+        state.spotlightBorder.Visibility(Visibility::Collapsed);
+    }
+
+    // 4) Interactive media controls card
+    const auto& m = input.media;
+    const bool showMedia = cfg.mediaControls && m.active;
+    if (showMedia) {
+        const double mediaRadius = cfg.align1511BottomLeft ? 0.0 : 6.0;
+        state.mediaBorder.CornerRadius(CornerRadius{
+            mediaRadius, mediaRadius, mediaRadius, mediaRadius});
+        state.mediaPrevBtn.CornerRadius(CornerRadius{
+            mediaRadius, mediaRadius, mediaRadius, mediaRadius});
+        state.mediaPlayPauseBtn.CornerRadius(CornerRadius{
+            mediaRadius, mediaRadius, mediaRadius, mediaRadius});
+        state.mediaNextBtn.CornerRadius(CornerRadius{
+            mediaRadius, mediaRadius, mediaRadius, mediaRadius});
+
+        state.lastMediaPlaying = m.playing;
+        state.lastMediaControls = m.controls;
+        state.mediaTitle.Text(m.title.empty() ? L"Media playing" : m.title);
+        state.mediaArtist.Text(m.artist);
+        state.mediaArtist.Visibility(
+            m.artist.empty() ? Visibility::Collapsed : Visibility::Visible);
+        if (const auto icon =
+                state.mediaPlayPauseBtn.Content().try_as<Controls::FontIcon>()) {
+            icon.Glyph(m.playing ? L"\uE769" : L"\uE768");
+        }
+        state.mediaPrevBtn.IsEnabled((m.controls & MediaShare::kPrevious) != 0);
+        state.mediaPlayPauseBtn.IsEnabled(
+            (m.controls & (MediaShare::kPlay | MediaShare::kPause |
+                           MediaShare::kToggle)) != 0);
+        state.mediaNextBtn.IsEnabled((m.controls & MediaShare::kNext) != 0);
+        state.mediaBorder.Visibility(Visibility::Visible);
+    } else {
+        state.mediaBorder.Visibility(Visibility::Collapsed);
+    }
+}
+
+inline bool RestoreState(HostState& state) {
+    bool allRevoked = true;
+    state.alive.reset();
+    state.mediaCommandFn = nullptr;
+    if (state.pollTimer) {
+        try {
+            state.pollTimer.Stop();
+            if (state.pollTickAttached) {
+                state.pollTimer.Tick(state.pollTickToken);
+                state.pollTickAttached = false;
+            }
+        } catch (...) {
+            allRevoked = false;
+        }
+        state.pollTimer = nullptr;
+    }
+    if (state.lockStateAttached) {
+        if (const auto grp = state.lockStateGroup.get()) {
+            try {
+                grp.CurrentStateChanged(state.lockStateToken);
+            } catch (...) {
+                allRevoked = false;
+            }
+        }
+        state.lockStateAttached = false;
+    }
+    auto revokeButton = [&](Controls::Button const& btn,
+                            winrt::event_token& tok) {
+        if (btn && tok.value) {
+            try {
+                btn.Click(tok);
+            } catch (...) {
+                allRevoked = false;
+            }
+            tok = {};
+        }
+    };
+    revokeButton(state.mediaPrevBtn, state.prevClickToken);
+    revokeButton(state.mediaPlayPauseBtn, state.playPauseClickToken);
+    revokeButton(state.mediaNextBtn, state.nextClickToken);
+
+    if (state.overlayGrid) {
+        try {
+            const auto host = state.hostPanel.get();
+            if (host) {
+                uint32_t idx = 0;
+                if (host.Children().IndexOf(state.overlayGrid, idx)) {
+                    host.Children().RemoveAt(idx);
+                }
+            }
+        } catch (...) {
+            allRevoked = false;
+        }
+    }
+    state.overlayGrid = nullptr;
+    state.hostPanel = {};
+    state.alarmPanel = nullptr;
+    state.alarmGlyph = nullptr;
+    state.alarmText = nullptr;
+    state.detailPanel = nullptr;
+    for (auto& tb : state.detailLines) {
+        tb = nullptr;
+    }
+    state.spotlightBorder = nullptr;
+    state.spotlightTitle = nullptr;
+    state.spotlightCaption = nullptr;
+    state.mediaBorder = nullptr;
+    state.mediaTitle = nullptr;
+    state.mediaArtist = nullptr;
+    state.mediaPrevBtn = nullptr;
+    state.mediaPlayPauseBtn = nullptr;
+    state.mediaNextBtn = nullptr;
+    return allRevoked;
+}
+// [lockappelements-xaml end]
+
+struct RuntimeHostState {
+    HostState ui;
+    winrt::weak_ref<DependencyObject> lastRoot;
+    HANDLE mediaSection = nullptr;
+    MediaShare::Section* mediaView = nullptr;
+    LONG lastMediaSeq = -1;
+    MediaData cachedMedia;
+    ULONGLONG lastSnapshotTick = 0;
+    ULONGLONG lastCreativeTick = 0;
+    LockAppBridge::SnapshotRecord cachedSnapshot{};
+    bool hasSnapshot = false;
+    std::wstring cachedSpotlightTitle;
+    std::wstring cachedSpotlightCaption;
+};
+
+SRWLOCK g_configLock = SRWLOCK_INIT;
+Config g_config;
+std::atomic<bool> g_active{false};
+
+SRWLOCK g_statesLock = SRWLOCK_INIT;
+[[clang::no_destroy]] std::vector<std::shared_ptr<RuntimeHostState>> g_states;
+
+void CloseMediaSection(RuntimeHostState& st) {
+    if (st.mediaView) {
+        UnmapViewOfFile(st.mediaView);
+        st.mediaView = nullptr;
+    }
+    if (st.mediaSection) {
+        CloseHandle(st.mediaSection);
+        st.mediaSection = nullptr;
+    }
+    st.lastMediaSeq = -1;
+    st.cachedMedia = {};
+}
+
+bool ReadMediaSection(RuntimeHostState& st) {
+    if (!st.mediaView) {
+        const HANDLE sec = OpenFileMappingW(
+            FILE_MAP_READ | FILE_MAP_WRITE | READ_CONTROL, FALSE,
+            MediaShare::kSectionName);
+        if (!sec) {
+            return false;
+        }
+        const bool owned = VolumeOsd::OwnedBySessionUser(sec);
+        auto* view = owned ? static_cast<MediaShare::Section*>(
+                                 MapViewOfFile(sec, FILE_MAP_READ | FILE_MAP_WRITE,
+                                               0, 0, sizeof(MediaShare::Section)))
+                           : nullptr;
+        if (!view) {
+            CloseHandle(sec);
+            return false;
+        }
+        st.mediaSection = sec;
+        st.mediaView = view;
+        st.lastMediaSeq = -1;
+    }
+    MediaShare::Section* shared = st.mediaView;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const LONG before = InterlockedCompareExchange(&shared->sequence, 0, 0);
+        if (before & 1) {
+            YieldProcessor();
+            continue;
+        }
+        if (before == st.lastMediaSeq) {
+            return st.cachedMedia.active;
+        }
+        const UINT32 ver = shared->version;
+        const UINT32 sessions = shared->sessions;
+        const UINT32 status = shared->status;
+        const UINT32 controls = shared->controls;
+        WCHAR title[MediaShare::kTextLength];
+        WCHAR artist[MediaShare::kTextLength];
+        memcpy(title, shared->title, sizeof(title));
+        memcpy(artist, shared->artist, sizeof(artist));
+        title[MediaShare::kTextLength - 1] = L'\0';
+        artist[MediaShare::kTextLength - 1] = L'\0';
+        MemoryBarrier();
+        if (InterlockedCompareExchange(&shared->sequence, 0, 0) != before) {
+            continue;
+        }
+        st.lastMediaSeq = before;
+        st.cachedMedia.active = (ver == MediaShare::kVersion && sessions != 0);
+        st.cachedMedia.playing = (status == MediaShare::kPlaying);
+        st.cachedMedia.controls = controls;
+        st.cachedMedia.title = title;
+        st.cachedMedia.artist = artist;
+        return st.cachedMedia.active;
+    }
+    return st.cachedMedia.active;
+}
+
+void SendMediaSectionCommand(RuntimeHostState& st, LONG cmd) {
+    if (!st.mediaView) {
+        return;
+    }
+    InterlockedExchange(&st.mediaView->command, cmd);
+    if (const HANDLE ev =
+            OpenEventW(EVENT_MODIFY_STATE, FALSE, MediaShare::kCommandEventName)) {
+        SetEvent(ev);
+        CloseHandle(ev);
+    }
+}
+
+void ReadSpotlightCreativeForSession(std::wstring* outTitle,
+                                     std::wstring* outCaption) {
+    outTitle->clear();
+    outCaption->clear();
+    std::vector<BYTE> sidBytes;
+    if (!VolumeOsd::SessionUserSid(sidBytes)) {
+        return;
+    }
+    LPWSTR sidStr = nullptr;
+    if (!ConvertSidToStringSidW(sidBytes.data(), &sidStr) || !sidStr) {
+        return;
+    }
+    std::wstring subKey = sidStr;
+    LocalFree(sidStr);
+    subKey.append(L"\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Lock Screen\\Creative");
+
+    DWORD type = 0;
+    DWORD cb = 0;
+    if (RegGetValueW(HKEY_USERS, subKey.c_str(), L"CreativeJson", RRF_RT_REG_SZ,
+                     &type, nullptr, &cb) == ERROR_SUCCESS &&
+        cb > sizeof(wchar_t) && cb < 1024u * 1024u) {
+        std::wstring json(cb / sizeof(wchar_t), L'\0');
+        if (RegGetValueW(HKEY_USERS, subKey.c_str(), L"CreativeJson",
+                         RRF_RT_REG_SZ, &type, json.data(), &cb) ==
+            ERROR_SUCCESS) {
+            while (!json.empty() && json.back() == L'\0') {
+                json.pop_back();
+            }
+            LockAppBridge::ParseCreativeJsonText(json, outTitle, outCaption);
+        }
+    }
+}
+
+void RefreshRuntimeHost(RuntimeHostState& st, DependencyObject const& root) {
+    if (!root || g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+    Config cfg;
+    AcquireSRWLockShared(&g_configLock);
+    cfg = g_config;
+    ReleaseSRWLockShared(&g_configLock);
+    cfg.align1511BottomLeft = LockScreen1511::WantsLogonFunctions();
+    if (!cfg.Any()) {
+        return;
+    }
+
+    const ULONGLONG now = GetTickCount64();
+    if (st.lastSnapshotTick == 0 || now - st.lastSnapshotTick >= 1000) {
+        st.lastSnapshotTick = now;
+        LockAppBridge::SnapshotRecord rec{};
+        st.hasSnapshot = LockAppBridge::LoadSnapshot(&rec);
+        if (st.hasSnapshot) {
+            st.cachedSnapshot = rec;
+        }
+    }
+    if (cfg.spotlightCaption &&
+        (st.lastCreativeTick == 0 || now - st.lastCreativeTick >= 5000)) {
+        st.lastCreativeTick = now;
+        ReadSpotlightCreativeForSession(&st.cachedSpotlightTitle,
+                                        &st.cachedSpotlightCaption);
+    }
+    if (cfg.mediaControls) {
+        ReadMediaSection(st);
+    } else {
+        st.cachedMedia = {};
+    }
+
+    SnapshotInput input;
+    input.hasSnapshot = st.hasSnapshot;
+    input.snapshot = st.cachedSnapshot;
+    input.registrySpotlightTitle = st.cachedSpotlightTitle;
+    input.registrySpotlightCaption = st.cachedSpotlightCaption;
+    input.media = st.cachedMedia;
+    input.lockActiveKnown = true;
+    input.lockActive = LockScreen::IsLockLayoutActive();
+
+    RuntimeHostState* rawSt = &st;
+    ApplyOrUpdateElements(st.ui, root, cfg, input, [rawSt](LONG cmd) {
+        if (!g_unloading.load(std::memory_order_acquire)) {
+            SendMediaSectionCommand(*rawSt, cmd);
+        }
+    });
+}
+
+void LoadSettings() {
+    Config cfg;
+    cfg.detailedStatus =
+        GuardedWhGetIntSetting(L"lockScreen.showLockAppElements.detailedStatus") != 0;
+    cfg.spotlightCaption =
+        GuardedWhGetIntSetting(L"lockScreen.showLockAppElements.spotlightCaption") != 0;
+    cfg.mediaControls =
+        GuardedWhGetIntSetting(L"lockScreen.showLockAppElements.mediaControls") != 0;
+    cfg.alarmIndicator =
+        GuardedWhGetIntSetting(L"lockScreen.showLockAppElements.alarmIndicator") != 0;
+    cfg.align1511BottomLeft = LockScreen1511::WantsLogonFunctions();
+
+    AcquireSRWLockExclusive(&g_configLock);
+    g_config = cfg;
+    ReleaseSRWLockExclusive(&g_configLock);
+    g_active.store(cfg.Any(), std::memory_order_release);
+}
+
+bool WantsLogonFunctions() {
+    return g_active.load(std::memory_order_relaxed);
+}
+
+bool WantsPageHook() {
+    return g_active.load(std::memory_order_relaxed);
+}
+
+void AttachFromVisualTree(DependencyObject const& root) {
+    if (!WantsLogonFunctions() || !root ||
+        g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+    const DWORD threadId = GetCurrentThreadId();
+    RememberXamlThread(threadId, false);
+    std::shared_ptr<RuntimeHostState> st;
+    AcquireSRWLockExclusive(&g_statesLock);
+    for (const auto& entry : g_states) {
+        if (entry->ui.threadId == threadId) {
+            st = entry;
+            break;
+        }
+    }
+    if (!st) {
+        st = std::make_shared<RuntimeHostState>();
+        st->ui.threadId = threadId;
+        g_states.push_back(st);
+    }
+    ReleaseSRWLockExclusive(&g_statesLock);
+
+    st->lastRoot = winrt::make_weak(root);
+    try {
+        RefreshRuntimeHost(*st, root);
+        if (!st->ui.pollTimer) {
+            DispatcherTimer timer;
+            timer.Interval(std::chrono::milliseconds(1000));
+            const std::weak_ptr<RuntimeHostState> weakSt = st;
+            st->ui.pollTickToken = timer.Tick([weakSt](auto&&, auto&&) {
+                if (g_unloading.load(std::memory_order_acquire)) {
+                    return;
+                }
+                if (const auto locked = weakSt.lock()) {
+                    if (const auto curRoot = locked->lastRoot.get()) {
+                        try {
+                            RefreshRuntimeHost(*locked, curRoot);
+                        } catch (...) {
+                        }
+                    }
+                }
+            });
+            st->ui.pollTickAttached = true;
+            st->ui.pollTimer = timer;
+            timer.Start();
+        }
+    } catch (...) {
+    }
+}
+
+void CleanupOnUiThread() {
+    const DWORD threadId = GetCurrentThreadId();
+    std::shared_ptr<RuntimeHostState> removed;
+    AcquireSRWLockExclusive(&g_statesLock);
+    for (auto it = g_states.begin(); it != g_states.end(); ++it) {
+        if ((*it)->ui.threadId == threadId) {
+            removed = *it;
+            g_states.erase(it);
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_statesLock);
+
+    if (removed) {
+        CloseMediaSection(*removed);
+        if (!RestoreState(removed->ui)) {
+            MarkCallbackRevocationFailure(L"LockAppElements UI callbacks");
+        }
+    }
+}
+
+std::vector<DWORD> SnapshotThreads() {
+    std::vector<DWORD> threads;
+    AcquireSRWLockShared(&g_statesLock);
+    for (const auto& entry : g_states) {
+        if (entry->ui.threadId) {
+            threads.push_back(entry->ui.threadId);
+        }
+    }
+    ReleaseSRWLockShared(&g_statesLock);
+    return threads;
+}
+
+}  // namespace LockAppElements
+
+namespace LockAppHost {
+
+// [lockapphost-xaml begin]
+using winrt::Windows::Foundation::IInspectable;
+
+struct SavedDp {
+    winrt::weak_ref<DependencyObject> target;
+    void* targetId = nullptr;
+    DependencyProperty dp{nullptr};
+    void* dpId = nullptr;
+    IInspectable originalValue{nullptr};
+};
+
+inline void* IdentityAbi(IInspectable const& obj) {
+    if (!obj) {
+        return nullptr;
+    }
+    const auto unk = obj.try_as<winrt::Windows::Foundation::IUnknown>();
+    return unk ? winrt::get_abi(unk) : winrt::get_abi(obj);
+}
+
+inline void SaveAndSetDp(std::vector<SavedDp>& savedProps,
+                         DependencyObject const& target,
+                         DependencyProperty const& dp,
+                         IInspectable const& value) {
+    if (!target || !dp) {
+        return;
+    }
+    void* const targetId = IdentityAbi(target);
+    void* const dpId = IdentityAbi(dp);
+    bool alreadySaved = false;
+    for (const auto& entry : savedProps) {
+        if (entry.targetId == targetId && entry.dpId == dpId) {
+            alreadySaved = true;
+            break;
+        }
+    }
+    if (!alreadySaved) {
+        try {
+            savedProps.push_back({winrt::make_weak(target), targetId, dp, dpId,
+                                  target.ReadLocalValue(dp)});
+        } catch (...) {
+            return;
+        }
+    }
+    try {
+        if (value) {
+            target.SetValue(dp, value);
+        } else {
+            target.ClearValue(dp);
+        }
+    } catch (...) {
+    }
+}
+
+inline void RestoreSavedDps(std::vector<SavedDp>& savedProps) {
+    const IInspectable unset = DependencyProperty::UnsetValue();
+    for (auto it = savedProps.rbegin(); it != savedProps.rend(); ++it) {
+        const auto target = it->target.get();
+        if (!target || !it->dp) {
+            continue;
+        }
+        try {
+            if (!it->originalValue || it->originalValue == unset) {
+                target.ClearValue(it->dp);
+            } else {
+                target.SetValue(it->dp, it->originalValue);
+            }
+        } catch (...) {
+        }
+    }
+    savedProps.clear();
+}
+
+template <typename Fn>
+inline DependencyObject WalkSubtree(DependencyObject const& root,
+                                    int depth,
+                                    Fn&& fn) {
+    if (!root || depth > 48) {
+        return nullptr;
+    }
+    if (fn(root)) {
+        return root;
+    }
+    int count = 0;
+    try {
+        count = Media::VisualTreeHelper::GetChildrenCount(root);
+    } catch (...) {
+        return nullptr;
+    }
+    for (int i = 0; i < count; ++i) {
+        DependencyObject child{nullptr};
+        try {
+            child = Media::VisualTreeHelper::GetChild(root, i);
+        } catch (...) {
+            continue;
+        }
+        if (const auto hit = WalkSubtree(child, depth + 1, fn)) {
+            return hit;
+        }
+    }
+    return nullptr;
+}
+
+inline DependencyObject FindNamedInSubtree(DependencyObject const& root,
+                                           PCWSTR name) {
+    if (!root || !name) {
+        return nullptr;
+    }
+    return WalkSubtree(root, 0, [&](DependencyObject const& node) {
+        if (const auto fe = node.try_as<FrameworkElement>()) {
+            try {
+                if (fe.Name() == name) {
+                    return true;
+                }
+            } catch (...) {
+            }
+        }
+        return false;
+    });
+}
+
+struct LockAppTreeState {
+    std::vector<SavedDp> savedImageProps;
+    std::vector<SavedDp> savedLayoutProps;
+    std::shared_ptr<LockScreen::Video> activeVideo;
+    void* activeVideoTargetId = nullptr;
+    bool videoDenied = false;
+    std::shared_ptr<XamlStyler::ThreadState> stylerState;
+    bool treeDumped = false;
+    bool lastPasswordLock = true;
+    bool lastEnable1511 = false;
+    double lastViewportWidth = 0.0;
+};
+
+inline bool DetectPasswordLock(DependencyObject const& root) {
+    if (!root) {
+        return true;
+    }
+    const auto pw = FindNamedInSubtree(root, L"LockScreenContentPassword")
+                        .try_as<UIElement>();
+    const auto sv =
+        FindNamedInSubtree(root, L"LockScrollViewer").try_as<UIElement>();
+    const auto soft =
+        FindNamedInSubtree(root, L"LockScreenContent").try_as<UIElement>();
+    bool pwVis = false;
+    bool softVis = false;
+    try {
+        pwVis = pw && pw.Visibility() == Visibility::Visible;
+        softVis = (!sv || sv.Visibility() == Visibility::Visible) && soft &&
+                  soft.Visibility() == Visibility::Visible;
+    } catch (...) {
+    }
+    if (pw && pwVis && (!soft || !softVis)) {
+        return true;
+    }
+    if ((soft || sv) && softVis && (!pw || !pwVis)) {
+        return false;
+    }
+    if (pw) {
+        return pwVis;
+    }
+    if (soft || sv) {
+        return false;
+    }
+    return true;
+}
+
+inline void ApplyLockAppWallpaperRenderer(
+    LockAppTreeState& state,
+    DependencyObject const& root,
+    const LockAppBridge::RendererDecision& decision,
+    LockScreen::VideoLoading loading,
+    const LockScreen::VideoSource& videoSource,
+    bool isPasswordLock) {
+    if (!root) {
+        return;
+    }
+    if (state.activeVideo &&
+        (state.activeVideo->failed ||
+         (videoSource.failed && videoSource.failed()))) {
+        state.videoDenied = true;
+        try {
+            LockScreen::StopVideo(*state.activeVideo);
+        } catch (...) {
+        }
+        state.activeVideo.reset();
+        state.activeVideoTargetId = nullptr;
+    }
+
+    if (decision.lockAppClearsPasswordImage) {
+        if (state.activeVideo) {
+            try {
+                LockScreen::StopVideo(*state.activeVideo);
+            } catch (...) {
+            }
+            state.activeVideo.reset();
+            state.activeVideoTargetId = nullptr;
+        }
+        // Only clear the password-lock image stack where LogonUI renders
+        // underneath; NEVER touch *NoPassword layers (Modern Standby soft
+        // locks have no LogonUI beneath them).
+        for (PCWSTR name : {L"BackgroundImagePassword",
+                            L"SwapBackgroundImagePassword",
+                            L"SlideshowContentPassword"}) {
+            if (const auto uie =
+                    FindNamedInSubtree(root, name).try_as<UIElement>()) {
+                SaveAndSetDp(state.savedImageProps, uie,
+                             UIElement::OpacityProperty(),
+                             winrt::box_value(0.0));
+                SaveAndSetDp(state.savedImageProps, uie,
+                             UIElement::VisibilityProperty(),
+                             winrt::box_value(Visibility::Collapsed));
+            }
+        }
+        return;
+    }
+
+    if (!state.savedImageProps.empty()) {
+        RestoreSavedDps(state.savedImageProps);
+    }
+
+    if (!decision.lockAppPlaysVideo || state.videoDenied) {
+        if (state.activeVideo) {
+            try {
+                LockScreen::StopVideo(*state.activeVideo);
+            } catch (...) {
+            }
+            state.activeVideo.reset();
+            state.activeVideoTargetId = nullptr;
+        }
+        return;
+    }
+
+    PCWSTR picName = isPasswordLock ? L"BackgroundImagePassword"
+                                    : L"BackgroundImageNoPassword";
+    PCWSTR swapName = isPasswordLock ? L"SwapBackgroundImagePassword"
+                                     : L"SwapBackgroundImageNoPassword";
+    const auto pic = FindNamedInSubtree(root, picName).try_as<FrameworkElement>();
+    const auto swap =
+        FindNamedInSubtree(root, swapName).try_as<FrameworkElement>();
+    void* const targetId = pic ? IdentityAbi(pic) : nullptr;
+
+    if (state.activeVideo && state.activeVideoTargetId != targetId) {
+        try {
+            LockScreen::StopVideo(*state.activeVideo);
+        } catch (...) {
+        }
+        state.activeVideo.reset();
+        state.activeVideoTargetId = nullptr;
+    }
+
+    if (!state.activeVideo && pic) {
+        bool alreadyHasVisual = false;
+        try {
+            alreadyHasVisual =
+                winrt::Windows::UI::Xaml::Hosting::ElementCompositionPreview::
+                    GetElementChildVisual(pic) != nullptr;
+        } catch (...) {
+        }
+        if (!alreadyHasVisual) {
+            auto videoPtr = std::make_shared<LockScreen::Video>();
+            if (LockScreen::StartVideoForElements(videoPtr, pic, pic, swap,
+                                                  loading, videoSource)) {
+                state.activeVideo = std::move(videoPtr);
+                state.activeVideoTargetId = targetId;
+            } else {
+                state.videoDenied = true;
+            }
+        }
+    }
+}
+
+inline void ApplyLockApp1511Layout(LockAppTreeState& state,
+                                   DependencyObject const& root,
+                                   bool enable1511,
+                                   double viewportWidth) {
+    if (!root) {
+        return;
+    }
+    if (!enable1511) {
+        if (!state.savedLayoutProps.empty()) {
+            RestoreSavedDps(state.savedLayoutProps);
+        }
+        state.lastEnable1511 = false;
+        state.lastViewportWidth = 0.0;
+        return;
+    }
+    double width = viewportWidth;
+    if (width <= 0.0) {
+        if (const auto grid =
+                FindNamedInSubtree(root, L"LockRootGrid")
+                    .try_as<FrameworkElement>()) {
+            try {
+                width = grid.ActualWidth();
+                if (width <= 0.0) {
+                    width = grid.Width();
+                }
+            } catch (...) {
+            }
+        }
+        if (width <= 0.0) {
+            if (const auto rootFe = root.try_as<FrameworkElement>()) {
+                try {
+                    width = rootFe.ActualWidth();
+                    if (width <= 0.0) {
+                        width = rootFe.Width();
+                    }
+                } catch (...) {
+                }
+            }
+        }
+    }
+    if (std::isnan(width) || width <= 0.0) {
+        width = 1920.0;
+    }
+    if (state.lastEnable1511 && !state.savedLayoutProps.empty() &&
+        std::abs(width - state.lastViewportWidth) < 1.0) {
+        return;
+    }
+    if (!state.savedLayoutProps.empty()) {
+        RestoreSavedDps(state.savedLayoutProps);
+    }
+
+    const LockScreen1511::LockClockMetrics m =
+        LockScreen1511::ComputeLockClockMetrics(width);
+    const Media::FontFamily segoeUi(L"Segoe UI");
+    const winrt::Windows::UI::Text::FontWeight lightWeight{300};
+
+    if (const auto tdPanel =
+            FindNamedInSubtree(root, L"TimeAndDatePanel")
+                .try_as<FrameworkElement>()) {
+        SaveAndSetDp(state.savedLayoutProps, tdPanel,
+                     FrameworkElement::HorizontalAlignmentProperty(),
+                     winrt::box_value(HorizontalAlignment::Left));
+        SaveAndSetDp(state.savedLayoutProps, tdPanel,
+                     FrameworkElement::VerticalAlignmentProperty(),
+                     winrt::box_value(VerticalAlignment::Bottom));
+        SaveAndSetDp(
+            state.savedLayoutProps, tdPanel, FrameworkElement::MarginProperty(),
+            winrt::box_value(Thickness{48.0, 0.0, 36.0, m.containerBottomMargin}));
+    }
+    if (const auto timeTb =
+            FindNamedInSubtree(root, L"Time").try_as<Controls::TextBlock>()) {
+        SaveAndSetDp(state.savedLayoutProps, timeTb,
+                     Controls::TextBlock::FontFamilyProperty(), segoeUi);
+        SaveAndSetDp(state.savedLayoutProps, timeTb,
+                     Controls::TextBlock::FontWeightProperty(),
+                     winrt::box_value(lightWeight));
+        SaveAndSetDp(state.savedLayoutProps, timeTb,
+                     Controls::TextBlock::FontSizeProperty(),
+                     winrt::box_value(m.timeFontSize));
+        SaveAndSetDp(state.savedLayoutProps, timeTb,
+                     Controls::TextBlock::LineHeightProperty(),
+                     winrt::box_value(m.timeLineHeight));
+        SaveAndSetDp(state.savedLayoutProps, timeTb,
+                     FrameworkElement::HorizontalAlignmentProperty(),
+                     winrt::box_value(HorizontalAlignment::Left));
+        SaveAndSetDp(state.savedLayoutProps, timeTb,
+                     Controls::TextBlock::TextAlignmentProperty(),
+                     winrt::box_value(TextAlignment::Left));
+        SaveAndSetDp(
+            state.savedLayoutProps, timeTb, FrameworkElement::MarginProperty(),
+            winrt::box_value(
+                Thickness{0.0, m.timeTopMargin, 0.0, m.timeBottomMargin}));
+    }
+    if (const auto dateTb =
+            FindNamedInSubtree(root, L"Date").try_as<Controls::TextBlock>()) {
+        SaveAndSetDp(state.savedLayoutProps, dateTb,
+                     Controls::TextBlock::FontFamilyProperty(), segoeUi);
+        SaveAndSetDp(state.savedLayoutProps, dateTb,
+                     Controls::TextBlock::FontWeightProperty(),
+                     winrt::box_value(lightWeight));
+        SaveAndSetDp(state.savedLayoutProps, dateTb,
+                     Controls::TextBlock::FontSizeProperty(),
+                     winrt::box_value(m.dateFontSize));
+        SaveAndSetDp(state.savedLayoutProps, dateTb,
+                     Controls::TextBlock::LineHeightProperty(),
+                     winrt::box_value(m.dateLineHeight));
+        SaveAndSetDp(state.savedLayoutProps, dateTb,
+                     FrameworkElement::HorizontalAlignmentProperty(),
+                     winrt::box_value(HorizontalAlignment::Left));
+        SaveAndSetDp(state.savedLayoutProps, dateTb,
+                     Controls::TextBlock::TextAlignmentProperty(),
+                     winrt::box_value(TextAlignment::Left));
+        SaveAndSetDp(state.savedLayoutProps, dateTb,
+                     FrameworkElement::MarginProperty(),
+                     winrt::box_value(Thickness{0.0, 0.0, 0.0, 0.0}));
+    }
+    if (const auto statusPanel =
+            FindNamedInSubtree(root, L"StatusProviderPanel")
+                .try_as<FrameworkElement>()) {
+        SaveAndSetDp(state.savedLayoutProps, statusPanel,
+                     FrameworkElement::HorizontalAlignmentProperty(),
+                     winrt::box_value(HorizontalAlignment::Right));
+        SaveAndSetDp(state.savedLayoutProps, statusPanel,
+                     FrameworkElement::VerticalAlignmentProperty(),
+                     winrt::box_value(VerticalAlignment::Bottom));
+        SaveAndSetDp(
+            state.savedLayoutProps, statusPanel,
+            FrameworkElement::MarginProperty(),
+            winrt::box_value(
+                Thickness{0.0, 0.0, m.statusRightMargin, m.statusBottomMargin}));
+    }
+    state.lastEnable1511 = true;
+    state.lastViewportWidth = width;
+}
+
+inline std::wstring TrimElementText(std::wstring s) {
+    size_t b = 0;
+    while (b < s.size() &&
+           (s[b] == L' ' || s[b] == L'\t' || s[b] == L'\r' || s[b] == L'\n')) {
+        ++b;
+    }
+    size_t e = s.size();
+    while (e > b &&
+           (s[e - 1] == L' ' || s[e - 1] == L'\t' || s[e - 1] == L'\r' ||
+            s[e - 1] == L'\n')) {
+        --e;
+    }
+    return s.substr(b, e - b);
+}
+
+inline bool IsElementVisible(DependencyObject const& obj) {
+    const auto uie = obj.try_as<UIElement>();
+    if (!uie) {
+        return obj != nullptr;
+    }
+    try {
+        return uie.Visibility() == Visibility::Visible;
+    } catch (...) {
+        return false;
+    }
+}
+
+inline std::wstring ReadVisibleTextByNames(DependencyObject const& root,
+                                            std::initializer_list<PCWSTR> names) {
+    for (PCWSTR name : names) {
+        const auto obj = FindNamedInSubtree(root, name);
+        if (!obj || !IsElementVisible(obj)) {
+            continue;
+        }
+        if (const auto tb = obj.try_as<Controls::TextBlock>()) {
+            try {
+                std::wstring txt = TrimElementText(std::wstring(tb.Text()));
+                if (!txt.empty()) {
+                    return txt;
+                }
+            } catch (...) {
+            }
+        }
+    }
+    return L"";
+}
+
+inline bool IsGlyphOnlyText(const std::wstring& s) {
+    bool anyChar = false;
+    for (wchar_t ch : s) {
+        if (ch == L' ' || ch == L'\t' || ch == L'\r' || ch == L'\n') {
+            continue;
+        }
+        anyChar = true;
+        if (ch < 0xE000 || ch > 0xF8FF) {
+            return false;
+        }
+    }
+    return anyChar;
+}
+
+inline void CollectVisibleTextLines(DependencyObject const& scope,
+                                    int depth,
+                                    std::vector<std::wstring>* lines,
+                                    std::wstring* firstGlyph) {
+    if (!scope || depth > 24 || !IsElementVisible(scope)) {
+        return;
+    }
+    if (const auto fi = scope.try_as<Controls::FontIcon>()) {
+        if (firstGlyph && firstGlyph->empty()) {
+            try {
+                *firstGlyph = TrimElementText(std::wstring(fi.Glyph()));
+            } catch (...) {
+            }
+        }
+        // FontIcon templates contain an internal TextBlock holding the PUA glyph;
+        // do not recurse and pollute readable text lines with icon codepoints.
+        return;
+    }
+    if (const auto tb = scope.try_as<Controls::TextBlock>()) {
+        try {
+            std::wstring t = TrimElementText(std::wstring(tb.Text()));
+            if (!t.empty()) {
+                if (IsGlyphOnlyText(t)) {
+                    if (firstGlyph && firstGlyph->empty()) {
+                        *firstGlyph = t;
+                    }
+                } else if (lines &&
+                           std::find(lines->begin(), lines->end(), t) ==
+                               lines->end()) {
+                    lines->push_back(std::move(t));
+                }
+            }
+        } catch (...) {
+        }
+    }
+    int count = 0;
+    try {
+        count = Media::VisualTreeHelper::GetChildrenCount(scope);
+    } catch (...) {
+        return;
+    }
+    for (int i = 0; i < count; ++i) {
+        try {
+            if (const auto child = Media::VisualTreeHelper::GetChild(scope, i)) {
+                CollectVisibleTextLines(child, depth + 1, lines, firstGlyph);
+            }
+        } catch (...) {
+        }
+    }
+}
+
+inline void ExtractLockAppSnapshot(DependencyObject const& root,
+                                   bool isPasswordLock,
+                                   bool videoDenied,
+                                   LockAppBridge::SnapshotRecord* out) {
+    LockAppBridge::ZeroSnapshotRecord(out);
+    if (!out) {
+        return;
+    }
+    out->capturedTickMs = GetTickCount64();
+    if (isPasswordLock) {
+        out->flags |= LockAppBridge::kSnapshotIsPasswordLock;
+    }
+    if (videoDenied) {
+        out->flags |= LockAppBridge::kSnapshotVideoDenied;
+    }
+    if (!root) {
+        LockAppBridge::FinalizeSnapshot(out);
+        return;
+    }
+
+    if (const auto alarmPanel = FindNamedInSubtree(root, L"AlarmsIconPanel")) {
+        if (IsElementVisible(alarmPanel)) {
+            out->flags |= LockAppBridge::kSnapshotHasAlarm;
+            std::vector<std::wstring> alarmTexts;
+            std::wstring glyph;
+            CollectVisibleTextLines(alarmPanel, 0, &alarmTexts, &glyph);
+            LockAppBridge::CopyBoundedText(
+                out->alarmGlyph, glyph.empty() ? L"\uE823" : glyph.c_str());
+            if (!alarmTexts.empty()) {
+                LockAppBridge::CopyBoundedText(out->alarmText,
+                                               alarmTexts[0].c_str());
+            }
+        }
+    }
+
+    const std::wstring d1 =
+        ReadVisibleTextByNames(root, {L"Detail1Clickable", L"Detail1"});
+    if (!d1.empty()) {
+        out->flags |= LockAppBridge::kSnapshotHasDetail1;
+        LockAppBridge::CopyBoundedText(out->detail1, d1.c_str());
+    }
+    const std::wstring d2 =
+        ReadVisibleTextByNames(root, {L"Detail2Clickable", L"Detail2"});
+    if (!d2.empty()) {
+        out->flags |= LockAppBridge::kSnapshotHasDetail2;
+        LockAppBridge::CopyBoundedText(out->detail2, d2.c_str());
+    }
+    const std::wstring d3 = ReadVisibleTextByNames(
+        root, {L"Detail3Clickable", L"Detail3ClickableV2", L"Detail3"});
+    if (!d3.empty()) {
+        out->flags |= LockAppBridge::kSnapshotHasDetail3;
+        LockAppBridge::CopyBoundedText(out->detail3, d3.c_str());
+    }
+
+    const std::wstring loc = ReadVisibleTextByNames(root, {L"DetailTextLocation"});
+    const std::wstring temp = ReadVisibleTextByNames(root, {L"DetailTextTemp"});
+    const std::wstring unit =
+        ReadVisibleTextByNames(root, {L"DetailTextTempUnit"});
+    const std::wstring cond =
+        ReadVisibleTextByNames(root, {L"DetailTextCurrentCondition"});
+    if (!loc.empty() || !temp.empty() || !cond.empty()) {
+        out->flags |= LockAppBridge::kSnapshotHasWeather;
+        LockAppBridge::CopyBoundedText(out->weatherLocation, loc.c_str());
+        const std::wstring fullTemp = temp + unit;
+        LockAppBridge::CopyBoundedText(out->weatherTemp, fullTemp.c_str());
+        LockAppBridge::CopyBoundedText(out->weatherCondition, cond.c_str());
+    }
+
+    const std::wstring speedBump = ReadVisibleTextByNames(root, {L"SpeedBumpText"});
+    if (!speedBump.empty()) {
+        out->flags |= LockAppBridge::kSnapshotHasSpeedBump;
+        LockAppBridge::CopyBoundedText(out->speedBump, speedBump.c_str());
+    }
+
+    if (const auto mediaContainer =
+            FindNamedInSubtree(root, L"MediaControlsContainer")) {
+        if (IsElementVisible(mediaContainer)) {
+            out->flags |= LockAppBridge::kSnapshotHasMedia;
+        }
+    }
+
+    if (const auto creative = FindNamedInSubtree(root, L"LockCreativeOverlay")) {
+        if (IsElementVisible(creative)) {
+            std::vector<std::wstring> creativeLines;
+            CollectVisibleTextLines(creative, 0, &creativeLines, nullptr);
+            if (!creativeLines.empty()) {
+                out->flags |= LockAppBridge::kSnapshotHasSpotlight;
+                LockAppBridge::CopyBoundedText(out->spotlightTitle,
+                                               creativeLines[0].c_str());
+                if (creativeLines.size() > 1) {
+                    LockAppBridge::CopyBoundedText(out->spotlightCaption,
+                                                   creativeLines[1].c_str());
+                }
+            }
+        }
+    }
+
+    LockAppBridge::FinalizeSnapshot(out);
+}
+
+inline bool RestoreLockAppState(LockAppTreeState& state) {
+    bool allRevoked = true;
+    if (state.activeVideo) {
+        try {
+            LockScreen::StopVideo(*state.activeVideo);
+        } catch (...) {
+            allRevoked = false;
+        }
+        state.activeVideo.reset();
+        state.activeVideoTargetId = nullptr;
+    }
+    RestoreSavedDps(state.savedImageProps);
+    RestoreSavedDps(state.savedLayoutProps);
+    if (state.stylerState) {
+        if (!XamlStyler::RestoreThreadState(*state.stylerState)) {
+            allRevoked = false;
+        }
+        state.stylerState.reset();
+    }
+    state.treeDumped = false;
+    state.lastEnable1511 = false;
+    state.lastViewportWidth = 0.0;
+    return allRevoked;
+}
+// [lockapphost-xaml end]
+
+struct HostConfig {
+    bool stylerActive = false;
+    bool wantsSnapshot = false;
+    XamlStyler::Config stylerConfig{};
+};
+
+SRWLOCK g_configLock = SRWLOCK_INIT;
+HostConfig g_config{};
+std::atomic<bool> g_active{false};
+std::atomic<bool> g_stopping{false};
+HANDLE g_stopEvent = nullptr;
+HANDLE g_watcherThread = nullptr;
+HANDLE g_cleanupDoneEvent = nullptr;
+std::atomic<HHOOK> g_getMsgHook{nullptr};
+std::atomic<DWORD> g_uiThreadId{0};
+std::atomic<HWND> g_coreHwnd{nullptr};
+std::atomic<bool> g_tickQueued{false};
+std::atomic<bool> g_windowVisible{true};
+std::atomic<bool> g_needsCleanup{false};
+UINT g_tickMsg = 0;
+UINT g_cleanupMsg = 0;
+ULONGLONG g_lastMsgTick = 0;
+ULONGLONG g_lastPublishTick = 0;
+bool g_hasPublishedRecord = false;
+LockAppBridge::SnapshotRecord g_lastPublishedRecord{};
+[[clang::no_destroy]] LockAppTreeState g_treeState;
+
+bool InLockApp() {
+    static const bool isLockApp = [] {
+        wchar_t path[MAX_PATH] = {};
+        const DWORD len = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
+        if (!len || len >= ARRAYSIZE(path)) {
+            return false;
+        }
+        PCWSTR base = wcsrchr(path, L'\\');
+        base = base ? (base + 1) : path;
+        return _wcsicmp(base, L"LockApp.exe") == 0;
+    }();
+    return isLockApp;
+}
+
+std::vector<std::pair<std::wstring, std::vector<std::wstring>>>
+ReadControlStyleList(PCWSTR targetFmt, PCWSTR styleFmt) {
+    std::vector<std::pair<std::wstring, std::vector<std::wstring>>> result;
+    size_t emptyTargets = 0;
+    for (size_t i = 0; i < XamlStyler::kMaxRules; ++i) {
+        PCWSTR targetStr =
+            GuardedWhGetStringSetting(targetFmt, static_cast<int>(i));
+        std::wstring targetCopy = targetStr ? targetStr : L"";
+        GuardedWhFreeStringSetting(targetStr);
+        if (!XamlStyler::TrimView(targetCopy).empty()) {
+            emptyTargets = 0;
+            std::vector<std::wstring> styles;
+            size_t emptyStyles = 0;
+            for (size_t j = 0; j < XamlStyler::kMaxRules; ++j) {
+                PCWSTR styleStr = GuardedWhGetStringSetting(
+                    styleFmt, static_cast<int>(i), static_cast<int>(j));
+                if (styleStr && *styleStr != L'\0') {
+                    styles.emplace_back(styleStr);
+                    emptyStyles = 0;
+                } else {
+                    ++emptyStyles;
+                }
+                GuardedWhFreeStringSetting(styleStr);
+                if (emptyStyles >= 8) {
+                    break;
+                }
+            }
+            result.emplace_back(std::move(targetCopy), std::move(styles));
+        } else {
+            ++emptyTargets;
+        }
+        if (emptyTargets >= 8) {
+            break;
+        }
+    }
+    return result;
+}
+
+void LoadSettings() {
+    HostConfig cfg;
+    const bool baseStylerEnabled =
+        GuardedWhGetIntSetting(L"styler.enabled") != 0;
+    const bool applyToLockApp =
+        GuardedWhGetIntSetting(L"styler.applyToLockApp") != 0;
+    const bool dumpTree =
+        GuardedWhGetIntSetting(L"styler.lockAppDumpVisualTree") != 0;
+
+    std::vector<std::wstring> constants = XamlStyler::ReadStringArraySetting(
+        L"styler.styleConstants[%d]", XamlStyler::kMaxConstants);
+    std::vector<std::wstring> resources;
+    std::vector<std::pair<std::wstring, std::vector<std::wstring>>> styles;
+    if (applyToLockApp && baseStylerEnabled) {
+        resources = XamlStyler::ReadStringArraySetting(
+            L"styler.resourceVariables[%d]", XamlStyler::kMaxRules);
+        styles = ReadControlStyleList(L"styler.controlStyles[%d].target",
+                                      L"styler.controlStyles[%d].styles[%d]");
+    }
+    auto lockAppStyles = ReadControlStyleList(
+        L"styler.lockAppControlStyles[%d].target",
+        L"styler.lockAppControlStyles[%d].styles[%d]");
+    const bool hasLockAppSpecificStyles = !lockAppStyles.empty();
+    for (auto& entry : lockAppStyles) {
+        styles.push_back(std::move(entry));
+    }
+
+    const bool stylerWanted =
+        (applyToLockApp && baseStylerEnabled) || hasLockAppSpecificStyles ||
+        dumpTree;
+    cfg.stylerConfig = XamlStyler::CompileConfig(
+        stylerWanted && (!styles.empty() || !resources.empty()), dumpTree,
+        constants, styles, resources);
+    cfg.stylerActive =
+        (cfg.stylerConfig.enabled &&
+         (!cfg.stylerConfig.controlStyles.empty() ||
+          !cfg.stylerConfig.resourceVariables.empty())) ||
+        cfg.stylerConfig.dumpVisualTree;
+
+    cfg.wantsSnapshot =
+        GuardedWhGetIntSetting(
+            L"lockScreen.showLockAppElements.detailedStatus") != 0 ||
+        GuardedWhGetIntSetting(
+            L"lockScreen.showLockAppElements.spotlightCaption") != 0 ||
+        GuardedWhGetIntSetting(
+            L"lockScreen.showLockAppElements.mediaControls") != 0 ||
+        GuardedWhGetIntSetting(
+            L"lockScreen.showLockAppElements.alarmIndicator") != 0;
+
+    const bool hasVideo =
+        !LockScreen::ConfiguredVideoFile().empty() &&
+        !LockScreen::ConfiguredUseLogonUi() &&
+        !GetSystemMetrics(SM_REMOTESESSION);
+    const bool active = cfg.stylerActive || cfg.wantsSnapshot || hasVideo ||
+                        LockScreen1511::WantsLogonFunctions();
+
+    AcquireSRWLockExclusive(&g_configLock);
+    g_config = std::move(cfg);
+    ReleaseSRWLockExclusive(&g_configLock);
+    g_active.store(active, std::memory_order_release);
+}
+
+bool LockAppMayPlay() {
+    return LockScreen::VideoHostMayPlay() &&
+           g_windowVisible.load(std::memory_order_acquire) &&
+           !g_stopping.load(std::memory_order_acquire);
+}
+
+bool SnapshotsDiffer(const LockAppBridge::SnapshotRecord& a,
+                     const LockAppBridge::SnapshotRecord& b) {
+    if (a.flags != b.flags) {
+        return true;
+    }
+    return wcscmp(a.alarmGlyph, b.alarmGlyph) != 0 ||
+           wcscmp(a.alarmText, b.alarmText) != 0 ||
+           wcscmp(a.detail1, b.detail1) != 0 ||
+           wcscmp(a.detail2, b.detail2) != 0 ||
+           wcscmp(a.detail3, b.detail3) != 0 ||
+           wcscmp(a.weatherLocation, b.weatherLocation) != 0 ||
+           wcscmp(a.weatherTemp, b.weatherTemp) != 0 ||
+           wcscmp(a.weatherCondition, b.weatherCondition) != 0 ||
+           wcscmp(a.speedBump, b.speedBump) != 0 ||
+           wcscmp(a.spotlightTitle, b.spotlightTitle) != 0 ||
+           wcscmp(a.spotlightCaption, b.spotlightCaption) != 0;
+}
+
+void RunUiTick() {
+    if (g_stopping.load(std::memory_order_acquire) ||
+        g_unloading.load(std::memory_order_acquire)) {
+        if (RestoreLockAppState(g_treeState)) {
+            g_needsCleanup.store(false, std::memory_order_release);
+        } else {
+            MarkCallbackRevocationFailure(L"LockAppHost UI callbacks");
+        }
+        if (g_cleanupDoneEvent) {
+            SetEvent(g_cleanupDoneEvent);
+        }
+        return;
+    }
+
+    const ULONGLONG now = GetTickCount64();
+    if (g_lastMsgTick != 0 && now - g_lastMsgTick > 5000) {
+        ModLog(L"LockAppHost: resumed after %llu ms suspend gap",
+               static_cast<unsigned long long>(now - g_lastMsgTick));
+        g_treeState.treeDumped = false;
+    }
+    g_lastMsgTick = now;
+
+    bool visible = true;
+    DependencyObject content{nullptr};
+    try {
+        if (const auto win = Window::Current()) {
+            visible = win.Visible();
+            content = win.Content();
+        }
+    } catch (...) {
+    }
+    g_windowVisible.store(visible, std::memory_order_release);
+    if (!content) {
+        return;
+    }
+
+    HostConfig cfg;
+    AcquireSRWLockShared(&g_configLock);
+    cfg = g_config;
+    ReleaseSRWLockShared(&g_configLock);
+
+    const bool isPasswordLock = DetectPasswordLock(content);
+    g_treeState.lastPasswordLock = isPasswordLock;
+
+    const std::wstring videoFile = LockScreen::ConfiguredVideoFile();
+    const bool hasVideo =
+        !videoFile.empty() && !GetSystemMetrics(SM_REMOTESESSION);
+    const LockAppBridge::RendererDecision decision =
+        LockAppBridge::ResolveWallpaperRenderer(
+            LockScreen::ConfiguredWallpaperRenderer(),
+            LockScreen::ConfiguredUseLogonUi(), isPasswordLock, hasVideo,
+            g_treeState.videoDenied);
+    if (decision.lockAppPlaysVideo && !g_treeState.videoDenied) {
+        LockScreen::StartVideoPlayer();
+    }
+    ApplyLockAppWallpaperRenderer(
+        g_treeState, content, decision, LockScreen::ConfiguredVideoLoading(),
+        LockScreen::LockAppVideoSource(LockAppMayPlay), isPasswordLock);
+    ApplyLockApp1511Layout(
+        g_treeState, content, LockScreen1511::WantsLogonFunctions(), 0.0);
+
+    if (cfg.stylerActive) {
+        if (!g_treeState.stylerState) {
+            g_treeState.stylerState = std::make_shared<XamlStyler::ThreadState>();
+            g_treeState.stylerState->threadId = GetCurrentThreadId();
+        }
+        const ResourceDictionary appRes = XamlStyler::CurrentAppResources();
+        if (cfg.stylerConfig.enabled &&
+            !cfg.stylerConfig.resourceVariables.empty() && appRes) {
+            XamlStyler::ApplyResourceVariables(
+                appRes, cfg.stylerConfig.resourceVariables,
+                *g_treeState.stylerState);
+        }
+        if (cfg.stylerConfig.dumpVisualTree && !g_treeState.treeDumped) {
+            g_treeState.treeDumped = true;
+            XamlStyler::DumpVisualTree(content);
+        }
+        if (cfg.stylerConfig.enabled && !cfg.stylerConfig.controlStyles.empty()) {
+            XamlStyler::ScanTree(content, cfg.stylerConfig, appRes,
+                                 g_treeState.stylerState);
+        }
+    } else if (g_treeState.stylerState) {
+        XamlStyler::RestoreThreadState(*g_treeState.stylerState);
+        g_treeState.stylerState.reset();
+    }
+
+    const bool hasWinRtState =
+        g_treeState.activeVideo != nullptr ||
+        !g_treeState.savedImageProps.empty() ||
+        !g_treeState.savedLayoutProps.empty() ||
+        g_treeState.stylerState != nullptr;
+    g_needsCleanup.store(hasWinRtState, std::memory_order_release);
+
+    if (cfg.wantsSnapshot || decision.lockAppPlaysVideo ||
+        g_treeState.videoDenied) {
+        LockAppBridge::SnapshotRecord rec{};
+        ExtractLockAppSnapshot(content, isPasswordLock, g_treeState.videoDenied,
+                               &rec);
+        if (!g_hasPublishedRecord ||
+            SnapshotsDiffer(rec, g_lastPublishedRecord) ||
+            now - g_lastPublishTick >= 2000) {
+            DWORD err = ERROR_SUCCESS;
+            if (LockAppBridge::PublishSnapshot(rec, &err)) {
+                g_hasPublishedRecord = true;
+                g_lastPublishedRecord = rec;
+                g_lastPublishTick = now;
+            } else {
+                static bool loggedWriteErr = false;
+                if (!loggedWriteErr) {
+                    loggedWriteErr = true;
+                    ModLog(L"LockAppHost: couldn't publish snapshot (%lu)",
+                           err);
+                }
+            }
+        }
+    }
+}
+
+LRESULT CALLBACK GetMsgProc(int code, WPARAM wParam, LPARAM lParam) {
+    if (code >= 0 && lParam) {
+        const auto* msg = reinterpret_cast<const MSG*>(lParam);
+        if (msg->message == g_cleanupMsg ||
+            (g_tickMsg && msg->message == g_tickMsg)) {
+            g_tickQueued.store(false, std::memory_order_release);
+            try {
+                RunUiTick();
+            } catch (...) {
+            }
+        }
+    }
+    return CallNextHookEx(nullptr, code, wParam, lParam);
+}
+
+struct CoreWindowSearch {
+    DWORD pid = 0;
+    HWND found = nullptr;
+    DWORD threadId = 0;
+};
+
+BOOL CALLBACK EnumCoreWindowProc(HWND hwnd, LPARAM lParam) {
+    auto* search = reinterpret_cast<CoreWindowSearch*>(lParam);
+    DWORD pid = 0;
+    const DWORD tid = GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != search->pid || !tid) {
+        return TRUE;
+    }
+    wchar_t cls[64] = {};
+    if (GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) > 0 &&
+        _wcsicmp(cls, L"Windows.UI.Core.CoreWindow") == 0) {
+        search->found = hwnd;
+        search->threadId = tid;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+void DetachHook() {
+    if (const HHOOK hook =
+            g_getMsgHook.exchange(nullptr, std::memory_order_acq_rel)) {
+        UnhookWindowsHookEx(hook);
+    }
+    g_uiThreadId.store(0, std::memory_order_release);
+    g_coreHwnd.store(nullptr, std::memory_order_release);
+    g_tickQueued.store(false, std::memory_order_release);
+}
+
+DWORD WINAPI WatcherThreadProc(void*) {
+    ULONGLONG lastTickPost = 0;
+    while (!g_stopping.load(std::memory_order_acquire) &&
+           WaitForSingleObject(g_stopEvent, 500) == WAIT_TIMEOUT) {
+        CoreWindowSearch search{GetCurrentProcessId(), nullptr, 0};
+        EnumWindows(EnumCoreWindowProc, reinterpret_cast<LPARAM>(&search));
+        if (!search.found || !search.threadId) {
+            DetachHook();
+            continue;
+        }
+        const DWORD prevTid = g_uiThreadId.load(std::memory_order_acquire);
+        if (prevTid != search.threadId ||
+            !g_getMsgHook.load(std::memory_order_acquire)) {
+            DetachHook();
+            const HHOOK hook = SetWindowsHookExW(
+                WH_GETMESSAGE, GetMsgProc, nullptr, search.threadId);
+            if (hook) {
+                g_getMsgHook.store(hook, std::memory_order_release);
+                g_uiThreadId.store(search.threadId, std::memory_order_release);
+                g_coreHwnd.store(search.found, std::memory_order_release);
+                ModLog(L"LockAppHost: attached CoreWindow UI thread=%lu",
+                       search.threadId);
+                if (g_tickMsg &&
+                    !g_tickQueued.exchange(true, std::memory_order_acq_rel)) {
+                    if (!PostMessageW(search.found, g_tickMsg, 0, 0)) {
+                        g_tickQueued.store(false, std::memory_order_release);
+                    }
+                    lastTickPost = GetTickCount64();
+                }
+            }
+            continue;
+        }
+        g_coreHwnd.store(search.found, std::memory_order_release);
+        const ULONGLONG now = GetTickCount64();
+        if (g_tickMsg && now - lastTickPost >= 1500 &&
+            !g_tickQueued.exchange(true, std::memory_order_acq_rel)) {
+            if (!PostMessageW(search.found, g_tickMsg, 0, 0)) {
+                g_tickQueued.store(false, std::memory_order_release);
+            }
+            lastTickPost = now;
+        }
+    }
+    return 0;
+}
+
+void Start() {
+    if (!g_active.load(std::memory_order_acquire)) {
+        return;
+    }
+    g_stopping.store(false, std::memory_order_release);
+    g_tickMsg = RegisterWindowMessageW(L"Windhawk.LogonUITweaks.LockAppTick");
+    g_cleanupMsg =
+        RegisterWindowMessageW(L"Windhawk.LogonUITweaks.LockAppCleanup");
+    g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    g_cleanupDoneEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+
+    if (!LockScreen::ConfiguredUseLogonUi() &&
+        !LockScreen::ConfiguredVideoFile().empty() &&
+        LockScreen::ConfiguredWallpaperRenderer() !=
+            LockAppBridge::WallpaperRenderer::kLogonUi) {
+        LockScreen::StartVideoPlayer();
+    }
+    if (g_stopEvent) {
+        g_watcherThread =
+            CreateThread(nullptr, 0, WatcherThreadProc, nullptr, 0, nullptr);
+    }
+}
+
+void Stop() {
+    if (g_stopping.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    if (g_stopEvent) {
+        SetEvent(g_stopEvent);
+    }
+    if (g_watcherThread) {
+        WaitForSingleObject(g_watcherThread, INFINITE);
+        CloseHandle(g_watcherThread);
+        g_watcherThread = nullptr;
+    }
+    const HWND core = g_coreHwnd.load(std::memory_order_acquire);
+    const bool hadActiveState =
+        g_needsCleanup.load(std::memory_order_acquire);
+    if (g_getMsgHook.load(std::memory_order_acquire) && core && IsWindow(core) &&
+        g_cleanupMsg && g_cleanupDoneEvent) {
+        ResetEvent(g_cleanupDoneEvent);
+        if (PostMessageW(core, g_cleanupMsg, 0, 0)) {
+            if (WaitForSingleObject(g_cleanupDoneEvent, 1500) != WAIT_OBJECT_0 &&
+                hadActiveState) {
+                MarkCallbackRevocationFailure(
+                    L"LockAppHost UI cleanup timeout");
+            }
+        } else if (hadActiveState) {
+            MarkCallbackRevocationFailure(L"LockAppHost cleanup post");
+        }
+    } else if (hadActiveState) {
+        MarkCallbackRevocationFailure(L"LockAppHost UI state unhooked");
+    }
+    DetachHook();
+    LockScreen::StopVideoPlayer();
+    LockScreen::StopPowerWatch();
+    if (g_cleanupDoneEvent) {
+        CloseHandle(g_cleanupDoneEvent);
+        g_cleanupDoneEvent = nullptr;
+    }
+    if (g_stopEvent) {
+        CloseHandle(g_stopEvent);
+        g_stopEvent = nullptr;
+    }
+}
+
+}  // namespace LockAppHost
+
 void OnLoaded_Hook(void* pThis, void* sender, void* args) {
     RememberXamlThread(GetCurrentThreadId(), true);
     ModLog(L"SystemProviderUserControl::_OnLoaded hook fired on XAML thread=%lu",
@@ -55559,6 +58538,7 @@ void PageLoaded_Hook(void* pThis, void* sender, void* args) {
                 StatusScreen::AttachFromVisualTree(current);
                 XamlStyler::AttachFromVisualTree(current);
                 LockScreen1511::AttachFromVisualTree(current);
+                LockAppElements::AttachFromVisualTree(current);
                 attached = true;
                 break;
             }
@@ -55568,6 +58548,7 @@ void PageLoaded_Hook(void* pThis, void* sender, void* args) {
                 StatusScreen::AttachFromVisualTree(dobj);
                 XamlStyler::AttachFromVisualTree(dobj);
                 LockScreen1511::AttachFromVisualTree(dobj);
+                LockAppElements::AttachFromVisualTree(dobj);
             }
         }
     } catch (...) {
@@ -55576,7 +58557,8 @@ void PageLoaded_Hook(void* pThis, void* sender, void* args) {
 
 void HookSignInPage(void* target) {
     if (!LockScreen::WantsPageHook() && !StatusScreen::WantsPageHook() &&
-        !XamlStyler::WantsPageHook() && !LockScreen1511::WantsPageHook()) {
+        !XamlStyler::WantsPageHook() && !LockScreen1511::WantsPageHook() &&
+        !LockAppElements::WantsPageHook()) {
         return;
     }
     if (!target) {
@@ -55674,7 +58656,8 @@ DWORD WINAPI HookThreadProc(void*) {
             StatusScreen::WantsLogonFunctions() ||
             Biometrics::WantsLogonFunctions() ||
             XamlStyler::WantsLogonFunctions() ||
-            LockScreen1511::WantsLogonFunctions();
+            LockScreen1511::WantsLogonFunctions() ||
+            LockAppElements::WantsLogonFunctions();
         const auto hookFound = [](LogonSymbols::Found const& found) {
             CustomScale::HookTouchKeyboard(found.touchKeyboardHandler);
             TouchKeyboard::Hook(found.keyboardFeature, found.handheldCheck);
@@ -55743,12 +58726,33 @@ BOOL Wh_ModInit() {
         g_sharedDiagnosticLogPath = ExpandEnvironmentPathOrDefault(
             logPath, L"%PUBLIC%\\Desktop\\LogonUITweaks.log");
         GuardedWhFreeStringSetting(logPath);
-        MediaBroker::g_enabled.store(keyDisplay && keyDisplayMedia,
-                                     std::memory_order_relaxed);
+        const bool showLockMedia =
+            GuardedWhGetIntSetting(
+                L"lockScreen.showLockAppElements.mediaControls") != 0;
+        MediaBroker::g_enabled.store(
+            (keyDisplay && keyDisplayMedia) || showLockMedia,
+            std::memory_order_relaxed);
         MediaBroker::g_logo.store(!windows8Media, std::memory_order_relaxed);
         MediaBroker::Start();
         InactiveLock::LoadSettings();
         InactiveLock::Start();
+        return TRUE;
+    }
+    if (LockAppHost::InLockApp()) {
+        g_enableLogging.store(
+            GuardedWhGetIntSetting(L"diagnostics.windhawkLogging") != 0,
+            std::memory_order_relaxed);
+        g_enableFileLogging.store(
+            GuardedWhGetIntSetting(L"diagnostics.fileLogging") != 0,
+            std::memory_order_relaxed);
+        PCWSTR logPath = GuardedWhGetStringSetting(L"diagnostics.fileLogPath");
+        g_sharedDiagnosticLogPath = ExpandEnvironmentPathOrDefault(
+            logPath, L"%PUBLIC%\\Desktop\\LogonUITweaks.log");
+        GuardedWhFreeStringSetting(logPath);
+        LockScreen::LoadSettings();
+        LockScreen1511::LoadSettings();
+        LockAppHost::LoadSettings();
+        LockAppHost::Start();
         return TRUE;
     }
     ClearKnownXamlThreads();
@@ -55761,6 +58765,7 @@ BOOL Wh_ModInit() {
     StatusScreen::LoadSettings();
     XamlStyler::LoadSettings();
     LockScreen1511::LoadSettings();
+    LockAppElements::LoadSettings();
     // Before XAML loads, which asks for its scale once at start.
     CustomScale::Init();
     Biometrics::Init();
@@ -55889,7 +58894,7 @@ BOOL Wh_ModInit() {
 
 // After Windhawk applied the hooks of Wh_ModInit.
 void Wh_ModAfterInit() {
-    if (MediaBroker::InExplorer()) {
+    if (MediaBroker::InExplorer() || LockAppHost::InLockApp()) {
         return;
     }
     CustomScale::AfterInit();
@@ -55925,6 +58930,15 @@ void Wh_ModBeforeUninit() {
         InactiveLock::Stop();
         if (g_callbackRevocationFailed.load(std::memory_order_acquire)) {
             ModLog(L"WARNING: Explorer callback cleanup couldn't be confirmed; retaining this module image");
+            RetainModuleOrWait();
+        }
+        return;
+    }
+    if (LockAppHost::InLockApp()) {
+        g_unloading.store(true, std::memory_order_release);
+        LockAppHost::Stop();
+        if (g_callbackRevocationFailed.load(std::memory_order_acquire)) {
+            ModLog(L"WARNING: LockApp callback cleanup couldn't be confirmed; retaining this module image");
             RetainModuleOrWait();
         }
         return;
@@ -56020,6 +59034,16 @@ void Wh_ModUninit() {
         g_unloading.store(true, std::memory_order_release);
         MediaBroker::Stop();
         InactiveLock::Stop();
+        if (g_callbackRevocationFailed.load(std::memory_order_acquire)) {
+            RetainModuleOrWait();
+            return;
+        }
+        ReleaseLifecycleGuardEvent();
+        return;
+    }
+    if (LockAppHost::InLockApp()) {
+        g_unloading.store(true, std::memory_order_release);
+        LockAppHost::Stop();
         if (g_callbackRevocationFailed.load(std::memory_order_acquire)) {
             RetainModuleOrWait();
             return;
