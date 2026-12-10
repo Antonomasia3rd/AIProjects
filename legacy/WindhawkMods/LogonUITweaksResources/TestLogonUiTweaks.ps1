@@ -2,7 +2,11 @@
 param(
     [string]$Compiler = "$env:ProgramFiles\Windhawk\Compiler\bin\clang++.exe",
     [string]$OutputDirectory,
-    [switch]$SkipSyntaxCheck
+    [switch]$SkipSyntaxCheck,
+    [switch]$SkipResolverTests,
+    [string[]]$ReferenceIsos = @(),
+    [string]$SevenZip = 'C:\Program Files\7-Zip\7z.exe',
+    [switch]$UseWinbindexFallback
 )
 $ErrorActionPreference = 'Stop'
 $candidate = Join-Path $PSScriptRoot '..\local@logonui-tweaks.wh.cpp'
@@ -30,6 +34,11 @@ $resolver = (Get-Excerpt 'struct StobjectPeView {' 'std::vector<DWORD> FindWideL
 [System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-resolver-excerpt.inc'), $resolver, $encoding)
 $init = Get-Excerpt 'BOOL Wh_ModInit() {' 'BOOL Wh_ModSettingsChanged('
 [System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-init-excerpt.inc'), $init, $encoding)
+$identity = (Get-Excerpt 'bool EqualsInsensitive(' 'void LogWtsSnapshot(') +
+    (Get-Excerpt 'bool BindingPathNamesProperty(' 'bool CollectUserTextBlocksFromContainer(')
+[System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-userlist-identity-excerpt.inc'), $identity, $encoding)
+$positioning = Get-Excerpt 'bool ComputeSystemStripScreenOffset(' 'const wchar_t* BatteryFlyoutPlacementModeName('
+[System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-strip-position-excerpt.inc'), $positioning, $encoding)
 
 if (-not $SkipSyntaxCheck) {
     $syntaxArgs = @('-x', 'c++', '-std=c++23', '-target', 'x86_64-w64-mingw32',
@@ -45,17 +54,150 @@ $exe = Join-Path $OutputDirectory 'LogonUiTweaksInertHostTests.exe'
 if ($LASTEXITCODE -ne 0) { throw "Inert host-test compilation failed: $LASTEXITCODE" }
 
 # Targets below were independently named by matching-image public PDBs.
-# These images are read into ordinary byte buffers; no image is loaded or called.
-$samples = @(
-    @('F:\Windows\System32\Windows.UI.Logon.dll', '0x49760'),
-    @('E:\Windows\System32\Windows.UI.Logon.dll', '0x472D0'),
-    @('K:\Windows\System32\Windows.UI.Logon.dll', '0x1B630')
-)
+# Images are read into ordinary data buffers, never loaded or called. A build
+# without those reference volumes can still run the production startup harness.
+$samples = @()
 $testArgs = @()
-foreach ($sample in $samples) {
-    if (-not (Test-Path -LiteralPath $sample[0] -PathType Leaf)) { throw "Missing test image: $($sample[0])" }
-    $testArgs += $sample[0]
-    $testArgs += $sample[1]
+if ($SkipResolverTests) {
+    $testArgs += '--rollback-only'
+} else {
+    $isoRoot = Join-Path $OutputDirectory 'iso-references'
+    $mounted = @(
+        @('F:\Windows\System32\Windows.UI.Logon.dll', '0x49760'),
+        @('E:\Windows\System32\Windows.UI.Logon.dll', '0x472D0'),
+        @('K:\Windows\System32\Windows.UI.Logon.dll', '0x1B630')
+    )
+    $allMounted = @($mounted | Where-Object {
+        Test-Path -LiteralPath $_[0] -PathType Leaf
+    }).Count -eq $mounted.Count
+
+    if ($ReferenceIsos.Count -eq 0 -and $allMounted) {
+        $samples += $mounted
+    } else {
+        if ($ReferenceIsos.Count -eq 0) {
+            $isoDirectory = Join-Path ([Environment]::GetFolderPath('Desktop')) 'ISOs'
+            if (Test-Path -LiteralPath $isoDirectory -PathType Container) {
+                $ReferenceIsos = @(Get-ChildItem -LiteralPath $isoDirectory -Filter '*.iso' -File |
+                    Where-Object { $_.Name -match 'windows_10.*22h2|windows_11.*26h2' } |
+                    Sort-Object Name | ForEach-Object FullName)
+            }
+            if (-not $UseWinbindexFallback) {
+                $UseWinbindexFallback = $true
+            }
+        }
+
+        if ($ReferenceIsos.Count -gt 0) {
+            if (-not (Test-Path -LiteralPath $SevenZip -PathType Leaf)) {
+                throw "7-Zip not found: $SevenZip"
+            }
+            New-Item -ItemType Directory -Path $isoRoot -Force | Out-Null
+            foreach ($iso in $ReferenceIsos) {
+                if (-not (Test-Path -LiteralPath $iso -PathType Leaf)) {
+                    throw "Reference ISO not found: $iso"
+                }
+                $isoName = [System.IO.Path]::GetFileNameWithoutExtension($iso)
+                $work = Join-Path $isoRoot $isoName
+                New-Item -ItemType Directory -Path $work -Force | Out-Null
+                $wimPath = Join-Path $work 'sources\install.wim'
+                $esdPath = Join-Path $work 'sources\install.esd'
+                $imageDirectory = Join-Path $work 'image-1'
+                $dll = Join-Path $imageDirectory 'Windows.UI.Logon.dll'
+                $imageContainerToDelete = $null
+                try {
+                    if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) {
+                        & $SevenZip x $iso 'sources/install.wim' "-o$work" -y -bso0 -bsp0
+                        if ($LASTEXITCODE -ne 0) {
+                            & $SevenZip x $iso 'sources/install.esd' "-o$work" -y -bso0 -bsp0
+                            if ($LASTEXITCODE -ne 0) {
+                                throw "Could not extract sources/install.wim or install.esd from $iso"
+                            }
+                        }
+                        $imageContainer = if (Test-Path -LiteralPath $wimPath -PathType Leaf) {
+                            $wimPath
+                        } elseif (Test-Path -LiteralPath $esdPath -PathType Leaf) {
+                            $esdPath
+                        } else {
+                            throw "Installer image was not extracted from $iso"
+                        }
+                        New-Item -ItemType Directory -Path $imageDirectory -Force | Out-Null
+                        & $SevenZip e $imageContainer '1\Windows\System32\Windows.UI.Logon.dll' `
+                            "-o$imageDirectory" -y -bso0 -bsp0
+                        if ($LASTEXITCODE -ne 0) {
+                            throw "Could not extract Windows.UI.Logon.dll from install image in $iso"
+                        }
+                        $imageContainerToDelete = $imageContainer
+                    }
+                    if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) {
+                        throw "Windows.UI.Logon.dll missing after extraction from $iso"
+                    }
+                    $hash = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToUpperInvariant()
+                    # These expected entries were independently named from the
+                    # public PDBs matching the ISO binaries' SHA-256 identities.
+                    $expected = switch ($hash) {
+                        '658C16A4E889825BE5225E952B7161FB80E9B66BE8C00CFE4D441A686B8979A4' { '0x472A0' }
+                        'A513A6CB80CDFAF8C2E7A02B354164A0F9E7C121CD97D9C4C2DD14F40C6979F7' { '0x39D70' }
+                        default { $null }
+                    }
+                    if (-not $expected) {
+                        throw "Unqualified Windows.UI.Logon.dll SHA-256 in $iso ($hash); add an expected RVA only after matching that exact DLL's PDB"
+                    }
+                    $samples += ,@($dll, $expected)
+                    Write-Output "ISO reference: $iso -> $((Get-Item $dll).VersionInfo.FileVersion), RVA $expected, SHA-256 $hash"
+                } finally {
+                    # The expanded install.wim/esd can be several gigabytes.
+                    # Retain only the small DLL data buffer for the harness.
+                    if ($imageContainerToDelete -and
+                        (Test-Path -LiteralPath $imageContainerToDelete)) {
+                        Remove-Item -LiteralPath $imageContainerToDelete -Force
+                    }
+                    $imageContainerToDelete = $null
+                }
+            }
+        }
+
+        if ($UseWinbindexFallback) {
+            $winbindexJson = Join-Path $isoRoot 'windows.ui.logon.dll.json'
+            if (-not (Test-Path -LiteralPath $winbindexJson -PathType Leaf)) {
+                $compressed = "$winbindexJson.gz"
+                Invoke-WebRequest -Uri 'https://winbindex.m417z.com/data/by_filename_compressed/windows.ui.logon.dll.json.gz' -OutFile $compressed
+                $inputStream = [System.IO.File]::OpenRead($compressed)
+                $outputStream = [System.IO.File]::Create($winbindexJson)
+                try {
+                    $gzip = [System.IO.Compression.GzipStream]::new($inputStream, [System.IO.Compression.CompressionMode]::Decompress)
+                    try { $gzip.CopyTo($outputStream) } finally { $gzip.Dispose() }
+                } finally {
+                    $outputStream.Dispose()
+                    $inputStream.Dispose()
+                }
+            }
+            $index = Get-Content -LiteralPath $winbindexJson -Raw | ConvertFrom-Json -AsHashtable
+            $entry = $index.GetEnumerator() | Where-Object {
+                $_.Value.fileInfo.version -like '10.0.17763.1*' -and
+                $_.Value.fileInfo.machineType -eq 34404
+            } | Select-Object -First 1
+            if (-not $entry) { throw 'Winbindex has no x64 Windows 10 1809 base Windows.UI.Logon.dll entry' }
+            $info = $entry.Value.fileInfo
+            $symbolId = ('{0:X8}{1:X}' -f [uint32]$info.timestamp, [uint32]$info.virtualSize)
+            $winbindexDll = Join-Path $isoRoot 'win10-1809-Windows.UI.Logon.dll'
+            $url = "https://msdl.microsoft.com/download/symbols/Windows.UI.Logon.dll/$symbolId/Windows.UI.Logon.dll"
+            Invoke-WebRequest -Uri $url -OutFile $winbindexDll
+            $actualHash = (Get-FileHash -LiteralPath $winbindexDll -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualHash -ne $entry.Key) {
+                throw "Winbindex 1809 download hash mismatch: expected $($entry.Key), got $actualHash"
+            }
+            # This exact 17763.1217 DLL is named by its matching public PDB.
+            $samples += ,@($winbindexDll, '0x494E0')
+            Write-Output "Winbindex fallback: Windows 10 1809 DLL SHA-256 $actualHash, RVA 0x494E0"
+        }
+    }
+
+    if ($samples.Count -eq 0) {
+        throw 'No resolver samples selected. Supply -ReferenceIsos, keep F:/E:/K: mounted, or enable -UseWinbindexFallback.'
+    }
+    foreach ($sample in $samples) {
+        $testArgs += $sample[0]
+        $testArgs += $sample[1]
+    }
 }
 & $exe @testArgs | Tee-Object -FilePath (Join-Path $OutputDirectory 'candidate-host-tests.log')
 if ($LASTEXITCODE -ne 0) { throw "Inert host tests failed: $LASTEXITCODE" }
@@ -66,6 +208,7 @@ $receipt = [ordered]@{
     source = [System.IO.Path]::GetFullPath($candidate)
     sourceSha256 = $sourceHash
     completeSyntaxCheck = -not $SkipSyntaxCheck
+    resolverTestsRun = -not $SkipResolverTests
     hostTestsSha256 = (Get-FileHash -LiteralPath $hostTests -Algorithm SHA256).Hash
     compiler = $Compiler
     executableSha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash

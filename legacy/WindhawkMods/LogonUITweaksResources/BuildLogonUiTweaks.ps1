@@ -59,7 +59,10 @@ $receipt = [ordered]@{
     compiledUtc = [DateTime]::UtcNow.ToString('o')
     installed = $false
     runtimeValidated = $false
-    unresolved = @('XAML cleanup lifecycle P1', 'Native Back backend and compatibility port')
+    unresolved = @(
+        'No formal return boundary is established for every successful dispatcher delegate fence',
+        'This candidate is x64-only; x86 and ARM64 syntax checks fail in the architecture-specific PE unwind resolver paths'
+    )
 }
 $receipt | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'candidate-build.json') -Encoding UTF8
 Write-Output "Built x64 candidate without installing or loading it: $output"

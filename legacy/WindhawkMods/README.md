@@ -4,13 +4,32 @@ Source-only local Windhawk mods and the LockScreenWin10 research project.
 Windhawk manages their settings, loading and compilation; these sources remain
 under `legacy/` rather than the shared AIProjects application runtime.
 
-LogonUI Tweaks' candidate notes, build script and inert tests live in
+LogonUI Tweaks' historical alpha5g notes and inert tests live in
 [LogonUITweaksResources](LogonUITweaksResources/LogonUiTweaksCandidate.md),
 separate from `TestWindhawkMods.cmd`, with its
 [version history](LogonUITweaksResources/Changelog.md) and the script that
-moves settings to 0.7.0's names (`MigrateSettings-0.7.ps1`). Its inherited
-XAML lifetime issue remains open; the native Back has since been restored
-(review entry L6).
+moves settings to 0.7.0's names (`MigrateSettings-0.7.ps1`). 0.8.26
+retains its module and refuses another instance if callback cleanup
+cannot be confirmed. The x64 build passes syntax compilation,
+125 inert startup/rollback checks, 9 user-list identity checks, 23 screen
+position, overlap, and return-decision checks, and resolver checks against the
+Windows 10 22H2 and Windows 11 26H2 ISOs plus the hash-verified Winbindex
+Windows 10 1809 DLL.
+The user confirmed the Change a password and Ctrl+Alt+Delete button paths on
+the prior test build. 0.8.26 fixes the return to Ctrl+Alt+Delete by
+rechecking the active visible credential provider after the password scenario
+ends, aligns Position against the full XAML page using measured native
+padding (including preserving `Center`/`Right` multi-row alignment in
+`StripRows`), and moves the visible user list and row-0 Switch user buttons
+upward together only when their measured bounds overlap the strip. These
+changes need a new real LogonUI check. The user later
+reported that dragging now works on the 1809 system; no additional runtime
+drag test was performed here. The 1809 Live Wallpaper crash guard has
+not been checked with playback enabled after the fix. Cross-architecture
+syntax checks fail in the x86 and ARM64 PE unwind
+resolver paths; this remains x64-only. The native Back path
+remains enabled and has been confirmed on 1809 and the current system (review
+entry L6).
 
 The catalog below lists the **23 top-level mod sources** (23 distinct IDs);
 `LockScreenWin10` adds 5 variant sources and one more ID. Names, versions and
@@ -37,7 +56,7 @@ building does not establish runtime behavior or safe combinations of mods.
 | [local@lockapp-xaml-dumper.wh.cpp](local@lockapp-xaml-dumper.wh.cpp) | `lockapp-xaml-dumper` | LockApp XAML Dumper · 0.5.0 | Records LockApp's XAML tree, properties, geometry and visual states for offline comparison. |
 | [local@logonui-battery-volume-controls.wh.cpp](local@logonui-battery-volume-controls.wh.cpp) | `logonui-battery-volume-controls` | LogonUI Battery & Volume Controls · 1.0.0 | Adds configurable battery and volume controls to sign-in and security screens. |
 | [local@logonui-scale.wh.cpp](local@logonui-scale.wh.cpp) | `logonui-scale` | LogonUI Custom Scale · 1.0.1 | Gives the sign-in screen independent XAML scaling and input-coordinate compensation. Merged into LogonUI Tweaks 0.1.0-alpha5v (Custom scale); don't run both. |
-| [local@logonui-tweaks.wh.cpp](local@logonui-tweaks.wh.cpp) | `logonui-tweaks` | LogonUI Tweaks · 0.8.25 | Brings Windows 8.1's sign-in and lock screen features back to Windows 10 and 11 and adds extra controls; candidate with unresolved lifecycle work. |
+| [local@logonui-tweaks.wh.cpp](local@logonui-tweaks.wh.cpp) | `logonui-tweaks` | LogonUI Tweaks · 0.8.26 | Brings Windows 8.1's sign-in and lock screen features back to Windows 10 and 11 and adds extra controls; if callback cleanup cannot be confirmed, the old module is retained until LogonUI exits. Some new 0.8.26 layout and 1809 Live Wallpaper checks still await real LogonUI verification. |
 | [local@mouse-7.wh.cpp](local@mouse-7.wh.cpp) | `mouse-7` | MOUSE-7 — Tablet Mode mouse diagnostic suite · 1.0.16 | Collects Tablet Mode mouse and shell window-management diagnostics. |
 | [local@rhythm-doctor-multiwindow-taskbar.wh.cpp](local@rhythm-doctor-multiwindow-taskbar.wh.cpp) | `rhythm-doctor-multiwindow-taskbar` | Rhythm Doctor multi-window taskbar entries · 0.5.3 | Exposes Rhythm Doctor's auxiliary windows on the taskbar, with an opt-in multi-monitor ownership experiment. |
 | [local@snipping-tool-border-fix.wh.cpp](local@snipping-tool-border-fix.wh.cpp) | `snipping-tool-border-fix` | Snipping Tool Border Fix · 1.0 | Disables extended-frame-bound queries in Snipping Tool to avoid the Smart Crop border issue. |

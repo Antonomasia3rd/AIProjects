@@ -8,6 +8,138 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.26
+
+- Preserved the modern Back publisher. The user confirmed the existing
+  ReturnToLock path completes the expected transition on Windows 10 1809 and
+  the current Windows 11 system. The Back availability check now also requires
+  `RtlPublishWnfStateData` to be present, so the button is not exposed when its
+  publisher entry point is missing.
+- When the Explorer worker starts while the lock screen is already visible,
+  query the current WNF lock-screen value and WTSINFOEX session-lock state
+  before deciding whether to hold the display. The Keep the screen on setting
+  now says that Windows' own LockApp slideshow request remains in force.
+- Validate the supplied Windows 8.1 Battery bitmap headers, dimensions,
+  bit depth, and frame counts before installing LoadImageW redirection. The
+  8.1 BatMeter.dll, authui.dll, and SndVolSSO.dll were extracted from the
+  supplied ISO with 7-Zip and matched the mounted 8.1 image by SHA-256.
+  Validate the current BatMeter target before the global hook is installed,
+  and release the mod's own BatMeter loader reference after cleanup.
+- Fix the Live Wallpaper crash captured in both Windows 10 1809 dumps. The
+  failing module RVA 0x61776 mapped to `LockScreen::SizeLayer`, source line
+  32225 (`element.ActualOffset()`), in a debug rebuild of the unchanged 0.8.25
+  source. On 1809, the projected interface query can fail before C++/WinRT's
+  exception path; the mod now checks `IUIElement10` and the older
+  `IUIElement` interfaces with `try_as` before calling them, then falls back
+  to `TransformToVisual`. The x64 build, 125 inert rollback checks, 9 user-list
+  identity checks and three resolver checks pass; the fix still needs a real
+  Windows 10 1809 test with Live Wallpaper enabled.
+- On an unconfirmed callback removal or dispatcher fence, keep the old module
+  and callback state resident, detach it from Windhawk logging/storage APIs,
+  preserve any event state a late dispatcher fence can still use, and block
+  another instance in the same process. The failed-init rollback now restores
+  IdleTimeout and follows the same cleanup decision before returning. A
+  scheduling sentinel prevents the first fast dispatcher fence from reporting
+  completion before the other dispatcher has been queued.
+- Built as an x64 Windhawk DLL without installing; full x64 syntax passed
+  (0 warnings with the editor's flags, 2 older `MONITORINFO` warnings with
+  `-Wall -Wextra`), and the inert startup/rollback harness passed 125 checks.
+  The user-list identity harness passed 9 checks, and the full-page strip
+  alignment, transform, overlap, and return-decision harness passed 23 checks.
+  The resolver tests extracted the Windows 10 22H2 and Windows 11 26H2 DLLs
+  directly from their ISOs and used the hash-verified Winbindex fallback for
+  Windows 10 1809; all three matched their PDB-qualified RVAs. Windhawk's YAML
+  parser read the settings (`139` engine defaults), and off-screen island/unit
+  tests passed (`xt10` 163, `xt16` 84, `xt23` 31; `xt22` 19 passed / 1 failed
+  with the thread checks skipped because `WNF_SHEL_LOCKSCREEN_ACTIVE` was `1`
+  on the host). The user confirmed the Change a password and Ctrl+Alt+Delete
+  button paths on the prior test build. The new return-path reinjection,
+  full-screen alignment, `StripRows` row alignment under `Position`, and
+  user-list + row-0 `Switch user` separation still need a real LogonUI check.
+  Syntax attempts for x86 and ARM64 fail in architecture-specific PE unwind
+  resolver paths; this remains x64-only. No real hardware-key,
+  camera-trigger, power, audio, or 1809 Live Wallpaper test was run during
+  this validation.
+- Follow-up to the user's Change a password test: the log confirmed control
+  injection, and the Windows XBF showed separate landscape and portrait
+  SystemProvider instances, each under its own visibility-controlled layout.
+  The candidate now finds the active visible branch, ignores only the
+  SystemProvider's own collapsed state during selection, finds RootViewModel
+  in the page XAML tree, and temporarily reveals PowerOptions so its 0x0
+  hidden-state geometry can be measured before the strip is injected. It keeps
+  that native button visible while the option is on and restores its visibility
+  value with the provider when the password-change scenario ends. One-time log
+  entries report the setting, scenario state, branch, PowerOptions measurement,
+  and injection result. A later test found that applying the collapsed-branch
+  guard to every scenario also suppressed Ctrl+Alt+Delete injection; it is now
+  limited to the confirmed Change a password scenario, preserving the previous
+  normal sign-in and Ctrl+Alt+Delete paths. The user confirmed those two
+  button paths on the test build before the follow-up alignment and row-identity
+  changes in this diff.
+- Fix the Position option against the full XAML page, not LogonUX's
+  off-center SystemProvider layout slot. On the tested password page the slot
+  begins at x=320 and is 960 DIP wide within a 1280-DIP page, which placed its
+  Center setting at 62.5% of the screen. The candidate now measures the full
+  rendered native and injected button bounds and translates the host so Left,
+  Center, and Right align that strip to the page bounds. Center uses the exact
+  page midpoint; Left and Right retain the host's safe-area insets. It
+  recomputes after layout changes and restores the original transform and
+  alignment during cleanup. Full-screen bounds now exclude elements in a
+  collapsed orientation branch, left/right use the Power button's measured
+  native page-edge inset so Left retains the padding visible in Windows default,
+  and `StripRows` now takes the configured `Position` alignment explicitly so
+  multi-row `Center`/`Right` strips no longer left-align when `SystemProvider`
+  is forced to `HorizontalAlignment::Left` for translation. Translation values
+  are converted through the host's measured XAML transform basis, including
+  Custom Scale.
+- Keep the user list clear of the optional bottom strip when their measured
+  page-space rectangles overlap. The mod moves visible
+  `LogonUX.UsersListUserControl`, `LogonUX.SwitchUserWarningUserControl`, and
+  any visible row-0 sibling `Switch user` `Button` in their shared parent
+  `Grid` upward together by only the overlap plus a 16-DIP gap, clamps the
+  move to the page's top inset, and restores the saved transforms when the
+  overlap ends or the strip unloads.
+- Repair the return from Change a password to Ctrl+Alt+Delete. When the native
+  scenario flag clears, the page observer finds the active credential branch,
+  restores the native provider and PowerOptions visibility, and retries
+  injection only if a configured Battery, Volume, Clock, or Back visual is
+  missing. It also resolves PowerOptions' direct Grid parent from the live
+  visual tree when LogonUX briefly presents a wrapper during branch recycling.
+  A transient SystemProvider unload restores any user-list separation; a
+  retained load reapplies screen positioning.
+- Guard the rearrange overlay's XamlRoot access for Windows 10 1809. The two
+  December 9 dumps from build 17763.1 show an access violation reading null at
+  mod RVA 0x9C961. Exact module metadata and the matching source/map place it
+  inside `Rearrange::Start`; the faulting instruction dereferences the result
+  of a QueryInterface for `IUIElement10`. The exception context has RCX=0 and
+  RAX=0x80004002 (`E_NOINTERFACE`) at that dereference. The direct projected
+  `Popup.XamlRoot(strip.XamlRoot())` call could therefore fault before its
+  catch block on 1809, where that interface is absent. Both the page-size
+  lookup and Popup hookup now probe `IUIElement10` with `try_as`; if absent,
+  `AreaOf` uses `Window::Bounds` and the Popup keeps its window-owned XAML root.
+  The two dumps have the same underlying fault (the second reports the
+  unhandled exception); the user later reported that dragging now works on the
+  1809 system. No additional runtime drag test was performed during this
+  follow-up.
+- Identify native user-list text slots by the `DisplayName` and `QualifiedName`
+  Text bindings when XAML exposes them. This handles recycled rows before
+  their displayed strings refresh and disambiguates local accounts whose two
+  names are identical. Keep the value-based path only when the strings differ;
+  otherwise the row remains untouched. When WTS returns multiple sessions for
+  one qualified account, withhold session-specific status instead of choosing
+  the first session in enumeration order.
+- The resolver test script accepts ISO paths directly, extracts the Windows
+  UI Logon DLL from install.wim/install.esd with 7-Zip, removes the large
+  extracted install image after use, and runs on the DLL as data. The known
+  Windows 10 22H2 and Windows 11 26H2 ISO DLLs have PDB-qualified expected
+  RVAs. With no mounted references or ISOs, it can retrieve and hash-verify the
+  Windows 10 1809 base DLL through Winbindex and Microsoft's symbol server.
+- Remaining lifecycle boundary: the dispatcher fence signals from within its
+  callback; source review alone cannot prove that Windows released every
+  completed delegate before the callback returns. The candidate retains the
+  module if cleanup or a fence is unconfirmed, but does not claim formal
+  hot-unload safety after a successful fence.
+
 ### 0.8.25
 
 - The user found the lock screen staying on after every lock with Turn off
