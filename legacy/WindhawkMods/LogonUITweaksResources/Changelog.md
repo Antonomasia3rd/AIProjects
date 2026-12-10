@@ -8,6 +8,56 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.29
+
+- Added parallel biometrics and biometric default-tile controls (`namespace Biometrics`):
+  - `signIn.parallelBiometrics` (`windows`/`enabled`/`disabled`, default `windows`):
+    controls Windows 11 26H2+ `Feature_HelloParallelAuth` (`61275938`) via an
+    early-latched `ntdll!RtlQueryFeatureConfiguration` hook in `Biometrics::Init()`,
+    applied consistently across all in-process LogonUI DLLs
+    (`Windows.UI.Logon.dll`, `CredProvDataModel.dll`, `credprovhost.dll`,
+    `BioCredProv.dll`, `ngccredprov.dll`, `FaceCredentialProvider.dll`).
+    Deferred to the next `LogonUI.exe` launch if credential provider or LogonUX
+    DLLs are already loaded on late attach / hot reload (preventing split-brain
+    STA/MTA and `sessionGuid` state in `credprovhost.dll`). Has no effect on
+    pre-26H2 builds (`25H2`/`26H1`/Windows 10), which lack `HelloOrchestrator`.
+  - `signIn.tieredModalityUx` (`windows`/`enabled`/`disabled`, default `windows`):
+    controls `Feature_TieredModalityUx` (`63646574`, requires
+    `Feature_HelloParallelAuth` on 26H2+) so users can choose between the
+    tiered "Use PIN" link with delayed reveal while Face scans (`enabled`) vs
+    showing the PIN box immediately beside background biometrics (`disabled`).
+  - `lockScreen.preferInputOverBiometrics` (`bool`, default `false`): hooks
+    `LogonUX::DefaultSelector::[ICredProvDefaultSelector]::__abi_get_UseLastLoggedOnProvider`
+    to return `false` (`*value = 0`), falling back to Windows'
+    `PreferredProviders` order (`PIN`, then `Password`) while keeping
+    `BioCredProv.dll` fingerprint background listening and feedback active on
+    older Windows 10/11 builds (noted as non-native behaviour with documented
+    limits: leaves Fingerprint in Sign-in options, does not run Face in the
+    background on pre-26H2, and prefers PIN over Password when both exist).
+- Extended `LogonResolve` (`FindDefaultSelectorUseLastLoggedOnProvider`) and
+  `LogonSymbols` (`logonSymbols8`, retiring `logonSymbols7`) with a symbol-free
+  ICredProvDefaultSelector vtable resolver verified across 269 PDB-backed
+  `Windows.UI.Logon.dll` images (`10240`..`28000`, `0` wrong; avoids the
+  ICF-folded `UseLastLoggedOnProvider::get`).
+- Added `[biometrics-logic begin/end]` host unit tests (`BiometricsTest`: 32
+  checks) and `1809`/`22H2`/`26H2` `DefaultSelector` resolver checks (`0x73BE8` /
+  `0x70AFC` / `0xA0ED0`) in `LogonUiTweaksHostTests.cpp`.
+- Built as an x64 Windhawk DLL without installing (`BuildLogonUiTweaks.ps1`
+  exit `0`); `clang++ -fsyntax-only` with `C:\ProgramData\Windhawk\EditorWorkspace\compile_flags.txt`
+  passed with `0` warnings; `TestLogonUiTweaks.ps1` (under `pwsh.exe`) passed
+  `125` initialization rollback checks, `9` user-list identity checks, `54`
+  system strip position checks, `39` status screen logic checks, `32` biometrics
+  logic checks, and all `3` ISO/Winbindex resolver checks (`1809` `0x494E0`,
+  `22H2` `0x472A0`, `26H2` `0x39D70`, including `defaultSelectorUseLast`);
+  `lt-settings-check.js` passed (`150` engine defaults); off-screen XAML island
+  harnesses passed (`xt10` 163/163, `xt16` 84/84, `xt23` 31/31, `xt24` 24/24,
+  and `xt25` 17/17); and corpus verification passed with `0` wrong across
+  `265` PDB-backed images on `wbx\tools\s1.ps1` (5 resolvers), `269` builds on
+  `s1_status_check.exe` (8 status/control resolvers), and `269` PDB-backed
+  builds on `s1_biometrics_check.exe` (`defaultSelectorUseLast`, `766 ms` total,
+  `16 ms` slowest). Live `LogonUI.exe` verification of `0.8.29` features
+  awaits real testing.
+
 ### 0.8.28
 
 - Added the `statusScreen` settings group ("Status screens & sign-in style"):

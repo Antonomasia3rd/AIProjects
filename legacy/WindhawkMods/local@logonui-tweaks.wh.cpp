@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.28
+// @version         0.8.29
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -51,6 +51,11 @@ centre, for the volume, brightness, airplane mode and the camera.
   put the status spinner beside its text (8.1 style), keep 10's dotted status
   spinner on 26H2+ builds, and restore Windows 10's sharp corners on sign-in
   fields and buttons.
+- **Parallel biometrics (Windows 11 26H2+)**: control Windows 11 26H2's
+  `Feature_HelloParallelAuth` and `Feature_TieredModalityUx` flags so Face and
+  Fingerprint run in parallel in the background beside PIN, or show the PIN
+  box right away instead of the "Use PIN" link while Face scans (applies on the
+  next `LogonUI.exe` launch on Windows 11 26H2+).
 
 ### User list
 
@@ -72,7 +77,9 @@ with the other PC's name under their names, as older Windows did.
   the password screen whatever the policy says and on the lock screen too,
   a video in place of the picture, the lock screen instead of a dark screen
   when the PC is inactive or after you lock it, whatever the lock screen
-  shows, the touch keyboard with the password box, and Windows' Switch user
+  shows, the touch keyboard with the password box, keeping PIN or password
+  selected instead of the last-used sign-in method (so Fingerprint stays active
+  in the background on older Windows 10/11 builds), and Windows' Switch user
   button on every unlock.
 - **User list extras**: the lines in each account's row, chosen from lists
   (by default the account name under accounts that aren't signed in), live
@@ -136,6 +143,19 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   previous value comes back.
 - Other monitors: the Start background colour is, on Windows 10 and 11, the
   Start menu's colour, a darker shade of the accent colour.
+- Parallel biometrics (Windows 11 26H2+): Windows 11 26H2 (`26100.9818`+)
+  adds `Feature_HelloParallelAuth` (`61275938`) and `Feature_TieredModalityUx`
+  (`63646574`), which coordinate PIN, Face and Fingerprint through
+  `ngccredprov.dll`'s `HelloOrchestrator` across LogonUI's in-process providers.
+  Enabling `Feature_HelloParallelAuth` removes the separate Fingerprint tile and
+  runs Fingerprint and Face in parallel beside PIN; disabling
+  `Feature_TieredModalityUx` keeps the PIN input box visible immediately beside
+  background biometrics instead of hiding it behind a "Use PIN" link during Face
+  recognition. Because `credprovhost.dll` reads `Feature_HelloParallelAuth` once
+  when starting the credential-provider thread (switching COM apartment/STA and
+  creating a per-session GUID), changes take effect on the next `LogonUI.exe`
+  launch (next lock or sign-out). Windows 11 25H2/26H1 and Windows 10 lack
+  `HelloOrchestrator`, so these options do nothing there.
 
 **Sign-in and lock screen extras**
 
@@ -266,6 +286,15 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   `SolidProgressRingTemplate` with `ProgressRingTemplate` where 26H2+ adds the
   solid ring. Sharp corners zeroes non-circular `CornerRadius` values (`<= 12`)
   while preserving rounded account pictures and restoring local values on unload.
+- **Show PIN or password instead of the last-used sign-in method**: hooks
+  `LogonUX::DefaultSelector::__abi_get_UseLastLoggedOnProvider` so Windows falls
+  back to `DefaultSelector::PreferredProviders` (`PIN`, then `Password`),
+  instead of re-selecting a biometric tile on unlock. On Windows 10 and
+  Windows 11 21H2-25H2, Fingerprint (`BioCredProv.dll`) still listens in the
+  background and displays its feedback above the box. Unlike Windows 11 26H2's
+  Parallel biometrics, this does not hide the Fingerprint option in Sign-in
+  options, does not make Windows Hello Face scan in the background while PIN or
+  Password is selected, and picks PIN before Password when both are set.
 
 **Battery, Volume and Clock buttons**
 
@@ -442,6 +471,15 @@ it doesn't require mounted F:/E:/K: drives.
 
 ## Recent changes
 
+- 0.8.29: adds parallel biometrics controls for Windows 11 26H2+
+  (`signIn.parallelBiometrics` for `Feature_HelloParallelAuth` and
+  `signIn.tieredModalityUx` for `Feature_TieredModalityUx` via an early-latched
+  `ntdll!RtlQueryFeatureConfiguration` hook, taking effect on the next
+  `LogonUI.exe` launch), plus `lockScreen.preferInputOverBiometrics` for older
+  Windows 10/11 builds (hooks
+  `LogonUX::DefaultSelector::__abi_get_UseLastLoggedOnProvider`, resolved
+  symbol-free in `LogonResolve` across 269 PDB-backed `Windows.UI.Logon.dll`
+  images, `10240` to `28000`).
 - 0.8.28: adds the `statusScreen` settings group (`view`, `background`,
   `customColor`, `spinnerLayout`, `spinnerStyle`, `sharpCorners`), symbol-free
   resolvers for all 8 status/theme targets in `Windows.UI.Logon.dll` (verified
@@ -692,6 +730,30 @@ the mod's source in LogonUITweaksResources.
     $name: Colour for the other monitors
     $description: >-
       For "The colour below", as #RRGGBB.
+  - parallelBiometrics: windows
+    $name: Parallel biometrics (Windows 11 26H2+)
+    $description: >-
+      Controls Windows 11 26H2's built-in Feature_HelloParallelAuth flag so
+      biometrics run in parallel in the background beside PIN without a
+      separate Fingerprint tile. Has no effect on Windows 11 25H2/26H1 or
+      Windows 10, which lack HelloOrchestrator. Applies on the next LogonUI.exe
+      launch (next lock or sign-out).
+    $options:
+    - windows: Same as Windows
+    - enabled: Enabled
+    - disabled: Disabled
+  - tieredModalityUx: windows
+    $name: Tiered biometric sign-in layout (Windows 11 26H2+)
+    $description: >-
+      Controls Windows 11 26H2's Feature_TieredModalityUx flag, which requires
+      Parallel biometrics to be enabled. Enabled hides the PIN box behind a "Use
+      PIN" link with delayed reveal while Face scans; Disabled shows the PIN box
+      immediately beside background biometrics. Applies on the next
+      LogonUI.exe launch.
+    $options:
+    - windows: Same as Windows
+    - enabled: Enabled (Use PIN link while Face scans)
+    - disabled: Disabled (show PIN box immediately)
   $name: Sign-in and lock screens
 
 - userList:
@@ -855,6 +917,16 @@ the mod's source in LogonUITweaksResources.
     $description: >-
       Windows' Switch user button on every unlock where switching is allowed,
       as in Windows 8.1: with one account too, and beside the list of users.
+  - preferInputOverBiometrics: false
+    $name: Show PIN or password instead of the last-used sign-in method
+    $description: >-
+      Stops Windows from re-selecting the last-used sign-in provider, so
+      LogonUI opens on Windows' preferred order (PIN, then Password) instead of
+      a biometric tile. On Windows 10 and Windows 11 21H2-25H2, Fingerprint still
+      listens in the background and shows feedback above the box. Unlike Windows
+      11 26H2's Parallel biometrics, this leaves Fingerprint in Sign-in options,
+      does not run Face in the background while PIN or Password is selected, and
+      always picks PIN over Password when both exist.
   $name: Sign-in and lock screen extras (not Windows behaviour)
 
 - battery:
@@ -1708,6 +1780,13 @@ void AttachFromVisualTree(DependencyObject const& root);
 void NotifyCredentialPageLoaded();
 void CleanupOnUiThread();
 std::vector<DWORD> SnapshotThreads();
+void WaitForCalls();
+}
+
+namespace Biometrics {
+void Init();
+bool WantsLogonFunctions();
+void HookDefaultSelector(void* target);
 void WaitForCalls();
 }
 
@@ -38943,6 +39022,272 @@ void CleanupOnUiThread() {
 }
 
 } // namespace StatusScreen
+
+// ---------------------------------------------------------------------------
+// Parallel biometrics (26H2+ Feature_HelloParallelAuth / TieredModalityUx)
+// and pre-26H2 preferred input method selection (DefaultSelector).
+// ---------------------------------------------------------------------------
+namespace Biometrics {
+
+// [biometrics-logic begin]
+constexpr ULONG kFeatureHelloParallelAuth = 61275938u;  // 0x03A6FF22
+constexpr ULONG kFeatureTieredModalityUx = 63646574u;   // 0x03CB2B6E
+
+enum class FeatureOverride { kWindows, kEnabled, kDisabled };
+
+struct RtlFeatureConfiguration {
+    ULONG featureId;
+    ULONG bitfields;
+    ULONG variantPayload;
+};
+static_assert(sizeof(RtlFeatureConfiguration) == 12);
+
+FeatureOverride ParseFeatureOverride(PCWSTR value) {
+    if (value && wcscmp(value, L"enabled") == 0) {
+        return FeatureOverride::kEnabled;
+    }
+    if (value && wcscmp(value, L"disabled") == 0) {
+        return FeatureOverride::kDisabled;
+    }
+    return FeatureOverride::kWindows;
+}
+
+bool ShouldHookFeatureQueries(FeatureOverride parallel,
+                              FeatureOverride tiered,
+                              bool lateAttached) {
+    return !lateAttached &&
+           (parallel != FeatureOverride::kWindows ||
+            tiered != FeatureOverride::kWindows);
+}
+
+FeatureOverride ResolveFeatureOverride(ULONG featureId,
+                                       FeatureOverride parallel,
+                                       FeatureOverride tiered) {
+    if (featureId == kFeatureHelloParallelAuth) {
+        return parallel;
+    }
+    if (featureId == kFeatureTieredModalityUx) {
+        return tiered;
+    }
+    return FeatureOverride::kWindows;
+}
+
+bool ApplyFeatureConfigurationOverride(ULONG featureId,
+                                       FeatureOverride parallel,
+                                       FeatureOverride tiered,
+                                       ULONGLONG* changeStamp,
+                                       RtlFeatureConfiguration* configuration) {
+    const FeatureOverride mode =
+        ResolveFeatureOverride(featureId, parallel, tiered);
+    if (mode == FeatureOverride::kWindows || !configuration) {
+        return false;
+    }
+    if (changeStamp && *changeStamp == 0) {
+        *changeStamp = 1;
+    }
+    configuration->featureId = featureId;
+    // RTL_FEATURE_CONFIGURATION: EnabledState in bits 4..5 (1=Disabled, 2=Enabled).
+    configuration->bitfields =
+        (mode == FeatureOverride::kEnabled ? 2u : 1u) << 4;
+    configuration->variantPayload = 0;
+    return true;
+}
+
+bool ShouldForceIgnoreLastLoggedOn(bool preferInput,
+                                   bool unloading,
+                                   HRESULT originalHr,
+                                   const BYTE* value) {
+    return preferInput && !unloading && SUCCEEDED(originalHr) &&
+           value != nullptr;
+}
+// [biometrics-logic end]
+
+std::atomic<int> g_calls{0};
+std::atomic<int> g_latchedParallel{static_cast<int>(FeatureOverride::kWindows)};
+std::atomic<int> g_latchedTiered{static_cast<int>(FeatureOverride::kWindows)};
+std::atomic<bool> g_preferInputOverBiometrics{false};
+std::atomic<bool> g_defaultSelectorHookInstalled{false};
+
+struct CallGuard {
+    CallGuard() {
+        g_calls.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~CallGuard() {
+        g_calls.fetch_sub(1, std::memory_order_acq_rel);
+    }
+    CallGuard(const CallGuard&) = delete;
+    CallGuard& operator=(const CallGuard&) = delete;
+};
+
+using RtlQueryFeatureConfiguration_t = LONG(NTAPI*)(
+    ULONG featureId,
+    ULONG configurationType,
+    ULONGLONG* changeStamp,
+    RtlFeatureConfiguration* configuration);
+RtlQueryFeatureConfiguration_t g_RtlQueryFeatureConfiguration_Original = nullptr;
+
+using DefaultSelectorUseLast_t = HRESULT(WINAPI*)(void* pThis, BYTE* value);
+DefaultSelectorUseLast_t g_DefaultSelectorUseLast_Original = nullptr;
+
+const wchar_t* FeatureOverrideName(FeatureOverride value) {
+    switch (value) {
+        case FeatureOverride::kEnabled:
+            return L"enabled";
+        case FeatureOverride::kDisabled:
+            return L"disabled";
+        default:
+            return L"windows";
+    }
+}
+
+bool AnyFeatureConsumerLoaded() {
+    for (PCWSTR name : {L"credprovhost.dll", L"ngccredprov.dll",
+                        L"Windows.UI.Logon.dll", L"CredProvDataModel.dll",
+                        L"BioCredProv.dll", L"FaceCredentialProvider.dll"}) {
+        if (GetModuleHandleW(name) != nullptr) {
+            return true;
+        }
+    }
+    return false;
+}
+
+LONG NTAPI RtlQueryFeatureConfiguration_Hook(
+    ULONG featureId,
+    ULONG configurationType,
+    ULONGLONG* changeStamp,
+    RtlFeatureConfiguration* configuration) {
+    CallGuard guard;
+    const auto parallel =
+        static_cast<FeatureOverride>(g_latchedParallel.load(std::memory_order_acquire));
+    const auto tiered =
+        static_cast<FeatureOverride>(g_latchedTiered.load(std::memory_order_acquire));
+    if (ResolveFeatureOverride(featureId, parallel, tiered) ==
+        FeatureOverride::kWindows) {
+        return g_RtlQueryFeatureConfiguration_Original(
+            featureId, configurationType, changeStamp, configuration);
+    }
+    const LONG status = g_RtlQueryFeatureConfiguration_Original(
+        featureId, configurationType, changeStamp, configuration);
+    if (ApplyFeatureConfigurationOverride(featureId, parallel, tiered,
+                                        changeStamp, configuration)) {
+        return 0;  // STATUS_SUCCESS
+    }
+    return status;
+}
+
+HRESULT WINAPI DefaultSelectorUseLast_Hook(void* pThis, BYTE* value) {
+    CallGuard guard;
+    const HRESULT hr = g_DefaultSelectorUseLast_Original(pThis, value);
+    if (ShouldForceIgnoreLastLoggedOn(
+            g_preferInputOverBiometrics.load(std::memory_order_relaxed),
+            g_unloading.load(std::memory_order_acquire), hr, value)) {
+        *value = 0;
+    }
+    return hr;
+}
+
+void Init() {
+    PCWSTR parallelSetting =
+        GuardedWhGetStringSetting(L"signIn.parallelBiometrics");
+    const FeatureOverride parallel = ParseFeatureOverride(parallelSetting);
+    GuardedWhFreeStringSetting(parallelSetting);
+
+    PCWSTR tieredSetting = GuardedWhGetStringSetting(L"signIn.tieredModalityUx");
+    const FeatureOverride tiered = ParseFeatureOverride(tieredSetting);
+    GuardedWhFreeStringSetting(tieredSetting);
+
+    g_preferInputOverBiometrics.store(
+        GuardedWhGetIntSetting(L"lockScreen.preferInputOverBiometrics") != 0,
+        std::memory_order_relaxed);
+    g_latchedParallel.store(static_cast<int>(FeatureOverride::kWindows),
+                            std::memory_order_release);
+    g_latchedTiered.store(static_cast<int>(FeatureOverride::kWindows),
+                          std::memory_order_release);
+
+    const bool lateAttached = AnyFeatureConsumerLoaded();
+    if (!ShouldHookFeatureQueries(parallel, tiered, lateAttached)) {
+        if (lateAttached &&
+            (parallel != FeatureOverride::kWindows ||
+             tiered != FeatureOverride::kWindows)) {
+            ModLog(L"Biometrics: credential providers or LogonUX are already loaded; signIn.parallelBiometrics/tieredModalityUx will apply on the next LogonUI.exe launch");
+        }
+        return;
+    }
+
+    const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    void* const target =
+        ntdll ? reinterpret_cast<void*>(
+                    GetProcAddress(ntdll, "RtlQueryFeatureConfiguration"))
+              : nullptr;
+    if (!target) {
+        ModLog(L"Biometrics: ntdll!RtlQueryFeatureConfiguration is unavailable on this Windows build; leaving parallel biometrics to Windows");
+        return;
+    }
+
+    g_latchedParallel.store(static_cast<int>(parallel),
+                            std::memory_order_release);
+    g_latchedTiered.store(static_cast<int>(tiered),
+                          std::memory_order_release);
+    if (!GuardedWhSetFunctionHook(
+            target, reinterpret_cast<void*>(RtlQueryFeatureConfiguration_Hook),
+            reinterpret_cast<void**>(&g_RtlQueryFeatureConfiguration_Original))) {
+        g_latchedParallel.store(static_cast<int>(FeatureOverride::kWindows),
+                                std::memory_order_release);
+        g_latchedTiered.store(static_cast<int>(FeatureOverride::kWindows),
+                              std::memory_order_release);
+        ModLog(L"Biometrics: couldn't hook ntdll!RtlQueryFeatureConfiguration");
+        return;
+    }
+    ModLog(L"Biometrics: latched 26H2+ feature overrides for this LogonUI.exe session (parallel=%s, tiered=%s)",
+           FeatureOverrideName(parallel), FeatureOverrideName(tiered));
+    if (parallel == FeatureOverride::kDisabled &&
+        tiered != FeatureOverride::kWindows) {
+        ModLog(L"Biometrics: note that TieredModalityUx requires Feature_HelloParallelAuth to be enabled on 26H2+");
+    }
+}
+
+bool WantsLogonFunctions() {
+    return g_preferInputOverBiometrics.load(std::memory_order_relaxed);
+}
+
+void HookDefaultSelector(void* target) {
+    if (!WantsLogonFunctions()) {
+        return;
+    }
+    if (!target) {
+        ModLog(L"Biometrics: DefaultSelector::UseLastLoggedOnProvider wasn't found; leaving last-used sign-in selection to Windows");
+        return;
+    }
+    bool expected = false;
+    if (!g_defaultSelectorHookInstalled.compare_exchange_strong(expected,
+                                                                true)) {
+        return;
+    }
+    if (!GuardedWhSetFunctionHook(
+            target, reinterpret_cast<void*>(DefaultSelectorUseLast_Hook),
+            reinterpret_cast<void**>(&g_DefaultSelectorUseLast_Original))) {
+        g_defaultSelectorHookInstalled.store(false, std::memory_order_release);
+        ModLog(L"Biometrics: couldn't hook DefaultSelector::UseLastLoggedOnProvider");
+        return;
+    }
+    GuardedWhApplyHookOperations();
+    ModLog(L"Biometrics: preferring PIN or password over the last-used sign-in method");
+}
+
+void WaitForCalls() {
+    ULONGLONG nextLog = GetTickCount64() + 5000;
+    while (g_calls.load(std::memory_order_acquire) != 0) {
+        Sleep(1);
+        if (GetTickCount64() >= nextLog) {
+            ModLog(L"Biometrics: waiting for %d hook calls to return",
+                   g_calls.load(std::memory_order_relaxed));
+            nextLog = GetTickCount64() + 5000;
+        }
+    }
+}
+
+} // namespace Biometrics
+
 namespace BackButton {
 
 namespace Peers = winrt::Windows::UI::Xaml::Automation::Peers;
@@ -44193,6 +44538,110 @@ void FindStatusControls(const Image& image,
     *backgroundColorSetOut = FindUniqueLeaCaller(
         image, FindWideStrings(image, L"BackgroundColor"), 0x100);
 }
+
+bool UnwrapAdjustorThunkRaw(const Image& image,
+                            DWORD rva,
+                            DWORD* targetOut,
+                            DWORD* adjustOut) {
+    if (!rva || !InRange(image, rva, 12)) {
+        return false;
+    }
+    const BYTE* p = image.base + rva;
+    int32_t displacement = 0;
+    if (p[0] == 0x48 && p[1] == 0x83 && p[2] == 0xE9 && p[4] == 0xE9) {
+        memcpy(&displacement, p + 5, 4);
+        *adjustOut = p[3];
+        *targetOut = rva + 9 + displacement;
+        return InRange(image, *targetOut, 16);
+    }
+    if (p[0] == 0x48 && p[1] == 0x81 && p[2] == 0xE9 && p[7] == 0xE9) {
+        DWORD adjust = 0;
+        memcpy(&adjust, p + 3, 4);
+        memcpy(&displacement, p + 8, 4);
+        *adjustOut = adjust;
+        *targetOut = rva + 12 + displacement;
+        return InRange(image, *targetOut, 16);
+    }
+    return false;
+}
+
+bool ReferencesWideStringBeforeBranch(const Image& image,
+                                      DWORD funcRva,
+                                      const std::vector<DWORD>& stringRvas) {
+    for (DWORD off = 0; off < 20 && InRange(image, funcRva + off, 7); ++off) {
+        const BYTE* p = image.base + funcRva + off;
+        if (p[0] == 0xC3 || p[0] == 0xCC || p[0] == 0xE9) {
+            break;
+        }
+        if ((p[0] == 0x48 || p[0] == 0x4C) && p[1] == 0x8D &&
+            (p[2] & 0xC7) == 0x05) {
+            int32_t displacement = 0;
+            memcpy(&displacement, p + 3, 4);
+            if (ContainsRva(stringRvas, funcRva + off + 7 + displacement)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// LogonUX::DefaultSelector::[ICredProvDefaultSelector]::__abi_get_UseLastLoggedOnProvider
+// (slot 6 of ICredProvDefaultSelector; never use ::get, which ICF-folds with
+// CancelChangePasswordCommand::CanExecute).
+DWORD FindDefaultSelectorUseLastLoggedOnProvider(const Image& image) {
+    const std::vector<DWORD> strRvas =
+        FindWideStrings(image, L"LogonUX.DefaultSelector");
+    if (strRvas.empty()) {
+        return 0;
+    }
+    std::vector<DWORD> hits;
+    for (const char* secName : {".rdata", ".data"}) {
+        const auto* sec = Section(image, secName);
+        if (!sec) {
+            continue;
+        }
+        const DWORD rawSize =
+            std::min(sec->Misc.VirtualSize, sec->SizeOfRawData);
+        if (!InRange(image, sec->VirtualAddress, rawSize) || rawSize < 11 * 8) {
+            continue;
+        }
+        for (DWORD off = 0; off + 11 * 8 <= rawSize; off += 8) {
+            ULONGLONG val4 = 0;
+            memcpy(&val4, image.base + sec->VirtualAddress + off + 4 * 8, 8);
+            const DWORD rva4 = RvaFromImagePointer(image, val4);
+            DWORD target4 = 0;
+            DWORD adjust4 = 0;
+            if (!UnwrapAdjustorThunkRaw(image, rva4, &target4, &adjust4) ||
+                adjust4 == 0 ||
+                !ReferencesWideStringBeforeBranch(image, target4, strRvas)) {
+                continue;
+            }
+            bool slotsMatch = true;
+            DWORD target6 = 0;
+            for (int slot = 6; slot <= 10; ++slot) {
+                ULONGLONG valSlot = 0;
+                memcpy(&valSlot,
+                       image.base + sec->VirtualAddress + off + slot * 8, 8);
+                const DWORD rvaSlot = RvaFromImagePointer(image, valSlot);
+                DWORD targetSlot = 0;
+                DWORD adjustSlot = 0;
+                if (!UnwrapAdjustorThunk(image, rvaSlot, &targetSlot,
+                                         &adjustSlot) ||
+                    adjustSlot != adjust4) {
+                    slotsMatch = false;
+                    break;
+                }
+                if (slot == 6) {
+                    target6 = targetSlot;
+                }
+            }
+            if (slotsMatch && target6) {
+                hits.push_back(target6);
+            }
+        }
+    }
+    return hits.size() == 1 ? hits.front() : 0;
+}
 // [logonresolve-resolver end]
 }  // namespace LogonResolve
 
@@ -44222,6 +44671,7 @@ struct Found {
     void* displayMessageInit = nullptr;
     void* credDisplayMessageInit = nullptr;
     void* backgroundColorSet = nullptr;
+    void* defaultSelectorUseLast = nullptr;
 };
 
 enum Index {
@@ -44238,6 +44688,7 @@ enum Index {
     kDisplayMessageInit,
     kCredDisplayMessageInit,
     kBackgroundColorSet,
+    kDefaultSelectorUseLast,
 };
 constexpr const wchar_t* kNames[] = {
     L"LogonUX::RequestCredentialUserControl::_OnTouchKeyboardChanged",
@@ -44253,15 +44704,17 @@ constexpr const wchar_t* kNames[] = {
     L"LogonUX::DisplayMessageUserControl::[LogonUX::__IDisplayMessageUserControlPublicNonVirtuals]::InitializeComponent",
     L"LogonUX::CredentialDisplayMessageUserControl::[LogonUX::__ICredentialDisplayMessageUserControlPublicNonVirtuals]::InitializeComponent",
     L"LogonUX::UserThemeViewModel::BackgroundColor::[LogonUX::__IUserThemeViewModelPublicNonVirtuals::BackgroundColor]::set",
+    L"LogonUX::DefaultSelector::[Windows::Internal::UI::Logon::CredProvData::ICredProvDefaultSelector]::__abi_Windows_Internal_UI_Logon_CredProvData_ICredProvDefaultSelector____abi_get_UseLastLoggedOnProvider",
 };
 // logonSymbols5 also kept CreateShellViewCoordinator, which the mod no longer
 // calls; logonSymbols2 to 4 kept fewer, logonSymbols6 kept the 5 pre-0.8.28
-// targets, and alpha5x's logonSymbols missed the feature check by its full
-// name.
-constexpr wchar_t kCacheKey[] = L"logonSymbols7";
+// targets, logonSymbols7 kept the 13 pre-0.8.29 targets, and alpha5x's
+// logonSymbols missed the feature check by its full name.
+constexpr wchar_t kCacheKey[] = L"logonSymbols8";
 constexpr wchar_t kOldCacheKeys[][16] = {L"logonSymbols", L"logonSymbols2",
                                          L"logonSymbols3", L"logonSymbols4",
-                                         L"logonSymbols5", L"logonSymbols6"};
+                                         L"logonSymbols5", L"logonSymbols6",
+                                         L"logonSymbols7"};
 constexpr int kCount = ARRAYSIZE(kNames);
 
 constexpr ULONGLONG Version(WORD major, WORD minor, WORD build, WORD revision) {
@@ -44322,7 +44775,8 @@ void** Slots(Found& found, int index) {
                       &found.frameInit,
                       &found.displayMessageInit,
                       &found.credDisplayMessageInit,
-                      &found.backgroundColorSet};
+                      &found.backgroundColorSet,
+                      &found.defaultSelectorUseLast};
     static_assert(ARRAYSIZE(slots) == static_cast<size_t>(kCount));
     return slots[index];
 }
@@ -44424,6 +44878,8 @@ bool FromCode(HMODULE module, Found* found, bool* missing) {
     LogonResolve::FindStatusControls(
         image, &rvas[kFrameInit], &rvas[kDisplayMessageInit],
         &rvas[kCredDisplayMessageInit], &rvas[kBackgroundColorSet]);
+    rvas[kDefaultSelectorUseLast] =
+        LogonResolve::FindDefaultSelectorUseLastLoggedOnProvider(image);
     const ULONGLONG version = LogonResolve::FileVersion(image);
     QueryPerformanceCounter(&ended);
     BYTE* const base = reinterpret_cast<BYTE*>(module);
@@ -44433,7 +44889,7 @@ bool FromCode(HMODULE module, Found* found, bool* missing) {
         missing[i] = !rvas[i] && Expected(i, version);
         complete = complete && !missing[i];
     }
-    ModLog(L"Windows.UI.Logon %u.%u.%u.%u read from its code in %lld ms: handler %lx feature %lx handheld %lx page %lx acrylic %lx status %lx/%lx/%lx/%lx controls %lx/%lx/%lx/%lx%s",
+    ModLog(L"Windows.UI.Logon %u.%u.%u.%u read from its code in %lld ms: handler %lx feature %lx handheld %lx page %lx acrylic %lx status %lx/%lx/%lx/%lx controls %lx/%lx/%lx/%lx selector %lx%s",
            static_cast<unsigned>(version >> 48),
            static_cast<unsigned>(version >> 32 & 0xFFFF),
            static_cast<unsigned>(version >> 16 & 0xFFFF),
@@ -44446,7 +44902,7 @@ bool FromCode(HMODULE module, Found* found, bool* missing) {
            rvas[kUpdateChildViewVisibility], rvas[kAbiDisplayStatus],
            rvas[kAbiDisplayStatusAndForce], rvas[kFrameInit],
            rvas[kDisplayMessageInit], rvas[kCredDisplayMessageInit],
-           rvas[kBackgroundColorSet],
+           rvas[kBackgroundColorSet], rvas[kDefaultSelectorUseLast],
            complete ? L"" : L"; asking the symbols for what this version should have");
     if (complete) {
         Store(module, *found);
@@ -50304,7 +50760,8 @@ DWORD WINAPI HookThreadProc(void*) {
             CustomScale::WantsTouchKeyboardHandler() ||
             TouchKeyboard::g_enabled.load(std::memory_order_relaxed) ||
             LockScreen::WantsLogonFunctions() ||
-            StatusScreen::WantsLogonFunctions();
+            StatusScreen::WantsLogonFunctions() ||
+            Biometrics::WantsLogonFunctions();
         const auto hookFound = [](LogonSymbols::Found const& found) {
             CustomScale::HookTouchKeyboard(found.touchKeyboardHandler);
             TouchKeyboard::Hook(found.keyboardFeature, found.handheldCheck);
@@ -50315,6 +50772,7 @@ DWORD WINAPI HookThreadProc(void*) {
                 found.abiDisplayStatus, found.abiDisplayStatusAndForce,
                 found.frameInit, found.displayMessageInit,
                 found.credDisplayMessageInit, found.backgroundColorSet);
+            Biometrics::HookDefaultSelector(found.defaultSelectorUseLast);
         };
         // Kept from an earlier LogonUI or read from the code, they are hooked
         // before anything else: LogonUX reads the blur's policy answer once
@@ -50390,6 +50848,7 @@ BOOL Wh_ModInit() {
     StatusScreen::LoadSettings();
     // Before XAML loads, which asks for its scale once at start.
     CustomScale::Init();
+    Biometrics::Init();
     TouchKeyboard::g_enabled.store(
         GuardedWhGetIntSetting(L"lockScreen.showTouchKeyboard") != 0,
         std::memory_order_relaxed);
@@ -50484,6 +50943,7 @@ BOOL Wh_ModInit() {
         ShutdownClassicClockBackend();
         CustomScale::WaitForCalls();
         StatusScreen::WaitForCalls();
+        Biometrics::WaitForCalls();
         CustomScale::AfterUnhook();
         RemoveLegacyBatteryResourceRedirectHook();
         WaitForLoadImageHookCalls();
@@ -50662,6 +51122,7 @@ void Wh_ModUninit() {
     VolumeOsd::WaitForCalls();
     CustomScale::WaitForCalls();
     StatusScreen::WaitForCalls();
+    Biometrics::WaitForCalls();
     ModLog(L"Uninit");
 
     g_lateAttachPending.store(false, std::memory_order_release);
@@ -50698,6 +51159,7 @@ void Wh_ModUninit() {
     CustomScale::UnhookAccountPictureScale();
     CustomScale::WaitForCalls();
     StatusScreen::WaitForCalls();
+    Biometrics::WaitForCalls();
     CustomScale::AfterUnhook();
 
     if (g_lateAttachCompletedEvent) {
