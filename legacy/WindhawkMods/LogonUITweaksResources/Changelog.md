@@ -8,6 +8,58 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.30
+
+- Added a general-purpose LogonUI XAML styler (`namespace XamlStyler`, under
+  the non-native `styler` settings group, off by default):
+  - Supports `styler.enabled`, `styler.controlStyles` (`target` + `styles`
+    lists), `styler.styleConstants` (`Name=Value` / `$Name` substitution),
+    `styler.resourceVariables` (`Key=Value`, `Key:=<Xaml/>`, `Key:=` clear, and
+    `@Dark`/`@Light`/`@Default`/`@HighContrast` theme-dictionary overrides),
+    and `styler.dumpVisualTree` (one-time `ModLog` visual-tree +
+    `VisualStateGroups` dump per root).
+  - Supports Windhawk-style selectors: `Class`, `Class#Name`, full WinRT names
+    (e.g. `LogonUX.UsersListView#UsersList`), child `[index]`,
+    `[Property=Value]` predicates, `>` direct parent, `> * >` ancestor, `:root >`
+    root-anchored combinator, `@VisualStateGroup`, comma-separated targets,
+    and `//` comment lines.
+  - Supports plain property setters, numeric Windhawk enum shorthands
+    (`Visibility`, `HorizontalAlignment`, `VerticalAlignment`, `FlowDirection`,
+    `Orientation`, `Stretch`, `TextAlignment`, `TextWrapping`), `{ThemeResource}`
+    / `{StaticResource}` lookups, `:=` XAML object instantiation per matched
+    element (so `Brush`/`Transform` instances are never shared across visual
+    elements), `:=` local value clear, and `Property@VisualState=...` state
+    rules driven by `VisualStateGroup::CurrentStateChanged` (`args.NewState()`).
+  - Scans `SystemProviderUserControl`, `RequestCredentialUserControl`
+    (`_OnLoaded`), `Frame::InitializeComponent`, `DisplayMessageUserControl`,
+    `CredentialDisplayMessageUserControl`, open popups
+    (`GetOpenPopupsForXamlRoot` / `GetOpenPopups`), `FrameworkElement.Loaded`,
+    and throttled `LayoutUpdated`, with weak-ref-pruned per-entry tracking
+    and `std::weak_ptr<ThreadState>` guards.
+  - `RestoreThreadState` and `CleanupOnUiThread` (registered in
+    `HotCleanupOnUiThread` / `CollectHotCleanupTargets`) revoke all `Loaded`,
+    `LayoutUpdated`, and `CurrentStateChanged` event tokens and restore every
+    modified dependency property and application/theme resource cleanly on mod
+    unload or reload.
+- Added `[xamlstyler-logic begin/end]` (`XamlStylerTest`: `54` checks) in
+  `LogonUiTweaksHostTests.cpp` / `TestLogonUiTweaks.ps1`, plus off-screen XAML
+  island harness `xt26` (`22/22` passed).
+- Built as an x64 Windhawk DLL without installing (`BuildLogonUiTweaks.ps1`
+  exit `0`); `clang++ -Wall -Wextra -fsyntax-only` passed (`0` errors, `0`
+  warnings in `XamlStyler`, `2` pre-existing `MONITORINFO` warnings);
+  `TestLogonUiTweaks.ps1` (under `pwsh.exe`) passed `125` initialization
+  rollback checks, `9` user-list identity checks, `54` system strip position
+  checks, `39` status screen logic checks, `32` biometrics logic checks, `54`
+  `XamlStyler` logic checks, and all `3` ISO/Winbindex resolver checks
+  (`1809` `0x494E0`, `22H2` `0x472A0`, `26H2` `0x39D70`); `lt-settings-check.js`
+  passed (`156` engine defaults); off-screen XAML island harnesses passed
+  (`xt10` `163/163`, `xt16` `84/84`, `xt23` `31/31`, `xt24` `24/24`, `xt25`
+  `17/17`, and `xt26` `22/22`); and corpus verification passed with `0` wrong
+  across `265` PDB-backed images on `wbx\tools\s1.ps1` (`5` resolvers), `269`
+  builds on `s1_status_check.exe` (`8` status/control resolvers), and `269`
+  builds on `s1_biometrics_check.exe` (`defaultSelectorUseLast`). Live
+  `LogonUI.exe` verification of `0.8.30` features awaits real testing.
+
 ### 0.8.29
 
 - Added parallel biometrics and biometric default-tile controls (`namespace Biometrics`):
