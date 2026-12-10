@@ -23,6 +23,9 @@ void ModLog(const wchar_t*, ...) {}
 namespace StatusScreen {
 #include "logonui-status-logic-excerpt.inc"
 }
+namespace Biometrics {
+#include "logonui-biometrics-logic-excerpt.inc"
+}
 namespace LogonResolve {
 #include "logonui-logonresolve-excerpt.inc"
 }
@@ -185,6 +188,10 @@ void Stop() {}
 }
 namespace StatusScreen {
 void LoadSettings() {}
+void WaitForCalls() {}
+}
+namespace Biometrics {
+void Init() {}
 void WaitForCalls() {}
 }
 namespace Screenshots {
@@ -595,6 +602,113 @@ void run() {
 }
 }
 
+namespace BiometricsTest {
+void run() {
+    using namespace Biometrics;
+    unsigned checks = 0;
+    auto check = [&](bool cond, const char* msg) {
+        ++checks;
+        if (!cond) throw std::runtime_error(msg);
+    };
+
+    check(ParseFeatureOverride(L"windows") == FeatureOverride::kWindows,
+          "feature windows");
+    check(ParseFeatureOverride(L"enabled") == FeatureOverride::kEnabled,
+          "feature enabled");
+    check(ParseFeatureOverride(L"disabled") == FeatureOverride::kDisabled,
+          "feature disabled");
+    check(ParseFeatureOverride(L"other") == FeatureOverride::kWindows,
+          "feature fallback");
+    check(ParseFeatureOverride(nullptr) == FeatureOverride::kWindows,
+          "feature null");
+
+    check(!ShouldHookFeatureQueries(FeatureOverride::kWindows,
+                                    FeatureOverride::kWindows, false),
+          "skip hook when both windows");
+    check(ShouldHookFeatureQueries(FeatureOverride::kEnabled,
+                                   FeatureOverride::kWindows, false),
+          "hook parallel enabled");
+    check(ShouldHookFeatureQueries(FeatureOverride::kWindows,
+                                   FeatureOverride::kDisabled, false),
+          "hook tiered disabled");
+    check(!ShouldHookFeatureQueries(FeatureOverride::kEnabled,
+                                    FeatureOverride::kEnabled, true),
+          "skip hook when late attached");
+
+    check(ResolveFeatureOverride(kFeatureHelloParallelAuth,
+                                 FeatureOverride::kEnabled,
+                                 FeatureOverride::kDisabled) ==
+              FeatureOverride::kEnabled,
+          "resolve parallel");
+    check(ResolveFeatureOverride(kFeatureTieredModalityUx,
+                                 FeatureOverride::kEnabled,
+                                 FeatureOverride::kDisabled) ==
+              FeatureOverride::kDisabled,
+          "resolve tiered");
+    check(ResolveFeatureOverride(59294544u, FeatureOverride::kEnabled,
+                                 FeatureOverride::kDisabled) ==
+              FeatureOverride::kWindows,
+          "ignore unrelated feature");
+
+    ULONGLONG stamp = 0;
+    RtlFeatureConfiguration cfg{99u, 0xABCu, 77u};
+    check(ApplyFeatureConfigurationOverride(
+              kFeatureHelloParallelAuth, FeatureOverride::kEnabled,
+              FeatureOverride::kWindows, &stamp, &cfg),
+          "apply parallel enabled");
+    check(cfg.featureId == kFeatureHelloParallelAuth, "cfg id parallel");
+    check(cfg.bitfields == (2u << 4), "cfg enabled bitfields");
+    check(cfg.variantPayload == 0, "cfg enabled variantPayload");
+    check(stamp == 1, "zero stamp initialized");
+
+    stamp = 0x1234ull;
+    check(ApplyFeatureConfigurationOverride(
+              kFeatureTieredModalityUx, FeatureOverride::kEnabled,
+              FeatureOverride::kDisabled, &stamp, &cfg),
+          "apply tiered disabled");
+    check(cfg.featureId == kFeatureTieredModalityUx, "cfg id tiered");
+    check(cfg.bitfields == (1u << 4), "cfg disabled bitfields");
+    check(stamp == 0x1234ull, "nonzero stamp preserved");
+
+    check(ApplyFeatureConfigurationOverride(
+              kFeatureTieredModalityUx, FeatureOverride::kEnabled,
+              FeatureOverride::kEnabled, nullptr, &cfg),
+          "apply with null stamp");
+    check(cfg.bitfields == (2u << 4), "tiered enabled bitfields");
+
+    RtlFeatureConfiguration untouched{42u, 0x55u, 9u};
+    check(!ApplyFeatureConfigurationOverride(
+              kFeatureHelloParallelAuth, FeatureOverride::kWindows,
+              FeatureOverride::kEnabled, &stamp, &untouched),
+          "pass through windows override");
+    check(untouched.featureId == 42u && untouched.bitfields == 0x55u &&
+              untouched.variantPayload == 9u,
+          "windows pass through mutated cfg");
+    check(!ApplyFeatureConfigurationOverride(
+              59294544u, FeatureOverride::kEnabled,
+              FeatureOverride::kEnabled, &stamp, &untouched),
+          "ignore unrelated cfg override");
+    check(!ApplyFeatureConfigurationOverride(
+              kFeatureHelloParallelAuth, FeatureOverride::kEnabled,
+              FeatureOverride::kEnabled, &stamp, nullptr),
+          "reject null cfg");
+
+    BYTE val = 1;
+    check(ShouldForceIgnoreLastLoggedOn(true, false, S_OK, &val),
+          "force ignore last provider");
+    check(!ShouldForceIgnoreLastLoggedOn(false, false, S_OK, &val),
+          "skip when option disabled");
+    check(!ShouldForceIgnoreLastLoggedOn(true, true, S_OK, &val),
+          "skip when unloading");
+    check(!ShouldForceIgnoreLastLoggedOn(true, false, E_FAIL, &val),
+          "skip when original call failed");
+    check(!ShouldForceIgnoreLastLoggedOn(true, false, S_OK, nullptr),
+          "skip when null output pointer");
+
+    std::printf("Biometrics logic: %u checks passed.\n", checks);
+}
+}
+
 static void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
@@ -692,28 +806,36 @@ static void testImage(const wchar_t* path, DWORD expected) {
     require(dmInit && LogonResolve::StartsFunction(resolveImg, dmInit), "missing DisplayMessageUserControl::InitializeComponent");
     require(cdmInit && LogonResolve::StartsFunction(resolveImg, cdmInit), "missing CredentialDisplayMessageUserControl::InitializeComponent");
     require(bgSet && LogonResolve::StartsFunction(resolveImg, bgSet), "missing UserThemeViewModel::BackgroundColor::set");
+    const DWORD dsUseLast =
+        LogonResolve::FindDefaultSelectorUseLastLoggedOnProvider(resolveImg);
+    require(dsUseLast && LogonResolve::StartsFunction(resolveImg, dsUseLast),
+            "missing DefaultSelector::__abi_get_UseLastLoggedOnProvider");
 
     if (expected == 0x494E0) {
         require(dls == 0x249CC && ucvv == 0x2A780 && abiDs == 0x22A34 &&
                     abiDsf == 0 && frameInit == 0x453A0 && dmInit == 0x70C50 &&
-                    cdmInit == 0x42CC0 && bgSet == 0x77FD0,
-                "1809 LogonResolve status/control RVA mismatch");
+                    cdmInit == 0x42CC0 && bgSet == 0x77FD0 &&
+                    dsUseLast == 0x73BE8,
+                "1809 LogonResolve status/control/selector RVA mismatch");
     } else if (expected == 0x472A0) {
         require(dls == 0x1B6A8 && ucvv == 0x1E950 && abiDs == 0x1A4B8 &&
                     abiDsf == 0x110EFC && frameInit == 0x175E0 &&
-                    dmInit == 0x6E850 && cdmInit == 0x69CD0 && bgSet == 0x75C10,
-                "22H2 LogonResolve status/control RVA mismatch");
+                    dmInit == 0x6E850 && cdmInit == 0x69CD0 &&
+                    bgSet == 0x75C10 && dsUseLast == 0x70AFC,
+                "22H2 LogonResolve status/control/selector RVA mismatch");
     } else if (expected == 0x39D70) {
         require(dls == 0x44B20 && ucvv == 0x45E3C && abiDs == 0x49828 &&
                     abiDsf == 0x144F30 && frameInit == 0xA0980 &&
-                    dmInit == 0xAB470 && cdmInit == 0x3C2A0 && bgSet == 0xA9010,
-                "26H2 LogonResolve status/control RVA mismatch");
+                    dmInit == 0xAB470 && cdmInit == 0x3C2A0 &&
+                    bgSet == 0xA9010 && dsUseLast == 0xA0ED0,
+                "26H2 LogonResolve status/control/selector RVA mismatch");
     }
-    std::wprintf(L"Status/control resolvers: %ls => dls=0x%lX ucvv=0x%lX abi=0x%lX force=0x%lX frame=0x%lX dm=0x%lX cdm=0x%lX bg=0x%lX passed.\n",
+    std::wprintf(L"Status/control/selector resolvers: %ls => dls=0x%lX ucvv=0x%lX abi=0x%lX force=0x%lX frame=0x%lX dm=0x%lX cdm=0x%lX bg=0x%lX sel=0x%lX passed.\n",
                  path, static_cast<unsigned long>(dls), static_cast<unsigned long>(ucvv),
                  static_cast<unsigned long>(abiDs), static_cast<unsigned long>(abiDsf),
                  static_cast<unsigned long>(frameInit), static_cast<unsigned long>(dmInit),
-                 static_cast<unsigned long>(cdmInit), static_cast<unsigned long>(bgSet));
+                 static_cast<unsigned long>(cdmInit), static_cast<unsigned long>(bgSet),
+                 static_cast<unsigned long>(dsUseLast));
 }
 
 int wmain(int argc, wchar_t** argv) {
@@ -722,6 +844,7 @@ int wmain(int argc, wchar_t** argv) {
         UserListIdentityTest::run();
         SystemStripPositionTest::run();
         StatusScreenTest::run();
+        BiometricsTest::run();
         if (argc == 2 && wcscmp(argv[1], L"--rollback-only") == 0) {
             std::printf("Resolver tests skipped by request; lifecycle rollback suite completed.\n");
             return 0;

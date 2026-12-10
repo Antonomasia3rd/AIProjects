@@ -41,6 +41,8 @@ $positioning = Get-Excerpt 'bool ComputeSystemStripScreenOffset(' 'const wchar_t
 [System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-strip-position-excerpt.inc'), $positioning, $encoding)
 $statusLogic = Get-Excerpt '// [statusscreen-logic begin]' '// [statusscreen-logic end]'
 [System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-status-logic-excerpt.inc'), $statusLogic, $encoding)
+$biometricsLogic = Get-Excerpt '// [biometrics-logic begin]' '// [biometrics-logic end]'
+[System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-biometrics-logic-excerpt.inc'), $biometricsLogic, $encoding)
 $logonResolve = Get-Excerpt '// [logonresolve-resolver begin]' '// [logonresolve-resolver end]'
 [System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-logonresolve-excerpt.inc'), $logonResolve, $encoding)
 
