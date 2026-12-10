@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.25
+// @version         0.8.26
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -302,6 +302,11 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   such as `%ProgramData%` work. LogonUI reads them as resources and never
   runs them, as SYSTEM: use trusted files in a local folder (a mounted image
   isn't there at boot).
+- Change a password: Windows normally collapses the system-button strip in
+  this scenario. `buttons.showOnChangePassword` shows the bottom-right strip
+  from this mod while the password fields are active; it restores Windows'
+  own visibility binding as soon as the scenario ends. This is a mod option,
+  not Windows behavior.
 
 **User list extras**
 
@@ -375,7 +380,17 @@ transitions, the touch keyboard, rows of bottom-right buttons and Print
 Screen were confirmed on a real lock screen, and so were 0.8.8's live
 wallpaper, 0.8.9's Windows 11 style and the lock screen for an inactive PC
 (0.8.10 and 0.8.11); the rest of what 0.6.0 to 0.8.25 added was checked
-outside LogonUI.
+outside LogonUI. The user confirmed that 0.8.26's button perks now appear on
+the sign-in, Change a password and Ctrl+Alt+Delete screens. This follow-up
+also moves Position on the outer SystemProvider host, identifies recycled
+user-list rows from their native binding paths where available, and withholds
+session-specific status when one account has multiple matching WTS sessions.
+Those latest alignment and row-identity changes still need a real LogonUI
+recheck. The 1809 Live Wallpaper `ActualOffset` crash from the December 7
+dumps has a guarded fallback, but it has not been rechecked with playback on
+1809. The validation script reads the Windows 10 22H2 and Windows 11 26H2 ISO
+install images directly and uses a hash-verified Winbindex fallback for 1809;
+it doesn't require mounted F:/E:/K: drives.
 
 ## Good to know
 
@@ -385,12 +400,33 @@ outside LogonUI.
   passes the user's media sessions on to LogonUI and does what Lock screen
   instead of a dark screen needs. Its log lines go to Windhawk's log, and to
   the log file only where the user may write (not on the Public desktop).
-- Turning the mod off or saving its settings while LogonUI runs waits until
-  each of LogonUI's screens has let go of the mod's code, however long the
-  screen takes to answer.
+- Turning the mod off or saving its settings asks each callback-owning XAML
+  thread to remove its handlers and pass a dispatcher fence. If a required
+  removal or fence cannot be confirmed, the old module stays resident for the
+  rest of that LogonUI process and another copy is refused; restart LogonUI
+  before enabling the mod again. A successful dispatcher fence still does not
+  independently prove that Windows has destroyed every completed delegate
+  object; hot-unload has not been validated on a real LogonUI.
 
 ## Recent changes
 
+- 0.8.26 candidate: uses the current WNF lock-screen value and WTS session-lock
+  state when Explorer starts, validates the supplied Battery DIBs before
+  installing the resource hook, releases its BatMeter loader reference after
+  cleanup, and retains the old module if callback removal cannot be confirmed.
+  The tested Back publisher path remains enabled; only its required ntdll export
+  is added to the availability check. It also guards the 1809 Live Wallpaper
+  `ActualOffset` fault and adds `buttons.showOnChangePassword`. That option
+  tracks the active landscape/portrait SystemProvider branch, shows the mod's
+  strip during Change a password, and restores Windows' visibility binding
+  when the scenario ends. `buttons.position` now aligns the rendered strip
+  against the full XAML page even when LogonUX puts SystemProvider in an
+  off-center slot. The x64 build, 146 inert rollback checks, 9 user-list
+  identity checks, and 8 screen-position math checks passed. The user confirmed
+  the buttons on Change a password and Ctrl+Alt+Delete on the prior test build;
+  this alignment correction still needs a real LogonUI check. A 1809 drag
+  crash in the XamlRoot setup for the rearrange overlay is guarded by probing
+  IUIElement10 before calling it; the fix still needs a real 1809 drag test.
 - 0.8.25: Keep the screen on, for Lock screen instead of a dark screen: as
   Windows' slideshow (on battery power only with "Play a slideshow when
   using battery power", which is off unless chosen), always, only when
@@ -748,6 +784,8 @@ the mod's source in LogonUITweaksResources.
         off the screen after. Windows' slideshow does it on battery power
         only with "Play a slideshow when using battery power", which is off
         unless chosen, and starts or stops as you plug in or unplug.
+        If Windows' LockApp slideshow is itself playing, Windows' own display
+        request continues to apply; this choice controls the mod's hold.
         Otherwise the screen turns off after the time Windows gives a locked
         PC (a minute by default).
       $options:
@@ -1069,11 +1107,22 @@ the mod's source in LogonUITweaksResources.
       Windows 10 1809); 0 to 32 set it.
   - position: native
     $name: Position
+    $description: >-
+      Aligns the complete bottom button strip against the full LogonUI page,
+      even when Windows places its button host in an off-center column. The
+      user list and credential fields stay where Windows put them.
     $options:
     - native: Windows default
     - left: Left
     - center: Centre
     - right: Right
+  - showOnChangePassword: true
+    $name: Show on Change a password screen
+    $description: >-
+      Windows hides the system-button strip while a password must be changed.
+      On shows this mod's bottom-right strip there. This changes Windows'
+      screen behavior, and Windows buttons whose own visibility is on may
+      appear too; off leaves the strip's visibility to Windows.
   - windows:
     - imeMode: true
       $name: IME mode indicator
@@ -1470,6 +1519,11 @@ std::atomic<ULONG_PTR> g_lateAttachCookieCounter{1};
 // callbacks are still executable. Use that phase to detach every callback
 // owned by persistent LogonUI XAML objects before the DLL can disappear.
 std::atomic<bool> g_unloading{false};
+std::atomic<bool> g_callbackRevocationFailed{false};
+std::atomic<bool> g_windhawkApiDetached{false};
+std::atomic<bool> g_retainModuleForProcess{false};
+HANDLE g_lifecycleGuardEvent = nullptr;
+HMODULE g_retainedModuleReference = nullptr;
 std::atomic<bool> g_hotCleanupPending{false};
 std::atomic<HHOOK> g_hotCleanupHook{nullptr};
 std::atomic<HHOOK> g_hotCleanupCallWndHook{nullptr};
@@ -1480,6 +1534,7 @@ std::atomic<ULONG_PTR> g_hotCleanupCookieCounter{1};
 HANDLE g_hotCleanupCompletedEvent = nullptr;
 HANDLE g_hotCleanupFenceEvent = nullptr;
 std::atomic<int> g_hotCleanupFenceCountdown{0};
+std::atomic<unsigned> g_hotCleanupCallbacksInFlight{0};
 std::atomic<unsigned> g_audioCallbackObjectsAlive{0};
 std::atomic<unsigned> g_audioCallbacksInFlight{0};
 // Last thread positively validated as hosting LogonUX.SystemProviderUserControl.
@@ -1507,6 +1562,11 @@ std::vector<DWORD> SnapshotThreads();
 namespace LockScreen {
 void AttachToPage(Controls::UserControl const& systemProvider);
 void AttachToSignInPage(Controls::UserControl const& control);
+bool IsSystemProviderVisibleInPageBranch(
+    Controls::UserControl const& systemProvider,
+    bool ignoreOwnVisibility = false);
+bool IsChangePasswordScenario(
+    Controls::UserControl const& systemProvider);
 bool WantsPageHook();
 bool WantsLogonFunctions();
 void HookBlur(void* target);
@@ -1568,6 +1628,7 @@ std::atomic<bool> g_enableXamlCapture{false};
 SRWLOCK g_layoutRetryLock = SRWLOCK_INIT;
 std::vector<void*> g_layoutRetryOwners;
 SRWLOCK g_fileLogLock = SRWLOCK_INIT;
+SRWLOCK g_windhawkApiLock = SRWLOCK_INIT;
 std::wstring g_sharedDiagnosticLogPath =
     L"C:\\Users\\Public\\Desktop\\LogonUITweaks.log";
 
@@ -1587,12 +1648,22 @@ void ModLogImpl(int sourceLine, const char* sourceFunction,
     _vsnwprintf_s(message, _countof(message), _TRUNCATE, format, args);
     va_end(args);
 
+    bool loggedThroughWindhawk = false;
     if (windhawkLogging) {
         // Keep the original call site visible even though formatting is
         // centralized so the same message can also be written to a shared
         // cross-session file.
-        Wh_Log(L"[src:%d:%S] %s", sourceLine,
-               sourceFunction ? sourceFunction : "?", message);
+        AcquireSRWLockShared(&g_windhawkApiLock);
+        if (!g_windhawkApiDetached.load(std::memory_order_acquire)) {
+            Wh_Log(L"[src:%d:%S] %s", sourceLine,
+                   sourceFunction ? sourceFunction : "?", message);
+            loggedThroughWindhawk = true;
+        }
+        ReleaseSRWLockShared(&g_windhawkApiLock);
+        if (!loggedThroughWindhawk) {
+            OutputDebugStringW(message);
+            OutputDebugStringW(L"\n");
+        }
     }
 
     if (!fileLogging) {
@@ -1642,6 +1713,222 @@ void ModLogImpl(int sourceLine, const char* sourceFunction,
 }
 
 #define ModLog(...) ModLogImpl(__LINE__, __FUNCTION__, __VA_ARGS__)
+
+BOOL GuardedWhSetFunctionHook(void* target, void* hook, void** original) {
+    AcquireSRWLockShared(&g_windhawkApiLock);
+    const BOOL result =
+        !g_windhawkApiDetached.load(std::memory_order_acquire) &&
+        Wh_SetFunctionHook(target, hook, original);
+    ReleaseSRWLockShared(&g_windhawkApiLock);
+    return result;
+}
+
+BOOL GuardedWhRemoveFunctionHook(void* target) {
+    AcquireSRWLockShared(&g_windhawkApiLock);
+    const BOOL result =
+        !g_windhawkApiDetached.load(std::memory_order_acquire) &&
+        Wh_RemoveFunctionHook(target);
+    ReleaseSRWLockShared(&g_windhawkApiLock);
+    return result;
+}
+
+BOOL GuardedWhApplyHookOperations() {
+    AcquireSRWLockShared(&g_windhawkApiLock);
+    const BOOL result =
+        !g_windhawkApiDetached.load(std::memory_order_acquire) &&
+        Wh_ApplyHookOperations();
+    ReleaseSRWLockShared(&g_windhawkApiLock);
+    return result;
+}
+
+constexpr wchar_t kGuardedEmptySetting[] = L"";
+
+template <typename... Args>
+int GuardedWhGetIntSetting(PCWSTR name, Args... args) {
+    AcquireSRWLockShared(&g_windhawkApiLock);
+    const int value =
+        g_windhawkApiDetached.load(std::memory_order_acquire)
+            ? 0
+            : Wh_GetIntSetting(name, args...);
+    ReleaseSRWLockShared(&g_windhawkApiLock);
+    return value;
+}
+
+template <typename... Args>
+PCWSTR GuardedWhGetStringSetting(PCWSTR name, Args... args) {
+    AcquireSRWLockShared(&g_windhawkApiLock);
+    if (g_windhawkApiDetached.load(std::memory_order_acquire)) {
+        ReleaseSRWLockShared(&g_windhawkApiLock);
+        return kGuardedEmptySetting;
+    }
+
+    PCWSTR source = Wh_GetStringSetting(name, args...);
+    if (!source) {
+        source = L"";
+    }
+    const size_t chars = wcslen(source);
+    PWSTR copy = static_cast<PWSTR>(
+        LocalAlloc(LMEM_FIXED, (chars + 1) * sizeof(wchar_t)));
+    if (copy) {
+        memcpy(copy, source, (chars + 1) * sizeof(wchar_t));
+    }
+    Wh_FreeStringSetting(source);
+    ReleaseSRWLockShared(&g_windhawkApiLock);
+    return copy ? copy : kGuardedEmptySetting;
+}
+
+void GuardedWhFreeStringSetting(PCWSTR value) {
+    if (value && value != kGuardedEmptySetting) {
+        LocalFree(const_cast<PWSTR>(value));
+    }
+}
+
+int GuardedWhGetIntValue(PCWSTR name, int defaultValue) {
+    AcquireSRWLockShared(&g_windhawkApiLock);
+    const int value =
+        g_windhawkApiDetached.load(std::memory_order_acquire)
+            ? defaultValue
+            : Wh_GetIntValue(name, defaultValue);
+    ReleaseSRWLockShared(&g_windhawkApiLock);
+    return value;
+}
+
+BOOL GuardedWhSetIntValue(PCWSTR name, int value) {
+    AcquireSRWLockShared(&g_windhawkApiLock);
+    const BOOL result =
+        !g_windhawkApiDetached.load(std::memory_order_acquire) &&
+        Wh_SetIntValue(name, value);
+    ReleaseSRWLockShared(&g_windhawkApiLock);
+    return result;
+}
+
+size_t GuardedWhGetStringValue(PCWSTR name, PWSTR buffer, size_t chars) {
+    AcquireSRWLockShared(&g_windhawkApiLock);
+    const size_t result =
+        !g_windhawkApiDetached.load(std::memory_order_acquire)
+            ? Wh_GetStringValue(name, buffer, chars)
+            : 0;
+    ReleaseSRWLockShared(&g_windhawkApiLock);
+    return result;
+}
+
+BOOL GuardedWhSetStringValue(PCWSTR name, PCWSTR value) {
+    AcquireSRWLockShared(&g_windhawkApiLock);
+    const BOOL result =
+        !g_windhawkApiDetached.load(std::memory_order_acquire) &&
+        Wh_SetStringValue(name, value);
+    ReleaseSRWLockShared(&g_windhawkApiLock);
+    return result;
+}
+
+BOOL GuardedWhDeleteValue(PCWSTR name) {
+    AcquireSRWLockShared(&g_windhawkApiLock);
+    const BOOL result =
+        !g_windhawkApiDetached.load(std::memory_order_acquire) &&
+        Wh_DeleteValue(name);
+    ReleaseSRWLockShared(&g_windhawkApiLock);
+    return result;
+}
+
+HANDLE GuardedWhFindFirstSymbol(
+        HMODULE module,
+        const WH_FIND_SYMBOL_OPTIONS* options,
+        WH_FIND_SYMBOL* symbol) {
+    AcquireSRWLockShared(&g_windhawkApiLock);
+    const HANDLE result =
+        !g_windhawkApiDetached.load(std::memory_order_acquire)
+            ? Wh_FindFirstSymbol(module, options, symbol)
+            : nullptr;
+    ReleaseSRWLockShared(&g_windhawkApiLock);
+    return result;
+}
+
+BOOL GuardedWhFindNextSymbol(HANDLE search, WH_FIND_SYMBOL* symbol) {
+    AcquireSRWLockShared(&g_windhawkApiLock);
+    const BOOL result =
+        !g_windhawkApiDetached.load(std::memory_order_acquire) &&
+        Wh_FindNextSymbol(search, symbol);
+    ReleaseSRWLockShared(&g_windhawkApiLock);
+    return result;
+}
+
+void GuardedWhFindCloseSymbol(HANDLE search) {
+    AcquireSRWLockShared(&g_windhawkApiLock);
+    if (!g_windhawkApiDetached.load(std::memory_order_acquire)) {
+        Wh_FindCloseSymbol(search);
+    }
+    ReleaseSRWLockShared(&g_windhawkApiLock);
+}
+
+void MarkCallbackRevocationFailure(PCWSTR owner) {
+    g_callbackRevocationFailed.store(true, std::memory_order_release);
+    ModLog(L"Hot-unload: external callback cleanup failed for %s; the mod image will be retained",
+           owner ? owner : L"an XAML callback");
+}
+
+bool CreateLifecycleGuardEvent() {
+    wchar_t name[128]{};
+    if (swprintf_s(name, ARRAYSIZE(name),
+                   L"Local\\Windhawk.LogonUI.Tweaks.Retained.%lu",
+                   GetCurrentProcessId()) <= 0) {
+        OutputDebugStringW(L"LogonUI Tweaks: couldn't form lifecycle guard name\n");
+        return false;
+    }
+
+    SetLastError(ERROR_SUCCESS);
+    HANDLE event = CreateEventW(nullptr, TRUE, FALSE, name);
+    if (!event) {
+        OutputDebugStringW(L"LogonUI Tweaks: couldn't create lifecycle guard\n");
+        return false;
+    }
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        CloseHandle(event);
+        OutputDebugStringW(L"LogonUI Tweaks: another instance or retained callback image exists in this process\n");
+        return false;
+    }
+
+    g_lifecycleGuardEvent = event;
+    return true;
+}
+
+void ReleaseLifecycleGuardEvent() {
+    if (g_lifecycleGuardEvent) {
+        CloseHandle(g_lifecycleGuardEvent);
+        g_lifecycleGuardEvent = nullptr;
+    }
+}
+
+bool RetainModuleForProcess() {
+    if (g_retainedModuleReference) {
+        return true;
+    }
+
+    HMODULE retained = nullptr;
+    if (!GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+            reinterpret_cast<LPCWSTR>(&g_lifecycleGuardEvent),
+            &retained)) {
+        return false;
+    }
+
+    g_retainedModuleReference = retained;
+    AcquireSRWLockExclusive(&g_windhawkApiLock);
+    g_windhawkApiDetached.store(true, std::memory_order_release);
+    g_retainModuleForProcess.store(true, std::memory_order_release);
+    if (g_lifecycleGuardEvent) {
+        SetEvent(g_lifecycleGuardEvent);
+    }
+    ReleaseSRWLockExclusive(&g_windhawkApiLock);
+    OutputDebugStringW(L"LogonUI Tweaks: retaining this module until LogonUI exits because callback cleanup was not confirmed\n");
+    return true;
+}
+
+void RetainModuleOrWait() {
+    while (!RetainModuleForProcess()) {
+        OutputDebugStringW(L"LogonUI Tweaks: module retention failed; keeping the Windhawk callback active until it can be secured\n");
+        Sleep(1000);
+    }
+}
 
 enum class VolumeRendererMode : int {
     Automatic = 0,
@@ -1865,6 +2152,7 @@ std::atomic<void*> g_launchPowerCplTarget{nullptr};
 std::atomic<void*> g_stobjectBatteryState{nullptr};
 std::atomic<HMODULE> g_stobjectModule{nullptr};
 std::atomic<HMODULE> g_batMeterModule{nullptr};
+SRWLOCK g_batMeterBackendLock = SRWLOCK_INIT;
 std::atomic<void*> g_queryBatteryDataTarget{nullptr};
 std::atomic<void*> g_updateBatteryDataTarget{nullptr};
 std::atomic<void*> g_cleanupBatteryDataTarget{nullptr};
@@ -1921,6 +2209,8 @@ SRWLOCK g_batteryResourceRedirectLock = SRWLOCK_INIT;
 HMODULE g_legacyBatteryResourceModule = nullptr;
 using LoadImageW_t = HANDLE(WINAPI*)(HINSTANCE, LPCWSTR, UINT, int, int, UINT);
 LoadImageW_t g_LoadImageW_Original = nullptr;
+std::atomic<bool> g_legacyBatteryResourceRedirectHooked{false};
+std::atomic<unsigned> g_loadImageHookCallsInFlight{0};
 std::atomic<bool> g_batteryResourceRedirectLogged{false};
 std::atomic<bool> g_legacyBatteryThemeReady{false};
 SRWLOCK g_batteryAnchorLock = SRWLOCK_INIT;
@@ -1938,6 +2228,9 @@ std::wstring g_buttonOrder = L"back,battery,volume,clock,ime,input,network-signi
 // buttons.wrap: buttons that don't fit move to a row above; the last ones
 // keep the bottom row.
 std::atomic<bool> g_wrapButtons{true};
+// buttons.showOnChangePassword: reveal this mod's bottom-right strip during
+// the password-change flow, whose native SystemProvider visibility is off.
+std::atomic<bool> g_showButtonsOnChangePassword{true};
 // buttons.rowSpacing: DIP between rows; -1 for the space Windows leaves
 // between buttons (the Power button's left margin).
 std::atomic<int> g_rowSpacing{-1};
@@ -2143,6 +2436,119 @@ const wchar_t* SystemStripPositionName(SystemStripPosition position) {
     return L"Unknown";
 }
 
+// Return the horizontal translation that aligns the rendered strip bounds
+// against the full XAML page, independent of the narrower/off-center Grid slot
+// that LogonUX assigns to SystemProvider (for example x=320, width=960 on a
+// 1280-DIP page). The two insets preserve the host's safe-area margins.
+bool ComputeSystemStripScreenOffset(
+    SystemStripPosition position,
+    double rootWidth,
+    double visualLeft,
+    double visualRight,
+    double leftInset,
+    double rightInset,
+    double* offset) {
+    if (!offset || position == SystemStripPosition::Native ||
+        !std::isfinite(rootWidth) || rootWidth <= 0.0 ||
+        !std::isfinite(visualLeft) || !std::isfinite(visualRight) ||
+        visualRight <= visualLeft || !std::isfinite(leftInset) ||
+        !std::isfinite(rightInset)) {
+        return false;
+    }
+
+    leftInset = std::max(leftInset, 0.0);
+    rightInset = std::max(rightInset, 0.0);
+    const double visualWidth = visualRight - visualLeft;
+    double targetLeft = leftInset;
+    switch (position) {
+        case SystemStripPosition::Left:
+            break;
+        case SystemStripPosition::Center:
+            // Center means the page's actual midpoint. Asymmetric safe-area
+            // margins must not bias it sideways.
+            targetLeft = (rootWidth - visualWidth) / 2.0;
+            break;
+        case SystemStripPosition::Right:
+            targetLeft = std::max(
+                leftInset, rootWidth - rightInset - visualWidth);
+            break;
+        case SystemStripPosition::Native:
+            return false;
+    }
+
+    *offset = targetLeft - visualLeft;
+    return std::isfinite(*offset);
+}
+
+// Convert a page-space movement into the two local TranslateTransform axes.
+// Custom Scale and orientation layouts can make those axes differ from page
+// DIPs, so use the measured affine basis rather than assuming 1:1 coordinates.
+bool ComputeLocalTransformOffset(
+    double screenOffsetX,
+    double screenOffsetY,
+    double xAxisX,
+    double xAxisY,
+    double yAxisX,
+    double yAxisY,
+    double* localOffsetX,
+    double* localOffsetY) {
+    if (!localOffsetX || !localOffsetY ||
+        !std::isfinite(screenOffsetX) || !std::isfinite(screenOffsetY) ||
+        !std::isfinite(xAxisX) || !std::isfinite(xAxisY) ||
+        !std::isfinite(yAxisX) || !std::isfinite(yAxisY)) {
+        return false;
+    }
+    const double determinant = xAxisX * yAxisY - yAxisX * xAxisY;
+    if (!std::isfinite(determinant) || std::fabs(determinant) < 0.0001) {
+        return false;
+    }
+    *localOffsetX =
+        (screenOffsetX * yAxisY - screenOffsetY * yAxisX) / determinant;
+    *localOffsetY =
+        (screenOffsetY * xAxisX - screenOffsetX * xAxisY) / determinant;
+    return std::isfinite(*localOffsetX) && std::isfinite(*localOffsetY);
+}
+
+bool ShouldInjectCredentialPageStrip(
+    bool changePasswordScenario,
+    bool activeBranchVisible,
+    bool missingConfiguredVisuals) {
+    return !changePasswordScenario && activeBranchVisible &&
+           missingConfiguredVisuals;
+}
+
+bool ComputeUserListSeparationShift(
+    bool horizontalOverlap,
+    double groupTop,
+    double groupBottom,
+    double stripTop,
+    double stripBottom,
+    double topInset,
+    double gap,
+    double* shiftY) {
+    if (!shiftY || !std::isfinite(groupTop) || !std::isfinite(groupBottom) ||
+        !std::isfinite(stripTop) || !std::isfinite(stripBottom) ||
+        !std::isfinite(topInset) || !std::isfinite(gap) ||
+        groupBottom <= groupTop || stripBottom <= stripTop) {
+        return false;
+    }
+
+    *shiftY = 0.0;
+    if (!horizontalOverlap || groupTop >= stripBottom ||
+        groupBottom <= stripTop) {
+        return true;
+    }
+
+    const double requiredShift = groupBottom + std::max(0.0, gap) - stripTop;
+    if (requiredShift <= 0.0) {
+        return true;
+    }
+    const double availableShift =
+        std::max(0.0, groupTop - std::max(0.0, topInset));
+    *shiftY = -std::min(requiredShift, availableShift);
+    return std::isfinite(*shiftY);
+}
+
 const wchar_t* BatteryFlyoutPlacementModeName(
         BatteryFlyoutPlacementMode mode) {
     switch (mode) {
@@ -2228,27 +2634,27 @@ std::wstring ExpandEnvironmentPathOrDefault(
 
 void LoadSettings() {
     const bool enableLogging =
-        Wh_GetIntSetting(L"diagnostics.windhawkLogging") != 0;
+        GuardedWhGetIntSetting(L"diagnostics.windhawkLogging") != 0;
     const bool enableFileLogging =
-        Wh_GetIntSetting(L"diagnostics.fileLogging") != 0;
+        GuardedWhGetIntSetting(L"diagnostics.fileLogging") != 0;
     const bool enableVerboseDiagnostics =
-        Wh_GetIntSetting(L"diagnostics.verbose") != 0;
+        GuardedWhGetIntSetting(L"diagnostics.verbose") != 0;
     const bool enableXamlCapture =
-        Wh_GetIntSetting(L"diagnostics.xamlCapture") != 0;
+        GuardedWhGetIntSetting(L"diagnostics.xamlCapture") != 0;
 
     PCWSTR fileLogPathSetting =
-        Wh_GetStringSetting(L"diagnostics.fileLogPath");
+        GuardedWhGetStringSetting(L"diagnostics.fileLogPath");
     std::wstring fileLogPath = ExpandEnvironmentPathOrDefault(
         fileLogPathSetting,
         L"%PUBLIC%\\Desktop\\LogonUITweaks.log");
-    Wh_FreeStringSetting(fileLogPathSetting);
+    GuardedWhFreeStringSetting(fileLogPathSetting);
 
     PCWSTR xamlCaptureDirectorySetting =
-        Wh_GetStringSetting(L"diagnostics.xamlCaptureDirectory");
+        GuardedWhGetStringSetting(L"diagnostics.xamlCaptureDirectory");
     std::wstring xamlCaptureDirectory = ExpandEnvironmentPathOrDefault(
         xamlCaptureDirectorySetting,
         L"%PUBLIC%\\Desktop");
-    Wh_FreeStringSetting(xamlCaptureDirectorySetting);
+    GuardedWhFreeStringSetting(xamlCaptureDirectorySetting);
 
     AcquireSRWLockExclusive(&g_fileLogLock);
     g_sharedDiagnosticLogPath = fileLogPath;
@@ -2265,7 +2671,7 @@ void LoadSettings() {
     g_enableXamlCapture.store(enableXamlCapture, std::memory_order_relaxed);
 
     PCWSTR batteryVisibilitySetting =
-        Wh_GetStringSetting(L"battery.visibility");
+        GuardedWhGetStringSetting(L"battery.visibility");
     bool showBattery = true;
     bool automaticBatteryVisibility = true;
     if (batteryVisibilitySetting) {
@@ -2277,71 +2683,71 @@ void LoadSettings() {
             automaticBatteryVisibility = false;
         }
     }
-    Wh_FreeStringSetting(batteryVisibilitySetting);
+    GuardedWhFreeStringSetting(batteryVisibilitySetting);
 
     const bool showVolume =
-        Wh_GetIntSetting(L"volume.showButton") != 0;
+        GuardedWhGetIntSetting(L"volume.showButton") != 0;
     const bool showImeMode =
-        Wh_GetIntSetting(L"buttons.windows.imeMode") != 0;
+        GuardedWhGetIntSetting(L"buttons.windows.imeMode") != 0;
     const bool showInput =
-        Wh_GetIntSetting(L"buttons.windows.input") != 0;
+        GuardedWhGetIntSetting(L"buttons.windows.input") != 0;
     const bool showNetworkSignIn =
-        Wh_GetIntSetting(L"buttons.windows.networkSignIn") != 0;
+        GuardedWhGetIntSetting(L"buttons.windows.networkSignIn") != 0;
     const bool showDisconnect =
-        Wh_GetIntSetting(L"buttons.windows.disconnect") != 0;
+        GuardedWhGetIntSetting(L"buttons.windows.disconnect") != 0;
     const bool showNetwork =
-        Wh_GetIntSetting(L"buttons.windows.network") != 0;
+        GuardedWhGetIntSetting(L"buttons.windows.network") != 0;
     const bool showAccessibility =
-        Wh_GetIntSetting(L"buttons.windows.accessibility") != 0;
+        GuardedWhGetIntSetting(L"buttons.windows.accessibility") != 0;
     const bool showPower =
-        Wh_GetIntSetting(L"buttons.windows.power") != 0;
+        GuardedWhGetIntSetting(L"buttons.windows.power") != 0;
     const bool showOtherNative =
-        Wh_GetIntSetting(L"buttons.windows.other") != 0;
+        GuardedWhGetIntSetting(L"buttons.windows.other") != 0;
     int nativeImeInputSpacing =
-        Wh_GetIntSetting(L"buttons.windows.imeInputSpacing");
+        GuardedWhGetIntSetting(L"buttons.windows.imeInputSpacing");
     nativeImeInputSpacing = std::clamp(nativeImeInputSpacing, -1, 32);
     int imeModeVisualOffsetX =
-        Wh_GetIntSetting(L"buttons.windows.imeModeOffsetX");
+        GuardedWhGetIntSetting(L"buttons.windows.imeModeOffsetX");
     imeModeVisualOffsetX = std::clamp(imeModeVisualOffsetX, -32, 32);
     const bool showBatteryPercentage =
-        Wh_GetIntSetting(L"battery.percentage.show") != 0;
+        GuardedWhGetIntSetting(L"battery.percentage.show") != 0;
     const bool showVolumePercentage =
-        Wh_GetIntSetting(L"volume.percentage.show") != 0;
+        GuardedWhGetIntSetting(L"volume.percentage.show") != 0;
     const bool hideBatteryPercentageAt100 =
-        Wh_GetIntSetting(L"battery.percentage.hideAt100") != 0;
+        GuardedWhGetIntSetting(L"battery.percentage.hideAt100") != 0;
     const bool hideVolumePercentageAt100 =
-        Wh_GetIntSetting(L"volume.percentage.hideAt100") != 0;
+        GuardedWhGetIntSetting(L"volume.percentage.hideAt100") != 0;
     const bool showMutedTextInVolumePercentage =
-        Wh_GetIntSetting(L"volume.percentage.showMutedText") != 0;
+        GuardedWhGetIntSetting(L"volume.percentage.showMutedText") != 0;
     const bool percentageShowPercentSign =
-        Wh_GetIntSetting(L"buttons.labels.percentSign") != 0;
+        GuardedWhGetIntSetting(L"buttons.labels.percentSign") != 0;
 
     int percentageFontSize =
-        Wh_GetIntSetting(L"buttons.labels.fontSize");
+        GuardedWhGetIntSetting(L"buttons.labels.fontSize");
     percentageFontSize = std::clamp(percentageFontSize, 8, 30);
     int percentageSpacing =
-        Wh_GetIntSetting(L"buttons.labels.spacing");
+        GuardedWhGetIntSetting(L"buttons.labels.spacing");
     percentageSpacing = std::clamp(percentageSpacing, 0, 32);
 
     PCWSTR batteryPercentagePositionSetting =
-        Wh_GetStringSetting(L"battery.percentage.position");
+        GuardedWhGetStringSetting(L"battery.percentage.position");
     const auto batteryPercentagePosition =
         ParsePercentagePosition(batteryPercentagePositionSetting);
-    Wh_FreeStringSetting(batteryPercentagePositionSetting);
+    GuardedWhFreeStringSetting(batteryPercentagePositionSetting);
 
     PCWSTR volumePercentagePositionSetting =
-        Wh_GetStringSetting(L"volume.percentage.position");
+        GuardedWhGetStringSetting(L"volume.percentage.position");
     const auto volumePercentagePosition =
         ParsePercentagePosition(volumePercentagePositionSetting);
-    Wh_FreeStringSetting(volumePercentagePositionSetting);
+    GuardedWhFreeStringSetting(volumePercentagePositionSetting);
 
     PCWSTR percentageFontFamilySetting =
-        Wh_GetStringSetting(L"buttons.labels.fontFamily");
+        GuardedWhGetStringSetting(L"buttons.labels.fontFamily");
     std::wstring percentageFontFamily =
         (percentageFontFamilySetting && *percentageFontFamilySetting)
             ? std::wstring(percentageFontFamilySetting)
             : std::wstring(L"Segoe UI");
-    Wh_FreeStringSetting(percentageFontFamilySetting);
+    GuardedWhFreeStringSetting(percentageFontFamilySetting);
 
     g_showBatteryButton.store(showBattery, std::memory_order_relaxed);
     g_batteryVisibilityAutomatic.store(
@@ -2384,7 +2790,7 @@ void LoadSettings() {
     g_percentageSpacing.store(
         percentageSpacing, std::memory_order_relaxed);
 
-    PCWSTR renderer = Wh_GetStringSetting(L"volume.renderer");
+    PCWSTR renderer = GuardedWhGetStringSetting(L"volume.renderer");
     VolumeRendererMode mode = VolumeRendererMode::Automatic;
 
     if (renderer) {
@@ -2401,11 +2807,11 @@ void LoadSettings() {
         }
     }
 
-    Wh_FreeStringSetting(renderer);
+    GuardedWhFreeStringSetting(renderer);
     g_volumeRenderer.store(mode);
     ModLog(L"Volume renderer setting: %s", VolumeRendererModeName(mode));
 
-    PCWSTR handoffSetting = Wh_GetStringSetting(L"diagnostics.volumeUiHandoff");
+    PCWSTR handoffSetting = GuardedWhGetStringSetting(L"diagnostics.volumeUiHandoff");
     VolumeUiHandoffMode handoffMode = VolumeUiHandoffMode::Automatic;
     if (handoffSetting) {
         if (_wcsicmp(handoffSetting, L"dispatcherqueue") == 0) {
@@ -2416,25 +2822,25 @@ void LoadSettings() {
             handoffMode = VolumeUiHandoffMode::LegacyMessageWindow;
         }
     }
-    Wh_FreeStringSetting(handoffSetting);
+    GuardedWhFreeStringSetting(handoffSetting);
     g_volumeUiHandoff.store(handoffMode);
     ModLog(L"Volume UI handoff setting: %s",
            VolumeUiHandoffModeName(handoffMode));
 
     PCWSTR batteryClickSetting =
-        Wh_GetStringSetting(L"battery.clickAction");
+        GuardedWhGetStringSetting(L"battery.clickAction");
     BatteryClickAction batteryClickAction = BatteryClickAction::Open;
     if (batteryClickSetting &&
         _wcsicmp(batteryClickSetting, L"none") == 0) {
         batteryClickAction = BatteryClickAction::None;
     }
-    Wh_FreeStringSetting(batteryClickSetting);
+    GuardedWhFreeStringSetting(batteryClickSetting);
     g_batteryClickAction.store(batteryClickAction);
     ModLog(L"Battery click action: %s",
            BatteryClickActionName(batteryClickAction));
 
     PCWSTR batteryMiddleClickSetting =
-        Wh_GetStringSetting(L"battery.middleClickAction");
+        GuardedWhGetStringSetting(L"battery.middleClickAction");
     BatteryMiddleClickAction batteryMiddleClickAction =
         BatteryMiddleClickAction::AdvancedPower;
     if (batteryMiddleClickSetting) {
@@ -2446,26 +2852,26 @@ void LoadSettings() {
                 BatteryMiddleClickAction::None;
         }
     }
-    Wh_FreeStringSetting(batteryMiddleClickSetting);
+    GuardedWhFreeStringSetting(batteryMiddleClickSetting);
     g_batteryMiddleClickAction.store(batteryMiddleClickAction);
     ModLog(L"Battery middle-click action: %s",
            BatteryMiddleClickActionName(batteryMiddleClickAction));
 
     PCWSTR batteryRefreshSetting =
-        Wh_GetStringSetting(L"battery.flyout.refresh");
+        GuardedWhGetStringSetting(L"battery.flyout.refresh");
     BatteryFlyoutRefreshMode batteryRefresh =
         BatteryFlyoutRefreshMode::WindowsDefault;
     if (batteryRefreshSetting &&
         _wcsicmp(batteryRefreshSetting, L"event-driven") == 0) {
         batteryRefresh = BatteryFlyoutRefreshMode::EventDriven;
     }
-    Wh_FreeStringSetting(batteryRefreshSetting);
+    GuardedWhFreeStringSetting(batteryRefreshSetting);
     g_batteryFlyoutRefresh.store(batteryRefresh);
     ModLog(L"Battery flyout refresh: %s",
            BatteryFlyoutRefreshModeName(batteryRefresh));
 
     int batteryEventDebounceDelay =
-        Wh_GetIntSetting(L"battery.flyout.eventDebounceDelayMs");
+        GuardedWhGetIntSetting(L"battery.flyout.eventDebounceDelayMs");
     batteryEventDebounceDelay =
         std::clamp(batteryEventDebounceDelay, 0, 5000);
     g_batteryEventDebounceDelayMs.store(
@@ -2475,19 +2881,19 @@ void LoadSettings() {
            batteryEventDebounceDelay);
 
     PCWSTR batteryWheelSetting =
-        Wh_GetStringSetting(L"battery.brightnessScroll.action");
+        GuardedWhGetStringSetting(L"battery.brightnessScroll.action");
     BatteryWheelAction batteryWheelAction =
         (batteryWheelSetting &&
          _wcsicmp(batteryWheelSetting, L"adjust") == 0)
             ? BatteryWheelAction::AdjustBrightness
             : BatteryWheelAction::None;
-    Wh_FreeStringSetting(batteryWheelSetting);
+    GuardedWhFreeStringSetting(batteryWheelSetting);
 
     int batteryWheelStep =
-        Wh_GetIntSetting(L"battery.brightnessScroll.stepPercent");
+        GuardedWhGetIntSetting(L"battery.brightnessScroll.stepPercent");
     batteryWheelStep = std::clamp(batteryWheelStep, 1, 25);
     const bool batteryWheelReverse =
-        Wh_GetIntSetting(L"battery.brightnessScroll.reverse") != 0;
+        GuardedWhGetIntSetting(L"battery.brightnessScroll.reverse") != 0;
 
     g_batteryWheelAction.store(batteryWheelAction);
     g_batteryWheelStepPercent.store(batteryWheelStep);
@@ -2499,13 +2905,13 @@ void LoadSettings() {
            batteryWheelReverse ? 1 : 0);
 
     int precisionScrollStep =
-        Wh_GetIntSetting(L"buttons.precisionScrolling.stepPercent");
+        GuardedWhGetIntSetting(L"buttons.precisionScrolling.stepPercent");
     precisionScrollStep = std::clamp(precisionScrollStep, 1, 25);
     g_precisionScrollStepPercent.store(
         precisionScrollStep, std::memory_order_relaxed);
 
     int precisionScrollDeltaPerStep =
-        Wh_GetIntSetting(L"buttons.precisionScrolling.deltaPerStep");
+        GuardedWhGetIntSetting(L"buttons.precisionScrolling.deltaPerStep");
     precisionScrollDeltaPerStep =
         std::clamp(precisionScrollDeltaPerStep, 1, WHEEL_DELTA);
     g_precisionScrollDeltaPerStep.store(
@@ -2516,7 +2922,7 @@ void LoadSettings() {
            precisionScrollDeltaPerStep);
 
     PCWSTR volumeClickSetting =
-        Wh_GetStringSetting(L"volume.clickAction");
+        GuardedWhGetStringSetting(L"volume.clickAction");
     VolumeClickAction volumeClickAction =
         VolumeClickAction::Launch;
     if (volumeClickSetting &&
@@ -2526,39 +2932,39 @@ void LoadSettings() {
                _wcsicmp(volumeClickSetting, L"display") == 0) {
         volumeClickAction = VolumeClickAction::Display;
     }
-    Wh_FreeStringSetting(volumeClickSetting);
+    GuardedWhFreeStringSetting(volumeClickSetting);
     g_volumeClickAction.store(volumeClickAction);
     ModLog(L"Volume click action: %s",
            VolumeClickActionName(volumeClickAction));
 
     PCWSTR volumeWheelSetting =
-        Wh_GetStringSetting(L"volume.scroll.action");
+        GuardedWhGetStringSetting(L"volume.scroll.action");
     VolumeWheelAction volumeWheelAction =
         (volumeWheelSetting &&
          _wcsicmp(volumeWheelSetting, L"adjust") == 0)
             ? VolumeWheelAction::Adjust
             : VolumeWheelAction::None;
-    Wh_FreeStringSetting(volumeWheelSetting);
+    GuardedWhFreeStringSetting(volumeWheelSetting);
 
     PCWSTR volumeMiddleClickSetting =
-        Wh_GetStringSetting(L"volume.middleClickAction");
+        GuardedWhGetStringSetting(L"volume.middleClickAction");
     VolumeMiddleClickAction volumeMiddleClickAction =
         VolumeMiddleClickAction::ToggleMute;
     if (volumeMiddleClickSetting &&
         _wcsicmp(volumeMiddleClickSetting, L"none") == 0) {
         volumeMiddleClickAction = VolumeMiddleClickAction::None;
     }
-    Wh_FreeStringSetting(volumeMiddleClickSetting);
+    GuardedWhFreeStringSetting(volumeMiddleClickSetting);
     g_volumeMiddleClickAction.store(volumeMiddleClickAction);
     ModLog(L"Volume middle-click action: %s",
            VolumeMiddleClickActionName(volumeMiddleClickAction));
 
     int volumeWheelStep =
-        Wh_GetIntSetting(L"volume.scroll.stepPercent");
+        GuardedWhGetIntSetting(L"volume.scroll.stepPercent");
     volumeWheelStep = std::clamp(volumeWheelStep, 1, 25);
 
     PCWSTR volumeUnmuteBehaviorSetting =
-        Wh_GetStringSetting(L"volume.scroll.unmuteBehavior");
+        GuardedWhGetStringSetting(L"volume.scroll.unmuteBehavior");
     VolumeScrollUnmuteBehavior volumeUnmuteBehavior =
         VolumeScrollUnmuteBehavior::Increase;
     if (volumeUnmuteBehaviorSetting) {
@@ -2573,17 +2979,17 @@ void LoadSettings() {
                 VolumeScrollUnmuteBehavior::Either;
         }
     }
-    Wh_FreeStringSetting(volumeUnmuteBehaviorSetting);
+    GuardedWhFreeStringSetting(volumeUnmuteBehaviorSetting);
 
     int volumeUnmuteThresholdSteps =
-        Wh_GetIntSetting(L"volume.scroll.unmuteThresholdSteps");
+        GuardedWhGetIntSetting(L"volume.scroll.unmuteThresholdSteps");
     volumeUnmuteThresholdSteps =
         std::clamp(volumeUnmuteThresholdSteps, 1, 64);
 
     const bool volumeMuteAtZero =
-        Wh_GetIntSetting(L"volume.scroll.muteAtZero") != 0;
+        GuardedWhGetIntSetting(L"volume.scroll.muteAtZero") != 0;
     const bool volumeWheelReverse =
-        Wh_GetIntSetting(L"volume.scroll.reverse") != 0;
+        GuardedWhGetIntSetting(L"volume.scroll.reverse") != 0;
 
     g_volumeWheelAction.store(volumeWheelAction);
     g_volumeWheelStepPercent.store(volumeWheelStep);
@@ -2601,17 +3007,17 @@ void LoadSettings() {
            volumeWheelReverse ? 1 : 0);
 
     g_showBackButton.store(
-        Wh_GetIntSetting(L"signIn.backButton") != 0,
+        GuardedWhGetIntSetting(L"signIn.backButton") != 0,
         std::memory_order_relaxed);
     g_showClockButton.store(
-        Wh_GetIntSetting(L"clock.showButton") != 0);
+        GuardedWhGetIntSetting(L"clock.showButton") != 0);
     g_clockShowSeconds.store(
-        Wh_GetIntSetting(L"clock.showSeconds") != 0);
+        GuardedWhGetIntSetting(L"clock.showSeconds") != 0);
     g_clockShowDate.store(
-        Wh_GetIntSetting(L"clock.showDate") != 0);
+        GuardedWhGetIntSetting(L"clock.showDate") != 0);
 
     PCWSTR clockClickSetting =
-        Wh_GetStringSetting(L"clock.clickAction");
+        GuardedWhGetStringSetting(L"clock.clickAction");
     ClockClickAction clockClickAction =
         ClockClickAction::ClassicFlyout;
     if (clockClickSetting) {
@@ -2621,7 +3027,7 @@ void LoadSettings() {
             clockClickAction = ClockClickAction::None;
         }
     }
-    Wh_FreeStringSetting(clockClickSetting);
+    GuardedWhFreeStringSetting(clockClickSetting);
     g_clockClickAction.store(clockClickAction);
 
     ModLog(L"Clock: show=%d seconds=%d date=%d click=%s",
@@ -2631,25 +3037,25 @@ void LoadSettings() {
            ClockClickActionName(clockClickAction));
 
     PCWSTR clockFlyoutPlacementSetting =
-        Wh_GetStringSetting(L"clock.flyout.placement");
+        GuardedWhGetStringSetting(L"clock.flyout.placement");
     ClockPlacementMode clockFlyoutPlacement =
         ClockPlacementMode::AnchorToButton;
     if (clockFlyoutPlacementSetting &&
         _wcsicmp(clockFlyoutPlacementSetting, L"windows") == 0) {
         clockFlyoutPlacement = ClockPlacementMode::WindowsDefault;
     }
-    Wh_FreeStringSetting(clockFlyoutPlacementSetting);
+    GuardedWhFreeStringSetting(clockFlyoutPlacementSetting);
     g_clockFlyoutPlacement.store(clockFlyoutPlacement);
 
     PCWSTR clockFlyoutSideSetting =
-        Wh_GetStringSetting(L"clock.flyout.anchorSide");
+        GuardedWhGetStringSetting(L"clock.flyout.anchorSide");
     const auto clockFlyoutSide =
         ParseAnchorSide(clockFlyoutSideSetting);
-    Wh_FreeStringSetting(clockFlyoutSideSetting);
+    GuardedWhFreeStringSetting(clockFlyoutSideSetting);
     const int clockFlyoutOffsetX =
-        std::clamp(Wh_GetIntSetting(L"clock.flyout.offsetX"), -2000, 2000);
+        std::clamp(GuardedWhGetIntSetting(L"clock.flyout.offsetX"), -2000, 2000);
     const int clockFlyoutOffsetY =
-        std::clamp(Wh_GetIntSetting(L"clock.flyout.offsetY"), -2000, 2000);
+        std::clamp(GuardedWhGetIntSetting(L"clock.flyout.offsetY"), -2000, 2000);
     g_clockFlyoutAnchorSide.store(clockFlyoutSide);
     g_clockFlyoutOffsetX.store(clockFlyoutOffsetX);
     g_clockFlyoutOffsetY.store(clockFlyoutOffsetY);
@@ -2661,25 +3067,25 @@ void LoadSettings() {
            clockFlyoutOffsetY);
 
     PCWSTR clockDateTimePlacementSetting =
-        Wh_GetStringSetting(L"clock.fullDateTime.placement");
+        GuardedWhGetStringSetting(L"clock.fullDateTime.placement");
     ClockPlacementMode clockDateTimePlacement =
         ClockPlacementMode::AnchorToButton;
     if (clockDateTimePlacementSetting &&
         _wcsicmp(clockDateTimePlacementSetting, L"windows") == 0) {
         clockDateTimePlacement = ClockPlacementMode::WindowsDefault;
     }
-    Wh_FreeStringSetting(clockDateTimePlacementSetting);
+    GuardedWhFreeStringSetting(clockDateTimePlacementSetting);
     g_clockDateTimePlacement.store(clockDateTimePlacement);
 
     PCWSTR clockDateTimeSideSetting =
-        Wh_GetStringSetting(L"clock.fullDateTime.anchorSide");
+        GuardedWhGetStringSetting(L"clock.fullDateTime.anchorSide");
     const auto clockDateTimeSide =
         ParseAnchorSide(clockDateTimeSideSetting);
-    Wh_FreeStringSetting(clockDateTimeSideSetting);
+    GuardedWhFreeStringSetting(clockDateTimeSideSetting);
     const int clockDateTimeOffsetX =
-        std::clamp(Wh_GetIntSetting(L"clock.fullDateTime.offsetX"), -2000, 2000);
+        std::clamp(GuardedWhGetIntSetting(L"clock.fullDateTime.offsetX"), -2000, 2000);
     const int clockDateTimeOffsetY =
-        std::clamp(Wh_GetIntSetting(L"clock.fullDateTime.offsetY"), -2000, 2000);
+        std::clamp(GuardedWhGetIntSetting(L"clock.fullDateTime.offsetY"), -2000, 2000);
     g_clockDateTimeAnchorSide.store(clockDateTimeSide);
     g_clockDateTimeOffsetX.store(clockDateTimeOffsetX);
     g_clockDateTimeOffsetY.store(clockDateTimeOffsetY);
@@ -2691,27 +3097,27 @@ void LoadSettings() {
            clockDateTimeOffsetY);
 
     PCWSTR batteryPlacementSetting =
-        Wh_GetStringSetting(L"battery.flyout.placement");
+        GuardedWhGetStringSetting(L"battery.flyout.placement");
     BatteryFlyoutPlacementMode batteryPlacement =
         BatteryFlyoutPlacementMode::AnchorToButton;
     if (batteryPlacementSetting &&
         _wcsicmp(batteryPlacementSetting, L"windows") == 0) {
         batteryPlacement = BatteryFlyoutPlacementMode::WindowsDefault;
     }
-    Wh_FreeStringSetting(batteryPlacementSetting);
+    GuardedWhFreeStringSetting(batteryPlacementSetting);
     g_batteryFlyoutPlacement.store(batteryPlacement);
     ModLog(L"Battery flyout placement: %s",
            BatteryFlyoutPlacementModeName(batteryPlacement));
 
     PCWSTR batteryFlyoutSideSetting =
-        Wh_GetStringSetting(L"battery.flyout.anchorSide");
+        GuardedWhGetStringSetting(L"battery.flyout.anchorSide");
     const auto batteryFlyoutSide =
         ParseAnchorSide(batteryFlyoutSideSetting);
-    Wh_FreeStringSetting(batteryFlyoutSideSetting);
+    GuardedWhFreeStringSetting(batteryFlyoutSideSetting);
     const int batteryFlyoutOffsetX =
-        std::clamp(Wh_GetIntSetting(L"battery.flyout.offsetX"), -2000, 2000);
+        std::clamp(GuardedWhGetIntSetting(L"battery.flyout.offsetX"), -2000, 2000);
     const int batteryFlyoutOffsetY =
-        std::clamp(Wh_GetIntSetting(L"battery.flyout.offsetY"), -2000, 2000);
+        std::clamp(GuardedWhGetIntSetting(L"battery.flyout.offsetY"), -2000, 2000);
     g_batteryFlyoutAnchorSide.store(batteryFlyoutSide);
     g_batteryFlyoutOffsetX.store(batteryFlyoutOffsetX);
     g_batteryFlyoutOffsetY.store(batteryFlyoutOffsetY);
@@ -2721,20 +3127,20 @@ void LoadSettings() {
            batteryFlyoutOffsetY);
 
     PCWSTR morePowerSetting =
-        Wh_GetStringSetting(L"battery.advancedPower.action");
+        GuardedWhGetStringSetting(L"battery.advancedPower.action");
     MorePowerOptionsAction morePowerAction =
         MorePowerOptionsAction::AdvancedPowerOptions;
     if (morePowerSetting &&
         _wcsicmp(morePowerSetting, L"windows") == 0) {
         morePowerAction = MorePowerOptionsAction::WindowsDefault;
     }
-    Wh_FreeStringSetting(morePowerSetting);
+    GuardedWhFreeStringSetting(morePowerSetting);
     g_morePowerOptionsAction.store(morePowerAction);
     ModLog(L"More power options action: %s",
            MorePowerOptionsActionName(morePowerAction));
 
     PCWSTR advancedPowerPlacementSetting =
-        Wh_GetStringSetting(L"battery.advancedPower.placement");
+        GuardedWhGetStringSetting(L"battery.advancedPower.placement");
     AdvancedPowerPlacementMode advancedPowerPlacement =
         AdvancedPowerPlacementMode::AnchorToBatteryButton;
     if (advancedPowerPlacementSetting &&
@@ -2742,20 +3148,20 @@ void LoadSettings() {
         advancedPowerPlacement =
             AdvancedPowerPlacementMode::WindowsDefault;
     }
-    Wh_FreeStringSetting(advancedPowerPlacementSetting);
+    GuardedWhFreeStringSetting(advancedPowerPlacementSetting);
     g_advancedPowerPlacement.store(advancedPowerPlacement);
     ModLog(L"Advanced Power Options placement: %s",
            AdvancedPowerPlacementModeName(advancedPowerPlacement));
 
     PCWSTR advancedPowerSideSetting =
-        Wh_GetStringSetting(L"battery.advancedPower.anchorSide");
+        GuardedWhGetStringSetting(L"battery.advancedPower.anchorSide");
     const auto advancedPowerSide =
         ParseAnchorSide(advancedPowerSideSetting);
-    Wh_FreeStringSetting(advancedPowerSideSetting);
+    GuardedWhFreeStringSetting(advancedPowerSideSetting);
     const int advancedPowerOffsetX =
-        std::clamp(Wh_GetIntSetting(L"battery.advancedPower.offsetX"), -2000, 2000);
+        std::clamp(GuardedWhGetIntSetting(L"battery.advancedPower.offsetX"), -2000, 2000);
     const int advancedPowerOffsetY =
-        std::clamp(Wh_GetIntSetting(L"battery.advancedPower.offsetY"), -2000, 2000);
+        std::clamp(GuardedWhGetIntSetting(L"battery.advancedPower.offsetY"), -2000, 2000);
     g_advancedPowerAnchorSide.store(advancedPowerSide);
     g_advancedPowerOffsetX.store(advancedPowerOffsetX);
     g_advancedPowerOffsetY.store(advancedPowerOffsetY);
@@ -2765,26 +3171,26 @@ void LoadSettings() {
            advancedPowerOffsetY);
 
     PCWSTR sndVolPlacementSetting =
-        Wh_GetStringSetting(L"volume.sndVol.compact.placement");
+        GuardedWhGetStringSetting(L"volume.sndVol.compact.placement");
     SndVolPlacementMode sndVolPlacement =
         SndVolPlacementMode::AnchorToButton;
     if (sndVolPlacementSetting &&
         _wcsicmp(sndVolPlacementSetting, L"windows") == 0) {
         sndVolPlacement = SndVolPlacementMode::WindowsDefault;
     }
-    Wh_FreeStringSetting(sndVolPlacementSetting);
+    GuardedWhFreeStringSetting(sndVolPlacementSetting);
     g_sndVolPlacement.store(sndVolPlacement);
     ModLog(L"SndVol placement: %s",
            SndVolPlacementModeName(sndVolPlacement));
 
     PCWSTR sndVolSideSetting =
-        Wh_GetStringSetting(L"volume.sndVol.compact.anchorSide");
+        GuardedWhGetStringSetting(L"volume.sndVol.compact.anchorSide");
     const auto sndVolSide = ParseAnchorSide(sndVolSideSetting);
-    Wh_FreeStringSetting(sndVolSideSetting);
+    GuardedWhFreeStringSetting(sndVolSideSetting);
     const int sndVolOffsetX =
-        std::clamp(Wh_GetIntSetting(L"volume.sndVol.compact.offsetX"), -2000, 2000);
+        std::clamp(GuardedWhGetIntSetting(L"volume.sndVol.compact.offsetX"), -2000, 2000);
     const int sndVolOffsetY =
-        std::clamp(Wh_GetIntSetting(L"volume.sndVol.compact.offsetY"), -2000, 2000);
+        std::clamp(GuardedWhGetIntSetting(L"volume.sndVol.compact.offsetY"), -2000, 2000);
     g_sndVolAnchorSide.store(sndVolSide);
     g_sndVolOffsetX.store(sndVolOffsetX);
     g_sndVolOffsetY.store(sndVolOffsetY);
@@ -2792,27 +3198,27 @@ void LoadSettings() {
            AnchorSideName(sndVolSide), sndVolOffsetX, sndVolOffsetY);
 
     PCWSTR sndVolMixerPlacementSetting =
-        Wh_GetStringSetting(L"volume.sndVol.mixer.placement");
+        GuardedWhGetStringSetting(L"volume.sndVol.mixer.placement");
     SndVolPlacementMode sndVolMixerPlacement =
         SndVolPlacementMode::AnchorToButton;
     if (sndVolMixerPlacementSetting &&
         _wcsicmp(sndVolMixerPlacementSetting, L"windows") == 0) {
         sndVolMixerPlacement = SndVolPlacementMode::WindowsDefault;
     }
-    Wh_FreeStringSetting(sndVolMixerPlacementSetting);
+    GuardedWhFreeStringSetting(sndVolMixerPlacementSetting);
     g_sndVolMixerPlacement.store(sndVolMixerPlacement);
     ModLog(L"SndVol mixer placement: %s",
            SndVolPlacementModeName(sndVolMixerPlacement));
 
     PCWSTR sndVolMixerSideSetting =
-        Wh_GetStringSetting(L"volume.sndVol.mixer.anchorSide");
+        GuardedWhGetStringSetting(L"volume.sndVol.mixer.anchorSide");
     const auto sndVolMixerSide =
         ParseAnchorSide(sndVolMixerSideSetting);
-    Wh_FreeStringSetting(sndVolMixerSideSetting);
+    GuardedWhFreeStringSetting(sndVolMixerSideSetting);
     const int sndVolMixerOffsetX =
-        std::clamp(Wh_GetIntSetting(L"volume.sndVol.mixer.offsetX"), -2000, 2000);
+        std::clamp(GuardedWhGetIntSetting(L"volume.sndVol.mixer.offsetX"), -2000, 2000);
     const int sndVolMixerOffsetY =
-        std::clamp(Wh_GetIntSetting(L"volume.sndVol.mixer.offsetY"), -2000, 2000);
+        std::clamp(GuardedWhGetIntSetting(L"volume.sndVol.mixer.offsetY"), -2000, 2000);
     g_sndVolMixerAnchorSide.store(sndVolMixerSide);
     g_sndVolMixerOffsetX.store(sndVolMixerOffsetX);
     g_sndVolMixerOffsetY.store(sndVolMixerOffsetY);
@@ -2822,51 +3228,58 @@ void LoadSettings() {
            sndVolMixerOffsetY);
 
     PCWSTR sndVolParametersSetting =
-        Wh_GetStringSetting(L"volume.sndVol.launchParameters");
+        GuardedWhGetStringSetting(L"volume.sndVol.launchParameters");
     std::wstring sndVolParameters =
         sndVolParametersSetting ? std::wstring(sndVolParametersSetting)
                                 : std::wstring(L"-f");
-    Wh_FreeStringSetting(sndVolParametersSetting);
+    GuardedWhFreeStringSetting(sndVolParametersSetting);
 
     PCWSTR legacyBatteryResourceDllSetting =
-        Wh_GetStringSetting(L"buttons.iconFiles.battery");
+        GuardedWhGetStringSetting(L"buttons.iconFiles.battery");
     std::wstring legacyBatteryResourceDllPath =
         ExpandEnvironmentPathOrDefault(legacyBatteryResourceDllSetting, L"");
-    Wh_FreeStringSetting(legacyBatteryResourceDllSetting);
+    GuardedWhFreeStringSetting(legacyBatteryResourceDllSetting);
 
     PCWSTR legacyVolumeResourceFileSetting =
-        Wh_GetStringSetting(L"buttons.iconFiles.volume");
+        GuardedWhGetStringSetting(L"buttons.iconFiles.volume");
     std::wstring legacyVolumeResourceFilePath =
         ExpandEnvironmentPathOrDefault(legacyVolumeResourceFileSetting, L"");
-    Wh_FreeStringSetting(legacyVolumeResourceFileSetting);
+    GuardedWhFreeStringSetting(legacyVolumeResourceFileSetting);
 
-    PCWSTR buttonOrder = Wh_GetStringSetting(L"buttons.order");
+    PCWSTR buttonOrder = GuardedWhGetStringSetting(L"buttons.order");
     std::wstring order =
         (buttonOrder && *buttonOrder)
             ? std::wstring(buttonOrder)
             : std::wstring(L"battery,volume,clock,ime,input,network-signin,disconnect,network,accessibility,power");
-    Wh_FreeStringSetting(buttonOrder);
-    g_wrapButtons.store(Wh_GetIntSetting(L"buttons.wrap") != 0,
+    GuardedWhFreeStringSetting(buttonOrder);
+    g_wrapButtons.store(GuardedWhGetIntSetting(L"buttons.wrap") != 0,
                         std::memory_order_relaxed);
+    g_showButtonsOnChangePassword.store(
+        GuardedWhGetIntSetting(L"buttons.showOnChangePassword") != 0,
+        std::memory_order_relaxed);
+    ModLog(L"Buttons on Change a password: showOnChangePassword=%d",
+           g_showButtonsOnChangePassword.load(std::memory_order_relaxed)
+               ? 1
+               : 0);
     const int rowSpacing =
-        std::clamp(Wh_GetIntSetting(L"buttons.rowSpacing"), -1, 32);
+        std::clamp(GuardedWhGetIntSetting(L"buttons.rowSpacing"), -1, 32);
     g_rowSpacing.store(rowSpacing, std::memory_order_relaxed);
     {
-        PCWSTR by = Wh_GetStringSetting(L"buttons.rearrangeBy");
+        PCWSTR by = GuardedWhGetStringSetting(L"buttons.rearrangeBy");
         const bool off = _wcsicmp(by, L"off") == 0;
         const bool menuOnly = _wcsicmp(by, L"menu") == 0;
         const bool dragOnly = _wcsicmp(by, L"drag") == 0;
-        Wh_FreeStringSetting(by);
+        GuardedWhFreeStringSetting(by);
         g_rearrangeMenu.store(!off && !dragOnly, std::memory_order_relaxed);
         g_rearrangeDrag.store(!off && !menuOnly, std::memory_order_relaxed);
         g_rearrangeButtons.store(!off, std::memory_order_relaxed);
     }
 
     PCWSTR systemStripPositionSetting =
-        Wh_GetStringSetting(L"buttons.position");
+        GuardedWhGetStringSetting(L"buttons.position");
     const auto systemStripPosition =
         ParseSystemStripPosition(systemStripPositionSetting);
-    Wh_FreeStringSetting(systemStripPositionSetting);
+    GuardedWhFreeStringSetting(systemStripPositionSetting);
 
     AcquireSRWLockExclusive(&g_settingsLock);
     g_buttonOrder = order;
@@ -2963,7 +3376,11 @@ constexpr wchar_t kFrom[] = L"arrangedOrderFrom";
 
 std::wstring Stored(const wchar_t* name) {
     wchar_t value[1024] = {};
-    Wh_GetStringValue(name, value, ARRAYSIZE(value));
+    AcquireSRWLockShared(&g_windhawkApiLock);
+    if (!g_windhawkApiDetached.load(std::memory_order_acquire)) {
+        GuardedWhGetStringValue(name, value, ARRAYSIZE(value));
+    }
+    ReleaseSRWLockShared(&g_windhawkApiLock);
     return value;
 }
 
@@ -2977,8 +3394,12 @@ std::wstring Current() {
         return {};
     }
     if (Stored(kFrom) != GetButtonOrderSetting()) {
-        Wh_DeleteValue(kOrder);
-        Wh_DeleteValue(kFrom);
+        AcquireSRWLockShared(&g_windhawkApiLock);
+        if (!g_windhawkApiDetached.load(std::memory_order_acquire)) {
+            GuardedWhDeleteValue(kOrder);
+            GuardedWhDeleteValue(kFrom);
+        }
+        ReleaseSRWLockShared(&g_windhawkApiLock);
         ModLog(L"The order dragged on screen (%s) is dropped: the Order setting changed since",
                order.c_str());
         return {};
@@ -2987,13 +3408,21 @@ std::wstring Current() {
 }
 
 void Save(std::wstring const& order) {
-    Wh_SetStringValue(kFrom, GetButtonOrderSetting().c_str());
-    Wh_SetStringValue(kOrder, order.c_str());
+    AcquireSRWLockShared(&g_windhawkApiLock);
+    if (!g_windhawkApiDetached.load(std::memory_order_acquire)) {
+        GuardedWhSetStringValue(kFrom, GetButtonOrderSetting().c_str());
+        GuardedWhSetStringValue(kOrder, order.c_str());
+    }
+    ReleaseSRWLockShared(&g_windhawkApiLock);
 }
 
 void Reset() {
-    Wh_DeleteValue(kOrder);
-    Wh_DeleteValue(kFrom);
+    AcquireSRWLockShared(&g_windhawkApiLock);
+    if (!g_windhawkApiDetached.load(std::memory_order_acquire)) {
+        GuardedWhDeleteValue(kOrder);
+        GuardedWhDeleteValue(kFrom);
+    }
+    ReleaseSRWLockShared(&g_windhawkApiLock);
 }
 }  // namespace ArrangedOrder
 
@@ -3040,14 +3469,65 @@ bool LoadLegacyBatteryResourceDll() {
         return false;
     }
 
-    // These are the common Battery strip resources used by the supported
-    // current BatMeter images. Windows 8.1 also has optional legacy strips
-    // 363-366; they can stay present without being required by newer targets.
-    for (UINT resourceId = 351; resourceId <= 362; ++resourceId) {
-        if (!FindResourceW(
-                module, MAKEINTRESOURCEW(resourceId), RT_BITMAP)) {
+    // Windows 8.1's BatMeter strips are 32-bpp BI_RGB image lists. Validate
+    // their DIB headers and frame counts before letting current BatMeter parse
+    // a user-supplied resource file as its own artwork.
+    struct BitmapSpec {
+        UINT id;
+        LONG height;
+        DWORD minimumFrames;
+        bool required;
+    };
+    static constexpr BitmapSpec specs[] = {
+        {351, 32, 31, true}, {352, 40, 31, true},
+        {353, 16, 43, true}, {354, 20, 43, true},
+        {355, 24, 43, true}, {356, 32, 43, true},
+        {357, 24, 31, true}, {358, 32, 31, true},
+        {359, 44, 31, true}, {360, 24, 31, true},
+        {361, 32, 31, true}, {362, 44, 31, true},
+        {363, 16, 43, false}, {364, 20, 43, false},
+        {365, 24, 43, false}, {366, 32, 43, false},
+    };
+    for (const auto& spec : specs) {
+        const HRSRC resource = FindResourceW(
+            module, MAKEINTRESOURCEW(spec.id), RT_BITMAP);
+        if (!resource) {
+            if (!spec.required) {
+                continue;
+            }
             ModLog(L"Legacy Battery DLL is missing RT_BITMAP resource %u: %s",
-                   resourceId, path.c_str());
+                   spec.id, path.c_str());
+            FreeLibrary(module);
+            return false;
+        }
+
+        const DWORD resourceSize = SizeofResource(module, resource);
+        const HGLOBAL loaded = LoadResource(module, resource);
+        const void* bytes = loaded ? LockResource(loaded) : nullptr;
+        BITMAPINFOHEADER header{};
+        bool valid = resourceSize >= sizeof(header) && bytes;
+        if (valid) {
+            memcpy(&header, bytes, sizeof(header));
+            valid = header.biSize >= sizeof(header) &&
+                    header.biSize <= resourceSize &&
+                    header.biWidth > 0 &&
+                    header.biHeight == spec.height &&
+                    header.biPlanes == 1 &&
+                    header.biBitCount == 32 &&
+                    header.biCompression == BI_RGB &&
+                    header.biWidth % header.biHeight == 0 &&
+                    static_cast<DWORD>(header.biWidth / header.biHeight) >=
+                        spec.minimumFrames;
+            if (valid) {
+                const ULONGLONG pixelBytes =
+                    static_cast<ULONGLONG>(header.biWidth) *
+                    static_cast<ULONGLONG>(header.biHeight) * 4;
+                valid = pixelBytes <= resourceSize - header.biSize;
+            }
+        }
+        if (!valid) {
+            ModLog(L"Legacy Battery RT_BITMAP %u has an unsupported DIB layout: %s",
+                   spec.id, path.c_str());
             FreeLibrary(module);
             return false;
         }
@@ -3073,6 +3553,13 @@ HANDLE WINAPI LoadImageW_Hook(
         int width,
         int height,
         UINT loadFlags) {
+    g_loadImageHookCallsInFlight.fetch_add(1, std::memory_order_acq_rel);
+    struct InFlightCall {
+        ~InFlightCall() {
+            g_loadImageHookCallsInFlight.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    } inFlightCall;
+
     LoadImageW_t original = g_LoadImageW_Original;
     if (!original) {
         return nullptr;
@@ -3116,7 +3603,13 @@ HANDLE WINAPI LoadImageW_Hook(
     return original(instance, name, type, width, height, loadFlags);
 }
 
+void WaitForLoadImageHookCalls();
+
 bool EnsureLegacyBatteryResourceRedirectHook() {
+    if (g_legacyBatteryResourceRedirectHooked.load(
+            std::memory_order_acquire)) {
+        return true;
+    }
     AcquireSRWLockShared(&g_batteryResourceRedirectLock);
     const bool enabled = g_legacyBatteryResourceModule != nullptr;
     ReleaseSRWLockShared(&g_batteryResourceRedirectLock);
@@ -3136,7 +3629,7 @@ bool EnsureLegacyBatteryResourceRedirectHook() {
         return false;
     }
 
-    if (!Wh_SetFunctionHook(
+    if (!GuardedWhSetFunctionHook(
             target,
             reinterpret_cast<void*>(LoadImageW_Hook),
             reinterpret_cast<void**>(&g_LoadImageW_Original))) {
@@ -3144,9 +3637,51 @@ bool EnsureLegacyBatteryResourceRedirectHook() {
         return false;
     }
 
-    Wh_ApplyHookOperations();
+    if (!GuardedWhApplyHookOperations()) {
+        const BOOL removed = GuardedWhRemoveFunctionHook(target);
+        const BOOL rolledBack = GuardedWhApplyHookOperations();
+        if (!removed || !rolledBack) {
+            MarkCallbackRevocationFailure(
+                L"failed LoadImageW hook rollback");
+        }
+        WaitForLoadImageHookCalls();
+        ModLog(L"Legacy Battery resource redirect couldn't apply the LoadImageW hook");
+        return false;
+    }
+    g_legacyBatteryResourceRedirectHooked.store(true,
+                                                std::memory_order_release);
     ModLog(L"Legacy Battery resource redirect armed for BatMeter bitmap IDs 351-366");
     return true;
+}
+
+void RemoveLegacyBatteryResourceRedirectHook() {
+    if (!g_legacyBatteryResourceRedirectHooked.exchange(
+            false, std::memory_order_acq_rel)) {
+        return;
+    }
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    const auto target = user32
+        ? reinterpret_cast<void*>(GetProcAddress(user32, "LoadImageW"))
+        : nullptr;
+    if (!target) {
+        MarkCallbackRevocationFailure(L"user32!LoadImageW resource hook");
+        return;
+    }
+    const BOOL removed = GuardedWhRemoveFunctionHook(target);
+    const BOOL applied = GuardedWhApplyHookOperations();
+    if (!removed || !applied) {
+        MarkCallbackRevocationFailure(L"user32!LoadImageW resource hook");
+    }
+    while (g_loadImageHookCallsInFlight.load(std::memory_order_acquire) != 0) {
+        Sleep(1);
+    }
+    g_LoadImageW_Original = nullptr;
+}
+
+void WaitForLoadImageHookCalls() {
+    while (g_loadImageHookCallsInFlight.load(std::memory_order_acquire) != 0) {
+        Sleep(1);
+    }
 }
 
 void ReleaseLegacyBatteryResourceDll() {
@@ -4570,7 +5105,7 @@ void* ResolveShowBatteryUiBySymbols(HMODULE module) {
     ModLog(L"Resolving stobject!ShowBatteryUI from symbols");
 
     WH_FIND_SYMBOL findData{};
-    HANDLE search = Wh_FindFirstSymbol(module, nullptr, &findData);
+    HANDLE search = GuardedWhFindFirstSymbol(module, nullptr, &findData);
     if (!search) {
         ModLog(L"Wh_FindFirstSymbol failed for stobject.dll; classic Battery flyout unavailable");
         return nullptr;
@@ -4580,7 +5115,7 @@ void* ResolveShowBatteryUiBySymbols(HMODULE module) {
         HANDLE handle;
         ~SearchGuard() {
             if (handle) {
-                Wh_FindCloseSymbol(handle);
+                GuardedWhFindCloseSymbol(handle);
             }
         }
     } guard{search};
@@ -4636,7 +5171,7 @@ void* ResolveShowBatteryUiBySymbols(HMODULE module) {
             }
         }
 
-    } while (Wh_FindNextSymbol(search, &findData));
+    } while (GuardedWhFindNextSymbol(search, &findData));
 
     if (distinctTargets.size() != 1 ||
         distinctBatteryStates.size() != 1) {
@@ -4735,25 +5270,26 @@ void* ResolveClassicBatteryFlyoutTargetBlocking() {
 }
 
 bool EnsureBatMeterBackendLoaded() {
+    AcquireSRWLockExclusive(&g_batMeterBackendLock);
     if (g_updateBatteryDataTarget.load(std::memory_order_acquire) &&
         g_queryBatteryDataTarget.load(std::memory_order_acquire)) {
+        ReleaseSRWLockExclusive(&g_batMeterBackendLock);
         return true;
     }
 
     HMODULE module = g_batMeterModule.load(std::memory_order_acquire);
     if (!module) {
-        module = GetModuleHandleW(L"BatMeter.dll");
-        if (!module) {
-            module = LoadLibraryExW(L"BatMeter.dll",
-                                    nullptr,
-                                    LOAD_LIBRARY_SEARCH_SYSTEM32);
-        }
+        // Hold our own loader reference even when another component already
+        // loaded BatMeter.dll. The matching FreeLibrary runs after its backend
+        // cleanup during normal mod unload.
+        module = LoadLibraryExW(L"BatMeter.dll", nullptr,
+                                LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!module) {
             ModLog(L"Couldn't load System32\\BatMeter.dll: error=%lu",
                    GetLastError());
+            ReleaseSRWLockExclusive(&g_batMeterBackendLock);
             return false;
         }
-        g_batMeterModule.store(module, std::memory_order_release);
     }
 
     void* update = reinterpret_cast<void*>(
@@ -4767,9 +5303,14 @@ bool EnsureBatMeterBackendLoaded() {
 
     if (!update || !query) {
         ModLog(L"BatMeter.dll is missing UpdateBatteryData/QueryBatteryData exports; refusing classic Battery backend initialization");
+        if (!g_batMeterModule.load(std::memory_order_relaxed)) {
+            FreeLibrary(module);
+        }
+        ReleaseSRWLockExclusive(&g_batMeterBackendLock);
         return false;
     }
 
+    g_batMeterModule.store(module, std::memory_order_release);
     g_updateBatteryDataTarget.store(update, std::memory_order_release);
     g_queryBatteryDataTarget.store(query, std::memory_order_release);
     g_cleanupBatteryDataTarget.store(cleanup, std::memory_order_release);
@@ -4778,7 +5319,52 @@ bool EnsureBatMeterBackendLoaded() {
 
     ModLog(L"BatMeter backend resolved: UpdateBatteryData=%p QueryBatteryData=%p CleanupBatteryData=%p GetBatteryImmersiveIcon=%p",
            update, query, cleanup, getImmersiveIcon);
+    ReleaseSRWLockExclusive(&g_batMeterBackendLock);
     return true;
+}
+
+bool CanResetLegacyBatteryIconResourceCache() {
+    HMODULE module = g_batMeterModule.load(std::memory_order_acquire);
+    DWORD timestamp = 0;
+    DWORD sizeOfImage = 0;
+    if (!module ||
+        !GetLoadedModulePeIdentity(module, &timestamp, &sizeOfImage)) {
+        ModLog(L"Legacy Battery resource redirection rejected: couldn't inspect the loaded BatMeter PE identity");
+        return false;
+    }
+
+    StobjectPeView view{};
+    if (!GetStobjectPeView(module, &view) ||
+        !HasExpectedBatteryIconTable(view)) {
+        ModLog(L"Legacy Battery icon table not found in BatMeter image 0x%08X/0x%08X; keeping native Battery artwork",
+               timestamp, sizeOfImage);
+        return false;
+    }
+    if (!GetProcAddress(module, "BatMeterIconThemeReset")) {
+        ModLog(L"BatMeterIconThemeReset export isn't available; Battery resource redirection disabled");
+        return false;
+    }
+    return true;
+}
+
+void CleanupBatMeterBackendAndUnload() {
+    AcquireSRWLockExclusive(&g_batMeterBackendLock);
+    HMODULE module = g_batMeterModule.load(std::memory_order_acquire);
+    if (module) {
+        if (void* cleanup =
+                g_cleanupBatteryDataTarget.load(std::memory_order_acquire)) {
+            using CleanupBatteryData_t = void(WINAPI*)();
+            reinterpret_cast<CleanupBatteryData_t>(cleanup)();
+            ModLog(L"BatMeter backend cleaned up");
+        }
+        g_cleanupBatteryDataTarget.store(nullptr, std::memory_order_release);
+        g_updateBatteryDataTarget.store(nullptr, std::memory_order_release);
+        g_queryBatteryDataTarget.store(nullptr, std::memory_order_release);
+        g_getBatteryImmersiveIconTarget.store(nullptr, std::memory_order_release);
+        g_batMeterModule.store(nullptr, std::memory_order_release);
+        FreeLibrary(module);
+    }
+    ReleaseSRWLockExclusive(&g_batMeterBackendLock);
 }
 
 bool ResetLegacyBatteryIconResourceCache() {
@@ -4836,8 +5422,10 @@ bool PrepareLegacyBatteryResourceTheme() {
     g_legacyBatteryThemeReady.store(false, std::memory_order_release);
     if (!LoadLegacyBatteryResourceDll() ||
         !EnsureBatMeterBackendLoaded() ||
+        !CanResetLegacyBatteryIconResourceCache() ||
         !EnsureLegacyBatteryResourceRedirectHook() ||
         !ResetLegacyBatteryIconResourceCache()) {
+        RemoveLegacyBatteryResourceRedirectHook();
         ReleaseLegacyBatteryResourceDll();
         return false;
     }
@@ -5795,7 +6383,7 @@ bool ResolveClassicClockAbiBySymbols(
     ModLog(L"Classic Clock: resolving CTrayClock ShowFlyout/HideFlyout from symbols");
 
     WH_FIND_SYMBOL findData{};
-    HANDLE search = Wh_FindFirstSymbol(module, nullptr, &findData);
+    HANDLE search = GuardedWhFindFirstSymbol(module, nullptr, &findData);
     if (!search) {
         ModLog(L"Classic Clock: Wh_FindFirstSymbol failed for timedate.cpl; failing closed");
         return false;
@@ -5805,7 +6393,7 @@ bool ResolveClassicClockAbiBySymbols(
         HANDLE handle;
         ~SearchGuard() {
             if (handle) {
-                Wh_FindCloseSymbol(handle);
+                GuardedWhFindCloseSymbol(handle);
             }
         }
     } guard{search};
@@ -5832,7 +6420,7 @@ bool ResolveClassicClockAbiBySymbols(
                 hideTargets.push_back(findData.address);
             }
         }
-    } while (Wh_FindNextSymbol(search, &findData));
+    } while (GuardedWhFindNextSymbol(search, &findData));
 
     if (showTargets.size() != 1 || hideTargets.size() != 1) {
         ModLog(L"Classic Clock: symbol resolver ambiguous/missing ShowFlyout=%u raw/%u distinct HideFlyout=%u raw/%u distinct; failing closed",
@@ -6552,7 +7140,7 @@ bool EnsureLaunchPowerCplHookInstalled() {
         return true;
     }
 
-    if (!Wh_SetFunctionHook(
+    if (!GuardedWhSetFunctionHook(
             target,
             reinterpret_cast<void*>(LaunchPowerCPL_Hook),
             reinterpret_cast<void**>(&g_launchPowerCplOriginal))) {
@@ -6562,7 +7150,7 @@ bool EnsureLaunchPowerCplHookInstalled() {
         return false;
     }
 
-    Wh_ApplyHookOperations();
+    GuardedWhApplyHookOperations();
     ModLog(L"Hooked stobject!LaunchPowerCPL -> direct powercfg.cpl host");
     return true;
 }
@@ -6701,6 +7289,7 @@ void UnregisterPrivateProcessWindowClass(
         const DWORD error = GetLastError();
         if (error != ERROR_CLASS_DOES_NOT_EXIST) {
             ModLog(L"UnregisterClass failed for %s: %lu", className, error);
+            MarkCallbackRevocationFailure(L"private window class WNDPROC");
         }
     } else {
         ModLog(L"Unregistered private window class %s", className);
@@ -6970,6 +7559,26 @@ void EnsureBatteryNotificationWatcherStarted() {
     }
 
     g_batteryNotificationThread = thread;
+}
+
+bool StopBatteryNotificationWatcher() {
+    if (g_batteryNotificationThread) {
+        if (GetThreadId(g_batteryNotificationThread) == GetCurrentThreadId() ||
+            WaitForSingleObject(g_batteryNotificationThread, INFINITE) !=
+                WAIT_OBJECT_0) {
+            MarkCallbackRevocationFailure(
+                L"Battery notification worker exit");
+            return false;
+        }
+        CloseHandle(g_batteryNotificationThread);
+        g_batteryNotificationThread = nullptr;
+    }
+
+    // The worker unregisters its class on its own thread. This catches partial
+    // startup paths where it registered the class but never created its window.
+    UnregisterPrivateProcessWindowClass(
+        kBatteryNotifyClass, BatteryNotifyWndProc);
+    return !g_callbackRevocationFailed.load(std::memory_order_acquire);
 }
 
 bool ShowClassicBatteryFlyout(FrameworkElement const& anchorElement) {
@@ -7592,6 +8201,8 @@ struct Layout {
     int firstColumn = 0;
     bool wrap = true;
     double gap = 0.0;  // between rows (buttons.rowSpacing)
+    bool hasRowAlignment = false;
+    HorizontalAlignment rowAlignment = HorizontalAlignment::Right;
     // While there is more than one row.
     bool rows = false;
     std::vector<SavedElement> elements;
@@ -7972,7 +8583,8 @@ bool Update(Layout& layout) {
     try {
         area = std::max(widest,
                         layout.grid.ActualWidth() - padding - leading);
-        alignment = Placement(layout.grid);
+        alignment = layout.hasRowAlignment ? layout.rowAlignment
+                                           : Placement(layout.grid);
     } catch (...) {
     }
     // Each row is placed in the strip as the strip is in its parent; a strip
@@ -8609,10 +9221,28 @@ void SizeTo(FrameworkElement const& element, double width, double height) {
     }
 }
 
+// XamlRoot is exposed through IUIElement10, which is absent on Windows 10
+// 1809. A direct projected XamlRoot() call can dereference a null interface
+// before C++/WinRT can throw, so query that interface with try_as first.
+winrt::Windows::UI::Xaml::XamlRoot XamlRootIfSupported(
+    UIElement const& element) {
+    if (!element) {
+        return nullptr;
+    }
+    try {
+        if (const auto element10 =
+                element.try_as<winrt::Windows::UI::Xaml::IUIElement10>()) {
+            return element10.XamlRoot();
+        }
+    } catch (...) {
+    }
+    return nullptr;
+}
+
 // The page's size: the overlay covers all of it.
 winrt::Windows::Foundation::Size AreaOf(UIElement const& element) {
     try {
-        if (auto root = element.XamlRoot()) {
+        if (auto root = XamlRootIfSupported(element)) {
             const auto size = root.Size();
             if (size.Width > 0.0f && size.Height > 0.0f) {
                 return size;
@@ -8962,16 +9592,23 @@ void Release(Mode& mode, Point point) {
 // Dragging off: the overlay closes and lets go of everything.
 void Close(Mode& mode) {
     EndDrag(mode);
-    mode.pressedEvent.revoke();
-    mode.movedEvent.revoke();
-    mode.releasedEvent.revoke();
-    mode.lostEvent.revoke();
-    mode.canceledEvent.revoke();
-    mode.rightTappedEvent.revoke();
-    mode.keyEvent.revoke();
-    mode.doneEvent.revoke();
-    mode.renderingEvent.revoke();
-    mode.tickEvent.revoke();
+    const auto revoke = [](auto& token, PCWSTR owner) {
+        try {
+            token.revoke();
+        } catch (...) {
+            MarkCallbackRevocationFailure(owner);
+        }
+    };
+    revoke(mode.pressedEvent, L"Rearrange PointerPressed");
+    revoke(mode.movedEvent, L"Rearrange PointerMoved");
+    revoke(mode.releasedEvent, L"Rearrange PointerReleased");
+    revoke(mode.lostEvent, L"Rearrange PointerCaptureLost");
+    revoke(mode.canceledEvent, L"Rearrange PointerCanceled");
+    revoke(mode.rightTappedEvent, L"Rearrange RightTapped");
+    revoke(mode.keyEvent, L"Rearrange KeyDown");
+    revoke(mode.doneEvent, L"Rearrange button Click");
+    revoke(mode.renderingEvent, L"Rearrange Rendering");
+    revoke(mode.tickEvent, L"Rearrange timer Tick");
     try {
         if (mode.timer) {
             mode.timer.Stop();
@@ -9097,10 +9734,26 @@ bool Start(Controls::UserControl const& owner, Host const& host,
         mode->done = mode->surface.FindName(L"Done").as<Controls::Button>();
         mode->popup = Controls::Primitives::Popup();
         mode->popup.Child(mode->surface);
-        try {
-            mode->popup.XamlRoot(mode->strip.grid.XamlRoot());
-        } catch (...) {
-            // Before Windows 10 1903 the window's own.
+        const auto popupElement10 =
+            mode->popup.try_as<winrt::Windows::UI::Xaml::IUIElement10>();
+        const auto stripElement10 =
+            mode->strip.grid.try_as<winrt::Windows::UI::Xaml::IUIElement10>();
+        if (popupElement10 && stripElement10) {
+            try {
+                if (const auto xamlRoot = stripElement10.XamlRoot()) {
+                    popupElement10.XamlRoot(xamlRoot);
+                }
+            } catch (const winrt::hresult_error& error) {
+                ModLog(L"Rearrange: couldn't attach Popup to the strip's XamlRoot: 0x%08X %s",
+                       static_cast<unsigned>(error.code().value),
+                       error.message().c_str());
+            } catch (...) {
+                ModLog(L"Rearrange: couldn't attach Popup to the strip's XamlRoot");
+            }
+        } else {
+            // Windows 10 1809 predates XamlRoot. Popup uses the window's own
+            // XAML root there; never invoke the projected IUIElement10 slot.
+            ModLog(L"Rearrange: IUIElement10/XamlRoot is unavailable; using the window's Popup root");
         }
 
         mode->pressedEvent = mode->surface.PointerPressed(
@@ -9446,8 +10099,16 @@ void CloseMenus(DWORD threadId) {
     }
     ReleaseSRWLockExclusive(&g_lock);
     for (const auto& menu : menus) {
-        menu->toggleEvent.revoke();
-        menu->resetEvent.revoke();
+        try {
+            menu->toggleEvent.revoke();
+        } catch (...) {
+            MarkCallbackRevocationFailure(L"Rearrange menu toggle Click");
+        }
+        try {
+            menu->resetEvent.revoke();
+        } catch (...) {
+            MarkCallbackRevocationFailure(L"Rearrange menu reset Click");
+        }
         try {
             if (menu->flyout) {
                 menu->flyout.Hide();
@@ -12270,6 +12931,7 @@ void DetachBatteryBrightnessWheelHandler(
                 UIElement::PointerWheelChangedEvent(),
                 registration->handler);
         } catch (...) {
+            MarkCallbackRevocationFailure(L"Battery wheel handler");
         }
     }
 
@@ -12381,6 +13043,7 @@ void DetachBatteryMiddleClickHandler(
                 UIElement::PointerPressedEvent(),
                 registration->handler);
         } catch (...) {
+            MarkCallbackRevocationFailure(L"Battery middle-click handler");
         }
     }
 
@@ -12841,6 +13504,7 @@ void AttachVolumeWheelHandler(
                 UIElement::PointerPressedEvent(),
                 state->middleClickHandler);
         } catch (...) {
+            MarkCallbackRevocationFailure(L"Volume middle-click handler");
         }
         state->middleClickHandler = nullptr;
         state->middleClickHandlerAttached = false;
@@ -12853,6 +13517,7 @@ void AttachVolumeWheelHandler(
                 UIElement::PointerWheelChangedEvent(),
                 state->wheelHandler);
         } catch (...) {
+            MarkCallbackRevocationFailure(L"Volume wheel handler");
         }
         state->wheelHandler = nullptr;
         state->wheelHandlerAttached = false;
@@ -13304,7 +13969,7 @@ void* ResolveOnLoadedBySymbols(HMODULE module) {
     ModLog(L"Resolving SystemProviderUserControl::_OnLoaded from Windows.UI.Logon symbols");
 
     WH_FIND_SYMBOL findData{};
-    HANDLE search = Wh_FindFirstSymbol(module, nullptr, &findData);
+    HANDLE search = GuardedWhFindFirstSymbol(module, nullptr, &findData);
     if (!search) {
         ModLog(L"Wh_FindFirstSymbol failed; symbols may be unavailable for this Windows.UI.Logon.dll");
         return nullptr;
@@ -13314,7 +13979,7 @@ void* ResolveOnLoadedBySymbols(HMODULE module) {
         HANDLE handle;
         ~SearchGuard() {
             if (handle) {
-                Wh_FindCloseSymbol(handle);
+                GuardedWhFindCloseSymbol(handle);
             }
         }
     } searchGuard{search};
@@ -13341,7 +14006,7 @@ void* ResolveOnLoadedBySymbols(HMODULE module) {
                       findData.address) == distinctTargets.end()) {
             distinctTargets.push_back(findData.address);
         }
-    } while (Wh_FindNextSymbol(search, &findData));
+    } while (GuardedWhFindNextSymbol(search, &findData));
 
     if (distinctTargets.size() != 1) {
         ModLog(L"Expected exactly one distinct _OnLoaded address, got %u raw symbol match(es) across %u distinct address(es); refusing to hook",
@@ -13621,6 +14286,45 @@ FrameworkElement FindByName(FrameworkElement root, const wchar_t* name) {
     } catch (...) {
     }
 
+    return nullptr;
+}
+
+Controls::Grid FindDirectParentGridInVisualTree(
+    FrameworkElement const& root,
+    FrameworkElement const& target,
+    int depth = 0,
+    int* remaining = nullptr) {
+    int localRemaining = 4096;
+    if (!remaining) {
+        remaining = &localRemaining;
+    }
+    if (!root || !target || depth > 64 || *remaining <= 0) {
+        return nullptr;
+    }
+    --*remaining;
+
+    try {
+        if (auto grid = root.try_as<Controls::Grid>()) {
+            const auto children = grid.Children();
+            for (uint32_t i = 0; i < children.Size(); ++i) {
+                if (children.GetAt(i) == target) {
+                    return grid;
+                }
+            }
+        }
+
+        const int count = Media::VisualTreeHelper::GetChildrenCount(root);
+        for (int i = 0; i < count && *remaining > 0; ++i) {
+            if (auto child = Media::VisualTreeHelper::GetChild(root, i)
+                                 .try_as<FrameworkElement>()) {
+                if (auto grid = FindDirectParentGridInVisualTree(
+                        child, target, depth + 1, remaining)) {
+                    return grid;
+                }
+            }
+        }
+    } catch (...) {
+    }
     return nullptr;
 }
 
@@ -14135,21 +14839,123 @@ struct NativeElementSnapshot {
     bool restoreImeVisualOffset = false;
 };
 
-struct GridPositionSnapshot {
+struct ElementPositionSnapshot {
     HorizontalAlignment alignment = HorizontalAlignment::Stretch;
-    double width = std::numeric_limits<double>::quiet_NaN();
-    double minWidth = 0.0;
-    double maxWidth = std::numeric_limits<double>::infinity();
+    Data::Binding binding{nullptr};
+    winrt::Windows::Foundation::IInspectable localValue{nullptr};
+    bool hasBinding = false;
+    bool hasLocalValue = false;
     HorizontalAlignment appliedAlignment = HorizontalAlignment::Stretch;
+    Data::Binding renderTransformBinding{nullptr};
+    winrt::Windows::Foundation::IInspectable renderTransformLocalValue{nullptr};
+    Media::Transform appliedRenderTransform{nullptr};
+    Media::TranslateTransform positionTranslation{nullptr};
+    bool hasRenderTransformBinding = false;
+    bool hasRenderTransformLocalValue = false;
+    bool renderTransformApplied = false;
+    double lastLoggedRootWidth = -1.0;
+    double lastLoggedVisualLeft = std::numeric_limits<double>::quiet_NaN();
+    double lastLoggedVisualRight = std::numeric_limits<double>::quiet_NaN();
+    double nativePageInset = std::numeric_limits<double>::quiet_NaN();
+    SystemStripPosition lastLoggedPosition = SystemStripPosition::Native;
     bool restore = false;
 };
+
+struct UserListPositionTarget {
+    void* identity = nullptr;
+    winrt::weak_ref<FrameworkElement> element;
+    ElementPositionSnapshot transform;
+};
+
+struct PageUserListPositionState {
+    DWORD xamlThreadId = 0;
+    void* rootIdentity = nullptr;
+    winrt::weak_ref<FrameworkElement> root;
+    std::vector<UserListPositionTarget> targets;
+    double appliedPageShiftY = 0.0;
+    double lastLoggedShiftY = std::numeric_limits<double>::quiet_NaN();
+};
+
+SRWLOCK g_pageUserListPositionLock = SRWLOCK_INIT;
+[[clang::no_destroy]] std::vector<std::shared_ptr<PageUserListPositionState>>
+    g_pageUserListPositionStates;
+
+void RestoreElementPositionTransform(
+    FrameworkElement const& element,
+    ElementPositionSnapshot& snapshot,
+    PCWSTR description) {
+    if (!element || !snapshot.renderTransformApplied) {
+        return;
+    }
+    try {
+        if (element.RenderTransform() == snapshot.appliedRenderTransform) {
+            const auto property = UIElement::RenderTransformProperty();
+            if (snapshot.hasRenderTransformBinding &&
+                snapshot.renderTransformBinding) {
+                element.SetBinding(property, snapshot.renderTransformBinding);
+            } else if (snapshot.hasRenderTransformLocalValue) {
+                element.SetValue(property,
+                                 snapshot.renderTransformLocalValue);
+            } else {
+                element.ClearValue(property);
+            }
+        }
+    } catch (...) {
+        ModLog(L"Hot-unload: couldn't restore the native %s transform",
+               description ? description : L"XAML element");
+    }
+    snapshot.renderTransformApplied = false;
+    snapshot.positionTranslation = nullptr;
+    snapshot.appliedRenderTransform = nullptr;
+}
+
+void RestoreSystemProviderPosition(
+    Controls::UserControl const& owner,
+    ElementPositionSnapshot& snapshot) {
+    if (!owner || !snapshot.restore) {
+        return;
+    }
+
+    const auto property = FrameworkElement::HorizontalAlignmentProperty();
+    if (owner.HorizontalAlignment() == snapshot.appliedAlignment) {
+        if (snapshot.hasBinding && snapshot.binding) {
+            owner.SetBinding(property, snapshot.binding);
+        } else if (snapshot.hasLocalValue) {
+            owner.SetValue(property, snapshot.localValue);
+        } else {
+            owner.ClearValue(property);
+        }
+    }
+
+    if (snapshot.renderTransformApplied) {
+        try {
+            if (owner.RenderTransform() == snapshot.appliedRenderTransform) {
+                const auto renderProperty = UIElement::RenderTransformProperty();
+                if (snapshot.hasRenderTransformBinding &&
+                    snapshot.renderTransformBinding) {
+                    owner.SetBinding(renderProperty,
+                                     snapshot.renderTransformBinding);
+                } else if (snapshot.hasRenderTransformLocalValue) {
+                    owner.SetValue(renderProperty,
+                                   snapshot.renderTransformLocalValue);
+                } else {
+                    owner.ClearValue(renderProperty);
+                }
+            }
+        } catch (...) {
+            ModLog(L"Hot-unload: couldn't restore the native SystemProvider transform");
+        }
+        snapshot.renderTransformApplied = false;
+    }
+    snapshot.restore = false;
+}
 
 struct InjectionSession {
     winrt::weak_ref<Controls::UserControl> owner;
     winrt::weak_ref<Controls::Grid> grid;
     DWORD xamlThreadId = 0;
     void* ownerIdentity = nullptr;
-    GridPositionSnapshot stripPosition;
+    ElementPositionSnapshot stripPosition;
     uint32_t originalColumnCount = 0;
     std::vector<ColumnSizingSnapshot> originalColumns;
     std::vector<NativeElementSnapshot> nativeElements;
@@ -14202,6 +15008,740 @@ struct InjectionSession {
     std::atomic<bool> active{true};
     std::atomic<bool> cleaning{false};
 };
+
+bool IsSavedSystemProviderAlignmentCurrent(
+    Controls::UserControl const& owner,
+    ElementPositionSnapshot const& snapshot) {
+    if (!owner) {
+        return false;
+    }
+    try {
+        const auto property = FrameworkElement::HorizontalAlignmentProperty();
+        const auto expression = owner.GetBindingExpression(property);
+        if (snapshot.hasBinding && snapshot.binding) {
+            return expression &&
+                   expression.ParentBinding() == snapshot.binding;
+        }
+        if (expression) {
+            return false;
+        }
+        const auto localValue = owner.ReadLocalValue(property);
+        if (snapshot.hasLocalValue) {
+            return localValue == snapshot.localValue;
+        }
+        return localValue == DependencyProperty::UnsetValue();
+    } catch (...) {
+    }
+    return false;
+}
+
+bool EnsureSystemProviderPositionTransform(
+    FrameworkElement const& owner,
+    ElementPositionSnapshot& snapshot) {
+    if (!owner) {
+        return false;
+    }
+    if (snapshot.renderTransformApplied) {
+        return static_cast<bool>(snapshot.positionTranslation);
+    }
+
+    const auto property = UIElement::RenderTransformProperty();
+    try {
+        const auto expression = owner.GetBindingExpression(property);
+        if (expression) {
+            const auto binding = expression.ParentBinding();
+            if (binding) {
+                snapshot.renderTransformBinding = binding;
+                snapshot.hasRenderTransformBinding = true;
+            }
+        }
+    } catch (...) {
+    }
+    if (!snapshot.hasRenderTransformBinding) {
+        try {
+            const auto localValue = owner.ReadLocalValue(property);
+            if (localValue != DependencyProperty::UnsetValue()) {
+                snapshot.renderTransformLocalValue = localValue;
+                snapshot.hasRenderTransformLocalValue = true;
+            }
+        } catch (...) {
+        }
+    }
+
+    try {
+        const auto existing = owner.RenderTransform();
+        snapshot.positionTranslation = Media::TranslateTransform();
+        if (existing) {
+            Media::TransformGroup group;
+            group.Children().Append(existing);
+            group.Children().Append(snapshot.positionTranslation);
+            snapshot.appliedRenderTransform = group;
+        } else {
+            snapshot.appliedRenderTransform = snapshot.positionTranslation;
+        }
+        owner.RenderTransform(snapshot.appliedRenderTransform);
+        snapshot.renderTransformApplied = true;
+        return true;
+    } catch (const winrt::hresult_error& e) {
+        ModLog(L"System strip screen positioning couldn't install a transform: 0x%08X %s",
+               static_cast<unsigned>(e.code().value), e.message().c_str());
+    } catch (...) {
+        ModLog(L"System strip screen positioning couldn't install a transform");
+    }
+    snapshot.positionTranslation = nullptr;
+    snapshot.appliedRenderTransform = nullptr;
+    return false;
+}
+
+void CollectPositionElementsByClass(
+    DependencyObject const& root,
+    PCWSTR className,
+    int depth,
+    int& budget,
+    std::vector<FrameworkElement>* result) {
+    if (!root || !className || !result || depth > 64 || budget <= 0) {
+        return;
+    }
+    --budget;
+    try {
+        if (const auto element = root.try_as<FrameworkElement>();
+            element && winrt::get_class_name(element) == className) {
+            result->push_back(element);
+        }
+        const int count = Media::VisualTreeHelper::GetChildrenCount(root);
+        for (int i = 0; i < count && budget > 0; ++i) {
+            CollectPositionElementsByClass(
+                Media::VisualTreeHelper::GetChild(root, i),
+                className, depth + 1, budget, result);
+        }
+    } catch (...) {
+    }
+}
+
+bool IsPositionElementVisibleInTree(
+    FrameworkElement const& element,
+    FrameworkElement const& root) {
+    if (!element || !root) {
+        return false;
+    }
+    try {
+        for (DependencyObject current = element; current;
+             current = Media::VisualTreeHelper::GetParent(current)) {
+            if (const auto ui = current.try_as<UIElement>();
+                ui && ui.Visibility() != Visibility::Visible) {
+                return false;
+            }
+            if (current == root) {
+                return true;
+            }
+        }
+    } catch (...) {
+    }
+    return false;
+}
+
+bool IsVisualAncestorOf(
+    DependencyObject const& possibleAncestor,
+    DependencyObject const& element) {
+    if (!possibleAncestor || !element) {
+        return false;
+    }
+    try {
+        for (DependencyObject current = element; current;
+             current = Media::VisualTreeHelper::GetParent(current)) {
+            if (current == possibleAncestor) {
+                return true;
+            }
+        }
+    } catch (...) {
+    }
+    return false;
+}
+
+bool GetPositionElementBounds(
+    FrameworkElement const& element,
+    FrameworkElement const& root,
+    winrt::Windows::Foundation::Rect* bounds) {
+    if (!element || !root || !bounds) {
+        return false;
+    }
+    try {
+        const double width = element.ActualWidth();
+        const double height = element.ActualHeight();
+        if (!(width > 0.0) || !(height > 0.0)) {
+            return false;
+        }
+        *bounds = element.TransformToVisual(root).TransformBounds(
+            winrt::Windows::Foundation::Rect{
+                0.0f, 0.0f, static_cast<float>(width),
+                static_cast<float>(height)});
+        return bounds->Width > 0.0f && bounds->Height > 0.0f;
+    } catch (...) {
+    }
+    return false;
+}
+
+bool MeasurePositionTranslationBasis(
+    FrameworkElement const& element,
+    FrameworkElement const& root,
+    Media::TranslateTransform const& translation,
+    double* xAxisX,
+    double* xAxisY,
+    double* yAxisX,
+    double* yAxisY) {
+    if (!element || !root || !translation || !xAxisX || !xAxisY ||
+        !yAxisX || !yAxisY) {
+        return false;
+    }
+
+    constexpr double kProbe = 4.0;
+    const double originalX = translation.X();
+    const double originalY = translation.Y();
+    try {
+        const auto origin =
+            element.TransformToVisual(root).TransformPoint({0, 0});
+        translation.X(originalX + kProbe);
+        const auto xProbe =
+            element.TransformToVisual(root).TransformPoint({0, 0});
+        translation.X(originalX);
+        translation.Y(originalY + kProbe);
+        const auto yProbe =
+            element.TransformToVisual(root).TransformPoint({0, 0});
+        translation.Y(originalY);
+        *xAxisX =
+            (static_cast<double>(xProbe.X) - origin.X) / kProbe;
+        *xAxisY =
+            (static_cast<double>(xProbe.Y) - origin.Y) / kProbe;
+        *yAxisX =
+            (static_cast<double>(yProbe.X) - origin.X) / kProbe;
+        *yAxisY =
+            (static_cast<double>(yProbe.Y) - origin.Y) / kProbe;
+        return std::isfinite(*xAxisX) && std::isfinite(*xAxisY) &&
+               std::isfinite(*yAxisX) && std::isfinite(*yAxisY);
+    } catch (...) {
+        try {
+            translation.X(originalX);
+            translation.Y(originalY);
+        } catch (...) {
+        }
+    }
+    return false;
+}
+
+std::shared_ptr<PageUserListPositionState> FindPageUserListPositionState(
+    FrameworkElement const& root,
+    bool create) {
+    if (!root) {
+        return nullptr;
+    }
+    const auto rootIdentity =
+        reinterpret_cast<void*>(winrt::get_abi(root));
+    const DWORD threadId = GetCurrentThreadId();
+    AcquireSRWLockExclusive(&g_pageUserListPositionLock);
+    for (const auto& state : g_pageUserListPositionStates) {
+        if (state && state->rootIdentity == rootIdentity &&
+            state->xamlThreadId == threadId) {
+            ReleaseSRWLockExclusive(&g_pageUserListPositionLock);
+            return state;
+        }
+    }
+    std::shared_ptr<PageUserListPositionState> state;
+    if (create) {
+        state = std::make_shared<PageUserListPositionState>();
+        state->xamlThreadId = threadId;
+        state->rootIdentity = rootIdentity;
+        state->root = winrt::make_weak(root);
+        g_pageUserListPositionStates.push_back(state);
+    }
+    ReleaseSRWLockExclusive(&g_pageUserListPositionLock);
+    return state;
+}
+
+void RestorePageUserListPosition(FrameworkElement const& root) {
+    auto state = FindPageUserListPositionState(root, false);
+    if (!state) {
+        return;
+    }
+    AcquireSRWLockExclusive(&g_pageUserListPositionLock);
+    auto it = std::remove(g_pageUserListPositionStates.begin(),
+                          g_pageUserListPositionStates.end(), state);
+    g_pageUserListPositionStates.erase(
+        it, g_pageUserListPositionStates.end());
+    ReleaseSRWLockExclusive(&g_pageUserListPositionLock);
+
+    for (auto& target : state->targets) {
+        RestoreElementPositionTransform(target.element.get(),
+                                        target.transform,
+                                        L"user-list");
+    }
+    state->targets.clear();
+}
+
+void RestorePageUserListPositionsOnCurrentThread() {
+    std::vector<std::shared_ptr<PageUserListPositionState>> states;
+    const DWORD threadId = GetCurrentThreadId();
+    AcquireSRWLockShared(&g_pageUserListPositionLock);
+    for (const auto& state : g_pageUserListPositionStates) {
+        if (state && state->xamlThreadId == threadId) {
+            states.push_back(state);
+        }
+    }
+    ReleaseSRWLockShared(&g_pageUserListPositionLock);
+    for (const auto& state : states) {
+        if (const auto root = state->root.get()) {
+            RestorePageUserListPosition(root);
+        }
+    }
+}
+
+void UpdatePageUserListPosition(
+    FrameworkElement const& root,
+    double stripLeft,
+    double stripRight,
+    double stripTop,
+    double stripBottom) {
+    if (!root || root.ActualWidth() <= 0.0 ||
+        root.ActualHeight() <= 0.0) {
+        return;
+    }
+
+    std::vector<FrameworkElement> targets;
+    int budget = 4096;
+    CollectPositionElementsByClass(
+        root, L"LogonUX.UsersListUserControl", 0, budget, &targets);
+    std::vector<FrameworkElement> warnings;
+    CollectPositionElementsByClass(
+        root, L"LogonUX.SwitchUserWarningUserControl", 0, budget, &warnings);
+    for (const auto& warning : warnings) {
+        bool nestedInList = false;
+        for (const auto& target : targets) {
+            if (IsVisualAncestorOf(target, warning)) {
+                nestedInList = true;
+                break;
+            }
+        }
+        if (!nestedInList) {
+            targets.push_back(warning);
+        }
+    }
+    // Include row-0 Switch user buttons living in the same parent Grid as
+    // UsersListUserControl / SwitchUserWarningUserControl so they move upward
+    // together instead of colliding or drifting apart.
+    std::vector<FrameworkElement> switchButtons;
+    std::vector<void*> inspectedGrids;
+    for (const auto& element : targets) {
+        try {
+            const auto parent = Media::VisualTreeHelper::GetParent(element);
+            const auto parentGrid = parent.try_as<Controls::Grid>();
+            if (!parentGrid || parentGrid.RowDefinitions().Size() < 2) {
+                continue;
+            }
+            void* gridIdentity =
+                reinterpret_cast<void*>(winrt::get_abi(parentGrid));
+            if (std::find(inspectedGrids.begin(), inspectedGrids.end(),
+                          gridIdentity) != inspectedGrids.end()) {
+                continue;
+            }
+            inspectedGrids.push_back(gridIdentity);
+            const int childCount =
+                Media::VisualTreeHelper::GetChildrenCount(parentGrid);
+            for (int i = 0; i < childCount; ++i) {
+                const auto child =
+                    Media::VisualTreeHelper::GetChild(parentGrid, i);
+                const auto button = child.try_as<Controls::Button>();
+                if (!button || Controls::Grid::GetRow(button) != 0) {
+                    continue;
+                }
+                switchButtons.push_back(button);
+            }
+        } catch (...) {
+        }
+    }
+    for (const auto& button : switchButtons) {
+        void* identity = reinterpret_cast<void*>(winrt::get_abi(button));
+        const bool duplicate = std::any_of(
+            targets.begin(), targets.end(),
+            [&](FrameworkElement const& existing) {
+                return reinterpret_cast<void*>(winrt::get_abi(existing)) ==
+                           identity ||
+                       IsVisualAncestorOf(existing, button);
+            });
+        if (!duplicate) {
+            targets.push_back(button);
+        }
+    }
+    targets.erase(std::remove_if(
+        targets.begin(), targets.end(),
+        [&](FrameworkElement const& element) {
+            return !IsPositionElementVisibleInTree(element, root);
+        }), targets.end());
+    if (targets.empty()) {
+        RestorePageUserListPosition(root);
+        return;
+    }
+
+    std::vector<void*> desiredIdentities;
+    for (const auto& element : targets) {
+        desiredIdentities.push_back(
+            reinterpret_cast<void*>(winrt::get_abi(element)));
+    }
+    auto state = FindPageUserListPositionState(root, false);
+    if (state) {
+        const bool sameTargets =
+            state->targets.size() == desiredIdentities.size() &&
+            std::all_of(
+                state->targets.begin(), state->targets.end(),
+                [&](const UserListPositionTarget& target) {
+                    return std::find(desiredIdentities.begin(),
+                                     desiredIdentities.end(),
+                                     target.identity) !=
+                           desiredIdentities.end();
+                });
+        if (!sameTargets) {
+            RestorePageUserListPosition(root);
+            state = nullptr;
+        }
+    }
+
+    double groupLeft = std::numeric_limits<double>::infinity();
+    double groupRight = -std::numeric_limits<double>::infinity();
+    double groupTop = std::numeric_limits<double>::infinity();
+    double groupBottom = -std::numeric_limits<double>::infinity();
+    unsigned measured = 0;
+    for (const auto& element : targets) {
+        winrt::Windows::Foundation::Rect bounds{};
+        if (!GetPositionElementBounds(element, root, &bounds)) {
+            continue;
+        }
+        groupLeft = std::min(groupLeft, static_cast<double>(bounds.X));
+        groupRight = std::max(
+            groupRight, static_cast<double>(bounds.X + bounds.Width));
+        groupTop = std::min(groupTop, static_cast<double>(bounds.Y));
+        groupBottom = std::max(
+            groupBottom, static_cast<double>(bounds.Y + bounds.Height));
+        ++measured;
+    }
+    if (measured != targets.size()) {
+        RestorePageUserListPosition(root);
+        return;
+    }
+
+    const double alreadyAppliedShiftY =
+        state ? state->appliedPageShiftY : 0.0;
+    const double originalGroupTop = groupTop - alreadyAppliedShiftY;
+    const double originalGroupBottom = groupBottom - alreadyAppliedShiftY;
+    const bool horizontalOverlap =
+        groupLeft < stripRight && groupRight > stripLeft;
+    double desiredShiftY = 0.0;
+    if (!ComputeUserListSeparationShift(
+            horizontalOverlap, originalGroupTop, originalGroupBottom,
+            stripTop, stripBottom, 16.0, 16.0, &desiredShiftY)) {
+        RestorePageUserListPosition(root);
+        return;
+    }
+    if (std::fabs(desiredShiftY) < 0.25) {
+        RestorePageUserListPosition(root);
+        return;
+    }
+
+    const double deltaShiftY = desiredShiftY - alreadyAppliedShiftY;
+    if (std::fabs(deltaShiftY) < 0.25) {
+        return;
+    }
+
+    if (!state) {
+        state = FindPageUserListPositionState(root, true);
+        if (!state) {
+            return;
+        }
+        for (const auto& element : targets) {
+            UserListPositionTarget target;
+            target.identity =
+                reinterpret_cast<void*>(winrt::get_abi(element));
+            target.element = winrt::make_weak(element);
+            state->targets.push_back(std::move(target));
+        }
+    }
+
+    struct PendingPositionChange {
+        Media::TranslateTransform translation{nullptr};
+        double localX = 0.0;
+        double localY = 0.0;
+    };
+    std::vector<PendingPositionChange> pending;
+    pending.reserve(state->targets.size());
+    for (auto& target : state->targets) {
+        const auto element = target.element.get();
+        if (!element || !EnsureSystemProviderPositionTransform(
+                            element, target.transform)) {
+            RestorePageUserListPosition(root);
+            return;
+        }
+        double xAxisX = 0.0, xAxisY = 0.0;
+        double yAxisX = 0.0, yAxisY = 0.0;
+        if (!MeasurePositionTranslationBasis(
+                element, root, target.transform.positionTranslation,
+                &xAxisX, &xAxisY, &yAxisX, &yAxisY)) {
+            RestorePageUserListPosition(root);
+            return;
+        }
+        PendingPositionChange change;
+        change.translation = target.transform.positionTranslation;
+        if (!ComputeLocalTransformOffset(
+                0.0, deltaShiftY, xAxisX, xAxisY, yAxisX, yAxisY,
+                &change.localX, &change.localY)) {
+            RestorePageUserListPosition(root);
+            return;
+        }
+        pending.push_back(std::move(change));
+    }
+
+    try {
+        for (auto& change : pending) {
+            change.translation.X(change.translation.X() + change.localX);
+            change.translation.Y(change.translation.Y() + change.localY);
+        }
+    } catch (...) {
+        RestorePageUserListPosition(root);
+        ModLog(L"User list overlap correction couldn't apply its measured transform");
+        return;
+    }
+    state->appliedPageShiftY = desiredShiftY;
+    if (!std::isfinite(state->lastLoggedShiftY) ||
+        std::fabs(state->lastLoggedShiftY - desiredShiftY) >= 0.5) {
+        ModLog(L"User list moved above the system button strip: bounds=(%.1f,%.1f..%.1f,%.1f) strip=(%.1f,%.1f..%.1f,%.1f) shiftY=%.1f targets=%u",
+               groupLeft, originalGroupTop, groupRight, originalGroupBottom,
+               stripLeft, stripTop, stripRight, stripBottom, desiredShiftY,
+               static_cast<unsigned>(state->targets.size()));
+        state->lastLoggedShiftY = desiredShiftY;
+    }
+}
+bool UpdateSystemProviderScreenPosition(
+    std::shared_ptr<InjectionSession> const& session) {
+    if (!session || !session->stripPosition.restore ||
+        g_unloading.load(std::memory_order_acquire)) {
+        return false;
+    }
+
+    const auto position =
+        g_systemStripPosition.load(std::memory_order_relaxed);
+    const auto owner = session->owner.get();
+    if (position == SystemStripPosition::Native) {
+        if (owner && session->stripPosition.restore) {
+            try {
+                if (owner.HorizontalAlignment() ==
+                    session->stripPosition.appliedAlignment) {
+                    const auto property =
+                        FrameworkElement::HorizontalAlignmentProperty();
+                    if (session->stripPosition.hasBinding &&
+                        session->stripPosition.binding) {
+                        owner.SetBinding(property,
+                                         session->stripPosition.binding);
+                    } else if (session->stripPosition.hasLocalValue) {
+                        owner.SetValue(property,
+                                       session->stripPosition.localValue);
+                    } else {
+                        owner.ClearValue(property);
+                    }
+                }
+                if (session->stripPosition.positionTranslation) {
+                    session->stripPosition.positionTranslation.X(0.0);
+                    session->stripPosition.positionTranslation.Y(0.0);
+                }
+                const auto window = Window::Current();
+                const auto root = window
+                    ? window.Content().try_as<FrameworkElement>()
+                    : FrameworkElement{nullptr};
+                if (root) {
+                    RestorePageUserListPosition(root);
+                }
+            } catch (...) {
+                ModLog(L"System strip default position couldn't restore the native layout");
+            }
+        }
+        return false;
+    }
+
+    if (!owner ||
+        !LockScreen::IsSystemProviderVisibleInPageBranch(owner, false)) {
+        return false;
+    }
+    if (owner.HorizontalAlignment() != HorizontalAlignment::Left) {
+        if (!IsSavedSystemProviderAlignmentCurrent(
+                owner, session->stripPosition)) {
+            return false;
+        }
+        owner.HorizontalAlignment(HorizontalAlignment::Left);
+        session->stripPosition.appliedAlignment =
+            HorizontalAlignment::Left;
+    }
+    if (!EnsureSystemProviderPositionTransform(
+            owner, session->stripPosition)) {
+        return false;
+    }
+
+    try {
+        const auto window = Window::Current();
+        const auto root = window
+            ? window.Content().try_as<FrameworkElement>()
+            : FrameworkElement{nullptr};
+        if (!root || root.ActualWidth() <= 0.0 ||
+            root.ActualHeight() <= 0.0) {
+            return false;
+        }
+
+        // Measure how this particular XAML subtree maps local translation
+        // units into page coordinates. Custom Scale and LogonUX's nested
+        // transforms make assuming 1 local DIP == 1 page DIP incorrect.
+        constexpr double kTransformProbe = 4.0;
+        const auto translation = session->stripPosition.positionTranslation;
+        const double originalX = translation.X();
+        const double originalY = translation.Y();
+        const auto origin = owner.TransformToVisual(root).TransformPoint({0, 0});
+        translation.X(originalX + kTransformProbe);
+        const auto xProbe =
+            owner.TransformToVisual(root).TransformPoint({0, 0});
+        translation.X(originalX);
+        translation.Y(originalY + kTransformProbe);
+        const auto yProbe =
+            owner.TransformToVisual(root).TransformPoint({0, 0});
+        translation.Y(originalY);
+        const double xAxisX =
+            (static_cast<double>(xProbe.X) - origin.X) / kTransformProbe;
+        const double xAxisY =
+            (static_cast<double>(xProbe.Y) - origin.Y) / kTransformProbe;
+        const double yAxisX =
+            (static_cast<double>(yProbe.X) - origin.X) / kTransformProbe;
+        const double yAxisY =
+            (static_cast<double>(yProbe.Y) - origin.Y) / kTransformProbe;
+        const double horizontalScale = std::hypot(xAxisX, xAxisY);
+        if (!(horizontalScale > 0.0001) ||
+            !std::isfinite(horizontalScale)) {
+            ModLog(L"System strip alignment has a degenerate XAML transform basis (x=(%.4f,%.4f) y=(%.4f,%.4f))",
+                   xAxisX, xAxisY, yAxisX, yAxisY);
+            return false;
+        }
+
+        double visualLeft = std::numeric_limits<double>::infinity();
+        double visualRight = -std::numeric_limits<double>::infinity();
+        double visualTop = std::numeric_limits<double>::infinity();
+        double visualBottom = -std::numeric_limits<double>::infinity();
+        unsigned measuredElements = 0;
+        auto includeBounds = [&](FrameworkElement const& element) {
+            try {
+                if (!element ||
+                    !IsPositionElementVisibleInTree(element, root)) {
+                    return;
+                }
+                const double width = element.ActualWidth();
+                const double height = element.ActualHeight();
+                if (!(width > 0.0) || !(height > 0.0)) {
+                    return;
+                }
+                const auto bounds = element.TransformToVisual(root).TransformBounds(
+                    winrt::Windows::Foundation::Rect{
+                        0.0f, 0.0f, static_cast<float>(width),
+                        static_cast<float>(height)});
+                if (!(bounds.Width > 0.0f)) {
+                    return;
+                }
+                visualLeft = std::min(visualLeft,
+                                      static_cast<double>(bounds.X));
+                visualRight = std::max(
+                    visualRight,
+                    static_cast<double>(bounds.X + bounds.Width));
+                visualTop = std::min(visualTop,
+                                     static_cast<double>(bounds.Y));
+                visualBottom = std::max(
+                    visualBottom,
+                    static_cast<double>(bounds.Y + bounds.Height));
+                ++measuredElements;
+            } catch (...) {
+            }
+        };
+
+        for (const auto& native : session->nativeElements) {
+            includeBounds(native.element.get());
+        }
+        includeBounds(session->batteryButton);
+        includeBounds(session->volumeButton);
+        includeBounds(session->clockButton);
+        includeBounds(session->backButton);
+        if (measuredElements == 0 || !std::isfinite(visualLeft) ||
+            !std::isfinite(visualRight) || visualRight <= visualLeft ||
+            !std::isfinite(visualTop) || !std::isfinite(visualBottom) ||
+            visualBottom <= visualTop) {
+            return false;
+        }
+
+        const auto margin = owner.Margin();
+        const double fallbackInset =
+            std::max(margin.Left, margin.Right) * horizontalScale;
+        const double nativeInset =
+            std::isfinite(session->stripPosition.nativePageInset)
+                ? session->stripPosition.nativePageInset
+                : fallbackInset;
+        double screenOffset = 0.0;
+        if (!ComputeSystemStripScreenOffset(
+                position, root.ActualWidth(), visualLeft, visualRight,
+                nativeInset, nativeInset, &screenOffset)) {
+            return false;
+        }
+
+        double localOffsetX = 0.0;
+        double localOffsetY = 0.0;
+        if (!ComputeLocalTransformOffset(
+                screenOffset, 0.0, xAxisX, xAxisY, yAxisX, yAxisY,
+                &localOffsetX, &localOffsetY)) {
+            ModLog(L"System strip alignment couldn't invert its XAML transform basis (x=(%.4f,%.4f) y=(%.4f,%.4f))",
+                   xAxisX, xAxisY, yAxisX, yAxisY);
+            return false;
+        }
+
+        const double nextTranslationX = originalX + localOffsetX;
+        const double nextTranslationY = originalY + localOffsetY;
+        if (std::fabs(localOffsetX) >= 0.25 ||
+            std::fabs(localOffsetY) >= 0.25) {
+            translation.X(nextTranslationX);
+            translation.Y(nextTranslationY);
+        }
+
+        const double targetVisualLeft = visualLeft + screenOffset;
+        const double targetVisualRight = visualRight + screenOffset;
+        UpdatePageUserListPosition(root, targetVisualLeft,
+                                   targetVisualRight,
+                                   visualTop, visualBottom);
+
+        const bool logChanged =
+            session->stripPosition.lastLoggedPosition != position ||
+            std::fabs(session->stripPosition.lastLoggedRootWidth -
+                      root.ActualWidth()) >= 0.5 ||
+            std::fabs(session->stripPosition.lastLoggedVisualLeft -
+                      visualLeft) >= 0.5 ||
+            std::fabs(session->stripPosition.lastLoggedVisualRight -
+                      visualRight) >= 0.5;
+        if (logChanged) {
+            ModLog(L"System strip aligned to full XAML page: position=%s root=%.1fx%.1f strip=(%.1f..%.1f,%.1f..%.1f) targetInset=%.1f screenOffset=%.1f localOffset=(%.1f,%.1f) appliedTranslation=(%.1f,%.1f) basisX=(%.3f,%.3f) basisY=(%.3f,%.3f) elements=%u",
+                   SystemStripPositionName(position), root.ActualWidth(),
+                   root.ActualHeight(), visualLeft, visualRight,
+                   visualTop, visualBottom, nativeInset, screenOffset,
+                   localOffsetX, localOffsetY, nextTranslationX,
+                   nextTranslationY, xAxisX, xAxisY, yAxisX, yAxisY,
+                   measuredElements);
+            session->stripPosition.lastLoggedPosition = position;
+            session->stripPosition.lastLoggedRootWidth = root.ActualWidth();
+            session->stripPosition.lastLoggedVisualLeft = visualLeft;
+            session->stripPosition.lastLoggedVisualRight = visualRight;
+        }
+        return true;
+    } catch (const winrt::hresult_error& e) {
+        ModLog(L"System strip page alignment couldn't measure XAML geometry: 0x%08X %s",
+               static_cast<unsigned>(e.code().value), e.message().c_str());
+    } catch (...) {
+        ModLog(L"System strip page alignment couldn't measure XAML geometry");
+    }
+    return false;
+}
 
 SRWLOCK g_injectionSessionsLock = SRWLOCK_INIT;
 [[clang::no_destroy]] std::vector<std::shared_ptr<InjectionSession>>
@@ -15407,6 +16947,7 @@ void DetachLayoutRetryRegistration(
             try {
                 control.LayoutUpdated(registration->layoutToken);
             } catch (...) {
+                MarkCallbackRevocationFailure(L"Power Options LayoutUpdated");
             }
             registration->layoutAttached = false;
         }
@@ -15414,6 +16955,7 @@ void DetachLayoutRetryRegistration(
             try {
                 control.Unloaded(registration->unloadedToken);
             } catch (...) {
+                MarkCallbackRevocationFailure(L"Power Options Unloaded");
             }
             registration->unloadedAttached = false;
         }
@@ -15503,7 +17045,12 @@ void AttachLayoutRetry(Controls::UserControl const& userControl) {
 
                     auto powerButton = FindByName(root, L"PowerOptions")
                                            .try_as<Controls::Button>();
-                    if (!powerButton || powerButton.ActualWidth() <= 0.0 ||
+                    if ((g_showButtonsOnChangePassword.load(
+                             std::memory_order_relaxed) &&
+                         LockScreen::IsChangePasswordScenario(control) &&
+                         !LockScreen::IsSystemProviderVisibleInPageBranch(
+                             control)) ||
+                        !powerButton || powerButton.ActualWidth() <= 0.0 ||
                         powerButton.ActualHeight() <= 0.0 ||
                         !FindFirstTextBlock(powerButton)) {
                         return;
@@ -15588,6 +17135,7 @@ void CleanupInjectionSession(
             try {
                 owner.LayoutUpdated(session->diagnosticsLayoutToken);
             } catch (...) {
+                MarkCallbackRevocationFailure(L"button strip diagnostics LayoutUpdated");
             }
             session->diagnosticsLayoutAttached = false;
         }
@@ -15595,6 +17143,7 @@ void CleanupInjectionSession(
             try {
                 owner.Unloaded(session->ownerUnloadedToken);
             } catch (...) {
+                MarkCallbackRevocationFailure(L"button strip owner Unloaded");
             }
             session->ownerUnloadedAttached = false;
         } else if (fromOwnerUnload) {
@@ -15604,6 +17153,7 @@ void CleanupInjectionSession(
             try {
                 owner.Loaded(session->ownerLoadedToken);
             } catch (...) {
+                MarkCallbackRevocationFailure(L"button strip owner Loaded");
             }
             session->ownerLoadedAttached = false;
         }
@@ -15613,6 +17163,7 @@ void CleanupInjectionSession(
         try {
             grid.LayoutUpdated(session->rowsLayoutToken);
         } catch (...) {
+            MarkCallbackRevocationFailure(L"button strip rows LayoutUpdated");
         }
         session->rowsLayoutAttached = false;
     }
@@ -15624,6 +17175,7 @@ void CleanupInjectionSession(
                 grid.ContextRequested(session->contextToken);
             }
         } catch (...) {
+            MarkCallbackRevocationFailure(L"button strip context request");
         }
         session->contextAttached = false;
     }
@@ -15642,6 +17194,7 @@ void CleanupInjectionSession(
                                    session->releaseHandler);
             }
         } catch (...) {
+            MarkCallbackRevocationFailure(L"button strip pointer routed handlers");
         }
     }
     session->pressHandler = nullptr;
@@ -15665,6 +17218,7 @@ void CleanupInjectionSession(
             }
             session->clockTimer.Stop();
         } catch (...) {
+            MarkCallbackRevocationFailure(L"Clock DispatcherTimer Tick");
         }
         session->clockTickAttached = false;
         session->clockTimer = nullptr;
@@ -15674,6 +17228,7 @@ void CleanupInjectionSession(
         try {
             session->batteryButton.Click(session->batteryClickToken);
         } catch (...) {
+            MarkCallbackRevocationFailure(L"Battery button Click");
         }
         session->batteryClickAttached = false;
     }
@@ -15681,6 +17236,7 @@ void CleanupInjectionSession(
         try {
             session->volumeButton.Click(session->volumeClickToken);
         } catch (...) {
+            MarkCallbackRevocationFailure(L"Volume button Click");
         }
         session->volumeClickAttached = false;
     }
@@ -15688,6 +17244,7 @@ void CleanupInjectionSession(
         try {
             session->clockButton.Click(session->clockClickToken);
         } catch (...) {
+            MarkCallbackRevocationFailure(L"Clock button Click");
         }
         session->clockClickAttached = false;
     }
@@ -15709,20 +17266,14 @@ void CleanupInjectionSession(
             }
         }
 
-        if (session->stripPosition.restore) {
+        if (owner && session->stripPosition.restore) {
             try {
-                if (grid.HorizontalAlignment() ==
-                    session->stripPosition.appliedAlignment) {
-                    grid.HorizontalAlignment(
-                        session->stripPosition.alignment);
-                    grid.Width(session->stripPosition.width);
-                    grid.MinWidth(session->stripPosition.minWidth);
-                    grid.MaxWidth(session->stripPosition.maxWidth);
-                }
+                RestoreSystemProviderPosition(
+                    owner, session->stripPosition);
             } catch (...) {
-                ModLog(L"Hot-unload: couldn't restore native system strip position");
+                ModLog(L"Hot-unload: couldn't restore native SystemProvider position");
+                session->stripPosition.restore = false;
             }
-            session->stripPosition.restore = false;
         }
 
         try {
@@ -15834,6 +17385,7 @@ void CleanupInjectionSessionsOnCurrentThread(bool restoreLayout) {
             CleanupInjectionSession(session, restoreLayout, false);
         }
     }
+    RestorePageUserListPositionsOnCurrentThread();
 }
 
 void RetireInactiveInjectionSessionsOnThread(
@@ -16099,6 +17651,16 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
             return;
         }
 
+        if (g_showButtonsOnChangePassword.load(std::memory_order_relaxed) &&
+            LockScreen::IsChangePasswordScenario(userControl) &&
+            !LockScreen::IsSystemProviderVisibleInPageBranch(userControl)) {
+            ModLog(L"Change a password: SystemProvider is under a collapsed layout branch; deferring password-screen injection");
+            if (allowLayoutRetry) {
+                AttachLayoutRetry(userControl);
+            }
+            return;
+        }
+
         auto powerElement = FindByName(root, L"PowerOptions");
         auto powerButton = powerElement.try_as<Controls::Button>();
         if (!powerButton) {
@@ -16137,9 +17699,26 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         auto parent = Media::VisualTreeHelper::GetParent(powerButton);
         auto parentGrid = parent.try_as<Controls::Grid>();
         if (!parentGrid) {
-            ModLog(L"PowerOptions parent isn't a Grid; no UI change made");
-            LogTree(root);
-            return;
+            // The active SystemProvider can be moved/rebuilt as LogonUX exits
+            // Change a password back to the Ctrl+Alt+Delete page. In that
+            // transition GetParent may expose a presenter wrapper briefly;
+            // resolve the direct visual parent from the live tree before
+            // abandoning all button injection.
+            int visualBudget = 4096;
+            parentGrid = FindDirectParentGridInVisualTree(
+                root, powerButton, 0, &visualBudget);
+            if (parentGrid) {
+                ModLog(L"PowerOptions parent resolved from the live visual Grid tree after the immediate parent wasn't a Grid");
+            } else {
+                std::wstring parentClass = L"<none>";
+                if (parent) {
+                    parentClass = LogonTypes::ClassName(parent);
+                }
+                ModLog(L"PowerOptions has no direct Grid parent in its current visual tree (immediate parent=%s); no UI change made",
+                       parentClass.c_str());
+                LogTree(root);
+                return;
+            }
         }
 
         auto margin = powerButton.Margin();
@@ -16866,10 +18445,53 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
             reinterpret_cast<void*>(winrt::get_abi(userControl));
         try {
             session->stripPosition.alignment =
-                parentGrid.HorizontalAlignment();
-            session->stripPosition.width = parentGrid.Width();
-            session->stripPosition.minWidth = parentGrid.MinWidth();
-            session->stripPosition.maxWidth = parentGrid.MaxWidth();
+                userControl.HorizontalAlignment();
+        } catch (...) {
+        }
+        try {
+            const auto property =
+                FrameworkElement::HorizontalAlignmentProperty();
+            const auto expression = userControl.GetBindingExpression(property);
+            if (expression) {
+                const auto binding = expression.ParentBinding();
+                if (binding) {
+                    session->stripPosition.binding = binding;
+                    session->stripPosition.hasBinding = true;
+                }
+            }
+        } catch (...) {
+        }
+        if (!session->stripPosition.hasBinding) {
+            try {
+                const auto localValue = userControl.ReadLocalValue(
+                    FrameworkElement::HorizontalAlignmentProperty());
+                if (localValue != DependencyProperty::UnsetValue()) {
+                    session->stripPosition.localValue = localValue;
+                    session->stripPosition.hasLocalValue = true;
+                }
+            } catch (...) {
+            }
+        }
+        try {
+            const auto window = Window::Current();
+            const auto pageRoot = window
+                ? window.Content().try_as<FrameworkElement>()
+                : FrameworkElement{nullptr};
+            const double width = powerButton.ActualWidth();
+            const double height = powerButton.ActualHeight();
+            if (pageRoot && pageRoot.ActualWidth() > 0.0 &&
+                width > 0.0 && height > 0.0) {
+                const auto powerBounds =
+                    powerButton.TransformToVisual(pageRoot).TransformBounds(
+                        winrt::Windows::Foundation::Rect{
+                            0.0f, 0.0f, static_cast<float>(width),
+                            static_cast<float>(height)});
+                const double inset = pageRoot.ActualWidth() -
+                                     (powerBounds.X + powerBounds.Width);
+                if (std::isfinite(inset) && inset >= 0.0) {
+                    session->stripPosition.nativePageInset = inset;
+                }
+            }
         } catch (...) {
         }
         session->active.store(true, std::memory_order_release);
@@ -16935,39 +18557,55 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         const auto stripPosition =
             g_systemStripPosition.load(std::memory_order_relaxed);
         try {
-            HorizontalAlignment requestedAlignment =
-                session->stripPosition.alignment;
-            switch (stripPosition) {
-                case SystemStripPosition::Native:
-                    break;
-                case SystemStripPosition::Left:
-                    requestedAlignment = HorizontalAlignment::Left;
-                    break;
-                case SystemStripPosition::Center:
-                    requestedAlignment = HorizontalAlignment::Center;
-                    break;
-                case SystemStripPosition::Right:
-                    requestedAlignment = HorizontalAlignment::Right;
-                    break;
-            }
-
             if (stripPosition != SystemStripPosition::Native) {
-                parentGrid.HorizontalAlignment(requestedAlignment);
-                parentGrid.Width(std::numeric_limits<double>::quiet_NaN());
-                parentGrid.MinWidth(0.0);
-                parentGrid.MaxWidth(std::numeric_limits<double>::infinity());
-                session->stripPosition.appliedAlignment = requestedAlignment;
+                // Start from the left edge of whatever Grid cell LogonUX gave
+                // this host. The layout callback then translates the rendered
+                // buttons against the full XAML page bounds; aligning only
+                // inside this often-offset cell is not screen centering.
+                userControl.HorizontalAlignment(HorizontalAlignment::Left);
+                session->stripPosition.appliedAlignment =
+                    HorizontalAlignment::Left;
                 session->stripPosition.restore = true;
-                ModLog(L"System strip horizontal alignment set to %s",
-                       SystemStripPositionName(stripPosition));
+                double parentWidth = -1.0;
+                double slotWidth = -1.0;
+                double slotX = -1.0;
+                double hostWidth = -1.0;
+                try {
+                    hostWidth = userControl.ActualWidth();
+                    if (auto parent =
+                            Media::VisualTreeHelper::GetParent(userControl)
+                                .try_as<FrameworkElement>()) {
+                        parentWidth = parent.ActualWidth();
+                    }
+                    const auto slot =
+                        Controls::Primitives::LayoutInformation::GetLayoutSlot(
+                            userControl);
+                    slotX = slot.X;
+                    slotWidth = slot.Width;
+                } catch (...) {
+                }
+                ModLog(L"System strip positioning armed for full page: position=%s hostWidth=%.1f parentWidth=%.1f slotX=%.1f slotWidth=%.1f",
+                       SystemStripPositionName(stripPosition),
+                       hostWidth,
+                       parentWidth,
+                       slotX,
+                       slotWidth);
+                if (!EnsureSystemProviderPositionTransform(
+                        userControl, session->stripPosition)) {
+                    RestoreSystemProviderPosition(
+                        userControl, session->stripPosition);
+                    ModLog(L"System strip screen alignment unavailable; retaining the native position");
+                } else {
+                    UpdateSystemProviderScreenPosition(session);
+                }
             }
         } catch (...) {
             try {
-                parentGrid.HorizontalAlignment(
-                    session->stripPosition.alignment);
-                parentGrid.Width(session->stripPosition.width);
-                parentGrid.MinWidth(session->stripPosition.minWidth);
-                parentGrid.MaxWidth(session->stripPosition.maxWidth);
+                session->stripPosition.restore = true;
+                session->stripPosition.appliedAlignment =
+                    HorizontalAlignment::Left;
+                RestoreSystemProviderPosition(
+                    userControl, session->stripPosition);
             } catch (...) {
             }
             session->stripPosition.restore = false;
@@ -16990,6 +18628,7 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
                         return;
                     }
                     session->active.store(false, std::memory_order_release);
+                    RestorePageUserListPositionsOnCurrentThread();
                     UserStatus::OnSystemProviderUnloaded();
                     ModLog(L"SystemProvider transiently Unloaded; retaining injection session and callbacks for reload");
                 });
@@ -17041,6 +18680,7 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
                         if (retainedVisualsValid) {
                             session->active.store(
                                 true, std::memory_order_release);
+                            UpdateSystemProviderScreenPosition(session);
                             ModLog(L"SystemProvider Loaded revalidated retained injection session on XAML thread=%lu",
                                    GetCurrentThreadId());
 
@@ -17462,6 +19102,16 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
             rowsLayout->firstColumn = firstSystemColumn;
             rowsLayout->wrap = g_wrapButtons.load(std::memory_order_relaxed);
             rowsLayout->breaks = rowBreaks;
+            if (stripPosition == SystemStripPosition::Left) {
+                rowsLayout->hasRowAlignment = true;
+                rowsLayout->rowAlignment = HorizontalAlignment::Left;
+            } else if (stripPosition == SystemStripPosition::Center) {
+                rowsLayout->hasRowAlignment = true;
+                rowsLayout->rowAlignment = HorizontalAlignment::Center;
+            } else if (stripPosition == SystemStripPosition::Right) {
+                rowsLayout->hasRowAlignment = true;
+                rowsLayout->rowAlignment = HorizontalAlignment::Right;
+            }
             // Rows as far apart as Windows' buttons are: the Power button's
             // left margin (8 DIP on Windows 11, 0 on Windows 10 1809).
             const int rowSpacing =
@@ -17479,12 +19129,14 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
                 }
                 rowsLayout->groups.push_back(std::move(rowGroup));
             }
-            if (!rowBreaks.empty() || rowsLayout->wrap) {
+            if (!rowBreaks.empty() || rowsLayout->wrap ||
+                stripPosition != SystemStripPosition::Native) {
                 session->rowsLayout = rowsLayout;
                 // Weak: the layout holds the Grid, which holds this handler.
                 std::weak_ptr<StripRows::Layout> weakLayout = rowsLayout;
+                std::weak_ptr<InjectionSession> weakSession = session;
                 session->rowsLayoutToken = parentGrid.LayoutUpdated(
-                    [weakLayout](auto const&, auto const&) {
+                    [weakLayout, weakSession](auto const&, auto const&) {
                         if (g_unloading.load(std::memory_order_acquire)) {
                             return;
                         }
@@ -17506,6 +19158,9 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
                                 }
                             }
                         } catch (...) {
+                        }
+                        if (const auto session = weakSession.lock()) {
+                            UpdateSystemProviderScreenPosition(session);
                         }
                     });
                 session->rowsLayoutAttached = true;
@@ -17958,10 +19613,14 @@ bool TryHandleLateAttachRendezvous(UINT message, WPARAM wParam) {
 
 void DetachLateAttachRendezvousHooks() {
     if (HHOOK hook = g_lateAttachHook.exchange(nullptr)) {
-        UnhookWindowsHookEx(hook);
+        if (!UnhookWindowsHookEx(hook)) {
+            MarkCallbackRevocationFailure(L"late-attach GETMESSAGE hook");
+        }
     }
     if (HHOOK hook = g_lateAttachCallWndHook.exchange(nullptr)) {
-        UnhookWindowsHookEx(hook);
+        if (!UnhookWindowsHookEx(hook)) {
+            MarkCallbackRevocationFailure(L"late-attach CALLWNDPROC hook");
+        }
     }
 }
 
@@ -18197,7 +19856,10 @@ bool QueueHotCleanupFenceOnUiThread() {
         return false;
     }
 
-    g_hotCleanupFenceCountdown.store(0, std::memory_order_release);
+    // Keep a scheduling sentinel in the count while both dispatchers are
+    // probed. A fast first callback must not signal completion before the
+    // second dispatcher has had a chance to enqueue its own fence.
+    g_hotCleanupFenceCountdown.store(1, std::memory_order_release);
     auto makeFenceCallback = [fenceEvent]() {
         return [fenceEvent]() {
             if (g_hotCleanupFenceCountdown.fetch_sub(
@@ -18248,8 +19910,9 @@ bool QueueHotCleanupFenceOnUiThread() {
     } catch (...) {
     }
 
-    if (!queuedAny ||
-        g_hotCleanupFenceCountdown.load(std::memory_order_acquire) == 0) {
+    const int remaining =
+        g_hotCleanupFenceCountdown.fetch_sub(1, std::memory_order_acq_rel) - 1;
+    if (!queuedAny || remaining == 0) {
         SetEvent(fenceEvent);
         return false;
     }
@@ -18320,7 +19983,10 @@ void HotCleanupOnUiThread() {
     // after 1.2 s, and a LogonUI UI thread can be busy for longer (binding a
     // Remote Audio endpoint took 8 s); its XAML callbacks then outlived the
     // DLL and LogonUI crashed. This wait has no such limit.
-    UserStatus::CleanupCurrentXamlWindowOnUiThread();
+    if (!UserStatus::CleanupCurrentXamlWindowOnUiThread()) {
+        MarkCallbackRevocationFailure(
+            L"UserStatus XAML root cleanup");
+    }
 
     // The bridge window is thread-affine. Destroy it only from its owning
     // thread; RequestHotCleanupOnUiThread explicitly includes that thread.
@@ -18367,15 +20033,26 @@ bool TryHandleHotCleanupRendezvous(UINT message, WPARAM wParam) {
 
 void DetachHotCleanupRendezvousHooks() {
     if (HHOOK hook = g_hotCleanupHook.exchange(nullptr)) {
-        UnhookWindowsHookEx(hook);
+        if (!UnhookWindowsHookEx(hook)) {
+            MarkCallbackRevocationFailure(L"cleanup GETMESSAGE hook");
+        }
     }
     if (HHOOK hook = g_hotCleanupCallWndHook.exchange(nullptr)) {
-        UnhookWindowsHookEx(hook);
+        if (!UnhookWindowsHookEx(hook)) {
+            MarkCallbackRevocationFailure(L"cleanup CALLWNDPROC hook");
+        }
     }
 }
 
 LRESULT CALLBACK HotCleanupGetMsgProc(
         int code, WPARAM wParam, LPARAM lParam) {
+    g_hotCleanupCallbacksInFlight.fetch_add(1, std::memory_order_acq_rel);
+    struct CallbackExit {
+        ~CallbackExit() {
+            g_hotCleanupCallbacksInFlight.fetch_sub(1,
+                                                   std::memory_order_acq_rel);
+        }
+    } callbackExit;
     bool handled = false;
     if (code >= 0 && lParam) {
         const auto* message = reinterpret_cast<const MSG*>(lParam);
@@ -18392,6 +20069,13 @@ LRESULT CALLBACK HotCleanupGetMsgProc(
 
 LRESULT CALLBACK HotCleanupCallWndProc(
         int code, WPARAM wParam, LPARAM lParam) {
+    g_hotCleanupCallbacksInFlight.fetch_add(1, std::memory_order_acq_rel);
+    struct CallbackExit {
+        ~CallbackExit() {
+            g_hotCleanupCallbacksInFlight.fetch_sub(1,
+                                                   std::memory_order_acq_rel);
+        }
+    } callbackExit;
     bool handled = false;
     if (code >= 0 && lParam) {
         const auto* message =
@@ -18529,10 +20213,17 @@ bool RequestHotCleanupOnUiThread() {
     }
 
     bool allRequiredTargetsCleaned = true;
+    bool lateFenceMayStillRun = false;
     unsigned cleanedTargets = 0;
 
     for (const auto& target : targets) {
-        if (!target.threadId) continue;
+        if (!target.threadId) {
+            if (target.required) {
+                allRequiredTargetsCleaned = false;
+                ModLog(L"Hot-unload: required XAML owner has no thread ID; cleanup remains unresolved");
+            }
+            continue;
+        }
 
         ResetEvent(g_hotCleanupCompletedEvent);
         ResetEvent(g_hotCleanupFenceEvent);
@@ -18545,13 +20236,13 @@ bool RequestHotCleanupOnUiThread() {
                    target.threadId);
             HotCleanupOnUiThread();
             ++cleanedTargets;
-            // A same-thread dispatcher fence cannot execute while
-            // BeforeUninit is blocking the dispatcher. State is detached, but
-            // conservatively report incomplete confirmation for required state.
-            if (target.required) {
-                allRequiredTargetsCleaned = false;
-            }
-            continue;
+            // HotCleanupOnUiThread queues a dispatcher fence, which cannot run
+            // while this same thread is blocked in BeforeUninit. Preserve both
+            // fence events and the module instead of closing an event that the
+            // queued callback still owns.
+            lateFenceMayStillRun = true;
+            allRequiredTargetsCleaned = false;
+            break;
         }
 
         const ULONG_PTR cookie =
@@ -18632,6 +20323,41 @@ bool RequestHotCleanupOnUiThread() {
             continue;
         }
 
+        if (cleanupWait != WAIT_OBJECT_0) {
+            // The posted cleanup message or an installed thread hook may still
+            // be in flight after an optional wait expires. Stop this attempt;
+            // do not reuse its global cookie/event state for another target.
+            lateFenceMayStillRun = true;
+            allRequiredTargetsCleaned = false;
+            MarkCallbackRevocationFailure(
+                L"unconfirmed UI cleanup rendezvous");
+        } else if (fenceWait != WAIT_OBJECT_0) {
+            // The cleanup completed and queued at least one dispatcher fence,
+            // but not every fence acknowledged before its optional wait. The
+            // callback captures the global event/countdown, so keep that state
+            // alive with the module and prevent a second attempt from reusing
+            // it.
+            lateFenceMayStillRun = true;
+            allRequiredTargetsCleaned = false;
+            MarkCallbackRevocationFailure(
+                L"dispatcher cleanup fence acknowledgement");
+        }
+        if (cleanupWait != WAIT_OBJECT_0 &&
+            g_hotCleanupCallbacksInFlight.load(std::memory_order_acquire) != 0) {
+            // A rendezvous hook entered but has not reached its completion
+            // signal yet. Its cleanup can still queue a dispatcher callback.
+            lateFenceMayStillRun = true;
+            allRequiredTargetsCleaned = false;
+            MarkCallbackRevocationFailure(
+                L"in-flight UI cleanup rendezvous");
+        }
+
+        if (lateFenceMayStillRun) {
+            // The next target would reset the shared fence event/countdown.
+            // Stop this attempt and retain its state for the late callback.
+            break;
+        }
+
         if (target.required) {
             allRequiredTargetsCleaned = false;
             ModLog(L"Hot-unload: REQUIRED thread=%lu cleanup/fence confirmation failed cleanupWait=%lu fenceWait=%lu",
@@ -18645,6 +20371,11 @@ bool RequestHotCleanupOnUiThread() {
     g_hotCleanupProbeThreadId.store(0, std::memory_order_release);
     g_hotCleanupPending.store(false, std::memory_order_release);
     DetachHotCleanupRendezvousHooks();
+
+    if (lateFenceMayStillRun) {
+        ModLog(L"Hot-unload: preserving dispatcher fence events and module state for a late UI callback");
+        return false;
+    }
 
     CloseHandle(g_hotCleanupCompletedEvent);
     CloseHandle(g_hotCleanupFenceEvent);
@@ -18878,21 +20609,21 @@ std::shared_ptr<const RowLayoutPlan> LoadRowLayoutPlan() {
     std::vector<RowLineSetting> lines;
     size_t used = 0;
     for (int i = 0; i < kRowLineItemsRead; ++i) {
-        PCWSTR show = Wh_GetStringSetting(L"userListExtras.lines[%d].show", i);
+        PCWSTR show = GuardedWhGetStringSetting(L"userListExtras.lines[%d].show", i);
         PCWSTR otherwise =
-            Wh_GetStringSetting(L"userListExtras.lines[%d].otherwise", i);
+            GuardedWhGetStringSetting(L"userListExtras.lines[%d].otherwise", i);
         lines.push_back({show ? show : L"", otherwise ? otherwise : L""});
-        Wh_FreeStringSetting(show);
-        Wh_FreeStringSetting(otherwise);
+        GuardedWhFreeStringSetting(show);
+        GuardedWhFreeStringSetting(otherwise);
         if (!lines.back().show.empty() || !lines.back().otherwise.empty()) {
             used = lines.size();
         }
     }
     lines.resize(used);
-    PCWSTR order = Wh_GetStringSetting(L"userListExtras.lineOrder");
+    PCWSTR order = GuardedWhGetStringSetting(L"userListExtras.lineOrder");
     std::vector<std::wstring> notes;
     auto plan = BuildRowLayoutPlan(lines, order, &notes);
-    Wh_FreeStringSetting(order);
+    GuardedWhFreeStringSetting(order);
     for (const auto& note : notes) {
         ModLog(L"Lines in each account's row: %s", note.c_str());
     }
@@ -19485,7 +21216,9 @@ void DetachVmPropertyProbe(
                     presenter.Unloaded(registration->unloadedToken);
                 }
             }
-        } catch (...) {}
+        } catch (...) {
+            MarkCallbackRevocationFailure(L"UserStatus VM presenter Unloaded");
+        }
         try {
             if (auto notify = registration->model.get()) {
                 notify.PropertyChanged(registration->token);
@@ -19493,9 +21226,11 @@ void DetachVmPropertyProbe(
         } catch (const winrt::hresult_error& e) {
             ProbeLog(L"VM_PROPERTY_PROBE detach exception hr=0x%08X model=%p",
                 static_cast<unsigned>(e.code().value), registration->modelIdentity);
+            MarkCallbackRevocationFailure(L"UserStatus VM PropertyChanged");
         } catch (...) {
             ProbeLog(L"VM_PROPERTY_PROBE detach exception model=%p",
                 registration->modelIdentity);
+            MarkCallbackRevocationFailure(L"UserStatus VM PropertyChanged");
         }
     }
     ProbeLog(L"VM_PROPERTY_PROBE detached account=[%s] model=%p events=%u",
@@ -19698,6 +21433,8 @@ void DetachPresenterDataContextWatcher(
                     registration->token);
             }
         } catch (...) {
+            MarkCallbackRevocationFailure(
+                L"UserStatus presenter DataContextChanged");
         }
     }
 
@@ -21766,12 +23503,18 @@ std::wstring WtsQualifiedName(
 
 const WtsSessionSnapshot* FindWtsSessionForQualifiedName(
     const std::wstring& qualifiedName,
-    const std::vector<WtsSessionSnapshot>& sessions) {
+    const std::vector<WtsSessionSnapshot>& sessions,
+    bool* ambiguous = nullptr) {
+
+    if (ambiguous) {
+        *ambiguous = false;
+    }
 
     if (qualifiedName.empty()) {
         return nullptr;
     }
 
+    const WtsSessionSnapshot* match = nullptr;
     for (const auto& session : sessions) {
         const auto candidate =
             WtsQualifiedName(session);
@@ -21780,11 +23523,20 @@ const WtsSessionSnapshot* FindWtsSessionForQualifiedName(
             EqualsInsensitive(
                 candidate,
                 qualifiedName)) {
-            return &session;
+            if (match) {
+                // A qualified account name is not a session identity. Picking
+                // whichever duplicate WTS row arrived first can label another
+                // interactive session as this user's state.
+                if (ambiguous) {
+                    *ambiguous = true;
+                }
+                return nullptr;
+            }
+            match = &session;
         }
     }
 
-    return nullptr;
+    return match;
 }
 
 void LogWtsSnapshot(
@@ -22618,6 +24370,41 @@ bool EnsureOwnedUserTileVisual(
     return false;
 }
 
+std::wstring TextBlockBindingPath(
+    winrt::Windows::UI::Xaml::Controls::TextBlock const& textBlock) {
+    if (!textBlock) {
+        return {};
+    }
+
+    try {
+        const auto expression = textBlock.GetBindingExpression(
+            winrt::Windows::UI::Xaml::Controls::TextBlock::TextProperty());
+        if (!expression) {
+            return {};
+        }
+        const auto binding = expression.ParentBinding();
+        if (!binding || !binding.Path()) {
+            return {};
+        }
+        const auto path = binding.Path().Path();
+        return path.empty() ? std::wstring{} : std::wstring(path.c_str());
+    } catch (...) {
+    }
+    return {};
+}
+
+bool BindingPathNamesProperty(
+    const std::wstring& path,
+    PCWSTR propertyName) {
+    if (path.empty() || !propertyName) {
+        return false;
+    }
+    const size_t separator = path.find_last_of(L'.');
+    const std::wstring leaf = path.substr(
+        separator == std::wstring::npos ? 0 : separator + 1);
+    return _wcsicmp(leaf.c_str(), propertyName) == 0;
+}
+
 bool CollectUserTextBlocksFromContainer(
     const FrameworkElement& textGridElement,
     const std::wstring& displayName,
@@ -22640,16 +24427,39 @@ bool CollectUserTextBlocksFromContainer(
     }
 
     // First accept the Microsoft template: exactly three direct TextBlocks,
-    // with DisplayName and QualifiedName identifiable. Do NOT require the
-    // remaining secondary slot to be empty/collapsed. During lock-screen
-    // recycling LogonUX can legitimately repopulate that native slot with
-    // "Locked" before our repair runs. DisplayName + QualifiedName + exact
-    // three-direct-TextBlock shape is the fail-closed signature here.
+    // with DisplayName and QualifiedName identifiable from their native Text
+    // bindings. This keeps recycled rows identifiable while their displayed
+    // strings are still catching up, and distinguishes DisplayName from
+    // QualifiedName when both contain the same text. Do NOT require the
+    // remaining secondary slot to be empty/collapsed: LogonUX can legitimately
+    // repopulate it with "Locked" before our repair runs.
     CollectDirectTextBlocks(
         textGridElement,
         out);
 
     if (out.size() == 3) {
+        unsigned boundDisplayCount = 0;
+        unsigned boundQualifiedCount = 0;
+        for (const auto& tb : out) {
+            const std::wstring path = TextBlockBindingPath(tb);
+            boundDisplayCount +=
+                BindingPathNamesProperty(path, L"DisplayName") ? 1u : 0u;
+            boundQualifiedCount +=
+                BindingPathNamesProperty(path, L"QualifiedName") ? 1u : 0u;
+        }
+        if (boundDisplayCount == 1 && boundQualifiedCount == 1) {
+            return true;
+        }
+
+        // Some older XAML versions expose no BindingExpression on the first
+        // realization pass. Keep the value-based signature as a fallback when
+        // the identity strings differ. If they collide, wait for a later pass
+        // rather than changing an unidentifiable native slot.
+        if (displayName == qualifiedName) {
+            out.clear();
+            return false;
+        }
+
         bool haveDisplay = false;
         bool haveQualified = false;
         unsigned otherCount = 0;
@@ -22762,6 +24572,39 @@ bool IdentifyUserTextSlots(
             else if (name == kInjectedQualifiedTextName) *qualifiedSlot = tb;
         }
         return *displaySlot && *statusSlot && *qualifiedSlot;
+    }
+
+    // Prefer the native binding path over Text: a recycled row may still show
+    // the prior account's string for a layout pass, and DisplayName can equal
+    // QualifiedName for local accounts. The binding identities remain distinct.
+    unsigned boundDisplayCount = 0;
+    unsigned boundQualifiedCount = 0;
+    for (const auto& tb : textBlocks) {
+        const std::wstring path = TextBlockBindingPath(tb);
+        if (BindingPathNamesProperty(path, L"DisplayName")) {
+            *displaySlot = tb;
+            ++boundDisplayCount;
+        } else if (BindingPathNamesProperty(path, L"QualifiedName")) {
+            *qualifiedSlot = tb;
+            ++boundQualifiedCount;
+        }
+    }
+    if (boundDisplayCount == 1 && boundQualifiedCount == 1 &&
+        *displaySlot && *qualifiedSlot && *displaySlot != *qualifiedSlot) {
+        for (const auto& tb : textBlocks) {
+            if (tb != *displaySlot && tb != *qualifiedSlot) {
+                *statusSlot = tb;
+                break;
+            }
+        }
+        if (*statusSlot) {
+            return true;
+        }
+    }
+
+    if (displayName == qualifiedName) {
+        // A text-only fallback cannot distinguish these two native slots.
+        return false;
     }
 
     for (const auto& tb : textBlocks) {
@@ -23954,10 +25797,17 @@ bool TryRestoreRemoteStatusInPresenter(
         SUCCEEDED(loggedInHr) &&
         loggedIn == 1;
 
+    bool ambiguousWtsSession = false;
     const auto* session =
         FindWtsSessionForQualifiedName(
             qualifiedName,
-            sessions);
+            sessions,
+            &ambiguousWtsSession);
+    if (ambiguousWtsSession) {
+        ProbeLog(
+            L"WTS account match is ambiguous for row=\"%s\"; withholding session-specific status until one session can be identified",
+            qualifiedName.c_str());
+    }
 
     // WTS is the authoritative membership source for legacy AuthUI-style
     // status. UserViewModel.IsLoggedIn is intentionally *not* required here:
@@ -24000,12 +25850,12 @@ bool TryRestoreRemoteStatusInPresenter(
     // Re-read the live slot for this exact account/session at row-apply time.
     // This shrinks the stale-overwrite race from a whole tree-refresh window to
     // only the tiny per-row application window.
-    LiveTransientForUser liveTransient =
-        CaptureLiveTransientForQualifiedName(
+    LiveTransientForUser liveTransient;
+    if (!ambiguousWtsSession) {
+        liveTransient = CaptureLiveTransientForQualifiedName(
             qualifiedName,
-            session
-                ? session->sessionId
-                : 0xFFFFFFFF);
+            session ? session->sessionId : 0xFFFFFFFF);
+    }
 
     // WTS membership/state wins over a transient writer's potentially stale
     // last state during RDP/local disconnection. A disconnected account may
@@ -26725,6 +28575,7 @@ void DetachTransientStatusTextObserver(
                 }
             }
         } catch (...) {
+            MarkCallbackRevocationFailure(L"UserStatus TextBlock property/unloaded");
         }
     }
 
@@ -26973,6 +28824,8 @@ void DetachTransientRenderProbesOnCurrentThread() {
             try {
                 Media::CompositionTarget::Rendering(reg->renderingToken);
             } catch (...) {
+                MarkCallbackRevocationFailure(
+                    L"UserStatus CompositionTarget.Rendering");
             }
         }
     }
@@ -27092,6 +28945,8 @@ bool AttachTransientStatusTextObserver(
                     registration->propertyToken);
             }
         } catch (...) {
+            MarkCallbackRevocationFailure(
+                L"UserStatus transient status property callback rollback");
         }
         return false;
     }
@@ -27304,6 +29159,7 @@ void DetachTransientStatusRootObserver(
                     registration->layoutToken);
             }
         } catch (...) {
+            MarkCallbackRevocationFailure(L"UserStatus root LayoutUpdated");
         }
     }
 
@@ -27537,6 +29393,7 @@ void DetachInitialLayoutRetry(
                     registration->token);
             }
         } catch (...) {
+            MarkCallbackRevocationFailure(L"UserStatus initial LayoutUpdated");
         }
     }
 
@@ -28295,7 +30152,7 @@ bool CleanupCurrentXamlWindowOnUiThread() {
             Window::Current();
 
         if (!window) {
-            return false;
+            return true;
         }
 
         auto root =
@@ -28303,7 +30160,7 @@ bool CleanupCurrentXamlWindowOnUiThread() {
                 .try_as<FrameworkElement>();
 
         if (!root) {
-            return false;
+            return true;
         }
 
         RemovePendingRemoteAttemptRows(
@@ -29946,21 +31803,21 @@ DWORD WINAPI WorkerThreadProc(void*) {
 
 void LoadSettings() {
     const bool enabled =
-        Wh_GetIntSetting(L"userList.enabled") != 0;
+        GuardedWhGetIntSetting(L"userList.enabled") != 0;
 
     const bool showNativeTransientStatus =
-        Wh_GetIntSetting(
+        GuardedWhGetIntSetting(
             L"userListExtras.transientMessages") != 0;
 
     const bool showPendingRemoteAttempt =
-        Wh_GetIntSetting(
+        GuardedWhGetIntSetting(
             L"userListExtras.pendingSessions") != 0;
 
     const bool liveSessionRowUpdates =
-        Wh_GetIntSetting(
+        GuardedWhGetIntSetting(
             L"userListExtras.liveUpdates") != 0;
     const bool adaptiveRepairCoalescing =
-        Wh_GetIntSetting(
+        GuardedWhGetIntSetting(
             L"userListExtras.experiments.repairCoalescing") != 0;
     // Sharing row repairs between the list's two copies (the rowReuse
     // experiment) worked only without a row layout; since 0.8.21 every row
@@ -29968,9 +31825,9 @@ void LoadSettings() {
     const bool identityGuardedRowReuse = false;
 
     const bool nativeVmPropertyProbe =
-        Wh_GetIntSetting(L"diagnostics.vmPropertyProbe") != 0;
+        GuardedWhGetIntSetting(L"diagnostics.vmPropertyProbe") != 0;
     const bool nativeVmStateCorrelation =
-        Wh_GetIntSetting(L"diagnostics.vmStateCorrelation") != 0;
+        GuardedWhGetIntSetting(L"diagnostics.vmStateCorrelation") != 0;
     // The comparison of LogonUI's two copies of the list served the rowReuse
     // experiment only; with that gone (0.8.23), its setting went in 0.8.24
     // and the comparison stays off.
@@ -29981,22 +31838,22 @@ void LoadSettings() {
     // options, whose values Windhawk may still keep and the mod ignores.
     const bool customRowLayoutEnabled = true;
     auto rowLayoutPlan = LoadRowLayoutPlan();
-    PCWSTR customText = Wh_GetStringSetting(L"userListExtras.customText");
+    PCWSTR customText = GuardedWhGetStringSetting(L"userListExtras.customText");
     PCWSTR customAccountTexts =
-        Wh_GetStringSetting(L"userListExtras.customAccountTexts");
+        GuardedWhGetStringSetting(L"userListExtras.customAccountTexts");
     auto customRowTextSettings = ParseCustomRowTexts(customText, customAccountTexts);
-    Wh_FreeStringSetting(customText);
-    Wh_FreeStringSetting(customAccountTexts);
+    GuardedWhFreeStringSetting(customText);
+    GuardedWhFreeStringSetting(customAccountTexts);
 
     PCWSTR statusBehaviorSetting =
-        Wh_GetStringSetting(
+        GuardedWhGetStringSetting(
             L"userList.statusBehavior");
     const StatusBehavior statusBehavior =
         ParseStatusBehavior(statusBehaviorSetting);
-    Wh_FreeStringSetting(statusBehaviorSetting);
+    GuardedWhFreeStringSetting(statusBehaviorSetting);
 
     int fallbackRefreshInterval =
-        Wh_GetIntSetting(
+        GuardedWhGetIntSetting(
             L"userListExtras.experiments.refreshIntervalMs");
 
     if (fallbackRefreshInterval != 0) {
@@ -30008,11 +31865,11 @@ void LoadSettings() {
     }
 
     const bool compactUnsigned =
-        Wh_GetIntSetting(
+        GuardedWhGetIntSetting(
             L"userListExtras.compactRows") != 0;
 
     int compactHeight =
-        Wh_GetIntSetting(
+        GuardedWhGetIntSetting(
             L"userListExtras.compactRowHeight");
 
     compactHeight =
@@ -30615,6 +32472,29 @@ struct Page {
     IInspectable portraitTopHeight{nullptr};
     IInspectable portraitBottomHeight{nullptr};
 
+    // Optional bottom-right mod buttons during Change a password. Windows
+    // collapses SystemProvider for this scenario; retain its native Visibility
+    // binding so it can be restored when the scenario ends.
+    winrt::event_token changePasswordLayoutUpdated{};
+    bool changePasswordLayoutAttached = false;
+    winrt::weak_ref<Controls::UserControl> changePasswordProvider;
+    Data::Binding changePasswordVisibilityBinding{nullptr};
+    bool changePasswordVisibilityOverridden = false;
+    winrt::weak_ref<Controls::Button> changePasswordPowerButton;
+    Data::Binding changePasswordPowerVisibilityBinding{nullptr};
+    IInspectable changePasswordPowerLocalValue{nullptr};
+    bool changePasswordPowerHasBinding = false;
+    bool changePasswordPowerVisibilityOverridden = false;
+    int lastChangePasswordPowerVisibility = -1;
+    bool lastChangePasswordPowerMeasured = false;
+    ULONGLONG nextChangePasswordInject = 0;
+    ULONGLONG nextCredentialPageInject = 0;
+    int lastChangePasswordState = -1;
+    IInspectable changePasswordRootViewModel{nullptr};
+    ULONGLONG nextChangePasswordViewModelSearch = 0;
+    bool changePasswordBranchMissingLogged = false;
+    bool changePasswordBindingMissingLogged = false;
+
     Video video;
 };
 
@@ -31012,6 +32892,473 @@ FrameworkElement FindByClass(DependencyObject const& root, PCWSTR className) {
         }
     }
     return nullptr;
+}
+
+bool IsSystemProviderVisibleInPageBranch(
+        Controls::UserControl const& systemProvider,
+        bool ignoreOwnVisibility) {
+    if (!systemProvider) {
+        return false;
+    }
+    bool checkVisibility = !ignoreOwnVisibility;
+    try {
+        for (DependencyObject current = systemProvider; current;
+             current = Media::VisualTreeHelper::GetParent(current)) {
+            if (checkVisibility) {
+                if (const auto element = current.try_as<UIElement>();
+                    element && element.Visibility() != Visibility::Visible) {
+                    return false;
+                }
+            }
+            if (LogonTypes::ClassName(current) ==
+                L"LogonUX.RequestCredentialUserControl") {
+                return true;
+            }
+            checkVisibility = true;
+        }
+    } catch (...) {
+    }
+    return false;
+}
+
+Controls::UserControl FindVisibleSystemProviderRecursive(
+        DependencyObject const& root,
+        bool ignoreOwnVisibility,
+        int depth,
+        int& budget) {
+    if (!root || depth > 64 || budget <= 0) {
+        return nullptr;
+    }
+    --budget;
+    try {
+        const int count = Media::VisualTreeHelper::GetChildrenCount(root);
+        for (int i = 0; i < count && budget > 0; ++i) {
+            const auto child = Media::VisualTreeHelper::GetChild(root, i);
+            if (LogonTypes::ClassName(child) ==
+                L"LogonUX.SystemProviderUserControl") {
+                if (const auto provider = child.try_as<Controls::UserControl>();
+                    provider && IsSystemProviderVisibleInPageBranch(
+                                    provider, ignoreOwnVisibility)) {
+                    return provider;
+                }
+            }
+            if (const auto found = FindVisibleSystemProviderRecursive(
+                    child, ignoreOwnVisibility, depth + 1, budget)) {
+                return found;
+            }
+        }
+    } catch (...) {
+    }
+    return nullptr;
+}
+
+Controls::UserControl FindVisibleSystemProvider(
+        Page const& page,
+        bool ignoreOwnVisibility) {
+    if (!page.content) {
+        return nullptr;
+    }
+    int budget = 4096;
+    return FindVisibleSystemProviderRecursive(
+        page.content, ignoreOwnVisibility, 0, budget);
+}
+
+IInspectable FindChangePasswordRootViewModelRecursive(
+        DependencyObject const& current,
+        int depth,
+        int& budget) {
+    if (!current || depth > 64 || budget <= 0) {
+        return nullptr;
+    }
+    --budget;
+    try {
+        if (const auto element = current.try_as<FrameworkElement>()) {
+            const auto dataContext = element.DataContext();
+            if (dataContext && LogonTypes::ClassName(dataContext) ==
+                                   L"LogonUX.RootViewModel") {
+                return dataContext;
+            }
+        }
+        const int count = Media::VisualTreeHelper::GetChildrenCount(current);
+        for (int i = 0; i < count && budget > 0; ++i) {
+            if (const auto found = FindChangePasswordRootViewModelRecursive(
+                    Media::VisualTreeHelper::GetChild(current, i),
+                    depth + 1, budget)) {
+                return found;
+            }
+        }
+    } catch (...) {
+    }
+    return nullptr;
+}
+
+IInspectable FindChangePasswordRootViewModel(
+        Controls::UserControl const& control,
+        FrameworkElement const& content) {
+    if (control) {
+        const auto dataContext = control.DataContext();
+        if (dataContext && LogonTypes::ClassName(dataContext) ==
+                               L"LogonUX.RootViewModel") {
+            return dataContext;
+        }
+    }
+    int budget = 4096;
+    if (control) {
+        if (const auto found = FindChangePasswordRootViewModelRecursive(
+                control, 0, budget)) {
+            return found;
+        }
+    }
+    if (content && budget > 0) {
+        return FindChangePasswordRootViewModelRecursive(content, 0, budget);
+    }
+    return nullptr;
+}
+
+bool IsChangePasswordScenario(
+        Controls::UserControl const& systemProvider) {
+    if (!systemProvider) {
+        return false;
+    }
+    try {
+        const auto rootViewModel = FindChangePasswordRootViewModel(
+            systemProvider,
+            systemProvider.Content().try_as<FrameworkElement>());
+        if (!rootViewModel) {
+            return false;
+        }
+        const auto requestViewModel = LogonTypes::Read(
+            rootViewModel, L"RequestCredentialsViewModel");
+        bool changingPassword = false;
+        return requestViewModel &&
+               LogonTypes::ReadBool(requestViewModel,
+                                    L"IsChangePasswordScenario",
+                                    &changingPassword) &&
+               changingPassword;
+    } catch (...) {
+    }
+    return false;
+}
+
+void RestoreChangePasswordPowerVisibility(Page& page) {
+    if (!page.changePasswordPowerVisibilityOverridden) {
+        return;
+    }
+    try {
+        if (const auto powerButton = page.changePasswordPowerButton.get()) {
+            const auto expression = powerButton.GetBindingExpression(
+                UIElement::VisibilityProperty());
+            if (!expression &&
+                powerButton.Visibility() == Visibility::Visible) {
+                if (page.changePasswordPowerHasBinding &&
+                    page.changePasswordPowerVisibilityBinding) {
+                    powerButton.SetBinding(
+                        UIElement::VisibilityProperty(),
+                        page.changePasswordPowerVisibilityBinding);
+                } else if (page.changePasswordPowerLocalValue ==
+                           DependencyProperty::UnsetValue()) {
+                    powerButton.ClearValue(UIElement::VisibilityProperty());
+                } else if (page.changePasswordPowerLocalValue) {
+                    powerButton.SetValue(UIElement::VisibilityProperty(),
+                                         page.changePasswordPowerLocalValue);
+                }
+                ModLog(L"Buttons on Change a password: restored the native PowerOptions visibility value");
+            }
+        }
+        page.changePasswordPowerButton = nullptr;
+        page.changePasswordPowerVisibilityBinding = nullptr;
+        page.changePasswordPowerLocalValue = nullptr;
+        page.changePasswordPowerHasBinding = false;
+        page.changePasswordPowerVisibilityOverridden = false;
+        page.lastChangePasswordPowerVisibility = -1;
+        page.lastChangePasswordPowerMeasured = false;
+    } catch (...) {
+        ModLog(L"Buttons on Change a password: couldn't restore native PowerOptions visibility");
+    }
+}
+
+void EnsureChangePasswordPowerVisible(Page& page,
+                                      Controls::UserControl const& provider) {
+    try {
+        const auto root = provider.Content().try_as<FrameworkElement>();
+        const auto power = root
+            ? FindByName(root, L"PowerOptions").try_as<Controls::Button>()
+            : nullptr;
+        if (!power) {
+            if (!page.changePasswordPowerVisibilityOverridden) {
+                ModLog(L"Buttons on Change a password: active provider has no PowerOptions button to measure");
+            }
+            return;
+        }
+        if (page.changePasswordPowerVisibilityOverridden &&
+            page.changePasswordPowerButton.get() != power) {
+            RestoreChangePasswordPowerVisibility(page);
+        }
+        if (!page.changePasswordPowerVisibilityOverridden &&
+            power.Visibility() != Visibility::Visible) {
+            const auto expression = power.GetBindingExpression(
+                UIElement::VisibilityProperty());
+            page.changePasswordPowerHasBinding = expression != nullptr;
+            if (expression) {
+                page.changePasswordPowerVisibilityBinding =
+                    expression.ParentBinding();
+            } else {
+                page.changePasswordPowerLocalValue =
+                    power.ReadLocalValue(UIElement::VisibilityProperty());
+            }
+            page.changePasswordPowerButton = winrt::make_weak(power);
+            page.changePasswordPowerVisibilityOverridden = true;
+        }
+        if (power.Visibility() != Visibility::Visible) {
+            power.Visibility(Visibility::Visible);
+            ModLog(L"Buttons on Change a password: temporarily exposed native PowerOptions to realize the system strip");
+        }
+        const int visibility = static_cast<int>(power.Visibility());
+        const bool measured = power.ActualWidth() > 0.0 &&
+                              power.ActualHeight() > 0.0;
+        if (visibility != page.lastChangePasswordPowerVisibility ||
+            measured != page.lastChangePasswordPowerMeasured) {
+            ModLog(L"Buttons on Change a password: PowerOptions visibility=%d actual=%.1fx%.1f desired=%.1fx%.1f",
+                   visibility, power.ActualWidth(), power.ActualHeight(),
+                   power.DesiredSize().Width, power.DesiredSize().Height);
+            page.lastChangePasswordPowerVisibility = visibility;
+            page.lastChangePasswordPowerMeasured = measured;
+        }
+    } catch (...) {
+    }
+}
+
+void RestoreChangePasswordProviderVisibility(Page& page) {
+    if (!page.changePasswordVisibilityOverridden) {
+        RestoreChangePasswordPowerVisibility(page);
+        return;
+    }
+    try {
+        if (const auto provider = page.changePasswordProvider.get()) {
+            // Preserve another component's newer binding/value if one took
+            // ownership after the mod made the provider visible.
+            const auto current =
+                provider.GetBindingExpression(UIElement::VisibilityProperty());
+            if (!current && provider.Visibility() == Visibility::Visible &&
+                page.changePasswordVisibilityBinding) {
+                provider.SetBinding(UIElement::VisibilityProperty(),
+                                   page.changePasswordVisibilityBinding);
+                ModLog(L"Buttons: restored native SystemProvider visibility after Change a password");
+            }
+        }
+        page.changePasswordProvider = nullptr;
+        page.changePasswordVisibilityBinding = nullptr;
+        page.changePasswordVisibilityOverridden = false;
+        RestoreChangePasswordPowerVisibility(page);
+    } catch (...) {
+        ModLog(L"Buttons: couldn't restore SystemProvider visibility after Change a password");
+    }
+}
+
+void EnsureButtonsOnVisibleCredentialPage(Page& page,
+                                          PCWSTR reason) {
+    const auto provider = FindVisibleSystemProvider(page, true);
+    if (!provider) {
+        return;
+    }
+    const bool activeBranchVisible =
+        IsSystemProviderVisibleInPageBranch(provider, false);
+    if (!activeBranchVisible) {
+        return;
+    }
+
+    const auto root =
+        provider.Content().try_as<FrameworkElement>();
+    if (!root) {
+        return;
+    }
+
+    const bool needsBattery =
+        g_showBatteryButton.load(std::memory_order_relaxed) &&
+        !FindByName(root, kInjectedBatteryName);
+    const bool needsVolume =
+        g_showVolumeButton.load(std::memory_order_relaxed) &&
+        !FindByName(root, kInjectedVolumeName);
+    const bool needsClock =
+        g_showClockButton.load(std::memory_order_relaxed) &&
+        !FindByName(root, kInjectedClockName);
+    const bool needsBack =
+        g_showBackButton.load(std::memory_order_relaxed) &&
+        !FindByName(root, kInjectedBackName);
+    const bool missingConfiguredVisuals =
+        needsBattery || needsVolume || needsClock || needsBack;
+    if (!ShouldInjectCredentialPageStrip(
+            false, activeBranchVisible, missingConfiguredVisuals)) {
+        return;
+    }
+
+    const ULONGLONG now = GetTickCount64();
+    if (now < page.nextCredentialPageInject) {
+        return;
+    }
+    page.nextCredentialPageInject = now + 250;
+    ModLog(L"Buttons: rechecking the visible SystemProvider after the password flow (%s)",
+           reason ? reason : L"unspecified");
+    InjectVisual(reinterpret_cast<void*>(winrt::get_abi(provider)), true);
+}
+
+void UpdateChangePasswordProviderVisibility(
+        std::shared_ptr<Page> const& page) {
+    if (!page) {
+        return;
+    }
+    if (!g_showButtonsOnChangePassword.load(std::memory_order_relaxed)) {
+        RestoreChangePasswordProviderVisibility(*page);
+        return;
+    }
+
+    try {
+        const auto control = page->control.get();
+        if (!control) {
+            RestoreChangePasswordProviderVisibility(*page);
+            return;
+        }
+        if (auto content = control.Content().try_as<FrameworkElement>();
+            content && content != page->content) {
+            page->content = content;
+        }
+        if (!page->changePasswordRootViewModel) {
+            const ULONGLONG now = GetTickCount64();
+            if (now < page->nextChangePasswordViewModelSearch) {
+                return;
+            }
+            page->nextChangePasswordViewModelSearch = now + 250;
+            page->changePasswordRootViewModel =
+                FindChangePasswordRootViewModel(control, page->content);
+            if (!page->changePasswordRootViewModel) {
+                if (page->lastChangePasswordState != -2) {
+                    ModLog(L"Buttons on Change a password: RootViewModel not found in page XAML tree yet");
+                    page->lastChangePasswordState = -2;
+                }
+                return;
+            }
+            ModLog(L"Buttons on Change a password: found RootViewModel in page XAML tree");
+        }
+        const auto rootViewModel = page->changePasswordRootViewModel;
+        const auto requestViewModel = LogonTypes::Read(
+            rootViewModel, L"RequestCredentialsViewModel");
+        bool askingForCredentials = false;
+        bool changingPassword = false;
+        LogonTypes::ReadBool(rootViewModel, L"IsAskingForCredentials",
+                             &askingForCredentials);
+        if (!requestViewModel) {
+            if (page->lastChangePasswordState != -3) {
+                ModLog(L"Buttons on Change a password: RequestCredentialsViewModel is unavailable");
+                page->lastChangePasswordState = -3;
+            }
+            return;
+        }
+        if (!LogonTypes::ReadBool(requestViewModel,
+                                  L"IsChangePasswordScenario",
+                                  &changingPassword)) {
+            if (page->lastChangePasswordState != -4) {
+                ModLog(L"Buttons on Change a password: scenario property is unavailable on %s",
+                       LogonTypes::ClassName(requestViewModel).c_str());
+                page->lastChangePasswordState = -4;
+            }
+            return;
+        }
+        const int state = (askingForCredentials ? 1 : 0) |
+                          (changingPassword ? 2 : 0);
+        if (state != page->lastChangePasswordState) {
+            ModLog(L"Buttons on Change a password: asking=%d changePassword=%d setting=%d root=%s request=%s",
+                   askingForCredentials ? 1 : 0,
+                   changingPassword ? 1 : 0,
+                   g_showButtonsOnChangePassword.load(
+                       std::memory_order_relaxed) ? 1 : 0,
+                   LogonTypes::ClassName(rootViewModel).c_str(),
+                   LogonTypes::ClassName(requestViewModel).c_str());
+            page->lastChangePasswordState = state;
+        }
+        if (!changingPassword) {
+            RestoreChangePasswordProviderVisibility(*page);
+            EnsureButtonsOnVisibleCredentialPage(
+                *page, L"Change a password scenario ended");
+            return;
+        }
+
+        // The landscape and portrait XAML branches both contain a
+        // SystemProviderUserControl. Ignore the provider's own collapsed state
+        // while choosing the active branch; otherwise a hidden duplicate can
+        // steal the Change-password override from the visible branch.
+        const auto provider = FindVisibleSystemProvider(*page, true);
+        if (!provider) {
+            if (!page->changePasswordBranchMissingLogged) {
+                ModLog(L"Buttons on Change a password: no SystemProvider is in a visible layout branch");
+                page->changePasswordBranchMissingLogged = true;
+            }
+            RestoreChangePasswordProviderVisibility(*page);
+            return;
+        }
+        page->changePasswordBranchMissingLogged = false;
+        if (page->changePasswordProvider.get() != provider) {
+            ModLog(L"Buttons on Change a password: selected the active landscape/portrait SystemProvider");
+        }
+        if (page->changePasswordVisibilityOverridden &&
+            page->changePasswordProvider.get() != provider) {
+            RestoreChangePasswordProviderVisibility(*page);
+        }
+        if (!page->changePasswordVisibilityOverridden) {
+            const auto expression =
+                provider.GetBindingExpression(UIElement::VisibilityProperty());
+            const auto binding = expression ? expression.ParentBinding()
+                                            : nullptr;
+            if (!binding) {
+                if (!page->changePasswordBindingMissingLogged) {
+                    ModLog(L"Buttons on Change a password: active SystemProvider has no native visibility binding");
+                    page->changePasswordBindingMissingLogged = true;
+                }
+                return;
+            }
+            page->changePasswordBindingMissingLogged = false;
+            page->changePasswordProvider = winrt::make_weak(provider);
+            page->changePasswordVisibilityBinding = binding;
+            page->changePasswordVisibilityOverridden = true;
+        }
+        if (provider.Visibility() != Visibility::Visible) {
+            provider.Visibility(Visibility::Visible);
+            ModLog(L"Buttons on Change a password: made active SystemProvider visible");
+        }
+        EnsureChangePasswordPowerVisible(*page, provider);
+
+        // Landscape and portrait templates each contain their own
+        // SystemProviderUserControl. A collapsed branch can retain stale
+        // PowerOptions ActualWidth from its previous layout, so only inject
+        // into the branch whose full ancestor path is visible.
+        const auto providerRoot =
+            provider.Content().try_as<FrameworkElement>();
+        const bool alreadyInjected = providerRoot &&
+            (FindByName(providerRoot, kInjectedBatteryName) ||
+             FindByName(providerRoot, kInjectedVolumeName) ||
+             FindByName(providerRoot, kInjectedClockName) ||
+             FindByName(providerRoot, kInjectedBackName));
+        const ULONGLONG now = GetTickCount64();
+        if (!alreadyInjected && now >= page->nextChangePasswordInject &&
+            IsSystemProviderVisibleInPageBranch(provider, false)) {
+            page->nextChangePasswordInject = now + 250;
+            ModLog(L"Buttons on Change a password: ensuring bottom-right button injection into active branch");
+            InjectVisual(reinterpret_cast<void*>(winrt::get_abi(provider)),
+                         true);
+            if (!g_showPowerButton.load(std::memory_order_relaxed)) {
+                const auto updatedRoot =
+                    provider.Content().try_as<FrameworkElement>();
+                const bool injected = updatedRoot &&
+                    (FindByName(updatedRoot, kInjectedBatteryName) ||
+                     FindByName(updatedRoot, kInjectedVolumeName) ||
+                     FindByName(updatedRoot, kInjectedClockName) ||
+                     FindByName(updatedRoot, kInjectedBackName));
+                if (injected) {
+                    RestoreChangePasswordPowerVisibility(*page);
+                }
+            }
+        }
+    } catch (...) {
+    }
 }
 
 void HideElement(Page& page, UIElement const& element) {
@@ -32221,17 +34568,32 @@ void SizeLayer(Composition::ContainerVisual const& container,
         } else {
             bool placed = false;
             winrt::Windows::Foundation::Numerics::float3 at{0.0f, 0.0f, 0.0f};
-            try {
-                at = element.ActualOffset();  // Windows 10 1903 on
-                placed = true;
-            } catch (...) {
+            const auto elementUi = element.try_as<UIElement>();
+            const auto gridUi = grid.try_as<UIElement>();
+            if (elementUi && gridUi) {
+                // ActualOffset arrived in Windows 10 1903. On 1809, invoking
+                // the projected member directly can dereference a null
+                // interface after QueryInterface returns E_NOINTERFACE, before
+                // C++/WinRT can turn the failure into an exception. Probe the
+                // interface first, then retain TransformToVisual as the
+                // supported fallback for older XAML.
+                try {
+                    if (const auto elementUi10 =
+                            element.try_as<winrt::Windows::UI::Xaml::IUIElement10>()) {
+                        at = elementUi10.ActualOffset();
+                        placed = true;
+                    }
+                } catch (...) {
+                }
             }
             if (!placed) {
                 try {
-                    const auto point =
-                        element.TransformToVisual(grid).TransformPoint({0.0f, 0.0f});
-                    at = {point.X, point.Y, 0.0f};
-                    placed = true;
+                    if (elementUi && gridUi) {
+                        const auto point = elementUi.TransformToVisual(gridUi)
+                                               .TransformPoint({0.0f, 0.0f});
+                        at = {point.X, point.Y, 0.0f};
+                        placed = true;
+                    }
                 } catch (...) {
                 }
             }
@@ -32275,6 +34637,7 @@ void RemoveLayer(FrameworkElement const& element,
                 Controls::Image::SourceProperty(), sourceCallback);
         }
     } catch (...) {
+        MarkCallbackRevocationFailure(L"Lock screen image Source/SizeChanged handlers");
     }
     try {
         if (container &&
@@ -32618,12 +34981,12 @@ SRWLOCK g_pagesLock = SRWLOCK_INIT;
 
 // "windows", "instant" or "none" (Off; "off" would be a boolean in YAML).
 Transition ReadTransition(PCWSTR name) {
-    PCWSTR value = Wh_GetStringSetting(name);
+    PCWSTR value = GuardedWhGetStringSetting(name);
     const Transition transition =
         _wcsicmp(value, L"instant") == 0 ? Transition::Instant
         : _wcsicmp(value, L"none") == 0  ? Transition::Off
                                          : Transition::Windows;
-    Wh_FreeStringSetting(value);
+    GuardedWhFreeStringSetting(value);
     return transition;
 }
 
@@ -32640,42 +35003,42 @@ void LoadSettings() {
         }
     }
     g_settings.keepUserList =
-        Wh_GetIntSetting(L"lockScreen.keep.userList") != 0;
+        GuardedWhGetIntSetting(L"lockScreen.keep.userList") != 0;
     g_settings.keepButtons =
-        Wh_GetIntSetting(L"lockScreen.keep.systemButtons") != 0;
+        GuardedWhGetIntSetting(L"lockScreen.keep.systemButtons") != 0;
     g_settings.useLogonUi =
-        Wh_GetIntSetting(L"lockScreen.useLogonUi") != 0;
+        GuardedWhGetIntSetting(L"lockScreen.useLogonUi") != 0;
     g_settings.idleSeconds =
-        Wh_GetIntSetting(L"signIn.idleSeconds");
-    PCWSTR blur = Wh_GetStringSetting(L"lockScreen.blur.passwordScreen");
+        GuardedWhGetIntSetting(L"signIn.idleSeconds");
+    PCWSTR blur = GuardedWhGetStringSetting(L"lockScreen.blur.passwordScreen");
     g_settings.blur = _wcsicmp(blur, L"always") == 0  ? Blur::Always
                       : _wcsicmp(blur, L"never") == 0 ? Blur::Never
                                                       : Blur::Windows;
-    Wh_FreeStringSetting(blur);
+    GuardedWhFreeStringSetting(blur);
     g_settings.layerOnLock =
-        Wh_GetIntSetting(L"lockScreen.blur.lockScreen") != 0;
-    PCWSTR video = Wh_GetStringSetting(L"lockScreen.video.file");
+        GuardedWhGetIntSetting(L"lockScreen.blur.lockScreen") != 0;
+    PCWSTR video = GuardedWhGetStringSetting(L"lockScreen.video.file");
     std::wstring path = video ? video : L"";
-    Wh_FreeStringSetting(video);
+    GuardedWhFreeStringSetting(video);
     // A path pasted with spaces or quotes around it.
     const size_t first = path.find_first_not_of(L" \t\"");
     const size_t last = path.find_last_not_of(L" \t\"");
     path = first == std::wstring::npos ? std::wstring{}
                                        : path.substr(first, last - first + 1);
     g_settings.videoFile = ExpandEnvironmentPathOrDefault(path.c_str(), L"");
-    PCWSTR loading = Wh_GetStringSetting(L"lockScreen.video.loading");
+    PCWSTR loading = GuardedWhGetStringSetting(L"lockScreen.video.loading");
     g_settings.videoLoading =
         _wcsicmp(loading, L"picture") == 0       ? VideoLoading::Picture
         : _wcsicmp(loading, L"blackAlways") == 0 ? VideoLoading::BlackAlways
                                                  : VideoLoading::Black;
-    Wh_FreeStringSetting(loading);
+    GuardedWhFreeStringSetting(loading);
     g_settings.videoOnBattery =
-        Wh_GetIntSetting(L"lockScreen.video.onBattery") != 0;
-    PCWSTR room = Wh_GetStringSetting(L"userListExtras.portraitRoom");
+        GuardedWhGetIntSetting(L"lockScreen.video.onBattery") != 0;
+    PCWSTR room = GuardedWhGetStringSetting(L"userListExtras.portraitRoom");
     g_settings.portraitListShare = _wcsicmp(room, L"third") == 0  ? 1.0 / 3.0
                                    : _wcsicmp(room, L"half") == 0 ? 0.5
                                                                   : 0.0;
-    Wh_FreeStringSetting(room);
+    GuardedWhFreeStringSetting(room);
 }
 
 // Live wallpaper: whether the display is on and the PC runs on AC power, from
@@ -32747,7 +35110,7 @@ void StartPowerWatch() {
 }
 
 void StopPowerWatch() {
-    if (!g_powerWatched.exchange(false, std::memory_order_acq_rel)) {
+    if (!g_powerWatched.load(std::memory_order_acquire)) {
         return;
     }
     using Unregister_t = DWORD(WINAPI*)(HPOWERNOTIFY);
@@ -32755,13 +35118,24 @@ void StopPowerWatch() {
         g_powrprof
             ? GetProcAddress(g_powrprof, "PowerSettingUnregisterNotification")
             : nullptr);
+    bool allUnregistered = true;
     for (HPOWERNOTIFY* notification :
          {&g_displayNotification, &g_sourceNotification}) {
-        if (*notification && unregisterNotification) {
-            unregisterNotification(*notification);
+        if (!*notification) {
+            continue;
+        }
+        if (!unregisterNotification ||
+            unregisterNotification(*notification) != ERROR_SUCCESS) {
+            allUnregistered = false;
+            continue;
         }
         *notification = nullptr;
     }
+    if (!allUnregistered) {
+        MarkCallbackRevocationFailure(L"lock-screen power notification");
+        return;
+    }
+    g_powerWatched.store(false, std::memory_order_release);
     while (g_powerCallsInFlight.load(std::memory_order_acquire) != 0) {
         Sleep(1);
     }
@@ -32814,12 +35188,12 @@ void HookBlur(void* target) {
         ModLog(L"Lock screen: Windows' acrylic policy check wasn't found; the blur stays Windows'");
         return;
     }
-    if (!Wh_SetFunctionHook(target, reinterpret_cast<void*>(IsAcrylicDisabled_Hook),
+    if (!GuardedWhSetFunctionHook(target, reinterpret_cast<void*>(IsAcrylicDisabled_Hook),
                             reinterpret_cast<void**>(&g_isAcrylicDisabledOriginal))) {
         ModLog(L"Lock screen: couldn't hook Windows' acrylic policy check");
         return;
     }
-    Wh_ApplyHookOperations();
+    GuardedWhApplyHookOperations();
     g_blurHooked.store(true, std::memory_order_release);
     ModLog(L"Lock screen: blur behind the password screen %s, whatever the policy says",
            g_settings.blur == Blur::Always ? L"on" : L"off");
@@ -32880,7 +35254,8 @@ std::vector<DWORD> SnapshotThreads() {
 bool WantsPageHook() {
     return g_settings.transitions.Any() || g_settings.keepUserList ||
            g_settings.keepButtons || g_settings.layerOnLock ||
-           !g_settings.videoFile.empty() || g_settings.portraitListShare > 0.0;
+           !g_settings.videoFile.empty() || g_settings.portraitListShare > 0.0 ||
+           g_showButtonsOnChangePassword.load(std::memory_order_relaxed);
 }
 
 // Whether the lock screen options need Windows.UI.Logon's private functions
@@ -32902,18 +35277,23 @@ void StartVideoPlayer() {
     }
     StartPowerWatch();
     g_videoStarted = StartDecoder(g_settings.videoFile);
+    if (!g_videoStarted) {
+        StopPowerWatch();
+    }
     ModLog(L"Live wallpaper: opening \"%s\"", g_settings.videoFile.c_str());
 }
 
 // Wh_ModBeforeUninit, after the pages let go of their surfaces, and
 // Wh_ModUninit.
 void StopVideoPlayer() {
-    if (!g_videoStarted) {
-        return;
+    if (g_videoStarted) {
+        g_videoStarted = false;
+        StopDecoder();
+        ReleaseFrames();
     }
-    g_videoStarted = false;
-    StopDecoder();
-    ReleaseFrames();
+    // StartPowerWatch runs before decoder creation, so it also needs cleanup
+    // when the source file could not be opened.
+    StopPowerWatch();
 }
 
 // [picture-store begin]
@@ -33055,12 +35435,12 @@ DWORD WINAPI StoreHookThreadProc(void*) {
                        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                            GET_MODULE_HANDLE_EX_FLAG_PIN,
                        static_cast<LPCWSTR>(target), &owner) ||
-                   !Wh_SetFunctionHook(
+                   !GuardedWhSetFunctionHook(
                        target, reinterpret_cast<void*>(StoreGetStream_Hook),
                        reinterpret_cast<void**>(&g_storeGetStream_Original))) {
             ModLog(L"Live wallpaper: couldn't hook the lock screen store; LogonUI loads its picture under the video");
         } else {
-            Wh_ApplyHookOperations();
+            GuardedWhApplyHookOperations();
             g_keepPictures.store(true, std::memory_order_release);
         }
     }
@@ -33150,7 +35530,8 @@ void AttachToSignInPage(Controls::UserControl const& control) {
     const bool keep = g_settings.keepUserList || g_settings.keepButtons;
     if (!g_settings.transitions.Any() && !keep && !g_settings.layerOnLock &&
         g_settings.videoFile.empty() && g_settings.blur == Blur::Windows &&
-        !(g_settings.portraitListShare > 0.0)) {
+        !(g_settings.portraitListShare > 0.0) &&
+        !g_showButtonsOnChangePassword.load(std::memory_order_relaxed)) {
         return;
     }
     try {
@@ -33163,6 +35544,7 @@ void AttachToSignInPage(Controls::UserControl const& control) {
         for (const auto& page : SnapshotPages()) {
             if (page->identity == identity && page->threadId == threadId &&
                 page->control.get()) {
+                UpdateChangePasswordProviderVisibility(page);
                 return;
             }
         }
@@ -33176,6 +35558,21 @@ void AttachToSignInPage(Controls::UserControl const& control) {
         AcquireSRWLockExclusive(&g_pagesLock);
         g_pages.push_back(page);
         ReleaseSRWLockExclusive(&g_pagesLock);
+
+        if (g_showButtonsOnChangePassword.load(std::memory_order_relaxed)) {
+            const std::weak_ptr<Page> weakPage = page;
+            page->changePasswordLayoutUpdated = control.LayoutUpdated(
+                [weakPage](auto&&, auto&&) {
+                    if (g_unloading.load(std::memory_order_acquire)) {
+                        return;
+                    }
+                    if (const auto page = weakPage.lock()) {
+                        UpdateChangePasswordProviderVisibility(page);
+                    }
+                });
+            page->changePasswordLayoutAttached = true;
+            UpdateChangePasswordProviderVisibility(page);
+        }
 
         if (g_settings.transitions.Any()) {
             ApplyTransition(*page, control, g_settings.transitions);
@@ -33224,6 +35621,18 @@ void CleanupOnUiThread() {
         if (page->threadId != threadId) {
             continue;
         }
+        if (page->changePasswordLayoutAttached) {
+            try {
+                if (const auto control = page->control.get()) {
+                    control.LayoutUpdated(page->changePasswordLayoutUpdated);
+                }
+                page->changePasswordLayoutAttached = false;
+            } catch (...) {
+                MarkCallbackRevocationFailure(
+                    L"Change password SystemProvider visibility observer");
+            }
+        }
+        RestoreChangePasswordProviderVisibility(*page);
         try {
             StopVideo(*page);
         } catch (...) {
@@ -33234,6 +35643,7 @@ void CleanupOnUiThread() {
             DetachKeptElements(*page);
             RestoreAnimations(*page, control);
         } catch (...) {
+            MarkCallbackRevocationFailure(L"Lock screen page handlers");
             ModLog(L"Lock screen: couldn't restore the page completely");
         }
         page->content = nullptr;
@@ -33276,22 +35686,22 @@ bool WriteIdleTimeout(const DWORD* value) {
 
 // The mod's storage remembers what was there before: 1 = no value, 2 = one.
 void RestoreIdleTimeout() {
-    const int owned = Wh_GetIntValue(L"idleTimeoutOwned", 0);
+    const int owned = GuardedWhGetIntValue(L"idleTimeoutOwned", 0);
     if (!owned) {
         return;
     }
     const DWORD written =
-        static_cast<DWORD>(Wh_GetIntValue(L"idleTimeoutWritten", 0));
+        static_cast<DWORD>(GuardedWhGetIntValue(L"idleTimeoutWritten", 0));
     const DWORD previous =
-        static_cast<DWORD>(Wh_GetIntValue(L"idleTimeoutPrevious", 0));
+        static_cast<DWORD>(GuardedWhGetIntValue(L"idleTimeoutPrevious", 0));
     DWORD current = 0;
     // A value somebody else has written since is not ours to change.
     if (ReadIdleTimeout(&current) && current == written) {
         WriteIdleTimeout(owned == 2 ? &previous : nullptr);
     }
-    Wh_DeleteValue(L"idleTimeoutOwned");
-    Wh_DeleteValue(L"idleTimeoutWritten");
-    Wh_DeleteValue(L"idleTimeoutPrevious");
+    GuardedWhDeleteValue(L"idleTimeoutOwned");
+    GuardedWhDeleteValue(L"idleTimeoutWritten");
+    GuardedWhDeleteValue(L"idleTimeoutPrevious");
 }
 
 void ApplyIdleTimeout() {
@@ -33309,11 +35719,11 @@ void ApplyIdleTimeout() {
     if (present && current == value) {
         return;
     }
-    if (!Wh_GetIntValue(L"idleTimeoutOwned", 0)) {
-        Wh_SetIntValue(L"idleTimeoutPrevious", static_cast<int>(current));
-        Wh_SetIntValue(L"idleTimeoutOwned", present ? 2 : 1);
+    if (!GuardedWhGetIntValue(L"idleTimeoutOwned", 0)) {
+        GuardedWhSetIntValue(L"idleTimeoutPrevious", static_cast<int>(current));
+        GuardedWhSetIntValue(L"idleTimeoutOwned", present ? 2 : 1);
     }
-    Wh_SetIntValue(L"idleTimeoutWritten", static_cast<int>(value));
+    GuardedWhSetIntValue(L"idleTimeoutWritten", static_cast<int>(value));
     if (WriteIdleTimeout(&value)) {
         ModLog(L"Lock screen: IdleTimeout set to %lu ms", value);
     }
@@ -33344,7 +35754,7 @@ void InstallLockRoutineHook() {
         ModLog(L"Lock screen: LogonController's routine table wasn't recognized, the lock app stays");
         return;
     }
-    if (!Wh_SetFunctionHook(routines.displayLocked,
+    if (!GuardedWhSetFunctionHook(routines.displayLocked,
                             reinterpret_cast<void*>(DisplayLocked_Hook),
                             &g_displayLockedOriginal)) {
         ModLog(L"Lock screen: couldn't hook the lock routine, the lock app stays");
@@ -33616,9 +36026,12 @@ void InvokeNative(Controls::Button const& button) {
 }
 // [backbutton-xaml end]
 
-// Windows 10 1607 and later: LogonController ends the running credential
-// request with ERROR_CANCELLED when this state is published in its session,
-// the result that 8.1's Cancel had. Windows lets SYSTEM publish it.
+// Windows 10 1607 and later: LogonController consumes this session state for
+// its active credential request and completes it with ERROR_CANCELLED. The
+// mod publishes it when its restored Back button is clicked; this is the
+// working 1809/current-Windows path, not a generic async cancellation. The
+// subscriber acts on the state change and active-request flag; it does not
+// inspect a WNF payload.
 constexpr ULONGLONG kReturnToLockState = 0x0F810121A3BC1835;
 
 void RequestReturnToLock() {
@@ -33635,6 +36048,10 @@ void RequestReturnToLock() {
 }
 
 bool IsReturnToLockAvailable() {
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    if (!ntdll || !GetProcAddress(ntdll, "RtlPublishWnfStateData")) {
+        return false;
+    }
     StobjectPeView view{};
     return GetStobjectPeView(GetModuleHandleW(L"LogonController.dll"), &view) &&
            ContainsReturnToLockState(view);
@@ -33751,24 +36168,28 @@ void Detach(std::shared_ptr<Binding> const& binding) {
             binding->button.Click(binding->click);
         }
     } catch (...) {
+        MarkCallbackRevocationFailure(L"Back button Click");
     }
     try {
         if (binding->layoutUpdated.value) {
             binding->layoutOwner.LayoutUpdated(binding->layoutUpdated);
         }
     } catch (...) {
+        MarkCallbackRevocationFailure(L"Back button LayoutUpdated");
     }
     try {
         if (binding->rootChanged.value) {
             binding->root.PropertyChanged(binding->rootChanged);
         }
     } catch (...) {
+        MarkCallbackRevocationFailure(L"Back button PropertyChanged");
     }
     try {
         if (binding->accelerator.value) {
             binding->dispatcher.AcceleratorKeyActivated(binding->accelerator);
         }
     } catch (...) {
+        MarkCallbackRevocationFailure(L"Back button accelerator");
     }
     binding->cancelButtons.clear();
     binding->switchButtons.clear();
@@ -33984,7 +36405,7 @@ SRWLOCK g_pagesLock = SRWLOCK_INIT;
 [[clang::no_destroy]] std::vector<std::shared_ptr<Page>> g_pages;
 
 void LoadSettings() {
-    g_enabled.store(Wh_GetIntSetting(L"lockScreen.switchUser") != 0,
+    g_enabled.store(GuardedWhGetIntSetting(L"lockScreen.switchUser") != 0,
                     std::memory_order_relaxed);
 }
 
@@ -34159,12 +36580,14 @@ void Detach(std::shared_ptr<Page> const& page) {
             page->layoutOwner.LayoutUpdated(page->layoutUpdated);
         }
     } catch (...) {
+        MarkCallbackRevocationFailure(L"Switch user LayoutUpdated");
     }
     try {
         if (page->rootChanged.value) {
             page->root.PropertyChanged(page->rootChanged);
         }
     } catch (...) {
+        MarkCallbackRevocationFailure(L"Switch user PropertyChanged");
     }
     Restore(*page);
     page->layoutOwner = nullptr;
@@ -35753,15 +38176,15 @@ static int ValidPercentOrDefault(int value) {
 // group's verbose switch here.
 static void LoadSettings() {
     g_rootScalePercent =
-        ValidPercentOrDefault(Wh_GetIntSetting(L"scale.percent"));
+        ValidPercentOrDefault(GuardedWhGetIntSetting(L"scale.percent"));
     g_enableScaleOverride =
-        Wh_GetIntSetting(L"scale.enabled") != 0;
+        GuardedWhGetIntSetting(L"scale.enabled") != 0;
     g_enableInputCoordinateFix =
-        Wh_GetIntSetting(L"scale.inputCoordinateFix") != 0;
+        GuardedWhGetIntSetting(L"scale.inputCoordinateFix") != 0;
     g_strictCompatibility =
-        Wh_GetIntSetting(L"scale.strictCompatibility") != 0;
+        GuardedWhGetIntSetting(L"scale.strictCompatibility") != 0;
     g_allowCompatibleBuildDiscovery =
-        Wh_GetIntSetting(L"scale.discoverBuilds") != 0;
+        GuardedWhGetIntSetting(L"scale.discoverBuilds") != 0;
     g_diagnosticLogging =
         g_enableVerboseDiagnostics.load(std::memory_order_relaxed);
 
@@ -36246,7 +38669,7 @@ static bool HookExport(
     if (!target)
         return false;
 
-    if (!Wh_SetFunctionHook(target, hook, original)) {
+    if (!GuardedWhSetFunctionHook(target, hook, original)) {
         ModLog(L"Failed to hook %S at %p", name, target);
         return false;
     }
@@ -36265,7 +38688,7 @@ static bool HookRva(
         return false;
 
     void* target = reinterpret_cast<BYTE*>(module) + rva;
-    if (!Wh_SetFunctionHook(target, hook, original)) {
+    if (!GuardedWhSetFunctionHook(target, hook, original)) {
         ModLog(L"Failed to hook %s at RVA 0x%X", name, rva);
         return false;
     }
@@ -36965,7 +39388,7 @@ static NTSTATUS NTAPI LdrLoadDll_Hook(
 
         bool registered = InstallXamlHooks();
         if (registered) {
-            BOOL applied = Wh_ApplyHookOperations();
+            BOOL applied = GuardedWhApplyHookOperations();
             if (!applied) {
                 ModLog(
                     L"Failed to apply late Windows.UI.Xaml hook operations.");
@@ -37120,14 +39543,14 @@ void HookTouchKeyboard(void* target) {
         ModLog(L"Custom scale: RequestCredentialUserControl::_OnTouchKeyboardChanged wasn't found; the touch keyboard keeps moving the page too far");
         return;
     }
-    if (!Wh_SetFunctionHook(target,
+    if (!GuardedWhSetFunctionHook(target,
                             reinterpret_cast<void*>(OnTouchKeyboardChanged_Hook),
                             reinterpret_cast<void**>(
                                 &OnTouchKeyboardChanged_Original))) {
         ModLog(L"Custom scale: couldn't hook _OnTouchKeyboardChanged");
         return;
     }
-    Wh_ApplyHookOperations();
+    GuardedWhApplyHookOperations();
     ModLog(L"Custom scale: touch keyboard handler hooked at %p", target);
 }
 
@@ -37390,19 +39813,19 @@ void Hook(void* feature, void* handheld) {
     // This Windows.UI.Logon opens the keyboard itself: the page's fields may
     // too (Show).
     g_canShow.store(true, std::memory_order_release);
-    if (!Wh_SetFunctionHook(feature, reinterpret_cast<void*>(Yes),
+    if (!GuardedWhSetFunctionHook(feature, reinterpret_cast<void*>(Yes),
                             reinterpret_cast<void**>(&g_featureOriginal))) {
         ModLog(L"Touch keyboard: couldn't hook the feature check");
         return;
     }
-    if (!Wh_SetFunctionHook(handheld, reinterpret_cast<void*>(Yes),
+    if (!GuardedWhSetFunctionHook(handheld, reinterpret_cast<void*>(Yes),
                             reinterpret_cast<void**>(&g_handheldOriginal))) {
         // Both or neither.
-        Wh_RemoveFunctionHook(feature);
+        GuardedWhRemoveFunctionHook(feature);
         ModLog(L"Touch keyboard: couldn't hook the handheld check");
         return;
     }
-    Wh_ApplyHookOperations();
+    GuardedWhApplyHookOperations();
     ModLog(L"Touch keyboard: opens with the password box, as on gaming handhelds");
 }
 
@@ -37638,6 +40061,8 @@ void CleanupOnUiThread() {
                     control.GotFocus(page->focus);
                 }
             } catch (...) {
+                MarkCallbackRevocationFailure(
+                    L"Touch keyboard pointer/focus handlers");
             }
         }
         page->pressed = nullptr;
@@ -38358,13 +40783,13 @@ void Store(HMODULE module, Found& found) {
     wchar_t cache[160] = {};
     swprintf_s(cache, L"%lx %lx %lx %lx %lx %lx %lx", stamp, size, rvas[0],
                rvas[1], rvas[2], rvas[3], rvas[4]);
-    Wh_SetStringValue(kCacheKey, cache);
+    GuardedWhSetStringValue(kCacheKey, cache);
 }
 
 // What an earlier LogonUI kept for this exact image; no time at all.
 bool FromStorage(HMODULE module, Found* found) {
     for (const auto* old : kOldCacheKeys) {
-        Wh_DeleteValue(old);
+        GuardedWhDeleteValue(old);
     }
     DWORD stamp = 0;
     DWORD size = 0;
@@ -38373,7 +40798,7 @@ bool FromStorage(HMODULE module, Found* found) {
     }
     BYTE* const base = reinterpret_cast<BYTE*>(module);
     wchar_t cache[160] = {};
-    Wh_GetStringValue(kCacheKey, cache, ARRAYSIZE(cache));
+    GuardedWhGetStringValue(kCacheKey, cache, ARRAYSIZE(cache));
     unsigned long values[2 + kCount] = {};
     if (swscanf_s(cache, L"%lx %lx %lx %lx %lx %lx %lx", &values[0],
                   &values[1], &values[2], &values[3], &values[4], &values[5],
@@ -38438,7 +40863,7 @@ bool FromCode(HMODULE module, Found* found, bool* missing) {
 // symbols.
 void FromSymbols(HMODULE module, Found* found, const bool* missing) {
     WH_FIND_SYMBOL symbol{};
-    HANDLE search = Wh_FindFirstSymbol(module, nullptr, &symbol);
+    HANDLE search = GuardedWhFindFirstSymbol(module, nullptr, &symbol);
     if (!search) {
         ModLog(L"Windows.UI.Logon symbols unavailable; the options that need what its code didn't give stay off this time");
         return;
@@ -38455,8 +40880,8 @@ void FromSymbols(HMODULE module, Found* found, const bool* missing) {
                 seen[i] = symbol.address;
             }
         }
-    } while (Wh_FindNextSymbol(search, &symbol));
-    Wh_FindCloseSymbol(search);
+    } while (GuardedWhFindNextSymbol(search, &symbol));
+    GuardedWhFindCloseSymbol(search);
     for (int i = 0; i < kCount; ++i) {
         if (!missing[i]) {
             continue;
@@ -39429,6 +41854,7 @@ DWORD g_holdDuration = 0;
 bool g_displayOn = true;
 // As apps are told: a soft lock isn't one.
 bool g_sessionLocked = false;
+bool g_sessionLockKnown = false;
 // A lock screen, soft or not, is up on this session.
 bool g_lockScreenUp = false;
 
@@ -39478,6 +41904,41 @@ bool SlideshowOnBattery() {
     return ReadDword(HKEY_CURRENT_USER, kLockScreenKey,
                      L"SlideshowEnabledOnBattery", &value) &&
            value != 0;
+}
+
+bool QueryCurrentSessionLockState(bool* locked) {
+    if (!locked) {
+        return false;
+    }
+    *locked = false;
+
+    LPWSTR buffer = nullptr;
+    DWORD bytes = 0;
+    if (!WTSQuerySessionInformationW(
+            WTS_CURRENT_SERVER_HANDLE,
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &buffer,
+            &bytes)) {
+        return false;
+    }
+
+    bool known = false;
+    if (buffer && bytes >= sizeof(WTSINFOEXW)) {
+        const auto info = reinterpret_cast<const WTSINFOEXW*>(buffer);
+        if (info->Level == 1) {
+            const LONG flags = info->Data.WTSInfoExLevel1.SessionFlags;
+            if (flags == WTS_SESSIONSTATE_LOCK ||
+                flags == WTS_SESSIONSTATE_UNLOCK) {
+                *locked = flags == WTS_SESSIONSTATE_LOCK;
+                known = true;
+            }
+        }
+    }
+    if (buffer) {
+        WTSFreeMemory(buffer);
+    }
+    return known;
 }
 
 // The off-screen test puts stand-ins here.
@@ -39605,6 +42066,11 @@ void OnLockScreen(bool soft) {
 // thread. Unsubscribing waits for a callback under way.
 LONG NTAPI OnLockScreenActive(ULONGLONG, ULONG, PVOID, PVOID context,
                               const VOID* buffer, ULONG length) {
+    // A failed WNF unsubscription can leave this callback registered after the
+    // window thread has stopped. Do not post to a destroyed or reused HWND.
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return 0;
+    }
     DWORD active = 0;
     if (buffer && length >= sizeof(active)) {
         memcpy(&active, buffer, sizeof(active));
@@ -39617,7 +42083,10 @@ LONG NTAPI OnLockScreenActive(ULONGLONG, ULONG, PVOID, PVOID context,
 using WnfCallback = LONG(NTAPI*)(ULONGLONG, ULONG, PVOID, PVOID, const VOID*,
                                  ULONG);
 
-PVOID SubscribeLockScreen(HWND window) {
+PVOID SubscribeLockScreen(HWND window, bool* active) {
+    if (active) {
+        *active = false;
+    }
     using Subscribe = LONG(NTAPI*)(PVOID*, ULONGLONG, ULONG, WnfCallback,
                                    PVOID, PVOID, ULONG, ULONG);
     using Query = LONG(NTAPI*)(const ULONGLONG*, PVOID, const VOID*, ULONG*,
@@ -39635,8 +42104,12 @@ PVOID SubscribeLockScreen(HWND window) {
     ULONG stamp = 0;
     DWORD value = 0;
     ULONG size = sizeof(value);
-    if (query(&name, nullptr, nullptr, &stamp, &value, &size) < 0) {
+    const LONG queryStatus =
+        query(&name, nullptr, nullptr, &stamp, &value, &size);
+    if (queryStatus < 0 || size < sizeof(value)) {
         stamp = 0;
+    } else if (active) {
+        *active = value != 0;
     }
     PVOID subscription = nullptr;
     if (subscribe(&subscription, name, stamp, OnLockScreenActive, window,
@@ -39646,14 +42119,19 @@ PVOID SubscribeLockScreen(HWND window) {
     return subscription;
 }
 
-void UnsubscribeLockScreen(PVOID subscription) {
+bool UnsubscribeLockScreen(PVOID subscription) {
+    if (!subscription) {
+        return true;
+    }
     using Unsubscribe = LONG(NTAPI*)(PVOID);
     const auto unsubscribe = reinterpret_cast<Unsubscribe>(
         GetProcAddress(GetModuleHandleW(L"ntdll.dll"),
                        "RtlUnsubscribeWnfStateChangeNotification"));
-    if (subscription && unsubscribe) {
-        unsubscribe(subscription);
+    if (!unsubscribe || unsubscribe(subscription) < 0) {
+        MarkCallbackRevocationFailure(L"WNF lock-screen subscription");
+        return false;
     }
+    return true;
 }
 
 LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
@@ -39662,6 +42140,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
         case WM_WTSSESSION_CHANGE:
             if (wParam == WTS_SESSION_LOCK) {
                 g_sessionLocked = true;
+                g_sessionLockKnown = true;
                 g_lockScreenUp = true;
                 OnLockScreen(false);
             } else if (wParam == WTS_SESSION_UNLOCK ||
@@ -39670,6 +42149,12 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
                        wParam == WTS_REMOTE_CONNECT) {
                 if (wParam == WTS_SESSION_UNLOCK) {
                     g_sessionLocked = false;
+                    g_sessionLockKnown = true;
+                } else if (wParam == WTS_SESSION_LOGOFF) {
+                    g_sessionLocked = false;
+                    g_sessionLockKnown = true;
+                } else {
+                    g_sessionLockKnown = false;
                 }
                 g_lockScreenUp = false;
                 StopHold();
@@ -39678,7 +42163,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
         case kLockScreenMessage:
             g_lockScreenUp = wParam != 0;
             if (wParam) {
-                OnLockScreen(!g_sessionLocked);
+                OnLockScreen(g_sessionLockKnown && !g_sessionLocked);
             } else {
                 StopHold();  // swiped away, or unlocked
             }
@@ -39704,7 +42189,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
                         ModLog(L"Lock screen: on battery power, no longer kept "
                                L"on");
                     } else if (!g_holding && g_lockScreenUp && KeepsOn()) {
-                        OnLockScreen(!g_sessionLocked);
+                        OnLockScreen(g_sessionLockKnown &&
+                                     !g_sessionLocked);
                     }
                 }
             } else if (wParam == PBT_APMSUSPEND) {
@@ -39761,8 +42247,9 @@ DWORD WINAPI ThreadProc(void*) {
     }
     // The current state comes at once.
     g_displayOn = true;
-    g_sessionLocked = false;
-    g_lockScreenUp = false;
+    g_sessionLockKnown =
+        QueryCurrentSessionLockState(&g_sessionLocked);
+    bool lockScreenUp = false;
     HPOWERNOTIFY display =
         g_window ? RegisterPowerSettingNotification(
                        g_window, &kDisplayState, DEVICE_NOTIFY_WINDOW_HANDLE)
@@ -39775,9 +42262,20 @@ DWORD WINAPI ThreadProc(void*) {
         g_window ? RegisterSuspendResumeNotification(
                        g_window, DEVICE_NOTIFY_WINDOW_HANDLE)
                  : nullptr;
-    PVOID lockScreen = g_window ? SubscribeLockScreen(g_window) : nullptr;
+    PVOID lockScreen =
+        g_window ? SubscribeLockScreen(g_window, &lockScreenUp) : nullptr;
+    if (!lockScreen) {
+        lockScreenUp = false;
+    }
+    g_lockScreenUp = lockScreenUp;
     if (!lockScreen) {
         ModLog(L"Lock screen: no word of soft locks (WNF)");
+    }
+    if (g_lockScreenUp) {
+        // A settings reload can start Explorer after the lock notification has
+        // already happened. Use the current WTS state to distinguish a soft
+        // lock from a locked session before applying the screen hold.
+        OnLockScreen(g_sessionLockKnown && !g_sessionLocked);
     }
     const bool whenInactive = g_whenInactive.load(std::memory_order_relaxed);
     if (whenInactive) {
@@ -39807,24 +42305,29 @@ DWORD WINAPI ThreadProc(void*) {
     // No callback after this.
     UnsubscribeLockScreen(lockScreen);
     StopHold();
-    if (suspend) {
-        UnregisterSuspendResumeNotification(suspend);
+    if (suspend && !UnregisterSuspendResumeNotification(suspend)) {
+        MarkCallbackRevocationFailure(L"suspend/resume notification");
     }
-    if (power) {
-        UnregisterPowerSettingNotification(power);
+    if (power && !UnregisterPowerSettingNotification(power)) {
+        MarkCallbackRevocationFailure(L"inactive-lock power notification");
     }
-    if (display) {
-        UnregisterPowerSettingNotification(display);
+    if (display && !UnregisterPowerSettingNotification(display)) {
+        MarkCallbackRevocationFailure(L"inactive-lock display notification");
     }
     if (notified) {
-        WTSUnRegisterSessionNotification(g_window);
+        if (!WTSUnRegisterSessionNotification(g_window)) {
+            MarkCallbackRevocationFailure(L"WTS session notification");
+        }
     }
     if (g_window) {
-        DestroyWindow(g_window);
-        g_window = nullptr;
+        if (DestroyWindow(g_window)) {
+            g_window = nullptr;
+        } else {
+            MarkCallbackRevocationFailure(L"inactive-lock message window");
+        }
     }
-    if (classed) {
-        UnregisterClassW(g_windowClass, instance);
+    if (classed && !UnregisterClassW(g_windowClass, instance)) {
+        MarkCallbackRevocationFailure(L"inactive-lock window class");
     }
     if (whenInactive) {
         g_systemParameters(kSetAutoLock, StoredAutoLock(), nullptr, 0);
@@ -39835,9 +42338,9 @@ DWORD WINAPI ThreadProc(void*) {
 }
 
 void LoadSettings() {
-    g_whenInactive.store(Wh_GetIntSetting(L"lockScreen.inactive.show") != 0,
+    g_whenInactive.store(GuardedWhGetIntSetting(L"lockScreen.inactive.show") != 0,
                          std::memory_order_relaxed);
-    PCWSTR keepOn = Wh_GetStringSetting(L"lockScreen.inactive.keepOn");
+    PCWSTR keepOn = GuardedWhGetStringSetting(L"lockScreen.inactive.keepOn");
     KeepOn keep = KeepOn::Windows;
     if (keepOn && wcscmp(keepOn, L"always") == 0) {
         keep = KeepOn::Always;
@@ -39846,9 +42349,9 @@ void LoadSettings() {
     } else if (keepOn && wcscmp(keepOn, L"never") == 0) {
         keep = KeepOn::Never;
     }
-    Wh_FreeStringSetting(keepOn);
+    GuardedWhFreeStringSetting(keepOn);
     g_keepOn.store(keep, std::memory_order_relaxed);
-    PCWSTR after = Wh_GetStringSetting(L"lockScreen.inactive.turnOffAfter");
+    PCWSTR after = GuardedWhGetStringSetting(L"lockScreen.inactive.turnOffAfter");
     DWORD minutes = 0;
     bool slideshow = true;
     if (after) {
@@ -39863,10 +42366,10 @@ void LoadSettings() {
             }
         }
     }
-    Wh_FreeStringSetting(after);
+    GuardedWhFreeStringSetting(after);
     g_slideshowDuration.store(slideshow, std::memory_order_relaxed);
     g_duration.store(minutes * 60000, std::memory_order_relaxed);
-    g_logonUiLockScreen.store(Wh_GetIntSetting(L"lockScreen.useLogonUi") != 0,
+    g_logonUiLockScreen.store(GuardedWhGetIntSetting(L"lockScreen.useLogonUi") != 0,
                               std::memory_order_relaxed);
 }
 
@@ -43521,7 +46024,7 @@ void Start() {
     void* target = reinterpret_cast<void*>(
         module ? GetProcAddress(module, MAKEINTRESOURCEA(4)) : nullptr);
     if (!target ||
-        !Wh_SetFunctionHook(
+        !GuardedWhSetFunctionHook(
             target, reinterpret_cast<void*>(AudioHIDProcessAppCommand_Hook),
             reinterpret_cast<void**>(&g_processAppCommand))) {
         // The other panels don't need it.
@@ -43997,16 +46500,16 @@ COLORREF ParseColor(PCWSTR text) {
 }
 
 void LoadSettings() {
-    PCWSTR mode = Wh_GetStringSetting(L"signIn.otherMonitors");
+    PCWSTR mode = GuardedWhGetStringSetting(L"signIn.otherMonitors");
     g_mode.store(!mode || !wcscmp(mode, L"windows81") ? kWindows81
                  : !wcscmp(mode, L"accent")           ? kAccent
                  : !wcscmp(mode, L"custom")           ? kCustom
                                                       : kWindows10,
                  std::memory_order_relaxed);
-    Wh_FreeStringSetting(mode);
-    PCWSTR color = Wh_GetStringSetting(L"signIn.otherMonitorsColor");
+    GuardedWhFreeStringSetting(mode);
+    PCWSTR color = GuardedWhGetStringSetting(L"signIn.otherMonitorsColor");
     g_custom.store(ParseColor(color), std::memory_order_relaxed);
-    Wh_FreeStringSetting(color);
+    GuardedWhFreeStringSetting(color);
 }
 
 void Start() {
@@ -44092,12 +46595,12 @@ void HookSignInPage(void* target) {
         ModLog(L"Lock screen: the sign-in page's load wasn't found; its options attach when the buttons load");
         return;
     }
-    if (!Wh_SetFunctionHook(target, reinterpret_cast<void*>(PageLoaded_Hook),
+    if (!GuardedWhSetFunctionHook(target, reinterpret_cast<void*>(PageLoaded_Hook),
                             reinterpret_cast<void**>(&g_PageLoaded_Original))) {
         ModLog(L"Lock screen: couldn't hook the sign-in page's load");
         return;
     }
-    Wh_ApplyHookOperations();
+    GuardedWhApplyHookOperations();
     ModLog(L"Lock screen: options attach when the sign-in page loads");
 }
 
@@ -44127,7 +46630,7 @@ bool InstallHook(HMODULE module, DWORD build, DWORD ubr) {
         return true;
     }
 
-    if (!Wh_SetFunctionHook(
+    if (!GuardedWhSetFunctionHook(
             target,
             reinterpret_cast<void*>(OnLoaded_Hook),
             reinterpret_cast<void**>(&g_OnLoaded_Original))) {
@@ -44136,7 +46639,7 @@ bool InstallHook(HMODULE module, DWORD build, DWORD ubr) {
         return false;
     }
 
-    Wh_ApplyHookOperations();
+    GuardedWhApplyHookOperations();
 
     if (usedStructuralResolver) {
         ModLog(L"Hook installed via cross-build symbol-free structural resolver");
@@ -44211,29 +46714,33 @@ DWORD WINAPI HookThreadProc(void*) {
 } // namespace
 
 BOOL Wh_ModInit() {
-    const bool keyDisplay = Wh_GetIntSetting(L"keyDisplay.enabled") != 0;
+    const bool keyDisplay = GuardedWhGetIntSetting(L"keyDisplay.enabled") != 0;
     const bool keyDisplayMedia =
-        Wh_GetIntSetting(L"keyDisplay.media") != 0;
+        GuardedWhGetIntSetting(L"keyDisplay.media") != 0;
     // In explorer.exe the mod only passes the media sessions to LogonUI and
     // keeps Windows' lock for an inactive PC on.
     PCWSTR mediaLayoutSetting =
-        Wh_GetStringSetting(L"keyDisplay.mediaLayout");
+        GuardedWhGetStringSetting(L"keyDisplay.mediaLayout");
     const bool windows8Media =
         mediaLayoutSetting && wcscmp(mediaLayoutSetting, L"windows8") == 0;
-    Wh_FreeStringSetting(mediaLayoutSetting);
+    GuardedWhFreeStringSetting(mediaLayoutSetting);
+    if (!CreateLifecycleGuardEvent()) {
+        return FALSE;
+    }
+    g_unloading.store(false, std::memory_order_release);
     if (MediaBroker::InExplorer()) {
         // The log, for what runs here. The user can't write to the Public
         // desktop, so the file gets these lines only where the path allows.
         g_enableLogging.store(
-            Wh_GetIntSetting(L"diagnostics.windhawkLogging") != 0,
+            GuardedWhGetIntSetting(L"diagnostics.windhawkLogging") != 0,
             std::memory_order_relaxed);
         g_enableFileLogging.store(
-            Wh_GetIntSetting(L"diagnostics.fileLogging") != 0,
+            GuardedWhGetIntSetting(L"diagnostics.fileLogging") != 0,
             std::memory_order_relaxed);
-        PCWSTR logPath = Wh_GetStringSetting(L"diagnostics.fileLogPath");
+        PCWSTR logPath = GuardedWhGetStringSetting(L"diagnostics.fileLogPath");
         g_sharedDiagnosticLogPath = ExpandEnvironmentPathOrDefault(
             logPath, L"%PUBLIC%\\Desktop\\LogonUITweaks.log");
-        Wh_FreeStringSetting(logPath);
+        GuardedWhFreeStringSetting(logPath);
         MediaBroker::g_enabled.store(keyDisplay && keyDisplayMedia,
                                      std::memory_order_relaxed);
         MediaBroker::g_logo.store(!windows8Media, std::memory_order_relaxed);
@@ -44242,7 +46749,6 @@ BOOL Wh_ModInit() {
         InactiveLock::Start();
         return TRUE;
     }
-    g_unloading.store(false, std::memory_order_release);
     ClearKnownXamlThreads();
     g_lateAttachProbeThreadId.store(0, std::memory_order_release);
     g_hotCleanupProbeThreadId.store(0, std::memory_order_release);
@@ -44253,33 +46759,34 @@ BOOL Wh_ModInit() {
     // Before XAML loads, which asks for its scale once at start.
     CustomScale::Init();
     TouchKeyboard::g_enabled.store(
-        Wh_GetIntSetting(L"lockScreen.showTouchKeyboard") != 0,
+        GuardedWhGetIntSetting(L"lockScreen.showTouchKeyboard") != 0,
         std::memory_order_relaxed);
     VolumeOsd::g_enabled.store(keyDisplay, std::memory_order_relaxed);
     VolumeOsd::g_mediaEnabled.store(keyDisplayMedia, std::memory_order_relaxed);
     PCWSTR volumeSliderSetting =
-        Wh_GetStringSetting(L"keyDisplay.slider");
+        GuardedWhGetStringSetting(L"keyDisplay.slider");
     VolumeOsd::g_windows10Slider.store(
         volumeSliderSetting && wcscmp(volumeSliderSetting, L"windows10") == 0,
         std::memory_order_relaxed);
-    Wh_FreeStringSetting(volumeSliderSetting);
-    PCWSTR volumeTextSetting = Wh_GetStringSetting(L"keyDisplay.text");
+    GuardedWhFreeStringSetting(volumeSliderSetting);
+    PCWSTR volumeTextSetting = GuardedWhGetStringSetting(L"keyDisplay.text");
     VolumeOsd::g_windows8Text.store(
         volumeTextSetting && wcscmp(volumeTextSetting, L"windows8") == 0,
         std::memory_order_relaxed);
-    Wh_FreeStringSetting(volumeTextSetting);
+    GuardedWhFreeStringSetting(volumeTextSetting);
     VolumeOsd::g_windows8Media.store(windows8Media, std::memory_order_relaxed);
-    PCWSTR keyDisplayStyle = Wh_GetStringSetting(L"keyDisplay.style");
+    PCWSTR keyDisplayStyle = GuardedWhGetStringSetting(L"keyDisplay.style");
     VolumeOsd::g_windows11.store(
         keyDisplayStyle && wcscmp(keyDisplayStyle, L"windows11") == 0,
         std::memory_order_relaxed);
-    Wh_FreeStringSetting(keyDisplayStyle);
+    GuardedWhFreeStringSetting(keyDisplayStyle);
     ModLog(L"Init");
 
     g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!g_stopEvent) {
         ModLog(L"CreateEvent failed: %lu", GetLastError());
         ReleaseLegacyBatteryResourceDll();
+        ReleaseLifecycleGuardEvent();
         return FALSE;
     }
 
@@ -44312,13 +46819,7 @@ BOOL Wh_ModInit() {
         g_unloading.store(true, std::memory_order_release);
         SetEvent(g_stopEvent);
 
-        if (g_batteryNotificationThread) {
-            WaitForSingleObject(g_batteryNotificationThread, INFINITE);
-            CloseHandle(g_batteryNotificationThread);
-            g_batteryNotificationThread = nullptr;
-        }
-        UnregisterPrivateProcessWindowClass(
-            kBatteryNotifyClass, BatteryNotifyWndProc);
+        StopBatteryNotificationWatcher();
 
         if (g_batteryResolverThread) {
             WaitForSingleObject(g_batteryResolverThread, INFINITE);
@@ -44332,13 +46833,35 @@ BOOL Wh_ModInit() {
         }
 
         UserStatus::BeforeUninit();
+        LockScreen::RestoreIdleTimeout();
+        VolumeOsd::Stop();
+        Screenshots::Stop();
+        SecondaryMonitors::Stop();
+        CustomScale::UnhookAccountPictureScale();
+        LockScreen::StopPowerWatch();
+        const bool cleaned = RequestHotCleanupOnUiThread();
+        if (!cleaned ||
+            g_callbackRevocationFailed.load(std::memory_order_acquire)) {
+            ModLog(L"WARNING: initialization rollback couldn't confirm callback cleanup");
+            RetainModuleOrWait();
+            return FALSE;
+        }
+
         UserStatus::Uninitialize();
+        LockScreen::StopVideoPlayer();
+        ShutdownClassicClockBackend();
+        CustomScale::WaitForCalls();
+        CustomScale::AfterUnhook();
+        RemoveLegacyBatteryResourceRedirectHook();
+        WaitForLoadImageHookCalls();
+        CleanupBatMeterBackendAndUnload();
 
         ReleaseLegacyBatteryResourceDll();
         g_legacyBatteryThemeReady.store(false, std::memory_order_release);
 
         CloseHandle(g_stopEvent);
         g_stopEvent = nullptr;
+        ReleaseLifecycleGuardEvent();
         return FALSE;
     }
 
@@ -44346,12 +46869,12 @@ BOOL Wh_ModInit() {
     SecondaryMonitors::Start();
 
     Screenshots::g_enabled.store(
-        Wh_GetIntSetting(L"screenshots.printScreen") != 0,
+        GuardedWhGetIntSetting(L"screenshots.printScreen") != 0,
         std::memory_order_relaxed);
-    PCWSTR screenshotFolder = Wh_GetStringSetting(L"screenshots.folder");
+    PCWSTR screenshotFolder = GuardedWhGetStringSetting(L"screenshots.folder");
     Screenshots::g_folder = ExpandEnvironmentPathOrDefault(
         screenshotFolder, L"%PUBLIC%\\Desktop");
-    Wh_FreeStringSetting(screenshotFolder);
+    GuardedWhFreeStringSetting(screenshotFolder);
     Screenshots::Start();
     return TRUE;
 }
@@ -44373,10 +46896,29 @@ BOOL Wh_ModSettingsChanged(BOOL* bReload) {
     return TRUE;
 }
 
+bool WaitForWindhawkApiWorkers() {
+    for (HANDLE worker :
+         {g_hookThread, g_batteryResolverThread, g_classicClockResolverThread}) {
+        if (!worker) {
+            continue;
+        }
+        if (GetThreadId(worker) == GetCurrentThreadId() ||
+            WaitForSingleObject(worker, INFINITE) != WAIT_OBJECT_0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void Wh_ModBeforeUninit() {
     if (MediaBroker::InExplorer()) {
+        g_unloading.store(true, std::memory_order_release);
         MediaBroker::Stop();
         InactiveLock::Stop();
+        if (g_callbackRevocationFailed.load(std::memory_order_acquire)) {
+            ModLog(L"WARNING: Explorer callback cleanup couldn't be confirmed; retaining this module image");
+            RetainModuleOrWait();
+        }
         return;
     }
     g_unloading.store(true, std::memory_order_release);
@@ -44386,6 +46928,11 @@ void Wh_ModBeforeUninit() {
     // already queued before teardown began.
     if (g_stopEvent) {
         SetEvent(g_stopEvent);
+    }
+    if (!StopBatteryNotificationWatcher()) {
+        ModLog(L"WARNING: Battery notification callbacks could not be stopped; retaining this module image");
+        RetainModuleOrWait();
+        return;
     }
     StopBrightnessWorker();
 
@@ -44404,12 +46951,26 @@ void Wh_ModBeforeUninit() {
     // A Volume endpoint's first activation may still run (seconds on Remote
     // Audio); what it queues for the UI thread must come before the fence.
     WaitForEndpointWarmUp();
+    LockScreen::RestoreIdleTimeout();
+    LockScreen::StopPowerWatch();
+    // This worker installs the picture-store hook through Windhawk's API. Stop
+    // and join it before a failed cleanup can detach this module from Windhawk.
+    LockScreen::StopKeepingPictures();
+    // These workers can still call Windhawk's symbol and hook APIs. Join them
+    // before either confirming teardown or detaching from the Windhawk API.
+    if (!WaitForWindhawkApiWorkers()) {
+        ModLog(L"WARNING: a Windhawk API worker could not be joined; retaining this module image");
+        RetainModuleOrWait();
+        return;
+    }
     const bool cleaned = RequestHotCleanupOnUiThread();
-    if (!cleaned) {
-        ModLog(L"WARNING: hot-unload UI cleanup couldn't be fully confirmed before hook removal");
+    if (!cleaned ||
+        g_callbackRevocationFailed.load(std::memory_order_acquire)) {
+        ModLog(L"WARNING: hot-unload callback cleanup couldn't be fully confirmed; retaining this module image and blocking another instance in this process");
+        RetainModuleOrWait();
+        return;
     }
     LockScreen::StopVideoPlayer();
-    LockScreen::StopPowerWatch();
 
     ShutdownClassicClockBackend();
 
@@ -44440,10 +47001,22 @@ void Wh_ModBeforeUninit() {
 }
 
 void Wh_ModUninit() {
+    if (g_retainModuleForProcess.load(std::memory_order_acquire)) {
+        // A persistent callback could not be revoked. Keep its state, module
+        // image and process guard alive until LogonUI exits.
+        OutputDebugStringW(L"LogonUI Tweaks: skipping teardown for a retained callback image\n");
+        return;
+    }
     if (MediaBroker::InExplorer()) {
         // Wh_ModBeforeUninit stopped these; this is in case it wasn't called.
+        g_unloading.store(true, std::memory_order_release);
         MediaBroker::Stop();
         InactiveLock::Stop();
+        if (g_callbackRevocationFailed.load(std::memory_order_acquire)) {
+            RetainModuleOrWait();
+            return;
+        }
+        ReleaseLifecycleGuardEvent();
         return;
     }
     StopBrightnessWorker();
@@ -44554,14 +47127,8 @@ void Wh_ModUninit() {
     UnregisterPrivateProcessWindowClass(
         kLegacyVolumeUiWindowClass, LegacyVolumeUiWndProc);
 
-    if (void* cleanupTarget =
-            g_cleanupBatteryDataTarget.load(std::memory_order_acquire)) {
-        using CleanupBatteryData_t = void(WINAPI*)();
-        auto cleanupBatteryData =
-            reinterpret_cast<CleanupBatteryData_t>(cleanupTarget);
-        cleanupBatteryData();
-        ModLog(L"BatMeter backend cleaned up");
-    }
+    WaitForLoadImageHookCalls();
+    CleanupBatMeterBackendAndUnload();
 
     if (g_stopEvent) {
         CloseHandle(g_stopEvent);
@@ -44572,4 +47139,5 @@ void Wh_ModUninit() {
 
     ReleaseLegacyBatteryResourceDll();
     g_legacyBatteryThemeReady.store(false, std::memory_order_release);
+    ReleaseLifecycleGuardEvent();
 }
