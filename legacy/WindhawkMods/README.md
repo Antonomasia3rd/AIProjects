@@ -8,27 +8,30 @@ LogonUI Tweaks' historical alpha5g notes and inert tests live in
 [LogonUITweaksResources](LogonUITweaksResources/LogonUiTweaksCandidate.md),
 separate from `TestWindhawkMods.cmd`, with its
 [version history](LogonUITweaksResources/Changelog.md) and the script that
-moves settings to 0.7.0's names (`MigrateSettings-0.7.ps1`). 0.8.27
-adds Windows 8/8.1 and customizable Left/Centre/Right split bottom-button
-layouts (`buttons.position` `windows81` / `split`, `buttons.leftButtons`,
-`buttons.centerButtons`) with per-zone wrapping, shared bottom baseline
-alignment, per-zone user-list + row-0 Switch user overlap avoidance, and
-per-zone on-screen reordering, alongside 0.8.26's module retention,
-Change a password / Ctrl+Alt+Delete return fixes, and Live Wallpaper interface
-checks. The x64 build passes syntax compilation (0 warnings under Windhawk
-editor flags), 125 inert startup/rollback checks, 9 user-list identity checks,
-54 screen position, split-budget, and multi-zone overlap checks, off-screen
-XAML island harnesses (`xt10` 163, `xt16` 84, `xt23` 31, `xt24` 24), and
-resolver checks against the Windows 10 22H2 and Windows 11 26H2 ISOs plus the
-hash-verified Winbindex Windows 10 1809 DLL (`xt22` passed 76 with 2
-non-elevated `powercfg /requests` failures and 1 skipped live flag check).
-The user confirmed the Change a password and Ctrl+Alt+Delete button paths on
-the prior 0.8.26 test build and dragging on 1809; the 0.8.26 alignment/return
-changes, 0.8.27 split bottom-button layouts, and 1809 Live Wallpaper with
-playback still await a real LogonUI check. Cross-architecture syntax checks
-fail in the x86 and ARM64 PE unwind resolver paths; this remains x64-only. The
-native Back path remains enabled and has been confirmed on 1809 and the current
-system (review entry L6).
+moves settings to 0.7.0's names (`MigrateSettings-0.7.ps1`). 0.8.28
+adds the `statusScreen` settings group (full-screen vs wallpaper+picture view
+overrides, Windows 8.1/10/11/accent/custom full-screen status background
+colours respecting High Contrast, `beside` horizontal spinner layout across
+`DisplayMessageUserControl` and `CredentialDisplayMessageUserControl`, Windows 10
+dotted spinner selector override on 26H2+, and optional sharp corners for
+sign-in controls) along with symbol-free `LogonResolve` readers (`0` wrong across
+`269` PDB-backed images `10240`..`28000`), alongside 0.8.27's split bottom-button
+layouts (`buttons.position` `windows81` / `split`) and 0.8.26's module
+retention and Live Wallpaper checks. The x64 build passes syntax compilation (0
+warnings under Windhawk editor flags), `BuildLogonUiTweaks.ps1`, 125 inert
+startup/rollback checks, 9 user-list identity checks, 54 screen position checks,
+39 status screen logic checks, off-screen XAML island harnesses (`xt10` 163,
+`xt16` 84, `xt23` 31, `xt24` 24, `xt25` 17), `wbx\tools\s1.ps1` (265 images, 0
+wrong) + `s1_status_check.exe` (269 images, 0 wrong), and resolver checks
+against the Windows 10 22H2 and Windows 11 26H2 ISOs plus the hash-verified
+Winbindex Windows 10 1809 DLL. The user confirmed the Change a password and
+Ctrl+Alt+Delete button paths on the prior 0.8.26 test build and dragging on
+1809; the 0.8.26 alignment/return changes, 0.8.27 split bottom-button layouts,
+0.8.28 status screens/sharp corners, and 1809 Live Wallpaper with playback
+still await a real LogonUI check. Cross-architecture syntax checks fail in the
+x86 and ARM64 PE unwind resolver paths; this remains x64-only. The native Back
+path remains enabled and has been confirmed on 1809 and the current system
+(review entry L6).
 
 The catalog below lists the **23 top-level mod sources** (23 distinct IDs);
 `LockScreenWin10` adds 5 variant sources and one more ID. Names, versions and
@@ -55,7 +58,7 @@ building does not establish runtime behavior or safe combinations of mods.
 | [local@lockapp-xaml-dumper.wh.cpp](local@lockapp-xaml-dumper.wh.cpp) | `lockapp-xaml-dumper` | LockApp XAML Dumper · 0.5.0 | Records LockApp's XAML tree, properties, geometry and visual states for offline comparison. |
 | [local@logonui-battery-volume-controls.wh.cpp](local@logonui-battery-volume-controls.wh.cpp) | `logonui-battery-volume-controls` | LogonUI Battery & Volume Controls · 1.0.0 | Adds configurable battery and volume controls to sign-in and security screens. |
 | [local@logonui-scale.wh.cpp](local@logonui-scale.wh.cpp) | `logonui-scale` | LogonUI Custom Scale · 1.0.1 | Gives the sign-in screen independent XAML scaling and input-coordinate compensation. Merged into LogonUI Tweaks 0.1.0-alpha5v (Custom scale); don't run both. |
-| [local@logonui-tweaks.wh.cpp](local@logonui-tweaks.wh.cpp) | `logonui-tweaks` | LogonUI Tweaks · 0.8.27 | Brings Windows 8.1's sign-in and lock screen features back to Windows 10 and 11 and adds extra controls; adds Windows 8/8.1 & customizable split bottom-button layouts (`windows81` / `split`) with per-zone wrapping, overlap avoidance, and reordering; retains old module until LogonUI exits if cleanup cannot be confirmed. New 0.8.26–0.8.27 layout and 1809 Live Wallpaper checks still await real LogonUI verification. |
+| [local@logonui-tweaks.wh.cpp](local@logonui-tweaks.wh.cpp) | `logonui-tweaks` | LogonUI Tweaks · 0.8.28 | Brings Windows 8.1's sign-in and lock screen features back to Windows 10 and 11 and adds extra controls; includes 0.8.28 status screen view/colour overrides, horizontal & dotted status spinner options, and sharp corners, plus split bottom-button layouts (`windows81` / `split`) and Cleanup-verified module retention. New 0.8.26–0.8.28 changes and 1809 Live Wallpaper still await real LogonUI verification. |
 | [local@mouse-7.wh.cpp](local@mouse-7.wh.cpp) | `mouse-7` | MOUSE-7 — Tablet Mode mouse diagnostic suite · 1.0.16 | Collects Tablet Mode mouse and shell window-management diagnostics. |
 | [local@rhythm-doctor-multiwindow-taskbar.wh.cpp](local@rhythm-doctor-multiwindow-taskbar.wh.cpp) | `rhythm-doctor-multiwindow-taskbar` | Rhythm Doctor multi-window taskbar entries · 0.5.3 | Exposes Rhythm Doctor's auxiliary windows on the taskbar, with an opt-in multi-monitor ownership experiment. |
 | [local@snipping-tool-border-fix.wh.cpp](local@snipping-tool-border-fix.wh.cpp) | `snipping-tool-border-fix` | Snipping Tool Border Fix · 1.0 | Disables extended-frame-bound queries in Snipping Tool to avoid the Smart Crop border issue. |

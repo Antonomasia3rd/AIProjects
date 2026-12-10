@@ -8,6 +8,65 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.28
+
+- Added the `statusScreen` settings group ("Status screens & sign-in style"):
+  - `statusScreen.view`: `windows` (default), `fullScreen` (forces
+    `_UpdateChildViewVisibility` from `9` to `8` inside
+    `RootViewModel::_DisplayLogonStatus` so sign-in/out and shutdown status
+    screens use Windows 8/8.1's full-screen colour view), and `credentialPage`
+    (redirects desktop `ILogonUXViewModel::DisplayStatus` calls on Windows 10
+    1903+ `18362+` through `DisplayStatusAndForceCredentialPage` so wallpaper
+    and the user's account picture stay visible).
+  - `statusScreen.background` and `statusScreen.customColor`: overrides
+    `UserThemeViewModel::BackgroundColor` (plus `LogonUX.Frame` late-attach
+    via binding `DataItem`) with Windows 8.1 (`ImmersiveStartBackground`),
+    Windows 10 (`ImmersiveSystemAccentDark1` / type `5`), Windows 11 (`#000000`),
+    system accent, or `#RRGGBB` custom colour, leaving Windows' own High Contrast
+    colour intact whenever `HCF_HIGHCONTRASTON` is active.
+  - `statusScreen.spinnerLayout`: `windows` (default) or `beside` (converts the
+    vertical `StatusMessage` Grid in `DisplayMessageUserControl` and
+    `CredentialDisplayMessageUserControl` into a centered 2-column row with a
+    40x40 spinner on the left and left-aligned text `Margin.Left=16` on the
+    right, restoring exact rows, columns, margins, sizes, and local properties
+    or `UnsetValue` on unload).
+  - `statusScreen.spinnerStyle`: `windows` (default) or `windows10` (swaps
+    `SolidProgressRingTemplate` -> `ProgressRingTemplate` on
+    `ProgressSpinnerSelector` / `ShutdownProgressSpinnerSelector` and active
+    `ContentControl` instances for Windows 11 26H2+ while restoring both on
+    unload).
+  - `statusScreen.sharpCorners`: opts into zeroing non-circular Fluent rounded
+    corners (`<= 12` DIP) across `Border`, `Control` (`IControl7`),
+    `ContentPresenter`, `Grid`, and `StackPanel` while leaving circular account
+    pictures (`> 12` DIP) and `UnsetValue` style inheritance intact on restore.
+- Extended `LogonResolve` and `LogonSymbols` (`logonSymbols7`) with symbol-free
+  structural readers for `_DisplayLogonStatus`, `_UpdateChildViewVisibility`,
+  `ILogonUXViewModel::__abi_DisplayStatus` and
+  `__abi_DisplayStatusAndForceCredentialPage` (including 1507/1511 1-hop/2-hop
+  telemetry and pre-`forceCredPage` vtable fallbacks),
+  `Frame::InitializeComponent`, `DisplayMessageUserControl::InitializeComponent`,
+  `CredentialDisplayMessageUserControl::InitializeComponent`, and
+  `UserThemeViewModel::BackgroundColor::set`, plus adjustor-thunk filtering in
+  `FromSymbols`.
+- Added `LogonTypes::Write` for writable XAML/WinRT properties (`IXamlMember::SetValue`).
+- Built as an x64 Windhawk DLL without installing (`BuildLogonUiTweaks.ps1`
+  exit `0`); `clang++ -fsyntax-only` with `C:\ProgramData\Windhawk\EditorWorkspace\compile_flags.txt`
+  passed with `0` warnings; `TestLogonUiTweaks.ps1` (under `pwsh.exe`) passed
+  `125` initialization rollback checks, `9` user-list identity checks, `54`
+  system strip position checks, `39` status screen logic checks, and all `3`
+  ISO/Winbindex resolver checks (`1809` `0x494E0`, `22H2` `0x472A0`, `26H2`
+  `0x39D70`, including all 8 `LogonResolve` status/control targets);
+  `lt-settings-check.js` passed (`147` engine defaults); off-screen XAML island
+  harnesses passed (`xt10` 163/163, `xt16` 84/84, `xt23` 31/31, `xt24` 24/24,
+  and `xt25` 17/17 covering `DisplayMessageUserControl` and
+  `CredentialDisplayMessageUserControl` `beside` spinner layout + restore,
+  `ProgressSpinnerSelector` swap + restore, and `ApplySharpCorners` /
+  `RestoreSharpCorners`); and corpus verification passed with `0` wrong across
+  `265` PDB-backed images on `wbx\tools\s1.ps1` (5 existing resolvers) and `269`
+  PDB-backed images (`10240`..`28000`) on `s1_status_check.exe` (all 8 new
+  status/control resolvers). Live `LogonUI.exe` verification of `0.8.28`
+  features awaits real testing.
+
 ### 0.8.27
 
 - Added split bottom-button layouts (`buttons.position` options `windows81` and
