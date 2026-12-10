@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.30
+// @version         0.8.31
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -45,7 +45,14 @@ centre, for the volume, brightness, airplane mode and the camera.
 - **Seconds until the lock screen returns**: Windows' own IdleTimeout value,
   which Windows has no setting for.
 - **Other monitors**: covered with the Start background colour while LogonUI
-  is up, as in 8.1.
+  is up (as in 8.1), or run the Windows lock screen slideshow across all
+  secondary monitors (with optional folder override and portrait/multi-photo
+  collage layouts).
+- **Windows 10 1507 and 1511 lock screen style**: restores Windows 10's early
+  RTM/1511 lock screen and sign-in layout on LogonUI's lock screen — opaque
+  sliding wallpaper curtain with dim scrim, bottom-left `Segoe UI Light`
+  clock and bottom-right status icons, and a separate un-blurred, un-zoomed
+  sign-in background (dark accent colour, custom image, or custom colour).
 - **Status screens and sign-in style**: force full-screen status screens (8.1
   style), choose their background colour (8.1, 10, 11 black, accent or custom),
   put the status spinner beside its text (8.1 style), keep 10's dotted status
@@ -145,7 +152,23 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   the mod, set it back to 0 and let LogonUI run once more, so Windows'
   previous value comes back.
 - Other monitors: the Start background colour is, on Windows 10 and 11, the
-  Start menu's colour, a darker shade of the accent colour.
+  Start menu's colour, a darker shade of the accent colour. The slideshow modes
+  follow Windows' native lock screen slideshow preferences (`SlideshowEnabled`,
+  `SlideshowEnabledOnBattery`, `SlideshowTransitionTimerInterval`,
+  `SlideshowIncludeCameraRoll`, and encoded `SlideshowDirectoryPath1`..`10`
+  under the session user's `Lock Screen` key, plus `NoLockScreenSlideshow`),
+  running either only while the lock screen is active (`windows81Slideshow`,
+  showing the Start colour on the sign-in screen as in 8.1) or on both the lock
+  and sign-in screens (`slideshow`), with an optional folder override and single
+  or 1–3 photo collage layouts.
+- Windows 10 1507 and 1511 lock screen style: when enabled, turns LogonUI's
+  `LockScreenContent` into an opaque sliding curtain carrying the lock screen
+  picture and 20% dim layer, moves `TimeText` (128 px light) and `DayOfWeekText`
+  (56 px light) to bottom-left (`Margin="0,0,36,99"`) and status indicators to
+  bottom-right (`Margin="0,0,36,28"`), hides the Windows 11 CAD gesture icon,
+  and places a separate un-blurred, un-zoomed sign-in background behind the
+  credential controls. Note that the lock app's own screen (before Winlogon
+  falls back to LogonUI) draws its own clock separately.
 - Parallel biometrics (Windows 11 26H2+): Windows 11 26H2 (`26100.9818`+)
   adds `Feature_HelloParallelAuth` (`61275938`) and `Feature_TieredModalityUx`
   (`63646574`), which coordinate PIN, Face and Fingerprint through
@@ -511,6 +534,12 @@ it doesn't require mounted F:/E:/K: drives.
 
 ## Recent changes
 
+- 0.8.31: adds multi-monitor lock screen slideshow on secondary monitors
+  (`signIn.otherMonitors` slideshow modes, folder override, and collage/single
+  layout reading Windows' session-SID slideshow albums and PIDLs without
+  needing `SeTcbPrivilege`), plus the Windows 10 1507 / 1511 lock screen and
+  sign-in style (`lockScreen.style`, opaque sliding lock curtain, bottom-left
+  clock metrics, and separate sign-in background).
 - 0.8.30: adds the general-purpose LogonUI XAML styler (`styler` settings group,
   off by default): control selectors (`Class#Name`, `[index]`, `[Property=Value]`,
   `>`, `> * >`, `:root >`, `@VisualStateGroup`, comma targets, `//` comments),
@@ -766,17 +795,33 @@ the mod's source in LogonUITweaksResources.
   - otherMonitors: windows81
     $name: Other monitors
     $description: >-
-      Windows 8.1 covered them with the Start background colour while LogonUI
-      was up; Windows 10 and 11 leave them as they are.
+      Windows 8.1 covered them with the Start background colour (or played the
+      lock screen slideshow) while LogonUI was up; Windows 10 and 11 leave them
+      as they are.
     $options:
     - windows81: Windows 8.1 (Start background colour)
+    - windows81Slideshow: Windows 8.1 (slideshow on lock screen, Start colour on sign-in)
     - windows10: Windows 10 and 11 (left as they are)
     - accent: Accent colour (not Windows behaviour)
     - custom: The colour below (not Windows behaviour)
+    - slideshow: Slideshow on lock and sign-in screens (not Windows behaviour)
   - otherMonitorsColor: "#000000"
     $name: Colour for the other monitors
     $description: >-
-      For "The colour below", as #RRGGBB.
+      For "The colour below" and slideshow gutters, as #RRGGBB.
+  - otherMonitorsSlideshowFolder: ""
+    $name: Slideshow folder override (not Windows behaviour)
+    $description: >-
+      Optional semicolon-separated folder paths to use instead of Windows'
+      lock screen slideshow albums.
+  - otherMonitorsSlideshowLayout: windows
+    $name: Slideshow layout
+    $description: >-
+      How photos are arranged on each secondary monitor while a slideshow is
+      active.
+    $options:
+    - windows: Windows 8.1 and 10 (single and multi-photo collages)
+    - single: Single photo per monitor (not Windows behaviour)
   - parallelBiometrics: windows
     $name: Parallel biometrics (Windows 11 26H2+)
     $description: >-
@@ -830,6 +875,33 @@ the mod's source in LogonUITweaksResources.
     $description: >-
       The plain lock screen Windows shows after a restart, without Spotlight,
       widgets or notifications, which belong to the lock app.
+  - style: windows
+    $name: Lock screen and sign-in style
+    $description: >-
+      Windows 10 1507 and 1511 kept the lock wallpaper on an opaque sliding
+      curtain with a bottom-left 128 px Light clock, and showed a separate
+      un-blurred, un-zoomed sign-in background underneath.
+    $options:
+    - windows: Same as Windows
+    - windows10_1511: Windows 10 1507 and 1511
+  - signInBackground: accent
+    $name: Sign-in background (1507 / 1511 style)
+    $description: >-
+      What appears behind the sign-in box under the sliding lock screen curtain.
+    $options:
+    - accent: Windows 10 dark accent colour (DisableLogonBackgroundImage)
+    - image: Image file below (e.g. Windows 10 Hero wallpaper)
+    - customColor: Custom solid colour below (not Windows behaviour)
+  - signInBackgroundImage: ""
+    $name: Sign-in background image path (1507 / 1511 style)
+    $description: >-
+      Full path to an image file when Sign-in background is set to Image file
+      below.
+  - signInBackgroundColor: "#005A9E"
+    $name: Custom sign-in background colour (1507 / 1511 style)
+    $description: >-
+      Hex colour (#RRGGBB) when Sign-in background is set to Custom solid
+      colour below.
   - keep:
     - userList: false
       $name: User list
@@ -1687,6 +1759,7 @@ the mod's source in LogonUITweaksResources.
 #include <winrt/Windows.Media.Playback.h>
 #include <winrt/Windows.UI.Composition.h>
 #include <winrt/Windows.UI.h>
+#include <winrt/Windows.UI.Text.h>
 #include <winrt/Windows.System.h>
 #include <winrt/Windows.UI.Core.h>
 #include <winrt/Windows.UI.Xaml.h>
@@ -1827,6 +1900,7 @@ bool WantsLogonFunctions();
 void HookBlur(void* target);
 void CleanupOnUiThread();
 std::vector<DWORD> SnapshotThreads();
+bool IsLockLayoutActive();
 }
 
 namespace SwitchUser {
@@ -1878,6 +1952,15 @@ void WaitForCalls();
 }
 
 namespace XamlStyler {
+void LoadSettings();
+bool WantsLogonFunctions();
+bool WantsPageHook();
+void AttachFromVisualTree(DependencyObject const& root);
+void CleanupOnUiThread();
+std::vector<DWORD> SnapshotThreads();
+}
+
+namespace LockScreen1511 {
 void LoadSettings();
 bool WantsLogonFunctions();
 bool WantsPageHook();
@@ -19150,6 +19233,7 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         StatusScreen::NotifyCredentialPageLoaded();
         StatusScreen::AttachFromVisualTree(userControl);
         XamlStyler::AttachFromVisualTree(userControl);
+        LockScreen1511::AttachFromVisualTree(userControl);
 
         auto root = userControl.Content().try_as<FrameworkElement>();
         if (!root) {
@@ -21710,6 +21794,7 @@ void HotCleanupOnUiThread() {
     TouchKeyboard::CleanupOnUiThread();
     StatusScreen::CleanupOnUiThread();
     XamlStyler::CleanupOnUiThread();
+    LockScreen1511::CleanupOnUiThread();
     // The user list's own rendezvous (UserStatus::BeforeUninit) gives up
     // after 1.2 s, and a LogonUI UI thread can be busy for longer (binding a
     // Remote Audio endpoint took 8 s); its XAML callbacks then outlived the
@@ -21882,6 +21967,9 @@ std::vector<HotCleanupTarget> CollectHotCleanupTargets() {
         AddHotCleanupTarget(&targets, threadId, nullptr, true);
     }
     for (DWORD threadId : XamlStyler::SnapshotThreads()) {
+        AddHotCleanupTarget(&targets, threadId, nullptr, true);
+    }
+    for (DWORD threadId : LockScreen1511::SnapshotThreads()) {
         AddHotCleanupTarget(&targets, threadId, nullptr, true);
     }
     for (DWORD threadId : Rearrange::SnapshotThreads()) {
@@ -34033,6 +34121,7 @@ namespace LockScreen {
 namespace Animation = winrt::Windows::UI::Xaml::Media::Animation;
 using winrt::Windows::Foundation::IInspectable;
 using winrt::Windows::Foundation::IReference;
+std::atomic<bool> g_lockLayoutActive{false};
 
 // [lockscreen-xaml begin]
 // LogonUX.RequestCredentialUserControl holds the picture, the password panel,
@@ -35362,6 +35451,7 @@ void FadeInHiddenElements(Page& page, std::weak_ptr<Page> const& weakPage) {
 }
 
 void OnLayoutState(std::shared_ptr<Page> const& page, bool locked) {
+    g_lockLayoutActive.store(locked, std::memory_order_release);
     if (locked) {
         KeepOnLockScreen(*page);
         if (page->keeping && page->list && !page->listLayoutUpdated.value) {
@@ -37388,6 +37478,16 @@ void CleanupOnUiThread() {
         std::erase(g_pages, page);
         ReleaseSRWLockExclusive(&g_pagesLock);
     }
+    AcquireSRWLockShared(&g_pagesLock);
+    const bool anyPages = !g_pages.empty();
+    ReleaseSRWLockShared(&g_pagesLock);
+    if (!anyPages) {
+        g_lockLayoutActive.store(false, std::memory_order_release);
+    }
+}
+
+bool IsLockLayoutActive() {
+    return g_lockLayoutActive.load(std::memory_order_acquire);
 }
 
 // winlogon goes back to the lock screen after this many milliseconds without
@@ -38946,6 +39046,7 @@ void __cdecl FrameInit_Hook(void* pThis) {
                 TrackFrame(frame);
             }
             XamlStyler::AttachFromVisualTree(frame);
+            LockScreen1511::AttachFromVisualTree(frame);
         }
     } catch (...) {
     }
@@ -39009,6 +39110,9 @@ void Hook(void* displayLogonStatus,
                 reinterpret_cast<void*>(BackgroundColorSet_Hook),
                 reinterpret_cast<void**>(&g_BackgroundColorSet_Original),
                 L"UserThemeViewModel::BackgroundColor::set");
+        hookFrame();
+    }
+    if (LockScreen1511::WantsLogonFunctions()) {
         hookFrame();
     }
 
@@ -41717,6 +41821,1114 @@ std::vector<DWORD> SnapshotThreads() {
 }
 
 } // namespace XamlStyler
+
+namespace LockScreen1511 {
+
+// [lockscreen1511-logic begin]
+enum class StyleMode { kWindows, kWindows10_1511 };
+enum class SignInBgMode { kAccent, kImage, kCustomColor };
+
+struct LockClockMetrics {
+    double timeFontSize;
+    double timeLineHeight;
+    double timeTopMargin;
+    double timeBottomMargin;
+    double dateFontSize;
+    double dateLineHeight;
+    double containerBottomMargin;
+    double statusRightMargin;
+    double statusBottomMargin;
+    double unlockMaxWidth;
+};
+
+inline StyleMode ParseStyleMode(PCWSTR value) {
+    if (value && _wcsicmp(value, L"windows10_1511") == 0) {
+        return StyleMode::kWindows10_1511;
+    }
+    return StyleMode::kWindows;
+}
+
+inline SignInBgMode ParseSignInBgMode(PCWSTR value) {
+    if (value && _wcsicmp(value, L"image") == 0) {
+        return SignInBgMode::kImage;
+    }
+    if (value && _wcsicmp(value, L"customColor") == 0) {
+        return SignInBgMode::kCustomColor;
+    }
+    return SignInBgMode::kAccent;
+}
+
+inline bool ParseHexRgb(PCWSTR text, COLORREF* out) {
+    if (!text) {
+        return false;
+    }
+    while (*text == L' ' || *text == L'\t') {
+        ++text;
+    }
+    if (*text == L'#') {
+        ++text;
+    }
+    unsigned int val = 0;
+    for (int i = 0; i < 6; ++i) {
+        const wchar_t ch = text[i];
+        unsigned int nib = 0;
+        if (ch >= L'0' && ch <= L'9') {
+            nib = static_cast<unsigned int>(ch - L'0');
+        } else if (ch >= L'a' && ch <= L'f') {
+            nib = static_cast<unsigned int>(ch - L'a' + 10);
+        } else if (ch >= L'A' && ch <= L'F') {
+            nib = static_cast<unsigned int>(ch - L'A' + 10);
+        } else {
+            return false;
+        }
+        val = (val << 4) | nib;
+    }
+    const wchar_t* tail = text + 6;
+    while (*tail == L' ' || *tail == L'\t') {
+        ++tail;
+    }
+    if (*tail != L'\0') {
+        return false;
+    }
+    if (out) {
+        *out = RGB((val >> 16) & 0xFF, (val >> 8) & 0xFF, val & 0xFF);
+    }
+    return true;
+}
+
+inline LockClockMetrics ComputeLockClockMetrics(double viewportWidth) {
+    // 1511 LockScreenStyles.xaml: desktop >= 1024 uses Light 128/56 and bottom 99;
+    // medium >= 600 and small < 600 keep bottom-left alignment cleanly scaled.
+    if (viewportWidth <= 0.0 || viewportWidth >= 1024.0) {
+        return {128.0, 148.0, 56.0, -20.0, 56.0, 51.0, 99.0, 36.0, 28.0, 456.0};
+    }
+    if (viewportWidth >= 600.0) {
+        return {96.0, 112.0, 44.0, -14.0, 46.0, 51.0, 72.0, 28.0, 22.0, 456.0};
+    }
+    return {72.0, 80.0, 32.0, -8.0, 24.0, 28.0, 48.0, 24.0, 18.0, 320.0};
+}
+
+inline bool ShouldApplySignInBackground(StyleMode style, bool highContrast) {
+    return style == StyleMode::kWindows10_1511 && !highContrast;
+}
+
+inline bool ShouldShowSignInLayer(bool inLockLayout, bool hasOpaqueCurtain) {
+    return !inLockLayout || hasOpaqueCurtain;
+}
+// [lockscreen1511-logic end]
+
+// [lockscreen1511-xaml begin]
+using winrt::Windows::Foundation::IInspectable;
+
+struct Config {
+    StyleMode style = StyleMode::kWindows;
+    SignInBgMode signInBg = SignInBgMode::kAccent;
+    std::wstring signInBgImage;
+    COLORREF signInBgColor = RGB(0, 90, 158);
+};
+
+struct SavedProp {
+    winrt::weak_ref<DependencyObject> target;
+    void* targetId = nullptr;
+    DependencyProperty dp{nullptr};
+    void* dpId = nullptr;
+    IInspectable originalValue{nullptr};
+};
+
+struct RevokableVisualStateToken {
+    winrt::weak_ref<VisualStateGroup> group;
+    winrt::event_token token{};
+};
+
+struct RevokableSizeToken {
+    winrt::weak_ref<FrameworkElement> element;
+    winrt::event_token token{};
+};
+
+struct RevokableLayoutToken {
+    winrt::weak_ref<FrameworkElement> element;
+    winrt::event_token token{};
+};
+
+struct RevokableDpCallback {
+    winrt::weak_ref<DependencyObject> target;
+    DependencyProperty dp{nullptr};
+    int64_t token = 0;
+};
+
+struct State {
+    DWORD threadId = 0;
+    bool hasCurtain = false;
+    bool inLockLayout = false;
+    ULONGLONG lastLayoutTick = 0;
+    std::vector<SavedProp> savedProps;
+    std::vector<RevokableVisualStateToken> stateTokens;
+    std::vector<RevokableSizeToken> sizeTokens;
+    std::vector<RevokableLayoutToken> layoutTokens;
+    std::vector<RevokableDpCallback> dpCallbacks;
+    std::unordered_set<void*> attachedCredControls;
+    std::unordered_set<void*> attachedLockControls;
+    std::unordered_set<void*> attachedFrames;
+    winrt::weak_ref<Controls::Image> lockLogonImage;
+    std::vector<winrt::weak_ref<Controls::Image>> curtainImages;
+    winrt::weak_ref<Controls::Grid> signInBgGrid;
+    std::vector<winrt::weak_ref<Controls::Grid>> curtainGrids;
+};
+
+inline void* IdentityPtr(IInspectable const& obj) {
+    if (!obj) {
+        return nullptr;
+    }
+    const auto unk = obj.try_as<winrt::Windows::Foundation::IUnknown>();
+    return unk ? winrt::get_abi(unk) : winrt::get_abi(obj);
+}
+
+inline bool IsHighContrastOn() {
+    HIGHCONTRASTW hc{};
+    hc.cbSize = sizeof(hc);
+    return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) &&
+           (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+}
+
+inline winrt::Windows::UI::Color MakeOpaqueColor(COLORREF rgb) {
+    return winrt::Windows::UI::Color{
+        0xFF, GetRValue(rgb), GetGValue(rgb), GetBValue(rgb)};
+}
+
+inline void SaveAndSetDp(State& state,
+                         DependencyObject const& target,
+                         DependencyProperty const& dp,
+                         IInspectable const& value) {
+    if (!target || !dp) {
+        return;
+    }
+    void* const targetId = IdentityPtr(target);
+    void* const dpId = IdentityPtr(dp);
+    bool alreadySaved = false;
+    for (const auto& saved : state.savedProps) {
+        if (saved.targetId == targetId && saved.dpId == dpId) {
+            alreadySaved = true;
+            break;
+        }
+    }
+    if (!alreadySaved) {
+        state.savedProps.push_back(
+            {winrt::make_weak(target), targetId, dp, dpId,
+             target.ReadLocalValue(dp)});
+    }
+    if (value) {
+        target.SetValue(dp, value);
+    } else {
+        target.ClearValue(dp);
+    }
+}
+
+template <typename Fn>
+inline DependencyObject WalkDescendants(DependencyObject const& root,
+                                        int depth,
+                                        Fn&& fn) {
+    if (!root || depth > 48) {
+        return nullptr;
+    }
+    if (fn(root)) {
+        return root;
+    }
+    int count = 0;
+    try {
+        count = Media::VisualTreeHelper::GetChildrenCount(root);
+    } catch (...) {
+        return nullptr;
+    }
+    for (int i = 0; i < count; ++i) {
+        DependencyObject child{nullptr};
+        try {
+            child = Media::VisualTreeHelper::GetChild(root, i);
+        } catch (...) {
+            continue;
+        }
+        if (const auto hit = WalkDescendants(child, depth + 1, fn)) {
+            return hit;
+        }
+    }
+    return nullptr;
+}
+
+inline bool IsDescendantOf(DependencyObject const& ancestor,
+                           DependencyObject const& node) {
+    if (!ancestor || !node) {
+        return false;
+    }
+    try {
+        for (DependencyObject cur = node; cur;
+             cur = Media::VisualTreeHelper::GetParent(cur)) {
+            if (cur == ancestor) {
+                return true;
+            }
+        }
+    } catch (...) {
+    }
+    return false;
+}
+
+inline DependencyObject FindByNameOrTree(DependencyObject const& scope,
+                                         PCWSTR name) {
+    if (!scope || !name) {
+        return nullptr;
+    }
+    if (const auto hit =
+            WalkDescendants(scope, 0, [&](DependencyObject const& node) {
+                if (const auto fe = node.try_as<FrameworkElement>()) {
+                    try {
+                        if (fe.Name() == name) {
+                            return true;
+                        }
+                    } catch (...) {
+                    }
+                }
+                return false;
+            })) {
+        return hit;
+    }
+    if (const auto fe = scope.try_as<FrameworkElement>()) {
+        try {
+            if (const auto named = fe.FindName(name)) {
+                if (const auto dobj = named.try_as<DependencyObject>()) {
+                    if (IsDescendantOf(scope, dobj)) {
+                        return dobj;
+                    }
+                }
+            }
+        } catch (...) {
+        }
+    }
+    return nullptr;
+}
+
+inline Controls::Image FindLockLogonImage(DependencyObject const& scope) {
+    if (const auto direct = FindByNameOrTree(scope, L"LockLogonImage")) {
+        if (const auto img = direct.try_as<Controls::Image>()) {
+            return img;
+        }
+    }
+    const auto byAuto = WalkDescendants(scope, 0, [](DependencyObject const& node) {
+        if (const auto img = node.try_as<Controls::Image>()) {
+            try {
+                const auto autoId =
+                    Automation::AutomationProperties::GetAutomationId(img);
+                if (autoId == L"LockLogonImage") {
+                    return true;
+                }
+            } catch (...) {
+            }
+        }
+        return false;
+    });
+    return byAuto ? byAuto.try_as<Controls::Image>() : nullptr;
+}
+
+inline Media::Imaging::BitmapImage LoadBitmapImageFromFile(
+    std::wstring_view path) {
+    if (path.empty()) {
+        return nullptr;
+    }
+    const std::wstring widePath(path);
+    if (GetFileAttributesW(widePath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        return nullptr;
+    }
+    using CreateStream_t = HRESULT(WINAPI*)(PCWSTR, DWORD, REFIID, void**);
+    static const auto createStream = []() -> CreateStream_t {
+        HMODULE mod = GetModuleHandleW(L"shcore.dll");
+        if (!mod) {
+            mod = LoadLibraryExW(L"shcore.dll", nullptr,
+                                 LOAD_LIBRARY_SEARCH_SYSTEM32);
+        }
+        return reinterpret_cast<CreateStream_t>(
+            mod ? GetProcAddress(mod, "CreateRandomAccessStreamOnFile")
+                : nullptr);
+    }();
+    if (!createStream) {
+        return nullptr;
+    }
+    void* raw = nullptr;
+    const HRESULT hr = createStream(
+        widePath.c_str(), 0,
+        winrt::guid_of<winrt::Windows::Storage::Streams::IRandomAccessStream>(),
+        &raw);
+    if (FAILED(hr) || !raw) {
+        return nullptr;
+    }
+    winrt::Windows::Storage::Streams::IRandomAccessStream stream{nullptr};
+    winrt::attach_abi(stream, raw);
+    try {
+        Media::Imaging::BitmapImage img;
+        img.SetSource(stream);
+        return img;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+inline void SyncCurtainImage(State& state) {
+    try {
+        const auto src = state.lockLogonImage.get();
+        if (!src) {
+            return;
+        }
+        const auto imgSrc = src.Source();
+        for (const auto& weakDst : state.curtainImages) {
+            if (const auto dst = weakDst.get()) {
+                dst.Source(imgSrc);
+            }
+        }
+    } catch (...) {
+    }
+}
+
+template <typename T>
+inline void AppendUniqueWeak(std::vector<winrt::weak_ref<T>>& list,
+                             T const& item) {
+    if (!item) {
+        return;
+    }
+    void* const id = IdentityPtr(item);
+    for (const auto& entry : list) {
+        if (const auto existing = entry.get()) {
+            if (IdentityPtr(existing) == id) {
+                return;
+            }
+        }
+    }
+    list.push_back(winrt::make_weak(item));
+}
+
+inline void UpdateSignInBgVisibility(State& state) {
+    try {
+        if (const auto bg = state.signInBgGrid.get()) {
+            const bool show =
+                ShouldShowSignInLayer(state.inLockLayout, state.hasCurtain);
+            bg.Visibility(show ? Visibility::Visible : Visibility::Collapsed);
+        }
+    } catch (...) {
+    }
+}
+
+inline void SpanFullGrid(FrameworkElement const& elem,
+                         Controls::Grid const& parentGrid) {
+    if (!elem || !parentGrid) {
+        return;
+    }
+    const int32_t rows = std::max<int32_t>(
+        1, static_cast<int32_t>(parentGrid.RowDefinitions().Size()));
+    const int32_t cols = std::max<int32_t>(
+        1, static_cast<int32_t>(parentGrid.ColumnDefinitions().Size()));
+    Controls::Grid::SetRow(elem, 0);
+    Controls::Grid::SetColumn(elem, 0);
+    Controls::Grid::SetRowSpan(elem, rows);
+    Controls::Grid::SetColumnSpan(elem, cols);
+}
+
+inline void SpanGridRowsOnParent(State& state, FrameworkElement const& elem) {
+    if (!elem) {
+        return;
+    }
+    const auto parent =
+        Media::VisualTreeHelper::GetParent(elem).try_as<Controls::Grid>();
+    if (!parent) {
+        return;
+    }
+    const int32_t rows = std::max<int32_t>(
+        1, static_cast<int32_t>(parent.RowDefinitions().Size()));
+    if (rows > 1) {
+        SaveAndSetDp(state, elem, Controls::Grid::RowProperty(),
+                     winrt::box_value(int32_t{0}));
+        SaveAndSetDp(state, elem, Controls::Grid::RowSpanProperty(),
+                     winrt::box_value(rows));
+    }
+}
+
+inline void ApplySignInBackground(State& state,
+                                  Controls::UserControl const& credPage,
+                                  Config const& cfg,
+                                  COLORREF accentDark1Rgb) {
+    if (!credPage) {
+        return;
+    }
+    void* const credId = IdentityPtr(credPage);
+    if (!credId) {
+        return;
+    }
+    const bool firstAttach =
+        state.attachedCredControls.find(credId) ==
+        state.attachedCredControls.end();
+
+    if (const auto img = FindLockLogonImage(credPage)) {
+        state.lockLogonImage = winrt::make_weak(img);
+        SyncCurtainImage(state);
+        if (firstAttach) {
+            State* rawState = &state;
+            const int64_t dpTok = img.RegisterPropertyChangedCallback(
+                Controls::Image::SourceProperty(),
+                [rawState](DependencyObject const&, DependencyProperty const&) {
+                    if (g_unloading.load(std::memory_order_acquire)) {
+                        return;
+                    }
+                    SyncCurtainImage(*rawState);
+                });
+            if (dpTok != 0) {
+                state.dpCallbacks.push_back(
+                    {winrt::make_weak(img.as<DependencyObject>()),
+                     Controls::Image::SourceProperty(), dpTok});
+            }
+        }
+    }
+
+    const auto rootGrid = credPage.Content().try_as<Controls::Grid>();
+    if (!rootGrid) {
+        state.attachedCredControls.insert(credId);
+        return;
+    }
+
+    // Track LockLayout visual state cleanly so SignInBg doesn't obscure
+    // LockLogonImage before a separate opaque curtain is inserted.
+    try {
+        for (const auto& group :
+             VisualStateManager::GetVisualStateGroups(rootGrid)) {
+            bool hasLockLayout = false;
+            for (const auto& vs : group.States()) {
+                if (vs.Name() == L"LockLayout") {
+                    hasLockLayout = true;
+                    break;
+                }
+            }
+            if (!hasLockLayout) {
+                continue;
+            }
+            const auto cur = group.CurrentState();
+            state.inLockLayout = cur && cur.Name() == L"LockLayout";
+            if (firstAttach) {
+                State* rawState = &state;
+                const auto tok = group.CurrentStateChanged(
+                    [rawState](IInspectable const&,
+                               VisualStateChangedEventArgs const& args) {
+                        if (g_unloading.load(std::memory_order_acquire)) {
+                            return;
+                        }
+                        try {
+                            const auto next = args.NewState();
+                            rawState->inLockLayout =
+                                next && next.Name() == L"LockLayout";
+                            UpdateSignInBgVisibility(*rawState);
+                        } catch (...) {
+                        }
+                    });
+                state.stateTokens.push_back({winrt::make_weak(group), tok});
+            }
+            break;
+        }
+    } catch (...) {
+    }
+
+    const bool highContrast = IsHighContrastOn();
+    if (!ShouldApplySignInBackground(cfg.style, highContrast)) {
+        state.attachedCredControls.insert(credId);
+        return;
+    }
+
+    const COLORREF solidRgb =
+        cfg.signInBg == SignInBgMode::kCustomColor ? cfg.signInBgColor
+                                                   : accentDark1Rgb;
+    Controls::Grid signInBg{nullptr};
+    if (const auto existing = FindByNameOrTree(
+            rootGrid, L"LogonUITweaks1511SignInBg")) {
+        signInBg = existing.try_as<Controls::Grid>();
+    }
+    if (!signInBg) {
+        signInBg = Controls::Grid();
+        signInBg.Name(L"LogonUITweaks1511SignInBg");
+        signInBg.HorizontalAlignment(HorizontalAlignment::Stretch);
+        signInBg.VerticalAlignment(VerticalAlignment::Stretch);
+        signInBg.IsHitTestVisible(false);
+
+        uint32_t insertIndex = 0;
+        const auto children = rootGrid.Children();
+        const uint32_t count = children.Size();
+        for (uint32_t i = 0; i < count; ++i) {
+            if (const auto fe = children.GetAt(i).try_as<FrameworkElement>()) {
+                const auto name = fe.Name();
+                if (name == L"LogonBackgroundBackdrop" ||
+                    name == L"LockLogonImageGrid") {
+                    insertIndex = i + 1;
+                } else if (name == L"RequestCredentialUserControlGridLandscape" ||
+                           name == L"RequestCredentialUserControlGridPortrait") {
+                    insertIndex = i;
+                    break;
+                }
+            }
+        }
+        if (insertIndex > count) {
+            insertIndex = count;
+        }
+        children.InsertAt(insertIndex, signInBg);
+    }
+
+    SpanFullGrid(signInBg, rootGrid);
+    signInBg.Background(Media::SolidColorBrush(MakeOpaqueColor(solidRgb)));
+    signInBg.Children().Clear();
+    if (cfg.signInBg == SignInBgMode::kImage && !cfg.signInBgImage.empty()) {
+        if (const auto bmp = LoadBitmapImageFromFile(cfg.signInBgImage)) {
+            Controls::Image bgImg;
+            bgImg.Stretch(Media::Stretch::UniformToFill);
+            bgImg.HorizontalAlignment(HorizontalAlignment::Stretch);
+            bgImg.VerticalAlignment(VerticalAlignment::Stretch);
+            bgImg.IsHitTestVisible(false);
+            bgImg.Source(bmp);
+            signInBg.Children().Append(bgImg);
+        }
+    }
+    state.signInBgGrid = winrt::make_weak(signInBg);
+    UpdateSignInBgVisibility(state);
+    state.attachedCredControls.insert(credId);
+}
+
+inline void ApplyClockMetricsToControl(State& state,
+                                       FrameworkElement const& lockCtrl,
+                                       bool isRequireCad) {
+    if (!lockCtrl) {
+        return;
+    }
+    double width = 0.0;
+    try {
+        width = lockCtrl.ActualWidth();
+        if (width <= 0.0) {
+            width = lockCtrl.Width();
+        }
+        if (std::isnan(width) || width <= 0.0) {
+            width = 1920.0;
+        }
+    } catch (...) {
+        width = 1920.0;
+    }
+    const LockClockMetrics m = ComputeLockClockMetrics(width);
+    const Media::FontFamily segoeUi(L"Segoe UI");
+    const winrt::Windows::UI::Text::FontWeight lightWeight{300};
+    const winrt::Windows::UI::Text::FontWeight regularWeight{400};
+    const bool highContrast = IsHighContrastOn();
+    const Media::SolidColorBrush whiteBrush(
+        winrt::Windows::UI::Color{0xFF, 0xFF, 0xFF, 0xFF});
+
+    if (const auto timeContainer =
+            FindByNameOrTree(lockCtrl, L"TimeContainer")
+                .try_as<FrameworkElement>()) {
+        SpanGridRowsOnParent(state, timeContainer);
+        SaveAndSetDp(state, timeContainer,
+                     FrameworkElement::HorizontalAlignmentProperty(),
+                     winrt::box_value(HorizontalAlignment::Left));
+        SaveAndSetDp(state, timeContainer,
+                     FrameworkElement::VerticalAlignmentProperty(),
+                     winrt::box_value(VerticalAlignment::Bottom));
+        SaveAndSetDp(state, timeContainer, FrameworkElement::MarginProperty(),
+                     winrt::box_value(
+                         Thickness{0.0, 0.0, 36.0, m.containerBottomMargin}));
+    }
+
+    if (const auto timeText =
+            FindByNameOrTree(lockCtrl, L"TimeText")
+                .try_as<Controls::TextBlock>()) {
+        SaveAndSetDp(state, timeText, Controls::TextBlock::FontFamilyProperty(),
+                     segoeUi);
+        SaveAndSetDp(state, timeText, Controls::TextBlock::FontWeightProperty(),
+                     winrt::box_value(lightWeight));
+        SaveAndSetDp(state, timeText, Controls::TextBlock::FontSizeProperty(),
+                     winrt::box_value(m.timeFontSize));
+        SaveAndSetDp(state, timeText, Controls::TextBlock::LineHeightProperty(),
+                     winrt::box_value(m.timeLineHeight));
+        SaveAndSetDp(state, timeText,
+                     FrameworkElement::HorizontalAlignmentProperty(),
+                     winrt::box_value(HorizontalAlignment::Left));
+        SaveAndSetDp(state, timeText, Controls::TextBlock::TextAlignmentProperty(),
+                     winrt::box_value(TextAlignment::Left));
+        SaveAndSetDp(state, timeText, FrameworkElement::MarginProperty(),
+                     winrt::box_value(
+                         Thickness{36.0, m.timeTopMargin, 0.0, m.timeBottomMargin}));
+        if (!highContrast) {
+            SaveAndSetDp(state, timeText,
+                         Controls::TextBlock::ForegroundProperty(), whiteBrush);
+        }
+    }
+
+    if (const auto dayText =
+            FindByNameOrTree(lockCtrl, L"DayOfWeekText")
+                .try_as<Controls::TextBlock>()) {
+        SaveAndSetDp(state, dayText, Controls::TextBlock::FontFamilyProperty(),
+                     segoeUi);
+        SaveAndSetDp(state, dayText, Controls::TextBlock::FontWeightProperty(),
+                     winrt::box_value(lightWeight));
+        SaveAndSetDp(state, dayText, Controls::TextBlock::FontSizeProperty(),
+                     winrt::box_value(m.dateFontSize));
+        SaveAndSetDp(state, dayText, Controls::TextBlock::LineHeightProperty(),
+                     winrt::box_value(m.dateLineHeight));
+        SaveAndSetDp(state, dayText,
+                     FrameworkElement::HorizontalAlignmentProperty(),
+                     winrt::box_value(HorizontalAlignment::Left));
+        SaveAndSetDp(state, dayText, Controls::TextBlock::TextAlignmentProperty(),
+                     winrt::box_value(TextAlignment::Left));
+        SaveAndSetDp(state, dayText, FrameworkElement::MarginProperty(),
+                     winrt::box_value(Thickness{36.0, 0.0, 0.0, 0.0}));
+        if (!highContrast) {
+            SaveAndSetDp(state, dayText, Controls::TextBlock::ForegroundProperty(),
+                         whiteBrush);
+        }
+    }
+
+    const PCWSTR msgNames[] = {L"UnLockMessageText", L"LostModeMessageText",
+                               L"SpeedBumpText", L"RequireSecureGestureText"};
+    for (PCWSTR msgName : msgNames) {
+        const auto tb =
+            FindByNameOrTree(lockCtrl, msgName).try_as<Controls::TextBlock>();
+        if (!tb) {
+            continue;
+        }
+        SaveAndSetDp(state, tb, Controls::TextBlock::FontFamilyProperty(),
+                     segoeUi);
+        SaveAndSetDp(state, tb, Controls::TextBlock::FontWeightProperty(),
+                     winrt::box_value(regularWeight));
+        SaveAndSetDp(state, tb, FrameworkElement::HorizontalAlignmentProperty(),
+                     winrt::box_value(HorizontalAlignment::Left));
+        SaveAndSetDp(state, tb, Controls::TextBlock::TextAlignmentProperty(),
+                     winrt::box_value(TextAlignment::Left));
+        SaveAndSetDp(state, tb, FrameworkElement::MaxWidthProperty(),
+                     winrt::box_value(m.unlockMaxWidth));
+        SaveAndSetDp(state, tb, Controls::TextBlock::TextWrappingProperty(),
+                     winrt::box_value(TextWrapping::Wrap));
+        const double bottomMargin =
+            wcscmp(msgName, L"SpeedBumpText") == 0 ? 24.0 : 0.0;
+        SaveAndSetDp(state, tb, FrameworkElement::MarginProperty(),
+                     winrt::box_value(Thickness{36.0, 0.0, 0.0, bottomMargin}));
+        if (!highContrast) {
+            SaveAndSetDp(state, tb, Controls::TextBlock::ForegroundProperty(),
+                         whiteBrush);
+        }
+    }
+
+    if (isRequireCad) {
+        if (const auto icon =
+                FindByNameOrTree(lockCtrl, L"RequireSecureGestureIcon")
+                    .try_as<UIElement>()) {
+            SaveAndSetDp(state, icon, UIElement::VisibilityProperty(),
+                         winrt::box_value(Visibility::Collapsed));
+        }
+    }
+
+    if (const auto statusContainer =
+            FindByNameOrTree(lockCtrl, L"StatusIndicatorContainer")
+                .try_as<FrameworkElement>()) {
+        SpanGridRowsOnParent(state, statusContainer);
+        SaveAndSetDp(state, statusContainer,
+                     FrameworkElement::HorizontalAlignmentProperty(),
+                     winrt::box_value(HorizontalAlignment::Right));
+        SaveAndSetDp(state, statusContainer,
+                     FrameworkElement::VerticalAlignmentProperty(),
+                     winrt::box_value(VerticalAlignment::Bottom));
+        SaveAndSetDp(state, statusContainer, FrameworkElement::MarginProperty(),
+                     winrt::box_value(Thickness{
+                         0.0, 0.0, m.statusRightMargin, m.statusBottomMargin}));
+    }
+}
+
+inline void ApplyLockScreenCurtainAndClock(State& state,
+                                           Controls::UserControl const& lockCtrl,
+                                           bool isRequireCad,
+                                           COLORREF fallbackRgb) {
+    if (!lockCtrl) {
+        return;
+    }
+    void* const lockId = IdentityPtr(lockCtrl);
+    if (!lockId) {
+        return;
+    }
+    const bool firstAttach =
+        state.attachedLockControls.find(lockId) ==
+        state.attachedLockControls.end();
+
+    Controls::Grid hostGrid{nullptr};
+    if (!isRequireCad) {
+        if (const auto found = FindByNameOrTree(lockCtrl, L"LockScreenContent")) {
+            hostGrid = found.try_as<Controls::Grid>();
+        }
+    }
+    if (!hostGrid) {
+        hostGrid = lockCtrl.Content().try_as<Controls::Grid>();
+    }
+
+    const bool highContrast = IsHighContrastOn();
+    if (hostGrid && !highContrast) {
+        Controls::Grid curtain{nullptr};
+        if (const auto existing = FindByNameOrTree(
+                hostGrid, L"LogonUITweaks1511Curtain")) {
+            curtain = existing.try_as<Controls::Grid>();
+        }
+        Controls::Image curtainImg{nullptr};
+        if (!curtain) {
+            curtain = Controls::Grid();
+            curtain.Name(L"LogonUITweaks1511Curtain");
+            curtain.HorizontalAlignment(HorizontalAlignment::Stretch);
+            curtain.VerticalAlignment(VerticalAlignment::Stretch);
+            curtain.IsHitTestVisible(false);
+
+            curtainImg = Controls::Image();
+            curtainImg.Name(L"LogonUITweaks1511CurtainImage");
+            curtainImg.Stretch(Media::Stretch::UniformToFill);
+            curtainImg.HorizontalAlignment(HorizontalAlignment::Stretch);
+            curtainImg.VerticalAlignment(VerticalAlignment::Stretch);
+            curtainImg.IsHitTestVisible(false);
+
+            Shapes::Rectangle dimRect;
+            dimRect.Fill(Media::SolidColorBrush(
+                winrt::Windows::UI::Color{0xFF, 0x00, 0x00, 0x00}));
+            dimRect.Opacity(0.2);
+            dimRect.IsHitTestVisible(false);
+
+            curtain.Children().Append(curtainImg);
+            curtain.Children().Append(dimRect);
+            hostGrid.Children().InsertAt(0, curtain);
+        } else {
+            if (const auto foundImg = FindByNameOrTree(
+                    curtain, L"LogonUITweaks1511CurtainImage")) {
+                curtainImg = foundImg.try_as<Controls::Image>();
+            }
+        }
+        SpanFullGrid(curtain, hostGrid);
+        curtain.Background(Media::SolidColorBrush(MakeOpaqueColor(fallbackRgb)));
+        if (curtainImg) {
+            AppendUniqueWeak(state.curtainImages, curtainImg);
+        }
+        if (const auto localImg = FindLockLogonImage(lockCtrl)) {
+            if (!state.lockLogonImage.get()) {
+                state.lockLogonImage = winrt::make_weak(localImg);
+            }
+        }
+        AppendUniqueWeak(state.curtainGrids, curtain);
+        state.hasCurtain = true;
+        SyncCurtainImage(state);
+        UpdateSignInBgVisibility(state);
+    }
+
+    ApplyClockMetricsToControl(state, lockCtrl, isRequireCad);
+
+    if (firstAttach) {
+        State* rawState = &state;
+        const winrt::weak_ref<FrameworkElement> weakCtrl =
+            winrt::make_weak(lockCtrl.as<FrameworkElement>());
+        const auto tok = lockCtrl.SizeChanged(
+            [rawState, weakCtrl, isRequireCad](
+                IInspectable const&, SizeChangedEventArgs const&) {
+                if (g_unloading.load(std::memory_order_acquire)) {
+                    return;
+                }
+                if (const auto ctrl = weakCtrl.get()) {
+                    ApplyClockMetricsToControl(*rawState, ctrl, isRequireCad);
+                }
+            });
+        state.sizeTokens.push_back(
+            {winrt::make_weak(lockCtrl.as<FrameworkElement>()), tok});
+        state.attachedLockControls.insert(lockId);
+    }
+}
+
+inline void ScanFrameTree(State& state,
+                          DependencyObject const& rootFe,
+                          Config const& cfg,
+                          COLORREF accentDark1Rgb) {
+    if (!rootFe || g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+    const COLORREF fallbackRgb =
+        cfg.signInBg == SignInBgMode::kCustomColor ? cfg.signInBgColor
+                                                   : accentDark1Rgb;
+    WalkDescendants(rootFe, 0, [&](DependencyObject const& node) {
+        try {
+            const auto cls = winrt::get_class_name(node);
+            if (cls == L"LogonUX.RequestCredentialUserControl") {
+                if (const auto uc = node.try_as<Controls::UserControl>()) {
+                    ApplySignInBackground(state, uc, cfg, accentDark1Rgb);
+                }
+            } else if (cls == L"LogonUX.SecureLockScreenUserControl") {
+                if (const auto uc = node.try_as<Controls::UserControl>()) {
+                    ApplyLockScreenCurtainAndClock(
+                        state, uc, false, fallbackRgb);
+                }
+            } else if (cls == L"LogonUX.RequireCADSecureLockScreenUserControl") {
+                if (const auto uc = node.try_as<Controls::UserControl>()) {
+                    ApplyLockScreenCurtainAndClock(
+                        state, uc, true, fallbackRgb);
+                }
+            }
+        } catch (...) {
+        }
+        return false;  // Keep walking so both CredPage and LockScreen get found.
+    });
+}
+
+inline void ScanFrameAndAttach(State& state,
+                               DependencyObject const& node,
+                               Config const& cfg,
+                               COLORREF accentDark1Rgb) {
+    if (!node || cfg.style != StyleMode::kWindows10_1511 ||
+        g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+    DependencyObject top = node;
+    try {
+        for (DependencyObject cur = node; cur;
+             cur = Media::VisualTreeHelper::GetParent(cur)) {
+            top = cur;
+            if (winrt::get_class_name(cur) == L"LogonUX.Frame") {
+                break;
+            }
+        }
+    } catch (...) {
+    }
+    if (const auto frameFe = top.try_as<FrameworkElement>()) {
+        void* const frameId = IdentityPtr(frameFe);
+        if (frameId &&
+            state.attachedFrames.find(frameId) == state.attachedFrames.end()) {
+            state.attachedFrames.insert(frameId);
+            State* rawState = &state;
+            const winrt::weak_ref<FrameworkElement> weakFrame =
+                winrt::make_weak(frameFe);
+            const auto tok = frameFe.LayoutUpdated(
+                [rawState, weakFrame, cfg, accentDark1Rgb](
+                    IInspectable const&, IInspectable const&) {
+                    if (g_unloading.load(std::memory_order_acquire)) {
+                        return;
+                    }
+                    const ULONGLONG now = GetTickCount64();
+                    if (now - rawState->lastLayoutTick < 150) {
+                        return;
+                    }
+                    rawState->lastLayoutTick = now;
+                    if (const auto f = weakFrame.get()) {
+                        ScanFrameTree(*rawState, f, cfg, accentDark1Rgb);
+                    }
+                });
+            state.layoutTokens.push_back({weakFrame, tok});
+        }
+    }
+    ScanFrameTree(state, top, cfg, accentDark1Rgb);
+}
+
+inline bool RestoreState(State& state) {
+    bool allRevoked = true;
+    for (const auto& entry : state.layoutTokens) {
+        try {
+            if (const auto el = entry.element.get()) {
+                el.LayoutUpdated(entry.token);
+            }
+        } catch (...) {
+            allRevoked = false;
+        }
+    }
+    state.layoutTokens.clear();
+
+    for (const auto& entry : state.sizeTokens) {
+        try {
+            if (const auto el = entry.element.get()) {
+                el.SizeChanged(entry.token);
+            }
+        } catch (...) {
+            allRevoked = false;
+        }
+    }
+    state.sizeTokens.clear();
+
+    for (const auto& entry : state.stateTokens) {
+        try {
+            if (const auto grp = entry.group.get()) {
+                grp.CurrentStateChanged(entry.token);
+            }
+        } catch (...) {
+            allRevoked = false;
+        }
+    }
+    state.stateTokens.clear();
+
+    for (const auto& entry : state.dpCallbacks) {
+        try {
+            if (const auto obj = entry.target.get()) {
+                obj.UnregisterPropertyChangedCallback(entry.dp, entry.token);
+            }
+        } catch (...) {
+            allRevoked = false;
+        }
+    }
+    state.dpCallbacks.clear();
+
+    auto removeFromParent = [](FrameworkElement const& el) {
+        if (!el) {
+            return;
+        }
+        try {
+            if (const auto panel =
+                    Media::VisualTreeHelper::GetParent(el)
+                        .try_as<Controls::Panel>()) {
+                uint32_t idx = 0;
+                if (panel.Children().IndexOf(el, idx)) {
+                    panel.Children().RemoveAt(idx);
+                }
+            }
+        } catch (...) {
+        }
+    };
+    for (const auto& weakCurtain : state.curtainGrids) {
+        if (const auto curtain = weakCurtain.get()) {
+            removeFromParent(curtain);
+        }
+    }
+    if (const auto signInBg = state.signInBgGrid.get()) {
+        removeFromParent(signInBg);
+    }
+
+    for (auto it = state.savedProps.rbegin(); it != state.savedProps.rend();
+         ++it) {
+        try {
+            if (const auto target = it->target.get()) {
+                if (!it->originalValue ||
+                    it->originalValue == DependencyProperty::UnsetValue()) {
+                    target.ClearValue(it->dp);
+                } else {
+                    target.SetValue(it->dp, it->originalValue);
+                }
+            }
+        } catch (...) {
+        }
+    }
+    state.savedProps.clear();
+    state.attachedCredControls.clear();
+    state.attachedLockControls.clear();
+    state.attachedFrames.clear();
+    state.hasCurtain = false;
+    state.inLockLayout = false;
+    state.lockLogonImage = {};
+    state.curtainImages.clear();
+    state.signInBgGrid = {};
+    state.curtainGrids.clear();
+    return allRevoked;
+}
+// [lockscreen1511-xaml end]
+
+std::atomic<StyleMode> g_style{StyleMode::kWindows};
+SRWLOCK g_configLock = SRWLOCK_INIT;
+Config g_config;
+SRWLOCK g_statesLock = SRWLOCK_INIT;
+[[clang::no_destroy]] std::vector<std::shared_ptr<State>> g_states;
+
+void LoadSettings() {
+    Config cfg;
+    PCWSTR style = GuardedWhGetStringSetting(L"lockScreen.style");
+    cfg.style = ParseStyleMode(style);
+    GuardedWhFreeStringSetting(style);
+
+    PCWSTR signInBg = GuardedWhGetStringSetting(L"lockScreen.signInBackground");
+    cfg.signInBg = ParseSignInBgMode(signInBg);
+    GuardedWhFreeStringSetting(signInBg);
+
+    PCWSTR imgPath =
+        GuardedWhGetStringSetting(L"lockScreen.signInBackgroundImage");
+    if (imgPath && imgPath[0]) {
+        cfg.signInBgImage = imgPath;
+    }
+    GuardedWhFreeStringSetting(imgPath);
+
+    PCWSTR colorStr =
+        GuardedWhGetStringSetting(L"lockScreen.signInBackgroundColor");
+    if (!ParseHexRgb(colorStr, &cfg.signInBgColor)) {
+        cfg.signInBgColor = RGB(0, 90, 158);
+    }
+    GuardedWhFreeStringSetting(colorStr);
+
+    g_style.store(cfg.style, std::memory_order_release);
+    AcquireSRWLockExclusive(&g_configLock);
+    g_config = std::move(cfg);
+    ReleaseSRWLockExclusive(&g_configLock);
+}
+
+bool WantsLogonFunctions() {
+    return g_style.load(std::memory_order_acquire) == StyleMode::kWindows10_1511;
+}
+
+bool WantsPageHook() {
+    return WantsLogonFunctions();
+}
+
+void AttachFromVisualTree(DependencyObject const& root) {
+    if (!WantsLogonFunctions() || !root ||
+        g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+    Config cfg;
+    AcquireSRWLockShared(&g_configLock);
+    cfg = g_config;
+    ReleaseSRWLockShared(&g_configLock);
+    if (cfg.style != StyleMode::kWindows10_1511) {
+        return;
+    }
+
+    const DWORD threadId = GetCurrentThreadId();
+    RememberXamlThread(threadId, false);
+    std::shared_ptr<State> state;
+    AcquireSRWLockExclusive(&g_statesLock);
+    for (const auto& entry : g_states) {
+        if (entry->threadId == threadId) {
+            state = entry;
+            break;
+        }
+    }
+    if (!state) {
+        state = std::make_shared<State>();
+        state->threadId = threadId;
+        g_states.push_back(state);
+    }
+    ReleaseSRWLockExclusive(&g_statesLock);
+
+    const COLORREF accentDark1 = SecondaryMonitors::PreferenceColor(
+        L"ImmersiveSystemAccentDark1", RGB(0, 90, 158), 5);
+    try {
+        ScanFrameAndAttach(*state, root, cfg, accentDark1);
+    } catch (...) {
+    }
+}
+
+void CleanupOnUiThread() {
+    const DWORD threadId = GetCurrentThreadId();
+    std::shared_ptr<State> removed;
+    AcquireSRWLockExclusive(&g_statesLock);
+    for (auto it = g_states.begin(); it != g_states.end(); ++it) {
+        if ((*it)->threadId == threadId) {
+            removed = *it;
+            g_states.erase(it);
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_statesLock);
+
+    if (removed && !RestoreState(*removed)) {
+        MarkCallbackRevocationFailure(L"LockScreen1511 UI callbacks");
+    }
+}
+
+std::vector<DWORD> SnapshotThreads() {
+    std::vector<DWORD> threads;
+    AcquireSRWLockShared(&g_statesLock);
+    for (const auto& entry : g_states) {
+        if (entry->threadId) {
+            threads.push_back(entry->threadId);
+        }
+    }
+    ReleaseSRWLockShared(&g_statesLock);
+    return threads;
+}
+
+} // namespace LockScreen1511
 
 namespace BackButton {
 
@@ -52764,12 +53976,1144 @@ void Stop() {
 // monitors to its transparent backdrop. The windows here are topmost, as
 // LogonUI's own window may be made after them; the colour is read again every
 // few seconds, as LogonController may hand over the user's colours later.
+// ---------------------------------------------------------------------------
+// Secondary monitor lock screen slideshow (signIn.otherMonitors)
+// ---------------------------------------------------------------------------
+#define LOGONUI_HAS_SECONDARY_SLIDESHOW 1
+
+namespace SecondarySlideshow {
+
+// [secondaryslideshow-logic begin]
+enum class OtherMonitorsMode {
+    kWindows10,
+    kWindows81,
+    kWindows81Slideshow,
+    kAccent,
+    kCustom,
+    kSlideshowAlways
+};
+
+enum class LayoutMode { kWindows, kSingle };
+
+struct SlideSlot {
+    int left = 0;
+    int top = 0;
+    int right = 0;
+    int bottom = 0;
+};
+
+struct CropRect {
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
+};
+
+inline OtherMonitorsMode ParseOtherMonitorsMode(PCWSTR value) {
+    if (!value || _wcsicmp(value, L"windows81") == 0) {
+        return OtherMonitorsMode::kWindows81;
+    }
+    if (_wcsicmp(value, L"windows81Slideshow") == 0) {
+        return OtherMonitorsMode::kWindows81Slideshow;
+    }
+    if (_wcsicmp(value, L"accent") == 0) {
+        return OtherMonitorsMode::kAccent;
+    }
+    if (_wcsicmp(value, L"custom") == 0) {
+        return OtherMonitorsMode::kCustom;
+    }
+    if (_wcsicmp(value, L"slideshow") == 0) {
+        return OtherMonitorsMode::kSlideshowAlways;
+    }
+    return OtherMonitorsMode::kWindows10;
+}
+
+inline LayoutMode ParseLayoutMode(PCWSTR value) {
+    if (value && _wcsicmp(value, L"single") == 0) {
+        return LayoutMode::kSingle;
+    }
+    return LayoutMode::kWindows;
+}
+
+// Decodes Windows' LSB-first 6-bit BinaryToText encoding used by
+// LockScreenContent!TextToBinary for SlideshowDirectoryPath1..10 PIDLs.
+inline bool DecodeWindowsBinaryText(std::wstring_view text,
+                                    std::vector<BYTE>* out) {
+    if (!out) {
+        return false;
+    }
+    out->clear();
+    if (text.empty()) {
+        return false;
+    }
+    uint32_t acc = 0;
+    uint32_t bits = 0;
+    for (wchar_t ch : text) {
+        uint32_t val = 0;
+        if (ch >= L'A' && ch <= L'Z') {
+            val = static_cast<uint32_t>(ch - L'A');
+        } else if (ch >= L'a' && ch <= L'z') {
+            val = static_cast<uint32_t>(ch - L'a' + 26);
+        } else if (ch >= L'0' && ch <= L'9') {
+            val = static_cast<uint32_t>(ch - L'0' + 52);
+        } else if (ch == L'+') {
+            val = 62;
+        } else if (ch == L'/') {
+            val = 63;
+        } else {
+            out->clear();
+            return false;
+        }
+        acc |= (val << bits);
+        bits += 6;
+        if (bits >= 8) {
+            out->push_back(static_cast<BYTE>(acc & 0xFF));
+            acc >>= 8;
+            bits -= 8;
+        }
+    }
+    return !out->empty();
+}
+
+inline bool IsSupportedImageExtension(std::wstring_view path) {
+    const size_t slash = path.find_last_of(L"\\/");
+    const size_t dot = path.find_last_of(L'.');
+    if (dot == std::wstring_view::npos ||
+        (slash != std::wstring_view::npos && dot < slash)) {
+        return false;
+    }
+    const std::wstring_view ext = path.substr(dot);
+    static constexpr PCWSTR kExts[] = {
+        L".jpg", L".jpeg", L".png", L".bmp",  L".gif", L".tif",
+        L".tiff", L".webp", L".jfif", L".wdp", L".jxr"};
+    std::wstring lower(ext);
+    for (wchar_t& ch : lower) {
+        if (ch >= L'A' && ch <= L'Z') {
+            ch = static_cast<wchar_t>(ch - L'A' + L'a');
+        }
+    }
+    for (PCWSTR k : kExts) {
+        if (lower == k) {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline std::vector<std::wstring> SplitFolderPaths(std::wstring_view raw) {
+    std::vector<std::wstring> result;
+    size_t pos = 0;
+    while (pos <= raw.size()) {
+        const size_t next = raw.find(L';', pos);
+        std::wstring_view part =
+            next == std::wstring_view::npos ? raw.substr(pos)
+                                            : raw.substr(pos, next - pos);
+        while (!part.empty() &&
+               (part.front() == L' ' || part.front() == L'\t' ||
+                part.front() == L'"')) {
+            part.remove_prefix(1);
+        }
+        while (!part.empty() &&
+               (part.back() == L' ' || part.back() == L'\t' ||
+                part.back() == L'"')) {
+            part.remove_suffix(1);
+        }
+        if (!part.empty()) {
+            result.emplace_back(part);
+        }
+        if (next == std::wstring_view::npos) {
+            break;
+        }
+        pos = next + 1;
+    }
+    return result;
+}
+
+inline bool ShouldPlaySlideshow(OtherMonitorsMode mode,
+                                bool hasCustomFolder,
+                                bool policyDisabled,
+                                bool windowsSlideshowEnabled,
+                                bool onAcPower,
+                                bool allowOnBattery,
+                                bool displayOn,
+                                bool activeConsole,
+                                bool lockScreenActive) {
+    if (!displayOn || !activeConsole) {
+        return false;
+    }
+    if (policyDisabled) {
+        return false;
+    }
+    if (!onAcPower && !allowOnBattery) {
+        return false;
+    }
+    if (mode == OtherMonitorsMode::kWindows81Slideshow) {
+        if (!lockScreenActive) {
+            return false;
+        }
+        return windowsSlideshowEnabled || hasCustomFolder;
+    }
+    if (mode == OtherMonitorsMode::kSlideshowAlways) {
+        return true;
+    }
+    return false;
+}
+
+inline std::vector<SlideSlot> ComputeSlideSlots(int width,
+                                                int height,
+                                                LayoutMode layout,
+                                                size_t availableImages,
+                                                uint32_t slideIndex) {
+    std::vector<SlideSlot> slots;
+    if (width <= 0 || height <= 0 || availableImages == 0) {
+        return slots;
+    }
+    if (layout == LayoutMode::kSingle || availableImages == 1 ||
+        (slideIndex % 4) == 0) {
+        slots.push_back({0, 0, width, height});
+        return slots;
+    }
+
+    const int gutter = (width > 60 && height > 60) ? 10 : 2;
+    const uint32_t kind = slideIndex % 4;
+
+    if (kind == 1 || width < height || availableImages < 3) {
+        if (width >= height && width > gutter + 4) {
+            const int leftW = (width - gutter) / 2;
+            slots.push_back({0, 0, leftW, height});
+            slots.push_back({leftW + gutter, 0, width, height});
+        } else if (height > gutter + 4) {
+            const int topH = (height - gutter) / 2;
+            slots.push_back({0, 0, width, topH});
+            slots.push_back({0, topH + gutter, width, height});
+        } else {
+            slots.push_back({0, 0, width, height});
+        }
+        return slots;
+    }
+
+    // 3-photo landscape collage: 60% hero + two stacked 40% photos.
+    if (width > gutter * 2 + 8 && height > gutter + 4) {
+        const int bigW = ((width - gutter) * 60) / 100;
+        const int smallW = width - gutter - bigW;
+        const int topH = (height - gutter) / 2;
+        if (kind == 2) {
+            slots.push_back({0, 0, bigW, height});
+            slots.push_back({bigW + gutter, 0, width, topH});
+            slots.push_back({bigW + gutter, topH + gutter, width, height});
+        } else {
+            slots.push_back({smallW + gutter, 0, width, height});
+            slots.push_back({0, 0, smallW, topH});
+            slots.push_back({0, topH + gutter, smallW, height});
+        }
+        return slots;
+    }
+    slots.push_back({0, 0, width, height});
+    return slots;
+}
+
+inline CropRect ComputeAspectFillCrop(int srcW, int srcH, int dstW, int dstH) {
+    if (srcW <= 0 || srcH <= 0) {
+        return {0, 0, 0, 0};
+    }
+    if (dstW <= 0 || dstH <= 0) {
+        return {0, 0, srcW, srcH};
+    }
+    const int64_t lhs = static_cast<int64_t>(srcW) * dstH;
+    const int64_t rhs = static_cast<int64_t>(srcH) * dstW;
+    if (lhs > rhs) {
+        int cropW = static_cast<int>((rhs + dstH / 2) / dstH);
+        cropW = std::clamp(cropW, 1, srcW);
+        const int x = std::max(0, (srcW - cropW) / 2);
+        return {x, 0, std::min(cropW, srcW - x), srcH};
+    }
+    if (lhs < rhs) {
+        int cropH = static_cast<int>((lhs + dstW / 2) / dstW);
+        cropH = std::clamp(cropH, 1, srcH);
+        const int y = std::max(0, (srcH - cropH) / 2);
+        return {0, y, srcW, std::min(cropH, srcH - y)};
+    }
+    return {0, 0, srcW, srcH};
+}
+
+inline DWORD ClampTransitionIntervalMs(DWORD rawMs) {
+    if (rawMs == 0) {
+        return 15000;
+    }
+    return std::clamp<DWORD>(rawMs, 3000, 300000);
+}
+// [secondaryslideshow-logic end]
+
+// [secondaryslideshow-runtime begin]
+inline constexpr GUID kWicImagingFactory = {
+    0xcacaf262, 0x9370, 0x4615,
+    {0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a}};
+inline constexpr GUID kWicPixelFormat32bppPbgra = {
+    0x6fddc324, 0x4e03, 0x4bfe,
+    {0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x10}};
+
+struct UserConfig {
+    bool policyDisabled = false;
+    bool slideshowEnabled = false;
+    bool enabledOnBattery = false;
+    bool includeCameraRoll = true;
+    DWORD intervalMs = 15000;
+    std::vector<std::wstring> folders;
+};
+
+struct DibSurface {
+    HBITMAP bitmap = nullptr;
+    void* bits = nullptr;
+    int width = 0;
+    int height = 0;
+
+    DibSurface() = default;
+    ~DibSurface() { Reset(); }
+    DibSurface(const DibSurface&) = delete;
+    DibSurface& operator=(const DibSurface&) = delete;
+    DibSurface(DibSurface&& other) noexcept
+        : bitmap(other.bitmap),
+          bits(other.bits),
+          width(other.width),
+          height(other.height) {
+        other.bitmap = nullptr;
+        other.bits = nullptr;
+        other.width = 0;
+        other.height = 0;
+    }
+    DibSurface& operator=(DibSurface&& other) noexcept {
+        if (this != &other) {
+            Reset();
+            bitmap = other.bitmap;
+            bits = other.bits;
+            width = other.width;
+            height = other.height;
+            other.bitmap = nullptr;
+            other.bits = nullptr;
+            other.width = 0;
+            other.height = 0;
+        }
+        return *this;
+    }
+
+    void Reset() {
+        if (bitmap) {
+            DeleteObject(bitmap);
+            bitmap = nullptr;
+        }
+        bits = nullptr;
+        width = 0;
+        height = 0;
+    }
+};
+
+inline bool ReadRegDword(HKEY root, PCWSTR subkey, PCWSTR name, DWORD* out) {
+    DWORD size = sizeof(DWORD);
+    return RegGetValueW(root, subkey, name, RRF_RT_REG_DWORD, nullptr, out,
+                        &size) == ERROR_SUCCESS;
+}
+
+inline bool ReadRegString(HKEY root,
+                          PCWSTR subkey,
+                          PCWSTR name,
+                          std::wstring* out) {
+    DWORD bytes = 0;
+    if (RegGetValueW(root, subkey, name, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                     nullptr, nullptr, &bytes) != ERROR_SUCCESS ||
+        bytes < sizeof(wchar_t)) {
+        return false;
+    }
+    std::wstring buf(bytes / sizeof(wchar_t), L'\0');
+    if (RegGetValueW(root, subkey, name, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                     nullptr, buf.data(), &bytes) != ERROR_SUCCESS) {
+        return false;
+    }
+    while (!buf.empty() && buf.back() == L'\0') {
+        buf.pop_back();
+    }
+    *out = std::move(buf);
+    return !out->empty();
+}
+
+inline bool DirectoryExists(std::wstring_view path) {
+    if (path.empty()) {
+        return false;
+    }
+    const std::wstring w(path);
+    const DWORD attrs = GetFileAttributesW(w.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES &&
+           (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+inline bool DecodePidlStringToPath(std::wstring_view encoded,
+                                   std::wstring* pathOut) {
+    if (!pathOut || encoded.empty()) {
+        return false;
+    }
+    if (DirectoryExists(encoded)) {
+        pathOut->assign(encoded);
+        return true;
+    }
+    std::vector<BYTE> bytes;
+    if (!DecodeWindowsBinaryText(encoded, &bytes)) {
+        return false;
+    }
+
+    using SHCreateMemStream_t = IStream*(WINAPI*)(const BYTE*, UINT);
+    using ILLoadFromStreamEx_t = HRESULT(WINAPI*)(IStream*, void**);
+    using SHGetPathFromIDListW_t = BOOL(WINAPI*)(const void*, PWSTR);
+    using ILFree_t = void(WINAPI*)(void*);
+
+    static const HMODULE shlwapi =
+        LoadLibraryExW(L"shlwapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    static const HMODULE shell32 =
+        LoadLibraryExW(L"shell32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    static const auto createMemStream = reinterpret_cast<SHCreateMemStream_t>(
+        shlwapi ? GetProcAddress(shlwapi, "SHCreateMemStream") : nullptr);
+    static const auto loadFromStreamEx = reinterpret_cast<ILLoadFromStreamEx_t>(
+        shell32 ? GetProcAddress(shell32, "ILLoadFromStreamEx") : nullptr);
+    static const auto getPathFromIdList =
+        reinterpret_cast<SHGetPathFromIDListW_t>(
+            shell32 ? GetProcAddress(shell32, "SHGetPathFromIDListW")
+                    : nullptr);
+    static const auto ilFree = reinterpret_cast<ILFree_t>(
+        shell32 ? GetProcAddress(shell32, "ILFree") : nullptr);
+
+    if (!createMemStream || !loadFromStreamEx || !getPathFromIdList ||
+        !ilFree) {
+        return false;
+    }
+
+    Microsoft::WRL::ComPtr<IStream> stream;
+    stream.Attach(createMemStream(
+        bytes.data(), static_cast<UINT>(bytes.size())));
+    if (!stream) {
+        return false;
+    }
+    void* pidl = nullptr;
+    if (FAILED(loadFromStreamEx(stream.Get(), &pidl)) || !pidl) {
+        return false;
+    }
+    wchar_t pathBuf[MAX_PATH * 2]{};
+    const BOOL ok = getPathFromIdList(pidl, pathBuf);
+    ilFree(pidl);
+    if (!ok || !pathBuf[0] || !DirectoryExists(pathBuf)) {
+        return false;
+    }
+    pathOut->assign(pathBuf);
+    return true;
+}
+
+inline void ReadUserSlideshowConfig(UserConfig* out,
+                                    PCWSTR explicitSidString = nullptr) {
+    if (!out) {
+        return;
+    }
+    *out = UserConfig{};
+
+    DWORD pol = 0;
+    if (ReadRegDword(HKEY_LOCAL_MACHINE,
+                     L"SOFTWARE\\Policies\\Microsoft\\Windows\\Personalization",
+                     L"NoLockScreenSlideshow", &pol) &&
+        pol != 0) {
+        out->policyDisabled = true;
+    }
+
+    HKEY userRoot = HKEY_CURRENT_USER;
+    std::wstring lockSubkey =
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Lock Screen";
+    std::wstring profileRoot;
+    if (explicitSidString && explicitSidString[0]) {
+        userRoot = HKEY_USERS;
+        lockSubkey = std::wstring(explicitSidString) + L"\\" + lockSubkey;
+        const std::wstring profileKey =
+            std::wstring(
+                L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\") +
+            explicitSidString;
+        ReadRegString(HKEY_LOCAL_MACHINE, profileKey.c_str(),
+                      L"ProfileImagePath", &profileRoot);
+    } else {
+        wchar_t userProf[MAX_PATH * 2]{};
+        if (GetEnvironmentVariableW(L"USERPROFILE", userProf,
+                                    _countof(userProf)) > 0) {
+            profileRoot = userProf;
+        }
+    }
+
+    DWORD dw = 0;
+    if (ReadRegDword(userRoot, lockSubkey.c_str(), L"SlideshowEnabled", &dw)) {
+        out->slideshowEnabled = (dw != 0);
+    }
+    if (ReadRegDword(userRoot, lockSubkey.c_str(),
+                     L"SlideshowEnabledOnBattery", &dw)) {
+        out->enabledOnBattery = (dw != 0);
+    }
+    if (ReadRegDword(userRoot, lockSubkey.c_str(),
+                     L"SlideshowTransitionTimerInterval", &dw)) {
+        out->intervalMs = ClampTransitionIntervalMs(dw);
+    }
+    if (ReadRegDword(userRoot, lockSubkey.c_str(),
+                     L"SlideshowIncludeCameraRoll", &dw)) {
+        out->includeCameraRoll = (dw != 0);
+    }
+
+    for (int i = 1; i <= 10; ++i) {
+        wchar_t valName[48]{};
+        _snwprintf_s(valName, _countof(valName), _TRUNCATE,
+                     L"SlideshowDirectoryPath%d", i);
+        std::wstring encoded;
+        std::wstring decoded;
+        if (ReadRegString(userRoot, lockSubkey.c_str(), valName, &encoded) &&
+            DecodePidlStringToPath(encoded, &decoded)) {
+            if (std::find(out->folders.begin(), out->folders.end(), decoded) ==
+                out->folders.end()) {
+                out->folders.push_back(std::move(decoded));
+            }
+        }
+    }
+
+    if (!profileRoot.empty()) {
+        const std::wstring pictures = profileRoot + L"\\Pictures";
+        if (out->folders.empty() && DirectoryExists(pictures)) {
+            out->folders.push_back(pictures);
+        }
+        if (out->includeCameraRoll) {
+            const std::wstring camRoll = pictures + L"\\Camera Roll";
+            if (DirectoryExists(camRoll) &&
+                std::find(out->folders.begin(), out->folders.end(), camRoll) ==
+                    out->folders.end()) {
+                out->folders.push_back(camRoll);
+            }
+        }
+    }
+}
+
+inline void CollectImageFilesRecursive(const std::wstring& dir,
+                                       int depth,
+                                       size_t maxFiles,
+                                       std::vector<std::wstring>* files) {
+    if (depth > 4 || files->size() >= maxFiles) {
+        return;
+    }
+    std::wstring pattern = dir;
+    if (!pattern.empty() && pattern.back() != L'\\' &&
+        pattern.back() != L'/') {
+        pattern.push_back(L'\\');
+    }
+    const std::wstring baseDir = pattern;
+    pattern += L"*";
+
+    WIN32_FIND_DATAW fd{};
+    HANDLE find = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &fd,
+                                   FindExSearchNameMatch, nullptr,
+                                   FIND_FIRST_EX_LARGE_FETCH);
+    if (find == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    do {
+        if (wcscmp(fd.cFileName, L".") == 0 ||
+            wcscmp(fd.cFileName, L"..") == 0) {
+            continue;
+        }
+        if (fd.dwFileAttributes &
+            (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) {
+            continue;
+        }
+        const std::wstring fullPath = baseDir + fd.cFileName;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                CollectImageFilesRecursive(fullPath, depth + 1, maxFiles,
+                                           files);
+            }
+        } else if (IsSupportedImageExtension(fd.cFileName)) {
+            const uint64_t sizeBytes =
+                (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) |
+                fd.nFileSizeLow;
+            if (sizeBytes >= 4096) {
+                files->push_back(fullPath);
+            }
+        }
+    } while (files->size() < maxFiles && FindNextFileW(find, &fd));
+    FindClose(find);
+}
+
+inline std::vector<std::wstring> CollectImageFiles(
+    const std::vector<std::wstring>& folders,
+    size_t maxFiles = 2048) {
+    std::vector<std::wstring> files;
+    for (const auto& folder : folders) {
+        if (DirectoryExists(folder)) {
+            CollectImageFilesRecursive(folder, 0, maxFiles, &files);
+        }
+        if (files.size() >= maxFiles) {
+            break;
+        }
+    }
+    return files;
+}
+
+inline bool CreateDibSurface(int width,
+                             int height,
+                             COLORREF fillRgb,
+                             DibSurface* out) {
+    if (!out || width <= 0 || height <= 0) {
+        return false;
+    }
+    out->Reset();
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(bmi.bmiHeader);
+    bmi.bmiHeader.biWidth = width;
+    bmi.bmiHeader.biHeight = -height;  // Top-down 32-bit BGRA
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    const HBITMAP bmp = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits,
+                                         nullptr, 0);
+    if (!bmp || !bits) {
+        if (bmp) {
+            DeleteObject(bmp);
+        }
+        return false;
+    }
+    const DWORD pixel = 0xFF000000u |
+                        (static_cast<DWORD>(GetRValue(fillRgb)) << 16) |
+                        (static_cast<DWORD>(GetGValue(fillRgb)) << 8) |
+                        static_cast<DWORD>(GetBValue(fillRgb));
+    DWORD* px = static_cast<DWORD*>(bits);
+    const size_t total = static_cast<size_t>(width) * height;
+    std::fill_n(px, total, pixel);
+    out->bitmap = bmp;
+    out->bits = bits;
+    out->width = width;
+    out->height = height;
+    return true;
+}
+
+inline bool ComposeSlideSurface(IWICImagingFactory* wic,
+                                const std::vector<std::wstring>& slotFiles,
+                                const std::vector<SlideSlot>& slots,
+                                int width,
+                                int height,
+                                COLORREF gutterColor,
+                                DibSurface* out) {
+    if (!wic || !out || width <= 0 || height <= 0 || slots.empty()) {
+        return false;
+    }
+    if (!CreateDibSurface(width, height, gutterColor, out)) {
+        return false;
+    }
+    const UINT rowStride = static_cast<UINT>(width) * 4u;
+    bool anySlotDecoded = false;
+
+    for (size_t i = 0; i < slots.size() && i < slotFiles.size(); ++i) {
+        const SlideSlot& s = slots[i];
+        const int dstW = s.right - s.left;
+        const int dstH = s.bottom - s.top;
+        if (dstW <= 0 || dstH <= 0 || s.left < 0 || s.top < 0 ||
+            s.right > width || s.bottom > height) {
+            continue;
+        }
+        Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
+        if (FAILED(wic->CreateDecoderFromFilename(
+                slotFiles[i].c_str(), nullptr, GENERIC_READ,
+                WICDecodeMetadataCacheOnDemand, &decoder)) ||
+            !decoder) {
+            continue;
+        }
+        Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
+        if (FAILED(decoder->GetFrame(0, &frame)) || !frame) {
+            continue;
+        }
+        UINT srcW = 0;
+        UINT srcH = 0;
+        if (FAILED(frame->GetSize(&srcW, &srcH)) || srcW == 0 || srcH == 0) {
+            continue;
+        }
+        const CropRect crop = ComputeAspectFillCrop(
+            static_cast<int>(srcW), static_cast<int>(srcH), dstW, dstH);
+        if (crop.w <= 0 || crop.h <= 0) {
+            continue;
+        }
+
+        Microsoft::WRL::ComPtr<IWICBitmapClipper> clipper;
+        if (FAILED(wic->CreateBitmapClipper(&clipper)) || !clipper) {
+            continue;
+        }
+        WICRect clipRect{crop.x, crop.y, crop.w, crop.h};
+        if (FAILED(clipper->Initialize(frame.Get(), &clipRect))) {
+            continue;
+        }
+
+        Microsoft::WRL::ComPtr<IWICBitmapScaler> scaler;
+        if (FAILED(wic->CreateBitmapScaler(&scaler)) || !scaler) {
+            continue;
+        }
+        if (FAILED(scaler->Initialize(
+                clipper.Get(), static_cast<UINT>(dstW),
+                static_cast<UINT>(dstH), WICBitmapInterpolationModeFant))) {
+            continue;
+        }
+
+        Microsoft::WRL::ComPtr<IWICFormatConverter> converter;
+        if (FAILED(wic->CreateFormatConverter(&converter)) || !converter) {
+            continue;
+        }
+        if (FAILED(converter->Initialize(
+                scaler.Get(), kWicPixelFormat32bppPbgra,
+                WICBitmapDitherTypeNone, nullptr, 0.0,
+                WICBitmapPaletteTypeCustom))) {
+            continue;
+        }
+
+        BYTE* dstPtr = static_cast<BYTE*>(out->bits) +
+                       (static_cast<size_t>(s.top) * width + s.left) * 4u;
+        const UINT bufBytes =
+            static_cast<UINT>(dstH - 1) * rowStride +
+            static_cast<UINT>(dstW) * 4u;
+        if (SUCCEEDED(converter->CopyPixels(nullptr, rowStride, bufBytes,
+                                            dstPtr))) {
+            anySlotDecoded = true;
+        }
+    }
+    return anySlotDecoded;
+}
+
+inline bool BlendDibSurfaces(const DibSurface& from,
+                             const DibSurface& to,
+                             uint8_t alpha,
+                             DibSurface* dst) {
+    if (!dst || !from.bits || !to.bits || from.width <= 0 ||
+        from.height <= 0 || from.width != to.width ||
+        from.height != to.height) {
+        return false;
+    }
+    if (!dst->bits || dst->width != from.width || dst->height != from.height) {
+        if (!CreateDibSurface(from.width, from.height, RGB(0, 0, 0), dst)) {
+            return false;
+        }
+    }
+    const BYTE* f = static_cast<const BYTE*>(from.bits);
+    const BYTE* t = static_cast<const BYTE*>(to.bits);
+    BYTE* d = static_cast<BYTE*>(dst->bits);
+    const size_t bytes =
+        static_cast<size_t>(from.width) * from.height * 4u;
+    const uint32_t a = alpha;
+    const uint32_t inv = 255u - a;
+    for (size_t i = 0; i < bytes; ++i) {
+        d[i] = static_cast<BYTE>((f[i] * inv + t[i] * a + 127u) / 255u);
+    }
+    return true;
+}
+
+inline bool QueryWnfLockScreenActive() {
+    static constexpr ULONGLONG kWnfLockScreenActive = 0x0D83063EA3BC5835ULL;
+    using NtQueryWnf_t = LONG(NTAPI*)(const ULONGLONG*, const void*,
+                                      const void*, ULONG*, void*, ULONG*);
+    static const auto queryWnf = []() -> NtQueryWnf_t {
+        const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        return reinterpret_cast<NtQueryWnf_t>(
+            ntdll ? GetProcAddress(ntdll, "NtQueryWnfStateData") : nullptr);
+    }();
+    if (!queryWnf) {
+        return false;
+    }
+    ULONG stamp = 0;
+    DWORD value = 0;
+    ULONG size = sizeof(value);
+    if (queryWnf(&kWnfLockScreenActive, nullptr, nullptr, &stamp, &value,
+                 &size) == 0 &&
+        size >= sizeof(DWORD)) {
+        return value != 0;
+    }
+    return false;
+}
+
+class Controller {
+  public:
+    static constexpr UINT_PTR kPollTimerId = 10;
+    static constexpr UINT_PTR kSlideTimerId = 11;
+    static constexpr UINT_PTR kFadeTimerId = 12;
+    static constexpr UINT kFadeDurationMs = 1000;
+    static constexpr UINT kFadeIntervalMs = 33;
+    static constexpr UINT kPollIntervalMs = 500;
+
+    ~Controller() { Stop(); }
+
+    void Configure(OtherMonitorsMode mode,
+                   const std::wstring& folderOverride,
+                   LayoutMode layout,
+                   const std::wstring& sessionSidString) {
+        mode_ = mode;
+        folderOverride_ = folderOverride;
+        layout_ = layout;
+        sessionSidString_ = sessionSidString;
+        ReloadPoolAndConfig();
+    }
+
+    void AttachListener(HWND listener) {
+        if (powerNotify_) {
+            UnregisterPowerSettingNotification(powerNotify_);
+            powerNotify_ = nullptr;
+        }
+        listener_ = listener;
+        if (listener_) {
+            static constexpr GUID kConsoleDisplayState = {
+                0x6fe69556,
+                0x704a,
+                0x47a0,
+                {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}};
+            powerNotify_ = RegisterPowerSettingNotification(
+                listener_, &kConsoleDisplayState,
+                DEVICE_NOTIFY_WINDOW_HANDLE);
+            SetTimer(listener_, kPollTimerId, kPollIntervalMs, nullptr);
+        }
+    }
+
+    void Stop() {
+        if (listener_) {
+            KillTimer(listener_, kPollTimerId);
+            KillTimer(listener_, kSlideTimerId);
+            KillTimer(listener_, kFadeTimerId);
+        }
+        if (powerNotify_) {
+            UnregisterPowerSettingNotification(powerNotify_);
+            powerNotify_ = nullptr;
+        }
+        ClearMonitors();
+        wic_.Reset();
+        listener_ = nullptr;
+    }
+
+    void ClearMonitors() {
+        for (auto& m : monitors_) {
+            m.prev.Reset();
+            m.curr.Reset();
+            m.blend.Reset();
+        }
+        monitors_.clear();
+        active_ = false;
+    }
+
+    void RebuildForWindows(const std::vector<HWND>& windows,
+                           COLORREF gutterColor,
+                           bool lockLayoutActive) {
+        gutterColor_ = gutterColor;
+        ClearMonitors();
+        for (HWND w : windows) {
+            MonitorState m;
+            m.hwnd = w;
+            monitors_.push_back(std::move(m));
+        }
+        EvaluateState(lockLayoutActive, true);
+    }
+
+    void HandleDisplayPowerEvent(WPARAM wParam, LPARAM lParam) {
+        if (wParam != PBT_POWERSETTINGCHANGE || !lParam) {
+            return;
+        }
+        const auto* setting = reinterpret_cast<const POWERBROADCAST_SETTING*>(
+            lParam);
+        static constexpr GUID kConsoleDisplayState = {
+            0x6fe69556,
+            0x704a,
+            0x47a0,
+            {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}};
+        if (setting->PowerSetting == kConsoleDisplayState &&
+            setting->DataLength >= sizeof(DWORD)) {
+            DWORD val = 1;
+            memcpy(&val, setting->Data, sizeof(val));
+            displayOn_ = (val != 0);
+        }
+    }
+
+    bool HandleTimer(UINT_PTR timerId,
+                     COLORREF gutterColor,
+                     bool lockLayoutActive) {
+        gutterColor_ = gutterColor;
+        if (timerId == kPollTimerId) {
+            EvaluateState(lockLayoutActive, false);
+            return true;
+        }
+        if (timerId == kSlideTimerId) {
+            if (active_) {
+                AdvanceAllMonitors(true);
+            }
+            return true;
+        }
+        if (timerId == kFadeTimerId) {
+            StepFade();
+            return true;
+        }
+        return false;
+    }
+
+    bool IsWindowShowingSlide(HWND hwnd) const {
+        if (!active_) {
+            return false;
+        }
+        for (const auto& m : monitors_) {
+            if (m.hwnd == hwnd) {
+                return m.curr.bitmap != nullptr || m.blend.bitmap != nullptr;
+            }
+        }
+        return false;
+    }
+
+    bool PaintWindow(HWND hwnd, HDC hdc) const {
+        if (!active_ || !hdc) {
+            return false;
+        }
+        for (const auto& m : monitors_) {
+            if (m.hwnd != hwnd) {
+                continue;
+            }
+            const DibSurface& src =
+                (m.fading && m.blend.bitmap) ? m.blend : m.curr;
+            if (!src.bitmap) {
+                return false;
+            }
+            const HDC memDc = CreateCompatibleDC(hdc);
+            if (!memDc) {
+                return false;
+            }
+            const HGDIOBJ old = SelectObject(memDc, src.bitmap);
+            BitBlt(hdc, 0, 0, src.width, src.height, memDc, 0, 0, SRCCOPY);
+            SelectObject(memDc, old);
+            DeleteDC(memDc);
+            return true;
+        }
+        return false;
+    }
+
+  private:
+    struct MonitorState {
+        HWND hwnd = nullptr;
+        DibSurface prev;
+        DibSurface curr;
+        DibSurface blend;
+        ULONGLONG fadeStart = 0;
+        uint32_t slideIndex = 0;
+        bool fading = false;
+    };
+
+    void EnsureWic() {
+        if (!wic_) {
+            CoCreateInstance(kWicImagingFactory, nullptr,
+                             CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic_));
+        }
+    }
+
+    void ReloadPoolAndConfig() {
+        ReadUserSlideshowConfig(
+            &userCfg_,
+            sessionSidString_.empty() ? nullptr : sessionSidString_.c_str());
+        const auto customFolders = SplitFolderPaths(folderOverride_);
+        hasCustomFolder_ = !customFolders.empty();
+        const auto& effectiveFolders =
+            hasCustomFolder_ ? customFolders : userCfg_.folders;
+        pool_ = CollectImageFiles(effectiveFolders);
+        if (pool_.size() > 1) {
+            uint64_t seed = GetTickCount64() ^
+                            (reinterpret_cast<uintptr_t>(this) >> 4);
+            for (size_t i = pool_.size() - 1; i > 0; --i) {
+                seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+                const size_t j =
+                    static_cast<size_t>((seed >> 16) % (i + 1));
+                std::swap(pool_[i], pool_[j]);
+            }
+        }
+        poolCursor_ = 0;
+    }
+
+    bool IsOnAcPower() const {
+        SYSTEM_POWER_STATUS sps{};
+        if (GetSystemPowerStatus(&sps)) {
+            return sps.ACLineStatus != 0;
+        }
+        return true;
+    }
+
+    bool IsActiveConsoleSession() const {
+        DWORD mySession = 0;
+        if (!ProcessIdToSessionId(GetCurrentProcessId(), &mySession)) {
+            return true;
+        }
+        const DWORD activeSession = WTSGetActiveConsoleSessionId();
+        return activeSession == 0xFFFFFFFFu || activeSession == mySession;
+    }
+
+    void EvaluateState(bool lockLayoutActive, bool forceRefresh) {
+        const bool lockActive =
+            lockLayoutActive || QueryWnfLockScreenActive();
+        const bool shouldPlay = ShouldPlaySlideshow(
+            mode_, hasCustomFolder_, userCfg_.policyDisabled,
+            userCfg_.slideshowEnabled, IsOnAcPower(),
+            userCfg_.enabledOnBattery, displayOn_, IsActiveConsoleSession(),
+            lockActive);
+
+        if (shouldPlay && (!active_ || forceRefresh)) {
+            if (pool_.empty()) {
+                ReloadPoolAndConfig();
+            }
+            if (!pool_.empty() && !monitors_.empty()) {
+                active_ = true;
+                AdvanceAllMonitors(false);
+                if (listener_) {
+                    SetTimer(listener_, kSlideTimerId,
+                             ClampTransitionIntervalMs(userCfg_.intervalMs),
+                             nullptr);
+                }
+            }
+        } else if (!shouldPlay && active_) {
+            active_ = false;
+            if (listener_) {
+                KillTimer(listener_, kSlideTimerId);
+                KillTimer(listener_, kFadeTimerId);
+            }
+            for (auto& m : monitors_) {
+                m.prev.Reset();
+                m.curr.Reset();
+                m.blend.Reset();
+                m.fading = false;
+                if (m.hwnd) {
+                    InvalidateRect(m.hwnd, nullptr, TRUE);
+                }
+            }
+        }
+    }
+
+    void AdvanceAllMonitors(bool allowCrossfade) {
+        if (pool_.empty()) {
+            return;
+        }
+        EnsureWic();
+        if (!wic_) {
+            return;
+        }
+        bool anyFading = false;
+        const ULONGLONG now = GetTickCount64();
+
+        for (auto& m : monitors_) {
+            if (!m.hwnd) {
+                continue;
+            }
+            RECT rc{};
+            GetClientRect(m.hwnd, &rc);
+            const int w = rc.right - rc.left;
+            const int h = rc.bottom - rc.top;
+            if (w <= 0 || h <= 0) {
+                continue;
+            }
+            const auto slots = ComputeSlideSlots(
+                w, h, layout_, pool_.size(), m.slideIndex++);
+            if (slots.empty()) {
+                continue;
+            }
+            std::vector<std::wstring> files;
+            files.reserve(slots.size());
+            for (size_t i = 0; i < slots.size(); ++i) {
+                files.push_back(pool_[poolCursor_ % pool_.size()]);
+                ++poolCursor_;
+            }
+
+            DibSurface next;
+            if (!ComposeSlideSurface(wic_.Get(), files, slots, w, h,
+                                     gutterColor_, &next)) {
+                next.Reset();
+                continue;
+            }
+
+            if (allowCrossfade && m.curr.bitmap && m.curr.width == w &&
+                m.curr.height == h) {
+                m.prev.Reset();
+                m.prev = std::move(m.curr);
+                m.curr = std::move(next);
+                BlendDibSurfaces(m.prev, m.curr, 0, &m.blend);
+                m.fadeStart = now;
+                m.fading = true;
+                anyFading = true;
+            } else {
+                m.prev.Reset();
+                m.blend.Reset();
+                m.curr.Reset();
+                m.curr = std::move(next);
+                m.fading = false;
+            }
+            InvalidateRect(m.hwnd, nullptr, FALSE);
+        }
+
+        if (anyFading && listener_) {
+            SetTimer(listener_, kFadeTimerId, kFadeIntervalMs, nullptr);
+        }
+    }
+
+    void StepFade() {
+        const ULONGLONG now = GetTickCount64();
+        bool stillFading = false;
+        for (auto& m : monitors_) {
+            if (!m.fading) {
+                continue;
+            }
+            const ULONGLONG elapsed = now - m.fadeStart;
+            if (elapsed >= kFadeDurationMs) {
+                m.fading = false;
+                m.prev.Reset();
+                m.blend.Reset();
+            } else {
+                const uint8_t alpha = static_cast<uint8_t>(
+                    std::min<ULONGLONG>(255, (elapsed * 255) / kFadeDurationMs));
+                BlendDibSurfaces(m.prev, m.curr, alpha, &m.blend);
+                stillFading = true;
+            }
+            if (m.hwnd) {
+                InvalidateRect(m.hwnd, nullptr, FALSE);
+            }
+        }
+        if (!stillFading && listener_) {
+            KillTimer(listener_, kFadeTimerId);
+        }
+    }
+
+    OtherMonitorsMode mode_ = OtherMonitorsMode::kWindows10;
+    LayoutMode layout_ = LayoutMode::kWindows;
+    std::wstring folderOverride_;
+    std::wstring sessionSidString_;
+    UserConfig userCfg_;
+    bool hasCustomFolder_ = false;
+    bool displayOn_ = true;
+    bool active_ = false;
+    COLORREF gutterColor_ = RGB(0, 0, 0);
+    std::vector<std::wstring> pool_;
+    size_t poolCursor_ = 0;
+    std::vector<MonitorState> monitors_;
+    HWND listener_ = nullptr;
+    HPOWERNOTIFY powerNotify_ = nullptr;
+    Microsoft::WRL::ComPtr<IWICImagingFactory> wic_;
+};
+// [secondaryslideshow-runtime end]
+
+} // namespace SecondarySlideshow
+
 namespace SecondaryMonitors {
 
-enum Mode { kWindows10, kWindows81, kAccent, kCustom };
+enum Mode {
+    kWindows10,
+    kWindows81,
+    kAccent,
+    kCustom,
+    kWindows81Slideshow,
+    kSlideshowAlways
+};
 std::atomic<int> g_mode{kWindows81};
 // COLORREF, for kCustom.
 std::atomic<COLORREF> g_custom{RGB(0, 0, 0)};
+#ifdef LOGONUI_HAS_SECONDARY_SLIDESHOW
+SRWLOCK g_slideshowLock = SRWLOCK_INIT;
+std::wstring g_slideshowFolder;
+SecondarySlideshow::LayoutMode g_slideshowLayout =
+    SecondarySlideshow::LayoutMode::kWindows;
+#endif
 HANDLE g_thread = nullptr;
 std::atomic<DWORD> g_threadId{0};
 constexpr wchar_t kWindowClass[] = L"Windhawk.LogonUITweaks.OtherMonitor";
@@ -52789,6 +55133,9 @@ struct Frames {
     std::vector<HWND> windows;
     COLORREF color = RGB(0, 0, 0);
     HBRUSH brush = nullptr;
+#ifdef LOGONUI_HAS_SECONDARY_SLIDESHOW
+    SecondarySlideshow::Controller* slideshow = nullptr;
+#endif
 };
 Frames* g_frames = nullptr;
 
@@ -52896,6 +55243,12 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
     Frames* frames = g_frames;
     switch (message) {
         case WM_ERASEBKGND:
+#ifdef LOGONUI_HAS_SECONDARY_SLIDESHOW
+            if (frames && frames->slideshow &&
+                frames->slideshow->IsWindowShowingSlide(window)) {
+                return 1;
+            }
+#endif
             if (frames && frames->brush) {
                 RECT rect{};
                 GetClientRect(window, &rect);
@@ -52906,11 +55259,27 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
         case WM_PAINT: {
             PAINTSTRUCT paint;
             BeginPaint(window, &paint);
+#ifdef LOGONUI_HAS_SECONDARY_SLIDESHOW
+            if (frames && frames->slideshow &&
+                frames->slideshow->IsWindowShowingSlide(window)) {
+                if (!frames->slideshow->PaintWindow(window, paint.hdc) &&
+                    frames->brush) {
+                    FillRect(paint.hdc, &paint.rcPaint, frames->brush);
+                }
+            }
+#endif
             EndPaint(window, &paint);
             return 0;
         }
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;
+#ifdef LOGONUI_HAS_SECONDARY_SLIDESHOW
+        case WM_POWERBROADCAST:
+            if (frames && frames->slideshow && window == frames->listener) {
+                frames->slideshow->HandleDisplayPowerEvent(wParam, lParam);
+            }
+            return TRUE;
+#endif
         case WM_DISPLAYCHANGE:
             // Once for all the windows that hear it.
             if (frames && window == frames->listener) {
@@ -52923,9 +55292,23 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
                     KillTimer(window, kRebuildTimer);
                     UpdateColor(*frames);
                     Rebuild(*frames, GetModuleHandleW(nullptr));
+#ifdef LOGONUI_HAS_SECONDARY_SLIDESHOW
+                    if (frames->slideshow) {
+                        frames->slideshow->RebuildForWindows(
+                            frames->windows, frames->color,
+                            LockScreen::IsLockLayoutActive());
+                    }
+#endif
                 } else if (wParam == kColorTimer) {
                     UpdateColor(*frames);
                 }
+#ifdef LOGONUI_HAS_SECONDARY_SLIDESHOW
+                else if (frames->slideshow) {
+                    frames->slideshow->HandleTimer(
+                        wParam, frames->color,
+                        LockScreen::IsLockLayoutActive());
+                }
+#endif
             }
             return 0;
     }
@@ -52948,6 +55331,41 @@ DWORD WINAPI ThreadProc(void*) {
                GetLastError());
         return 0;
     }
+#ifdef LOGONUI_HAS_SECONDARY_SLIDESHOW
+    const int modeVal = g_mode.load(std::memory_order_relaxed);
+    const bool wantsSlideshow =
+        modeVal == kWindows81Slideshow || modeVal == kSlideshowAlways;
+    HRESULT comHr = E_FAIL;
+    std::unique_ptr<SecondarySlideshow::Controller> slideshow;
+    if (wantsSlideshow) {
+        comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        std::wstring folder;
+        SecondarySlideshow::LayoutMode layout =
+            SecondarySlideshow::LayoutMode::kWindows;
+        AcquireSRWLockShared(&g_slideshowLock);
+        folder = g_slideshowFolder;
+        layout = g_slideshowLayout;
+        ReleaseSRWLockShared(&g_slideshowLock);
+
+        std::wstring sidStr;
+        std::vector<BYTE> sidBytes;
+        if (VolumeOsd::SessionUserSid(sidBytes)) {
+            LPWSTR converted = nullptr;
+            if (ConvertSidToStringSidW(sidBytes.data(), &converted) &&
+                converted) {
+                sidStr = converted;
+                LocalFree(converted);
+            }
+        }
+        const auto sMode =
+            modeVal == kWindows81Slideshow
+                ? SecondarySlideshow::OtherMonitorsMode::kWindows81Slideshow
+                : SecondarySlideshow::OtherMonitorsMode::kSlideshowAlways;
+        slideshow = std::make_unique<SecondarySlideshow::Controller>();
+        slideshow->Configure(sMode, folder, layout, sidStr);
+        frames.slideshow = slideshow.get();
+    }
+#endif
     g_frames = &frames;
     // Never shown.
     frames.listener =
@@ -52956,6 +55374,13 @@ DWORD WINAPI ThreadProc(void*) {
                         instance, nullptr);
     UpdateColor(frames);
     Rebuild(frames, instance);
+#ifdef LOGONUI_HAS_SECONDARY_SLIDESHOW
+    if (frames.slideshow && frames.listener) {
+        frames.slideshow->AttachListener(frames.listener);
+        frames.slideshow->RebuildForWindows(frames.windows, frames.color,
+                                            LockScreen::IsLockLayoutActive());
+    }
+#endif
     if (frames.listener) {
         SetTimer(frames.listener, kColorTimer, kColorCheck, nullptr);
     }
@@ -52963,6 +55388,16 @@ DWORD WINAPI ThreadProc(void*) {
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
+#ifdef LOGONUI_HAS_SECONDARY_SLIDESHOW
+    if (slideshow) {
+        slideshow->Stop();
+        frames.slideshow = nullptr;
+        slideshow.reset();
+    }
+    if (SUCCEEDED(comHr)) {
+        CoUninitialize();
+    }
+#endif
     for (const HWND window : frames.windows) {
         DestroyWindow(window);
     }
@@ -52999,15 +55434,56 @@ COLORREF ParseColor(PCWSTR text) {
 
 void LoadSettings() {
     PCWSTR mode = GuardedWhGetStringSetting(L"signIn.otherMonitors");
-    g_mode.store(!mode || !wcscmp(mode, L"windows81") ? kWindows81
-                 : !wcscmp(mode, L"accent")           ? kAccent
-                 : !wcscmp(mode, L"custom")           ? kCustom
-                                                      : kWindows10,
+#ifdef LOGONUI_HAS_SECONDARY_SLIDESHOW
+    int mapped = kWindows10;
+    switch (SecondarySlideshow::ParseOtherMonitorsMode(mode)) {
+        case SecondarySlideshow::OtherMonitorsMode::kWindows81:
+            mapped = kWindows81;
+            break;
+        case SecondarySlideshow::OtherMonitorsMode::kWindows81Slideshow:
+            mapped = kWindows81Slideshow;
+            break;
+        case SecondarySlideshow::OtherMonitorsMode::kAccent:
+            mapped = kAccent;
+            break;
+        case SecondarySlideshow::OtherMonitorsMode::kCustom:
+            mapped = kCustom;
+            break;
+        case SecondarySlideshow::OtherMonitorsMode::kSlideshowAlways:
+            mapped = kSlideshowAlways;
+            break;
+        case SecondarySlideshow::OtherMonitorsMode::kWindows10:
+            mapped = kWindows10;
+            break;
+    }
+    g_mode.store(mapped, std::memory_order_relaxed);
+#else
+    g_mode.store(!mode || !wcscmp(mode, L"windows81")   ? kWindows81
+                 : !wcscmp(mode, L"windows81Slideshow") ? kWindows81Slideshow
+                 : !wcscmp(mode, L"accent")             ? kAccent
+                 : !wcscmp(mode, L"custom")             ? kCustom
+                 : !wcscmp(mode, L"slideshow")          ? kSlideshowAlways
+                                                        : kWindows10,
                  std::memory_order_relaxed);
+#endif
     GuardedWhFreeStringSetting(mode);
     PCWSTR color = GuardedWhGetStringSetting(L"signIn.otherMonitorsColor");
     g_custom.store(ParseColor(color), std::memory_order_relaxed);
     GuardedWhFreeStringSetting(color);
+#ifdef LOGONUI_HAS_SECONDARY_SLIDESHOW
+    PCWSTR folder =
+        GuardedWhGetStringSetting(L"signIn.otherMonitorsSlideshowFolder");
+    const std::wstring folderStr = folder ? folder : L"";
+    GuardedWhFreeStringSetting(folder);
+    PCWSTR layoutStr =
+        GuardedWhGetStringSetting(L"signIn.otherMonitorsSlideshowLayout");
+    const auto layoutMode = SecondarySlideshow::ParseLayoutMode(layoutStr);
+    GuardedWhFreeStringSetting(layoutStr);
+    AcquireSRWLockExclusive(&g_slideshowLock);
+    g_slideshowFolder = folderStr;
+    g_slideshowLayout = layoutMode;
+    ReleaseSRWLockExclusive(&g_slideshowLock);
+#endif
 }
 
 void Start() {
@@ -53082,6 +55558,7 @@ void PageLoaded_Hook(void* pThis, void* sender, void* args) {
                     current.try_as<Controls::UserControl>());
                 StatusScreen::AttachFromVisualTree(current);
                 XamlStyler::AttachFromVisualTree(current);
+                LockScreen1511::AttachFromVisualTree(current);
                 attached = true;
                 break;
             }
@@ -53090,6 +55567,7 @@ void PageLoaded_Hook(void* pThis, void* sender, void* args) {
             if (const auto dobj = unknown.try_as<DependencyObject>()) {
                 StatusScreen::AttachFromVisualTree(dobj);
                 XamlStyler::AttachFromVisualTree(dobj);
+                LockScreen1511::AttachFromVisualTree(dobj);
             }
         }
     } catch (...) {
@@ -53098,7 +55576,7 @@ void PageLoaded_Hook(void* pThis, void* sender, void* args) {
 
 void HookSignInPage(void* target) {
     if (!LockScreen::WantsPageHook() && !StatusScreen::WantsPageHook() &&
-        !XamlStyler::WantsPageHook()) {
+        !XamlStyler::WantsPageHook() && !LockScreen1511::WantsPageHook()) {
         return;
     }
     if (!target) {
@@ -53195,7 +55673,8 @@ DWORD WINAPI HookThreadProc(void*) {
             LockScreen::WantsLogonFunctions() ||
             StatusScreen::WantsLogonFunctions() ||
             Biometrics::WantsLogonFunctions() ||
-            XamlStyler::WantsLogonFunctions();
+            XamlStyler::WantsLogonFunctions() ||
+            LockScreen1511::WantsLogonFunctions();
         const auto hookFound = [](LogonSymbols::Found const& found) {
             CustomScale::HookTouchKeyboard(found.touchKeyboardHandler);
             TouchKeyboard::Hook(found.keyboardFeature, found.handheldCheck);
@@ -53281,6 +55760,7 @@ BOOL Wh_ModInit() {
     SecondaryMonitors::LoadSettings();
     StatusScreen::LoadSettings();
     XamlStyler::LoadSettings();
+    LockScreen1511::LoadSettings();
     // Before XAML loads, which asks for its scale once at start.
     CustomScale::Init();
     Biometrics::Init();

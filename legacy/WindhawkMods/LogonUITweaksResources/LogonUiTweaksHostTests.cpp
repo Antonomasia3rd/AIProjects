@@ -29,6 +29,12 @@ namespace Biometrics {
 namespace XamlStyler {
 #include "logonui-xamlstyler-logic-excerpt.inc"
 }
+namespace SecondarySlideshow {
+#include "logonui-slideshow-logic-excerpt.inc"
+}
+namespace LockScreen1511 {
+#include "logonui-lockscreen1511-logic-excerpt.inc"
+}
 namespace LogonResolve {
 #include "logonui-logonresolve-excerpt.inc"
 }
@@ -198,6 +204,9 @@ void Init() {}
 void WaitForCalls() {}
 }
 namespace XamlStyler {
+void LoadSettings() {}
+}
+namespace LockScreen1511 {
 void LoadSettings() {}
 }
 namespace Screenshots {
@@ -929,6 +938,245 @@ void run() {
 }
 }
 
+namespace SecondarySlideshowTest {
+std::wstring encodeBinaryText(const std::vector<BYTE>& bytes) {
+    static constexpr wchar_t kAlpha[] =
+        L"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::wstring out;
+    uint32_t acc = 0;
+    uint32_t bits = 0;
+    for (BYTE b : bytes) {
+        acc |= (static_cast<uint32_t>(b) << bits);
+        bits += 8;
+        while (bits >= 6) {
+            out.push_back(kAlpha[acc & 0x3Fu]);
+            acc >>= 6;
+            bits -= 6;
+        }
+    }
+    if (bits > 0) {
+        out.push_back(kAlpha[acc & 0x3Fu]);
+    }
+    return out;
+}
+
+void run() {
+    using namespace SecondarySlideshow;
+    unsigned checks = 0;
+    auto check = [&](bool ok, const char* msg) {
+        if (!ok) {
+            throw std::runtime_error(msg);
+        }
+        ++checks;
+    };
+
+    check(ParseOtherMonitorsMode(nullptr) == OtherMonitorsMode::kWindows81,
+          "null otherMonitors defaults to windows81");
+    check(ParseOtherMonitorsMode(L"windows81") == OtherMonitorsMode::kWindows81,
+          "windows81 mode");
+    check(ParseOtherMonitorsMode(L"windows81Slideshow") ==
+              OtherMonitorsMode::kWindows81Slideshow,
+          "windows81Slideshow mode");
+    check(ParseOtherMonitorsMode(L"accent") == OtherMonitorsMode::kAccent,
+          "accent mode");
+    check(ParseOtherMonitorsMode(L"custom") == OtherMonitorsMode::kCustom,
+          "custom mode");
+    check(ParseOtherMonitorsMode(L"slideshow") ==
+              OtherMonitorsMode::kSlideshowAlways,
+          "slideshow always mode");
+    check(ParseOtherMonitorsMode(L"windows10") == OtherMonitorsMode::kWindows10,
+          "windows10 mode");
+    check(ParseOtherMonitorsMode(L"bogus") == OtherMonitorsMode::kWindows10,
+          "unknown mode falls back to windows10");
+    check(ParseLayoutMode(nullptr) == LayoutMode::kWindows,
+          "null layout defaults to windows");
+    check(ParseLayoutMode(L"single") == LayoutMode::kSingle,
+          "single layout");
+    check(ParseLayoutMode(L"windows") == LayoutMode::kWindows,
+          "windows layout");
+
+    for (size_t len = 1; len <= 17; ++len) {
+        std::vector<BYTE> src(len);
+        for (size_t i = 0; i < len; ++i) {
+            src[i] = static_cast<BYTE>((i * 53 + 17) & 0xFF);
+        }
+        const std::wstring enc = encodeBinaryText(src);
+        std::vector<BYTE> dec;
+        check(DecodeWindowsBinaryText(enc, &dec) && dec == src,
+              "DecodeWindowsBinaryText round-trip mismatch");
+    }
+    {
+        std::vector<BYTE> dec;
+        check(!DecodeWindowsBinaryText(L"", &dec), "empty BinaryText rejected");
+        check(!DecodeWindowsBinaryText(L"AB?D", &dec), "invalid char rejected");
+        check(!DecodeWindowsBinaryText(L"A", &dec), "1-char BinaryText rejected");
+    }
+
+    check(IsSupportedImageExtension(L"photo.jpg"), "jpg supported");
+    check(IsSupportedImageExtension(L"C:\\Pictures\\PIC.JPEG"), "JPEG supported");
+    check(IsSupportedImageExtension(L"a/b/c.png"), "png supported");
+    check(IsSupportedImageExtension(L"x.bmp"), "bmp supported");
+    check(IsSupportedImageExtension(L"x.webp"), "webp supported");
+    check(IsSupportedImageExtension(L"x.jxr"), "jxr supported");
+    check(!IsSupportedImageExtension(L"notes.txt"), "txt rejected");
+    check(!IsSupportedImageExtension(L"clip.mp4"), "mp4 rejected");
+    check(!IsSupportedImageExtension(L"C:\\dir.jpg\\noext"), "dir ext ignored");
+
+    {
+        const auto folders =
+            SplitFolderPaths(L" \"C:\\Pics\" ; ; D:\\Photos\\Sub ;  ");
+        check(folders.size() == 2 && folders[0] == L"C:\\Pics" &&
+                  folders[1] == L"D:\\Photos\\Sub",
+              "SplitFolderPaths failed");
+    }
+
+    check(ShouldPlaySlideshow(OtherMonitorsMode::kWindows81Slideshow, false,
+                              false, true, true, false, true, true, true),
+          "8.1 slideshow plays when lock screen active");
+    check(!ShouldPlaySlideshow(OtherMonitorsMode::kWindows81Slideshow, false,
+                               false, true, true, false, true, true, false),
+          "8.1 slideshow stops on sign-in screen");
+    check(ShouldPlaySlideshow(OtherMonitorsMode::kSlideshowAlways, false, false,
+                              false, true, false, true, true, false),
+          "slideshowAlways plays on sign-in screen");
+    check(!ShouldPlaySlideshow(OtherMonitorsMode::kSlideshowAlways, true, true,
+                               true, true, true, true, true, true),
+          "NoLockScreenSlideshow policy disables slideshow");
+    check(!ShouldPlaySlideshow(OtherMonitorsMode::kWindows81Slideshow, false,
+                               false, false, true, true, true, true, true),
+          "disabled Windows slideshow stops without custom folder");
+    check(ShouldPlaySlideshow(OtherMonitorsMode::kWindows81Slideshow, true,
+                              false, false, true, true, true, true, true),
+          "custom folder overrides disabled Windows slideshow setting");
+    check(!ShouldPlaySlideshow(OtherMonitorsMode::kWindows81Slideshow, true,
+                               false, true, false, false, true, true, true),
+          "battery stops slideshow unless allowOnBattery");
+    check(ShouldPlaySlideshow(OtherMonitorsMode::kWindows81Slideshow, true,
+                              false, true, false, true, true, true, true),
+          "allowOnBattery permits battery slideshow");
+    check(!ShouldPlaySlideshow(OtherMonitorsMode::kSlideshowAlways, true, false,
+                               true, true, true, false, true, true),
+          "display off pauses slideshow");
+    check(!ShouldPlaySlideshow(OtherMonitorsMode::kSlideshowAlways, true, false,
+                               true, true, true, true, false, true),
+          "inactive session pauses slideshow");
+
+    {
+        const auto s1 = ComputeSlideSlots(1920, 1080, LayoutMode::kWindows, 5, 0);
+        check(s1.size() == 1 && s1[0].left == 0 && s1[0].top == 0 &&
+                  s1[0].right == 1920 && s1[0].bottom == 1080,
+              "S1 full-screen slot");
+        const auto s2 = ComputeSlideSlots(1920, 1080, LayoutMode::kWindows, 5, 1);
+        check(s2.size() == 2 && s2[1].left - s2[0].right == 10,
+              "S2 landscape 10 px gutter");
+        const auto s3 = ComputeSlideSlots(1920, 1080, LayoutMode::kWindows, 5, 2);
+        check(s3.size() == 3 && s3[1].left - s3[0].right == 10 &&
+                  s3[2].top - s3[1].bottom == 10,
+              "S3 landscape 3-slot 10 px gutters");
+        const auto s2p = ComputeSlideSlots(1080, 1920, LayoutMode::kWindows, 5, 1);
+        check(s2p.size() == 2 && s2p[1].top - s2p[0].bottom == 10,
+              "S2 portrait vertical split 10 px gutter");
+        const auto sSingle =
+            ComputeSlideSlots(1920, 1080, LayoutMode::kSingle, 5, 2);
+        check(sSingle.size() == 1, "Single layout forces 1 slot");
+        const auto sOneImg =
+            ComputeSlideSlots(1920, 1080, LayoutMode::kWindows, 1, 2);
+        check(sOneImg.size() == 1, "1 image forces 1 slot");
+        for (const auto& s : s3) {
+            check(s.left >= 0 && s.left < s.right && s.right <= 1920 &&
+                      s.top >= 0 && s.top < s.bottom && s.bottom <= 1080,
+                  "S3 bounds within viewport");
+        }
+    }
+
+    {
+        const auto wide = ComputeAspectFillCrop(1920, 1080, 1000, 1000);
+        check(wide.x == 420 && wide.y == 0 && wide.w == 1080 && wide.h == 1080,
+              "wide aspect-fill crop");
+        const auto tall = ComputeAspectFillCrop(1000, 2000, 1000, 1000);
+        check(tall.x == 0 && tall.y == 500 && tall.w == 1000 && tall.h == 1000,
+              "tall aspect-fill crop");
+        const auto same = ComputeAspectFillCrop(1280, 720, 1920, 1080);
+        check(same.x == 0 && same.y == 0 && same.w == 1280 && same.h == 720,
+              "equal aspect crop");
+        check(ClampTransitionIntervalMs(0) == 15000 &&
+                  ClampTransitionIntervalMs(1000) == 3000 &&
+                  ClampTransitionIntervalMs(25000) == 25000 &&
+                  ClampTransitionIntervalMs(999999) == 300000,
+              "ClampTransitionIntervalMs");
+    }
+
+    std::printf("SecondarySlideshow logic: %u checks passed.\n", checks);
+}
+}
+
+namespace LockScreen1511Test {
+void run() {
+    using namespace LockScreen1511;
+    unsigned checks = 0;
+    auto check = [&](bool ok, const char* msg) {
+        if (!ok) {
+            throw std::runtime_error(msg);
+        }
+        ++checks;
+    };
+
+    check(ParseStyleMode(nullptr) == StyleMode::kWindows,
+          "null style defaults to windows");
+    check(ParseStyleMode(L"windows10_1511") == StyleMode::kWindows10_1511,
+          "windows10_1511 style");
+    check(ParseSignInBgMode(nullptr) == SignInBgMode::kAccent,
+          "null signInBackground defaults to accent");
+    check(ParseSignInBgMode(L"image") == SignInBgMode::kImage,
+          "image signInBackground");
+    check(ParseSignInBgMode(L"customColor") == SignInBgMode::kCustomColor,
+          "customColor signInBackground");
+
+    COLORREF c = 0;
+    check(ParseHexRgb(L"#005A9E", &c) && c == RGB(0x00, 0x5A, 0x9E),
+          "ParseHexRgb #005A9E");
+    check(ParseHexRgb(L" 123456 ", &c) && c == RGB(0x12, 0x34, 0x56),
+          "ParseHexRgb without #");
+    check(!ParseHexRgb(L"#12345", &c) && !ParseHexRgb(L"#12345G", &c) &&
+              !ParseHexRgb(nullptr, &c),
+          "ParseHexRgb invalid rejected");
+
+    const auto desktop = ComputeLockClockMetrics(1920.0);
+    check(desktop.timeFontSize == 128.0 && desktop.timeLineHeight == 148.0 &&
+              desktop.timeTopMargin == 56.0 &&
+              desktop.timeBottomMargin == -20.0 &&
+              desktop.dateFontSize == 56.0 && desktop.dateLineHeight == 51.0 &&
+              desktop.containerBottomMargin == 99.0 &&
+              desktop.statusRightMargin == 36.0 &&
+              desktop.statusBottomMargin == 28.0 &&
+              desktop.unlockMaxWidth == 456.0,
+          "1920 desktop 1511 clock metrics");
+    const auto medium = ComputeLockClockMetrics(800.0);
+    check(medium.timeFontSize == 96.0 && medium.dateFontSize == 46.0 &&
+              medium.containerBottomMargin == 72.0,
+          "800 medium 1511 clock metrics");
+    const auto small = ComputeLockClockMetrics(480.0);
+    check(small.timeFontSize == 72.0 && small.dateFontSize == 24.0 &&
+              small.containerBottomMargin == 48.0,
+          "480 small 1511 clock metrics");
+
+    check(ShouldApplySignInBackground(StyleMode::kWindows10_1511, false),
+          "1511 signInBg applies normally");
+    check(!ShouldApplySignInBackground(StyleMode::kWindows10_1511, true),
+          "High Contrast suppresses 1511 signInBg");
+    check(!ShouldApplySignInBackground(StyleMode::kWindows, false),
+          "Windows style skips 1511 signInBg");
+
+    check(ShouldShowSignInLayer(false, false), "visible outside LockLayout");
+    check(!ShouldShowSignInLayer(true, false),
+          "hidden inside LockLayout without curtain");
+    check(ShouldShowSignInLayer(true, true),
+          "visible inside LockLayout behind opaque curtain");
+
+    std::printf("LockScreen1511 logic: %u checks passed.\n", checks);
+}
+}
+
 static void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
@@ -1066,6 +1314,8 @@ int wmain(int argc, wchar_t** argv) {
         StatusScreenTest::run();
         BiometricsTest::run();
         XamlStylerTest::run();
+        SecondarySlideshowTest::run();
+        LockScreen1511Test::run();
         if (argc == 2 && wcscmp(argv[1], L"--rollback-only") == 0) {
             std::printf("Resolver tests skipped by request; lifecycle rollback suite completed.\n");
             return 0;

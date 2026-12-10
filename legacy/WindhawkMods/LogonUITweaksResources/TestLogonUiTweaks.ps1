@@ -45,6 +45,10 @@ $biometricsLogic = Get-Excerpt '// [biometrics-logic begin]' '// [biometrics-log
 [System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-biometrics-logic-excerpt.inc'), $biometricsLogic, $encoding)
 $xamlStylerLogic = Get-Excerpt '// [xamlstyler-logic begin]' '// [xamlstyler-logic end]'
 [System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-xamlstyler-logic-excerpt.inc'), $xamlStylerLogic, $encoding)
+$slideshowLogic = Get-Excerpt '// [secondaryslideshow-logic begin]' '// [secondaryslideshow-logic end]'
+[System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-slideshow-logic-excerpt.inc'), $slideshowLogic, $encoding)
+$lockScreen1511Logic = Get-Excerpt '// [lockscreen1511-logic begin]' '// [lockscreen1511-logic end]'
+[System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-lockscreen1511-logic-excerpt.inc'), $lockScreen1511Logic, $encoding)
 $logonResolve = Get-Excerpt '// [logonresolve-resolver begin]' '// [logonresolve-resolver end]'
 [System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-logonresolve-excerpt.inc'), $logonResolve, $encoding)
 
