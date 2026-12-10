@@ -49,6 +49,8 @@ $slideshowLogic = Get-Excerpt '// [secondaryslideshow-logic begin]' '// [seconda
 [System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-slideshow-logic-excerpt.inc'), $slideshowLogic, $encoding)
 $lockScreen1511Logic = Get-Excerpt '// [lockscreen1511-logic begin]' '// [lockscreen1511-logic end]'
 [System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-lockscreen1511-logic-excerpt.inc'), $lockScreen1511Logic, $encoding)
+$lockAppLogic = Get-Excerpt '// [lockapp-logic begin]' '// [lockapp-logic end]'
+[System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-lockapp-logic-excerpt.inc'), $lockAppLogic, $encoding)
 $logonResolve = Get-Excerpt '// [logonresolve-resolver begin]' '// [logonresolve-resolver end]'
 [System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-logonresolve-excerpt.inc'), $logonResolve, $encoding)
 
