@@ -900,7 +900,7 @@ namespace AIProjects.Dependencies
             string currentSection = "";
             foreach (string rawLine in lines)
             {
-                string line = (rawLine ?? "").Trim();
+                string line = (rawLine ?? "").TrimStart('\uFEFF').Trim();
                 if (line.Length == 0 || line.StartsWith(";") || line.StartsWith("#"))
                     continue;
                 string section;
@@ -909,6 +909,8 @@ namespace AIProjects.Dependencies
                     currentSection = section;
                     continue;
                 }
+                if (line[0] == '[')
+                    throw new InvalidDataException("Malformed section header: " + line);
                 if (!currentSection.Equals(spec.SectionName, StringComparison.OrdinalIgnoreCase))
                     continue;
                 int equals = line.IndexOf('=');
