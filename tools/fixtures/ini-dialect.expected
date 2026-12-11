@@ -1,6 +1,6 @@
-BarePath	C:\Users\Amiya\Desktop\app.log
-QuotedPath	C:\Users\Amiya\Desktop\app.log
-EscapedPath	C:\Users\Amiya\Desktop\app.log
+BarePath	C:\Users\User\Desktop\app.log
+QuotedPath	C:\Users\User\Desktop\app.log
+EscapedPath	C:\Users\User\Desktop\app.log
 TrailingPath	C:\logs\
 EscapedUnc	\\server\share\file.txt
 Template	Line1\nLine2\r\t

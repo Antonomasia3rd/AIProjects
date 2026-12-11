@@ -325,20 +325,20 @@ void check(bool result, const char* message) {
 
 void run() {
     const std::vector<WtsSessionSnapshot> oneSession = {
-        {L"DOMAIN", L"Amiya"},
+        {L"DOMAIN", L"Alice"},
     };
     bool ambiguous = true;
-    check(FindWtsSessionForQualifiedName(L"domain\\amiya", oneSession,
+    check(FindWtsSessionForQualifiedName(L"domain\\alice", oneSession,
                                          &ambiguous) == &oneSession[0],
           "unique account-to-session match was not returned");
     check(!ambiguous, "unique account match was marked ambiguous");
 
     const std::vector<WtsSessionSnapshot> duplicateSessions = {
-        {L"DOMAIN", L"Amiya"},
-        {L"domain", L"amiya"},
+        {L"DOMAIN", L"Alice"},
+        {L"domain", L"alice"},
     };
     ambiguous = false;
-    check(FindWtsSessionForQualifiedName(L"DOMAIN\\Amiya",
+    check(FindWtsSessionForQualifiedName(L"DOMAIN\\Alice",
                                          duplicateSessions,
                                          &ambiguous) == nullptr,
           "duplicate account sessions selected an arbitrary session");

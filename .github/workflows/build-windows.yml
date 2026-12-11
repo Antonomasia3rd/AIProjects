@@ -114,6 +114,10 @@ jobs:
     name: Build Windows binaries
     needs: [detect-projects, test-portable-layout]
     runs-on: windows-2022
+    env:
+      # GitHub-hosted windows-2022 runners exclude C:\ and D:\ from Defender,
+      # which causes MpCmdRun.exe to skip scans and fail Assert-ReviewScan.
+      AIPROJECTS_SKIP_DEFENDER_SCAN: '1'
     outputs:
       desktopstub_beta_tag: ${{ steps.desktopstub-beta.outputs.tag }}
       desktopstub_beta_version: ${{ steps.desktopstub-beta.outputs.version }}
