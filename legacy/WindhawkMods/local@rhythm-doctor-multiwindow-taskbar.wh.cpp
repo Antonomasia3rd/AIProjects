@@ -1,109 +1,149 @@
 // ==WindhawkMod==
 // @id              rhythm-doctor-multiwindow-taskbar
 // @name            Rhythm Doctor multi-window taskbar entries
-// @description     Expose Rhythm Doctor's auxiliary windows with opt-in multi-monitor ownership experiment
-// @version         0.5.3
-// @author          ChatGPT
+// @description     Gives every auxiliary Rhythm Doctor window its own taskbar button, and keeps windows that are still offscreen out of the taskbar
+// @version         0.7.0
+// @author          ChatGPT, Claude
 // @include         Rhythm Doctor.exe
 // @compilerOptions -lole32 -lshell32 -luuid
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
 /*
-# Rhythm Doctor multi-window taskbar entries (experimental)
+# Rhythm Doctor multi-window taskbar entries
 
-Rhythm Doctor can create multiple visible windows of class `multiwindow`,
-but Windows/ExplorerPatcher may show only one taskbar entry. v0.1's
-`ITaskbarList::AddTab` reported S_OK without making extra buttons, so v0.2
-defaults to promoting the native HWND styles instead.
+Rhythm Doctor's window-dance levels open extra top-level windows of class
+`multiwindow`. They are owned by a hidden helper window (`multiwindow_parent`),
+so Windows normally gives the whole game a single taskbar button. This mod makes
+every `multiwindow` taskbar-eligible (`WS_EX_APPWINDOW` on, `WS_EX_TOOLWINDOW`
+off) so each one gets its own button. With Windows' "show taskbar buttons on:
+taskbar where window is open" setting, a button follows its window between
+monitors. The mod only runs inside `Rhythm Doctor.exe`.
 
-This mod runs **inside Rhythm Doctor.exe only**. It discovers visible,
-top-level `multiwindow` HWNDs and sets `WS_EX_APPWINDOW` / clears
-`WS_EX_TOOLWINDOW` to make those windows taskbar-eligible. The default
-**does not assign AppUserModelIDs**; Windows and taskbar mods keep control
-of grouping and combining. A separate-IDs override remains optional.
-Since the shell
-usually decides eligibility when a window becomes visible, the mod briefly
-hides and reshow each matching HWND **once** by default. This can cause a
-momentary flicker or a game focus notification; disable that refresh in the
-settings if it is disruptive (but the buttons might then remain missing).
+## How it works
 
-The mod also handles windows opened after the game starts. It restores the
-original style bits and any AppUserModelIDs *it changed* when disabled.
+1. **Creation hook (default).** `CreateWindowExW/A` is hooked and the style bits
+   are fixed *before the window exists*. The game creates each extra window
+   hidden and shows it later, so the shell sees a taskbar-eligible window from
+   the very first `ShowWindow`. Nothing is polled and nothing is hidden and
+   re-shown, so windows that flash on and off faster than the scan interval
+   still get their button.
+2. **Safety net.** A background scan (default every 250 ms) also covers windows
+   created before the mod was loaded. It looks at every `multiwindow`, hidden
+   ones included: hidden windows are promoted silently, visible ones get one
+   short hide/show refresh. If the style bits are ever reset they are applied
+   again, and `SetWindowLongPtrW(GWL_EXSTYLE)` calls on these windows are
+   corrected on the spot.
+3. **Effective visibility (v0.7).** A level can show a window while it is still
+   parked offscreen (it "pre-shows" it a beat before moving it in) and can move a
+   shown window offscreen instead of hiding it. The shell chooses the taskbar
+   button, and the taskbar it goes on, at the moment a window becomes visible,
+   so such a window gets a useless button or one on the wrong monitor. The mod
+   holds the show back until the window is on a monitor, and hides the window
+   again while the game keeps it off every monitor. What the game asked for is
+   remembered and restored when the mod unloads. Both parts have their own
+   setting.
+4. **Main window button.** While extra windows are on screen, the original game
+   window's (`UnityWndClass`) button is hidden as redundant. It comes back
+   shortly after the last extra window hides.
+5. Everything the mod changed is restored when the mod is disabled.
 
-v0.5.3 can keep a hidden auxiliary HWND registered until it is destroyed,
-instead of restoring its style on each hide and promoting it again on each
-show. Rhythm Doctor levels can show/hide dancers repeatedly, so this reduces
-taskbar churn and avoids repeated synthetic hide/show refreshes. The option
-`retainHiddenWindowStyles` is on by default, and can be turned off to restore
-the previous behavior. Transitions are logged as `HIDDEN KEEP` and
-`VISIBLE AGAIN` only when the polling loop observes them; rapid transitions
-shorter than `pollMs` may not appear in the log.
+## What the game files show
 
-v0.4 uses an observational probe of Rhythm Doctor to choose the right
-windows: `UnityWndClass` is the original taskbar-eligible host;
-`multiwindow_parent` is a hidden tool window owning the real auxiliary
-`multiwindow` HWNDs. Only the actual `multiwindow` HWNDs are promoted;
-the hidden owner is left untouched. While auxiliary HWNDs exist, the original
-Unity host is temporarily hidden from the taskbar to avoid a redundant
-preview. Its entry is restored when the auxiliary windows close. A short
-grace period prevents the host button flashing during transitions between
-game windows.
+Read from `Assembly-CSharp.dll`, `MultiWindow.dll` and `multiwindow_unity.dll`:
 
-## v0.5: Multi-monitor investigation
+* The extra windows come from the Rust plugin `multiwindow_unity.dll`. They are
+  created when a level that uses window dance starts (one per window-dance
+  window, only if Window Dance is enabled in the game options), each on its own
+  thread with its own message loop. They are created hidden, with style
+  `WS_CAPTION|WS_SYSMENU|WS_THICKFRAME|WS_MINIMIZEBOX` (`WS_POPUP` when
+  frameless), extended style `WS_EX_NOREDIRECTIONBITMAP`, and the hidden
+  `multiwindow_parent` as owner. They live until the level is left.
+* **Visibility is real.** `show_window` is `ShowWindow(SW_SHOWNOACTIVATE)` and
+  `hide_window` is `ShowWindow(SW_HIDE)`.
+* **Decoration is a separate call.** `set_window_frame_visible` only rewrites
+  the caption/sysmenu/thickframe/min/max bits of `GWL_STYLE` and calls
+  `SetWindowPos(SWP_FRAMECHANGED | SWP_NOACTIVATE | ...)`. It never shows or
+  hides a window and never touches `GWL_EXSTYLE`, so it cannot undo the taskbar
+  style.
+* A **Hide Window** level event is a plain `ShowWindow` (show or hide) on the
+  window it names. It only touches the frame when the event itself carries a
+  `frameless` or `transparent` value; in the shipped Montage and Montage2 levels
+  only a few late events do. Pausing hides all extra windows and unpausing shows
+  the ones that should be visible again.
+* Window positions come from separate `NewWindowDance` events and are applied
+  to every enabled window every frame, visible or not. Levels use that to park a
+  window at (50 %, -50 %) with scale 0.01 (offscreen, minimum size), show it, and
+  move it in a beat later.
 
-The old Windows taskbar sometimes keeps all of the promoted auxiliary
-windows' buttons on the primary monitor even after the windows move to a
-secondary monitor. Unique AppUserModelIDs did not change that behavior.
+## Spammy levels (Montage2 / 7-X2)
 
-v0.5 logs `MONITOR` whenever a visible auxiliary HWND changes monitors,
-including the monitor associated with its owner HWND. When the experiment
-is enabled, it also hooks both ANSI and Unicode `CreateWindowEx` to log
-`CREATE` for class `multiwindow`.
+Around bars 59 to 73 this level shows and hides windows 1 to 3 every beat or two,
+and shows each window one beat before moving it in. Logs from v0.6 showed that
+every window was promoted at creation (so detection was fine), that the game does
+not touch the frame there (`style=0`), and that windows were visible while parked
+at the offscreen position. That last part is what v0.7 addresses. v0.5's scan
+could in addition miss a window that was visible for less than one scan interval.
 
-An **off-by-default experiment** (`experimentalNoOwnerAtCreation`) can
-create a `multiwindow` without the hidden `multiwindow_parent` owner. This
-only applies when the caller supplied a real, same-process top-level owner
-whose class is exactly `multiwindow_parent`. It does not detach existing
-windows or modify any other window classes. This can affect stacking,
-minimization, activation or the game's automatic window cleanup. First test
-with a short level in windowed mode. Disabling this setting does not
-retroactively restore ownership of windows already created by the test:
-**restart Rhythm Doctor** to return to ordinary game behavior. If the
-game misbehaves, disable the experiment and restart immediately.
+## Diagnosing a level (option `logWindowActivity`)
 
-With the experiment on, avoid changing `forceUniqueAppIds` or other
-settings at the same time: we want to isolate the owner relationship.
+Once per second, for every extra window that was touched, the log shows
 
-Notes:
-- If the first attempt does not show the extra buttons, open Windhawk's log
-  for this mod and report the `STYLE`, `AppID`, and `TRACK` messages, along with
-  whether hovering the original game icon shows multiple thumbnails.
-- Only visible, nonzero-sized, top-level windows of class `multiwindow` are
-  promoted by default. `multiwindow_parent`, IME, and helper windows are
-  excluded. `UnityWndClass` is changed only for optional host suppression.
-- The default preserves the game's own window-level AppUserModelID (none was
-  explicitly set in our October 2026 probe), so users can group windows and
-  use the taskbar's group actions (where supported). An enabled taskbar
-  ungrouping mod may intentionally override this in Explorer.
-- The optional `forceUniqueAppIds` setting forces a unique AppUserModelID per
-  selected HWND; it is disabled by default because it interferes with natural
-  grouping and a group-level **Close all windows** action. It deliberately
-  uses a new setting key so a saved v0.2/v0.3 `separateButtons: true` cannot
-  silently override the new grouping-preserving default.
-- Closing multiple auxiliary game windows from the taskbar sends normal close
-  requests. The game may handle those specially; this mod cannot guarantee
-  that it will treat the operation like leaving a level.
-- The `*` window-class option is for troubleshooting only: it affects **all**
-  visible titled top-level windows in Rhythm Doctor.
-- The redundant-host filter defaults to `UnityWndClass`, confirmed by the
-  read-only audit. It does not destroy the host, detach owners, or remove the
-  game from memory. Suppression changes only taskbar-related style bits.
-- If the wrong taskbar button disappears, disable `suppressHostEntry` and
-  report the log lines beginning `HOST`.
-- The basic taskbar exposure was tested successfully; the ownership
-  experiment is not tested. It might prevent the game from automatically
-  destroying auxiliary windows when the hidden owner closes.
+`ACTIVITY hwnd=... show=N hide=N otherShow=N style=N exstyle=N guarded=N deferred=N revealed=N parked=N visible=0/1`
+
+`show` and `hide` are the game's own visibility calls, `style` counts `GWL_STYLE`
+writes (decoration toggles), `exstyle` should stay 0 (a non-zero `guarded` means
+the game tried to change the extended style and the mod kept the taskbar bits).
+`deferred` counts shows that were held back because the window was offscreen,
+`revealed` the times the mod showed such a window once it reached a monitor, and
+`parked` the times it hid a window that left every monitor. The individual
+`HOLD`, `REVEAL` and `PARK` lines (with the window rectangle) are logged as well.
+If a level still misbehaves, report the `CREATE-W`, `TRACK`, `STYLE`, `HOLD`,
+`REVEAL`, `PARK` and `ACTIVITY` lines.
+
+## Changes since v0.6.0
+
+* New: effective visibility (`deferOffscreenShow`, `hideOffscreenWindows`).
+  Hooks `SetWindowPos`; the show/hide reactions run on the worker thread.
+* Corrected: the notes above no longer claim that Hide Window events re-apply
+  the frame; they do not.
+
+## Changes since v0.5.3
+
+* New: creation-time promotion (`promoteAtCreation`), the scan now also covers
+  hidden windows, lost style bits are re-applied, and `GWL_EXSTYLE` writes are
+  guarded.
+* New: `logWindowActivity` (per-window ACTIVITY log lines).
+* Removed: `retainHiddenWindowStyles`. Hidden windows are simply never
+  un-promoted any more, so there is nothing to retain.
+* Fixed: unloading the mod could deadlock if it ran on a thread that owns one of
+  the windows being restored.
+
+## Notes
+
+* With `deferOffscreenShow` a pre-shown window appears at the moment the game
+  moves it onto a monitor instead of one beat earlier. If you ever see a blank
+  flash when windows pop in, turn that option off. `hideOffscreenWindows` adds
+  extra taskbar button changes in levels that park windows offscreen while they
+  are shown; turn it off if the buttons flicker too much. The multi-monitor
+  Windows setting "show taskbar apps on" still decides which taskbars list a
+  window; the mod only makes sure a button is not created for a window that is
+  not on any monitor.
+* Alt+Tab lists the promoted windows as well, because that is what
+  `WS_EX_APPWINDOW` means.
+* Closing a window from its taskbar button sends a normal close request. The game
+  decides what to do with it.
+* `forceUniqueAppIds` gives each window its own AppUserModelID. It is off by
+  default because it breaks natural grouping and the group-level
+  "Close all windows".
+* `experimentalNoOwnerAtCreation` creates `multiwindow` windows without their
+  hidden owner. It is a dangerous diagnostic that can affect stacking,
+  minimizing and cleanup; restart the game after turning it off.
+* The `*` window-class value is for troubleshooting only. It disables the
+  creation hook and affects every visible titled top-level window.
+* The `UnityWndClass` host is only touched by the optional host suppression.
+  If the wrong button disappears, disable `suppressHostEntry` and report the
+  log lines starting with `HOST`.
 */
 // ==/WindhawkModReadme==
 
@@ -112,24 +152,30 @@ Notes:
 - windowClass: multiwindow
   $name: Window class to expose
   $description: Exact Win32 class name (case insensitive). Use * only to diagnose.
-- forceUniqueAppIds: 0
-  $name: Override natural grouping with unique AppUserModelIDs
-  $description: Off by default. Enable only if your taskbar cannot expose the windows using the game's normal application identity.
-- pollMs: 250
-  $name: Window discovery interval (ms)
-  $description: Between 100 and 2000 milliseconds. Lower values find short-lived windows sooner.
+- promoteAtCreation: 1
+  $name: Fix taskbar style when the window is created (recommended)
+  $description: Hooks CreateWindowEx so every matching window is born taskbar-eligible. Needs no hide/show refresh and cannot miss short-lived windows.
 - promoteStyle: 1
   $name: Force taskbar-eligible window styles
-  $description: Add WS_EX_APPWINDOW and remove WS_EX_TOOLWINDOW on matching HWNDs.
+  $description: Add WS_EX_APPWINDOW and remove WS_EX_TOOLWINDOW on matching HWNDs (creation hook and scan).
+- deferOffscreenShow: 1
+  $name: Keep a window hidden until it is on a monitor
+  $description: Levels show some windows while they are still parked offscreen and move them in a beat later. The mod holds that show back and applies it as soon as the window reaches a monitor, so the taskbar button is created for a window that is really on screen.
+- hideOffscreenWindows: 1
+  $name: Hide windows the game moves completely offscreen
+  $description: Hides a visible window while the game keeps it off every monitor and shows it again when it returns. Turn it off if the taskbar buttons flicker too much.
 - refreshVisibility: 1
-  $name: Refresh by briefly hiding and showing each window
-  $description: Ensures Windows notices the new styles. May cause a one-time flicker or focus event.
-- retainHiddenWindowStyles: 1
-  $name: Retain auxiliary window styles while temporarily hidden
-  $description: Avoids repeated taskbar style restoration and re-promotion during level-controlled visibility changes. Set to 0 for v0.5.2 behavior.
-- useAddTab: 0
-  $name: Also use ITaskbarList::AddTab (diagnostic)
-  $description: Experimental old API. v0.1 reported success without creating extra buttons.
+  $name: Refresh already visible windows by briefly hiding and showing them
+  $description: Only used by the scan, for windows that were already on screen when the mod loaded. May cause a one-time flicker.
+- pollMs: 250
+  $name: Safety-net scan interval (ms)
+  $description: Between 100 and 2000 milliseconds. The creation hook does not depend on this.
+- logWindowActivity: 1
+  $name: Log show/hide and style activity per window
+  $description: Hooks ShowWindow and SetWindowLongPtrW to print one ACTIVITY line per second for each touched window. Shows whether a level spams visibility or decoration.
+- logMonitorChanges: 1
+  $name: Log monitors for auxiliary windows and their owners
+  $description: Read-only MONITOR log lines whenever a tracked HWND or its owner changes monitor. No files are written.
 - suppressHostEntry: 1
   $name: Hide redundant main-window taskbar entry while auxiliary windows exist
   $description: Temporarily makes the Unity host a tool window. Restores its taskbar entry when the multiwindows close.
@@ -139,12 +185,15 @@ Notes:
 - hostWindowClass: UnityWndClass
   $name: Main-window class to suppress
   $description: Exact Win32 class name; UnityWndClass is expected for Rhythm Doctor. Never set this to multiwindow.
+- forceUniqueAppIds: 0
+  $name: Override natural grouping with unique AppUserModelIDs
+  $description: Off by default. Enable only if your taskbar cannot expose the windows using the game's normal application identity.
+- useAddTab: 0
+  $name: Also use ITaskbarList::AddTab (diagnostic)
+  $description: Experimental old API. v0.1 reported success without creating extra buttons.
 - experimentalNoOwnerAtCreation: 0
   $name: "EXPERIMENT: Create multiwindow HWNDs without their hidden owner"
   $description: Dangerous diagnostic. Off by default. Requires starting a fresh level after enabling; disabling and restarting the game restores the stock creation path. May affect z-order, minimization and cleanup.
-- logMonitorChanges: 1
-  $name: Log monitors for auxiliary windows and their owners
-  $description: Read-only MONITOR log lines whenever a tracked HWND or its owner changes monitor. No files are written.
 */
 // ==/WindhawkModSettings==
 
@@ -163,6 +212,7 @@ Notes:
 #include <memory>
 #include <string.h>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -175,28 +225,95 @@ constexpr wchar_t kWindowMarker[] =
     L"Windhawk.RhythmDoctor.MultiWindowTaskbar.Record.v1";
 constexpr wchar_t kHostMarker[] =
     L"Windhawk.RhythmDoctor.MultiWindowTaskbar.HostRecord.v1";
+constexpr LONG_PTR kTaskbarStyleBits = WS_EX_APPWINDOW | WS_EX_TOOLWINDOW;
 
 std::wstring g_windowClass = L"multiwindow";
 bool g_forceUniqueAppIds = false;
 bool g_promoteStyle = true;
+bool g_promoteAtCreation = true;
 bool g_refreshVisibility = true;
-bool g_retainHiddenWindowStyles = true;
 bool g_useAddTab = false;
 bool g_suppressHostEntry = true;
 bool g_experimentalNoOwnerAtCreation = false;
 bool g_logMonitorChanges = true;
+bool g_logWindowActivity = true;
+bool g_deferOffscreenShow = true;
+bool g_hideOffscreenWindows = true;
 std::wstring g_hostWindowClass = L"UnityWndClass";
 DWORD g_pollMs = 250;
 DWORD g_hostRestoreGraceMs = 1000;
 HANDLE g_stopEvent = nullptr;
 HANDLE g_worker = nullptr;
+// Auto-reset event the hooks signal when the worker has visibility work to do.
+HANDLE g_wakeEvent = nullptr;
+volatile LONG g_shuttingDown = 0;
+// Thread id of our own worker. Hooks ignore calls from it so the mod never
+// counts or "corrects" its own style/visibility changes.
+volatile DWORD g_workerThreadId = 0;
 
 using CreateWindowExW_t = HWND(WINAPI*)(DWORD, LPCWSTR, LPCWSTR, DWORD,
     int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID);
 using CreateWindowExA_t = HWND(WINAPI*)(DWORD, LPCSTR, LPCSTR, DWORD,
     int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID);
+using ShowWindow_t = BOOL(WINAPI*)(HWND, int);
+using SetWindowLongPtrW_t = LONG_PTR(WINAPI*)(HWND, int, LONG_PTR);
+using SetWindowPos_t = BOOL(WINAPI*)(HWND, HWND, int, int, int, int, UINT);
 CreateWindowExW_t g_CreateWindowExW_Original = nullptr;
 CreateWindowExA_t g_CreateWindowExA_Original = nullptr;
+ShowWindow_t g_ShowWindow_Original = nullptr;
+SetWindowLongPtrW_t g_SetWindowLongPtrW_Original = nullptr;
+SetWindowPos_t g_SetWindowPos_Original = nullptr;
+
+// ---------------------------------------------------------------------------
+// State shared between the hooks (any thread) and the worker thread. Rhythm
+// Doctor runs every extra window on its own thread, so every access goes
+// through g_stateLock. Never call a window API while holding it.
+// ---------------------------------------------------------------------------
+SRWLOCK g_stateLock = SRWLOCK_INIT;
+
+class StateLock {
+ public:
+    StateLock() { AcquireSRWLockExclusive(&g_stateLock); }
+    ~StateLock() { ReleaseSRWLockExclusive(&g_stateLock); }
+    StateLock(const StateLock&) = delete;
+    StateLock& operator=(const StateLock&) = delete;
+};
+
+struct CreatedInfo {
+    DWORD requestedExStyle = 0;  // what the game asked for
+    DWORD appliedExStyle = 0;    // what we passed to CreateWindowEx
+    bool hasOwner = false;       // owner after creation
+};
+
+struct Activity {
+    unsigned show = 0;
+    unsigned hide = 0;
+    unsigned showOther = 0;  // minimize, maximize, ...
+    unsigned frameStyle = 0; // SetWindowLongPtrW(GWL_STYLE): decoration toggles
+    unsigned exStyle = 0;    // SetWindowLongPtrW(GWL_EXSTYLE)
+    unsigned guarded = 0;    // GWL_EXSTYLE writes we had to correct
+    unsigned deferred = 0;   // game showed it while offscreen; we held it back
+    unsigned revealed = 0;   // we showed it because it reached a monitor
+    unsigned parked = 0;     // we hid it because it left every monitor
+    bool any() const {
+        return show || hide || showOther || frameStyle || exStyle || guarded ||
+               deferred || revealed || parked;
+    }
+};
+
+// What the game asked for, versus what the user gets to see (see "Effective
+// visibility" below).
+struct VisibilityState {
+    bool wantVisible = false;             // last show/hide intent of the game
+    int showCommand = SW_SHOWNOACTIVATE;  // command to use when we show it
+    bool heldBack = false;                // hidden by us, game wants it shown
+};
+
+std::map<HWND, CreatedInfo> g_created;
+std::map<HWND, Activity> g_activity;
+std::map<HWND, VisibilityState> g_visibility;
+ULONGLONG g_transitionLogWindowStart = 0;
+unsigned g_transitionLogCount = 0;
 
 struct WindowRecord {
     PROPVARIANT oldAppId;
@@ -205,11 +322,12 @@ struct WindowRecord {
     bool changedAppId = false;
     bool registered = false;
     bool originallyTaskbarEligible = false;
+    bool createdPromoted = false;  // style bits were fixed by the creation hook
     LONG_PTR originalExStyle = 0;
     LONG_PTR promotedExStyle = 0;
     bool changedStyle = false;
-    bool lastKnownVisible = true;
     ULONGLONG lastRegistrationAttempt = 0;
+    ULONGLONG lastStyleAttempt = 0;
     HMONITOR lastMonitor = nullptr;
     HMONITOR lastOwnerMonitor = nullptr;
     HWND lastOwner = nullptr;
@@ -227,6 +345,9 @@ struct HostRecord {
     bool changedStyle = false;
 };
 
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
 std::wstring MonitorDescription(HMONITOR monitor) {
     if (!monitor) return L"<none>";
     MONITORINFOEXW info{};
@@ -245,6 +366,19 @@ std::wstring MonitorDescriptionForWindow(HWND hwnd) {
         hwnd, MONITOR_DEFAULTTONEAREST));
 }
 
+bool HasWindowClass(HWND hwnd, const std::wstring& expected) {
+    if (!hwnd) return false;
+    wchar_t className[256] = {};
+    return GetClassNameW(hwnd, className, ARRAYSIZE(className)) &&
+           _wcsicmp(className, expected.c_str()) == 0;
+}
+
+// True for the windows this mod exposes. Never true for the "*" diagnostic
+// class, which is scan-only.
+bool IsTrackedClass(HWND hwnd) {
+    return g_windowClass != L"*" && HasWindowClass(hwnd, g_windowClass);
+}
+
 bool IsExpectedOwner(HWND candidate) {
     if (!candidate || !IsWindow(candidate)) return false;
     DWORD pid = 0;
@@ -256,21 +390,307 @@ bool IsExpectedOwner(HWND candidate) {
         _wcsicmp(ownerClass, L"multiwindow_parent") == 0;
 }
 
-void LogCreatedWindow(const wchar_t* api, HWND created,
-                      HWND originalOwner, bool ownerOverridden,
-                      DWORD style, DWORD exStyle, DWORD creationError) {
+bool StyleIsTaskbarEligible(LONG_PTR exStyle, bool hasOwner) {
+    if (exStyle & WS_EX_APPWINDOW) return true;
+    if (exStyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) return false;
+    return !hasOwner;
+}
+
+bool IsNormallyTaskbarEligible(HWND hwnd) {
+    return StyleIsTaskbarEligible(GetWindowLongPtrW(hwnd, GWL_EXSTYLE),
+                                  GetWindow(hwnd, GW_OWNER) != nullptr);
+}
+
+bool LookupCreated(HWND hwnd, CreatedInfo* out) {
+    StateLock guard;
+    auto it = g_created.find(hwnd);
+    if (it == g_created.end()) return false;
+    *out = it->second;
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Effective visibility
+//
+// A level can "pre-show" a window one beat before it moves it in, and it moves
+// shown windows offscreen instead of hiding them. The shell picks the taskbar
+// button (and the taskbar it goes on) at the moment a window becomes visible,
+// so a window that is visible but not on any monitor gets a useless button, or
+// one on the wrong taskbar. The mod therefore keeps such a window hidden until
+// it reaches a monitor and hides it again if it is moved off every monitor.
+// What the game asked for is remembered and restored when the mod unloads.
+// Reactions to position changes run on the worker thread, never inside the
+// game's own call into the plugin.
+// ---------------------------------------------------------------------------
+BOOL RealShowWindow(HWND hwnd, int command) {
+    return g_ShowWindow_Original ? g_ShowWindow_Original(hwnd, command)
+                                 : ShowWindow(hwnd, command);
+}
+
+bool IsShowCommand(int command) {
+    switch (command) {
+        case SW_SHOWNORMAL:
+        case SW_SHOWNOACTIVATE:
+        case SW_SHOW:
+        case SW_SHOWNA:
+        case SW_RESTORE:
+        case SW_SHOWDEFAULT:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// A minimized window counts as "on screen": the game did not park it.
+bool IsOnAnyMonitor(HWND hwnd) {
+    if (IsIconic(hwnd)) return true;
+    RECT rect;
+    if (!GetWindowRect(hwnd, &rect)) return true;
+    return MonitorFromRect(&rect, MONITOR_DEFAULTTONULL) != nullptr;
+}
+
+void EnsureVisibilityState(HWND hwnd, bool wantVisible) {
+    VisibilityState state;
+    state.wantVisible = wantVisible;
+    StateLock guard;
+    g_visibility.emplace(hwnd, state);  // keeps an entry that already exists
+}
+
+bool GetVisibilityState(HWND hwnd, VisibilityState* out) {
+    StateLock guard;
+    auto it = g_visibility.find(hwnd);
+    if (it == g_visibility.end()) return false;
+    *out = it->second;
+    return true;
+}
+
+void CountActivity(HWND hwnd, unsigned Activity::*counter) {
+    if (!g_logWindowActivity) return;
+    StateLock guard;
+    ++(g_activity[hwnd].*counter);
+}
+
+// Individual transition lines are capped so a very busy level cannot flood the
+// log; the ACTIVITY counters stay exact.
+void LogVisibilityEvent(const wchar_t* what, HWND hwnd) {
+    bool allowed;
+    {
+        StateLock guard;
+        ULONGLONG now = GetTickCount64();
+        if (now - g_transitionLogWindowStart >= 1000) {
+            g_transitionLogWindowStart = now;
+            g_transitionLogCount = 0;
+        }
+        allowed = g_transitionLogCount++ < 40;
+    }
+    if (!allowed) return;
+    RECT rect{};
+    GetWindowRect(hwnd, &rect);
+    Wh_Log(L"%s HWND=%p rect=[%ld,%ld,%ld,%ld] onMonitor=%d visible=%d",
+           what, hwnd, rect.left, rect.top, rect.right, rect.bottom,
+           int(IsOnAnyMonitor(hwnd)), int(IsWindowVisible(hwnd) != FALSE));
+}
+
+enum class VisibilityAction { None, Reveal, Park };
+
+VisibilityAction DecideVisibilityAction(HWND hwnd,
+                                        const VisibilityState& state) {
+    if (!state.wantVisible || !IsWindow(hwnd)) return VisibilityAction::None;
+    bool visible = IsWindowVisible(hwnd) != FALSE;
+    bool onScreen = IsOnAnyMonitor(hwnd);
+    if (!visible && onScreen && state.heldBack) return VisibilityAction::Reveal;
+    if (visible && !onScreen && g_hideOffscreenWindows)
+        return VisibilityAction::Park;
+    return VisibilityAction::None;
+}
+
+// Brings one window in line with "the game wants it shown AND it is on a
+// monitor". Re-checks after acting, because the game keeps running meanwhile.
+void ReconcileVisibility(HWND hwnd) {
+    for (int attempt = 0; attempt < 3 && !g_shuttingDown; ++attempt) {
+        VisibilityState state;
+        if (!GetVisibilityState(hwnd, &state)) return;
+        VisibilityAction action = DecideVisibilityAction(hwnd, state);
+        if (action == VisibilityAction::None) return;
+        if (action == VisibilityAction::Reveal) {
+            RealShowWindow(hwnd, state.showCommand);
+            bool stillWanted = true;
+            {
+                StateLock guard;
+                auto it = g_visibility.find(hwnd);
+                if (it != g_visibility.end()) {
+                    it->second.heldBack = false;
+                    stillWanted = it->second.wantVisible;
+                }
+            }
+            // The game may have hidden the window while we were showing it.
+            if (!stillWanted) RealShowWindow(hwnd, SW_HIDE);
+            CountActivity(hwnd, &Activity::revealed);
+            LogVisibilityEvent(L"REVEAL", hwnd);
+        } else {
+            RealShowWindow(hwnd, SW_HIDE);
+            {
+                StateLock guard;
+                auto it = g_visibility.find(hwnd);
+                if (it != g_visibility.end()) {
+                    it->second.heldBack = it->second.wantVisible;
+                }
+            }
+            CountActivity(hwnd, &Activity::parked);
+            LogVisibilityEvent(L"PARK", hwnd);
+        }
+    }
+}
+
+void ReconcileAllVisibility() {
+    if (!g_deferOffscreenShow && !g_hideOffscreenWindows) return;
+    std::vector<HWND> windows;
+    {
+        StateLock guard;
+        for (const auto& item : g_visibility) windows.push_back(item.first);
+    }
+    for (HWND hwnd : windows) ReconcileVisibility(hwnd);
+}
+
+// When the mod unloads, windows we are still holding back are shown again so
+// the game ends up in the state it asked for.
+void RestoreHeldBackWindows() {
+    std::vector<std::pair<HWND, int>> held;
+    {
+        StateLock guard;
+        for (auto& item : g_visibility) {
+            if (item.second.heldBack && item.second.wantVisible) {
+                held.emplace_back(item.first, item.second.showCommand);
+            }
+            item.second.heldBack = false;
+        }
+    }
+    for (const auto& item : held) {
+        if (!IsWindow(item.first)) continue;
+        RealShowWindow(item.first, item.second);
+        Wh_Log(L"RESTORE-SHOW HWND=%p", item.first);
+    }
+}
+
+// The game's own ShowWindow call, for a window of our class. Runs on the
+// game's thread and does exactly what the game's call would have done (a
+// cross-thread ShowWindow), or nothing when the window must stay hidden.
+BOOL HandleGameShowWindow(HWND hwnd, int command) {
+    bool visibleNow = IsWindowVisible(hwnd) != FALSE;
+    bool show = IsShowCommand(command);
+    bool hide = command == SW_HIDE;
+    bool wasHeldBack = false;
+    {
+        StateLock guard;
+        auto inserted = g_visibility.emplace(hwnd, VisibilityState());
+        VisibilityState& state = inserted.first->second;
+        if (inserted.second) state.wantVisible = visibleNow;
+        if (show) {
+            state.wantVisible = true;
+            state.showCommand = command;
+        } else if (hide) {
+            state.wantVisible = false;
+            wasHeldBack = state.heldBack;
+            state.heldBack = false;
+        }
+        if (g_logWindowActivity) {
+            Activity& activity = g_activity[hwnd];
+            if (hide) ++activity.hide;
+            else if (show) ++activity.show;
+            else ++activity.showOther;
+        }
+    }
+
+    if (hide) {
+        BOOL previous = RealShowWindow(hwnd, SW_HIDE);
+        return wasHeldBack ? TRUE : previous;
+    }
+    if (!show) return RealShowWindow(hwnd, command);  // minimize, maximize...
+
+    // The game wants the window shown.
+    if (IsOnAnyMonitor(hwnd)) {
+        BOOL previous = RealShowWindow(hwnd, command);
+        StateLock guard;
+        auto it = g_visibility.find(hwnd);
+        if (it != g_visibility.end()) it->second.heldBack = false;
+        return previous;
+    }
+    if (!visibleNow && g_deferOffscreenShow) {
+        {
+            StateLock guard;
+            auto it = g_visibility.find(hwnd);
+            if (it != g_visibility.end()) it->second.heldBack = true;
+        }
+        CountActivity(hwnd, &Activity::deferred);
+        LogVisibilityEvent(L"HOLD", hwnd);
+        return FALSE;  // "the window was hidden before"
+    }
+    if (visibleNow && g_hideOffscreenWindows) {
+        RealShowWindow(hwnd, SW_HIDE);
+        {
+            StateLock guard;
+            auto it = g_visibility.find(hwnd);
+            if (it != g_visibility.end()) it->second.heldBack = true;
+        }
+        CountActivity(hwnd, &Activity::parked);
+        LogVisibilityEvent(L"PARK", hwnd);
+        return TRUE;
+    }
+    return RealShowWindow(hwnd, command);
+}
+
+// ---------------------------------------------------------------------------
+// Creation hooks: this is where the taskbar style is fixed.
+// ---------------------------------------------------------------------------
+struct CreationPlan {
+    bool match = false;
+    bool dropOwner = false;
+    DWORD exStyle = 0;
+    HWND owner = nullptr;
+};
+
+CreationPlan PlanCreation(bool classMatches, DWORD style, DWORD exStyle,
+                          HWND owner) {
+    CreationPlan plan;
+    plan.match = classMatches && !(style & WS_CHILD);
+    plan.exStyle = exStyle;
+    plan.owner = owner;
+    if (!plan.match) return plan;
+    if (g_promoteStyle && g_promoteAtCreation) {
+        plan.exStyle = (exStyle | WS_EX_APPWINDOW) &
+                       ~static_cast<DWORD>(WS_EX_TOOLWINDOW);
+    }
+    if (g_experimentalNoOwnerAtCreation && IsExpectedOwner(owner)) {
+        plan.dropOwner = true;
+        plan.owner = nullptr;
+    }
+    return plan;
+}
+
+void OnWindowCreated(const wchar_t* api, HWND created,
+                     const CreationPlan& plan, HWND originalOwner,
+                     DWORD style, DWORD requestedExStyle,
+                     DWORD creationError) {
     if (!created) {
         Wh_Log(L"CREATE-%s FAILED requestedOwner=%p override=%d error=%lu",
-               api, originalOwner, int(ownerOverridden), creationError);
+               api, originalOwner, int(plan.dropOwner), creationError);
         return;
     }
     HWND actualOwner = GetWindow(created, GW_OWNER);
-    Wh_Log(L"CREATE-%s hwnd=%p originalOwner=%p actualOwner=%p "
-           L"override=%d style=0x%08X ex=0x%08X "
-           L"windowMonitor=%s ownerMonitor=%s",
+    {
+        StateLock guard;
+        CreatedInfo& info = g_created[created];
+        info.requestedExStyle = requestedExStyle;
+        info.appliedExStyle = plan.exStyle;
+        info.hasOwner = actualOwner != nullptr;
+    }
+    EnsureVisibilityState(created, (style & WS_VISIBLE) != 0);
+    Wh_Log(L"CREATE-%s hwnd=%p originalOwner=%p actualOwner=%p override=%d "
+           L"style=0x%08X ex=0x%08X->0x%08X windowMonitor=%s ownerMonitor=%s",
            api, created, originalOwner, actualOwner,
-           int(ownerOverridden), static_cast<unsigned>(style),
-           static_cast<unsigned>(exStyle),
+           int(plan.dropOwner), static_cast<unsigned>(style),
+           static_cast<unsigned>(requestedExStyle),
+           static_cast<unsigned>(plan.exStyle),
            MonitorDescriptionForWindow(created).c_str(),
            MonitorDescriptionForWindow(actualOwner).c_str());
 }
@@ -278,17 +698,18 @@ void LogCreatedWindow(const wchar_t* api, HWND created,
 HWND WINAPI CreateWindowExW_Hook(DWORD exStyle, LPCWSTR className,
     LPCWSTR title, DWORD style, int x, int y, int width, int height,
     HWND owner, HMENU menu, HINSTANCE instance, LPVOID param) {
-    bool match = className && !IS_INTRESOURCE(className) &&
-                 _wcsicmp(className, L"multiwindow") == 0;
-    bool overrideOwner = match && !(style & WS_CHILD) &&
-                         g_experimentalNoOwnerAtCreation &&
-                         IsExpectedOwner(owner);
+    bool classMatches = className && !IS_INTRESOURCE(className) &&
+                        g_windowClass != L"*" &&
+                        _wcsicmp(className, g_windowClass.c_str()) == 0;
+    CreationPlan plan = PlanCreation(classMatches, style, exStyle, owner);
     HWND result = g_CreateWindowExW_Original(
-        exStyle, className, title, style, x, y, width, height,
-        overrideOwner ? nullptr : owner, menu, instance, param);
+        plan.exStyle, className, title, style, x, y, width, height,
+        plan.owner, menu, instance, param);
     DWORD creationError = GetLastError();
-    if (match) LogCreatedWindow(L"W", result, owner, overrideOwner,
-                                style, exStyle, creationError);
+    if (plan.match) {
+        OnWindowCreated(L"W", result, plan, owner, style, exStyle,
+                        creationError);
+    }
     SetLastError(creationError);
     return result;
 }
@@ -296,19 +717,93 @@ HWND WINAPI CreateWindowExW_Hook(DWORD exStyle, LPCWSTR className,
 HWND WINAPI CreateWindowExA_Hook(DWORD exStyle, LPCSTR className,
     LPCSTR title, DWORD style, int x, int y, int width, int height,
     HWND owner, HMENU menu, HINSTANCE instance, LPVOID param) {
-    bool match = className && !IS_INTRESOURCE(className) &&
-                 _stricmp(className, "multiwindow") == 0;
-    bool overrideOwner = match && !(style & WS_CHILD) &&
-                         g_experimentalNoOwnerAtCreation &&
-                         IsExpectedOwner(owner);
+    bool classMatches = false;
+    if (className && !IS_INTRESOURCE(className) && g_windowClass != L"*") {
+        wchar_t wide[256] = {};
+        classMatches =
+            MultiByteToWideChar(CP_ACP, 0, className, -1, wide,
+                                ARRAYSIZE(wide)) > 0 &&
+            _wcsicmp(wide, g_windowClass.c_str()) == 0;
+    }
+    CreationPlan plan = PlanCreation(classMatches, style, exStyle, owner);
     HWND result = g_CreateWindowExA_Original(
-        exStyle, className, title, style, x, y, width, height,
-        overrideOwner ? nullptr : owner, menu, instance, param);
+        plan.exStyle, className, title, style, x, y, width, height,
+        plan.owner, menu, instance, param);
     DWORD creationError = GetLastError();
-    if (match) LogCreatedWindow(L"A", result, owner, overrideOwner,
-                                style, exStyle, creationError);
+    if (plan.match) {
+        OnWindowCreated(L"A", result, plan, owner, style, exStyle,
+                        creationError);
+    }
     SetLastError(creationError);
     return result;
+}
+
+// ---------------------------------------------------------------------------
+// ShowWindow / SetWindowLongPtrW hooks: counters for the ACTIVITY log, and a
+// guard that keeps the taskbar bits if the game ever rewrites GWL_EXSTYLE.
+// ---------------------------------------------------------------------------
+bool IsForeignThread() {
+    return GetCurrentThreadId() != g_workerThreadId;
+}
+
+void RecordStyleCall(HWND hwnd, int index, bool guarded) {
+    if (!g_logWindowActivity) return;
+    StateLock guard;
+    Activity& activity = g_activity[hwnd];
+    if (index == GWL_STYLE) ++activity.frameStyle;
+    if (index == GWL_EXSTYLE) ++activity.exStyle;
+    if (guarded) ++activity.guarded;
+}
+
+BOOL WINAPI ShowWindow_Hook(HWND hwnd, int command) {
+    DWORD error = GetLastError();
+    BOOL result;
+    if (!g_shuttingDown && IsForeignThread() && IsTrackedClass(hwnd)) {
+        result = HandleGameShowWindow(hwnd, command);
+    } else {
+        result = RealShowWindow(hwnd, command);
+    }
+    SetLastError(error);
+    return result;
+}
+
+// The game moves its windows with SetWindowPos every frame. When a move
+// brings a held-back window onto a monitor (or takes a visible one off every
+// monitor) the worker thread is woken to act on it.
+BOOL WINAPI SetWindowPos_Hook(HWND hwnd, HWND insertAfter, int x, int y,
+                              int cx, int cy, UINT flags) {
+    BOOL result = g_SetWindowPos_Original(hwnd, insertAfter, x, y, cx, cy,
+                                          flags);
+    if (result && g_wakeEvent && !g_shuttingDown && IsForeignThread() &&
+        (flags & (SWP_NOMOVE | SWP_NOSIZE)) != (SWP_NOMOVE | SWP_NOSIZE)) {
+        DWORD error = GetLastError();
+        VisibilityState state;
+        if (GetVisibilityState(hwnd, &state) &&
+            DecideVisibilityAction(hwnd, state) != VisibilityAction::None) {
+            SetEvent(g_wakeEvent);
+        }
+        SetLastError(error);
+    }
+    return result;
+}
+
+LONG_PTR WINAPI SetWindowLongPtrW_Hook(HWND hwnd, int index, LONG_PTR value) {
+    if ((index == GWL_STYLE || index == GWL_EXSTYLE) && IsForeignThread()) {
+        DWORD error = GetLastError();
+        if (IsTrackedClass(hwnd)) {
+            bool guarded = false;
+            if (index == GWL_EXSTYLE && g_promoteStyle &&
+                g_promoteAtCreation) {
+                LONG_PTR fixed = (value | WS_EX_APPWINDOW) &
+                                 ~static_cast<LONG_PTR>(WS_EX_TOOLWINDOW);
+                guarded = fixed != value;
+                value = fixed;
+            }
+            RecordStyleCall(hwnd, index, guarded);
+        }
+        SetLastError(error);
+    }
+    return g_SetWindowLongPtrW_Original(hwnd, index, value);
 }
 
 void LogMonitorIfChanged(HWND hwnd, WindowRecord& record) {
@@ -331,6 +826,53 @@ void LogMonitorIfChanged(HWND hwnd, WindowRecord& record) {
     record.lastOwnerMonitor = ownerMonitor;
 }
 
+// Prints one ACTIVITY line per second for each window the game touched.
+void FlushActivityLog(ULONGLONG& lastLogAt, ULONGLONG now) {
+    if (!g_logWindowActivity || now - lastLogAt < 1000) return;
+    unsigned long elapsed = static_cast<unsigned long>(now - lastLogAt);
+    lastLogAt = now;
+
+    std::vector<std::pair<HWND, Activity>> snapshot;
+    {
+        StateLock guard;
+        for (auto it = g_activity.begin(); it != g_activity.end();) {
+            if (!IsWindow(it->first)) {
+                it = g_activity.erase(it);
+                continue;
+            }
+            if (it->second.any()) {
+                snapshot.emplace_back(it->first, it->second);
+                it->second = Activity();
+            }
+            ++it;
+        }
+    }
+    for (const auto& item : snapshot) {
+        const Activity& a = item.second;
+        Wh_Log(L"ACTIVITY hwnd=%p over=%lums show=%u hide=%u otherShow=%u "
+               L"style=%u exstyle=%u guarded=%u deferred=%u revealed=%u "
+               L"parked=%u visible=%d",
+               item.first, elapsed, a.show, a.hide, a.showOther,
+               a.frameStyle, a.exStyle, a.guarded, a.deferred, a.revealed,
+               a.parked, int(IsWindowVisible(item.first) != FALSE));
+    }
+}
+
+void ForgetDeadWindowState() {
+    StateLock guard;
+    for (auto it = g_created.begin(); it != g_created.end();) {
+        if (!IsWindow(it->first)) it = g_created.erase(it);
+        else ++it;
+    }
+    for (auto it = g_visibility.begin(); it != g_visibility.end();) {
+        if (!IsWindow(it->first)) it = g_visibility.erase(it);
+        else ++it;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Window discovery (safety net)
+// ---------------------------------------------------------------------------
 bool IsOurWindow(HWND hwnd, bool requireVisible) {
     if (!IsWindow(hwnd)) return false;
 
@@ -364,16 +906,13 @@ bool IsOurWindow(HWND hwnd, bool requireVisible) {
     return true;
 }
 
-bool IsNormallyTaskbarEligible(HWND hwnd) {
-    LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    if (exStyle & WS_EX_APPWINDOW) return true;
-    if (exStyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) return false;
-    return GetWindow(hwnd, GW_OWNER) == nullptr;
-}
-
+// Collects every matching window, visible or hidden. Hidden windows are
+// promoted silently, which is why short-lived windows cannot slip through.
+// The "*" diagnostic class stays limited to visible windows because it would
+// otherwise also grab hidden helper windows such as IME windows.
 BOOL CALLBACK CollectMatchingWindow(HWND hwnd, LPARAM parameter) {
     auto* windows = reinterpret_cast<std::vector<HWND>*>(parameter);
-    if (IsOurWindow(hwnd, true)) windows->push_back(hwnd);
+    if (IsOurWindow(hwnd, g_windowClass == L"*")) windows->push_back(hwnd);
     return TRUE;
 }
 
@@ -397,6 +936,9 @@ BOOL CALLBACK CollectHostWindow(HWND hwnd, LPARAM parameter) {
     return TRUE;
 }
 
+// ---------------------------------------------------------------------------
+// Host (UnityWndClass) button suppression
+// ---------------------------------------------------------------------------
 void SuppressHost(HWND hwnd, HostRecord& record) {
     record.originalExStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     record.suppressedExStyle =
@@ -475,6 +1017,9 @@ void RestoreHost(HWND hwnd, HostRecord& record) {
     RemovePropW(hwnd, kHostMarker);
 }
 
+// ---------------------------------------------------------------------------
+// Per-window promotion (used by the safety-net scan)
+// ---------------------------------------------------------------------------
 bool SaveAndSetAppId(HWND hwnd, WindowRecord& record) {
     if (!g_forceUniqueAppIds) return true;
 
@@ -550,28 +1095,38 @@ void RestoreAppId(HWND hwnd, WindowRecord& record) {
     record.changedAppId = false;
 }
 
-void PromoteWindow(HWND hwnd, WindowRecord& record) {
-    record.originalExStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    record.promotedExStyle = record.originalExStyle;
+// initial=true: first time we see the window. initial=false: the game reset
+// the taskbar bits and we put them back.
+void PromoteWindow(HWND hwnd, WindowRecord& record, bool initial) {
+    LONG_PTR current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if (initial && !record.createdPromoted) record.originalExStyle = current;
+
+    LONG_PTR desired = current;
     if (g_promoteStyle) {
-        record.promotedExStyle =
-            (record.originalExStyle | WS_EX_APPWINDOW) & ~WS_EX_TOOLWINDOW;
+        desired = (current | WS_EX_APPWINDOW) &
+                  ~static_cast<LONG_PTR>(WS_EX_TOOLWINDOW);
+    }
+    record.promotedExStyle = desired;
+    if (initial && record.createdPromoted) {
+        // The creation hook already did the work; remember that we own it.
+        record.changedStyle = (record.originalExStyle & kTaskbarStyleBits) !=
+                              (desired & kTaskbarStyleBits);
     }
 
-    bool styleChanged = record.promotedExStyle != record.originalExStyle;
-    bool refresh = g_refreshVisibility &&
-                   (styleChanged || record.changedAppId);
+    bool styleChanged = desired != current;
     bool wasVisible = IsWindowVisible(hwnd) != FALSE;
     bool wasMinimized = IsIconic(hwnd) != FALSE;
+    // Hidden windows need no refresh: the shell evaluates them when they are
+    // shown. Only a window that is already on screen has to be bounced.
+    bool refresh = g_refreshVisibility && wasVisible &&
+                   (styleChanged || (initial && record.changedAppId));
 
-    // USER32 generally notifies the taskbar as visibility changes, not just
-    // when arbitrary style bits are rewritten. Change eligibility while hidden.
-    if (refresh && wasVisible) ShowWindow(hwnd, SW_HIDE);
+    if (refresh) ShowWindow(hwnd, SW_HIDE);
 
     if (styleChanged) {
         SetLastError(ERROR_SUCCESS);
         LONG_PTR previous = SetWindowLongPtrW(
-            hwnd, GWL_EXSTYLE, record.promotedExStyle);
+            hwnd, GWL_EXSTYLE, desired);
         DWORD error = GetLastError();
         if (previous == 0 && error != ERROR_SUCCESS) {
             Wh_Log(L"STYLE FAILED HWND=%p error=%lu", hwnd, error);
@@ -586,17 +1141,49 @@ void PromoteWindow(HWND hwnd, WindowRecord& record) {
         }
     }
 
-    if (refresh && wasVisible) {
+    if (refresh) {
         ShowWindow(hwnd, wasMinimized ? SW_SHOWMINNOACTIVE : SW_SHOWNA);
     }
 
     Wh_Log(L"STYLE HWND=%p owner=%p ex=0x%08X -> 0x%08X "
-           L"actual=0x%08X changed=%d refresh=%d visible=%d",
+           L"actual=0x%08X changed=%d refresh=%d visible=%d initial=%d "
+           L"atCreation=%d",
            hwnd, GetWindow(hwnd, GW_OWNER),
            static_cast<unsigned>(record.originalExStyle),
            static_cast<unsigned>(record.promotedExStyle),
            static_cast<unsigned>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE)),
-           int(record.changedStyle), int(refresh), int(wasVisible));
+           int(record.changedStyle), int(refresh), int(wasVisible),
+           int(initial), int(record.createdPromoted));
+}
+
+bool AdoptWindow(HWND hwnd,
+                 std::map<HWND, std::unique_ptr<WindowRecord>>& tracked) {
+    auto record = std::make_unique<WindowRecord>();
+    if (!SetPropW(hwnd, kWindowMarker,
+                  reinterpret_cast<HANDLE>(record.get()))) {
+        Wh_Log(L"SetProp failed HWND=%p error=%lu", hwnd, GetLastError());
+        return false;
+    }
+
+    EnsureVisibilityState(hwnd, IsWindowVisible(hwnd) != FALSE);
+    CreatedInfo created;
+    bool hasCreated = LookupCreated(hwnd, &created);
+    if (hasCreated) {
+        record->createdPromoted = true;
+        record->originalExStyle = created.requestedExStyle;
+        record->originallyTaskbarEligible = StyleIsTaskbarEligible(
+            created.requestedExStyle, created.hasOwner);
+    } else {
+        record->originallyTaskbarEligible = IsNormallyTaskbarEligible(hwnd);
+    }
+    SaveAndSetAppId(hwnd, *record);
+    Wh_Log(L"TRACK HWND=%p source=%s visible=%d normallyEligible=%d",
+           hwnd, hasCreated ? L"creation-hook" : L"scan",
+           int(IsWindowVisible(hwnd) != FALSE),
+           int(record->originallyTaskbarEligible));
+    PromoteWindow(hwnd, *record, true);
+    tracked.emplace(hwnd, std::move(record));
+    return true;
 }
 
 void RemoveRegistration(ITaskbarList* taskbar, HWND hwnd,
@@ -665,6 +1252,9 @@ void RemoveRegistration(ITaskbarList* taskbar, HWND hwnd,
 }
 
 DWORD WINAPI WorkerThread(LPVOID) {
+    g_workerThreadId = GetCurrentThreadId();
+    // The worker reacts to window moves from the hooks; keep that snappy.
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (FAILED(hr)) {
         Wh_Log(L"CoInitializeEx failed: 0x%08X", static_cast<unsigned>(hr));
@@ -677,8 +1267,10 @@ DWORD WINAPI WorkerThread(LPVOID) {
     HWND previousTaskbar = nullptr;
     bool missingHostLogged = false;
     ULONGLONG lastAuxiliaryVisibleAt = 0;
+    ULONGLONG lastActivityLogAt = GetTickCount64();
 
-    do {
+    bool running = true;
+    while (running) {
         HWND shellTaskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
         if (shellTaskbar != previousTaskbar) {
             Wh_Log(L"Taskbar changed: %p -> %p",
@@ -704,61 +1296,64 @@ DWORD WINAPI WorkerThread(LPVOID) {
             }
         }
 
-        std::vector<HWND> visibleWindows;
+        // Every extra window that currently exists (hidden or not), and the
+        // subset that is on screen right now.
+        std::vector<HWND> matchingWindows;
         EnumWindows(CollectMatchingWindow,
-                    reinterpret_cast<LPARAM>(&visibleWindows));
+                    reinterpret_cast<LPARAM>(&matchingWindows));
+        std::vector<HWND> visibleWindows;
+        for (HWND hwnd : matchingWindows) {
+            if (IsOurWindow(hwnd, true)) visibleWindows.push_back(hwnd);
+        }
         ULONGLONG scanTime = GetTickCount64();
         if (!visibleWindows.empty()) lastAuxiliaryVisibleAt = scanTime;
 
-        // Keep the taskbar style through temporary hides, avoiding repeated
-        // synthetic ShowWindow(SW_HIDE/SW_SHOWNA) on subsequent reappearance.
-        // Never keep a record after HWND destruction/reuse or class changes.
+        // Forget windows that were destroyed (or stopped being ours). A window
+        // being merely hidden is NOT a reason to forget it: the game toggles
+        // visibility all the time and the taskbar style must survive that.
         for (auto it = tracked.begin(); it != tracked.end();) {
             HWND hwnd = it->first;
             WindowRecord& record = *it->second;
-            bool visible = std::find(visibleWindows.begin(),
-                                     visibleWindows.end(), hwnd) !=
-                           visibleWindows.end();
             bool stillOurWindow = IsOurWindow(hwnd, false) &&
                 GetPropW(hwnd, kWindowMarker) ==
                     reinterpret_cast<HANDLE>(&record);
-            if (!stillOurWindow || (!visible && !g_retainHiddenWindowStyles)) {
-                RemoveRegistration(taskbar, it->first, *it->second);
+            if (!stillOurWindow) {
+                RemoveRegistration(taskbar, hwnd, record);
                 it = tracked.erase(it);
             } else {
-                if (record.lastKnownVisible != visible) {
-                    if (visible) {
-                        Wh_Log(L"VISIBLE AGAIN HWND=%p", hwnd);
-                    } else {
-                        Wh_Log(L"HIDDEN KEEP HWND=%p", hwnd);
-                    }
-                    record.lastKnownVisible = visible;
-                }
                 ++it;
             }
         }
+        ForgetDeadWindowState();
 
-        for (HWND hwnd : visibleWindows) {
+        for (HWND hwnd : matchingWindows) {
             auto it = tracked.find(hwnd);
             if (it == tracked.end()) {
-                auto record = std::make_unique<WindowRecord>();
-                if (!SetPropW(hwnd, kWindowMarker,
-                              reinterpret_cast<HANDLE>(record.get()))) {
-                    Wh_Log(L"SetProp failed HWND=%p error=%lu",
-                           hwnd, GetLastError());
-                    continue;
+                if (!AdoptWindow(hwnd, tracked)) continue;
+                it = tracked.find(hwnd);
+                if (it == tracked.end()) continue;
+            }
+            WindowRecord& record = *it->second;
+
+            // Safety net: put the taskbar bits back if something reset them.
+            // Retry at most once per second so a failing call cannot flood
+            // the log.
+            if (g_promoteStyle) {
+                LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                bool lost = !(ex & WS_EX_APPWINDOW) ||
+                            (ex & WS_EX_TOOLWINDOW);
+                if (lost && scanTime - record.lastStyleAttempt >= 1000) {
+                    record.lastStyleAttempt = scanTime;
+                    Wh_Log(L"STYLE LOST HWND=%p ex=0x%08X; applying again",
+                           hwnd, static_cast<unsigned>(ex));
+                    PromoteWindow(hwnd, record, false);
                 }
-                record->originallyTaskbarEligible =
-                    IsNormallyTaskbarEligible(hwnd);
-                SaveAndSetAppId(hwnd, *record);
-                Wh_Log(L"TRACK HWND=%p normallyEligible=%d",
-                       hwnd, int(record->originallyTaskbarEligible));
-                PromoteWindow(hwnd, *record);
-                it = tracked.emplace(hwnd, std::move(record)).first;
             }
 
-            WindowRecord& record = *it->second;
-            LogMonitorIfChanged(hwnd, record);
+            if (std::find(visibleWindows.begin(), visibleWindows.end(),
+                          hwnd) != visibleWindows.end()) {
+                LogMonitorIfChanged(hwnd, record);
+            }
             if (g_useAddTab && taskbar && !record.registered) {
                 ULONGLONG now = GetTickCount64();
                 if (!record.lastRegistrationAttempt ||
@@ -824,7 +1419,30 @@ DWORD WINAPI WorkerThread(LPVOID) {
             SuppressHost(hwnd, *record);
             hostWindows.emplace(hwnd, std::move(record));
         }
-    } while (WaitForSingleObject(g_stopEvent, g_pollMs) == WAIT_TIMEOUT);
+
+        ReconcileAllVisibility();
+        FlushActivityLog(lastActivityLogAt, GetTickCount64());
+
+        // Sleep until the next scan, but wake up at once when a hook reports
+        // that a window moved onto or off a monitor.
+        ULONGLONG deadline = GetTickCount64() + g_pollMs;
+        for (;;) {
+            ULONGLONG nowTick = GetTickCount64();
+            if (nowTick >= deadline) break;
+            HANDLE handles[2] = {g_stopEvent, g_wakeEvent};
+            DWORD wait = WaitForMultipleObjects(
+                2, handles, FALSE, static_cast<DWORD>(deadline - nowTick));
+            if (wait == WAIT_OBJECT_0) {
+                running = false;
+                break;
+            }
+            if (wait == WAIT_OBJECT_0 + 1) {
+                ReconcileAllVisibility();
+                continue;
+            }
+            break;  // timeout: scan again
+        }
+    }
 
     for (auto& item : hostWindows) {
         RestoreHost(item.first, *item.second);
@@ -832,6 +1450,7 @@ DWORD WINAPI WorkerThread(LPVOID) {
     for (auto& item : tracked) {
         RemoveRegistration(taskbar, item.first, *item.second);
     }
+    RestoreHeldBackWindows();
     if (taskbar) taskbar->Release();
     CoUninitialize();
     return 0;
@@ -847,14 +1466,17 @@ BOOL Wh_ModInit() {
 
     g_forceUniqueAppIds = Wh_GetIntSetting(L"forceUniqueAppIds") != 0;
     g_promoteStyle = Wh_GetIntSetting(L"promoteStyle") != 0;
+    g_promoteAtCreation = Wh_GetIntSetting(L"promoteAtCreation") != 0;
     g_refreshVisibility = Wh_GetIntSetting(L"refreshVisibility") != 0;
-    g_retainHiddenWindowStyles =
-        Wh_GetIntSetting(L"retainHiddenWindowStyles") != 0;
     g_useAddTab = Wh_GetIntSetting(L"useAddTab") != 0;
     g_suppressHostEntry = Wh_GetIntSetting(L"suppressHostEntry") != 0;
     g_experimentalNoOwnerAtCreation =
         Wh_GetIntSetting(L"experimentalNoOwnerAtCreation") != 0;
     g_logMonitorChanges = Wh_GetIntSetting(L"logMonitorChanges") != 0;
+    g_logWindowActivity = Wh_GetIntSetting(L"logWindowActivity") != 0;
+    g_deferOffscreenShow = Wh_GetIntSetting(L"deferOffscreenShow") != 0;
+    g_hideOffscreenWindows = Wh_GetIntSetting(L"hideOffscreenWindows") != 0;
+    g_shuttingDown = 0;
     g_hostRestoreGraceMs = static_cast<DWORD>(std::max(
         0, std::min(5000, Wh_GetIntSetting(L"hostRestoreGraceMs"))));
     PCWSTR hostClass = Wh_GetStringSetting(L"hostWindowClass");
@@ -873,54 +1495,127 @@ BOOL Wh_ModInit() {
     int pollMs = Wh_GetIntSetting(L"pollMs");
     g_pollMs = static_cast<DWORD>(std::max(100, std::min(2000, pollMs)));
 
+    bool specificClass = g_windowClass != L"*";
+    if (!specificClass) {
+        // The "*" diagnostic class is scan-only.
+        g_deferOffscreenShow = false;
+        g_hideOffscreenWindows = false;
+    }
+    bool wantVisibilityHooks = g_deferOffscreenShow || g_hideOffscreenWindows;
+    bool wantCreationHooks =
+        specificClass && ((g_promoteStyle && g_promoteAtCreation) ||
+                          g_experimentalNoOwnerAtCreation);
+    bool wantStyleHook =
+        specificClass && (g_logWindowActivity ||
+                          (g_promoteStyle && g_promoteAtCreation));
+    bool wantShowHook =
+        specificClass && (g_logWindowActivity || wantVisibilityHooks);
+    bool wantPosHook = wantVisibilityHooks;
+
     HMODULE user32 = GetModuleHandleW(L"user32.dll");
     bool hookedA = false;
     bool hookedW = false;
-    // Keep the normal v0.4 behavior free of extra creation-time detours.
-    if (g_experimentalNoOwnerAtCreation && user32) {
-        FARPROC functionW = GetProcAddress(user32, "CreateWindowExW");
-        FARPROC functionA = GetProcAddress(user32, "CreateWindowExA");
-        if (functionW) hookedW = Wh_SetFunctionHook(
-            reinterpret_cast<void*>(functionW),
-            reinterpret_cast<void*>(CreateWindowExW_Hook),
-            reinterpret_cast<void**>(&g_CreateWindowExW_Original)) != FALSE;
-        if (functionA) hookedA = Wh_SetFunctionHook(
-            reinterpret_cast<void*>(functionA),
-            reinterpret_cast<void*>(CreateWindowExA_Hook),
-            reinterpret_cast<void**>(&g_CreateWindowExA_Original)) != FALSE;
+    bool hookedShow = false;
+    bool hookedStyle = false;
+    bool hookedPos = false;
+    if (user32) {
+        if (wantCreationHooks) {
+            FARPROC functionW = GetProcAddress(user32, "CreateWindowExW");
+            FARPROC functionA = GetProcAddress(user32, "CreateWindowExA");
+            if (functionW) hookedW = Wh_SetFunctionHook(
+                reinterpret_cast<void*>(functionW),
+                reinterpret_cast<void*>(CreateWindowExW_Hook),
+                reinterpret_cast<void**>(&g_CreateWindowExW_Original)) != FALSE;
+            if (functionA) hookedA = Wh_SetFunctionHook(
+                reinterpret_cast<void*>(functionA),
+                reinterpret_cast<void*>(CreateWindowExA_Hook),
+                reinterpret_cast<void**>(&g_CreateWindowExA_Original)) != FALSE;
+        }
+        if (wantShowHook) {
+            FARPROC function = GetProcAddress(user32, "ShowWindow");
+            if (function) hookedShow = Wh_SetFunctionHook(
+                reinterpret_cast<void*>(function),
+                reinterpret_cast<void*>(ShowWindow_Hook),
+                reinterpret_cast<void**>(&g_ShowWindow_Original)) != FALSE;
+        }
+        if (wantStyleHook) {
+            FARPROC function = GetProcAddress(user32, "SetWindowLongPtrW");
+            if (function) hookedStyle = Wh_SetFunctionHook(
+                reinterpret_cast<void*>(function),
+                reinterpret_cast<void*>(SetWindowLongPtrW_Hook),
+                reinterpret_cast<void**>(&g_SetWindowLongPtrW_Original)) !=
+                FALSE;
+        }
+        if (wantPosHook) {
+            FARPROC function = GetProcAddress(user32, "SetWindowPos");
+            if (function) hookedPos = Wh_SetFunctionHook(
+                reinterpret_cast<void*>(function),
+                reinterpret_cast<void*>(SetWindowPos_Hook),
+                reinterpret_cast<void**>(&g_SetWindowPos_Original)) != FALSE;
+        }
     }
-    Wh_Log(L"CREATION HOOKS A=%d W=%d experimentalNoOwner=%d",
-           int(hookedA), int(hookedW),
-           int(g_experimentalNoOwnerAtCreation));
+    if (wantVisibilityHooks && (!hookedShow || !hookedPos)) {
+        Wh_Log(L"OFFSCREEN HANDLING PARTLY UNAVAILABLE: show hook=%d "
+               L"move hook=%d", int(hookedShow), int(hookedPos));
+    }
+    Wh_Log(L"HOOKS createA=%d createW=%d show=%d style=%d move=%d "
+           L"experimentalNoOwner=%d",
+           int(hookedA), int(hookedW), int(hookedShow), int(hookedStyle),
+           int(hookedPos), int(g_experimentalNoOwnerAtCreation));
+    if (wantCreationHooks && !hookedA && !hookedW) {
+        Wh_Log(L"CREATION HOOKS UNAVAILABLE: relying on the periodic scan");
+    }
     if (g_experimentalNoOwnerAtCreation && !hookedA && !hookedW) {
         Wh_Log(L"EXPERIMENT UNAVAILABLE: CreateWindowEx hooks not installed");
     }
 
     g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!g_stopEvent) return FALSE;
-    g_worker = CreateThread(nullptr, 0, WorkerThread, nullptr, 0, nullptr);
-    if (!g_worker) {
+    g_wakeEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!g_wakeEvent) {
         CloseHandle(g_stopEvent);
         g_stopEvent = nullptr;
         return FALSE;
     }
-    Wh_Log(L"Started: class=%s uniqueIDs=%d style=%d refresh=%d keepHidden=%d addTab=%d "
-           L"hostSuppress=%d hostClass=%s grace=%lu interval=%lu "
-           L"experiment=%d monitorLog=%d",
+    g_worker = CreateThread(nullptr, 0, WorkerThread, nullptr, 0, nullptr);
+    if (!g_worker) {
+        CloseHandle(g_wakeEvent);
+        g_wakeEvent = nullptr;
+        CloseHandle(g_stopEvent);
+        g_stopEvent = nullptr;
+        return FALSE;
+    }
+    Wh_Log(L"Started v0.7.0: class=%s uniqueIDs=%d style=%d atCreation=%d "
+           L"refresh=%d addTab=%d hostSuppress=%d hostClass=%s grace=%lu "
+           L"interval=%lu activityLog=%d monitorLog=%d deferOffscreen=%d "
+           L"hideOffscreen=%d",
            g_windowClass.c_str(), int(g_forceUniqueAppIds),
-           int(g_promoteStyle), int(g_refreshVisibility),
-           int(g_retainHiddenWindowStyles),
-           int(g_useAddTab), int(g_suppressHostEntry),
-           g_hostWindowClass.c_str(), g_hostRestoreGraceMs, g_pollMs,
-           int(g_experimentalNoOwnerAtCreation), int(g_logMonitorChanges));
+           int(g_promoteStyle), int(g_promoteAtCreation),
+           int(g_refreshVisibility), int(g_useAddTab),
+           int(g_suppressHostEntry), g_hostWindowClass.c_str(),
+           g_hostRestoreGraceMs, g_pollMs, int(g_logWindowActivity),
+           int(g_logMonitorChanges), int(g_deferOffscreenShow),
+           int(g_hideOffscreenWindows));
     return TRUE;
 }
 
 void Wh_ModUninit() {
+    // From now on the hooks only pass calls through.
+    InterlockedExchange(&g_shuttingDown, 1);
     if (g_stopEvent) SetEvent(g_stopEvent);
     if (g_worker) {
-        // Do not unload the DLL while the worker still executes mod code.
-        WaitForSingleObject(g_worker, INFINITE);
+        // Do not unload the DLL while the worker still executes mod code. The
+        // worker restores window styles with cross-thread calls, so keep
+        // servicing sent messages while waiting: if this thread happens to own
+        // one of those windows, a plain blocking wait would deadlock.
+        for (;;) {
+            DWORD wait = MsgWaitForMultipleObjects(1, &g_worker, FALSE,
+                                                   INFINITE, QS_SENDMESSAGE);
+            if (wait != WAIT_OBJECT_0 + 1) break;
+            MSG msg;
+            PeekMessageW(&msg, nullptr, 0, 0,
+                         PM_NOREMOVE | PM_QS_SENDMESSAGE);
+        }
         CloseHandle(g_worker);
         g_worker = nullptr;
     }
@@ -928,6 +1623,15 @@ void Wh_ModUninit() {
         CloseHandle(g_stopEvent);
         g_stopEvent = nullptr;
     }
+    if (g_wakeEvent) {
+        HANDLE wake = g_wakeEvent;
+        g_wakeEvent = nullptr;
+        CloseHandle(wake);
+    }
+    StateLock guard;
+    g_created.clear();
+    g_activity.clear();
+    g_visibility.clear();
 }
 
 BOOL Wh_ModSettingsChanged(BOOL* reload) {

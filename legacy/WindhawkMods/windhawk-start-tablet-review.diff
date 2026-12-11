@@ -1,0 +1,109 @@
+diff --git a/legacy/WindhawkMods/WINDHAWK-START-TABLET-REVIEW.md b/legacy/WindhawkMods/WINDHAWK-START-TABLET-REVIEW.md
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/legacy/WindhawkMods/WINDHAWK-START-TABLET-REVIEW.md
+@@ -0,0 +1,103 @@
++# Windhawk Start and Tablet Mode review
++
++Static review of the pasted `open-start-on-launch-and-unlock` v0.7.4 and
++`mouse-7` v1.0.16, plus the authoritative workspace
++`local@windows-10-tablet-mode-restoration.wh.cpp` v0.5.17.
++
++## Findings
++
++### [P1] The Start mod forces broad Tablet Mode queries by default
++
++The pasted Start mod defaults `forceTabletModeFlag` to true and overrides
++`TabletModeHelpers::IsTabletMode` in both `twinui.dll` and
++`twinui.pcshell.dll`, along with `CTray::IsTabletModeEnabled`, to return true
++regardless of the real controller mode. That is broader than the workspace
++restoration mod's real-controller and compatibility-state approach. When both
++mods are loaded, desktop-mode shell code can still enter legacy Tablet Mode
++paths. Earlier local review notes record incompatible snap/window-positioner
++behavior and Explorer hangs from broad `TabletModeHelpers::IsTabletMode`
++forcing. Keep this setting off in the Start-opening mod; use the restoration
++mod as the owner of real Tablet Mode state. This is a source-level risk, not a
++reproduction against the current v0.5.17 + v0.7.4 combination.
++
++Evidence: pasted Start mod settings lines 206-215 and hook installation around
++lines 490-598; workspace restoration settings begin at line 526.
++
++### [P1] Several worker threads can outlive their mod during unload
++
++The v0.5.17 Explorer `Wh_ModBeforeUninit` waits for its workers for fixed
++timeouts (2-10 seconds), then closes their handles without checking whether
++the waits returned `WAIT_OBJECT_0`. Closing a thread handle does not stop the
++thread. If a worker is still in a COM call, symbol lookup, or callback, the
++mod can proceed to restore state and Windhawk can remove hooks/unload code
++while that worker still executes it. The StartHost worker has the same
++unchecked 3-second wait. The DWM host starts a deferred hook-install worker
++but only signals and joins it in `Wh_ModUninit`, after the hook teardown
++barrier; its wait result is also ignored. MOUSE-7 has no
++`Wh_ModBeforeUninit`; it stops the watcher in `Wh_ModUninit` with an
++unchecked 1-second wait, although that watcher can enumerate symbols and queue
++a deferred hook operation.
++
++Evidence: workspace restoration lines 11645-11694, 13762-13778,
++14016-14028, and 14350-14364; MOUSE-7 lines 808-840, 2263-2269, and
++2359-2373. Treat timeout as failure to quiesce: do not return through unload
++until all module-owned threads and deferred hook operations have stopped.
++
++### [P2] Explorer-start fallback has a finite late-injection blind window
++
++The pasted Start mod only arms its own startup fallback when Explorer is
++younger than `freshProcessSeconds` (60 seconds by default). The native
++`IsLauncherVisible` hook only helps if it is installed before Windows' initial
++shell event. If Windhawk injects or reloads after the 60-second window and
++after that one-time native event, neither path opens Start. This misses the
++user's unconditional Explorer-start requirement on delayed injection or a
++late mod enable. The threshold is configurable, but process age cannot tell a
++late injection from an already-running Explorer unless another signal is
++added.
++
++Evidence: pasted Start mod lines 898-919, 1245-1258, and 1080-1129.
++
++### [P2] Unlock is dropped when Explorer does not own the shell at first retry
++
++`OnUnlockTimer` returns immediately if `GetOwnShellWindow` finds no shell or
++a shell owned by another process. It schedules retries only after it has a
++shell HWND. An unlock concurrent with Explorer restart therefore loses the
++unlock trigger; the separate startup path may also miss if its age threshold
++has elapsed.
++
++Evidence: pasted Start mod lines 1145-1179.
++
++### [P2] DWM advertises its relay before the hook is applied
++
++When `dwmredir.dll` is already loaded, `DwmHost::Wh_ModInit` calls
++`SetRelayHook(false)`. That queues the hook, then `SetRelayHook` immediately
++creates the shared presence marker via `Announce(true)`. Windhawk applies
++queued operations only after `Wh_ModInit` returns. Explorer can observe the
++marker during that interval and suppress its fallback drag route before the
++DWM hook is active, losing an early hand-off. Announce from an after-init
++callback after the hook operation has been applied.
++
++Evidence: workspace restoration lines 13961-14001 and the presence check at
++lines 3923-3955.
++
++### [P2] OpenStart can block unload while removing the shell subclass
++
++The fallback calls launcher COM synchronously inside the shell-window
++subclass. Its worker-side wait is limited to three seconds, but that timeout
++only cancels work that has not started. `Wh_ModBeforeUninit` later removes
++the subclass through `RemoveWindowSubclassFromAnyThread`, which sends a
++synchronous message to the same shell thread. If the callback is still inside
++a stuck launcher COM call, removal and mod unload can wait for that thread
++without a timeout.
++
++Evidence: pasted Start mod lines 695-701, 731-785, 833-891, and 1318-1329.
++
++## Source identity and validation
++
++The pasted restoration source is v0.3.13; the workspace source is v0.5.17;
++Windhawk's `ModsSource` copy is v0.5.16. The MOUSE-7 workspace source matches
++the pasted v1.0.16. The requested `D:/Users/Amiya/Desktop/TabletMode`
++directory was absent during this review. Matching x64 PDBs are cached under
++`C:/ProgramData/Windhawk/Engine/Symbols`, but no mod was compiled,
++installed, reloaded, or exercised. The v0.5.17 header itself says that this
++version has not been run; treat its broader build support as static evidence.
