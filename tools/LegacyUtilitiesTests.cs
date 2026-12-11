@@ -1671,7 +1671,7 @@ static class LegacyUtilitiesTests
             Check(saved && loaded.Count == expected.Count && expected.All(pair =>
                 loaded.ContainsKey(pair.Key) && loaded[pair.Key] == pair.Value),
                 "managed quoted INI writes round-trip significant spaces, comment characters, escapes, and Unicode");
-            Check(written.Contains("\"QuotedPath\" = \"C:\\\\Users\\\\Amiya\\\\Desktop\\\\app.log\"") &&
+            Check(written.Contains("\"QuotedPath\" = \"C:\\\\Users\\\\User\\\\Desktop\\\\app.log\"") &&
                 written.Contains("Value=unrelated") && written.Contains("; One input shared") &&
                 written.Split(new[] { "\"Duplicate\" =" }, StringSplitOptions.None).Length == 2,
                 "managed INI mutation matches native quoting and preserves unrelated sections while deduplicating quoted keys");

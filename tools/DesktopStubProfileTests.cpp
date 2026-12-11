@@ -28,7 +28,7 @@ void IdentityTests(){
     Check(PlanIdentity(r,plan,error)&&plan.status==IdentityResolution::MigrationRequired&&plan.pinMigration&&!plan.requiresWrite&&Same(plan.current.package,legacy.package),"automatic identity migration is a concrete deferred plan and leaves current identity intact");
     r.migrationApproved=true;
     Check(PlanIdentity(r,plan,error)&&plan.status==IdentityResolution::Ready&&plan.requiresWrite&&plan.pinMigration&&Same(plan.current.package,legacy.package)&&!Same(plan.proposed.package,legacy.package),"approved migration exposes old and proposed identities separately");
-    r=Request();r.stored=original;r.mode=IdentityMode::Static;r.staticIdentity={L"Amiya.DesktopStub.ISO",L"CN=Custom ISO Publisher, O=Example"};
+    r=Request();r.stored=original;r.mode=IdentityMode::Static;r.staticIdentity={L"Example.DesktopStub.ISO",L"CN=Custom ISO Publisher, O=Example"};
     Check(PlanIdentity(r,plan,error)&&plan.status==IdentityResolution::MigrationRequired,"Static ISO identity override cannot silently replace installed identity");
     r.migrationApproved=true;Check(PlanIdentity(r,plan,error)&&plan.proposed.mode==IdentityMode::Static&&Same(plan.proposed.package,r.staticIdentity),"approved static name and Publisher retain exact spelling");
     const auto fixed=plan.proposed;r.stored=fixed;r.migrationApproved=false;

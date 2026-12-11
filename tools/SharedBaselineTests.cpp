@@ -63,8 +63,8 @@ static void TestIniBehavior()
 
     std::wstring desktopStubDialectText =
         L"[App]\r\n"
-        L"\"Path\" = \"C:\\Users\\Amiya\\Desktop\\DiscordRPC.log\"\r\n"
-        L"\"EscapedPath\" = \"C:\\\\Users\\\\Amiya\"\r\n"
+        L"\"Path\" = \"C:\\Users\\User\\Desktop\\DiscordRPC.log\"\r\n"
+        L"\"EscapedPath\" = \"C:\\\\Users\\\\User\"\r\n"
         L"\"Template\" = \"Line1\\nLine2\"\r\n"
         L"\"TrailingSpaces\" = \"Value   \"\r\n"
         L"\"UnknownEscape\" = \"Keep\\q\"\r\n";
@@ -72,11 +72,11 @@ static void TestIniBehavior()
     std::wstring dialectValue;
     Check(
         aip::ReadIniValueFromDoc(desktopStubDialect, L"App", L"Path", dialectValue) &&
-            dialectValue == L"C:\\Users\\Amiya\\Desktop\\DiscordRPC.log",
+            dialectValue == L"C:\\Users\\User\\Desktop\\DiscordRPC.log",
         "INI parser preserves raw Windows path backslashes");
     Check(
         aip::ReadIniValueFromDoc(desktopStubDialect, L"App", L"EscapedPath", dialectValue) &&
-            dialectValue == L"C:\\Users\\Amiya",
+            dialectValue == L"C:\\Users\\User",
         "INI parser decodes intentional escaped backslashes");
     Check(
         aip::ReadIniValueFromDoc(desktopStubDialect, L"App", L"Template", dialectValue) &&
@@ -118,8 +118,8 @@ static void TestIniBehavior()
 
     text.clear();
     Check(
-        aip::WriteIniValueToText(text, L"App", L"Path", L"C:\\Users\\Amiya\\Desktop\\file.txt") &&
-            text == L"[App]\r\n\"Path\" = \"C:\\\\Users\\\\Amiya\\\\Desktop\\\\file.txt\"\r\n",
+        aip::WriteIniValueToText(text, L"App", L"Path", L"C:\\Users\\User\\Desktop\\file.txt") &&
+            text == L"[App]\r\n\"Path\" = \"C:\\\\Users\\\\User\\\\Desktop\\\\file.txt\"\r\n",
         "INI writer uses DesktopStub quoted assignment and escaped path style");
 
     const std::vector<std::wstring> sections = {

@@ -300,7 +300,7 @@ format. Native and managed shared helpers now use this value dialect:
 - preserve comments, unrelated lines, and ordering where practical;
 - preserve whitespace inside quoted values;
 - preserve unknown backslash sequences in raw INI values, especially Windows
-  paths such as `C:\Users\Amiya\Desktop\file.txt`;
+  paths such as `C:\Users\User\Desktop\file.txt`;
 - keep app-level escape decoding separate from raw INI parsing, so templates may
   interpret `\n`, `\r`, and `\t` without making every INI value use those
   escapes.

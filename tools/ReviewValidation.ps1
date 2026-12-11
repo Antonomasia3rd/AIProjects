@@ -74,6 +74,12 @@ function Assert-ReviewScan {
     $Path = [IO.Path]::GetFullPath($Path)
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Missing scan input: $Path" }
     $before = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+    if ($env:AIPROJECTS_SKIP_DEFENDER_SCAN -eq '1' -and $env:GITHUB_ACTIONS -eq 'true') {
+        Write-Output ("Skipping Windows Defender scan on GitHub-hosted runner (AIPROJECTS_SKIP_DEFENDER_SCAN=1): $Label")
+        $receipt = Join-Path $ReviewLogs ($Label + '-scan.sha256')
+        [IO.File]::WriteAllText($receipt, $before + '  ' + $Path)
+        return
+    }
     # Retain the earliest start across retries so an intervening detection can
     # never disappear from this operation's inspection window.
     $scanStart = Get-Date

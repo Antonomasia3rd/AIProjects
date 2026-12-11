@@ -3,8 +3,7 @@
 The user prefers one active checkout on `main`. Use the primary repository
 checkout for ongoing work; do not create or switch to another branch/worktree
 unless the user explicitly requests isolation or a concrete blocker requires it.
-On the current Windows installation the primary checkout is
-`D:\Users\Amiya\AppData\Local\Programs\Scripts\AIProjects`.
+Use the repository root checkout on `main` as the primary workspace.
 
 Multiple chats may use this directory. Recheck the branch and staged paths
 immediately before committing. Coordinate overlapping files and branch changes
