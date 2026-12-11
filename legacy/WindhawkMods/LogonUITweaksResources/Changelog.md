@@ -8,6 +8,79 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.34
+
+- Made `lockScreen.wallpaperRenderer` apply globally across all lock screen
+  wallpapers (`namespace LockAppBridge` and `namespace LockAppHost`), not
+  only when live video is configured:
+  - Removed the `if (!hasVideo) return d;` early exit in
+    `ResolveWallpaperRenderer` so choosing `LogonUI` sets
+    `lockAppClearsPasswordImage` on password locks for static pictures,
+    Spotlight, slideshow, and custom/solid backgrounds while preserving
+    Modern Standby soft locks (`*NoPassword`) and pauses only when video is
+    configured.
+  - Updated `ApplyLockAppWallpaperRenderer` to collapse the 5 password-lock
+    image/scrim children (`ContinuumPortraitImagePasswordBackground`,
+    `BackgroundImagePassword`, `SwapBackgroundImagePassword`,
+    `DimmingOverlayPassword`, `SlideshowContentPassword`) and clear
+    `LockScreenContent.Background` + `LockScreenContentPassword.Opacity`/`Background`
+    without changing `LockScreenContentPassword.Visibility` (so
+    `DetectPasswordLock` remains accurate across ticks).
+- Extended `signIn.otherMonitors` (`namespace SecondarySlideshow` and
+  `namespace SecondaryMonitors`) with live DWM thumbnail mirroring:
+  - Added `duplicateLogonUi`, `duplicateLockApp`, and `duplicateBoth` modes
+    using dynamically loaded `dwmapi.dll` (`DwmRegisterThumbnail`,
+    `DwmUpdateThumbnailProperties`, `DwmQueryThumbnailSourceSize`, and
+    `DwmGetWindowAttribute` `DWMWA_CLOAKED` filtering).
+  - Mirrors the active primary-monitor source window with aspect-preserving
+    letterbox/pillarbox destination bounds (`ComputeMirrorDestRect`) and
+    Z-order precedence (`duplicateBoth` prefers visible uncloaked `LockApp`,
+    falling back to `LogonUI`; `duplicateLockApp` hides mirrors when
+    `LogonUI` covers `LockApp`).
+- Refactored Windows 10 1507 / 1511 "curtain" lock screen style
+  (`lockScreen.style == windows10_1511`) and exposed
+  `lockScreen.keep.credentials`:
+  - Removed hardcoded clock/date/status typography and alignment overrides from
+    `namespace LockScreen1511` (`ApplyLockScreenCurtain`) and
+    `LockAppHost::ApplyLockApp1511Layout` so Windows' stock lock screen
+    elements are used as-is.
+  - Suppressed swipe fade-out (verified absent in Windows 10 `1511`
+    binaries/XBFs) via `UIElement::OpacityProperty` clamping callbacks on
+    `LogonUI` `LockScreenContent` and `LockApp` `LockScreenTextContent`,
+    `LockCreativeOverlay`, `MediaControlsContainer`, and `LockScreenContent`
+    when `LockScrollViewer.VerticalOffset > 0.0`, plus a sliding curtain layer
+    on `LockApp` password locks when `LockApp` renders the wallpaper.
+  - Added `lockScreen.keep.credentials` ("Password box and elements above it",
+    default `false`, preserving `SelectedUserOrV1OrPLAPContentGridLandscape` /
+    `Portrait` and fallback `SelectedUserTileUserControl`) and automatically
+    preloaded all three keep items (`userList`, `credentials`, `systemButtons`)
+    behind the sliding curtain in `windows10_1511` mode.
+- Added `statusScreen.keepOnLoading` (`wallpaper`, `userList`, `systemButtons`,
+  not Windows behaviour, default `false` in `namespace StatusScreen`):
+  - Keeps selected elements visible during full-screen `LogonUX.Frame`
+    loading/status states (`DisplayFullScreenMessage`, `Shutdown`) by
+    overriding `RequestCredentialUserControl` Visibility keyframes, raising
+    `DisplayMessageUserControl` `Canvas.ZIndex`, and preserving/restoring
+    `Data::Binding`s and local properties cleanly.
+  - Keeps `UsersListUserControl` / `SystemProviderUserControl` visible during
+    inline `CredentialDisplayMessageUserControl` loading transitions
+    (*Welcome*, *Signing in*, etc.) and restores native bindings afterward.
+- Scoped XAML styler to `LogonUI.exe` and rebuilt the Windows 11 -> 10 sample
+  from scratch using genuine Windows 10 `22H2` (`10.0.19041`) XBF/resource
+  metrics:
+  - Removed duplicate LockApp styler settings (`styler.applyToLockApp`,
+    `styler.lockAppControlStyles`, `styler.lockAppDumpVisualTree`) and
+    corresponding `LockAppHost` styler paths (pair with *Windows 10 LockApp
+    Styler* for `LockApp.exe`).
+  - Added `@*` unnamed `VisualStateGroup` matching (`FindVisualStateGroupForRules`)
+    and `FontIcon` / `IconElement` target matching to `namespace XamlStyler`.
+  - Replaced `LogonUITweaksResources\Samples\windows-11-to-10-lockscreen-styler.yaml`
+    with a `LogonUI.exe`-targeted preset covering `SecureLockScreenUserControl`
+    (`Grid#LockRootGrid@*`) and `RequireCADSecureLockScreenUserControl` across
+    all 5 responsive breakpoints (`LayoutSmall`..`LayoutXXLarge`),
+    `TextLineBounds=Tight`, `BioFeedback` `Margin=0,160,0,0`, MDL2 network
+    status glyphs, and `resourceVariables` with Textual-mode `1`/`0` booleans.
+
 ### 0.8.33
 
 - Extended Windows 11 hardware button display (`D15` follow-ups inside

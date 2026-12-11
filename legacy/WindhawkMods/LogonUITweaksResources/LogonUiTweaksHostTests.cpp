@@ -623,6 +623,28 @@ void run() {
     check(!ShouldZeroCornerRadius(20.0, 20.0, 20.0, 20.0), "preserve circular 20");
     check(!ShouldZeroCornerRadius(-1.0, 4.0, 4.0, 4.0), "reject negative radius");
 
+    {
+        KeepOnLoadingConfig none{};
+        check(!none.Any(), "KeepOnLoadingConfig empty");
+        KeepOnLoadingConfig wall{true, false, false};
+        KeepOnLoadingConfig list{false, true, false};
+        KeepOnLoadingConfig btns{false, false, true};
+        check(wall.Any() && list.Any() && btns.Any(), "KeepOnLoadingConfig::Any");
+        check(IsLoadingFrameState(L"DisplayFullScreenMessage") &&
+                  IsLoadingFrameState(L"Shutdown") &&
+                  !IsLoadingFrameState(L"RequestCredential") &&
+                  !IsLoadingFrameState(L"SecureLock"),
+              "IsLoadingFrameState");
+        check(ShouldKeepRequestCredVisibleInFrameState(
+                  L"DisplayFullScreenMessage", wall) &&
+                  ShouldKeepRequestCredVisibleInFrameState(L"Shutdown", btns) &&
+                  !ShouldKeepRequestCredVisibleInFrameState(
+                      L"DisplayFullScreenMessage", none) &&
+                  !ShouldKeepRequestCredVisibleInFrameState(
+                      L"RequestCredential", wall),
+              "ShouldKeepRequestCredVisibleInFrameState");
+    }
+
     std::printf("Status screen logic: %u checks passed.\n", checks);
 }
 }
@@ -1018,6 +1040,21 @@ void run() {
               !TryParseFontWeight(L"abc", &fw),
           "TryParseFontWeight rejects empty/out-of-range/unknown");
 
+    {
+        const auto parts = SplitTargets(
+            L"Grid#LockRootGrid@* > * > TextBlock#TimeText, "
+            L"LogonUX.RequireCADSecureLockScreenUserControl > Grid@* > * > TextBlock#TimeText");
+        ParsedTarget t0, t1;
+        check(parts.size() == 2 &&
+                  ParseSingleTarget(parts[0], &t0) &&
+                  ParseSingleTarget(parts[1], &t1) &&
+                  t0.visualStateSegmentIndex == 0 &&
+                  t0.segments[0].visualStateGroup == L"*" &&
+                  t1.visualStateSegmentIndex == 1 &&
+                  t1.segments[1].visualStateGroup == L"*",
+              "ParseSingleTarget supports @* unnamed VisualStateGroup selector");
+    }
+
     std::printf("XamlStyler logic: %u checks passed.\n", checks);
 }
 }
@@ -1190,6 +1227,53 @@ void run() {
               "ClampTransitionIntervalMs");
     }
 
+    {
+        check(ParseOtherMonitorsMode(L"duplicateLogonUi") ==
+                      OtherMonitorsMode::kDuplicateLogonUi &&
+                  ParseOtherMonitorsMode(L"duplicateLockApp") ==
+                      OtherMonitorsMode::kDuplicateLockApp &&
+                  ParseOtherMonitorsMode(L"duplicateBoth") ==
+                      OtherMonitorsMode::kDuplicateBoth,
+              "ParseOtherMonitorsMode duplicate modes");
+        check(!IsDuplicateMode(OtherMonitorsMode::kWindows81) &&
+                  IsDuplicateMode(OtherMonitorsMode::kDuplicateLogonUi) &&
+                  IsDuplicateMode(OtherMonitorsMode::kDuplicateLockApp) &&
+                  IsDuplicateMode(OtherMonitorsMode::kDuplicateBoth),
+              "IsDuplicateMode");
+        check(WantsDuplicateLogonUi(OtherMonitorsMode::kDuplicateLogonUi) &&
+                  WantsDuplicateLogonUi(OtherMonitorsMode::kDuplicateBoth) &&
+                  !WantsDuplicateLogonUi(OtherMonitorsMode::kDuplicateLockApp),
+              "WantsDuplicateLogonUi");
+        check(WantsDuplicateLockApp(OtherMonitorsMode::kDuplicateLockApp) &&
+                  WantsDuplicateLockApp(OtherMonitorsMode::kDuplicateBoth) &&
+                  !WantsDuplicateLockApp(OtherMonitorsMode::kDuplicateLogonUi),
+              "WantsDuplicateLockApp");
+
+        const RECT sameRatio = ComputeMirrorDestRect(1920, 1080, 3840, 2160);
+        check(sameRatio.left == 0 && sameRatio.top == 0 &&
+                  sameRatio.right == 1920 && sameRatio.bottom == 1080,
+              "ComputeMirrorDestRect same aspect");
+        const RECT widerSrc = ComputeMirrorDestRect(1080, 1920, 1920, 1080);
+        check(widerSrc.left == 0 && widerSrc.right == 1080 &&
+                  widerSrc.top > 0 && widerSrc.bottom < 1920 &&
+                  (widerSrc.bottom - widerSrc.top) == 608,
+              "ComputeMirrorDestRect wider source letterbox");
+        const RECT tallerSrc = ComputeMirrorDestRect(1920, 1080, 1080, 1920);
+        check(tallerSrc.top == 0 && tallerSrc.bottom == 1080 &&
+                  tallerSrc.left > 0 && tallerSrc.right < 1920 &&
+                  (tallerSrc.right - tallerSrc.left) == 608,
+              "ComputeMirrorDestRect taller source pillarbox");
+
+        check(IsLockAppWindowCandidate(L"LockAppHostFrameWindow", L"LogonUI.exe") &&
+                  IsLockAppWindowCandidate(L"Windows.UI.Core.CoreWindow", L"LockApp.exe") &&
+                  !IsLockAppWindowCandidate(L"Windows.UI.Core.CoreWindow", L"LogonUI.exe"),
+              "IsLockAppWindowCandidate");
+        check(IsLogonUiWindowCandidate(L"Windows.UI.Core.CoreWindow", 100, 100) &&
+                  !IsLogonUiWindowCandidate(L"Windows.UI.Core.CoreWindow", 200, 100) &&
+                  !IsLogonUiWindowCandidate(L"Static", 100, 100),
+              "IsLogonUiWindowCandidate");
+    }
+
     std::printf("SecondarySlideshow logic: %u checks passed.\n", checks);
 }
 }
@@ -1225,24 +1309,16 @@ void run() {
               !ParseHexRgb(nullptr, &c),
           "ParseHexRgb invalid rejected");
 
-    const auto desktop = ComputeLockClockMetrics(1920.0);
-    check(desktop.timeFontSize == 128.0 && desktop.timeLineHeight == 148.0 &&
-              desktop.timeTopMargin == 56.0 &&
-              desktop.timeBottomMargin == -20.0 &&
-              desktop.dateFontSize == 56.0 && desktop.dateLineHeight == 51.0 &&
-              desktop.containerBottomMargin == 99.0 &&
-              desktop.statusRightMargin == 36.0 &&
-              desktop.statusBottomMargin == 28.0 &&
-              desktop.unlockMaxWidth == 456.0,
-          "1920 desktop 1511 clock metrics");
-    const auto medium = ComputeLockClockMetrics(800.0);
-    check(medium.timeFontSize == 96.0 && medium.dateFontSize == 46.0 &&
-              medium.containerBottomMargin == 72.0,
-          "800 medium 1511 clock metrics");
-    const auto small = ComputeLockClockMetrics(480.0);
-    check(small.timeFontSize == 72.0 && small.dateFontSize == 24.0 &&
-              small.containerBottomMargin == 48.0,
-          "480 small 1511 clock metrics");
+    check(ShouldDisableSwipeFadeOut(StyleMode::kWindows10_1511) &&
+              !ShouldDisableSwipeFadeOut(StyleMode::kWindows),
+          "ShouldDisableSwipeFadeOut");
+    check(ShouldPreloadSignInControls(StyleMode::kWindows10_1511) &&
+              !ShouldPreloadSignInControls(StyleMode::kWindows),
+          "ShouldPreloadSignInControls");
+    check(ShouldClampSwipeOpacity(StyleMode::kWindows10_1511, 0.5) &&
+              !ShouldClampSwipeOpacity(StyleMode::kWindows10_1511, 1.0) &&
+              !ShouldClampSwipeOpacity(StyleMode::kWindows, 0.5),
+          "ShouldClampSwipeOpacity");
 
     check(ShouldApplySignInBackground(StyleMode::kWindows10_1511, false),
           "1511 signInBg applies normally");
@@ -1298,7 +1374,29 @@ void run() {
         check(!noVid.logonUiPlaysVideo && !noVid.lockAppPlaysVideo &&
                   !noVid.lockAppClearsPasswordImage &&
                   !noVid.logonUiPausesWhenLockScreenActive,
-              "no video leaves both hosts off");
+              "kAuto without video leaves both hosts alone");
+
+        const auto logonStaticPw = ResolveWallpaperRenderer(
+            WallpaperRenderer::kLogonUi, false, true, false, false);
+        check(!logonStaticPw.logonUiPlaysVideo &&
+                  !logonStaticPw.lockAppPlaysVideo &&
+                  logonStaticPw.lockAppClearsPasswordImage &&
+                  !logonStaticPw.logonUiPausesWhenLockScreenActive,
+              "kLogonUi clears LockApp password wallpaper globally even without video");
+
+        const auto logonStaticSoft = ResolveWallpaperRenderer(
+            WallpaperRenderer::kLogonUi, false, false, false, false);
+        check(!logonStaticSoft.lockAppClearsPasswordImage &&
+                  !logonStaticSoft.logonUiPlaysVideo,
+              "kLogonUi without video leaves Modern Standby soft lock untouched");
+
+        const auto lockAppStatic = ResolveWallpaperRenderer(
+            WallpaperRenderer::kLockApp, false, true, false, false);
+        check(!lockAppStatic.logonUiPlaysVideo &&
+                  !lockAppStatic.lockAppPlaysVideo &&
+                  !lockAppStatic.lockAppClearsPasswordImage &&
+                  !lockAppStatic.logonUiPausesWhenLockScreenActive,
+              "kLockApp without video keeps LockApp rendering without pausing absent video");
 
         const auto autoUseLogonUi = ResolveWallpaperRenderer(
             WallpaperRenderer::kAuto, true, true, true, false);
