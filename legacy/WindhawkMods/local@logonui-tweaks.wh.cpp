@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.33
+// @version         0.8.34
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -46,16 +46,19 @@ centre, for the volume, brightness, airplane mode and the camera.
 - **Seconds until the lock screen returns**: Windows' own IdleTimeout value,
   which Windows has no setting for.
 - **Other monitors**: covered with the Start background colour while LogonUI
-  is up (as in 8.1), or run the Windows lock screen slideshow across all
+  is up (as in 8.1), run the Windows lock screen slideshow across all
   secondary monitors (with optional folder override and portrait/multi-photo
-  collage layouts).
+  collage layouts), or live-mirror LogonUI / LockApp to secondary monitors.
 - **Windows 10 1507 and 1511 lock screen style**: restores Windows 10's early
-  RTM/1511 lock screen and sign-in layout on LogonUI's lock screen — opaque
-  sliding wallpaper curtain with dim scrim, bottom-left `Segoe UI Light`
-  clock and bottom-right status icons, and a separate un-blurred, un-zoomed
-  sign-in background (dark accent colour, custom image, or custom colour).
+  RTM/1511 lock screen and sign-in behaviour on LogonUI's lock screen — opaque
+  sliding wallpaper curtain with no swipe fade-out, preloaded user list /
+  password box / bottom-right buttons behind the curtain, and a separate
+  un-blurred, un-zoomed sign-in background (dark accent colour, custom image,
+  or custom colour), using Windows' existing stock lock screen elements.
 - **Status screens and sign-in style**: force full-screen status screens (8.1
-  style), choose their background colour (8.1, 10, 11 black, accent or custom),
+  style), keep wallpaper, user list or bottom-right buttons visible behind
+  loading/status screens (e.g. Welcome, Shutting down, Preparing security
+  options), choose their background colour (8.1, 10, 11 black, accent or custom),
   put the status spinner beside its text (8.1 style), keep 10's dotted status
   spinner on 26H2+ builds, and restore Windows 10's sharp corners on sign-in
   fields and buttons.
@@ -82,7 +85,8 @@ with the other PC's name under their names, as older Windows did.
 - **Sign-in and lock screen extras**: LogonUI's own lock screen instead of
   the lock app, LockApp elements on LogonUI's lock screen (detailed status
   snapshot, Spotlight caption, live media controls, and alarm indicator),
-  the list of users and the buttons kept on the lock screen,
+  the user list, password box/credential controls, and buttons kept on the lock
+  screen, keeping elements visible on loading/status screens,
   the transitions between the lock and password screens, the blur behind
   the password screen whatever the policy says and on the lock screen too,
   a video in place of the picture (on LogonUI, LockApp including Modern
@@ -100,8 +104,8 @@ with the other PC's name under their names, as older Windows did.
 - **Custom scale**: LogonUI at a scale of its own, with clicks corrected (the
   LogonUI Custom Scale mod, merged in).
 - **XAML styler**: general-purpose target/property/visual-state/resource styler
-  for LogonUI and LockApp's XAML visual trees and open popups, plus optional
-  log dumps of live element names and visual state groups.
+  for LogonUI's XAML visual trees and open popups, plus optional log dumps of
+  live element names and visual state groups.
 - **Screenshots**: Print Screen saves the screen as a PNG file.
 
 Diagnostics log what the mod finds, also to a file, which helps because
@@ -174,15 +178,17 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   running either only while the lock screen is active (`windows81Slideshow`,
   showing the Start colour on the sign-in screen as in 8.1) or on both the lock
   and sign-in screens (`slideshow`), with an optional folder override and single
-  or 1–3 photo collage layouts.
+  or 1–3 photo collage layouts. The `duplicateLogonUi`, `duplicateLockApp`, and
+  `duplicateBoth` modes live-mirror the primary monitor's active `LogonUI`
+  and/or `LockApp` window onto each secondary monitor using DWM thumbnails.
 - Windows 10 1507 and 1511 lock screen style: when enabled, turns LogonUI's
-  `LockScreenContent` into an opaque sliding curtain carrying the lock screen
-  picture and 20% dim layer, moves `TimeText` (128 px light) and `DayOfWeekText`
-  (56 px light) to bottom-left (`Margin="0,0,36,99"`) and status indicators to
-  bottom-right (`Margin="0,0,36,28"`), hides the Windows 11 CAD gesture icon,
-  and places a separate un-blurred, un-zoomed sign-in background behind the
-  credential controls. Note that the lock app's own screen (before Winlogon
-  falls back to LogonUI) draws its own clock separately.
+  and LockApp's `LockScreenContent` into an opaque sliding curtain carrying the
+  stock lock screen elements, removes the later Windows 10/11 swipe fade-out
+  effect, automatically preloads the user list, password box/credential
+  controls, and bottom-right buttons behind the curtain, and places a separate
+  un-blurred, un-zoomed sign-in background behind the credential controls. It
+  does not inject custom clock/date typography overrides; pair it with the
+  `LogonUI` XAML styler sample if you also want Windows 10 lock screen metrics.
 - Parallel biometrics (Windows 11 26H2+): Windows 11 26H2 (`26100.9818`+)
   adds `Feature_HelloParallelAuth` (`61275938`) and `Feature_TieredModalityUx`
   (`63646574`), which coordinate PIN, Face and Fingerprint through
@@ -263,21 +269,22 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   granted to `ALL APPLICATION PACKAGES` if stored outside public user-readable
   locations. If the file
   can't be opened or played, the log says why. Windows 10 1607 or later.
-- **Wallpaper renderer and LockApp injection**: with **Wallpaper renderer** set
-  to *Automatic* (default), LockApp renders live video on the lock screen
-  (including Modern Standby soft lock screens where LogonUI is absent) while
-  LogonUI renders it on the password/sign-in screen; if LockApp cannot read the
-  file due to AppContainer permissions on a password lock, LockApp's password
-  wallpaper hides so LogonUI's video underneath stays visible. *LogonUI* hides
-  LockApp's password-lock wallpaper layers (`BackgroundImagePassword`,
+- **Wallpaper renderer and LockApp injection**: **Wallpaper renderer** applies
+  globally to all lock screen wallpapers (static picture, Spotlight, slideshow,
+  solid/custom background, and live video/GIF). With *Automatic* (default),
+  LockApp renders the lock screen wallpaper (including Modern Standby soft locks
+  where LogonUI is absent) while LogonUI renders sign-in; if LockApp cannot read
+  a live video due to AppContainer permissions on a password lock, LockApp's
+  password-lock wallpaper hides so LogonUI's video stays visible. *LogonUI*
+  hides LockApp's password-lock wallpaper layers (`LockScreenContentPassword`,
+  `ContinuumPortraitImagePasswordBackground`, `BackgroundImagePassword`,
   `SwapBackgroundImagePassword`, `DimmingOverlayPassword`,
-  `SlideshowContentPassword`) so LogonUI renders through on password locks while
-  keeping soft lock screens working. *LockApp* pauses LogonUI's decoder while
-  LockApp is active. Enabling `styler.applyToLockApp`,
-  `styler.lockAppControlStyles`, `styler.lockAppDumpVisualTree`, or
-  `lockScreen.style` (`windows10_1511`) also styles `LockApp.exe` directly via a
-  `CoreWindow` message hook that leaves `InitializeXamlDiagnosticsEx`-based
-  LockApp stylers untouched.
+  `SlideshowContentPassword`, and `LockScreenContent.Background`) so LogonUI
+  renders through on password locks while keeping soft lock screens working.
+  *LockApp* pauses LogonUI's live-video decoder while LockApp is active.
+  Enabling `lockScreen.style` (`windows10_1511`) or *LogonUI* wallpaper
+  rendering attaches to `LockApp.exe` via a `CoreWindow` message hook that
+  leaves `InitializeXamlDiagnosticsEx`-based LockApp stylers untouched.
 - **LockApp elements on LogonUI's lock screen**: brings detailed status
   lines (`Detail1`..`3` captured from LockApp), Windows Spotlight photo title
   and caption (parsed natively from `CreativeJson` under the session user's
@@ -478,7 +485,7 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   - `Parent > Child` for direct parent, `Parent > * > Child` for any ancestor,
     and `:root > Child` for the root element of a visual tree.
   - `@VisualStateGroup` on any target segment (once per target) to match state
-    rules (`Property@StateName=Value`).
+    rules (`Property@StateName=Value`); use `@*` to match unnamed state groups.
   - Multiple targets may be comma-separated (commas inside `[...]` are kept
     with the property value); targets or rules starting with `//` are ignored.
 - Style rules use `Property=Value`, `Property:=<XamlObject/>`, `Property:=` (to
@@ -492,14 +499,15 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   `RowDefinitions:=` and `ColumnDefinitions:=` on `Grid` support
   `<RowDefinitionCollection>` / `<ColumnDefinitionCollection>` and are restored
   on unload, and selector type matching covers `RepeatButton`, `ListView`,
-  `ListViewBase`, and `ListViewItemPresenter`.
+  `ListViewBase`, `ListViewItemPresenter`, `FontIcon`, and `IconElement`.
 - Sample preset — Windows 11 to Windows 10 lock screen transformation:
   `LogonUITweaksResources\Samples\windows-11-to-10-lockscreen-styler.yaml`
-  demonstrates `styler.lockAppControlStyles` with 30 LockApp targets (ported
-  from the LockScreenWin10 compatibility preset with `$mediaBackdropOpacity=0.6`)
-  that reshape Windows 11's clock/date, compact top-left widgets, media
-  transport card, and status icons toward Windows 10 while keeping stock
-  Windows Spotlight active.
+  targets **`LogonUI.exe`** (`Grid#LockRootGrid@*`) from genuine Windows 10
+  `22H2` lock screen XAML metrics across all 5 responsive breakpoints
+  (`LayoutSmall` through `LayoutXXLarge`, tight line bounds, `Segoe UI` Light
+  clock/date, status indicators, and Windows 10 `BioFeedback` margin), using
+  Windhawk Textual-mode `1`/`0` booleans. (For `LockApp.exe` itself, use
+  *Windows 10 LockApp Styler* alongside this sample.)
 - Verbose options summary (trimmed from settings descriptions):
   - **Hardware button display**: `keyDisplay.media` plays the locked session's
     playing app title/art/buttons (Windows 10 1809+); media keys still reach the
@@ -620,6 +628,17 @@ it doesn't require mounted F:/E:/K: drives.
 
 ## Recent changes
 
+- 0.8.34: adds `signIn.otherMonitors` DWM live-mirroring modes
+  (`duplicateLogonUi`, `duplicateLockApp`, `duplicateBoth`), adds
+  `statusScreen.keepOnLoading` (`wallpaper`, `userList`, `systemButtons`) for
+  loading and status screens, makes `lockScreen.wallpaperRenderer` apply
+  globally to all wallpapers rather than only live video, refactors
+  `lockScreen.style` (`windows10_1511`) to use stock lock screen elements
+  without swipe fade-out while preloading `lockScreen.keep.credentials` (also
+  exposed as a setting), removes duplicate LockApp styler settings, extends
+  `XamlStyler` with `@*` unnamed `VisualStateGroup` and `FontIcon` matching,
+  and replaces `Samples/windows-11-to-10-lockscreen-styler.yaml` with a genuine
+  Windows 10 `22H2` preset targeting `LogonUI.exe`.
 - 0.8.33: extends Windows 11 hardware button display (`keyDisplay.position`
   with top-left/top-centre slide support, `keyDisplay.theme`, microphone mute
   panel via `QuickMuteConfirmator`, DWM transient acrylic backdrop + rounded
@@ -916,8 +935,8 @@ the mod's source in LogonUITweaksResources.
   - otherMonitors: windows81
     $name: Other monitors
     $description: >-
-      Covers secondary monitors with Start colour or runs the lock screen
-      slideshow while LogonUI is open.
+      Covers secondary monitors with colour, runs the lock screen slideshow, or
+      mirrors LockApp/LogonUI while active.
     $options:
     - windows81: Windows 8.1 (Start background colour)
     - windows81Slideshow: Windows 8.1 (slideshow on lock screen, Start colour on sign-in)
@@ -925,6 +944,9 @@ the mod's source in LogonUITweaksResources.
     - accent: Accent colour (not Windows behaviour)
     - custom: The colour below (not Windows behaviour)
     - slideshow: Slideshow on lock and sign-in screens (not Windows behaviour)
+    - duplicateLogonUi: Duplicate LogonUI to second monitor (not Windows behaviour)
+    - duplicateLockApp: Duplicate LockApp to second monitor (not Windows behaviour)
+    - duplicateBoth: Duplicate LockApp and LogonUI to second monitor (not Windows behaviour)
   - otherMonitorsColor: "#000000"
     $name: Colour for the other monitors
     $description: >-
@@ -1005,6 +1027,17 @@ the mod's source in LogonUITweaksResources.
     $description: >-
       Removes rounded corners on sign-in controls while keeping circular
       account pictures (not Windows 11 default).
+  - keepOnLoading:
+    - wallpaper: false
+      $name: Wallpaper
+    - userList: false
+      $name: User list
+    - systemButtons: false
+      $name: Buttons at the bottom right
+    $name: Keep on loading and status screens (not Windows behaviour)
+    $description: >-
+      Keeps elements visible behind loading and status screens (Welcome,
+      Shutting down, Preparing security options, Signing out, etc.).
   $name: Status screens & sign-in style
 
 - userList:
@@ -1032,8 +1065,8 @@ the mod's source in LogonUITweaksResources.
   - wallpaperRenderer: auto
     $name: Wallpaper renderer (not Windows behaviour)
     $description: >-
-      Chooses LockApp or LogonUI for video wallpapers; Automatic falls back to
-      LogonUI on password locks if needed.
+      Chooses LockApp or LogonUI for lock screen wallpapers; Automatic falls
+      back to LogonUI on password locks for unreadable video.
     $options:
     - auto: Automatic (LockApp on lock screen, LogonUI on sign-in)
     - logonui: LogonUI (hide LockApp wallpaper on password locks)
@@ -1054,8 +1087,8 @@ the mod's source in LogonUITweaksResources.
   - style: windows
     $name: Lock screen and sign-in style
     $description: >-
-      Restores Windows 10 1507/1511's sliding wallpaper curtain, 128 px Light
-      clock, and separate sign-in background.
+      Restores Windows 10 1507/1511's sliding curtain (no swipe fade),
+      preloaded controls, and separate sign-in background.
     $options:
     - windows: Same as Windows
     - windows10_1511: Windows 10 1507 and 1511
@@ -1080,12 +1113,14 @@ the mod's source in LogonUITweaksResources.
   - keep:
     - userList: false
       $name: User list
+    - credentials: false
+      $name: Password box and elements above it
     - systemButtons: false
       $name: Buttons at the bottom right
     $name: Keep on the lock screen
     $description: >-
-      Shown on the lock screen as a picture; a click still opens the password
-      screen. Not on Windows 10 1511 and older.
+      Keeps elements visible under the lock screen (or preloaded behind the
+      Windows 10 1507/1511 curtain).
   - transitions:
     - zoom: windows
       $name: Picture zoom
@@ -1742,7 +1777,7 @@ the mod's source in LogonUITweaksResources.
         $name: Target
         $description: >-
           Selector (Class#Name, [index], [Prop=Val], >, > * >, :root >,
-          @Group, commas, // comments). See readme.
+          @Group or @*, commas, // comments).
       - styles: [""]
         $name: Styles
         $description: >-
@@ -1765,24 +1800,6 @@ the mod's source in LogonUITweaksResources.
     $description: >-
       Logs LogonUI class names, #Names, child indices and VisualStateGroups
       once per page (requires logging enabled).
-  - applyToLockApp: false
-    $name: Also apply LogonUI styler rules to LockApp.exe
-    $description: >-
-      Applies styler.controlStyles, styleConstants, and resourceVariables inside
-      LockApp.exe in addition to LogonUI.exe.
-  - lockAppControlStyles:
-    - - target: ""
-        $name: Target
-        $description: Selector inside LockApp.MainPage visual tree (e.g. TextBlock#Time).
-      - styles: [""]
-        $name: Styles
-        $description: Property/XAML/@VisualState setters as in Control styles.
-    $name: LockApp.exe control styles
-  - lockAppDumpVisualTree: false
-    $name: Dump LockApp.exe XAML tree to the log file
-    $description: >-
-      Logs LockApp.MainPage element class names, #Names, indices and
-      VisualStateGroups once per lock session.
   $name: XAML styler (not Windows behaviour)
 
 - diagnostics:
@@ -1854,6 +1871,7 @@ the mod's source in LogonUITweaksResources.
 #include <d2d1.h>
 #include <d3d11.h>
 #include <dwrite.h>
+#include <dwmapi.h>
 #include <objidl.h>
 #include <propsys.h>
 #include <shobjidl.h>
@@ -34322,24 +34340,25 @@ inline RendererDecision ResolveWallpaperRenderer(WallpaperRenderer renderer,
                                                  bool hasVideo,
                                                  bool lockAppDenied) {
     RendererDecision d{};
-    if (!hasVideo) {
-        return d;
-    }
     switch (renderer) {
         case WallpaperRenderer::kLogonUi:
-            d.logonUiPlaysVideo = true;
+            d.logonUiPlaysVideo = hasVideo;
             d.logonUiPausesWhenLockScreenActive = false;
-            d.lockAppPlaysVideo = !isPasswordLock && !useLogonUi && !lockAppDenied;
+            d.lockAppPlaysVideo =
+                hasVideo && !isPasswordLock && !useLogonUi && !lockAppDenied;
             d.lockAppClearsPasswordImage = isPasswordLock && !useLogonUi;
             break;
         case WallpaperRenderer::kLockApp:
-            d.logonUiPlaysVideo = true;
-            d.logonUiPausesWhenLockScreenActive = !useLogonUi;
-            d.lockAppPlaysVideo = !lockAppDenied;
+            d.logonUiPlaysVideo = hasVideo;
+            d.logonUiPausesWhenLockScreenActive = hasVideo && !useLogonUi;
+            d.lockAppPlaysVideo = hasVideo && !lockAppDenied;
             d.lockAppClearsPasswordImage = false;
             break;
         case WallpaperRenderer::kAuto:
         default:
+            if (!hasVideo) {
+                break;
+            }
             if (useLogonUi) {
                 d.logonUiPlaysVideo = true;
                 d.logonUiPausesWhenLockScreenActive = false;
@@ -35175,6 +35194,7 @@ struct Page {
 
     // What is kept on the lock screen, and what that needs.
     bool keepUserList = false;
+    bool keepCredentials = false;
     bool keepButtons = false;
     VisualStateGroup layoutStates{nullptr};
     VisualState lockLayout{nullptr};
@@ -36259,6 +36279,24 @@ void KeepOnLockScreen(Page& page) {
     const FrameworkElement list =
         page.keepUserList ? FindByClass(grid, L"LogonUX.UsersListUserControl")
                           : nullptr;
+    FrameworkElement creds{nullptr};
+    if (page.keepCredentials) {
+        const PCWSTR credName =
+            landscape ? L"SelectedUserOrV1OrPLAPContentGridLandscape"
+                      : L"SelectedUserOrV1OrPLAPContentGridPortrait";
+        if (const auto named = control.FindName(credName)) {
+            if (const auto fe = named.try_as<FrameworkElement>();
+                fe && ContainsElement(grid, fe)) {
+                creds = fe;
+            }
+        }
+        if (!creds) {
+            creds = FindByClass(grid, L"LogonUX.SelectedUserTileUserControl");
+        }
+        if (!creds) {
+            ModLog(L"Lock screen: no credentials container in %s", gridName);
+        }
+    }
     const FrameworkElement buttons =
         page.keepButtons
             ? FindByClass(grid, L"LogonUX.SystemProviderUserControl")
@@ -36270,7 +36308,7 @@ void KeepOnLockScreen(Page& page) {
         ModLog(L"Lock screen: no buttons in %s", gridName);
     }
     std::vector<FrameworkElement> kept;
-    for (const auto& element : {list, buttons}) {
+    for (const auto& element : {list, creds, buttons}) {
         if (element) {
             kept.push_back(element);
         }
@@ -36377,7 +36415,7 @@ void OnLayoutState(std::shared_ptr<Page> const& page, bool locked) {
 
 bool AttachKeptElements(std::shared_ptr<Page> const& page,
                         Controls::UserControl const& control) {
-    if (!page->keepUserList && !page->keepButtons) {
+    if (!page->keepUserList && !page->keepCredentials && !page->keepButtons) {
         return false;
     }
     const auto content = control.Content().try_as<FrameworkElement>();
@@ -38075,6 +38113,7 @@ enum class Blur { Windows, Always, Never };
 struct Settings {
     Transitions transitions;
     bool keepUserList = false;
+    bool keepCredentials = false;
     bool keepButtons = false;
     bool useLogonUi = false;
     int idleSeconds = 0;
@@ -38123,6 +38162,8 @@ void LoadSettings() {
     }
     g_settings.keepUserList =
         GuardedWhGetIntSetting(L"lockScreen.keep.userList") != 0;
+    g_settings.keepCredentials =
+        GuardedWhGetIntSetting(L"lockScreen.keep.credentials") != 0;
     g_settings.keepButtons =
         GuardedWhGetIntSetting(L"lockScreen.keep.systemButtons") != 0;
     g_settings.useLogonUi =
@@ -38434,7 +38475,8 @@ std::vector<DWORD> SnapshotThreads() {
 // thread then hooks the load of (LogonSymbols).
 bool WantsPageHook() {
     return g_settings.transitions.Any() || g_settings.keepUserList ||
-           g_settings.keepButtons || g_settings.layerOnLock ||
+           g_settings.keepCredentials || g_settings.keepButtons ||
+           LockScreen1511::WantsLogonFunctions() || g_settings.layerOnLock ||
            !g_settings.videoFile.empty() || g_settings.portraitListShare > 0.0 ||
            g_showButtonsOnChangePassword.load(std::memory_order_relaxed);
 }
@@ -38779,7 +38821,11 @@ void StartVideoFor(std::shared_ptr<Page> const& page,
     }
 }
 void AttachToSignInPage(Controls::UserControl const& control) {
-    const bool keep = g_settings.keepUserList || g_settings.keepButtons;
+    const bool preload1511 = LockScreen1511::WantsLogonFunctions();
+    const bool keepUserList = g_settings.keepUserList || preload1511;
+    const bool keepCredentials = g_settings.keepCredentials || preload1511;
+    const bool keepButtons = g_settings.keepButtons || preload1511;
+    const bool keep = keepUserList || keepCredentials || keepButtons;
     if (!g_settings.transitions.Any() && !keep && !g_settings.layerOnLock &&
         g_settings.videoFile.empty() && g_settings.blur == Blur::Windows &&
         !(g_settings.portraitListShare > 0.0) &&
@@ -38833,8 +38879,9 @@ void AttachToSignInPage(Controls::UserControl const& control) {
             KeepLayerOnLock(*page, control);
         }
         if (keep) {
-            page->keepUserList = g_settings.keepUserList;
-            page->keepButtons = g_settings.keepButtons;
+            page->keepUserList = keepUserList;
+            page->keepCredentials = keepCredentials;
+            page->keepButtons = keepButtons;
             AttachKeptElements(page, control);
         }
         RefreshLayerBrush(control);
@@ -39044,6 +39091,23 @@ enum class BackgroundMode {
 };
 enum class SpinnerLayout { kWindows, kBeside };
 enum class SpinnerStyle { kWindows, kWindows10 };
+
+struct KeepOnLoadingConfig {
+    bool wallpaper = false;
+    bool userList = false;
+    bool systemButtons = false;
+    bool Any() const { return wallpaper || userList || systemButtons; }
+};
+
+inline bool IsLoadingFrameState(std::wstring_view stateName) {
+    return stateName == L"DisplayFullScreenMessage" ||
+           stateName == L"Shutdown";
+}
+
+inline bool ShouldKeepRequestCredVisibleInFrameState(
+    std::wstring_view stateName, const KeepOnLoadingConfig& keep) {
+    return keep.Any() && IsLoadingFrameState(stateName);
+}
 
 ViewMode ParseViewMode(PCWSTR value) {
     if (!value) return ViewMode::kWindows;
@@ -39835,6 +39899,7 @@ struct Settings {
     SpinnerLayout spinnerLayout = SpinnerLayout::kWindows;
     SpinnerStyle spinnerStyle = SpinnerStyle::kWindows;
     bool sharpCorners = false;
+    KeepOnLoadingConfig keepOnLoading;
 };
 
 Settings g_settings{};
@@ -39883,6 +39948,13 @@ void LoadSettings() {
 
     g_settings.sharpCorners =
         GuardedWhGetIntSetting(L"statusScreen.sharpCorners") != 0;
+    g_settings.keepOnLoading.wallpaper =
+        GuardedWhGetIntSetting(L"statusScreen.keepOnLoading.wallpaper") != 0;
+    g_settings.keepOnLoading.userList =
+        GuardedWhGetIntSetting(L"statusScreen.keepOnLoading.userList") != 0;
+    g_settings.keepOnLoading.systemButtons =
+        GuardedWhGetIntSetting(L"statusScreen.keepOnLoading.systemButtons") !=
+        0;
 }
 
 bool WantsLogonFunctions() {
@@ -39890,7 +39962,7 @@ bool WantsLogonFunctions() {
            g_settings.background != BackgroundMode::kWindows ||
            g_settings.spinnerLayout != SpinnerLayout::kWindows ||
            g_settings.spinnerStyle != SpinnerStyle::kWindows ||
-           g_settings.sharpCorners;
+           g_settings.sharpCorners || g_settings.keepOnLoading.Any();
 }
 
 bool WantsPageHook() {
@@ -39898,10 +39970,31 @@ bool WantsPageHook() {
            g_settings.background != BackgroundMode::kWindows ||
            g_settings.spinnerLayout != SpinnerLayout::kWindows ||
            g_settings.spinnerStyle != SpinnerStyle::kWindows ||
-           g_settings.sharpCorners;
+           g_settings.sharpCorners || g_settings.keepOnLoading.Any();
 }
 
 SRWLOCK g_stateLock = SRWLOCK_INIT;
+
+struct SavedStatusBinding {
+    winrt::weak_ref<FrameworkElement> element;
+    void* abi = nullptr;
+    Data::Binding binding{nullptr};
+    IInspectable localValue{nullptr};
+    bool hadBinding = false;
+};
+
+struct SavedStatusDp {
+    winrt::weak_ref<DependencyObject> target;
+    void* targetAbi = nullptr;
+    DependencyProperty dp{nullptr};
+    void* dpAbi = nullptr;
+    IInspectable originalValue{nullptr};
+};
+
+struct SavedLoadingKeyFrame {
+    Media::Animation::DiscreteObjectKeyFrame keyFrame{nullptr};
+    IInspectable originalValue{nullptr};
+};
 
 struct TrackedControl {
     DWORD threadId = 0;
@@ -39910,9 +40003,11 @@ struct TrackedControl {
     winrt::weak_ref<Controls::UserControl> control;
     bool loadedAttached = false;
     winrt::event_token loadedToken{};
+    int64_t credVisibilityToken = 0;
     SavedSpinnerLayout layout;
     SavedSpinnerStyle style;
     SavedCorners corners;
+    std::vector<SavedStatusBinding> loadingBindings;
 };
 
 struct TrackedFrame {
@@ -39921,6 +40016,12 @@ struct TrackedFrame {
     winrt::weak_ref<Controls::Page> frame;
     bool loadedAttached = false;
     winrt::event_token loadedToken{};
+    bool loadingStateAttached = false;
+    winrt::weak_ref<VisualStateGroup> loadingStateGroup;
+    winrt::event_token loadingStateToken{};
+    std::vector<SavedLoadingKeyFrame> loadingKeyFrames;
+    std::vector<SavedStatusDp> loadingDps;
+    std::vector<SavedStatusBinding> loadingBindings;
 };
 
 struct TrackedCornerScope {
@@ -40129,6 +40230,492 @@ void TryApplyFrameBackground(Controls::Page const& frame) {
     }
 }
 
+DependencyObject FindNamedInStatusSubtree(DependencyObject const& root,
+                                         PCWSTR name) {
+    if (!root || !name) {
+        return nullptr;
+    }
+    DependencyObject found{nullptr};
+    VisitSubtree(root, 4096, [&](DependencyObject const& node) {
+        if (const auto fe = node.try_as<FrameworkElement>()) {
+            try {
+                if (fe.Name() == name) {
+                    found = node;
+                    return false;
+                }
+            } catch (...) {
+            }
+        }
+        return true;
+    });
+    return found;
+}
+
+FrameworkElement FindClassInStatusSubtree(DependencyObject const& root,
+                                          PCWSTR className) {
+    if (!root || !className) {
+        return nullptr;
+    }
+    FrameworkElement found{nullptr};
+    VisitSubtree(root, 4096, [&](DependencyObject const& node) {
+        try {
+            if (winrt::get_class_name(node) == className) {
+                found = node.try_as<FrameworkElement>();
+                if (found) {
+                    return false;
+                }
+            }
+        } catch (...) {
+        }
+        return true;
+    });
+    return found;
+}
+
+void SaveAndSetStatusDp(std::vector<SavedStatusDp>& saved,
+                          DependencyObject const& target,
+                          DependencyProperty const& dp,
+                          IInspectable const& val) {
+    if (!target || !dp) {
+        return;
+    }
+    void* const targetAbi = ComIdentity(target);
+    void* const dpAbi = ComIdentity(dp);
+    bool exists = false;
+    for (const auto& entry : saved) {
+        if (entry.targetAbi == targetAbi && entry.dpAbi == dpAbi) {
+            exists = true;
+            break;
+        }
+    }
+    if (!exists) {
+        saved.push_back(
+            {winrt::make_weak(target), targetAbi, dp, dpAbi,
+             target.ReadLocalValue(dp)});
+    }
+    if (val) {
+        target.SetValue(dp, val);
+    } else {
+        target.ClearValue(dp);
+    }
+}
+
+void RestoreStatusDps(std::vector<SavedStatusDp>& saved) {
+    const IInspectable unset = DependencyProperty::UnsetValue();
+    for (auto it = saved.rbegin(); it != saved.rend(); ++it) {
+        try {
+            if (const auto target = it->target.get()) {
+                if (!it->originalValue || it->originalValue == unset) {
+                    target.ClearValue(it->dp);
+                } else {
+                    target.SetValue(it->dp, it->originalValue);
+                }
+            }
+        } catch (...) {
+        }
+    }
+    saved.clear();
+}
+
+void ForceElementVisibleWithBinding(std::vector<SavedStatusBinding>& saved,
+                                    FrameworkElement const& fe) {
+    if (!fe) {
+        return;
+    }
+    void* const abi = ComIdentity(fe);
+    bool exists = false;
+    for (const auto& entry : saved) {
+        if (entry.abi == abi) {
+            exists = true;
+            break;
+        }
+    }
+    if (!exists) {
+        SavedStatusBinding rec;
+        rec.element = winrt::make_weak(fe);
+        rec.abi = abi;
+        try {
+            if (const auto expr =
+                    fe.GetBindingExpression(UIElement::VisibilityProperty())) {
+                if (const auto b = expr.ParentBinding()) {
+                    rec.hadBinding = true;
+                    rec.binding = b;
+                }
+            }
+            if (!rec.hadBinding) {
+                rec.localValue =
+                    fe.ReadLocalValue(UIElement::VisibilityProperty());
+            }
+        } catch (...) {
+        }
+        saved.push_back(std::move(rec));
+    }
+    try {
+        if (fe.Visibility() != Visibility::Visible) {
+            fe.Visibility(Visibility::Visible);
+        }
+    } catch (...) {
+    }
+}
+
+void RestoreStatusBindings(std::vector<SavedStatusBinding>& saved) {
+    const IInspectable unset = DependencyProperty::UnsetValue();
+    for (auto it = saved.rbegin(); it != saved.rend(); ++it) {
+        try {
+            if (const auto fe = it->element.get()) {
+                if (it->hadBinding && it->binding) {
+                    fe.SetBinding(UIElement::VisibilityProperty(), it->binding);
+                } else if (!it->localValue || it->localValue == unset) {
+                    fe.ClearValue(UIElement::VisibilityProperty());
+                } else {
+                    fe.SetValue(UIElement::VisibilityProperty(),
+                                it->localValue);
+                }
+            }
+        } catch (...) {
+        }
+    }
+    saved.clear();
+}
+
+bool StatusSubtreeContains(DependencyObject const& root,
+                           DependencyObject const& target) {
+    if (!root || !target) {
+        return false;
+    }
+    void* const targetAbi = ComIdentity(target);
+    bool hit = false;
+    VisitSubtree(root, 1024, [&](DependencyObject const& node) {
+        if (ComIdentity(node) == targetAbi) {
+            hit = true;
+            return false;
+        }
+        return true;
+    });
+    return hit;
+}
+
+void HideAllStatusChildrenExcept(DependencyObject const& parent,
+                                 std::vector<FrameworkElement> const& kept,
+                                 std::vector<SavedStatusDp>& savedDps) {
+    const auto panel = parent.try_as<Controls::Panel>();
+    if (!panel) {
+        return;
+    }
+    for (const auto& child : panel.Children()) {
+        bool isKept = false;
+        bool holdsKept = false;
+        void* const childAbi = ComIdentity(child);
+        for (const auto& k : kept) {
+            if (ComIdentity(k) == childAbi) {
+                isKept = true;
+                break;
+            }
+            if (StatusSubtreeContains(child, k)) {
+                holdsKept = true;
+            }
+        }
+        if (isKept) {
+            continue;
+        }
+        if (holdsKept) {
+            HideAllStatusChildrenExcept(child, kept, savedDps);
+        } else {
+            SaveAndSetStatusDp(savedDps, child, UIElement::OpacityProperty(),
+                               winrt::box_value(0.0));
+        }
+    }
+}
+
+FrameworkElement PickActiveCredGrid(Controls::UserControl const& reqCred,
+                                    double refWidth,
+                                    double refHeight,
+                                    FrameworkElement* otherOut) {
+    const auto landscapeGrid =
+        FindNamedInStatusSubtree(
+            reqCred, L"RequestCredentialUserControlGridLandscape")
+            .try_as<FrameworkElement>();
+    const auto portraitGrid =
+        FindNamedInStatusSubtree(reqCred,
+                                 L"RequestCredentialUserControlGridPortrait")
+            .try_as<FrameworkElement>();
+    bool usePortrait = false;
+    try {
+        const bool lVis =
+            landscapeGrid && landscapeGrid.Visibility() == Visibility::Visible;
+        const bool pVis =
+            portraitGrid && portraitGrid.Visibility() == Visibility::Visible;
+        if (pVis && !lVis) {
+            usePortrait = true;
+        } else if (lVis && !pVis) {
+            usePortrait = false;
+        } else {
+            usePortrait = refHeight > refWidth;
+        }
+    } catch (...) {
+    }
+    if (otherOut) {
+        *otherOut = usePortrait ? landscapeGrid : portraitGrid;
+    }
+    return usePortrait ? portraitGrid : landscapeGrid;
+}
+
+void ApplyCredKeepOnLoadingState(std::shared_ptr<TrackedControl> const& entry,
+                                 Controls::UserControl const& control) {
+    if (!entry || !control || g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (!g_settings.keepOnLoading.userList &&
+        !g_settings.keepOnLoading.systemButtons) {
+        RestoreStatusBindings(entry->loadingBindings);
+        return;
+    }
+    try {
+        if (control.Visibility() != Visibility::Visible) {
+            RestoreStatusBindings(entry->loadingBindings);
+            return;
+        }
+        Controls::UserControl reqCred{nullptr};
+        for (DependencyObject cur = control; cur;
+             cur = Media::VisualTreeHelper::GetParent(cur)) {
+            if (winrt::get_class_name(cur) ==
+                L"LogonUX.RequestCredentialUserControl") {
+                reqCred = cur.try_as<Controls::UserControl>();
+                break;
+            }
+        }
+        if (!reqCred) {
+            return;
+        }
+        const auto activeGrid = PickActiveCredGrid(
+            reqCred, reqCred.ActualWidth(), reqCred.ActualHeight(), nullptr);
+        if (!activeGrid) {
+            return;
+        }
+        if (g_settings.keepOnLoading.userList) {
+            if (const auto listCtrl = FindClassInStatusSubtree(
+                    activeGrid, L"LogonUX.UsersListUserControl")) {
+                ForceElementVisibleWithBinding(entry->loadingBindings,
+                                               listCtrl);
+            }
+        }
+        if (g_settings.keepOnLoading.systemButtons) {
+            if (const auto sysCtrl = FindClassInStatusSubtree(
+                    activeGrid, L"LogonUX.SystemProviderUserControl")) {
+                ForceElementVisibleWithBinding(entry->loadingBindings, sysCtrl);
+            }
+        }
+    } catch (...) {
+    }
+}
+
+void ApplyFrameKeepOnLoadingState(std::shared_ptr<TrackedFrame> const& entry,
+                                  Controls::Page const& frame,
+                                  std::wstring_view stateName) {
+    if (!entry || !frame || g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (!ShouldKeepRequestCredVisibleInFrameState(stateName,
+                                                  g_settings.keepOnLoading)) {
+        RestoreStatusBindings(entry->loadingBindings);
+        RestoreStatusDps(entry->loadingDps);
+        return;
+    }
+    try {
+        const auto rootFe = frame.Content().try_as<FrameworkElement>();
+        if (!rootFe) {
+            return;
+        }
+        if (const auto dispMsg =
+                FindNamedInStatusSubtree(rootFe, L"DisplayMessageUserControl")
+                    .try_as<UIElement>()) {
+            SaveAndSetStatusDp(entry->loadingDps, dispMsg,
+                               Controls::Canvas::ZIndexProperty(),
+                               winrt::box_value(int32_t{10}));
+        }
+        const auto reqHolder =
+            FindNamedInStatusSubtree(rootFe, L"RequestCredentialUserControl")
+                .try_as<FrameworkElement>();
+        if (!reqHolder) {
+            return;
+        }
+        SaveAndSetStatusDp(entry->loadingDps, reqHolder,
+                           UIElement::VisibilityProperty(),
+                           winrt::box_value(Visibility::Visible));
+        SaveAndSetStatusDp(entry->loadingDps, reqHolder,
+                           UIElement::IsHitTestVisibleProperty(),
+                           winrt::box_value(false));
+        const auto reqCred =
+            winrt::get_class_name(reqHolder) ==
+                    L"LogonUX.RequestCredentialUserControl"
+                ? reqHolder.try_as<Controls::UserControl>()
+                : FindClassInStatusSubtree(
+                      reqHolder, L"LogonUX.RequestCredentialUserControl")
+                      .try_as<Controls::UserControl>();
+        if (!reqCred) {
+            return;
+        }
+        SaveAndSetStatusDp(entry->loadingDps, reqCred,
+                           UIElement::IsHitTestVisibleProperty(),
+                           winrt::box_value(false));
+
+        if (!g_settings.keepOnLoading.wallpaper) {
+            for (PCWSTR bgName :
+                 {L"LogonBackgroundBackdrop", L"LockLogonImageGrid"}) {
+                if (const auto bgEl =
+                        FindNamedInStatusSubtree(reqCred, bgName)) {
+                    SaveAndSetStatusDp(entry->loadingDps, bgEl,
+                                       UIElement::OpacityProperty(),
+                                       winrt::box_value(0.0));
+                }
+            }
+        }
+
+        if (!g_settings.keepOnLoading.userList &&
+            !g_settings.keepOnLoading.systemButtons) {
+            for (PCWSTR gridName :
+                 {L"RequestCredentialUserControlGridLandscape",
+                  L"RequestCredentialUserControlGridPortrait"}) {
+                if (const auto gridEl =
+                        FindNamedInStatusSubtree(reqCred, gridName)) {
+                    SaveAndSetStatusDp(entry->loadingDps, gridEl,
+                                       UIElement::OpacityProperty(),
+                                       winrt::box_value(0.0));
+                }
+            }
+            return;
+        }
+
+        FrameworkElement otherGrid{nullptr};
+        const auto activeGrid = PickActiveCredGrid(
+            reqCred, frame.ActualWidth(), frame.ActualHeight(), &otherGrid);
+        if (otherGrid) {
+            SaveAndSetStatusDp(entry->loadingDps, otherGrid,
+                               UIElement::OpacityProperty(),
+                               winrt::box_value(0.0));
+        }
+        if (activeGrid) {
+            SaveAndSetStatusDp(entry->loadingDps, activeGrid,
+                               UIElement::VisibilityProperty(),
+                               winrt::box_value(Visibility::Visible));
+            SaveAndSetStatusDp(entry->loadingDps, activeGrid,
+                               UIElement::OpacityProperty(),
+                               winrt::box_value(1.0));
+            std::vector<FrameworkElement> kept;
+            if (g_settings.keepOnLoading.userList) {
+                if (const auto listCtrl = FindClassInStatusSubtree(
+                        activeGrid, L"LogonUX.UsersListUserControl")) {
+                    ForceElementVisibleWithBinding(entry->loadingBindings,
+                                                   listCtrl);
+                    kept.push_back(listCtrl);
+                }
+            }
+            if (g_settings.keepOnLoading.systemButtons) {
+                if (const auto sysCtrl = FindClassInStatusSubtree(
+                        activeGrid, L"LogonUX.SystemProviderUserControl")) {
+                    ForceElementVisibleWithBinding(entry->loadingBindings,
+                                                   sysCtrl);
+                    kept.push_back(sysCtrl);
+                }
+            }
+            HideAllStatusChildrenExcept(activeGrid, kept, entry->loadingDps);
+        }
+    } catch (...) {
+    }
+}
+
+void EnsureFrameKeepOnLoadingAttached(std::shared_ptr<TrackedFrame> const& entry,
+                                      Controls::Page const& frame) {
+    if (!entry || !frame || !g_settings.keepOnLoading.Any() ||
+        g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+    try {
+        const auto rootFe = frame.Content().try_as<FrameworkElement>();
+        if (!rootFe) {
+            return;
+        }
+        VisualStateGroup targetGroup{nullptr};
+        for (const auto& grp :
+             VisualStateManager::GetVisualStateGroups(rootFe)) {
+            for (const auto& vs : grp.States()) {
+                if (IsLoadingFrameState(vs.Name())) {
+                    targetGroup = grp;
+                    break;
+                }
+            }
+            if (targetGroup) {
+                break;
+            }
+        }
+        if (!targetGroup) {
+            return;
+        }
+        if (entry->loadingKeyFrames.empty()) {
+            for (const auto& vs : targetGroup.States()) {
+                if (!IsLoadingFrameState(vs.Name()) || !vs.Storyboard()) {
+                    continue;
+                }
+                for (const auto& tl : vs.Storyboard().Children()) {
+                    const auto objAnim = tl.try_as<
+                        Media::Animation::ObjectAnimationUsingKeyFrames>();
+                    if (!objAnim || objAnim.KeyFrames().Size() == 0) {
+                        continue;
+                    }
+                    if (Media::Animation::Storyboard::GetTargetName(objAnim) !=
+                        L"RequestCredentialUserControl") {
+                        continue;
+                    }
+                    const auto prop =
+                        Media::Animation::Storyboard::GetTargetProperty(
+                            objAnim);
+                    if (prop != L"(FrameworkElement.Visibility)" &&
+                        prop != L"Visibility") {
+                        continue;
+                    }
+                    if (const auto kf = objAnim.KeyFrames().GetAt(0).try_as<
+                            Media::Animation::DiscreteObjectKeyFrame>()) {
+                        entry->loadingKeyFrames.push_back({kf, kf.Value()});
+                        kf.Value(winrt::box_value(L"Visible"));
+                    }
+                }
+            }
+        }
+        if (!entry->loadingStateAttached) {
+            entry->loadingStateAttached = true;
+            entry->loadingStateGroup = winrt::make_weak(targetGroup);
+            const std::weak_ptr<TrackedFrame> weakEntry = entry;
+            entry->loadingStateToken = targetGroup.CurrentStateChanged(
+                [weakEntry](IInspectable const&,
+                            VisualStateChangedEventArgs const& args) {
+                    if (g_unloading.load(std::memory_order_acquire)) {
+                        return;
+                    }
+                    if (const auto locked = weakEntry.lock()) {
+                        if (const auto f = locked->frame.get()) {
+                            try {
+                                const auto ns = args.NewState();
+                                ApplyFrameKeepOnLoadingState(
+                                    locked, f, ns ? ns.Name() : L"");
+                            } catch (...) {
+                            }
+                        }
+                    }
+                });
+        }
+        const auto curState = targetGroup.CurrentState();
+        const winrt::hstring curName = curState ? curState.Name() : L"";
+        if (curState && IsLoadingFrameState(curName)) {
+            if (const auto sb = curState.Storyboard()) {
+                sb.Stop();
+                sb.Begin();
+            }
+        }
+        ApplyFrameKeepOnLoadingState(entry, frame, curName);
+    } catch (...) {
+    }
+}
+
 void ApplyToTrackedControl(std::shared_ptr<TrackedControl> const& entry,
                            Controls::UserControl const& control) {
     if (!entry || !control || g_unloading.load(std::memory_order_acquire)) {
@@ -40143,6 +40730,28 @@ void ApplyToTrackedControl(std::shared_ptr<TrackedControl> const& entry,
     }
     if (g_settings.sharpCorners) {
         ApplySharpCorners(control, true, &entry->corners);
+    }
+    if (!entry->fullScreen && (g_settings.keepOnLoading.userList ||
+                               g_settings.keepOnLoading.systemButtons)) {
+        if (entry->credVisibilityToken == 0) {
+            const std::weak_ptr<TrackedControl> weakEntry = entry;
+            const winrt::weak_ref<Controls::UserControl> weakCtrl =
+                winrt::make_weak(control);
+            entry->credVisibilityToken = control.RegisterPropertyChangedCallback(
+                UIElement::VisibilityProperty(),
+                [weakEntry, weakCtrl](DependencyObject const&,
+                                      DependencyProperty const&) {
+                    if (g_unloading.load(std::memory_order_acquire)) {
+                        return;
+                    }
+                    if (const auto locked = weakEntry.lock()) {
+                        if (const auto ctrl = weakCtrl.get()) {
+                            ApplyCredKeepOnLoadingState(locked, ctrl);
+                        }
+                    }
+                });
+        }
+        ApplyCredKeepOnLoadingState(entry, control);
     }
 }
 
@@ -40224,6 +40833,9 @@ void TrackFrame(Controls::Page const& frame) {
         ReleaseSRWLockExclusive(&g_stateLock);
 
         TryApplyFrameBackground(frame);
+        if (g_settings.keepOnLoading.Any()) {
+            EnsureFrameKeepOnLoadingAttached(entry, frame);
+        }
         if (g_settings.sharpCorners) {
             AcquireSRWLockExclusive(&g_stateLock);
             std::shared_ptr<TrackedCornerScope> scope;
@@ -40253,6 +40865,7 @@ void TrackFrame(Controls::Page const& frame) {
                     if (const auto locked = weakEntry.lock()) {
                         if (const auto f = locked->frame.get()) {
                             TryApplyFrameBackground(f);
+                            EnsureFrameKeepOnLoadingAttached(locked, f);
                             AttachFromVisualTree(f);
                         }
                     }
@@ -40426,8 +41039,11 @@ void __cdecl DisplayMessageInit_Hook(void* pThis) {
         if (const auto control = unknown.try_as<Controls::UserControl>()) {
             if (g_settings.spinnerLayout != SpinnerLayout::kWindows ||
                 g_settings.spinnerStyle != SpinnerStyle::kWindows ||
-                g_settings.sharpCorners) {
+                g_settings.sharpCorners || g_settings.keepOnLoading.Any()) {
                 TrackStatusControl(control, true);
+            }
+            if (g_settings.keepOnLoading.Any()) {
+                AttachFromVisualTree(control);
             }
             XamlStyler::AttachFromVisualTree(control);
         }
@@ -40447,7 +41063,7 @@ void __cdecl CredDisplayMessageInit_Hook(void* pThis) {
         if (const auto control = unknown.try_as<Controls::UserControl>()) {
             if (g_settings.spinnerLayout != SpinnerLayout::kWindows ||
                 g_settings.spinnerStyle != SpinnerStyle::kWindows ||
-                g_settings.sharpCorners) {
+                g_settings.sharpCorners || g_settings.keepOnLoading.Any()) {
                 TrackStatusControl(control, false);
             }
             XamlStyler::AttachFromVisualTree(control);
@@ -40467,7 +41083,7 @@ void __cdecl FrameInit_Hook(void* pThis) {
         winrt::copy_from_abi(unknown, pThis);
         if (const auto frame = unknown.try_as<Controls::Page>()) {
             if (g_settings.background != BackgroundMode::kWindows ||
-                g_settings.sharpCorners) {
+                g_settings.sharpCorners || g_settings.keepOnLoading.Any()) {
                 TrackFrame(frame);
             }
             XamlStyler::AttachFromVisualTree(frame);
@@ -40539,14 +41155,16 @@ void Hook(void* displayLogonStatus,
         hookFrame();
     }
     if (LockScreen1511::WantsLogonFunctions() ||
-        LockAppElements::WantsLogonFunctions()) {
+        LockAppElements::WantsLogonFunctions() ||
+        g_settings.keepOnLoading.Any()) {
         hookFrame();
     }
 
     const bool stylerWantsStatusHooks = XamlStyler::WantsLogonFunctions();
     if (g_settings.spinnerLayout != SpinnerLayout::kWindows ||
         g_settings.spinnerStyle != SpinnerStyle::kWindows ||
-        g_settings.sharpCorners || stylerWantsStatusHooks) {
+        g_settings.sharpCorners || g_settings.keepOnLoading.Any() ||
+        stylerWantsStatusHooks) {
         install(displayMessageInit,
                 reinterpret_cast<void*>(DisplayMessageInit_Hook),
                 reinterpret_cast<void**>(&g_DisplayMessageInit_Original),
@@ -40611,6 +41229,20 @@ void CleanupOnUiThread() {
     ReleaseSRWLockExclusive(&g_stateLock);
 
     for (const auto& entry : controls) {
+        if (entry->credVisibilityToken != 0) {
+            try {
+                if (const auto ctrl = entry->control.get()) {
+                    ctrl.UnregisterPropertyChangedCallback(
+                        UIElement::VisibilityProperty(),
+                        entry->credVisibilityToken);
+                }
+            } catch (...) {
+                MarkCallbackRevocationFailure(
+                    L"StatusScreen control Visibility callback");
+            }
+            entry->credVisibilityToken = 0;
+        }
+        RestoreStatusBindings(entry->loadingBindings);
         if (entry->loadedAttached) {
             try {
                 if (const auto ctrl = entry->control.get()) {
@@ -40628,6 +41260,28 @@ void CleanupOnUiThread() {
     }
 
     for (const auto& entry : frames) {
+        if (entry->loadingStateAttached) {
+            try {
+                if (const auto grp = entry->loadingStateGroup.get()) {
+                    grp.CurrentStateChanged(entry->loadingStateToken);
+                }
+            } catch (...) {
+                MarkCallbackRevocationFailure(
+                    L"StatusScreen Frame CurrentStateChanged handler");
+            }
+            entry->loadingStateAttached = false;
+        }
+        for (const auto& kf : entry->loadingKeyFrames) {
+            try {
+                if (kf.keyFrame) {
+                    kf.keyFrame.Value(kf.originalValue);
+                }
+            } catch (...) {
+            }
+        }
+        entry->loadingKeyFrames.clear();
+        RestoreStatusBindings(entry->loadingBindings);
+        RestoreStatusDps(entry->loadingDps);
         if (entry->loadedAttached) {
             try {
                 if (const auto frame = entry->frame.get()) {
@@ -41882,6 +42536,12 @@ std::vector<CandidateTargetType> BuildCandidateTargetTypes(
     if (element.try_as<Controls::TextBlock>()) {
         AppendUniqueCandidate(&list, L"TextBlock");
     }
+    if (element.try_as<Controls::FontIcon>()) {
+        AppendUniqueCandidate(&list, L"FontIcon");
+    }
+    if (element.try_as<Controls::IconElement>()) {
+        AppendUniqueCandidate(&list, L"IconElement");
+    }
     if (element.try_as<Controls::TextBox>()) {
         AppendUniqueCandidate(&list, L"TextBox");
     }
@@ -42298,6 +42958,59 @@ VisualStateGroup FindVisualStateGroup(DependencyObject const& target,
                     return group;
                 }
             }
+        } catch (...) {
+        }
+        return nullptr;
+    };
+    if (auto direct = searchOn(target)) {
+        return direct;
+    }
+    try {
+        if (Media::VisualTreeHelper::GetChildrenCount(target) > 0) {
+            if (const auto child0 = Media::VisualTreeHelper::GetChild(target, 0)) {
+                return searchOn(child0);
+            }
+        }
+    } catch (...) {
+    }
+    return nullptr;
+}
+
+VisualStateGroup FindVisualStateGroupForRules(
+    DependencyObject const& target,
+    std::wstring_view groupName,
+    std::span<const StyleRule> rules) {
+    if (!target) {
+        return nullptr;
+    }
+    if (!groupName.empty() && groupName != L"*") {
+        return FindVisualStateGroup(target, groupName);
+    }
+    auto searchOn = [&](DependencyObject const& obj) -> VisualStateGroup {
+        const auto fe = obj.try_as<FrameworkElement>();
+        if (!fe) {
+            return nullptr;
+        }
+        try {
+            const auto groups = VisualStateManager::GetVisualStateGroups(fe);
+            if (!groups || groups.Size() == 0) {
+                return nullptr;
+            }
+            for (const auto& group : groups) {
+                if (!group) {
+                    continue;
+                }
+                for (const auto& vs : group.States()) {
+                    const auto name = vs.Name();
+                    for (const auto& rule : rules) {
+                        if (!rule.visualState.empty() &&
+                            name == rule.visualState) {
+                            return group;
+                        }
+                    }
+                }
+            }
+            return groups.GetAt(0);
         } catch (...) {
         }
         return nullptr;
@@ -42944,11 +43657,10 @@ void ApplyRulesToElement(DependencyObject const& element,
         if (stateRules.empty()) {
             applied->stateAttached = true;
         } else if (!applied->stateAttached && vsChainIdx >= 0 &&
-                   static_cast<size_t>(vsChainIdx) < chain.size() &&
-                   !vsGroupName.empty()) {
-            const VisualStateGroup group =
-                FindVisualStateGroup(chain[static_cast<size_t>(vsChainIdx)],
-                                     vsGroupName);
+                   static_cast<size_t>(vsChainIdx) < chain.size()) {
+            const VisualStateGroup group = FindVisualStateGroupForRules(
+                chain[static_cast<size_t>(vsChainIdx)], vsGroupName,
+                stateRules);
             if (group) {
                 void* const groupId = ComIdentity(group);
                 state->stateBindings.push_back(
@@ -43566,19 +44278,6 @@ namespace LockScreen1511 {
 enum class StyleMode { kWindows, kWindows10_1511 };
 enum class SignInBgMode { kAccent, kImage, kCustomColor };
 
-struct LockClockMetrics {
-    double timeFontSize;
-    double timeLineHeight;
-    double timeTopMargin;
-    double timeBottomMargin;
-    double dateFontSize;
-    double dateLineHeight;
-    double containerBottomMargin;
-    double statusRightMargin;
-    double statusBottomMargin;
-    double unlockMaxWidth;
-};
-
 inline StyleMode ParseStyleMode(PCWSTR value) {
     if (value && _wcsicmp(value, L"windows10_1511") == 0) {
         return StyleMode::kWindows10_1511;
@@ -43634,24 +44333,24 @@ inline bool ParseHexRgb(PCWSTR text, COLORREF* out) {
     return true;
 }
 
-inline LockClockMetrics ComputeLockClockMetrics(double viewportWidth) {
-    // 1511 LockScreenStyles.xaml: desktop >= 1024 uses Light 128/56 and bottom 99;
-    // medium >= 600 and small < 600 keep bottom-left alignment cleanly scaled.
-    if (viewportWidth <= 0.0 || viewportWidth >= 1024.0) {
-        return {128.0, 148.0, 56.0, -20.0, 56.0, 51.0, 99.0, 36.0, 28.0, 456.0};
-    }
-    if (viewportWidth >= 600.0) {
-        return {96.0, 112.0, 44.0, -14.0, 46.0, 51.0, 72.0, 28.0, 22.0, 456.0};
-    }
-    return {72.0, 80.0, 32.0, -8.0, 24.0, 28.0, 48.0, 24.0, 18.0, 320.0};
-}
-
 inline bool ShouldApplySignInBackground(StyleMode style, bool highContrast) {
     return style == StyleMode::kWindows10_1511 && !highContrast;
 }
 
 inline bool ShouldShowSignInLayer(bool inLockLayout, bool hasOpaqueCurtain) {
     return !inLockLayout || hasOpaqueCurtain;
+}
+
+inline bool ShouldDisableSwipeFadeOut(StyleMode style) {
+    return style == StyleMode::kWindows10_1511;
+}
+
+inline bool ShouldPreloadSignInControls(StyleMode style) {
+    return style == StyleMode::kWindows10_1511;
+}
+
+inline bool ShouldClampSwipeOpacity(StyleMode style, double opacity) {
+    return style == StyleMode::kWindows10_1511 && opacity < 0.999;
 }
 // [lockscreen1511-logic end]
 
@@ -43678,11 +44377,6 @@ struct RevokableVisualStateToken {
     winrt::event_token token{};
 };
 
-struct RevokableSizeToken {
-    winrt::weak_ref<FrameworkElement> element;
-    winrt::event_token token{};
-};
-
 struct RevokableLayoutToken {
     winrt::weak_ref<FrameworkElement> element;
     winrt::event_token token{};
@@ -43701,7 +44395,6 @@ struct State {
     ULONGLONG lastLayoutTick = 0;
     std::vector<SavedProp> savedProps;
     std::vector<RevokableVisualStateToken> stateTokens;
-    std::vector<RevokableSizeToken> sizeTokens;
     std::vector<RevokableLayoutToken> layoutTokens;
     std::vector<RevokableDpCallback> dpCallbacks;
     std::unordered_set<void*> attachedCredControls;
@@ -43965,25 +44658,6 @@ inline void SpanFullGrid(FrameworkElement const& elem,
     Controls::Grid::SetColumnSpan(elem, cols);
 }
 
-inline void SpanGridRowsOnParent(State& state, FrameworkElement const& elem) {
-    if (!elem) {
-        return;
-    }
-    const auto parent =
-        Media::VisualTreeHelper::GetParent(elem).try_as<Controls::Grid>();
-    if (!parent) {
-        return;
-    }
-    const int32_t rows = std::max<int32_t>(
-        1, static_cast<int32_t>(parent.RowDefinitions().Size()));
-    if (rows > 1) {
-        SaveAndSetDp(state, elem, Controls::Grid::RowProperty(),
-                     winrt::box_value(int32_t{0}));
-        SaveAndSetDp(state, elem, Controls::Grid::RowSpanProperty(),
-                     winrt::box_value(rows));
-    }
-}
-
 inline void ApplySignInBackground(State& state,
                                   Controls::UserControl const& credPage,
                                   Config const& cfg,
@@ -44128,155 +44802,10 @@ inline void ApplySignInBackground(State& state,
     state.attachedCredControls.insert(credId);
 }
 
-inline void ApplyClockMetricsToControl(State& state,
-                                       FrameworkElement const& lockCtrl,
-                                       bool isRequireCad) {
-    if (!lockCtrl) {
-        return;
-    }
-    double width = 0.0;
-    try {
-        width = lockCtrl.ActualWidth();
-        if (width <= 0.0) {
-            width = lockCtrl.Width();
-        }
-        if (std::isnan(width) || width <= 0.0) {
-            width = 1920.0;
-        }
-    } catch (...) {
-        width = 1920.0;
-    }
-    const LockClockMetrics m = ComputeLockClockMetrics(width);
-    const Media::FontFamily segoeUi(L"Segoe UI");
-    const winrt::Windows::UI::Text::FontWeight lightWeight{300};
-    const winrt::Windows::UI::Text::FontWeight regularWeight{400};
-    const bool highContrast = IsHighContrastOn();
-    const Media::SolidColorBrush whiteBrush(
-        winrt::Windows::UI::Color{0xFF, 0xFF, 0xFF, 0xFF});
-
-    if (const auto timeContainer =
-            FindByNameOrTree(lockCtrl, L"TimeContainer")
-                .try_as<FrameworkElement>()) {
-        SpanGridRowsOnParent(state, timeContainer);
-        SaveAndSetDp(state, timeContainer,
-                     FrameworkElement::HorizontalAlignmentProperty(),
-                     winrt::box_value(HorizontalAlignment::Left));
-        SaveAndSetDp(state, timeContainer,
-                     FrameworkElement::VerticalAlignmentProperty(),
-                     winrt::box_value(VerticalAlignment::Bottom));
-        SaveAndSetDp(state, timeContainer, FrameworkElement::MarginProperty(),
-                     winrt::box_value(
-                         Thickness{0.0, 0.0, 36.0, m.containerBottomMargin}));
-    }
-
-    if (const auto timeText =
-            FindByNameOrTree(lockCtrl, L"TimeText")
-                .try_as<Controls::TextBlock>()) {
-        SaveAndSetDp(state, timeText, Controls::TextBlock::FontFamilyProperty(),
-                     segoeUi);
-        SaveAndSetDp(state, timeText, Controls::TextBlock::FontWeightProperty(),
-                     winrt::box_value(lightWeight));
-        SaveAndSetDp(state, timeText, Controls::TextBlock::FontSizeProperty(),
-                     winrt::box_value(m.timeFontSize));
-        SaveAndSetDp(state, timeText, Controls::TextBlock::LineHeightProperty(),
-                     winrt::box_value(m.timeLineHeight));
-        SaveAndSetDp(state, timeText,
-                     FrameworkElement::HorizontalAlignmentProperty(),
-                     winrt::box_value(HorizontalAlignment::Left));
-        SaveAndSetDp(state, timeText, Controls::TextBlock::TextAlignmentProperty(),
-                     winrt::box_value(TextAlignment::Left));
-        SaveAndSetDp(state, timeText, FrameworkElement::MarginProperty(),
-                     winrt::box_value(
-                         Thickness{36.0, m.timeTopMargin, 0.0, m.timeBottomMargin}));
-        if (!highContrast) {
-            SaveAndSetDp(state, timeText,
-                         Controls::TextBlock::ForegroundProperty(), whiteBrush);
-        }
-    }
-
-    if (const auto dayText =
-            FindByNameOrTree(lockCtrl, L"DayOfWeekText")
-                .try_as<Controls::TextBlock>()) {
-        SaveAndSetDp(state, dayText, Controls::TextBlock::FontFamilyProperty(),
-                     segoeUi);
-        SaveAndSetDp(state, dayText, Controls::TextBlock::FontWeightProperty(),
-                     winrt::box_value(lightWeight));
-        SaveAndSetDp(state, dayText, Controls::TextBlock::FontSizeProperty(),
-                     winrt::box_value(m.dateFontSize));
-        SaveAndSetDp(state, dayText, Controls::TextBlock::LineHeightProperty(),
-                     winrt::box_value(m.dateLineHeight));
-        SaveAndSetDp(state, dayText,
-                     FrameworkElement::HorizontalAlignmentProperty(),
-                     winrt::box_value(HorizontalAlignment::Left));
-        SaveAndSetDp(state, dayText, Controls::TextBlock::TextAlignmentProperty(),
-                     winrt::box_value(TextAlignment::Left));
-        SaveAndSetDp(state, dayText, FrameworkElement::MarginProperty(),
-                     winrt::box_value(Thickness{36.0, 0.0, 0.0, 0.0}));
-        if (!highContrast) {
-            SaveAndSetDp(state, dayText, Controls::TextBlock::ForegroundProperty(),
-                         whiteBrush);
-        }
-    }
-
-    const PCWSTR msgNames[] = {L"UnLockMessageText", L"LostModeMessageText",
-                               L"SpeedBumpText", L"RequireSecureGestureText"};
-    for (PCWSTR msgName : msgNames) {
-        const auto tb =
-            FindByNameOrTree(lockCtrl, msgName).try_as<Controls::TextBlock>();
-        if (!tb) {
-            continue;
-        }
-        SaveAndSetDp(state, tb, Controls::TextBlock::FontFamilyProperty(),
-                     segoeUi);
-        SaveAndSetDp(state, tb, Controls::TextBlock::FontWeightProperty(),
-                     winrt::box_value(regularWeight));
-        SaveAndSetDp(state, tb, FrameworkElement::HorizontalAlignmentProperty(),
-                     winrt::box_value(HorizontalAlignment::Left));
-        SaveAndSetDp(state, tb, Controls::TextBlock::TextAlignmentProperty(),
-                     winrt::box_value(TextAlignment::Left));
-        SaveAndSetDp(state, tb, FrameworkElement::MaxWidthProperty(),
-                     winrt::box_value(m.unlockMaxWidth));
-        SaveAndSetDp(state, tb, Controls::TextBlock::TextWrappingProperty(),
-                     winrt::box_value(TextWrapping::Wrap));
-        const double bottomMargin =
-            wcscmp(msgName, L"SpeedBumpText") == 0 ? 24.0 : 0.0;
-        SaveAndSetDp(state, tb, FrameworkElement::MarginProperty(),
-                     winrt::box_value(Thickness{36.0, 0.0, 0.0, bottomMargin}));
-        if (!highContrast) {
-            SaveAndSetDp(state, tb, Controls::TextBlock::ForegroundProperty(),
-                         whiteBrush);
-        }
-    }
-
-    if (isRequireCad) {
-        if (const auto icon =
-                FindByNameOrTree(lockCtrl, L"RequireSecureGestureIcon")
-                    .try_as<UIElement>()) {
-            SaveAndSetDp(state, icon, UIElement::VisibilityProperty(),
-                         winrt::box_value(Visibility::Collapsed));
-        }
-    }
-
-    if (const auto statusContainer =
-            FindByNameOrTree(lockCtrl, L"StatusIndicatorContainer")
-                .try_as<FrameworkElement>()) {
-        SpanGridRowsOnParent(state, statusContainer);
-        SaveAndSetDp(state, statusContainer,
-                     FrameworkElement::HorizontalAlignmentProperty(),
-                     winrt::box_value(HorizontalAlignment::Right));
-        SaveAndSetDp(state, statusContainer,
-                     FrameworkElement::VerticalAlignmentProperty(),
-                     winrt::box_value(VerticalAlignment::Bottom));
-        SaveAndSetDp(state, statusContainer, FrameworkElement::MarginProperty(),
-                     winrt::box_value(Thickness{
-                         0.0, 0.0, m.statusRightMargin, m.statusBottomMargin}));
-    }
-}
-
-inline void ApplyLockScreenCurtainAndClock(State& state,
-                                           Controls::UserControl const& lockCtrl,
-                                           bool isRequireCad,
-                                           COLORREF fallbackRgb) {
+inline void ApplyLockScreenCurtain(State& state,
+                                   Controls::UserControl const& lockCtrl,
+                                   bool isRequireCad,
+                                   COLORREF fallbackRgb) {
     if (!lockCtrl) {
         return;
     }
@@ -44351,24 +44880,44 @@ inline void ApplyLockScreenCurtainAndClock(State& state,
         UpdateSignInBgVisibility(state);
     }
 
-    ApplyClockMetricsToControl(state, lockCtrl, isRequireCad);
+    if (ShouldDisableSwipeFadeOut(StyleMode::kWindows10_1511)) {
+        if (hostGrid &&
+            ShouldClampSwipeOpacity(StyleMode::kWindows10_1511,
+                                    hostGrid.Opacity())) {
+            SaveAndSetDp(state, hostGrid, UIElement::OpacityProperty(),
+                         winrt::box_value(1.0));
+        }
+        if (firstAttach && hostGrid) {
+            SaveAndSetDp(state, hostGrid, UIElement::OpacityProperty(),
+                         winrt::box_value(1.0));
+            const winrt::weak_ref<UIElement> weakHost =
+                winrt::make_weak(hostGrid.as<UIElement>());
+            const int64_t opTok = hostGrid.RegisterPropertyChangedCallback(
+                UIElement::OpacityProperty(),
+                [weakHost](DependencyObject const&, DependencyProperty const&) {
+                    if (g_unloading.load(std::memory_order_acquire)) {
+                        return;
+                    }
+                    try {
+                        if (const auto uie = weakHost.get()) {
+                            if (ShouldClampSwipeOpacity(
+                                    StyleMode::kWindows10_1511,
+                                    uie.Opacity())) {
+                                uie.Opacity(1.0);
+                            }
+                        }
+                    } catch (...) {
+                    }
+                });
+            if (opTok != 0) {
+                state.dpCallbacks.push_back(
+                    {winrt::make_weak(hostGrid.as<DependencyObject>()),
+                     UIElement::OpacityProperty(), opTok});
+            }
+        }
+    }
 
     if (firstAttach) {
-        State* rawState = &state;
-        const winrt::weak_ref<FrameworkElement> weakCtrl =
-            winrt::make_weak(lockCtrl.as<FrameworkElement>());
-        const auto tok = lockCtrl.SizeChanged(
-            [rawState, weakCtrl, isRequireCad](
-                IInspectable const&, SizeChangedEventArgs const&) {
-                if (g_unloading.load(std::memory_order_acquire)) {
-                    return;
-                }
-                if (const auto ctrl = weakCtrl.get()) {
-                    ApplyClockMetricsToControl(*rawState, ctrl, isRequireCad);
-                }
-            });
-        state.sizeTokens.push_back(
-            {winrt::make_weak(lockCtrl.as<FrameworkElement>()), tok});
         state.attachedLockControls.insert(lockId);
     }
 }
@@ -44392,13 +44941,11 @@ inline void ScanFrameTree(State& state,
                 }
             } else if (cls == L"LogonUX.SecureLockScreenUserControl") {
                 if (const auto uc = node.try_as<Controls::UserControl>()) {
-                    ApplyLockScreenCurtainAndClock(
-                        state, uc, false, fallbackRgb);
+                    ApplyLockScreenCurtain(state, uc, false, fallbackRgb);
                 }
             } else if (cls == L"LogonUX.RequireCADSecureLockScreenUserControl") {
                 if (const auto uc = node.try_as<Controls::UserControl>()) {
-                    ApplyLockScreenCurtainAndClock(
-                        state, uc, true, fallbackRgb);
+                    ApplyLockScreenCurtain(state, uc, true, fallbackRgb);
                 }
             }
         } catch (...) {
@@ -44467,17 +45014,6 @@ inline bool RestoreState(State& state) {
         }
     }
     state.layoutTokens.clear();
-
-    for (const auto& entry : state.sizeTokens) {
-        try {
-            if (const auto el = entry.element.get()) {
-                el.SizeChanged(entry.token);
-            }
-        } catch (...) {
-            allRevoked = false;
-        }
-    }
-    state.sizeTokens.clear();
 
     for (const auto& entry : state.stateTokens) {
         try {
@@ -44591,7 +45127,8 @@ void LoadSettings() {
 }
 
 bool WantsLogonFunctions() {
-    return g_style.load(std::memory_order_acquire) == StyleMode::kWindows10_1511;
+    return ShouldPreloadSignInControls(
+        g_style.load(std::memory_order_acquire));
 }
 
 bool WantsPageHook() {
@@ -56248,7 +56785,10 @@ enum class OtherMonitorsMode {
     kWindows81Slideshow,
     kAccent,
     kCustom,
-    kSlideshowAlways
+    kSlideshowAlways,
+    kDuplicateLogonUi,
+    kDuplicateLockApp,
+    kDuplicateBoth
 };
 
 enum class LayoutMode { kWindows, kSingle };
@@ -56282,6 +56822,15 @@ inline OtherMonitorsMode ParseOtherMonitorsMode(PCWSTR value) {
     }
     if (_wcsicmp(value, L"slideshow") == 0) {
         return OtherMonitorsMode::kSlideshowAlways;
+    }
+    if (_wcsicmp(value, L"duplicateLogonUi") == 0) {
+        return OtherMonitorsMode::kDuplicateLogonUi;
+    }
+    if (_wcsicmp(value, L"duplicateLockApp") == 0) {
+        return OtherMonitorsMode::kDuplicateLockApp;
+    }
+    if (_wcsicmp(value, L"duplicateBoth") == 0) {
+        return OtherMonitorsMode::kDuplicateBoth;
     }
     return OtherMonitorsMode::kWindows10;
 }
@@ -56499,6 +57048,78 @@ inline DWORD ClampTransitionIntervalMs(DWORD rawMs) {
         return 15000;
     }
     return std::clamp<DWORD>(rawMs, 3000, 300000);
+}
+
+inline bool IsDuplicateMode(OtherMonitorsMode mode) {
+    return mode == OtherMonitorsMode::kDuplicateLogonUi ||
+           mode == OtherMonitorsMode::kDuplicateLockApp ||
+           mode == OtherMonitorsMode::kDuplicateBoth;
+}
+
+inline bool WantsDuplicateLogonUi(OtherMonitorsMode mode) {
+    return mode == OtherMonitorsMode::kDuplicateLogonUi ||
+           mode == OtherMonitorsMode::kDuplicateBoth;
+}
+
+inline bool WantsDuplicateLockApp(OtherMonitorsMode mode) {
+    return mode == OtherMonitorsMode::kDuplicateLockApp ||
+           mode == OtherMonitorsMode::kDuplicateBoth;
+}
+
+inline RECT ComputeMirrorDestRect(int destW, int destH, int srcW, int srcH) {
+    RECT r{0, 0, destW, destH};
+    if (destW <= 0 || destH <= 0 || srcW <= 0 || srcH <= 0) {
+        return r;
+    }
+    const int64_t lhs = static_cast<int64_t>(srcW) * destH;
+    const int64_t rhs = static_cast<int64_t>(srcH) * destW;
+    if (lhs > rhs) {
+        const int fitH =
+            std::max(1, static_cast<int>((rhs + srcW / 2) / srcW));
+        const int top = (destH - fitH) / 2;
+        r.left = 0;
+        r.top = top;
+        r.right = destW;
+        r.bottom = top + fitH;
+    } else if (lhs < rhs) {
+        const int fitW =
+            std::max(1, static_cast<int>((lhs + srcH / 2) / srcH));
+        const int left = (destW - fitW) / 2;
+        r.left = left;
+        r.top = 0;
+        r.right = left + fitW;
+        r.bottom = destH;
+    }
+    return r;
+}
+
+inline bool IsLockAppWindowCandidate(PCWSTR className, PCWSTR exeBaseName) {
+    if (!className) {
+        return false;
+    }
+    if (_wcsicmp(className, L"LockAppHostFrameWindow") == 0 ||
+        _wcsicmp(className, L"LockAppHostFrameHostWindow") == 0) {
+        return true;
+    }
+    if (!exeBaseName) {
+        return false;
+    }
+    const bool isLockExe = _wcsicmp(exeBaseName, L"LockApp.exe") == 0 ||
+                           _wcsicmp(exeBaseName, L"LockAppHost.exe") == 0;
+    if (!isLockExe) {
+        return false;
+    }
+    return _wcsicmp(className, L"Windows.UI.Core.CoreWindow") == 0 ||
+           _wcsicmp(className, L"ApplicationFrameWindow") == 0;
+}
+
+inline bool IsLogonUiWindowCandidate(PCWSTR className,
+                                     DWORD windowPid,
+                                     DWORD selfPid) {
+    if (!className || !selfPid || windowPid != selfPid) {
+        return false;
+    }
+    return _wcsicmp(className, L"Windows.UI.Core.CoreWindow") == 0;
 }
 // [secondaryslideshow-logic end]
 
@@ -57361,7 +57982,10 @@ enum Mode {
     kAccent,
     kCustom,
     kWindows81Slideshow,
-    kSlideshowAlways
+    kSlideshowAlways,
+    kDuplicateLogonUi,
+    kDuplicateLockApp,
+    kDuplicateBoth
 };
 std::atomic<int> g_mode{kWindows81};
 // COLORREF, for kCustom.
@@ -57377,12 +58001,20 @@ std::atomic<DWORD> g_threadId{0};
 constexpr wchar_t kWindowClass[] = L"Windhawk.LogonUITweaks.OtherMonitor";
 constexpr UINT_PTR kRebuildTimer = 1;
 constexpr UINT_PTR kColorTimer = 2;
+constexpr UINT_PTR kMirrorTimer = 3;
 constexpr UINT kColorCheck = 3000;
+constexpr UINT kMirrorIntervalMs = 250;
 
 // IMMERSIVE_COLOR_PREFERENCE
 struct ColorPreference {
     DWORD color1;
     DWORD color2;
+};
+
+struct MirrorEntry {
+    HWND dst = nullptr;
+    HWND src = nullptr;
+    HTHUMBNAIL thumb = nullptr;
 };
 
 struct Frames {
@@ -57394,8 +58026,43 @@ struct Frames {
 #ifdef LOGONUI_HAS_SECONDARY_SLIDESHOW
     SecondarySlideshow::Controller* slideshow = nullptr;
 #endif
+    HMODULE dwmMod = nullptr;
+    HRESULT(WINAPI* dwmRegisterThumb)(HWND, HWND, PHTHUMBNAIL) = nullptr;
+    HRESULT(WINAPI* dwmUnregisterThumb)(HTHUMBNAIL) = nullptr;
+    HRESULT(WINAPI* dwmUpdateThumb)(
+        HTHUMBNAIL, const DWM_THUMBNAIL_PROPERTIES*) = nullptr;
+    HRESULT(WINAPI* dwmQueryThumbSize)(HTHUMBNAIL, PSIZE) = nullptr;
+    HRESULT(WINAPI* dwmGetWindowAttr)(HWND, DWORD, PVOID, DWORD) = nullptr;
+    std::vector<MirrorEntry> mirrors;
 };
 Frames* g_frames = nullptr;
+
+inline SecondarySlideshow::OtherMonitorsMode ToSlideshowMode(int mode) {
+    switch (mode) {
+        case kWindows81:
+            return SecondarySlideshow::OtherMonitorsMode::kWindows81;
+        case kWindows81Slideshow:
+            return SecondarySlideshow::OtherMonitorsMode::kWindows81Slideshow;
+        case kAccent:
+            return SecondarySlideshow::OtherMonitorsMode::kAccent;
+        case kCustom:
+            return SecondarySlideshow::OtherMonitorsMode::kCustom;
+        case kSlideshowAlways:
+            return SecondarySlideshow::OtherMonitorsMode::kSlideshowAlways;
+        case kDuplicateLogonUi:
+            return SecondarySlideshow::OtherMonitorsMode::kDuplicateLogonUi;
+        case kDuplicateLockApp:
+            return SecondarySlideshow::OtherMonitorsMode::kDuplicateLockApp;
+        case kDuplicateBoth:
+            return SecondarySlideshow::OtherMonitorsMode::kDuplicateBoth;
+        default:
+            return SecondarySlideshow::OtherMonitorsMode::kWindows10;
+    }
+}
+
+inline bool IsDuplicateModeInt(int mode) {
+    return SecondarySlideshow::IsDuplicateMode(ToSlideshowMode(mode));
+}
 
 // CImmersiveColor::GetColor: the colour of the user's preference, as a
 // COLORREF.
@@ -57429,9 +58096,232 @@ COLORREF FillColor() {
             return PreferenceColor(L"ImmersiveSystemAccent", RGB(0, 120, 215));
         case kCustom:
             return g_custom.load(std::memory_order_relaxed);
+        case kDuplicateLogonUi:
+        case kDuplicateLockApp:
+        case kDuplicateBoth:
+            return RGB(0, 0, 0);
         default:
             return PreferenceColor(L"ImmersiveStartBackground",
                                    RGB(24, 0, 82));
+    }
+}
+
+void EnsureDwmMirrorApi(Frames& frames) {
+    if (frames.dwmMod) {
+        return;
+    }
+    frames.dwmMod =
+        LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!frames.dwmMod) {
+        return;
+    }
+    frames.dwmRegisterThumb =
+        reinterpret_cast<HRESULT(WINAPI*)(HWND, HWND, PHTHUMBNAIL)>(
+            GetProcAddress(frames.dwmMod, "DwmRegisterThumbnail"));
+    frames.dwmUnregisterThumb = reinterpret_cast<HRESULT(WINAPI*)(HTHUMBNAIL)>(
+        GetProcAddress(frames.dwmMod, "DwmUnregisterThumbnail"));
+    frames.dwmUpdateThumb =
+        reinterpret_cast<HRESULT(WINAPI*)(HTHUMBNAIL,
+                                          const DWM_THUMBNAIL_PROPERTIES*)>(
+            GetProcAddress(frames.dwmMod, "DwmUpdateThumbnailProperties"));
+    frames.dwmQueryThumbSize = reinterpret_cast<HRESULT(WINAPI*)(
+        HTHUMBNAIL, PSIZE)>(
+        GetProcAddress(frames.dwmMod, "DwmQueryThumbnailSourceSize"));
+    frames.dwmGetWindowAttr =
+        reinterpret_cast<HRESULT(WINAPI*)(HWND, DWORD, PVOID, DWORD)>(
+            GetProcAddress(frames.dwmMod, "DwmGetWindowAttribute"));
+}
+
+void UnregisterAllMirrors(Frames& frames) {
+    if (frames.dwmUnregisterThumb) {
+        for (auto& m : frames.mirrors) {
+            if (m.thumb) {
+                frames.dwmUnregisterThumb(m.thumb);
+                m.thumb = nullptr;
+            }
+        }
+    }
+    frames.mirrors.clear();
+}
+
+void QueryProcessExeBase(DWORD pid, wchar_t* buf, size_t cch) {
+    if (!buf || cch == 0) {
+        return;
+    }
+    buf[0] = L'\0';
+    if (!pid) {
+        return;
+    }
+    const HANDLE proc =
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) {
+        return;
+    }
+    wchar_t fullPath[MAX_PATH] = {};
+    DWORD len = ARRAYSIZE(fullPath);
+    if (QueryFullProcessImageNameW(proc, 0, fullPath, &len) && len > 0) {
+        const wchar_t* slash = wcsrchr(fullPath, L'\\');
+        const wchar_t* base = slash ? (slash + 1) : fullPath;
+        wcsncpy_s(buf, cch, base, _TRUNCATE);
+    }
+    CloseHandle(proc);
+}
+
+struct MirrorSearch {
+    Frames* frames = nullptr;
+    DWORD selfPid = 0;
+    bool wantsLogonUi = false;
+    bool wantsLockApp = false;
+    bool seenLogonUi = false;
+    HWND found = nullptr;
+};
+
+BOOL CALLBACK EnumMirrorSourceProc(HWND hwnd, LPARAM lParam) {
+    auto* search = reinterpret_cast<MirrorSearch*>(lParam);
+    if (!search || !search->frames) {
+        return FALSE;
+    }
+    if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+        return TRUE;
+    }
+    wchar_t cls[128] = {};
+    if (GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) <= 0 ||
+        _wcsicmp(cls, kWindowClass) == 0) {
+        return TRUE;
+    }
+    if (search->frames->dwmGetWindowAttr) {
+        DWORD cloaked = 0;
+        if (SUCCEEDED(search->frames->dwmGetWindowAttr(
+                hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) &&
+            cloaked != 0) {
+            return TRUE;
+        }
+    }
+    RECT wr{};
+    if (!GetWindowRect(hwnd, &wr) || (wr.right - wr.left) < 100 ||
+        (wr.bottom - wr.top) < 100) {
+        return TRUE;
+    }
+    const HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!mon || !GetMonitorInfoW(mon, &mi) ||
+        (mi.dwFlags & MONITORINFOF_PRIMARY) == 0) {
+        return TRUE;
+    }
+
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (SecondarySlideshow::IsLogonUiWindowCandidate(cls, pid, search->selfPid)) {
+        search->seenLogonUi = true;
+        if (search->wantsLogonUi) {
+            search->found = hwnd;
+            return FALSE;
+        }
+        // In LockApp-only mode, if LogonUI's CoreWindow sits above LockApp
+        // in Z-order, LockApp is behind the sign-in screen: hide mirrors.
+        return FALSE;
+    }
+
+    wchar_t exeBase[128] = {};
+    if (_wcsicmp(cls, L"LockAppHostFrameWindow") != 0 &&
+        _wcsicmp(cls, L"LockAppHostFrameHostWindow") != 0) {
+        QueryProcessExeBase(pid, exeBase, ARRAYSIZE(exeBase));
+    }
+    if (SecondarySlideshow::IsLockAppWindowCandidate(cls, exeBase)) {
+        if (search->wantsLockApp) {
+            search->found = hwnd;
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+HWND FindMirrorSourceWindow(Frames& frames, int modeVal) {
+    MirrorSearch search;
+    search.frames = &frames;
+    search.selfPid = GetCurrentProcessId();
+    const auto smode = ToSlideshowMode(modeVal);
+    search.wantsLogonUi = SecondarySlideshow::WantsDuplicateLogonUi(smode);
+    search.wantsLockApp = SecondarySlideshow::WantsDuplicateLockApp(smode);
+    if (!search.wantsLogonUi && !search.wantsLockApp) {
+        return nullptr;
+    }
+    EnumWindows(EnumMirrorSourceProc, reinterpret_cast<LPARAM>(&search));
+    return search.found;
+}
+
+void UpdateMirrors(Frames& frames) {
+    const int modeVal = g_mode.load(std::memory_order_relaxed);
+    if (!IsDuplicateModeInt(modeVal)) {
+        return;
+    }
+    EnsureDwmMirrorApi(frames);
+    if (!frames.dwmRegisterThumb || !frames.dwmUnregisterThumb ||
+        !frames.dwmUpdateThumb || !frames.dwmQueryThumbSize) {
+        return;
+    }
+    const HWND src = FindMirrorSourceWindow(frames, modeVal);
+    if (!src || frames.windows.empty()) {
+        UnregisterAllMirrors(frames);
+        for (const HWND w : frames.windows) {
+            if (IsWindowVisible(w)) {
+                ShowWindow(w, SW_HIDE);
+            }
+        }
+        return;
+    }
+
+    for (const HWND dst : frames.windows) {
+        if (!IsWindowVisible(dst)) {
+            ShowWindow(dst, SW_SHOWNA);
+        }
+        MirrorEntry* entry = nullptr;
+        for (auto& m : frames.mirrors) {
+            if (m.dst == dst) {
+                entry = &m;
+                break;
+            }
+        }
+        if (!entry) {
+            frames.mirrors.push_back({dst, nullptr, nullptr});
+            entry = &frames.mirrors.back();
+        }
+        if (entry->src != src || !entry->thumb) {
+            if (entry->thumb) {
+                frames.dwmUnregisterThumb(entry->thumb);
+                entry->thumb = nullptr;
+            }
+            entry->src = src;
+            if (FAILED(frames.dwmRegisterThumb(dst, src, &entry->thumb))) {
+                entry->thumb = nullptr;
+                continue;
+            }
+        }
+        SIZE srcSize{};
+        if (FAILED(frames.dwmQueryThumbSize(entry->thumb, &srcSize)) ||
+            srcSize.cx <= 0 || srcSize.cy <= 0) {
+            RECT srcRc{};
+            if (GetClientRect(src, &srcRc)) {
+                srcSize.cx = srcRc.right - srcRc.left;
+                srcSize.cy = srcRc.bottom - srcRc.top;
+            }
+        }
+        RECT dstRc{};
+        if (!GetClientRect(dst, &dstRc)) {
+            continue;
+        }
+        const RECT fitRc = SecondarySlideshow::ComputeMirrorDestRect(
+            dstRc.right - dstRc.left, dstRc.bottom - dstRc.top, srcSize.cx,
+            srcSize.cy);
+        DWM_THUMBNAIL_PROPERTIES props{};
+        props.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE |
+                        DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY;
+        props.rcDestination = fitRc;
+        props.opacity = 255;
+        props.fVisible = TRUE;
+        props.fSourceClientAreaOnly = TRUE;
+        frames.dwmUpdateThumb(entry->thumb, &props);
     }
 }
 
@@ -57446,6 +58336,8 @@ BOOL CALLBACK AddMonitor(HMONITOR, HDC, LPRECT rect, LPARAM data) {
 // CLogonSecondaryMonitorFrame::Create, for each monitor.
 void CreateFrames(Frames& frames, HINSTANCE instance,
                   const std::vector<RECT>& rects) {
+    const bool duplicateMode =
+        IsDuplicateModeInt(g_mode.load(std::memory_order_relaxed));
     for (const RECT& rect : rects) {
         const HWND window = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, kWindowClass,
@@ -57453,13 +58345,16 @@ void CreateFrames(Frames& frames, HINSTANCE instance,
             rect.right - rect.left, rect.bottom - rect.top, nullptr, nullptr,
             instance, nullptr);
         if (window) {
-            ShowWindow(window, SW_SHOWNA);
+            if (!duplicateMode) {
+                ShowWindow(window, SW_SHOWNA);
+            }
             frames.windows.push_back(window);
         }
     }
 }
 
 void Rebuild(Frames& frames, HINSTANCE instance) {
+    UnregisterAllMirrors(frames);
     for (const HWND window : frames.windows) {
         DestroyWindow(window);
     }
@@ -57550,6 +58445,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
                     KillTimer(window, kRebuildTimer);
                     UpdateColor(*frames);
                     Rebuild(*frames, GetModuleHandleW(nullptr));
+                    UpdateMirrors(*frames);
 #ifdef LOGONUI_HAS_SECONDARY_SLIDESHOW
                     if (frames->slideshow) {
                         frames->slideshow->RebuildForWindows(
@@ -57559,6 +58455,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
 #endif
                 } else if (wParam == kColorTimer) {
                     UpdateColor(*frames);
+                } else if (wParam == kMirrorTimer) {
+                    UpdateMirrors(*frames);
                 }
 #ifdef LOGONUI_HAS_SECONDARY_SLIDESHOW
                 else if (frames->slideshow) {
@@ -57632,6 +58530,7 @@ DWORD WINAPI ThreadProc(void*) {
                         instance, nullptr);
     UpdateColor(frames);
     Rebuild(frames, instance);
+    UpdateMirrors(frames);
 #ifdef LOGONUI_HAS_SECONDARY_SLIDESHOW
     if (frames.slideshow && frames.listener) {
         frames.slideshow->AttachListener(frames.listener);
@@ -57641,6 +58540,9 @@ DWORD WINAPI ThreadProc(void*) {
 #endif
     if (frames.listener) {
         SetTimer(frames.listener, kColorTimer, kColorCheck, nullptr);
+        if (IsDuplicateModeInt(g_mode.load(std::memory_order_relaxed))) {
+            SetTimer(frames.listener, kMirrorTimer, kMirrorIntervalMs, nullptr);
+        }
     }
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {
         TranslateMessage(&message);
@@ -57656,6 +58558,11 @@ DWORD WINAPI ThreadProc(void*) {
         CoUninitialize();
     }
 #endif
+    UnregisterAllMirrors(frames);
+    if (frames.dwmMod) {
+        FreeLibrary(frames.dwmMod);
+        frames.dwmMod = nullptr;
+    }
     for (const HWND window : frames.windows) {
         DestroyWindow(window);
     }
@@ -57710,6 +58617,15 @@ void LoadSettings() {
         case SecondarySlideshow::OtherMonitorsMode::kSlideshowAlways:
             mapped = kSlideshowAlways;
             break;
+        case SecondarySlideshow::OtherMonitorsMode::kDuplicateLogonUi:
+            mapped = kDuplicateLogonUi;
+            break;
+        case SecondarySlideshow::OtherMonitorsMode::kDuplicateLockApp:
+            mapped = kDuplicateLockApp;
+            break;
+        case SecondarySlideshow::OtherMonitorsMode::kDuplicateBoth:
+            mapped = kDuplicateBoth;
+            break;
         case SecondarySlideshow::OtherMonitorsMode::kWindows10:
             mapped = kWindows10;
             break;
@@ -57721,6 +58637,9 @@ void LoadSettings() {
                  : !wcscmp(mode, L"accent")             ? kAccent
                  : !wcscmp(mode, L"custom")             ? kCustom
                  : !wcscmp(mode, L"slideshow")          ? kSlideshowAlways
+                 : !wcscmp(mode, L"duplicateLogonUi")   ? kDuplicateLogonUi
+                 : !wcscmp(mode, L"duplicateLockApp")   ? kDuplicateLockApp
+                 : !wcscmp(mode, L"duplicateBoth")      ? kDuplicateBoth
                                                         : kWindows10,
                  std::memory_order_relaxed);
 #endif
@@ -58952,17 +59871,25 @@ inline DependencyObject FindNamedInSubtree(DependencyObject const& root,
     });
 }
 
+struct RevokableDpCb {
+    winrt::weak_ref<DependencyObject> target;
+    DependencyProperty dp{nullptr};
+    int64_t token = 0;
+};
+
 struct LockAppTreeState {
     std::vector<SavedDp> savedImageProps;
     std::vector<SavedDp> savedLayoutProps;
+    std::vector<RevokableDpCb> dpCallbacks;
+    std::unordered_set<void*> opacityClampedTargets;
+    winrt::weak_ref<Controls::Grid> curtainGrid;
+    winrt::weak_ref<Controls::Image> curtainImage;
+    winrt::weak_ref<Controls::Image> passwordBgImage;
     std::shared_ptr<LockScreen::Video> activeVideo;
     void* activeVideoTargetId = nullptr;
     bool videoDenied = false;
-    std::shared_ptr<XamlStyler::ThreadState> stylerState;
-    bool treeDumped = false;
     bool lastPasswordLock = true;
     bool lastEnable1511 = false;
-    double lastViewportWidth = 0.0;
 };
 
 inline bool DetectPasswordLock(DependencyObject const& root) {
@@ -59031,9 +59958,26 @@ inline void ApplyLockAppWallpaperRenderer(
         }
         // Only clear the password-lock image stack where LogonUI renders
         // underneath; NEVER touch *NoPassword layers (Modern Standby soft
-        // locks have no LogonUI beneath them).
-        for (PCWSTR name : {L"BackgroundImagePassword",
+        // locks have no LogonUI beneath them) and NEVER change
+        // LockScreenContentPassword.Visibility because DetectPasswordLock reads it.
+        if (const auto pwRoot =
+                FindNamedInSubtree(root, L"LockScreenContentPassword")) {
+            if (const auto pwUi = pwRoot.try_as<UIElement>()) {
+                SaveAndSetDp(state.savedImageProps, pwUi,
+                             UIElement::OpacityProperty(),
+                             winrt::box_value(0.0));
+            }
+            if (const auto pwPanel = pwRoot.try_as<Controls::Panel>()) {
+                SaveAndSetDp(state.savedImageProps, pwPanel,
+                             Controls::Panel::BackgroundProperty(),
+                             Media::SolidColorBrush(
+                                 winrt::Windows::UI::Colors::Transparent()));
+            }
+        }
+        for (PCWSTR name : {L"ContinuumPortraitImagePasswordBackground",
+                            L"BackgroundImagePassword",
                             L"SwapBackgroundImagePassword",
+                            L"DimmingOverlayPassword",
                             L"SlideshowContentPassword"}) {
             if (const auto uie =
                     FindNamedInSubtree(root, name).try_as<UIElement>()) {
@@ -59044,6 +59988,14 @@ inline void ApplyLockAppWallpaperRenderer(
                              UIElement::VisibilityProperty(),
                              winrt::box_value(Visibility::Collapsed));
             }
+        }
+        if (const auto contentPanel =
+                FindNamedInSubtree(root, L"LockScreenContent")
+                    .try_as<Controls::Panel>()) {
+            SaveAndSetDp(state.savedImageProps, contentPanel,
+                         Controls::Panel::BackgroundProperty(),
+                         Media::SolidColorBrush(
+                             winrt::Windows::UI::Colors::Transparent()));
         }
         return;
     }
@@ -59103,139 +60055,232 @@ inline void ApplyLockAppWallpaperRenderer(
     }
 }
 
+inline bool RevokeLockAppDpCallbacks(LockAppTreeState& state) {
+    bool allRevoked = true;
+    for (const auto& entry : state.dpCallbacks) {
+        try {
+            if (const auto target = entry.target.get()) {
+                target.UnregisterPropertyChangedCallback(entry.dp, entry.token);
+            }
+        } catch (...) {
+            allRevoked = false;
+        }
+    }
+    state.dpCallbacks.clear();
+    return allRevoked;
+}
+
+inline void RemoveLockAppCurtainGrid(LockAppTreeState& state) {
+    if (const auto cg = state.curtainGrid.get()) {
+        try {
+            if (const auto panel = Media::VisualTreeHelper::GetParent(cg)
+                                       .try_as<Controls::Panel>()) {
+                uint32_t idx = 0;
+                if (panel.Children().IndexOf(cg, idx)) {
+                    panel.Children().RemoveAt(idx);
+                }
+            }
+        } catch (...) {
+        }
+    }
+    state.curtainGrid = {};
+    state.curtainImage = {};
+    state.passwordBgImage = {};
+}
+
+inline void SyncLockApp1511CurtainImage(LockAppTreeState& state,
+                                        DependencyObject const& root) {
+    try {
+        const auto dst = state.curtainImage.get();
+        if (!dst) {
+            return;
+        }
+        Media::ImageSource imgSrc{nullptr};
+        if (const auto src = state.passwordBgImage.get()) {
+            imgSrc = src.Source();
+        }
+        if (!imgSrc && root) {
+            if (const auto swap =
+                    FindNamedInSubtree(root, L"SwapBackgroundImagePassword")
+                        .try_as<Controls::Image>()) {
+                imgSrc = swap.Source();
+            }
+        }
+        dst.Source(imgSrc);
+    } catch (...) {
+    }
+}
+
 inline void ApplyLockApp1511Layout(LockAppTreeState& state,
                                    DependencyObject const& root,
                                    bool enable1511,
-                                   double viewportWidth) {
+                                   bool isPasswordLock,
+                                   bool lockAppClearsPasswordImage) {
     if (!root) {
         return;
     }
     if (!enable1511) {
+        RemoveLockAppCurtainGrid(state);
+        RevokeLockAppDpCallbacks(state);
+        state.opacityClampedTargets.clear();
         if (!state.savedLayoutProps.empty()) {
             RestoreSavedDps(state.savedLayoutProps);
         }
         state.lastEnable1511 = false;
-        state.lastViewportWidth = 0.0;
         return;
-    }
-    double width = viewportWidth;
-    if (width <= 0.0) {
-        if (const auto grid =
-                FindNamedInSubtree(root, L"LockRootGrid")
-                    .try_as<FrameworkElement>()) {
-            try {
-                width = grid.ActualWidth();
-                if (width <= 0.0) {
-                    width = grid.Width();
-                }
-            } catch (...) {
-            }
-        }
-        if (width <= 0.0) {
-            if (const auto rootFe = root.try_as<FrameworkElement>()) {
-                try {
-                    width = rootFe.ActualWidth();
-                    if (width <= 0.0) {
-                        width = rootFe.Width();
-                    }
-                } catch (...) {
-                }
-            }
-        }
-    }
-    if (std::isnan(width) || width <= 0.0) {
-        width = 1920.0;
-    }
-    if (state.lastEnable1511 && !state.savedLayoutProps.empty() &&
-        std::abs(width - state.lastViewportWidth) < 1.0) {
-        return;
-    }
-    if (!state.savedLayoutProps.empty()) {
-        RestoreSavedDps(state.savedLayoutProps);
-    }
-
-    const LockScreen1511::LockClockMetrics m =
-        LockScreen1511::ComputeLockClockMetrics(width);
-    const Media::FontFamily segoeUi(L"Segoe UI");
-    const winrt::Windows::UI::Text::FontWeight lightWeight{300};
-
-    if (const auto tdPanel =
-            FindNamedInSubtree(root, L"TimeAndDatePanel")
-                .try_as<FrameworkElement>()) {
-        SaveAndSetDp(state.savedLayoutProps, tdPanel,
-                     FrameworkElement::HorizontalAlignmentProperty(),
-                     winrt::box_value(HorizontalAlignment::Left));
-        SaveAndSetDp(state.savedLayoutProps, tdPanel,
-                     FrameworkElement::VerticalAlignmentProperty(),
-                     winrt::box_value(VerticalAlignment::Bottom));
-        SaveAndSetDp(
-            state.savedLayoutProps, tdPanel, FrameworkElement::MarginProperty(),
-            winrt::box_value(Thickness{48.0, 0.0, 36.0, m.containerBottomMargin}));
-    }
-    if (const auto timeTb =
-            FindNamedInSubtree(root, L"Time").try_as<Controls::TextBlock>()) {
-        SaveAndSetDp(state.savedLayoutProps, timeTb,
-                     Controls::TextBlock::FontFamilyProperty(), segoeUi);
-        SaveAndSetDp(state.savedLayoutProps, timeTb,
-                     Controls::TextBlock::FontWeightProperty(),
-                     winrt::box_value(lightWeight));
-        SaveAndSetDp(state.savedLayoutProps, timeTb,
-                     Controls::TextBlock::FontSizeProperty(),
-                     winrt::box_value(m.timeFontSize));
-        SaveAndSetDp(state.savedLayoutProps, timeTb,
-                     Controls::TextBlock::LineHeightProperty(),
-                     winrt::box_value(m.timeLineHeight));
-        SaveAndSetDp(state.savedLayoutProps, timeTb,
-                     FrameworkElement::HorizontalAlignmentProperty(),
-                     winrt::box_value(HorizontalAlignment::Left));
-        SaveAndSetDp(state.savedLayoutProps, timeTb,
-                     Controls::TextBlock::TextAlignmentProperty(),
-                     winrt::box_value(TextAlignment::Left));
-        SaveAndSetDp(
-            state.savedLayoutProps, timeTb, FrameworkElement::MarginProperty(),
-            winrt::box_value(
-                Thickness{0.0, m.timeTopMargin, 0.0, m.timeBottomMargin}));
-    }
-    if (const auto dateTb =
-            FindNamedInSubtree(root, L"Date").try_as<Controls::TextBlock>()) {
-        SaveAndSetDp(state.savedLayoutProps, dateTb,
-                     Controls::TextBlock::FontFamilyProperty(), segoeUi);
-        SaveAndSetDp(state.savedLayoutProps, dateTb,
-                     Controls::TextBlock::FontWeightProperty(),
-                     winrt::box_value(lightWeight));
-        SaveAndSetDp(state.savedLayoutProps, dateTb,
-                     Controls::TextBlock::FontSizeProperty(),
-                     winrt::box_value(m.dateFontSize));
-        SaveAndSetDp(state.savedLayoutProps, dateTb,
-                     Controls::TextBlock::LineHeightProperty(),
-                     winrt::box_value(m.dateLineHeight));
-        SaveAndSetDp(state.savedLayoutProps, dateTb,
-                     FrameworkElement::HorizontalAlignmentProperty(),
-                     winrt::box_value(HorizontalAlignment::Left));
-        SaveAndSetDp(state.savedLayoutProps, dateTb,
-                     Controls::TextBlock::TextAlignmentProperty(),
-                     winrt::box_value(TextAlignment::Left));
-        SaveAndSetDp(state.savedLayoutProps, dateTb,
-                     FrameworkElement::MarginProperty(),
-                     winrt::box_value(Thickness{0.0, 0.0, 0.0, 0.0}));
-    }
-    if (const auto statusPanel =
-            FindNamedInSubtree(root, L"StatusProviderPanel")
-                .try_as<FrameworkElement>()) {
-        SaveAndSetDp(state.savedLayoutProps, statusPanel,
-                     FrameworkElement::HorizontalAlignmentProperty(),
-                     winrt::box_value(HorizontalAlignment::Right));
-        SaveAndSetDp(state.savedLayoutProps, statusPanel,
-                     FrameworkElement::VerticalAlignmentProperty(),
-                     winrt::box_value(VerticalAlignment::Bottom));
-        SaveAndSetDp(
-            state.savedLayoutProps, statusPanel,
-            FrameworkElement::MarginProperty(),
-            winrt::box_value(
-                Thickness{0.0, 0.0, m.statusRightMargin, m.statusBottomMargin}));
     }
     state.lastEnable1511 = true;
-    state.lastViewportWidth = width;
+
+    const bool showCurtain = isPasswordLock && !lockAppClearsPasswordImage &&
+                             !LockScreen1511::IsHighContrastOn();
+    if (showCurtain) {
+        if (const auto contentGrid =
+                FindNamedInSubtree(root, L"LockScreenContent")
+                    .try_as<Controls::Grid>()) {
+            Controls::Grid curtain = state.curtainGrid.get();
+            Controls::Image curtainImg = state.curtainImage.get();
+            if (!curtain) {
+                if (const auto existing = FindNamedInSubtree(
+                        contentGrid, L"LogonUITweaks1511LockAppCurtain")) {
+                    curtain = existing.try_as<Controls::Grid>();
+                }
+            }
+            if (!curtain) {
+                curtain = Controls::Grid();
+                curtain.Name(L"LogonUITweaks1511LockAppCurtain");
+                curtain.HorizontalAlignment(HorizontalAlignment::Stretch);
+                curtain.VerticalAlignment(VerticalAlignment::Stretch);
+                curtain.IsHitTestVisible(false);
+
+                curtainImg = Controls::Image();
+                curtainImg.Name(L"LogonUITweaks1511LockAppCurtainImage");
+                curtainImg.Stretch(Media::Stretch::UniformToFill);
+                curtainImg.HorizontalAlignment(HorizontalAlignment::Stretch);
+                curtainImg.VerticalAlignment(VerticalAlignment::Stretch);
+                curtainImg.IsHitTestVisible(false);
+
+                Shapes::Rectangle dimRect;
+                dimRect.Fill(Media::SolidColorBrush(
+                    winrt::Windows::UI::Color{0xFF, 0x00, 0x00, 0x00}));
+                dimRect.Opacity(0.2);
+                dimRect.IsHitTestVisible(false);
+
+                curtain.Children().Append(curtainImg);
+                curtain.Children().Append(dimRect);
+                contentGrid.Children().InsertAt(0, curtain);
+            } else if (!curtainImg) {
+                if (const auto foundImg = FindNamedInSubtree(
+                        curtain, L"LogonUITweaks1511LockAppCurtainImage")) {
+                    curtainImg = foundImg.try_as<Controls::Image>();
+                }
+            }
+            LockScreen1511::SpanFullGrid(curtain, contentGrid);
+            const COLORREF fallbackRgb = SecondaryMonitors::PreferenceColor(
+                L"ImmersiveSystemAccentDark1", RGB(0, 90, 158), 5);
+            curtain.Background(Media::SolidColorBrush(
+                LockScreen1511::MakeOpaqueColor(fallbackRgb)));
+            curtain.Visibility(Visibility::Visible);
+            state.curtainGrid = winrt::make_weak(curtain);
+            state.curtainImage =
+                curtainImg ? winrt::make_weak(curtainImg)
+                           : winrt::weak_ref<Controls::Image>{};
+
+            if (const auto pwBg =
+                    FindNamedInSubtree(root, L"BackgroundImagePassword")
+                        .try_as<Controls::Image>()) {
+                void* const prevId = IdentityAbi(state.passwordBgImage.get());
+                void* const nextId = IdentityAbi(pwBg);
+                state.passwordBgImage = winrt::make_weak(pwBg);
+                if (nextId && nextId != prevId) {
+                    LockAppTreeState* rawState = &state;
+                    const winrt::weak_ref<DependencyObject> weakRoot =
+                        winrt::make_weak(root);
+                    const int64_t srcTok = pwBg.RegisterPropertyChangedCallback(
+                        Controls::Image::SourceProperty(),
+                        [rawState, weakRoot](DependencyObject const&,
+                                             DependencyProperty const&) {
+                            if (g_unloading.load(std::memory_order_acquire)) {
+                                return;
+                            }
+                            SyncLockApp1511CurtainImage(*rawState,
+                                                        weakRoot.get());
+                        });
+                    if (srcTok != 0) {
+                        state.dpCallbacks.push_back(
+                            {winrt::make_weak(pwBg.as<DependencyObject>()),
+                             Controls::Image::SourceProperty(), srcTok});
+                    }
+                }
+            }
+            SyncLockApp1511CurtainImage(state, root);
+        }
+        if (const auto pwRoot =
+                FindNamedInSubtree(root, L"LockScreenContentPassword")
+                    .try_as<UIElement>()) {
+            SaveAndSetDp(state.savedLayoutProps, pwRoot,
+                         UIElement::OpacityProperty(), winrt::box_value(0.0));
+        }
+    } else {
+        if (const auto cg = state.curtainGrid.get()) {
+            cg.Visibility(Visibility::Collapsed);
+        }
+        if (!state.savedLayoutProps.empty()) {
+            RestoreSavedDps(state.savedLayoutProps);
+        }
+    }
+
+    const auto sv = FindNamedInSubtree(root, L"LockScrollViewer")
+                        .try_as<Controls::ScrollViewer>();
+    const winrt::weak_ref<Controls::ScrollViewer> weakSv =
+        sv ? winrt::make_weak(sv) : winrt::weak_ref<Controls::ScrollViewer>{};
+    for (PCWSTR name : {L"LockScreenTextContent", L"LockCreativeOverlay",
+                        L"MediaControlsContainer", L"LockScreenContent"}) {
+        const auto uie = FindNamedInSubtree(root, name).try_as<UIElement>();
+        if (!uie) {
+            continue;
+        }
+        void* const id = IdentityAbi(uie);
+        if (id && state.opacityClampedTargets.find(id) ==
+                      state.opacityClampedTargets.end()) {
+            state.opacityClampedTargets.insert(id);
+            const winrt::weak_ref<UIElement> weakUie = winrt::make_weak(uie);
+            const int64_t opTok = uie.RegisterPropertyChangedCallback(
+                UIElement::OpacityProperty(),
+                [weakUie, weakSv](DependencyObject const&,
+                                  DependencyProperty const&) {
+                    if (g_unloading.load(std::memory_order_acquire)) {
+                        return;
+                    }
+                    try {
+                        const auto s = weakSv.get();
+                        const auto target = weakUie.get();
+                        if (target && s && s.VerticalOffset() > 0.0 &&
+                            LockScreen1511::ShouldClampSwipeOpacity(
+                                LockScreen1511::StyleMode::kWindows10_1511,
+                                target.Opacity())) {
+                            target.Opacity(1.0);
+                        }
+                    } catch (...) {
+                    }
+                });
+            if (opTok != 0) {
+                state.dpCallbacks.push_back(
+                    {winrt::make_weak(uie.as<DependencyObject>()),
+                     UIElement::OpacityProperty(), opTok});
+            }
+        }
+        try {
+            if (sv && sv.VerticalOffset() > 0.0 &&
+                LockScreen1511::ShouldClampSwipeOpacity(
+                    LockScreen1511::StyleMode::kWindows10_1511,
+                    uie.Opacity())) {
+                SaveAndSetDp(state.savedLayoutProps, uie,
+                             UIElement::OpacityProperty(),
+                             winrt::box_value(1.0));
+            }
+        } catch (...) {
+        }
+    }
 }
 
 inline std::wstring TrimElementText(std::wstring s) {
@@ -59463,23 +60508,18 @@ inline bool RestoreLockAppState(LockAppTreeState& state) {
     }
     RestoreSavedDps(state.savedImageProps);
     RestoreSavedDps(state.savedLayoutProps);
-    if (state.stylerState) {
-        if (!XamlStyler::RestoreThreadState(*state.stylerState)) {
-            allRevoked = false;
-        }
-        state.stylerState.reset();
+    if (!RevokeLockAppDpCallbacks(state)) {
+        allRevoked = false;
     }
-    state.treeDumped = false;
+    state.opacityClampedTargets.clear();
+    RemoveLockAppCurtainGrid(state);
     state.lastEnable1511 = false;
-    state.lastViewportWidth = 0.0;
     return allRevoked;
 }
 // [lockapphost-xaml end]
 
 struct HostConfig {
-    bool stylerActive = false;
     bool wantsSnapshot = false;
-    XamlStyler::Config stylerConfig{};
 };
 
 SRWLOCK g_configLock = SRWLOCK_INIT;
@@ -59517,83 +60557,8 @@ bool InLockApp() {
     return isLockApp;
 }
 
-std::vector<std::pair<std::wstring, std::vector<std::wstring>>>
-ReadControlStyleList(PCWSTR targetFmt, PCWSTR styleFmt) {
-    std::vector<std::pair<std::wstring, std::vector<std::wstring>>> result;
-    size_t emptyTargets = 0;
-    for (size_t i = 0; i < XamlStyler::kMaxRules; ++i) {
-        PCWSTR targetStr =
-            GuardedWhGetStringSetting(targetFmt, static_cast<int>(i));
-        std::wstring targetCopy = targetStr ? targetStr : L"";
-        GuardedWhFreeStringSetting(targetStr);
-        if (!XamlStyler::TrimView(targetCopy).empty()) {
-            emptyTargets = 0;
-            std::vector<std::wstring> styles;
-            size_t emptyStyles = 0;
-            for (size_t j = 0; j < XamlStyler::kMaxRules; ++j) {
-                PCWSTR styleStr = GuardedWhGetStringSetting(
-                    styleFmt, static_cast<int>(i), static_cast<int>(j));
-                if (styleStr && *styleStr != L'\0') {
-                    styles.emplace_back(styleStr);
-                    emptyStyles = 0;
-                } else {
-                    ++emptyStyles;
-                }
-                GuardedWhFreeStringSetting(styleStr);
-                if (emptyStyles >= 8) {
-                    break;
-                }
-            }
-            result.emplace_back(std::move(targetCopy), std::move(styles));
-        } else {
-            ++emptyTargets;
-        }
-        if (emptyTargets >= 8) {
-            break;
-        }
-    }
-    return result;
-}
-
 void LoadSettings() {
     HostConfig cfg;
-    const bool baseStylerEnabled =
-        GuardedWhGetIntSetting(L"styler.enabled") != 0;
-    const bool applyToLockApp =
-        GuardedWhGetIntSetting(L"styler.applyToLockApp") != 0;
-    const bool dumpTree =
-        GuardedWhGetIntSetting(L"styler.lockAppDumpVisualTree") != 0;
-
-    std::vector<std::wstring> constants = XamlStyler::ReadStringArraySetting(
-        L"styler.styleConstants[%d]", XamlStyler::kMaxConstants);
-    std::vector<std::wstring> resources;
-    std::vector<std::pair<std::wstring, std::vector<std::wstring>>> styles;
-    if (applyToLockApp && baseStylerEnabled) {
-        resources = XamlStyler::ReadStringArraySetting(
-            L"styler.resourceVariables[%d]", XamlStyler::kMaxRules);
-        styles = ReadControlStyleList(L"styler.controlStyles[%d].target",
-                                      L"styler.controlStyles[%d].styles[%d]");
-    }
-    auto lockAppStyles = ReadControlStyleList(
-        L"styler.lockAppControlStyles[%d].target",
-        L"styler.lockAppControlStyles[%d].styles[%d]");
-    const bool hasLockAppSpecificStyles = !lockAppStyles.empty();
-    for (auto& entry : lockAppStyles) {
-        styles.push_back(std::move(entry));
-    }
-
-    const bool stylerWanted =
-        (applyToLockApp && baseStylerEnabled) || hasLockAppSpecificStyles ||
-        dumpTree;
-    cfg.stylerConfig = XamlStyler::CompileConfig(
-        stylerWanted && (!styles.empty() || !resources.empty()), dumpTree,
-        constants, styles, resources);
-    cfg.stylerActive =
-        (cfg.stylerConfig.enabled &&
-         (!cfg.stylerConfig.controlStyles.empty() ||
-          !cfg.stylerConfig.resourceVariables.empty())) ||
-        cfg.stylerConfig.dumpVisualTree;
-
     cfg.wantsSnapshot =
         GuardedWhGetIntSetting(
             L"lockScreen.showLockAppElements.detailedStatus") != 0 ||
@@ -59604,11 +60569,16 @@ void LoadSettings() {
         GuardedWhGetIntSetting(
             L"lockScreen.showLockAppElements.alarmIndicator") != 0;
 
+    const bool wantsLogonUiRenderer =
+        !LockScreen::ConfiguredUseLogonUi() &&
+        LockScreen::ConfiguredWallpaperRenderer() ==
+            LockAppBridge::WallpaperRenderer::kLogonUi;
     const bool hasVideo =
         !LockScreen::ConfiguredVideoFile().empty() &&
         !LockScreen::ConfiguredUseLogonUi() &&
         !GetSystemMetrics(SM_REMOTESESSION);
-    const bool active = cfg.stylerActive || cfg.wantsSnapshot || hasVideo ||
+    const bool active = cfg.wantsSnapshot || hasVideo ||
+                        wantsLogonUiRenderer ||
                         LockScreen1511::WantsLogonFunctions();
 
     AcquireSRWLockExclusive(&g_configLock);
@@ -59659,7 +60629,6 @@ void RunUiTick() {
     if (g_lastMsgTick != 0 && now - g_lastMsgTick > 5000) {
         ModLog(L"LockAppHost: resumed after %llu ms suspend gap",
                static_cast<unsigned long long>(now - g_lastMsgTick));
-        g_treeState.treeDumped = false;
     }
     g_lastMsgTick = now;
 
@@ -59699,39 +60668,16 @@ void RunUiTick() {
     ApplyLockAppWallpaperRenderer(
         g_treeState, content, decision, LockScreen::ConfiguredVideoLoading(),
         LockScreen::LockAppVideoSource(LockAppMayPlay), isPasswordLock);
-    ApplyLockApp1511Layout(
-        g_treeState, content, LockScreen1511::WantsLogonFunctions(), 0.0);
-
-    if (cfg.stylerActive) {
-        if (!g_treeState.stylerState) {
-            g_treeState.stylerState = std::make_shared<XamlStyler::ThreadState>();
-            g_treeState.stylerState->threadId = GetCurrentThreadId();
-        }
-        const ResourceDictionary appRes = XamlStyler::CurrentAppResources();
-        if (cfg.stylerConfig.enabled &&
-            !cfg.stylerConfig.resourceVariables.empty() && appRes) {
-            XamlStyler::ApplyResourceVariables(
-                appRes, cfg.stylerConfig.resourceVariables,
-                *g_treeState.stylerState);
-        }
-        if (cfg.stylerConfig.dumpVisualTree && !g_treeState.treeDumped) {
-            g_treeState.treeDumped = true;
-            XamlStyler::DumpVisualTree(content);
-        }
-        if (cfg.stylerConfig.enabled && !cfg.stylerConfig.controlStyles.empty()) {
-            XamlStyler::ScanTree(content, cfg.stylerConfig, appRes,
-                                 g_treeState.stylerState);
-        }
-    } else if (g_treeState.stylerState) {
-        XamlStyler::RestoreThreadState(*g_treeState.stylerState);
-        g_treeState.stylerState.reset();
-    }
+    ApplyLockApp1511Layout(g_treeState, content,
+                           LockScreen1511::WantsLogonFunctions(),
+                           isPasswordLock, decision.lockAppClearsPasswordImage);
 
     const bool hasWinRtState =
         g_treeState.activeVideo != nullptr ||
         !g_treeState.savedImageProps.empty() ||
         !g_treeState.savedLayoutProps.empty() ||
-        g_treeState.stylerState != nullptr;
+        g_treeState.curtainGrid.get() != nullptr ||
+        !g_treeState.dpCallbacks.empty();
     g_needsCleanup.store(hasWinRtState, std::memory_order_release);
 
     if (cfg.wantsSnapshot || decision.lockAppPlaysVideo ||

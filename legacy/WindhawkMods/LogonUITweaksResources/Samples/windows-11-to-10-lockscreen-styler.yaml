@@ -1,247 +1,161 @@
-# Windows 11 to Windows 10 Lock Screen Transformation (XAML Styler Sample)
+# Windows 11 to Windows 10 Lock Screen Transformation (LogonUI.exe XAML Styler Sample)
 #
-# Transforms Windows 11's LockApp.exe lock screen layout toward Windows 10's
-# look (bottom-left 128 px Light clock & 56 px SemiLight date, compact top-left
-# widgets, right-aligned 360x112 media controls with flat MDL2 Previous /
-# PlayPause / Next buttons, and 24 px bottom-right status/network/battery icons)
-# while keeping Windows Spotlight / picture and LockApp's native behaviour intact.
+# Built from scratch from genuine Windows 10 22H2 (10.0.19041) Windows.UI.Logon.pri
+# XBF definitions (#06 SecureLockScreenUserControl, #07 RequireCADSecureLockScreenUserControl,
+# #14 LockScreenStyles.xaml). Targets LogonUI.exe directly — pair with Windhawk's
+# "Windows 10 LockApp Styler" mod for LockApp.exe, or enable LogonUI's own lock
+# screen (`lockScreen.useLogonUi: 1`).
 #
 # Requirements:
-#   - LogonUI Tweaks 0.8.33+ (adds Grid RowDefinitions/ColumnDefinitions styler
-#     rules and RepeatButton / ListView / ListViewItemPresenter matching)
-#   - Windows 11 LockApp.exe
+#   - LogonUI Tweaks 0.8.34+ (adds `@*` unnamed VisualStateGroup lookup and
+#     FontIcon/IconElement target matching in XamlStyler)
+#   - Enable either `lockScreen.useLogonUi: 1` or `lockScreen.style: windows10_1511`
+#     with `lockScreen.wallpaperRenderer: logonui` so LogonUI's lock screen is visible.
 #
 # How to apply in Windhawk -> LogonUI Tweaks -> Settings:
 #   - Textual mode (Settings -> Textual mode): Windhawk validates booleans as
 #     numbers (`1` / `0`, NOT `true` / `false`). Replace ONLY your existing
-#     `styler:` block with the `styler:` block below so you keep all other
-#     LogonUI Tweaks settings intact.
-#   - Form mode: under "XAML styler (not Windows behaviour)", add
-#     `mediaBackdropOpacity=0.6` to "Style constants", and enter the 30
-#     target + styles items below under "LockApp.exe control styles"
-#     (`LockAppHost` reads both directly, leaving `LogonUI.exe` untouched
-#     unless you also add `styler.controlStyles`).
-#   - Optional: enable "Dump LockApp.exe XAML tree to the log file" once if
-#     your Windows 11 build uses slightly different LockApp element names.
-#
-# Note: Based on the LockScreenWin10 compatibility preset (30 targets). A
-# future update will provide a from-scratch LogonUI-targeted Windows 10 sample
-# built directly from original Windows 10 binaries/XBFs.
+#     `styler:` block with the `styler:` block below so your other LogonUI Tweaks
+#     settings are preserved.
+#   - Form mode: under "XAML styler (not Windows behaviour)", enable the styler
+#     and add the Resource variables and Control styles entries below.
 styler:
   enabled: 1
-  applyToLockApp: 0
-  styleConstants:
-    - 'mediaBackdropOpacity=0.6'
-  lockAppControlStyles:
-    - target: 'Grid#LockScreenTextContent'
+  dumpVisualTree: 0
+  styleConstants: []
+  resourceVariables:
+    - 'LogonFontFamily=Segoe UI'
+    - 'ControlCornerRadius=0'
+    - 'OverlayCornerRadius=0'
+  controlStyles:
+    - target: 'Grid#LockScreenContent, LogonUX.RequireCADSecureLockScreenUserControl > Grid'
       styles:
-        - 'RowDefinitions:=<RowDefinitionCollection><RowDefinition Height="*"/><RowDefinition Height="Auto"/></RowDefinitionCollection>'
-    - target: 'Grid#LockScreenTextContent > StackPanel#TimeAndDatePanel'
+        - 'RowDefinitions:=<RowDefinitionCollection><RowDefinition Height="*"/></RowDefinitionCollection>'
+    - target: 'Grid#LockRootGrid@* > * > StackPanel#TimeContainer, LogonUX.RequireCADSecureLockScreenUserControl > Grid@* > StackPanel#TimeContainer'
       styles:
         - 'Grid.Row=0'
-        - 'HorizontalAlignment=Stretch'
-        - 'VerticalAlignment=Bottom'
-        - 'Margin=36,0,36,2'
-    - target: 'Grid#LockScreenTextContent > Grid'
-      styles:
-        - 'Grid.Row=1'
-    - target: 'StackPanel#TimePanel'
-      styles:
-        - 'HorizontalAlignment=Left'
-    - target: 'TextBlock#Time'
-      styles:
-        - 'FontFamily=Segoe UI'
-        - 'FontSize=128'
-        - 'FontWeight=Light'
-        - 'LineHeight=140'
-        - 'TextAlignment=Left'
-        - 'OpticalMarginAlignment=TrimSideBearings'
-    - target: 'TextBlock#Date'
-      styles:
-        - 'FontFamily=Segoe UI'
-        - 'FontSize=56'
-        - 'FontWeight=SemiLight'
-        - 'LineHeight=64'
-        - 'Margin=0,-20,0,0'
-        - 'HorizontalAlignment=Left'
-        - 'TextAlignment=Left'
-        - 'OpticalMarginAlignment=TrimSideBearings'
-    - target: 'Grid#WidgetCanvasPanel'
-      styles:
-        - 'Height=Auto'
-        - 'Margin=0,0,0,0'
-        - 'Grid.Row=0'
-    - target: 'Grid#WidgetCanvasContainer'
-      styles:
-        - 'Height=Auto'
-        - 'Margin=0,0,0,0'
-    - target: 'StackPanel#WidgetsContainer'
-      styles:
-        - 'Height=Auto'
-        - 'HorizontalAlignment=Left'
-        - 'VerticalAlignment=Top'
-        - 'Margin=32,30,0,2'
-    - target: 'StackPanel#WidgetGroupPanel'
-      styles:
-        - 'HorizontalAlignment=Left'
-        - 'VerticalAlignment=Top'
-        - 'Margin=4,0,40,0'
-    - target: 'StackPanel#DefaultTitleStackPanel'
-      styles:
-        - 'Margin=0,-3,0,0'
-    - target: 'Grid#MediaControlsContainer'
-      styles:
-        - 'Grid.Row=1'
-        - 'Width=360'
-        - 'Height=112'
-        - 'HorizontalAlignment=Right'
-        - 'VerticalAlignment=Top'
-        - 'Margin=0,-114,0,98'
-    - target: 'Grid#MediaTransportControls'
-      styles:
-        - 'Width=360'
-        - 'Height=112'
-        - 'Margin=0,0,0,0'
-        - 'BorderBrush:=<SolidColorBrush Color="#00FFFFFF"/>'
-        - 'BorderThickness=1'
-        - 'CornerRadius=0'
-        - 'Background:=<SolidColorBrush Color="#000000" Opacity="$mediaBackdropOpacity"/>'
-        - 'ColumnDefinitions:=<ColumnDefinitionCollection><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></ColumnDefinitionCollection>'
-    - target: 'Grid#ThumbnailImageArea'
-      styles:
-        - 'Width=110'
-        - 'Height=110'
-        - 'Margin=0,0,0,0'
         - 'Grid.Column=0'
-    - target: 'Grid#ThumbnailImageArea > Border'
-      styles:
-        - 'Width=110'
-        - 'Height=110'
-        - 'HorizontalAlignment=Center'
-        - 'VerticalAlignment=Center'
-        - 'CornerRadius=0'
-    - target: 'Image#ThumbnailImage'
-      styles:
-        - 'Width=110'
-        - 'Height=110'
-        - 'HorizontalAlignment=Center'
-        - 'VerticalAlignment=Center'
-        - 'Stretch=Uniform'
-    - target: 'Grid#MediaTransportControls > StackPanel[2]'
-      styles:
-        - 'Grid.Column=1'
-        - 'HorizontalAlignment=Stretch'
-        - 'VerticalAlignment=Top'
-        - 'Margin=20,8,12,0'
-    - target: 'Grid#MediaTransportControls > StackPanel[2] > TextBlock[1]'
-      styles:
-        - 'FontFamily=Segoe UI'
-        - 'FontSize=20'
-        - 'FontWeight=Normal'
-    - target: 'Grid#MediaTransportControls > StackPanel[2] > TextBlock[2]'
-      styles:
-        - 'FontFamily=Segoe UI'
-        - 'FontSize=15'
-        - 'FontWeight=Normal'
-    - target: 'Grid#MediaTransportControls > ListView[3]'
-      styles:
-        - 'Grid.Column=1'
-        - 'Width=180'
-        - 'Height=48'
-        - 'HorizontalAlignment=Center'
+        - 'Grid.ColumnSpan=2'
+        - 'HorizontalAlignment=Left'
         - 'VerticalAlignment=Bottom'
-        - 'Margin=0,0,0,2'
-        - 'Padding=0'
-        - 'SelectionMode=None'
-        - 'IsItemClickEnabled=False'
-        - 'IsSwipeEnabled=False'
-    - target: 'Windows.UI.Xaml.Controls.Primitives.RepeatButton#PreviousButton'
+        - 'Margin@LayoutSmall=24,0,24,68'
+        - 'Margin@LayoutMedium=24,0,24,68'
+        - 'Margin@LayoutLarge=36,0,36,99'
+        - 'Margin@LayoutXLarge=72,0,72,176'
+        - 'Margin@LayoutXXLarge=72,0,72,176'
+    - target: 'Grid#LockRootGrid@* > * > TextBlock#TimeText, LogonUX.RequireCADSecureLockScreenUserControl > Grid@* > * > TextBlock#TimeText'
       styles:
-        - 'Width=48'
-        - 'Height=48'
-        - 'MinWidth=48'
-        - 'MinHeight=48'
-        - 'Margin=6,0,6,0'
-        - 'Padding=0'
-        - 'HorizontalAlignment=Center'
-        - 'VerticalAlignment=Center'
-        - 'FontFamily=Segoe MDL2 Assets'
-        - 'FontSize=20'
-        - 'Background=Transparent'
-        - 'BorderBrush=Transparent'
-        - 'BorderThickness=0'
-        - 'CornerRadius=0'
-        - 'Template:=<ControlTemplate TargetType="RepeatButton"><Grid x:Name="Win10MediaButtonRoot" Background="Transparent"><VisualStateManager.VisualStateGroups><VisualStateGroup x:Name="CommonStates"><VisualState x:Name="Normal"/><VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="Backdrop.Background" Value="#1AFFFFFF"/></VisualState.Setters></VisualState><VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="Backdrop.Background" Value="#33FFFFFF"/></VisualState.Setters></VisualState><VisualState x:Name="Disabled"><VisualState.Setters><Setter Target="ContentPresenter.Opacity" Value="0.4"/></VisualState.Setters></VisualState></VisualStateGroup></VisualStateManager.VisualStateGroups><Border x:Name="Backdrop" Background="Transparent" CornerRadius="0"/><ContentPresenter x:Name="ContentPresenter" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}" Foreground="{TemplateBinding Foreground}" HorizontalAlignment="Center" VerticalAlignment="Center"/></Grid></ControlTemplate>'
-        - 'Content='
-    - target: 'Button#PlayPauseButton'
+        - 'FontFamily=Segoe UI'
+        - 'FontWeight=Light'
+        - 'HorizontalAlignment=Left'
+        - 'VerticalAlignment=Bottom'
+        - 'TextAlignment=Left'
+        - 'TextLineBounds=Tight'
+        - 'IsTextScaleFactorEnabled=False'
+        - 'Foreground=#FFFFFFFF'
+        - 'FontSize@LayoutSmall=72'
+        - 'LineHeight@LayoutSmall=80'
+        - 'Margin@LayoutSmall=0,56,0,-4'
+        - 'FontSize@LayoutMedium=96'
+        - 'LineHeight@LayoutMedium=120'
+        - 'Margin@LayoutMedium=0,56,0,-12'
+        - 'FontSize@LayoutLarge=128'
+        - 'LineHeight@LayoutLarge=140'
+        - 'Margin@LayoutLarge=0,56,0,-20'
+        - 'FontSize@LayoutXLarge=156'
+        - 'LineHeight@LayoutXLarge=180'
+        - 'Margin@LayoutXLarge=0,56,0,-28'
+        - 'FontSize@LayoutXXLarge=156'
+        - 'LineHeight@LayoutXXLarge=180'
+        - 'Margin@LayoutXXLarge=0,56,0,-28'
+    - target: 'Grid#LockRootGrid@* > * > TextBlock#DayOfWeekText, LogonUX.RequireCADSecureLockScreenUserControl > Grid@* > * > TextBlock#DayOfWeekText'
       styles:
-        - 'Width=48'
-        - 'Height=48'
-        - 'MinWidth=48'
-        - 'MinHeight=48'
-        - 'Margin=6,0,6,0'
-        - 'Padding=0'
-        - 'HorizontalAlignment=Center'
-        - 'VerticalAlignment=Center'
-        - 'FontFamily=Segoe MDL2 Assets'
-        - 'FontSize=20'
-        - 'Background=Transparent'
-        - 'BorderBrush=Transparent'
-        - 'BorderThickness=0'
-        - 'CornerRadius=0'
-        - 'Template:=<ControlTemplate TargetType="Button"><Grid x:Name="Win10MediaButtonRoot" Background="Transparent"><VisualStateManager.VisualStateGroups><VisualStateGroup x:Name="CommonStates"><VisualState x:Name="Normal"/><VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="Backdrop.Background" Value="#1AFFFFFF"/></VisualState.Setters></VisualState><VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="Backdrop.Background" Value="#33FFFFFF"/></VisualState.Setters></VisualState><VisualState x:Name="Disabled"><VisualState.Setters><Setter Target="ContentPresenter.Opacity" Value="0.4"/></VisualState.Setters></VisualState></VisualStateGroup></VisualStateManager.VisualStateGroups><Border x:Name="Backdrop" Background="Transparent" CornerRadius="0"/><ContentPresenter x:Name="ContentPresenter" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}" Foreground="{TemplateBinding Foreground}" HorizontalAlignment="Center" VerticalAlignment="Center"/></Grid></ControlTemplate>'
-    - target: 'Windows.UI.Xaml.Controls.Primitives.RepeatButton#NextButton'
+        - 'FontFamily=Segoe UI'
+        - 'FontWeight=Light'
+        - 'HorizontalAlignment=Left'
+        - 'VerticalAlignment=Bottom'
+        - 'TextAlignment=Left'
+        - 'TextLineBounds=Tight'
+        - 'IsTextScaleFactorEnabled=False'
+        - 'Margin=0,0,0,0'
+        - 'Foreground=#FFFFFFFF'
+        - 'FontSize@LayoutSmall=24'
+        - 'LineHeight@LayoutSmall=28'
+        - 'FontSize@LayoutMedium=46'
+        - 'LineHeight@LayoutMedium=56'
+        - 'FontSize@LayoutLarge=56'
+        - 'LineHeight@LayoutLarge=64'
+        - 'FontSize@LayoutXLarge=64'
+        - 'LineHeight@LayoutXLarge=76'
+        - 'FontSize@LayoutXXLarge=64'
+        - 'LineHeight@LayoutXXLarge=76'
+    - target: 'Grid#LockRootGrid@* > * > TextBlock#UnLockMessageText, LogonUX.RequireCADSecureLockScreenUserControl > Grid@* > * > TextBlock#RequireSecureGestureText'
       styles:
-        - 'Width=48'
-        - 'Height=48'
-        - 'MinWidth=48'
-        - 'MinHeight=48'
-        - 'Margin=6,0,6,0'
-        - 'Padding=0'
-        - 'HorizontalAlignment=Center'
-        - 'VerticalAlignment=Center'
-        - 'FontFamily=Segoe MDL2 Assets'
-        - 'FontSize=20'
-        - 'Background=Transparent'
-        - 'BorderBrush=Transparent'
-        - 'BorderThickness=0'
-        - 'CornerRadius=0'
-        - 'Template:=<ControlTemplate TargetType="RepeatButton"><Grid x:Name="Win10MediaButtonRoot" Background="Transparent"><VisualStateManager.VisualStateGroups><VisualStateGroup x:Name="CommonStates"><VisualState x:Name="Normal"/><VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="Backdrop.Background" Value="#1AFFFFFF"/></VisualState.Setters></VisualState><VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="Backdrop.Background" Value="#33FFFFFF"/></VisualState.Setters></VisualState><VisualState x:Name="Disabled"><VisualState.Setters><Setter Target="ContentPresenter.Opacity" Value="0.4"/></VisualState.Setters></VisualState></VisualStateGroup></VisualStateManager.VisualStateGroups><Border x:Name="Backdrop" Background="Transparent" CornerRadius="0"/><ContentPresenter x:Name="ContentPresenter" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}" Foreground="{TemplateBinding Foreground}" HorizontalAlignment="Center" VerticalAlignment="Center"/></Grid></ControlTemplate>'
-        - 'Content='
-    - target: 'StackPanel#StatusProviderPanel'
+        - 'FontFamily=Segoe UI'
+        - 'FontWeight=Normal'
+        - 'HorizontalAlignment=Left'
+        - 'TextAlignment=Left'
+        - 'TextWrapping=Wrap'
+        - 'Foreground=#FFFFFFFF'
+        - 'MaxWidth@LayoutSmall=432'
+        - 'MaxWidth@LayoutMedium=432'
+        - 'MaxWidth@LayoutLarge=456'
+        - 'MaxWidth@LayoutXLarge=490'
+        - 'MaxWidth@LayoutXXLarge=490'
+    - target: 'LogonUX.RequireCADSecureLockScreenUserControl > Grid > * > TextBlock#LostModeMessageText, LogonUX.RequireCADSecureLockScreenUserControl > Grid > * > TextBlock#SpeedBumpText'
       styles:
-        - 'Grid.Row=1'
-        - 'Height=24'
+        - 'FontFamily=Segoe UI'
+        - 'HorizontalAlignment=Left'
+        - 'TextAlignment=Left'
+        - 'Margin=0,0,0,24'
+        - 'Foreground=#FFFFFFFF'
+    - target: 'LogonUX.RequireCADSecureLockScreenUserControl > Grid > * > FrameworkElement#RequireSecureGestureIcon'
+      styles:
+        - 'Visibility=1'
+    - target: 'Grid#LockRootGrid > TextBlock#Label'
+      styles:
+        - 'Margin=0,160,0,0'
+    - target: 'Grid#LockRootGrid@* > * > StackPanel#StatusIndicatorContainer, LogonUX.RequireCADSecureLockScreenUserControl > Grid@* > StackPanel#StatusIndicatorContainer'
+      styles:
+        - 'Grid.Row=0'
+        - 'Grid.Column=1'
         - 'HorizontalAlignment=Right'
-        - 'VerticalAlignment=Top'
-        - 'Margin=0,36,36,36'
-    - target: 'Grid#NetworkIcon'
+        - 'VerticalAlignment=Bottom'
+        - 'Orientation=Horizontal'
+        - 'Visibility@LayoutSmall=1'
+        - 'Visibility@LayoutMedium=0'
+        - 'Margin@LayoutMedium=0,0,24,13'
+        - 'Visibility@LayoutLarge=0'
+        - 'Margin@LayoutLarge=0,0,36,28'
+        - 'Visibility@LayoutXLarge=0'
+        - 'Margin@LayoutXLarge=0,0,72,66'
+        - 'Visibility@LayoutXXLarge=0'
+        - 'Margin@LayoutXXLarge=0,0,72,66'
+    - target: 'Grid#LockRootGrid@* > * > Grid#NetworkStatusIcon, LogonUX.RequireCADSecureLockScreenUserControl > Grid@* > * > Grid#NetworkStatusIcon, Grid#LockRootGrid@* > * > Image#BatteryStatusIcon, LogonUX.RequireCADSecureLockScreenUserControl > Grid@* > * > Image#BatteryStatusIcon'
       styles:
-        - 'Width=24'
-        - 'Height=24'
-        - 'Margin=32,0,0,0'
-    - target: 'TextBlock#NetworkStatusUnderlayText'
+        - 'Margin@LayoutSmall=28,0,0,0'
+        - 'Width@LayoutSmall=16'
+        - 'Height@LayoutSmall=16'
+        - 'Margin@LayoutMedium=28,0,0,0'
+        - 'Width@LayoutMedium=16'
+        - 'Height@LayoutMedium=16'
+        - 'Margin@LayoutLarge=32,0,0,0'
+        - 'Width@LayoutLarge=24'
+        - 'Height@LayoutLarge=24'
+        - 'Margin@LayoutXLarge=32,0,0,0'
+        - 'Width@LayoutXLarge=24'
+        - 'Height@LayoutXLarge=24'
+        - 'Margin@LayoutXXLarge=32,0,0,0'
+        - 'Width@LayoutXXLarge=24'
+        - 'Height@LayoutXXLarge=24'
+    - target: 'Grid#LockRootGrid@* > * > FontIcon#NetworkStatusUnderlayText, Grid#LockRootGrid@* > * > FontIcon#NetworkStatusBaseText, Grid#LockRootGrid@* > * > FontIcon#NetworkStatusOverlayText, LogonUX.RequireCADSecureLockScreenUserControl > Grid@* > * > FontIcon#NetworkStatusUnderlayText, LogonUX.RequireCADSecureLockScreenUserControl > Grid@* > * > FontIcon#NetworkStatusBaseText, LogonUX.RequireCADSecureLockScreenUserControl > Grid@* > * > FontIcon#NetworkStatusOverlayText'
       styles:
-        - 'FontSize=24'
         - 'FontFamily=Segoe MDL2 Assets'
-    - target: 'TextBlock#NetworkStatusBaseText'
+        - 'FontSize@LayoutSmall=16'
+        - 'FontSize@LayoutMedium=16'
+        - 'FontSize@LayoutLarge=24'
+        - 'FontSize@LayoutXLarge=24'
+        - 'FontSize@LayoutXXLarge=24'
+    - target: 'FontIcon#NetworkStatusOverlayText'
       styles:
-        - 'FontSize=24'
-        - 'FontFamily=Segoe MDL2 Assets'
-    - target: 'TextBlock#NetworkStatusOverlayText'
-      styles:
-        - 'FontSize=24'
-        - 'FontFamily=Segoe MDL2 Assets'
-    - target: 'Image#BatteryStatusProvider'
-      styles:
-        - 'Width=24'
-        - 'Height=24'
-        - 'Margin=32,0,0,0'
-    - target: 'Grid#MediaTransportControls > ListView > ItemsPresenter > StackPanel > ListViewItem > Windows.UI.Xaml.Controls.Primitives.ListViewItemPresenter'
-      styles:
-        - 'PointerOverBackground=Transparent'
-        - 'PressedBackground=Transparent'
-        - 'SelectedBackground=Transparent'
-        - 'SelectedPointerOverBackground=Transparent'
-        - 'SelectedPressedBackground=Transparent'
-        - 'SelectionCheckMarkVisualEnabled=False'
+        - 'Foreground=#FFFFFFFF'
