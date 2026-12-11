@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.32
+// @version         0.8.33
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -132,15 +132,24 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   arrow and logo; its title starts 1 pixel and its album art 5 pixels
   further right.
 - Style, Windows 11: the measures, colours, place and slide of Windows 11's
-  own display (Windows.Internal.HardwareConfirmator.dll and its markup in
-  Windows.UI.PCShell.pri). Its icon mutes and unmutes, its slider mutes at
+  own display (`Windows.Internal.HardwareConfirmator.dll` and its markup in
+  `Windows.UI.PCShell.pri`). Its icon mutes and unmutes, its slider mutes at
   0 and unmutes above, and it slides away after the time Windows shows
-  notifications for, less 3 seconds, as on the desktop. Windows animates
-  the icons; the mod shows each step's still glyph. The background is the
-  colour Windows uses for that acrylic without transparency effects, and
-  the display is dark, as LogonUI is. Windows 11 has nothing for the
-  rotation lock and no media controls in this display, so neither does
-  this style.
+  notifications for, less 3 seconds, as on the desktop. **Position** follows
+  Windows' `ConfirmatorPosition\PositionIndex` (`Auto` default: bottom centre,
+  top left, or top centre with matching top-down slide) or overrides it, and
+  **Theme** chooses Dark, Same as Windows, or Light. **Microphone mute** adds
+  Windows 11's `QuickMuteConfirmator` panel (badge + localised SndVolSSO text)
+  on microphone mute keys (`APPCOMMAND_MICROPHONE_VOLUME_MUTE`), while DWM
+  transient acrylic backdrop + rounded corners (`DWMWA_SYSTEMBACKDROP_TYPE`)
+  are used when DWM composition is available, falling back cleanly to layered
+  Direct2D rendering. Honest limitations: `QS_16_Volume` / `QS_17_Brightness` /
+  `QS_18_KeyboardBrightness` are compiled WinUI Lottie classes, so the mod renders
+  each threshold's authentic still Fluent glyph (`Segoe Fluent Icons`) instead
+  of approximating frame-by-frame vector animations; Windows 11 `22000` still
+  kept the older Windows 10 top-left flyout rather than 22H2+'s HardwareConfirmator.
+  Windows 11 has nothing for rotation lock or media controls in this display,
+  so neither does this style.
 
 **Sign-in and lock screens**
 
@@ -347,11 +356,27 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   `LogonUX::DefaultSelector::__abi_get_UseLastLoggedOnProvider` so Windows falls
   back to `DefaultSelector::PreferredProviders` (`PIN`, then `Password`),
   instead of re-selecting a biometric tile on unlock. On Windows 10 and
-  Windows 11 21H2-25H2, Fingerprint (`BioCredProv.dll`) still listens in the
-  background and displays its feedback above the box. Unlike Windows 11 26H2's
-  Parallel biometrics, this does not hide the Fingerprint option in Sign-in
-  options, does not make Windows Hello Face scan in the background while PIN or
-  Password is selected, and picks PIN before Password when both are set.
+  a `LogonUX::DefaultSelector::__abi_get_UseLastLoggedOnProvider` hook so
+  Windows falls back to `PreferredProviders` (`PIN`, then `Password`), instead of
+  re-selecting a biometric tile on unlock. Settings summary details trimmed
+  from options: On Windows 10 and Windows 11 21H2–25H2, Fingerprint
+  (`BioCredProv.dll`) still listens in the background and shows feedback above
+  the box; unlike Windows 11 26H2's Parallel biometrics, this leaves Fingerprint
+  in Sign-in options, does not run Face in the background while PIN or Password
+  is selected, and always picks PIN over Password when both exist.
+
+- Live wallpaper (**Media file or folder**, **Folder order**, **Play on
+  password**, **Pause after idle**): supports videos (MP4/etc.), animated or
+  single-frame `.gif` files (decoded natively with WIC frame delays), and
+  folders containing videos/GIFs selected by **Folder order** (`random` synced
+  with LockApp via Windows' lock screen change stamp, `sequential`, or
+  `fixed`). Hardware Media Foundation decoding falls back automatically to
+  software decoding, `GetNativeMediaType` padded-height compensation, and
+  negative-stride `IMFMediaBuffer::Lock` copying when needed. Full-screen status
+  and shutdown overlays automatically pause playback; **Play on password** can
+  pause playback on the password/credential screen, and **Pause after idle**
+  freezes on the current frame after N seconds without input — all while
+  preserving Windows' native fade-in, 2% zoom, dimming, and acrylic blur.
 
 **Battery, Volume and Clock buttons**
 
@@ -464,6 +489,36 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   `$Name` expands style constants defined under Style constants (e.g.
   `accent=#FF0078D7`). Standard UWP XAML objects such as `<SolidColorBrush>`,
   `<AcrylicBrush>`, and `<TranslateTransform>` work in `:=` rules and resources.
+  `RowDefinitions:=` and `ColumnDefinitions:=` on `Grid` support
+  `<RowDefinitionCollection>` / `<ColumnDefinitionCollection>` and are restored
+  on unload, and selector type matching covers `RepeatButton`, `ListView`,
+  `ListViewBase`, and `ListViewItemPresenter`.
+- Sample preset — Windows 11 to Windows 10 lock screen transformation:
+  `LogonUITweaksResources\Samples\windows-11-to-10-lockscreen-styler.yaml`
+  demonstrates `styler.lockAppControlStyles` with 30 LockApp targets (ported
+  from the LockScreenWin10 compatibility preset with `$mediaBackdropOpacity=0.6`)
+  that reshape Windows 11's clock/date, compact top-left widgets, media
+  transport card, and status icons toward Windows 10 while keeping stock
+  Windows Spotlight active.
+- Verbose options summary (trimmed from settings descriptions):
+  - **Hardware button display**: `keyDisplay.media` plays the locked session's
+    playing app title/art/buttons (Windows 10 1809+); media keys still reach the
+    app in either style (`8.1` or `11`).
+  - **User list & Extras**: `userList.statusBehavior` chooses whether the mod's
+    instant WTS session scan or Windows' own cached status text drives Status;
+    `userListExtras.lines` adds up to 16 fallback-ordered metadata lines above
+    or around the account display name.
+  - **Lock screen instead of a dark screen**: shows the active lock screen
+    (Spotlight, picture, live wallpaper, or LogonUI's lock screen) 5 s before
+    display off (`inactive.show`), holds the screen awake per AC/battery policy
+    (`inactive.keepOn`), and sleeps/turns off after `inactive.turnOffAfter` just
+    like Windows' slideshow.
+  - **Bottom-right buttons**: `buttons.order` supports comma-separated names and
+    `/` row breaks; `buttons.wrap` wraps when overflowing half width beside a
+    portrait user list or Picture Password; `buttons.position` supports 8.1
+    split corners, custom `leftButtons`/`centerButtons`, or full-page Left/
+    Centre/Right; `buttons.showOnChangePassword` temporarily keeps the strip
+    visible during Change a password.
 - Resource variables override entries in `Application.Resources` (using
   `Key=Value`, `Key:=<Xaml/>`, or `Key:=` to remove) or in `ThemeDictionaries`
   via `Key@Dark=...`, `Key@Light=...`, `Key@Default=...`, or `Key@HighContrast=...`.
@@ -565,6 +620,18 @@ it doesn't require mounted F:/E:/K: drives.
 
 ## Recent changes
 
+- 0.8.33: extends Windows 11 hardware button display (`keyDisplay.position`
+  with top-left/top-centre slide support, `keyDisplay.theme`, microphone mute
+  panel via `QuickMuteConfirmator`, DWM transient acrylic backdrop + rounded
+  corners with layered D2D fallback, plus honest Lottie/22000 documentation);
+  improves Live Wallpaper (`.gif` WIC decoding, folder playback with
+  `folderOrder`, HW→SW Media Foundation fallback, `GetNativeMediaType` padded
+  height + negative-stride software copy, overlay auto-pause, `playOnPassword`,
+  and `pauseAfterIdleSeconds`); extends `XamlStyler` with reversible `Grid`
+  `RowDefinitions`/`ColumnDefinitions` and `RepeatButton`/`ListView`/
+  `ListViewItemPresenter` support alongside the new Windows 11 → 10 lock screen
+  sample (`Samples/windows-11-to-10-lockscreen-styler.yaml`); and tidies settings
+  ordering and concise 1–2 row descriptions.
 - 0.8.32: adds LockApp injection and LockApp-side features (`// @include LockApp.exe`
   via conflict-free `CoreWindow` `WH_GETMESSAGE` UI attachment): live video
   wallpaper on `LockApp.exe` including Modern Standby soft lock screens,
@@ -777,25 +844,38 @@ the mod's source in LogonUITweaksResources.
   - enabled: true
     $name: Show the display
     $description: >-
-      The display for the volume, brightness and media keys, rotation lock,
-      airplane mode and the camera, as Windows 8.1 showed it on the sign-in
-      and lock screens. Windows 10 and 11 show none there.
+      Volume, brightness, media, airplane, camera and autorotate display on the
+      sign-in and lock screens.
   - style: windows81
     $name: Style
     $description: >-
-      Windows 8.1's display, which Windows 10 showed on the desktop too, at
-      the top left; or Windows 11's at the bottom centre, for the volume,
-      brightness, airplane mode and the camera, without media controls. The
-      options below are for 8.1's.
+      Windows 8.1 and 10 top-left style (options below apply here) or Windows
+      11 flyout style.
     $options:
     - windows81: Windows 8.1 and 10
     - windows11: Windows 11
+  - position: auto
+    $name: Windows 11 position
+    $description: >-
+      Places the Windows 11 display at bottom centre, top left or top centre.
+    $options:
+    - auto: Same as Windows
+    - bottomCenter: Bottom centre
+    - topLeft: Top left
+    - topCenter: Top centre
+  - theme: dark
+    $name: Windows 11 theme
+    $description: >-
+      Dark, light, or follows Windows' app theme.
+    $options:
+    - dark: Dark (always)
+    - system: Same as Windows
+    - light: Light
   - media: true
     $name: Media controls
     $description: >-
-      The playing app's title, art and buttons with the volume, as in 8.1;
-      shown while the user's session is locked (Windows 10 1809 or later).
-      The media keys go to the app with either style.
+      Shows the locked session's playing app alongside volume (Windows 10
+      1809+). Media keys work in either style.
   - slider: windows81
     $name: Volume slider
     $description: >-
@@ -836,9 +916,8 @@ the mod's source in LogonUITweaksResources.
   - otherMonitors: windows81
     $name: Other monitors
     $description: >-
-      Windows 8.1 covered them with the Start background colour (or played the
-      lock screen slideshow) while LogonUI was up; Windows 10 and 11 leave them
-      as they are.
+      Covers secondary monitors with Start colour or runs the lock screen
+      slideshow while LogonUI is open.
     $options:
     - windows81: Windows 8.1 (Start background colour)
     - windows81Slideshow: Windows 8.1 (slideshow on lock screen, Start colour on sign-in)
@@ -866,11 +945,8 @@ the mod's source in LogonUITweaksResources.
   - parallelBiometrics: windows
     $name: Parallel biometrics (Windows 11 26H2+)
     $description: >-
-      Controls Windows 11 26H2's built-in Feature_HelloParallelAuth flag so
-      biometrics run in parallel in the background beside PIN without a
-      separate Fingerprint tile. Has no effect on Windows 11 25H2/26H1 or
-      Windows 10, which lack HelloOrchestrator. Applies on the next LogonUI.exe
-      launch (next lock or sign-out).
+      Windows 11 26H2+ Feature_HelloParallelAuth: runs biometrics beside PIN
+      without a separate tile. Applies next LogonUI launch.
     $options:
     - windows: Same as Windows
     - enabled: Enabled
@@ -878,33 +954,70 @@ the mod's source in LogonUITweaksResources.
   - tieredModalityUx: windows
     $name: Tiered biometric sign-in layout (Windows 11 26H2+)
     $description: >-
-      Controls Windows 11 26H2's Feature_TieredModalityUx flag, which requires
-      Parallel biometrics to be enabled. Enabled hides the PIN box behind a "Use
-      PIN" link with delayed reveal while Face scans; Disabled shows the PIN box
-      immediately beside background biometrics. Applies on the next
-      LogonUI.exe launch.
+      Windows 11 26H2+ Feature_TieredModalityUx (needs Parallel biometrics):
+      hides PIN behind "Use PIN" while Face scans. Applies next launch.
     $options:
     - windows: Same as Windows
     - enabled: Enabled (Use PIN link while Face scans)
     - disabled: Disabled (show PIN box immediately)
   $name: Sign-in and lock screens
 
+- statusScreen:
+  - view: windows
+    $name: Status screen style
+    $description: >-
+      Whether status screens show a solid colour (Windows 8/8.1) or keep
+      wallpaper and account picture.
+    $options:
+    - windows: Same as Windows
+    - fullScreen: Always full-screen colour (Windows 8 and 8.1)
+    - credentialPage: Always wallpaper and account picture (even from desktop)
+  - background: windows
+    $name: Full-screen status background colour
+    $description: >-
+      Background colour behind full-screen status messages and transitions
+      (High Contrast stays active).
+    $options:
+    - windows: Same as Windows
+    - windows81: Windows 8.1 (Start background colour)
+    - windows10: Windows 10 (dark accent colour)
+    - windows11: Windows 11 (black)
+    - accent: Accent colour (not Windows behaviour)
+    - custom: Custom colour (not Windows behaviour)
+  - customColor: '#0078D7'
+    $name: Custom background colour
+    $description: Hex #RRGGBB colour used when Custom colour is chosen above.
+  - spinnerLayout: windows
+    $name: Status spinner position
+    $options:
+    - windows: Above text (Windows 10 and 11)
+    - beside: Beside text (Windows 8 and 8.1)
+  - spinnerStyle: windows
+    $name: Status spinner style
+    $description: >-
+      Restores Windows 10's dotted ProgressRing on builds that added a solid
+      ring template (such as Windows 11 26H2).
+    $options:
+    - windows: Same as Windows
+    - windows10: Windows 10 (dotted ring)
+  - sharpCorners: false
+    $name: Windows 10 sharp corners
+    $description: >-
+      Removes rounded corners on sign-in controls while keeping circular
+      account pictures (not Windows 11 default).
+  $name: Status screens & sign-in style
+
 - userList:
   - enabled: true
     $name: Change the list of users
     $description: >-
-      Older Windows' status under each signed-in account ("Signed in",
-      "Locked" or "Signed in remotely from" another PC), where Lines in each
-      account's row shows Status, and User list extras. Off leaves the list to
-      Windows.
+      Shows signed-in status under each account via Lines and User list
+      extras. Off leaves the list to Windows.
   - statusBehavior: legacy-authui
     $name: Status style
     $description: >-
-      Who works out that status. Windows 10 and 11 still have older Windows'
-      words but no longer show them in the list. Older Windows: the mod, from
-      Windows' list of sessions. Windows 10 and 11: Windows itself, as it gives
-      the list the text, which can lag a few seconds behind a sign-in or
-      sign-out.
+      Older Windows computes status directly from session state; Windows 10 and
+      11 uses Windows' cached text (see readme).
     $options:
     - legacy-authui: Older Windows
     - windows11: Windows 10 and 11
@@ -919,9 +1032,8 @@ the mod's source in LogonUITweaksResources.
   - wallpaperRenderer: auto
     $name: Wallpaper renderer (not Windows behaviour)
     $description: >-
-      Chooses whether LockApp or LogonUI draws a configured video wallpaper on
-      the lock screen. Automatic lets LockApp render while falling back to
-      LogonUI on password locks if LockApp cannot read the video file.
+      Chooses LockApp or LogonUI for video wallpapers; Automatic falls back to
+      LogonUI on password locks if needed.
     $options:
     - auto: Automatic (LockApp on lock screen, LogonUI on sign-in)
     - logonui: LogonUI (hide LockApp wallpaper on password locks)
@@ -937,15 +1049,13 @@ the mod's source in LogonUITweaksResources.
       $name: Alarm indicator beside clock
     $name: LockApp elements on LogonUI's lock screen (not Windows behaviour)
     $description: >-
-      Shows LockApp-only elements on LogonUI's own lock screen. Interactive
-      web widgets require AppContainer web runtimes and cannot run on the
-      secure desktop.
+      Shows native LockApp status, Spotlight captions, media controls and
+      alarm icon on LogonUI's lock screen.
   - style: windows
     $name: Lock screen and sign-in style
     $description: >-
-      Windows 10 1507 and 1511 kept the lock wallpaper on an opaque sliding
-      curtain with a bottom-left 128 px Light clock, and showed a separate
-      un-blurred, un-zoomed sign-in background underneath.
+      Restores Windows 10 1507/1511's sliding wallpaper curtain, 128 px Light
+      clock, and separate sign-in background.
     $options:
     - windows: Same as Windows
     - windows10_1511: Windows 10 1507 and 1511
@@ -1016,9 +1126,8 @@ the mod's source in LogonUITweaksResources.
     - passwordScreen: windows
       $name: Password screen
       $description: >-
-        Windows blurs the picture unless the DisableAcrylicBackgroundOnLogon
-        policy is set; it also needs transparency effects and a capable
-        graphics device. Picture darkening Off removes it too.
+        Controls acrylic blur behind the password screen regardless of policy
+        (needs Picture darkening enabled and graphics support).
       $options:
       - windows: Windows default (the policy)
       - always: "On"
@@ -1031,11 +1140,19 @@ the mod's source in LogonUITweaksResources.
     $name: Blur behind the password screen
   - video:
     - file: ""
-      $name: Video file
+      $name: Video, GIF, or folder path
       $description: >-
-        A video that plays, muted and looping, as LogonUI's picture, with
-        Windows' fades, zoom, dimming and blur; empty for the picture. LogonUI
-        runs as SYSTEM: use a local file, such as one in %PUBLIC%\Videos.
+        Video, GIF or folder path played muted and looping with Windows'
+        transitions; see readme for SYSTEM/AppContainer paths.
+    - folderOrder: random
+      $name: Folder playback order
+      $description: >-
+        Picks random, alphabetical sequential, or first item when Media path
+        is a folder.
+      $options:
+      - random: Random (synced with LockApp)
+      - sequential: Sequential (alphabetical)
+      - fixed: Fixed (first supported item)
     - loading: black
       $name: Until it plays
       $description: >-
@@ -1051,28 +1168,27 @@ the mod's source in LogonUITweaksResources.
         Otherwise the video stays still on battery power, as it does while
         the display is off. Windows' lock screen slideshow has the same
         choice.
+    - playOnPassword: true
+      $name: Play on password screen
+      $description: >-
+        Keep playing on the password screen. Off pauses playback when signing
+        in.
+    - pauseAfterIdleSeconds: 0
+      $name: Pause after idle (seconds)
+      $description: >-
+        Freezes playback after N seconds without input (0 never pauses).
     $name: Live wallpaper
   - inactive:
     - show: false
       $name: When the PC is inactive
       $description: >-
-        Windows' "When my PC is inactive, show the lock screen instead of
-        turning off the screen", which Windows offers only with its
-        slideshow, with any lock screen: Windows spotlight, a picture, the
-        live wallpaper or LogonUI's own lock screen. A screen saver still
-        comes first, as in Windows. Every lock screen, however it came, also
-        after you lock the PC, then stays on as Keep the screen on says.
+        Shows any active lock screen before display off instead of turning the
+        screen black (see readme for Modern Standby details).
     - keepOn: windows
       $name: Keep the screen on
       $description: >-
-        While the lock screen shows, as Windows' slideshow does, until Turn
-        off the screen after. Windows' slideshow does it on battery power
-        only with "Play a slideshow when using battery power", which is off
-        unless chosen, and starts or stops as you plug in or unplug.
-        If Windows' LockApp slideshow is itself playing, Windows' own display
-        request continues to apply; this choice controls the mod's hold.
-        Otherwise the screen turns off after the time Windows gives a locked
-        PC (a minute by default).
+        Keeps the lock screen awake until Turn off the screen after, following
+        AC/battery rules or Windows' slideshow policy (see readme).
       $options:
       - windows: As Windows' slideshow
       - always: Always
@@ -1081,9 +1197,8 @@ the mod's source in LogonUITweaksResources.
     - turnOffAfter: windows
       $name: Turn off the screen after
       $description: >-
-        The PC doesn't sleep while the lock screen stays on, as with Windows'
-        slideshow. The slideshow's setting is Don't turn off unless one was
-        chosen. With the slideshow in the lock app, its own setting applies.
+        How long the PC stays awake before turning off the lock screen
+        (Windows' slideshow uses Don't turn off by default).
       $options:
       - windows: The slideshow's setting in Windows
       - never: Don't turn off
@@ -1099,18 +1214,13 @@ the mod's source in LogonUITweaksResources.
   - switchUser: true
     $name: Switch user button
     $description: >-
-      Windows' Switch user button on every unlock where switching is allowed,
-      as in Windows 8.1: with one account too, and beside the list of users.
+      Shows Windows 8.1's Switch user button on unlock when allowed,
+      including single-account PCs.
   - preferInputOverBiometrics: false
     $name: Show PIN or password instead of the last-used sign-in method
     $description: >-
-      Stops Windows from re-selecting the last-used sign-in provider, so
-      LogonUI opens on Windows' preferred order (PIN, then Password) instead of
-      a biometric tile. On Windows 10 and Windows 11 21H2-25H2, Fingerprint still
-      listens in the background and shows feedback above the box. Unlike Windows
-      11 26H2's Parallel biometrics, this leaves Fingerprint in Sign-in options,
-      does not run Face in the background while PIN or Password is selected, and
-      always picks PIN over Password when both exist.
+      Opens on PIN/Password instead of last-used biometrics while keeping
+      10-25H2 background Fingerprint (see readme).
   $name: Sign-in and lock screen extras (not Windows behaviour)
 
 - battery:
@@ -1374,16 +1484,13 @@ the mod's source in LogonUITweaksResources.
   - order: back,battery,volume,clock,ime,input,network-signin,disconnect,network,accessibility,power
     $name: Order (left to right)
     $description: >-
-      Comma-separated button names, listed in the readme; "/" breaks the row,
-      and rows read from top to bottom. Without back, the Back button comes
-      first. An order dragged on screen replaces this until Reset order or a
-      change here.
+      Comma-separated button names (see readme); "/" starts a new row. Dragging
+      on screen overrides until Reset order.
   - rearrangeBy: both
     $name: Rearrange on screen
     $description: >-
-      Drag a button to another place or row, or right-click one (press and
-      hold it) for Drag to rearrange and Reset order. Anyone at the sign-in
-      screen can use it; off, the Order setting alone applies.
+      Lets anyone at the sign-in screen drag buttons or use the menu's Drag to
+      rearrange and Reset order.
     $options:
     - both: Drag a button, and the right-click menu
     - drag: Drag a button
@@ -1392,9 +1499,8 @@ the mod's source in LogonUITweaksResources.
   - wrap: true
     $name: Wrap buttons that don't fit
     $description: >-
-      Buttons that don't fit (Picture Password, small screens, more than half
-      the width beside the user list in portrait) move to a row above; the
-      last ones keep the bottom row.
+      Moves overflowing buttons onto a row above so the last buttons stay
+      anchored in the corner.
   - rowSpacing: -1
     $name: Space between rows (DIP)
     $description: >-
@@ -1403,10 +1509,8 @@ the mod's source in LogonUITweaksResources.
   - position: native
     $name: Position
     $description: >-
-      Windows 8 and 8.1 places Ease of Access, Network sign-in and Disconnect at
-      the bottom left and the rest at the bottom right. Split uses Left buttons
-      and Centre buttons below. Left, Centre and Right move the whole strip
-      against the full LogonUI page.
+      Places buttons at bottom right, 8.1 split corners, custom Split zones
+      (below), or aligned Left/Centre/Right.
     $options:
     - native: Windows 10 and 11 (bottom right)
     - windows81: Windows 8 and 8.1 (split left and right)
@@ -1427,10 +1531,8 @@ the mod's source in LogonUITweaksResources.
   - showOnChangePassword: true
     $name: Show on Change a password screen
     $description: >-
-      Windows hides the system-button strip while a password must be changed.
-      On shows this mod's bottom-right strip there. This changes Windows'
-      screen behavior, and Windows buttons whose own visibility is on may
-      appear too; off leaves the strip's visibility to Windows.
+      Shows this mod's bottom-right strip on Change a password screens (not
+      Windows behaviour); off leaves it hidden.
   - windows:
     - imeMode: true
       $name: IME mode indicator
@@ -1552,10 +1654,8 @@ the mod's source in LogonUITweaksResources.
       - otherwise: qualified
     $name: Lines in each account's row
     $description: >-
-      From the top, up to 16; add an item for another line. A line shows its
-      first choice, or the second when the first has nothing, such as Status
-      for an account that isn't signed in. Status follows Status style. The
-      display name always has a line.
+      Up to 16 lines per account from top down, picking each item's fallback
+      when empty; Display name always has a line.
   - lineOrder: manual
     $name: Line order
     $description: >-
@@ -1631,6 +1731,60 @@ the mod's source in LogonUITweaksResources.
     $name: Folder
   $name: Screenshots (not Windows behaviour)
 
+- styler:
+  - enabled: false
+    $name: Enable XAML styler
+    $description: >-
+      Applies custom XAML control styles and resource overrides to LogonUI's
+      visual tree. Off leaves LogonUI's XAML untouched.
+  - controlStyles:
+    - - target: ""
+        $name: Target
+        $description: >-
+          Selector (Class#Name, [index], [Prop=Val], >, > * >, :root >,
+          @Group, commas, // comments). See readme.
+      - styles: [""]
+        $name: Styles
+        $description: >-
+          Property=Value, Prop:=<Xaml/>,
+          RowDefinitions:=<RowDefinitionCollection>..., Prop:= (clear), or
+          Prop@State=Val.
+    $name: Control styles
+  - styleConstants: [""]
+    $name: Style constants
+    $description: >-
+      Constants written as Name=Value (referenced as $Name in Styles and Resource
+      variables), e.g. accent=#FF0078D7.
+  - resourceVariables: [""]
+    $name: Resource variables
+    $description: >-
+      Overrides Application.Resources (Key=Val, Key:=<Xaml/>, Key:= remove) or
+      ThemeDictionaries via Key@Dark / Key@Light.
+  - dumpVisualTree: false
+    $name: Dump LogonUI XAML tree to the log file
+    $description: >-
+      Logs LogonUI class names, #Names, child indices and VisualStateGroups
+      once per page (requires logging enabled).
+  - applyToLockApp: false
+    $name: Also apply LogonUI styler rules to LockApp.exe
+    $description: >-
+      Applies styler.controlStyles, styleConstants, and resourceVariables inside
+      LockApp.exe in addition to LogonUI.exe.
+  - lockAppControlStyles:
+    - - target: ""
+        $name: Target
+        $description: Selector inside LockApp.MainPage visual tree (e.g. TextBlock#Time).
+      - styles: [""]
+        $name: Styles
+        $description: Property/XAML/@VisualState setters as in Control styles.
+    $name: LockApp.exe control styles
+  - lockAppDumpVisualTree: false
+    $name: Dump LockApp.exe XAML tree to the log file
+    $description: >-
+      Logs LockApp.MainPage element class names, #Names, indices and
+      VisualStateGroups once per lock session.
+  $name: XAML styler (not Windows behaviour)
+
 - diagnostics:
   - windhawkLogging: false
     $name: Log to Windhawk
@@ -1665,106 +1819,6 @@ the mod's source in LogonUITweaksResources.
     - coredispatcher: Windows.UI.Core.CoreDispatcher
     - legacy-message-window: A message window
   $name: Diagnostics
-- statusScreen:
-  - view: windows
-    $name: Status screen style
-    $description: >-
-      Whether status screens (such as "Preparing Windows" or "Shutting down")
-      show only a solid colour or keep the wallpaper and account picture.
-    $options:
-    - windows: Same as Windows
-    - fullScreen: Always full-screen colour (Windows 8 and 8.1)
-    - credentialPage: Always wallpaper and account picture (even from desktop)
-  - background: windows
-    $name: Full-screen status background colour
-    $description: >-
-      Background colour behind full-screen status messages and transitions
-      (Windows' High Contrast colour is always kept when active).
-    $options:
-    - windows: Same as Windows
-    - windows81: Windows 8.1 (Start background colour)
-    - windows10: Windows 10 (dark accent colour)
-    - windows11: Windows 11 (black)
-    - accent: Accent colour (not Windows behaviour)
-    - custom: Custom colour (not Windows behaviour)
-  - customColor: '#0078D7'
-    $name: Custom background colour
-    $description: Hex #RRGGBB colour used when Custom colour is chosen above.
-  - spinnerLayout: windows
-    $name: Status spinner position
-    $options:
-    - windows: Above text (Windows 10 and 11)
-    - beside: Beside text (Windows 8 and 8.1)
-  - spinnerStyle: windows
-    $name: Status spinner style
-    $description: >-
-      Restores Windows 10's dotted ProgressRing on builds that added a solid
-      ring template (such as Windows 11 26H2).
-    $options:
-    - windows: Same as Windows
-    - windows10: Windows 10 (dotted ring)
-  - sharpCorners: false
-    $name: Windows 10 sharp corners
-    $description: >-
-      Removes rounded corners on sign-in fields, buttons and panels while keeping
-      circular account pictures intact (not Windows 11 default).
-  $name: Status screens & sign-in style
-- styler:
-  - enabled: false
-    $name: Enable XAML styler
-    $description: >-
-      Applies custom XAML control styles and resource overrides to LogonUI's
-      visual tree. Off leaves LogonUI's XAML untouched.
-  - controlStyles:
-    - - target: ""
-        $name: Target
-        $description: >-
-          Selector such as Grid#LogonBackgroundBackdrop, Button#PowerOptions, or
-          Parent > * > TextBlock[Text=Sign in]. Supports #Name, [index],
-          [Property=Value], >, > * >, :root >, @VisualStateGroup, commas, and //
-          comments.
-      - styles: [""]
-        $name: Styles
-        $description: >-
-          Rules such as CornerRadius=0, Opacity=0.8, Visibility=Collapsed,
-          Background:=<SolidColorBrush Color="#80000000"/>, Background:=
-          (clear), or Background@PointerOver=#40FFFFFF.
-    $name: Control styles
-  - styleConstants: [""]
-    $name: Style constants
-    $description: >-
-      Constants written as Name=Value (referenced as $Name in Styles and Resource
-      variables), e.g. accent=#FF0078D7.
-  - resourceVariables: [""]
-    $name: Resource variables
-    $description: >-
-      Overrides Application.Resources entries as Key=Value, Key:=<Xaml/>,
-      Key:= (remove), or Key@Dark=Value / Key@Light=Value for ThemeDictionaries.
-  - dumpVisualTree: false
-    $name: Dump LogonUI XAML tree to the log file
-    $description: >-
-      Logs element class names, #Names, child indices and VisualStateGroups
-      once per loaded LogonUI page (needs Log to Windhawk or Log to a file) so
-      you can write selectors without UWPSpy.
-  - applyToLockApp: false
-    $name: Also apply LogonUI styler rules to LockApp.exe
-    $description: >-
-      Applies styler.controlStyles, styleConstants, and resourceVariables inside
-      LockApp.exe in addition to LogonUI.exe.
-  - lockAppControlStyles:
-    - - target: ""
-        $name: Target
-        $description: Selector inside LockApp.MainPage visual tree (e.g. TextBlock#Time).
-      - styles: [""]
-        $name: Styles
-        $description: Property/XAML/@VisualState setters as in Control styles.
-    $name: LockApp.exe control styles
-  - lockAppDumpVisualTree: false
-    $name: Dump LockApp.exe XAML tree to the log file
-    $description: >-
-      Logs LockApp.MainPage element class names, #Names, indices and
-      VisualStateGroups once per lock session.
-  $name: XAML styler (not Windows behaviour)
 */
 // ==/WindhawkModSettings==
 
@@ -34818,6 +34872,27 @@ inline bool LoadSnapshot(SnapshotRecord* outRecord) {
     return ReadSnapshotFile(dir.c_str(), outRecord);
 }
 
+inline ULONG QueryLockScreenChangeStamp() {
+    static constexpr ULONGLONG kWnfLockScreenActive = 0x0D83063EA3BC5835ULL;
+    using NtQueryWnf_t = LONG(NTAPI*)(const ULONGLONG*, const void*,
+                                      const void*, ULONG*, void*, ULONG*);
+    static const auto queryWnf = []() -> NtQueryWnf_t {
+        const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        return reinterpret_cast<NtQueryWnf_t>(
+            ntdll ? GetProcAddress(ntdll, "NtQueryWnfStateData") : nullptr);
+    }();
+    if (!queryWnf) {
+        return 0;
+    }
+    ULONG stamp = 0;
+    DWORD value = 0;
+    ULONG size = sizeof(value);
+    return queryWnf(&kWnfLockScreenActive, nullptr, nullptr, &stamp, &value,
+                    &size) == 0
+               ? stamp
+               : 0;
+}
+
 inline bool QueryLockScreenActiveWnf() {
     static constexpr ULONGLONG kWnfLockScreenActive = 0x0D83063EA3BC5835ULL;
     using NtQueryWnf_t = LONG(NTAPI*)(const ULONGLONG*, const void*,
@@ -34849,6 +34924,103 @@ namespace Animation = winrt::Windows::UI::Xaml::Media::Animation;
 using winrt::Windows::Foundation::IInspectable;
 using winrt::Windows::Foundation::IReference;
 std::atomic<bool> g_lockLayoutActive{false};
+
+// [lockscreen-video-logic begin]
+enum class VideoFolderOrder { Random, Sequential, Fixed };
+
+inline VideoFolderOrder ParseVideoFolderOrder(PCWSTR value) {
+    if (value) {
+        if (_wcsicmp(value, L"sequential") == 0) {
+            return VideoFolderOrder::Sequential;
+        }
+        if (_wcsicmp(value, L"fixed") == 0) {
+            return VideoFolderOrder::Fixed;
+        }
+    }
+    return VideoFolderOrder::Random;
+}
+
+inline bool EqualsExtAsciiIgnoreCase(std::wstring_view a, const wchar_t* b) {
+    const size_t len = wcslen(b);
+    if (a.size() != len) {
+        return false;
+    }
+    for (size_t i = 0; i < len; ++i) {
+        wchar_t ca = a[i];
+        wchar_t cb = b[i];
+        if (ca >= L'A' && ca <= L'Z') ca = static_cast<wchar_t>(ca - L'A' + L'a');
+        if (cb >= L'A' && cb <= L'Z') cb = static_cast<wchar_t>(cb - L'A' + L'a');
+        if (ca != cb) {
+            return false;
+        }
+    }
+    return true;
+}
+
+inline bool IsSupportedLiveWallpaperExtension(std::wstring_view path) {
+    const size_t slash = path.find_last_of(L"\\/");
+    const size_t dot = path.rfind(L'.');
+    if (dot == std::wstring_view::npos ||
+        (slash != std::wstring_view::npos && dot < slash)) {
+        return false;
+    }
+    const std::wstring_view ext = path.substr(dot);
+    for (const wchar_t* allowed : {L".mp4", L".m4v", L".mov", L".wmv",
+                                   L".avi", L".mkv", L".webm", L".gif"}) {
+        if (EqualsExtAsciiIgnoreCase(ext, allowed)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline bool IsGifExtension(std::wstring_view path) {
+    const size_t slash = path.find_last_of(L"\\/");
+    const size_t dot = path.rfind(L'.');
+    if (dot == std::wstring_view::npos ||
+        (slash != std::wstring_view::npos && dot < slash)) {
+        return false;
+    }
+    return EqualsExtAsciiIgnoreCase(path.substr(dot), L".gif");
+}
+
+inline std::wstring SelectMediaFromList(
+    const std::vector<std::wstring>& sortedPaths,
+    VideoFolderOrder order,
+    uint64_t seed) {
+    if (sortedPaths.empty()) {
+        return {};
+    }
+    const size_t count = sortedPaths.size();
+    if (order == VideoFolderOrder::Fixed || count == 1) {
+        return sortedPaths[0];
+    }
+    if (order == VideoFolderOrder::Sequential) {
+        return sortedPaths[static_cast<size_t>(seed % count)];
+    }
+    uint64_t x = seed + 0x9E3779B97F4A7C15ULL;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+    x ^= x >> 31;
+    return sortedPaths[static_cast<size_t>(x % count)];
+}
+
+inline void ApplyNativePaddedHeightFallback(
+    UINT frameW,
+    UINT frameH,
+    UINT nativeW,
+    UINT nativeH,
+    bool hasAperture,
+    UINT* cropBottomOut) {
+    if (!cropBottomOut || hasAperture || nativeW != frameW ||
+        nativeH == 0 || nativeH >= frameH) {
+        return;
+    }
+    if (*cropBottomOut > nativeH) {
+        *cropBottomOut = nativeH;
+    }
+}
+// [lockscreen-video-logic end]
 
 // [lockscreen-xaml begin]
 // LogonUX.RequestCredentialUserControl holds the picture, the password panel,
@@ -36676,32 +36848,594 @@ void DecoderFails(const wchar_t* what, HRESULT hr) {
     ReleaseSRWLockExclusive(&g_decoder.lock);
 }
 
-// The decoder's thread: opens the file, then keeps the ring full. A file
-// that opens but has no frame Windows can decode fails here.
+bool AnyFrameTargetUndrawn() {
+    AcquireSRWLockShared(&g_framesLock);
+    const bool undrawn = std::any_of(
+        g_frameTargets.begin(), g_frameTargets.end(),
+        [](const auto& t) {
+            return t && t->interop && !t->drawn.load(std::memory_order_acquire);
+        });
+    ReleaseSRWLockShared(&g_framesLock);
+    return undrawn;
+}
+
+bool AllocateDecoderFrames(Decoder& d,
+                           ID3D11Device* device,
+                           UINT width,
+                           UINT height,
+                           size_t minFrames,
+                           size_t maxFrames) {
+    if (!device || !width || !height) {
+        return false;
+    }
+    const size_t bytes = static_cast<size_t>(width) * height * 4;
+    const size_t count =
+        std::clamp<size_t>(kDecodeAheadBytes / std::max<size_t>(bytes, 1),
+                           minFrames, maxFrames);
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    std::vector<DecodedFrame> frames(count);
+    HRESULT hr = S_OK;
+    for (auto& frame : frames) {
+        if (SUCCEEDED(hr)) {
+            hr = device->CreateTexture2D(&desc, nullptr, frame.texture.put());
+        }
+    }
+    if (FAILED(hr)) {
+        return false;
+    }
+    AcquireSRWLockExclusive(&d.lock);
+    d.frames = std::move(frames);
+    d.head = 0;
+    d.count = 0;
+    d.width = width;
+    d.height = height;
+    ReleaseSRWLockExclusive(&d.lock);
+    return true;
+}
+
+UINT ReadGifMetaUint16(IWICMetadataQueryReader* q, PCWSTR name, UINT fallback) {
+    UINT val = fallback;
+    if (!q) {
+        return val;
+    }
+    PROPVARIANT pv{};
+    if (SUCCEEDED(q->GetMetadataByName(name, &pv))) {
+        if (pv.vt == VT_UI2) {
+            val = pv.uiVal;
+        } else if (pv.vt == VT_UI1) {
+            val = pv.bVal;
+        }
+    }
+    PropVariantClear(&pv);
+    return val;
+}
+
+bool DecodeGifLoop(Decoder& d, ID3D11Device* device) {
+    // CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA
+    constexpr GUID kClsidWicFactory = {
+        0xcacaf262, 0x9370, 0x4615,
+        {0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a}};
+    constexpr GUID kWicPbgra = {
+        0x6fddc324, 0x4e03, 0x4bfe,
+        {0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x10}};
+
+    winrt::com_ptr<IWICImagingFactory> factory;
+    winrt::com_ptr<IWICBitmapDecoder> decoder;
+    HRESULT hr = CoCreateInstance(kClsidWicFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                  __uuidof(IWICImagingFactory),
+                                  factory.put_void());
+    if (SUCCEEDED(hr)) {
+        hr = factory->CreateDecoderFromFilename(
+            d.path.c_str(), nullptr, GENERIC_READ,
+            WICDecodeMetadataCacheOnDemand, decoder.put());
+    }
+    UINT frameCount = 0;
+    if (SUCCEEDED(hr)) {
+        hr = decoder->GetFrameCount(&frameCount);
+    }
+    if (FAILED(hr) || frameCount == 0) {
+        DecoderFails(L"couldn't open the GIF", hr);
+        return false;
+    }
+
+    UINT lw = 0;
+    UINT lh = 0;
+    {
+        winrt::com_ptr<IWICMetadataQueryReader> meta;
+        if (SUCCEEDED(decoder->GetMetadataQueryReader(meta.put())) && meta) {
+            lw = ReadGifMetaUint16(meta.get(), L"/logscrdesc/Width", 0);
+            lh = ReadGifMetaUint16(meta.get(), L"/logscrdesc/Height", 0);
+        }
+    }
+    if (!lw || !lh) {
+        winrt::com_ptr<IWICBitmapFrameDecode> f0;
+        if (SUCCEEDED(decoder->GetFrame(0, f0.put())) && f0) {
+            f0->GetSize(&lw, &lh);
+        }
+    }
+    if (!lw || !lh || lw > 3840u || lh > 2160u ||
+        static_cast<uint64_t>(lw) * lh > 3840ull * 2160ull) {
+        DecoderFails(L"GIF size is invalid or too large", E_INVALIDARG);
+        return false;
+    }
+    if (!AllocateDecoderFrames(d, device, lw, lh,
+                               frameCount <= 1 ? 1 : 4,
+                               frameCount <= 1 ? 1 : 8)) {
+        DecoderFails(L"no room for GIF frames", E_OUTOFMEMORY);
+        return false;
+    }
+    d.duration = 0;
+
+    std::vector<uint32_t> canvas(static_cast<size_t>(lw) * lh, 0xFF000000u);
+    std::vector<uint32_t> prev;
+    std::vector<uint32_t> framePx;
+    int64_t timeline = 0;
+    UINT idx = 0;
+    bool readyLogged = false;
+
+    while (!d.stop) {
+        AcquireSRWLockExclusive(&d.lock);
+        while (!d.stop && d.count == d.frames.size()) {
+            SleepConditionVariableSRW(&d.changed, &d.lock, INFINITE, 0);
+        }
+        const bool stop = d.stop;
+        const size_t slot =
+            (d.head + d.count) % std::max<size_t>(d.frames.size(), 1);
+        ReleaseSRWLockExclusive(&d.lock);
+        if (stop) {
+            break;
+        }
+
+        winrt::com_ptr<IWICBitmapFrameDecode> fr;
+        if (FAILED(decoder->GetFrame(idx, fr.put())) || !fr) {
+            DecoderFails(L"couldn't decode GIF frame", E_FAIL);
+            return false;
+        }
+        winrt::com_ptr<IWICMetadataQueryReader> q;
+        fr->GetMetadataQueryReader(q.put());
+        const UINT left = ReadGifMetaUint16(q.get(), L"/imgdesc/Left", 0);
+        const UINT top = ReadGifMetaUint16(q.get(), L"/imgdesc/Top", 0);
+        const UINT delay = ReadGifMetaUint16(q.get(), L"/grctlext/Delay", 10);
+        const UINT disp = ReadGifMetaUint16(q.get(), L"/grctlext/Disposal", 0);
+
+        UINT fw = 0;
+        UINT fh = 0;
+        winrt::com_ptr<IWICFormatConverter> conv;
+        if (FAILED(factory->CreateFormatConverter(conv.put())) ||
+            FAILED(conv->Initialize(fr.get(), kWicPbgra,
+                                    WICBitmapDitherTypeNone, nullptr, 0.0,
+                                    WICBitmapPaletteTypeCustom)) ||
+            FAILED(conv->GetSize(&fw, &fh)) || !fw || !fh || fw > lw ||
+            fh > lh) {
+            DecoderFails(L"couldn't convert GIF frame", E_FAIL);
+            return false;
+        }
+        framePx.resize(static_cast<size_t>(fw) * fh);
+        if (FAILED(conv->CopyPixels(
+                nullptr, fw * 4, static_cast<UINT>(framePx.size() * 4),
+                reinterpret_cast<BYTE*>(framePx.data())))) {
+            DecoderFails(L"couldn't copy GIF frame pixels", E_FAIL);
+            return false;
+        }
+
+        if (disp == 3) {
+            prev = canvas;
+        }
+        for (UINT y = 0; y < fh && top + y < lh; ++y) {
+            for (UINT x = 0; x < fw && left + x < lw; ++x) {
+                const uint32_t src = framePx[static_cast<size_t>(y) * fw + x];
+                const uint32_t a = src >> 24;
+                if (a == 0) {
+                    continue;
+                }
+                uint32_t& dst =
+                    canvas[static_cast<size_t>(top + y) * lw + (left + x)];
+                if (a == 255) {
+                    dst = src;
+                } else {
+                    const uint32_t inv = 255 - a;
+                    const uint32_t r = std::min<uint32_t>(
+                        255, ((src >> 16) & 0xFF) +
+                                 (((dst >> 16) & 0xFF) * inv + 127) / 255);
+                    const uint32_t g = std::min<uint32_t>(
+                        255, ((src >> 8) & 0xFF) +
+                                 (((dst >> 8) & 0xFF) * inv + 127) / 255);
+                    const uint32_t b = std::min<uint32_t>(
+                        255, (src & 0xFF) + ((dst & 0xFF) * inv + 127) / 255);
+                    dst = 0xFF000000u | (r << 16) | (g << 8) | b;
+                }
+            }
+        }
+
+        auto& target = d.frames[slot];
+        g_frameContext->UpdateSubresource(target.texture.get(), 0, nullptr,
+                                          canvas.data(), lw * 4, 0);
+        target.time = timeline;
+        const UINT effectiveDelayCs = delay <= 1 ? 10 : delay;
+        timeline += static_cast<int64_t>(effectiveDelayCs) * 100'000LL;
+
+        if (!readyLogged) {
+            readyLogged = true;
+            d.ready.store(true, std::memory_order_release);
+            ModLog(L"Live wallpaper: GIF %ux%u (%u frame%s)", d.width, d.height,
+                   frameCount, frameCount == 1 ? L"" : L"s");
+        }
+        AcquireSRWLockExclusive(&d.lock);
+        ++d.count;
+        WakeAllConditionVariable(&d.changed);
+        ReleaseSRWLockExclusive(&d.lock);
+
+        if (frameCount <= 1) {
+            while (!d.stop) {
+                Sleep(250);
+                AcquireSRWLockShared(&d.lock);
+                const bool empty = d.count == 0;
+                ReleaseSRWLockShared(&d.lock);
+                if (empty && AnyFrameTargetUndrawn()) {
+                    break;
+                }
+            }
+            continue;
+        }
+
+        if (disp == 2) {
+            for (UINT y = 0; y < fh && top + y < lh; ++y) {
+                for (UINT x = 0; x < fw && left + x < lw; ++x) {
+                    canvas[static_cast<size_t>(top + y) * lw + (left + x)] =
+                        0xFF000000u;
+                }
+            }
+        } else if (disp == 3 && !prev.empty()) {
+            canvas = prev;
+        }
+        if (++idx >= frameCount) {
+            idx = 0;
+            std::fill(canvas.begin(), canvas.end(), 0xFF000000u);
+        }
+    }
+    return true;
+}
+
+struct MfApi {
+    decltype(&MFCreateDXGIDeviceManager) createManager = nullptr;
+    decltype(&MFCreateAttributes) createAttributes = nullptr;
+    decltype(&MFCreateMediaType) createType = nullptr;
+    decltype(&MFCreateSourceReaderFromURL) createReader = nullptr;
+};
+
+bool DecodeMfVideo(Decoder& d,
+                   ID3D11Device* device,
+                   const MfApi& mf,
+                   bool useHardware,
+                   HRESULT* hrOut,
+                   const wchar_t** failWhatOut,
+                   bool* producedFrameOut) {
+    *producedFrameOut = false;
+    *failWhatOut = L"couldn't open the video file";
+    winrt::com_ptr<IMFDXGIDeviceManager> manager;
+    winrt::com_ptr<IMFAttributes> attributes;
+    winrt::com_ptr<IMFSourceReader> reader;
+    UINT token = 0;
+    HRESULT hr = S_OK;
+    if (useHardware) {
+        hr = device ? mf.createManager(&token, manager.put()) : E_FAIL;
+        if (SUCCEEDED(hr)) {
+            hr = manager->ResetDevice(device, token);
+        }
+        if (SUCCEEDED(hr)) {
+            hr = mf.createAttributes(attributes.put(), 3);
+        }
+        if (SUCCEEDED(hr)) {
+            attributes->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, manager.get());
+            attributes->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
+                                  TRUE);
+            attributes->SetUINT32(
+                MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE);
+        }
+    } else {
+        hr = mf.createAttributes(attributes.put(), 1);
+        if (SUCCEEDED(hr)) {
+            attributes->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
+                                  TRUE);
+        }
+    }
+    if (SUCCEEDED(hr)) {
+        hr = mf.createReader(d.path.c_str(), attributes.get(), reader.put());
+    }
+    const DWORD stream =
+        static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
+    if (SUCCEEDED(hr)) {
+        reader->SetStreamSelection(
+            static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
+        hr = reader->SetStreamSelection(stream, TRUE);
+    }
+    winrt::com_ptr<IMFMediaType> type;
+    if (SUCCEEDED(hr)) {
+        hr = mf.createType(type.put());
+    }
+    if (SUCCEEDED(hr)) {
+        type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+        type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_ARGB32);
+        hr = reader->SetCurrentMediaType(stream, nullptr, type.get());
+        if (FAILED(hr)) {
+            type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+            hr = reader->SetCurrentMediaType(stream, nullptr, type.get());
+        }
+        if (FAILED(hr)) {
+            *failWhatOut = L"no video Windows can decode in that file";
+        }
+    }
+    winrt::com_ptr<IMFMediaType> current;
+    UINT64 packedSize = 0;
+    if (SUCCEEDED(hr)) {
+        hr = reader->GetCurrentMediaType(stream, current.put());
+    }
+    if (SUCCEEDED(hr)) {
+        hr = current->GetUINT64(MF_MT_FRAME_SIZE, &packedSize);
+    }
+    const UINT frameW = static_cast<UINT>(packedSize >> 32);
+    const UINT frameH = static_cast<UINT>(packedSize & 0xffffffffu);
+    // The shown part: decoders pad (1080 rows come as 1088).
+    D3D11_BOX crop{0, 0, 0, frameW, frameH, 1};
+    int64_t frameTime = 333333;  // 30 frames a second, unless it says
+    INT32 defaultStride = static_cast<INT32>(frameW * 4);
+    if (SUCCEEDED(hr)) {
+        bool hasAperture = false;
+        MFVideoArea area{};
+        if (SUCCEEDED(current->GetBlob(MF_MT_MINIMUM_DISPLAY_APERTURE,
+                                       reinterpret_cast<UINT8*>(&area),
+                                       sizeof(area), nullptr)) &&
+            area.Area.cx > 0 && area.Area.cy > 0) {
+            hasAperture = true;
+            crop.left =
+                static_cast<UINT>(std::max<SHORT>(area.OffsetX.value, 0));
+            crop.top =
+                static_cast<UINT>(std::max<SHORT>(area.OffsetY.value, 0));
+            crop.right = std::min<UINT>(
+                crop.right, crop.left + static_cast<UINT>(area.Area.cx));
+            crop.bottom = std::min<UINT>(
+                crop.bottom, crop.top + static_cast<UINT>(area.Area.cy));
+        }
+        if (!hasAperture) {
+            winrt::com_ptr<IMFMediaType> nativeType;
+            UINT64 natPacked = 0;
+            if (SUCCEEDED(reader->GetNativeMediaType(stream, 0,
+                                                     nativeType.put())) &&
+                SUCCEEDED(nativeType->GetUINT64(MF_MT_FRAME_SIZE, &natPacked))) {
+                ApplyNativePaddedHeightFallback(
+                    frameW, frameH, static_cast<UINT>(natPacked >> 32),
+                    static_cast<UINT>(natPacked & 0xffffffffu), false,
+                    &crop.bottom);
+            }
+        }
+        UINT32 strideVal = 0;
+        if (SUCCEEDED(current->GetUINT32(MF_MT_DEFAULT_STRIDE, &strideVal)) &&
+            strideVal != 0) {
+            defaultStride = static_cast<INT32>(strideVal);
+        }
+        UINT64 rate = 0;
+        if (SUCCEEDED(current->GetUINT64(MF_MT_FRAME_RATE, &rate)) &&
+            (rate >> 32) && (rate & 0xffffffffu)) {
+            frameTime = static_cast<int64_t>(
+                10'000'000.0 * static_cast<double>(rate & 0xffffffffu) /
+                static_cast<double>(rate >> 32));
+        }
+        PROPVARIANT value{};
+        if (SUCCEEDED(reader->GetPresentationAttribute(
+                static_cast<DWORD>(MF_SOURCE_READER_MEDIASOURCE),
+                MF_PD_DURATION, &value)) &&
+            value.vt == VT_UI8) {
+            d.duration = static_cast<int64_t>(value.uhVal.QuadPart);
+        }
+        const UINT visW = crop.right > crop.left ? crop.right - crop.left : 0;
+        const UINT visH = crop.bottom > crop.top ? crop.bottom - crop.top : 0;
+        if (!visW || !visH) {
+            hr = E_UNEXPECTED;
+            *failWhatOut = L"the video has no size";
+        } else if (!AllocateDecoderFrames(d, device, visW, visH, 4, 8)) {
+            hr = E_OUTOFMEMORY;
+            *failWhatOut = L"no room for the decoded frames";
+        }
+    }
+    if (FAILED(hr)) {
+        *hrOut = hr;
+        return false;
+    }
+
+    std::vector<uint8_t> flipScratch;
+    // Decoding, until the mod unloads. Each loop begins where the last
+    // frame of the one before ends, whatever time the file gives its first
+    // frame (the user's 30 fps test starts at about 67 ms, as files with
+    // B-frames do): no empty stretch at the seam.
+    int64_t loopStart = 0;    // added to the file's times
+    int64_t timelineEnd = 0;  // where the last frame decoded ends
+    bool looped = false;      // the next frame is the file's first again
+    int emptyLoops = 0;       // back at the start without a frame between
+    while (SUCCEEDED(hr)) {
+        AcquireSRWLockExclusive(&d.lock);
+        while (!d.stop && d.count == d.frames.size()) {
+            SleepConditionVariableSRW(&d.changed, &d.lock, INFINITE, 0);
+        }
+        const bool stop = d.stop;
+        const size_t slot =
+            (d.head + d.count) % std::max<size_t>(d.frames.size(), 1);
+        ReleaseSRWLockExclusive(&d.lock);
+        if (stop) {
+            break;
+        }
+        DWORD actual = 0;
+        DWORD flags = 0;
+        LONGLONG time = 0;
+        winrt::com_ptr<IMFSample> sample;
+        hr = reader->ReadSample(stream, 0, &actual, &flags, &time,
+                                sample.put());
+        if (FAILED(hr) || (flags & MF_SOURCE_READERF_ERROR)) {
+            *failWhatOut = L"decoding failed";
+            hr = FAILED(hr) ? hr : E_FAIL;
+            break;
+        }
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
+            // Back to the start while the ring still shows frames.
+            if (++emptyLoops > 3) {
+                *failWhatOut = L"the video has no frames to loop";
+                hr = E_FAIL;
+                break;
+            }
+            looped = true;
+            PROPVARIANT start{};
+            start.vt = VT_I8;
+            start.hVal.QuadPart = 0;
+            constexpr GUID kHundredNanoseconds{};  // GUID_NULL
+            hr = reader->SetCurrentPosition(kHundredNanoseconds, start);
+            if (FAILED(hr)) {
+                *failWhatOut = L"couldn't go back to the start";
+            }
+            continue;
+        }
+        if (!sample) {
+            continue;  // a gap in the stream
+        }
+        emptyLoops = 0;
+        LONGLONG length = 0;
+        if (FAILED(sample->GetSampleDuration(&length)) || length <= 0) {
+            length = frameTime;
+        }
+        winrt::com_ptr<IMFMediaBuffer> buffer;
+        winrt::com_ptr<IMFDXGIBuffer> gpu;
+        winrt::com_ptr<ID3D11Texture2D> decoded;
+        UINT index = 0;
+        auto& target = d.frames[slot];
+        if (SUCCEEDED(sample->GetBufferByIndex(0, buffer.put())) &&
+            SUCCEEDED(buffer->QueryInterface(kDxgiBuffer, gpu.put_void())) &&
+            SUCCEEDED(gpu->GetResource(kTexture2D, decoded.put_void())) &&
+            SUCCEEDED(gpu->GetSubresourceIndex(&index))) {
+            g_frameContext->CopySubresourceRegion(target.texture.get(), 0, 0, 0,
+                                                  0, decoded.get(), index,
+                                                  &crop);
+        } else if (buffer) {
+            // Decoded in memory (no GPU decoder or SW retry): rows into texture.
+            winrt::com_ptr<IMF2DBuffer> rows;
+            BYTE* bits = nullptr;
+            LONG pitch = 0;
+            if (SUCCEEDED(buffer->QueryInterface(k2DBuffer, rows.put_void())) &&
+                SUCCEEDED(rows->Lock2D(&bits, &pitch))) {
+                g_frameContext->UpdateSubresource(
+                    target.texture.get(), 0, nullptr,
+                    bits + static_cast<ptrdiff_t>(crop.top) * pitch +
+                        crop.left * 4,
+                    static_cast<UINT>(pitch), 0);
+                rows->Unlock2D();
+            } else {
+                DWORD maxLen = 0;
+                DWORD curLen = 0;
+                if (SUCCEEDED(buffer->Lock(&bits, &maxLen, &curLen)) && bits) {
+                    const INT32 s = defaultStride != 0
+                                        ? defaultStride
+                                        : static_cast<INT32>(frameW * 4);
+                    const UINT absPitch = static_cast<UINT>(s < 0 ? -s : s);
+                    if (absPitch >= crop.right * 4 &&
+                        static_cast<size_t>(absPitch) * frameH <= curLen) {
+                        if (s > 0) {
+                            g_frameContext->UpdateSubresource(
+                                target.texture.get(), 0, nullptr,
+                                bits +
+                                    static_cast<ptrdiff_t>(crop.top) * s +
+                                    crop.left * 4,
+                                absPitch, 0);
+                        } else {
+                            flipScratch.resize(static_cast<size_t>(d.width) *
+                                               d.height * 4);
+                            for (UINT y = 0; y < d.height; ++y) {
+                                const UINT srcRow = frameH - 1 - (crop.top + y);
+                                memcpy(flipScratch.data() +
+                                           static_cast<size_t>(y) * d.width * 4,
+                                       bits +
+                                           static_cast<size_t>(srcRow) *
+                                               absPitch +
+                                           crop.left * 4,
+                                       static_cast<size_t>(d.width) * 4);
+                            }
+                            g_frameContext->UpdateSubresource(
+                                target.texture.get(), 0, nullptr,
+                                flipScratch.data(), d.width * 4, 0);
+                        }
+                    } else {
+                        buffer->Unlock();
+                        continue;
+                    }
+                    buffer->Unlock();
+                } else {
+                    continue;
+                }
+            }
+        } else {
+            continue;
+        }
+        if (looped) {
+            looped = false;
+            loopStart = timelineEnd - time;
+        }
+        target.time = loopStart + time;
+        timelineEnd = target.time + length;
+        if (!*producedFrameOut) {
+            *producedFrameOut = true;
+            d.ready.store(true, std::memory_order_release);
+            ModLog(L"Live wallpaper: %ux%u, %.1f s, %s decoder active", d.width,
+                   d.height, static_cast<double>(d.duration) / 1e7,
+                   useHardware ? L"hardware" : L"software");
+        }
+        AcquireSRWLockExclusive(&d.lock);
+        ++d.count;
+        WakeAllConditionVariable(&d.changed);
+        ReleaseSRWLockExclusive(&d.lock);
+    }
+    *hrOut = hr;
+    return SUCCEEDED(hr);
+}
+
+// The decoder's thread: opens the file, then keeps the ring full.
 DWORD WINAPI DecodeThread(void*) {
     auto& d = g_decoder;
     winrt::init_apartment(winrt::apartment_type::multi_threaded);
+    AcquireSRWLockExclusive(&g_framesLock);
+    winrt::com_ptr<ID3D11Device> device;
+    device.copy_from(FrameDevice());
+    ReleaseSRWLockExclusive(&g_framesLock);
+    if (!device) {
+        DecoderFails(L"no Direct3D device", E_FAIL);
+        return 0;
+    }
+    if (IsGifExtension(d.path)) {
+        DecodeGifLoop(d, device.get());
+        return 0;
+    }
+
     const HMODULE mfplat = SystemModule(L"mfplat.dll");
     const HMODULE mfreadwrite = SystemModule(L"mfreadwrite.dll");
+    MfApi mf;
     const auto startup = reinterpret_cast<decltype(&MFStartup)>(
         mfplat ? GetProcAddress(mfplat, "MFStartup") : nullptr);
     const auto shutdown = reinterpret_cast<decltype(&MFShutdown)>(
         mfplat ? GetProcAddress(mfplat, "MFShutdown") : nullptr);
-    const auto createManager =
-        reinterpret_cast<decltype(&MFCreateDXGIDeviceManager)>(
-            mfplat ? GetProcAddress(mfplat, "MFCreateDXGIDeviceManager")
-                   : nullptr);
-    const auto createAttributes = reinterpret_cast<decltype(&MFCreateAttributes)>(
+    mf.createManager = reinterpret_cast<decltype(&MFCreateDXGIDeviceManager)>(
+        mfplat ? GetProcAddress(mfplat, "MFCreateDXGIDeviceManager") : nullptr);
+    mf.createAttributes = reinterpret_cast<decltype(&MFCreateAttributes)>(
         mfplat ? GetProcAddress(mfplat, "MFCreateAttributes") : nullptr);
-    const auto createType = reinterpret_cast<decltype(&MFCreateMediaType)>(
+    mf.createType = reinterpret_cast<decltype(&MFCreateMediaType)>(
         mfplat ? GetProcAddress(mfplat, "MFCreateMediaType") : nullptr);
-    const auto createReader =
-        reinterpret_cast<decltype(&MFCreateSourceReaderFromURL)>(
-            mfreadwrite
-                ? GetProcAddress(mfreadwrite, "MFCreateSourceReaderFromURL")
-                : nullptr);
-    if (!startup || !shutdown || !createManager || !createAttributes ||
-        !createType || !createReader) {
+    mf.createReader = reinterpret_cast<decltype(&MFCreateSourceReaderFromURL)>(
+        mfreadwrite ? GetProcAddress(mfreadwrite, "MFCreateSourceReaderFromURL")
+                    : nullptr);
+    if (!startup || !shutdown || !mf.createManager || !mf.createAttributes ||
+        !mf.createType || !mf.createReader) {
         DecoderFails(L"Media Foundation isn't there", E_NOINTERFACE);
         return 0;
     }
@@ -36711,237 +37445,25 @@ DWORD WINAPI DecodeThread(void*) {
         return 0;
     }
     {
-        AcquireSRWLockExclusive(&g_framesLock);
-        winrt::com_ptr<ID3D11Device> device;
-        device.copy_from(FrameDevice());
-        ReleaseSRWLockExclusive(&g_framesLock);
-        winrt::com_ptr<IMFDXGIDeviceManager> manager;
-        winrt::com_ptr<IMFAttributes> attributes;
-        winrt::com_ptr<IMFSourceReader> reader;
-        UINT token = 0;
-        hr = device ? createManager(&token, manager.put()) : E_FAIL;
-        if (SUCCEEDED(hr)) {
-            hr = manager->ResetDevice(device.get(), token);
-        }
-        if (SUCCEEDED(hr)) {
-            hr = createAttributes(attributes.put(), 3);
-        }
-        if (SUCCEEDED(hr)) {
-            attributes->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, manager.get());
-            attributes->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
-            // Its own conversion to BGRA, on the GPU with the device above.
-            attributes->SetUINT32(
-                MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE);
-            hr = createReader(d.path.c_str(), attributes.get(), reader.put());
-        }
-        if (FAILED(hr)) {
-            DecoderFails(L"couldn't open the video file", hr);
-        }
-        const DWORD stream = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
-        if (SUCCEEDED(hr)) {
-            reader->SetStreamSelection(
-                static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
-            hr = reader->SetStreamSelection(stream, TRUE);
-        }
-        winrt::com_ptr<IMFMediaType> type;
-        if (SUCCEEDED(hr)) {
-            hr = createType(type.put());
-        }
-        if (SUCCEEDED(hr)) {
-            type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-            type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_ARGB32);
-            hr = reader->SetCurrentMediaType(stream, nullptr, type.get());
-            if (FAILED(hr)) {
-                type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
-                hr = reader->SetCurrentMediaType(stream, nullptr, type.get());
-            }
-            if (FAILED(hr)) {
-                DecoderFails(L"no video Windows can decode in that file", hr);
-            }
-        }
-        winrt::com_ptr<IMFMediaType> current;
-        UINT64 packedSize = 0;
-        if (SUCCEEDED(hr)) {
-            hr = reader->GetCurrentMediaType(stream, current.put());
-        }
-        if (SUCCEEDED(hr)) {
-            hr = current->GetUINT64(MF_MT_FRAME_SIZE, &packedSize);
-        }
-        // The shown part: decoders pad (1080 rows come as 1088).
-        D3D11_BOX crop{0, 0, 0, static_cast<UINT>(packedSize >> 32),
-                       static_cast<UINT>(packedSize & 0xffffffffu), 1};
-        int64_t frameTime = 333333;  // 30 frames a second, unless it says
-        if (SUCCEEDED(hr)) {
-            MFVideoArea area{};
-            if (SUCCEEDED(current->GetBlob(MF_MT_MINIMUM_DISPLAY_APERTURE,
-                                           reinterpret_cast<UINT8*>(&area),
-                                           sizeof(area), nullptr)) &&
-                area.Area.cx > 0 && area.Area.cy > 0) {
-                crop.left = static_cast<UINT>(std::max<SHORT>(area.OffsetX.value, 0));
-                crop.top = static_cast<UINT>(std::max<SHORT>(area.OffsetY.value, 0));
-                crop.right = std::min<UINT>(crop.right,
-                                            crop.left + static_cast<UINT>(area.Area.cx));
-                crop.bottom = std::min<UINT>(crop.bottom,
-                                             crop.top + static_cast<UINT>(area.Area.cy));
-            }
-            UINT64 rate = 0;
-            if (SUCCEEDED(current->GetUINT64(MF_MT_FRAME_RATE, &rate)) &&
-                (rate >> 32) && (rate & 0xffffffffu)) {
-                frameTime = static_cast<int64_t>(
-                    10'000'000.0 * static_cast<double>(rate & 0xffffffffu) /
-                    static_cast<double>(rate >> 32));
-            }
-            PROPVARIANT value{};
-            if (SUCCEEDED(reader->GetPresentationAttribute(
-                    static_cast<DWORD>(MF_SOURCE_READER_MEDIASOURCE),
-                    MF_PD_DURATION, &value)) &&
-                value.vt == VT_UI8) {
-                d.duration = static_cast<int64_t>(value.uhVal.QuadPart);
-            }
-            d.width = crop.right - crop.left;
-            d.height = crop.bottom - crop.top;
-            if (!d.width || !d.height) {
-                hr = E_UNEXPECTED;
-                DecoderFails(L"the video has no size", hr);
-            }
-        }
-        // The ring of textures the frames are decoded ahead into.
-        if (SUCCEEDED(hr)) {
-            const size_t bytes = static_cast<size_t>(d.width) * d.height * 4;
-            const size_t count =
-                std::clamp<size_t>(kDecodeAheadBytes / std::max<size_t>(bytes, 1),
-                                   4, 8);
-            D3D11_TEXTURE2D_DESC desc{};
-            desc.Width = d.width;
-            desc.Height = d.height;
-            desc.MipLevels = 1;
-            desc.ArraySize = 1;
-            desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-            desc.SampleDesc.Count = 1;
-            desc.Usage = D3D11_USAGE_DEFAULT;
-            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-            std::vector<DecodedFrame> frames(count);
-            for (auto& frame : frames) {
-                if (SUCCEEDED(hr)) {
-                    hr = device->CreateTexture2D(&desc, nullptr,
-                                                 frame.texture.put());
-                }
-            }
-            if (FAILED(hr)) {
-                DecoderFails(L"no room for the decoded frames", hr);
-            } else {
-                AcquireSRWLockExclusive(&d.lock);
-                d.frames = std::move(frames);
-                d.head = 0;
-                d.count = 0;
-                ReleaseSRWLockExclusive(&d.lock);
-                d.ready.store(true, std::memory_order_release);
-                ModLog(L"Live wallpaper: %ux%u, %.1f s, decoded %u frames ahead",
-                       d.width, d.height, static_cast<double>(d.duration) / 1e7,
-                       static_cast<unsigned>(count));
-            }
-        }
-        // Decoding, until the mod unloads. Each loop begins where the last
-        // frame of the one before ends, whatever time the file gives its first
-        // frame (the user's 30 fps test starts at about 67 ms, as files with
-        // B-frames do): no empty stretch at the seam.
-        int64_t loopStart = 0;    // added to the file's times
-        int64_t timelineEnd = 0;  // where the last frame decoded ends
-        bool looped = false;      // the next frame is the file's first again
-        int emptyLoops = 0;       // back at the start without a frame between
-        while (SUCCEEDED(hr)) {
+        const wchar_t* failWhat = L"couldn't open the video file";
+        bool producedFrame = false;
+        DecodeMfVideo(d, device.get(), mf, true, &hr, &failWhat,
+                      &producedFrame);
+        if (!d.stop && !producedFrame) {
+            ModLog(L"Live wallpaper: hardware decoder failed (0x%08X), retrying in software",
+                   static_cast<unsigned>(hr));
+            d.ready.store(false, std::memory_order_release);
             AcquireSRWLockExclusive(&d.lock);
-            while (!d.stop && d.count == d.frames.size()) {
-                SleepConditionVariableSRW(&d.changed, &d.lock, INFINITE, 0);
-            }
-            const bool stop = d.stop;
-            const size_t slot = (d.head + d.count) % std::max<size_t>(d.frames.size(), 1);
+            d.frames.clear();
+            d.head = 0;
+            d.count = 0;
             ReleaseSRWLockExclusive(&d.lock);
-            if (stop) {
-                break;
-            }
-            DWORD actual = 0;
-            DWORD flags = 0;
-            LONGLONG time = 0;
-            winrt::com_ptr<IMFSample> sample;
-            hr = reader->ReadSample(stream, 0, &actual, &flags, &time,
-                                    sample.put());
-            if (FAILED(hr) || (flags & MF_SOURCE_READERF_ERROR)) {
-                DecoderFails(L"decoding failed", FAILED(hr) ? hr : E_FAIL);
-                hr = E_FAIL;
-                break;
-            }
-            if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
-                // Back to the start while the ring still shows frames.
-                if (++emptyLoops > 3) {
-                    DecoderFails(L"the video has no frames to loop", E_FAIL);
-                    hr = E_FAIL;
-                    break;
-                }
-                looped = true;
-                PROPVARIANT start{};
-                start.vt = VT_I8;
-                start.hVal.QuadPart = 0;
-                constexpr GUID kHundredNanoseconds{};  // GUID_NULL
-                hr = reader->SetCurrentPosition(kHundredNanoseconds, start);
-                if (FAILED(hr)) {
-                    DecoderFails(L"couldn't go back to the start", hr);
-                }
-                continue;
-            }
-            if (!sample) {
-                continue;  // a gap in the stream
-            }
-            emptyLoops = 0;
-            LONGLONG length = 0;
-            if (FAILED(sample->GetSampleDuration(&length)) || length <= 0) {
-                length = frameTime;
-            }
-            winrt::com_ptr<IMFMediaBuffer> buffer;
-            winrt::com_ptr<IMFDXGIBuffer> gpu;
-            winrt::com_ptr<ID3D11Texture2D> decoded;
-            UINT index = 0;
-            auto& target = d.frames[slot];
-            if (SUCCEEDED(sample->GetBufferByIndex(0, buffer.put())) &&
-                SUCCEEDED(buffer->QueryInterface(kDxgiBuffer, gpu.put_void())) &&
-                SUCCEEDED(gpu->GetResource(kTexture2D, decoded.put_void())) &&
-                SUCCEEDED(gpu->GetSubresourceIndex(&index))) {
-                g_frameContext->CopySubresourceRegion(target.texture.get(), 0, 0,
-                                                      0, 0, decoded.get(), index,
-                                                      &crop);
-            } else if (buffer) {
-                // Decoded in memory (no GPU decoder): rows into the texture.
-                winrt::com_ptr<IMF2DBuffer> rows;
-                BYTE* bits = nullptr;
-                LONG pitch = 0;
-                if (SUCCEEDED(buffer->QueryInterface(k2DBuffer, rows.put_void())) &&
-                    SUCCEEDED(rows->Lock2D(&bits, &pitch))) {
-                    g_frameContext->UpdateSubresource(
-                        target.texture.get(), 0, nullptr,
-                        bits + static_cast<ptrdiff_t>(crop.top) * pitch +
-                            crop.left * 4,
-                        static_cast<UINT>(pitch), 0);
-                    rows->Unlock2D();
-                } else {
-                    continue;
-                }
-            } else {
-                continue;
-            }
-            if (looped) {
-                looped = false;
-                loopStart = timelineEnd - time;
-            }
-            target.time = loopStart + time;
-            timelineEnd = target.time + length;
-            AcquireSRWLockExclusive(&d.lock);
-            ++d.count;
-            WakeAllConditionVariable(&d.changed);
-            ReleaseSRWLockExclusive(&d.lock);
+            hr = S_OK;
+            DecodeMfVideo(d, device.get(), mf, false, &hr, &failWhat,
+                          &producedFrame);
         }
-        reader = nullptr;
-        if (manager) {
-            manager = nullptr;
+        if (!d.stop && FAILED(hr)) {
+            DecoderFails(failWhat, hr);
         }
     }
     shutdown();
@@ -37316,6 +37838,21 @@ void AttachVideoBrush(Video& video) {
     }
 }
 
+bool IsElementTreeVisible(DependencyObject const& elem) {
+    try {
+        for (DependencyObject cur = elem; cur;
+             cur = Media::VisualTreeHelper::GetParent(cur)) {
+            if (const auto uie = cur.try_as<UIElement>()) {
+                if (uie.Visibility() == Visibility::Collapsed) {
+                    return false;
+                }
+            }
+        }
+    } catch (...) {
+    }
+    return true;
+}
+
 void UpdateVideo(Video& video) {
     if (!video.container || video.failed) {
         return;
@@ -37373,7 +37910,8 @@ void UpdateVideo(Video& video) {
     }
     // Paused, a page still gets a frame to stay still on (the decoder's
     // ShowThread).
-    const bool play = video.source.mayPlay();
+    const bool play =
+        IsElementTreeVisible(video.picture) && video.source.mayPlay();
     if (play != video.playing) {
         video.playing = play;
         video.source.play(play);
@@ -37542,9 +38080,12 @@ struct Settings {
     int idleSeconds = 0;
     Blur blur = Blur::Windows;
     bool layerOnLock = false;
-    std::wstring videoFile;  // live wallpaper, expanded; empty for none
+    std::wstring videoFile;  // live wallpaper file or folder, expanded; empty for none
+    VideoFolderOrder videoFolderOrder = VideoFolderOrder::Random;
     VideoLoading videoLoading = VideoLoading::Black;
     bool videoOnBattery = false;
+    bool videoPlayOnPassword = true;
+    int videoPauseIdleSeconds = 0;
     LockAppBridge::WallpaperRenderer wallpaperRenderer =
         LockAppBridge::WallpaperRenderer::kAuto;
     // The list's share of a portrait screen's height; 0 leaves Windows' own.
@@ -37610,8 +38151,17 @@ void LoadSettings() {
         : _wcsicmp(loading, L"blackAlways") == 0 ? VideoLoading::BlackAlways
                                                  : VideoLoading::Black;
     GuardedWhFreeStringSetting(loading);
+    PCWSTR folderOrder =
+        GuardedWhGetStringSetting(L"lockScreen.video.folderOrder");
+    g_settings.videoFolderOrder = ParseVideoFolderOrder(folderOrder);
+    GuardedWhFreeStringSetting(folderOrder);
     g_settings.videoOnBattery =
         GuardedWhGetIntSetting(L"lockScreen.video.onBattery") != 0;
+    g_settings.videoPlayOnPassword =
+        GuardedWhGetIntSetting(L"lockScreen.video.playOnPassword") != 0;
+    g_settings.videoPauseIdleSeconds = std::clamp(
+        GuardedWhGetIntSetting(L"lockScreen.video.pauseAfterIdleSeconds"), 0,
+        86400);
     PCWSTR renderer = GuardedWhGetStringSetting(L"lockScreen.wallpaperRenderer");
     g_settings.wallpaperRenderer =
         LockAppBridge::ParseWallpaperRenderer(renderer);
@@ -37738,6 +38288,14 @@ bool VideoHostMayPlay() {
         g_displayState.load(std::memory_order_acquire) == 0) {
         return false;
     }
+    if (g_settings.videoPauseIdleSeconds > 0) {
+        LASTINPUTINFO lii{sizeof(lii), 0};
+        const DWORD limitMs =
+            static_cast<DWORD>(g_settings.videoPauseIdleSeconds) * 1000u;
+        if (GetLastInputInfo(&lii) && (GetTickCount() - lii.dwTime) >= limitMs) {
+            return false;
+        }
+    }
     return g_powerSource.load(std::memory_order_acquire) == 0 ||
            g_settings.videoOnBattery;
 }
@@ -37749,6 +38307,9 @@ bool VideoMayPlay() {
     const bool lockActive =
         g_lockLayoutActive.load(std::memory_order_acquire) ||
         LockAppBridge::QueryLockScreenActiveWnf();
+    if (!lockActive && !g_settings.videoPlayOnPassword) {
+        return false;
+    }
     if (!lockActive || g_settings.useLogonUi ||
         g_settings.wallpaperRenderer ==
             LockAppBridge::WallpaperRenderer::kLogonUi) {
@@ -37911,18 +38472,67 @@ VideoSource LockAppVideoSource(bool (*mayPlay)()) {
             DecoderFailed, nullptr};
 }
 
+std::wstring ResolveLiveWallpaperFile(const std::wstring& configured,
+                                      VideoFolderOrder order) {
+    if (configured.empty()) {
+        return {};
+    }
+    const DWORD attrs = GetFileAttributesW(configured.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+        return configured;
+    }
+    std::wstring base = configured;
+    while (!base.empty() && (base.back() == L'\\' || base.back() == L'/')) {
+        base.pop_back();
+    }
+    if (base.empty()) {
+        return {};
+    }
+    WIN32_FIND_DATAW fd{};
+    const HANDLE find = FindFirstFileW((base + L"\\*").c_str(), &fd);
+    if (find == INVALID_HANDLE_VALUE) {
+        return {};
+    }
+    std::vector<std::wstring> files;
+    do {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
+            !IsSupportedLiveWallpaperExtension(fd.cFileName)) {
+            continue;
+        }
+        files.push_back(base + L"\\" + fd.cFileName);
+    } while (FindNextFileW(find, &fd));
+    FindClose(find);
+    std::sort(files.begin(), files.end(),
+              [](const std::wstring& a, const std::wstring& b) {
+                  return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1,
+                                              TRUE) == CSTR_LESS_THAN;
+              });
+    ULONG stamp = LockAppBridge::QueryLockScreenChangeStamp();
+    if (stamp == 0) {
+        stamp = WTSGetActiveConsoleSessionId();
+    }
+    return SelectMediaFromList(files, order, stamp);
+}
+
 // Wh_ModInit in LogonUI, or on demand in LockApp.
 void StartVideoPlayer() {
     if (g_videoStarted || g_settings.videoFile.empty() ||
         GetSystemMetrics(SM_REMOTESESSION)) {
         return;
     }
+    const std::wstring resolved = ResolveLiveWallpaperFile(
+        g_settings.videoFile, g_settings.videoFolderOrder);
+    if (resolved.empty()) {
+        ModLog(L"Live wallpaper: no supported video or GIF found in \"%s\"",
+               g_settings.videoFile.c_str());
+        return;
+    }
     StartPowerWatch();
-    g_videoStarted = StartDecoder(g_settings.videoFile);
+    g_videoStarted = StartDecoder(resolved);
     if (!g_videoStarted) {
         StopPowerWatch();
     }
-    ModLog(L"Live wallpaper: opening \"%s\"", g_settings.videoFile.c_str());
+    ModLog(L"Live wallpaper: opening \"%s\"", resolved.c_str());
 }
 
 // Wh_ModBeforeUninit, after the pages let go of their surfaces, and
@@ -41075,6 +41685,130 @@ Config CompileConfig(
     }
     return cfg;
 }
+
+bool IsGridDefinitionsProperty(std::wstring_view property, bool* isRowOut) {
+    const std::wstring_view p = TrimView(property);
+    bool isRow = false;
+    if (p == L"RowDefinitions" || p == L"Grid.RowDefinitions") {
+        isRow = true;
+    } else if (p == L"ColumnDefinitions" || p == L"Grid.ColumnDefinitions") {
+        isRow = false;
+    } else {
+        return false;
+    }
+    if (isRowOut) {
+        *isRowOut = isRow;
+    }
+    return true;
+}
+
+std::wstring BuildGridDefinitionsWrapperXaml(bool isRow,
+                                             std::wstring_view value) {
+    std::wstring_view inner = TrimView(value);
+    if (inner.empty()) {
+        return L"<Grid xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" "
+               L"xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\"/>";
+    }
+    const std::wstring_view colTag =
+        isRow ? std::wstring_view(L"RowDefinitionCollection")
+              : std::wstring_view(L"ColumnDefinitionCollection");
+    if (inner.front() == L'<' && inner.size() > colTag.size() + 1 &&
+        inner.substr(1, colTag.size()) == colTag) {
+        const wchar_t afterTag = inner[1 + colTag.size()];
+        if (IsAsciiSpace(afterTag) || afterTag == L'>' || afterTag == L'/') {
+            const size_t openClose = inner.find(L'>');
+            if (openClose == std::wstring_view::npos) {
+                return {};
+            }
+            if (openClose > 0 && inner[openClose - 1] == L'/') {
+                inner = {};
+            } else {
+                const std::wstring closing =
+                    L"</" + std::wstring(colTag) + L">";
+                const size_t closePos = inner.rfind(closing);
+                if (closePos == std::wstring_view::npos ||
+                    closePos <= openClose) {
+                    return {};
+                }
+                const std::wstring_view trailing =
+                    TrimView(inner.substr(closePos + closing.size()));
+                if (!trailing.empty()) {
+                    return {};
+                }
+                inner = TrimView(
+                    inner.substr(openClose + 1, closePos - (openClose + 1)));
+            }
+        }
+    }
+    const std::wstring_view propName =
+        isRow ? std::wstring_view(L"Grid.RowDefinitions")
+              : std::wstring_view(L"Grid.ColumnDefinitions");
+    std::wstring out;
+    out.reserve(192 + inner.size());
+    out.append(
+        L"<Grid xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" "
+        L"xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\">");
+    if (!inner.empty()) {
+        out.push_back(L'<');
+        out.append(propName);
+        out.push_back(L'>');
+        out.append(inner);
+        out.append(L"</");
+        out.append(propName);
+        out.push_back(L'>');
+    }
+    out.append(L"</Grid>");
+    return out;
+}
+
+bool IsFontWeightProperty(std::wstring_view property) {
+    const std::wstring_view p = TrimView(property);
+    return p == L"FontWeight" || p.ends_with(L".FontWeight");
+}
+
+bool TryParseFontWeight(std::wstring_view raw, uint16_t* weightOut) {
+    const std::wstring_view t = TrimView(raw);
+    if (t.empty()) {
+        return false;
+    }
+    struct NamedWeight {
+        const wchar_t* name;
+        uint16_t weight;
+    };
+    static constexpr NamedWeight kNamed[] = {
+        {L"thin", 100},        {L"extralight", 200},  {L"ultralight", 200},
+        {L"light", 300},       {L"semilight", 350},   {L"normal", 400},
+        {L"regular", 400},     {L"medium", 500},      {L"semibold", 600},
+        {L"demibold", 600},    {L"bold", 700},        {L"extrabold", 800},
+        {L"ultrabold", 800},   {L"black", 900},       {L"heavy", 900},
+        {L"extrablack", 950},  {L"ultrablack", 950},
+    };
+    for (const auto& entry : kNamed) {
+        if (EqualsIgnoreCase(t, entry.name)) {
+            if (weightOut) {
+                *weightOut = entry.weight;
+            }
+            return true;
+        }
+    }
+    int parsed = 0;
+    for (wchar_t ch : t) {
+        if (ch < L'0' || ch > L'9') {
+            return false;
+        }
+        parsed = parsed * 10 + (ch - L'0');
+        if (parsed > 999) {
+            return false;
+        }
+    }
+    if (parsed < 1 || parsed > 999) {
+        return false;
+    }
+    if (weightOut) {
+        *weightOut = static_cast<uint16_t>(parsed);
+    }
+    return true;
+}
 // [xamlstyler-logic end]
 
 // [xamlstyler-xaml begin]
@@ -41127,11 +41861,23 @@ std::vector<CandidateTargetType> BuildCandidateTargetTypes(
             }
         }
     }
+    if (element.try_as<Controls::Primitives::RepeatButton>()) {
+        AppendUniqueCandidate(&list, L"RepeatButton");
+    }
     if (element.try_as<Controls::Button>()) {
         AppendUniqueCandidate(&list, L"Button");
     }
     if (element.try_as<Controls::Primitives::ButtonBase>()) {
         AppendUniqueCandidate(&list, L"ButtonBase");
+    }
+    if (element.try_as<Controls::Primitives::ListViewItemPresenter>()) {
+        AppendUniqueCandidate(&list, L"ListViewItemPresenter");
+    }
+    if (element.try_as<Controls::ListView>()) {
+        AppendUniqueCandidate(&list, L"ListView");
+    }
+    if (element.try_as<Controls::ListViewBase>()) {
+        AppendUniqueCandidate(&list, L"ListViewBase");
     }
     if (element.try_as<Controls::TextBlock>()) {
         AppendUniqueCandidate(&list, L"TextBlock");
@@ -41315,6 +42061,9 @@ std::wstring InspectableToString(IInspectable const& val) {
             default: return L"Stretch";
         }
     }
+    if (const auto fw = val.try_as<winrt::Windows::Foundation::IReference<winrt::Windows::UI::Text::FontWeight>>()) {
+        return std::to_wstring(fw.Value().Weight);
+    }
     try {
         return winrt::unbox_value_or<winrt::hstring>(val, L"").c_str();
     } catch (...) {
@@ -41421,6 +42170,28 @@ bool ResolveSetter(DependencyObject const& element,
             ResolveClearDependencyProperty(element, className, rule.property,
                                            dpCache, dpOut)) {
             *valueOut = looked;
+            return true;
+        }
+    }
+    uint16_t fontWeight = 0;
+    if (!rule.isXaml && IsFontWeightProperty(rule.property) &&
+        TryParseFontWeight(rule.value, &fontWeight)) {
+        DependencyProperty dp{nullptr};
+        if (element.try_as<Controls::TextBlock>()) {
+            dp = Controls::TextBlock::FontWeightProperty();
+        } else if (element.try_as<Controls::Control>()) {
+            dp = Controls::Control::FontWeightProperty();
+        } else if (element.try_as<Controls::ContentPresenter>()) {
+            dp = Controls::ContentPresenter::FontWeightProperty();
+        }
+        if (!dp) {
+            ResolveClearDependencyProperty(element, className, rule.property,
+                                           dpCache, &dp);
+        }
+        if (dp) {
+            *dpOut = dp;
+            *valueOut = winrt::box_value(
+                winrt::Windows::UI::Text::FontWeight{fontWeight});
             return true;
         }
     }
@@ -41598,11 +42369,26 @@ struct AppliedEntry {
     bool stateAttached = false;
 };
 
+struct SavedGridDefinitionEntry {
+    GridLength length{};
+    double minSize = 0.0;
+    double maxSize = (std::numeric_limits<double>::infinity)();
+};
+
+struct SavedGridDefinitions {
+    winrt::weak_ref<Controls::Grid> grid;
+    void* gridIdentity = nullptr;
+    bool isRow = false;
+    std::vector<SavedGridDefinitionEntry> entries;
+    DWORD threadId = 0;
+};
+
 struct ThreadState {
     DWORD threadId = 0;
     std::unordered_map<std::wstring, DependencyProperty> dpCache;
     std::unordered_map<void*, std::vector<AppliedEntry>> appliedEntries;
     std::vector<SavedProperty> savedProperties;
+    std::vector<SavedGridDefinitions> savedGridDefinitions;
     std::vector<StateBinding> stateBindings;
     std::vector<SavedResource> savedResources;
     std::vector<AttachedRoot> attachedRoots;
@@ -41916,6 +42702,123 @@ void ApplyVisualStateForGroup(DependencyObject const& targetElement,
     }
 }
 
+void ReadGridDefinitions(Controls::Grid const& grid,
+                         bool isRow,
+                         std::vector<SavedGridDefinitionEntry>* out) {
+    if (!grid || !out) {
+        return;
+    }
+    if (isRow) {
+        if (const auto defs = grid.RowDefinitions()) {
+            for (const auto& def : defs) {
+                if (def) {
+                    out->push_back(
+                        {def.Height(), def.MinHeight(), def.MaxHeight()});
+                }
+            }
+        }
+        return;
+    }
+    if (const auto defs = grid.ColumnDefinitions()) {
+        for (const auto& def : defs) {
+            if (def) {
+                out->push_back({def.Width(), def.MinWidth(), def.MaxWidth()});
+            }
+        }
+    }
+}
+
+void WriteGridDefinitions(Controls::Grid const& grid,
+                          bool isRow,
+                          const std::vector<SavedGridDefinitionEntry>& entries) {
+    if (!grid) {
+        return;
+    }
+    if (isRow) {
+        if (const auto defs = grid.RowDefinitions()) {
+            defs.Clear();
+            for (const auto& entry : entries) {
+                Controls::RowDefinition def;
+                def.Height(entry.length);
+                def.MinHeight(entry.minSize);
+                def.MaxHeight(entry.maxSize);
+                defs.Append(def);
+            }
+        }
+        return;
+    }
+    if (const auto defs = grid.ColumnDefinitions()) {
+        defs.Clear();
+        for (const auto& entry : entries) {
+            Controls::ColumnDefinition def;
+            def.Width(entry.length);
+            def.MinWidth(entry.minSize);
+            def.MaxWidth(entry.maxSize);
+            defs.Append(def);
+        }
+    }
+}
+
+void EnsureSavedGridDefinitions(ThreadState& state,
+                                Controls::Grid const& grid,
+                                void* gridId,
+                                bool isRow) {
+    for (const auto& existing : state.savedGridDefinitions) {
+        if (existing.gridIdentity == gridId && existing.isRow == isRow) {
+            return;
+        }
+    }
+    SavedGridDefinitions saved;
+    saved.grid = winrt::make_weak(grid);
+    saved.gridIdentity = gridId;
+    saved.isRow = isRow;
+    saved.threadId = state.threadId;
+    try {
+        ReadGridDefinitions(grid, isRow, &saved.entries);
+    } catch (...) {
+        return;
+    }
+    state.savedGridDefinitions.push_back(std::move(saved));
+}
+
+bool ApplyGridDefinitionsRule(DependencyObject const& element,
+                              void* elemId,
+                              const StyleRule& rule,
+                              bool isRow,
+                              ThreadState& state) {
+    const auto grid = element.try_as<Controls::Grid>();
+    if (!grid) {
+        return false;
+    }
+    std::vector<SavedGridDefinitionEntry> newEntries;
+    if (!rule.isClear) {
+        const std::wstring wrapper =
+            BuildGridDefinitionsWrapperXaml(isRow, rule.value);
+        if (wrapper.empty()) {
+            return false;
+        }
+        try {
+            const auto loaded =
+                Markup::XamlReader::Load(winrt::hstring(wrapper));
+            const auto parsedGrid = loaded.try_as<Controls::Grid>();
+            if (!parsedGrid) {
+                return false;
+            }
+            ReadGridDefinitions(parsedGrid, isRow, &newEntries);
+        } catch (...) {
+            return false;
+        }
+    }
+
+    EnsureSavedGridDefinitions(state, grid, elemId, isRow);
+    try {
+        WriteGridDefinitions(grid, isRow, newEntries);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 void ApplyRulesToElement(DependencyObject const& element,
                          const std::vector<DependencyObject>& chain,
                          const std::vector<std::wstring>& classChain,
@@ -42015,6 +42918,12 @@ void ApplyRulesToElement(DependencyObject const& element,
                 continue;
             }
             if (applied->baseApplied) {
+                continue;
+            }
+            bool isRowDef = false;
+            if (IsGridDefinitionsProperty(rule.property, &isRowDef)) {
+                ApplyGridDefinitionsRule(element, elemId, rule, isRowDef,
+                                         *state);
                 continue;
             }
             DependencyProperty dp{nullptr};
@@ -42332,6 +43241,18 @@ bool RestoreThreadState(ThreadState& state) {
         }
     }
     state.stateBindings.clear();
+
+    for (auto it = state.savedGridDefinitions.rbegin();
+         it != state.savedGridDefinitions.rend(); ++it) {
+        if (const auto grid = it->grid.get()) {
+            try {
+                WriteGridDefinitions(grid, it->isRow, it->entries);
+            } catch (...) {
+                allRevoked = false;
+            }
+        }
+    }
+    state.savedGridDefinitions.clear();
 
     for (auto it = state.savedProperties.rbegin();
          it != state.savedProperties.rend(); ++it) {
@@ -51000,6 +51921,7 @@ constexpr UINT kPowerSourceMessage = WM_APP + 3;
 constexpr UINT kRadioMessage = WM_APP + 4;
 // wParam: whether a camera stream is on.
 constexpr UINT kCameraMessage = WM_APP + 5;
+constexpr UINT kMicMuteMessage = WM_APP + 6;
 constexpr UINT_PTR kDismissTimer = 100;
 constexpr UINT_PTR kFadeTimer = 101;
 constexpr UINT_PTR kRefreshTimer = 102;
@@ -51075,6 +51997,13 @@ constexpr GUID kPowerSource = {
     0x5d3e9a59, 0xe9d5, 0x4b00,
     {0xa6, 0xbd, 0xff, 0x34, 0xff, 0x51, 0x65, 0x48}};
 
+constexpr UINT kAppCmdMicMute = 24;  // APPCOMMAND_MICROPHONE_VOLUME_MUTE
+constexpr UINT kMicMutedFormatString = 2000;  // SndVolSSO.dll "%1: Muted"
+constexpr UINT kMicNameString = 2044;         // SndVolSSO.dll "Microphone"
+
+enum class Position11 { Auto, BottomCenter, TopLeft, TopCenter };
+enum class Theme11 { Dark, System, Light };
+
 std::atomic<bool> g_enabled{false};
 // keyDisplay.slider
 std::atomic<bool> g_windows10Slider{false};
@@ -51084,6 +52013,13 @@ std::atomic<bool> g_windows8Text{false};
 std::atomic<bool> g_windows8Media{false};
 // keyDisplay.style: Windows 11's display instead of 8.1's.
 std::atomic<bool> g_windows11{false};
+// keyDisplay.position: Windows 11's position override or ConfirmatorPosition.
+std::atomic<Position11> g_position11{Position11::Auto};
+// keyDisplay.theme: Windows 11's light/dark theme mode.
+std::atomic<Theme11> g_theme11{Theme11::Dark};
+// Allows disabling DWM Acrylic backdrop in fallback/host tests.
+std::atomic<bool> g_allowDwmBackdrop{true};
+std::atomic<ULONGLONG> g_lastMicKeyTick{0};
 // keyDisplay.media
 std::atomic<bool> g_mediaEnabled{false};
 std::atomic<HWND> g_window{nullptr};
@@ -51291,7 +52227,7 @@ struct Media {
     std::vector<UINT32> art;
 };
 
-enum class Panel { Volume, Brightness, Rotation, Airplane, Camera };
+enum class Panel { Volume, Brightness, Rotation, Airplane, Camera, MicMute };
 
 // authui string 8832.
 constexpr Font kCameraGlyphFont = {L"Segoe UI Symbol", 400, 20};
@@ -51331,9 +52267,11 @@ struct Tooltip {
 struct State {
     const Text* text = nullptr;
     winrt::com_ptr<IAudioEndpointVolume> volume;
+    winrt::com_ptr<IAudioEndpointVolume> micVolume;
     Panel panel = Panel::Volume;
     int level = 0;
     bool muted = false;
+    bool micMuted = false;
     int brightness = 0;
     DWORD powerSource = 0;
     std::wstring message;
@@ -51350,6 +52288,7 @@ struct State {
     HPOWERNOTIFY powerSourceNotification = nullptr;
     HMODULE strings = nullptr;
     HMODULE icons = nullptr;
+    HMODULE micStrings = nullptr;
     Media media;
     // With the volume panel.
     bool mediaVisible = false;
@@ -51358,8 +52297,16 @@ struct State {
     int mediaPressed = -1;
     Tooltip tooltip;
     Camera camera;
-    // Windows 11's display: how far below its place the panel is (0 in
-    // place), and its slide there or away.
+    // Windows 11's display: offset along slide axis and slide state.
+    Position11 position = Position11::BottomCenter;
+    bool lightTheme = false;
+    bool dwmBackdrop = false;
+    bool backdropApplied = false;
+    bool dwmInitialized = false;
+    HMODULE dwmApi = nullptr;
+    HRESULT(WINAPI* dwmSetWindowAttribute)(HWND, DWORD, const void*, DWORD) =
+        nullptr;
+    HRESULT(WINAPI* dwmExtendFrame)(HWND, const void*) = nullptr;
     float slide = 0.0f;
     float slideFrom = 0.0f;
     float slideTo = 0.0f;
@@ -52570,12 +53517,13 @@ void DrawFrame(DWORD* pixels, const SIZE& size, const RECT& rect, int width,
 // SystemResources\Windows.UI.PCShell\Windows.UI.PCShell.pri) and
 // Windows.Internal.HardwareConfirmator.dll 26100, which twinui's
 // CAudioFlyoutController shows on the desktop; LogonUI shows none.
-// - The panel: 129 to 280 pixels wide and 48 high, corner radius 8
+// - The panel: 129 to 280 DIPs wide and 48 high, corner radius 8
 //   (OverlayCornerRadius), a 1-pixel SurfaceStrokeColorFlyout border (2 in
-//   high contrast) over AcrylicInAppFillColorDefault, drawn here in that
-//   acrylic's fallback colour, which Windows shows without transparency
-//   effects; a shadow (ThemeShadow at 32) in the 20 pixels its window keeps
-//   on either side (ConfirmatorShadowPadding) and the 13 below.
+//   high contrast) over AcrylicInAppFillColorDefault (real DWM transient
+//   acrylic backdrop + DWM rounded corners on Windows 11 22621+ when
+//   transparency is enabled, or layered D2D acrylic fallback with 20/13 shadow
+//   padding when transparency is off, high contrast is on, or a stacked
+//   monitor borders the slide edge).
 // - Volume (padding 5,3,0,3): a 32-pixel button (corner radius 4, subtle
 //   hover and pressed fills) whose 16-pixel icon mutes and unmutes
 //   (VolumeIconButtonClicked), a 110-pixel slider with a 4-pixel rounded
@@ -52585,21 +53533,24 @@ void DrawFrame(DWORD* pixels, const SIZE& size, const RECT& rect, int width,
 // - Brightness (padding 15,3,15,3): the 16-pixel icon, 14 apart, and the
 //   slider; no number.
 // - Airplane mode and the camera: a 16-pixel glyph, 14 apart, and the text on
-//   at most two lines, padding 15,13,15,13. Windows 11 has no panel for the
-//   rotation lock and no media controls in its display.
-// - Placed in the middle, 13 pixels above the bottom of the work area
-//   (HardwareConfirmatorHost::GetPositionRect; the primary monitor, whose
-//   work area is all of it in LogonUI). It slides up from below its window
-//   in 333 ms, cubic-bezier(0,0,0,1), and back down in 167 ms,
-//   cubic-bezier(1,0,1,1), at once with animations off
-//   (ConfirmatorHostControl::AnimateConfirmator: Offset.Y), once the time
-//   Windows shows notifications for, less 3 seconds, has passed
-//   (CAudioFlyoutController::StartTimer, _ComputeNotificationDuration).
-// Windows animates its icons (Lottie: QS_16_Volume, QS_17_Brightness); the
-// mod draws each state's still glyph in Segoe Fluent Icons (Segoe MDL2
-// Assets on Windows 10): muted, then 0, 1 to 32, 33 to 65 and 66 to 100
-// (UpdateLottieVolumeIconState). Windows 11 follows the system's light or
-// dark mode; LogonUI is dark, and so is the display.
+//   at most two lines, padding 15,13,15,13.
+// - Microphone mute (QuickMuteConfirmator): a 26x30 rounded badge (corner
+//   radius 4, AccentFillColorDefault when muted or
+//   ShellTaskbarItemFillColorSecondary when unmuted), 16-pixel Fluent glyph
+//   (0xEC71 muted, 0xE720 unmuted), and up to three lines of body text.
+// - Position & slide (HardwareConfirmatorHost::GetPositionRect,
+//   Feature_48103152): BottomCenter (13 DIP above work bottom, slides up from
+//   offscreen), TopLeft (24 DIP from left/top), or TopCenter (24 DIP from top),
+//   read from ConfirmatorPosition\PositionIndex when keyDisplay.position is
+//   Same as Windows. Top positions slide down from -(48+4) DIP in 333 ms
+//   cubic-bezier(0,0,0,1) and back up in 167 ms cubic-bezier(1,0,1,1).
+// - Lottie icons (QS_16_Volume, QS_17_Brightness, QS_18_KeyboardBrightness)
+//   are compiled LottieGen WinRT IAnimatedVisual classes inside
+//   Windows.Internal.HardwareConfirmator.dll requiring WinUI AnimatedIcon,
+//   so the mod renders each state's authentic static Fluent glyph at the exact
+//   UpdateLottieVolumeIconState thresholds rather than substituting a fake
+//   approximation. Cross-release note: Windows 11 22000 still showed the
+//   8.1/10 OSD; PositionIndex (Feature_48103152) was verified on 26100.5074.
 constexpr UINT_PTR kSlideTimer = 107;
 constexpr float kW11MinWidth = 129.0f;
 constexpr float kW11MaxWidth = 280.0f;
@@ -52607,8 +53558,13 @@ constexpr float kW11Height = 48.0f;
 constexpr float kW11Radius = 8.0f;
 constexpr float kW11Side = 20.0f;
 constexpr float kW11Bottom = 13.0f;
+constexpr float kW11TopInset = 24.0f;
+constexpr float kW11TopShadowBottom = 12.0f;
 constexpr float kW11Button = 32.0f;
 constexpr float kW11ButtonRadius = 4.0f;
+constexpr float kW11BadgeWidth = 26.0f;
+constexpr float kW11BadgeHeight = 30.0f;
+constexpr float kW11BadgeGap = 10.0f;
 constexpr float kW11Icon = 16.0f;
 constexpr float kW11Slider = 110.0f;
 constexpr float kW11Track = 4.0f;
@@ -52625,6 +53581,25 @@ constexpr wchar_t kW11BrightnessGlyph = 0xE706;
 constexpr wchar_t kW11AirplaneGlyph = 0xE709;
 constexpr wchar_t kW11CameraOnGlyph = 0xE722;
 constexpr wchar_t kW11CameraOffGlyph = 0xE678;
+constexpr wchar_t kW11MicMutedGlyph = 0xEC71;
+constexpr wchar_t kW11MicUnmutedGlyph = 0xE720;
+
+// DWM attributes verified on Windows 11 22621+ / 26100.
+constexpr DWORD kDwmUseImmersiveDarkMode = 20;
+constexpr DWORD kDwmCornerPreference = 33;
+constexpr DWORD kDwmCornerRound = 2;
+constexpr DWORD kDwmBorderColor = 34;
+constexpr DWORD kDwmColorDefault = 0xFFFFFFFFu;
+constexpr DWORD kDwmSystemBackdropType = 38;
+constexpr DWORD kDwmBackdropAuto = 0;
+constexpr DWORD kDwmBackdropTransient = 3;
+
+struct DwmMargins {
+    int cxLeftWidth;
+    int cxRightWidth;
+    int cyTopHeight;
+    int cyBottomHeight;
+};
 
 bool Windows11() {
     return g_windows11.load(std::memory_order_relaxed);
@@ -52633,6 +53608,104 @@ bool Windows11() {
 // Windows 11's display has nothing for the rotation lock.
 bool ShownByWindows11(Panel panel) {
     return panel != Panel::Rotation;
+}
+
+bool IsTopPosition11(Position11 pos) {
+    return pos == Position11::TopLeft || pos == Position11::TopCenter;
+}
+
+DWORD CurrentOsBuild11() {
+    using RtlGetVersion_t = LONG(NTAPI*)(void*);
+    const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    const auto rtlGetVersion = reinterpret_cast<RtlGetVersion_t>(
+        ntdll ? GetProcAddress(ntdll, "RtlGetVersion") : nullptr);
+    OSVERSIONINFOW info{};
+    info.dwOSVersionInfoSize = sizeof(info);
+    return rtlGetVersion && rtlGetVersion(&info) == 0 ? info.dwBuildNumber : 0;
+}
+
+bool ReadActiveUserDwordDefault(PCWSTR subKey, PCWSTR valueName, DWORD* out) {
+    if (!subKey || !valueName || !out) {
+        return false;
+    }
+    DWORD size = sizeof(DWORD);
+    std::vector<BYTE> sid;
+    if (SessionUserSid(sid)) {
+        LPWSTR sidString = nullptr;
+        if (ConvertSidToStringSidW(sid.data(), &sidString) && sidString) {
+            const std::wstring fullKey =
+                std::wstring(sidString) + L"\\" + subKey;
+            LocalFree(sidString);
+            size = sizeof(DWORD);
+            if (RegGetValueW(HKEY_USERS, fullKey.c_str(), valueName,
+                             RRF_RT_REG_DWORD, nullptr, out,
+                             &size) == ERROR_SUCCESS) {
+                return true;
+            }
+        }
+    }
+    size = sizeof(DWORD);
+    if (RegGetValueW(HKEY_CURRENT_USER, subKey, valueName, RRF_RT_REG_DWORD,
+                     nullptr, out, &size) == ERROR_SUCCESS) {
+        return true;
+    }
+    size = sizeof(DWORD);
+    const std::wstring defKey = std::wstring(L".DEFAULT\\") + subKey;
+    return RegGetValueW(HKEY_USERS, defKey.c_str(), valueName,
+                        RRF_RT_REG_DWORD, nullptr, out,
+                        &size) == ERROR_SUCCESS;
+}
+
+// Off-screen tests replace this to test registry-driven options without
+// modifying HKCU.
+bool (*g_readUserDword)(PCWSTR subKey, PCWSTR valueName, DWORD* out) =
+    ReadActiveUserDwordDefault;
+
+Position11 ResolvePosition11() {
+    const Position11 configured =
+        g_position11.load(std::memory_order_relaxed);
+    if (configured != Position11::Auto) {
+        return configured;
+    }
+    DWORD index = 0;
+    if (g_readUserDword(
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\SystemSettings\\ConfirmatorPosition",
+            L"PositionIndex", &index)) {
+        if (index == 2) {
+            return Position11::TopLeft;
+        }
+        if (index == 3) {
+            return Position11::TopCenter;
+        }
+    }
+    return Position11::BottomCenter;
+}
+
+bool IsLightTheme11() {
+    switch (g_theme11.load(std::memory_order_relaxed)) {
+        case Theme11::Light:
+            return true;
+        case Theme11::Dark:
+            return false;
+        case Theme11::System: {
+            DWORD light = 0;
+            return g_readUserDword(
+                       L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                       L"SystemUsesLightTheme", &light) &&
+                   light != 0;
+        }
+    }
+    return false;
+}
+
+bool IsTransparencyEnabled11() {
+    DWORD enabled = 1;
+    if (g_readUserDword(
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+            L"EnableTransparency", &enabled)) {
+        return enabled != 0;
+    }
+    return true;
 }
 
 wchar_t VolumeGlyph(const State& state) {
@@ -52650,6 +53723,7 @@ struct Layout11 {
     SIZE window = {};
     float scale = 1.0f;
     D2D1_RECT_F panel = {};
+    D2D1_RECT_F badge = {};   // QuickMute rounded badge; empty for the others
     D2D1_RECT_F button = {};  // the volume icon's; empty for the others
     D2D1_RECT_F icon = {};
     D2D1_RECT_F track = {};   // empty without a slider
@@ -52657,7 +53731,8 @@ struct Layout11 {
     D2D1_RECT_F label = {};   // the volume level or the text
     std::wstring glyph;
     std::wstring caption;
-    bool wrap = false;        // the text, onto two lines at most
+    bool wrap = false;        // the text, onto two (or three for mic) lines at most
+    int maxLines = 2;
 };
 
 winrt::com_ptr<IDWriteTextFormat> Windows11Format(const Text* text, bool icon,
@@ -52690,7 +53765,9 @@ winrt::com_ptr<IDWriteTextFormat> Windows11Format(const Text* text, bool icon,
 // The text's width and height in DIPs, wrapped within the widest the panel
 // allows.
 D2D1_SIZE_F MeasureWindows11Text(const Text* text, const std::wstring& label,
-                                 float maxWidth) {
+                                 float maxWidth, int maxLines = 2) {
+    const float maxHeight =
+        static_cast<float>(std::max(1, maxLines)) * kW11LineHeight;
     const auto format =
         Windows11Format(text, false, kW11TextPixels, true, false);
     winrt::com_ptr<IDWriteTextLayout> layout;
@@ -52698,13 +53775,13 @@ D2D1_SIZE_F MeasureWindows11Text(const Text* text, const std::wstring& label,
     if (!format ||
         FAILED(text->write->CreateTextLayout(
             label.c_str(), static_cast<UINT32>(label.size()), format.get(),
-            maxWidth, 2.0f * kW11LineHeight, layout.put())) ||
+            maxWidth, maxHeight, layout.put())) ||
         FAILED(layout->GetMetrics(&metrics))) {
         return {std::min(maxWidth, 7.0f * static_cast<float>(label.size())),
                 kW11LineHeight};
     }
     return {std::ceil(metrics.width),
-            std::min(2.0f * kW11LineHeight, std::ceil(metrics.height))};
+            std::min(maxHeight, std::ceil(metrics.height))};
 }
 
 Layout11 LayoutWindows11(const State& state) {
@@ -52712,7 +53789,8 @@ Layout11 LayoutWindows11(const State& state) {
     l.scale = static_cast<float>(SystemDpi()) / 96.0f;
     // In DIPs, from the panel's top left, left to right.
     float width = 0.0f;
-    D2D1_RECT_F button = {}, icon = {}, track = {}, slider = {}, label = {};
+    D2D1_RECT_F badge = {}, button = {}, icon = {}, track = {}, slider = {},
+                label = {};
     if (state.panel == Panel::Volume) {
         // The row (button 32, slider 40 + 1, text 20 + 2) is 41 high in the
         // 40 inside the border and padding, so it starts half a pixel up.
@@ -52734,12 +53812,30 @@ Layout11 LayoutWindows11(const State& state) {
         slider = {left, 0.0f, left + kW11Slider, kW11Height};
         width = track.right + kW11TextPadding + 1.0f;
         l.glyph.assign(1, kW11BrightnessGlyph);
+    } else if (state.panel == Panel::MicMute) {
+        badge = {10.0f, 9.0f, 10.0f + kW11BadgeWidth,
+                 9.0f + kW11BadgeHeight};
+        icon = {badge.left + (kW11BadgeWidth - kW11Icon) / 2.0f, 16.0f,
+                badge.left + (kW11BadgeWidth + kW11Icon) / 2.0f,
+                16.0f + kW11Icon};
+        const float left = badge.right + kW11BadgeGap;
+        const float room = kW11MaxWidth - left - kW11TextPadding - 1.0f;
+        l.maxLines = 3;
+        const D2D1_SIZE_F text =
+            MeasureWindows11Text(state.text, state.message, room, l.maxLines);
+        label = {left, (kW11Height - text.height) / 2.0f, left + room,
+                 (kW11Height + text.height) / 2.0f};
+        width = left + text.width + kW11TextPadding + 1.0f;
+        l.wrap = true;
+        l.caption = state.message;
+        l.glyph.assign(1, state.micMuted ? kW11MicMutedGlyph
+                                         : kW11MicUnmutedGlyph);
     } else {
         icon = {16.0f, 16.0f, 16.0f + kW11Icon, 16.0f + kW11Icon};
         const float left = icon.right + kW11IconGap;
         const float room = kW11MaxWidth - left - kW11TextPadding - 1.0f;
         const D2D1_SIZE_F text =
-            MeasureWindows11Text(state.text, state.message, room);
+            MeasureWindows11Text(state.text, state.message, room, 2);
         label = {left, (kW11Height - text.height) / 2.0f, left + room,
                  (kW11Height + text.height) / 2.0f};
         width = left + text.width + kW11TextPadding + 1.0f;
@@ -52756,12 +53852,15 @@ Layout11 LayoutWindows11(const State& state) {
             r = {width - r.right, r.top, width - r.left, r.bottom};
         }
         const float s = l.scale;
-        const float x = kW11Side * s;
-        const float y = state.slide;
+        const float x = state.dwmBackdrop ? 0.0f : kW11Side * s;
+        const float y = state.dwmBackdrop ? 0.0f : state.slide;
         return D2D1_RECT_F{x + r.left * s, y + r.top * s, x + r.right * s,
                            y + r.bottom * s};
     };
     l.panel = place({0.0f, 0.0f, width, kW11Height});
+    if (badge.right > badge.left) {
+        l.badge = place(badge);
+    }
     if (state.panel == Panel::Volume) {
         l.button = place(button);
     }
@@ -52773,10 +53872,19 @@ Layout11 LayoutWindows11(const State& state) {
     if (label.right > label.left) {
         l.label = place(label);
     }
-    l.window = {static_cast<LONG>(std::lround((width + 2.0f * kW11Side) *
-                                              l.scale)),
-                static_cast<LONG>(std::lround((kW11Height + kW11Bottom) *
-                                              l.scale))};
+    if (state.dwmBackdrop) {
+        l.window = {static_cast<LONG>(std::lround(width * l.scale)),
+                    static_cast<LONG>(std::lround(kW11Height * l.scale))};
+    } else {
+        const float verticalPad =
+            IsTopPosition11(state.position)
+                ? (kW11TopInset + kW11TopShadowBottom)
+                : kW11Bottom;
+        l.window = {static_cast<LONG>(std::lround((width + 2.0f * kW11Side) *
+                                                  l.scale)),
+                    static_cast<LONG>(
+                        std::lround((kW11Height + verticalPad) * l.scale))};
+    }
     return l;
 }
 
@@ -52793,14 +53901,16 @@ D2D1_COLOR_F SystemColor(int index) {
             GetBValue(color) / 255.0f, 1.0f};
 }
 
-// WinUI's Dark theme resources, and the high contrast ones of its markup.
+// WinUI Dark, Light, and High Contrast resources from ConfirmatorHostControl.
 struct Colors11 {
     D2D1_COLOR_F panel, border, text, track, value, button, buttonHover,
-        buttonPressed, iconHover, iconPressed;
+        buttonPressed, iconHover, iconPressed, muteBadge, muteBadgeFg,
+        accentBadge, accentBadgeFg;
     float border_ = 1.0f;
+    float shadowAlpha = 0.024f;
 };
 
-Colors11 Windows11Colors() {
+Colors11 Windows11Colors(bool lightTheme) {
     Colors11 c{};
     if (g_isHighContrast()) {
         c.panel = SystemColor(COLOR_WINDOW);
@@ -52813,27 +53923,56 @@ Colors11 Windows11Colors() {
         c.buttonPressed = SystemColor(COLOR_WINDOW);
         c.iconHover = SystemColor(COLOR_HIGHLIGHT);
         c.iconPressed = SystemColor(COLOR_HIGHLIGHT);
+        c.muteBadge = SystemColor(COLOR_HIGHLIGHT);
+        c.muteBadgeFg = SystemColor(COLOR_HIGHLIGHTTEXT);
+        c.accentBadge = SystemColor(COLOR_HIGHLIGHT);
+        c.accentBadgeFg = SystemColor(COLOR_HIGHLIGHTTEXT);
         c.border_ = 2.0f;
+        c.shadowAlpha = 0.0f;
+        return c;
+    }
+    const DWORD accent = ImmersiveColor(
+        lightTheme ? L"SystemAccentDark1" : L"SystemAccentLight2",
+        lightTheme ? 0xFF9E5A00u : 0xFFFFC24Cu);
+    c.value = {static_cast<float>(accent & 0xFF) / 255.0f,
+               static_cast<float>(accent >> 8 & 0xFF) / 255.0f,
+               static_cast<float>(accent >> 16 & 0xFF) / 255.0f, 1.0f};
+    if (lightTheme) {
+        c.panel = Argb(0xFFFCFCFC);
+        c.border = Argb(0x0F000000);
+        c.text = Argb(0xE4000000);
+        c.track = Argb(0x72000000);
+        c.button = Argb(0x00000000);
+        c.buttonHover = Argb(0x09000000);
+        c.buttonPressed = Argb(0x06000000);
+        c.iconHover = c.text;
+        c.iconPressed = Argb(0x9E000000);
+        c.muteBadge = Argb(0x80FFFFFF);
+        c.muteBadgeFg = c.text;
+        c.accentBadge = c.value;
+        c.accentBadgeFg = Argb(0xFFFFFFFF);
+        c.shadowAlpha = 0.016f;
         return c;
     }
     // AcrylicInAppFillColorDefault's fallback; SurfaceStrokeColorFlyout;
     // TextFillColorPrimary; ControlStrongFillColorDefault for the track;
-    // AccentFillColorDefault (the accent's second lighter shade) for the
-    // level; SubtleFillColorTransparent, Secondary and Tertiary for the
-    // button; TextFillColorSecondary while it is pressed.
+    // AccentFillColorDefault (SystemAccentLight2); SubtleFillColorTransparent,
+    // Secondary and Tertiary for the button; TextFillColorSecondary pressed;
+    // ShellTaskbarItemFillColorSecondary (#0FFFFFFF) for MuteIconBrush.
     c.panel = Argb(0xFF2C2C2C);
     c.border = Argb(0x33000000);
     c.text = Argb(0xFFFFFFFF);
     c.track = Argb(0x8BFFFFFF);
-    const DWORD accent = ImmersiveColor(L"SystemAccentLight2", 0xFFFFC24C);
-    c.value = {static_cast<float>(accent & 0xFF) / 255.0f,
-               static_cast<float>(accent >> 8 & 0xFF) / 255.0f,
-               static_cast<float>(accent >> 16 & 0xFF) / 255.0f, 1.0f};
     c.button = Argb(0x00FFFFFF);
     c.buttonHover = Argb(0x0FFFFFFF);
     c.buttonPressed = Argb(0x0AFFFFFF);
     c.iconHover = c.text;
     c.iconPressed = Argb(0xC5FFFFFF);
+    c.muteBadge = Argb(0x0FFFFFFF);
+    c.muteBadgeFg = c.text;
+    c.accentBadge = c.value;
+    c.accentBadgeFg = Argb(0xFF000000);
+    c.shadowAlpha = 0.024f;
     return c;
 }
 
@@ -52858,7 +53997,7 @@ bool RenderWindows11(const State& state, const Layout11& l, HDC dc) {
         return false;
     }
     const float s = l.scale;
-    const Colors11 colors = Windows11Colors();
+    const Colors11 colors = Windows11Colors(state.lightTheme);
     const auto fill = [&](const D2D1_RECT_F& rect, float radius,
                           const D2D1_COLOR_F& color) {
         if (color.a <= 0.0f || rect.right <= rect.left) {
@@ -52872,29 +54011,39 @@ bool RenderWindows11(const State& state, const Layout11& l, HDC dc) {
     target->Clear(&clear);
     target->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-    // The shadow: a dark edge fading out over 10 pixels, a little lower.
-    for (int k = 10; k >= 1; --k) {
-        const float grow = static_cast<float>(k) * s;
-        D2D1_RECT_F around = l.panel;
-        around.left -= grow;
-        around.right += grow;
-        around.top -= grow - 2.0f * s;
-        around.bottom += grow + 2.0f * s;
-        fill(around, kW11Radius * s + grow, {0.0f, 0.0f, 0.0f, 0.024f});
-    }
-    fill(l.panel, kW11Radius * s, colors.panel);
-    {
-        const float half = colors.border_ * s / 2.0f;
-        const D2D1_RECT_F edge = {l.panel.left + half, l.panel.top + half,
-                                  l.panel.right - half, l.panel.bottom - half};
-        brush->SetColor(&colors.border);
-        const D2D1_ROUNDED_RECT rounded = {edge, kW11Radius * s - half,
-                                           kW11Radius * s - half};
-        target->DrawRoundedRectangle(&rounded, brush.get(),
-                                     colors.border_ * s);
+    if (!state.dwmBackdrop) {
+        // The shadow: a dark edge fading out over 10 pixels, a little lower.
+        if (colors.shadowAlpha > 0.0f) {
+            for (int k = 10; k >= 1; --k) {
+                const float grow = static_cast<float>(k) * s;
+                D2D1_RECT_F around = l.panel;
+                around.left -= grow;
+                around.right += grow;
+                around.top -= grow - 2.0f * s;
+                around.bottom += grow + 2.0f * s;
+                fill(around, kW11Radius * s + grow,
+                     {0.0f, 0.0f, 0.0f, colors.shadowAlpha});
+            }
+        }
+        fill(l.panel, kW11Radius * s, colors.panel);
+        {
+            const float half = colors.border_ * s / 2.0f;
+            const D2D1_RECT_F edge = {l.panel.left + half, l.panel.top + half,
+                                      l.panel.right - half,
+                                      l.panel.bottom - half};
+            brush->SetColor(&colors.border);
+            const D2D1_ROUNDED_RECT rounded = {edge, kW11Radius * s - half,
+                                               kW11Radius * s - half};
+            target->DrawRoundedRectangle(&rounded, brush.get(),
+                                         colors.border_ * s);
+        }
     }
     D2D1_COLOR_F iconColor = colors.text;
-    if (l.button.right > l.button.left) {
+    if (l.badge.right > l.badge.left) {
+        fill(l.badge, kW11ButtonRadius * s,
+             state.micMuted ? colors.accentBadge : colors.muteBadge);
+        iconColor = state.micMuted ? colors.accentBadgeFg : colors.muteBadgeFg;
+    } else if (l.button.right > l.button.left) {
         fill(l.button, kW11ButtonRadius * s,
              state.buttonPressed ? colors.buttonPressed
              : state.buttonHover ? colors.buttonHover
@@ -52938,7 +54087,183 @@ bool RenderWindows11(const State& state, const Layout11& l, HDC dc) {
     return SUCCEEDED(target->EndDraw());
 }
 
+void PlaceWindows11(HWND window, const State& state) {
+    const Layout11 layout = LayoutWindows11(state);
+    const float s = layout.scale;
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    RECT work = {0, 0, GetSystemMetrics(SM_CXSCREEN),
+                 GetSystemMetrics(SM_CYSCREEN)};
+    if (GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY),
+                        &monitor)) {
+        work = monitor.rcWork;
+    }
+    int x = work.left + (work.right - work.left - layout.window.cx) / 2;
+    int y = work.bottom - layout.window.cy;
+    if (state.dwmBackdrop) {
+        if (state.position == Position11::TopLeft) {
+            const int inset = std::lround(kW11TopInset * s);
+            x = state.rightToLeft ? (work.right - inset - layout.window.cx)
+                                  : (work.left + inset);
+            y = work.top + std::lround(state.slide);
+        } else if (state.position == Position11::TopCenter) {
+            y = work.top + std::lround(state.slide);
+        } else {
+            y = work.bottom - layout.window.cy -
+                std::lround(kW11Bottom * s) + std::lround(state.slide);
+        }
+    } else {
+        if (state.position == Position11::TopLeft) {
+            const int margin = std::lround(4.0f * s);
+            x = state.rightToLeft ? (work.right - margin - layout.window.cx)
+                                  : (work.left + margin);
+            y = work.top;
+        } else if (state.position == Position11::TopCenter) {
+            y = work.top;
+        }
+    }
+    SetWindowPos(window, HWND_TOPMOST, x, y, layout.window.cx,
+                 layout.window.cy, SWP_NOACTIVATE);
+}
+
+bool EnsureDwmApi(State& state) {
+    if (state.dwmInitialized) {
+        return state.dwmSetWindowAttribute && state.dwmExtendFrame;
+    }
+    state.dwmInitialized = true;
+    state.dwmApi =
+        LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!state.dwmApi) {
+        return false;
+    }
+    using SetAttr_t = HRESULT(WINAPI*)(HWND, DWORD, const void*, DWORD);
+    using Extend_t = HRESULT(WINAPI*)(HWND, const void*);
+    state.dwmSetWindowAttribute = reinterpret_cast<SetAttr_t>(
+        GetProcAddress(state.dwmApi, "DwmSetWindowAttribute"));
+    state.dwmExtendFrame = reinterpret_cast<Extend_t>(
+        GetProcAddress(state.dwmApi, "DwmExtendFrameIntoClientArea"));
+    return state.dwmSetWindowAttribute && state.dwmExtendFrame;
+}
+
+bool HasMonitorAcrossSlideEdge(Position11 pos) {
+    const HMONITOR primary =
+        MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!primary || !GetMonitorInfoW(primary, &mi)) {
+        return false;
+    }
+    const LONG midX = (mi.rcWork.left + mi.rcWork.right) / 2;
+    if (IsTopPosition11(pos)) {
+        const HMONITOR above =
+            MonitorFromPoint({midX, mi.rcWork.top - 1}, MONITOR_DEFAULTTONULL);
+        return above && above != primary;
+    }
+    const HMONITOR below =
+        MonitorFromPoint({midX, mi.rcWork.bottom + 1}, MONITOR_DEFAULTTONULL);
+    return below && below != primary && mi.rcWork.bottom >= mi.rcMonitor.bottom - 16;
+}
+
+void ClearWindows11Backdrop(HWND window, State& state) {
+    if (!window) {
+        return;
+    }
+    if (state.backdropApplied && EnsureDwmApi(state)) {
+        const DWORD zero = kDwmBackdropAuto;
+        state.dwmSetWindowAttribute(window, kDwmSystemBackdropType, &zero,
+                                    sizeof(zero));
+        state.dwmSetWindowAttribute(window, kDwmCornerPreference, &zero,
+                                    sizeof(zero));
+        const DwmMargins none{};
+        state.dwmExtendFrame(window, &none);
+    }
+    const LONG_PTR ex = GetWindowLongPtrW(window, GWL_EXSTYLE);
+    if ((ex & WS_EX_LAYERED) == 0) {
+        SetWindowLongPtrW(window, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+        SetWindowPos(window, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                         SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+    state.backdropApplied = false;
+    state.dwmBackdrop = false;
+}
+
+bool ApplyWindows11Backdrop(HWND window, State& state) {
+    const bool want =
+        Windows11() && g_allowDwmBackdrop.load(std::memory_order_relaxed) &&
+        !g_isHighContrast() && IsTransparencyEnabled11() &&
+        CurrentOsBuild11() >= 22621 &&
+        !HasMonitorAcrossSlideEdge(state.position) && EnsureDwmApi(state);
+    if (!want) {
+        ClearWindows11Backdrop(window, state);
+        return false;
+    }
+    const LONG_PTR ex = GetWindowLongPtrW(window, GWL_EXSTYLE);
+    if ((ex & WS_EX_LAYERED) != 0) {
+        SetWindowLongPtrW(window, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+    }
+    const DwmMargins full{-1, -1, -1, -1};
+    const DWORD corner = kDwmCornerRound;
+    const DWORD backdrop = kDwmBackdropTransient;
+    const BOOL dark = state.lightTheme ? FALSE : TRUE;
+    const DWORD border = kDwmColorDefault;
+    if (FAILED(state.dwmExtendFrame(window, &full)) ||
+        FAILED(state.dwmSetWindowAttribute(window, kDwmCornerPreference,
+                                           &corner, sizeof(corner))) ||
+        FAILED(state.dwmSetWindowAttribute(window, kDwmSystemBackdropType,
+                                           &backdrop, sizeof(backdrop)))) {
+        ClearWindows11Backdrop(window, state);
+        return false;
+    }
+    state.dwmSetWindowAttribute(window, kDwmUseImmersiveDarkMode, &dark,
+                                sizeof(dark));
+    state.dwmSetWindowAttribute(window, kDwmBorderColor, &border,
+                                sizeof(border));
+    if (!state.backdropApplied) {
+        SetWindowPos(window, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                         SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+    state.backdropApplied = true;
+    state.dwmBackdrop = true;
+    return true;
+}
+
+void PaintDwmBackdropClient(HWND window, const State& state) {
+    PAINTSTRUCT ps{};
+    const HDC hdc = BeginPaint(window, &ps);
+    const Layout11 layout = LayoutWindows11(state);
+    const SIZE size = layout.window;
+    if (hdc && size.cx > 0 && size.cy > 0) {
+        const HDC memDc = CreateCompatibleDC(hdc);
+        DWORD* pixels = nullptr;
+        const HBITMAP bitmap =
+            memDc ? CreatePixels(memDc, size, &pixels) : nullptr;
+        if (bitmap) {
+            const HGDIOBJ oldBitmap = SelectObject(memDc, bitmap);
+            if (RenderWindows11(state, layout, memDc)) {
+                GdiFlush();
+                BitBlt(hdc, 0, 0, size.cx, size.cy, memDc, 0, 0, SRCCOPY);
+            }
+            SelectObject(memDc, oldBitmap);
+            DeleteObject(bitmap);
+        }
+        if (memDc) {
+            DeleteDC(memDc);
+        }
+    }
+    EndPaint(window, &ps);
+}
+
 void PaintWindows11(HWND window, const State& state) {
+    if (state.dwmBackdrop) {
+        PlaceWindows11(window, state);
+        InvalidateRect(window, nullptr, FALSE);
+        if (IsWindowVisible(window)) {
+            UpdateWindow(window);
+        }
+        return;
+    }
     const Layout11 layout = LayoutWindows11(state);
     const SIZE size = layout.window;
     DWORD* pixels = nullptr;
@@ -52962,22 +54287,6 @@ void PaintWindows11(HWND window, const State& state) {
         DeleteDC(dc);
     }
     ReleaseDC(nullptr, screen);
-}
-
-void PlaceWindows11(HWND window, const State& state) {
-    const Layout11 layout = LayoutWindows11(state);
-    MONITORINFO monitor{};
-    monitor.cbSize = sizeof(monitor);
-    RECT work = {0, 0, GetSystemMetrics(SM_CXSCREEN),
-                 GetSystemMetrics(SM_CYSCREEN)};
-    if (GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY),
-                        &monitor)) {
-        work = monitor.rcWork;
-    }
-    SetWindowPos(window, HWND_TOPMOST,
-                 work.left + (work.right - work.left - layout.window.cx) / 2,
-                 work.bottom - layout.window.cy, layout.window.cx,
-                 layout.window.cy, SWP_NOACTIVATE);
 }
 
 // The y of a cubic Bézier easing at the time t (its x), as Windows'
@@ -53006,6 +54315,19 @@ bool AnimationsEnabled() {
 void Paint(HWND window, const State& state);
 void Hide(HWND window, State& state);
 
+float ShownSlide11(const State& state) {
+    const float s = static_cast<float>(SystemDpi()) / 96.0f;
+    return IsTopPosition11(state.position) ? (kW11TopInset * s) : 0.0f;
+}
+
+float HiddenSlide11(const State& state) {
+    const float s = static_cast<float>(SystemDpi()) / 96.0f;
+    if (IsTopPosition11(state.position)) {
+        return -(kW11Height + 4.0f) * s;
+    }
+    return (kW11Height + kW11Bottom) * s;
+}
+
 void StepSlide(HWND window, State& state) {
     const ULONGLONG elapsed = GetTickCount64() - state.slideStart;
     const float t = state.slideTime ? std::min(1.0f, static_cast<float>(elapsed) /
@@ -53024,12 +54346,13 @@ void StepSlide(HWND window, State& state) {
     Paint(window, state);
 }
 
-// Up from below its window, or back down and away.
+// Up from below (or down from above) and back away.
 void StartSlide(HWND window, State& state, bool out) {
-    const float hidden = static_cast<float>(LayoutWindows11(state).window.cy);
+    const float shown = ShownSlide11(state);
+    const float hidden = HiddenSlide11(state);
     state.slidingOut = out;
     state.slideFrom = out ? state.slide : hidden;
-    state.slideTo = out ? hidden : 0.0f;
+    state.slideTo = out ? hidden : shown;
     state.slideStart = GetTickCount64();
     state.slideTime = !AnimationsEnabled() ? 0 : out ? kW11HideTime : kW11ShowTime;
     state.slide = state.slideFrom;
@@ -53436,7 +54759,8 @@ void ShowTextTooltip(HWND window, State& state) {
     }
     RECT windowRect{};
     GetWindowRect(window, &windowRect);
-    MONITORINFO monitor = {sizeof(monitor)};
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
     GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST),
                     &monitor);
     RECT container{};
@@ -53467,7 +54791,8 @@ void ShowSliderTooltip(HWND window, State& state) {
     const int gap =
         Scale(tip.touch ? kSliderTooltipTouchGap : kSliderTooltipMouseGap);
     InflateRect(&anchor, gap, gap);
-    MONITORINFO monitor = {sizeof(monitor)};
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
     GetMonitorInfoW(MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST),
                     &monitor);
     wchar_t label[16];
@@ -53522,6 +54847,7 @@ void Hide(HWND window, State& state) {
     // The default device can be another one next time, and the broker may
     // have gone.
     state.volume = nullptr;
+    state.micVolume = nullptr;
     CloseMedia(state.media);
     state.mediaVisible = false;
     state.mediaHover = -1;
@@ -53557,8 +54883,7 @@ void Place(HWND window, const State& state) {
                  SWP_NOACTIVATE);
 }
 
-// Windows 11's: the panel slides up when it wasn't showing (from below,
-// again, if it was on its way down), and stays for the same time.
+// Windows 11's: slides from the active edge and stays for the notification time.
 void ShowPanelWindows11(HWND window, State& state) {
     if (!ShownByWindows11(state.panel)) {
         return;
@@ -53566,14 +54891,24 @@ void ShowPanelWindows11(HWND window, State& state) {
     KillTimer(window, kTooltipShowTimer);
     HideTooltip(window, state, false);
     state.tooltip.target = -1;
-    const bool showing = IsWindowVisible(window) && !state.slidingOut;
+    const bool wasTop = IsTopPosition11(state.position);
+    state.position = ResolvePosition11();
+    state.lightTheme = IsLightTheme11();
+    ApplyWindows11Backdrop(window, state);
+    const bool showing = IsWindowVisible(window) && !state.slidingOut &&
+                         wasTop == IsTopPosition11(state.position);
     PlaceWindows11(window, state);
     if (showing) {
+        state.slide = ShownSlide11(state);
         Paint(window, state);
     } else {
         StartSlide(window, state, false);
     }
     ShowWindow(window, SW_SHOWNA);
+    if (state.dwmBackdrop) {
+        InvalidateRect(window, nullptr, FALSE);
+        UpdateWindow(window);
+    }
     SetTimer(window, kDismissTimer, DismissTime(window), nullptr);
     if (state.panel == Panel::Volume) {
         SetTimer(window, kRefreshTimer, 30, nullptr);
@@ -53588,6 +54923,7 @@ void ShowPanel(HWND window, State& state) {
         ShowPanelWindows11(window, state);
         return;
     }
+    ClearWindows11Backdrop(window, state);
     state.alpha = 255;
     KillTimer(window, kFadeTimer);
     if (state.panel != Panel::Volume) {
@@ -53606,6 +54942,72 @@ void ShowPanel(HWND window, State& state) {
     }
 }
 
+bool RefreshMic(State& state) {
+    if (!state.micVolume) {
+        winrt::com_ptr<IMMDeviceEnumerator> enumerator;
+        winrt::com_ptr<IMMDevice> device;
+        if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr,
+                                    CLSCTX_ALL,
+                                    IID_PPV_ARGS(enumerator.put()))) ||
+            FAILED(enumerator->GetDefaultAudioEndpoint(eCapture, eConsole,
+                                                       device.put())) ||
+            FAILED(device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL,
+                                    nullptr, state.micVolume.put_void()))) {
+            state.micVolume = nullptr;
+            return false;
+        }
+    }
+    BOOL muted = FALSE;
+    if (FAILED(state.micVolume->GetMute(&muted))) {
+        state.micVolume = nullptr;
+        return false;
+    }
+    state.micMuted = muted != FALSE;
+    return true;
+}
+
+std::wstring FormatMicMuteText(State& state, bool muted) {
+    if (!state.micStrings) {
+        state.micStrings = LoadLibraryExW(
+            L"SndVolSSO.dll", nullptr,
+            LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE |
+                LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+    if (muted && state.micStrings) {
+        wchar_t micName[128] = {};
+        wchar_t fmt[128] = {};
+        if (LoadStringW(state.micStrings, kMicNameString, micName,
+                        ARRAYSIZE(micName)) > 0 &&
+            LoadStringW(state.micStrings, kMicMutedFormatString, fmt,
+                        ARRAYSIZE(fmt)) > 0) {
+            DWORD_PTR args[] = {reinterpret_cast<DWORD_PTR>(micName)};
+            wchar_t out[256] = {};
+            if (FormatMessageW(
+                    FORMAT_MESSAGE_FROM_STRING | FORMAT_MESSAGE_ARGUMENT_ARRAY,
+                    fmt, 0, 0, out, ARRAYSIZE(out),
+                    reinterpret_cast<va_list*>(args)) > 0 &&
+                out[0]) {
+                return out;
+            }
+        }
+    }
+    return muted ? L"Microphone muted" : L"Microphone unmuted";
+}
+
+bool ShowMicMute(HWND window, State& state) {
+    if (!Windows11() || !RefreshMic(state)) {
+        return false;
+    }
+    EndDrag(state);
+    state.hover = false;
+    state.panel = Panel::MicMute;
+    state.message = FormatMicMuteText(state, state.micMuted);
+    state.rightToLeft = RightToLeft();
+    ShowPanel(window, state);
+    return true;
+}
+
+// The microphone mute key: Windows 11 shows QuickMuteConfirmator.
 // The volume keys, and the media keys.
 void Show(HWND window, State& state) {
     if (!Refresh(state)) {
@@ -54046,6 +55448,14 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
             // pass these keys to SndVolSSO.
             const UINT command =
                 static_cast<UINT>(GET_APPCOMMAND_LPARAM(lParam));
+            if (command == kAppCmdMicMute && Windows11()) {
+                if (GetTickCount64() -
+                        g_lastMicKeyTick.load(std::memory_order_acquire) >
+                    150) {
+                    ShowMicMute(window, *state);
+                }
+                return 0;
+            }
             if (g_mediaEnabled.load(std::memory_order_relaxed) &&
                 MediaShare::IsMediaCommand(command)) {
                 RefreshMedia(*state);
@@ -54086,6 +55496,20 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
         case kCameraMessage:
             OnCameraReport(window, *state, wParam != 0);
             return 0;
+        case kMicMuteMessage:
+            ShowMicMute(window, *state);
+            return 0;
+        case WM_ERASEBKGND:
+            if (state->dwmBackdrop && Windows11()) {
+                return 1;
+            }
+            break;
+        case WM_PAINT:
+            if (state->dwmBackdrop && Windows11()) {
+                PaintDwmBackdropClient(window, *state);
+                return 0;
+            }
+            break;
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;
         case WM_LBUTTONDOWN:
@@ -54512,11 +55936,13 @@ DWORD WINAPI ThreadProc(void*) {
                GetLastError());
     }
     state.volume = nullptr;
+    state.micVolume = nullptr;
     state.text = nullptr;
     if (state.icon) {
         DestroyIcon(state.icon);
     }
-    for (HMODULE module : {state.strings, state.icons}) {
+    for (HMODULE module :
+         {state.strings, state.icons, state.micStrings, state.dwmApi}) {
         if (module) {
             FreeLibrary(module);
         }
@@ -54542,6 +55968,11 @@ BOOL WINAPI AudioHIDProcessAppCommand_Hook(UINT command) {
         command == APPCOMMAND_VOLUME_DOWN || command == APPCOMMAND_VOLUME_UP) {
         if (const HWND window = g_window.load(std::memory_order_acquire)) {
             PostMessageW(window, kShowMessage, command, 0);
+        }
+    } else if (command == kAppCmdMicMute && Windows11()) {
+        g_lastMicKeyTick.store(GetTickCount64(), std::memory_order_release);
+        if (const HWND window = g_window.load(std::memory_order_acquire)) {
+            PostMessageW(window, kMicMuteMessage, 0, 0);
         }
     }
     g_callsInFlight.fetch_sub(1, std::memory_order_acq_rel);
@@ -58791,6 +60222,31 @@ BOOL Wh_ModInit() {
         keyDisplayStyle && wcscmp(keyDisplayStyle, L"windows11") == 0,
         std::memory_order_relaxed);
     GuardedWhFreeStringSetting(keyDisplayStyle);
+    PCWSTR keyDisplayPosition =
+        GuardedWhGetStringSetting(L"keyDisplay.position");
+    VolumeOsd::Position11 pos11 = VolumeOsd::Position11::Auto;
+    if (keyDisplayPosition) {
+        if (wcscmp(keyDisplayPosition, L"bottomCenter") == 0) {
+            pos11 = VolumeOsd::Position11::BottomCenter;
+        } else if (wcscmp(keyDisplayPosition, L"topLeft") == 0) {
+            pos11 = VolumeOsd::Position11::TopLeft;
+        } else if (wcscmp(keyDisplayPosition, L"topCenter") == 0) {
+            pos11 = VolumeOsd::Position11::TopCenter;
+        }
+    }
+    VolumeOsd::g_position11.store(pos11, std::memory_order_relaxed);
+    GuardedWhFreeStringSetting(keyDisplayPosition);
+    PCWSTR keyDisplayTheme = GuardedWhGetStringSetting(L"keyDisplay.theme");
+    VolumeOsd::Theme11 theme11 = VolumeOsd::Theme11::Dark;
+    if (keyDisplayTheme) {
+        if (wcscmp(keyDisplayTheme, L"system") == 0) {
+            theme11 = VolumeOsd::Theme11::System;
+        } else if (wcscmp(keyDisplayTheme, L"light") == 0) {
+            theme11 = VolumeOsd::Theme11::Light;
+        }
+    }
+    VolumeOsd::g_theme11.store(theme11, std::memory_order_relaxed);
+    GuardedWhFreeStringSetting(keyDisplayTheme);
     ModLog(L"Init");
 
     g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);

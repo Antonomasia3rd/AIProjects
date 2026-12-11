@@ -8,6 +8,66 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.33
+
+- Extended Windows 11 hardware button display (`D15` follow-ups inside
+  `namespace VolumeOsd`):
+  - Added `keyDisplay.position` (`auto`, `bottomCenter`, `topLeft`,
+    `topCenter`) with `ConfirmatorPosition\PositionIndex` registry lookup
+    (`2` TopLeft at `24` DIP, `3` TopCenter) and top-down/upward `333 ms` /
+    `167 ms` cubic-bezier slide animations.
+  - Added `keyDisplay.theme` (`dark`, `system` via `SystemUsesLightTheme`,
+    `light`) using the `ConfirmatorHostControl` Light/Dark/HighContrast palette.
+  - Added `Panel::MicMute` (`QuickMuteConfirmator`: `26x30` rounded badge with
+    `0xEC71` accent muted / `0xE720` secondary unmuted glyphs and `SndVolSSO.dll`
+    MUI strings `2000` / `2044`) triggered on `WM_APPCOMMAND`
+    `APPCOMMAND_MICROPHONE_VOLUME_MUTE` (`24`).
+  - Added DWM transient acrylic backdrop + rounded corners on Windows 11
+    `22621+` (`DWMWA_SYSTEMBACKDROP_TYPE = 3`, `DWMWA_WINDOW_CORNER_PREFERENCE = 2`,
+    `DwmExtendFrameIntoClientArea(-1)`, `PaintDwmBackdropClient`), falling
+    back cleanly to layered Direct2D when transparency is disabled or across a
+    monitor edge. Documented honest limitations for compiled Lottie animations
+    (`QS_16_Volume` / `QS_17_Brightness` / `QS_18_KeyboardBrightness`) and
+    Windows 11 `22000`.
+- Improved Live Wallpaper (`namespace LockScreen`, `D12` follow-ups preserving
+  the GPU `ID3D11Device` → `CompositionDrawingSurface` pipeline and
+  `LockScreenStore` hook so native fade-in, zoom, dimming, and acrylic blur
+  remain intact):
+  - Added `DecodeGifLoop` via WIC (`IWICImagingFactory` / disposal modes /
+    frame delays composited over opaque black) for animated and single-frame
+    `.gif` backgrounds.
+  - Added folder wallpaper selection (`ResolveLiveWallpaperFile`,
+    `lockScreen.video.folderOrder`: `random` seeded by `QueryLockScreenChangeStamp`,
+    `sequential`, `fixed`) supporting `.mp4`, `.m4v`, `.mov`, `.wmv`, `.avi`,
+    `.mkv`, `.webm`, and `.gif`.
+  - Added automatic hardware → software Media Foundation decode retry,
+    `GetNativeMediaType` padded-height fallback (`ApplyNativePaddedHeightFallback`),
+    and software `IMFMediaBuffer::Lock` + negative-stride copy fallback.
+  - Added `lockScreen.video.playOnPassword` (default `true`),
+    `lockScreen.video.pauseAfterIdleSeconds` (default `0`), and automatic
+    pause when full-screen status/shutdown overlays hide the tree
+    (`IsElementTreeVisible`).
+- Extended `XamlStyler` (`namespace XamlStyler`) & added the Windows 11 → 10
+  Lock Screen Transformation sample (`D8` follow-up):
+  - Added `Grid.RowDefinitions` / `RowDefinitions` and
+    `Grid.ColumnDefinitions` / `ColumnDefinitions` XAML application (unwrapping
+    `<RowDefinitionCollection>` / `<ColumnDefinitionCollection>` and shorthand
+    items) with full `SavedGridDefinitions` rollback.
+  - Added typed `FontWeight` property/enum/numeric resolution (`Thin`..`ExtraBlack`,
+    `1..999`) for `TextBlock`, `Control`, and `ContentPresenter` setters, plus
+    `RepeatButton`, `ListView`, `ListViewBase`, and `ListViewItemPresenter` in
+    `BuildCandidateTargetTypes`.
+  - Added `LogonUITweaksResources\Samples\windows-11-to-10-lockscreen-styler.yaml`
+    (30 `styler.lockAppControlStyles` targets + `mediaBackdropOpacity=0.6`,
+    ported from the `LockScreenWin10` compatibility preset while keeping stock
+    Windows Spotlight intact).
+- UX tidy-up in `// ==WindhawkModSettings==` and `// ==WindhawkModReadme==`:
+  - Reordered top-level categories cleanly (`statusScreen` beside `signIn`,
+    `styler` above `diagnostics`, `diagnostics` last) with all existing 171
+    engine defaults unchanged and all 103 `$description` entries tightened to
+    `<= 138` characters (`1–2` rows in Windhawk Settings UI), moving verbose
+    technical notes into `// ==WindhawkModReadme==`.
+
 ### 0.8.32
 
 - Added LockApp elements back inside LogonUI's lock screen (`D2`,

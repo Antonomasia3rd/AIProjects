@@ -51,6 +51,8 @@ $lockScreen1511Logic = Get-Excerpt '// [lockscreen1511-logic begin]' '// [locksc
 [System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-lockscreen1511-logic-excerpt.inc'), $lockScreen1511Logic, $encoding)
 $lockAppLogic = Get-Excerpt '// [lockapp-logic begin]' '// [lockapp-logic end]'
 [System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-lockapp-logic-excerpt.inc'), $lockAppLogic, $encoding)
+$videoLogic = Get-Excerpt '// [lockscreen-video-logic begin]' '// [lockscreen-video-logic end]'
+[System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-video-logic-excerpt.inc'), $videoLogic, $encoding)
 $logonResolve = Get-Excerpt '// [logonresolve-resolver begin]' '// [logonresolve-resolver end]'
 [System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-logonresolve-excerpt.inc'), $logonResolve, $encoding)
 
