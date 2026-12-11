@@ -191,8 +191,12 @@ void AfterInit() {}
 }
 namespace TouchKeyboard { std::atomic<bool> g_enabled{false}; }
 namespace VolumeOsd {
+enum class Position11 { Auto, BottomCenter, TopLeft, TopCenter };
+enum class Theme11 { Dark, System, Light };
 std::atomic<bool> g_enabled{false}, g_mediaEnabled{false}, g_windows10Slider{false},
     g_windows8Text{false}, g_windows8Media{false}, g_windows11{false};
+std::atomic<Position11> g_position11{Position11::Auto};
+std::atomic<Theme11> g_theme11{Theme11::Dark};
 void Start() { ++featuresStarted; }
 void Stop() {}
 }
@@ -940,6 +944,80 @@ void run() {
               enabledCfg.resourceVariables.size() == 1,
           "CompileConfig enabled populates parsed targets/rules/resources");
 
+    bool isRowDef = false;
+    check(IsGridDefinitionsProperty(L"RowDefinitions", &isRowDef) && isRowDef &&
+              IsGridDefinitionsProperty(L" Grid.RowDefinitions ", &isRowDef) &&
+              isRowDef,
+          "IsGridDefinitionsProperty recognizes row properties");
+    check(IsGridDefinitionsProperty(L"ColumnDefinitions", &isRowDef) &&
+              !isRowDef &&
+              IsGridDefinitionsProperty(L"Grid.ColumnDefinitions", &isRowDef) &&
+              !isRowDef,
+          "IsGridDefinitionsProperty recognizes column properties");
+    check(!IsGridDefinitionsProperty(L"Grid.Row", &isRowDef) &&
+              !IsGridDefinitionsProperty(L"Background", &isRowDef) &&
+              !IsGridDefinitionsProperty(L"RowDefinition", &isRowDef),
+          "IsGridDefinitionsProperty rejects non-collection properties");
+
+    const std::wstring rowWrap = BuildGridDefinitionsWrapperXaml(
+        true,
+        L"<RowDefinitionCollection><RowDefinition Height=\"*\"/><RowDefinition Height=\"Auto\"/></RowDefinitionCollection>");
+    check(rowWrap.find(L"<Grid.RowDefinitions><RowDefinition Height=\"*\"/><RowDefinition Height=\"Auto\"/></Grid.RowDefinitions>") !=
+                  std::wstring::npos &&
+              rowWrap.find(L"RowDefinitionCollection") == std::wstring::npos,
+          "BuildGridDefinitionsWrapperXaml unwraps RowDefinitionCollection");
+
+    const std::wstring colWrap = BuildGridDefinitionsWrapperXaml(
+        false,
+        L"<ColumnDefinitionCollection><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></ColumnDefinitionCollection>");
+    check(colWrap.find(L"<Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>") !=
+                  std::wstring::npos &&
+              colWrap.find(L"ColumnDefinitionCollection") == std::wstring::npos,
+          "BuildGridDefinitionsWrapperXaml unwraps ColumnDefinitionCollection");
+
+    const std::wstring bareRowWrap =
+        BuildGridDefinitionsWrapperXaml(true, L"<RowDefinition Height=\"100\"/>");
+    check(bareRowWrap.find(L"<Grid.RowDefinitions><RowDefinition Height=\"100\"/></Grid.RowDefinitions>") !=
+              std::wstring::npos,
+          "BuildGridDefinitionsWrapperXaml wraps bare RowDefinition items");
+
+    const std::wstring selfClosedWrap =
+        BuildGridDefinitionsWrapperXaml(true, L"<RowDefinitionCollection/>");
+    const std::wstring emptyWrap = BuildGridDefinitionsWrapperXaml(false, L"");
+    check(selfClosedWrap.find(L"<Grid.RowDefinitions>") == std::wstring::npos &&
+              selfClosedWrap.find(L"<Grid ") != std::wstring::npos &&
+              emptyWrap.find(L"<Grid.ColumnDefinitions>") == std::wstring::npos &&
+              emptyWrap.find(L"<Grid ") != std::wstring::npos,
+          "BuildGridDefinitionsWrapperXaml handles empty/self-closed definitions");
+    check(BuildGridDefinitionsWrapperXaml(
+              true, L"<RowDefinitionCollection><RowDefinition/>")
+                  .empty() &&
+              BuildGridDefinitionsWrapperXaml(
+                  true, L"<RowDefinitionCollection></RowDefinitionCollection>extra")
+                  .empty(),
+          "BuildGridDefinitionsWrapperXaml rejects malformed collections");
+
+    uint16_t fw = 0;
+    check(IsFontWeightProperty(L"FontWeight") &&
+              IsFontWeightProperty(L" TextBlock.FontWeight ") &&
+              IsFontWeightProperty(L"Control.FontWeight") &&
+              !IsFontWeightProperty(L"FontSize") &&
+              !IsFontWeightProperty(L"Weight"),
+          "IsFontWeightProperty");
+    check(TryParseFontWeight(L"Light", &fw) && fw == 300 &&
+              TryParseFontWeight(L"semilight", &fw) && fw == 350 &&
+              TryParseFontWeight(L"Normal", &fw) && fw == 400 &&
+              TryParseFontWeight(L"SemiBold", &fw) && fw == 600 &&
+              TryParseFontWeight(L"Bold", &fw) && fw == 700 &&
+              TryParseFontWeight(L"ExtraBlack", &fw) && fw == 950 &&
+              TryParseFontWeight(L"350", &fw) && fw == 350,
+          "TryParseFontWeight named and numeric weights");
+    check(!TryParseFontWeight(L"", &fw) &&
+              !TryParseFontWeight(L"0", &fw) &&
+              !TryParseFontWeight(L"1000", &fw) &&
+              !TryParseFontWeight(L"abc", &fw),
+          "TryParseFontWeight rejects empty/out-of-range/unknown");
+
     std::printf("XamlStyler logic: %u checks passed.\n", checks);
 }
 }
@@ -1387,6 +1465,89 @@ void run() {
 }
 }
 
+namespace LockScreenVideoLogic {
+#include "logonui-video-logic-excerpt.inc"
+}
+
+namespace LockScreenVideoLogicTest {
+void run() {
+    using namespace LockScreenVideoLogic;
+    unsigned checks = 0;
+    auto check = [&](bool ok, const char* msg) {
+        if (!ok) {
+            throw std::runtime_error(msg);
+        }
+        ++checks;
+    };
+
+    check(ParseVideoFolderOrder(nullptr) == VideoFolderOrder::Random &&
+              ParseVideoFolderOrder(L"") == VideoFolderOrder::Random &&
+              ParseVideoFolderOrder(L"random") == VideoFolderOrder::Random &&
+              ParseVideoFolderOrder(L"Sequential") == VideoFolderOrder::Sequential &&
+              ParseVideoFolderOrder(L"FIXED") == VideoFolderOrder::Fixed &&
+              ParseVideoFolderOrder(L"unknown") == VideoFolderOrder::Random,
+          "ParseVideoFolderOrder");
+
+    check(IsSupportedLiveWallpaperExtension(L"C:\\Videos\\loop.mp4") &&
+              IsSupportedLiveWallpaperExtension(L"C:\\Videos\\LOOP.MP4") &&
+              IsSupportedLiveWallpaperExtension(L"C:\\Videos\\a.M4V") &&
+              IsSupportedLiveWallpaperExtension(L"C:\\Videos\\a.mov") &&
+              IsSupportedLiveWallpaperExtension(L"C:\\Videos\\a.wmv") &&
+              IsSupportedLiveWallpaperExtension(L"C:\\Videos\\a.avi") &&
+              IsSupportedLiveWallpaperExtension(L"C:\\Videos\\a.mkv") &&
+              IsSupportedLiveWallpaperExtension(L"C:\\Videos\\a.webm") &&
+              IsSupportedLiveWallpaperExtension(L"C:\\Videos\\anim.gif") &&
+              IsSupportedLiveWallpaperExtension(L"C:\\Videos\\ANIM.GIF"),
+          "IsSupportedLiveWallpaperExtension accepts videos and GIF");
+    check(!IsSupportedLiveWallpaperExtension(L"") &&
+              !IsSupportedLiveWallpaperExtension(L"C:\\dir.mp4\\file") &&
+              !IsSupportedLiveWallpaperExtension(L"C:\\Videos\\pic.png") &&
+              !IsSupportedLiveWallpaperExtension(L"C:\\Videos\\pic.jpg"),
+          "IsSupportedLiveWallpaperExtension rejects unsupported/no ext");
+
+    check(IsGifExtension(L"anim.gif") && IsGifExtension(L"ANIM.GiF") &&
+              !IsGifExtension(L"loop.mp4") &&
+              !IsGifExtension(L"C:\\dir.gif\\video") &&
+              !IsGifExtension(L"loop.gif.bak"),
+          "IsGifExtension");
+
+    const std::vector<std::wstring> files = {L"a.mp4", L"b.gif", L"c.webm"};
+    check(SelectMediaFromList({}, VideoFolderOrder::Random, 42).empty() &&
+              SelectMediaFromList({L"only.mp4"}, VideoFolderOrder::Random, 9) ==
+                  L"only.mp4" &&
+              SelectMediaFromList(files, VideoFolderOrder::Fixed, 99) == L"a.mp4",
+          "SelectMediaFromList empty/single/fixed");
+    check(SelectMediaFromList(files, VideoFolderOrder::Sequential, 0) == L"a.mp4" &&
+              SelectMediaFromList(files, VideoFolderOrder::Sequential, 1) == L"b.gif" &&
+              SelectMediaFromList(files, VideoFolderOrder::Sequential, 2) == L"c.webm" &&
+              SelectMediaFromList(files, VideoFolderOrder::Sequential, 3) == L"a.mp4",
+          "SelectMediaFromList sequential");
+    const std::wstring r0 = SelectMediaFromList(files, VideoFolderOrder::Random, 17);
+    const std::wstring r1 = SelectMediaFromList(files, VideoFolderOrder::Random, 17);
+    check(r0 == r1 && (r0 == L"a.mp4" || r0 == L"b.gif" || r0 == L"c.webm"),
+          "SelectMediaFromList random deterministic within bounds");
+
+    UINT cropBottom = 1088;
+    ApplyNativePaddedHeightFallback(1920, 1088, 1920, 1080, false, &cropBottom);
+    check(cropBottom == 1080,
+          "ApplyNativePaddedHeightFallback trims padded 1088->1080");
+    UINT keepAperture = 1088;
+    ApplyNativePaddedHeightFallback(1920, 1088, 1920, 1080, true, &keepAperture);
+    check(keepAperture == 1088,
+          "ApplyNativePaddedHeightFallback respects explicit aperture");
+    UINT widthMismatch = 1088;
+    ApplyNativePaddedHeightFallback(1920, 1088, 1280, 1080, false, &widthMismatch);
+    check(widthMismatch == 1088,
+          "ApplyNativePaddedHeightFallback ignores mismatched native width");
+    UINT smallerCrop = 1000;
+    ApplyNativePaddedHeightFallback(1920, 1088, 1920, 1080, false, &smallerCrop);
+    check(smallerCrop == 1000,
+          "ApplyNativePaddedHeightFallback does not expand smaller aperture");
+
+    std::printf("LockScreenVideo logic: %u checks passed.\n", checks);
+}
+}
+
 static void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
@@ -1527,6 +1688,7 @@ int wmain(int argc, wchar_t** argv) {
         SecondarySlideshowTest::run();
         LockScreen1511Test::run();
         LockAppBridgeTest::run();
+        LockScreenVideoLogicTest::run();
         if (argc == 2 && wcscmp(argv[1], L"--rollback-only") == 0) {
             std::printf("Resolver tests skipped by request; lifecycle rollback suite completed.\n");
             return 0;
