@@ -11,22 +11,25 @@
 #     rules and RepeatButton / ListView / ListViewItemPresenter matching)
 #   - Windows 11 LockApp.exe
 #
-# How to apply in Windhawk -> LogonUI Tweaks -> Settings -> XAML styler:
-#   - LockAppHost reads styleConstants and lockAppControlStyles directly inside
-#     LockApp.exe without requiring applyToLockApp or styler.enabled, so
-#     LogonUI.exe stays untouched unless you also add styler.controlStyles.
-#   1. Under "Style constants", add:
-#        mediaBackdropOpacity=0.6
-#   2. Under "LockApp.exe control styles", enter the 30 target + styles items
-#      below (or paste their flat styler.* equivalents into Advanced -> Mod
-#      settings).
-#   3. Optional: enable "Dump LockApp.exe XAML tree to the log file" once if
-#      your Windows 11 build uses slightly different LockApp element names.
+# How to apply in Windhawk -> LogonUI Tweaks -> Settings:
+#   - Textual mode (Settings -> Textual mode): Windhawk validates booleans as
+#     numbers (`1` / `0`, NOT `true` / `false`). Replace ONLY your existing
+#     `styler:` block with the `styler:` block below so you keep all other
+#     LogonUI Tweaks settings intact.
+#   - Form mode: under "XAML styler (not Windows behaviour)", add
+#     `mediaBackdropOpacity=0.6` to "Style constants", and enter the 30
+#     target + styles items below under "LockApp.exe control styles"
+#     (`LockAppHost` reads both directly, leaving `LogonUI.exe` untouched
+#     unless you also add `styler.controlStyles`).
+#   - Optional: enable "Dump LockApp.exe XAML tree to the log file" once if
+#     your Windows 11 build uses slightly different LockApp element names.
 #
-# Based on the LockScreenWin10 compatibility preset (30 targets).
+# Note: Based on the LockScreenWin10 compatibility preset (30 targets). A
+# future update will provide a from-scratch LogonUI-targeted Windows 10 sample
+# built directly from original Windows 10 binaries/XBFs.
 styler:
-  enabled: true
-  applyToLockApp: false
+  enabled: 1
+  applyToLockApp: 0
   styleConstants:
     - 'mediaBackdropOpacity=0.6'
   lockAppControlStyles:
