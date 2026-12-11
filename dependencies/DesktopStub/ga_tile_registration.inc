@@ -165,12 +165,34 @@ static bool PrepareTileRegistrationPackage(const aip::tile_registration::Target&
     }
     if (!EnsureDirectoryTreeExists(target.assetsDirectory)) { error = L"Could not prepare the registration tile image directory."; return false; }
     std::wstring currentSid;if(!aip::named_objects::CurrentUserIdentity(currentSid)){error=L"Could not verify this Registration tile's Windows user.";return false;}
+    std::wstring tokenOwnerSid;
+    {
+        HANDLE token=nullptr;
+        if(OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)){
+            DWORD size=0;
+            GetTokenInformation(token,TokenOwner,nullptr,0,&size);
+            if(size>0&&size<=65536){
+                std::vector<BYTE> buffer(size);
+                if(GetTokenInformation(token,TokenOwner,buffer.data(),size,&size)){
+                    auto* owner=reinterpret_cast<TOKEN_OWNER*>(buffer.data());
+                    LPWSTR ownerText=nullptr;
+                    if(owner&&owner->Owner&&ConvertSidToStringSidW(owner->Owner,&ownerText)!=FALSE){
+                        tokenOwnerSid=L"SID:"+std::wstring(ownerText);
+                        LocalFree(ownerText);
+                    }
+                }
+            }
+            CloseHandle(token);
+        }
+    }
     const auto currentUserOwns=[&](const std::wstring& path,bool optional){
         const auto attr=GetFileAttributesW(path.c_str());if(attr==INVALID_FILE_ATTRIBUTES)return optional&&(GetLastError()==ERROR_FILE_NOT_FOUND||GetLastError()==ERROR_PATH_NOT_FOUND);
         PSID ownerSid=nullptr;PSECURITY_DESCRIPTOR descriptor=nullptr;
         if(GetNamedSecurityInfoW(const_cast<wchar_t*>(path.c_str()),SE_FILE_OBJECT,OWNER_SECURITY_INFORMATION,&ownerSid,nullptr,nullptr,nullptr,&descriptor)!=ERROR_SUCCESS)return false;
         LPWSTR text=nullptr;const bool resolved=ownerSid&&ConvertSidToStringSidW(ownerSid,&text)!=FALSE;
-        const bool same=resolved&&IEquals(currentSid,L"SID:"+std::wstring(text));if(text)LocalFree(text);if(descriptor)LocalFree(descriptor);return same;
+        const std::wstring fileSid=resolved?L"SID:"+std::wstring(text):std::wstring{};
+        const bool same=resolved&&(IEquals(currentSid,fileSid)||(!tokenOwnerSid.empty()&&IEquals(tokenOwnerSid,fileSid)));
+        if(text)LocalFree(text);if(descriptor)LocalFree(descriptor);return same;
     };
     if(!currentUserOwns(ownerPath,false)||!currentUserOwns(target.root+L"\\"+aip::tile_registration::ActivationBindingFileName,true)){
         error=L"The Registration activation files belong to another Windows user; existing files were kept.";return false;
