@@ -64,6 +64,7 @@ jobs:
       project_list: ${{ steps.detect.outputs.project_list }}
       release_project_list: ${{ steps.detect.outputs.release_project_list }}
       release_base: ${{ steps.detect.outputs.release_base }}
+      run_windows_tests: ${{ steps.detect.outputs.run_windows_tests }}
       build_allow_content_above_lock: ${{ steps.detect.outputs.build_allow_content_above_lock }}
       build_adb_controller: ${{ steps.detect.outputs.build_adb_controller }}
       build_your_phone_hide_banner: ${{ steps.detect.outputs.build_your_phone_hide_banner }}
@@ -114,26 +115,21 @@ jobs:
           --pull-base "${{ github.event.pull_request.base.sha }}"
           --pull-head "${{ github.event.pull_request.head.sha }}"
 
-  build-windows:
-    name: Build Windows binaries
+  test-windows-core:
+    name: Test Windows shared baseline and sources
     needs: [detect-projects, test-portable-layout]
-    if: needs.detect-projects.outputs.project_list != ''
+    if: needs.detect-projects.outputs.run_windows_tests == 'true'
     runs-on: windows-2022
     env:
       # GitHub-hosted windows-2022 runners exclude C:\ and D:\ from Defender,
       # which causes MpCmdRun.exe to skip scans and fail Assert-ReviewScan.
       AIPROJECTS_SKIP_DEFENDER_SCAN: '1'
-    outputs:
-      desktopstub_beta_tag: ${{ steps.desktopstub-beta.outputs.tag }}
-      desktopstub_beta_version: ${{ steps.desktopstub-beta.outputs.version }}
     permissions:
       contents: read
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v6.0.2
-        with:
-          fetch-depth: 0
 
       - name: Test shared C++ baseline
         shell: cmd
@@ -159,13 +155,6 @@ jobs:
         shell: cmd
         run: tools\TestNotesSource.cmd
 
-      - name: Test source profiles and composed host with inert fixtures
-        shell: pwsh
-        env:
-          CONTENT_OPTIMIZE: '1'
-          _CL_: /Ob1
-        run: tools\TestContentIntegration.ps1 -Run
-
       - name: Test smoke runner interruption cleanup
         shell: cmd
         run: .github\scripts\repo-tools.cmd smoke-cleanup-tests
@@ -181,6 +170,48 @@ jobs:
       - name: Test Caps patterns with an inert device backend
         shell: cmd
         run: tools\TestCapsBlinkEngine.cmd
+
+  test-windows-content:
+    name: Test Windows content integration
+    needs: [detect-projects, test-portable-layout]
+    if: needs.detect-projects.outputs.run_windows_tests == 'true'
+    runs-on: windows-2022
+    env:
+      AIPROJECTS_SKIP_DEFENDER_SCAN: '1'
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6.0.2
+
+      - name: Test source profiles and composed host with inert fixtures
+        shell: pwsh
+        env:
+          CONTENT_OPTIMIZE: '1'
+          _CL_: /Ob1
+        run: tools\TestContentIntegration.ps1 -Run
+
+  build-windows:
+    name: Build Windows binaries
+    needs: [detect-projects, test-portable-layout]
+    if: needs.detect-projects.outputs.project_list != ''
+    runs-on: windows-2022
+    env:
+      # GitHub-hosted windows-2022 runners exclude C:\ and D:\ from Defender,
+      # which causes MpCmdRun.exe to skip scans and fail Assert-ReviewScan.
+      AIPROJECTS_SKIP_DEFENDER_SCAN: '1'
+    outputs:
+      desktopstub_beta_tag: ${{ steps.desktopstub-beta.outputs.tag }}
+      desktopstub_beta_version: ${{ steps.desktopstub-beta.outputs.version }}
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6.0.2
+        with:
+          fetch-depth: 0
 
       - name: Prepare reusable release versions
         if: vars.AUTO_RELEASE_ENABLED == 'true' && !contains(github.event.head_commit.message, '[ci-artifacts-only]') && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.detect-projects.outputs.release_project_list != ''
@@ -374,11 +405,13 @@ jobs:
 
   auto-release:
     name: Create project releases
-    if: vars.AUTO_RELEASE_ENABLED == 'true' && !contains(github.event.head_commit.message, '[ci-artifacts-only]') && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.detect-projects.outputs.release_project_list != ''
+    if: always() && vars.AUTO_RELEASE_ENABLED == 'true' && !contains(github.event.head_commit.message, '[ci-artifacts-only]') && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.detect-projects.outputs.release_project_list != '' && needs.build-windows.result == 'success' && needs.attest-build-provenance.result == 'success' && (needs.test-windows-core.result == 'success' || needs.test-windows-core.result == 'skipped') && (needs.test-windows-content.result == 'success' || needs.test-windows-content.result == 'skipped')
     needs:
       - detect-projects
       - build-windows
       - attest-build-provenance
+      - test-windows-core
+      - test-windows-content
     runs-on: windows-2022
     permissions:
       contents: write

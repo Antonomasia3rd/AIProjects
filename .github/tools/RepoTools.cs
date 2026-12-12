@@ -1114,7 +1114,16 @@ static class RepoTools
             else
             {
                 changed = diff.Output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).ToList();
-                releaseSelected = ProjectsNeedingRelease(root, head, projects, changed);
+                string commitMsg = RunCapture("git", "log -1 --format=%B " + QuoteArg(head), root, 60000).Output;
+                bool artifactsOnly = commitMsg.IndexOf("[ci-artifacts-only]", StringComparison.OrdinalIgnoreCase) >= 0;
+                if (eventName == "push" && !artifactsOnly)
+                {
+                    releaseSelected = ProjectsNeedingRelease(root, head, projects, changed);
+                }
+                else if (artifactsOnly)
+                {
+                    Console.WriteLine("Commit marked [ci-artifacts-only]; skipping release-pending project expansion.");
+                }
             }
 
             if (!forceAll)
@@ -1137,10 +1146,7 @@ static class RepoTools
             else
             {
                 selected = projects.Where(p =>
-                {
-                    string prefix = p.folder.Replace('\\', '/') + "/";
-                    return changed.Any(c => c.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
-                }).ToList();
+                    changed.Any(c => IsBuildTriggeringProjectFile(p, c))).ToList();
 
                 if (selected.Count == 0 && releaseSelected.Count == 0)
                 {
@@ -1192,9 +1198,12 @@ static class RepoTools
         string releaseBase = selected.Count == 0 ? "None" : (selected.Count == 1 && !forceAll ? selected[0].key : "All");
         outputs.Add("build_all=" + forceAll.ToString().ToLowerInvariant());
         outputs.Add("skip_args=" + String.Join(" ", skip));
+        bool runWindowsTests = forceAll ||
+            (selected.Count > 0 && changed.Any(c => !c.EndsWith(".md", StringComparison.OrdinalIgnoreCase)));
         outputs.Add("project_list=" + projectList);
         outputs.Add("release_project_list=" + releaseProjectList);
         outputs.Add("release_base=" + releaseBase);
+        outputs.Add("run_windows_tests=" + runWindowsTests.ToString().ToLowerInvariant());
         AppendOutput(outputs);
 
         string buildMode = forceAll
@@ -1219,6 +1228,24 @@ static class RepoTools
         AppendSummary(summary);
         Console.WriteLine("Selected projects: " + (selected.Count == 0 ? "none" : projectList));
         return 0;
+    }
+
+    static bool IsBuildTriggeringProjectFile(Project p, string changedPath)
+    {
+        if (String.IsNullOrWhiteSpace(changedPath))
+            return false;
+        string normalized = changedPath.Replace('\\', '/');
+        string prefix = p.folder.Replace('\\', '/') + "/";
+        if (!normalized.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (!normalized.EndsWith(".md", StringComparison.OrdinalIgnoreCase))
+            return true;
+        foreach (string spec in ProjectArtifactPathSpecs(p))
+        {
+            if (normalized.Equals(spec.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     static List<Project> ProjectsTouchedBy(List<string> changed, List<Project> projects)
