@@ -84,7 +84,7 @@ inline bool BuildBoundGameAccountsRequest(ResourceKind resource, const std::wstr
     // No cookie-token endpoint, token exchange, logout, or account mutation.
     request.url = L"https://api-account-os.hoyolab.com/account/binding/api/getAllRegions?game_biz=" + std::wstring(SignInGames[game].business);
     request.userAgent = L"DesktopStub/NotesSignIn";
-    request.accept = L"application/json"; request.timeout = std::chrono::milliseconds(15000); request.maximumBytes = 1048576;
+    request.accept = L"application/json"; request.timeout = std::chrono::milliseconds(15000); request.maximumBytes = 1048576; request.followRedirects = false;
     request.headers = {{L"x-rpc-language", L"en-us"}, {L"Origin", L"https://act.hoyolab.com"}, {L"Referer", L"https://act.hoyolab.com/"},
         {L"Cookie", (v2 ? L"ltoken_v2=" : L"ltoken=") + token + (v2 ? L"; ltuid_v2=" : L"; ltuid=") + user}};
     std::wstring ignored; return aip::http_detail::BuildRequestHeaders(request, ignored, error);

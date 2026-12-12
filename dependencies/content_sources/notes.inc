@@ -633,6 +633,7 @@ inline bool BuildRequest(const Configuration& configuration, aip::HttpFetchOptio
     request.accept = L"application/json, text/plain, */*";
     request.timeout = configuration.timeout;
     request.maximumBytes = configuration.maximumBytes;
+    request.followRedirects = false;
     request.canceled = configuration.canceled;
     const std::string signature = detail::GenerateDS();
     if (signature.empty())

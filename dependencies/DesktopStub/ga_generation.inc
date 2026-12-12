@@ -2193,6 +2193,46 @@ static void JoinGeneratedAssetPrecache()
         g_generatedAssetPrecacheThread.join();
 }
 
+static bool OfferDowngradeReinstallIfHigherVersionInstalled(const std::wstring& manifestPath, std::wstring& failureMessage)
+{
+    std::wstring psOut;
+    {
+        std::lock_guard<std::mutex> lk(g_psMutex);
+        psOut = g_psOut;
+    }
+    if (!ContainsPowerShellErrorCode(psOut, L"0x80073D06", L"80073D06"))
+        return false;
+    if (!g_hwnd || !IsWindow(g_hwnd))
+        return false;
+
+    int choice = ::MessageBoxW(
+        g_hwnd,
+        L"AppX registration failed with error 0x80073D06 because a higher version of this DesktopStub package is already installed.\r\n\r\n"
+        L"This happens when downgrading DesktopStub or switching to an older build.\r\n\r\n"
+        L"Do you want to uninstall the currently installed higher-version package for this user and re-register this version now?",
+        L"DesktopStub Registration (0x80073D06)",
+        MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND);
+    if (choice != IDYES)
+        return false;
+
+    std::wstring quotedManifest = aip::PowerShellSingleQuotedString(manifestPath);
+    std::wstring reinstallPs =
+        L"$m = [xml](Get-Content -LiteralPath " + quotedManifest + L" -Raw -ErrorAction Stop); "
+        L"$pkgName = $m.Package.Identity.Name; "
+        L"if ($pkgName) { Get-AppxPackage -Name $pkgName -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction Stop }; " +
+        aip::BuildAppxRegistrationScript({manifestPath, true}, aip::PowerShellSingleQuotedString);
+    if (PS_Run(reinstallPs))
+    {
+        failureMessage.clear();
+        return true;
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_psMutex);
+        failureMessage = g_psMsg.empty() ? g_ui.powerShellRegistrationFailed : g_psMsg;
+    }
+    return false;
+}
+
 static bool RegisterAppxManifest(const std::wstring& manifestPath, std::wstring& failureMessage)
 {
     failureMessage.clear();
@@ -2230,14 +2270,20 @@ static bool RegisterAppxManifest(const std::wstring& manifestPath, std::wstring&
         std::wstring ps = aip::BuildAppxRegistrationScript({manifestPath, true}, aip::PowerShellSingleQuotedString);
         bool ok = PS_Run(ps);
         if (!ok)
+        {
             setPowerShellFailureMessage();
+            ok = OfferDowngradeReinstallIfHigherVersionInstalled(manifestPath, failureMessage);
+        }
         return ok;
     }
 
     std::wstring ps = aip::BuildAppxRegistrationScript({manifestPath, true}, aip::PowerShellSingleQuotedString);
     bool ok = PS_Run(ps);
     if (!ok)
+    {
         setPowerShellFailureMessage();
+        ok = OfferDowngradeReinstallIfHigherVersionInstalled(manifestPath, failureMessage);
+    }
     return ok;
 }
 

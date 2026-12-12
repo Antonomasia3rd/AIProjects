@@ -132,6 +132,13 @@ inline std::wstring ResolveConfiguredPowerShellExe(const std::wstring& configure
         usedInvalidOverride = true;
         return fallback;
     }
+    size_t slash = configured.find_last_of(L"\\/");
+    std::wstring exeName = ToLowerAscii(slash == std::wstring::npos ? configured : configured.substr(slash + 1));
+    if (exeName != L"powershell.exe" && exeName != L"pwsh.exe")
+    {
+        usedInvalidOverride = true;
+        return fallback;
+    }
     return configured;
 }
 
@@ -248,21 +255,39 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
         return result;
     }
 
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-    si.hStdInput = nulIn;
-    si.hStdOutput = w;
-    si.hStdError = w;
+    STARTUPINFOEXW siEx{};
+    siEx.StartupInfo.cb = sizeof(siEx);
+    siEx.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    siEx.StartupInfo.wShowWindow = SW_HIDE;
+    siEx.StartupInfo.hStdInput = nulIn;
+    siEx.StartupInfo.hStdOutput = w;
+    siEx.StartupInfo.hStdError = w;
+
+    HANDLE inheritedHandles[2] = { nulIn, w };
+    DWORD inheritedCount = (nulIn != INVALID_HANDLE_VALUE && nulIn != nullptr) ? 2 : 1;
+    HANDLE* handleList = (inheritedCount == 2) ? inheritedHandles : &inheritedHandles[1];
+    SIZE_T attrSize = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &attrSize);
+    std::vector<BYTE> attrStorage(attrSize);
+    bool hasAttrList = attrSize > 0 &&
+        InitializeProcThreadAttributeList(reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrStorage.data()), 1, 0, &attrSize) != FALSE &&
+        UpdateProcThreadAttribute(reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrStorage.data()), 0,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handleList, sizeof(HANDLE) * inheritedCount, nullptr, nullptr) != FALSE;
+    if (hasAttrList)
+        siEx.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrStorage.data());
+    else
+        siEx.StartupInfo.cb = sizeof(STARTUPINFOW);
 
     PROCESS_INFORMATION pi{};
     std::wstring cmdline = QuoteCommandLineArg(options.powerShellExe) +
         L" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " +
         PowerShellEncodedCommand(PowerShellUtf8Preamble() + command);
 
+    DWORD creationFlags = CREATE_NO_WINDOW | (hasAttrList ? EXTENDED_STARTUPINFO_PRESENT : 0);
     BOOL started = CreateProcessW(options.powerShellExe.c_str(), &cmdline[0], nullptr, nullptr, TRUE,
-        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+        creationFlags, nullptr, nullptr, &siEx.StartupInfo, &pi);
+    if (hasAttrList)
+        DeleteProcThreadAttributeList(siEx.lpAttributeList);
 
     CloseHandle(w);
     CloseHandle(nulIn);
@@ -348,7 +373,15 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
         DWORD waitResult = WaitForSingleObject(pi.hProcess, options.pollMs);
         if (waitResult == WAIT_OBJECT_0)
         {
-            drainPipe();
+            // Drain all remaining buffered output after the child exits
+            // instead of truncating at one 64 KiB pass.
+            for (;;)
+            {
+                size_t before = outBytes.size();
+                drainPipe();
+                if (outputLimitExceeded || outBytes.size() == before)
+                    break;
+            }
             break;
         }
         if (waitResult == WAIT_FAILED)

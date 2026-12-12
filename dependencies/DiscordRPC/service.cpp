@@ -350,8 +350,9 @@ bool Service::Reload(const Options& options, std::wstring& error) {
 bool Service::Stop(unsigned timeoutMs) {
     std::lock_guard<std::mutex> lock(impl_->lifecycle);
     if (!impl_->worker.joinable()) return true;
-    auto state = impl_->state; state->stop = true; state->changed.notify_all();
+    auto state = impl_->state;
     std::unique_lock<std::mutex> stateLock(state->mutex);
+    state->stop = true; state->changed.notify_all();
     if (!state->done) { state->snapshot.phase = Phase::Stopping; ++state->snapshot.revision; }
     if (!state->changed.wait_for(stateLock, std::chrono::milliseconds(std::min(timeoutMs, 30000u)), [&] { return state->done; })) return false;
     stateLock.unlock(); impl_->worker.join(); return true;

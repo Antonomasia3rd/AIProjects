@@ -334,8 +334,18 @@ static bool EditSecondaryNotesAccount(HWND owner, int resource)
     std::vector<aip::IniSetting> changes{{section, L"UID", uid}};
     if (aip::Trim(uid) != aip::Trim(savedUid)) changes.push_back({section, L"Server", L""});
     if (!token.empty()) {
+        std::wstring protectedToken = aip::ProtectSecretForCurrentUser(token);
+        std::wstring protectedUser = aip::ProtectSecretForCurrentUser(user);
+        SecureZeroMemory(&token[0], token.size() * sizeof(wchar_t));
+        SecureZeroMemory(&user[0], user.size() * sizeof(wchar_t));
+        token.clear(); user.clear();
+        if (protectedToken.empty() || protectedUser.empty()) {
+            DESKTOPSTUB_CONTENT_MESSAGEBOX(owner, L"Could not protect HoYoLAB credentials with Windows DPAPI.", L"Game account", MB_OK | MB_ICONERROR); return false;
+        }
         changes = aip::notes::ClearAccountSettings(resource);
-        changes.push_back({section, L"UID", uid}); changes.push_back({section, L"LToken", token}); changes.push_back({section, L"LTUid", user});
+        changes.push_back({section, L"UID", uid});
+        changes.push_back({section, L"LTokenProtected", protectedToken});
+        changes.push_back({section, L"LTUidProtected", protectedUser});
     }
     if (!SaveSecondaryTileMenuSettings(owner, changes)) return false;
     RequestContentNotesRefresh(resource); return true;

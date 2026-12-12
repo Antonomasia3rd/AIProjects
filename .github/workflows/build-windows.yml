@@ -116,6 +116,21 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Validate manual dispatch inputs
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        env:
+          DRAFT_BETA: ${{ inputs.desktopstub_draft_beta }}
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          SELECTED_PROJECT: ${{ inputs.project }}
+        run: |
+          if ($env:DRAFT_BETA -eq 'true' -and $env:PUBLISH_RELEASE -eq 'true') {
+            throw 'Choose either publish_release or desktopstub_draft_beta, not both.'
+          }
+          if ($env:DRAFT_BETA -eq 'true' -and $env:SELECTED_PROJECT -ne 'DesktopStub') {
+            throw 'Select DesktopStub when requesting a draft beta release test.'
+          }
+
       - name: Validate project map
         shell: cmd
         run: .github\scripts\Validate-ProjectMap.cmd
@@ -241,7 +256,7 @@ jobs:
       desktopstub_beta_tag: ${{ steps.desktopstub-beta.outputs.tag }}
       desktopstub_beta_version: ${{ steps.desktopstub-beta.outputs.version }}
     permissions:
-      contents: read
+      contents: write
 
     steps:
       - name: Check out repository
@@ -256,11 +271,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_PROJECT_LIST: ${{ needs.detect-projects.outputs.release_project_list }}
           REPO: ${{ github.repository }}
-        run: .github\scripts\Prepare-ReleaseVersions.cmd
+        run: .github\scripts\Prepare-ReleaseVersions.cmd --delete-replaceable
 
       - name: Configure DesktopStub beta testing
         id: desktopstub-beta
-        if: needs.detect-projects.outputs.build_desktop_stub == 'true' && (vars.AUTO_RELEASE_ENABLED != 'true' || contains(github.event.head_commit.message, '[ci-artifacts-only]') || inputs.desktopstub_draft_beta) && !(github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.desktopstub_draft_beta)
+        if: needs.detect-projects.outputs.build_desktop_stub == 'true' && (github.event_name == 'pull_request' || vars.AUTO_RELEASE_ENABLED != 'true' || contains(github.event.head_commit.message, '[ci-artifacts-only]') || inputs.desktopstub_draft_beta) && !(github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.desktopstub_draft_beta)
         shell: pwsh
         env:
           DRAFT_BETA: ${{ inputs.desktopstub_draft_beta }}
@@ -479,8 +494,8 @@ jobs:
 
   desktopstub-draft-beta:
     name: Create draft DesktopStub beta release test
-    if: github.event_name == 'workflow_dispatch' && inputs.desktopstub_draft_beta && inputs.project == 'DesktopStub'
-    needs: [build-windows, attest-build-provenance]
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.desktopstub_draft_beta && inputs.project == 'DesktopStub' && needs.build-windows.result == 'success' && needs.attest-build-provenance.result == 'success' && (needs.test-windows-core.result == 'success' || needs.test-windows-core.result == 'skipped') && (needs.test-windows-content.result == 'success' || needs.test-windows-content.result == 'skipped')
+    needs: [build-windows, attest-build-provenance, test-windows-core, test-windows-content]
     runs-on: windows-2022
     timeout-minutes: 20
     permissions:

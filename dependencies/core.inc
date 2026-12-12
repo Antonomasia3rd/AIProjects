@@ -268,7 +268,10 @@ inline std::wstring XmlEscape(const std::wstring& value)
         case L'>': out += L"&gt;"; break;
         case L'"': out += L"&quot;"; break;
         case L'\'': out += L"&apos;"; break;
-        default: out.push_back(ch); break;
+        default:
+            if (ch == L'\t' || ch == L'\n' || ch == L'\r' || (ch >= 0x20 && ch != 0xFFFE && ch != 0xFFFF))
+                out.push_back(ch);
+            break;
         }
     }
     return out;

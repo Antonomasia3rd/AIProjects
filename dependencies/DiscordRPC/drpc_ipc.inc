@@ -225,7 +225,9 @@ private:
             }
             if (wait != WAIT_TIMEOUT)
             {
-                ThrowLastError(action, GetLastError());
+                DWORD waitErr = GetLastError();
+                CancelPendingIo(handle, overlapped);
+                ThrowLastError(action, waitErr);
             }
             if (IsCancellationRequested())
             {

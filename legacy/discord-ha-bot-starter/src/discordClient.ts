@@ -2050,6 +2050,11 @@ Audit entry: \`${audit.entryId}\``
   }, 60 * 60 * 1000);
 
   pruneTimer.unref();
+  const originalDestroy = client.destroy.bind(client);
+  client.destroy = async () => {
+    clearInterval(pruneTimer);
+    return originalDestroy();
+  };
 
   return client;
 }

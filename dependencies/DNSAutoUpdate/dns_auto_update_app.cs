@@ -1917,9 +1917,14 @@ static class DNSAutoUpdate
         return succeeded;
     }
 
+    static string ResolveDnsCmdPath()
+    {
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "dnscmd.exe");
+    }
+
     static List<string> GetExactARecords(Options o, string recordName)
     {
-        var result = RunProcess("dnscmd.exe", ". /EnumRecords " + Quote(o.ZoneName) + " " + Quote(recordName) + " /Type A", 60000);
+        var result = RunProcess(ResolveDnsCmdPath(), ". /EnumRecords " + Quote(o.ZoneName) + " " + Quote(recordName) + " /Type A /Node", 60000);
         string combined = result.Output + "\n" + result.Error;
         if (result.ExitCode != 0)
         {
@@ -1956,7 +1961,7 @@ static class DNSAutoUpdate
 
     static bool RunDnsCmd(Options o, string args, string success)
     {
-        var result = RunProcess("dnscmd.exe", ". " + args, 60000);
+        var result = RunProcess(ResolveDnsCmdPath(), ". " + args, 60000);
         if (result.ExitCode == 0)
             return Log(o, success);
         else

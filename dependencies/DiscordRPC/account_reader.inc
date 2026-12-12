@@ -205,7 +205,7 @@ bool AccountReader::Reload(const ReaderOptions& options,std::wstring& error){Rea
         state->reducer.Reset(state->options.binding,state->options.configuration,error);state->decoder={};state->receipt=0;state->sends={};++state->revision;}state->changed.notify_all();error.clear();return true;
 }
 bool AccountReader::Stop(unsigned timeoutMs){std::lock_guard<std::mutex> lifecycle(impl_->lifecycle);if(!impl_->worker.joinable())return true;std::shared_ptr<Impl::State> state;
-    {std::lock_guard<std::mutex> pointer(impl_->pointer);state=impl_->state;}state->stop=true;state->changed.notify_all();std::unique_lock<std::mutex> lock(state->mutex);
+    {std::lock_guard<std::mutex> pointer(impl_->pointer);state=impl_->state;}std::unique_lock<std::mutex> lock(state->mutex);state->stop=true;state->changed.notify_all();
     if(!state->done&&!state->changed.wait_for(lock,std::chrono::milliseconds((std::min)(timeoutMs,30000u)),[&]{return state->done;}))return false;lock.unlock();impl_->worker.join();return true;
 }
 ReaderSnapshot AccountReader::Read()const{std::shared_ptr<Impl::State> state;{std::lock_guard<std::mutex> pointer(impl_->pointer);state=impl_->state;}if(!state)return {};std::lock_guard<std::mutex> lock(state->mutex);

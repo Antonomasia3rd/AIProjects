@@ -326,6 +326,11 @@ static GateConfig LoadConfig(
     if (config.kdfIterations == 0) {
         config.kdfIterations = kPasswordKdfIterations;
     }
+    constexpr DWORD kPasswordKdfMinIterations = 100000;
+    if (config.kdfIterations < kPasswordKdfMinIterations) {
+        MarkInvalid(config, L"Password KDF iteration count is too small: " + std::to_wstring(config.kdfIterations));
+        return config;
+    }
     if (config.kdfIterations > kPasswordKdfMaxIterations) {
         MarkInvalid(config, L"Password KDF iteration count is too large: " + std::to_wstring(config.kdfIterations));
         return config;
