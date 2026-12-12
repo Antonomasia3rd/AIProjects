@@ -1,6 +1,6 @@
 # 📺 ADB TV Controller
 
-A lightweight Windows remote control for Android TV and Google TV devices over ADB-over-TCP, with an optional system tray icon.
+A lightweight Windows remote control with a foreground window and an optional tray icon for Android TV and Google TV devices over ADB-over-TCP.
 
 ## 🚀 Quick Start
 
@@ -13,7 +13,7 @@ A lightweight Windows remote control for Android TV and Google TV devices over A
 - Remote controls (power, home, back, volume, mute), device switching, screenshots (saved to `Screenshots/`), and an interactive ADB shell.
 - Reuses the running ADB server when switching TVs without killing or restarting it.
 - Supports dark/light/auto themes, optional tray icon, multiple `--ini` profiles, and optional sign-in startup (`shell:startup`).
-- Also scriptable from the command line (run `ADBController.exe --help` for `--target`, `--connect`, `--home`, `--reboot --yes`, and `--configure-only`).
+- **Command line:** Scriptable via CLI (run `ADBController.exe --help` for `--target`, `--connect`, `--home`, `--reboot --yes`, and `--configure-only`).
 
 ## ⚠️ Safety
 
