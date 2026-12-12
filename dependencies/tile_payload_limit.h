@@ -253,7 +253,7 @@ inline std::wstring CappedText(const std::wstring& text, std::size_t cap)
     if (starts.size() <= cap) return text;
     auto end = starts[cap - 1];
     while (end > 0 && TrailingSpace(text[end - 1])) --end;
-    auto cut = text.substr(0, end) + L"…";
+    auto cut = text.substr(0, end) + L"\u2026";
     return XmlUtf8Bytes(cut) < XmlUtf8Bytes(text) ? cut : text;
 }
 
