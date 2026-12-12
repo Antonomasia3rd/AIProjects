@@ -1534,7 +1534,6 @@ static class RepoTools
                             "--disabled",
                             "--apply",
                             "--no-confirm",
-                            "--no-startup",
                             "--tray",
                             "--flat-menu",
                             "--sleep-seconds", "60",
