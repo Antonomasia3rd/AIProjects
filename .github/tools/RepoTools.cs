@@ -1658,7 +1658,7 @@ static class RepoTools
                     WriteTestBmp(wallpaper);
 
                     ProcessResult versionResult = SmokeProcess(exe, new[] { "--version" }, new[] { 0 }, 30, "DesktopStub version");
-                    string expectedTag = "DesktopStub-v" + desktopStubVersion.Split('.')[0];
+                    string expectedTag = Environment.GetEnvironmentVariable("DESKTOPSTUB_RELEASE_TAG"); if (String.IsNullOrWhiteSpace(expectedTag)) expectedTag = "DesktopStub-v" + desktopStubVersion.Split('.')[0];
                     if (versionResult.Output.IndexOf(expectedTag + " (" + desktopStubVersion + ")", StringComparison.Ordinal) < 0)
                         throw new InvalidOperationException("DesktopStub --version did not report the expected release tag/version: " + expectedTag + " (" + desktopStubVersion + ")");
                     ProcessResult helpResult = SmokeProcess(exe, new[] { "--help", "--ini", helpIni, "--startup", "--set", "Settings.TrayIcon=0" }, new[] { 0 }, 30, "DesktopStub help");
