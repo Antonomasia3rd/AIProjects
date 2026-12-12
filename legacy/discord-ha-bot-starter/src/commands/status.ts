@@ -1,4 +1,4 @@
-import { MessageFlags, SlashCommandBuilder } from "discord.js";
+import { MessageFlags, PermissionFlagsBits, SlashCommandBuilder } from "discord.js";
 import os from "node:os";
 import type { BotCommand } from "./types.js";
 import { config } from "../config.js";
@@ -42,9 +42,18 @@ function leaseLine(name: string, lease: LeaseRow | undefined): string {
 export const statusCommand: BotCommand = {
   data: new SlashCommandBuilder()
     .setName("status")
-    .setDescription("Show Nifibot runtime and HA cluster status."),
+    .setDescription("Show Nifibot runtime and HA cluster status.")
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
   async execute(interaction) {
+    if (!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+      await interaction.reply({
+        content: "You need Administrator permission to view runtime and cluster status.",
+        flags: MessageFlags.Ephemeral
+      });
+      return;
+    }
+
     const mem = process.memoryUsage();
     const rssMiB = Math.round(mem.rss / 1024 / 1024);
     const uptime = Math.floor(process.uptime());

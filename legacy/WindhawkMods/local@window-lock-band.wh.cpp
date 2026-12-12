@@ -390,7 +390,8 @@ static std::atomic<bool>    g_iamKeyCaptured { false };
 // Background threads and their synchronisation
 static HANDLE        g_stopEvent      = nullptr;  // manual-reset; set to stop all threads
 static HANDLE        g_threadReadyEvt = nullptr;  // set when WinEvent thread is ready
-static HANDLE        g_wineventThread = nullptr;
+static HANDLE        g_wineventThread   = nullptr;
+static HANDLE        g_iamTriggerThread = nullptr;
 static DWORD         g_wineventTid    = 0;
 static HWINEVENTHOOK g_wineventHook   = nullptr;
 static HWND          g_dispatchHwnd   = nullptr;  // message-only window, WinEvent thread
@@ -1345,6 +1346,8 @@ BOOL Wh_ModInit() {
     g_threadReadyEvt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!g_stopEvent || !g_threadReadyEvt) {
         Wh_Log(L"[LockBand] CreateEvent failed: %u", GetLastError());
+        if (g_stopEvent)      { CloseHandle(g_stopEvent);      g_stopEvent      = nullptr; }
+        if (g_threadReadyEvt) { CloseHandle(g_threadReadyEvt); g_threadReadyEvt = nullptr; }
         return FALSE;
     }
 
@@ -1353,15 +1356,15 @@ BOOL Wh_ModInit() {
         nullptr, 0, WinEventThreadProc, nullptr, 0, &g_wineventTid);
     if (!g_wineventThread) {
         Wh_Log(L"[LockBand] CreateThread(WinEvent) failed: %u", GetLastError());
+        CloseHandle(g_stopEvent);      g_stopEvent      = nullptr;
+        CloseHandle(g_threadReadyEvt); g_threadReadyEvt = nullptr;
         return FALSE;
     }
 
     WaitForSingleObject(g_threadReadyEvt, 5000);
 
-    // ---- Start IAM trigger thread (fire-and-forget) ----
-    if (HANDLE trig = CreateThread(nullptr, 0, IAMTriggerThreadProc, nullptr, 0, nullptr)) {
-        CloseHandle(trig);
-    }
+    // ---- Start IAM trigger thread (joined during Wh_ModUninit) ----
+    g_iamTriggerThread = CreateThread(nullptr, 0, IAMTriggerThreadProc, nullptr, 0, nullptr);
 
     Wh_Log(L"[LockBand] Initialised. %zu band rule(s)", g_bandRules.size());
     return TRUE;
@@ -1384,6 +1387,14 @@ void Wh_ModBeforeUninit() {
 }
 
 void Wh_ModUninit() {
+    if (g_stopEvent) SetEvent(g_stopEvent);
+
+    if (g_iamTriggerThread) {
+        WaitForSingleObject(g_iamTriggerThread, 5000);
+        CloseHandle(g_iamTriggerThread);
+        g_iamTriggerThread = nullptr;
+    }
+
     if (g_wineventThread) {
         WaitForSingleObject(g_wineventThread, 5000);
         CloseHandle(g_wineventThread);

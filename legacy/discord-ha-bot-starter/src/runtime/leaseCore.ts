@@ -47,6 +47,7 @@ export class LeaseElectorCore {
   private epoch: string | null = null;
   private generation = 0;
   private lost: () => Promise<void> = async () => {};
+  private pendingRelease: Promise<void> = Promise.resolve();
   constructor(store: LeaseStore, options: LeaseOptions, clock = monotonicClock,
       log: (message: string, error?: unknown) => void = () => {}) {
     this.store = store; this.options = options; this.clock = clock; this.log = log;
@@ -71,10 +72,13 @@ export class LeaseElectorCore {
     this.log(reason);
     try { void this.lost().catch(error => this.log("Leader workload stop failed", error)); }
     catch (error) { this.log("Leader workload stop failed", error); }
-    if (this.options.enabled) void bounded(this.store.release(epoch), this.options.operationMs, this.clock)
-      .catch(error => this.log("Lease release failed; server expiry remains authoritative", error));
+    if (this.options.enabled) {
+      this.pendingRelease = bounded(this.store.release(epoch), this.options.operationMs, this.clock)
+        .catch(error => this.log("Lease release failed; server expiry remains authoritative", error));
+    }
   }
   stop(): void { this.stopSignal.abort(); this.demote("Leader elector stopped"); }
+  async waitForRelease(): Promise<void> { await this.pendingRelease; }
   private async sleep(milliseconds: number, signal = this.stopSignal.signal): Promise<void> {
     // This resolved-by-timer promise also gets cancelled when shutdown/demotion
     // interrupts a wait. bounded owns and clears the actual timer.

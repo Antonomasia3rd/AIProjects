@@ -1350,7 +1350,10 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
     protected override void Dispose(bool disposing)
     {
         if (disposing)
+        {
             ReleaseRuntimeTrust();
+            stopEvent.Dispose();
+        }
         base.Dispose(disposing);
     }
 
@@ -1443,7 +1446,7 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
         {
             try
             {
-                using (RegistryKey users = Registry.Users)
+                RegistryKey users = Registry.Users;
                 {
                     while (running)
                     {
@@ -2101,11 +2104,82 @@ public sealed class RegistryNotificationPolicyService :
         }
     }
 
+    private const uint RegOptionOpenLink = 0x00000008;
+    private const uint KeyQueryValue = 0x0001;
+    private const uint KeySetValue = 0x0002;
+    private const uint RegLinkType = 6;
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern int RegOpenKeyExW(
+        IntPtr hKey,
+        string lpSubKey,
+        uint ulOptions,
+        uint samDesired,
+        out IntPtr phkResult);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern int RegQueryValueExW(
+        IntPtr hKey,
+        string lpValueName,
+        IntPtr lpReserved,
+        out uint lpType,
+        IntPtr lpData,
+        ref uint lpcbData);
+
+    [DllImport("advapi32.dll")]
+    private static extern int RegCloseKey(IntPtr hKey);
+
+    private RegistryKey OpenNonLinkSubKey(RegistryKey baseKey, string sid, string name)
+    {
+        bool addedRef = false;
+        IntPtr hKey = IntPtr.Zero;
+        try
+        {
+            baseKey.Handle.DangerousAddRef(ref addedRef);
+            int openStatus = RegOpenKeyExW(
+                baseKey.Handle.DangerousGetHandle(),
+                name,
+                RegOptionOpenLink,
+                KeyQueryValue | KeySetValue,
+                out hKey);
+            if (openStatus != 0 || hKey == IntPtr.Zero)
+                return null;
+
+            uint valueType = 0;
+            uint dataSize = 0;
+            int queryStatus = RegQueryValueExW(
+                hKey,
+                "SymbolicLinkValue",
+                IntPtr.Zero,
+                out valueType,
+                IntPtr.Zero,
+                ref dataSize);
+            if ((queryStatus == 0 || queryStatus == 234) && valueType == RegLinkType)
+            {
+                RegCloseKey(hKey);
+                hKey = IntPtr.Zero;
+                Log("Refusing registry symbolic link: " + sid + "\\" + name);
+                return null;
+            }
+
+            SafeRegistryHandle safeHandle = new SafeRegistryHandle(hKey, true);
+            hKey = IntPtr.Zero;
+            return RegistryKey.FromHandle(safeHandle);
+        }
+        finally
+        {
+            if (hKey != IntPtr.Zero)
+                RegCloseKey(hKey);
+            if (addedRef)
+                baseKey.Handle.DangerousRelease();
+        }
+    }
+
     private void ProcessOneKey(RegistryKey baseKey, string sid, string name)
     {
         try
         {
-            using (RegistryKey subKey = baseKey.OpenSubKey(name, true))
+            using (RegistryKey subKey = OpenNonLinkSubKey(baseKey, sid, name))
             {
                 if (subKey == null)
                     return;

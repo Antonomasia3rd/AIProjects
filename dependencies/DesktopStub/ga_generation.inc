@@ -2195,6 +2195,11 @@ static void JoinGeneratedAssetPrecache()
 
 static bool OfferDowngradeReinstallIfHigherVersionInstalled(const std::wstring& manifestPath, std::wstring& failureMessage)
 {
+#ifdef DESKTOPSTUB_INERT_HARDWARE
+    (void)manifestPath;
+    (void)failureMessage;
+    return false;
+#else
     std::wstring psOut;
     {
         std::lock_guard<std::mutex> lk(g_psMutex);
@@ -2205,7 +2210,7 @@ static bool OfferDowngradeReinstallIfHigherVersionInstalled(const std::wstring& 
     if (!g_hwnd || !IsWindow(g_hwnd))
         return false;
 
-    int choice = ::MessageBoxW(
+    int choice = MessageBoxW(
         g_hwnd,
         L"AppX registration failed with error 0x80073D06 because a higher version of this DesktopStub package is already installed.\r\n\r\n"
         L"This happens when downgrading DesktopStub or switching to an older build.\r\n\r\n"
@@ -2231,6 +2236,7 @@ static bool OfferDowngradeReinstallIfHigherVersionInstalled(const std::wstring& 
         failureMessage = g_psMsg.empty() ? g_ui.powerShellRegistrationFailed : g_psMsg;
     }
     return false;
+#endif
 }
 
 static bool RegisterAppxManifest(const std::wstring& manifestPath, std::wstring& failureMessage)

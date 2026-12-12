@@ -73,8 +73,8 @@ inline bool MessageRow(const std::string& json,const std::wstring& expected,cons
             for(const auto& raw:values){google::Object header;std::wstring name,value;
                 if(!google::ReadObject(raw,header)||!google::String(header,"name",name,128)||!google::String(header,"value",value,8192))return false;
                 name=aip::datetime::Lower(name);
-                if(name==L"from"){if(sender)return false;sender=true;message.sender=Sender(std::move(value));}
-                else if(name==L"subject"){if(subject)return false;subject=true;message.subject=Header(std::move(value));}
+                if(name==L"from"){if(!sender){sender=true;message.sender=Sender(std::move(value));}}
+                else if(name==L"subject"){if(!subject){subject=true;message.subject=Header(std::move(value));}}
             }
         }
     }
