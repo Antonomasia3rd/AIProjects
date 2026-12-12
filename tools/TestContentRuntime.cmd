@@ -17,7 +17,7 @@ set "TEST_STATUS=%ERRORLEVEL%"
 if not "%TEST_STATUS%"=="0" goto Done
 rem Compile the real host with raw hardware providers omitted. This fixture only
 rem checks provider/tray compatibility; it never enters DesktopStub's app path.
-cl /nologo /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE DesktopStub\tools\ContentRuntimeNoHardwareTests.cpp build\ContentRuntimeDiscordService.obj build\ContentRuntimeDiscordProfileEdit.obj /Fe:build\ContentRuntimeNoHardwareTests.exe /Fo:build\ContentRuntimeNoHardwareTests.obj /link gdiplus.lib windowscodecs.lib gdi32.lib user32.lib shlwapi.lib shell32.lib ole32.lib uuid.lib comdlg32.lib advapi32.lib winhttp.lib crypt32.lib windowsapp.lib runtimeobject.lib
+cl /nologo /bigobj /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE DesktopStub\tools\ContentRuntimeNoHardwareTests.cpp build\ContentRuntimeDiscordService.obj build\ContentRuntimeDiscordProfileEdit.obj /Fe:build\ContentRuntimeNoHardwareTests.exe /Fo:build\ContentRuntimeNoHardwareTests.obj /link gdiplus.lib windowscodecs.lib gdi32.lib user32.lib shlwapi.lib shell32.lib ole32.lib uuid.lib comdlg32.lib advapi32.lib winhttp.lib crypt32.lib windowsapp.lib runtimeobject.lib
 set "TEST_STATUS=%ERRORLEVEL%"
 if not "%TEST_STATUS%"=="0" goto Done
 build\ContentRuntimeNoHardwareTests.exe
@@ -26,25 +26,25 @@ if not "%TEST_STATUS%"=="0" goto Done
 cl /nologo /utf-8 /std:c++17 /EHsc /W4 /DAIP_ASUS_NO_NATIVE_BACKEND /c dependencies\asusblink\service.cpp /Fo:build\ContentRuntimeAsusService.obj
 set "TEST_STATUS=%ERRORLEVEL%"
 if not "%TEST_STATUS%"=="0" goto Done
-cl /nologo /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE DesktopStub\tools\ContentRuntimeTests.cpp build\ContentRuntimeDiscordService.obj build\ContentRuntimeDiscordProfileEdit.obj build\ContentRuntimeAsusService.obj /Fe:build\ContentRuntimeTests.exe /Fo:build\ContentRuntimeTests.obj /link gdiplus.lib windowscodecs.lib gdi32.lib user32.lib shlwapi.lib shell32.lib ole32.lib uuid.lib comdlg32.lib advapi32.lib winhttp.lib crypt32.lib windowsapp.lib runtimeobject.lib
+cl /nologo /bigobj /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE DesktopStub\tools\ContentRuntimeTests.cpp build\ContentRuntimeDiscordService.obj build\ContentRuntimeDiscordProfileEdit.obj build\ContentRuntimeAsusService.obj /Fe:build\ContentRuntimeTests.exe /Fo:build\ContentRuntimeTests.obj /link gdiplus.lib windowscodecs.lib gdi32.lib user32.lib shlwapi.lib shell32.lib ole32.lib uuid.lib comdlg32.lib advapi32.lib winhttp.lib crypt32.lib windowsapp.lib runtimeobject.lib
 set "TEST_STATUS=%ERRORLEVEL%"
 if not "%TEST_STATUS%"=="0" goto Done
 build\ContentRuntimeTests.exe
 set "TEST_STATUS=%ERRORLEVEL%"
 if not "%TEST_STATUS%"=="0" goto Done
-cl /nologo /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE DesktopStub\tools\ContentRevisionHostTests.cpp build\ContentRuntimeDiscordService.obj build\ContentRuntimeDiscordProfileEdit.obj build\ContentRuntimeAsusService.obj /Fe:build\ContentRevisionHostTests.exe /Fo:build\ContentRevisionHostTests.obj /link gdiplus.lib windowscodecs.lib gdi32.lib user32.lib shlwapi.lib shell32.lib ole32.lib uuid.lib comdlg32.lib advapi32.lib winhttp.lib crypt32.lib windowsapp.lib runtimeobject.lib
+cl /nologo /bigobj /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE DesktopStub\tools\ContentRevisionHostTests.cpp build\ContentRuntimeDiscordService.obj build\ContentRuntimeDiscordProfileEdit.obj build\ContentRuntimeAsusService.obj /Fe:build\ContentRevisionHostTests.exe /Fo:build\ContentRevisionHostTests.obj /link gdiplus.lib windowscodecs.lib gdi32.lib user32.lib shlwapi.lib shell32.lib ole32.lib uuid.lib comdlg32.lib advapi32.lib winhttp.lib crypt32.lib windowsapp.lib runtimeobject.lib
 set "TEST_STATUS=%ERRORLEVEL%"
 if not "%TEST_STATUS%"=="0" goto Done
 build\ContentRevisionHostTests.exe
 set "TEST_STATUS=%ERRORLEVEL%"
 if not "%TEST_STATUS%"=="0" goto Done
-cl /nologo /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE DesktopStub\tools\ContentGalleryLifecycleHostTests.cpp build\ContentRuntimeDiscordService.obj build\ContentRuntimeDiscordProfileEdit.obj build\ContentRuntimeAsusService.obj /Fe:build\ContentGalleryLifecycleHostTests.exe /Fo:build\ContentGalleryLifecycleHostTests.obj /link gdiplus.lib windowscodecs.lib gdi32.lib user32.lib shlwapi.lib shell32.lib ole32.lib uuid.lib comdlg32.lib advapi32.lib winhttp.lib crypt32.lib windowsapp.lib runtimeobject.lib
+cl /nologo /bigobj /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE DesktopStub\tools\ContentGalleryLifecycleHostTests.cpp build\ContentRuntimeDiscordService.obj build\ContentRuntimeDiscordProfileEdit.obj build\ContentRuntimeAsusService.obj /Fe:build\ContentGalleryLifecycleHostTests.exe /Fo:build\ContentGalleryLifecycleHostTests.obj /link gdiplus.lib windowscodecs.lib gdi32.lib user32.lib shlwapi.lib shell32.lib ole32.lib uuid.lib comdlg32.lib advapi32.lib winhttp.lib crypt32.lib windowsapp.lib runtimeobject.lib
 set "TEST_STATUS=%ERRORLEVEL%"
 if not "%TEST_STATUS%"=="0" goto Done
 build\ContentGalleryLifecycleHostTests.exe
 set "TEST_STATUS=%ERRORLEVEL%"
 if not "%TEST_STATUS%"=="0" goto Done
-cl /nologo /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE DesktopStub\tools\ContentNewSourceHostTests.cpp build\ContentRuntimeDiscordService.obj build\ContentRuntimeDiscordProfileEdit.obj build\ContentRuntimeAsusService.obj /Fe:build\ContentNewSourceHostTests.exe /Fo:build\ContentNewSourceHostTests.obj /link gdiplus.lib windowscodecs.lib gdi32.lib user32.lib shlwapi.lib shell32.lib ole32.lib uuid.lib comdlg32.lib advapi32.lib winhttp.lib crypt32.lib windowsapp.lib runtimeobject.lib
+cl /nologo /bigobj /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE DesktopStub\tools\ContentNewSourceHostTests.cpp build\ContentRuntimeDiscordService.obj build\ContentRuntimeDiscordProfileEdit.obj build\ContentRuntimeAsusService.obj /Fe:build\ContentNewSourceHostTests.exe /Fo:build\ContentNewSourceHostTests.obj /link gdiplus.lib windowscodecs.lib gdi32.lib user32.lib shlwapi.lib shell32.lib ole32.lib uuid.lib comdlg32.lib advapi32.lib winhttp.lib crypt32.lib windowsapp.lib runtimeobject.lib
 set "TEST_STATUS=%ERRORLEVEL%"
 if not "%TEST_STATUS%"=="0" goto Done
 build\ContentNewSourceHostTests.exe
