@@ -1,11 +1,7 @@
-# Testing helpers
+# 🧪 Testing Helpers
 
-Small scripts for testing the projects by hand. Nothing here is built,
-shipped or run by CI.
+Small scripts for manual local testing. Nothing in this folder is built, shipped, or run by CI.
 
-| Script | Use |
-| --- | --- |
-| [Switch-TabletMode.ps1](Switch-TabletMode.ps1) | Switches Tablet Mode through the Windows 10 Tablet Mode restoration Windhawk mod (`legacy/WindhawkMods`) without closing an open Start. Needs the mod's notification-area icon option. `-DelaySeconds 4` leaves time to open Start first. |
+- **[Switch-TabletMode.ps1](Switch-TabletMode.ps1)** — Toggles Tablet Mode through the Windows 10 Tablet Mode restoration Windhawk mod (`legacy/WindhawkMods`) without closing an open Start menu. Requires the mod's tray icon option; `-DelaySeconds 4` gives you time to open Start first.
 
-Run a script with `powershell -ExecutionPolicy Bypass -File <script>` when the
-execution policy does not allow local scripts.
+Run with `powershell -ExecutionPolicy Bypass -File <script>` if your local execution policy blocks unsigned scripts.
