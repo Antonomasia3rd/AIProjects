@@ -133,7 +133,7 @@ NowPlaying CLI cases. Each executed binary received a clean Defender custom scan
 The importer compiled with `/W4 /WX`; the host used its existing `/W4` build.
 The host fixture retained its 45-second self-deadline and runner stages were
 bounded to 60 seconds. See
-[the NowPlaying validation record](../tools/NowPlayingProfileImportValidation-2026-10-11.md)
+[the NowPlaying validation record](NowPlayingProfileImportValidation-2026-10-11.md)
 for the exact hashes and logs.
 
 Those fixtures used synthetic profiles/accounts/media and inert hardware inputs.

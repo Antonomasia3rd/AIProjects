@@ -24,13 +24,13 @@ Lightweight Windows utilities, Start menu Live Tile tools, and Windhawk mods.
 
 ## 📥 Download
 
-- **Windows apps:** Download prebuilt binaries from [GitHub Releases](../../releases). Binaries are unsigned, so Windows SmartScreen may prompt on first run—SHA256 checksums are included in each release note.
+- **Windows apps:** Download prebuilt binaries from [GitHub Releases](https://github.com/Antonomasia3rd/AIProjects/releases). Binaries are unsigned, so Windows SmartScreen may prompt on first run—SHA256 checksums are included in each release note.
 - **Windhawk mods:** Import the `.wh.cpp` source files directly in Windhawk.
 - **Safety:** Some tools change Windows settings, DNS records, scheduled tasks, or AppX packages—check a tool's README before running it.
 
 ## 🛠️ Developers
 
-See **[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)** for building from source, architecture, tests, and CI details (and [AGENTS.md](AGENTS.md) for agent workspace rules).
+See **[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)** for building from source, architecture, tests, and CI details, **[docs/README.md](docs/README.md)** for the docs index, and [AGENTS.md](AGENTS.md) for agent workspace rules.
 
 ## 📄 License
 

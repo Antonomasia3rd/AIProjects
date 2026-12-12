@@ -42,6 +42,7 @@ jobs:
   test-portable-layout:
     name: Test portable source contracts and TileText layout
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Check out repository
         uses: actions/checkout@v6.0.2
@@ -58,6 +59,7 @@ jobs:
   detect-projects:
     name: Detect changed projects
     runs-on: windows-2022
+    timeout-minutes: 15
     outputs:
       build_all: ${{ steps.detect.outputs.build_all }}
       skip_args: ${{ steps.detect.outputs.skip_args }}
@@ -120,6 +122,7 @@ jobs:
     needs: [detect-projects, test-portable-layout]
     if: needs.detect-projects.outputs.run_windows_tests == 'true'
     runs-on: windows-2022
+    timeout-minutes: 30
     env:
       # GitHub-hosted windows-2022 runners exclude C:\ and D:\ from Defender,
       # which causes MpCmdRun.exe to skip scans and fail Assert-ReviewScan.
@@ -176,6 +179,7 @@ jobs:
     needs: [detect-projects, test-portable-layout]
     if: needs.detect-projects.outputs.run_windows_tests == 'true'
     runs-on: windows-2022
+    timeout-minutes: 30
     env:
       AIPROJECTS_SKIP_DEFENDER_SCAN: '1'
     permissions:
@@ -197,6 +201,7 @@ jobs:
     needs: [detect-projects, test-portable-layout]
     if: needs.detect-projects.outputs.project_list != ''
     runs-on: windows-2022
+    timeout-minutes: 45
     env:
       # GitHub-hosted windows-2022 runners exclude C:\ and D:\ from Defender,
       # which causes MpCmdRun.exe to skip scans and fail Assert-ReviewScan.
@@ -387,6 +392,7 @@ jobs:
     if: github.event_name != 'pull_request'
     needs: build-windows
     runs-on: windows-2022
+    timeout-minutes: 15
     permissions:
       attestations: write
       contents: read
@@ -413,6 +419,7 @@ jobs:
       - test-windows-core
       - test-windows-content
     runs-on: windows-2022
+    timeout-minutes: 20
     permissions:
       contents: write
 
@@ -442,6 +449,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.desktopstub_draft_beta && inputs.project == 'DesktopStub'
     needs: [build-windows, attest-build-provenance]
     runs-on: windows-2022
+    timeout-minutes: 20
     permissions:
       contents: write
     steps:
