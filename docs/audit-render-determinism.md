@@ -4,7 +4,7 @@ Updated 2026-09-11. Bounded investigation completed; the original discrepancy's 
 
 ## Trigger and permitted scope
 
-The latest isolated DesktopStub smoke run reported four changed pixels when only the unsupported medium-tile secondary text changed. Earlier runs passed this exact comparison. Failed fixture: `C:/Users/Amiya/AppData/Local/Temp/DesktopStubSmoke-35109f3d46be4caaa8565bb09d074955`; log: `build/integrated-sources-offline-smoke.log`.
+The latest isolated DesktopStub smoke run reported four changed pixels when only the unsupported medium-tile secondary text changed. Earlier runs passed this exact comparison. Failed fixture: `<USER_PROFILE>/AppData/Local/Temp/DesktopStubSmoke-35109f3d46be4caaa8565bb09d074955`; log: `build/integrated-sources-offline-smoke.log`.
 
 First compare decoded RGBA values and coordinates across the saved medium-tile images and cache variants. Trace the actual renderer inputs/settings before deciding whether the renderer or the assertion is wrong. Do not weaken the assertion without evidence.
 
@@ -45,7 +45,7 @@ four-pixel medium discrepancy on the secondary IIII-to-MMMM step. The current
 comparison still requires zero changed pixels for this unsupported field.
 
 Preserved fixture:
-`C:/Users/Amiya/AppData/Local/Temp/DesktopStubSmoke-36b6e37b3d9844c3b08d4d59a12a4a84`.
+`<USER_PROFILE>/AppData/Local/Temp/DesktopStubSmoke-36b6e37b3d9844c3b08d4d59a12a4a84`.
 Evidence log: `build/review-validation/desktop-full-offline-smoke-final-oct11.log`.
 Scanned review inputs: `DesktopStub/build/DesktopStubReviewOct11.exe` and
 `DesktopStub/build/DesktopStubReviewOct11LiveTileBroker.exe`. The earlier Microsoft
@@ -144,7 +144,7 @@ reproduced the unchanged exact Medium unsupported-secondary failure during the
 full offline smoke. No tolerance or ignored-pixel rule was changed. The product
 was not installed as a result of this failed run.
 
-- Fixture: `C:/Users/Amiya/AppData/Local/Temp/DesktopStubSmoke-11f1131bc8a5439faaf31419457db75d`.
+- Fixture: `<USER_PROFILE>/AppData/Local/Temp/DesktopStubSmoke-11f1131bc8a5439faaf31419457db75d`.
 - Log: `build/review-validation/tile-instances-oct20-offline-smoke.log`.
 - Baseline cache `FABF25F738382C94` is the exact historical LIGHT PNG,
   SHA-256 `EC8F0259326C166E7239FFE90C18985B6A7F93FDAE6D8D1F344992F2958526D8`.

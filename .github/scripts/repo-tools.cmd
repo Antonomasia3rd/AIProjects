@@ -8,6 +8,15 @@ set "OUT_DIR=%REPO_ROOT%\.github\build"
 set "OUT=%OUT_DIR%\RepoTools.exe"
 set "SRC=%REPO_ROOT%\.github\tools\RepoTools.cs"
 
+if not exist "%OUT%" goto :Compile
+powershell.exe -NoLogo -NoProfile -NonInteractive -Command "if ((Get-Item -LiteralPath $env:OUT).LastWriteTimeUtc -ge (Get-Item -LiteralPath $env:SRC).LastWriteTimeUtc) { exit 0 } else { exit 1 }" >nul 2>nul
+if errorlevel 1 goto :Compile
+"%OUT%" %* --repository-root "%REPO_ROOT%"
+exit /b %ERRORLEVEL%
+
+:Compile
+ver >nul
+
 if not exist "%CSC%" (
   echo ERROR: C# compiler not found at "%CSC%".
   exit /b 1

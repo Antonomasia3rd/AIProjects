@@ -262,11 +262,11 @@ const aip::IniDefaultValue kConfigDefaults[] =
     { L"Settings", L"ShowTrayIcon", L"1" },
     { L"Settings", L"ShowMenuAsDropdown", L"1" },
     { L"Settings", L"LoggingEnabled", L"1" },
-    { L"Devices", L"TV Kasir", L"192.168.103.28" },
-    { L"Devices", L"TV Billing 2", L"192.168.103.29" },
-    { L"Devices", L"TV Billing 3", L"192.168.103.13" },
-    { L"Devices", L"TV Billing 4", L"192.168.103.49" },
-    { L"Devices", L"TV Billing 5", L"192.168.103.30" }
+    { L"Devices", L"TV 1", L"192.0.2.10" },
+    { L"Devices", L"TV 2", L"192.0.2.11" },
+    { L"Devices", L"TV 3", L"192.0.2.12" },
+    { L"Devices", L"TV 4", L"192.0.2.13" },
+    { L"Devices", L"TV 5", L"192.0.2.14" }
 };
 
 std::wstring GetLastErrorMessage(DWORD error)

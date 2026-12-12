@@ -69,7 +69,7 @@ trial package. The next ordinary launch creates fresh settings. This is a
 historical completion snapshot; inspect actual state before later operations.
 
 Canonical installation:
-`D:\Users\Amiya\AppData\Local\Programs\Scripts\AIProjects\DesktopStub\build`.
+`<REPO_ROOT>\DesktopStub\build`.
 
 Recovery archives below that repository:
 
@@ -93,7 +93,7 @@ the run. The DesktopStub commit was explicitly pushed to its intended branch.
 Its accidental inclusion on the Windhawk branch was reverted without changing
 the unrelated Windhawk working edits. Delivery documentation now uses the
 managed worktree at
-`C:\Users\Amiya\.codex\worktrees\desktopstub-beta2-delivery\AIProjects`,
+`<USER_PROFILE>\.codex\worktrees\desktopstub-beta2-delivery\AIProjects`,
 on `codex/review-original-requirements`. The installed app and shareable ZIP
 remain at the canonical D: repository paths above. Do not derive the installed
 app's reset scope from the managed worktree's current directory.

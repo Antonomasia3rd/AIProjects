@@ -64,7 +64,7 @@ Evidence under `build/review-validation/`: `host-cache-fixture-run.log`,
 `desktop-validation-compile.log`, `desktop-validation-host-defender.log`,
 `desktop-validation-broker-defender.log`, `smoke-cleanup-oct03.log`, and
 `desktop-offline-smoke-oct03.log`. Failed smoke directory preserved:
-`C:/Users/Amiya/AppData/Local/Temp/DesktopStubSmoke-48f4c4b3786e4078a1accf25d942ccd4`.
+`<USER_PROFILE>/AppData/Local/Temp/DesktopStubSmoke-48f4c4b3786e4078a1accf25d942ccd4`.
 No package, Startup, hardware, account or resident integration was enabled.
 No exclusion, allow, restoration or external submission was performed.
 

@@ -11,7 +11,7 @@ retry suppression was introduced by this investigation.
   `B056247F4DFD02B013343A4652914B36B8449507DD75B84BDC505991A543F60B`.
 - Failed smoke log: `build/review-validation/tile-instances-oct20-offline-smoke.log`.
 - Retained synthetic fixture:
-  `C:/Users/Amiya/AppData/Local/Temp/DesktopStubSmoke-11f1131bc8a5439faaf31419457db75d`.
+  `<USER_PROFILE>/AppData/Local/Temp/DesktopStubSmoke-11f1131bc8a5439faaf31419457db75d`.
 - All-fields baseline: `AssetCache/FABF25F738382C94/Assets/MediumTile.png`.
 - Secondary variant: `AssetCache/A1A0355174B4DF54/Assets/MediumTile.png`.
 

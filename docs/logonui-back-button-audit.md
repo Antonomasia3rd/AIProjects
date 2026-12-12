@@ -22,7 +22,7 @@ The purpose is to restore the historical Back logic and host its control in Logo
 - Authoritative installed source: `C:\ProgramData\Windhawk\ModsSource\local@logonui-tweaks.wh.cpp`.
 - Metadata: LogonUI Tweaks `0.1.0-alpha5f`, 961,548 bytes, 27,091 lines.
 - Source SHA-256: `3F8F6E78E9EFFD2F3E058BDF8E291115A18FA59F0FAEB6BBD25D336913377915`.
-- Prior reports, logs, exported conversation, native binaries and symbols: `D:\Users\Amiya\Desktop\techstuff`.
+- Prior reports, logs, exported conversation, native binaries and symbols: `<USER_PROFILE>\Desktop\techstuff`.
 - Mounted Windows references: E: 10 22H2, F: 10 1809, K: 11 25H2, L: 8.1, M: 10 1511.
 
 The app reader exposes recent chat messages and attachment paths, but several assistant messages resolve only to saved-content references. The browser view of chat (2) was also inspected; several saved responses were still unavailable there. The local PDF preserves the user's messages and explicitly omits assistant replies. Consequently this investigation does not claim to have recovered every assistant conclusion in either chat. Local binaries, exact symbols, and actual log contents take precedence over unsupported prior interpretations.
@@ -65,7 +65,7 @@ Recomputed PE/PDB hashes, GUIDs, ages, symbol RVAs and signal indices are in [ex
 
 ## What the existing runtime evidence establishes
 
-`D:\Users\Amiya\Desktop\techstuff\Producer-20261025-103818-9224.log`, lines 10-39, records RPC/logoncontroller upstream cancellation reaching `Windows.UI.Logon.dll`'s async `OnCancel` for the same operation. `OnCancel` returns void and upstream cancellation returns `S_OK`; the observer explicitly labels that HRESULT as **not the credential result**.
+`<USER_PROFILE>\Desktop\techstuff\Producer-20261025-103818-9224.log`, lines 10-39, records RPC/logoncontroller upstream cancellation reaching `Windows.UI.Logon.dll`'s async `OnCancel` for the same operation. `OnCancel` returns void and upstream cancellation returns `S_OK`; the observer explicitly labels that HRESULT as **not the credential result**.
 
 Earlier reports assert a Windows 8.1 native `RequestCredentials -> 0x4C7 -> LogonUI_Cancel` runtime chain. The original trace was not located in the six loose Winlogon logs or a bounded scan of text entries in 18 relevant local ZIPs. That result remains a prior reported finding rather than a freshly verified runtime trace. Other observed normal completions through ShutdownUX or CredProvDataModel are separate contexts.
 
