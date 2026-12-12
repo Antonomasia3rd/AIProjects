@@ -345,6 +345,7 @@ static const IniDefault g_powerShellErrorMessageDefaults[] = {
     {POWERSHELL_ERROR_MESSAGES_SECTION, L"0x80073CFF", L"PowerShell error: Enable sideloading first!"},
     {POWERSHELL_ERROR_MESSAGES_SECTION, L"0x80073CF9", L"PowerShell error: AppX install failed. If output also shows 0x80070002, a file referenced by AppxManifest.xml is missing or the manifest/assets path cannot be found."},
     {POWERSHELL_ERROR_MESSAGES_SECTION, L"0x80073D02", L"PowerShell error: AppX registration failed because the package is currently in use. Close the running DesktopStub package and retry."},
+    {POWERSHELL_ERROR_MESSAGES_SECTION, L"0x80073D06", L"PowerShell error: AppX registration failed (0x80073D06) because a higher version of this package is already installed (e.g. after downgrading DesktopStub). Uninstall the newer package and register again."},
     {POWERSHELL_ERROR_MESSAGES_SECTION, L"0x80070002", L"PowerShell error: file not found during AppX registration. Check that AppxManifest.xml and every referenced asset file exist."},
 };
 

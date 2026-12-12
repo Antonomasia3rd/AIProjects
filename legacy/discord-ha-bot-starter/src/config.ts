@@ -1,7 +1,13 @@
 import "dotenv/config";
 import { z } from "zod";
 
-const boolString = z.string().transform((v) => v.toLowerCase() === "true");
+const boolString = z.string().transform((v, ctx) => {
+  const normalized = v.trim().toLowerCase();
+  if (normalized === "true" || normalized === "1" || normalized === "yes") return true;
+  if (normalized === "false" || normalized === "0" || normalized === "no") return false;
+  ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Invalid boolean env value: "${v}"` });
+  return z.NEVER;
+});
 
 const schema = z.object({
   DISCORD_TOKEN: z.string().min(20),

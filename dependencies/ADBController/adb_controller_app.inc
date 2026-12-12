@@ -3211,9 +3211,15 @@ bool LaunchAdbShell(const Device& device, std::wstring& error)
         return false;
     }
 
-    // The outer quotes belong to cmd.exe's /k command string; the executable
-    // path remains separately quoted inside it. Device serials are limited to
-    // the endpoint grammar before reaching this point.
+    // Reject cmd.exe metacharacters before passing paths/serials into cmd /k.
+    auto hasCmdMeta = [](const std::wstring& s) {
+        return s.find_first_of(L"&|^%<>\r\n\"") != std::wstring::npos;
+    };
+    if (hasCmdMeta(adbPath) || hasCmdMeta(device.serial))
+    {
+        error = L"Refused to open ADB shell because the ADB path or device serial contains unsafe shell characters.";
+        return false;
+    }
     std::wstring commandLine = QuoteWindowsArgument(cmdPath) + L" /d /k \"" +
         QuoteWindowsArgument(adbPath) + L" -s " + QuoteWindowsArgument(device.serial) + L" shell\"";
     std::wstring adbDirectory = aip::GetDirectoryName(adbPath);

@@ -128,11 +128,12 @@ bool Service::Reload(const Options& options, std::wstring& error) {
     { std::lock_guard<std::mutex> stateLock(state->mutex); state->options = options; ++state->generation; }
     state->changed.notify_all(); return true;
 }
-void Service::Pause(bool paused) { std::lock_guard<std::mutex> lock(impl_->statePointer); if (impl_->state) { impl_->state->paused = paused; impl_->state->changed.notify_all(); } }
+void Service::Pause(bool paused) { std::shared_ptr<Impl::State> state; { std::lock_guard<std::mutex> lock(impl_->statePointer); state = impl_->state; } if (state) { { std::lock_guard<std::mutex> stateLock(state->mutex); state->paused = paused; } state->changed.notify_all(); } }
 bool Service::Stop(unsigned timeoutMs) {
     std::lock_guard<std::mutex> lock(impl_->lifecycle); if (!impl_->worker.joinable()) return true;
-    auto state = impl_->state; state->stop = true; state->changed.notify_all();
+    auto state = impl_->state;
     std::unique_lock<std::mutex> stateLock(state->mutex);
+    state->stop = true; state->changed.notify_all();
     if (!state->changed.wait_for(stateLock, std::chrono::milliseconds(std::min(timeoutMs, 30000u)), [&] { return state->done; })) return false;
     stateLock.unlock(); impl_->worker.join(); return true;
 }

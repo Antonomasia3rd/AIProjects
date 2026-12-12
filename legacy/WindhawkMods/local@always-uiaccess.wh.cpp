@@ -1642,16 +1642,17 @@ static HANDLE CreateServerPipe() {
     SECURITY_ATTRIBUTES securityAttributes{};
     SECURITY_ATTRIBUTES* securityAttributesPtr = nullptr;
 
-    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
             L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)",
             SDDL_REVISION_1,
             &securityDescriptor,
             nullptr)) {
-        securityAttributes.nLength = sizeof(securityAttributes);
-        securityAttributes.lpSecurityDescriptor = securityDescriptor;
-        securityAttributes.bInheritHandle = FALSE;
-        securityAttributesPtr = &securityAttributes;
+        return INVALID_HANDLE_VALUE;
     }
+    securityAttributes.nLength = sizeof(securityAttributes);
+    securityAttributes.lpSecurityDescriptor = securityDescriptor;
+    securityAttributes.bInheritHandle = FALSE;
+    securityAttributesPtr = &securityAttributes;
 
     DWORD openMode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
     DWORD pipeMode = PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT;

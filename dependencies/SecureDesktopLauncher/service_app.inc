@@ -984,10 +984,9 @@ static bool LaunchProgramOnDesktop(const AppConfig& config, const ProgramConfig&
         }
     }
 
-    std::wstring workingDirectory = ExpandTokens(
-        verifiedProgram.workingDirectory,
-        verifiedProgram,
-        session);
+    // Use the pinned, trust-validated working directory directly without
+    // post-validation token expansion.
+    const std::wstring& workingDirectory = verifiedProgram.workingDirectory;
     DWORD creationFlags = CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP;
     BOOL ok = CreateProcessAsUserW(
         primaryToken.Get(),

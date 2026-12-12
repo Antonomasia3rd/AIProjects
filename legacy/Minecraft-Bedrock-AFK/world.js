@@ -179,6 +179,14 @@ class World {
         this.columns.delete(key)
       }
     }
+    for (const key of this.blockOverrides.keys()) {
+      const [x, , z] = key.split(',').map(Number)
+      const cx = Math.floor(x / 16)
+      const cz = Math.floor(z / 16)
+      if (Math.max(Math.abs(cx - bx), Math.abs(cz - bz)) > radius) {
+        this.blockOverrides.delete(key)
+      }
+    }
   }
 
   stats () {

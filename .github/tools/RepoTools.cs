@@ -508,7 +508,8 @@ static class RepoTools
         const string prefix = "dependencies/DiscordRPC/";
         if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
         return new[] { "service.h", "service.cpp", "service_cancel.h", "profile_edit.h", "profile_edit.cpp", "drpc_environment.inc", "drpc_types.inc", "drpc_core.inc",
-            "drpc_config_defaults.inc", "drpc_presence.inc", "drpc_ipc.inc", "drpc_gateway.inc" }
+            "drpc_config_defaults.inc", "drpc_presence.inc", "drpc_ipc.inc", "drpc_gateway.inc",
+            "account_reader.h", "account_reader.inc", "account_reader_protocol.inc", "gateway_identify.h", "gateway_login_pacer.h", "presence_defaults.h" }
             .Contains(path.Substring(prefix.Length), StringComparer.OrdinalIgnoreCase);
     }
 
@@ -1204,6 +1205,7 @@ static class RepoTools
         outputs.Add("build_all=" + forceAll.ToString().ToLowerInvariant());
         outputs.Add("skip_args=" + String.Join(" ", skip));
         bool runWindowsTests = forceAll ||
+            (eventName == "workflow_dispatch" && selected.Count > 0) ||
             (selected.Count > 0 && changed.Any(c => !c.EndsWith(".md", StringComparison.OrdinalIgnoreCase)));
         outputs.Add("project_list=" + projectList);
         outputs.Add("release_project_list=" + releaseProjectList);
@@ -1256,10 +1258,7 @@ static class RepoTools
     static List<Project> ProjectsTouchedBy(List<string> changed, List<Project> projects)
     {
         return projects.Where(p =>
-        {
-            string prefix = p.folder.Replace('\\', '/') + "/";
-            return changed.Any(c => c.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
-        }).ToList();
+            changed.Any(c => IsBuildTriggeringProjectFile(p, c))).ToList();
     }
 
     static List<Project> ProjectsNeedingRelease(string root, string head, List<Project> projects, List<string> currentChanged)
@@ -1272,6 +1271,7 @@ static class RepoTools
             string latestTag = RunCapture("git", "tag --list " + QuoteArg(p.key + "-v*") + " --sort=-v:refname", root, 120000)
                 .Output
                 .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                .Where(t => IsReleaseFamilyTag(p.key, t))
                 .FirstOrDefault();
             if (latestTag == null)
             {
@@ -1282,9 +1282,8 @@ static class RepoTools
 
             string files = RunCapture("git", "diff --name-only " + QuoteArg(latestTag) + " " + QuoteArg(head), root, 120000).Output;
             var changedSinceLatestRelease = files.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).ToList();
-            string prefix = p.folder.Replace('\\', '/') + "/";
             bool touchedSinceLatestRelease = changedSinceLatestRelease
-                .Any(c => c.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+                .Any(c => IsBuildTriggeringProjectFile(p, c));
             bool dependencyTouchedSinceLatestRelease = ProjectUsesAnyChangedDependency(root, p, changedSinceLatestRelease);
             if (touchedSinceLatestRelease || dependencyTouchedSinceLatestRelease)
                 selected.Add(p);
@@ -1711,18 +1710,15 @@ static class RepoTools
                     string sourceBuildDir = Path.GetDirectoryName(sourceExe);
                     // Manifest validation needs the helper files present. Copying
                     // them is inert; default smoke never starts either helper.
-                    foreach (string helper in new[] { "DesktopStubLiveTileBroker.exe", "DesktopStubAppxStub.exe" })
+                    foreach (string helper in new[] { "DesktopStubLiveTileBroker.exe", "DesktopStubTileLauncher.exe", "DesktopStubAppxStub.exe" })
                     {
                         string sourceHelper = helper == "DesktopStubLiveTileBroker.exe" && !String.IsNullOrWhiteSpace(desktopStubBrokerOverride)
                             ? Path.GetFullPath(desktopStubBrokerOverride) : Path.Combine(sourceBuildDir, helper);
                         if (File.Exists(sourceHelper))
                         {
-                            if (helper == "DesktopStubLiveTileBroker.exe")
-                            {
-                                string helperVersion = VerifyBinaryVersion(sourceHelper, helper);
-                                if (!String.Equals(helperVersion, desktopStubVersion, StringComparison.Ordinal))
-                                    throw new InvalidOperationException("DesktopStub helper version does not match DesktopStub.exe: " + helperVersion + " != " + desktopStubVersion);
-                            }
+                            string helperVersion = VerifyBinaryVersion(sourceHelper, helper);
+                            if (!String.Equals(helperVersion, desktopStubVersion, StringComparison.Ordinal))
+                                throw new InvalidOperationException("DesktopStub helper version does not match DesktopStub.exe: " + helperVersion + " != " + desktopStubVersion);
                             File.Copy(sourceHelper, Path.Combine(tempRoot, helper), true);
                         }
                     }
@@ -2677,6 +2673,7 @@ static class RepoTools
             args,
             "--environment-file",
             Environment.GetEnvironmentVariable("GITHUB_ENV") ?? "");
+        bool deleteReplaceable = args.Any(a => a.Equals("--delete-replaceable", StringComparison.OrdinalIgnoreCase));
         if (String.IsNullOrWhiteSpace(releaseProjectList))
         {
             Console.WriteLine("No project releases selected for version preparation.");
@@ -2703,6 +2700,21 @@ static class RepoTools
                 root);
             if (replaceable == null)
                 continue;
+
+            if (deleteReplaceable)
+            {
+                RunRequiredWithRetry(
+                    "gh",
+                    "release delete " + QuoteArg(replaceable.tagName) +
+                    " --repo " + QuoteArg(repository) +
+                    " --yes --cleanup-tag",
+                    root,
+                    120000,
+                    3);
+                Console.WriteLine(
+                    "Deleted zero-download release " + replaceable.tagName +
+                    " before build so the version can be cleanly reused for " + project.label + ".");
+            }
 
             environmentLines.Add(project.releaseTagEnvironment + "=" + replaceable.tagName);
             Console.WriteLine(
@@ -2881,7 +2893,9 @@ static class RepoTools
             List<string> files = entry.Item3;
             string releaseBase = p.key;
             string matching = RunCaptureRequired("git", "tag --list " + QuoteArg(releaseBase + "-v*") + " --sort=-v:refname", root);
-            var matchingTags = matching.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).ToList();
+            var matchingTags = matching.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                .Where(t => IsReleaseFamilyTag(releaseBase, t))
+                .ToList();
             var releases = ListGitHubReleases(repository, root)
                 .Where(r => IsReleaseFamilyTag(releaseBase, r.tagName))
                 .ToList();

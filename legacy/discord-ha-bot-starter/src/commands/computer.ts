@@ -274,10 +274,20 @@ export const computerCommand: BotCommand = {
       return;
     }
 
-    const allowlist = allowedUsers();
-    if (allowlist.size && !allowlist.has(interaction.user.id)) {
+    if (!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
       await interaction.reply({
-        content: "You are not in `COMPUTER_CONTROL_USER_IDS`.",
+        content: "Administrator permission is required for `/computer`.",
+        flags: MessageFlags.Ephemeral
+      });
+      return;
+    }
+
+    const allowlist = allowedUsers();
+    if (allowlist.size === 0 || !allowlist.has(interaction.user.id)) {
+      await interaction.reply({
+        content: allowlist.size === 0
+          ? "`COMPUTER_CONTROL_USER_IDS` is empty; `/computer` is locked down until an operator user ID is configured."
+          : "You are not in `COMPUTER_CONTROL_USER_IDS`.",
         flags: MessageFlags.Ephemeral
       });
       return;
