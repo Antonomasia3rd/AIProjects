@@ -208,13 +208,8 @@ if errorlevel 1 (
     popd
     exit /b !STATUS!
 )
-cl /nologo %OPTIMIZATION_FLAGS% /utf-8 /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE /c ..\dependencies\DiscordRPC\service.cpp /Fo"%OBJECT_DIR%\DesktopStubDiscordService.obj"
-if errorlevel 1 (
-    set "STATUS=!ERRORLEVEL!"
-    popd
-    exit /b !STATUS!
-)
-cl /nologo %OPTIMIZATION_FLAGS% /utf-8 /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE /c ..\dependencies\DiscordRPC\profile_edit.cpp /Fo"%OBJECT_DIR%\DesktopStubDiscordProfileEdit.obj"
+if not exist "%OBJECT_DIR%\discord" mkdir "%OBJECT_DIR%\discord"
+cl /nologo /MP %OPTIMIZATION_FLAGS% /utf-8 /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE /c ..\dependencies\DiscordRPC\service.cpp ..\dependencies\DiscordRPC\profile_edit.cpp /Fo"%OBJECT_DIR%\discord\\"
 if errorlevel 1 (
     set "STATUS=!ERRORLEVEL!"
     popd
@@ -224,24 +219,19 @@ set "HARDWARE_OBJECTS="
 set "HARDWARE_LINK_LIBRARIES="
 if "%DESKTOPSTUB_ENABLE_HARDWARE_SOURCES%"=="1" (
     echo Building optional hardware source support...
-    cl /nologo %OPTIMIZATION_FLAGS% /utf-8 /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE /c ..\dependencies\asusblink\service.cpp /Fo"%OBJECT_DIR%\DesktopStubAsusService.obj"
+    if not exist "%OBJECT_DIR%\asus" mkdir "%OBJECT_DIR%\asus"
+    cl /nologo /MP %OPTIMIZATION_FLAGS% /utf-8 /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE /c ..\dependencies\asusblink\service.cpp ..\dependencies\asusblink\native_backend.cpp /Fo"%OBJECT_DIR%\asus\\"
     if errorlevel 1 (
         set "STATUS=!ERRORLEVEL!"
         popd
         exit /b !STATUS!
     )
-    cl /nologo %OPTIMIZATION_FLAGS% /utf-8 /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE /c ..\dependencies\asusblink\native_backend.cpp /Fo"%OBJECT_DIR%\DesktopStubAsusBackend.obj"
-    if errorlevel 1 (
-        set "STATUS=!ERRORLEVEL!"
-        popd
-        exit /b !STATUS!
-    )
-    set "HARDWARE_OBJECTS="%OBJECT_DIR%\DesktopStubAsusService.obj" "%OBJECT_DIR%\DesktopStubAsusBackend.obj""
+    set "HARDWARE_OBJECTS="%OBJECT_DIR%\asus\service.obj" "%OBJECT_DIR%\asus\native_backend.obj""
     set "HARDWARE_LINK_LIBRARIES=pdh.lib"
 ) else (
     echo [i] Optional hardware sources are excluded from this host build.
 )
-cl /nologo %OPTIMIZATION_FLAGS% /utf-8 /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE %VERSION_DEFINES% %CPP_FEATURE_DEFINES% %CPP_INCLUDE_DEFINES% DesktopStub.cpp "%RES_FILE%" "%OBJECT_DIR%\DesktopStubDiscordService.obj" "%OBJECT_DIR%\DesktopStubDiscordProfileEdit.obj" %HARDWARE_OBJECTS% /Fe"%OUT_EXE%" /Fo"%OBJ_FILE%" /link gdiplus.lib windowscodecs.lib gdi32.lib user32.lib shlwapi.lib shell32.lib ole32.lib uuid.lib comdlg32.lib advapi32.lib winhttp.lib crypt32.lib %HARDWARE_LINK_LIBRARIES% windowsapp.lib runtimeobject.lib version.lib "..\dependencies\third_party\WebView2\x64\WebView2LoaderStatic.lib" /SUBSYSTEM:WINDOWS
+cl /nologo %OPTIMIZATION_FLAGS% /utf-8 /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE %VERSION_DEFINES% %CPP_FEATURE_DEFINES% %CPP_INCLUDE_DEFINES% DesktopStub.cpp "%RES_FILE%" "%OBJECT_DIR%\discord\service.obj" "%OBJECT_DIR%\discord\profile_edit.obj" %HARDWARE_OBJECTS% /Fe"%OUT_EXE%" /Fo"%OBJ_FILE%" /link gdiplus.lib windowscodecs.lib gdi32.lib user32.lib shlwapi.lib shell32.lib ole32.lib uuid.lib comdlg32.lib advapi32.lib winhttp.lib crypt32.lib %HARDWARE_LINK_LIBRARIES% windowsapp.lib runtimeobject.lib version.lib "..\dependencies\third_party\WebView2\x64\WebView2LoaderStatic.lib" /SUBSYSTEM:WINDOWS
 set "STATUS=!ERRORLEVEL!"
 if not "!STATUS!"=="0" (
     popd

@@ -61,6 +61,32 @@ jobs:
       - name: Run portable tests
         run: ctest --test-dir build/portable --output-on-failure
 
+  test-node-projects:
+    name: Test Node.js projects (offline)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6.0.2
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: legacy/discord-ha-bot-starter/package-lock.json
+
+      - name: Test Minecraft-Bedrock-AFK offline audit
+        working-directory: legacy/Minecraft-Bedrock-AFK
+        run: npm run test:offline-audit
+
+      - name: Install, build, and test discord-ha-bot-starter
+        working-directory: legacy/discord-ha-bot-starter
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+          npm run test:offline
+
   detect-projects:
     name: Detect changed projects
     runs-on: windows-2022
@@ -247,12 +273,10 @@ jobs:
           if ($env:DRAFT_BETA -eq 'true' -and $env:SELECTED_PROJECT -ne 'DesktopStub') {
             throw 'Select DesktopStub when requesting a draft beta release test.'
           }
-          # DesktopStub versions change only in the major part (N.0.0.0). Betas and
-          # local candidates already used 27.0.0.1-27.0.0.8, so the first major-only
-          # beta is 28; once a stable DesktopStub-vN tag reaches it, the beta is N+1.
-          $major = 28
+          # DesktopStub versions change only in the major part (N.0.0.0), derived
+          # solely from published DesktopStub-vN git tags (ignoring local dev builds).
           $tagged = @(git tag --list 'DesktopStub-v*' | ForEach-Object { if ($_ -match '^DesktopStub-v([0-9]+)$') { [int]$Matches[1] } } | Sort-Object -Descending)
-          if ($tagged.Count -gt 0 -and $tagged[0] -ge $major) { $major = $tagged[0] + 1 }
+          $major = if ($tagged.Count -gt 0) { $tagged[0] + 1 } else { 1 }
           $version = "$major.0.0.0"
           $tag = "DesktopStub-v$major-beta"
           if ($env:DRAFT_BETA -eq 'true') { $tag += '-actions-' + $env:GITHUB_RUN_ID + '-' + $env:GITHUB_RUN_ATTEMPT }

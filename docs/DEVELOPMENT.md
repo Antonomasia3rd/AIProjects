@@ -88,7 +88,6 @@ Additional targeted checks:
 ## CI Workflows, Project Maps & Releases
 
 - **Windows binary workflow metadata**: `.github/project-map.json` is the source of truth for built projects. Keep `.github/project-map.json`, `.github/workflows/build-windows.yml`, `.github/scripts/build-windows.cmd`, and the root `README.md` project table in sync when adding or removing projects. `Validate-ProjectMap.cmd` and `Test-WorkflowProjectSelection.cmd` verify selector options, upload conditions, artifact names, declared payload paths, and build-script recording before building.
-- **Non-binary script projects**: `.github/source-project-map.json` records dependency ownership and check paths for script products without Windows binary releases.
 - **Release tag families**:
   - Any built project publishes under `<Project>-vN` (e.g. `DesktopStub-v1`, `CharmTray-v1`, `ADBController-v1`).
   - Shared workflow/repository changes or manual `All` runs publish one release per built project in each project's `<Project>-vN` family.
