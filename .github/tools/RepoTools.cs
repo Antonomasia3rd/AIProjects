@@ -418,8 +418,8 @@ static class RepoTools
                     throw new InvalidOperationException("Build script artifact recording does not mention declared artifact path for " + p.key + ": " + artifactSpec);
             }
 
-            if (!readme.Contains("`" + p.folder + "`"))
-                throw new InvalidOperationException("README project table does not appear to mention folder: " + p.folder);
+            if (!readme.Contains("`" + p.folder + "`") && !readme.Contains("(" + p.folder + "/"))
+                throw new InvalidOperationException("README does not appear to mention folder: " + p.folder);
         }
 
         // Script products have source checks but no Windows binary/release.
@@ -803,8 +803,8 @@ static class RepoTools
 
         foreach (var p in projects)
         {
-            if (!rootReadme.Contains("`" + p.folder + "`"))
-                warnings.Add("Root README project table does not mention " + p.folder + ".");
+            if (!rootReadme.Contains("`" + p.folder + "`") && !rootReadme.Contains("(" + p.folder + "/"))
+                warnings.Add("Root README does not mention " + p.folder + ".");
 
             string path = Path.Combine(root, p.folder, "README.md");
             if (!File.Exists(path))
