@@ -172,7 +172,7 @@ All three installed files scanned clean. The existing package published a
 successful native tile batch and remained healthy at the same PID for 75
 seconds. Ordinary external `--profile-list` then returned exactly one Main
 profile with the original ID, matching the physical common registry under
-`C:\Users\Amiya\.DesktopStub\Profiles\6EB4C38F97963FB4\profiles.ini`.
+`<USER_PROFILE>\.DesktopStub\Profiles\6EB4C38F97963FB4\profiles.ini`.
 External `--exit` returned 0 and gracefully closed the packaged resident; the
 existing package was reactivated successfully. The corrected Profile Manager
 caption reads `DesktopStub profiles`, with one `Main (default)` entry and the

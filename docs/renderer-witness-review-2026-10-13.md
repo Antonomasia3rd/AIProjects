@@ -13,7 +13,7 @@ native capture or real UI/API integration was executed for this review.
 
 - Log: `build/review-validation/retained-renderer-preset-oct13c.log`.
 - Retained fixture:
-  `C:/Users/Amiya/AppData/Local/Temp/DesktopStubSmoke-74ac51d0d20943edae371bde16e6c76d`.
+  `<USER_PROFILE>/AppData/Local/Temp/DesktopStubSmoke-74ac51d0d20943edae371bde16e6c76d`.
 - Original/copied child SHA-256:
   `3F06C3F88E96FC586DF2756DA921F761F56C1F63D7AD9487D011BA4D00621C4C`.
 - Seven inventories exist under `RendererDiagnostics/001` through `007`; there

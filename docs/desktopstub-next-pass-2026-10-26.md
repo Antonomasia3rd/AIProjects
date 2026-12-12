@@ -25,7 +25,7 @@ remain the reconciled status list.
 
 ## Delivered baseline and current-state caution
 
-- Workspace: `D:\Users\Amiya\AppData\Local\Programs\Scripts\AIProjects`.
+- Workspace: `<REPO_ROOT>`.
 - Branch: `codex/review-original-requirements`.
 - Delivered code `1950eee`; delivery proof `6d57629`. Version 27.0.0.1,
   DesktopStub-v27-beta1. Later documentation commits may follow this baseline.

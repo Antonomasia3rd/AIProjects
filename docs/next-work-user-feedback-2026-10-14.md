@@ -127,7 +127,7 @@ build/review-validation/Feedback-20261014-2104/Screenshot-5-static-fallback.png.
 ### Requested folder galleries (after bug fixes)
 
 Example folder supplied by the user:
-D:/Users/Amiya/Pictures/Artworks/Screen/Landscape/Project SEKAI/Nene Kusanagi
+<USER_PROFILE>/Pictures/Artworks/Screen/Landscape/Project SEKAI/Nene Kusanagi
 
 Create multiple gallery tiles with Photos-style image rotation, all managed by
 the existing process/tray/configuration/Startup. Hard requirement: no two tiles

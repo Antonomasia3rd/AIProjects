@@ -16,7 +16,8 @@
 # Examples: DesktopStub/build/, DiscordRPC/build/, legacy/*/build/, .github/build/.
 **/build/
 /artifacts/
-/analysis/
+**/analysis/
+/state/
 /DesktopStub/releases/
 
 # Local/reference/vendor scratch folders; keep only source files in git unless explicitly vendored.
@@ -32,5 +33,4 @@ LOCAL_TOOL_INVENTORY.md
 legacy/TaskSchedulerMigration/TaskSchedulerMigrationBackup/
 legacy/SecureDesktopLauncher/*.ini
 !legacy/SecureDesktopLauncher/*.example.ini
-legacy/RealTimeNotesDeskband/*.dll
-legacy/RealTimeNotesDeskband/*_cookie.json
+.tmp.driveupload/

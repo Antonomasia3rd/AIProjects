@@ -19,8 +19,6 @@ if /i "!ARG:~0,6!"=="/skip:" (
 ) else (
   set "SKIP_LIST=!SKIP_LIST!%~1,"
 )
-if /i "!ARG!"=="/skip:DesktopStub" set "SKIP_LIST=!SKIP_LIST!DesktopStub,"
-if /i "!ARG!"=="--skip:DesktopStub" set "SKIP_LIST=!SKIP_LIST!DesktopStub,"
 set "SKIP_LIST=!SKIP_LIST: =!"
 shift
 goto ParseArgs

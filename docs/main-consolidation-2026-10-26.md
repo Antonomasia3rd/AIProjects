@@ -2,7 +2,7 @@
 
 The user requested one active checkout/branch and authorized coordination with
 the other chat, **Restore the Windows back button**. The primary directory is
-`D:\Users\Amiya\AppData\Local\Programs\Scripts\AIProjects`, using `main`.
+`<REPO_ROOT>`, using `main`.
 The root AGENTS.md records this preference and shared-file/commit coordination.
 One checkout reduces navigation confusion; concurrent edits still need care.
 

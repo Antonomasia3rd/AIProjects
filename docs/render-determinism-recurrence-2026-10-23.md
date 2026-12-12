@@ -11,7 +11,7 @@ ignored-pixel rule or retry rule was changed during this investigation.
   `0B6DEA386BED46266F12B10A99DCD4AD2A67E86A34974429667F30451C8A741B`.
 - Log: `build/review-validation/resume-oct23-preset-fixed-offline-smoke.log`.
 - Synthetic fixture:
-  `C:/Users/Amiya/AppData/Local/Temp/DesktopStubSmoke-75b5b46729ec48d38f07ba4d91ce5ca0`.
+  `<USER_PROFILE>/AppData/Local/Temp/DesktopStubSmoke-75b5b46729ec48d38f07ba4d91ce5ca0`.
 - Baseline: `AssetCache/05124A997F10535D/Assets/MediumTile.png`.
 - Secondary variant: `AssetCache/7E49108D8C6E4C1D/Assets/MediumTile.png`.
 

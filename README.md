@@ -29,7 +29,7 @@ repairs from remaining findings and legacy migrations.
 | `legacy/PhotoCollage` | C# console app | Creates a simple JPEG grid/collage from images in a folder. |
 | `legacy/SecureDesktopLauncher` | Shared configuration tray + manual native tools | INI/CLI/tray/Startup controls; explicit service/password actions preserve secure-desktop launching. |
 | `legacy/TaskSchedulerMigration` | C# Task Scheduler utility | Re-registers scheduled tasks from an old SID to a new user/account. |
-| `legacy/WindhawkMods` | Windhawk C++ mods | Source-only local mods; see the folder's catalog for all 16 distinct IDs and alternative source variants. Windhawk retains its own settings/loading model. |
+| `legacy/WindhawkMods` | Windhawk C++ mods | Source-only local mods; see the folder's catalog for all 24 local mods and alternative source variants. Windhawk retains its own settings/loading model. |
 | `legacy/WindhawkMods/LockScreenWin10` | Windhawk research mod | Windows 10 lock-screen styling and XAML investigation sources. |
 | `legacy/YourPhoneHideBanner` | C# tray app; optional manual service | Suppresses the current user's Phone Link banners/sounds with shared INI/CLI/tray/Startup controls. |
 | `legacy/YouTubeMusicMigrate` | C# configuration app + PowerShell worker | Shared INI/CLI/tray/Startup; explicit library operations preserve the typed script parameters. |
@@ -46,7 +46,7 @@ Release tag families:
 | Shared workflow/repository files changed | one release per built project, each in that project's `<Project>-vN` family |
 | Manual workflow run with `All` selected | one release per built project, each in that project's `<Project>-vN` family |
 
-The `DesktopStub` release contains `DesktopStub.exe` and `DesktopStubLiveTileBroker.exe`; the release family is still `DesktopStub-vN` so it matches the folder and repository project name.
+The `DesktopStub` release contains `DesktopStub.exe`, `DesktopStubLiveTileBroker.exe`, and `DesktopStubTileLauncher.exe`; the release family is still `DesktopStub-vN` so it matches the folder and repository project name.
 
 GitHub Actions workflow artifacts are also available from each workflow run. GitHub downloads each workflow artifact as an archive, but the artifact payload and release assets are direct project files rather than project-created release ZIPs. SHA256 checksums are written to the workflow summary and to release notes instead of being uploaded as separate `.sha256` files.
 

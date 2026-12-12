@@ -33,7 +33,7 @@ on:
 
 concurrency:
   group: windows-build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -89,6 +89,10 @@ jobs:
       - name: Validate workflow project selector
         shell: cmd
         run: .github\scripts\Test-WorkflowProjectSelection.cmd
+
+      - name: Validate DesktopStub release safety
+        shell: pwsh
+        run: .github\scripts\Test-DesktopStubReleaseSafety.ps1
 
       - name: Scan repository policy warnings
         shell: cmd

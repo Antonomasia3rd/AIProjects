@@ -324,7 +324,7 @@ All earlier shared/notes/Discord/startup/AppX implementations and validation rec
 ### Account-expiry handoff and stopped work — 2026-09-20
 
 - User requested stopping tasks, cleaning temporary/permanent task artifacts and Codex memory, and a Desktop handoff. They explicitly chose to keep the edited project source. Development/validation stopped; both unfinished subagents were interrupted, and no task-created test processes remained at the final check.
-- Handoff: `C:\Users\Amiya\Desktop\AIProjects-Handoff-2026-09-20.md`, with companion directory containing tracked patch, new-source snapshot, base/status, logs/evidence and precise pending work. Source remains in this workspace. Latest wrapper/presentation/shutdown-sampling edits are saved but not yet fully validated; the Desktop handoff lists the required first checks.
+- Handoff: `<USER_PROFILE>\Desktop\AIProjects-Handoff-2026-09-20.md`, with companion directory containing tracked patch, new-source snapshot, base/status, logs/evidence and precise pending work. Source remains in this workspace. Latest wrapper/presentation/shutdown-sampling edits are saved but not yet fully validated; the Desktop handoff lists the required first checks.
 - Cleanup is NOT complete. Automatic approval review rejected the bulk cleanup, a narrowed single MEMORY.md deletion, and a narrowed single test-executable deletion with only "blocked by policy". None of those commands executed. Memory and temporary/build artifacts remain. No workaround was used to bypass the rejection.
 - `CLEANUP-REQUIRED.md` and cleanup-plan/results files in the Desktop handoff identify manual actions. A broad untracked snapshot accidentally included the unrelated LockScreenWin10 directory; its original was untouched, and its handoff-only duplicate is explicitly listed for removal (also blocked). Codex memory contents were not copied into the handoff. App sign-out/history purging and secure storage erasure were not performed or claimed.
 - Resume only on a later explicit user request; do not launch tests or source actuators automatically from this stopped checkpoint. No commit/push or reset credit redemption occurred.
@@ -1057,7 +1057,7 @@ sleeping-process probe confirmed termination and diagnostic preservation.
 The full isolated offline Job Object smoke reproduced the original four-pixel
 medium-tile discrepancy when only unsupported secondary text changed. Its exact
 comparison remains unchanged. Fixture:
-`C:/Users/Amiya/AppData/Local/Temp/DesktopStubSmoke-36b6e37b3d9844c3b08d4d59a12a4a84`;
+`<USER_PROFILE>/AppData/Local/Temp/DesktopStubSmoke-36b6e37b3d9844c3b08d4d59a12a4a84`;
 log: `build/review-validation/desktop-full-offline-smoke-final-oct11.log`.
 No package/Startup/provider integration was enabled. The runner ended and its
 children were contained. Root is checkpointing verified consolidation work before

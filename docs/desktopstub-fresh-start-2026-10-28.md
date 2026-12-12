@@ -20,7 +20,7 @@ Source photographs, the Desktop OAuth client file, external browser accounts,
 unrelated packages and other chats' working changes were not reset.
 
 DesktopStub was then launched normally from
-`D:\Users\Amiya\AppData\Local\Programs\Scripts\AIProjects\DesktopStub\build\DesktopStub.exe`.
+`<REPO_ROOT>\DesktopStub\build\DesktopStub.exe`.
 The actual first run created one Wallpaper tile (`desktop`, primary), with
 Registration/Main delivery and both sign-in startup methods disabled. It
 generated Medium 150x150, Wide 310x150 and Large 310x310 wallpaper assets.
