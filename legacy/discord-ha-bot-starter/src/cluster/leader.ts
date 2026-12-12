@@ -7,7 +7,7 @@ const queryMs = Math.max(250, Math.min(4000, Math.floor(config.CLUSTER_FAILSAFE_
 // Independent pool: lease renewal cannot queue behind history/cache traffic.
 const leaseDb = new pg.Pool({
   connectionString: config.DATABASE_URL,
-  ssl: config.DATABASE_SSL ? { rejectUnauthorized: false } : undefined,
+  ssl: config.DATABASE_SSL ? { rejectUnauthorized: config.DATABASE_SSL_REJECT_UNAUTHORIZED } : undefined,
   max: 1, idleTimeoutMillis: 30000, connectionTimeoutMillis: queryMs,
   query_timeout: queryMs, statement_timeout: queryMs, keepAlive: true
 });

@@ -422,10 +422,11 @@ static class RepoTools
                 throw new InvalidOperationException("README does not appear to mention folder: " + p.folder);
         }
 
-        // Script products have source checks but no Windows binary/release.
-        // Keep explicit ownership for them instead of exempting unknown folders.
-        var sourceProjects = new JavaScriptSerializer().Deserialize<List<Project>>(
-            ReadAll(Path.Combine(root, ".github", "source-project-map.json")));
+        // Optional map for non-binary script products that own dependency folders.
+        string sourceMapPath = Path.Combine(root, ".github", "source-project-map.json");
+        var sourceProjects = File.Exists(sourceMapPath)
+            ? new JavaScriptSerializer().Deserialize<List<Project>>(ReadAll(sourceMapPath))
+            : new List<Project>();
         if (sourceProjects == null)
             throw new InvalidOperationException("Source project map must be an array.");
         var allOwners = new List<Project>(projects);

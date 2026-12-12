@@ -40,7 +40,7 @@ type VoiceTarget = {
  */
 const voiceDb = new Pool({
   connectionString: config.DATABASE_URL,
-  ssl: config.DATABASE_SSL ? { rejectUnauthorized: false } : undefined,
+  ssl: config.DATABASE_SSL ? { rejectUnauthorized: config.DATABASE_SSL_REJECT_UNAUTHORIZED } : undefined,
   max: 1,
   idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: 4_000,

@@ -9,6 +9,7 @@ const schema = z.object({
   DISCORD_GUILD_ID: z.string().optional(),
   DATABASE_URL: z.string().min(10),
   DATABASE_SSL: boolString.default(true),
+  DATABASE_SSL_REJECT_UNAUTHORIZED: boolString.default(true),
   NODE_ID: z.string().min(1),
   CLUSTER_ENABLED: boolString.default(true),
   CLUSTER_LEASE_MS: z.coerce.number().int().min(10000).default(20000),
