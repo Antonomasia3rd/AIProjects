@@ -1,165 +1,58 @@
 # AIProjects
 
-Small Windows utility projects and experiments. Stable project/build folders live
-at the repository root and under `legacy/`, preserving their existing product
-and release names. Reusable modules and product implementation bodies live under
-`dependencies/`; project-local source composes them through includes, metadata,
-or declarative policy.
+A collection of lightweight Windows utilities, Start menu Live Tile tools, and Windhawk mods.
 
-DesktopStub can manage a wallpaper tile and six source tiles through one resident
-and tray icon, plus optional media actions and folder galleries. See
-[gallery setup](docs/gallery-setup-2026-10-15.md) and
-[multiple-tile setup](docs/multiple-tiles-2026-10-14.md) for
-pinning, accounts, stacked RSS and the remaining Windows acceptance checks.
-The [current rework status](docs/CURRENT_STATUS.md) distinguishes completed
-repairs from remaining findings and legacy migrations.
+## Featured Project
 
-## Projects
+### [DesktopStub](DesktopStub/README.md) (`DesktopStub`)
+A Windows tray app that powers Start menu Live Tiles—live desktop wallpapers, multi-tile photo galleries, RSS feeds, Now Playing media info, world clocks, Google/ICS calendars, Gmail previews, prayer times, battery stats, Discord activity, game notes, and custom app launchers—all from one lightweight app.
 
-| Folder | Runtime | Purpose |
+> **Note:** Native Live Tiles require Windows 10's Start menu or a Windows 11 Start replacement that supports Live Tiles. See the [DesktopStub guide](DesktopStub/README.md) for quick-start steps.
+
+## Utilities & Legacy Projects
+
+| Project | Folder | What it does |
 | --- | --- | --- |
-| `legacy/AllowContentAboveLock` | C# tray app; optional manual service | Current-user notification policy with shared INI/CLI/tray/Startup controls. |
-| `legacy/ADBController` | C++ Win32 GUI app | Direct ADB-over-TCP TV controller that keeps the ADB server running while switching selected TVs. |
-| `legacy/CharmTray` | C++ Win32 tray app | Windows 8/8.1 tray launcher for Search, Share, Start, Devices, and Settings charms. |
-| `legacy/ChromeProfileCounter` | C# desktop utility | Shared INI/CLI/configuration tray and per-user Startup; explicit, confirmed Chrome profile-counter repair. |
-| `DesktopStub` | C++ Win32 tray app | Live Tile source engine: wallpaper/images/media artwork, folder galleries, RSS, custom text, SMTC, Notes, Discord and indicator sources. Also a loose Appx registrar. See `docs/content-engine.md`. |
-| `legacy/discord-ha-bot-starter` | Node.js / TypeScript | Discord bot with independent gateway/voice leadership, watchdog and offline reliability fixtures. Standalone legacy application; not a native overlay or DesktopStub provider. |
-| `legacy/Minecraft-Bedrock-AFK` | Node.js | Bedrock AFK/protocol experiments with bounded diagnostic capture and offline world/shutdown fixtures. Standalone legacy application. |
-| `legacy/DNSAutoUpdate` | C# DNS updater | Keeps selected Windows DNS Server A records aligned with current server IPv4 addresses. |
-| `legacy/PhotoCollage` | C# console app | Creates a simple JPEG grid/collage from images in a folder. |
-| `legacy/SecureDesktopLauncher` | Shared configuration tray + manual native tools | INI/CLI/tray/Startup controls; explicit service/password actions preserve secure-desktop launching. |
-| `legacy/TaskSchedulerMigration` | C# Task Scheduler utility | Re-registers scheduled tasks from an old SID to a new user/account. |
-| `legacy/WindhawkMods` | Windhawk C++ mods | Source-only local mods; see the folder's catalog for all 24 local mods and alternative source variants. Windhawk retains its own settings/loading model. |
-| `legacy/WindhawkMods/LockScreenWin10` | Windhawk research mod | Windows 10 lock-screen styling and XAML investigation sources. |
-| `legacy/YourPhoneHideBanner` | C# tray app; optional manual service | Suppresses the current user's Phone Link banners/sounds with shared INI/CLI/tray/Startup controls. |
-| `legacy/YouTubeMusicMigrate` | C# configuration app + PowerShell worker | Shared INI/CLI/tray/Startup; explicit library operations preserve the typed script parameters. |
+| [ADBController](legacy/ADBController/README.md) | `legacy/ADBController` | Lightweight GUI remote for controlling Android TVs over ADB-over-TCP. |
+| [AllowContentAboveLock](legacy/AllowContentAboveLock/README.md) | `legacy/AllowContentAboveLock` | Keeps Windows lock-screen notification content enabled for the current user. |
+| [CharmTray](legacy/CharmTray/README.md) | `legacy/CharmTray` | Windows 8/8.1 system tray launcher for Search, Share, Start, Devices, and Settings charms. |
+| [ChromeProfileCounter](legacy/ChromeProfileCounter/README.md) | `legacy/ChromeProfileCounter` | Repairs Chrome's local profile numbering counter when profiles get out of sync. |
+| [DNSAutoUpdate](legacy/DNSAutoUpdate/README.md) | `legacy/DNSAutoUpdate` | Keeps selected Windows DNS Server A records in sync with the server's current IPv4 addresses. |
+| [PhotoCollage](legacy/PhotoCollage/README.md) | `legacy/PhotoCollage` | Command-line tool that turns a folder of images into a JPEG photo grid. |
+| [SecureDesktopLauncher](legacy/SecureDesktopLauncher/README.md) | `legacy/SecureDesktopLauncher` | Launches selected apps on the Windows secure desktop (with optional elevated service helpers). |
+| [TaskSchedulerMigration](legacy/TaskSchedulerMigration/README.md) | `legacy/TaskSchedulerMigration` | Re-registers Windows Scheduled Tasks from an old user SID to a new account. |
+| [YourPhoneHideBanner](legacy/YourPhoneHideBanner/README.md) | `legacy/YourPhoneHideBanner` | Hides Phone Link notification banners and sounds for the current user. |
+| [YouTubeMusicMigrate](legacy/YouTubeMusicMigrate/README.md) | `legacy/YouTubeMusicMigrate` | Helper app for migrating YouTube Music library items. |
+| [WindhawkMods](legacy/WindhawkMods/README.md) | `legacy/WindhawkMods` | Collection of 24 source-only C++ mods for [Windhawk](https://windhawk.net/), including Windows 10/11 lock-screen and Start/taskbar tweaks. |
+| [LockScreenWin10](legacy/WindhawkMods/LockScreenWin10/README.md) | `legacy/WindhawkMods/LockScreenWin10` | Windhawk Windows 10 lock-screen styling and XAML research mod. |
+| [discord-ha-bot-starter](legacy/discord-ha-bot-starter/README.md) | `legacy/discord-ha-bot-starter` | Standalone Node.js / TypeScript high-availability Discord bot. |
+| [Minecraft-Bedrock-AFK](legacy/Minecraft-Bedrock-AFK/README-PATCHED.md) | `legacy/Minecraft-Bedrock-AFK` | Standalone Node.js Minecraft Bedrock AFK client and protocol utilities. |
 
-## Prebuilt Releases
+## Downloading & Running
 
-Prebuilt Windows binaries are published automatically through GitHub Releases for projects that produce binaries.
+- **Prebuilt Windows apps:** Download the latest binaries from [GitHub Releases](../../releases). Each built project has its own `<Project>-vN` release family (for example `DesktopStub-v1`, `CharmTray-v1`, or `ADBController-v1`).
+- **Windhawk mods:** Files in `legacy/WindhawkMods` are source-only `.wh.cpp` mods—import and compile them directly inside Windhawk.
+- **Unsigned binaries:** Published executables are unsigned, so Windows SmartScreen or antivirus tools may prompt on first launch. Every release includes SHA256 checksums in its release notes so you can verify downloads, or you can build from source.
+- **Former standalone tools:** `RSS`, `DiscordRPC`, `NowPlayingTile`, `RealTimeNotesDeskband`, `asusblink`, and `capsblink` are now built into `DesktopStub`. See the [migration guide](docs/donor-retirement-2026-10-11.md) if you are upgrading from an older standalone version.
 
-Release tag families:
+## Safety
 
-| Change scope | Release tag family |
-| --- | --- |
-| Any built project | `<Project>-vN`, for example `DesktopStub-v1`, `CharmTray-v1`, or `ADBController-v1` |
-| Shared workflow/repository files changed | one release per built project, each in that project's `<Project>-vN` family |
-| Manual workflow run with `All` selected | one release per built project, each in that project's `<Project>-vN` family |
+Several utilities intentionally modify Windows settings, DNS records, scheduled tasks, registry values, or loose AppX packages:
 
-The `DesktopStub` release contains `DesktopStub.exe`, `DesktopStubLiveTileBroker.exe`, and `DesktopStubTileLauncher.exe`; the release family is still `DesktopStub-vN` so it matches the folder and repository project name.
+- Read each project's README before running it.
+- Use an elevated shell only where a project explicitly requires it.
+- Use preview mode (`-WhatIf` or `--what-if`) first when supported.
 
-GitHub Actions workflow artifacts are also available from each workflow run. GitHub downloads each workflow artifact as an archive, but the artifact payload and release assets are direct project files rather than project-created release ZIPs. SHA256 checksums are written to the workflow summary and to release notes instead of being uploaded as separate `.sha256` files.
+## Building & Developing
 
-Published binaries are unsigned. Windows SmartScreen or antivirus tools may warn on first run; verify the release-note SHA256 hash or build from source if preferred.
-
-## Build
-
-Common prerequisites:
-
-- Windows 10/11 for most projects.
-- Windows 8 or 8.1 for `legacy/CharmTray`.
-- .NET Framework compiler at `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe` for C# projects.
-- Visual Studio Build Tools with the C++ workload for MSVC projects.
-- Android Platform Tools for `legacy/ADBController` at runtime (`adb.exe` is not bundled).
-- `dnscmd.exe` for `legacy/DNSAutoUpdate` on Windows DNS Server systems.
-
-Build all Windows binary artifacts:
+Most Windows binaries can be built in one command on Windows (requires Visual Studio Build Tools with C++ and the built-in .NET Framework `csc.exe`):
 
 ```cmd
 .github\scripts\build-windows.cmd
 ```
 
-`legacy/WindhawkMods` contains source-only `.wh.cpp` files that are imported, compiled,
-and loaded by Windhawk. They are not built by the repository Windows workflow.
-An installed Windhawk compiler can validate both x64 and x86 sources with
-`legacy\WindhawkMods\TestWindhawkMods.cmd`.
-
-RSS, DiscordRPC, NowPlayingTile, RealTimeNotesDeskband, asusblink and capsblink are integrated
-DesktopStub sources. Their standalone build/release entries and duplicate app
-hosts have been removed; shared native engines and explicit profile imports
-remain under `dependencies`. Their history remains in git. See
-[migration instructions](docs/donor-retirement-2026-10-11.md) and
-[the content guide](docs/content-engine.md). Updating this source does not
-uninstall an older binary, unregister a deskband/package, or remove an existing
-Startup entry on your computer. Migrate your chosen configuration first and
-disable the old app explicitly before enabling the same hardware source.
-
-Useful build options:
-
-```cmd
-rem Skip one or more projects.
-.github\scripts\build-windows.cmd /skip:ADBController,DNSAutoUpdate
-
-rem Skip DesktopStub.
-.github\scripts\build-windows.cmd /skip:DesktopStub
-
-rem Skip CharmTray.
-.github\scripts\build-windows.cmd /skip:CharmTray
-```
-
-Run repository validation and smoke checks:
-
-```cmd
-tools\TestSharedBaseline.cmd
-tools\TestLegacyUtilities.cmd
-tools\TestRegistryNotificationServices.cmd
-.github\scripts\Validate-ProjectMap.cmd
-.github\scripts\Test-WorkflowProjectSelection.cmd
-.github\scripts\Invoke-PolicyWarnings.cmd
-.github\scripts\Test-ReadmeConsistency.cmd
-.github\scripts\Smoke-WindowsBuild.cmd
-```
-
-For interruption-safe source validation on a local Windows machine, PowerShell 7
-`tools\TestContentIntegration.ps1` compiles only. Add `-Run` to custom-scan each
-fixture before a bounded inert run. It uses synthetic profiles, accounts, media
-and hardware backends; it does not register packages, change real Startup entries
-or contact accounts/devices. Portable CMake tests also run on Linux in CI without
-WSL. Actual Windows 8/8.1/10 shell appearance and real device/account behavior
-remain separate acceptance checks.
-
-DesktopStub's offline composition/save phase can also run independently:
-
-```cmd
-.github\scripts\Smoke-WindowsBuild.cmd --projects DesktopStub --desktopstub-phase content
-```
-
-This selected phase does not replace the default full smoke. The full exact glyph
-suite currently reproduces a four-pixel medium-caption discrepancy; evidence and
-the bounded diagnostic probe are in [the renderer audit](docs/audit-render-determinism.md).
-
-The Windows workflow project metadata lives in `.github/project-map.json`. Keep that map, `.github/workflows/build-windows.yml`, `.github/scripts/build-windows.cmd`, and this README in sync when adding or removing projects that produce Windows artifacts. Validation checks selector options, upload conditions, artifact names, declared artifact payload paths, and build-script artifact recording before building.
-
-`.github/source-project-map.json` separately records dependency ownership and
-check paths for script products without Windows binary releases. They remain
-subject to the repository's configuration and consolidation requirements.
-
-Each project README also lists direct build commands for that project. Generated outputs belong in project `build` folders and are ignored by git. If a compiler cannot overwrite a running EXE, close that program and rerun the build.
-
-## Safety
-
-Several tools intentionally modify system state:
-
-- registry-notification services write user-hive settings and report diagnostics through the Windows Event Log/debug output; privileged services do not create sidecar logs;
-- `legacy/DNSAutoUpdate` adds and removes exact DNS A records in its managed allowlist;
-- `legacy/SecureDesktopLauncher` can launch processes as `LocalSystem` on secure desktops;
-- `legacy/TaskSchedulerMigration` re-registers matching scheduled tasks;
-- Appx helpers register or unregister loose development packages.
-
-Read the project README before running a tool, use an elevated shell where documented, and use `-WhatIf` or `--what-if` for tools that support preview mode.
-
-## Repository direction and current gaps
-
-Implementation belongs in `dependencies/`; project folders should supply entry points, resources and values. DesktopStub is the reference implementation, with defects fixed before its behavior is shared. Moving entire app bodies into product-named includes is only an intermediate migration step.
-
-Every app should expose consistent INI, CLI and tray settings. Ordinary startup must use the current user's `shell:startup` folder. Packaged startup may use Windows StartupTask and needs its own clearly named control. Windhawk mods are an explicit exception and stay under legacy with their host-managed settings/startup. Remaining application gaps are recorded; [the product surface inventory](docs/PRODUCT_SURFACES.md) and [persistent audit](docs/REWORK_AUDIT.md) list concrete gaps and validation evidence.
-
-Ease of setup takes priority. Additional DPAPI, path/hash checks and other security enforcement should be opt-in, after functional issues are resolved. Some existing programs still enforce protection automatically; their READMEs identify that current behavior instead of presenting it as the desired rule. Review privileged tools carefully: writable executable/configuration locations can let another process control code run with elevated rights, and portable plaintext credentials can be read by anyone with file access. Use existing protection where suitable, restrict access to sensitive files, and avoid running privileged features you do not need.
-
-DesktopStub-style quoted INI assignments are the shared compatibility format, and native/managed parsers now share dialect fixtures. Sidecar configuration/logs remain common defaults; this is not a blanket prohibition on other explicitly configured storage. Preserve existing data and explain migration behavior. Earlier generated rules requiring a maintainer pause for every format/storage/OS integration change were retired by the maintainer on 2026-09-08.
-
-Tracked files are source, build scripts, templates/manifests and documentation. Generated files remain ignored. GitHub Actions builds Windows binaries and portable C++ tests; local results and OS-specific test limitations are in the audit.
+For full build options, repository architecture, CI workflows, validation scripts, and contributor/agent documentation, see **[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)** (and [AGENTS.md](AGENTS.md) for agent workspace rules).
 
 ## License
 
-This repository is released under the [0BSD license](LICENSE). You can use, copy, modify, and distribute it for any purpose, with or without fee.
+Released under the [0BSD license](LICENSE). You can use, copy, modify, and distribute it for any purpose, with or without fee.

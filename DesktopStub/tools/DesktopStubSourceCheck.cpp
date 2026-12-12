@@ -537,6 +537,7 @@ int main(int argc, char** argv)
         const std::string desktopStub = ReadSource("DesktopStub.cpp");
         const std::string buildScript = ReadSource("BuildDesktopStub.cmd");
         const std::string readme = ReadSource("README.md");
+        const std::string developerDoc = ReadSource("DEVELOPER.md");
         const std::string tileInstanceGuide = ReadSource("..\\docs\\tile-instances-2026-10-20.md");
         const std::string tileInstances = ReadSource("..\\dependencies\\tile_instances.h");
         const std::string tilePolicyScope = ReadSource("..\\dependencies\\tile_policy_scope.h");
@@ -776,8 +777,8 @@ int main(int argc, char** argv)
         checks.push_back({"Tray desired state survives a transient shell add failure", "app source", app, R"rx(g_tray = desiredTray;.*if \(!EnsureTrayIcon\(&err\)\).*LogWin32Failure.*return;)rx", "TaskbarCreated must retry a desired tray icon after a transient Explorer failure", false});
         checks.push_back({"Relative log paths resolve beside the executable", "manifest source", manifest, R"rx(EffectiveConfiguredLogPath.*PathIsRelativeW\(configured\.c_str\(\)\).*aip::PathJoin\(GetExeDir\(\), configured\))rx", "an explicit relative LogPath must not depend on the caller's working directory", false});
         checks.push_back({"Opening the tray reloads strings and refreshes its tooltip", "tray menu", tray, R"rx(Menu\(HWND h\).*LoadUiStrings\(\).*UpdateTrayIconTooltip)rx", "external INI edits to Strings.TrayTip must take effect without restarting", false});
-        checks.push_back({"Arbitrary TileText fonts and unsupported small/logo text stay excluded", "TileText sources", defaults + "\n" + commandLine + "\n" + tray + "\n" + image + "\n" + readme, R"rx(--tile-text-font|--tile-text-align|ID_TILE_TEXT_FONT|PromptTileTextStringSetting|CreateTileTextFontFamily|L"TileText",\s*L"Font"|ApplyToSmallTile|ApplyToLogos)rx", "named adaptive text styles use the shared presentation model; arbitrary font families and unsupported small/logo text must remain excluded", true});
-        checks.push_back({"Wide badge text mapping matches the documented three-slot template", "TileText docs/layout/XML", readme + "\n" + tileTextSpec + "\n" + liveTileTemplates, R"rx(TileWideBlockAndText02.*three text slots.*Text.*BadgeText.*SecondaryText.*TILE_TEXT_REGION\(Wide, 7, Body, 1, 210, 103.*AppendPresetLiveTileText\(xml, 1, primaryText\).*AppendPresetLiveTileText\(xml, 2, badgeText\).*AppendPresetLiveTileText\(xml, 3, secondaryText\))rx", "the static overlay and native preset XML must map primary, badge, and secondary to the same documented left/block/caption slots; the README must not revive a nonexistent fourth-field limitation", false});
+        checks.push_back({"Arbitrary TileText fonts and unsupported small/logo text stay excluded", "TileText sources", defaults + "\n" + commandLine + "\n" + tray + "\n" + image + "\n" + readme + "\n" + developerDoc, R"rx(--tile-text-font|--tile-text-align|ID_TILE_TEXT_FONT|PromptTileTextStringSetting|CreateTileTextFontFamily|L"TileText",\s*L"Font"|ApplyToSmallTile|ApplyToLogos)rx", "named adaptive text styles use the shared presentation model; arbitrary font families and unsupported small/logo text must remain excluded", true});
+        checks.push_back({"Wide badge text mapping matches the documented three-slot template", "TileText docs/layout/XML", readme + "\n" + developerDoc + "\n" + tileTextSpec + "\n" + liveTileTemplates, R"rx(TileWideBlockAndText02.*three text slots.*Text.*BadgeText.*SecondaryText.*TILE_TEXT_REGION\(Wide, 7, Body, 1, 210, 103.*AppendPresetLiveTileText\(xml, 1, primaryText\).*AppendPresetLiveTileText\(xml, 2, badgeText\).*AppendPresetLiveTileText\(xml, 3, secondaryText\))rx", "the static overlay and native preset XML must map primary, badge, and secondary to the same documented left/block/caption slots; the README must not revive a nonexistent fourth-field limitation", false});
         checks.push_back({"Live Tile mode writes dedicated notification assets", "..\\dependencies\\DesktopStub\\ga_generation.inc", generation, R"rx(g_liveTileAssets.*Assets\\\\LiveMediumTile\.png.*Assets\\\\LiveWideTile\.png.*Assets\\\\LiveLargeTile\.png.*NewLiveTileAssetToken.*VersionedLiveTileAssetPath.*if \(liveTileUpdateMode\).*VersionedLiveTileAssetPath\(t,\s*liveTileToken\).*liveTileUpdateAssets\.push_back)rx", "Live Tile mode must write dedicated versioned Live*.png notification assets instead of relying on manifest logo assets or overwriting the displayed tile image in place", false});
         checks.push_back({"Manifest target can generate Windows 10, 8.1, and 8 manifests", "manifest/command-line sources", manifest + "\n" + commandLine + "\n" + tray, R"rx(appx/2010/manifest.*xmlns:m2=.*2013/manifest.*AppxManifestTarget.*--manifest-target.*ID_MANIFEST_TARGET_WINDOWS10.*ID_MANIFEST_TARGET_WINDOWS81.*ID_MANIFEST_TARGET_WINDOWS8)rx", "manifest target selection must cover Windows 10, Windows 8.1, and Windows 8 from command line and tray", false});
         checks.push_back({"Windows 8 broker helper is the default stabilized Live Tile path", "manifest/live-tile/config sources", defaults + "\n" + manifest + "\n" + liveTile, R"rx(\{L"Settings",\s*L"Win8LiveTileOopHelper",\s*L"0"\}.*\{L"Settings",\s*L"Win8LiveTileBackgroundTask",\s*L"0"\}.*\{L"Settings",\s*L"Win8LiveTileBrokerApp",\s*L"1"\}.*Win8LiveTileBrokerApp.*IniReadI\(L"Settings",\s*L"Win8LiveTileBrokerApp",\s*1\).*Packaged WinRT Live Tile broker reported success)rx", "Windows 8/8.1 compatibility mode should default to the packaged WinRT broker while leaving background/OOP experiments disabled", false});
@@ -1097,8 +1098,8 @@ int main(int argc, char** argv)
             "single-instance mutex/message names should include the product base so copied baseline projects do not share identity prefixes");
         AssertContainsAll(
             "Product-scoped single-instance policy is documented",
-            "README.md + ..\\dependencies\\DesktopStub\\ga_app.inc",
-            readme + "\n" + app,
+            "README.md + DEVELOPER.md + ..\\dependencies\\DesktopStub\\ga_app.inc",
+            readme + "\n" + developerDoc + "\n" + app,
             {
                 "runtime product/exe base in the mutex/message/window identity",
                 "copied or renamed baseline projects do not accidentally signal each other",
@@ -1315,7 +1316,7 @@ int main(int argc, char** argv)
         AssertContainsAll(
             "Independent DesktopStub RSS configuration parity is documented",
             "DesktopStub README and instance guide",
-            readme + "\n" + tileInstanceGuide,
+            readme + "\n" + developerDoc + "\n" + tileInstanceGuide,
             {
                 "Tiles > Add tile...",
                 "Source settings",
