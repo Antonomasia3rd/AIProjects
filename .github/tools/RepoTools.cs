@@ -2166,7 +2166,7 @@ static class RepoTools
         Func<string, string, Dictionary<string, TilePixelSnapshot>> render = (mode, text) => {
             SmokeProcess(exe, new[] {
                 "--ini", ini, "--no-live-tile", "--no-tray", "--no-monitor",
-                "--set", "Content.Count=1", "--set", "Content.CycleEnabled=0",
+                "--set", "Content.Count=2", "--set", "Content.CycleEnabled=0",
                 "--set", "Content.1.Background=Image", "--set", "Content.1.ImagePath=" + wallpaper,
                 "--set", "Content.1.TextSources=CustomText", "--set", "Content.1.Text=" + text,
                 "--set", "Content.1.SecondaryText=", "--set", "Content.1.BadgeText=",
@@ -2201,7 +2201,7 @@ static class RepoTools
                 "--live-tile-template", "Adaptive",
                 "--wallpaper", wallpaper,
                 "--asset", "MediumTile=1", "--asset", "WideTile=1", "--asset", "LargeTile=1",
-                "--set", "Content.Enabled=1", "--set", "Content.Count=1", "--set", "Content.CycleEnabled=0",
+                "--set", "Content.Enabled=1", "--set", "Content.Count=2", "--set", "Content.CycleEnabled=0",
                 "--set", "Content.1.Background=Image", "--set", "Content.1.ImagePath=" + wallpaper,
                 "--set", "Content.1.TextSources=CustomText", "--set", "Content.1.Text=" + primary,
                 "--set", "Content.1.SecondaryText=" + secondary, "--set", "Content.1.BadgeText=" + badge,
@@ -2243,7 +2243,7 @@ static class RepoTools
 
     static void SeedDesktopStubLegacySmokeProfile(string ini)
     {
-        const string text = "; Explicit legacy renderer fixture; modern fresh defaults are tested separately.\r\n[Content]\r\n\"Enabled\" = \"0\"\r\n";
+        const string text = "; Explicit legacy renderer fixture; modern fresh defaults are tested separately.\r\n[Content]\r\n\"Enabled\" = \"0\"\r\n\"Count\" = \"2\"\r\n";
         // Create-only inside the runner's private directory. An unexpected
         // existing file must never be replaced to make a smoke test pass.
         using (FileStream file = new FileStream(ini, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
