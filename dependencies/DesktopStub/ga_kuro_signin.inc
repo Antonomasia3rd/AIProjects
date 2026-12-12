@@ -20,7 +20,7 @@ struct Job {
 struct State {
     HWND window=nullptr,heading=nullptr,emailLabel=nullptr,email=nullptr,passwordLabel=nullptr,password=nullptr,login=nullptr,
         retry=nullptr,roles=nullptr,save=nullptr,close=nullptr,status=nullptr;
-    bool closed=false,busy=false,captcha=false,captchaRetry=false,browserVisible=false,navigationReady=false,scriptReady=false;
+    bool closed=false,busy=false,captcha=false,captchaRetry=false,browserVisible=false,navigationReady=false,scriptReady=false,comInitialized=false;
     int compactHeight=aip::kuro::signin::CompactHeight;UINT64 challengeNavigation=0;
     unsigned long long sequence=0,browserGeneration=0;ULONGLONG browserLoadDeadline=0;
     std::wstring profile,tileId,fingerprint,deviceId,nonce,browserData;
@@ -292,7 +292,7 @@ static LRESULT CALLBACK WindowProc(HWND window,UINT message,WPARAM wParam,LPARAM
             Status(state,L"Signed in. Select your character/server, then choose Save selected account. The password has been discarded.");return 0;
         }
         if(message==WM_CLOSE){DestroyWindow(window);return 0;}
-        if(message==WM_NCDESTROY){Cancel(state);state->closed=true;windows.erase(found);}
+        if(message==WM_NCDESTROY){const bool uninitCom=state->comInitialized;state->comInitialized=false;Cancel(state);state->closed=true;windows.erase(found);if(uninitCom)CoUninitialize();}
     }catch(...){try{const auto found=windows.find(window);if(found!=windows.end()){
         Cancel(found->second);Busy(found->second,false);SetWindowTextW(found->second->status,L"Sign-in could not complete. No account was saved; retry when ready.");
     }}catch(...){}return 0;}
@@ -305,8 +305,9 @@ static bool OpenKuroSignInForTile(HWND owner,const std::wstring& tileId){
     aip::content::TileInstanceConfiguration cfg;std::wstring error;if(!ReadCurrentTileInstances(cfg,error))return false;
     const auto found=std::find_if(cfg.tiles.begin(),cfg.tiles.end(),[&](const auto& tile){return tile.id==tileId;});
     if(found==cfg.tiles.end()||found->type!=aip::content::TileInstanceType::Wuwa)return false;
-    static thread_local struct Apartment{HRESULT result=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);~Apartment(){if(SUCCEEDED(result))CoUninitialize();}} apartment;
-    if(FAILED(apartment.result))return false;
+    const HRESULT comResult=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+    if(FAILED(comResult)&&comResult!=RPC_E_CHANGED_MODE)return false;
+    struct ComInitGuard{bool active=false;~ComInitGuard(){if(active)CoUninitialize();}} comGuard{SUCCEEDED(comResult)};
     WNDCLASSW cls{};cls.hInstance=GetModuleHandleW(nullptr);cls.lpfnWndProc=WindowProc;cls.lpszClassName=L"DesktopStubKuroSignIn";
     cls.hCursor=LoadCursorW(nullptr,IDC_ARROW);cls.hbrBackground=reinterpret_cast<HBRUSH>(COLOR_WINDOW+1);
     if(!RegisterClassW(&cls)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return false;
@@ -323,7 +324,7 @@ static bool OpenKuroSignInForTile(HWND owner,const std::wstring& tileId){
     const auto title=found->name+L" — Wuthering Waves sign-in";
     state->window=CreateWindowExW(WS_EX_APPWINDOW|WS_EX_CONTROLPARENT,cls.lpszClassName,UiLiteralText(title,true).c_str(),WS_OVERLAPPEDWINDOW,
         (work.left+work.right-width)/2,(work.top+work.bottom-height)/2,width,height,owner,nullptr,cls.hInstance,nullptr);
-    if(!state->window)return false;windows.emplace(state->window,state);
+    if(!state->window)return false;state->comInitialized=comGuard.active;comGuard.active=false;windows.emplace(state->window,state);
     struct NewWindowGuard{HWND window;bool released=false;~NewWindowGuard(){if(!released&&IsWindow(window))DestroyWindow(window);}} guard{state->window};
     const auto child=[&](const wchar_t* type,const wchar_t* caption,DWORD style,int x,int y,int w,int h,int id){
         const auto localized=UiLiteralText(caption);auto control=CreateWindowExW(std::wstring(type)==L"EDIT"?WS_EX_CLIENTEDGE:0,type,localized.c_str(),WS_CHILD|WS_VISIBLE|style,

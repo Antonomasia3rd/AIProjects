@@ -214,7 +214,8 @@ inline bool Unprotect(const Configuration& c,const Hooks& hooks,Sensitive& token
 inline bool Token(const Configuration& c,const Hooks& hooks,const Cancel& cancel,const std::string& form,Sensitive& access,Sensitive* refresh,std::wstring& error,int* expires=nullptr) {
     std::string body=form+"&client_id="+Encode(c.clientId);if(!c.clientSecret.empty())body+="&client_secret="+Encode(c.clientSecret);std::string json;
     const auto ok=Request(c,hooks,cancel,L"https://oauth2.googleapis.com/token",{},json,error,body,true);Wipe(body);if(!ok)return false;
-    Object object;const auto valid=ReadObject(json,object)&&String(object,"access_token",access.value,16384)&&SafeToken(access.value);Wipe(json);
+    Object object;struct ObjectWiper{Object& target;~ObjectWiper(){for(auto& field:target)Wipe(field.second);}} objectWiper{object};
+    const auto valid=ReadObject(json,object)&&String(object,"access_token",access.value,16384)&&SafeToken(access.value);Wipe(json);
     std::wstring type;if(!valid||!String(object,"token_type",type,64)||aip::datetime::Lower(type)!=L"bearer"){error=L"Google returned an invalid access credential.";return false;}
     if(refresh&&(!String(object,"refresh_token",refresh->value,16384,true)||(!refresh->value.empty()&&!SafeToken(refresh->value)))){error=L"Google returned an invalid refresh credential.";return false;}
     std::wstring scopes;if(!String(object,"scope",scopes,8192,true)){error=L"Google returned an invalid permission list.";return false;}
@@ -235,7 +236,7 @@ inline bool Token(const Configuration& c,const Hooks& hooks,const Cancel& cancel
     }
     if(expires){*expires=300;const auto duration=object.find("expires_in");if(duration!=object.end()&&
         (!aip::notes::detail::ParseAsciiInt(duration->second,*expires)||*expires<1||*expires>86400)){error=L"Google returned an invalid access-token lifetime.";return false;}}
-    for(auto& field:object)Wipe(field.second);return true;
+    return true;
 }
 inline bool Access(const Configuration& c,const Hooks& hooks,const Cancel& cancel,Sensitive& access,std::wstring& error,Session* session=nullptr) {
     if(!Configured(c,error,true)||Canceled(cancel))return false;
@@ -389,7 +390,9 @@ inline bool AllDayUtc(const aip::datetime::Civil& date,const std::wstring& iana,
         if(SystemTimeToTzSpecificLocalTimeEx(&zone->second,&source,&local)&&local.wYear==date.year&&local.wMonth==date.month&&local.wDay==date.day&&
             local.wHour==date.hour&&local.wMinute==date.minute&&local.wSecond==date.second)candidates.insert(candidate);
     }
-    if(candidates.size()!=1)return false;utc=*candidates.begin();return true;
+    if(!candidates.empty()){utc=*candidates.begin();return true;}
+    // Spring-forward midnight gap (e.g. 00:00 skipped to 01:00): fall back to standard-offset UTC instant.
+    utc=aip::datetime::Seconds(date)+static_cast<aip::datetime::UTC>(year.Bias+year.StandardBias)*60;return true;
 }
 } // detail
 inline bool ListCalendars(const Configuration& c,std::vector<CalendarChoice>& output,std::wstring& error,const Cancel& cancel={},const Hooks& hooks={},Session* session=nullptr) {

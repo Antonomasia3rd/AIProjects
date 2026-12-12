@@ -43,6 +43,7 @@ Before reporting an issue make sure this is not the case.
 #include <uxtheme.h>
 
 #include <cmath>
+#include <mutex>
 #include <unordered_map>
 
 EXTERN_C NTSYSAPI NTSTATUS NTAPI RtlGetVersion(PRTL_OSVERSIONINFOW lpVersionInformation);
@@ -729,6 +730,7 @@ struct TransitionAnimationData
     double startTime;
 };
 
+std::mutex g_mapsMutex;
 std::unordered_map<CTopLevelWindow3D*, AnimationData> g_windowMap{};
 std::unordered_map<CAnimatedTransitionVisual*, TransitionAnimationData> g_transitionVisualMap{};
 
@@ -797,6 +799,11 @@ D2D1::Matrix4x4F BuildMatrix(float *opacity, WindowAnimationType animationType, 
 {
     float width = static_cast<float>(rc.right) - static_cast<float>(rc.left);
     float height = static_cast<float>(rc.bottom)- static_cast<float>(rc.top);
+    if (width <= 0.f || height <= 0.f)
+    {
+        *opacity = 1.f;
+        return D2D1::Matrix4x4F();
+    }
 
     D2D1::Matrix4x4F matrixModel = D2D1::Matrix4x4F();
     D2D1::Matrix4x4F matrixCamera = D2D1::Matrix4x4F();
@@ -898,8 +905,13 @@ void UpdateTransitionVisual(CAnimatedTransitionVisual *pThis, TransitionAnimatio
         return;
     }
 
+    auto desktopManager = CDesktopManager::GetInstance();
+    if (!desktopManager)
+    {
+        return;
+    }
     auto windowRect = *pThis->GetBeginRect();
-    double animationTime = CDesktopManager::GetInstance()->GetAnimationTime();
+    double animationTime = desktopManager->GetAnimationTime();
     if (animData.startTime < 0.f)
         animData.startTime = animationTime;
     double progress = (animationTime - animData.startTime) / .166f;
@@ -920,7 +932,12 @@ void UpdateTransitionVisual(CAnimatedTransitionVisual *pThis, TransitionAnimatio
         return;
     }
 
-    auto visualProxy = pThis->GetVisual()->GetVisualProxy();
+    auto visual = pThis->GetVisual();
+    auto visualProxy = visual ? visual->GetVisualProxy() : nullptr;
+    if (!visualProxy)
+    {
+        return;
+    }
 
     if (HRESULT hr = CVisualProxy_SetEffect(visualProxy, animData.effect); FAILED(hr))
     {
@@ -933,11 +950,14 @@ void UpdateTransitionVisual(CAnimatedTransitionVisual *pThis, TransitionAnimatio
 HRESULT (*CTopLevelWindow3D_StartAnimation_orig)(CTopLevelWindow3D *pThis, WindowAnimationType);
 HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAnimationType currentAnimationType)
 {
-    auto previousRect = *pThis->GetData()->GetWindowRect();
-    auto compositor = CDesktopManager::GetInstance()->GetCompositor();
+    auto data = pThis ? pThis->GetData() : nullptr;
+    RECT previousRect = data ? *data->GetWindowRect() : RECT{};
+    auto desktopManager = CDesktopManager::GetInstance();
+    auto compositor = desktopManager ? desktopManager->GetCompositor() : nullptr;
 
     HRESULT hr = CTopLevelWindow3D_StartAnimation_orig(pThis, currentAnimationType);
 
+    std::lock_guard<std::mutex> lock(g_mapsMutex);
     auto& animData = g_windowMap[pThis];
 
     // Windows 10 2004-22H2 doesn't check if the effect group is null so we have to do some bullshit
@@ -1011,11 +1031,9 @@ HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAn
 HRESULT (*CTopLevelWindow3D_Destructor_orig)(CTopLevelWindow3D *);
 HRESULT CTopLevelWindow3D_Destructor_hook(CTopLevelWindow3D *pThis)
 {
-	auto it = g_windowMap.find(pThis);
-
-	if (it != g_windowMap.end())
 	{
-		g_windowMap.erase(it);
+		std::lock_guard<std::mutex> lock(g_mapsMutex);
+		g_windowMap.erase(pThis);
 	}
     
     return CTopLevelWindow3D_Destructor_orig(pThis);
@@ -1024,23 +1042,26 @@ HRESULT CTopLevelWindow3D_Destructor_hook(CTopLevelWindow3D *pThis)
 HRESULT (*CTopLevelWindow3D_UpdateAnimatedResources_orig)(CTopLevelWindow3D *);
 HRESULT CTopLevelWindow3D_UpdateAnimatedResources_hook(CTopLevelWindow3D *pThis)
 {
-    auto it = g_windowMap.find(pThis);
-    if (it == g_windowMap.end() || !it->second.matrix || !it->second.effect)
+    AnimationData animData{};
     {
-        return CTopLevelWindow3D_UpdateAnimatedResources_orig(pThis);
+        std::lock_guard<std::mutex> lock(g_mapsMutex);
+        auto it = g_windowMap.find(pThis);
+        if (it == g_windowMap.end() || !it->second.matrix || !it->second.effect)
+        {
+            return CTopLevelWindow3D_UpdateAnimatedResources_orig(pThis);
+        }
+        animData = it->second;
     }
     
     auto data = pThis->GetData();
-    if (!data)
+    auto timeline = pThis->GetAnimationTimeline();
+    if (!data || !timeline)
     {
         return CTopLevelWindow3D_UpdateAnimatedResources_orig(pThis);
     }
 
-    auto& animData = it->second; 
-
     auto windowRect = animData.currentAnimationType == WindowAnimationType::AnimationMinimize ?  animData.previousRect : *data->GetWindowRect();
     auto minimizeRect = *pThis->GetMinimizeRect();
-    auto timeline = pThis->GetAnimationTimeline();
     float timelineProgress = static_cast<float>(std::max(0.0, std::min(1.0, timeline->GetCurrentValue())));
     float opacity = 0.f;
 
@@ -1070,7 +1091,8 @@ HRESULT CTopLevelWindow3D_CreateTimelineForTransform_hook(CTopLevelWindow3D *pTh
 HRESULT (*CAnimatedTransitionVisual_OnStoryboardBegin_orig)(CAnimatedTransitionVisual *, UINT);
 HRESULT CAnimatedTransitionVisual_OnStoryboardBegin_hook(CAnimatedTransitionVisual *pThis, UINT uStoryboard)
 {
-    auto compositor = CDesktopManager::GetInstance()->GetCompositor();
+    auto desktopManager = CDesktopManager::GetInstance();
+    auto compositor = desktopManager ? desktopManager->GetCompositor() : nullptr;
 
     HRESULT hr = CAnimatedTransitionVisual_OnStoryboardBegin_orig(pThis, uStoryboard);
 
@@ -1079,6 +1101,7 @@ HRESULT CAnimatedTransitionVisual_OnStoryboardBegin_hook(CAnimatedTransitionVisu
         return hr;
     }
 
+    std::lock_guard<std::mutex> lock(g_mapsMutex);
     auto& animData = g_transitionVisualMap[pThis];
 
     if (compositor && (!animData.matrix || !animData.effect))
@@ -1104,11 +1127,13 @@ HRESULT CAnimatedTransitionVisual_OnStoryboardBegin_hook(CAnimatedTransitionVisu
 HRESULT (*CAnimatedTransitionVisual_UpdateGeometry2DAndOpacity_orig)(CAnimatedTransitionVisual *);
 HRESULT CAnimatedTransitionVisual_UpdateGeometry2DAndOpacity_hook(CAnimatedTransitionVisual *pThis)
 {
-    auto it = g_transitionVisualMap.find(pThis);
-
-    if (it != g_transitionVisualMap.end())
     {
-        UpdateTransitionVisual(pThis, it->second);
+        std::lock_guard<std::mutex> lock(g_mapsMutex);
+        auto it = g_transitionVisualMap.find(pThis);
+        if (it != g_transitionVisualMap.end())
+        {
+            UpdateTransitionVisual(pThis, it->second);
+        }
     }
 
     return CAnimatedTransitionVisual_UpdateGeometry2DAndOpacity_orig(pThis);
@@ -1117,9 +1142,17 @@ HRESULT CAnimatedTransitionVisual_UpdateGeometry2DAndOpacity_hook(CAnimatedTrans
 HRESULT (*CAnimatedTransitionVisual_Scale2D_orig)(CAnimatedTransitionVisual *, const void *);
 HRESULT CAnimatedTransitionVisual_Scale2D_hook(CAnimatedTransitionVisual *pThis, const void *pTransform)
 {
-    if (g_transitionVisualMap.find(pThis) != g_transitionVisualMap.end())
+    bool tracked = false;
     {
-        CVisual_SetDirtyFlags(pThis->GetVisual(), 0x1000);
+        std::lock_guard<std::mutex> lock(g_mapsMutex);
+        tracked = g_transitionVisualMap.find(pThis) != g_transitionVisualMap.end();
+    }
+    if (tracked)
+    {
+        if (auto visual = pThis->GetVisual())
+        {
+            CVisual_SetDirtyFlags(visual, 0x1000);
+        }
         return S_OK;
     }
 
@@ -1129,7 +1162,12 @@ HRESULT CAnimatedTransitionVisual_Scale2D_hook(CAnimatedTransitionVisual *pThis,
 HRESULT (*CAnimatedTransitionVisual_Opacity_orig)(CAnimatedTransitionVisual *, const TA_TRANSFORM_OPACITY *);
 HRESULT CAnimatedTransitionVisual_Opacity_hook(CAnimatedTransitionVisual *pThis, const TA_TRANSFORM_OPACITY *pTransform)
 {
-    if (g_transitionVisualMap.find(pThis) != g_transitionVisualMap.end())
+    bool tracked = false;
+    {
+        std::lock_guard<std::mutex> lock(g_mapsMutex);
+        tracked = g_transitionVisualMap.find(pThis) != g_transitionVisualMap.end();
+    }
+    if (tracked && pTransform)
     {
         TA_TRANSFORM_OPACITY transform = *pTransform;
         transform.rOpacity = 1.0f;
@@ -1142,11 +1180,9 @@ HRESULT CAnimatedTransitionVisual_Opacity_hook(CAnimatedTransitionVisual *pThis,
 HRESULT (*CAnimatedTransitionVisual_Destructor_orig)(CAnimatedTransitionVisual *);
 HRESULT CAnimatedTransitionVisual_Destructor_hook(CAnimatedTransitionVisual *pThis)
 {
-    auto it = g_transitionVisualMap.find(pThis);
-
-    if (it != g_transitionVisualMap.end())
     {
-        g_transitionVisualMap.erase(it);
+        std::lock_guard<std::mutex> lock(g_mapsMutex);
+        g_transitionVisualMap.erase(pThis);
     }
 
     return CAnimatedTransitionVisual_Destructor_orig(pThis);
@@ -1323,6 +1359,7 @@ void Wh_ModSettingsChanged(void)
 void Wh_ModUninit() 
 {
     Wh_Log(L"Uninit");
+    std::lock_guard<std::mutex> lock(g_mapsMutex);
     for (auto& [window3d, animData] : g_windowMap) 
     {
         if (animData.emptyEffect)
@@ -1330,4 +1367,6 @@ void Wh_ModUninit()
             CVisualProxy_SetEffect(window3d->GetVisualProxy(), animData.emptyEffect);
         }
     }
+    g_windowMap.clear();
+    g_transitionVisualMap.clear();
 }

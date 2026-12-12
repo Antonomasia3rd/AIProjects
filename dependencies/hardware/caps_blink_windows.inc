@@ -232,7 +232,10 @@ public:
             static std::atomic<unsigned long> sequence{0};
             mappingName_ = L"capsblinkKBD_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(++sequence);
             if (!DefineDosDeviceW(DDD_RAW_TARGET_PATH | DDD_NO_BROADCAST_SYSTEM, mappingName_.c_str(), target_.c_str())) {
-                Close();
+                const DWORD lastError = GetLastError();
+                std::wstring ignored;
+                Close(ignored);
+                SetLastError(lastError);
                 return windows_detail::Fail(error, L"Define keyboard device mapping");
             }
             mapping_ = true;
@@ -242,7 +245,10 @@ public:
         handle->value = CreateFileW(openPath.c_str(), GENERIC_WRITE, 0, nullptr,
             OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
         if (handle->value == INVALID_HANDLE_VALUE) {
-            Close();
+            const DWORD lastError = GetLastError();
+            std::wstring ignored;
+            Close(ignored);
+            SetLastError(lastError);
             return windows_detail::Fail(error, L"Open keyboard class device");
         }
         device_ = std::move(handle);

@@ -43,21 +43,27 @@ function runProcess(
       stdio: ["ignore", "pipe", "pipe"]
     });
 
+    const maxOutputBytes = 1_048_576;
     let stdout = "";
     let stderr = "";
     let settled = false;
 
     const timer = setTimeout(() => {
       if (settled) return;
+      settled = true;
       child.kill();
       reject(new Error(`${file} timed out after ${timeoutMs} ms`));
     }, timeoutMs);
 
     child.stdout.on("data", (chunk) => {
-      stdout += String(chunk);
+      if (stdout.length < maxOutputBytes) {
+        stdout += String(chunk).slice(0, maxOutputBytes - stdout.length);
+      }
     });
     child.stderr.on("data", (chunk) => {
-      stderr += String(chunk);
+      if (stderr.length < maxOutputBytes) {
+        stderr += String(chunk).slice(0, maxOutputBytes - stderr.length);
+      }
     });
 
     child.on("error", (error) => {
