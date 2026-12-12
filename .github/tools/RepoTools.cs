@@ -2271,7 +2271,7 @@ static class RepoTools
         AssertDesktopStubFactorySetting(text, "Tile.desktop", "Name", "Desktop");
         AssertDesktopStubFactorySetting(text, "Tile.desktop", "Primary", "1");
         AssertDesktopStubFactorySetting(text, "Tile.desktop", "Content.Background", "Wallpaper");
-        AssertDesktopStubFactorySetting(text, "Tile.desktop", "Delivery.Mode", "LiveTile");
+        AssertDesktopStubFactorySetting(text, "Tile.desktop", "Delivery.Mode", "Registration");
         AssertDesktopStubFactorySetting(text, "Tile.desktop", "Branding", "NameAndLogo");
         AssertDesktopStubFactorySetting(text, "Settings", "RunAtStartup", "0");
         AssertDesktopStubFactorySetting(text, "Settings", "RunAtStartupPackaged", "0");
