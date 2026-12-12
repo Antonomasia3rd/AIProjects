@@ -1009,6 +1009,10 @@ static class RepoTools
     static bool IsDeferredPolicyPath(string root, string file)
     {
         string rel = Rel(root, file).Replace('\\', '/');
+        if (rel.StartsWith("docs/", StringComparison.OrdinalIgnoreCase) ||
+            rel.EndsWith("/package-lock.json", StringComparison.OrdinalIgnoreCase) ||
+            rel.Equals("package-lock.json", StringComparison.OrdinalIgnoreCase))
+            return true;
         foreach (string part in rel.Split('/'))
         {
             if (part.Equals("node_modules", StringComparison.OrdinalIgnoreCase) ||

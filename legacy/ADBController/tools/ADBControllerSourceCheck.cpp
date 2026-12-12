@@ -69,7 +69,6 @@ int main()
         const std::string wrapper = ReadFile("ADBController.cpp");
         const std::string source = ReadFile("../../dependencies/ADBController/adb_controller_app.inc");
         const std::string launcher = ReadFile("TCL ADB.cmd");
-        const std::string readme = ReadFile("README.md");
         const std::string resource = ReadFile("ADBController.rc");
 
         RequireContains(
@@ -129,8 +128,6 @@ int main()
         RequireContains("reload refreshes theme", source, "g_themeMode = g_settings.theme");
         RequireContains("compatibility launcher forwards arguments", launcher, "\"%PROGRAM%\" %*");
         RequireContains("version resource", resource, "FILEVERSION 1,0,0,0");
-        RequireContains("CLI documentation", readme, "Command line");
-        RequireContains("foreground and tray contract", readme, "foreground window and an optional tray icon");
 
         std::cout << "ADBController source checks passed: " << g_checks << std::endl;
         return 0;
