@@ -174,9 +174,9 @@ static bool PrepareTileRegistrationPackage(const aip::tile_registration::Target&
             if(size>0&&size<=65536){
                 std::vector<BYTE> buffer(size);
                 if(GetTokenInformation(token,TokenOwner,buffer.data(),size,&size)){
-                    auto* owner=reinterpret_cast<TOKEN_OWNER*>(buffer.data());
+                    auto* tokenOwner = reinterpret_cast<TOKEN_OWNER*>(buffer.data());
                     LPWSTR ownerText=nullptr;
-                    if(owner&&owner->Owner&&ConvertSidToStringSidW(owner->Owner,&ownerText)!=FALSE){
+                    if(tokenOwner && tokenOwner->Owner&&ConvertSidToStringSidW(owner->Owner,&ownerText)!=FALSE){
                         tokenOwnerSid=L"SID:"+std::wstring(ownerText);
                         LocalFree(ownerText);
                     }
