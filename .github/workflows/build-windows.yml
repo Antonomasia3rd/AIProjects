@@ -117,6 +117,7 @@ jobs:
   build-windows:
     name: Build Windows binaries
     needs: [detect-projects, test-portable-layout]
+    if: needs.detect-projects.outputs.project_list != ''
     runs-on: windows-2022
     env:
       # GitHub-hosted windows-2022 runners exclude C:\ and D:\ from Defender,
