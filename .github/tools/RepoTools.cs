@@ -1542,11 +1542,11 @@ static class RepoTools
                         new[] { 0 },
                         30,
                         "DNSAutoUpdate safe configure-only batch");
-                    AssertFileContains(ini, "ZoneName=example.test", "DNSAutoUpdate must persist its zone");
-                    AssertFileContains(ini, "ManagedRecordName=@,app", "DNSAutoUpdate must persist its exact owner allowlist");
-                    AssertFileContains(ini, "Enabled=false", "DNSAutoUpdate smoke profile must remain inert");
-                    AssertFileContains(ini, "ShowTrayIcon=true", "DNSAutoUpdate must persist tray visibility");
-                    AssertFileContains(ini, "ShowMenuAsDropdown=false", "DNSAutoUpdate must persist tray layout");
+                    AssertFileContains(ini, "\"ZoneName\" = \"example.test\"", "DNSAutoUpdate must persist its zone");
+                    AssertFileContains(ini, "\"ManagedRecordName\" = \"@,app\"", "DNSAutoUpdate must persist its exact owner allowlist");
+                    AssertFileContains(ini, "\"Enabled\" = \"false\"", "DNSAutoUpdate smoke profile must remain inert");
+                    AssertFileContains(ini, "\"ShowTrayIcon\" = \"true\"", "DNSAutoUpdate must persist tray visibility");
+                    AssertFileContains(ini, "\"ShowMenuAsDropdown\" = \"false\"", "DNSAutoUpdate must persist tray layout");
                     AssertFileDoesNotExist(log, "DNSAutoUpdate configure-only must not create a log");
 
                     var psi = new ProcessStartInfo(exe, "")
