@@ -748,7 +748,7 @@ static class RepoTools
             RegexOptions.IgnoreCase);
         foreach (string file in Directory.EnumerateFiles(root, "*.cmd", SearchOption.AllDirectories))
         {
-            if (IsExcludedPath(root, file))
+            if (IsExcludedPath(root, file) || IsDeferredPolicyPath(root, file))
                 continue;
 
             int lineNumber = 0;
@@ -871,6 +871,7 @@ static class RepoTools
             ".cs", ".cpp", ".h", ".hpp", ".inc", ".cmd", ".bat", ".md", ".json", ".yml", ".yaml"
         };
         var warnings = new List<string>();
+        var deferredWarnings = new List<string>();
         string exe = Path.GetFullPath(Process.GetCurrentProcess().MainModule.FileName);
 
         foreach (string file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
@@ -880,6 +881,7 @@ static class RepoTools
             if (Path.GetFullPath(file).Equals(exe, StringComparison.OrdinalIgnoreCase))
                 continue;
 
+            bool isDeferredPath = IsDeferredPolicyPath(root, file);
             int lineNo = 0;
             foreach (string line in File.ReadLines(file))
             {
@@ -889,14 +891,50 @@ static class RepoTools
                     if (rule.Item2.IsMatch(line))
                     {
                         string relPath = Rel(root, file);
-                        if (!IsSuppressedPolicyWarning(relPath, rule.Item1, line))
-                            warnings.Add(relPath + ":" + lineNo + " [" + rule.Item1 + "] " + line.Trim());
+                        string entry = relPath + ":" + lineNo + " [" + rule.Item1 + "] " + line.Trim();
+                        if (isDeferredPath)
+                            deferredWarnings.Add("[Deferred] " + entry);
+                        else if (IsSuppressedPolicyWarning(relPath, rule.Item1, line))
+                            deferredWarnings.Add("[Suppressed] " + entry);
+                        else
+                            warnings.Add(entry);
                     }
                 }
             }
         }
 
         warnings.AddRange(TrackedGeneratedFileWarnings(root));
+
+        string detailsPath = Path.Combine(root, ".github", "build", "policy-warnings-details.log");
+        if (warnings.Count > 0 || deferredWarnings.Count > 0)
+        {
+            string detailsDir = Path.GetDirectoryName(detailsPath);
+            if (!String.IsNullOrEmpty(detailsDir))
+                Directory.CreateDirectory(detailsDir);
+            var reportLines = new List<string>();
+            if (warnings.Count > 0)
+            {
+                reportLines.Add("# Actionable policy warnings (" + warnings.Count + ")");
+                reportLines.AddRange(warnings);
+                reportLines.Add("");
+            }
+            if (deferredWarnings.Count > 0)
+            {
+                reportLines.Add("# Deferred third-party / analysis / suppressed warnings (" + deferredWarnings.Count + ")");
+                reportLines.AddRange(deferredWarnings);
+            }
+            File.WriteAllLines(detailsPath, reportLines.ToArray(), new UTF8Encoding(false));
+        }
+        else if (File.Exists(detailsPath))
+        {
+            File.Delete(detailsPath);
+        }
+
+        if (deferredWarnings.Count > 0)
+        {
+            Console.WriteLine("Policy warning scan logged " + deferredWarnings.Count +
+                " third-party/analysis/suppressed item(s) to " + Rel(root, detailsPath) + ".");
+        }
 
         if (warnings.Count == 0)
         {
@@ -958,10 +996,24 @@ static class RepoTools
         foreach (string part in rel.Split('/'))
         {
             if (part.Equals(".git", StringComparison.OrdinalIgnoreCase) ||
+                part.Equals(".tmp.driveupload", StringComparison.OrdinalIgnoreCase) ||
                 part.Equals("build", StringComparison.OrdinalIgnoreCase) ||
                 part.Equals("bin", StringComparison.OrdinalIgnoreCase) ||
                 part.Equals("obj", StringComparison.OrdinalIgnoreCase) ||
                 part.Equals("references", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    static bool IsDeferredPolicyPath(string root, string file)
+    {
+        string rel = Rel(root, file).Replace('\\', '/');
+        foreach (string part in rel.Split('/'))
+        {
+            if (part.Equals("node_modules", StringComparison.OrdinalIgnoreCase) ||
+                part.Equals("third_party", StringComparison.OrdinalIgnoreCase) ||
+                part.Equals("analysis", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
         return false;
@@ -1069,8 +1121,8 @@ static class RepoTools
             {
                 sharedChange = changed.Any(p => p.StartsWith(".github/", StringComparison.OrdinalIgnoreCase) ||
                     p.StartsWith("dependencies/", StringComparison.OrdinalIgnoreCase) ||
-                    p == ".gitattributes" ||
-                    p == "README.md");
+                    p.StartsWith("tools/", StringComparison.OrdinalIgnoreCase) ||
+                    p == ".gitattributes");
                 if (sharedChange)
                 {
                     Console.WriteLine("Shared workflow/repository files changed; using a full build.");
@@ -1090,11 +1142,9 @@ static class RepoTools
                     return changed.Any(c => c.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
                 }).ToList();
 
-                if (selected.Count == 0)
+                if (selected.Count == 0 && releaseSelected.Count == 0)
                 {
-                    Console.WriteLine("No project-specific changes detected; using a full build to keep CI meaningful.");
-                    forceAll = true;
-                    selected = projects.ToList();
+                    Console.WriteLine("No buildable project changes detected; skipping Windows binary build.");
                 }
             }
         }
@@ -1139,7 +1189,7 @@ static class RepoTools
 
         string projectList = String.Join(", ", selected.Select(p => p.label));
         string releaseProjectList = String.Join(", ", releaseSelected.Select(p => p.label));
-        string releaseBase = selected.Count == 1 && !forceAll ? selected[0].key : "All";
+        string releaseBase = selected.Count == 0 ? "None" : (selected.Count == 1 && !forceAll ? selected[0].key : "All");
         outputs.Add("build_all=" + forceAll.ToString().ToLowerInvariant());
         outputs.Add("skip_args=" + String.Join(" ", skip));
         outputs.Add("project_list=" + projectList);
@@ -1147,13 +1197,16 @@ static class RepoTools
         outputs.Add("release_base=" + releaseBase);
         AppendOutput(outputs);
 
+        string buildMode = forceAll
+            ? "full"
+            : (selected.Count == 0 ? "skipped (no buildable projects changed)" : "selected/changed projects only");
         var summary = new List<string>
         {
             "## Project selection",
             "",
-            "Build mode: **" + (forceAll ? "full" : "selected/changed projects only") + "**",
+            "Build mode: **" + buildMode + "**",
             "",
-            "Projects: " + projectList,
+            "Projects: " + (selected.Count == 0 ? "none" : projectList),
             "",
             "Release families: " + (releaseSelected.Count == 0 ? "none" : String.Join(", ", releaseSelected.Select(p => "`" + p.key + "-vN`")))
         };
@@ -1164,7 +1217,7 @@ static class RepoTools
             summary.AddRange(changed.Select(f => "- `" + f + "`"));
         }
         AppendSummary(summary);
-        Console.WriteLine("Selected projects: " + projectList);
+        Console.WriteLine("Selected projects: " + (selected.Count == 0 ? "none" : projectList));
         return 0;
     }
 

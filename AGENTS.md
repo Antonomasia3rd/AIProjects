@@ -47,12 +47,12 @@ anything else. 27.0.0.1-27.0.0.8 were used before this rule was written down,
 so the next version is 28.0.0.0. `BuildDesktopStub.cmd` refuses any other
 custom version.
 
-# Fast file search (Everything)
+# File search
 
-Everything Search servers run locally on this PC and can be used by all
-sessions to find files across indexed drives much faster than recursive
-directory scans:
+Inside this repository, prefer indexed Git or fast text search tools (`git ls-files`,
+`git grep`, `rg`) over recursive directory scans.
 
-- HTTP server: `http://localhost:8080` (for example,
-  `http://localhost:8080/?search=<query>&json=1&path_column=1&date_modified_column=1&count=50`).
-- ETP/FTP server: `localhost:21`.
+When searching outside the repository (such as Desktop, `%TEMP%`, mounted Windows
+images, system files, or outputs from other sessions), check `AGENTS.local.md` in
+the repository root if present for machine-local indexed search endpoints and
+host-specific instructions. `AGENTS.local.md` is gitignored and optional.
