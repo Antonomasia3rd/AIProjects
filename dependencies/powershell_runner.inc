@@ -133,8 +133,8 @@ inline std::wstring ResolveConfiguredPowerShellExe(const std::wstring& configure
         return fallback;
     }
     size_t slash = configured.find_last_of(L"\\/");
-    std::wstring exeName = ToLowerAscii(slash == std::wstring::npos ? configured : configured.substr(slash + 1));
-    if (exeName != L"powershell.exe" && exeName != L"pwsh.exe")
+    std::wstring exeName = slash == std::wstring::npos ? configured : configured.substr(slash + 1);
+    if (!EqualsI(exeName, L"powershell.exe") && !EqualsI(exeName, L"pwsh.exe"))
     {
         usedInvalidOverride = true;
         return fallback;
