@@ -2163,8 +2163,8 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
             trimmed.StartsWith("RegNotifyChangeKeyValue", StringComparison.OrdinalIgnoreCase) ||
             trimmed.StartsWith("Registry watcher terminated", StringComparison.OrdinalIgnoreCase) ||
             trimmed.StartsWith("HKEY_USERS watcher error", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.StartsWith("Attach error ", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.StartsWith("Root watch error ", StringComparison.OrdinalIgnoreCase);
+            trimmed.StartsWith("Attach error", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("Root watch error", StringComparison.OrdinalIgnoreCase);
     }
 }
 
