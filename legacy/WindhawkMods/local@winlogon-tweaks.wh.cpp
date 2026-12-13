@@ -1,0 +1,2471 @@
+// ==WindhawkMod==
+// @id              winlogon-tweaks
+// @name            Winlogon Tweaks
+// @description     Native Winlogon power & lockscreen hotkeys: Screen Off Without Sleep (umpo ALPC or native ScreenOff, with PowerToys Awake override & lid-close support), Genuine Soft Lockscreen, and Native Slide to Shutdown—symbol-free offline PE resolution on Win 10–11, Windhawk 1.7+ compatible.
+// @version         0.1.0
+// @author          Antonomasia3rd
+// @include         winlogon.exe
+// @include         svchost.exe
+// @architecture    x86-64
+// @compilerOptions -luser32 -lwtsapi32 -lpowrprof -ladvapi32 -lgdi32 -std=c++17
+// ==/WindhawkMod==
+
+// ==WindhawkModReadme==
+/*
+# Winlogon Tweaks
+
+Consolidates native `winlogon.exe` power, display, and lockscreen hotkeys into
+a single Windhawk 1.7+ / 2.0-compatible mod—no `explorer.exe` injection, no
+Registry/power-plan writes, and **symbol-free offline PE structural resolution**
+(with PDB fallback only if a future Windows build cannot be structurally
+confirmed).
+
+## Included Features (all independently toggleable)
+
+1. **Screen Off (default `Win+*` on Numpad, plus optional lid-close trigger)**:
+   - **Native Idle Without Sleep (`nativeIdleNoSleep`, default)**: Sends
+     `UMPO_MSG` (`Type = 4` -> `ntoskrnl!PopSetNewPolicyValue`) over `umpo.dll`'s
+     live `\PowerPort` ALPC channel to temporarily set `VIDEOIDLE` (configurable
+     seconds, default `1s`) purely in kernel RAM—landing on
+     `MonitorRequestReasonIdleTimeout` (`intent = 2`, keeping audio, downloads,
+     and mobile hotspot alive on Modern Standby S0ix).
+   - **PowerToys Awake / `ES_DISPLAY_REQUIRED` Override**: Temporarily sets
+     `GUID_ALLOW_DISPLAY_REQUIRED = 0` in kernel RAM over the same ALPC channel
+     (`umpo!UmpoNotificationHandler` -> `UmpoApplyAllPowerRequestOverride` ->
+     `ALPC Type = 8`), suppressing active display-required holds until the screen
+     wakes, then seamlessly restoring them without killing or restarting apps.
+   - **Native Instant Screen Off (`nativeScreenOff`)**: Calls
+     `ntdll!NtPowerInformation(ScreenOff = 73)` directly for instant hardware
+     screen-off (enters Modern Standby Sleep on S0ix, or plain monitor-off on
+     S3 systems).
+2. **Genuine Soft Lockscreen (default `Win+Delete`)**:
+   - Directly invokes `winlogon!WlStateMachineSetSignal(<Wl_DisplayOff>)` with a
+     one-shot `WlLockGetDelayLockInterval`/`WlLockGetDelayLockSettings` hook so
+     Windows enters its genuine Modern Standby soft lockscreen (`LogonUI.exe` /
+     `LockApp.exe` `*NoPassword`) without turning off the display or modifying
+     the Registry—working with Windows Hello, `"Require sign-in: Never/Every
+     time"`, and non-Modern-Standby PCs.
+3. **Native Slide to Shutdown (default `Win+/` on Numpad)**:
+   - Directly invokes `winlogon!WlAccessibilityOnWin32KMessage(&xGlobalContext,
+     -7)`—the exact native `winlogon.exe` code path triggered by long-pressing a
+     GPIO power button or pressing `Win+F16` (`Winsrv_AccessNotify` ->
+     `WlAccessibilityStartShortcutTool` -> `WlAccessibilityOnSlideToShutDown`).
+
+## Windhawk prerequisite
+
+Make sure Windhawk is allowed to inject into **`winlogon.exe`** and (when using
+**Native Idle Without Sleep**) **`svchost.exe`** (in Windhawk: **Settings ->
+Advanced settings -> More advanced settings -> Process inclusion list**). Every
+non-Power `svchost.exe` instance exits immediately with `return FALSE`.
+
+If you enable **Turn off display on lid close**, set Windows' native lid-close
+action to **Do nothing** (`0`) so Windows does not enter sleep first:
+```cmd
+powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0
+powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0
+powercfg /setactive SCHEME_CURRENT
+```
+*/
+// ==/WindhawkModReadme==
+
+// ==WindhawkModSettings==
+/*
+- screenOffHotkey: Win+*
+  $name: Screen Off hotkey
+  $description: >-
+    Global shortcut to turn off the display (e.g. Win+* for Numpad multiply,
+    Win+Alt+L, Shift+Win+O). Leave empty to disable.
+- screenOffMethod: nativeIdleNoSleep
+  $name: Screen Off method
+  $description: >-
+    Choose how Screen Off powers down the display. "Native Idle Without Sleep"
+    uses umpo.dll in-memory VIDEOIDLE so Modern Standby keeps audio/downloads
+    alive; "Native Instant Screen Off" calls NtPowerInformation(ScreenOff)
+    directly.
+  $options:
+  - nativeIdleNoSleep: Native Idle Without Sleep (umpo ALPC, no Sleep)
+  - nativeScreenOff: Native Instant Screen Off (NtPowerInformation ScreenOff)
+- screenOffIdleSeconds: 1
+  $name: Temporary VIDEOIDLE timeout (seconds)
+  $description: >-
+    In-memory VIDEOIDLE value (1 to 60 seconds) used when "Native Idle Without
+    Sleep" is selected. Restored automatically as soon as the panel turns off.
+- overrideDisplayRequests: true
+  $name: Override display keep-awake requests (e.g. PowerToys Awake)
+  $description: >-
+    Temporarily suppress active ES_DISPLAY_REQUIRED holds in kernel RAM via
+    GUID_ALLOW_DISPLAY_REQUIRED=0 during "Native Idle Without Sleep", then
+    restore them automatically when the display wakes.
+- lockOnScreenOff: false
+  $name: Lock workstation after display turns off
+  $description: >-
+    Silently lock the workstation in the dark once the display powers off
+    (requiring PIN/Windows Hello on wake).
+- handleLidClose: false
+  $name: Turn off display on lid close
+  $description: >-
+    Trigger Screen Off using the selected method when the laptop lid closes.
+    Requires Windows' native lid-close action to be set to "Do nothing".
+- instantBlackout: false
+  $name: Instant blackout overlay (optional)
+  $description: >-
+    Show a temporary pitch-black topmost overlay during the idle handoff in
+    "Native Idle Without Sleep" mode until the panel hardware powers off.
+- softLockHotkey: Win+Delete
+  $name: Soft Lockscreen hotkey
+  $description: >-
+    Global shortcut to trigger Windows' genuine Modern Standby soft lockscreen
+    without turning off the display (e.g. Win+Delete, Shift+Win+L, Alt+Win+L). Leave empty
+    to disable.
+- softLockSignInAfterSeconds: "300"
+  $name: Soft-lock duration before real lock
+  $description: >-
+    How long Windows keeps the soft lockscreen dismissible without signing in
+    before escalating to a real lock.
+  $options:
+  - "60": 1 minute
+  - "180": 3 minutes
+  - "300": 5 minutes
+  - "900": 15 minutes
+  - "indefinite": Indefinite (never escalate to real lock)
+- slideToShutdownHotkey: Win+/
+  $name: Slide to Shutdown hotkey
+  $description: >-
+    Global shortcut to trigger Winlogon's native Slide to Shutdown UI (e.g.
+    Win+/ for Numpad divide, Win+OEM/ for main slash). Leave empty to disable.
+- enableLogging: false
+  $name: Verbose logging
+  $description: Log state transitions and diagnostics to Windhawk's mod log.
+*/
+// ==/WindhawkModSettings==
+
+#include <windows.h>
+#include <powrprof.h>
+#include <sddl.h>
+#include <wtsapi32.h>
+
+#include <atomic>
+#include <cstdarg>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <cwctype>
+#include <string>
+#include <vector>
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// Power GUIDs (local constants; no extra UUID lib required)
+// ---------------------------------------------------------------------------
+
+// {7516b95f-f776-4464-8c53-06167f40cc99} — GUID_VIDEO_SUBGROUP
+constexpr GUID kGuidVideoSubgroup = {
+    0x7516b95f, 0xf776, 0x4464,
+    {0x8c, 0x53, 0x06, 0x16, 0x7f, 0x40, 0xcc, 0x99}};
+
+// {3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e} — GUID_VIDEO_POWERDOWN_TIMEOUT
+constexpr GUID kGuidVideoPowerdownTimeout = {
+    0x3c0bc021, 0xc8a8, 0x4e07,
+    {0xa9, 0x73, 0x6b, 0x14, 0xcb, 0xcb, 0x2b, 0x7e}};
+
+// {238c9fa8-0aad-41ed-83f4-97be242c8f20} — GUID_SLEEP_SUBGROUP
+constexpr GUID kGuidSleepSubgroup = {
+    0x238c9fa8, 0x0aad, 0x41ed,
+    {0x83, 0xf4, 0x97, 0xbe, 0x24, 0x2c, 0x8f, 0x20}};
+
+// {a9ceb8da-cd46-44fb-a98b-02af69de4623} — GUID_ALLOW_DISPLAY_REQUIRED
+constexpr GUID kGuidAllowDisplayRequired = {
+    0xa9ceb8da, 0xcd46, 0x44fb,
+    {0xa9, 0x8b, 0x02, 0xaf, 0x69, 0xde, 0x46, 0x23}};
+
+// {6fe69556-704a-47a0-8f24-c28d936fda47} — GUID_CONSOLE_DISPLAY_STATE
+constexpr GUID kGuidConsoleDisplayState = {
+    0x6fe69556, 0x704a, 0x47a0,
+    {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}};
+
+// {ba3e0f4d-b817-4094-a2d1-d56379e6a0f3} — GUID_LIDSWITCH_STATE_CHANGE
+constexpr GUID kGuidLidSwitchStateChange = {
+    0xba3e0f4d, 0xb817, 0x4094,
+    {0xa2, 0xd1, 0xd5, 0x63, 0x79, 0xe6, 0xa0, 0xf3}};
+
+constexpr GUID kGuidPowerModeNone = {0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0}};
+
+// ---------------------------------------------------------------------------
+// Constants, IPC & Winlogon Native Types
+// ---------------------------------------------------------------------------
+
+constexpr wchar_t kPipeName[] = L"\\\\.\\pipe\\WinlogonTweaksUmpoPipe";
+constexpr wchar_t kPipeSddl[] = L"D:(A;;GA;;;SY)";  // LocalSystem only
+
+constexpr wchar_t kControlWindowClass[] = L"WinlogonTweaks.ControlWindow";
+constexpr wchar_t kBlackoutWindowClass[] = L"WinlogonTweaks.BlackoutWindow";
+constexpr wchar_t kExternalTriggerMsgName[] =
+    L"WindhawkScreenOffNoSleep_Trigger";
+
+constexpr int kHotkeyScreenOff = 0x5701;
+constexpr int kHotkeySoftLock = 0x5702;
+constexpr int kHotkeySlideToShutdown = 0x5703;
+
+constexpr UINT kMsgReloadSettings = WM_APP + 1;
+constexpr UINT_PTR kTimerWaitKeyRelease = 1;
+constexpr UINT_PTR kTimerWatchdog = 2;
+
+constexpr DWORD kKeyReleasePollMs = 40;
+constexpr DWORD kMaxKeyReleaseWaitMs = 1000;
+constexpr DWORD kDisplayReqSettleMs = 40;
+constexpr ULONGLONG kWakeGuardMs = 1500;
+constexpr DWORD kDesktopRetryMs = 500;
+
+constexpr DWORD kFallbackDisplayOffSignal = 0x22;
+constexpr DWORD kMaxSignalTableScan = 64;
+constexpr DWORD kOverrideExpiryMs = 5000;
+constexpr DWORD kIndefiniteDelaySeconds = 2147483;
+constexpr DWORD kAccessNotifySlideToShutdown = static_cast<DWORD>(-7);
+
+constexpr ULONG kPowerInfoScreenOff = 73;  // SystemPowerInformation ScreenOff
+
+enum class Role {
+    None,
+    UmpoHost,
+    Winlogon,
+};
+
+enum class ScreenOffMethod : uint32_t {
+    NativeIdleNoSleep = 0,
+    NativeScreenOff = 1,
+};
+
+enum class PipeCmd : uint32_t {
+    Trigger = 1,
+    RestoreTimeout = 2,
+    RestoreAll = 3,
+};
+
+enum class PendingHotkeyAction {
+    None,
+    ScreenOff,
+    SoftLock,
+    SlideToShutdown,
+};
+
+struct HotkeySlot {
+    int id = 0;
+    const wchar_t* settingName = nullptr;
+    const wchar_t* label = nullptr;
+    std::wstring spec;
+    bool registered = false;
+    UINT mods = 0;
+    UINT vk = 0;
+};
+
+#pragma pack(push, 1)
+struct PipeRequest {
+    uint32_t cmd;
+    DWORD targetIdleSeconds;
+    DWORD origAcTimeout;
+    DWORD origDcTimeout;
+    DWORD origAllowDisplayAc;
+    DWORD origAllowDisplayDc;
+    uint32_t overrideDisplayReq;
+};
+
+struct PipeReply {
+    uint32_t ok;
+    LONG ntStatus;
+};
+
+// Exact x64 PORT_MESSAGE (0x28) + UMPO_POLICY_MSG (0x4A + 4 = 0x4E) layout
+// verified on Windows 10 19041, Windows 11 22621, and Windows 11 26100/26200.
+struct UmpoPolicyAlpcMessage {
+    USHORT dataLength;        // 0x00: 0x4E
+    USHORT totalLength;       // 0x02: 0x76
+    USHORT type;              // 0x04: 0
+    USHORT dataInfoOffset;    // 0x06: 0
+    ULONGLONG clientId[2];    // 0x08..0x17
+    ULONG messageId;          // 0x18
+    ULONG pad0;               // 0x1C
+    ULONGLONG clientViewSize; // 0x20
+    // Payload at +0x28:
+    ULONG msgType;            // +0x00: 4 (UMPO_MSG_POLICY_CHANGE)
+    ULONG pad1;               // +0x04: 0
+    ULONG version;            // +0x08: 1
+    GUID powerModeGuid;       // +0x0C: GUID_POWER_MODE_NONE
+    GUID settingGuid;         // +0x1C: setting GUID
+    GUID subgroupGuid;        // +0x2C: subgroup GUID
+    ULONG acDc;               // +0x3C: 0 = AC, 1 = DC
+    ULONG dataSize;           // +0x40: 4
+    ULONG data;               // +0x44: DWORD value
+    BYTE trailingPad[6];      // +0x48..0x4D (total payload = 0x4E)
+};
+#pragma pack(pop)
+
+static_assert(offsetof(UmpoPolicyAlpcMessage, msgType) == 0x28,
+              "PORT_MESSAGE header must be 0x28 bytes on x64");
+static_assert(offsetof(UmpoPolicyAlpcMessage, data) == 0x28 + 0x44,
+              "UMPO_POLICY_MSG data offset must be +0x44");
+static_assert(sizeof(UmpoPolicyAlpcMessage) == 0x28 + 0x4E,
+              "UmpoPolicyAlpcMessage total size must be 0x76");
+
+using UmpoAlpcSendPortMessage_t = LONG(NTAPI*)(void* portMessage);
+using NtPowerInformation_t = LONG(NTAPI*)(ULONG informationLevel,
+                                          PVOID inputBuffer,
+                                          ULONG inputBufferLength,
+                                          PVOID outputBuffer,
+                                          ULONG outputBufferLength);
+using WlStateMachineSetSignal_t = DWORD(WINAPI*)(DWORD signalId,
+                                                 void* signalData);
+using WlLockGetDelayLock_t = void(WINAPI*)(void* globalContext,
+                                           DWORD* outInterval);
+using WlAccessibilityOnWin32KMessage_t = BOOL(WINAPI*)(void* globalContext,
+                                                       DWORD messageCode);
+
+// ---------------------------------------------------------------------------
+// Shared Globals
+// ---------------------------------------------------------------------------
+
+Role g_role = Role::None;
+std::atomic<bool> g_verboseLogging{false};
+std::atomic<uint32_t> g_screenOffMethod{
+    static_cast<uint32_t>(ScreenOffMethod::NativeIdleNoSleep)};
+std::atomic<DWORD> g_screenOffIdleSeconds{1};
+std::atomic<bool> g_overrideDisplayRequests{true};
+std::atomic<bool> g_lockOnScreenOff{false};
+std::atomic<bool> g_handleLidClose{false};
+std::atomic<bool> g_instantBlackout{false};
+std::atomic<DWORD> g_softLockDelaySeconds{300};
+
+HANDLE g_stopEvent = nullptr;
+HANDLE g_workerThread = nullptr;
+
+// svchost (umpo.dll) state
+UmpoAlpcSendPortMessage_t g_pUmpoAlpcSendPortMessage = nullptr;
+
+// winlogon native targets
+WlStateMachineSetSignal_t g_pWlStateMachineSetSignal = nullptr;
+WlLockGetDelayLock_t g_pWlLockGetDelayLockOriginal = nullptr;
+DWORD g_displayOffSignalId = kFallbackDisplayOffSignal;
+bool g_softLockReady = false;
+
+WlAccessibilityOnWin32KMessage_t g_pWlAccessibilityOnWin32KMessage = nullptr;
+void* g_pWlGlobalContext = nullptr;
+bool g_slideToShutdownReady = false;
+
+std::atomic<DWORD> g_pendingDelayOverrideSeconds{0};
+std::atomic<ULONGLONG> g_pendingDelayOverrideExpiryTick{0};
+
+// winlogon UI / hotkey state
+std::atomic<HWND> g_controlHwnd{nullptr};
+HWND g_blackoutHwnd = nullptr;
+HPOWERNOTIFY g_displayNotify = nullptr;
+HPOWERNOTIFY g_lidNotify = nullptr;
+UINT g_externalTriggerMsg = 0;
+
+HotkeySlot g_hotkeys[3] = {
+    {kHotkeyScreenOff, L"screenOffHotkey", L"Screen Off", L"Win+*", false, 0,
+     0},
+    {kHotkeySoftLock, L"softLockHotkey", L"Soft Lockscreen", L"Win+Delete",
+     false, 0, 0},
+    {kHotkeySlideToShutdown, L"slideToShutdownHotkey", L"Slide to Shutdown",
+     L"Win+/", false, 0, 0},
+};
+
+PendingHotkeyAction g_pendingHotkeyAction = PendingHotkeyAction::None;
+int g_pendingHotkeySlotIdx = -1;
+ULONGLONG g_keyReleaseDeadline = 0;
+
+bool g_wtsRegistered = false;
+bool g_reattachDesktop = false;
+
+bool g_flowActive = false;
+bool g_displayReqOverridden = false;
+bool g_displayOn = true;
+ULONGLONG g_lastDisplayOnTick = 0;
+bool g_lidStateInitialized = false;
+bool g_lidClosed = false;
+
+// ---------------------------------------------------------------------------
+// Logging & Common Settings
+// ---------------------------------------------------------------------------
+
+void LogInfo(const wchar_t* fmt, ...) {
+    if (!g_verboseLogging.load(std::memory_order_relaxed)) {
+        return;
+    }
+    wchar_t buf[1024];
+    va_list args;
+    va_start(args, fmt);
+    _vsnwprintf(buf, ARRAYSIZE(buf) - 1, fmt, args);
+    va_end(args);
+    buf[ARRAYSIZE(buf) - 1] = L'\0';
+    Wh_Log(L"%s", buf);
+}
+
+void LogAlways(const wchar_t* fmt, ...) {
+    wchar_t buf[1024];
+    va_list args;
+    va_start(args, fmt);
+    _vsnwprintf(buf, ARRAYSIZE(buf) - 1, fmt, args);
+    va_end(args);
+    buf[ARRAYSIZE(buf) - 1] = L'\0';
+    Wh_Log(L"%s", buf);
+}
+
+void LoadCommonSettings() {
+    g_verboseLogging.store(Wh_GetIntSetting(L"enableLogging") != 0,
+                           std::memory_order_relaxed);
+    g_overrideDisplayRequests.store(
+        Wh_GetIntSetting(L"overrideDisplayRequests") != 0,
+        std::memory_order_relaxed);
+    g_lockOnScreenOff.store(Wh_GetIntSetting(L"lockOnScreenOff") != 0,
+                            std::memory_order_relaxed);
+    g_handleLidClose.store(Wh_GetIntSetting(L"handleLidClose") != 0,
+                           std::memory_order_relaxed);
+    g_instantBlackout.store(Wh_GetIntSetting(L"instantBlackout") != 0,
+                            std::memory_order_relaxed);
+
+    int idleSec = Wh_GetIntSetting(L"screenOffIdleSeconds");
+    if (idleSec < 1) {
+        idleSec = 1;
+    } else if (idleSec > 60) {
+        idleSec = 60;
+    }
+    g_screenOffIdleSeconds.store(static_cast<DWORD>(idleSec),
+                                 std::memory_order_relaxed);
+
+    PCWSTR methodStr = Wh_GetStringSetting(L"screenOffMethod");
+    ScreenOffMethod method = ScreenOffMethod::NativeIdleNoSleep;
+    if (methodStr && _wcsicmp(methodStr, L"nativeScreenOff") == 0) {
+        method = ScreenOffMethod::NativeScreenOff;
+    }
+    if (methodStr) {
+        Wh_FreeStringSetting(methodStr);
+    }
+    g_screenOffMethod.store(static_cast<uint32_t>(method),
+                            std::memory_order_relaxed);
+
+    DWORD delaySec = 300;
+    PCWSTR delayStr = Wh_GetStringSetting(L"softLockSignInAfterSeconds");
+    if (delayStr) {
+        if (_wcsicmp(delayStr, L"indefinite") == 0) {
+            delaySec = kIndefiniteDelaySeconds;
+        } else {
+            wchar_t* endPtr = nullptr;
+            unsigned long parsed = wcstoul(delayStr, &endPtr, 10);
+            if (endPtr != delayStr && parsed > 0 &&
+                parsed <= kIndefiniteDelaySeconds) {
+                delaySec = static_cast<DWORD>(parsed);
+            }
+        }
+        Wh_FreeStringSetting(delayStr);
+    }
+    g_softLockDelaySeconds.store(delaySec, std::memory_order_relaxed);
+}
+
+bool GuidEqual(const GUID& a, const GUID& b) {
+    return memcmp(&a, &b, sizeof(GUID)) == 0;
+}
+
+bool IsCurrentProcessName(const wchar_t* expectedExe) {
+    wchar_t path[MAX_PATH]{};
+    DWORD len = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
+    if (len == 0 || len >= ARRAYSIZE(path)) {
+        return false;
+    }
+    const wchar_t* base = wcsrchr(path, L'\\');
+    base = base ? (base + 1) : path;
+    return _wcsicmp(base, expectedExe) == 0;
+}
+
+// ---------------------------------------------------------------------------
+// Shared Symbol-Free Offline PE Structural Image Helpers (x64)
+// ---------------------------------------------------------------------------
+
+struct ImageSection {
+    DWORD rva;
+    DWORD size;
+    DWORD characteristics;
+};
+
+struct RuntimeFuncEntry {
+    DWORD beginRva;
+    DWORD endRva;
+};
+
+struct LoadedImageInfo {
+    const BYTE* base = nullptr;
+    DWORD sizeOfImage = 0;
+    const IMAGE_NT_HEADERS64* nt = nullptr;
+    std::vector<ImageSection> sections;
+    std::vector<RuntimeFuncEntry> pdata;
+};
+
+bool IsRvaRangeInImage(const LoadedImageInfo& img, DWORD rva, DWORD size) {
+    return rva <= img.sizeOfImage && size <= img.sizeOfImage - rva;
+}
+
+bool ParseLoadedImage(HMODULE module, LoadedImageInfo& out) {
+    if (!module) {
+        return false;
+    }
+    const auto* base = reinterpret_cast<const BYTE*>(module);
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0 ||
+        dos->e_lfanew > 0x100000) {
+        return false;
+    }
+    const auto* nt =
+        reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE ||
+        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+        return false;
+    }
+
+    out.base = base;
+    out.sizeOfImage = nt->OptionalHeader.SizeOfImage;
+    out.nt = nt;
+    out.sections.clear();
+    out.pdata.clear();
+
+    const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
+    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
+        DWORD sz = sec[i].Misc.VirtualSize ? sec[i].Misc.VirtualSize
+                                           : sec[i].SizeOfRawData;
+        if (sz == 0 || sec[i].VirtualAddress >= out.sizeOfImage) {
+            continue;
+        }
+        if (sec[i].VirtualAddress + sz > out.sizeOfImage) {
+            sz = out.sizeOfImage - sec[i].VirtualAddress;
+        }
+        out.sections.push_back(
+            {sec[i].VirtualAddress, sz, sec[i].Characteristics});
+    }
+
+    const IMAGE_DATA_DIRECTORY& excDir =
+        nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    if (excDir.VirtualAddress != 0 && excDir.Size >= sizeof(RUNTIME_FUNCTION) &&
+        IsRvaRangeInImage(out, excDir.VirtualAddress, excDir.Size)) {
+        const auto* rf = reinterpret_cast<const RUNTIME_FUNCTION*>(
+            base + excDir.VirtualAddress);
+        const size_t count = excDir.Size / sizeof(RUNTIME_FUNCTION);
+        out.pdata.reserve(count);
+        for (size_t i = 0; i < count; ++i) {
+            if (rf[i].BeginAddress < rf[i].EndAddress &&
+                IsRvaRangeInImage(out, rf[i].BeginAddress,
+                                  rf[i].EndAddress - rf[i].BeginAddress)) {
+                out.pdata.push_back({rf[i].BeginAddress, rf[i].EndAddress});
+            }
+        }
+    }
+
+    return !out.sections.empty() && !out.pdata.empty();
+}
+
+bool FindFunctionRange(const LoadedImageInfo& img,
+                       DWORD rva,
+                       RuntimeFuncEntry& out) {
+    for (const auto& fn : img.pdata) {
+        if (rva >= fn.beginRva && rva < fn.endRva) {
+            out = fn;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool FindUniqueWideStringRva(const LoadedImageInfo& img,
+                             const wchar_t* str,
+                             DWORD& outRva) {
+    const size_t byteLen = (wcslen(str) + 1) * sizeof(wchar_t);
+    const auto* needle = reinterpret_cast<const BYTE*>(str);
+    DWORD found = 0;
+    size_t hits = 0;
+
+    for (const auto& sec : img.sections) {
+        if ((sec.characteristics & IMAGE_SCN_MEM_READ) == 0 ||
+            (sec.characteristics & IMAGE_SCN_MEM_DISCARDABLE) != 0 ||
+            sec.size < byteLen) {
+            continue;
+        }
+        const BYTE* p = img.base + sec.rva;
+        const size_t limit = sec.size - byteLen;
+        for (size_t i = 0; i <= limit; i += 2) {
+            if (memcmp(p + i, needle, byteLen) == 0) {
+                found = sec.rva + static_cast<DWORD>(i);
+                ++hits;
+                if (hits > 1) {
+                    return false;
+                }
+            }
+        }
+    }
+
+    if (hits == 1) {
+        outRva = found;
+        return true;
+    }
+    return false;
+}
+
+std::vector<DWORD> FindLeaXrefs(const LoadedImageInfo& img, DWORD targetRva) {
+    std::vector<DWORD> hits;
+    for (const auto& sec : img.sections) {
+        if ((sec.characteristics & IMAGE_SCN_MEM_EXECUTE) == 0 ||
+            sec.size < 7) {
+            continue;
+        }
+        const BYTE* code = img.base + sec.rva;
+        const size_t limit = sec.size - 7;
+        for (size_t i = 0; i <= limit; ++i) {
+            if ((code[i] == 0x48 || code[i] == 0x4C) && code[i + 1] == 0x8D &&
+                (code[i + 2] & 0xC7) == 0x05) {
+                INT32 disp = 0;
+                memcpy(&disp, code + i + 3, sizeof(disp));
+                const INT64 rip = static_cast<INT64>(sec.rva + i + 7);
+                if (rip + disp == static_cast<INT64>(targetRva)) {
+                    hits.push_back(sec.rva + static_cast<DWORD>(i));
+                }
+            }
+        }
+    }
+    return hits;
+}
+
+std::vector<DWORD> FindDirectCallXrefs(const LoadedImageInfo& img,
+                                       DWORD targetRva) {
+    std::vector<DWORD> hits;
+    for (const auto& sec : img.sections) {
+        if ((sec.characteristics & IMAGE_SCN_MEM_EXECUTE) == 0 ||
+            sec.size < 5) {
+            continue;
+        }
+        const BYTE* code = img.base + sec.rva;
+        const size_t limit = sec.size - 5;
+        for (size_t i = 0; i <= limit; ++i) {
+            if (code[i] == 0xE8) {
+                INT32 disp = 0;
+                memcpy(&disp, code + i + 1, sizeof(disp));
+                const INT64 rip = static_cast<INT64>(sec.rva + i + 5);
+                if (rip + disp == static_cast<INT64>(targetRva)) {
+                    hits.push_back(sec.rva + static_cast<DWORD>(i));
+                }
+            }
+        }
+    }
+    return hits;
+}
+
+std::vector<DWORD> FindAlignedPtrSlots(const LoadedImageInfo& img,
+                                       ULONG_PTR targetVa) {
+    std::vector<DWORD> slots;
+    for (const auto& sec : img.sections) {
+        if ((sec.characteristics & IMAGE_SCN_MEM_READ) == 0 ||
+            (sec.characteristics & IMAGE_SCN_MEM_EXECUTE) != 0 ||
+            (sec.characteristics & IMAGE_SCN_MEM_DISCARDABLE) != 0 ||
+            sec.size < sizeof(ULONG_PTR)) {
+            continue;
+        }
+        const DWORD startOff = (sec.rva % 8 == 0) ? 0 : (8 - (sec.rva % 8));
+        for (DWORD off = startOff; off + sizeof(ULONG_PTR) <= sec.size;
+             off += 8) {
+            ULONG_PTR val = 0;
+            memcpy(&val, img.base + sec.rva + off, sizeof(val));
+            if (val == targetVa) {
+                slots.push_back(sec.rva + off);
+            }
+        }
+    }
+    return slots;
+}
+
+bool FindIatSlotRva(const LoadedImageInfo& img,
+                    const char* targetDll,
+                    const char* targetFunc,
+                    DWORD& outSlotRva) {
+    const auto& dir =
+        img.nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (dir.VirtualAddress == 0 || dir.Size < sizeof(IMAGE_IMPORT_DESCRIPTOR) ||
+        !IsRvaRangeInImage(img, dir.VirtualAddress, dir.Size)) {
+        return false;
+    }
+
+    const auto* desc = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(
+        img.base + dir.VirtualAddress);
+    for (; desc->Name != 0; ++desc) {
+        if (!IsRvaRangeInImage(img, desc->Name, 1)) {
+            continue;
+        }
+        const char* dllName =
+            reinterpret_cast<const char*>(img.base + desc->Name);
+        if (_stricmp(dllName, targetDll) != 0) {
+            continue;
+        }
+
+        const DWORD origThunkRva =
+            desc->OriginalFirstThunk ? desc->OriginalFirstThunk
+                                     : desc->FirstThunk;
+        const DWORD iatRva = desc->FirstThunk;
+        if (!IsRvaRangeInImage(img, origThunkRva, sizeof(IMAGE_THUNK_DATA64)) ||
+            !IsRvaRangeInImage(img, iatRva, sizeof(IMAGE_THUNK_DATA64))) {
+            continue;
+        }
+
+        const auto* origThunk = reinterpret_cast<const IMAGE_THUNK_DATA64*>(
+            img.base + origThunkRva);
+        for (DWORD idx = 0;; ++idx) {
+            const DWORD entryOffset = idx * sizeof(IMAGE_THUNK_DATA64);
+            if (!IsRvaRangeInImage(img, origThunkRva + entryOffset,
+                                   sizeof(IMAGE_THUNK_DATA64)) ||
+                !IsRvaRangeInImage(img, iatRva + entryOffset,
+                                   sizeof(IMAGE_THUNK_DATA64))) {
+                break;
+            }
+            const ULONGLONG val = origThunk[idx].u1.AddressOfData;
+            if (val == 0) {
+                break;
+            }
+            if ((val & IMAGE_ORDINAL_FLAG64) != 0) {
+                continue;
+            }
+            const DWORD ibnRva = static_cast<DWORD>(val);
+            if (!IsRvaRangeInImage(img, ibnRva,
+                                   sizeof(WORD) + strlen(targetFunc) + 1)) {
+                continue;
+            }
+            const auto* ibn =
+                reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(img.base + ibnRva);
+            if (strcmp(ibn->Name, targetFunc) == 0) {
+                outSlotRva = iatRva + entryOffset;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool MatchesSymbol(const wchar_t* dec,
+                   const wchar_t* undec,
+                   const wchar_t* decPrefix,
+                   const wchar_t* undecPrefix,
+                   const wchar_t* undecExact) {
+    return wcsstr(dec, decPrefix) != nullptr ||
+           wcsstr(undec, undecPrefix) != nullptr ||
+           wcscmp(undec, undecExact) == 0;
+}
+
+// ---------------------------------------------------------------------------
+// svchost.exe (umpo.dll) Resolver, ALPC Sender & Pipe Server
+// ---------------------------------------------------------------------------
+
+bool ResolveUmpoAlpcSendPortMessageStructural(HMODULE umpoModule,
+                                              void*& outAddr) {
+    LoadedImageInfo img{};
+    if (!ParseLoadedImage(umpoModule, img)) {
+        return false;
+    }
+
+    DWORD iatSlotRva = 0;
+    if (!FindIatSlotRva(img, "ntdll.dll", "NtAlpcSendWaitReceivePort",
+                        iatSlotRva)) {
+        LogAlways(
+            L"[umpo] Failed to locate NtAlpcSendWaitReceivePort IAT slot");
+        return false;
+    }
+
+    std::vector<DWORD> candidates;
+    for (const auto& fn : img.pdata) {
+        const DWORD len = fn.endRva - fn.beginRva;
+        if (len < 16 || len > 0x400) {
+            continue;
+        }
+        const BYTE* code = img.base + fn.beginRva;
+        for (DWORD off = 0; off + 6 <= len; ++off) {
+            if (code[off] != 0xFF || code[off + 1] != 0x15) {
+                continue;
+            }
+            int32_t disp = 0;
+            memcpy(&disp, code + off + 2, sizeof(disp));
+            const int64_t target =
+                static_cast<int64_t>(fn.beginRva + off + 6) + disp;
+            if (target != static_cast<int64_t>(iatSlotRva)) {
+                continue;
+            }
+
+            const DWORD startLook = (off > 48) ? (off - 48) : 0;
+            bool hasSyncFlag = false;
+            for (DWORD j = startLook; j + 5 <= off; ++j) {
+                if (code[j] == 0xBA && code[j + 1] == 0x00 &&
+                    code[j + 2] == 0x00 && code[j + 3] == 0x01 &&
+                    code[j + 4] == 0x00) {
+                    hasSyncFlag = true;
+                    break;
+                }
+            }
+            if (hasSyncFlag) {
+                bool dup = false;
+                for (DWORD existing : candidates) {
+                    if (existing == fn.beginRva) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) {
+                    candidates.push_back(fn.beginRva);
+                }
+            }
+        }
+    }
+
+    if (candidates.size() != 1) {
+        LogAlways(
+            L"[umpo] Structural resolver found %zu candidates for UmpoAlpcSendPortMessage",
+            candidates.size());
+        return false;
+    }
+
+    outAddr = const_cast<BYTE*>(img.base + candidates[0]);
+    LogInfo(
+        L"[umpo] Resolved UmpoAlpcSendPortMessage offline at RVA 0x%08lX",
+        candidates[0]);
+    return true;
+}
+
+bool ResolveUmpoAlpcSendPortMessageFallbackPdb(HMODULE umpoModule,
+                                               void*& outAddr) {
+    WH_FIND_SYMBOL sym{};
+    HANDLE findHandle = Wh_FindFirstSymbol(umpoModule, nullptr, &sym);
+    if (!findHandle) {
+        return false;
+    }
+    bool found = false;
+    do {
+        if (sym.symbol &&
+            wcscmp(sym.symbol, L"UmpoAlpcSendPortMessage") == 0) {
+            outAddr = sym.address;
+            found = true;
+            break;
+        }
+    } while (Wh_FindNextSymbol(findHandle, &sym));
+    Wh_FindCloseSymbol(findHandle);
+
+    if (found) {
+        LogInfo(L"[umpo] Resolved UmpoAlpcSendPortMessage via PDB fallback");
+    }
+    return found;
+}
+
+LONG SendKernelPolicyDword(const GUID& subgroupGuid,
+                           const GUID& settingGuid,
+                           const wchar_t* label,
+                           DWORD acValue,
+                           DWORD dcValue) {
+    if (!g_pUmpoAlpcSendPortMessage) {
+        return static_cast<LONG>(0xC0000001L);
+    }
+
+    auto sendOne = [&](ULONG acDc, DWORD val) -> LONG {
+        UmpoPolicyAlpcMessage msg{};
+        msg.dataLength = 0x4E;
+        msg.totalLength = 0x76;
+        msg.msgType = 4;  // UMPO_MSG_POLICY_CHANGE -> PopSetNewPolicyValue
+        msg.version = 1;
+        msg.powerModeGuid = kGuidPowerModeNone;
+        msg.settingGuid = settingGuid;
+        msg.subgroupGuid = subgroupGuid;
+        msg.acDc = acDc;
+        msg.dataSize = sizeof(ULONG);
+        msg.data = val;
+        return g_pUmpoAlpcSendPortMessage(&msg);
+    };
+
+    const LONG stAc = sendOne(0, acValue);
+    const LONG stDc = sendOne(1, dcValue);
+    LogInfo(
+        L"[umpo] ALPC PopSetNewPolicyValue(%s AC=%lu DC=%lu) -> AC=0x%08lX DC=0x%08lX",
+        label, acValue, dcValue, static_cast<unsigned long>(stAc),
+        static_cast<unsigned long>(stDc));
+    return (stAc < 0) ? stAc : stDc;
+}
+
+DWORD WINAPI UmpoPipeServerThread(void*) {
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            kPipeSddl, SDDL_REVISION_1, &sd, nullptr)) {
+        LogAlways(L"[umpo] ConvertStringSecurityDescriptor failed: %lu",
+                  GetLastError());
+        return 1;
+    }
+
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = sd;
+    sa.bInheritHandle = FALSE;
+
+    HANDLE pipe = CreateNamedPipeW(
+        kPipeName,
+        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+        1,
+        sizeof(PipeReply),
+        sizeof(PipeRequest),
+        0,
+        &sa);
+    LocalFree(sd);
+
+    if (pipe == INVALID_HANDLE_VALUE) {
+        LogAlways(L"[umpo] CreateNamedPipeW failed: %lu", GetLastError());
+        return 1;
+    }
+
+    HANDLE ioEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!ioEvent) {
+        CloseHandle(pipe);
+        return 1;
+    }
+
+    bool timeoutOverrideActive = false;
+    DWORD savedAcTimeout = 0;
+    DWORD savedDcTimeout = 0;
+    ULONGLONG timeoutFailsafeDeadline = 0;
+
+    bool displayReqOverrideActive = false;
+    DWORD savedAllowDisplayAc = 1;
+    DWORD savedAllowDisplayDc = 1;
+
+    auto restoreTimeoutIfActive = [&](const wchar_t* reason) -> LONG {
+        if (!timeoutOverrideActive) {
+            return 0;
+        }
+        timeoutOverrideActive = false;
+        timeoutFailsafeDeadline = 0;
+        LogInfo(L"[umpo] Restoring in-memory VIDEOIDLE (%s): AC=%lus DC=%lus",
+                reason, savedAcTimeout, savedDcTimeout);
+        return SendKernelPolicyDword(kGuidVideoSubgroup,
+                                     kGuidVideoPowerdownTimeout, L"VIDEOIDLE",
+                                     savedAcTimeout, savedDcTimeout);
+    };
+
+    auto restoreDisplayReqIfActive = [&](const wchar_t* reason) -> LONG {
+        if (!displayReqOverrideActive) {
+            return 0;
+        }
+        displayReqOverrideActive = false;
+        LogInfo(
+            L"[umpo] Restoring in-memory ALLOW_DISPLAY_REQUIRED (%s): AC=%lu DC=%lu",
+            reason, savedAllowDisplayAc, savedAllowDisplayDc);
+        return SendKernelPolicyDword(kGuidSleepSubgroup,
+                                     kGuidAllowDisplayRequired,
+                                     L"ALLOW_DISPLAY_REQUIRED",
+                                     savedAllowDisplayAc, savedAllowDisplayDc);
+    };
+
+    LogInfo(L"[umpo] Pipe server listening on %s", kPipeName);
+
+    while (WaitForSingleObject(g_stopEvent, 0) != WAIT_OBJECT_0) {
+        ResetEvent(ioEvent);
+        OVERLAPPED ov{};
+        ov.hEvent = ioEvent;
+
+        BOOL connected = ConnectNamedPipe(pipe, &ov);
+        if (!connected) {
+            DWORD err = GetLastError();
+            if (err == ERROR_IO_PENDING) {
+                HANDLE waits[2] = {g_stopEvent, ioEvent};
+                DWORD waitMs = INFINITE;
+                if (timeoutOverrideActive) {
+                    ULONGLONG now = GetTickCount64();
+                    waitMs = (now >= timeoutFailsafeDeadline)
+                                 ? 0
+                                 : static_cast<DWORD>(timeoutFailsafeDeadline -
+                                                      now);
+                }
+                DWORD wr = WaitForMultipleObjects(2, waits, FALSE, waitMs);
+                if (wr == WAIT_OBJECT_0) {
+                    CancelIoEx(pipe, &ov);
+                    break;
+                }
+                if (wr == WAIT_TIMEOUT) {
+                    CancelIoEx(pipe, &ov);
+                    restoreTimeoutIfActive(L"server failsafe timeout");
+                    restoreDisplayReqIfActive(L"server failsafe timeout");
+                    continue;
+                }
+                if (wr != WAIT_OBJECT_0 + 1) {
+                    CancelIoEx(pipe, &ov);
+                    continue;
+                }
+                DWORD dummy = 0;
+                if (!GetOverlappedResult(pipe, &ov, &dummy, FALSE)) {
+                    continue;
+                }
+            } else if (err != ERROR_PIPE_CONNECTED) {
+                if (WaitForSingleObject(g_stopEvent, 100) == WAIT_OBJECT_0) {
+                    break;
+                }
+                continue;
+            }
+        }
+
+        PipeRequest req{};
+        ResetEvent(ioEvent);
+        OVERLAPPED readOv{};
+        readOv.hEvent = ioEvent;
+        DWORD bytesRead = 0;
+        BOOL readOk = ReadFile(pipe, &req, sizeof(req), &bytesRead, &readOv);
+        if (!readOk && GetLastError() == ERROR_IO_PENDING) {
+            HANDLE waits[2] = {g_stopEvent, ioEvent};
+            DWORD wr = WaitForMultipleObjects(2, waits, FALSE, 1000);
+            if (wr == WAIT_OBJECT_0 + 1) {
+                readOk = GetOverlappedResult(pipe, &readOv, &bytesRead, FALSE);
+            } else {
+                CancelIoEx(pipe, &readOv);
+                readOk = FALSE;
+            }
+        }
+
+        if (readOk && bytesRead == sizeof(PipeRequest)) {
+            PipeReply reply{0, 0};
+            if (req.cmd == static_cast<uint32_t>(PipeCmd::Trigger)) {
+                const DWORD targetSec =
+                    (req.targetIdleSeconds >= 1 && req.targetIdleSeconds <= 60)
+                        ? req.targetIdleSeconds
+                        : 1;
+                if (!timeoutOverrideActive) {
+                    savedAcTimeout = req.origAcTimeout;
+                    savedDcTimeout = req.origDcTimeout;
+                }
+                if (req.overrideDisplayReq != 0) {
+                    if (!displayReqOverrideActive) {
+                        savedAllowDisplayAc = req.origAllowDisplayAc;
+                        savedAllowDisplayDc = req.origAllowDisplayDc;
+                    }
+                    const LONG stAllow = SendKernelPolicyDword(
+                        kGuidSleepSubgroup, kGuidAllowDisplayRequired,
+                        L"ALLOW_DISPLAY_REQUIRED", 0, 0);
+                    if (stAllow >= 0) {
+                        displayReqOverrideActive = true;
+                        Sleep(kDisplayReqSettleMs);
+                    }
+                }
+
+                reply.ntStatus = SendKernelPolicyDword(
+                    kGuidVideoSubgroup, kGuidVideoPowerdownTimeout,
+                    L"VIDEOIDLE", targetSec, targetSec);
+                if (reply.ntStatus >= 0) {
+                    timeoutOverrideActive = true;
+                    timeoutFailsafeDeadline =
+                        GetTickCount64() +
+                        static_cast<ULONGLONG>(targetSec) * 1000ULL + 4000ULL;
+                    reply.ok = 1;
+                } else {
+                    restoreDisplayReqIfActive(L"trigger failed");
+                }
+            } else if (req.cmd ==
+                       static_cast<uint32_t>(PipeCmd::RestoreTimeout)) {
+                reply.ntStatus = restoreTimeoutIfActive(L"display off");
+                reply.ok = (reply.ntStatus >= 0) ? 1 : 0;
+            } else if (req.cmd == static_cast<uint32_t>(PipeCmd::RestoreAll)) {
+                const LONG st1 = restoreTimeoutIfActive(L"restore all");
+                const LONG st2 = restoreDisplayReqIfActive(L"restore all");
+                reply.ntStatus = (st1 < 0) ? st1 : st2;
+                reply.ok = (reply.ntStatus >= 0) ? 1 : 0;
+            }
+
+            ResetEvent(ioEvent);
+            OVERLAPPED writeOv{};
+            writeOv.hEvent = ioEvent;
+            DWORD bytesWritten = 0;
+            BOOL writeOk =
+                WriteFile(pipe, &reply, sizeof(reply), &bytesWritten, &writeOv);
+            if (!writeOk && GetLastError() == ERROR_IO_PENDING) {
+                HANDLE waits[2] = {g_stopEvent, ioEvent};
+                if (WaitForMultipleObjects(2, waits, FALSE, 1000) ==
+                    WAIT_OBJECT_0 + 1) {
+                    GetOverlappedResult(pipe, &writeOv, &bytesWritten, FALSE);
+                } else {
+                    CancelIoEx(pipe, &writeOv);
+                }
+            }
+        }
+
+        DisconnectNamedPipe(pipe);
+    }
+
+    restoreTimeoutIfActive(L"mod uninit");
+    restoreDisplayReqIfActive(L"mod uninit");
+    CloseHandle(ioEvent);
+    CloseHandle(pipe);
+    LogInfo(L"[umpo] Pipe server stopped");
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+// winlogon.exe Native Resolvers (Soft Lockscreen + Slide to Shutdown)
+// ---------------------------------------------------------------------------
+
+bool StructuralFindSetSignal(const LoadedImageInfo& img, void*& outAddr) {
+    static constexpr BYTE kCore[] = {0x4C, 0x8B, 0x41, 0x20, 0x48, 0x8B,
+                                     0x09, 0x4D, 0x8B, 0x04, 0xD0};
+    static constexpr BYTE kMovR9Rdx[] = {0x4C, 0x8B, 0xCA};
+
+    DWORD matchedEntryRva = 0;
+    size_t hits = 0;
+
+    for (const auto& sec : img.sections) {
+        if ((sec.characteristics & IMAGE_SCN_MEM_EXECUTE) == 0 ||
+            sec.size < sizeof(kCore) + 1) {
+            continue;
+        }
+        const BYTE* code = img.base + sec.rva;
+        const size_t limit = sec.size - sizeof(kCore) - 1;
+        for (size_t i = 0; i <= limit; ++i) {
+            if (memcmp(code + i, kCore, sizeof(kCore)) != 0) {
+                continue;
+            }
+            const BYTE nextOp = code[i + sizeof(kCore)];
+            if (nextOp != 0xE8 && nextOp != 0xE9) {
+                continue;
+            }
+            const DWORD hitRva = sec.rva + static_cast<DWORD>(i);
+            DWORD entryRva = 0;
+            RuntimeFuncEntry fn{};
+            if (FindFunctionRange(img, hitRva, fn)) {
+                entryRva = fn.beginRva;
+            } else {
+                const size_t scanStart = (i > 32) ? (i - 32) : 0;
+                for (size_t j = i; j >= scanStart + sizeof(kMovR9Rdx); --j) {
+                    const size_t cand = j - sizeof(kMovR9Rdx);
+                    if (memcmp(code + cand, kMovR9Rdx, sizeof(kMovR9Rdx)) ==
+                        0) {
+                        entryRva = sec.rva + static_cast<DWORD>(cand);
+                        break;
+                    }
+                    if (cand == 0) {
+                        break;
+                    }
+                }
+            }
+            if (entryRva != 0) {
+                if (hits == 0 || matchedEntryRva != entryRva) {
+                    matchedEntryRva = entryRva;
+                    ++hits;
+                }
+            }
+        }
+    }
+
+    if (hits == 1) {
+        outAddr = const_cast<BYTE*>(img.base + matchedEntryRva);
+        return true;
+    }
+    return false;
+}
+
+bool StructuralFindDelayLock(const LoadedImageInfo& img, void*& outAddr) {
+    DWORD strRva = 0;
+    if (!FindUniqueWideStringRva(img, L"DelayLockInterval", strRva)) {
+        return false;
+    }
+    const auto xrefs = FindLeaXrefs(img, strRva);
+    if (xrefs.size() != 1) {
+        return false;
+    }
+
+    RuntimeFuncEntry settingsFn{};
+    if (!FindFunctionRange(img, xrefs[0], settingsFn)) {
+        return false;
+    }
+
+    const auto callerXrefs = FindDirectCallXrefs(img, settingsFn.beginRva);
+    std::vector<DWORD> uniqueCallers;
+    for (DWORD cx : callerXrefs) {
+        RuntimeFuncEntry cfn{};
+        if (FindFunctionRange(img, cx, cfn)) {
+            bool exists = false;
+            for (DWORD existing : uniqueCallers) {
+                if (existing == cfn.beginRva) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
+                uniqueCallers.push_back(cfn.beginRva);
+            }
+        }
+    }
+
+    DWORD targetRva = settingsFn.beginRva;
+    if (uniqueCallers.size() == 1 &&
+        !FindDirectCallXrefs(img, uniqueCallers[0]).empty()) {
+        targetRva = uniqueCallers[0];
+    }
+
+    outAddr = const_cast<BYTE*>(img.base + targetRva);
+    return true;
+}
+
+bool StructuralFindDisplayOffSignalId(const LoadedImageInfo& img,
+                                      DWORD& outSignalId) {
+    DWORD actionSucceededStrRva = 0;
+    DWORD displayOffStrRva = 0;
+    if (!FindUniqueWideStringRva(img, L"Action_Succeeded",
+                                 actionSucceededStrRva) ||
+        !FindUniqueWideStringRva(img, L"Wl_DisplayOff", displayOffStrRva)) {
+        return false;
+    }
+
+    const auto baseVa = reinterpret_cast<ULONG_PTR>(img.base);
+    const auto sig0Candidates =
+        FindAlignedPtrSlots(img, baseVa + actionSucceededStrRva);
+    const auto dispCandidates =
+        FindAlignedPtrSlots(img, baseVa + displayOffStrRva);
+    if (sig0Candidates.empty() || dispCandidates.empty()) {
+        return false;
+    }
+
+    DWORD matchedId = 0;
+    size_t matchCount = 0;
+    for (DWORD sig0Rva : sig0Candidates) {
+        const auto tableStartSlots = FindAlignedPtrSlots(img, baseVa + sig0Rva);
+        for (DWORD tblRva : tableStartSlots) {
+            for (DWORD dispRva : dispCandidates) {
+                const ULONG_PTR dispVa = baseVa + dispRva;
+                for (DWORD k = 1; k < kMaxSignalTableScan; ++k) {
+                    const DWORD slotRva = tblRva + k * 8;
+                    if (slotRva + sizeof(ULONG_PTR) > img.sizeOfImage) {
+                        break;
+                    }
+                    ULONG_PTR entry = 0;
+                    memcpy(&entry, img.base + slotRva, sizeof(entry));
+                    if (entry == dispVa) {
+                        if (matchCount == 0 || matchedId != k) {
+                            matchedId = k;
+                            ++matchCount;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (matchCount == 1) {
+        outSignalId = matchedId;
+        return true;
+    }
+    return false;
+}
+
+// Resolves WlAccessibilityOnWin32KMessage + &xGlobalContext offline:
+// WlAccessibilityOnWin32KMessage is the unique .pdata function that both calls
+// WlStateMachineSetSignal and compares edx against -7 (`83 FA F9`, the
+// ACCESS_SLIDETOSHUTDOWN code). Its unique caller in WMsgKMessageHandler loads
+// &xGlobalContext into rcx (`48 8D 0D <disp32>`) immediately before the CALL.
+bool StructuralFindSlideToShutdown(const LoadedImageInfo& img,
+                                   void* setSignalAddr,
+                                   void*& outAccOnWin32K,
+                                   void*& outGlobalContext) {
+    if (!setSignalAddr) {
+        return false;
+    }
+    const DWORD setSigRva = static_cast<DWORD>(
+        reinterpret_cast<const BYTE*>(setSignalAddr) - img.base);
+
+    std::vector<DWORD> accCands;
+    for (const auto& fn : img.pdata) {
+        const DWORD len = fn.endRva - fn.beginRva;
+        if (len < 32 || len > 0x400) {
+            continue;
+        }
+        const BYTE* code = img.base + fn.beginRva;
+        bool hasCmpMinus7 = false;
+        for (DWORD i = 0; i + 3 <= len; ++i) {
+            if (code[i] == 0x83 && code[i + 1] == 0xFA && code[i + 2] == 0xF9) {
+                hasCmpMinus7 = true;
+                break;
+            }
+        }
+        if (!hasCmpMinus7) {
+            continue;
+        }
+
+        bool callsSetSig = false;
+        for (DWORD i = 0; i + 5 <= len; ++i) {
+            if (code[i] == 0xE8 || code[i] == 0xE9) {
+                int32_t rel = 0;
+                memcpy(&rel, code + i + 1, sizeof(rel));
+                const int64_t target =
+                    static_cast<int64_t>(fn.beginRva + i + 5) + rel;
+                if (target == static_cast<int64_t>(setSigRva)) {
+                    callsSetSig = true;
+                    break;
+                }
+            }
+        }
+        if (callsSetSig) {
+            accCands.push_back(fn.beginRva);
+        }
+    }
+
+    if (accCands.size() != 1) {
+        return false;
+    }
+    const DWORD accRva = accCands[0];
+
+    std::vector<DWORD> ctxCands;
+    const auto callSites = FindDirectCallXrefs(img, accRva);
+    for (DWORD callRva : callSites) {
+        const DWORD scanStart = (callRva > 24) ? (callRva - 24) : 0;
+        for (DWORD pos = scanStart; pos + 7 <= callRva; ++pos) {
+            const BYTE* p = img.base + pos;
+            if (p[0] == 0x48 && p[1] == 0x8D && p[2] == 0x0D) {
+                int32_t disp = 0;
+                memcpy(&disp, p + 3, sizeof(disp));
+                const int64_t ctxRva = static_cast<int64_t>(pos + 7) + disp;
+                if (ctxRva > 0 &&
+                    ctxRva < static_cast<int64_t>(img.sizeOfImage)) {
+                    const DWORD r = static_cast<DWORD>(ctxRva);
+                    bool dup = false;
+                    for (DWORD existing : ctxCands) {
+                        if (existing == r) {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup) {
+                        ctxCands.push_back(r);
+                    }
+                }
+            }
+        }
+    }
+
+    if (ctxCands.size() != 1) {
+        return false;
+    }
+
+    outAccOnWin32K = const_cast<BYTE*>(img.base + accRva);
+    outGlobalContext = const_cast<BYTE*>(img.base + ctxCands[0]);
+    return true;
+}
+
+void WINAPI WlLockGetDelayLock_Hook(void* globalContext, DWORD* outInterval) {
+    DWORD overrideSec =
+        g_pendingDelayOverrideSeconds.load(std::memory_order_acquire);
+    if (overrideSec != 0) {
+        overrideSec =
+            g_pendingDelayOverrideSeconds.exchange(0, std::memory_order_acq_rel);
+        const ULONGLONG expiry =
+            g_pendingDelayOverrideExpiryTick.load(std::memory_order_acquire);
+        if (overrideSec != 0 && GetTickCount64() <= expiry) {
+            if (outInterval) {
+                *outInterval = overrideSec;
+            }
+            LogInfo(L"[winlogon] DelayLock interval overridden -> %lu s",
+                    overrideSec);
+            return;
+        }
+    }
+    g_pWlLockGetDelayLockOriginal(globalContext, outInterval);
+}
+
+void ResolveAllWinlogonTargets(void*& outSetSignal,
+                               void*& outDelayLock,
+                               DWORD& outDisplayOffSignalId,
+                               void*& outAccOnWin32K,
+                               void*& outGlobalContext) {
+    outSetSignal = nullptr;
+    outDelayLock = nullptr;
+    outDisplayOffSignalId = kFallbackDisplayOffSignal;
+    outAccOnWin32K = nullptr;
+    outGlobalContext = nullptr;
+
+    LoadedImageInfo img{};
+    bool okSet = false;
+    bool okDelay = false;
+    bool okDispId = false;
+    bool okSlide = false;
+
+    if (ParseLoadedImage(GetModuleHandleW(nullptr), img)) {
+        okSet = StructuralFindSetSignal(img, outSetSignal);
+        okDelay = StructuralFindDelayLock(img, outDelayLock);
+        okDispId = StructuralFindDisplayOffSignalId(img, outDisplayOffSignalId);
+        okSlide = StructuralFindSlideToShutdown(img, outSetSignal,
+                                                outAccOnWin32K,
+                                                outGlobalContext);
+    }
+
+    if (okSet) {
+        LogInfo(L"[winlogon] Offline resolve WlStateMachineSetSignal -> %p",
+                outSetSignal);
+    }
+    if (okDelay) {
+        LogInfo(L"[winlogon] Offline resolve DelayLock -> %p", outDelayLock);
+    }
+    if (okDispId) {
+        LogInfo(L"[winlogon] Offline resolve DisplayOff signal ID -> 0x%lX",
+                outDisplayOffSignalId);
+    }
+    if (okSlide) {
+        LogInfo(
+            L"[winlogon] Offline resolve SlideToShutDown -> fn=%p ctx=%p",
+            outAccOnWin32K, outGlobalContext);
+    }
+
+    if (okSet && okDelay && okDispId && okSlide) {
+        return;
+    }
+
+    // PDB fallback only for anything not structurally resolved.
+    LogInfo(
+        L"[winlogon] Some targets unresolved offline; checking winlogon.pdb");
+    HMODULE wlMod = GetModuleHandleW(nullptr);
+    WH_FIND_SYMBOL sym{};
+    HANDLE search = wlMod ? Wh_FindFirstSymbol(wlMod, nullptr, &sym) : nullptr;
+    if (!search) {
+        return;
+    }
+
+    void* delayIntervalAddr = nullptr;
+    void* delaySettingsAddr = nullptr;
+    const void* const* signalsTable = nullptr;
+    const void* displayOffSignalPtr = nullptr;
+
+    do {
+        const wchar_t* undec = sym.symbol ? sym.symbol : L"";
+        const wchar_t* dec = sym.symbolDecorated ? sym.symbolDecorated : L"";
+
+        if (!outSetSignal &&
+            MatchesSymbol(dec, undec, L"?WlStateMachineSetSignal@@",
+                          L"WlStateMachineSetSignal(",
+                          L"WlStateMachineSetSignal")) {
+            outSetSignal = sym.address;
+        } else if (!outDelayLock && !delayIntervalAddr &&
+                   MatchesSymbol(dec, undec, L"?WlLockGetDelayLockInterval@@",
+                                 L"WlLockGetDelayLockInterval(",
+                                 L"WlLockGetDelayLockInterval")) {
+            delayIntervalAddr = sym.address;
+        } else if (!outDelayLock && !delaySettingsAddr &&
+                   MatchesSymbol(dec, undec, L"?WlLockGetDelayLockSettings@@",
+                                 L"WlLockGetDelayLockSettings(",
+                                 L"WlLockGetDelayLockSettings")) {
+            delaySettingsAddr = sym.address;
+        } else if (!okDispId && !signalsTable &&
+                   MatchesSymbol(dec, undec, L"?g_rpWLGeneric_Signals@@",
+                                 L"g_rpWLGeneric_Signals",
+                                 L"g_rpWLGeneric_Signals")) {
+            signalsTable = reinterpret_cast<const void* const*>(sym.address);
+        } else if (!okDispId && !displayOffSignalPtr &&
+                   MatchesSymbol(dec, undec, L"?g_xWl_DisplayOff_Signal@@",
+                                 L"g_xWl_DisplayOff_Signal",
+                                 L"g_xWl_DisplayOff_Signal")) {
+            displayOffSignalPtr = sym.address;
+        } else if (!outAccOnWin32K &&
+                   MatchesSymbol(dec, undec,
+                                 L"?WlAccessibilityOnWin32KMessage@@",
+                                 L"WlAccessibilityOnWin32KMessage(",
+                                 L"WlAccessibilityOnWin32KMessage")) {
+            outAccOnWin32K = sym.address;
+        } else if (!outGlobalContext &&
+                   MatchesSymbol(dec, undec, L"?xGlobalContext@@",
+                                 L"xGlobalContext", L"xGlobalContext")) {
+            outGlobalContext = sym.address;
+        }
+    } while (Wh_FindNextSymbol(search, &sym));
+    Wh_FindCloseSymbol(search);
+
+    if (!outDelayLock) {
+        outDelayLock =
+            delayIntervalAddr ? delayIntervalAddr : delaySettingsAddr;
+    }
+    if (!okDispId && signalsTable && displayOffSignalPtr) {
+        for (DWORD i = 0; i < kMaxSignalTableScan; ++i) {
+            if (signalsTable[i] == displayOffSignalPtr) {
+                outDisplayOffSignalId = i;
+                break;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// winlogon.exe Actions: Screen Off, Soft Lockscreen, Slide to Shutdown
+// ---------------------------------------------------------------------------
+
+struct PowerDefaults {
+    DWORD videoAc = 0;
+    DWORD videoDc = 0;
+    DWORD allowDisplayAc = 1;
+    DWORD allowDisplayDc = 1;
+};
+
+bool ReadCurrentPowerDefaultsReadOnly(PowerDefaults& out) {
+    GUID* active = nullptr;
+    DWORD err = PowerGetActiveScheme(nullptr, &active);
+    if (err != ERROR_SUCCESS || !active) {
+        LogAlways(L"[winlogon] PowerGetActiveScheme failed: %lu", err);
+        return false;
+    }
+
+    DWORD ac = 0;
+    DWORD dc = 0;
+    DWORD acErr = PowerReadACValueIndex(
+        nullptr, active, &kGuidVideoSubgroup, &kGuidVideoPowerdownTimeout, &ac);
+    DWORD dcErr = PowerReadDCValueIndex(
+        nullptr, active, &kGuidVideoSubgroup, &kGuidVideoPowerdownTimeout, &dc);
+
+    DWORD allowAc = 1;
+    DWORD allowDc = 1;
+    if (PowerReadACValueIndex(nullptr, active, &kGuidSleepSubgroup,
+                              &kGuidAllowDisplayRequired,
+                              &allowAc) != ERROR_SUCCESS) {
+        allowAc = 1;
+    }
+    if (PowerReadDCValueIndex(nullptr, active, &kGuidSleepSubgroup,
+                              &kGuidAllowDisplayRequired,
+                              &allowDc) != ERROR_SUCCESS) {
+        allowDc = 1;
+    }
+
+    LocalFree(active);
+
+    if (acErr != ERROR_SUCCESS || dcErr != ERROR_SUCCESS) {
+        LogAlways(
+            L"[winlogon] Failed to read VIDEOIDLE (AC err=%lu, DC err=%lu)",
+            acErr, dcErr);
+        return false;
+    }
+
+    out.videoAc = ac;
+    out.videoDc = dc;
+    out.allowDisplayAc = allowAc;
+    out.allowDisplayDc = allowDc;
+    return true;
+}
+
+bool SendPipeCommand(PipeCmd cmd,
+                     DWORD targetIdleSeconds = 1,
+                     const PowerDefaults& defaults = {},
+                     bool overrideDisplayReq = false) {
+    PipeRequest req{};
+    req.cmd = static_cast<uint32_t>(cmd);
+    req.targetIdleSeconds = targetIdleSeconds;
+    req.origAcTimeout = defaults.videoAc;
+    req.origDcTimeout = defaults.videoDc;
+    req.origAllowDisplayAc = defaults.allowDisplayAc;
+    req.origAllowDisplayDc = defaults.allowDisplayDc;
+    req.overrideDisplayReq = overrideDisplayReq ? 1u : 0u;
+
+    PipeReply reply{};
+    DWORD bytesRead = 0;
+    if (!CallNamedPipeW(kPipeName, &req, sizeof(req), &reply, sizeof(reply),
+                        &bytesRead, 1500)) {
+        DWORD err = GetLastError();
+        LogAlways(
+            L"[winlogon] CallNamedPipeW(%s) failed (err=%lu). Ensure svchost.exe is in Windhawk's Process inclusion list.",
+            kPipeName, err);
+        return false;
+    }
+    if (bytesRead != sizeof(reply) || !reply.ok) {
+        LogAlways(L"[winlogon] umpo pipe returned failure (ntStatus=0x%08lX)",
+                  static_cast<unsigned long>(reply.ntStatus));
+        return false;
+    }
+    return true;
+}
+
+LRESULT CALLBACK BlackoutWndProc(HWND hwnd,
+                                 UINT msg,
+                                 WPARAM wParam,
+                                 LPARAM lParam) {
+    switch (msg) {
+        case WM_SETCURSOR:
+            SetCursor(nullptr);
+            return TRUE;
+        case WM_ERASEBKGND:
+            return TRUE;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC hdc = BeginPaint(hwnd, &ps);
+            FillRect(hdc, &ps.rcPaint,
+                     static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_MOUSEACTIVATE:
+            return MA_NOACTIVATE;
+        case WM_NCHITTEST:
+            return HTCLIENT;
+        default:
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+}
+
+void ShowBlackoutOverlay() {
+    if (!g_instantBlackout.load(std::memory_order_relaxed) || g_blackoutHwnd) {
+        return;
+    }
+    const int x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const int y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const int cx = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    const int cy = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+
+    g_blackoutHwnd = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        kBlackoutWindowClass, L"", WS_POPUP, x, y, cx, cy, nullptr, nullptr,
+        GetModuleHandleW(nullptr), nullptr);
+    if (g_blackoutHwnd) {
+        SetWindowPos(g_blackoutHwnd, HWND_TOPMOST, x, y, cx, cy,
+                     SWP_SHOWWINDOW | SWP_NOACTIVATE);
+        UpdateWindow(g_blackoutHwnd);
+    }
+}
+
+void DestroyBlackoutOverlay() {
+    if (g_blackoutHwnd) {
+        DestroyWindow(g_blackoutHwnd);
+        g_blackoutHwnd = nullptr;
+    }
+}
+
+bool IsWakeGuardActive() {
+    if (!g_displayOn) {
+        return true;
+    }
+    return g_lastDisplayOnTick != 0 &&
+           (GetTickCount64() - g_lastDisplayOnTick) < kWakeGuardMs;
+}
+
+bool IsActiveConsoleSession() {
+    DWORD currentSessionId = 0;
+    return ProcessIdToSessionId(GetCurrentProcessId(), &currentSessionId) &&
+           currentSessionId == WTSGetActiveConsoleSessionId();
+}
+
+void FinishFlowRestoreTimeoutOnly(HWND hwnd, const wchar_t* reason) {
+    KillTimer(hwnd, kTimerWatchdog);
+    if (g_flowActive) {
+        g_flowActive = false;
+        LogInfo(L"[winlogon] Restoring kernel VIDEOIDLE (%s)", reason);
+        SendPipeCommand(PipeCmd::RestoreTimeout);
+    }
+    DestroyBlackoutOverlay();
+}
+
+void FinishFlowRestoreAll(HWND hwnd, const wchar_t* reason) {
+    KillTimer(hwnd, kTimerWatchdog);
+    if (g_flowActive || g_displayReqOverridden) {
+        g_flowActive = false;
+        g_displayReqOverridden = false;
+        LogInfo(
+            L"[winlogon] Restoring kernel VIDEOIDLE & ALLOW_DISPLAY_REQUIRED (%s)",
+            reason);
+        SendPipeCommand(PipeCmd::RestoreAll);
+    }
+    DestroyBlackoutOverlay();
+}
+
+void TriggerNativeInstantScreenOff(const wchar_t* source) {
+    static NtPowerInformation_t pNtPowerInformation =
+        reinterpret_cast<NtPowerInformation_t>(
+            GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtPowerInformation"));
+    if (!pNtPowerInformation) {
+        LogAlways(L"[winlogon] NtPowerInformation not found in ntdll.dll");
+        return;
+    }
+    if (g_lockOnScreenOff.load(std::memory_order_relaxed)) {
+        LockWorkStation();
+    }
+    const LONG st =
+        pNtPowerInformation(kPowerInfoScreenOff, nullptr, 0, nullptr, 0);
+    LogInfo(
+        L"[winlogon] Native NtPowerInformation(ScreenOff) via %s -> 0x%08lX",
+        source, static_cast<unsigned long>(st));
+}
+
+void TriggerScreenOff(HWND hwnd, const wchar_t* source) {
+    if (!IsActiveConsoleSession()) {
+        LogInfo(
+            L"[winlogon] Screen Off (%s) ignored: not active console session",
+            source);
+        return;
+    }
+
+    const auto method = static_cast<ScreenOffMethod>(
+        g_screenOffMethod.load(std::memory_order_relaxed));
+    if (method == ScreenOffMethod::NativeScreenOff) {
+        TriggerNativeInstantScreenOff(source);
+        return;
+    }
+
+    if (g_flowActive) {
+        LogInfo(L"[winlogon] Screen Off (%s) ignored: flow already active",
+                source);
+        return;
+    }
+
+    PowerDefaults defaults{};
+    if (!ReadCurrentPowerDefaultsReadOnly(defaults)) {
+        return;
+    }
+
+    const DWORD targetIdleSec =
+        g_screenOffIdleSeconds.load(std::memory_order_relaxed);
+    const bool overrideDispReq =
+        g_overrideDisplayRequests.load(std::memory_order_relaxed);
+
+    ShowBlackoutOverlay();
+
+    if (!SendPipeCommand(PipeCmd::Trigger, targetIdleSec, defaults,
+                         overrideDispReq)) {
+        DestroyBlackoutOverlay();
+        return;
+    }
+
+    g_flowActive = true;
+    if (overrideDispReq) {
+        g_displayReqOverridden = true;
+    }
+    const DWORD watchdogMs = targetIdleSec * 1000 + 3000;
+    SetTimer(hwnd, kTimerWatchdog, watchdogMs, nullptr);
+    LogInfo(
+        L"[winlogon] Armed VIDEOIDLE=%lus%s via %s (orig AC=%lus DC=%lus)",
+        targetIdleSec,
+        overrideDispReq ? L" + ALLOW_DISPLAY_REQUIRED=0" : L"", source,
+        defaults.videoAc, defaults.videoDc);
+}
+
+void TriggerSoftLockscreen() {
+    if (!g_softLockReady || !g_pWlStateMachineSetSignal) {
+        LogAlways(
+            L"[winlogon] Soft Lockscreen unavailable (targets not resolved)");
+        return;
+    }
+    if (!IsActiveConsoleSession()) {
+        return;
+    }
+
+    const DWORD delaySec =
+        g_softLockDelaySeconds.load(std::memory_order_relaxed);
+    g_pendingDelayOverrideExpiryTick.store(GetTickCount64() + kOverrideExpiryMs,
+                                           std::memory_order_release);
+    g_pendingDelayOverrideSeconds.store(delaySec, std::memory_order_release);
+
+    const DWORD rc = g_pWlStateMachineSetSignal(g_displayOffSignalId, nullptr);
+    LogInfo(L"[winlogon] Soft Lockscreen WlStateMachineSetSignal(0x%lX) -> %lu (delay=%lus)",
+            g_displayOffSignalId, rc, delaySec);
+    if (rc != 0) {
+        g_pendingDelayOverrideSeconds.store(0, std::memory_order_release);
+    }
+}
+
+void TriggerSlideToShutdown() {
+    if (!g_slideToShutdownReady || !g_pWlAccessibilityOnWin32KMessage ||
+        !g_pWlGlobalContext) {
+        LogAlways(
+            L"[winlogon] Slide to Shutdown unavailable (targets not resolved)");
+        return;
+    }
+    if (!IsActiveConsoleSession()) {
+        return;
+    }
+
+    const BOOL ok = g_pWlAccessibilityOnWin32KMessage(
+        g_pWlGlobalContext, kAccessNotifySlideToShutdown);
+    LogInfo(
+        L"[winlogon] Native Slide to Shutdown WlAccessibilityOnWin32KMessage(-7) -> %d",
+        ok);
+}
+
+DWORD ReadPowerSettingDword(const POWERBROADCAST_SETTING* setting) {
+    DWORD value = 0;
+    DWORD bytes = setting->DataLength;
+    if (bytes > sizeof(value)) {
+        bytes = sizeof(value);
+    }
+    memcpy(&value, setting->Data, bytes);
+    return value;
+}
+
+void HandleDisplayStateChange(HWND hwnd, DWORD state) {
+    const bool wasOn = g_displayOn;
+    g_displayOn = (state != 0);
+
+    if (!wasOn && g_displayOn) {
+        g_lastDisplayOnTick = GetTickCount64();
+        DestroyBlackoutOverlay();
+        LogInfo(L"[winlogon] Display powered ON");
+        if (g_displayReqOverridden || g_flowActive) {
+            FinishFlowRestoreAll(hwnd, L"display wake");
+        }
+        return;
+    }
+
+    if (state == 0 && g_flowActive) {
+        LogInfo(L"[winlogon] Display powered OFF natively without Sleep");
+        FinishFlowRestoreTimeoutOnly(hwnd, L"display off");
+        if (g_lockOnScreenOff.load(std::memory_order_relaxed)) {
+            LogInfo(L"[winlogon] Locking workstation silently in the dark");
+            LockWorkStation();
+        }
+    }
+}
+
+void HandleLidStateChange(HWND hwnd, bool isClosed) {
+    if (!g_lidStateInitialized) {
+        g_lidClosed = isClosed;
+        g_lidStateInitialized = true;
+        return;
+    }
+
+    if (isClosed) {
+        if (g_lidClosed) {
+            return;
+        }
+        g_lidClosed = true;
+        if (g_handleLidClose.load(std::memory_order_relaxed)) {
+            TriggerScreenOff(hwnd, L"lid close");
+        }
+        return;
+    }
+
+    if (!g_lidClosed) {
+        return;
+    }
+    g_lidClosed = false;
+    if (g_flowActive || g_displayReqOverridden) {
+        FinishFlowRestoreAll(hwnd, L"lid reopened");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Hotkey Parsing & WinSta0\Default Worker Thread (winlogon.exe)
+// ---------------------------------------------------------------------------
+
+std::wstring TrimUpper(const std::wstring& input) {
+    size_t start = 0;
+    while (start < input.size() && iswspace(input[start])) {
+        ++start;
+    }
+    size_t end = input.size();
+    while (end > start && iswspace(input[end - 1])) {
+        --end;
+    }
+    std::wstring out;
+    out.reserve(end - start);
+    for (size_t i = start; i < end; ++i) {
+        out.push_back(static_cast<wchar_t>(towupper(input[i])));
+    }
+    return out;
+}
+
+bool ParseHotkey(const std::wstring& spec, UINT& outMods, UINT& outVk) {
+    outMods = 0;
+    outVk = 0;
+    std::wstring trimmed = TrimUpper(spec);
+    if (trimmed.empty()) {
+        return false;
+    }
+
+    size_t pos = 0;
+    while (pos <= trimmed.size()) {
+        size_t plus = trimmed.find(L'+', pos);
+        std::wstring token = TrimUpper(plus == std::wstring::npos
+                                           ? trimmed.substr(pos)
+                                           : trimmed.substr(pos, plus - pos));
+        if (token.empty()) {
+            return false;
+        }
+
+        if (token == L"CTRL" || token == L"CONTROL") {
+            outMods |= MOD_CONTROL;
+        } else if (token == L"ALT") {
+            outMods |= MOD_ALT;
+        } else if (token == L"SHIFT") {
+            outMods |= MOD_SHIFT;
+        } else if (token == L"WIN" || token == L"WINDOWS" ||
+                   token == L"SUPER") {
+            outMods |= MOD_WIN;
+        } else {
+            if (outVk != 0) {
+                return false;
+            }
+            if (token.size() == 1 &&
+                ((token[0] >= L'A' && token[0] <= L'Z') ||
+                 (token[0] >= L'0' && token[0] <= L'9'))) {
+                outVk = static_cast<UINT>(token[0]);
+            } else if (token == L"*" || token == L"MULTIPLY" ||
+                       token == L"NUM*" || token == L"NUMPAD*" ||
+                       token == L"NUMPADMULTIPLY") {
+                outVk = VK_MULTIPLY;
+            } else if (token == L"/" || token == L"DIVIDE" ||
+                       token == L"NUM/" || token == L"NUMPAD/" ||
+                       token == L"NUMPADDIVIDE") {
+                outVk = VK_DIVIDE;
+            } else if (token == L"OEM/" || token == L"SLASH") {
+                outVk = VK_OEM_2;
+            } else if (token == L"ADD" || token == L"NUMPADADD" ||
+                       token == L"PLUS") {
+                outVk = VK_ADD;
+            } else if (token == L"SUBTRACT" || token == L"NUM-" ||
+                       token == L"NUMPAD-" || token == L"NUMPADSUBTRACT") {
+                outVk = VK_SUBTRACT;
+            } else if (token.size() == 7 && token.rfind(L"NUMPAD", 0) == 0 &&
+                       token[6] >= L'0' && token[6] <= L'9') {
+                outVk = static_cast<UINT>(VK_NUMPAD0 + (token[6] - L'0'));
+            } else if (token.size() >= 2 && token[0] == L'F') {
+                unsigned long fNum = wcstoul(token.c_str() + 1, nullptr, 10);
+                if (fNum >= 1 && fNum <= 24) {
+                    outVk = static_cast<UINT>(VK_F1 + (fNum - 1));
+                } else {
+                    return false;
+                }
+            } else if (token == L"PAUSE") {
+                outVk = VK_PAUSE;
+            } else if (token == L"SCROLL" || token == L"SCROLLLOCK") {
+                outVk = VK_SCROLL;
+            } else if (token == L"PRINTSCREEN" || token == L"PRTSC") {
+                outVk = VK_SNAPSHOT;
+            } else if (token == L"INSERT" || token == L"INS") {
+                outVk = VK_INSERT;
+            } else if (token == L"DELETE" || token == L"DEL") {
+                outVk = VK_DELETE;
+            } else if (token == L"HOME") {
+                outVk = VK_HOME;
+            } else if (token == L"END") {
+                outVk = VK_END;
+            } else if (token == L"PAGEUP" || token == L"PGUP") {
+                outVk = VK_PRIOR;
+            } else if (token == L"PAGEDOWN" || token == L"PGDN") {
+                outVk = VK_NEXT;
+            } else if (token == L"SPACE") {
+                outVk = VK_SPACE;
+            } else if (token == L"ESC" || token == L"ESCAPE") {
+                outVk = VK_ESCAPE;
+            } else {
+                return false;
+            }
+        }
+
+        if (plus == std::wstring::npos) {
+            break;
+        }
+        pos = plus + 1;
+    }
+
+    return outVk != 0;
+}
+
+bool AreSlotKeysPressed(const HotkeySlot& slot) {
+    auto isDown = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
+    if ((slot.mods & MOD_SHIFT) &&
+        (isDown(VK_LSHIFT) || isDown(VK_RSHIFT) || isDown(VK_SHIFT))) {
+        return true;
+    }
+    if ((slot.mods & MOD_CONTROL) &&
+        (isDown(VK_LCONTROL) || isDown(VK_RCONTROL) || isDown(VK_CONTROL))) {
+        return true;
+    }
+    if ((slot.mods & MOD_ALT) &&
+        (isDown(VK_LMENU) || isDown(VK_RMENU) || isDown(VK_MENU))) {
+        return true;
+    }
+    if ((slot.mods & MOD_WIN) && (isDown(VK_LWIN) || isDown(VK_RWIN))) {
+        return true;
+    }
+    if (slot.vk != 0 && isDown(static_cast<int>(slot.vk))) {
+        return true;
+    }
+    return false;
+}
+
+void ApplyAllHotkeySettings(HWND hwnd) {
+    LoadCommonSettings();
+
+    for (auto& slot : g_hotkeys) {
+        if (slot.registered) {
+            UnregisterHotKey(hwnd, slot.id);
+            slot.registered = false;
+            slot.mods = 0;
+            slot.vk = 0;
+        }
+
+        PCWSTR str = Wh_GetStringSetting(slot.settingName);
+        slot.spec = str ? str : L"";
+        if (str) {
+            Wh_FreeStringSetting(str);
+        }
+
+        if (slot.spec.empty()) {
+            LogInfo(L"[winlogon] %s hotkey disabled (empty)", slot.label);
+            continue;
+        }
+
+        UINT mods = 0;
+        UINT vk = 0;
+        if (!ParseHotkey(slot.spec, mods, vk)) {
+            LogAlways(L"[winlogon] Invalid %s hotkey syntax: '%s'", slot.label,
+                      slot.spec.c_str());
+            continue;
+        }
+
+        if (!RegisterHotKey(hwnd, slot.id, mods | MOD_NOREPEAT, vk)) {
+            LogAlways(
+                L"[winlogon] RegisterHotKey(%s '%s') failed (err=%lu; likely already taken)",
+                slot.label, slot.spec.c_str(), GetLastError());
+            continue;
+        }
+
+        slot.registered = true;
+        slot.mods = mods;
+        slot.vk = vk;
+        LogInfo(L"[winlogon] Registered %s hotkey '%s' on Default desktop",
+                slot.label, slot.spec.c_str());
+    }
+}
+
+LRESULT CALLBACK ControlWndProc(HWND hwnd,
+                                UINT msg,
+                                WPARAM wParam,
+                                LPARAM lParam) {
+    if (g_externalTriggerMsg != 0 && msg == g_externalTriggerMsg) {
+        if (!IsWakeGuardActive()) {
+            TriggerScreenOff(hwnd, L"external message");
+        }
+        return 0;
+    }
+
+    switch (msg) {
+        case WM_CREATE:
+            g_controlHwnd.store(hwnd, std::memory_order_release);
+            g_wtsRegistered =
+                WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) !=
+                FALSE;
+            g_externalTriggerMsg =
+                RegisterWindowMessageW(kExternalTriggerMsgName);
+            if (g_externalTriggerMsg) {
+                ChangeWindowMessageFilterEx(hwnd, g_externalTriggerMsg,
+                                            MSGFLT_ALLOW, nullptr);
+            }
+            g_displayNotify = RegisterPowerSettingNotification(
+                hwnd, &kGuidConsoleDisplayState, DEVICE_NOTIFY_WINDOW_HANDLE);
+            g_lidNotify = RegisterPowerSettingNotification(
+                hwnd, &kGuidLidSwitchStateChange, DEVICE_NOTIFY_WINDOW_HANDLE);
+            g_displayOn = true;
+            g_lastDisplayOnTick = GetTickCount64();
+            g_lidStateInitialized = false;
+            g_lidClosed = false;
+            ApplyAllHotkeySettings(hwnd);
+            return 0;
+
+        case WM_WTSSESSION_CHANGE:
+            if (wParam == WTS_SESSION_LOGOFF) {
+                LogInfo(
+                    L"[winlogon] Session logoff detected; releasing Default desktop");
+                FinishFlowRestoreAll(hwnd, L"session logoff");
+                g_reattachDesktop = true;
+                DestroyWindow(hwnd);
+            }
+            return 0;
+
+        case WM_POWERBROADCAST:
+            if (wParam == PBT_POWERSETTINGCHANGE && lParam != 0) {
+                const auto* setting =
+                    reinterpret_cast<const POWERBROADCAST_SETTING*>(lParam);
+                if (GuidEqual(setting->PowerSetting,
+                              kGuidConsoleDisplayState)) {
+                    HandleDisplayStateChange(hwnd,
+                                             ReadPowerSettingDword(setting));
+                } else if (GuidEqual(setting->PowerSetting,
+                                     kGuidLidSwitchStateChange)) {
+                    HandleLidStateChange(hwnd,
+                                         ReadPowerSettingDword(setting) == 0);
+                }
+                return TRUE;
+            }
+            if (wParam == PBT_APMRESUMEAUTOMATIC ||
+                wParam == PBT_APMRESUMESUSPEND) {
+                FinishFlowRestoreAll(hwnd, L"system resume");
+                return TRUE;
+            }
+            break;
+
+        case WM_HOTKEY: {
+            if (g_pendingHotkeyAction != PendingHotkeyAction::None) {
+                return 0;
+            }
+            const int id = static_cast<int>(wParam);
+            if (id == kHotkeyScreenOff) {
+                if (IsWakeGuardActive()) {
+                    LogInfo(
+                        L"[winlogon] Screen Off hotkey ignored during wake guard");
+                    return 0;
+                }
+                g_pendingHotkeyAction = PendingHotkeyAction::ScreenOff;
+                g_pendingHotkeySlotIdx = 0;
+            } else if (id == kHotkeySoftLock) {
+                g_pendingHotkeyAction = PendingHotkeyAction::SoftLock;
+                g_pendingHotkeySlotIdx = 1;
+            } else if (id == kHotkeySlideToShutdown) {
+                g_pendingHotkeyAction = PendingHotkeyAction::SlideToShutdown;
+                g_pendingHotkeySlotIdx = 2;
+            } else {
+                return 0;
+            }
+
+            g_keyReleaseDeadline = GetTickCount64() + kMaxKeyReleaseWaitMs;
+            SetTimer(hwnd, kTimerWaitKeyRelease, kKeyReleasePollMs, nullptr);
+            LogInfo(L"[winlogon] %s hotkey pressed; waiting for key release",
+                    g_hotkeys[g_pendingHotkeySlotIdx].label);
+            return 0;
+        }
+
+        case WM_TIMER:
+            if (wParam == kTimerWaitKeyRelease) {
+                const bool done =
+                    g_pendingHotkeyAction == PendingHotkeyAction::None ||
+                    g_pendingHotkeySlotIdx < 0 ||
+                    !AreSlotKeysPressed(g_hotkeys[g_pendingHotkeySlotIdx]) ||
+                    GetTickCount64() >= g_keyReleaseDeadline;
+                if (done) {
+                    KillTimer(hwnd, kTimerWaitKeyRelease);
+                    const PendingHotkeyAction action = g_pendingHotkeyAction;
+                    g_pendingHotkeyAction = PendingHotkeyAction::None;
+                    g_pendingHotkeySlotIdx = -1;
+
+                    if (action == PendingHotkeyAction::ScreenOff) {
+                        TriggerScreenOff(hwnd, L"hotkey");
+                    } else if (action == PendingHotkeyAction::SoftLock) {
+                        TriggerSoftLockscreen();
+                    } else if (action == PendingHotkeyAction::SlideToShutdown) {
+                        TriggerSlideToShutdown();
+                    }
+                }
+                return 0;
+            }
+            if (wParam == kTimerWatchdog) {
+                LogInfo(
+                    L"[winlogon] Watchdog expired (input detected or display-off blocked)");
+                FinishFlowRestoreAll(hwnd, L"watchdog");
+                return 0;
+            }
+            break;
+
+        case kMsgReloadSettings:
+            ApplyAllHotkeySettings(hwnd);
+            return 0;
+
+        case WM_CLOSE:
+            FinishFlowRestoreAll(hwnd, L"window close");
+            DestroyWindow(hwnd);
+            return 0;
+
+        case WM_DESTROY:
+            KillTimer(hwnd, kTimerWaitKeyRelease);
+            KillTimer(hwnd, kTimerWatchdog);
+            g_pendingHotkeyAction = PendingHotkeyAction::None;
+            g_pendingHotkeySlotIdx = -1;
+            DestroyBlackoutOverlay();
+            if (g_displayNotify) {
+                UnregisterPowerSettingNotification(g_displayNotify);
+                g_displayNotify = nullptr;
+            }
+            if (g_lidNotify) {
+                UnregisterPowerSettingNotification(g_lidNotify);
+                g_lidNotify = nullptr;
+            }
+            if (g_wtsRegistered) {
+                WTSUnRegisterSessionNotification(hwnd);
+                g_wtsRegistered = false;
+            }
+            for (auto& slot : g_hotkeys) {
+                if (slot.registered) {
+                    UnregisterHotKey(hwnd, slot.id);
+                    slot.registered = false;
+                }
+            }
+            g_controlHwnd.store(nullptr, std::memory_order_release);
+            PostQuitMessage(0);
+            return 0;
+
+        default:
+            break;
+    }
+
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+bool IsSessionLoggedOn() {
+    LPWSTR userName = nullptr;
+    DWORD bytes = 0;
+    if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE,
+                                     WTS_CURRENT_SESSION, WTSUserName,
+                                     &userName, &bytes)) {
+        return true;
+    }
+    const bool loggedOn = (userName != nullptr && userName[0] != L'\0');
+    if (userName) {
+        WTSFreeMemory(userName);
+    }
+    return loggedOn;
+}
+
+DWORD WINAPI WinlogonWorkerThread(void*) {
+    HDESK origDesktop = GetThreadDesktop(GetCurrentThreadId());
+
+    while (WaitForSingleObject(g_stopEvent, 0) != WAIT_OBJECT_0) {
+        g_reattachDesktop = false;
+        HDESK defaultDesktop = nullptr;
+
+        for (;;) {
+            if (IsSessionLoggedOn()) {
+                defaultDesktop = OpenDesktopW(
+                    L"Default", 0, FALSE,
+                    DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS |
+                        DESKTOP_CREATEWINDOW | DESKTOP_HOOKCONTROL);
+                if (defaultDesktop) {
+                    if (SetThreadDesktop(defaultDesktop)) {
+                        break;
+                    }
+                    LogAlways(L"[winlogon] SetThreadDesktop(Default) failed: %lu",
+                              GetLastError());
+                    CloseDesktop(defaultDesktop);
+                    defaultDesktop = nullptr;
+                }
+            }
+            if (WaitForSingleObject(g_stopEvent, kDesktopRetryMs) ==
+                WAIT_OBJECT_0) {
+                return 0;
+            }
+        }
+
+        HINSTANCE hInst = GetModuleHandleW(nullptr);
+
+        WNDCLASSEXW bwc{};
+        bwc.cbSize = sizeof(bwc);
+        bwc.lpfnWndProc = BlackoutWndProc;
+        bwc.hInstance = hInst;
+        bwc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+        bwc.lpszClassName = kBlackoutWindowClass;
+        ATOM blackoutAtom = RegisterClassExW(&bwc);
+
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = ControlWndProc;
+        wc.hInstance = hInst;
+        wc.lpszClassName = kControlWindowClass;
+        ATOM ctrlAtom = RegisterClassExW(&wc);
+
+        HWND hwnd = CreateWindowExW(
+            0, kControlWindowClass, L"WinlogonTweaks", WS_OVERLAPPED, 0, 0, 0,
+            0, nullptr, nullptr, hInst, nullptr);
+        if (!hwnd) {
+            LogAlways(L"[winlogon] CreateWindowExW failed: %lu",
+                      GetLastError());
+            if (ctrlAtom) {
+                UnregisterClassW(kControlWindowClass, hInst);
+            }
+            if (blackoutAtom) {
+                UnregisterClassW(kBlackoutWindowClass, hInst);
+            }
+            if (origDesktop) {
+                SetThreadDesktop(origDesktop);
+            }
+            CloseDesktop(defaultDesktop);
+            if (WaitForSingleObject(g_stopEvent, kDesktopRetryMs) ==
+                WAIT_OBJECT_0) {
+                return 0;
+            }
+            continue;
+        }
+
+        if (WaitForSingleObject(g_stopEvent, 0) == WAIT_OBJECT_0) {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+
+        MSG msg{};
+        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        if (ctrlAtom) {
+            UnregisterClassW(kControlWindowClass, hInst);
+        }
+        if (blackoutAtom) {
+            UnregisterClassW(kBlackoutWindowClass, hInst);
+        }
+        if (origDesktop) {
+            SetThreadDesktop(origDesktop);
+        }
+        CloseDesktop(defaultDesktop);
+
+        if (!g_reattachDesktop ||
+            WaitForSingleObject(g_stopEvent, 0) == WAIT_OBJECT_0) {
+            break;
+        }
+
+        const ULONGLONG logoffWaitDeadline = GetTickCount64() + 5000;
+        while (IsSessionLoggedOn() && GetTickCount64() < logoffWaitDeadline) {
+            if (WaitForSingleObject(g_stopEvent, kDesktopRetryMs) ==
+                WAIT_OBJECT_0) {
+                return 0;
+            }
+        }
+    }
+
+    LogInfo(L"[winlogon] Worker thread stopped");
+    return 0;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// Windhawk Entrypoints (1.7+ and 2.0 compatible)
+// ---------------------------------------------------------------------------
+
+BOOL Wh_ModInit() {
+    if (IsCurrentProcessName(L"svchost.exe")) {
+        HMODULE umpoModule = GetModuleHandleW(L"umpo.dll");
+        if (!umpoModule) {
+            return FALSE;
+        }
+
+        LoadCommonSettings();
+
+        void* sendPortAddr = nullptr;
+        if (!ResolveUmpoAlpcSendPortMessageStructural(umpoModule,
+                                                      sendPortAddr) &&
+            !ResolveUmpoAlpcSendPortMessageFallbackPdb(umpoModule,
+                                                       sendPortAddr)) {
+            LogAlways(
+                L"[umpo] Failed to resolve UmpoAlpcSendPortMessage (offline + PDB)");
+            return FALSE;
+        }
+
+        g_pUmpoAlpcSendPortMessage =
+            reinterpret_cast<UmpoAlpcSendPortMessage_t>(sendPortAddr);
+
+        g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!g_stopEvent) {
+            return FALSE;
+        }
+
+        g_workerThread =
+            CreateThread(nullptr, 0, UmpoPipeServerThread, nullptr, 0, nullptr);
+        if (!g_workerThread) {
+            CloseHandle(g_stopEvent);
+            g_stopEvent = nullptr;
+            return FALSE;
+        }
+
+        g_role = Role::UmpoHost;
+        LogInfo(L"[umpo] Winlogon Tweaks v0.1.0 initialized");
+        return TRUE;
+    }
+
+    if (IsCurrentProcessName(L"winlogon.exe")) {
+        LoadCommonSettings();
+
+        void* setSignalAddr = nullptr;
+        void* delayLockAddr = nullptr;
+        void* accOnWin32KAddr = nullptr;
+        void* globalContextAddr = nullptr;
+        ResolveAllWinlogonTargets(setSignalAddr, delayLockAddr,
+                                  g_displayOffSignalId, accOnWin32KAddr,
+                                  globalContextAddr);
+
+        if (setSignalAddr && delayLockAddr) {
+            g_pWlStateMachineSetSignal =
+                reinterpret_cast<WlStateMachineSetSignal_t>(setSignalAddr);
+            if (Wh_SetFunctionHook(
+                    delayLockAddr,
+                    reinterpret_cast<void*>(WlLockGetDelayLock_Hook),
+                    reinterpret_cast<void**>(&g_pWlLockGetDelayLockOriginal))) {
+                g_softLockReady = true;
+            } else {
+                LogAlways(L"[winlogon] Failed to hook DelayLock function");
+            }
+        }
+
+        if (accOnWin32KAddr && globalContextAddr) {
+            g_pWlAccessibilityOnWin32KMessage =
+                reinterpret_cast<WlAccessibilityOnWin32KMessage_t>(
+                    accOnWin32KAddr);
+            g_pWlGlobalContext = globalContextAddr;
+            g_slideToShutdownReady = true;
+        }
+
+        g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!g_stopEvent) {
+            return FALSE;
+        }
+
+        g_workerThread =
+            CreateThread(nullptr, 0, WinlogonWorkerThread, nullptr, 0, nullptr);
+        if (!g_workerThread) {
+            CloseHandle(g_stopEvent);
+            g_stopEvent = nullptr;
+            return FALSE;
+        }
+
+        g_role = Role::Winlogon;
+        LogInfo(
+            L"[winlogon] Winlogon Tweaks v0.1.0 initialized (SoftLock=%d SlideToShutdown=%d)",
+            g_softLockReady ? 1 : 0, g_slideToShutdownReady ? 1 : 0);
+        return TRUE;
+    }
+
+    return FALSE;
+}
+
+void Wh_ModUninit() {
+    if (g_stopEvent) {
+        SetEvent(g_stopEvent);
+    }
+
+    if (g_role == Role::Winlogon) {
+        HWND hwnd = g_controlHwnd.load(std::memory_order_acquire);
+        if (hwnd) {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+    }
+
+    bool threadExited = true;
+    if (g_workerThread) {
+        const DWORD wr = WaitForSingleObject(g_workerThread, 5000);
+        if (wr == WAIT_OBJECT_0) {
+            CloseHandle(g_workerThread);
+            g_workerThread = nullptr;
+        } else {
+            threadExited = false;
+            HMODULE pinnedModule = nullptr;
+            static int s_pinAnchor = 0;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&s_pinAnchor), &pinnedModule);
+            LogAlways(L"Worker thread did not exit in time (wait=%lu); pinning",
+                      wr);
+        }
+    }
+
+    if (threadExited && g_stopEvent) {
+        CloseHandle(g_stopEvent);
+        g_stopEvent = nullptr;
+    }
+
+    g_softLockReady = false;
+    g_slideToShutdownReady = false;
+    g_role = Role::None;
+}
+
+void Wh_ModSettingsChanged() {
+    LoadCommonSettings();
+    if (g_role == Role::Winlogon) {
+        HWND hwnd = g_controlHwnd.load(std::memory_order_acquire);
+        if (hwnd) {
+            PostMessageW(hwnd, kMsgReloadSettings, 0, 0);
+        }
+    }
+}
