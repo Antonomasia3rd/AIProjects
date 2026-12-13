@@ -1328,6 +1328,12 @@ the mod's source in LogonUITweaksResources.
       $name: Wait before a rebuild (ms)
     $name: Classic battery flyout
   - advancedPower:
+    - allowSystemDialog: false
+      $name: Allow opening Advanced Power Options on Secure Desktop
+      $description: >-
+        Opt-in: XAML flyouts cannot run on Secure Desktop, so this opens the
+        classic Win32 powercfg.cpl dialog inside LogonUI (which runs as SYSTEM)
+        before sign-in.
     - action: advanced
       $name: '"More power options" link'
       $options:
@@ -1422,6 +1428,12 @@ the mod's source in LogonUITweaksResources.
     - sndvol-dll: SndVolSSO.dll's icons
     - sndvol-mun: SndVolSSO.dll.mun's icons
   - sndVol:
+    - allowLaunch: false
+      $name: Allow launching SndVol.exe on Secure Desktop
+      $description: >-
+        Opt-in: XAML volume flyouts cannot run on Secure Desktop, so clicking
+        the Volume button spawns SndVol.exe as SYSTEM before sign-in when
+        enabled.
     - launchParameters: -f
       $name: SndVol parameters
       $description: >-
@@ -1497,6 +1509,12 @@ the mod's source in LogonUITweaksResources.
       $name: Y offset (screen pixels)
     $name: Classic clock flyout
   - fullDateTime:
+    - allowSystemDialog: false
+      $name: Allow opening Date and Time on Secure Desktop
+      $description: >-
+        Opt-in: XAML flyouts cannot run on Secure Desktop, so this opens the
+        classic Win32 timedate.cpl dialog inside LogonUI (which runs as SYSTEM),
+        which can change the system time before sign-in.
     - placement: button
       $name: Placement
       $options:
@@ -2695,6 +2713,9 @@ std::atomic<AnchorSide> g_batteryFlyoutAnchorSide{
     AnchorSide::Automatic};
 std::atomic<int> g_batteryFlyoutOffsetX{0};
 std::atomic<int> g_batteryFlyoutOffsetY{0};
+std::atomic<bool> g_allowAdvancedPowerSystemDialog{false};
+std::atomic<bool> g_allowSndVolLaunch{false};
+std::atomic<bool> g_allowDateTimeSystemDialog{false};
 std::atomic<MorePowerOptionsAction> g_morePowerOptionsAction{
     MorePowerOptionsAction::AdvancedPowerOptions};
 std::atomic<AdvancedPowerPlacementMode> g_advancedPowerPlacement{
@@ -3796,6 +3817,13 @@ void LoadSettings() {
            clockFlyoutOffsetX,
            clockFlyoutOffsetY);
 
+    const bool allowDateTimeSystemDialog =
+        GuardedWhGetIntSetting(L"clock.fullDateTime.allowSystemDialog") != 0;
+    g_allowDateTimeSystemDialog.store(allowDateTimeSystemDialog,
+                                      std::memory_order_relaxed);
+    ModLog(L"Date and Time system dialog opt-in: %d",
+           allowDateTimeSystemDialog ? 1 : 0);
+
     PCWSTR clockDateTimePlacementSetting =
         GuardedWhGetStringSetting(L"clock.fullDateTime.placement");
     ClockPlacementMode clockDateTimePlacement =
@@ -3855,6 +3883,13 @@ void LoadSettings() {
            AnchorSideName(batteryFlyoutSide),
            batteryFlyoutOffsetX,
            batteryFlyoutOffsetY);
+
+    const bool allowAdvancedPowerSystemDialog =
+        GuardedWhGetIntSetting(L"battery.advancedPower.allowSystemDialog") != 0;
+    g_allowAdvancedPowerSystemDialog.store(allowAdvancedPowerSystemDialog,
+                                           std::memory_order_relaxed);
+    ModLog(L"Advanced Power Options system dialog opt-in: %d",
+           allowAdvancedPowerSystemDialog ? 1 : 0);
 
     PCWSTR morePowerSetting =
         GuardedWhGetStringSetting(L"battery.advancedPower.action");
@@ -3956,6 +3991,11 @@ void LoadSettings() {
            AnchorSideName(sndVolMixerSide),
            sndVolMixerOffsetX,
            sndVolMixerOffsetY);
+
+    const bool allowSndVolLaunch =
+        GuardedWhGetIntSetting(L"volume.sndVol.allowLaunch") != 0;
+    g_allowSndVolLaunch.store(allowSndVolLaunch, std::memory_order_relaxed);
+    ModLog(L"SndVol launch opt-in: %d", allowSndVolLaunch ? 1 : 0);
 
     PCWSTR sndVolParametersSetting =
         GuardedWhGetStringSetting(L"volume.sndVol.launchParameters");
@@ -7031,6 +7071,11 @@ DWORD WINAPI AdvancedPowerOptionsThreadProc(void*) {
 }
 
 bool LaunchAdvancedPowerOptionsDirect() {
+    if (!g_allowAdvancedPowerSystemDialog.load(std::memory_order_relaxed)) {
+        ModLog(L"Advanced Power Options blocked: enable battery.advancedPower.allowSystemDialog to allow powercfg.cpl on Secure Desktop");
+        return false;
+    }
+
     bool expected = false;
     if (!g_advancedPowerDialogActive.compare_exchange_strong(
             expected, true, std::memory_order_acq_rel)) {
@@ -7848,6 +7893,11 @@ bool LaunchClassicDateTimeDialog(
         FrameworkElement const& anchorElement) {
     if (g_clockClickAction.load(std::memory_order_relaxed) !=
         ClockClickAction::DateTimeDialog) {
+        return false;
+    }
+
+    if (!g_allowDateTimeSystemDialog.load(std::memory_order_relaxed)) {
+        ModLog(L"Date and Time blocked: enable clock.fullDateTime.allowSystemDialog to allow timedate.cpl on Secure Desktop");
         return false;
     }
 
@@ -8772,6 +8822,10 @@ bool HandleVolumeClickBeforeLaunch() {
 bool LaunchNativeSndVol(FrameworkElement const& anchorElement) {
     if (HandleVolumeClickBeforeLaunch()) {
         return true;
+    }
+    if (!g_allowSndVolLaunch.load(std::memory_order_relaxed)) {
+        ModLog(L"SndVol launch blocked: enable volume.sndVol.allowLaunch to allow launching SndVol.exe on Secure Desktop");
+        return false;
     }
     wchar_t systemDir[MAX_PATH]{};
     const UINT length = GetSystemDirectoryW(systemDir, ARRAYSIZE(systemDir));
