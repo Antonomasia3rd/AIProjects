@@ -2,7 +2,7 @@
 // @id              soft-lockscreen-hotkey
 // @name            Soft Lockscreen Hotkey
 // @description     Triggers Windows' genuine Modern Standby soft lockscreen on demand with a hotkey directly from winlogon.exe—single-process, symbol-free offline resolution (Win 8.0–11), survives explorer.exe crashes, no display-off, no registry/power edits, and works with Windows Hello or "Require sign-in: Never/Every time".
-// @version         0.4.0
+// @version         0.4.1
 // @author          Antonomasia3rd
 // @include         winlogon.exe
 // @architecture    x86-64
@@ -82,12 +82,14 @@ list**, include `winlogon.exe` if it is excluded on your system).
   $name: Soft-lock duration before real lock
   $description: >-
     How long Windows keeps the soft lockscreen dismissible without signing in
-    before escalating to a real lock. Windows clamps this to 60–900 seconds.
+    before escalating to a real lock. Choose Indefinite to keep the soft
+    lockscreen open without escalating (~24.8 days, max safe 32-bit timer).
   $options:
   - "60": 1 minute
   - "180": 3 minutes
   - "300": 5 minutes
-  - "900": 15 minutes (maximum Windows allows)
+  - "900": 15 minutes
+  - "indefinite": Indefinite (never escalate to real lock)
 - enableLogging: false
   $name: Verbose logging
   $description: Log state transitions and diagnostics to Windhawk's mod log.
@@ -122,6 +124,9 @@ constexpr DWORD kDesktopRetryMs = 500;
 constexpr DWORD kFallbackDisplayOffSignal = 0x22;
 constexpr DWORD kMaxSignalTableScan = 64;
 constexpr DWORD kOverrideExpiryMs = 5000;
+// Max seconds that fit in a signed 32-bit millisecond timer (2147483 * 1000
+// = 0x7FFFFF38 ms ~= 24.85 days), avoiding overflow on all Windows 8.0-11 builds.
+constexpr DWORD kIndefiniteDelaySeconds = 2147483;
 
 using WlStateMachineSetSignal_t = DWORD(WINAPI*)(DWORD signal,
                                                  void* signalData);
@@ -184,9 +189,11 @@ void LoadCommonSettings() {
     DWORD delaySec = 300;
     PCWSTR delayStr = Wh_GetStringSetting(L"signInAfterSeconds");
     if (delayStr) {
-        if (*delayStr) {
+        if (_wcsicmp(delayStr, L"indefinite") == 0) {
+            delaySec = kIndefiniteDelaySeconds;
+        } else if (*delayStr) {
             unsigned long parsed = wcstoul(delayStr, nullptr, 10);
-            if (parsed >= 60 && parsed <= 900) {
+            if (parsed >= 1 && parsed <= kIndefiniteDelaySeconds) {
                 delaySec = static_cast<DWORD>(parsed);
             }
         }
