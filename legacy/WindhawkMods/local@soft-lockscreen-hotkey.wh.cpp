@@ -2,11 +2,11 @@
 // @id              soft-lockscreen-hotkey
 // @name            Soft Lockscreen Hotkey
 // @description     Triggers Windows' genuine Modern Standby soft lockscreen on demand with a hotkey directly from winlogon.exe—single-process, symbol-free offline resolution (Win 8.0–11), survives explorer.exe crashes, no display-off, no registry/power edits, and works with Windows Hello or "Require sign-in: Never/Every time".
-// @version         0.4.1
+// @version         0.4.2
 // @author          Antonomasia3rd
 // @include         winlogon.exe
 // @architecture    x86-64
-// @compilerOptions -luser32 -std=c++17
+// @compilerOptions -luser32 -lwtsapi32 -std=c++17
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
@@ -97,6 +97,7 @@ list**, include `winlogon.exe` if it is excluded on your system).
 // ==/WindhawkModSettings==
 
 #include <windows.h>
+#include <wtsapi32.h>
 
 #include <atomic>
 #include <cstdarg>
@@ -154,6 +155,8 @@ UINT g_registeredMods = 0;
 UINT g_registeredVk = 0;
 bool g_waitingKeyRelease = false;
 ULONGLONG g_keyReleaseDeadline = 0;
+bool g_wtsRegistered = false;
+bool g_reattachDesktop = false;
 
 // ---------------------------------------------------------------------------
 // Logging & Settings
@@ -929,7 +932,19 @@ LRESULT CALLBACK HotkeyWndProc(HWND hwnd,
     switch (msg) {
         case WM_CREATE:
             g_hotkeyHwnd.store(hwnd, std::memory_order_release);
+            g_wtsRegistered =
+                WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) !=
+                FALSE;
             ApplyHotkeySetting(hwnd);
+            return 0;
+
+        case WM_WTSSESSION_CHANGE:
+            if (wParam == WTS_SESSION_LOGOFF) {
+                LogInfo(
+                    L"[winlogon] Session logoff detected; releasing Default desktop");
+                g_reattachDesktop = true;
+                DestroyWindow(hwnd);
+            }
             return 0;
 
         case WM_HOTKEY:
@@ -966,6 +981,10 @@ LRESULT CALLBACK HotkeyWndProc(HWND hwnd,
         case WM_DESTROY:
             KillTimer(hwnd, kTimerWaitKeyRelease);
             g_waitingKeyRelease = false;
+            if (g_wtsRegistered) {
+                WTSUnRegisterSessionNotification(hwnd);
+                g_wtsRegistered = false;
+            }
             if (g_hotkeyRegistered) {
                 UnregisterHotKey(hwnd, kHotkeyId);
                 g_hotkeyRegistered = false;
@@ -979,43 +998,91 @@ LRESULT CALLBACK HotkeyWndProc(HWND hwnd,
     }
 }
 
+bool IsSessionLoggedOn() {
+    LPWSTR userName = nullptr;
+    DWORD bytes = 0;
+    if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE,
+                                     WTS_CURRENT_SESSION, WTSUserName,
+                                     &userName, &bytes)) {
+        return true;
+    }
+    const bool loggedOn = (userName != nullptr && userName[0] != L'\0');
+    if (userName) {
+        WTSFreeMemory(userName);
+    }
+    return loggedOn;
+}
+
 DWORD WINAPI HotkeyThreadProc(void*) {
     HDESK origDesktop = GetThreadDesktop(GetCurrentThreadId());
-    HDESK defaultDesktop = nullptr;
 
-    // Wait until WinSta0\Default exists (important when winlogon starts at boot
-    // before the interactive desktop is created).
-    for (;;) {
-        defaultDesktop = OpenDesktopW(
-            L"Default", 0, FALSE,
-            DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS | DESKTOP_CREATEWINDOW |
-                DESKTOP_HOOKCONTROL);
-        if (defaultDesktop) {
-            if (SetThreadDesktop(defaultDesktop)) {
-                break;
+    while (WaitForSingleObject(g_stopEvent, 0) != WAIT_OBJECT_0) {
+        g_reattachDesktop = false;
+        HDESK defaultDesktop = nullptr;
+
+        // Wait until a user is logged on and WinSta0\Default exists (handles
+        // boot startup and sign-out -> sign-in cycles cleanly).
+        for (;;) {
+            if (IsSessionLoggedOn()) {
+                defaultDesktop = OpenDesktopW(
+                    L"Default", 0, FALSE,
+                    DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS |
+                        DESKTOP_CREATEWINDOW | DESKTOP_HOOKCONTROL);
+                if (defaultDesktop) {
+                    if (SetThreadDesktop(defaultDesktop)) {
+                        break;
+                    }
+                    LogAlways(L"[winlogon] SetThreadDesktop(Default) failed: %lu",
+                              GetLastError());
+                    CloseDesktop(defaultDesktop);
+                    defaultDesktop = nullptr;
+                }
             }
-            LogAlways(L"[winlogon] SetThreadDesktop(Default) failed: %lu",
+            if (WaitForSingleObject(g_stopEvent, kDesktopRetryMs) ==
+                WAIT_OBJECT_0) {
+                return 0;
+            }
+        }
+
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = HotkeyWndProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = kHotkeyWindowClass;
+        ATOM atom = RegisterClassExW(&wc);
+
+        HWND hwnd =
+            CreateWindowExW(0, kHotkeyWindowClass, L"", 0, 0, 0, 0, 0,
+                            HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
+        if (!hwnd) {
+            LogAlways(L"[winlogon] CreateWindowExW failed: %lu",
                       GetLastError());
+            if (atom) {
+                UnregisterClassW(kHotkeyWindowClass, wc.hInstance);
+            }
+            if (origDesktop) {
+                SetThreadDesktop(origDesktop);
+            }
             CloseDesktop(defaultDesktop);
-            defaultDesktop = nullptr;
+            if (WaitForSingleObject(g_stopEvent, kDesktopRetryMs) ==
+                WAIT_OBJECT_0) {
+                return 0;
+            }
+            continue;
         }
-        if (WaitForSingleObject(g_stopEvent, kDesktopRetryMs) ==
-            WAIT_OBJECT_0) {
-            return 0;
+
+        // Handle the case where Wh_ModUninit signaled stop before WM_CREATE
+        // stored g_hotkeyHwnd.
+        if (WaitForSingleObject(g_stopEvent, 0) == WAIT_OBJECT_0) {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
         }
-    }
 
-    WNDCLASSEXW wc{};
-    wc.cbSize = sizeof(wc);
-    wc.lpfnWndProc = HotkeyWndProc;
-    wc.hInstance = GetModuleHandleW(nullptr);
-    wc.lpszClassName = kHotkeyWindowClass;
-    ATOM atom = RegisterClassExW(&wc);
+        MSG msg;
+        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
 
-    HWND hwnd = CreateWindowExW(0, kHotkeyWindowClass, L"", 0, 0, 0, 0, 0,
-                                HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
-    if (!hwnd) {
-        LogAlways(L"[winlogon] CreateWindowExW failed: %lu", GetLastError());
         if (atom) {
             UnregisterClassW(kHotkeyWindowClass, wc.hInstance);
         }
@@ -1023,28 +1090,23 @@ DWORD WINAPI HotkeyThreadProc(void*) {
             SetThreadDesktop(origDesktop);
         }
         CloseDesktop(defaultDesktop);
-        return 1;
+
+        if (!g_reattachDesktop ||
+            WaitForSingleObject(g_stopEvent, 0) == WAIT_OBJECT_0) {
+            break;
+        }
+
+        // Wait for the old session user to clear so we don't immediately
+        // re-open the dying Default desktop during logoff teardown.
+        const ULONGLONG logoffWaitDeadline = GetTickCount64() + 5000;
+        while (IsSessionLoggedOn() && GetTickCount64() < logoffWaitDeadline) {
+            if (WaitForSingleObject(g_stopEvent, kDesktopRetryMs) ==
+                WAIT_OBJECT_0) {
+                return 0;
+            }
+        }
     }
 
-    // Handle the case where Wh_ModUninit signaled stop before WM_CREATE stored
-    // g_hotkeyHwnd.
-    if (WaitForSingleObject(g_stopEvent, 0) == WAIT_OBJECT_0) {
-        PostMessageW(hwnd, WM_CLOSE, 0, 0);
-    }
-
-    MSG msg;
-    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
-    }
-
-    if (atom) {
-        UnregisterClassW(kHotkeyWindowClass, wc.hInstance);
-    }
-    if (origDesktop) {
-        SetThreadDesktop(origDesktop);
-    }
-    CloseDesktop(defaultDesktop);
     LogInfo(L"[winlogon] Hotkey thread stopped");
     return 0;
 }
