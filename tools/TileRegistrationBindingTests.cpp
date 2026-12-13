@@ -48,7 +48,7 @@ void Injected(){
     Check(base.profileContents==0&&base.hostContents==0,"loading an activation binding never reads account INI or executable contents");
     Fixture prefixed;prefixed.context.packageRoot=L"\\\\?\\"+prefixed.context.packageRoot;prefixed.context.executable=L"\\\\?\\"+prefixed.context.executable;
     Check(prefixed.LoadIt(),"equivalent extended package context paths normalize before ordinary file validation");
-    for(unsigned kind=0;kind<20;++kind){
+    for(unsigned kind=0;kind<21;++kind){
         Fixture bad;
         switch(kind){
         case 0:bad.context.userSid=L"S-1-5-21-999-888-777-1002";break;
@@ -71,6 +71,7 @@ void Injected(){
         case 17:bad.context.packageRoot=L"\\\\server\\cache";break;
         case 18:bad.context.executable=bad.context.packageRoot+L"\\Another.exe";break;
         case 19:bad.At(bad.binding.hostPath).finalPath=L"C:\\OTHER\\HOST.EXE";break;
+        case 20:bad.At(bad.binding.profile).finalPath=L"C:\\OTHER\\PROFILE.INI";break;
         }
         Check(!bad.LoadIt(),"foreign malformed linked relocated or mismatched binding fails closed");
     }

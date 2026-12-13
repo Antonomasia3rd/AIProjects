@@ -10,9 +10,10 @@ Source-only C++ mods for [Windhawk](https://windhawk.net/). Import any `.wh.cpp`
 ## 📂 Mod Catalog
 
 ### Sign-in, Lock Screen & Shell
-- **[LogonUI Tweaks](local@logonui-tweaks.wh.cpp)** (`0.8.28`) — Brings Windows 8.1 sign-in/lock-screen features to Windows 10/11, plus battery/volume controls, custom status screens, split buttons, and scaling.
+- **[LogonUI Tweaks](local@logonui-tweaks.wh.cpp)** (`0.8.34`) — Brings Windows 8.1 sign-in/lock-screen features to Windows 10/11, plus battery/volume controls, custom status screens, split buttons, and scaling.
 - **[Soft Lockscreen Hotkey](local@soft-lockscreen-hotkey.wh.cpp)** (`0.4.2`) — Triggers Windows' genuine Modern Standby soft lockscreen on demand with a hotkey directly from `winlogon.exe` (single-process, symbol-free offline resolution on Windows 8.0–11, no display-off, no registry/power edits).
 - **[Windows 10 Tablet Mode restoration](local@windows-10-tablet-mode-restoration.wh.cpp)** (`0.5.22`) — Restores Windows 10 Tablet Mode shell, taskbar, Start, and switching behavior on Windows 11.
+- **[Windows NT Alt+Tab restoration](local@windows-nt-alt-tab-restoration.wh.cpp)** (`0.1.0`) — Restores the classic Windows NT–Windows 11 23H2 Alt+Tab switcher removed from the kernel in Windows 11 24H2.
 - **[Windows 11 Lock Screen Styler — Win10 layout](local@windows-11-lockapp-styler.wh.cpp)** (`1.0.3`) — Windows 10 lock-screen layout variant (see also [LockScreenWin10](LockScreenWin10/README.md)).
 - **[ExplorerPatcher camera notice fix](local@ep-camera-osd-fix.wh.cpp)** (`1.0.0`) — Fixes ExplorerPatcher taskbar crashes on camera toggle and hides the notice on the lock screen.
 - **[Classic taskbar colored running indicators](local@ep-colored-running-indicators.wh.cpp)** (`0.13`) — Customizes per-app running indicators on Windows 10 (10240–19045 / Server 20348), Windows 11 classic (`22000`–`22631`), and ExplorerPatcher taskbars with symbol-free offline resolution and `finalOutput` post-transform.
@@ -22,7 +23,7 @@ Source-only C++ mods for [Windhawk](https://windhawk.net/). Import any `.wh.cpp`
 - **[Center Windows + Geometry](local@center-window-geometry.wh.cpp)** (`0.2`) — Centers new windows and displays coordinates/size while moving or resizing.
 - **[Snipping Tool Border Fix](local@snipping-tool-border-fix.wh.cpp)** (`1.0`) — Avoids the Smart Crop border issue in Snipping Tool.
 - **[Word — Remove Upgrade button](local@word-hide-upgrade-your-plan.wh.cpp)** (`1.1.0`) — Hides Microsoft Word's Upgrade button in the title bar.
-- **[Rhythm Doctor multi-window taskbar entries](local@rhythm-doctor-multiwindow-taskbar.wh.cpp)** (`0.5.3`) — Shows Rhythm Doctor's auxiliary windows on the taskbar.
+- **[Rhythm Doctor multi-window taskbar entries](local@rhythm-doctor-multiwindow-taskbar.wh.cpp)** (`0.7.0`) — Shows Rhythm Doctor's auxiliary windows on the taskbar.
 - **[Keep audio playing in switched-away sessions](local@keep-session-audio.playing.wh.cpp)** (`0.2.0`) — Prevents audio from muting when switching Windows user sessions.
 - **[Always UIAccess](local@always-uiaccess.wh.cpp)** (`2.4.3`) — Launches/patches allowlisted child processes as UIAccess via Windhawk's service.
 - **[Window Band Preference](local@window-band-preference.wh.cpp)** (`0.2.1`) & **[Window Lock Band](local@window-lock-band.wh.cpp)** (`2.2.0`) — Control Z-order window bands for listed processes *(overlapping; use one)*.

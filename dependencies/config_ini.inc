@@ -118,39 +118,41 @@ inline bool ReadWholeFileBytes(
         return false;
     };
 
+    const size_t limit = maxBytes > static_cast<size_t>(INT_MAX)
+        ? static_cast<size_t>(INT_MAX)
+        : maxBytes;
     LARGE_INTEGER size = {};
-    if (!GetFileSizeEx(file, &size))
+    if (GetFileSizeEx(file, &size))
     {
-        return fail(GetLastError());
-    }
-    if (size.QuadPart < 0)
-    {
-        return fail(ERROR_INVALID_DATA);
-    }
-    if (size.QuadPart > INT_MAX ||
-        static_cast<unsigned long long>(size.QuadPart) >
-            static_cast<unsigned long long>(maxBytes))
-    {
-        return fail(ERROR_FILE_TOO_LARGE);
+        if (size.QuadPart < 0)
+        {
+            return fail(ERROR_INVALID_DATA);
+        }
+        if (static_cast<unsigned long long>(size.QuadPart) >
+            static_cast<unsigned long long>(limit))
+        {
+            return fail(ERROR_FILE_TOO_LARGE);
+        }
+        bytes.reserve(static_cast<size_t>(size.QuadPart));
     }
 
-    bytes.resize(static_cast<size_t>(size.QuadPart));
-    BYTE* cursor = bytes.empty() ? nullptr : bytes.data();
-    size_t remaining = bytes.size();
-    while (remaining > 0)
+    std::vector<BYTE> buffer(64 * 1024);
+    for (;;)
     {
-        DWORD chunk = static_cast<DWORD>(std::min<size_t>(remaining, 1024 * 1024));
         DWORD read = 0;
-        if (!ReadFile(file, cursor, chunk, &read, nullptr))
+        if (!ReadFile(file, buffer.data(), static_cast<DWORD>(buffer.size()), &read, nullptr))
         {
             return fail(GetLastError());
         }
         if (read == 0)
         {
-            return fail(ERROR_HANDLE_EOF);
+            break;
         }
-        cursor += read;
-        remaining -= read;
+        if (static_cast<size_t>(read) > limit - bytes.size())
+        {
+            return fail(ERROR_FILE_TOO_LARGE);
+        }
+        bytes.insert(bytes.end(), buffer.data(), buffer.data() + read);
     }
 
     if (!CloseHandle(file))
@@ -196,6 +198,50 @@ inline bool DecodeTextBytes(const std::vector<BYTE>& bytes, std::wstring& out)
     if (bytes.empty())
     {
         out.clear();
+        return true;
+    }
+
+    if (bytes.size() >= 4 &&
+        ((bytes[0] == 0xFF && bytes[1] == 0xFE && bytes[2] == 0x00 && bytes[3] == 0x00) ||
+         (bytes[0] == 0x00 && bytes[1] == 0x00 && bytes[2] == 0xFE && bytes[3] == 0xFF)))
+    {
+        const bool bigEndian = (bytes[0] == 0x00);
+        if ((bytes.size() - 4) % 4 != 0)
+        {
+            out.clear();
+            return false;
+        }
+        const size_t count = (bytes.size() - 4) / 4;
+        out.clear();
+        out.reserve(count);
+        for (size_t i = 0; i < count; ++i)
+        {
+            const size_t base = 4 + i * 4;
+            DWORD cp = bigEndian
+                ? ((static_cast<DWORD>(bytes[base + 0]) << 24) |
+                   (static_cast<DWORD>(bytes[base + 1]) << 16) |
+                   (static_cast<DWORD>(bytes[base + 2]) << 8) |
+                   static_cast<DWORD>(bytes[base + 3]))
+                : (static_cast<DWORD>(bytes[base + 0]) |
+                   (static_cast<DWORD>(bytes[base + 1]) << 8) |
+                   (static_cast<DWORD>(bytes[base + 2]) << 16) |
+                   (static_cast<DWORD>(bytes[base + 3]) << 24));
+            if (cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu))
+            {
+                out.clear();
+                return false;
+            }
+            if (cp <= 0xFFFFu)
+            {
+                out.push_back(static_cast<wchar_t>(cp));
+            }
+            else
+            {
+                cp -= 0x10000u;
+                out.push_back(static_cast<wchar_t>(0xD800u + (cp >> 10)));
+                out.push_back(static_cast<wchar_t>(0xDC00u + (cp & 0x3FFu)));
+            }
+        }
         return true;
     }
 

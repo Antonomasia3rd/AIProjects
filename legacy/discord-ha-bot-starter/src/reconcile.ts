@@ -177,8 +177,8 @@ async function fetchAuditPageAfter(
   after: string
 ): Promise<GuildAuditLogsEntry[]> {
   const logs = await guild.fetchAuditLogs({ limit: 100, after });
-  return [...logs.entries.values()].sort(
-    (a, b) => a.createdTimestamp - b.createdTimestamp
+  return [...logs.entries.values()].sort((a, b) =>
+    BigInt(a.id) < BigInt(b.id) ? -1 : BigInt(a.id) > BigInt(b.id) ? 1 : 0
   );
 }
 

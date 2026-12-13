@@ -381,6 +381,7 @@ public:
         maxRecentLines_ = options.maxRecentLines == 0 ? 1 : options.maxRecentLines;
         if (targetChanged)
         {
+            ++targetGeneration_;
             ResetFileWriteFailureLocked();
         }
         TrimRecentLocked();
@@ -392,6 +393,7 @@ public:
         if (filePath_ != filePath)
         {
             filePath_ = filePath;
+            ++targetGeneration_;
             ResetFileWriteFailureLocked();
         }
     }
@@ -420,7 +422,9 @@ public:
         GetLocalTime(&st);
 
         wchar_t prefix[96] = {};
-        swprintf_s(prefix,
+        _snwprintf_s(prefix,
+            _countof(prefix),
+            _TRUNCATE,
             L"%04u-%02u-%02u %02u:%02u:%02u [%s] ",
             st.wYear,
             st.wMonth,
@@ -507,6 +511,7 @@ private:
         bool writeUtf8Bom = true;
         bool reportFailure = true;
         DWORD lockWaitMs = INFINITE;
+        unsigned long long targetGeneration = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (!enabled_)
@@ -522,6 +527,7 @@ private:
             writeUtf8Bom = writeUtf8Bom_;
             reportFailure = reportFileWriteFailuresToRecent_;
             lockWaitMs = lockWaitMs_;
+            targetGeneration = targetGeneration_;
         }
 
         if (shouldWriteConsole)
@@ -537,14 +543,21 @@ private:
         if (AppendUtf8LineToFile(filePath, line, writeUtf8Bom, lockWaitMs))
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            lastFileWriteFailed_ = false;
-            lastFileWriteError_ = ERROR_SUCCESS;
-            failureReported_ = false;
+            if (targetGeneration_ == targetGeneration)
+            {
+                lastFileWriteFailed_ = false;
+                lastFileWriteError_ = ERROR_SUCCESS;
+                failureReported_ = false;
+            }
             return;
         }
 
         DWORD error = GetLastError();
         std::lock_guard<std::mutex> lock(mutex_);
+        if (targetGeneration_ != targetGeneration)
+        {
+            return;
+        }
         lastFileWriteFailed_ = true;
         lastFileWriteError_ = error;
         if (reportFailure && !failureReported_)
@@ -571,6 +584,7 @@ private:
     bool writeUtf8Bom_ = true;
     bool reportFileWriteFailuresToRecent_ = true;
     DWORD lockWaitMs_ = 5000;
+    unsigned long long targetGeneration_ = 0;
     bool failureReported_ = false;
     bool lastFileWriteFailed_ = false;
     DWORD lastFileWriteError_ = ERROR_SUCCESS;

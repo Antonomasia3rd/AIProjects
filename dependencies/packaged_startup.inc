@@ -444,7 +444,7 @@ inline bool CommitPackagedStartupTaskIniState(
         return false;
     }
 
-    if (previousStartup.enabled != previousConfigured)
+    if (desired && previousStartup.enabled != previousConfigured)
     {
         PackagedStartupStatus reconciled;
         std::wstring reconcileError;

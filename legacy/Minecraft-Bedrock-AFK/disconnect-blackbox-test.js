@@ -38,6 +38,16 @@ assert.strictEqual(report.lastKick.reason.reason, 'server_id_conflict')
   assert.strictEqual(report.lastViolation.packet.severity, 'terminating')
 }
 
+{
+  const rearmTimeout = new DisconnectBlackBox({ username: 'I/O-TEST', host: 'example', port: 19132, maxPacketHistory: Number.NaN })
+  assert.strictEqual(rearmTimeout.maxPacketHistory, 24)
+  for (let i = 0; i < 30; i++) rearmTimeout.recordPacket({ name: `pkt_${i}` })
+  assert.strictEqual(rearmTimeout.recentPackets.length, 24)
+  rearmTimeout.markLocalDisconnect('Post-respawn movement re-arm MOVE input lock timeout', 'post-respawn-rearm-timeout')
+  const rearmReport = rearmTimeout.buildReport({ dead: false })
+  assert.strictEqual(rearmReport.classification, 'local-post-respawn-rearm-timeout')
+}
+
 console.log('✅ Disconnect black-box unit test OK')
 console.log('   transport error     : classified')
 console.log('   respawn timeout     : distinguished as local')

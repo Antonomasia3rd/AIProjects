@@ -42,6 +42,7 @@ Before reporting an issue make sure this is not the case.
 #include <winevt.h>
 #include <uxtheme.h>
 
+#include <atomic>
 #include <cmath>
 #include <mutex>
 #include <unordered_map>
@@ -489,8 +490,9 @@ enum os_build : ULONG
 };
 
 ULONG g_buildNumber = 0;
-bool g_fWindows81 = false;
-bool g_fScaleShrink = false;
+std::atomic<bool> g_fWindows81{false};
+std::atomic<bool> g_fScaleShrink{false};
+std::atomic<bool> g_unloading{false};
 
 struct CBaseObject
 {
@@ -822,7 +824,7 @@ D2D1::Matrix4x4F MakePerspective()
     float depth = 1.01f;
     auto projection = D2D1::Matrix4x4F::PerspectiveProjection(depth);
 
-    if (g_fScaleShrink)
+    if (g_fScaleShrink.load(std::memory_order_relaxed))
         return D2D1::Matrix4x4F::Scale(1.f / depth, 1.f / depth, 1.f) * projection;
 
     return projection;
@@ -893,9 +895,10 @@ D2D1::Matrix4x4F BuildMatrix(float *opacity, WindowAnimationType animationType, 
 
         *opacity = minimize ? cv * .85f : cv;
 
-        float pitch = g_fWindows81 ? 0.f : v1 * -5.f;
-        float yaw = g_fWindows81 ? 0.f : v1 * -8.f;
-        float roll = g_fWindows81 ? 0.f : v1 * -1.f;
+        const bool windows81 = g_fWindows81.load(std::memory_order_relaxed);
+        float pitch = windows81 ? 0.f : v1 * -5.f;
+        float yaw = windows81 ? 0.f : v1 * -8.f;
+        float roll = windows81 ? 0.f : v1 * -1.f;
 
         matrixModel =
         {
@@ -989,8 +992,16 @@ HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAn
     auto compositor = desktopManager ? desktopManager->GetCompositor() : nullptr;
 
     HRESULT hr = CTopLevelWindow3D_StartAnimation_orig(pThis, currentAnimationType);
+    if (!pThis || g_unloading.load(std::memory_order_acquire))
+    {
+        return hr;
+    }
 
     std::lock_guard<std::mutex> lock(g_mapsMutex);
+    if (g_unloading.load(std::memory_order_acquire))
+    {
+        return hr;
+    }
     auto& animData = g_windowMap[pThis];
 
     // Windows 10 2004-22H2 doesn't check if the effect group is null so we have to do some bullshit
@@ -1024,7 +1035,12 @@ HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAn
             }
         }
 
-        if (hr = CVisualProxy_SetEffect(pThis->GetVisualProxy(), animData.effect); FAILED(hr))
+        auto visualProxy = pThis->GetVisualProxy();
+        if (!visualProxy)
+        {
+            return hr;
+        }
+        if (hr = CVisualProxy_SetEffect(visualProxy, animData.effect); FAILED(hr))
         {
             Wh_Log(L"Failed to set effect to visual proxy: %x", hr);
             return hr;
@@ -1052,7 +1068,12 @@ HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAn
     }
     else
     {
-        if (hr = CVisualProxy_SetEffect(pThis->GetVisualProxy(), animData.emptyEffect); FAILED(hr))
+        auto visualProxy = pThis->GetVisualProxy();
+        if (!visualProxy)
+        {
+            return hr;
+        }
+        if (hr = CVisualProxy_SetEffect(visualProxy, animData.emptyEffect); FAILED(hr))
         {
             Wh_Log(L"Failed to set effect to visual proxy: %x", hr);
             return hr;
@@ -1083,17 +1104,39 @@ HRESULT CTopLevelWindow3D_Destructor_hook(CTopLevelWindow3D *pThis)
 HRESULT (*CTopLevelWindow3D_UpdateAnimatedResources_orig)(CTopLevelWindow3D *);
 HRESULT CTopLevelWindow3D_UpdateAnimatedResources_hook(CTopLevelWindow3D *pThis)
 {
+    if (!pThis || g_unloading.load(std::memory_order_acquire))
+    {
+        return CTopLevelWindow3D_UpdateAnimatedResources_orig(pThis);
+    }
+
     AnimationData animData{};
     {
         std::lock_guard<std::mutex> lock(g_mapsMutex);
+        if (g_unloading.load(std::memory_order_acquire))
+        {
+            return CTopLevelWindow3D_UpdateAnimatedResources_orig(pThis);
+        }
         auto it = g_windowMap.find(pThis);
         if (it == g_windowMap.end() || !it->second.matrix || !it->second.effect)
         {
             return CTopLevelWindow3D_UpdateAnimatedResources_orig(pThis);
         }
         animData = it->second;
+        animData.matrix->AddRef();
+        animData.effect->AddRef();
     }
-    
+
+    struct ProxyGuard
+    {
+        CMatrixTransform3dProxy *matrix;
+        CEffectGroupProxy *effect;
+        ~ProxyGuard()
+        {
+            if (matrix) matrix->Release();
+            if (effect) effect->Release();
+        }
+    } proxyGuard{animData.matrix, animData.effect};
+
     auto data = pThis->GetData();
     auto timeline = pThis->GetAnimationTimeline();
     if (!data || !timeline)
@@ -1137,12 +1180,16 @@ HRESULT CAnimatedTransitionVisual_OnStoryboardBegin_hook(CAnimatedTransitionVisu
 
     HRESULT hr = CAnimatedTransitionVisual_OnStoryboardBegin_orig(pThis, uStoryboard);
 
-    if (pThis->GetStoryboardId() != 50) // 50 = Window close
+    if (!pThis || g_unloading.load(std::memory_order_acquire) || pThis->GetStoryboardId() != 50) // 50 = Window close
     {
         return hr;
     }
 
     std::lock_guard<std::mutex> lock(g_mapsMutex);
+    if (g_unloading.load(std::memory_order_acquire))
+    {
+        return hr;
+    }
     auto& animData = g_transitionVisualMap[pThis];
 
     if (compositor && !animData.matrix)
@@ -1171,12 +1218,16 @@ HRESULT CAnimatedTransitionVisual_OnStoryboardBegin_hook(CAnimatedTransitionVisu
 HRESULT (*CAnimatedTransitionVisual_UpdateGeometry2DAndOpacity_orig)(CAnimatedTransitionVisual *);
 HRESULT CAnimatedTransitionVisual_UpdateGeometry2DAndOpacity_hook(CAnimatedTransitionVisual *pThis)
 {
+    if (!g_unloading.load(std::memory_order_acquire))
     {
         std::lock_guard<std::mutex> lock(g_mapsMutex);
-        auto it = g_transitionVisualMap.find(pThis);
-        if (it != g_transitionVisualMap.end())
+        if (!g_unloading.load(std::memory_order_acquire))
         {
-            UpdateTransitionVisual(pThis, it->second);
+            auto it = g_transitionVisualMap.find(pThis);
+            if (it != g_transitionVisualMap.end())
+            {
+                UpdateTransitionVisual(pThis, it->second);
+            }
         }
     }
 
@@ -1256,8 +1307,9 @@ BOOL Wh_ModInit()
     }
     g_buildNumber = osVersion.dwBuildNumber;
 
-    g_fWindows81 = Wh_GetIntSetting(L"windows81");
-    g_fScaleShrink = Wh_GetIntSetting(L"scaleshrink");
+    g_unloading.store(false, std::memory_order_release);
+    g_fWindows81.store(Wh_GetIntSetting(L"windows81") != 0, std::memory_order_relaxed);
+    g_fScaleShrink.store(Wh_GetIntSetting(L"scaleshrink") != 0, std::memory_order_relaxed);
 
     Wh_Log(L"Build number: %d", g_buildNumber);
 
@@ -1406,23 +1458,19 @@ BOOL Wh_ModInit()
 
 void Wh_ModSettingsChanged(void)
 {
-    g_fWindows81 = Wh_GetIntSetting(L"windows81");
-    g_fScaleShrink = Wh_GetIntSetting(L"scaleshrink");
+    g_fWindows81.store(Wh_GetIntSetting(L"windows81") != 0, std::memory_order_relaxed);
+    g_fScaleShrink.store(Wh_GetIntSetting(L"scaleshrink") != 0, std::memory_order_relaxed);
 }
 
 void Wh_ModBeforeUninit()
 {
     Wh_Log(L"BeforeUninit");
+    g_unloading.store(true, std::memory_order_release);
+    // Avoid off-thread CVisualProxy_SetEffect mutation against DWM's render thread;
+    // release our proxy references under g_mapsMutex while in-flight hooks hold their own refs.
     std::lock_guard<std::mutex> lock(g_mapsMutex);
     for (auto& [window3d, animData] : g_windowMap)
     {
-        if (animData.emptyEffect)
-        {
-            if (auto visualProxy = window3d->GetVisualProxy())
-            {
-                CVisualProxy_SetEffect(visualProxy, animData.emptyEffect);
-            }
-        }
         ReleaseAnimationDataProxies(animData);
     }
     g_windowMap.clear();

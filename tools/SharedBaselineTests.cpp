@@ -187,6 +187,12 @@ static void TestIniBehavior()
     std::vector<BYTE> utf16Le = { 0xff, 0xfe, 'A', 0x00, 0xe9, 0x00 };
     Check(aip::DecodeTextBytes(utf16Le, decoded) && decoded == L"A\u00e9", "INI decoder accepts UTF-16 LE");
 
+    std::vector<BYTE> utf32Le = { 0xff, 0xfe, 0x00, 0x00, 'A', 0x00, 0x00, 0x00, 0xe9, 0x00, 0x00, 0x00 };
+    Check(aip::DecodeTextBytes(utf32Le, decoded) && decoded == L"A\u00e9", "INI decoder accepts UTF-32 LE without misreading UTF-16 LE BOM");
+
+    std::vector<BYTE> utf32Be = { 0x00, 0x00, 0xfe, 0xff, 0x00, 0x00, 0x00, 'A', 0x00, 0x00, 0x00, 0xe9 };
+    Check(aip::DecodeTextBytes(utf32Be, decoded) && decoded == L"A\u00e9", "INI decoder accepts UTF-32 BE");
+
     wchar_t tempDirectory[MAX_PATH] = {};
     DWORD length = GetTempPathW(ARRAYSIZE(tempDirectory), tempDirectory);
     std::wstring path = length != 0 && length < ARRAYSIZE(tempDirectory)
@@ -866,6 +872,8 @@ static void TestLoggingBehavior()
     fileOptions.maxRecentLines = 4;
     fileLogger.Configure(fileOptions);
     fileLogger.WriteRawLine(L"shared file logger concurrent append");
+    std::wstring longLevel(128, L'L');
+    fileLogger.Write(longLevel.c_str(), L"long level survives truncation");
     if (held != INVALID_HANDLE_VALUE)
     {
         CloseHandle(held);

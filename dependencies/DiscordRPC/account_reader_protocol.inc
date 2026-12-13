@@ -4,7 +4,7 @@
 #include "../content_sources/notes.inc"
 namespace aip { namespace discord { namespace reader_detail {
 using Object=std::map<std::string,std::string>;
-inline bool ValidJson(const std::string& json){if(json.size()>1048576)return false;std::wstring decoded;if(!aip::TryUtf8ToWide(json,decoded))return false;
+inline bool ValidJson(const std::string& json){if(json.size()>64u*1024u*1024u)return false;std::wstring decoded;if(!aip::TryUtf8ToWide(json,decoded))return false;
     std::size_t p=0;if(!aip::notes::detail::ValidateValue(json,p,0))return false;aip::notes::detail::SkipWhitespace(json,p);return p==json.size();}
 inline bool ObjectValue(const std::string& json,Object& out){
     out.clear();if(!ValidJson(json))return false;

@@ -54,28 +54,18 @@ $moved = [ordered]@{
     'iconTheme.volumeResourceFilePath'           = 'buttons.iconFiles.volume'
     'userList.showNativeTransientStatus'         = 'userListExtras.transientMessages'
     'userList.showPendingRemoteAttempt'          = 'userListExtras.pendingSessions'
-    'userList.alwaysShowQualifiedName'           = 'userListExtras.qualifiedNames'
-    'userList.sessionDetails'                    = 'userListExtras.sessionDetails'
     'userList.compactUnsignedRows'               = 'userListExtras.compactRows'
     'userList.compactUnsignedRowHeight'          = 'userListExtras.compactRowHeight'
     'userList.fallbackRefreshIntervalMs'         = 'userListExtras.experiments.refreshIntervalMs'
     'nonNativeUserList.liveSessionRowUpdates'    = 'userListExtras.liveUpdates'
     'nonNativeUserList.adaptiveRepairCoalescing' = 'userListExtras.experiments.repairCoalescing'
-    'nonNativeUserList.identityGuardedRowReuse'  = 'userListExtras.experiments.rowReuse'
-    'rowLayout.enabled'                          = 'userListExtras.rowLayout.enabled'
-    'rowLayout.lines'                            = 'userListExtras.rowLayout.lines'
-    'rowLayout.order'                            = 'userListExtras.rowLayout.order'
-    'rowLayout.customText'                       = 'userListExtras.rowLayout.customText'
-    'rowLayout.customAccountTexts'               = 'userListExtras.rowLayout.customAccountTexts'
-    'customRowDetails.sessionId'                 = 'userListExtras.details.sessionId'
-    'customRowDetails.connection'                = 'userListExtras.details.connection'
-    'customRowDetails.wtsState'                  = 'userListExtras.details.wtsState'
-    'customRowDetails.station'                   = 'userListExtras.details.station'
-    'customRowDetails.protocol'                  = 'userListExtras.details.protocol'
-    'customRowDetails.lockState'                 = 'userListExtras.details.lockState'
-    'customRowDetails.vmLoggedIn'                = 'userListExtras.details.vmLoggedIn'
-    'customRowDetails.vmStatusVisible'           = 'userListExtras.details.vmStatusVisible'
-    'customRowDetails.vmLogonStatus'             = 'userListExtras.details.vmLogonStatus'
+    'rowLayout.customText'                       = 'userListExtras.customText'
+    'rowLayout.customAccountTexts'               = 'userListExtras.customAccountTexts'
+    # Removed in 0.8.21+ (omitted to avoid writing stale dead registry values):
+    #   userList.alwaysShowQualifiedName, userList.sessionDetails,
+    #   nonNativeUserList.identityGuardedRowReuse,
+    #   rowLayout.{enabled,lines,order},
+    #   customRowDetails.{sessionId,connection,wtsState,station,protocol,lockState,vmLoggedIn,vmStatusVisible,vmLogonStatus}
     'volume.uiHandoff'                           = 'diagnostics.volumeUiHandoff'
 }
 

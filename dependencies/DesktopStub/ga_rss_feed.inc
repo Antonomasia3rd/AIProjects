@@ -234,7 +234,7 @@ static bool RssHttpGetText(
         return false;
 
     aip::HttpFetchOptions options;
-    options.url = settings.feedUrl;
+    options.url = normalizedUrl;
     options.userAgent = settings.userAgent;
     options.accept = L"application/rss+xml, application/atom+xml, application/xml, text/xml, */*";
     options.timeout = std::chrono::milliseconds(static_cast<long long>(settings.httpTimeoutSeconds) * 1000);

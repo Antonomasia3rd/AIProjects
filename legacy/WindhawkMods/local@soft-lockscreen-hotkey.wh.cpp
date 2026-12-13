@@ -1162,12 +1162,27 @@ void Wh_ModUninit() {
     if (hwnd) {
         PostMessageW(hwnd, WM_CLOSE, 0, 0);
     }
+    bool threadExited = true;
     if (g_hotkeyThread) {
-        WaitForSingleObject(g_hotkeyThread, 5000);
-        CloseHandle(g_hotkeyThread);
-        g_hotkeyThread = nullptr;
+        const DWORD waitResult = WaitForSingleObject(g_hotkeyThread, 5000);
+        if (waitResult == WAIT_OBJECT_0) {
+            CloseHandle(g_hotkeyThread);
+            g_hotkeyThread = nullptr;
+        } else {
+            threadExited = false;
+            HMODULE pinnedModule = nullptr;
+            static int s_pinAnchor = 0;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&s_pinAnchor),
+                &pinnedModule);
+            LogAlways(
+                L"[winlogon] Hotkey thread did not exit in time (wait=%lu); pinning module",
+                waitResult);
+        }
     }
-    if (g_stopEvent) {
+    if (threadExited && g_stopEvent) {
         CloseHandle(g_stopEvent);
         g_stopEvent = nullptr;
     }

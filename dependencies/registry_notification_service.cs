@@ -791,7 +791,11 @@ public static class ManagedPrivilegedServiceHost
     private const uint ScManagerConnect = 0x0001;
     private const uint ScManagerCreateService = 0x0002;
     private const uint ServiceQueryConfig = 0x0001;
+    private const uint ServiceQueryStatus = 0x0004;
+    private const uint ServiceStop = 0x0020;
     private const uint ServiceAllAccess = 0x000F01FF;
+    private const uint ServiceControlStop = 0x00000001;
+    private const uint ServiceStopped = 0x00000001;
     private const uint DeleteAccess = 0x00010000;
     private const uint ServiceWin32OwnProcess = 0x00000010;
     // Installation must not create a second automatic startup mechanism.
@@ -865,6 +869,31 @@ public static class ManagedPrivilegedServiceHost
         IntPtr queryServiceConfig,
         uint bufferSize,
         out uint bytesNeeded);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ServiceStatus
+    {
+        internal uint ServiceType;
+        internal uint CurrentState;
+        internal uint ControlsAccepted;
+        internal uint Win32ExitCode;
+        internal uint ServiceSpecificExitCode;
+        internal uint CheckPoint;
+        internal uint WaitHint;
+    }
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ControlService(
+        IntPtr service,
+        uint control,
+        out ServiceStatus status);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryServiceStatus(
+        IntPtr service,
+        out ServiceStatus status);
 
     [DllImport("advapi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -1094,7 +1123,7 @@ public static class ManagedPrivilegedServiceHost
                 IntPtr service = OpenServiceW(
                     manager,
                     serviceName,
-                    ServiceQueryConfig | DeleteAccess);
+                    ServiceQueryConfig | ServiceQueryStatus | ServiceStop | DeleteAccess);
                 if (service == IntPtr.Zero)
                 {
                     int code = Marshal.GetLastWin32Error();
@@ -1108,11 +1137,24 @@ public static class ManagedPrivilegedServiceHost
                 try
                 {
                     ValidateRegisteredService(service, executable.FinalPath);
+                    ServiceStatus status;
+                    if (QueryServiceStatus(service, out status) &&
+                        status.CurrentState != ServiceStopped)
+                    {
+                        ControlService(service, ServiceControlStop, out status);
+                        Stopwatch stopWatch = Stopwatch.StartNew();
+                        while (stopWatch.ElapsedMilliseconds < 10000 &&
+                            QueryServiceStatus(service, out status) &&
+                            status.CurrentState != ServiceStopped)
+                        {
+                            Thread.Sleep(100);
+                        }
+                    }
                     if (!DeleteService(service))
                         throw new Win32Exception(Marshal.GetLastWin32Error());
                     Console.WriteLine(
                         serviceName +
-                        " was marked for deletion. Stop it first if removal is pending.");
+                        " was deleted.");
                 }
                 finally
                 {
@@ -1163,6 +1205,10 @@ public static class ManagedPrivilegedServiceHost
             if (!String.Equals(
                 account,
                 "LocalSystem",
+                StringComparison.OrdinalIgnoreCase) &&
+                !String.Equals(
+                account,
+                "NT AUTHORITY\\SYSTEM",
                 StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException(
@@ -1820,6 +1866,12 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
     {
         try
         {
+            // Perform the initial scan before arming RegNotifyChangeKeyValue
+            // so initial repairs do not immediately self-trigger a double scan.
+            ProcessAllKeys(baseKey, sid);
+            if (!running)
+                return;
+
             while (running)
             {
                 using (ManualResetEvent changed = new ManualResetEvent(false))
@@ -1840,13 +1892,6 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
                         break;
                     }
 
-                    // Arm the notification before scanning. Changes made
-                    // during the scan leave the event signalled and cause a
-                    // second pass instead of being lost in the setup window.
-                    ProcessAllKeys(baseKey, sid);
-                    if (!running)
-                        return;
-
                     int signaled = WaitHandle.WaitAny(
                         new WaitHandle[] { stopEvent, changed });
                     if (signaled == 0 || !running)
@@ -1854,6 +1899,9 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
                 }
 
                 Log("Change detected for " + sid);
+                ProcessAllKeys(baseKey, sid);
+                if (!running)
+                    return;
             }
         }
         finally

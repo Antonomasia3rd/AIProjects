@@ -5,6 +5,7 @@
 const assert = require('node:assert/strict')
 const { EventEmitter } = require('node:events')
 const World = require('./world')
+const { inspectOutboundPacket } = require('./safety')
 const { createCaptureSink, openCaptureSink, sanitizeDiagnosticFields } = require('./relay-capture')
 const { createShutdownCoordinator, installShutdownSignals } = require('./relay-shutdown')
 let checks = 0
@@ -231,8 +232,65 @@ async function testShutdown () {
     failedResult.errors[0].operation === 'relay' && failedClock.timers.size === 0,
     'thrown relay errors do not skip sibling capture cleanup or masquerade as a clean exit')
 }
+async function testSubChunkIsolationAndOverrides () {
+  class FakeVec3 { constructor (x, y, z) { Object.assign(this, { x, y, z }) } }
+  const decoded = []
+  class FakeColumn {
+    constructor () { this.blocks = new Map() }
+    networkDecodeNoCache () {}
+    async networkDecodeSubChunkNoCache (cy, payload) {
+      if (payload.corrupt) throw new Error('synthetic corrupt subchunk')
+      decoded.push({ cy, id: payload.id })
+    }
+    getBlock () { return { name: 'minecraft:stone', boundingBox: 'block' } }
+  }
+  const world = new World({
+    createRegistry: () => ({ version: { majorVersion: 'test' } }),
+    createChunkColumn: () => FakeColumn,
+    Vec3: FakeVec3
+  })
+  world.loadLevelChunk({ x: 0, z: 0, sub_chunk_count: 1, payload: {} })
+  const savedError = console.error
+  const errors = []
+  console.error = (...args) => errors.push(args)
+  try {
+    await world.loadSubChunk({
+      origin: { x: 0, y: 0, z: 0 },
+      entries: [
+        { dx: 0, dy: 0, dz: 0, result: 'success', payload: { id: 'first' } },
+        { dx: 0, dy: 1, dz: 0, result: 'success', payload: { corrupt: true } },
+        { dx: 0, dy: 2, dz: 0, result: 'success', payload: { id: 'third' } }
+      ]
+    })
+  } finally { console.error = savedError }
+  check(decoded.length === 2 && decoded[0].id === 'first' && decoded[1].id === 'third' && errors.length === 1,
+    'corrupt subchunk entry is isolated and remaining subchunks still decode')
+
+  for (const name of ['air', 'water', 'lava', 'torch', 'poppy', 'kelp', 'seagrass', 'oak_sign', 'grass', 'short_grass']) {
+    world.setBlockOverride(1, 64, 1, `minecraft:${name}`)
+    check(!world.isSolid(1, 64, 1), `non-solid block override ${name} must not be treated as solid`)
+  }
+  for (const name of ['stone', 'grass_block', 'dirt']) {
+    world.setBlockOverride(2, 64, 2, `minecraft:${name}`)
+    check(world.isSolid(2, 64, 2), `solid block override ${name} must remain solid`)
+  }
+}
+
+function testSafetyFailClosed () {
+  check(inspectOutboundPacket('player_action', null).allowed === false, 'null params on player_action fails closed without throwing')
+  check(inspectOutboundPacket('player_auth_input', null).allowed === true, 'null params on player_auth_input does not throw')
+  check(inspectOutboundPacket('player_auth_input', { input_data: 0 }).allowed === true, 'zero numeric bitmask is allowed')
+  check(inspectOutboundPacket('player_auth_input', { input_data: 0n }).allowed === true, 'zero BigInt bitmask is allowed')
+  check(inspectOutboundPacket('player_auth_input', { input_data: 1 }).allowed === false, 'non-zero numeric bitmask fails closed')
+  check(inspectOutboundPacket('player_auth_input', { input_data: 1n << 34n }).allowed === false, 'non-zero BigInt bitmask fails closed')
+  check(inspectOutboundPacket('player_auth_input', { input_data: 'up' }).allowed === false, 'unexpected string input_data fails closed')
+  check(inspectOutboundPacket('player_auth_input', { input_data: ['up', 'jumping'] }).allowed === true, 'safe array input_data remains allowed')
+}
+
 async function main () {
   testTransactionalChunk()
+  await testSubChunkIsolationAndOverrides()
+  testSafetyFailClosed()
   testCaptureLifecycle()
   testRedaction()
   await testFileCreationAndPhysicalClose()

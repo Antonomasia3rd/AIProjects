@@ -26,6 +26,10 @@ assert(source.includes("handledTeleportReason = `${source} shift=${shift.toFixed
 assert(source.includes('Preserve one-shot movement ACK flags across sync -> re-arm'), 'sync->rearm must preserve pending ACK flags')
 assert(source.includes("consumeMovementAckFlags(inputData, outgoingTick, probing ? 'post-respawn-rearm-probe' : 'post-respawn-rearm-neutral')"), 're-arm packets must consume one-shot ACK flags')
 
+assert(source.includes('lockWaitElapsed >= maxInputLockWaitMs'), 'MOVE input lock wait during re-arm must be time-bounded')
+assert(source.includes('lifecycle.respawnRequestSent = false'), 'sendRespawnClientReady catch must reset respawnRequestSent')
+assert(source.includes("thisBlackBox?.report(disconnectStateSnapshot(thisClient), ['pre-spawn-error-timeout'])"), 'pre-spawn error handler must report before nulling client')
+
 console.log('✅ Post-respawn movement re-arm structural test OK')
 console.log('   tick correlation  : start_game.current_tick seed retained')
 console.log('   re-arm warmup      : neutral input before probe')

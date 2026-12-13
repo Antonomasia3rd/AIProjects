@@ -132,7 +132,7 @@ inline bool LoadChecked(ActivationBinding& output,std::wstring& error,const Hook
     if(root.size()<suffix.size()||!Equal(root.substr(root.size()-suffix.size()),suffix)||ownerFile.text!=ActivationOwnerText(binding,profile))
         return fail(L"The Registration activation owner does not match its package folder and profile.");
     File profileFile,hostFile;std::wstring host;
-    if(!read(binding.profile,false,false,profileFile,error)||!profileFile.ordinary||profileFile.directory||!Equal(profileFile.ownerSid,context.userSid)||
+    if(!read(binding.profile,false,false,profileFile,error)||!profileFile.ordinary||profileFile.directory||!Equal(profileFile.ownerSid,context.userSid)||profileFile.finalPath!=profile||
         !Normalize(binding.hostPath,host)||!read(binding.hostPath,false,false,hostFile,error)||!hostFile.ordinary||hostFile.directory||hostFile.finalPath!=host)
         return fail(L"The Registration profile must be a current-user ordinary file and its host must be available locally.");
     output=std::move(binding);error.clear();return true;

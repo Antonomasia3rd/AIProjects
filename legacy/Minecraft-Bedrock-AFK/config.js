@@ -6,6 +6,12 @@ const path = require('path')
 
 const INSTANCE_ID_FILE = process.env.BOT_INSTANCE_FILE || path.join(__dirname, '.bot-instance-id')
 
+function finiteNumber (raw, fallback) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) ? parsed : fallback
+}
+
 function normalizeInstanceId (value) {
   if (value === undefined || value === null) return null
   const normalized = String(value)
@@ -82,7 +88,7 @@ module.exports = {
 
   server: {
     host: process.env.MC_HOST || 'Nifirealm.aternos.me',
-    port: Number(process.env.MC_PORT || 24128),
+    port: finiteNumber(process.env.MC_PORT, 24128),
     username,
     offline: true,
 
@@ -208,8 +214,8 @@ module.exports = {
     // File disimpan di folder project supaya mudah ikut workflow overlay/backup.
     disconnectBlackBox: process.env.BOT_DISCONNECT_BLACKBOX !== '0',
     disconnectBlackBoxFile: process.env.BOT_DISCONNECT_LOG || path.join(__dirname, 'disconnect-blackbox.jsonl'),
-    disconnectBlackBoxMaxBytes: Number(process.env.BOT_DISCONNECT_LOG_MAX_BYTES || 1024 * 1024),
-    disconnectPacketHistory: Number(process.env.BOT_DISCONNECT_PACKET_HISTORY || 24)
+    disconnectBlackBoxMaxBytes: finiteNumber(process.env.BOT_DISCONNECT_LOG_MAX_BYTES, 1024 * 1024),
+    disconnectPacketHistory: finiteNumber(process.env.BOT_DISCONNECT_PACKET_HISTORY, 24)
   },
 
   testing: {

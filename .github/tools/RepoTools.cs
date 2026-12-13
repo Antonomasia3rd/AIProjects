@@ -870,7 +870,7 @@ static class RepoTools
         };
         var extensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            ".cs", ".cpp", ".h", ".hpp", ".inc", ".cmd", ".bat", ".md", ".json", ".yml", ".yaml"
+            ".cs", ".cpp", ".h", ".hpp", ".inc", ".cmd", ".bat", ".ps1", ".md", ".json", ".yml", ".yaml"
         };
         var warnings = new List<string>();
         var deferredWarnings = new List<string>();
@@ -953,7 +953,7 @@ static class RepoTools
 
     static Regex LiteralPattern(params string[] tokens)
     {
-        return new Regex(String.Join("|", tokens.Select(Regex.Escape)));
+        return new Regex(String.Join("|", tokens.Select(Regex.Escape)), RegexOptions.IgnoreCase);
     }
 
     static string JoinLiteral(params string[] parts)
@@ -3440,10 +3440,19 @@ static class RepoTools
 
             // A descendant may inherit an output pipe after the direct child
             // exits. Never turn a bounded smoke timeout into an infinite EOF wait.
-            lock (outputLock) if (!outputComplete) Monitor.Wait(outputLock, 2000);
-            lock (errorLock) if (!errorComplete) Monitor.Wait(errorLock, 2000);
-            if (!outputComplete) { try { process.CancelOutputRead(); } catch { } }
-            if (!errorComplete) { try { process.CancelErrorRead(); } catch { } }
+            bool outputDone, errorDone;
+            lock (outputLock)
+            {
+                if (!outputComplete) Monitor.Wait(outputLock, 2000);
+                outputDone = outputComplete;
+            }
+            lock (errorLock)
+            {
+                if (!errorComplete) Monitor.Wait(errorLock, 2000);
+                errorDone = errorComplete;
+            }
+            if (!outputDone) { try { process.CancelOutputRead(); } catch { } }
+            if (!errorDone) { try { process.CancelErrorRead(); } catch { } }
             string capturedOutput, capturedError;
             lock (outputLock) capturedOutput = output.ToString();
             lock (errorLock) capturedError = error.ToString();

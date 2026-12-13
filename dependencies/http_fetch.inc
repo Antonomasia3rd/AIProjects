@@ -278,6 +278,16 @@ inline bool FetchHttpBytes(const HttpFetchOptions& options, HttpFetchResponse& r
         }
         const auto deadline = Clock::now() + options.timeout;
         std::wstring headers;
+        struct HeaderScrub {
+            std::wstring& value;
+            void Scrub() {
+                if (!value.empty()) {
+                    SecureZeroMemory(&value[0], value.size() * sizeof(wchar_t));
+                    value.clear();
+                }
+            }
+            ~HeaderScrub() { Scrub(); }
+        } scrubHeaders{headers};
         if (!BuildRequestHeaders(options, headers, error)) return false;
         if (!Continue(options, deadline, error)) return false;
         Url url;
@@ -317,6 +327,7 @@ inline bool FetchHttpBytes(const HttpFetchOptions& options, HttpFetchResponse& r
         lease.release(); // Request handle's final callback owns this reference.
         if (!WinHttpAddRequestHeaders(request.value, headers.c_str(), static_cast<DWORD>(headers.size()), WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE))
             return Started(FALSE, error);
+        scrubHeaders.Scrub();
         if (!Continue(options, deadline, error)) return false;
         Prepare(state);
         if (!Started(WinHttpSendRequest(request.value, WINHTTP_NO_ADDITIONAL_HEADERS, 0,

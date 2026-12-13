@@ -84,6 +84,8 @@ void Decoder(){
     Check(!DecodeReaderIdentity("{\"id\":9007199254740993,\"username\":\"x\"}",identity),"numeric IDs are not converted through floating point");
     Check(DecodeReaderDispatch(Envelope("READ_STATE_UPDATE",7,"{\"id\":\"323456789012345678\",\"last_message_id\":null,\"mention_count\":0}"),binding,cfg,caps,state,sequence,1700,events,error)&&events.size()==1&&!events.front().readState.lastReadMessageId,
         "a null read cursor remains unknown instead of rejecting otherwise valid personal read state");
+    Check(DecodeReaderDispatch(Envelope("GUILD_CREATE",8,"{\"padding\":\""+std::string(1100000,'a')+"\"}"),binding,cfg,caps,state,sequence,1750,events,error)&&events.empty(),
+        "valid Gateway dispatches larger than 1 MiB remain within the 64 MiB reader JSON limit");
 }
 void Probes(){
     ReaderIdentityProbeOptions options;options.profileKey=L"PROFILE-FIXTURE";options.warningProfileKey=options.profileKey;options.connection=L"UserTokenExperimental";options.profileOverride=ProfileFixture();

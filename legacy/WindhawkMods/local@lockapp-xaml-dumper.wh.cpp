@@ -1445,8 +1445,17 @@ private:
                     PinFailedCleanup();
                 }
             } else {
-                // A destroyed XAML window cannot deliver further UI events.
-                stop(this);
+                bool sameThread=true;
+                { std::lock_guard lock(m_liveMutex);
+                  for (auto const& [_,state]:m_liveElements)
+                      sameThread&=state->threadId==GetCurrentThreadId(); }
+                if (sameThread) stop(this);
+                else {
+                    // The HWND can disappear before retained XAML objects do.
+                    std::lock_guard lock(m_liveMutex);
+                    for (auto& [_,state]:m_liveElements) state->active.store(false);
+                    PinFailedCleanup();
+                }
             }
             g_writer.Write(L"{\"event\":\"liveStop\",\"elapsedMs\":"+std::to_wstring(GetTickCount64()-m_startedTick)+L"}");
         } catch (...) { LiveError(0); }

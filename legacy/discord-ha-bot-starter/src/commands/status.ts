@@ -26,6 +26,14 @@ type NodeRow = {
   metadata: Record<string, unknown>;
 };
 
+function allowedUsers(): Set<string> {
+  return new Set(
+    config.COMPUTER_CONTROL_USER_IDS.split(",")
+      .map((value) => value.trim())
+      .filter(Boolean)
+  );
+}
+
 function age(date: Date): string {
   const seconds = Math.max(0, Math.floor((Date.now() - new Date(date).getTime()) / 1000));
   if (seconds < 60) return `${seconds}s ago`;
@@ -49,6 +57,17 @@ export const statusCommand: BotCommand = {
     if (!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
       await interaction.reply({
         content: "You need Administrator permission to view runtime and cluster status.",
+        flags: MessageFlags.Ephemeral
+      });
+      return;
+    }
+
+    const configuredGuildId = config.DISCORD_GUILD_ID?.trim();
+    const isConfiguredGuild = Boolean(configuredGuildId && interaction.guildId === configuredGuildId);
+    const isAllowedOperator = allowedUsers().has(interaction.user.id);
+    if (!isConfiguredGuild && !isAllowedOperator) {
+      await interaction.reply({
+        content: "You are not authorized to view cluster host and process status from this server.",
         flags: MessageFlags.Ephemeral
       });
       return;

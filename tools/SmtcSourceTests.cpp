@@ -114,6 +114,10 @@ void TestInjectedMediaAndArtwork()
     same.reset();
     Check(GetFileAttributesW(firstPath.c_str()) == INVALID_FILE_ATTRIBUTES,
         "releasing the final snapshot removes its obsolete artwork file");
+    auto recreated = cache.Store(BitmapBytes(), error, smtc_detail::Clock::now() + std::chrono::seconds(2));
+    Check(recreated && recreated->path != firstPath && GetFileAttributesW(recreated->path.c_str()) != INVALID_FILE_ATTRIBUTES,
+        "re-storing artwork after lease expiry uses a distinct per-generation filename");
+    recreated.reset();
 }
 
 struct FakeOperation {

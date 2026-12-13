@@ -15,6 +15,7 @@ static class TaskSchedulerMigrationLocalTests
             : args[0];
 
         TestRegistrationFlags(sourcePath);
+        TestPrincipalUserIdScoping();
         TestLogonPolicy();
         TestWhatIfGate(sourcePath);
         TestAtomicBackupWrite(sourcePath);
@@ -42,11 +43,43 @@ static class TaskSchedulerMigrationLocalTests
             "registration flags explicitly suppress registration triggers");
         Check(
             source.Contains("TASK_REGISTRATION_FLAGS,") &&
-            source.Contains("registrationLogonType,"),
-            "RegisterTask receives the guarded flags and inspected logon type");
+            source.Contains("registrationLogonType,") &&
+            source.Contains("GetSecurityDescriptor(0xF)") &&
+            source.Contains("existingSddl);"),
+            "RegisterTask receives the guarded flags, inspected logon type, and preserved SDDL");
         Check(
             !source.Contains("TASK_CREATE_OR_UPDATE, null, null, TASK_LOGON_NONE"),
             "RegisterTask no longer forces TASK_LOGON_NONE");
+    }
+
+    static void TestPrincipalUserIdScoping()
+    {
+        string triggerOnlyXml =
+            "<Task xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">" +
+            "<Triggers><LogonTrigger><UserId>S-1-5-21-1</UserId></LogonTrigger>" +
+            "<SessionStateChangeTrigger><UserId>S-1-5-21-1</UserId></SessionStateChangeTrigger></Triggers>" +
+            "<Principals><Principal><UserId>S-1-5-18</UserId></Principal></Principals></Task>";
+        bool triggerOnlyMatch = (bool)PrivateMethod("TaskXmlContainsUserId").Invoke(
+            null,
+            new object[] { triggerOnlyXml, "S-1-5-21-1" });
+        Check(!triggerOnlyMatch, "TaskXmlContainsUserId ignores LogonTrigger and SessionStateChangeTrigger UserId nodes");
+
+        string mixedXml =
+            "<Task xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">" +
+            "<Triggers><LogonTrigger><UserId>S-1-5-21-1</UserId></LogonTrigger></Triggers>" +
+            "<Principals><Principal><UserId>  s-1-5-21-1  </UserId></Principal></Principals></Task>";
+        bool principalMatch = (bool)PrivateMethod("TaskXmlContainsUserId").Invoke(
+            null,
+            new object[] { mixedXml, "S-1-5-21-1" });
+        Check(principalMatch, "TaskXmlContainsUserId matches Principal UserId case-insensitively after trimming");
+
+        string updated = (string)PrivateMethod("UpdateTaskXmlUserId").Invoke(
+            null,
+            new object[] { mixedXml, "S-1-5-21-1", "DOMAIN\\MigratedUser" });
+        Check(
+            updated.Contains("<LogonTrigger><UserId>S-1-5-21-1</UserId></LogonTrigger>") &&
+            updated.Contains("<Principal><UserId>DOMAIN\\MigratedUser</UserId></Principal>"),
+            "UpdateTaskXmlUserId updates only Principal UserId and preserves trigger UserId nodes");
     }
 
     static void TestLogonPolicy()

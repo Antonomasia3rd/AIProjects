@@ -37,33 +37,46 @@ function hashFile(file: string): Promise<string> {
   });
 }
 
+function sanitizedBuildEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.DISCORD_TOKEN;
+  delete env.DATABASE_URL;
+  return env;
+}
+
 function runProcess(
   file: string,
   args: string[],
   cwd: string,
-  timeoutMs: number
-): Promise<{ stdout: string; stderr: string; code: number }> {
+  timeoutMs: number,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<{ stdout: string; stderr: string; code: number; stdoutTruncated: boolean }> {
   return new Promise((resolve, reject) => {
     const child = spawn(file, args, {
       cwd,
       windowsHide: true,
-      env: process.env,
+      env,
       stdio: ["ignore", "pipe", "pipe"]
     });
 
     let stdout = "";
     let stderr = "";
+    let stdoutTruncated = false;
     let settled = false;
 
-    const append = (current: string, chunk: unknown) => {
+    const append = (current: string, chunk: unknown, onTruncate?: () => void) => {
       const next = current + String(chunk);
-      return next.length > MAX_PROCESS_OUTPUT
-        ? next.slice(next.length - MAX_PROCESS_OUTPUT)
-        : next;
+      if (next.length > MAX_PROCESS_OUTPUT) {
+        onTruncate?.();
+        return next.slice(next.length - MAX_PROCESS_OUTPUT);
+      }
+      return next;
     };
 
     child.stdout.on("data", (chunk) => {
-      stdout = append(stdout, chunk);
+      stdout = append(stdout, chunk, () => {
+        stdoutTruncated = true;
+      });
     });
     child.stderr.on("data", (chunk) => {
       stderr = append(stderr, chunk);
@@ -90,7 +103,8 @@ function runProcess(
       resolve({
         stdout: stdout.trim(),
         stderr: stderr.trim(),
-        code: code ?? -1
+        code: code ?? -1,
+        stdoutTruncated
       });
     });
   });
@@ -100,9 +114,10 @@ async function requireSuccess(
   file: string,
   args: string[],
   cwd: string,
-  timeoutMs: number
+  timeoutMs: number,
+  env: NodeJS.ProcessEnv = process.env
 ): Promise<void> {
-  const result = await runProcess(file, args, cwd, timeoutMs);
+  const result = await runProcess(file, args, cwd, timeoutMs, env);
   if (result.code !== 0) {
     throw new Error(
       [
@@ -131,10 +146,11 @@ function npmInvocation(args: string[]): { file: string; args: string[] } {
 async function requireNpmSuccess(
   args: string[],
   cwd: string,
-  timeoutMs: number
+  timeoutMs: number,
+  env: NodeJS.ProcessEnv = process.env
 ): Promise<void> {
   const invocation = npmInvocation(args);
-  await requireSuccess(invocation.file, invocation.args, cwd, timeoutMs);
+  await requireSuccess(invocation.file, invocation.args, cwd, timeoutMs, env);
 }
 
 function validateArchiveEntry(entry: string): void {
@@ -427,6 +443,11 @@ async function main() {
   );
   const restartFd = fs.openSync(restartLog, "a");
 
+  const restartEnv = { ...process.env };
+  if (restartEntry === directEntry) {
+    delete restartEnv.NIFIBOT_WATCHDOG_PID;
+  }
+
   writeLog("Launching restarted Nifibot through " + (restartEntry === watchdogEntry ? "watchdog" : "direct node") + ".");
   const restarted = spawn(
     nodeExe,
@@ -435,7 +456,7 @@ async function main() {
       cwd: root,
       detached: true,
       windowsHide: false,
-      env: process.env,
+      env: restartEnv,
       stdio: ["ignore", restartFd, restartFd]
     }
   );
@@ -523,9 +544,13 @@ export async function prepareSelfUpdate(
       );
     }
 
-    const listResult = await runProcess(archiveTool(), ["-tf", archivePath], root, 30_000);
+    const buildEnv = sanitizedBuildEnv();
+    const listResult = await runProcess(archiveTool(), ["-tf", archivePath], root, 30_000, buildEnv);
     if (listResult.code !== 0) {
       throw new Error(`Unable to inspect update ZIP: ${listResult.stderr || listResult.stdout}`);
+    }
+    if (listResult.stdoutTruncated) {
+      throw new Error("Update ZIP listing exceeded the maximum output limit and cannot be safely validated.");
     }
     for (const entry of listResult.stdout.split(/\r?\n/)) {
       validateArchiveEntry(entry.trim());
@@ -533,7 +558,7 @@ export async function prepareSelfUpdate(
 
     await fsp.mkdir(overlayDir, { recursive: true });
     await fsp.mkdir(stageDir, { recursive: true });
-    await requireSuccess(archiveTool(), ["-xf", archivePath, "-C", overlayDir], root, 60_000);
+    await requireSuccess(archiveTool(), ["-xf", archivePath, "-C", overlayDir], root, 60_000, buildEnv);
     await assertSafeExtractedTree(overlayDir);
 
     await copyCurrentProject(root, stageDir);
@@ -559,10 +584,10 @@ export async function prepareSelfUpdate(
       await fsp.symlink(rootNodeModules, path.join(stageDir, "node_modules"), "junction");
       replaceNodeModules = false;
     } else {
-      await requireNpmSuccess(["ci"], stageDir, 10 * 60_000);
+      await requireNpmSuccess(["ci"], stageDir, 10 * 60_000, buildEnv);
     }
 
-    await requireNpmSuccess(["run", "build"], stageDir, 5 * 60_000);
+    await requireNpmSuccess(["run", "build"], stageDir, 5 * 60_000, buildEnv);
     // Migrations are expected to remain backwards-compatible/additive so an old
     // leader can keep serving during a rolling update.
     await requireNpmSuccess(["run", "db:migrate"], stageDir, 3 * 60_000);

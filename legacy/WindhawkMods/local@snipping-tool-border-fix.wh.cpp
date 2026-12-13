@@ -13,6 +13,7 @@
 // Define the original function structure
 typedef HRESULT (WINAPI *DwmGetWindowAttribute_t)(HWND, DWORD, PVOID, DWORD);
 DwmGetWindowAttribute_t DwmGetWindowAttribute_Original;
+static HMODULE g_hLoadedDwmapi = nullptr;
 
 // The Hijack logic
 HRESULT WINAPI DwmGetWindowAttribute_Hook(HWND hwnd, DWORD dwAttribute, PVOID pvAttribute, DWORD cbAttribute) {
@@ -29,6 +30,7 @@ BOOL Wh_ModInit() {
     HMODULE hDwmapi = GetModuleHandle(L"dwmapi.dll");
     if (!hDwmapi) {
         hDwmapi = LoadLibraryW(L"dwmapi.dll");
+        g_hLoadedDwmapi = hDwmapi;
     }
     if (!hDwmapi) {
         Wh_Log(L"Snipping Fix: dwmapi.dll is unavailable.");
@@ -38,6 +40,10 @@ BOOL Wh_ModInit() {
     FARPROC pFunc = GetProcAddress(hDwmapi, "DwmGetWindowAttribute");
     if (!pFunc) {
         Wh_Log(L"Snipping Fix: DwmGetWindowAttribute is unavailable.");
+        if (g_hLoadedDwmapi) {
+            FreeLibrary(g_hLoadedDwmapi);
+            g_hLoadedDwmapi = nullptr;
+        }
         return FALSE;
     }
     if (!Wh_SetFunctionHook(
@@ -45,8 +51,19 @@ BOOL Wh_ModInit() {
             (void*)DwmGetWindowAttribute_Hook,
             (void**)&DwmGetWindowAttribute_Original)) {
         Wh_Log(L"Snipping Fix: Wh_SetFunctionHook failed.");
+        if (g_hLoadedDwmapi) {
+            FreeLibrary(g_hLoadedDwmapi);
+            g_hLoadedDwmapi = nullptr;
+        }
         return FALSE;
     }
     Wh_Log(L"Snipping Fix: Hooked successfully!");
     return TRUE;
+}
+
+void Wh_ModUninit() {
+    if (g_hLoadedDwmapi) {
+        FreeLibrary(g_hLoadedDwmapi);
+        g_hLoadedDwmapi = nullptr;
+    }
 }

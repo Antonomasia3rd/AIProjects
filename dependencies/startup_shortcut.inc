@@ -140,7 +140,8 @@ inline std::wstring NormalizeShortcutComparisonPath(const std::wstring& path)
 inline bool IsLocalAbsoluteStartupPath(const std::wstring& path)
 {
     return path.size() >= 3 &&
-        iswalpha(path[0]) != 0 &&
+        ((path[0] >= L'A' && path[0] <= L'Z') ||
+         (path[0] >= L'a' && path[0] <= L'z')) &&
         path[1] == L':' &&
         (path[2] == L'\\' || path[2] == L'/');
 }
@@ -1003,9 +1004,9 @@ inline bool CommitStartupShortcutIniState(
         return false;
     }
 
-    // Treat the INI as authoritative and repair any mismatch left by an older
-    // release or external shortcut edit before choosing a rollback point.
-    if (installed != previousConfigured)
+    // An enable transaction needs a valid rollback launch state.
+    // Disabling must not require installing an absent old shortcut.
+    if (desired && installed != previousConfigured)
     {
         bool ignoredPrevious = false;
         std::wstring reconcileError;

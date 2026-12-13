@@ -1105,7 +1105,7 @@ inline bool FindJsonFieldValue(const std::string& json, const char* key, size_t&
 
     const size_t keyLength = strlen(key);
     size_t pos = 0;
-    while (pos < json.size() && isspace(static_cast<unsigned char>(json[pos])))
+    while (pos < json.size() && JsonIsWhitespace(json[pos]))
     {
         ++pos;
     }
@@ -1118,7 +1118,7 @@ inline bool FindJsonFieldValue(const std::string& json, const char* key, size_t&
     bool firstMember = true;
     while (pos < json.size())
     {
-        while (pos < json.size() && isspace(static_cast<unsigned char>(json[pos])))
+        while (pos < json.size() && JsonIsWhitespace(json[pos]))
         {
             ++pos;
         }
@@ -1133,7 +1133,7 @@ inline bool FindJsonFieldValue(const std::string& json, const char* key, size_t&
                 return false;
             }
             ++pos;
-            while (pos < json.size() && isspace(static_cast<unsigned char>(json[pos])))
+            while (pos < json.size() && JsonIsWhitespace(json[pos]))
             {
                 ++pos;
             }
@@ -1154,7 +1154,7 @@ inline bool FindJsonFieldValue(const std::string& json, const char* key, size_t&
         }
 
         size_t colon = stringEnd;
-        while (colon < json.size() && isspace(static_cast<unsigned char>(json[colon])))
+        while (colon < json.size() && JsonIsWhitespace(json[colon]))
         {
             ++colon;
         }
@@ -1164,7 +1164,7 @@ inline bool FindJsonFieldValue(const std::string& json, const char* key, size_t&
         }
 
         size_t currentValueStart = colon + 1;
-        while (currentValueStart < json.size() && isspace(static_cast<unsigned char>(json[currentValueStart])))
+        while (currentValueStart < json.size() && JsonIsWhitespace(json[currentValueStart]))
         {
             ++currentValueStart;
         }
@@ -1189,7 +1189,7 @@ inline bool FindJsonFieldValue(const std::string& json, const char* key, size_t&
         }
 
         pos = currentValueEnd;
-        while (pos < json.size() && isspace(static_cast<unsigned char>(json[pos])))
+        while (pos < json.size() && JsonIsWhitespace(json[pos]))
         {
             ++pos;
         }

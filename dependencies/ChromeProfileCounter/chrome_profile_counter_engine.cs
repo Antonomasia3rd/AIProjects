@@ -40,7 +40,19 @@ namespace AIProjects.Dependencies
         public virtual void WriteTemporary(string path, string text)
         { File.WriteAllText(path, text, new UTF8Encoding(false, true)); }
         public virtual void Replace(string temporary, string destination, string backup)
-        { File.Replace(temporary, destination, backup); }
+        {
+            if (!String.IsNullOrEmpty(backup) &&
+                !String.Equals(
+                    Path.GetPathRoot(Path.GetFullPath(destination)),
+                    Path.GetPathRoot(Path.GetFullPath(backup)),
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                File.Copy(destination, backup, false);
+                File.Replace(temporary, destination, null);
+                return;
+            }
+            File.Replace(temporary, destination, backup);
+        }
         public virtual void DeleteTemporary(string path) { File.Delete(path); }
     }
 
@@ -49,8 +61,7 @@ namespace AIProjects.Dependencies
     // happens here. The caller must explicitly supply paths and observation.
     public sealed class ChromeProfileCounterEngine
     {
-        static readonly Regex CounterPattern = new Regex("\"profiles_created\"\\s*:\\s*(\\d+)(?=\\s*[,}])", RegexOptions.CultureInvariant);
-        static readonly Regex DiskProfilePattern = new Regex(@"^Profile (\d+)$", RegexOptions.CultureInvariant);
+        static readonly Regex DiskProfilePattern = new Regex(@"^Profile (\d+)$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
         static readonly Regex RegisteredProfilePattern = new Regex(@"^Profile (\d+)$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
         readonly ChromeProfileCounterFileSystem files;
         readonly Func<bool> isBrowserRunning;
@@ -117,30 +128,33 @@ namespace AIProjects.Dependencies
             return result;
         }
 
-        static Group CounterDigits(string text)
+        static CounterSpan CounterDigits(string text)
         {
             CounterSpan span;
             var profile = ReadProfile(text, out span);
-            var matches = CounterPattern.Matches(text);
             int counter;
             object value = Member(profile, "profiles_created");
-            if (span == null || matches.Count != 1 ||
-                matches[0].Groups[1].Index != span.Start || matches[0].Groups[1].Length != span.Length ||
-                !Int32.TryParse(matches[0].Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out counter) ||
+            if (span == null || span.Length <= 0)
+                throw new InvalidDataException("Local State must contain one unambiguous integer profile.profiles_created value.");
+            string digits = text.Substring(span.Start, span.Length);
+            if (!Int32.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out counter) ||
                 !(value is int) || (int)value != counter)
                 throw new InvalidDataException("Local State must contain one unambiguous integer profile.profiles_created value.");
-            return matches[0].Groups[1];
+            return span;
         }
 
         public static int GetCounter(string text)
-        { return Int32.Parse(CounterDigits(text).Value, CultureInfo.InvariantCulture); }
+        {
+            CounterSpan span = CounterDigits(text);
+            return Int32.Parse(text.Substring(span.Start, span.Length), CultureInfo.InvariantCulture);
+        }
 
         public static string SetCounterInText(string text, int newValue)
         {
             if (newValue < 1) throw new ArgumentOutOfRangeException("newValue", "Counter must be 1 or greater.");
-            Group digits = CounterDigits(text);
-            return text.Substring(0, digits.Index) + newValue.ToString(CultureInfo.InvariantCulture) +
-                text.Substring(digits.Index + digits.Length);
+            CounterSpan span = CounterDigits(text);
+            return text.Substring(0, span.Start) + newValue.ToString(CultureInfo.InvariantCulture) +
+                text.Substring(span.Start + span.Length);
         }
 
         public HashSet<int> GetDiskProfiles()
@@ -192,7 +206,7 @@ namespace AIProjects.Dependencies
         internal static string MutationMutexName(string localStatePath)
         {
             using (var hash = SHA256.Create())
-                return "Global\\AIProjects.ChromeProfileCounter." + BitConverter.ToString(hash.ComputeHash(
+                return "Local\\AIProjects.ChromeProfileCounter." + BitConverter.ToString(hash.ComputeHash(
                     Encoding.UTF8.GetBytes(Path.GetFullPath(localStatePath).ToUpperInvariant()))).Replace("-", "");
         }
 

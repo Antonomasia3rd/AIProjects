@@ -2917,7 +2917,8 @@ bool IsValidated25H2PcshellLoaded() {
     if (!module) return false;
 
     auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(module);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE ||
+        dos->e_lfanew <= 0 || dos->e_lfanew >= 0x10000000) return false;
     auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(
         reinterpret_cast<BYTE*>(module) + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
@@ -2971,7 +2972,8 @@ using EnableWindowShellBehavior_t =
 bool AddressInModule(HMODULE module, const void* address) {
     if (!module || !address) return false;
     auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(module);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE ||
+        dos->e_lfanew <= 0 || dos->e_lfanew >= 0x10000000) return false;
     auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(
         reinterpret_cast<BYTE*>(module) + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
@@ -5092,9 +5094,13 @@ void DeliverPendingDragRelease() {
 // ReadProcessMemory on this process fails instead of faulting on pages that
 // go away during the scan.
 DWORD GetPcshellImageSize(HMODULE pcshell) {
+    if (!pcshell) return 0;
     auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(pcshell);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE ||
+        dos->e_lfanew <= 0 || dos->e_lfanew >= 0x10000000) return 0;
     auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(
         reinterpret_cast<BYTE*>(pcshell) + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return 0;
     return nt->OptionalHeader.SizeOfImage;
 }
 
@@ -6345,6 +6351,8 @@ DWORD WINAPI TrayUiThreadProc(void*) {
     return 0;
 }
 
+bool g_trayThreadTimedOut = false;
+
 void StopTrayUiThread() {
     if (!g_trayThread) return;
 
@@ -6355,9 +6363,23 @@ void StopTrayUiThread() {
     }
     const DWORD threadId = GetThreadId(g_trayThread);
     if (threadId) PostThreadMessageW(threadId, WM_QUIT, 0, 0);
-    WaitForSingleObject(g_trayThread, 5000);
-    CloseHandle(g_trayThread);
-    g_trayThread = nullptr;
+    const DWORD waitResult = WaitForSingleObject(g_trayThread, 5000);
+    if (waitResult == WAIT_OBJECT_0) {
+        CloseHandle(g_trayThread);
+        g_trayThread = nullptr;
+    } else {
+        g_trayThreadTimedOut = true;
+        HMODULE pinnedModule = nullptr;
+        static int s_trayPinAnchor = 0;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&s_trayPinAnchor),
+            &pinnedModule);
+        Wh_Log(L"[tablet-explorer] trayThread did not exit in time (wait=%lu); pinning module",
+               waitResult);
+        g_trayThread = nullptr;
+    }
     g_trayWindow.store(nullptr, std::memory_order_release);
 }
 
@@ -12406,12 +12428,28 @@ void StartTabletIcons() {
     }
 }
 
+bool g_tabletIconsTimedOut = false;
+
 // While the hooks are still in place.
 void StopTabletIcons() {
     if (g_tabletIconsThread) {
-        WaitForSingleObject(g_tabletIconsThread, 10000);
-        CloseHandle(g_tabletIconsThread);
-        g_tabletIconsThread = nullptr;
+        const DWORD waitResult = WaitForSingleObject(g_tabletIconsThread, 10000);
+        if (waitResult == WAIT_OBJECT_0) {
+            CloseHandle(g_tabletIconsThread);
+            g_tabletIconsThread = nullptr;
+        } else {
+            g_tabletIconsTimedOut = true;
+            HMODULE pinnedModule = nullptr;
+            static int s_tabletIconsPinAnchor = 0;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&s_tabletIconsPinAnchor),
+                &pinnedModule);
+            Wh_Log(L"[tablet-icons] tabletIconsThread did not exit in time (wait=%lu); pinning module",
+                   waitResult);
+            g_tabletIconsThread = nullptr;
+        }
     }
     if (g_tabletIconsActive.load(std::memory_order_acquire)) RunOnTaskbarThread(&EndTabletIcons);
     g_tabletIconsActive.store(false, std::memory_order_release);
@@ -12820,12 +12858,20 @@ void Wh_ModBeforeUninit() {
     joinWorker(g_controllerThread, 5000, L"controllerThread", anyWorkerTimedOut);
     joinWorker(g_epThread, 5000, L"epThread", anyWorkerTimedOut);
 
-    if (anyWorkerTimedOut) {
+    StopTabletIcons();
+
+    if (anyWorkerTimedOut || g_tabletIconsTimedOut) {
         // Keep g_stopEvent valid for any still-running worker thread.
         g_stopEvent = nullptr;
     }
-
-    StopTabletIcons();
+    if (anyWorkerTimedOut || g_trayThreadTimedOut) {
+        // Keep g_toggleEvent valid for a still-running controller/tray thread.
+        g_toggleEvent = nullptr;
+    }
+    if (g_tabletIconsTimedOut) {
+        // Keep g_tabletIconsEvent valid for a still-running tablet-icons thread.
+        g_tabletIconsEvent = nullptr;
+    }
 
     if (settingsReload && LeaveModeForSettingsReload()) {
         // The next copy takes the mode over.
@@ -14906,23 +14952,41 @@ BOOL Wh_ModSettingsChanged(BOOL* bReload) {
     return TRUE;
 }
 
+bool g_workerTimedOut = false;
+
 void Wh_ModBeforeUninit() {
     g_unloading.store(true, std::memory_order_release);
     // While the hooks and the setter's trampoline are still in place.
     StopStartModeSync();
     if (g_stopEvent) SetEvent(g_stopEvent);
-    if (g_workerThread) WaitForSingleObject(g_workerThread, 3000);
+    if (g_workerThread) {
+        const DWORD waitResult = WaitForSingleObject(g_workerThread, 3000);
+        if (waitResult != WAIT_OBJECT_0) {
+            g_workerTimedOut = true;
+            HMODULE pinnedModule = nullptr;
+            static int s_startPinAnchor = 0;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&s_startPinAnchor),
+                &pinnedModule);
+            Wh_Log(L"[tablet-start] workerThread did not exit in time (wait=%lu); pinning module",
+                   waitResult);
+        }
+    }
 }
 
 void Wh_ModUninit() {
-    if (g_workerThread) {
-        CloseHandle(g_workerThread);
-        g_workerThread = nullptr;
-    }
+    if (!g_workerTimedOut) {
+        if (g_workerThread) {
+            CloseHandle(g_workerThread);
+            g_workerThread = nullptr;
+        }
 
-    if (g_stopEvent) {
-        CloseHandle(g_stopEvent);
-        g_stopEvent = nullptr;
+        if (g_stopEvent) {
+            CloseHandle(g_stopEvent);
+            g_stopEvent = nullptr;
+        }
     }
 
     Wh_Log(L"Unloading merged StartUI Tablet Mode restoration subsystem");
@@ -15403,13 +15467,29 @@ BOOL Wh_ModSettingsChanged(BOOL* bReload) {
     return TRUE;
 }
 
+bool g_waitThreadTimedOut = false;
+
 // Explorer stops waiting for answers before the hook goes.
 void Wh_ModBeforeUninit() {
     if (g_stopEvent) SetEvent(g_stopEvent);
     if (g_waitThread) {
-        WaitForSingleObject(g_waitThread, 5000);
-        CloseHandle(g_waitThread);
-        g_waitThread = nullptr;
+        const DWORD waitResult = WaitForSingleObject(g_waitThread, 5000);
+        if (waitResult == WAIT_OBJECT_0) {
+            CloseHandle(g_waitThread);
+            g_waitThread = nullptr;
+        } else {
+            g_waitThreadTimedOut = true;
+            HMODULE pinnedModule = nullptr;
+            static int s_sihostPinAnchor = 0;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&s_sihostPinAnchor),
+                &pinnedModule);
+            Wh_Log(L"[tablet-sihost] waitThread did not exit in time (wait=%lu); pinning module",
+                   waitResult);
+            g_waitThread = nullptr;
+        }
     }
     if (g_presence) {
         CloseHandle(g_presence);
@@ -15418,7 +15498,7 @@ void Wh_ModBeforeUninit() {
 }
 
 void Wh_ModUninit() {
-    if (g_stopEvent) {
+    if (!g_waitThreadTimedOut && g_stopEvent) {
         CloseHandle(g_stopEvent);
         g_stopEvent = nullptr;
     }

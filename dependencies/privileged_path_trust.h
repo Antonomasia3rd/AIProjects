@@ -59,6 +59,11 @@ inline std::wstring NormalizePath(std::wstring path)
     return path;
 }
 
+inline bool IsAsciiDriveLetter(wchar_t c)
+{
+    return (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z');
+}
+
 inline bool IsAbsoluteFileSystemPath(const std::wstring& path)
 {
     std::wstring value = path;
@@ -67,14 +72,24 @@ inline bool IsAbsoluteFileSystemPath(const std::wstring& path)
         value.erase(0, 4);
     }
     return value.size() >= 3 &&
-        iswalpha(value[0]) &&
+        IsAsciiDriveLetter(value[0]) &&
         value[1] == L':' &&
         (value[2] == L'\\' || value[2] == L'/');
 }
 
 inline bool HasAlternateDataStream(const std::wstring& path)
 {
-    return path.find(L':', 2) != std::wstring::npos;
+    std::wstring value = path;
+    if (value.rfind(L"\\\\?\\", 0) == 0)
+    {
+        value.erase(0, 4);
+        if (value.size() >= 4 && _wcsnicmp(value.c_str(), L"UNC\\", 4) == 0)
+        {
+            return value.find(L':') != std::wstring::npos;
+        }
+    }
+    size_t start = (value.size() >= 2 && IsAsciiDriveLetter(value[0]) && value[1] == L':') ? 2 : 0;
+    return value.find(L':', start) != std::wstring::npos;
 }
 
 inline bool NormalizeFullPath(const std::wstring& path, std::wstring& fullPath)

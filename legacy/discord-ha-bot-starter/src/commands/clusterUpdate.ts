@@ -160,6 +160,7 @@ export const clusterUpdateCommand: BotCommand = {
   async autocomplete(interaction) {
     if (
       !interaction.guildId ||
+      !config.COMPUTER_CONTROL_ENABLED ||
       !interaction.memberPermissions?.has(PermissionFlagsBits.Administrator) ||
       !allowedUsers().has(interaction.user.id)
     ) {
@@ -202,6 +203,14 @@ export const clusterUpdateCommand: BotCommand = {
     if (!interaction.guildId) {
       await interaction.reply({
         content: "This command only works in a server.",
+        flags: MessageFlags.Ephemeral
+      });
+      return;
+    }
+
+    if (!config.COMPUTER_CONTROL_ENABLED) {
+      await interaction.reply({
+        content: "Computer control is disabled on this Nifibot deployment.",
         flags: MessageFlags.Ephemeral
       });
       return;
