@@ -10,11 +10,9 @@ Source-only C++ mods for [Windhawk](https://windhawk.net/). Import any `.wh.cpp`
 ## 📂 Mod Catalog
 
 ### Sign-in, Lock Screen & Shell
-- **[LogonUI Tweaks](local@logonui-tweaks.wh.cpp)** (`0.8.28`) — Brings Windows 8.1 sign-in/lock-screen features to Windows 10/11, plus custom status screens, split buttons, and scaling. *(Includes `logonui-scale`; don't run both.)*
+- **[LogonUI Tweaks](local@logonui-tweaks.wh.cpp)** (`0.8.28`) — Brings Windows 8.1 sign-in/lock-screen features to Windows 10/11, plus battery/volume controls, custom status screens, split buttons, and scaling.
 - **[Windows 10 Tablet Mode restoration](local@windows-10-tablet-mode-restoration.wh.cpp)** (`0.5.22`) — Restores Windows 10 Tablet Mode shell, taskbar, Start, and switching behavior on Windows 11.
 - **[Windows 11 Lock Screen Styler — Win10 layout](local@windows-11-lockapp-styler.wh.cpp)** (`1.0.3`) — Windows 10 lock-screen layout variant (see also [LockScreenWin10](LockScreenWin10/README.md)).
-- **[LogonUI Battery & Volume Controls](local@logonui-battery-volume-controls.wh.cpp)** (`1.0.0`) — Adds battery and volume controls to sign-in and security screens.
-- **[LogonUI Custom Scale](local@logonui-scale.wh.cpp)** (`1.0.1`) — Standalone custom XAML scaling for the sign-in screen.
 - **[ExplorerPatcher camera notice fix](local@ep-camera-osd-fix.wh.cpp)** (`1.0.0`) — Fixes ExplorerPatcher taskbar crashes on camera toggle and hides the notice on the lock screen.
 - **[Classic taskbar colored running indicators](local@ep-colored-running-indicators.wh.cpp)** (`0.12`) — Customizes per-app running indicators on classic/ExplorerPatcher taskbars.
 - **[AppsFolder Unhide Hidden Apps](local@appsfolder-unhide-hidden-apps.wh.cpp)** (`1.1`) — Exposes selected hidden apps in `shell:AppsFolder`.
@@ -33,7 +31,7 @@ Source-only C++ mods for [Windhawk](https://windhawk.net/). Import any `.wh.cpp`
 
 ## ⚠️ Safety
 
-Windhawk mods hook live Windows and application processes. Test one mod at a time, avoid running overlapping mods together (such as `logonui-scale` with `logonui-tweaks`, or `window-band-preference` with `window-lock-band`), and note that `always-uiaccess` relies on Windhawk's elevated service.
+Windhawk mods hook live Windows and application processes. Test one mod at a time, avoid running overlapping mods together (such as `window-band-preference` with `window-lock-band`), and note that `always-uiaccess` relies on Windhawk's elevated service.
 
 ## 🛠️ Build & Developer Docs
 

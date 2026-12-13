@@ -22,17 +22,16 @@ for %%D in ("%ProgramFiles%" "%ProgramFiles(x86)%" "D:\Program Files" "D:\Progra
   )
 )
 
-if not defined VCVARS goto FindCompilerOnPath
-call "%VCVARS%" >nul
-if errorlevel 1 exit /b %errorlevel%
-goto HaveCompiler
-
-:FindCompilerOnPath
+if defined VCVARS goto UseVcVars
 
 where cl.exe >nul 2>nul
 if not errorlevel 1 goto HaveCompiler
 echo ERROR: cl.exe not found. Install Visual Studio Build Tools with the C++ workload.
 exit /b 1
+
+:UseVcVars
+call "%VCVARS%" >nul
+if errorlevel 1 exit /b %errorlevel%
 
 :HaveCompiler
 pushd "%ROOT%" || exit /b 1
