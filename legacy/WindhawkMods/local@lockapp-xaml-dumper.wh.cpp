@@ -1043,7 +1043,7 @@ public:
             this, 0, nullptr);
 
         if (thread) {
-            CloseHandle(thread);
+            m_adviseThread.store(thread, std::memory_order_release);
         } else {
             Wh_Log(L"CreateThread for AdviseVisualTreeChange failed: %u",
                    GetLastError());
@@ -1054,6 +1054,29 @@ public:
     ~VisualTreeWatcher() {
         StopSnapshotScheduler();
         StopLiveCapture();
+        JoinAdviseThread();
+    }
+
+    void JoinAdviseThread() {
+        HANDLE thread = m_adviseThread.exchange(nullptr, std::memory_order_acq_rel);
+        if (!thread) {
+            return;
+        }
+        if (GetThreadId(thread) != GetCurrentThreadId()) {
+            const DWORD waitResult = WaitForSingleObject(thread, 5000);
+            if (waitResult != WAIT_OBJECT_0) {
+                HMODULE pinnedModule = nullptr;
+                static int s_dumperPinAnchor = 0;
+                GetModuleHandleExW(
+                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                        GET_MODULE_HANDLE_EX_FLAG_PIN,
+                    reinterpret_cast<LPCWSTR>(&s_dumperPinAnchor),
+                    &pinnedModule);
+                Wh_Log(L"AdviseVisualTreeChange thread did not exit in time (wait=%lu); pinning module",
+                       waitResult);
+            }
+        }
+        CloseHandle(thread);
     }
 
     void UnadviseVisualTreeChange() {
@@ -1061,6 +1084,7 @@ public:
         // it leaves the visible lock screen, so never rely on post-unlock work.
         StopSnapshotScheduler();
         StopLiveCapture();
+        JoinAdviseThread();
 
         HRESULT hr = m_visualTreeService->UnadviseVisualTreeChange(this);
         if (FAILED(hr)) {
@@ -1809,6 +1833,7 @@ private:
 
     HANDLE m_stopEvent = nullptr;
     HANDLE m_schedulerThread = nullptr;
+    std::atomic<HANDLE> m_adviseThread{nullptr};
     ULONGLONG m_startedTick = 0;
     std::atomic<ULONGLONG> m_lastMutationTick{0};
     std::atomic<uint64_t> m_mutationGeneration{0};
@@ -1899,7 +1924,9 @@ HRESULT InjectWindhawkTAP() noexcept {
         reinterpret_cast<PFN_INITIALIZE_XAML_DIAGNOSTICS_EX>(
             GetProcAddress(xaml, "InitializeXamlDiagnosticsEx"));
     if (!initializeXamlDiagnosticsEx) {
-        return HRESULT_FROM_WIN32(GetLastError());
+        DWORD error = GetLastError();
+        FreeLibrary(xaml);
+        return HRESULT_FROM_WIN32(error);
     }
 
     HRESULT hr = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
@@ -1914,6 +1941,7 @@ HRESULT InjectWindhawkTAP() noexcept {
             break;
         }
     }
+    FreeLibrary(xaml);
     return hr;
 }
 
@@ -2074,20 +2102,22 @@ __declspec(dllexport) _Use_decl_annotations_ STDAPI DllCanUnloadNow(void) {
 
 #pragma clang diagnostic pop
 
+static HMODULE g_user32Module = nullptr;
+
 BOOL Wh_ModInit() {
     LoadSettings();
 
 
-    HMODULE user32 =
+    g_user32Module =
         LoadLibraryExW(L"user32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (user32) {
+    if (g_user32Module) {
         if (void* p = reinterpret_cast<void*>(
-                GetProcAddress(user32, "CreateWindowInBand"))) {
+                GetProcAddress(g_user32Module, "CreateWindowInBand"))) {
             Wh_SetFunctionHook(p, reinterpret_cast<void*>(CreateWindowInBand_Hook),
                                reinterpret_cast<void**>(&CreateWindowInBand_Original));
         }
         if (void* p = reinterpret_cast<void*>(
-                GetProcAddress(user32, "CreateWindowInBandEx"))) {
+                GetProcAddress(g_user32Module, "CreateWindowInBandEx"))) {
             Wh_SetFunctionHook(p,
                                reinterpret_cast<void*>(CreateWindowInBandEx_Hook),
                                reinterpret_cast<void**>(&CreateWindowInBandEx_Original));
@@ -2111,6 +2141,10 @@ void Wh_ModUninit() {
 
     UninitializeTap();
     g_writer.Close();
+    if (g_user32Module) {
+        FreeLibrary(g_user32Module);
+        g_user32Module = nullptr;
+    }
 }
 
 void Wh_ModSettingsChanged() {

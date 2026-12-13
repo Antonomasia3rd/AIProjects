@@ -14,6 +14,7 @@
 #include <shlwapi.h>
 #include <strsafe.h>
 #include <algorithm>
+#include <atomic>
 #include <new>
 #include <vector>
 
@@ -37,8 +38,10 @@ SHBindToObject_t SHBindToObject_Original = nullptr;
 
 void* g_enumObjectsPtr = nullptr;
 bool g_enumHookInstalled = false;
+bool g_enumHookInstalling = false;
 bool g_bindHookInstalled = false;
 SRWLOCK g_enumHookLock = SRWLOCK_INIT;
+std::atomic<LONG> g_liveShellFolderWrappers{0};
 
 static const GUID IID_IUnknown_Local =
     {0x00000000, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
@@ -614,10 +617,11 @@ static bool InstallEnumObjectsHookFromFolder(IShellFolder* appsFolder)
     }
 
     AcquireSRWLockExclusive(&g_enumHookLock);
-    if (g_enumHookInstalled)
+    if (g_enumHookInstalled || g_enumHookInstalling)
     {
+        const bool alreadyInstalled = g_enumHookInstalled;
         ReleaseSRWLockExclusive(&g_enumHookLock);
-        return true;
+        return alreadyInstalled;
     }
 
     void** vtbl = *(void***)appsFolder;
@@ -653,15 +657,25 @@ static bool InstallEnumObjectsHookFromFolder(IShellFolder* appsFolder)
         ReleaseSRWLockExclusive(&g_enumHookLock);
         return false;
     }
-    if (!Wh_ApplyHookOperations())
+
+    g_enumHookInstalling = true;
+    ReleaseSRWLockExclusive(&g_enumHookLock);
+
+    const bool applied = Wh_ApplyHookOperations() != FALSE;
+
+    AcquireSRWLockExclusive(&g_enumHookLock);
+    g_enumHookInstalling = false;
+    if (applied)
+    {
+        g_enumHookInstalled = true;
+    }
+    ReleaseSRWLockExclusive(&g_enumHookLock);
+
+    if (!applied)
     {
         Wh_Log(L"Wh_ApplyHookOperations(EnumObjects) failed.");
-        ReleaseSRWLockExclusive(&g_enumHookLock);
         return false;
     }
-
-    g_enumHookInstalled = true;
-    ReleaseSRWLockExclusive(&g_enumHookLock);
 
     Wh_Log(L"Real AppsFolder EnumObjects hook installed");
     return true;
@@ -678,6 +692,7 @@ public:
     AppsFolderShellFolderWrapper(IShellFolder* inner)
         : m_inner(inner)
     {
+        g_liveShellFolderWrappers.fetch_add(1, std::memory_order_relaxed);
         if (m_inner)
         {
             m_inner->AddRef();
@@ -693,6 +708,7 @@ public:
 
     ~AppsFolderShellFolderWrapper()
     {
+        g_liveShellFolderWrappers.fetch_sub(1, std::memory_order_release);
         if (m_inner2)
         {
             m_inner2->Release();
@@ -1109,5 +1125,23 @@ BOOL Wh_ModInit()
 
 void Wh_ModUninit()
 {
-    Wh_Log(L"Uninit");
+    const LONG liveWrappers =
+        g_liveShellFolderWrappers.load(std::memory_order_acquire);
+    if (liveWrappers > 0)
+    {
+        HMODULE pinnedModule = nullptr;
+        static int s_modulePinAnchor = 0;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&s_modulePinAnchor),
+            &pinnedModule);
+        Wh_Log(
+            L"Uninit: %ld AppsFolderShellFolderWrapper instance(s) still alive; pinning module.",
+            liveWrappers);
+    }
+    else
+    {
+        Wh_Log(L"Uninit");
+    }
 }

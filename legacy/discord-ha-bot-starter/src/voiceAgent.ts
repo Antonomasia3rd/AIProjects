@@ -152,6 +152,7 @@ export class VoiceHaAgent {
       this.loopPromise = null;
     }
 
+    await this.elector?.waitForRelease().catch(() => undefined);
     await voiceDb.end().catch(() => undefined);
   }
 

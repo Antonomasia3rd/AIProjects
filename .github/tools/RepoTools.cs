@@ -1296,11 +1296,53 @@ static class RepoTools
         return projects.Where(p => ProjectUsesAnyChangedDependency(root, p, changed)).ToList();
     }
 
-    static bool ContainsDependencyFileName(string text, string name)
+    static bool ContainsDependencyRelativePath(string text, string relativePath)
     {
-        if (String.IsNullOrWhiteSpace(name) || text.IndexOf(name, StringComparison.OrdinalIgnoreCase) < 0) return false;
-        // service.cpp must not also match SecureDesktopLauncherService.cpp.
-        return Regex.IsMatch(text, @"(?<![A-Za-z0-9_.-])" + Regex.Escape(name) + @"(?![A-Za-z0-9_.-])", RegexOptions.IgnoreCase);
+        if (String.IsNullOrWhiteSpace(relativePath) || text.IndexOf("dependencies", StringComparison.OrdinalIgnoreCase) < 0)
+            return false;
+        string normalized = relativePath.Replace('\\', '/').TrimStart('/');
+        string fileName = Path.GetFileName(normalized);
+        if (String.IsNullOrWhiteSpace(fileName) || text.IndexOf(fileName, StringComparison.OrdinalIgnoreCase) < 0)
+            return false;
+        string escapedPath = String.Join(@"[/\\]+", normalized.Split('/').Select(Regex.Escape).ToArray());
+        return Regex.IsMatch(text, @"(?<![A-Za-z0-9_.-])dependencies[/\\]+" + escapedPath + @"(?![A-Za-z0-9_.-])", RegexOptions.IgnoreCase);
+    }
+
+    static bool FileReferencesAnyDependency(string filePath, string text, string dependencyRootPrefix, HashSet<string> dependencyRelPaths)
+    {
+        string fileDir = Path.GetDirectoryName(filePath);
+        if (!String.IsNullOrEmpty(fileDir) && text.IndexOf("include", StringComparison.OrdinalIgnoreCase) >= 0)
+        {
+            foreach (Match match in Regex.Matches(text, @"#\s*include\s*""([^""]+)"""))
+            {
+                string includeRaw = match.Groups[1].Value.Replace("\\\\", "/").Replace('\\', '/');
+                if (String.IsNullOrWhiteSpace(includeRaw))
+                    continue;
+                try
+                {
+                    string resolved = Path.GetFullPath(Path.Combine(fileDir, includeRaw.Replace('/', Path.DirectorySeparatorChar)));
+                    if (resolved.StartsWith(dependencyRootPrefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        string rel = resolved.Substring(dependencyRootPrefix.Length).Replace('\\', '/');
+                        if (dependencyRelPaths.Contains(rel))
+                            return true;
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        if (text.IndexOf("dependencies", StringComparison.OrdinalIgnoreCase) >= 0)
+        {
+            foreach (string relPath in dependencyRelPaths)
+            {
+                if (ContainsDependencyRelativePath(text, relPath))
+                    return true;
+            }
+        }
+        return false;
     }
 
     static bool ProjectUsesAnyChangedDependency(string root, Project project, List<string> changed)
@@ -1351,10 +1393,13 @@ static class RepoTools
         if (dependencies.Count == 0)
             return false;
 
-        var dependencyNames = new HashSet<string>(
-            dependencies.Select(Path.GetFileName).Where(name => !String.IsNullOrWhiteSpace(name)),
+        var dependencyRelPaths = new HashSet<string>(
+            dependencies
+                .Select(p => p.Substring("dependencies/".Length).TrimStart('/'))
+                .Where(rel => !String.IsNullOrWhiteSpace(rel)),
             StringComparer.OrdinalIgnoreCase);
         string dependencyRoot = Path.Combine(root, "dependencies");
+        string dependencyRootPrefix = Path.GetFullPath(dependencyRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
         bool expanded;
         do
         {
@@ -1365,14 +1410,14 @@ static class RepoTools
                 if (!new[] { ".h", ".hpp", ".inc", ".cs" }.Contains(ext, StringComparer.OrdinalIgnoreCase))
                     continue;
 
-                string fileName = Path.GetFileName(file);
-                if (dependencyNames.Contains(fileName))
+                string fileRel = RelativeUnder(dependencyRoot, file).Replace('\\', '/');
+                if (dependencyRelPaths.Contains(fileRel))
                     continue;
 
                 string text = ReadAll(file);
-                if (dependencyNames.Any(name => ContainsDependencyFileName(text, name)))
+                if (FileReferencesAnyDependency(file, text, dependencyRootPrefix, dependencyRelPaths))
                 {
-                    dependencyNames.Add(fileName);
+                    dependencyRelPaths.Add(fileRel);
                     expanded = true;
                 }
             }
@@ -1393,11 +1438,8 @@ static class RepoTools
             if (text.IndexOf("dependencies", StringComparison.OrdinalIgnoreCase) < 0)
                 continue;
 
-            foreach (string name in dependencyNames)
-            {
-                if (ContainsDependencyFileName(text, name))
-                    return true;
-            }
+            if (FileReferencesAnyDependency(file, text, dependencyRootPrefix, dependencyRelPaths))
+                return true;
         }
         return false;
     }
@@ -2843,11 +2885,14 @@ static class RepoTools
             StringComparer.OrdinalIgnoreCase);
         var entries = new List<Tuple<Project, string, List<string>, string>>();
         var missingArtifacts = new List<Project>();
+        var tempArtifactRoots = new List<string>();
+        try
+        {
         foreach (var p in projects)
         {
             if (!releaseKeys.Contains(p.key))
                 continue;
-            var entry = ResolveDownloadedProjectArtifact(p, artifactsRoot);
+            var entry = ResolveDownloadedProjectArtifact(p, artifactsRoot, tempArtifactRoots);
             if (entry != null)
             {
                 Console.WriteLine("Found release artifact payload for " + p.label + ": " + entry.Item3);
@@ -3097,6 +3142,18 @@ static class RepoTools
 
         AppendSummary(summary);
         return 0;
+        }
+        finally
+        {
+            foreach (string tempRoot in tempArtifactRoots)
+            {
+                if (Directory.Exists(tempRoot))
+                {
+                    try { Directory.Delete(tempRoot, true); }
+                    catch (Exception ex) { Console.Error.WriteLine("WARNING: Could not remove temporary artifact directory " + tempRoot + ": " + ex.Message); }
+                }
+            }
+        }
     }
 
     static List<GitHubReleaseInfo> ListGitHubReleases(string repository, string root)
@@ -3113,14 +3170,14 @@ static class RepoTools
 
     static GitHubReleaseInfo TryViewGitHubRelease(string repository, string tag, string root)
     {
-        ProcessResult result = RunWithRetry(
+        ProcessResult result = TryRunWithRetry(
             "gh",
             "release view " + QuoteArg(tag) + " --repo " + QuoteArg(repository) + " --json tagName,isDraft,assets",
             root,
             120000,
             3,
             false);
-        if (result.ExitCode != 0)
+        if (result == null || result.ExitCode != 0)
         {
             return null;
         }
@@ -3231,7 +3288,7 @@ static class RepoTools
         return releaseBase + "-v" + (maxVersion + 1);
     }
 
-    static Tuple<string, List<string>, string> ResolveDownloadedProjectArtifact(Project p, string artifactsRoot)
+    static Tuple<string, List<string>, string> ResolveDownloadedProjectArtifact(Project p, string artifactsRoot, List<string> tempRoots)
     {
         string namedRoot = Path.Combine(artifactsRoot, p.artifactName);
         if (Directory.Exists(namedRoot))
@@ -3245,6 +3302,8 @@ static class RepoTools
         if (File.Exists(zipPath))
         {
             string expandedRoot = Path.Combine(Path.GetTempPath(), "release-artifact-" + p.artifactName + "-" + Guid.NewGuid().ToString("N"));
+            if (tempRoots != null)
+                tempRoots.Add(expandedRoot);
             Directory.CreateDirectory(expandedRoot);
             ZipFile.ExtractToDirectory(zipPath, expandedRoot);
             var files = Directory.EnumerateFiles(expandedRoot, "*", SearchOption.AllDirectories).ToList();
@@ -3420,7 +3479,7 @@ static class RepoTools
         PrintProcessOutput(result);
     }
 
-    static ProcessResult RunWithRetry(string file, string arguments, string workingDirectory, int timeoutMs, int maxAttempts, bool printRetryWarnings)
+    static ProcessResult TryRunWithRetry(string file, string arguments, string workingDirectory, int timeoutMs, int maxAttempts, bool printRetryWarnings)
     {
         if (maxAttempts < 1)
             maxAttempts = 1;
@@ -3445,6 +3504,15 @@ static class RepoTools
             }
             System.Threading.Thread.Sleep(delayMs);
         }
+
+        return result;
+    }
+
+    static ProcessResult RunWithRetry(string file, string arguments, string workingDirectory, int timeoutMs, int maxAttempts, bool printRetryWarnings)
+    {
+        ProcessResult result = TryRunWithRetry(file, arguments, workingDirectory, timeoutMs, maxAttempts, printRetryWarnings);
+        if (result != null && result.ExitCode == 0)
+            return result;
 
         throw new InvalidOperationException(ProcessFailureMessage(file, arguments, result));
     }

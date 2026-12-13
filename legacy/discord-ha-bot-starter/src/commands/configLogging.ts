@@ -255,6 +255,14 @@ export const configLoggingCommand: BotCommand = {
       return;
     }
 
+    if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
+      await interaction.reply({
+        content: "Manage Server permission is required for `/logging`.",
+        flags: MessageFlags.Ephemeral
+      });
+      return;
+    }
+
     const sub = interaction.options.getSubcommand();
 
     if (sub === "enabled") {
@@ -364,25 +372,26 @@ export const configLoggingCommand: BotCommand = {
 
     if (sub === "status") {
       const settings = await getGuildSettings(interaction.guildId);
+      const statusText = [
+        `**Enabled:** ${settings.logging_enabled ? "yes" : "no"}`,
+        `**Everything / future default:** ${settings.log_channel_id ? `<#${settings.log_channel_id}>` : "not set"}`,
+        `**Messages:** ${settings.log_channel_id ? `<#${settings.log_channel_id}>` : "not set"}`,
+        `**Members:** ${settings.member_log_channel_id ? `<#${settings.member_log_channel_id}> *(override)*` : settings.log_channel_id ? `default → <#${settings.log_channel_id}>` : "not set"}`,
+        `**Voice:** ${settings.voice_log_channel_id ? `<#${settings.voice_log_channel_id}> *(override)*` : settings.member_log_channel_id ? `members override → <#${settings.member_log_channel_id}>` : settings.log_channel_id ? `default → <#${settings.log_channel_id}>` : "not set"}`,
+        `**Moderation:** ${settings.moderation_log_channel_id ? `<#${settings.moderation_log_channel_id}> *(override)*` : settings.member_log_channel_id ? `members override → <#${settings.member_log_channel_id}>` : settings.log_channel_id ? `default → <#${settings.log_channel_id}>` : "not set"}`,
+        `**Archive:** ${settings.archive_channel_id ? `<#${settings.archive_channel_id}> *(override)*` : settings.log_channel_id ? `default → <#${settings.log_channel_id}>` : "not set"}`,
+        `**Voice HA target:** ${settings.startup_voice_channel_id ? `<#${settings.startup_voice_channel_id}>` : "disabled"}`,
+        `**Startup log:** ${settings.startup_log_enabled ? "enabled" : "disabled"}`,
+        `**Retention:** ${settings.message_retention_days === 0 ? "forever" : `${settings.message_retention_days} days`}`,
+        `**Ignored message users/bots:** ${
+          settings.ignored_message_user_ids.length
+            ? settings.ignored_message_user_ids.map((id) => `<@${id}>`).join(", ")
+            : "none"
+        }`
+      ].join("\n");
 
       await interaction.reply({
-        content: [
-          `**Enabled:** ${settings.logging_enabled ? "yes" : "no"}`,
-          `**Everything / future default:** ${settings.log_channel_id ? `<#${settings.log_channel_id}>` : "not set"}`,
-          `**Messages:** ${settings.log_channel_id ? `<#${settings.log_channel_id}>` : "not set"}`,
-          `**Members:** ${settings.member_log_channel_id ? `<#${settings.member_log_channel_id}> *(override)*` : settings.log_channel_id ? `default → <#${settings.log_channel_id}>` : "not set"}`,
-          `**Voice:** ${settings.voice_log_channel_id ? `<#${settings.voice_log_channel_id}> *(override)*` : settings.member_log_channel_id ? `members override → <#${settings.member_log_channel_id}>` : settings.log_channel_id ? `default → <#${settings.log_channel_id}>` : "not set"}`,
-          `**Moderation:** ${settings.moderation_log_channel_id ? `<#${settings.moderation_log_channel_id}> *(override)*` : settings.member_log_channel_id ? `members override → <#${settings.member_log_channel_id}>` : settings.log_channel_id ? `default → <#${settings.log_channel_id}>` : "not set"}`,
-          `**Archive:** ${settings.archive_channel_id ? `<#${settings.archive_channel_id}> *(override)*` : settings.log_channel_id ? `default → <#${settings.log_channel_id}>` : "not set"}`,
-          `**Voice HA target:** ${settings.startup_voice_channel_id ? `<#${settings.startup_voice_channel_id}>` : "disabled"}`,
-          `**Startup log:** ${settings.startup_log_enabled ? "enabled" : "disabled"}`,
-          `**Retention:** ${settings.message_retention_days === 0 ? "forever" : `${settings.message_retention_days} days`}`,
-          `**Ignored message users/bots:** ${
-            settings.ignored_message_user_ids.length
-              ? settings.ignored_message_user_ids.map((id) => `<@${id}>`).join(", ")
-              : "none"
-          }`
-        ].join("\n"),
+        content: statusText.length <= 2000 ? statusText : `${statusText.slice(0, 1999)}…`,
         flags: MessageFlags.Ephemeral
       });
       return;

@@ -584,6 +584,10 @@ export function createDiscordClient(): Client {
     ]
   });
 
+  client.on(Events.Error, (error) => {
+    log.warn({ err: error, node: config.NODE_ID }, "Discord client error");
+  });
+
   client.once(Events.ClientReady, async (readyClient) => {
     log.info(
       { user: readyClient.user.tag, node: config.NODE_ID },
@@ -1041,7 +1045,6 @@ export function createDiscordClient(): Client {
       }
 
       const emoji = reaction.emoji.toString();
-      const verb = eventType === "reaction.add" ? "Reaction added" : "Reaction removed";
 
       const embed = new EmbedBuilder()
         .setTitle(eventType === "reaction.add" ? "➕ Reaction added" : "➖ Reaction removed")
@@ -1673,15 +1676,15 @@ Audit entry: \`${audit.entryId}\``
   // with Discord's EMBEDDED activity flag, so this requires GuildPresences.
   client.on(Events.PresenceUpdate, async (oldPresence, newPresence) => {
     try {
-      const guild = newPresence.guild ?? oldPresence?.guild;
+      // Avoid treating the initial presence snapshot as a user action when this
+      // node first comes online.
+      if (!oldPresence) return;
+
+      const guild = newPresence.guild ?? oldPresence.guild;
       if (!guild) return;
 
       const settings = await getGuildSettings(guild.id);
       if (!settings.logging_enabled) return;
-
-      // Avoid treating the initial presence snapshot as a user action when this
-      // node first comes online.
-      if (!oldPresence) return;
 
       const userId = newPresence.userId;
       if (client.user?.id === userId) return;

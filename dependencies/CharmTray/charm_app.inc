@@ -1390,7 +1390,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int)
         0,
         0,
         0,
-        HWND_MESSAGE,
+        nullptr,
         nullptr,
         hInstance,
         nullptr);

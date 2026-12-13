@@ -230,6 +230,16 @@ export const computerCommand: BotCommand = {
     ),
 
   async autocomplete(interaction) {
+    if (
+      !interaction.guildId ||
+      !config.COMPUTER_CONTROL_ENABLED ||
+      !interaction.memberPermissions?.has(PermissionFlagsBits.Administrator) ||
+      !allowedUsers().has(interaction.user.id)
+    ) {
+      await interaction.respond([]);
+      return;
+    }
+
     const focused = interaction.options.getFocused(true);
     if (focused.name !== "target") {
       await interaction.respond([]);

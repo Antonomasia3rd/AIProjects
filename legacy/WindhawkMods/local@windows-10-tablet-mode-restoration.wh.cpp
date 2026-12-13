@@ -12789,42 +12789,40 @@ void Wh_ModBeforeUninit() {
 
     StopTrayUiThread();
 
+    auto joinWorker = [](HANDLE& thread, DWORD timeoutMs, const wchar_t* name,
+                         bool& timedOut) {
+        if (!thread) return;
+        const DWORD waitResult = WaitForSingleObject(thread, timeoutMs);
+        if (waitResult != WAIT_OBJECT_0) {
+            timedOut = true;
+            HMODULE pinnedModule = nullptr;
+            static int s_explorerPinAnchor = 0;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&s_explorerPinAnchor),
+                &pinnedModule);
+            Wh_Log(L"[tablet-explorer] %s did not exit in time (wait=%lu); pinning module",
+                   name, waitResult);
+        }
+        CloseHandle(thread);
+        thread = nullptr;
+    };
+
+    bool anyWorkerTimedOut = false;
+
     // Makes any Back still waiting for an app's answer while the hooks and
     // their trampolines are in place.
-    if (g_uwpBackRelayThread) {
-        WaitForSingleObject(g_uwpBackRelayThread, 10000);
-        CloseHandle(g_uwpBackRelayThread);
-        g_uwpBackRelayThread = nullptr;
-    }
+    joinWorker(g_uwpBackRelayThread, 10000, L"uwpBackRelayThread", anyWorkerTimedOut);
+    joinWorker(g_dragIdentityThread, 2000, L"dragIdentityThread", anyWorkerTimedOut);
+    joinWorker(g_perWindowInterceptThread, 3000, L"perWindowInterceptThread", anyWorkerTimedOut);
+    joinWorker(g_dragBridgeThread, 3000, L"dragBridgeThread", anyWorkerTimedOut);
+    joinWorker(g_controllerThread, 5000, L"controllerThread", anyWorkerTimedOut);
+    joinWorker(g_epThread, 5000, L"epThread", anyWorkerTimedOut);
 
-    if (g_dragIdentityThread) {
-        WaitForSingleObject(g_dragIdentityThread, 2000);
-        CloseHandle(g_dragIdentityThread);
-        g_dragIdentityThread = nullptr;
-    }
-
-    if (g_perWindowInterceptThread) {
-        WaitForSingleObject(g_perWindowInterceptThread, 3000);
-        CloseHandle(g_perWindowInterceptThread);
-        g_perWindowInterceptThread = nullptr;
-    }
-
-    if (g_dragBridgeThread) {
-        WaitForSingleObject(g_dragBridgeThread, 3000);
-        CloseHandle(g_dragBridgeThread);
-        g_dragBridgeThread = nullptr;
-    }
-
-    if (g_controllerThread) {
-        WaitForSingleObject(g_controllerThread, 5000);
-        CloseHandle(g_controllerThread);
-        g_controllerThread = nullptr;
-    }
-
-    if (g_epThread) {
-        WaitForSingleObject(g_epThread, 5000);
-        CloseHandle(g_epThread);
-        g_epThread = nullptr;
+    if (anyWorkerTimedOut) {
+        // Keep g_stopEvent valid for any still-running worker thread.
+        g_stopEvent = nullptr;
     }
 
     StopTabletIcons();
@@ -13528,10 +13526,18 @@ void StopStartModeSync() {
     if (!SendMessageTimeoutW(window, kStartModeRestore, 0, 0,
                              SMTO_NORMAL | SMTO_ABORTIFHUNG, 3000, &result)) {
         // Start's UI thread is not answering: leave the window without any
-        // code of this mod behind it.
+        // code of this mod behind it and pin the DLL so an in-flight WndProc
+        // call cannot return into unmapped memory.
+        HMODULE pinnedModule = nullptr;
+        static int s_startPinAnchor = 0;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&s_startPinAnchor),
+            &pinnedModule);
         SetWindowLongPtrW(window, GWLP_WNDPROC,
                           reinterpret_cast<LONG_PTR>(&DefWindowProcW));
-        Wh_Log(L"[start-tablet] Start did not answer the restore (%lu); its layout stays",
+        Wh_Log(L"[start-tablet] Start did not answer the restore (%lu); pinning module and leaving its layout",
                GetLastError());
         return;
     }
@@ -15154,13 +15160,38 @@ BOOL Wh_ModSettingsChanged(BOOL* bReload) {
     return TRUE;
 }
 
-void Wh_ModUninit() {
+void StopWaitThreadAndPinIfTimedOut() {
     if (g_stopEvent) SetEvent(g_stopEvent);
+    bool timedOut = false;
     if (g_waitThread) {
-        WaitForSingleObject(g_waitThread, 5000);
+        const DWORD waitResult = WaitForSingleObject(g_waitThread, 5000);
+        if (waitResult != WAIT_OBJECT_0) {
+            timedOut = true;
+            HMODULE pinnedModule = nullptr;
+            static int s_dwmPinAnchor = 0;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&s_dwmPinAnchor),
+                &pinnedModule);
+            Wh_Log(L"[tablet-dwm] wait thread did not exit in time (wait=%lu); pinning module",
+                   waitResult);
+        }
         CloseHandle(g_waitThread);
         g_waitThread = nullptr;
     }
+    if (timedOut) {
+        // Keep g_stopEvent valid for the still-running wait thread.
+        g_stopEvent = nullptr;
+    }
+}
+
+void Wh_ModBeforeUninit() {
+    StopWaitThreadAndPinIfTimedOut();
+}
+
+void Wh_ModUninit() {
+    StopWaitThreadAndPinIfTimedOut();
     if (g_stopEvent) {
         CloseHandle(g_stopEvent);
         g_stopEvent = nullptr;
@@ -15499,6 +15530,9 @@ void Wh_ModBeforeUninit() {
             break;
         case HostProcess::StartMenuExperienceHost:
             StartHost::Wh_ModBeforeUninit();
+            break;
+        case HostProcess::Dwm:
+            DwmHost::Wh_ModBeforeUninit();
             break;
         case HostProcess::Sihost:
             SihostHost::Wh_ModBeforeUninit();

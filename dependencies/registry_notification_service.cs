@@ -1208,8 +1208,22 @@ public static class ManagedPrivilegedServiceHost
 
 public abstract class RegistryNotificationServiceBase : ServiceBase
 {
-    private const string NotificationSettingsPath =
-        @"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings";
+    private static readonly string[] NotificationSettingsSegments = new string[]
+    {
+        "Software",
+        "Microsoft",
+        "Windows",
+        "CurrentVersion",
+        "Notifications",
+        "Settings",
+    };
+
+    private const uint RegOptionOpenLink = 0x00000008;
+    private const uint KeyQueryValue = 0x0001;
+    private const uint KeySetValue = 0x0002;
+    private const uint KeyEnumerateSubKeys = 0x0008;
+    private const uint KeyNotify = 0x0010;
+    private const uint RegLinkType = 6;
 
     private readonly object watcherLock = new object();
     private readonly object logLock = new object();
@@ -1220,6 +1234,7 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
     private readonly HashSet<string> watchedRootSids =
         new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     private readonly ManualResetEvent stopEvent = new ManualResetEvent(false);
+    private bool stopEventDisposed;
     private volatile bool running;
     private volatile bool loggingEnabled = true;
     private ManagedPrivilegedPathPin executablePin;
@@ -1275,6 +1290,26 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
         RegChangeNotifyFilter notifyFilter,
         IntPtr eventHandle,
         bool asynchronous);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern int RegOpenKeyExW(
+        IntPtr hKey,
+        string lpSubKey,
+        uint ulOptions,
+        uint samDesired,
+        out IntPtr phkResult);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern int RegQueryValueExW(
+        IntPtr hKey,
+        string lpValueName,
+        IntPtr lpReserved,
+        out uint lpType,
+        IntPtr lpData,
+        ref uint lpcbData);
+
+    [DllImport("advapi32.dll")]
+    private static extern int RegCloseKey(IntPtr hKey);
 
     [Flags]
     private enum RegChangeNotifyFilter
@@ -1351,16 +1386,22 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
     {
         if (disposing)
         {
+            bool watchersStopped = StopWatchers(10000);
             ReleaseRuntimeTrust();
-            stopEvent.Dispose();
+            if (watchersStopped && !stopEventDisposed)
+            {
+                stopEventDisposed = true;
+                stopEvent.Dispose();
+            }
         }
         base.Dispose(disposing);
     }
 
-    private void StopWatchers(int timeoutMilliseconds)
+    private bool StopWatchers(int timeoutMilliseconds)
     {
         running = false;
-        stopEvent.Set();
+        if (!stopEventDisposed)
+            stopEvent.Set();
 
         Thread[] threads;
         lock (watcherLock)
@@ -1395,7 +1436,9 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
                 "WARNING: " + remainingThreads +
                 " registry watcher thread(s) did not stop within " +
                 timeoutMilliseconds + " ms total.");
+            return false;
         }
+        return true;
     }
 
     private bool StartWatcher(ThreadStart action)
@@ -1531,15 +1574,96 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
             sid.StartsWith("S-1-12-1-", StringComparison.OrdinalIgnoreCase);
     }
 
+    protected RegistryKey OpenNonLinkSubKey(RegistryKey baseKey, string sid, string name)
+    {
+        return OpenNonLinkSubKey(baseKey, sid + "\\" + name, name, KeyQueryValue | KeySetValue);
+    }
+
+    private RegistryKey OpenNonLinkSubKey(
+        RegistryKey baseKey,
+        string displayPath,
+        string name,
+        uint samDesired)
+    {
+        bool addedRef = false;
+        IntPtr hKey = IntPtr.Zero;
+        try
+        {
+            baseKey.Handle.DangerousAddRef(ref addedRef);
+            int openStatus = RegOpenKeyExW(
+                baseKey.Handle.DangerousGetHandle(),
+                name,
+                RegOptionOpenLink,
+                samDesired,
+                out hKey);
+            if (openStatus != 0 || hKey == IntPtr.Zero)
+                return null;
+
+            uint valueType = 0;
+            uint dataSize = 0;
+            int queryStatus = RegQueryValueExW(
+                hKey,
+                "SymbolicLinkValue",
+                IntPtr.Zero,
+                out valueType,
+                IntPtr.Zero,
+                ref dataSize);
+            if ((queryStatus == 0 || queryStatus == 234) && valueType == RegLinkType)
+            {
+                RegCloseKey(hKey);
+                hKey = IntPtr.Zero;
+                Log("Refusing registry symbolic link: " + displayPath);
+                return null;
+            }
+
+            SafeRegistryHandle safeHandle = new SafeRegistryHandle(hKey, true);
+            hKey = IntPtr.Zero;
+            return RegistryKey.FromHandle(safeHandle);
+        }
+        finally
+        {
+            if (hKey != IntPtr.Zero)
+                RegCloseKey(hKey);
+            if (addedRef)
+                baseKey.Handle.DangerousRelease();
+        }
+    }
+
+    private RegistryKey OpenNotificationSettingsKey(string sid, bool writable)
+    {
+        RegistryKey current = OpenNonLinkSubKey(
+            Registry.Users,
+            sid,
+            sid,
+            KeyQueryValue);
+        if (current == null)
+            return null;
+
+        string walkedPath = sid;
+        for (int index = 0; index < NotificationSettingsSegments.Length; ++index)
+        {
+            string segment = NotificationSettingsSegments[index];
+            walkedPath = walkedPath + "\\" + segment;
+            bool isFinal = index == NotificationSettingsSegments.Length - 1;
+            uint access = isFinal
+                ? (KeyQueryValue | KeyEnumerateSubKeys | KeyNotify | (writable ? KeySetValue : 0u))
+                : KeyQueryValue;
+            RegistryKey next = OpenNonLinkSubKey(current, walkedPath, segment, access);
+            current.Dispose();
+            if (next == null)
+                return null;
+            current = next;
+        }
+        return current;
+    }
+
     private bool TryAttachUser(string sid)
     {
         RegistryKey key = null;
         bool registered = false;
         try
         {
-            key = Registry.Users.OpenSubKey(
-                sid + "\\" + NotificationSettingsPath,
-                true);
+            key = OpenNotificationSettingsKey(sid, true);
             if (key == null)
             {
                 EnsureRootWatcher(sid);
@@ -1668,9 +1792,7 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
                     // Register before probing the descendant path so creation
                     // cannot land between the probe and notification setup.
                     bool settingsExist;
-                    using (RegistryKey existing = Registry.Users.OpenSubKey(
-                        sid + "\\" + NotificationSettingsPath,
-                        true))
+                    using (RegistryKey existing = OpenNotificationSettingsKey(sid, true))
                     {
                         settingsExist = existing != null;
                     }
@@ -2101,77 +2223,6 @@ public sealed class RegistryNotificationPolicyService :
         {
             if (policy.Matches(name))
                 ProcessOneKey(baseKey, sid, name);
-        }
-    }
-
-    private const uint RegOptionOpenLink = 0x00000008;
-    private const uint KeyQueryValue = 0x0001;
-    private const uint KeySetValue = 0x0002;
-    private const uint RegLinkType = 6;
-
-    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
-    private static extern int RegOpenKeyExW(
-        IntPtr hKey,
-        string lpSubKey,
-        uint ulOptions,
-        uint samDesired,
-        out IntPtr phkResult);
-
-    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
-    private static extern int RegQueryValueExW(
-        IntPtr hKey,
-        string lpValueName,
-        IntPtr lpReserved,
-        out uint lpType,
-        IntPtr lpData,
-        ref uint lpcbData);
-
-    [DllImport("advapi32.dll")]
-    private static extern int RegCloseKey(IntPtr hKey);
-
-    private RegistryKey OpenNonLinkSubKey(RegistryKey baseKey, string sid, string name)
-    {
-        bool addedRef = false;
-        IntPtr hKey = IntPtr.Zero;
-        try
-        {
-            baseKey.Handle.DangerousAddRef(ref addedRef);
-            int openStatus = RegOpenKeyExW(
-                baseKey.Handle.DangerousGetHandle(),
-                name,
-                RegOptionOpenLink,
-                KeyQueryValue | KeySetValue,
-                out hKey);
-            if (openStatus != 0 || hKey == IntPtr.Zero)
-                return null;
-
-            uint valueType = 0;
-            uint dataSize = 0;
-            int queryStatus = RegQueryValueExW(
-                hKey,
-                "SymbolicLinkValue",
-                IntPtr.Zero,
-                out valueType,
-                IntPtr.Zero,
-                ref dataSize);
-            if ((queryStatus == 0 || queryStatus == 234) && valueType == RegLinkType)
-            {
-                RegCloseKey(hKey);
-                hKey = IntPtr.Zero;
-                Log("Refusing registry symbolic link: " + sid + "\\" + name);
-                return null;
-            }
-
-            SafeRegistryHandle safeHandle = new SafeRegistryHandle(hKey, true);
-            hKey = IntPtr.Zero;
-            return RegistryKey.FromHandle(safeHandle);
-        }
-        finally
-        {
-            if (hKey != IntPtr.Zero)
-                RegCloseKey(hKey);
-            if (addedRef)
-                baseKey.Handle.DangerousRelease();
         }
     }
 

@@ -13,9 +13,12 @@
 *.gitignore text eol=lf
 
 # Keep source archives free of local/runtime/build artifacts.
-.github/build/ export-ignore
-**/build/ export-ignore
-**/references/ export-ignore
+.github/build export-ignore
+.github/build/** export-ignore
+**/build export-ignore
+**/build/** export-ignore
+**/references export-ignore
+**/references/** export-ignore
 **/*.log export-ignore
 **/*.ini export-ignore
 **/*.example.ini -export-ignore

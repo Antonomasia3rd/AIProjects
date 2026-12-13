@@ -493,6 +493,10 @@ relay.on('connect', player => {
     }
   })
 
+  player.on('error', err => {
+    logLine('downstream-error', { error: err?.stack || String(err) })
+    console.error('❌ Downstream error:', safe(err?.message || String(err)))
+  })
   player.once('close', () => {
     if (!closed) closeCapture('downstream-close')
   })
@@ -500,11 +504,13 @@ relay.on('connect', player => {
     if (!closed) closeCapture('downstream-end')
   })
 
-  if (player.upstream?.once) {
-    player.upstream.once('error', err => {
+  if (player.upstream?.on) {
+    player.upstream.on('error', err => {
       logLine('upstream-error', { error: err?.stack || String(err) })
       console.error('❌ Upstream error:', safe(err?.message || String(err)))
     })
+  }
+  if (player.upstream?.once) {
     player.upstream.once('close', () => {
       logLine('upstream-close', {})
     })

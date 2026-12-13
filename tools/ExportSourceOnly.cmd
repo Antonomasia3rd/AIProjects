@@ -2,8 +2,11 @@
 setlocal EnableExtensions
 
 set "ROOT=%~dp0.."
-set "OUT=%~1"
-if not defined OUT set "OUT=%CD%\AIProjects-source.zip"
+if "%~1"=="" (
+    set "OUT=%CD%\AIProjects-source.zip"
+) else (
+    set "OUT=%~f1"
+)
 
 pushd "%ROOT%" || exit /b 1
 

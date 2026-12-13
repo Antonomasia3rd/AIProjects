@@ -226,7 +226,7 @@ public:
         if (!mutex_) return windows_detail::Fail(error, L"Create keyboard ownership mutex");
         const DWORD wait = WaitForSingleObject(mutex_, 0);
         ownsMutex_ = wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED;
-        if (!ownsMutex_) { error = L"Another capsblink instance already controls this keyboard target"; return false; }
+        if (!ownsMutex_) { CloseHandle(mutex_); mutex_ = nullptr; error = L"Another capsblink instance already controls this keyboard target"; return false; }
         std::wstring openPath = target_;
         if (!deviceInterface_) {
             static std::atomic<unsigned long> sequence{0};

@@ -72,8 +72,22 @@ inline bool ApiStatus(const Members& object, const char* key, int& status) {
 inline bool UnwrapStringObject(const std::string& raw, Members& object) {
     std::string decoded; return String(raw, decoded) && decoded.size() <= 16777216 && Object(decoded, object);
 }
+inline void WipeString(std::string& value) noexcept {
+    if (!value.empty()) SecureZeroMemory(&value[0], value.size());
+    value.clear();
+}
+inline void WipeWide(std::wstring& value) noexcept {
+    if (!value.empty()) SecureZeroMemory(&value[0], value.size() * sizeof(wchar_t));
+    value.clear();
+}
+struct StringWiper { std::string& value; ~StringWiper() noexcept { WipeString(value); } };
+struct WideWiper { std::wstring& value; ~WideWiper() noexcept { WipeWide(value); } };
+struct BytesWiper {
+    std::vector<BYTE>& value;
+    ~BytesWiper() noexcept { if (!value.empty()) SecureZeroMemory(value.data(), value.size()); value.clear(); }
+};
 inline std::string FormValue(const std::wstring& text) {
-    const auto bytes = aip::WideToUtf8(text); static const char hex[] = "0123456789ABCDEF";
+    auto bytes = aip::WideToUtf8(text); StringWiper bytesWiper{bytes}; static const char hex[] = "0123456789ABCDEF";
     std::string result;
     for (const unsigned char c : bytes) {
         if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') result.push_back(static_cast<char>(c));
@@ -107,7 +121,7 @@ inline bool Resolve(const Configuration& input, Configuration& cfg, std::wstring
         bool decoded = false;
         try { decoded = decoder && decoder(cfg.gameTokenProtected, cfg.gameToken); } catch (...) {}
         if (!decoded) { error = L"The protected Kuro game token could not be opened for this Windows user."; return false; }
-        if (!NormalizeSetting(L"GameToken", cfg.gameToken, error)) return false;
+        if (!NormalizeSetting(L"GameToken", cfg.gameToken, error)) { WipeWide(cfg.gameToken); return false; }
     }
     if (cfg.gameToken.empty()) { error = L"Configure a Wuthering Waves overseas game access token. HoYoLAB cookies and KuroBBS web tokens are different credentials."; return false; }
     if (cfg.deviceId.empty()) cfg.deviceId = NewDeviceId();
@@ -158,15 +172,17 @@ struct Session {
     Configuration cfg; HttpTransport transport; Cancel canceled;
     std::chrono::steady_clock::time_point deadline;
     mutable FailureKind failure=FailureKind::Transient;
+    ~Session() noexcept { WipeWide(cfg.gameToken); }
     bool Request(const wchar_t* url, const std::string& body, bool form, Members& response, std::wstring& error) const {
         if ((canceled && canceled()) || std::chrono::steady_clock::now() >= deadline) { error = L"The Kuro request was canceled or exceeded its total timeout."; return false; }
-        aip::HttpFetchOptions options; options.url = url; options.userAgent = L"DesktopStub";
+        aip::HttpFetchOptions options; StringWiper optionsBodyWiper{options.body};
+        options.url = url; options.userAgent = L"DesktopStub";
         options.accept = L"application/json"; options.method = L"POST"; options.body = body; options.followRedirects = false;
         options.headers.push_back({L"Content-Type", form ? L"application/x-www-form-urlencoded" : L"application/json"});
         options.timeout = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
         if (options.timeout.count() < 1) { error = L"The Kuro request exceeded its total timeout."; return false; }
         options.maximumBytes = static_cast<std::size_t>(cfg.maximumBytes); options.canceled = canceled;
-        aip::HttpFetchResponse result; std::wstring transportError;
+        aip::HttpFetchResponse result; BytesWiper resultBodyWiper{result.body}; std::wstring transportError;
         bool ok = false;
         try { ok = transport && transport(options, result, transportError); } catch (...) {}
         // Never expose upstream error/message strings: they can echo tokens,
@@ -181,9 +197,13 @@ struct Session {
         return true;
     }
     bool OAuth(std::wstring& code, std::wstring& error) const {
-        const std::string body = "client_id=7rxmydkibzzsf12om5asjnoo&client_secret=32gh5r0p35ullmxrzzwk40ly&productId=A1725&projectId=G153&redirect_uri=1&scope=launcher&deviceNum=" +
-            FormValue(cfg.deviceId) + "&access_token=" + FormValue(cfg.gameToken);
-        Members response; int status = -1;
+        std::string encodedToken = FormValue(cfg.gameToken); StringWiper encodedTokenWiper{encodedToken};
+        std::string body = "client_id=7rxmydkibzzsf12om5asjnoo&client_secret=32gh5r0p35ullmxrzzwk40ly&productId=A1725&projectId=G153&redirect_uri=1&scope=launcher&deviceNum=" +
+            FormValue(cfg.deviceId) + "&access_token=" + encodedToken;
+        StringWiper bodyWiper{body};
+        Members response;
+        struct MembersWiper { Members& map; ~MembersWiper() noexcept { for (auto& entry : map) WipeString(entry.second); } } responseWiper{response};
+        int status = -1;
         if (!Request(L"https://sdkapi.kurogame-service.com/sdkcom/v2/user/oauth/code/generate.lg", body, true, response, error)) return false;
         if (!ApiStatus(response, "codes", status)) { failure=FailureKind::InvalidData;error=L"Kuro OAuth returned no valid status. The saved login was kept.";return false; }
         if(status!=0){failure=FailureKind::Rejected;error=L"Kuro OAuth rejected this request (code "+std::to_wstring(status)+L"). The saved login was kept; retry or check the account settings.";return false;}
@@ -232,7 +252,8 @@ inline bool ParseRoles(const Members& response, std::vector<Role>& roles, std::w
 }
 inline bool Discover(const Session& session, const std::wstring& code, std::vector<Role>& roles, std::wstring& error) {
     Members response;
-    return session.Query(L"https://pc-launcher-sdk-api.kurogame.net/game/queryPlayerInfo", "{\"oauthCode\":" + aip::JsonEscape(code) + "}", response, error) && ParseRoles(response, roles, error);
+    std::string body = "{\"oauthCode\":" + aip::JsonEscape(code) + "}"; StringWiper bodyWiper{body};
+    return session.Query(L"https://pc-launcher-sdk-api.kurogame.net/game/queryPlayerInfo", body, response, error) && ParseRoles(response, roles, error);
 }
 } // namespace detail
 
@@ -273,18 +294,18 @@ inline Snapshot ParseRoleResponse(const std::string& body, const Role& role, std
 }
 inline bool DiscoverRoles(const Configuration& input, std::vector<Role>& roles, std::wstring& error,
     const HttpTransport& transport = aip::FetchHttpBytes, const CredentialDecoder& decoder = detail::DecodeNativeCredential, const Cancel& canceled = {}) {
-    roles.clear(); Configuration cfg;
+    roles.clear(); Configuration cfg; detail::WideWiper tokenWiper{cfg.gameToken};
     if (!detail::Resolve(input, cfg, error, decoder)) return false;
     detail::Session session{cfg, transport, canceled, std::chrono::steady_clock::now() + std::chrono::seconds(cfg.timeoutSeconds)};
-    std::wstring code;
+    std::wstring code; detail::WideWiper codeWiper{code};
     return session.OAuth(code, error) && detail::Discover(session, code, roles, error);
 }
 inline Snapshot Fetch(const Configuration& input, const HttpTransport& transport = aip::FetchHttpBytes,
     const CredentialDecoder& decoder = detail::DecodeNativeCredential, const Cancel& canceled = {}) {
-    Configuration cfg; std::wstring error;
+    Configuration cfg; detail::WideWiper tokenWiper{cfg.gameToken}; std::wstring error;
     if (!detail::Resolve(input, cfg, error, decoder)) return MakeError(L"Wuthering Waves setup", error,FailureKind::Setup);
     detail::Session session{cfg, transport, canceled, std::chrono::steady_clock::now() + std::chrono::seconds(cfg.timeoutSeconds)};
-    std::wstring code;
+    std::wstring code; detail::WideWiper codeWiper{code};
     if (!session.OAuth(code, error)) return MakeError(L"Kuro refresh failed", error,session.failure);
     Role role{cfg.playerId, cfg.region, L"", 0};
     if (role.playerId.empty() || role.region.empty()) {
@@ -298,7 +319,8 @@ inline Snapshot Fetch(const Configuration& input, const HttpTransport& transport
         role = roles.front();
     }
     detail::Members response;
-    const std::string body = "{\"oauthCode\":" + aip::JsonEscape(code) + ",\"playerId\":" + aip::WideToUtf8(role.playerId) + ",\"region\":" + aip::JsonEscape(role.region) + "}";
+    std::string body = "{\"oauthCode\":" + aip::JsonEscape(code) + ",\"playerId\":" + aip::WideToUtf8(role.playerId) + ",\"region\":" + aip::JsonEscape(role.region) + "}";
+    detail::StringWiper bodyWiper{body};
     if (!session.Query(L"https://pc-launcher-sdk-api.kurogame.net/game/queryRole", body, response, error)) return MakeError(L"Kuro refresh failed", error,session.failure);
     // Reconstitute the already validated object without logging any response.
     std::string document = "{"; bool first = true;

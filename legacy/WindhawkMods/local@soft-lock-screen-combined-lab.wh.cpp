@@ -2052,6 +2052,7 @@ HANDLE g_stopEvent = nullptr;
 HANDLE g_armStopEvent = nullptr;
 HANDLE g_armThread = nullptr;
 HANDLE g_workerThread = nullptr;
+std::atomic<HANDLE> g_secondaryClassifierSymbolThread{nullptr};
 HANDLE g_instanceGuard = nullptr;
 HANDLE g_dismissEvent = nullptr;
 HANDLE g_revealEvent = nullptr;
@@ -3096,7 +3097,11 @@ void ObserveControllerSecondaryClassifier(void* controller)
                 nullptr);
 
             if (thread) {
-                CloseHandle(thread);
+                HANDLE prev = g_secondaryClassifierSymbolThread.exchange(
+                    thread, std::memory_order_acq_rel);
+                if (prev) {
+                    CloseHandle(prev);
+                }
                 owner = nullptr; // resolver owns the temporary module reference
             } else {
                 Wh_Log(
@@ -6804,6 +6809,25 @@ void Uninit() {
         g_workerThread = nullptr;
     }
 
+    if (HANDLE symbolThread = g_secondaryClassifierSymbolThread.exchange(
+            nullptr, std::memory_order_acq_rel)) {
+        const DWORD waitResult = WaitForSingleObject(symbolThread, 5000);
+        if (waitResult != WAIT_OBJECT_0) {
+            HMODULE pinnedModule = nullptr;
+            static int s_stage1PinAnchor = 0;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&s_stage1PinAnchor),
+                &pinnedModule);
+            Wh_Log(
+                L"[combined/stage1] secondary classifier symbol resolver "
+                L"did not exit in time (wait=%lu); pinning module",
+                waitResult);
+        }
+        CloseHandle(symbolThread);
+    }
+
     CloseGuard();
 
     if (g_presentationActiveEvent) {
@@ -7096,6 +7120,7 @@ std::atomic<bool> g_explicitPointerGestureActive{false};
 std::atomic<bool> g_providerProbeInstallScheduled{false};
 std::atomic<bool> g_providerProbeInstalled{false};
 HANDLE g_providerProbeInstallThread = nullptr;
+std::atomic<HANDLE> g_platformHostSymbolThread{nullptr};
 std::atomic<unsigned long> g_providerQueryCalls{0};
 std::atomic<unsigned long> g_providerRegisterCalls{0};
 std::atomic<unsigned long> g_providerUnregisterCalls{0};
@@ -10901,7 +10926,11 @@ void QueuePlatformHostSymbolResolution(
         return;
     }
 
-    CloseHandle(thread);
+    HANDLE prev = g_platformHostSymbolThread.exchange(
+        thread, std::memory_order_acq_rel);
+    if (prev) {
+        CloseHandle(prev);
+    }
 }
 
 bool ValidateLockAppBrokerPlatformHostMap(
@@ -12379,6 +12408,25 @@ void Uninit() {
         g_providerProbeInstallThread = nullptr;
     }
 
+    if (HANDLE symbolThread = g_platformHostSymbolThread.exchange(
+            nullptr, std::memory_order_acq_rel)) {
+        const DWORD waitResult = WaitForSingleObject(symbolThread, 5000);
+        if (waitResult != WAIT_OBJECT_0) {
+            HMODULE pinnedModule = nullptr;
+            static int s_lockobsPinAnchor = 0;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&s_lockobsPinAnchor),
+                &pinnedModule);
+            Wh_Log(
+                L"[combined/lockapp] platform host symbol resolver "
+                L"did not exit in time (wait=%lu); pinning module",
+                waitResult);
+        }
+        CloseHandle(symbolThread);
+    }
+
     Wh_Log(
         L"[combined/lockapp] passive observer unloaded");
 }
@@ -12482,13 +12530,28 @@ void Uninit()
         SetEvent(g_stopEvent);
     }
 
+    bool waitThreadTimedOut = false;
     if (g_waitThread) {
-        WaitForSingleObject(g_waitThread, 2000);
+        const DWORD waitResult = WaitForSingleObject(g_waitThread, 2000);
+        if (waitResult != WAIT_OBJECT_0) {
+            waitThreadTimedOut = true;
+            HMODULE pinnedModule = nullptr;
+            static int s_brokerobsPinAnchor = 0;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&s_brokerobsPinAnchor),
+                &pinnedModule);
+            Wh_Log(
+                L"[stockprobe/broker-server] wait thread did not exit in time "
+                L"(wait=%lu); pinning module",
+                waitResult);
+        }
         CloseHandle(g_waitThread);
         g_waitThread = nullptr;
     }
 
-    if (g_stopEvent) {
+    if (g_stopEvent && !waitThreadTimedOut) {
         CloseHandle(g_stopEvent);
         g_stopEvent = nullptr;
     }

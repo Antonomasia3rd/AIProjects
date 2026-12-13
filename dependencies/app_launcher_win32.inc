@@ -89,7 +89,11 @@ inline std::unique_ptr<Gdiplus::Bitmap> IconBitmap(HICON icon){
         mask.header.biHeight=-height;mask.header.biPlanes=1;mask.header.biBitCount=1;mask.header.biCompression=BI_RGB;
         const auto stride=static_cast<std::size_t>((width+31)/32)*4;std::vector<BYTE> bits(stride*height,0);
         if(!info.hbmMask||!GetDIBits(screen,info.hbmMask,0,height,bits.data(),reinterpret_cast<BITMAPINFO*>(&mask),DIB_RGB_COLORS)){ReleaseDC(nullptr,screen);return {};}
-        for(int y=0;y<height;++y)for(int x=0;x<width;++x)if(!(bits[static_cast<std::size_t>(y)*stride+x/8]&(0x80u>>(x%8))))pixels[static_cast<std::size_t>(y)*width+x]|=0xff000000u;
+        for(int y=0;y<height;++y)for(int x=0;x<width;++x){
+            auto& pixel=pixels[static_cast<std::size_t>(y)*width+x];
+            if(!(bits[static_cast<std::size_t>(y)*stride+x/8]&(0x80u>>(x%8))))pixel|=0xff000000u;
+            else pixel=0u;
+        }
     }
     ReleaseDC(nullptr,screen);
     // A PARGB Bitmap constructed over scan0 and then Clone'd can retain that

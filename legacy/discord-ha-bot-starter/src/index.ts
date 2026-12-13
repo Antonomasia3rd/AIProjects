@@ -19,6 +19,7 @@ let localInstanceLock: LocalInstanceLock | null = null;
 let shuttingDown = false;
 
 const EXIT_SELF_UPDATE = 75;
+const SHUTDOWN_TIMEOUT_MS = 10_000;
 
 const computerAgent = new ComputerAgent((reason) => {
   const exitCode = reason.startsWith("self-update ") ? EXIT_SELF_UPDATE : 0;
@@ -40,10 +41,11 @@ async function startDiscord(signal?: AbortSignal): Promise<void> {
 }
 
 async function stopDiscord(): Promise<void> {
-  if (!discord) return;
+  const client = discord;
+  if (!client) return;
 
-  discord.destroy();
   discord = null;
+  await client.destroy().catch(() => undefined);
   log.info({ node: config.NODE_ID }, "Discord gateway stopped");
 }
 
@@ -52,6 +54,12 @@ async function shutdown(signal: string, exitCode = 0): Promise<void> {
   shuttingDown = true;
 
   log.info({ signal }, "Shutting down");
+  const forceExitTimer = setTimeout(() => {
+    log.warn({ signal, exitCode, timeoutMs: SHUTDOWN_TIMEOUT_MS }, "Shutdown timed out; forcing exit");
+    process.exit(exitCode);
+  }, SHUTDOWN_TIMEOUT_MS);
+  forceExitTimer.unref();
+
   await stopDiscord().catch(() => undefined);
   await voiceAgent.stop().catch(() => undefined);
   await computerAgent.stop().catch(() => undefined);
@@ -59,6 +67,7 @@ async function shutdown(signal: string, exitCode = 0): Promise<void> {
   await db.end().catch(() => undefined);
   await localInstanceLock?.close().catch(() => undefined);
   localInstanceLock = null;
+  clearTimeout(forceExitTimer);
   process.exit(exitCode);
 }
 

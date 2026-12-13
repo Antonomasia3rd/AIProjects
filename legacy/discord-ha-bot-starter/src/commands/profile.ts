@@ -50,7 +50,7 @@ async function attachmentToDataUri(attachment: Attachment): Promise<string> {
     );
   }
 
-  const response = await fetch(attachment.url);
+  const response = await fetch(attachment.url, { signal: AbortSignal.timeout(30_000) });
   if (!response.ok) {
     throw new Error(
       `Discord attachment download failed (${response.status} ${response.statusText}).`
@@ -382,6 +382,14 @@ export const profileCommand: BotCommand = {
     ),
 
   async execute(interaction) {
+    if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
+      await interaction.reply({
+        content: "Manage Server permission is required for `/bot-profile`.",
+        flags: MessageFlags.Ephemeral
+      });
+      return;
+    }
+
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     try {

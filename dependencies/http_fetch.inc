@@ -259,7 +259,7 @@ inline bool LengthExceeds(const std::wstring& length, size_t maximum)
 // Blocking worker-facing facade over ASYNCHRONOUS WinHTTP. Every pending
 // network wait shares one monotonic deadline and checks cancellation. Only the
 // caller issues request APIs; closing its async request cancels pending I/O.
-inline bool FetchHttpBytes(const HttpFetchOptions& options, HttpFetchResponse& response, std::wstring& error)
+inline bool FetchHttpBytes(const HttpFetchOptions& options, HttpFetchResponse& response, std::wstring& error, bool allowNon2xx = false)
 {
     response = {};
     error.clear();
@@ -328,7 +328,7 @@ inline bool FetchHttpBytes(const HttpFetchOptions& options, HttpFetchResponse& r
         DWORD statusSize = sizeof(response.statusCode);
         if (!WinHttpQueryHeaders(request.value, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
             WINHTTP_HEADER_NAME_BY_INDEX, &response.statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX)) return Started(FALSE, error);
-        if (response.statusCode < 200 || response.statusCode >= 300)
+        if (!allowNon2xx && (response.statusCode < 200 || response.statusCode >= 300))
         {
             error = L"HTTP request failed with status " + std::to_wstring(response.statusCode) + L".";
             return false;

@@ -251,7 +251,13 @@ static void ConvertGatewayButtons(std::string& activity)
     std::string labelArray = buildStringArray(labels);
     std::string urlArray = buildStringArray(urls);
     activity.replace(valueStart, valueEnd - valueStart, labelArray);
-    activity.insert(valueStart + labelArray.size(), ",\"metadata\":{\"button_urls\":" + urlArray + "}");
+    size_t metaKeyPos = 0;
+    size_t metaValueStart = 0;
+    size_t metaValueEnd = 0;
+    if (!FindJsonFieldValue(activity, "metadata", metaKeyPos, metaValueStart, metaValueEnd))
+    {
+        activity.insert(valueStart + labelArray.size(), ",\"metadata\":{\"button_urls\":" + urlArray + "}");
+    }
 }
 
 struct WinHttpHandle
@@ -330,7 +336,12 @@ public:
     {
         Close();
         const auto retainedSequence=lastSequence_.load();
-        const bool resume=readerOnly_&&!resumeSessionId_.empty()&&retainedSequence!=LLONG_MIN;
+        std::wstring savedSessionId;
+        {
+            std::lock_guard<std::mutex> lock(sessionMutex_);
+            savedSessionId = resumeSessionId_;
+        }
+        const bool resume = readerOnly_ && !savedSessionId.empty() && retainedSequence != LLONG_MIN;
         if (Trim(token_).empty())
         {
             throw std::runtime_error("Missing [general] token_protected for Discord Gateway. Legacy plaintext token is only read for migration.");
@@ -558,18 +569,11 @@ public:
         heartbeatIntervalMs_ = 0;
         heartbeatAcked_ = true;
 
-        // Do not close the WebSocket handle before the worker threads exit.
-        // The reader thread may be blocked inside WinHttpWebSocketReceive and
-        // SendText may be using the same handle under sendMutex_. Close the
-        // WebSocket protocol first to wake the reader, join the threads, then
-        // release the handle lifetime.
-        {
-            std::lock_guard<std::mutex> lock(sendMutex_);
-            if (websocket_ != nullptr)
-            {
-                WinHttpWebSocketClose(websocket_, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
-            }
-        }
+        // Do not call WinHttpWebSocketClose concurrently with a blocking
+        // WinHttpWebSocketReceive on the reader thread. Send the close frame
+        // with WinHttpWebSocketShutdown under sendMutex_, then abortively
+        // close the handle to unblock the reader before joining worker threads.
+        AbortSocket(true);
 
         if (reader_.joinable() && reader_.get_id() != std::this_thread::get_id())
         {
@@ -578,15 +582,6 @@ public:
         if (heartbeat_.joinable() && heartbeat_.get_id() != std::this_thread::get_id())
         {
             heartbeat_.join();
-        }
-
-        {
-            std::lock_guard<std::mutex> lock(sendMutex_);
-            if (websocket_ != nullptr)
-            {
-                WinHttpCloseHandle(websocket_);
-                websocket_ = nullptr;
-            }
         }
 
         if (request_ != nullptr)
@@ -623,6 +618,7 @@ private:
     std::atomic<bool> identifySent_{ false };
     mutable std::mutex sendMutex_;
     std::mutex errorMutex_;
+    mutable std::mutex sessionMutex_;
     std::thread reader_;
     std::thread heartbeat_;
     std::atomic<bool> connected_{ false };
@@ -781,9 +777,38 @@ private:
         LogInfo(L"Gateway IDENTIFY sent.");
     }
 
-    void Resume(){std::string data="{";bool first=true;JsonFieldString(data,first,"token",token_);
-        JsonFieldString(data,first,"session_id",resumeSessionId_);JsonFieldNumber(data,first,"seq",lastSequence_.load());data+='}';
-        SendPayload(6,data);if(!data.empty())SecureZeroMemory(&data[0],data.size());LogInfo(L"Gateway resume requested.");}
+    void AbortSocket(bool sendCloseFrame)
+    {
+        HINTERNET ws = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(sendMutex_);
+            ws = websocket_;
+            if (ws != nullptr)
+            {
+                if (sendCloseFrame)
+                {
+                    WinHttpWebSocketShutdown(ws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
+                }
+                websocket_ = nullptr;
+            }
+        }
+        if (ws != nullptr)
+        {
+            WinHttpCloseHandle(ws);
+        }
+    }
+
+    void Resume()
+    {
+        std::wstring sessionId;
+        {
+            std::lock_guard<std::mutex> lock(sessionMutex_);
+            sessionId = resumeSessionId_;
+        }
+        std::string data = "{"; bool first = true; JsonFieldString(data, first, "token", token_);
+        JsonFieldString(data, first, "session_id", sessionId); JsonFieldNumber(data, first, "seq", lastSequence_.load()); data += '}';
+        SendPayload(6, data); if (!data.empty()) SecureZeroMemory(&data[0], data.size()); LogInfo(L"Gateway resume requested.");
+    }
 
     std::string BuildPresenceData(const std::string& activityJson, const std::wstring& status)
     {
@@ -825,7 +850,14 @@ private:
                 LogError(L"Gateway activity JSON was not an object; rebuilding a minimal activity object.");
                 activity = "{}";
             }
-            activity.insert(1, "\"application_id\":" + JsonEscape(clientId_) + ",");
+            size_t nextNonSpace = 1;
+            while (nextNonSpace < activity.size() &&
+                   isspace(static_cast<unsigned char>(activity[nextNonSpace])))
+            {
+                ++nextNonSpace;
+            }
+            const bool emptyObject = nextNonSpace < activity.size() && activity[nextNonSpace] == '}';
+            activity.insert(1, "\"application_id\":" + JsonEscape(clientId_) + (emptyObject ? "" : ","));
         }
         return activity;
     }
@@ -969,6 +1001,7 @@ private:
             {
                 LogError(L"Gateway heartbeat ACK not received; reconnecting.");
                 connected_ = false;
+                AbortSocket(false);
                 break;
             }
             try
@@ -1003,10 +1036,20 @@ private:
                 std::string message;
                 for (;;)
                 {
+                    HINTERNET ws = nullptr;
+                    {
+                        std::lock_guard<std::mutex> lock(sendMutex_);
+                        ws = websocket_;
+                    }
+                    if (ws == nullptr)
+                    {
+                        connected_ = false;
+                        return;
+                    }
                     DWORD bytesRead = 0;
                     WINHTTP_WEB_SOCKET_BUFFER_TYPE type = WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE;
                     DWORD result = WinHttpWebSocketReceive(
-                        websocket_,
+                        ws,
                         buffer.data(),
                         static_cast<DWORD>(buffer.size()),
                         &bytesRead,
@@ -1027,7 +1070,7 @@ private:
                         char reason[256] = {};
                         DWORD reasonLength = 0;
                         DWORD closeResult = WinHttpWebSocketQueryCloseStatus(
-                            websocket_,
+                            ws,
                             &closeStatus,
                             reason,
                             static_cast<DWORD>(sizeof(reason) - 1),
@@ -1141,7 +1184,11 @@ private:
 
         if (op == 9)
         {
-            resumeSessionId_.clear();lastSequence_=LLONG_MIN;
+            {
+                std::lock_guard<std::mutex> lock(sessionMutex_);
+                resumeSessionId_.clear();
+            }
+            lastSequence_ = LLONG_MIN;
             SetLastConnectError(L"Invalid Gateway session.");
             connected_ = false;
             if(observer_)observer_(json);
@@ -1158,8 +1205,14 @@ private:
             if (eventNamePresent && eventName == L"READY")
             {
                 size_t dataKey=0,dataStart=0,dataEnd=0;std::wstring sessionId;
-                if(FindJsonFieldValue(json,"d",dataKey,dataStart,dataEnd)&&TryExtractJsonStringValue(json.substr(dataStart,dataEnd-dataStart),"session_id",sessionId)&&
-                    !sessionId.empty()&&sessionId.size()<=256&&std::none_of(sessionId.begin(),sessionId.end(),[](wchar_t c){return c<0x20||c==0x7f;}))resumeSessionId_=std::move(sessionId);
+                if (FindJsonFieldValue(json, "d", dataKey, dataStart, dataEnd) &&
+                    TryExtractJsonStringValue(json.substr(dataStart, dataEnd - dataStart), "session_id", sessionId) &&
+                    !sessionId.empty() && sessionId.size() <= 256 &&
+                    std::none_of(sessionId.begin(), sessionId.end(), [](wchar_t c) { return c < 0x20 || c == 0x7f; }))
+                {
+                    std::lock_guard<std::mutex> lock(sessionMutex_);
+                    resumeSessionId_ = std::move(sessionId);
+                }
                 identified_ = true;
                 LogInfo(readerOnly_?L"Gateway account reader READY.":L"Gateway READY received. Presence is now live.");
             }

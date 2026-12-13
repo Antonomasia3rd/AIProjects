@@ -288,13 +288,21 @@ async function runHistoryScan(
 
     output = fs.createWriteStream(stagePath, { flags: "wx" });
     gzip = createGzip({ level: 9 });
+    const streamState: { error: Error | null } = { error: null };
+    const onStreamError = (err: Error) => {
+      if (!streamState.error) streamState.error = err;
+      gzip?.destroy(err);
+      output?.destroy(err);
+    };
+    output.on("error", onStreamError);
+    gzip.on("error", onStreamError);
     gzip.pipe(output);
 
     const cutoffTimestampMs =
       job.days === 0 ? null : Date.now() - job.days * 24 * 60 * 60 * 1000;
 
     for (const channel of channels) {
-      if (job.cancelled) break;
+      if (job.cancelled || streamState.error) break;
       job.currentChannelId = channel.id;
 
       try {
@@ -303,8 +311,9 @@ async function runHistoryScan(
           clientUserId: client.user?.id ?? null,
           cutoffTimestampMs,
           maxMessages: job.maxPerChannel,
-          stopIfCancelled: () => job.cancelled,
+          stopIfCancelled: () => job.cancelled || streamState.error !== null,
           onMessage: async (message) => {
+            if (streamState.error) throw streamState.error;
             const record = serializeMessageRecord(message);
             const line = `${JSON.stringify(record)}\n`;
             job.rawBytes += Buffer.byteLength(line, "utf8");
@@ -313,9 +322,11 @@ async function runHistoryScan(
             if (!gzip!.write(line, "utf8")) {
               await once(gzip!, "drain");
             }
+            if (streamState.error) throw streamState.error;
           }
         });
       } catch (error) {
+        if (streamState.error) throw streamState.error;
         if (job.scope === "channel") throw error;
         log.warn(
           {
@@ -330,8 +341,10 @@ async function runHistoryScan(
       }
     }
 
+    if (streamState.error) throw streamState.error;
     gzip.end();
     await once(output, "close");
+    if (streamState.error) throw streamState.error;
 
     const stat = await fsp.stat(stagePath);
     job.compressedBytes = stat.size;
@@ -424,6 +437,14 @@ async function runHistoryImport(
 
     const source = fs.createReadStream(manifest.stagePath);
     const gunzip = createGunzip();
+    const streamState: { error: Error | null } = { error: null };
+    const onStreamError = (err: Error) => {
+      if (!streamState.error) streamState.error = err;
+      source.destroy();
+      gunzip.destroy();
+    };
+    source.on("error", onStreamError);
+    gunzip.on("error", onStreamError);
     const rl = readline.createInterface({
       input: source.pipe(gunzip),
       crlfDelay: Infinity
@@ -438,17 +459,25 @@ async function runHistoryImport(
       batch = [];
     };
 
-    for await (const line of rl) {
-      if (job.cancelled) break;
-      if (!line.trim()) continue;
-      batch.push(JSON.parse(line) as SerializedMessageRecord);
-      if (batch.length >= 250) {
+    try {
+      for await (const line of rl) {
+        if (job.cancelled || streamState.error) break;
+        if (!line.trim()) continue;
+        batch.push(JSON.parse(line) as SerializedMessageRecord);
+        if (batch.length >= 250) {
+          await flush();
+        }
+      }
+
+      if (streamState.error) throw streamState.error;
+
+      if (!job.cancelled) {
         await flush();
       }
-    }
-
-    if (!job.cancelled) {
-      await flush();
+    } finally {
+      rl.close();
+      source.destroy();
+      gunzip.destroy();
     }
 
     job.dbBytesAfter = await getMessageCacheStorageBytes();

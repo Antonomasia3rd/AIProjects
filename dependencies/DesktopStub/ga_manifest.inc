@@ -1395,7 +1395,7 @@ static std::wstring BuildDefaultAppxManifest()
         if (Win8LiveTileBackgroundTaskEnabled())
         {
             manifest += L"      <Extensions>\r\n";
-            manifest += L"        <Extension Category=\"windows.backgroundTasks\" EntryPoint=\"" + ManifestLiveTileBackgroundTaskClassId() + L"\">\r\n";
+            manifest += L"        <Extension Category=\"windows.backgroundTasks\" EntryPoint=\"" + XmlEscape(ManifestLiveTileBackgroundTaskClassId()) + L"\">\r\n";
             manifest += L"          <BackgroundTasks>\r\n";
             manifest += L"            <Task Type=\"systemEvent\" />\r\n";
             manifest += L"          </BackgroundTasks>\r\n";
@@ -1411,18 +1411,18 @@ static std::wstring BuildDefaultAppxManifest()
             {
                 manifest += L"    <Extension Category=\"windows.activatableClass.inProcessServer\">\r\n";
                 manifest += L"      <InProcessServer>\r\n";
-                manifest += L"        <Path>" + ManifestLiveTileBackgroundTaskDllName() + L"</Path>\r\n";
-                manifest += L"        <ActivatableClass ActivatableClassId=\"" + ManifestLiveTileBackgroundTaskClassId() + L"\" ThreadingModel=\"both\" />\r\n";
+                manifest += L"        <Path>" + XmlEscape(ManifestLiveTileBackgroundTaskDllName()) + L"</Path>\r\n";
+                manifest += L"        <ActivatableClass ActivatableClassId=\"" + XmlEscape(ManifestLiveTileBackgroundTaskClassId()) + L"\" ThreadingModel=\"both\" />\r\n";
                 manifest += L"      </InProcessServer>\r\n";
                 manifest += L"    </Extension>\r\n";
             }
             if (Win8LiveTileOopHelperEnabled())
             {
                 manifest += L"    <Extension Category=\"windows.activatableClass.outOfProcessServer\">\r\n";
-                manifest += L"      <OutOfProcessServer ServerName=\"" + ManifestLiveTileOopServerName() + L"\">\r\n";
+                manifest += L"      <OutOfProcessServer ServerName=\"" + XmlEscape(ManifestLiveTileOopServerName()) + L"\">\r\n";
                 manifest += L"        <Path>" + executable + L"</Path>\r\n";
                 manifest += L"        <Instancing>singleInstance</Instancing>\r\n";
-                manifest += L"        <ActivatableClass ActivatableClassId=\"" + ManifestLiveTileOopRuntimeClassId() + L"\" />\r\n";
+                manifest += L"        <ActivatableClass ActivatableClassId=\"" + XmlEscape(ManifestLiveTileOopRuntimeClassId()) + L"\" />\r\n";
                 manifest += L"      </OutOfProcessServer>\r\n";
                 manifest += L"    </Extension>\r\n";
             }
@@ -1455,7 +1455,7 @@ static std::wstring BuildDefaultAppxManifest()
     if (Win8LiveTileBackgroundTaskEnabled())
     {
         manifest += L"      <Extensions>\r\n";
-        manifest += L"        <Extension Category=\"windows.backgroundTasks\" EntryPoint=\"" + ManifestLiveTileBackgroundTaskClassId() + L"\">\r\n";
+        manifest += L"        <Extension Category=\"windows.backgroundTasks\" EntryPoint=\"" + XmlEscape(ManifestLiveTileBackgroundTaskClassId()) + L"\">\r\n";
         manifest += L"          <BackgroundTasks>\r\n";
         manifest += L"            <Task Type=\"systemEvent\" />\r\n";
         manifest += L"          </BackgroundTasks>\r\n";
@@ -1471,18 +1471,18 @@ static std::wstring BuildDefaultAppxManifest()
         {
             manifest += L"    <Extension Category=\"windows.activatableClass.inProcessServer\">\r\n";
             manifest += L"      <InProcessServer>\r\n";
-            manifest += L"        <Path>" + ManifestLiveTileBackgroundTaskDllName() + L"</Path>\r\n";
-            manifest += L"        <ActivatableClass ActivatableClassId=\"" + ManifestLiveTileBackgroundTaskClassId() + L"\" ThreadingModel=\"both\" />\r\n";
+            manifest += L"        <Path>" + XmlEscape(ManifestLiveTileBackgroundTaskDllName()) + L"</Path>\r\n";
+            manifest += L"        <ActivatableClass ActivatableClassId=\"" + XmlEscape(ManifestLiveTileBackgroundTaskClassId()) + L"\" ThreadingModel=\"both\" />\r\n";
             manifest += L"      </InProcessServer>\r\n";
             manifest += L"    </Extension>\r\n";
         }
         if (Win8LiveTileOopHelperEnabled())
         {
             manifest += L"    <Extension Category=\"windows.activatableClass.outOfProcessServer\">\r\n";
-            manifest += L"      <OutOfProcessServer ServerName=\"" + ManifestLiveTileOopServerName() + L"\">\r\n";
+            manifest += L"      <OutOfProcessServer ServerName=\"" + XmlEscape(ManifestLiveTileOopServerName()) + L"\">\r\n";
             manifest += L"        <Path>" + executable + L"</Path>\r\n";
             manifest += L"        <Instancing>singleInstance</Instancing>\r\n";
-            manifest += L"        <ActivatableClass ActivatableClassId=\"" + ManifestLiveTileOopRuntimeClassId() + L"\" />\r\n";
+            manifest += L"        <ActivatableClass ActivatableClassId=\"" + XmlEscape(ManifestLiveTileOopRuntimeClassId()) + L"\" />\r\n";
             manifest += L"      </OutOfProcessServer>\r\n";
             manifest += L"    </Extension>\r\n";
         }

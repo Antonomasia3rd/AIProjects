@@ -158,6 +158,15 @@ export const clusterUpdateCommand: BotCommand = {
     ),
 
   async autocomplete(interaction) {
+    if (
+      !interaction.guildId ||
+      !interaction.memberPermissions?.has(PermissionFlagsBits.Administrator) ||
+      !allowedUsers().has(interaction.user.id)
+    ) {
+      await interaction.respond([]);
+      return;
+    }
+
     const focused = interaction.options.getFocused(true);
     if (focused.name !== "target") {
       await interaction.respond([]);
@@ -239,7 +248,7 @@ export const clusterUpdateCommand: BotCommand = {
 
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-    const response = await fetch(attachment.url);
+    const response = await fetch(attachment.url, { signal: AbortSignal.timeout(30_000) });
     if (!response.ok) {
       throw new Error(`Unable to download update attachment: HTTP ${response.status}.`);
     }

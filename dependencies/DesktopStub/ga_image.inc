@@ -395,14 +395,15 @@ static std::unique_ptr<Bitmap> TryLoadWicBitmapForRender(
     bool copied = base != nullptr && data.Stride != 0;
     if (copied)
     {
-        const int absStride = data.Stride < 0 ? -data.Stride : data.Stride;
-        if (absStride < static_cast<int>(wicStride))
+        const std::ptrdiff_t stride = static_cast<std::ptrdiff_t>(data.Stride);
+        const size_t absStride = stride < 0 ? static_cast<size_t>(-stride) : static_cast<size_t>(stride);
+        if (absStride < static_cast<size_t>(wicStride) || absStride > static_cast<size_t>(UINT_MAX))
         {
             copied = false;
         }
-        else if (data.Stride > 0)
+        else if (stride > 0)
         {
-            size_t copyBytes = static_cast<size_t>(absStride) * static_cast<size_t>(dstH);
+            size_t copyBytes = absStride * static_cast<size_t>(dstH);
             if (copyBytes == 0 || copyBytes > static_cast<size_t>(UINT_MAX))
             {
                 copied = false;
@@ -423,7 +424,7 @@ static std::unique_ptr<Bitmap> TryLoadWicBitmapForRender(
                 rowRect.Width = static_cast<INT>(dstW);
                 rowRect.Height = 1;
 
-                BYTE* dstRow = base + static_cast<size_t>(dstH - 1u - y) * static_cast<size_t>(absStride);
+                BYTE* dstRow = base + static_cast<std::ptrdiff_t>(y) * stride;
                 hr = converter->CopyPixels(&rowRect, static_cast<UINT>(absStride), static_cast<UINT>(absStride), dstRow);
                 if (FAILED(hr))
                 {

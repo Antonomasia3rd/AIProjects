@@ -26,7 +26,7 @@ foreach($plan in $plans) {
     $exe=Join-Path $directory ($plan.Base+'.exe')
     Copy-Item -LiteralPath $HostBinary -Destination $exe
     Copy-Item -LiteralPath $BrokerBinary -Destination (Join-Path $directory ($plan.Base+'LiveTileBroker.exe'))
-    if((Get-FileHash $HostBinary).Hash -ne (Get-FileHash $exe).Hash){throw 'Host copy mismatch.'}
+    if((Get-FileHash -LiteralPath $HostBinary).Hash -ne (Get-FileHash -LiteralPath $exe).Hash){throw 'Host copy mismatch.'}
     Assert-ReviewScan $exe ('tile-'+$plan.Key+'-prepare')
     $text=@"
 [Settings]

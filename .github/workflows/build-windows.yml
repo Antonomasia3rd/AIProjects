@@ -123,12 +123,16 @@ jobs:
           DRAFT_BETA: ${{ inputs.desktopstub_draft_beta }}
           PUBLISH_RELEASE: ${{ inputs.publish_release }}
           SELECTED_PROJECT: ${{ inputs.project }}
+          WORKFLOW_REF: ${{ github.ref }}
         run: |
           if ($env:DRAFT_BETA -eq 'true' -and $env:PUBLISH_RELEASE -eq 'true') {
             throw 'Choose either publish_release or desktopstub_draft_beta, not both.'
           }
           if ($env:DRAFT_BETA -eq 'true' -and $env:SELECTED_PROJECT -ne 'DesktopStub') {
             throw 'Select DesktopStub when requesting a draft beta release test.'
+          }
+          if ($env:PUBLISH_RELEASE -eq 'true' -and $env:WORKFLOW_REF -ne 'refs/heads/main') {
+            throw 'publish_release is only supported on refs/heads/main.'
           }
 
       - name: Validate project map
@@ -275,7 +279,7 @@ jobs:
 
       - name: Configure DesktopStub beta testing
         id: desktopstub-beta
-        if: needs.detect-projects.outputs.build_desktop_stub == 'true' && (github.event_name == 'pull_request' || vars.AUTO_RELEASE_ENABLED != 'true' || contains(github.event.head_commit.message, '[ci-artifacts-only]') || inputs.desktopstub_draft_beta) && !(github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.desktopstub_draft_beta)
+        if: needs.detect-projects.outputs.build_desktop_stub == 'true' && (github.event_name == 'pull_request' || vars.AUTO_RELEASE_ENABLED != 'true' || contains(github.event.head_commit.message, '[ci-artifacts-only]') || inputs.desktopstub_draft_beta || (github.event_name == 'workflow_dispatch' && !inputs.publish_release)) && !(github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.desktopstub_draft_beta)
         shell: pwsh
         env:
           DRAFT_BETA: ${{ inputs.desktopstub_draft_beta }}

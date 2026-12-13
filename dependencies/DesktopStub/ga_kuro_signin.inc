@@ -17,6 +17,28 @@ struct Job {
     aip::kuro::auth::CaptchaProof proof;aip::kuro::auth::Result result;
     std::vector<aip::kuro::Role> roles;std::wstring issue;bool lookupOnly=false;
 };
+static void CleanupBrowserData(const std::wstring& dir) noexcept {
+    if(dir.empty())return;
+    try{
+        WIN32_FIND_DATAW entry{};
+        HANDLE find=FindFirstFileW((dir+L"\\*").c_str(),&entry);
+        if(find!=INVALID_HANDLE_VALUE){
+            do{
+                if(wcscmp(entry.cFileName,L".")==0||wcscmp(entry.cFileName,L"..")==0)continue;
+                const std::wstring child=dir+L"\\"+entry.cFileName;
+                if((entry.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)!=0){
+                    if((entry.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)!=0)RemoveDirectoryW(child.c_str());
+                    else CleanupBrowserData(child);
+                }else{
+                    if((entry.dwFileAttributes&FILE_ATTRIBUTE_READONLY)!=0)SetFileAttributesW(child.c_str(),entry.dwFileAttributes&~FILE_ATTRIBUTE_READONLY);
+                    DeleteFileW(child.c_str());
+                }
+            }while(FindNextFileW(find,&entry));
+            FindClose(find);
+        }
+        RemoveDirectoryW(dir.c_str());
+    }catch(...){}
+}
 struct State {
     HWND window=nullptr,heading=nullptr,emailLabel=nullptr,email=nullptr,passwordLabel=nullptr,password=nullptr,login=nullptr,
         retry=nullptr,roles=nullptr,save=nullptr,close=nullptr,status=nullptr;
@@ -27,7 +49,12 @@ struct State {
     std::chrono::steady_clock::time_point deadline;
     std::shared_ptr<aip::kuro::auth::Credentials> credentials;std::shared_ptr<Job> job;
     ComPtr<ICoreWebView2Environment> environment;ComPtr<ICoreWebView2Controller> controller;ComPtr<ICoreWebView2> view;
-    ~State(){aip::kuro::auth::Wipe(fingerprint);}
+    ~State(){
+        if(controller)controller->Close();
+        view.Reset();controller.Reset();environment.Reset();
+        CleanupBrowserData(browserData);
+        aip::kuro::auth::Wipe(fingerprint);
+    }
 };
 static std::map<HWND,std::shared_ptr<State>> windows;
 static aip::notes::SignInWorkers workers;
@@ -74,6 +101,7 @@ static void CloseBrowser(const std::shared_ptr<State>& state){
     ++state->browserGeneration;state->captcha=false;state->captchaRetry=false;state->navigationReady=state->scriptReady=false;
     state->challengeNavigation=0;state->browserLoadDeadline=0;KillTimer(state->window,2);aip::kuro::auth::Wipe(state->nonce);
     if(state->controller)state->controller->Close();state->view.Reset();state->controller.Reset();state->environment.Reset();
+    CleanupBrowserData(state->browserData);
     const bool expanded=state->browserVisible;state->browserVisible=false;
     if(expanded&&Live(state)){RECT bounds{};GetWindowRect(state->window,&bounds);
         SetWindowPos(state->window,nullptr,0,0,bounds.right-bounds.left,state->compactHeight,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);}

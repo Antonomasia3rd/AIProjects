@@ -366,8 +366,13 @@ static std::wstring ModeSwitchRelaunchArguments(bool forceGenerate, bool waitFor
         args += L" --generate";
     // A restart belongs to this resident even if another profile has since
     // become the default. Always carry the effective INI into the relaunch.
-    if (!g_iniPath.empty())
-        args += L" --ini " + QuoteCommandLineArg(g_iniPath);
+    std::wstring iniPath;
+    {
+        std::lock_guard<std::mutex> lock(g_pathMutex);
+        iniPath = g_iniPath;
+    }
+    if (!iniPath.empty())
+        args += L" --ini " + QuoteCommandLineArg(iniPath);
     if(g_commandLine.settingsWindow)args+=L" --settings";
     return args;
 }
@@ -483,10 +488,123 @@ static bool QueueLiveTileRuntimeConditionRelaunch(HWND h)
     return true;
 }
 
-static bool StartUnpackagedRelaunchViaCmdBroker(const std::wstring& arguments, DWORD* errorOut)
+static bool StartUnpackagedProcessWithBreakaway(
+    const std::wstring& exePath,
+    const std::wstring& arguments,
+    const std::wstring& workingDir,
+    DWORD* errorOut)
 {
     if (errorOut)
         *errorOut = ERROR_SUCCESS;
+
+    const DWORD attributes = GetFileAttributesW(exePath.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY))
+    {
+        DWORD err = GetLastError();
+        if (errorOut)
+            *errorOut = err == ERROR_SUCCESS ? ERROR_FILE_NOT_FOUND : err;
+        return false;
+    }
+
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+    if (!size)
+    {
+        DWORD err = GetLastError();
+        if (errorOut)
+            *errorOut = err == ERROR_SUCCESS ? ERROR_GEN_FAILURE : err;
+        return false;
+    }
+
+    std::vector<BYTE> buffer(size);
+    auto* list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(buffer.data());
+    if (!InitializeProcThreadAttributeList(list, 1, 0, &size))
+    {
+        DWORD err = GetLastError();
+        if (errorOut)
+            *errorOut = err == ERROR_SUCCESS ? ERROR_GEN_FAILURE : err;
+        return false;
+    }
+
+    DWORD policy = PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_ENABLE_PROCESS_TREE;
+    BOOL ok = UpdateProcThreadAttribute(
+        list,
+        0,
+        PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY,
+        &policy,
+        sizeof(policy),
+        nullptr,
+        nullptr);
+
+    std::wstring commandLine = QuoteCommandLineArg(exePath);
+    if (!arguments.empty())
+        commandLine += L" " + arguments;
+    std::vector<wchar_t> mutableCommandLine(commandLine.begin(), commandLine.end());
+    mutableCommandLine.push_back(L'\0');
+
+    STARTUPINFOEXW si{};
+    si.StartupInfo.cb = sizeof(si);
+    si.lpAttributeList = list;
+    PROCESS_INFORMATION pi{};
+
+    DWORD lastErr = ERROR_SUCCESS;
+    if (ok)
+    {
+        ok = CreateProcessW(
+            exePath.c_str(),
+            mutableCommandLine.data(),
+            nullptr,
+            nullptr,
+            FALSE,
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
+            nullptr,
+            workingDir.empty() ? nullptr : workingDir.c_str(),
+            &si.StartupInfo,
+            &pi);
+    }
+    if (!ok)
+        lastErr = GetLastError();
+
+    DeleteProcThreadAttributeList(list);
+
+    if (!ok)
+    {
+        if (errorOut)
+            *errorOut = lastErr == ERROR_SUCCESS ? ERROR_GEN_FAILURE : lastErr;
+        return false;
+    }
+
+    UINT32 length = 0;
+    const auto identity = GetPackageFullName(pi.hProcess, &length, nullptr);
+    if (identity != APPMODEL_ERROR_NO_PACKAGE || ResumeThread(pi.hThread) == static_cast<DWORD>(-1))
+    {
+        DWORD err = identity != APPMODEL_ERROR_NO_PACKAGE ? ERROR_ACCESS_DENIED : GetLastError();
+        TerminateProcess(pi.hProcess, 2);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        if (errorOut)
+            *errorOut = err == ERROR_SUCCESS ? ERROR_GEN_FAILURE : err;
+        return false;
+    }
+
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
+static bool StartUnpackagedProcessViaSafeCmdFallback(
+    const std::wstring& exePath,
+    const std::wstring& arguments,
+    const std::wstring& workingDir,
+    DWORD* brokerExitCodeOut,
+    DWORD* errorOut)
+{
+    if (exePath.find(L'%') != std::wstring::npos || arguments.find(L'%') != std::wstring::npos)
+    {
+        if (errorOut && *errorOut == ERROR_SUCCESS)
+            *errorOut = ERROR_INVALID_PARAMETER;
+        return false;
+    }
 
     std::wstring systemDir = aip::GetSystemDirectoryPath();
     if (systemDir.empty())
@@ -499,11 +617,10 @@ static bool StartUnpackagedRelaunchViaCmdBroker(const std::wstring& arguments, D
 
     std::wstring cmdPath = systemDir + L"\\cmd.exe";
     std::wstring commandLine = QuoteCommandLineArg(cmdPath) + L" /d /c start \"\" " +
-        QuoteCommandLineArg(g_exePath);
+        QuoteCommandLineArg(exePath);
     if (!arguments.empty())
         commandLine += L" " + arguments;
 
-    std::wstring workingDir = GetExeDir();
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESHOWWINDOW;
@@ -513,7 +630,7 @@ static bool StartUnpackagedRelaunchViaCmdBroker(const std::wstring& arguments, D
     mutableCommandLine.push_back(L'\0');
 
     BOOL ok = CreateProcessW(
-        nullptr,
+        cmdPath.c_str(),
         mutableCommandLine.data(),
         nullptr,
         nullptr,
@@ -532,9 +649,30 @@ static bool StartUnpackagedRelaunchViaCmdBroker(const std::wstring& arguments, D
         return false;
     }
 
+    if (brokerExitCodeOut)
+    {
+        WaitForSingleObject(pi.hProcess, 5000);
+        DWORD exitCode = STILL_ACTIVE;
+        if (GetExitCodeProcess(pi.hProcess, &exitCode))
+            *brokerExitCodeOut = exitCode;
+    }
+
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return true;
+}
+
+static bool StartUnpackagedRelaunchViaCmdBroker(const std::wstring& arguments, DWORD* errorOut)
+{
+    std::wstring exePath;
+    {
+        std::lock_guard<std::mutex> lock(g_pathMutex);
+        exePath = g_exePath;
+    }
+    std::wstring workingDir = GetExeDir();
+    if (StartUnpackagedProcessWithBreakaway(exePath, arguments, workingDir, errorOut))
+        return true;
+    return StartUnpackagedProcessViaSafeCmdFallback(exePath, arguments, workingDir, nullptr, errorOut);
 }
 
 static bool StartUnpackagedRelaunchDirect(const std::wstring& arguments)
@@ -1110,58 +1248,14 @@ static bool CreateProcessNormalInstanceAfterAppxActivation(const std::wstring& h
 
 static bool CmdStartNormalInstanceAfterAppxActivation(const std::wstring& hostPath, DWORD* errorOut)
 {
-    if (errorOut)
-        *errorOut = ERROR_SUCCESS;
-
-    std::wstring systemDir = aip::GetSystemDirectoryPath();
-    if (systemDir.empty())
-    {
-        DWORD err = GetLastError();
-        if (errorOut)
-            *errorOut = err == ERROR_SUCCESS ? ERROR_GEN_FAILURE : err;
-        return false;
-    }
-
-    std::wstring cmdPath = systemDir + L"\\cmd.exe";
-    std::wstring commandLine = QuoteCommandLineArg(cmdPath) + L" /d /c start \"\" " +
-        QuoteCommandLineArg(hostPath) + L" --launched-from-appx-stub";
     std::wstring workingDir = GetExeDir();
-
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-    PROCESS_INFORMATION pi{};
-    std::vector<wchar_t> mutableCommandLine(commandLine.begin(), commandLine.end());
-    mutableCommandLine.push_back(L'\0');
-
-    BOOL ok = CreateProcessW(
-        nullptr,
-        mutableCommandLine.data(),
-        nullptr,
-        nullptr,
-        FALSE,
-        CREATE_NO_WINDOW,
-        nullptr,
-        workingDir.empty() ? nullptr : workingDir.c_str(),
-        &si,
-        &pi);
-
-    if (!ok)
-    {
-        DWORD err = GetLastError();
-        if (errorOut)
-            *errorOut = err == ERROR_SUCCESS ? ERROR_GEN_FAILURE : err;
-        return false;
-    }
-
-    WaitForSingleObject(pi.hProcess, 5000);
+    if (StartUnpackagedProcessWithBreakaway(hostPath, L"--launched-from-appx-stub", workingDir, errorOut))
+        return true;
     DWORD exitCode = STILL_ACTIVE;
-    if (GetExitCodeProcess(pi.hProcess, &exitCode))
+    if (!StartUnpackagedProcessViaSafeCmdFallback(hostPath, L"--launched-from-appx-stub", workingDir, &exitCode, errorOut))
+        return false;
+    if (exitCode != STILL_ACTIVE)
         AppxActivationTrace(L"cmd /c start broker exitCode=" + std::to_wstring(exitCode));
-
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
     return true;
 }
 
@@ -1501,9 +1595,58 @@ static int RunLiveTileOopServerAndExit()
 
     AppxActivationTrace(L"Live Tile OOP server activation factory registered for " + classIdText);
 
-    DWORD waitResult = g_liveTileOopServerDoneEvent ?
-        WaitForSingleObject(g_liveTileOopServerDoneEvent, 30000) :
-        SleepEx(30000, TRUE);
+    DWORD waitResult = WAIT_TIMEOUT;
+    const ULONGLONG deadline = GetTickCount64() + 30000ULL;
+    for (;;)
+    {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+        {
+            if (msg.message == WM_QUIT)
+            {
+                waitResult = WAIT_OBJECT_0;
+                break;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (waitResult == WAIT_OBJECT_0)
+            break;
+
+        if (g_liveTileOopServerDoneEvent &&
+            WaitForSingleObject(g_liveTileOopServerDoneEvent, 0) == WAIT_OBJECT_0)
+        {
+            waitResult = WAIT_OBJECT_0;
+            break;
+        }
+
+        const ULONGLONG now = GetTickCount64();
+        if (now >= deadline)
+        {
+            waitResult = WAIT_TIMEOUT;
+            break;
+        }
+
+        const DWORD remaining = static_cast<DWORD>(deadline - now);
+        const DWORD waitCount = g_liveTileOopServerDoneEvent ? 1u : 0u;
+        const HANDLE waitHandles[1] = { g_liveTileOopServerDoneEvent };
+        const DWORD step = MsgWaitForMultipleObjects(
+            waitCount,
+            waitCount ? waitHandles : nullptr,
+            FALSE,
+            remaining,
+            QS_ALLINPUT);
+        if (step == WAIT_OBJECT_0 && waitCount == 1u)
+        {
+            waitResult = WAIT_OBJECT_0;
+            break;
+        }
+        if (step == WAIT_TIMEOUT || step == WAIT_FAILED)
+        {
+            waitResult = step;
+            break;
+        }
+    }
     if (waitResult == WAIT_TIMEOUT)
         AppxActivationTrace(L"Live Tile OOP server timed out waiting for activation");
     else
@@ -2377,8 +2520,11 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
     }
     if(g_commandLine.settingsWindow)PostMessageW(g_hwnd,g_singleInstanceMessage,SINGLE_INSTANCE_REQUEST_SETTINGS_WINDOW,0);
     if(g_commandLine.profileManager)PostMessageW(g_hwnd,g_singleInstanceMessage,SINGLE_INSTANCE_REQUEST_PROFILE_MANAGER,0);
-    StartConfiguredProfiles();
-    InstallProfileCoordinatorWatch();
+    if (!CommandLineShouldGenerateOnce())
+    {
+        StartConfiguredProfiles();
+        InstallProfileCoordinatorWatch();
+    }
     if (!g_commandLine.tileSetupKey.empty()) {
         if (TileInstanceModeRequested()) {
             g_tileInstanceActivations.emplace_back(g_commandLine.tileSetupKey, g_commandLine.tileSignIn);
@@ -2418,6 +2564,7 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
         else
             LogText(g_ui.startupGenerationSkippedNoWallpaper);
 
+        ClearProfileManager();
         StopContentProviders();
         JoinGeneratedAssetPrecache();
         TrayRemove();

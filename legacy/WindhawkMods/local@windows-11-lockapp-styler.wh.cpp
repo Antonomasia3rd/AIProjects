@@ -168,7 +168,10 @@ private:
         return obj;
     }
 
+    void JoinAdviseThread();
+
     winrt::com_ptr<IXamlDiagnostics> m_XamlDiagnostics = nullptr;
+    std::atomic<HANDLE> m_adviseThread{nullptr};
 };
 
 #pragma endregion  // visualtreewatcher_hpp
@@ -198,7 +201,7 @@ VisualTreeWatcher::VisualTreeWatcher(winrt::com_ptr<IUnknown> site) :
         },
         this, 0, nullptr);
     if (thread) {
-        CloseHandle(thread);
+        m_adviseThread.store(thread, std::memory_order_release);
     } else {
         Release();
     }
@@ -207,11 +210,36 @@ VisualTreeWatcher::VisualTreeWatcher(winrt::com_ptr<IUnknown> site) :
 VisualTreeWatcher::~VisualTreeWatcher()
 {
     Wh_Log(L"Destructing VisualTreeWatcher");
+    JoinAdviseThread();
+}
+
+void VisualTreeWatcher::JoinAdviseThread()
+{
+    HANDLE thread = m_adviseThread.exchange(nullptr, std::memory_order_acq_rel);
+    if (!thread) {
+        return;
+    }
+    if (GetThreadId(thread) != GetCurrentThreadId()) {
+        const DWORD waitResult = WaitForSingleObject(thread, 5000);
+        if (waitResult != WAIT_OBJECT_0) {
+            HMODULE pinnedModule = nullptr;
+            static int s_stylerPinAnchor = 0;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&s_stylerPinAnchor),
+                &pinnedModule);
+            Wh_Log(L"AdviseVisualTreeChange thread did not exit in time (wait=%lu); pinning module",
+                   waitResult);
+        }
+    }
+    CloseHandle(thread);
 }
 
 void VisualTreeWatcher::UnadviseVisualTreeChange()
 {
     Wh_Log(L"UnadviseVisualTreeChange VisualTreeWatcher");
+    JoinAdviseThread();
     HRESULT hr = m_XamlDiagnostics.as<IVisualTreeService3>()->UnadviseVisualTreeChange(this);
     if (FAILED(hr)) {
         Wh_Log(L"UnadviseVisualTreeChange failed with error %08X", hr);
@@ -449,7 +477,9 @@ HRESULT InjectWindhawkTAP() noexcept
     const auto ixde = reinterpret_cast<PFN_INITIALIZE_XAML_DIAGNOSTICS_EX>(GetProcAddress(wux, "InitializeXamlDiagnosticsEx"));
     if (!ixde) [[unlikely]]
     {
-        return HRESULT_FROM_WIN32(GetLastError());
+        DWORD error = GetLastError();
+        FreeLibrary(wux);
+        return HRESULT_FROM_WIN32(error);
     }
 
     // I didn't find a better way than trying many connections until one works.
@@ -468,6 +498,7 @@ HRESULT InjectWindhawkTAP() noexcept
         }
     }
 
+    FreeLibrary(wux);
     return hr;
 }
 
@@ -3972,6 +4003,8 @@ std::vector<HWND> GetCoreWnds() {
     return hWnds;
 }
 
+static HMODULE g_user32Module = nullptr;
+
 BOOL Wh_ModInit() {
     Wh_Log(L">");
 
@@ -3997,11 +4030,11 @@ BOOL Wh_ModInit() {
             break;
     }
 
-    HMODULE user32Module =
+    g_user32Module =
         LoadLibraryEx(L"user32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (user32Module) {
+    if (g_user32Module) {
         void* pCreateWindowInBand =
-            (void*)GetProcAddress(user32Module, "CreateWindowInBand");
+            (void*)GetProcAddress(g_user32Module, "CreateWindowInBand");
         if (pCreateWindowInBand) {
             Wh_SetFunctionHook(pCreateWindowInBand,
                                (void*)CreateWindowInBand_Hook,
@@ -4009,7 +4042,7 @@ BOOL Wh_ModInit() {
         }
 
         void* pCreateWindowInBandEx =
-            (void*)GetProcAddress(user32Module, "CreateWindowInBandEx");
+            (void*)GetProcAddress(g_user32Module, "CreateWindowInBandEx");
         if (pCreateWindowInBandEx) {
             Wh_SetFunctionHook(pCreateWindowInBandEx,
                                (void*)CreateWindowInBandEx_Hook,
@@ -4067,6 +4100,11 @@ void Wh_ModUninit() {
     {
         std::lock_guard<std::mutex> lock(g_failedImageBrushesRegistryMutex);
         g_failedImageBrushesRegistry.clear();
+    }
+
+    if (g_user32Module) {
+        FreeLibrary(g_user32Module);
+        g_user32Module = nullptr;
     }
 }
 

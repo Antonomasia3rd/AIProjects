@@ -23,15 +23,17 @@ call :ValidateBuildValue "DESKTOPSTUB_LAUNCHER_EXE_NAME"
 if errorlevel 1 exit /b 1
 call :ValidateBuildValue "DESKTOPSTUB_ENABLE_HARDWARE_SOURCES"
 if errorlevel 1 exit /b 1
-call :ValidateBuildBoolean "%DESKTOPSTUB_ENABLE_HARDWARE_SOURCES%"
+call :ValidateBuildBoolean "DESKTOPSTUB_ENABLE_HARDWARE_SOURCES" "%DESKTOPSTUB_ENABLE_HARDWARE_SOURCES%"
 if errorlevel 1 exit /b 1
 call :ValidateBuildValue "DESKTOPSTUB_OPTIMIZE"
 if errorlevel 1 exit /b 1
-call :ValidateBuildBoolean "%DESKTOPSTUB_OPTIMIZE%"
+call :ValidateBuildBoolean "DESKTOPSTUB_OPTIMIZE" "%DESKTOPSTUB_OPTIMIZE%"
 if errorlevel 1 exit /b 1
 set "OPTIMIZATION_FLAGS=/Od /fp:precise /bigobj"
 if "%DESKTOPSTUB_OPTIMIZE%"=="1" set "OPTIMIZATION_FLAGS=/O2 /fp:precise /bigobj"
 call :ValidateBuildValue "DESKTOPSTUB_RELEASE_TAG_PREFIX"
+if errorlevel 1 exit /b 1
+if defined DESKTOPSTUB_RELEASE_TAG call :ValidateBuildValue "DESKTOPSTUB_RELEASE_TAG"
 if errorlevel 1 exit /b 1
 call :StringLength "%DESKTOPSTUB_RELEASE_TAG_PREFIX%" DESKTOPSTUB_RELEASE_TAG_PREFIX_LEN
 for %%F in ("%DESKTOPSTUB_HOST_EXE_NAME%") do set "DESKTOPSTUB_HOST_BASE=%%~nF"
@@ -89,6 +91,12 @@ if errorlevel 1 (
 
 if /i "%DESKTOPSTUB_REFRESH_TAGS%"=="1" if not defined DESKTOPSTUB_VERSION if not defined DESKTOPSTUB_RELEASE_TAG call :RefreshDesktopStubTags
 call :ResolveDesktopStubVersion
+if errorlevel 1 (
+    set "STATUS=!ERRORLEVEL!"
+    popd
+    exit /b !STATUS!
+)
+call :ValidateBuildValue "DESKTOPSTUB_RELEASE_TAG"
 if errorlevel 1 (
     set "STATUS=!ERRORLEVEL!"
     popd
@@ -258,9 +266,9 @@ set "STATUS=%ERRORLEVEL%"
 endlocal & exit /b %STATUS%
 
 :ValidateBuildBoolean
-if "%~1"=="0" exit /b 0
-if "%~1"=="1" exit /b 0
-echo ERROR: DESKTOPSTUB_ENABLE_HARDWARE_SOURCES must be 0 or 1.
+if "%~2"=="0" exit /b 0
+if "%~2"=="1" exit /b 0
+echo ERROR: %~1 must be 0 or 1.
 exit /b 1
 
 :WriteRcDefines
@@ -301,6 +309,10 @@ if defined DESKTOPSTUB_VERSION (
     rem Only the major part ever changes; a new build takes the next major.
     if not "!DESKTOPSTUB_VERSION_MINOR!.!DESKTOPSTUB_VERSION_BUILD!.!DESKTOPSTUB_VERSION_REVISION!"=="0.0.0" (
         echo ERROR: DesktopStub versions change only in the major part. Use N.0.0.0 with the next major instead of "!DESKTOPSTUB_VERSION!".
+        exit /b 1
+    )
+    if !DESKTOPSTUB_VERSION_MAJOR! LSS 1 (
+        echo ERROR: DesktopStub major version must be at least 1 instead of "!DESKTOPSTUB_VERSION!".
         exit /b 1
     )
     if not defined DESKTOPSTUB_RELEASE_TAG set "DESKTOPSTUB_RELEASE_TAG=!DESKTOPSTUB_RELEASE_TAG_PREFIX!!DESKTOPSTUB_VERSION_MAJOR!"
@@ -377,7 +389,9 @@ set "TAG_NUMBER=!TAG_VALUE:~%DESKTOPSTUB_RELEASE_TAG_PREFIX_LEN%!"
 if "!TAG_NUMBER!"=="" exit /b 0
 echo(!TAG_NUMBER!| findstr /r "^[0-9][0-9]*$" >nul
 if errorlevel 1 exit /b 0
-set /a PARSED_TAG_NUMBER=!TAG_NUMBER! 2>nul
+set "PARSED_TAG_NUMBER_TEXT=0"
+for /f "tokens=* delims=0" %%Z in ("!TAG_NUMBER!") do set "PARSED_TAG_NUMBER_TEXT=%%Z"
+set /a PARSED_TAG_NUMBER=!PARSED_TAG_NUMBER_TEXT! 2>nul
 if errorlevel 1 exit /b 0
 if !PARSED_TAG_NUMBER! LSS 1 exit /b 0
 if !PARSED_TAG_NUMBER! GTR 65535 exit /b 0
@@ -428,7 +442,9 @@ set "DESKTOPSTUB_VERSION_PART=%~1"
 if "%DESKTOPSTUB_VERSION_PART%"=="" exit /b 1
 echo(%DESKTOPSTUB_VERSION_PART%| findstr /r "^[0-9][0-9]*$" >nul
 if errorlevel 1 exit /b 1
-set /a DESKTOPSTUB_VERSION_PART=%DESKTOPSTUB_VERSION_PART% 2>nul
+set "DESKTOPSTUB_VERSION_PART_TEXT=0"
+for /f "tokens=* delims=0" %%Z in ("%DESKTOPSTUB_VERSION_PART%") do set "DESKTOPSTUB_VERSION_PART_TEXT=%%Z"
+set /a DESKTOPSTUB_VERSION_PART=%DESKTOPSTUB_VERSION_PART_TEXT% 2>nul
 if errorlevel 1 exit /b 1
 if %DESKTOPSTUB_VERSION_PART% LSS 0 exit /b 1
 if %DESKTOPSTUB_VERSION_PART% GTR 65535 exit /b 1

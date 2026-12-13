@@ -10,8 +10,13 @@ Write-Host ""
 Write-Host '  CheckNetIsolation LoopbackExempt -a -n="Microsoft.MinecraftUWP_8wekyb3d8bbwe"'
 Write-Host ""
 Write-Host "Installed Minecraft-ish AppX packages on this PC:"
-Get-AppxPackage -AllUsers -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -match 'Minecraft' } |
+$packages = @(Get-AppxPackage -AllUsers -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match 'Minecraft' })
+if ($packages.Count -eq 0) {
+    $packages = @(Get-AppxPackage -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match 'Minecraft' })
+}
+$packages |
     Select-Object Name, PackageFamilyName, PackageFullName |
     Format-Table -AutoSize
 
