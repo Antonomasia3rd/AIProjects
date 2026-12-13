@@ -25,8 +25,8 @@ inline bool Token(const Profile& profile,const std::wstring& connection,const Cr
 }
 inline bool NativeHttp(const ReaderHttpRequest& request,ReaderHttpResponse& response,std::wstring& error){
     aip::HttpFetchOptions options;options.url=request.url;options.method=request.method;options.body=request.body;options.headers=request.headers;
-    options.userAgent=L"DesktopStub Discord reader";options.accept=L"application/json";options.followRedirects=false;options.timeout=std::chrono::milliseconds(request.timeoutMs);options.maximumBytes=request.maximumBytes;options.canceled=request.canceled;
-    aip::HttpFetchResponse received;std::wstring privateError;bool ok=false;try{ok=aip::FetchHttpBytes(options,received,privateError,true);}catch(...){ok=false;}
+    options.userAgent=L"DesktopStub Discord reader";options.accept=L"application/json";options.followRedirects=false;options.allowNon2xx=true;options.timeout=std::chrono::milliseconds(request.timeoutMs);options.maximumBytes=request.maximumBytes;options.canceled=request.canceled;
+    aip::HttpFetchResponse received;std::wstring privateError;bool ok=false;try{ok=aip::FetchHttpBytes(options,received,privateError);}catch(...){ok=false;}
     for(auto& field:options.headers)Wipe(field.second);Wipe(options.body);Wipe(privateError);response.statusCode=received.statusCode;response.body.assign(received.body.begin(),received.body.end());
     if(!received.body.empty())SecureZeroMemory(received.body.data(),received.body.size());error=ok?L"":L"Discord could not be reached.";return ok;
 }
