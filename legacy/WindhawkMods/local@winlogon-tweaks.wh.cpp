@@ -2,7 +2,7 @@
 // @id              winlogon-tweaks
 // @name            Winlogon Tweaks
 // @description     Centralized Winlogon-level hotkeys & key remapping: Screen Off Without Sleep (umpo ALPC or native ScreenOff, with PowerToys Awake override & lid-close support), Genuine Soft Lockscreen, Native Slide to Shutdown, and Winlogon-level Keyboard Manager media/custom remaps—symbol-free offline PE resolution on Win 10–11, Windhawk 1.7+ compatible.
-// @version         0.2.0
+// @version         0.2.1
 // @author          Antonomasia3rd
 // @include         winlogon.exe
 // @include         svchost.exe
@@ -1917,12 +1917,21 @@ void TriggerSendKey(const RegisteredHotkey& hk) {
         AppendKeyInput(inputs, VK_LCONTROL, true);
     }
 
+    SetLastError(0);
     const UINT sent =
         SendInput(static_cast<UINT>(inputs.size()), inputs.data(),
                   sizeof(INPUT));
-    LogInfo(
-        L"[winlogon] Key remap '%s' -> vk=0x%02X mods=0x%X (SendInput=%u/%zu)",
-        hk.label.c_str(), hk.targetVk, hk.targetMods, sent, inputs.size());
+    const DWORD err = (sent == inputs.size()) ? 0 : GetLastError();
+    if (err != 0) {
+        LogAlways(
+            L"[winlogon] Key remap '%s' -> vk=0x%02X mods=0x%X (SendInput=%u/%zu err=%lu)",
+            hk.label.c_str(), hk.targetVk, hk.targetMods, sent, inputs.size(),
+            err);
+    } else {
+        LogInfo(
+            L"[winlogon] Key remap '%s' -> vk=0x%02X mods=0x%X (SendInput=%u/%zu)",
+            hk.label.c_str(), hk.targetVk, hk.targetMods, sent, inputs.size());
+    }
 }
 
 void ExecuteHotkeyAction(HWND hwnd, const RegisteredHotkey& hk) {
@@ -2542,7 +2551,8 @@ DWORD WINAPI WinlogonWorkerThread(void*) {
                 defaultDesktop = OpenDesktopW(
                     L"Default", 0, FALSE,
                     DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS |
-                        DESKTOP_CREATEWINDOW | DESKTOP_HOOKCONTROL);
+                        DESKTOP_CREATEWINDOW | DESKTOP_HOOKCONTROL |
+                        DESKTOP_JOURNALPLAYBACK);
                 if (defaultDesktop) {
                     if (SetThreadDesktop(defaultDesktop)) {
                         break;
@@ -2680,7 +2690,7 @@ BOOL Wh_ModInit() {
         }
 
         g_role = Role::UmpoHost;
-        LogInfo(L"[umpo] Winlogon Tweaks v0.2.0 initialized");
+        LogInfo(L"[umpo] Winlogon Tweaks v0.2.1 initialized");
         return TRUE;
     }
 
@@ -2731,7 +2741,7 @@ BOOL Wh_ModInit() {
 
         g_role = Role::Winlogon;
         LogInfo(
-            L"[winlogon] Winlogon Tweaks v0.2.0 initialized (SoftLock=%d SlideToShutdown=%d)",
+            L"[winlogon] Winlogon Tweaks v0.2.1 initialized (SoftLock=%d SlideToShutdown=%d)",
             g_softLockReady ? 1 : 0, g_slideToShutdownReady ? 1 : 0);
         return TRUE;
     }

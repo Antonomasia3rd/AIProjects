@@ -333,16 +333,20 @@ namespace AIProjects.Dependencies
                 throw new ArgumentException("A complete tray configuration specification is required.", "spec");
             string identity = InstanceIdentity(spec);
             bool created;
-            using (var mutex = ManagedNamedObjects.CreateMutex(false, ManagedNamedObjects.CurrentUserScopedName("ConfigurationTray", identity), false, out created))
+            using (var mutex = ManagedNamedObjects.CreateMutex(true, ManagedNamedObjects.CurrentUserScopedName("ConfigurationTray", identity), false, out created))
             {
-                bool acquired = false;
-                try
+                bool acquired = created;
+                if (!created)
                 {
-                    acquired = mutex.WaitOne(0);
-                }
-                catch (AbandonedMutexException)
-                {
-                    acquired = true;
+                    try
+                    {
+                        if (mutex.WaitOne(0))
+                            mutex.ReleaseMutex();
+                    }
+                    catch (AbandonedMutexException)
+                    {
+                        acquired = true;
+                    }
                 }
                 if (!acquired)
                 {
