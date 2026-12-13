@@ -990,12 +990,14 @@ function Invoke-YtmRequest {
         $headers["accept"] = "*/*"
 
         $payload = @{}
-        foreach ($prop in $Body.PSObject.Properties) {
-            $payload[$prop.Name] = $prop.Value
-        }
         if ($Body -is [System.Collections.IDictionary]) {
             foreach ($key in $Body.Keys) {
                 $payload[$key] = $Body[$key]
+            }
+        }
+        elseif ($null -ne $Body) {
+            foreach ($prop in $Body.PSObject.Properties) {
+                $payload[$prop.Name] = $prop.Value
             }
         }
 

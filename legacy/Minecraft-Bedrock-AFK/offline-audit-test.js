@@ -47,7 +47,12 @@ function testTransactionalChunk () {
   } finally { console.error = savedError }
   check(errors.length === 3, 'decode/acquisition failures remain observable without leaking fake data')
   check(world.loadLevelChunk(packet(1, { value: 'dirt' })) && world.columns.get('1,2') !== original &&
-    world.blockAt(16, 0, 32) === 'dirt' && world.loadedChunks === 2, 'successful replacement commits atomically after decoding')
+    world.blockAt(16, 0, 32) === 'dirt' && world.loadedChunks === 1, 'successful replacement commits atomically without inflating loadedChunks')
+  check(world.loadLevelChunk(packet(2, { value: 'sand' })) && world.loadedChunks === 2, 'distinct chunk key increments loadedChunks')
+  world.clearFarChunks({ x: 16, y: 64, z: 32 }, 0)
+  check(world.loadedChunks === 1 && !world.columns.has('2,2'), 'clearFarChunks removes distant columns and updates loadedChunks')
+  check(!world.loadLevelChunk(null) && !world.loadLevelChunk({ x: NaN, z: 0, sub_chunk_count: 1, payload: {} }) &&
+    !world.loadLevelChunk({ x: 0, z: Infinity, sub_chunk_count: 1, payload: {} }), 'malformed chunk packets fail safely without throwing')
 }
 
 class FakeStream extends EventEmitter {
@@ -274,6 +279,18 @@ async function testSubChunkIsolationAndOverrides () {
     world.setBlockOverride(2, 64, 2, `minecraft:${name}`)
     check(world.isSolid(2, 64, 2), `solid block override ${name} must remain solid`)
   }
+  await world.loadSubChunk(null)
+  await world.loadSubChunk({ origin: null, entries: [{ dx: 0, dy: 0, dz: 0 }] })
+  await world.loadSubChunk({ origin: { x: NaN, y: 0, z: 0 }, entries: [{ dx: 0, dy: 0, dz: 0 }] })
+  const cappedWorld = new World({
+    createRegistry: () => ({ version: { majorVersion: 'test' } }),
+    createChunkColumn: () => FakeColumn,
+    Vec3: FakeVec3,
+    maxBlockOverrides: 3
+  })
+  for (let i = 0; i < 6; ++i) cappedWorld.setBlockOverride(i, 64, 0, 'stone')
+  check(cappedWorld.blockOverrides.size === 3 && !cappedWorld.blockOverrides.has('0,64,0') &&
+    cappedWorld.blockOverrides.has('5,64,0'), 'blockOverrides evicts oldest entries at cap')
 }
 
 function testSafetyFailClosed () {

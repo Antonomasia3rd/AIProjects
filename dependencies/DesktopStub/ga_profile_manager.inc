@@ -171,10 +171,24 @@ static VOID CALLBACK ProfileChildExited(PVOID raw,BOOLEAN)noexcept
 }
 static bool RegisterProfileChildWatch(const std::shared_ptr<ProfileChildWatch>& child)
 {
-    std::lock_guard<std::mutex> lock(g_profileChildMutex);
-    if(g_profileChildren.count(child->id))return false;
-    if(!RegisterWaitForSingleObject(&child->wait,child->process,ProfileChildExited,child.get(),INFINITE,WT_EXECUTEONLYONCE)){child->wait=nullptr;return false;}
-    g_profileChildren.emplace(child->id,child);
+    std::shared_ptr<ProfileChildWatch> stale;
+    {
+        std::lock_guard<std::mutex> lock(g_profileChildMutex);
+        const auto found=g_profileChildren.find(child->id);
+        if(found!=g_profileChildren.end()){
+            const bool queued=std::any_of(g_profileExited.begin(),g_profileExited.end(),[&](const auto& item){return item.get()==found->second.get();});
+            const bool exited=queued||(found->second->process&&WaitForSingleObject(found->second->process,0)==WAIT_OBJECT_0);
+            if(!exited)return false;
+            if(!queued)stale=found->second;
+            g_profileChildren.erase(found);
+        }
+        if(!RegisterWaitForSingleObject(&child->wait,child->process,ProfileChildExited,child.get(),INFINITE,WT_EXECUTEONLYONCE)){child->wait=nullptr;return false;}
+        g_profileChildren.emplace(child->id,child);
+    }
+    if(stale){
+        if(stale->wait){UnregisterWaitEx(stale->wait,INVALID_HANDLE_VALUE);stale->wait=nullptr;}
+        if(stale->process){CloseHandle(stale->process);stale->process=nullptr;}
+    }
     return true;
 }
 static void ClearProfileManager()
@@ -188,7 +202,7 @@ static bool HandleProfileManagerMessage(UINT message)
 {
     if(message!=WM_APP_PROFILE_CHILD_EXIT)return false;
     std::deque<std::shared_ptr<ProfileChildWatch>> exited;
-    {std::lock_guard<std::mutex> lock(g_profileChildMutex);exited.swap(g_profileExited);for(const auto& child:exited)g_profileChildren.erase(child->id);}
+    {std::lock_guard<std::mutex> lock(g_profileChildMutex);exited.swap(g_profileExited);for(const auto& child:exited){const auto found=g_profileChildren.find(child->id);if(found!=g_profileChildren.end()&&found->second.get()==child.get())g_profileChildren.erase(found);}}
     for(const auto& child:exited){if(child->wait){UnregisterWaitEx(child->wait,INVALID_HANDLE_VALUE);child->wait=nullptr;}if(child->process){CloseHandle(child->process);child->process=nullptr;}
         // Ordinary application exit codes (including a handled failure 1) do
         // not prove a crash. Report unhandled native failure statuses only.

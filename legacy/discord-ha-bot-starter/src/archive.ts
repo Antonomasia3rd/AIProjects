@@ -19,6 +19,7 @@ export async function createGuildMonthArchive(guildId: string, month: string): P
   let transaction = false;
   try {
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"); transaction = true;
+    await client.query("SET LOCAL statement_timeout = 0");
     const parameters = [guildId, start, end];
     const counts = await client.query<{ events: string; messages: string }>(`
       SELECT (SELECT count(*) FROM event_log WHERE guild_id = $1 AND occurred_at >= $2 AND occurred_at < $3)::text AS events,

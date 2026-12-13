@@ -2201,6 +2201,45 @@ SRWLOCK g_windhawkApiLock = SRWLOCK_INIT;
 std::wstring g_sharedDiagnosticLogPath =
     L"C:\\Users\\Public\\Desktop\\LogonUITweaks.log";
 
+HANDLE OpenSafeWritableFile(PCWSTR path, DWORD desiredAccess, DWORD shareMode,
+                            DWORD creationDisposition,
+                            bool truncateAfterCheck) {
+    if (!path || !*path) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return INVALID_HANDLE_VALUE;
+    }
+    HANDLE file = CreateFileW(
+        path,
+        desiredAccess | FILE_READ_ATTRIBUTES,
+        shareMode,
+        nullptr,
+        creationDisposition,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+        nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return INVALID_HANDLE_VALUE;
+    }
+    BY_HANDLE_FILE_INFORMATION fileInfo{};
+    if (!GetFileInformationByHandle(file, &fileInfo) ||
+        (fileInfo.dwFileAttributes &
+         (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+        CloseHandle(file);
+        SetLastError(ERROR_ACCESS_DENIED);
+        return INVALID_HANDLE_VALUE;
+    }
+    if (truncateAfterCheck) {
+        LARGE_INTEGER zero{};
+        if (!SetFilePointerEx(file, zero, nullptr, FILE_BEGIN) ||
+            !SetEndOfFile(file)) {
+            const DWORD err = GetLastError();
+            CloseHandle(file);
+            SetLastError(err);
+            return INVALID_HANDLE_VALUE;
+        }
+    }
+    return file;
+}
+
 void ModLogImpl(int sourceLine, const char* sourceFunction,
                 const wchar_t* format, ...) {
     const bool windhawkLogging =
@@ -2263,14 +2302,12 @@ void ModLogImpl(int sourceLine, const char* sourceFunction,
     AcquireSRWLockExclusive(&g_fileLogLock);
     HANDLE file = INVALID_HANDLE_VALUE;
     if (!g_sharedDiagnosticLogPath.empty()) {
-        file = CreateFileW(
+        file = OpenSafeWritableFile(
             g_sharedDiagnosticLogPath.c_str(),
             FILE_APPEND_DATA,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            nullptr,
             OPEN_ALWAYS,
-            FILE_ATTRIBUTE_NORMAL,
-            nullptr);
+            false);
     }
     if (file != INVALID_HANDLE_VALUE) {
         DWORD written = 0;
@@ -4510,7 +4547,8 @@ bool EnsureLegacyBatteryResourceRedirectHook() {
 
     HMODULE user32 = GetModuleHandleW(L"user32.dll");
     if (!user32) {
-        user32 = LoadLibraryW(L"user32.dll");
+        user32 = LoadLibraryExW(L"user32.dll", nullptr,
+                                LOAD_LIBRARY_SEARCH_SYSTEM32);
     }
     const auto target = user32
         ? reinterpret_cast<void*>(GetProcAddress(user32, "LoadImageW"))
@@ -12161,7 +12199,8 @@ Media::Imaging::BitmapImage BitmapImageFromIcoBytes(
 
     HMODULE shcore = GetModuleHandleW(L"shcore.dll");
     if (!shcore) {
-        shcore = LoadLibraryW(L"shcore.dll");
+        shcore = LoadLibraryExW(L"shcore.dll", nullptr,
+                                LOAD_LIBRARY_SEARCH_SYSTEM32);
     }
     if (!shcore) {
         return nullptr;
@@ -18031,8 +18070,8 @@ bool WriteBgraBmp(const wchar_t* path,
     info.biCompression = BI_RGB;
     info.biSizeImage = static_cast<DWORD>(expected64);
 
-    HANDLE file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE file = OpenSafeWritableFile(path, GENERIC_WRITE, FILE_SHARE_READ,
+                                       OPEN_ALWAYS, true);
     if (file == INVALID_HANDLE_VALUE) {
         ModLog(L"XAML capture: CreateFile failed for %s: %lu",
                path, GetLastError());
@@ -48930,7 +48969,8 @@ static bool InstallDispatchHook() {
 
     HMODULE user32 = GetModuleHandleW(L"user32.dll");
     if (!user32)
-        user32 = LoadLibraryW(L"user32.dll");
+        user32 = LoadLibraryExW(L"user32.dll", nullptr,
+                                LOAD_LIBRARY_SEARCH_SYSTEM32);
 
     bool ok = HookExport(
         user32,
@@ -48950,7 +48990,8 @@ static bool InstallDispatchHook() {
 static bool InstallLdrHook() {
     HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
     if (!ntdll)
-        ntdll = LoadLibraryW(L"ntdll.dll");
+        ntdll = LoadLibraryExW(L"ntdll.dll", nullptr,
+                               LOAD_LIBRARY_SEARCH_SYSTEM32);
 
     return HookExport(
         ntdll,
@@ -49083,8 +49124,11 @@ void HookTouchKeyboard(void* target) {
 // theirs (the touch keyboard's is converted above).
 using GetScaleFactorForWindow_t = HRESULT(WINAPI*)(HWND, int*);
 static GetScaleFactorForWindow_t GetScaleFactorForWindow_Original = nullptr;
+static SRWLOCK g_scaleFactorSlotLock = SRWLOCK_INIT;
 static void** g_scaleFactorSlot = nullptr;
 static void* g_scaleFactorSlotValue = nullptr;
+static HMODULE g_scaleFactorLogonUxModule = nullptr;
+static HMODULE g_scaleFactorScalingModule = nullptr;
 // Taken by the first of the hook thread and LdrLoadDll to hook the import, and
 // never given back while the mod is loaded, so it is hooked at most once.
 static std::atomic<bool> g_accountPictureClaimed{false};
@@ -49137,6 +49181,7 @@ static void** DelayImportSlot(HMODULE module, const char* dllPrefix,
     const auto* nt =
         reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE ||
+        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
         nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT) {
         return nullptr;
     }
@@ -49153,6 +49198,7 @@ static void** DelayImportSlot(HMODULE module, const char* dllPrefix,
     const size_t maxDescriptors = directory.Size / sizeof(DelayImportDescriptor);
     const auto* descriptors = reinterpret_cast<const DelayImportDescriptor*>(
         base + directory.VirtualAddress);
+    const size_t prefixLen = strlen(dllPrefix);
     for (size_t d = 0; d < maxDescriptors && descriptors[d].dllName; ++d) {
         const DelayImportDescriptor* descriptor = &descriptors[d];
         if (descriptor->dllName >= imageSize ||
@@ -49160,21 +49206,42 @@ static void** DelayImportSlot(HMODULE module, const char* dllPrefix,
             !descriptor->addressTable || descriptor->addressTable >= imageSize) {
             continue;
         }
+        const size_t maxDllLen = imageSize - descriptor->dllName;
         const char* dll = reinterpret_cast<const char*>(base + descriptor->dllName);
-        if (_strnicmp(dll, dllPrefix, strlen(dllPrefix)) != 0) {
+        if (maxDllLen <= prefixLen ||
+            memchr(dll, '\0', maxDllLen) == nullptr ||
+            _strnicmp(dll, dllPrefix, prefixLen) != 0) {
             continue;
         }
+        const size_t maxNames =
+            (imageSize - descriptor->nameTable) / sizeof(ULONGLONG);
+        const size_t maxSlots =
+            (imageSize - descriptor->addressTable) / sizeof(void*);
+        const size_t maxEntries = maxNames < maxSlots ? maxNames : maxSlots;
         const auto* names =
             reinterpret_cast<const ULONGLONG*>(base + descriptor->nameTable);
         auto** slots = reinterpret_cast<void**>(base + descriptor->addressTable);
-        for (size_t i = 0; names[i]; ++i) {
+        for (size_t i = 0; i < maxEntries && names[i]; ++i) {
             const ULONGLONG value = names[i];
             const bool byOrdinal = (value >> 63) != 0;
-            if (byOrdinal ? (value & 0xFFFF) == ordinal
-                          : strcmp(reinterpret_cast<const char*>(
-                                       base + (value & 0x7FFFFFFF) + 2),
-                                   name) == 0) {
-                return &slots[i];
+            if (byOrdinal) {
+                if ((value & 0xFFFF) == ordinal) {
+                    return &slots[i];
+                }
+            } else {
+                const ULONGLONG nameRva = value & 0x7FFFFFFFULL;
+                if (value > 0x7FFFFFFFULL || nameRva >= imageSize ||
+                    imageSize - nameRva <= 2) {
+                    continue;
+                }
+                const size_t nameOffset = static_cast<size_t>(nameRva) + 2;
+                const size_t maxNameLen = static_cast<size_t>(imageSize) - nameOffset;
+                const char* importName =
+                    reinterpret_cast<const char*>(base + nameOffset);
+                if (memchr(importName, '\0', maxNameLen) != nullptr &&
+                    strcmp(importName, name) == 0) {
+                    return &slots[i];
+                }
             }
         }
     }
@@ -49190,24 +49257,51 @@ void HookAccountPictureScale(HMODULE logonUx) {
         !WantsTouchKeyboardHandler()) {
         return;
     }
-    void** slot = DelayImportSlot(logonUx, "api-ms-win-shcore-scaling-l1-1-",
+    HMODULE refLogonUx = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                            reinterpret_cast<LPCWSTR>(logonUx), &refLogonUx) ||
+        !refLogonUx) {
+        return;
+    }
+    void** slot = DelayImportSlot(refLogonUx, "api-ms-win-shcore-scaling-l1-1-",
                                   244, "GetScaleFactorForWindow");
     const HMODULE scaling = LoadLibraryExW(
         L"api-ms-win-shcore-scaling-l1-1-1.dll", nullptr,
         LOAD_LIBRARY_SEARCH_SYSTEM32);
     const auto original = reinterpret_cast<GetScaleFactorForWindow_t>(
         scaling ? GetProcAddress(scaling, MAKEINTRESOURCEA(244)) : nullptr);
-    DWORD protection = 0;
-    if (!slot || !original ||
-        !VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &protection)) {
+    if (!slot || !original) {
+        if (scaling) {
+            FreeLibrary(scaling);
+        }
+        FreeLibrary(refLogonUx);
         ModLog(L"Custom scale: LogonUX's GetScaleFactorForWindow wasn't found; account pictures stay sized for the window's own scale");
         return;
     }
-    GetScaleFactorForWindow_Original = original;
-    g_scaleFactorSlotValue = InterlockedExchangePointer(
-        slot, reinterpret_cast<void*>(GetScaleFactorForWindow_Hook));
-    VirtualProtect(slot, sizeof(void*), protection, &protection);
-    g_scaleFactorSlot = slot;
+
+    bool patched = false;
+    AcquireSRWLockExclusive(&g_scaleFactorSlotLock);
+    if (!g_scaleFactorSlot) {
+        DWORD protection = 0;
+        if (VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &protection)) {
+            GetScaleFactorForWindow_Original = original;
+            g_scaleFactorSlotValue = InterlockedExchangePointer(
+                slot, reinterpret_cast<void*>(GetScaleFactorForWindow_Hook));
+            VirtualProtect(slot, sizeof(void*), protection, &protection);
+            g_scaleFactorSlot = slot;
+            g_scaleFactorLogonUxModule = refLogonUx;
+            g_scaleFactorScalingModule = scaling;
+            patched = true;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_scaleFactorSlotLock);
+
+    if (!patched) {
+        FreeLibrary(scaling);
+        FreeLibrary(refLogonUx);
+        ModLog(L"Custom scale: LogonUX's GetScaleFactorForWindow wasn't found; account pictures stay sized for the window's own scale");
+        return;
+    }
     ModLog(L"Custom scale: account pictures follow the custom scale");
 }
 
@@ -49222,15 +49316,40 @@ static void HookAccountPictureScaleIfLoaded() {
 
 // Before the mod unloads: LogonUX calls Windows' function again.
 void UnhookAccountPictureScale() {
-    DWORD protection = 0;
-    if (!g_scaleFactorSlot ||
-        !VirtualProtect(g_scaleFactorSlot, sizeof(void*), PAGE_READWRITE,
-                        &protection)) {
-        return;
+    HMODULE logonUxToFree = nullptr;
+    HMODULE scalingToFree = nullptr;
+    AcquireSRWLockExclusive(&g_scaleFactorSlotLock);
+    if (g_scaleFactorSlot) {
+        HMODULE currentLogonUx = nullptr;
+        if (GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                reinterpret_cast<LPCWSTR>(g_scaleFactorSlot),
+                &currentLogonUx) &&
+            currentLogonUx == g_scaleFactorLogonUxModule) {
+            DWORD protection = 0;
+            if (VirtualProtect(g_scaleFactorSlot, sizeof(void*), PAGE_READWRITE,
+                               &protection)) {
+                InterlockedExchangePointer(g_scaleFactorSlot,
+                                           g_scaleFactorSlotValue);
+                VirtualProtect(g_scaleFactorSlot, sizeof(void*), protection,
+                               &protection);
+            }
+        }
+        g_scaleFactorSlot = nullptr;
+        g_scaleFactorSlotValue = nullptr;
+        logonUxToFree = g_scaleFactorLogonUxModule;
+        g_scaleFactorLogonUxModule = nullptr;
+        scalingToFree = g_scaleFactorScalingModule;
+        g_scaleFactorScalingModule = nullptr;
     }
-    InterlockedExchangePointer(g_scaleFactorSlot, g_scaleFactorSlotValue);
-    VirtualProtect(g_scaleFactorSlot, sizeof(void*), protection, &protection);
-    g_scaleFactorSlot = nullptr;
+    ReleaseSRWLockExclusive(&g_scaleFactorSlotLock);
+    if (logonUxToFree) {
+        FreeLibrary(logonUxToFree);
+    }
+    if (scalingToFree) {
+        FreeLibrary(scalingToFree);
+    }
 }
 
 // Wh_ModInit in LogonUI. Nothing is hooked while the option is off.

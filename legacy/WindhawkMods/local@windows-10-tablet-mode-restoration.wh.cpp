@@ -1368,6 +1368,8 @@ std::atomic<bool> g_nativeStartupLeftForDisplays{false};
 std::atomic<int> g_nativeStartupDisplays{-1};
 // twinui.pcshell.dll loaded by the mod for a shell that was about to start.
 HMODULE g_pcshellLoadedForStartup = nullptr;
+HMODULE g_loadedQueryServiceModule = nullptr;
+HMODULE g_loadedServiceProviderModule = nullptr;
 // Explorer's age when Wh_ModInit began and ended (~0 if unknown).
 ULONGLONG g_modInitStartAgeMs = ~0ULL;
 ULONGLONG g_modInitEndAgeMs = ~0ULL;
@@ -5623,7 +5625,6 @@ bool PrepareAndVerifyTwinui() {
     if (!g_twinui) {
         g_twinui = LoadLibraryExW(L"twinui.dll", nullptr,
                                   LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!g_twinui) g_twinui = LoadLibraryW(L"twinui.dll");
         if (g_twinui) g_loadedTwinui = true;
     }
 
@@ -10992,8 +10993,11 @@ bool InstallTitleBarStartDragServiceTraceHook() {
 
     for (const wchar_t* candidate : moduleCandidates) {
         HMODULE module = GetModuleHandleW(candidate);
+        bool loadedHere = false;
         if (!module) {
-            module = LoadLibraryW(candidate);
+            module = LoadLibraryExW(candidate, nullptr,
+                                    LOAD_LIBRARY_SEARCH_SYSTEM32);
+            loadedHere = (module != nullptr);
         }
         if (!module) {
             continue;
@@ -11004,7 +11008,16 @@ bool InstallTitleBarStartDragServiceTraceHook() {
             proc = candidateProc;
             resolvedFrom = module;
             resolvedName = candidate;
+            if (loadedHere) {
+                if (g_loadedQueryServiceModule) {
+                    FreeLibrary(g_loadedQueryServiceModule);
+                }
+                g_loadedQueryServiceModule = module;
+            }
             break;
+        }
+        if (loadedHere) {
+            FreeLibrary(module);
         }
     }
 
@@ -11724,8 +11737,15 @@ bool InstallStartAppSwitchCompatibilityHooks() {
     HMODULE serviceProvider =
         GetModuleHandleW(L"windows.immersiveshell.serviceprovider.dll");
     if (!serviceProvider) {
-        serviceProvider =
-            LoadLibraryW(L"windows.immersiveshell.serviceprovider.dll");
+        serviceProvider = LoadLibraryExW(
+            L"windows.immersiveshell.serviceprovider.dll", nullptr,
+            LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (serviceProvider) {
+            if (g_loadedServiceProviderModule) {
+                FreeLibrary(g_loadedServiceProviderModule);
+            }
+            g_loadedServiceProviderModule = serviceProvider;
+        }
     }
     if (!serviceProvider) {
         Wh_Log(L"[tablet-start-switch] couldn't load windows.immersiveshell.serviceprovider.dll: %lu",
@@ -12912,6 +12932,16 @@ void Wh_ModUninit() {
         g_pcshellLoadedForStartup = nullptr;
     }
 
+    if (g_loadedQueryServiceModule) {
+        FreeLibrary(g_loadedQueryServiceModule);
+        g_loadedQueryServiceModule = nullptr;
+    }
+
+    if (g_loadedServiceProviderModule) {
+        FreeLibrary(g_loadedServiceProviderModule);
+        g_loadedServiceProviderModule = nullptr;
+    }
+
     Wh_Log(L"[tablet-movesize] totals apply=%lu remove=%lu queryFailures=%lu",
            g_perWindowInterceptApplyCalls.load(std::memory_order_relaxed),
            g_perWindowInterceptRemoveCalls.load(std::memory_order_relaxed),
@@ -13090,6 +13120,7 @@ TileDataGetStringAbi_t TileData_GetDesktopAppExeName_Abi = nullptr;
 WindowsGetStringRawBuffer_t WindowsGetStringRawBuffer_Dynamic = nullptr;
 WindowsCreateString_t WindowsCreateString_Dynamic = nullptr;
 WindowsDeleteString_t WindowsDeleteString_Dynamic = nullptr;
+HMODULE g_loadedCombaseModule = nullptr;
 DirectLaunchTryActivate_t DirectLaunchTryActivate_Original = nullptr;
 
 void LoadSettings() {
@@ -14549,7 +14580,14 @@ bool InstallHooks(HMODULE startUi) {
 
     HMODULE combase = GetModuleHandleW(L"combase.dll");
     if (!combase) {
-        combase = LoadLibraryW(L"combase.dll");
+        combase = LoadLibraryExW(L"combase.dll", nullptr,
+                                 LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (combase) {
+            if (g_loadedCombaseModule) {
+                FreeLibrary(g_loadedCombaseModule);
+            }
+            g_loadedCombaseModule = combase;
+        }
     }
     if (combase) {
         WindowsGetStringRawBuffer_Dynamic =
@@ -14987,6 +15025,11 @@ void Wh_ModUninit() {
             CloseHandle(g_stopEvent);
             g_stopEvent = nullptr;
         }
+    }
+
+    if (g_loadedCombaseModule) {
+        FreeLibrary(g_loadedCombaseModule);
+        g_loadedCombaseModule = nullptr;
     }
 
     Wh_Log(L"Unloading merged StartUI Tablet Mode restoration subsystem");

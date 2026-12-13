@@ -12,10 +12,19 @@ type nul > "%ARTIFACTS%"
 :ParseArgs
 if "%~1"=="" goto Main
 set "ARG=%~1"
+if /i "!ARG!"=="--help" goto Usage
+if /i "!ARG!"=="-h" goto Usage
+if /i "!ARG!"=="/?" goto Usage
 if /i "!ARG:~0,6!"=="/skip:" (
   set "SKIP_LIST=!SKIP_LIST!!ARG:~6!,"
 ) else if /i "!ARG:~0,7!"=="--skip:" (
   set "SKIP_LIST=!SKIP_LIST!!ARG:~7!,"
+) else if "!ARG:~0,1!"=="-" (
+  echo ERROR: Unrecognized option: !ARG!
+  goto Usage
+) else if "!ARG:~0,1!"=="/" (
+  echo ERROR: Unrecognized option: !ARG!
+  goto Usage
 ) else (
   set "SKIP_LIST=!SKIP_LIST!%~1,"
 )
@@ -295,14 +304,37 @@ exit /b 0
 
 :WriteChecksum
 set "HASH="
-for /f "tokens=* delims=" %%H in ('certutil.exe -hashfile "%~1" SHA256 ^| findstr /r /c:"^[0-9A-Fa-f][0-9A-Fa-f]"') do (
+set "HASH_TMP=%TEMP%\AIProjects-hash-%RANDOM%%RANDOM%.txt"
+certutil.exe -hashfile "%~1" SHA256 > "%HASH_TMP%" 2>&1
+set "CERT_STATUS=!ERRORLEVEL!"
+if not "!CERT_STATUS!"=="0" (
+  type "%HASH_TMP%"
+  del /f /q "%HASH_TMP%" >nul 2>nul
+  echo ERROR: certutil.exe failed for "%~1" ^(exit code !CERT_STATUS!^).
+  exit /b 1
+)
+for /f "usebackq tokens=* delims=" %%H in (`findstr /r /c:"^[0-9A-Fa-f][0-9A-Fa-f ]*$" "%HASH_TMP%"`) do (
   if not defined HASH set "HASH=%%H"
 )
+del /f /q "%HASH_TMP%" >nul 2>nul
 if not defined HASH (
   echo ERROR: Could not calculate SHA256 for "%~1".
   exit /b 1
 )
 set "HASH=!HASH: =!"
+if "!HASH:~63,1!"=="" (
+  echo ERROR: Invalid SHA256 length for "%~1": "!HASH!".
+  exit /b 1
+)
+if not "!HASH:~64,1!"=="" (
+  echo ERROR: Invalid SHA256 length for "%~1": "!HASH!".
+  exit /b 1
+)
+echo(!HASH!| findstr /r /c:"^[0-9A-Fa-f][0-9A-Fa-f]*$" >nul
+if errorlevel 1 (
+  echo ERROR: Invalid SHA256 characters for "%~1": "!HASH!".
+  exit /b 1
+)
 for %%F in ("%~1") do > "%~1.sha256" echo !HASH!  %%~nxF
 echo Created "%~1.sha256"
 exit /b 0
@@ -313,15 +345,6 @@ if not exist "%~1" (
   exit /b 1
 )
 for %%I in ("%~1") do echo %%~fI>>"%ARTIFACTS%"
-exit /b 0
-
-:RecordArtifactIfExists
-if exist "%~1" call :RecordArtifact "%~1"
-exit /b %ERRORLEVEL%
-
-:RecordArtifactsUnderDir
-if not exist "%~1\" exit /b 0
-for /r "%~1" %%F in (*) do call :RecordArtifact "%%~fF" || exit /b !ERRORLEVEL!
 exit /b 0
 
 :IsSkipped
@@ -346,6 +369,11 @@ if not exist "%CSC%" (
   exit /b 1
 )
 exit /b 0
+
+:Usage
+echo Usage: build-windows.cmd [/skip:ProjectKey ^| --skip:ProjectKey ^| ProjectKey]...
+del /f /q "%ARTIFACTS%" >nul 2>nul
+exit /b 1
 
 :Fail
 set "STATUS=%ERRORLEVEL%"

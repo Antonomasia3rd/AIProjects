@@ -57,7 +57,8 @@ namespace AIProjects.Dependencies
                 string name = ManagedNamedObjects.CurrentUserScopedName(
                     "ManagedStartup",
                     identity);
-                mutex = new Mutex(false, name);
+                bool createdNew;
+                mutex = ManagedNamedObjects.CreateMutex(false, name, false, out createdNew);
                 try
                 {
                     ownsMutex = mutex.WaitOne(waitMilliseconds);

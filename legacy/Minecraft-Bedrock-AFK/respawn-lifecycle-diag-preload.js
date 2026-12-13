@@ -562,6 +562,10 @@ function attachDiagnostics (client, options = {}) {
   wrapOutbound('write')
 
   const shutdown = reason => {
+    for (const timer of timers) {
+      clearTimeout(timer)
+    }
+    timers.clear()
     try {
       snapshot(`shutdown:${reason}`)
       log.write('diag-stop', {

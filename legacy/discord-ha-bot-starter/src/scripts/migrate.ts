@@ -12,6 +12,7 @@ async function main() {
   const client = await db.connect();
 
   try {
+    await client.query("SET statement_timeout = 0");
     await client.query("SELECT pg_advisory_lock(hashtext($1))", [MIGRATION_LOCK_KEY]);
 
     await client.query(`
@@ -41,6 +42,7 @@ async function main() {
 
       try {
         await client.query("BEGIN");
+        await client.query("SET LOCAL statement_timeout = 0");
         await client.query(sql);
         await client.query(
           "INSERT INTO schema_migrations (filename) VALUES ($1)",
@@ -57,6 +59,7 @@ async function main() {
     await client
       .query("SELECT pg_advisory_unlock(hashtext($1))", [MIGRATION_LOCK_KEY])
       .catch(() => undefined);
+    await client.query("RESET statement_timeout").catch(() => undefined);
     client.release();
   }
 }

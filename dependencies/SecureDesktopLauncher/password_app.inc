@@ -717,6 +717,7 @@ static PasswordAttemptReservation ReservePasswordAttempt(
             {
                 attempts = 0;
                 lockoutUntil = now + lockoutDuration;
+                waitUntil = lockoutUntil;
             }
 
             if (!aip::WriteIniValueToText(
@@ -1123,7 +1124,8 @@ static PasswordAttemptReservation CheckPasswordLockout(
         aip::PrivilegedRootPolicy::ProgramFilesOnly,
         L"password launcher configuration",
         configFile,
-        error))
+        error,
+        FILE_SHARE_READ | FILE_SHARE_WRITE))
     {
         return PasswordAttemptReservation::Error;
     }
@@ -1306,7 +1308,7 @@ static bool VerifyPassword(const GateConfig& config, bool startMinimized, bool* 
                 SecureZeroMemory(actualHash.data(), actualHash.size());
             }
             std::wstring resetError;
-            if (!ResetPasswordAttemptState(config, resetError))
+            if (!ResetPasswordAttemptState(activeConfig, resetError))
             {
                 LogLine(
                     resetError.empty()
@@ -1334,7 +1336,8 @@ static bool VerifyPassword(const GateConfig& config, bool startMinimized, bool* 
         startMinimized = false;
         if (reservation == PasswordAttemptReservation::GrantedAndLockoutArmed)
         {
-            return false;
+            WaitForPasswordLockout(waitUntil);
+            continue;
         }
     }
 }
@@ -1372,10 +1375,12 @@ static std::vector<DWORD> QueryJobProcessIds(HANDLE job)
         return pids;
     }
 
+    constexpr DWORD kMaxJobProcessCapacity = 65536;
     DWORD capacity = 32;
     for (;;) {
-        DWORD bytes = FIELD_OFFSET(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList) +
-            capacity * sizeof(ULONG_PTR);
+        DWORD bytes = static_cast<DWORD>(
+            FIELD_OFFSET(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList) +
+            static_cast<size_t>(capacity) * sizeof(ULONG_PTR));
         std::vector<BYTE> buffer(bytes);
         auto* info = reinterpret_cast<JOBOBJECT_BASIC_PROCESS_ID_LIST*>(buffer.data());
 
@@ -1385,19 +1390,29 @@ static std::vector<DWORD> QueryJobProcessIds(HANDLE job)
                 pids.push_back(static_cast<DWORD>(info->ProcessIdList[i]));
             }
 
-            if (info->NumberOfProcessIdsInList >= info->NumberOfAssignedProcesses) {
+            if (info->NumberOfProcessIdsInList >= info->NumberOfAssignedProcesses ||
+                capacity >= kMaxJobProcessCapacity) {
                 break;
             }
 
-            capacity = info->NumberOfAssignedProcesses + 8;
+            pids.clear();
+            DWORD nextCapacity = info->NumberOfAssignedProcesses >= kMaxJobProcessCapacity - 8
+                ? kMaxJobProcessCapacity
+                : info->NumberOfAssignedProcesses + 8;
+            if (nextCapacity <= capacity) {
+                break;
+            }
+            capacity = nextCapacity;
             continue;
         }
 
-        if (GetLastError() != ERROR_MORE_DATA) {
+        if (GetLastError() != ERROR_MORE_DATA || capacity >= kMaxJobProcessCapacity) {
             break;
         }
 
-        capacity *= 2;
+        capacity = capacity > kMaxJobProcessCapacity / 2
+            ? kMaxJobProcessCapacity
+            : capacity * 2;
     }
 
     return pids;

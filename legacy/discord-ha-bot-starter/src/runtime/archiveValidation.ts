@@ -1,0 +1,40 @@
+export function validateArchiveEntry(entry: string): void {
+  const clean = entry.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (!clean) return;
+  if (clean.startsWith("/") || /^[A-Za-z]:/.test(clean)) {
+    throw new Error(`Update archive contains an absolute or drive-relative path: ${entry}`);
+  }
+  const parts = clean.split("/").filter(Boolean);
+  if (parts.includes("..")) {
+    throw new Error(`Update archive contains path traversal: ${entry}`);
+  }
+  if (parts.some((part) => part.toLowerCase() === ".env")) {
+    throw new Error("Update archive must never contain .env; node-local secrets are preserved.");
+  }
+}
+
+export function validateVerboseArchiveListing(stdout: string): void {
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trimEnd();
+    if (!line.trim()) continue;
+    const typeChar = line[0];
+    if (typeChar === "l") {
+      throw new Error(`Update archive contains a symbolic link: ${line}`);
+    }
+    if (typeChar === "h") {
+      throw new Error(`Update archive contains a hard link: ${line}`);
+    }
+    if (typeChar !== "-" && typeChar !== "d") {
+      throw new Error(`Update archive contains an unsupported entry type (${typeChar}): ${line}`);
+    }
+    // Support both GNU tar (-rw-r--r-- user/group 123 2026-10-15 12:34 path)
+    // and BSD/Windows tar.exe (-rw-r--r--  0 user group 123 Oct 15 12:34 path).
+    const gnuMatch = /^[-d][rwxstST-]{9}[+@.]?\s+\S+\s+\d+\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?\s+(.+)$/.exec(line);
+    const bsdMatch = /^[-d][rwxstST-]{9}[+@.]?\s+\d+\s+\S+\s+\S+\s+\d+\s+\S+\s+\d{1,2}\s+(?:\d{2}:\d{2}|\d{4})\s+(.+)$/.exec(line);
+    const entryPath = (gnuMatch?.[1] ?? bsdMatch?.[1])?.trim();
+    if (!entryPath) {
+      throw new Error(`Unable to parse update archive listing entry: ${line}`);
+    }
+    validateArchiveEntry(entryPath);
+  }
+}

@@ -189,7 +189,7 @@ bool PS_Run(const std::wstring& cmd)
     std::wstring out = FormatPowerShellOutput(psResult.rawOutput);
     std::wstring psMsg;
     bool psErr = false;
-    if (ec == 0 && !timedOut) {
+    if (psResult.ok) {
         psMsg = g_ui.powerShellCompleted;
         {
             std::lock_guard<std::mutex> lk(g_psMutex);
@@ -214,6 +214,26 @@ bool PS_Run(const std::wstring& cmd)
             g_psMsg = psMsg;
         }
         LogText(g_ui.powerShellTimedOut);
+    } else if (psResult.outputLimitExceeded) {
+        psMsg = L"PowerShell output exceeded the configured limit and the process was terminated.";
+        {
+            std::lock_guard<std::mutex> lk(g_psMutex);
+            g_psOut = out;
+            g_psCode = ec;
+            g_psErr = psErr;
+            g_psMsg = psMsg;
+        }
+        LogText(psMsg);
+    } else if (psResult.waitFailed) {
+        psMsg = FormatWide(L"Waiting for PowerShell failed (Win32 error %lu).", psResult.waitError);
+        {
+            std::lock_guard<std::mutex> lk(g_psMutex);
+            g_psOut = out;
+            g_psCode = ec;
+            g_psErr = psErr;
+            g_psMsg = psMsg;
+        }
+        LogText(psMsg);
     } else if (LookupConfiguredPowerShellErrorMessage(out, psMsg)) {
         {
             std::lock_guard<std::mutex> lk(g_psMutex);
@@ -291,6 +311,7 @@ static void LogComRegistrationOperationFailure(
 struct WinrtApartmentGuard
 {
     bool initialized = false;
+    bool changedMode = false;
 
     explicit WinrtApartmentGuard(winrt::apartment_type type)
     {
@@ -303,6 +324,7 @@ struct WinrtApartmentGuard
         {
             if (e.code() != RPC_E_CHANGED_MODE)
                 throw;
+            changedMode = true;
         }
     }
 
@@ -316,13 +338,34 @@ struct WinrtApartmentGuard
     WinrtApartmentGuard& operator=(const WinrtApartmentGuard&) = delete;
 };
 
-static AppxRegistrationResult Appx_Register_COM_InProcess(const std::wstring& manifestPath)
+static AppxRegistrationResult Appx_Register_COM_InProcessMta(const std::wstring& manifestPath, bool allowWorkerFallback)
 {
     try
     {
-        LogText(g_ui.usingComRegistration);
+        if (allowWorkerFallback)
+            LogText(g_ui.usingComRegistration);
 
-        WinrtApartmentGuard apartment(winrt::apartment_type::single_threaded);
+        WinrtApartmentGuard apartment(winrt::apartment_type::multi_threaded);
+        if (apartment.changedMode)
+        {
+            if (!allowWorkerFallback)
+                return AppxRegistrationResult::Failed;
+
+            AppxRegistrationResult workerResult = AppxRegistrationResult::Failed;
+            try
+            {
+                std::thread worker([&manifestPath, &workerResult]()
+                {
+                    workerResult = Appx_Register_COM_InProcessMta(manifestPath, false);
+                });
+                worker.join();
+            }
+            catch (...)
+            {
+                return AppxRegistrationResult::Failed;
+            }
+            return workerResult;
+        }
 
         using namespace winrt::Windows::Management::Deployment;
         using namespace winrt::Windows::Foundation;
@@ -401,6 +444,11 @@ static AppxRegistrationResult Appx_Register_COM_InProcess(const std::wstring& ma
         Log(g_ui.comExceptionMessage.c_str(), e.message().c_str());
         return AppxRegistrationResult::Failed;
     }
+}
+
+static AppxRegistrationResult Appx_Register_COM_InProcess(const std::wstring& manifestPath)
+{
+    return Appx_Register_COM_InProcessMta(manifestPath, true);
 }
 
 static void InitializeComRegistrationHelperRuntime()

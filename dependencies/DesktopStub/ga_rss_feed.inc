@@ -61,13 +61,40 @@ static std::wstring RssStripHtmlTags(const std::wstring& value)
 {
     std::wstring out;
     out.reserve(value.size());
-    bool inTag = false;
-    for (wchar_t ch : value)
+    for (size_t i = 0; i < value.size(); ++i)
     {
-        if (ch == L'<') { inTag = true; out.push_back(L' '); continue; }
-        if (ch == L'>') { inTag = false; out.push_back(L' '); continue; }
-        if (!inTag)
-            out.push_back(ch);
+        if (value[i] == L'<')
+        {
+            if (value.compare(i, 4, L"<!--") == 0)
+            {
+                const size_t commentEnd = value.find(L"-->", i + 4);
+                if (commentEnd != std::wstring::npos)
+                {
+                    out.push_back(L' ');
+                    i = commentEnd + 2;
+                    continue;
+                }
+            }
+            else if (i + 1 < value.size())
+            {
+                const wchar_t next = value[i + 1];
+                const bool looksLikeTag =
+                    (next >= L'a' && next <= L'z') ||
+                    (next >= L'A' && next <= L'Z') ||
+                    next == L'/' || next == L'!' || next == L'?';
+                if (looksLikeTag)
+                {
+                    const size_t close = value.find(L'>', i + 1);
+                    if (close != std::wstring::npos)
+                    {
+                        out.push_back(L' ');
+                        i = close;
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push_back(value[i]);
     }
     return RssCollapseWhitespace(out);
 }
@@ -77,9 +104,16 @@ static std::wstring RssLimitText(std::wstring value, size_t maxChars)
     value = RssCollapseWhitespace(value);
     if (value.size() <= maxChars)
         return value;
+    const auto trimSurrogate = [](const std::wstring& text, size_t limit) -> size_t {
+        if (limit > 0 && limit < text.size() &&
+            text[limit - 1] >= 0xD800 && text[limit - 1] <= 0xDBFF &&
+            text[limit] >= 0xDC00 && text[limit] <= 0xDFFF)
+            --limit;
+        return limit;
+    };
     if (maxChars <= 3)
-        return value.substr(0, maxChars);
-    value.resize(maxChars - 3);
+        return value.substr(0, trimSurrogate(value, maxChars));
+    value.resize(trimSurrogate(value, maxChars - 3));
     while (!value.empty() && iswspace(value.back()))
         value.pop_back();
     value += L"...";

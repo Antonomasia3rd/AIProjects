@@ -45,7 +45,12 @@ if not "%STATUS%"=="0" (
   exit /b %STATUS%
 )
 
-copy /y "%TMP_OUT%" "%OUT%" >nul 2>nul
+move /y "%TMP_OUT%" "%OUT%" >nul 2>nul
+if not errorlevel 1 (
+  rmdir "%TMP_DIR%" >nul 2>nul
+  "%OUT%" %* --repository-root "%REPO_ROOT%"
+  exit /b %ERRORLEVEL%
+)
 
 "%TMP_OUT%" %* --repository-root "%REPO_ROOT%"
 set "STATUS=%ERRORLEVEL%"

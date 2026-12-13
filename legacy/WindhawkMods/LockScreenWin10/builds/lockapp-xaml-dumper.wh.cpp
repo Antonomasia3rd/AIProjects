@@ -1068,7 +1068,12 @@ public:
             nullptr, 0,
             [](LPVOID param) -> DWORD {
                 auto watcher = reinterpret_cast<VisualTreeWatcher*>(param);
-                HRESULT hr = watcher->m_visualTreeService->AdviseVisualTreeChange(watcher);
+                HRESULT hr = S_OK;
+                try {
+                    hr = watcher->m_visualTreeService->AdviseVisualTreeChange(watcher);
+                } catch (...) {
+                    hr = winrt::to_hresult();
+                }
                 if (FAILED(hr)) {
                     Wh_Log(L"AdviseVisualTreeChange failed: %08X", hr);
                 }
@@ -1115,15 +1120,21 @@ public:
     }
 
     void UnadviseVisualTreeChange() {
+        winrt::com_ptr<VisualTreeWatcher> self;
+        self.copy_from(this);
         // Stop future snapshot scheduling first. LockApp can suspend as soon as
         // it leaves the visible lock screen, so never rely on post-unlock work.
         StopSnapshotScheduler();
         StopLiveCapture();
         JoinAdviseThread();
 
-        HRESULT hr = m_visualTreeService->UnadviseVisualTreeChange(this);
-        if (FAILED(hr)) {
-            Wh_Log(L"UnadviseVisualTreeChange failed: %08X", hr);
+        try {
+            HRESULT hr = m_visualTreeService->UnadviseVisualTreeChange(this);
+            if (FAILED(hr)) {
+                Wh_Log(L"UnadviseVisualTreeChange failed: %08X", hr);
+            }
+        } catch (...) {
+            Wh_Log(L"UnadviseVisualTreeChange threw: %08X", winrt::to_hresult());
         }
     }
 
@@ -1902,8 +1913,8 @@ class WindhawkTAP
 public:
     HRESULT STDMETHODCALLTYPE SetSite(IUnknown* site) override try {
         if (g_visualTreeWatcher) {
-            g_visualTreeWatcher->UnadviseVisualTreeChange();
-            g_visualTreeWatcher = nullptr;
+            winrt::com_ptr<VisualTreeWatcher> watcher = std::move(g_visualTreeWatcher);
+            watcher->UnadviseVisualTreeChange();
         }
 
         m_site.copy_from(site);
@@ -2003,8 +2014,8 @@ void InitializeTap() {
 
 void UninitializeTap() {
     if (g_visualTreeWatcher) {
-        g_visualTreeWatcher->UnadviseVisualTreeChange();
-        g_visualTreeWatcher = nullptr;
+        winrt::com_ptr<VisualTreeWatcher> watcher = std::move(g_visualTreeWatcher);
+        watcher->UnadviseVisualTreeChange();
     }
     g_initialized = false;
 }

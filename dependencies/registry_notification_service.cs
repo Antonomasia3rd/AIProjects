@@ -582,15 +582,26 @@ internal static class ManagedPrivilegedPathTrust
         IntPtr dacl;
         IntPtr sacl;
         IntPtr descriptor;
-        uint status = GetSecurityInfo(
-            handle.DangerousGetHandle(),
-            SeFileObject,
-            OwnerSecurityInformation | DaclSecurityInformation,
-            out owner,
-            out group,
-            out dacl,
-            out sacl,
-            out descriptor);
+        bool handleRefAdded = false;
+        uint status;
+        try
+        {
+            handle.DangerousAddRef(ref handleRefAdded);
+            status = GetSecurityInfo(
+                handle.DangerousGetHandle(),
+                SeFileObject,
+                OwnerSecurityInformation | DaclSecurityInformation,
+                out owner,
+                out group,
+                out dacl,
+                out sacl,
+                out descriptor);
+        }
+        finally
+        {
+            if (handleRefAdded)
+                handle.DangerousRelease();
+        }
         if (status != ErrorSuccess || descriptor == IntPtr.Zero)
         {
             error = "Could not inspect " + label + " security: " +
@@ -1541,11 +1552,11 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
                     {
                         using (ManualResetEvent changed = new ManualResetEvent(false))
                         {
-                            int status = RegNotifyChangeKeyValue(
-                                users.Handle.DangerousGetHandle(),
+                            int status = RegisterNotifyChange(
+                                users.Handle,
                                 false,
                                 RegChangeNotifyFilter.Name,
-                                changed.SafeWaitHandle.DangerousGetHandle(),
+                                changed.SafeWaitHandle,
                                 true);
 
                             if (status != 0)
@@ -1818,11 +1829,11 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
             {
                 using (ManualResetEvent changed = new ManualResetEvent(false))
                 {
-                    int status = RegNotifyChangeKeyValue(
-                        rootKey.Handle.DangerousGetHandle(),
+                    int status = RegisterNotifyChange(
+                        rootKey.Handle,
                         true,
                         RegChangeNotifyFilter.Name,
-                        changed.SafeWaitHandle.DangerousGetHandle(),
+                        changed.SafeWaitHandle,
                         true);
 
                     if (status != 0)
@@ -1862,26 +1873,49 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
         }
     }
 
+    private static int RegisterNotifyChange(
+        SafeHandle keyHandle,
+        bool watchSubtree,
+        RegChangeNotifyFilter filter,
+        SafeHandle eventHandle,
+        bool asynchronous)
+    {
+        bool keyRefAdded = false;
+        bool eventRefAdded = false;
+        try
+        {
+            keyHandle.DangerousAddRef(ref keyRefAdded);
+            eventHandle.DangerousAddRef(ref eventRefAdded);
+            return RegNotifyChangeKeyValue(
+                keyHandle.DangerousGetHandle(),
+                watchSubtree,
+                filter,
+                eventHandle.DangerousGetHandle(),
+                asynchronous);
+        }
+        finally
+        {
+            if (eventRefAdded)
+                eventHandle.DangerousRelease();
+            if (keyRefAdded)
+                keyHandle.DangerousRelease();
+        }
+    }
+
     private void WatchUserKey(RegistryKey baseKey, string sid)
     {
         try
         {
-            // Perform the initial scan before arming RegNotifyChangeKeyValue
-            // so initial repairs do not immediately self-trigger a double scan.
-            ProcessAllKeys(baseKey, sid);
-            if (!running)
-                return;
-
             while (running)
             {
                 using (ManualResetEvent changed = new ManualResetEvent(false))
                 {
-                    int status = RegNotifyChangeKeyValue(
-                        baseKey.Handle.DangerousGetHandle(),
+                    int status = RegisterNotifyChange(
+                        baseKey.Handle,
                         true,
                         RegChangeNotifyFilter.Name |
                             RegChangeNotifyFilter.LastSet,
-                        changed.SafeWaitHandle.DangerousGetHandle(),
+                        changed.SafeWaitHandle,
                         true);
 
                     if (status != 0)
@@ -1892,6 +1926,12 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
                         break;
                     }
 
+                    // Register before scanning so changes occurring during
+                    // ProcessAllKeys leave the event signalled for the next pass.
+                    ProcessAllKeys(baseKey, sid);
+                    if (!running)
+                        return;
+
                     int signaled = WaitHandle.WaitAny(
                         new WaitHandle[] { stopEvent, changed });
                     if (signaled == 0 || !running)
@@ -1899,9 +1939,6 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
                 }
 
                 Log("Change detected for " + sid);
-                ProcessAllKeys(baseKey, sid);
-                if (!running)
-                    return;
             }
         }
         finally
@@ -2113,15 +2150,21 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
         }
     }
 
-    private static bool LooksLikeWarning(string message)
+    internal static bool LooksLikeWarning(string message)
     {
         if (String.IsNullOrEmpty(message))
             return false;
-        return message.IndexOf("warning", StringComparison.OrdinalIgnoreCase) >= 0 ||
-            message.IndexOf("error", StringComparison.OrdinalIgnoreCase) >= 0 ||
-            message.IndexOf("failed", StringComparison.OrdinalIgnoreCase) >= 0 ||
-            message.IndexOf("could not", StringComparison.OrdinalIgnoreCase) >= 0 ||
-            message.IndexOf("terminated", StringComparison.OrdinalIgnoreCase) >= 0;
+        string trimmed = message.TrimStart();
+        return trimmed.StartsWith("Warning", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("Error", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("Could not ", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("Failed", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("Refusing ", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("RegNotifyChangeKeyValue", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("Registry watcher terminated", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("HKEY_USERS watcher error", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("Attach error ", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("Root watch error ", StringComparison.OrdinalIgnoreCase);
     }
 }
 

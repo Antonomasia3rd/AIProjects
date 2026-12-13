@@ -84,47 +84,54 @@ static BOOLEAN WINAPI WinStationQueryEnforcementCore_Hook(HANDLE hServer,
     return ok;
 }
 
-// Value following `flag` (" -k " / " -s ") in a svchost command line, lower-cased and
-// unquoted ("" if the flag is absent).
+// Value following `flag` ("-k" / "-s") in a svchost command line, lower-cased and
+// unquoted ("" if the flag is absent). Parses tokens across any whitespace.
 static std::wstring GetSvchostArg(const std::wstring& commandLine, const wchar_t* flag) {
-    std::wstring lower = commandLine;
-    for (auto& c : lower) {
-        c = static_cast<wchar_t>(std::towlower(c));
+    size_t i = 0;
+    const size_t n = commandLine.size();
+    bool expectValue = false;
+
+    while (i < n) {
+        while (i < n && std::iswspace(commandLine[i])) {
+            ++i;
+        }
+        if (i >= n) {
+            break;
+        }
+
+        std::wstring token;
+        bool inQuotes = false;
+        while (i < n) {
+            const wchar_t ch = commandLine[i];
+            if (ch == L'"') {
+                inQuotes = !inQuotes;
+                ++i;
+                continue;
+            }
+            if (!inQuotes && std::iswspace(ch)) {
+                break;
+            }
+            token.push_back(static_cast<wchar_t>(std::towlower(ch)));
+            ++i;
+        }
+
+        if (expectValue) {
+            return token;
+        }
+        if (token == flag) {
+            expectValue = true;
+        }
     }
 
-    size_t pos = lower.find(flag);
-    if (pos == std::wstring::npos) {
-        return L"";
-    }
-
-    pos += wcslen(flag);
-    while (pos < lower.size() && lower[pos] == L' ') {
-        pos++;
-    }
-
-    size_t end = pos;
-    while (end < lower.size() && lower[end] != L' ') {
-        end++;
-    }
-
-    std::wstring value = lower.substr(pos, end - pos);
-    if (!value.empty() && value.front() == L'"') {
-        value.erase(0, 1);
-    }
-    if (!value.empty() && value.back() == L'"') {
-        value.pop_back();
-    }
-    return value;
+    return L"";
 }
 
-// True if this svchost instance hosts Audiosrv. If that can't be determined we assume yes:
-// the hook is harmless elsewhere because only audiosrv calls
-// WinStationQueryEnforcementCore with class 1.
+// True if this svchost instance can be verified as hosting Audiosrv.
 static bool IsAudioServiceHost() {
     std::wstring commandLine = GetCommandLineW();
 
     // Split svchost (Windows 10+ with enough RAM): one service per process, "-s <name>".
-    std::wstring service = GetSvchostArg(commandLine, L" -s ");
+    std::wstring service = GetSvchostArg(commandLine, L"-s");
     if (!service.empty()) {
         return service == L"audiosrv";
     }
@@ -137,15 +144,15 @@ static bool IsAudioServiceHost() {
         L"ImagePath", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, nullptr,
         imagePath, &size);
     if (status != ERROR_SUCCESS) {
-        Wh_Log(L"Audiosrv ImagePath not readable (%ld), not filtering by service group",
+        Wh_Log(L"Audiosrv ImagePath not readable (%ld); skipping unverified svchost",
                (long)status);
-        return true;
+        return false;
     }
 
-    std::wstring serviceGroup = GetSvchostArg(imagePath, L" -k ");
-    std::wstring ourGroup = GetSvchostArg(commandLine, L" -k ");
+    std::wstring serviceGroup = GetSvchostArg(imagePath, L"-k");
+    std::wstring ourGroup = GetSvchostArg(commandLine, L"-k");
     if (serviceGroup.empty() || ourGroup.empty()) {
-        return true;
+        return false;
     }
 
     return serviceGroup == ourGroup;

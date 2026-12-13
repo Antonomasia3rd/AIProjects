@@ -117,7 +117,23 @@ inline void Reply(SOCKET socket,bool success) {
     const std::string body=success?"<!doctype html><meta charset=utf-8><title>DesktopStub</title>You can close this tab and return to DesktopStub.":
         "<!doctype html><meta charset=utf-8><title>DesktopStub</title>This sign-in response was not accepted. Return to DesktopStub.";
     const auto text="HTTP/1.1 "+std::string(success?"200 OK":"400 Bad Request")+"\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: "+std::to_string(body.size())+"\r\n\r\n"+body;
-    send(socket,text.data(),static_cast<int>(text.size()),0);
+    std::size_t sent=0;const auto deadline=GetTickCount64()+2000;
+    while(sent<text.size()&&GetTickCount64()<deadline){
+        const int wrote=send(socket,text.data()+sent,static_cast<int>(text.size()-sent),0);
+        if(wrote>0){sent+=static_cast<std::size_t>(wrote);continue;}
+        if(wrote==SOCKET_ERROR&&WSAGetLastError()==WSAEWOULDBLOCK){
+            fd_set write{};FD_ZERO(&write);FD_SET(socket,&write);timeval tick{0,100000};
+            select(0,nullptr,&write,nullptr,&tick);continue;
+        }
+        break;
+    }
+    constexpr int shutdownSend=
+#ifdef SD_SEND
+        SD_SEND;
+#else
+        1;
+#endif
+    shutdown(socket,shutdownSend);
 }
 inline bool NativeAuthorize(const Configuration& c,const std::wstring&,const std::wstring& challenge,const std::wstring& state,
     std::wstring& redirect,std::wstring& code,std::wstring& error,const Cancel& cancel,const Hooks& hooks) {
@@ -285,10 +301,11 @@ inline bool ResolveIanaWindowsTimeZone(const std::wstring& iana,std::wstring& wi
     using Convert=std::int32_t(__cdecl*)(const wchar_t*,std::int32_t,wchar_t*,std::int32_t,std::int32_t*);
     const auto convert=module?reinterpret_cast<Convert>(GetProcAddress(module,"ucal_getWindowsTimeZoneID")):nullptr;
     wchar_t output[256]{};std::int32_t status=0;
-    const auto length=convert&&(!legacy||SUCCEEDED(apartment)||apartment==RPC_E_CHANGED_MODE)?convert(iana.c_str(),static_cast<std::int32_t>(iana.size()),output,static_cast<std::int32_t>(std::size(output)),&status):0;
+    const bool ready=convert&&(!legacy||SUCCEEDED(apartment)||apartment==RPC_E_CHANGED_MODE);
+    const auto length=ready?convert(iana.c_str(),static_cast<std::int32_t>(iana.size()),output,static_cast<std::int32_t>(std::size(output)),&status):0;
     if(length>0&&length<static_cast<std::int32_t>(std::size(output))&&status<=0)windows.assign(output,static_cast<std::size_t>(length));
     if(legacy&&SUCCEEDED(apartment))CoUninitialize();if(module)FreeLibrary(module);
-    {std::lock_guard<std::mutex> lock(mutex);if(cache.size()>=256)cache.erase(cache.begin());cache[iana]=windows;}
+    if(ready){std::lock_guard<std::mutex> lock(mutex);if(cache.size()>=256)cache.erase(cache.begin());cache[iana]=windows;}
     return !windows.empty();
 }
 inline bool Connect(const Configuration& c,Credentials& credentials,std::wstring& error,const Cancel& cancel={},const Hooks& hooks={},Session* session=nullptr) {
@@ -310,11 +327,11 @@ inline bool Connect(const Configuration& c,Credentials& credentials,std::wstring
 }
 namespace detail {
 inline bool ListReadableCalendars(const Configuration& c,const std::wstring& access,std::vector<CalendarChoice>& output,std::wstring& error,
-    const Cancel& bounded,const Hooks& hooks,std::size_t maximum) {
+    const Cancel& bounded,const Hooks& hooks,std::size_t maximum,bool includeHidden=false) {
     output.clear();std::vector<CalendarChoice> gathered;std::wstring next;std::set<std::wstring> pages,ids;
     for(unsigned pageIndex=0;pageIndex<8;++pageIndex){std::string json;auto url=L"https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=100&minAccessRole=reader&showDeleted=false";
         std::wstring request=url;if(!next.empty())request+=L"&pageToken="+detail::Query(next);
-        if(c.allCalendars)request+=L"&showHidden=true";
+        if(c.allCalendars||includeHidden)request+=L"&showHidden=true";
         if(!detail::Request(c,hooks,bounded,request,access,json,error))return false;detail::Object page;std::vector<std::string> items;
         if(!detail::Items(json,page,items,next,100)){error=L"Google returned an invalid calendar list.";return false;}
         for(const auto& item:items){detail::Object row;CalendarChoice calendar;
@@ -422,7 +439,7 @@ inline bool FetchEvents(const Configuration& c,aip::datetime::UTC minimum,aip::d
         const auto calendarId=c.calendarId.empty()?L"primary":c.calendarId;
         if(!detail::FetchCalendar(c,calendarId,L"",access.value,minimum,maximum,gathered,scanned,error,bounded,hooks))return failed();
         if(std::any_of(gathered.begin(),gathered.end(),[](const Event& e){return e.allDay;})){
-            if(!detail::ListReadableCalendars(c,access.value,calendars,error,bounded,hooks,800))return failed();
+            if(!detail::ListReadableCalendars(c,access.value,calendars,error,bounded,hooks,800,true))return failed();
             std::wstring originalZone;for(const auto& calendar:calendars)if(calendar.id==calendarId||(calendarId==L"primary"&&calendar.primary)){originalZone=calendar.timeZone;break;}
             if(originalZone.empty()){error=L"The selected Google calendar has no available original timezone for all-day events.";return failed();}
             for(auto& event:gathered)if(event.allDay)event.calendarTimeZone=originalZone;

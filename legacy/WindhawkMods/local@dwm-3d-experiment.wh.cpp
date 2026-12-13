@@ -992,62 +992,168 @@ HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAn
     auto compositor = desktopManager ? desktopManager->GetCompositor() : nullptr;
 
     HRESULT hr = CTopLevelWindow3D_StartAnimation_orig(pThis, currentAnimationType);
-    if (!pThis || g_unloading.load(std::memory_order_acquire))
+    if (FAILED(hr) || !pThis || g_unloading.load(std::memory_order_acquire))
     {
         return hr;
     }
 
-    std::lock_guard<std::mutex> lock(g_mapsMutex);
-    if (g_unloading.load(std::memory_order_acquire))
+    const bool isTrackedAnimation =
+        currentAnimationType == WindowAnimationType::AnimationOpen ||
+        currentAnimationType == WindowAnimationType::AnimationClose ||
+        currentAnimationType == WindowAnimationType::AnimationMinimize ||
+        currentAnimationType == WindowAnimationType::AnimationRestoreFromMinimized;
+
+    bool needEmptyEffect = false;
+    bool needMatrix = false;
+    bool needEffect = false;
     {
-        return hr;
+        std::lock_guard<std::mutex> lock(g_mapsMutex);
+        if (g_unloading.load(std::memory_order_acquire))
+        {
+            return hr;
+        }
+        auto& animData = g_windowMap[pThis];
+        needEmptyEffect = compositor && !animData.emptyEffect;
+        needMatrix = isTrackedAnimation && compositor && !animData.matrix;
+        needEffect = isTrackedAnimation && compositor && !animData.effect;
     }
-    auto& animData = g_windowMap[pThis];
+
+    // Create any missing DWM proxies outside g_mapsMutex so reentrant DWM
+    // callbacks cannot deadlock on the non-recursive mutex.
+    CEffectGroupProxy* newEmptyEffect = nullptr;
+    CMatrixTransform3dProxy* newMatrix = nullptr;
+    CEffectGroupProxy* newEffect = nullptr;
+
+    auto releaseNewProxies = [&]() {
+        if (newEmptyEffect)
+        {
+            newEmptyEffect->Release();
+            newEmptyEffect = nullptr;
+        }
+        if (newMatrix)
+        {
+            newMatrix->Release();
+            newMatrix = nullptr;
+        }
+        if (newEffect)
+        {
+            newEffect->Release();
+            newEffect = nullptr;
+        }
+    };
 
     // Windows 10 2004-22H2 doesn't check if the effect group is null so we have to do some bullshit
-    if (compositor && !animData.emptyEffect)
+    if (needEmptyEffect)
     {
-        if (HRESULT hr = CCompositor_CreateProxy_CEffectGroupProxy(compositor, &animData.emptyEffect); FAILED(hr))
+        if (HRESULT createHr = CCompositor_CreateProxy_CEffectGroupProxy(compositor, &newEmptyEffect); FAILED(createHr))
         {
-            Wh_Log(L"Failed to create effect group proxy: %x", hr);
-            return hr;
+            Wh_Log(L"Failed to create effect group proxy: %x", createHr);
+            releaseNewProxies();
+            return createHr;
+        }
+    }
+    if (needMatrix)
+    {
+        if (HRESULT createHr = CCompositor_CreateProxy_CMatrixTransform3dProxy(compositor, &newMatrix); FAILED(createHr))
+        {
+            Wh_Log(L"Failed to create matrix transform 3d proxy: %x", createHr);
+            releaseNewProxies();
+            return createHr;
+        }
+    }
+    if (needEffect)
+    {
+        if (HRESULT createHr = CCompositor_CreateProxy_CEffectGroupProxy(compositor, &newEffect); FAILED(createHr))
+        {
+            Wh_Log(L"Failed to create effect group proxy: %x", createHr);
+            releaseNewProxies();
+            return createHr;
         }
     }
 
-    if (currentAnimationType == WindowAnimationType::AnimationOpen || currentAnimationType == WindowAnimationType::AnimationClose ||
-        currentAnimationType == WindowAnimationType::AnimationMinimize || currentAnimationType == WindowAnimationType::AnimationRestoreFromMinimized
-    )
+    CEffectGroupProxy* effectToSet = nullptr;
     {
-        if (compositor && !animData.matrix)
+        std::lock_guard<std::mutex> lock(g_mapsMutex);
+        if (!g_unloading.load(std::memory_order_acquire))
         {
-            if (hr = CCompositor_CreateProxy_CMatrixTransform3dProxy(compositor, &animData.matrix); FAILED(hr))
+            auto& animData = g_windowMap[pThis];
+            if (newEmptyEffect && !animData.emptyEffect)
             {
-                Wh_Log(L"Failed to create matrix transform 3d proxy: %x", hr);
-                return hr;
+                animData.emptyEffect = newEmptyEffect;
+                newEmptyEffect = nullptr;
+            }
+            if (newMatrix && !animData.matrix)
+            {
+                animData.matrix = newMatrix;
+                newMatrix = nullptr;
+            }
+            if (newEffect && !animData.effect)
+            {
+                animData.effect = newEffect;
+                newEffect = nullptr;
+            }
+
+            if (isTrackedAnimation)
+            {
+                effectToSet = animData.effect;
+            }
+            else
+            {
+                effectToSet = animData.emptyEffect;
+            }
+            if (effectToSet)
+            {
+                effectToSet->AddRef();
             }
         }
-        if (compositor && !animData.effect)
+    }
+
+    // Release any unused/duplicate proxies outside the lock.
+    releaseNewProxies();
+
+    if (!effectToSet)
+    {
+        return hr;
+    }
+
+    struct EffectGuard
+    {
+        CEffectGroupProxy* effect;
+        ~EffectGuard()
         {
-            if (hr = CCompositor_CreateProxy_CEffectGroupProxy(compositor, &animData.effect); FAILED(hr))
+            if (effect)
             {
-                Wh_Log(L"Failed to create effect group proxy: %x", hr);
-                return hr;
+                effect->Release();
             }
         }
+    } effectGuard{effectToSet};
 
-        auto visualProxy = pThis->GetVisualProxy();
-        if (!visualProxy)
-        {
-            return hr;
-        }
-        if (hr = CVisualProxy_SetEffect(visualProxy, animData.effect); FAILED(hr))
-        {
-            Wh_Log(L"Failed to set effect to visual proxy: %x", hr);
-            return hr;
-        }
+    auto visualProxy = pThis->GetVisualProxy();
+    if (!visualProxy)
+    {
+        return hr;
+    }
 
-        animData.previousRect = previousRect; // save previous rect for minimize
-        animData.currentAnimationType = currentAnimationType;
+    if (HRESULT setHr = CVisualProxy_SetEffect(visualProxy, effectToSet); FAILED(setHr))
+    {
+        Wh_Log(L"Failed to set effect to visual proxy: %x", setHr);
+        return setHr;
+    }
+
+    if (isTrackedAnimation)
+    {
+        {
+            std::lock_guard<std::mutex> lock(g_mapsMutex);
+            if (!g_unloading.load(std::memory_order_acquire))
+            {
+                auto it = g_windowMap.find(pThis);
+                if (it != g_windowMap.end())
+                {
+                    it->second.previousRect = previousRect; // save previous rect for minimize
+                    it->second.currentAnimationType = currentAnimationType;
+                }
+            }
+        }
 
         if (auto timeline = pThis->GetAnimationTimeline(); timeline)
         {
@@ -1066,21 +1172,6 @@ HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAn
             }
         }
     }
-    else
-    {
-        auto visualProxy = pThis->GetVisualProxy();
-        if (!visualProxy)
-        {
-            return hr;
-        }
-        if (hr = CVisualProxy_SetEffect(visualProxy, animData.emptyEffect); FAILED(hr))
-        {
-            Wh_Log(L"Failed to set effect to visual proxy: %x", hr);
-            return hr;
-        }
-
-        return hr;
-    }
 
     return hr;
 }
@@ -1088,14 +1179,21 @@ HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAn
 HRESULT (*CTopLevelWindow3D_Destructor_orig)(CTopLevelWindow3D *);
 HRESULT CTopLevelWindow3D_Destructor_hook(CTopLevelWindow3D *pThis)
 {
+	AnimationData removedData{};
+	bool hasRemovedData = false;
 	{
 		std::lock_guard<std::mutex> lock(g_mapsMutex);
 		auto it = g_windowMap.find(pThis);
 		if (it != g_windowMap.end())
 		{
-			ReleaseAnimationDataProxies(it->second);
+			removedData = it->second;
+			hasRemovedData = true;
 			g_windowMap.erase(it);
 		}
+	}
+	if (hasRemovedData)
+	{
+		ReleaseAnimationDataProxies(removedData);
 	}
     
     return CTopLevelWindow3D_Destructor_orig(pThis);

@@ -1787,7 +1787,7 @@ static bool CreateUIAccessProcessForClient(DWORD clientPid,
     return true;
 }
 
-static HANDLE CreateServerPipe() {
+static HANDLE CreateServerPipe(bool isFirstInstance) {
     PSECURITY_DESCRIPTOR securityDescriptor = nullptr;
     SECURITY_ATTRIBUTES securityAttributes{};
     SECURITY_ATTRIBUTES* securityAttributesPtr = nullptr;
@@ -1805,6 +1805,9 @@ static HANDLE CreateServerPipe() {
     securityAttributesPtr = &securityAttributes;
 
     DWORD openMode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
+    if (isFirstInstance) {
+        openMode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+    }
     DWORD pipeMode = PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT;
 #ifdef PIPE_REJECT_REMOTE_CLIENTS
     pipeMode |= PIPE_REJECT_REMOTE_CLIENTS;
@@ -2100,13 +2103,20 @@ static bool RequestPathMatchesClient(DWORD clientPid,
 static DWORD WINAPI PipeServerThread(LPVOID) {
     Wh_Log(L"[Always UIAccess] Service pipe started: %s", kPipeName);
 
+    bool isFirstInstance = true;
     while (WaitForSingleObject(g_stopEvent, 0) != WAIT_OBJECT_0) {
-        HANDLE pipe = CreateServerPipe();
+        HANDLE pipe = CreateServerPipe(isFirstInstance);
         if (pipe == INVALID_HANDLE_VALUE) {
-            Wh_Log(L"[Always UIAccess] CreateNamedPipeW failed: %u", GetLastError());
+            DWORD err = GetLastError();
+            Wh_Log(L"[Always UIAccess] CreateNamedPipeW failed: %u", err);
+            if (isFirstInstance && err == ERROR_ACCESS_DENIED) {
+                Wh_Log(L"[Always UIAccess] Pipe already exists or is squatted; refusing to join an existing instance.");
+                break;
+            }
             WaitForSingleObject(g_stopEvent, 1000);
             continue;
         }
+        isFirstInstance = false;
 
         if (!WaitForPipeClient(pipe)) {
             CloseHandle(pipe);

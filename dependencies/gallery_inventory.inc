@@ -266,6 +266,7 @@ struct FindHandle {
 };
 struct Apartment {
     HRESULT result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    bool Ready() const { return SUCCEEDED(result) || result == RPC_E_CHANGED_MODE; }
     ~Apartment() { if (SUCCEEDED(result)) CoUninitialize(); }
 };
 inline std::uint64_t Time(FILETIME value) { return (static_cast<std::uint64_t>(value.dwHighDateTime) << 32) | value.dwLowDateTime; }
@@ -373,7 +374,7 @@ inline bool WritePng(const std::vector<std::uint8_t>& encoded, const std::wstrin
     permanent = false;
     if (!continuing()) return false;
     Apartment apartment;
-    if (FAILED(apartment.result)) return false;
+    if (!apartment.Ready()) return false;
     ComPtr<IWICImagingFactory> factory; ComPtr<IWICStream> input;
     ComPtr<IWICBitmapDecoder> decoder; ComPtr<IWICBitmapFrameDecode> source;
     HRESULT status = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));

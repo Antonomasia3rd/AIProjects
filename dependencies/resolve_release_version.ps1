@@ -20,7 +20,7 @@ function Parse-Version([string]$Value) {
     $parsed = @()
     foreach ($part in $parts) {
         [int]$number = 0
-        if (-not [int]::TryParse($part, [ref]$number) -or $number -lt 0 -or $number -gt 65535) {
+        if ($part -notmatch "^\d+$" -or -not [int]::TryParse($part, [Globalization.NumberStyles]::None, [Globalization.CultureInfo]::InvariantCulture, [ref]$number) -or $number -lt 0 -or $number -gt 65535) {
             throw "Version parts must be numbers from 0 through 65535."
         }
         $parsed += $number
@@ -36,7 +36,7 @@ function Parse-ReleaseTag([string]$Value) {
     }
 
     [int]$number = 0
-    if (-not [int]::TryParse($match.Groups[1].Value, [ref]$number) -or
+    if (-not [int]::TryParse($match.Groups[1].Value, [Globalization.NumberStyles]::None, [Globalization.CultureInfo]::InvariantCulture, [ref]$number) -or
         $number -lt 1 -or
         $number -gt 65535) {
         return $null
@@ -44,7 +44,7 @@ function Parse-ReleaseTag([string]$Value) {
     return $number
 }
 
-if ([string]::IsNullOrWhiteSpace($TagPrefix) -or $TagPrefix -match "[\s~^:?*\[\\]") {
+if ([string]::IsNullOrWhiteSpace($TagPrefix) -or $TagPrefix -match "[\s~^:?*\[\\]" -or $TagPrefix.Contains("..") -or $TagPrefix.Contains("@{") -or $TagPrefix.EndsWith(".") -or $TagPrefix.EndsWith("/")) {
     throw "TagPrefix is empty or contains characters that are unsafe in a Git tag."
 }
 

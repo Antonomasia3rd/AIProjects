@@ -30,10 +30,34 @@ type RawCurrentGuildMember = {
   bio?: string | null;
 };
 
+function allowedControlUsers(): Set<string> {
+  return new Set(
+    config.COMPUTER_CONTROL_USER_IDS.split(",")
+      .map((id) => id.trim())
+      .filter(Boolean)
+  );
+}
+
+function hasGlobalProfileWriteAccess(interaction: ChatInputCommandInteraction): boolean {
+  return Boolean(
+    interaction.memberPermissions?.has(PermissionFlagsBits.Administrator) ||
+      allowedControlUsers().has(interaction.user.id)
+  );
+}
+
 function ensureHomeGuild(interaction: ChatInputCommandInteraction): void {
   if (!config.DISCORD_GUILD_ID || interaction.guildId !== config.DISCORD_GUILD_ID) {
     throw new Error(
       "Global bot-profile changes are only allowed from Nifibot's configured home guild."
+    );
+  }
+}
+
+function ensureGlobalProfileWriteAccess(interaction: ChatInputCommandInteraction): void {
+  ensureHomeGuild(interaction);
+  if (!hasGlobalProfileWriteAccess(interaction)) {
+    throw new Error(
+      "Administrator permission or inclusion in `COMPUTER_CONTROL_USER_IDS` is required for `/bot-profile global set` and `/bot-profile global reset`."
     );
   }
 }
@@ -198,7 +222,7 @@ async function handleGlobalStatus(
 async function handleGlobalSet(
   interaction: ChatInputCommandInteraction
 ): Promise<void> {
-  ensureHomeGuild(interaction);
+  ensureGlobalProfileWriteAccess(interaction);
 
   const username = interaction.options.getString("username");
   const avatar = interaction.options.getAttachment("avatar");
@@ -241,7 +265,7 @@ async function handleGlobalSet(
 async function handleGlobalReset(
   interaction: ChatInputCommandInteraction
 ): Promise<void> {
-  ensureHomeGuild(interaction);
+  ensureGlobalProfileWriteAccess(interaction);
 
   const field = interaction.options.getString("field", true);
   const body: Record<string, null> = {};
@@ -382,7 +406,19 @@ export const profileCommand: BotCommand = {
     ),
 
   async execute(interaction) {
-    if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
+    const group = interaction.options.getSubcommandGroup(true);
+    const sub = interaction.options.getSubcommand(true);
+
+    if (group === "global" && (sub === "set" || sub === "reset")) {
+      if (!hasGlobalProfileWriteAccess(interaction)) {
+        await interaction.reply({
+          content:
+            "Administrator permission or inclusion in `COMPUTER_CONTROL_USER_IDS` is required for `/bot-profile global set` and `/bot-profile global reset`.",
+          flags: MessageFlags.Ephemeral
+        });
+        return;
+      }
+    } else if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
       await interaction.reply({
         content: "Manage Server permission is required for `/bot-profile`.",
         flags: MessageFlags.Ephemeral
@@ -393,8 +429,6 @@ export const profileCommand: BotCommand = {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     try {
-      const group = interaction.options.getSubcommandGroup(true);
-      const sub = interaction.options.getSubcommand(true);
 
       if (group === "server" && sub === "status") {
         await handleServerStatus(interaction);

@@ -8,11 +8,13 @@ import {
 import { getGuildSettings } from "./guildSettings.js";
 import { log } from "./logger.js";
 import {
+  advanceAuditCursor,
   claimAuditEntry,
   getAuditCursor,
   initializeAuditCursor,
   logGenericAuditEntry,
-  saveReconcileSnapshot
+  saveReconcileSnapshot,
+  unclaimAuditEntry
 } from "./auditTrail.js";
 import { recordEvent } from "./eventLog.js";
 import {
@@ -232,35 +234,48 @@ async function reconcileGuild(client: Client, guild: Guild): Promise<void> {
 
       if (!page.length) break;
 
+      let emitFailed = false;
       for (const entry of page) {
-        replayCursor = entry.id;
         const claimed = await claimAuditEntry(
           guild.id,
           entry,
-          "startup-replay"
+          "startup-replay",
+          { advanceCursor: false }
         );
-        if (!claimed) continue;
+        if (!claimed) {
+          await advanceAuditCursor(guild.id, entry.id);
+          replayCursor = entry.id;
+          continue;
+        }
 
-        await logGenericAuditEntry(
-          client,
-          guild,
-          entry,
-          "startup-replay"
-        ).catch((error) => {
+        try {
+          await logGenericAuditEntry(
+            client,
+            guild,
+            entry,
+            "startup-replay"
+          );
+          await advanceAuditCursor(guild.id, entry.id);
+          replayCursor = entry.id;
+          recovered += 1;
+        } catch (error) {
+          await unclaimAuditEntry(guild.id, entry.id).catch(() => undefined);
+          auditStatus = "fetch-failed";
+          emitFailed = true;
           log.warn(
             {
               error: compactDiscordError(error),
               guildId: guild.id,
               auditEntryId: entry.id
             },
-            "Failed to emit recovered audit log entry"
+            "Failed to emit recovered audit log entry; leaving cursor before failed entry for retry"
           );
-        });
-        recovered += 1;
+          break;
+        }
         if (recovered >= MAX_AUDIT_REPLAY) break;
       }
 
-      if (page.length < 100) break;
+      if (emitFailed || page.length < 100) break;
     }
 
     if (recovered >= MAX_AUDIT_REPLAY) truncated = true;

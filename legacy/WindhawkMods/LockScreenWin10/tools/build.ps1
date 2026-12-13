@@ -6,7 +6,9 @@ $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
 $compiler = Join-Path $Windhawk 'Compiler\bin\clang++.exe'
 $engine = Get-ChildItem -LiteralPath (Join-Path $Windhawk 'Engine') -Directory |
+    Where-Object { $_.Name -match '^\d+\.\d+\.\d+$' } |
     Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+if (-not $engine) { throw 'No installed Windhawk engine was found.' }
 $importLibrary = Join-Path $engine.FullName '64\windhawk.lib'
 $buildPath = Join-Path $project 'build'
 New-Item -ItemType Directory -Force -Path $buildPath | Out-Null
@@ -15,6 +17,13 @@ $recordFile = Join-Path $buildPath 'build-inputs.json'
 if ($Only -ne 'all' -and (Test-Path -LiteralPath $recordFile)) {
     $records = @(Get-Content -LiteralPath $recordFile -Raw | ConvertFrom-Json |
         Where-Object source -ne ('builds/' + $Only + '.wh.cpp'))
+}
+$escapeQuotes = $PSVersionTable.PSVersion -lt [version]'7.3' -or
+    $PSNativeCommandArgumentPassing -eq 'Legacy'
+function Get-StringMacro([string]$name, [string]$value) {
+    $definition = '-D' + $name + '=L"' + $value + '"'
+    if ($escapeQuotes) { return $definition.Replace('"', '\"') }
+    return $definition
 }
 $mods = @(@{Id='windows-11-lockapp-styler'; Version='1.0.3'}, @{Id='lockapp-xaml-dumper'; Version='0.5.0'})
 if ($Only -ne 'all') { $mods = @($mods | Where-Object Id -eq $Only) }
@@ -26,7 +35,7 @@ foreach ($mod in $mods) {
     $arguments = @('-std=c++23','-O2','-shared','-target','x86_64-w64-mingw32',
         '-DUNICODE','-D_UNICODE','-DWINVER=0x0A00','-D_WIN32_WINNT=0x0A00',
         '-D_WIN32_IE=0x0A00','-DNTDDI_VERSION=0x0A000008','-D__USE_MINGW_ANSI_STDIO=0','-DWH_MOD',
-        ('-DWH_MOD_ID=L"' + $mod.Id + '"'), ('-DWH_MOD_VERSION=L"' + $mod.Version + '"'),
+        (Get-StringMacro 'WH_MOD_ID' $mod.Id), (Get-StringMacro 'WH_MOD_VERSION' $mod.Version),
         '-include','windhawk_api.h',$sourceFile,
         $importLibrary) + $libraries + @('-Wl,--export-all-symbols',
         '-o',(Join-Path $buildPath ($mod.Id + '.dll')))

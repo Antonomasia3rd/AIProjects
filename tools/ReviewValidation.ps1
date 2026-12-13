@@ -20,26 +20,47 @@ function Invoke-ReviewProcess {
     $p.StartInfo.RedirectStandardError = $true
     foreach ($parameter in $Parameters) { $p.StartInfo.ArgumentList.Add($parameter) }
     $started = $false
+    $processId = $null
+    $killTree = {
+        try { if ($started -and -not $p.HasExited) { $p.Kill($true) } } catch {}
+        if ($null -ne $processId) {
+            try { & taskkill.exe /T /F /PID $processId 2>$null | Out-Null } catch {}
+        }
+    }
     try {
         if (-not $p.Start()) { throw "Cannot start stage: $Label" }
         $started = $true
+        $processId = $p.Id
         $stdout = $p.StandardOutput.ReadToEndAsync()
         $stderr = $p.StandardError.ReadToEndAsync()
         if (-not $p.WaitForExit($Seconds * 1000)) {
-            $p.Kill($true)
+            & $killTree
             $null = $p.WaitForExit(5000)
-            if ($stdout.Wait(3000) -and $stderr.Wait(3000)) {
-                [IO.File]::WriteAllText((Join-Path $ReviewLogs ($Label + '.log')),
-                    $stdout.Result + $stderr.Result + "`nStage timed out after $Seconds seconds: $Label`n")
-            }
+            $outDone = $stdout.Wait(3000)
+            $errDone = $stderr.Wait(3000)
+            $partialOut = if ($outDone) { $stdout.Result } else { "" }
+            $partialErr = if ($errDone) { $stderr.Result } else { "" }
+            [IO.File]::WriteAllText((Join-Path $ReviewLogs ($Label + '.log')),
+                $partialOut + $partialErr + "`nStage timed out after $Seconds seconds: $Label`n")
             throw "Stage timed out after $Seconds seconds: $Label"
         }
-        if (-not $stdout.Wait(3000) -or -not $stderr.Wait(3000)) { throw "Output timeout: $Label" }
+        $outDone = $stdout.Wait(3000)
+        $errDone = $stderr.Wait(3000)
+        if (-not $outDone -or -not $errDone) {
+            & $killTree
+            if (-not $outDone) { $outDone = $stdout.Wait(2000) }
+            if (-not $errDone) { $errDone = $stderr.Wait(2000) }
+            $partialOut = if ($outDone) { $stdout.Result } else { "" }
+            $partialErr = if ($errDone) { $stderr.Result } else { "" }
+            [IO.File]::WriteAllText((Join-Path $ReviewLogs ($Label + '.log')),
+                $partialOut + $partialErr + "`nOutput timeout: $Label`n")
+            throw "Output timeout: $Label"
+        }
         $output = $stdout.Result + $stderr.Result
         [IO.File]::WriteAllText((Join-Path $ReviewLogs ($Label + '.log')), $output)
         [pscustomobject]@{ Label=$Label; ExitCode=$p.ExitCode; Output=$output }
     } finally {
-        if ($started -and -not $p.HasExited) { $p.Kill($true) }
+        if ($started -and -not $p.HasExited) { & $killTree }
         $p.Dispose()
     }
 }
@@ -130,7 +151,7 @@ function Assert-ReviewScan {
         try {
             $detections = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object {
                 $_.InitialDetectionTime -ge $scanStart.AddSeconds(-5) -and
-                ($_.Resources | Where-Object { $_.IndexOf($Path,[StringComparison]::OrdinalIgnoreCase) -ge 0 })
+                ($_.Resources | Where-Object { $_ -and $_.IndexOf($Path,[StringComparison]::OrdinalIgnoreCase) -ge 0 })
             })
             $inspectionSucceeded=$true
         } catch {
@@ -155,7 +176,7 @@ function Assert-ReviewScan {
             Write-ReviewDefenderHealthDiagnostics -Label $Label
             throw ($decision.Reason + " Stage blocked: $Label")
         }
-        Write-Output ("Defender RPC unavailable; retrying scan in two seconds (attempt $attempt of 3).")
+        Write-Output ("Defender RPC unavailable; retrying scan in $($decision.DelaySeconds) second(s) (attempt $attempt of 3).")
         Start-Sleep -Seconds $decision.DelaySeconds
         & $assertInput
     }

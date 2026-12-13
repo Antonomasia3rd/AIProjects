@@ -35,14 +35,32 @@ inline std::wstring DecodeWord(const std::wstring& word){
         decoded.resize(length);if(!MultiByteToWideChar(page,0,bytes.data(),static_cast<int>(bytes.size()),&decoded[0],length))return word;
     }else return word;return Clean(std::move(decoded));
 }
+inline std::size_t EncodedWordEnd(const std::wstring& text,std::size_t begin){
+    if(begin+8>text.size()||text.compare(begin,2,L"=?")!=0)return std::wstring::npos;
+    const auto charsetEnd=text.find(L'?',begin+2);
+    if(charsetEnd==std::wstring::npos||charsetEnd==begin+2||charsetEnd+3>=text.size()||text[charsetEnd+2]!=L'?')return std::wstring::npos;
+    const auto encoding=text[charsetEnd+1];
+    if(encoding!=L'B'&&encoding!=L'b'&&encoding!=L'Q'&&encoding!=L'q')return std::wstring::npos;
+    const auto end=text.find(L"?=",charsetEnd+3);
+    if(end==std::wstring::npos||end+2-begin>8192)return std::wstring::npos;
+    for(std::size_t i=begin+2;i<end;++i){
+        const auto c=text[i];
+        if(c==L' '||c==L'\t'||c==L'\r'||c==L'\n')return std::wstring::npos;
+        if(c==L'='&&i+1<end&&text[i+1]==L'?')return std::wstring::npos;
+    }
+    return end+2;
+}
 inline std::wstring Header(std::wstring text){
     std::wstring result;std::size_t at=0;
     while(at<text.size()&&result.size()<2048){const auto begin=text.find(L"=?",at);
-        if(begin==std::wstring::npos){result+=text.substr(at,2048-result.size());break;}result+=text.substr(at,begin-at);
-        const auto end=text.find(L"?=",begin+2);if(end==std::wstring::npos){result+=text.substr(begin,2048-result.size());break;}
-        result+=DecodeWord(text.substr(begin,end+2-begin));at=end+2;
+        if(begin==std::wstring::npos){result+=text.substr(at,2048-result.size());break;}
+        result+=text.substr(at,(std::min)(begin-at,2048-result.size()));
+        if(result.size()>=2048)break;
+        const auto wordEnd=EncodedWordEnd(text,begin);
+        if(wordEnd==std::wstring::npos){result+=text.substr(begin,(std::min)(std::size_t(2),2048-result.size()));at=begin+2;continue;}
+        result+=DecodeWord(text.substr(begin,wordEnd-begin));at=wordEnd;
         auto next=at;while(next<text.size()&&(text[next]==L' '||text[next]==L'\t'||text[next]==L'\r'||text[next]==L'\n'))++next;
-        if(text.compare(next,2,L"=?")==0)at=next;
+        if(EncodedWordEnd(text,next)!=std::wstring::npos)at=next;
     }
     return Clean(std::move(result));
 }

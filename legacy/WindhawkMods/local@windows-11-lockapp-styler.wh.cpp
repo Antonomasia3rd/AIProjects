@@ -192,11 +192,16 @@ VisualTreeWatcher::VisualTreeWatcher(winrt::com_ptr<IUnknown> site) :
         nullptr, 0,
         [](LPVOID lpParam) -> DWORD {
             auto watcher = reinterpret_cast<VisualTreeWatcher*>(lpParam);
-            HRESULT hr = watcher->m_XamlDiagnostics.as<IVisualTreeService3>()->AdviseVisualTreeChange(watcher);
-            watcher->Release();
+            HRESULT hr = S_OK;
+            try {
+                hr = watcher->m_XamlDiagnostics.as<IVisualTreeService3>()->AdviseVisualTreeChange(watcher);
+            } catch (...) {
+                hr = winrt::to_hresult();
+            }
             if (FAILED(hr)) {
                 Wh_Log(L"Error %08X", hr);
             }
+            watcher->Release();
             return 0;
         },
         this, 0, nullptr);
@@ -239,10 +244,16 @@ void VisualTreeWatcher::JoinAdviseThread()
 void VisualTreeWatcher::UnadviseVisualTreeChange()
 {
     Wh_Log(L"UnadviseVisualTreeChange VisualTreeWatcher");
+    winrt::com_ptr<VisualTreeWatcher> self;
+    self.copy_from(this);
     JoinAdviseThread();
-    HRESULT hr = m_XamlDiagnostics.as<IVisualTreeService3>()->UnadviseVisualTreeChange(this);
-    if (FAILED(hr)) {
-        Wh_Log(L"UnadviseVisualTreeChange failed with error %08X", hr);
+    try {
+        HRESULT hr = m_XamlDiagnostics.as<IVisualTreeService3>()->UnadviseVisualTreeChange(this);
+        if (FAILED(hr)) {
+            Wh_Log(L"UnadviseVisualTreeChange failed with error %08X", hr);
+        }
+    } catch (...) {
+        Wh_Log(L"UnadviseVisualTreeChange threw %08X", winrt::to_hresult());
     }
 }
 
@@ -337,11 +348,13 @@ private:
 
 HRESULT WindhawkTAP::SetSite(IUnknown *pUnkSite) try
 {
-    // Only ever 1 VTW at once.
+    // Only ever 1 VTW at once. Hold a strong reference across
+    // UnadviseVisualTreeChange/JoinAdviseThread so the advise thread cannot
+    // destroy VisualTreeWatcher on itself.
     if (g_visualTreeWatcher)
     {
-        g_visualTreeWatcher->UnadviseVisualTreeChange();
-        g_visualTreeWatcher = nullptr;
+        winrt::com_ptr<VisualTreeWatcher> watcher = std::move(g_visualTreeWatcher);
+        watcher->UnadviseVisualTreeChange();
     }
 
     site.copy_from(pUnkSite);
@@ -2827,31 +2840,7 @@ bool ProcessSingleTargetStylesFromSettings(
 }
 
 void ProcessAllStylesFromSettings() {
-    PCWSTR themeName = Wh_GetStringSetting(L"theme");
-    const Theme* theme = nullptr;
-    Wh_FreeStringSetting(themeName);
-
-    StyleConstants styleConstants = LoadStyleConstants(
-        theme ? theme->styleConstants : std::vector<PCWSTR>{});
-
-    if (theme) {
-        for (const auto& themeTargetStyle : theme->targetStyles) {
-            try {
-                std::vector<std::wstring> styles;
-                styles.reserve(themeTargetStyle.styles.size());
-                for (const auto& s : themeTargetStyle.styles) {
-                    styles.push_back(ApplyStyleConstants(s, styleConstants));
-                }
-
-                AddElementCustomizationRules(themeTargetStyle.target,
-                                             std::move(styles));
-            } catch (winrt::hresult_error const& ex) {
-                Wh_Log(L"Error %08X", ex.code());
-            } catch (std::exception const& ex) {
-                Wh_Log(L"Error: %S", ex.what());
-            }
-        }
-    }
+    StyleConstants styleConstants = LoadStyleConstants({});
 
     for (int i = 0;; i++) {
         try {
@@ -3707,8 +3696,8 @@ void UninitializeForCurrentThread() {
 
 void UninitializeSettingsAndTap() {
     if (g_visualTreeWatcher) {
-        g_visualTreeWatcher->UnadviseVisualTreeChange();
-        g_visualTreeWatcher = nullptr;
+        winrt::com_ptr<VisualTreeWatcher> watcher = std::move(g_visualTreeWatcher);
+        watcher->UnadviseVisualTreeChange();
     }
 
     g_initialized = false;
@@ -4036,17 +4025,21 @@ BOOL Wh_ModInit() {
         void* pCreateWindowInBand =
             (void*)GetProcAddress(g_user32Module, "CreateWindowInBand");
         if (pCreateWindowInBand) {
-            Wh_SetFunctionHook(pCreateWindowInBand,
-                               (void*)CreateWindowInBand_Hook,
-                               (void**)&CreateWindowInBand_Original);
+            if (!Wh_SetFunctionHook(pCreateWindowInBand,
+                                    (void*)CreateWindowInBand_Hook,
+                                    (void**)&CreateWindowInBand_Original)) {
+                Wh_Log(L"Wh_SetFunctionHook(CreateWindowInBand) failed");
+            }
         }
 
         void* pCreateWindowInBandEx =
             (void*)GetProcAddress(g_user32Module, "CreateWindowInBandEx");
         if (pCreateWindowInBandEx) {
-            Wh_SetFunctionHook(pCreateWindowInBandEx,
-                               (void*)CreateWindowInBandEx_Hook,
-                               (void**)&CreateWindowInBandEx_Original);
+            if (!Wh_SetFunctionHook(pCreateWindowInBandEx,
+                                    (void*)CreateWindowInBandEx_Hook,
+                                    (void**)&CreateWindowInBandEx_Original)) {
+                Wh_Log(L"Wh_SetFunctionHook(CreateWindowInBandEx) failed");
+            }
         }
     }
 

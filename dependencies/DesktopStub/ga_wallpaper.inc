@@ -649,18 +649,21 @@ static aip::capture::Reply CaptureWindowToHandle(const aip::capture::HelperReque
     }
 
     bool ok = false;
+    DWORD saveError = ERROR_SUCCESS;
     if (haveSurface && !blank)
+    {
         ok = SaveHBitmapAsBmpHandle(bitmap, width, height, reinterpret_cast<HANDLE>(request.outputHandle));
+        if (!ok)
+            saveError = GetLastError();
+    }
     else
         reply.flags |= aip::capture::RejectedBlank;
 
-    if (oldObj && oldObj != HGDI_ERROR)
-        SelectObject(memDc, oldObj);
     DeleteObject(bitmap);
     DeleteDC(memDc);
     ReleaseDC(nullptr, screenDc);
     if (ok) reply.status = aip::capture::Status::Success;
-    else reply.error = GetLastError();
+    else reply.error = saveError;
     return reply;
 }
 
@@ -1225,11 +1228,13 @@ static FitMode ReadUncapturedWallpaperFit()
     wchar_t style[16] = {};
     wchar_t tile[8] = {};
 
-    DWORD sz = sizeof(style);
+    DWORD sz = sizeof(style) - sizeof(wchar_t);
     LSTATUS styleStatus = RegQueryValueExW(h, L"WallpaperStyle", nullptr, nullptr, (LPBYTE)style, &sz);
+    style[_countof(style) - 1] = L'\0';
 
-    sz = sizeof(tile);
+    sz = sizeof(tile) - sizeof(wchar_t);
     LSTATUS tileStatus = RegQueryValueExW(h, L"TileWallpaper", nullptr, nullptr, (LPBYTE)tile, &sz);
+    tile[_countof(tile) - 1] = L'\0';
 
     RegCloseKey(h);
     if (styleStatus != ERROR_SUCCESS || tileStatus != ERROR_SUCCESS)

@@ -1188,8 +1188,9 @@ static void DispatchTrayCommand(HWND h, UINT cmd)
         {
             std::wstring param = L"/select,\"" + logPath + L"\"";
             HINSTANCE result = ShellExecuteW(nullptr, L"open", L"explorer.exe", param.c_str(), nullptr, SW_SHOW);
-            if ((INT_PTR)result <= 32)
-                LogWin32Failure(L"ShellExecuteW(explorer.exe)", static_cast<DWORD>((INT_PTR)result));
+            INT_PTR code = reinterpret_cast<INT_PTR>(result);
+            if (code <= 32)
+                Log(L"[!] ShellExecuteW(explorer.exe) failed (SE_ERR code %lld).", static_cast<long long>(code));
         }
     }
     break;

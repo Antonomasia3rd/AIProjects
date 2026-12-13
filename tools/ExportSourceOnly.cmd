@@ -24,6 +24,6 @@ if errorlevel 1 (
 
 git archive --format=zip --output "%OUT%" HEAD
 set "STATUS=%ERRORLEVEL%"
-if "%STATUS%"=="0" echo Wrote source-only archive: %OUT%
+if "%STATUS%"=="0" echo Wrote source-only archive: "%OUT%"
 popd
 exit /b %STATUS%

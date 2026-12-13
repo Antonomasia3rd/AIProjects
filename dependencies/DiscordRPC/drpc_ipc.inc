@@ -178,6 +178,11 @@ private:
             DWORD remaining = now >= deadline
                 ? 0
                 : static_cast<DWORD>(deadline - now);
+            if (remaining == 0)
+            {
+                SetLastError(ERROR_SEM_TIMEOUT);
+                return false;
+            }
             DWORD slice = std::min<DWORD>(remaining, 50);
             if (WaitNamedPipeW(pipeName.c_str(), slice))
             {

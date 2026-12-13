@@ -260,12 +260,15 @@ static class RepoTools
                 arg.Equals("-" + name.TrimStart('-'), StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("/" + name.TrimStart('-'), StringComparison.OrdinalIgnoreCase))
             {
-                return i + 1 < args.Length ? args[i + 1] : fallback;
+                return i + 1 < args.Length && !String.IsNullOrWhiteSpace(args[i + 1]) ? args[i + 1] : fallback;
             }
 
             string prefix = name + "=";
             if (arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                return arg.Substring(prefix.Length);
+            {
+                string value = arg.Substring(prefix.Length);
+                return String.IsNullOrWhiteSpace(value) ? fallback : value;
+            }
         }
         return fallback;
     }
@@ -506,11 +509,8 @@ static class RepoTools
     {
         string path = dependencyPath.Replace('\\', '/');
         const string prefix = "dependencies/DiscordRPC/";
-        if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
-        return new[] { "service.h", "service.cpp", "service_cancel.h", "profile_edit.h", "profile_edit.cpp", "drpc_environment.inc", "drpc_types.inc", "drpc_core.inc",
-            "drpc_config_defaults.inc", "drpc_presence.inc", "drpc_ipc.inc", "drpc_gateway.inc",
-            "account_reader.h", "account_reader.inc", "account_reader_protocol.inc", "gateway_identify.h", "gateway_login_pacer.h", "presence_defaults.h" }
-            .Contains(path.Substring(prefix.Length), StringComparer.OrdinalIgnoreCase);
+        return path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+            path.Length > prefix.Length;
     }
 
     static bool IsSharedDiscordHostDeclaration(string project, string dependencyPath)
@@ -524,8 +524,7 @@ static class RepoTools
         string path = dependencyPath.Replace('\\', '/');
         const string prefix = "dependencies/asusblink/";
         return path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
-            new[] { "pattern.h", "service.h", "service.cpp", "protocol.h", "native_backend.cpp" }
-                .Contains(path.Substring(prefix.Length), StringComparer.OrdinalIgnoreCase);
+            path.Length > prefix.Length;
     }
 
     static bool IsSharedAsusHostDeclaration(string project, string dependencyPath)
@@ -953,7 +952,14 @@ static class RepoTools
 
     static Regex LiteralPattern(params string[] tokens)
     {
-        return new Regex(String.Join("|", tokens.Select(Regex.Escape)), RegexOptions.IgnoreCase);
+        var patterns = tokens.Select(token =>
+        {
+            string escaped = Regex.Escape(token);
+            string prefix = token.Length > 0 && (Char.IsLetterOrDigit(token[0]) || token[0] == '_') ? @"\b" : "";
+            string suffix = token.Length > 0 && (Char.IsLetterOrDigit(token[token.Length - 1]) || token[token.Length - 1] == '_') ? @"\b" : "";
+            return prefix + escaped + suffix;
+        });
+        return new Regex(String.Join("|", patterns), RegexOptions.IgnoreCase);
     }
 
     static string JoinLiteral(params string[] parts)
@@ -1134,10 +1140,7 @@ static class RepoTools
 
             if (!forceAll)
             {
-                sharedChange = changed.Any(p => p.StartsWith(".github/", StringComparison.OrdinalIgnoreCase) ||
-                    p.StartsWith("dependencies/", StringComparison.OrdinalIgnoreCase) ||
-                    p.StartsWith("tools/", StringComparison.OrdinalIgnoreCase) ||
-                    p == ".gitattributes");
+                sharedChange = changed.Any(p => IsSharedWorkflowOrDependencyChange(root, projects, p));
                 if (sharedChange)
                 {
                     Console.WriteLine("Shared workflow/repository files changed; using a full build.");
@@ -1152,7 +1155,8 @@ static class RepoTools
             else
             {
                 selected = projects.Where(p =>
-                    changed.Any(c => IsBuildTriggeringProjectFile(p, c))).ToList();
+                    changed.Any(c => IsBuildTriggeringProjectFile(p, c)) ||
+                    ProjectUsesAnyChangedDependency(root, p, changed)).ToList();
 
                 if (selected.Count == 0 && releaseSelected.Count == 0)
                 {
@@ -1237,6 +1241,28 @@ static class RepoTools
         return 0;
     }
 
+    static bool IsSharedWorkflowOrDependencyChange(string root, List<Project> projects, string changedPath)
+    {
+        if (String.IsNullOrWhiteSpace(changedPath))
+            return false;
+        string normalized = changedPath.Replace('\\', '/');
+        if (normalized.StartsWith(".github/", StringComparison.OrdinalIgnoreCase) ||
+            normalized.StartsWith("tools/", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Equals(".gitattributes", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!normalized.StartsWith("dependencies/", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (normalized.EndsWith(".md", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (ProductOwnedDependencyOwner(normalized) != null)
+            return false;
+        string rel = normalized.Substring("dependencies/".Length);
+        if (rel.IndexOf('/') >= 0)
+            return false;
+        var consumers = ProjectsUsingChangedDependencies(root, projects, new List<string> { normalized });
+        return consumers.Count != 1;
+    }
+
     static bool IsBuildTriggeringProjectFile(Project p, string changedPath)
     {
         if (String.IsNullOrWhiteSpace(changedPath))
@@ -1280,7 +1306,14 @@ static class RepoTools
                 continue;
             }
 
-            string files = RunCapture("git", "diff --name-only " + QuoteArg(latestTag) + " " + QuoteArg(head), root, 120000).Output;
+            ProcessResult diffResult = RunCapture("git", "diff --name-only " + QuoteArg(latestTag) + " " + QuoteArg(head), root, 120000);
+            if (diffResult.ExitCode != 0)
+            {
+                throw new InvalidOperationException(
+                    "git diff --name-only " + latestTag + " " + head + " failed for " + p.key + ": " +
+                    (String.IsNullOrWhiteSpace(diffResult.Error) ? diffResult.Output : diffResult.Error).Trim());
+            }
+            string files = diffResult.Output;
             var changedSinceLatestRelease = files.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).ToList();
             bool touchedSinceLatestRelease = changedSinceLatestRelease
                 .Any(c => IsBuildTriggeringProjectFile(p, c));
@@ -1407,7 +1440,7 @@ static class RepoTools
             foreach (string file in Directory.EnumerateFiles(dependencyRoot, "*", SearchOption.AllDirectories))
             {
                 string ext = Path.GetExtension(file);
-                if (!new[] { ".h", ".hpp", ".inc", ".cs" }.Contains(ext, StringComparer.OrdinalIgnoreCase))
+                if (!new[] { ".h", ".hpp", ".inc", ".cs", ".cpp", ".c" }.Contains(ext, StringComparer.OrdinalIgnoreCase))
                     continue;
 
                 string fileRel = RelativeUnder(dependencyRoot, file).Replace('\\', '/');
@@ -1477,10 +1510,24 @@ static class RepoTools
         }
     }
 
+    static bool IsBuiltOutputPath(string relPath)
+    {
+        if (String.IsNullOrWhiteSpace(relPath))
+            return false;
+        string normalized = relPath.Replace('\\', '/');
+        return normalized.StartsWith("build/", StringComparison.OrdinalIgnoreCase) ||
+            normalized.IndexOf("/build/", StringComparison.OrdinalIgnoreCase) >= 0;
+    }
+
     static int ChecksumSummary(string[] args)
     {
         string root = RepositoryRoot(args);
         var projects = LoadProjectMap(root);
+        string projectList = Option(args, "--project-list", Environment.GetEnvironmentVariable("PROJECT_LIST") ?? "");
+        var targetProjects = (!String.IsNullOrWhiteSpace(projectList) &&
+            !projectList.Trim().Equals("All", StringComparison.OrdinalIgnoreCase))
+            ? ResolveReleaseProjects(projects, projectList)
+            : projects;
         var lines = new List<string>
         {
             "## Windows build outputs",
@@ -1491,17 +1538,23 @@ static class RepoTools
             "| --- | --- | --- |"
         };
         int count = 0;
-        foreach (var p in projects)
+        int builtCount = 0;
+        foreach (var p in targetProjects)
         {
-            foreach (string path in ExpandProjectArtifactPaths(root, p))
+            var existingFiles = ExpandProjectArtifactPaths(root, p)
+                .Where(path => File.Exists(path) && !path.EndsWith(".sha256", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            int projectBuiltCount = existingFiles.Count(path => IsBuiltOutputPath(Rel(root, path)));
+            if (projectBuiltCount == 0)
+                continue;
+            builtCount += projectBuiltCount;
+            foreach (string path in existingFiles)
             {
-                if (!File.Exists(path) || path.EndsWith(".sha256", StringComparison.OrdinalIgnoreCase))
-                    continue;
                 lines.Add("| " + p.label + " | `" + Rel(root, path).Replace('\\', '/') + "` | `" + Sha256File(path).ToLowerInvariant() + "` |");
                 ++count;
             }
         }
-        if (count == 0)
+        if (builtCount == 0)
             throw new InvalidOperationException("No build outputs were found.");
         AppendSummary(lines);
         Console.WriteLine("Checksum summary wrote " + count + " entr" + (count == 1 ? "y." : "ies."));
@@ -1988,9 +2041,7 @@ static class RepoTools
 
     static string EmbeddedBinaryReleaseTag(Project project, List<string> files)
     {
-        if (project == null ||
-            !(project.key == "DesktopStub" ||
-              project.key == "DiscordRPC"))
+        if (project == null || project.key != "DesktopStub")
             return null;
 
         string expectedName = Path.GetFileName(project.artifactPath);
@@ -2598,69 +2649,6 @@ static class RepoTools
         }
     }
 
-    static void VerifyDiscordRpcNoTrayControl(string exe, string tempRoot)
-    {
-        string ini = Path.Combine(tempRoot, "NoTrayResident.ini");
-        string log = Path.Combine(tempRoot, "NoTrayResident.log");
-        string config =
-            "[general]\r\n" +
-            "\"client_id\" = \"123456789012345678\"\r\n" +
-            "\"update_interval\" = \"60\"\r\n" +
-            "\"transport_mode\" = \"ipc\"\r\n" +
-            "[app]\r\n" +
-            "\"show_tray\" = \"false\"\r\n" +
-            "\"single_instance\" = \"true\"\r\n" +
-            "\"show_console\" = \"false\"\r\n" +
-            "\"notifications_enabled\" = \"false\"\r\n" +
-            "\"logging_enabled\" = \"true\"\r\n" +
-            "\"file_logging_enabled\" = \"true\"\r\n" +
-            "\"log_path\" = \"" + log.Replace("\\", "\\\\") + "\"\r\n" +
-            "[ipc]\r\n" +
-            "\"connect_timeout_ms\" = \"50\"\r\n" +
-            "\"response_timeout_ms\" = \"250\"\r\n";
-        File.WriteAllText(ini, config, new UTF8Encoding(true));
-
-        var psi = new ProcessStartInfo(exe, JoinArgs(new[] { "--ini", ini, "--no-tray" }))
-        {
-            WorkingDirectory = Path.GetDirectoryName(exe),
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-
-        using (var resident = new Process { StartInfo = psi })
-        {
-            if (!resident.Start())
-                throw new InvalidOperationException("Failed to start DiscordRPC no-tray resident.");
-
-            try
-            {
-                WaitForFileText(log, "Resident control window ready.", 10000, "DiscordRPC no-tray resident startup");
-                SmokeProcess(
-                    exe,
-                    new[] { "--ini", ini, "--set", "app.verbose_logging=true" },
-                    new[] { 0 },
-                    10,
-                    "DiscordRPC no-tray reload");
-                WaitForFileText(log, "Configuration reloaded.", 30000, "DiscordRPC no-tray reload delivery");
-
-                SmokeProcess(exe, new[] { "--ini", ini, "--exit" }, new[] { 0 }, 10, "DiscordRPC no-tray exit");
-                if (!resident.WaitForExit(10000))
-                    throw new TimeoutException("DiscordRPC no-tray resident did not stop after --exit.");
-
-                SmokeProcess(exe, new[] { "--ini", ini, "--exit" }, new[] { 2 }, 10, "DiscordRPC missing resident exit");
-                Console.WriteLine("ok - DiscordRPC no-tray resident control");
-            }
-            finally
-            {
-                if (!resident.HasExited)
-                {
-                    try { resident.Kill(); } catch { }
-                    try { resident.WaitForExit(5000); } catch { }
-                }
-            }
-        }
-    }
-
     static void WaitForFileText(string file, string needle, int timeoutMs, string name)
     {
         Stopwatch timer = Stopwatch.StartNew();
@@ -2931,6 +2919,7 @@ static class RepoTools
             "| --- | --- | --- |"
         };
 
+        var allReleases = ListGitHubReleases(repository, root);
         foreach (var entry in entries)
         {
             Project p = entry.Item1;
@@ -2941,7 +2930,7 @@ static class RepoTools
             var matchingTags = matching.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
                 .Where(t => IsReleaseFamilyTag(releaseBase, t))
                 .ToList();
-            var releases = ListGitHubReleases(repository, root)
+            var releases = allReleases
                 .Where(r => IsReleaseFamilyTag(releaseBase, r.tagName))
                 .ToList();
             GitHubReleaseInfo replaceableRelease = FindReplaceableLatestRelease(
@@ -3013,12 +3002,32 @@ static class RepoTools
                 if (releaseAssets.Count == 0)
                     throw new InvalidOperationException("No release assets were prepared for " + p.label + ".");
 
+                var logPaths = new List<string>();
+                var seenLogPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (!String.IsNullOrWhiteSpace(p.folder) && seenLogPaths.Add(p.folder.Replace('\\', '/')))
+                    logPaths.Add(p.folder.Replace('\\', '/'));
+                foreach (string dep in p.dependencyPaths ?? new string[0])
+                {
+                    if (String.IsNullOrWhiteSpace(dep))
+                        continue;
+                    string normDep = dep.Replace('\\', '/').TrimEnd('/');
+                    if (seenLogPaths.Add(normDep))
+                        logPaths.Add(normDep);
+                }
                 string gitLogFormat = QuoteArg("--format=%h %s");
-                string logArgs = previousTag != null
+                string baseLogArgs = previousTag != null
                     ? "log " + gitLogFormat + " " + QuoteArg(previousTag + ".." + fullSha)
                     : "log " + gitLogFormat + " -n 10 " + QuoteArg(fullSha);
-                string commitText = RunCaptureRequired("git", logArgs, root);
+                string filteredLogArgs = logPaths.Count > 0
+                    ? baseLogArgs + " -- " + JoinArgs(logPaths.ToArray())
+                    : baseLogArgs;
+                string commitText = RunCaptureRequired("git", filteredLogArgs, root);
                 var commitSubjects = commitText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).ToList();
+                if (commitSubjects.Count == 0 && logPaths.Count > 0)
+                {
+                    commitText = RunCaptureRequired("git", baseLogArgs, root);
+                    commitSubjects = commitText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).ToList();
+                }
                 if (commitSubjects.Count == 0)
                     commitSubjects.Add(fullSha);
 
@@ -3097,7 +3106,7 @@ static class RepoTools
                     {
                         try
                         {
-                            RunRequired("gh", "release create " + QuoteArg(tag) + " --repo " + QuoteArg(repository) + " --draft --target " + QuoteArg(fullSha) + " --title " + QuoteArg(tag) + " --notes-file " + QuoteArg(notesPath), root);
+                            RunRequiredWithRetry("gh", "release create " + QuoteArg(tag) + " --repo " + QuoteArg(repository) + " --draft --target " + QuoteArg(fullSha) + " --title " + QuoteArg(tag) + " --notes-file " + QuoteArg(notesPath), root, 120000, 3);
                             createdDraft = true;
                         }
                         catch
@@ -3311,6 +3320,7 @@ static class RepoTools
                 return Tuple.Create(expandedRoot, files, "zip artifact: " + p.artifactName + ".zip");
         }
 
+        var expectedSpecs = ProjectArtifactPathSpecs(p).Where(s => !String.IsNullOrWhiteSpace(s)).ToList();
         string expectedLeaf = Path.GetFileName(p.artifactPath ?? "");
         if (!String.IsNullOrWhiteSpace(expectedLeaf))
         {
@@ -3318,10 +3328,17 @@ static class RepoTools
             var matching = allFiles.Where(f => Path.GetFileName(f).Equals(expectedLeaf, StringComparison.OrdinalIgnoreCase)).ToList();
             if (matching.Count > 0)
             {
-                bool hasRootFiles = Directory.EnumerateFiles(artifactsRoot).Any();
+                var rootFiles = Directory.EnumerateFiles(artifactsRoot).ToList();
+                bool hasRootFiles = rootFiles.Count > 0;
                 bool hasChildDirs = Directory.EnumerateDirectories(artifactsRoot).Any();
                 if (hasRootFiles && !hasChildDirs)
-                    return Tuple.Create(artifactsRoot, Directory.EnumerateFiles(artifactsRoot).ToList(), "direct artifact payload at download root");
+                {
+                    if (expectedSpecs.Count > 1 && rootFiles.Count < expectedSpecs.Count)
+                        return null;
+                    return Tuple.Create(artifactsRoot, rootFiles, "direct artifact payload at download root");
+                }
+                if (expectedSpecs.Count > 1)
+                    return null;
                 return Tuple.Create(artifactsRoot, matching, "matched project artifact files in unexpected layout");
             }
         }

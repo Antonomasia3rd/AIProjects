@@ -748,11 +748,14 @@ namespace AIProjects.Dependencies
 
         static Mutex CreateMutationMutex(ManagedIniFileSpec spec)
         {
-            return new Mutex(
+            bool createdNew;
+            return ManagedNamedObjects.CreateMutex(
                 false,
                 ManagedNamedObjects.MachineScopedName(
                     "ConfigIni",
-                    NormalizePath(spec.FilePath)));
+                    NormalizePath(spec.FilePath)),
+                true,
+                out createdNew);
         }
 
         static bool WaitForMutex(Mutex mutex, int waitMilliseconds)
@@ -970,7 +973,7 @@ namespace AIProjects.Dependencies
             if (value.Length == 0) return value;
             char quote = value[0];
             if (quote != '"' && quote != '\'')
-                return UnquoteIniString(StripInlineComment(text, false));
+                return UnquoteIniString(StripInlineComment(text, true));
             var result = new StringBuilder(value.Length);
             for (int i = 1; i < value.Length; ++i)
             {

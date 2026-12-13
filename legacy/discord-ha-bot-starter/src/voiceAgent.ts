@@ -194,10 +194,18 @@ export class VoiceHaAgent {
       log.warn({ err: error, node: config.NODE_ID }, "Voice-only Discord client error");
     });
 
+    const deadline = monotonicClock.now() + config.VOICE_READY_TIMEOUT_MS;
     try {
-      await bounded(client.login(config.DISCORD_TOKEN), config.VOICE_READY_TIMEOUT_MS, monotonicClock, signal);
-      const deadline = monotonicClock.now() + config.VOICE_READY_TIMEOUT_MS;
-      while (!client.isReady() && monotonicClock.now() < deadline && !signal.aborted && !this.stopping) await sleep(100);
+      const loginBudget = deadline - monotonicClock.now();
+      if (loginBudget <= 0) {
+        throw new Error("Voice-only Discord gateway did not become ready before its deadline.");
+      }
+      await bounded(client.login(config.DISCORD_TOKEN), loginBudget, monotonicClock, signal);
+      while (!client.isReady() && monotonicClock.now() < deadline && !signal.aborted && !this.stopping) {
+        const remaining = deadline - monotonicClock.now();
+        if (remaining <= 0) break;
+        await bounded(sleep(Math.min(100, remaining)), remaining, monotonicClock, signal).catch(() => undefined);
+      }
       if (!client.isReady() || signal.aborted || this.stopping || this.client !== client)
         throw new Error("Voice-only Discord gateway did not become ready before its deadline.");
       return client;
@@ -317,8 +325,9 @@ export class VoiceHaAgent {
 
     if (existing) existing.destroy();
 
+    let connection: ReturnType<typeof joinVoiceChannel> | null = null;
     try {
-      const connection = joinVoiceChannel({
+      connection = joinVoiceChannel({
         channelId: channel.id,
         guildId: guild.id,
         adapterCreator: guild.voiceAdapterCreator,
@@ -332,7 +341,12 @@ export class VoiceHaAgent {
         VoiceConnectionStatus.Ready,
         config.VOICE_READY_TIMEOUT_MS
       );
-      if (!this.currentOwner(signal)) { connection.destroy(); return false; }
+      if (signal.aborted || !this.currentOwner(signal)) {
+        if (connection.state.status !== VoiceConnectionStatus.Destroyed) {
+          connection.destroy();
+        }
+        return false;
+      }
 
       log.info(
         {
@@ -375,8 +389,14 @@ export class VoiceHaAgent {
 
       return this.currentOwner(signal);
     } catch (error) {
-      // A stale continuation must not destroy a replacement owner's join.
-      if (this.ownershipSignal === signal) getVoiceConnection(guild.id)?.destroy();
+      // Destroy the orphaned connection created by this call (even if signal
+      // aborted and cleared ownershipSignal) without touching a replacement
+      // owner's distinct VoiceConnection.
+      if (connection && connection.state.status !== VoiceConnectionStatus.Destroyed) {
+        connection.destroy();
+      } else if (this.ownershipSignal === signal) {
+        getVoiceConnection(guild.id)?.destroy();
+      }
       log.warn(
         {
           err: error,
@@ -437,15 +457,15 @@ export class VoiceHaAgent {
       }, {
         enabled: true, renewMs: config.VOICE_RENEW_MS, failSafeMs: config.VOICE_FAILSAFE_MS,
         standbyMs: config.VOICE_STANDBY_POLL_MS, operationMs: 4000,
-        prepareMs: config.VOICE_READY_TIMEOUT_MS * 2 + 5000,
+        prepareMs: config.VOICE_READY_TIMEOUT_MS + 5000,
         beforeAcquire: async signal => {
           const targets = await configuredTargets();
           if (signal.aborted || this.stopping) return false;
           this.targets = targets;
           if (!targets.length) { await this.stopVoiceWorkload(); await this.stopClient(); return false; }
-          // Keep the minimal standby gateway warm before acquiring a voice
-          // lease. This login has its own bounded, cancellable preparation.
-          await this.ensureClient(signal);
+          // Acquire the lease before connecting the voice Gateway so standby
+          // nodes do not hold idle Discord Gateway connections.
+          await this.stopClient();
           return !signal.aborted && !this.stopping;
         }
       }, monotonicClock, (message, error) => log.warn({ node: config.NODE_ID, err: error }, `Voice HA: ${message}`));
@@ -453,12 +473,14 @@ export class VoiceHaAgent {
         this.owner = true; this.epoch = this.elector!.getEpoch(); this.ownershipSignal = signal;
         signal.addEventListener("abort", () => {
           this.clearOwnership();
-          void this.stopVoiceWorkload().catch(error => log.warn({ err: error }, "Voice expiry cleanup failed"));
+          void this.stopVoiceWorkload()
+            .then(() => this.stopClient())
+            .catch(error => log.warn({ err: error }, "Voice expiry cleanup failed"));
         }, { once: true });
         if (await this.syncTargets(this.targets, signal) === 0)
           throw new Error("No configured voice connection became ready before its ownership deadline.");
       }, async () => {
-        this.clearOwnership(); await this.stopVoiceWorkload();
+        this.clearOwnership(); await this.stopVoiceWorkload(); await this.stopClient();
       }, async signal => {
         const targets = await configuredTargets();
         if (!this.currentOwner(signal)) throw new Error("Voice ownership expired during target refresh.");

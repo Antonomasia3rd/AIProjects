@@ -7,7 +7,7 @@ set "VCVARS="
 if not defined DESKTOPSTUB_PRODUCT_NAME set "DESKTOPSTUB_PRODUCT_NAME=DesktopStub"
 if not defined DESKTOPSTUB_HOST_EXE_NAME set "DESKTOPSTUB_HOST_EXE_NAME=%DESKTOPSTUB_PRODUCT_NAME%.exe"
 if not defined DESKTOPSTUB_BROKER_EXE_NAME set "DESKTOPSTUB_BROKER_EXE_NAME=%DESKTOPSTUB_PRODUCT_NAME%LiveTileBroker.exe"
-if not defined DESKTOPSTUB_LAUNCHER_EXE_NAME set "DESKTOPSTUB_LAUNCHER_EXE_NAME=DesktopStubTileLauncher.exe"
+if not defined DESKTOPSTUB_LAUNCHER_EXE_NAME set "DESKTOPSTUB_LAUNCHER_EXE_NAME=%DESKTOPSTUB_PRODUCT_NAME%TileLauncher.exe"
 if not defined DESKTOPSTUB_ENABLE_HARDWARE_SOURCES set "DESKTOPSTUB_ENABLE_HARDWARE_SOURCES=1"
 if not defined DESKTOPSTUB_OPTIMIZE set "DESKTOPSTUB_OPTIMIZE=1"
 if not defined DESKTOPSTUB_RELEASE_TAG_PREFIX set "DESKTOPSTUB_RELEASE_TAG_PRODUCT=!DESKTOPSTUB_PRODUCT_NAME: =!"
@@ -261,7 +261,7 @@ exit /b !STATUS!
 :ValidateBuildValue
 setlocal DisableDelayedExpansion
 set "BUILD_VALUE_NAME=%~1"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$n=$env:BUILD_VALUE_NAME; $v=[Environment]::GetEnvironmentVariable($n, 'Process'); if ([string]::IsNullOrEmpty($v)) { Write-Host ('ERROR: {0} cannot be empty.' -f $n); [Environment]::Exit(1) }; $bad=$false; foreach ($c in @(0,10,13,33,34,37,38,40,41,60,62,94,124)) { if ($v.Contains([char]$c)) { $bad=$true } }; if ($bad) { Write-Host ('ERROR: {0} contains command-shell metacharacters, control characters, or quotes that are not supported: {1}' -f $n, $v); [Environment]::Exit(1) }; if ($n -eq 'DESKTOPSTUB_HOST_EXE_NAME' -or $n -eq 'DESKTOPSTUB_BROKER_EXE_NAME' -or $n -eq 'DESKTOPSTUB_LAUNCHER_EXE_NAME') { foreach ($c in @(42,47,58,63,92)) { if ($v.Contains([char]$c)) { Write-Host ('ERROR: {0} must be a valid file name, not a path or wildcard: {1}' -f $n, $v); [Environment]::Exit(1) } }; if ($v.EndsWith(' ') -or $v.EndsWith('.') -or $v -eq '.' -or $v -eq '..') { Write-Host ('ERROR: {0} must not end in a space/dot or use a relative-directory name: {1}' -f $n, $v); [Environment]::Exit(1) } }; if ($n -eq 'DESKTOPSTUB_RELEASE_TAG_PREFIX') { foreach ($c in @(9,10,13,32,42,63,91,92,126)) { if ($v.Contains([char]$c)) { Write-Host ('ERROR: {0} contains whitespace or characters that are invalid in a Git tag prefix: {1}' -f $n, $v); [Environment]::Exit(1) } }; if ($v.Contains('..') -or $v.Contains('@{') -or $v.EndsWith('.') -or $v.EndsWith('/')) { Write-Host ('ERROR: {0} is not a valid Git tag prefix: {1}' -f $n, $v); [Environment]::Exit(1) } }; [Environment]::Exit(0)"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$n=$env:BUILD_VALUE_NAME; $v=[Environment]::GetEnvironmentVariable($n, 'Process'); if ([string]::IsNullOrEmpty($v)) { Write-Host ('ERROR: {0} cannot be empty.' -f $n); [Environment]::Exit(1) }; $bad=$false; foreach ($c in @(0,10,13,33,34,37,38,40,41,60,62,94,124)) { if ($v.Contains([char]$c)) { $bad=$true } }; if ($bad) { Write-Host ('ERROR: {0} contains command-shell metacharacters, control characters, or quotes that are not supported: {1}' -f $n, $v); [Environment]::Exit(1) }; if ($n -eq 'DESKTOPSTUB_HOST_EXE_NAME' -or $n -eq 'DESKTOPSTUB_BROKER_EXE_NAME' -or $n -eq 'DESKTOPSTUB_LAUNCHER_EXE_NAME') { foreach ($c in @(42,47,58,63,92)) { if ($v.Contains([char]$c)) { Write-Host ('ERROR: {0} must be a valid file name, not a path or wildcard: {1}' -f $n, $v); [Environment]::Exit(1) } }; if ($v.EndsWith(' ') -or $v.EndsWith('.') -or $v -eq '.' -or $v -eq '..') { Write-Host ('ERROR: {0} must not end in a space/dot or use a relative-directory name: {1}' -f $n, $v); [Environment]::Exit(1) } }; if ($n -eq 'DESKTOPSTUB_PRODUCT_NAME' -or $n -eq 'DESKTOPSTUB_RELEASE_TAG') { if ($v.Contains([char]92)) { Write-Host ('ERROR: {0} must not contain backslashes: {1}' -f $n, $v); [Environment]::Exit(1) } }; if ($n -eq 'DESKTOPSTUB_RELEASE_TAG_PREFIX') { foreach ($c in @(9,10,13,32,42,63,91,92,126)) { if ($v.Contains([char]$c)) { Write-Host ('ERROR: {0} contains whitespace or characters that are invalid in a Git tag prefix: {1}' -f $n, $v); [Environment]::Exit(1) } }; if ($v.Contains('..') -or $v.Contains('@{') -or $v.EndsWith('.') -or $v.EndsWith('/')) { Write-Host ('ERROR: {0} is not a valid Git tag prefix: {1}' -f $n, $v); [Environment]::Exit(1) } }; [Environment]::Exit(0)"
 set "STATUS=%ERRORLEVEL%"
 endlocal & exit /b %STATUS%
 
@@ -315,7 +315,19 @@ if defined DESKTOPSTUB_VERSION (
         echo ERROR: DesktopStub major version must be at least 1 instead of "!DESKTOPSTUB_VERSION!".
         exit /b 1
     )
-    if not defined DESKTOPSTUB_RELEASE_TAG set "DESKTOPSTUB_RELEASE_TAG=!DESKTOPSTUB_RELEASE_TAG_PREFIX!!DESKTOPSTUB_VERSION_MAJOR!"
+    if not defined DESKTOPSTUB_RELEASE_TAG (
+        set "DESKTOPSTUB_RELEASE_TAG=!DESKTOPSTUB_RELEASE_TAG_PREFIX!!DESKTOPSTUB_VERSION_MAJOR!"
+    ) else (
+        call :DesktopStubReleaseTagMajor "!DESKTOPSTUB_RELEASE_TAG!"
+        if not "!DESKTOPSTUB_TAG_NUMBER_VALID!"=="1" (
+            echo ERROR: DESKTOPSTUB_RELEASE_TAG must look like %DESKTOPSTUB_RELEASE_TAG_PREFIX%N or %DESKTOPSTUB_RELEASE_TAG_PREFIX%N-suffix: "!DESKTOPSTUB_RELEASE_TAG!"
+            exit /b 1
+        )
+        if not "!DESKTOPSTUB_TAG_NUMBER!"=="!DESKTOPSTUB_VERSION_MAJOR!" (
+            echo ERROR: DESKTOPSTUB_RELEASE_TAG major version ^(!DESKTOPSTUB_TAG_NUMBER!^) does not match DESKTOPSTUB_VERSION ^(!DESKTOPSTUB_VERSION!^).
+            exit /b 1
+        )
+    )
     exit /b 0
 )
 
@@ -400,6 +412,30 @@ set "DESKTOPSTUB_TAG_NUMBER_VALID=1"
 set "DESKTOPSTUB_TAG_NUMBER=!PARSED_TAG_NUMBER!"
 exit /b 0
 
+:DesktopStubReleaseTagMajor
+set "DESKTOPSTUB_TAG_NUMBER_VALID=0"
+set "DESKTOPSTUB_TAG_NUMBER=0"
+set "TAG_VALUE=%~1"
+if /i not "!TAG_VALUE:~0,%DESKTOPSTUB_RELEASE_TAG_PREFIX_LEN%!"=="%DESKTOPSTUB_RELEASE_TAG_PREFIX%" exit /b 0
+set "TAG_REST=!TAG_VALUE:~%DESKTOPSTUB_RELEASE_TAG_PREFIX_LEN%!"
+if "!TAG_REST!"=="" exit /b 0
+if "!TAG_REST:~0,1!"=="-" exit /b 0
+set "TAG_NUMBER="
+for /f "tokens=1 delims=-" %%M in ("!TAG_REST!") do set "TAG_NUMBER=%%M"
+if "!TAG_NUMBER!"=="" exit /b 0
+echo(!TAG_NUMBER!| findstr /r "^[0-9][0-9]*$" >nul
+if errorlevel 1 exit /b 0
+set "PARSED_TAG_NUMBER_TEXT="
+for /f "tokens=* delims=0" %%Z in ("!TAG_NUMBER!") do set "PARSED_TAG_NUMBER_TEXT=%%Z"
+if not defined PARSED_TAG_NUMBER_TEXT set "PARSED_TAG_NUMBER_TEXT=0"
+set /a PARSED_TAG_NUMBER=!PARSED_TAG_NUMBER_TEXT! 2>nul
+if errorlevel 1 exit /b 0
+if !PARSED_TAG_NUMBER! LSS 1 exit /b 0
+if !PARSED_TAG_NUMBER! GTR 65535 exit /b 0
+set "DESKTOPSTUB_TAG_NUMBER_VALID=1"
+set "DESKTOPSTUB_TAG_NUMBER=!PARSED_TAG_NUMBER!"
+exit /b 0
+
 :StringLength
 setlocal EnableDelayedExpansion
 set "STRING_LENGTH_VALUE=%~1"
@@ -415,6 +451,15 @@ exit /b 0
 
 :ParseDesktopStubVersion
 set "RAW_DESKTOPSTUB_VERSION=%~1"
+set "VERSION_PART_1="
+set "VERSION_PART_2="
+set "VERSION_PART_3="
+set "VERSION_PART_4="
+set "VERSION_PART_EXTRA="
+if not defined RAW_DESKTOPSTUB_VERSION goto InvalidDesktopStubVersion
+if "!RAW_DESKTOPSTUB_VERSION:~0,1!"=="." goto InvalidDesktopStubVersion
+if "!RAW_DESKTOPSTUB_VERSION:~-1!"=="." goto InvalidDesktopStubVersion
+if not "!RAW_DESKTOPSTUB_VERSION:..=!"=="!RAW_DESKTOPSTUB_VERSION!" goto InvalidDesktopStubVersion
 for /f "tokens=1-5 delims=." %%A in ("%RAW_DESKTOPSTUB_VERSION%") do (
     set "VERSION_PART_1=%%A"
     set "VERSION_PART_2=%%B"

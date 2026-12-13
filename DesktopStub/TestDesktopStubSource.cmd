@@ -60,7 +60,7 @@ if errorlevel 1 (
     exit /b %errorlevel%
 )
 
-cl /nologo /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE tools\DesktopStubSourceCheck.cpp /Fe:build\DesktopStubSourceCheck.exe /Fo:build\obj\DesktopStubSourceCheck.obj
+cl /nologo /utf-8 /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE tools\DesktopStubSourceCheck.cpp /Fe:build\DesktopStubSourceCheck.exe /Fo:build\obj\DesktopStubSourceCheck.obj
 set "STATUS=%ERRORLEVEL%"
 if not "%STATUS%"=="0" (
     popd
@@ -74,7 +74,7 @@ if not "%STATUS%"=="0" (
     exit /b %STATUS%
 )
 
-cl /nologo /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE tools\TileTextLayoutTests.cpp /Fe:build\TileTextLayoutTests.exe /Fo:build\obj\TileTextLayoutTests.obj
+cl /nologo /utf-8 /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE tools\TileTextLayoutTests.cpp /Fe:build\TileTextLayoutTests.exe /Fo:build\obj\TileTextLayoutTests.obj
 set "STATUS=%ERRORLEVEL%"
 if not "%STATUS%"=="0" (
     popd
@@ -88,7 +88,7 @@ if not "%STATUS%"=="0" (
     exit /b %STATUS%
 )
 
-cl /nologo /std:c++17 /EHsc /W4 tools\TileTextTemplateTests.cpp /Fe:build\TileTextTemplateTests.exe /Fo:build\obj\TileTextTemplateTests.obj
+cl /nologo /utf-8 /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE tools\TileTextTemplateTests.cpp /Fe:build\TileTextTemplateTests.exe /Fo:build\obj\TileTextTemplateTests.obj
 set "STATUS=%ERRORLEVEL%"
 if not "%STATUS%"=="0" (
     popd
@@ -101,7 +101,7 @@ if not "%STATUS%"=="0" (
     exit /b %STATUS%
 )
 
-cl /nologo /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE tools\TileTextRenderTests.cpp /Fe:build\TileTextRenderTests.exe /Fo:build\obj\TileTextRenderTests.obj /link gdiplus.lib user32.lib gdi32.lib
+cl /nologo /utf-8 /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE tools\TileTextRenderTests.cpp /Fe:build\TileTextRenderTests.exe /Fo:build\obj\TileTextRenderTests.obj /link gdiplus.lib user32.lib gdi32.lib
 set "STATUS=%ERRORLEVEL%"
 if not "%STATUS%"=="0" (
     popd

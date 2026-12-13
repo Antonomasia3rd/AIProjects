@@ -13,7 +13,7 @@
 *.sha256
 
 # Build products: ignore every build directory, regardless of project/location.
-# Examples: DesktopStub/build/, DiscordRPC/build/, legacy/*/build/, .github/build/.
+# Examples: DesktopStub/build/, legacy/*/build/, .github/build/.
 **/build/
 /artifacts/
 **/analysis/
@@ -32,6 +32,4 @@ AGENTS.local.md
 
 # Project-specific local/runtime files outside build/
 legacy/TaskSchedulerMigration/TaskSchedulerMigrationBackup/
-legacy/SecureDesktopLauncher/*.ini
-!legacy/SecureDesktopLauncher/*.example.ini
 .tmp.driveupload/
