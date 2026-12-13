@@ -389,8 +389,9 @@ set "TAG_NUMBER=!TAG_VALUE:~%DESKTOPSTUB_RELEASE_TAG_PREFIX_LEN%!"
 if "!TAG_NUMBER!"=="" exit /b 0
 echo(!TAG_NUMBER!| findstr /r "^[0-9][0-9]*$" >nul
 if errorlevel 1 exit /b 0
-set "PARSED_TAG_NUMBER_TEXT=0"
+set "PARSED_TAG_NUMBER_TEXT="
 for /f "tokens=* delims=0" %%Z in ("!TAG_NUMBER!") do set "PARSED_TAG_NUMBER_TEXT=%%Z"
+if not defined PARSED_TAG_NUMBER_TEXT set "PARSED_TAG_NUMBER_TEXT=0"
 set /a PARSED_TAG_NUMBER=!PARSED_TAG_NUMBER_TEXT! 2>nul
 if errorlevel 1 exit /b 0
 if !PARSED_TAG_NUMBER! LSS 1 exit /b 0
@@ -442,8 +443,9 @@ set "DESKTOPSTUB_VERSION_PART=%~1"
 if "%DESKTOPSTUB_VERSION_PART%"=="" exit /b 1
 echo(%DESKTOPSTUB_VERSION_PART%| findstr /r "^[0-9][0-9]*$" >nul
 if errorlevel 1 exit /b 1
-set "DESKTOPSTUB_VERSION_PART_TEXT=0"
+set "DESKTOPSTUB_VERSION_PART_TEXT="
 for /f "tokens=* delims=0" %%Z in ("%DESKTOPSTUB_VERSION_PART%") do set "DESKTOPSTUB_VERSION_PART_TEXT=%%Z"
+if not defined DESKTOPSTUB_VERSION_PART_TEXT set "DESKTOPSTUB_VERSION_PART_TEXT=0"
 set /a DESKTOPSTUB_VERSION_PART=%DESKTOPSTUB_VERSION_PART_TEXT% 2>nul
 if errorlevel 1 exit /b 1
 if %DESKTOPSTUB_VERSION_PART% LSS 0 exit /b 1
