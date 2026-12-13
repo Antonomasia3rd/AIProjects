@@ -15,7 +15,7 @@ Source-only C++ mods for [Windhawk](https://windhawk.net/). Import any `.wh.cpp`
 - **[Windows 10 Tablet Mode restoration](local@windows-10-tablet-mode-restoration.wh.cpp)** (`0.5.22`) — Restores Windows 10 Tablet Mode shell, taskbar, Start, and switching behavior on Windows 11.
 - **[Windows 11 Lock Screen Styler — Win10 layout](local@windows-11-lockapp-styler.wh.cpp)** (`1.0.3`) — Windows 10 lock-screen layout variant (see also [LockScreenWin10](LockScreenWin10/README.md)).
 - **[ExplorerPatcher camera notice fix](local@ep-camera-osd-fix.wh.cpp)** (`1.0.0`) — Fixes ExplorerPatcher taskbar crashes on camera toggle and hides the notice on the lock screen.
-- **[Classic taskbar colored running indicators](local@ep-colored-running-indicators.wh.cpp)** (`0.12`) — Customizes per-app running indicators on classic/ExplorerPatcher taskbars.
+- **[Classic taskbar colored running indicators](local@ep-colored-running-indicators.wh.cpp)** (`0.13`) — Customizes per-app running indicators on Windows 10 (10240–19045 / Server 20348), Windows 11 classic (`22000`–`22631`), and ExplorerPatcher taskbars with symbol-free offline resolution and `finalOutput` post-transform.
 - **[AppsFolder Unhide Hidden Apps](local@appsfolder-unhide-hidden-apps.wh.cpp)** (`1.1`) — Exposes selected hidden apps in `shell:AppsFolder`.
 
 ### Windows, Apps & Audio
@@ -28,7 +28,7 @@ Source-only C++ mods for [Windhawk](https://windhawk.net/). Import any `.wh.cpp`
 - **[Window Band Preference](local@window-band-preference.wh.cpp)** (`0.2.1`) & **[Window Lock Band](local@window-lock-band.wh.cpp)** (`2.2.0`) — Control Z-order window bands for listed processes *(overlapping; use one)*.
 
 ### Research & Diagnostics
-- **[DWM 3D Transforms](local@dwm-3d-experiment.wh.cpp)** (`0.3`), **[LockApp XAML Dumper](local@lockapp-xaml-dumper.wh.cpp)** (`0.5.0`), **[MOUSE-7](local@mouse-7.wh.cpp)** (`1.0.16`), **[Audio Session Mute Observer](local@audio-session-mute-observer.wh.cpp)** (`0.6.0`), and **[Four-Finger Touchscreen Hold Probe](local@four-finger-touch-probe.wh.cpp)** (`0.2.0`).
+- **[DWM 3D Transforms](local@dwm-3d-experiment.wh.cpp)** (`0.3`), **[LockApp XAML Dumper](local@lockapp-xaml-dumper.wh.cpp)** (`0.5.0`), **[Audio Session Mute Observer](local@audio-session-mute-observer.wh.cpp)** (`0.6.0`), and **[Four-Finger Touchscreen Hold Probe](local@four-finger-touch-probe.wh.cpp)** (`0.2.0`).
 
 ## ⚠️ Safety
 

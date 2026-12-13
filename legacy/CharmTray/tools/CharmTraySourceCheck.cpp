@@ -57,6 +57,7 @@ int main()
         const std::string tray = ReadAll("../../dependencies/tray.inc");
         const std::string startup = ReadAll("../../dependencies/startup_shortcut.inc");
         const std::string build = ReadAll("BuildCharmTray.cmd");
+        const std::string manifest = ReadAll("CharmTray.manifest");
 
         RequireContains(
             "project entry point is a dependency overlay",
@@ -147,9 +148,45 @@ int main()
             source,
             "FAILED(result) || *shell == nullptr");
         RequireContains(
-            "edge placement checks HRESULT",
+            "immersive monitor manager checks HRESULT",
             source,
-            "IEdgeUiTracker::SetMonitorEdge");
+            "IImmersiveMonitorManager::GetFromHandle");
+        RequireNotContains(
+            "legacy IEdgeUiTracker name was replaced",
+            source,
+            "IEdgeUiTracker");
+        RequireNotContains(
+            "legacy SetMonitorEdge name was replaced",
+            source,
+            "SetMonitorEdge");
+        RequireContains(
+            "immersive HWND lookup calls IShellHostContainer::GetItem (vtable[3])",
+            source,
+            "pContainer->GetItem(");
+        RequireNotContains(
+            "broken container QueryService(GUID_NULL) was removed",
+            source,
+            "GUID_NULL");
+        RequireContains(
+            "Start charm uses WM_SYSCOMMAND SC_TASKLIST",
+            source,
+            "WM_SYSCOMMAND, SC_TASKLIST");
+        RequireContains(
+            "Search charm uses two-level QueryService",
+            source,
+            "SID_SearchIntermediate");
+        RequireContains(
+            "Devices charm uses SID_IDevicesFlyout",
+            source,
+            "SID_IDevicesFlyout");
+        RequireContains(
+            "Settings charm uses ISettingsPane::Show",
+            source,
+            "else if (charmId == CHARM_SETTINGS)");
+        RequireContains(
+            "SendInput fallback is available for charm hotkeys",
+            source,
+            "SendInput(count, inputs, sizeof(INPUT))");
         RequireContains(
             "flyout Show failures are checked",
             source,
@@ -175,6 +212,38 @@ int main()
             source,
             "TPM_RETURNCMD");
         RequireNotContains(
+            "tray version 4 does not double-trigger on WM_LBUTTONUP",
+            source,
+            "notification == WM_LBUTTONUP");
+        RequireNotContains(
+            "tray version 4 does not double-trigger on WM_RBUTTONUP",
+            source,
+            "notification == WM_RBUTTONUP");
+        RequireContains(
+            "tray context menu has a re-entrancy guard",
+            source,
+            "g_menuOpen");
+        RequireContains(
+            "tray context menu uses WM_TRAY_ICON anchor coordinates",
+            source,
+            "GET_X_LPARAM(wp)");
+        RequireContains(
+            "previous foreground window is captured before SetForegroundWindow",
+            source,
+            "GetForegroundWindow()");
+        RequireContains(
+            "tray menu dispatches commands asynchronously via PostMessageW",
+            source,
+            "PostMessageW(hwnd, WM_COMMAND, command, 0)");
+        RequireNotContains(
+            "synchronous SendMessageW command dispatch was removed",
+            source,
+            "SendMessageW(hwnd, WM_COMMAND");
+        RequireContains(
+            "foreground handoff allows shell activation before ShowCharm",
+            source,
+            "AllowSetForegroundWindow(ASFW_ANY)");
+        RequireNotContains(
             "fixed MAX_PATH executable lookup was removed",
             source,
             "wchar_t buffer[MAX_PATH]");
@@ -198,6 +267,22 @@ int main()
             "CharmTray links ShellLink GUID definitions",
             build,
             "uuid.lib");
+        RequireContains(
+            "BuildCharmTray embeds CharmTray.manifest",
+            build,
+            "/MANIFEST:EMBED /MANIFESTINPUT:\"%~dp0CharmTray.manifest\"");
+        RequireContains(
+            "manifest declares Windows 8 compatibility",
+            manifest,
+            "{4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38}");
+        RequireContains(
+            "manifest declares Windows 8.1 compatibility",
+            manifest,
+            "{1f676c76-80e1-4239-95bb-83d0f6d0da78}");
+        RequireContains(
+            "manifest enables per-monitor DPI awareness",
+            manifest,
+            ">true/pm</dpiAware>");
 
         std::cout << "CharmTray source checks passed (" << g_checks << " checks).\n";
         return 0;
