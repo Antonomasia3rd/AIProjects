@@ -1,8 +1,8 @@
 // ==WindhawkMod==
 // @id              winlogon-tweaks
 // @name            Winlogon Tweaks
-// @description     Native Winlogon power & lockscreen hotkeys: Screen Off Without Sleep (umpo ALPC or native ScreenOff, with PowerToys Awake override & lid-close support), Genuine Soft Lockscreen, and Native Slide to Shutdown—symbol-free offline PE resolution on Win 10–11, Windhawk 1.7+ compatible.
-// @version         0.1.0
+// @description     Centralized Winlogon-level hotkeys & key remapping: Screen Off Without Sleep (umpo ALPC or native ScreenOff, with PowerToys Awake override & lid-close support), Genuine Soft Lockscreen, Native Slide to Shutdown, and Winlogon-level Keyboard Manager media/custom remaps—symbol-free offline PE resolution on Win 10–11, Windhawk 1.7+ compatible.
+// @version         0.2.0
 // @author          Antonomasia3rd
 // @include         winlogon.exe
 // @include         svchost.exe
@@ -14,13 +14,13 @@
 /*
 # Winlogon Tweaks
 
-Consolidates native `winlogon.exe` power, display, and lockscreen hotkeys into
-a single Windhawk 1.7+ / 2.0-compatible mod—no `explorer.exe` injection, no
-Registry/power-plan writes, and **symbol-free offline PE structural resolution**
-(with PDB fallback only if a future Windows build cannot be structurally
-confirmed).
+Centralizes native `winlogon.exe` power, display, lockscreen, and
+Keyboard-Manager-style key remapping hotkeys into a single Windhawk 1.7+ /
+2.0-compatible mod—no `explorer.exe` injection, no Registry/power-plan writes,
+and **symbol-free offline PE structural resolution** (with PDB fallback only if
+a future Windows build cannot be structurally confirmed).
 
-## Included Features (all independently toggleable)
+## Included Features (all configured in one centralized Hotkeys section)
 
 1. **Screen Off (default `Win+*` on Numpad, plus optional lid-close trigger)**:
    - **Native Idle Without Sleep (`nativeIdleNoSleep`, default)**: Sends
@@ -50,6 +50,17 @@ confirmed).
      -7)`—the exact native `winlogon.exe` code path triggered by long-pressing a
      GPIO power button or pressing `Win+F16` (`Winsrv_AccessNotify` ->
      `WlAccessibilityStartShortcutTool` -> `WlAccessibilityOnSlideToShutDown`).
+4. **Winlogon-Level Keyboard Manager (Media & Custom Remaps)**:
+   - Built-in media key remaps enabled by default for laptops without dedicated
+     media keys:
+     - `Win+VolumeMute` -> `MediaPlayPause`
+     - `Win+VolumeDown` -> `MediaPrevTrack`
+     - `Win+VolumeUp` -> `MediaNextTrack`
+   - Plus an extensible **Custom Key Remaps** list (`Shortcut` -> `Target key /
+     shortcut`) running at `LocalSystem` on `WinSta0\Default` via `RegisterHotKey`
+     + `SendInput` (zero global `WH_KEYBOARD_LL` latency, survives `explorer.exe`
+     restarts, and standalone media/volume targets fire immediately so you can
+     hold `Win` and tap `Volume Up`/`Down` repeatedly).
 
 ## Windhawk prerequisite
 
@@ -70,69 +81,106 @@ powercfg /setactive SCHEME_CURRENT
 
 // ==WindhawkModSettings==
 /*
-- screenOffHotkey: Win+*
-  $name: Screen Off hotkey
+- hotkeys:
+  - screenOff: Win+*
+    $name: Screen Off
+    $description: >-
+      Global shortcut to turn off the display using the configured Screen Off
+      method (e.g. Win+* for Numpad multiply, Win+Alt+L). Leave empty to disable.
+  - softLock: Win+Delete
+    $name: Soft Lockscreen
+    $description: >-
+      Global shortcut to trigger Windows' genuine Modern Standby soft lockscreen
+      without turning off the display (e.g. Win+Delete, Shift+Win+L). Leave
+      empty to disable.
+  - slideToShutdown: Win+/
+    $name: Slide to Shutdown
+    $description: >-
+      Global shortcut to trigger Winlogon's native Slide to Shutdown UI (e.g.
+      Win+/ for Numpad divide, Win+OEM/ for main slash). Leave empty to disable.
+  - mediaPlayPause: Win+VolumeMute
+    $name: Media Play/Pause (remap)
+    $description: >-
+      Winlogon-level shortcut that sends Media Play/Pause (e.g. Win+VolumeMute
+      or Win+Mute). Leave empty to disable.
+  - mediaPrevTrack: Win+VolumeDown
+    $name: Media Previous Track (remap)
+    $description: >-
+      Winlogon-level shortcut that sends Media Previous Track (e.g.
+      Win+VolumeDown or Win+VolDown). Leave empty to disable.
+  - mediaNextTrack: Win+VolumeUp
+    $name: Media Next Track (remap)
+    $description: >-
+      Winlogon-level shortcut that sends Media Next Track (e.g. Win+VolumeUp
+      or Win+VolUp). Leave empty to disable.
+  - customRemaps:
+    - - shortcut: ""
+        $name: Shortcut
+        $description: >-
+          Trigger hotkey (e.g. Win+VolumeMute, Win+F1, Ctrl+Alt+Space).
+      - target: ""
+        $name: Target key or shortcut
+        $description: >-
+          Key or chord to send (e.g. MediaPlayPause, MediaPrevTrack,
+          MediaNextTrack, MediaStop, VolumeMute, Ctrl+Shift+Esc, F5).
+    $name: Custom Key Remaps (Keyboard Manager)
+    $description: >-
+      Additional Winlogon-level shortcut-to-key remappings (click + to add
+      more). Works even when explorer.exe is restarted.
+  $name: Hotkeys & Key Remapping
   $description: >-
-    Global shortcut to turn off the display (e.g. Win+* for Numpad multiply,
-    Win+Alt+L, Shift+Win+O). Leave empty to disable.
-- screenOffMethod: nativeIdleNoSleep
-  $name: Screen Off method
-  $description: >-
-    Choose how Screen Off powers down the display. "Native Idle Without Sleep"
-    uses umpo.dll in-memory VIDEOIDLE so Modern Standby keeps audio/downloads
-    alive; "Native Instant Screen Off" calls NtPowerInformation(ScreenOff)
-    directly.
-  $options:
-  - nativeIdleNoSleep: Native Idle Without Sleep (umpo ALPC, no Sleep)
-  - nativeScreenOff: Native Instant Screen Off (NtPowerInformation ScreenOff)
-- screenOffIdleSeconds: 1
-  $name: Temporary VIDEOIDLE timeout (seconds)
-  $description: >-
-    In-memory VIDEOIDLE value (1 to 60 seconds) used when "Native Idle Without
-    Sleep" is selected. Restored automatically as soon as the panel turns off.
-- overrideDisplayRequests: true
-  $name: Override display keep-awake requests (e.g. PowerToys Awake)
-  $description: >-
-    Temporarily suppress active ES_DISPLAY_REQUIRED holds in kernel RAM via
-    GUID_ALLOW_DISPLAY_REQUIRED=0 during "Native Idle Without Sleep", then
-    restore them automatically when the display wakes.
-- lockOnScreenOff: false
-  $name: Lock workstation after display turns off
-  $description: >-
-    Silently lock the workstation in the dark once the display powers off
-    (requiring PIN/Windows Hello on wake).
-- handleLidClose: false
-  $name: Turn off display on lid close
-  $description: >-
-    Trigger Screen Off using the selected method when the laptop lid closes.
-    Requires Windows' native lid-close action to be set to "Do nothing".
-- instantBlackout: false
-  $name: Instant blackout overlay (optional)
-  $description: >-
-    Show a temporary pitch-black topmost overlay during the idle handoff in
-    "Native Idle Without Sleep" mode until the panel hardware powers off.
-- softLockHotkey: Win+Delete
-  $name: Soft Lockscreen hotkey
-  $description: >-
-    Global shortcut to trigger Windows' genuine Modern Standby soft lockscreen
-    without turning off the display (e.g. Win+Delete, Shift+Win+L, Alt+Win+L). Leave empty
-    to disable.
-- softLockSignInAfterSeconds: "300"
-  $name: Soft-lock duration before real lock
-  $description: >-
-    How long Windows keeps the soft lockscreen dismissible without signing in
-    before escalating to a real lock.
-  $options:
-  - "60": 1 minute
-  - "180": 3 minutes
-  - "300": 5 minutes
-  - "900": 15 minutes
-  - "indefinite": Indefinite (never escalate to real lock)
-- slideToShutdownHotkey: Win+/
-  $name: Slide to Shutdown hotkey
-  $description: >-
-    Global shortcut to trigger Winlogon's native Slide to Shutdown UI (e.g.
-    Win+/ for Numpad divide, Win+OEM/ for main slash). Leave empty to disable.
+    Centralized Winlogon-level hotkeys and Keyboard Manager remaps.
+- screenOff:
+  - method: nativeIdleNoSleep
+    $name: Screen Off method
+    $description: >-
+      Choose how Screen Off powers down the display. "Native Idle Without Sleep"
+      uses umpo.dll in-memory VIDEOIDLE so Modern Standby keeps audio/downloads
+      alive; "Native Instant Screen Off" calls NtPowerInformation(ScreenOff)
+      directly.
+    $options:
+    - nativeIdleNoSleep: Native Idle Without Sleep (umpo ALPC, no Sleep)
+    - nativeScreenOff: Native Instant Screen Off (NtPowerInformation ScreenOff)
+  - idleSeconds: 1
+    $name: Temporary VIDEOIDLE timeout (seconds)
+    $description: >-
+      In-memory VIDEOIDLE value (1 to 60 seconds) used when "Native Idle Without
+      Sleep" is selected. Restored automatically as soon as the panel turns off.
+  - overrideDisplayRequests: true
+    $name: Override display keep-awake requests (e.g. PowerToys Awake)
+    $description: >-
+      Temporarily suppress active ES_DISPLAY_REQUIRED holds in kernel RAM via
+      GUID_ALLOW_DISPLAY_REQUIRED=0 during "Native Idle Without Sleep", then
+      restore them automatically when the display wakes.
+  - lockOnScreenOff: false
+    $name: Lock workstation after display turns off
+    $description: >-
+      Silently lock the workstation in the dark once the display powers off
+      (requiring PIN/Windows Hello on wake).
+  - handleLidClose: false
+    $name: Turn off display on lid close
+    $description: >-
+      Trigger Screen Off using the selected method when the laptop lid closes.
+      Requires Windows' native lid-close action to be set to "Do nothing".
+  - instantBlackout: false
+    $name: Instant blackout overlay (optional)
+    $description: >-
+      Show a temporary pitch-black topmost overlay during the idle handoff in
+      "Native Idle Without Sleep" mode until the panel hardware powers off.
+  $name: Screen Off Options
+- softLock:
+  - signInAfterSeconds: "300"
+    $name: Soft-lock duration before real lock
+    $description: >-
+      How long Windows keeps the soft lockscreen dismissible without signing in
+      before escalating to a real lock.
+    $options:
+    - "60": 1 minute
+    - "180": 3 minutes
+    - "300": 5 minutes
+    - "900": 15 minutes
+    - "indefinite": Indefinite (never escalate to real lock)
+  $name: Soft Lockscreen Options
 - enableLogging: false
   $name: Verbose logging
   $description: Log state transitions and diagnostics to Windhawk's mod log.
@@ -193,7 +241,7 @@ constexpr GUID kGuidLidSwitchStateChange = {
 constexpr GUID kGuidPowerModeNone = {0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0}};
 
 // ---------------------------------------------------------------------------
-// Constants, IPC & Winlogon Native Types
+// Constants, IPC & Centralized Hotkey Types
 // ---------------------------------------------------------------------------
 
 constexpr wchar_t kPipeName[] = L"\\\\.\\pipe\\WinlogonTweaksUmpoPipe";
@@ -204,10 +252,7 @@ constexpr wchar_t kBlackoutWindowClass[] = L"WinlogonTweaks.BlackoutWindow";
 constexpr wchar_t kExternalTriggerMsgName[] =
     L"WindhawkScreenOffNoSleep_Trigger";
 
-constexpr int kHotkeyScreenOff = 0x5701;
-constexpr int kHotkeySoftLock = 0x5702;
-constexpr int kHotkeySlideToShutdown = 0x5703;
-
+constexpr int kHotkeyIdBase = 0x5700;
 constexpr UINT kMsgReloadSettings = WM_APP + 1;
 constexpr UINT_PTR kTimerWaitKeyRelease = 1;
 constexpr UINT_PTR kTimerWatchdog = 2;
@@ -224,7 +269,8 @@ constexpr DWORD kOverrideExpiryMs = 5000;
 constexpr DWORD kIndefiniteDelaySeconds = 2147483;
 constexpr DWORD kAccessNotifySlideToShutdown = static_cast<DWORD>(-7);
 
-constexpr ULONG kPowerInfoScreenOff = 73;  // SystemPowerInformation ScreenOff
+constexpr ULONG kPowerInfoScreenOff = 73;
+constexpr ULONG_PTR kInjectedKeyExtraInfo = 0x574C544B;  // 'WLTK'
 
 enum class Role {
     None,
@@ -243,21 +289,23 @@ enum class PipeCmd : uint32_t {
     RestoreAll = 3,
 };
 
-enum class PendingHotkeyAction {
-    None,
+enum class HotkeyAction {
     ScreenOff,
     SoftLock,
     SlideToShutdown,
+    SendKey,
 };
 
-struct HotkeySlot {
+struct RegisteredHotkey {
     int id = 0;
-    const wchar_t* settingName = nullptr;
-    const wchar_t* label = nullptr;
+    std::wstring label;
     std::wstring spec;
-    bool registered = false;
     UINT mods = 0;
     UINT vk = 0;
+    HotkeyAction action = HotkeyAction::ScreenOff;
+    UINT targetMods = 0;
+    UINT targetVk = 0;
+    bool waitForRelease = true;
 };
 
 #pragma pack(push, 1)
@@ -355,24 +403,16 @@ bool g_slideToShutdownReady = false;
 std::atomic<DWORD> g_pendingDelayOverrideSeconds{0};
 std::atomic<ULONGLONG> g_pendingDelayOverrideExpiryTick{0};
 
-// winlogon UI / hotkey state
+// winlogon UI & centralized hotkey registry (worker thread only)
 std::atomic<HWND> g_controlHwnd{nullptr};
 HWND g_blackoutHwnd = nullptr;
 HPOWERNOTIFY g_displayNotify = nullptr;
 HPOWERNOTIFY g_lidNotify = nullptr;
 UINT g_externalTriggerMsg = 0;
 
-HotkeySlot g_hotkeys[3] = {
-    {kHotkeyScreenOff, L"screenOffHotkey", L"Screen Off", L"Win+*", false, 0,
-     0},
-    {kHotkeySoftLock, L"softLockHotkey", L"Soft Lockscreen", L"Win+Delete",
-     false, 0, 0},
-    {kHotkeySlideToShutdown, L"slideToShutdownHotkey", L"Slide to Shutdown",
-     L"Win+/", false, 0, 0},
-};
-
-PendingHotkeyAction g_pendingHotkeyAction = PendingHotkeyAction::None;
-int g_pendingHotkeySlotIdx = -1;
+std::vector<RegisteredHotkey> g_registeredHotkeys;
+bool g_hasPendingHotkey = false;
+RegisteredHotkey g_pendingHotkey{};
 ULONGLONG g_keyReleaseDeadline = 0;
 
 bool g_wtsRegistered = false;
@@ -416,16 +456,16 @@ void LoadCommonSettings() {
     g_verboseLogging.store(Wh_GetIntSetting(L"enableLogging") != 0,
                            std::memory_order_relaxed);
     g_overrideDisplayRequests.store(
-        Wh_GetIntSetting(L"overrideDisplayRequests") != 0,
+        Wh_GetIntSetting(L"screenOff.overrideDisplayRequests") != 0,
         std::memory_order_relaxed);
-    g_lockOnScreenOff.store(Wh_GetIntSetting(L"lockOnScreenOff") != 0,
+    g_lockOnScreenOff.store(Wh_GetIntSetting(L"screenOff.lockOnScreenOff") != 0,
                             std::memory_order_relaxed);
-    g_handleLidClose.store(Wh_GetIntSetting(L"handleLidClose") != 0,
+    g_handleLidClose.store(Wh_GetIntSetting(L"screenOff.handleLidClose") != 0,
                            std::memory_order_relaxed);
-    g_instantBlackout.store(Wh_GetIntSetting(L"instantBlackout") != 0,
+    g_instantBlackout.store(Wh_GetIntSetting(L"screenOff.instantBlackout") != 0,
                             std::memory_order_relaxed);
 
-    int idleSec = Wh_GetIntSetting(L"screenOffIdleSeconds");
+    int idleSec = Wh_GetIntSetting(L"screenOff.idleSeconds");
     if (idleSec < 1) {
         idleSec = 1;
     } else if (idleSec > 60) {
@@ -434,7 +474,7 @@ void LoadCommonSettings() {
     g_screenOffIdleSeconds.store(static_cast<DWORD>(idleSec),
                                  std::memory_order_relaxed);
 
-    PCWSTR methodStr = Wh_GetStringSetting(L"screenOffMethod");
+    PCWSTR methodStr = Wh_GetStringSetting(L"screenOff.method");
     ScreenOffMethod method = ScreenOffMethod::NativeIdleNoSleep;
     if (methodStr && _wcsicmp(methodStr, L"nativeScreenOff") == 0) {
         method = ScreenOffMethod::NativeScreenOff;
@@ -446,7 +486,7 @@ void LoadCommonSettings() {
                             std::memory_order_relaxed);
 
     DWORD delaySec = 300;
-    PCWSTR delayStr = Wh_GetStringSetting(L"softLockSignInAfterSeconds");
+    PCWSTR delayStr = Wh_GetStringSetting(L"softLock.signInAfterSeconds");
     if (delayStr) {
         if (_wcsicmp(delayStr, L"indefinite") == 0) {
             delaySec = kIndefiniteDelaySeconds;
@@ -1256,11 +1296,6 @@ bool StructuralFindDisplayOffSignalId(const LoadedImageInfo& img,
     return false;
 }
 
-// Resolves WlAccessibilityOnWin32KMessage + &xGlobalContext offline:
-// WlAccessibilityOnWin32KMessage is the unique .pdata function that both calls
-// WlStateMachineSetSignal and compares edx against -7 (`83 FA F9`, the
-// ACCESS_SLIDETOSHUTDOWN code). Its unique caller in WMsgKMessageHandler loads
-// &xGlobalContext into rcx (`48 8D 0D <disp32>`) immediately before the CALL.
 bool StructuralFindSlideToShutdown(const LoadedImageInfo& img,
                                    void* setSignalAddr,
                                    void*& outAccOnWin32K,
@@ -1416,7 +1451,6 @@ void ResolveAllWinlogonTargets(void*& outSetSignal,
         return;
     }
 
-    // PDB fallback only for anything not structurally resolved.
     LogInfo(
         L"[winlogon] Some targets unresolved offline; checking winlogon.pdb");
     HMODULE wlMod = GetModuleHandleW(nullptr);
@@ -1489,7 +1523,7 @@ void ResolveAllWinlogonTargets(void*& outSetSignal,
 }
 
 // ---------------------------------------------------------------------------
-// winlogon.exe Actions: Screen Off, Soft Lockscreen, Slide to Shutdown
+// winlogon.exe Actions: Screen Off, Soft Lockscreen, Slide to Shutdown, Remap
 // ---------------------------------------------------------------------------
 
 struct PowerDefaults {
@@ -1752,8 +1786,9 @@ void TriggerSoftLockscreen() {
     g_pendingDelayOverrideSeconds.store(delaySec, std::memory_order_release);
 
     const DWORD rc = g_pWlStateMachineSetSignal(g_displayOffSignalId, nullptr);
-    LogInfo(L"[winlogon] Soft Lockscreen WlStateMachineSetSignal(0x%lX) -> %lu (delay=%lus)",
-            g_displayOffSignalId, rc, delaySec);
+    LogInfo(
+        L"[winlogon] Soft Lockscreen WlStateMachineSetSignal(0x%lX) -> %lu (delay=%lus)",
+        g_displayOffSignalId, rc, delaySec);
     if (rc != 0) {
         g_pendingDelayOverrideSeconds.store(0, std::memory_order_release);
     }
@@ -1775,6 +1810,136 @@ void TriggerSlideToShutdown() {
     LogInfo(
         L"[winlogon] Native Slide to Shutdown WlAccessibilityOnWin32KMessage(-7) -> %d",
         ok);
+}
+
+bool IsExtendedVk(UINT vk) {
+    switch (vk) {
+        case VK_INSERT:
+        case VK_DELETE:
+        case VK_HOME:
+        case VK_END:
+        case VK_PRIOR:
+        case VK_NEXT:
+        case VK_LEFT:
+        case VK_RIGHT:
+        case VK_UP:
+        case VK_DOWN:
+        case VK_DIVIDE:
+        case VK_RCONTROL:
+        case VK_RMENU:
+        case VK_LWIN:
+        case VK_RWIN:
+        case VK_APPS:
+        case VK_VOLUME_MUTE:
+        case VK_VOLUME_DOWN:
+        case VK_VOLUME_UP:
+        case VK_MEDIA_NEXT_TRACK:
+        case VK_MEDIA_PREV_TRACK:
+        case VK_MEDIA_STOP:
+        case VK_MEDIA_PLAY_PAUSE:
+        case VK_BROWSER_BACK:
+        case VK_BROWSER_FORWARD:
+        case VK_BROWSER_REFRESH:
+        case VK_BROWSER_STOP:
+        case VK_BROWSER_SEARCH:
+        case VK_BROWSER_FAVORITES:
+        case VK_BROWSER_HOME:
+        case VK_LAUNCH_MAIL:
+        case VK_LAUNCH_MEDIA_SELECT:
+        case VK_LAUNCH_APP1:
+        case VK_LAUNCH_APP2:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool IsStandaloneMediaOrVolumeVk(UINT vk) {
+    switch (vk) {
+        case VK_MEDIA_PLAY_PAUSE:
+        case VK_MEDIA_STOP:
+        case VK_MEDIA_NEXT_TRACK:
+        case VK_MEDIA_PREV_TRACK:
+        case VK_VOLUME_MUTE:
+        case VK_VOLUME_DOWN:
+        case VK_VOLUME_UP:
+            return true;
+        default:
+            return false;
+    }
+}
+
+void AppendKeyInput(std::vector<INPUT>& inputs, UINT vk, bool keyUp) {
+    INPUT in{};
+    in.type = INPUT_KEYBOARD;
+    in.ki.wVk = static_cast<WORD>(vk);
+    in.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+    in.ki.dwFlags = (IsExtendedVk(vk) ? KEYEVENTF_EXTENDEDKEY : 0) |
+                    (keyUp ? KEYEVENTF_KEYUP : 0);
+    in.ki.dwExtraInfo = kInjectedKeyExtraInfo;
+    inputs.push_back(in);
+}
+
+void TriggerSendKey(const RegisteredHotkey& hk) {
+    if (!IsActiveConsoleSession() || hk.targetVk == 0) {
+        return;
+    }
+
+    std::vector<INPUT> inputs;
+    inputs.reserve(10);
+
+    if (hk.targetMods & MOD_CONTROL) {
+        AppendKeyInput(inputs, VK_LCONTROL, false);
+    }
+    if (hk.targetMods & MOD_ALT) {
+        AppendKeyInput(inputs, VK_LMENU, false);
+    }
+    if (hk.targetMods & MOD_SHIFT) {
+        AppendKeyInput(inputs, VK_LSHIFT, false);
+    }
+    if (hk.targetMods & MOD_WIN) {
+        AppendKeyInput(inputs, VK_LWIN, false);
+    }
+
+    AppendKeyInput(inputs, hk.targetVk, false);
+    AppendKeyInput(inputs, hk.targetVk, true);
+
+    if (hk.targetMods & MOD_WIN) {
+        AppendKeyInput(inputs, VK_LWIN, true);
+    }
+    if (hk.targetMods & MOD_SHIFT) {
+        AppendKeyInput(inputs, VK_LSHIFT, true);
+    }
+    if (hk.targetMods & MOD_ALT) {
+        AppendKeyInput(inputs, VK_LMENU, true);
+    }
+    if (hk.targetMods & MOD_CONTROL) {
+        AppendKeyInput(inputs, VK_LCONTROL, true);
+    }
+
+    const UINT sent =
+        SendInput(static_cast<UINT>(inputs.size()), inputs.data(),
+                  sizeof(INPUT));
+    LogInfo(
+        L"[winlogon] Key remap '%s' -> vk=0x%02X mods=0x%X (SendInput=%u/%zu)",
+        hk.label.c_str(), hk.targetVk, hk.targetMods, sent, inputs.size());
+}
+
+void ExecuteHotkeyAction(HWND hwnd, const RegisteredHotkey& hk) {
+    switch (hk.action) {
+        case HotkeyAction::ScreenOff:
+            TriggerScreenOff(hwnd, L"hotkey");
+            break;
+        case HotkeyAction::SoftLock:
+            TriggerSoftLockscreen();
+            break;
+        case HotkeyAction::SlideToShutdown:
+            TriggerSlideToShutdown();
+            break;
+        case HotkeyAction::SendKey:
+            TriggerSendKey(hk);
+            break;
+    }
 }
 
 DWORD ReadPowerSettingDword(const POWERBROADCAST_SETTING* setting) {
@@ -1839,7 +2004,7 @@ void HandleLidStateChange(HWND hwnd, bool isClosed) {
 }
 
 // ---------------------------------------------------------------------------
-// Hotkey Parsing & WinSta0\Default Worker Thread (winlogon.exe)
+// Centralized Hotkey Parser, Registry & WinSta0\Default Worker Thread
 // ---------------------------------------------------------------------------
 
 std::wstring TrimUpper(const std::wstring& input) {
@@ -1857,6 +2022,135 @@ std::wstring TrimUpper(const std::wstring& input) {
         out.push_back(static_cast<wchar_t>(towupper(input[i])));
     }
     return out;
+}
+
+bool ParseKeyToken(const std::wstring& token, UINT& outVk) {
+    if (token.size() == 1 && ((token[0] >= L'A' && token[0] <= L'Z') ||
+                              (token[0] >= L'0' && token[0] <= L'9'))) {
+        outVk = static_cast<UINT>(token[0]);
+        return true;
+    }
+    if (token.size() >= 2 && token[0] == L'F') {
+        wchar_t* endPtr = nullptr;
+        unsigned long fNum = wcstoul(token.c_str() + 1, &endPtr, 10);
+        if (endPtr && *endPtr == L'\0' && fNum >= 1 && fNum <= 24) {
+            outVk = static_cast<UINT>(VK_F1 + (fNum - 1));
+            return true;
+        }
+    }
+    if (token.size() == 7 && token.rfind(L"NUMPAD", 0) == 0 &&
+        token[6] >= L'0' && token[6] <= L'9') {
+        outVk = static_cast<UINT>(VK_NUMPAD0 + (token[6] - L'0'));
+        return true;
+    }
+
+    struct KeyAlias {
+        const wchar_t* name;
+        UINT vk;
+    };
+    static constexpr KeyAlias kAliases[] = {
+        // Numpad & punctuation
+        {L"*", VK_MULTIPLY},
+        {L"MULTIPLY", VK_MULTIPLY},
+        {L"NUM*", VK_MULTIPLY},
+        {L"NUMPAD*", VK_MULTIPLY},
+        {L"NUMPADMULTIPLY", VK_MULTIPLY},
+        {L"/", VK_DIVIDE},
+        {L"DIVIDE", VK_DIVIDE},
+        {L"NUM/", VK_DIVIDE},
+        {L"NUMPAD/", VK_DIVIDE},
+        {L"NUMPADDIVIDE", VK_DIVIDE},
+        {L"OEM/", VK_OEM_2},
+        {L"SLASH", VK_OEM_2},
+        {L"ADD", VK_ADD},
+        {L"NUMPADADD", VK_ADD},
+        {L"PLUS", VK_ADD},
+        {L"SUBTRACT", VK_SUBTRACT},
+        {L"NUM-", VK_SUBTRACT},
+        {L"NUMPAD-", VK_SUBTRACT},
+        {L"NUMPADSUBTRACT", VK_SUBTRACT},
+        {L"DECIMAL", VK_DECIMAL},
+        {L"NUM.", VK_DECIMAL},
+        // Volume & Media keys
+        {L"VOLUMEMUTE", VK_VOLUME_MUTE},
+        {L"VOLMUTE", VK_VOLUME_MUTE},
+        {L"MUTE", VK_VOLUME_MUTE},
+        {L"VOLUMEDOWN", VK_VOLUME_DOWN},
+        {L"VOLDOWN", VK_VOLUME_DOWN},
+        {L"VOLUMEUP", VK_VOLUME_UP},
+        {L"VOLUP", VK_VOLUME_UP},
+        {L"MEDIAPLAYPAUSE", VK_MEDIA_PLAY_PAUSE},
+        {L"PLAYPAUSE", VK_MEDIA_PLAY_PAUSE},
+        {L"PLAY", VK_MEDIA_PLAY_PAUSE},
+        {L"MEDIAPREVTRACK", VK_MEDIA_PREV_TRACK},
+        {L"MEDIAPREVIOUSTRACK", VK_MEDIA_PREV_TRACK},
+        {L"PREVTRACK", VK_MEDIA_PREV_TRACK},
+        {L"PREVIOUSTRACK", VK_MEDIA_PREV_TRACK},
+        {L"MEDIANEXTTRACK", VK_MEDIA_NEXT_TRACK},
+        {L"NEXTTRACK", VK_MEDIA_NEXT_TRACK},
+        {L"MEDIASTOP", VK_MEDIA_STOP},
+        {L"STOP", VK_MEDIA_STOP},
+        // Browser & Launch keys
+        {L"BROWSERBACK", VK_BROWSER_BACK},
+        {L"BROWSERFORWARD", VK_BROWSER_FORWARD},
+        {L"BROWSERREFRESH", VK_BROWSER_REFRESH},
+        {L"BROWSERHOME", VK_BROWSER_HOME},
+        {L"LAUNCHMAIL", VK_LAUNCH_MAIL},
+        {L"LAUNCHMEDIA", VK_LAUNCH_MEDIA_SELECT},
+        {L"LAUNCHAPP1", VK_LAUNCH_APP1},
+        {L"LAUNCHAPP2", VK_LAUNCH_APP2},
+        // Navigation, editing & system keys
+        {L"PAUSE", VK_PAUSE},
+        {L"SCROLL", VK_SCROLL},
+        {L"SCROLLLOCK", VK_SCROLL},
+        {L"PRINTSCREEN", VK_SNAPSHOT},
+        {L"PRTSC", VK_SNAPSHOT},
+        {L"INSERT", VK_INSERT},
+        {L"INS", VK_INSERT},
+        {L"DELETE", VK_DELETE},
+        {L"DEL", VK_DELETE},
+        {L"HOME", VK_HOME},
+        {L"END", VK_END},
+        {L"PAGEUP", VK_PRIOR},
+        {L"PGUP", VK_PRIOR},
+        {L"PAGEDOWN", VK_NEXT},
+        {L"PGDN", VK_NEXT},
+        {L"SPACE", VK_SPACE},
+        {L"ESC", VK_ESCAPE},
+        {L"ESCAPE", VK_ESCAPE},
+        {L"TAB", VK_TAB},
+        {L"ENTER", VK_RETURN},
+        {L"RETURN", VK_RETURN},
+        {L"BACKSPACE", VK_BACK},
+        {L"BACK", VK_BACK},
+        {L"UP", VK_UP},
+        {L"DOWN", VK_DOWN},
+        {L"LEFT", VK_LEFT},
+        {L"RIGHT", VK_RIGHT},
+        {L"CAPSLOCK", VK_CAPITAL},
+        {L"APPS", VK_APPS},
+        {L"MENU", VK_APPS},
+        {L"SLEEP", VK_SLEEP},
+    };
+
+    for (const auto& alias : kAliases) {
+        if (token == alias.name) {
+            outVk = alias.vk;
+            return true;
+        }
+    }
+
+    // Optional raw hex virtual-key code (e.g. "0xB3" or "VK_0xB3")
+    if (token.size() >= 3 && token[0] == L'0' && token[1] == L'X') {
+        wchar_t* endPtr = nullptr;
+        unsigned long vkVal = wcstoul(token.c_str() + 2, &endPtr, 16);
+        if (endPtr && *endPtr == L'\0' && vkVal >= 1 && vkVal <= 0xFE) {
+            outVk = static_cast<UINT>(vkVal);
+            return true;
+        }
+    }
+
+    return false;
 }
 
 bool ParseHotkey(const std::wstring& spec, UINT& outMods, UINT& outVk) {
@@ -1887,62 +2181,7 @@ bool ParseHotkey(const std::wstring& spec, UINT& outMods, UINT& outVk) {
                    token == L"SUPER") {
             outMods |= MOD_WIN;
         } else {
-            if (outVk != 0) {
-                return false;
-            }
-            if (token.size() == 1 &&
-                ((token[0] >= L'A' && token[0] <= L'Z') ||
-                 (token[0] >= L'0' && token[0] <= L'9'))) {
-                outVk = static_cast<UINT>(token[0]);
-            } else if (token == L"*" || token == L"MULTIPLY" ||
-                       token == L"NUM*" || token == L"NUMPAD*" ||
-                       token == L"NUMPADMULTIPLY") {
-                outVk = VK_MULTIPLY;
-            } else if (token == L"/" || token == L"DIVIDE" ||
-                       token == L"NUM/" || token == L"NUMPAD/" ||
-                       token == L"NUMPADDIVIDE") {
-                outVk = VK_DIVIDE;
-            } else if (token == L"OEM/" || token == L"SLASH") {
-                outVk = VK_OEM_2;
-            } else if (token == L"ADD" || token == L"NUMPADADD" ||
-                       token == L"PLUS") {
-                outVk = VK_ADD;
-            } else if (token == L"SUBTRACT" || token == L"NUM-" ||
-                       token == L"NUMPAD-" || token == L"NUMPADSUBTRACT") {
-                outVk = VK_SUBTRACT;
-            } else if (token.size() == 7 && token.rfind(L"NUMPAD", 0) == 0 &&
-                       token[6] >= L'0' && token[6] <= L'9') {
-                outVk = static_cast<UINT>(VK_NUMPAD0 + (token[6] - L'0'));
-            } else if (token.size() >= 2 && token[0] == L'F') {
-                unsigned long fNum = wcstoul(token.c_str() + 1, nullptr, 10);
-                if (fNum >= 1 && fNum <= 24) {
-                    outVk = static_cast<UINT>(VK_F1 + (fNum - 1));
-                } else {
-                    return false;
-                }
-            } else if (token == L"PAUSE") {
-                outVk = VK_PAUSE;
-            } else if (token == L"SCROLL" || token == L"SCROLLLOCK") {
-                outVk = VK_SCROLL;
-            } else if (token == L"PRINTSCREEN" || token == L"PRTSC") {
-                outVk = VK_SNAPSHOT;
-            } else if (token == L"INSERT" || token == L"INS") {
-                outVk = VK_INSERT;
-            } else if (token == L"DELETE" || token == L"DEL") {
-                outVk = VK_DELETE;
-            } else if (token == L"HOME") {
-                outVk = VK_HOME;
-            } else if (token == L"END") {
-                outVk = VK_END;
-            } else if (token == L"PAGEUP" || token == L"PGUP") {
-                outVk = VK_PRIOR;
-            } else if (token == L"PAGEDOWN" || token == L"PGDN") {
-                outVk = VK_NEXT;
-            } else if (token == L"SPACE") {
-                outVk = VK_SPACE;
-            } else if (token == L"ESC" || token == L"ESCAPE") {
-                outVk = VK_ESCAPE;
-            } else {
+            if (outVk != 0 || !ParseKeyToken(token, outVk)) {
                 return false;
             }
         }
@@ -1956,72 +2195,168 @@ bool ParseHotkey(const std::wstring& spec, UINT& outMods, UINT& outVk) {
     return outVk != 0;
 }
 
-bool AreSlotKeysPressed(const HotkeySlot& slot) {
+bool AreHotkeyKeysPressed(const RegisteredHotkey& hk) {
     auto isDown = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
-    if ((slot.mods & MOD_SHIFT) &&
+    if ((hk.mods & MOD_SHIFT) &&
         (isDown(VK_LSHIFT) || isDown(VK_RSHIFT) || isDown(VK_SHIFT))) {
         return true;
     }
-    if ((slot.mods & MOD_CONTROL) &&
+    if ((hk.mods & MOD_CONTROL) &&
         (isDown(VK_LCONTROL) || isDown(VK_RCONTROL) || isDown(VK_CONTROL))) {
         return true;
     }
-    if ((slot.mods & MOD_ALT) &&
+    if ((hk.mods & MOD_ALT) &&
         (isDown(VK_LMENU) || isDown(VK_RMENU) || isDown(VK_MENU))) {
         return true;
     }
-    if ((slot.mods & MOD_WIN) && (isDown(VK_LWIN) || isDown(VK_RWIN))) {
+    if ((hk.mods & MOD_WIN) && (isDown(VK_LWIN) || isDown(VK_RWIN))) {
         return true;
     }
-    if (slot.vk != 0 && isDown(static_cast<int>(slot.vk))) {
+    if (hk.vk != 0 && isDown(static_cast<int>(hk.vk))) {
         return true;
     }
     return false;
 }
 
+void UnregisterAllHotkeys(HWND hwnd) {
+    for (const auto& hk : g_registeredHotkeys) {
+        UnregisterHotKey(hwnd, hk.id);
+    }
+    g_registeredHotkeys.clear();
+}
+
+void RegisterSingleHotkey(HWND hwnd,
+                          const std::wstring& label,
+                          const std::wstring& spec,
+                          HotkeyAction action,
+                          UINT targetMods,
+                          UINT targetVk,
+                          bool waitForRelease) {
+    if (spec.empty()) {
+        LogInfo(L"[winlogon] %s hotkey disabled (empty)", label.c_str());
+        return;
+    }
+
+    UINT mods = 0;
+    UINT vk = 0;
+    if (!ParseHotkey(spec, mods, vk)) {
+        LogAlways(L"[winlogon] Invalid %s hotkey syntax: '%s'", label.c_str(),
+                  spec.c_str());
+        return;
+    }
+
+    const int id = kHotkeyIdBase + static_cast<int>(g_registeredHotkeys.size());
+    if (!RegisterHotKey(hwnd, id, mods | MOD_NOREPEAT, vk)) {
+        LogAlways(
+            L"[winlogon] RegisterHotKey(%s '%s') failed (err=%lu; likely already taken)",
+            label.c_str(), spec.c_str(), GetLastError());
+        return;
+    }
+
+    RegisteredHotkey entry{};
+    entry.id = id;
+    entry.label = label;
+    entry.spec = spec;
+    entry.mods = mods;
+    entry.vk = vk;
+    entry.action = action;
+    entry.targetMods = targetMods;
+    entry.targetVk = targetVk;
+    entry.waitForRelease = waitForRelease;
+    g_registeredHotkeys.push_back(std::move(entry));
+
+    LogInfo(L"[winlogon] Registered %s hotkey '%s' (id=0x%X)", label.c_str(),
+            spec.c_str(), id);
+}
+
+std::wstring GetSettingWString(PCWSTR name) {
+    PCWSTR raw = Wh_GetStringSetting(name);
+    std::wstring out = raw ? raw : L"";
+    if (raw) {
+        Wh_FreeStringSetting(raw);
+    }
+    return out;
+}
+
 void ApplyAllHotkeySettings(HWND hwnd) {
     LoadCommonSettings();
+    UnregisterAllHotkeys(hwnd);
+    g_hasPendingHotkey = false;
+    KillTimer(hwnd, kTimerWaitKeyRelease);
 
-    for (auto& slot : g_hotkeys) {
-        if (slot.registered) {
-            UnregisterHotKey(hwnd, slot.id);
-            slot.registered = false;
-            slot.mods = 0;
-            slot.vk = 0;
+    // 1. Built-in Winlogon actions
+    RegisterSingleHotkey(hwnd, L"Screen Off",
+                         GetSettingWString(L"hotkeys.screenOff"),
+                         HotkeyAction::ScreenOff, 0, 0, true);
+    RegisterSingleHotkey(hwnd, L"Soft Lockscreen",
+                         GetSettingWString(L"hotkeys.softLock"),
+                         HotkeyAction::SoftLock, 0, 0, true);
+    RegisterSingleHotkey(hwnd, L"Slide to Shutdown",
+                         GetSettingWString(L"hotkeys.slideToShutdown"),
+                         HotkeyAction::SlideToShutdown, 0, 0, true);
+
+    // 2. Built-in Media Key Remaps (fire immediately so holding Win + tapping
+    //    Volume Up/Down repeats smoothly without releasing Win)
+    RegisterSingleHotkey(hwnd, L"Media Play/Pause",
+                         GetSettingWString(L"hotkeys.mediaPlayPause"),
+                         HotkeyAction::SendKey, 0, VK_MEDIA_PLAY_PAUSE, false);
+    RegisterSingleHotkey(hwnd, L"Media Previous Track",
+                         GetSettingWString(L"hotkeys.mediaPrevTrack"),
+                         HotkeyAction::SendKey, 0, VK_MEDIA_PREV_TRACK, false);
+    RegisterSingleHotkey(hwnd, L"Media Next Track",
+                         GetSettingWString(L"hotkeys.mediaNextTrack"),
+                         HotkeyAction::SendKey, 0, VK_MEDIA_NEXT_TRACK, false);
+
+    // 3. Extensible Custom Key Remaps (Keyboard Manager)
+    for (int i = 0; i < 64; ++i) {
+        PCWSTR rawShortcut =
+            Wh_GetStringSetting(L"hotkeys.customRemaps[%d].shortcut", i);
+        PCWSTR rawTarget =
+            Wh_GetStringSetting(L"hotkeys.customRemaps[%d].target", i);
+        std::wstring shortcut = rawShortcut ? rawShortcut : L"";
+        std::wstring target = rawTarget ? rawTarget : L"";
+        if (rawShortcut) {
+            Wh_FreeStringSetting(rawShortcut);
+        }
+        if (rawTarget) {
+            Wh_FreeStringSetting(rawTarget);
         }
 
-        PCWSTR str = Wh_GetStringSetting(slot.settingName);
-        slot.spec = str ? str : L"";
-        if (str) {
-            Wh_FreeStringSetting(str);
+        if (shortcut.empty() && target.empty()) {
+            if (i > 0) {
+                break;
+            }
+            continue;
         }
-
-        if (slot.spec.empty()) {
-            LogInfo(L"[winlogon] %s hotkey disabled (empty)", slot.label);
+        if (shortcut.empty() || target.empty()) {
             continue;
         }
 
-        UINT mods = 0;
-        UINT vk = 0;
-        if (!ParseHotkey(slot.spec, mods, vk)) {
-            LogAlways(L"[winlogon] Invalid %s hotkey syntax: '%s'", slot.label,
-                      slot.spec.c_str());
-            continue;
-        }
-
-        if (!RegisterHotKey(hwnd, slot.id, mods | MOD_NOREPEAT, vk)) {
+        UINT targetMods = 0;
+        UINT targetVk = 0;
+        if (!ParseHotkey(target, targetMods, targetVk)) {
             LogAlways(
-                L"[winlogon] RegisterHotKey(%s '%s') failed (err=%lu; likely already taken)",
-                slot.label, slot.spec.c_str(), GetLastError());
+                L"[winlogon] Invalid custom remap[%d] target syntax: '%s'", i,
+                target.c_str());
             continue;
         }
 
-        slot.registered = true;
-        slot.mods = mods;
-        slot.vk = vk;
-        LogInfo(L"[winlogon] Registered %s hotkey '%s' on Default desktop",
-                slot.label, slot.spec.c_str());
+        const bool immediate =
+            (targetMods == 0 && IsStandaloneMediaOrVolumeVk(targetVk));
+        std::wstring label = L"Custom Remap (" + shortcut + L" -> " + target +
+                             L")";
+        RegisterSingleHotkey(hwnd, label, shortcut, HotkeyAction::SendKey,
+                             targetMods, targetVk, !immediate);
     }
+}
+
+const RegisteredHotkey* FindRegisteredHotkeyById(int id) {
+    for (const auto& hk : g_registeredHotkeys) {
+        if (hk.id == id) {
+            return &hk;
+        }
+    }
+    return nullptr;
 }
 
 LRESULT CALLBACK ControlWndProc(HWND hwnd,
@@ -2091,54 +2426,45 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd,
             break;
 
         case WM_HOTKEY: {
-            if (g_pendingHotkeyAction != PendingHotkeyAction::None) {
+            const RegisteredHotkey* hk =
+                FindRegisteredHotkeyById(static_cast<int>(wParam));
+            if (!hk) {
                 return 0;
             }
-            const int id = static_cast<int>(wParam);
-            if (id == kHotkeyScreenOff) {
-                if (IsWakeGuardActive()) {
-                    LogInfo(
-                        L"[winlogon] Screen Off hotkey ignored during wake guard");
-                    return 0;
-                }
-                g_pendingHotkeyAction = PendingHotkeyAction::ScreenOff;
-                g_pendingHotkeySlotIdx = 0;
-            } else if (id == kHotkeySoftLock) {
-                g_pendingHotkeyAction = PendingHotkeyAction::SoftLock;
-                g_pendingHotkeySlotIdx = 1;
-            } else if (id == kHotkeySlideToShutdown) {
-                g_pendingHotkeyAction = PendingHotkeyAction::SlideToShutdown;
-                g_pendingHotkeySlotIdx = 2;
-            } else {
+            if (hk->action == HotkeyAction::ScreenOff && IsWakeGuardActive()) {
+                LogInfo(
+                    L"[winlogon] Screen Off hotkey ignored during wake guard");
                 return 0;
             }
 
+            if (!hk->waitForRelease) {
+                ExecuteHotkeyAction(hwnd, *hk);
+                return 0;
+            }
+
+            if (g_hasPendingHotkey) {
+                return 0;
+            }
+            g_hasPendingHotkey = true;
+            g_pendingHotkey = *hk;
             g_keyReleaseDeadline = GetTickCount64() + kMaxKeyReleaseWaitMs;
             SetTimer(hwnd, kTimerWaitKeyRelease, kKeyReleasePollMs, nullptr);
             LogInfo(L"[winlogon] %s hotkey pressed; waiting for key release",
-                    g_hotkeys[g_pendingHotkeySlotIdx].label);
+                    hk->label.c_str());
             return 0;
         }
 
         case WM_TIMER:
             if (wParam == kTimerWaitKeyRelease) {
-                const bool done =
-                    g_pendingHotkeyAction == PendingHotkeyAction::None ||
-                    g_pendingHotkeySlotIdx < 0 ||
-                    !AreSlotKeysPressed(g_hotkeys[g_pendingHotkeySlotIdx]) ||
-                    GetTickCount64() >= g_keyReleaseDeadline;
+                const bool done = !g_hasPendingHotkey ||
+                                  !AreHotkeyKeysPressed(g_pendingHotkey) ||
+                                  GetTickCount64() >= g_keyReleaseDeadline;
                 if (done) {
                     KillTimer(hwnd, kTimerWaitKeyRelease);
-                    const PendingHotkeyAction action = g_pendingHotkeyAction;
-                    g_pendingHotkeyAction = PendingHotkeyAction::None;
-                    g_pendingHotkeySlotIdx = -1;
-
-                    if (action == PendingHotkeyAction::ScreenOff) {
-                        TriggerScreenOff(hwnd, L"hotkey");
-                    } else if (action == PendingHotkeyAction::SoftLock) {
-                        TriggerSoftLockscreen();
-                    } else if (action == PendingHotkeyAction::SlideToShutdown) {
-                        TriggerSlideToShutdown();
+                    if (g_hasPendingHotkey) {
+                        RegisteredHotkey hk = g_pendingHotkey;
+                        g_hasPendingHotkey = false;
+                        ExecuteHotkeyAction(hwnd, hk);
                     }
                 }
                 return 0;
@@ -2163,8 +2489,7 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd,
         case WM_DESTROY:
             KillTimer(hwnd, kTimerWaitKeyRelease);
             KillTimer(hwnd, kTimerWatchdog);
-            g_pendingHotkeyAction = PendingHotkeyAction::None;
-            g_pendingHotkeySlotIdx = -1;
+            g_hasPendingHotkey = false;
             DestroyBlackoutOverlay();
             if (g_displayNotify) {
                 UnregisterPowerSettingNotification(g_displayNotify);
@@ -2178,12 +2503,7 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd,
                 WTSUnRegisterSessionNotification(hwnd);
                 g_wtsRegistered = false;
             }
-            for (auto& slot : g_hotkeys) {
-                if (slot.registered) {
-                    UnregisterHotKey(hwnd, slot.id);
-                    slot.registered = false;
-                }
-            }
+            UnregisterAllHotkeys(hwnd);
             g_controlHwnd.store(nullptr, std::memory_order_release);
             PostQuitMessage(0);
             return 0;
@@ -2360,7 +2680,7 @@ BOOL Wh_ModInit() {
         }
 
         g_role = Role::UmpoHost;
-        LogInfo(L"[umpo] Winlogon Tweaks v0.1.0 initialized");
+        LogInfo(L"[umpo] Winlogon Tweaks v0.2.0 initialized");
         return TRUE;
     }
 
@@ -2411,7 +2731,7 @@ BOOL Wh_ModInit() {
 
         g_role = Role::Winlogon;
         LogInfo(
-            L"[winlogon] Winlogon Tweaks v0.1.0 initialized (SoftLock=%d SlideToShutdown=%d)",
+            L"[winlogon] Winlogon Tweaks v0.2.0 initialized (SoftLock=%d SlideToShutdown=%d)",
             g_softLockReady ? 1 : 0, g_slideToShutdownReady ? 1 : 0);
         return TRUE;
     }
