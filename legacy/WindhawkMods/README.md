@@ -11,7 +11,7 @@ Source-only C++ mods for [Windhawk](https://windhawk.net/). Import any `.wh.cpp`
 
 ### Sign-in, Lock Screen & Shell
 - **[LogonUI Tweaks](local@logonui-tweaks.wh.cpp)** (`0.8.28`) — Brings Windows 8.1 sign-in/lock-screen features to Windows 10/11, plus battery/volume controls, custom status screens, split buttons, and scaling.
-- **[Soft Lockscreen Hotkey](local@soft-lockscreen-hotkey.wh.cpp)** (`0.4.0`) — Triggers Windows' genuine Modern Standby soft lockscreen on demand with a hotkey directly from `winlogon.exe` (single-process, symbol-free offline resolution on Windows 8.0–11, no display-off, no registry/power edits).
+- **[Soft Lockscreen Hotkey](local@soft-lockscreen-hotkey.wh.cpp)** (`0.4.1`) — Triggers Windows' genuine Modern Standby soft lockscreen on demand with a hotkey directly from `winlogon.exe` (single-process, symbol-free offline resolution on Windows 8.0–11, no display-off, no registry/power edits).
 - **[Windows 10 Tablet Mode restoration](local@windows-10-tablet-mode-restoration.wh.cpp)** (`0.5.22`) — Restores Windows 10 Tablet Mode shell, taskbar, Start, and switching behavior on Windows 11.
 - **[Windows 11 Lock Screen Styler — Win10 layout](local@windows-11-lockapp-styler.wh.cpp)** (`1.0.3`) — Windows 10 lock-screen layout variant (see also [LockScreenWin10](LockScreenWin10/README.md)).
 - **[ExplorerPatcher camera notice fix](local@ep-camera-osd-fix.wh.cpp)** (`1.0.0`) — Fixes ExplorerPatcher taskbar crashes on camera toggle and hides the notice on the lock screen.
