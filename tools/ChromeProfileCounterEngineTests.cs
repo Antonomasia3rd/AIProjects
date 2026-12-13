@@ -103,6 +103,9 @@ static class ChromeProfileCounterEngineTests
         Require(ChromeProfileCounterEngine.GetCounter("{\"PROFILE\":{\"profiles_created\":0}}") == 0, "Reading a zero counter and case-insensitive profile lookup must preserve the oracle behavior.");
         Require(ChromeProfileCounterEngine.GetCounter("{\"profile\":{\"profiles_created\":2147483647}}") == Int32.MaxValue, "Maximum counter cannot be rounded.");
         Require(ChromeProfileCounterEngine.SetCounterInText("{\"pro\\u0066ile\":{\"profiles_created\":4}}", 8) == "{\"pro\\u0066ile\":{\"profiles_created\":8}}", "Decoded profile-key matching must retain the original key bytes.");
+        Require(ChromeProfileCounterEngine.GetCounter("{\"profile\":{\"profiles_created\":4},\"other\":{\"profiles_created\":9}}") == 4, "Unrelated profiles_created keys outside profile must not break verified CounterSpan reading.");
+        Require(ChromeProfileCounterEngine.SetCounterInText("{\"profile\":{\"profiles_created\":4},\"other\":{\"profiles_created\":9}}", 8) == "{\"profile\":{\"profiles_created\":8},\"other\":{\"profiles_created\":9}}", "Verified CounterSpan replacement must update only profile.profiles_created.");
+        Require(ChromeProfileCounterEngine.SetCounterInText("{\"profile\":{\"profiles\\u005fcreated\":4},\"other\":{\"profiles_created\":9}}", 8) == "{\"profile\":{\"profiles\\u005fcreated\":8},\"other\":{\"profiles_created\":9}}", "Decoded profile.profiles_created must update only the verified span.");
 
         string unicode = " {\r\n\"other\": [true,false,null,-1.5e+2,\"日本語 😀 \\\" \\u0061 \\\\\\/\\b\\f\\n\\r\\t\"],\r\n\"profile\":{\"profiles_created\" : 4, \"info_cache\":{}} }\t";
         string prefix = unicode.Substring(0, unicode.IndexOf(" : 4", StringComparison.Ordinal) + 3);
@@ -115,11 +118,9 @@ static class ChromeProfileCounterEngineTests
             "{\"profile\":{\"profiles_created\":-1}}", "{\"profile\":{\"profiles_created\":4.0}}",
             "{\"profile\":{\"profiles_created\":4e0}}", "{\"profile\":{\"profiles_created\":\"4\"}}",
             "{\"profile\":{\"profiles_created\":true}}", "{\"profile\":{\"profiles_created\":2147483648}}",
-            "{\"profile\":{\"profiles_created\":4},\"other\":{\"profiles_created\":9}}",
             "{\"profile\":{\"profiles_created\":4,\"profiles_created\":4}}",
             "{\"profile\":{\"profiles_created\":4,\"Profiles_Created\":4}}",
             "{\"profile\":{\"profiles_created\":4},\"PROFILE\":{}}",
-            "{\"profile\":{\"profiles\\u005fcreated\":4},\"other\":{\"profiles_created\":4}}",
             "{\"profile\":{\"profiles_created\":4,\"profiles\\u005fcreated\":4}}",
             "{\"profile\":{\"profiles\\u005fcreated\":4,\"profiles_created\":4}}",
             "{\"profile\":{},\"pro\\u0066ile\":{\"profiles_created\":4}}",
@@ -158,8 +159,9 @@ static class ChromeProfileCounterEngineTests
                 Directory.CreateDirectory(Path.Combine(f.Root, name));
             File.WriteAllText(Path.Combine(f.Root, "Profile 6"), "not a directory");
             var engine = f.Engine();
-            Require(engine.GetDiskProfiles().SetEquals(new[] { 1, 2, 7 }), "Directory enumeration must preserve numbered-name filtering and ignore files/overflow.");
+            Require(engine.GetDiskProfiles().SetEquals(new[] { 1, 2, 5, 7 }), "Directory enumeration must match Profile N case-insensitively and ignore files/overflow.");
             Require(engine.GetFirstSafeNumber(Original) == 4, "First free number must combine disk and registration sets.");
+            Require(ChromeProfileCounterEngine.MutationMutexName(f.State).StartsWith("Local\\AIProjects.ChromeProfileCounter.", StringComparison.Ordinal), "Per-user Local State mutex must use Local\\ namespace.");
             Throws<FileNotFoundException>(() => engine.ReadStateText(), "Missing Local State must fail without being synthesized.");
             Require(!File.Exists(f.State), "Read-only inspection created Local State.");
             Require(!Directory.Exists(f.Backups), "Read-only inspection created backups.");

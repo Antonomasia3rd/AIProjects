@@ -56,6 +56,7 @@ Notes:
 using WinStationQueryEnforcementCore_t =
     BOOLEAN(WINAPI*)(HANDLE, ULONG, ULONG, PVOID, ULONG, PULONG);
 static WinStationQueryEnforcementCore_t WinStationQueryEnforcementCore_Original;
+static HMODULE g_winstaModule = nullptr;
 
 static BOOLEAN WINAPI WinStationQueryEnforcementCore_Hook(HANDLE hServer,
                                                           ULONG arg2,
@@ -167,11 +168,14 @@ BOOL Wh_ModInit() {
         Wh_Log(L"loading the winsta apiset / winsta.dll failed: %lu", GetLastError());
         return FALSE;
     }
+    g_winstaModule = winsta;
 
     void* target =
         reinterpret_cast<void*>(GetProcAddress(winsta, "WinStationQueryEnforcementCore"));
     if (!target) {
         Wh_Log(L"WinStationQueryEnforcementCore not exported by winsta.dll");
+        FreeLibrary(g_winstaModule);
+        g_winstaModule = nullptr;
         return FALSE;
     }
 
@@ -179,6 +183,8 @@ BOOL Wh_ModInit() {
             target, reinterpret_cast<void*>(WinStationQueryEnforcementCore_Hook),
             reinterpret_cast<void**>(&WinStationQueryEnforcementCore_Original))) {
         Wh_Log(L"Wh_SetFunctionHook failed");
+        FreeLibrary(g_winstaModule);
+        g_winstaModule = nullptr;
         return FALSE;
     }
 
@@ -186,4 +192,9 @@ BOOL Wh_ModInit() {
     return TRUE;
 }
 
-void Wh_ModUninit() {}
+void Wh_ModUninit() {
+    if (g_winstaModule) {
+        FreeLibrary(g_winstaModule);
+        g_winstaModule = nullptr;
+    }
+}

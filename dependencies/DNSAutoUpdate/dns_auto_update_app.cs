@@ -192,7 +192,8 @@ static class DNSAutoUpdate
             throw new IOException("Could not persist the command-line setting batch.");
 
         Options initialSettings = LoadRuntimeSettings();
-        ReconcileStartup();
+        if (!commandLine.Once)
+            ReconcileStartup();
         InitializeControlObjects();
         if (!AcquireProfileMutex())
         {
@@ -1162,7 +1163,7 @@ static class DNSAutoUpdate
                         bool succeeded;
                         try
                         {
-                            succeeded = RunCycleSerialized(settings, managed, observation);
+                            succeeded = RunCycle(settings, managed, observation, false);
                         }
                         catch (OperationCanceledException)
                         {
@@ -1856,7 +1857,7 @@ static class DNSAutoUpdate
             return false;
         }
 
-        bool verifiedReplacementExists = existing.Any(ip => serverIps.Contains(ip));
+        bool verifiedReplacementExists = serverIps.Count > 0 && serverIps.All(ip => existing.Contains(ip));
         foreach (string ip in existing.Where(ip => !serverIps.Contains(ip)).ToList())
         {
             if (!removalsAllowed)
@@ -1868,7 +1869,7 @@ static class DNSAutoUpdate
             if (!o.WhatIf && !verifiedReplacementExists)
             {
                 Log(o, "   ERROR: stale IP " + ip +
-                    " retained because no desired replacement was verified present.");
+                    " retained because not all desired replacements were verified present.");
                 succeeded = false;
                 continue;
             }
@@ -1948,14 +1949,15 @@ static class DNSAutoUpdate
             string line;
             while ((line = reader.ReadLine()) != null)
             {
-                if (!Regex.IsMatch(line, @"(?:^|\s)A(?:\s|$)", RegexOptions.IgnoreCase))
+                Match m = Regex.Match(
+                    line,
+                    @"^\s*(?:[^\s]+\s+)?(?:\[Aging:\d+\]\s+)?\d+\s+A\s+(\d{1,3}(?:\.\d{1,3}){3})\s*$",
+                    RegexOptions.CultureInvariant);
+                if (!m.Success)
                     continue;
-                foreach (Match m in Regex.Matches(line, @"\b(?:\d{1,3}\.){3}\d{1,3}\b"))
-                {
-                    string ip;
-                    if (TryNormalizeStrictIPv4(m.Value, out ip))
-                        set.Add(ip);
-                }
+                string ip;
+                if (TryNormalizeStrictIPv4(m.Groups[1].Value, out ip))
+                    set.Add(ip);
             }
         }
         return set.ToList();

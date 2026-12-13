@@ -96,13 +96,13 @@ inline std::unique_ptr<Gdiplus::Bitmap> IconBitmap(HICON icon){
         }
     }
     ReleaseDC(nullptr,screen);
-    // A PARGB Bitmap constructed over scan0 and then Clone'd can retain that
-    // borrowed storage. Own the pixels before this local vector is destroyed;
-    // one retained icon is rendered and PNG-encoded repeatedly by EnsureAssets.
-    auto result=std::make_unique<Bitmap>(width,height,PixelFormat32bppPARGB);
+    // A Bitmap constructed over scan0 and then Clone'd can retain that
+    // borrowed storage. Own the straight-alpha pixels before this local vector
+    // is destroyed; one retained icon is rendered and PNG-encoded repeatedly.
+    auto result=std::make_unique<Bitmap>(width,height,PixelFormat32bppARGB);
     if(result->GetLastStatus()!=Ok)return {};
     Rect bounds(0,0,width,height);BitmapData destination{};
-    if(result->LockBits(&bounds,ImageLockModeWrite,PixelFormat32bppPARGB,&destination)!=Ok)return {};
+    if(result->LockBits(&bounds,ImageLockModeWrite,PixelFormat32bppARGB,&destination)!=Ok)return {};
     const auto stride=static_cast<std::ptrdiff_t>(destination.Stride),rowBytes=static_cast<std::ptrdiff_t>(width)*4;
     const bool writable=destination.Scan0&&(stride>=rowBytes||stride<=-rowBytes);
     if(writable)for(int row=0;row<height;++row)
@@ -187,8 +187,8 @@ inline bool EnsureAssets(const Configuration& configuration,const std::wstring& 
         {base+L"Large.png",310,310,!background.colored},{base+L"Small.png",70,70,!background.colored},{base+L"Logo44.png",44,44,true},{base+L"Logo30.png",30,30,true}};
     struct Session{ULONG_PTR token=0;~Session(){if(token)GdiplusShutdown(token);}}session;GdiplusStartupInput input;
     if(GdiplusStartup(&session.token,&input,nullptr)!=Ok){error=L"Windows could not initialize launcher artwork rendering.";return false;}
-    UINT count=0,bytes=0;if(GetImageEncodersSize(&count,&bytes)!=Ok||!bytes)return false;
-    std::vector<BYTE> storage(bytes);auto* codecs=reinterpret_cast<ImageCodecInfo*>(storage.data());if(GetImageEncoders(count,bytes,codecs)!=Ok)return false;
+    UINT count=0,bytes=0;if(GetImageEncodersSize(&count,&bytes)!=Ok||!bytes){error=L"Windows could not query PNG artwork encoders.";return false;}
+    std::vector<BYTE> storage(bytes);auto* codecs=reinterpret_cast<ImageCodecInfo*>(storage.data());if(GetImageEncoders(count,bytes,codecs)!=Ok){error=L"Windows could not enumerate PNG artwork encoders.";return false;}
     CLSID png{};bool found=false;for(UINT index=0;index<count;++index)if(wcscmp(codecs[index].MimeType,L"image/png")==0){png=codecs[index].Clsid;found=true;break;}
     if(!found){error=L"PNG artwork encoding is unavailable.";return false;}
     auto artwork=configuration.iconMode==L"None"?nullptr:LoadArtwork(configuration);

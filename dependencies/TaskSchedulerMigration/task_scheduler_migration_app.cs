@@ -596,6 +596,15 @@ static class TaskSchedulerMigration
                     Console.ForegroundColor = ConsoleColor.Cyan;
                     Console.WriteLine("[ACTION] Re-registering: " + fullName);
                     Console.ResetColor();
+                    string existingSddl = null;
+                    try
+                    {
+                        existingSddl = (string)taskRef.Task.GetSecurityDescriptor(0xF);
+                    }
+                    catch
+                    {
+                        existingSddl = null;
+                    }
                     object registeredTask = taskRef.Folder.RegisterTask(
                         taskRef.Name,
                         updatedXml,
@@ -603,7 +612,7 @@ static class TaskSchedulerMigration
                         null,
                         null,
                         registrationLogonType,
-                        null);
+                        existingSddl);
                     ReleaseComObject(registeredTask);
 
                     Console.ForegroundColor = ConsoleColor.Green;
@@ -672,6 +681,8 @@ static class TaskSchedulerMigration
     {
         var pending = new Stack<object>();
         pending.Push(initialFolder);
+        try
+        {
         while (pending.Count != 0)
         {
             dynamic folder = pending.Pop();
@@ -757,6 +768,12 @@ static class TaskSchedulerMigration
                 ReleaseComObject(folderCollection);
             }
         }
+        }
+        finally
+        {
+            while (pending.Count != 0)
+                ReleaseComObject(pending.Pop());
+        }
     }
 
     static string SafeFolderPath(dynamic folder)
@@ -779,12 +796,28 @@ static class TaskSchedulerMigration
         Console.WriteLine(Unwrap(ex).Message);
     }
 
+    static bool IsPrincipalUserIdNode(XmlNode node)
+    {
+        if (node == null || node.NodeType != XmlNodeType.Element ||
+            !String.Equals(node.LocalName, "UserId", StringComparison.Ordinal))
+            return false;
+        XmlNode principal = node.ParentNode;
+        if (principal == null || principal.NodeType != XmlNodeType.Element ||
+            !String.Equals(principal.LocalName, "Principal", StringComparison.Ordinal))
+            return false;
+        XmlNode principals = principal.ParentNode;
+        return principals != null && principals.NodeType == XmlNodeType.Element &&
+            String.Equals(principals.LocalName, "Principals", StringComparison.Ordinal);
+    }
+
     static bool TaskXmlContainsUserId(string xml, string oldSid)
     {
+        string target = (oldSid ?? "").Trim();
         XmlDocument doc = LoadTaskXml(xml);
         foreach (XmlNode node in doc.GetElementsByTagName("UserId"))
         {
-            if (node.InnerText == oldSid)
+            if (IsPrincipalUserIdNode(node) &&
+                String.Equals((node.InnerText ?? "").Trim(), target, StringComparison.OrdinalIgnoreCase))
                 return true;
         }
         return false;
@@ -792,18 +825,20 @@ static class TaskSchedulerMigration
 
     static string UpdateTaskXmlUserId(string xml, string from, string to)
     {
+        string target = (from ?? "").Trim();
         XmlDocument doc = LoadTaskXml(xml);
         bool changed = false;
         foreach (XmlNode node in doc.GetElementsByTagName("UserId"))
         {
-            if (node.InnerText == from)
+            if (IsPrincipalUserIdNode(node) &&
+                String.Equals((node.InnerText ?? "").Trim(), target, StringComparison.OrdinalIgnoreCase))
             {
                 node.InnerText = to;
                 changed = true;
             }
         }
         if (!changed)
-            throw new InvalidOperationException("Matched task XML did not contain a UserId node for " + from);
+            throw new InvalidOperationException("Matched task XML did not contain a Principal UserId node for " + from);
         return doc.OuterXml;
     }
 

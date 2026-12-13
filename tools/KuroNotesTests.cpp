@@ -62,7 +62,7 @@ void Respond(aip::HttpFetchResponse& response, const std::string& body) { respon
 void TransportTests() {
     auto cfg = Settings(); int calls = 0;
     const HttpTransport transport = [&](const aip::HttpFetchOptions& options, aip::HttpFetchResponse& response, std::wstring&) {
-        Check(options.method == L"POST" && !options.followRedirects && options.url.find(cfg.gameToken) == std::wstring::npos, "all credential requests POST to fixed endpoints with redirects disabled");
+        Check(options.method == L"POST" && !options.followRedirects && options.allowNon2xx && options.url.find(cfg.gameToken) == std::wstring::npos, "all credential requests POST to fixed endpoints with redirects disabled and non-2xx diagnostics enabled");
         Check(options.timeout.count() > 0 && options.timeout <= std::chrono::seconds(cfg.timeoutSeconds) && options.maximumBytes == 1048576, "each request uses remaining whole-flow deadline and bounded bytes");
         if (++calls == 1) {
             Check(options.url == L"https://sdkapi.kurogame-service.com/sdkcom/v2/user/oauth/code/generate.lg" && options.body.find("PRIVATE%2BTOKEN%26VALUE") != std::string::npos && options.body.find("scope=launcher") != std::string::npos, "OAuth access token form encoding matches verified launcher flow");
@@ -93,6 +93,8 @@ void TransportTests() {
     Check(calls == 0 && result.state == State::Error, "cancel before OAuth never executes a transport");
     result = Fetch(cfg, [&](const auto&, auto&, auto& transportError) { transportError = cfg.gameToken + L" leaked server diagnostic"; return false; });
     Check(result.state == State::Error && result.failure==FailureKind::Transient && result.line2.find(cfg.gameToken) == std::wstring::npos, "transport diagnostics never echo game credentials and classify a temporary connection failure");
+    result = Fetch(cfg, [&](const auto& options, auto& response, auto&) { Check(options.allowNon2xx, "Kuro requests allow non-2xx status inspection"); response.statusCode = 401; return true; });
+    Check(result.state == State::Error && result.failure == FailureKind::Rejected && result.line2.find(L"HTTP 401") != std::wstring::npos, "HTTP 401 reaches the Kuro rejection diagnostic branch");
     result = Fetch(cfg, [&](const auto&, auto& response, auto&) { Respond(response, R"({"codes":-1,"message":"PRIVATE+TOKEN&VALUE"})"); return true; });
     Check(result.state == State::Error && result.line2.find(cfg.gameToken) == std::wstring::npos, "upstream API errors never echo game credentials");
     Check(result.failure==FailureKind::Rejected&&result.line2.find(L"code -1")!=std::wstring::npos&&result.line2.find(L"expired")==std::wstring::npos,

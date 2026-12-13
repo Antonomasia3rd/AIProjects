@@ -258,6 +258,35 @@ static void ConvertGatewayButtons(std::string& activity)
     {
         activity.insert(valueStart + labelArray.size(), ",\"metadata\":{\"button_urls\":" + urlArray + "}");
     }
+    else if (metaValueStart < metaValueEnd && metaValueEnd <= activity.size() &&
+             activity[metaValueStart] == '{' && activity[metaValueEnd - 1] == '}')
+    {
+        std::string metadataObject = activity.substr(metaValueStart, metaValueEnd - metaValueStart);
+        size_t urlsKeyPos = 0;
+        size_t urlsValueStart = 0;
+        size_t urlsValueEnd = 0;
+        if (FindJsonFieldValue(metadataObject, "button_urls", urlsKeyPos, urlsValueStart, urlsValueEnd))
+        {
+            metadataObject.replace(urlsValueStart, urlsValueEnd - urlsValueStart, urlArray);
+        }
+        else
+        {
+            size_t innerPos = 1;
+            while (innerPos + 1 < metadataObject.size() &&
+                   isspace(static_cast<unsigned char>(metadataObject[innerPos])))
+            {
+                ++innerPos;
+            }
+            const std::string insertion = (innerPos + 1 < metadataObject.size() ? "," : "") +
+                std::string("\"button_urls\":") + urlArray;
+            metadataObject.insert(metadataObject.size() - 1, insertion);
+        }
+        activity.replace(metaValueStart, metaValueEnd - metaValueStart, metadataObject);
+    }
+    else if (metaValueStart < metaValueEnd && metaValueEnd <= activity.size())
+    {
+        activity.replace(metaValueStart, metaValueEnd - metaValueStart, "{\"button_urls\":" + urlArray + "}");
+    }
 }
 
 struct WinHttpHandle
@@ -420,23 +449,26 @@ public:
             [this]() { request_ = nullptr; },
             "Gateway connection cancelled.");
 
-        websocket_ = WinHttpWebSocketCompleteUpgrade(request_, 0);
-        if (websocket_ == nullptr)
+        HINTERNET rawWebsocket = WinHttpWebSocketCompleteUpgrade(request_, 0);
+        if (rawWebsocket == nullptr)
         {
             ThrowWinHttp("WinHttpWebSocketCompleteUpgrade");
         }
         DWORD closeTimeoutMs = static_cast<DWORD>(options_.closeTimeoutMs);
         if (!WinHttpSetOption(
-                websocket_,
+                rawWebsocket,
                 WINHTTP_OPTION_WEB_SOCKET_CLOSE_TIMEOUT,
                 &closeTimeoutMs,
                 sizeof(closeTimeoutMs)))
         {
             DWORD error = GetLastError();
-            WinHttpCloseHandle(websocket_);
-            websocket_ = nullptr;
+            WinHttpCloseHandle(rawWebsocket);
             SetLastError(error);
             ThrowWinHttp("WINHTTP_OPTION_WEB_SOCKET_CLOSE_TIMEOUT");
+        }
+        {
+            std::lock_guard<std::mutex> lock(sendMutex_);
+            websocket_ = std::make_shared<WebSocketHandle>(rawWebsocket);
         }
         WinHttpCloseHandle(request_);
         request_ = nullptr;
@@ -602,10 +634,117 @@ public:
     }
 
 private:
+    struct WebSocketHandle
+    {
+        std::mutex stateMutex;
+        HINTERNET handle = nullptr;
+        bool aborted = false;
+        bool closed = false;
+        int activeCalls = 0;
+
+        explicit WebSocketHandle(HINTERNET value) : handle(value) {}
+        ~WebSocketHandle()
+        {
+            AbortClose();
+        }
+
+        WebSocketHandle(const WebSocketHandle&) = delete;
+        WebSocketHandle& operator=(const WebSocketHandle&) = delete;
+
+        HINTERNET BeginCall()
+        {
+            std::lock_guard<std::mutex> lock(stateMutex);
+            if (aborted || closed || handle == nullptr)
+            {
+                return nullptr;
+            }
+            ++activeCalls;
+            return handle;
+        }
+
+        void EndCall()
+        {
+            std::lock_guard<std::mutex> lock(stateMutex);
+            if (activeCalls > 0)
+            {
+                --activeCalls;
+            }
+        }
+
+        void Shutdown()
+        {
+            std::lock_guard<std::mutex> lock(stateMutex);
+            if (aborted || closed || handle == nullptr)
+            {
+                aborted = true;
+                return;
+            }
+            aborted = true;
+            WinHttpWebSocketShutdown(handle, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
+        }
+
+        void AbortClose()
+        {
+            HINTERNET toClose = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(stateMutex);
+                aborted = true;
+                if (!closed && handle != nullptr)
+                {
+                    closed = true;
+                    toClose = handle;
+                    handle = nullptr;
+                }
+            }
+            if (toClose != nullptr)
+            {
+                WinHttpCloseHandle(toClose);
+            }
+        }
+    };
+
+    struct WebSocketCallGuard
+    {
+        std::shared_ptr<WebSocketHandle> owner;
+        HINTERNET handle = nullptr;
+
+        explicit WebSocketCallGuard(std::shared_ptr<WebSocketHandle> target)
+            : owner(std::move(target)),
+              handle(owner ? owner->BeginCall() : nullptr)
+        {
+        }
+
+        ~WebSocketCallGuard()
+        {
+            if (owner && handle != nullptr)
+            {
+                owner->EndCall();
+            }
+        }
+
+        WebSocketCallGuard(const WebSocketCallGuard&) = delete;
+        WebSocketCallGuard& operator=(const WebSocketCallGuard&) = delete;
+    };
+
+    struct SensitiveStringWiper
+    {
+        std::string& value;
+        explicit SensitiveStringWiper(std::string& target) : value(target) {}
+        ~SensitiveStringWiper() noexcept
+        {
+            if (!value.empty())
+            {
+                SecureZeroMemory(&value[0], value.size());
+            }
+        }
+        SensitiveStringWiper(const SensitiveStringWiper&) = delete;
+        SensitiveStringWiper& operator=(const SensitiveStringWiper&) = delete;
+    };
+
     HINTERNET session_ = nullptr;
     HINTERNET connect_ = nullptr;
     HINTERNET request_ = nullptr;
-    HINTERNET websocket_ = nullptr;
+    std::shared_ptr<WebSocketHandle> websocket_;
     std::wstring token_;
     std::wstring clientId_;
     bool verbose_ = false;
@@ -770,31 +909,27 @@ private:
 
         std::string data=aip::discord::BuildGatewayIdentifyBody(token_,properties,clientState,options_.capabilities,
             readerOnly_?std::string{}:BuildPresenceData(initialActivityJson,initialStatus),readerOnly_);
+        SensitiveStringWiper dataWiper{ data };
 
         identifySent_ = true; // counted even if the send fails part-way
         SendPayload(2, data);
-        if(!data.empty())SecureZeroMemory(&data[0],data.size());
         LogInfo(L"Gateway IDENTIFY sent.");
     }
 
     void AbortSocket(bool sendCloseFrame)
     {
-        HINTERNET ws = nullptr;
+        std::shared_ptr<WebSocketHandle> ws;
         {
             std::lock_guard<std::mutex> lock(sendMutex_);
-            ws = websocket_;
-            if (ws != nullptr)
+            ws = std::move(websocket_);
+            if (ws && sendCloseFrame)
             {
-                if (sendCloseFrame)
-                {
-                    WinHttpWebSocketShutdown(ws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
-                }
-                websocket_ = nullptr;
+                ws->Shutdown();
             }
         }
-        if (ws != nullptr)
+        if (ws)
         {
-            WinHttpCloseHandle(ws);
+            ws->AbortClose();
         }
     }
 
@@ -805,9 +940,10 @@ private:
             std::lock_guard<std::mutex> lock(sessionMutex_);
             sessionId = resumeSessionId_;
         }
-        std::string data = "{"; bool first = true; JsonFieldString(data, first, "token", token_);
+        std::string data = "{"; SensitiveStringWiper dataWiper{ data };
+        bool first = true; JsonFieldString(data, first, "token", token_);
         JsonFieldString(data, first, "session_id", sessionId); JsonFieldNumber(data, first, "seq", lastSequence_.load()); data += '}';
-        SendPayload(6, data); if (!data.empty()) SecureZeroMemory(&data[0], data.size()); LogInfo(L"Gateway resume requested.");
+        SendPayload(6, data); LogInfo(L"Gateway resume requested.");
     }
 
     std::string BuildPresenceData(const std::string& activityJson, const std::wstring& status)
@@ -933,13 +1069,18 @@ private:
         }
 
         std::lock_guard<std::mutex> lock(sendMutex_);
-        if (!connected_.load() || websocket_ == nullptr)
+        if (!connected_.load() || !websocket_)
+        {
+            throw std::runtime_error("Gateway WebSocket is not connected.");
+        }
+        WebSocketCallGuard call(websocket_);
+        if (call.handle == nullptr)
         {
             throw std::runtime_error("Gateway WebSocket is not connected.");
         }
 
         DWORD result = WinHttpWebSocketSend(
-            websocket_,
+            call.handle,
             WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE,
             const_cast<char*>(json.data()),
             static_cast<DWORD>(json.size()));
@@ -949,9 +1090,12 @@ private:
         }
     }
 
-    void SendHeartbeat()
+    void SendHeartbeat(bool periodic = true)
     {
-        heartbeatAcked_ = false;
+        if (periodic)
+        {
+            heartbeatAcked_ = false;
+        }
         std::string payload = "{";
         bool first = true;
         JsonFieldNumber(payload, first, "op", 1);
@@ -1036,12 +1180,13 @@ private:
                 std::string message;
                 for (;;)
                 {
-                    HINTERNET ws = nullptr;
+                    std::shared_ptr<WebSocketHandle> ws;
                     {
                         std::lock_guard<std::mutex> lock(sendMutex_);
                         ws = websocket_;
                     }
-                    if (ws == nullptr)
+                    WebSocketCallGuard receiveCall(ws);
+                    if (receiveCall.handle == nullptr)
                     {
                         connected_ = false;
                         return;
@@ -1049,7 +1194,7 @@ private:
                     DWORD bytesRead = 0;
                     WINHTTP_WEB_SOCKET_BUFFER_TYPE type = WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE;
                     DWORD result = WinHttpWebSocketReceive(
-                        ws,
+                        receiveCall.handle,
                         buffer.data(),
                         static_cast<DWORD>(buffer.size()),
                         &bytesRead,
@@ -1069,12 +1214,15 @@ private:
                         USHORT closeStatus = 0;
                         char reason[256] = {};
                         DWORD reasonLength = 0;
-                        DWORD closeResult = WinHttpWebSocketQueryCloseStatus(
-                            ws,
-                            &closeStatus,
-                            reason,
-                            static_cast<DWORD>(sizeof(reason) - 1),
-                            &reasonLength);
+                        WebSocketCallGuard closeQueryCall(ws);
+                        DWORD closeResult = closeQueryCall.handle != nullptr
+                            ? WinHttpWebSocketQueryCloseStatus(
+                                closeQueryCall.handle,
+                                &closeStatus,
+                                reason,
+                                static_cast<DWORD>(sizeof(reason) - 1),
+                                &reasonLength)
+                            : ERROR_INVALID_HANDLE;
                         std::wstring closeText = L"Gateway websocket closed.";
                         if (closeResult == ERROR_SUCCESS)
                         {
@@ -1169,7 +1317,7 @@ private:
         {
             try
             {
-                SendHeartbeat();
+                SendHeartbeat(false);
             }
             catch (const std::exception& ex)
             {

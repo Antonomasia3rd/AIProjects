@@ -9,7 +9,7 @@ if ($script:AipYtmRequest.Intent -notin @('legacy','menu','run')) { throw 'Unkno
 $userIdentity = [Environment]::UserName
 $mutexPrefix = 'AIProjects.YouTubeMusicWorker.'
 if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
-    $mutexPrefix = 'Global\AIProjects.YouTubeMusicWorker.'
+    $mutexPrefix = 'Local\AIProjects.YouTubeMusicWorker.'
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     try { $userIdentity = $identity.User.Value } finally { $identity.Dispose() }
 }

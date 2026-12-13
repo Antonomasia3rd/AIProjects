@@ -148,6 +148,7 @@ class SmtcArtworkCache {
     std::shared_ptr<smtc_artwork_detail::Directory> directory_;
     std::mutex mutex_;
     std::map<std::wstring, std::weak_ptr<const SmtcArtworkFile>> files_;
+    std::atomic<std::uint64_t> generation_{0};
 public:
     SmtcArtworkCache(const std::wstring& product, const std::wstring& absoluteProfile)
         : directory_(std::make_shared<smtc_artwork_detail::Directory>(product + L"\n" + absoluteProfile)) {}
@@ -171,7 +172,8 @@ public:
         if (retainEncoded && (width > 256 || height > 256)) { error = L"The application icon exceeds its decoded dimension limit."; return {}; }
         if (!directory_->Prepare()) { error = L"Could not create the profile's temporary artwork cache."; return {}; }
         auto asset = std::make_shared<SmtcArtworkFile>();
-        const auto path = directory_->path + L"\\" + hash + (retainEncoded ? L"-icon.img" : L".bmp");
+        const auto generation = ++generation_;
+        const auto path = directory_->path + L"\\" + hash + L"-" + std::to_wstring(generation) + (retainEncoded ? L"-icon.img" : L".bmp");
         const auto temporary = path + L".tmp";
         HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file == INVALID_HANDLE_VALUE) { error = L"Could not create the media artwork file."; return {}; }

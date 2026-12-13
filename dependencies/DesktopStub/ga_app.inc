@@ -1693,7 +1693,7 @@ static int HandleAppxActivationAndExit()
         ValidateFormatStrings();
         NormalizeSeparatorStrings();
         std::wstring clearFailure;
-        if (Appx_Clear_LiveTileBare(clearFailure,TileInstanceModeRequested()))
+        if (Appx_Clear_LiveTileBare(clearFailure,CommandLineRequestsLiveTileClearShutdownPolicy()))
         {
             AppxActivationTrace(L"Live Tile cleared under package identity");
             return 0;
@@ -1732,7 +1732,7 @@ static int HandlePackagedLiveTileClearOnlyAndExit()
     LoadRuntimeSettingsFromIni(false);
 
     std::wstring failure;
-    if (Appx_Clear_LiveTileBare(failure,TileInstanceModeRequested()))
+    if (Appx_Clear_LiveTileBare(failure,CommandLineRequestsLiveTileClearShutdownPolicy()))
     {
         AppxActivationTrace(L"Live Tile cleared under package identity");
         return 0;
@@ -2458,6 +2458,7 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
     {
         LogWin32Failure(L"RegisterClassW");
         ShutdownGdiPlusForExit();
+        ReleaseSingleInstanceMutex();
         return 1;
     }
     g_hwnd = CreateWindowExW(0, WINDOW_CLASS_NAME, g_instanceWindowTitle.c_str(), 0, 0, 0, 0, 0, nullptr, nullptr, hi, nullptr);
@@ -2465,6 +2466,7 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
     {
         LogWin32Failure(L"CreateWindowExW");
         ShutdownGdiPlusForExit();
+        ReleaseSingleInstanceMutex();
         return 1;
     }
     g_shutdownWindow = g_hwnd;

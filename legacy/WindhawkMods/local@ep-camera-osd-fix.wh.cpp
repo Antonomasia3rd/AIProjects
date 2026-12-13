@@ -167,9 +167,13 @@ struct Range {
 };
 
 bool GetModuleImage(HMODULE module, ModuleImage* image) {
+    if (!module) {
+        return false;
+    }
     auto* base = reinterpret_cast<const uint8_t*>(module);
     auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) {
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE ||
+        dos->e_lfanew <= 0 || dos->e_lfanew >= 0x10000000) {
         return false;
     }
     auto* nt =

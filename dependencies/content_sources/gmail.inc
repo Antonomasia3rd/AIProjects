@@ -7,7 +7,7 @@ namespace aip { namespace gmail {
 using Hooks=aip::google_calendar::Hooks;using Session=aip::google_calendar::Session;using Cancel=aip::google_calendar::Cancel;
 namespace detail {
 namespace google=aip::google_calendar::detail;
-inline std::wstring MailError(std::wstring error){std::size_t at=0;while((at=error.find(L"Calendar",at))!=std::wstring::npos){error.replace(at,8,L"Mail");at+=4;}return error;}
+inline std::wstring MailError(std::wstring error){std::size_t at=0;while((at=error.find(L"Calendar",at))!=std::wstring::npos){error.replace(at,8,L"Mail");at+=4;}at=0;while((at=error.find(L"calendar",at))!=std::wstring::npos){error.replace(at,8,L"mail");at+=4;}return error;}
 inline bool Id(const std::wstring& id){return !id.empty()&&id.size()<=256&&std::all_of(id.begin(),id.end(),[](wchar_t c){return(c>=L'a'&&c<=L'z')||(c>=L'A'&&c<=L'Z')||(c>=L'0'&&c<=L'9')||c==L'-'||c==L'_';});}
 inline std::wstring Clean(std::wstring text,std::size_t maximum=2048){
     for(auto& c:text)if(c<0x20||c==0x7f)c=L' ';return aip::datetime::Trim(text.substr(0,maximum));

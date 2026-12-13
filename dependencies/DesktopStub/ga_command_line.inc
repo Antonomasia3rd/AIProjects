@@ -41,6 +41,7 @@ struct CommandLineOptions
     bool comRegistrationHelper = false;
     bool appxActivationServer = false;
     bool liveTileClearOnly = false;
+    bool liveTileClearShutdownPolicy = false;
     bool launchedFromAppxStub = false;
     bool launchedFromModeSwitch = false;
     DWORD waitForPid = 0;
@@ -1161,6 +1162,7 @@ static bool IsInternalAppActivationActionArgument(const std::wstring& arg)
     return IEquals(arg, L"relaunch-live-tile") ||
         IEquals(arg, L"tile-update") ||
         IEquals(arg, L"tile-clear") ||
+        IEquals(arg, L"tile-clear-shutdown") ||
         IEquals(arg, L"show-messagebox");
 }
 
@@ -1254,9 +1256,10 @@ static bool ParseCommandLineOptions()
             g_commandLine.launchedFromModeSwitch = true;
             continue;
         }
-        if (IEquals(arg, L"tile-clear"))
+        if (IEquals(arg, L"tile-clear") || IEquals(arg, L"tile-clear-shutdown"))
         {
             g_commandLine.liveTileClearOnly = true;
+            g_commandLine.liveTileClearShutdownPolicy = IEquals(arg, L"tile-clear-shutdown");
             continue;
         }
         if (IsInternalAppActivationActionArgument(arg))
@@ -2464,6 +2467,11 @@ static bool CommandLineLiveTileModeChanged()
 static bool CommandLineRequestsLiveTileClearOnly()
 {
     return g_commandLine.liveTileClearOnly;
+}
+
+static bool CommandLineRequestsLiveTileClearShutdownPolicy()
+{
+    return g_commandLine.liveTileClearShutdownPolicy;
 }
 
 static bool CommandLineTrayIconChanged()

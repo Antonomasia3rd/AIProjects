@@ -1950,7 +1950,7 @@ static bool Appx_Clear_Or_Request_LiveTile(std::wstring& failureMessage,bool shu
         std::wstring activationFailure;
         bool activated = ActivateRegisteredPackageApplication(
             manifestInfo,
-            L"tile-clear",
+            shutdownPolicy ? L"tile-clear-shutdown" : L"tile-clear",
             activationFailure,
             &activatedPid);
 

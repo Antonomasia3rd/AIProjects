@@ -62,6 +62,7 @@ struct PasswordDialogState
     std::wstring title;
     std::wstring prompt;
     bool confirm = false;
+    bool allowCancel = false;
     bool accepted = false;
     std::wstring password;
     HWND edit1 = nullptr;
@@ -764,15 +765,36 @@ static bool ResetPasswordAttemptState(
 
 static void WaitForPasswordLockout(ULONGLONG waitUntil)
 {
+    const ULONGLONG now = CurrentUtcFileTimeValue();
+    if (now >= waitUntil)
+    {
+        return;
+    }
+    const ULONGLONG initialRemainingMs = (std::min<ULONGLONG>)(
+        (waitUntil - now + 9999ULL) / 10000ULL,
+        3600ULL * 1000ULL);
+    const ULONGLONG deadlineTick = GetTickCount64() + initialRemainingMs;
     for (;;)
     {
-        ULONGLONG now = CurrentUtcFileTimeValue();
-        if (now >= waitUntil)
+        const ULONGLONG currentTick = GetTickCount64();
+        if (currentTick >= deadlineTick)
         {
             return;
         }
-        ULONGLONG remainingMs = (waitUntil - now + 9999ULL) / 10000ULL;
-        Sleep(static_cast<DWORD>((std::min<ULONGLONG>)(remainingMs, 1000)));
+        const ULONGLONG remainingMs = deadlineTick - currentTick;
+        const DWORD waitSlice = static_cast<DWORD>((std::min<ULONGLONG>)(remainingMs, 250ULL));
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, waitSlice, QS_ALLINPUT);
+        MSG msg = {};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+        {
+            if (msg.message == WM_QUIT)
+            {
+                PostQuitMessage(static_cast<int>(msg.wParam));
+                return;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
     }
 }
 
@@ -841,9 +863,10 @@ static LRESULT CALLBACK PasswordWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         SendMessageW(label, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
 
         state->edit1 = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-            WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
             16, 44, 340, 24, hwnd, reinterpret_cast<HMENU>(1001), nullptr, nullptr);
         SendMessageW(state->edit1, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        SendMessageW(state->edit1, EM_LIMITTEXT, 511, 0);
 
         int buttonY = 84;
         if (state->confirm) {
@@ -852,13 +875,14 @@ static LRESULT CALLBACK PasswordWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             SendMessageW(label2, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
 
             state->edit2 = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-                WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL,
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
                 16, 110, 340, 24, hwnd, reinterpret_cast<HMENU>(1002), nullptr, nullptr);
             SendMessageW(state->edit2, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+            SendMessageW(state->edit2, EM_LIMITTEXT, 511, 0);
             buttonY = 150;
         }
 
-        HWND ok = CreateWindowExW(0, L"BUTTON", L"OK", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+        HWND ok = CreateWindowExW(0, L"BUTTON", L"OK", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
             272, buttonY, 84, 28, hwnd, reinterpret_cast<HMENU>(IDOK), nullptr, nullptr);
         SendMessageW(ok, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
         if (!label || !state->edit1 || !ok || (state->confirm && !state->edit2)) {
@@ -868,12 +892,18 @@ static LRESULT CALLBACK PasswordWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         return 0;
     }
     case WM_COMMAND:
+        if (LOWORD(wParam) == IDCANCEL && state && state->allowCancel) {
+            DestroyWindow(hwnd);
+            return 0;
+        }
         if (LOWORD(wParam) == IDOK && state) {
             wchar_t first[512] = {};
             wchar_t second[512] = {};
             GetWindowTextW(state->edit1, first, static_cast<int>(std::size(first)));
+            SetWindowTextW(state->edit1, L"");
             if (state->confirm) {
                 GetWindowTextW(state->edit2, second, static_cast<int>(std::size(second)));
+                SetWindowTextW(state->edit2, L"");
                 if (wcscmp(first, second) != 0) {
                     SecureZeroMemory(first, sizeof(first));
                     SecureZeroMemory(second, sizeof(second));
@@ -901,9 +931,21 @@ static LRESULT CALLBACK PasswordWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         }
         return 0;
     case WM_CLOSE:
-        ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+        if (state && state->allowCancel) {
+            DestroyWindow(hwnd);
+        } else {
+            ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+        }
         return 0;
     case WM_DESTROY:
+        if (state) {
+            if (state->edit1) {
+                SetWindowTextW(state->edit1, L"");
+            }
+            if (state->edit2) {
+                SetWindowTextW(state->edit2, L"");
+            }
+        }
         PostQuitMessage(0);
         return 0;
     default:
@@ -913,12 +955,13 @@ static LRESULT CALLBACK PasswordWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-static bool ShowPasswordDialog(const std::wstring& title, const std::wstring& prompt, bool confirm, bool startMinimized, bool topMost, std::wstring& password)
+static bool ShowPasswordDialog(const std::wstring& title, const std::wstring& prompt, bool confirm, bool startMinimized, bool topMost, std::wstring& password, bool allowCancel = false)
 {
     PasswordDialogState state;
     state.title = title;
     state.prompt = prompt;
     state.confirm = confirm;
+    state.allowCancel = allowCancel;
 
     HINSTANCE instance = GetModuleHandleW(nullptr);
     const wchar_t* className = L"SecureDesktopPasswordLauncherWindow";
@@ -982,6 +1025,9 @@ static bool ShowPasswordDialog(const std::wstring& title, const std::wstring& pr
             SendMessageW(hwnd, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
             continue;
         }
+        if (IsDialogMessageW(hwnd, &msg)) {
+            continue;
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
@@ -1007,7 +1053,7 @@ static int SetPassword(const std::wstring& executablePath)
         return 1;
     }
     std::wstring password;
-    if (!ShowPasswordDialog(L"Set Secure Desktop Password", L"New password:", true, false, true, password)) {
+    if (!ShowPasswordDialog(L"Set Secure Desktop Password", L"New password:", true, false, true, password, true)) {
         return 1;
     }
 
@@ -1115,19 +1161,41 @@ static PasswordAttemptReservation CheckPasswordLockout(
     return PasswordAttemptReservation::Granted;
 }
 
-static bool VerifyPassword(const GateConfig& config, bool startMinimized, bool* outStateError = nullptr)
+static bool LoadFreshPasswordMaterial(
+    const GateConfig& fallbackConfig,
+    GateConfig& activeConfig,
+    std::vector<BYTE>& salt,
+    std::vector<BYTE>& expectedHash,
+    bool& hasPbkdf2Hash,
+    bool* outStateError)
 {
-    if (outStateError) {
-        *outStateError = false;
+    salt.clear();
+    expectedHash.clear();
+    hasPbkdf2Hash = false;
+
+    activeConfig = LoadConfig(CurrentExePath(), true);
+    if (!activeConfig.valid) {
+        LogLine(L"Fresh password configuration reload failed: " + activeConfig.validationError);
+        MessageBoxW(
+            nullptr,
+            activeConfig.validationError.c_str(),
+            L"Secure Desktop Password Launcher",
+            MB_OK | MB_ICONERROR);
+        if (outStateError) {
+            *outStateError = true;
+        }
+        return false;
     }
 
-    std::vector<BYTE> salt;
-    std::vector<BYTE> expectedHash;
-    bool hasPbkdf2Hash = _wcsicmp(config.kdf.c_str(), kPasswordKdfName) == 0 &&
-        HexToBytes(config.pbkdf2HashHex, expectedHash) &&
+    if (activeConfig.configPath.empty()) {
+        activeConfig.configPath = fallbackConfig.configPath;
+    }
+
+    hasPbkdf2Hash = _wcsicmp(activeConfig.kdf.c_str(), kPasswordKdfName) == 0 &&
+        HexToBytes(activeConfig.pbkdf2HashHex, expectedHash) &&
         !expectedHash.empty();
-    if (!HexToBytes(config.saltHex, salt) ||
-        (!hasPbkdf2Hash && (!HexToBytes(config.hashHex, expectedHash) || expectedHash.empty())) ||
+    if (!HexToBytes(activeConfig.saltHex, salt) ||
+        (!hasPbkdf2Hash && (!HexToBytes(activeConfig.hashHex, expectedHash) || expectedHash.empty())) ||
         salt.empty()) {
         MessageBoxW(nullptr, L"Password is not configured. Run this program with the set-password argument first.",
             L"Secure Desktop Password Launcher", MB_OK | MB_ICONERROR);
@@ -1136,13 +1204,29 @@ static bool VerifyPassword(const GateConfig& config, bool startMinimized, bool* 
         }
         return false;
     }
+    return true;
+}
 
-    std::wstring promptTitle = L"Launching " + FriendlyNameForImage(config.launchPath) + L"...";
+static bool VerifyPassword(const GateConfig& config, bool startMinimized, bool* outStateError = nullptr)
+{
+    if (outStateError) {
+        *outStateError = false;
+    }
+
+    GateConfig activeConfig;
+    std::vector<BYTE> salt;
+    std::vector<BYTE> expectedHash;
+    bool hasPbkdf2Hash = false;
+    if (!LoadFreshPasswordMaterial(config, activeConfig, salt, expectedHash, hasPbkdf2Hash, outStateError)) {
+        return false;
+    }
+
+    std::wstring promptTitle = L"Launching " + FriendlyNameForImage(activeConfig.launchPath) + L"...";
     for (;;) {
         ULONGLONG waitUntil = 0;
         std::wstring lockoutError;
         PasswordAttemptReservation lockoutState = CheckPasswordLockout(
-            config,
+            activeConfig,
             waitUntil,
             lockoutError);
         if (lockoutState == PasswordAttemptReservation::Error)
@@ -1169,18 +1253,53 @@ static bool VerifyPassword(const GateConfig& config, bool startMinimized, bool* 
         }
 
         std::wstring password;
-        if (!ShowPasswordDialog(promptTitle, L"Password:", false, startMinimized, config.topMost, password)) {
+        if (!ShowPasswordDialog(promptTitle, L"Password:", false, startMinimized, activeConfig.topMost, password)) {
+            return false;
+        }
+
+        std::wstring reservationError;
+        PasswordAttemptReservation reservation = ReservePasswordAttempt(
+            activeConfig,
+            waitUntil,
+            reservationError);
+        if (reservation == PasswordAttemptReservation::Error)
+        {
+            SecureClear(password);
+            LogLine(
+                reservationError.empty()
+                    ? L"Could not reserve a protected password-attempt slot"
+                    : reservationError);
+            MessageBoxW(
+                nullptr,
+                L"The protected password-attempt state could not be updated. Access is denied.",
+                L"Secure Desktop Password Prompt",
+                MB_OK | MB_ICONERROR);
+            if (outStateError) {
+                *outStateError = true;
+            }
+            return false;
+        }
+        if (reservation == PasswordAttemptReservation::Locked)
+        {
+            SecureClear(password);
+            WaitForPasswordLockout(waitUntil);
+            startMinimized = false;
+            continue;
+        }
+
+        if (!LoadFreshPasswordMaterial(config, activeConfig, salt, expectedHash, hasPbkdf2Hash, outStateError)) {
+            SecureClear(password);
             return false;
         }
 
         std::vector<BYTE> actualHash;
         bool hashed = hasPbkdf2Hash
-            ? DerivePasswordHash(salt, password, config.kdfIterations, actualHash)
+            ? DerivePasswordHash(salt, password, activeConfig.kdfIterations, actualHash)
             : HashPasswordLegacySha256(salt, password, actualHash);
         bool matches = hashed && ConstantTimeEquals(actualHash, expectedHash);
         if (matches) {
             if (!hasPbkdf2Hash) {
-                TryUpgradeLegacyPasswordHash(config, salt, password);
+                TryUpgradeLegacyPasswordHash(activeConfig, salt, password);
             }
             SecureClear(password);
             if (!actualHash.empty()) {
@@ -1211,34 +1330,8 @@ static bool VerifyPassword(const GateConfig& config, bool startMinimized, bool* 
             SecureZeroMemory(actualHash.data(), actualHash.size());
         }
 
-        std::wstring reservationError;
-        PasswordAttemptReservation reservation = ReservePasswordAttempt(
-            config,
-            waitUntil,
-            reservationError);
-        if (reservation == PasswordAttemptReservation::Error)
-        {
-            LogLine(
-                reservationError.empty()
-                    ? L"Could not reserve a protected password-attempt slot"
-                    : reservationError);
-            MessageBoxW(
-                nullptr,
-                L"The protected password-attempt state could not be updated. Access is denied.",
-                L"Secure Desktop Password Prompt",
-                MB_OK | MB_ICONERROR);
-            if (outStateError) {
-                *outStateError = true;
-            }
-            return false;
-        }
         MessageBoxW(nullptr, L"Incorrect password.", L"Secure Desktop Password Prompt", MB_OK | MB_ICONERROR);
         startMinimized = false;
-        if (reservation == PasswordAttemptReservation::Locked)
-        {
-            WaitForPasswordLockout(waitUntil);
-            continue;
-        }
         if (reservation == PasswordAttemptReservation::GrantedAndLockoutArmed)
         {
             return false;
@@ -1558,7 +1651,7 @@ static HICON LoadTargetIcon(const std::wstring& path, bool useSmallIcon, bool* d
     }
 
     SHFILEINFOW info = {};
-    UINT flags = SHGFI_ICON | (useSmallIcon ? SHGFI_SMALLICON : SHGFI_LARGEICON);
+    UINT flags = SHGFI_ICON | SHGFI_USEFILEATTRIBUTES | (useSmallIcon ? SHGFI_SMALLICON : SHGFI_LARGEICON);
     if (SHGetFileInfoW(path.c_str(), FILE_ATTRIBUTE_NORMAL, &info, sizeof(info), flags) && info.hIcon) {
         if (destroyRequired) {
             *destroyRequired = true;

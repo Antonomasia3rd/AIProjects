@@ -115,7 +115,14 @@ Service::~Service() { if (!Stop(2000)) { std::lock_guard<std::mutex> lock(impl_-
 bool Service::Start(const Options& options, std::wstring& error) {
     if (!ValidOptions(options, error)) return false;
     std::lock_guard<std::mutex> lock(impl_->lifecycle);
-    if (impl_->worker.joinable()) { error = L"ASUS source is already running."; return false; }
+    if (impl_->worker.joinable()) {
+        std::shared_ptr<Impl::State> previous;
+        { std::lock_guard<std::mutex> pointerLock(impl_->statePointer); previous = impl_->state; }
+        bool finished = false;
+        if (previous) { std::lock_guard<std::mutex> stateLock(previous->mutex); finished = previous->done || !previous->snapshot.running; }
+        if (!finished) { error = L"ASUS source is already running."; return false; }
+        impl_->worker.join();
+    }
     auto state = std::make_shared<Impl::State>(); state->options = options; state->snapshot.running = true;
     try { impl_->worker = std::thread(&Impl::Run, state); } catch (...) { error = L"Could not start ASUS source worker."; return false; }
     { std::lock_guard<std::mutex> pointerLock(impl_->statePointer); impl_->state = std::move(state); }

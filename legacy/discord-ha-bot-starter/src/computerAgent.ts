@@ -9,6 +9,14 @@ import { prepareSelfUpdate } from "./selfUpdate.js";
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+function allowedUsers(): Set<string> {
+  return new Set(
+    config.COMPUTER_CONTROL_USER_IDS.split(",")
+      .map((value) => value.trim())
+      .filter(Boolean)
+  );
+}
+
 export type ComputerCommandRow = {
   id: string;
   guild_id: string;
@@ -308,6 +316,10 @@ export class ComputerAgent {
           os_release = EXCLUDED.os_release,
           arch = EXCLUDED.arch,
           process_id = EXCLUDED.process_id,
+          started_at = CASE
+            WHEN computer_nodes.process_id IS DISTINCT FROM EXCLUDED.process_id THEN clock_timestamp()
+            ELSE computer_nodes.started_at
+          END,
           last_seen = clock_timestamp(),
           current_version = EXCLUDED.current_version,
           metadata = EXCLUDED.metadata
@@ -414,6 +426,15 @@ export class ComputerAgent {
 
   private async execute(command: ComputerCommandRow): Promise<void> {
     try {
+      const allowlist = allowedUsers();
+      if (allowlist.size === 0 || !allowlist.has(command.requested_by)) {
+        throw new Error(
+          allowlist.size === 0
+            ? "Rejected command: local COMPUTER_CONTROL_USER_IDS is empty."
+            : `Rejected command: requester ${command.requested_by} is not in local COMPUTER_CONTROL_USER_IDS.`
+        );
+      }
+
       const result =
         command.action === "self_update"
           ? await this.prepareUpdateAction(command)
@@ -453,15 +474,19 @@ export class ComputerAgent {
           `
           UPDATE computer_commands
           SET status = 'expired', completed_at = clock_timestamp()
-          WHERE (status = 'pending' AND expires_at <= clock_timestamp())
-             OR (
-               status = 'claimed'
-               AND (
-                 expires_at <= clock_timestamp()
-                 OR claimed_at <= clock_timestamp() - interval '25 minutes'
-               )
-             )
-          `
+          WHERE target_node_id = $1
+            AND (
+              (status = 'pending' AND expires_at <= clock_timestamp())
+              OR (
+                status = 'claimed'
+                AND (
+                  expires_at <= clock_timestamp()
+                  OR claimed_at <= clock_timestamp() - interval '25 minutes'
+                )
+              )
+            )
+          `,
+          [config.NODE_ID]
         );
 
         const command = await this.claimNext();

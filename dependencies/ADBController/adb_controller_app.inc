@@ -3220,7 +3220,7 @@ bool LaunchAdbShell(const Device& device, std::wstring& error)
         error = L"Refused to open ADB shell because the ADB path or device serial contains unsafe shell characters.";
         return false;
     }
-    std::wstring commandLine = QuoteWindowsArgument(cmdPath) + L" /d /k \"" +
+    std::wstring commandLine = QuoteWindowsArgument(cmdPath) + L" /d /v:off /k \"" +
         QuoteWindowsArgument(adbPath) + L" -s " + QuoteWindowsArgument(device.serial) + L" shell\"";
     std::wstring adbDirectory = aip::GetDirectoryName(adbPath);
     STARTUPINFOW startup = {};

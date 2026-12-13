@@ -2207,11 +2207,11 @@ static bool OfferDowngradeReinstallIfHigherVersionInstalled(const std::wstring& 
     }
     if (!ContainsPowerShellErrorCode(psOut, L"0x80073D06", L"80073D06"))
         return false;
-    if (!g_hwnd || !IsWindow(g_hwnd))
+    if (!g_running.load() || !g_hwnd || !IsWindow(g_hwnd))
         return false;
 
     int choice = MessageBoxW(
-        g_hwnd,
+        nullptr,
         L"AppX registration failed with error 0x80073D06 because a higher version of this DesktopStub package is already installed.\r\n\r\n"
         L"This happens when downgrading DesktopStub or switching to an older build.\r\n\r\n"
         L"Do you want to uninstall the currently installed higher-version package for this user and re-register this version now?",

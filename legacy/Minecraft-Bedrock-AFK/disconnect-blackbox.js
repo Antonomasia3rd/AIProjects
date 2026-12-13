@@ -43,6 +43,7 @@ function classifyReport (report, now) {
   const local = report.localDisconnect
   if (local) {
     if (local.source === 'respawn-timeout') return 'local-respawn-timeout'
+    if (local.source === 'post-respawn-rearm-timeout') return 'local-post-respawn-rearm-timeout'
     if (local.source === 'shutdown') return 'local-shutdown'
     return 'local-disconnect'
   }
@@ -73,8 +74,10 @@ class DisconnectBlackBox {
     this.requestedTransport = options.requestedTransport || 'auto'
     this.pingTimeoutMs = Number(options.pingTimeoutMs || 0)
     this.logFile = options.logFile || null
-    this.maxLogBytes = Number(options.maxLogBytes || 1024 * 1024)
-    this.maxPacketHistory = Math.max(4, Number(options.maxPacketHistory || 24))
+    const parsedMaxLogBytes = Number(options.maxLogBytes)
+    this.maxLogBytes = Number.isFinite(parsedMaxLogBytes) && parsedMaxLogBytes > 0 ? parsedMaxLogBytes : 1024 * 1024
+    const parsedMaxPacketHistory = Number(options.maxPacketHistory)
+    this.maxPacketHistory = Math.max(4, Number.isFinite(parsedMaxPacketHistory) && parsedMaxPacketHistory > 0 ? parsedMaxPacketHistory : 24)
     this.phase = 'created'
     this.phaseTimes = { created: this.startedAt }
     this.lastServerActivityAt = 0

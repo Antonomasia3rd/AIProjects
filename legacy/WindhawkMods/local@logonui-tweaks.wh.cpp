@@ -2759,6 +2759,7 @@ SRWLOCK g_batteryIconTargetsLock = SRWLOCK_INIT;
 [[clang::no_destroy]] winrt::weak_ref<Controls::Image> g_nativeBatteryIconImage;
 std::atomic<UINT> g_batteryIconPixelSize{32};
 std::atomic<bool> g_launchPowerCplHookInstalled{false};
+std::mutex g_uiWorkerThreadsMutex;
 std::atomic<bool> g_advancedPowerDialogActive{false};
 HANDLE g_advancedPowerThread = nullptr;
 std::atomic<bool> g_showClockButton{true};
@@ -6848,6 +6849,10 @@ DWORD WINAPI ClassicClockWindowMonitorThreadProc(void*) {
 }
 
 bool EnsureClassicClockWindowMonitorStarted() {
+    std::lock_guard<std::mutex> lock(g_uiWorkerThreadsMutex);
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return false;
+    }
     if (g_clockWindowMonitorThread) {
         return true;
     }
@@ -7083,26 +7088,34 @@ bool LaunchAdvancedPowerOptionsDirect() {
         return true;
     }
 
-    // The worker sets this again on entry; pre-setting it closes the race
-    // between rapid repeated clicks and thread startup.
-    HANDLE thread = CreateThread(
-        nullptr,
-        0,
-        AdvancedPowerOptionsThreadProc,
-        nullptr,
-        0,
-        nullptr);
-    if (!thread) {
-        g_advancedPowerDialogActive.store(false, std::memory_order_release);
-        ModLog(L"Advanced Power Options: CreateThread failed error=%lu",
-               GetLastError());
-        return false;
-    }
+    {
+        std::lock_guard<std::mutex> lock(g_uiWorkerThreadsMutex);
+        if (g_unloading.load(std::memory_order_acquire)) {
+            g_advancedPowerDialogActive.store(false, std::memory_order_release);
+            return false;
+        }
 
-    if (g_advancedPowerThread) {
-        CloseHandle(g_advancedPowerThread);
+        // The worker sets this again on entry; pre-setting it closes the race
+        // between rapid repeated clicks and thread startup.
+        HANDLE thread = CreateThread(
+            nullptr,
+            0,
+            AdvancedPowerOptionsThreadProc,
+            nullptr,
+            0,
+            nullptr);
+        if (!thread) {
+            g_advancedPowerDialogActive.store(false, std::memory_order_release);
+            ModLog(L"Advanced Power Options: CreateThread failed error=%lu",
+                   GetLastError());
+            return false;
+        }
+
+        if (g_advancedPowerThread) {
+            CloseHandle(g_advancedPowerThread);
+        }
+        g_advancedPowerThread = thread;
     }
-    g_advancedPowerThread = thread;
 
     ModLog(L"Advanced Power Options direct host queued");
     return true;
@@ -7919,24 +7932,32 @@ bool LaunchClassicDateTimeDialog(
         return true;
     }
 
-    HANDLE thread = CreateThread(
-        nullptr,
-        0,
-        DateTimeDialogThreadProc,
-        nullptr,
-        0,
-        nullptr);
-    if (!thread) {
-        g_dateTimeDialogActive.store(false, std::memory_order_release);
-        ModLog(L"Date and Time: CreateThread failed error=%lu",
-               GetLastError());
-        return false;
-    }
+    {
+        std::lock_guard<std::mutex> lock(g_uiWorkerThreadsMutex);
+        if (g_unloading.load(std::memory_order_acquire)) {
+            g_dateTimeDialogActive.store(false, std::memory_order_release);
+            return false;
+        }
 
-    if (g_dateTimeDialogThread) {
-        CloseHandle(g_dateTimeDialogThread);
+        HANDLE thread = CreateThread(
+            nullptr,
+            0,
+            DateTimeDialogThreadProc,
+            nullptr,
+            0,
+            nullptr);
+        if (!thread) {
+            g_dateTimeDialogActive.store(false, std::memory_order_release);
+            ModLog(L"Date and Time: CreateThread failed error=%lu",
+                   GetLastError());
+            return false;
+        }
+
+        if (g_dateTimeDialogThread) {
+            CloseHandle(g_dateTimeDialogThread);
+        }
+        g_dateTimeDialogThread = thread;
     }
-    g_dateTimeDialogThread = thread;
     return true;
 }
 
@@ -8767,6 +8788,10 @@ DWORD WINAPI SndVolWindowMonitorThreadProc(void*) {
 }
 
 bool EnsureSndVolWindowMonitorStarted() {
+    std::lock_guard<std::mutex> lock(g_uiWorkerThreadsMutex);
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return false;
+    }
     if (g_sndVolWindowMonitorThread) {
         return true;
     }
@@ -49100,19 +49125,41 @@ struct DelayImportDescriptor {
 // whose name starts with the prefix.
 static void** DelayImportSlot(HMODULE module, const char* dllPrefix,
                               WORD ordinal, const char* name) {
+    if (!module) {
+        return nullptr;
+    }
     auto* base = reinterpret_cast<BYTE*>(module);
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE ||
+        dos->e_lfanew <= 0 || dos->e_lfanew >= 0x10000000) {
+        return nullptr;
+    }
     const auto* nt =
         reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE ||
+        nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT) {
+        return nullptr;
+    }
+    const DWORD imageSize = nt->OptionalHeader.SizeOfImage;
     const IMAGE_DATA_DIRECTORY& directory =
         nt->OptionalHeader
             .DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
-    if (!directory.VirtualAddress) {
+    if (!directory.VirtualAddress ||
+        directory.Size < sizeof(DelayImportDescriptor) ||
+        directory.VirtualAddress >= imageSize ||
+        directory.Size > imageSize - directory.VirtualAddress) {
         return nullptr;
     }
-    for (auto* descriptor = reinterpret_cast<const DelayImportDescriptor*>(
-             base + directory.VirtualAddress);
-         descriptor->dllName; ++descriptor) {
+    const size_t maxDescriptors = directory.Size / sizeof(DelayImportDescriptor);
+    const auto* descriptors = reinterpret_cast<const DelayImportDescriptor*>(
+        base + directory.VirtualAddress);
+    for (size_t d = 0; d < maxDescriptors && descriptors[d].dllName; ++d) {
+        const DelayImportDescriptor* descriptor = &descriptors[d];
+        if (descriptor->dllName >= imageSize ||
+            !descriptor->nameTable || descriptor->nameTable >= imageSize ||
+            !descriptor->addressTable || descriptor->addressTable >= imageSize) {
+            continue;
+        }
         const char* dll = reinterpret_cast<const char*>(base + descriptor->dllName);
         if (_strnicmp(dll, dllPrefix, strlen(dllPrefix)) != 0) {
             continue;
@@ -50719,8 +50766,12 @@ bool Expected(int index, ULONGLONG version) {
 }
 
 bool Identity(HMODULE module, DWORD* stamp, DWORD* size) {
+    if (!module) {
+        return false;
+    }
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(module);
-    if (!module || dos->e_magic != IMAGE_DOS_SIGNATURE) {
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE ||
+        dos->e_lfanew <= 0 || dos->e_lfanew >= 0x10000000) {
         return false;
     }
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(
@@ -61584,28 +61635,40 @@ void Wh_ModUninit() {
         g_batteryNotificationThread = nullptr;
     }
 
-    if (g_advancedPowerThread) {
-        WaitForSingleObject(g_advancedPowerThread, INFINITE);
-        CloseHandle(g_advancedPowerThread);
+    HANDLE advancedPowerThread = nullptr;
+    HANDLE dateTimeDialogThread = nullptr;
+    HANDLE sndVolWindowMonitorThread = nullptr;
+    HANDLE clockWindowMonitorThread = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_uiWorkerThreadsMutex);
+        advancedPowerThread = g_advancedPowerThread;
         g_advancedPowerThread = nullptr;
-    }
-
-    if (g_dateTimeDialogThread) {
-        WaitForSingleObject(g_dateTimeDialogThread, INFINITE);
-        CloseHandle(g_dateTimeDialogThread);
+        dateTimeDialogThread = g_dateTimeDialogThread;
         g_dateTimeDialogThread = nullptr;
-    }
-
-    if (g_sndVolWindowMonitorThread) {
-        WaitForSingleObject(g_sndVolWindowMonitorThread, INFINITE);
-        CloseHandle(g_sndVolWindowMonitorThread);
+        sndVolWindowMonitorThread = g_sndVolWindowMonitorThread;
         g_sndVolWindowMonitorThread = nullptr;
+        clockWindowMonitorThread = g_clockWindowMonitorThread;
+        g_clockWindowMonitorThread = nullptr;
     }
 
-    if (g_clockWindowMonitorThread) {
-        WaitForSingleObject(g_clockWindowMonitorThread, INFINITE);
-        CloseHandle(g_clockWindowMonitorThread);
-        g_clockWindowMonitorThread = nullptr;
+    if (advancedPowerThread) {
+        WaitForSingleObject(advancedPowerThread, INFINITE);
+        CloseHandle(advancedPowerThread);
+    }
+
+    if (dateTimeDialogThread) {
+        WaitForSingleObject(dateTimeDialogThread, INFINITE);
+        CloseHandle(dateTimeDialogThread);
+    }
+
+    if (sndVolWindowMonitorThread) {
+        WaitForSingleObject(sndVolWindowMonitorThread, INFINITE);
+        CloseHandle(sndVolWindowMonitorThread);
+    }
+
+    if (clockWindowMonitorThread) {
+        WaitForSingleObject(clockWindowMonitorThread, INFINITE);
+        CloseHandle(clockWindowMonitorThread);
     }
 
     // Process-local window classes outlive their windows unless explicitly

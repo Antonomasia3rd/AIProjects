@@ -135,7 +135,9 @@ void ServiceFixtures() {
     Check(service.Start(options, error), "fault-policy fake service starts");
     auto fault = Wait(service, [](const Snapshot& s) { return !s.running; });
     Check(fault.faulted && !fault.error.empty(), "legacy crash action faults only the source and leaves this test host alive");
-    Check(service.Stop(1000), "faulted worker is joined");
+    activity->fail = false; options.configuration.errorAction = ErrorAction::Continue;
+    Check(service.Start(options, error), "starting after a faulted worker exits joins the finished thread cleanly");
+    Check(service.Stop(1000), "restarted worker is joined");
     activity->fail = false; activity->block = true; options.configuration.errorAction = ErrorAction::Continue;
     int before = activity->applied; Check(service.Start(options, error), "cancellable fake request starts");
     Wait(service, [activity, before](const Snapshot&) { return activity->applied > before; });

@@ -483,23 +483,30 @@ static class PhotoCollage
             int rendered = 0;
             for (int i = 0; i < files.Count; ++i)
             {
+                Image img = null;
                 try
                 {
-                    using (var img = Image.FromFile(files[i]))
-                    {
-                        int x = (rendered % o.Cols) * photoW;
-                        int y = (rendered / o.Cols) * photoH;
-                        g.DrawImage(img, x, y, photoW, photoH);
-                    }
-                    rendered++;
-                    Log(o, "[" + rendered + "/" + files.Count + "] " + Path.GetFileName(files[i]));
+                    img = Image.FromFile(files[i]);
+                    ApplyExifOrientation(img);
                 }
                 catch (Exception ex)
                 {
+                    if (img != null)
+                        img.Dispose();
                     if (!IsRecoverableImageException(ex))
                         throw;
                     Log(o, "WARNING: Skipped image that became unreadable during rendering: " + files[i] + " (" + ex.Message + ")");
+                    continue;
                 }
+
+                using (img)
+                {
+                    int x = (rendered % o.Cols) * photoW;
+                    int y = (rendered / o.Cols) * photoH;
+                    g.DrawImage(img, x, y, photoW, photoH);
+                }
+                rendered++;
+                Log(o, "[" + rendered + "/" + files.Count + "] " + Path.GetFileName(files[i]));
             }
 
             if (rendered == 0)
@@ -668,6 +675,7 @@ static class PhotoCollage
             {
                 using (Image probe = Image.FromFile(path))
                 {
+                    ApplyExifOrientation(probe);
                     if (probe.Width <= 0 || probe.Height <= 0)
                         throw new InvalidOperationException("The decoded image has invalid dimensions.");
                     if (selected.Count == 0)
@@ -694,6 +702,42 @@ static class PhotoCollage
             ex is UnauthorizedAccessException ||
             ex is SecurityException ||
             ex is NotSupportedException;
+    }
+
+    static void ApplyExifOrientation(Image image)
+    {
+        const int ExifOrientationTagId = 0x0112;
+        if (image == null)
+            return;
+        int[] propertyIds = image.PropertyIdList;
+        if (propertyIds == null || Array.IndexOf(propertyIds, ExifOrientationTagId) < 0)
+            return;
+        PropertyItem prop = image.GetPropertyItem(ExifOrientationTagId);
+        if (prop == null || prop.Value == null || prop.Value.Length < 2)
+            return;
+
+        ushort orientation = BitConverter.ToUInt16(prop.Value, 0);
+        RotateFlipType flip = RotateFlipType.RotateNoneFlipNone;
+        switch (orientation)
+        {
+            case 2: flip = RotateFlipType.RotateNoneFlipX; break;
+            case 3: flip = RotateFlipType.Rotate180FlipNone; break;
+            case 4: flip = RotateFlipType.Rotate180FlipX; break;
+            case 5: flip = RotateFlipType.Rotate90FlipX; break;
+            case 6: flip = RotateFlipType.Rotate90FlipNone; break;
+            case 7: flip = RotateFlipType.Rotate270FlipX; break;
+            case 8: flip = RotateFlipType.Rotate270FlipNone; break;
+            default: return;
+        }
+
+        image.RotateFlip(flip);
+        try
+        {
+            image.RemovePropertyItem(ExifOrientationTagId);
+        }
+        catch
+        {
+        }
     }
 
     static bool IsRecoverableImageException(Exception ex)

@@ -108,7 +108,8 @@ inline bool IsLocalAbsoluteFilePath(const std::wstring& path)
     }
 
     return trimmed.size() >= 3 &&
-        iswalpha(trimmed[0]) &&
+        ((trimmed[0] >= L'A' && trimmed[0] <= L'Z') ||
+         (trimmed[0] >= L'a' && trimmed[0] <= L'z')) &&
         trimmed[1] == L':' &&
         (trimmed[2] == L'\\' || trimmed[2] == L'/');
 }

@@ -457,15 +457,58 @@ static bool UserAllowed(
     return true;
 }
 
+static std::wstring SanitizeExpandedToken(const std::wstring& value, bool quoteIfNeeded)
+{
+    std::wstring sanitized;
+    sanitized.reserve(value.size());
+    bool hasWhitespace = false;
+    for (wchar_t ch : value) {
+        if (ch < 0x20 || ch == 0x7F) {
+            continue;
+        }
+        switch (ch) {
+        case L'"':
+        case L'%':
+        case L'^':
+        case L'&':
+        case L'|':
+        case L'<':
+        case L'>':
+        case L';':
+        case L'`':
+        case L'!':
+        case L'(':
+        case L')':
+            continue;
+        default:
+            if (ch == L' ' || ch == L'\t') {
+                hasWhitespace = true;
+            }
+            sanitized.push_back(ch);
+            break;
+        }
+    }
+    if (quoteIfNeeded && hasWhitespace) {
+        return Quote(sanitized);
+    }
+    return sanitized;
+}
+
 static std::wstring ExpandTokens(const std::wstring& value, const ProgramConfig& program, const SessionContext& session)
 {
     const std::wstring sessionIdText = std::to_wstring(session.id);
-    const std::pair<const wchar_t*, const std::wstring*> tokens[] = {
-        { L"{ProgramName}", &program.name },
-        { L"{SessionId}", &sessionIdText },
-        { L"{UserName}", &session.userName },
-        { L"{Domain}", &session.domain },
-        { L"{Account}", &session.account }
+    struct TokenEntry
+    {
+        const wchar_t* name;
+        const std::wstring* value;
+        bool sanitize;
+    };
+    const TokenEntry tokens[] = {
+        { L"{ProgramName}", &program.name, false },
+        { L"{SessionId}", &sessionIdText, false },
+        { L"{UserName}", &session.userName, true },
+        { L"{Domain}", &session.domain, true },
+        { L"{Account}", &session.account, true }
     };
 
     std::wstring result;
@@ -475,9 +518,14 @@ static std::wstring ExpandTokens(const std::wstring& value, const ProgramConfig&
         if (value[pos] == L'{') {
             bool matched = false;
             for (const auto& token : tokens) {
-                const size_t tokenLen = wcslen(token.first);
-                if (value.compare(pos, tokenLen, token.first) == 0) {
-                    result.append(*token.second);
+                const size_t tokenLen = wcslen(token.name);
+                if (value.compare(pos, tokenLen, token.name) == 0) {
+                    if (token.sanitize) {
+                        const bool alreadyQuoted = !result.empty() && result.back() == L'"';
+                        result.append(SanitizeExpandedToken(*token.value, !alreadyQuoted));
+                    } else {
+                        result.append(*token.value);
+                    }
                     pos += tokenLen;
                     matched = true;
                     break;
@@ -1212,19 +1260,23 @@ static void ReconcileSessions()
         return;
     }
 
+    const DWORD consoleSession = WTSGetActiveConsoleSessionId();
+    bool consoleSessionProcessed = false;
     PWTS_SESSION_INFOW sessions = nullptr;
     DWORD count = 0;
     if (WTSEnumerateSessionsW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &sessions, &count)) {
         for (DWORD i = 0; i < count; ++i) {
             if (ShouldLaunchState(config, sessions[i].State)) {
+                if (sessions[i].SessionId == consoleSession) {
+                    consoleSessionProcessed = true;
+                }
                 EnsureProgramsForSession(sessions[i].SessionId, sessions[i].State);
             }
         }
         WTSFreeMemory(sessions);
     }
 
-    DWORD consoleSession = WTSGetActiveConsoleSessionId();
-    if (consoleSession != 0xFFFFFFFF) {
+    if (consoleSession != 0xFFFFFFFF && !consoleSessionProcessed) {
         EnsureProgramsForSession(consoleSession, WTSActive);
     }
 }
@@ -1581,23 +1633,42 @@ static int InstallService()
         DWORD createError = GetLastError();
         if (createError == ERROR_SERVICE_EXISTS)
         {
-            service = OpenServiceW(scm, kServiceName, SERVICE_CHANGE_CONFIG);
+            service = OpenServiceW(scm, kServiceName, SERVICE_QUERY_CONFIG | SERVICE_CHANGE_CONFIG);
             if (service) {
-                configured = ChangeServiceConfigW(
-                    service,
-                    SERVICE_WIN32_OWN_PROCESS,
-                    SERVICE_DEMAND_START,
-                    SERVICE_ERROR_NORMAL,
-                    serviceBinaryPath.c_str(),
-                    nullptr,
-                    nullptr,
-                    nullptr,
-                    L"LocalSystem",
-                    nullptr,
-                    kServiceDisplayName) != FALSE;
-                if (!configured)
-                {
+                DWORD needed = 0;
+                QueryServiceConfigW(service, nullptr, 0, &needed);
+                std::vector<BYTE> configuration(needed);
+                auto* details = needed >= sizeof(QUERY_SERVICE_CONFIGW)
+                    ? reinterpret_cast<QUERY_SERVICE_CONFIGW*>(configuration.data()) : nullptr;
+                if (!details || !QueryServiceConfigW(service, details, needed, &needed)) {
                     configurationError = GetLastError();
+                    configured = false;
+                } else if (!aip::secure_desktop::OwnsService(
+                    details->lpBinaryPathName ? details->lpBinaryPathName : L"",
+                    details->lpServiceStartName ? details->lpServiceStartName : L"",
+                    serviceExecutable.finalPath)) {
+                    std::fwprintf(
+                        stderr,
+                        L"SecureDesktopLauncher install refused: existing service belongs to a different executable or account.\n");
+                    configurationError = ERROR_ACCESS_DENIED;
+                    configured = false;
+                } else {
+                    configured = ChangeServiceConfigW(
+                        service,
+                        SERVICE_WIN32_OWN_PROCESS,
+                        SERVICE_DEMAND_START,
+                        SERVICE_ERROR_NORMAL,
+                        serviceBinaryPath.c_str(),
+                        nullptr,
+                        nullptr,
+                        nullptr,
+                        L"LocalSystem",
+                        nullptr,
+                        kServiceDisplayName) != FALSE;
+                    if (!configured)
+                    {
+                        configurationError = GetLastError();
+                    }
                 }
             }
             else

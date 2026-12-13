@@ -178,7 +178,7 @@ inline bool Array(const std::string& json,std::vector<std::string>& output,std::
 inline bool Request(const Configuration& c,const Hooks& hooks,const Cancel& cancel,const std::wstring& url,const std::wstring& bearer,
     std::string& json,std::wstring& error,const std::string& body={},bool post=false) {
     if(Canceled(cancel)){error=L"Google Calendar request canceled.";return false;}if(hooks.inert&&!hooks.http){error=L"Google network access is disabled in inert validation.";return false;}
-    aip::HttpFetchOptions request;request.url=url;request.userAgent=L"DesktopStub Calendar";request.accept=L"application/json";request.followRedirects=false;
+    aip::HttpFetchOptions request;request.url=url;request.userAgent=L"DesktopStub Calendar";request.accept=L"application/json";request.followRedirects=false;request.allowNon2xx=true;
     request.timeout=std::chrono::seconds(c.timeoutSeconds);request.maximumBytes=static_cast<std::size_t>(c.maximumBytes);request.canceled=cancel;
     if(!bearer.empty())request.headers.push_back({L"Authorization",L"Bearer "+bearer});
     if(post){request.method=L"POST";request.body=body;request.headers.push_back({L"Content-Type",L"application/x-www-form-urlencoded"});}

@@ -65,15 +65,18 @@ $reportFiles = @(
 function Plan-Move {
     param(
         [string]$Name,
-        [string]$DestinationDirectory
+        [string]$DestinationDirectory,
+        [string]$SourceDirectory = $Root,
+        [string]$LabelPrefix = ""
     )
 
-    $source = Join-Path $Root $Name
+    $source = Join-Path $SourceDirectory $Name
     if (-not (Test-Path -LiteralPath $source)) {
         return
     }
 
     $dest = Join-Path $DestinationDirectory $Name
+    $displayName = if ($LabelPrefix) { Join-Path $LabelPrefix $Name } else { $Name }
 
     if ($Apply) {
         if (-not (Test-Path -LiteralPath $DestinationDirectory)) {
@@ -81,10 +84,10 @@ function Plan-Move {
         }
 
         Move-Item -LiteralPath $source -Destination $dest -Force
-        Write-Host ("MOVED: {0} -> {1}" -f $Name, $DestinationDirectory) -ForegroundColor Green
+        Write-Host ("MOVED: {0} -> {1}" -f $displayName, $DestinationDirectory) -ForegroundColor Green
     }
     else {
-        Write-Host ("WOULD MOVE: {0} -> {1}" -f $Name, $DestinationDirectory)
+        Write-Host ("WOULD MOVE: {0} -> {1}" -f $displayName, $DestinationDirectory)
     }
 }
 
@@ -94,6 +97,14 @@ foreach ($name in $legacyFiles) {
 
 foreach ($name in $reportFiles) {
     Plan-Move -Name $name -DestinationDirectory $reportsDir
+}
+
+$defaultReportsDir = Join-Path $Root "reports"
+if (Test-Path -LiteralPath $defaultReportsDir -PathType Container) {
+    $nestedReportsArchiveDir = Join-Path $reportsDir "reports"
+    foreach ($name in $reportFiles) {
+        Plan-Move -Name $name -DestinationDirectory $nestedReportsArchiveDir -SourceDirectory $defaultReportsDir -LabelPrefix "reports"
+    }
 }
 
 Write-Host ""

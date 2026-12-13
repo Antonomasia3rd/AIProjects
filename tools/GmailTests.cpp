@@ -20,7 +20,7 @@ struct Transport {
         hooks.unprotect=[this](const std::wstring&,std::wstring& plain){auto account=AccountConfiguration(cfg);if(calendarEnvelope)account.oauthPurpose=aip::google_calendar::OAuthPurpose::Calendar;
             plain=aip::google_calendar::detail::Envelope(account)+L"REFRESH_FIXTURE_ONLY";return true;};
         hooks.http=[this](const aip::HttpFetchOptions& request,aip::HttpFetchResponse& response,std::wstring&){++calls;
-            Check(!request.followRedirects&&request.maximumBytes<=static_cast<std::size_t>(cfg.account.maximumBytes),"all Gmail/OAuth requests retain redirect and byte bounds");
+            Check(!request.followRedirects&&request.allowNon2xx&&request.maximumBytes<=static_cast<std::size_t>(cfg.account.maximumBytes),"all Gmail/OAuth requests retain redirect, non-2xx diagnostic, and byte bounds");
             Check(request.url.find(L"REFRESH_FIXTURE_ONLY")==std::wstring::npos&&request.url.find(L"ACCESS_FIXTURE_ONLY")==std::wstring::npos,"credentials never appear in request URLs");
             if(request.url==L"https://oauth2.googleapis.com/token"){
                 ++tokenCalls;Check(request.method==L"POST"&&request.body.find("grant_type=refresh_token")!=std::string::npos,"Gmail uses the shared explicit refresh-token POST flow");
@@ -79,7 +79,8 @@ void Fetch(){
     t=Transport();hooks=t.Make();t.cfg.account.refreshTokenProtected.clear();Check(!FetchInbox(t.cfg,result,error,{},hooks)&&t.calls==0,"unconfigured Mail is inert without a saved Gmail grant");
     for(const auto status:{301,401,403,429,503}){t=Transport();hooks=t.Make();t.failAt=L"/messages/m1?";t.failureStatus=status;
         Check(!FetchInbox(t.cfg,result,error,{},hooks)&&result.messages.empty()&&!result.ok&&error.find(L"PRIVATE REMOTE")==std::wstring::npos&&error.find(L"ACCESS_FIXTURE")==std::wstring::npos,
-            "redirect/auth/rate/server failures reject partial results and redact remote contents and credentials");}
+            "redirect/auth/rate/server failures reject partial results and redact remote contents and credentials");
+        if(status==403)Check(error.find(L"Calendar")==std::wstring::npos&&error.find(L"calendar")==std::wstring::npos&&error.find(L"mail permissions")!=std::wstring::npos,"403 Mail error rewrites both capitalized and lowercase calendar wording");}
     t=Transport();hooks=t.Make();t.list=R"({"messages":[{"id":"m2"},{"id":"m2"}]})";Check(!FetchInbox(t.cfg,result,error,{},hooks),"duplicate message IDs reject the incomplete snapshot");
     t=Transport();hooks=t.Make();t.list=R"({"messages":[{"id":"../other"}]})";Check(!FetchInbox(t.cfg,result,error,{},hooks),"opaque message path IDs cannot redirect the fixed API route");
     t=Transport();hooks=t.Make();t.label=R"({"id":"INBOX","messagesUnread":-1})";Check(!FetchInbox(t.cfg,result,error,{},hooks),"negative unread counts are rejected");

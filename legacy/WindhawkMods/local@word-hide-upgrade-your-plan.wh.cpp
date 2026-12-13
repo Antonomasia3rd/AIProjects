@@ -609,7 +609,9 @@ static bool ValidateMso(
 
 
     if (dos->e_magic !=
-        IMAGE_DOS_SIGNATURE) {
+            IMAGE_DOS_SIGNATURE ||
+        dos->e_lfanew <= 0 ||
+        dos->e_lfanew >= 0x10000000) {
 
         Wh_Log(
             L"Invalid mso.dll DOS header");

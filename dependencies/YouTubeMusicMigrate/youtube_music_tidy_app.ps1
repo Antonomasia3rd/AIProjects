@@ -100,6 +100,10 @@ function Save-UserConfig {
         # in JSON, preventing an older parallel preference copy from winning.
         $state = $Config | Select-Object * -ExcludeProperty ExpectedAccountName,ExpectedChannelHandle
     }
+    $parentDir = [IO.Path]::GetDirectoryName($ConfigPath)
+    if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -LiteralPath $parentDir)) {
+        New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+    }
     $tmp = "$ConfigPath.tmp"
     $state | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $tmp -Encoding UTF8
     Move-Item -LiteralPath $tmp -Destination $ConfigPath -Force
@@ -191,7 +195,15 @@ then rerun setup.
 "@
     }
 
+    $headersDir = [IO.Path]::GetDirectoryName($HeadersPath)
+    if (-not [string]::IsNullOrWhiteSpace($headersDir) -and -not (Test-Path -LiteralPath $headersDir)) {
+        New-Item -ItemType Directory -Path $headersDir -Force | Out-Null
+    }
     $raw | Set-Content -LiteralPath $HeadersPath -Encoding UTF8
+    $setClipboard = Get-Command Set-Clipboard -ErrorAction SilentlyContinue
+    if ($null -ne $setClipboard) {
+        try { Set-Clipboard -Value $null } catch { try { Set-Clipboard -Value "" } catch {} }
+    }
     Reset-BrowserAuthRuntime
 
     Write-Host ("Saved browser authentication to: {0}" -f $HeadersPath) -ForegroundColor Green
@@ -691,11 +703,11 @@ Do not upload, share, or commit it.
         # Parse cookie constructor calls as inert TEXT.
         # We deliberately DO NOT Invoke-Expression or execute raw_headers.txt.
         $cookiePairs = [System.Collections.Generic.List[string]]::new()
-        $cookieRegex = [regex]'System\.Net\.Cookie\(\s*"(?<name>[^"]+)"\s*,\s*"(?<value>[^"]*)"'
+        $cookieRegex = [regex]'System\.Net\.Cookie\(\s*"(?<name>(?:`.|[^"])+)"\s*,\s*"(?<value>(?:`.|[^"])*)"'
 
         foreach ($match in $cookieRegex.Matches($raw)) {
-            $name = $match.Groups["name"].Value
-            $value = $match.Groups["value"].Value
+            $name = [regex]::Replace($match.Groups["name"].Value, '`(["`])', '$1')
+            $value = [regex]::Replace($match.Groups["value"].Value, '`(["`])', '$1')
             if ($name) {
                 $cookiePairs.Add("$name=$value")
             }
@@ -705,28 +717,25 @@ Do not upload, share, or commit it.
             $headers["cookie"] = ($cookiePairs -join "; ")
         }
 
-        # Parse the -Headers @{ "name"="value" } style lines.
-        # Relevant YouTube auth headers do not contain escaped quotes, but do a
-        # minimal PowerShell-string unescape anyway.
-        $headerRegex = [regex]'(?m)^\s*"(?<name>[^"]+)"\s*=\s*"(?<value>[^"]*)"\s*$'
+        # Parse the -Headers @{ "name"="value" } style lines, supporting
+        # PowerShell backtick-escaped quotes (`") and backticks (``).
+        $headerRegex = [regex]'(?m)^\s*"(?<name>(?:`.|[^"])+)"\s*=\s*"(?<value>(?:`.|[^"])*)"\s*$'
         foreach ($match in $headerRegex.Matches($raw)) {
-            $name = $match.Groups["name"].Value.Trim().ToLowerInvariant()
+            $name = [regex]::Replace($match.Groups["name"].Value, '`(["`])', '$1').Trim().ToLowerInvariant()
             if (-not $allowedHeaders.Contains($name)) { continue }
             if ($name -eq "cookie") { continue }
 
-            $value = $match.Groups["value"].Value
-            $value = $value -replace '``', '`'
-            $value = $value -replace '`"', '"'
+            $value = [regex]::Replace($match.Groups["value"].Value, '`(["`])', '$1')
             $headers[$name] = $value
         }
 
         # Chrome emits User-Agent separately on the WebRequestSession object.
         $uaMatch = [regex]::Match(
             $raw,
-            '(?m)^\s*\$session\.UserAgent\s*=\s*"(?<value>[^"]*)"\s*$'
+            '(?m)^\s*\$session\.UserAgent\s*=\s*"(?<value>(?:`.|[^"])*)"\s*$'
         )
         if ($uaMatch.Success) {
-            $headers["user-agent"] = $uaMatch.Groups["value"].Value
+            $headers["user-agent"] = [regex]::Replace($uaMatch.Groups["value"].Value, '`(["`])', '$1')
         }
     }
     else {
@@ -2174,6 +2183,10 @@ function Save-LibraryResolutionMap {
         Results = @($ResolutionMap.Values | Sort-Object ResolvedAt, VideoId)
     }
 
+    $parentDir = [IO.Path]::GetDirectoryName($LibraryResolutionCachePath)
+    if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -LiteralPath $parentDir)) {
+        New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+    }
     $tmp = "$LibraryResolutionCachePath.tmp"
     $obj | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath $tmp -Encoding UTF8
     Move-Item -LiteralPath $tmp -Destination $LibraryResolutionCachePath -Force
@@ -2239,6 +2252,10 @@ function Save-LibraryTokenMap {
         Results = @($TokenMap.Values | Sort-Object AttemptedAt, VideoId)
     }
 
+    $parentDir = [IO.Path]::GetDirectoryName($LibraryTokenCachePath)
+    if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -LiteralPath $parentDir)) {
+        New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+    }
     $tmp = "$LibraryTokenCachePath.tmp"
     $obj | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath $tmp -Encoding UTF8
     Move-Item -LiteralPath $tmp -Destination $LibraryTokenCachePath -Force
@@ -2298,6 +2315,10 @@ function Save-AddLibraryMutationMap {
         Results = @($MutationMap.Values | Sort-Object VideoId)
     }
 
+    $parentDir = [IO.Path]::GetDirectoryName($AddLibraryMutationStatePath)
+    if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -LiteralPath $parentDir)) {
+        New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+    }
     $tmp = "$AddLibraryMutationStatePath.tmp"
     $obj | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $tmp -Encoding UTF8
     Move-Item -LiteralPath $tmp -Destination $AddLibraryMutationStatePath -Force
@@ -3848,6 +3869,10 @@ function Save-TidyCache {
     param($Cache)
 
     $Cache.LastScan = Get-NowIso
+    $parentDir = [IO.Path]::GetDirectoryName($CachePath)
+    if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -LiteralPath $parentDir)) {
+        New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+    }
     $tmp = "$CachePath.tmp"
     $Cache | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $tmp -Encoding UTF8
     Move-Item -LiteralPath $tmp -Destination $CachePath -Force
@@ -5589,8 +5614,8 @@ function Invoke-RemovePlaylistBatch {
             -ContextLabel ("removing wrong placements from '{0}'" -f $PlaylistTitle)
 
         $status = Get-NestedValue $response @("status")
-        if ($status -and [string]$status -notmatch 'SUCCEEDED') {
-            throw ("Playlist removal failed for '{0}' with status {1}" -f $PlaylistTitle, $status)
+        if ([string]::IsNullOrWhiteSpace([string]$status) -or [string]$status -notmatch 'SUCCEEDED') {
+            throw ("Playlist removal failed for '{0}' with status {1}" -f $PlaylistTitle, $(if ($null -eq $status) { "<missing>" } else { [string]$status }))
         }
 
         $index += $take
@@ -7459,6 +7484,11 @@ inspect the affected rows first.
 }
 
 $addExpectedRows = @($actions | Where-Object { $_.Action -eq "ADD_EXPECTED_PLAYLIST" })
+$expectedAddVideoIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+foreach ($row in $addExpectedRows) {
+    if ($row.VideoId) { [void]$expectedAddVideoIds.Add([string]$row.VideoId) }
+}
+$confirmedAddedVideoIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 if (
     Confirm-BulkAction `
         "Bulk action: add songs missing from their exact expected managed playlist" `
@@ -7486,11 +7516,19 @@ if (
             }
 
             $res = Invoke-AddBatch $playlistIdKey $title $batch
-            if (-not $res.Success) {
-                # Conservative fallback: try one at a time so duplicates do not
-                # poison the whole batch.
+            if ($res.Success) {
                 foreach ($id in $batch) {
-                    [void](Invoke-AddBatch $playlistIdKey $title @($id))
+                    [void]$confirmedAddedVideoIds.Add([string]$id)
+                }
+            }
+            else {
+                # Conservative fallback: try one at a time so duplicates do not
+                # poison the whole batch, and record only confirmed additions.
+                foreach ($id in $batch) {
+                    $singleRes = Invoke-AddBatch $playlistIdKey $title @($id)
+                    if ($singleRes.Success) {
+                        [void]$confirmedAddedVideoIds.Add([string]$id)
+                    }
                 }
             }
 
@@ -7503,10 +7541,20 @@ if (
 
     $didWrite = $true
     $didTopologyWrite = $true
-    Write-Host ("Processed {0} missing exact playlist placement(s)." -f $addExpectedRows.Count) -ForegroundColor Green
+    Write-Host ("Confirmed {0} of {1} missing exact playlist placement(s)." -f $confirmedAddedVideoIds.Count, $addExpectedRows.Count) -ForegroundColor Green
 }
 
-$removeWrongRows = @($actions | Where-Object { $_.Action -eq "REMOVE_WRONG_MANAGED_PLAYLIST" })
+$rawRemoveWrongRows = @($actions | Where-Object { $_.Action -eq "REMOVE_WRONG_MANAGED_PLAYLIST" })
+$removeWrongRows = @(
+    $rawRemoveWrongRows | Where-Object {
+        $vid = [string]$_.VideoId
+        (-not $expectedAddVideoIds.Contains($vid)) -or $confirmedAddedVideoIds.Contains($vid)
+    }
+)
+$skippedUnconfirmedRemovals = $rawRemoveWrongRows.Count - $removeWrongRows.Count
+if ($skippedUnconfirmedRemovals -gt 0) {
+    Write-Warning ("Skipped {0} wrong-playlist removal(s) because the corresponding expected-playlist add was not confirmed." -f $skippedUnconfirmedRemovals)
+}
 if (
     Confirm-BulkAction `
         "Bulk action: remove exact-known songs from wrong/extra managed playlists" `

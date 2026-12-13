@@ -1692,7 +1692,6 @@ function sendMovement () {
         return
       }
       postRespawnRearm.startedAt = now
-      postRespawnRearm.warmupUntil = now + 350
       postRespawnRearm.maxUntil = now + 5000
       postRespawnRearm.probeStartedAt = 0
       postRespawnRearm.probePackets = 0
@@ -1713,6 +1712,20 @@ function sendMovement () {
 
     if (clientInputLocks.move) {
       postRespawnRearm.inputLockWaitSince ||= now
+      const maxInputLockWaitMs = Math.max(5000, Number(survival.postRespawnInputLockTimeoutMs) || 15000)
+      const lockWaitElapsed = now - postRespawnRearm.inputLockWaitSince
+      if (lockWaitElapsed >= maxInputLockWaitMs) {
+        console.error(`⏱️ Server tidak membuka input MOVE setelah ${lockWaitElapsed}ms selama post-respawn re-arm; paksa reconnect sebagai fallback`)
+        resetPostRespawnRearm()
+        try {
+          disconnectBlackBox?.markLocalDisconnect('Post-respawn movement re-arm MOVE input lock timeout', 'post-respawn-rearm-timeout')
+          client?.disconnect('Post-respawn movement re-arm MOVE input lock timeout', true)
+        } catch (err) {
+          console.error('❌ Gagal memutus koneksi untuk post-respawn MOVE lock fallback:', err?.message || err)
+          scheduleReconnect('post-respawn MOVE lock fallback')
+        }
+        return
+      }
       postRespawnRearm.maxUntil = Math.max(postRespawnRearm.maxUntil, now + 5000)
       if (!postRespawnRearm.inputLockWaitLogged) {
         postRespawnRearm.inputLockWaitLogged = true
@@ -2311,6 +2324,7 @@ function sendRespawnClientReady (trigger = 'timer') {
       `${lifecycle.respawnAttempts}/${maxRequestAttempts}, runtime=${String(rid)}, pos=0,0,0)`
     )
   } catch (err) {
+    lifecycle.respawnRequestSent = false
     lifecycle.respawnClientReadySent = false
     console.error('❌ Gagal mengirim Respawn(ClientReadyToSpawn):', err?.stack || err)
     return
@@ -3145,6 +3159,9 @@ async function connectBot () {
     if (!spawned && !reconnectTimer) {
       setManagedTimeout(() => {
         if (client !== thisClient || spawned) return
+        const disconnectReport = thisBlackBox?.report(disconnectStateSnapshot(thisClient), ['pre-spawn-error-timeout'])
+        if (disconnectReport) console.error(`🔎 Disconnect classification: ${disconnectReport.classification}`)
+        if (disconnectBlackBox === thisBlackBox) disconnectBlackBox = null
         try {
           thisClient.close?.()
         } catch {}

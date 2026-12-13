@@ -131,6 +131,7 @@ public:
         const std::vector<LPITEMIDLIST>& extras)
         : m_folder(folder), m_inner(inner)
     {
+        g_liveShellFolderWrappers.fetch_add(1, std::memory_order_relaxed);
         try
         {
             m_extras.reserve(extras.size());
@@ -186,6 +187,7 @@ public:
 
     ~EnumIDListWithExtras()
     {
+        g_liveShellFolderWrappers.fetch_sub(1, std::memory_order_release);
         if (m_folder)
         {
             m_folder->Release();

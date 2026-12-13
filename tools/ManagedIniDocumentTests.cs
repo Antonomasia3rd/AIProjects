@@ -95,6 +95,8 @@ static class ManagedIniDocumentTests
         var repeated = ManagedIniFile.ParseDocumentText("ignored preamble\n[Empty]\n[First]\nKey=one\n[first]\nKEY=two\n");
         Check(repeated.Sections.Count() == 2 && repeated.ContainsSection("empty") && Value(repeated, "First", "Key") == "two",
             "parser retains empty sections and merges repeated sections using the last assignment");
+        Throws<InvalidDataException>(delegate { ManagedIniFile.ParseDocumentText("[First]\n[broken=1\n"); },
+            "document parser rejects malformed section headers instead of treating them as keys");
     }
 
     static void TestPureSnapshotChanges(string root)
@@ -170,6 +172,18 @@ static class ManagedIniDocumentTests
         saved = ManagedIniFile.LoadDocument(spec);
         Check(Value(saved, "Section.With.Dot", "Key.With.Dot") == "value" && Value(saved, "Quoted'Name", "Back\\Slash") == "named key" &&
             File.ReadAllText(spec.FilePath).Contains("; path comment"), "separate section and key names support dots, quoted sections and native backslash names");
+        var sectionSpec = new ManagedIniFileSpec { FilePath = spec.FilePath, SectionName = "Dialect" };
+        string sectionError;
+        Check(ManagedIniFile.SaveSectionBatch(sectionSpec, new Dictionary<string, string> { { "Path", "updated path" } }, out sectionError) &&
+            File.ReadAllText(spec.FilePath).Contains("; path comment"),
+            "section batch writer preserves inline comments like the document batch writer");
+        using (var writer = new FileStream(spec.FilePath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+        {
+            var sharedDoc = ManagedIniFile.LoadDocument(spec);
+            var sharedSection = ManagedIniFile.LoadSection(sectionSpec, false);
+            Check(Value(sharedDoc, "Dialect", "Path") == "updated path" && sharedSection["Path"] == "updated path",
+                "managed readers share read-write handles with concurrent native writers");
+        }
     }
 
     static void TestNameCompatibility(string root)

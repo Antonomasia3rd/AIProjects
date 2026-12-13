@@ -84,6 +84,7 @@ function hasMeaningfulPayload (value) {
 }
 
 function inspectOutboundPacket (name, params = {}) {
+  params = params && typeof params === 'object' ? params : {}
   const packetName = String(name || '').trim().toLowerCase()
 
   if (ALWAYS_BLOCKED_PACKETS.has(packetName)) {
@@ -116,13 +117,24 @@ function inspectOutboundPacket (name, params = {}) {
   }
 
   if (packetName === 'player_auth_input') {
-    const flags = Array.isArray(params.input_data)
-      ? params.input_data.map(normalizedAction)
-      : (params.input_data && typeof params.input_data === 'object'
-          ? Object.entries(params.input_data)
-              .filter(([, enabled]) => Boolean(enabled))
-              .map(([flag]) => normalizedAction(flag))
-          : [])
+    let flags
+    const rawInputData = params.input_data
+    if (rawInputData === undefined || rawInputData === null) {
+      flags = []
+    } else if (Array.isArray(rawInputData)) {
+      flags = rawInputData.map(normalizedAction)
+    } else if (typeof rawInputData === 'object') {
+      flags = Object.entries(rawInputData)
+        .filter(([, enabled]) => Boolean(enabled))
+        .map(([flag]) => normalizedAction(flag))
+    } else if (rawInputData === 0 || rawInputData === 0n) {
+      flags = []
+    } else {
+      return {
+        allowed: false,
+        reason: `uninspectable PlayerAuthInput input_data (${typeof rawInputData}) is fail-closed in non-destructive mode`
+      }
+    }
     const dangerousFlags = flags.filter(flag => DANGEROUS_AUTH_INPUT_FLAGS.has(flag))
     if (dangerousFlags.length > 0) {
       return { allowed: false, reason: `dangerous PlayerAuthInput flags: ${dangerousFlags.join(', ')}` }

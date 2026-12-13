@@ -527,55 +527,7 @@ namespace AIProjects.Dependencies
             ParseTargetSection(spec, lines);
             foreach (KeyValuePair<string, string> setting in settings)
             {
-                var matches = new List<int>();
-                int firstSectionHeader = -1;
-                int firstSectionEnd = lines.Count;
-                bool inTargetSection = false;
-                bool foundFirstTargetSection = false;
-                for (int i = 0; i < lines.Count; ++i)
-                {
-                    string trimmed = lines[i].Trim();
-                    string section;
-                    if (TryParseSectionHeader(trimmed, out section))
-                    {
-                        if (inTargetSection && foundFirstTargetSection && firstSectionEnd == lines.Count)
-                            firstSectionEnd = i;
-                        inTargetSection = section.Equals(spec.SectionName, StringComparison.OrdinalIgnoreCase);
-                        if (inTargetSection && !foundFirstTargetSection)
-                        {
-                            foundFirstTargetSection = true;
-                            firstSectionHeader = i;
-                        }
-                        continue;
-                    }
-                    if (!inTargetSection || trimmed.Length == 0 ||
-                        trimmed.StartsWith(";") || trimmed.StartsWith("#"))
-                        continue;
-                    int equals = trimmed.IndexOf('=');
-                    if (equals > 0 && UnquoteIniString(trimmed.Substring(0, equals)).Equals(
-                        setting.Key,
-                        StringComparison.OrdinalIgnoreCase))
-                        matches.Add(i);
-                }
-
-                string assignment = QuoteIniName(setting.Key) + " = " + QuoteIniString(setting.Value);
-                if (matches.Count != 0)
-                {
-                    lines[matches[0]] = assignment;
-                    for (int i = matches.Count - 1; i >= 1; --i)
-                        lines.RemoveAt(matches[i]);
-                }
-                else if (firstSectionHeader >= 0)
-                {
-                    lines.Insert(firstSectionEnd, assignment);
-                }
-                else
-                {
-                    if (lines.Count != 0 && lines[lines.Count - 1].Length != 0)
-                        lines.Add("");
-                    lines.Add("[" + spec.SectionName + "]");
-                    lines.Add(assignment);
-                }
+                ApplySettingToLines(lines, spec.SectionName, setting.Key, setting.Value);
             }
 
             string directory = Path.GetDirectoryName(spec.FilePath);
@@ -716,6 +668,8 @@ namespace AIProjects.Dependencies
                     }
                     continue;
                 }
+                if (line[0] == '[')
+                    throw new InvalidDataException("Malformed section header: " + line);
                 if (current == null) continue;
                 int equals = line.IndexOf('=');
                 if (equals <= 0) throw new InvalidDataException("Malformed assignment in [" + currentSection + "]: " + line);
@@ -827,7 +781,7 @@ namespace AIProjects.Dependencies
                 spec.FilePath,
                 FileMode.Open,
                 FileAccess.Read,
-                FileShare.Read | FileShare.Delete))
+                FileShare.ReadWrite | FileShare.Delete))
             {
                 long limit = Math.Max(1024L, spec.MaximumBytes);
                 if (stream.Length > limit)

@@ -5,6 +5,34 @@ function normalizeBlockName (name) {
   return String(name).replace(/^minecraft:/, '')
 }
 
+const NON_SOLID_BLOCK_NAMES = new Set([
+  'air', 'cave_air', 'void_air',
+  'water', 'flowing_water', 'lava', 'flowing_lava',
+  'torch', 'soul_torch', 'redstone_torch', 'unlit_redstone_torch', 'underwater_torch',
+  'dandelion', 'poppy', 'blue_orchid', 'allium', 'azure_bluet', 'oxeye_daisy',
+  'cornflower', 'lily_of_the_valley', 'wither_rose', 'torchflower', 'pitcher_plant',
+  'pink_petals', 'wildflowers', 'leaf_litter', 'yellow_flower', 'red_flower',
+  'double_plant', 'sunflower', 'lilac', 'rose_bush', 'peony',
+  'grass', 'short_grass', 'tall_grass', 'tallgrass', 'fern', 'large_fern',
+  'deadbush', 'dead_bush', 'bush', 'firefly_bush', 'sweet_berry_bush',
+  'hanging_roots', 'spore_blossom', 'crimson_roots', 'warped_roots', 'nether_sprouts',
+  'crimson_fungus', 'warped_fungus', 'brown_mushroom', 'red_mushroom',
+  'sugar_cane', 'reeds', 'wheat', 'carrots', 'potatoes', 'beetroot',
+  'melon_stem', 'pumpkin_stem', 'nether_wart',
+  'vine', 'glow_lichen', 'weeping_vines', 'twisting_vines',
+  'cave_vines', 'cave_vines_body_with_berries', 'cave_vines_head_with_berries',
+  'kelp', 'seagrass', 'sea_pickle',
+  'fire', 'soul_fire', 'lever', 'redstone_wire', 'trip_wire', 'tripwire', 'tripwire_hook',
+  'cobweb', 'web', 'string', 'rail', 'golden_rail', 'detector_rail', 'activator_rail',
+  'ladder', 'scaffolding', 'structure_void', 'light_block',
+  'standing_sign', 'wall_sign'
+])
+
+const NON_SOLID_BLOCK_SUFFIXES = [
+  '_torch', '_tulip', '_sapling', '_sign', '_hanging_sign', '_wall_sign',
+  '_button', '_pressure_plate', '_banner', '_coral', '_coral_fan', '_rail'
+]
+
 class World {
   constructor (dependencies = {}) {
     // Defaults remain the installed engine. Injection allows cache/decode
@@ -49,8 +77,8 @@ class World {
   }
 
   async loadSubChunk (packet) {
-    try {
-      for (const entry of packet.entries || []) {
+    for (const entry of packet?.entries || []) {
+      try {
         if (entry.result && entry.result !== 'success') continue
 
         const cx = packet.origin.x + entry.dx
@@ -60,9 +88,9 @@ class World {
         if (!column) continue
 
         await column.networkDecodeSubChunkNoCache(cy, entry.payload)
+      } catch (err) {
+        console.error('❌ Gagal decode subchunk:', err.message)
       }
-    } catch (err) {
-      console.error('❌ Gagal decode subchunk:', err.message)
     }
   }
 
@@ -105,7 +133,11 @@ class World {
     const override = this.blockOverrides.get(this.blockKey(x, y, z))
     if (override) {
       const name = normalizeBlockName(override)
-      return { name, superimposed: null, waterlogged: this.isWaterName(name), boundingBox: null }
+      const regBlock = this.registry?.blocksByName?.[name]
+      const boundingBox = this.isNonSolidName(name)
+        ? 'empty'
+        : (regBlock?.boundingBox ?? null)
+      return { name, superimposed: null, waterlogged: this.isWaterName(name), boundingBox }
     }
 
     const block = this._rawBlockAt(x, y, z)
@@ -135,6 +167,13 @@ class World {
   isWaterName (name) {
     name = normalizeBlockName(name)
     return name === 'water' || name === 'flowing_water'
+  }
+
+  isNonSolidName (name) {
+    name = normalizeBlockName(name)
+    if (!name) return false
+    if (NON_SOLID_BLOCK_NAMES.has(name)) return true
+    return NON_SOLID_BLOCK_SUFFIXES.some(suffix => name.endsWith(suffix))
   }
 
   isAir (x, y, z) {

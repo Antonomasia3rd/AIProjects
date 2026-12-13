@@ -53,7 +53,7 @@ void ConnectTests(){
     hooks.authorize=[&](const Configuration&,const std::wstring& verifier,const std::wstring& challenge,const std::wstring& state,std::wstring& redirect,std::wstring& code,std::wstring&,const Cancel& cancel){
         ++authorizeCalls;Check(!cancel()&&verifier.size()==43&&challenge.size()==43&&state.size()==43,"injected authorization receives bounded cryptographic flow");redirect=L"http://127.0.0.1:4242/oauth2callback";code=L"AUTH+CODE";return true;};
     hooks.http=[&](const aip::HttpFetchOptions& options,aip::HttpFetchResponse& response,std::wstring&){++httpCalls;
-        Check(options.url==L"https://oauth2.googleapis.com/token"&&options.method==L"POST"&&!options.followRedirects&&options.body.find("code=AUTH%2BCODE")!=std::string::npos&&
+        Check(options.url==L"https://oauth2.googleapis.com/token"&&options.method==L"POST"&&!options.followRedirects&&options.allowNon2xx&&options.body.find("code=AUTH%2BCODE")!=std::string::npos&&
             options.body.find("code_verifier=")!=std::string::npos,"code exchange sends secrets in POST body to fixed Google token endpoint without redirects");Reply(response,tokens);return true;};
     hooks.protect=[&](const std::wstring& raw,std::wstring& protectedValue){++protectCalls;Check(raw.find(L"fixture-profile/calendar1")!=std::wstring::npos&&raw.find(L"REFRESH_ONLY_FIXTURE")!=std::wstring::npos,"protected refresh envelope binds profile/tile and OAuth client");protectedValue=L"dpapi:v1:utf8:NEW_FIXTURE";return true;};
     Credentials credentials;std::wstring error;Session session;
@@ -67,7 +67,7 @@ void ConnectTests(){
 void FetchTests(){
     auto cfg=Config();auto hooks=BaseHooks();Session session;int refreshes=0,requests=0;
     hooks.http=[&](const aip::HttpFetchOptions& options,aip::HttpFetchResponse& response,std::wstring&){++requests;
-        Check(!options.followRedirects&&options.url.find(L"REFRESH_ONLY_FIXTURE")==std::wstring::npos&&options.timeout.count()<=15000&&options.maximumBytes==2097152,"bounded requests never put refresh credentials in URLs or follow redirects");
+        Check(!options.followRedirects&&options.allowNon2xx&&options.url.find(L"REFRESH_ONLY_FIXTURE")==std::wstring::npos&&options.timeout.count()<=15000&&options.maximumBytes==2097152,"bounded requests never put refresh credentials in URLs or follow redirects and allow non-2xx diagnostics");
         if(options.url==L"https://oauth2.googleapis.com/token"){++refreshes;Reply(response,tokens);return true;}
         Check(options.method==L"GET"&&options.headers.size()==1&&options.headers[0].second==L"Bearer ACCESS_ONLY_FIXTURE","Calendar API uses read-only GET with access credential only in Authorization header");
         if(options.url.find(L"calendarList")!=std::wstring::npos){Reply(response,calendars);return true;}
@@ -94,7 +94,7 @@ void AllCalendarTests(){
     auto cfg=Config();cfg.allCalendars=true;auto hooks=BaseHooks();Session session;int tokenCalls=0,listCalls=0,eventCalls=0;
     hooks.http=[&](const aip::HttpFetchOptions& options,aip::HttpFetchResponse& response,std::wstring&){
         if(options.url==L"https://oauth2.googleapis.com/token"){++tokenCalls;Reply(response,tokens);return true;}
-        Check(options.method==L"GET"&&!options.followRedirects&&options.url.find(L"REFRESH_ONLY_FIXTURE")==std::wstring::npos,
+        Check(options.method==L"GET"&&!options.followRedirects&&options.allowNon2xx&&options.url.find(L"REFRESH_ONLY_FIXTURE")==std::wstring::npos,
             "all-calendar requests remain bounded read-only calls without refresh credentials in URLs");
         if(options.url.find(L"calendarList")!=std::wstring::npos){++listCalls;Check(options.url.find(L"showHidden=true")!=std::wstring::npos,
             "all-calendars includes readable account calendars hidden from the web app list");Reply(response,R"({"items":[{"id":"jakarta@example.test","summary":"Jakarta","timeZone":"Asia/Jakarta","primary":true},{"id":"tokyo@example.test","summary":"Tokyo","timeZone":"Asia/Tokyo"}]})");return true;}

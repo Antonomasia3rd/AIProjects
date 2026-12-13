@@ -177,7 +177,7 @@ struct Session {
         if ((canceled && canceled()) || std::chrono::steady_clock::now() >= deadline) { error = L"The Kuro request was canceled or exceeded its total timeout."; return false; }
         aip::HttpFetchOptions options; StringWiper optionsBodyWiper{options.body};
         options.url = url; options.userAgent = L"DesktopStub";
-        options.accept = L"application/json"; options.method = L"POST"; options.body = body; options.followRedirects = false;
+        options.accept = L"application/json"; options.method = L"POST"; options.body = body; options.followRedirects = false; options.allowNon2xx = true;
         options.headers.push_back({L"Content-Type", form ? L"application/x-www-form-urlencoded" : L"application/json"});
         options.timeout = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
         if (options.timeout.count() < 1) { error = L"The Kuro request exceeded its total timeout."; return false; }
