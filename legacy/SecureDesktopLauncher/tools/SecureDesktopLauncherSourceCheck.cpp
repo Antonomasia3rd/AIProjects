@@ -44,9 +44,28 @@ static std::string NormalizeSource(const std::string& text)
 
 static void AssertMatches(const Check& check)
 {
-    std::regex re(check.pattern, std::regex_constants::ECMAScript);
-    if (!std::regex_search(NormalizeSource(*check.source), re))
-        throw std::runtime_error(std::string("SecureDesktopLauncher source guardrail failed: ") + check.name);
+    const std::string normalized = NormalizeSource(*check.source);
+    const std::string pattern(check.pattern);
+    auto cursor = normalized.cbegin();
+    size_t pos = 0;
+    while (pos <= pattern.size())
+    {
+        const size_t sep = pattern.find(".*", pos);
+        const std::string part = sep == std::string::npos
+            ? pattern.substr(pos)
+            : pattern.substr(pos, sep - pos);
+        if (!part.empty())
+        {
+            std::regex re(part, std::regex_constants::ECMAScript);
+            std::smatch match;
+            if (!std::regex_search(cursor, normalized.cend(), match, re))
+                throw std::runtime_error(std::string("SecureDesktopLauncher source guardrail failed: ") + check.name);
+            cursor = match[0].second;
+        }
+        if (sep == std::string::npos)
+            break;
+        pos = sep + 2;
+    }
     std::cout << "ok - " << check.name << "\n";
 }
 

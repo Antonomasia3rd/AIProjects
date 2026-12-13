@@ -1531,7 +1531,7 @@ int main(int argc, char** argv)
             buildScript,
             {
                 "DESKTOPSTUB_ENABLE_HARDWARE_SOURCES=1",
-                "call :ValidateBuildBoolean \"%DESKTOPSTUB_ENABLE_HARDWARE_SOURCES%\"",
+                "call :ValidateBuildBoolean \"DESKTOPSTUB_ENABLE_HARDWARE_SOURCES\" \"%DESKTOPSTUB_ENABLE_HARDWARE_SOURCES%\"",
                 "CPP_FEATURE_DEFINES=/DDESKTOPSTUB_ENABLE_HARDWARE_SOURCES=%DESKTOPSTUB_ENABLE_HARDWARE_SOURCES%",
                 "if \"%DESKTOPSTUB_ENABLE_HARDWARE_SOURCES%\"==\"1\"",
                 "HARDWARE_OBJECTS=",
@@ -1711,7 +1711,7 @@ int main(int argc, char** argv)
             "Source-only export excludes local artifacts",
             "source export guardrails",
             gitAttributes + "\n" + exportSourceOnly,
-            {"build/ export-ignore", "**/*.ini export-ignore", "**/*.exe export-ignore", "git archive --format=zip"},
+            {"**/build/** export-ignore", "**/*.ini export-ignore", "**/*.exe export-ignore", "git archive --format=zip"},
             "source archives should be created with git archive and export-ignore build/runtime artifacts");
         for (const auto& key : uiStringKeys)
             AssertUiStringWired(key, defaults, uiSources);
