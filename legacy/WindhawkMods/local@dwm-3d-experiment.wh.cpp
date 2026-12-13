@@ -734,6 +734,39 @@ std::mutex g_mapsMutex;
 std::unordered_map<CTopLevelWindow3D*, AnimationData> g_windowMap{};
 std::unordered_map<CAnimatedTransitionVisual*, TransitionAnimationData> g_transitionVisualMap{};
 
+static void ReleaseAnimationDataProxies(AnimationData& animData)
+{
+    if (animData.matrix)
+    {
+        animData.matrix->Release();
+        animData.matrix = nullptr;
+    }
+    if (animData.effect)
+    {
+        animData.effect->Release();
+        animData.effect = nullptr;
+    }
+    if (animData.emptyEffect)
+    {
+        animData.emptyEffect->Release();
+        animData.emptyEffect = nullptr;
+    }
+}
+
+static void ReleaseTransitionAnimationDataProxies(TransitionAnimationData& animData)
+{
+    if (animData.matrix)
+    {
+        animData.matrix->Release();
+        animData.matrix = nullptr;
+    }
+    if (animData.effect)
+    {
+        animData.effect->Release();
+        animData.effect = nullptr;
+    }
+}
+
 LPCWSTR g_kNoInjectDwmMsg =
     L"DWM was unexpectedly restarted. The mod will not be reinjected to avoid a potential "
     L"crash loop. Please disable and re-enable the mod to force reinjection.";
@@ -974,13 +1007,16 @@ HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAn
         currentAnimationType == WindowAnimationType::AnimationMinimize || currentAnimationType == WindowAnimationType::AnimationRestoreFromMinimized
     )
     {
-        if (compositor && (!animData.matrix || !animData.effect))
+        if (compositor && !animData.matrix)
         {
             if (hr = CCompositor_CreateProxy_CMatrixTransform3dProxy(compositor, &animData.matrix); FAILED(hr))
             {
                 Wh_Log(L"Failed to create matrix transform 3d proxy: %x", hr);
                 return hr;
             }
+        }
+        if (compositor && !animData.effect)
+        {
             if (hr = CCompositor_CreateProxy_CEffectGroupProxy(compositor, &animData.effect); FAILED(hr))
             {
                 Wh_Log(L"Failed to create effect group proxy: %x", hr);
@@ -1033,7 +1069,12 @@ HRESULT CTopLevelWindow3D_Destructor_hook(CTopLevelWindow3D *pThis)
 {
 	{
 		std::lock_guard<std::mutex> lock(g_mapsMutex);
-		g_windowMap.erase(pThis);
+		auto it = g_windowMap.find(pThis);
+		if (it != g_windowMap.end())
+		{
+			ReleaseAnimationDataProxies(it->second);
+			g_windowMap.erase(it);
+		}
 	}
     
     return CTopLevelWindow3D_Destructor_orig(pThis);
@@ -1075,8 +1116,8 @@ HRESULT CTopLevelWindow3D_UpdateAnimatedResources_hook(CTopLevelWindow3D *pThis)
     return CTopLevelWindow3D_UpdateAnimatedResources_orig(pThis);
 }
 
-HRESULT (*CTopLevelWindow3D_CreateTimelineForTransform_orig)(CTopLevelWindow3D *pThis, UINT eWindowTransformAttribute, float, float, float, float, UINT);
-HRESULT CTopLevelWindow3D_CreateTimelineForTransform_hook(CTopLevelWindow3D *pThis, UINT eWindowTransformAttribute, float f1, float f2, float f3, float f4, UINT eInterpolationMode)
+HRESULT (*CTopLevelWindow3D_CreateTimelineForTransform_orig)(CTopLevelWindow3D *pThis, UINT eWindowTransformAttribute, float, float, float, void *);
+HRESULT CTopLevelWindow3D_CreateTimelineForTransform_hook(CTopLevelWindow3D *pThis, UINT eWindowTransformAttribute, float f1, float f2, float f3, void *pInterpolationOrMode)
 {
     WindowAnimationType currentAnimationType = pThis->GetCurrentAnimationType();
     if (currentAnimationType == WindowAnimationType::AnimationOpen || currentAnimationType == WindowAnimationType::AnimationClose ||
@@ -1085,7 +1126,7 @@ HRESULT CTopLevelWindow3D_CreateTimelineForTransform_hook(CTopLevelWindow3D *pTh
     {
         return S_OK;
     }
-    return CTopLevelWindow3D_CreateTimelineForTransform_orig(pThis, eWindowTransformAttribute, f1, f2, f3, f4, eInterpolationMode);
+    return CTopLevelWindow3D_CreateTimelineForTransform_orig(pThis, eWindowTransformAttribute, f1, f2, f3, pInterpolationOrMode);
 }
 
 HRESULT (*CAnimatedTransitionVisual_OnStoryboardBegin_orig)(CAnimatedTransitionVisual *, UINT);
@@ -1104,13 +1145,16 @@ HRESULT CAnimatedTransitionVisual_OnStoryboardBegin_hook(CAnimatedTransitionVisu
     std::lock_guard<std::mutex> lock(g_mapsMutex);
     auto& animData = g_transitionVisualMap[pThis];
 
-    if (compositor && (!animData.matrix || !animData.effect))
+    if (compositor && !animData.matrix)
     {
         if (hr = CCompositor_CreateProxy_CMatrixTransform3dProxy(compositor, &animData.matrix); FAILED(hr))
         {
             Wh_Log(L"Failed to create matrix transform 3d proxy: %x", hr);
             return hr;
         }
+    }
+    if (compositor && !animData.effect)
+    {
         if (hr = CCompositor_CreateProxy_CEffectGroupProxy(compositor, &animData.effect); FAILED(hr))
         {
             Wh_Log(L"Failed to create effect group proxy: %x", hr);
@@ -1182,7 +1226,12 @@ HRESULT CAnimatedTransitionVisual_Destructor_hook(CAnimatedTransitionVisual *pTh
 {
     {
         std::lock_guard<std::mutex> lock(g_mapsMutex);
-        g_transitionVisualMap.erase(pThis);
+        auto it = g_transitionVisualMap.find(pThis);
+        if (it != g_transitionVisualMap.end())
+        {
+            ReleaseTransitionAnimationDataProxies(it->second);
+            g_transitionVisualMap.erase(it);
+        }
     }
 
     return CAnimatedTransitionVisual_Destructor_orig(pThis);
@@ -1198,8 +1247,13 @@ BOOL Wh_ModInit()
         return FALSE;
     }
 
-    RTL_OSVERSIONINFOW osVersion;
-    RtlGetVersion(&osVersion);
+    RTL_OSVERSIONINFOW osVersion = {};
+    osVersion.dwOSVersionInfoSize = sizeof(osVersion);
+    if (RtlGetVersion(&osVersion) != 0)
+    {
+        Wh_Log(L"RtlGetVersion failed");
+        return FALSE;
+    }
     g_buildNumber = osVersion.dwBuildNumber;
 
     g_fWindows81 = Wh_GetIntSetting(L"windows81");
@@ -1356,17 +1410,41 @@ void Wh_ModSettingsChanged(void)
     g_fScaleShrink = Wh_GetIntSetting(L"scaleshrink");
 }
 
-void Wh_ModUninit() 
+void Wh_ModBeforeUninit()
 {
-    Wh_Log(L"Uninit");
+    Wh_Log(L"BeforeUninit");
     std::lock_guard<std::mutex> lock(g_mapsMutex);
-    for (auto& [window3d, animData] : g_windowMap) 
+    for (auto& [window3d, animData] : g_windowMap)
     {
         if (animData.emptyEffect)
         {
-            CVisualProxy_SetEffect(window3d->GetVisualProxy(), animData.emptyEffect);
+            if (auto visualProxy = window3d->GetVisualProxy())
+            {
+                CVisualProxy_SetEffect(visualProxy, animData.emptyEffect);
+            }
         }
+        ReleaseAnimationDataProxies(animData);
     }
     g_windowMap.clear();
+    for (auto& [visual, animData] : g_transitionVisualMap)
+    {
+        ReleaseTransitionAnimationDataProxies(animData);
+    }
+    g_transitionVisualMap.clear();
+}
+
+void Wh_ModUninit()
+{
+    Wh_Log(L"Uninit");
+    std::lock_guard<std::mutex> lock(g_mapsMutex);
+    for (auto& [window3d, animData] : g_windowMap)
+    {
+        ReleaseAnimationDataProxies(animData);
+    }
+    g_windowMap.clear();
+    for (auto& [visual, animData] : g_transitionVisualMap)
+    {
+        ReleaseTransitionAnimationDataProxies(animData);
+    }
     g_transitionVisualMap.clear();
 }

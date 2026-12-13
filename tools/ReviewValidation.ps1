@@ -83,9 +83,29 @@ function Assert-ReviewScan {
     # Retain the earliest start across retries so an intervening detection can
     # never disappear from this operation's inspection window.
     $scanStart = Get-Date
-    $platform = Get-ChildItem -LiteralPath 'C:/ProgramData/Microsoft/Windows Defender/Platform' -Directory |
-        Sort-Object Name -Descending | Select-Object -First 1
-    $scanner = Join-Path $platform.FullName 'MpCmdRun.exe'
+    $programData = if ($env:ProgramData) { $env:ProgramData } else { 'C:\ProgramData' }
+    $platformRoot = Join-Path $programData 'Microsoft\Windows Defender\Platform'
+    $platform = if (Test-Path -LiteralPath $platformRoot -PathType Container) {
+        Get-ChildItem -LiteralPath $platformRoot -Directory |
+            Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'MpCmdRun.exe') -PathType Leaf } |
+            ForEach-Object {
+                $parsedVersion = $null
+                if ([version]::TryParse(($_.Name -split '-', 2)[0], [ref]$parsedVersion)) {
+                    [pscustomobject]@{ Directory = $_; Version = $parsedVersion }
+                }
+            } |
+            Sort-Object Version -Descending |
+            Select-Object -First 1 -ExpandProperty Directory
+    }
+    $programFiles = if ($env:ProgramFiles) { $env:ProgramFiles } else { 'C:\Program Files' }
+    $scanner = if ($null -ne $platform) {
+        Join-Path $platform.FullName 'MpCmdRun.exe'
+    } else {
+        Join-Path $programFiles 'Windows Defender\MpCmdRun.exe'
+    }
+    if (-not (Test-Path -LiteralPath $scanner -PathType Leaf)) {
+        throw "Windows Defender scanner (MpCmdRun.exe) not found; stage blocked: $Label"
+    }
     $assertInput = {
         if (-not (Test-Path -LiteralPath $Path -PathType Leaf) -or
             (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $before) {

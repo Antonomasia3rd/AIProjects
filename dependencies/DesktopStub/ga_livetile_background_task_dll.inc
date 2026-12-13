@@ -348,6 +348,15 @@ struct LiveTileBackgroundTask : winrt::implements<LiveTileBackgroundTask, winrt:
     void Run(winrt::Windows::ApplicationModel::Background::IBackgroundTaskInstance const& taskInstance)
     {
         auto deferral = taskInstance.GetDeferral();
+        struct DeferralGuard
+        {
+            decltype(deferral)& ref;
+            ~DeferralGuard() noexcept
+            {
+                try { ref.Complete(); } catch (...) {}
+            }
+        } deferralGuard{ deferral };
+
         AppendActivationLog(L"received background task activation");
 
         std::wstring failure;
@@ -355,8 +364,6 @@ struct LiveTileBackgroundTask : winrt::implements<LiveTileBackgroundTask, winrt:
             AppendActivationLog(L"Live Tile update completed under package identity");
         else
             AppendActivationLog(L"Live Tile background task failed: " + failure);
-
-        deferral.Complete();
     }
 };
 
@@ -374,15 +381,15 @@ extern "C" HRESULT __stdcall DllGetActivationFactory(HSTRING classId, void** fac
         return E_POINTER;
     *factory = nullptr;
 
-    UINT32 len = 0;
-    const wchar_t* raw = WindowsGetStringRawBuffer(classId, &len);
-    std::wstring requested = raw ? std::wstring(raw, len) : std::wstring();
-    std::wstring expected = BackgroundTaskClassId();
-    if (_wcsicmp(requested.c_str(), expected.c_str()) != 0)
-        return CLASS_E_CLASSNOTAVAILABLE;
-
     try
     {
+        UINT32 len = 0;
+        const wchar_t* raw = WindowsGetStringRawBuffer(classId, &len);
+        std::wstring requested = raw ? std::wstring(raw, len) : std::wstring();
+        std::wstring expected = BackgroundTaskClassId();
+        if (_wcsicmp(requested.c_str(), expected.c_str()) != 0)
+            return CLASS_E_CLASSNOTAVAILABLE;
+
         winrt::Windows::Foundation::IActivationFactory f = winrt::make<LiveTileBackgroundTaskFactory>();
         *factory = winrt::detach_abi(f);
         return S_OK;

@@ -1972,6 +1972,7 @@ void StopDesktopWinEventTrace() {
 
 using DwmGetWindowAttribute_t =
     HRESULT(WINAPI*)(HWND, DWORD, PVOID, DWORD);
+HMODULE g_dwmapiModule = nullptr;
 DwmGetWindowAttribute_t g_DwmGetWindowAttribute = nullptr;
 constexpr DWORD kDwmaCloaked = 14;
 
@@ -2240,10 +2241,11 @@ DWORD WINAPI WindowWatcherThreadProc(LPVOID) {
 bool StartWindowWatcher() {
     g_pid = GetCurrentProcessId();
 
-    if (HMODULE dwm = LoadLibraryW(L"dwmapi.dll")) {
+    g_dwmapiModule = LoadLibraryW(L"dwmapi.dll");
+    if (g_dwmapiModule) {
         g_DwmGetWindowAttribute =
             reinterpret_cast<DwmGetWindowAttribute_t>(
-                GetProcAddress(dwm, "DwmGetWindowAttribute"));
+                GetProcAddress(g_dwmapiModule, "DwmGetWindowAttribute"));
     }
 
     g_windowWatcherStop.store(false);
@@ -2262,10 +2264,28 @@ bool StartWindowWatcher() {
 
 void StopWindowWatcher() {
     g_windowWatcherStop.store(true);
+    bool timedOut = false;
     if (g_windowWatcherThread) {
-        WaitForSingleObject(g_windowWatcherThread, 1000);
+        const DWORD waitResult = WaitForSingleObject(g_windowWatcherThread, 1000);
+        if (waitResult != WAIT_OBJECT_0) {
+            timedOut = true;
+            HMODULE pinnedModule = nullptr;
+            static int s_mouse7PinAnchor = 0;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&s_mouse7PinAnchor),
+                &pinnedModule);
+            Wh_Log(L"[mouse-7-window] watcher thread did not exit in time (wait=%lu); pinning module",
+                   waitResult);
+        }
         CloseHandle(g_windowWatcherThread);
         g_windowWatcherThread = nullptr;
+    }
+    if (!timedOut && g_dwmapiModule) {
+        g_DwmGetWindowAttribute = nullptr;
+        FreeLibrary(g_dwmapiModule);
+        g_dwmapiModule = nullptr;
     }
 }
 

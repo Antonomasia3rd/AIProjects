@@ -118,16 +118,16 @@ function ArchiveDirectory([string]$Source,[string]$Name){
  if(!(Within $destination $taskArchive)-or (Test-Path -LiteralPath $destination)){throw 'Unsafe archive destination.'}
  if([IO.Path]::GetPathRoot($sourcePath)-eq [IO.Path]::GetPathRoot($destination)){Move-Item -LiteralPath $sourcePath -Destination $destination}
  else{
-  Copy-Item -LiteralPath $sourcePath -Destination $destination -Recurse
+  Copy-Item -LiteralPath $sourcePath -Destination $destination -Recurse -Force
   foreach($file in Get-ChildItem -LiteralPath $sourcePath -File -Recurse -Force){$copy=Join-Path $destination ([IO.Path]::GetRelativePath($sourcePath,$file.FullName));if(!(Test-Path -LiteralPath $copy)-or (Get-FileHash -LiteralPath $file.FullName).Hash-ne (Get-FileHash -LiteralPath $copy).Hash){throw 'Archive copy verification failed.'}}
-  OrdinaryTree $sourcePath;if(!$taskAllowed.Contains((Full $sourcePath))){throw 'Reset source changed.'};Remove-Item -LiteralPath $sourcePath -Recurse
+  OrdinaryTree $sourcePath;if(!$taskAllowed.Contains((Full $sourcePath))){throw 'Reset source changed.'};Remove-Item -LiteralPath $sourcePath -Recurse -Force
  }
  Write-Output ('Archived '+$sourcePath)
 }
 StopOwned
 ArchiveStartupLinks
 $taskRegistrationDirs=RegistrationDirectories
-foreach($p in @($taskBuild)+$taskProfiles){if(Test-Path -LiteralPath (Join-Path $p 'profiles.ini')){Copy-Item -LiteralPath (Join-Path $p 'profiles.ini') -Destination (Join-Path $taskArchive ('coordinator-before-'+[IO.Path]::GetFileName((Split-Path $p -Parent))+'.ini'))}}
+foreach($entry in @(@('build',$taskBuild),@('shared',$taskShared),@('legacy',$taskLegacy))){if(Test-Path -LiteralPath (Join-Path $entry[1] 'profiles.ini')){Copy-Item -LiteralPath (Join-Path $entry[1] 'profiles.ini') -Destination (Join-Path $taskArchive ('coordinator-before-'+$entry[0]+'.ini'))}}
 RemoveOwnedPackages 'previous'
 for($index=0;$index-lt $taskRegistrationDirs.Count;$index++){ArchiveDirectory $taskRegistrationDirs[$index] ('previous-registration-'+$index)}
 ArchiveDirectory $taskBuild 'previous-development-build'
@@ -159,7 +159,10 @@ if($ValidateColdStart){
  $null=Run (Join-Path $taskBuild 'DesktopStub.exe') @('--profile-list') 'fresh-profile-list' 30
  $taskColdPassed=$true
  }finally{
- StopOwned;RemoveOwnedPackages 'trial'
+ StopOwned
+ $trialRegistrationDirs=RegistrationDirectories
+ RemoveOwnedPackages 'trial'
+ for($index=0;$index-lt $trialRegistrationDirs.Count;$index++){ArchiveDirectory $trialRegistrationDirs[$index] ('trial-registration-'+$index)}
  $keep=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase);foreach($file in $taskManifest.Files){$null=$keep.Add($file.Name)};$null=$keep.Add('beta-manifest.json')
  $generated=Join-Path $taskArchive 'first-run-generated';$null=[IO.Directory]::CreateDirectory($generated)
  foreach($item in Get-ChildItem -LiteralPath $taskBuild -Force){if(!$keep.Contains($item.Name)){Move-Item -LiteralPath $item.FullName -Destination (Join-Path $generated $item.Name)}}

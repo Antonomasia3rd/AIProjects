@@ -1,12 +1,14 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([string]$Tag='DesktopStub-v27-beta1',[string]$Version='27.0.0.1',[string]$HostBinary='DesktopStubBetaOct26.exe',[string]$BrokerBinary='DesktopStubBetaOct26LiveTileBroker.exe',[string]$LauncherBinary='DesktopStubBetaOct26TileLauncher.exe')
+param([string]$Tag='DesktopStub-v27-beta1',[string]$Version='27.0.0.0',[string]$HostBinary='DesktopStubBetaOct26.exe',[string]$BrokerBinary='DesktopStubBetaOct26LiveTileBroker.exe',[string]$LauncherBinary='DesktopStubBetaOct26TileLauncher.exe')
 $ErrorActionPreference='Stop'
 $taskRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 if($Tag-notmatch '^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$'){throw 'Use a plain release tag.'}
+if($Version-notmatch '^[1-9][0-9]*\.0\.0\.0$'){throw 'DesktopStub version must be major-only (N.0.0.0).'}
 $taskOutput=Join-Path $taskRoot ('DesktopStub\releases\'+$Tag)
 $taskZip=Join-Path $taskRoot ('DesktopStub\releases\'+$Tag+'-x64.zip')
 if(Test-Path -LiteralPath $taskOutput){throw 'Release directory already exists; preserve it or select a new tag.'}
+if(Test-Path -LiteralPath $taskZip){throw 'Release ZIP already exists.'}
 $taskFiles=@(@($HostBinary,'DesktopStub.exe'),@($BrokerBinary,'DesktopStubLiveTileBroker.exe'),@($LauncherBinary,'DesktopStubTileLauncher.exe'))
 foreach($pair in $taskFiles){
  if([IO.Path]::GetFileName($pair[0])-ne $pair[0]){throw 'Build inputs must be plain filenames.'}
@@ -68,8 +70,9 @@ docs/desktopstub-beta-2026-10-26.md
 "@
 [IO.File]::WriteAllText((Join-Path $taskOutput 'README-beta.txt'),$readme,[Text.UTF8Encoding]::new($false))
 $taskManifest=@(Get-ChildItem -LiteralPath $taskOutput -File | ForEach-Object {[pscustomobject]@{Name=$_.Name;SHA256=(Get-FileHash -LiteralPath $_.FullName).Hash;Bytes=$_.Length}})
-$taskCommit=(& git -C $taskRoot rev-parse HEAD).Trim()
+$taskCommitOutput=& git -C $taskRoot rev-parse HEAD
+if($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($taskCommitOutput)){throw 'Could not resolve source commit from git rev-parse HEAD.'}
+$taskCommit=$taskCommitOutput.Trim()
 [IO.File]::WriteAllText((Join-Path $taskOutput 'beta-manifest.json'),([pscustomobject]@{Tag=$Tag;Version=$Version;SourceCommit=$taskCommit;Files=$taskManifest}|ConvertTo-Json -Depth 4))
-if(Test-Path -LiteralPath $taskZip){throw 'Release ZIP already exists.'}
 Compress-Archive -LiteralPath $taskOutput -DestinationPath $taskZip -CompressionLevel Optimal
 [pscustomobject]@{Directory=$taskOutput;Zip=$taskZip;SHA256=(Get-FileHash -LiteralPath $taskZip).Hash;SourceCommit=$taskCommit;Files=$taskManifest.Count}|ConvertTo-Json -Compress

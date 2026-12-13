@@ -1065,8 +1065,62 @@ static int SetPassword(const std::wstring& executablePath)
 
 static std::wstring FriendlyNameForImage(const std::wstring& imagePath);
 
-static bool VerifyPassword(const GateConfig& config, bool startMinimized)
+static PasswordAttemptReservation CheckPasswordLockout(
+    const GateConfig& config,
+    ULONGLONG& waitUntil,
+    std::wstring& error)
 {
+    waitUntil = 0;
+    aip::PrivilegedPathPin configFile;
+    if (!aip::OpenPinnedProtectedFile(
+        config.configPath,
+        aip::PrivilegedRootPolicy::ProgramFilesOnly,
+        L"password launcher configuration",
+        configFile,
+        error))
+    {
+        return PasswordAttemptReservation::Error;
+    }
+
+    std::vector<aip::IniSectionData> document;
+    if (!aip::LoadIniDocument(configFile.finalPath, document))
+    {
+        error = L"Could not read password launcher configuration: " + configFile.finalPath;
+        return PasswordAttemptReservation::Error;
+    }
+
+    ULONGLONG attempts = 0;
+    ULONGLONG lockoutUntil = 0;
+    if (!ReadUnsignedIniState(
+            document,
+            L"PasswordAttemptCount",
+            MAXDWORD,
+            attempts) ||
+        !ReadUnsignedIniState(
+            document,
+            L"LockoutUntilUtcFileTime",
+            (std::numeric_limits<ULONGLONG>::max)(),
+            lockoutUntil))
+    {
+        error = L"Invalid protected password-attempt state in configuration.";
+        return PasswordAttemptReservation::Error;
+    }
+
+    const ULONGLONG now = CurrentUtcFileTimeValue();
+    if (lockoutUntil > now)
+    {
+        waitUntil = lockoutUntil;
+        return PasswordAttemptReservation::Locked;
+    }
+    return PasswordAttemptReservation::Granted;
+}
+
+static bool VerifyPassword(const GateConfig& config, bool startMinimized, bool* outStateError = nullptr)
+{
+    if (outStateError) {
+        *outStateError = false;
+    }
+
     std::vector<BYTE> salt;
     std::vector<BYTE> expectedHash;
     bool hasPbkdf2Hash = _wcsicmp(config.kdf.c_str(), kPasswordKdfName) == 0 &&
@@ -1077,31 +1131,37 @@ static bool VerifyPassword(const GateConfig& config, bool startMinimized)
         salt.empty()) {
         MessageBoxW(nullptr, L"Password is not configured. Run this program with the set-password argument first.",
             L"Secure Desktop Password Launcher", MB_OK | MB_ICONERROR);
+        if (outStateError) {
+            *outStateError = true;
+        }
         return false;
     }
 
     std::wstring promptTitle = L"Launching " + FriendlyNameForImage(config.launchPath) + L"...";
     for (;;) {
         ULONGLONG waitUntil = 0;
-        std::wstring reservationError;
-        PasswordAttemptReservation reservation = ReservePasswordAttempt(
+        std::wstring lockoutError;
+        PasswordAttemptReservation lockoutState = CheckPasswordLockout(
             config,
             waitUntil,
-            reservationError);
-        if (reservation == PasswordAttemptReservation::Error)
+            lockoutError);
+        if (lockoutState == PasswordAttemptReservation::Error)
         {
             LogLine(
-                reservationError.empty()
-                    ? L"Could not reserve a protected password-attempt slot"
-                    : reservationError);
+                lockoutError.empty()
+                    ? L"Could not inspect the protected password-attempt state"
+                    : lockoutError);
             MessageBoxW(
                 nullptr,
                 L"The protected password-attempt state could not be updated. Access is denied.",
                 L"Secure Desktop Password Prompt",
                 MB_OK | MB_ICONERROR);
+            if (outStateError) {
+                *outStateError = true;
+            }
             return false;
         }
-        if (reservation == PasswordAttemptReservation::Locked)
+        if (lockoutState == PasswordAttemptReservation::Locked)
         {
             WaitForPasswordLockout(waitUntil);
             startMinimized = false;
@@ -1138,6 +1198,9 @@ static bool VerifyPassword(const GateConfig& config, bool startMinimized)
                     L"The password was correct, but the protected attempt state could not be reset. Access is denied.",
                     L"Secure Desktop Password Prompt",
                     MB_OK | MB_ICONERROR);
+                if (outStateError) {
+                    *outStateError = true;
+                }
                 return false;
             }
             return true;
@@ -1147,8 +1210,35 @@ static bool VerifyPassword(const GateConfig& config, bool startMinimized)
         if (!actualHash.empty()) {
             SecureZeroMemory(actualHash.data(), actualHash.size());
         }
+
+        std::wstring reservationError;
+        PasswordAttemptReservation reservation = ReservePasswordAttempt(
+            config,
+            waitUntil,
+            reservationError);
+        if (reservation == PasswordAttemptReservation::Error)
+        {
+            LogLine(
+                reservationError.empty()
+                    ? L"Could not reserve a protected password-attempt slot"
+                    : reservationError);
+            MessageBoxW(
+                nullptr,
+                L"The protected password-attempt state could not be updated. Access is denied.",
+                L"Secure Desktop Password Prompt",
+                MB_OK | MB_ICONERROR);
+            if (outStateError) {
+                *outStateError = true;
+            }
+            return false;
+        }
         MessageBoxW(nullptr, L"Incorrect password.", L"Secure Desktop Password Prompt", MB_OK | MB_ICONERROR);
         startMinimized = false;
+        if (reservation == PasswordAttemptReservation::Locked)
+        {
+            WaitForPasswordLockout(waitUntil);
+            continue;
+        }
         if (reservation == PasswordAttemptReservation::GrantedAndLockoutArmed)
         {
             return false;
@@ -1972,7 +2062,17 @@ static void QuickLock(ControlWindowState* state)
         ShowWindow(state->hwnd, SW_HIDE);
     }
 
-    while (!VerifyPassword(state->config, false)) {
+    bool stateError = false;
+    while (!VerifyPassword(state->config, false, &stateError)) {
+        if (stateError) {
+            LogLine(L"QuickLock aborted because the protected password-attempt state could not be accessed.");
+            ClearSpawnedProcesses(state);
+            if (state->hwnd) {
+                DestroyWindow(state->hwnd);
+            }
+            state->lockInProgress = false;
+            return;
+        }
     }
 
     RestoreTrackedWindows(state);
@@ -2003,7 +2103,16 @@ static void ResetToPasswordPrompt(ControlWindowState* state)
         return;
     }
 
-    while (!VerifyPassword(state->config, false)) {
+    bool stateError = false;
+    while (!VerifyPassword(state->config, false, &stateError)) {
+        if (stateError) {
+            LogLine(L"Password prompt aborted because the protected password-attempt state could not be accessed.");
+            if (state->hwnd) {
+                DestroyWindow(state->hwnd);
+            }
+            state->lockInProgress = false;
+            return;
+        }
     }
 
     if (state->hwnd) {
@@ -2154,6 +2263,7 @@ static int RunControlWindow(const GateConfig& config)
     state.smallIcon = LoadTargetIcon(config.launchPath, true, &state.destroySmallIcon);
     state.job = CreateKillOnCloseJob();
     if (!state.job) {
+        CleanupControlWindowState(&state);
         return 1;
     }
 

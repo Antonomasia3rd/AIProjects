@@ -140,8 +140,8 @@ async function requireNpmSuccess(
 function validateArchiveEntry(entry: string): void {
   const clean = entry.replace(/\\/g, "/").replace(/^\.\//, "");
   if (!clean) return;
-  if (clean.startsWith("/") || /^[A-Za-z]:\//.test(clean)) {
-    throw new Error(`Update archive contains an absolute path: ${entry}`);
+  if (clean.startsWith("/") || /^[A-Za-z]:/.test(clean)) {
+    throw new Error(`Update archive contains an absolute or drive-relative path: ${entry}`);
   }
   const parts = clean.split("/").filter(Boolean);
   if (parts.includes("..")) {
@@ -149,6 +149,26 @@ function validateArchiveEntry(entry: string): void {
   }
   if (parts.some((part) => part.toLowerCase() === ".env")) {
     throw new Error("Update archive must never contain .env; node-local secrets are preserved.");
+  }
+}
+
+async function assertSafeExtractedTree(dir: string): Promise<void> {
+  const entries = await fsp.readdir(dir);
+  for (const name of entries) {
+    const fullPath = path.join(dir, name);
+    const stat = await fsp.lstat(fullPath);
+    if (stat.isSymbolicLink()) {
+      throw new Error(`Update archive contains a symbolic link: ${fullPath}`);
+    }
+    if (stat.isDirectory()) {
+      await assertSafeExtractedTree(fullPath);
+    } else if (stat.isFile()) {
+      if (stat.nlink > 1) {
+        throw new Error(`Update archive contains a hard link: ${fullPath}`);
+      }
+    } else {
+      throw new Error(`Update archive contains an unsupported special file: ${fullPath}`);
+    }
   }
 }
 
@@ -276,8 +296,12 @@ async function main() {
   writeLog("Node updater helper started. Waiting for Nifibot PID " + waitPid + " to exit.");
   fs.writeFileSync(readyPath, "ready", "ascii");
 
-  while (processExists(waitPid)) {
+  const waitDeadline = Date.now() + 60000;
+  while (processExists(waitPid) && Date.now() < waitDeadline) {
     await sleep(250);
+  }
+  if (processExists(waitPid)) {
+    throw new Error("Timed out waiting for Nifibot PID " + waitPid + " to exit after 60 seconds.");
   }
 
   if (Number.isFinite(watchdogPid) && watchdogPid > 0) {
@@ -437,15 +461,21 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  try {
-    writeLog(
-      "FATAL updater error: " +
-        (error && error.stack ? error.stack : String(error))
-    );
-  } catch {}
-  process.exitCode = 1;
-});`;
+main()
+  .catch((error) => {
+    try {
+      writeLog(
+        "FATAL updater error: " +
+          (error && error.stack ? error.stack : String(error))
+      );
+    } catch {}
+    process.exitCode = 1;
+  })
+  .finally(() => {
+    try {
+      remove(path.dirname(stage));
+    } catch {}
+  });`;
 
   await fsp.writeFile(scriptPath, script, "utf8");
   return { scriptPath, readyPath, applyLogPath };
@@ -478,67 +508,78 @@ export async function prepareSelfUpdate(
   const overlayDir = path.join(baseDir, "overlay");
   const stageDir = path.join(baseDir, "stage");
 
-  await fsp.writeFile(archivePath, updatePackage.archive);
-  const actualSha = await hashFile(archivePath);
-  if (actualSha.toLowerCase() !== updatePackage.sha256.toLowerCase()) {
-    throw new Error(
-      `Update SHA-256 mismatch. Expected ${updatePackage.sha256}, got ${actualSha}.`
-    );
-  }
-
-  const listResult = await runProcess(archiveTool(), ["-tf", archivePath], root, 30_000);
-  if (listResult.code !== 0) {
-    throw new Error(`Unable to inspect update ZIP: ${listResult.stderr || listResult.stdout}`);
-  }
-  for (const entry of listResult.stdout.split(/\r?\n/)) {
-    validateArchiveEntry(entry.trim());
-  }
-
-  await fsp.mkdir(overlayDir, { recursive: true });
-  await fsp.mkdir(stageDir, { recursive: true });
-  await requireSuccess(archiveTool(), ["-xf", archivePath, "-C", overlayDir], root, 60_000);
-
-  await copyCurrentProject(root, stageDir);
-  const overlayRoot = await resolveOverlayRoot(overlayDir);
-  await fsp.cp(overlayRoot, stageDir, { recursive: true, force: true });
-
-  for (const required of ["package.json", "src", "sql", "tsconfig.json"]) {
-    if (!fs.existsSync(path.join(stageDir, required))) {
-      throw new Error(`Staged release is missing required project item: ${required}`);
-    }
-  }
-
-  const currentLock = path.join(root, "package-lock.json");
-  const stagedLock = path.join(stageDir, "package-lock.json");
-  const rootNodeModules = path.join(root, "node_modules");
   let replaceNodeModules = true;
+  let version: string;
+  let scriptPath: string;
+  let readyPath: string;
+  let applyLogPath: string;
 
-  if (
-    fs.existsSync(currentLock) &&
-    fs.existsSync(stagedLock) &&
-    fs.existsSync(rootNodeModules) &&
-    (await hashFile(currentLock)) === (await hashFile(stagedLock))
-  ) {
-    await fsp.symlink(rootNodeModules, path.join(stageDir, "node_modules"), "junction");
-    replaceNodeModules = false;
-  } else {
-    await requireNpmSuccess(["ci"], stageDir, 10 * 60_000);
+  try {
+    await fsp.writeFile(archivePath, updatePackage.archive);
+    const actualSha = await hashFile(archivePath);
+    if (actualSha.toLowerCase() !== updatePackage.sha256.toLowerCase()) {
+      throw new Error(
+        `Update SHA-256 mismatch. Expected ${updatePackage.sha256}, got ${actualSha}.`
+      );
+    }
+
+    const listResult = await runProcess(archiveTool(), ["-tf", archivePath], root, 30_000);
+    if (listResult.code !== 0) {
+      throw new Error(`Unable to inspect update ZIP: ${listResult.stderr || listResult.stdout}`);
+    }
+    for (const entry of listResult.stdout.split(/\r?\n/)) {
+      validateArchiveEntry(entry.trim());
+    }
+
+    await fsp.mkdir(overlayDir, { recursive: true });
+    await fsp.mkdir(stageDir, { recursive: true });
+    await requireSuccess(archiveTool(), ["-xf", archivePath, "-C", overlayDir], root, 60_000);
+    await assertSafeExtractedTree(overlayDir);
+
+    await copyCurrentProject(root, stageDir);
+    const overlayRoot = await resolveOverlayRoot(overlayDir);
+    await fsp.cp(overlayRoot, stageDir, { recursive: true, force: true });
+
+    for (const required of ["package.json", "src", "sql", "tsconfig.json"]) {
+      if (!fs.existsSync(path.join(stageDir, required))) {
+        throw new Error(`Staged release is missing required project item: ${required}`);
+      }
+    }
+
+    const currentLock = path.join(root, "package-lock.json");
+    const stagedLock = path.join(stageDir, "package-lock.json");
+    const rootNodeModules = path.join(root, "node_modules");
+
+    if (
+      fs.existsSync(currentLock) &&
+      fs.existsSync(stagedLock) &&
+      fs.existsSync(rootNodeModules) &&
+      (await hashFile(currentLock)) === (await hashFile(stagedLock))
+    ) {
+      await fsp.symlink(rootNodeModules, path.join(stageDir, "node_modules"), "junction");
+      replaceNodeModules = false;
+    } else {
+      await requireNpmSuccess(["ci"], stageDir, 10 * 60_000);
+    }
+
+    await requireNpmSuccess(["run", "build"], stageDir, 5 * 60_000);
+    // Migrations are expected to remain backwards-compatible/additive so an old
+    // leader can keep serving during a rolling update.
+    await requireNpmSuccess(["run", "db:migrate"], stageDir, 3 * 60_000);
+    await requireNpmSuccess(["run", "commands:deploy"], stageDir, 3 * 60_000);
+
+    version = getAppVersion(stageDir);
+    ({ scriptPath, readyPath, applyLogPath } = await writeApplyScript(
+      baseDir,
+      root,
+      stageDir,
+      replaceNodeModules,
+      commandId
+    ));
+  } catch (error) {
+    await fsp.rm(baseDir, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
   }
-
-  await requireNpmSuccess(["run", "build"], stageDir, 5 * 60_000);
-  // Migrations are expected to remain backwards-compatible/additive so an old
-  // leader can keep serving during a rolling update.
-  await requireNpmSuccess(["run", "db:migrate"], stageDir, 3 * 60_000);
-  await requireNpmSuccess(["run", "commands:deploy"], stageDir, 3 * 60_000);
-
-  const version = getAppVersion(stageDir);
-  const { scriptPath, readyPath, applyLogPath } = await writeApplyScript(
-    baseDir,
-    root,
-    stageDir,
-    replaceNodeModules,
-    commandId
-  );
 
   const apply = () => {
     const delay = Math.max(0, (applyNotBeforeMs ?? Date.now()) - Date.now());
@@ -595,6 +636,7 @@ export async function prepareSelfUpdate(
           { packageId, version, applyLogPath },
           "Self-update helper did not acknowledge startup; update aborted and Nifibot will stay online"
         );
+        await fsp.rm(baseDir, { recursive: true, force: true }).catch(() => undefined);
       };
 
       void waitForHelperReady();

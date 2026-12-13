@@ -134,7 +134,8 @@ static void Start(const std::shared_ptr<State>& state,Operation operation){
     if(!SetTimer(window,1,250,nullptr)){
         Cancel(state);Buttons(state,false);Status(state,Text(L"GoogleCalendarTimerFailed",L"Windows could not start the setup completion timer. No browser or account request was started; try again."));return;
     }
-    if(!workers.Start([job]{job->canceled=true;},[job,window]{
+    const std::weak_ptr<Job> weakJob=job;
+    if(!workers.Start([weakJob]{if(const auto current=weakJob.lock())current->canceled=true;},[job,window]{
         struct Completion {
             std::shared_ptr<Job> job;HWND window;
             ~Completion(){job->done.store(true,std::memory_order_release);

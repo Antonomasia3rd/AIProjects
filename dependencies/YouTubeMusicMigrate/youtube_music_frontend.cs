@@ -227,7 +227,7 @@ static class YouTubeMusicMigrate
         {
             File.WriteAllText(path, Json().Serialize(request), new UTF8Encoding(false));
             var info = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell\\v1.0\\powershell.exe"),
-                "-NoProfile -File " + ManagedConfigurationStartup.QuoteArgument(bridge) + " -RequestPath " + ManagedConfigurationStartup.QuoteArgument(path));
+                "-NoProfile -ExecutionPolicy Bypass -File " + ManagedConfigurationStartup.QuoteArgument(bridge) + " -RequestPath " + ManagedConfigurationStartup.QuoteArgument(path));
             info.UseShellExecute = false; info.WorkingDirectory = Directory.GetCurrentDirectory();
             using (var process = Process.Start(info))
             { if (process == null) throw new IOException("Could not start the requested worker."); process.WaitForExit(); return process.ExitCode; }

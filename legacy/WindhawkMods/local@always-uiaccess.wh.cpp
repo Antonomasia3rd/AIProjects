@@ -1120,6 +1120,123 @@ static bool SetTokenUIAccess(HANDLE token, UIAccessResponse* response) {
 }
 
 
+static bool QueryTokenUserSid(HANDLE token, std::vector<BYTE>* buffer) {
+    DWORD needed = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &needed);
+    if (!needed) {
+        return false;
+    }
+
+    buffer->resize(needed);
+    return !!GetTokenInformation(
+        token, TokenUser, buffer->data(), needed, &needed);
+}
+
+static bool TokensMatchUserAndSession(HANDLE firstToken, HANDLE secondToken) {
+    DWORD firstSession = 0;
+    DWORD secondSession = 0;
+    DWORD returned = 0;
+    if (!GetTokenInformation(firstToken, TokenSessionId, &firstSession,
+                             sizeof(firstSession), &returned) ||
+        !GetTokenInformation(secondToken, TokenSessionId, &secondSession,
+                             sizeof(secondSession), &returned) ||
+        firstSession != secondSession) {
+        return false;
+    }
+
+    std::vector<BYTE> firstUserBuf;
+    std::vector<BYTE> secondUserBuf;
+    if (!QueryTokenUserSid(firstToken, &firstUserBuf) ||
+        !QueryTokenUserSid(secondToken, &secondUserBuf)) {
+        return false;
+    }
+
+    const auto* firstUser =
+        reinterpret_cast<const TOKEN_USER*>(firstUserBuf.data());
+    const auto* secondUser =
+        reinterpret_cast<const TOKEN_USER*>(secondUserBuf.data());
+    return !!EqualSid(firstUser->User.Sid, secondUser->User.Sid);
+}
+
+static bool VerifyTrustedHookHostClient(DWORD clientPid,
+                                        UIAccessResponse* response) {
+    HANDLE clientProcess = OpenProcess(
+        PROCESS_QUERY_LIMITED_INFORMATION, FALSE, clientPid);
+    if (!clientProcess) {
+        SetResponseError(response,
+                         L"Could not open the pipe client for trust verification.",
+                         GetLastError());
+        return false;
+    }
+
+    std::wstring clientPath;
+    bool havePath = QueryProcessPath(clientProcess, &clientPath);
+    DWORD pathError = GetLastError();
+    if (!havePath || clientPath.empty()) {
+        CloseHandle(clientProcess);
+        SetResponseError(response,
+                         L"Could not query the pipe client image path.",
+                         pathError);
+        return false;
+    }
+
+    HANDLE clientToken = nullptr;
+    if (!OpenProcessToken(clientProcess, TOKEN_QUERY, &clientToken)) {
+        DWORD error = GetLastError();
+        CloseHandle(clientProcess);
+        SetResponseError(response,
+                         L"Could not open the pipe client token.",
+                         error);
+        return false;
+    }
+    CloseHandle(clientProcess);
+
+    DWORD isAppContainer = 0;
+    DWORD returned = 0;
+    if (GetTokenInformation(clientToken, TokenIsAppContainer, &isAppContainer,
+                            sizeof(isAppContainer), &returned) &&
+        isAppContainer) {
+        CloseHandle(clientToken);
+        SetResponseError(response,
+                         L"AppContainer callers are not permitted to broker UIAccess targets.",
+                         ERROR_ACCESS_DENIED);
+        return false;
+    }
+
+    DWORD integrityNeeded = 0;
+    GetTokenInformation(clientToken, TokenIntegrityLevel, nullptr, 0,
+                        &integrityNeeded);
+    bool integrityOk = false;
+    if (integrityNeeded) {
+        std::vector<BYTE> integrityBuf(integrityNeeded);
+        if (GetTokenInformation(clientToken, TokenIntegrityLevel,
+                                integrityBuf.data(), integrityNeeded,
+                                &integrityNeeded)) {
+            const auto* label =
+                reinterpret_cast<const TOKEN_MANDATORY_LABEL*>(
+                    integrityBuf.data());
+            if (label->Label.Sid && IsValidSid(label->Label.Sid)) {
+                UCHAR subAuthCount = *GetSidSubAuthorityCount(label->Label.Sid);
+                if (subAuthCount > 0) {
+                    DWORD rid = *GetSidSubAuthority(
+                        label->Label.Sid, subAuthCount - 1);
+                    integrityOk = rid >= SECURITY_MANDATORY_MEDIUM_RID;
+                }
+            }
+        }
+    }
+    CloseHandle(clientToken);
+
+    if (!integrityOk) {
+        SetResponseError(response,
+                         L"Caller integrity level is too low to broker UIAccess targets.",
+                         ERROR_ACCESS_DENIED);
+        return false;
+    }
+
+    return true;
+}
+
 static bool PatchClientProcessTokenUIAccess(DWORD clientPid,
                                             PCWSTR clientPathForPolicy,
                                             const Settings& settings,
@@ -1206,6 +1323,28 @@ static bool PatchClientProcessTokenUIAccess(DWORD clientPid,
 
     CloseHandle(process);
 
+    if (expectedParentPid) {
+        HANDLE parentProcess = OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION, FALSE, expectedParentPid);
+        HANDLE parentToken = nullptr;
+        bool matched = false;
+        if (parentProcess) {
+            if (OpenProcessToken(parentProcess, TOKEN_QUERY, &parentToken)) {
+                matched = TokensMatchUserAndSession(parentToken, token);
+                CloseHandle(parentToken);
+            }
+            CloseHandle(parentProcess);
+        }
+        if (!matched) {
+            CloseHandle(token);
+            SetResponseError(
+                response,
+                L"Target process user or session does not match the requesting process.",
+                ERROR_ACCESS_DENIED);
+            return false;
+        }
+    }
+
     if (!SetTokenUIAccess(token, response)) {
         CloseHandle(token);
         return false;
@@ -1279,6 +1418,7 @@ static HANDLE DuplicateClientPrimaryToken(DWORD clientPid,
 
 static bool DuplicateProcessHandleForClient(DWORD clientPid,
                                             HANDLE sourceHandle,
+                                            DWORD desiredAccess,
                                             ULONGLONG* duplicatedHandleValue,
                                             UIAccessResponse* response) {
     *duplicatedHandleValue = 0;
@@ -1296,9 +1436,9 @@ static bool DuplicateProcessHandleForClient(DWORD clientPid,
                                       sourceHandle,
                                       clientProcess,
                                       &duplicatedHandle,
-                                      0,
+                                      desiredAccess,
                                       FALSE,
-                                      DUPLICATE_SAME_ACCESS);
+                                      0);
     DWORD duplicateError = GetLastError();
     CloseHandle(clientProcess);
 
@@ -1485,15 +1625,25 @@ static bool CreateUIAccessTargetProcessForClient(DWORD clientPid,
 
     AllowSetForegroundWindow(processInfo.dwProcessId);
 
+    const DWORD processDesiredAccess =
+        SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
+    DWORD threadDesiredAccess =
+        SYNCHRONIZE | THREAD_QUERY_LIMITED_INFORMATION;
+    if (creationFlags & CREATE_SUSPENDED) {
+        threadDesiredAccess |= THREAD_SUSPEND_RESUME;
+    }
+
     ULONGLONG duplicatedProcessHandle = 0;
     ULONGLONG duplicatedThreadHandle = 0;
     bool duplicatedHandles =
         DuplicateProcessHandleForClient(clientPid,
                                         processInfo.hProcess,
+                                        processDesiredAccess,
                                         &duplicatedProcessHandle,
                                         response) &&
         DuplicateProcessHandleForClient(clientPid,
                                         processInfo.hThread,
+                                        threadDesiredAccess,
                                         &duplicatedThreadHandle,
                                         response);
 
@@ -1753,7 +1903,7 @@ static bool PipeReadWithStop(HANDLE pipe,
         buffer,
         bufferBytes,
         bytesRead,
-        INFINITE,
+        kPipeTimeoutMs,
         true);
 }
 
@@ -2004,11 +2154,13 @@ static DWORD WINAPI PipeServerThread(LPVOID) {
                 Wh_Log(L"[Always UIAccess] Hook-host target creation request from PID %u: %s",
                        clientPid,
                        request->exe);
-                CreateUIAccessTargetProcessForClient(
-                    clientPid,
-                    request.get(),
-                    *settings,
-                    &response);
+                if (VerifyTrustedHookHostClient(clientPid, &response)) {
+                    CreateUIAccessTargetProcessForClient(
+                        clientPid,
+                        request.get(),
+                        *settings,
+                        &response);
+                }
             } else if (request->flags & kRequestFlagPatchTargetProcessToken) {
                 DWORD targetPid = request->targetPid;
                 Wh_Log(L"[Always UIAccess] Early target token patch request from PID %u for PID %u: %s",
@@ -2017,12 +2169,14 @@ static DWORD WINAPI PipeServerThread(LPVOID) {
                        request->exe);
 
                 if (targetPid) {
-                    PatchClientProcessTokenUIAccess(
-                        targetPid,
-                        request->exe,
-                        *settings,
-                        &response,
-                        clientPid);
+                    if (VerifyTrustedHookHostClient(clientPid, &response)) {
+                        PatchClientProcessTokenUIAccess(
+                            targetPid,
+                            request->exe,
+                            *settings,
+                            &response,
+                            clientPid);
+                    }
                 } else {
                     SetResponseError(&response,
                                      L"Target PID missing for token patch request.",
@@ -2556,7 +2710,11 @@ static BOOL WINAPI CreateProcessW_Hook(
 }
 
 static bool InstallCreateProcessHookIfNeeded(
-    const SettingsSnapshot& settings) {
+    const SettingsSnapshot& settings,
+    bool* newlyInstalled = nullptr) {
+    if (newlyInstalled) {
+        *newlyInstalled = false;
+    }
     if (g_createProcessHookInstalled) {
         return true;
     }
@@ -2581,6 +2739,9 @@ static bool InstallCreateProcessHookIfNeeded(
     }
 
     g_createProcessHookInstalled = true;
+    if (newlyInstalled) {
+        *newlyInstalled = true;
+    }
     Wh_Log(L"[Always UIAccess] Installed CreateProcessW hook in PID %u. UIAccess target patterns=%u",
            GetCurrentProcessId(),
            static_cast<unsigned>(settings->uiAccessTargetPatterns.size()));
@@ -2709,7 +2870,11 @@ void Wh_ModSettingsChanged() {
         return;
     }
 
-    InstallCreateProcessHookIfNeeded(settings);
+    bool newlyInstalled = false;
+    if (InstallCreateProcessHookIfNeeded(settings, &newlyInstalled) &&
+        newlyInstalled) {
+        Wh_ApplyHookOperations();
+    }
 
     // Restart so the worker uses exactly the newly-published duration,
     // interval, and visibility policy instead of retaining a prior generation.

@@ -22,11 +22,12 @@ for %%D in ("%ProgramFiles%" "%ProgramFiles(x86)%" "D:\Program Files" "D:\Progra
   )
 )
 
-if defined VCVARS (
-  call "%VCVARS%" >nul
-  if errorlevel 1 exit /b %errorlevel%
-  goto HaveCompiler
-)
+if not defined VCVARS goto FindCompilerOnPath
+call "%VCVARS%" >nul
+if errorlevel 1 exit /b %errorlevel%
+goto HaveCompiler
+
+:FindCompilerOnPath
 
 where cl.exe >nul 2>nul
 if not errorlevel 1 goto HaveCompiler

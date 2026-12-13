@@ -26,7 +26,7 @@ struct State {
     HWND window = nullptr, uid = nullptr, protect = nullptr, import = nullptr, status = nullptr,
         accounts = nullptr, manual = nullptr, find = nullptr, retain = nullptr;
     int resource = 0;
-    bool closed = false, busy = false, retained = false, processFailed = false, cleanupSlow = false;
+    bool closed = false, busy = false, retained = false, processFailed = false, cleanupSlow = false, comInitialized = false;
     unsigned long long generation = 0, request = 0, cleanupSequence = 0;
     aip::notes::LocalBrowserCleanup cleanup;
     HRESULT cleanupResult = E_PENDING;
@@ -485,7 +485,7 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPA
             }
             return 0;
         }
-        if (message == WM_NCDESTROY) { CloseBrowser(state); state->closed = true; windows.erase(found); }
+        if (message == WM_NCDESTROY) { const bool uninitCom = state->comInitialized; state->comInitialized = false; CloseBrowser(state); state->closed = true; windows.erase(found); if (uninitCom) CoUninitialize(); }
     } catch (...) {
         const auto found = windows.find(window);
         if (found != windows.end()) { found->second->pending.clear(); SetBusy(found->second, false); SetSignInStatus(found->second, L"This operation could not complete. No pending account was saved. Select Retry."); }
@@ -503,13 +503,14 @@ static bool OpenEmbeddedNotesSignInTarget(HWND owner, int resource, const std::w
     for (const auto& item : windows) if (item.second->resource == resource && item.second->tileId == tileId && IEquals(item.second->profile, profile)) {
         ShowWindow(item.first, SW_RESTORE); SetForegroundWindow(item.first); return true;
     }
-    static thread_local struct Apartment {
-        HRESULT result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        ~Apartment() { if (SUCCEEDED(result)) CoUninitialize(); }
-    } apartment;
-    if (FAILED(apartment.result)) {
+    const HRESULT comResult = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(comResult)) {
         DESKTOPSTUB_CONTENT_MESSAGEBOX(owner, L"Embedded sign-in needs the app's UI thread. Reopen it from Tiles.", L"HoYoLAB sign-in", MB_OK | MB_ICONWARNING); return false;
     }
+    struct ComApartment {
+        bool active = false;
+        ~ComApartment() { if (active) CoUninitialize(); }
+    } comApartment{ SUCCEEDED(comResult) };
     LPWSTR runtime = nullptr;
     const auto available = GetAvailableCoreWebView2BrowserVersionString(nullptr, &runtime); CoTaskMemFree(runtime);
     if (FAILED(available)) {
@@ -548,6 +549,7 @@ static bool OpenEmbeddedNotesSignInTarget(HWND owner, int resource, const std::w
     state->window = CreateWindowExW(WS_EX_APPWINDOW, cls.lpszClassName, title.c_str(), WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT, CW_USEDEFAULT, 1040, 820, owner, nullptr, cls.hInstance, nullptr);
     if (!state->window) return false;
+    state->comInitialized = comApartment.active; comApartment.active = false;
     windows.emplace(state->window, state);
     const auto child = [&](const wchar_t* type, const wchar_t* label, DWORD style, int x, int y, int w, int h, int id) {
         HWND control = CreateWindowExW(type == std::wstring(L"EDIT") ? WS_EX_CLIENTEDGE : 0, type, label,
@@ -577,7 +579,13 @@ static bool OpenEmbeddedNotesSignInTarget(HWND owner, int resource, const std::w
     std::wstring identity, hash;
     const bool keyed = aip::named_objects::NormalizeFileIdentity(profile, identity) && aip::named_objects::StableIdentityHash(identity, hash);
     state->browserData = std::wstring(local) + L"\\DesktopStub\\NotesSignIn\\" + hash; CoTaskMemFree(local);
-    if (!keyed || !EnsureDirectoryTreeExists(state->browserData)) { SetSignInStatus(state, L"Could not prepare this profile's writable embedded sign-in folder."); return false; }
+    if (!keyed || !EnsureDirectoryTreeExists(state->browserData)) {
+        DESKTOPSTUB_CONTENT_MESSAGEBOX(owner, L"Could not prepare this profile's writable embedded sign-in folder.", L"HoYoLAB sign-in", MB_OK | MB_ICONWARNING);
+        const HWND window = state->window;
+        DestroyWindow(window);
+        windows.erase(window);
+        return false;
+    }
     StartBrowser(state); return true;
 }
 static bool OpenEmbeddedNotesSignIn(HWND owner, int resource) { return OpenEmbeddedNotesSignInTarget(owner, resource, L""); }

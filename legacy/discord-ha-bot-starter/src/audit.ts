@@ -25,7 +25,7 @@ export async function findRecentAuditActor(
   const candidates = [...logs.entries.values()]
     .filter((entry: GuildAuditLogsEntry) => {
       const age = now - entry.createdTimestamp;
-      if (age < 0 || age > maxAgeMs) return false;
+      if (age < -5_000 || age > maxAgeMs) return false;
 
       if (!targetId) return true;
 

@@ -294,17 +294,22 @@ struct WinrtApartmentGuard
 
     explicit WinrtApartmentGuard(winrt::apartment_type type)
     {
-        winrt::init_apartment(type);
-        initialized = true;
+        try
+        {
+            winrt::init_apartment(type);
+            initialized = true;
+        }
+        catch (const winrt::hresult_error& e)
+        {
+            if (e.code() != RPC_E_CHANGED_MODE)
+                throw;
+        }
     }
 
     ~WinrtApartmentGuard()
     {
         if (initialized)
-        {
-            winrt::clear_factory_cache();
             winrt::uninit_apartment();
-        }
     }
 
     WinrtApartmentGuard(const WinrtApartmentGuard&) = delete;

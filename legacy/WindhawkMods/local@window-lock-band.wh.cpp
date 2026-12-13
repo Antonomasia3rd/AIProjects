@@ -393,8 +393,8 @@ static HANDLE        g_threadReadyEvt = nullptr;  // set when WinEvent thread is
 static HANDLE        g_wineventThread   = nullptr;
 static HANDLE        g_iamTriggerThread = nullptr;
 static DWORD         g_wineventTid    = 0;
-static HWINEVENTHOOK g_wineventHook   = nullptr;
-static HWND          g_dispatchHwnd   = nullptr;  // message-only window, WinEvent thread
+static HWINEVENTHOOK    g_wineventHook   = nullptr;
+static std::atomic<HWND> g_dispatchHwnd  { nullptr };  // message-only window, WinEvent thread
 
 // Trigger source state, each updated only on the WinEvent thread but read from
 // there too, so plain atomics (no extra locking needed).
@@ -416,6 +416,7 @@ static bool              g_anyTriggerActive = false;
 // Settings
 static bool                  g_scanOnStartup       = true;
 static bool                  g_logWindowClasses    = false;
+static std::mutex            g_bandRulesMtx;
 static std::vector<BandRule> g_bandRules;
 static bool                  g_hasWindowClassRules = false;
 static bool                  g_hasDisplayOffRule   = false;
@@ -606,7 +607,11 @@ static std::wstring GetProcessPathForHwnd(HWND hwnd) {
 // restore the window).  Reads g_ruleTriggerActive — must only be called from
 // the WinEvent thread (the same thread that writes g_ruleTriggerActive).
 static bool ComputeDesiredBandForWindow(LPCWSTR processPath, DWORD& outBand) {
-    for (size_t i = 0; i < g_bandRules.size(); i++) {
+    std::lock_guard<std::mutex> lk(g_bandRulesMtx);
+    const size_t count = (g_bandRules.size() < g_ruleTriggerActive.size())
+                             ? g_bandRules.size()
+                             : g_ruleTriggerActive.size();
+    for (size_t i = 0; i < count; i++) {
         if (!g_ruleTriggerActive[i]) continue;
         if (IsProcessPathInPatterns(processPath, g_bandRules[i].processPatterns)) {
             outBand = g_bandRules[i].band;
@@ -624,10 +629,10 @@ static bool ComputeDesiredBandForWindow(LPCWSTR processPath, DWORD& outBand) {
 // ============================================================================
 
 static void LoadBandRules() {
-    g_bandRules.clear();
-    g_hasWindowClassRules = false;
-    g_hasDisplayOffRule   = false;
-    g_hasScreensaverRule  = false;
+    std::vector<BandRule> newRules;
+    bool hasWindowClassRules = false;
+    bool hasDisplayOffRule   = false;
+    bool hasScreensaverRule  = false;
 
     for (int i = 0; ; i++) {
         LPCWSTR rawTrigger = Wh_GetStringSetting(L"bandRules[%d].trigger", i);
@@ -654,10 +659,10 @@ static void LoadBandRules() {
             rule.kind = TriggerKind::Locked;
         } else if (trigger == L"display_off") {
             rule.kind = TriggerKind::DisplayOff;
-            g_hasDisplayOffRule = true;
+            hasDisplayOffRule = true;
         } else if (trigger == L"screensaver") {
             rule.kind = TriggerKind::Screensaver;
-            g_hasScreensaverRule = true;
+            hasScreensaverRule = true;
         } else if (trigger == L"default") {
             rule.kind = TriggerKind::Default;
         } else if (trigger == L"window_class") {
@@ -672,24 +677,30 @@ static void LoadBandRules() {
             }
             rule.kind = TriggerKind::WindowClass;
             rule.classNameFilter = cls;
-            g_hasWindowClassRules = true;
+            hasWindowClassRules = true;
         } else {
             Wh_Log(L"[LockBand] Rule row %d: unrecognized trigger \"%s\", skipping row", i, trigger.c_str());
             continue;
         }
-
-        g_bandRules.push_back(std::move(rule));
 
         // Parse the per-row process list (semicolon-separated, same format as
         // the old global targetPathAllowlist).
         LPCWSTR rawProcs = Wh_GetStringSetting(L"bandRules[%d].processes", i);
         std::wstring procsText = rawProcs ? rawProcs : L"";
         if (rawProcs) Wh_FreeStringSetting(rawProcs);
-        g_bandRules.back().processPatterns = ParseProcessPatterns(procsText);
-        if (g_bandRules.back().processPatterns.empty()) {
+        rule.processPatterns = ParseProcessPatterns(procsText);
+        if (rule.processPatterns.empty()) {
             Wh_Log(L"[LockBand] Rule row %d has no target processes, so it applies to none", i);
         }
+
+        newRules.push_back(std::move(rule));
     }
+
+    std::lock_guard<std::mutex> lk(g_bandRulesMtx);
+    g_bandRules = std::move(newRules);
+    g_hasWindowClassRules = hasWindowClassRules;
+    g_hasDisplayOffRule   = hasDisplayOffRule;
+    g_hasScreensaverRule  = hasScreensaverRule;
 }
 
 // ============================================================================
@@ -749,9 +760,10 @@ static bool IsTriggerActive(const BandRule& r) {
 // window_class: filters? Used only to decide whether an event is *worth*
 // triggering a full re-evaluation, not to decide the resulting band itself.
 static bool ClassMatchesAnyRule(HWND hwnd) {
-    if (!g_hasWindowClassRules) return false;
     WCHAR buf[256]{};
     if (!GetClassNameW(hwnd, buf, ARRAYSIZE(buf))) return false;
+    std::lock_guard<std::mutex> lk(g_bandRulesMtx);
+    if (!g_hasWindowClassRules) return false;
     for (const auto& r : g_bandRules) {
         if (r.kind == TriggerKind::WindowClass && _wcsicmp(buf, r.classNameFilter.c_str()) == 0)
             return true;
@@ -776,11 +788,13 @@ static void CALLBACK WinEventProc(
     if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF) return;
     if (!hwnd) return;
 
+    HWND dispatchHwnd = g_dispatchHwnd.load(std::memory_order_acquire);
+
     if (event == EVENT_OBJECT_DESTROY) {
-        if (g_dispatchHwnd) KillTimer(g_dispatchHwnd, reinterpret_cast<UINT_PTR>(hwnd));
+        if (dispatchHwnd) KillTimer(dispatchHwnd, reinterpret_cast<UINT_PTR>(hwnd));
         { std::lock_guard<std::mutex> lk(g_origBandMtx); g_origBand.erase(hwnd); }
-        if (ClassMatchesAnyRule(hwnd) && g_dispatchHwnd)
-            PostMessage(g_dispatchHwnd, WM_LB_REEVALUATE, 0, 0);
+        if (ClassMatchesAnyRule(hwnd) && dispatchHwnd)
+            PostMessage(dispatchHwnd, WM_LB_REEVALUATE, 0, 0);
         return;
     }
 
@@ -788,8 +802,8 @@ static void CALLBACK WinEventProc(
         // Many shell flyouts (Action Center, Start menu, etc.) are hidden, not
         // destroyed, when dismissed — this is the only reliable signal that a
         // window_class: trigger just went inactive.
-        if (ClassMatchesAnyRule(hwnd) && g_dispatchHwnd)
-            PostMessage(g_dispatchHwnd, WM_LB_REEVALUATE, 0, 0);
+        if (ClassMatchesAnyRule(hwnd) && dispatchHwnd)
+            PostMessage(dispatchHwnd, WM_LB_REEVALUATE, 0, 0);
         return;
     }
 
@@ -815,8 +829,8 @@ static void CALLBACK WinEventProc(
         Wh_Log(L"[LockBand] [class log] HWND %p PID %u class \"%s\"", hwnd, pid, cls);
     }
 
-    if (ClassMatchesAnyRule(hwnd) && g_dispatchHwnd) {
-        PostMessage(g_dispatchHwnd, WM_LB_REEVALUATE, 0, 0);
+    if (ClassMatchesAnyRule(hwnd) && dispatchHwnd) {
+        PostMessage(dispatchHwnd, WM_LB_REEVALUATE, 0, 0);
         // Don't return — this window could coincidentally also be targeted by
         // an active rule, so still run the elevation check below.
     }
@@ -829,11 +843,17 @@ static void CALLBACK WinEventProc(
     std::wstring procPath = GetProcessPathForHwnd(hwnd);
     if (procPath.empty()) return;
     bool eligible = false;
-    for (size_t i = 0; i < g_bandRules.size(); i++) {
-        if (!g_ruleTriggerActive[i]) continue;
-        if (IsProcessPathInPatterns(procPath.c_str(), g_bandRules[i].processPatterns)) {
-            eligible = true;
-            break;
+    {
+        std::lock_guard<std::mutex> lk(g_bandRulesMtx);
+        const size_t count = (g_bandRules.size() < g_ruleTriggerActive.size())
+                                 ? g_bandRules.size()
+                                 : g_ruleTriggerActive.size();
+        for (size_t i = 0; i < count; i++) {
+            if (!g_ruleTriggerActive[i]) continue;
+            if (IsProcessPathInPatterns(procPath.c_str(), g_bandRules[i].processPatterns)) {
+                eligible = true;
+                break;
+            }
         }
     }
     if (!eligible) return;
@@ -841,8 +861,8 @@ static void CALLBACK WinEventProc(
     // Don't queue immediately — give Explorer time to finish whatever it does
     // in response to the window becoming visible (taskbar button + Alt+Tab
     // registration) before we change the band out from under it.
-    if (g_dispatchHwnd) {
-        SetTimer(g_dispatchHwnd, reinterpret_cast<UINT_PTR>(hwnd), kShowGraceMs, nullptr);
+    if (dispatchHwnd) {
+        SetTimer(dispatchHwnd, reinterpret_cast<UINT_PTR>(hwnd), kShowGraceMs, nullptr);
         Wh_Log(L"[LockBand] HWND %p visible, band evaluation scheduled in %u ms", hwnd, kShowGraceMs);
     }
 }
@@ -864,8 +884,11 @@ static BOOL CALLBACK BandScanEnumProc(HWND hwnd, LPARAM /*lp*/) {
 
     // Is this process in any rule at all? (Avoids touching unrelated windows.)
     bool inAnyRule = false;
-    for (const auto& r : g_bandRules)
-        if (IsProcessPathInPatterns(path.c_str(), r.processPatterns)) { inAnyRule = true; break; }
+    {
+        std::lock_guard<std::mutex> lk(g_bandRulesMtx);
+        for (const auto& r : g_bandRules)
+            if (IsProcessPathInPatterns(path.c_str(), r.processPatterns)) { inAnyRule = true; break; }
+    }
     if (!inAnyRule) return TRUE;
 
     DWORD band;
@@ -890,12 +913,24 @@ static BOOL CALLBACK BandScanEnumProc(HWND hwnd, LPARAM /*lp*/) {
 // already-open window so it reflects the new per-window evaluation.
 // Call whenever a trigger source's state actually changes.
 static void ReevaluateRules() {
-    g_ruleTriggerActive.resize(g_bandRules.size());
-    g_anyTriggerActive = false;
-    for (size_t i = 0; i < g_bandRules.size(); i++) {
-        g_ruleTriggerActive[i] = IsTriggerActive(g_bandRules[i]);
-        if (g_ruleTriggerActive[i]) g_anyTriggerActive = true;
+    std::vector<BandRule> rulesSnapshot;
+    {
+        std::lock_guard<std::mutex> lk(g_bandRulesMtx);
+        rulesSnapshot = g_bandRules;
     }
+
+    std::vector<bool> active(rulesSnapshot.size(), false);
+    bool anyActive = false;
+    for (size_t i = 0; i < rulesSnapshot.size(); i++) {
+        active[i] = IsTriggerActive(rulesSnapshot[i]);
+        if (active[i]) anyActive = true;
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(g_bandRulesMtx);
+        g_ruleTriggerActive = std::move(active);
+    }
+    g_anyTriggerActive = anyActive;
 
     if (g_scanOnStartup) {
         EnumWindows(BandScanEnumProc, 0);
@@ -913,7 +948,12 @@ static LRESULT CALLBACK DispatchWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         // reads them, instead of on Windhawk's thread while this one iterates.
         if (wp == 1) {
             LoadSettings();
-            Wh_Log(L"[LockBand] Settings reloaded. %zu band rule(s)", g_bandRules.size());
+            size_t ruleCount = 0;
+            {
+                std::lock_guard<std::mutex> lk(g_bandRulesMtx);
+                ruleCount = g_bandRules.size();
+            }
+            Wh_Log(L"[LockBand] Settings reloaded. %zu band rule(s)", ruleCount);
         }
 
         // (Re-)register the display-off watcher if a rule now needs it.
@@ -1020,14 +1060,15 @@ static DWORD WINAPI WinEventThreadProc(LPVOID) {
     wc.lpszClassName = kDispatchWndClass;
     RegisterClassExW(&wc);
 
-    g_dispatchHwnd = CreateWindowExW(
+    HWND dispatchHwnd = CreateWindowExW(
         0, kDispatchWndClass, nullptr, 0,
         0, 0, 0, 0,
         HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    g_dispatchHwnd.store(dispatchHwnd, std::memory_order_release);
 
-    if (!g_dispatchHwnd) {
+    if (!dispatchHwnd) {
         Wh_Log(L"[LockBand] Dispatch window creation failed: %u", GetLastError());
-    } else if (WTSRegisterSessionNotification(g_dispatchHwnd, NOTIFY_FOR_THIS_SESSION)) {
+    } else if (WTSRegisterSessionNotification(dispatchHwnd, NOTIFY_FOR_THIS_SESSION)) {
         g_sessionNotifyAvailable.store(true, std::memory_order_relaxed);
     } else {
         // Not fatal — the `locked` trigger just never activates in this case;
@@ -1039,8 +1080,8 @@ static DWORD WINAPI WinEventThreadProc(LPVOID) {
     // display-off watcher / screensaver poll if needed, and runs the first
     // rule evaluation (queued band changes wait harmlessly in g_pendingQueue
     // until the IAM key is captured, whenever that happens relative to this).
-    if (g_dispatchHwnd) {
-        SendMessageW(g_dispatchHwnd, WM_LB_SETTINGS_CHANGED, 0, 0);
+    if (dispatchHwnd) {
+        SendMessageW(dispatchHwnd, WM_LB_SETTINGS_CHANGED, 0, 0);
     }
 
     // Install a global out-of-context WinEvent hook covering EVENT_OBJECT_CREATE
@@ -1095,10 +1136,9 @@ thread_exit:
         UnregisterPowerSettingNotification(g_powerNotifyHandle);
         g_powerNotifyHandle = nullptr;
     }
-    if (g_dispatchHwnd) {
-        WTSUnRegisterSessionNotification(g_dispatchHwnd);
-        DestroyWindow(g_dispatchHwnd);
-        g_dispatchHwnd = nullptr;
+    if (HWND hwndToDestroy = g_dispatchHwnd.exchange(nullptr, std::memory_order_acq_rel)) {
+        WTSUnRegisterSessionNotification(hwndToDestroy);
+        DestroyWindow(hwndToDestroy);
     }
     UnregisterClassW(kDispatchWndClass, GetModuleHandleW(nullptr));
     Wh_Log(L"[LockBand] WinEvent thread exited");
@@ -1366,20 +1406,31 @@ BOOL Wh_ModInit() {
     // ---- Start IAM trigger thread (joined during Wh_ModUninit) ----
     g_iamTriggerThread = CreateThread(nullptr, 0, IAMTriggerThreadProc, nullptr, 0, nullptr);
 
-    Wh_Log(L"[LockBand] Initialised. %zu band rule(s)", g_bandRules.size());
+    size_t initialRuleCount = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_bandRulesMtx);
+        initialRuleCount = g_bandRules.size();
+    }
+    Wh_Log(L"[LockBand] Initialised. %zu band rule(s)", initialRuleCount);
     return TRUE;
 }
 
 void Wh_ModSettingsChanged() {
     // The rules are read on the WinEvent/dispatch thread; rebuild them there.
-    if (g_dispatchHwnd &&
-        PostMessage(g_dispatchHwnd, WM_LB_SETTINGS_CHANGED, 1, 0)) {
+    HWND dispatchHwnd = g_dispatchHwnd.load(std::memory_order_acquire);
+    if (dispatchHwnd &&
+        PostMessage(dispatchHwnd, WM_LB_SETTINGS_CHANGED, 1, 0)) {
         return;
     }
 
     // No dispatch thread yet, so nothing reads the rules concurrently.
     LoadSettings();
-    Wh_Log(L"[LockBand] Settings reloaded. %zu band rule(s)", g_bandRules.size());
+    size_t ruleCount = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_bandRulesMtx);
+        ruleCount = g_bandRules.size();
+    }
+    Wh_Log(L"[LockBand] Settings reloaded. %zu band rule(s)", ruleCount);
 }
 
 void Wh_ModBeforeUninit() {
@@ -1389,16 +1440,37 @@ void Wh_ModBeforeUninit() {
 void Wh_ModUninit() {
     if (g_stopEvent) SetEvent(g_stopEvent);
 
+    bool threadTimedOut = false;
+
     if (g_iamTriggerThread) {
-        WaitForSingleObject(g_iamTriggerThread, 5000);
+        const DWORD waitResult = WaitForSingleObject(g_iamTriggerThread, 5000);
+        if (waitResult != WAIT_OBJECT_0) {
+            threadTimedOut = true;
+            Wh_Log(L"[LockBand] IAM trigger thread did not exit in time (wait=%lu); pinning module", waitResult);
+        }
         CloseHandle(g_iamTriggerThread);
         g_iamTriggerThread = nullptr;
     }
 
     if (g_wineventThread) {
-        WaitForSingleObject(g_wineventThread, 5000);
+        const DWORD waitResult = WaitForSingleObject(g_wineventThread, 5000);
+        if (waitResult != WAIT_OBJECT_0) {
+            threadTimedOut = true;
+            Wh_Log(L"[LockBand] WinEvent thread did not exit in time (wait=%lu); pinning module", waitResult);
+        }
         CloseHandle(g_wineventThread);
         g_wineventThread = nullptr;
+    }
+
+    if (threadTimedOut) {
+        HMODULE pinnedModule = nullptr;
+        static int s_lockBandPinAnchor = 0;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&s_lockBandPinAnchor),
+            &pinnedModule);
+        return;
     }
 
     if (g_stopEvent)      { CloseHandle(g_stopEvent);      g_stopEvent      = nullptr; }
@@ -1406,7 +1478,7 @@ void Wh_ModUninit() {
 
     g_iamKeyCaptured.store(false, std::memory_order_relaxed);
     g_iamKey.store(0,            std::memory_order_relaxed);
-    g_dispatchHwnd                = nullptr;
+    g_dispatchHwnd.store(nullptr, std::memory_order_release);
     g_wineventHook                = nullptr;
     g_SetWindowBand               = nullptr;
     g_GetWindowBand                = nullptr;
@@ -1419,14 +1491,17 @@ void Wh_ModUninit() {
     g_displayOff.store(false, std::memory_order_relaxed);
     g_screensaverActive.store(false, std::memory_order_relaxed);
     g_anyTriggerActive = false;
-    g_ruleTriggerActive.clear();
 
     { std::lock_guard<std::mutex> lk(g_pendingMtx);   g_pendingQueue.clear(); }
     { std::lock_guard<std::mutex> lk(g_pidCacheMtx);  g_pidPathCache.clear(); }
     { std::lock_guard<std::mutex> lk(g_origBandMtx);  g_origBand.clear();     }
 
-    g_bandRules.clear();
-    g_hasWindowClassRules = false;
-    g_hasDisplayOffRule   = false;
-    g_hasScreensaverRule  = false;
+    {
+        std::lock_guard<std::mutex> lk(g_bandRulesMtx);
+        g_ruleTriggerActive.clear();
+        g_bandRules.clear();
+        g_hasWindowClassRules = false;
+        g_hasDisplayOffRule   = false;
+        g_hasScreensaverRule  = false;
+    }
 }

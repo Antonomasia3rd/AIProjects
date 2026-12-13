@@ -457,24 +457,40 @@ static bool UserAllowed(
     return true;
 }
 
-static std::wstring ReplaceAll(std::wstring value, const std::wstring& from, const std::wstring& to)
+static std::wstring ExpandTokens(const std::wstring& value, const ProgramConfig& program, const SessionContext& session)
 {
-    size_t pos = 0;
-    while ((pos = value.find(from, pos)) != std::wstring::npos) {
-        value.replace(pos, from.size(), to);
-        pos += to.size();
-    }
-    return value;
-}
+    const std::wstring sessionIdText = std::to_wstring(session.id);
+    const std::pair<const wchar_t*, const std::wstring*> tokens[] = {
+        { L"{ProgramName}", &program.name },
+        { L"{SessionId}", &sessionIdText },
+        { L"{UserName}", &session.userName },
+        { L"{Domain}", &session.domain },
+        { L"{Account}", &session.account }
+    };
 
-static std::wstring ExpandTokens(std::wstring value, const ProgramConfig& program, const SessionContext& session)
-{
-    value = ReplaceAll(value, L"{ProgramName}", program.name);
-    value = ReplaceAll(value, L"{SessionId}", std::to_wstring(session.id));
-    value = ReplaceAll(value, L"{UserName}", session.userName);
-    value = ReplaceAll(value, L"{Domain}", session.domain);
-    value = ReplaceAll(value, L"{Account}", session.account);
-    return value;
+    std::wstring result;
+    result.reserve(value.size());
+    size_t pos = 0;
+    while (pos < value.size()) {
+        if (value[pos] == L'{') {
+            bool matched = false;
+            for (const auto& token : tokens) {
+                const size_t tokenLen = wcslen(token.first);
+                if (value.compare(pos, tokenLen, token.first) == 0) {
+                    result.append(*token.second);
+                    pos += tokenLen;
+                    matched = true;
+                    break;
+                }
+            }
+            if (matched) {
+                continue;
+            }
+        }
+        result.push_back(value[pos]);
+        ++pos;
+    }
+    return result;
 }
 
 static bool EnablePrivilege(const wchar_t* name)
@@ -1659,6 +1675,20 @@ static int UninstallService()
 
     SERVICE_STATUS status = {};
     ControlService(service, SERVICE_CONTROL_STOP, &status);
+    const ULONGLONG stopDeadline = GetTickCount64() + 10000ULL;
+    SERVICE_STATUS_PROCESS processStatus = {};
+    DWORD statusBytes = 0;
+    while (QueryServiceStatusEx(
+               service,
+               SC_STATUS_PROCESS_INFO,
+               reinterpret_cast<LPBYTE>(&processStatus),
+               sizeof(processStatus),
+               &statusBytes) &&
+           processStatus.dwCurrentState != SERVICE_STOPPED &&
+           GetTickCount64() < stopDeadline)
+    {
+        Sleep(100);
+    }
     BOOL ok = DeleteService(service);
 
     CloseServiceHandle(service);

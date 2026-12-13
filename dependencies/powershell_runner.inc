@@ -269,12 +269,16 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
     SIZE_T attrSize = 0;
     InitializeProcThreadAttributeList(nullptr, 1, 0, &attrSize);
     std::vector<BYTE> attrStorage(attrSize);
-    bool hasAttrList = attrSize > 0 &&
-        InitializeProcThreadAttributeList(reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrStorage.data()), 1, 0, &attrSize) != FALSE &&
-        UpdateProcThreadAttribute(reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrStorage.data()), 0,
+    LPPROC_THREAD_ATTRIBUTE_LIST attrList = attrSize > 0
+        ? reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrStorage.data())
+        : nullptr;
+    bool attrListInitialized = attrList != nullptr &&
+        InitializeProcThreadAttributeList(attrList, 1, 0, &attrSize) != FALSE;
+    bool hasAttrList = attrListInitialized &&
+        UpdateProcThreadAttribute(attrList, 0,
             PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handleList, sizeof(HANDLE) * inheritedCount, nullptr, nullptr) != FALSE;
     if (hasAttrList)
-        siEx.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrStorage.data());
+        siEx.lpAttributeList = attrList;
     else
         siEx.StartupInfo.cb = sizeof(STARTUPINFOW);
 
@@ -286,8 +290,8 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
     DWORD creationFlags = CREATE_NO_WINDOW | (hasAttrList ? EXTENDED_STARTUPINFO_PRESENT : 0);
     BOOL started = CreateProcessW(options.powerShellExe.c_str(), &cmdline[0], nullptr, nullptr, TRUE,
         creationFlags, nullptr, nullptr, &siEx.StartupInfo, &pi);
-    if (hasAttrList)
-        DeleteProcThreadAttributeList(siEx.lpAttributeList);
+    if (attrListInitialized)
+        DeleteProcThreadAttributeList(attrList);
 
     CloseHandle(w);
     CloseHandle(nulIn);

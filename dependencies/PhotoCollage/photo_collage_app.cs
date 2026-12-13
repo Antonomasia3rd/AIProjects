@@ -540,8 +540,9 @@ static class PhotoCollage
                 if (encoder == null)
                     throw new InvalidOperationException("JPEG encoder was not found.");
                 using (var encParams = new EncoderParameters(1))
+                using (var qualityParam = new EncoderParameter(Encoder.Quality, jpegQuality))
                 {
-                    encParams.Param[0] = new EncoderParameter(Encoder.Quality, jpegQuality);
+                    encParams.Param[0] = qualityParam;
                     canvas.Save(temporaryPath, encoder, encParams);
                 }
             }

@@ -276,7 +276,7 @@ export class ComputerAgent {
 
     this.stopping = false;
     await this.heartbeat();
-    this.loopPromise = this.runLoop();
+    this.loopPromise = this.runLoop(Date.now());
 
     log.info(
       { node: config.NODE_ID, hostname: os.hostname() },
@@ -439,8 +439,8 @@ export class ComputerAgent {
     }
   }
 
-  private async runLoop(): Promise<void> {
-    let lastHeartbeat = 0;
+  private async runLoop(initialHeartbeatAt = 0): Promise<void> {
+    let lastHeartbeat = initialHeartbeatAt;
 
     while (!this.stopping) {
       try {
@@ -453,8 +453,14 @@ export class ComputerAgent {
           `
           UPDATE computer_commands
           SET status = 'expired', completed_at = clock_timestamp()
-          WHERE status = 'pending'
-            AND expires_at <= clock_timestamp()
+          WHERE (status = 'pending' AND expires_at <= clock_timestamp())
+             OR (
+               status = 'claimed'
+               AND (
+                 expires_at <= clock_timestamp()
+                 OR claimed_at <= clock_timestamp() - interval '25 minutes'
+               )
+             )
           `
         );
 

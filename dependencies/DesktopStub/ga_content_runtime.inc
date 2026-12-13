@@ -70,7 +70,11 @@ struct ContentDiscordProvider
         options.refreshMs = cfg.refreshSeconds * 1000; options.operationTimeoutMs = cfg.timeoutMs;
         auto path = TrimCopy(cfg.profilePath);
         if (!path.empty()) {
-            if (PathIsRelativeW(path.c_str())) path = ParentDirectoryOfPath(g_iniPath) + L"\\" + path;
+            if (PathIsRelativeW(path.c_str())) {
+                std::wstring iniPath;
+                { std::lock_guard<std::mutex> lock(g_pathMutex); iniPath = g_iniPath; }
+                path = ParentDirectoryOfPath(iniPath) + L"\\" + path;
+            }
             options.profilePath = path;
         } else {
             auto profile = std::make_shared<aip::discord::Profile>();

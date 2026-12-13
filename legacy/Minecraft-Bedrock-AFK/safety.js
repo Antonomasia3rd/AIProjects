@@ -116,7 +116,13 @@ function inspectOutboundPacket (name, params = {}) {
   }
 
   if (packetName === 'player_auth_input') {
-    const flags = Array.isArray(params.input_data) ? params.input_data.map(normalizedAction) : []
+    const flags = Array.isArray(params.input_data)
+      ? params.input_data.map(normalizedAction)
+      : (params.input_data && typeof params.input_data === 'object'
+          ? Object.entries(params.input_data)
+              .filter(([, enabled]) => Boolean(enabled))
+              .map(([flag]) => normalizedAction(flag))
+          : [])
     const dangerousFlags = flags.filter(flag => DANGEROUS_AUTH_INPUT_FLAGS.has(flag))
     if (dangerousFlags.length > 0) {
       return { allowed: false, reason: `dangerous PlayerAuthInput flags: ${dangerousFlags.join(', ')}` }

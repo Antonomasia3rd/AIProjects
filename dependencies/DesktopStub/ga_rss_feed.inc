@@ -313,10 +313,9 @@ static std::vector<winrt::Windows::Data::Xml::Dom::IXmlNode> RssFindDescendantsB
 
     std::vector<winrt::Windows::Data::Xml::Dom::IXmlNode> pending;
     pending.push_back(root);
-    while (!pending.empty() && (maxResults == 0 || matches.size() < maxResults))
+    for (size_t index = 0; index < pending.size() && (maxResults == 0 || matches.size() < maxResults); ++index)
     {
-        auto node = pending.front();
-        pending.erase(pending.begin());
+        auto node = pending[index];
 
         auto children = node.ChildNodes();
         for (uint32_t i = 0; i < children.Length(); ++i)

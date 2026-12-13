@@ -1285,7 +1285,8 @@ static class DNSAutoUpdate
     static bool RunCycleSerialized(
         Options options,
         List<string> managed,
-        AddressObservation observation)
+        AddressObservation observation,
+        bool allowImmediateRemoval = false)
     {
         string mutexName = @"Global\AIProjects.DNSAutoUpdate.Zone." +
             StableTextHash(options.ZoneName);
@@ -1307,7 +1308,7 @@ static class DNSAutoUpdate
                     Log(options, "ERROR: Timed out waiting for exclusive ownership of DNS zone " + options.ZoneName + ".");
                     return false;
                 }
-                return RunCycle(options, managed, observation);
+                return RunCycle(options, managed, observation, allowImmediateRemoval);
             }
             finally
             {
@@ -1741,7 +1742,7 @@ static class DNSAutoUpdate
         bool succeeded;
         try
         {
-            succeeded = RunCycleSerialized(o, managed, new AddressObservation());
+            succeeded = RunCycleSerialized(o, managed, new AddressObservation(), true);
         }
         catch (Exception ex)
         {
@@ -1755,7 +1756,8 @@ static class DNSAutoUpdate
     static bool RunCycle(
         Options o,
         List<string> managed,
-        AddressObservation observation)
+        AddressObservation observation,
+        bool allowImmediateRemoval = false)
     {
         var serverIps = GetEligibleServerIPv4(o);
         if (serverIps.Count == 0)
@@ -1766,7 +1768,7 @@ static class DNSAutoUpdate
 
         bool succeeded = true;
         bool stableAutomaticObservation = observation.Observe(serverIps);
-        bool removalsAllowed = o.IncludeIPAddress.Count != 0 || stableAutomaticObservation;
+        bool removalsAllowed = allowImmediateRemoval || o.IncludeIPAddress.Count != 0 || stableAutomaticObservation;
         if (!Log(o, "Eligible server IPs detected: " + String.Join(", ", serverIps)))
         {
             Console.Error.WriteLine("ERROR: DNS changes are blocked because the audit log is not writable.");

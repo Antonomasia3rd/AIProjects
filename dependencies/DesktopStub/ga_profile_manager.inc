@@ -161,17 +161,27 @@ static std::map<std::wstring,std::shared_ptr<ProfileChildWatch>> g_profileChildr
 static std::deque<std::shared_ptr<ProfileChildWatch>> g_profileExited;
 static VOID CALLBACK ProfileChildExited(PVOID raw,BOOLEAN)noexcept
 {
-    try{auto* child=static_cast<ProfileChildWatch*>(raw);DWORD code=0;if(!GetExitCodeProcess(child->process,&code))return;
+    try{auto* child=static_cast<ProfileChildWatch*>(raw);
         std::lock_guard<std::mutex> lock(g_profileChildMutex);const auto found=g_profileChildren.find(child->id);
-        if(found==g_profileChildren.end()||found->second.get()!=child)return;child->code=code;g_profileExited.push_back(found->second);
+        if(found==g_profileChildren.end()||found->second.get()!=child)return;
+        DWORD code=0;if(!GetExitCodeProcess(child->process,&code))return;
+        child->code=code;g_profileExited.push_back(found->second);
         if(g_hwnd)PostMessageW(g_hwnd,WM_APP_PROFILE_CHILD_EXIT,0,0);
     }catch(...){}
+}
+static bool RegisterProfileChildWatch(const std::shared_ptr<ProfileChildWatch>& child)
+{
+    std::lock_guard<std::mutex> lock(g_profileChildMutex);
+    if(g_profileChildren.count(child->id))return false;
+    if(!RegisterWaitForSingleObject(&child->wait,child->process,ProfileChildExited,child.get(),INFINITE,WT_EXECUTEONLYONCE)){child->wait=nullptr;return false;}
+    g_profileChildren.emplace(child->id,child);
+    return true;
 }
 static void ClearProfileManager()
 {
     std::vector<std::shared_ptr<ProfileChildWatch>> children;
     {std::lock_guard<std::mutex> lock(g_profileChildMutex);for(auto& row:g_profileChildren)children.push_back(row.second);g_profileChildren.clear();g_profileExited.clear();}
-    for(const auto& child:children){if(child->wait)UnregisterWaitEx(child->wait,INVALID_HANDLE_VALUE);if(child->process)CloseHandle(child->process);}
+    for(const auto& child:children){if(child->wait){UnregisterWaitEx(child->wait,INVALID_HANDLE_VALUE);child->wait=nullptr;}if(child->process){CloseHandle(child->process);child->process=nullptr;}}
 
 }
 static bool HandleProfileManagerMessage(UINT message)
@@ -179,7 +189,7 @@ static bool HandleProfileManagerMessage(UINT message)
     if(message!=WM_APP_PROFILE_CHILD_EXIT)return false;
     std::deque<std::shared_ptr<ProfileChildWatch>> exited;
     {std::lock_guard<std::mutex> lock(g_profileChildMutex);exited.swap(g_profileExited);for(const auto& child:exited)g_profileChildren.erase(child->id);}
-    for(const auto& child:exited){if(child->wait)UnregisterWaitEx(child->wait,INVALID_HANDLE_VALUE);if(child->process)CloseHandle(child->process);
+    for(const auto& child:exited){if(child->wait){UnregisterWaitEx(child->wait,INVALID_HANDLE_VALUE);child->wait=nullptr;}if(child->process){CloseHandle(child->process);child->process=nullptr;}
         // Ordinary application exit codes (including a handled failure 1) do
         // not prove a crash. Report unhandled native failure statuses only.
         if((child->code&0x80000000u)&&!child->expected.load())NotifyUserOperation(L"profile-crash-"+child->id,child->coordinator?L"The DesktopStub coordinator stopped unexpectedly":L"A DesktopStub profile stopped unexpectedly",child->name+L" exited with code "+std::to_wstring(child->code)+L". Profile settings were kept; open Profiles to restart it.",NIIF_WARNING,false);}
@@ -227,8 +237,7 @@ static void InstallProfileCoordinatorWatch()
     if(!aip::named_objects::NormalizeFileIdentity(executable,normalized)||!aip::named_objects::NormalizeFileIdentity(peer.executable,claimed)||normalized!=claimed||
         !aip::profiles::PeerMatches(peer,store->context.ownerSid,store->context.installScope,entry->id,peer.processId,(static_cast<ULONGLONG>(created.dwHighDateTime)<<32)|created.dwLowDateTime,executable)||!ControlledProfileProcessPath(*store,executable)){close();return;}
     auto watched=std::make_shared<ProfileChildWatch>();watched->process=process;watched->id=L"coordinator-"+std::to_wstring(peer.processId)+L"-"+std::to_wstring(peer.creationTime);watched->name=L"The coordinator that started this profile";watched->coordinator=true;
-    {std::lock_guard<std::mutex> lock(g_profileChildMutex);if(g_profileChildren.count(watched->id)){close();return;}g_profileChildren.emplace(watched->id,watched);}
-    if(!RegisterWaitForSingleObject(&watched->wait,process,ProfileChildExited,watched.get(),INFINITE,WT_EXECUTEONLYONCE)){std::lock_guard<std::mutex> lock(g_profileChildMutex);g_profileChildren.erase(watched->id);close();}
+    if(!RegisterProfileChildWatch(watched))close();
 }
 static bool StartManagedProfile(const aip::profiles::ProfileEntry& entry,const std::wstring& additional,std::wstring& error)
 {
@@ -247,9 +256,7 @@ static bool StartManagedProfile(const aip::profiles::ProfileEntry& entry,const s
     aip::profiles::Registry registry;
     if(!already&&store->Load(registry,error)&&registry.notifyCrashes&&g_hwnd){
         auto child=std::make_shared<ProfileChildWatch>();child->process=process;child->id=entry.id;child->name=entry.name;
-        {std::lock_guard<std::mutex> lock(g_profileChildMutex);if(!g_profileChildren.count(entry.id))g_profileChildren.emplace(entry.id,child);else{CloseHandle(process);return true;}}
-        if(RegisterWaitForSingleObject(&child->wait,process,ProfileChildExited,child.get(),INFINITE,WT_EXECUTEONLYONCE))return true;
-        {std::lock_guard<std::mutex> lock(g_profileChildMutex);g_profileChildren.erase(entry.id);}
+        if(RegisterProfileChildWatch(child))return true;
     }
     if(process)CloseHandle(process);return true;
 }

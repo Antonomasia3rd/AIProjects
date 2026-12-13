@@ -399,6 +399,13 @@ inline std::wstring ZzzSaleStateText(const std::string& saleState)
     return L"ERROR";
 }
 
+inline void WipeWide(std::wstring& value) noexcept
+{
+    if (!value.empty()) SecureZeroMemory(&value[0], value.size() * sizeof(wchar_t));
+    value.clear();
+}
+struct WideWiper { std::wstring& value; ~WideWiper() noexcept { WipeWide(value); } };
+
 inline std::wstring ZzzCardStateText(const std::string& cardSign)
 {
     if (cardSign == "CardSignNo")
@@ -621,6 +628,7 @@ inline bool BuildRequest(const Configuration& configuration, aip::HttpFetchOptio
         return false;
     }
     std::wstring token, userId;
+    detail::WideWiper tokenWiper{token}, userIdWiper{userId};
     if (!aip::TryUtf8ToWide(configuration.ltoken, token) || !aip::TryUtf8ToWide(configuration.ltuid, userId))
     {
         error = L"Account cookies are not valid UTF-8 text.";
@@ -651,6 +659,7 @@ inline bool BuildRequest(const Configuration& configuration, aip::HttpFetchOptio
         {L"Cookie", L"ltoken_v2=" + token + L"; ltuid_v2=" + userId}, {L"DS", detail::Utf8ToWide(signature)}
     };
     std::wstring ignoredHeaders;
+    detail::WideWiper ignoredHeadersWiper{ignoredHeaders};
     return aip::http_detail::BuildRequestHeaders(request, ignoredHeaders, error);
 }
 
@@ -664,6 +673,11 @@ inline Snapshot Fetch(const Configuration& configuration, const HttpTransport& t
             configuration.maximumBytes == 0 || configuration.maximumBytes > 16u * 1024u * 1024u)
             return MakeError(configuration.resource, L"Configuration error", L"Invalid HTTP timeout or response limit", configuration.refreshSeconds);
         aip::HttpFetchOptions request;
+        struct RequestWiper
+        {
+            aip::HttpFetchOptions& options;
+            ~RequestWiper() noexcept { for (auto& header : options.headers) detail::WipeWide(header.second); }
+        } requestWiper{request};
         std::wstring error;
         if (!BuildRequest(configuration, request, error))
             return MakeError(configuration.resource, L"Configuration error", error, configuration.refreshSeconds);

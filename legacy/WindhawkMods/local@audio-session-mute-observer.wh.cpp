@@ -325,7 +325,7 @@ bool ModuleMatches(HMODULE module) {
 
 BOOL Wh_ModInit() {
     HMODULE dll = GetModuleHandleW(L"AudioSrvPolicyManager.dll");
-    if (!dll) return TRUE;
+    if (!dll) return FALSE;
     Wh_Log(L"[AudioSession] Candidate AudioSrv host pid=%lu dll=%p",
            GetCurrentProcessId(), dll);
     if (!ModuleMatches(dll)) return TRUE;

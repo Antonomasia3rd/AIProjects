@@ -1520,6 +1520,8 @@ BOOL WhTool_ModInit() {
 
     g_uiThread = CreateThread(nullptr, 0, UiThreadProc, nullptr, 0, nullptr);
     if (!g_uiThread) {
+        CloseHandle(g_uiReady);
+        g_uiReady = nullptr;
         return FALSE;
     }
 

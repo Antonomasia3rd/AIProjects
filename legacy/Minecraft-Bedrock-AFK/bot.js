@@ -100,7 +100,8 @@ const lifecycle = {
   respawnActionLastAt: 0,
   respawnActionChannel: null,
   respawnActionTick: null,
-  finalizePending: false
+  finalizePending: false,
+  respawnGeneration: 0
 }
 
 const postRespawnSync = {
@@ -216,12 +217,34 @@ function setManagedTimeout (fn, ms) {
   return id
 }
 
+const respawnTimers = new Set()
+
+function setRespawnTimeout (fn, ms) {
+  const generation = lifecycle.respawnGeneration
+  const id = setManagedTimeout(() => {
+    respawnTimers.delete(id)
+    if (lifecycle.respawnGeneration !== generation) return
+    fn()
+  }, ms)
+  respawnTimers.add(id)
+  return id
+}
+
+function clearRespawnTimers () {
+  for (const id of respawnTimers) {
+    clearTimeout(id)
+    timers.delete(id)
+  }
+  respawnTimers.clear()
+}
+
 function clearRuntimeTimers () {
   for (const id of timers) {
     clearInterval(id)
     clearTimeout(id)
   }
   timers.clear()
+  respawnTimers.clear()
 }
 
 function sendClientReadyHandshake (source = 'unknown') {
@@ -1653,8 +1676,21 @@ function sendMovement () {
     if (!clientInputLocks.move && now >= postRespawnRearm.maxUntil) {
       // Do not release normal wandering until the server has proven that movement
       // after respawn is accepted. Retry the controlled probe instead of entering
-      // the old false stuck/recovery loop.
+      // the old false stuck/recovery loop, capped with a reconnect fallback.
+      const maxRearmRetries = Math.max(1, Number(survival.postRespawnRearmMaxRetries) || 6)
       postRespawnRearm.retryCount++
+      if (postRespawnRearm.retryCount > maxRearmRetries) {
+        console.error(`⏱️ Post-respawn movement re-arm gagal setelah ${maxRearmRetries} retry; paksa reconnect sebagai fallback`)
+        resetPostRespawnRearm()
+        try {
+          disconnectBlackBox?.markLocalDisconnect('Post-respawn movement re-arm retries exhausted', 'post-respawn-rearm-timeout')
+          client?.disconnect('Post-respawn movement re-arm retries exhausted', true)
+        } catch (err) {
+          console.error('❌ Gagal memutus koneksi untuk post-respawn re-arm fallback:', err?.message || err)
+          scheduleReconnect('post-respawn re-arm fallback')
+        }
+        return
+      }
       postRespawnRearm.startedAt = now
       postRespawnRearm.warmupUntil = now + 350
       postRespawnRearm.maxUntil = now + 5000
@@ -1922,6 +1958,8 @@ function zeroBlockPosition () {
 }
 
 function resetLifecycleAfterRespawn () {
+  clearRespawnTimers()
+  lifecycle.respawnGeneration++
   lifecycle.dead = false
   lifecycle.deathAt = 0
   lifecycle.deathReason = null
@@ -2235,7 +2273,7 @@ function sendRespawnPlayerAction (trigger = 'server-ready') {
     // ReadyToSpawn position and resume locally.
     if (!lifecycle.finalizePending) {
       lifecycle.finalizePending = true
-      setManagedTimeout(() => {
+      setRespawnTimeout(() => {
         if (!lifecycle.dead || !canFinalizeRespawn()) return
         finishRespawn('final PlayerAction grace elapsed', lifecycle.respawnPosition || pos)
       }, Math.max(200, Number(survival.respawnFinalizeGraceMs) || 1200))
@@ -2279,7 +2317,7 @@ function sendRespawnClientReady (trigger = 'timer') {
   }
 
   if (lifecycle.respawnAttempts < maxRequestAttempts) {
-    setManagedTimeout(() => {
+    setRespawnTimeout(() => {
       if (!lifecycle.dead || lifecycle.respawnReadyReceived || lifecycle.respawnActionSent) return
       if (lifecycle.respawnLastState === null || lifecycle.respawnLastState === 0) {
         sendRespawnClientReady('single-retry')
@@ -2298,11 +2336,11 @@ function canFinalizeRespawn () {
 function scheduleRespawnHandshake () {
   if (!survival.enabled || !lifecycle.dead) return
 
-  setManagedTimeout(() => {
+  setRespawnTimeout(() => {
     if (lifecycle.dead && !lifecycle.respawnRequestSent) sendRespawnClientReady('initial-fallback')
   }, survival.respawnInitialDelayMs)
 
-  setManagedTimeout(() => {
+  setRespawnTimeout(() => {
     if (!lifecycle.dead) return
     console.error(`⏱️ Respawn timeout setelah ${survival.respawnTimeoutMs}ms; paksa reconnect sebagai fallback`)
     try {
@@ -2352,6 +2390,8 @@ function markDead (reason = 'unknown', details = {}) {
   resetPostRespawnRearm()
 
   if (firstDetection) {
+    clearRespawnTimers()
+    lifecycle.respawnGeneration++
     console.log(`💀 Bot mati (${lifecycle.deathReason || reason}), mulai auto-respawn...`)
     scheduleRespawnHandshake()
   } else if (debug.logRawDeathPackets && details.source) {
@@ -2407,7 +2447,7 @@ function handleRespawn (packet) {
     // Finalise with the standalone PlayerAction used by the working
     // Mineflayer-Bedrock implementation. The target StartGame explicitly
     // reports server_authoritative_block_breaking=false.
-    setManagedTimeout(() => sendRespawnPlayerAction('server-ready'), survival.respawnActionDelayMs)
+    setRespawnTimeout(() => sendRespawnPlayerAction('server-ready'), survival.respawnActionDelayMs)
   } else if (state === 2 && canFinalizeRespawn()) {
     finishRespawn('server final Respawn state 2', packet.position || lifecycle.respawnPosition)
   }
@@ -2610,6 +2650,16 @@ function disconnectStateSnapshot (thisClient) {
 
 async function connectBot () {
   if (shuttingDown) return
+  if (client) {
+    const previousClient = client
+    client = null
+    try {
+      if (!previousClient._closed) previousClient.disconnect('Reconnecting', true)
+    } catch {}
+    try {
+      previousClient.close?.()
+    } catch {}
+  }
   resetConnectionState()
 
   console.log(`\n🤖 Minecraft-Bedrock-AFK v${packageVersion}`)
@@ -2664,28 +2714,34 @@ async function connectBot () {
   }
 
   thisClient.on('connect_allowed', () => {
+    if (client !== thisClient) return
     thisBlackBox?.markPhase('connect_allowed')
   })
 
   thisClient.on('session', () => {
+    if (client !== thisClient) return
     thisBlackBox?.markPhase('session')
   })
 
   thisClient.on('login', () => {
+    if (client !== thisClient) return
     thisBlackBox?.markPhase('login')
   })
 
   thisClient.on('connect', () => {
+    if (client !== thisClient) return
     thisBlackBox?.markPhase('connect')
     console.log(`🔌 Transport terhubung (${thisClient.options.transport || 'auto'})`)
   })
 
   thisClient.on('join', () => {
+    if (client !== thisClient) return
     thisBlackBox?.markPhase('join')
     console.log('✅ Bot berhasil login ke server')
   })
 
   thisClient.on('start_game', packet => {
+    if (client !== thisClient) return
     runtimeId = packet.runtime_entity_id
     thisClient.clientRuntimeId = runtimeId
 
@@ -2726,10 +2782,12 @@ async function connectBot () {
   })
 
   thisClient.once('available_commands', () => {
+    if (client !== thisClient) return
     sendClientReadyHandshake('available_commands')
   })
 
   thisClient.on('play_status', packet => {
+    if (client !== thisClient) return
     if (packet.status === 'player_spawn') {
       const respawnPhase = lifecycle.dead || postRespawnSync.active || postRespawnRearm.active
       console.log('🎮 play_status: player_spawn', {
@@ -2750,6 +2808,7 @@ async function connectBot () {
   })
 
   thisClient.on('spawn', () => {
+    if (client !== thisClient) return
     thisBlackBox?.markPhase('spawn')
     const wasRespawning = lifecycle.dead
     hasEverSpawned = true
@@ -2775,10 +2834,12 @@ async function connectBot () {
   // Black-box ringan: nama packet + timestamp saja, bukan payload besar.
   // bedrock-protocol memancarkan event 'packet' untuk semua packet inbound.
   thisClient.on('packet', packet => {
+    if (client !== thisClient) return
     thisBlackBox?.recordPacket(packet)
   })
 
   thisClient.on('update_client_input_locks', packet => {
+    if (client !== thisClient) return
     const previousMove = clientInputLocks.move
     clientInputLocks = decodeClientInputLocks(packet)
     console.log('🔐 Server UpdateClientInputLocks:', {
@@ -2799,6 +2860,7 @@ async function connectBot () {
   })
 
   thisClient.on('set_entity_motion', packet => {
+    if (client !== thisClient) return
     const id = packet.runtime_entity_id ?? packet.runtime_id ?? packet.entity_runtime_id
     if (runtimeId !== null && id !== undefined && String(id) !== String(runtimeId)) return
     const motion = packet.velocity || packet.motion || packet.delta || null
@@ -2818,15 +2880,18 @@ async function connectBot () {
   })
 
   thisClient.on('packet_violation_warning', packet => {
+    if (client !== thisClient) return
     console.error('🚨 Server packet_violation_warning:', packet)
     thisBlackBox?.recordViolation(packet)
   })
 
   thisClient.on('heartbeat', () => {
+    if (client !== thisClient) return
     thisBlackBox?.recordHeartbeat()
   })
 
   thisClient.on('add_player', packet => {
+    if (client !== thisClient) return
     trackEntity({
       runtimeId: packet.runtime_id,
       uniqueId: packet.unique_id,
@@ -2837,6 +2902,7 @@ async function connectBot () {
   })
 
   thisClient.on('add_entity', packet => {
+    if (client !== thisClient) return
     trackEntity({
       runtimeId: packet.runtime_id,
       uniqueId: packet.unique_id,
@@ -2846,13 +2912,15 @@ async function connectBot () {
   })
 
   thisClient.on('move_entity', packet => {
+    if (client !== thisClient) return
     updateEntityPosition(packet.runtime_entity_id, packet.position)
   })
 
   thisClient.on('move_player', packet => {
+    if (client !== thisClient) return
     const id = packet.runtime_id ?? packet.runtime_entity_id
     const idIsSelf = runtimeId === null || id === undefined || String(id) === String(runtimeId)
-    const idIsRespawnSentinel = lifecycle.dead && (String(id) === '0' || packet.mode === 'reset' || packet.mode === 'respawn')
+    const idIsRespawnSentinel = lifecycle.dead && String(id) === '0'
 
     if (!idIsSelf && !idIsRespawnSentinel) {
       updateEntityPosition(id, packet.position)
@@ -2894,6 +2962,7 @@ async function connectBot () {
   })
 
   thisClient.on('remove_entity', packet => {
+    if (client !== thisClient) return
     const uniqueId = packet.entity_id_self
     if (uniqueId === undefined) return
 
@@ -2906,19 +2975,23 @@ async function connectBot () {
   })
 
   thisClient.on('set_entity_data', packet => {
+    if (client !== thisClient) return
     updateSelfAirMetadata(packet)
   })
 
   thisClient.on('level_chunk', packet => {
+    if (client !== thisClient) return
     const ok = world.loadLevelChunk(packet)
     if (debug.logChunks && ok) console.log(`🧱 Chunk ${packet.x},${packet.z} loaded`)
   })
 
   thisClient.on('subchunk', async packet => {
+    if (client !== thisClient) return
     await world.loadSubChunk(packet)
   })
 
   thisClient.on('correct_player_move_prediction', packet => {
+    if (client !== thisClient) return
     if (packet.prediction_type && packet.prediction_type !== 'player') return
     movementCorrections++
     diagnostics.corrections++
@@ -2979,6 +3052,7 @@ async function connectBot () {
   })
 
   thisClient.on('set_health', packet => {
+    if (client !== thisClient) return
     const nextHealth = Number(packet.health)
     if (!Number.isFinite(nextHealth)) return
 
@@ -3015,6 +3089,7 @@ async function connectBot () {
   })
 
   thisClient.on('entity_event', packet => {
+    if (client !== thisClient) return
     const isSelf = runtimeId !== null && String(packet.runtime_entity_id) === String(runtimeId)
     if (!isSelf) return
 
@@ -3028,6 +3103,7 @@ async function connectBot () {
   })
 
   thisClient.on('death_info', packet => {
+    if (client !== thisClient) return
     lastDeathInfo = {
       cause: packet.cause || 'death_info',
       messages: Array.isArray(packet.messages) ? [...packet.messages] : [],
@@ -3037,9 +3113,13 @@ async function connectBot () {
     markDead(lastDeathInfo.cause, { source: 'death_info', messages: lastDeathInfo.messages })
   })
 
-  thisClient.on('respawn', handleRespawn)
+  thisClient.on('respawn', packet => {
+    if (client !== thisClient) return
+    handleRespawn(packet)
+  })
 
   thisClient.on('text', packet => {
+    if (client !== thisClient) return
     console.log(`[CHAT] ${packet.source_name || 'SERVER'}: ${packet.message || ''}`)
     if (debug.logRawDeathPackets && typeof packet.message === 'string' && packet.message.includes('death.')) {
       console.log('☠️ death text raw:', {
@@ -3053,22 +3133,36 @@ async function connectBot () {
   })
 
   thisClient.on('kick', reason => {
+    if (client !== thisClient) return
     thisBlackBox?.recordKick(reason)
     console.error('👢 Bot di-kick:', reason)
   })
 
   thisClient.on('error', err => {
+    if (client !== thisClient) return
     thisBlackBox?.recordError(err)
     console.error('❌ Connection error:', err?.stack || err)
+    if (!spawned && !reconnectTimer) {
+      setManagedTimeout(() => {
+        if (client !== thisClient || spawned) return
+        try {
+          thisClient.close?.()
+        } catch {}
+        if (client === thisClient) client = null
+        clearRuntimeTimers()
+        scheduleReconnect('connection error')
+      }, 1500)
+    }
   })
 
   thisClient.once('close', (...closeArgs) => {
+    if (client !== thisClient) return
     // Report harus dibuat sebelum state/timer dibersihkan agar penyebab terakhir
     // dan snapshot movement/respawn masih utuh.
     const disconnectReport = thisBlackBox?.report(disconnectStateSnapshot(thisClient), closeArgs)
     if (disconnectReport) console.error(`🔎 Disconnect classification: ${disconnectReport.classification}`)
     if (disconnectBlackBox === thisBlackBox) disconnectBlackBox = null
-    if (client === thisClient) client = null
+    client = null
     spawned = false
     clearRuntimeTimers()
     console.log('🔴 Client ditutup')
