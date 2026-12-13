@@ -1,12 +1,12 @@
 // ==WindhawkMod==
 // @id              ep-colored-running-indicators
 // @name            Classic taskbar colored running indicators
-// @description     Restores and customizes per-app colored running indicators on ExplorerPatcher x64 classic taskbars and native classic taskbars (Windows 10 10240-17763, 18362-19045, Server 20348).
-// @version         0.12
+// @description     Restores and customizes per-app colored running indicators on ExplorerPatcher x64 classic taskbars and native classic taskbars (Windows 10 10240-17763, 18362-19045, Server 20348, Windows 11 22000-22631 UndockingDisabled).
+// @version         0.13
 // @author          ChatGPT
 // @include         explorer.exe
 // @architecture    x86-64
-// @compilerOptions -luser32 -lgdi32
+// @compilerOptions -luser32 -lgdi32 -ladvapi32
 // ==/WindhawkMod==
 
 // ==WindhawkModSettings==
@@ -108,8 +108,8 @@
 
 - finalOutput:
   - enabled: false
-    $name: Advanced post-transform adjustments (ExplorerPatcher only)
-    $description: ExplorerPatcher backend only. Adjust its final ARGB result after the native theme transform. The native Windows 10 backend ignores finalOutput.
+    $name: Advanced post-transform adjustments
+    $description: Adjust the final indicator color after the taskbar's native theme transform.
   - hueShift: 0
     $name: Final hue shift (degrees)
     $description: Advanced. Range -180 to 180.
@@ -124,7 +124,7 @@
     $description: Advanced. 100 = unchanged.
   - opacity: 100
     $name: Final alpha multiplier (%)
-    $description: ExplorerPatcher backend only. Multiplies the alpha produced by ExplorerPatcher. 100 = unchanged.
+    $description: Multiplies the final indicator alpha. 100 = unchanged.
 
 - usability:
   - refreshOnSettingsChange: true
@@ -201,10 +201,11 @@
 //
 // Backends:
 //   * ExplorerPatcher ep_taskbar.*.dll: hardened v0.8 transform-call backend.
-//   * Native x64 classic taskbar: Windows 10 10240-17763, 18362-19045, and
-//     Server 2022/20348. Each family is gated by exact symbols plus guarded
-//     ABI and call-site checks; the newly added families have static evidence
-//     only and have not been runtime-accepted here.
+//   * Native x64 classic taskbar: Windows 10 10240-17763, 18362-19045,
+//     Server 2022/20348, and Windows 11 22000-22631 (UndockingDisabled).
+//     Symbols are resolved offline from the loaded explorer.exe PE image
+//     first, falling back to public PDB symbols only if needed, with guarded
+//     ABI and call-site checks.
 // ExplorerPatcher takes priority if present. Unknown native builds fail closed.
 
 #ifndef NOMINMAX
@@ -3369,7 +3370,6 @@ bool ApplyQueuedEpHookOperationsOnce() {
 namespace NativeWin10 {
 
 std::atomic<bool> g_hooked = false;
-std::atomic<bool> g_finalOutputWarningLogged = false;
 
 enum class BuildFamily {
     None,
@@ -3377,12 +3377,14 @@ enum class BuildFamily {
     Win10_18362,
     Win10_19041,
     Server_20348,
+    Win11_Classic,
 };
 
 enum class ColorSourceHookKind {
     None,
     ImmersiveImpl,
     UxThemeOrdinal121,
+    ApplyColorHSBThreshold,
 };
 
 BuildFamily g_buildFamily = BuildFamily::None;
@@ -3446,6 +3448,26 @@ using GetColorFromPreferenceImpl_t = DWORD(__fastcall*)(
     bool unknownBool,
     int highContrastCacheMode);
 
+using ApplyColorHSBThreshold_t = DWORD(__fastcall*)(
+    DWORD sourceColor,
+    DWORD parameter1,
+    DWORD parameter2);
+
+using StretchDIBits_t = int(WINAPI*)(
+    HDC hdc,
+    int xDest,
+    int yDest,
+    int destWidth,
+    int destHeight,
+    int xSrc,
+    int ySrc,
+    int srcWidth,
+    int srcHeight,
+    const void* lpBits,
+    const BITMAPINFO* lpbmi,
+    UINT iUsage,
+    DWORD rop);
+
 using ImageListGetIcon_t = HICON(WINAPI*)(
     HIMAGELIST imageList,
     int index,
@@ -3468,6 +3490,10 @@ TaskListTaskDestroyedLegacy_t
     g_TaskListTaskDestroyedLegacy_Original = nullptr;
 GetColorFromPreferenceImpl_t
     g_ColorSource_Original = nullptr;
+ApplyColorHSBThreshold_t
+    g_ApplyColorHSBThreshold_Original = nullptr;
+StretchDIBits_t
+    g_StretchDIBits_Original = nullptr;
 
 TaskBandGetIconId_t
     g_TaskBandGetIconId = nullptr;
@@ -3604,6 +3630,25 @@ bool IsExecutableAddress(
            p == PAGE_EXECUTE_WRITECOPY;
 }
 
+bool IsUndockingDisabledInHive(HKEY rootKey) {
+    DWORD value = 0;
+    DWORD size = sizeof(value);
+    LONG status = RegGetValueW(
+        rootKey,
+        L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Shell\\Update\\Packages",
+        L"UndockingDisabled",
+        RRF_RT_REG_DWORD,
+        nullptr,
+        &value,
+        &size);
+    return status == ERROR_SUCCESS && value == 1;
+}
+
+bool IsWin11ClassicTaskbarEnabled() {
+    return IsUndockingDisabledInHive(HKEY_LOCAL_MACHINE) ||
+           IsUndockingDisabledInHive(HKEY_CURRENT_USER);
+}
+
 bool IsApplicableBuild() {
     using RtlGetVersion_t =
         LONG(WINAPI*)(OSVERSIONINFOW*);
@@ -3655,6 +3700,13 @@ bool IsApplicableBuild() {
         } else if (version.dwBuildNumber == 20348) {
             g_buildFamily =
                 BuildFamily::Server_20348;
+        } else if (version.dwBuildNumber == 22000 ||
+                   version.dwBuildNumber == 22621 ||
+                   version.dwBuildNumber == 22631) {
+            if (IsWin11ClassicTaskbarEnabled()) {
+                g_buildFamily =
+                    BuildFamily::Win11_Classic;
+            }
         }
     }
 
@@ -3672,6 +3724,9 @@ bool IsApplicableBuild() {
             break;
         case BuildFamily::Server_20348:
             familyName = L"20348";
+            break;
+        case BuildFamily::Win11_Classic:
+            familyName = L"22000-22631 (UndockingDisabled)";
             break;
         default:
             break;
@@ -4221,6 +4276,10 @@ bool DiscoverTaskBandMemberOffset() {
         expectedLoad[3] = 0x30;
     }
 
+    static constexpr BYTE kWin11AltLoad[] = {
+        0x4C, 0x8B, 0x51, 0x30,
+    };
+
     unsigned matches = 0;
     for (SIZE_T i = 0;
          i + sizeof(expectedLoad) <= 0x20;
@@ -4228,7 +4287,12 @@ bool DiscoverTaskBandMemberOffset() {
         if (memcmp(
                 getIconId + i,
                 expectedLoad,
-                sizeof(expectedLoad)) == 0) {
+                sizeof(expectedLoad)) == 0 ||
+            (g_buildFamily == BuildFamily::Win11_Classic &&
+             memcmp(
+                 getIconId + i,
+                 kWin11AltLoad,
+                 sizeof(kWin11AltLoad)) == 0)) {
             ++matches;
         }
     }
@@ -4248,6 +4312,1030 @@ bool DiscoverTaskBandMemberOffset() {
     Wh_Log(
         L"Validated native task-band member offset: 0x%Ix",
         expectedOffset);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Symbol-free offline PE/.pdata/COM-vtable resolution.
+// ---------------------------------------------------------------------------
+
+struct PeSection {
+    const BYTE* start = nullptr;
+    SIZE_T size = 0;
+    DWORD virtualAddress = 0;
+};
+
+struct ExplorerPeInfo {
+    const BYTE* base = nullptr;
+    SIZE_T imageSize = 0;
+    const RUNTIME_FUNCTION* pdata = nullptr;
+    SIZE_T pdataCount = 0;
+    PeSection textSections[8] = {};
+    SIZE_T textCount = 0;
+    PeSection rdataSections[8] = {};
+    SIZE_T rdataCount = 0;
+};
+
+bool ParseExplorerPe(
+    HMODULE explorer,
+    ExplorerPeInfo* out) {
+
+    if (!explorer || !out) {
+        return false;
+    }
+
+    *out = {};
+
+    const BYTE* base =
+        reinterpret_cast<const BYTE*>(explorer);
+
+    if (!IsReadableMemory(
+            base,
+            sizeof(IMAGE_DOS_HEADER))) {
+        return false;
+    }
+
+    const auto* dos =
+        reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE ||
+        dos->e_lfanew <= 0 ||
+        static_cast<SIZE_T>(dos->e_lfanew) > 0x1000000) {
+        return false;
+    }
+
+    const auto* nt =
+        reinterpret_cast<const IMAGE_NT_HEADERS64*>(
+            base + dos->e_lfanew);
+
+    if (!IsReadableMemory(
+            nt,
+            sizeof(IMAGE_NT_HEADERS64)) ||
+        nt->Signature != IMAGE_NT_SIGNATURE ||
+        nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
+        nt->OptionalHeader.NumberOfRvaAndSizes <=
+            IMAGE_DIRECTORY_ENTRY_EXCEPTION) {
+        return false;
+    }
+
+    const SIZE_T imageSize =
+        nt->OptionalHeader.SizeOfImage;
+    if (imageSize < sizeof(IMAGE_NT_HEADERS64)) {
+        return false;
+    }
+
+    const WORD numSections =
+        nt->FileHeader.NumberOfSections;
+    const IMAGE_SECTION_HEADER* sections =
+        IMAGE_FIRST_SECTION(nt);
+
+    if (!numSections ||
+        !IsReadableMemory(
+            sections,
+            static_cast<SIZE_T>(numSections) *
+                sizeof(IMAGE_SECTION_HEADER))) {
+        return false;
+    }
+
+    out->base = base;
+    out->imageSize = imageSize;
+
+    for (WORD i = 0; i < numSections; ++i) {
+        const IMAGE_SECTION_HEADER& sec = sections[i];
+        DWORD rva = sec.VirtualAddress;
+        SIZE_T sz =
+            sec.Misc.VirtualSize
+                ? sec.Misc.VirtualSize
+                : sec.SizeOfRawData;
+
+        if (!rva || !sz || rva >= imageSize) {
+            continue;
+        }
+
+        if (sz > imageSize - rva) {
+            sz = imageSize - rva;
+        }
+
+        const BYTE* secStart = base + rva;
+        if (!IsReadableMemory(secStart, sz)) {
+            continue;
+        }
+
+        const DWORD ch = sec.Characteristics;
+        if ((ch & IMAGE_SCN_MEM_EXECUTE) != 0) {
+            if (out->textCount < 8) {
+                out->textSections[out->textCount++] = {
+                    secStart,
+                    sz,
+                    rva,
+                };
+            }
+        } else if ((ch & IMAGE_SCN_MEM_READ) != 0 &&
+                   (ch & IMAGE_SCN_MEM_WRITE) == 0) {
+            if (out->rdataCount < 8) {
+                out->rdataSections[out->rdataCount++] = {
+                    secStart,
+                    sz,
+                    rva,
+                };
+            }
+        }
+    }
+
+    const IMAGE_DATA_DIRECTORY& excDir =
+        nt->OptionalHeader.DataDirectory[
+            IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+
+    if (!excDir.VirtualAddress ||
+        excDir.Size < sizeof(RUNTIME_FUNCTION) ||
+        static_cast<uint64_t>(excDir.VirtualAddress) +
+            excDir.Size > imageSize ||
+        !IsReadableMemory(
+            base + excDir.VirtualAddress,
+            excDir.Size)) {
+        return false;
+    }
+
+    out->pdata =
+        reinterpret_cast<const RUNTIME_FUNCTION*>(
+            base + excDir.VirtualAddress);
+    out->pdataCount =
+        excDir.Size / sizeof(RUNTIME_FUNCTION);
+
+    return out->textCount > 0 &&
+           out->rdataCount > 0 &&
+           out->pdataCount > 0;
+}
+
+bool IsInPeSections(
+    const PeSection* sections,
+    SIZE_T count,
+    const void* ptr,
+    SIZE_T bytes) {
+
+    if (!ptr || !bytes) {
+        return false;
+    }
+
+    const uintptr_t addr =
+        reinterpret_cast<uintptr_t>(ptr);
+    const uintptr_t end = addr + bytes;
+    if (end < addr) {
+        return false;
+    }
+
+    for (SIZE_T i = 0; i < count; ++i) {
+        const uintptr_t sBegin =
+            reinterpret_cast<uintptr_t>(sections[i].start);
+        const uintptr_t sEnd = sBegin + sections[i].size;
+        if (addr >= sBegin && end <= sEnd) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool IsInText(
+    const ExplorerPeInfo& pe,
+    const void* ptr,
+    SIZE_T bytes = 1) {
+
+    return IsInPeSections(
+        pe.textSections,
+        pe.textCount,
+        ptr,
+        bytes);
+}
+
+bool IsInRdata(
+    const ExplorerPeInfo& pe,
+    const void* ptr,
+    SIZE_T bytes = sizeof(void*)) {
+
+    return IsInPeSections(
+        pe.rdataSections,
+        pe.rdataCount,
+        ptr,
+        bytes);
+}
+
+const RUNTIME_FUNCTION* FindPdataEntryForRva(
+    const ExplorerPeInfo& pe,
+    DWORD rva) {
+
+    SIZE_T lo = 0;
+    SIZE_T hi = pe.pdataCount;
+
+    while (lo < hi) {
+        const SIZE_T mid = lo + (hi - lo) / 2;
+        const RUNTIME_FUNCTION& rf = pe.pdata[mid];
+
+        if (rva < rf.BeginAddress) {
+            hi = mid;
+        } else if (rva >= rf.EndAddress) {
+            lo = mid + 1;
+        } else {
+            return &rf;
+        }
+    }
+
+    return nullptr;
+}
+
+DWORD ResolveRootFunctionRva(
+    const ExplorerPeInfo& pe,
+    const RUNTIME_FUNCTION* rf) {
+
+    static constexpr BYTE kUnwFlagChainInfo = 0x4;
+
+    if (!rf) {
+        return 0;
+    }
+
+    const RUNTIME_FUNCTION* cur = rf;
+
+    for (unsigned depth = 0; depth < 16; ++depth) {
+        DWORD unwindRva = cur->UnwindData;
+        if (!unwindRva) {
+            break;
+        }
+
+        if ((unwindRva & 1u) != 0) {
+            const DWORD indirectRva = unwindRva & ~1u;
+            if (static_cast<uint64_t>(indirectRva) +
+                    sizeof(RUNTIME_FUNCTION) > pe.imageSize) {
+                break;
+            }
+            const auto* next =
+                reinterpret_cast<const RUNTIME_FUNCTION*>(
+                    pe.base + indirectRva);
+            if (!IsReadableMemory(next, sizeof(RUNTIME_FUNCTION))) {
+                break;
+            }
+            cur = next;
+            continue;
+        }
+
+        if (static_cast<uint64_t>(unwindRva) + 4 > pe.imageSize) {
+            break;
+        }
+
+        const BYTE* unwind = pe.base + unwindRva;
+        if (!IsReadableMemory(unwind, 4)) {
+            break;
+        }
+
+        const BYTE flags = static_cast<BYTE>(unwind[0] >> 3);
+        if ((flags & kUnwFlagChainInfo) == 0) {
+            break;
+        }
+
+        const SIZE_T countOfCodes = unwind[2];
+        const SIZE_T alignedCodes = (countOfCodes + 1) & ~static_cast<SIZE_T>(1);
+        const SIZE_T chainOffset = 4 + alignedCodes * 2;
+
+        if (static_cast<uint64_t>(unwindRva) +
+                chainOffset + sizeof(RUNTIME_FUNCTION) >
+            pe.imageSize) {
+            break;
+        }
+
+        const auto* chained =
+            reinterpret_cast<const RUNTIME_FUNCTION*>(
+                unwind + chainOffset);
+        if (!IsReadableMemory(chained, sizeof(RUNTIME_FUNCTION))) {
+            break;
+        }
+
+        cur = chained;
+    }
+
+    return cur->BeginAddress;
+}
+
+const BYTE* FindUniqueRdataPattern(
+    const ExplorerPeInfo& pe,
+    const void* pattern,
+    SIZE_T patternSize,
+    SIZE_T alignment) {
+
+    const BYTE* match = nullptr;
+    unsigned count = 0;
+
+    for (SIZE_T s = 0; s < pe.rdataCount; ++s) {
+        const PeSection& sec = pe.rdataSections[s];
+        for (SIZE_T off = 0;
+             off + patternSize <= sec.size;
+             off += alignment) {
+            if (memcmp(sec.start + off, pattern, patternSize) == 0) {
+                match = sec.start + off;
+                ++count;
+                if (count > 1) {
+                    return nullptr;
+                }
+            }
+        }
+    }
+
+    return count == 1 ? match : nullptr;
+}
+
+const BYTE* FindUniqueRdataPointer(
+    const ExplorerPeInfo& pe,
+    const void* target) {
+
+    return FindUniqueRdataPattern(
+        pe,
+        &target,
+        sizeof(target),
+        sizeof(void*));
+}
+
+bool FindUniqueDirectCaller(
+    const ExplorerPeInfo& pe,
+    const BYTE* callee,
+    DWORD* callerRootRvaOut,
+    const BYTE** callSiteOut,
+    const RUNTIME_FUNCTION** callRfOut) {
+
+    DWORD foundRootRva = 0;
+    const BYTE* foundCallSite = nullptr;
+    const RUNTIME_FUNCTION* foundCallRf = nullptr;
+    unsigned callCount = 0;
+
+    for (SIZE_T s = 0; s < pe.textCount; ++s) {
+        const PeSection& sec = pe.textSections[s];
+        for (SIZE_T i = 0; i + 5 <= sec.size; ++i) {
+            if (sec.start[i] != 0xE8) {
+                continue;
+            }
+
+            int32_t rel = 0;
+            memcpy(&rel, sec.start + i + 1, sizeof(rel));
+            const BYTE* dest = sec.start + i + 5 + rel;
+            if (dest != callee) {
+                continue;
+            }
+
+            const DWORD callRva =
+                static_cast<DWORD>(sec.virtualAddress + i);
+            const RUNTIME_FUNCTION* rf =
+                FindPdataEntryForRva(pe, callRva);
+            if (!rf) {
+                continue;
+            }
+
+            const DWORD rootRva =
+                ResolveRootFunctionRva(pe, rf);
+            if (!rootRva) {
+                continue;
+            }
+
+            if (callCount == 0) {
+                foundRootRva = rootRva;
+                foundCallSite = sec.start + i;
+                foundCallRf = rf;
+                ++callCount;
+            } else if (rootRva != foundRootRva) {
+                return false;
+            } else {
+                ++callCount;
+            }
+        }
+    }
+
+    if (callCount == 0 ||
+        (callSiteOut && callCount != 1) ||
+        !foundRootRva ||
+        !foundCallSite ||
+        !foundCallRf) {
+        return false;
+    }
+
+    *callerRootRvaOut = foundRootRva;
+    if (callSiteOut) {
+        *callSiteOut = foundCallSite;
+    }
+    if (callRfOut) {
+        *callRfOut = foundCallRf;
+    }
+    return true;
+}
+
+const BYTE* FindFirstDirectCallToPdataFunction(
+    const ExplorerPeInfo& pe,
+    const BYTE* scanStart,
+    const BYTE* scanEnd,
+    const BYTE* excludeTarget) {
+
+    if (!scanStart || !scanEnd || scanEnd <= scanStart) {
+        return nullptr;
+    }
+
+    const SIZE_T len = static_cast<SIZE_T>(scanEnd - scanStart);
+    for (SIZE_T i = 0; i + 5 <= len; ++i) {
+        if (scanStart[i] != 0xE8) {
+            continue;
+        }
+
+        int32_t rel = 0;
+        memcpy(&rel, scanStart + i + 1, sizeof(rel));
+        const BYTE* target = scanStart + i + 5 + rel;
+
+        if (target == excludeTarget || !IsInText(pe, target)) {
+            continue;
+        }
+
+        const DWORD targetRva =
+            static_cast<DWORD>(target - pe.base);
+        const RUNTIME_FUNCTION* rf =
+            FindPdataEntryForRva(pe, targetRva);
+        if (rf && rf->BeginAddress == targetRva) {
+            return target;
+        }
+    }
+
+    return nullptr;
+}
+
+bool IsValidQitabEntry(
+    const ExplorerPeInfo& pe,
+    const BYTE* entry) {
+
+    if (!IsInRdata(pe, entry, 16)) {
+        return false;
+    }
+
+    const void* piid = nullptr;
+    DWORD dwOffset = 0;
+    DWORD padding = 0;
+    memcpy(&piid, entry, sizeof(piid));
+    memcpy(&dwOffset, entry + 8, sizeof(dwOffset));
+    memcpy(&padding, entry + 12, sizeof(padding));
+
+    return piid != nullptr &&
+           IsInRdata(pe, piid, sizeof(GUID)) &&
+           dwOffset <= 0x400 &&
+           (dwOffset & 7u) == 0 &&
+           padding == 0;
+}
+
+SIZE_T FindQueryInterfaceCandidatesForGuid(
+    const ExplorerPeInfo& pe,
+    const GUID& guid,
+    const BYTE** outCandidates,
+    SIZE_T maxCandidates) {
+
+    const BYTE* iidAddr = FindUniqueRdataPattern(
+        pe,
+        &guid,
+        sizeof(guid),
+        4);
+    if (!iidAddr) {
+        return 0;
+    }
+
+    const BYTE* qitabStarts[64] = {};
+    SIZE_T qitabStartCount = 0;
+
+    auto addUnique = [](
+        const BYTE** arr,
+        SIZE_T& count,
+        SIZE_T capacity,
+        const BYTE* val) {
+        for (SIZE_T k = 0; k < count; ++k) {
+            if (arr[k] == val) {
+                return;
+            }
+        }
+        if (count < capacity) {
+            arr[count++] = val;
+        }
+    };
+
+    for (SIZE_T s = 0; s < pe.rdataCount; ++s) {
+        const PeSection& sec = pe.rdataSections[s];
+        for (SIZE_T off = 0;
+             off + 16 <= sec.size;
+             off += sizeof(void*)) {
+            const void* ptr = nullptr;
+            memcpy(&ptr, sec.start + off, sizeof(ptr));
+            if (ptr != iidAddr) {
+                continue;
+            }
+
+            const BYTE* entry = sec.start + off;
+            if (!IsValidQitabEntry(pe, entry)) {
+                continue;
+            }
+
+            addUnique(qitabStarts, qitabStartCount, 64, entry);
+
+            const BYTE* cur = entry;
+            for (unsigned back = 0; back < 32; ++back) {
+                if (cur < sec.start + 16) {
+                    break;
+                }
+                const BYTE* prev = cur - 16;
+                if (!IsValidQitabEntry(pe, prev)) {
+                    break;
+                }
+                addUnique(qitabStarts, qitabStartCount, 64, prev);
+                cur = prev;
+            }
+        }
+    }
+
+    if (qitabStartCount == 0) {
+        return 0;
+    }
+
+    SIZE_T qiCount = 0;
+
+    for (SIZE_T s = 0; s < pe.textCount; ++s) {
+        const PeSection& sec = pe.textSections[s];
+        for (SIZE_T i = 0; i + 7 <= sec.size; ++i) {
+            // 48 8D 15 xx xx xx xx : lea rdx, [rip+disp32]
+            if (sec.start[i + 0] != 0x48 ||
+                sec.start[i + 1] != 0x8D ||
+                sec.start[i + 2] != 0x15) {
+                continue;
+            }
+
+            int32_t disp = 0;
+            memcpy(&disp, sec.start + i + 3, sizeof(disp));
+            const BYTE* target = sec.start + i + 7 + disp;
+
+            bool matchesQitab = false;
+            for (SIZE_T q = 0; q < qitabStartCount; ++q) {
+                if (qitabStarts[q] == target) {
+                    matchesQitab = true;
+                    break;
+                }
+            }
+            if (!matchesQitab) {
+                continue;
+            }
+
+            const BYTE* leaAddr = sec.start + i;
+            const DWORD leaRva =
+                static_cast<DWORD>(sec.virtualAddress + i);
+            const BYTE* qiAddr = nullptr;
+
+            const RUNTIME_FUNCTION* rf =
+                FindPdataEntryForRva(pe, leaRva);
+            if (rf) {
+                const DWORD rootRva =
+                    ResolveRootFunctionRva(pe, rf);
+                if (rootRva) {
+                    qiAddr = pe.base + rootRva;
+                }
+            } else {
+                // Leaf QueryInterface: step back 6..16 bytes from 48 8D 15
+                // to 4D 8B C8 (mov r9, r8).
+                for (SIZE_T delta = 6; delta <= 16; ++delta) {
+                    if (i < delta) {
+                        break;
+                    }
+                    const BYTE* cand = leaAddr - delta;
+                    if (cand[0] == 0x4D &&
+                        cand[1] == 0x8B &&
+                        cand[2] == 0xC8) {
+                        qiAddr = cand;
+                        break;
+                    }
+                }
+            }
+
+            if (qiAddr && IsInText(pe, qiAddr)) {
+                addUnique(outCandidates, qiCount, maxCandidates, qiAddr);
+            }
+        }
+    }
+
+    return qiCount;
+}
+
+const BYTE* FindUniqueAdjustorThunk(
+    const ExplorerPeInfo& pe,
+    const BYTE* targetFunc,
+    BYTE subOffset) {
+
+    const BYTE negOffset =
+        static_cast<BYTE>(-static_cast<int8_t>(subOffset));
+
+    const BYTE* match = nullptr;
+    unsigned count = 0;
+
+    for (SIZE_T s = 0; s < pe.textCount; ++s) {
+        const PeSection& sec = pe.textSections[s];
+        for (SIZE_T i = 0; i + 6 <= sec.size; ++i) {
+            const BYTE* p = sec.start + i;
+            if (p[0] != 0x48 || p[1] != 0x83) {
+                continue;
+            }
+
+            const bool isSub =
+                (p[2] == 0xE9 && p[3] == subOffset) ||
+                (p[2] == 0xC1 && p[3] == negOffset);
+            if (!isSub) {
+                continue;
+            }
+
+            const BYTE* dest = nullptr;
+            if (p[4] == 0xE9 && i + 9 <= sec.size) {
+                int32_t rel = 0;
+                memcpy(&rel, p + 5, sizeof(rel));
+                dest = p + 9 + rel;
+            } else if (p[4] == 0xEB) {
+                int8_t rel = static_cast<int8_t>(p[5]);
+                dest = p + 6 + rel;
+            } else {
+                continue;
+            }
+
+            if (dest != targetFunc) {
+                continue;
+            }
+
+            match = p;
+            ++count;
+            if (count > 1) {
+                return nullptr;
+            }
+        }
+    }
+
+    return count == 1 ? match : nullptr;
+}
+
+bool ResolveExplorerSymbolsOffline(
+    HMODULE explorer) {
+
+    ExplorerPeInfo pe = {};
+    if (!ParseExplorerPe(explorer, &pe)) {
+        Wh_Log(L"Offline resolution: failed to parse explorer.exe PE/.pdata.");
+        return false;
+    }
+
+    // 1. CTaskBtnGroup::_DrawBar via 0xFF39E64D (4D E6 39 FF) occurring
+    //    exactly twice in one .pdata entry -> root BeginAddress.
+    static constexpr BYTE kDrawBarSentinel[4] = { 0x4D, 0xE6, 0x39, 0xFF };
+    DWORD drawBarRootRva = 0;
+    bool drawBarAmbiguous = false;
+
+    for (SIZE_T i = 0; i < pe.pdataCount; ++i) {
+        const RUNTIME_FUNCTION& rf = pe.pdata[i];
+        if (rf.BeginAddress >= rf.EndAddress ||
+            rf.EndAddress > pe.imageSize) {
+            continue;
+        }
+
+        const BYTE* fnStart = pe.base + rf.BeginAddress;
+        const SIZE_T fnLen = rf.EndAddress - rf.BeginAddress;
+        if (fnLen < sizeof(kDrawBarSentinel) ||
+            !IsReadableMemory(fnStart, fnLen)) {
+            continue;
+        }
+
+        unsigned hits = 0;
+        for (SIZE_T off = 0;
+             off + sizeof(kDrawBarSentinel) <= fnLen;
+             ++off) {
+            if (memcmp(
+                    fnStart + off,
+                    kDrawBarSentinel,
+                    sizeof(kDrawBarSentinel)) == 0) {
+                ++hits;
+                if (hits > 2) {
+                    break;
+                }
+            }
+        }
+
+        if (hits == 2) {
+            const DWORD rootRva = ResolveRootFunctionRva(pe, &rf);
+            if (!rootRva) {
+                continue;
+            }
+            if (!drawBarRootRva) {
+                drawBarRootRva = rootRva;
+            } else if (drawBarRootRva != rootRva) {
+                drawBarAmbiguous = true;
+                break;
+            }
+        }
+    }
+
+    if (drawBarAmbiguous || !drawBarRootRva) {
+        Wh_Log(L"Offline resolution: failed to uniquely resolve _DrawBar.");
+        return false;
+    }
+
+    const BYTE* drawBar = pe.base + drawBarRootRva;
+    if (!IsInText(pe, drawBar) || !IsExecutableAddress(drawBar)) {
+        return false;
+    }
+
+    // 2. CTaskBtnGroup::_GetStatesFromRenderInfo via unique caller of
+    //    _DrawBar (_DrawRegularButton) -> first direct E8 call preceding _DrawBar.
+    DWORD drawRegularRootRva = 0;
+    const BYTE* drawBarCallSite = nullptr;
+    const RUNTIME_FUNCTION* drawBarCallRf = nullptr;
+    if (!FindUniqueDirectCaller(
+            pe,
+            drawBar,
+            &drawRegularRootRva,
+            &drawBarCallSite,
+            &drawBarCallRf)) {
+        Wh_Log(L"Offline resolution: failed to uniquely resolve _DrawRegularButton.");
+        return false;
+    }
+
+    const BYTE* drawRegularButton = pe.base + drawRegularRootRva;
+    const BYTE* getStates = nullptr;
+
+    if (drawBarCallRf->BeginAddress == drawRegularRootRva) {
+        getStates = FindFirstDirectCallToPdataFunction(
+            pe,
+            drawRegularButton,
+            drawBarCallSite,
+            drawBar);
+    } else {
+        const RUNTIME_FUNCTION* rootRf =
+            FindPdataEntryForRva(pe, drawRegularRootRva);
+        if (rootRf) {
+            getStates = FindFirstDirectCallToPdataFunction(
+                pe,
+                pe.base + rootRf->BeginAddress,
+                pe.base + rootRf->EndAddress,
+                drawBar);
+        }
+        if (!getStates) {
+            getStates = FindFirstDirectCallToPdataFunction(
+                pe,
+                pe.base + drawBarCallRf->BeginAddress,
+                drawBarCallSite,
+                drawBar);
+        }
+    }
+
+    if (!getStates || !IsExecutableAddress(getStates)) {
+        Wh_Log(L"Offline resolution: failed to resolve _GetStatesFromRenderInfo.");
+        return false;
+    }
+
+    // 3. CTaskBtnGroup::'vftable'{for 'ITaskBtnGroup'} via unique caller of
+    //    _DrawRegularButton (Render) -> unique .rdata pointer - 0xA8 (slot 21),
+    //    and CTaskBtnGroup::GetGroup at slot 6 (+0x30).
+    DWORD renderRootRva = 0;
+    if (!FindUniqueDirectCaller(
+            pe,
+            drawRegularButton,
+            &renderRootRva,
+            nullptr,
+            nullptr)) {
+        Wh_Log(L"Offline resolution: failed to uniquely resolve CTaskBtnGroup::Render.");
+        return false;
+    }
+
+    const BYTE* renderAddr = pe.base + renderRootRva;
+    const BYTE* renderSlot = FindUniqueRdataPointer(pe, renderAddr);
+    if (!renderSlot ||
+        !IsInRdata(pe, renderSlot - 0xA8, 0xB0)) {
+        Wh_Log(L"Offline resolution: failed to resolve ITaskBtnGroup vtable.");
+        return false;
+    }
+
+    const BYTE* btnGroupVtable = renderSlot - 0xA8;
+    void* getGroup = nullptr;
+    memcpy(&getGroup, btnGroupVtable + 0x30, sizeof(getGroup));
+    if (!IsInText(pe, getGroup) || !IsExecutableAddress(getGroup)) {
+        return false;
+    }
+
+    g_symbols.drawBar = const_cast<BYTE*>(drawBar);
+    g_symbols.getStatesFromRenderInfo = const_cast<BYTE*>(getStates);
+    g_symbols.taskBtnGroupITaskBtnGroupVtable = const_cast<BYTE*>(btnGroupVtable);
+    g_symbols.taskBtnGroupGetGroup = getGroup;
+
+    if (!ValidateGetGroupAbi()) {
+        Wh_Log(L"Offline resolution: ValidateGetGroupAbi failed.");
+        return false;
+    }
+
+    // 4. CTaskGroup::SetIconId via IID_ITaskGroup -> QITAB -> QueryInterface
+    //    -> -0x10 adjustor thunk -> vtable slot 15 (+0x78).
+    static constexpr GUID kIidITaskGroup = {
+        0x3AF85589, 0x678F, 0x4FB5,
+        { 0x89, 0x25, 0x5A, 0x13, 0x4E, 0xBF, 0x57, 0x2C },
+    };
+
+    const BYTE* groupQiCands[16] = {};
+    const SIZE_T groupQiCount = FindQueryInterfaceCandidatesForGuid(
+        pe,
+        kIidITaskGroup,
+        groupQiCands,
+        16);
+
+    void* taskGroupSetIconId = nullptr;
+    unsigned groupMatches = 0;
+    for (SIZE_T i = 0; i < groupQiCount; ++i) {
+        const BYTE* thunk10 =
+            FindUniqueAdjustorThunk(pe, groupQiCands[i], 0x10);
+        if (!thunk10) {
+            continue;
+        }
+        const BYTE* vtable = FindUniqueRdataPointer(pe, thunk10);
+        if (!vtable || !IsInRdata(pe, vtable, 0x80)) {
+            continue;
+        }
+        void* fn = nullptr;
+        memcpy(&fn, vtable + 0x78, sizeof(fn));
+        if (IsInText(pe, fn) && IsExecutableAddress(fn)) {
+            taskGroupSetIconId = fn;
+            ++groupMatches;
+        }
+    }
+
+    if (groupMatches != 1 || !taskGroupSetIconId) {
+        Wh_Log(L"Offline resolution: failed to resolve CTaskGroup::SetIconId.");
+        return false;
+    }
+    g_symbols.taskGroupSetIconId = taskGroupSetIconId;
+
+    // 5. CTaskBand::GetIconId & GetImageList via IID -> QITAB -> QueryInterface
+    //    -> -0x38 adjustor thunk -> vtable slots 4 (+0x20) & 5 (+0x28).
+    static constexpr GUID kIidTaskBand = {
+        0x79D16DE4, 0xABEE, 0x4021,
+        { 0x8D, 0x9D, 0x91, 0x69, 0xB2, 0x61, 0xD6, 0x57 },
+    };
+
+    const BYTE* bandQiCands[16] = {};
+    const SIZE_T bandQiCount = FindQueryInterfaceCandidatesForGuid(
+        pe,
+        kIidTaskBand,
+        bandQiCands,
+        16);
+
+    void* taskBandGetIconId = nullptr;
+    void* taskBandGetImageList = nullptr;
+    unsigned bandMatches = 0;
+    for (SIZE_T i = 0; i < bandQiCount; ++i) {
+        const BYTE* thunk38 =
+            FindUniqueAdjustorThunk(pe, bandQiCands[i], 0x38);
+        if (!thunk38) {
+            continue;
+        }
+        const BYTE* vtable = FindUniqueRdataPointer(pe, thunk38);
+        if (!vtable || !IsInRdata(pe, vtable, 0x30)) {
+            continue;
+        }
+        void* iconFn = nullptr;
+        void* imgFn = nullptr;
+        memcpy(&iconFn, vtable + 0x20, sizeof(iconFn));
+        memcpy(&imgFn, vtable + 0x28, sizeof(imgFn));
+        if (IsInText(pe, iconFn) &&
+            IsExecutableAddress(iconFn) &&
+            IsInText(pe, imgFn) &&
+            IsExecutableAddress(imgFn)) {
+            taskBandGetIconId = iconFn;
+            taskBandGetImageList = imgFn;
+            ++bandMatches;
+        }
+    }
+
+    if (bandMatches != 1 || !taskBandGetIconId || !taskBandGetImageList) {
+        Wh_Log(L"Offline resolution: failed to resolve CTaskBand methods.");
+        return false;
+    }
+    g_symbols.taskBandGetIconId = taskBandGetIconId;
+    g_symbols.taskBandGetImageList = taskBandGetImageList;
+
+    if (!ValidateTaskBandGetImageListAbi()) {
+        Wh_Log(L"Offline resolution: ValidateTaskBandGetImageListAbi failed.");
+        return false;
+    }
+
+    // 6. CTaskListWnd::GetIconId, GetHWND & TaskDestroyed via IID_ITaskListUI
+    //    -> QITAB -> QueryInterface (distinguished by -0x18 adjustor)
+    //    -> -0x20 adjustor vtable slot 13 (+0x68) for GetIconId,
+    //    -> -0x18 adjustor vtable (+0x80..+0xB0 matching 48 8B 41 E0 C3) for
+    //       GetHWND and (GetHWND_slot - 0x48) for TaskDestroyed.
+    static constexpr GUID kIidITaskListUI = {
+        0x461E9D87, 0x724A, 0x4BE1,
+        { 0x94, 0xFC, 0x7E, 0x2F, 0xFC, 0x64, 0x6B, 0xB2 },
+    };
+
+    const BYTE* listQiCands[16] = {};
+    const SIZE_T listQiCount = FindQueryInterfaceCandidatesForGuid(
+        pe,
+        kIidITaskListUI,
+        listQiCands,
+        16);
+
+    const BYTE* listThunk18 = nullptr;
+    const BYTE* listThunk20 = nullptr;
+    unsigned listMatches = 0;
+
+    for (SIZE_T i = 0; i < listQiCount; ++i) {
+        const BYTE* t18 =
+            FindUniqueAdjustorThunk(pe, listQiCands[i], 0x18);
+        const BYTE* t20 =
+            FindUniqueAdjustorThunk(pe, listQiCands[i], 0x20);
+        if (t18 && t20) {
+            listThunk18 = t18;
+            listThunk20 = t20;
+            ++listMatches;
+        }
+    }
+
+    if (listMatches != 1 || !listThunk18 || !listThunk20) {
+        Wh_Log(L"Offline resolution: failed to distinguish CTaskListWnd::QueryInterface.");
+        return false;
+    }
+
+    const BYTE* vtable20 = FindUniqueRdataPointer(pe, listThunk20);
+    const BYTE* vtable18 = FindUniqueRdataPointer(pe, listThunk18);
+    if (!vtable20 ||
+        !vtable18 ||
+        !IsInRdata(pe, vtable20, 0x70) ||
+        !IsInRdata(pe, vtable18, 0xB8)) {
+        Wh_Log(L"Offline resolution: failed to resolve CTaskListWnd vtables.");
+        return false;
+    }
+
+    void* taskListGetIconId = nullptr;
+    memcpy(&taskListGetIconId, vtable20 + 0x68, sizeof(taskListGetIconId));
+    if (!IsInText(pe, taskListGetIconId) ||
+        !IsExecutableAddress(taskListGetIconId)) {
+        return false;
+    }
+    g_symbols.taskListGetIconId = taskListGetIconId;
+
+    if (!DiscoverTaskBandMemberOffset()) {
+        Wh_Log(L"Offline resolution: DiscoverTaskBandMemberOffset failed.");
+        return false;
+    }
+
+    static constexpr BYTE kGetHwndBytes[5] = {
+        0x48, 0x8B, 0x41, 0xE0, 0xC3,
+    };
+
+    void* taskListGetHWND = nullptr;
+    SIZE_T getHwndSlotOffset = 0;
+    unsigned getHwndMatches = 0;
+
+    for (SIZE_T slotOff = 0x80; slotOff <= 0xB0; slotOff += sizeof(void*)) {
+        void* fn = nullptr;
+        memcpy(&fn, vtable18 + slotOff, sizeof(fn));
+        if (IsInText(pe, fn, sizeof(kGetHwndBytes)) &&
+            memcmp(fn, kGetHwndBytes, sizeof(kGetHwndBytes)) == 0) {
+            taskListGetHWND = fn;
+            getHwndSlotOffset = slotOff;
+            ++getHwndMatches;
+        }
+    }
+
+    if (getHwndMatches != 1 || !taskListGetHWND || getHwndSlotOffset < 0x48) {
+        Wh_Log(L"Offline resolution: failed to resolve CTaskListWnd::GetHWND.");
+        return false;
+    }
+
+    void* taskListTaskDestroyed = nullptr;
+    memcpy(
+        &taskListTaskDestroyed,
+        vtable18 + getHwndSlotOffset - 0x48,
+        sizeof(taskListTaskDestroyed));
+
+    if (!IsInText(pe, taskListTaskDestroyed) ||
+        !IsExecutableAddress(taskListTaskDestroyed)) {
+        Wh_Log(L"Offline resolution: failed to resolve CTaskListWnd::TaskDestroyed.");
+        return false;
+    }
+
+    g_symbols.taskListGetHWND = taskListGetHWND;
+    g_symbols.taskListTaskDestroyed = taskListTaskDestroyed;
+
+    Wh_Log(
+        L"Resolved Explorer symbols offline: states=%p drawBar=%p "
+        L"bandGetIconId=%p bandGetImageList=%p "
+        L"getGroup=%p btnGroupVtable=%p "
+        L"listGetIconId=%p groupSetIconId=%p "
+        L"taskDestroyed=%p getHWND=%p",
+        g_symbols.getStatesFromRenderInfo,
+        g_symbols.drawBar,
+        g_symbols.taskBandGetIconId,
+        g_symbols.taskBandGetImageList,
+        g_symbols.taskBtnGroupGetGroup,
+        g_symbols.taskBtnGroupITaskBtnGroupVtable,
+        g_symbols.taskListGetIconId,
+        g_symbols.taskGroupSetIconId,
+        g_symbols.taskListTaskDestroyed,
+        g_symbols.taskListGetHWND);
+
     return true;
 }
 
@@ -4719,10 +5807,13 @@ bool DiscoverImmersiveImplColorCallsite() {
         static_cast<BYTE*>(
             g_symbols.getColorFromPreferenceImpl);
 
+    HMODULE explorer =
+        GetModuleHandleW(nullptr);
+
     if (!start ||
-        !target ||
+        !explorer ||
         !IsExecutableAddress(start) ||
-        !IsExecutableAddress(target) ||
+        (target && !IsExecutableAddress(target)) ||
         !IsReadableMemory(
             start,
             0x240)) {
@@ -4730,6 +5821,7 @@ bool DiscoverImmersiveImplColorCallsite() {
     }
 
     BYTE* match = nullptr;
+    BYTE* matchedTarget = nullptr;
     unsigned count = 0;
 
     for (SIZE_T i = 0;
@@ -4750,19 +5842,30 @@ bool DiscoverImmersiveImplColorCallsite() {
             start + i + 5 +
             displacement;
 
-        if (destination != target ||
-            !HasOrdinaryColorCallContext(
+        if (target) {
+            if (destination != target) {
+                continue;
+            }
+        } else if (!IsExecutableAddressInModule(
+                       explorer,
+                       destination)) {
+            continue;
+        }
+
+        if (!HasOrdinaryColorCallContext(
                 start,
                 i)) {
             continue;
         }
 
         match = start + i;
+        matchedTarget = destination;
         ++count;
     }
 
     if (count != 1 ||
-        !match) {
+        !match ||
+        !matchedTarget) {
         Wh_Log(
             L"Expected exactly one ordinary direct _DrawBar color call; "
             L"found %u.",
@@ -4770,10 +5873,15 @@ bool DiscoverImmersiveImplColorCallsite() {
         return false;
     }
 
+    if (!g_symbols.getColorFromPreferenceImpl) {
+        g_symbols.getColorFromPreferenceImpl =
+            matchedTarget;
+    }
+
     g_exactColorCallReturn =
         match + 5;
     g_colorSourceTarget =
-        target;
+        matchedTarget;
     g_colorSourceHookKind =
         ColorSourceHookKind::ImmersiveImpl;
 
@@ -4782,7 +5890,89 @@ bool DiscoverImmersiveImplColorCallsite() {
         L"exact return=%p target=%p.",
         match,
         g_exactColorCallReturn,
-        target);
+        matchedTarget);
+
+    return true;
+}
+
+bool DiscoverApplyColorHSBThresholdCallsite() {
+    auto* start =
+        static_cast<BYTE*>(
+            g_symbols.drawBar);
+
+    HMODULE explorer =
+        GetModuleHandleW(nullptr);
+
+    if (!start ||
+        !explorer ||
+        !IsExecutableAddress(start) ||
+        !IsReadableMemory(
+            start,
+            0x240)) {
+        return false;
+    }
+
+    BYTE* match = nullptr;
+    BYTE* matchedTarget = nullptr;
+    unsigned count = 0;
+
+    // Win11 classic _DrawBar calls ApplyColorHSBThreshold directly followed
+    // by `mov r9d, eax` (44 8B C8).
+    for (SIZE_T i = 0;
+         i + 8 <= 0x240;
+         ++i) {
+
+        if (start[i] != 0xE8 ||
+            start[i + 5] != 0x44 ||
+            start[i + 6] != 0x8B ||
+            start[i + 7] != 0xC8) {
+            continue;
+        }
+
+        int32_t displacement = 0;
+        memcpy(
+            &displacement,
+            start + i + 1,
+            sizeof(displacement));
+
+        BYTE* destination =
+            start + i + 5 +
+            displacement;
+
+        if (!IsExecutableAddressInModule(
+                explorer,
+                destination)) {
+            continue;
+        }
+
+        match = start + i;
+        matchedTarget = destination;
+        ++count;
+    }
+
+    if (count != 1 ||
+        !match ||
+        !matchedTarget) {
+        Wh_Log(
+            L"Expected exactly one ApplyColorHSBThreshold call in "
+            L"_DrawBar; found %u.",
+            count);
+        return false;
+    }
+
+    g_exactColorCallReturn =
+        match + 5;
+    g_colorSourceTarget =
+        matchedTarget;
+    g_colorSourceHookKind =
+        ColorSourceHookKind::ApplyColorHSBThreshold;
+
+    Wh_Log(
+        L"Validated Win11 classic ApplyColorHSBThreshold call=%p "
+        L"exact return=%p target=%p.",
+        match,
+        g_exactColorCallReturn,
+        matchedTarget);
 
     return true;
 }
@@ -4918,11 +6108,10 @@ bool DiscoverExactColorCallsite() {
             DiscoverUxThemeOrdinalColorCallsite();
     }
 
-    if (!g_symbols.getColorFromPreferenceImpl) {
-        Wh_Log(
-            L"CImmersiveColorImpl::GetColorFromPreferenceImpl symbol "
-            L"is required for this native build family.");
-        return false;
+    if (g_buildFamily ==
+        BuildFamily::Win11_Classic) {
+        return
+            DiscoverApplyColorHSBThresholdCallsite();
     }
 
     return
@@ -6211,6 +7400,7 @@ bool GetOrResolveHotTrackColor(
 struct DrawFrame {
     DWORD colorRef = 0;
     bool haveColor = false;
+    bool awaitingMainBarStretch = false;
 };
 
 constexpr unsigned
@@ -6451,51 +7641,22 @@ DWORD SourceRgbToColorRef(DWORD sourceRgb) {
     return r | (g << 8) | (b << 16);
 }
 
-DWORD __fastcall
-GetColorFromPreferenceImpl_Hook(
-    const void* preference,
-    int colorType,
-    bool unknownBool,
-    int highContrastCacheMode) {
+DWORD SwapRedBlue(DWORD color) {
+    return (color & 0xFF00FF00) |
+           ((color & 0x000000FF) << 16) |
+           ((color & 0x00FF0000) >> 16);
+}
 
-    DWORD nativeColor =
-        g_ColorSource_Original(
-            preference,
-            colorType,
-            unknownBool,
-            highContrastCacheMode);
+bool ComputeReplacementSourceRgb(
+    const Settings& settings,
+    const DrawFrame* frame,
+    DWORD nativeSourceRgb,
+    DWORD* blendedSourceRgbOut,
+    DWORD* rawIconColorOut,
+    DWORD* selectedSourceColorOut,
+    bool* usedIconColorOut,
+    bool* usedFallbackColorOut) {
 
-    if (g_epModulePresent.load() ||
-        g_drawOverflow ||
-        __builtin_return_address(0) !=
-            g_exactColorCallReturn) {
-        return nativeColor;
-    }
-
-    const Settings settings =
-        GetSettingsCopy();
-
-    if (!settings.enabled) {
-        return nativeColor;
-    }
-
-    if (settings.finalOutputEnabled) {
-        bool expected = false;
-        if (g_finalOutputWarningLogged.compare_exchange_strong(
-                expected,
-                true)) {
-            Wh_Log(
-                L"Native classic-taskbar backend: finalOutput.* is "
-                L"ExplorerPatcher-only and is ignored.");
-        }
-    }
-
-    if (settings.source == ColorSource::Native ||
-        settings.strength <= 0) {
-        return nativeColor;
-    }
-
-    DrawFrame* frame = CurrentDrawFrame();
     bool haveSelectedColor = false;
     bool usedIconColor = false;
     bool usedFallbackColor = false;
@@ -6541,7 +7702,7 @@ GetColorFromPreferenceImpl_Hook(
     }
 
     if (!haveSelectedColor) {
-        return nativeColor;
+        return false;
     }
 
     RgbColor selected =
@@ -6549,9 +7710,6 @@ GetColorFromPreferenceImpl_Hook(
     selected =
         ApplyTintAndPalette(selected, settings);
 
-    const DWORD nativeSourceRgb =
-        ColorRefToSourceRgb(
-            nativeColor & 0x00FFFFFF);
     const RgbColor nativeRgb =
         SourceColorToRgb(nativeSourceRgb);
     const RgbColor blended =
@@ -6560,8 +7718,70 @@ GetColorFromPreferenceImpl_Hook(
             selected,
             settings.strength / 100.0);
 
-    const DWORD blendedSourceRgb =
-        RgbToSourceColor(blended);
+    *blendedSourceRgbOut = RgbToSourceColor(blended);
+    *rawIconColorOut = rawIconColor;
+    *selectedSourceColorOut = selectedSourceColor;
+    *usedIconColorOut = usedIconColor;
+    *usedFallbackColorOut = usedFallbackColor;
+    return true;
+}
+
+DWORD __fastcall
+GetColorFromPreferenceImpl_Hook(
+    const void* preference,
+    int colorType,
+    bool unknownBool,
+    int highContrastCacheMode) {
+
+    DWORD nativeColor =
+        g_ColorSource_Original(
+            preference,
+            colorType,
+            unknownBool,
+            highContrastCacheMode);
+
+    if (g_epModulePresent.load() ||
+        g_drawOverflow ||
+        __builtin_return_address(0) !=
+            g_exactColorCallReturn) {
+        return nativeColor;
+    }
+
+    const Settings settings =
+        GetSettingsCopy();
+
+    if (!settings.enabled) {
+        return nativeColor;
+    }
+
+    DrawFrame* frame = CurrentDrawFrame();
+    if (frame && settings.finalOutputEnabled) {
+        frame->awaitingMainBarStretch = true;
+    }
+
+    if (settings.source == ColorSource::Native ||
+        settings.strength <= 0) {
+        return nativeColor;
+    }
+
+    DWORD blendedSourceRgb = 0;
+    DWORD rawIconColor = 0;
+    DWORD selectedSourceColor = 0;
+    bool usedIconColor = false;
+    bool usedFallbackColor = false;
+
+    if (!ComputeReplacementSourceRgb(
+            settings,
+            frame,
+            ColorRefToSourceRgb(nativeColor & 0x00FFFFFF),
+            &blendedSourceRgb,
+            &rawIconColor,
+            &selectedSourceColor,
+            &usedIconColor,
+            &usedFallbackColor)) {
+        return nativeColor;
+    }
+
     const DWORD replacement =
         (nativeColor & 0xFF000000) |
         SourceRgbToColorRef(blendedSourceRgb);
@@ -6592,6 +7812,215 @@ GetColorFromPreferenceImpl_Hook(
     return replacement;
 }
 
+int WINAPI StretchDIBits_Hook(
+    HDC hdc,
+    int xDest,
+    int yDest,
+    int destWidth,
+    int destHeight,
+    int xSrc,
+    int ySrc,
+    int srcWidth,
+    int srcHeight,
+    const void* lpBits,
+    const BITMAPINFO* lpbmi,
+    UINT iUsage,
+    DWORD rop) {
+
+    if (!g_epModulePresent.load() &&
+        !g_drawOverflow) {
+        DrawFrame* frame = CurrentDrawFrame();
+        if (frame &&
+            frame->awaitingMainBarStretch &&
+            srcWidth == 1 &&
+            srcHeight == 1 &&
+            lpBits &&
+            lpbmi &&
+            lpbmi->bmiHeader.biSize >= sizeof(BITMAPINFOHEADER) &&
+            lpbmi->bmiHeader.biBitCount == 32 &&
+            iUsage == DIB_RGB_COLORS &&
+            rop == SRCCOPY) {
+
+            frame->awaitingMainBarStretch = false;
+
+            const Settings settings = GetSettingsCopy();
+            if (settings.enabled && settings.finalOutputEnabled) {
+                BYTE pixel[4] = {};
+                memcpy(pixel, lpBits, sizeof(pixel));
+
+                const BYTE a = pixel[3];
+                BYTE r = 0;
+                BYTE g = 0;
+                BYTE b = 0;
+
+                if (a > 0) {
+                    const double invA = 255.0 / static_cast<double>(a);
+                    b = static_cast<BYTE>(std::clamp<long>(
+                        std::lround(pixel[0] * invA), 0L, 255L));
+                    g = static_cast<BYTE>(std::clamp<long>(
+                        std::lround(pixel[1] * invA), 0L, 255L));
+                    r = static_cast<BYTE>(std::clamp<long>(
+                        std::lround(pixel[2] * invA), 0L, 255L));
+                }
+
+                const DWORD argb =
+                    (static_cast<DWORD>(a) << 24) |
+                    (static_cast<DWORD>(r) << 16) |
+                    (static_cast<DWORD>(g) << 8) |
+                    static_cast<DWORD>(b);
+
+                const DWORD adjusted =
+                    ApplyFinalOutputAdjustments(argb, settings);
+
+                const BYTE newA =
+                    static_cast<BYTE>((adjusted >> 24) & 0xFF);
+                const BYTE newR =
+                    static_cast<BYTE>((adjusted >> 16) & 0xFF);
+                const BYTE newG =
+                    static_cast<BYTE>((adjusted >> 8) & 0xFF);
+                const BYTE newB =
+                    static_cast<BYTE>(adjusted & 0xFF);
+
+                const double alphaScale =
+                    static_cast<double>(newA) / 255.0;
+                BYTE adjustedPixel[4] = {
+                    static_cast<BYTE>(std::clamp<long>(
+                        std::lround(newB * alphaScale), 0L, 255L)),
+                    static_cast<BYTE>(std::clamp<long>(
+                        std::lround(newG * alphaScale), 0L, 255L)),
+                    static_cast<BYTE>(std::clamp<long>(
+                        std::lround(newR * alphaScale), 0L, 255L)),
+                    newA,
+                };
+
+                return g_StretchDIBits_Original(
+                    hdc,
+                    xDest,
+                    yDest,
+                    destWidth,
+                    destHeight,
+                    xSrc,
+                    ySrc,
+                    srcWidth,
+                    srcHeight,
+                    adjustedPixel,
+                    lpbmi,
+                    iUsage,
+                    rop);
+            }
+        }
+    }
+
+    return g_StretchDIBits_Original(
+        hdc,
+        xDest,
+        yDest,
+        destWidth,
+        destHeight,
+        xSrc,
+        ySrc,
+        srcWidth,
+        srcHeight,
+        lpBits,
+        lpbmi,
+        iUsage,
+        rop);
+}
+
+DWORD __fastcall
+ApplyColorHSBThreshold_Hook(
+    DWORD sourceColor,
+    DWORD parameter1,
+    DWORD parameter2) {
+
+    const DWORD nativeSourceColor = sourceColor;
+
+    if (g_epModulePresent.load() ||
+        g_drawOverflow ||
+        __builtin_return_address(0) !=
+            g_exactColorCallReturn) {
+        return g_ApplyColorHSBThreshold_Original(
+            sourceColor,
+            parameter1,
+            parameter2);
+    }
+
+    const Settings settings = GetSettingsCopy();
+    if (!settings.enabled) {
+        return g_ApplyColorHSBThreshold_Original(
+            sourceColor,
+            parameter1,
+            parameter2);
+    }
+
+    bool substituted = false;
+    DWORD rawIconColor = 0;
+    DWORD selectedSourceColor = 0;
+    bool usedIconColor = false;
+    bool usedFallbackColor = false;
+
+    if (settings.source != ColorSource::Native &&
+        settings.strength > 0) {
+        DrawFrame* frame = CurrentDrawFrame();
+        DWORD blendedSourceRgb = 0;
+
+        if (ComputeReplacementSourceRgb(
+                settings,
+                frame,
+                ColorRefToSourceRgb(nativeSourceColor & 0x00FFFFFF),
+                &blendedSourceRgb,
+                &rawIconColor,
+                &selectedSourceColor,
+                &usedIconColor,
+                &usedFallbackColor)) {
+            sourceColor =
+                (nativeSourceColor & 0xFF000000) |
+                SourceRgbToColorRef(blendedSourceRgb);
+            substituted = true;
+        }
+    }
+
+    DWORD transformed = g_ApplyColorHSBThreshold_Original(
+        sourceColor,
+        parameter1,
+        parameter2);
+
+    if (settings.finalOutputEnabled) {
+        transformed = SwapRedBlue(
+            ApplyFinalOutputAdjustments(
+                SwapRedBlue(transformed),
+                settings));
+    }
+
+    if (substituted || settings.finalOutputEnabled) {
+        bool shouldLog = settings.logEverySubstitution;
+        if (!shouldLog) {
+            bool expected = false;
+            shouldLog =
+                g_firstSubstitutionLogged.compare_exchange_strong(
+                    expected,
+                    true);
+        }
+
+        if (shouldLog) {
+            Wh_Log(
+                L"Indicator color (Win11 classic): native=0x%08X "
+                L"rawIcon=0x%06X selected=0x%06X source=0x%08X "
+                L"transformed=0x%08X icon=%d fallback=%d strength=%d.",
+                nativeSourceColor,
+                rawIconColor,
+                selectedSourceColor,
+                sourceColor,
+                transformed,
+                usedIconColor,
+                usedFallbackColor,
+                settings.strength);
+        }
+    }
+
+    return transformed;
+}
+
 
 
 enum class InitResult { NotApplicable, Hooked, Failed };
@@ -6610,9 +8039,14 @@ InitResult Initialize() {
     HMODULE explorer = GetModuleHandleW(nullptr);
     if (!explorer) return InitResult::Failed;
 
-    if (!FindExplorerSymbols(explorer)) {
-        Wh_Log(L"Required Microsoft public symbols weren't resolved; native backend failed closed.");
-        return InitResult::Failed;
+    if (!ResolveExplorerSymbolsOffline(explorer)) {
+        Wh_Log(L"Offline Explorer symbol resolution did not succeed; falling back to public symbols.");
+        g_symbols = {};
+        g_taskBandMemberOffset.store(-1, std::memory_order_release);
+        if (!FindExplorerSymbols(explorer)) {
+            Wh_Log(L"Required Microsoft public symbols weren't resolved; native backend failed closed.");
+            return InitResult::Failed;
+        }
     }
 
     if (!ValidateGetGroupAbi() ||
@@ -6642,7 +8076,8 @@ InitResult Initialize() {
     if (g_nativeBuild >= 17763 ||
         g_buildFamily == BuildFamily::Win10_18362 ||
         g_buildFamily == BuildFamily::Win10_19041 ||
-        g_buildFamily == BuildFamily::Server_20348) {
+        g_buildFamily == BuildFamily::Server_20348 ||
+        g_buildFamily == BuildFamily::Win11_Classic) {
         ok &= !!Wh_SetFunctionHook(
             g_symbols.taskListTaskDestroyed,
             reinterpret_cast<void*>(
@@ -6657,9 +8092,31 @@ InitResult Initialize() {
             reinterpret_cast<void**>(
                 &g_TaskListTaskDestroyedLegacy_Original));
     }
-    ok &= !!Wh_SetFunctionHook(g_colorSourceTarget,
-        reinterpret_cast<void*>(GetColorFromPreferenceImpl_Hook),
-        reinterpret_cast<void**>(&g_ColorSource_Original));
+    if (g_colorSourceHookKind == ColorSourceHookKind::ApplyColorHSBThreshold) {
+        ok &= !!Wh_SetFunctionHook(g_colorSourceTarget,
+            reinterpret_cast<void*>(ApplyColorHSBThreshold_Hook),
+            reinterpret_cast<void**>(&g_ApplyColorHSBThreshold_Original));
+    } else {
+        ok &= !!Wh_SetFunctionHook(g_colorSourceTarget,
+            reinterpret_cast<void*>(GetColorFromPreferenceImpl_Hook),
+            reinterpret_cast<void**>(&g_ColorSource_Original));
+
+        HMODULE gdiModule = GetModuleHandleW(L"gdi32full.dll");
+        if (!gdiModule) {
+            gdiModule = GetModuleHandleW(L"gdi32.dll");
+        }
+        void* stretchDIBits = gdiModule
+            ? reinterpret_cast<void*>(GetProcAddress(gdiModule, "StretchDIBits"))
+            : nullptr;
+        if (stretchDIBits) {
+            ok &= !!Wh_SetFunctionHook(
+                stretchDIBits,
+                reinterpret_cast<void*>(StretchDIBits_Hook),
+                reinterpret_cast<void**>(&g_StretchDIBits_Original));
+        } else {
+            Wh_Log(L"StretchDIBits not found; native finalOutput adjustments unavailable.");
+        }
+    }
 
     if (!ok) {
         Wh_Log(L"One or more native classic-taskbar hooks failed.");
@@ -6682,6 +8139,9 @@ InitResult Initialize() {
         case BuildFamily::Server_20348:
             familyName = L"20348";
             break;
+        case BuildFamily::Win11_Classic:
+            familyName = L"Windows 11 22000-22631 (UndockingDisabled)";
+            break;
         default:
             break;
     }
@@ -6695,7 +8155,8 @@ InitResult Initialize() {
 
     if (g_buildFamily == BuildFamily::Win10_UxThemeOrdinal ||
         g_buildFamily == BuildFamily::Win10_18362 ||
-        g_buildFamily == BuildFamily::Server_20348) {
+        g_buildFamily == BuildFamily::Server_20348 ||
+        g_buildFamily == BuildFamily::Win11_Classic) {
         Wh_Log(
             L"Native family %s is statically validated against the supplied "
             L"Explorer/PDB pair but has not yet been runtime stress-tested.",
@@ -6706,7 +8167,6 @@ InitResult Initialize() {
 }
 
 bool IsHooked() { return g_hooked.load(); }
-void SettingsChanged() { g_finalOutputWarningLogged.store(false); }
 void Uninitialize() { FreeAllHotColors(); }
 
 } // namespace NativeWin10
@@ -6873,7 +8333,6 @@ void Wh_ModAfterInit() {
 void Wh_ModSettingsChanged() {
     LoadSettings();
     g_firstSubstitutionLogged.store(false);
-    NativeWin10::SettingsChanged();
 
     const Settings settings = GetSettingsCopy();
     if (settings.refreshOnSettingsChange &&
