@@ -36,6 +36,7 @@ struct Account
     std::string ltoken;
     std::string ltuid;
     UINT refreshSeconds = kDefaultRefreshSeconds;
+    bool v1Cookies = false;
 };
 
 struct Configuration : Account
@@ -345,8 +346,9 @@ inline std::wstring FormatDuration(int seconds)
     {
         return L"Full";
     }
-    int hours = seconds / 3600;
-    int minutes = (seconds / 60) - hours * 60;
+    const long long totalMinutes = (static_cast<long long>(seconds) + 59) / 60;
+    const int hours = static_cast<int>(totalMinutes / 60);
+    const int minutes = static_cast<int>(totalMinutes % 60);
 
     wchar_t buffer[64]{};
     if (hours > 0)
@@ -656,7 +658,7 @@ inline bool BuildRequest(const Configuration& configuration, aip::HttpFetchOptio
         {L"x-rpc-client_type", L"5"}, {L"x-rpc-app_version", L"1.5.0"}, {L"x-rpc-language", L"en-us"},
         {L"Origin", L"https://act.hoyolab.com"}, {L"Referer", L"https://act.hoyolab.com/"},
         {L"Sec-Fetch-Dest", L"empty"}, {L"Sec-Fetch-Mode", L"cors"}, {L"Sec-Fetch-Site", L"same-site"},
-        {L"Cookie", L"ltoken_v2=" + token + L"; ltuid_v2=" + userId}, {L"DS", detail::Utf8ToWide(signature)}
+        {L"Cookie", (configuration.v1Cookies ? L"ltoken=" : L"ltoken_v2=") + token + (configuration.v1Cookies ? L"; ltuid=" : L"; ltuid_v2=") + userId}, {L"DS", detail::Utf8ToWide(signature)}
     };
     std::wstring ignoredHeaders;
     detail::WideWiper ignoredHeadersWiper{ignoredHeaders};
@@ -672,6 +674,7 @@ inline Snapshot Fetch(const Configuration& configuration, const HttpTransport& t
         if (configuration.timeout.count() < 1 || configuration.timeout.count() > INT_MAX ||
             configuration.maximumBytes == 0 || configuration.maximumBytes > 16u * 1024u * 1024u)
             return MakeError(configuration.resource, L"Configuration error", L"Invalid HTTP timeout or response limit", configuration.refreshSeconds);
+        const auto deadline = std::chrono::steady_clock::now() + configuration.timeout;
         aip::HttpFetchOptions request;
         struct RequestWiper
         {
@@ -690,7 +693,29 @@ inline Snapshot Fetch(const Configuration& configuration, const HttpTransport& t
             return MakeError(configuration.resource, L"Network error", L"HTTP " + std::to_wstring(response.statusCode), configuration.refreshSeconds);
         if (response.body.size() > configuration.maximumBytes)
             return MakeError(configuration.resource, L"Parse error", L"Notes response exceeded its byte limit", configuration.refreshSeconds);
-        return ParseResponse(configuration.resource, std::string(response.body.begin(), response.body.end()), configuration.refreshSeconds);
+        const std::string body(response.body.begin(), response.body.end());
+        auto snapshot = ParseResponse(configuration.resource, body, configuration.refreshSeconds);
+        // Support legacy v1 cookie sessions (ltoken/ltuid) when the stored
+        // token does not carry a v2_ prefix and the v2 cookie header is
+        // rejected as not logged in.
+        if (snapshot.state == StateKind::Error && !configuration.v1Cookies && configuration.ltoken.compare(0, 3, "v2_") != 0)
+        {
+            const std::string document = body.compare(0, 3, "\xEF\xBB\xBF") == 0 ? body.substr(3) : body;
+            int retcode = 0;
+            if (detail::ValidDocument(document) && detail::JsonInt(document, "retcode", retcode) && (retcode == -100 || retcode == 10001))
+            {
+                const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+                if (remaining.count() >= 1 && !(configuration.canceled && configuration.canceled()))
+                {
+                    Configuration v1Config = configuration;
+                    v1Config.v1Cookies = true;
+                    v1Config.timeout = remaining;
+                    auto v1Snapshot = Fetch(v1Config, transport);
+                    if (v1Snapshot.state != StateKind::Error) return v1Snapshot;
+                }
+            }
+        }
+        return snapshot;
     }
     catch (...)
     {

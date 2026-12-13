@@ -247,6 +247,43 @@ function clearRuntimeTimers () {
   respawnTimers.clear()
 }
 
+function isFinitePosition (p) {
+  return Boolean(p && Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z))
+}
+
+function forceDisconnectWithFallback (reason, blackBoxReason, fallbackWhy, fallbackMs = 5000) {
+  const targetClient = client
+  const targetBlackBox = disconnectBlackBox
+  try {
+    targetBlackBox?.markLocalDisconnect(reason, blackBoxReason)
+    targetClient?.disconnect(reason, true)
+  } catch (err) {
+    console.error(`❌ Gagal memutus koneksi untuk ${fallbackWhy}:`, err?.message || err)
+    scheduleReconnect(fallbackWhy)
+    return
+  }
+
+  if (!targetClient) {
+    scheduleReconnect(fallbackWhy)
+    return
+  }
+
+  setManagedTimeout(() => {
+    if (shuttingDown || client !== targetClient) return
+    console.warn(`⏱️ Disconnect tidak kunjung menutup socket setelah ${fallbackMs}ms (${fallbackWhy}); paksa tutup & reconnect`)
+    const disconnectReport = targetBlackBox?.report(disconnectStateSnapshot(targetClient), ['force-disconnect-timeout'])
+    if (disconnectReport) console.error(`🔎 Disconnect classification: ${disconnectReport.classification}`)
+    if (disconnectBlackBox === targetBlackBox) disconnectBlackBox = null
+    try {
+      targetClient.close?.()
+    } catch {}
+    if (client === targetClient) client = null
+    spawned = false
+    clearRuntimeTimers()
+    scheduleReconnect(fallbackWhy)
+  }, fallbackMs)
+}
+
 function sendClientReadyHandshake (source = 'unknown') {
   if (!client || readyHandshakeSent || runtimeId === null) return
 
@@ -1682,13 +1719,11 @@ function sendMovement () {
       if (postRespawnRearm.retryCount > maxRearmRetries) {
         console.error(`⏱️ Post-respawn movement re-arm gagal setelah ${maxRearmRetries} retry; paksa reconnect sebagai fallback`)
         resetPostRespawnRearm()
-        try {
-          disconnectBlackBox?.markLocalDisconnect('Post-respawn movement re-arm retries exhausted', 'post-respawn-rearm-timeout')
-          client?.disconnect('Post-respawn movement re-arm retries exhausted', true)
-        } catch (err) {
-          console.error('❌ Gagal memutus koneksi untuk post-respawn re-arm fallback:', err?.message || err)
-          scheduleReconnect('post-respawn re-arm fallback')
-        }
+        forceDisconnectWithFallback(
+          'Post-respawn movement re-arm retries exhausted',
+          'post-respawn-rearm-timeout',
+          'post-respawn re-arm fallback'
+        )
         return
       }
       postRespawnRearm.startedAt = now
@@ -1717,13 +1752,11 @@ function sendMovement () {
       if (lockWaitElapsed >= maxInputLockWaitMs) {
         console.error(`⏱️ Server tidak membuka input MOVE setelah ${lockWaitElapsed}ms selama post-respawn re-arm; paksa reconnect sebagai fallback`)
         resetPostRespawnRearm()
-        try {
-          disconnectBlackBox?.markLocalDisconnect('Post-respawn movement re-arm MOVE input lock timeout', 'post-respawn-rearm-timeout')
-          client?.disconnect('Post-respawn movement re-arm MOVE input lock timeout', true)
-        } catch (err) {
-          console.error('❌ Gagal memutus koneksi untuk post-respawn MOVE lock fallback:', err?.message || err)
-          scheduleReconnect('post-respawn MOVE lock fallback')
-        }
+        forceDisconnectWithFallback(
+          'Post-respawn movement re-arm MOVE input lock timeout',
+          'post-respawn-rearm-timeout',
+          'post-respawn MOVE lock fallback'
+        )
         return
       }
       postRespawnRearm.maxUntil = Math.max(postRespawnRearm.maxUntil, now + 5000)
@@ -2357,12 +2390,11 @@ function scheduleRespawnHandshake () {
   setRespawnTimeout(() => {
     if (!lifecycle.dead) return
     console.error(`⏱️ Respawn timeout setelah ${survival.respawnTimeoutMs}ms; paksa reconnect sebagai fallback`)
-    try {
-      disconnectBlackBox?.markLocalDisconnect('Respawn handshake timeout', 'respawn-timeout')
-      client?.disconnect('Respawn handshake timeout', true)
-    } catch (err) {
-      console.error('❌ Gagal memutus koneksi untuk respawn fallback:', err?.message || err)
-    }
+    forceDisconnectWithFallback(
+      'Respawn handshake timeout',
+      'respawn-timeout',
+      'respawn fallback'
+    )
   }, survival.respawnTimeoutMs)
 }
 
@@ -2693,7 +2725,9 @@ async function connectBot () {
     connectTimeout: server.connectTimeout,
     pingTimeout: server.pingTimeout,
     followPort: server.followPort,
-    autoInitPlayer: true
+    // Handled explicitly by sendClientReadyHandshake so we never emit a duplicate
+    // set_local_player_as_initialized packet.
+    autoInitPlayer: false
   }
 
   // Jangan isi transport jika 'auto': bedrock-protocol 3.60.1 akan melakukan
@@ -2755,7 +2789,7 @@ async function connectBot () {
   })
 
   thisClient.on('start_game', packet => {
-    if (client !== thisClient) return
+    if (client !== thisClient || !packet || typeof packet !== 'object') return
     runtimeId = packet.runtime_entity_id
     thisClient.clientRuntimeId = runtimeId
 
@@ -2773,15 +2807,17 @@ async function connectBot () {
       }
     }
 
-    if (packet.player_position) pos = { ...packet.player_position }
+    if (isFinitePosition(packet.player_position)) {
+      pos = { x: packet.player_position.x, y: packet.player_position.y, z: packet.player_position.z }
+    }
     if (packet.rotation) {
       // Bedrock vec2f memakai field { x, z }: x=pitch, z=yaw.
-      pitch = packet.rotation.x || 0
-      yaw = packet.rotation.z || 0
+      pitch = Number.isFinite(packet.rotation.x) ? packet.rotation.x : 0
+      yaw = Number.isFinite(packet.rotation.z) ? packet.rotation.z : 0
     }
 
     console.log(`🆔 Runtime ID: ${String(runtimeId)}`)
-    if (pos) console.log(`📍 Posisi awal: ${pos.x.toFixed(2)}, ${pos.y.toFixed(2)}, ${pos.z.toFixed(2)}`)
+    if (isFinitePosition(pos)) console.log(`📍 Posisi awal: ${pos.x.toFixed(2)}, ${pos.y.toFixed(2)}, ${pos.z.toFixed(2)}`)
     console.log('🕒 Movement tick correlation:', {
       startGameCurrentTick: startGameCurrentTick !== null && startGameCurrentTick !== undefined ? String(startGameCurrentTick) : null,
       nextPlayerAuthInputTick: String(tick + 1n),
@@ -2931,17 +2967,20 @@ async function connectBot () {
   })
 
   thisClient.on('move_player', packet => {
-    if (client !== thisClient) return
+    if (client !== thisClient || !packet || typeof packet !== 'object') return
     const id = packet.runtime_id ?? packet.runtime_entity_id
     const idIsSelf = runtimeId === null || id === undefined || String(id) === String(runtimeId)
     const idIsRespawnSentinel = lifecycle.dead && String(id) === '0'
 
     if (!idIsSelf && !idIsRespawnSentinel) {
-      updateEntityPosition(id, packet.position)
+      if (isFinitePosition(packet.position)) {
+        updateEntityPosition(id, packet.position)
+      }
       return
     }
 
-    if (lifecycle.dead && canFinalizeRespawn() && packet.position) {
+    const hasValidPosition = isFinitePosition(packet.position)
+    if (lifecycle.dead && canFinalizeRespawn() && hasValidPosition) {
       console.log('♻️ MovePlayer setelah final respawn:', {
         runtimeId: id !== undefined ? String(id) : null,
         mode: packet.mode,
@@ -2950,18 +2989,22 @@ async function connectBot () {
     }
 
     if (typeof packet.on_ground === 'boolean') onGround = packet.on_ground
-    if (packet.position) {
+    if (hasValidPosition) {
       pos = snapGroundedEyePosition(packet.position, onGround)
-      movementReady = true
+      if (!lifecycle.dead || canFinalizeRespawn()) {
+        movementReady = true
+      }
       recordAuthoritativeState(pos, packet.delta || null)
       notePostRespawnFeedback(pos, `MovePlayer/${packet.mode || 'normal'}`)
       notePostRespawnRearmFeedback(pos, packet.delta || null, `MovePlayer/${packet.mode || 'normal'}`, packet.on_ground)
     }
-    if (typeof packet.yaw === 'number') yaw = packet.yaw
-    if (typeof packet.pitch === 'number') pitch = packet.pitch
+    if (Number.isFinite(packet.yaw)) yaw = packet.yaw
+    if (Number.isFinite(packet.pitch)) pitch = packet.pitch
 
-    if (canFinalizeRespawn() && packet.position) {
+    let finalizedThisPacket = false
+    if (canFinalizeRespawn() && hasValidPosition) {
       finishRespawn('MovePlayer authoritative', pos)
+      finalizedThisPacket = true
     }
 
     // reset/teleport adalah authoritative correction besar. Local velocity lama
@@ -2970,8 +3013,10 @@ async function connectBot () {
       ai.verticalVelocity = 0
       ai.horizontalVelocityX = 0
       ai.horizontalVelocityZ = 0
-      handledTeleportPending = true
-      handledTeleportReason = `MovePlayer/${packet.mode}`
+      if (!finalizedThisPacket && !lifecycle.dead) {
+        handledTeleportPending = true
+        handledTeleportReason = `MovePlayer/${packet.mode}`
+      }
     }
   })
 
@@ -2994,18 +3039,22 @@ async function connectBot () {
   })
 
   thisClient.on('level_chunk', packet => {
-    if (client !== thisClient) return
+    if (client !== thisClient || !packet || typeof packet !== 'object') return
     const ok = world.loadLevelChunk(packet)
-    if (debug.logChunks && ok) console.log(`🧱 Chunk ${packet.x},${packet.z} loaded`)
+    if (debug.logChunks && ok) console.log(`🧱 Chunk ${packet?.x},${packet?.z} loaded`)
   })
 
   thisClient.on('subchunk', async packet => {
     if (client !== thisClient) return
-    await world.loadSubChunk(packet)
+    try {
+      await world.loadSubChunk(packet)
+    } catch (err) {
+      console.error('❌ Gagal memproses packet subchunk:', err?.message || err)
+    }
   })
 
   thisClient.on('correct_player_move_prediction', packet => {
-    if (client !== thisClient) return
+    if (client !== thisClient || !packet || typeof packet !== 'object') return
     if (packet.prediction_type && packet.prediction_type !== 'player') return
     movementCorrections++
     diagnostics.corrections++
@@ -3013,11 +3062,17 @@ async function connectBot () {
     const correctionTick = packet.tick !== undefined ? String(packet.tick) : null
     const predictedAtTick = correctionTick ? predictionHistory.get(correctionTick) : null
     const comparisonPosition = predictedAtTick?.position || pos
-    const correctionError = packet.position && comparisonPosition ? distance3D(comparisonPosition, packet.position) : 0
+    const hasValidPosition = isFinitePosition(packet.position)
+    const rawCorrectionError = hasValidPosition && isFinitePosition(comparisonPosition)
+      ? distance3D(comparisonPosition, packet.position)
+      : 0
+    const correctionError = Number.isFinite(rawCorrectionError) ? rawCorrectionError : 0
     diagnostics.lastCorrectionError = correctionError
     diagnostics.correctionErrorSum += correctionError
     diagnostics.correctionErrorMax = Math.max(diagnostics.correctionErrorMax, correctionError)
-    observeServerMovementRejection(packet.position, correctionError)
+    if (hasValidPosition) {
+      observeServerMovementRejection(packet.position, correctionError)
+    }
 
     if (correctionTick) predictionHistory.delete(correctionTick)
 
@@ -3043,9 +3098,11 @@ async function connectBot () {
     }
 
     if (typeof packet.on_ground === 'boolean') onGround = packet.on_ground
-    if (packet.position) {
+    if (hasValidPosition) {
       pos = snapGroundedEyePosition(packet.position, onGround)
-      movementReady = true
+      if (!lifecycle.dead || canFinalizeRespawn()) {
+        movementReady = true
+      }
       recordAuthoritativeState(pos, packet.delta || null)
       notePostRespawnFeedback(pos, 'CorrectPlayerMovePrediction')
       notePostRespawnRearmFeedback(pos, packet.delta || null, 'CorrectPlayerMovePrediction', packet.on_ground)
@@ -3103,7 +3160,8 @@ async function connectBot () {
   })
 
   thisClient.on('entity_event', packet => {
-    if (client !== thisClient) return
+    if (client !== thisClient || !packet || typeof packet !== 'object') return
+    if (packet.runtime_entity_id === undefined || packet.runtime_entity_id === null) return
     const isSelf = runtimeId !== null && String(packet.runtime_entity_id) === String(runtimeId)
     if (!isSelf) return
 
@@ -3146,18 +3204,34 @@ async function connectBot () {
     }
   })
 
+  let preSpawnErrorTimer = null
   thisClient.on('kick', reason => {
     if (client !== thisClient) return
     thisBlackBox?.recordKick(reason)
     console.error('👢 Bot di-kick:', reason)
+    setManagedTimeout(() => {
+      if (shuttingDown || client !== thisClient) return
+      console.warn('⏱️ Socket belum tertutup 5000ms setelah kick; paksa tutup & reconnect')
+      const disconnectReport = thisBlackBox?.report(disconnectStateSnapshot(thisClient), ['kick-close-timeout'])
+      if (disconnectReport) console.error(`🔎 Disconnect classification: ${disconnectReport.classification}`)
+      if (disconnectBlackBox === thisBlackBox) disconnectBlackBox = null
+      try {
+        thisClient.close?.()
+      } catch {}
+      if (client === thisClient) client = null
+      spawned = false
+      clearRuntimeTimers()
+      scheduleReconnect('kick fallback')
+    }, 5000)
   })
 
   thisClient.on('error', err => {
     if (client !== thisClient) return
     thisBlackBox?.recordError(err)
     console.error('❌ Connection error:', err?.stack || err)
-    if (!spawned && !reconnectTimer) {
-      setManagedTimeout(() => {
+    if (!spawned && !reconnectTimer && !preSpawnErrorTimer) {
+      preSpawnErrorTimer = setManagedTimeout(() => {
+        preSpawnErrorTimer = null
         if (client !== thisClient || spawned) return
         const disconnectReport = thisBlackBox?.report(disconnectStateSnapshot(thisClient), ['pre-spawn-error-timeout'])
         if (disconnectReport) console.error(`🔎 Disconnect classification: ${disconnectReport.classification}`)

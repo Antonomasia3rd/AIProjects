@@ -539,7 +539,8 @@ inline bool OpenPinnedProtectedPath(
     PrivilegedRootPolicy policy,
     const wchar_t* label,
     PrivilegedPathPin& result,
-    std::wstring& error)
+    std::wstring& error,
+    DWORD leafFileShareMode = FILE_SHARE_READ)
 {
     result.handles.clear();
     result.finalPath.clear();
@@ -591,10 +592,13 @@ inline bool OpenPinnedProtectedPath(
             (isDirectory
                 ? FILE_FLAG_BACKUP_SEMANTICS
                 : static_cast<DWORD>(0));
+        DWORD shareMode = isDirectory
+            ? (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            : leafFileShareMode;
         UniqueKernelHandle pin(CreateFileW(
             current.c_str(),
             access,
-            FILE_SHARE_READ,
+            shareMode,
             nullptr,
             OPEN_EXISTING,
             flags,
@@ -696,7 +700,8 @@ inline bool OpenPinnedProtectedFile(
     PrivilegedRootPolicy policy,
     const wchar_t* label,
     PrivilegedPathPin& result,
-    std::wstring& error)
+    std::wstring& error,
+    DWORD shareMode = FILE_SHARE_READ)
 {
     return privileged_path_detail::OpenPinnedProtectedPath(
         path,
@@ -704,7 +709,8 @@ inline bool OpenPinnedProtectedFile(
         policy,
         label,
         result,
-        error);
+        error,
+        shareMode);
 }
 
 inline bool OpenPinnedProtectedDirectory(

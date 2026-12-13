@@ -12,6 +12,14 @@ function finiteNumber (raw, fallback) {
   return Number.isFinite(parsed) ? parsed : fallback
 }
 
+function booleanEnv (raw, fallback) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback
+  const normalized = String(raw).trim().toLowerCase()
+  if (['1', 'true', 'yes', 'on'].includes(normalized)) return true
+  if (['0', 'false', 'no', 'off'].includes(normalized)) return false
+  return fallback
+}
+
 function normalizeInstanceId (value) {
   if (value === undefined || value === null) return null
   const normalized = String(value)
@@ -70,7 +78,7 @@ function resolveInstanceIdentity () {
 }
 
 const resolvedInstance = resolveInstanceIdentity()
-const baseUsername = String(process.env.MC_USERNAME || 'I/O').trim() || 'I/O'
+const baseUsername = String(process.env.MC_USERNAME || 'BedrockAFK').trim() || 'BedrockAFK'
 // Keep room for "-XXXXXXXX". Bedrock names accepted by offline servers can vary,
 // so stay conservatively under 32 characters.
 const usernameBaseMax = Math.max(1, 32 - 1 - resolvedInstance.id.length)
@@ -87,10 +95,10 @@ module.exports = {
   },
 
   server: {
-    host: process.env.MC_HOST || 'Nifirealm.aternos.me',
-    port: finiteNumber(process.env.MC_PORT, 24128),
+    host: process.env.MC_HOST || '127.0.0.1',
+    port: finiteNumber(process.env.MC_PORT, 19132),
     username,
-    offline: true,
+    offline: booleanEnv(process.env.MC_OFFLINE, true),
 
     // 'auto' = biarkan bedrock-protocol mencoba discovery RakNet + NetherNet.
     // Bisa dipaksa menjadi 'raknet' atau 'nethernet' lewat MC_TRANSPORT.

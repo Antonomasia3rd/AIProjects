@@ -8,6 +8,7 @@ import { db } from "./db.js";
 import { log } from "./logger.js";
 import { getAppVersion } from "./version.js";
 import { resolveNpmInvocation } from "./runtime/npmRuntime.js";
+import { validateVerboseArchiveListing } from "./runtime/archiveValidation.js";
 
 const MAX_PROCESS_OUTPUT = 2 * 1024 * 1024;
 
@@ -153,20 +154,7 @@ async function requireNpmSuccess(
   await requireSuccess(invocation.file, invocation.args, cwd, timeoutMs, env);
 }
 
-function validateArchiveEntry(entry: string): void {
-  const clean = entry.replace(/\\/g, "/").replace(/^\.\//, "");
-  if (!clean) return;
-  if (clean.startsWith("/") || /^[A-Za-z]:/.test(clean)) {
-    throw new Error(`Update archive contains an absolute or drive-relative path: ${entry}`);
-  }
-  const parts = clean.split("/").filter(Boolean);
-  if (parts.includes("..")) {
-    throw new Error(`Update archive contains path traversal: ${entry}`);
-  }
-  if (parts.some((part) => part.toLowerCase() === ".env")) {
-    throw new Error("Update archive must never contain .env; node-local secrets are preserved.");
-  }
-}
+export { validateArchiveEntry, validateVerboseArchiveListing } from "./runtime/archiveValidation.js";
 
 async function assertSafeExtractedTree(dir: string): Promise<void> {
   const entries = await fsp.readdir(dir);
@@ -428,10 +416,12 @@ async function main() {
   const restartEntry = exists(watchdogEntry) ? watchdogEntry : directEntry;
 
   const restartCmd = path.join(updateRoot, "restart-nifibot.cmd");
+  const escapeCmdPercent = (value) => value.replace(/%/g, "%%");
   const restartLines = [
     "@echo off",
-    'cd /d "' + root + '"',
-    '"' + nodeExe + '" "' + restartEntry + '"'
+    "setlocal DisableDelayedExpansion",
+    'cd /d "' + escapeCmdPercent(root) + '"',
+    '"' + escapeCmdPercent(nodeExe) + '" "' + escapeCmdPercent(restartEntry) + '"'
   ];
   fs.writeFileSync(restartCmd, restartLines.join("\r\n") + "\r\n", "ascii");
 
@@ -455,7 +445,7 @@ async function main() {
     {
       cwd: root,
       detached: true,
-      windowsHide: false,
+      windowsHide: true,
       env: restartEnv,
       stdio: ["ignore", restartFd, restartFd]
     }
@@ -545,16 +535,14 @@ export async function prepareSelfUpdate(
     }
 
     const buildEnv = sanitizedBuildEnv();
-    const listResult = await runProcess(archiveTool(), ["-tf", archivePath], root, 30_000, buildEnv);
+    const listResult = await runProcess(archiveTool(), ["-tvf", archivePath], root, 30_000, buildEnv);
     if (listResult.code !== 0) {
       throw new Error(`Unable to inspect update ZIP: ${listResult.stderr || listResult.stdout}`);
     }
     if (listResult.stdoutTruncated) {
       throw new Error("Update ZIP listing exceeded the maximum output limit and cannot be safely validated.");
     }
-    for (const entry of listResult.stdout.split(/\r?\n/)) {
-      validateArchiveEntry(entry.trim());
-    }
+    validateVerboseArchiveListing(listResult.stdout);
 
     await fsp.mkdir(overlayDir, { recursive: true });
     await fsp.mkdir(stageDir, { recursive: true });
@@ -589,9 +577,21 @@ export async function prepareSelfUpdate(
 
     await requireNpmSuccess(["run", "build"], stageDir, 5 * 60_000, buildEnv);
     // Migrations are expected to remain backwards-compatible/additive so an old
-    // leader can keep serving during a rolling update.
-    await requireNpmSuccess(["run", "db:migrate"], stageDir, 3 * 60_000);
-    await requireNpmSuccess(["run", "commands:deploy"], stageDir, 3 * 60_000);
+    // leader can keep serving during a rolling update. Run the compiled scripts
+    // directly with Node instead of npm so package.json lifecycle scripts never
+    // execute with DISCORD_TOKEN or DATABASE_URL in the environment.
+    await requireSuccess(
+      process.execPath,
+      [path.join(stageDir, "dist", "scripts", "migrate.js")],
+      stageDir,
+      3 * 60_000
+    );
+    await requireSuccess(
+      process.execPath,
+      [path.join(stageDir, "dist", "scripts", "deployCommands.js")],
+      stageDir,
+      3 * 60_000
+    );
 
     version = getAppVersion(stageDir);
     ({ scriptPath, readyPath, applyLogPath } = await writeApplyScript(
@@ -622,7 +622,7 @@ export async function prepareSelfUpdate(
 
       const child = spawn(process.execPath, applyArgs, {
         detached: true,
-        windowsHide: false,
+        windowsHide: true,
         stdio: "ignore"
       });
       child.unref();

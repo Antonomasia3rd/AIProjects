@@ -81,6 +81,7 @@ versions.
 
 #include <windows.h>
 #include <atomic>
+#include <string>
 #include <wchar.h>
 
 using CreateWindowInBand_t = HWND(WINAPI*)(DWORD dwExStyle,
@@ -173,16 +174,29 @@ static void LoadSettings() {
            preferredBand < 0 ? L"pass through" : L"override enabled");
 }
 
-// Returns the file-name part of this process's image path, or null when the
+// Returns the file-name part of this process's image path, or empty when the
 // path cannot be read in full. An unknown name is never treated as a target.
-static PCWSTR CurrentProcessFileName(wchar_t* buffer, DWORD bufferChars) {
-    const DWORD length = GetModuleFileNameW(nullptr, buffer, bufferChars);
-    if (!length || length >= bufferChars) {
-        return nullptr;
+static std::wstring CurrentProcessFileName() {
+    std::wstring path(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD length =
+            GetModuleFileNameW(nullptr, path.data(),
+                               static_cast<DWORD>(path.size()));
+        if (!length) {
+            return {};
+        }
+        if (length < path.size()) {
+            path.resize(length);
+            break;
+        }
+        if (path.size() >= 32768) {
+            return {};
+        }
+        path.resize(path.size() * 2);
     }
 
-    PCWSTR name = wcsrchr(buffer, L'\\');
-    return name ? name + 1 : buffer;
+    const size_t slash = path.find_last_of(L"\\/");
+    return slash != std::wstring::npos ? path.substr(slash + 1) : path;
 }
 
 // The target list is the only thing that lets this mod act. It is exact on
@@ -373,9 +387,9 @@ HWND WINAPI CreateWindowInBandEx_Hook(DWORD dwExStyle,
 }
 
 BOOL Wh_ModInit() {
-    wchar_t processPath[MAX_PATH];
+    const std::wstring processNameStorage = CurrentProcessFileName();
     PCWSTR processName =
-        CurrentProcessFileName(processPath, ARRAYSIZE(processPath));
+        processNameStorage.empty() ? nullptr : processNameStorage.c_str();
 
     // Stay loaded but inert outside the target list. Returning TRUE without
     // hooks lets a later settings change reload the mod here and re-evaluate.

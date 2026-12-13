@@ -87,6 +87,7 @@ class ActualTransport final : public Transport {
     std::unique_ptr<DiscordIpcClient> ipc_;
     std::unique_ptr<DiscordGatewayClient> gateway_;
     GatewayLoginPacer* pacer_ = nullptr; // Owned by the service worker and outlives this transport.
+    bool autoGatewayPrepared_ = false;
     static std::wstring ClientId() {
         const auto client = Trim(IniReadS(L"general", L"client_id", L""));
         if (client.empty()) throw std::runtime_error("Missing [general] client_id.");
@@ -124,15 +125,33 @@ class ActualTransport final : public Transport {
     }
 public:
     explicit ActualTransport(GatewayLoginPacer* pacer = nullptr) : pacer_(pacer) {}
-    // Gateway mode logs in here rather than in Send: READY can take longer
-    // than the update deadline. The Gateway's own connect, HELLO and READY
-    // timeouts bound the login, and Stop or Reload aborts it. IPC and the
-    // auto-mode fallback still connect inside Send.
+    // Gateway mode and auto-mode Gateway fallback log in here rather than in
+    // Send: READY can take longer than the update deadline. The Gateway's
+    // own connect, HELLO and READY timeouts bound the login, and Stop or
+    // Reload aborts it.
     void Prepare(const std::string& activity, const std::wstring& status, const Cancel& abort) override {
-        if (NormalizeTransportMode(IniReadS(L"general", L"transport_mode", L"ipc")) != L"gateway") return;
-        if (gateway_ && gateway_->IsConnected()) return;
+        autoGatewayPrepared_ = false;
+        const auto mode = NormalizeTransportMode(IniReadS(L"general", L"transport_mode", L"ipc"));
+        if (mode == L"gateway") {
+            if (gateway_ && gateway_->IsConnected()) return;
+            auto operation = cancellation_.Begin(abort);
+            ConnectGateway(ClientId(), activity, status);
+            return;
+        }
+        if (mode != L"auto") return;
+        if (ipc_ && ipc_->IsConnected()) return;
         auto operation = cancellation_.Begin(abort);
-        ConnectGateway(ClientId(), activity, status);
+        const auto client = ClientId();
+        try {
+            if (!ipc_) ipc_.reset(new DiscordIpcClient(client, false, LoadIpcOptions(), cancellation_.Callback()));
+            ipc_->Connect();
+            gateway_.reset();
+            return;
+        } catch (...) {
+            if (abort()) throw;
+        }
+        if (!(gateway_ && gateway_->IsConnected())) ConnectGateway(client, activity, status);
+        autoGatewayPrepared_ = true;
     }
     void Send(const std::string& activity, const std::wstring& status, const Cancel& cancel) override {
         auto operation = cancellation_.Begin(cancel);
@@ -153,6 +172,9 @@ public:
         const auto mode = NormalizeTransportMode(IniReadS(L"general", L"transport_mode", L"ipc"));
         if (mode == L"gateway") gateway();
         else if (mode == L"auto") {
+            const bool usePreparedGateway = autoGatewayPrepared_ && gateway_ && gateway_->IsConnected();
+            autoGatewayPrepared_ = false;
+            if (usePreparedGateway) { gateway(); return; }
             try { ipc(); }
             catch (...) { if (cancel()) throw; gateway(); }
         } else ipc();

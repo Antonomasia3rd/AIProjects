@@ -2147,35 +2147,29 @@ static void QueueGeneratedAssetPrecache(const std::wstring& wallpaper)
     if (!GeneratedAssetPrecacheEnabled() || wallpaper.empty() || g_shutdownState.IsRequested())
         return;
 
-    bool startWorker = false;
     {
         std::lock_guard<std::mutex> lk(g_generatedAssetPrecacheMutex);
         if (g_generatedAssetPrecacheStop)
             return;
 
-        g_generatedAssetPrecacheWallpaper = wallpaper;
-        g_generatedAssetPrecacheQueued = true;
         if (!g_generatedAssetPrecacheWorkerStarted)
         {
-            g_generatedAssetPrecacheWorkerStarted = true;
-            startWorker = true;
+            try
+            {
+                g_generatedAssetPrecacheThread = std::thread(GeneratedAssetPrecacheThread);
+                g_generatedAssetPrecacheWorkerStarted = true;
+            }
+            catch (...)
+            {
+                g_generatedAssetPrecacheWorkerStarted = false;
+                g_generatedAssetPrecacheQueued = false;
+                g_generatedAssetPrecacheWallpaper.clear();
+                return;
+            }
         }
-    }
 
-    if (startWorker)
-    {
-        try
-        {
-            g_generatedAssetPrecacheThread = std::thread(GeneratedAssetPrecacheThread);
-        }
-        catch (...)
-        {
-            std::lock_guard<std::mutex> lk(g_generatedAssetPrecacheMutex);
-            g_generatedAssetPrecacheWorkerStarted = false;
-            g_generatedAssetPrecacheQueued = false;
-            g_generatedAssetPrecacheWallpaper.clear();
-            return;
-        }
+        g_generatedAssetPrecacheWallpaper = wallpaper;
+        g_generatedAssetPrecacheQueued = true;
     }
 
     g_generatedAssetPrecacheCv.notify_one();
@@ -2183,14 +2177,16 @@ static void QueueGeneratedAssetPrecache(const std::wstring& wallpaper)
 
 static void JoinGeneratedAssetPrecache()
 {
+    std::thread worker;
     {
         std::lock_guard<std::mutex> lk(g_generatedAssetPrecacheMutex);
         g_generatedAssetPrecacheStop = true;
+        worker = std::move(g_generatedAssetPrecacheThread);
     }
     g_generatedAssetPrecacheCv.notify_one();
 
-    if (g_generatedAssetPrecacheThread.joinable())
-        g_generatedAssetPrecacheThread.join();
+    if (worker.joinable())
+        worker.join();
 }
 
 static bool OfferDowngradeReinstallIfHigherVersionInstalled(const std::wstring& manifestPath, std::wstring& failureMessage)
@@ -2972,7 +2968,10 @@ void TrayRemove();
 
 static void WakePollThread()
 {
-    g_pollWakeGeneration.fetch_add(1, std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lock(g_pollWakeMutex);
+        g_pollWakeGeneration.fetch_add(1, std::memory_order_relaxed);
+    }
     g_pollWakeCv.notify_all();
 }
 
@@ -3282,7 +3281,6 @@ static unsigned long long QueueGenerate(std::wstring wallpaper, std::wstring rea
     }
     if (submission.empty()) for (const auto& snapshot : snapshots) if (snapshot.galleryFrame) submission.push_back(snapshot);
 
-    bool startWorker = false;
     unsigned long long requestId = g_generationNextRequestId.fetch_add(1, std::memory_order_relaxed);
     if (requestId == 0)
         requestId = g_generationNextRequestId.fetch_add(1, std::memory_order_relaxed);
@@ -3291,6 +3289,8 @@ static unsigned long long QueueGenerate(std::wstring wallpaper, std::wstring rea
 
     unsigned long long droppedRequestId = 0;
     std::vector<aip::content::Snapshot> droppedSnapshots;
+    bool threadStartFailed = false;
+    std::wstring threadStartError;
 #ifdef DESKTOPSTUB_INERT_HARDWARE
     if(g_testGenerationBeforeQueueLock)g_testGenerationBeforeQueueLock();
 #endif
@@ -3302,67 +3302,49 @@ static unsigned long long QueueGenerate(std::wstring wallpaper, std::wstring rea
         if (g_generationWorkerStop || g_shutdownState.IsRequested())
             return 0;
 
-        if (g_generationQueued && g_generationQueuedId != 0) {
-            droppedRequestId = g_generationQueuedId;
-            droppedSnapshots = std::move(g_generationQueuedSnapshots);
-        }
-        g_generationQueuedWallpaper = std::move(wallpaper);
-        g_generationQueuedReason = std::move(reason);
-        g_generationQueuedSnapshots = std::move(snapshots);
-        g_generationQueuedId = requestId;
-        g_generationQueued = true;
-
         if (!g_generationWorkerStarted)
         {
-            g_generationWorkerStarted = true;
-            startWorker = true;
+            try
+            {
+                g_generationWorker = std::thread(GenerationWorkerThread);
+                g_generationWorkerStarted = true;
+            }
+            catch (const std::exception& ex)
+            {
+                g_generationWorkerStarted = false;
+                threadStartFailed = true;
+                threadStartError = ExceptionTextToWide(ex);
+            }
+            catch (...)
+            {
+                g_generationWorkerStarted = false;
+                threadStartFailed = true;
+                threadStartError = UnknownExceptionText();
+            }
+        }
+
+        if (!threadStartFailed)
+        {
+            if (g_generationQueued && g_generationQueuedId != 0) {
+                droppedRequestId = g_generationQueuedId;
+                droppedSnapshots = std::move(g_generationQueuedSnapshots);
+            }
+            g_generationQueuedWallpaper = std::move(wallpaper);
+            g_generationQueuedReason = std::move(reason);
+            g_generationQueuedSnapshots = std::move(snapshots);
+            g_generationQueuedId = requestId;
+            g_generationQueued = true;
         }
     }
 
-    if (startWorker)
+    if (threadStartFailed)
     {
-        try
-        {
-            g_generationWorker = std::thread(GenerationWorkerThread);
-        }
-        catch (const std::exception& ex)
-        {
-            std::wstring message = ExceptionTextToWide(ex);
-            {
-                std::lock_guard<std::mutex> lk(g_generationQueueMutex);
-                g_generationWorkerStarted = false;
-                g_generationQueued = false;
-                g_generationQueuedId = 0;
-                g_generationQueuedWallpaper.clear();
-                g_generationQueuedReason.clear();
-                g_generationQueuedSnapshots.clear();
-            }
-            RecordGenerationCompletion(requestId, false);
-            Log(g_ui.generationThreadStartFailed.c_str(), message.c_str());
-            if (g_notifyOnFailure)
-                NotifyTrayBalloon(g_ui.notificationTitle, g_ui.notificationGenerationFailed, NIIF_ERROR);
-            MaybeCompleteRequestedShutdown();
-            return 0;
-        }
-        catch (...)
-        {
-            std::wstring message = UnknownExceptionText();
-            {
-                std::lock_guard<std::mutex> lk(g_generationQueueMutex);
-                g_generationWorkerStarted = false;
-                g_generationQueued = false;
-                g_generationQueuedId = 0;
-                g_generationQueuedWallpaper.clear();
-                g_generationQueuedReason.clear();
-                g_generationQueuedSnapshots.clear();
-            }
-            RecordGenerationCompletion(requestId, false);
-            Log(g_ui.generationThreadStartFailed.c_str(), message.c_str());
-            if (g_notifyOnFailure)
-                NotifyTrayBalloon(g_ui.notificationTitle, g_ui.notificationGenerationFailed, NIIF_ERROR);
-            MaybeCompleteRequestedShutdown();
-            return 0;
-        }
+        RecordGenerationCompletion(requestId, false);
+        Log(g_ui.generationThreadStartFailed.c_str(), threadStartError.c_str());
+        if (g_notifyOnFailure)
+            NotifyTrayBalloon(g_ui.notificationTitle, g_ui.notificationGenerationFailed, NIIF_ERROR);
+        MaybeCompleteRequestedShutdown();
+        return 0;
     }
 
     if (droppedRequestId != 0)
@@ -3404,15 +3386,17 @@ static bool QueueLiveTileModeReregistration()
 
 static void JoinQueuedGenerations()
 {
+    std::thread worker;
     {
         std::lock_guard<std::mutex> lk(g_generationQueueMutex);
         g_generationWorkerStop = true;
+        worker = std::move(g_generationWorker);
     }
 
     g_generationQueueCv.notify_one();
 
-    if (g_generationWorker.joinable())
-        g_generationWorker.join();
+    if (worker.joinable())
+        worker.join();
 }
 
 // -----------------------------------------------------------------------------

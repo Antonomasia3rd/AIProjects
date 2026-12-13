@@ -65,12 +65,15 @@ static class DNSAutoUpdate
     static string statusText = "Starting";
     static bool paused;
     static NotifyIcon tray;
+    static Control uiDispatcher;
     static System.Windows.Forms.Timer uiTimer;
     static MenuItem statusItem;
     static MenuItem pauseItem;
     static readonly Dictionary<string, MenuItem> settingMenuItems =
         new Dictionary<string, MenuItem>(StringComparer.OrdinalIgnoreCase);
     static bool appliedDropdown;
+    static bool cachedStartupInstalled;
+    static bool startupStateCached;
 
     sealed class Options
     {
@@ -229,6 +232,9 @@ static class DNSAutoUpdate
         PublishSettings(initialSettings);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+        uiDispatcher = new Control();
+        if (uiDispatcher.Handle == IntPtr.Zero)
+            throw new InvalidOperationException("Could not create the UI dispatcher.");
         ApplyUiSettings(initialSettings);
 
         workerThread = new Thread(new ThreadStart(delegate { ResidentWorker(initialSettings); }));
@@ -240,10 +246,20 @@ static class DNSAutoUpdate
         uiTimer.Interval = 250;
         uiTimer.Tick += delegate { OnUiTimer(); };
         uiTimer.Start();
-        Application.Run();
-
-        RequestExit();
-        DrainWorker();
+        try
+        {
+            Application.Run();
+        }
+        finally
+        {
+            RequestExit();
+            DrainWorker();
+            if (uiDispatcher != null)
+            {
+                uiDispatcher.Dispose();
+                uiDispatcher = null;
+            }
+        }
         if (workerFailure != null)
             throw new InvalidOperationException("The DNS update worker failed.", workerFailure);
         return 0;
@@ -948,10 +964,38 @@ static class DNSAutoUpdate
         return version == null ? "1.0.0.0" : version.ToString();
     }
 
+    static bool IsKnownOptionToken(string argument)
+    {
+        if (String.IsNullOrEmpty(argument))
+            return false;
+        if (IsHelpOption(argument) || IsVersionOption(argument))
+            return true;
+        if (argument.Length < 2 || argument[0] != '-')
+            return false;
+        int prefix = argument.StartsWith("--", StringComparison.Ordinal) ? 2 : 1;
+        string token = argument.Substring(prefix);
+        int equals = token.IndexOf('=');
+        string name = equals >= 0 ? token.Substring(0, equals) : token;
+        if (name.Equals("ini", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("show-config", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("print-config", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("once", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("configure-only", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("reload", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("exit", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("run-now", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("set", StringComparison.OrdinalIgnoreCase))
+            return true;
+        string key;
+        string flagValue;
+        if (TryMapFlag(name, out key, out flagValue))
+            return true;
+        return DirectOptionSetting(name) != null;
+    }
+
     static string RequireNextValue(string[] args, ref int index, string option)
     {
-        if (index + 1 >= args.Length ||
-            (args[index + 1] != null && args[index + 1].StartsWith("-", StringComparison.Ordinal)))
+        if (index + 1 >= args.Length || IsKnownOptionToken(args[index + 1]))
             throw new ArgumentException("Missing value for " + option + ".");
         return args[++index];
     }
@@ -990,7 +1034,7 @@ static class DNSAutoUpdate
         reloadEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ReloadEventName());
         exitEvent = new EventWaitHandle(false, EventResetMode.ManualReset, ExitEventName());
         runNowEvent = new EventWaitHandle(false, EventResetMode.AutoReset, RunNowEventName());
-        profileMutex = new Mutex(false, ProfileMutexName());
+        profileMutex = ManagedNamedObjects.CreateMutex(false, ProfileMutexName());
     }
 
     static bool AcquireProfileMutex()
@@ -1243,8 +1287,12 @@ static class DNSAutoUpdate
         if (ownedMutex != null && String.Equals(ownedZone, zone, StringComparison.OrdinalIgnoreCase))
             return true;
         ReleaseZoneOwnership(ref ownedMutex, ref ownedZone);
-        var candidate = new Mutex(false,
-            @"Global\AIProjects.DNSAutoUpdate.Zone." + StableTextHash(zone));
+        bool zoneCreated;
+        var candidate = ManagedNamedObjects.CreateMutex(
+            false,
+            @"Global\AIProjects.DNSAutoUpdate.Zone." + StableTextHash(zone),
+            true,
+            out zoneCreated);
         bool owns = false;
         try
         {
@@ -1291,7 +1339,8 @@ static class DNSAutoUpdate
     {
         string mutexName = @"Global\AIProjects.DNSAutoUpdate.Zone." +
             StableTextHash(options.ZoneName);
-        using (var zoneMutex = new Mutex(false, mutexName))
+        bool zoneCreated;
+        using (var zoneMutex = ManagedNamedObjects.CreateMutex(false, mutexName, true, out zoneCreated))
         {
             bool owns = false;
             Stopwatch wait = Stopwatch.StartNew();
@@ -1497,6 +1546,15 @@ static class DNSAutoUpdate
                 Application.ExitThread();
             }));
 
+            menu.Popup += delegate
+            {
+                RefreshStartupStateCache();
+                int ignored;
+                Options current = GetPublishedSettings(out ignored);
+                if (current != null)
+                    RefreshTray(current);
+            };
+            RefreshStartupStateCache();
             tray = ManagedTrayBaseline.CreateNotifyIcon(
                 SystemIcons.Application,
                 BuildTooltip(settings),
@@ -1568,11 +1626,19 @@ static class DNSAutoUpdate
         MenuItem startupItem;
         if (settingMenuItems.TryGetValue(StartupKey, out startupItem))
         {
-            string error;
-            startupItem.Checked = ManagedStartupShortcut.IsInstalled(startupShortcut, out error);
-            if (!String.IsNullOrEmpty(error))
-                Diagnostic("Could not refresh Startup menu state: " + error);
+            if (!startupStateCached)
+                RefreshStartupStateCache();
+            startupItem.Checked = cachedStartupInstalled;
         }
+    }
+
+    static void RefreshStartupStateCache()
+    {
+        string error;
+        cachedStartupInstalled = ManagedStartupShortcut.IsInstalled(startupShortcut, out error);
+        startupStateCached = true;
+        if (!String.IsNullOrEmpty(error))
+            Diagnostic("Could not refresh Startup menu state: " + error);
     }
 
     static string BuildTooltip(Options settings)
@@ -1634,6 +1700,8 @@ static class DNSAutoUpdate
             ShowTrayError("Could not save " + key + " to " + iniPath + ".");
             return false;
         }
+        if (key.Equals(StartupKey, StringComparison.OrdinalIgnoreCase))
+            RefreshStartupStateCache();
         if (key.Equals(ShowTrayKey, StringComparison.OrdinalIgnoreCase) &&
             String.Equals(value, "false", StringComparison.OrdinalIgnoreCase) && tray != null)
             tray.Visible = false;
@@ -1863,7 +1931,8 @@ static class DNSAutoUpdate
             if (!removalsAllowed)
             {
                 Log(o, "   Stale IP " + ip + " retained during the address-stability safety hold.");
-                succeeded = false;
+                if (!o.WhatIf)
+                    succeeded = false;
                 continue;
             }
             if (!o.WhatIf && !verifiedReplacementExists)
@@ -2026,13 +2095,23 @@ static class DNSAutoUpdate
             return Log(o, "AUDIT: approved " + action + " -> " + target);
         if (o.ResidentMode)
         {
-            return MessageBox.Show(
-                action + Environment.NewLine + target + Environment.NewLine +
-                    Environment.NewLine + "Apply this DNS change?",
-                executableBaseName,
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Warning,
-                MessageBoxDefaultButton.Button2) == DialogResult.Yes &&
+            Func<DialogResult> prompt = delegate
+            {
+                return MessageBox.Show(
+                    action + Environment.NewLine + target + Environment.NewLine +
+                        Environment.NewLine + "Apply this DNS change?",
+                    executableBaseName,
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button2);
+            };
+            DialogResult choice;
+            Control dispatcher = uiDispatcher;
+            if (dispatcher != null && !dispatcher.IsDisposed && dispatcher.InvokeRequired)
+                choice = (DialogResult)dispatcher.Invoke(prompt);
+            else
+                choice = prompt();
+            return choice == DialogResult.Yes &&
                 Log(o, "AUDIT: user approved " + action + " -> " + target);
         }
         Console.Write(action + " " + target + "? [y/N] ");
@@ -2092,18 +2171,31 @@ static class DNSAutoUpdate
         {
             var output = new StringBuilder();
             var error = new StringBuilder();
+            int disposed = 0;
             p.StartInfo = psi;
             p.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)
             {
                 if (e.Data == null)
-                    outputComplete.Set();
+                {
+                    if (Interlocked.CompareExchange(ref disposed, 0, 0) == 0)
+                    {
+                        try { outputComplete.Set(); }
+                        catch (ObjectDisposedException) { }
+                    }
+                }
                 else
                     output.AppendLine(e.Data);
             };
             p.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
             {
                 if (e.Data == null)
-                    errorComplete.Set();
+                {
+                    if (Interlocked.CompareExchange(ref disposed, 0, 0) == 0)
+                    {
+                        try { errorComplete.Set(); }
+                        catch (ObjectDisposedException) { }
+                    }
+                }
                 else
                     error.AppendLine(e.Data);
             };
@@ -2113,25 +2205,34 @@ static class DNSAutoUpdate
             p.BeginOutputReadLine();
             p.BeginErrorReadLine();
 
-            Stopwatch elapsed = Stopwatch.StartNew();
-            while (!p.WaitForExit(250))
+            try
             {
-                if (ExitRequested())
+                Stopwatch elapsed = Stopwatch.StartNew();
+                while (!p.WaitForExit(250))
                 {
-                    try { p.Kill(); } catch { }
-                    try { p.WaitForExit(5000); } catch { }
-                    throw new OperationCanceledException(file + " was cancelled during application exit.");
+                    if (ExitRequested())
+                    {
+                        try { p.Kill(); } catch { }
+                        try { p.WaitForExit(5000); } catch { }
+                        throw new OperationCanceledException(file + " was cancelled during application exit.");
+                    }
+                    if (elapsed.ElapsedMilliseconds >= timeoutMs)
+                    {
+                        try { p.Kill(); } catch { }
+                        try { p.WaitForExit(5000); } catch { }
+                        throw new TimeoutException(file + " timed out; the DNS mutation result is uncertain.");
+                    }
                 }
-                if (elapsed.ElapsedMilliseconds >= timeoutMs)
-                {
-                    try { p.Kill(); } catch { }
-                    try { p.WaitForExit(5000); } catch { }
-                    throw new TimeoutException(file + " timed out; the DNS mutation result is uncertain.");
-                }
+                if (!outputComplete.WaitOne(5000) || !errorComplete.WaitOne(5000))
+                    throw new TimeoutException(file + " output did not finish draining.");
+                return new ProcessResult { ExitCode = p.ExitCode, Output = output.ToString(), Error = error.ToString() };
             }
-            if (!outputComplete.WaitOne(5000) || !errorComplete.WaitOne(5000))
-                throw new TimeoutException(file + " output did not finish draining.");
-            return new ProcessResult { ExitCode = p.ExitCode, Output = output.ToString(), Error = error.ToString() };
+            finally
+            {
+                Interlocked.Exchange(ref disposed, 1);
+                try { p.CancelOutputRead(); } catch { }
+                try { p.CancelErrorRead(); } catch { }
+            }
         }
     }
 

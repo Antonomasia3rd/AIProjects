@@ -36,9 +36,11 @@ inline std::wstring PowerShellSingleQuotedString(const std::wstring& value)
     quoted.reserve(value.size() + 2);
     for (wchar_t ch : value)
     {
-        if (ch == L'\'')
+        if (ch == L'\'' || ch == static_cast<wchar_t>(0x2018) || ch == static_cast<wchar_t>(0x2019) ||
+            ch == static_cast<wchar_t>(0x201A) || ch == static_cast<wchar_t>(0x201B))
         {
-            quoted += L"''";
+            quoted.push_back(ch);
+            quoted.push_back(ch);
         }
         else
         {

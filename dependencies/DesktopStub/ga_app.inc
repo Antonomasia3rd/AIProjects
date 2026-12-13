@@ -599,7 +599,23 @@ static bool StartUnpackagedProcessViaSafeCmdFallback(
     DWORD* brokerExitCodeOut,
     DWORD* errorOut)
 {
-    if (exePath.find(L'%') != std::wstring::npos || arguments.find(L'%') != std::wstring::npos)
+    static const wchar_t kUnsafeExeChars[] = L"%&|<>^()!\r\n\"";
+    static const wchar_t kUnsafeArgChars[] = L"%&|<>^()!\r\n";
+    auto hasUnbalancedQuotes = [](const std::wstring& value) -> bool
+    {
+        size_t quotes = 0;
+        for (wchar_t ch : value)
+        {
+            if (ch == L'"')
+                ++quotes;
+        }
+        return (quotes % 2) != 0;
+    };
+
+    if (exePath.empty() ||
+        exePath.find_first_of(kUnsafeExeChars) != std::wstring::npos ||
+        arguments.find_first_of(kUnsafeArgChars) != std::wstring::npos ||
+        hasUnbalancedQuotes(arguments))
     {
         if (errorOut && *errorOut == ERROR_SUCCESS)
             *errorOut = ERROR_INVALID_PARAMETER;
@@ -1347,16 +1363,23 @@ struct LiveTileOopInspectable final : ::IInspectable
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** object) override
     {
-        if (!object)
-            return E_POINTER;
-        *object = nullptr;
-        if (riid == __uuidof(IUnknown) || riid == __uuidof(::IInspectable))
+        try
         {
-            *object = static_cast<::IInspectable*>(this);
-            AddRef();
-            return S_OK;
+            if (!object)
+                return E_POINTER;
+            *object = nullptr;
+            if (riid == __uuidof(IUnknown) || riid == __uuidof(::IInspectable))
+            {
+                *object = static_cast<::IInspectable*>(this);
+                AddRef();
+                return S_OK;
+            }
+            return E_NOINTERFACE;
         }
-        return E_NOINTERFACE;
+        catch (...)
+        {
+            return E_FAIL;
+        }
     }
 
     ULONG STDMETHODCALLTYPE AddRef() override
@@ -1374,30 +1397,49 @@ struct LiveTileOopInspectable final : ::IInspectable
 
     HRESULT STDMETHODCALLTYPE GetIids(ULONG* iidCount, IID** iids) override
     {
-        if (!iidCount || !iids)
-            return E_POINTER;
-        *iidCount = 1;
-        *iids = static_cast<IID*>(CoTaskMemAlloc(sizeof(IID)));
-        if (!*iids)
-            return E_OUTOFMEMORY;
-        (*iids)[0] = __uuidof(::IInspectable);
-        return S_OK;
+        try
+        {
+            if (!iidCount || !iids)
+                return E_POINTER;
+            *iidCount = 0;
+            *iids = nullptr;
+            return S_OK;
+        }
+        catch (...)
+        {
+            return E_FAIL;
+        }
     }
 
     HRESULT STDMETHODCALLTYPE GetRuntimeClassName(HSTRING* className) override
     {
-        if (!className)
-            return E_POINTER;
-        std::wstring id = ManifestLiveTileOopRuntimeClassId();
-        return WindowsCreateString(id.c_str(), static_cast<UINT32>(id.size()), className);
+        try
+        {
+            if (!className)
+                return E_POINTER;
+            *className = nullptr;
+            std::wstring id = ManifestLiveTileOopRuntimeClassId();
+            return WindowsCreateString(id.c_str(), static_cast<UINT32>(id.size()), className);
+        }
+        catch (...)
+        {
+            return E_FAIL;
+        }
     }
 
     HRESULT STDMETHODCALLTYPE GetTrustLevel(TrustLevel* trustLevel) override
     {
-        if (!trustLevel)
-            return E_POINTER;
-        *trustLevel = BaseTrust;
-        return S_OK;
+        try
+        {
+            if (!trustLevel)
+                return E_POINTER;
+            *trustLevel = BaseTrust;
+            return S_OK;
+        }
+        catch (...)
+        {
+            return E_FAIL;
+        }
     }
 };
 
@@ -1424,16 +1466,23 @@ struct LiveTileOopActivationFactory final : IActivationFactory
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** object) override
     {
-        if (!object)
-            return E_POINTER;
-        *object = nullptr;
-        if (riid == __uuidof(IUnknown) || riid == __uuidof(::IInspectable) || riid == __uuidof(IActivationFactory))
+        try
         {
-            *object = static_cast<IActivationFactory*>(this);
-            AddRef();
-            return S_OK;
+            if (!object)
+                return E_POINTER;
+            *object = nullptr;
+            if (riid == __uuidof(IUnknown) || riid == __uuidof(::IInspectable) || riid == __uuidof(IActivationFactory))
+            {
+                *object = static_cast<IActivationFactory*>(this);
+                AddRef();
+                return S_OK;
+            }
+            return E_NOINTERFACE;
         }
-        return E_NOINTERFACE;
+        catch (...)
+        {
+            return E_FAIL;
+        }
     }
 
     ULONG STDMETHODCALLTYPE AddRef() override
@@ -1451,80 +1500,121 @@ struct LiveTileOopActivationFactory final : IActivationFactory
 
     HRESULT STDMETHODCALLTYPE GetIids(ULONG* iidCount, IID** iids) override
     {
-        if (!iidCount || !iids)
-            return E_POINTER;
-        *iidCount = 1;
-        *iids = static_cast<IID*>(CoTaskMemAlloc(sizeof(IID)));
-        if (!*iids)
-            return E_OUTOFMEMORY;
-        (*iids)[0] = __uuidof(IActivationFactory);
-        return S_OK;
+        try
+        {
+            if (!iidCount || !iids)
+                return E_POINTER;
+            *iidCount = 0;
+            *iids = nullptr;
+            IID* allocated = static_cast<IID*>(CoTaskMemAlloc(sizeof(IID)));
+            if (!allocated)
+                return E_OUTOFMEMORY;
+            allocated[0] = __uuidof(IActivationFactory);
+            *iids = allocated;
+            *iidCount = 1;
+            return S_OK;
+        }
+        catch (...)
+        {
+            return E_FAIL;
+        }
     }
 
     HRESULT STDMETHODCALLTYPE GetRuntimeClassName(HSTRING* className) override
     {
-        if (!className)
-            return E_POINTER;
-        std::wstring id = ManifestLiveTileOopRuntimeClassId();
-        return WindowsCreateString(id.c_str(), static_cast<UINT32>(id.size()), className);
+        try
+        {
+            if (!className)
+                return E_POINTER;
+            *className = nullptr;
+            std::wstring id = ManifestLiveTileOopRuntimeClassId();
+            return WindowsCreateString(id.c_str(), static_cast<UINT32>(id.size()), className);
+        }
+        catch (...)
+        {
+            return E_FAIL;
+        }
     }
 
     HRESULT STDMETHODCALLTYPE GetTrustLevel(TrustLevel* trustLevel) override
     {
-        if (!trustLevel)
-            return E_POINTER;
-        *trustLevel = BaseTrust;
-        return S_OK;
+        try
+        {
+            if (!trustLevel)
+                return E_POINTER;
+            *trustLevel = BaseTrust;
+            return S_OK;
+        }
+        catch (...)
+        {
+            return E_FAIL;
+        }
     }
 
     HRESULT STDMETHODCALLTYPE ActivateInstance(::IInspectable** instance) override
     {
-        if (!instance)
-            return E_POINTER;
-        *instance = nullptr;
-
-        AppxActivationTrace(L"Live Tile OOP server ActivateInstance called");
-
-        LoadRuntimeSettingsFromIni(false);
-
-        std::wstring packageFullName;
-        if (CurrentProcessPackageFullName(packageFullName))
-            AppxActivationTrace(L"Live Tile OOP server package identity: " + packageFullName);
-        else
-            AppxActivationTrace(L"Live Tile OOP server has no package identity; TileUpdateManager may fail");
-
-        std::wstring failureMessage;
-        if (Appx_Update_LiveTileFromPendingXmlForActivationStub(failureMessage))
+        try
         {
-            DeleteFileW(PendingLiveTileXmlPath().c_str());
-            AppxActivationTrace(L"Live Tile update completed under package identity");
-            *instance = new (std::nothrow) LiveTileOopInspectable();
+            if (!instance)
+                return E_POINTER;
+            *instance = nullptr;
+
+            AppxActivationTrace(L"Live Tile OOP server ActivateInstance called");
+
+            LoadRuntimeSettingsFromIni(false);
+
+            std::wstring packageFullName;
+            if (CurrentProcessPackageFullName(packageFullName))
+                AppxActivationTrace(L"Live Tile OOP server package identity: " + packageFullName);
+            else
+                AppxActivationTrace(L"Live Tile OOP server has no package identity; TileUpdateManager may fail");
+
+            std::wstring failureMessage;
+            if (Appx_Update_LiveTileFromPendingXmlForActivationStub(failureMessage))
+            {
+                DeleteFileW(PendingLiveTileXmlPath().c_str());
+                AppxActivationTrace(L"Live Tile update completed under package identity");
+                *instance = new (std::nothrow) LiveTileOopInspectable();
+                if (g_liveTileOopServerDoneEvent)
+                    SetEvent(g_liveTileOopServerDoneEvent);
+                return *instance ? S_OK : E_OUTOFMEMORY;
+            }
+
+            AppxActivationTrace(L"Live Tile update failed under package identity: " + failureMessage);
             if (g_liveTileOopServerDoneEvent)
                 SetEvent(g_liveTileOopServerDoneEvent);
-            return *instance ? S_OK : E_OUTOFMEMORY;
+            return E_FAIL;
         }
-
-        AppxActivationTrace(L"Live Tile update failed under package identity: " + failureMessage);
-        if (g_liveTileOopServerDoneEvent)
-            SetEvent(g_liveTileOopServerDoneEvent);
-        return E_FAIL;
+        catch (...)
+        {
+            if (g_liveTileOopServerDoneEvent)
+                SetEvent(g_liveTileOopServerDoneEvent);
+            return E_FAIL;
+        }
     }
 };
 
 static HRESULT STDMETHODCALLTYPE LiveTileOopGetActivationFactory(HSTRING activatableClassId, IActivationFactory** factory)
 {
-    if (!factory)
-        return E_POINTER;
-    *factory = nullptr;
+    try
+    {
+        if (!factory)
+            return E_POINTER;
+        *factory = nullptr;
 
-    std::wstring requested = HStringToWideForTrace(activatableClassId);
-    AppxActivationTrace(L"Live Tile OOP server factory requested: " + requested);
+        std::wstring requested = HStringToWideForTrace(activatableClassId);
+        AppxActivationTrace(L"Live Tile OOP server factory requested: " + requested);
 
-    if (!IEquals(requested, ManifestLiveTileOopRuntimeClassId()))
-        return CLASS_E_CLASSNOTAVAILABLE;
+        if (!IEquals(requested, ManifestLiveTileOopRuntimeClassId()))
+            return CLASS_E_CLASSNOTAVAILABLE;
 
-    *factory = new (std::nothrow) LiveTileOopActivationFactory();
-    return *factory ? S_OK : E_OUTOFMEMORY;
+        *factory = new (std::nothrow) LiveTileOopActivationFactory();
+        return *factory ? S_OK : E_OUTOFMEMORY;
+    }
+    catch (...)
+    {
+        return E_FAIL;
+    }
 }
 
 static bool IsLiveTileOopServerActivation()
@@ -2567,10 +2657,20 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
             LogText(g_ui.startupGenerationSkippedNoWallpaper);
 
         ClearProfileManager();
+        if (g_hwnd)
+        {
+            KillTimer(g_hwnd, APPX_ACTIVATION_REQUEST_TIMER_ID);
+            KillTimer(g_hwnd, SHUTDOWN_NOTICE_TIMER_ID);
+        }
         StopContentProviders();
         JoinGeneratedAssetPrecache();
         TrayRemove();
         ShutdownGdiPlusForExit();
+        if (g_hwnd && IsWindow(g_hwnd))
+        {
+            DestroyWindow(g_hwnd);
+            g_hwnd = nullptr;
+        }
         ReleaseSingleInstanceMutex();
         return ok ? 0 : 1;
     }

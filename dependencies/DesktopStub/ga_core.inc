@@ -392,57 +392,88 @@ static bool StartsWithAt(const std::wstring& text, size_t pos, const wchar_t* ne
 
 static std::wstring DecodeXmlEntities(std::wstring value)
 {
-    struct Replacement { const wchar_t* from; const wchar_t* to; };
-    static const Replacement replacements[] = {
-        { L"&quot;", L"\"" },
-        { L"&apos;", L"'" },
-        { L"&lt;", L"<" },
-        { L"&gt;", L">" },
-        { L"&amp;", L"&" },
-    };
-
-    for (const auto& r : replacements)
-    {
-        size_t pos = 0;
-        while ((pos = value.find(r.from, pos)) != std::wstring::npos)
-        {
-            value.replace(pos, wcslen(r.from), r.to);
-            pos += wcslen(r.to);
-        }
-    }
-
     std::wstring out;
     out.reserve(value.size());
+
     for (size_t i = 0; i < value.size(); ++i)
     {
-        if (value[i] == L'&' && i + 2 < value.size() && value[i + 1] == L'#')
+        if (value[i] == L'&')
         {
-            size_t pos = i + 2;
-            int radix = 10;
-            if (pos < value.size() && (value[pos] == L'x' || value[pos] == L'X'))
+            if (StartsWithAt(value, i, L"&quot;"))
             {
-                radix = 16;
-                ++pos;
-            }
-
-            unsigned int code = 0;
-            bool any = false;
-            while (pos < value.size() && value[pos] != L';')
-            {
-                int digit = radix == 16 ? HexDigitValue(value[pos])
-                    : (value[pos] >= L'0' && value[pos] <= L'9' ? (int)(value[pos] - L'0') : -1);
-                if (digit < 0 || digit >= radix)
-                    break;
-                code = code * (unsigned int)radix + (unsigned int)digit;
-                any = true;
-                ++pos;
-            }
-
-            if (any && pos < value.size() && value[pos] == L';' && code <= 0xFFFF)
-            {
-                out.push_back((wchar_t)code);
-                i = pos;
+                out.push_back(L'"');
+                i += 5;
                 continue;
+            }
+            if (StartsWithAt(value, i, L"&apos;"))
+            {
+                out.push_back(L'\'');
+                i += 5;
+                continue;
+            }
+            if (StartsWithAt(value, i, L"&lt;"))
+            {
+                out.push_back(L'<');
+                i += 3;
+                continue;
+            }
+            if (StartsWithAt(value, i, L"&gt;"))
+            {
+                out.push_back(L'>');
+                i += 3;
+                continue;
+            }
+            if (StartsWithAt(value, i, L"&amp;"))
+            {
+                out.push_back(L'&');
+                i += 4;
+                continue;
+            }
+            if (i + 2 < value.size() && value[i + 1] == L'#')
+            {
+                size_t pos = i + 2;
+                unsigned int radix = 10;
+                if (pos < value.size() && (value[pos] == L'x' || value[pos] == L'X'))
+                {
+                    radix = 16;
+                    ++pos;
+                }
+
+                std::uint32_t code = 0;
+                bool any = false;
+                bool overflow = false;
+                while (pos < value.size() && value[pos] != L';')
+                {
+                    int digit = radix == 16 ? HexDigitValue(value[pos])
+                        : (value[pos] >= L'0' && value[pos] <= L'9' ? static_cast<int>(value[pos] - L'0') : -1);
+                    if (digit < 0 || static_cast<unsigned int>(digit) >= radix)
+                        break;
+                    if (code > (0x10FFFFu - static_cast<std::uint32_t>(digit)) / radix)
+                    {
+                        overflow = true;
+                        break;
+                    }
+                    code = code * radix + static_cast<std::uint32_t>(digit);
+                    any = true;
+                    ++pos;
+                }
+
+                if (!overflow && any && pos < value.size() && value[pos] == L';' &&
+                    code != 0 && code <= 0x10FFFFu && (code < 0xD800u || code > 0xDFFFu))
+                {
+                    if (code <= 0xFFFFu)
+                    {
+                        out.push_back(static_cast<wchar_t>(code));
+                    }
+                    else
+                    {
+                        std::uint32_t adjusted = code - 0x10000u;
+                        out.push_back(static_cast<wchar_t>(0xD800u + (adjusted >> 10)));
+                        out.push_back(static_cast<wchar_t>(0xDC00u + (adjusted & 0x3FFu)));
+                    }
+                    i = pos;
+                    continue;
+                }
             }
         }
 

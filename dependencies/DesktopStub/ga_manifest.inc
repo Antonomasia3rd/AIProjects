@@ -410,9 +410,14 @@ static bool IsManifestVersion(const std::wstring& version)
         if (end == pos)
             return false;
 
+        std::wstring part = version.substr(pos, end - pos);
+        for (wchar_t ch : part)
+        {
+            if (ch < L'0' || ch > L'9')
+                return false;
+        }
         errno = 0;
         wchar_t* parseEnd = nullptr;
-        std::wstring part = version.substr(pos, end - pos);
         unsigned long value = wcstoul(part.c_str(), &parseEnd, 10);
         if (parseEnd == part.c_str() || *parseEnd != L'\0' || errno == ERANGE || value > 65535)
             return false;
@@ -802,7 +807,39 @@ static bool FindXmlStartTagByLocalName(const std::wstring& xml, const std::wstri
         size_t nameStart = pos + 1;
         if (nameStart >= xml.size())
             return false;
-        if (xml[nameStart] == L'/' || xml[nameStart] == L'!' || xml[nameStart] == L'?')
+        if (xml[nameStart] == L'!')
+        {
+            if (StartsWithAt(xml, pos, L"<!--"))
+            {
+                size_t close = xml.find(L"-->", pos + 4);
+                if (close == std::wstring::npos)
+                    return false;
+                pos = close + 3;
+                continue;
+            }
+            if (StartsWithAt(xml, pos, L"<![CDATA["))
+            {
+                size_t close = xml.find(L"]]>", pos + 9);
+                if (close == std::wstring::npos)
+                    return false;
+                pos = close + 3;
+                continue;
+            }
+            size_t close = xml.find(L'>', nameStart);
+            if (close == std::wstring::npos)
+                return false;
+            pos = close + 1;
+            continue;
+        }
+        if (xml[nameStart] == L'?')
+        {
+            size_t close = xml.find(L"?>", pos + 2);
+            if (close == std::wstring::npos)
+                return false;
+            pos = close + 2;
+            continue;
+        }
+        if (xml[nameStart] == L'/')
         {
             ++pos;
             continue;
@@ -1345,7 +1382,7 @@ static std::wstring BuildDefaultAppxManifest()
         manifest += L"        </uap:DefaultTile>\r\n\r\n";
         manifest += L"      </uap:VisualElements>\r\n";
         manifest += L"      <Extensions>\r\n";
-        manifest += aip::BuildDesktopStartupExtension(L"DesktopStubStartup", ManifestHostExecutableName(),
+        manifest += aip::BuildDesktopStartupExtension(L"DesktopStubStartup", EffectiveManifestExecutable(),
             EffectiveManifestDisplayName(), [](const std::wstring& value) { return XmlEscape(value); });
         manifest += L"      </Extensions>\r\n";
         manifest += L"    </Application>\r\n";

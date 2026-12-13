@@ -806,6 +806,7 @@ static bool ReadUtf8FileTailAsWide(const std::wstring& path, unsigned long long 
     }
 
     std::string bytes;
+    bool truncated = false;
     char buffer[4096];
     for (;;)
     {
@@ -819,10 +820,21 @@ static bool ReadUtf8FileTailAsWide(const std::wstring& path, unsigned long long 
             break;
         bytes.append(buffer, buffer + read);
         if (bytes.size() > 1024 * 1024)
+        {
             bytes.erase(0, bytes.size() - 1024 * 1024);
+            truncated = true;
+        }
     }
 
     CloseHandle(h);
+    if (truncated)
+    {
+        size_t skip = 0;
+        while (skip < bytes.size() && (static_cast<unsigned char>(bytes[skip]) & 0xC0) == 0x80)
+            ++skip;
+        if (skip > 0)
+            bytes.erase(0, skip);
+    }
     if (bytes.empty())
         return true;
 
@@ -1421,7 +1433,7 @@ static bool TriggerPackagedLiveTileBackgroundTask(
 
     try
     {
-        WinrtApartmentGuard apartment(winrt::apartment_type::single_threaded);
+        WinrtApartmentGuard apartment(winrt::apartment_type::multi_threaded);
         using namespace winrt::Windows::ApplicationModel::Background;
 
         const auto backgroundTaskTimeout = std::chrono::milliseconds(5000);

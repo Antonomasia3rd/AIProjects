@@ -499,6 +499,7 @@ public:
         if (!connected_.load())
         {
             const std::wstring helloError = GetLastConnectError();
+            Close();
             throw std::runtime_error(helloError.empty() ? std::string("Gateway disconnected before HELLO.") : WideToUtf8(helloError));
         }
 
@@ -511,17 +512,28 @@ public:
             Close();
             throw;
         }
-        if(resume)Resume();else Identify(initialActivityJson, initialStatus);
+        try
+        {
+            if (resume) Resume(); else Identify(initialActivityJson, initialStatus);
+        }
+        catch (...)
+        {
+            if (resume) ClearResumeSession();
+            Close();
+            throw;
+        }
 
         if (!WaitFor([this]() {
                 return identified_.load() || !GetLastConnectError().empty() || !connected_.load() || CancellationRequested();
             }, options_.readyTimeoutMs))
         {
+            if (resume) ClearResumeSession();
             Close();
             throw std::runtime_error("Did not receive Gateway READY before timeout.");
         }
         if (CancellationRequested())
         {
+            if (resume) ClearResumeSession();
             Close();
             throw std::runtime_error("Gateway connection cancelled.");
         }
@@ -529,11 +541,13 @@ public:
         std::wstring authError = GetLastConnectError();
         if (!authError.empty())
         {
+            if (resume) ClearResumeSession();
             Close();
             throw std::runtime_error(WideToUtf8(L"Gateway authentication error: " + authError));
         }
         if (!identified_.load())
         {
+            if (resume) ClearResumeSession();
             Close();
             throw std::runtime_error("Gateway disconnected before READY.");
         }
@@ -640,7 +654,6 @@ private:
         HINTERNET handle = nullptr;
         bool aborted = false;
         bool closed = false;
-        int activeCalls = 0;
 
         explicit WebSocketHandle(HINTERNET value) : handle(value) {}
         ~WebSocketHandle()
@@ -658,17 +671,7 @@ private:
             {
                 return nullptr;
             }
-            ++activeCalls;
             return handle;
-        }
-
-        void EndCall()
-        {
-            std::lock_guard<std::mutex> lock(stateMutex);
-            if (activeCalls > 0)
-            {
-                --activeCalls;
-            }
         }
 
         void Shutdown()
@@ -714,13 +717,7 @@ private:
         {
         }
 
-        ~WebSocketCallGuard()
-        {
-            if (owner && handle != nullptr)
-            {
-                owner->EndCall();
-            }
-        }
+        ~WebSocketCallGuard() = default;
 
         WebSocketCallGuard(const WebSocketCallGuard&) = delete;
         WebSocketCallGuard& operator=(const WebSocketCallGuard&) = delete;
@@ -1159,6 +1156,7 @@ private:
                     LogError(L"Gateway heartbeat failed: " + Utf8ToWide(ex.what()));
                 }
                 connected_ = false;
+                AbortSocket(false);
                 break;
             }
             interval = heartbeatIntervalMs_.load();
@@ -1231,6 +1229,10 @@ private:
                             // Close text is server controlled; expose only the
                             // code rather than private payload fragments.
                             closeStatus_=closeStatus;
+                            if (IsNonResumableCloseCode(closeStatus))
+                            {
+                                ClearResumeSession();
+                            }
                             if (closeStatus == 4004)
                             {
                                 SetLastConnectError(L"4004 Authentication failed. Check [general] token_protected. Legacy plaintext token is only read for migration.");
@@ -1332,11 +1334,7 @@ private:
 
         if (op == 9)
         {
-            {
-                std::lock_guard<std::mutex> lock(sessionMutex_);
-                resumeSessionId_.clear();
-            }
-            lastSequence_ = LLONG_MIN;
+            ClearResumeSession();
             SetLastConnectError(L"Invalid Gateway session.");
             connected_ = false;
             if(observer_)observer_(json);
@@ -1379,6 +1377,21 @@ private:
             }
             if(observer_)observer_(json);
         }
+    }
+
+    static bool IsNonResumableCloseCode(USHORT code)
+    {
+        return code == 1000 || code == 1001 || code == 4004 || code == 4007 ||
+            code == 4009 || (code >= 4010 && code <= 4014);
+    }
+
+    void ClearResumeSession()
+    {
+        {
+            std::lock_guard<std::mutex> lock(sessionMutex_);
+            resumeSessionId_.clear();
+        }
+        lastSequence_ = LLONG_MIN;
     }
 
     static std::wstring SummarizeGatewayPayload(const std::string& json)

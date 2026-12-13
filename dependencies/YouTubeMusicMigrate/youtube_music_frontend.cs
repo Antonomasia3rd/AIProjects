@@ -154,7 +154,7 @@ static class YouTubeMusicMigrate
             if (parameter == null) throw new ArgumentException("Unknown legacy parameter: " + entry.Key);
             string value = parameter.Type == YouTubeMusicProfile.Kind.List ? Json().Serialize(entry.Value) : Convert.ToString(entry.Value, CultureInfo.InvariantCulture);
             value = YouTubeMusicProfile.Normalize(key, value);
-            if (parameter.Type == YouTubeMusicProfile.Kind.Path) value = Path.GetFullPath(value);
+            if (parameter.Type == YouTubeMusicProfile.Kind.Path) value = Path.GetFullPath(Environment.ExpandEnvironmentVariables(value));
             overrides[key] = value;
         }
         return Launch(ini, root, overrides, overrides.Keys.ToArray(), "legacy");
@@ -232,7 +232,7 @@ static class YouTubeMusicMigrate
             using (var process = Process.Start(info))
             { if (process == null) throw new IOException("Could not start the requested worker."); process.WaitForExit(); return process.ExitCode; }
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally { try { if (File.Exists(path)) File.Delete(path); } catch { } }
     }
     static void Help()
     {

@@ -461,6 +461,7 @@ std::wstring DumpColor(winrt::Windows::UI::Color c) {
 std::wstring DescribeDumpValue(wf::IInspectable const& obj) {
     if (!obj) return L"(null)";
     std::wostringstream out;
+    out.imbue(std::locale::classic()); out << std::setprecision(9);
     if (auto v = obj.try_as<wf::IPropertyValue>()) {
         switch (v.Type()) {
         case wf::PropertyType::String: return std::wstring(v.GetString());
@@ -850,7 +851,7 @@ struct LiveElement : std::enable_shared_from_this<LiveElement> {
     std::unordered_map<std::wstring,std::vector<Hook>> nested;
     std::vector<StateHook> states;
     std::vector<std::pair<std::wstring,wux::DependencyProperty>> properties;
-    winrt::event_token sizeToken{},loadedToken{};
+    winrt::event_token sizeToken{},loadedToken{},viewToken{};
     uint64_t startTick=0;
 
     std::wostringstream Record(const wchar_t* event) const {
@@ -869,6 +870,7 @@ struct LiveElement : std::enable_shared_from_this<LiveElement> {
         try { if (auto node=element.get()) {
             if (sizeToken.value) node.SizeChanged(sizeToken);
             if (loadedToken.value) node.Loaded(loadedToken);
+            if (viewToken.value) node.as<wuxc::ScrollViewer>().ViewChanged(viewToken);
         }} catch (...) {}
     }
     ~LiveElement() { Stop(); }
@@ -984,6 +986,8 @@ struct LiveElement : std::enable_shared_from_this<LiveElement> {
             WATCH(wuxc::ContentPresenter,BorderBrush); WATCH(wuxc::ContentPresenter,Padding);
         } else if (node.try_as<wuxc::Panel>()) WATCH(wuxc::Panel,Background);
         if (node.try_as<wuxc::Image>()) WATCH(wuxc::Image,Source);
+        if (node.try_as<wuxc::TextBox>()) WATCH(wuxc::TextBox,Text);
+        if (node.try_as<wuxc::ContentControl>()) WATCH(wuxc::ContentControl,Content);
         if (node.try_as<wuxc::PathIcon>()) WATCH(wuxc::PathIcon,Data);
         if (node.try_as<winrt::Windows::UI::Xaml::Shapes::Shape>()) {
             WATCH(winrt::Windows::UI::Xaml::Shapes::Shape,Fill); WATCH(winrt::Windows::UI::Xaml::Shapes::Shape,Stroke);
@@ -995,6 +999,19 @@ struct LiveElement : std::enable_shared_from_this<LiveElement> {
         self->loadedToken=node.Loaded([weak](auto const&,auto const&) noexcept {
             if (auto self=weak.lock()) try { self->WatchStates(); self->GeometryChanged(); } catch (...) {}
         });
+        if (auto scroll=node.try_as<wuxc::ScrollViewer>())
+            self->viewToken=scroll.ViewChanged([weak](auto const& sender,auto const& args) noexcept {
+                auto self=weak.lock(); if (!self || !self->active || !g_writer.HasOutput()) return;
+                try {
+                    auto view=sender.template as<wuxc::ScrollViewer>();
+                    auto out=self->Record(L"viewChanged");
+                    out<<L",\"horizontalOffset\":"; AppendDumpNumber(out,view.HorizontalOffset());
+                    out<<L",\"verticalOffset\":"; AppendDumpNumber(out,view.VerticalOffset());
+                    out<<L",\"zoomFactor\":"; AppendDumpNumber(out,view.ZoomFactor());
+                    out<<L",\"intermediate\":"<<(args.IsIntermediate() ? L"true" : L"false")<<L'}';
+                    g_writer.Write(out.str());
+                } catch (...) {}
+            });
         return self;
     }
     std::wstring Baseline(InstanceHandle parent,unsigned childIndex,std::wstring const& path) {
@@ -1009,7 +1026,25 @@ struct LiveElement : std::enable_shared_from_this<LiveElement> {
             out<<L"{\"name\":"; AppendJsonString(out,name);
             out<<L",\"value\":"; AppendJsonString(out,DescribeDumpValue(node.GetValue(property))); out<<L'}';
         }
-        out<<L"],\"effective\":"<<RuntimeDumpDetails(node)<<L'}'; return out.str();
+        out<<L"],\"effective\":"<<RuntimeDumpDetails(node);
+        // Runtime setter targets may not be publicly resolvable. Live baseline
+        // needs current group/state names, not another storyboard traversal.
+        if (g_settings.includeVisualStates) {
+            out<<L",\"visualStateGroups\":[";
+            bool firstGroup=true;
+            for (auto const& state:states) if (auto group=state.source.get()) {
+                if (!firstGroup) out<<L','; firstGroup=false;
+                out<<L"{\"name\":"; AppendJsonString(out,group.Name().c_str());
+                out<<L",\"current\":"; AppendJsonString(out,group.CurrentState() ? group.CurrentState().Name().c_str() : L"");
+                out<<L",\"states\":["; bool firstState=true;
+                for (auto entry:group.States()) {
+                    if (!firstState) out<<L','; firstState=false; AppendJsonString(out,entry.Name().c_str());
+                }
+                out<<L"]}";
+            }
+            out<<L']';
+        }
+        out<<L'}'; return out.str();
     }
 };
 
@@ -1033,7 +1068,12 @@ public:
             nullptr, 0,
             [](LPVOID param) -> DWORD {
                 auto watcher = reinterpret_cast<VisualTreeWatcher*>(param);
-                HRESULT hr = watcher->m_visualTreeService->AdviseVisualTreeChange(watcher);
+                HRESULT hr = S_OK;
+                try {
+                    hr = watcher->m_visualTreeService->AdviseVisualTreeChange(watcher);
+                } catch (...) {
+                    hr = winrt::to_hresult();
+                }
                 if (FAILED(hr)) {
                     Wh_Log(L"AdviseVisualTreeChange failed: %08X", hr);
                 }
@@ -1080,15 +1120,21 @@ public:
     }
 
     void UnadviseVisualTreeChange() {
+        winrt::com_ptr<VisualTreeWatcher> self;
+        self.copy_from(this);
         // Stop future snapshot scheduling first. LockApp can suspend as soon as
         // it leaves the visible lock screen, so never rely on post-unlock work.
         StopSnapshotScheduler();
         StopLiveCapture();
         JoinAdviseThread();
 
-        HRESULT hr = m_visualTreeService->UnadviseVisualTreeChange(this);
-        if (FAILED(hr)) {
-            Wh_Log(L"UnadviseVisualTreeChange failed: %08X", hr);
+        try {
+            HRESULT hr = m_visualTreeService->UnadviseVisualTreeChange(this);
+            if (FAILED(hr)) {
+                Wh_Log(L"UnadviseVisualTreeChange failed: %08X", hr);
+            }
+        } catch (...) {
+            Wh_Log(L"UnadviseVisualTreeChange threw: %08X", winrt::to_hresult());
         }
     }
 
@@ -1867,8 +1913,8 @@ class WindhawkTAP
 public:
     HRESULT STDMETHODCALLTYPE SetSite(IUnknown* site) override try {
         if (g_visualTreeWatcher) {
-            g_visualTreeWatcher->UnadviseVisualTreeChange();
-            g_visualTreeWatcher = nullptr;
+            winrt::com_ptr<VisualTreeWatcher> watcher = std::move(g_visualTreeWatcher);
+            watcher->UnadviseVisualTreeChange();
         }
 
         m_site.copy_from(site);
@@ -1968,8 +2014,8 @@ void InitializeTap() {
 
 void UninitializeTap() {
     if (g_visualTreeWatcher) {
-        g_visualTreeWatcher->UnadviseVisualTreeChange();
-        g_visualTreeWatcher = nullptr;
+        winrt::com_ptr<VisualTreeWatcher> watcher = std::move(g_visualTreeWatcher);
+        watcher->UnadviseVisualTreeChange();
     }
     g_initialized = false;
 }

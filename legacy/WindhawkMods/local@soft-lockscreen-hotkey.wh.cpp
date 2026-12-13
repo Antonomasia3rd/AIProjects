@@ -256,7 +256,7 @@ bool ParseLoadedImage(HMODULE module, LoadedImageInfo& out) {
         if (sz == 0 || sec[i].VirtualAddress >= out.sizeOfImage) {
             continue;
         }
-        if (sec[i].VirtualAddress + sz > out.sizeOfImage) {
+        if (sz > out.sizeOfImage - sec[i].VirtualAddress) {
             sz = out.sizeOfImage - sec[i].VirtualAddress;
         }
         out.sections.push_back(
@@ -265,14 +265,17 @@ bool ParseLoadedImage(HMODULE module, LoadedImageInfo& out) {
 
     const IMAGE_DATA_DIRECTORY& excDir =
         nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
-    if (excDir.VirtualAddress != 0 && excDir.Size >= sizeof(RUNTIME_FUNCTION) &&
-        excDir.VirtualAddress + excDir.Size <= out.sizeOfImage) {
+    if (excDir.VirtualAddress != 0 &&
+        excDir.VirtualAddress < out.sizeOfImage &&
+        excDir.Size >= sizeof(RUNTIME_FUNCTION) &&
+        excDir.Size <= out.sizeOfImage - excDir.VirtualAddress) {
         const auto* rf = reinterpret_cast<const RUNTIME_FUNCTION*>(
             base + excDir.VirtualAddress);
         const size_t count = excDir.Size / sizeof(RUNTIME_FUNCTION);
         out.pdata.reserve(count);
         for (size_t i = 0; i < count; ++i) {
-            if (rf[i].BeginAddress < rf[i].EndAddress) {
+            if (rf[i].BeginAddress < rf[i].EndAddress &&
+                rf[i].EndAddress <= out.sizeOfImage) {
                 out.pdata.push_back({rf[i].BeginAddress, rf[i].EndAddress});
             }
         }

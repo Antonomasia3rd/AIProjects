@@ -90,7 +90,29 @@ type HistoryStageManifest = {
   stagePath: string;
 };
 
+const MAX_RETAINED_JOBS = 100;
+const FINISHED_JOB_TTL_MS = 24 * 60 * 60 * 1000;
 const jobs = new Map<string, HistoryJobInternal>();
+
+function pruneJobs(nowMs = Date.now()): void {
+  for (const [guildId, job] of jobs.entries()) {
+    if (job.status !== "running" && job.finishedAt && nowMs - job.finishedAt.getTime() > FINISHED_JOB_TTL_MS) {
+      jobs.delete(guildId);
+    }
+  }
+  if (jobs.size <= MAX_RETAINED_JOBS) return;
+  const finished = [...jobs.entries()]
+    .filter(([, job]) => job.status !== "running")
+    .sort((a, b) => {
+      const aTime = a[1].finishedAt?.getTime() ?? a[1].startedAt.getTime();
+      const bTime = b[1].finishedAt?.getTime() ?? b[1].startedAt.getTime();
+      return aTime - bTime;
+    });
+  for (const [guildId] of finished) {
+    if (jobs.size <= MAX_RETAINED_JOBS) break;
+    jobs.delete(guildId);
+  }
+}
 
 function isConfiguredOutputChannel(
   settings: GuildSettings,
@@ -418,8 +440,9 @@ export function startHistoryScan(
     cancelled: false
   };
 
+  pruneJobs();
   jobs.set(guild.id, job);
-  void runHistoryScan(client, guild, job);
+  void runHistoryScan(client, guild, job).finally(() => pruneJobs());
   return { ...job };
 }
 
@@ -454,8 +477,13 @@ async function runHistoryImport(
 
     const flush = async () => {
       if (batch.length === 0) return;
-      await upsertSerializedMessages(batch, settings.message_retention_days);
-      job.messagesProcessed += batch.length;
+      const deduped = new Map<string, SerializedMessageRecord>();
+      for (const record of batch) {
+        deduped.set(record.message_id, record);
+      }
+      const uniqueBatch = [...deduped.values()];
+      await upsertSerializedMessages(uniqueBatch, settings.message_retention_days);
+      job.messagesProcessed += uniqueBatch.length;
       batch = [];
     };
 
@@ -529,8 +557,9 @@ export async function startHistoryImport(guild: Guild): Promise<HistoryJobSnapsh
     cancelled: false
   };
 
+  pruneJobs();
   jobs.set(guild.id, job);
-  void runHistoryImport(guild, job, manifest);
+  void runHistoryImport(guild, job, manifest).finally(() => pruneJobs());
   return { ...job };
 }
 

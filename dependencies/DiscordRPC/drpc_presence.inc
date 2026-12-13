@@ -738,7 +738,13 @@ static std::wstring LimitDiscordText(const std::wstring& value, size_t maxLength
     {
         return trimmed;
     }
-    return trimmed.substr(0, maxLength);
+    size_t length = maxLength;
+    if (length > 0 && trimmed[length - 1] >= 0xD800 && trimmed[length - 1] <= 0xDBFF &&
+        trimmed[length] >= 0xDC00 && trimmed[length] <= 0xDFFF)
+    {
+        --length;
+    }
+    return trimmed.substr(0, length);
 }
 
 static long long BootUnixTime()

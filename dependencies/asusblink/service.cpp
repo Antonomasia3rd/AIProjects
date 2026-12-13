@@ -68,12 +68,16 @@ struct Service::Impl {
                     for (const auto& action : actions) {
                         if (cancelled() || state->paused) break;
                         if (!options.hardwareEnabled) continue;
-                        ensureBackend();
+                        const int currentApplied = action.device == Device::Mic ? snapshot.appliedMic : snapshot.appliedKeyboard;
+                        if (currentApplied == action.state) continue;
                         bool applied = false; std::wstring error;
                         for (int attempt = 0; attempt <= options.configuration.retries && !cancelled(); ++attempt) {
+                            ensureBackend();
                             auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(options.requestTimeoutMs);
                             applied = backend->Apply(action.device, action.state, [cancelled, deadline] { return cancelled() || std::chrono::steady_clock::now() >= deadline; }, error);
-                            if (applied || attempt == options.configuration.retries) break;
+                            if (applied) break;
+                            backend.reset();
+                            if (attempt == options.configuration.retries) break;
                             std::unique_lock<std::mutex> lock(state->mutex);
                             state->changed.wait_for(lock, std::chrono::milliseconds(500), cancelled);
                         }
@@ -81,6 +85,7 @@ struct Service::Impl {
                             if (action.device == Device::Mic) snapshot.appliedMic = action.state; else snapshot.appliedKeyboard = action.state;
                             snapshot.error.clear();
                         } else if (!cancelled()) {
+                            if (action.device == Device::Mic) snapshot.appliedMic = -1; else snapshot.appliedKeyboard = -1;
                             snapshot.error = error.empty() ? L"ASUS firmware rejected the requested state." : error;
                             switch (options.configuration.errorAction) {
                             case ErrorAction::Pause: state->paused = true; break;

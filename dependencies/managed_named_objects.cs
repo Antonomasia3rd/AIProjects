@@ -1,9 +1,11 @@
 using System;
 using System.Globalization;
 using System.IO;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
+using System.Threading;
 
 namespace AIProjects.Dependencies
 {
@@ -24,6 +26,87 @@ namespace AIProjects.Dependencies
         {
             return @"Global\AIProjects." + NormalizeComponent(component) + "." +
                 StableIdentityHash(identity ?? "");
+        }
+
+        public static Mutex CreateMutex(bool initiallyOwned, string name)
+        {
+            bool createdNew;
+            return CreateMutex(initiallyOwned, name, out createdNew);
+        }
+
+        public static Mutex CreateMutex(bool initiallyOwned, string name, out bool createdNew)
+        {
+            bool machineScoped = !IsCurrentUserScopedName(name);
+            return CreateMutex(initiallyOwned, name, machineScoped, out createdNew);
+        }
+
+        public static Mutex CreateMutex(bool initiallyOwned, string name, bool machineScoped, out bool createdNew)
+        {
+            MutexSecurity security = null;
+            try { security = BuildMutexSecurity(machineScoped); }
+            catch { security = null; }
+
+            try
+            {
+                if (security != null)
+                    return new Mutex(initiallyOwned, name, out createdNew, security);
+                return new Mutex(initiallyOwned, name, out createdNew);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                Mutex existing = Mutex.OpenExisting(name, MutexRights.Synchronize | MutexRights.Modify);
+                createdNew = false;
+                if (initiallyOwned)
+                {
+                    try { existing.WaitOne(0); }
+                    catch (AbandonedMutexException) { }
+                }
+                return existing;
+            }
+        }
+
+        static bool IsCurrentUserScopedName(string name)
+        {
+            if (String.IsNullOrEmpty(name)) return false;
+            string userMarker = "." + StableIdentityHash(CurrentUserIdentity()) + ".";
+            return name.IndexOf(userMarker, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        static MutexSecurity BuildMutexSecurity(bool machineScoped)
+        {
+            var security = new MutexSecurity();
+            try
+            {
+                using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+                {
+                    if (identity != null && identity.User != null)
+                    {
+                        security.AddAccessRule(new MutexAccessRule(
+                            identity.User,
+                            MutexRights.FullControl,
+                            AccessControlType.Allow));
+                    }
+                }
+            }
+            catch
+            {
+            }
+            if (machineScoped)
+            {
+                security.AddAccessRule(new MutexAccessRule(
+                    new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
+                    MutexRights.Synchronize | MutexRights.Modify,
+                    AccessControlType.Allow));
+                security.AddAccessRule(new MutexAccessRule(
+                    new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+                    MutexRights.FullControl,
+                    AccessControlType.Allow));
+                security.AddAccessRule(new MutexAccessRule(
+                    new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+                    MutexRights.FullControl,
+                    AccessControlType.Allow));
+            }
+            return security;
         }
 
         // Keep aligned with native named_objects::NormalizeFileIdentity. The

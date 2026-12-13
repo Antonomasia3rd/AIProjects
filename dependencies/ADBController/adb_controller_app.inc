@@ -1596,9 +1596,15 @@ void AppendCapturedBytes(std::vector<BYTE>& output, const BYTE* bytes, DWORD cou
     }
 }
 
-void DrainAvailablePipe(HANDLE pipe, std::vector<BYTE>& output, bool& truncated)
+void DrainAvailablePipe(
+    HANDLE pipe,
+    std::vector<BYTE>& output,
+    bool& truncated,
+    ULONGLONG deadlineTick,
+    size_t maxBytesPerCall)
 {
-    for (;;)
+    size_t drained = 0;
+    while (drained < maxBytesPerCall && GetTickCount64() < deadlineTick)
     {
         DWORD available = 0;
         if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr))
@@ -1612,11 +1618,16 @@ void DrainAvailablePipe(HANDLE pipe, std::vector<BYTE>& output, bool& truncated)
 
         std::array<BYTE, 4096> buffer = {};
         DWORD read = 0;
-        DWORD requested = std::min<DWORD>(available, static_cast<DWORD>(buffer.size()));
-        if (!ReadFile(pipe, buffer.data(), requested, &read, nullptr) || read == 0)
+        size_t remaining = maxBytesPerCall - drained;
+        DWORD requested = static_cast<DWORD>(
+            std::min<size_t>(
+                static_cast<size_t>(available),
+                std::min<size_t>(buffer.size(), remaining)));
+        if (requested == 0 || !ReadFile(pipe, buffer.data(), requested, &read, nullptr) || read == 0)
         {
             return;
         }
+        drained += read;
         AppendCapturedBytes(output, buffer.data(), read, truncated);
     }
 }
@@ -1702,14 +1713,16 @@ CommandResult RunProcessCapture(
     CloseHandle(nulInput);
     nulInput = INVALID_HANDLE_VALUE;
 
+    constexpr size_t kMaxDrainBytesPerPoll = 64 * 1024;
     ULONGLONG started = GetTickCount64();
+    ULONGLONG deadline = started + timeoutMs;
     for (;;)
     {
-        DrainAvailablePipe(pipeRead, bytes, result.outputTruncated);
+        DrainAvailablePipe(pipeRead, bytes, result.outputTruncated, deadline, kMaxDrainBytesPerPoll);
         DWORD wait = WaitForSingleObject(process, 25);
         if (wait == WAIT_OBJECT_0)
         {
-            DrainAvailablePipe(pipeRead, bytes, result.outputTruncated);
+            DrainAvailablePipe(pipeRead, bytes, result.outputTruncated, GetTickCount64() + 1000, kMaxCapturedOutputBytes);
             break;
         }
         if (wait == WAIT_FAILED)
@@ -1722,7 +1735,7 @@ CommandResult RunProcessCapture(
             result.timedOut = true;
             TerminateProcess(process, ERROR_TIMEOUT);
             WaitForSingleObject(process, 5000);
-            DrainAvailablePipe(pipeRead, bytes, result.outputTruncated);
+            DrainAvailablePipe(pipeRead, bytes, result.outputTruncated, GetTickCount64() + 1000, kMaxDrainBytesPerPoll);
             break;
         }
     }
@@ -1749,7 +1762,6 @@ bool OutputReportsFailure(const std::wstring& output)
         L"cannot connect",
         L"unable to connect",
         L"error:",
-        L"error ",
         L"device not found",
         L"no devices/emulators found",
         L"more than one device"
@@ -1760,6 +1772,26 @@ bool OutputReportsFailure(const std::wstring& output)
         {
             return true;
         }
+    }
+
+    size_t lineStart = 0;
+    while (lineStart < lower.size())
+    {
+        size_t lineEnd = lower.find_first_of(L"\r\n", lineStart);
+        if (lineEnd == std::wstring::npos)
+        {
+            lineEnd = lower.size();
+        }
+        size_t pos = lineStart;
+        while (pos < lineEnd && (lower[pos] == L' ' || lower[pos] == L'\t'))
+        {
+            ++pos;
+        }
+        if (lineEnd - pos >= 6 && lower.compare(pos, 6, L"error ") == 0)
+        {
+            return true;
+        }
+        lineStart = lineEnd + 1;
     }
     return false;
 }

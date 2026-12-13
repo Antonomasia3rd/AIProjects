@@ -203,7 +203,7 @@ internal static class SecureDesktopLauncherControl
                 arguments = (action == "start-service" ? "start" : "stop") + " SecureDesktopLauncher";
             }
         }
-        else arguments = action == "install-service" ? "install" : action == "uninstall-service" ? "uninstall" : "set-password";
+        else arguments = action == "install-service" ? "install" : "set-password";
         if (action != "stop-service" && !File.Exists(executable)) throw new FileNotFoundException("The explicitly selected native helper must already exist.", executable);
         if ((action == "install-service" || action == "start-service") && !File.Exists(ini))
             throw new FileNotFoundException("Save the native helper's sibling configuration before installing or starting its service.", ini);

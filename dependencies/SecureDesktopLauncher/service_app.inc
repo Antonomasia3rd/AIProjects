@@ -374,36 +374,33 @@ static std::vector<std::wstring> SplitList(const std::wstring& value)
 
 static bool WildcardMatchInsensitive(const wchar_t* pattern, const wchar_t* text)
 {
-    while (*pattern) {
+    const wchar_t* starPattern = nullptr;
+    const wchar_t* starText = nullptr;
+
+    while (*text) {
         if (*pattern == L'*') {
             while (*pattern == L'*') {
                 ++pattern;
             }
-            if (!*pattern) {
-                return true;
-            }
-            while (*text) {
-                if (WildcardMatchInsensitive(pattern, text)) {
-                    return true;
-                }
-                ++text;
-            }
+            starPattern = pattern;
+            starText = text;
+        } else if (*pattern == L'?' || (*pattern != L'\0' && towlower(*pattern) == towlower(*text))) {
+            ++pattern;
+            ++text;
+        } else if (starPattern != nullptr) {
+            pattern = starPattern;
+            ++starText;
+            text = starText;
+        } else {
             return false;
         }
-
-        if (!*text) {
-            return false;
-        }
-
-        if (*pattern != L'?' && towlower(*pattern) != towlower(*text)) {
-            return false;
-        }
-
-        ++pattern;
-        ++text;
     }
 
-    return *text == L'\0';
+    while (*pattern == L'*') {
+        ++pattern;
+    }
+
+    return *pattern == L'\0';
 }
 
 static bool UserListMatches(const std::vector<std::wstring>& patterns, const SessionContext& session)
@@ -457,7 +454,18 @@ static bool UserAllowed(
     return true;
 }
 
-static std::wstring SanitizeExpandedToken(const std::wstring& value, bool quoteIfNeeded)
+static void DoubleTrailingBackslashes(std::wstring& text)
+{
+    size_t trailing = 0;
+    for (size_t i = text.size(); i > 0 && text[i - 1] == L'\\'; --i) {
+        ++trailing;
+    }
+    if (trailing > 0) {
+        text.append(trailing, L'\\');
+    }
+}
+
+static std::wstring SanitizeExpandedToken(const std::wstring& value, bool inDoubleQuotes, bool atTokenStart)
 {
     std::wstring sanitized;
     sanitized.reserve(value.size());
@@ -481,6 +489,9 @@ static std::wstring SanitizeExpandedToken(const std::wstring& value, bool quoteI
         case L')':
             continue;
         default:
+            if (!inDoubleQuotes && atTokenStart && sanitized.empty() && (ch == L'-' || ch == L'/')) {
+                continue;
+            }
             if (ch == L' ' || ch == L'\t') {
                 hasWhitespace = true;
             }
@@ -488,7 +499,12 @@ static std::wstring SanitizeExpandedToken(const std::wstring& value, bool quoteI
             break;
         }
     }
-    if (quoteIfNeeded && hasWhitespace) {
+    if (inDoubleQuotes) {
+        DoubleTrailingBackslashes(sanitized);
+        return sanitized;
+    }
+    if (hasWhitespace) {
+        DoubleTrailingBackslashes(sanitized);
         return Quote(sanitized);
     }
     return sanitized;
@@ -513,6 +529,22 @@ static std::wstring ExpandTokens(const std::wstring& value, const ProgramConfig&
 
     std::wstring result;
     result.reserve(value.size());
+    bool inDoubleQuotes = false;
+    size_t consecutiveBackslashes = 0;
+    auto appendTrackedChar = [&](wchar_t ch) {
+        result.push_back(ch);
+        if (ch == L'\\') {
+            ++consecutiveBackslashes;
+        } else if (ch == L'"') {
+            if ((consecutiveBackslashes % 2) == 0) {
+                inDoubleQuotes = !inDoubleQuotes;
+            }
+            consecutiveBackslashes = 0;
+        } else {
+            consecutiveBackslashes = 0;
+        }
+    };
+
     size_t pos = 0;
     while (pos < value.size()) {
         if (value[pos] == L'{') {
@@ -521,10 +553,14 @@ static std::wstring ExpandTokens(const std::wstring& value, const ProgramConfig&
                 const size_t tokenLen = wcslen(token.name);
                 if (value.compare(pos, tokenLen, token.name) == 0) {
                     if (token.sanitize) {
-                        const bool alreadyQuoted = !result.empty() && result.back() == L'"';
-                        result.append(SanitizeExpandedToken(*token.value, !alreadyQuoted));
+                        const bool atTokenStart = result.empty() || iswspace(result.back()) != 0;
+                        const std::wstring expanded = SanitizeExpandedToken(*token.value, inDoubleQuotes, atTokenStart);
+                        result.append(expanded);
+                        consecutiveBackslashes = 0;
                     } else {
-                        result.append(*token.value);
+                        for (wchar_t ch : *token.value) {
+                            appendTrackedChar(ch);
+                        }
                     }
                     pos += tokenLen;
                     matched = true;
@@ -535,7 +571,7 @@ static std::wstring ExpandTokens(const std::wstring& value, const ProgramConfig&
                 continue;
             }
         }
-        result.push_back(value[pos]);
+        appendTrackedChar(value[pos]);
         ++pos;
     }
     return result;
@@ -804,7 +840,8 @@ static AppConfig LoadConfig()
         aip::PrivilegedRootPolicy::ProgramFilesOnly,
         L"service configuration",
         configFile,
-        validationError))
+        validationError,
+        FILE_SHARE_READ | FILE_SHARE_WRITE))
     {
         LogServiceWarning(L"Refusing to load configuration: " + validationError);
         return config;
@@ -938,11 +975,14 @@ static bool LaunchProgramOnDesktop(const AppConfig& config, const ProgramConfig&
         return false;
     }
 
-    aip::CriticalSectionLock lock(launchLock);
+    BOOL ok = FALSE;
+    DWORD spacingMs = 0;
+    {
+        aip::CriticalSectionLock lock(launchLock);
 
-    if (gStopping.load()) {
-        return false;
-    }
+        if (gStopping.load()) {
+            return false;
+        }
 
     if (ConfiguredProgramAlreadyRunningInSession(program, session.id)) {
         return true;
@@ -1052,48 +1092,56 @@ static bool LaunchProgramOnDesktop(const AppConfig& config, const ProgramConfig&
     // post-validation token expansion.
     const std::wstring& workingDirectory = verifiedProgram.workingDirectory;
     DWORD creationFlags = CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP;
-    BOOL ok = CreateProcessAsUserW(
-        primaryToken.Get(),
-        verifiedProgram.path.c_str(),
-        commandLine.empty() ? nullptr : &commandLine[0],
-        nullptr,
-        nullptr,
-        FALSE,
-        creationFlags,
-        environment.value,
-        workingDirectory.empty() ? nullptr : workingDirectory.c_str(),
-        &si,
-        &pi);
+        ok = CreateProcessAsUserW(
+            primaryToken.Get(),
+            verifiedProgram.path.c_str(),
+            commandLine.empty() ? nullptr : &commandLine[0],
+            nullptr,
+            nullptr,
+            FALSE,
+            creationFlags,
+            environment.value,
+            workingDirectory.empty() ? nullptr : workingDirectory.c_str(),
+            &si,
+            &pi);
 
-    aip::UniqueKernelHandle process(pi.hProcess);
-    aip::UniqueKernelHandle thread(pi.hThread);
-    if (ok && verifiedProgram.stopOnServiceStop &&
-        !RecordLaunchedProcess(verifiedProgram, pi)) {
-        LogServiceWarningNoThrow(
-            L"Terminating a launched process because its shutdown identity could not be recorded.");
-        if (!TerminateProcess(pi.hProcess, ERROR_GEN_FAILURE))
-        {
+        aip::UniqueKernelHandle process(pi.hProcess);
+        aip::UniqueKernelHandle thread(pi.hThread);
+        if (ok && verifiedProgram.stopOnServiceStop &&
+            !RecordLaunchedProcess(verifiedProgram, pi)) {
             LogServiceWarningNoThrow(
-                L"Could not terminate the untracked LocalSystem process after a tracking failure.");
+                L"Terminating a launched process because its shutdown identity could not be recorded.");
+            if (!TerminateProcess(pi.hProcess, ERROR_GEN_FAILURE))
+            {
+                LogServiceWarningNoThrow(
+                    L"Could not terminate the untracked LocalSystem process after a tracking failure.");
+            }
+            ok = FALSE;
         }
-        ok = FALSE;
+        spacingMs = (std::min<DWORD>)(verifiedProgram.launchSpacingMs, 60000);
     }
 
-    if (ok && verifiedProgram.launchSpacingMs > 0 && !gStopping.load()) {
+    if (ok && spacingMs > 0 && !gStopping.load()) {
         if (gStopEvent) {
-            DWORD wait = WaitForSingleObject(gStopEvent, verifiedProgram.launchSpacingMs);
+            DWORD wait = WaitForSingleObject(gStopEvent, spacingMs);
             if (wait == WAIT_FAILED) {
                 LogServiceWarningNoThrow(L"Waiting between configured program launches failed.");
             }
         } else {
-            Sleep(verifiedProgram.launchSpacingMs);
+            Sleep(spacingMs);
         }
     }
 
     return ok != FALSE;
 }
 
-static void EnsureProgramsForSession(DWORD sessionId, WTS_CONNECTSTATE_CLASS fallbackState = WTSDisconnected)
+static bool ShouldHandleSessionEvent(const AppConfig& config, DWORD eventType);
+
+static void EnsureProgramsForSession(
+    DWORD sessionId,
+    WTS_CONNECTSTATE_CLASS fallbackState = WTSDisconnected,
+    bool hasSessionEvent = false,
+    DWORD sessionEventType = 0)
 {
     if (gStopping.load() || sessionId == 0 || sessionId == 0xFFFFFFFF) {
         return;
@@ -1101,6 +1149,9 @@ static void EnsureProgramsForSession(DWORD sessionId, WTS_CONNECTSTATE_CLASS fal
 
     AppConfig config = LoadConfig();
     if (!config.valid) {
+        return;
+    }
+    if (hasSessionEvent && !ShouldHandleSessionEvent(config, sessionEventType)) {
         return;
     }
     SessionContext session = GetSessionContext(sessionId, fallbackState);
@@ -1294,13 +1345,25 @@ static void CompleteEnsureWorker()
     }
 }
 
+struct EnsureRequest
+{
+    DWORD sessionId = 0;
+    DWORD eventType = 0;
+    bool hasEventType = false;
+};
+
 static DWORD WINAPI EnsureWorker(void* ctx)
 {
-    DWORD sessionId = *reinterpret_cast<DWORD*>(ctx);
-    delete reinterpret_cast<DWORD*>(ctx);
+    auto* request = reinterpret_cast<EnsureRequest*>(ctx);
+    EnsureRequest localRequest = *request;
+    delete request;
     try {
         if (!gStopping.load()) {
-            EnsureProgramsForSession(sessionId);
+            EnsureProgramsForSession(
+                localRequest.sessionId,
+                WTSDisconnected,
+                localRequest.hasEventType,
+                localRequest.eventType);
         }
     }
     catch (const std::exception& ex) {
@@ -1313,35 +1376,35 @@ static DWORD WINAPI EnsureWorker(void* ctx)
     return 0;
 }
 
-static void QueueEnsure(DWORD sessionId)
+static void QueueEnsure(DWORD sessionId, DWORD eventType = 0, bool hasEventType = false)
 {
     if (gStopping.load()) {
         return;
     }
 
-    auto* boxedSessionId = new (std::nothrow) DWORD(sessionId);
-    if (!boxedSessionId) {
+    auto* request = new (std::nothrow) EnsureRequest{ sessionId, eventType, hasEventType };
+    if (!request) {
         LogServiceWarningNoThrow(L"Could not allocate a session worker request.");
         return;
     }
     {
         std::lock_guard<std::mutex> lock(gEnsureWorkersMutex);
         if (gStopping.load()) {
-            delete boxedSessionId;
+            delete request;
             return;
         }
         if (gEnsureWorkerCount == 0 && gEnsureWorkersDrainedEvent) {
             if (!ResetEvent(gEnsureWorkersDrainedEvent)) {
                 LogServiceWarningNoThrow(L"Could not reset the worker-drained event.");
-                delete boxedSessionId;
+                delete request;
                 return;
             }
         }
         ++gEnsureWorkerCount;
     }
 
-    if (!QueueUserWorkItem(EnsureWorker, boxedSessionId, WT_EXECUTEDEFAULT)) {
-        delete boxedSessionId;
+    if (!QueueUserWorkItem(EnsureWorker, request, WT_EXECUTEDEFAULT)) {
+        delete request;
         CompleteEnsureWorker();
     }
 }
@@ -1402,10 +1465,18 @@ static DWORD WINAPI ServiceHandlerEx(DWORD control, DWORD eventType, LPVOID even
 
         case SERVICE_CONTROL_SESSIONCHANGE:
             if (eventData) {
-                AppConfig config = LoadConfig();
-                if (config.valid && ShouldHandleSessionEvent(config, eventType)) {
+                switch (eventType) {
+                case WTS_CONSOLE_CONNECT:
+                case WTS_REMOTE_CONNECT:
+                case WTS_SESSION_LOGON:
+                case WTS_SESSION_LOCK:
+                case WTS_SESSION_UNLOCK: {
                     auto* notice = reinterpret_cast<WTSSESSION_NOTIFICATION*>(eventData);
-                    QueueEnsure(notice->dwSessionId);
+                    QueueEnsure(notice->dwSessionId, eventType, true);
+                    break;
+                }
+                default:
+                    break;
                 }
             }
             return NO_ERROR;
@@ -1454,7 +1525,6 @@ static void WINAPI ServiceMain(DWORD, LPWSTR*)
     }
 
     aip::PrivilegedPathPin serviceExecutable;
-    aip::PrivilegedPathPin serviceConfiguration;
     try
     {
         gStatus.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
@@ -1479,16 +1549,20 @@ static void WINAPI ServiceMain(DWORD, LPWSTR*)
             return;
         }
         const std::wstring configPath = FindConfigPath(serviceExecutable.finalPath);
-        if (!aip::OpenPinnedProtectedFile(
-            configPath,
-            aip::PrivilegedRootPolicy::ProgramFilesOnly,
-            L"service configuration",
-            serviceConfiguration,
-            validationError))
         {
-            LogServiceWarning(L"Service startup refused: " + validationError);
-            SetServiceState(SERVICE_STOPPED, ERROR_ACCESS_DENIED);
-            return;
+            aip::PrivilegedPathPin serviceConfiguration;
+            if (!aip::OpenPinnedProtectedFile(
+                configPath,
+                aip::PrivilegedRootPolicy::ProgramFilesOnly,
+                L"service configuration",
+                serviceConfiguration,
+                validationError,
+                FILE_SHARE_READ | FILE_SHARE_WRITE))
+            {
+                LogServiceWarning(L"Service startup refused: " + validationError);
+                SetServiceState(SERVICE_STOPPED, ERROR_ACCESS_DENIED);
+                return;
+            }
         }
 
         AppConfig initialConfig = LoadConfig();

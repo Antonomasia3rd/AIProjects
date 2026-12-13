@@ -24,8 +24,8 @@ const { Relay } = bedrock
 const VERSION = process.env.MC_REF_VERSION || '1.26.51'
 const LISTEN_HOST = process.env.MC_REF_LISTEN_HOST || '127.0.0.1'
 const LISTEN_PORT = Number.parseInt(process.env.MC_REF_LISTEN_PORT || '19132', 10)
-const TARGET_HOST = process.env.MC_REF_TARGET_HOST || 'Nifirealm.aternos.me'
-const TARGET_PORT = Number.parseInt(process.env.MC_REF_TARGET_PORT || '24128', 10)
+const TARGET_HOST = process.env.MC_REF_TARGET_HOST || process.env.MC_HOST || '127.0.0.1'
+const TARGET_PORT = Number.parseInt(process.env.MC_REF_TARGET_PORT || process.env.MC_PORT || '19132', 10)
 const POST_DEATH_MS = Math.max(
   8000,
   Number.parseInt(process.env.MC_REF_POST_DEATH_MS || '15000', 10) || 15000

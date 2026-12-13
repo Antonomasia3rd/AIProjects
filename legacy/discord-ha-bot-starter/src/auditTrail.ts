@@ -216,10 +216,45 @@ export function shouldLogGenericLiveAudit(action: number): boolean {
   return actionNames.has(action);
 }
 
+export async function advanceAuditCursor(
+  guildId: string,
+  auditEntryId: string
+): Promise<void> {
+  await db.query(
+    `
+    INSERT INTO guild_reconcile_state (
+      guild_id, last_audit_entry_id, last_reconciled_at, updated_at
+    )
+    VALUES ($1, $2, clock_timestamp(), clock_timestamp())
+    ON CONFLICT (guild_id) DO UPDATE
+    SET last_audit_entry_id = CASE
+          WHEN guild_reconcile_state.last_audit_entry_id IS NULL THEN EXCLUDED.last_audit_entry_id
+          WHEN EXCLUDED.last_audit_entry_id::numeric > guild_reconcile_state.last_audit_entry_id::numeric
+            THEN EXCLUDED.last_audit_entry_id
+          ELSE guild_reconcile_state.last_audit_entry_id
+        END,
+        last_reconciled_at = clock_timestamp(),
+        updated_at = clock_timestamp()
+    `,
+    [guildId, auditEntryId]
+  );
+}
+
+export async function unclaimAuditEntry(
+  guildId: string,
+  auditEntryId: string
+): Promise<void> {
+  await db.query(
+    `DELETE FROM processed_audit_entries WHERE guild_id = $1 AND audit_entry_id = $2`,
+    [guildId, auditEntryId]
+  );
+}
+
 export async function claimAuditEntry(
   guildId: string,
   entry: GuildAuditLogsEntry,
-  source: AuditSource
+  source: AuditSource,
+  options: { advanceCursor?: boolean } = {}
 ): Promise<boolean> {
   const result = await db.query(
     `
@@ -242,24 +277,9 @@ export async function claimAuditEntry(
     ]
   );
 
-  await db.query(
-    `
-    INSERT INTO guild_reconcile_state (
-      guild_id, last_audit_entry_id, last_reconciled_at, updated_at
-    )
-    VALUES ($1, $2, clock_timestamp(), clock_timestamp())
-    ON CONFLICT (guild_id) DO UPDATE
-    SET last_audit_entry_id = CASE
-          WHEN guild_reconcile_state.last_audit_entry_id IS NULL THEN EXCLUDED.last_audit_entry_id
-          WHEN EXCLUDED.last_audit_entry_id::numeric > guild_reconcile_state.last_audit_entry_id::numeric
-            THEN EXCLUDED.last_audit_entry_id
-          ELSE guild_reconcile_state.last_audit_entry_id
-        END,
-        last_reconciled_at = clock_timestamp(),
-        updated_at = clock_timestamp()
-    `,
-    [guildId, entry.id]
-  );
+  if (options.advanceCursor ?? true) {
+    await advanceAuditCursor(guildId, entry.id);
+  }
 
   return result.rowCount === 1;
 }

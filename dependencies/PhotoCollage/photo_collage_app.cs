@@ -503,7 +503,7 @@ static class PhotoCollage
                 {
                     int x = (rendered % o.Cols) * photoW;
                     int y = (rendered / o.Cols) * photoH;
-                    g.DrawImage(img, x, y, photoW, photoH);
+                    DrawImagePreserveAspect(g, img, x, y, photoW, photoH);
                 }
                 rendered++;
                 Log(o, "[" + rendered + "/" + files.Count + "] " + Path.GetFileName(files[i]));
@@ -520,6 +520,25 @@ static class PhotoCollage
         }
 
         Log(o, "Done! Saved to " + outputPath);
+    }
+
+    static void DrawImagePreserveAspect(Graphics g, Image img, int x, int y, int tileW, int tileH)
+    {
+        if (img.Width <= 0 || img.Height <= 0 || tileW <= 0 || tileH <= 0)
+            return;
+        if (img.Width == tileW && img.Height == tileH)
+        {
+            g.DrawImage(img, x, y, tileW, tileH);
+            return;
+        }
+        double scale = Math.Min((double)tileW / img.Width, (double)tileH / img.Height);
+        int drawW = Math.Max(1, (int)Math.Round(img.Width * scale));
+        int drawH = Math.Max(1, (int)Math.Round(img.Height * scale));
+        if (drawW > tileW) drawW = tileW;
+        if (drawH > tileH) drawH = tileH;
+        int drawX = x + (tileW - drawW) / 2;
+        int drawY = y + (tileH - drawH) / 2;
+        g.DrawImage(img, drawX, drawY, drawW, drawH);
     }
 
     static string ValidateOutputExtension(string outputFile)

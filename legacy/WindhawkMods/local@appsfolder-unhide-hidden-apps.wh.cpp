@@ -40,6 +40,7 @@ void* g_enumObjectsPtr = nullptr;
 bool g_enumHookInstalled = false;
 bool g_enumHookInstalling = false;
 bool g_bindHookInstalled = false;
+HMODULE g_loadedShell32 = nullptr;
 SRWLOCK g_enumHookLock = SRWLOCK_INIT;
 std::atomic<LONG> g_liveShellFolderWrappers{0};
 
@@ -1081,10 +1082,13 @@ static bool InstallSHBindToObjectHook()
     }
 
     HMODULE shell32 = GetModuleHandleW(L"shell32.dll");
+    bool loadedHere = false;
 
     if (!shell32)
     {
-        shell32 = LoadLibraryW(L"shell32.dll");
+        shell32 = LoadLibraryExW(L"shell32.dll", nullptr,
+                                 LOAD_LIBRARY_SEARCH_SYSTEM32);
+        loadedHere = (shell32 != nullptr);
     }
 
     if (!shell32)
@@ -1099,6 +1103,10 @@ static bool InstallSHBindToObjectHook()
 
     if (!target)
     {
+        if (loadedHere)
+        {
+            FreeLibrary(shell32);
+        }
         Wh_Log(L"SHBindToObject not found");
         return false;
     }
@@ -1108,8 +1116,17 @@ static bool InstallSHBindToObjectHook()
             reinterpret_cast<void*>(SHBindToObject_Hook),
             reinterpret_cast<void**>(&SHBindToObject_Original)))
     {
+        if (loadedHere)
+        {
+            FreeLibrary(shell32);
+        }
         Wh_Log(L"Wh_SetFunctionHook(SHBindToObject) failed.");
         return false;
+    }
+
+    if (loadedHere)
+    {
+        g_loadedShell32 = shell32;
     }
 
     g_bindHookInstalled = true;
@@ -1127,6 +1144,13 @@ BOOL Wh_ModInit()
 
 void Wh_ModUninit()
 {
+    g_bindHookInstalled = false;
+    if (g_loadedShell32)
+    {
+        FreeLibrary(g_loadedShell32);
+        g_loadedShell32 = nullptr;
+    }
+
     const LONG liveWrappers =
         g_liveShellFolderWrappers.load(std::memory_order_acquire);
     if (liveWrappers > 0)

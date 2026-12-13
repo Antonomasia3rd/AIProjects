@@ -16,6 +16,7 @@
 #include <winrt/Windows.ApplicationModel.Background.h>
 #include <winrt/Windows.Data.Xml.Dom.h>
 #include <winrt/Windows.UI.Notifications.h>
+#include <winrt/Windows.Storage.h>
 #include "../tile_notification_winrt.inc"
 
 static HMODULE g_module = nullptr;
@@ -123,11 +124,16 @@ static std::wstring BackgroundTaskClassId()
 #endif
 }
 
-static std::wstring ProductRuntimeFilePath(const wchar_t* suffix)
+static std::wstring ProductRuntimeFileName(const wchar_t* suffix)
 {
     std::wstring name = ProductRuntimeBaseName();
     name += suffix ? suffix : L"";
-    return ModuleDir() + L"\\" + name;
+    return name;
+}
+
+static std::wstring ProductRuntimeFilePath(const wchar_t* suffix)
+{
+    return ModuleDir() + L"\\" + ProductRuntimeFileName(suffix);
 }
 
 static std::wstring PendingXmlPath()
@@ -138,6 +144,46 @@ static std::wstring PendingXmlPath()
 static std::wstring ActivationLogPath()
 {
     return ProductRuntimeFilePath(L".appxactivation.log");
+}
+
+static std::wstring LocalStateDir()
+{
+    try
+    {
+        return winrt::Windows::Storage::ApplicationData::Current().LocalFolder().Path().c_str();
+    }
+    catch (...)
+    {
+        return L"";
+    }
+}
+
+static std::wstring LocalStatePath(const wchar_t* fileName)
+{
+    std::wstring dir = LocalStateDir();
+    if (dir.empty())
+        return L"";
+    return dir + L"\\" + fileName;
+}
+
+static std::wstring LocalStateActivationLogPath()
+{
+    return LocalStatePath(ProductRuntimeFileName(L".appxactivation.log").c_str());
+}
+
+static std::wstring LocalStatePendingXmlPath()
+{
+    return LocalStatePath(ProductRuntimeFileName(L".livetile.pending.xml").c_str());
+}
+
+static std::wstring PendingClearPath()
+{
+    return ProductRuntimeFilePath(L".livetile.clear");
+}
+
+static std::wstring LocalStatePendingClearPath()
+{
+    return LocalStatePath(ProductRuntimeFileName(L".livetile.clear").c_str());
 }
 
 static std::wstring TrimCopy(const std::wstring& s)
@@ -235,33 +281,35 @@ static void AppendActivationLog(const std::wstring& message)
     if (!TryWideToUtf8(line, bytes) || bytes.empty())
         return;
 
-    std::wstring path = ActivationLogPath();
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE)
-        return;
+    auto appendToPath = [&](const std::wstring& path)
+    {
+        if (path.empty())
+            return;
 
-    LARGE_INTEGER size{};
-    bool ok = true;
-    if (!GetFileSizeEx(h, &size))
-    {
-        ok = false;
-    }
-    else
-    {
-        LARGE_INTEGER eof{};
-        eof.QuadPart = 0;
-        ok = SetFilePointerEx(h, eof, nullptr, FILE_END) != FALSE;
-        if (ok && size.QuadPart == 0)
+        HANDLE h = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE)
+            return;
+
+        const bool createdNew = (GetLastError() != ERROR_ALREADY_EXISTS);
+        if (createdNew)
         {
-            static const unsigned char bom[] = { 0xEF, 0xBB, 0xBF };
-            ok = WriteAllBytes(h, bom, static_cast<DWORD>(sizeof(bom)));
+            std::string payload;
+            payload.reserve(3 + bytes.size());
+            static const char bom[3] = { static_cast<char>(0xEF), static_cast<char>(0xBB), static_cast<char>(0xBF) };
+            payload.append(bom, sizeof(bom));
+            payload.append(bytes);
+            (void)WriteAllBytes(h, payload.data(), static_cast<DWORD>(payload.size()));
         }
-        if (ok)
-            ok = WriteAllBytes(h, bytes.data(), static_cast<DWORD>(bytes.size()));
-    }
-    (void)ok;
-    CloseHandle(h);
+        else
+        {
+            (void)WriteAllBytes(h, bytes.data(), static_cast<DWORD>(bytes.size()));
+        }
+        CloseHandle(h);
+    };
+
+    appendToPath(LocalStateActivationLogPath());
+    appendToPath(ActivationLogPath());
 }
 
 static bool ReadUtf8BomTextFile(const std::wstring& path, std::wstring& out)
@@ -310,11 +358,69 @@ static bool ReadUtf8BomTextFile(const std::wstring& path, std::wstring& out)
     return true;
 }
 
+static bool FileExists(const std::wstring& path)
+{
+    DWORD attrs = GetFileAttributesW(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+static bool ClearLiveTileIfRequested(bool& handled, std::wstring& failure)
+{
+    handled = false;
+    failure.clear();
+
+    std::wstring localClear = LocalStatePendingClearPath();
+    bool requested = (!localClear.empty() && FileExists(localClear)) || FileExists(PendingClearPath());
+    if (!requested)
+        return true;
+
+    handled = true;
+    try
+    {
+        using namespace winrt::Windows::UI::Notifications;
+        TileUpdater updater = TileUpdateManager::CreateTileUpdaterForApplication();
+        updater.Clear();
+        DeleteFileW(PendingClearPath().c_str());
+        if (!localClear.empty())
+            DeleteFileW(localClear.c_str());
+        return true;
+    }
+    catch (const winrt::hresult_error& e)
+    {
+        wchar_t buf[128]{};
+        swprintf_s(buf, L"Live Tile clear failed in background task, hresult=0x%08X", static_cast<unsigned int>(e.code().value));
+        failure = buf;
+        std::wstring msg = e.message().c_str();
+        if (!msg.empty())
+            failure += L", message=" + msg;
+        return false;
+    }
+    catch (...)
+    {
+        failure = L"Live Tile clear failed in background task due to an unknown exception.";
+        return false;
+    }
+}
+
 static bool UpdateLiveTileFromPendingXml(std::wstring& failure)
 {
     failure.clear();
     std::wstring xmlText;
-    if (!ReadUtf8BomTextFile(PendingXmlPath(), xmlText) || TrimCopy(xmlText).empty())
+    std::wstring localPending = LocalStatePendingXmlPath();
+    std::wstring sourcePath = PendingXmlPath();
+    if (!localPending.empty())
+    {
+        const auto attributes = GetFileAttributesW(localPending.c_str());
+        const auto queryError = attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
+        if (attributes != INVALID_FILE_ATTRIBUTES)
+            sourcePath = localPending;
+        else if (queryError != ERROR_FILE_NOT_FOUND && queryError != ERROR_PATH_NOT_FOUND)
+        {
+            failure = L"The LocalState tile notification payload could not be inspected.";
+            return false;
+        }
+    }
+    if (!ReadUtf8BomTextFile(sourcePath, xmlText) || TrimCopy(xmlText).empty())
     {
         failure = L"No pending Live Tile XML was found for the background task.";
         return false;
@@ -324,6 +430,9 @@ static bool UpdateLiveTileFromPendingXml(std::wstring& failure)
     {
         if (!aip::tile_notification::DeliverWinrt(xmlText, failure)) return false;
         DeleteFileW(PendingXmlPath().c_str());
+        std::wstring localPendingAfterUpdate = LocalStatePendingXmlPath();
+        if (!localPendingAfterUpdate.empty())
+            DeleteFileW(localPendingAfterUpdate.c_str());
         return true;
     }
     catch (const winrt::hresult_error& e)
@@ -360,7 +469,12 @@ struct LiveTileBackgroundTask : winrt::implements<LiveTileBackgroundTask, winrt:
         AppendActivationLog(L"received background task activation");
 
         std::wstring failure;
-        if (UpdateLiveTileFromPendingXml(failure))
+        bool clearHandled = false;
+        if (!ClearLiveTileIfRequested(clearHandled, failure))
+            AppendActivationLog(L"Live Tile background task failed: " + failure);
+        else if (clearHandled)
+            AppendActivationLog(L"Live Tile cleared under package identity");
+        else if (UpdateLiveTileFromPendingXml(failure))
             AppendActivationLog(L"Live Tile update completed under package identity");
         else
             AppendActivationLog(L"Live Tile background task failed: " + failure);

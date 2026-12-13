@@ -69,10 +69,10 @@ static class ChromeProfileCounter
                 return 0;
             }
             if (command.Tray) return TrayRunner(BuildTraySpec(ini));
-            var changes = new Dictionary<string, string>(command.Persistent, StringComparer.OrdinalIgnoreCase);
+            var direct = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var entry in command.Direct)
-                changes[entry.Key] = ManagedProfile.ResolvePath(Directory.GetCurrentDirectory(), Environment.ExpandEnvironmentVariables(entry.Value));
-            Options options = ReadOptions(ini, changes);
+                direct[entry.Key] = ManagedProfile.ResolvePath(Directory.GetCurrentDirectory(), Environment.ExpandEnvironmentVariables(entry.Value));
+            Options options = ReadOptions(ini, command.Persistent, direct);
             if (command.ConfigureOnly)
             {
                 SaveProfile(ini, command.Persistent);
@@ -188,20 +188,34 @@ static class ChromeProfileCounter
         return new ManagedIniFileSpec { FilePath = path, SectionName = Section,
             DefaultContents = "[Settings]\r\nUserDataDirectory=%LOCALAPPDATA%\\Google\\Chrome\\User Data\r\nBackupDirectory=Profile Counter Backups\r\nRunAtStartup=0\r\n" };
     }
-    static Options Resolve(string ini, IDictionary<string, string> stored, IDictionary<string, string> changes)
+    static Options Resolve(
+        string ini,
+        IDictionary<string, string> stored,
+        IDictionary<string, string> changes,
+        IDictionary<string, string> directOverrides = null)
     {
         var values = ManagedProfile.ResolveSettings(Defaults(), stored, changes, CanonicalKey, Normalize);
-        string userData = ManagedProfile.ResolvePath(Path.GetDirectoryName(ini), Environment.ExpandEnvironmentVariables(values[UserDataKey]));
+        string directUserData;
+        string userData = (directOverrides != null && directOverrides.TryGetValue(UserDataKey, out directUserData))
+            ? directUserData
+            : ManagedProfile.ResolvePath(Path.GetDirectoryName(ini), Environment.ExpandEnvironmentVariables(values[UserDataKey]));
+        string directBackup;
+        string backupDirectory = (directOverrides != null && directOverrides.TryGetValue(BackupKey, out directBackup))
+            ? directBackup
+            : ManagedProfile.ResolvePath(userData, Environment.ExpandEnvironmentVariables(values[BackupKey]));
         var options = new Options { IniPath = ini, UserDataDirectory = userData,
-            BackupDirectory = ManagedProfile.ResolvePath(userData, Environment.ExpandEnvironmentVariables(values[BackupKey])),
+            BackupDirectory = backupDirectory,
             RunAtStartup = values[ManagedConfigurationStartup.Key] == "1" };
         string state = Path.Combine(userData, "Local State");
         if (Is(ini, state) || Is(options.BackupDirectory, state) || Is(ini, options.BackupDirectory))
             throw new ArgumentException("The INI, Chrome Local State file, and backup directory must use different paths.");
         return options;
     }
-    internal static Options ReadOptions(string ini, IDictionary<string, string> changes)
-    { return Resolve(ini, ManagedIniFile.LoadSection(IniSpec(ini), false), changes); }
+    internal static Options ReadOptions(
+        string ini,
+        IDictionary<string, string> changes,
+        IDictionary<string, string> directOverrides = null)
+    { return Resolve(ini, ManagedIniFile.LoadSection(IniSpec(ini), false), changes, directOverrides); }
     static void SaveProfile(string ini, IDictionary<string, string> changes)
     {
         string error;

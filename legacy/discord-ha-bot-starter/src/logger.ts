@@ -10,7 +10,11 @@ export const log = pino({
       "password",
       "*.password",
       "token",
-      "*.token"
+      "*.token",
+      "authorization",
+      "*.authorization",
+      "headers.authorization",
+      "*.headers.authorization"
     ],
     censor: "[REDACTED]"
   }

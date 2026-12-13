@@ -22,9 +22,7 @@ function permissionViewForBot(
 
   const candidate = channel as PermissionAwareChannel;
   if (typeof candidate.permissionsFor !== "function") {
-    // Some message-capable structures may not expose permissionsFor through a
-    // narrowed structural type. Don't invent a denial; the REST operation is
-    // still protected by a per-channel error boundary.
+    // Fail closed when a channel does not expose permissionsFor.
     return undefined;
   }
 
@@ -33,8 +31,8 @@ function permissionViewForBot(
 
 export function botCanViewChannel(guild: Guild, channel: unknown): boolean {
   const permissions = permissionViewForBot(guild, channel);
-  if (permissions === undefined) return true;
-  return Boolean(permissions?.has(PermissionFlagsBits.ViewChannel));
+  if (!permissions) return false;
+  return Boolean(permissions.has(PermissionFlagsBits.ViewChannel));
 }
 
 export function botCanReadMessageHistory(
@@ -42,9 +40,9 @@ export function botCanReadMessageHistory(
   channel: unknown
 ): boolean {
   const permissions = permissionViewForBot(guild, channel);
-  if (permissions === undefined) return true;
+  if (!permissions) return false;
   return Boolean(
-    permissions?.has(PermissionFlagsBits.ViewChannel) &&
+    permissions.has(PermissionFlagsBits.ViewChannel) &&
       permissions.has(PermissionFlagsBits.ReadMessageHistory)
   );
 }

@@ -340,7 +340,11 @@ static void ConfigureBrowser(const std::shared_ptr<State>& state, ICoreWebView2C
                 const bool allowed = gotUri && state->cleanup.AllowNavigation(state->cleanupSequence, raw, navigation);
                 args->put_Cancel(!allowed); CoTaskMemFree(raw); return S_OK;
             }
-            if (!gotUri || !AllowedNavigation(raw)) args->put_Cancel(TRUE);
+            if (!gotUri || !AllowedNavigation(raw)) {
+                args->put_Cancel(TRUE);
+                CoTaskMemFree(raw);
+                return S_OK;
+            }
             CoTaskMemFree(raw); state->navigation = navigation;
             CancelRequests(state, true); SetSignInStatus(state, L"Loading the official game/sign-in page. Complete any account security verification in the page."); SetTimer(state->window, 1, 30000, nullptr);
             return S_OK;

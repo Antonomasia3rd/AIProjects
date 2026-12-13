@@ -14,7 +14,7 @@ class ContentGoogleCalendarProvider {
     aip::content::AsyncSource<Result> source;
     std::shared_ptr<aip::google_calendar::Session> session=std::make_shared<aip::google_calendar::Session>();
     ContentDateTimeProvider header{WakePollThread};
-    std::wstring key;
+    std::wstring key,accountKey;
 public:
 #ifdef DESKTOPSTUB_INERT_HARDWARE
     aip::google_calendar::Hooks testHooks;
@@ -33,8 +33,10 @@ public:
         }
         if((display.eventWindow==L"DaysAhead"&&(display.daysAhead<1||display.daysAhead>31))||display.maxEvents<1||display.maxEvents>10){Cancel();view.ok=false;view.status=L"Google Calendar supports a look-ahead of 1 to 31 days and 1 to 10 visible events.";return view;}
         const int queryDays=display.eventWindow==L"TodayAndTomorrow"?2:display.daysAhead;
-        const auto requested=aip::google_calendar::ConfigurationKey(cfg)+L"|"+std::to_wstring(now/86400)+L"|"+std::to_wstring(queryDays);
-        if(key!=requested){source.CancelPending();session->Clear();key=requested;}
+        const auto requestedAccount=aip::google_calendar::ConfigurationKey(cfg);
+        const auto requested=requestedAccount+L"|"+std::to_wstring(now/86400)+L"|"+std::to_wstring(queryDays);
+        if(key!=requested){source.CancelPending();key=requested;}
+        if(accountKey!=requestedAccount){session->Clear();accountKey=requestedAccount;}
         aip::google_calendar::Hooks hooks;
 #ifdef DESKTOPSTUB_INERT_HARDWARE
         hooks=testHooks;hooks.inert=true;
@@ -80,6 +82,6 @@ public:
         }
         if(view.events.empty())view.status=L"No upcoming events.";return view;
     }
-    void Cancel(){source.CancelPending();session->Clear();key.clear();header.Cancel();}
-    void Stop(){source.CancelPending();source.Stop();session->Clear();key.clear();header.Stop();}
+    void Cancel(){source.CancelPending();session->Clear();key.clear();accountKey.clear();header.Cancel();}
+    void Stop(){source.CancelPending();source.Stop();session->Clear();key.clear();accountKey.clear();header.Stop();}
 };

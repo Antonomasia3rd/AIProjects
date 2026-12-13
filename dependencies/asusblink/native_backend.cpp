@@ -52,7 +52,12 @@ public:
             if (!ok && failure == ERROR_IO_PENDING) failure = GetLastError();
         }
         CloseHandle(request.hEvent);
-        if (!ok) { error = L"ASUS device request failed (error " + std::to_wstring(failure) + L")."; return false; }
+        if (!ok) {
+            CloseHandle(device_);
+            device_ = INVALID_HANDLE_VALUE;
+            error = L"ASUS device request failed (error " + std::to_wstring(failure) + L").";
+            return false;
+        }
         if (!AcceptedResponse(output.data(), bytes)) { error = L"ASUS firmware returned a truncated or rejected response."; return false; }
         error.clear(); return true;
     }

@@ -526,10 +526,16 @@ bool HandleEpTaskbar(HMODULE module) {
 
     // Keep the module for the life of the process, so the hook and the patch
     // never outlive it.
-    HMODULE pinned;
-    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                           GET_MODULE_HANDLE_EX_FLAG_PIN,
-                       reinterpret_cast<LPCWSTR>(module), &pinned);
+    HMODULE pinned = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                GET_MODULE_HANDLE_EX_FLAG_PIN,
+                            reinterpret_cast<LPCWSTR>(module), &pinned)) {
+        Wh_Log(L"Pinning ExplorerPatcher taskbar failed (%lu); left alone",
+               GetLastError());
+        g_epHandled.store(false);
+        ReleaseSRWLockExclusive(&g_epLock);
+        return false;
+    }
 
     if (void* handler = FindCameraStateHandler(image)) {
         if (Wh_SetFunctionHook(

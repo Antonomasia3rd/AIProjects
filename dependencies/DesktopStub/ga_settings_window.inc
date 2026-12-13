@@ -221,13 +221,15 @@ static void Rows(const std::shared_ptr<State>& s){
     if(s->focus>=static_cast<int>(s->rows.size()))s->focus=0;
 }
 static void Fonts(const std::shared_ptr<State>& s){
-    for(auto* font:{&s->regular,&s->heading,&s->sectionFont,&s->selectedFont}){if(*font)DeleteObject(*font);*font=nullptr;}
     NONCLIENTMETRICSW metrics{};metrics.cbSize=sizeof(metrics);using GetMetrics=BOOL(WINAPI*)(UINT,UINT,PVOID,UINT,UINT);
     const auto get=reinterpret_cast<GetMetrics>(GetProcAddress(GetModuleHandleW(L"user32.dll"),"SystemParametersInfoForDpi"));
     if(!(get?get(SPI_GETNONCLIENTMETRICS,sizeof(metrics),&metrics,0,s->dpi):SystemParametersInfoW(SPI_GETNONCLIENTMETRICS,sizeof(metrics),&metrics,0)))return;
-    s->heading=CreateFontIndirectW(&metrics.lfCaptionFont);auto menu=metrics.lfMenuFont;menu.lfWeight=FW_NORMAL;menu.lfUnderline=FALSE;s->regular=CreateFontIndirectW(&menu);
-    menu.lfWeight=FW_SEMIBOLD;s->sectionFont=CreateFontIndirectW(&menu);menu.lfUnderline=TRUE;s->selectedFont=CreateFontIndirectW(&menu);
+    HFONT oldRegular=s->regular,oldHeading=s->heading,oldSection=s->sectionFont,oldSelected=s->selectedFont;
+    HFONT newHeading=CreateFontIndirectW(&metrics.lfCaptionFont);auto menu=metrics.lfMenuFont;menu.lfWeight=FW_NORMAL;menu.lfUnderline=FALSE;HFONT newRegular=CreateFontIndirectW(&menu);
+    menu.lfWeight=FW_SEMIBOLD;HFONT newSection=CreateFontIndirectW(&menu);menu.lfUnderline=TRUE;HFONT newSelected=CreateFontIndirectW(&menu);
+    s->heading=newHeading;s->regular=newRegular;s->sectionFont=newSection;s->selectedFont=newSelected;
     for(const auto control:{s->status})if(control)SendMessageW(control,WM_SETFONT,reinterpret_cast<WPARAM>(s->regular),TRUE);
+    for(const auto oldFont:{oldRegular,oldHeading,oldSection,oldSelected})if(oldFont)DeleteObject(oldFont);
 }
 static void CaptionMetrics(const std::shared_ptr<State>& s){
     s->captionHeight=D(*s,42);s->captionButtons={};
@@ -318,11 +320,12 @@ static void Paint(const std::shared_ptr<State>& s,HDC destination){
     // Interaction is expressed through readable text/weight and the existing
     // underlined navigation selection. Never tint the row's background.
     const auto mark=[&](RECT,int first,int last){return s->pointer.hover>=first&&s->pointer.hover<=last;};
-    const auto draw=[&](std::wstring_view text,RECT r,HFONT font,COLORREF color){if(text.empty()||r.right<=r.left||r.bottom<=r.top)return;SelectObject(dc,font?font:GetStockObject(DEFAULT_GUI_FONT));SetTextColor(dc,color);
+    const auto draw=[&](std::wstring_view text,RECT r,HFONT font,COLORREF color){if(text.empty()||r.right<=r.left||r.bottom<=r.top)return;HGDIOBJ previousFont=SelectObject(dc,font?font:GetStockObject(DEFAULT_GUI_FONT));SetTextColor(dc,color);
         const DWORD flags=DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX;
         if(surface.buffer){DTTOPTS options{};options.dwSize=sizeof(options);options.dwFlags=DTT_COMPOSITED|DTT_TEXTCOLOR;options.crText=color;
             if(FAILED(s->composition.text(s->composition.theme,dc,0,0,text.data(),static_cast<int>(text.size()),flags,&r,&options)))textFailed=true;
-        }else DrawTextW(dc,text.data(),static_cast<int>(text.size()),&r,flags);};
+        }else DrawTextW(dc,text.data(),static_cast<int>(text.size()),&r,flags);
+        if(previousFont&&previousFont!=HGDI_ERROR)SelectObject(dc,previousFont);};
     const int top=ContentTop(*s);
     if(s->customCaption){const int iconSize=D(*s,16),inset=(std::max)(0,(top-iconSize)/2);HICON icon=reinterpret_cast<HICON>(SendMessageW(g_hwnd,WM_GETICON,ICON_SMALL2,0));
         if(!icon)icon=reinterpret_cast<HICON>(GetClassLongPtrW(g_hwnd,GCLP_HICONSM));if(!icon)icon=LoadIconW(nullptr,IDI_APPLICATION);

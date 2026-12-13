@@ -5,6 +5,7 @@
 // @version         1.1.0
 // @author          ChatGPT
 // @include         WINWORD.EXE
+// @architecture    x86-64
 // @compilerOptions -lole32 -loleaut32 -luuid
 // ==/WindhawkMod==
 
@@ -250,6 +251,9 @@ static ProviderGetName_t
 // ============================================================================
 
 static HANDLE g_stopEvent =
+    nullptr;
+
+static HANDLE g_afterInitEvent =
     nullptr;
 
 static HANDLE g_loaderThread =
@@ -627,10 +631,14 @@ static bool ValidateMso(
 
 
     if (nt->Signature !=
-        IMAGE_NT_SIGNATURE) {
+            IMAGE_NT_SIGNATURE ||
+        nt->FileHeader.Machine !=
+            IMAGE_FILE_MACHINE_AMD64 ||
+        nt->OptionalHeader.Magic !=
+            IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
 
         Wh_Log(
-            L"Invalid mso.dll PE header");
+            L"Invalid or non-x64 mso.dll PE header");
 
         return false;
     }
@@ -2502,10 +2510,17 @@ static DWORD WINAPI
 LoaderThreadProc(
     void*) {
 
-    if (WaitForSingleObject(
-            g_stopEvent,
-            250) !=
-        WAIT_TIMEOUT) {
+    HANDLE startHandles[2] = {
+        g_stopEvent,
+        g_afterInitEvent,
+    };
+
+    if (WaitForMultipleObjects(
+            2,
+            startHandles,
+            FALSE,
+            INFINITE) !=
+        WAIT_OBJECT_0 + 1) {
 
 
         return 0;
@@ -2598,6 +2613,33 @@ BOOL Wh_ModInit() {
     }
 
 
+    g_afterInitEvent =
+        CreateEventW(
+            nullptr,
+            TRUE,
+            FALSE,
+            nullptr);
+
+
+    if (!g_afterInitEvent) {
+
+
+        Wh_Log(
+            L"CreateEventW(afterInit) failed");
+
+
+        CloseHandle(
+            g_stopEvent);
+
+
+        g_stopEvent =
+            nullptr;
+
+
+        return FALSE;
+    }
+
+
     g_loaderThread =
         CreateThread(
             nullptr,
@@ -2616,6 +2658,14 @@ BOOL Wh_ModInit() {
 
 
         CloseHandle(
+            g_afterInitEvent);
+
+
+        g_afterInitEvent =
+            nullptr;
+
+
+        CloseHandle(
             g_stopEvent);
 
 
@@ -2628,6 +2678,17 @@ BOOL Wh_ModInit() {
 
 
     return TRUE;
+}
+
+
+void Wh_ModAfterInit() {
+
+    if (g_afterInitEvent) {
+
+
+        SetEvent(
+            g_afterInitEvent);
+    }
 }
 
 
@@ -2686,6 +2747,18 @@ void Wh_ModUninit() {
 
 
         g_scanThread =
+            nullptr;
+    }
+
+
+    if (g_afterInitEvent) {
+
+
+        CloseHandle(
+            g_afterInitEvent);
+
+
+        g_afterInitEvent =
             nullptr;
     }
 

@@ -22,5 +22,4 @@ set "RC=%ERRORLEVEL%"
 
 echo.
 echo Node exited with code %RC%.
-pause
 exit /b %RC%

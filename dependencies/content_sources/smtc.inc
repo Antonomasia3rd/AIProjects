@@ -146,7 +146,7 @@ inline winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSession
     try{for(const auto& session:manager.GetSessions()){
         if(sessions.size()>=64)break;const auto id=std::wstring(session.SourceAppUserModelId());
         std::wstring checked=id,issue;if(!NormalizeSmtcSelectionSetting(L"sessionappid",checked,issue)||checked.empty())continue;
-        if(winrt::get_abi(session)==winrt::get_abi(current))currentIndex=sessions.size();
+        if(session==current)currentIndex=sessions.size();
         sessions.push_back(session);ids.push_back(id);
     }}catch(...){if(selection.mode!=L"Current")throw;}
     if(applications){*applications=ids;std::sort(applications->begin(),applications->end());applications->erase(std::unique(applications->begin(),applications->end()),applications->end());}
@@ -223,7 +223,13 @@ inline SmtcSessionData ReadSmtcSessionProperties(
                     reader.ReadBytes(winrt::array_view<std::uint8_t>(data.artworkBytes));
                 }
             }
+        } catch (const winrt::hresult_error& exception) {
+            if (static_cast<HRESULT>(exception.code()) == HRESULT_FROM_WIN32(ERROR_CANCELLED) ||
+                static_cast<HRESULT>(exception.code()) == E_ABORT || (canceled && canceled())) throw;
+            data.artworkBytes.clear();
+            data.artworkError = L"Could not read the media artwork before its deadline.";
         } catch (...) {
+            if (canceled && canceled()) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_CANCELLED));
             data.artworkBytes.clear();
             data.artworkError = L"Could not read the media artwork before its deadline.";
         }
@@ -298,7 +304,6 @@ class SmtcWorkerSession {
             appIconKey_ = data.appId; appIconBytes_.clear(); appIconError_.clear(); appIconRetryAfter_ = {};
         }
         if (appIconBytes_.empty() && smtc_detail::Clock::now() >= appIconRetryAfter_) {
-            appIconRetryAfter_ = smtc_detail::Clock::now() + std::chrono::minutes(5);
             try {
                 if (canceled && canceled()) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_CANCELLED));
                 using namespace winrt::Windows::ApplicationModel;
@@ -318,7 +323,10 @@ class SmtcWorkerSession {
                 reader.ReadBytes(winrt::array_view<std::uint8_t>(bytes));
                 if (canceled && canceled()) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_CANCELLED));
                 appIconBytes_ = std::move(bytes); appIconError_.clear();
-            } catch (const winrt::hresult_error&) {
+            } catch (const winrt::hresult_error& exception) {
+                if (static_cast<HRESULT>(exception.code()) == HRESULT_FROM_WIN32(ERROR_CANCELLED) ||
+                    static_cast<HRESULT>(exception.code()) == E_ABORT || (canceled && canceled())) throw;
+                appIconRetryAfter_ = smtc_detail::Clock::now() + std::chrono::minutes(5);
                 appIconError_ = L"The player's application icon is unavailable; showing playback status.";
             }
         }
@@ -360,7 +368,7 @@ class SmtcWorkerSession {
             try{sessionsToken_=manager_.SessionsChanged([weak](const auto&,const auto&){SmtcEventState::Notify(weak);});sessionsSubscribed_=true;}
             catch(...){sessionsSubscribed_=false;}
         }
-        if (winrt::get_abi(watchedSession_) != winrt::get_abi(session)) { RevokeSession(); watchedSession_ = session; }
+        if (watchedSession_ != session) { RevokeSession(); watchedSession_ = session; }
         if (session != nullptr && !sessionEventsAttempted_) {
             sessionEventsAttempted_ = true;
             sessionEpoch_ = std::make_shared<SmtcSessionEventEpoch>(); sessionEpoch_->destination = state;

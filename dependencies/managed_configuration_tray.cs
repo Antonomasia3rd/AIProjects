@@ -333,9 +333,18 @@ namespace AIProjects.Dependencies
                 throw new ArgumentException("A complete tray configuration specification is required.", "spec");
             string identity = InstanceIdentity(spec);
             bool created;
-            using (var mutex = new Mutex(true, ManagedNamedObjects.CurrentUserScopedName("ConfigurationTray", identity), out created))
+            using (var mutex = ManagedNamedObjects.CreateMutex(false, ManagedNamedObjects.CurrentUserScopedName("ConfigurationTray", identity), false, out created))
             {
-                if (!created)
+                bool acquired = false;
+                try
+                {
+                    acquired = mutex.WaitOne(0);
+                }
+                catch (AbandonedMutexException)
+                {
+                    acquired = true;
+                }
+                if (!acquired)
                 {
                     if (spec.ReloadExistingInstance && spec.ReloadResidentSession != null)
                         return ReloadExisting(spec);
@@ -451,7 +460,11 @@ namespace AIProjects.Dependencies
                         }
                     }
                 }
-                finally { mutex.ReleaseMutex(); }
+                finally
+                {
+                    try { mutex.ReleaseMutex(); }
+                    catch (ApplicationException) { }
+                }
             }
             return 0;
         }

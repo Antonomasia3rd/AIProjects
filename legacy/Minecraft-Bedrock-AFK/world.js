@@ -53,7 +53,14 @@ class World {
     this.ChunkColumn = createChunkColumn(chunkRegistry)
     this.columns = new Map()
     this.blockOverrides = new Map()
-    this.loadedChunks = 0
+    this.maxBlockOverrides =
+      Number.isInteger(dependencies.maxBlockOverrides) && dependencies.maxBlockOverrides > 0
+        ? dependencies.maxBlockOverrides
+        : 10000
+  }
+
+  get loadedChunks () {
+    return this.columns.size
   }
 
   chunkKey (x, z) { return `${x},${z}` }
@@ -61,25 +68,30 @@ class World {
 
   loadLevelChunk (packet) {
     try {
+      if (!packet || typeof packet !== 'object') return false
       const cx = packet.x
       const cz = packet.z
-      if (packet.sub_chunk_count < 0) return false
+      if (!Number.isFinite(cx) || !Number.isFinite(cz)) return false
+      if (!Number.isFinite(packet.sub_chunk_count) || packet.sub_chunk_count < 0) return false
       const column = new this.ChunkColumn({ x: cx, z: cz })
       column.networkDecodeNoCache(packet.payload, packet.sub_chunk_count)
       // A failed replacement must not discard an already decoded column.
       this.columns.set(this.chunkKey(cx, cz), column)
-      this.loadedChunks++
       return true
     } catch (err) {
-      console.error(`❌ Gagal decode chunk ${packet.x},${packet.z}:`, err.message)
+      console.error(`❌ Gagal decode chunk ${packet?.x},${packet?.z}:`, err?.message || err)
       return false
     }
   }
 
   async loadSubChunk (packet) {
-    for (const entry of packet?.entries || []) {
+    if (!packet || typeof packet !== 'object' || !packet.origin) return
+    if (!Number.isFinite(packet.origin.x) || !Number.isFinite(packet.origin.y) || !Number.isFinite(packet.origin.z)) return
+    for (const entry of Array.isArray(packet.entries) ? packet.entries : []) {
       try {
+        if (!entry || typeof entry !== 'object') continue
         if (entry.result && entry.result !== 'success') continue
+        if (!Number.isFinite(entry.dx) || !Number.isFinite(entry.dy) || !Number.isFinite(entry.dz)) continue
 
         const cx = packet.origin.x + entry.dx
         const cz = packet.origin.z + entry.dz
@@ -89,7 +101,7 @@ class World {
 
         await column.networkDecodeSubChunkNoCache(cy, entry.payload)
       } catch (err) {
-        console.error('❌ Gagal decode subchunk:', err.message)
+        console.error('❌ Gagal decode subchunk:', err?.message || err)
       }
     }
   }
@@ -201,10 +213,16 @@ class World {
   }
 
   setBlockOverride (x, y, z, name) {
-    this.blockOverrides.set(
-      this.blockKey(Math.floor(x), Math.floor(y), Math.floor(z)),
-      normalizeBlockName(name)
-    )
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return
+    const key = this.blockKey(Math.floor(x), Math.floor(y), Math.floor(z))
+    if (this.blockOverrides.has(key)) {
+      this.blockOverrides.delete(key)
+    }
+    this.blockOverrides.set(key, normalizeBlockName(name))
+    while (this.blockOverrides.size > this.maxBlockOverrides) {
+      const oldestKey = this.blockOverrides.keys().next().value
+      this.blockOverrides.delete(oldestKey)
+    }
   }
 
   clearFarChunks (botPos, radius = 8) {

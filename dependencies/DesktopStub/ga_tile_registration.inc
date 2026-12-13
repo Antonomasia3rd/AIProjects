@@ -204,7 +204,9 @@ static bool PrepareTileRegistrationPackage(const aip::tile_registration::Target&
     if(!TileRegistrationReadText(activationPath,previousActivation,aip::tile_registration::MaximumActivationBytes)||previousActivation!=activation){
         // Keep a click from observing a truncated identity/profile record while
         // the host republishes. This file contains public activation data only.
-        const auto temporary=activationPath+L".tmp-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
+        static std::atomic<unsigned long long> nextTempCounter{ 0 };
+        const auto seq = nextTempCounter.fetch_add(1, std::memory_order_relaxed) + 1;
+        const auto temporary=activationPath+L".tmp-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64())+L"-"+std::to_wstring(seq);
         std::string encoded;if(!aip::TryWideToUtf8(activation,encoded)){error=L"Registration activation text could not be encoded.";return false;}
         HANDLE file=CreateFileW(temporary.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_TEMPORARY|FILE_FLAG_WRITE_THROUGH,nullptr);
         if(file==INVALID_HANDLE_VALUE){error=L"Could not prepare the Registration activation record.";return false;}

@@ -17,9 +17,12 @@ struct Job {
     aip::kuro::auth::CaptchaProof proof;aip::kuro::auth::Result result;
     std::vector<aip::kuro::Role> roles;std::wstring issue;bool lookupOnly=false;
 };
-static void CleanupBrowserData(const std::wstring& dir) noexcept {
-    if(dir.empty())return;
+static bool CleanupBrowserData(const std::wstring& dir) noexcept {
+    if(dir.empty())return true;
     try{
+        const DWORD attrs=GetFileAttributesW(dir.c_str());
+        if(attrs==INVALID_FILE_ATTRIBUTES)return true;
+        if((attrs&FILE_ATTRIBUTE_REPARSE_POINT)!=0)return RemoveDirectoryW(dir.c_str())!=FALSE;
         WIN32_FIND_DATAW entry{};
         HANDLE find=FindFirstFileW((dir+L"\\*").c_str(),&entry);
         if(find!=INVALID_HANDLE_VALUE){
@@ -36,8 +39,15 @@ static void CleanupBrowserData(const std::wstring& dir) noexcept {
             }while(FindNextFileW(find,&entry));
             FindClose(find);
         }
-        RemoveDirectoryW(dir.c_str());
-    }catch(...){}
+        return RemoveDirectoryW(dir.c_str())!=FALSE||GetFileAttributesW(dir.c_str())==INVALID_FILE_ATTRIBUTES;
+    }catch(...){return false;}
+}
+static void CleanupBrowserDataWithRetry(const std::wstring& dir) noexcept {
+    if(dir.empty())return;
+    for(int attempt=0;attempt<4;++attempt){
+        if(CleanupBrowserData(dir))return;
+        Sleep(50);
+    }
 }
 struct State {
     HWND window=nullptr,heading=nullptr,emailLabel=nullptr,email=nullptr,passwordLabel=nullptr,password=nullptr,login=nullptr,
@@ -52,7 +62,7 @@ struct State {
     ~State(){
         if(controller)controller->Close();
         view.Reset();controller.Reset();environment.Reset();
-        CleanupBrowserData(browserData);
+        CleanupBrowserDataWithRetry(browserData);
         aip::kuro::auth::Wipe(fingerprint);
     }
 };
@@ -101,7 +111,7 @@ static void CloseBrowser(const std::shared_ptr<State>& state){
     ++state->browserGeneration;state->captcha=false;state->captchaRetry=false;state->navigationReady=state->scriptReady=false;
     state->challengeNavigation=0;state->browserLoadDeadline=0;KillTimer(state->window,2);aip::kuro::auth::Wipe(state->nonce);
     if(state->controller)state->controller->Close();state->view.Reset();state->controller.Reset();state->environment.Reset();
-    CleanupBrowserData(state->browserData);
+    CleanupBrowserDataWithRetry(state->browserData);
     const bool expanded=state->browserVisible;state->browserVisible=false;
     if(expanded&&Live(state)){RECT bounds{};GetWindowRect(state->window,&bounds);
         SetWindowPos(state->window,nullptr,0,0,bounds.right-bounds.left,state->compactHeight,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);}
@@ -343,7 +353,20 @@ static bool OpenKuroSignInForTile(HWND owner,const std::wstring& tileId){
     state->deviceId=found->kuro.deviceId.empty()?RandomId():found->kuro.deviceId;
     wchar_t temporary[MAX_PATH]{};const auto temporarySize=GetTempPathW(MAX_PATH,temporary);const auto browserId=RandomId(true);
     if(!temporarySize||temporarySize>=MAX_PATH||state->deviceId.empty()||browserId.empty())return false;
-    state->browserData=std::wstring(temporary)+L"DesktopStub-KuroVerification-"+browserId;
+    const std::wstring tempBase(temporary);
+    WIN32_FIND_DATAW stale{};
+    HANDLE staleFind=FindFirstFileW((tempBase+L"DesktopStub-KuroVerification-*").c_str(),&stale);
+    if(staleFind!=INVALID_HANDLE_VALUE){
+        do{
+            if((stale.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)==0)continue;
+            const std::wstring candidate=tempBase+stale.cFileName;
+            bool inUse=false;
+            for(const auto& item:windows)if(IEquals(item.second->browserData,candidate)){inUse=true;break;}
+            if(!inUse)CleanupBrowserData(candidate);
+        }while(FindNextFileW(staleFind,&stale));
+        FindClose(staleFind);
+    }
+    state->browserData=tempBase+L"DesktopStub-KuroVerification-"+browserId;
     // InPrivate mode is mandatory. This directory is never used to import a
     // browser or game session, and the browser never receives the password.
     MONITORINFO monitor{};monitor.cbSize=sizeof(monitor);RECT work{};

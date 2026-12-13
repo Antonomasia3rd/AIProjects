@@ -34,7 +34,8 @@ namespace AIProjects.Dependencies
                 string lockName = ManagedNamedObjects.MachineScopedName(
                     "ManagedLog",
                     path.ToUpperInvariant());
-                using (var mutationLock = new Mutex(false, lockName))
+                bool createdNew;
+                using (var mutationLock = ManagedNamedObjects.CreateMutex(false, lockName, true, out createdNew))
                 {
                     bool owns = false;
                     try

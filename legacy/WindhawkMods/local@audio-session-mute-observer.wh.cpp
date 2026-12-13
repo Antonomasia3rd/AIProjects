@@ -328,7 +328,7 @@ BOOL Wh_ModInit() {
     if (!dll) return FALSE;
     Wh_Log(L"[AudioSession] Candidate AudioSrv host pid=%lu dll=%p",
            GetCurrentProcessId(), dll);
-    if (!ModuleMatches(dll)) return TRUE;
+    if (!ModuleMatches(dll)) return FALSE;
     g_targetProcess.store(true, std::memory_order_release);
     LoadSettings();
     const uintptr_t base = reinterpret_cast<uintptr_t>(dll);

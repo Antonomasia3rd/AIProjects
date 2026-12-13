@@ -1,12 +1,26 @@
 @echo off
 setlocal EnableExtensions
 rem Compile only. The product supplies its folder and metadata source name.
+if "%~1"=="" (
+    echo ERROR: Product directory argument is required.
+    exit /b 2
+)
+if "%~2"=="" (
+    echo ERROR: Product name argument is required.
+    exit /b 2
+)
 set "PRODUCT_DIR=%~f1"
 set "PRODUCT=%~2"
 set "DEPS=%~dp0"
 set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-if not exist "%PRODUCT_DIR%\%PRODUCT%.cs" exit /b 2
-if not exist "%CSC%" exit /b 2
+if not exist "%PRODUCT_DIR%\%PRODUCT%.cs" (
+    echo ERROR: Product source file not found: "%PRODUCT_DIR%\%PRODUCT%.cs"
+    exit /b 2
+)
+if not exist "%CSC%" (
+    echo ERROR: C# compiler not found at "%CSC%".
+    exit /b 2
+)
 if not exist "%PRODUCT_DIR%\build" mkdir "%PRODUCT_DIR%\build"
 if errorlevel 1 exit /b %ERRORLEVEL%
 "%CSC%" /nologo /warn:4 /warnaserror+ /optimize+ /target:exe ^

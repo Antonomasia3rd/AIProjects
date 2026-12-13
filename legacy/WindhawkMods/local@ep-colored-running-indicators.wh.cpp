@@ -1599,7 +1599,7 @@ const wchar_t* BaseNameFromPath(const wchar_t* path) {
 }
 
 bool IsExplorerPatcherTaskbarModule(HMODULE module) {
-    if (!module) {
+    if (!module || (reinterpret_cast<ULONG_PTR>(module) & 3) != 0) {
         return false;
     }
 
@@ -8182,7 +8182,14 @@ HMODULE WINAPI LoadLibraryExW_Hook(
             hFile,
             dwFlags);
 
+    constexpr DWORD kNonExecutableLoadFlags =
+        LOAD_LIBRARY_AS_DATAFILE |
+        LOAD_LIBRARY_AS_IMAGE_RESOURCE |
+        LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE;
+
     if (module &&
+        (dwFlags & kNonExecutableLoadFlags) == 0 &&
+        (reinterpret_cast<ULONG_PTR>(module) & 3) == 0 &&
         IsExplorerPatcherTaskbarModule(
             module)) {
 

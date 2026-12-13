@@ -59,6 +59,8 @@ struct DesktopStubPackagedStartupWorker
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 status = result; error = failure; busy = false;
+                if (mutate && !ok && (!pending || !pendingMutate))
+                    haveDesired = false;
             }
             if (!ok) Log(L"[!] Windows startup task: %s. If the package predates this option, regenerate its Windows10 manifest, register it again, and relaunch the packaged entry.", failure.c_str());
             else Log(L"Windows startup task: %s", aip::PackagedStartupStateName(result.state));

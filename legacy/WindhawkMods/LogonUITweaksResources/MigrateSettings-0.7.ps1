@@ -17,7 +17,9 @@ nothing to copy.
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     # Where Windhawk keeps its mods' settings; another key only for tests.
-    [string]$ModsKey = 'HKLM:\SOFTWARE\Windhawk\Engine\Mods'
+    [string]$ModsKey = 'HKLM:\SOFTWARE\Windhawk\Engine\Mods',
+    # Overwrite existing 0.7+ settings values when explicitly requested.
+    [switch]$Force
 )
 $ErrorActionPreference = 'Stop'
 
@@ -77,9 +79,14 @@ foreach ($id in 'local@logonui-tweaks', 'logonui-tweaks') {
     $key = Get-Item -LiteralPath $path
     $names = $key.GetValueNames()
     $copied = 0
+    $skipped = 0
     foreach ($old in $moved.Keys) {
         if ($names -notcontains $old) { continue }
         $new = $moved[$old]
+        if (-not $Force -and ($names -contains $new)) {
+            $skipped++
+            continue
+        }
         $kind = $key.GetValueKind($old)
         $value = $key.GetValue($old)
         if ($PSCmdlet.ShouldProcess("$id\$new", "Set to '$value' (from $old)")) {
@@ -87,7 +94,7 @@ foreach ($id in 'local@logonui-tweaks', 'logonui-tweaks') {
             $copied++
         }
     }
-    Write-Output "${id}: copied $copied of the $($moved.Count) moved settings."
+    Write-Output "${id}: copied $copied of the $($moved.Count) moved settings ($skipped already present and skipped)."
 }
 if (-not $found) {
     Write-Output 'No LogonUI Tweaks settings in the registry: the mod is not installed, was removed, or Windhawk is portable.'

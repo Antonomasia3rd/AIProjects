@@ -44,7 +44,7 @@ static bool ContentTimeZoneUtcToLocal(aip::datetime::UTC utc,const DYNAMIC_TIME_
     const auto source=DateTimeSystemTime(aip::datetime::FromSeconds(utc));SYSTEMTIME target{};
     if(!SystemTimeToTzSpecificLocalTimeEx(&zone,&source,&target))return false;local=DateTimeCivil(target);return true;
 }
-static bool ContentTimeZoneLocalToUtc(const aip::datetime::Civil& local,const std::wstring& name,aip::datetime::UTC& utc) {
+static bool ContentTimeZoneLocalToUtc(const aip::datetime::Civil& local,const std::wstring& name,aip::datetime::UTC& utc,bool allowDstTransition=false) {
     using namespace aip::datetime;DYNAMIC_TIME_ZONE_INFORMATION zone{};if(!Valid(local)||!ResolveContentTimeZone(name,zone))return false;
     TIME_ZONE_INFORMATION year{};if(!GetTimeZoneInformationForYear(static_cast<USHORT>(local.year),&zone,&year))return false;
     std::set<UTC> matches;
@@ -54,8 +54,14 @@ static bool ContentTimeZoneLocalToUtc(const aip::datetime::Civil& local,const st
         if(ContentTimeZoneUtcToLocal(candidate,zone,roundtrip)&&Seconds(roundtrip)==Seconds(local))matches.insert(candidate);
     }
     // A missing spring-forward time has no match; repeated autumn times have
-    // two. Both are actionable errors instead of silently choosing an hour.
-    if(matches.size()!=1)return false;utc=*matches.begin();return true;
+    // two. Both are actionable errors unless the caller explicitly requests
+    // DST transition resolution (e.g. a midnight display-window boundary).
+    if(matches.size()==1){utc=*matches.begin();return true;}
+    if(!allowDstTransition)return false;
+    if(matches.size()>1){utc=*matches.begin();return true;}
+    // Spring-forward gap (e.g. 00:00 skipped to 01:00): fall forward to the
+    // transition instant.
+    utc=Seconds(local)+static_cast<UTC>(year.Bias+year.StandardBias)*60;return true;
 }
 static std::wstring ContentDateTimeFormat(const aip::datetime::Civil& civil,const std::wstring& format) {
     if(format!=L"System")return aip::datetime::Time(civil,format);
@@ -120,7 +126,7 @@ static bool ContentCalendarDisplayEnd(const aip::datetime::CalendarConfiguration
     using namespace aip::datetime;
     if(cfg.eventWindow!=L"TodayAndTomorrow"){end=now+static_cast<UTC>(cfg.daysAhead)*86400;return true;}
     Civil local;if(!ContentTimeZoneUtcToLocal(now,zone,local))return false;
-    const auto boundary=FromDays(Days(local)+2);return ContentTimeZoneLocalToUtc(boundary,cfg.timeZone,end);
+    const auto boundary=FromDays(Days(local)+2);return ContentTimeZoneLocalToUtc(boundary,cfg.timeZone,end,true);
 }
 static bool CalendarFileAttributesAllowed(DWORD attributes,bool directory,std::wstring& error) {
     // The recall constants are literal for older SDK headers. Reject cloud

@@ -303,7 +303,8 @@ static class TaskSchedulerMigration
         if (values.TryGetValue(OldSidKey, out value)) options.OldSID = value;
         if (values.TryGetValue(NewUserKey, out value)) options.NewUser = value;
         if (values.TryGetValue(BackupDirectoryKey, out value))
-            options.BackupDirectory = ResolveExecutableDirectoryPath(
+            options.BackupDirectory = ResolveProfilePath(
+                Environment.CurrentDirectory,
                 String.IsNullOrWhiteSpace(value) ? DefaultBackupDirectoryName : value);
         if (values.TryGetValue(TaskPathKey, out value)) options.TaskPath = value;
         if (values.TryGetValue(IncludeCredentialSensitiveTasksKey, out value))
@@ -599,7 +600,7 @@ static class TaskSchedulerMigration
                     string existingSddl = null;
                     try
                     {
-                        existingSddl = (string)taskRef.Task.GetSecurityDescriptor(0xF);
+                        existingSddl = (string)taskRef.Task.GetSecurityDescriptor(0x7);
                     }
                     catch
                     {
