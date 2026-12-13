@@ -78,19 +78,19 @@ static class RegistryNotificationServiceSourceCheck
                 "HKEY_USERS notifications are armed before enumeration",
                 shared,
                 "private void WatchUsersRoot()",
-                "int status = RegNotifyChangeKeyValue(",
+                "int status = RegisterNotifyChange(",
                 "AttachToExistingUsers();");
             RequireOrderAfter(
                 "user-root notifications are armed before probing settings",
                 shared,
                 "private void WatchUserRoot(",
-                "int status = RegNotifyChangeKeyValue(",
+                "int status = RegisterNotifyChange(",
                 "bool settingsExist;");
             RequireOrderAfter(
                 "per-user notifications are armed before processing keys",
                 shared,
                 "private void WatchUserKey(",
-                "int status = RegNotifyChangeKeyValue(",
+                "int status = RegisterNotifyChange(",
                 "ProcessAllKeys(baseKey, sid);");
             Require(
                 "AllowContent declares its desired DWORD only",
