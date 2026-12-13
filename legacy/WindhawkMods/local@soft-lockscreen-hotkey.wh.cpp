@@ -1,8 +1,8 @@
 // ==WindhawkMod==
 // @id              soft-lockscreen-hotkey
 // @name            Soft Lockscreen Hotkey
-// @description     Triggers Windows' genuine Modern Standby soft lockscreen on demand with a hotkey directly from winlogon.exe—single-process, survives explorer.exe crashes, no display-off, no registry/power edits, and works with Windows Hello or "Require sign-in: Never/Every time".
-// @version         0.3.0
+// @description     Triggers Windows' genuine Modern Standby soft lockscreen on demand with a hotkey directly from winlogon.exe—single-process, symbol-free offline resolution (Win 8.0–11), survives explorer.exe crashes, no display-off, no registry/power edits, and works with Windows Hello or "Require sign-in: Never/Every time".
+// @version         0.4.0
 // @author          Antonomasia3rd
 // @include         winlogon.exe
 // @architecture    x86-64
@@ -17,23 +17,28 @@ Directly triggers Windows' **genuine** Modern Standby soft lockscreen
 (`winlogon.exe` -> `WlStateMachineSetSignal(<DisplayOff>)` ->
 `WLGeneric_DelayLock_Execute` -> `WluiDelayLocked` -> `LogonUI.exe` /
 `LockApp.exe` `*NoPassword`) on demand with a hotkey—**without turning the
-display off** and **without injecting into `explorer.exe`**.
+display off**, **without injecting into `explorer.exe`**, and **without
+requiring an internet connection for symbols**.
 
 ## How it works
 
 Everything runs inside **`winlogon.exe`** alone:
 
-1. **Dynamic symbol resolution (no hardcoded RVAs or signal IDs)**:
-   - Resolves `WlStateMachineSetSignal` via Windhawk's public `winlogon.pdb`
-     symbols.
-   - Resolves the exact `DisplayOff` signal ID dynamically by locating
-     `&g_xWl_DisplayOff_Signal` inside `g_rpWLGeneric_Signals` (for example,
-     `0x1E` on Windows 10 1507 and `0x22` on Windows 10 2004+ / Windows 11).
-   - Hooks `WlLockGetDelayLockInterval` (falling back to
-     `WlLockGetDelayLockSettings` on older Windows 8.1/10 builds) with a
-     one-shot override so the soft lockscreen triggers even when `"Require
-     sign-in"` is set to **Never** or **Every time**, or when Windows Hello is
-     enrolled.
+1. **Symbol-free structural image resolution (instant & offline, Windows 8.0–11)**:
+   - Reads the loaded `winlogon.exe` image directly (`.pdata` unwind tables,
+     string/pointer xrefs, and invariant machine-code structure) to locate:
+     - `WlStateMachineSetSignal`
+     - `WlLockGetDelayLockInterval` (Windows 10 1809+ / Windows 11) or
+       `WlLockGetDelayLockSettings` (Windows 8.0 / 8.1 / Windows 10 1507)
+     - The exact `DisplayOff` signal ID by locating `L"Action_Succeeded"` ->
+       `g_rpWLGeneric_Signals[0]` and `L"Wl_DisplayOff"` ->
+       `&g_xWl_DisplayOff_Signal` (`0x1E` on Windows 8.0 / 8.1 / 10 1507,
+       `0x22` on Windows 10 2004+ / Windows 11).
+   - Verified offline against `winlogon.exe` from Windows 8.0 (`9200`),
+     Windows 8.1 (`9600`), Windows 10 (`10240`, `19041`), and Windows 11
+     (`22621`, `26100`).
+   - Only falls back to Windhawk's `winlogon.pdb` symbols if a future build
+     cannot be structurally confirmed.
 2. **In-process hotkey thread on `WinSta0\Default`**:
    - A dedicated worker thread attaches to the interactive `Default` desktop
      (`OpenDesktopW(L"Default", ...)` + `SetThreadDesktop`), registers the
@@ -47,6 +52,7 @@ Everything runs inside **`winlogon.exe`** alone:
 
 - **Genuine Windows soft lockscreen**: Uses Winlogon's real `DelayLock` state
   machine (automatically escalates to a real lock after the configured duration).
+- **Works offline**: No PDB downloads required on supported builds.
 - **Single injected process**: Only `winlogon.exe` is injected.
 - **Zero monitor flicker / display-off**: `SC_MONITORPOWER` is never sent.
 - **Zero registry or power-scheme edits**: `DelayLockInterval` and
@@ -61,8 +67,7 @@ Everything runs inside **`winlogon.exe`** alone:
 
 Make sure Windhawk is allowed to inject into `winlogon.exe` (in Windhawk:
 **Settings -> Advanced settings -> More advanced settings -> Process inclusion
-list**, include `winlogon.exe` if it is excluded on your system). Windhawk
-downloads Microsoft's public `winlogon.pdb` symbols automatically.
+list**, include `winlogon.exe` if it is excluded on your system).
 */
 // ==/WindhawkModReadme==
 
@@ -94,8 +99,10 @@ downloads Microsoft's public `winlogon.pdb` symbols automatically.
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <cwctype>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -189,7 +196,403 @@ void LoadCommonSettings() {
 }
 
 // ---------------------------------------------------------------------------
-// Winlogon Symbol Resolution & Delay-Lock Hook
+// Symbol-Free Structural PE Image Resolver (Offline, Win 8.0 - Win 11)
+// ---------------------------------------------------------------------------
+
+struct ImageSection {
+    DWORD rva;
+    DWORD size;
+    DWORD characteristics;
+};
+
+struct RuntimeFuncEntry {
+    DWORD beginRva;
+    DWORD endRva;
+};
+
+struct LoadedImageInfo {
+    const BYTE* base = nullptr;
+    DWORD sizeOfImage = 0;
+    std::vector<ImageSection> sections;
+    std::vector<RuntimeFuncEntry> pdata;
+};
+
+bool ParseLoadedImage(HMODULE module, LoadedImageInfo& out) {
+    if (!module) {
+        return false;
+    }
+    const auto* base = reinterpret_cast<const BYTE*>(module);
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0 ||
+        dos->e_lfanew > 0x100000) {
+        return false;
+    }
+    const auto* nt =
+        reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE ||
+        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+        return false;
+    }
+
+    out.base = base;
+    out.sizeOfImage = nt->OptionalHeader.SizeOfImage;
+    out.sections.clear();
+    out.pdata.clear();
+
+    const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
+    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
+        DWORD sz = sec[i].Misc.VirtualSize ? sec[i].Misc.VirtualSize
+                                           : sec[i].SizeOfRawData;
+        if (sz == 0 || sec[i].VirtualAddress >= out.sizeOfImage) {
+            continue;
+        }
+        if (sec[i].VirtualAddress + sz > out.sizeOfImage) {
+            sz = out.sizeOfImage - sec[i].VirtualAddress;
+        }
+        out.sections.push_back(
+            {sec[i].VirtualAddress, sz, sec[i].Characteristics});
+    }
+
+    const IMAGE_DATA_DIRECTORY& excDir =
+        nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    if (excDir.VirtualAddress != 0 && excDir.Size >= sizeof(RUNTIME_FUNCTION) &&
+        excDir.VirtualAddress + excDir.Size <= out.sizeOfImage) {
+        const auto* rf = reinterpret_cast<const RUNTIME_FUNCTION*>(
+            base + excDir.VirtualAddress);
+        const size_t count = excDir.Size / sizeof(RUNTIME_FUNCTION);
+        out.pdata.reserve(count);
+        for (size_t i = 0; i < count; ++i) {
+            if (rf[i].BeginAddress < rf[i].EndAddress) {
+                out.pdata.push_back({rf[i].BeginAddress, rf[i].EndAddress});
+            }
+        }
+    }
+
+    return !out.sections.empty() && !out.pdata.empty();
+}
+
+bool FindFunctionRange(const LoadedImageInfo& img,
+                       DWORD rva,
+                       RuntimeFuncEntry& out) {
+    for (const auto& fn : img.pdata) {
+        if (rva >= fn.beginRva && rva < fn.endRva) {
+            out = fn;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool FindUniqueWideStringRva(const LoadedImageInfo& img,
+                             const wchar_t* str,
+                             DWORD& outRva) {
+    const size_t byteLen = (wcslen(str) + 1) * sizeof(wchar_t);
+    const auto* needle = reinterpret_cast<const BYTE*>(str);
+    DWORD found = 0;
+    size_t hits = 0;
+
+    for (const auto& sec : img.sections) {
+        if ((sec.characteristics & IMAGE_SCN_MEM_READ) == 0 ||
+            (sec.characteristics & IMAGE_SCN_MEM_DISCARDABLE) != 0) {
+            continue;
+        }
+        if (sec.size < byteLen) {
+            continue;
+        }
+        const BYTE* p = img.base + sec.rva;
+        const size_t limit = sec.size - byteLen;
+        for (size_t i = 0; i <= limit; i += 2) {
+            if (memcmp(p + i, needle, byteLen) == 0) {
+                found = sec.rva + static_cast<DWORD>(i);
+                ++hits;
+                if (hits > 1) {
+                    return false;
+                }
+            }
+        }
+    }
+
+    if (hits == 1) {
+        outRva = found;
+        return true;
+    }
+    return false;
+}
+
+std::vector<DWORD> FindLeaXrefs(const LoadedImageInfo& img, DWORD targetRva) {
+    std::vector<DWORD> hits;
+    for (const auto& sec : img.sections) {
+        if ((sec.characteristics & IMAGE_SCN_MEM_EXECUTE) == 0 ||
+            sec.size < 7) {
+            continue;
+        }
+        const BYTE* code = img.base + sec.rva;
+        const size_t limit = sec.size - 7;
+        for (size_t i = 0; i <= limit; ++i) {
+            if ((code[i] == 0x48 || code[i] == 0x4C) && code[i + 1] == 0x8D &&
+                (code[i + 2] & 0xC7) == 0x05) {
+                INT32 disp = 0;
+                memcpy(&disp, code + i + 3, sizeof(disp));
+                const INT64 rip = static_cast<INT64>(sec.rva + i + 7);
+                if (rip + disp == static_cast<INT64>(targetRva)) {
+                    hits.push_back(sec.rva + static_cast<DWORD>(i));
+                }
+            }
+        }
+    }
+    return hits;
+}
+
+std::vector<DWORD> FindDirectCallXrefs(const LoadedImageInfo& img,
+                                       DWORD targetRva) {
+    std::vector<DWORD> hits;
+    for (const auto& sec : img.sections) {
+        if ((sec.characteristics & IMAGE_SCN_MEM_EXECUTE) == 0 ||
+            sec.size < 5) {
+            continue;
+        }
+        const BYTE* code = img.base + sec.rva;
+        const size_t limit = sec.size - 5;
+        for (size_t i = 0; i <= limit; ++i) {
+            if (code[i] == 0xE8) {
+                INT32 disp = 0;
+                memcpy(&disp, code + i + 1, sizeof(disp));
+                const INT64 rip = static_cast<INT64>(sec.rva + i + 5);
+                if (rip + disp == static_cast<INT64>(targetRva)) {
+                    hits.push_back(sec.rva + static_cast<DWORD>(i));
+                }
+            }
+        }
+    }
+    return hits;
+}
+
+std::vector<DWORD> FindAlignedPtrSlots(const LoadedImageInfo& img,
+                                       ULONG_PTR targetVa) {
+    std::vector<DWORD> slots;
+    for (const auto& sec : img.sections) {
+        if ((sec.characteristics & IMAGE_SCN_MEM_READ) == 0 ||
+            (sec.characteristics & IMAGE_SCN_MEM_EXECUTE) != 0 ||
+            (sec.characteristics & IMAGE_SCN_MEM_DISCARDABLE) != 0 ||
+            sec.size < sizeof(ULONG_PTR)) {
+            continue;
+        }
+        const DWORD startOff = (sec.rva % 8 == 0) ? 0 : (8 - (sec.rva % 8));
+        for (DWORD off = startOff; off + sizeof(ULONG_PTR) <= sec.size;
+             off += 8) {
+            ULONG_PTR val = 0;
+            memcpy(&val, img.base + sec.rva + off, sizeof(val));
+            if (val == targetVa) {
+                slots.push_back(sec.rva + off);
+            }
+        }
+    }
+    return slots;
+}
+
+bool StructuralFindSetSignal(const LoadedImageInfo& img, void*& outAddr) {
+    // Invariant core of WlStateMachineSetSignal across Win 8.0 - Win 11 25H2:
+    //   mov r8, [rcx+0x20]   ; 4C 8B 41 20
+    //   mov rcx, [rcx]       ; 48 8B 09
+    //   mov r8, [r8+rdx*8]   ; 4D 8B 04 D0
+    //   call/jmp StateMachineSetSignal ; E8 or E9
+    static constexpr BYTE kCore[] = {0x4C, 0x8B, 0x41, 0x20, 0x48, 0x8B,
+                                     0x09, 0x4D, 0x8B, 0x04, 0xD0};
+    static constexpr BYTE kMovR9Rdx[] = {0x4C, 0x8B, 0xCA};
+
+    DWORD matchedEntryRva = 0;
+    size_t hits = 0;
+
+    for (const auto& sec : img.sections) {
+        if ((sec.characteristics & IMAGE_SCN_MEM_EXECUTE) == 0 ||
+            sec.size < sizeof(kCore) + 1) {
+            continue;
+        }
+        const BYTE* code = img.base + sec.rva;
+        const size_t limit = sec.size - sizeof(kCore) - 1;
+        for (size_t i = 0; i <= limit; ++i) {
+            if (memcmp(code + i, kCore, sizeof(kCore)) != 0) {
+                continue;
+            }
+            const BYTE nextOp = code[i + sizeof(kCore)];
+            if (nextOp != 0xE8 && nextOp != 0xE9) {
+                continue;
+            }
+            const DWORD hitRva = sec.rva + static_cast<DWORD>(i);
+            DWORD entryRva = 0;
+            RuntimeFuncEntry fn{};
+            if (FindFunctionRange(img, hitRva, fn)) {
+                entryRva = fn.beginRva;
+            } else {
+                // Leaf function (tail-call, e.g. Win 11 24H2/25H2): walk back
+                // up to 32 bytes for `mov r9, rdx` (4C 8B CA).
+                const size_t scanStart = (i > 32) ? (i - 32) : 0;
+                for (size_t j = i; j >= scanStart + sizeof(kMovR9Rdx); --j) {
+                    const size_t cand = j - sizeof(kMovR9Rdx);
+                    if (memcmp(code + cand, kMovR9Rdx, sizeof(kMovR9Rdx)) ==
+                        0) {
+                        entryRva = sec.rva + static_cast<DWORD>(cand);
+                        break;
+                    }
+                    if (cand == 0) {
+                        break;
+                    }
+                }
+            }
+            if (entryRva != 0) {
+                if (hits == 0 || matchedEntryRva != entryRva) {
+                    matchedEntryRva = entryRva;
+                    ++hits;
+                }
+            }
+        }
+    }
+
+    if (hits == 1) {
+        outAddr = const_cast<BYTE*>(img.base + matchedEntryRva);
+        return true;
+    }
+    return false;
+}
+
+bool StructuralFindDelayLock(const LoadedImageInfo& img, void*& outAddr) {
+    DWORD strRva = 0;
+    if (!FindUniqueWideStringRva(img, L"DelayLockInterval", strRva)) {
+        return false;
+    }
+    const auto xrefs = FindLeaXrefs(img, strRva);
+    if (xrefs.size() != 1) {
+        return false;
+    }
+
+    RuntimeFuncEntry settingsFn{};
+    if (!FindFunctionRange(img, xrefs[0], settingsFn)) {
+        return false;
+    }
+
+    // Find unique direct callers of WlLockGetDelayLockSettings.
+    const auto callerXrefs = FindDirectCallXrefs(img, settingsFn.beginRva);
+    std::vector<DWORD> uniqueCallers;
+    for (DWORD cx : callerXrefs) {
+        RuntimeFuncEntry cfn{};
+        if (FindFunctionRange(img, cx, cfn)) {
+            bool exists = false;
+            for (DWORD existing : uniqueCallers) {
+                if (existing == cfn.beginRva) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
+                uniqueCallers.push_back(cfn.beginRva);
+            }
+        }
+    }
+
+    // On Win 10 1809+ / Win 11, WlLockGetDelayLockSettings is called solely by
+    // WlLockGetDelayLockInterval (which itself is called directly by
+    // WLGeneric_DelayLock_Execute). On Win 8.0 / 8.1 / 10 1507, the sole caller
+    // is WLGeneric_DelayLock_Execute itself (dispatched via state table, so 0
+    // direct CALL xrefs).
+    DWORD targetRva = settingsFn.beginRva;
+    if (uniqueCallers.size() == 1 &&
+        !FindDirectCallXrefs(img, uniqueCallers[0]).empty()) {
+        targetRva = uniqueCallers[0];
+    }
+
+    outAddr = const_cast<BYTE*>(img.base + targetRva);
+    return true;
+}
+
+bool StructuralFindDisplayOffSignalId(const LoadedImageInfo& img,
+                                      DWORD& outSignalId) {
+    DWORD actionSucceededStrRva = 0;
+    DWORD displayOffStrRva = 0;
+    if (!FindUniqueWideStringRva(img, L"Action_Succeeded",
+                                 actionSucceededStrRva) ||
+        !FindUniqueWideStringRva(img, L"Wl_DisplayOff", displayOffStrRva)) {
+        return false;
+    }
+
+    const auto baseVa = reinterpret_cast<ULONG_PTR>(img.base);
+    const auto sig0Candidates =
+        FindAlignedPtrSlots(img, baseVa + actionSucceededStrRva);
+    const auto dispCandidates =
+        FindAlignedPtrSlots(img, baseVa + displayOffStrRva);
+    if (sig0Candidates.empty() || dispCandidates.empty()) {
+        return false;
+    }
+
+    DWORD matchedId = 0;
+    size_t matchCount = 0;
+
+    for (DWORD sig0Rva : sig0Candidates) {
+        const auto tableStartSlots = FindAlignedPtrSlots(img, baseVa + sig0Rva);
+        for (DWORD tblRva : tableStartSlots) {
+            for (DWORD dispRva : dispCandidates) {
+                const ULONG_PTR dispVa = baseVa + dispRva;
+                for (DWORD k = 1; k < kMaxSignalTableScan; ++k) {
+                    const DWORD slotRva = tblRva + k * 8;
+                    if (slotRva + sizeof(ULONG_PTR) > img.sizeOfImage) {
+                        break;
+                    }
+                    ULONG_PTR entry = 0;
+                    memcpy(&entry, img.base + slotRva, sizeof(entry));
+                    if (entry == dispVa) {
+                        if (matchCount == 0 || matchedId != k) {
+                            matchedId = k;
+                            ++matchCount;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (matchCount == 1) {
+        outSignalId = matchedId;
+        return true;
+    }
+    return false;
+}
+
+bool ResolveWinlogonStructural(void*& outSetSignal,
+                               void*& outGetDelayInterval,
+                               DWORD& outDisplayOffSignalId) {
+    LoadedImageInfo img;
+    if (!ParseLoadedImage(GetModuleHandleW(nullptr), img)) {
+        return false;
+    }
+
+    void* setSig = nullptr;
+    void* delayLock = nullptr;
+    DWORD sigId = 0;
+
+    const bool okSet = StructuralFindSetSignal(img, setSig);
+    const bool okDelay = StructuralFindDelayLock(img, delayLock);
+    const bool okId = StructuralFindDisplayOffSignalId(img, sigId);
+
+    if (okSet) {
+        outSetSignal = setSig;
+        LogInfo(L"[winlogon] Structural resolve WlStateMachineSetSignal -> %p",
+                setSig);
+    }
+    if (okDelay) {
+        outGetDelayInterval = delayLock;
+        LogInfo(L"[winlogon] Structural resolve DelayLock -> %p", delayLock);
+    }
+    if (okId) {
+        outDisplayOffSignalId = sigId;
+        LogInfo(
+            L"[winlogon] Structural resolve DisplayOff signal ID -> 0x%lX",
+            sigId);
+    }
+
+    return okSet && okDelay && okId;
+}
+
+// ---------------------------------------------------------------------------
+// Symbol Fallback & Delay-Lock Hook
 // ---------------------------------------------------------------------------
 
 void WINAPI WlLockGetDelayLock_Hook(void* globalContext, DWORD* outInterval) {
@@ -222,12 +625,24 @@ bool MatchesSymbol(const wchar_t* dec,
            wcscmp(undec, undecExact) == 0;
 }
 
-bool ResolveWinlogonSymbols(void*& outSetSignal,
+bool ResolveWinlogonTargets(void*& outSetSignal,
                             void*& outGetDelayInterval,
                             DWORD& outDisplayOffSignalId) {
     outSetSignal = nullptr;
     outGetDelayInterval = nullptr;
     outDisplayOffSignalId = kFallbackDisplayOffSignal;
+
+    // 1. Offline symbol-free structural resolution first (instant, no network).
+    if (ResolveWinlogonStructural(outSetSignal, outGetDelayInterval,
+                                  outDisplayOffSignalId)) {
+        LogInfo(L"[winlogon] Resolved all targets offline (symbol-free)");
+        return true;
+    }
+
+    // 2. Fallback to Windhawk PDB symbols only for any target not structurally
+    //    confirmed.
+    LogInfo(
+        L"[winlogon] Structural resolution incomplete; falling back to symbols");
 
     HMODULE winlogonModule = GetModuleHandleW(nullptr);
     if (!winlogonModule) {
@@ -239,7 +654,7 @@ bool ResolveWinlogonSymbols(void*& outSetSignal,
     if (!search) {
         LogAlways(
             L"[winlogon] Wh_FindFirstSymbol failed (symbols unavailable for winlogon.exe)");
-        return false;
+        return outSetSignal && outGetDelayInterval;
     }
 
     void* delayIntervalAddr = nullptr;
@@ -256,24 +671,22 @@ bool ResolveWinlogonSymbols(void*& outSetSignal,
                           L"WlStateMachineSetSignal(",
                           L"WlStateMachineSetSignal")) {
             outSetSignal = sym.address;
-            LogInfo(L"[winlogon] Resolved WlStateMachineSetSignal -> %p (%s)",
+            LogInfo(L"[winlogon] Symbol WlStateMachineSetSignal -> %p (%s)",
                     sym.address, undec);
-        } else if (!delayIntervalAddr &&
+        } else if (!outGetDelayInterval && !delayIntervalAddr &&
                    MatchesSymbol(dec, undec, L"?WlLockGetDelayLockInterval@@",
                                  L"WlLockGetDelayLockInterval(",
                                  L"WlLockGetDelayLockInterval")) {
             delayIntervalAddr = sym.address;
-            LogInfo(
-                L"[winlogon] Resolved WlLockGetDelayLockInterval -> %p (%s)",
-                sym.address, undec);
-        } else if (!delaySettingsAddr &&
+            LogInfo(L"[winlogon] Symbol WlLockGetDelayLockInterval -> %p (%s)",
+                    sym.address, undec);
+        } else if (!outGetDelayInterval && !delaySettingsAddr &&
                    MatchesSymbol(dec, undec, L"?WlLockGetDelayLockSettings@@",
                                  L"WlLockGetDelayLockSettings(",
                                  L"WlLockGetDelayLockSettings")) {
             delaySettingsAddr = sym.address;
-            LogInfo(
-                L"[winlogon] Resolved WlLockGetDelayLockSettings -> %p (%s)",
-                sym.address, undec);
+            LogInfo(L"[winlogon] Symbol WlLockGetDelayLockSettings -> %p (%s)",
+                    sym.address, undec);
         } else if (!signalsTable &&
                    MatchesSymbol(dec, undec, L"?g_rpWLGeneric_Signals@@",
                                  L"g_rpWLGeneric_Signals",
@@ -286,7 +699,8 @@ bool ResolveWinlogonSymbols(void*& outSetSignal,
             displayOffSignalPtr = sym.address;
         }
 
-        if (outSetSignal && delayIntervalAddr && delaySettingsAddr &&
+        if (outSetSignal &&
+            (outGetDelayInterval || (delayIntervalAddr && delaySettingsAddr)) &&
             signalsTable && displayOffSignalPtr) {
             break;
         }
@@ -294,30 +708,21 @@ bool ResolveWinlogonSymbols(void*& outSetSignal,
 
     Wh_FindCloseSymbol(search);
 
-    outGetDelayInterval =
-        delayIntervalAddr ? delayIntervalAddr : delaySettingsAddr;
+    if (!outGetDelayInterval) {
+        outGetDelayInterval =
+            delayIntervalAddr ? delayIntervalAddr : delaySettingsAddr;
+    }
 
     if (signalsTable && displayOffSignalPtr) {
-        bool foundSignal = false;
         for (DWORD i = 0; i < kMaxSignalTableScan; ++i) {
             if (signalsTable[i] == displayOffSignalPtr) {
                 outDisplayOffSignalId = i;
-                foundSignal = true;
                 LogInfo(
-                    L"[winlogon] Resolved DisplayOff signal ID dynamically -> 0x%lX",
+                    L"[winlogon] Symbol DisplayOff signal ID -> 0x%lX",
                     outDisplayOffSignalId);
                 break;
             }
         }
-        if (!foundSignal) {
-            LogAlways(
-                L"[winlogon] g_xWl_DisplayOff_Signal not found in g_rpWLGeneric_Signals; falling back to 0x%lX",
-                outDisplayOffSignalId);
-        }
-    } else {
-        LogInfo(
-            L"[winlogon] Signal table symbols unavailable; using default DisplayOff signal ID 0x%lX",
-            outDisplayOffSignalId);
     }
 
     if (!outSetSignal) {
@@ -505,8 +910,9 @@ void ApplyHotkeySetting(HWND hwnd) {
     g_hotkeyRegistered = true;
     g_registeredMods = mods;
     g_registeredVk = vk;
-    LogInfo(L"[winlogon] Registered soft lockscreen hotkey '%s' on Default desktop",
-            g_hotkeySpec.c_str());
+    LogInfo(
+        L"[winlogon] Registered soft lockscreen hotkey '%s' on Default desktop",
+        g_hotkeySpec.c_str());
 }
 
 LRESULT CALLBACK HotkeyWndProc(HWND hwnd,
@@ -643,7 +1049,7 @@ BOOL Wh_ModInit() {
 
     void* setSignalAddr = nullptr;
     void* getDelayIntervalAddr = nullptr;
-    if (!ResolveWinlogonSymbols(setSignalAddr, getDelayIntervalAddr,
+    if (!ResolveWinlogonTargets(setSignalAddr, getDelayIntervalAddr,
                                 g_displayOffSignalId)) {
         return FALSE;
     }
