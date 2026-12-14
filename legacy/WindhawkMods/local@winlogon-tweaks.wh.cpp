@@ -298,6 +298,7 @@ powercfg /setactive SCHEME_CURRENT
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <cwctype>
 #include <string>
 #include <vector>
@@ -507,7 +508,8 @@ bool g_slideToShutdownReady = false;
 
 WLGeneric_DelayLock_Execute_t g_pWlDelayLockExecuteOriginal = nullptr;
 WLGeneric_DelayLock_Exit_t g_pWlDelayLockExitOriginal = nullptr;
-bool g_delayLockStateHooked = false;
+std::atomic<bool> g_delayLockStateHooked{false};
+std::atomic<bool> g_win8DelayLockSlateGate{false};
 
 std::atomic<DWORD> g_pendingDelayOverrideSeconds{0};
 std::atomic<ULONGLONG> g_pendingDelayOverrideExpiryTick{0};
@@ -996,8 +998,8 @@ bool ResolveUmpoAlpcSendPortMessageStructural(HMODULE umpoModule,
 
     if (candidates.size() != 1) {
         LogAlways(
-            L"[umpo] Structural resolver found %zu candidates for UmpoAlpcSendPortMessage",
-            candidates.size());
+            L"[umpo] Structural resolver found %lu candidates for UmpoAlpcSendPortMessage",
+            static_cast<unsigned long>(candidates.size()));
         return false;
     }
 
@@ -1531,7 +1533,20 @@ bool StructuralFindSlideToShutdown(const LoadedImageInfo& img,
     return true;
 }
 
+std::atomic<int> g_winlogonHooksInFlight{0};
+
+struct ScopedInFlightGuard {
+    std::atomic<int>& counter;
+    explicit ScopedInFlightGuard(std::atomic<int>& c) : counter(c) {
+        counter.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~ScopedInFlightGuard() {
+        counter.fetch_sub(1, std::memory_order_acq_rel);
+    }
+};
+
 void WINAPI WlLockGetDelayLock_Hook(void* globalContext, DWORD* outInterval) {
+    ScopedInFlightGuard inFlight(g_winlogonHooksInFlight);
     DWORD overrideSec =
         g_pendingDelayOverrideSeconds.load(std::memory_order_acquire);
     if (overrideSec != 0) {
@@ -1574,8 +1589,9 @@ bool IsCodeRva(const LoadedImageInfo& img, DWORD rva) {
 bool StructuralFindDelayLockState(const LoadedImageInfo& img,
                                   void*& outExecute,
                                   void*& outExit) {
-    // Exact wide string L"DelayLock" (preceded by a NUL wchar) referenced by
+    // Exact wide string L"DelayLock" referenced by
     // g_xWLGeneric_DelayLock_State: { L"DelayLock", NULL, Execute, Exit, ... }
+    // (Note: on Windows 8.0, the string may be preceded by 0x90 padding rather than NUL.)
     constexpr wchar_t kName[] = L"DelayLock";
     constexpr size_t kByteLen = sizeof(kName);
     const auto* needle = reinterpret_cast<const BYTE*>(kName);
@@ -1594,9 +1610,6 @@ bool StructuralFindDelayLockState(const LoadedImageInfo& img,
         const BYTE* p = img.base + sec.rva;
         const size_t limit = sec.size - kByteLen;
         for (size_t i = 0; i <= limit; i += 2) {
-            if (i >= 2 && (p[i - 2] != 0 || p[i - 1] != 0)) {
-                continue;
-            }
             if (memcmp(p + i, needle, kByteLen) != 0) {
                 continue;
             }
@@ -1636,32 +1649,115 @@ bool StructuralFindDelayLockState(const LoadedImageInfo& img,
     return false;
 }
 
-std::atomic<int> g_delayLockExecuteInFlight{0};
-
-struct ScopedInFlightGuard {
-    std::atomic<int>& counter;
-    explicit ScopedInFlightGuard(std::atomic<int>& c) : counter(c) {
-        counter.fetch_add(1, std::memory_order_acq_rel);
+// Windows 8.0 WLGeneric_DelayLock_Execute gates WluiDelayLocked(0) on
+// PlatformRole == PlatformRoleSlate (8), loaded from *(*(callContext+0x8)+0x10)+0x110.
+bool HasWin8DelayLockSlateGate(const LoadedImageInfo& img, void* executeAddr) {
+    if (!executeAddr || !img.base) {
+        return false;
     }
-    ~ScopedInFlightGuard() {
-        counter.fetch_sub(1, std::memory_order_acq_rel);
+    const auto baseVa = reinterpret_cast<ULONG_PTR>(img.base);
+    const auto execVa = reinterpret_cast<ULONG_PTR>(executeAddr);
+    if (execVa < baseVa || execVa >= baseVa + img.sizeOfImage) {
+        return false;
+    }
+    const DWORD execRva = static_cast<DWORD>(execVa - baseVa);
+    DWORD fnBegin = 0;
+    DWORD fnEnd = 0;
+    bool foundFn = false;
+    for (const auto& fn : img.functions) {
+        if (fn.beginRva == execRva && fn.endRva > fn.beginRva &&
+            fn.endRva <= img.sizeOfImage) {
+            fnBegin = fn.beginRva;
+            fnEnd = fn.endRva;
+            foundFn = true;
+            break;
+        }
+    }
+    if (!foundFn) {
+        return false;
+    }
+    const BYTE* code = img.base + fnBegin;
+    const DWORD len = fnEnd - fnBegin;
+    bool hasRoleLoad = false;  // mov eax, [rax+0x110] (8B 80 10 01 00 00)
+    bool hasSlateCmp = false;  // cmp dword ptr [rsp+0x58], 8 (83 7C 24 58 08)
+    for (DWORD i = 0; i + 6 <= len; ++i) {
+        if (code[i] == 0x8B && code[i + 1] == 0x80 && code[i + 2] == 0x10 &&
+            code[i + 3] == 0x01 && code[i + 4] == 0x00 &&
+            code[i + 5] == 0x00) {
+            hasRoleLoad = true;
+            break;
+        }
+    }
+    for (DWORD i = 0; i + 5 <= len; ++i) {
+        if (code[i] == 0x83 && code[i + 1] == 0x7C && code[i + 2] == 0x24 &&
+            code[i + 3] == 0x58 && code[i + 4] == 0x08) {
+            hasSlateCmp = true;
+            break;
+        }
+    }
+    return hasRoleLoad && hasSlateCmp;
+}
+
+struct ScopedWin8SlateRoleOverride {
+    DWORD* roleField = nullptr;
+    DWORD savedRole = 0;
+    explicit ScopedWin8SlateRoleOverride(void* callContext, bool enable) {
+        if (!enable || !callContext) {
+            return;
+        }
+        auto* globalCtx = *reinterpret_cast<BYTE* const*>(
+            static_cast<const BYTE*>(callContext) + 0x08);
+        if (!globalCtx) {
+            return;
+        }
+        auto* subCtx = *reinterpret_cast<BYTE* const*>(globalCtx + 0x10);
+        if (!subCtx) {
+            return;
+        }
+        auto* field = reinterpret_cast<DWORD*>(subCtx + 0x110);
+        if (*field != 8) {
+            roleField = field;
+            savedRole = *field;
+            *roleField = 8;
+            LogInfo(
+                L"[winlogon] Win8 DelayLock Slate-role override active (saved=%lu -> 8)",
+                savedRole);
+        }
+    }
+    ~ScopedWin8SlateRoleOverride() {
+        if (roleField) {
+            *roleField = savedRole;
+        }
     }
 };
 
 DWORD WINAPI WLGeneric_DelayLock_Execute_Hook(void* callContext) {
-    ScopedInFlightGuard inFlight(g_delayLockExecuteInFlight);
-    HWND hwnd = g_controlHwnd.load(std::memory_order_acquire);
-    if (hwnd) {
-        PostMessageW(hwnd, kMsgSoftLockState, 1, 0);
+    ScopedInFlightGuard inFlight(g_winlogonHooksInFlight);
+    if (g_delayLockStateHooked.load(std::memory_order_acquire)) {
+        HWND hwnd = g_controlHwnd.load(std::memory_order_acquire);
+        if (hwnd) {
+            PostMessageW(hwnd, kMsgSoftLockState, 1, 0);
+        }
     }
+    const bool shouldBypassWin8Slate =
+        g_win8DelayLockSlateGate.load(std::memory_order_acquire) &&
+        (g_softLockApplyAll.load(std::memory_order_relaxed) ||
+         (g_pendingDelayOverrideSeconds.load(std::memory_order_acquire) != 0 &&
+          GetTickCount64() <=
+              g_pendingDelayOverrideExpiryTick.load(std::memory_order_acquire)));
+    ScopedWin8SlateRoleOverride slateOverride(callContext,
+                                              shouldBypassWin8Slate);
     return g_pWlDelayLockExecuteOriginal(callContext);
 }
 
 void WINAPI WLGeneric_DelayLock_Exit_Hook(void* callContext) {
+    ScopedInFlightGuard inFlight(g_winlogonHooksInFlight);
     g_pWlDelayLockExitOriginal(callContext);
-    HWND hwnd = g_controlHwnd.load(std::memory_order_acquire);
-    if (hwnd) {
-        PostMessageW(hwnd, kMsgSoftLockState, 0, 0);
+    if (g_delayLockStateHooked.load(std::memory_order_acquire)) {
+        HWND hwnd = g_controlHwnd.load(std::memory_order_acquire);
+        if (hwnd) {
+            PostMessageW(hwnd, kMsgSoftLockState, 0, 0);
+        }
     }
 }
 
@@ -2167,14 +2263,15 @@ void AppendKeyInput(std::vector<INPUT>& inputs, UINT vk, bool keyUp) {
 }
 
 struct ActiveDesktopSendInputCtx {
-    const INPUT* inputs;
-    UINT count;
-    UINT sent;
-    DWORD err;
+    std::vector<INPUT> inputs;
+    UINT sent = 0;
+    DWORD err = 0;
 };
 
 DWORD WINAPI SendInputOnActiveDesktopThread(void* param) {
-    auto* ctx = static_cast<ActiveDesktopSendInputCtx*>(param);
+    std::unique_ptr<std::shared_ptr<ActiveDesktopSendInputCtx>> holder(
+        static_cast<std::shared_ptr<ActiveDesktopSendInputCtx>*>(param));
+    auto ctx = *holder;
     HDESK origDesk = GetThreadDesktop(GetCurrentThreadId());
     HDESK inputDesk = OpenInputDesktop(
         0, FALSE,
@@ -2189,9 +2286,9 @@ DWORD WINAPI SendInputOnActiveDesktopThread(void* param) {
         return 0;
     }
     SetLastError(0);
-    ctx->sent = SendInput(ctx->count, const_cast<INPUT*>(ctx->inputs),
-                          sizeof(INPUT));
-    ctx->err = (ctx->sent == ctx->count) ? 0 : GetLastError();
+    const UINT count = static_cast<UINT>(ctx->inputs.size());
+    ctx->sent = SendInput(count, ctx->inputs.data(), sizeof(INPUT));
+    ctx->err = (ctx->sent == count) ? 0 : GetLastError();
     if (origDesk) {
         SetThreadDesktop(origDesk);
     }
@@ -2201,18 +2298,24 @@ DWORD WINAPI SendInputOnActiveDesktopThread(void* param) {
 
 UINT SendInputOnActiveInputDesktop(const std::vector<INPUT>& inputs,
                                    DWORD& outErr) {
-    ActiveDesktopSendInputCtx ctx{inputs.data(),
-                                  static_cast<UINT>(inputs.size()), 0, 0};
-    HANDLE th = CreateThread(nullptr, 0, SendInputOnActiveDesktopThread, &ctx,
-                             0, nullptr);
+    auto ctx = std::make_shared<ActiveDesktopSendInputCtx>();
+    ctx->inputs = inputs;
+    auto* threadParam = new std::shared_ptr<ActiveDesktopSendInputCtx>(ctx);
+    HANDLE th = CreateThread(nullptr, 0, SendInputOnActiveDesktopThread,
+                             threadParam, 0, nullptr);
     if (!th) {
+        delete threadParam;
         outErr = GetLastError();
         return 0;
     }
-    WaitForSingleObject(th, INFINITE);
+    const DWORD wr = WaitForSingleObject(th, 3000);
     CloseHandle(th);
-    outErr = ctx.err;
-    return ctx.sent;
+    if (wr != WAIT_OBJECT_0) {
+        outErr = (wr == WAIT_TIMEOUT) ? ERROR_TIMEOUT : GetLastError();
+        return 0;
+    }
+    outErr = ctx->err;
+    return ctx->sent;
 }
 
 WORD MapMediaVkToAppCommand(UINT vk) {
@@ -2301,13 +2404,15 @@ void TriggerSendKey(HWND hwnd, const RegisteredHotkey& hk) {
 
     if (err != 0) {
         LogAlways(
-            L"[winlogon] Key remap '%s' -> vk=0x%02X mods=0x%X (SendInput=%u/%zu err=%lu%s)",
-            hk.label.c_str(), hk.targetVk, hk.targetMods, sent, inputs.size(),
+            L"[winlogon] Key remap '%s' -> vk=0x%02X mods=0x%X (SendInput=%u/%lu err=%lu%s)",
+            hk.label.c_str(), hk.targetVk, hk.targetMods, sent,
+            static_cast<unsigned long>(inputs.size()),
             err, usedActiveDesk ? L" via active desktop" : L"");
     } else {
         LogInfo(
-            L"[winlogon] Key remap '%s' -> vk=0x%02X mods=0x%X (SendInput=%u/%zu%s)",
-            hk.label.c_str(), hk.targetVk, hk.targetMods, sent, inputs.size(),
+            L"[winlogon] Key remap '%s' -> vk=0x%02X mods=0x%X (SendInput=%u/%lu%s)",
+            hk.label.c_str(), hk.targetVk, hk.targetMods, sent,
+            static_cast<unsigned long>(inputs.size()),
             usedActiveDesk ? L" via active desktop" : L"");
     }
 }
@@ -3347,6 +3452,13 @@ BOOL Wh_ModInit() {
         }
 
         if (delayLockExecuteAddr && delayLockExitAddr) {
+            LoadedImageInfo wlImg{};
+            if (ParseLoadedImage(GetModuleHandleW(nullptr), wlImg) &&
+                HasWin8DelayLockSlateGate(wlImg, delayLockExecuteAddr)) {
+                g_win8DelayLockSlateGate.store(true, std::memory_order_release);
+                LogInfo(
+                    L"[winlogon] Detected Windows 8.0 DelayLock Slate-role gate; enabling bypass");
+            }
             const bool okExec = Wh_SetFunctionHook(
                 delayLockExecuteAddr,
                 reinterpret_cast<void*>(WLGeneric_DelayLock_Execute_Hook),
@@ -3355,8 +3467,9 @@ BOOL Wh_ModInit() {
                 delayLockExitAddr,
                 reinterpret_cast<void*>(WLGeneric_DelayLock_Exit_Hook),
                 reinterpret_cast<void**>(&g_pWlDelayLockExitOriginal));
-            g_delayLockStateHooked = (okExec && okExit);
-            if (!g_delayLockStateHooked) {
+            const bool bothHooked = (okExec && okExit);
+            g_delayLockStateHooked.store(bothHooked, std::memory_order_release);
+            if (!bothHooked) {
                 LogAlways(
                     L"[winlogon] Failed to hook WLGeneric_DelayLock state (exec=%d exit=%d)",
                     okExec ? 1 : 0, okExit ? 1 : 0);
@@ -3389,18 +3502,18 @@ BOOL Wh_ModInit() {
 void Wh_ModBeforeUninit() {
     for (int i = 0;
          i < 100 &&
-         g_delayLockExecuteInFlight.load(std::memory_order_acquire) > 0;
+         g_winlogonHooksInFlight.load(std::memory_order_acquire) > 0;
          ++i) {
         Sleep(10);
     }
-    if (g_delayLockExecuteInFlight.load(std::memory_order_acquire) > 0) {
+    if (g_winlogonHooksInFlight.load(std::memory_order_acquire) > 0) {
         HMODULE pinned = nullptr;
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                 GET_MODULE_HANDLE_EX_FLAG_PIN,
             reinterpret_cast<LPCWSTR>(&Wh_ModBeforeUninit), &pinned);
         LogAlways(
-            L"[winlogon] WLGeneric_DelayLock_Execute_Hook still in flight during uninit; pinning module");
+            L"[winlogon] Winlogon hook still in flight during uninit; pinning module");
     }
 }
 

@@ -56,9 +56,13 @@ void Patterns() {
     engine.Reset(cfg, error); engine.Step(0); engine.Step(50, true); engine.Step(1050, true); engine.Step(1050, false);
     Check(engine.Step(1099).empty(), "paused time is excluded");
     actions = engine.Step(1100); Check(actions.size() == 1 && actions[0].state == 1, "resume preserves remaining interval");
-    cfg.events = {Make(Device::Keyboard, {128,129,130}, {0}, 0)}; engine.Reset(cfg, error);
+    cfg.events = {Make(Device::Keyboard, {128}, {0}, 0)}; engine.Reset(cfg, error);
     Check(engine.Step(0)[0].state == 128 && engine.Step(199).empty() && engine.Step(200)[0].state == 128,
-        "zero-interval infinite pattern holds one state and reapplies every 200ms");
+        "single-state zero-interval infinite pattern holds one state and reapplies every 200ms");
+    cfg.events = {Make(Device::Keyboard, {128,129,130}, {0}, 0)}; engine.Reset(cfg, error);
+    Check(engine.Step(0)[0].state == 128 && engine.Step(199).empty() && engine.Step(200)[0].state == 129
+        && engine.Step(400)[0].state == 130 && engine.Step(600)[0].state == 128,
+        "multi-state zero-interval infinite pattern cycles states every 200ms");
     cfg.events = {Make(Device::Keyboard, {128,129}, {0}, 300)}; engine.Reset(cfg, error);
     Check(engine.Step(0)[0].state == 128 && engine.Step(200)[0].state == 129, "finite zero intervals use 200ms steps");
     engine.Step(400); Check(engine.Read().complete, "finite duration ends after its final hold");

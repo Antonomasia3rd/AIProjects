@@ -724,7 +724,7 @@ void PaintActionButton(const DRAWITEMSTRUCT& draw)
     }
 }
 
-LRESULT CALLBACK ActionButtonSubclassProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR)
+LRESULT CALLBACK ActionButtonSubclassProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR subclassId, DWORD_PTR)
 {
     switch (message)
     {
@@ -764,6 +764,7 @@ LRESULT CALLBACK ActionButtonSubclassProcedure(HWND window, UINT message, WPARAM
         {
             g_hoveredButton = nullptr;
         }
+        RemoveWindowSubclass(window, ActionButtonSubclassProcedure, subclassId);
         break;
     default:
         break;

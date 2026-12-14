@@ -154,11 +154,15 @@ inline std::wstring DecodePowerShellOutputBytes(const std::vector<BYTE>& bytes)
     {
         return out;
     }
-    if (DecodeCodePageText(CP_UTF8, bytes.data(), bytes.size(), out, 0))
+    if (DecodeCodePageText(CP_UTF8, bytes.data(), bytes.size(), out, MB_ERR_INVALID_CHARS))
     {
         return out;
     }
     if (DecodeCodePageText(CP_ACP, bytes.data(), bytes.size(), out, 0))
+    {
+        return out;
+    }
+    if (DecodeCodePageText(CP_UTF8, bytes.data(), bytes.size(), out, 0))
     {
         return out;
     }

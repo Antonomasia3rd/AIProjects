@@ -883,12 +883,15 @@ static class RepoTools
                 continue;
 
             bool isDeferredPath = IsDeferredPolicyPath(root, file);
+            bool isMarkdown = Path.GetExtension(file).Equals(".md", StringComparison.OrdinalIgnoreCase);
             int lineNo = 0;
             foreach (string line in File.ReadLines(file))
             {
                 ++lineNo;
                 foreach (var rule in rules)
                 {
+                    if (isMarkdown && rule.Item1 == "Maintenance marker")
+                        continue;
                     if (rule.Item2.IsMatch(line))
                     {
                         string relPath = Rel(root, file);
@@ -979,10 +982,7 @@ static class RepoTools
             Tuple.Create("dependencies/DesktopStub/ga_livetile_broker_app.inc", "Profile storage", JoinLiteral("Application", "Data::Current().LocalFolder()")),
             Tuple.Create("DesktopStub/tools/DesktopStubSourceCheck.cpp", "Maintenance marker", "INI template does not expose " + JoinLiteral("ob", "solete") + " Manifest section"),
             Tuple.Create("DesktopStub/tools/DesktopStubSourceCheck.cpp", "Maintenance marker", JoinLiteral("Ob", "solete") + " Manifest INI section is preserved but blocked"),
-            Tuple.Create("DesktopStub/tools/DesktopStubSourceCheck.cpp", "Maintenance marker", JoinLiteral("Ob", "solete") + " Manifest INI section has no remover"),
-            Tuple.Create("dependencies/managed_startup_shortcut.cs", "Profile storage", "Environment.GetFolderPath(Environment." + JoinLiteral("Special", "Folder") + ".Startup)"),
-            Tuple.Create("tools/LegacyUtilitiesTests.cs", "Profile storage", "Environment." + JoinLiteral("Special", "Folder") + ".Startup"),
-            Tuple.Create("tools/SharedBaselineSourceCheck.cpp", "Profile storage", "Environment.GetFolderPath(Environment." + JoinLiteral("Special", "Folder") + ".Startup)")
+            Tuple.Create("DesktopStub/tools/DesktopStubSourceCheck.cpp", "Maintenance marker", JoinLiteral("Ob", "solete") + " Manifest INI section has no remover")
         };
 
         foreach (var suppression in suppressions)

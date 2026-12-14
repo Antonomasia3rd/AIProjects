@@ -188,7 +188,7 @@ if ($SkipResolverTests) {
             }
             $index = Get-Content -LiteralPath $winbindexJson -Raw | ConvertFrom-Json -AsHashtable
             $entry = $index.GetEnumerator() | Where-Object {
-                $_.Value.fileInfo.version -like '10.0.17763.1*' -and
+                $_.Value.fileInfo.version -eq '10.0.17763.1217' -and
                 $_.Value.fileInfo.machineType -eq 34404
             } | Select-Object -First 1
             if (-not $entry) { throw 'Winbindex has no x64 Windows 10 1809 base Windows.UI.Logon.dll entry' }

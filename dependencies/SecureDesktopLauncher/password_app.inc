@@ -2474,6 +2474,7 @@ static LRESULT CALLBACK ControlWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         return 0;
     case WM_DESTROY:
         KillTimer(hwnd, kAutoLockTimerId);
+        ReleaseTrackedProcessHandles(state);
         if (state) {
             state->hwnd = nullptr;
         }

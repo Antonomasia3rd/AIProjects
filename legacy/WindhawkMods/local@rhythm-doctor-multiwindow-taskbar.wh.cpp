@@ -1387,7 +1387,7 @@ DWORD WINAPI WorkerThread(LPVOID) {
             EnumWindows(CollectHostWindow,
                         reinterpret_cast<LPARAM>(&visibleHosts));
             if (visibleHosts.empty() && !missingHostLogged) {
-                Wh_Log(L"HOST NOT FOUND class=%s (%zu auxiliary windows visible)",
+                Wh_Log(L"HOST NOT FOUND class=%s (%Iu auxiliary windows visible)",
                        g_hostWindowClass.c_str(), visibleWindows.size());
                 missingHostLogged = true;
             } else if (!visibleHosts.empty()) {

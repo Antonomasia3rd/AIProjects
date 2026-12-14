@@ -121,7 +121,7 @@ bool DecodeReaderDispatch(const std::string& json,const discord_tiles::Binding& 
         discord_tiles::Event capability;capability.kind=K::Capabilities;capability.capabilities=caps;if(!output.Add(std::move(capability)))return fail();
         discord_tiles::Event self;self.kind=K::Identity;self.user=identity;if(!output.Add(std::move(self)))return fail();
         std::map<std::wstring,discord_tiles::UserPatch> people;people.emplace(identity.id,identity);
-        if(const auto* users=Raw(data,"users")){std::vector<std::string> rows;bool complete=false;if(!ArrayValue(*users,rows,10000,complete))return fail();
+        if(const auto* users=Raw(data,"users");users&&*users!="null"){std::vector<std::string> rows;bool complete=false;if(!ArrayValue(*users,rows,10000,complete))return fail();
             for(const auto& row:rows){Object person;discord_tiles::UserPatch u;if(!ObjectValue(row,person)||!User(person,u))return fail();people.emplace(u.id,std::move(u));}}
         if(caps.friends){std::vector<std::string> rows;bool complete=false;if(!ArrayValue(*Raw(data,"relationships"),rows,static_cast<std::size_t>((std::min)(cfg.friendsCacheLimit,2000)),complete)||!output.Simple(K::FriendsBegin))return fail();
             for(const auto& row:rows){Object relation;discord_tiles::Event e;e.kind=K::Relationship;std::uint64_t type=0;if(!ObjectValue(row,relation)||!UInt(relation,"type",type))return fail();
@@ -130,8 +130,8 @@ bool DecodeReaderDispatch(const std::string& json,const discord_tiles::Binding& 
                 e.relationship=Relationship(type);if(!output.Add(std::move(e)))return fail();}
             discord_tiles::Event done;done.kind=K::FriendsComplete;done.complete=complete;if(!output.Add(std::move(done)))return fail();}
         const auto presenceRows=[&](const std::string& array){std::vector<std::string> rows;bool complete=false;if(!ArrayValue(array,rows,2000,complete))return false;for(const auto& row:rows){Object object;discord_tiles::Event e;e.kind=K::Presence;if(!ObjectValue(row,object)||!Presence(object,e.presence)||!output.Add(std::move(e)))return false;}return true;};
-        if(const auto* presences=Raw(data,"presences")){if(!presenceRows(*presences))return fail();}
-        if(const auto* merged=Raw(data,"merged_presences")){Object object;if(!ObjectValue(*merged,object))return fail();if(const auto* friends=Raw(object,"friends"))if(!presenceRows(*friends))return fail();}
+        if(const auto* presences=Raw(data,"presences");presences&&*presences!="null"){if(!presenceRows(*presences))return fail();}
+        if(const auto* merged=Raw(data,"merged_presences");merged&&*merged!="null"){Object object;if(!ObjectValue(*merged,object))return fail();if(const auto* friends=Raw(object,"friends");friends&&*friends!="null")if(!presenceRows(*friends))return fail();}
         if(caps.personalReadState){const auto* reads=Raw(data,"read_state");Object object;std::vector<std::string> rows;bool complete=false;
             if(!reads->empty()&&reads->front()=='['){if(!ArrayValue(*reads,rows,10000,complete))return fail();}
             else if(!ObjectValue(*reads,object)||!Raw(object,"entries")||!ArrayValue(*Raw(object,"entries"),rows,10000,complete))return fail();

@@ -46,12 +46,12 @@ if not "%STATUS%"=="0" (
 )
 
 move /y "%TMP_OUT%" "%OUT%" >nul 2>nul
-if not errorlevel 1 (
-  rmdir "%TMP_DIR%" >nul 2>nul
-  "%OUT%" %* --repository-root "%REPO_ROOT%"
-  exit /b %ERRORLEVEL%
-)
+if errorlevel 1 goto :RunTemp
+rmdir "%TMP_DIR%" >nul 2>nul
+"%OUT%" %* --repository-root "%REPO_ROOT%"
+exit /b %ERRORLEVEL%
 
+:RunTemp
 "%TMP_OUT%" %* --repository-root "%REPO_ROOT%"
 set "STATUS=%ERRORLEVEL%"
 del /f /q "%TMP_OUT%" >nul 2>nul

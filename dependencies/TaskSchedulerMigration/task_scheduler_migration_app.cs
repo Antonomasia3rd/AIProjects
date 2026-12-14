@@ -839,7 +839,7 @@ static class TaskSchedulerMigration
     {
         string target = (oldSid ?? "").Trim();
         XmlDocument doc = LoadTaskXml(xml);
-        foreach (XmlNode node in doc.GetElementsByTagName("UserId"))
+        foreach (XmlNode node in doc.GetElementsByTagName("UserId", "*"))
         {
             if (IsMigratableUserIdNode(node) &&
                 String.Equals((node.InnerText ?? "").Trim(), target, StringComparison.OrdinalIgnoreCase))
@@ -853,7 +853,7 @@ static class TaskSchedulerMigration
         string target = (from ?? "").Trim();
         XmlDocument doc = LoadTaskXml(xml);
         bool changed = false;
-        foreach (XmlNode node in doc.GetElementsByTagName("UserId"))
+        foreach (XmlNode node in doc.GetElementsByTagName("UserId", "*"))
         {
             if (IsMigratableUserIdNode(node) &&
                 String.Equals((node.InnerText ?? "").Trim(), target, StringComparison.OrdinalIgnoreCase))

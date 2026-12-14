@@ -208,7 +208,7 @@ static bool RssDecodeFeedBytes(
 
     if (codePage != 0 && aip::DecodeCodePageText(codePage, bytes.data(), bytes.size(), text, 0))
         return true;
-    if (aip::DecodeCodePageText(CP_UTF8, bytes.data(), bytes.size(), text, 0))
+    if (aip::DecodeCodePageText(CP_UTF8, bytes.data(), bytes.size(), text, MB_ERR_INVALID_CHARS))
         return true;
     return aip::DecodeCodePageText(1252, bytes.data(), bytes.size(), text, 0);
 }

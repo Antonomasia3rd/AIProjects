@@ -86,6 +86,10 @@ void Decoder(){
         "a null read cursor remains unknown instead of rejecting otherwise valid personal read state");
     Check(DecodeReaderDispatch(Envelope("GUILD_CREATE",8,"{\"padding\":\""+std::string(1100000,'a')+"\"}"),binding,cfg,caps,state,sequence,1750,events,error)&&events.empty(),
         "valid Gateway dispatches larger than 1 MiB remain within the 64 MiB reader JSON limit");
+    Check(DecodeReaderDispatch(Envelope("READY",1,"{\"user\":"+User()+",\"users\":null,\"relationships\":null,\"presences\":null,\"merged_presences\":null,\"read_state\":null}"),binding,cfg,caps,state,sequence,1800,events,error),
+        "READY tolerates null optional collection fields");
+    Check(DecodeReaderDispatch(Envelope("READY",1,"{\"user\":"+User()+",\"merged_presences\":{\"friends\":null}}"),binding,cfg,caps,state,sequence,1850,events,error),
+        "READY tolerates null merged_presences.friends");
 }
 void Probes(){
     ReaderIdentityProbeOptions options;options.profileKey=L"PROFILE-FIXTURE";options.warningProfileKey=options.profileKey;options.connection=L"UserTokenExperimental";options.profileOverride=ProfileFixture();

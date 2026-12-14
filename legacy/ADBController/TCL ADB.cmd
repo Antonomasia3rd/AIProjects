@@ -2,11 +2,11 @@
 setlocal EnableExtensions
 
 set "PROGRAM=%~dp0build\ADBController.exe"
-if exist "%PROGRAM%" (
-    "%PROGRAM%" %*
-    exit /b %ERRORLEVEL%
-)
+if not exist "%PROGRAM%" goto :NotBuilt
+"%PROGRAM%" %*
+exit /b %ERRORLEVEL%
 
+:NotBuilt
 echo ADBController.exe has not been built yet.
 echo.
 echo Build it with:

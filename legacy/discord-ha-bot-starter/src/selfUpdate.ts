@@ -471,11 +471,12 @@ async function main() {
   const escapeCmdPercent = (value) => value.replace(/%/g, "%%");
   const restartLines = [
     "@echo off",
+    "chcp 65001 >nul",
     "setlocal DisableDelayedExpansion",
     'cd /d "' + escapeCmdPercent(root) + '"',
     '"' + escapeCmdPercent(nodeExe) + '" "' + escapeCmdPercent(restartEntry) + '"'
   ];
-  fs.writeFileSync(restartCmd, restartLines.join("\r\n") + "\r\n", "ascii");
+  fs.writeFileSync(restartCmd, restartLines.join("\r\n") + "\r\n", "utf8");
 
   const applyLogName = path.basename(logPath);
   const applyLogMatch = /^apply-(.+)\.log$/i.exec(applyLogName);

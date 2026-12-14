@@ -1368,28 +1368,41 @@ private:
     }
 
     void StartSnapshotScheduler() {
-        m_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!m_stopEvent) {
+        HANDLE stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!stopEvent) {
             Wh_Log(L"CreateEvent for snapshot scheduler failed: %u", GetLastError());
             return;
         }
 
-        AddRef();
-        m_schedulerThread = CreateThread(
-            nullptr, 0,
-            [](LPVOID param) -> DWORD {
-                auto watcher = reinterpret_cast<VisualTreeWatcher*>(param);
-                watcher->SnapshotSchedulerLoop();
-                watcher->Release();
-                return 0;
-            },
-            this, 0, nullptr);
+        bool threadFailed = false;
+        {
+            std::lock_guard<std::mutex> lock(m_schedulerMutex);
+            if (m_schedulerThread || m_stopEvent) {
+                CloseHandle(stopEvent);
+                return;
+            }
+            m_stopEvent = stopEvent;
 
-        if (!m_schedulerThread) {
-            Wh_Log(L"CreateThread for snapshot scheduler failed: %u", GetLastError());
+            AddRef();
+            m_schedulerThread = CreateThread(
+                nullptr, 0,
+                [](LPVOID param) -> DWORD {
+                    auto watcher = reinterpret_cast<VisualTreeWatcher*>(param);
+                    watcher->SnapshotSchedulerLoop();
+                    watcher->Release();
+                    return 0;
+                },
+                this, 0, nullptr);
+
+            if (!m_schedulerThread) {
+                Wh_Log(L"CreateThread for snapshot scheduler failed: %u", GetLastError());
+                m_stopEvent = nullptr;
+                CloseHandle(stopEvent);
+                threadFailed = true;
+            }
+        }
+        if (threadFailed) {
             Release();
-            CloseHandle(m_stopEvent);
-            m_stopEvent = nullptr;
         }
     }
 
@@ -1760,7 +1773,7 @@ private:
             m_verificationSnapshotTaken = true;
         }
 
-        if (request.failures) Wh_Log(L"XAML snapshot %u completed with errors: %u/%u elements, %u failures, %llu ms (%s)",
+        if (request.failures) Wh_Log(L"XAML snapshot %u completed with errors: %u/%u elements, %u failures, %I64u ms (%s)",
                request.sequence, request.captured, request.attempted,
                request.failures,
                static_cast<unsigned long long>(request.durationMs), reason);
