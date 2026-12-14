@@ -2,7 +2,7 @@
 // @id              winlogon-tweaks
 // @name            Winlogon Tweaks
 // @description     Centralized Winlogon-level hotkeys & key remapping: Screen Off Without Sleep (umpo ALPC or native ScreenOff, with PowerToys Awake override & lid-close support), Genuine Soft Lockscreen, Native Slide to Shutdown, and Winlogon-level Keyboard Manager media/custom remaps—symbol-free offline PE resolution on Win 10–11, Windhawk 1.7+ compatible.
-// @version         0.2.6
+// @version         0.2.8
 // @author          Antonomasia3rd
 // @include         winlogon.exe
 // @include         svchost.exe
@@ -255,11 +255,9 @@ constexpr wchar_t kExternalTriggerMsgName[] =
 constexpr int kHotkeyIdBase = 0x5700;
 constexpr UINT kMsgReloadSettings = WM_APP + 1;
 constexpr UINT kMsgLockscreenHotkey = WM_APP + 2;
+constexpr UINT kMsgSoftLockState = WM_APP + 3;
 constexpr UINT_PTR kTimerWaitKeyRelease = 1;
 constexpr UINT_PTR kTimerWatchdog = 2;
-constexpr UINT_PTR kTimerSoftLockWatch = 3;
-constexpr DWORD kSoftLockWatchPollMs = 1000;
-constexpr ULONGLONG kSoftLockSettleMs = 2000;
 
 constexpr DWORD kKeyReleasePollMs = 40;
 constexpr DWORD kMaxKeyReleaseWaitMs = 1000;
@@ -372,6 +370,8 @@ using WlLockGetDelayLock_t = void(WINAPI*)(void* globalContext,
                                            DWORD* outInterval);
 using WlAccessibilityOnWin32KMessage_t = BOOL(WINAPI*)(void* globalContext,
                                                        DWORD messageCode);
+using WLGeneric_DelayLock_Execute_t = DWORD(WINAPI*)(void* callContext);
+using WLGeneric_DelayLock_Exit_t = void(WINAPI*)(void* callContext);
 
 // ---------------------------------------------------------------------------
 // Shared Globals
@@ -404,6 +404,10 @@ WlAccessibilityOnWin32KMessage_t g_pWlAccessibilityOnWin32KMessage = nullptr;
 void* g_pWlGlobalContext = nullptr;
 bool g_slideToShutdownReady = false;
 
+WLGeneric_DelayLock_Execute_t g_pWlDelayLockExecuteOriginal = nullptr;
+WLGeneric_DelayLock_Exit_t g_pWlDelayLockExitOriginal = nullptr;
+bool g_delayLockStateHooked = false;
+
 std::atomic<DWORD> g_pendingDelayOverrideSeconds{0};
 std::atomic<ULONGLONG> g_pendingDelayOverrideExpiryTick{0};
 
@@ -422,8 +426,7 @@ ULONGLONG g_keyReleaseDeadline = 0;
 
 std::atomic<bool> g_sessionLocked{false};
 bool g_hardLocked = false;
-bool g_softLockHookActive = false;
-ULONGLONG g_softLockArmedTick = 0;
+bool g_softLockActive = false;
 HHOOK g_defaultLlHook = nullptr;
 HANDLE g_winlogonHookThread = nullptr;
 std::atomic<DWORD> g_winlogonHookTid{0};
@@ -1421,22 +1424,118 @@ void WINAPI WlLockGetDelayLock_Hook(void* globalContext, DWORD* outInterval) {
     g_pWlLockGetDelayLockOriginal(globalContext, outInterval);
 }
 
+bool IsCodeRva(const LoadedImageInfo& img, DWORD rva) {
+    for (const auto& sec : img.sections) {
+        if ((sec.characteristics & IMAGE_SCN_MEM_EXECUTE) != 0 &&
+            rva >= sec.rva && rva < sec.rva + sec.size) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool StructuralFindDelayLockState(const LoadedImageInfo& img,
+                                  void*& outExecute,
+                                  void*& outExit) {
+    // Exact wide string L"DelayLock" (preceded by a NUL wchar) referenced by
+    // g_xWLGeneric_DelayLock_State: { L"DelayLock", NULL, Execute, Exit, ... }
+    constexpr wchar_t kName[] = L"DelayLock";
+    constexpr size_t kByteLen = sizeof(kName);
+    const auto* needle = reinterpret_cast<const BYTE*>(kName);
+    const auto baseVa = reinterpret_cast<ULONG_PTR>(img.base);
+
+    void* foundExec = nullptr;
+    void* foundExit = nullptr;
+    size_t hits = 0;
+
+    for (const auto& sec : img.sections) {
+        if ((sec.characteristics & IMAGE_SCN_MEM_READ) == 0 ||
+            (sec.characteristics & IMAGE_SCN_MEM_DISCARDABLE) != 0 ||
+            sec.size < kByteLen) {
+            continue;
+        }
+        const BYTE* p = img.base + sec.rva;
+        const size_t limit = sec.size - kByteLen;
+        for (size_t i = 0; i <= limit; i += 2) {
+            if (i >= 2 && (p[i - 2] != 0 || p[i - 1] != 0)) {
+                continue;
+            }
+            if (memcmp(p + i, needle, kByteLen) != 0) {
+                continue;
+            }
+            const DWORD strRva = sec.rva + static_cast<DWORD>(i);
+            const auto slots = FindAlignedPtrSlots(img, baseVa + strRva);
+            for (DWORD slotRva : slots) {
+                if (slotRva + 0x20 > img.sizeOfImage) {
+                    continue;
+                }
+                ULONG_PTR enterVa = 0;
+                ULONG_PTR execVa = 0;
+                ULONG_PTR exitVa = 0;
+                memcpy(&enterVa, img.base + slotRva + 0x08, sizeof(enterVa));
+                memcpy(&execVa, img.base + slotRva + 0x10, sizeof(execVa));
+                memcpy(&exitVa, img.base + slotRva + 0x18, sizeof(exitVa));
+                if (enterVa != 0 || execVa <= baseVa || exitVa <= baseVa) {
+                    continue;
+                }
+                const ULONG_PTR execRva = execVa - baseVa;
+                const ULONG_PTR exitRva = exitVa - baseVa;
+                if (execRva < img.sizeOfImage && exitRva < img.sizeOfImage &&
+                    IsCodeRva(img, static_cast<DWORD>(execRva)) &&
+                    IsCodeRva(img, static_cast<DWORD>(exitRva))) {
+                    foundExec = reinterpret_cast<void*>(execVa);
+                    foundExit = reinterpret_cast<void*>(exitVa);
+                    ++hits;
+                }
+            }
+        }
+    }
+
+    if (hits == 1) {
+        outExecute = foundExec;
+        outExit = foundExit;
+        return true;
+    }
+    return false;
+}
+
+DWORD WINAPI WLGeneric_DelayLock_Execute_Hook(void* callContext) {
+    HWND hwnd = g_controlHwnd.load(std::memory_order_acquire);
+    if (hwnd) {
+        PostMessageW(hwnd, kMsgSoftLockState, 1, 0);
+    }
+    return g_pWlDelayLockExecuteOriginal(callContext);
+}
+
+void WINAPI WLGeneric_DelayLock_Exit_Hook(void* callContext) {
+    g_pWlDelayLockExitOriginal(callContext);
+    HWND hwnd = g_controlHwnd.load(std::memory_order_acquire);
+    if (hwnd) {
+        PostMessageW(hwnd, kMsgSoftLockState, 0, 0);
+    }
+}
+
 void ResolveAllWinlogonTargets(void*& outSetSignal,
                                void*& outDelayLock,
                                DWORD& outDisplayOffSignalId,
                                void*& outAccOnWin32K,
-                               void*& outGlobalContext) {
+                               void*& outGlobalContext,
+                               void*& outDelayLockExecute,
+                               void*& outDelayLockExit) {
     outSetSignal = nullptr;
     outDelayLock = nullptr;
     outDisplayOffSignalId = kFallbackDisplayOffSignal;
     outAccOnWin32K = nullptr;
     outGlobalContext = nullptr;
+    outDelayLockExecute = nullptr;
+    outDelayLockExit = nullptr;
 
     LoadedImageInfo img{};
     bool okSet = false;
     bool okDelay = false;
     bool okDispId = false;
     bool okSlide = false;
+    bool okDelayState = false;
 
     if (ParseLoadedImage(GetModuleHandleW(nullptr), img)) {
         okSet = StructuralFindSetSignal(img, outSetSignal);
@@ -1445,6 +1544,8 @@ void ResolveAllWinlogonTargets(void*& outSetSignal,
         okSlide = StructuralFindSlideToShutdown(img, outSetSignal,
                                                 outAccOnWin32K,
                                                 outGlobalContext);
+        okDelayState = StructuralFindDelayLockState(img, outDelayLockExecute,
+                                                    outDelayLockExit);
     }
 
     if (okSet) {
@@ -1463,8 +1564,13 @@ void ResolveAllWinlogonTargets(void*& outSetSignal,
             L"[winlogon] Offline resolve SlideToShutDown -> fn=%p ctx=%p",
             outAccOnWin32K, outGlobalContext);
     }
+    if (okDelayState) {
+        LogInfo(
+            L"[winlogon] Offline resolve DelayLock state -> exec=%p exit=%p",
+            outDelayLockExecute, outDelayLockExit);
+    }
 
-    if (okSet && okDelay && okDispId && okSlide) {
+    if (okSet && okDelay && okDispId && okSlide && okDelayState) {
         return;
     }
 
@@ -1521,6 +1627,16 @@ void ResolveAllWinlogonTargets(void*& outSetSignal,
                    MatchesSymbol(dec, undec, L"?xGlobalContext@@",
                                  L"xGlobalContext", L"xGlobalContext")) {
             outGlobalContext = sym.address;
+        } else if (!outDelayLockExecute &&
+                   MatchesSymbol(dec, undec, L"?WLGeneric_DelayLock_Execute@@",
+                                 L"WLGeneric_DelayLock_Execute(",
+                                 L"WLGeneric_DelayLock_Execute")) {
+            outDelayLockExecute = sym.address;
+        } else if (!outDelayLockExit &&
+                   MatchesSymbol(dec, undec, L"?WLGeneric_DelayLock_Exit@@",
+                                 L"WLGeneric_DelayLock_Exit(",
+                                 L"WLGeneric_DelayLock_Exit")) {
+            outDelayLockExit = sym.address;
         }
     } while (Wh_FindNextSymbol(search, &sym));
     Wh_FindCloseSymbol(search);
@@ -1811,16 +1927,7 @@ void TriggerSoftLockscreen(HWND hwnd) {
         return;
     }
 
-    // LockApp.exe activates before WTS_SESSION_LOCK fires during the grace
-    // period; arm the lockscreen keyboard hooks now and watch for dismissal.
-    if (!g_hardLocked) {
-        g_softLockHookActive = true;
-        g_softLockArmedTick = GetTickCount64();
-        StartLockscreenHooks(L"soft lockscreen");
-        if (hwnd) {
-            SetTimer(hwnd, kTimerSoftLockWatch, kSoftLockWatchPollMs, nullptr);
-        }
-    }
+    (void)hwnd;
 }
 
 void TriggerSlideToShutdown() {
@@ -2513,32 +2620,6 @@ bool IsCurrentSessionLocked() {
     return locked;
 }
 
-bool IsForegroundLockApp() {
-    HWND fg = GetForegroundWindow();
-    if (!fg) {
-        return false;
-    }
-    DWORD pid = 0;
-    GetWindowThreadProcessId(fg, &pid);
-    if (pid == 0) {
-        return false;
-    }
-    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!proc) {
-        return false;
-    }
-    wchar_t path[MAX_PATH]{};
-    DWORD len = MAX_PATH;
-    bool isLockApp = false;
-    if (QueryFullProcessImageNameW(proc, 0, path, &len) && len > 0) {
-        const wchar_t* slash = wcsrchr(path, L'\');
-        const wchar_t* base = slash ? (slash + 1) : path;
-        isLockApp = (_wcsicmp(base, L"LockApp.exe") == 0);
-    }
-    CloseHandle(proc);
-    return isLockApp;
-}
-
 LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
     if (nCode == HC_ACTION && lParam != 0) {
         const auto* kb = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
@@ -2751,7 +2832,7 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd,
             g_lidClosed = false;
             ApplyAllHotkeySettings(hwnd);
             g_hardLocked = IsCurrentSessionLocked();
-            g_softLockHookActive = false;
+            g_softLockActive = false;
             if (g_hardLocked) {
                 StartLockscreenHooks(L"already locked");
             }
@@ -2760,20 +2841,17 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd,
         case WM_WTSSESSION_CHANGE:
             if (wParam == WTS_SESSION_LOCK) {
                 g_hardLocked = true;
-                g_softLockHookActive = false;
-                KillTimer(hwnd, kTimerSoftLockWatch);
                 StartLockscreenHooks(L"session lock");
             } else if (wParam == WTS_SESSION_UNLOCK) {
                 g_hardLocked = false;
-                g_softLockHookActive = false;
-                KillTimer(hwnd, kTimerSoftLockWatch);
-                StopLockscreenHooks();
+                if (!g_softLockActive) {
+                    StopLockscreenHooks();
+                }
             } else if (wParam == WTS_SESSION_LOGOFF) {
                 LogInfo(
                     L"[winlogon] Session logoff detected; releasing Default desktop");
                 g_hardLocked = false;
-                g_softLockHookActive = false;
-                KillTimer(hwnd, kTimerSoftLockWatch);
+                g_softLockActive = false;
                 StopLockscreenHooks();
                 FinishFlowRestoreAll(hwnd, L"session logoff");
                 g_reattachDesktop = true;
@@ -2811,6 +2889,18 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd,
             HandleHotkeyTrigger(hwnd, static_cast<int>(wParam), L"lockscreen");
             return 0;
 
+        case kMsgSoftLockState:
+            if (wParam != 0) {
+                g_softLockActive = true;
+                StartLockscreenHooks(L"DelayLock");
+            } else {
+                g_softLockActive = false;
+                if (!g_hardLocked) {
+                    StopLockscreenHooks();
+                }
+            }
+            return 0;
+
         case WM_TIMER:
             if (wParam == kTimerWaitKeyRelease) {
                 const bool done = !g_hasPendingHotkey ||
@@ -2832,20 +2922,7 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd,
                 FinishFlowRestoreAll(hwnd, L"watchdog");
                 return 0;
             }
-            if (wParam == kTimerSoftLockWatch) {
-                if (!g_softLockHookActive || g_hardLocked) {
-                    KillTimer(hwnd, kTimerSoftLockWatch);
-                    return 0;
-                }
-                const ULONGLONG now = GetTickCount64();
-                if (now >= g_softLockArmedTick + kSoftLockSettleMs &&
-                    g_displayOn && !IsForegroundLockApp()) {
-                    KillTimer(hwnd, kTimerSoftLockWatch);
-                    g_softLockHookActive = false;
-                    StopLockscreenHooks();
-                }
-                return 0;
-            }
+
             break;
 
         case kMsgReloadSettings:
@@ -2859,8 +2936,7 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd,
 
         case WM_DESTROY:
             g_hardLocked = false;
-            g_softLockHookActive = false;
-            KillTimer(hwnd, kTimerSoftLockWatch);
+            g_softLockActive = false;
             StopLockscreenHooks();
             KillTimer(hwnd, kTimerWaitKeyRelease);
             KillTimer(hwnd, kTimerWatchdog);
@@ -3056,7 +3132,7 @@ BOOL Wh_ModInit() {
         }
 
         g_role = Role::UmpoHost;
-        LogInfo(L"[umpo] Winlogon Tweaks v0.2.6 initialized");
+        LogInfo(L"[umpo] Winlogon Tweaks v0.2.8 initialized");
         return TRUE;
     }
 
@@ -3067,9 +3143,12 @@ BOOL Wh_ModInit() {
         void* delayLockAddr = nullptr;
         void* accOnWin32KAddr = nullptr;
         void* globalContextAddr = nullptr;
+        void* delayLockExecuteAddr = nullptr;
+        void* delayLockExitAddr = nullptr;
         ResolveAllWinlogonTargets(setSignalAddr, delayLockAddr,
                                   g_displayOffSignalId, accOnWin32KAddr,
-                                  globalContextAddr);
+                                  globalContextAddr, delayLockExecuteAddr,
+                                  delayLockExitAddr);
 
         if (setSignalAddr && delayLockAddr) {
             g_pWlStateMachineSetSignal =
@@ -3092,6 +3171,23 @@ BOOL Wh_ModInit() {
             g_slideToShutdownReady = true;
         }
 
+        if (delayLockExecuteAddr && delayLockExitAddr) {
+            const bool okExec = Wh_SetFunctionHook(
+                delayLockExecuteAddr,
+                reinterpret_cast<void*>(WLGeneric_DelayLock_Execute_Hook),
+                reinterpret_cast<void**>(&g_pWlDelayLockExecuteOriginal));
+            const bool okExit = Wh_SetFunctionHook(
+                delayLockExitAddr,
+                reinterpret_cast<void*>(WLGeneric_DelayLock_Exit_Hook),
+                reinterpret_cast<void**>(&g_pWlDelayLockExitOriginal));
+            g_delayLockStateHooked = (okExec && okExit);
+            if (!g_delayLockStateHooked) {
+                LogAlways(
+                    L"[winlogon] Failed to hook WLGeneric_DelayLock state (exec=%d exit=%d)",
+                    okExec ? 1 : 0, okExit ? 1 : 0);
+            }
+        }
+
         g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (!g_stopEvent) {
             return FALSE;
@@ -3107,7 +3203,7 @@ BOOL Wh_ModInit() {
 
         g_role = Role::Winlogon;
         LogInfo(
-            L"[winlogon] Winlogon Tweaks v0.2.6 initialized (SoftLock=%d SlideToShutdown=%d)",
+            L"[winlogon] Winlogon Tweaks v0.2.8 initialized (SoftLock=%d SlideToShutdown=%d)",
             g_softLockReady ? 1 : 0, g_slideToShutdownReady ? 1 : 0);
         return TRUE;
     }
