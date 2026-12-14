@@ -54,13 +54,11 @@ namespace AIProjects.Dependencies
             }
             catch (UnauthorizedAccessException)
             {
+                // Match new Mutex(initiallyOwned, name, out createdNew): when an
+                // existing mutex is opened (createdNew == false), ownership is
+                // never implicitly acquired here.
                 Mutex existing = Mutex.OpenExisting(name, MutexRights.Synchronize | MutexRights.Modify);
                 createdNew = false;
-                if (initiallyOwned)
-                {
-                    try { existing.WaitOne(0); }
-                    catch (AbandonedMutexException) { }
-                }
                 return existing;
             }
         }

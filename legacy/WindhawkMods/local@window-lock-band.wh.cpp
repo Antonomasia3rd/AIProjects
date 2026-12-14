@@ -1109,9 +1109,9 @@ static DWORD WINAPI WinEventThreadProc(LPVOID) {
     // ---- Message loop ----
     HANDLE stopHandles[] = { g_stopEvent };
     for (;;) {
-        DWORD wait = MsgWaitForMultipleObjects(
+        DWORD wait = MsgWaitForMultipleObjectsEx(
             ARRAYSIZE(stopHandles), stopHandles,
-            FALSE, INFINITE, QS_ALLINPUT);
+            INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 
         if (wait == WAIT_OBJECT_0) {
             break;
@@ -1175,7 +1175,7 @@ static DWORD WINAPI IAMTriggerThreadProc(LPVOID) {
     SendInput(ARRAYSIZE(open), open, sizeof(INPUT));
 
     for (int i = 0; i < 12; ++i) {
-        if (WaitForSingleObject(g_stopEvent, 50) == WAIT_OBJECT_0) return 0;
+        if (WaitForSingleObject(g_stopEvent, 50) == WAIT_OBJECT_0) break;
         if (g_iamKeyCaptured.load(std::memory_order_relaxed))      break;
     }
 

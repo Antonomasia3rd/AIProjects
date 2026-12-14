@@ -3778,6 +3778,9 @@ bool RunFromWindowThread(HWND hWnd,
     return true;
 }
 
+std::mutex g_postMessageHooksMutex;
+std::unordered_set<HHOOK> g_postMessageHooks;
+
 bool RunFromWindowThreadViaPostMessage(HWND hWnd,
                                        RunFromWindowThreadProc_t proc,
                                        PVOID procParam) {
@@ -3805,10 +3808,18 @@ bool RunFromWindowThreadViaPostMessage(HWND hWnd,
                     runFromWindowThreadRegisteredMsgViaPostMessage) {
                     auto* param = (RUN_FROM_WINDOW_THREAD_PARAM*)msg->lParam;
                     if (param) {
-                        param->proc(param->procParam);
-                        UnhookWindowsHookEx(param->hook);
-                        delete param;
                         msg->lParam = 0;
+                        bool claimed = false;
+                        {
+                            std::lock_guard<std::mutex> lock(
+                                g_postMessageHooksMutex);
+                            claimed = g_postMessageHooks.erase(param->hook) > 0;
+                        }
+                        if (claimed) {
+                            UnhookWindowsHookEx(param->hook);
+                            param->proc(param->procParam);
+                        }
+                        delete param;
                     }
                 }
             }
@@ -3820,6 +3831,11 @@ bool RunFromWindowThreadViaPostMessage(HWND hWnd,
         return false;
     }
 
+    {
+        std::lock_guard<std::mutex> lock(g_postMessageHooksMutex);
+        g_postMessageHooks.insert(hook);
+    }
+
     auto* param = new RUN_FROM_WINDOW_THREAD_PARAM{
         .proc = proc,
         .procParam = procParam,
@@ -3827,7 +3843,14 @@ bool RunFromWindowThreadViaPostMessage(HWND hWnd,
     };
     if (!PostMessage(hWnd, runFromWindowThreadRegisteredMsgViaPostMessage, 0,
                      (LPARAM)param)) {
-        UnhookWindowsHookEx(hook);
+        bool needUnhook = false;
+        {
+            std::lock_guard<std::mutex> lock(g_postMessageHooksMutex);
+            needUnhook = g_postMessageHooks.erase(hook) > 0;
+        }
+        if (needUnhook) {
+            UnhookWindowsHookEx(hook);
+        }
         delete param;
         return false;
     }
@@ -4067,6 +4090,16 @@ void Wh_ModAfterInit() {
 void Wh_ModUninit() {
     Wh_Log(L">");
 
+    {
+        std::unordered_set<HHOOK> pendingHooks;
+        {
+            std::lock_guard<std::mutex> lock(g_postMessageHooksMutex);
+            pendingHooks.swap(g_postMessageHooks);
+        }
+        for (HHOOK hook : pendingHooks) {
+            UnhookWindowsHookEx(hook);
+        }
+    }
 
     UninitializeSettingsAndTap();
 

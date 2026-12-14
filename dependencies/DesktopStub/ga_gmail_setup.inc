@@ -166,7 +166,7 @@ static bool ImportGmailClientForTile(HWND owner,const std::wstring& tileId,const
     if(!OpenGmailSetup(owner,tileId))return false;const auto profile=aip::MakeAbsolutePath(g_iniPath);
     for(const auto& entry:gmail_setup::windows)if(entry.second->tileId==tileId&&IEquals(entry.second->profile,profile))return gmail_setup::Import(entry.second,path);return false;
 }catch(...){return false;}
-static bool IsGmailSetupMessage(MSG& message){for(const auto& entry:gmail_setup::windows)if(IsDialogMessageW(entry.first,&message))return true;return false;}
+static bool IsGmailSetupMessage(MSG& message){std::vector<HWND> open;open.reserve(gmail_setup::windows.size());for(const auto& entry:gmail_setup::windows)open.push_back(entry.first);for(const auto hwnd:open)if(IsWindow(hwnd)&&IsDialogMessageW(hwnd,&message))return true;return false;}
 static void CloseGmailSetups(){for(const auto& entry:gmail_setup::windows)gmail_setup::Cancel(entry.second);gmail_setup::workers.CancelAndJoin();
     while(!gmail_setup::windows.empty()){const auto window=gmail_setup::windows.begin()->first;if(!IsWindow(window)||!DestroyWindow(window))gmail_setup::windows.erase(window);}}
 #else

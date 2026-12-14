@@ -45,8 +45,18 @@ static class TaskSchedulerMigrationLocalTests
             source.Contains("TASK_REGISTRATION_FLAGS,") &&
             source.Contains("registrationLogonType,") &&
             source.Contains("GetSecurityDescriptor(0x7)") &&
-            source.Contains("existingSddl);"),
-            "RegisterTask receives the guarded flags, inspected logon type, and preserved SDDL");
+            source.Contains("RewriteSddlSid(existingSddl, o.OldSID, newUserSid)") &&
+            source.Contains("migratedSddl);") &&
+            !source.Contains("existingSddl = null;"),
+            "RegisterTask receives the guarded flags, inspected logon type, and SID-rewritten SDDL without swallowing GetSecurityDescriptor errors");
+
+        string sddl = "O:S-1-5-21-1G:SYD:(A;;FA;;;S-1-5-21-1)(A;;FR;;;S-1-5-21-10)";
+        string rewritten = (string)PrivateMethod("RewriteSddlSid").Invoke(
+            null,
+            new object[] { sddl, "S-1-5-21-1", "S-1-5-21-2" });
+        Check(
+            rewritten == "O:S-1-5-21-2G:SYD:(A;;FA;;;S-1-5-21-2)(A;;FR;;;S-1-5-21-10)",
+            "RewriteSddlSid replaces exact OldSID tokens without corrupting longer SID prefixes");
         Check(
             !source.Contains("TASK_CREATE_OR_UPDATE, null, null, TASK_LOGON_NONE"),
             "RegisterTask no longer forces TASK_LOGON_NONE");
@@ -54,6 +64,15 @@ static class TaskSchedulerMigrationLocalTests
 
     static void TestPrincipalUserIdScoping()
     {
+        string unrelatedXml =
+            "<Task xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">" +
+            "<RegistrationInfo><UserId>S-1-5-21-1</UserId></RegistrationInfo>" +
+            "<Principals><Principal><UserId>S-1-5-18</UserId></Principal></Principals></Task>";
+        bool unrelatedMatch = (bool)PrivateMethod("TaskXmlContainsUserId").Invoke(
+            null,
+            new object[] { unrelatedXml, "S-1-5-21-1" });
+        Check(!unrelatedMatch, "TaskXmlContainsUserId ignores UserId nodes outside Principal and supported triggers");
+
         string triggerOnlyXml =
             "<Task xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">" +
             "<Triggers><LogonTrigger><UserId>S-1-5-21-1</UserId></LogonTrigger>" +
@@ -62,7 +81,16 @@ static class TaskSchedulerMigrationLocalTests
         bool triggerOnlyMatch = (bool)PrivateMethod("TaskXmlContainsUserId").Invoke(
             null,
             new object[] { triggerOnlyXml, "S-1-5-21-1" });
-        Check(!triggerOnlyMatch, "TaskXmlContainsUserId ignores LogonTrigger and SessionStateChangeTrigger UserId nodes");
+        Check(triggerOnlyMatch, "TaskXmlContainsUserId matches LogonTrigger and SessionStateChangeTrigger UserId nodes");
+
+        string updatedTriggers = (string)PrivateMethod("UpdateTaskXmlUserId").Invoke(
+            null,
+            new object[] { triggerOnlyXml, "S-1-5-21-1", "DOMAIN\\MigratedUser" });
+        Check(
+            updatedTriggers.Contains("<LogonTrigger><UserId>DOMAIN\\MigratedUser</UserId></LogonTrigger>") &&
+            updatedTriggers.Contains("<SessionStateChangeTrigger><UserId>DOMAIN\\MigratedUser</UserId></SessionStateChangeTrigger>") &&
+            updatedTriggers.Contains("<Principal><UserId>S-1-5-18</UserId></Principal>"),
+            "UpdateTaskXmlUserId migrates LogonTrigger and SessionStateChangeTrigger UserId nodes");
 
         string mixedXml =
             "<Task xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">" +
@@ -77,9 +105,9 @@ static class TaskSchedulerMigrationLocalTests
             null,
             new object[] { mixedXml, "S-1-5-21-1", "DOMAIN\\MigratedUser" });
         Check(
-            updated.Contains("<LogonTrigger><UserId>S-1-5-21-1</UserId></LogonTrigger>") &&
+            updated.Contains("<LogonTrigger><UserId>DOMAIN\\MigratedUser</UserId></LogonTrigger>") &&
             updated.Contains("<Principal><UserId>DOMAIN\\MigratedUser</UserId></Principal>"),
-            "UpdateTaskXmlUserId updates only Principal UserId and preserves trigger UserId nodes");
+            "UpdateTaskXmlUserId updates both Principal and LogonTrigger UserId nodes");
     }
 
     static void TestLogonPolicy()
@@ -173,6 +201,14 @@ static class TaskSchedulerMigrationLocalTests
                 File.ReadAllText(first, Encoding.UTF8) == xml &&
                 File.ReadAllText(second, Encoding.UTF8) == xml,
                 "task backups use distinct completed files without overwriting earlier backups");
+            string utf16DeclaredXml = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>" + xml;
+            string third = (string)PrivateMethod("SaveBackupAtomically").Invoke(
+                null,
+                new object[] { root, "\\Folder\\TaskUtf16", utf16DeclaredXml });
+            Check(
+                File.Exists(third) &&
+                File.ReadAllText(third, Encoding.UTF8).StartsWith("<?xml version=\"1.0\" encoding=\"UTF-8\"?>", StringComparison.Ordinal),
+                "task backup normalizes UTF-16 XML declaration to UTF-8 when writing UTF-8");
             Check(
                 Directory.GetFiles(root, "*.tmp", SearchOption.TopDirectoryOnly).Length == 0,
                 "task backup writes clean up same-directory temporary files");

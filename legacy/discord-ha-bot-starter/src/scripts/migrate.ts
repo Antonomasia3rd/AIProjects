@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { db } from "../db.js";
+import { connectLongRunningClient, db } from "../db.js";
 import { log } from "../logger.js";
 
 const MIGRATION_LOCK_KEY = "nifibot-schema-migrations-v1";
@@ -9,7 +9,7 @@ async function main() {
   // Cluster updates can stage several nodes in parallel. Serialize migration
   // runners with a PostgreSQL advisory lock so two nodes can't both decide the
   // same migration is missing and race its schema_migrations insert.
-  const client = await db.connect();
+  const client = await connectLongRunningClient();
 
   try {
     await client.query("SET statement_timeout = 0");
@@ -60,7 +60,7 @@ async function main() {
       .query("SELECT pg_advisory_unlock(hashtext($1))", [MIGRATION_LOCK_KEY])
       .catch(() => undefined);
     await client.query("RESET statement_timeout").catch(() => undefined);
-    client.release();
+    await client.end().catch(() => undefined);
   }
 }
 

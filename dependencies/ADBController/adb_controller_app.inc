@@ -22,6 +22,7 @@
 #include <map>
 #include <functional>
 #include <memory>
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -232,6 +233,9 @@ HWND g_hoveredButton = nullptr;
 std::thread g_worker;
 std::mutex g_workerCompletionMutex;
 std::unique_ptr<CommandResult> g_workerCompletion;
+std::atomic<bool> g_cancelWorker{ false };
+std::mutex g_activeProcessMutex;
+HANDLE g_activeProcess = nullptr;
 bool g_busy = false;
 bool g_reloadRequested = false;
 bool g_existingInstanceActivated = false;
@@ -895,7 +899,7 @@ bool TryNormalizeDeviceEndpoint(const std::wstring& value, std::wstring& endpoin
         port = std::to_wstring(parsedPort);
     }
 
-    if (host.empty() || host.size() > 253 || host.front() == L'.' || host.back() == L'.' ||
+    if (host.empty() || host.size() > 253 || host.front() == L'.' || host.back() == L'.' || host.front() == L'-' ||
         !std::all_of(host.begin(), host.end(), [](wchar_t ch) {
         return iswalnum(ch) != 0 || ch == L'.' || ch == L'-';
         }))
@@ -1677,27 +1681,72 @@ CommandResult RunProcessCapture(
         return result;
     }
 
-    STARTUPINFOW startup = {};
-    startup.cb = sizeof(startup);
-    startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdInput = nulInput;
-    startup.hStdOutput = stdoutFile == INVALID_HANDLE_VALUE ? pipeWrite : stdoutFile;
-    startup.hStdError = pipeWrite;
+    HANDLE inheritedHandles[3] = { nulInput, pipeWrite, nullptr };
+    DWORD inheritedHandleCount = 2;
+    if (stdoutFile != INVALID_HANDLE_VALUE && stdoutFile != pipeWrite && stdoutFile != nulInput)
+    {
+        inheritedHandles[inheritedHandleCount++] = stdoutFile;
+    }
+
+    STARTUPINFOEXW startupEx = {};
+    startupEx.StartupInfo.cb = sizeof(startupEx);
+    startupEx.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startupEx.StartupInfo.hStdInput = nulInput;
+    startupEx.StartupInfo.hStdOutput = stdoutFile == INVALID_HANDLE_VALUE ? pipeWrite : stdoutFile;
+    startupEx.StartupInfo.hStdError = pipeWrite;
+
+    SIZE_T attrListSize = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &attrListSize);
+    std::vector<BYTE> attrListBuffer(attrListSize);
+    bool attrListInitialized = false;
+    if (attrListSize > 0)
+    {
+        startupEx.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrListBuffer.data());
+        if (!InitializeProcThreadAttributeList(startupEx.lpAttributeList, 1, 0, &attrListSize))
+        {
+            result.win32Error = GetLastError();
+            result.output = L"Could not prepare ADB inherited handle list: " + GetLastErrorMessage(result.win32Error);
+            cleanup();
+            return result;
+        }
+        attrListInitialized = true;
+        if (!UpdateProcThreadAttribute(
+                startupEx.lpAttributeList,
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                inheritedHandles,
+                inheritedHandleCount * sizeof(HANDLE),
+                nullptr,
+                nullptr))
+        {
+            result.win32Error = GetLastError();
+            DeleteProcThreadAttributeList(startupEx.lpAttributeList);
+            result.output = L"Could not prepare ADB inherited handle list: " + GetLastErrorMessage(result.win32Error);
+            cleanup();
+            return result;
+        }
+    }
 
     PROCESS_INFORMATION processInfo = {};
     std::wstring commandLine = JoinCommandLine(executable, arguments);
     std::wstring childDirectory = aip::GetDirectoryName(executable);
-    if (!CreateProcessW(
+    DWORD creationFlags = CREATE_NO_WINDOW | (attrListInitialized ? EXTENDED_STARTUPINFO_PRESENT : 0);
+    BOOL created = CreateProcessW(
             executable.c_str(),
             commandLine.data(),
             nullptr,
             nullptr,
             TRUE,
-            CREATE_NO_WINDOW,
+            creationFlags,
             nullptr,
             childDirectory.c_str(),
-            &startup,
-            &processInfo))
+            &startupEx.StartupInfo,
+            &processInfo);
+    if (attrListInitialized)
+    {
+        DeleteProcThreadAttributeList(startupEx.lpAttributeList);
+    }
+    if (!created)
     {
         result.win32Error = GetLastError();
         result.output = L"Could not start adb.exe: " + GetLastErrorMessage(result.win32Error);
@@ -1707,6 +1756,10 @@ CommandResult RunProcessCapture(
 
     process = processInfo.hProcess;
     thread = processInfo.hThread;
+    {
+        std::lock_guard<std::mutex> lock(g_activeProcessMutex);
+        g_activeProcess = process;
+    }
     result.launched = true;
     CloseHandle(pipeWrite);
     pipeWrite = nullptr;
@@ -1718,6 +1771,13 @@ CommandResult RunProcessCapture(
     ULONGLONG deadline = started + timeoutMs;
     for (;;)
     {
+        if (g_cancelWorker.load())
+        {
+            TerminateProcess(process, ERROR_CANCELLED);
+            WaitForSingleObject(process, 2000);
+            result.win32Error = ERROR_CANCELLED;
+            break;
+        }
         DrainAvailablePipe(pipeRead, bytes, result.outputTruncated, deadline, kMaxDrainBytesPerPoll);
         DWORD wait = WaitForSingleObject(process, 25);
         if (wait == WAIT_OBJECT_0)
@@ -1740,6 +1800,13 @@ CommandResult RunProcessCapture(
         }
     }
 
+    {
+        std::lock_guard<std::mutex> lock(g_activeProcessMutex);
+        if (g_activeProcess == process)
+        {
+            g_activeProcess = nullptr;
+        }
+    }
     if (!GetExitCodeProcess(process, &result.exitCode))
     {
         result.win32Error = GetLastError();
@@ -3210,11 +3277,14 @@ void OpenConfiguration()
         return;
     }
     HINSTANCE result = ShellExecuteW(g_window, L"open", g_config->Path().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    if (reinterpret_cast<INT_PTR>(result) <= 32)
+    INT_PTR shellError = reinterpret_cast<INT_PTR>(result);
+    if (shellError <= 32)
     {
-        DWORD error = GetLastError();
+        std::wstring detail = (shellError == ERROR_FILE_NOT_FOUND || shellError == ERROR_PATH_NOT_FOUND || shellError == ERROR_ACCESS_DENIED)
+            ? GetLastErrorMessage(static_cast<DWORD>(shellError))
+            : (L"ShellExecuteW failed with error code " + std::to_wstring(shellError) + L".");
         MessageBoxW(g_window,
-            (L"Could not open the configuration file:\r\n" + g_config->Path() + L"\r\n\r\n" + GetLastErrorMessage(error)).c_str(),
+            (L"Could not open the configuration file:\r\n" + g_config->Path() + L"\r\n\r\n" + detail).c_str(),
             kWindowTitle,
             MB_OK | MB_ICONERROR);
     }
@@ -3245,15 +3315,15 @@ bool LaunchAdbShell(const Device& device, std::wstring& error)
 
     // Reject cmd.exe metacharacters before passing paths/serials into cmd /k.
     auto hasCmdMeta = [](const std::wstring& s) {
-        return s.find_first_of(L"&|^%<>\r\n\"") != std::wstring::npos;
+        return s.find_first_of(L"&|^%<>\r\n\"();,=!") != std::wstring::npos;
     };
     if (hasCmdMeta(adbPath) || hasCmdMeta(device.serial))
     {
         error = L"Refused to open ADB shell because the ADB path or device serial contains unsafe shell characters.";
         return false;
     }
-    std::wstring commandLine = QuoteWindowsArgument(cmdPath) + L" /d /v:off /k \"" +
-        QuoteWindowsArgument(adbPath) + L" -s " + QuoteWindowsArgument(device.serial) + L" shell\"";
+    std::wstring commandLine = L"\"" + cmdPath + L"\" /d /v:off /k \"\"" +
+        adbPath + L"\" -s " + QuoteWindowsArgument(device.serial) + L" shell\"";
     std::wstring adbDirectory = aip::GetDirectoryName(adbPath);
     STARTUPINFOW startup = {};
     startup.cb = sizeof(startup);
@@ -4177,6 +4247,14 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
 
     case WM_DESTROY:
         RemoveTrayIcon();
+        g_cancelWorker.store(true);
+        {
+            std::lock_guard<std::mutex> lock(g_activeProcessMutex);
+            if (g_activeProcess != nullptr)
+            {
+                TerminateProcess(g_activeProcess, ERROR_CANCELLED);
+            }
+        }
         if (g_worker.joinable())
         {
             g_worker.join();

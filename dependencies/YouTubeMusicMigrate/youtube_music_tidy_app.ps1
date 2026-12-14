@@ -706,8 +706,8 @@ Do not upload, share, or commit it.
         $cookieRegex = [regex]'System\.Net\.Cookie\(\s*"(?<name>(?:`.|[^"])+)"\s*,\s*"(?<value>(?:`.|[^"])*)"'
 
         foreach ($match in $cookieRegex.Matches($raw)) {
-            $name = [regex]::Replace($match.Groups["name"].Value, '`(["`])', '$1')
-            $value = [regex]::Replace($match.Groups["value"].Value, '`(["`])', '$1')
+            $name = [regex]::Replace($match.Groups["name"].Value, '`(["`$])', '$1')
+            $value = [regex]::Replace($match.Groups["value"].Value, '`(["`$])', '$1')
             if ($name) {
                 $cookiePairs.Add("$name=$value")
             }
@@ -718,14 +718,14 @@ Do not upload, share, or commit it.
         }
 
         # Parse the -Headers @{ "name"="value" } style lines, supporting
-        # PowerShell backtick-escaped quotes (`") and backticks (``).
+        # PowerShell backtick-escaped quotes (`"), backticks (``), and dollar signs (`$).
         $headerRegex = [regex]'(?m)^\s*"(?<name>(?:`.|[^"])+)"\s*=\s*"(?<value>(?:`.|[^"])*)"\s*$'
         foreach ($match in $headerRegex.Matches($raw)) {
-            $name = [regex]::Replace($match.Groups["name"].Value, '`(["`])', '$1').Trim().ToLowerInvariant()
+            $name = [regex]::Replace($match.Groups["name"].Value, '`(["`$])', '$1').Trim().ToLowerInvariant()
             if (-not $allowedHeaders.Contains($name)) { continue }
             if ($name -eq "cookie") { continue }
 
-            $value = [regex]::Replace($match.Groups["value"].Value, '`(["`])', '$1')
+            $value = [regex]::Replace($match.Groups["value"].Value, '`(["`$])', '$1')
             $headers[$name] = $value
         }
 
@@ -735,7 +735,7 @@ Do not upload, share, or commit it.
             '(?m)^\s*\$session\.UserAgent\s*=\s*"(?<value>(?:`.|[^"])*)"\s*$'
         )
         if ($uaMatch.Success) {
-            $headers["user-agent"] = [regex]::Replace($uaMatch.Groups["value"].Value, '`(["`])', '$1')
+            $headers["user-agent"] = [regex]::Replace($uaMatch.Groups["value"].Value, '`(["`$])', '$1')
         }
     }
     else {
@@ -932,8 +932,23 @@ function New-YtmWebSession {
         $value = $piece.Substring($eq + 1)
 
         try {
-            $cookie = New-Object System.Net.Cookie($name, $value, "/", ".youtube.com")
+            $cookieValue = $value
+            if (($cookieValue.Contains(',') -or $cookieValue.Contains(';')) -and
+                -not ($cookieValue.StartsWith('"') -and $cookieValue.EndsWith('"'))) {
+                $cookieValue = '"' + $cookieValue + '"'
+            }
+            $cookie = New-Object System.Net.Cookie($name, $cookieValue, "/", ".youtube.com")
             $session.Cookies.Add($cookie)
+        }
+        catch [System.Net.CookieException] {
+            $existingHeader = $session.Headers["Cookie"]
+            $pair = "$name=$value"
+            if ([string]::IsNullOrEmpty($existingHeader)) {
+                $session.Headers["Cookie"] = $pair
+            }
+            else {
+                $session.Headers["Cookie"] = "$existingHeader; $pair"
+            }
         }
         catch {
             throw "Failed to load browser cookie '$name' into the PowerShell web session."
@@ -1719,7 +1734,7 @@ foreach ($playlistIdKey in @($BuiltInNonMusicPlaylistIds + $AdditionalNonMusicPl
 }
 
 if (Test-Path -LiteralPath $NonMusicPlaylistConfigPath) {
-    foreach ($line in @(Get-Content -LiteralPath $NonMusicPlaylistConfigPath -ErrorAction Stop)) {
+    foreach ($line in @(Get-Content -LiteralPath $NonMusicPlaylistConfigPath -Encoding UTF8 -ErrorAction Stop)) {
         $candidate = ([string]$line).Trim()
         if (-not $candidate) { continue }
         if ($candidate.StartsWith("#")) { continue }

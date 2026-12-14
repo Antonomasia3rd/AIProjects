@@ -375,9 +375,17 @@ public:
         {
             throw std::runtime_error("Missing [general] token_protected for Discord Gateway. Legacy plaintext token is only read for migration.");
         }
-        if (!readerOnly_&&Trim(clientId_).empty())
+        if (!readerOnly_)
         {
-            throw std::runtime_error("Missing [general] client_id for Discord Gateway.");
+            const std::wstring trimmedClientId = Trim(clientId_);
+            if (trimmedClientId.empty())
+            {
+                throw std::runtime_error("Missing [general] client_id for Discord Gateway.");
+            }
+            if (!IsValidDiscordApplicationId(trimmedClientId))
+            {
+                throw std::runtime_error("Invalid [general] client_id for Discord Gateway: must be 1 to 32 ASCII digits.");
+            }
         }
 
         lastConnectError_.clear();
@@ -436,14 +444,28 @@ public:
         LogInfo(L"Connecting to Discord Gateway...");
         RunCancellableWinHttpRequest(
             request_,
-            [this]() {
-                if (!WinHttpSendRequest(request_, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0))
+            [&](CancellableRequestHandle& req) {
                 {
-                    ThrowWinHttp("WinHttpSendRequest");
+                    CancellableRequestCallGuard call(req);
+                    if (call.handle == nullptr)
+                    {
+                        return;
+                    }
+                    if (!WinHttpSendRequest(call.handle, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0))
+                    {
+                        ThrowWinHttp("WinHttpSendRequest");
+                    }
                 }
-                if (!WinHttpReceiveResponse(request_, nullptr))
                 {
-                    ThrowWinHttp("WinHttpReceiveResponse");
+                    CancellableRequestCallGuard call(req);
+                    if (call.handle == nullptr)
+                    {
+                        return;
+                    }
+                    if (!WinHttpReceiveResponse(call.handle, nullptr))
+                    {
+                        ThrowWinHttp("WinHttpReceiveResponse");
+                    }
                 }
             },
             [this]() { request_ = nullptr; },
@@ -651,8 +673,11 @@ private:
     struct WebSocketHandle
     {
         std::mutex stateMutex;
+        std::condition_variable callsDrained;
         HINTERNET handle = nullptr;
+        size_t activeCalls = 0;
         bool aborted = false;
+        bool closePending = false;
         bool closed = false;
 
         explicit WebSocketHandle(HINTERNET value) : handle(value) {}
@@ -667,31 +692,72 @@ private:
         HINTERNET BeginCall()
         {
             std::lock_guard<std::mutex> lock(stateMutex);
-            if (aborted || closed || handle == nullptr)
+            if (aborted || closePending || closed || handle == nullptr)
             {
                 return nullptr;
             }
+            ++activeCalls;
             return handle;
+        }
+
+        void EndCall()
+        {
+            HINTERNET toClose = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(stateMutex);
+                if (activeCalls > 0)
+                {
+                    --activeCalls;
+                }
+                if (activeCalls == 0)
+                {
+                    if (closePending && !closed && handle != nullptr)
+                    {
+                        closed = true;
+                        toClose = handle;
+                        handle = nullptr;
+                    }
+                    callsDrained.notify_all();
+                }
+            }
+            if (toClose != nullptr)
+            {
+                WinHttpCloseHandle(toClose);
+            }
         }
 
         void Shutdown()
         {
-            std::lock_guard<std::mutex> lock(stateMutex);
-            if (aborted || closed || handle == nullptr)
+            HINTERNET h = nullptr;
             {
+                std::lock_guard<std::mutex> lock(stateMutex);
+                if (aborted || closePending || closed || handle == nullptr)
+                {
+                    aborted = true;
+                    return;
+                }
                 aborted = true;
-                return;
+                h = handle;
+                ++activeCalls;
             }
-            aborted = true;
-            WinHttpWebSocketShutdown(handle, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
+            WinHttpWebSocketShutdown(h, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
+            EndCall();
         }
 
         void AbortClose()
         {
             HINTERNET toClose = nullptr;
             {
-                std::lock_guard<std::mutex> lock(stateMutex);
+                std::unique_lock<std::mutex> lock(stateMutex);
                 aborted = true;
+                closePending = true;
+                if (activeCalls > 0 && !closed)
+                {
+                    callsDrained.wait_for(
+                        lock,
+                        std::chrono::milliseconds(250),
+                        [this]() { return activeCalls == 0 || closed; });
+                }
                 if (!closed && handle != nullptr)
                 {
                     closed = true;
@@ -717,7 +783,13 @@ private:
         {
         }
 
-        ~WebSocketCallGuard() = default;
+        ~WebSocketCallGuard()
+        {
+            if (owner && handle != nullptr)
+            {
+                owner->EndCall();
+            }
+        }
 
         WebSocketCallGuard(const WebSocketCallGuard&) = delete;
         WebSocketCallGuard& operator=(const WebSocketCallGuard&) = delete;
@@ -786,6 +858,132 @@ private:
         return cancellationRequested_ && cancellationRequested_();
     }
 
+    struct CancellableRequestHandle
+    {
+        std::mutex stateMutex;
+        std::condition_variable callsDrained;
+        HINTERNET handle = nullptr;
+        size_t activeCalls = 0;
+        bool cancelled = false;
+        bool closePending = false;
+        bool closed = false;
+
+        explicit CancellableRequestHandle(HINTERNET value) : handle(value) {}
+
+        CancellableRequestHandle(const CancellableRequestHandle&) = delete;
+        CancellableRequestHandle& operator=(const CancellableRequestHandle&) = delete;
+
+        HINTERNET BeginCall()
+        {
+            std::lock_guard<std::mutex> lock(stateMutex);
+            if (cancelled || closePending || closed || handle == nullptr)
+            {
+                return nullptr;
+            }
+            ++activeCalls;
+            return handle;
+        }
+
+        void EndCall()
+        {
+            HINTERNET toClose = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(stateMutex);
+                if (activeCalls > 0)
+                {
+                    --activeCalls;
+                }
+                if (activeCalls == 0)
+                {
+                    if (closePending && !closed && handle != nullptr)
+                    {
+                        closed = true;
+                        toClose = handle;
+                        handle = nullptr;
+                    }
+                    callsDrained.notify_all();
+                }
+            }
+            if (toClose != nullptr)
+            {
+                WinHttpCloseHandle(toClose);
+            }
+        }
+
+        void CancelClose()
+        {
+            HINTERNET toClose = nullptr;
+            {
+                std::unique_lock<std::mutex> lock(stateMutex);
+                cancelled = true;
+                closePending = true;
+                if (activeCalls > 0 && !closed)
+                {
+                    callsDrained.wait_for(
+                        lock,
+                        std::chrono::milliseconds(50),
+                        [this]() { return activeCalls == 0 || closed; });
+                }
+                if (!closed && handle != nullptr)
+                {
+                    closed = true;
+                    toClose = handle;
+                    handle = nullptr;
+                }
+            }
+            if (toClose != nullptr)
+            {
+                WinHttpCloseHandle(toClose);
+            }
+        }
+
+        bool WasCancelled()
+        {
+            std::lock_guard<std::mutex> lock(stateMutex);
+            return cancelled;
+        }
+
+        bool WasClosed()
+        {
+            std::lock_guard<std::mutex> lock(stateMutex);
+            return closed;
+        }
+    };
+
+    struct CancellableRequestCallGuard
+    {
+        CancellableRequestHandle& owner;
+        HINTERNET handle = nullptr;
+
+        explicit CancellableRequestCallGuard(CancellableRequestHandle& target)
+            : owner(target),
+              handle(target.BeginCall())
+        {
+        }
+
+        ~CancellableRequestCallGuard()
+        {
+            if (handle != nullptr)
+            {
+                owner.EndCall();
+            }
+        }
+
+        CancellableRequestCallGuard(const CancellableRequestCallGuard&) = delete;
+        CancellableRequestCallGuard& operator=(const CancellableRequestCallGuard&) = delete;
+    };
+
+    static bool IsValidDiscordApplicationId(const std::wstring& value)
+    {
+        if (value.empty() || value.size() > 32)
+        {
+            return false;
+        }
+        return std::all_of(value.begin(), value.end(), [](wchar_t c) {
+            return c >= L'0' && c <= L'9';
+        });
+    }
+
     template <typename Operation, typename ClearOwner>
     void RunCancellableWinHttpRequest(
         HINTERNET request,
@@ -793,14 +991,20 @@ private:
         ClearOwner clearOwner,
         const char* cancellationMessage)
     {
+        if (CancellationRequested())
+        {
+            WinHttpCloseHandle(request);
+            clearOwner();
+            throw std::runtime_error(cancellationMessage);
+        }
+
         HANDLE completed = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (completed == nullptr)
         {
             throw std::runtime_error(WideToUtf8(L"CreateEvent failed: " + GetLastErrorText(GetLastError())));
         }
 
-        std::atomic<bool> cancelled{ false };
-        std::atomic<bool> requestClosed{ false };
+        CancellableRequestHandle requestHandle(request);
         std::thread cancellationThread;
         try
         {
@@ -811,11 +1015,7 @@ private:
                     {
                         continue;
                     }
-                    cancelled = true;
-                    if (!requestClosed.exchange(true))
-                    {
-                        WinHttpCloseHandle(request);
-                    }
+                    requestHandle.CancelClose();
                     return;
                 }
             });
@@ -829,7 +1029,7 @@ private:
         std::exception_ptr failure;
         try
         {
-            operation();
+            operation(requestHandle);
         }
         catch (...)
         {
@@ -840,15 +1040,15 @@ private:
         cancellationThread.join();
         CloseHandle(completed);
 
-        if (requestClosed.load())
+        if (requestHandle.WasClosed())
         {
             clearOwner();
         }
-        if (cancelled.load() || CancellationRequested())
+        if (requestHandle.WasCancelled() || CancellationRequested())
         {
-            if (!requestClosed.exchange(true))
+            if (!requestHandle.WasClosed())
             {
-                WinHttpCloseHandle(request);
+                requestHandle.CancelClose();
                 clearOwner();
             }
             throw std::runtime_error(cancellationMessage);
@@ -1183,20 +1383,23 @@ private:
                         std::lock_guard<std::mutex> lock(sendMutex_);
                         ws = websocket_;
                     }
-                    WebSocketCallGuard receiveCall(ws);
-                    if (receiveCall.handle == nullptr)
-                    {
-                        connected_ = false;
-                        return;
-                    }
                     DWORD bytesRead = 0;
                     WINHTTP_WEB_SOCKET_BUFFER_TYPE type = WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE;
-                    DWORD result = WinHttpWebSocketReceive(
-                        receiveCall.handle,
-                        buffer.data(),
-                        static_cast<DWORD>(buffer.size()),
-                        &bytesRead,
-                        &type);
+                    DWORD result = ERROR_INVALID_HANDLE;
+                    {
+                        WebSocketCallGuard receiveCall(ws);
+                        if (receiveCall.handle == nullptr)
+                        {
+                            connected_ = false;
+                            return;
+                        }
+                        result = WinHttpWebSocketReceive(
+                            receiveCall.handle,
+                            buffer.data(),
+                            static_cast<DWORD>(buffer.size()),
+                            &bytesRead,
+                            &type);
+                    }
                     if (result != ERROR_SUCCESS)
                     {
                         if (connected_.load())
@@ -1414,14 +1617,20 @@ private:
 
     void FetchAssetIds(const std::wstring& applicationId)
     {
-        if (Trim(applicationId).empty() || cachedAssetApplicationId_ == applicationId)
+        const std::wstring trimmedId = Trim(applicationId);
+        if (trimmedId.empty() || cachedAssetApplicationId_ == trimmedId)
         {
+            return;
+        }
+        if (!IsValidDiscordApplicationId(trimmedId))
+        {
+            LogError(L"Invalid Discord application ID for Gateway asset lookup; skipping asset fetch.");
             return;
         }
 
         try
         {
-            std::wstring path = L"/api/v10/oauth2/applications/" + applicationId + L"/assets";
+            std::wstring path = L"/api/v10/oauth2/applications/" + trimmedId + L"/assets";
             std::string response = HttpGetDiscord(path, options_.assetFetchUserAgent, options_.assetFetchTimeoutMs);
             assetIdCache_.clear();
 
@@ -1489,8 +1698,8 @@ private:
                 return;
             }
 
-            cachedAssetApplicationId_ = applicationId;
-            LogInfo(L"Gateway asset IDs cached: " + std::to_wstring(assetIdCache_.size()) + L" asset(s) for application " + applicationId + L".");
+            cachedAssetApplicationId_ = trimmedId;
+            LogInfo(L"Gateway asset IDs cached: " + std::to_wstring(assetIdCache_.size()) + L" asset(s) for application " + trimmedId + L".");
         }
         catch (const std::exception& ex)
         {
@@ -1549,19 +1758,40 @@ private:
         std::string response;
         RunCancellableWinHttpRequest(
             request,
-            [&]() {
-                if (!WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0))
+            [&](CancellableRequestHandle& req) {
                 {
-                    ThrowWinHttp("WinHttpSendRequest");
+                    CancellableRequestCallGuard call(req);
+                    if (call.handle == nullptr)
+                    {
+                        return;
+                    }
+                    if (!WinHttpSendRequest(call.handle, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0))
+                    {
+                        ThrowWinHttp("WinHttpSendRequest");
+                    }
                 }
-                if (!WinHttpReceiveResponse(request, nullptr))
                 {
-                    ThrowWinHttp("WinHttpReceiveResponse");
+                    CancellableRequestCallGuard call(req);
+                    if (call.handle == nullptr)
+                    {
+                        return;
+                    }
+                    if (!WinHttpReceiveResponse(call.handle, nullptr))
+                    {
+                        ThrowWinHttp("WinHttpReceiveResponse");
+                    }
                 }
 
                 DWORD status = 0;
                 DWORD statusSize = sizeof(status);
-                WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX);
+                {
+                    CancellableRequestCallGuard call(req);
+                    if (call.handle == nullptr)
+                    {
+                        return;
+                    }
+                    WinHttpQueryHeaders(call.handle, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX);
+                }
                 if (status < 200 || status >= 300)
                 {
                     throw std::runtime_error("Discord asset API returned HTTP " + std::to_string(status) + ".");
@@ -1570,9 +1800,16 @@ private:
                 for (;;)
                 {
                     DWORD available = 0;
-                    if (!WinHttpQueryDataAvailable(request, &available))
                     {
-                        ThrowWinHttp("WinHttpQueryDataAvailable");
+                        CancellableRequestCallGuard call(req);
+                        if (call.handle == nullptr)
+                        {
+                            return;
+                        }
+                        if (!WinHttpQueryDataAvailable(call.handle, &available))
+                        {
+                            ThrowWinHttp("WinHttpQueryDataAvailable");
+                        }
                     }
                     if (available == 0)
                     {
@@ -1589,9 +1826,16 @@ private:
                     }
                     std::string chunk(available, '\0');
                     DWORD read = 0;
-                    if (!WinHttpReadData(request, chunk.data(), available, &read))
                     {
-                        ThrowWinHttp("WinHttpReadData");
+                        CancellableRequestCallGuard call(req);
+                        if (call.handle == nullptr)
+                        {
+                            return;
+                        }
+                        if (!WinHttpReadData(call.handle, chunk.data(), available, &read))
+                        {
+                            ThrowWinHttp("WinHttpReadData");
+                        }
                     }
                     chunk.resize(read);
                     response += chunk;

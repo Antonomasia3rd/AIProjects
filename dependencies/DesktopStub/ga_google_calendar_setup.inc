@@ -283,7 +283,9 @@ static bool ImportGoogleCalendarClientForTile(HWND owner,const std::wstring& til
     return false;
 }catch(...){return false;}
 static bool IsGoogleCalendarSetupMessage(MSG& message){
-    for(const auto& item:google_calendar_setup::windows)if(IsDialogMessageW(item.first,&message))return true;return false;
+    std::vector<HWND> open;open.reserve(google_calendar_setup::windows.size());
+    for(const auto& item:google_calendar_setup::windows)open.push_back(item.first);
+    for(const auto hwnd:open)if(IsWindow(hwnd)&&IsDialogMessageW(hwnd,&message))return true;return false;
 }
 static void CloseGoogleCalendarSetups(){
     for(const auto& item:google_calendar_setup::windows)google_calendar_setup::Cancel(item.second);

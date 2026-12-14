@@ -10,11 +10,11 @@
  * sequence, then after an actual death + final wire-6 PlayerAction it replays
  * ONLY the safe subset:
  *
- *   - EndLoadingScreen (protocol 2193 value 1), if observed initially
+ *   - EndLoadingScreen (value 2 / end_loading_screen), if observed initially
  *   - Interact mouse_over_entity, if observed initially
  *   - SetLocalPlayerAsInitialized, if observed initially
  *
- * It intentionally NEVER replays StartLoadingScreen (value 0 on protocol 2193),
+ * It intentionally NEVER replays StartLoadingScreen (value 1 / start_loading_screen),
  * because Mojang documents that unexpected StartLoadingScreen may disconnect
  * the client.
  *
@@ -95,8 +95,8 @@ function runtimeOf (data) {
 function normalizedLoadingType (value) {
   if (typeof value === 'string') {
     const s = value.toLowerCase()
-    if (s.includes('end')) return 1
-    if (s.includes('start')) return 0
+    if (s.includes('end')) return 2
+    if (s.includes('start')) return 1
   }
   const n = Number(value)
   return Number.isFinite(n) ? n : null
@@ -197,10 +197,11 @@ function installOnClient (client, options) {
     for (const item of initialReadyPackets) {
       if (item.name === 'serverbound_loading_screen') {
         const type = normalizedLoadingType(item.data?.type)
-        // Protocol 2193: Start=0, End=1. Never replay Start.
-        if (type === 1) {
+        // Bedrock serverbound_loading_screen: 1=start_loading_screen, 2=end_loading_screen. Never replay 1 (Start).
+        if (type === 2) {
           safePackets.push({
             name: item.name,
+            via: item.via,
             data: item.data,
             reason: 'initial-join EndLoadingScreen'
           })
@@ -210,6 +211,7 @@ function installOnClient (client, options) {
         if (action === 'mouse_over_entity' || action === 4 || action === '4') {
           safePackets.push({
             name: item.name,
+            via: item.via,
             data: item.data,
             reason: 'initial-join interact mouse_over_entity'
           })
@@ -217,6 +219,7 @@ function installOnClient (client, options) {
       } else if (item.name === 'set_local_player_as_initialized') {
         safePackets.push({
           name: item.name,
+          via: item.via,
           data: item.data,
           reason: 'initial-join local-player initialized'
         })

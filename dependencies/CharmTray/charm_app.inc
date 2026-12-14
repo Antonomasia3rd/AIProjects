@@ -49,6 +49,9 @@ static aip::Utf8Logger g_logger;
 static UINT g_taskbarCreated = 0;
 static UINT g_instanceMessage = 0;
 static bool g_trayCreated = false;
+static bool g_trayVersion4 = true;
+static POINT g_lastTrayAnchor = {};
+static bool g_useLastTrayAnchor = false;
 static bool g_menuOpen = false;
 static HWND g_lastForegroundWindow = nullptr;
 static bool g_loggingEnabled = true;
@@ -693,7 +696,12 @@ static bool GetEdgePlacement(IServiceProvider_* pSP, IUnknown** placement)
     }
 
     POINT pt = {};
-    if (!GetCursorPos(&pt))
+    if (g_useLastTrayAnchor)
+    {
+        pt = g_lastTrayAnchor;
+        g_useLastTrayAnchor = false;
+    }
+    else if (!GetCursorPos(&pt))
     {
         LogLine(L"GetCursorPos failed while selecting the charm monitor.");
         pMonitorManager->Release();
@@ -810,7 +818,25 @@ static bool SendCharmHotkey(WORD key)
     UINT sent = SendInput(count, inputs, sizeof(INPUT));
     if (sent != count)
     {
-        LogLine(L"SendInput fallback failed: " + aip::GetLastErrorText(GetLastError()));
+        DWORD sendError = GetLastError();
+        if (sent > 0)
+        {
+            INPUT release[2] = {};
+            UINT releaseCount = 0;
+            if (key != 0 && sent == 2)
+            {
+                release[releaseCount].type = INPUT_KEYBOARD;
+                release[releaseCount].ki.wVk = key;
+                release[releaseCount].ki.dwFlags = KEYEVENTF_KEYUP;
+                ++releaseCount;
+            }
+            release[releaseCount].type = INPUT_KEYBOARD;
+            release[releaseCount].ki.wVk = VK_LWIN;
+            release[releaseCount].ki.dwFlags = KEYEVENTF_KEYUP;
+            ++releaseCount;
+            SendInput(releaseCount, release, sizeof(INPUT));
+        }
+        LogLine(L"SendInput fallback failed: " + aip::GetLastErrorText(sendError));
         return false;
     }
     return true;
@@ -1022,7 +1048,8 @@ static bool AddTrayIcon(HWND hwnd)
     }
 
     g_trayCreated = true;
-    if (versionError != ERROR_SUCCESS)
+    g_trayVersion4 = (versionError == ERROR_SUCCESS);
+    if (!g_trayVersion4)
     {
         LogLine(L"Could not enable tray icon version 4 behavior: " + aip::GetLastErrorText(versionError));
     }
@@ -1290,15 +1317,38 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_TRAY_ICON:
     {
         UINT notification = LOWORD(static_cast<DWORD_PTR>(lp));
-        if (notification == WM_CONTEXTMENU ||
-            notification == NIN_SELECT ||
-            notification == NIN_KEYSELECT)
+        if (g_trayVersion4)
         {
-            POINT anchor = {
-                static_cast<LONG>(GET_X_LPARAM(wp)),
-                static_cast<LONG>(GET_Y_LPARAM(wp))
-            };
-            ShowContextMenu(hwnd, anchor);
+            if (notification == WM_CONTEXTMENU ||
+                notification == NIN_SELECT ||
+                notification == NIN_KEYSELECT)
+            {
+                POINT anchor = {
+                    static_cast<LONG>(GET_X_LPARAM(wp)),
+                    static_cast<LONG>(GET_Y_LPARAM(wp))
+                };
+                g_lastTrayAnchor = anchor;
+                g_useLastTrayAnchor = (notification == NIN_KEYSELECT);
+                ShowContextMenu(hwnd, anchor);
+            }
+        }
+        else
+        {
+            switch (notification)
+            {
+            case WM_LBUTTONUP:
+            case WM_RBUTTONUP:
+            {
+                POINT anchor = {};
+                GetCursorPos(&anchor);
+                g_lastTrayAnchor = anchor;
+                g_useLastTrayAnchor = false;
+                ShowContextMenu(hwnd, anchor);
+                break;
+            }
+            default:
+                break;
+            }
         }
         return 0;
     }

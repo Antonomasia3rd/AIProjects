@@ -114,7 +114,7 @@ static constexpr DWORD kAllowedProxiedCreationFlags =
     CREATE_BREAKAWAY_FROM_JOB | CREATE_DEFAULT_ERROR_MODE |
     IDLE_PRIORITY_CLASS | BELOW_NORMAL_PRIORITY_CLASS |
     NORMAL_PRIORITY_CLASS | ABOVE_NORMAL_PRIORITY_CLASS |
-    HIGH_PRIORITY_CLASS | REALTIME_PRIORITY_CLASS;
+    HIGH_PRIORITY_CLASS;
 static constexpr DWORD kPriorityClassFlags =
     IDLE_PRIORITY_CLASS | BELOW_NORMAL_PRIORITY_CLASS |
     NORMAL_PRIORITY_CLASS | ABOVE_NORMAL_PRIORITY_CLASS |
@@ -1075,6 +1075,64 @@ static bool RequestEnvironmentIsValid(const UIAccessRequest* request) {
     return false;
 }
 
+static bool IsLocalDrivePath(PCWSTR path) {
+    if (!path) {
+        return false;
+    }
+    if (wcsncmp(path, L"\\\\?\\", 4) == 0) {
+        path += 4;
+    }
+    return iswalpha(path[0]) &&
+           path[1] == L':' &&
+           (path[2] == L'\\' || path[2] == L'/');
+}
+
+static bool IsBlockedInjectionEnvEntry(PCWSTR entry) {
+    if (!entry || !*entry) {
+        return true;
+    }
+    const WCHAR* eq = wcschr(entry, L'=');
+    if (!eq || eq == entry) {
+        return false;
+    }
+    size_t nameLen = static_cast<size_t>(eq - entry);
+
+    static constexpr PCWSTR kBlockedExactNames[] = {
+        kRelaunchMarkerName,
+        L"COR_ENABLE_PROFILING",
+        L"COR_PROFILER",
+        L"COR_PROFILER_PATH",
+        L"COR_PROFILER_PATH_32",
+        L"COR_PROFILER_PATH_64",
+        L"CORECLR_ENABLE_PROFILING",
+        L"CORECLR_PROFILER",
+        L"CORECLR_PROFILER_PATH",
+        L"CORECLR_PROFILER_PATH_32",
+        L"CORECLR_PROFILER_PATH_64",
+        L"DOTNET_STARTUP_HOOKS",
+        L"DOTNET_ADDITIONAL_DEPS",
+        L"NODE_OPTIONS",
+        L"ELECTRON_RUN_AS_NODE",
+        L"PYTHONSTARTUP",
+        L"PYTHONPATH",
+        L"PYTHONHOME",
+        L"JAVA_TOOL_OPTIONS",
+        L"_JAVA_OPTIONS",
+        L"JDK_JAVA_OPTIONS",
+        L"__COMPAT_LAYER",
+    };
+    for (PCWSTR blocked : kBlockedExactNames) {
+        if (wcslen(blocked) == nameLen &&
+            _wcsnicmp(entry, blocked, nameLen) == 0) {
+            return true;
+        }
+    }
+    if (nameLen >= 8 && _wcsnicmp(entry, L"COMPLUS_", 8) == 0) {
+        return true;
+    }
+    return false;
+}
+
 static bool AppendRelaunchMarkerToEnvironment(LPVOID environment,
                                                std::vector<WCHAR>* patched) {
     patched->clear();
@@ -1087,7 +1145,9 @@ static bool AppendRelaunchMarkerToEnvironment(LPVOID environment,
 
     while (*cursor) {
         size_t itemLength = wcslen(cursor) + 1;
-        patched->insert(patched->end(), cursor, cursor + itemLength);
+        if (!IsBlockedInjectionEnvEntry(cursor)) {
+            patched->insert(patched->end(), cursor, cursor + itemLength);
+        }
         cursor += itemLength;
     }
 
@@ -1180,6 +1240,14 @@ static bool VerifyTrustedHookHostClient(DWORD clientPid,
         return false;
     }
 
+    if (!IsLocalDrivePath(clientPath.c_str())) {
+        CloseHandle(clientProcess);
+        SetResponseError(response,
+                         L"Remote or non-local callers are not permitted to broker UIAccess targets.",
+                         ERROR_ACCESS_DENIED);
+        return false;
+    }
+
     HANDLE clientToken = nullptr;
     if (!OpenProcessToken(clientProcess, TOKEN_QUERY, &clientToken)) {
         DWORD error = GetLastError();
@@ -1199,6 +1267,25 @@ static bool VerifyTrustedHookHostClient(DWORD clientPid,
         CloseHandle(clientToken);
         SetResponseError(response,
                          L"AppContainer callers are not permitted to broker UIAccess targets.",
+                         ERROR_ACCESS_DENIED);
+        return false;
+    }
+
+    if (IsTokenRestricted(clientToken)) {
+        CloseHandle(clientToken);
+        SetResponseError(response,
+                         L"Restricted tokens are not permitted to broker UIAccess targets.",
+                         ERROR_ACCESS_DENIED);
+        return false;
+    }
+
+    DWORD clientSessionId = 0;
+    if (!GetTokenInformation(clientToken, TokenSessionId, &clientSessionId,
+                             sizeof(clientSessionId), &returned) ||
+        clientSessionId == 0) {
+        CloseHandle(clientToken);
+        SetResponseError(response,
+                         L"Non-interactive session callers are not permitted to broker UIAccess targets.",
                          ERROR_ACCESS_DENIED);
         return false;
     }
@@ -1524,6 +1611,13 @@ static bool CreateUIAccessTargetProcessForClient(DWORD clientPid,
                                                  UIAccessResponse* response) {
     response->size = sizeof(*response);
 
+    if (!IsLocalDrivePath(request->exe)) {
+        SetResponseError(response,
+                         L"Target path must be a local drive executable path.",
+                         ERROR_ACCESS_DENIED);
+        return false;
+    }
+
     if (!IsPathInTargetAllowlist(request->exe, settings)) {
         SetResponseError(response,
                          L"Target path is not in the UIAccess allowlist.",
@@ -1675,6 +1769,13 @@ static bool CreateUIAccessProcessForClient(DWORD clientPid,
                                            const Settings& settings,
                                            UIAccessResponse* response) {
     response->size = sizeof(*response);
+
+    if (!IsLocalDrivePath(request->exe)) {
+        SetResponseError(response,
+                         L"Target path must be a local drive executable path.",
+                         ERROR_ACCESS_DENIED);
+        return false;
+    }
 
     if (!IsPathInTargetAllowlist(request->exe, settings)) {
         SetResponseError(response,

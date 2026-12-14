@@ -7,6 +7,8 @@ using System.Windows.Forms;
 using System.Drawing;
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Threading.Tasks;
 
 namespace AIProjects.Dependencies
@@ -114,8 +116,40 @@ namespace AIProjects.Dependencies
             catch { current.Dispose(); stopped.Dispose(); throw; }
         }
 
+        static PipeSecurity BuildPipeSecurity()
+        {
+            var security = new PipeSecurity();
+            using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+            {
+                if (identity != null && identity.User != null)
+                {
+                    security.AddAccessRule(new PipeAccessRule(
+                        identity.User,
+                        PipeAccessRights.FullControl,
+                        AccessControlType.Allow));
+                }
+            }
+            security.AddAccessRule(new PipeAccessRule(
+                new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+                PipeAccessRights.FullControl,
+                AccessControlType.Allow));
+            security.AddAccessRule(new PipeAccessRule(
+                new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+                PipeAccessRights.FullControl,
+                AccessControlType.Allow));
+            return security;
+        }
+
         NamedPipeServerStream NewPipe()
         {
+            PipeSecurity security = null;
+            try { security = BuildPipeSecurity(); }
+            catch { security = null; }
+            if (security != null)
+            {
+                return new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
+                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 256, 256, security);
+            }
             return new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
                 PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 256, 256);
         }
@@ -326,6 +360,36 @@ namespace AIProjects.Dependencies
             return values;
         }
 
+        static bool IsMutexCurrentlyUnowned(Mutex mutex)
+        {
+            // Probing from a separate thread distinguishes an unowned/abandoned
+            // mutex from same-thread re-entrancy (where the calling thread
+            // already owns the mutex).
+            bool unowned = false;
+            var probe = new Thread(delegate()
+            {
+                bool acquiredByProbe = false;
+                try
+                {
+                    acquiredByProbe = mutex.WaitOne(0);
+                    unowned = acquiredByProbe;
+                }
+                catch (AbandonedMutexException)
+                {
+                    acquiredByProbe = true;
+                    unowned = true;
+                }
+                finally
+                {
+                    if (acquiredByProbe)
+                        mutex.ReleaseMutex();
+                }
+            }) { IsBackground = true, Name = "Configuration tray mutex probe" };
+            probe.Start();
+            probe.Join();
+            return unowned;
+        }
+
         public static int Run(ManagedConfigurationTraySpec spec)
         {
             if (spec == null || String.IsNullOrWhiteSpace(spec.ProductName) ||
@@ -336,12 +400,11 @@ namespace AIProjects.Dependencies
             using (var mutex = ManagedNamedObjects.CreateMutex(true, ManagedNamedObjects.CurrentUserScopedName("ConfigurationTray", identity), false, out created))
             {
                 bool acquired = created;
-                if (!created)
+                if (!created && IsMutexCurrentlyUnowned(mutex))
                 {
                     try
                     {
-                        if (mutex.WaitOne(0))
-                            mutex.ReleaseMutex();
+                        acquired = mutex.WaitOne(0);
                     }
                     catch (AbandonedMutexException)
                     {

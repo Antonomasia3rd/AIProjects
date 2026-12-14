@@ -863,7 +863,7 @@ static bool OpenTileInstanceManager(HWND owner)
         DestroyMenu(menu); if (owner) AfterTrayPopupClosed(owner);
         const auto found = g_tileInstanceMenuCommands.find(command);
         if (found == g_tileInstanceMenuCommands.end()) return true;
-        if (found->second.verb == TileInstanceMenuVerb::Page) { g_tileInstanceMenuPage = static_cast<std::size_t>(_wtoi(found->second.value.c_str())); continue; }
+        if (found->second.verb == TileInstanceMenuVerb::Page) { g_tileInstanceMenuPage = static_cast<std::size_t>((std::max)(0, _wtoi(found->second.value.c_str()))); continue; }
         DispatchTileInstanceCommand(owner,command); return true;
     }
 }
@@ -893,7 +893,7 @@ static bool DispatchTileInstanceCommand(HWND owner,UINT command)
     const auto item = found->second; // Popup construction may replace the registry.
     if(!item.sectionOverride.empty())return DispatchGalleryTilePolicyCommand(owner,item);
     using namespace aip::content;
-    if (item.verb == TileInstanceMenuVerb::Page) { g_tileInstanceMenuPage = static_cast<std::size_t>(_wtoi(item.value.c_str())); OpenTileInstanceManager(owner); return true; }
+    if (item.verb == TileInstanceMenuVerb::Page) { g_tileInstanceMenuPage = static_cast<std::size_t>((std::max)(0, _wtoi(item.value.c_str()))); OpenTileInstanceManager(owner); return true; }
     if (item.verb == TileInstanceMenuVerb::Add) { AddIndependentTile(owner,item.value); OpenTileInstanceManager(owner); return true; }
     if (item.verb == TileInstanceMenuVerb::AddGallery) {
         aip::gallery::Configuration gallery; std::wstring error;

@@ -1635,6 +1635,6 @@ void Wh_ModUninit() {
 }
 
 BOOL Wh_ModSettingsChanged(BOOL* reload) {
-    *reload = TRUE;
+    if (reload) *reload = TRUE;
     return TRUE;
 }

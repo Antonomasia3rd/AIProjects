@@ -35,7 +35,7 @@ function OrdinaryTree([string]$Path){
 function OwnedProcesses{
  return ,@(Get-CimInstance Win32_Process -Filter "Name='DesktopStub.exe' OR Name='DesktopStubAppxStub.exe' OR Name='DesktopStubLiveTileBroker.exe' OR Name='DesktopStubTileLauncher.exe'" | Where-Object {$_.ExecutablePath-and ((Within $_.ExecutablePath $taskBuild)-or (Within $_.ExecutablePath $taskShared))} | Where-Object {(Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid).Sid-eq $taskSid})
 }
-$taskStamp=[TimeZoneInfo]::ConvertTimeFromUtc([DateTime]::UtcNow,[TimeZoneInfo]::FindSystemTimeZoneById('SE Asia Standard Time')).ToString('yyyyMMdd-HHmmss')
+$taskStamp=[TimeZoneInfo]::ConvertTimeFromUtc([DateTime]::UtcNow,[TimeZoneInfo]::Local).ToString('yyyyMMdd-HHmmss')
 $taskArchive=Join-Path $taskRoot ('artifacts\desktopstub-reset-'+$taskStamp+'-'+[guid]::NewGuid().ToString('N').Substring(0,6))
 $taskManifest=Get-Content -LiteralPath (Join-Path $taskBeta 'beta-manifest.json') -Raw | ConvertFrom-Json
 foreach($file in $taskManifest.Files){$path=Join-Path $taskBeta $file.Name;if([IO.Path]::GetFileName($file.Name)-ne $file.Name-or !(Test-Path -LiteralPath $path -PathType Leaf)-or (Get-FileHash -LiteralPath $path).Hash-ne $file.SHA256){throw 'Beta manifest verification failed.'}}

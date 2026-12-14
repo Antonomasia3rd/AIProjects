@@ -45,6 +45,28 @@ function sanitizedBuildEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
+function sanitizedMigrationEnv(): NodeJS.ProcessEnv {
+  const env = sanitizedBuildEnv();
+  if (process.env.DATABASE_URL !== undefined) {
+    env.DATABASE_URL = process.env.DATABASE_URL;
+  }
+  // config.ts validates DISCORD_TOKEN.min(20) on import; supply a non-secret
+  // placeholder so migrate.js never receives the real bot token.
+  env.DISCORD_TOKEN = "__not_provided_to_migrate__";
+  return env;
+}
+
+function sanitizedDeployCommandsEnv(): NodeJS.ProcessEnv {
+  const env = sanitizedBuildEnv();
+  if (process.env.DISCORD_TOKEN !== undefined) {
+    env.DISCORD_TOKEN = process.env.DISCORD_TOKEN;
+  }
+  // config.ts validates DATABASE_URL.min(10) on import; supply a non-secret
+  // placeholder so deployCommands.js never receives database credentials.
+  env.DATABASE_URL = "postgres://unused.invalid/unused";
+  return env;
+}
+
 function runProcess(
   file: string,
   args: string[],
@@ -578,19 +600,23 @@ export async function prepareSelfUpdate(
     await requireNpmSuccess(["run", "build"], stageDir, 5 * 60_000, buildEnv);
     // Migrations are expected to remain backwards-compatible/additive so an old
     // leader can keep serving during a rolling update. Run the compiled scripts
-    // directly with Node instead of npm so package.json lifecycle scripts never
-    // execute with DISCORD_TOKEN or DATABASE_URL in the environment.
+    // directly with Node instead of npm (so package.json lifecycle scripts never
+    // run with secrets), and scope each script's environment to only the secret
+    // it actually requires (DATABASE_URL for migrate.js; DISCORD_TOKEN for
+    // deployCommands.js).
     await requireSuccess(
       process.execPath,
       [path.join(stageDir, "dist", "scripts", "migrate.js")],
       stageDir,
-      3 * 60_000
+      3 * 60_000,
+      sanitizedMigrationEnv()
     );
     await requireSuccess(
       process.execPath,
       [path.join(stageDir, "dist", "scripts", "deployCommands.js")],
       stageDir,
-      3 * 60_000
+      3 * 60_000,
+      sanitizedDeployCommandsEnv()
     );
 
     version = getAppVersion(stageDir);

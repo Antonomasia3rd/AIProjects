@@ -4090,7 +4090,17 @@ bool StartTabletDragOnViewManagerThread(HWND hwnd, int type, bool shareInput,
     return resizeWindow != nullptr;
 }
 
+std::atomic<int> g_dragBridgeMessageHookInFlight{0};
+
 LRESULT CALLBACK DragBridgeGetMessageProc(int code, WPARAM wParam, LPARAM lParam) {
+    struct InFlightGuard {
+        InFlightGuard() {
+            g_dragBridgeMessageHookInFlight.fetch_add(1, std::memory_order_acq_rel);
+        }
+        ~InFlightGuard() {
+            g_dragBridgeMessageHookInFlight.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    } inFlightGuard;
     if (code == HC_ACTION && wParam == PM_REMOVE && g_dragBridgeMessage) {
         MSG* msg = reinterpret_cast<MSG*>(lParam);
         if (msg && !msg->hwnd && msg->message == g_dragBridgeMessage &&
@@ -5500,6 +5510,9 @@ DWORD WINAPI TabletDragBridgeThreadProc(void*) {
     if (g_dragBridgeMessageHook) {
         UnhookWindowsHookEx(g_dragBridgeMessageHook);
         g_dragBridgeMessageHook = nullptr;
+        for (int i = 0; i < 200 && g_dragBridgeMessageHookInFlight.load(std::memory_order_acquire) > 0; ++i) {
+            Sleep(5);
+        }
     }
     return 0;
 }
@@ -12827,7 +12840,7 @@ void Wh_ModAfterInit() {
 
 BOOL Wh_ModSettingsChanged(BOOL* bReload) {
     LoadSettings();
-    *bReload = TRUE;
+    if (bReload) *bReload = TRUE;
     Wh_DeleteValue(kLegacyShellBlockedValue);
     // The reload keeps the mode (see LeaveModeForSettingsReload).
     g_settingsReloadPending.store(true, std::memory_order_release);
@@ -14972,7 +14985,7 @@ void Wh_ModAfterInit() {
 
 BOOL Wh_ModSettingsChanged(BOOL* bReload) {
     LoadSettings();
-    *bReload = FALSE;
+    if (bReload) *bReload = FALSE;
 
     Wh_Log(L"[start-tablet] settings changed: forceStartTablet=%d forceShellEvent=%d traceVerb=%d mapOpenNewWindow=%d mapOpenFallback=%d restoreIcon=%d disableDirectLaunch=%d traceTileActivation=%d forceWin10Surface=%d forceStartWindowId=%d focusExistingDesktop=%d verbose=%d",
            g_forceStartPropertiesTabletMode.load() ? 1 : 0,

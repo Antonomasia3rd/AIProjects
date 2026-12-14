@@ -51,7 +51,17 @@ namespace AIProjects.Dependencies
                 File.Replace(temporary, destination, null);
                 return;
             }
-            File.Replace(temporary, destination, backup);
+            try
+            {
+                File.Replace(temporary, destination, backup);
+            }
+            catch (IOException)
+            {
+                if (String.IsNullOrEmpty(backup) || File.Exists(backup) || !File.Exists(destination))
+                    throw;
+                File.Copy(destination, backup, false);
+                File.Replace(temporary, destination, null);
+            }
         }
         public virtual void DeleteTemporary(string path) { File.Delete(path); }
     }
@@ -247,7 +257,11 @@ namespace AIProjects.Dependencies
                 }
                 finally
                 {
-                    try { files.DeleteTemporary(temporary); }
+                    try
+                    {
+                        try { files.DeleteTemporary(temporary); }
+                        catch { }
+                    }
                     finally { if (locked) mutex.ReleaseMutex(); }
                 }
             }

@@ -50256,10 +50256,18 @@ DWORD FindKeyboardFeature(const Image& image) {
         ForEachPart(image, caller, [&](DWORD begin, DWORD end) {
             for (DWORD at = begin; at + 5 <= end && !callsAnother; ++at) {
                 const BYTE* p = image.base + at;
+                if (p[0] != 0xE8) {
+                    continue;
+                }
                 int32_t displacement = 0;
                 memcpy(&displacement, p + 1, 4);
-                const DWORD target = at + 5 + displacement;
-                callsAnother = p[0] == 0xE8 && target != caller &&
+                const int64_t target64 =
+                    static_cast<int64_t>(at) + 5 + static_cast<int64_t>(displacement);
+                if (target64 < 0 || target64 >= static_cast<int64_t>(image.size)) {
+                    continue;
+                }
+                const DWORD target = static_cast<DWORD>(target64);
+                callsAnother = target != caller &&
                                std::find(callers.begin(), callers.end(), target) !=
                                    callers.end();
             }
@@ -50405,7 +50413,12 @@ std::vector<DWORD> DirectCallees(const Image& image, DWORD start) {
             }
             int32_t displacement = 0;
             memcpy(&displacement, p + 1, 4);
-            const DWORD target = at + 5 + displacement;
+            const int64_t target64 =
+                static_cast<int64_t>(at) + 5 + static_cast<int64_t>(displacement);
+            if (target64 < 0 || target64 >= static_cast<int64_t>(image.size)) {
+                continue;
+            }
+            const DWORD target = static_cast<DWORD>(target64);
             if (StartsFunction(image, target) &&
                 std::find(out.begin(), out.end(), target) == out.end()) {
                 out.push_back(target);
@@ -61770,15 +61783,38 @@ void Wh_ModUninit() {
         g_clockWindowMonitorThread = nullptr;
     }
 
-    if (advancedPowerThread) {
-        WaitForSingleObject(advancedPowerThread, INFINITE);
-        CloseHandle(advancedPowerThread);
-    }
+    auto stopUiDialogThread = [](HANDLE thread, const wchar_t* name) {
+        if (!thread) {
+            return;
+        }
+        if (WaitForSingleObject(thread, 0) != WAIT_OBJECT_0) {
+            DWORD threadId = GetThreadId(thread);
+            if (threadId != 0) {
+                EnumThreadWindows(
+                    threadId,
+                    [](HWND hwnd, LPARAM) -> BOOL {
+                        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                        return TRUE;
+                    },
+                    0);
+                PostThreadMessageW(threadId, WM_QUIT, 0, 0);
+            }
+            if (WaitForSingleObject(thread, 3000) == WAIT_TIMEOUT) {
+                HMODULE pinnedModule = nullptr;
+                GetModuleHandleExW(
+                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                        GET_MODULE_HANDLE_EX_FLAG_PIN,
+                    reinterpret_cast<LPCWSTR>(&Wh_ModUninit),
+                    &pinnedModule);
+                ModLog(L"%s thread did not exit within 3000ms during uninit; pinned module to avoid unloading active code",
+                       name);
+            }
+        }
+        CloseHandle(thread);
+    };
 
-    if (dateTimeDialogThread) {
-        WaitForSingleObject(dateTimeDialogThread, INFINITE);
-        CloseHandle(dateTimeDialogThread);
-    }
+    stopUiDialogThread(advancedPowerThread, L"Advanced Power Options");
+    stopUiDialogThread(dateTimeDialogThread, L"Date and Time");
 
     if (sndVolWindowMonitorThread) {
         WaitForSingleObject(sndVolWindowMonitorThread, INFINITE);

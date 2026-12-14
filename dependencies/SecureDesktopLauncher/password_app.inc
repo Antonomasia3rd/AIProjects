@@ -354,6 +354,13 @@ static GateConfig LoadConfig(
     config.arguments = ReadIniString(config.configPath, L"Launch", L"Arguments", L"");
     config.workingDirectory = ReadIniString(config.configPath, L"Launch", L"WorkingDirectory", config.workingDirectory);
     config.desktop = ReadIniString(config.configPath, L"Launch", L"Desktop", config.desktop);
+    if (!aip::EqualsI(config.desktop, L"WinSta0\\Winlogon"))
+    {
+        MarkInvalid(
+            config,
+            L"Desktop must be WinSta0\\Winlogon: " + config.desktop);
+        return config;
+    }
     config.showWindow = ReadIniInt(config.configPath, L"Launch", L"ShowWindow", SW_SHOWNORMAL);
     config.startMinimized = ReadIniBool(config.configPath, L"UI", L"StartMinimized", true);
     config.topMost = ReadIniBool(config.configPath, L"UI", L"TopMost", false);
@@ -956,8 +963,11 @@ static LRESULT CALLBACK PasswordWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-static bool ShowPasswordDialog(const std::wstring& title, const std::wstring& prompt, bool confirm, bool startMinimized, bool topMost, std::wstring& password, bool allowCancel = false)
+static bool ShowPasswordDialog(const std::wstring& title, const std::wstring& prompt, bool confirm, bool startMinimized, bool topMost, std::wstring& password, bool allowCancel = false, bool* outAborted = nullptr)
 {
+    if (outAborted) {
+        *outAborted = false;
+    }
     PasswordDialogState state;
     state.title = title;
     state.prompt = prompt;
@@ -975,6 +985,9 @@ static bool ShowPasswordDialog(const std::wstring& title, const std::wstring& pr
     wc.lpszClassName = className;
     ATOM classAtom = RegisterClassW(&wc);
     if (classAtom == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        if (outAborted) {
+            *outAborted = true;
+        }
         return false;
     }
 
@@ -999,6 +1012,9 @@ static bool ShowPasswordDialog(const std::wstring& title, const std::wstring& pr
         &state);
 
     if (!hwnd) {
+        if (outAborted) {
+            *outAborted = true;
+        }
         return false;
     }
 
@@ -1020,6 +1036,9 @@ static bool ShowPasswordDialog(const std::wstring& title, const std::wstring& pr
         if (result == -1) {
             LogLine(L"GetMessageW(password dialog) failed: " + std::to_wstring(GetLastError()));
             SecureClear(state.password);
+            if (outAborted) {
+                *outAborted = true;
+            }
             return false;
         }
         if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) {
@@ -1035,6 +1054,8 @@ static bool ShowPasswordDialog(const std::wstring& title, const std::wstring& pr
 
     if (state.accepted) {
         password = state.password;
+    } else if (!allowCancel && outAborted) {
+        *outAborted = true;
     }
     SecureClear(state.password);
     return state.accepted;
@@ -1209,10 +1230,13 @@ static bool LoadFreshPasswordMaterial(
     return true;
 }
 
-static bool VerifyPassword(const GateConfig& config, bool startMinimized, bool* outStateError = nullptr)
+static bool VerifyPassword(const GateConfig& config, bool startMinimized, bool* outStateError = nullptr, bool* outAborted = nullptr)
 {
     if (outStateError) {
         *outStateError = false;
+    }
+    if (outAborted) {
+        *outAborted = false;
     }
 
     GateConfig activeConfig;
@@ -1255,7 +1279,11 @@ static bool VerifyPassword(const GateConfig& config, bool startMinimized, bool* 
         }
 
         std::wstring password;
-        if (!ShowPasswordDialog(promptTitle, L"Password:", false, startMinimized, activeConfig.topMost, password)) {
+        bool dialogAborted = false;
+        if (!ShowPasswordDialog(promptTitle, L"Password:", false, startMinimized, activeConfig.topMost, password, false, &dialogAborted)) {
+            if (outAborted) {
+                *outAborted = dialogAborted;
+            }
             return false;
         }
 
@@ -2072,6 +2100,11 @@ static bool LaunchConfiguredTarget(ControlWindowState* state)
             ? L""
             : workingDirectory.finalPath;
 
+    if (!aip::EqualsI(state->config.desktop, L"WinSta0\\Winlogon")) {
+        MessageBoxW(state->hwnd, L"Refused to launch target on an unsupported desktop.", L"Secure Desktop Password Launcher", MB_OK | MB_ICONERROR);
+        return false;
+    }
+
     STARTUPINFOW si = {};
     si.cb = sizeof(si);
     si.lpDesktop = const_cast<LPWSTR>(state->config.desktop.c_str());
@@ -2165,15 +2198,19 @@ static void QuickLock(ControlWindowState* state)
     }
 
     state->lockInProgress = true;
+    PruneExitedProcesses(state);
     HideTrackedWindows(state);
     if (state->hwnd) {
         ShowWindow(state->hwnd, SW_HIDE);
     }
 
     bool stateError = false;
-    while (!VerifyPassword(state->config, false, &stateError)) {
-        if (stateError) {
-            LogLine(L"QuickLock aborted because the protected password-attempt state could not be accessed.");
+    bool dialogAborted = false;
+    while (!VerifyPassword(state->config, false, &stateError, &dialogAborted)) {
+        if (stateError || dialogAborted) {
+            LogLine(stateError
+                ? L"QuickLock aborted because the protected password-attempt state could not be accessed."
+                : L"QuickLock aborted because the password dialog could not be displayed or received a quit signal.");
             ClearSpawnedProcesses(state);
             if (state->hwnd) {
                 DestroyWindow(state->hwnd);
@@ -2212,9 +2249,12 @@ static void ResetToPasswordPrompt(ControlWindowState* state)
     }
 
     bool stateError = false;
-    while (!VerifyPassword(state->config, false, &stateError)) {
-        if (stateError) {
-            LogLine(L"Password prompt aborted because the protected password-attempt state could not be accessed.");
+    bool dialogAborted = false;
+    while (!VerifyPassword(state->config, false, &stateError, &dialogAborted)) {
+        if (stateError || dialogAborted) {
+            LogLine(stateError
+                ? L"Password prompt aborted because the protected password-attempt state could not be accessed."
+                : L"Password prompt aborted because the password dialog could not be displayed or received a quit signal.");
             if (state->hwnd) {
                 DestroyWindow(state->hwnd);
             }

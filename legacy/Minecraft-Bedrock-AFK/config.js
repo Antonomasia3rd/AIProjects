@@ -20,6 +20,24 @@ function booleanEnv (raw, fallback) {
   return fallback
 }
 
+function portEnv (raw, fallback) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback
+  const parsed = Number(raw)
+  if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) return parsed
+  console.warn(`⚠️ MC_PORT tidak valid (${raw}); memakai default ${fallback}`)
+  return fallback
+}
+
+const VALID_TRANSPORTS = new Set(['auto', 'raknet', 'nethernet'])
+
+function transportEnv (raw, fallback) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback
+  const normalized = String(raw).trim().toLowerCase()
+  if (VALID_TRANSPORTS.has(normalized)) return normalized
+  console.warn(`⚠️ MC_TRANSPORT tidak valid (${raw}); memakai default '${fallback}'`)
+  return fallback
+}
+
 function normalizeInstanceId (value) {
   if (value === undefined || value === null) return null
   const normalized = String(value)
@@ -96,13 +114,13 @@ module.exports = {
 
   server: {
     host: process.env.MC_HOST || '127.0.0.1',
-    port: finiteNumber(process.env.MC_PORT, 19132),
+    port: portEnv(process.env.MC_PORT, 19132),
     username,
     offline: booleanEnv(process.env.MC_OFFLINE, true),
 
     // 'auto' = biarkan bedrock-protocol mencoba discovery RakNet + NetherNet.
     // Bisa dipaksa menjadi 'raknet' atau 'nethernet' lewat MC_TRANSPORT.
-    transport: process.env.MC_TRANSPORT || 'auto',
+    transport: transportEnv(process.env.MC_TRANSPORT, 'auto'),
     connectTimeout: 15000,
     pingTimeout: 7000,
     followPort: true
@@ -155,7 +173,12 @@ module.exports = {
     respawnFinalizeGraceMs: 1200,
     respawnRetryMs: 1400,
     respawnMaxRetries: 4,
-    respawnTimeoutMs: 9000
+    respawnTimeoutMs: 9000,
+    postRespawnSyncMinMs: 2200,
+    postRespawnSyncMaxMs: 4200,
+    postRespawnSyncQuietMs: 350,
+    postRespawnRearmMaxRetries: 6,
+    postRespawnInputLockTimeoutMs: 15000
   },
 
   swimming: {

@@ -396,7 +396,9 @@ static bool OpenKuroSignInForTile(HWND owner,const std::wstring& tileId){
     Busy(state,false);Resize(state);ShowWindow(state->window,SW_SHOW);SetForegroundWindow(state->window);SetFocus(state->email);guard.released=true;return true;
 }
 static bool IsKuroSignInMessage(MSG& message){
-    for(const auto& item:kuro_signin::windows)if(IsDialogMessageW(item.first,&message))return true;return false;
+    std::vector<HWND> open;open.reserve(kuro_signin::windows.size());
+    for(const auto& item:kuro_signin::windows)open.push_back(item.first);
+    for(const auto hwnd:open)if(IsWindow(hwnd)&&IsDialogMessageW(hwnd,&message))return true;return false;
 }
 static void CloseKuroSignIns(){
     for(const auto& item:kuro_signin::windows)kuro_signin::Cancel(item.second);

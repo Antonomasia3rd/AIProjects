@@ -453,6 +453,6 @@ BOOL Wh_ModInit() {
 // change re-evaluates targeting in each process and adds or removes the hooks
 // to match, so removing a process from the list really stops the override.
 BOOL Wh_ModSettingsChanged(BOOL* bReload) {
-    *bReload = TRUE;
+    if (bReload) *bReload = TRUE;
     return TRUE;
 }

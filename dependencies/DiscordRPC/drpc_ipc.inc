@@ -302,10 +302,18 @@ private:
 
     void ReadExact(void* data, DWORD size, DWORD timeoutMs)
     {
+        const ULONGLONG deadline = GetTickCount64() + timeoutMs;
         BYTE* bytes = static_cast<BYTE*>(data);
         DWORD offset = 0;
         while (offset < size)
         {
+            ThrowIfCancellationRequested();
+            const DWORD remaining = RemainingTimeout(deadline);
+            if (remaining == 0)
+            {
+                throw std::runtime_error("Discord IPC read timed out.");
+            }
+
             OVERLAPPED overlapped = {};
             overlapped.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
             if (overlapped.hEvent == nullptr)
@@ -322,7 +330,7 @@ private:
                 {
                     try
                     {
-                        read = WaitForOverlapped(pipe_, overlapped, timeoutMs, "Discord IPC read");
+                        read = WaitForOverlapped(pipe_, overlapped, remaining, "Discord IPC read");
                     }
                     catch (...)
                     {
@@ -389,8 +397,15 @@ private:
     {
         for (;;)
         {
+            ThrowIfCancellationRequested();
+            DWORD remaining = RemainingTimeout(deadline);
+            if (remaining == 0)
+            {
+                throw std::runtime_error("Discord IPC read timed out.");
+            }
+
             uint32_t header[2] = {};
-            ReadExact(header, sizeof(header), RemainingTimeout(deadline));
+            ReadExact(header, sizeof(header), remaining);
             uint32_t opcode = header[0];
             uint32_t length = header[1];
             if (length > 1024 * 1024)
@@ -401,7 +416,13 @@ private:
             std::string payload(length, '\0');
             if (length > 0)
             {
-                ReadExact(payload.data(), length, RemainingTimeout(deadline));
+                ThrowIfCancellationRequested();
+                remaining = RemainingTimeout(deadline);
+                if (remaining == 0)
+                {
+                    throw std::runtime_error("Discord IPC read timed out.");
+                }
+                ReadExact(payload.data(), length, remaining);
             }
 
             if (verbose_)
@@ -438,6 +459,11 @@ private:
         ULONGLONG deadline = GetTickCount64() + timeout;
         for (;;)
         {
+            ThrowIfCancellationRequested();
+            if (RemainingTimeout(deadline) == 0)
+            {
+                throw std::runtime_error("Discord IPC read timed out.");
+            }
             std::string response = ReadFrameUntil(deadline);
             std::wstring responseNonce;
             if (TryExtractJsonStringValue(response, "nonce", responseNonce) &&
