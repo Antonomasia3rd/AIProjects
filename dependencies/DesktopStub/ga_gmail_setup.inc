@@ -4,14 +4,14 @@
 #include "../content_sources/notes_signin_workers.h"
 namespace gmail_setup {
 static constexpr UINT WM_READY=WM_APP+196;
-static constexpr int ID_IMPORT=310,ID_CONNECT=311,ID_DISCONNECT=312,ID_CANCEL_JOB=313;
+static constexpr int ID_IMPORT=310,ID_CONNECT=311,ID_DISCONNECT=312,ID_CANCEL_JOB=313,ID_PROTECT=314;
 struct Job {
-    std::atomic<bool> canceled{false},done{false};unsigned long long sequence=0;bool connected=false;
+    std::atomic<bool> canceled{false},done{false};unsigned long long sequence=0;bool connected=false,protectToken=false;
     aip::gmail::Configuration configuration;aip::google_calendar::Credentials credentials;
     std::wstring error,mailboxAddress;std::shared_ptr<aip::gmail::Session> session;
 };
 struct State {
-    HWND window=nullptr,instructions=nullptr,client=nullptr,import=nullptr,connect=nullptr,disconnect=nullptr,cancel=nullptr,close=nullptr,status=nullptr;
+    HWND window=nullptr,instructions=nullptr,client=nullptr,import=nullptr,connect=nullptr,disconnect=nullptr,protect=nullptr,cancel=nullptr,close=nullptr,status=nullptr;
     bool closed=false,busy=false;ULONGLONG started=0;unsigned long long sequence=0;
     std::wstring profile,tileId,fingerprint;aip::gmail::Configuration configuration;
     std::shared_ptr<aip::gmail::Session> session;std::shared_ptr<Job> job;
@@ -31,7 +31,7 @@ static bool Current(const std::shared_ptr<State>& s,aip::content::TileInstance& 
 }
 static void Buttons(const std::shared_ptr<State>& s,bool busy){
     s->busy=busy;if(!Live(s))return;EnableWindow(s->import,!busy);EnableWindow(s->connect,!busy&&!s->configuration.account.clientId.empty());
-    EnableWindow(s->disconnect,!busy&&!s->configuration.account.refreshTokenProtected.empty());EnableWindow(s->cancel,busy);
+    EnableWindow(s->disconnect,!busy&&s->configuration.account.HasRefreshToken());EnableWindow(s->cancel,busy);
 }
 static void Cancel(const std::shared_ptr<State>& s) noexcept {
     if(s->job)s->job->canceled=true;s->sequence=++nextSequence;s->job.reset();
@@ -41,7 +41,7 @@ static bool Reload(const std::shared_ptr<State>& s){
     aip::content::TileInstance tile;std::wstring error;if(!Current(s,tile,error,false)){Status(s,error);return false;}
     s->configuration=GmailConfigurationForTile(tile);s->fingerprint=Fingerprint(tile);
     const auto label=s->configuration.account.clientId.empty()?Text(L"GmailClientMissing",L"No Desktop OAuth client imported."):
-        s->configuration.account.refreshTokenProtected.empty()?Text(L"GmailClientReady",L"Desktop OAuth client ready. Choose Connect to Google."):
+        !s->configuration.account.HasRefreshToken()?Text(L"GmailClientReady",L"Desktop OAuth client ready. Choose Connect to Google."):
         Text(L"GmailGrantPresent",L"A Google credential is saved. Reconnect after changing Headers/Snippet access.");
     SetWindowTextW(s->client,UiLiteralText(label).c_str());Buttons(s,s->busy);return true;
 }
@@ -71,7 +71,7 @@ static bool Import(const std::shared_ptr<State>& s,const std::wstring& path){
     auto account=s->configuration.account;const bool parsed=aip::google_calendar::ImportDesktopClientJson(json,account,error);
     aip::google_calendar::detail::Wipe(json);if(!bytes.empty())SecureZeroMemory(bytes.data(),bytes.size());
     if(!parsed){Status(s,error);return false;}
-    if(!Save(s,{{L"Mail.ClientId",account.clientId},{L"Mail.ClientSecret",account.clientSecret},{L"Mail.RefreshTokenProtected",L""}},error)){Status(s,error);return false;}
+    if(!Save(s,{{L"Mail.ClientId",account.clientId},{L"Mail.ClientSecret",account.clientSecret},{L"Mail.RefreshToken",L""},{L"Mail.RefreshTokenProtected",L""}},error)){Status(s,error);return false;}
     Cancel(s);Buttons(s,false);Status(s,Text(L"GmailImported",L"Desktop client imported. Enable the Gmail API in that Google Cloud project, then choose Connect to Google."));return true;
 }
 static void ChooseImport(const std::shared_ptr<State>& s){
@@ -86,8 +86,10 @@ static void Complete(const std::shared_ptr<State>& s){
     const auto job=s->job;KillTimer(s->window,1);aip::content::TileInstance tile;std::wstring error;
     if(!Current(s,tile,error)){Cancel(s);Buttons(s,false);Status(s,error);return;}
     if(job->connected){
-        if(!Save(s,{{L"Mail.RefreshTokenProtected",job->credentials.refreshTokenProtected}},error)){Cancel(s);Buttons(s,false);Status(s,error);return;}
-        NotifyUserOperation(L"gmail-connected-"+s->tileId,Text(L"GmailConnectedTitle",L"Gmail connected"),Text(L"GmailConnectedMessage",L"Read-only Gmail access was saved for this Mail tile with Windows protection."));
+        if(!Save(s,{{L"Mail.RefreshToken",job->credentials.refreshToken},{L"Mail.RefreshTokenProtected",job->credentials.refreshTokenProtected}},error)){Cancel(s);Buttons(s,false);Status(s,error);return;}
+        NotifyUserOperation(L"gmail-connected-"+s->tileId,Text(L"GmailConnectedTitle",L"Gmail connected"),
+            job->protectToken?Text(L"GmailConnectedMessage",L"Read-only Gmail access was saved for this Mail tile with Windows protection."):
+                Text(L"GmailConnectedPlainMessage",L"Read-only Gmail access was saved for this Mail tile."));
         Status(s,job->error.empty()?Text(L"GmailConnected",L"Gmail is connected. This tile refreshes while pinned; you may close this window."):aip::gmail::detail::MailError(job->error));
     }else Status(s,job->error.empty()?Text(L"GmailConnectFailed",L"Gmail sign-in did not complete. Previous saved settings were kept."):aip::gmail::detail::MailError(job->error));
     s->job.reset();Buttons(s,false);workers.ReapCompleted();
@@ -96,6 +98,7 @@ static void Start(const std::shared_ptr<State>& s){
     if(!Live(s)||s->busy)return;workers.ReapCompleted();if(workers.Size()>=8){Status(s,Text(L"GmailWorkerBusy",L"Previous sign-ins are stopping. Try again shortly."));return;}
     aip::content::TileInstance tile;std::wstring error;if(!Current(s,tile,error)){Status(s,error);return;}
     auto job=std::make_shared<Job>();job->configuration=GmailConfigurationForTile(tile);job->session=std::make_shared<aip::gmail::Session>();
+    job->protectToken=s->protect&&SendMessageW(s->protect,BM_GETCHECK,0,0)==BST_CHECKED;
     if(!aip::google_calendar::RuntimeConfigValidate(job->configuration.account,error,false)){Status(s,aip::gmail::detail::MailError(error));return;}
     job->sequence=s->sequence=++nextSequence;s->job=job;s->session=job->session;s->started=GetTickCount64();Buttons(s,true);
     Status(s,Text(L"GmailConnecting",L"Continue Google sign-in in your browser. Cancel closes the local listener; no Google password is entered here."));
@@ -106,14 +109,15 @@ static void Start(const std::shared_ptr<State>& s){
         struct Done{std::shared_ptr<Job> job;HWND window;~Done(){job->done.store(true,std::memory_order_release);if(!job->canceled.load()&&g_running.load()&&IsWindow(window))PostMessageW(window,WM_READY,static_cast<WPARAM>(job->sequence),0);}}done{job,window};
         const auto canceled=[job]{return job->canceled.load()||!g_running.load();};
         try{
-            job->connected=aip::google_calendar::Connect(job->configuration.account,job->credentials,job->error,canceled,{},job->session.get());
-            if(job->connected&&!canceled()){auto connected=job->configuration;connected.account.refreshTokenProtected=job->credentials.refreshTokenProtected;
-                aip::gmail::FetchMailboxAddress(connected,job->mailboxAddress,job->error,canceled,{},job->session.get());}
+            aip::google_calendar::Hooks hooks;hooks.protectRefreshToken=job->protectToken;
+            job->connected=aip::google_calendar::Connect(job->configuration.account,job->credentials,job->error,canceled,hooks,job->session.get());
+            if(job->connected&&!canceled()){auto connected=job->configuration;connected.account.refreshToken=job->credentials.refreshToken;connected.account.refreshTokenProtected=job->credentials.refreshTokenProtected;
+                aip::gmail::FetchMailboxAddress(connected,job->mailboxAddress,job->error,canceled,hooks,job->session.get());}
         }catch(...){job->connected=false;job->error=failure;}
     })){Cancel(s);Buttons(s,false);Status(s,Text(L"GmailWorkerFailed",L"The Gmail sign-in worker could not start. No account was changed."));}
 }
 static void Disconnect(const std::shared_ptr<State>& s){
-    Cancel(s);std::wstring error;if(!Save(s,{{L"Mail.RefreshTokenProtected",L""}},error)){Buttons(s,false);Status(s,error);return;}
+    Cancel(s);std::wstring error;if(!Save(s,{{L"Mail.RefreshToken",L""},{L"Mail.RefreshTokenProtected",L""}},error)){Buttons(s,false);Status(s,error);return;}
     Buttons(s,false);Status(s,Text(L"GmailDisconnected",L"Disconnected on this device. No email was changed or deleted. Google account permissions can be reviewed separately."));
     NotifyUserOperation(L"gmail-disconnected-"+s->tileId,Text(L"GmailDisconnectedTitle",L"Gmail disconnected"),Text(L"GmailDisconnectedMessage",L"This Mail tile's saved Google grant was removed. No email was changed."));
 }
@@ -121,7 +125,8 @@ static void Layout(const std::shared_ptr<State>& s){
     if(!Live(s))return;RECT area{};GetClientRect(s->window,&area);const int width=(std::max)(580,static_cast<int>(area.right));
     MoveWindow(s->instructions,12,12,width-24,76,TRUE);MoveWindow(s->client,12,94,width-24,32,TRUE);
     MoveWindow(s->import,12,136,190,30,TRUE);MoveWindow(s->connect,214,136,165,30,TRUE);MoveWindow(s->disconnect,391,136,180,30,TRUE);
-    MoveWindow(s->status,12,182,width-24,(std::max)(48,static_cast<int>(area.bottom)-238),TRUE);
+    MoveWindow(s->protect,12,174,width-24,22,TRUE);
+    MoveWindow(s->status,12,202,width-24,(std::max)(48,static_cast<int>(area.bottom)-258),TRUE);
     MoveWindow(s->cancel,12,area.bottom-44,190,30,TRUE);MoveWindow(s->close,width-112,area.bottom-44,100,30,TRUE);
 }
 static LRESULT CALLBACK WindowProc(HWND window,UINT message,WPARAM wParam,LPARAM lParam) noexcept {
@@ -146,7 +151,7 @@ static bool OpenGmailSetup(HWND owner,const std::wstring& tileId) try {
     WNDCLASSW cls{};cls.hInstance=GetModuleHandleW(nullptr);cls.lpfnWndProc=WindowProc;cls.lpszClassName=L"DesktopStubGmailSetup";cls.hCursor=LoadCursorW(nullptr,IDC_ARROW);cls.hbrBackground=reinterpret_cast<HBRUSH>(COLOR_WINDOW+1);
     if(!RegisterClassW(&cls)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return false;auto s=std::make_shared<State>();s->tileId=tileId;s->profile=profile;s->configuration=GmailConfigurationForTile(*tile);s->fingerprint=Fingerprint(*tile);
     MONITORINFO monitor{};monitor.cbSize=sizeof(monitor);RECT work{};if(GetMonitorInfoW(MonitorFromWindow(owner,MONITOR_DEFAULTTONEAREST),&monitor))work=monitor.rcWork;else SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0);
-    const int width=660,height=370;const auto title=tile->name+Text(L"GmailWindowSuffix",L" — Gmail account");
+    const int width=660,height=396;const auto title=tile->name+Text(L"GmailWindowSuffix",L" — Gmail account");
     s->window=CreateWindowExW(WS_EX_APPWINDOW|WS_EX_CONTROLPARENT,cls.lpszClassName,UiLiteralText(title,true).c_str(),WS_OVERLAPPEDWINDOW,
         (work.left+work.right-width)/2,(work.top+work.bottom-height)/2,width,height,owner,nullptr,cls.hInstance,nullptr);if(!s->window)return false;
     struct Guard{HWND window;bool released=false;~Guard(){if(!released&&IsWindow(window))DestroyWindow(window);}}guard{s->window};windows.emplace(s->window,s);
@@ -156,10 +161,11 @@ static bool OpenGmailSetup(HWND owner,const std::wstring& tileId) try {
     s->client=child(L"STATIC",L"",SS_NOPREFIX,0);s->import=child(L"BUTTON",Text(L"GmailImportButton",L"Import Desktop OAuth JSON..."),BS_PUSHBUTTON|WS_TABSTOP,ID_IMPORT);
     s->connect=child(L"BUTTON",Text(L"GmailConnectButton",L"Connect to Google..."),BS_PUSHBUTTON|WS_TABSTOP,ID_CONNECT);
     s->disconnect=child(L"BUTTON",Text(L"GmailDisconnectButton",L"Disconnect on this device"),BS_PUSHBUTTON|WS_TABSTOP,ID_DISCONNECT);
+    s->protect=child(L"BUTTON",Text(L"GmailProtectButton",L"Protect saved token with Windows DPAPI (optional)"),BS_AUTOCHECKBOX|WS_TABSTOP,ID_PROTECT);
     s->cancel=child(L"BUTTON",Text(L"GmailCancelButton",L"Cancel sign-in"),BS_PUSHBUTTON|WS_TABSTOP,ID_CANCEL_JOB);
     s->close=child(L"BUTTON",Text(L"GmailCloseButton",L"Close"),BS_PUSHBUTTON|WS_TABSTOP,IDCANCEL);
     s->status=child(L"STATIC",Text(L"GmailInitial",L"No browser or account request starts until you choose Connect."),SS_NOPREFIX,0);
-    if(!s->instructions||!s->client||!s->import||!s->connect||!s->disconnect||!s->cancel||!s->close||!s->status)return false;
+    if(!s->instructions||!s->client||!s->import||!s->connect||!s->disconnect||!s->protect||!s->cancel||!s->close||!s->status)return false;
     if(!Reload(s))return false;Layout(s);ShowWindow(s->window,SW_SHOW);SetForegroundWindow(s->window);SetFocus(s->import);guard.released=true;return true;
 }catch(...){return false;}
 static bool ImportGmailClientForTile(HWND owner,const std::wstring& tileId,const std::wstring& path) try {

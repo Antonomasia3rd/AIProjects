@@ -14,6 +14,8 @@ Hooks BaseHooks(){Hooks hooks;hooks.inert=true;
 void ConfigurationTests(){
     std::wstring error;for(const auto& setting:Settings){auto key=std::wstring(setting.key),value=std::wstring(setting.fallback);Check(NormalizeSetting(key,value,error),"Google setting factory value validates");}
     for(const auto* value:{L"token-plaintext",L"http://other.example/",L"dpapi:old"}){std::wstring key=L"RefreshTokenProtected",text=value;Check(!NormalizeSetting(key,text,error),"plaintext/foreign/legacy serialized refresh tokens are not accepted");}
+    {std::wstring key=L"RefreshToken",text=L"PLAIN-REFRESH-TOKEN";Check(NormalizeSetting(key,text,error)&&text==L"PLAIN-REFRESH-TOKEN","plaintext GoogleCalendar.RefreshToken validates separately from RefreshTokenProtected");
+     text=L"has whitespace";Check(!NormalizeSetting(key,text,error),"whitespace in plaintext RefreshToken is rejected");}
     auto cfg=Config();Check(RuntimeConfigValidate(cfg,error,true),"bounded owner-bound Google configuration validates");cfg.ownerKey.clear();Check(!RuntimeConfigValidate(cfg,error),"missing account owner is rejected");
     auto single=Config(),all=single;all.allCalendars=true;
     Check(!single.allCalendars&&ConfigurationKey(single)!=ConfigurationKey(all),"all-calendars defaults off and invalidates the private provider configuration key");
@@ -61,6 +63,11 @@ void ConnectTests(){
         "explicit Connect returns only protected refresh credentials and caches access token in its instance session");
     cfg.refreshTokenProtected=credentials.refreshTokenProtected;detail::Sensitive access;
     Check(detail::Access(cfg,hooks,{},access,error,&session)&&access.value==L"ACCESS_ONLY_FIXTURE"&&httpCalls==1,"new connection reuses unexpired instance access token without refresh HTTP");
+    {auto plainCfg=Config();plainCfg.refreshTokenProtected.clear();auto plainHooks=hooks;plainHooks.protectRefreshToken=false;Credentials plainCreds;Session plainSession;
+     Check(Connect(plainCfg,plainCreds,error,{},plainHooks,&plainSession)&&plainCreds.refreshToken==L"REFRESH_ONLY_FIXTURE"&&plainCreds.refreshTokenProtected.empty()&&protectCalls==1,
+         "opt-out Connect returns plaintext RefreshToken without invoking DPAPI protect");
+     plainCfg.refreshToken=plainCreds.refreshToken;detail::Sensitive plainAccess;
+     Check(detail::Access(plainCfg,plainHooks,{},plainAccess,error,&plainSession)&&plainAccess.value==L"ACCESS_ONLY_FIXTURE","plaintext Connect caches and reuses its instance access token");}
     Check(!Connect(cfg,credentials,error,[]{return true;},hooks)&&credentials.refreshTokenProtected.empty()&&authorizeCalls==1,"canceled Connect cannot start browser exchange or return grant");
     auto inert=BaseHooks();Check(!Connect(cfg,credentials,error,{},inert),"inert validation cannot create loopback listener or open a browser");
 }
@@ -85,6 +92,12 @@ void FetchTests(){
     cfg=Config();Check(!FetchEvents(cfg,start,start+33*86400,events,error,{},hooks)&&requests==previous,"overlarge event windows reject before transport");
     hooks.http=[&](const aip::HttpFetchOptions& options,aip::HttpFetchResponse& response,std::wstring&){if(options.url.find(L"/token")!=std::wstring::npos)Reply(response,tokens);else Reply(response,R"({"items":[],"nextPageToken":"same"})");return true;};
     Check(!ListCalendars(cfg,picker,error,{},hooks)&&error.find(L"repeated")!=std::wstring::npos,"repeated pagination is rejected rather than looping");
+    {auto plainCfg=Config();plainCfg.refreshTokenProtected.clear();plainCfg.refreshToken=L"REFRESH_ONLY_FIXTURE";auto plainHooks=BaseHooks();int unprotectCalls=0;plainHooks.unprotect=[&](const std::wstring&,std::wstring&){++unprotectCalls;return false;};
+     plainHooks.http=[&](const aip::HttpFetchOptions& options,aip::HttpFetchResponse& response,std::wstring&){
+         if(options.url==L"https://oauth2.googleapis.com/token"){Reply(response,tokens);return true;}
+         Reply(response,R"({"timeZone":"UTC","items":[{"id":"plain-1","summary":"Plain event","start":{"dateTime":"2026-10-24T08:00:00+07:00"},"end":{"dateTime":"2026-10-24T09:00:00+07:00"}}]})");return true;};
+     std::vector<Event> plainEvents;Check(FetchEvents(plainCfg,start,start+7*86400,plainEvents,error,{},plainHooks)&&plainEvents.size()==1&&plainEvents[0].id==L"plain-1"&&unprotectCalls==0,
+         "plaintext GoogleCalendar.RefreshToken fetches events directly without invoking DPAPI unprotect");}
     session.Clear();Check(session.accessToken.empty()&&session.expires==0,"disconnect clears cached bearer material");
 }
 void TimeZoneTests(){std::wstring windows;Check(ResolveIanaWindowsTimeZone(L"Asia/Jakarta",windows)&&windows==L"SE Asia Standard Time","OS ICU maps Indonesian calendar zone without small hardcoded alias list");

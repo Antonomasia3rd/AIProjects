@@ -85,9 +85,14 @@ inline bool Presence(const Object& o,discord_tiles::PresencePatch& presence){pre
     return true;
 }
 inline bool ReadState(const Object& o,discord_tiles::ReadState& state){state={};if(!Identifier(o,"channel_id",state.channelId)&&!Identifier(o,"id",state.channelId))return false;
-    if(const auto* raw=Raw(o,"last_message_id")){if(*raw!="null"){std::wstring cursor;if(!Identifier(o,"last_message_id",cursor,true))return false;state.lastReadMessageId=cursor;}}
-    std::uint64_t number=0;if(Raw(o,"mention_count")){if(!UInt(o,"mention_count",number))return false;state.mentionCount=number;}
-    if(Raw(o,"unread_count")){if(!UInt(o,"unread_count",number))return false;state.unreadCount=number;}return true;
+    if(const auto* raw=Raw(o,"last_message_id")){if(*raw!="null"){std::wstring cursor;std::uint64_t intId=0;
+        if(Identifier(o,"last_message_id",cursor,true))state.lastReadMessageId=cursor;
+        else if(UInt(*raw,intId)){cursor=std::to_wstring(intId);std::uint64_t ignored=0;if(!discord_tiles::Snowflake(cursor,ignored,true))return false;state.lastReadMessageId=cursor;}
+        else return false;}}
+    std::uint64_t number=0;
+    if(const auto* raw=Raw(o,"mention_count")){if(*raw=="null")state.mentionCount=0;else{if(!UInt(*raw,number))return false;state.mentionCount=number;}}
+    if(const auto* raw=Raw(o,"unread_count")){if(*raw=="null")state.unreadCount=0;else{if(!UInt(*raw,number))return false;state.unreadCount=number;}}
+    return true;
 }
 inline discord_tiles::Relationship Relationship(std::uint64_t type){using R=discord_tiles::Relationship;return type==1?R::Friend:type==2?R::Blocked:type==3?R::PendingIncoming:type==4?R::PendingOutgoing:R::Other;}
 struct Emitter {
@@ -130,20 +135,20 @@ bool DecodeReaderDispatch(const std::string& json,const discord_tiles::Binding& 
         discord_tiles::Event self;self.kind=K::Identity;self.user=identity;if(!output.Add(std::move(self)))return fail();
         std::map<std::wstring,discord_tiles::UserPatch> people;people.emplace(identity.id,identity);
         if(const auto* users=Raw(data,"users");users&&*users!="null"){std::vector<std::string> rows;bool complete=false;if(!ArrayValueValidated(*users,rows,10000,complete))return fail();
-            for(const auto& row:rows){Object person;discord_tiles::UserPatch u;if(!ObjectValueValidated(row,person)||!User(person,u))return fail();people.emplace(u.id,std::move(u));}}
+            for(const auto& row:rows){Object person;discord_tiles::UserPatch u;if(!ObjectValueValidated(row,person)||!User(person,u))continue;people.emplace(u.id,std::move(u));}}
         if(caps.friends){std::vector<std::string> rows;bool complete=false;if(!ArrayValueValidated(*Raw(data,"relationships"),rows,static_cast<std::size_t>((std::min)(cfg.friendsCacheLimit,2000)),complete)||!output.Simple(K::FriendsBegin))return fail();
-            for(const auto& row:rows){Object relation;discord_tiles::Event e;e.kind=K::Relationship;std::uint64_t type=0;if(!ObjectValueValidated(row,relation)||!UInt(relation,"type",type))return fail();
-                if(const auto* u=Raw(relation,"user")){Object object;if(!ObjectValueValidated(*u,object)||!User(object,e.user))return fail();}
-                else{std::wstring id;if(!Identifier(relation,"user_id",id)&&!Identifier(relation,"id",id))return fail();const auto found=people.find(id);if(found!=people.end())e.user=found->second;else e.user.id=id;}
+            for(const auto& row:rows){Object relation;discord_tiles::Event e;e.kind=K::Relationship;std::uint64_t type=0;if(!ObjectValueValidated(row,relation)||!UInt(relation,"type",type))continue;
+                if(const auto* u=Raw(relation,"user")){Object object;if(!ObjectValueValidated(*u,object)||!User(object,e.user))continue;}
+                else{std::wstring id;if(!Identifier(relation,"user_id",id)&&!Identifier(relation,"id",id))continue;const auto found=people.find(id);if(found!=people.end())e.user=found->second;else e.user.id=id;}
                 e.relationship=Relationship(type);if(!output.Add(std::move(e)))return fail();}
             discord_tiles::Event done;done.kind=K::FriendsComplete;done.complete=complete;if(!output.Add(std::move(done)))return fail();}
-        const auto presenceRows=[&](const std::string& array){std::vector<std::string> rows;bool complete=false;if(!ArrayValueValidated(array,rows,2000,complete))return false;for(const auto& row:rows){Object object;discord_tiles::Event e;e.kind=K::Presence;if(!ObjectValueValidated(row,object)||!Presence(object,e.presence)||!output.Add(std::move(e)))return false;}return true;};
+        const auto presenceRows=[&](const std::string& array){std::vector<std::string> rows;bool complete=false;if(!ArrayValueValidated(array,rows,2000,complete))return false;for(const auto& row:rows){Object object;discord_tiles::Event e;e.kind=K::Presence;if(!ObjectValueValidated(row,object)||!Presence(object,e.presence))continue;if(!output.Add(std::move(e)))return false;}return true;};
         if(const auto* presences=Raw(data,"presences");presences&&*presences!="null"){if(!presenceRows(*presences))return fail();}
         if(const auto* merged=Raw(data,"merged_presences");merged&&*merged!="null"){Object object;if(!ObjectValueValidated(*merged,object))return fail();if(const auto* friends=Raw(object,"friends");friends&&*friends!="null")if(!presenceRows(*friends))return fail();}
         if(caps.personalReadState){const auto* reads=Raw(data,"read_state");Object object;std::vector<std::string> rows;bool complete=false;
             if(!reads->empty()&&reads->front()=='['){if(!ArrayValueValidated(*reads,rows,10000,complete))return fail();}
             else if(!ObjectValueValidated(*reads,object)||!Raw(object,"entries")||!ArrayValueValidated(*Raw(object,"entries"),rows,10000,complete))return fail();
-            for(const auto& row:rows){Object read;discord_tiles::Event e;e.kind=K::ReadState;if(!ObjectValueValidated(row,read)||!ReadState(read,e.readState))return fail();if(e.readState.channelId==binding.channelId&&!output.Add(std::move(e)))return fail();}}
+            for(const auto& row:rows){Object read;discord_tiles::Event e;e.kind=K::ReadState;if(!ObjectValueValidated(row,read)||!ReadState(read,e.readState))continue;if(e.readState.channelId==binding.channelId&&!output.Add(std::move(e)))return fail();}}
     }else if(name==L"USER_UPDATE"||name==L"CURRENT_USER_UPDATE"){discord_tiles::Event e;e.kind=K::Identity;if(!User(data,e.user)||!output.Add(std::move(e)))return fail();}
     else if(name==L"MESSAGE_CREATE"||name==L"MESSAGE_UPDATE"){std::wstring channel;if(!Identifier(data,"channel_id",channel))return fail();if(channel==binding.channelId){discord_tiles::Event e;e.kind=name==L"MESSAGE_CREATE"?K::MessageCreate:K::MessageUpdate;if(!Message(data,binding,e.message)||!output.Add(std::move(e)))return fail();}}
     else if(name==L"MESSAGE_DELETE"){std::wstring channel;if(!Identifier(data,"channel_id",channel))return fail();if(channel==binding.channelId){discord_tiles::Event e;e.kind=K::MessageDelete;e.message.channelId=channel;if(!Identifier(data,"id",e.messageId)||!output.Add(std::move(e)))return fail();}}

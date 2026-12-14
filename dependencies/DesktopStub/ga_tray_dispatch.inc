@@ -44,9 +44,9 @@ static void DispatchTrayCommand(HWND h, UINT cmd)
         {
             bool wasPackaged = CurrentProcessHasPackageIdentity();
             bool relaunchOnSwitch = g_liveTileRelaunchOnSwitch.load();
-            g_liveTileUpdateMode = static_cast<int>(newLiveTileMode);
             if (!IniWrite(L"Settings", L"ExperimentalLiveTileUpdate", LiveTileUpdateModeIniValue(newLiveTileMode).c_str()))
                 return;
+            g_liveTileUpdateMode = static_cast<int>(newLiveTileMode);
             Log(g_ui.liveTileUpdateSummary.c_str(), LiveTileUpdateModeSummaryText().c_str());
 
             bool shouldRunPackagedForNewMode = false;
@@ -159,17 +159,19 @@ static void DispatchTrayCommand(HWND h, UINT cmd)
 
     case ID_LIVE_TILE_RELAUNCH_ON_SWITCH:
     {
-        g_liveTileRelaunchOnSwitch = !g_liveTileRelaunchOnSwitch;
-        if (!IniWrite(L"Settings", L"LiveTileRelaunchOnSwitch", g_liveTileRelaunchOnSwitch ? L"1" : L"0"))
+        const bool nextRelaunchOnSwitch = !g_liveTileRelaunchOnSwitch;
+        if (!IniWrite(L"Settings", L"LiveTileRelaunchOnSwitch", nextRelaunchOnSwitch ? L"1" : L"0"))
             return;
+        g_liveTileRelaunchOnSwitch = nextRelaunchOnSwitch;
     }
     break;
 
     case ID_CLEAR_LIVE_TILE_ON_SHUTDOWN:
     {
-        g_clearLiveTileOnShutdown = !g_clearLiveTileOnShutdown;
-        if (!IniWrite(L"Settings", L"ClearLiveTileOnShutdown", g_clearLiveTileOnShutdown ? L"1" : L"0"))
+        const bool nextClearOnShutdown = !g_clearLiveTileOnShutdown;
+        if (!IniWrite(L"Settings", L"ClearLiveTileOnShutdown", nextClearOnShutdown ? L"1" : L"0"))
             return;
+        g_clearLiveTileOnShutdown = nextClearOnShutdown;
     }
     break;
 
@@ -422,9 +424,10 @@ static void DispatchTrayCommand(HWND h, UINT cmd)
 
     case ID_LOG:
     {
-        g_logging = !g_logging;
-        if (!IniWrite(L"Settings",L"Logging", g_logging?L"1":L"0"))
+        const bool nextLogging = !g_logging;
+        if (!IniWrite(L"Settings",L"Logging", nextLogging?L"1":L"0"))
             return;
+        g_logging = nextLogging;
         Log(g_ui.loggingSummary.c_str(), StateOn(g_logging));
     }
     break;

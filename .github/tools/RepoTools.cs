@@ -869,7 +869,7 @@ static class RepoTools
         };
         var extensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            ".cs", ".cpp", ".h", ".hpp", ".inc", ".cmd", ".bat", ".ps1", ".md", ".json", ".yml", ".yaml"
+            ".cs", ".cpp", ".h", ".hpp", ".inc", ".cmd", ".bat", ".ps1", ".js", ".ts", ".sql", ".md", ".json", ".yml", ".yaml"
         };
         var warnings = new List<string>();
         var deferredWarnings = new List<string>();
@@ -1484,7 +1484,7 @@ static class RepoTools
         foreach (string file in Directory.EnumerateFiles(projectRoot, "*", SearchOption.AllDirectories))
         {
             string ext = Path.GetExtension(file);
-            if (!new[] { ".cpp", ".c", ".h", ".hpp", ".inc", ".rc", ".cs" }.Contains(ext, StringComparer.OrdinalIgnoreCase))
+            if (!new[] { ".cpp", ".c", ".h", ".hpp", ".inc", ".rc", ".cs", ".cmd", ".ps1" }.Contains(ext, StringComparer.OrdinalIgnoreCase))
                 continue;
 
             string text = ReadAll(file);

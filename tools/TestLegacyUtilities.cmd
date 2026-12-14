@@ -12,7 +12,7 @@ if not exist "%CSC%" (
 )
 
 if not exist "%OUT_DIR%" mkdir "%OUT_DIR%"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 
 "%CSC%" /nologo /warn:4 /optimize+ /define:LEGACY_UTILITY_TESTS /target:exe /main:LegacyUtilitiesTests /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Management.dll /r:System.Runtime.Serialization.dll /r:Microsoft.CSharp.dll /out:"%OUT%" ^
     "%ROOT%\tools\LegacyUtilitiesTests.cs" ^
@@ -30,7 +30,7 @@ if errorlevel 1 exit /b %ERRORLEVEL%
     "%ROOT%\dependencies\managed_configuration_startup.cs" ^
     "%ROOT%\dependencies\managed_startup_shortcut.cs" ^
     "%ROOT%\dependencies\managed_tray.cs"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 
 if /i "%~1"=="--compile-only" (
     echo Compiled the scoped managed utility fixture. Nothing was executed.
@@ -38,6 +38,6 @@ if /i "%~1"=="--compile-only" (
 )
 
 "%OUT%" "%ROOT%" %*
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call "%ROOT%\tools\TestManagedConfiguration.cmd"
 exit /b %ERRORLEVEL%

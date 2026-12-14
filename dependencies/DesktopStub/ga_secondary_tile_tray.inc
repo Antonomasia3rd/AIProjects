@@ -324,6 +324,14 @@ static bool EditSecondaryNotesAccount(HWND owner, int resource)
     const auto section = L"Notes." + std::wstring(aip::content::NotesResources[resource].value);
     const auto savedUid = IniReadS(section.c_str(), L"UID", L"");
     std::wstring uid = savedUid, token, user;
+    struct SecretWiper {
+        std::wstring& value;
+        ~SecretWiper() {
+            if (!value.empty()) SecureZeroMemory(&value[0], value.size() * sizeof(wchar_t));
+            value.clear();
+        }
+    };
+    SecretWiper wipeToken{token}, wipeUser{user};
     const auto title = std::wstring(aip::notes::SignInGames[resource].name) + L" account";
     if (ShowTextInputDialog(owner, title.c_str(), L"This game's UID (shown in the in-game profile; not the HoYoLAB account ID)", uid, true) != IDOK ||
         ShowTextInputDialog(owner, title.c_str(), L"HoYoLAB login token: both blank fields keep saved credentials; new values are stored in this INI", token, true, true) != IDOK ||
@@ -334,18 +342,27 @@ static bool EditSecondaryNotesAccount(HWND owner, int resource)
     std::vector<aip::IniSetting> changes{{section, L"UID", uid}};
     if (aip::Trim(uid) != aip::Trim(savedUid)) changes.push_back({section, L"Server", L""});
     if (!token.empty()) {
-        std::wstring protectedToken = aip::ProtectSecretForCurrentUser(token);
-        std::wstring protectedUser = aip::ProtectSecretForCurrentUser(user);
-        SecureZeroMemory(&token[0], token.size() * sizeof(wchar_t));
-        SecureZeroMemory(&user[0], user.size() * sizeof(wchar_t));
-        token.clear(); user.clear();
-        if (protectedToken.empty() || protectedUser.empty()) {
-            DESKTOPSTUB_CONTENT_MESSAGEBOX(owner, L"Could not protect HoYoLAB credentials with Windows DPAPI.", L"Game account", MB_OK | MB_ICONERROR); return false;
-        }
+        const bool protect = IniReadI(L"Settings", L"ProtectCredentialsWithDpapi", 0) != 0;
         changes = aip::notes::ClearAccountSettings(resource);
         changes.push_back({section, L"UID", uid});
-        changes.push_back({section, L"LTokenProtected", protectedToken});
-        changes.push_back({section, L"LTUidProtected", protectedUser});
+        if (protect) {
+            std::wstring protectedToken, protectedUser;
+            try {
+                protectedToken = aip::ProtectSecretForCurrentUser(token);
+                protectedUser = aip::ProtectSecretForCurrentUser(user);
+            } catch (...) {
+                protectedToken.clear();
+                protectedUser.clear();
+            }
+            if (protectedToken.empty() || protectedUser.empty()) {
+                DESKTOPSTUB_CONTENT_MESSAGEBOX(owner, L"Could not protect HoYoLAB credentials with Windows DPAPI.", L"Game account", MB_OK | MB_ICONERROR); return false;
+            }
+            changes.push_back({section, L"LTokenProtected", protectedToken});
+            changes.push_back({section, L"LTUidProtected", protectedUser});
+        } else {
+            changes.push_back({section, L"LToken", token});
+            changes.push_back({section, L"LTUid", user});
+        }
     }
     if (!SaveSecondaryTileMenuSettings(owner, changes)) return false;
     RequestContentNotesRefresh(resource); return true;

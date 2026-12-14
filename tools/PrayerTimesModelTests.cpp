@@ -87,6 +87,34 @@ int main() { try {
     Check(!Compose(other,data,fajr).clock.Available()&&!Compose(empty,data,fajr).clock.Available(),
         "unconfigured or unrelated locations never receive a valid-looking clock");
     {
+        // DST fall-back midnight gap test (e.g., America/New_York 2026-10-31 EDT -240 -> 2026-11-01 EST -300).
+        // Between 04:00Z (00:00 EDT) and 05:00Z (00:00 EST), local date is already 2026-11-01.
+        Data dst; dst.configKey = ConfigurationKey(cfg);
+        auto sat = Fixture({2026,10,31}, -240); sat.timeZone = L"America/New_York";
+        auto sun = Fixture({2026,11,1}, -300); sun.timeZone = L"America/New_York";
+        dst.schedule.days = {sat, sun};
+        const UTC fallBackMidnight = CivilDay({2026,11,1}) * 86400 - (-240) * 60; // 2026-11-01T04:00:00Z
+        const Day* beforeMid = CurrentDay(dst, fallBackMidnight - 1);
+        const Day* atMid = CurrentDay(dst, fallBackMidnight);
+        const Day* duringGap = CurrentDay(dst, fallBackMidnight + 1800); // 04:30Z (00:30 EDT)
+        const Day* afterStdMid = CurrentDay(dst, fallBackMidnight + 3600); // 05:00Z (00:00 EST)
+        Check(beforeMid && beforeMid->date == Date{2026,10,31}, "just before DST fall-back midnight stays on previous day");
+        Check(atMid && atMid->date == Date{2026,11,1}, "exact DST fall-back midnight transitions cleanly to next day");
+        Check(duringGap && duringGap->date == Date{2026,11,1}, "DST fall-back 1-hour midnight window resolves to new day without gap");
+        Check(afterStdMid && afterStdMid->date == Date{2026,11,1}, "after standard-offset midnight stays on new day");
+        const auto gapView = Compose(cfg, dst, fallBackMidnight + 1800);
+        Check(gapView.available && gapView.title.find(L"2026-11-01") != std::wstring::npos, "Compose remains available during DST fall-back midnight hour");
+        // DST spring-forward boundary (2026-03-07 EST -300 -> 2026-03-08 EDT -240).
+        // At 04:30Z (23:30 EST on Mar 7), previous day has not ended yet.
+        Data spring; spring.configKey = ConfigurationKey(cfg);
+        auto sprSat = Fixture({2026,3,7}, -300); sprSat.timeZone = L"America/New_York";
+        auto sprSun = Fixture({2026,3,8}, -240); sprSun.timeZone = L"America/New_York";
+        spring.schedule.days = {sprSat, sprSun};
+        const UTC springMidnight = CivilDay({2026,3,8}) * 86400 - (-300) * 60; // 2026-03-08T05:00:00Z
+        Check(CurrentDay(spring, springMidnight - 1800) && CurrentDay(spring, springMidnight - 1800)->date == Date{2026,3,7}, "DST spring-forward pre-midnight stays on previous day without overlap");
+        Check(CurrentDay(spring, springMidnight) && CurrentDay(spring, springMidnight)->date == Date{2026,3,8}, "DST spring-forward transitions cleanly at previous Isha-offset midnight");
+    }
+    {
         using namespace aip::content;
         ClockText clock;clock.time=L"11:14 AM";clock.prayer=L"Dhuhr";clock.location=L"Surabaya & <region>";
         clock.minutes=L"44";clock.countdown=L"in 44 minutes";clock.details=L"Sunrise 05:06";

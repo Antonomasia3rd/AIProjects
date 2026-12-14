@@ -221,6 +221,20 @@ static class TaskSchedulerMigrationLocalTests
                 File.Exists(third) &&
                 File.ReadAllText(third, Encoding.UTF8).StartsWith("<?xml version=\"1.0\" encoding=\"UTF-8\"?>", StringComparison.Ordinal),
                 "task backup normalizes UTF-16 XML declaration to UTF-8 when writing UTF-8");
+            string utf16LeXml = "<?xml version=\"1.0\" encoding=\"utf-16le\"?>" + xml;
+            string fourth = (string)PrivateMethod("SaveBackupAtomically").Invoke(
+                null,
+                new object[] { root, "\\Folder\\TaskUtf16Le", utf16LeXml });
+            string utf16BeXml = "<?xml version=\"1.0\" encoding='UTF-16BE'?>" + xml;
+            string fifth = (string)PrivateMethod("SaveBackupAtomically").Invoke(
+                null,
+                new object[] { root, "\\Folder\\TaskUtf16Be", utf16BeXml });
+            Check(
+                File.Exists(fourth) &&
+                File.ReadAllText(fourth, Encoding.UTF8).StartsWith("<?xml version=\"1.0\" encoding=\"UTF-8\"?>", StringComparison.Ordinal) &&
+                File.Exists(fifth) &&
+                File.ReadAllText(fifth, Encoding.UTF8).StartsWith("<?xml version=\"1.0\" encoding='UTF-8'?>", StringComparison.Ordinal),
+                "task backup normalizes UTF-16LE/UTF-16BE XML declarations case-insensitively to UTF-8");
             Check(
                 Directory.GetFiles(root, "*.tmp", SearchOption.TopDirectoryOnly).Length == 0,
                 "task backup writes clean up same-directory temporary files");

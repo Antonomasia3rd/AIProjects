@@ -17,57 +17,57 @@ if not exist "%CSC%" (
 )
 
 "%CSC%" /nologo /warn:4 /warnaserror+ /optimize+ /target:exe /out:"%CHECKER%" "%REPO%\tools\RegistryNotificationServiceSourceCheck.cs"
-if errorlevel 1 goto Fail
+if not "%ERRORLEVEL%"=="0" goto Fail
 
 "%CHECKER%" "%REPO%"
-if errorlevel 1 goto Fail
+if not "%ERRORLEVEL%"=="0" goto Fail
 
 "%CSC%" /nologo /warn:4 /warnaserror+ /optimize+ /target:exe /main:RegistryNotificationServiceRuntimeTests /r:System.ServiceProcess.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /out:"%RUNTIME%" "%REPO%\dependencies\managed_ini.cs" "%REPO%\dependencies\managed_named_objects.cs" "%REPO%\dependencies\registry_notification_service.cs" "%REPO%\tools\RegistryNotificationServiceRuntimeTests.cs"
-if errorlevel 1 goto Fail
+if not "%ERRORLEVEL%"=="0" goto Fail
 
 "%RUNTIME%"
-if errorlevel 1 goto Fail
+if not "%ERRORLEVEL%"=="0" goto Fail
 
 "%CSC%" /nologo /warn:4 /warnaserror+ /optimize+ /target:exe /r:System.ServiceProcess.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /out:"%ALLOW%" "%REPO%\dependencies\managed_ini.cs" "%REPO%\dependencies\managed_named_objects.cs" "%REPO%\dependencies\registry_notification_service.cs" "%REPO%\dependencies\registry_notification_app.cs" "%REPO%\dependencies\managed_profile.cs" "%REPO%\dependencies\managed_tray.cs" "%REPO%\dependencies\managed_configuration_tray.cs" "%REPO%\dependencies\managed_configuration_startup.cs" "%REPO%\dependencies\managed_startup_shortcut.cs" "%REPO%\legacy\AllowContentAboveLock\AllowContentAboveLock.cs"
-if errorlevel 1 goto Fail
+if not "%ERRORLEVEL%"=="0" goto Fail
 
 "%CSC%" /nologo /warn:4 /warnaserror+ /optimize+ /target:exe /r:System.ServiceProcess.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /out:"%PHONE%" "%REPO%\dependencies\managed_ini.cs" "%REPO%\dependencies\managed_named_objects.cs" "%REPO%\dependencies\registry_notification_service.cs" "%REPO%\dependencies\registry_notification_app.cs" "%REPO%\dependencies\managed_profile.cs" "%REPO%\dependencies\managed_tray.cs" "%REPO%\dependencies\managed_configuration_tray.cs" "%REPO%\dependencies\managed_configuration_startup.cs" "%REPO%\dependencies\managed_startup_shortcut.cs" "%REPO%\legacy\YourPhoneHideBanner\YourPhoneHideBanner.cs"
-if errorlevel 1 goto Fail
+if not "%ERRORLEVEL%"=="0" goto Fail
 
 "%ALLOW%" --help >"%OUTPUT%" 2>&1
-if errorlevel 1 goto Fail
+if not "%ERRORLEVEL%"=="0" goto Fail
 findstr /c:"--install" /c:"--uninstall" "%OUTPUT%" >nul
-if errorlevel 1 goto Fail
+if not "%ERRORLEVEL%"=="0" goto Fail
 
 "%ALLOW%" --version >"%OUTPUT%" 2>&1
-if errorlevel 1 goto Fail
+if not "%ERRORLEVEL%"=="0" goto Fail
 findstr /c:"AllowContentAboveLock 1.0.0.0" "%OUTPUT%" >nul
-if errorlevel 1 goto Fail
+if not "%ERRORLEVEL%"=="0" goto Fail
 
 "%PHONE%" --help >"%OUTPUT%" 2>&1
-if errorlevel 1 goto Fail
+if not "%ERRORLEVEL%"=="0" goto Fail
 findstr /c:"--install" /c:"--uninstall" "%OUTPUT%" >nul
-if errorlevel 1 goto Fail
+if not "%ERRORLEVEL%"=="0" goto Fail
 
 "%PHONE%" --version >"%OUTPUT%" 2>&1
-if errorlevel 1 goto Fail
+if not "%ERRORLEVEL%"=="0" goto Fail
 findstr /c:"YourPhoneHideBanner 1.0.0.0" "%OUTPUT%" >nul
-if errorlevel 1 goto Fail
+if not "%ERRORLEVEL%"=="0" goto Fail
 
 rem No sibling INI exists, so this must fail during protected-path validation
 rem before OpenSCManager/CreateService can perform a live service mutation.
 "%ALLOW%" --install >"%OUTPUT%" 2>&1
-if not errorlevel 1 goto Fail
+if "%ERRORLEVEL%"=="0" goto Fail
 findstr /c:"service executable" /c:"service configuration" "%OUTPUT%" >nul
-if errorlevel 1 goto Fail
+if not "%ERRORLEVEL%"=="0" goto Fail
 
 "%PHONE%" --install >"%OUTPUT%" 2>&1
-if not errorlevel 1 goto Fail
+if "%ERRORLEVEL%"=="0" goto Fail
 findstr /c:"service executable" /c:"service configuration" "%OUTPUT%" >nul
-if errorlevel 1 goto Fail
+if not "%ERRORLEVEL%"=="0" goto Fail
 
 "%ALLOW%" --unknown >"%OUTPUT%" 2>&1
-if not errorlevel 1 goto Fail
+if "%ERRORLEVEL%"=="0" goto Fail
 
 if exist "%ALLOW_INI%" goto Fail
 if exist "%ALLOW_LOG%" goto Fail
@@ -76,7 +76,7 @@ if exist "%PHONE_LOG%" goto Fail
 
 echo Registry notification service binary checks passed.
 call "%~dp0TestRegistryNotificationApp.cmd"
-if errorlevel 1 goto Fail
+if not "%ERRORLEVEL%"=="0" goto Fail
 set "STATUS=0"
 goto Cleanup
 

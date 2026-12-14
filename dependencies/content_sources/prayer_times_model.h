@@ -245,8 +245,21 @@ inline bool ValidDay(const Day& day) {
     return true;
 }
 inline const Day* FindDay(const Data& data, Date date) { for (const auto& day : data.schedule.days) if (day.date == date && ValidDay(day)) return &day; return nullptr; }
+inline UTC DayStartUtc(const Data& data, const Day& day) {
+    const Day* prev = FindDay(data, AddDays(day.date, -1));
+    const int startOffset = prev ? prev->prayers[4].offsetMinutes : day.prayers[0].offsetMinutes;
+    return CivilDay(day.date) * 86400 - static_cast<UTC>(startOffset) * 60;
+}
+inline UTC DayEndUtc(const Day& day) {
+    return (CivilDay(day.date) + 1) * 86400 - static_cast<UTC>(day.prayers[4].offsetMinutes) * 60;
+}
 inline const Day* CurrentDay(const Data& data, UTC now) {
-    for (const auto& day : data.schedule.days) if (ValidDay(day) && DateAtUTC(now,day.offsetMinutes) == day.date) return &day;
+    for (const auto& day : data.schedule.days) {
+        if (!ValidDay(day)) continue;
+        const UTC start = DayStartUtc(data, day);
+        const UTC end = DayEndUtc(day);
+        if (now >= start && now < end) return &day;
+    }
     return nullptr;
 }
 inline std::wstring TimeText(UTC utc, int offset, bool twentyFourHour) {
@@ -299,7 +312,7 @@ inline View Compose(const Configuration& input, const Data& data, UTC now) {
     if (cfg.showSunrise && day->hasSunrise) view.clock.details = L"Sunrise " + TimeText(day->sunrise.utcSeconds,day->sunrise.offsetMinutes,cfg.twentyFourHour);
     if (view.stale) view.clock.details += (view.clock.details.empty() ? L"" : L" | ") + std::wstring(L"Stale");
     if (!view.error.empty()) view.clock.details += (view.clock.details.empty() ? L"" : L" | ") + view.error;
-    const UTC midnight = (CivilDay(day->date) + 1) * 86400 - day->offsetMinutes * 60;
+    const UTC midnight = DayEndUtc(*day);
     if (midnight > now) view.nextUTCDeadline = (std::min)(view.nextUTCDeadline,midnight);
     if (data.nextRefreshUtc > now) view.nextUTCDeadline = (std::min)(view.nextUTCDeadline,data.nextRefreshUtc);
     view.nextUTCDeadline = (std::max)(now + 1,view.nextUTCDeadline);

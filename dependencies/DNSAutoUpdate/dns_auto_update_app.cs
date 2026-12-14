@@ -71,6 +71,7 @@ static class DNSAutoUpdate
     static Control uiDispatcher;
     static volatile bool uiShuttingDown;
     static System.Windows.Forms.Timer uiTimer;
+    static Form activeConfirmDialog;
     static MenuItem statusItem;
     static MenuItem pauseItem;
     static readonly Dictionary<string, MenuItem> settingMenuItems =
@@ -1152,6 +1153,12 @@ static class DNSAutoUpdate
                 " instance is running for " + iniPath + ".");
             return false;
         }
+        catch (UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine("ERROR: Access denied while signaling the resident " + executableBaseName +
+                " instance to " + action + ". Run from an elevated Administrator prompt to control an elevated resident instance.");
+            return false;
+        }
     }
 
     static void RequestReload()
@@ -1522,10 +1529,21 @@ static class DNSAutoUpdate
         workerThread = null;
     }
 
+    static void CloseActiveConfirmDialog()
+    {
+        Form dialog = activeConfirmDialog;
+        if (dialog != null && !dialog.IsDisposed)
+        {
+            dialog.DialogResult = DialogResult.Cancel;
+            dialog.Close();
+        }
+    }
+
     static void OnUiTimer()
     {
         if (ExitRequested())
         {
+            CloseActiveConfirmDialog();
             Application.ExitThread();
             return;
         }
@@ -1883,6 +1901,7 @@ static class DNSAutoUpdate
 
     static void DisposeUi()
     {
+        CloseActiveConfirmDialog();
         if (uiTimer != null)
         {
             uiTimer.Stop();
@@ -2203,49 +2222,9 @@ static class DNSAutoUpdate
                 Log(o, "AUDIT: cancelled confirmation during shutdown " + action + " -> " + target);
                 return false;
             }
-            Func<DialogResult> prompt = delegate
-            {
-                if (ExitRequested() || uiShuttingDown)
-                    return DialogResult.Cancel;
-                return MessageBox.Show(
-                    action + Environment.NewLine + target + Environment.NewLine +
-                        Environment.NewLine + "Apply this DNS change?",
-                    executableBaseName,
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Warning,
-                    MessageBoxDefaultButton.Button2);
-            };
-            DialogResult choice = DialogResult.Cancel;
-            Control dispatcher = uiDispatcher;
-            if (dispatcher != null && !dispatcher.IsDisposed && !dispatcher.Disposing && dispatcher.InvokeRequired)
-            {
-                try
-                {
-                    IAsyncResult pending = dispatcher.BeginInvoke(prompt);
-                    WaitHandle stopHandle = exitEvent;
-                    int signaled = stopHandle != null
-                        ? WaitHandle.WaitAny(new WaitHandle[] { pending.AsyncWaitHandle, stopHandle })
-                        : (pending.AsyncWaitHandle.WaitOne() ? 0 : WaitHandle.WaitTimeout);
-                    if (signaled != 0 || ExitRequested() || uiShuttingDown || dispatcher.IsDisposed || dispatcher.Disposing)
-                    {
-                        Log(o, "AUDIT: cancelled confirmation during shutdown " + action + " -> " + target);
-                        return false;
-                    }
-                    choice = (DialogResult)dispatcher.EndInvoke(pending);
-                }
-                catch (ObjectDisposedException)
-                {
-                    return false;
-                }
-                catch (InvalidOperationException)
-                {
-                    return false;
-                }
-            }
-            else if (!ExitRequested() && !uiShuttingDown)
-            {
-                choice = prompt();
-            }
+            string promptText = action + Environment.NewLine + target + Environment.NewLine +
+                Environment.NewLine + "Apply this DNS change?";
+            DialogResult choice = PromptResidentConfirmation(o, action, target, promptText);
             return choice == DialogResult.Yes &&
                 Log(o, "AUDIT: user approved " + action + " -> " + target);
         }
@@ -2257,6 +2236,152 @@ static class DNSAutoUpdate
             return Log(o, "AUDIT: user approved " + action + " -> " + target);
         Log(o, "AUDIT: user declined " + action + " -> " + target);
         return false;
+    }
+
+    static Form BuildConfirmationDialog(string promptText)
+    {
+        Form form = new Form();
+        form.Text = executableBaseName;
+        form.FormBorderStyle = FormBorderStyle.FixedDialog;
+        form.StartPosition = FormStartPosition.CenterScreen;
+        form.MinimizeBox = false;
+        form.MaximizeBox = false;
+        form.ShowInTaskbar = true;
+        form.TopMost = true;
+        form.AutoScaleMode = AutoScaleMode.Font;
+        form.ClientSize = new Size(440, 170);
+
+        Label message = new Label();
+        message.Text = promptText;
+        message.Location = new Point(16, 16);
+        message.Size = new Size(408, 102);
+        message.AutoEllipsis = true;
+        form.Controls.Add(message);
+
+        Button yesButton = new Button();
+        yesButton.Text = "&Yes";
+        yesButton.DialogResult = DialogResult.Yes;
+        yesButton.Size = new Size(88, 28);
+        yesButton.Location = new Point(240, 128);
+        yesButton.Click += delegate { form.DialogResult = DialogResult.Yes; form.Close(); };
+        form.Controls.Add(yesButton);
+
+        Button noButton = new Button();
+        noButton.Text = "&No";
+        noButton.DialogResult = DialogResult.No;
+        noButton.Size = new Size(88, 28);
+        noButton.Location = new Point(336, 128);
+        noButton.Click += delegate { form.DialogResult = DialogResult.No; form.Close(); };
+        form.Controls.Add(noButton);
+
+        form.AcceptButton = noButton;
+        form.CancelButton = noButton;
+        return form;
+    }
+
+    static DialogResult PromptResidentConfirmation(Options o, string action, string target, string promptText)
+    {
+        Control dispatcher = uiDispatcher;
+        if (dispatcher != null && !dispatcher.IsDisposed && !dispatcher.Disposing && dispatcher.InvokeRequired)
+        {
+            object stateLock = new object();
+            bool disposed = false;
+            DialogResult result = DialogResult.Cancel;
+            using (ManualResetEvent completed = new ManualResetEvent(false))
+            {
+                Action complete = delegate
+                {
+                    lock (stateLock)
+                    {
+                        if (!disposed)
+                            completed.Set();
+                    }
+                };
+                try
+                {
+                    dispatcher.BeginInvoke((Action)delegate
+                    {
+                        if (ExitRequested() || uiShuttingDown)
+                        {
+                            result = DialogResult.Cancel;
+                            complete();
+                            return;
+                        }
+                        CloseActiveConfirmDialog();
+                        Form dialog = BuildConfirmationDialog(promptText);
+                        activeConfirmDialog = dialog;
+                        dialog.FormClosed += delegate
+                        {
+                            if (activeConfirmDialog == dialog)
+                                activeConfirmDialog = null;
+                            result = dialog.DialogResult == DialogResult.Yes ? DialogResult.Yes : DialogResult.No;
+                            complete();
+                        };
+                        dialog.Show();
+                        dialog.Activate();
+                    });
+
+                    WaitHandle stopHandle = exitEvent;
+                    int signaled = stopHandle != null
+                        ? WaitHandle.WaitAny(new WaitHandle[] { completed, stopHandle })
+                        : (completed.WaitOne() ? 0 : WaitHandle.WaitTimeout);
+                    if (signaled != 0 || ExitRequested() || uiShuttingDown || dispatcher.IsDisposed || dispatcher.Disposing)
+                    {
+                        try
+                        {
+                            if (!dispatcher.IsDisposed && !dispatcher.Disposing)
+                                dispatcher.BeginInvoke((Action)CloseActiveConfirmDialog);
+                        }
+                        catch (ObjectDisposedException) { }
+                        catch (InvalidOperationException) { }
+                        Log(o, "AUDIT: cancelled confirmation during shutdown " + action + " -> " + target);
+                        return DialogResult.Cancel;
+                    }
+                    return result;
+                }
+                catch (ObjectDisposedException)
+                {
+                    return DialogResult.Cancel;
+                }
+                catch (InvalidOperationException)
+                {
+                    return DialogResult.Cancel;
+                }
+                finally
+                {
+                    lock (stateLock)
+                        disposed = true;
+                }
+            }
+        }
+        if (ExitRequested() || uiShuttingDown)
+            return DialogResult.Cancel;
+
+        using (Form dialog = BuildConfirmationDialog(promptText))
+        using (System.Windows.Forms.Timer closeWatch = new System.Windows.Forms.Timer())
+        {
+            activeConfirmDialog = dialog;
+            closeWatch.Interval = 250;
+            closeWatch.Tick += delegate
+            {
+                if (ExitRequested() || uiShuttingDown)
+                {
+                    dialog.DialogResult = DialogResult.Cancel;
+                    dialog.Close();
+                }
+            };
+            closeWatch.Start();
+            try
+            {
+                return dialog.ShowDialog();
+            }
+            finally
+            {
+                closeWatch.Stop();
+                if (activeConfirmDialog == dialog)
+                    activeConfirmDialog = null;
+            }
+        }
     }
 
     static bool Log(Options o, string msg)

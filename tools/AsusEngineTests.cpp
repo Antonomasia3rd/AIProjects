@@ -17,6 +17,10 @@ Event Make(Device device, std::vector<int> states, std::vector<std::uint64_t> in
 void ParserAndProtocol() {
     std::uint64_t time = 0;
     Check(ParseTime(L"0.5s", time) && time == 500, "fractional seconds preserve whole milliseconds");
+    Check(ParseTime(L"0.29s", time) && time == 290, "decimal durations like 0.29s parse exactly in integer milliseconds");
+    Check(ParseTime(L"0.001s", time) && time == 1, "millisecond-precision seconds parse exactly");
+    Check(ParseTime(L"0.5m", time) && time == 30000, "fractional minutes parse exactly");
+    Check(!ParseTime(L"0.0001s", time), "sub-millisecond fractional seconds reject");
     Check(ParseTime(L"2h", time) && time == 7200000, "hours parse");
     Check(ParseTime(L"1e3ms", time) && time == 1000, "legacy scientific time spelling parses");
     for (auto bad : {L"nan", L"inf", L"-1", L"0.1ms", L"9223372036854775808", L"1s junk"})

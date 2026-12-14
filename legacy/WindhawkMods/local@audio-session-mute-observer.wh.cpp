@@ -89,6 +89,19 @@ IsMutedFn g_isMutedOriginal = nullptr;
 std::atomic<int> g_mode{0};
 std::atomic<bool> g_hooksReady{false};
 std::atomic<bool> g_targetProcess{false};
+std::atomic<bool> g_unloading{false};
+std::atomic<LONG> g_activeHookCalls{0};
+
+struct ActiveHookGuard {
+    ActiveHookGuard() {
+        g_activeHookCalls.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~ActiveHookGuard() {
+        g_activeHookCalls.fetch_sub(1, std::memory_order_acq_rel);
+    }
+    ActiveHookGuard(const ActiveHookGuard&) = delete;
+    ActiveHookGuard& operator=(const ActiveHookGuard&) = delete;
+};
 std::atomic<DWORD> g_monitoredOld{kInvalidSession};
 std::atomic<DWORD> g_monitoredNew{kInvalidSession};
 std::atomic<unsigned> g_queryLogs{0};
@@ -203,6 +216,10 @@ void LoadSettings() {
 }
 
 HRESULT WINAPI QueueHook(DWORD oldId, DWORD newId) {
+    ActiveHookGuard activeGuard;
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return g_queueOriginal(oldId, newId);
+    }
     g_monitoredOld.store(oldId, std::memory_order_relaxed);
     g_monitoredNew.store(newId, std::memory_order_relaxed);
     g_queryLogs.store(0, std::memory_order_relaxed);
@@ -214,7 +231,11 @@ HRESULT WINAPI QueueHook(DWORD oldId, DWORD newId) {
 }
 
 bool WINAPI IsMutedHook(DWORD sessionId) {
+    ActiveHookGuard activeGuard;
     const bool actual = g_isMutedOriginal(sessionId);
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return actual;
+    }
     const bool tracked = IsTracked(sessionId);
     const int mode = g_mode.load(std::memory_order_acquire);
     const bool overrideNow = actual && tracked && mode == 3 &&
@@ -238,11 +259,18 @@ bool WINAPI IsMutedHook(DWORD sessionId) {
 }
 
 HRESULT WINAPI ApplyHook(void* job, DWORD newId, DWORD oldId) {
+    ActiveHookGuard activeGuard;
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return g_applyOriginal(job, newId, oldId);
+    }
     ObserveHandoff(oldId, newId, L"APPLY");
     Wh_Log(L"[AudioSession] APPLY enter old=%lu new=%lu job=%p tid=%lu",
            oldId, newId, job, GetCurrentThreadId());
     ScopedApplyContext context(oldId, newId);
     const HRESULT hr = g_applyOriginal(job, newId, oldId);
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return hr;
+    }
     Wh_Log(L"[AudioSession] APPLY leave old=%lu new=%lu hr=0x%08lX tid=%lu",
            oldId, newId, static_cast<DWORD>(hr), GetCurrentThreadId());
     // Read-only diagnostic queries using the original trampoline.
@@ -257,6 +285,11 @@ HRESULT WINAPI ApplyHook(void* job, DWORD newId, DWORD oldId) {
 }
 
 void WINAPI MuteHook(void* appManager, DWORD sessionId) {
+    ActiveHookGuard activeGuard;
+    if (g_unloading.load(std::memory_order_acquire)) {
+        g_muteOriginal(appManager, sessionId);
+        return;
+    }
     const ApplyContext ctx = t_apply;
     const int mode = g_mode.load(std::memory_order_acquire);
     if (ctx.active && sessionId == ctx.oldId &&
@@ -273,9 +306,17 @@ void WINAPI MuteHook(void* appManager, DWORD sessionId) {
 }
 
 void WINAPI UnmuteHook(void* appManager, DWORD sessionId) {
+    ActiveHookGuard activeGuard;
+    if (g_unloading.load(std::memory_order_acquire)) {
+        g_unmuteOriginal(appManager, sessionId);
+        return;
+    }
     Wh_Log(L"[AudioSession] UNMUTE enter session=%lu tid=%lu",
            sessionId, GetCurrentThreadId());
     g_unmuteOriginal(appManager, sessionId);
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
     Wh_Log(L"[AudioSession] UNMUTE leave session=%lu tid=%lu",
            sessionId, GetCurrentThreadId());
     const ApplyContext ctx = t_apply;
@@ -324,6 +365,8 @@ bool ModuleMatches(HMODULE module) {
 } // namespace
 
 BOOL Wh_ModInit() {
+    g_unloading.store(false, std::memory_order_release);
+    g_activeHookCalls.store(0, std::memory_order_release);
     HMODULE dll = GetModuleHandleW(L"AudioSrvPolicyManager.dll");
     if (!dll) return FALSE;
     Wh_Log(L"[AudioSession] Candidate AudioSrv host pid=%lu dll=%p",
@@ -347,19 +390,51 @@ BOOL Wh_ModInit() {
     const bool isMuted = Wh_SetFunctionHook(reinterpret_cast<void*>(base + kRvaIsMuted),
                                             reinterpret_cast<void*>(IsMutedHook),
                                             reinterpret_cast<void**>(&g_isMutedOriginal));
-    g_hooksReady.store(queue && apply && mute && unmute && isMuted,
-                       std::memory_order_release);
+    const bool allHooked = queue && apply && mute && unmute && isMuted;
+    g_hooksReady.store(allHooked, std::memory_order_release);
     Wh_Log(L"[AudioSession] v0.6 QUEUE=%d APPLY=%d MUTE=%d UNMUTE=%d ISMUTED=%d bypassReady=%d",
            int(queue), int(apply), int(mute), int(unmute), int(isMuted),
-           int(g_hooksReady.load(std::memory_order_acquire)));
+           int(allHooked));
+    if (!allHooked) {
+        g_targetProcess.store(false, std::memory_order_release);
+        Wh_Log(L"[AudioSession] Required hook registration failed; aborting init");
+        return FALSE;
+    }
     return TRUE;
 }
 
 void Wh_ModSettingsChanged() {
-    if (g_targetProcess.load(std::memory_order_acquire)) LoadSettings();
+    if (g_targetProcess.load(std::memory_order_acquire) &&
+        !g_unloading.load(std::memory_order_acquire)) {
+        LoadSettings();
+    }
+}
+
+void Wh_ModBeforeUninit() {
+    g_unloading.store(true, std::memory_order_release);
+    g_mode.store(0, std::memory_order_release);
+    g_hooksReady.store(false, std::memory_order_release);
+
+    const ULONGLONG deadline = GetTickCount64() + 2000;
+    while (g_activeHookCalls.load(std::memory_order_acquire) > 0 &&
+           GetTickCount64() < deadline) {
+        Sleep(1);
+    }
+
+    const LONG remaining = g_activeHookCalls.load(std::memory_order_acquire);
+    if (remaining > 0) {
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&Wh_ModBeforeUninit),
+            &pinned);
+        Wh_Log(L"[AudioSession] Timed out waiting for %ld active hook call(s); pinning module",
+               remaining);
+    }
 }
 
 void Wh_ModUninit() {
+    g_unloading.store(true, std::memory_order_release);
     g_mode.store(0, std::memory_order_release);
     g_hooksReady.store(false, std::memory_order_release);
     ClearTracked();

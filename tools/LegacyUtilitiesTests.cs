@@ -1609,9 +1609,19 @@ static class LegacyUtilitiesTests
             invalidUtf8[invalidPrefix.Length] = 0xC3;
             invalidUtf8[invalidPrefix.Length + 1] = 0x28;
             File.WriteAllBytes(path, invalidUtf8);
+            Check(
+                AIProjects.Dependencies.ManagedIniFile.LoadSection(spec)["Value"] ==
+                    Encoding.Default.GetString(new byte[] { 0xC3, 0x28 }),
+                "shared managed INI falls back to Encoding.Default for BOM-less non-UTF-8 bytes");
+            byte[] bomInvalidUtf8 = new byte[3 + invalidUtf8.Length];
+            bomInvalidUtf8[0] = 0xEF;
+            bomInvalidUtf8[1] = 0xBB;
+            bomInvalidUtf8[2] = 0xBF;
+            Buffer.BlockCopy(invalidUtf8, 0, bomInvalidUtf8, 3, invalidUtf8.Length);
+            File.WriteAllBytes(path, bomInvalidUtf8);
             CheckThrows<DecoderFallbackException>(
                 delegate { AIProjects.Dependencies.ManagedIniFile.LoadSection(spec); },
-                "shared managed INI rejects malformed UTF-8 instead of replacing bytes");
+                "shared managed INI rejects malformed UTF-8 BOM bytes instead of replacing bytes");
 
             string invalidDefaultPath = Path.Combine(root, "invalid-default.ini");
             var invalidDefaultSpec = new AIProjects.Dependencies.ManagedIniFileSpec

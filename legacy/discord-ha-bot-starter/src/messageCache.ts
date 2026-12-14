@@ -130,7 +130,7 @@ export async function upsertSerializedMessages(
       reply_to_message_id, message_created_at, message_updated_at,
       CASE
         WHEN $2::int = 0 THEN NULL
-        ELSE clock_timestamp() + ($2::int * interval '1 day')
+        ELSE message_created_at + ($2::int * interval '1 day')
       END
     FROM input
     ON CONFLICT (message_id) DO UPDATE

@@ -209,20 +209,25 @@ inline Data Refresh(const Configuration& input, UTC now, const Data& previous = 
         // it using the returned zone offset before choosing today/tomorrow.
         const Day* guess = FindDay(data,today);
         if (!guess) return fail(L"PrayerTimes could not determine the location's local date.");
-        const Date local = DateAtUTC(now,guess->offsetMinutes);
+        const Date local = DateAtUTC(now,guess->prayers[0].offsetMinutes);
         if (local != today) {
             today = local;
             if (source_detail::Expired(FindDay(data,today),cfg,now) && !fetch(today)) return fail(error);
         }
+        if (const Day* resolved = CurrentDay(data,now)) today = resolved->date;
         const Date tomorrow = AddDays(today,1);
         if (source_detail::Expired(FindDay(data,tomorrow),cfg,now) && !fetch(tomorrow)) return fail(error);
+        const Date yesterday = AddDays(today,-1);
+        const Day* prev = FindDay(data,yesterday);
+        const Day* todayDay = FindDay(data,today);
+        const bool keepYesterday = prev && todayDay && prev->prayers[4].offsetMinutes != todayDay->prayers[0].offsetMinutes;
         data.schedule.days.erase(std::remove_if(data.schedule.days.begin(),data.schedule.days.end(),
-            [&](const Day& day) { return day.date != today && day.date != tomorrow; }),data.schedule.days.end());
+            [&](const Day& day) { return day.date != today && day.date != tomorrow && !(keepYesterday && day.date == yesterday); }),data.schedule.days.end());
         std::sort(data.schedule.days.begin(),data.schedule.days.end(),[](const Day& a, const Day& b) { return CivilDay(a.date) < CivilDay(b.date); });
         data.stale = false; data.error.clear(); data.nextRefreshUtc = now + cfg.refreshSeconds;
         for (const auto& day : data.schedule.days) data.nextRefreshUtc = (std::min)(data.nextRefreshUtc,day.fetchedAtUtc + cfg.refreshSeconds);
         const auto* ready = FindDay(data,today);
-        if (ready) data.nextRefreshUtc = (std::min)(data.nextRefreshUtc,(CivilDay(today)+1)*86400 - ready->offsetMinutes*60);
+        if (ready) data.nextRefreshUtc = (std::min)(data.nextRefreshUtc,DayEndUtc(*ready));
         data.nextRefreshUtc = (std::max)(now + 1,data.nextRefreshUtc);
         return data;
     } catch (...) { return fail(L"PrayerTimes refresh could not be completed."); }

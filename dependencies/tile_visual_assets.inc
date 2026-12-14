@@ -283,7 +283,7 @@ inline bool EnsureTileTopicAssets(const std::wstring& key, const std::wstring& d
     auto* codecs = reinterpret_cast<ImageCodecInfo*>(storage.get());
     if (GetImageEncoders(count, bytes, codecs) != Ok) { error = L"Could not enumerate PNG encoders."; return false; }
     CLSID png{}; bool found = false;
-    for (UINT i = 0; i < count; ++i) if (wcscmp(codecs[i].MimeType, L"image/png") == 0) { png = codecs[i].Clsid; found = true; break; }
+    for (UINT i = 0; i < count; ++i) if (codecs[i].MimeType && wcscmp(codecs[i].MimeType, L"image/png") == 0) { png = codecs[i].Clsid; found = true; break; }
     if (!found) { error = L"PNG encoder unavailable."; return false; }
     for (const auto& asset : plan) {
         auto path = directory + L"\\" + asset.relative;

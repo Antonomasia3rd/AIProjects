@@ -60,8 +60,8 @@ struct NativeConfirmationMta
     std::condition_variable cv;
     std::deque<std::function<void(bool)>> tasks;
     std::thread worker;
+    std::shared_ptr<std::atomic<bool>> workerStopToken;
     size_t activeTasks=0;
-    bool stopping=false;
 
     ~NativeConfirmationMta(){StopIfIdle(true);}
 
@@ -73,17 +73,17 @@ struct NativeConfirmationMta
         {
             std::lock_guard<std::mutex> lock(mutex);
             if(!worker.joinable()){
-                stopping=false;
+                auto stopToken=std::make_shared<std::atomic<bool>>(false);
                 try{
-                    worker=std::thread([this](){
+                    worker=std::thread([this,stopToken](){
                         const HRESULT initialized=RoInitialize(RO_INIT_MULTITHREADED);
                         const bool mtaReady=SUCCEEDED(initialized)||initialized==RPC_E_CHANGED_MODE;
                         for(;;){
                             std::function<void(bool)> task;
                             {
                                 std::unique_lock<std::mutex> lk(mutex);
-                                cv.wait(lk,[this](){return stopping||!tasks.empty();});
-                                if(tasks.empty()&&stopping)break;
+                                cv.wait(lk,[this,&stopToken](){return stopToken->load(std::memory_order_acquire)||!tasks.empty();});
+                                if(tasks.empty()&&stopToken->load(std::memory_order_acquire))break;
                                 task=std::move(tasks.front());
                                 tasks.pop_front();
                             }
@@ -91,6 +91,7 @@ struct NativeConfirmationMta
                         }
                         if(SUCCEEDED(initialized))RoUninitialize();
                     });
+                    workerStopToken=std::move(stopToken);
                 }catch(...){
                     return false;
                 }
@@ -118,6 +119,7 @@ struct NativeConfirmationMta
     void StopIfIdle(bool force=false)
     {
         std::thread toJoin;
+        std::shared_ptr<std::atomic<bool>> stopToken;
         {
             std::lock_guard<std::mutex> lock(mutex);
             if(!worker.joinable())return;
@@ -126,10 +128,11 @@ struct NativeConfirmationMta
                 std::lock_guard<std::mutex> confLock(g_confirmationMutex);
                 if(!g_nativeConfirmations.empty())return;
             }
-            stopping=true;
+            stopToken=std::move(workerStopToken);
+            if(stopToken)stopToken->store(true,std::memory_order_release);
             toJoin=std::move(worker);
         }
-        cv.notify_one();
+        cv.notify_all();
         if(toJoin.joinable())toJoin.join();
     }
 };

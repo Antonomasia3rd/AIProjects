@@ -91,7 +91,9 @@ enum ControlId
     IdChooseAdbPath,
     IdEditorName = 2001,
     IdEditorHost,
-    IdEditorSave
+    IdEditorSave,
+    IdEditorNameLabel,
+    IdEditorHostLabel
 };
 
 enum class ThemeMode
@@ -2042,31 +2044,34 @@ void AddWrappedOutputLine(HDC dc, const std::wstring& line, int maximumWidth)
     size_t start = 0;
     while (start < line.size())
     {
-        size_t end = start;
-        size_t lastBreak = std::wstring::npos;
+        const int remaining = static_cast<int>(std::min<size_t>(line.size() - start, static_cast<size_t>(INT_MAX)));
+        int fit = 0;
         SIZE measured = {};
-        for (; end < line.size(); ++end)
+        if (!GetTextExtentExPointW(dc, line.c_str() + start, remaining, maximumWidth, &fit, nullptr, &measured))
         {
-            if (line[end] == L' ' || line[end] == L'\t')
-            {
-                lastBreak = end;
-            }
-            std::wstring candidate = line.substr(start, end - start + 1);
-            GetTextExtentPoint32W(dc, candidate.c_str(), static_cast<int>(candidate.size()), &measured);
-            if (measured.cx > maximumWidth)
-            {
-                break;
-            }
+            fit = remaining;
+        }
+        if (fit <= 0)
+        {
+            fit = 1;
         }
 
-        if (end == line.size())
+        size_t end = start + static_cast<size_t>(fit);
+        if (end >= line.size())
         {
             SendMessageW(g_outputText, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(line.substr(start).c_str()));
             break;
         }
 
-        size_t lineEnd = lastBreak != std::wstring::npos && lastBreak > start ? lastBreak :
-            (end > start ? end : end + 1);
+        size_t lineEnd = end;
+        if (line[end] != L' ' && line[end] != L'\t')
+        {
+            size_t lastBreak = line.find_last_of(L" \t", end - 1);
+            if (lastBreak != std::wstring::npos && lastBreak > start)
+            {
+                lineEnd = lastBreak;
+            }
+        }
         SendMessageW(g_outputText, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(line.substr(start, lineEnd - start).c_str()));
         start = lineEnd;
         while (start < line.size() && (line[start] == L' ' || line[start] == L'\t'))
@@ -2794,17 +2799,31 @@ bool SaveDeviceToConfiguration(
 bool RemoveDeviceFromConfiguration(const std::wstring& name, std::wstring& error)
 {
     error.clear();
-    size_t configuredCount = static_cast<size_t>(std::count_if(g_devices.begin(), g_devices.end(), [](const Device& device) {
-        return device.isConfigured;
-    }));
-    if (configuredCount <= 1)
-    {
-        error = L"Keep at least one device in the list. Add another device before removing this one.";
-        return false;
-    }
-
     DWORD writeError = ERROR_SUCCESS;
     bool removed = g_config->MutateFresh([&](std::wstring& text) {
+        size_t configuredCount = 0;
+        for (const aip::IniSectionData& section : aip::ParseIniDocument(text))
+        {
+            if (!aip::IniEquals(section.name, L"Devices"))
+            {
+                continue;
+            }
+            for (const auto& entry : section.entries)
+            {
+                std::wstring endpoint;
+                if (IsSafeDeviceName(aip::Trim(entry.key)) &&
+                    TryNormalizeDeviceEndpoint(entry.value, endpoint))
+                {
+                    ++configuredCount;
+                }
+            }
+        }
+        if (configuredCount <= 1)
+        {
+            writeError = ERROR_INVALID_DATA;
+            SetLastError(writeError);
+            return false;
+        }
         bool didRemove = false;
         if (!aip::RemoveIniValueFromText(text, L"Devices", name.c_str(), &didRemove) || !didRemove)
         {
@@ -2817,9 +2836,18 @@ bool RemoveDeviceFromConfiguration(const std::wstring& name, std::wstring& error
     if (!removed)
     {
         DWORD resultError = writeError == ERROR_SUCCESS ? GetLastError() : writeError;
-        error = resultError == ERROR_NOT_FOUND
-            ? L"The device was changed outside this window. Reload the list and try again."
-            : L"Could not remove the device:\r\n" + GetLastErrorMessage(resultError);
+        if (resultError == ERROR_INVALID_DATA)
+        {
+            error = L"Keep at least one device in the list. Add another device before removing this one.";
+        }
+        else if (resultError == ERROR_NOT_FOUND)
+        {
+            error = L"The device was changed outside this window. Reload the list and try again.";
+        }
+        else
+        {
+            error = L"Could not remove the device:\r\n" + GetLastErrorMessage(resultError);
+        }
         return false;
     }
     return true;
@@ -2829,17 +2857,30 @@ void LayoutDeviceEditor(HWND window)
 {
     RECT client = {};
     GetClientRect(window, &client);
-    const int margin = 14;
-    const int labelWidth = 138;
+    const int margin = ScaleForWindow(window, 14);
+    const int labelWidth = ScaleForWindow(window, 138);
     const int controlLeft = margin + labelWidth;
-    const int controlWidth = std::max<int>(120, static_cast<int>(client.right) - controlLeft - margin);
-    const int buttonWidth = 86;
-    const int buttonY = static_cast<int>(client.bottom) - margin - 30;
+    const int controlWidth = std::max<int>(ScaleForWindow(window, 120), static_cast<int>(client.right) - controlLeft - margin);
+    const int row1Y = ScaleForWindow(window, 20);
+    const int row2Y = ScaleForWindow(window, 60);
+    const int controlHeight = ScaleForWindow(window, 24);
+    const int buttonWidth = ScaleForWindow(window, 86);
+    const int buttonHeight = ScaleForWindow(window, 30);
+    const int buttonGap = ScaleForWindow(window, 8);
+    const int buttonY = static_cast<int>(client.bottom) - margin - buttonHeight;
 
-    MoveWindow(GetDlgItem(window, IdEditorName), controlLeft, 20, controlWidth, 24, TRUE);
-    MoveWindow(GetDlgItem(window, IdEditorHost), controlLeft, 60, controlWidth, 24, TRUE);
-    MoveWindow(GetDlgItem(window, IdEditorSave), static_cast<int>(client.right) - margin - buttonWidth * 2 - 8, buttonY, buttonWidth, 30, TRUE);
-    MoveWindow(GetDlgItem(window, IDCANCEL), static_cast<int>(client.right) - margin - buttonWidth, buttonY, buttonWidth, 30, TRUE);
+    if (HWND nameLabel = GetDlgItem(window, IdEditorNameLabel))
+    {
+        MoveWindow(nameLabel, margin, row1Y, labelWidth - buttonGap, controlHeight, TRUE);
+    }
+    if (HWND hostLabel = GetDlgItem(window, IdEditorHostLabel))
+    {
+        MoveWindow(hostLabel, margin, row2Y, labelWidth - buttonGap, controlHeight, TRUE);
+    }
+    MoveWindow(GetDlgItem(window, IdEditorName), controlLeft, row1Y, controlWidth, controlHeight, TRUE);
+    MoveWindow(GetDlgItem(window, IdEditorHost), controlLeft, row2Y, controlWidth, controlHeight, TRUE);
+    MoveWindow(GetDlgItem(window, IdEditorSave), static_cast<int>(client.right) - margin - buttonWidth * 2 - buttonGap, buttonY, buttonWidth, buttonHeight, TRUE);
+    MoveWindow(GetDlgItem(window, IDCANCEL), static_cast<int>(client.right) - margin - buttonWidth, buttonY, buttonWidth, buttonHeight, TRUE);
 }
 
 LRESULT CALLBACK DeviceEditorProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
@@ -2852,9 +2893,9 @@ LRESULT CALLBACK DeviceEditorProcedure(HWND window, UINT message, WPARAM wParam,
         auto create = reinterpret_cast<CREATESTRUCTW*>(lParam);
         state = static_cast<DeviceEditorState*>(create->lpCreateParams);
         SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(state));
-        HFONT font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
-        HWND nameLabel = CreateWindowExW(0, L"STATIC", L"Display name:", WS_CHILD | WS_VISIBLE, 14, 20, 130, 24, window, nullptr, g_instance, nullptr);
-        HWND hostLabel = CreateWindowExW(0, L"STATIC", L"Address / port:", WS_CHILD | WS_VISIBLE, 14, 60, 130, 24, window, nullptr, g_instance, nullptr);
+        HFONT font = g_buttonFont != nullptr ? g_buttonFont : static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+        HWND nameLabel = CreateWindowExW(0, L"STATIC", L"Display name:", WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IdEditorNameLabel)), g_instance, nullptr);
+        HWND hostLabel = CreateWindowExW(0, L"STATIC", L"Address / port:", WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IdEditorHostLabel)), g_instance, nullptr);
         HWND name = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", state ? state->name.c_str() : L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 0, 0, 0, 0, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IdEditorName)), g_instance, nullptr);
         HWND host = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", state ? state->host.c_str() : L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 0, 0, 0, 0, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IdEditorHost)), g_instance, nullptr);
         HWND save = CreateWindowExW(0, L"BUTTON", L"Save", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 0, 0, 0, 0, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IdEditorSave)), g_instance, nullptr);
@@ -2969,8 +3010,8 @@ bool ShowDeviceEditor(const wchar_t* title, DeviceEditorState& state)
         WS_CAPTION | WS_SYSMENU | WS_POPUP | WS_CLIPCHILDREN,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
-        480,
-        154,
+        ScaleForWindow(g_window, 480),
+        ScaleForWindow(g_window, 154),
         g_window,
         nullptr,
         g_instance,
@@ -3608,6 +3649,10 @@ void HandleCommandCompleted(CommandResult* result)
         std::wstring state = aip::Trim(owned->output);
         SetDeviceStatus(owned->deviceSerial, state.empty() ? L"Connected" : state);
     }
+    else if (owned->kind == CommandKind::DeviceList && owned->succeeded)
+    {
+        MergeDiscoveredAdbDevices(owned->output);
+    }
 
     if (!owned->screenshotPath.empty())
     {
@@ -3956,6 +4001,82 @@ void ChooseAdbExecutable()
     if (GetOpenFileNameW(&dialog)) SaveSettingAndReload(L"AdbPath", path.data());
 }
 
+void ApplyWindowFonts(HWND window)
+{
+    HFONT sectionFont = g_sectionFont != nullptr ? g_sectionFont : static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+    HFONT subtitleFont = g_subtitleFont != nullptr ? g_subtitleFont : static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+    HFONT buttonFont = g_buttonFont != nullptr ? g_buttonFont : static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+
+    for (HWND heading : { g_moreButton, g_devicesHeading, g_connectionHeading, g_remoteHeading, g_actionsHeading, g_activityHeading })
+    {
+        if (heading != nullptr)
+        {
+            SendMessageW(heading, WM_SETFONT, reinterpret_cast<WPARAM>(sectionFont), TRUE);
+        }
+    }
+    if (g_statusText != nullptr)
+    {
+        SendMessageW(g_statusText, WM_SETFONT, reinterpret_cast<WPARAM>(subtitleFont), TRUE);
+    }
+    if (g_deviceList != nullptr)
+    {
+        SendMessageW(g_deviceList, WM_SETFONT, reinterpret_cast<WPARAM>(buttonFont), TRUE);
+    }
+    if (g_outputText != nullptr)
+    {
+        SendMessageW(g_outputText, WM_SETFONT, reinterpret_cast<WPARAM>(buttonFont), TRUE);
+    }
+    constexpr int actionButtonIds[] = {
+        IdConnect, IdRefreshState, IdDeviceList,
+        IdAddDevice, IdEditDevice, IdRemoveDevice,
+        IdPower, IdHome, IdBack,
+        IdVolumeDown, IdMute, IdVolumeUp,
+        IdScreenshot, IdReboot, IdOpenShell,
+        IdDisconnectSelected, IdDisconnectAll, IdClearOutput
+    };
+    for (int id : actionButtonIds)
+    {
+        if (HWND button = GetDlgItem(window, id))
+        {
+            SendMessageW(button, WM_SETFONT, reinterpret_cast<WPARAM>(buttonFont), TRUE);
+        }
+    }
+}
+
+void RecreateWindowFonts(HWND window, bool reapplyToControls)
+{
+    HFONT oldSectionFont = g_sectionFont;
+    HFONT oldTitleFont = g_titleFont;
+    HFONT oldSubtitleFont = g_subtitleFont;
+    HFONT oldButtonFont = g_buttonFont;
+    HFONT oldIconFont = g_iconFont;
+
+    const int sectionHeight = ScaleForWindow(window, 14);
+    const int titleHeight = ScaleForWindow(window, 22);
+    const int subtitleHeight = ScaleForWindow(window, 12);
+    g_sectionFont = CreateFontW(-sectionHeight, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI Variable");
+    g_titleFont = CreateFontW(-titleHeight, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI Variable Display");
+    g_subtitleFont = CreateFontW(-subtitleHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI Variable Text");
+    g_buttonFont = CreateFontW(-sectionHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI Variable Text");
+    g_iconFont = CreateFontW(-ScaleForWindow(window, 15), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe MDL2 Assets");
+
+    if (reapplyToControls)
+    {
+        ApplyWindowFonts(window);
+    }
+
+    if (oldSectionFont != nullptr) DeleteObject(oldSectionFont);
+    if (oldTitleFont != nullptr) DeleteObject(oldTitleFont);
+    if (oldSubtitleFont != nullptr) DeleteObject(oldSubtitleFont);
+    if (oldButtonFont != nullptr) DeleteObject(oldButtonFont);
+    if (oldIconFont != nullptr) DeleteObject(oldIconFont);
+}
+
 LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
     if (g_taskbarCreated != 0 && message == g_taskbarCreated)
@@ -3971,19 +4092,7 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
     {
         if (g_sectionFont == nullptr)
         {
-            const int sectionHeight = ScaleForWindow(window, 14);
-            const int titleHeight = ScaleForWindow(window, 22);
-            const int subtitleHeight = ScaleForWindow(window, 12);
-            g_sectionFont = CreateFontW(-sectionHeight, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI Variable");
-            g_titleFont = CreateFontW(-titleHeight, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI Variable Display");
-            g_subtitleFont = CreateFontW(-subtitleHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI Variable Text");
-            g_buttonFont = CreateFontW(-sectionHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI Variable Text");
-            g_iconFont = CreateFontW(-ScaleForWindow(window, 15), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe MDL2 Assets");
+            RecreateWindowFonts(window, false);
         }
         CreateActionTooltips(window);
         g_moreButton = MakeHeaderButton(window, IdMoreMenu, L"•••");
@@ -4067,6 +4176,30 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
     case WM_SIZE:
         LayoutWindow(window);
         return 0;
+
+    case WM_DPICHANGED:
+    {
+        if (lParam != 0)
+        {
+            const RECT* suggested = reinterpret_cast<const RECT*>(lParam);
+            SetWindowPos(
+                window,
+                nullptr,
+                suggested->left,
+                suggested->top,
+                suggested->right - suggested->left,
+                suggested->bottom - suggested->top,
+                SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        RecreateWindowFonts(window, true);
+        if (g_tooltipWindow != nullptr)
+        {
+            SendMessageW(g_tooltipWindow, TTM_SETMAXTIPWIDTH, 0, ScaleForWindow(window, 460));
+        }
+        LayoutWindow(window);
+        InvalidateRect(window, nullptr, TRUE);
+        return 0;
+    }
 
     case WM_DRAWITEM:
     {

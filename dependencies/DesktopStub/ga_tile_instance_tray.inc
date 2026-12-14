@@ -506,7 +506,7 @@ static void AppendTileInstanceSourceSettings(HMENU menu, const aip::content::Til
         AppendTileInstanceEditable(menu,tile,L"Kuro.Region",L"WuWa region (blank discovers a single linked role)",L"");
         AppendTileInstanceEditable(menu,tile,L"Kuro.RefreshSeconds",L"Fetch game notes every (seconds)",L"300");
         HMENU advanced=aip::BeginTrayNestedMenu(menu);
-        AppendTileInstanceEditable(advanced,tile,L"Kuro.GameToken",L"Import game access token (protected with Windows DPAPI)",L"",false,true);
+        AppendTileInstanceEditable(advanced,tile,L"Kuro.GameToken",L"Import game access token",L"",false,true);
         AppendTileInstanceEditable(advanced,tile,L"Kuro.DeviceId",L"Device ID (optional)",L"");
         AppendTileInstanceEditable(advanced,tile,L"Kuro.TimeoutSeconds",L"HTTP timeout (seconds)",L"15");
         AppendTileInstanceEditable(advanced,tile,L"Kuro.MaximumBytes",L"Response limit (bytes)",L"1048576");
@@ -1013,13 +1013,26 @@ static bool DispatchTileInstanceCommand(HWND owner,UINT command)
     if(tile.type==TileInstanceType::Discord&&Lower(item.key)==L"discordreader.connection"&&value!=tile.discordReader.connection)
         settings.push_back({section,L"DiscordReader.Enabled",L"0"});
     if(Lower(item.key)==L"kuro.gametoken"){
+        struct SecretWiper {
+            std::wstring& s;
+            ~SecretWiper() {
+                if(!s.empty())SecureZeroMemory(&s[0],s.size()*sizeof(wchar_t));
+                s.clear();
+            }
+        } wipeValue{value};
         std::wstring tokenError; if(!aip::kuro::NormalizeSetting(L"GameToken",value,tokenError)){
             DESKTOPSTUB_CONTENT_MESSAGEBOX(owner,tokenError.c_str(),tile.name.c_str(),MB_OK|MB_ICONERROR);return true;
         }
-        std::wstring protectedValue;
-        try {if(!value.empty())protectedValue=aip::ProtectSecretForCurrentUser(value);}
-        catch(...){DESKTOPSTUB_CONTENT_MESSAGEBOX(owner,L"Windows could not protect this token. It has not been saved.",tile.name.c_str(),MB_OK|MB_ICONERROR);return true;}
-        settings={{section,L"Kuro.GameToken",L""},{section,L"Kuro.GameTokenProtected",protectedValue}};
+        const bool protect=IniReadI(L"Settings",L"ProtectCredentialsWithDpapi",0)!=0;
+        if(protect&&!value.empty()){
+            std::wstring protectedValue;
+            try {protectedValue=aip::ProtectSecretForCurrentUser(value);}
+            catch(...){DESKTOPSTUB_CONTENT_MESSAGEBOX(owner,L"Windows could not protect this token. It has not been saved.",tile.name.c_str(),MB_OK|MB_ICONERROR);return true;}
+            if(protectedValue.empty()){DESKTOPSTUB_CONTENT_MESSAGEBOX(owner,L"Windows could not protect this token. It has not been saved.",tile.name.c_str(),MB_OK|MB_ICONERROR);return true;}
+            settings={{section,L"Kuro.GameToken",L""},{section,L"Kuro.GameTokenProtected",protectedValue}};
+        }else{
+            settings={{section,L"Kuro.GameToken",value},{section,L"Kuro.GameTokenProtected",L""}};
+        }
     }
     if(Lower(item.key)==L"content.background"&&value==L"LiveWallpaper")settings.push_back({section,L"Wallpaper.Capture",L"1"});
     if (Lower(item.key) == L"textpreset" && value == L"RssHeadlines") {

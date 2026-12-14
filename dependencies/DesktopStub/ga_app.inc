@@ -2831,6 +2831,19 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
         DispatchMessageW(&msg);
     }
 
+    g_running=false;
+    WakePollThread();
+    if (g_hwnd)
+    {
+        KillTimer(g_hwnd, APPX_ACTIVATION_REQUEST_TIMER_ID);
+        KillTimer(g_hwnd, TRAY_ICON_HIDE_TIMER_ID);
+    }
+    if (th.joinable()) th.join();
+    StopDesktopStubPackagedStartup();
+    StopContentProviders();
+    JoinQueuedGenerations();
+    JoinGeneratedAssetPrecache();
+
     ShutdownSecondaryTileUi();
     CloseEmbeddedNotesSignIns();
     CloseKuroSignIns();
@@ -2839,18 +2852,7 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
     CloseDesktopStubSettings();
     ClearProfileManager();
     ShutdownMediaTileActions();
-    if (g_hwnd)
-    {
-        KillTimer(g_hwnd, APPX_ACTIVATION_REQUEST_TIMER_ID);
-        KillTimer(g_hwnd, TRAY_ICON_HIDE_TIMER_ID);
-    }
-    g_running=false;
-    WakePollThread();
-    if (th.joinable()) th.join();
-    StopDesktopStubPackagedStartup();
-    StopContentProviders();
-    JoinQueuedGenerations();
-    JoinGeneratedAssetPrecache();
+    ClearUserConfirmations();
 
     MaybeClearLiveTileOnShutdown();
 

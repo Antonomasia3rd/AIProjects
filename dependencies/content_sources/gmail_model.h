@@ -12,7 +12,7 @@ struct Configuration {
 struct Message {std::wstring id,sender,subject,snippet;aip::datetime::UTC receivedUtc=0;};
 struct Snapshot {bool ok=false;int unreadMessages=0,unreadThreads=0;std::vector<Message> messages;std::wstring error,mailboxAddress;};
 inline constexpr aip::datetime::Setting Settings[]={
-    {L"ClientId",L""},{L"ClientSecret",L""},{L"RefreshTokenProtected",L""},{L"Preview",L"Headers"},
+    {L"ClientId",L""},{L"ClientSecret",L""},{L"RefreshToken",L""},{L"RefreshTokenProtected",L""},{L"Preview",L"Headers"},
     {L"UnreadOnly",L"1"},{L"MaxMessages",L"3"},{L"RefreshSeconds",L"120"},{L"TimeoutSeconds",L"15"},{L"MaximumBytes",L"2097152"}
     ,{L"PrimaryField",L"Sender"},{L"SecondaryField",L"SubjectAndSnippet"},{L"BadgeEnabled",L"1"}
 };
@@ -52,7 +52,7 @@ template<class Reader> bool ReadConfiguration(Reader read,Configuration& output,
     for(const auto& field:Settings){std::wstring value=read(field.key,field.fallback);if(!NormalizeSetting(field.key,value,error))return false;
         const auto key=std::wstring(field.key);
         if(key==L"ClientId")cfg.account.clientId=value;else if(key==L"ClientSecret")cfg.account.clientSecret=value;
-        else if(key==L"RefreshTokenProtected")cfg.account.refreshTokenProtected=value;else if(key==L"Preview")cfg.preview=value;
+        else if(key==L"RefreshToken")cfg.account.refreshToken=value;else if(key==L"RefreshTokenProtected")cfg.account.refreshTokenProtected=value;else if(key==L"Preview")cfg.preview=value;
         else if(key==L"PrimaryField")cfg.primaryField=value;else if(key==L"SecondaryField")cfg.secondaryField=value;
         else if(key==L"UnreadOnly")cfg.unreadOnly=value==L"1";
         else if(key==L"BadgeEnabled")cfg.badgeEnabled=value==L"1";

@@ -588,8 +588,10 @@ std::atomic<bool> g_sessionLocked{false};
 bool g_hardLocked = false;
 bool g_softLockActive = false;
 HHOOK g_defaultLlHook = nullptr;
+constexpr DWORD kWinlogonHookTidNotReady = 0;
+constexpr DWORD kWinlogonHookTidStopRequested = 0xFFFFFFFFu;
 HANDLE g_winlogonHookThread = nullptr;
-std::atomic<DWORD> g_winlogonHookTid{0};
+std::atomic<DWORD> g_winlogonHookTid{kWinlogonHookTidNotReady};
 std::atomic<bool> g_swallowedKey[256]{};
 
 void StartLockscreenHooks(const wchar_t* reason);
@@ -3285,6 +3287,11 @@ LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
 }
 
 DWORD WINAPI WinlogonDesktopHookThread(void*) {
+    if (g_winlogonHookTid.load(std::memory_order_acquire) ==
+        kWinlogonHookTidStopRequested) {
+        return 0;
+    }
+
     HDESK origDesk = GetThreadDesktop(GetCurrentThreadId());
     HDESK wlDesk = OpenDesktopW(
         L"Winlogon", 0, FALSE,
@@ -3301,23 +3308,33 @@ DWORD WINAPI WinlogonDesktopHookThread(void*) {
 
     MSG msg{};
     PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE);
-    g_winlogonHookTid.store(GetCurrentThreadId(), std::memory_order_release);
 
-    HHOOK hook =
-        SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, nullptr, 0);
-    if (!hook) {
-        LogAlways(
-            L"[winlogon] SetWindowsHookExW(Winlogon) failed (err=%lu)",
-            GetLastError());
-    } else {
-        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+    DWORD expected = kWinlogonHookTidNotReady;
+    const DWORD selfTid = GetCurrentThreadId();
+    if (g_winlogonHookTid.compare_exchange_strong(
+            expected, selfTid, std::memory_order_acq_rel,
+            std::memory_order_acquire)) {
+        HHOOK hook =
+            SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, nullptr, 0);
+        if (!hook) {
+            LogAlways(
+                L"[winlogon] SetWindowsHookExW(Winlogon) failed (err=%lu)",
+                GetLastError());
+        } else {
+            while (g_winlogonHookTid.load(std::memory_order_acquire) ==
+                       selfTid &&
+                   GetMessageW(&msg, nullptr, 0, 0) > 0) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            UnhookWindowsHookEx(hook);
         }
-        UnhookWindowsHookEx(hook);
+        DWORD expectedSelf = selfTid;
+        g_winlogonHookTid.compare_exchange_strong(
+            expectedSelf, kWinlogonHookTidNotReady, std::memory_order_acq_rel,
+            std::memory_order_relaxed);
     }
 
-    g_winlogonHookTid.store(0, std::memory_order_release);
     if (origDesk) {
         SetThreadDesktop(origDesk);
     }
@@ -3331,7 +3348,8 @@ void StartLockscreenHooks(const wchar_t* reason) {
         WaitForSingleObject(g_winlogonHookThread, 0) == WAIT_OBJECT_0) {
         CloseHandle(g_winlogonHookThread);
         g_winlogonHookThread = nullptr;
-        g_winlogonHookTid.store(0, std::memory_order_release);
+        g_winlogonHookTid.store(kWinlogonHookTidNotReady,
+                                std::memory_order_release);
     }
     const bool alreadyArmed =
         (g_defaultLlHook != nullptr && g_winlogonHookThread != nullptr);
@@ -3340,7 +3358,8 @@ void StartLockscreenHooks(const wchar_t* reason) {
             SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, nullptr, 0);
     }
     if (!g_winlogonHookThread) {
-        g_winlogonHookTid.store(0, std::memory_order_release);
+        g_winlogonHookTid.store(kWinlogonHookTidNotReady,
+                                std::memory_order_release);
         g_winlogonHookThread = CreateThread(
             nullptr, 0, WinlogonDesktopHookThread, nullptr, 0, nullptr);
     }
@@ -3363,18 +3382,14 @@ void StopLockscreenHooks() {
         g_defaultLlHook = nullptr;
     }
     if (g_winlogonHookThread) {
-        for (int i = 0; i < 20; ++i) {
-            DWORD tid = g_winlogonHookTid.load(std::memory_order_acquire);
-            if (tid != 0) {
-                PostThreadMessageW(tid, WM_QUIT, 0, 0);
-                break;
-            }
-            if (WaitForSingleObject(g_winlogonHookThread, 10) ==
-                WAIT_OBJECT_0) {
-                break;
-            }
+        const DWORD prevTid = g_winlogonHookTid.exchange(
+            kWinlogonHookTidStopRequested, std::memory_order_acq_rel);
+        if (prevTid != kWinlogonHookTidNotReady &&
+            prevTid != kWinlogonHookTidStopRequested) {
+            PostThreadMessageW(prevTid, WM_QUIT, 0, 0);
         }
-        if (WaitForSingleObject(g_winlogonHookThread, 1000) == WAIT_TIMEOUT) {
+        const DWORD waitResult = WaitForSingleObject(g_winlogonHookThread, 1000);
+        if (waitResult == WAIT_TIMEOUT) {
             HMODULE pinned = nullptr;
             GetModuleHandleExW(
                 GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
@@ -3384,7 +3399,10 @@ void StopLockscreenHooks() {
         }
         CloseHandle(g_winlogonHookThread);
         g_winlogonHookThread = nullptr;
-        g_winlogonHookTid.store(0, std::memory_order_release);
+        if (waitResult == WAIT_OBJECT_0) {
+            g_winlogonHookTid.store(kWinlogonHookTidNotReady,
+                                    std::memory_order_release);
+        }
     }
     if (wasActive) {
         LogInfo(L"[winlogon] Lockscreen keyboard hooks disarmed");

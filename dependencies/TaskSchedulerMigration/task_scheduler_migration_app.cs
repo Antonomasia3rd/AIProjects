@@ -525,7 +525,7 @@ static class TaskSchedulerMigration
             int skippedLogonPolicy = 0;
             int skippedUninspectable = 0;
             int failed = 0;
-            string newUserSid = null;
+            string newUserSid = o.WhatIf ? null : ResolveUserSid(o.NewUser);
 
             foreach (var taskRef in taskRefs)
             {
@@ -587,6 +587,14 @@ static class TaskSchedulerMigration
                             " and suppressing registration triggers"))
                         continue;
 
+                    // Request only DACL_SECURITY_INFORMATION (0x4) so RegisterTask does not
+                    // fail with E_ACCESSDENIED when rewriting an O: owner SID without SeRestorePrivilege.
+                    // Validate the security descriptor and SDDL rewrite before writing a backup file.
+                    string existingSddl = (string)taskRef.Task.GetSecurityDescriptor(0x4);
+                    if (newUserSid == null)
+                        newUserSid = ResolveUserSid(o.NewUser);
+                    string migratedSddl = RewriteSddlSid(existingSddl, o.OldSID, newUserSid);
+
                     string backupPath = SaveBackupAtomically(
                         o.BackupDirectory,
                         fullName,
@@ -598,12 +606,6 @@ static class TaskSchedulerMigration
                     Console.ForegroundColor = ConsoleColor.Cyan;
                     Console.WriteLine("[ACTION] Re-registering: " + fullName);
                     Console.ResetColor();
-                    // Request only DACL_SECURITY_INFORMATION (0x4) so RegisterTask does not
-                    // fail with E_ACCESSDENIED when rewriting an O: owner SID without SeRestorePrivilege.
-                    string existingSddl = (string)taskRef.Task.GetSecurityDescriptor(0x4);
-                    if (newUserSid == null)
-                        newUserSid = ResolveUserSid(o.NewUser);
-                    string migratedSddl = RewriteSddlSid(existingSddl, o.OldSID, newUserSid);
                     object registeredTask = taskRef.Folder.RegisterTask(
                         taskRef.Name,
                         updatedXml,
@@ -1120,7 +1122,7 @@ static class TaskSchedulerMigration
             return xml;
         return Regex.Replace(
             xml,
-            @"^(\uFEFF?\s*<\?xml\b[^>]*?\bencoding\s*=\s*)([""'])UTF-16\2",
+            @"^(\uFEFF?\s*<\?xml\b[^>]*?\bencoding\s*=\s*)([""'])UTF-16(?:LE|BE)?\2",
             "$1$2UTF-8$2",
             RegexOptions.IgnoreCase);
     }

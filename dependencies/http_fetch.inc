@@ -49,11 +49,17 @@ struct HttpFetchResponse {
 
 namespace http_detail {
 using Clock = std::chrono::steady_clock;
+inline bool HasDisallowedControlChar(const std::wstring& value, bool allowTab = false)
+{
+    return std::any_of(value.begin(), value.end(), [allowTab](wchar_t ch) {
+        return (ch < 0x20 && !(allowTab && ch == L'\t')) || ch == 0x7F;
+    });
+}
 inline bool BuildRequestHeaders(const HttpFetchOptions& options, std::wstring& headers, std::wstring& error)
 {
     headers.clear();
     error.clear();
-    if (options.accept.find_first_of(L"\r\n\0", 0, 3) != std::wstring::npos ||
+    if (HasDisallowedControlChar(options.accept) ||
         options.accept.size() > 65526 || options.headers.size() > 64)
     {
         error = L"HTTP headers have invalid syntax or exceed the supported size.";
@@ -67,7 +73,7 @@ inline bool BuildRequestHeaders(const HttpFetchOptions& options, std::wstring& h
                 (ch >= L'a' && ch <= L'z') || (ch != L'\0' && std::wcschr(L"!#$%&'*+-.^_`|~", ch) != nullptr);
         };
         if (item.first.empty() || !std::all_of(item.first.begin(), item.first.end(), validName) ||
-            std::any_of(item.second.begin(), item.second.end(), [](wchar_t ch) { return (ch < 0x20 && ch != L'\t') || ch == 0x7F; }) ||
+            HasDisallowedControlChar(item.second, true) ||
             headers.size() > 65532 || item.first.size() > 65532 - headers.size() ||
             item.second.size() > 65532 - headers.size() - item.first.size())
         {
@@ -268,8 +274,8 @@ inline bool FetchHttpBytes(const HttpFetchOptions& options, HttpFetchResponse& r
     {
         using namespace http_detail;
         if (options.timeout.count() < 1 || options.timeout.count() > INT_MAX || options.maximumBytes == 0 ||
-            options.userAgent.empty() || options.userAgent.find_first_of(L"\r\n\0", 0, 3) != std::wstring::npos ||
-            options.accept.find_first_of(L"\r\n\0", 0, 3) != std::wstring::npos ||
+            options.userAgent.empty() || HasDisallowedControlChar(options.userAgent) ||
+            HasDisallowedControlChar(options.accept) ||
             (options.method != L"GET" && options.method != L"POST") ||
             options.body.size() > 1048576 || (options.method == L"GET" && !options.body.empty()))
         {
@@ -304,6 +310,18 @@ inline bool FetchHttpBytes(const HttpFetchOptions& options, HttpFetchResponse& r
             session.value = WinHttpOpen(options.userAgent.c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                 WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
         if (!session.value) return Started(FALSE, error);
+#ifndef WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3
+        constexpr DWORD kTls13Flag = 0x00002000;
+#else
+        constexpr DWORD kTls13Flag = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
+#endif
+        DWORD secureProtocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | kTls13Flag;
+        if (!WinHttpSetOption(session.value, WINHTTP_OPTION_SECURE_PROTOCOLS, &secureProtocols, sizeof(secureProtocols)))
+        {
+            secureProtocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+            if (!WinHttpSetOption(session.value, WINHTTP_OPTION_SECURE_PROTOCOLS, &secureProtocols, sizeof(secureProtocols)))
+                return Started(FALSE, error);
+        }
         const auto timeout = static_cast<int>(options.timeout.count());
         if (!WinHttpSetTimeouts(session.value, timeout, timeout, timeout, timeout)) return Started(FALSE, error);
         connection.value = WinHttpConnect(session.value, url.host.c_str(), url.port, 0);

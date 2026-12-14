@@ -135,22 +135,13 @@ namespace AIProjects.Dependencies
         }
 
         // Returns defaults when absent; never creates a directory or file.
+        // Matches native config_ini.inc by reading atomically published snapshots
+        // without acquiring the mutation mutex.
         public static ManagedIniDocumentSnapshot LoadDocument(ManagedIniDocumentSpec source)
         {
             ManagedIniFileSpec spec = FreezeDocumentSpec(source);
-            using (Mutex mutationMutex = CreateMutationMutex(spec))
-            {
-                bool ownsMutex = WaitForMutex(mutationMutex, spec.MutationWaitMilliseconds);
-                try
-                {
-                    return ParseDocumentLines(ConfiguredFileExists(spec.FilePath)
-                        ? ReadLinesUnderLock(spec) : SplitLines(spec.DefaultContents ?? ""));
-                }
-                finally
-                {
-                    if (ownsMutex) mutationMutex.ReleaseMutex();
-                }
-            }
+            return ParseDocumentLines(ConfiguredFileExists(spec.FilePath)
+                ? ReadLinesUnderLock(spec) : SplitLines(spec.DefaultContents ?? ""));
         }
 
         public static bool SaveDocumentBatch(
@@ -376,12 +367,19 @@ namespace AIProjects.Dependencies
             string error;
             if (!ValidateSpec(spec, out error))
                 throw new ArgumentException(error, "spec");
+            if (!createIfMissing)
+            {
+                List<string> lines = File.Exists(spec.FilePath)
+                    ? ReadLinesUnderLock(spec)
+                    : SplitLines(spec.DefaultContents ?? "");
+                return ParseTargetSection(spec, lines);
+            }
             using (Mutex mutationMutex = CreateMutationMutex(spec))
             {
                 bool ownsMutex = WaitForMutex(mutationMutex, spec.MutationWaitMilliseconds);
                 try
                 {
-                    if (createIfMissing) EnsureExistsUnderLock(spec);
+                    EnsureExistsUnderLock(spec);
                     List<string> lines = File.Exists(spec.FilePath)
                         ? ReadLinesUnderLock(spec)
                         : SplitLines(spec.DefaultContents ?? "");
@@ -875,8 +873,16 @@ namespace AIProjects.Dependencies
             }
             else
             {
-                encoding = new UTF8Encoding(false, true);
-                offset = 0;
+                try
+                {
+                    return new UTF8Encoding(false, true).GetString(bytes, 0, bytes.Length);
+                }
+                catch (DecoderFallbackException)
+                {
+                    // Match native config_ini.inc's CP_ACP fallback for BOM-less
+                    // INI files edited with the system ANSI code page.
+                    return Encoding.Default.GetString(bytes, 0, bytes.Length);
+                }
             }
             return encoding.GetString(bytes, offset, bytes.Length - offset);
         }

@@ -146,6 +146,19 @@ static GetNamedPipeClientProcessId_t g_GetNamedPipeClientProcessId = nullptr;
 static Wow64DisableWow64FsRedirection_t g_Wow64DisableWow64FsRedirection = nullptr;
 static Wow64RevertWow64FsRedirection_t g_Wow64RevertWow64FsRedirection = nullptr;
 static CreateProcessW_t g_CreateProcessW_Original = nullptr;
+static std::atomic<bool> g_unloading{false};
+static std::atomic<LONG> g_activeCreateProcessCalls{0};
+
+struct ActiveCreateProcessGuard {
+    ActiveCreateProcessGuard() {
+        g_activeCreateProcessCalls.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~ActiveCreateProcessGuard() {
+        g_activeCreateProcessCalls.fetch_sub(1, std::memory_order_acq_rel);
+    }
+    ActiveCreateProcessGuard(const ActiveCreateProcessGuard&) = delete;
+    ActiveCreateProcessGuard& operator=(const ActiveCreateProcessGuard&) = delete;
+};
 static HANDLE g_stopEvent = nullptr;
 static HANDLE g_pipeThread = nullptr;
 static HANDLE g_autoTopmostStopEvent = nullptr;
@@ -413,7 +426,66 @@ static void LoadTargetPathAllowlistSetting(Settings* settings) {
     }
 }
 
-static bool IsPathInTargetAllowlist(PCWSTR path, const Settings& settings) {
+static bool ResolveCanonicalExecutablePath(PCWSTR path, std::wstring* canonicalOut) {
+    if (!path || !*path || !canonicalOut) {
+        return false;
+    }
+
+    HANDLE file = CreateFileW(
+        path,
+        0,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+
+    std::vector<WCHAR> buffer(MAX_PATH);
+    std::wstring resolved;
+    for (;;) {
+        DWORD needed = GetFinalPathNameByHandleW(
+            file,
+            buffer.data(),
+            static_cast<DWORD>(buffer.size()),
+            FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        if (needed == 0) {
+            CloseHandle(file);
+            return false;
+        }
+        if (needed < buffer.size()) {
+            resolved.assign(buffer.data(), needed);
+            break;
+        }
+        if (needed > 32768) {
+            CloseHandle(file);
+            return false;
+        }
+        buffer.resize(needed);
+    }
+    CloseHandle(file);
+
+    if (resolved.size() >= 7 &&
+        wcsncmp(resolved.c_str(), L"\\\\?\\", 4) == 0 &&
+        iswalpha(resolved[4]) &&
+        resolved[5] == L':' &&
+        (resolved[6] == L'\\' || resolved[6] == L'/')) {
+        resolved.erase(0, 4);
+    }
+
+    std::wstring normalized = NormalizeTargetPathForMatch(resolved);
+    if (normalized.empty()) {
+        return false;
+    }
+    *canonicalOut = std::move(normalized);
+    return true;
+}
+
+static bool IsPathInTargetAllowlist(PCWSTR path,
+                                    const Settings& settings,
+                                    bool allowBareBasename = true) {
     if (settings.uiAccessTargetPatterns.empty()) {
         return false;
     }
@@ -430,7 +502,7 @@ static bool IsPathInTargetAllowlist(PCWSTR path, const Settings& settings) {
             if (WildcardMatchInsensitive(pattern.c_str(), normalizedPath.c_str())) {
                 return true;
             }
-        } else {
+        } else if (allowBareBasename) {
             if (WildcardMatchInsensitive(pattern.c_str(), baseName)) {
                 return true;
             }
@@ -774,13 +846,13 @@ static bool EnablePrivilege(PCWSTR privilegeName) {
     if (LookupPrivilegeValueW(nullptr,
                               privilegeName,
                               &privileges.Privileges[0].Luid)) {
-        AdjustTokenPrivileges(token,
-                              FALSE,
-                              &privileges,
-                              sizeof(privileges),
-                              nullptr,
-                              nullptr);
-        ok = GetLastError() != ERROR_NOT_ALL_ASSIGNED;
+        ok = AdjustTokenPrivileges(token,
+                                   FALSE,
+                                   &privileges,
+                                   sizeof(privileges),
+                                   nullptr,
+                                   nullptr) &&
+             GetLastError() == ERROR_SUCCESS;
     }
 
     CloseHandle(token);
@@ -1605,6 +1677,97 @@ static BOOL CreateProcessAsUserPreservingSystem32W(
     return created;
 }
 
+static bool BuildHardenedEnvironmentAndCwd(HANDLE token,
+                                           bool callerElevated,
+                                           const UIAccessRequest* request,
+                                           const std::wstring& canonicalExePath,
+                                           std::vector<WCHAR>* patchedEnvironment,
+                                           LPVOID* environmentBlockOut,
+                                           DWORD* creationFlagsInOut,
+                                           std::wstring* targetExeDirectoryOut,
+                                           LPCWSTR* effectiveCurrentDirectoryOut,
+                                           UIAccessResponse* response) {
+    if (callerElevated) {
+        if (!AppendRelaunchMarkerToEnvironment(
+                const_cast<WCHAR*>(request->environment),
+                patchedEnvironment)) {
+            SetResponseError(response,
+                             L"Could not prepare the client environment.",
+                             ERROR_INVALID_DATA);
+            return false;
+        }
+        *environmentBlockOut = patchedEnvironment->data();
+        *creationFlagsInOut |= CREATE_UNICODE_ENVIRONMENT;
+        *effectiveCurrentDirectoryOut =
+            request->currentDirectory[0] ? request->currentDirectory : nullptr;
+        return true;
+    }
+
+    // Ignore caller-supplied environment blocks from non-elevated callers
+    // to prevent environment injection into a UIAccess=1 process; build a
+    // clean user environment block via CreateEnvironmentBlock and fail closed
+    // rather than inheriting the SYSTEM service environment.
+    using CreateEnvironmentBlock_t = BOOL(WINAPI*)(LPVOID*, HANDLE, BOOL);
+    using DestroyEnvironmentBlock_t = BOOL(WINAPI*)(LPVOID);
+    bool builtCleanEnv = false;
+    DWORD envError = ERROR_ACCESS_DENIED;
+    HMODULE userenv = LoadLibraryExW(
+        L"userenv.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (userenv) {
+        auto pCreateEnvironmentBlock =
+            reinterpret_cast<CreateEnvironmentBlock_t>(
+                GetProcAddress(userenv, "CreateEnvironmentBlock"));
+        auto pDestroyEnvironmentBlock =
+            reinterpret_cast<DestroyEnvironmentBlock_t>(
+                GetProcAddress(userenv, "DestroyEnvironmentBlock"));
+        LPVOID cleanEnv = nullptr;
+        if (pCreateEnvironmentBlock && pDestroyEnvironmentBlock &&
+            pCreateEnvironmentBlock(&cleanEnv, token, FALSE) && cleanEnv) {
+            if (AppendRelaunchMarkerToEnvironment(cleanEnv,
+                                                  patchedEnvironment)) {
+                *environmentBlockOut = patchedEnvironment->data();
+                *creationFlagsInOut |= CREATE_UNICODE_ENVIRONMENT;
+                builtCleanEnv = true;
+            } else {
+                envError = ERROR_INVALID_DATA;
+            }
+            pDestroyEnvironmentBlock(cleanEnv);
+        } else {
+            DWORD lastErr = GetLastError();
+            if (lastErr != ERROR_SUCCESS) {
+                envError = lastErr;
+            }
+        }
+        FreeLibrary(userenv);
+    } else {
+        DWORD lastErr = GetLastError();
+        if (lastErr != ERROR_SUCCESS) {
+            envError = lastErr;
+        }
+    }
+
+    if (!builtCleanEnv) {
+        SetResponseError(
+            response,
+            L"Could not create a clean user environment block for non-elevated caller.",
+            envError);
+        return false;
+    }
+
+    targetExeDirectoryOut->clear();
+    const size_t slashPos = canonicalExePath.find_last_of(L"\\/");
+    if (slashPos != std::wstring::npos) {
+        if (slashPos == 2 && canonicalExePath[1] == L':') {
+            *targetExeDirectoryOut = canonicalExePath.substr(0, 3);
+        } else if (slashPos > 0) {
+            *targetExeDirectoryOut = canonicalExePath.substr(0, slashPos);
+        }
+    }
+    *effectiveCurrentDirectoryOut =
+        targetExeDirectoryOut->empty() ? nullptr : targetExeDirectoryOut->c_str();
+    return true;
+}
+
 static bool CreateUIAccessTargetProcessForClient(DWORD clientPid,
                                                  const UIAccessRequest* request,
                                                  const Settings& settings,
@@ -1614,13 +1777,6 @@ static bool CreateUIAccessTargetProcessForClient(DWORD clientPid,
     if (!IsLocalDrivePath(request->exe)) {
         SetResponseError(response,
                          L"Target path must be a local drive executable path.",
-                         ERROR_ACCESS_DENIED);
-        return false;
-    }
-
-    if (!IsPathInTargetAllowlist(request->exe, settings)) {
-        SetResponseError(response,
-                         L"Target path is not in the UIAccess allowlist.",
                          ERROR_ACCESS_DENIED);
         return false;
     }
@@ -1645,11 +1801,6 @@ static bool CreateUIAccessTargetProcessForClient(DWORD clientPid,
         return false;
     }
 
-    if (!SetTokenUIAccess(token, response)) {
-        CloseHandle(token);
-        return false;
-    }
-
     TOKEN_ELEVATION tokenElevation{};
     DWORD elevationReturned = 0;
     const bool callerElevated =
@@ -1657,68 +1808,57 @@ static bool CreateUIAccessTargetProcessForClient(DWORD clientPid,
                             sizeof(tokenElevation), &elevationReturned) &&
         tokenElevation.TokenIsElevated != 0;
 
+    std::wstring effectiveExePath;
+    if (!callerElevated) {
+        if (!ResolveCanonicalExecutablePath(request->exe, &effectiveExePath) ||
+            !IsLocalDrivePath(effectiveExePath.c_str())) {
+            CloseHandle(token);
+            SetResponseError(response,
+                             L"Could not resolve a canonical local target executable path.",
+                             ERROR_ACCESS_DENIED);
+            return false;
+        }
+        if (!IsPathInTargetAllowlist(effectiveExePath.c_str(), settings, false)) {
+            CloseHandle(token);
+            SetResponseError(response,
+                             L"Non-elevated callers require an explicit full-path UIAccess allowlist match.",
+                             ERROR_ACCESS_DENIED);
+            return false;
+        }
+    } else {
+        effectiveExePath = request->exe;
+        if (!IsPathInTargetAllowlist(effectiveExePath.c_str(), settings, true)) {
+            CloseHandle(token);
+            SetResponseError(response,
+                             L"Target path is not in the UIAccess allowlist.",
+                             ERROR_ACCESS_DENIED);
+            return false;
+        }
+    }
+
+    if (!SetTokenUIAccess(token, response)) {
+        CloseHandle(token);
+        return false;
+    }
+
     std::vector<WCHAR> patchedEnvironment;
     LPVOID environmentBlock = nullptr;
     DWORD creationFlags =
         request->creationFlags & kAllowedProxiedCreationFlags;
-
-    if (callerElevated) {
-        if (!AppendRelaunchMarkerToEnvironment(
-                const_cast<WCHAR*>(request->environment),
-                &patchedEnvironment)) {
-            CloseHandle(token);
-            SetResponseError(response,
-                             L"Could not prepare the client environment.",
-                             ERROR_INVALID_DATA);
-            return false;
-        }
-        environmentBlock = patchedEnvironment.data();
-        creationFlags |= CREATE_UNICODE_ENVIRONMENT;
-    } else {
-        // Ignore caller-supplied environment blocks from non-elevated callers
-        // to prevent environment injection into a UIAccess=1 process; build a
-        // clean user environment block via CreateEnvironmentBlock or fall back
-        // to nullptr (default inherited environment).
-        using CreateEnvironmentBlock_t = BOOL(WINAPI*)(LPVOID*, HANDLE, BOOL);
-        using DestroyEnvironmentBlock_t = BOOL(WINAPI*)(LPVOID);
-        HMODULE userenv = LoadLibraryExW(
-            L"userenv.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (userenv) {
-            auto pCreateEnvironmentBlock =
-                reinterpret_cast<CreateEnvironmentBlock_t>(
-                    GetProcAddress(userenv, "CreateEnvironmentBlock"));
-            auto pDestroyEnvironmentBlock =
-                reinterpret_cast<DestroyEnvironmentBlock_t>(
-                    GetProcAddress(userenv, "DestroyEnvironmentBlock"));
-            LPVOID cleanEnv = nullptr;
-            if (pCreateEnvironmentBlock && pDestroyEnvironmentBlock &&
-                pCreateEnvironmentBlock(&cleanEnv, token, FALSE) && cleanEnv) {
-                if (AppendRelaunchMarkerToEnvironment(cleanEnv,
-                                                      &patchedEnvironment)) {
-                    environmentBlock = patchedEnvironment.data();
-                    creationFlags |= CREATE_UNICODE_ENVIRONMENT;
-                }
-                pDestroyEnvironmentBlock(cleanEnv);
-            }
-            FreeLibrary(userenv);
-        }
-    }
-
     std::wstring targetExeDirectory;
-    LPCWSTR effectiveCurrentDirectory =
-        request->currentDirectory[0] ? request->currentDirectory : nullptr;
-    if (!callerElevated) {
-        std::wstring exePath(request->exe);
-        const size_t slashPos = exePath.find_last_of(L"\\/");
-        if (slashPos != std::wstring::npos) {
-            if (slashPos == 2 && exePath[1] == L':') {
-                targetExeDirectory = exePath.substr(0, 3);
-            } else if (slashPos > 0) {
-                targetExeDirectory = exePath.substr(0, slashPos);
-            }
-        }
-        effectiveCurrentDirectory =
-            targetExeDirectory.empty() ? nullptr : targetExeDirectory.c_str();
+    LPCWSTR effectiveCurrentDirectory = nullptr;
+    if (!BuildHardenedEnvironmentAndCwd(token,
+                                        callerElevated,
+                                        request,
+                                        effectiveExePath,
+                                        &patchedEnvironment,
+                                        &environmentBlock,
+                                        &creationFlags,
+                                        &targetExeDirectory,
+                                        &effectiveCurrentDirectory,
+                                        response)) {
+        CloseHandle(token);
+        return false;
     }
 
     STARTUPINFOW startupInfo{};
@@ -1732,7 +1872,7 @@ static bool CreateUIAccessTargetProcessForClient(DWORD clientPid,
     PROCESS_INFORMATION processInfo{};
     std::wstring commandLine = request->commandLine[0]
         ? request->commandLine
-        : std::wstring(L"\"") + request->exe + L"\"";
+        : std::wstring(L"\"") + effectiveExePath + L"\"";
 
     DWORD previousErrorMode = 0;
     bool changedErrorMode =
@@ -1750,7 +1890,7 @@ static bool CreateUIAccessTargetProcessForClient(DWORD clientPid,
 
     BOOL created = CreateProcessAsUserPreservingSystem32W(
         token,
-        request->exe[0] ? request->exe : nullptr,
+        effectiveExePath.empty() ? nullptr : effectiveExePath.c_str(),
         commandLine.data(),
         nullptr,
         nullptr,
@@ -1834,13 +1974,6 @@ static bool CreateUIAccessProcessForClient(DWORD clientPid,
         return false;
     }
 
-    if (!IsPathInTargetAllowlist(request->exe, settings)) {
-        SetResponseError(response,
-                         L"Target path is not in the UIAccess allowlist.",
-                         ERROR_ACCESS_DENIED);
-        return false;
-    }
-
     if (!g_NtSetInformationToken) {
         SetResponseError(response, L"NtSetInformationToken is unavailable.");
         return false;
@@ -1861,24 +1994,65 @@ static bool CreateUIAccessProcessForClient(DWORD clientPid,
         return false;
     }
 
+    TOKEN_ELEVATION tokenElevation{};
+    DWORD elevationReturned = 0;
+    const bool callerElevated =
+        GetTokenInformation(token, TokenElevation, &tokenElevation,
+                            sizeof(tokenElevation), &elevationReturned) &&
+        tokenElevation.TokenIsElevated != 0;
+
+    std::wstring effectiveExePath;
+    if (!callerElevated) {
+        if (!ResolveCanonicalExecutablePath(request->exe, &effectiveExePath) ||
+            !IsLocalDrivePath(effectiveExePath.c_str())) {
+            CloseHandle(token);
+            SetResponseError(response,
+                             L"Could not resolve a canonical local target executable path.",
+                             ERROR_ACCESS_DENIED);
+            return false;
+        }
+        if (!IsPathInTargetAllowlist(effectiveExePath.c_str(), settings, false)) {
+            CloseHandle(token);
+            SetResponseError(response,
+                             L"Non-elevated callers require an explicit full-path UIAccess allowlist match.",
+                             ERROR_ACCESS_DENIED);
+            return false;
+        }
+    } else {
+        effectiveExePath = request->exe;
+        if (!IsPathInTargetAllowlist(effectiveExePath.c_str(), settings, true)) {
+            CloseHandle(token);
+            SetResponseError(response,
+                             L"Target path is not in the UIAccess allowlist.",
+                             ERROR_ACCESS_DENIED);
+            return false;
+        }
+    }
+
     if (!SetTokenUIAccess(token, response)) {
         CloseHandle(token);
         return false;
     }
 
     std::vector<WCHAR> patchedEnvironment;
-    if (!AppendRelaunchMarkerToEnvironment(
-            const_cast<WCHAR*>(request->environment),
-            &patchedEnvironment)) {
+    LPVOID environmentBlock = nullptr;
+    DWORD creationFlags =
+        request->creationFlags & kAllowedProxiedCreationFlags;
+    std::wstring targetExeDirectory;
+    LPCWSTR effectiveCurrentDirectory = nullptr;
+    if (!BuildHardenedEnvironmentAndCwd(token,
+                                        callerElevated,
+                                        request,
+                                        effectiveExePath,
+                                        &patchedEnvironment,
+                                        &environmentBlock,
+                                        &creationFlags,
+                                        &targetExeDirectory,
+                                        &effectiveCurrentDirectory,
+                                        response)) {
         CloseHandle(token);
-        SetResponseError(response,
-                         L"Could not prepare the client environment.",
-                         ERROR_INVALID_DATA);
         return false;
     }
-    DWORD creationFlags =
-        (request->creationFlags & kAllowedProxiedCreationFlags) |
-        CREATE_UNICODE_ENVIRONMENT;
 
     STARTUPINFOW startupInfo{};
     startupInfo.cb = sizeof(startupInfo);
@@ -1889,7 +2063,7 @@ static bool CreateUIAccessProcessForClient(DWORD clientPid,
     PROCESS_INFORMATION processInfo{};
     std::wstring commandLine = request->commandLine[0]
         ? request->commandLine
-        : std::wstring(L"\"") + request->exe + L"\"";
+        : std::wstring(L"\"") + effectiveExePath + L"\"";
 
     DWORD previousErrorMode = 0;
     bool changedErrorMode =
@@ -1907,14 +2081,14 @@ static bool CreateUIAccessProcessForClient(DWORD clientPid,
 
     BOOL created = CreateProcessAsUserPreservingSystem32W(
         token,
-        request->exe[0] ? request->exe : nullptr,
+        effectiveExePath.empty() ? nullptr : effectiveExePath.c_str(),
         commandLine.data(),
         nullptr,
         nullptr,
         FALSE,
         creationFlags,
-        patchedEnvironment.data(),
-        request->currentDirectory[0] ? request->currentDirectory : nullptr,
+        environmentBlock,
+        effectiveCurrentDirectory,
         &startupInfo,
         &processInfo);
     DWORD createError = GetLastError();
@@ -2261,24 +2435,41 @@ static bool RequestPathMatchesClient(DWORD clientPid,
 static DWORD WINAPI PipeServerThread(LPVOID) {
     Wh_Log(L"[Always UIAccess] Service pipe started: %s", kPipeName);
 
+    HANDLE pipe = INVALID_HANDLE_VALUE;
     bool isFirstInstance = true;
     while (WaitForSingleObject(g_stopEvent, 0) != WAIT_OBJECT_0) {
-        HANDLE pipe = CreateServerPipe(isFirstInstance);
         if (pipe == INVALID_HANDLE_VALUE) {
-            DWORD err = GetLastError();
-            Wh_Log(L"[Always UIAccess] CreateNamedPipeW failed: %u", err);
-            if (isFirstInstance && err == ERROR_ACCESS_DENIED) {
-                Wh_Log(L"[Always UIAccess] Pipe already exists or is squatted; refusing to join an existing instance.");
-                break;
+            pipe = CreateServerPipe(isFirstInstance);
+            if (pipe == INVALID_HANDLE_VALUE) {
+                DWORD err = GetLastError();
+                Wh_Log(L"[Always UIAccess] CreateNamedPipeW failed: %u", err);
+                if (isFirstInstance && err == ERROR_ACCESS_DENIED) {
+                    Wh_Log(L"[Always UIAccess] Pipe already exists or is squatted; refusing to join an existing instance.");
+                    break;
+                }
+                WaitForSingleObject(g_stopEvent, 1000);
+                continue;
             }
-            WaitForSingleObject(g_stopEvent, 1000);
-            continue;
+            isFirstInstance = false;
         }
-        isFirstInstance = false;
 
         if (!WaitForPipeClient(pipe)) {
+            if (WaitForSingleObject(g_stopEvent, 0) == WAIT_OBJECT_0) {
+                CloseHandle(pipe);
+                pipe = INVALID_HANDLE_VALUE;
+                break;
+            }
+            HANDLE nextPipe = CreateServerPipe(false);
             CloseHandle(pipe);
+            pipe = nextPipe;
             continue;
+        }
+
+        // Create the next listening pipe instance before closing the current
+        // connected instance so the pipe name never drops to zero instances.
+        HANDLE nextPipe = INVALID_HANDLE_VALUE;
+        if (WaitForSingleObject(g_stopEvent, 0) != WAIT_OBJECT_0) {
+            nextPipe = CreateServerPipe(false);
         }
 
         auto request = std::make_unique<UIAccessRequest>();
@@ -2354,16 +2545,19 @@ static DWORD WINAPI PipeServerThread(LPVOID) {
                 Wh_Log(L"[Always UIAccess] In-place token patch request from PID %u: %s",
                        clientPid,
                        request->exe);
-                PatchClientProcessTokenUIAccess(
-                    clientPid,
-                    request->exe,
-                    *settings,
-                    &response);
+                if (VerifyTrustedHookHostClient(clientPid, &response)) {
+                    PatchClientProcessTokenUIAccess(
+                        clientPid,
+                        request->exe,
+                        *settings,
+                        &response);
+                }
             } else {
                 Wh_Log(L"[Always UIAccess] Relaunch request from PID %u: %s",
                        clientPid,
                        request->exe);
-                if (RequestPathMatchesClient(
+                if (VerifyTrustedHookHostClient(clientPid, &response) &&
+                    RequestPathMatchesClient(
                         clientPid,
                         request->exe,
                         &response)) {
@@ -2392,6 +2586,11 @@ static DWORD WINAPI PipeServerThread(LPVOID) {
                 response.threadHandle);
         }
         DisconnectNamedPipe(pipe);
+        CloseHandle(pipe);
+        pipe = nextPipe;
+    }
+
+    if (pipe != INVALID_HANDLE_VALUE) {
         CloseHandle(pipe);
     }
 
@@ -2749,6 +2948,20 @@ static BOOL WINAPI CreateProcessW_Hook(
     LPCWSTR lpCurrentDirectory,
     LPSTARTUPINFOW lpStartupInfo,
     LPPROCESS_INFORMATION lpProcessInformation) {
+    ActiveCreateProcessGuard activeGuard;
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return g_CreateProcessW_Original(
+            lpApplicationName,
+            lpCommandLine,
+            lpProcessAttributes,
+            lpThreadAttributes,
+            bInheritHandles,
+            dwCreationFlags,
+            lpEnvironment,
+            lpCurrentDirectory,
+            lpStartupInfo,
+            lpProcessInformation);
+    }
     SettingsSnapshot settings = GetSettingsSnapshot();
     std::wstring targetPath;
     bool targetIsUiAccessListed =
@@ -2932,6 +3145,8 @@ static bool KeepModLoadedForHooksOrAutoTopmostIfNeeded(
 }
 
 BOOL Wh_ModInit() {
+    g_unloading.store(false, std::memory_order_release);
+    g_activeCreateProcessCalls.store(0, std::memory_order_release);
     SettingsSnapshot settings = LoadSettings();
 
     HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
@@ -3053,12 +3268,31 @@ void Wh_ModSettingsChanged() {
 }
 
 void Wh_ModBeforeUninit() {
+    g_unloading.store(true, std::memory_order_release);
+
     if (g_stopEvent) {
         SetEvent(g_stopEvent);
     }
 
     if (g_autoTopmostStopEvent) {
         SetEvent(g_autoTopmostStopEvent);
+    }
+
+    const ULONGLONG drainDeadline = GetTickCount64() + 2000;
+    while (g_activeCreateProcessCalls.load(std::memory_order_acquire) > 0 &&
+           GetTickCount64() < drainDeadline) {
+        Sleep(1);
+    }
+
+    const LONG remaining = g_activeCreateProcessCalls.load(std::memory_order_acquire);
+    if (remaining > 0) {
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&Wh_ModBeforeUninit),
+            &pinned);
+        Wh_Log(L"[Always UIAccess] Timed out waiting for %ld CreateProcessW hook call(s); pinning module",
+               remaining);
     }
 }
 

@@ -477,6 +477,9 @@ static bool HashPasswordLegacySha256(const std::vector<BYTE>& salt, const std::w
     if (hashHandle) {
         BCryptDestroyHash(hashHandle);
     }
+    if (!object.empty()) {
+        SecureZeroMemory(object.data(), object.size());
+    }
     BCryptCloseAlgorithmProvider(alg, 0);
     return ok;
 }
@@ -772,12 +775,12 @@ static bool ResetPasswordAttemptState(
         error);
 }
 
-static void WaitForPasswordLockout(ULONGLONG waitUntil)
+static bool WaitForPasswordLockout(ULONGLONG waitUntil)
 {
     const ULONGLONG now = CurrentUtcFileTimeValue();
     if (now >= waitUntil)
     {
-        return;
+        return true;
     }
     const ULONGLONG initialRemainingMs = (std::min<ULONGLONG>)(
         (waitUntil - now + 9999ULL) / 10000ULL,
@@ -788,7 +791,7 @@ static void WaitForPasswordLockout(ULONGLONG waitUntil)
         const ULONGLONG currentTick = GetTickCount64();
         if (currentTick >= deadlineTick)
         {
-            return;
+            return true;
         }
         const ULONGLONG remainingMs = deadlineTick - currentTick;
         const DWORD waitSlice = static_cast<DWORD>((std::min<ULONGLONG>)(remainingMs, 250ULL));
@@ -799,7 +802,7 @@ static void WaitForPasswordLockout(ULONGLONG waitUntil)
             if (msg.message == WM_QUIT)
             {
                 PostQuitMessage(static_cast<int>(msg.wParam));
-                return;
+                return false;
             }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
@@ -1274,7 +1277,13 @@ static bool VerifyPassword(GateConfig& config, bool startMinimized, bool* outSta
         }
         if (lockoutState == PasswordAttemptReservation::Locked)
         {
-            WaitForPasswordLockout(waitUntil);
+            if (!WaitForPasswordLockout(waitUntil))
+            {
+                if (outAborted) {
+                    *outAborted = true;
+                }
+                return false;
+            }
             startMinimized = false;
             continue;
         }
@@ -1313,7 +1322,13 @@ static bool VerifyPassword(GateConfig& config, bool startMinimized, bool* outSta
         if (reservation == PasswordAttemptReservation::Locked)
         {
             SecureClear(password);
-            WaitForPasswordLockout(waitUntil);
+            if (!WaitForPasswordLockout(waitUntil))
+            {
+                if (outAborted) {
+                    *outAborted = true;
+                }
+                return false;
+            }
             startMinimized = false;
             continue;
         }
@@ -1366,7 +1381,13 @@ static bool VerifyPassword(GateConfig& config, bool startMinimized, bool* outSta
         startMinimized = false;
         if (reservation == PasswordAttemptReservation::GrantedAndLockoutArmed)
         {
-            WaitForPasswordLockout(waitUntil);
+            if (!WaitForPasswordLockout(waitUntil))
+            {
+                if (outAborted) {
+                    *outAborted = true;
+                }
+                return false;
+            }
             continue;
         }
     }

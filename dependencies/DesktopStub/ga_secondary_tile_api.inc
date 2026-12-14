@@ -1239,7 +1239,7 @@ static void ShutdownSecondaryTileUi()
     shuttingDown = true;
     if (!apartment || GetCurrentThreadId() != uiThread) return;
     KillTimer(host, GALLERY_HISTORY_TIMER);
-    { std::lock_guard<std::mutex> lock(mailbox->mutex); mailbox->accepting = false; mailbox->complete.clear(); }
+    if (mailbox) { std::lock_guard<std::mutex> lock(mailbox->mutex); mailbox->accepting = false; mailbox->complete.clear(); }
     for (auto& item : pending) {
         try { if (item.second.mutation) item.second.mutation.Cancel(); if (item.second.list) item.second.list.Cancel(); } catch (...) {}
     }

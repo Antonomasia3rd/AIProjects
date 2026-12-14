@@ -90,6 +90,11 @@ void Decoder(){
         "READY tolerates null optional collection fields");
     Check(DecodeReaderDispatch(Envelope("READY",1,"{\"user\":"+User()+",\"merged_presences\":{\"friends\":null}}"),binding,cfg,caps,state,sequence,1850,events,error),
         "READY tolerates null merged_presences.friends");
+    Check(DecodeReaderDispatch(Envelope("READ_STATE_UPDATE",2,"{\"id\":\"323456789012345678\",\"last_message_id\":623456789012345678,\"mention_count\":null,\"unread_count\":null}"),binding,cfg,caps,state,sequence,1860,events,error)&&
+        events.size()==1&&events.front().readState.lastReadMessageId==L"623456789012345678"&&events.front().readState.mentionCount==0&&events.front().readState.unreadCount==0,
+        "read state accepts integer last_message_id and treats null mention_count/unread_count as 0");
+    Check(DecodeReaderDispatch(Envelope("READY",1,"{\"user\":"+User()+",\"users\":[{\"id\":\"bad\"},"+User(other)+"],\"relationships\":[{\"id\":\"bad\",\"type\":\"x\"},{\"id\":\"223456789012345678\",\"type\":1,\"user\":"+User(other)+"}],\"presences\":[{\"user\":{\"id\":\"bad\"}},{\"user\":{\"id\":\"223456789012345678\"},\"status\":\"online\"}],\"read_state\":{\"entries\":[{\"id\":\"bad\"},{\"id\":\"323456789012345678\",\"last_message_id\":0,\"mention_count\":null}]}}"),binding,cfg,caps,state,sequence,1870,events,error)&&events.size()>=5,
+        "READY skips malformed individual collection entries instead of failing the entire dispatch");
 }
 void Probes(){
     ReaderIdentityProbeOptions options;options.profileKey=L"PROFILE-FIXTURE";options.warningProfileKey=options.profileKey;options.connection=L"UserTokenExperimental";options.profileOverride=ProfileFixture();

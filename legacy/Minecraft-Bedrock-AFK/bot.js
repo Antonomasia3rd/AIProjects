@@ -220,10 +220,11 @@ function setManagedTimeout (fn, ms) {
 }
 
 const respawnTimers = new Set()
+const disconnectFallbackTimers = new Set()
 
 function setRespawnTimeout (fn, ms) {
   const generation = lifecycle.respawnGeneration
-  const id = setManagedTimeout(() => {
+  const id = setTimeout(() => {
     respawnTimers.delete(id)
     if (lifecycle.respawnGeneration !== generation) return
     fn()
@@ -235,18 +236,26 @@ function setRespawnTimeout (fn, ms) {
 function clearRespawnTimers () {
   for (const id of respawnTimers) {
     clearTimeout(id)
-    timers.delete(id)
   }
   respawnTimers.clear()
 }
 
-function clearRuntimeTimers () {
+function clearDisconnectFallbackTimers () {
+  for (const id of disconnectFallbackTimers) {
+    clearTimeout(id)
+  }
+  disconnectFallbackTimers.clear()
+}
+
+function clearRuntimeTimers ({ preserveRespawnTimers = false } = {}) {
   for (const id of timers) {
     clearInterval(id)
     clearTimeout(id)
   }
   timers.clear()
-  respawnTimers.clear()
+  if (!preserveRespawnTimers) {
+    clearRespawnTimers()
+  }
   errorFallbackTimer = null
 }
 
@@ -271,7 +280,8 @@ function forceDisconnectWithFallback (reason, blackBoxReason, fallbackWhy, fallb
     return
   }
 
-  setManagedTimeout(() => {
+  const fallbackTimer = setTimeout(() => {
+    disconnectFallbackTimers.delete(fallbackTimer)
     if (shuttingDown || client !== targetClient) return
     console.warn(`⏱️ Disconnect tidak kunjung menutup socket setelah ${fallbackMs}ms (${fallbackWhy}); paksa tutup & reconnect`)
     const disconnectReport = targetBlackBox?.report(disconnectStateSnapshot(targetClient), ['force-disconnect-timeout'])
@@ -285,6 +295,7 @@ function forceDisconnectWithFallback (reason, blackBoxReason, fallbackWhy, fallb
     clearRuntimeTimers()
     scheduleReconnect(fallbackWhy)
   }, fallbackMs)
+  disconnectFallbackTimers.add(fallbackTimer)
 }
 
 function sendClientReadyHandshake (source = 'unknown') {
@@ -1670,9 +1681,10 @@ function sendMovement () {
 
   if (postRespawnSync.active) {
     maybeCompletePostRespawnSync()
-    if (!postRespawnSync.active) return
-
-    const hold = authoritativePos ? { ...authoritativePos } : { ...pos }
+    if (!postRespawnSync.active) {
+      if (!postRespawnRearm.active) return
+    } else {
+      const hold = authoritativePos ? { ...authoritativePos } : { ...pos }
     const inputData = buildInputData({
       walking: false,
       jumping: false,
@@ -1718,6 +1730,7 @@ function sendMovement () {
       console.error('❌ Gagal kirim neutral post-respawn PlayerAuthInput:', err?.stack || err)
     }
     return
+    }
   }
 
   if (postRespawnRearm.active) {
@@ -1977,7 +1990,7 @@ function cleanupEntities () {
 }
 
 function startRuntimeTimers () {
-  clearRuntimeTimers()
+  clearRuntimeTimers({ preserveRespawnTimers: true })
   setManagedInterval(sendMovement, movement.tickMs)
   setManagedInterval(cleanupEntities, 10000)
   setManagedInterval(() => {
@@ -2799,6 +2812,7 @@ async function connectBot () {
     logBlocked: safety.logBlockedPackets
   })
   const thisClient = client
+  const thisWorld = world
 
   disconnectBlackBox = debug.disconnectBlackBox
     ? createDisconnectBlackBox({
@@ -2933,7 +2947,9 @@ async function connectBot () {
       chooseNextAction()
     }
 
-    startRuntimeTimers()
+    if (!lifecycle.dead) {
+      startRuntimeTimers()
+    }
     console.log(wasRespawning
       ? '🌍 Spawn event setelah kematian diterima'
       : `🌍 Bot masuk dunia. Transport final: ${thisClient.options.transport}`)
@@ -2973,7 +2989,7 @@ async function connectBot () {
   thisClient.on('set_entity_motion', packet => {
     if (client !== thisClient) return
     const id = packet.runtime_entity_id ?? packet.runtime_id ?? packet.entity_runtime_id
-    if (runtimeId !== null && id !== undefined && String(id) !== String(runtimeId)) return
+    if (runtimeId === null || id === undefined || String(id) !== String(runtimeId)) return
     const motion = packet.velocity || packet.motion || packet.delta || null
     if (motion && (postRespawnSync.active || postRespawnRearm.active || lifecycle.dead)) {
       console.log('🧲 Server SetEntityMotion untuk bot:', {
@@ -3100,20 +3116,24 @@ async function connectBot () {
   })
 
   thisClient.on('level_chunk', async packet => {
-    if (client !== thisClient || !packet || typeof packet !== 'object') return
+    if (client !== thisClient || !thisWorld || !packet || typeof packet !== 'object') return
     try {
-      const ok = await world.loadLevelChunk(packet)
+      const ok = await thisWorld.loadLevelChunk(packet)
+      if (client !== thisClient) return
       if (debug.logChunks && ok) console.log(`🧱 Chunk ${packet?.x},${packet?.z} loaded`)
     } catch (err) {
+      if (client !== thisClient) return
       console.error('❌ Gagal memproses packet level_chunk:', err?.message || err)
     }
   })
 
   thisClient.on('subchunk', async packet => {
-    if (client !== thisClient) return
+    if (client !== thisClient || !thisWorld) return
     try {
-      await world.loadSubChunk(packet)
+      await thisWorld.loadSubChunk(packet)
+      if (client !== thisClient) return
     } catch (err) {
+      if (client !== thisClient) return
       console.error('❌ Gagal memproses packet subchunk:', err?.message || err)
     }
   })
@@ -3332,6 +3352,7 @@ async function connectBot () {
     if (disconnectBlackBox === thisBlackBox) disconnectBlackBox = null
     client = null
     spawned = false
+    clearDisconnectFallbackTimers()
     clearRuntimeTimers()
     console.log('🔴 Client ditutup')
     scheduleReconnect('koneksi terputus')
@@ -3342,6 +3363,7 @@ function shutdown () {
   if (shuttingDown) return
   shuttingDown = true
   console.log('\n🛑 Menghentikan bot...')
+  clearDisconnectFallbackTimers()
   clearRuntimeTimers()
   if (reconnectTimer) clearTimeout(reconnectTimer)
   reconnectTimer = null

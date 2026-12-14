@@ -5,7 +5,9 @@
 const assert = require('node:assert/strict')
 const { EventEmitter } = require('node:events')
 const World = require('./world')
-const { inspectOutboundPacket } = require('./safety')
+const fs = require('node:fs')
+const path = require('node:path')
+const { inspectOutboundPacket, installNonDestructiveGuard } = require('./safety')
 const { resolveRespawnActionCompat } = require('./protocol-compat')
 const { createCaptureSink, openCaptureSink, sanitizeDiagnosticFields } = require('./relay-capture')
 const { createShutdownCoordinator, installShutdownSignals } = require('./relay-shutdown')
@@ -347,10 +349,70 @@ function testProtocolCompat () {
     'non-2193 versions do not activate the 1.26.51 ordinal-6 shim')
 }
 
+function testSafetyDisabledReinstall () {
+  const queued = []
+  const fakeClient = {
+    queue (name, params) { queued.push({ name, params }); return true },
+    write (name, params) { queued.push({ name, params }); return true }
+  }
+  installNonDestructiveGuard(fakeClient, { enabled: false })
+  check(fakeClient.__nonDestructiveGuardInstalled === undefined, 'disabled safety guard does not define __nonDestructiveGuardInstalled')
+  check(fakeClient.queue('player_action', { action: 'start_break' }) === true && queued.length === 1, 'disabled safety guard leaves outbound methods unguarded')
+
+  installNonDestructiveGuard(fakeClient, { enabled: true, logBlocked: false })
+  check(fakeClient.__nonDestructiveGuardInstalled === true, 'subsequent enabled safety guard installs cleanly after disabled call')
+  check(fakeClient.queue('player_action', { action: 'start_break' }) === false && queued.length === 1, 're-installed enabled safety guard blocks destructive packets')
+  check(fakeClient.__nonDestructiveGuardStats.blocked === 1, 're-installed safety guard records blocked packet stats')
+}
+
+async function testWorldFalsyBlockOverrideDeletion () {
+  class FakeVec3 { constructor (x, y, z) { Object.assign(this, { x, y, z }) } }
+  class FakeColumn {
+    async networkDecodeNoCache () {}
+    getBlock () { return { name: 'minecraft:stone' } }
+  }
+  const world = new World({
+    createRegistry: () => ({ version: { majorVersion: 'test' } }),
+    createChunkColumn: () => FakeColumn,
+    Vec3: FakeVec3
+  })
+  await world.loadLevelChunk({ x: 0, z: 0, sub_chunk_count: 1, payload: {} })
+  world.setBlockOverride(1, 64, 2, 'minecraft:oak_planks')
+  check(world.blockOverrides.has('1,64,2') && world.blockAt(1, 64, 2) === 'oak_planks', 'valid block override is stored and returned')
+  for (const falsyName of [null, undefined, '', 'minecraft:']) {
+    world.setBlockOverride(1, 64, 2, 'minecraft:oak_planks')
+    world.setBlockOverride(1, 64, 2, falsyName)
+    check(!world.blockOverrides.has('1,64,2') && world.blockAt(1, 64, 2) === 'stone',
+      `falsy normalized override (${JSON.stringify(falsyName)}) deletes key and falls back to chunk block`)
+  }
+}
+
+function testBotAuditRegressions () {
+  const botSrc = fs.readFileSync(path.join(__dirname, 'bot.js'), 'utf8').replace(/\r\n/g, '\n')
+  check(botSrc.includes('if (!lifecycle.dead) {\n      startRuntimeTimers()\n    }'),
+    'spawn handler only starts runtime timers when !lifecycle.dead')
+  check(botSrc.includes('clearRuntimeTimers({ preserveRespawnTimers: true })'),
+    'startRuntimeTimers preserves respawnTimers')
+  check(botSrc.includes('const disconnectFallbackTimers = new Set()') &&
+    botSrc.includes('disconnectFallbackTimers.add(fallbackTimer)'),
+    'forceDisconnectWithFallback tracks fallback timer independently of timers')
+  check(botSrc.includes('if (runtimeId === null || id === undefined || String(id) !== String(runtimeId)) return'),
+    'set_entity_motion guard fails closed when runtimeId or id is missing/mismatched')
+  check(botSrc.includes('const thisWorld = world') &&
+    botSrc.includes('await thisWorld.loadLevelChunk(packet)\n      if (client !== thisClient) return') &&
+    botSrc.includes('await thisWorld.loadSubChunk(packet)\n      if (client !== thisClient) return'),
+    'level_chunk and subchunk capture thisWorld and re-check client === thisClient after await')
+  check(botSrc.includes('if (!postRespawnSync.active) {\n      if (!postRespawnRearm.active) return'),
+    'sendMovement falls through to postRespawnRearm on the same tick when sync activates rearm')
+}
+
 async function main () {
   await testTransactionalChunk()
   await testSubChunkIsolationAndOverrides()
   testSafetyFailClosed()
+  testSafetyDisabledReinstall()
+  await testWorldFalsyBlockOverrideDeletion()
+  testBotAuditRegressions()
   testProtocolCompat()
   testCaptureLifecycle()
   testRedaction()

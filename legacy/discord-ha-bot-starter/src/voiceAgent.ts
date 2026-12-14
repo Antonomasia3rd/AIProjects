@@ -296,9 +296,11 @@ export class VoiceHaAgent {
       return false;
     }
 
-    const channel = await guild.channels
-      .fetch(target.startup_voice_channel_id)
-      .catch(() => null);
+    const channel =
+      guild.channels.cache.get(target.startup_voice_channel_id) ??
+      (await guild.channels
+        .fetch(target.startup_voice_channel_id)
+        .catch(() => null));
     if (!this.currentOwner(signal)) return false;
 
     if (!channel?.isVoiceBased()) {

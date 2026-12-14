@@ -246,7 +246,24 @@ HANDLE g_stopEvent = nullptr;
 HANDLE g_worker = nullptr;
 // Auto-reset event the hooks signal when the worker has visibility work to do.
 HANDLE g_wakeEvent = nullptr;
+SRWLOCK g_wakeEventLock = SRWLOCK_INIT;
 volatile LONG g_shuttingDown = 0;
+volatile LONG g_activeHookCalls = 0;
+
+struct ActiveHookGuard {
+    ActiveHookGuard() { InterlockedIncrement(&g_activeHookCalls); }
+    ~ActiveHookGuard() { InterlockedDecrement(&g_activeHookCalls); }
+    ActiveHookGuard(const ActiveHookGuard&) = delete;
+    ActiveHookGuard& operator=(const ActiveHookGuard&) = delete;
+};
+
+void SignalWakeEvent() {
+    AcquireSRWLockShared(&g_wakeEventLock);
+    if (g_wakeEvent && InterlockedCompareExchange(&g_shuttingDown, 0, 0) == 0) {
+        SetEvent(g_wakeEvent);
+    }
+    ReleaseSRWLockShared(&g_wakeEventLock);
+}
 // Thread id of our own worker. Hooks ignore calls from it so the mod never
 // counts or "corrects" its own style/visibility changes.
 volatile DWORD g_workerThreadId = 0;
@@ -698,6 +715,12 @@ void OnWindowCreated(const wchar_t* api, HWND created,
 HWND WINAPI CreateWindowExW_Hook(DWORD exStyle, LPCWSTR className,
     LPCWSTR title, DWORD style, int x, int y, int width, int height,
     HWND owner, HMENU menu, HINSTANCE instance, LPVOID param) {
+    ActiveHookGuard activeGuard;
+    if (InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0) {
+        return g_CreateWindowExW_Original(
+            exStyle, className, title, style, x, y, width, height,
+            owner, menu, instance, param);
+    }
     bool classMatches = className && !IS_INTRESOURCE(className) &&
                         g_windowClass != L"*" &&
                         _wcsicmp(className, g_windowClass.c_str()) == 0;
@@ -706,7 +729,7 @@ HWND WINAPI CreateWindowExW_Hook(DWORD exStyle, LPCWSTR className,
         plan.exStyle, className, title, style, x, y, width, height,
         plan.owner, menu, instance, param);
     DWORD creationError = GetLastError();
-    if (plan.match) {
+    if (plan.match && InterlockedCompareExchange(&g_shuttingDown, 0, 0) == 0) {
         OnWindowCreated(L"W", result, plan, owner, style, exStyle,
                         creationError);
     }
@@ -717,6 +740,12 @@ HWND WINAPI CreateWindowExW_Hook(DWORD exStyle, LPCWSTR className,
 HWND WINAPI CreateWindowExA_Hook(DWORD exStyle, LPCSTR className,
     LPCSTR title, DWORD style, int x, int y, int width, int height,
     HWND owner, HMENU menu, HINSTANCE instance, LPVOID param) {
+    ActiveHookGuard activeGuard;
+    if (InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0) {
+        return g_CreateWindowExA_Original(
+            exStyle, className, title, style, x, y, width, height,
+            owner, menu, instance, param);
+    }
     bool classMatches = false;
     if (className && !IS_INTRESOURCE(className) && g_windowClass != L"*") {
         wchar_t wide[256] = {};
@@ -730,7 +759,7 @@ HWND WINAPI CreateWindowExA_Hook(DWORD exStyle, LPCSTR className,
         plan.exStyle, className, title, style, x, y, width, height,
         plan.owner, menu, instance, param);
     DWORD creationError = GetLastError();
-    if (plan.match) {
+    if (plan.match && InterlockedCompareExchange(&g_shuttingDown, 0, 0) == 0) {
         OnWindowCreated(L"A", result, plan, owner, style, exStyle,
                         creationError);
     }
@@ -756,6 +785,10 @@ void RecordStyleCall(HWND hwnd, int index, bool guarded) {
 }
 
 BOOL WINAPI ShowWindow_Hook(HWND hwnd, int command) {
+    ActiveHookGuard activeGuard;
+    if (InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0) {
+        return RealShowWindow(hwnd, command);
+    }
     DWORD error = GetLastError();
     bool tracked = !g_shuttingDown && IsForeignThread() && IsTrackedClass(hwnd);
     SetLastError(error);
@@ -770,15 +803,17 @@ BOOL WINAPI ShowWindow_Hook(HWND hwnd, int command) {
 // monitor) the worker thread is woken to act on it.
 BOOL WINAPI SetWindowPos_Hook(HWND hwnd, HWND insertAfter, int x, int y,
                               int cx, int cy, UINT flags) {
+    ActiveHookGuard activeGuard;
     BOOL result = g_SetWindowPos_Original(hwnd, insertAfter, x, y, cx, cy,
                                           flags);
-    if (result && g_wakeEvent && !g_shuttingDown && IsForeignThread() &&
+    if (result && InterlockedCompareExchange(&g_shuttingDown, 0, 0) == 0 &&
+        IsForeignThread() &&
         (flags & (SWP_NOMOVE | SWP_NOSIZE)) != (SWP_NOMOVE | SWP_NOSIZE)) {
         DWORD error = GetLastError();
         VisibilityState state;
         if (GetVisibilityState(hwnd, &state) &&
             DecideVisibilityAction(hwnd, state) != VisibilityAction::None) {
-            SetEvent(g_wakeEvent);
+            SignalWakeEvent();
         }
         SetLastError(error);
     }
@@ -786,6 +821,10 @@ BOOL WINAPI SetWindowPos_Hook(HWND hwnd, HWND insertAfter, int x, int y,
 }
 
 LONG_PTR WINAPI SetWindowLongPtrW_Hook(HWND hwnd, int index, LONG_PTR value) {
+    ActiveHookGuard activeGuard;
+    if (InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0) {
+        return g_SetWindowLongPtrW_Original(hwnd, index, value);
+    }
     if ((index == GWL_STYLE || index == GWL_EXSTYLE) && IsForeignThread()) {
         DWORD error = GetLastError();
         if (IsTrackedClass(hwnd)) {
@@ -1474,7 +1513,8 @@ BOOL Wh_ModInit() {
     g_logWindowActivity = Wh_GetIntSetting(L"logWindowActivity") != 0;
     g_deferOffscreenShow = Wh_GetIntSetting(L"deferOffscreenShow") != 0;
     g_hideOffscreenWindows = Wh_GetIntSetting(L"hideOffscreenWindows") != 0;
-    g_shuttingDown = 0;
+    InterlockedExchange(&g_shuttingDown, 0);
+    InterlockedExchange(&g_activeHookCalls, 0);
     g_hostRestoreGraceMs = static_cast<DWORD>(std::max(
         0, std::min(5000, Wh_GetIntSetting(L"hostRestoreGraceMs"))));
     PCWSTR hostClass = Wh_GetStringSetting(L"hostWindowClass");
@@ -1601,8 +1641,30 @@ BOOL Wh_ModInit() {
     return TRUE;
 }
 
-void Wh_ModUninit() {
+void Wh_ModBeforeUninit() {
     // From now on the hooks only pass calls through.
+    InterlockedExchange(&g_shuttingDown, 1);
+    if (g_stopEvent) SetEvent(g_stopEvent);
+
+    const ULONGLONG drainDeadline = GetTickCount64() + 2000;
+    while (InterlockedCompareExchange(&g_activeHookCalls, 0, 0) > 0 &&
+           GetTickCount64() < drainDeadline) {
+        Sleep(1);
+    }
+
+    const LONG remaining = InterlockedCompareExchange(&g_activeHookCalls, 0, 0);
+    if (remaining > 0) {
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&Wh_ModBeforeUninit),
+            &pinned);
+        Wh_Log(L"Timed out waiting for %ld active hook call(s); pinning module",
+               remaining);
+    }
+}
+
+void Wh_ModUninit() {
     InterlockedExchange(&g_shuttingDown, 1);
     if (g_stopEvent) SetEvent(g_stopEvent);
     if (g_worker) {
@@ -1625,10 +1687,13 @@ void Wh_ModUninit() {
         CloseHandle(g_stopEvent);
         g_stopEvent = nullptr;
     }
-    if (g_wakeEvent) {
-        HANDLE wake = g_wakeEvent;
-        g_wakeEvent = nullptr;
-        CloseHandle(wake);
+    HANDLE wakeToClose = nullptr;
+    AcquireSRWLockExclusive(&g_wakeEventLock);
+    wakeToClose = g_wakeEvent;
+    g_wakeEvent = nullptr;
+    ReleaseSRWLockExclusive(&g_wakeEventLock);
+    if (wakeToClose) {
+        CloseHandle(wakeToClose);
     }
     StateLock guard;
     g_created.clear();

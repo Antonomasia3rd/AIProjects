@@ -99,13 +99,17 @@ class ActualTransport final : public Transport {
             throw std::runtime_error("Review the experimental personal-account warning before using Discord Gateway. No personal-token connection was started.");
         if (!IniReadB(L"gateway", L"supported", true)) throw std::runtime_error("Gateway transport is disabled in the profile.");
         if (gateway_ && gateway_->IsConnected()) return;
-        // Each login is a full IDENTIFY and READY: pace them, so a failing
-        // or dropping connection does not log in again on every update.
+        // Only full IDENTIFY logins consume the login pacer; a RESUME reuses
+        // the existing session without a fresh IDENTIFY/READY burst.
+        const bool willResume = gateway_ && gateway_->CanResume();
         if (pacer_) {
             const auto now = std::chrono::steady_clock::now();
-            pacer_->ConnectionClosed(now);
-            std::chrono::steady_clock::duration wait{};
-            if (!pacer_->MayLogIn(now, wait)) throw std::runtime_error(pacer_->PausedText(wait));
+            if (pacer_->CredentialRejected()) throw std::runtime_error(pacer_->PausedText({}));
+            if (!willResume) {
+                pacer_->ConnectionClosed(now);
+                std::chrono::steady_clock::duration wait{};
+                if (!pacer_->MayLogIn(now, wait)) throw std::runtime_error(pacer_->PausedText(wait));
+            }
         }
         // Credentials are never resolved in preview mode or by injected
         // transports. No migration, encryption or configuration write occurs.
@@ -117,11 +121,12 @@ class ActualTransport final : public Transport {
         try {
             gateway_->Connect(activity, status);
         } catch (...) {
-            // A failure before IDENTIFY (network, TLS, HELLO) was no login.
+            // A failure before IDENTIFY (network, TLS, HELLO, or RESUME) was no login.
             if (pacer_ && gateway_->IdentifySent()) pacer_->LoginFailed(std::chrono::steady_clock::now(), gateway_->AuthenticationFailed());
+            if (gateway_->AuthenticationFailed()) gateway_.reset();
             throw;
         }
-        if (pacer_) pacer_->LoggedIn(std::chrono::steady_clock::now());
+        if (pacer_ && gateway_->IdentifySent()) pacer_->LoggedIn(std::chrono::steady_clock::now());
     }
 public:
     explicit ActualTransport(GatewayLoginPacer* pacer = nullptr) : pacer_(pacer) {}
@@ -167,7 +172,12 @@ public:
         };
         const auto gateway = [&] {
             ConnectGateway(client, activity, status);
-            gateway_->SetPresence(activity, status);
+            try {
+                gateway_->SetPresence(activity, status);
+            } catch (...) {
+                if (gateway_) gateway_->Close();
+                throw;
+            }
         };
         const auto mode = NormalizeTransportMode(IniReadS(L"general", L"transport_mode", L"ipc"));
         if (mode == L"gateway") gateway();
@@ -302,7 +312,7 @@ struct Service::Impl {
                 } catch (const std::exception& error) {
                     snapshot.phase = Phase::Error;
                     snapshot.error = Utf8ToWide(error.what());
-                    transport.reset();
+                    if (pacer.CredentialRejected()) transport.reset();
                 } catch (...) {
                     snapshot.phase = Phase::Error;
                     snapshot.error = L"Unexpected presence provider failure.";

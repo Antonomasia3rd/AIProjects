@@ -164,6 +164,8 @@ function installNonDestructiveGuard (client, options = {}) {
   if (!client || client.__nonDestructiveGuardInstalled) return client
 
   const enabled = options.enabled !== false
+  if (!enabled) return client
+
   const logBlocked = options.logBlocked !== false
   const logger = typeof options.logger === 'function' ? options.logger : console.warn
   const stats = { blocked: 0, lastBlocked: null }
@@ -180,8 +182,6 @@ function installNonDestructiveGuard (client, options = {}) {
     enumerable: false,
     writable: false
   })
-
-  if (!enabled) return client
 
   for (const methodName of ['queue', 'write']) {
     if (typeof client[methodName] !== 'function') continue

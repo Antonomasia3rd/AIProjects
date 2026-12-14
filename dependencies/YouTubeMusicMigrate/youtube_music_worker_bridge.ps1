@@ -18,7 +18,28 @@ try {
     $scope = $userIdentity + '|' + [IO.Path]::GetFullPath([string]$script:AipYtmRequest.DataRoot).TrimEnd([IO.Path]::DirectorySeparatorChar).ToUpperInvariant()
     $digest = [BitConverter]::ToString($hasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($scope))).Replace('-', '')
 } finally { $hasher.Dispose() }
-$workerMutex = New-Object Threading.Mutex($false, ($mutexPrefix + $digest))
+$mutexName = $mutexPrefix + $digest
+if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+    $mutexSecurity = New-Object Security.AccessControl.MutexSecurity
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $rule = New-Object Security.AccessControl.MutexAccessRule(
+            $identity.User,
+            [Security.AccessControl.MutexRights]::FullControl,
+            [Security.AccessControl.AccessControlType]::Allow)
+        $mutexSecurity.AddAccessRule($rule)
+    } finally { $identity.Dispose() }
+    $createdNew = $false
+    try {
+        $workerMutex = New-Object Threading.Mutex($false, $mutexName, [ref]$createdNew, $mutexSecurity)
+    } catch [UnauthorizedAccessException] {
+        $workerMutex = [Threading.Mutex]::OpenExisting(
+            $mutexName,
+            [Security.AccessControl.MutexRights]::Synchronize -bor [Security.AccessControl.MutexRights]::Modify)
+    }
+} else {
+    $workerMutex = New-Object Threading.Mutex($false, $mutexName)
+}
 $workerLocked = $false
 try {
     try { $workerLocked = $workerMutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $workerLocked = $true }

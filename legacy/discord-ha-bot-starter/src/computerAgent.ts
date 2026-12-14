@@ -31,6 +31,7 @@ type ActionResult = {
   summary: string;
   details?: Record<string, unknown>;
   deferredAction?: () => void;
+  cleanupAction?: () => Promise<void>;
 };
 
 function windowsBuildNumber(): number | null {
@@ -451,11 +452,13 @@ export class ComputerAgent {
         sha256: prepared.sha256,
         applyNotBeforeMs
       },
-      deferredAction: prepared.apply
+      deferredAction: prepared.apply,
+      cleanupAction: prepared.cleanup
     };
   }
 
   private async execute(command: ComputerCommandRow): Promise<void> {
+    let result: ActionResult;
     try {
       const allowlist = allowedUsers();
       if (allowlist.size === 0 || !allowlist.has(command.requested_by)) {
@@ -466,7 +469,7 @@ export class ComputerAgent {
         );
       }
 
-      const result =
+      result =
         command.action === "self_update"
           ? await this.prepareUpdateAction(command)
           : await executeAction(command, () => {
@@ -476,15 +479,6 @@ export class ComputerAgent {
               });
               this.sleepTimers.add(timer);
             });
-      await this.complete(command, "completed", {
-        ok: true,
-        summary: result.summary,
-        details: result.details ?? null,
-        executedBy: config.NODE_ID,
-        hostname: os.hostname()
-      });
-
-      result.deferredAction?.();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       await this.complete(command, "failed", {
@@ -492,9 +486,34 @@ export class ComputerAgent {
         error: message,
         executedBy: config.NODE_ID,
         hostname: os.hostname()
+      }).catch((completeError) => {
+        log.error(
+          { err: completeError, commandId: command.id },
+          "Failed to record failed computer command status"
+        );
       });
       log.warn({ err: error, commandId: command.id }, "Computer command failed");
+      return;
     }
+
+    try {
+      await this.complete(command, "completed", {
+        ok: true,
+        summary: result.summary,
+        details: result.details ?? null,
+        executedBy: config.NODE_ID,
+        hostname: os.hostname()
+      });
+    } catch (error) {
+      await result.cleanupAction?.();
+      log.error(
+        { err: error, commandId: command.id },
+        "Computer command succeeded locally but completion reporting failed; aborted deferred action"
+      );
+      return;
+    }
+
+    result.deferredAction?.();
   }
 
   private async runLoop(initialHeartbeatAt = 0): Promise<void> {

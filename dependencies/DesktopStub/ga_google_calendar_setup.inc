@@ -7,11 +7,11 @@
 #include "../content_sources/notes_signin_workers.h"
 namespace google_calendar_setup {
 static constexpr UINT WM_READY=WM_APP+187;
-static constexpr int ID_IMPORT=210,ID_CONNECT=211,ID_LIST=212,ID_CALENDARS=213,ID_SAVE=214,ID_DISCONNECT=215,ID_CANCEL_JOB=216;
+static constexpr int ID_IMPORT=210,ID_CONNECT=211,ID_LIST=212,ID_CALENDARS=213,ID_SAVE=214,ID_DISCONNECT=215,ID_CANCEL_JOB=216,ID_PROTECT=217;
 enum class Operation {Connect,List};
 struct Job {
     std::atomic<bool> canceled{false},done{false};unsigned long long sequence=0;
-    Operation operation=Operation::Connect;bool connected=false,listed=false;
+    Operation operation=Operation::Connect;bool connected=false,listed=false,protectToken=false;
     aip::google_calendar::Configuration configuration;
     aip::google_calendar::Credentials credentials;
     std::vector<aip::google_calendar::CalendarChoice> calendars;std::wstring error,failureText;
@@ -19,7 +19,7 @@ struct Job {
 };
 struct State {
     HWND window=nullptr,instructions=nullptr,client=nullptr,import=nullptr,connect=nullptr,list=nullptr,calendars=nullptr,
-        save=nullptr,disconnect=nullptr,cancelJob=nullptr,close=nullptr,status=nullptr;
+        save=nullptr,disconnect=nullptr,cancelJob=nullptr,protect=nullptr,close=nullptr,status=nullptr;
     bool closed=false,busy=false;unsigned long long sequence=0;ULONGLONG started=0;
     std::wstring profile,tileId,fingerprint,choiceAccountKey;
     aip::google_calendar::Configuration configuration;
@@ -36,7 +36,7 @@ static void Status(const std::shared_ptr<State>& state,const std::wstring& text)
 static std::wstring Fingerprint(const aip::content::TileInstance& tile){return tile.calendar.source+L"\n"+
     aip::google_calendar::ConfigurationKey(GoogleCalendarConfigurationForTile(tile));}
 static std::wstring AccountKey(const aip::google_calendar::Configuration& configuration){return configuration.ownerKey+L"\n"+
-    configuration.clientId+L"\n"+configuration.clientSecret+L"\n"+configuration.refreshTokenProtected;}
+    configuration.clientId+L"\n"+configuration.clientSecret+L"\n"+configuration.refreshToken+L"\n"+configuration.refreshTokenProtected;}
 static void EmptyChoices(const std::shared_ptr<State>& state);
 static bool Current(const std::shared_ptr<State>& state,aip::content::TileInstance& tile,std::wstring& error,bool requireSame=true){
     if(!Live(state)||!IEquals(aip::MakeAbsolutePath(g_iniPath),state->profile)){error=Text(L"GoogleCalendarProfileChanged",L"The active profile changed. Reopen Google Calendar setup before continuing.");return false;}
@@ -50,9 +50,9 @@ static bool Current(const std::shared_ptr<State>& state,aip::content::TileInstan
 static void Buttons(const std::shared_ptr<State>& state,bool busy){
     state->busy=busy;if(!Live(state))return;
     EnableWindow(state->import,!busy);EnableWindow(state->connect,!busy&&!state->configuration.clientId.empty());
-    EnableWindow(state->list,!busy&&!state->configuration.refreshTokenProtected.empty());
+    EnableWindow(state->list,!busy&&state->configuration.HasRefreshToken());
     EnableWindow(state->calendars,!busy&&!state->choices.empty());EnableWindow(state->save,!busy&&!state->choices.empty());
-    EnableWindow(state->disconnect,!state->configuration.refreshTokenProtected.empty());EnableWindow(state->cancelJob,busy);
+    EnableWindow(state->disconnect,state->configuration.HasRefreshToken());EnableWindow(state->cancelJob,busy);
 }
 static void Cancel(const std::shared_ptr<State>& state) noexcept {
     if(state->job)state->job->canceled=true;state->sequence=++nextSequence;state->job.reset();
@@ -68,7 +68,7 @@ static bool Reload(const std::shared_ptr<State>& state){
     if(!state->choices.empty()&&state->choiceAccountKey!=AccountKey(configuration))EmptyChoices(state);
     state->configuration=configuration;state->fingerprint=Fingerprint(tile);
     const auto status=state->configuration.clientId.empty()?Text(L"GoogleCalendarClientMissing",L"No Desktop OAuth client imported."):
-        state->configuration.refreshTokenProtected.empty()?Text(L"GoogleCalendarClientReady",L"Desktop OAuth client ready. Choose Connect to Google."):
+        !state->configuration.HasRefreshToken()?Text(L"GoogleCalendarClientReady",L"Desktop OAuth client ready. Choose Connect to Google."):
         Text(L"GoogleCalendarClientConnected",L"Google account connected. Refresh the list, then choose All calendars or one calendar.");
     SetWindowTextW(state->client,UiLiteralText(status).c_str());Buttons(state,state->busy);return true;
 }
@@ -106,7 +106,7 @@ static bool Import(const std::shared_ptr<State>& state,const std::wstring& path)
     aip::google_calendar::detail::Wipe(json);if(!bytes.empty())SecureZeroMemory(bytes.data(),bytes.size());
     if(!parsed){Status(state,error);return false;}
     std::vector<std::pair<const wchar_t*,std::wstring>> imported={{L"GoogleCalendar.ClientId",configuration.clientId},
-        {L"GoogleCalendar.ClientSecret",configuration.clientSecret},{L"GoogleCalendar.RefreshTokenProtected",L""},{L"Calendar.Source",L"Google"}};
+        {L"GoogleCalendar.ClientSecret",configuration.clientSecret},{L"GoogleCalendar.RefreshToken",L""},{L"GoogleCalendar.RefreshTokenProtected",L""},{L"Calendar.Source",L"Google"}};
     if(state->configuration.clientId.empty())imported.push_back({L"GoogleCalendar.AllCalendars",L"1"});
     const bool saved=Save(state,imported,error);
     if(!saved){Status(state,error);return false;}Cancel(state);EmptyChoices(state);Buttons(state,false);
@@ -125,6 +125,7 @@ static void Start(const std::shared_ptr<State>& state,Operation operation){
     aip::content::TileInstance tile;std::wstring error;if(!Current(state,tile,error)){Status(state,error);return;}
     if(!state->session)state->session=std::make_shared<aip::google_calendar::Session>();
     auto job=std::make_shared<Job>();job->configuration=GoogleCalendarConfigurationForTile(tile);job->operation=operation;job->session=state->session;
+    job->protectToken=state->protect&&SendMessageW(state->protect,BM_GETCHECK,0,0)==BST_CHECKED;
     job->failureText=Text(L"GoogleCalendarWorkerFailure",L"Google Calendar setup could not complete. No new account was saved; try again when ready.");
     if(!aip::google_calendar::RuntimeConfigValidate(job->configuration,error,operation==Operation::List)){Status(state,error);return;}
     job->sequence=state->sequence=++nextSequence;state->job=job;state->started=GetTickCount64();Buttons(state,true);
@@ -143,10 +144,11 @@ static void Start(const std::shared_ptr<State>& state,Operation operation){
         } completion{job,window};
         const auto canceled=[job]{return job->canceled.load()||!g_running.load();};
         try{
-            if(job->operation==Operation::Connect){job->connected=aip::google_calendar::Connect(job->configuration,job->credentials,job->error,canceled,{},job->session.get());
-                if(job->connected&&!canceled()){auto connected=job->configuration;connected.refreshTokenProtected=job->credentials.refreshTokenProtected;
-                    job->listed=aip::google_calendar::ListCalendars(connected,job->calendars,job->error,canceled,{},job->session.get());}}
-            else job->listed=aip::google_calendar::ListCalendars(job->configuration,job->calendars,job->error,canceled,{},job->session.get());
+            aip::google_calendar::Hooks hooks;hooks.protectRefreshToken=job->protectToken;
+            if(job->operation==Operation::Connect){job->connected=aip::google_calendar::Connect(job->configuration,job->credentials,job->error,canceled,hooks,job->session.get());
+                if(job->connected&&!canceled()){auto connected=job->configuration;connected.refreshToken=job->credentials.refreshToken;connected.refreshTokenProtected=job->credentials.refreshTokenProtected;
+                    job->listed=aip::google_calendar::ListCalendars(connected,job->calendars,job->error,canceled,hooks,job->session.get());}}
+            else job->listed=aip::google_calendar::ListCalendars(job->configuration,job->calendars,job->error,canceled,hooks,job->session.get());
         }catch(...){job->connected=false;job->listed=false;job->error=std::move(job->failureText);}
     })){
         Cancel(state);Buttons(state,false);Status(state,Text(L"GoogleCalendarWorkerFailed",L"The Google Calendar worker could not start. No account was changed."));
@@ -173,10 +175,11 @@ static void Complete(const std::shared_ptr<State>& state){
     const auto job=state->job;KillTimer(state->window,1);aip::content::TileInstance tile;std::wstring error;
     if(!Current(state,tile,error)){Cancel(state);Buttons(state,false);Status(state,error);return;}
     if(job->operation==Operation::Connect&&job->connected){
-        if(!Save(state,{{L"GoogleCalendar.RefreshTokenProtected",job->credentials.refreshTokenProtected},{L"Calendar.Source",L"Google"}},error)){
+        if(!Save(state,{{L"GoogleCalendar.RefreshToken",job->credentials.refreshToken},{L"GoogleCalendar.RefreshTokenProtected",job->credentials.refreshTokenProtected},{L"Calendar.Source",L"Google"}},error)){
             Cancel(state);Buttons(state,false);Status(state,error);return;}
         NotifyUserOperation(L"google-calendar-connected-"+state->tileId,Text(L"GoogleCalendarConnectedTitle",L"Google Calendar connected"),
-            Text(L"GoogleCalendarConnectedMessage",L"Read-only Calendar access was saved for this tile with Windows protection."));
+            job->protectToken?Text(L"GoogleCalendarConnectedMessage",L"Read-only Calendar access was saved for this tile with Windows protection."):
+                Text(L"GoogleCalendarConnectedPlainMessage",L"Read-only Calendar access was saved for this tile."));
     }
     if(job->listed){
         EmptyChoices(state);state->choices=job->calendars;state->choiceAccountKey=AccountKey(state->configuration);
@@ -203,7 +206,7 @@ static void SaveSelected(const std::shared_ptr<State>& state){
             Text(L"GoogleCalendarSelectedMessage",L"This Calendar tile will display the selected Google calendar's upcoming events."));
 }
 static void Disconnect(const std::shared_ptr<State>& state){
-    Cancel(state);std::wstring error;if(!Save(state,{{L"GoogleCalendar.RefreshTokenProtected",L""}},error)){Buttons(state,false);Status(state,error);return;}
+    Cancel(state);std::wstring error;if(!Save(state,{{L"GoogleCalendar.RefreshToken",L""},{L"GoogleCalendar.RefreshTokenProtected",L""}},error)){Buttons(state,false);Status(state,error);return;}
     EmptyChoices(state);Buttons(state,false);Status(state,Text(L"GoogleCalendarDisconnected",L"Disconnected on this device. The saved grant and memory token were removed. Google account permissions can be reviewed separately in your account."));
     NotifyUserOperation(L"google-calendar-disconnected-"+state->tileId,Text(L"GoogleCalendarDisconnectedTitle",L"Google Calendar disconnected"),
         Text(L"GoogleCalendarDisconnectedMessage",L"This tile's saved Google grant was removed. No Google calendar or event was deleted."));
@@ -214,7 +217,8 @@ static void Layout(const std::shared_ptr<State>& state){
     MoveWindow(state->import,margin,106,190,30,TRUE);MoveWindow(state->connect,214,106,165,30,TRUE);MoveWindow(state->list,391,106,190,30,TRUE);
     MoveWindow(state->calendars,margin,150,width-24,250,TRUE);MoveWindow(state->save,margin,192,190,30,TRUE);
     MoveWindow(state->disconnect,214,192,165,30,TRUE);MoveWindow(state->cancelJob,391,192,190,30,TRUE);
-    MoveWindow(state->status,margin,238,width-24,(std::max)(48,static_cast<int>(area.bottom)-294),TRUE);MoveWindow(state->close,width-112,area.bottom-44,100,30,TRUE);
+    MoveWindow(state->protect,margin,230,width-24,22,TRUE);
+    MoveWindow(state->status,margin,258,width-24,(std::max)(48,static_cast<int>(area.bottom)-314),TRUE);MoveWindow(state->close,width-112,area.bottom-44,100,30,TRUE);
 }
 static LRESULT CALLBACK WindowProc(HWND window,UINT message,WPARAM wParam,LPARAM lParam) noexcept {
     try{
@@ -252,7 +256,7 @@ static bool OpenGoogleCalendarSetup(HWND owner,const std::wstring& tileId) try {
     auto state=std::make_shared<State>();state->tileId=tileId;state->profile=profile;state->configuration=GoogleCalendarConfigurationForTile(*found);state->fingerprint=Fingerprint(*found);
     MONITORINFO monitor{};monitor.cbSize=sizeof(monitor);RECT work{};
     if(GetMonitorInfoW(MonitorFromWindow(owner,MONITOR_DEFAULTTONEAREST),&monitor))work=monitor.rcWork;else SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0);
-    const int width=700,height=410;const auto title=found->name+Text(L"GoogleCalendarWindowSuffix",L" — Google Calendar");
+    const int width=700,height=436;const auto title=found->name+Text(L"GoogleCalendarWindowSuffix",L" — Google Calendar");
     state->window=CreateWindowExW(WS_EX_APPWINDOW|WS_EX_CONTROLPARENT,cls.lpszClassName,UiLiteralText(title,true).c_str(),WS_OVERLAPPEDWINDOW,
         (work.left+work.right-width)/2,(work.top+work.bottom-height)/2,width,height,owner,nullptr,cls.hInstance,nullptr);
     if(!state->window)return false;
@@ -272,9 +276,10 @@ static bool OpenGoogleCalendarSetup(HWND owner,const std::wstring& tileId) try {
     state->save=child(L"BUTTON",Text(L"GoogleCalendarUseButton",L"Use selected calendars"),BS_PUSHBUTTON|WS_TABSTOP,ID_SAVE);
     state->disconnect=child(L"BUTTON",Text(L"GoogleCalendarDisconnectButton",L"Disconnect on this device"),BS_PUSHBUTTON|WS_TABSTOP,ID_DISCONNECT);
     state->cancelJob=child(L"BUTTON",Text(L"GoogleCalendarCancelButton",L"Cancel operation"),BS_PUSHBUTTON|WS_TABSTOP,ID_CANCEL_JOB);
+    state->protect=child(L"BUTTON",Text(L"GoogleCalendarProtectButton",L"Protect saved token with Windows DPAPI (optional)"),BS_AUTOCHECKBOX|WS_TABSTOP,ID_PROTECT);
     state->status=child(L"STATIC",Text(L"GoogleCalendarSetupInitial",L"No browser or account request starts until you choose Connect or Refresh calendar list."),SS_NOPREFIX,0);
     state->close=child(L"BUTTON",Text(L"GoogleCalendarCloseButton",L"Close"),BS_PUSHBUTTON|WS_TABSTOP,IDCANCEL);
-    if(!state->instructions||!state->client||!state->import||!state->connect||!state->list||!state->calendars||!state->save||!state->disconnect||!state->cancelJob||!state->status||!state->close){DestroyWindow(state->window);return false;}
+    if(!state->instructions||!state->client||!state->import||!state->connect||!state->list||!state->calendars||!state->save||!state->disconnect||!state->cancelJob||!state->protect||!state->status||!state->close){DestroyWindow(state->window);return false;}
     if(!Reload(state))return false;Buttons(state,false);Layout(state);ShowWindow(state->window,SW_SHOW);SetForegroundWindow(state->window);SetFocus(state->import);guard.released=true;return true;
 }catch(...){return false;}
 static bool ImportGoogleCalendarClientForTile(HWND owner,const std::wstring& tileId,const std::wstring& path) try {

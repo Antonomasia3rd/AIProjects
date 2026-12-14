@@ -163,7 +163,7 @@ static class YouTubeMusicMigrate
                 value = Convert.ToString(entry.Value, CultureInfo.InvariantCulture);
             }
             value = YouTubeMusicProfile.Normalize(key, value);
-            if (parameter.Type == YouTubeMusicProfile.Kind.Path) value = Path.GetFullPath(Environment.ExpandEnvironmentVariables(value));
+            if (parameter.Type == YouTubeMusicProfile.Kind.Path) value = ManagedProfile.ResolvePath(root, Environment.ExpandEnvironmentVariables(value));
             overrides[key] = value;
         }
         return Launch(ini, root, overrides, overrides.Keys.ToArray(), "legacy");

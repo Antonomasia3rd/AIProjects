@@ -342,6 +342,7 @@ public:
 
 private:
     winrt::com_ptr<IUnknown> site;
+    std::atomic<bool> m_releasedSelfModule{false};
 };
 
 #pragma endregion  // tap_hpp
@@ -367,8 +368,11 @@ HRESULT WindhawkTAP::SetSite(IUnknown *pUnkSite) try
 
     if (site)
     {
-        // Decrease refcount increased by InitializeXamlDiagnosticsEx.
-        FreeLibrary(GetCurrentModuleHandle());
+        if (!m_releasedSelfModule.exchange(true, std::memory_order_acq_rel))
+        {
+            // Decrease refcount increased by InitializeXamlDiagnosticsEx.
+            FreeLibrary(GetCurrentModuleHandle());
+        }
 
         auto newWatcher = winrt::make_self<VisualTreeWatcher>(site);
         std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
@@ -674,11 +678,39 @@ struct FailedImageBrushesForThread {
 
 thread_local FailedImageBrushesForThread g_failedImageBrushesForThread;
 
+std::atomic<bool> g_unloading{false};
+std::atomic<int> g_inFlightHookCalls{0};
+std::atomic<int> g_inFlightNetworkCallbacks{0};
+
+struct ScopedInFlightCall {
+    std::atomic<int>& counter;
+    explicit ScopedInFlightCall(std::atomic<int>& c) noexcept : counter(c) {
+        counter.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~ScopedInFlightCall() {
+        counter.fetch_sub(1, std::memory_order_acq_rel);
+    }
+    ScopedInFlightCall(const ScopedInFlightCall&) = delete;
+    ScopedInFlightCall& operator=(const ScopedInFlightCall&) = delete;
+};
+
+void DrainInFlightCounter(std::atomic<int>& counter, DWORD timeoutMs = 3000) {
+    const ULONGLONG deadline = GetTickCount64() + timeoutMs;
+    while (counter.load(std::memory_order_acquire) > 0 &&
+           GetTickCount64() < deadline) {
+        Sleep(10);
+    }
+}
+
+std::mutex g_initializedThreadsMutex;
+std::unordered_set<DWORD> g_initializedThreadIds;
+
 // Global registry of all threads that have failed image brushes.
 std::mutex g_failedImageBrushesRegistryMutex;
 std::vector<winrt::weak_ref<winrt::Windows::System::DispatcherQueue>>
     g_failedImageBrushesRegistry;
-winrt::event_token g_networkStatusChangedToken;
+std::mutex g_networkStatusMutex;
+winrt::event_token g_networkStatusChangedToken{};
 
 enum class ResourceVariableTheme {
     None,
@@ -1503,6 +1535,11 @@ void RetryFailedImageLoadsOnCurrentThread() {
 
 void OnNetworkStatusChanged(
     winrt::Windows::Foundation::IInspectable const& sender) {
+    ScopedInFlightCall inFlightGuard(g_inFlightNetworkCallbacks);
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+
     Wh_Log(L"Network status changed, dispatching retry to all UI threads");
 
     // Get snapshot of dispatchers under lock.
@@ -1604,19 +1641,22 @@ void SetupImageBrushTracking(Media::ImageBrush const& brush,
     }
 
     // Register global network status changed handler if not already registered.
-    // This is a one-time global registration.
-    [[maybe_unused]] static bool networkHandlerRegistered = []() {
-        try {
-            g_networkStatusChangedToken =
-                winrt::Windows::Networking::Connectivity::NetworkInformation::
-                    NetworkStatusChanged(OnNetworkStatusChanged);
-            Wh_Log(L"Registered global network status change handler");
-        } catch (winrt::hresult_error const& ex) {
-            Wh_Log(L"Error registering network status handler %08X: %s",
-                   ex.code(), ex.message().c_str());
+    {
+        std::lock_guard<std::mutex> lock(g_networkStatusMutex);
+        if (!g_networkStatusChangedToken &&
+            !g_unloading.load(std::memory_order_acquire)) {
+            try {
+                g_networkStatusChangedToken =
+                    winrt::Windows::Networking::Connectivity::
+                        NetworkInformation::NetworkStatusChanged(
+                            OnNetworkStatusChanged);
+                Wh_Log(L"Registered global network status change handler");
+            } catch (winrt::hresult_error const& ex) {
+                Wh_Log(L"Error registering network status handler %08X: %s",
+                       ex.code(), ex.message().c_str());
+            }
         }
-        return true;
-    }();
+    }
 }
 
 void SetOrClearValue(DependencyObject elementDo,
@@ -3702,6 +3742,10 @@ void UninitializeForCurrentThread() {
     UninitializeResourceVariables();
 
     g_initializedForThread = false;
+    {
+        std::lock_guard<std::mutex> lock(g_initializedThreadsMutex);
+        g_initializedThreadIds.erase(GetCurrentThreadId());
+    }
 }
 
 void UninitializeSettingsAndTap() {
@@ -3727,6 +3771,10 @@ void InitializeForCurrentThread() {
     Win10Initialize();
 
     g_initializedForThread = true;
+    {
+        std::lock_guard<std::mutex> lock(g_initializedThreadsMutex);
+        g_initializedThreadIds.insert(GetCurrentThreadId());
+    }
 }
 
 void InitializeSettingsAndTap() {
@@ -3782,6 +3830,7 @@ bool RunFromWindowThread(HWND hWnd,
     HHOOK hook = SetWindowsHookEx(
         WH_CALLWNDPROC,
         [](int nCode, WPARAM wParam, LPARAM lParam) -> LRESULT {
+            ScopedInFlightCall inFlightGuard(g_inFlightHookCalls);
             if (nCode == HC_ACTION) {
                 const CWPSTRUCT* cwp = (const CWPSTRUCT*)lParam;
                 if (cwp->message == runFromWindowThreadRegisteredMsg) {
@@ -3843,6 +3892,10 @@ bool RunFromWindowThreadViaPostMessage(HWND hWnd,
         RegisterWindowMessage(
             L"Windhawk_RunFromWindowThreadViaPostMessage_" WH_MOD_ID);
 
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return false;
+    }
+
     DWORD dwThreadId = GetWindowThreadProcessId(hWnd, nullptr);
     if (dwThreadId == 0) {
         return false;
@@ -3851,7 +3904,9 @@ bool RunFromWindowThreadViaPostMessage(HWND hWnd,
     HHOOK hook = SetWindowsHookEx(
         WH_GETMESSAGE,
         [](int nCode, WPARAM wParam, LPARAM lParam) -> LRESULT {
-            if (nCode == HC_ACTION && wParam == PM_REMOVE) {
+            ScopedInFlightCall inFlightGuard(g_inFlightHookCalls);
+            if (!g_unloading.load(std::memory_order_acquire) &&
+                nCode == HC_ACTION && wParam == PM_REMOVE) {
                 MSG* msg = (MSG*)lParam;
                 if (msg->message ==
                     runFromWindowThreadRegisteredMsgViaPostMessage) {
@@ -3921,6 +3976,10 @@ bool RunFromWindowThreadViaPostMessage(HWND hWnd,
 }
 
 void OnWindowCreated(HWND hWnd, LPCWSTR lpClassName, PCSTR funcName) {
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+
     BOOL bTextualClassName = ((ULONG_PTR)lpClassName & ~(ULONG_PTR)0xffff) != 0;
 
     switch (g_target) {
@@ -3980,10 +4039,11 @@ HWND WINAPI CreateWindowInBand_Hook(DWORD dwExStyle,
                                     HINSTANCE hInstance,
                                     PVOID lpParam,
                                     DWORD dwBand) {
+    ScopedInFlightCall inFlightGuard(g_inFlightHookCalls);
     HWND hWnd = CreateWindowInBand_Original(
         dwExStyle, lpClassName, lpWindowName, dwStyle, X, Y, nWidth, nHeight,
         hWndParent, hMenu, hInstance, lpParam, dwBand);
-    if (!hWnd) {
+    if (!hWnd || g_unloading.load(std::memory_order_acquire)) {
         return hWnd;
     }
 
@@ -4021,10 +4081,11 @@ HWND WINAPI CreateWindowInBandEx_Hook(DWORD dwExStyle,
                                       PVOID lpParam,
                                       DWORD dwBand,
                                       DWORD dwTypeFlags) {
+    ScopedInFlightCall inFlightGuard(g_inFlightHookCalls);
     HWND hWnd = CreateWindowInBandEx_Original(
         dwExStyle, lpClassName, lpWindowName, dwStyle, X, Y, nWidth, nHeight,
         hWndParent, hMenu, hInstance, lpParam, dwBand, dwTypeFlags);
-    if (!hWnd) {
+    if (!hWnd || g_unloading.load(std::memory_order_acquire)) {
         return hWnd;
     }
 
@@ -4149,8 +4210,14 @@ void Wh_ModAfterInit() {
     }
 }
 
+void Wh_ModBeforeUninit() {
+    Wh_Log(L">");
+    g_unloading.store(true, std::memory_order_release);
+}
+
 void Wh_ModUninit() {
     Wh_Log(L">");
+    g_unloading.store(true, std::memory_order_release);
 
     {
         std::unordered_map<HHOOK,
@@ -4165,25 +4232,63 @@ void Wh_ModUninit() {
         }
     }
 
+    DrainInFlightCounter(g_inFlightHookCalls);
+
     UninitializeSettingsAndTap();
 
+    bool uninitFailed = false;
     for (auto hCoreWnd : GetCoreWnds()) {
         Wh_Log(L"Uninitializing for %08X", (DWORD)(ULONG_PTR)hCoreWnd);
-        RunFromWindowThread(
-            hCoreWnd, [](PVOID) { UninitializeForCurrentThread(); }, nullptr);
+        if (!RunFromWindowThread(
+                hCoreWnd, [](PVOID) { UninitializeForCurrentThread(); },
+                nullptr)) {
+            Wh_Log(L"RunFromWindowThread failed while uninitializing %08X",
+                   (DWORD)(ULONG_PTR)hCoreWnd);
+            uninitFailed = true;
+        }
+    }
+
+    bool hasRemainingTrackedThreads = false;
+    {
+        std::lock_guard<std::mutex> lock(g_initializedThreadsMutex);
+        hasRemainingTrackedThreads = !g_initializedThreadIds.empty();
     }
 
     // Unregister global network status change handler.
-    if (g_networkStatusChangedToken) {
+    winrt::event_token networkToken{};
+    {
+        std::lock_guard<std::mutex> lock(g_networkStatusMutex);
+        networkToken = g_networkStatusChangedToken;
+        g_networkStatusChangedToken = {};
+    }
+    if (networkToken) {
         try {
             winrt::Windows::Networking::Connectivity::NetworkInformation::
-                NetworkStatusChanged(g_networkStatusChangedToken);
+                NetworkStatusChanged(networkToken);
             Wh_Log(L"Unregistered global network status change handler");
         } catch (winrt::hresult_error const& ex) {
             Wh_Log(L"Error unregistering network status handler %08X: %s",
                    ex.code(), ex.message().c_str());
         }
-        g_networkStatusChangedToken = {};
+    }
+    DrainInFlightCounter(g_inFlightNetworkCallbacks);
+    DrainInFlightCounter(g_inFlightHookCalls);
+
+    const bool hooksStillInFlight =
+        g_inFlightHookCalls.load(std::memory_order_acquire) > 0;
+    const bool networkStillInFlight =
+        g_inFlightNetworkCallbacks.load(std::memory_order_acquire) > 0;
+    if (uninitFailed || hasRemainingTrackedThreads || hooksStillInFlight ||
+        networkStillInFlight) {
+        HMODULE pinnedModule = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&Wh_ModUninit), &pinnedModule);
+        Wh_Log(
+            L"Pinning module during uninit (runFailed=%d remainingThreads=%d hooksInFlight=%d networkInFlight=%d)",
+            uninitFailed ? 1 : 0, hasRemainingTrackedThreads ? 1 : 0,
+            hooksStillInFlight ? 1 : 0, networkStillInFlight ? 1 : 0);
     }
 
     // Clear the dispatcher registry.

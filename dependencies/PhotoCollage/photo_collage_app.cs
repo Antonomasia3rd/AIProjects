@@ -610,7 +610,16 @@ static class PhotoCollage
             {
                 if (!File.Exists(temporaryPath))
                     throw;
-                File.Move(temporaryPath, outputPath);
+                try
+                {
+                    File.Move(temporaryPath, outputPath);
+                }
+                catch (IOException)
+                {
+                    if (!File.Exists(outputPath) || !File.Exists(temporaryPath))
+                        throw;
+                    File.Replace(temporaryPath, outputPath, null);
+                }
             }
         }
         finally

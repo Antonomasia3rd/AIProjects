@@ -133,16 +133,21 @@ static void StopTileInstanceProviders(bool preserveCurrentStatuses=false)
 }
 static bool ReadTileInstancePlugins(aip::content::Configuration& result)
 {
+    static std::mutex cacheMutex;
     static std::wstring profile;
     static unsigned long long revision = ~0ull;
     static aip::content::Configuration cached;
     static bool valid = false;
+    std::lock_guard<std::mutex> cacheLock(cacheMutex);
     std::vector<aip::IniSectionData> document;
+    std::wstring currentProfile;
+    unsigned long long currentRevision = 0;
     {
         std::lock_guard<std::mutex> lock(g_iniCacheMutex);
-        if (profile != g_iniCacheProfile || revision != g_iniCacheRevision) {
-            document = g_iniCacheDoc; profile = g_iniCacheProfile; revision = g_iniCacheRevision;
-        } else { result = cached; return valid; }
+        if (profile == g_iniCacheProfile && revision == g_iniCacheRevision) {
+            result = cached; return valid;
+        }
+        document = g_iniCacheDoc; currentProfile = g_iniCacheProfile; currentRevision = g_iniCacheRevision;
     }
     const auto read = [&](const wchar_t* section, const wchar_t* key, const wchar_t* fallback) {
         const auto s = aip::content::Lower(section);
@@ -150,7 +155,11 @@ static bool ReadTileInstancePlugins(aip::content::Configuration& result)
         return (s == L"capsblink" || s == L"asusblink") && aip::ReadIniValueFromDoc(document, section, key, value) ? value : std::wstring(fallback);
     };
     std::wstring error;
-    valid = aip::content::ReadConfiguration(read, cached, error, ContentAsusEventsFromDocument(document));
+    aip::content::Configuration parsed;
+    valid = aip::content::ReadConfiguration(read, parsed, error, ContentAsusEventsFromDocument(document));
+    cached = std::move(parsed);
+    profile = std::move(currentProfile);
+    revision = currentRevision;
     result = cached; return valid;
 }
 static void RefreshTileInstanceNow(const std::wstring& id)
@@ -224,7 +233,7 @@ static aip::content::Snapshot ComposeTileInstance(const aip::content::TileInstan
         RemovePrayerCurrentStatus(tile.id);
         NotifyTileSourceTransition(tile,state,aip::notifications::SourceState::Failed);
         state.Stop();
-        state.rss.reset(); state.prayer.reset(); state.notes.reset(); state.discord.reset(); state.kuro.reset();state.datetime.reset();state.googleCalendar.reset();state.gmail.reset();state.battery.reset();
+        state.rss.reset(); state.prayer.reset(); state.notes.reset(); state.discord.reset(); state.discordAccount.reset(); state.kuro.reset();state.datetime.reset();state.googleCalendar.reset();state.gmail.reset();state.battery.reset();
         Entry background; background.background = L"Transparent";
         frame.backgroundId = BackgroundId::Transparent;
         frame.capturedWallpaperFit = static_cast<int>(FitMode::Fill);
@@ -356,7 +365,7 @@ static aip::content::Snapshot ComposeTileInstance(const aip::content::TileInstan
             view=state.datetime->Calendar(tile.calendar,utc,now.wMilliseconds,state.forceRefresh,synchronous,reminders);
         }
         const bool googleUnconfigured=tile.type==TileInstanceType::Calendar&&tile.calendar.source==L"Google"&&
-            (tile.googleCalendar.clientId.empty()||tile.googleCalendar.refreshTokenProtected.empty());
+            (tile.googleCalendar.clientId.empty()||!tile.googleCalendar.HasRefreshToken());
         NotifyTileSourceTransition(tile,state,googleUnconfigured?aip::notifications::SourceState::Unconfigured:view.pending?aip::notifications::SourceState::Pending:
             view.ok?aip::notifications::SourceState::Healthy:aip::notifications::SourceState::Failed);
         if(tile.type==TileInstanceType::Calendar){

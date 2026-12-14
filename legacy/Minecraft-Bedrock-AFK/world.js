@@ -136,8 +136,8 @@ class World {
     y = Math.floor(y)
     z = Math.floor(z)
 
-    const override = this.blockOverrides.get(this.blockKey(x, y, z))
-    if (override) return normalizeBlockName(override)
+    const overrideName = normalizeBlockName(this.blockOverrides.get(this.blockKey(x, y, z)))
+    if (overrideName) return overrideName
 
     const block = this._rawBlockAt(x, y, z)
     return normalizeBlockName(block?.name || null)
@@ -148,9 +148,8 @@ class World {
     y = Math.floor(y)
     z = Math.floor(z)
 
-    const override = this.blockOverrides.get(this.blockKey(x, y, z))
-    if (override) {
-      const name = normalizeBlockName(override)
+    const name = normalizeBlockName(this.blockOverrides.get(this.blockKey(x, y, z)))
+    if (name) {
       const regBlock = this.registry?.blocksByName?.[name]
       const boundingBox = this.isNonSolidName(name)
         ? 'empty'
@@ -225,7 +224,9 @@ class World {
     if (this.blockOverrides.has(key)) {
       this.blockOverrides.delete(key)
     }
-    this.blockOverrides.set(key, normalizeBlockName(name))
+    const normalized = normalizeBlockName(name)
+    if (!normalized) return
+    this.blockOverrides.set(key, normalized)
     while (this.blockOverrides.size > this.maxBlockOverrides) {
       const oldestKey = this.blockOverrides.keys().next().value
       this.blockOverrides.delete(oldestKey)
