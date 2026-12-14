@@ -193,10 +193,12 @@ namespace TouchKeyboard { std::atomic<bool> g_enabled{false}; }
 namespace VolumeOsd {
 enum class Position11 { Auto, BottomCenter, TopLeft, TopCenter };
 enum class Theme11 { Dark, System, Light };
+enum class StartupVolume { Off, Bluetooth, Always };
 std::atomic<bool> g_enabled{false}, g_mediaEnabled{false}, g_windows10Slider{false},
     g_windows8Text{false}, g_windows8Media{false}, g_windows11{false};
 std::atomic<Position11> g_position11{Position11::Auto};
 std::atomic<Theme11> g_theme11{Theme11::Dark};
+std::atomic<StartupVolume> g_startupVolume{StartupVolume::Off};
 void Start() { ++featuresStarted; }
 void Stop() {}
 }
