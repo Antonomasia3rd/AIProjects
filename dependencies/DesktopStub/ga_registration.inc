@@ -372,7 +372,7 @@ static AppxRegistrationResult Appx_Register_COM_InProcessMta(const std::wstring&
         using namespace winrt::Windows::Foundation;
         using namespace winrt::Windows::Foundation::Collections;
 
-        const auto pmFactory = aip::AcquireUncachedActivationFactory<PackageManager, IActivationFactory>();
+        const auto pmFactory = aip::AcquireUncachedActivationFactory<PackageManager, winrt::Windows::Foundation::IActivationFactory>();
         auto pm = pmFactory.ActivateInstance<PackageManager>();
 
         std::wstring uriStr = MakeFileUri(manifestPath);
