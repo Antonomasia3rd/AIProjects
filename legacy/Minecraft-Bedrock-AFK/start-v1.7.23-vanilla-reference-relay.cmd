@@ -11,8 +11,9 @@ echo.
 echo Default local address for Minecraft:
 echo   127.0.0.1 : 19132
 echo.
-echo Default upstream:
-echo   Nifirealm.aternos.me : 24128
+echo Upstream target:
+echo   Set MC_REF_TARGET_HOST and MC_REF_TARGET_PORT (or MC_HOST and MC_PORT)
+echo   before running so the relay does not loop back to 127.0.0.1:19132.
 echo.
 echo First run may request Microsoft/Xbox device-code sign-in in this terminal.
 echo.

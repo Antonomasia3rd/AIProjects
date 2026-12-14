@@ -8,7 +8,12 @@ export function validateArchiveEntry(entry: string): void {
   if (parts.includes("..")) {
     throw new Error(`Update archive contains path traversal: ${entry}`);
   }
-  if (parts.some((part) => part.toLowerCase() === ".env")) {
+  if (
+    parts.some((part) => {
+      const base = part.split(":", 1)[0].replace(/[\s.]+$/, "").toLowerCase();
+      return base === ".env";
+    })
+  ) {
     throw new Error("Update archive must never contain .env; node-local secrets are preserved.");
   }
 }

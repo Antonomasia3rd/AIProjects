@@ -40,7 +40,7 @@ function allowedControlUsers(): Set<string> {
 
 function hasGlobalProfileWriteAccess(interaction: ChatInputCommandInteraction): boolean {
   return Boolean(
-    interaction.memberPermissions?.has(PermissionFlagsBits.Administrator) ||
+    interaction.memberPermissions?.has(PermissionFlagsBits.Administrator) &&
       allowedControlUsers().has(interaction.user.id)
   );
 }
@@ -57,7 +57,7 @@ function ensureGlobalProfileWriteAccess(interaction: ChatInputCommandInteraction
   ensureHomeGuild(interaction);
   if (!hasGlobalProfileWriteAccess(interaction)) {
     throw new Error(
-      "Administrator permission or inclusion in `COMPUTER_CONTROL_USER_IDS` is required for `/bot-profile global set` and `/bot-profile global reset`."
+      "Administrator permission and inclusion in `COMPUTER_CONTROL_USER_IDS` are required for `/bot-profile global set` and `/bot-profile global reset`."
     );
   }
 }
@@ -413,7 +413,7 @@ export const profileCommand: BotCommand = {
       if (!hasGlobalProfileWriteAccess(interaction)) {
         await interaction.reply({
           content:
-            "Administrator permission or inclusion in `COMPUTER_CONTROL_USER_IDS` is required for `/bot-profile global set` and `/bot-profile global reset`.",
+            "Administrator permission and inclusion in `COMPUTER_CONTROL_USER_IDS` are required for `/bot-profile global set` and `/bot-profile global reset`.",
           flags: MessageFlags.Ephemeral
         });
         return;

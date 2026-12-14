@@ -561,7 +561,10 @@ function attachDiagnostics (client, options = {}) {
   wrapOutbound('queue')
   wrapOutbound('write')
 
+  let shutdownDone = false
   const shutdown = reason => {
+    if (shutdownDone) return
+    shutdownDone = true
     for (const timer of timers) {
       clearTimeout(timer)
     }

@@ -76,11 +76,14 @@ static aip::discord::ReaderIdentityProbeResult RunDiscordReaderIdentityProbe(aip
     if(g_testDiscordIdentityProbe)return g_testDiscordIdentityProbe(options);
     aip::discord::ReaderIdentityProbeResult result;result.status=L"Discord account lookup is inert in validation.";return result;
 #else
+    static bool inFlight=false;
+    if(inFlight){aip::discord::ReaderIdentityProbeResult busy;busy.status=L"A Discord account lookup is already in progress.";return busy;}
+    struct InFlightGuard{bool& flag;~InFlightGuard(){flag=false;}}guard{inFlight};inFlight=true;
     std::atomic<bool> done{false},canceled{false};aip::discord::ReaderIdentityProbeResult result;
     options.canceled=[&]{return canceled.load()||g_shutdownState.IsRequested();};
     std::thread worker([&]{try{result=aip::discord::ProbeReaderIdentity(options);}catch(...){result.status=L"The Discord account lookup could not complete.";}done=true;});
-    bool quit=false;while(!done){MsgWaitForMultipleObjectsEx(0,nullptr,50,QS_ALLINPUT,MWMO_INPUTAVAILABLE);MSG message{};while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){if(message.message==WM_QUIT){quit=true;canceled=true;continue;}TranslateMessage(&message);DispatchMessageW(&message);}if(g_shutdownState.IsRequested())canceled=true;}
-    worker.join();if(quit)PostQuitMessage(0);return result;
+    bool quit=false;int quitCode=0;while(!done){MsgWaitForMultipleObjectsEx(0,nullptr,50,QS_ALLINPUT,MWMO_INPUTAVAILABLE);MSG message{};while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){if(message.message==WM_QUIT){quit=true;quitCode=static_cast<int>(message.wParam);canceled=true;continue;}TranslateMessage(&message);DispatchMessageW(&message);}if(g_shutdownState.IsRequested())canceled=true;}
+    worker.join();if(quit)PostQuitMessage(quitCode);return result;
 #endif
 }
 static bool ConfigureDiscordReaderImpl(HWND owner,const std::wstring& id,bool replaceCredential,bool policyReviewed){
@@ -143,11 +146,17 @@ static bool ConfigureDiscordReaderImpl(HWND owner,const std::wstring& id,bool re
 }
 static bool ConfigureDiscordReader(HWND owner,const std::wstring& id,bool replaceCredential){return ConfigureDiscordReaderImpl(owner,id,replaceCredential,false);}
 static bool SendDiscordReaderIntent(HWND owner,const std::wstring& id,const std::wstring& key,const std::shared_ptr<aip::discord::AccountReader>& reader,const aip::discord_tiles::ComposeIntent& intent){
+    static bool inFlight=false;
+    if(inFlight){DiscordReaderNotice(owner,L"A Discord message send is already in progress.");return false;}
+    struct InFlightGuard{bool& flag;~InFlightGuard(){flag=false;}}guard{inFlight};inFlight=true;
     aip::content::TileInstance current;std::wstring error;
     if(!ReadDiscordReaderTile(id,current,error)||DiscordReaderRequestKey(current)!=key||DiscordReaderForTile(current)!=reader){DiscordReaderNotice(owner,L"The tile, account, channel or credential changed. No message was sent.");return false;}
     aip::discord::ReaderSendResult sent;std::atomic<bool> done{false};std::thread worker([&]{try{sent=reader->SendReviewed(intent);}catch(...){sent.status=L"The send could not be confirmed. Do not retry blindly.";}done=true;});
-    bool quit=false;while(!done){MsgWaitForMultipleObjectsEx(0,nullptr,50,QS_ALLINPUT,MWMO_INPUTAVAILABLE);MSG message{};while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){if(message.message==WM_QUIT){quit=true;continue;}TranslateMessage(&message);DispatchMessageW(&message);}}
-    worker.join();if(quit)PostQuitMessage(0);DiscordReaderNotice(owner,sent.status.empty()?(sent.state==aip::discord::ReaderSendState::Sent?L"Message sent.":L"The message could not be confirmed. Do not retry blindly."):sent.status,sent.state!=aip::discord::ReaderSendState::Sent);return sent.state==aip::discord::ReaderSendState::Sent;
+    bool quit=false,stopSignaled=false;int quitCode=0;
+    while(!done){MsgWaitForMultipleObjectsEx(0,nullptr,50,QS_ALLINPUT,MWMO_INPUTAVAILABLE);MSG message{};while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){if(message.message==WM_QUIT){quit=true;quitCode=static_cast<int>(message.wParam);if(!stopSignaled){stopSignaled=true;reader->Stop(0);}continue;}TranslateMessage(&message);DispatchMessageW(&message);}if(!stopSignaled&&g_shutdownState.IsRequested()){stopSignaled=true;reader->Stop(0);}}
+    worker.join();if(quit)PostQuitMessage(quitCode);
+    if(!quit&&!g_shutdownState.IsRequested())DiscordReaderNotice(owner,sent.status.empty()?(sent.state==aip::discord::ReaderSendState::Sent?L"Message sent.":L"The message could not be confirmed. Do not retry blindly."):sent.status,sent.state!=aip::discord::ReaderSendState::Sent);
+    return sent.state==aip::discord::ReaderSendState::Sent;
 }
 static bool ActivateDiscordReader(HWND owner,const std::wstring& id,bool forceCompose){
     using namespace aip::discord_tiles;aip::content::TileInstance tile;std::wstring error;

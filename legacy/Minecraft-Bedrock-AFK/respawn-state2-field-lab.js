@@ -698,8 +698,7 @@ function install () {
     console.error(
       `STATE2-LAB: valid modes: ${Array.from(VALID_MODES).join(', ')}`
     )
-    process.exitCode = 2
-    return
+    process.exit(2)
   }
 
   let bp

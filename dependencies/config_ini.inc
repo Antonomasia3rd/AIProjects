@@ -35,10 +35,35 @@ public:
             if (error_ == ERROR_SUCCESS) error_ = ERROR_INVALID_NAME;
             return;
         }
-        handle_ = CreateMutexW(nullptr, FALSE, name.c_str());
+        SECURITY_ATTRIBUTES sa{};
+        PSECURITY_DESCRIPTOR sd = nullptr;
+        LPSECURITY_ATTRIBUTES psa = nullptr;
+        if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                L"D:(A;;0x00100001;;;AU)(A;;GA;;;SY)(A;;GA;;;BA)",
+                SDDL_REVISION_1,
+                &sd,
+                nullptr))
+        {
+            sa.nLength = sizeof(sa);
+            sa.lpSecurityDescriptor = sd;
+            sa.bInheritHandle = FALSE;
+            psa = &sa;
+        }
+        handle_ = CreateMutexW(psa, FALSE, name.c_str());
+        DWORD createErr = handle_ == nullptr ? GetLastError() : ERROR_SUCCESS;
+        if (sd != nullptr)
+        {
+            LocalFree(sd);
+            sd = nullptr;
+        }
+        if (handle_ == nullptr && psa != nullptr && createErr != ERROR_ACCESS_DENIED)
+        {
+            handle_ = CreateMutexW(nullptr, FALSE, name.c_str());
+            createErr = handle_ == nullptr ? GetLastError() : ERROR_SUCCESS;
+        }
         if (handle_ == nullptr)
         {
-            error_ = GetLastError();
+            error_ = createErr;
             if (error_ == ERROR_ACCESS_DENIED)
             {
                 handle_ = OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE, name.c_str());
@@ -358,19 +383,27 @@ inline bool WriteTextFileUtf8Bom(const std::wstring& path, const std::wstring& t
     const DWORD targetAttrs = GetFileAttributesW(path.c_str());
     if (targetAttrs != INVALID_FILE_ATTRIBUTES && (targetAttrs & FILE_ATTRIBUTE_DIRECTORY) == 0)
     {
-        if (ReplaceFileW(path.c_str(), temp.c_str(), nullptr, REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr))
+        constexpr int kMaxReplaceAttempts = 5;
+        for (int attempt = 0; attempt < kMaxReplaceAttempts; ++attempt)
         {
-            replaced = true;
-        }
-        else
-        {
-            err = GetLastError();
-            if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND)
+            if (ReplaceFileW(path.c_str(), temp.c_str(), nullptr, REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr))
             {
-                DeleteFileW(temp.c_str());
-                SetLastError(err);
-                return false;
+                replaced = true;
+                break;
             }
+            err = GetLastError();
+            if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
+            {
+                break;
+            }
+            if ((err == ERROR_SHARING_VIOLATION || err == ERROR_ACCESS_DENIED) && attempt + 1 < kMaxReplaceAttempts)
+            {
+                Sleep(static_cast<DWORD>(25 * (attempt + 1)));
+                continue;
+            }
+            DeleteFileW(temp.c_str());
+            SetLastError(err);
+            return false;
         }
     }
     if (!replaced &&

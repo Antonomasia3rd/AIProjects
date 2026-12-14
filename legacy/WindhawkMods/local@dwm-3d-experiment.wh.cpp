@@ -505,7 +505,8 @@ struct CBaseObject
         auto result = InterlockedDecrement(reinterpret_cast<DWORD*>(this) + 2);
         if (!result)
         {
-            delete this;
+            using ScalarDeletingDtor = void(__fastcall*)(void*, unsigned int);
+            (*reinterpret_cast<ScalarDeletingDtor**>(this))[0](this, 1);
         }
         return result;
     }
@@ -1373,14 +1374,21 @@ HRESULT CAnimatedTransitionVisual_Opacity_hook(CAnimatedTransitionVisual *pThis,
 HRESULT (*CAnimatedTransitionVisual_Destructor_orig)(CAnimatedTransitionVisual *);
 HRESULT CAnimatedTransitionVisual_Destructor_hook(CAnimatedTransitionVisual *pThis)
 {
+    TransitionAnimationData removedData{};
+    bool hasRemovedData = false;
     {
         std::lock_guard<std::mutex> lock(g_mapsMutex);
         auto it = g_transitionVisualMap.find(pThis);
         if (it != g_transitionVisualMap.end())
         {
-            ReleaseTransitionAnimationDataProxies(it->second);
+            removedData = it->second;
+            hasRemovedData = true;
             g_transitionVisualMap.erase(it);
         }
+    }
+    if (hasRemovedData)
+    {
+        ReleaseTransitionAnimationDataProxies(removedData);
     }
 
     return CAnimatedTransitionVisual_Destructor_orig(pThis);
@@ -1565,32 +1573,40 @@ void Wh_ModBeforeUninit()
     Wh_Log(L"BeforeUninit");
     g_unloading.store(true, std::memory_order_release);
     // Avoid off-thread CVisualProxy_SetEffect mutation against DWM's render thread;
-    // release our proxy references under g_mapsMutex while in-flight hooks hold their own refs.
-    std::lock_guard<std::mutex> lock(g_mapsMutex);
-    for (auto& [window3d, animData] : g_windowMap)
+    // move tracked proxies out under g_mapsMutex and release them after unlocking.
+    decltype(g_windowMap) windowMap;
+    decltype(g_transitionVisualMap) transitionVisualMap;
+    {
+        std::lock_guard<std::mutex> lock(g_mapsMutex);
+        windowMap.swap(g_windowMap);
+        transitionVisualMap.swap(g_transitionVisualMap);
+    }
+    for (auto& [window3d, animData] : windowMap)
     {
         ReleaseAnimationDataProxies(animData);
     }
-    g_windowMap.clear();
-    for (auto& [visual, animData] : g_transitionVisualMap)
+    for (auto& [visual, animData] : transitionVisualMap)
     {
         ReleaseTransitionAnimationDataProxies(animData);
     }
-    g_transitionVisualMap.clear();
 }
 
 void Wh_ModUninit()
 {
     Wh_Log(L"Uninit");
-    std::lock_guard<std::mutex> lock(g_mapsMutex);
-    for (auto& [window3d, animData] : g_windowMap)
+    decltype(g_windowMap) windowMap;
+    decltype(g_transitionVisualMap) transitionVisualMap;
+    {
+        std::lock_guard<std::mutex> lock(g_mapsMutex);
+        windowMap.swap(g_windowMap);
+        transitionVisualMap.swap(g_transitionVisualMap);
+    }
+    for (auto& [window3d, animData] : windowMap)
     {
         ReleaseAnimationDataProxies(animData);
     }
-    g_windowMap.clear();
-    for (auto& [visual, animData] : g_transitionVisualMap)
+    for (auto& [visual, animData] : transitionVisualMap)
     {
         ReleaseTransitionAnimationDataProxies(animData);
     }
-    g_transitionVisualMap.clear();
 }

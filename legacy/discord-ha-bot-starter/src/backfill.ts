@@ -10,6 +10,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { createGzip, createGunzip } from "node:zlib";
 import { once } from "node:events";
+import { finished } from "node:stream/promises";
 import { config } from "./config.js";
 import { getGuildSettings, type GuildSettings } from "./guildSettings.js";
 import {
@@ -365,7 +366,7 @@ async function runHistoryScan(
 
     if (streamState.error) throw streamState.error;
     gzip.end();
-    await once(output, "close");
+    await finished(output);
     if (streamState.error) throw streamState.error;
 
     const stat = await fsp.stat(stagePath);
@@ -581,25 +582,34 @@ async function cacheChannelHistory(args: {
   retentionDays: number;
   cutoffTimestampMs: number | null;
   maxMessages: number;
+  signal?: AbortSignal;
 }): Promise<number> {
   return fetchChannelHistory({
     channel: args.channel,
     clientUserId: args.clientUserId,
     cutoffTimestampMs: args.cutoffTimestampMs,
     maxMessages: args.maxMessages,
+    stopIfCancelled: () => Boolean(args.signal?.aborted),
     onMessage: async (message) => {
+      if (args.signal?.aborted) return;
       await cacheMessage(message, args.retentionDays);
     }
   });
 }
 
-async function startupCatchupGuild(client: Client, guild: Guild): Promise<void> {
+async function startupCatchupGuild(
+  client: Client,
+  guild: Guild,
+  signal?: AbortSignal
+): Promise<void> {
+  if (signal?.aborted) return;
   const settings = await getGuildSettings(guild.id);
-  if (!settings.logging_enabled) return;
+  if (signal?.aborted || !settings.logging_enabled) return;
 
   const discovered = (await collectServerMessageChannels(guild)).filter(
     (channel) => !isConfiguredOutputChannel(settings, channel.id)
   );
+  if (signal?.aborted) return;
   const channels = discovered.filter((channel) =>
     botCanReadMessageHistory(guild, channel)
   );
@@ -609,8 +619,10 @@ async function startupCatchupGuild(client: Client, guild: Guild): Promise<void> 
   let failedChannels = 0;
 
   for (const channel of channels) {
+    if (signal?.aborted) return;
     try {
       const cursor = await getNewestCachedMessageCursor(channel.id);
+      if (signal?.aborted) return;
 
       if (cursor) {
         total += await cacheChannelHistory({
@@ -618,7 +630,8 @@ async function startupCatchupGuild(client: Client, guild: Guild): Promise<void> 
           clientUserId: client.user?.id ?? null,
           retentionDays: settings.message_retention_days,
           cutoffTimestampMs: cursor.createdAt.getTime(),
-          maxMessages: 0
+          maxMessages: 0,
+          signal
         });
       } else if (config.STARTUP_BOOTSTRAP_MESSAGES > 0) {
         total += await cacheChannelHistory({
@@ -626,10 +639,12 @@ async function startupCatchupGuild(client: Client, guild: Guild): Promise<void> 
           clientUserId: client.user?.id ?? null,
           retentionDays: settings.message_retention_days,
           cutoffTimestampMs: null,
-          maxMessages: config.STARTUP_BOOTSTRAP_MESSAGES
+          maxMessages: config.STARTUP_BOOTSTRAP_MESSAGES,
+          signal
         });
       }
     } catch (error) {
+      if (signal?.aborted) return;
       failedChannels += 1;
       log.warn(
         {
@@ -641,6 +656,8 @@ async function startupCatchupGuild(client: Client, guild: Guild): Promise<void> 
       );
     }
   }
+
+  if (signal?.aborted) return;
 
   log.info(
     {
@@ -655,11 +672,16 @@ async function startupCatchupGuild(client: Client, guild: Guild): Promise<void> 
   );
 }
 
-export async function runStartupCatchup(client: Client): Promise<void> {
-  if (!config.STARTUP_CATCHUP_ENABLED) return;
+export async function runStartupCatchup(
+  client: Client,
+  signal?: AbortSignal
+): Promise<void> {
+  if (!config.STARTUP_CATCHUP_ENABLED || signal?.aborted) return;
 
   for (const guild of client.guilds.cache.values()) {
-    await startupCatchupGuild(client, guild).catch((error) => {
+    if (signal?.aborted) return;
+    await startupCatchupGuild(client, guild, signal).catch((error) => {
+      if (signal?.aborted) return;
       log.warn(
         { err: error, guildId: guild.id },
         "Startup message-history catch-up failed for guild"

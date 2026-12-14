@@ -475,7 +475,28 @@ static class PhotoCollage
             canvasWidth > Int32.MaxValue || canvasHeight > Int32.MaxValue || pixels > maxPixels)
             throw new InvalidOperationException("Canvas would be " + canvasWidth + "x" + canvasHeight + " (" + pixels + " pixels), above the limit of " + o.MaxCanvasMegapixels + " megapixels.");
 
-        using (var canvas = new Bitmap((int)canvasWidth, (int)canvasHeight))
+        Bitmap allocatedCanvas;
+        try
+        {
+            allocatedCanvas = new Bitmap((int)canvasWidth, (int)canvasHeight);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new InvalidOperationException(
+                "Could not allocate " + canvasWidth + "x" + canvasHeight +
+                " canvas bitmap. Reduce image count/size or lower MaxCanvasMegapixels (currently " +
+                o.MaxCanvasMegapixels + ").",
+                ex);
+        }
+        catch (OutOfMemoryException ex)
+        {
+            throw new InvalidOperationException(
+                "Could not allocate " + canvasWidth + "x" + canvasHeight +
+                " canvas bitmap. Reduce image count/size or lower MaxCanvasMegapixels (currently " +
+                o.MaxCanvasMegapixels + ").",
+                ex);
+        }
+        using (var canvas = allocatedCanvas)
         using (var g = Graphics.FromImage(canvas))
         {
             g.Clear(Color.White);
@@ -581,10 +602,16 @@ static class PhotoCollage
                 canvas.Save(temporaryPath, ImageFormat.Bmp);
             }
 
-            if (File.Exists(outputPath))
+            try
+            {
                 File.Replace(temporaryPath, outputPath, null);
-            else
+            }
+            catch (FileNotFoundException)
+            {
+                if (!File.Exists(temporaryPath))
+                    throw;
                 File.Move(temporaryPath, outputPath);
+            }
         }
         finally
         {

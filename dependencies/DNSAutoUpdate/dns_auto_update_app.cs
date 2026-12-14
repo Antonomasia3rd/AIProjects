@@ -66,6 +66,7 @@ static class DNSAutoUpdate
     static bool paused;
     static NotifyIcon tray;
     static Control uiDispatcher;
+    static volatile bool uiShuttingDown;
     static System.Windows.Forms.Timer uiTimer;
     static MenuItem statusItem;
     static MenuItem pauseItem;
@@ -252,6 +253,7 @@ static class DNSAutoUpdate
         }
         finally
         {
+            uiShuttingDown = true;
             RequestExit();
             DrainWorker();
             if (uiDispatcher != null)
@@ -564,6 +566,8 @@ static class DNSAutoUpdate
             if (trimmed.Length == 0 || trimmed.Length > 32767 ||
                 trimmed.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
                 throw new ArgumentException(LogFileKey + " must be a non-empty valid path.");
+            if (IsDisallowedExecutableExtension(trimmed))
+                throw new ArgumentException(LogFileKey + " cannot use an executable file extension.");
             return trimmed;
         }
         if (key.Equals(MaxLogMegabytesKey, StringComparison.OrdinalIgnoreCase))
@@ -1751,12 +1755,33 @@ static class DNSAutoUpdate
         throw new ArgumentException("Unknown setting: " + key);
     }
 
+    static bool IsDisallowedExecutableExtension(string path)
+    {
+        string ext = Path.GetExtension(path ?? "");
+        if (String.IsNullOrEmpty(ext))
+            return false;
+        string[] blocked = new[]
+        {
+            ".exe", ".com", ".bat", ".cmd", ".ps1", ".vbs", ".vbe",
+            ".js", ".jse", ".wsf", ".wsh", ".msi", ".msp", ".scr",
+            ".pif", ".cpl", ".hta", ".lnk", ".reg"
+        };
+        for (int i = 0; i < blocked.Length; ++i)
+        {
+            if (ext.Equals(blocked[i], StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
     static void OpenPath(string path, bool createLog)
     {
         try
         {
             if (String.IsNullOrWhiteSpace(path))
                 throw new InvalidOperationException("The path is unavailable.");
+            if (IsDisallowedExecutableExtension(path))
+                throw new InvalidOperationException("Refusing to open a path with an executable file extension.");
             if (createLog && !File.Exists(path))
             {
                 int ignored;
@@ -1764,7 +1789,15 @@ static class DNSAutoUpdate
                 if (settings != null)
                     Log(settings, "Log opened from tray.");
             }
-            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            if (createLog)
+            {
+                string notepad = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "notepad.exe");
+                Process.Start(new ProcessStartInfo(notepad, "\"" + path.Replace("\"", "") + "\"") { UseShellExecute = false });
+            }
+            else
+            {
+                Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            }
         }
         catch (Exception ex)
         {
@@ -2070,7 +2103,16 @@ static class DNSAutoUpdate
             if (o.ExcludeInterfaceAlias.Count > 0 && WildcardAny(alias, o.ExcludeInterfaceAlias))
                 continue;
 
-            foreach (UnicastIPAddressInformation addr in ni.GetIPProperties().UnicastAddresses)
+            IPInterfaceProperties ipProps;
+            try
+            {
+                ipProps = ni.GetIPProperties();
+            }
+            catch (NetworkInformationException)
+            {
+                continue;
+            }
+            foreach (UnicastIPAddressInformation addr in ipProps.UnicastAddresses)
             {
                 if (addr.Address.AddressFamily != AddressFamily.InterNetwork)
                     continue;
@@ -2095,8 +2137,15 @@ static class DNSAutoUpdate
             return Log(o, "AUDIT: approved " + action + " -> " + target);
         if (o.ResidentMode)
         {
+            if (ExitRequested() || uiShuttingDown)
+            {
+                Log(o, "AUDIT: cancelled confirmation during shutdown " + action + " -> " + target);
+                return false;
+            }
             Func<DialogResult> prompt = delegate
             {
+                if (ExitRequested() || uiShuttingDown)
+                    return DialogResult.Cancel;
                 return MessageBox.Show(
                     action + Environment.NewLine + target + Environment.NewLine +
                         Environment.NewLine + "Apply this DNS change?",
@@ -2105,12 +2154,37 @@ static class DNSAutoUpdate
                     MessageBoxIcon.Warning,
                     MessageBoxDefaultButton.Button2);
             };
-            DialogResult choice;
+            DialogResult choice = DialogResult.Cancel;
             Control dispatcher = uiDispatcher;
-            if (dispatcher != null && !dispatcher.IsDisposed && dispatcher.InvokeRequired)
-                choice = (DialogResult)dispatcher.Invoke(prompt);
-            else
+            if (dispatcher != null && !dispatcher.IsDisposed && !dispatcher.Disposing && dispatcher.InvokeRequired)
+            {
+                try
+                {
+                    IAsyncResult pending = dispatcher.BeginInvoke(prompt);
+                    WaitHandle stopHandle = exitEvent;
+                    int signaled = stopHandle != null
+                        ? WaitHandle.WaitAny(new WaitHandle[] { pending.AsyncWaitHandle, stopHandle })
+                        : (pending.AsyncWaitHandle.WaitOne() ? 0 : WaitHandle.WaitTimeout);
+                    if (signaled != 0 || ExitRequested() || uiShuttingDown || dispatcher.IsDisposed || dispatcher.Disposing)
+                    {
+                        Log(o, "AUDIT: cancelled confirmation during shutdown " + action + " -> " + target);
+                        return false;
+                    }
+                    choice = (DialogResult)dispatcher.EndInvoke(pending);
+                }
+                catch (ObjectDisposedException)
+                {
+                    return false;
+                }
+                catch (InvalidOperationException)
+                {
+                    return false;
+                }
+            }
+            else if (!ExitRequested() && !uiShuttingDown)
+            {
                 choice = prompt();
+            }
             return choice == DialogResult.Yes &&
                 Log(o, "AUDIT: user approved " + action + " -> " + target);
         }

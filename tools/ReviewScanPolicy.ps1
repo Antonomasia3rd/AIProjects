@@ -4,7 +4,7 @@ function Test-ReviewScanRpcUnavailable {
     param([long]$ExitCode, [AllowEmptyString()][string]$FailureText,
         [ValidateSet('Scanner','Inspection')][string]$Source='Scanner')
     $known = @('800106ba','800706ba')
-    $codes = @([regex]::Matches($FailureText, '(?i)(?<![a-z0-9_\\/])0x([0-9a-f]{8})(?![0-9a-f])') |
+    $codes = @([regex]::Matches($FailureText, '(?i)(?<![a-z0-9_\\/.-])0x([0-9a-f]{8})(?![a-z0-9_\\/-]|\.[a-z0-9_])') |
         ForEach-Object { $_.Groups[1].Value.ToLowerInvariant() })
     # An unknown failure must not become retryable because an RPC code also
     # appeared in its text. Zero is sometimes included as a status field.
@@ -35,7 +35,7 @@ function Get-ReviewScanDecision {
         return & $block 'Defender explicitly skipped this scan.'
     }
     $scanRpc = Test-ReviewScanRpcUnavailable -ExitCode $ScanExitCode -FailureText $ScanOutput
-    $reportedCodes = @([regex]::Matches($ScanOutput, '(?i)(?<![a-z0-9_\\/])0x([0-9a-f]{8})(?![0-9a-f])') |
+    $reportedCodes = @([regex]::Matches($ScanOutput, '(?i)(?<![a-z0-9_\\/.-])0x([0-9a-f]{8})(?![a-z0-9_\\/-]|\.[a-z0-9_])') |
         ForEach-Object { $_.Groups[1].Value.ToLowerInvariant() })
     $unknownCode = @($reportedCodes | Where-Object { $_ -notin @('00000000','800106ba','800706ba') }).Count -gt 0
     if ($ScanExitCode -eq 0 -and -not $scanRpc -and ($unknownCode -or $ScanOutput -match '(?i)\[Failed\]')) {

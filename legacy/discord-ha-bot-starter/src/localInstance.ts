@@ -79,7 +79,14 @@ async function recoverUnixEndpoint(server: net.Server, endpoint: string): Promis
       unlink: () => fsp.unlink(endpoint)
     });
     if (!removed) return false;
-    await listen(server, endpoint); return true;
+    try {
+      await listen(server, endpoint);
+      return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "EADDRINUSE" || code === "EACCES") return false;
+      throw error;
+    }
   } finally { await lock.close(); await fsp.unlink(lockPath).catch(() => undefined); }
 }
 

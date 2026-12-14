@@ -525,6 +525,7 @@ static class TaskSchedulerMigration
             int skippedLogonPolicy = 0;
             int skippedUninspectable = 0;
             int failed = 0;
+            string newUserSid = null;
 
             foreach (var taskRef in taskRefs)
             {
@@ -597,15 +598,10 @@ static class TaskSchedulerMigration
                     Console.ForegroundColor = ConsoleColor.Cyan;
                     Console.WriteLine("[ACTION] Re-registering: " + fullName);
                     Console.ResetColor();
-                    string existingSddl = null;
-                    try
-                    {
-                        existingSddl = (string)taskRef.Task.GetSecurityDescriptor(0x7);
-                    }
-                    catch
-                    {
-                        existingSddl = null;
-                    }
+                    string existingSddl = (string)taskRef.Task.GetSecurityDescriptor(0x7);
+                    if (newUserSid == null)
+                        newUserSid = ResolveUserSid(o.NewUser);
+                    string migratedSddl = RewriteSddlSid(existingSddl, o.OldSID, newUserSid);
                     object registeredTask = taskRef.Folder.RegisterTask(
                         taskRef.Name,
                         updatedXml,
@@ -613,7 +609,7 @@ static class TaskSchedulerMigration
                         null,
                         null,
                         registrationLogonType,
-                        existingSddl);
+                        migratedSddl);
                     ReleaseComObject(registeredTask);
 
                     Console.ForegroundColor = ConsoleColor.Green;
@@ -797,18 +793,46 @@ static class TaskSchedulerMigration
         Console.WriteLine(Unwrap(ex).Message);
     }
 
-    static bool IsPrincipalUserIdNode(XmlNode node)
+    static string ResolveUserSid(string accountName)
+    {
+        string trimmed = (accountName ?? "").Trim();
+        if (trimmed.Length == 0)
+            throw new InvalidOperationException("Target NewUser cannot be empty when resolving its SID.");
+        try
+        {
+            return new SecurityIdentifier(trimmed).Value;
+        }
+        catch (ArgumentException)
+        {
+            return ((SecurityIdentifier)new NTAccount(trimmed).Translate(typeof(SecurityIdentifier))).Value;
+        }
+    }
+
+    static string RewriteSddlSid(string sddl, string oldSid, string newSid)
+    {
+        if (String.IsNullOrEmpty(sddl) || String.IsNullOrWhiteSpace(oldSid) || String.IsNullOrWhiteSpace(newSid))
+            return sddl;
+        string pattern = @"(?<![A-Za-z0-9\-])" + Regex.Escape(oldSid.Trim()) + @"(?![A-Za-z0-9\-])";
+        return Regex.Replace(sddl, pattern, newSid.Trim(), RegexOptions.IgnoreCase);
+    }
+
+    static bool IsMigratableUserIdNode(XmlNode node)
     {
         if (node == null || node.NodeType != XmlNodeType.Element ||
             !String.Equals(node.LocalName, "UserId", StringComparison.Ordinal))
             return false;
-        XmlNode principal = node.ParentNode;
-        if (principal == null || principal.NodeType != XmlNodeType.Element ||
-            !String.Equals(principal.LocalName, "Principal", StringComparison.Ordinal))
+        XmlNode parent = node.ParentNode;
+        if (parent == null || parent.NodeType != XmlNodeType.Element)
             return false;
-        XmlNode principals = principal.ParentNode;
-        return principals != null && principals.NodeType == XmlNodeType.Element &&
-            String.Equals(principals.LocalName, "Principals", StringComparison.Ordinal);
+        XmlNode grandParent = parent.ParentNode;
+        if (grandParent == null || grandParent.NodeType != XmlNodeType.Element)
+            return false;
+        if (String.Equals(parent.LocalName, "Principal", StringComparison.Ordinal) &&
+            String.Equals(grandParent.LocalName, "Principals", StringComparison.Ordinal))
+            return true;
+        return (String.Equals(parent.LocalName, "LogonTrigger", StringComparison.Ordinal) ||
+                String.Equals(parent.LocalName, "SessionStateChangeTrigger", StringComparison.Ordinal)) &&
+            String.Equals(grandParent.LocalName, "Triggers", StringComparison.Ordinal);
     }
 
     static bool TaskXmlContainsUserId(string xml, string oldSid)
@@ -817,7 +841,7 @@ static class TaskSchedulerMigration
         XmlDocument doc = LoadTaskXml(xml);
         foreach (XmlNode node in doc.GetElementsByTagName("UserId"))
         {
-            if (IsPrincipalUserIdNode(node) &&
+            if (IsMigratableUserIdNode(node) &&
                 String.Equals((node.InnerText ?? "").Trim(), target, StringComparison.OrdinalIgnoreCase))
                 return true;
         }
@@ -831,7 +855,7 @@ static class TaskSchedulerMigration
         bool changed = false;
         foreach (XmlNode node in doc.GetElementsByTagName("UserId"))
         {
-            if (IsPrincipalUserIdNode(node) &&
+            if (IsMigratableUserIdNode(node) &&
                 String.Equals((node.InnerText ?? "").Trim(), target, StringComparison.OrdinalIgnoreCase))
             {
                 node.InnerText = to;
@@ -839,7 +863,7 @@ static class TaskSchedulerMigration
             }
         }
         if (!changed)
-            throw new InvalidOperationException("Matched task XML did not contain a Principal UserId node for " + from);
+            throw new InvalidOperationException("Matched task XML did not contain a migratable UserId node for " + from);
         return doc.OuterXml;
     }
 
@@ -1008,6 +1032,17 @@ static class TaskSchedulerMigration
         return Path.Combine(directory, leaf + suffix);
     }
 
+    static string NormalizeBackupXmlEncodingDeclaration(string xml)
+    {
+        if (String.IsNullOrEmpty(xml))
+            return xml;
+        return Regex.Replace(
+            xml,
+            @"^(\uFEFF?\s*<\?xml\b[^>]*?\bencoding\s*=\s*)([""'])UTF-16\2",
+            "$1$2UTF-8$2",
+            RegexOptions.IgnoreCase);
+    }
+
     static string SaveBackupAtomically(
         string backupDirectory,
         string fullTaskName,
@@ -1023,7 +1058,8 @@ static class TaskSchedulerMigration
                 ".TaskSchedulerMigration-" + Guid.NewGuid().ToString("N") + ".tmp");
             try
             {
-                File.WriteAllText(temporaryPath, xml, new UTF8Encoding(true));
+                string backupXml = NormalizeBackupXmlEncodingDeclaration(xml);
+                File.WriteAllText(temporaryPath, backupXml, new UTF8Encoding(true));
                 try
                 {
                     // The temporary file is in the destination directory, so this is

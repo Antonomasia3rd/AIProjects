@@ -44,7 +44,7 @@ function Parse-ReleaseTag([string]$Value) {
     return $number
 }
 
-if ([string]::IsNullOrWhiteSpace($TagPrefix) -or $TagPrefix -match "[\s~^:?*\[\\]" -or $TagPrefix.Contains("..") -or $TagPrefix.Contains("@{") -or $TagPrefix.EndsWith(".") -or $TagPrefix.EndsWith("/")) {
+if ([string]::IsNullOrWhiteSpace($TagPrefix) -or $TagPrefix.StartsWith("-") -or $TagPrefix -match "[\s~^:?*\[\\]" -or $TagPrefix.Contains("..") -or $TagPrefix.Contains("@{") -or $TagPrefix.EndsWith(".") -or $TagPrefix.EndsWith("/")) {
     throw "TagPrefix is empty or contains characters that are unsafe in a Git tag."
 }
 
@@ -78,11 +78,11 @@ if ($null -eq $versionParts) {
     $exactTags = @()
     $allTags = @()
     try {
-        $exactTags = @(& git tag --points-at HEAD --list "${TagPrefix}*" 2>$null)
+        $exactTags = @(& git tag --points-at HEAD --list -- "${TagPrefix}*" 2>$null)
         if ($LASTEXITCODE -ne 0) {
             $exactTags = @()
         }
-        $allTags = @(& git tag --list "${TagPrefix}*" 2>$null)
+        $allTags = @(& git tag --list -- "${TagPrefix}*" 2>$null)
         if ($LASTEXITCODE -ne 0) {
             $allTags = @()
         }

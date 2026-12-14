@@ -263,11 +263,14 @@ internal static class ManagedPrivilegedPathTrust
                 uint flags = FileFlagOpenReparsePoint;
                 if (isDirectory)
                     flags |= FileFlagBackupSemantics;
+                uint shareMode = isDirectory
+                    ? (FileShareRead | FileShareWrite | FileShareDelete)
+                    : FileShareRead;
 
                 SafeFileHandle handle = CreateFileW(
                     current,
                     access,
-                    FileShareRead,
+                    shareMode,
                     IntPtr.Zero,
                     OpenExisting,
                     flags,
@@ -1019,6 +1022,7 @@ public static class ManagedPrivilegedServiceHost
                 throw new InvalidOperationException(error);
             }
             RegistryNotificationServiceBase.ReadLoggingSetting(configuration);
+            RegistryNotificationServiceBase.ReadEnabledSetting(configuration);
 
             IntPtr manager = OpenSCManagerW(
                 null,
@@ -1294,6 +1298,7 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
     private bool stopEventDisposed;
     private volatile bool running;
     private volatile bool loggingEnabled = true;
+    private volatile bool policyEnabled = true;
     private ManagedPrivilegedPathPin executablePin;
     private ManagedPrivilegedPathPin configurationPin;
     private Action<string> currentUserLog;
@@ -1312,6 +1317,7 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
         }
         currentUserLog = report ?? delegate { };
         loggingEnabled = logging;
+        policyEnabled = true;
         string sid;
         using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
         {
@@ -1409,6 +1415,11 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
             AcquireRuntimeTrust();
             stopEvent.Reset();
             running = true;
+            if (!policyEnabled)
+            {
+                Log("Service started (policy enforcement disabled via Enabled=0)");
+                return;
+            }
             Log("Service started");
 
             if (!StartWatcher(WatchUsersRoot))
@@ -1825,6 +1836,7 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
     {
         try
         {
+            int consecutiveProbeMisses = 0;
             while (running)
             {
                 using (ManualResetEvent changed = new ManualResetEvent(false))
@@ -1856,10 +1868,25 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
                     if (settingsExist && TryAttachUser(sid))
                         return;
 
+                    Stopwatch waitClock = Stopwatch.StartNew();
                     int signaled = WaitHandle.WaitAny(
                         new WaitHandle[] { stopEvent, changed });
                     if (signaled == 0 || !running)
                         return;
+
+                    if (waitClock.ElapsedMilliseconds >= 30000)
+                        consecutiveProbeMisses = 0;
+                    else if (consecutiveProbeMisses < 10)
+                        consecutiveProbeMisses++;
+
+                    if (consecutiveProbeMisses > 0)
+                    {
+                        int cooldownMs = Math.Min(
+                            5000,
+                            250 * (1 << Math.Min(4, consecutiveProbeMisses - 1)));
+                        if (stopEvent.WaitOne(cooldownMs))
+                            return;
+                    }
                 }
             }
         }
@@ -1906,6 +1933,9 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
     {
         try
         {
+            // Enforce policy before arming change notifications so initial
+            // self-writes do not immediately trigger a redundant second scan.
+            ProcessAllKeys(baseKey, sid);
             while (running)
             {
                 using (ManualResetEvent changed = new ManualResetEvent(false))
@@ -1926,12 +1956,6 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
                         break;
                     }
 
-                    // Register before scanning so changes occurring during
-                    // ProcessAllKeys leave the event signalled for the next pass.
-                    ProcessAllKeys(baseKey, sid);
-                    if (!running)
-                        return;
-
                     int signaled = WaitHandle.WaitAny(
                         new WaitHandle[] { stopEvent, changed });
                     if (signaled == 0 || !running)
@@ -1939,6 +1963,7 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
                 }
 
                 Log("Change detected for " + sid);
+                ProcessAllKeys(baseKey, sid);
             }
         }
         finally
@@ -2055,6 +2080,33 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
             throw new InvalidOperationException("Invalid protected service configuration: " + ex.Message, ex);
         }
     }
+
+    internal static bool ReadEnabledSetting(
+        ManagedPrivilegedPathPin configuration)
+    {
+        if (configuration == null)
+            throw new ArgumentNullException("configuration");
+
+        return ParseEnabledSetting(configuration.ReadAllText(64 * 1024));
+    }
+
+    internal static bool ParseEnabledSetting(string contents)
+    {
+        try
+        {
+            var settings = AIProjects.Dependencies.ManagedIniFile.ParseSectionText(contents, "Settings");
+            string value;
+            if (!settings.TryGetValue("Enabled", out value)) return true;
+            bool parsed;
+            if (!TryParseBool(value, out parsed))
+                throw new InvalidOperationException("Invalid [Settings] Enabled value in the protected service configuration: " + value);
+            return parsed;
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new InvalidOperationException("Invalid protected service configuration: " + ex.Message, ex);
+        }
+    }
     private static bool TryParseBool(string value, out bool parsed)
     {
         if (value == "1" ||
@@ -2109,6 +2161,7 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
                 throw new InvalidOperationException(error);
             }
             bool newLoggingEnabled = ReadLoggingSetting(newConfiguration);
+            bool newPolicyEnabled = ReadEnabledSetting(newConfiguration);
 
             lock (trustLock)
             {
@@ -2120,6 +2173,7 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
                 executablePin = newExecutable;
                 configurationPin = newConfiguration;
                 loggingEnabled = newLoggingEnabled;
+                policyEnabled = newPolicyEnabled;
                 newExecutable = null;
                 newConfiguration = null;
             }

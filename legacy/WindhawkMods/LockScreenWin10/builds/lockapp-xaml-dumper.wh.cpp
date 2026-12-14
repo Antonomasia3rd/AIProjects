@@ -2202,8 +2202,9 @@ void Wh_ModUninit() {
     }
 }
 
-void Wh_ModSettingsChanged() {
+BOOL Wh_ModSettingsChanged(BOOL* bReload) {
     // Settings remain immutable while the UI and scheduler threads use them.
-    // Reload the mod after changing settings to start a new consistent file.
-
+    // Request a mod reload on settings change to start a new consistent file.
+    if (bReload) *bReload = TRUE;
+    return TRUE;
 }

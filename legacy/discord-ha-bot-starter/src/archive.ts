@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import { createWriteStream } from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { db } from "./db.js";
+import { connectLongRunningClient } from "./db.js";
 import { archiveJsonLines, cursorRows, publishArchive } from "./runtime/archiveCore.js";
 
 function parseMonth(month: string): { start: Date; end: Date } {
@@ -15,7 +15,7 @@ function parseMonth(month: string): { start: Date; end: Date } {
 }
 export async function createGuildMonthArchive(guildId: string, month: string): Promise<string> {
   const { start, end } = parseMonth(month);
-  const client = await db.connect();
+  const client = await connectLongRunningClient();
   let transaction = false;
   try {
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"); transaction = true;
@@ -48,10 +48,9 @@ export async function createGuildMonthArchive(guildId: string, month: string): P
     });
     return target;
   } finally {
-    let discard: Error | undefined;
-    if (transaction) try { await client.query("ROLLBACK"); }
-    catch (error) { discard = error instanceof Error ? error : new Error("Archive transaction rollback failed."); }
-    // A connection with an uncertain transaction state must not be reused.
-    client.release(discard);
+    if (transaction) {
+      await client.query("ROLLBACK").catch(() => undefined);
+    }
+    await client.end().catch(() => undefined);
   }
 }

@@ -44,6 +44,20 @@ if (!Number.isSafeInteger(MAX_CAPTURE_BYTES) || MAX_CAPTURE_BYTES < 65536 || MAX
   throw new Error('MC_REF_MAX_CAPTURE_BYTES must be an integer from 65536 through 1073741824')
 }
 
+const normalizedListenHost = LISTEN_HOST.trim().toLowerCase()
+const normalizedTargetHost = TARGET_HOST.trim().toLowerCase()
+const isSameLocalEndpoint =
+  normalizedListenHost === normalizedTargetHost ||
+  ((normalizedListenHost === '0.0.0.0' || normalizedListenHost === '::') &&
+    (normalizedTargetHost === '127.0.0.1' || normalizedTargetHost === 'localhost' || normalizedTargetHost === '::1'))
+if (isSameLocalEndpoint && LISTEN_PORT === TARGET_PORT) {
+  console.error(
+    `REF-RELAY: refusing to start with UDP loopback configuration (${LISTEN_HOST}:${LISTEN_PORT} -> ${TARGET_HOST}:${TARGET_PORT}). ` +
+    'Set MC_REF_TARGET_HOST and MC_REF_TARGET_PORT (or MC_HOST and MC_PORT) to your upstream Bedrock server.'
+  )
+  process.exit(2)
+}
+
 fs.mkdirSync(PROFILES_DIR, { recursive: true })
 
 function iso () {

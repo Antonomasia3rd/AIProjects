@@ -11,7 +11,7 @@ Source-only C++ mods for [Windhawk](https://windhawk.net/). Import any `.wh.cpp`
 
 ### Sign-in, Lock Screen & Shell
 - **[LogonUI Tweaks](local@logonui-tweaks.wh.cpp)** (`0.8.34`) — Brings Windows 8.1 sign-in/lock-screen features to Windows 10/11, plus battery/volume controls, custom status screens, split buttons, and scaling.
-- **[Soft Lockscreen Hotkey](local@soft-lockscreen-hotkey.wh.cpp)** (`0.4.2`) — Triggers Windows' genuine Modern Standby soft lockscreen on demand with a hotkey directly from `winlogon.exe` (single-process, symbol-free offline resolution on Windows 8.0–11, no display-off, no registry/power edits).
+- **[Winlogon Tweaks](local@winlogon-tweaks.wh.cpp)** (`0.2.8`) — Centralized Winlogon-level hotkeys & key remapping: Screen Off Without Sleep (umpo ALPC or native ScreenOff, with PowerToys Awake override & lid-close support), Genuine Soft Lockscreen, Native Slide to Shutdown, and Winlogon-level Keyboard Manager media/custom remaps—symbol-free offline PE resolution on Win 10–11, Windhawk 1.7+ compatible.
 - **[Windows 10 Tablet Mode restoration](local@windows-10-tablet-mode-restoration.wh.cpp)** (`0.5.22`) — Restores Windows 10 Tablet Mode shell, taskbar, Start, and switching behavior on Windows 11.
 - **[Windows NT Alt+Tab restoration](local@windows-nt-alt-tab-restoration.wh.cpp)** (`0.1.0`) — Restores the classic Windows NT–Windows 11 23H2 Alt+Tab switcher removed from the kernel in Windows 11 24H2.
 - **[Windows 11 Lock Screen Styler — Win10 layout](local@windows-11-lockapp-styler.wh.cpp)** (`1.0.3`) — Windows 10 lock-screen layout variant (see also [LockScreenWin10](LockScreenWin10/README.md)).

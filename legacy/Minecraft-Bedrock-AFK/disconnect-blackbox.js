@@ -57,7 +57,11 @@ function classifyReport (report, now) {
   const recentViolation = report.lastViolation && now - report.lastViolation.at <= 15000
   if (recentViolation) return 'server-protocol-violation'
 
-  if (report.lastServerActivityAgeMs !== null && report.lastServerActivityAgeMs >= report.pingTimeoutMs) {
+  if (
+    report.pingTimeoutMs > 0 &&
+    report.lastServerActivityAgeMs !== null &&
+    report.lastServerActivityAgeMs >= report.pingTimeoutMs
+  ) {
     return 'server-silence-or-timeout-suspected'
   }
 
@@ -72,7 +76,8 @@ class DisconnectBlackBox {
     this.host = options.host || null
     this.port = options.port || null
     this.requestedTransport = options.requestedTransport || 'auto'
-    this.pingTimeoutMs = Number(options.pingTimeoutMs || 0)
+    const parsedPingTimeout = Number(options.pingTimeoutMs)
+    this.pingTimeoutMs = Number.isFinite(parsedPingTimeout) && parsedPingTimeout > 0 ? parsedPingTimeout : 0
     this.logFile = options.logFile || null
     const parsedMaxLogBytes = Number(options.maxLogBytes)
     this.maxLogBytes = Number.isFinite(parsedMaxLogBytes) && parsedMaxLogBytes > 0 ? parsedMaxLogBytes : 1024 * 1024

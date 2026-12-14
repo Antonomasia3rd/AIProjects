@@ -277,7 +277,7 @@ namespace AIProjects.Dependencies
                             stream.Write(originalBytes, 0, originalBytes.Length);
                             stream.Flush();
                         }
-                        if (currentlyExists) File.Replace(temporaryPath, spec.FilePath, null);
+                        if (currentlyExists) ReplaceFileWithRetry(temporaryPath, spec);
                         else File.Move(temporaryPath, spec.FilePath);
                     }
                     finally
@@ -540,7 +540,7 @@ namespace AIProjects.Dependencies
                 File.WriteAllLines(temporaryPath, lines, new UTF8Encoding(true, true));
                 GuardFileSize(spec, temporaryPath);
                 if (File.Exists(spec.FilePath))
-                    File.Replace(temporaryPath, spec.FilePath, null);
+                    ReplaceFileWithRetry(temporaryPath, spec);
                 else
                     File.Move(temporaryPath, spec.FilePath);
             }
@@ -736,13 +736,36 @@ namespace AIProjects.Dependencies
                     stream.Write(bytes, 0, bytes.Length);
                     stream.Flush();
                 }
-                if (existed) File.Replace(temporaryPath, spec.FilePath, null);
+                if (existed) ReplaceFileWithRetry(temporaryPath, spec);
                 else File.Move(temporaryPath, spec.FilePath);
             }
             finally
             {
                 try { if (File.Exists(temporaryPath)) File.Delete(temporaryPath); }
                 catch { }
+            }
+        }
+
+        static void ReplaceFileWithRetry(string temporaryPath, ManagedIniFileSpec spec)
+        {
+            const int maxAttempts = 5;
+            for (int attempt = 0; ; ++attempt)
+            {
+                try
+                {
+                    File.Replace(temporaryPath, spec.FilePath, null);
+                    return;
+                }
+                catch (IOException)
+                {
+                    if (attempt + 1 >= maxAttempts) throw;
+                    Thread.Sleep(25 * (attempt + 1));
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    if (attempt + 1 >= maxAttempts) throw;
+                    Thread.Sleep(25 * (attempt + 1));
+                }
             }
         }
 

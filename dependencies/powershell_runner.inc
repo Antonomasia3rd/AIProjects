@@ -381,13 +381,20 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
         if (waitResult == WAIT_OBJECT_0)
         {
             // Drain all remaining buffered output after the child exits
-            // instead of truncating at one 64 KiB pass.
+            // instead of truncating at one 64 KiB pass, while still enforcing
+            // the timeout deadline in case an inherited-pipe grandchild keeps
+            // writing.
             for (;;)
             {
                 size_t before = outBytes.size();
                 drainPipe();
                 if (outputLimitExceeded || outBytes.size() == before)
                     break;
+                if (options.timeoutMs > 0 && (GetTickCount64() - psStart) >= options.timeoutMs)
+                {
+                    timedOut = true;
+                    break;
+                }
             }
             break;
         }

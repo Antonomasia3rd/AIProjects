@@ -15,8 +15,8 @@ if (-not (Test-Path -LiteralPath $cachePath)) {
 
 $cache = Get-Content -LiteralPath $cachePath -Raw -Encoding UTF8 | ConvertFrom-Json
 
-$managedCount = @($cache.ManagedPlaylists).Count
-$placementCount = @($cache.PlacementHistory).Count
+$managedCount = if ($null -ne $cache.ManagedPlaylists) { @($cache.ManagedPlaylists).Count } else { 0 }
+$placementCount = if ($null -ne $cache.PlacementHistory) { @($cache.PlacementHistory).Count } else { 0 }
 
 Write-Host ""
 Write-Host "=== YouTube Music tidy directory cleanup ===" -ForegroundColor Cyan
@@ -39,10 +39,18 @@ remove exact historical placement evidence.
 "@
 }
 
-$stamp = Get-Date -Format "yyyy-MM-dd_HHmmss"
+$baseStamp = Get-Date -Format "yyyy-MM-dd_HHmmss_fff"
 $archiveRoot = Join-Path $Root "archive"
+$stamp = $baseStamp
 $legacyDir = Join-Path $archiveRoot ("legacy_migration_" + $stamp)
 $reportsDir = Join-Path $archiveRoot ("generated_reports_" + $stamp)
+$suffix = 1
+while ((Test-Path -LiteralPath $legacyDir) -or (Test-Path -LiteralPath $reportsDir)) {
+    $stamp = "{0}_{1}" -f $baseStamp, $suffix
+    $legacyDir = Join-Path $archiveRoot ("legacy_migration_" + $stamp)
+    $reportsDir = Join-Path $archiveRoot ("generated_reports_" + $stamp)
+    $suffix++
+}
 
 $legacyFiles = @(
     "youtube_music_migration_state.json"

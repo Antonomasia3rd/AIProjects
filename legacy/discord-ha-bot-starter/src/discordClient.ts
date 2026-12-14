@@ -32,7 +32,8 @@ import {
   claimAuditEntry,
   isTimeoutAuditEntry,
   logGenericAuditEntry,
-  shouldLogGenericLiveAudit
+  shouldLogGenericLiveAudit,
+  unclaimAuditEntry
 } from "./auditTrail.js";
 import os from "node:os";
 
@@ -588,12 +589,15 @@ export function createDiscordClient(): Client {
     log.warn({ err: error, node: config.NODE_ID }, "Discord client error");
   });
 
+  const lifecycleAbort = new AbortController();
+
   client.once(Events.ClientReady, async (readyClient) => {
     log.info(
       { user: readyClient.user.tag, node: config.NODE_ID },
       "Discord gateway ready"
     );
 
+    if (lifecycleAbort.signal.aborted) return;
     await logLeaderStartup(readyClient).catch((error) => {
       log.warn({ err: error }, "Startup Discord log failed");
     });
@@ -603,11 +607,13 @@ export function createDiscordClient(): Client {
     // events that begin and end while every node is offline are fundamentally
     // unavailable from Discord and are called out in the reconciliation card.
     void (async () => {
-      await runStartupCatchup(readyClient).catch((error) => {
+      if (lifecycleAbort.signal.aborted) return;
+      await runStartupCatchup(readyClient, lifecycleAbort.signal).catch((error) => {
         log.warn({ err: error }, "Startup message-history catch-up failed");
       });
 
-      await runStartupReconciliation(readyClient).catch((error) => {
+      if (lifecycleAbort.signal.aborted) return;
+      await runStartupReconciliation(readyClient, lifecycleAbort.signal).catch((error) => {
         log.warn({ err: error }, "Startup audit/state reconciliation failed");
       });
     })();
@@ -887,9 +893,9 @@ export function createDiscordClient(): Client {
       }
 
       let deletedBy = null;
-      if (cached) {
+      if (cached && message.guild) {
         deletedBy = await findRecentAuditActor(
-          message.guild!,
+          message.guild,
           AuditLogEvent.MessageDelete,
           cached.author_id,
           10_000
@@ -1233,6 +1239,7 @@ export function createDiscordClient(): Client {
   });
 
   client.on(Events.GuildMemberUpdate, async (oldMember, newMember) => {
+    if (oldMember.partial) return;
     try {
       const settings = await getGuildSettings(newMember.guild.id);
       if (!settings.logging_enabled) return;
@@ -1406,11 +1413,15 @@ Audit entry: \`${audit.entryId}\``
   // was not previously present in discord.js' cache (for example, an account
   // that has never sent a message).
   client.on(Events.GuildAuditLogEntryCreate, async (entry, guild) => {
+    let claimed = false;
     try {
+      const settings = await getGuildSettings(guild.id);
+      if (!settings.logging_enabled) return;
+
       // Claim every audit entry even if another richer Gateway logger handles
       // its live presentation. This gives startup reconciliation a durable
       // cursor and prevents replay duplicates after failover/restart.
-      const claimed = await claimAuditEntry(guild.id, entry, "live");
+      claimed = await claimAuditEntry(guild.id, entry, "live");
       if (!claimed) return;
 
       if (!isTimeoutAuditEntry(entry)) {
@@ -1424,9 +1435,6 @@ Audit entry: \`${audit.entryId}\``
         (change) => change.key === "communication_disabled_until"
       );
       if (!timeoutChange) return;
-
-      const settings = await getGuildSettings(guild.id);
-      if (!settings.logging_enabled) return;
 
       const targetId = entry.targetId;
       if (!targetId) return;
@@ -1564,6 +1572,9 @@ Audit entry: \`${audit.entryId}\``
         }
       });
     } catch (error) {
+      if (claimed) {
+        await unclaimAuditEntry(guild.id, entry.id).catch(() => undefined);
+      }
       log.error({ err: error }, "Audit-log timeout logger failed");
     }
   });
@@ -1683,9 +1694,6 @@ Audit entry: \`${audit.entryId}\``
       const guild = newPresence.guild ?? oldPresence.guild;
       if (!guild) return;
 
-      const settings = await getGuildSettings(guild.id);
-      if (!settings.logging_enabled) return;
-
       const userId = newPresence.userId;
       if (client.user?.id === userId) return;
 
@@ -1705,6 +1713,9 @@ Audit entry: \`${audit.entryId}\``
       const started = [...after.entries()].filter(([key]) => !before.has(key));
       const stopped = [...before.entries()].filter(([key]) => !after.has(key));
       if (!started.length && !stopped.length) return;
+
+      const settings = await getGuildSettings(guild.id);
+      if (!settings.logging_enabled) return;
 
       const member =
         newPresence.member ??
@@ -2055,6 +2066,7 @@ Audit entry: \`${audit.entryId}\``
   pruneTimer.unref();
   const originalDestroy = client.destroy.bind(client);
   client.destroy = async () => {
+    lifecycleAbort.abort();
     clearInterval(pruneTimer);
     return originalDestroy();
   };

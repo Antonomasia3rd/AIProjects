@@ -862,6 +862,11 @@ static AppConfig LoadConfig()
 
     const std::wstring general = L"General";
     config.desktop = ReadIniString(document, general, L"Desktop", config.desktop);
+    if (!aip::EqualsI(config.desktop, L"WinSta0\\Winlogon"))
+    {
+        LogServiceWarning(L"Rejected unsupported General Desktop setting: " + config.desktop);
+        return config;
+    }
     config.launchSpacingMs = ReadIniDword(document, general, L"LaunchSpacingMs", config.launchSpacingMs);
     config.maxProgramsPerSession = ReadIniDword(document, general, L"MaxProgramsPerSession", 0);
     config.stopOnServiceStop = ReadIniBool(document, general, L"StopOnServiceStop", true);
@@ -895,6 +900,13 @@ static AppConfig LoadConfig()
         program.commandLine = ReadIniString(document, section, L"CommandLine", L"");
         program.workingDirectory = ReadIniString(document, section, L"WorkingDirectory", DirectoryOf(program.path));
         program.desktop = ReadIniString(document, section, L"Desktop", config.desktop);
+        if (!aip::EqualsI(program.desktop, L"WinSta0\\Winlogon"))
+        {
+            LogServiceWarning(
+                L"Rejected unsupported Desktop setting for program " + program.name + L": " + program.desktop);
+            invalidProgramSection = true;
+            continue;
+        }
         program.includeUsers = SplitList(ReadIniString(document, section, L"IncludeUsers", L""));
         program.excludeUsers = SplitList(ReadIniString(document, section, L"ExcludeUsers", L""));
         program.preventDuplicate = ReadIniBool(document, section, L"PreventDuplicate", true);
@@ -1069,9 +1081,14 @@ static bool LaunchProgramOnDesktop(const AppConfig& config, const ProgramConfig&
         return false;
     }
 
+    std::wstring desktop = verifiedProgram.desktop.empty() ? config.desktop : verifiedProgram.desktop;
+    if (!aip::EqualsI(desktop, L"WinSta0\\Winlogon")) {
+        LogServiceWarning(L"Refused to launch program on unsupported desktop: " + desktop);
+        return false;
+    }
+
     STARTUPINFOW si = {};
     si.cb = sizeof(si);
-    std::wstring desktop = verifiedProgram.desktop.empty() ? config.desktop : verifiedProgram.desktop;
     si.lpDesktop = const_cast<LPWSTR>(desktop.c_str());
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = static_cast<WORD>(verifiedProgram.showWindow);
@@ -1411,12 +1428,19 @@ static void QueueEnsure(DWORD sessionId, DWORD eventType = 0, bool hasEventType 
 
 static void WaitForEnsureWorkersToDrain()
 {
+    constexpr ULONGLONG kWorkerDrainDeadlineMs = 15000ULL;
+    const ULONGLONG started = GetTickCount64();
     for (;;) {
         {
             std::lock_guard<std::mutex> lock(gEnsureWorkersMutex);
             if (gEnsureWorkerCount == 0) {
                 return;
             }
+        }
+
+        if (GetTickCount64() - started >= kWorkerDrainDeadlineMs) {
+            LogServiceWarningNoThrow(L"Timed out waiting for session ensure workers to drain during service shutdown.");
+            return;
         }
 
         DWORD wait = WaitForSingleObject(gEnsureWorkersDrainedEvent, 1000);
@@ -1808,9 +1832,19 @@ static int UninstallService()
     std::vector<BYTE> configuration(needed);
     auto* details = needed >= sizeof(QUERY_SERVICE_CONFIGW)
         ? reinterpret_cast<QUERY_SERVICE_CONFIGW*>(configuration.data()) : nullptr;
+    aip::PrivilegedPathPin serviceExecutable;
+    std::wstring validationError;
+    const std::wstring currentPath = aip::OpenPinnedProtectedFile(
+        CurrentExePath(),
+        aip::PrivilegedRootPolicy::ProgramFilesOnly,
+        L"service executable",
+        serviceExecutable,
+        validationError)
+        ? serviceExecutable.finalPath
+        : CurrentExePath();
     if (!details || !QueryServiceConfigW(service, details, needed, &needed) ||
         !aip::secure_desktop::OwnsService(details->lpBinaryPathName ? details->lpBinaryPathName : L"",
-            details->lpServiceStartName ? details->lpServiceStartName : L"", CurrentExePath()))
+            details->lpServiceStartName ? details->lpServiceStartName : L"", currentPath))
     {
         aip::WriteCommandLineText(L"Refusing to uninstall a service belonging to a different executable or account.", true);
         CloseServiceHandle(service);

@@ -35,6 +35,35 @@ db.on("error", (error: Error) => {
   );
 });
 
+// Dedicated client without the pool's 15 s client-side query_timeout for
+// long-running migrations and monthly archive cursors that set
+// statement_timeout = 0.
+export async function connectLongRunningClient(): Promise<pg.Client> {
+  const client = new pg.Client({
+    connectionString: config.DATABASE_URL,
+    ssl: config.DATABASE_SSL
+      ? { rejectUnauthorized: config.DATABASE_SSL_REJECT_UNAUTHORIZED }
+      : undefined,
+    connectionTimeoutMillis: 15_000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10_000
+  });
+  client.on("error", (error: Error) => {
+    log.warn(
+      {
+        err: {
+          name: error.name,
+          message: error.message,
+          code: (error as Error & { code?: unknown }).code
+        }
+      },
+      "PostgreSQL long-running client error"
+    );
+  });
+  await client.connect();
+  return client;
+}
+
 export async function testDatabase(): Promise<void> {
   await db.query("SELECT 1");
 }

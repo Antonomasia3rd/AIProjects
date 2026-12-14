@@ -1117,17 +1117,37 @@ static class RepoTools
                     baseSha = head + "^";
             }
 
+            string commitMsg = RunCapture("git", "log -1 --format=%B " + QuoteArg(head), root, 60000).Output;
+            bool artifactsOnly = commitMsg.IndexOf("[ci-artifacts-only]", StringComparison.OrdinalIgnoreCase) >= 0;
             var diff = RunCapture("git", "diff --name-only " + QuoteArg(baseSha) + " " + QuoteArg(head), root, 120000);
             if (diff.ExitCode != 0)
             {
                 Warn("Could not diff changed files; falling back to a full build.");
                 forceAll = true;
+                if (eventName == "push" && !artifactsOnly)
+                {
+                    try
+                    {
+                        releaseSelected = ProjectsNeedingRelease(root, head, projects, changed);
+                    }
+                    catch (Exception ex)
+                    {
+                        Warn("Could not evaluate release-pending projects after diff failure (" + ex.Message + "); selecting all projects for release.");
+                        releaseSelected = projects.ToList();
+                    }
+                    if (releaseSelected.Count == 0)
+                    {
+                        releaseSelected = projects.ToList();
+                    }
+                }
+                else if (artifactsOnly)
+                {
+                    Console.WriteLine("Commit marked [ci-artifacts-only]; skipping release-pending project expansion.");
+                }
             }
             else
             {
                 changed = diff.Output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).ToList();
-                string commitMsg = RunCapture("git", "log -1 --format=%B " + QuoteArg(head), root, 60000).Output;
-                bool artifactsOnly = commitMsg.IndexOf("[ci-artifacts-only]", StringComparison.OrdinalIgnoreCase) >= 0;
                 if (eventName == "push" && !artifactsOnly)
                 {
                     releaseSelected = ProjectsNeedingRelease(root, head, projects, changed);
@@ -3549,7 +3569,7 @@ static class RepoTools
             return false;
         if (!Path.GetFileNameWithoutExtension(file).Equals("gh", StringComparison.OrdinalIgnoreCase))
             return false;
-        if (!Regex.IsMatch(arguments ?? "", @"(^|\s)release\s+(list|view|edit|upload|delete)\b", RegexOptions.IgnoreCase))
+        if (!Regex.IsMatch(arguments ?? "", @"(^|\s)release\s+(list|view|edit|upload|delete|create)\b", RegexOptions.IgnoreCase))
             return false;
 
         string text = (result.Output ?? "") + "\n" + (result.Error ?? "");

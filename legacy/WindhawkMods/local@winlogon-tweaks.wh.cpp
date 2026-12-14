@@ -2,7 +2,7 @@
 // @id              winlogon-tweaks
 // @name            Winlogon Tweaks
 // @description     Centralized Winlogon-level hotkeys & key remapping: Screen Off Without Sleep (umpo ALPC or native ScreenOff, with PowerToys Awake override & lid-close support), Genuine Soft Lockscreen, Native Slide to Shutdown, and Winlogon-level Keyboard Manager media/custom remaps—symbol-free offline PE resolution on Win 10–11, Windhawk 1.7+ compatible.
-// @version         0.2.8
+// @version         0.3.0
 // @author          Antonomasia3rd
 // @include         winlogon.exe
 // @include         svchost.exe
@@ -82,54 +82,148 @@ powercfg /setactive SCHEME_CURRENT
 // ==WindhawkModSettings==
 /*
 - hotkeys:
-  - screenOff: Win+*
+  - screenOff:
+    - win: true
+      $name: Win
+    - ctrl: false
+      $name: Ctrl
+    - alt: false
+      $name: Alt
+    - shift: false
+      $name: Shift
+    - key: "*"
+      $name: Key
+      $description: >-
+        Key name (e.g. "*", Delete, "/", "+", "=", VolumeMute, F12, A, 0xB3).
+        Leave empty to disable.
     $name: Screen Off
     $description: >-
       Global shortcut to turn off the display using the configured Screen Off
-      method (e.g. Win+* for Numpad multiply, Win+Alt+L). Leave empty to disable.
-  - softLock: Win+Delete
+      method (default: Win + Numpad *).
+  - softLock:
+    - win: true
+      $name: Win
+    - ctrl: false
+      $name: Ctrl
+    - alt: false
+      $name: Alt
+    - shift: false
+      $name: Shift
+    - key: Delete
+      $name: Key
+      $description: >-
+        Key name (e.g. Delete, L, Pause). Leave empty to disable.
     $name: Soft Lockscreen
     $description: >-
       Global shortcut to trigger Windows' genuine Modern Standby soft lockscreen
-      without turning off the display (e.g. Win+Delete, Shift+Win+L). Leave
-      empty to disable.
-  - slideToShutdown: Win+/
+      without turning off the display (default: Win + Delete).
+  - slideToShutdown:
+    - win: true
+      $name: Win
+    - ctrl: false
+      $name: Ctrl
+    - alt: false
+      $name: Alt
+    - shift: false
+      $name: Shift
+    - key: "/"
+      $name: Key
+      $description: >-
+        Key name (e.g. "/" for Numpad divide, "OEM/" for main slash). Leave
+        empty to disable.
     $name: Slide to Shutdown
     $description: >-
-      Global shortcut to trigger Winlogon's native Slide to Shutdown UI (e.g.
-      Win+/ for Numpad divide, Win+OEM/ for main slash). Leave empty to disable.
-  - mediaPlayPause: Win+VolumeMute
+      Global shortcut to trigger Winlogon's native Slide to Shutdown UI
+      (default: Win + Numpad /).
+  - mediaPlayPause:
+    - win: true
+      $name: Win
+    - ctrl: false
+      $name: Ctrl
+    - alt: false
+      $name: Alt
+    - shift: false
+      $name: Shift
+    - key: VolumeMute
+      $name: Key
+      $description: >-
+        Key name (e.g. VolumeMute, Mute, F8). Leave empty to disable.
     $name: Media Play/Pause (remap)
     $description: >-
-      Winlogon-level shortcut that sends Media Play/Pause (e.g. Win+VolumeMute
-      or Win+Mute). Leave empty to disable.
-  - mediaPrevTrack: Win+VolumeDown
+      Winlogon-level shortcut that sends Media Play/Pause (default: Win +
+      VolumeMute).
+  - mediaPrevTrack:
+    - win: true
+      $name: Win
+    - ctrl: false
+      $name: Ctrl
+    - alt: false
+      $name: Alt
+    - shift: false
+      $name: Shift
+    - key: VolumeDown
+      $name: Key
+      $description: >-
+        Key name (e.g. VolumeDown, VolDown, F7). Leave empty to disable.
     $name: Media Previous Track (remap)
     $description: >-
-      Winlogon-level shortcut that sends Media Previous Track (e.g.
-      Win+VolumeDown or Win+VolDown). Leave empty to disable.
-  - mediaNextTrack: Win+VolumeUp
+      Winlogon-level shortcut that sends Media Previous Track (default: Win +
+      VolumeDown).
+  - mediaNextTrack:
+    - win: true
+      $name: Win
+    - ctrl: false
+      $name: Ctrl
+    - alt: false
+      $name: Alt
+    - shift: false
+      $name: Shift
+    - key: VolumeUp
+      $name: Key
+      $description: >-
+        Key name (e.g. VolumeUp, VolUp, F9). Leave empty to disable.
     $name: Media Next Track (remap)
     $description: >-
-      Winlogon-level shortcut that sends Media Next Track (e.g. Win+VolumeUp
-      or Win+VolUp). Leave empty to disable.
+      Winlogon-level shortcut that sends Media Next Track (default: Win +
+      VolumeUp).
   - customRemaps:
-    - - shortcut: ""
-        $name: Shortcut
-        $description: >-
-          Trigger hotkey (e.g. Win+VolumeMute, Win+F1, Ctrl+Alt+Space).
-      - target: ""
-        $name: Target key or shortcut
-        $description: >-
-          Key or chord to send (e.g. MediaPlayPause, MediaPrevTrack,
-          MediaNextTrack, MediaStop, VolumeMute, Ctrl+Shift+Esc, F5).
+    - - shortcut:
+        - win: false
+          $name: Win
+        - ctrl: false
+          $name: Ctrl
+        - alt: false
+          $name: Alt
+        - shift: false
+          $name: Shift
+        - key: ""
+          $name: Key
+          $description: >-
+            Trigger key (e.g. "+", "=", "-", VolumeMute, F1, Space, 0xB3).
+        $name: Trigger Shortcut
+      - target:
+        - win: false
+          $name: Win
+        - ctrl: false
+          $name: Ctrl
+        - alt: false
+          $name: Alt
+        - shift: false
+          $name: Shift
+        - key: ""
+          $name: Key
+          $description: >-
+            Key to send (e.g. MediaPlayPause, MediaPrevTrack, MediaNextTrack,
+            MediaStop, VolumeMute, Esc, F5, "+").
+        $name: Target Key / Shortcut
     $name: Custom Key Remaps (Keyboard Manager)
     $description: >-
       Additional Winlogon-level shortcut-to-key remappings (click + to add
-      more). Works even when explorer.exe is restarted.
+      more). Works on Desktop, Lock Screen, Soft Lockscreen, Sign-in, and UAC.
   $name: Hotkeys & Key Remapping
   $description: >-
-    Centralized Winlogon-level hotkeys and Keyboard Manager remaps.
+    Centralized Winlogon-level hotkeys and Keyboard Manager remaps using
+    explicit modifier toggles and key names (no "+" delimiter ambiguity).
 - screenOff:
   - method: nativeIdleNoSleep
     $name: Screen Off method
@@ -180,6 +274,12 @@ powercfg /setactive SCHEME_CURRENT
     - "300": 5 minutes
     - "900": 15 minutes
     - "indefinite": Indefinite (never escalate to real lock)
+  - applyToAllDisplayOff: false
+    $name: Apply duration to all display-off / idle soft-locks
+    $description: >-
+      When disabled (default), the duration above applies only to the Soft
+      Lockscreen hotkey. When enabled, it overrides Windows' DelayLock interval
+      for natural display-off timeouts, Screen Off, and lid close too.
   $name: Soft Lockscreen Options
 - enableLogging: false
   $name: Verbose logging
@@ -387,6 +487,7 @@ std::atomic<bool> g_lockOnScreenOff{false};
 std::atomic<bool> g_handleLidClose{false};
 std::atomic<bool> g_instantBlackout{false};
 std::atomic<DWORD> g_softLockDelaySeconds{300};
+std::atomic<bool> g_softLockApplyAll{false};
 
 HANDLE g_stopEvent = nullptr;
 HANDLE g_workerThread = nullptr;
@@ -521,6 +622,9 @@ void LoadCommonSettings() {
         Wh_FreeStringSetting(delayStr);
     }
     g_softLockDelaySeconds.store(delaySec, std::memory_order_relaxed);
+    g_softLockApplyAll.store(
+        Wh_GetIntSetting(L"softLock.applyToAllDisplayOff") != 0,
+        std::memory_order_relaxed);
 }
 
 bool GuidEqual(const GUID& a, const GUID& b) {
@@ -1416,10 +1520,20 @@ void WINAPI WlLockGetDelayLock_Hook(void* globalContext, DWORD* outInterval) {
             if (outInterval) {
                 *outInterval = overrideSec;
             }
-            LogInfo(L"[winlogon] DelayLock interval overridden -> %lu s",
+            LogInfo(L"[winlogon] DelayLock interval overridden (hotkey) -> %lu s",
                     overrideSec);
             return;
         }
+    }
+    if (g_softLockApplyAll.load(std::memory_order_relaxed)) {
+        const DWORD globalSec =
+            g_softLockDelaySeconds.load(std::memory_order_relaxed);
+        if (outInterval) {
+            *outInterval = globalSec;
+        }
+        LogInfo(L"[winlogon] DelayLock interval overridden (global) -> %lu s",
+                globalSec);
+        return;
     }
     g_pWlLockGetDelayLockOriginal(globalContext, outInterval);
 }
@@ -2299,7 +2413,18 @@ bool ParseKeyToken(const std::wstring& token, UINT& outVk) {
         {L"NUMPADDIVIDE", VK_DIVIDE},
         {L"OEM/", VK_OEM_2},
         {L"SLASH", VK_OEM_2},
+        {L"+", VK_OEM_PLUS},
+        {L"=", VK_OEM_PLUS},
+        {L"OEM+", VK_OEM_PLUS},
+        {L"OEMPLUS", VK_OEM_PLUS},
+        {L"EQUALS", VK_OEM_PLUS},
+        {L"-", VK_OEM_MINUS},
+        {L"OEM-", VK_OEM_MINUS},
+        {L"OEMMINUS", VK_OEM_MINUS},
+        {L"MINUS", VK_OEM_MINUS},
         {L"ADD", VK_ADD},
+        {L"NUM+", VK_ADD},
+        {L"NUMPAD+", VK_ADD},
         {L"NUMPADADD", VK_ADD},
         {L"PLUS", VK_ADD},
         {L"SUBTRACT", VK_SUBTRACT},
@@ -2308,6 +2433,16 @@ bool ParseKeyToken(const std::wstring& token, UINT& outVk) {
         {L"NUMPADSUBTRACT", VK_SUBTRACT},
         {L"DECIMAL", VK_DECIMAL},
         {L"NUM.", VK_DECIMAL},
+        {L"\\", VK_OEM_5},
+        {L"BACKSLASH", VK_OEM_5},
+        {L"[", VK_OEM_4},
+        {L"]", VK_OEM_6},
+        {L";", VK_OEM_1},
+        {L"'", VK_OEM_7},
+        {L",", VK_OEM_COMMA},
+        {L".", VK_OEM_PERIOD},
+        {L"`", VK_OEM_3},
+        {L"TILDE", VK_OEM_3},
         // Volume & Media keys
         {L"VOLUMEMUTE", VK_VOLUME_MUTE},
         {L"VOLMUTE", VK_VOLUME_MUTE},
@@ -2390,46 +2525,22 @@ bool ParseKeyToken(const std::wstring& token, UINT& outVk) {
     return false;
 }
 
-bool ParseHotkey(const std::wstring& spec, UINT& outMods, UINT& outVk) {
-    outMods = 0;
-    outVk = 0;
-    std::wstring trimmed = TrimUpper(spec);
-    if (trimmed.empty()) {
-        return false;
+std::wstring FormatHotkeySpec(UINT mods, const std::wstring& key) {
+    std::wstring out;
+    if (mods & MOD_CONTROL) {
+        out += L"Ctrl+";
     }
-
-    size_t pos = 0;
-    while (pos <= trimmed.size()) {
-        size_t plus = trimmed.find(L'+', pos);
-        std::wstring token = TrimUpper(plus == std::wstring::npos
-                                           ? trimmed.substr(pos)
-                                           : trimmed.substr(pos, plus - pos));
-        if (token.empty()) {
-            return false;
-        }
-
-        if (token == L"CTRL" || token == L"CONTROL") {
-            outMods |= MOD_CONTROL;
-        } else if (token == L"ALT") {
-            outMods |= MOD_ALT;
-        } else if (token == L"SHIFT") {
-            outMods |= MOD_SHIFT;
-        } else if (token == L"WIN" || token == L"WINDOWS" ||
-                   token == L"SUPER") {
-            outMods |= MOD_WIN;
-        } else {
-            if (outVk != 0 || !ParseKeyToken(token, outVk)) {
-                return false;
-            }
-        }
-
-        if (plus == std::wstring::npos) {
-            break;
-        }
-        pos = plus + 1;
+    if (mods & MOD_ALT) {
+        out += L"Alt+";
     }
-
-    return outVk != 0;
+    if (mods & MOD_SHIFT) {
+        out += L"Shift+";
+    }
+    if (mods & MOD_WIN) {
+        out += L"Win+";
+    }
+    out += key;
+    return out;
 }
 
 bool AreHotkeyKeysPressed(const RegisteredHotkey& hk) {
@@ -2466,24 +2577,26 @@ void UnregisterAllHotkeys(HWND hwnd) {
 
 void RegisterSingleHotkey(HWND hwnd,
                           const std::wstring& label,
-                          const std::wstring& spec,
+                          UINT mods,
+                          const std::wstring& keyName,
                           HotkeyAction action,
                           UINT targetMods,
                           UINT targetVk,
                           bool waitForRelease) {
-    if (spec.empty()) {
-        LogInfo(L"[winlogon] %s hotkey disabled (empty)", label.c_str());
+    const std::wstring trimmedKey = TrimUpper(keyName);
+    if (trimmedKey.empty()) {
+        LogInfo(L"[winlogon] %s hotkey disabled (empty key)", label.c_str());
         return;
     }
 
-    UINT mods = 0;
     UINT vk = 0;
-    if (!ParseHotkey(spec, mods, vk)) {
-        LogAlways(L"[winlogon] Invalid %s hotkey syntax: '%s'", label.c_str(),
-                  spec.c_str());
+    if (!ParseKeyToken(trimmedKey, vk)) {
+        LogAlways(L"[winlogon] Invalid %s key name: '%s'", label.c_str(),
+                  keyName.c_str());
         return;
     }
 
+    const std::wstring spec = FormatHotkeySpec(mods, keyName);
     const int id = kHotkeyIdBase + static_cast<int>(g_registeredHotkeys.size());
     if (!RegisterHotKey(hwnd, id, mods | MOD_NOREPEAT, vk)) {
         LogAlways(
@@ -2510,13 +2623,27 @@ void RegisterSingleHotkey(HWND hwnd,
             spec.c_str(), id);
 }
 
-std::wstring GetSettingWString(PCWSTR name) {
-    PCWSTR raw = Wh_GetStringSetting(name);
-    std::wstring out = raw ? raw : L"";
-    if (raw) {
-        Wh_FreeStringSetting(raw);
+void ReadStructuredHotkey(const wchar_t* prefix,
+                          UINT& outMods,
+                          std::wstring& outKey) {
+    outMods = 0;
+    if (Wh_GetIntSetting(L"%s.win", prefix) != 0) {
+        outMods |= MOD_WIN;
     }
-    return out;
+    if (Wh_GetIntSetting(L"%s.ctrl", prefix) != 0) {
+        outMods |= MOD_CONTROL;
+    }
+    if (Wh_GetIntSetting(L"%s.alt", prefix) != 0) {
+        outMods |= MOD_ALT;
+    }
+    if (Wh_GetIntSetting(L"%s.shift", prefix) != 0) {
+        outMods |= MOD_SHIFT;
+    }
+    PCWSTR rawKey = Wh_GetStringSetting(L"%s.key", prefix);
+    outKey = rawKey ? rawKey : L"";
+    if (rawKey) {
+        Wh_FreeStringSetting(rawKey);
+    }
 }
 
 void ApplyAllHotkeySettings(HWND hwnd) {
@@ -2525,69 +2652,74 @@ void ApplyAllHotkeySettings(HWND hwnd) {
     g_hasPendingHotkey = false;
     KillTimer(hwnd, kTimerWaitKeyRelease);
 
+    auto registerBuiltIn = [&](const wchar_t* label, const wchar_t* prefix,
+                               HotkeyAction action, UINT targetMods,
+                               UINT targetVk, bool waitForRelease) {
+        UINT mods = 0;
+        std::wstring key;
+        ReadStructuredHotkey(prefix, mods, key);
+        RegisterSingleHotkey(hwnd, label, mods, key, action, targetMods,
+                             targetVk, waitForRelease);
+    };
+
     // 1. Built-in Winlogon actions
-    RegisterSingleHotkey(hwnd, L"Screen Off",
-                         GetSettingWString(L"hotkeys.screenOff"),
-                         HotkeyAction::ScreenOff, 0, 0, true);
-    RegisterSingleHotkey(hwnd, L"Soft Lockscreen",
-                         GetSettingWString(L"hotkeys.softLock"),
-                         HotkeyAction::SoftLock, 0, 0, true);
-    RegisterSingleHotkey(hwnd, L"Slide to Shutdown",
-                         GetSettingWString(L"hotkeys.slideToShutdown"),
-                         HotkeyAction::SlideToShutdown, 0, 0, true);
+    registerBuiltIn(L"Screen Off", L"hotkeys.screenOff",
+                    HotkeyAction::ScreenOff, 0, 0, true);
+    registerBuiltIn(L"Soft Lockscreen", L"hotkeys.softLock",
+                    HotkeyAction::SoftLock, 0, 0, true);
+    registerBuiltIn(L"Slide to Shutdown", L"hotkeys.slideToShutdown",
+                    HotkeyAction::SlideToShutdown, 0, 0, true);
 
     // 2. Built-in Media Key Remaps (fire immediately so holding Win + tapping
     //    Volume Up/Down repeats smoothly without releasing Win)
-    RegisterSingleHotkey(hwnd, L"Media Play/Pause",
-                         GetSettingWString(L"hotkeys.mediaPlayPause"),
-                         HotkeyAction::SendKey, 0, VK_MEDIA_PLAY_PAUSE, false);
-    RegisterSingleHotkey(hwnd, L"Media Previous Track",
-                         GetSettingWString(L"hotkeys.mediaPrevTrack"),
-                         HotkeyAction::SendKey, 0, VK_MEDIA_PREV_TRACK, false);
-    RegisterSingleHotkey(hwnd, L"Media Next Track",
-                         GetSettingWString(L"hotkeys.mediaNextTrack"),
-                         HotkeyAction::SendKey, 0, VK_MEDIA_NEXT_TRACK, false);
+    registerBuiltIn(L"Media Play/Pause", L"hotkeys.mediaPlayPause",
+                    HotkeyAction::SendKey, 0, VK_MEDIA_PLAY_PAUSE, false);
+    registerBuiltIn(L"Media Previous Track", L"hotkeys.mediaPrevTrack",
+                    HotkeyAction::SendKey, 0, VK_MEDIA_PREV_TRACK, false);
+    registerBuiltIn(L"Media Next Track", L"hotkeys.mediaNextTrack",
+                    HotkeyAction::SendKey, 0, VK_MEDIA_NEXT_TRACK, false);
 
     // 3. Extensible Custom Key Remaps (Keyboard Manager)
     for (int i = 0; i < 64; ++i) {
-        PCWSTR rawShortcut =
-            Wh_GetStringSetting(L"hotkeys.customRemaps[%d].shortcut", i);
-        PCWSTR rawTarget =
-            Wh_GetStringSetting(L"hotkeys.customRemaps[%d].target", i);
-        std::wstring shortcut = rawShortcut ? rawShortcut : L"";
-        std::wstring target = rawTarget ? rawTarget : L"";
-        if (rawShortcut) {
-            Wh_FreeStringSetting(rawShortcut);
-        }
-        if (rawTarget) {
-            Wh_FreeStringSetting(rawTarget);
-        }
+        wchar_t shortcutPrefix[64]{};
+        wchar_t targetPrefix[64]{};
+        swprintf_s(shortcutPrefix, L"hotkeys.customRemaps[%d].shortcut", i);
+        swprintf_s(targetPrefix, L"hotkeys.customRemaps[%d].target", i);
 
-        if (shortcut.empty() && target.empty()) {
+        UINT scMods = 0;
+        std::wstring scKey;
+        ReadStructuredHotkey(shortcutPrefix, scMods, scKey);
+
+        UINT tgtMods = 0;
+        std::wstring tgtKey;
+        ReadStructuredHotkey(targetPrefix, tgtMods, tgtKey);
+
+        const std::wstring scTrim = TrimUpper(scKey);
+        const std::wstring tgtTrim = TrimUpper(tgtKey);
+        if (scTrim.empty() && tgtTrim.empty()) {
             if (i > 0) {
                 break;
             }
             continue;
         }
-        if (shortcut.empty() || target.empty()) {
+        if (scTrim.empty() || tgtTrim.empty()) {
             continue;
         }
 
-        UINT targetMods = 0;
         UINT targetVk = 0;
-        if (!ParseHotkey(target, targetMods, targetVk)) {
-            LogAlways(
-                L"[winlogon] Invalid custom remap[%d] target syntax: '%s'", i,
-                target.c_str());
+        if (!ParseKeyToken(tgtTrim, targetVk)) {
+            LogAlways(L"[winlogon] Invalid custom remap[%d] target key: '%s'",
+                      i, tgtKey.c_str());
             continue;
         }
 
         const bool immediate =
-            (targetMods == 0 && IsStandaloneMediaOrVolumeVk(targetVk));
-        std::wstring label = L"Custom Remap (" + shortcut + L" -> " + target +
-                             L")";
-        RegisterSingleHotkey(hwnd, label, shortcut, HotkeyAction::SendKey,
-                             targetMods, targetVk, !immediate);
+            (tgtMods == 0 && IsStandaloneMediaOrVolumeVk(targetVk));
+        std::wstring label = L"Custom Remap (" +
+                             FormatHotkeySpec(scMods, scKey) + L" -> " +
+                             FormatHotkeySpec(tgtMods, tgtKey) + L")";
+        RegisterSingleHotkey(hwnd, label, scMods, scKey, HotkeyAction::SendKey,
+                             tgtMods, targetVk, !immediate);
     }
 }
 
@@ -3132,7 +3264,7 @@ BOOL Wh_ModInit() {
         }
 
         g_role = Role::UmpoHost;
-        LogInfo(L"[umpo] Winlogon Tweaks v0.2.8 initialized");
+        LogInfo(L"[umpo] Winlogon Tweaks v0.3.0 initialized");
         return TRUE;
     }
 
@@ -3203,7 +3335,7 @@ BOOL Wh_ModInit() {
 
         g_role = Role::Winlogon;
         LogInfo(
-            L"[winlogon] Winlogon Tweaks v0.2.8 initialized (SoftLock=%d SlideToShutdown=%d)",
+            L"[winlogon] Winlogon Tweaks v0.3.0 initialized (SoftLock=%d SlideToShutdown=%d)",
             g_softLockReady ? 1 : 0, g_slideToShutdownReady ? 1 : 0);
         return TRUE;
     }

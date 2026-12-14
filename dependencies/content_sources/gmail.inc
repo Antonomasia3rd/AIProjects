@@ -87,12 +87,14 @@ inline bool MessageRow(const std::string& json,const std::wstring& expected,cons
     const auto body=row.find("payload");if(body!=row.end()){
         if(!google::ReadObject(body->second,payload))return false;const auto headers=payload.find("headers");
         if(headers!=payload.end()){
-            std::vector<std::string> values;if(!google::Array(headers->second,values,100))return false;bool sender=false,subject=false;
+            std::vector<std::string> values;if(!google::Array(headers->second,values,2048))return false;bool sender=false,subject=false;
             for(const auto& raw:values){google::Object header;std::wstring name,value;
-                if(!google::ReadObject(raw,header)||!google::String(header,"name",name,128)||!google::String(header,"value",value,8192))return false;
+                if(!google::ReadObject(raw,header))return false;
+                if(!google::String(header,"name",name,128))continue;
                 name=aip::datetime::Lower(name);
-                if(name==L"from"){if(!sender){sender=true;message.sender=Sender(std::move(value));}}
-                else if(name==L"subject"){if(!subject){subject=true;message.subject=Header(std::move(value));}}
+                if(name==L"from"){if(!sender&&google::String(header,"value",value,65536)){sender=true;message.sender=Sender(std::move(value));}}
+                else if(name==L"subject"){if(!subject&&google::String(header,"value",value,65536)){subject=true;message.subject=Header(std::move(value));}}
+                if(sender&&subject)break;
             }
         }
     }

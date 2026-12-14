@@ -184,11 +184,17 @@ async function fetchAuditPageAfter(
   );
 }
 
-async function reconcileGuild(client: Client, guild: Guild): Promise<void> {
+async function reconcileGuild(
+  client: Client,
+  guild: Guild,
+  signal?: AbortSignal
+): Promise<void> {
+  if (signal?.aborted) return;
   const settings = await getGuildSettings(guild.id);
-  if (!settings.logging_enabled) return;
+  if (signal?.aborted || !settings.logging_enabled) return;
 
   let cursor = await getAuditCursor(guild.id);
+  if (signal?.aborted) return;
   let recovered = 0;
   let truncated = false;
   let auditStatus: AuditCatchupStatus = "ok";
@@ -198,11 +204,13 @@ async function reconcileGuild(client: Client, guild: Guild): Promise<void> {
   } else if (!cursor) {
     try {
       const latest = await guild.fetchAuditLogs({ limit: 1 });
+      if (signal?.aborted) return;
       const newest = latest.entries.first() ?? null;
       cursor = newest?.id ?? null;
       await initializeAuditCursor(guild.id, cursor);
       auditStatus = "baseline-initialized";
     } catch (error) {
+      if (signal?.aborted) return;
       auditStatus = "fetch-failed";
       log.warn(
         {
@@ -216,10 +224,12 @@ async function reconcileGuild(client: Client, guild: Guild): Promise<void> {
     let replayCursor: string = cursor;
 
     while (recovered < MAX_AUDIT_REPLAY) {
+      if (signal?.aborted) return;
       let page: GuildAuditLogsEntry[];
       try {
         page = await fetchAuditPageAfter(guild, replayCursor);
       } catch (error) {
+        if (signal?.aborted) return;
         auditStatus = "fetch-failed";
         log.warn(
           {
@@ -232,10 +242,12 @@ async function reconcileGuild(client: Client, guild: Guild): Promise<void> {
         break;
       }
 
+      if (signal?.aborted) return;
       if (!page.length) break;
 
       let emitFailed = false;
       for (const entry of page) {
+        if (signal?.aborted) return;
         const claimed = await claimAuditEntry(
           guild.id,
           entry,
@@ -243,9 +255,15 @@ async function reconcileGuild(client: Client, guild: Guild): Promise<void> {
           { advanceCursor: false }
         );
         if (!claimed) {
+          if (signal?.aborted) return;
           await advanceAuditCursor(guild.id, entry.id);
           replayCursor = entry.id;
           continue;
+        }
+
+        if (signal?.aborted) {
+          await unclaimAuditEntry(guild.id, entry.id).catch(() => undefined);
+          return;
         }
 
         try {
@@ -260,6 +278,7 @@ async function reconcileGuild(client: Client, guild: Guild): Promise<void> {
           recovered += 1;
         } catch (error) {
           await unclaimAuditEntry(guild.id, entry.id).catch(() => undefined);
+          if (signal?.aborted) return;
           auditStatus = "fetch-failed";
           emitFailed = true;
           log.warn(
@@ -281,8 +300,11 @@ async function reconcileGuild(client: Client, guild: Guild): Promise<void> {
     if (recovered >= MAX_AUDIT_REPLAY) truncated = true;
   }
 
+  if (signal?.aborted) return;
+
   const snapshot = buildSnapshot(guild);
   await saveReconcileSnapshot(guild.id, snapshot);
+  if (signal?.aborted) return;
 
   await recordEvent({
     guildId: guild.id,
@@ -295,6 +317,8 @@ async function reconcileGuild(client: Client, guild: Guild): Promise<void> {
       snapshot
     }
   }).catch(() => undefined);
+
+  if (signal?.aborted) return;
 
   await sendReconcileSummary(
     client,
@@ -327,9 +351,15 @@ async function reconcileGuild(client: Client, guild: Guild): Promise<void> {
   }
 }
 
-export async function runStartupReconciliation(client: Client): Promise<void> {
+export async function runStartupReconciliation(
+  client: Client,
+  signal?: AbortSignal
+): Promise<void> {
+  if (signal?.aborted) return;
   for (const guild of client.guilds.cache.values()) {
-    await reconcileGuild(client, guild).catch((error) => {
+    if (signal?.aborted) return;
+    await reconcileGuild(client, guild, signal).catch((error) => {
+      if (signal?.aborted) return;
       log.warn(
         { error: compactDiscordError(error), guildId: guild.id },
         "Startup audit/state reconciliation failed for guild"

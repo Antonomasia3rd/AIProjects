@@ -430,7 +430,11 @@ function installOnClient (client, options) {
   wrapOutbound('queue', originalQueue)
   wrapOutbound('write', originalWrite)
 
+  let closed = false
   const close = reason => {
+    if (closed) return
+    closed = true
+    clearTimers()
     record('stop', {
       reason,
       initialSpawnComplete,

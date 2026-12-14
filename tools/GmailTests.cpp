@@ -68,6 +68,18 @@ void Fetch(){
     Check(result.messages[1].sender==L"Older Person"&&result.messages[0].receivedUtc>result.messages[1].receivedUtc,"collected message rows preserve friendly senders and sort by returned internal dates");
     const auto tokenCalls=t.tokenCalls;Check(FetchInbox(t.cfg,result,error,{},hooks,&session)&&t.tokenCalls==tokenCalls,"one tile reuses its bounded memory-only access token between refreshes");
     t.cfg.preview=L"Snippet";hooks=t.Make();Check(FetchInbox(t.cfg,result,error,{},hooks,&session)&&result.messages[0].snippet==L"Hi & welcome <safe>","explicit read-only Snippet mode decodes plain preview entities without HTML execution");
+    {
+        const auto snippetTokenCalls=t.tokenCalls;
+        std::string manyHeaders=R"({"id":"m2","internalDate":"1793000000000","snippet":"Hi &amp; welcome","payload":{"headers":[)";
+        for(int i=0;i<110;++i)manyHeaders+=R"({"name":"Received","value":"from relay.example.invalid"},)";
+        manyHeaders+=R"({"name":"DKIM-Signature","value":")"+std::string(10000,'a')+R"("},)";
+        manyHeaders+=R"({"name":"From","value":"Sender <s@example.invalid>"},{"name":"Subject","value":"Many headers"}]}})";
+        const auto savedM2=t.messages[L"m2"];t.messages[L"m2"]=manyHeaders;
+        Check(FetchInbox(t.cfg,result,error,{},hooks,&session)&&result.ok&&t.tokenCalls==snippetTokenCalls&&
+            result.messages.size()==2&&result.messages[0].sender==L"Sender"&&result.messages[0].subject==L"Many headers"&&result.messages[0].snippet==L"Hi & welcome",
+            "Snippet mode tolerates >100 MIME headers and >8 KiB irrelevant headers without failing refresh or clearing the OAuth session");
+        t.messages[L"m2"]=savedM2;
+    }
     t.cfg.unreadOnly=false;Check(FetchInbox(t.cfg,result,error,{},hooks),"per-tile all-Inbox selection removes only the UNREAD label restriction");
     t=Transport();hooks=t.Make();t.list=R"({})";t.label=R"({"id":"INBOX"})";
     Check(FetchInbox(t.cfg,result,error,{},hooks)&&result.messages.empty()&&result.unreadMessages==0,"empty Inbox and protobuf-omitted zero counts are ordinary successful data");
