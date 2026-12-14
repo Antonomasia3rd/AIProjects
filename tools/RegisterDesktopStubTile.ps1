@@ -7,15 +7,15 @@ $ErrorActionPreference='Stop'
 $names=@{smtc='AipSmtcTile';rss='AipRssTile';genshin='AipGenshinTile';hsr='AipHsrTile';zzz='AipZzzTile';discord='AipDiscordTile'}
 if(-not $names.ContainsKey($Key)){throw 'Unknown managed tile key.'}
 $root=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../DesktopStub/build/Tiles'))
-$directory=[IO.Path]::GetFullPath((Join-Path $root $Key))
+$directory=[IO.Path]::GetFullPath((Join-Path $root $Key)).TrimEnd('\')
 $manifestPath=Join-Path $directory 'AppxManifest.xml'
 [xml]$manifest=Get-Content -Raw -LiteralPath $manifestPath
 $identity='dev.local.aiprojects.tiles.'+$Key
 if($manifest.Package.Identity.Name -ne $identity -or
    $manifest.Package.Applications.Application.Executable -ne ($names[$Key]+'.exe')){throw 'Tile manifest does not match its managed identity.'}
 $existing=@(Get-AppxPackage -Name $identity)
-if($existing.Count -and @($existing | Where-Object {$_.InstallLocation -ne $directory}).Count){throw 'This identity already belongs to another location; no package changed.'}
+if($existing.Count -and @($existing | Where-Object {([string]$_.InstallLocation).TrimEnd('\') -ne $directory}).Count){throw 'This identity already belongs to another location; no package changed.'}
 Add-AppxPackage -Register $manifestPath -ForceUpdateFromAnyVersion -ErrorAction Stop
-$package=Get-AppxPackage -Name $identity
-if(-not $package -or $package.InstallLocation -ne $directory){throw 'Registration did not produce the intended user package.'}
-[pscustomobject]@{Name=$package.Name;Family=$package.PackageFamilyName;AUMID=$package.PackageFamilyName+'!App';Location=$package.InstallLocation} | ConvertTo-Json -Compress
+$package=@(Get-AppxPackage -Name $identity)
+if($package.Count -ne 1 -or ([string]$package[0].InstallLocation).TrimEnd('\') -ne $directory){throw 'Registration did not produce the intended user package.'}
+[pscustomobject]@{Name=$package[0].Name;Family=$package[0].PackageFamilyName;AUMID=$package[0].PackageFamilyName+'!App';Location=$package[0].InstallLocation} | ConvertTo-Json -Compress

@@ -24,6 +24,63 @@ inline bool IniEquals(const std::wstring& left, const std::wstring& right)
     return _wcsicmp(left.c_str(), right.c_str()) == 0;
 }
 
+inline bool IsProtectedIniProgramFilesPath(const std::wstring& path)
+{
+    std::wstring normalized;
+    if (!named_objects::NormalizeFileIdentity(path, normalized))
+    {
+        return false;
+    }
+    auto matchesRoot = [&normalized](const std::wstring& root) -> bool
+    {
+        if (root.empty() || normalized.size() < root.size())
+        {
+            return false;
+        }
+        if (normalized.compare(0, root.size(), root) != 0)
+        {
+            return false;
+        }
+        return normalized.size() == root.size() || normalized[root.size()] == L'\\';
+    };
+    const wchar_t* const envNames[] = { L"ProgramFiles", L"ProgramFiles(x86)", L"ProgramW6432" };
+    for (const wchar_t* envName : envNames)
+    {
+        DWORD size = GetEnvironmentVariableW(envName, nullptr, 0);
+        if (size == 0)
+        {
+            continue;
+        }
+        std::vector<wchar_t> buffer(size);
+        DWORD written = GetEnvironmentVariableW(envName, buffer.data(), size);
+        if (written == 0 || written >= size)
+        {
+            continue;
+        }
+        std::wstring root;
+        if (named_objects::NormalizeFileIdentity(std::wstring(buffer.data(), written), root) && matchesRoot(root))
+        {
+            return true;
+        }
+    }
+    if (normalized.size() >= 16 && normalized[1] == L':' && normalized[2] == L'\\')
+    {
+        const std::wstring tail = normalized.substr(3);
+        if (tail == L"PROGRAM FILES" || tail.compare(0, 14, L"PROGRAM FILES\\") == 0 ||
+            tail == L"PROGRAM FILES (X86)" || tail.compare(0, 20, L"PROGRAM FILES (X86)\\") == 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline bool IsLocalSystemIniCaller()
+{
+    std::wstring identity;
+    return named_objects::CurrentUserIdentity(identity) && identity == L"SID:S-1-5-18";
+}
+
 class IniWriteMutexGuard
 {
 public:
@@ -38,8 +95,12 @@ public:
         SECURITY_ATTRIBUTES sa{};
         PSECURITY_DESCRIPTOR sd = nullptr;
         LPSECURITY_ATTRIBUTES psa = nullptr;
+        const bool privilegedOnly = IsLocalSystemIniCaller() || IsProtectedIniProgramFilesPath(path);
+        const wchar_t* sddl = privilegedOnly
+            ? L"D:(A;;GA;;;SY)(A;;GA;;;BA)"
+            : L"D:(A;;0x00100001;;;AU)(A;;GA;;;SY)(A;;GA;;;BA)";
         if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                L"D:(A;;0x00100001;;;AU)(A;;GA;;;SY)(A;;GA;;;BA)",
+                sddl,
                 SDDL_REVISION_1,
                 &sd,
                 nullptr))

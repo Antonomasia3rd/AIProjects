@@ -53,7 +53,7 @@ public:
                 0,
                 nullptr,
                 OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
                 nullptr);
 
             if (candidate == INVALID_HANDLE_VALUE)

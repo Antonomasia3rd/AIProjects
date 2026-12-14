@@ -635,7 +635,17 @@ export async function prepareSelfUpdate(
 
     await copyCurrentProject(root, stageDir);
     const overlayRoot = await resolveOverlayRoot(overlayDir);
-    await fsp.cp(overlayRoot, stageDir, { recursive: true, force: true });
+    const overlayExcluded = new Set(["node_modules", ".nifibot-updates"]);
+    await fsp.cp(overlayRoot, stageDir, {
+      recursive: true,
+      force: true,
+      filter(source) {
+        const rel = path.relative(overlayRoot, source);
+        if (!rel) return true;
+        const top = rel.split(path.sep)[0];
+        return !overlayExcluded.has(top);
+      }
+    });
 
     for (const required of ["package.json", "src", "sql", "tsconfig.json"]) {
       if (!fs.existsSync(path.join(stageDir, required))) {
@@ -656,6 +666,9 @@ export async function prepareSelfUpdate(
       await fsp.symlink(rootNodeModules, path.join(stageDir, "node_modules"), "junction");
       replaceNodeModules = false;
     } else {
+      if (!fs.existsSync(stagedLock)) {
+        throw new Error("Staged release is missing package-lock.json required for npm ci.");
+      }
       await requireNpmSuccess(["ci", "--ignore-scripts"], stageDir, 10 * 60_000, buildEnv);
     }
 

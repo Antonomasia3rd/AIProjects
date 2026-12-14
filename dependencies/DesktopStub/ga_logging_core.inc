@@ -218,9 +218,13 @@ static void ApplyConsoleSetting(bool enable, bool writeIni, bool logState)
 
             if (!SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE))
                 LogWin32FailureText(L"SetConsoleCtrlHandler", GetLastError());
-            errno_t streamBindError = BindConsoleStreams();
-            g_consoleAttached = true;
-            g_console = true;
+            errno_t streamBindError = 0;
+            {
+                std::lock_guard<std::mutex> logLock(g_logMutex);
+                streamBindError = BindConsoleStreams();
+                g_consoleAttached = true;
+                g_console = true;
+            }
             ReplayLogBufferToConsole();
             if (streamBindError != 0)
                 Log(L"[w] One or more CRT console streams could not be rebound (errno=%d).", static_cast<int>(streamBindError));
@@ -229,10 +233,12 @@ static void ApplyConsoleSetting(bool enable, bool writeIni, bool logState)
     }
     else
     {
-        if (attached || g_consoleAttached)
+        std::lock_guard<std::mutex> logLock(g_logMutex);
+        const bool hadConsole = attached || g_consoleAttached;
+        g_console = false;
+        if (hadConsole)
             FreeConsole();
         g_consoleAttached = false;
-        g_console = false;
     }
 
     if (writeIni && !IniWrite(L"Settings", L"ShowConsole", g_console ? L"1" : L"0"))

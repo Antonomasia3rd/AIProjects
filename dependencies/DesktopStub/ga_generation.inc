@@ -2128,7 +2128,7 @@ static void GeneratedAssetPrecacheThread()
                 return g_generatedAssetPrecacheStop || g_generatedAssetPrecacheQueued;
             });
 
-            if (!g_generatedAssetPrecacheQueued && g_generatedAssetPrecacheStop)
+            if (g_generatedAssetPrecacheStop)
                 break;
 
             wallpaper = std::move(g_generatedAssetPrecacheWallpaper);
@@ -2253,12 +2253,12 @@ static bool OfferDowngradeReinstallIfHigherVersionInstalled(const std::wstring& 
     catch (...) {}
 
     int choice = MessageBoxW(
-        hostHwnd,
+        nullptr,
         L"AppX registration failed with error 0x80073D06 because a higher version of this DesktopStub package is already installed.\r\n\r\n"
         L"This happens when downgrading DesktopStub or switching to an older build.\r\n\r\n"
         L"Do you want to uninstall the currently installed higher-version package for this user and re-register this version now?",
         L"DesktopStub Registration (0x80073D06)",
-        MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND);
+        MB_YESNO | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
     if (choice != IDYES || !g_running.load() || g_shutdownState.IsRequested())
         return false;
 

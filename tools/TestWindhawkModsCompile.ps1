@@ -52,34 +52,51 @@ function Resolve-WindhawkToolchain {
             continue
         }
 
-        $apiHeader = Get-ChildItem -LiteralPath $engineRoot -Filter 'windhawk_api.h' -Recurse -File -ErrorAction SilentlyContinue |
-            Sort-Object FullName -Descending |
-            Select-Object -First 1
-        if (-not $apiHeader) {
-            continue
+        $engineDir = $null
+        $iniPath = Join-Path $dir 'windhawk.ini'
+        if (Test-Path -LiteralPath $iniPath) {
+            $iniText = Get-Content -LiteralPath $iniPath -Raw -ErrorAction SilentlyContinue
+            if ($iniText -match '(?m)^\s*EnginePath\s*=\s*(.+?)\s*$') {
+                $candidateEngine = Join-Path $dir $Matches[1].Trim()
+                if (Test-Path -LiteralPath $candidateEngine) {
+                    $engineDir = $candidateEngine
+                }
+            }
         }
-        $engineDir = $apiHeader.DirectoryName
-        $lib64 = Join-Path $engineDir '64\windhawk.lib'
-        $lib32 = Join-Path $engineDir '32\windhawk.lib'
-        if (-not (Test-Path -LiteralPath $lib64)) {
+        $lib64 = if ($engineDir) { Join-Path $engineDir '64\windhawk.lib' } else { '' }
+        $lib32 = if ($engineDir) { Join-Path $engineDir '32\windhawk.lib' } else { '' }
+        if ([string]::IsNullOrWhiteSpace($lib64) -or -not (Test-Path -LiteralPath $lib64)) {
             $found64 = Get-ChildItem -LiteralPath $engineRoot -Filter 'windhawk.lib' -Recurse -File -ErrorAction SilentlyContinue |
                 Where-Object { $_.Directory.Name -eq '64' } |
                 Sort-Object FullName -Descending |
                 Select-Object -First 1
-            if ($found64) { $lib64 = $found64.FullName }
+            if ($found64) {
+                $lib64 = $found64.FullName
+                if (-not $engineDir) { $engineDir = $found64.Directory.Parent.FullName }
+            }
         }
-        if (-not (Test-Path -LiteralPath $lib32)) {
+        if ([string]::IsNullOrWhiteSpace($lib32) -or -not (Test-Path -LiteralPath $lib32)) {
             $found32 = Get-ChildItem -LiteralPath $engineRoot -Filter 'windhawk.lib' -Recurse -File -ErrorAction SilentlyContinue |
                 Where-Object { $_.Directory.Name -eq '32' } |
                 Sort-Object FullName -Descending |
                 Select-Object -First 1
-            if ($found32) { $lib32 = $found32.FullName }
+            if ($found32) {
+                $lib32 = $found32.FullName
+                if (-not $engineDir) { $engineDir = $found32.Directory.Parent.FullName }
+            }
+        }
+        $apiHeader = Get-ChildItem -LiteralPath $dir -Filter 'windhawk_api.h' -Recurse -File -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+        if (-not $apiHeader -or (-not (Test-Path -LiteralPath $lib64) -and -not (Test-Path -LiteralPath $lib32))) {
+            continue
         }
 
         return [pscustomobject]@{
             Root      = $dir
             Clang     = $clang
             EngineDir = $engineDir
+            ApiDir    = $apiHeader.DirectoryName
             Lib64     = $lib64
             Lib32     = $lib32
         }
@@ -261,14 +278,25 @@ try {
             }
             $clangArgs.Add('-O2')
             $clangArgs.Add('-shared')
+            $clangArgs.Add('-s')
+            $clangArgs.Add('-DUNICODE')
+            $clangArgs.Add('-D_UNICODE')
+            $clangArgs.Add('-DWINVER=0x0A00')
+            $clangArgs.Add('-D_WIN32_WINNT=0x0A00')
+            $clangArgs.Add('-D_WIN32_IE=0x0A00')
+            $clangArgs.Add('-DNTDDI_VERSION=0x0A000008')
+            $clangArgs.Add('-D__USE_MINGW_ANSI_STDIO=0')
             $clangArgs.Add('-DWH_MOD')
             $clangArgs.Add("-DWH_MOD_ID=L`"$($mod.Id)`"")
             $clangArgs.Add("-DWH_MOD_VERSION=L`"$($mod.Version)`"")
-            $clangArgs.Add("-I$($toolchain.EngineDir)")
+            if (-not [string]::IsNullOrWhiteSpace($toolchain.ApiDir)) {
+                $clangArgs.Add("-I$($toolchain.ApiDir)")
+            }
             $clangArgs.Add('-include')
             $clangArgs.Add('windhawk_api.h')
             $clangArgs.Add('-target')
             $clangArgs.Add($triple)
+            $clangArgs.Add('-Wl,--export-all-symbols')
             $clangArgs.Add($whLib)
             $clangArgs.Add('-x')
             $clangArgs.Add('c++')

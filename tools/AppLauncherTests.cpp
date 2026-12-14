@@ -34,10 +34,15 @@ void Model(){
         defaults.target.empty()&&defaults.iconMode==L"Auto"&&defaults.iconSizePercent==64,"new launcher is inert and uses centered automatic artwork defaults");
     LaunchRequest request;Check(!BuildLaunchRequest(defaults,request,error)&&!error.empty(),"unconfigured launcher explains setup without a launch request");
     for(const auto* target:{L"C:\\Program Files\\App\\app.exe",L"D:\\Folder\\File name.docx",L"\\\\server\\share\\file.pdf",L"notepad.exe",
-        L"https://example.invalid/a?q=x&b=y",L"mailto:fixture@example.invalid",L"steam://rungameid/123",L"shell:AppsFolder\\Fixture!App",L"%LOCALAPPDATA%\\Programs\\app.exe"}){
+        L"http://example.invalid/page",L"https://example.invalid/a?q=x&b=y",L"mailto:fixture@example.invalid",L"ms-settings:display",
+        L"ms-windows-store://home",L"ms-clock:alarm",L"discord://channels/@me",L"spotify:track:123",L"steam://rungameid/123",L"%LOCALAPPDATA%\\Programs\\app.exe"}){
         auto value=std::wstring(target);Check(NormalizeSetting(L"Launcher.Target",value,error),"explicit file/program/URL target is accepted without evaluating a shell command");}
-    for(const auto* target:{L"C:relative.exe",L"app.exe --argument",L"\"C:\\app.exe\" & bad.exe",L"javascript:alert(1)",L"vbscript:x",L"data:text/html,x",L"https://bad.invalid/\nline"}){
-        auto value=std::wstring(target);Check(!NormalizeSetting(L"Target",value,error),"ambiguous combined command or script/control-character URI is rejected");}
+    for(const auto* target:{L"C:relative.exe",L"app.exe --argument",L"\"C:\\app.exe\" & bad.exe",L"javascript:alert(1)",L"vbscript:x",L"data:text/html,x",
+        L"ms-msdt:/id/PCWDiagnostic",L"search-ms:query=test",L"shell:AppsFolder\\Fixture!App",L"file:///C:/Windows/win.ini",L"jscript:1",
+        L"mhtml:http://example.invalid/",L"ms-cxh://test",L"unknown-scheme://payload",L"\\\\?\\C:\\Windows\\System32\\cmd.exe",
+        L"\\\\?\\UNC\\server\\share\\file.exe",L"https://bad.invalid/\nline"}){
+        auto value=std::wstring(target);Check(!NormalizeSetting(L"Target",value,error),"ambiguous combined command, extended device path, or disallowed/control-character URI is rejected");}
+    Check(!UncPath(L"\\\\?\\C:\\Windows\\System32\\cmd.exe")&&!UncPath(L"\\\\?\\UNC\\server\\share\\file.exe"),"UncPath rejects \\\\?\\ extended-length device prefixes");
     for(const auto& setting:std::vector<std::pair<std::wstring,std::wstring>>{{L"IconMode",L"custom"},{L"IconIndex",L"-32768"},{L"IconIndex",L"32767"},
         {L"IconSizePercent",L"10"},{L"IconSizePercent",L"100"},{L"WorkingDirectory",L"%TEMP%\\fixture"}}){auto value=setting.second;Check(NormalizeSetting(setting.first,value,error),"supported launcher field normalizes");}
     for(const auto& setting:std::vector<std::pair<std::wstring,std::wstring>>{{L"IconMode",L"Remote"},{L"IconIndex",L"32768"},{L"IconSizePercent",L"9"},

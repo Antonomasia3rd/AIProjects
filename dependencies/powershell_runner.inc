@@ -293,21 +293,36 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
         : nullptr;
     bool attrListInitialized = attrList != nullptr &&
         InitializeProcThreadAttributeList(attrList, 1, 0, &attrSize) != FALSE;
-    bool hasAttrList = attrListInitialized &&
-        UpdateProcThreadAttribute(attrList, 0,
-            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handleList, sizeof(HANDLE) * inheritedCount, nullptr, nullptr) != FALSE;
-    if (hasAttrList)
-        siEx.lpAttributeList = attrList;
-    else
-        siEx.StartupInfo.cb = sizeof(STARTUPINFOW);
+    if (!attrListInitialized)
+    {
+        result.started = false;
+        result.failedCall = L"InitializeProcThreadAttributeList";
+        result.failedCallError = GetLastError();
+        CloseHandle(w);
+        CloseHandle(nulIn);
+        CloseHandle(r);
+        return result;
+    }
+    if (!UpdateProcThreadAttribute(attrList, 0,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handleList, sizeof(HANDLE) * inheritedCount, nullptr, nullptr))
+    {
+        result.started = false;
+        result.failedCall = L"UpdateProcThreadAttribute";
+        result.failedCallError = GetLastError();
+        DeleteProcThreadAttributeList(attrList);
+        CloseHandle(w);
+        CloseHandle(nulIn);
+        CloseHandle(r);
+        return result;
+    }
+    siEx.lpAttributeList = attrList;
 
     PROCESS_INFORMATION pi{};
 
-    DWORD creationFlags = CREATE_NO_WINDOW | (hasAttrList ? EXTENDED_STARTUPINFO_PRESENT : 0);
+    DWORD creationFlags = CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT;
     BOOL started = CreateProcessW(options.powerShellExe.c_str(), &cmdline[0], nullptr, nullptr, TRUE,
         creationFlags, nullptr, nullptr, &siEx.StartupInfo, &pi);
-    if (attrListInitialized)
-        DeleteProcThreadAttributeList(attrList);
+    DeleteProcThreadAttributeList(attrList);
 
     CloseHandle(w);
     CloseHandle(nulIn);
@@ -457,7 +472,7 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
     {
         exitCode = WAIT_TIMEOUT;
     }
-    if (outputLimitExceeded)
+    else if (outputLimitExceeded)
     {
         exitCode = ERROR_FILE_TOO_LARGE;
     }

@@ -22,10 +22,14 @@ function Invoke-ReviewProcess {
     $started = $false
     $processId = $null
     $killTree = {
-        try { if ($started -and -not $p.HasExited) { $p.Kill($true) } } catch {}
-        if ($null -ne $processId) {
-            try { & taskkill.exe /T /F /PID $processId 2>$null | Out-Null } catch {}
-        }
+        try {
+            if ($started -and -not $p.HasExited) {
+                try { $p.Kill($true) } catch {}
+                if ($null -ne $processId -and -not $p.HasExited) {
+                    try { & taskkill.exe /T /F /PID $processId 2>$null | Out-Null } catch {}
+                }
+            }
+        } catch {}
     }
     try {
         if (-not $p.Start()) { throw "Cannot start stage: $Label" }

@@ -1044,15 +1044,18 @@ static bool LaunchProgramOnDesktop(const AppConfig& config, const ProgramConfig&
         verifiedProgram.workingDirectory = workingDirectoryPin.finalPath;
     }
 
-    EnablePrivilege(SE_ASSIGNPRIMARYTOKEN_NAME);
-    EnablePrivilege(SE_INCREASE_QUOTA_NAME);
-    EnablePrivilege(SE_TCB_NAME);
+    if (!EnablePrivilege(SE_ASSIGNPRIMARYTOKEN_NAME) ||
+        !EnablePrivilege(SE_INCREASE_QUOTA_NAME) ||
+        !EnablePrivilege(SE_TCB_NAME)) {
+        LogServiceWarning(L"Could not enable required token privileges for session " + std::to_wstring(session.id));
+        return false;
+    }
 
     HANDLE rawSelfToken = nullptr;
     if (!OpenProcessToken(
             GetCurrentProcess(),
             TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_QUERY |
-                TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID,
+                TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID | TOKEN_ADJUST_PRIVILEGES,
             &rawSelfToken)) {
         return false;
     }
@@ -1069,6 +1072,26 @@ static bool LaunchProgramOnDesktop(const AppConfig& config, const ProgramConfig&
         return false;
     }
     aip::UniqueKernelHandle primaryToken(rawPrimaryToken);
+
+    auto disableTokenPrivilege = [](HANDLE token, const wchar_t* privilegeName) -> bool {
+        TOKEN_PRIVILEGES tp = {};
+        tp.PrivilegeCount = 1;
+        if (!LookupPrivilegeValueW(nullptr, privilegeName, &tp.Privileges[0].Luid)) {
+            return false;
+        }
+        tp.Privileges[0].Attributes = 0;
+        if (!AdjustTokenPrivileges(token, FALSE, &tp, sizeof(tp), nullptr, nullptr)) {
+            return false;
+        }
+        DWORD err = GetLastError();
+        return err == ERROR_SUCCESS || err == ERROR_NOT_ALL_ASSIGNED;
+    };
+    if (!disableTokenPrivilege(primaryToken.Get(), SE_TCB_NAME) ||
+        !disableTokenPrivilege(primaryToken.Get(), SE_ASSIGNPRIMARYTOKEN_NAME) ||
+        !disableTokenPrivilege(primaryToken.Get(), SE_INCREASE_QUOTA_NAME)) {
+        LogServiceWarning(L"Could not disable sensitive privileges on child token for session " + std::to_wstring(session.id));
+        return false;
+    }
 
     DWORD tokenSessionId = session.id;
     if (!SetTokenInformation(primaryToken.Get(), TokenSessionId, &tokenSessionId, sizeof(tokenSessionId))) {

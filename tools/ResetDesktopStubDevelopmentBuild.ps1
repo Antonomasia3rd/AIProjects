@@ -38,6 +38,7 @@ function OwnedProcesses{
 $taskStamp=[TimeZoneInfo]::ConvertTimeFromUtc([DateTime]::UtcNow,[TimeZoneInfo]::Local).ToString('yyyyMMdd-HHmmss')
 $taskArchive=Join-Path $taskRoot ('artifacts\desktopstub-reset-'+$taskStamp+'-'+[guid]::NewGuid().ToString('N').Substring(0,6))
 $taskManifest=Get-Content -LiteralPath (Join-Path $taskBeta 'beta-manifest.json') -Raw | ConvertFrom-Json
+if(@($taskManifest.Files).Count-le 0){throw 'Beta manifest contains no files.'}
 foreach($file in $taskManifest.Files){$path=Join-Path $taskBeta $file.Name;if([IO.Path]::GetFileName($file.Name)-ne $file.Name-or !(Test-Path -LiteralPath $path -PathType Leaf)-or (Get-FileHash -LiteralPath $path).Hash-ne $file.SHA256){throw 'Beta manifest verification failed.'}}
 OrdinaryTree $taskBeta;foreach($p in @($taskBuild)+$taskProfiles){OrdinaryTree $p}
 Write-Output ('Scope: '+$taskBuild+'; installation '+$taskInstall+'; user '+$taskSid)
@@ -102,7 +103,7 @@ function RemoveOwnedPackages([string]$Label){
   if(!$package.InstallLocation-or $package.IsFramework-or $package.IsResourcePackage){continue}
   $location=Full $package.InstallLocation;$owned=(Within $location $taskBuild)-or (Within $location $taskShared)-or (Within $location $taskLegacy)
   if(!$owned){$marker=Join-Path $location 'registration.owner';if(Test-Path -LiteralPath $marker -PathType Leaf){
-    $lines=@(Get-Content -LiteralPath $marker);if($lines.Count-ge 6-and $lines[0]-eq 'AIP_TILE_REGISTRATION_V1'-and $keys.Contains($lines[4])){$owned=$true}
+    $lines=@(Get-Content -LiteralPath $marker);if($lines.Count-ge 6-and $lines[0]-eq 'AIP_TILE_REGISTRATION_V1'-and ![string]::IsNullOrWhiteSpace($lines[4])-and $keys.Contains((Full $lines[4]))){$owned=$true}
   }}
   if(!$owned){continue}
   $env:DESKTOPSTUB_RESET_PACKAGE=$package.PackageFullName
@@ -172,5 +173,5 @@ if($ValidateColdStart){
 }
 foreach($file in $taskManifest.Files){if((Get-FileHash -LiteralPath (Join-Path $taskBuild $file.Name)).Hash-ne $file.SHA256){throw 'Installed beta payload changed.'}}
 if($ArchiveValidationBuild){$validation=Join-Path $taskRoot 'build';$null=$taskAllowed.Add((Full $validation));ArchiveDirectory $validation 'validation-build'}
-$receipt=[pscustomobject]@{Archive=$taskArchive;Beta=$taskBeta;Installed=$taskBuild;ColdStartValidated=$taskColdPassed;SingleExeTrial=[bool]$ValidateSingleExe;FreshSettingsAbsent=!(Test-Path -LiteralPath (Join-Path $taskBuild 'DesktopStub.ini'));ResidentsRemaining=(OwnedProcesses).Count;InstallationScope=$taskInstall}
+$receipt=[pscustomobject]@{Archive=$taskArchive;Beta=$taskBeta;Installed=$taskBuild;ColdStartValidated=$taskColdPassed;SingleExeTrial=[bool]($ValidateColdStart -and $ValidateSingleExe);FreshSettingsAbsent=!(Test-Path -LiteralPath (Join-Path $taskBuild 'DesktopStub.ini'));ResidentsRemaining=(OwnedProcesses).Count;InstallationScope=$taskInstall}
 [IO.File]::WriteAllText((Join-Path $taskArchive 'reset-result.json'),($receipt|ConvertTo-Json));$receipt|ConvertTo-Json -Compress

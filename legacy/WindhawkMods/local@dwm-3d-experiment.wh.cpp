@@ -1530,6 +1530,15 @@ BOOL Wh_ModInit()
         return FALSE;
     }
     g_buildNumber = osVersion.dwBuildNumber;
+    if (g_buildNumber < os_build::build_w10_2004 ||
+        g_buildNumber > os_build::build_w11_25h2)
+    {
+        Wh_Log(L"Unsupported Windows build: %lu (supported: %lu-%lu)",
+               g_buildNumber,
+               static_cast<ULONG>(os_build::build_w10_2004),
+               static_cast<ULONG>(os_build::build_w11_25h2));
+        return FALSE;
+    }
 
     g_unloading.store(false, std::memory_order_release);
     g_fWindows81.store(Wh_GetIntSetting(L"windows81") != 0, std::memory_order_relaxed);

@@ -2,6 +2,7 @@
 // are owned by the content host; this module never publishes notifications.
 
 #include "../http_fetch.inc"
+#include "../winrt_activation.h"
 
 struct RssFeedItem
 {
@@ -377,11 +378,13 @@ static RssFeedSnapshot RssParseFeedXml(const std::wstring& xml, const RssFeedSet
 
     try
     {
-        WinrtApartmentGuard apartment(winrt::apartment_type::single_threaded);
+        WinrtApartmentGuard apartment(winrt::apartment_type::multi_threaded);
         using namespace winrt::Windows::Data::Xml::Dom;
 
-        XmlDocument doc;
-        XmlLoadSettings loadSettings;
+        const auto xmlFactory = aip::AcquireUncachedActivationFactory<XmlDocument, winrt::Windows::Foundation::IActivationFactory>();
+        auto doc = xmlFactory.ActivateInstance<XmlDocument>();
+        const auto loadSettingsFactory = aip::AcquireUncachedActivationFactory<XmlLoadSettings, winrt::Windows::Foundation::IActivationFactory>();
+        auto loadSettings = loadSettingsFactory.ActivateInstance<XmlLoadSettings>();
         loadSettings.ProhibitDtd(true);
         loadSettings.ResolveExternals(false);
         loadSettings.ElementContentWhiteSpace(false);

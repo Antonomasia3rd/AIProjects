@@ -939,9 +939,18 @@ bool FindIatSlotRva(const LoadedImageInfo& img,
         return false;
     }
 
-    const auto* desc = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(
-        img.base + dir.VirtualAddress);
-    for (; desc->Name != 0; ++desc) {
+    const DWORD maxDescCount = dir.Size / sizeof(IMAGE_IMPORT_DESCRIPTOR);
+    for (DWORD d = 0; d < maxDescCount; ++d) {
+        const DWORD descRva =
+            dir.VirtualAddress + d * sizeof(IMAGE_IMPORT_DESCRIPTOR);
+        if (!IsRvaRangeInImage(img, descRva, sizeof(IMAGE_IMPORT_DESCRIPTOR))) {
+            break;
+        }
+        const auto* desc = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(
+            img.base + descRva);
+        if (desc->Name == 0) {
+            break;
+        }
         if (!IsRvaRangeInImage(img, desc->Name, 1)) {
             continue;
         }
@@ -1124,6 +1133,25 @@ bool IsWindows8FamilyOs() {
            (vi.dwMinorVersion == 2 || vi.dwMinorVersion == 3);
 }
 
+bool IsWindows10OrNewerOs() {
+    using RtlGetVersion_t = LONG(NTAPI*)(OSVERSIONINFOW*);
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    if (!ntdll) {
+        return false;
+    }
+    auto pRtlGetVersion = reinterpret_cast<RtlGetVersion_t>(
+        GetProcAddress(ntdll, "RtlGetVersion"));
+    if (!pRtlGetVersion) {
+        return false;
+    }
+    OSVERSIONINFOW vi{};
+    vi.dwOSVersionInfoSize = sizeof(vi);
+    if (pRtlGetVersion(&vi) != 0) {
+        return false;
+    }
+    return vi.dwMajorVersion >= 10;
+}
+
 LONG SendKernelPolicyDword(const GUID& subgroupGuid,
                            const GUID& settingGuid,
                            const wchar_t* label,
@@ -1263,26 +1291,33 @@ DWORD WINAPI UmpoPipeServerThread(void*) {
                 if (wr == WAIT_OBJECT_0) {
                     CancelIoEx(pipe, &ov);
                     DWORD dummy = 0;
-                    GetOverlappedResult(pipe, &ov, &dummy, TRUE);
+                    if (GetOverlappedResult(pipe, &ov, &dummy, TRUE)) {
+                        DisconnectNamedPipe(pipe);
+                    }
                     break;
                 }
                 if (wr == WAIT_TIMEOUT) {
                     CancelIoEx(pipe, &ov);
                     DWORD dummy = 0;
-                    GetOverlappedResult(pipe, &ov, &dummy, TRUE);
+                    const BOOL lateConnected =
+                        GetOverlappedResult(pipe, &ov, &dummy, TRUE);
                     restoreTimeoutIfActive(L"server failsafe timeout");
                     restoreDisplayReqIfActive(L"server failsafe timeout");
-                    continue;
-                }
-                if (wr != WAIT_OBJECT_0 + 1) {
+                    if (!lateConnected) {
+                        continue;
+                    }
+                } else if (wr != WAIT_OBJECT_0 + 1) {
                     CancelIoEx(pipe, &ov);
                     DWORD dummy = 0;
-                    GetOverlappedResult(pipe, &ov, &dummy, TRUE);
+                    if (GetOverlappedResult(pipe, &ov, &dummy, TRUE)) {
+                        DisconnectNamedPipe(pipe);
+                    }
                     continue;
-                }
-                DWORD dummy = 0;
-                if (!GetOverlappedResult(pipe, &ov, &dummy, FALSE)) {
-                    continue;
+                } else {
+                    DWORD dummy = 0;
+                    if (!GetOverlappedResult(pipe, &ov, &dummy, FALSE)) {
+                        continue;
+                    }
                 }
             } else if (err != ERROR_PIPE_CONNECTED) {
                 if (WaitForSingleObject(g_stopEvent, 100) == WAIT_OBJECT_0) {
@@ -2096,7 +2131,9 @@ void ResolveAllWinlogonTargets(void*& outSetSignal,
             outGetLockScreenDesktop);
     }
 
-    if (okSet && okDelay && okDispId && okSlide && okDelayState) {
+    const bool needGetLockDesk = IsWindows10OrNewerOs();
+    if (okSet && okDelay && okDispId && okSlide && okDelayState &&
+        (!needGetLockDesk || okGetLockDesk)) {
         return;
     }
 

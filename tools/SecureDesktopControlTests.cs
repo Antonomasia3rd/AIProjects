@@ -114,7 +114,9 @@ static class SecureDesktopControlTests
                     new[] { "--configure-only", "--startup" }, new[] { "--configure-only", "--set", "Control.RunAtStartup=1" },
                     new[] { "--configure-only", "--set", "General.LaunchSpacingMs=invalid" }, new[] { "--configure-only", "--set", "Unknown.Key=1" },
                     new[] { "--start-service", "--show-config" }, new[] { "--start-service", "--password-profile" },
-                    new[] { "--configure-only", "--set", "Program:Example.With.Dots.Path=", "--set", "Program:Example.With.Dots.CommandLine=anything.exe" }
+                    new[] { "--configure-only", "--set", "Program:Example.With.Dots.Path=", "--set", "Program:Example.With.Dots.CommandLine=anything.exe" },
+                    new[] { "--configure-only", "--set", @"General.Desktop=WinSta0\Default" },
+                    new[] { "--configure-only", "--set", @"Program:Example.With.Dots.Desktop=WinSta0\Default" }
                 }) Check(run(args) != 0 && before.SequenceEqual(File.ReadAllBytes(ini)), "Rejected mixed/invalid commands must leave every section unchanged.");
                 Check(nativeCalls == 0, "Rejected commands must not perform native actions.");
                 using (var held = new FileStream(ini, FileMode.Open, FileAccess.Read, FileShare.Read))

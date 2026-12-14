@@ -344,7 +344,9 @@ static bool OpenKuroSignInForTile(HWND owner,const std::wstring& tileId){
     const auto found=std::find_if(cfg.tiles.begin(),cfg.tiles.end(),[&](const auto& tile){return tile.id==tileId;});
     if(found==cfg.tiles.end()||found->type!=aip::content::TileInstanceType::Wuwa)return false;
     const HRESULT comResult=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
-    if(FAILED(comResult)&&comResult!=RPC_E_CHANGED_MODE)return false;
+    if(FAILED(comResult)){
+        DESKTOPSTUB_CONTENT_MESSAGEBOX(owner,L"Embedded sign-in needs the app's UI thread. Reopen it from Tiles.",L"Wuthering Waves sign-in",MB_OK|MB_ICONWARNING);return false;
+    }
     struct ComInitGuard{bool active=false;~ComInitGuard(){if(active)CoUninitialize();}} comGuard{SUCCEEDED(comResult)};
     WNDCLASSW cls{};cls.hInstance=GetModuleHandleW(nullptr);cls.lpfnWndProc=WindowProc;cls.lpszClassName=L"DesktopStubKuroSignIn";
     cls.hCursor=LoadCursorW(nullptr,IDC_ARROW);cls.hbrBackground=reinterpret_cast<HBRUSH>(COLOR_WINDOW+1);

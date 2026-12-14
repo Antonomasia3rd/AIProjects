@@ -757,14 +757,12 @@ void RecordStyleCall(HWND hwnd, int index, bool guarded) {
 
 BOOL WINAPI ShowWindow_Hook(HWND hwnd, int command) {
     DWORD error = GetLastError();
-    BOOL result;
-    if (!g_shuttingDown && IsForeignThread() && IsTrackedClass(hwnd)) {
-        result = HandleGameShowWindow(hwnd, command);
-    } else {
-        result = RealShowWindow(hwnd, command);
-    }
+    bool tracked = !g_shuttingDown && IsForeignThread() && IsTrackedClass(hwnd);
     SetLastError(error);
-    return result;
+    if (tracked) {
+        return HandleGameShowWindow(hwnd, command);
+    }
+    return RealShowWindow(hwnd, command);
 }
 
 // The game moves its windows with SetWindowPos every frame. When a move
@@ -1539,7 +1537,11 @@ BOOL Wh_ModInit() {
                 reinterpret_cast<void**>(&g_ShowWindow_Original)) != FALSE;
         }
         if (wantStyleHook) {
+#ifdef _WIN64
             FARPROC function = GetProcAddress(user32, "SetWindowLongPtrW");
+#else
+            FARPROC function = GetProcAddress(user32, "SetWindowLongW");
+#endif
             if (function) hookedStyle = Wh_SetFunctionHook(
                 reinterpret_cast<void*>(function),
                 reinterpret_cast<void*>(SetWindowLongPtrW_Hook),

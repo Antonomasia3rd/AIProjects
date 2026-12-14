@@ -1418,6 +1418,43 @@ static const wchar_t* ApplicationTriggerResultName(winrt::Windows::ApplicationMo
     }
 }
 
+static std::vector<LiveTileSuccessLogWatch> PreparePackagedLiveTileActivationWatchesAndMirrorXml(const std::wstring& packageFamilyName)
+{
+    std::vector<LiveTileSuccessLogWatch> successWatches;
+    auto addSuccessWatch = [&](const std::wstring& path)
+    {
+        if (path.empty())
+            return;
+        unsigned long long size = 0;
+        TryGetFileSize64(path, size);
+        successWatches.push_back({ path, size });
+    };
+
+    addSuccessWatch(LiveTileActivationTraceLogPath());
+
+    std::wstring packageLogPath = PackageLiveTileActivationTraceLogPath(packageFamilyName);
+    if (!packageLogPath.empty())
+        addSuccessWatch(packageLogPath);
+
+    std::wstring packageLocalState = PackageLocalStateDir(packageFamilyName);
+    std::wstring packagePendingXml = PackagePendingLiveTileXmlPath(packageFamilyName);
+    if (!packageLocalState.empty() && !packagePendingXml.empty())
+    {
+        SHCreateDirectoryExW(nullptr, packageLocalState.c_str(), nullptr);
+
+        std::wstring pendingXmlText;
+        if (ReadTextFile(PendingLiveTileXmlPath(), pendingXmlText) && !pendingXmlText.empty())
+        {
+            if (WriteUtf8BomTextFile(packagePendingXml, pendingXmlText))
+                Log(g_ui.liveTilePendingXmlMirrored.c_str(), packagePendingXml.c_str());
+            else
+                Log(g_ui.liveTilePendingXmlMirrorFailed.c_str(), packagePendingXml.c_str(), static_cast<unsigned long>(GetLastError()));
+        }
+    }
+
+    return successWatches;
+}
+
 static bool TriggerPackagedLiveTileBackgroundTask(
     const ManifestDisplayInfo& manifestInfo,
     std::wstring& failureMessage)
@@ -1429,86 +1466,125 @@ static bool TriggerPackagedLiveTileBackgroundTask(
     if (!ForceRegisterWin8HelperManifestForBackgroundTask(manifestInfo, packageFamilyName, packageFullName, failureMessage))
         return false;
 
-    unsigned long long activationLogSizeBefore = 0;
-    TryGetFileSize64(LiveTileActivationTraceLogPath(), activationLogSizeBefore);
+    std::vector<LiveTileSuccessLogWatch> successWatches = PreparePackagedLiveTileActivationWatchesAndMirrorXml(packageFamilyName);
 
-    try
+    auto runInMta = [&](auto& self, bool allowWorkerFallback) -> bool
     {
-        WinrtApartmentGuard apartment(winrt::apartment_type::multi_threaded);
-        using namespace winrt::Windows::ApplicationModel::Background;
-
-        const auto backgroundTaskTimeout = std::chrono::milliseconds(5000);
-        BackgroundAccessStatus access = aip::AwaitWinrtOperation(
-            BackgroundExecutionManager::RequestAccessAsync(),
-            backgroundTaskTimeout,
-            L"Background task access request timed out.");
-        Log(g_ui.liveTileBackgroundAccessRequestReturned.c_str(),
-            BackgroundAccessStatusText(access).c_str(), static_cast<int>(access));
-
-        const std::wstring taskName = ManifestLiveTileBackgroundTaskName();
-        const std::wstring entryPoint = ManifestLiveTileBackgroundTaskClassId();
-
-        for (auto const& item : BackgroundTaskRegistration::AllTasks())
+        try
         {
-            auto registration = item.Value();
-            if (IEquals(std::wstring(registration.Name().c_str()), taskName))
+            WinrtApartmentGuard apartment(winrt::apartment_type::multi_threaded);
+            if (apartment.changedMode)
             {
-                Log(g_ui.liveTileBackgroundTaskRemovingPrevious.c_str(), taskName.c_str());
-                registration.Unregister(true);
+                if (!allowWorkerFallback)
+                {
+                    failureMessage = FormatWide(g_ui.liveTileBackgroundTaskFailedHresult.c_str(),
+                        Hex64(static_cast<uint32_t>(RPC_E_CHANGED_MODE)).c_str());
+                    return false;
+                }
+
+                bool workerOk = false;
+                try
+                {
+                    std::thread worker([&]()
+                    {
+                        workerOk = self(self, false);
+                    });
+                    worker.join();
+                }
+                catch (const std::exception& ex)
+                {
+                    failureMessage = FormatWide(g_ui.liveTileBackgroundTaskFailedException.c_str(), ExceptionTextToWide(ex).c_str());
+                    return false;
+                }
+                catch (...)
+                {
+                    failureMessage = FormatWide(g_ui.liveTileBackgroundTaskFailedException.c_str(), UnknownExceptionText().c_str());
+                    return false;
+                }
+                return workerOk;
             }
-        }
 
-        ApplicationTrigger trigger;
-        BackgroundTaskBuilder builder;
-        builder.Name(winrt::hstring(taskName));
-        builder.TaskEntryPoint(winrt::hstring(entryPoint));
-        builder.SetTrigger(trigger);
-        auto registration = builder.Register();
-        Log(g_ui.liveTileBackgroundTaskRegistered.c_str(),
-            std::wstring(registration.Name().c_str()).c_str(), entryPoint.c_str());
+            using namespace winrt::Windows::ApplicationModel::Background;
 
-        ApplicationTriggerResult result = aip::AwaitWinrtOperation(
-            trigger.RequestAsync(),
-            backgroundTaskTimeout,
-            L"Background task activation request timed out.");
-        Log(g_ui.liveTileBackgroundTaskRequestReturned.c_str(),
-            ApplicationTriggerResultName(result), static_cast<int>(result));
+            const auto backgroundTaskTimeout = std::chrono::milliseconds(5000);
+            const auto executionManager = aip::AcquireUncachedActivationFactory<BackgroundExecutionManager, IBackgroundExecutionManagerStatics>();
+            BackgroundAccessStatus access = aip::AwaitWinrtOperation(
+                executionManager.RequestAccessAsync(),
+                backgroundTaskTimeout,
+                L"Background task access request timed out.");
+            Log(g_ui.liveTileBackgroundAccessRequestReturned.c_str(),
+                BackgroundAccessStatusText(access).c_str(), static_cast<int>(access));
 
-        if (result != ApplicationTriggerResult::Allowed && result != ApplicationTriggerResult::CurrentlyRunning)
-        {
-            failureMessage = FormatWide(g_ui.liveTileBackgroundTaskRequestFailed.c_str(),
-                ApplicationTriggerResultName(result));
+            const std::wstring taskName = ManifestLiveTileBackgroundTaskName();
+            const std::wstring entryPoint = ManifestLiveTileBackgroundTaskClassId();
+
+            const auto taskRegistrations = aip::AcquireUncachedActivationFactory<BackgroundTaskRegistration, IBackgroundTaskRegistrationStatics>();
+            for (auto const& item : taskRegistrations.AllTasks())
+            {
+                auto registration = item.Value();
+                if (IEquals(std::wstring(registration.Name().c_str()), taskName))
+                {
+                    Log(g_ui.liveTileBackgroundTaskRemovingPrevious.c_str(), taskName.c_str());
+                    registration.Unregister(true);
+                }
+            }
+
+            const auto triggerFactory = aip::AcquireUncachedActivationFactory<ApplicationTrigger, winrt::Windows::Foundation::IActivationFactory>();
+            auto trigger = triggerFactory.ActivateInstance<ApplicationTrigger>();
+            const auto builderFactory = aip::AcquireUncachedActivationFactory<BackgroundTaskBuilder, winrt::Windows::Foundation::IActivationFactory>();
+            auto builder = builderFactory.ActivateInstance<BackgroundTaskBuilder>();
+            builder.Name(winrt::hstring(taskName));
+            builder.TaskEntryPoint(winrt::hstring(entryPoint));
+            builder.SetTrigger(trigger);
+            auto registration = builder.Register();
+            Log(g_ui.liveTileBackgroundTaskRegistered.c_str(),
+                std::wstring(registration.Name().c_str()).c_str(), entryPoint.c_str());
+
+            ApplicationTriggerResult result = aip::AwaitWinrtOperation(
+                trigger.RequestAsync(),
+                backgroundTaskTimeout,
+                L"Background task activation request timed out.");
+            Log(g_ui.liveTileBackgroundTaskRequestReturned.c_str(),
+                ApplicationTriggerResultName(result), static_cast<int>(result));
+
+            if (result != ApplicationTriggerResult::Allowed && result != ApplicationTriggerResult::CurrentlyRunning)
+            {
+                failureMessage = FormatWide(g_ui.liveTileBackgroundTaskRequestFailed.c_str(),
+                    ApplicationTriggerResultName(result));
+                return false;
+            }
+
+            if (WaitForPackagedLiveTileHelperSuccess(successWatches, 10000))
+            {
+                LogText(g_ui.liveTileBackgroundTaskReportedSuccess);
+                return true;
+            }
+
+            failureMessage = FormatWide(g_ui.liveTileBackgroundTaskNoSuccess.c_str(), ApplicationTriggerResultName(result));
             return false;
         }
-
-        if (WaitForPackagedLiveTileHelperSuccess(activationLogSizeBefore, 10000))
+        catch (const winrt::hresult_error& e)
         {
-            LogText(g_ui.liveTileBackgroundTaskReportedSuccess);
-            return true;
+            failureMessage = FormatWide(g_ui.liveTileBackgroundTaskFailedHresult.c_str(),
+                Hex64(static_cast<uint32_t>(e.code().value)).c_str());
+            std::wstring msg = e.message().c_str();
+            if (!msg.empty())
+                failureMessage += FormatWide(g_ui.liveTileErrorMessageSuffix.c_str(), msg.c_str());
+            return false;
         }
+        catch (const std::exception& ex)
+        {
+            failureMessage = FormatWide(g_ui.liveTileBackgroundTaskFailedException.c_str(), ExceptionTextToWide(ex).c_str());
+            return false;
+        }
+        catch (...)
+        {
+            failureMessage = FormatWide(g_ui.liveTileBackgroundTaskFailedException.c_str(), UnknownExceptionText().c_str());
+            return false;
+        }
+    };
 
-        failureMessage = FormatWide(g_ui.liveTileBackgroundTaskNoSuccess.c_str(), ApplicationTriggerResultName(result));
-        return false;
-    }
-    catch (const winrt::hresult_error& e)
-    {
-        failureMessage = FormatWide(g_ui.liveTileBackgroundTaskFailedHresult.c_str(),
-            Hex64(static_cast<uint32_t>(e.code().value)).c_str());
-        std::wstring msg = e.message().c_str();
-        if (!msg.empty())
-            failureMessage += FormatWide(g_ui.liveTileErrorMessageSuffix.c_str(), msg.c_str());
-        return false;
-    }
-    catch (const std::exception& ex)
-    {
-        failureMessage = FormatWide(g_ui.liveTileBackgroundTaskFailedException.c_str(), ExceptionTextToWide(ex).c_str());
-        return false;
-    }
-    catch (...)
-    {
-        failureMessage = FormatWide(g_ui.liveTileBackgroundTaskFailedException.c_str(), UnknownExceptionText().c_str());
-        return false;
-    }
+    return runInMta(runInMta, true);
 }
 
 static bool ActivatePackagedLiveTileUpdateOopServer(
@@ -1533,8 +1609,7 @@ static bool ActivatePackagedLiveTileUpdateOopServer(
         return false;
     }
 
-    unsigned long long activationLogSizeBefore = 0;
-    TryGetFileSize64(LiveTileActivationTraceLogPath(), activationLogSizeBefore);
+    std::vector<LiveTileSuccessLogWatch> successWatches = PreparePackagedLiveTileActivationWatchesAndMirrorXml(packageFamilyName);
 
     HSTRING className = nullptr;
     HRESULT hr = WindowsCreateString(classId.c_str(), static_cast<UINT32>(classId.size()), &className);
@@ -1564,7 +1639,7 @@ static bool ActivatePackagedLiveTileUpdateOopServer(
     Log(g_ui.liveTileOopActivated.c_str(),
         classId.c_str(), packageFullName.c_str());
 
-    if (WaitForPackagedLiveTileHelperSuccess(activationLogSizeBefore, 5000))
+    if (WaitForPackagedLiveTileHelperSuccess(successWatches, 5000))
     {
         LogText(g_ui.liveTileOopReportedSuccess);
         return true;

@@ -76,9 +76,11 @@ jobs:
           cache: npm
           cache-dependency-path: legacy/discord-ha-bot-starter/package-lock.json
 
-      - name: Test Minecraft-Bedrock-AFK offline audit
+      - name: Test Minecraft-Bedrock-AFK offline suite
         working-directory: legacy/Minecraft-Bedrock-AFK
-        run: npm run test:offline-audit
+        run: |
+          npm run test:offline-audit
+          node disconnect-blackbox-test.js
 
       - name: Install, build, and test discord-ha-bot-starter
         working-directory: legacy/discord-ha-bot-starter
@@ -158,7 +160,7 @@ jobs:
         uses: actions/cache@v4.2.3
         with:
           path: ${{ runner.temp }}\windhawk-portable
-          key: windhawk-portable-${{ env.WINDHAWK_VERSION }}-x64-v2
+          key: windhawk-portable-${{ env.WINDHAWK_VERSION }}-x64-v3
 
       - name: Install Windhawk portable toolchain
         if: steps.changes.outputs.should_run == 'true' && (steps.changes.outputs.compile_all == 'true' || steps.changes.outputs.mod_files != '' || steps.changes.outputs.run_logonui_tests == 'true')
@@ -167,8 +169,9 @@ jobs:
           $dest = Join-Path $env:RUNNER_TEMP 'windhawk-portable'
           $clang = Join-Path $dest 'Compiler\bin\clang++.exe'
           $engineRoot = Join-Path $dest 'Engine'
-          $hasApi = (Test-Path -LiteralPath $engineRoot) -and [bool](Get-ChildItem -LiteralPath $engineRoot -Filter 'windhawk_api.h' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1)
-          if ((Test-Path -LiteralPath $clang) -and $hasApi) {
+          $hasLib = (Test-Path -LiteralPath $engineRoot) -and [bool](Get-ChildItem -LiteralPath $engineRoot -Filter 'windhawk.lib' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1)
+          $hasApi = (Test-Path -LiteralPath $dest) -and [bool](Get-ChildItem -LiteralPath $dest -Filter 'windhawk_api.h' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1)
+          if ((Test-Path -LiteralPath $clang) -and $hasLib -and $hasApi) {
             Write-Host "Using cached Windhawk portable toolchain at $dest"
             exit 0
           }
@@ -189,8 +192,9 @@ jobs:
             throw "Windhawk portable install failed with exit code $($proc.ExitCode)"
           }
           Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
-          $hasApi = (Test-Path -LiteralPath $engineRoot) -and [bool](Get-ChildItem -LiteralPath $engineRoot -Filter 'windhawk_api.h' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1)
-          if (-not (Test-Path -LiteralPath $clang) -or -not $hasApi) {
+          $hasLib = (Test-Path -LiteralPath $engineRoot) -and [bool](Get-ChildItem -LiteralPath $engineRoot -Filter 'windhawk.lib' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1)
+          $hasApi = (Test-Path -LiteralPath $dest) -and [bool](Get-ChildItem -LiteralPath $dest -Filter 'windhawk_api.h' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1)
+          if (-not (Test-Path -LiteralPath $clang) -or -not $hasLib -or -not $hasApi) {
             $listing = if (Test-Path -LiteralPath $dest) { (Get-ChildItem -LiteralPath $dest -Force -Depth 2 | Out-String) } else { '<missing>' }
             throw "Windhawk portable install incomplete at $dest`n$listing"
           }
@@ -277,6 +281,10 @@ jobs:
       - name: Validate DesktopStub release safety
         shell: pwsh
         run: .github\scripts\Test-DesktopStubReleaseSafety.ps1
+
+      - name: Validate review scan policy
+        shell: pwsh
+        run: tools\TestReviewScanPolicy.ps1
 
       - name: Scan repository policy warnings
         shell: cmd

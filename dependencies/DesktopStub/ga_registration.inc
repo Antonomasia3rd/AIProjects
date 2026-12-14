@@ -1,6 +1,7 @@
 ﻿// -----------------------------------------------------------------------------
 // PowerShell execution
 // -----------------------------------------------------------------------------
+#include "../winrt_activation.h"
 static void MarkRegistrationUnresolved(const std::wstring& reason, HANDLE processHandle, DWORD processId);
 
 // Base64EncodeBytes / PowerShellEncodedCommand / PowerShellUtf8Preamble /
@@ -371,7 +372,8 @@ static AppxRegistrationResult Appx_Register_COM_InProcessMta(const std::wstring&
         using namespace winrt::Windows::Foundation;
         using namespace winrt::Windows::Foundation::Collections;
 
-        PackageManager pm;
+        const auto pmFactory = aip::AcquireUncachedActivationFactory<PackageManager, IActivationFactory>();
+        auto pm = pmFactory.ActivateInstance<PackageManager>();
 
         std::wstring uriStr = MakeFileUri(manifestPath);
         if (uriStr.empty())
@@ -380,7 +382,8 @@ static AppxRegistrationResult Appx_Register_COM_InProcessMta(const std::wstring&
             return AppxRegistrationResult::Failed;
         }
         Log(g_ui.comRegistrationUri.c_str(), uriStr.c_str());
-        Uri uri{ winrt::hstring(uriStr) };
+        const auto uriFactory = aip::AcquireUncachedActivationFactory<Uri, IUriRuntimeClassFactory>();
+        auto uri = uriFactory.CreateUri(winrt::hstring(uriStr));
 
         IVector<Uri> deps = winrt::single_threaded_vector<Uri>();
 

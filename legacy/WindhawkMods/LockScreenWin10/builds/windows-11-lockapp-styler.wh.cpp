@@ -1359,18 +1359,19 @@ XamlBlurBrush::XamlBlurBrush(wuc::Compositor compositor,
 	{
 		RefreshThemeTint();
 
-		auto dq = winrt::Windows::System::DispatcherQueue::GetForCurrentThread();
-
-		m_uiSettings.ColorValuesChanged([weakThis = get_weak(), dq] (auto const&, auto const&)
+		if (auto dq = winrt::Windows::System::DispatcherQueue::GetForCurrentThread())
 		{
-			dq.TryEnqueue([weakThis]
+			m_uiSettings.ColorValuesChanged([weakThis = get_weak(), dq] (auto const&, auto const&)
 			{
-				if (auto self = weakThis.get())
+				dq.TryEnqueue([weakThis]
 				{
-					self->OnThemeRefreshed();
-				}
+					if (auto self = weakThis.get())
+					{
+						self->OnThemeRefreshed();
+					}
+				});
 			});
-		});
+		}
 	}
 }
 
@@ -3065,14 +3066,15 @@ void ProcessResourceVariablesFromSettings() {
 
     // Register for color changes to refresh theme resource references.
     if (!g_themeResourceEntries.empty()) {
-        g_uiSettings = winrt::Windows::UI::ViewManagement::UISettings();
-        auto dispatcherQueue =
-            winrt::Windows::System::DispatcherQueue::GetForCurrentThread();
-        g_colorValuesChangedToken =
-            g_uiSettings.ColorValuesChanged([dispatcherQueue](auto&&, auto&&) {
-                dispatcherQueue.TryEnqueue(
-                    []() { RefreshThemeResourceEntries(); });
-            });
+        if (auto dispatcherQueue =
+                winrt::Windows::System::DispatcherQueue::GetForCurrentThread()) {
+            g_uiSettings = winrt::Windows::UI::ViewManagement::UISettings();
+            g_colorValuesChangedToken =
+                g_uiSettings.ColorValuesChanged([dispatcherQueue](auto&&, auto&&) {
+                    dispatcherQueue.TryEnqueue(
+                        []() { RefreshThemeResourceEntries(); });
+                });
+        }
     }
 }
 
@@ -3752,6 +3754,12 @@ bool RunFromWindowThread(HWND hWnd,
         PVOID procParam;
     };
 
+    static std::mutex pendingCallsMutex;
+    static std::unordered_map<ULONG_PTR,
+                              std::shared_ptr<RUN_FROM_WINDOW_THREAD_PARAM>>
+        pendingCalls;
+    static std::atomic<ULONG_PTR> nextCallId{1};
+
     DWORD dwThreadId = GetWindowThreadProcessId(hWnd, nullptr);
     if (dwThreadId == 0) {
         return false;
@@ -3762,15 +3770,34 @@ bool RunFromWindowThread(HWND hWnd,
         return true;
     }
 
+    auto param = std::make_shared<RUN_FROM_WINDOW_THREAD_PARAM>();
+    param->proc = proc;
+    param->procParam = procParam;
+    const ULONG_PTR callId = nextCallId.fetch_add(1, std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lock(pendingCallsMutex);
+        pendingCalls.emplace(callId, param);
+    }
+
     HHOOK hook = SetWindowsHookEx(
         WH_CALLWNDPROC,
         [](int nCode, WPARAM wParam, LPARAM lParam) -> LRESULT {
             if (nCode == HC_ACTION) {
                 const CWPSTRUCT* cwp = (const CWPSTRUCT*)lParam;
                 if (cwp->message == runFromWindowThreadRegisteredMsg) {
-                    RUN_FROM_WINDOW_THREAD_PARAM* param =
-                        (RUN_FROM_WINDOW_THREAD_PARAM*)cwp->lParam;
-                    param->proc(param->procParam);
+                    std::shared_ptr<RUN_FROM_WINDOW_THREAD_PARAM> claimed;
+                    {
+                        std::lock_guard<std::mutex> lock(pendingCallsMutex);
+                        auto it = pendingCalls.find(
+                            static_cast<ULONG_PTR>(cwp->lParam));
+                        if (it != pendingCalls.end()) {
+                            claimed = std::move(it->second);
+                            pendingCalls.erase(it);
+                        }
+                    }
+                    if (claimed) {
+                        claimed->proc(claimed->procParam);
+                    }
                 }
             }
 
@@ -3778,19 +3805,23 @@ bool RunFromWindowThread(HWND hWnd,
         },
         nullptr, dwThreadId);
     if (!hook) {
+        std::lock_guard<std::mutex> lock(pendingCallsMutex);
+        pendingCalls.erase(callId);
         return false;
     }
 
-    RUN_FROM_WINDOW_THREAD_PARAM param;
-    param.proc = proc;
-    param.procParam = procParam;
     DWORD_PTR result = 0;
     bool sent = SendMessageTimeoutW(hWnd, runFromWindowThreadRegisteredMsg, 0,
-                                    (LPARAM)&param,
+                                    static_cast<LPARAM>(callId),
                                     SMTO_ABORTIFHUNG | SMTO_NORMAL, 2000,
                                     &result) != 0;
 
     UnhookWindowsHookEx(hook);
+
+    {
+        std::lock_guard<std::mutex> lock(pendingCallsMutex);
+        pendingCalls.erase(callId);
+    }
 
     return sent;
 }

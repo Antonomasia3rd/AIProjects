@@ -653,9 +653,17 @@ namespace AIProjects.Dependencies
             var sections = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
             Dictionary<string, string> current = null;
             string currentSection = null;
+            bool firstLine = true;
             foreach (string rawLine in lines)
             {
-                string line = (rawLine ?? "").Trim();
+                string text = rawLine ?? "";
+                if (firstLine)
+                {
+                    firstLine = false;
+                    if (text.Length > 0 && text[0] == '\uFEFF')
+                        text = text.Substring(1);
+                }
+                string line = text.Trim();
                 if (line.Length == 0 || line.StartsWith(";") || line.StartsWith("#")) continue;
                 string section;
                 if (TryParseSectionHeader(line, out section))
@@ -778,6 +786,7 @@ namespace AIProjects.Dependencies
                     "ConfigIni",
                     NormalizePath(spec.FilePath)),
                 true,
+                ManagedNamedObjects.IsProtectedProgramFilesPath(spec.FilePath),
                 out createdNew);
         }
 

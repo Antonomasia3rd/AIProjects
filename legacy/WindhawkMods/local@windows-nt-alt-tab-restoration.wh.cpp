@@ -286,18 +286,77 @@ int ReadDesktopInt(PCWSTR name, int fallback) {
     return _wtoi(reinterpret_cast<PCWSTR>(data));
 }
 
+UINT GetSystemDpiCompat() {
+    using GetDpiForSystem_t = UINT(WINAPI*)();
+    static const auto pGetDpiForSystem = reinterpret_cast<GetDpiForSystem_t>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForSystem"));
+    if (pGetDpiForSystem) {
+        UINT dpi = pGetDpiForSystem();
+        if (dpi > 0) {
+            return dpi;
+        }
+    }
+    if (HDC hdc = GetDC(nullptr)) {
+        int dpi = GetDeviceCaps(hdc, LOGPIXELSX);
+        ReleaseDC(nullptr, hdc);
+        if (dpi > 0) {
+            return static_cast<UINT>(dpi);
+        }
+    }
+    return 96;
+}
+
+BOOL SystemParametersInfoForDpiCompat(UINT uiAction,
+                                      UINT uiParam,
+                                      PVOID pvParam,
+                                      UINT fWinIni,
+                                      UINT dpi) {
+    using SystemParametersInfoForDpi_t =
+        BOOL(WINAPI*)(UINT, UINT, PVOID, UINT, UINT);
+    static const auto pSystemParametersInfoForDpi =
+        reinterpret_cast<SystemParametersInfoForDpi_t>(GetProcAddress(
+            GetModuleHandleW(L"user32.dll"), "SystemParametersInfoForDpi"));
+    if (pSystemParametersInfoForDpi) {
+        return pSystemParametersInfoForDpi(uiAction, uiParam, pvParam, fWinIni,
+                                           dpi);
+    }
+    return SystemParametersInfoW(uiAction, uiParam, pvParam, fWinIni);
+}
+
+int GetSystemMetricsForDpiCompat(int nIndex, UINT dpi) {
+    using GetSystemMetricsForDpi_t = int(WINAPI*)(int, UINT);
+    static const auto pGetSystemMetricsForDpi =
+        reinterpret_cast<GetSystemMetricsForDpi_t>(GetProcAddress(
+            GetModuleHandleW(L"user32.dll"), "GetSystemMetricsForDpi"));
+    if (pGetSystemMetricsForDpi) {
+        return pGetSystemMetricsForDpi(nIndex, dpi);
+    }
+    return GetSystemMetrics(nIndex);
+}
+
+void SetThreadDpiAwarenessContextCompat(DPI_AWARENESS_CONTEXT dpiContext) {
+    using SetThreadDpiAwarenessContext_t =
+        DPI_AWARENESS_CONTEXT(WINAPI*)(DPI_AWARENESS_CONTEXT);
+    static const auto pSetThreadDpiAwarenessContext =
+        reinterpret_cast<SetThreadDpiAwarenessContext_t>(GetProcAddress(
+            GetModuleHandleW(L"user32.dll"), "SetThreadDpiAwarenessContext"));
+    if (pSetThreadDpiAwarenessContext) {
+        pSetThreadDpiAwarenessContext(dpiContext);
+    }
+}
+
 void LoadMetrics() {
     if (g_metrics.font) {
         DeleteObject(g_metrics.font);
         g_metrics.font = nullptr;
     }
 
-    g_metrics.dpi = GetDpiForSystem();
+    g_metrics.dpi = GetSystemDpiCompat();
 
     NONCLIENTMETRICSW ncm{};
     ncm.cbSize = sizeof(ncm);
-    if (!SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm,
-                                    0, g_metrics.dpi)) {
+    if (!SystemParametersInfoForDpiCompat(SPI_GETNONCLIENTMETRICS, sizeof(ncm),
+                                           &ncm, 0, g_metrics.dpi)) {
         ncm.cbSize = sizeof(ncm);
         SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0);
     }
@@ -600,7 +659,7 @@ HWND InitSwitchWndInfo(std::shared_ptr<SwitchInfo>* ppswi,
     p->tasks = std::move(tasks);
     p->cTotal = count;
     p->cShown = count;
-    p->iconSize = GetSystemMetricsForDpi(SM_CXICON, g_metrics.dpi);
+    p->iconSize = GetSystemMetricsForDpiCompat(SM_CXICON, g_metrics.dpi);
     p->cellSize = p->iconSize + MulDiv(11, g_metrics.dpi, 96);
     p->iSel = NextPrevTaskIndex(*p, iCurrent, 1, !fPrev);
 
@@ -831,7 +890,7 @@ void PaintIconsInSwitchWindow(const std::shared_ptr<SwitchInfo>& p,
                 SendMessageCallbackW(root, WM_QUERYDRAGICON, 0, 0,
                                      DrawIconCallBack,
                                      reinterpret_cast<ULONG_PTR>(g_hwndSwitch));
-                if (g_pswi != p || count > p->cols) {
+                if (g_pswi != p || count > p->cShown) {
                     break;
                 }
             }
@@ -1440,7 +1499,7 @@ void UnregisterSwitcherClasses() {
 
 DWORD WINAPI UiThreadProc(LPVOID) {
     // The kernel drew the box at the system DPI.
-    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
+    SetThreadDpiAwarenessContextCompat(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
 
     g_releaseMsg = RegisterWindowMessageW(kReleaseMessageName);
 

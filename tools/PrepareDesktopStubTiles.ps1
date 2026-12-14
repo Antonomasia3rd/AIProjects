@@ -24,10 +24,13 @@ foreach($plan in $plans) {
     if(Test-Path -LiteralPath $ini){Write-Output ('Preserved existing '+$plan.Name+' profile: '+$directory); continue}
     $null=[IO.Directory]::CreateDirectory($directory)
     $exe=Join-Path $directory ($plan.Base+'.exe')
+    $broker=Join-Path $directory ($plan.Base+'LiveTileBroker.exe')
     Copy-Item -LiteralPath $HostBinary -Destination $exe
-    Copy-Item -LiteralPath $BrokerBinary -Destination (Join-Path $directory ($plan.Base+'LiveTileBroker.exe'))
-    if((Get-FileHash -LiteralPath $HostBinary).Hash -ne (Get-FileHash -LiteralPath $exe).Hash){throw 'Host copy mismatch.'}
+    Copy-Item -LiteralPath $BrokerBinary -Destination $broker
+    if((Get-FileHash -LiteralPath $HostBinary -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash){throw 'Host copy mismatch.'}
+    if((Get-FileHash -LiteralPath $BrokerBinary -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $broker -Algorithm SHA256).Hash){throw 'Broker copy mismatch.'}
     Assert-ReviewScan $exe ('tile-'+$plan.Key+'-prepare')
+    Assert-ReviewScan $broker ('tile-'+$plan.Key+'-broker-prepare')
     $text=@"
 [Settings]
 ManifestIdentityName=dev.local.aiprojects.tiles.$($plan.Key)

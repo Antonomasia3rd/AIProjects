@@ -365,8 +365,13 @@ bool Service::Reload(const Options& options, std::wstring& error) {
     if (!PrepareOptions(options, prepared, error)) return false;
     std::lock_guard<std::mutex> lock(impl_->lifecycle);
     auto state = impl_->state;
-    if (!state || state->stop.load()) { error = L"The Discord service is not running."; return false; }
-    { std::lock_guard<std::mutex> stateLock(state->mutex); state->options = std::move(prepared); state->generation.fetch_add(1); }
+    if (!state) { error = L"The Discord service is not running."; return false; }
+    {
+        std::lock_guard<std::mutex> stateLock(state->mutex);
+        if (state->stop.load() || state->done) { error = L"The Discord service is not running."; return false; }
+        state->options = std::move(prepared);
+        state->generation.fetch_add(1);
+    }
     state->changed.notify_all(); return true;
 }
 bool Service::Stop(unsigned timeoutMs) {

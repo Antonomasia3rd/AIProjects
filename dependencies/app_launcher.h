@@ -26,13 +26,21 @@ inline bool Text(const std::wstring& text,std::size_t limit,bool tabs=false){
     return true;
 }
 inline bool DrivePath(const std::wstring& text){return text.size()>=3&&((text[0]>=L'A'&&text[0]<=L'Z')||(text[0]>=L'a'&&text[0]<=L'z'))&&text[1]==L':'&&(text[2]==L'\\'||text[2]==L'/');}
-inline bool UncPath(const std::wstring& text){return text.size()>4&&text.compare(0,2,L"\\\\")==0&&text.compare(0,4,L"\\\\.\\")!=0;}
+inline bool UncPath(const std::wstring& text){return text.size()>4&&text.compare(0,2,L"\\\\")==0&&text.compare(0,4,L"\\\\.\\")!=0&&text.compare(0,4,L"\\\\?\\")!=0;}
 inline bool EnvironmentPath(const std::wstring& text){if(text.empty()||text[0]!=L'%')return false;const auto end=text.find(L'%',1);return end>1&&end<80&&end+1<text.size()&&(text[end+1]==L'\\'||text[end+1]==L'/');}
 inline bool ExplicitPath(const std::wstring& text){return DrivePath(text)||UncPath(text)||EnvironmentPath(text);}
 inline bool Uri(const std::wstring& target){
-    const auto colon=target.find(L':');if(colon==std::wstring::npos||colon<2||colon>32)return false;
+    const auto colon=target.find(L':');if(colon==std::wstring::npos||colon<2||colon>32||colon+1>=target.size())return false;
     for(std::size_t i=0;i<colon;++i){const auto c=target[i];if(!((c>=L'a'&&c<=L'z')||(c>=L'A'&&c<=L'Z')||(i&&((c>=L'0'&&c<=L'9')||c==L'+'||c==L'-'||c==L'.'))))return false;}
-    const auto scheme=Lower(target.substr(0,colon));return scheme!=L"javascript"&&scheme!=L"vbscript"&&scheme!=L"data"&&colon+1<target.size();
+    const auto scheme=Lower(target.substr(0,colon));
+    static const wchar_t* const kAllowedSchemes[]={
+        L"http",L"https",L"mailto",
+        L"ms-settings",L"ms-windows-store",L"ms-clock",L"ms-calculator",L"ms-photos",
+        L"ms-screenclip",L"ms-availablenetworks",L"ms-actioncenter",
+        L"discord",L"spotify",L"steam",L"vscode",L"obsidian",L"slack",L"tg",L"whatsapp"
+    };
+    for(const auto* allowed:kAllowedSchemes)if(scheme==allowed)return true;
+    return false;
 }
 inline bool SimpleProgram(const std::wstring& target){
     if(target.empty()||target.find_first_of(L"\\/: \t\"<>|?*")!=std::wstring::npos)return false;
