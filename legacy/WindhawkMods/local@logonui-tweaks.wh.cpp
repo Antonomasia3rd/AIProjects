@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.34
+// @version         0.8.35
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -154,6 +154,13 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   kept the older Windows 10 top-left flyout rather than 22H2+'s HardwareConfirmator.
   Windows 11 has nothing for rotation lock or media controls in this display,
   so neither does this style.
+- Bluetooth AVRCP volume: subscribes to Windows' system-scoped
+  `WNF_BLTH_BLUETOOTH_AVRCP_VOLUME_CHANGED` (`0x0992022FA3BC4075`) so hardware
+  volume buttons on Bluetooth speakers and headsets also show the display on
+  LogonUI. **Show volume on startup** can optionally port `SndVolSSO.dll`'s
+  `ChangeStamp = 0` quirk (pops the volume display on LogonUI startup whenever
+  Bluetooth AVRCP volume has been active this boot) or always show it on
+  LogonUI startup.
 
 **Sign-in and lock screens**
 
@@ -628,6 +635,11 @@ it doesn't require mounted F:/E:/K: drives.
 
 ## Recent changes
 
+- 0.8.35: subscribes `VolumeOsd` to `WNF_BLTH_BLUETOOTH_AVRCP_VOLUME_CHANGED`
+  for live Bluetooth AVRCP volume display on LogonUI, and adds
+  `keyDisplay.startupVolume` (`off` / `bluetooth` / `always`) to optionally
+  port `SndVolSSO.dll`'s startup volume OSD quirk (or always show volume on
+  LogonUI startup).
 - 0.8.34: adds `signIn.otherMonitors` DWM live-mirroring modes
   (`duplicateLogonUi`, `duplicateLockApp`, `duplicateBoth`), adds
   `statusScreen.keepOnLoading` (`wallpaper`, `userList`, `systemButtons`) for
@@ -919,6 +931,16 @@ the mod's source in LogonUITweaksResources.
     $options:
     - windows81: Windows 8.1
     - windows8: Windows 8
+  - startupVolume: off
+    $name: Show volume on startup
+    $description: >-
+      Shows the volume display whenever LogonUI starts: only when Bluetooth
+      AVRCP volume has been active this boot (porting SndVolSSO.dll's
+      WNF_BLTH_BLUETOOTH_AVRCP_VOLUME_CHANGED quirk), or always.
+    $options:
+    - off: Off
+    - bluetooth: When Bluetooth audio was active (SndVolSSO quirk)
+    - always: Always
   $name: Hardware button display
 
 - signIn:
@@ -52759,6 +52781,9 @@ constexpr UINT kCameraOffGlyph = 8836;
 constexpr UINT_PTR kCameraTimer = 106;
 // WNF_SRC_SYSTEM_RADIO_CHANGED
 constexpr ULONGLONG kRadioChangedState = 0x41851C3EA3BC0875;
+// WNF_BLTH_BLUETOOTH_AVRCP_VOLUME_CHANGED (System-scoped; SndVolSSO.dll's
+// AvrcpVolumeChangeListener subscribes with ChangeStamp = 0).
+constexpr ULONGLONG kAvrcpVolumeChangedState = 0x0992022FA3BC4075;
 // GUID_VIDEO_SUBGROUP, GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS,
 // GUID_ACDC_POWER_SOURCE
 constexpr GUID kVideoSubgroup = {
@@ -52777,6 +52802,7 @@ constexpr UINT kMicNameString = 2044;         // SndVolSSO.dll "Microphone"
 
 enum class Position11 { Auto, BottomCenter, TopLeft, TopCenter };
 enum class Theme11 { Dark, System, Light };
+enum class StartupVolume { Off, Bluetooth, Always };
 
 std::atomic<bool> g_enabled{false};
 // keyDisplay.slider
@@ -52796,6 +52822,8 @@ std::atomic<bool> g_allowDwmBackdrop{true};
 std::atomic<ULONGLONG> g_lastMicKeyTick{0};
 // keyDisplay.media
 std::atomic<bool> g_mediaEnabled{false};
+// keyDisplay.startupVolume
+std::atomic<StartupVolume> g_startupVolume{StartupVolume::Off};
 std::atomic<HWND> g_window{nullptr};
 HANDLE g_thread = nullptr;
 std::atomic<DWORD> g_threadId{0};
@@ -56587,6 +56615,55 @@ void* SubscribeToCamera() {
     return subscription;
 }
 
+LONG NTAPI AvrcpVolumeChangeCallback(ULONGLONG, ULONG changeStamp, const void*,
+                                     void*, const void*, ULONG) {
+    g_callsInFlight.fetch_add(1, std::memory_order_acq_rel);
+    if (changeStamp != 0) {
+        if (const HWND window = g_window.load(std::memory_order_acquire)) {
+            PostMessageW(window, kShowMessage, 0, 0);
+        }
+    }
+    g_callsInFlight.fetch_sub(1, std::memory_order_acq_rel);
+    return 0;
+}
+
+// Follows WNF_BLTH_BLUETOOTH_AVRCP_VOLUME_CHANGED for live Bluetooth volume
+// changes. In StartupVolume::Bluetooth mode, subscribes with ChangeStamp = 0
+// like SndVolSSO.dll so WNF immediately fires on LogonUI startup whenever
+// Bluetooth AVRCP volume has already been published in this boot session.
+void* SubscribeToAvrcpVolume() {
+    using Query_t = LONG(NTAPI*)(ULONG*, ULONGLONG, WnfCallback_t, void*,
+                                 const void*);
+    using Subscribe_t = LONG(NTAPI*)(void**, ULONGLONG, ULONG, WnfCallback_t,
+                                     void*, const void*, ULONG, ULONG);
+    const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    const auto query = reinterpret_cast<Query_t>(
+        ntdll ? GetProcAddress(ntdll, "RtlQueryWnfStateData") : nullptr);
+    const auto subscribe = reinterpret_cast<Subscribe_t>(
+        ntdll ? GetProcAddress(ntdll, "RtlSubscribeWnfStateChangeNotification")
+              : nullptr);
+    if (!subscribe) {
+        return nullptr;
+    }
+    ULONG changeStamp = 0;
+    if (g_startupVolume.load(std::memory_order_relaxed) !=
+        StartupVolume::Bluetooth) {
+        if (!query ||
+            query(&changeStamp, kAvrcpVolumeChangedState, IgnoreWnfData,
+                  nullptr, nullptr) < 0) {
+            changeStamp = 0;
+        }
+    }
+    void* subscription = nullptr;
+    if (subscribe(&subscription, kAvrcpVolumeChangedState, changeStamp,
+                  AvrcpVolumeChangeCallback, nullptr, nullptr, 0, 0) < 0) {
+        ModLog(L"Hardware button display: couldn't follow Bluetooth AVRCP "
+               L"volume");
+        return nullptr;
+    }
+    return subscription;
+}
+
 void UnsubscribeFromRadio(void* subscription) {
     using Unsubscribe_t = LONG(NTAPI*)(void*);
     const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
@@ -56682,6 +56759,11 @@ DWORD WINAPI ThreadProc(void*) {
         }
         void* radio = SubscribeToRadio();
         void* camera = SubscribeToCamera();
+        void* avrcp = SubscribeToAvrcpVolume();
+        if (g_startupVolume.load(std::memory_order_relaxed) ==
+            StartupVolume::Always) {
+            PostMessageW(window, kShowMessage, 0, 0);
+        }
         MSG message;
         while (GetMessageW(&message, nullptr, 0, 0) > 0) {
             TranslateMessage(&message);
@@ -56691,6 +56773,7 @@ DWORD WINAPI ThreadProc(void*) {
         UnsubscribeFromRadio(radio);
         // The same call ends any subscription.
         UnsubscribeFromRadio(camera);
+        UnsubscribeFromRadio(avrcp);
         AcquireSRWLockExclusive(&g_cameraLock);
         g_cameraStreams.clear();
         ReleaseSRWLockExclusive(&g_cameraLock);
@@ -61430,6 +61513,18 @@ BOOL Wh_ModInit() {
     }
     VolumeOsd::g_theme11.store(theme11, std::memory_order_relaxed);
     GuardedWhFreeStringSetting(keyDisplayTheme);
+    PCWSTR keyDisplayStartupVolume =
+        GuardedWhGetStringSetting(L"keyDisplay.startupVolume");
+    VolumeOsd::StartupVolume startupVolume = VolumeOsd::StartupVolume::Off;
+    if (keyDisplayStartupVolume) {
+        if (wcscmp(keyDisplayStartupVolume, L"bluetooth") == 0) {
+            startupVolume = VolumeOsd::StartupVolume::Bluetooth;
+        } else if (wcscmp(keyDisplayStartupVolume, L"always") == 0) {
+            startupVolume = VolumeOsd::StartupVolume::Always;
+        }
+    }
+    VolumeOsd::g_startupVolume.store(startupVolume, std::memory_order_relaxed);
+    GuardedWhFreeStringSetting(keyDisplayStartupVolume);
     ModLog(L"Init");
 
     g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
