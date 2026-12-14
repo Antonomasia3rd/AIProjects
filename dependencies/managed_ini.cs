@@ -973,7 +973,7 @@ namespace AIProjects.Dependencies
             if (value.Length == 0) return value;
             char quote = value[0];
             if (quote != '"' && quote != '\'')
-                return UnquoteIniString(StripInlineComment(text, true));
+                return UnquoteIniString(StripInlineComment(text, false));
             var result = new StringBuilder(value.Length);
             for (int i = 1; i < value.Length; ++i)
             {

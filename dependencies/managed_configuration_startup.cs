@@ -183,9 +183,10 @@ namespace AIProjects.Dependencies
         {
             var state = ReadState();
             if (!String.IsNullOrEmpty(state.Error)) throw new IOException(state.Error);
-            // Skip locking and COM shortcut operations when the observed state
-            // already matches the saved Startup preference.
-            if (state.Configured == state.Installed) return;
+            // False from IsInstalled may mean an owned shortcut has obsolete
+            // arguments, not that no launch path exists. Disabling must still
+            // remove that owned entry; enabling an exact match is a true no-op.
+            if (state.Configured && state.Installed) return;
             bool desired = state.Configured;
             string error;
             // Recheck after acquiring Startup -> INI locks; never apply a stale
