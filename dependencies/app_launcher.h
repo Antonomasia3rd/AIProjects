@@ -21,7 +21,9 @@ inline constexpr Field Fields[]={
 inline std::wstring Trim(const std::wstring& text){const auto first=text.find_first_not_of(L" \t\r\n");return first==std::wstring::npos?std::wstring():text.substr(first,text.find_last_not_of(L" \t\r\n")-first+1);}
 inline std::wstring Lower(std::wstring text){for(auto& c:text)c=static_cast<wchar_t>(towlower(c));return text;}
 inline bool Text(const std::wstring& text,std::size_t limit,bool tabs=false){
-    if(text.size()>limit)return false;for(const auto c:text)if((c<0x20&&(!tabs||c!=L'\t'))||c==0x7f)return false;return true;
+    if(text.size()>limit)return false;
+    for(const auto c:text)if((c<0x20&&(!tabs||c!=L'\t'))||c==0x7f)return false;
+    return true;
 }
 inline bool DrivePath(const std::wstring& text){return text.size()>=3&&((text[0]>=L'A'&&text[0]<=L'Z')||(text[0]>=L'a'&&text[0]<=L'z'))&&text[1]==L':'&&(text[2]==L'\\'||text[2]==L'/');}
 inline bool UncPath(const std::wstring& text){return text.size()>4&&text.compare(0,2,L"\\\\")==0&&text.compare(0,4,L"\\\\.\\")!=0;}

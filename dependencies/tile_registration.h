@@ -83,12 +83,17 @@ inline bool BuildManifest(const Target& target, std::wstring& output, std::wstri
         !Text(target.hostPath,32767) || !Text(target.profile,32767) || !Text(target.hostProduct,128) || LauncherArguments(target).size() > 32767) {
         error = L"Registration tile identity, display text, version or activation arguments are invalid."; return false;
     }
-    aip::content::TileAppearance appearance; appearance.background = target.backgroundColor == L"transparent" ? L"Transparent" : L"Color";
-    appearance.backgroundColor = target.backgroundColor == L"transparent" ? L"Auto" : target.backgroundColor;
-    appearance.branding = target.branding;
-    auto color = appearance.backgroundColor, branding = appearance.branding;
-    if (!aip::content::NormalizeTileAppearanceSetting(L"BackgroundColor",color,error) ||
-        !aip::content::NormalizeTileAppearanceSetting(L"Branding",branding,error)) return false;
+    const bool transparentBackground = aip::content::Lower(aip::content::Trim(target.backgroundColor)) == L"transparent";
+    std::wstring color = transparentBackground ? L"transparent" : target.backgroundColor;
+    std::wstring branding = target.branding;
+    if (!transparentBackground) {
+        if (!aip::content::NormalizeTileAppearanceSetting(L"BackgroundColor",color,error)) return false;
+        if (color == L"Auto") {
+            error = L"Registration tile BackgroundColor must be transparent or a six-digit #RRGGBB color.";
+            return false;
+        }
+    }
+    if (!aip::content::NormalizeTileAppearanceSetting(L"Branding",branding,error)) return false;
     std::wstring xml = L"<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n"
         L"<Package xmlns=\"http://schemas.microsoft.com/appx/manifest/foundation/windows10\" "
         L"xmlns:uap=\"http://schemas.microsoft.com/appx/manifest/uap/windows10\" "
@@ -99,7 +104,7 @@ inline bool BuildManifest(const Target& target, std::wstring& output, std::wstri
     // No uap10:Parameters: the package's ordinary owned activation binding is
     // supported by the launcher on the Windows 10 Desktop Bridge baseline.
     xml += L"<Applications><Application Id=\"Tile\" Executable=\""+std::wstring(LauncherFileName)+L"\" EntryPoint=\"Windows.FullTrustApplication\">\r\n";
-    xml += L"<uap:VisualElements DisplayName=\""+Escape(target.displayName)+L"\" Description=\""+Escape(target.displayName)+L"\" Square150x150Logo=\"Assets\\MediumTile.png\" Square44x44Logo=\"Assets\\Square44x44Logo.png\" BackgroundColor=\""+Escape(target.backgroundColor)+L"\">\r\n";
+    xml += L"<uap:VisualElements DisplayName=\""+Escape(target.displayName)+L"\" Description=\""+Escape(target.displayName)+L"\" Square150x150Logo=\"Assets\\MediumTile.png\" Square44x44Logo=\"Assets\\Square44x44Logo.png\" BackgroundColor=\""+Escape(color)+L"\">\r\n";
     xml += L"<uap:DefaultTile Square71x71Logo=\"Assets\\SmallTile.png\" Wide310x150Logo=\"Assets\\WideTile.png\" Square310x310Logo=\"Assets\\LargeTile.png\">";
     if (branding == L"Name" || branding == L"NameAndLogo" || branding == L"Auto"){
         xml += L"<uap:ShowNameOnTiles>";

@@ -1650,19 +1650,76 @@ static bool CreateUIAccessTargetProcessForClient(DWORD clientPid,
         return false;
     }
 
+    TOKEN_ELEVATION tokenElevation{};
+    DWORD elevationReturned = 0;
+    const bool callerElevated =
+        GetTokenInformation(token, TokenElevation, &tokenElevation,
+                            sizeof(tokenElevation), &elevationReturned) &&
+        tokenElevation.TokenIsElevated != 0;
+
     std::vector<WCHAR> patchedEnvironment;
-    if (!AppendRelaunchMarkerToEnvironment(
-            const_cast<WCHAR*>(request->environment),
-            &patchedEnvironment)) {
-        CloseHandle(token);
-        SetResponseError(response,
-                         L"Could not prepare the client environment.",
-                         ERROR_INVALID_DATA);
-        return false;
-    }
+    LPVOID environmentBlock = nullptr;
     DWORD creationFlags =
-        (request->creationFlags & kAllowedProxiedCreationFlags) |
-        CREATE_UNICODE_ENVIRONMENT;
+        request->creationFlags & kAllowedProxiedCreationFlags;
+
+    if (callerElevated) {
+        if (!AppendRelaunchMarkerToEnvironment(
+                const_cast<WCHAR*>(request->environment),
+                &patchedEnvironment)) {
+            CloseHandle(token);
+            SetResponseError(response,
+                             L"Could not prepare the client environment.",
+                             ERROR_INVALID_DATA);
+            return false;
+        }
+        environmentBlock = patchedEnvironment.data();
+        creationFlags |= CREATE_UNICODE_ENVIRONMENT;
+    } else {
+        // Ignore caller-supplied environment blocks from non-elevated callers
+        // to prevent environment injection into a UIAccess=1 process; build a
+        // clean user environment block via CreateEnvironmentBlock or fall back
+        // to nullptr (default inherited environment).
+        using CreateEnvironmentBlock_t = BOOL(WINAPI*)(LPVOID*, HANDLE, BOOL);
+        using DestroyEnvironmentBlock_t = BOOL(WINAPI*)(LPVOID);
+        HMODULE userenv = LoadLibraryExW(
+            L"userenv.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (userenv) {
+            auto pCreateEnvironmentBlock =
+                reinterpret_cast<CreateEnvironmentBlock_t>(
+                    GetProcAddress(userenv, "CreateEnvironmentBlock"));
+            auto pDestroyEnvironmentBlock =
+                reinterpret_cast<DestroyEnvironmentBlock_t>(
+                    GetProcAddress(userenv, "DestroyEnvironmentBlock"));
+            LPVOID cleanEnv = nullptr;
+            if (pCreateEnvironmentBlock && pDestroyEnvironmentBlock &&
+                pCreateEnvironmentBlock(&cleanEnv, token, FALSE) && cleanEnv) {
+                if (AppendRelaunchMarkerToEnvironment(cleanEnv,
+                                                      &patchedEnvironment)) {
+                    environmentBlock = patchedEnvironment.data();
+                    creationFlags |= CREATE_UNICODE_ENVIRONMENT;
+                }
+                pDestroyEnvironmentBlock(cleanEnv);
+            }
+            FreeLibrary(userenv);
+        }
+    }
+
+    std::wstring targetExeDirectory;
+    LPCWSTR effectiveCurrentDirectory =
+        request->currentDirectory[0] ? request->currentDirectory : nullptr;
+    if (!callerElevated) {
+        std::wstring exePath(request->exe);
+        const size_t slashPos = exePath.find_last_of(L"\\/");
+        if (slashPos != std::wstring::npos) {
+            if (slashPos == 2 && exePath[1] == L':') {
+                targetExeDirectory = exePath.substr(0, 3);
+            } else if (slashPos > 0) {
+                targetExeDirectory = exePath.substr(0, slashPos);
+            }
+        }
+        effectiveCurrentDirectory =
+            targetExeDirectory.empty() ? nullptr : targetExeDirectory.c_str();
+    }
 
     STARTUPINFOW startupInfo{};
     startupInfo.cb = sizeof(startupInfo);
@@ -1699,8 +1756,8 @@ static bool CreateUIAccessTargetProcessForClient(DWORD clientPid,
         nullptr,
         FALSE,
         creationFlags,
-        patchedEnvironment.data(),
-        request->currentDirectory[0] ? request->currentDirectory : nullptr,
+        environmentBlock,
+        effectiveCurrentDirectory,
         &startupInfo,
         &processInfo);
     DWORD createError = GetLastError();

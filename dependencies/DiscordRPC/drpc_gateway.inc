@@ -139,25 +139,35 @@ static void NormalizeGatewayTimestampUnits(std::string& activity)
     }
 
     std::string timestamps = activity.substr(timestampsStart, timestampsEnd - timestampsStart);
-    size_t startKeyPos = 0;
-    size_t valueStart = 0;
-    size_t valueEnd = 0;
-    if (!FindJsonFieldValue(timestamps, "start", startKeyPos, valueStart, valueEnd))
+    bool modified = false;
+    for (const char* field : { "start", "end" })
     {
-        return;
+        size_t fieldKeyPos = 0;
+        size_t valueStart = 0;
+        size_t valueEnd = 0;
+        if (!FindJsonFieldValue(timestamps, field, fieldKeyPos, valueStart, valueEnd))
+        {
+            continue;
+        }
+
+        long long value = 0;
+        size_t tokenStart = 0;
+        size_t tokenEnd = 0;
+        if (!JsonTryParseIntegerToken(timestamps, valueStart, valueEnd, value, &tokenStart, &tokenEnd) || value <= 0)
+        {
+            continue;
+        }
+
+        if (value < 100000000000LL)
+        {
+            timestamps.replace(tokenStart, tokenEnd - tokenStart, std::to_string(value * 1000LL));
+            modified = true;
+        }
     }
 
-    long long value = 0;
-    size_t tokenStart = 0;
-    size_t tokenEnd = 0;
-    if (!JsonTryParseIntegerToken(timestamps, valueStart, valueEnd, value, &tokenStart, &tokenEnd) || value <= 0)
+    if (modified)
     {
-        return;
-    }
-
-    if (value < 100000000000LL)
-    {
-        activity.replace(timestampsStart + tokenStart, tokenEnd - tokenStart, std::to_string(value * 1000LL));
+        activity.replace(timestampsStart, timestampsEnd - timestampsStart, timestamps);
     }
 }
 
@@ -1243,6 +1253,7 @@ private:
     void SendPayload(int op, const std::string& dataJson)
     {
         std::string payload = "{";
+        SensitiveStringWiper payloadWiper{ payload };
         bool first = true;
         JsonFieldNumber(payload, first, "op", op);
         JsonFieldRaw(payload, first, "d", dataJson);

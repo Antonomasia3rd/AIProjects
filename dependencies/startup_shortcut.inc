@@ -161,7 +161,20 @@ public:
         if (!handle_)
         {
             error_ = GetLastError();
-            return;
+            if (error_ == ERROR_ACCESS_DENIED)
+            {
+                handle_.Reset(OpenMutexW(SYNCHRONIZE, FALSE, name.c_str()));
+                if (!handle_)
+                {
+                    error_ = GetLastError();
+                    return;
+                }
+                error_ = ERROR_SUCCESS;
+            }
+            else
+            {
+                return;
+            }
         }
 
         DWORD wait = WaitForSingleObject(handle_.Get(), 10000);
@@ -684,6 +697,76 @@ inline bool WriteStartupShortcut(
     return true;
 }
 
+inline bool StartupShortcutArgumentsReferenceIdentity(
+    const std::wstring& arguments,
+    const std::wstring& identityPath)
+{
+    if (arguments.empty() || identityPath.empty())
+    {
+        return false;
+    }
+
+    const std::wstring normalizedIdentity = NormalizeShortcutComparisonPath(identityPath);
+    if (normalizedIdentity.empty())
+    {
+        return false;
+    }
+
+    std::wstring normalizedArguments = arguments;
+    std::replace(normalizedArguments.begin(), normalizedArguments.end(), L'/', L'\\');
+    normalizedArguments = ToLower(normalizedArguments);
+
+    size_t searchPos = 0;
+    while ((searchPos = normalizedArguments.find(normalizedIdentity, searchPos)) != std::wstring::npos)
+    {
+        const bool leftBoundary = searchPos == 0 ||
+            normalizedArguments[searchPos - 1] == L' ' ||
+            normalizedArguments[searchPos - 1] == L'\t' ||
+            normalizedArguments[searchPos - 1] == L'"' ||
+            normalizedArguments[searchPos - 1] == L'=';
+        const size_t endPos = searchPos + normalizedIdentity.size();
+        const bool rightBoundary = endPos == normalizedArguments.size() ||
+            normalizedArguments[endPos] == L' ' ||
+            normalizedArguments[endPos] == L'\t' ||
+            normalizedArguments[endPos] == L'"';
+        if (leftBoundary && rightBoundary)
+        {
+            return true;
+        }
+        searchPos = endPos;
+    }
+    return false;
+}
+
+inline bool StartupShortcutMatchesOwnedTargetOrIdentity(
+    const StartupShortcutSpec& spec,
+    const std::wstring& shortcutPath,
+    const std::wstring& existingTarget,
+    const std::wstring& existingArguments)
+{
+    if (NormalizeShortcutComparisonPath(existingTarget) ==
+        NormalizeShortcutComparisonPath(spec.executablePath))
+    {
+        return true;
+    }
+    if (spec.identityPath.empty())
+    {
+        return false;
+    }
+    const std::wstring expectedSuffix = ToLower(
+        L"-" + StableHashHex64(NormalizeShortcutComparisonPath(spec.identityPath)) + L".lnk");
+    const std::wstring normalizedShortcut = NormalizeShortcutComparisonPath(shortcutPath);
+    if (normalizedShortcut.size() < expectedSuffix.size() ||
+        normalizedShortcut.compare(
+            normalizedShortcut.size() - expectedSuffix.size(),
+            expectedSuffix.size(),
+            expectedSuffix) != 0)
+    {
+        return false;
+    }
+    return StartupShortcutArgumentsReferenceIdentity(existingArguments, spec.identityPath);
+}
+
 inline bool SetStartupShortcutInstalledAtPath(
     const StartupShortcutSpec& spec,
     const std::wstring& shortcutPath,
@@ -773,8 +856,11 @@ inline bool SetStartupShortcutInstalledAtPath(
                 }
                 return false;
             }
-            if (NormalizeShortcutComparisonPath(existingTarget) !=
-                NormalizeShortcutComparisonPath(spec.executablePath))
+            if (!StartupShortcutMatchesOwnedTargetOrIdentity(
+                    spec,
+                    shortcutPath,
+                    existingTarget,
+                    existingArguments))
             {
                 if (error != nullptr)
                 {
@@ -798,8 +884,11 @@ inline bool SetStartupShortcutInstalledAtPath(
     {
         return false;
     }
-    if (NormalizeShortcutComparisonPath(targetPath) !=
-        NormalizeShortcutComparisonPath(spec.executablePath))
+    if (!StartupShortcutMatchesOwnedTargetOrIdentity(
+            spec,
+            shortcutPath,
+            targetPath,
+            arguments))
     {
         if (error != nullptr)
         {

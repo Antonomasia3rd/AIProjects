@@ -248,7 +248,7 @@ static void StartJob(const std::shared_ptr<State>& state,const aip::kuro::auth::
         }
         if(canceled())aip::kuro::auth::Wipe(job->result.token);
         job->done.store(true,std::memory_order_release);
-        if(!canceled())PostMessageW(window,WM_READY,static_cast<WPARAM>(job->sequence),0);
+        if(!canceled()&&IsWindow(window))PostMessageW(window,WM_READY,static_cast<WPARAM>(job->sequence),0);
     })){
         Cancel(state);Busy(state,false);Status(state,L"The sign-in worker could not start. No account was saved.");
     }

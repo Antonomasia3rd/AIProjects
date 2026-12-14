@@ -1711,12 +1711,16 @@ void Wh_ModAfterInit() {
     CloseHandle(pi.hThread);
 }
 
-void Wh_ModSettingsChanged() {
+BOOL Wh_ModSettingsChanged(BOOL* bReload) {
     if (g_isExplorer || g_isToolModProcessLauncher) {
-        return;
+        return TRUE;
     }
 
     WhTool_ModSettingsChanged();
+    if (bReload) {
+        *bReload = TRUE;
+    }
+    return TRUE;
 }
 
 void Wh_ModUninit() {

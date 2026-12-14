@@ -381,17 +381,37 @@ export class ComputerAgent {
     status: "completed" | "failed",
     result: Record<string, unknown>
   ): Promise<void> {
-    await db.query(
-      `
-      UPDATE computer_commands
-      SET status = $2,
-          completed_at = clock_timestamp(),
-          result = $3::jsonb
-      WHERE id = $1
-        AND claimed_by = $4
-      `,
-      [command.id, status, JSON.stringify(result), config.NODE_ID]
-    );
+    const maxAttempts = 3;
+    const retryDelayMs = 500;
+    let lastError: unknown;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        await db.query(
+          `
+          UPDATE computer_commands
+          SET status = $2,
+              completed_at = clock_timestamp(),
+              result = $3::jsonb
+          WHERE id = $1
+            AND claimed_by = $4
+          `,
+          [command.id, status, JSON.stringify(result), config.NODE_ID]
+        );
+        return;
+      } catch (error) {
+        lastError = error;
+        if (attempt < maxAttempts) {
+          log.warn(
+            { err: error, commandId: command.id, status, attempt, maxAttempts },
+            "Failed to record computer command completion; retrying"
+          );
+          await wait(retryDelayMs * attempt);
+        }
+      }
+    }
+
+    throw lastError;
   }
 
   private async prepareUpdateAction(command: ComputerCommandRow): Promise<ActionResult> {

@@ -1230,7 +1230,7 @@ static bool LoadFreshPasswordMaterial(
     return true;
 }
 
-static bool VerifyPassword(const GateConfig& config, bool startMinimized, bool* outStateError = nullptr, bool* outAborted = nullptr)
+static bool VerifyPassword(GateConfig& config, bool startMinimized, bool* outStateError = nullptr, bool* outAborted = nullptr)
 {
     if (outStateError) {
         *outStateError = false;
@@ -1352,6 +1352,7 @@ static bool VerifyPassword(const GateConfig& config, bool startMinimized, bool* 
                 }
                 return false;
             }
+            config = activeConfig;
             return true;
         }
 
@@ -1519,6 +1520,42 @@ static void AddWindowsForTrackedProcesses(ControlWindowState* state)
     EnumWindows(TrackProcessWindowProc, reinterpret_cast<LPARAM>(&context));
 }
 
+static ControlWindowState* gLockHookState = nullptr;
+
+static void CALLBACK LockWindowEventProc(
+    HWINEVENTHOOK,
+    DWORD event,
+    HWND hwnd,
+    LONG idObject,
+    LONG idChild,
+    DWORD,
+    DWORD)
+{
+    if (event != EVENT_OBJECT_SHOW && event != EVENT_OBJECT_CREATE) {
+        return;
+    }
+    if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF || !hwnd || !IsWindow(hwnd)) {
+        return;
+    }
+    ControlWindowState* state = gLockHookState;
+    if (!state || !state->lockInProgress || hwnd == state->hwnd) {
+        return;
+    }
+    if ((GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CHILD) != 0) {
+        return;
+    }
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == 0 || pid == GetCurrentProcessId()) {
+        return;
+    }
+    std::vector<DWORD> ownedPids = QueryOwnedProcessIds(state);
+    if (ContainsProcessId(ownedPids, pid)) {
+        TrackWindow(state, hwnd);
+        ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
 static void HideTrackedWindows(ControlWindowState* state)
 {
     if (!state) {
@@ -1535,6 +1572,48 @@ static void HideTrackedWindows(ControlWindowState* state)
         }
     }
 }
+
+struct LockWindowHideGuard
+{
+    HWINEVENTHOOK hook = nullptr;
+    ControlWindowState* previousState = nullptr;
+    bool active = false;
+
+    explicit LockWindowHideGuard(ControlWindowState* state)
+    {
+        previousState = gLockHookState;
+        gLockHookState = state;
+        active = true;
+        hook = SetWinEventHook(
+            EVENT_OBJECT_CREATE,
+            EVENT_OBJECT_SHOW,
+            nullptr,
+            LockWindowEventProc,
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        HideTrackedWindows(state);
+    }
+
+    void Release()
+    {
+        if (!active) {
+            return;
+        }
+        if (hook) {
+            UnhookWinEvent(hook);
+            hook = nullptr;
+        }
+        gLockHookState = previousState;
+        previousState = nullptr;
+        active = false;
+    }
+
+    ~LockWindowHideGuard()
+    {
+        Release();
+    }
+};
 
 static void RestoreTrackedWindows(ControlWindowState* state)
 {
@@ -1944,7 +2023,7 @@ static void AddEmptyProcessRow(ControlWindowState* state, HFONT font)
 
 static void UpdateProcessListDisplay(ControlWindowState* state)
 {
-    if (!state) {
+    if (!state || !state->hwnd || !IsWindow(state->hwnd)) {
         return;
     }
 
@@ -2204,10 +2283,12 @@ static void QuickLock(ControlWindowState* state)
         ShowWindow(state->hwnd, SW_HIDE);
     }
 
+    LockWindowHideGuard lockWindowGuard(state);
     bool stateError = false;
     bool dialogAborted = false;
     while (!VerifyPassword(state->config, false, &stateError, &dialogAborted)) {
         if (stateError || dialogAborted) {
+            lockWindowGuard.Release();
             LogLine(stateError
                 ? L"QuickLock aborted because the protected password-attempt state could not be accessed."
                 : L"QuickLock aborted because the password dialog could not be displayed or received a quit signal.");
@@ -2220,6 +2301,7 @@ static void QuickLock(ControlWindowState* state)
         }
     }
 
+    lockWindowGuard.Release();
     RestoreTrackedWindows(state);
     if (state->hwnd) {
         ShowWindow(state->hwnd, SW_SHOWNORMAL);
@@ -2392,6 +2474,9 @@ static LRESULT CALLBACK ControlWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         return 0;
     case WM_DESTROY:
         KillTimer(hwnd, kAutoLockTimerId);
+        if (state) {
+            state->hwnd = nullptr;
+        }
         PostQuitMessage(0);
         return 0;
     default:

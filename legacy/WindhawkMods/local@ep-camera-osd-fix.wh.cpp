@@ -151,6 +151,7 @@ LoadLibraryExW_t g_loadLibraryExWOriginal;
 SRWLOCK g_epLock = SRWLOCK_INIT;
 std::atomic<bool> g_epHandled;
 uint8_t* g_patchedImmediate;
+HMODULE g_patchedModule;
 
 std::atomic<bool> g_afterInit;
 std::atomic<bool> g_applyPending;
@@ -173,7 +174,7 @@ bool GetModuleImage(HMODULE module, ModuleImage* image) {
     auto* base = reinterpret_cast<const uint8_t*>(module);
     auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
     if (dos->e_magic != IMAGE_DOS_SIGNATURE ||
-        dos->e_lfanew <= 0 || dos->e_lfanew >= 0x10000000) {
+        dos->e_lfanew <= 0 || dos->e_lfanew > 0x100000) {
         return false;
     }
     auto* nt =
@@ -182,8 +183,24 @@ bool GetModuleImage(HMODULE module, ModuleImage* image) {
         nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
         return false;
     }
+    const size_t sizeOfImage = nt->OptionalHeader.SizeOfImage;
+    if (sizeOfImage < sizeof(IMAGE_NT_HEADERS64) ||
+        static_cast<size_t>(dos->e_lfanew) >
+            sizeOfImage - sizeof(IMAGE_NT_HEADERS64)) {
+        return false;
+    }
+    const auto* firstSection = IMAGE_FIRST_SECTION(nt);
+    const size_t sectionTableOffset =
+        static_cast<size_t>(reinterpret_cast<const uint8_t*>(firstSection) - base);
+    const size_t sectionTableBytes =
+        static_cast<size_t>(nt->FileHeader.NumberOfSections) *
+        sizeof(IMAGE_SECTION_HEADER);
+    if (sectionTableOffset > sizeOfImage ||
+        sectionTableBytes > sizeOfImage - sectionTableOffset) {
+        return false;
+    }
     image->base = base;
-    image->size = nt->OptionalHeader.SizeOfImage;
+    image->size = sizeOfImage;
     image->nt = nt;
     return true;
 }
@@ -554,6 +571,7 @@ bool HandleEpTaskbar(HMODULE module) {
         if (*immediate == kLockScreenStateEp &&
             WriteCodeByte(immediate, kLockScreenStateWindows10)) {
             g_patchedImmediate = immediate;
+            g_patchedModule = module;
             Wh_Log(L"Lock screen state now %u, as in Windows 10",
                    kLockScreenStateWindows10);
         }
@@ -625,11 +643,20 @@ void Wh_ModAfterInit() {
 
 void Wh_ModUninit() {
     AcquireSRWLockExclusive(&g_epLock);
-    if (g_patchedImmediate &&
-        *g_patchedImmediate == kLockScreenStateWindows10) {
-        WriteCodeByte(g_patchedImmediate, kLockScreenStateEp);
+    if (g_patchedImmediate && g_patchedModule) {
+        HMODULE currentModule = nullptr;
+        if (GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                reinterpret_cast<LPCWSTR>(g_patchedImmediate),
+                &currentModule) &&
+            currentModule == g_patchedModule &&
+            *g_patchedImmediate == kLockScreenStateWindows10) {
+            WriteCodeByte(g_patchedImmediate, kLockScreenStateEp);
+        }
     }
     g_patchedImmediate = nullptr;
+    g_patchedModule = nullptr;
     ReleaseSRWLockExclusive(&g_epLock);
     Wh_Log(L"Uninit");
 }

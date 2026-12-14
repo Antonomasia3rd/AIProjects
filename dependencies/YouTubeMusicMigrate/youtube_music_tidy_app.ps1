@@ -90,6 +90,64 @@ function Load-UserConfig {
     }
 }
 
+function Write-AtomicUtf8File {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path,
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyString()]
+        [string]$Content
+    )
+
+    $parentDir = [IO.Path]::GetDirectoryName($Path)
+    if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -LiteralPath $parentDir)) {
+        New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+    }
+    $tmp = "{0}.{1}.tmp" -f $Path, ([Guid]::NewGuid().ToString("N"))
+    try {
+        Set-Content -LiteralPath $tmp -Value $Content -Encoding UTF8
+        if (Test-Path -LiteralPath $Path) {
+            [System.IO.File]::Replace($tmp, $Path, $null)
+        }
+        else {
+            Move-Item -LiteralPath $tmp -Destination $Path -Force
+        }
+    }
+    catch {
+        if (Test-Path -LiteralPath $tmp) {
+            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        }
+        throw
+    }
+}
+
+function Protect-CsvFormulaCell {
+    param($Value)
+
+    if ($Value -is [string] -and $Value.Length -gt 0) {
+        $first = $Value[0]
+        if ($first -eq '=' -or $first -eq '+' -or $first -eq '-' -or $first -eq '@') {
+            return "'" + $Value
+        }
+    }
+    return $Value
+}
+
+function Protect-CsvFormulaRows {
+    param([object[]]$Rows)
+
+    $sanitized = New-Object System.Collections.Generic.List[object]
+    foreach ($row in @($Rows)) {
+        if ($null -eq $row) { continue }
+        $copy = [ordered]@{}
+        foreach ($prop in $row.PSObject.Properties) {
+            $copy[$prop.Name] = Protect-CsvFormulaCell $prop.Value
+        }
+        $sanitized.Add([pscustomobject]$copy)
+    }
+    return $sanitized.ToArray()
+}
+
 function Save-UserConfig {
     param($Config)
 
@@ -100,13 +158,7 @@ function Save-UserConfig {
         # in JSON, preventing an older parallel preference copy from winning.
         $state = $Config | Select-Object * -ExcludeProperty ExpectedAccountName,ExpectedChannelHandle
     }
-    $parentDir = [IO.Path]::GetDirectoryName($ConfigPath)
-    if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -LiteralPath $parentDir)) {
-        New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
-    }
-    $tmp = "$ConfigPath.tmp"
-    $state | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $tmp -Encoding UTF8
-    Move-Item -LiteralPath $tmp -Destination $ConfigPath -Force
+    Write-AtomicUtf8File -Path $ConfigPath -Content ($state | ConvertTo-Json -Depth 8)
 }
 
 function Reset-BrowserAuthRuntime {
@@ -982,14 +1034,14 @@ function Invoke-YtmRequest {
         $script:BrowserSession = New-YtmWebSession
     }
 
-    $attempt = 0
+    $httpAttempt = 0
+    $outageAttempt = 0
     $networkOutageStarted = $null
 
     while ($true) {
         Invoke-RuntimeControlCheckpoint -Phase ("before HTTP {0}: {1}" -f `
             $Endpoint, $ContextLabel)
 
-        $attempt++
         $script:RequestCount++
         $requestNo = $script:RequestCount
 
@@ -1035,7 +1087,7 @@ function Invoke-YtmRequest {
 
         if ($TraceRequests) {
             Write-ProgressLine ("HTTP #{0} -> {1} | attempt {2} | {3}" -f `
-                $requestNo, $Endpoint, $attempt, $ContextLabel) DarkGray
+                $requestNo, $Endpoint, ($httpAttempt + 1), $ContextLabel) DarkGray
         }
 
         try {
@@ -1054,6 +1106,7 @@ function Invoke-YtmRequest {
                 Write-ProgressLine ("Network recovered after {0:N1}s." -f `
                     ((Get-Date) - $networkOutageStarted).TotalSeconds) Green
                 $networkOutageStarted = $null
+                $outageAttempt = 0
             }
 
             if ($TraceRequests) {
@@ -1101,12 +1154,13 @@ Copy a fresh authenticated music.youtube.com POST /browse request (Chrome/Edge: 
                     $networkOutageStarted = Get-Date
                 }
 
+                $outageAttempt++
                 $outageElapsed = ((Get-Date) - $networkOutageStarted).TotalMinutes
 
                 if ($outageElapsed -lt $NetworkOutageRetryMinutes) {
                     # Network outages use their own retry budget. Cap the wait so
                     # recovery is noticed reasonably quickly.
-                    $delay = [Math]::Min(30, [Math]::Max(3, (Get-BackoffSeconds ([Math]::Min($attempt, 5)))))
+                    $delay = [Math]::Min(30, [Math]::Max(3, (Get-BackoffSeconds ([Math]::Min($outageAttempt, 5)))))
                     Write-Warning ((
                         "Network/DNS outage during {0}. {1} " +
                         "Waiting {2}s and retrying the SAME request; outage budget {3} min."
@@ -1124,9 +1178,10 @@ Re-run WITHOUT -FullScan to resume from the cache.
 "@
             }
 
-            if ($retryableHttp -and $attempt -le $MaxRetries) {
-                $delay = Get-BackoffSeconds $attempt
-                Write-Warning "Temporary failure during $ContextLabel (attempt $attempt/$($MaxRetries + 1), request #$requestNo). Retrying in $delay second(s)..."
+            $httpAttempt++
+            if ($retryableHttp -and $httpAttempt -le $MaxRetries) {
+                $delay = Get-BackoffSeconds $httpAttempt
+                Write-Warning "Temporary failure during $ContextLabel (attempt $httpAttempt/$($MaxRetries + 1), request #$requestNo). Retrying in $delay second(s)..."
                 Start-PausableSleep -Seconds $delay -Phase ("network/retry wait: {0}" -f $ContextLabel)
                 continue
             }
@@ -2200,13 +2255,7 @@ function Save-LibraryResolutionMap {
         Results = @($ResolutionMap.Values | Sort-Object ResolvedAt, VideoId)
     }
 
-    $parentDir = [IO.Path]::GetDirectoryName($LibraryResolutionCachePath)
-    if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -LiteralPath $parentDir)) {
-        New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
-    }
-    $tmp = "$LibraryResolutionCachePath.tmp"
-    $obj | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath $tmp -Encoding UTF8
-    Move-Item -LiteralPath $tmp -Destination $LibraryResolutionCachePath -Force
+    Write-AtomicUtf8File -Path $LibraryResolutionCachePath -Content ($obj | ConvertTo-Json -Depth 16)
 }
 
 
@@ -2269,13 +2318,7 @@ function Save-LibraryTokenMap {
         Results = @($TokenMap.Values | Sort-Object AttemptedAt, VideoId)
     }
 
-    $parentDir = [IO.Path]::GetDirectoryName($LibraryTokenCachePath)
-    if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -LiteralPath $parentDir)) {
-        New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
-    }
-    $tmp = "$LibraryTokenCachePath.tmp"
-    $obj | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath $tmp -Encoding UTF8
-    Move-Item -LiteralPath $tmp -Destination $LibraryTokenCachePath -Force
+    Write-AtomicUtf8File -Path $LibraryTokenCachePath -Content ($obj | ConvertTo-Json -Depth 16)
 }
 
 
@@ -2332,13 +2375,7 @@ function Save-AddLibraryMutationMap {
         Results = @($MutationMap.Values | Sort-Object VideoId)
     }
 
-    $parentDir = [IO.Path]::GetDirectoryName($AddLibraryMutationStatePath)
-    if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -LiteralPath $parentDir)) {
-        New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
-    }
-    $tmp = "$AddLibraryMutationStatePath.tmp"
-    $obj | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $tmp -Encoding UTF8
-    Move-Item -LiteralPath $tmp -Destination $AddLibraryMutationStatePath -Force
+    Write-AtomicUtf8File -Path $AddLibraryMutationStatePath -Content ($obj | ConvertTo-Json -Depth 12)
 }
 
 function Set-AddLibraryMutationResult {
@@ -3886,13 +3923,7 @@ function Save-TidyCache {
     param($Cache)
 
     $Cache.LastScan = Get-NowIso
-    $parentDir = [IO.Path]::GetDirectoryName($CachePath)
-    if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -LiteralPath $parentDir)) {
-        New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
-    }
-    $tmp = "$CachePath.tmp"
-    $Cache | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $tmp -Encoding UTF8
-    Move-Item -LiteralPath $tmp -Destination $CachePath -Force
+    Write-AtomicUtf8File -Path $CachePath -Content ($Cache | ConvertTo-Json -Depth 30)
 }
 
 function Convert-CachedItems {
@@ -6946,8 +6977,8 @@ if ($EnrichLibraryTokens) {
     $actions = @($result.Actions)
 }
 
-$reportRows | Export-Csv -LiteralPath $ReportPath -NoTypeInformation -Encoding UTF8
-$actions | Export-Csv -LiteralPath $ActionsPath -NoTypeInformation -Encoding UTF8
+Protect-CsvFormulaRows $reportRows | Export-Csv -LiteralPath $ReportPath -NoTypeInformation -Encoding UTF8
+Protect-CsvFormulaRows $actions | Export-Csv -LiteralPath $ActionsPath -NoTypeInformation -Encoding UTF8
 
 $likedCount = @($cache.Likes.Items).Count
 $libraryCount = @($cache.Library.Items).Count
@@ -7082,7 +7113,7 @@ if ($SuggestTasteLanes) {
             -MaxCount $TasteLaneCount
     )
 
-    $tasteSuggestions |
+    Protect-CsvFormulaRows $tasteSuggestions |
         Export-Csv -LiteralPath $TasteLaneSuggestionsPath -NoTypeInformation -Encoding UTF8
 
     Show-TasteLaneSuggestions $tasteSuggestions
@@ -7112,7 +7143,7 @@ if ($NormalizeManagedPlaylistSettings) {
         Get-ManagedPlaylistSettingsAudit -ManagedPlaylistMap $managedMap
     )
 
-    $managedSettingsAudit |
+    Protect-CsvFormulaRows $managedSettingsAudit |
         Export-Csv -LiteralPath $PlaylistSettingsReportPath -NoTypeInformation -Encoding UTF8
 
     Show-ManagedPlaylistSettingsAudit $managedSettingsAudit
@@ -7163,7 +7194,7 @@ if ($NormalizeManagedPlaylistSettings -and $managedSettingsAudit.Count -gt 0) {
             Get-ManagedPlaylistSettingsAudit -ManagedPlaylistMap $managedMap
         )
 
-        $postSettingsAudit |
+        Protect-CsvFormulaRows $postSettingsAudit |
             Export-Csv -LiteralPath $PlaylistSettingsReportPath -NoTypeInformation -Encoding UTF8
 
         $settingsFailures = @(

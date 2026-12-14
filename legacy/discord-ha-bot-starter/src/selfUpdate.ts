@@ -18,7 +18,37 @@ type UpdatePackageRow = {
   sha256: string;
   size_bytes: string;
   archive: Buffer;
+  signature?: string | null;
 };
+
+function normalizePublicKeyPem(raw: string): string {
+  return raw.replace(/\\n/g, "\n").trim();
+}
+
+function verifyUpdateSignature(
+  archive: Buffer,
+  sha256: string,
+  signatureBase64: string | null | undefined,
+  publicKeyPem: string
+): void {
+  const sigText = (signatureBase64 ?? "").trim();
+  if (!sigText) {
+    throw new Error(
+      "CLUSTER_UPDATE_PUBLIC_KEY_PEM is configured, but the update package is missing an Ed25519 signature."
+    );
+  }
+  const signature = Buffer.from(sigText, "base64");
+  if (signature.length !== 64) {
+    throw new Error("Update package Ed25519 signature has invalid length.");
+  }
+  const publicKey = crypto.createPublicKey(normalizePublicKeyPem(publicKeyPem));
+  const validArchive = crypto.verify(null, archive, publicKey, signature);
+  const validSha =
+    !validArchive && crypto.verify(null, Buffer.from(sha256, "utf8"), publicKey, signature);
+  if (!validArchive && !validSha) {
+    throw new Error("Update package Ed25519 signature verification failed.");
+  }
+}
 
 type PreparedUpdate = {
   version: string;
@@ -456,9 +486,7 @@ async function main() {
   const restartFd = fs.openSync(restartLog, "a");
 
   const restartEnv = { ...process.env };
-  if (restartEntry === directEntry) {
-    delete restartEnv.NIFIBOT_WATCHDOG_PID;
-  }
+  delete restartEnv.NIFIBOT_WATCHDOG_PID;
 
   writeLog("Launching restarted Nifibot through " + (restartEntry === watchdogEntry ? "watchdog" : "direct node") + ".");
   const restarted = spawn(
@@ -556,6 +584,29 @@ export async function prepareSelfUpdate(
       );
     }
 
+    const publicKeyPem = (process.env.CLUSTER_UPDATE_PUBLIC_KEY_PEM ?? "").trim();
+    if (publicKeyPem) {
+      let signature = updatePackage.signature ?? null;
+      if (signature === null) {
+        try {
+          const sigResult = await db.query<{ signature: string | null }>(
+            `SELECT signature FROM cluster_update_packages WHERE id = $1`,
+            [packageId]
+          );
+          signature = sigResult.rows[0]?.signature ?? null;
+        } catch (sigError) {
+          const code = (sigError as { code?: string })?.code;
+          if (code === "42703") {
+            throw new Error(
+              "CLUSTER_UPDATE_PUBLIC_KEY_PEM is configured, but cluster_update_packages.signature column does not exist."
+            );
+          }
+          throw sigError;
+        }
+      }
+      verifyUpdateSignature(updatePackage.archive, actualSha, signature, publicKeyPem);
+    }
+
     const buildEnv = sanitizedBuildEnv();
     const listResult = await runProcess(archiveTool(), ["-tvf", archivePath], root, 30_000, buildEnv);
     if (listResult.code !== 0) {
@@ -594,7 +645,7 @@ export async function prepareSelfUpdate(
       await fsp.symlink(rootNodeModules, path.join(stageDir, "node_modules"), "junction");
       replaceNodeModules = false;
     } else {
-      await requireNpmSuccess(["ci"], stageDir, 10 * 60_000, buildEnv);
+      await requireNpmSuccess(["ci", "--ignore-scripts"], stageDir, 10 * 60_000, buildEnv);
     }
 
     await requireNpmSuccess(["run", "build"], stageDir, 5 * 60_000, buildEnv);
@@ -683,11 +734,25 @@ export async function prepareSelfUpdate(
           await new Promise((resolve) => setTimeout(resolve, 100));
         }
 
+        const helperAlive = (() => {
+          if (!child.pid) return false;
+          try {
+            process.kill(child.pid, 0);
+            return true;
+          } catch (error) {
+            return (error as NodeJS.ErrnoException)?.code === "EPERM";
+          }
+        })();
+
         log.error(
-          { packageId, version, applyLogPath },
-          "Self-update helper did not acknowledge startup; update aborted and Nifibot will stay online"
+          { packageId, version, applyLogPath, helperPid: child.pid ?? null, helperAlive },
+          helperAlive
+            ? "Self-update helper did not acknowledge startup within timeout but is still alive; leaving staging directory intact"
+            : "Self-update helper did not acknowledge startup; update aborted and Nifibot will stay online"
         );
-        await fsp.rm(baseDir, { recursive: true, force: true }).catch(() => undefined);
+        if (!helperAlive) {
+          await fsp.rm(baseDir, { recursive: true, force: true }).catch(() => undefined);
+        }
       };
 
       void waitForHelperReady();

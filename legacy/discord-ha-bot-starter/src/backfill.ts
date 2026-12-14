@@ -246,7 +246,21 @@ export async function getLatestHistoryStage(
 ): Promise<HistoryStageManifest | null> {
   try {
     const text = await fsp.readFile(latestManifestPath(guildId), "utf8");
-    return JSON.parse(text) as HistoryStageManifest;
+    const manifest = JSON.parse(text) as HistoryStageManifest;
+    if (typeof manifest?.stagePath !== "string" || !manifest.stagePath.trim()) {
+      return null;
+    }
+    const allowedDir = path.resolve(stageDirectory(guildId));
+    const resolvedStage = path.resolve(manifest.stagePath);
+    const rel = path.relative(allowedDir, resolvedStage);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+      log.warn(
+        { guildId, stagePath: manifest.stagePath, allowedDir },
+        "Rejected history stage manifest with stagePath outside guild staging directory"
+      );
+      return null;
+    }
+    return manifest;
   } catch {
     return null;
   }
@@ -372,26 +386,28 @@ async function runHistoryScan(
     const stat = await fsp.stat(stagePath);
     job.compressedBytes = stat.size;
 
-    const manifest: HistoryStageManifest = {
-      version: 1,
-      guildId: guild.id,
-      scope: job.scope,
-      channelId: job.channelId,
-      days: job.days,
-      maxPerChannel: job.maxPerChannel,
-      createdAt: new Date().toISOString(),
-      messages: job.messagesProcessed,
-      channels: job.channelsDone,
-      rawBytes: job.rawBytes,
-      compressedBytes: job.compressedBytes,
-      stagePath
-    };
+    if (!job.cancelled) {
+      const manifest: HistoryStageManifest = {
+        version: 1,
+        guildId: guild.id,
+        scope: job.scope,
+        channelId: job.channelId,
+        days: job.days,
+        maxPerChannel: job.maxPerChannel,
+        createdAt: new Date().toISOString(),
+        messages: job.messagesProcessed,
+        channels: job.channelsDone,
+        rawBytes: job.rawBytes,
+        compressedBytes: job.compressedBytes,
+        stagePath
+      };
 
-    await fsp.writeFile(
-      latestManifestPath(guild.id),
-      JSON.stringify(manifest, null, 2),
-      "utf8"
-    );
+      await fsp.writeFile(
+        latestManifestPath(guild.id),
+        JSON.stringify(manifest, null, 2),
+        "utf8"
+      );
+    }
 
     job.currentChannelId = null;
     job.finishedAt = new Date();

@@ -92,8 +92,15 @@ inline int TextStylePixels(const std::wstring& style) {
 }
 inline void TextPresentationAttribute(std::wstring& tag, const std::wstring& key, const std::wstring& value) {
     const auto marker = L" " + key + L"=\""; const auto at = tag.find(marker);
-    if (at == std::wstring::npos) tag.insert(tag.size()-1, marker + value + L"\"");
-    else { const auto start = at + marker.size(), end = tag.find(L'\"',start); if (end != std::wstring::npos) tag.replace(start,end-start,value); }
+    if (at == std::wstring::npos) {
+        const auto insertAt = tag.size() >= 2 && tag[tag.size() - 2] == L'/' && tag.back() == L'>' ? tag.size() - 2 : tag.size() - 1;
+        tag.insert(insertAt, marker + value + L"\"");
+    } else { const auto start = at + marker.size(), end = tag.find(L'\"',start); if (end != std::wstring::npos) tag.replace(start,end-start,value); }
+}
+inline bool TextPresentationTagIs(const std::wstring& tag, const wchar_t* name, std::size_t length) {
+    if (tag.size() <= length || tag.compare(0, length, name) != 0) return false;
+    const auto next = tag[length];
+    return next == L' ' || next == L'\t' || next == L'\r' || next == L'\n' || next == L'>' || next == L'/';
 }
 inline std::wstring ApplyTextPresentationXml(const std::wstring& xml, const TextPresentation& p) {
     if (!p.Active()) return xml;
@@ -102,9 +109,9 @@ inline std::wstring ApplyTextPresentationXml(const std::wstring& xml, const Text
         const auto begin = xml.find(L'<',pos); if (begin == std::wstring::npos) { out += xml.substr(pos); break; }
         out += xml.substr(pos,begin-pos); const auto end = xml.find(L'>',begin); if (end == std::wstring::npos) { out += xml.substr(begin); break; }
         auto tag = xml.substr(begin,end-begin+1);
-        if (tag.compare(0,8,L"<binding") == 0 || tag.compare(0,9,L"<subgroup") == 0) { TextPresentationAttribute(tag,L"hint-textStacking",p.stacking); role = 0; }
-        if (tag.compare(0,6,L"<group") == 0) role = 0;
-        if (tag.compare(0,5,L"<text") == 0) {
+        if (TextPresentationTagIs(tag,L"<binding",8) || TextPresentationTagIs(tag,L"<subgroup",9)) { TextPresentationAttribute(tag,L"hint-textStacking",p.stacking); role = 0; }
+        if (TextPresentationTagIs(tag,L"<group",6)) role = 0;
+        if (TextPresentationTagIs(tag,L"<text",5)) {
             if (role && p.gapLines) out += L"<text hint-style=\"caption\" hint-minLines=\""+std::to_wstring(p.gapLines)+L"\" hint-maxLines=\""+std::to_wstring(p.gapLines)+L"\"> </text>";
             TextPresentationAttribute(tag,L"hint-style",role == 0 ? p.primaryStyle : role == 1 ? p.secondaryStyle : p.badgeStyle);
             TextPresentationAttribute(tag,L"hint-wrap",p.wrap ? L"true" : L"false");

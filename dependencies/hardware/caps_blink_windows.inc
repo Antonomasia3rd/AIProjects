@@ -223,6 +223,9 @@ public:
         std::wstring mutexName;
         if (!windows_detail::DeviceMutexName(target_, mutexName, error)) return false;
         mutex_ = CreateMutexW(nullptr, FALSE, mutexName.c_str());
+        if (!mutex_ && GetLastError() == ERROR_ACCESS_DENIED) {
+            mutex_ = OpenMutexW(SYNCHRONIZE, FALSE, mutexName.c_str());
+        }
         if (!mutex_) return windows_detail::Fail(error, L"Create keyboard ownership mutex");
         const DWORD wait = WaitForSingleObject(mutex_, 0);
         ownsMutex_ = wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED;

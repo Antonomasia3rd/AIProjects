@@ -49816,21 +49816,35 @@ struct Image {
 bool Open(HMODULE module, Image* image) {
     const BYTE* base = reinterpret_cast<const BYTE*>(
         reinterpret_cast<ULONG_PTR>(module) & ~static_cast<ULONG_PTR>(3));
-    if (!base) {
+    if (!base || !IsReadableRange(base, sizeof(IMAGE_DOS_HEADER))) {
         return false;
     }
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) {
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0 ||
+        dos->e_lfanew > 0x100000) {
         return false;
     }
     const auto* nt =
         reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE ||
+    if (!IsReadableRange(nt, sizeof(*nt)) ||
+        nt->Signature != IMAGE_NT_SIGNATURE ||
         nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
         return false;
     }
+    const DWORD sizeOfImage = nt->OptionalHeader.SizeOfImage;
+    const auto* section = IMAGE_FIRST_SECTION(nt);
+    const size_t sectionOffset =
+        static_cast<size_t>(reinterpret_cast<const BYTE*>(section) - base);
+    const size_t sectionBytes =
+        static_cast<size_t>(nt->FileHeader.NumberOfSections) *
+        sizeof(IMAGE_SECTION_HEADER);
+    if (sectionOffset > sizeOfImage ||
+        sectionBytes > sizeOfImage - sectionOffset ||
+        (sectionBytes > 0 && !IsReadableRange(section, sectionBytes))) {
+        return false;
+    }
     image->base = base;
-    image->size = nt->OptionalHeader.SizeOfImage;
+    image->size = sizeOfImage;
     image->nt = nt;
     return true;
 }
@@ -49840,7 +49854,19 @@ bool InRange(const Image& image, DWORD rva, DWORD length) {
 }
 
 const IMAGE_SECTION_HEADER* Section(const Image& image, const char* name) {
+    if (!image.base || !image.nt) {
+        return nullptr;
+    }
     const auto* section = IMAGE_FIRST_SECTION(image.nt);
+    const size_t sectionOffset =
+        static_cast<size_t>(reinterpret_cast<const BYTE*>(section) - image.base);
+    const size_t sectionBytes =
+        static_cast<size_t>(image.nt->FileHeader.NumberOfSections) *
+        sizeof(IMAGE_SECTION_HEADER);
+    if (sectionOffset > image.size ||
+        sectionBytes > image.size - sectionOffset) {
+        return nullptr;
+    }
     for (WORD i = 0; i < image.nt->FileHeader.NumberOfSections; ++i) {
         if (strncmp(reinterpret_cast<const char*>(section[i].Name), name,
                     IMAGE_SIZEOF_SHORT_NAME) == 0) {
@@ -49853,9 +49879,14 @@ const IMAGE_SECTION_HEADER* Section(const Image& image, const char* name) {
 // The runtime functions (.pdata); a function's cold parts have entries of
 // their own, chained to the function's own entry.
 const RUNTIME_FUNCTION* Functions(const Image& image, size_t* count) {
+    *count = 0;
+    if (!image.base || !image.nt ||
+        image.nt->OptionalHeader.NumberOfRvaAndSizes <=
+            IMAGE_DIRECTORY_ENTRY_EXCEPTION) {
+        return nullptr;
+    }
     const auto& directory =
         image.nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
-    *count = 0;
     if (!directory.VirtualAddress ||
         !InRange(image, directory.VirtualAddress, directory.Size)) {
         return nullptr;
@@ -62064,7 +62095,8 @@ void Wh_ModUninit() {
         g_clockWindowMonitorThread = nullptr;
     }
 
-    auto stopUiDialogThread = [](HANDLE thread, const wchar_t* name) {
+    bool modulePinned = false;
+    auto stopUiDialogThread = [&modulePinned](HANDLE thread, const wchar_t* name) {
         if (!thread) {
             return;
         }
@@ -62087,6 +62119,7 @@ void Wh_ModUninit() {
                         GET_MODULE_HANDLE_EX_FLAG_PIN,
                     reinterpret_cast<LPCWSTR>(&Wh_ModUninit),
                     &pinnedModule);
+                modulePinned = true;
                 ModLog(L"%s thread did not exit within 3000ms during uninit; pinned module to avoid unloading active code",
                        name);
             }
@@ -62121,7 +62154,7 @@ void Wh_ModUninit() {
     WaitForLoadImageHookCalls();
     CleanupBatMeterBackendAndUnload();
 
-    if (g_stopEvent) {
+    if (!modulePinned && g_stopEvent) {
         CloseHandle(g_stopEvent);
         g_stopEvent = nullptr;
     }
@@ -62130,5 +62163,7 @@ void Wh_ModUninit() {
 
     ReleaseLegacyBatteryResourceDll();
     g_legacyBatteryThemeReady.store(false, std::memory_order_release);
-    ReleaseLifecycleGuardEvent();
+    if (!modulePinned) {
+        ReleaseLifecycleGuardEvent();
+    }
 }

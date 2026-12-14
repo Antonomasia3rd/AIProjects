@@ -794,6 +794,7 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l)
             }catch(...){return FALSE;}
         }
         if(data&&data->dwData==TILE_ACTIVATION_NOTICE_COPY_DATA){
+            try{
             if(!data->lpData||data->cbData<4*sizeof(wchar_t)||data->cbData>131*sizeof(wchar_t)||data->cbData%sizeof(wchar_t)||g_tileActivationNotices.size()>=64||g_shutdownState.IsRequested())return FALSE;
             const auto* text=static_cast<const wchar_t*>(data->lpData);const auto count=data->cbData/sizeof(wchar_t);
             if(text[count-1]!=L'\0'||(text[0]!=L'0'&&text[0]!=L'1')||text[1]!=L':')return FALSE;
@@ -801,7 +802,9 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l)
             g_tileActivationNotices.emplace_back(id,text[0]==L'0');
             if(!PostMessageW(h,WM_APP_TILE_ACTIVATION_NOTICE,0,0)){g_tileActivationNotices.pop_back();return FALSE;}
             return TRUE;
+            }catch(...){return FALSE;}
         }
+        try{
         if (!data || data->dwData != TILE_INSTANCE_COPY_DATA || !data->lpData || data->cbData < 4 * sizeof(wchar_t) ||
             data->cbData > 58 * sizeof(wchar_t) || data->cbData % sizeof(wchar_t)) return FALSE;
         const auto* raw = static_cast<const wchar_t*>(data->lpData);
@@ -812,6 +815,7 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l)
         g_tileInstanceActivations.emplace_back(id, raw[0] == L'1');
         if (!PostMessageW(h, WM_APP_TILE_INSTANCE_ACTIVATE, 0, 0)) { g_tileInstanceActivations.pop_back(); return FALSE; }
         return TRUE; // COM/browser work must run after SendMessage unwinds.
+        }catch(...){return FALSE;}
     }
     if (m == WM_APP_TILE_INSTANCE_ACTIVATE) {
         if (!g_tileInstanceActivations.empty()) {
@@ -2656,6 +2660,7 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
         else
             LogText(g_ui.startupGenerationSkippedNoWallpaper);
 
+        ShutdownSecondaryTileUi();
         ClearProfileManager();
         if (g_hwnd)
         {

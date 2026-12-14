@@ -312,13 +312,84 @@ static void AppendActivationLog(const std::wstring& message)
     appendToPath(ActivationLogPath());
 }
 
-static bool ReadUtf8BomTextFile(const std::wstring& path, std::wstring& out)
+struct PendingFileStamp
+{
+    FILETIME lastWriteTime{};
+    DWORD sizeHigh = 0;
+    DWORD sizeLow = 0;
+    bool valid = false;
+};
+
+static bool QueryPendingFileStamp(const std::wstring& path, PendingFileStamp& stamp)
+{
+    stamp = {};
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) || (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+        return false;
+    stamp.lastWriteTime = data.ftLastWriteTime;
+    stamp.sizeHigh = data.nFileSizeHigh;
+    stamp.sizeLow = data.nFileSizeLow;
+    stamp.valid = true;
+    return true;
+}
+
+static bool PendingFileStampMatches(const std::wstring& path, const PendingFileStamp& expected)
+{
+    PendingFileStamp current{};
+    if (!expected.valid || !QueryPendingFileStamp(path, current))
+        return false;
+    return current.lastWriteTime.dwLowDateTime == expected.lastWriteTime.dwLowDateTime &&
+           current.lastWriteTime.dwHighDateTime == expected.lastWriteTime.dwHighDateTime &&
+           current.sizeHigh == expected.sizeHigh &&
+           current.sizeLow == expected.sizeLow;
+}
+
+static bool TryClaimPendingFile(const std::wstring& sourcePath, std::wstring& claimedPath)
+{
+    claimedPath.clear();
+    static volatile LONG s_claimSeq = 0;
+    const LONG seq = InterlockedIncrement(&s_claimSeq);
+    std::wstring candidate = sourcePath + L".processing." +
+        std::to_wstring(GetCurrentProcessId()) + L"." +
+        std::to_wstring(GetTickCount64()) + L"." +
+        std::to_wstring(static_cast<unsigned long>(seq));
+    if (MoveFileExW(sourcePath.c_str(), candidate.c_str(), 0))
+    {
+        claimedPath = std::move(candidate);
+        return true;
+    }
+    return false;
+}
+
+static void RestoreOrDiscardClaimedFile(const std::wstring& claimedPath, const std::wstring& originalPath)
+{
+    if (claimedPath.empty())
+        return;
+    if (!MoveFileExW(claimedPath.c_str(), originalPath.c_str(), 0))
+        DeleteFileW(claimedPath.c_str());
+}
+
+static bool ReadUtf8BomTextFile(const std::wstring& path, std::wstring& out, PendingFileStamp* outStamp = nullptr)
 {
     out.clear();
+    if (outStamp)
+        *outStamp = {};
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE)
         return false;
+
+    if (outStamp)
+    {
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (GetFileInformationByHandle(h, &info))
+        {
+            outStamp->lastWriteTime = info.ftLastWriteTime;
+            outStamp->sizeHigh = info.nFileSizeHigh;
+            outStamp->sizeLow = info.nFileSizeLow;
+            outStamp->valid = true;
+        }
+    }
 
     LARGE_INTEGER li{};
     if (!GetFileSizeEx(h, &li) || li.QuadPart < 0 || li.QuadPart >
@@ -370,23 +441,33 @@ static bool ClearLiveTileIfRequested(bool& handled, std::wstring& failure)
     failure.clear();
 
     std::wstring localClear = LocalStatePendingClearPath();
-    bool requested = (!localClear.empty() && FileExists(localClear)) || FileExists(PendingClearPath());
-    if (!requested)
+    std::wstring clearPath;
+    PendingFileStamp clearStamp{};
+    if (!localClear.empty() && QueryPendingFileStamp(localClear, clearStamp))
+        clearPath = localClear;
+    else if (QueryPendingFileStamp(PendingClearPath(), clearStamp))
+        clearPath = PendingClearPath();
+    else
         return true;
 
     handled = true;
+    std::wstring claimedPath;
+    const bool claimed = TryClaimPendingFile(clearPath, claimedPath);
     try
     {
         using namespace winrt::Windows::UI::Notifications;
         TileUpdater updater = TileUpdateManager::CreateTileUpdaterForApplication();
         updater.Clear();
-        DeleteFileW(PendingClearPath().c_str());
-        if (!localClear.empty())
-            DeleteFileW(localClear.c_str());
+        if (claimed)
+            DeleteFileW(claimedPath.c_str());
+        else if (PendingFileStampMatches(clearPath, clearStamp))
+            DeleteFileW(clearPath.c_str());
         return true;
     }
     catch (const winrt::hresult_error& e)
     {
+        if (claimed)
+            RestoreOrDiscardClaimedFile(claimedPath, clearPath);
         wchar_t buf[128]{};
         swprintf_s(buf, L"Live Tile clear failed in background task, hresult=0x%08X", static_cast<unsigned int>(e.code().value));
         failure = buf;
@@ -397,6 +478,8 @@ static bool ClearLiveTileIfRequested(bool& handled, std::wstring& failure)
     }
     catch (...)
     {
+        if (claimed)
+            RestoreOrDiscardClaimedFile(claimedPath, clearPath);
         failure = L"Live Tile clear failed in background task due to an unknown exception.";
         return false;
     }
@@ -420,23 +503,36 @@ static bool UpdateLiveTileFromPendingXml(std::wstring& failure)
             return false;
         }
     }
-    if (!ReadUtf8BomTextFile(sourcePath, xmlText) || TrimCopy(xmlText).empty())
+    std::wstring claimedPath;
+    const bool claimed = TryClaimPendingFile(sourcePath, claimedPath);
+    const std::wstring& readPath = claimed ? claimedPath : sourcePath;
+    PendingFileStamp readStamp{};
+    if (!ReadUtf8BomTextFile(readPath, xmlText, &readStamp) || TrimCopy(xmlText).empty())
     {
+        if (claimed)
+            RestoreOrDiscardClaimedFile(claimedPath, sourcePath);
         failure = L"No pending Live Tile XML was found for the background task.";
         return false;
     }
 
     try
     {
-        if (!aip::tile_notification::DeliverWinrt(xmlText, failure)) return false;
-        DeleteFileW(PendingXmlPath().c_str());
-        std::wstring localPendingAfterUpdate = LocalStatePendingXmlPath();
-        if (!localPendingAfterUpdate.empty())
-            DeleteFileW(localPendingAfterUpdate.c_str());
+        if (!aip::tile_notification::DeliverWinrt(xmlText, failure))
+        {
+            if (claimed)
+                RestoreOrDiscardClaimedFile(claimedPath, sourcePath);
+            return false;
+        }
+        if (claimed)
+            DeleteFileW(claimedPath.c_str());
+        else if (PendingFileStampMatches(sourcePath, readStamp))
+            DeleteFileW(sourcePath.c_str());
         return true;
     }
     catch (const winrt::hresult_error& e)
     {
+        if (claimed)
+            RestoreOrDiscardClaimedFile(claimedPath, sourcePath);
         wchar_t buf[128]{};
         swprintf_s(buf, L"Live Tile update failed in background task, hresult=0x%08X", static_cast<unsigned int>(e.code().value));
         failure = buf;
@@ -447,6 +543,8 @@ static bool UpdateLiveTileFromPendingXml(std::wstring& failure)
     }
     catch (...)
     {
+        if (claimed)
+            RestoreOrDiscardClaimedFile(claimedPath, sourcePath);
         failure = L"Live Tile update failed in background task due to an unknown exception.";
         return false;
     }

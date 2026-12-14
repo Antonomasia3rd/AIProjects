@@ -1044,7 +1044,7 @@ inline bool DecodeJsonStringUtf8Range(const std::string& json, size_t valueStart
             case 'u':
             {
                 unsigned int codeUnit = 0;
-                if (!JsonReadHex4(json, pos + 1, codeUnit))
+                if (valueEnd - pos <= 5 || !JsonReadHex4(json, pos + 1, codeUnit))
                 {
                     return false;
                 }
@@ -1053,7 +1053,7 @@ inline bool DecodeJsonStringUtf8Range(const std::string& json, size_t valueStart
                 unsigned int codePoint = codeUnit;
                 if (codeUnit >= 0xd800 && codeUnit <= 0xdbff)
                 {
-                    if (pos + 6 >= valueEnd || json[pos + 1] != '\\' || json[pos + 2] != 'u')
+                    if (valueEnd - pos <= 7 || json[pos + 1] != '\\' || json[pos + 2] != 'u')
                     {
                         return false;
                     }

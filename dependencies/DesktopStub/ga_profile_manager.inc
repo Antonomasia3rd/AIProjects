@@ -166,7 +166,7 @@ static VOID CALLBACK ProfileChildExited(PVOID raw,BOOLEAN)noexcept
         if(found==g_profileChildren.end()||found->second.get()!=child)return;
         DWORD code=0;if(!GetExitCodeProcess(child->process,&code))return;
         child->code=code;g_profileExited.push_back(found->second);
-        if(g_hwnd)PostMessageW(g_hwnd,WM_APP_PROFILE_CHILD_EXIT,0,0);
+        const HWND hostHwnd=g_shutdownWindow.load();if(hostHwnd&&IsWindow(hostHwnd))PostMessageW(hostHwnd,WM_APP_PROFILE_CHILD_EXIT,0,0);
     }catch(...){}
 }
 static bool RegisterProfileChildWatch(const std::shared_ptr<ProfileChildWatch>& child)

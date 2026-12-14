@@ -256,10 +256,18 @@ private:
 
     void WriteExact(const void* data, DWORD size, DWORD timeoutMs)
     {
+        const ULONGLONG deadline = GetTickCount64() + timeoutMs;
         const BYTE* bytes = static_cast<const BYTE*>(data);
         DWORD offset = 0;
         while (offset < size)
         {
+            ThrowIfCancellationRequested();
+            const DWORD remaining = RemainingTimeout(deadline);
+            if (remaining == 0)
+            {
+                throw std::runtime_error("Discord IPC write timed out.");
+            }
+
             OVERLAPPED overlapped = {};
             overlapped.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
             if (overlapped.hEvent == nullptr)
@@ -276,7 +284,7 @@ private:
                 {
                     try
                     {
-                        written = WaitForOverlapped(pipe_, overlapped, timeoutMs, "Discord IPC write");
+                        written = WaitForOverlapped(pipe_, overlapped, remaining, "Discord IPC write");
                     }
                     catch (...)
                     {

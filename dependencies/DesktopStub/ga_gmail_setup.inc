@@ -103,7 +103,7 @@ static void Start(const std::shared_ptr<State>& s){
     const auto window=s->window;const auto failure=Text(L"GmailConnectFailed",L"Gmail sign-in did not complete. Previous saved settings were kept.");
     const std::weak_ptr<Job> weak=job;
     if(!workers.Start([weak]{if(const auto active=weak.lock())active->canceled=true;},[job,window,failure]{
-        struct Done{std::shared_ptr<Job> job;HWND window;~Done(){job->done.store(true,std::memory_order_release);if(!job->canceled.load()&&g_running.load())PostMessageW(window,WM_READY,static_cast<WPARAM>(job->sequence),0);}}done{job,window};
+        struct Done{std::shared_ptr<Job> job;HWND window;~Done(){job->done.store(true,std::memory_order_release);if(!job->canceled.load()&&g_running.load()&&IsWindow(window))PostMessageW(window,WM_READY,static_cast<WPARAM>(job->sequence),0);}}done{job,window};
         const auto canceled=[job]{return job->canceled.load()||!g_running.load();};
         try{
             job->connected=aip::google_calendar::Connect(job->configuration.account,job->credentials,job->error,canceled,{},job->session.get());

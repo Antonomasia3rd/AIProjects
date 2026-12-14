@@ -1292,10 +1292,27 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
     private readonly List<Thread> watcherThreads = new List<Thread>();
     private readonly HashSet<string> watchedSids =
         new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    private sealed class SidWatcherHandle
+    {
+        internal readonly string Sid;
+        internal readonly ManualResetEvent CancelEvent;
+        internal readonly Thread Thread;
+        internal volatile bool Cancelled;
+
+        internal SidWatcherHandle(string sid)
+        {
+            Sid = sid;
+            CancelEvent = new ManualResetEvent(false);
+            Thread = Thread.CurrentThread;
+        }
+    }
+
     private readonly HashSet<string> watchedRootSids =
         new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    private readonly List<SidWatcherHandle> activeSidWatchers =
+        new List<SidWatcherHandle>();
     private readonly ManualResetEvent stopEvent = new ManualResetEvent(false);
-    private bool stopEventDisposed;
+    private volatile bool stopEventDisposed;
     private volatile bool running;
     private volatile bool loggingEnabled = true;
     private volatile bool policyEnabled = true;
@@ -1393,6 +1410,7 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
         // register ServiceName as an event source, bypassing the native
         // ReportEvent-only diagnostics contract used by privileged services.
         AutoLog = false;
+        CanHandleSessionChangeEvent = true;
     }
 
     protected abstract void ProcessAllKeys(RegistryKey baseKey, string sid);
@@ -1450,16 +1468,65 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
         }
     }
 
+    protected override void OnSessionChange(SessionChangeDescription changeDescription)
+    {
+        base.OnSessionChange(changeDescription);
+        if (changeDescription.Reason == SessionChangeReason.SessionLogoff)
+        {
+            Log(
+                "Session " + changeDescription.SessionId +
+                " logged off; releasing open HKU watcher handles.");
+            CancelActiveSidWatchers();
+        }
+    }
+
+    private void CancelActiveSidWatchers()
+    {
+        List<Thread> threadsToWait = new List<Thread>();
+        lock (watcherLock)
+        {
+            foreach (SidWatcherHandle watcher in activeSidWatchers)
+            {
+                watcher.Cancelled = true;
+                try
+                {
+                    watcher.CancelEvent.Set();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+                if (watcher.Thread != null && watcher.Thread != Thread.CurrentThread)
+                    threadsToWait.Add(watcher.Thread);
+            }
+        }
+
+        Stopwatch stopwatch = Stopwatch.StartNew();
+        foreach (Thread thread in threadsToWait)
+        {
+            int remaining = 2000 - (int)Math.Min(2000L, stopwatch.ElapsedMilliseconds);
+            if (remaining <= 0)
+                break;
+            if (thread.IsAlive)
+                thread.Join(remaining);
+        }
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
             bool watchersStopped = StopWatchers(10000);
             ReleaseRuntimeTrust();
-            if (watchersStopped && !stopEventDisposed)
+            if (watchersStopped)
             {
-                stopEventDisposed = true;
-                stopEvent.Dispose();
+                lock (watcherLock)
+                {
+                    if (!stopEventDisposed)
+                    {
+                        stopEventDisposed = true;
+                        stopEvent.Dispose();
+                    }
+                }
             }
         }
         base.Dispose(disposing);
@@ -1468,8 +1535,11 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
     private bool StopWatchers(int timeoutMilliseconds)
     {
         running = false;
-        if (!stopEventDisposed)
-            stopEvent.Set();
+        lock (watcherLock)
+        {
+            if (!stopEventDisposed)
+                stopEvent.Set();
+        }
 
         Thread[] threads;
         lock (watcherLock)
@@ -1834,10 +1904,15 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
 
     private void WatchUserRoot(RegistryKey rootKey, string sid)
     {
+        SidWatcherHandle watcher = new SidWatcherHandle(sid);
+        lock (watcherLock)
+        {
+            activeSidWatchers.Add(watcher);
+        }
         try
         {
             int consecutiveProbeMisses = 0;
-            while (running)
+            while (running && !watcher.Cancelled)
             {
                 using (ManualResetEvent changed = new ManualResetEvent(false))
                 {
@@ -1853,7 +1928,9 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
                         Log(
                             "RegNotifyChangeKeyValue(root) failed for " +
                             sid + ": " + status);
-                        if (stopEvent.WaitOne(5000))
+                        if (WaitHandle.WaitAny(
+                                new WaitHandle[] { stopEvent, watcher.CancelEvent },
+                                5000) != WaitHandle.WaitTimeout)
                             return;
                         continue;
                     }
@@ -1870,8 +1947,8 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
 
                     Stopwatch waitClock = Stopwatch.StartNew();
                     int signaled = WaitHandle.WaitAny(
-                        new WaitHandle[] { stopEvent, changed });
-                    if (signaled == 0 || !running)
+                        new WaitHandle[] { stopEvent, watcher.CancelEvent, changed });
+                    if (signaled == 0 || signaled == 1 || !running || watcher.Cancelled)
                         return;
 
                     if (waitClock.ElapsedMilliseconds >= 30000)
@@ -1884,7 +1961,9 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
                         int cooldownMs = Math.Min(
                             5000,
                             250 * (1 << Math.Min(4, consecutiveProbeMisses - 1)));
-                        if (stopEvent.WaitOne(cooldownMs))
+                        if (WaitHandle.WaitAny(
+                                new WaitHandle[] { stopEvent, watcher.CancelEvent },
+                                cooldownMs) != WaitHandle.WaitTimeout)
                             return;
                     }
                 }
@@ -1895,8 +1974,10 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
             rootKey.Dispose();
             lock (watcherLock)
             {
+                activeSidWatchers.Remove(watcher);
                 watchedRootSids.Remove(sid);
             }
+            watcher.CancelEvent.Dispose();
         }
     }
 
@@ -1931,12 +2012,17 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
 
     private void WatchUserKey(RegistryKey baseKey, string sid)
     {
+        SidWatcherHandle watcher = new SidWatcherHandle(sid);
+        lock (watcherLock)
+        {
+            activeSidWatchers.Add(watcher);
+        }
         try
         {
             // Enforce policy before arming change notifications so initial
             // self-writes do not immediately trigger a redundant second scan.
             ProcessAllKeys(baseKey, sid);
-            while (running)
+            while (running && !watcher.Cancelled)
             {
                 using (ManualResetEvent changed = new ManualResetEvent(false))
                 {
@@ -1957,8 +2043,8 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
                     }
 
                     int signaled = WaitHandle.WaitAny(
-                        new WaitHandle[] { stopEvent, changed });
-                    if (signaled == 0 || !running)
+                        new WaitHandle[] { stopEvent, watcher.CancelEvent, changed });
+                    if (signaled == 0 || signaled == 1 || !running || watcher.Cancelled)
                         return;
                 }
 
@@ -1971,10 +2057,12 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
             baseKey.Dispose();
             lock (watcherLock)
             {
+                activeSidWatchers.Remove(watcher);
                 watchedSids.Remove(sid);
             }
+            watcher.CancelEvent.Dispose();
 
-            if (running)
+            if (running && !watcher.Cancelled)
                 EnsureRootWatcher(sid);
         }
     }

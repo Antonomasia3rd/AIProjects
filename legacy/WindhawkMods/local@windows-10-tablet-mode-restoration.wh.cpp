@@ -626,10 +626,10 @@ interfaces are validated only against the builds used during this project.
 - taskbarRefreshDelayMs: 150
   $name: Delay before taskbar refresh (ms)
   $description: Gives the shell-mode transition a brief chance to settle before forcing one taskbar layout/repaint pass.
-- traceLegacyTabletWindowGestures: true
+- traceLegacyTabletWindowGestures: false
   $name: Trace legacy Tablet Mode window gestures
   $description: Diagnostic only. Logs the surviving TabletModeInputHandler and TabletModeViewManager swipe pipeline without forcing the unsafe broad legacy TabletModeHelpers gates.
-- traceDesktopDragIdentity: true
+- traceDesktopDragIdentity: false
   $name: Trace desktop drag target identity
   $description: >-
     Read-only diagnostic. Logs the window under the cursor on left-button down/up,
@@ -1172,8 +1172,8 @@ std::atomic<bool> g_forceTouchFriendlyTaskButtons{true};
 std::atomic<DWORD> g_epWaitMs{30000};
 std::atomic<bool> g_refreshTaskbarAfterModeTransition{true};
 std::atomic<DWORD> g_taskbarRefreshDelayMs{150};
-std::atomic<bool> g_traceLegacyTabletWindowGestures{true};
-std::atomic<bool> g_traceDesktopDragIdentity{true};
+std::atomic<bool> g_traceLegacyTabletWindowGestures{false};
+std::atomic<bool> g_traceDesktopDragIdentity{false};
 std::atomic<bool> g_restoreLegacyEdgeSwipeGate{true};
 std::atomic<bool> g_forceTopEdgeListener{true};
 std::atomic<bool> g_topEdgeDragStrip{false};
@@ -2086,6 +2086,20 @@ struct CodeImage {
 };
 
 bool OpenCodeImage(const IMAGE_NT_HEADERS* nt, const BYTE* base, CodeImage* image) {
+    if (nt->OptionalHeader.NumberOfRvaAndSizes <=
+        IMAGE_DIRECTORY_ENTRY_EXCEPTION) {
+        return false;
+    }
+    const IMAGE_SECTION_HEADER* sections = IMAGE_FIRST_SECTION(nt);
+    const size_t secOffset =
+        static_cast<size_t>(reinterpret_cast<const BYTE*>(sections) - base);
+    const size_t secBytes =
+        static_cast<size_t>(nt->FileHeader.NumberOfSections) *
+        sizeof(IMAGE_SECTION_HEADER);
+    if (secOffset > nt->OptionalHeader.SizeOfImage ||
+        secBytes > nt->OptionalHeader.SizeOfImage - secOffset) {
+        return false;
+    }
     const IMAGE_DATA_DIRECTORY& pdata =
         nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
     if (!pdata.VirtualAddress || pdata.Size < sizeof(RUNTIME_FUNCTION) ||
@@ -2095,7 +2109,7 @@ bool OpenCodeImage(const IMAGE_NT_HEADERS* nt, const BYTE* base, CodeImage* imag
     }
     image->base = base;
     image->size = nt->OptionalHeader.SizeOfImage;
-    image->sections = IMAGE_FIRST_SECTION(nt);
+    image->sections = sections;
     image->sectionCount = nt->FileHeader.NumberOfSections;
     image->functions =
         reinterpret_cast<const RUNTIME_FUNCTION*>(base + pdata.VirtualAddress);
@@ -5344,10 +5358,14 @@ bool InstallTaskViewDesktopBarHook() {
     if (!switcher) return false;
     auto* base = reinterpret_cast<BYTE*>(switcher);
     auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
-    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+    const IMAGE_NT_HEADERS* nt =
+        (dos->e_magic == IMAGE_DOS_SIGNATURE && dos->e_lfanew > 0 &&
+         dos->e_lfanew <= 0x100000)
+            ? reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew)
+            : nullptr;
     CodeImage image;
     SwitcherCode code;
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE || nt->Signature != IMAGE_NT_SIGNATURE ||
+    if (!nt || nt->Signature != IMAGE_NT_SIGNATURE ||
         !OpenCodeImage(nt, base, &image) || !FindSwitcherCode(image, &code)) {
         Wh_Log(L"[tablet-taskview] Task View's desktops check was not found on this build; its desktop bar stays");
         return true;
@@ -5542,12 +5560,16 @@ bool ReadCodeViewIdentity(HMODULE module, GUID* guid, DWORD* age) {
     IMAGE_NT_HEADERS* nt = GetImageNtHeaders(module);
     if (!nt) return false;
 
+    if (nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_DEBUG) {
+        return false;
+    }
     const IMAGE_DATA_DIRECTORY& directory =
         nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
     if (!directory.VirtualAddress ||
         directory.Size < sizeof(IMAGE_DEBUG_DIRECTORY) ||
-        directory.VirtualAddress + directory.Size >
-            nt->OptionalHeader.SizeOfImage) {
+        directory.VirtualAddress >= nt->OptionalHeader.SizeOfImage ||
+        directory.Size >
+            nt->OptionalHeader.SizeOfImage - directory.VirtualAddress) {
         return false;
     }
 
@@ -5557,8 +5579,9 @@ bool ReadCodeViewIdentity(HMODULE module, GUID* guid, DWORD* age) {
     for (size_t i = 0; i < count; ++i) {
         if (records[i].Type != IMAGE_DEBUG_TYPE_CODEVIEW ||
             records[i].SizeOfData < 24 ||
-            records[i].AddressOfRawData + records[i].SizeOfData >
-                nt->OptionalHeader.SizeOfImage) {
+            records[i].AddressOfRawData >= nt->OptionalHeader.SizeOfImage ||
+            records[i].SizeOfData >
+                nt->OptionalHeader.SizeOfImage - records[i].AddressOfRawData) {
             continue;
         }
 
@@ -14469,7 +14492,10 @@ bool IsKnownStartTileDataBuild(HMODULE module) {
     if (!module) return false;
 
     auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(module);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0 ||
+        dos->e_lfanew > 0x100000) {
+        return false;
+    }
 
     auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(
         reinterpret_cast<unsigned char*>(module) + dos->e_lfanew);
@@ -15544,6 +15570,7 @@ void Wh_ModBeforeUninit() {
                 &pinnedModule);
             Wh_Log(L"[tablet-sihost] waitThread did not exit in time (wait=%lu); pinning module",
                    waitResult);
+            CloseHandle(g_waitThread);
             g_waitThread = nullptr;
         }
     }

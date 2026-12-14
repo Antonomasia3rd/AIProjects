@@ -153,7 +153,7 @@ static void GlobalRows(const std::shared_ptr<State>& s){
             auto extra=Capture(delivery);DestroyMenu(delivery);s->globalRows.insert(s->globalRows.begin(),std::make_move_iterator(extra.begin()),std::make_move_iterator(extra.end()));}}
         if(s->section==3){s->globalRows.push_back(SpecialRow(Contents,Text(L"AllTileContents",L"All tile contents...")));s->globalRows.push_back(SpecialRow(OpenIni,Text(L"SettingsWindowOpenIni",L"Open configuration file...")));}
     }
-    s->wording=g_menuWordingDefaults;
+    for(const auto& item:g_menuWordingDefaults)s->wording[item.first]=item.second;
 }
 static void RebuildNavigation(const std::shared_ptr<State>& s){
     using aip::properties::Branch;std::vector<Branch> branches;
@@ -200,7 +200,7 @@ static void Reload(const std::shared_ptr<State>& s,bool preservePage=true){
             s->root=Capture(menu);DestroyMenu(menu);
         }
     }else s->tileId.clear();
-    const int activeSection=s->section;s->sections[0]=s->root;
+    const int activeSection=s->section;s->sections[0]=s->root;s->wording.clear();
     for(int section=1;section<SectionCount;++section){s->section=section;GlobalRows(s);s->sections[section]=std::move(s->globalRows);}
     s->section=activeSection;s->globalRows=s->sections[activeSection];s->path.clear();s->focus=s->scroll=0;s->pointer.Cancel();
     if(preservePage&&(s->section!=0||previousTile==s->tileId)){auto* after=s->section==0?&s->root:&s->globalRows;
@@ -303,20 +303,20 @@ static void Theme(const std::shared_ptr<State>& s){
     if(glass){const DWORD mainWindow=2;const MARGINS margins{-1,-1,-1,-1};glass=SUCCEEDED(c.set(s->window,static_cast<DWMWINDOWATTRIBUTE>(38),&mainWindow,sizeof(mainWindow)))&&SUCCEEDED(c.extend(s->window,&margins));}
     FrameMode(s,glass);
 }
-static void Paint(const std::shared_ptr<State>& s,HDC destination){
-    RECT area{};GetClientRect(s->window,&area);if(area.right<=0||area.bottom<=0)return;Rows(s);s->hits.clear();
+static bool Paint(const std::shared_ptr<State>& s,HDC destination){
+    RECT area{};GetClientRect(s->window,&area);if(area.right<=0||area.bottom<=0)return false;Rows(s);s->hits.clear();bool fallbackOpaque=false;
     struct Surface {Composition& composition;HDC target,dc=nullptr;HBITMAP bitmap=nullptr;HGDIOBJ previous=nullptr;HPAINTBUFFER buffer=nullptr;bool commit=true;
         Surface(Composition& c,HDC target):composition(c),target(target){}
         ~Surface(){if(buffer)composition.end(buffer,commit);else if(dc){if(bitmap){if(commit) {RECT r{};GetClipBox(target,&r);BitBlt(target,r.left,r.top,r.right-r.left,r.bottom-r.top,dc,r.left,r.top,SRCCOPY);}SelectObject(dc,previous);DeleteObject(bitmap);}DeleteDC(dc);}}
     } surface(s->composition,destination);
     if(s->glass){BP_PAINTPARAMS params{};params.cbSize=sizeof(params);params.dwFlags=BPPF_ERASE;
         surface.buffer=s->composition.begin(destination,&area,BPBF_TOPDOWNDIB,&params,&surface.dc);
-        if(!surface.buffer||!surface.dc){if(surface.buffer){s->composition.end(surface.buffer,FALSE);surface.buffer=nullptr;}surface.dc=nullptr;FrameMode(s,false);GetClientRect(s->window,&area);}}
+        if(!surface.buffer||!surface.dc){if(surface.buffer){s->composition.end(surface.buffer,FALSE);surface.buffer=nullptr;}surface.dc=nullptr;fallbackOpaque=true;}}
     if(!surface.buffer){surface.dc=CreateCompatibleDC(destination);if(surface.dc)surface.bitmap=CreateCompatibleBitmap(destination,area.right,area.bottom);
-        if(!surface.dc||!surface.bitmap){if(surface.dc){DeleteDC(surface.dc);surface.dc=nullptr;}FillRect(destination,&area,s->backgroundBrush);return;}
+        if(!surface.dc||!surface.bitmap){if(surface.dc){DeleteDC(surface.dc);surface.dc=nullptr;}FillRect(destination,&area,s->backgroundBrush);return fallbackOpaque;}
         surface.previous=SelectObject(surface.dc,surface.bitmap);FillRect(surface.dc,&area,s->backgroundBrush);}
     const auto dc=surface.dc;SetBkMode(dc,TRANSPARENT);bool textFailed=false;
-    RGBQUAD* bits=nullptr;int stride=0;if(surface.buffer&&(FAILED(s->composition.bits(surface.buffer,&bits,&stride))||!bits||stride<area.right)){surface.commit=false;FrameMode(s,false);InvalidateRect(s->window,nullptr,FALSE);return;}
+    RGBQUAD* bits=nullptr;int stride=0;if(surface.buffer&&(FAILED(s->composition.bits(surface.buffer,&bits,&stride))||!bits||stride<area.right)){surface.commit=false;return true;}
     // Interaction is expressed through readable text/weight and the existing
     // underlined navigation selection. Never tint the row's background.
     const auto mark=[&](RECT,int first,int last){return s->pointer.hover>=first&&s->pointer.hover<=last;};
@@ -359,7 +359,8 @@ static void Paint(const std::shared_ptr<State>& s,HDC destination){
     const RECT footer{D(*s,195),bottom+D(*s,6),area.right-D(*s,15),area.bottom-D(*s,6)};draw(s->actionFailed?std::wstring_view(FailureText):std::wstring_view(s->statusText),footer,s->regular,s->foreground);
     // The STATIC remains a name-change accessibility target. Its text is
     // painted here so an ordinary child control cannot cover Mica with RGB.
-    if(textFailed){surface.commit=false;FrameMode(s,false);InvalidateRect(s->window,nullptr,FALSE);}
+    if(textFailed){surface.commit=false;fallbackOpaque=true;}
+    return fallbackOpaque;
 }
 static void Apply(const std::shared_ptr<State>& s,Node node,const std::wstring* replacement=nullptr){
     if(!RevisionMatches(s))return;auto command=node.command;
@@ -448,8 +449,11 @@ static LRESULT CALLBACK WindowProc(HWND window,UINT message,WPARAM wParam,LPARAM
             const RECT iconArea{inset,inset,inset+icon,inset+icon};if(PtInRect(&iconArea,point))return HTSYSMENU;
             if(point.y>=0&&point.y<ContentTop(*s))return HTCAPTION;
             return DefWindowProcW(window,message,wParam,lParam);}
-        if(message==WM_PAINT){PAINTSTRUCT paint{};const auto dc=BeginPaint(window,&paint);
-            struct End{HWND window;PAINTSTRUCT& paint;~End(){EndPaint(window,&paint);}} end{window,paint};if(dc)Paint(s,dc);return 0;}
+        if(message==WM_PAINT){bool fallbackOpaque=false;
+            {PAINTSTRUCT paint{};const auto dc=BeginPaint(window,&paint);
+            struct End{HWND window;PAINTSTRUCT& paint;~End(){EndPaint(window,&paint);}} end{window,paint};if(dc)fallbackOpaque=Paint(s,dc);}
+            if(fallbackOpaque){FrameMode(s,false);InvalidateRect(window,nullptr,FALSE);}
+            return 0;}
         if(message==WM_ERASEBKGND)return 1;
         if(message==WM_CTLCOLORSTATIC){const auto dc=reinterpret_cast<HDC>(wParam);SetTextColor(dc,s->foreground);SetBkColor(dc,s->background);return reinterpret_cast<LRESULT>(s->backgroundBrush);}
         if(message==WM_GETMINMAXINFO){auto info=reinterpret_cast<MINMAXINFO*>(lParam);info->ptMinTrackSize={D(*s,600),D(*s,430)};return 0;}

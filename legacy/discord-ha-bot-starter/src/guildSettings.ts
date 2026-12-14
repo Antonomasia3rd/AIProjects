@@ -26,6 +26,20 @@ export type GuildSettings = {
   ignored_message_user_ids: string[];
 };
 
+const GUILD_SETTINGS_CACHE_TTL_MS = 15_000;
+const guildSettingsCache = new Map<string, { value: GuildSettings; expiresAt: number }>();
+
+function cloneSettings(settings: GuildSettings): GuildSettings {
+  return {
+    ...settings,
+    ignored_message_user_ids: [...settings.ignored_message_user_ids]
+  };
+}
+
+export function invalidateGuildSettingsCache(guildId: string): void {
+  guildSettingsCache.delete(guildId);
+}
+
 const defaultSettings = (guildId: string): GuildSettings => ({
   guild_id: guildId,
   logging_enabled: false,
@@ -43,7 +57,12 @@ const defaultSettings = (guildId: string): GuildSettings => ({
 });
 
 export async function getGuildSettings(guildId: string): Promise<GuildSettings> {
-  return withDbRetry("getGuildSettings", async () => {
+  const cached = guildSettingsCache.get(guildId);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cloneSettings(cached.value);
+  }
+
+  const settings = await withDbRetry("getGuildSettings", async () => {
     const result = await db.query<GuildSettings>(
       `
       SELECT guild_id, logging_enabled, log_channel_id,
@@ -62,6 +81,12 @@ export async function getGuildSettings(guildId: string): Promise<GuildSettings> 
 
     return result.rows[0] ?? defaultSettings(guildId);
   });
+
+  guildSettingsCache.set(guildId, {
+    value: cloneSettings(settings),
+    expiresAt: Date.now() + GUILD_SETTINGS_CACHE_TTL_MS
+  });
+  return cloneSettings(settings);
 }
 
 export async function setLoggingChannel(
@@ -95,6 +120,7 @@ export async function setLoggingChannel(
     `,
     [guildId, channelId]
   );
+  invalidateGuildSettingsCache(guildId);
 }
 
 export async function setAllLoggingChannels(
@@ -125,6 +151,7 @@ export async function setAllLoggingChannels(
     `,
     [guildId, channelId]
   );
+  invalidateGuildSettingsCache(guildId);
 }
 
 export async function setStartupVoiceChannel(
@@ -141,6 +168,7 @@ export async function setStartupVoiceChannel(
     `,
     [guildId, channelId]
   );
+  invalidateGuildSettingsCache(guildId);
 }
 
 export async function setStartupLogEnabled(
@@ -157,6 +185,7 @@ export async function setStartupLogEnabled(
     `,
     [guildId, enabled]
   );
+  invalidateGuildSettingsCache(guildId);
 }
 
 export async function setLoggingEnabled(
@@ -173,6 +202,7 @@ export async function setLoggingEnabled(
     `,
     [guildId, enabled]
   );
+  invalidateGuildSettingsCache(guildId);
 }
 
 export async function setMessageRetentionDays(
@@ -189,6 +219,7 @@ export async function setMessageRetentionDays(
     `,
     [guildId, days]
   );
+  invalidateGuildSettingsCache(guildId);
 
   if (days === 0) {
     await db.query(
@@ -229,6 +260,7 @@ export async function addIgnoredMessageUser(
     `,
     [guildId, userId]
   );
+  invalidateGuildSettingsCache(guildId);
 }
 
 export async function removeIgnoredMessageUser(
@@ -248,6 +280,7 @@ export async function removeIgnoredMessageUser(
     `,
     [guildId, userId]
   );
+  invalidateGuildSettingsCache(guildId);
 }
 
 export function isIgnoredMessageUser(

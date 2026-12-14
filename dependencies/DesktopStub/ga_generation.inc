@@ -410,8 +410,9 @@ static void CopyLiveTileAssetsToStablePaths(
 
         if (!CopyFileW(sourcePath.c_str(), stablePath.c_str(), FALSE))
         {
+            const DWORD err = GetLastError();
             Log(g_ui.failedSaveAsset.c_str(), stablePath.c_str());
-            LogWin32Failure(L"CopyFileW");
+            LogWin32Failure(L"CopyFileW", err);
         }
     }
 }
@@ -516,6 +517,10 @@ static bool CopyPngFileAtomically(const std::wstring& sourcePath, const std::wst
 
 static bool DeleteDirectoryTree(const std::wstring& dir)
 {
+    const DWORD dirAttrs = GetFileAttributesW(dir.c_str());
+    if (dirAttrs != INVALID_FILE_ATTRIBUTES && (dirAttrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+        return RemoveDirectoryW(dir.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND;
+
     std::wstring pattern = dir + L"\\*";
     WIN32_FIND_DATAW data{};
     HANDLE find = FindFirstFileW(pattern.c_str(), &data);
@@ -529,7 +534,12 @@ static bool DeleteDirectoryTree(const std::wstring& dir)
 
             std::wstring child = dir + L"\\" + name;
             if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
-                DeleteDirectoryTree(child);
+            {
+                if ((data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+                    RemoveDirectoryW(child.c_str());
+                else
+                    DeleteDirectoryTree(child);
+            }
             else
                 DeleteFileW(child.c_str());
         } while (FindNextFileW(find, &data));
@@ -2203,7 +2213,8 @@ static bool OfferDowngradeReinstallIfHigherVersionInstalled(const std::wstring& 
     }
     if (!ContainsPowerShellErrorCode(psOut, L"0x80073D06", L"80073D06"))
         return false;
-    if (!g_running.load() || !g_hwnd || !IsWindow(g_hwnd))
+    const HWND hostHwnd = g_shutdownWindow.load();
+    if (!g_running.load() || g_shutdownState.IsRequested() || !hostHwnd || !IsWindow(hostHwnd))
         return false;
 
     int choice = MessageBoxW(
@@ -2213,7 +2224,7 @@ static bool OfferDowngradeReinstallIfHigherVersionInstalled(const std::wstring& 
         L"Do you want to uninstall the currently installed higher-version package for this user and re-register this version now?",
         L"DesktopStub Registration (0x80073D06)",
         MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND);
-    if (choice != IDYES)
+    if (choice != IDYES || !g_running.load() || g_shutdownState.IsRequested())
         return false;
 
     std::wstring quotedManifest = aip::PowerShellSingleQuotedString(manifestPath);

@@ -444,6 +444,16 @@ static AppxRegistrationResult Appx_Register_COM_InProcessMta(const std::wstring&
         Log(g_ui.comExceptionMessage.c_str(), e.message().c_str());
         return AppxRegistrationResult::Failed;
     }
+    catch (const std::exception& ex)
+    {
+        Log(g_ui.comExceptionMessage.c_str(), ExceptionTextToWide(ex).c_str());
+        return AppxRegistrationResult::Failed;
+    }
+    catch (...)
+    {
+        Log(g_ui.comExceptionMessage.c_str(), g_ui.unknownException.c_str());
+        return AppxRegistrationResult::Failed;
+    }
 }
 
 static AppxRegistrationResult Appx_Register_COM_InProcess(const std::wstring& manifestPath)

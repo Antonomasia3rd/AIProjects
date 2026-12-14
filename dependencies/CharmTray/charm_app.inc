@@ -53,6 +53,8 @@ static bool g_trayVersion4 = true;
 static POINT g_lastTrayAnchor = {};
 static bool g_useLastTrayAnchor = false;
 static bool g_menuOpen = false;
+static bool g_hasPendingInstanceRequest = false;
+static WPARAM g_pendingInstanceRequest = 0;
 static HWND g_lastForegroundWindow = nullptr;
 static bool g_loggingEnabled = true;
 static bool g_runAtStartup = false;
@@ -1192,8 +1194,19 @@ static bool SetStartupPreference(HWND owner, bool desired)
 struct MenuOpenGuard
 {
     bool& flag;
-    explicit MenuOpenGuard(bool& f) : flag(f) { flag = true; }
-    ~MenuOpenGuard() { flag = false; }
+    HWND hwnd;
+    MenuOpenGuard(bool& f, HWND w) : flag(f), hwnd(w) { flag = true; }
+    ~MenuOpenGuard()
+    {
+        flag = false;
+        if (g_hasPendingInstanceRequest && g_instanceMessage != 0 && IsWindow(hwnd))
+        {
+            WPARAM pending = g_pendingInstanceRequest;
+            g_hasPendingInstanceRequest = false;
+            g_pendingInstanceRequest = 0;
+            PostMessageW(hwnd, g_instanceMessage, pending, 0);
+        }
+    }
 };
 
 static void ShowContextMenu(HWND hwnd, POINT anchor)
@@ -1202,7 +1215,7 @@ static void ShowContextMenu(HWND hwnd, POINT anchor)
     {
         return;
     }
-    MenuOpenGuard menuGuard(g_menuOpen);
+    MenuOpenGuard menuGuard(g_menuOpen, hwnd);
 
     HMENU hMenu = CreatePopupMenu();
     if (!hMenu) return;
@@ -1278,7 +1291,7 @@ static void ShowContextMenu(HWND hwnd, POINT anchor)
         nullptr));
     PostMessageW(hwnd, WM_NULL, 0, 0);
     DestroyMenu(hMenu);
-    if (command != 0)
+    if (command != 0 && !g_hasPendingInstanceRequest)
     {
         PostMessageW(hwnd, WM_COMMAND, command, 0);
     }
@@ -1291,6 +1304,17 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     if (g_instanceMessage != 0 && msg == g_instanceMessage)
     {
+        if (g_menuOpen)
+        {
+            if (!g_hasPendingInstanceRequest ||
+                wp == static_cast<WPARAM>(InstanceRequest::Exit))
+            {
+                g_hasPendingInstanceRequest = true;
+                g_pendingInstanceRequest = wp;
+            }
+            EndMenu();
+            return aip::INSTANCE_REQUEST_HANDLED;
+        }
         if (wp == static_cast<WPARAM>(InstanceRequest::Exit))
         {
             DestroyWindow(hwnd);

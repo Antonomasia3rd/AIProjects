@@ -416,8 +416,9 @@ static bool DeleteFileIfExistsForDisabledAsset(const std::wstring& path)
         return true;
     }
 
+    const DWORD err = GetLastError();
     Log(g_ui.failedDeleteDisabledAsset.c_str(), path.c_str());
-    LogWin32Failure(L"DeleteFileW");
+    LogWin32Failure(L"DeleteFileW", err);
     return false;
 }
 

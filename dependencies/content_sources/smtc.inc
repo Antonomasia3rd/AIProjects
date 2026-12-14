@@ -357,6 +357,9 @@ class SmtcWorkerSession {
         if (!state) {
             state = std::make_shared<SmtcEventState>(); state->wake = wake;
             std::atomic_store(&eventState_, state);
+        } else {
+            std::lock_guard<std::mutex> lock(state->gate);
+            if (!state->closed) state->wake = wake;
         }
         const std::weak_ptr<SmtcEventState> weak = state;
         if (!managerEventsAttempted_) {
@@ -387,6 +390,7 @@ class SmtcWorkerSession {
     }
 public:
     explicit SmtcWorkerSession(SmtcManagerFactory factory = {}) : factory_(std::move(factory)) {}
+    ~SmtcWorkerSession() noexcept { DisableEvents(); }
     SmtcWorkerSession(const SmtcWorkerSession&) = delete;
     SmtcWorkerSession& operator=(const SmtcWorkerSession&) = delete;
     void Reset() noexcept {

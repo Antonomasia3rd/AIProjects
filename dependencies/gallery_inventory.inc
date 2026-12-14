@@ -515,6 +515,8 @@ inline InventoryResult ScanGalleryInventory(const std::wstring& folder, const st
                 if (directory.second >= maximumDepth) { complete = false; continue; }
                 directories.emplace_back(path, directory.second + 1); continue;
             }
+            constexpr DWORD kRecallOnDataAccessAttribute = 0x00400000u; // FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+            if (data.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE | kRecallOnDataAccessAttribute)) continue;
             if (!inventory_native::Extension(data.cFileName)) continue;
             if (entries.size() >= options.maxFiles) { complete = false; exhausted = true; break; }
             entries.push_back({path, (static_cast<std::uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow,

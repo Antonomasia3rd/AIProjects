@@ -30,6 +30,7 @@ inline std::wstring DecodeWord(const std::wstring& word){
     std::wstring decoded;
     if(charset==L"utf-8"||charset==L"utf8"){if(!aip::TryUtf8ToWide(bytes,decoded))return word;}
     else if(charset==L"us-ascii"||charset==L"ascii"||charset==L"iso-8859-1"||charset==L"windows-1252"){
+        if(bytes.empty())return L"";
         const auto page=charset==L"windows-1252"?1252u:charset==L"iso-8859-1"?28591u:20127u;
         const auto length=MultiByteToWideChar(page,0,bytes.data(),static_cast<int>(bytes.size()),nullptr,0);if(length<=0)return word;
         decoded.resize(length);if(!MultiByteToWideChar(page,0,bytes.data(),static_cast<int>(bytes.size()),&decoded[0],length))return word;
