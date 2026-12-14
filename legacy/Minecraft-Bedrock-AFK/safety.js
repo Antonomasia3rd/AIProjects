@@ -20,30 +20,13 @@ const ALWAYS_BLOCKED_PACKETS = new Set([
   'agent_action'
 ])
 
-const BLOCKED_PLAYER_ACTIONS = new Set([
-  'start_break',
-  'abort_break',
-  'stop_break',
-  'get_updated_block',
-  'creative_player_destroy_block',
-  'crack_break',
-  'predict_break',
-  'continue_break',
-  'start_item_use_on',
-  'stop_item_use_on',
-  'start_spin_attack',
-  'stop_spin_attack',
-
-  // Newer Mojang naming, kept here so the guard remains fail-safe if the
-  // protocol mapper changes from Prismarine's legacy labels.
-  'start_destroy_block',
-  'abort_destroy_block',
-  'stop_destroy_block',
-  'creative_destroy_block',
-  'deny_destroy_block',
-  'crack_block',
-  'predict_destroy_block',
-  'continue_destroy_block'
+const ALLOWED_PLAYER_ACTIONS = new Set([
+  // Strict allowlist for standalone PlayerAction packets: only non-destructive
+  // respawn tokens used by this AFK bot are permitted; all other actions fail closed.
+  // `stop_sleeping` is the protocol-2193 compatibility token used by the shifted
+  // minecraft-data mapper to serialise wire action 6 (Respawn).
+  'respawn',
+  'stop_sleeping'
 ])
 
 const DANGEROUS_AUTH_INPUT_FLAGS = new Set([
@@ -102,8 +85,8 @@ function inspectOutboundPacket (name, params = {}) {
     if (!action) {
       return { allowed: false, reason: 'player_action without a recognised action is fail-closed' }
     }
-    if (BLOCKED_PLAYER_ACTIONS.has(action)) {
-      return { allowed: false, reason: `destructive player_action ${action}` }
+    if (!ALLOWED_PLAYER_ACTIONS.has(action)) {
+      return { allowed: false, reason: `non-whitelisted player_action ${action}` }
     }
   }
 
@@ -225,7 +208,7 @@ module.exports = {
   inspectOutboundPacket,
   installNonDestructiveGuard,
   ALWAYS_BLOCKED_PACKETS,
-  BLOCKED_PLAYER_ACTIONS,
+  ALLOWED_PLAYER_ACTIONS,
   DANGEROUS_AUTH_INPUT_FLAGS,
   SAFE_AUTH_BLOCK_ACTIONS
 }

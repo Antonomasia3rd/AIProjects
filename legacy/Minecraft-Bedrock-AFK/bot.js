@@ -101,6 +101,7 @@ const lifecycle = {
   respawnActionChannel: null,
   respawnActionTick: null,
   finalizePending: false,
+  earlyRespawnConfirm: null,
   respawnGeneration: 0
 }
 
@@ -1088,7 +1089,7 @@ function getEnvironment () {
     serverSubmerged,
     inWater,
     submerged,
-    onGround: onGround || support
+    onGround: support
   }
 }
 
@@ -1370,16 +1371,25 @@ function calculatePredictedPosition (moveX, moveZ, env) {
   let requestedZ = ai.horizontalVelocityZ
   let horizontalCollision = false
 
-  const horizontalCandidate = { x: next.x + requestedX, y: next.y, z: next.z + requestedZ }
-  if (canOccupy(horizontalCandidate)) {
-    next.x = horizontalCandidate.x
-    next.z = horizontalCandidate.z
-  } else {
-    requestedX = 0
-    requestedZ = 0
-    ai.horizontalVelocityX = 0
-    ai.horizontalVelocityZ = 0
-    horizontalCollision = true
+  if (requestedX !== 0) {
+    const candidateX = { x: next.x + requestedX, y: next.y, z: next.z }
+    if (canOccupy(candidateX)) {
+      next.x = candidateX.x
+    } else {
+      requestedX = 0
+      ai.horizontalVelocityX = 0
+      horizontalCollision = true
+    }
+  }
+  if (requestedZ !== 0) {
+    const candidateZ = { x: next.x, y: next.y, z: next.z + requestedZ }
+    if (canOccupy(candidateZ)) {
+      next.z = candidateZ.z
+    } else {
+      requestedZ = 0
+      ai.horizontalVelocityZ = 0
+      horizontalCollision = true
+    }
   }
 
   // Vertical position uses the velocity that existed at the START of this tick.
@@ -1445,7 +1455,7 @@ function calculatePredictedPosition (moveX, moveZ, env) {
   // Mirror the canonical ground rule enough for packet flags. A support collision
   // keeps us grounded even though post-tick delta.y contains gravity for next tick.
   if (verticalCollision && requestedY <= 0) onGround = true
-  else if (requestedY > 0) onGround = false
+  else onGround = false
 
   return {
     next,
@@ -2023,6 +2033,7 @@ function resetLifecycleAfterRespawn () {
   lifecycle.respawnActionChannel = null
   lifecycle.respawnActionTick = null
   lifecycle.finalizePending = false
+  lifecycle.earlyRespawnConfirm = null
 }
 
 function resetPostRespawnSync () {
@@ -2313,6 +2324,13 @@ function sendRespawnPlayerAction (trigger = 'server-ready') {
       `wire=${respawnActionCompat.expectedOrdinal}, pos=0,0,0, result=0,0,0, face=${PROTOCOL_2193_RESPAWN_FACE}, token=${respawnActionCompat.token})`
     )
 
+    if (lifecycle.earlyRespawnConfirm && canFinalizeRespawn()) {
+      const confirm = lifecycle.earlyRespawnConfirm
+      lifecycle.earlyRespawnConfirm = null
+      finishRespawn(confirm.source, confirm.position || lifecycle.respawnPosition || pos)
+      return
+    }
+
     // The working Mineflayer-Bedrock flow does not wait for a fourth explicit
     // respawn-completion packet after this final PlayerAction. Give BDS a short
     // grace window for authoritative feedback; if none arrives, accept the
@@ -2378,6 +2396,23 @@ function canFinalizeRespawn () {
     lifecycle.respawnClientReadySent &&
     lifecycle.respawnReadyReceived &&
     lifecycle.respawnActionSent
+}
+
+function canRecordEarlyRespawnConfirm () {
+  return lifecycle.dead &&
+    lifecycle.respawnClientReadySent &&
+    lifecycle.respawnReadyReceived &&
+    !lifecycle.respawnActionSent
+}
+
+function recordEarlyRespawnConfirm (source, position = null) {
+  if (!canRecordEarlyRespawnConfirm()) return
+  lifecycle.earlyRespawnConfirm = {
+    source,
+    position: position
+      ? { ...position }
+      : (lifecycle.respawnPosition ? { ...lifecycle.respawnPosition } : null)
+  }
 }
 
 function scheduleRespawnHandshake () {
@@ -2494,8 +2529,12 @@ function handleRespawn (packet) {
     // Mineflayer-Bedrock implementation. The target StartGame explicitly
     // reports server_authoritative_block_breaking=false.
     setRespawnTimeout(() => sendRespawnPlayerAction('server-ready'), survival.respawnActionDelayMs)
-  } else if (state === 2 && canFinalizeRespawn()) {
-    finishRespawn('server final Respawn state 2', packet.position || lifecycle.respawnPosition)
+  } else if (state === 2) {
+    if (canFinalizeRespawn()) {
+      finishRespawn('server final Respawn state 2', packet.position || lifecycle.respawnPosition)
+    } else if (canRecordEarlyRespawnConfirm()) {
+      recordEarlyRespawnConfirm('server final Respawn state 2 (buffered)', packet.position || lifecycle.respawnPosition)
+    }
   }
 }
 
@@ -2564,6 +2603,8 @@ function resetConnectionState () {
   lastThreatSnapshot = null
   floorDecodeWarningShown = false
   predictionHistory.clear()
+  correctionRejectStreak = 0
+  lastCorrectionAuthoritativePos = null
   resetLifecycleAfterRespawn()
   resetPostRespawnSync()
   resetPostRespawnRearm()
@@ -2969,7 +3010,7 @@ async function connectBot () {
   thisClient.on('move_player', packet => {
     if (client !== thisClient || !packet || typeof packet !== 'object') return
     const id = packet.runtime_id ?? packet.runtime_entity_id
-    const idIsSelf = runtimeId === null || id === undefined || String(id) === String(runtimeId)
+    const idIsSelf = runtimeId !== null && id !== undefined && String(id) === String(runtimeId)
     const idIsRespawnSentinel = lifecycle.dead && String(id) === '0'
 
     if (!idIsSelf && !idIsRespawnSentinel) {
@@ -3002,9 +3043,13 @@ async function connectBot () {
     if (Number.isFinite(packet.pitch)) pitch = packet.pitch
 
     let finalizedThisPacket = false
-    if (canFinalizeRespawn() && hasValidPosition) {
-      finishRespawn('MovePlayer authoritative', pos)
-      finalizedThisPacket = true
+    if (hasValidPosition) {
+      if (canFinalizeRespawn()) {
+        finishRespawn('MovePlayer authoritative', pos)
+        finalizedThisPacket = true
+      } else if (canRecordEarlyRespawnConfirm()) {
+        recordEarlyRespawnConfirm('MovePlayer authoritative (buffered)', pos)
+      }
     }
 
     // reset/teleport adalah authoritative correction besar. Local velocity lama
@@ -3108,6 +3153,8 @@ async function connectBot () {
       notePostRespawnRearmFeedback(pos, packet.delta || null, 'CorrectPlayerMovePrediction', packet.on_ground)
       if (canFinalizeRespawn()) {
         finishRespawn('CorrectPlayerMovePrediction authoritative', pos)
+      } else if (canRecordEarlyRespawnConfirm()) {
+        recordEarlyRespawnConfirm('CorrectPlayerMovePrediction authoritative (buffered)', pos)
       }
     }
     // Untuk prediction_type=player, rotation pada correction bukan authoritative
@@ -3156,6 +3203,8 @@ async function connectBot () {
       markDead('set_health/0', { source: 'set_health' })
     } else if (canFinalizeRespawn()) {
       finishRespawn('SetHealth positive after handshake', lifecycle.respawnPosition || pos)
+    } else if (canRecordEarlyRespawnConfirm()) {
+      recordEarlyRespawnConfirm('SetHealth positive after handshake (buffered)', lifecycle.respawnPosition || pos)
     }
   })
 
@@ -3170,6 +3219,8 @@ async function connectBot () {
     } else if (packet.event_id === 'respawn' || packet.event_id === 18) {
       if (canFinalizeRespawn()) {
         finishRespawn('EntityEvent(respawn)', lifecycle.respawnPosition)
+      } else if (canRecordEarlyRespawnConfirm()) {
+        recordEarlyRespawnConfirm('EntityEvent(respawn) (buffered)', lifecycle.respawnPosition)
       }
     }
   })
@@ -3204,7 +3255,7 @@ async function connectBot () {
     }
   })
 
-  let preSpawnErrorTimer = null
+  let errorFallbackTimer = null
   thisClient.on('kick', reason => {
     if (client !== thisClient) return
     thisBlackBox?.recordKick(reason)
@@ -3229,17 +3280,22 @@ async function connectBot () {
     if (client !== thisClient) return
     thisBlackBox?.recordError(err)
     console.error('❌ Connection error:', err?.stack || err)
-    if (!spawned && !reconnectTimer && !preSpawnErrorTimer) {
-      preSpawnErrorTimer = setManagedTimeout(() => {
-        preSpawnErrorTimer = null
-        if (client !== thisClient || spawned) return
-        const disconnectReport = thisBlackBox?.report(disconnectStateSnapshot(thisClient), ['pre-spawn-error-timeout'])
+    if (!shuttingDown && !reconnectTimer && !errorFallbackTimer) {
+      const wasSpawned = spawned
+      errorFallbackTimer = setManagedTimeout(() => {
+        errorFallbackTimer = null
+        if (shuttingDown || client !== thisClient) return
+        const disconnectReport = thisBlackBox?.report(
+          disconnectStateSnapshot(thisClient),
+          [wasSpawned ? 'post-spawn-error-timeout' : 'pre-spawn-error-timeout']
+        )
         if (disconnectReport) console.error(`🔎 Disconnect classification: ${disconnectReport.classification}`)
         if (disconnectBlackBox === thisBlackBox) disconnectBlackBox = null
         try {
           thisClient.close?.()
         } catch {}
         if (client === thisClient) client = null
+        spawned = false
         clearRuntimeTimers()
         scheduleReconnect('connection error')
       }, 1500)
@@ -3248,6 +3304,7 @@ async function connectBot () {
 
   thisClient.once('close', (...closeArgs) => {
     if (client !== thisClient) return
+    errorFallbackTimer = null
     // Report harus dibuat sebelum state/timer dibersihkan agar penyebab terakhir
     // dan snapshot movement/respawn masih utuh.
     const disconnectReport = thisBlackBox?.report(disconnectStateSnapshot(thisClient), closeArgs)
@@ -3276,7 +3333,7 @@ function shutdown () {
     }
   } catch {}
 
-  setTimeout(() => process.exit(0), 100).unref()
+  setTimeout(() => process.exit(0), 100)
 }
 
 process.on('SIGINT', shutdown)

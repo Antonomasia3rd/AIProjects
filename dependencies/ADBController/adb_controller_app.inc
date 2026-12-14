@@ -3314,10 +3314,14 @@ bool LaunchAdbShell(const Device& device, std::wstring& error)
     }
 
     // Reject cmd.exe metacharacters before passing paths/serials into cmd /k.
-    auto hasCmdMeta = [](const std::wstring& s) {
+    // Allow '(' and ')' in adbPath so paths under "Program Files (x86)" work.
+    auto hasUnsafeAdbPathChars = [](const std::wstring& s) {
+        return s.find_first_of(L"&|^%<>\r\n\";,=!") != std::wstring::npos;
+    };
+    auto hasUnsafeSerialChars = [](const std::wstring& s) {
         return s.find_first_of(L"&|^%<>\r\n\"();,=!") != std::wstring::npos;
     };
-    if (hasCmdMeta(adbPath) || hasCmdMeta(device.serial))
+    if (hasUnsafeAdbPathChars(adbPath) || hasUnsafeSerialChars(device.serial))
     {
         error = L"Refused to open ADB shell because the ADB path or device serial contains unsafe shell characters.";
         return false;

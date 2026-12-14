@@ -29,6 +29,7 @@ import { findRecentAuditActor, type AuditActor } from "./audit.js";
 import { runStartupCatchup } from "./backfill.js";
 import { runStartupReconciliation } from "./reconcile.js";
 import {
+  advanceAuditCursor,
   claimAuditEntry,
   isTimeoutAuditEntry,
   logGenericAuditEntry,
@@ -1421,23 +1422,30 @@ Audit entry: \`${audit.entryId}\``
       // Claim every audit entry even if another richer Gateway logger handles
       // its live presentation. This gives startup reconciliation a durable
       // cursor and prevents replay duplicates after failover/restart.
-      claimed = await claimAuditEntry(guild.id, entry, "live");
+      claimed = await claimAuditEntry(guild.id, entry, "live", { advanceCursor: false });
       if (!claimed) return;
 
       if (!isTimeoutAuditEntry(entry)) {
         if (shouldLogGenericLiveAudit(Number(entry.action))) {
           await logGenericAuditEntry(client, guild, entry, "live");
         }
+        await advanceAuditCursor(guild.id, entry.id);
         return;
       }
 
       const timeoutChange = entry.changes.find(
         (change) => change.key === "communication_disabled_until"
       );
-      if (!timeoutChange) return;
+      if (!timeoutChange) {
+        await advanceAuditCursor(guild.id, entry.id);
+        return;
+      }
 
       const targetId = entry.targetId;
-      if (!targetId) return;
+      if (!targetId) {
+        await advanceAuditCursor(guild.id, entry.id);
+        return;
+      }
 
       const parseAuditTimestamp = (value: unknown): number | null => {
         if (typeof value !== "string") return null;
@@ -1571,6 +1579,7 @@ Audit entry: \`${audit.entryId}\``
           auditEntryId: entry.id
         }
       });
+      await advanceAuditCursor(guild.id, entry.id);
     } catch (error) {
       if (claimed) {
         await unclaimAuditEntry(guild.id, entry.id).catch(() => undefined);
@@ -1877,6 +1886,7 @@ Audit entry: \`${audit.entryId}\``
 
   client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
     try {
+      if ((newState.id || oldState.id) === client.user?.id) return;
       const guild = newState.guild;
       const settings = await getGuildSettings(guild.id);
       if (!settings.logging_enabled) return;

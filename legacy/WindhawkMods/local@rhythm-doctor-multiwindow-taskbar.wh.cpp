@@ -170,10 +170,10 @@ If a level still misbehaves, report the `CREATE-W`, `TRACK`, `STYLE`, `HOLD`,
 - pollMs: 250
   $name: Safety-net scan interval (ms)
   $description: Between 100 and 2000 milliseconds. The creation hook does not depend on this.
-- logWindowActivity: 1
+- logWindowActivity: 0
   $name: Log show/hide and style activity per window
   $description: Hooks ShowWindow and SetWindowLongPtrW to print one ACTIVITY line per second for each touched window. Shows whether a level spams visibility or decoration.
-- logMonitorChanges: 1
+- logMonitorChanges: 0
   $name: Log monitors for auxiliary windows and their owners
   $description: Read-only MONITOR log lines whenever a tracked HWND or its owner changes monitor. No files are written.
 - suppressHostEntry: 1
@@ -235,8 +235,8 @@ bool g_refreshVisibility = true;
 bool g_useAddTab = false;
 bool g_suppressHostEntry = true;
 bool g_experimentalNoOwnerAtCreation = false;
-bool g_logMonitorChanges = true;
-bool g_logWindowActivity = true;
+bool g_logMonitorChanges = false;
+bool g_logWindowActivity = false;
 bool g_deferOffscreenShow = true;
 bool g_hideOffscreenWindows = true;
 std::wstring g_hostWindowClass = L"UnityWndClass";

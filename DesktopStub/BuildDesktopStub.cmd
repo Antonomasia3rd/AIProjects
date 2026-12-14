@@ -35,6 +35,8 @@ call :ValidateBuildValue "DESKTOPSTUB_RELEASE_TAG_PREFIX"
 if errorlevel 1 exit /b 1
 if defined DESKTOPSTUB_RELEASE_TAG call :ValidateBuildValue "DESKTOPSTUB_RELEASE_TAG"
 if errorlevel 1 exit /b 1
+if defined DESKTOPSTUB_VERSION call :ValidateBuildValue "DESKTOPSTUB_VERSION"
+if errorlevel 1 exit /b 1
 call :StringLength "%DESKTOPSTUB_RELEASE_TAG_PREFIX%" DESKTOPSTUB_RELEASE_TAG_PREFIX_LEN
 for %%F in ("%DESKTOPSTUB_HOST_EXE_NAME%") do set "DESKTOPSTUB_HOST_BASE=%%~nF"
 for %%F in ("%DESKTOPSTUB_BROKER_EXE_NAME%") do set "DESKTOPSTUB_BROKER_BASE=%%~nF"
@@ -484,15 +486,38 @@ echo ERROR: DESKTOPSTUB_VERSION must be a four-part AppX/Win32 version with 0-65
 exit /b 1
 
 :ValidateDesktopStubVersionPart
+setlocal EnableDelayedExpansion
 set "DESKTOPSTUB_VERSION_PART=%~1"
-if "%DESKTOPSTUB_VERSION_PART%"=="" exit /b 1
-echo(%DESKTOPSTUB_VERSION_PART%| findstr /r "^[0-9][0-9]*$" >nul
-if errorlevel 1 exit /b 1
+if not defined DESKTOPSTUB_VERSION_PART (
+    endlocal
+    exit /b 1
+)
+for /f "delims=0123456789" %%C in ("!DESKTOPSTUB_VERSION_PART!") do (
+    endlocal
+    exit /b 1
+)
 set "DESKTOPSTUB_VERSION_PART_TEXT="
-for /f "tokens=* delims=0" %%Z in ("%DESKTOPSTUB_VERSION_PART%") do set "DESKTOPSTUB_VERSION_PART_TEXT=%%Z"
+for /f "tokens=* delims=0" %%Z in ("!DESKTOPSTUB_VERSION_PART!") do set "DESKTOPSTUB_VERSION_PART_TEXT=%%Z"
 if not defined DESKTOPSTUB_VERSION_PART_TEXT set "DESKTOPSTUB_VERSION_PART_TEXT=0"
-set /a DESKTOPSTUB_VERSION_PART=%DESKTOPSTUB_VERSION_PART_TEXT% 2>nul
-if errorlevel 1 exit /b 1
-if %DESKTOPSTUB_VERSION_PART% LSS 0 exit /b 1
-if %DESKTOPSTUB_VERSION_PART% GTR 65535 exit /b 1
+if not "!DESKTOPSTUB_VERSION_PART_TEXT:~5,1!"=="" (
+    endlocal
+    exit /b 1
+)
+set /a DESKTOPSTUB_VERSION_PART=!DESKTOPSTUB_VERSION_PART_TEXT! 2>nul
+if errorlevel 1 (
+    endlocal
+    exit /b 1
+)
+if !DESKTOPSTUB_VERSION_PART! LSS 0 (
+    endlocal
+    exit /b 1
+)
+if !DESKTOPSTUB_VERSION_PART! GTR 65535 (
+    endlocal
+    exit /b 1
+)
+for %%V in (!DESKTOPSTUB_VERSION_PART!) do (
+    endlocal
+    set "DESKTOPSTUB_VERSION_PART=%%V"
+)
 exit /b 0

@@ -1755,20 +1755,15 @@ static class DNSAutoUpdate
         throw new ArgumentException("Unknown setting: " + key);
     }
 
-    static bool IsDisallowedExecutableExtension(string path)
+    static bool IsAllowedTextExtension(string path)
     {
         string ext = Path.GetExtension(path ?? "");
         if (String.IsNullOrEmpty(ext))
             return false;
-        string[] blocked = new[]
+        string[] allowed = new[] { ".ini", ".txt", ".cfg", ".log" };
+        for (int i = 0; i < allowed.Length; ++i)
         {
-            ".exe", ".com", ".bat", ".cmd", ".ps1", ".vbs", ".vbe",
-            ".js", ".jse", ".wsf", ".wsh", ".msi", ".msp", ".scr",
-            ".pif", ".cpl", ".hta", ".lnk", ".reg"
-        };
-        for (int i = 0; i < blocked.Length; ++i)
-        {
-            if (ext.Equals(blocked[i], StringComparison.OrdinalIgnoreCase))
+            if (ext.Equals(allowed[i], StringComparison.OrdinalIgnoreCase))
                 return true;
         }
         return false;
@@ -1780,8 +1775,8 @@ static class DNSAutoUpdate
         {
             if (String.IsNullOrWhiteSpace(path))
                 throw new InvalidOperationException("The path is unavailable.");
-            if (IsDisallowedExecutableExtension(path))
-                throw new InvalidOperationException("Refusing to open a path with an executable file extension.");
+            if (!IsAllowedTextExtension(path))
+                throw new InvalidOperationException("Refusing to open a path without an allowed text/config file extension (.ini, .txt, .cfg, .log).");
             if (createLog && !File.Exists(path))
             {
                 int ignored;
@@ -1789,14 +1784,9 @@ static class DNSAutoUpdate
                 if (settings != null)
                     Log(settings, "Log opened from tray.");
             }
-            if (createLog)
+            string notepad = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "notepad.exe");
+            using (Process started = Process.Start(new ProcessStartInfo(notepad, "\"" + path.Replace("\"", "") + "\"") { UseShellExecute = false }))
             {
-                string notepad = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "notepad.exe");
-                Process.Start(new ProcessStartInfo(notepad, "\"" + path.Replace("\"", "") + "\"") { UseShellExecute = false });
-            }
-            else
-            {
-                Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
             }
         }
         catch (Exception ex)
@@ -2243,8 +2233,11 @@ static class DNSAutoUpdate
         using (var outputComplete = new ManualResetEvent(false))
         using (var errorComplete = new ManualResetEvent(false))
         {
+            const int maxCapturedChars = 1024 * 1024; // 2 MiB UTF-16
             var output = new StringBuilder();
             var error = new StringBuilder();
+            bool outputTruncated = false;
+            bool errorTruncated = false;
             int disposed = 0;
             p.StartInfo = psi;
             p.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)
@@ -2257,8 +2250,22 @@ static class DNSAutoUpdate
                         catch (ObjectDisposedException) { }
                     }
                 }
-                else
-                    output.AppendLine(e.Data);
+                else if (!outputTruncated)
+                {
+                    if (output.Length + e.Data.Length + Environment.NewLine.Length <= maxCapturedChars)
+                    {
+                        output.AppendLine(e.Data);
+                    }
+                    else
+                    {
+                        int remaining = maxCapturedChars - output.Length;
+                        if (remaining > 0)
+                            output.Append(e.Data, 0, Math.Min(remaining, e.Data.Length));
+                        output.AppendLine();
+                        output.AppendLine("[output truncated at 2 MiB]");
+                        outputTruncated = true;
+                    }
+                }
             };
             p.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
             {
@@ -2270,8 +2277,22 @@ static class DNSAutoUpdate
                         catch (ObjectDisposedException) { }
                     }
                 }
-                else
-                    error.AppendLine(e.Data);
+                else if (!errorTruncated)
+                {
+                    if (error.Length + e.Data.Length + Environment.NewLine.Length <= maxCapturedChars)
+                    {
+                        error.AppendLine(e.Data);
+                    }
+                    else
+                    {
+                        int remaining = maxCapturedChars - error.Length;
+                        if (remaining > 0)
+                            error.Append(e.Data, 0, Math.Min(remaining, e.Data.Length));
+                        error.AppendLine();
+                        error.AppendLine("[output truncated at 2 MiB]");
+                        errorTruncated = true;
+                    }
+                }
             };
 
             if (!p.Start())

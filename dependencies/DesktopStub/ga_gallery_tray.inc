@@ -237,9 +237,10 @@ static bool OfferGalleryTileDeliveryMigration(HWND owner,const std::wstring& nat
                 NotifyUserOperation(L"gallery-delivery-prepare-"+nativeId,L"Gallery Registration setup",issue.empty()?L"The separate gallery identity could not be prepared. Existing settings and pins were kept.":issue,NIIF_WARNING,true);return;
             }
         }
-        if(!SaveGalleryMenuSettings(owner,{{section,L"Delivery.Mode",mode}},&edit))return;
+        HWND effectiveOwner=(owner&&IsWindow(owner))?owner:g_hwnd;
+        if(!SaveGalleryMenuSettings(effectiveOwner,{{section,L"Delivery.Mode",mode}},&edit))return;
         ForgetSecondaryTileDelivery(nativeId);
-        if(!registration&&SecondaryTilePinUiAvailable()&&!SecondaryTileExists(nativeId))RequestPinSecondaryTile(owner,nativeId,row.name);
+        if(!registration&&SecondaryTilePinUiAvailable()&&!SecondaryTileExists(nativeId))RequestPinSecondaryTile(effectiveOwner,nativeId,row.name);
     });
 }
 // Only an entirely unused ledger from an interrupted first save can be reused.

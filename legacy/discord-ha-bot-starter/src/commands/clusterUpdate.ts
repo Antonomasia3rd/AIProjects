@@ -31,6 +31,14 @@ function allowedUsers(): Set<string> {
   );
 }
 
+function ensureHomeGuild(interaction: { guildId: string | null }): void {
+  if (!config.DISCORD_GUILD_ID || interaction.guildId !== config.DISCORD_GUILD_ID) {
+    throw new Error(
+      "`/cluster-update` is only allowed from Nifibot's configured home guild."
+    );
+  }
+}
+
 function isOnline(node: ComputerNode): boolean {
   return Date.now() - new Date(node.last_seen).getTime() <= ONLINE_WITHIN_MS;
 }
@@ -158,6 +166,13 @@ export const clusterUpdateCommand: BotCommand = {
     ),
 
   async autocomplete(interaction) {
+    try {
+      ensureHomeGuild(interaction);
+    } catch {
+      await interaction.respond([]);
+      return;
+    }
+
     if (
       !interaction.guildId ||
       !config.COMPUTER_CONTROL_ENABLED ||
@@ -203,6 +218,16 @@ export const clusterUpdateCommand: BotCommand = {
     if (!interaction.guildId) {
       await interaction.reply({
         content: "This command only works in a server.",
+        flags: MessageFlags.Ephemeral
+      });
+      return;
+    }
+
+    try {
+      ensureHomeGuild(interaction);
+    } catch (error) {
+      await interaction.reply({
+        content: error instanceof Error ? error.message : String(error),
         flags: MessageFlags.Ephemeral
       });
       return;

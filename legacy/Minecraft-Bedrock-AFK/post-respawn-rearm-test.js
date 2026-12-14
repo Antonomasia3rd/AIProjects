@@ -28,7 +28,7 @@ assert(source.includes("consumeMovementAckFlags(inputData, outgoingTick, probing
 
 assert(source.includes('lockWaitElapsed >= maxInputLockWaitMs'), 'MOVE input lock wait during re-arm must be time-bounded')
 assert(source.includes('lifecycle.respawnRequestSent = false'), 'sendRespawnClientReady catch must reset respawnRequestSent')
-assert(source.includes("thisBlackBox?.report(disconnectStateSnapshot(thisClient), ['pre-spawn-error-timeout'])"), 'pre-spawn error handler must report before nulling client')
+assert(source.includes("[wasSpawned ? 'post-spawn-error-timeout' : 'pre-spawn-error-timeout']"), 'error fallback handler must report before nulling client')
 
 console.log('✅ Post-respawn movement re-arm structural test OK')
 console.log('   tick correlation  : start_game.current_tick seed retained')

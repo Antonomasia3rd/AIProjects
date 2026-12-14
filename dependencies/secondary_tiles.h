@@ -253,6 +253,7 @@ inline void ApplyPinnedSecondaryTiles(Configuration& content, SecondaryTileConfi
         auto& entry = content.entries[index];
         if (index >= previousSize && initialized.insert(index).second) {
             const auto* descriptor = FindSecondaryTileDescriptor(tile.id);
+            if (!descriptor) continue;
             entry.name = tile.name; entry.background = descriptor->background;
             entry.sources = {descriptor->source}; entry.notesResource = descriptor->notesResource;
         }

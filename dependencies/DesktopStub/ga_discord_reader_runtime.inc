@@ -54,11 +54,12 @@ static bool DiscordReaderPersonalAcknowledged(const aip::content::TileInstance& 
 }
 static bool DiscordReaderWarningAcknowledged(const aip::content::TileInstance& tile){return tile.discordReader.connection!=L"UserTokenExperimental"||DiscordReaderPersonalAcknowledged(tile);}
 static std::wstring DiscordReaderTime(const aip::discord_tiles::Timestamp& value,const std::wstring& format){
+    if(value.seconds<-11644473600LL||static_cast<std::uint64_t>(value.seconds+11644473600LL)>(std::numeric_limits<std::uint64_t>::max)()/10000000ULL)return {};
     const auto ticks=(static_cast<std::uint64_t>(value.seconds+11644473600LL))*10000000ULL;FILETIME ft{static_cast<DWORD>(ticks),static_cast<DWORD>(ticks>>32)};SYSTEMTIME utc{},local{};
     if(!FileTimeToSystemTime(&ft,&utc))return {};if(format==L"ISO")return FormatWide(L"%04u-%02u-%02u %02u:%02u UTC",utc.wYear,utc.wMonth,utc.wDay,utc.wHour,utc.wMinute);
     if(!SystemTimeToTzSpecificLocalTime(nullptr,&utc,&local))return {};wchar_t date[128]{},time[128]{};
-    GetDateFormatEx(LOCALE_NAME_USER_DEFAULT,DATE_SHORTDATE,&local,nullptr,date,static_cast<int>(std::size(date)),nullptr);
-    GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT,0,&local,format==L"24"?L"HH:mm":format==L"12"?L"h:mm tt":nullptr,time,static_cast<int>(std::size(time)));
+    if(!GetDateFormatEx(LOCALE_NAME_USER_DEFAULT,DATE_SHORTDATE,&local,nullptr,date,static_cast<int>(std::size(date)),nullptr)||
+        !GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT,0,&local,format==L"24"?L"HH:mm":format==L"12"?L"h:mm tt":nullptr,time,static_cast<int>(std::size(time))))return {};
     return std::wstring(date)+L" "+time;
 }
 struct ContentDiscordAccountProvider {

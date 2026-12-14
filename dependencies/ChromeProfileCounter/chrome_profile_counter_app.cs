@@ -18,7 +18,12 @@ static class ChromeProfileCounter
         new ChromeProfileCounterEngine(options.UserDataDirectory, options.BackupDirectory, ObserveBrowser);
     internal static Func<ManagedConfigurationTraySpec, int> TrayRunner = ManagedConfigurationTray.Run;
     internal static Func<string> ReadAnswer = Console.ReadLine;
-    internal static Action<string> OpenFolder = path => Process.Start(new ProcessStartInfo("explorer.exe", ManagedConfigurationStartup.QuoteArgument(path)) { UseShellExecute = true });
+    internal static Action<string> OpenFolder = path =>
+    {
+        using (Process started = Process.Start(new ProcessStartInfo("explorer.exe", ManagedConfigurationStartup.QuoteArgument(path)) { UseShellExecute = true }))
+        {
+        }
+    };
 
     internal sealed class Options
     {

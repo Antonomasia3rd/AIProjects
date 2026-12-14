@@ -898,7 +898,11 @@ static AppConfig LoadConfig()
         program.path = ReadIniString(document, section, L"Path", L"");
         program.arguments = ReadIniString(document, section, L"Arguments", L"");
         program.commandLine = ReadIniString(document, section, L"CommandLine", L"");
-        program.workingDirectory = ReadIniString(document, section, L"WorkingDirectory", DirectoryOf(program.path));
+        program.workingDirectory = ReadIniString(
+            document,
+            section,
+            L"WorkingDirectory",
+            program.path.empty() ? L"" : DirectoryOf(program.path));
         program.desktop = ReadIniString(document, section, L"Desktop", config.desktop);
         if (!aip::EqualsI(program.desktop, L"WinSta0\\Winlogon"))
         {
@@ -921,14 +925,19 @@ static AppConfig LoadConfig()
         aip::PrivilegedPathPin targetFile;
         aip::PrivilegedPathPin workingDirectory;
         validationError.clear();
-        bool validPath = !program.path.empty() &&
-            aip::OpenPinnedProtectedFile(
+        bool validPath = false;
+        if (program.path.empty()) {
+            validationError = L"Missing required Path setting for program section: " + section;
+        } else {
+            validPath = aip::OpenPinnedProtectedFile(
                 program.path,
                 aip::PrivilegedRootPolicy::WindowsOrProgramFiles,
                 L"configured LocalSystem launch target",
                 targetFile,
                 validationError);
-        bool validWorkingDirectory = program.workingDirectory.empty() ||
+        }
+        bool validWorkingDirectory = !validPath ||
+            program.workingDirectory.empty() ||
             aip::OpenPinnedProtectedDirectory(
                 program.workingDirectory,
                 aip::PrivilegedRootPolicy::WindowsOrProgramFiles,
@@ -1139,7 +1148,12 @@ static bool LaunchProgramOnDesktop(const AppConfig& config, const ProgramConfig&
     }
 
     if (ok && spacingMs > 0 && !gStopping.load()) {
-        if (gStopEvent) {
+        bool hasStopEvent = false;
+        {
+            std::lock_guard<std::mutex> lock(gStopEventMutex);
+            hasStopEvent = gStopEvent != nullptr;
+        }
+        if (hasStopEvent) {
             DWORD wait = WaitForSingleObject(gStopEvent, spacingMs);
             if (wait == WAIT_FAILED) {
                 LogServiceWarningNoThrow(L"Waiting between configured program launches failed.");
@@ -1520,15 +1534,25 @@ static DWORD WINAPI ServiceHandlerEx(DWORD control, DWORD eventType, LPVOID even
 
 static void CloseServiceEventsNoThrow() noexcept
 {
-    if (gEnsureWorkersDrainedEvent != nullptr)
+    bool workersStillActive = false;
+    try
     {
-        CloseHandle(gEnsureWorkersDrainedEvent);
-        gEnsureWorkersDrainedEvent = nullptr;
+        std::lock_guard<std::mutex> lock(gEnsureWorkersMutex);
+        workersStillActive = gEnsureWorkerCount > 0;
+        if (!workersStillActive && gEnsureWorkersDrainedEvent != nullptr)
+        {
+            CloseHandle(gEnsureWorkersDrainedEvent);
+            gEnsureWorkersDrainedEvent = nullptr;
+        }
+    }
+    catch (...)
+    {
+        workersStillActive = true;
     }
     try
     {
         std::lock_guard<std::mutex> lock(gStopEventMutex);
-        if (gStopEvent != nullptr)
+        if (!workersStillActive && gStopEvent != nullptr)
         {
             CloseHandle(gStopEvent);
             gStopEvent = nullptr;

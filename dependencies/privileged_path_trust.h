@@ -577,6 +577,7 @@ inline bool OpenPinnedProtectedPath(
         return false;
     }
 
+    PrivilegedPathPin localResult;
     std::wstring current = fullPath.substr(0, 3);
     size_t cursor = 3;
     for (;;)
@@ -664,10 +665,10 @@ inline bool OpenPinnedProtectedPath(
             return false;
         }
 
-        result.handles.push_back(std::move(pin));
+        localResult.handles.push_back(std::move(pin));
         if (isLeaf)
         {
-            result.finalPath = std::move(componentFinalPath);
+            localResult.finalPath = std::move(componentFinalPath);
             break;
         }
 
@@ -682,14 +683,13 @@ inline bool OpenPinnedProtectedPath(
         current = fullPath.substr(0, cursor);
     }
 
-    if (!IsPathAtOrBelow(result.finalPath, trustedRoot))
+    if (!IsPathAtOrBelow(localResult.finalPath, trustedRoot))
     {
         error = std::wstring(L"Refusing ") + SafeLabel(label) +
-            L" whose final path leaves the trusted root: " + result.finalPath;
-        result.handles.clear();
-        result.finalPath.clear();
+            L" whose final path leaves the trusted root: " + localResult.finalPath;
         return false;
     }
+    result = std::move(localResult);
     return true;
 }
 

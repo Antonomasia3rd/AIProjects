@@ -693,32 +693,45 @@ bool ParseLoadedImage(HMODULE module, LoadedImageInfo& out) {
     out.pdata.clear();
 
     const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
+    const size_t secOffset =
+        static_cast<size_t>(reinterpret_cast<const BYTE*>(sec) - base);
+    const size_t secBytes =
+        static_cast<size_t>(nt->FileHeader.NumberOfSections) *
+        sizeof(IMAGE_SECTION_HEADER);
+    if (secOffset > out.sizeOfImage || secBytes > out.sizeOfImage - secOffset) {
+        return false;
+    }
+
     for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
         DWORD sz = sec[i].Misc.VirtualSize ? sec[i].Misc.VirtualSize
                                            : sec[i].SizeOfRawData;
         if (sz == 0 || sec[i].VirtualAddress >= out.sizeOfImage) {
             continue;
         }
-        if (sec[i].VirtualAddress + sz > out.sizeOfImage) {
+        if (sz > out.sizeOfImage - sec[i].VirtualAddress) {
             sz = out.sizeOfImage - sec[i].VirtualAddress;
         }
         out.sections.push_back(
             {sec[i].VirtualAddress, sz, sec[i].Characteristics});
     }
 
-    const IMAGE_DATA_DIRECTORY& excDir =
-        nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
-    if (excDir.VirtualAddress != 0 && excDir.Size >= sizeof(RUNTIME_FUNCTION) &&
-        IsRvaRangeInImage(out, excDir.VirtualAddress, excDir.Size)) {
-        const auto* rf = reinterpret_cast<const RUNTIME_FUNCTION*>(
-            base + excDir.VirtualAddress);
-        const size_t count = excDir.Size / sizeof(RUNTIME_FUNCTION);
-        out.pdata.reserve(count);
-        for (size_t i = 0; i < count; ++i) {
-            if (rf[i].BeginAddress < rf[i].EndAddress &&
-                IsRvaRangeInImage(out, rf[i].BeginAddress,
-                                  rf[i].EndAddress - rf[i].BeginAddress)) {
-                out.pdata.push_back({rf[i].BeginAddress, rf[i].EndAddress});
+    if (nt->OptionalHeader.NumberOfRvaAndSizes >
+        IMAGE_DIRECTORY_ENTRY_EXCEPTION) {
+        const IMAGE_DATA_DIRECTORY& excDir =
+            nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+        if (excDir.VirtualAddress != 0 &&
+            excDir.Size >= sizeof(RUNTIME_FUNCTION) &&
+            IsRvaRangeInImage(out, excDir.VirtualAddress, excDir.Size)) {
+            const auto* rf = reinterpret_cast<const RUNTIME_FUNCTION*>(
+                base + excDir.VirtualAddress);
+            const size_t count = excDir.Size / sizeof(RUNTIME_FUNCTION);
+            out.pdata.reserve(count);
+            for (size_t i = 0; i < count; ++i) {
+                if (rf[i].BeginAddress < rf[i].EndAddress &&
+                    IsRvaRangeInImage(out, rf[i].BeginAddress,
+                                      rf[i].EndAddress - rf[i].BeginAddress)) {
+                    out.pdata.push_back({rf[i].BeginAddress, rf[i].EndAddress});
+                }
             }
         }
     }
@@ -1147,16 +1160,22 @@ DWORD WINAPI UmpoPipeServerThread(void*) {
                 DWORD wr = WaitForMultipleObjects(2, waits, FALSE, waitMs);
                 if (wr == WAIT_OBJECT_0) {
                     CancelIoEx(pipe, &ov);
+                    DWORD dummy = 0;
+                    GetOverlappedResult(pipe, &ov, &dummy, TRUE);
                     break;
                 }
                 if (wr == WAIT_TIMEOUT) {
                     CancelIoEx(pipe, &ov);
+                    DWORD dummy = 0;
+                    GetOverlappedResult(pipe, &ov, &dummy, TRUE);
                     restoreTimeoutIfActive(L"server failsafe timeout");
                     restoreDisplayReqIfActive(L"server failsafe timeout");
                     continue;
                 }
                 if (wr != WAIT_OBJECT_0 + 1) {
                     CancelIoEx(pipe, &ov);
+                    DWORD dummy = 0;
+                    GetOverlappedResult(pipe, &ov, &dummy, TRUE);
                     continue;
                 }
                 DWORD dummy = 0;
@@ -1184,6 +1203,8 @@ DWORD WINAPI UmpoPipeServerThread(void*) {
                 readOk = GetOverlappedResult(pipe, &readOv, &bytesRead, FALSE);
             } else {
                 CancelIoEx(pipe, &readOv);
+                DWORD dummy = 0;
+                GetOverlappedResult(pipe, &readOv, &dummy, TRUE);
                 readOk = FALSE;
             }
         }
@@ -1249,6 +1270,8 @@ DWORD WINAPI UmpoPipeServerThread(void*) {
                     GetOverlappedResult(pipe, &writeOv, &bytesWritten, FALSE);
                 } else {
                     CancelIoEx(pipe, &writeOv);
+                    DWORD dummy = 0;
+                    GetOverlappedResult(pipe, &writeOv, &dummy, TRUE);
                 }
             }
         }
@@ -1613,7 +1636,20 @@ bool StructuralFindDelayLockState(const LoadedImageInfo& img,
     return false;
 }
 
+std::atomic<int> g_delayLockExecuteInFlight{0};
+
+struct ScopedInFlightGuard {
+    std::atomic<int>& counter;
+    explicit ScopedInFlightGuard(std::atomic<int>& c) : counter(c) {
+        counter.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~ScopedInFlightGuard() {
+        counter.fetch_sub(1, std::memory_order_acq_rel);
+    }
+};
+
 DWORD WINAPI WLGeneric_DelayLock_Execute_Hook(void* callContext) {
+    ScopedInFlightGuard inFlight(g_delayLockExecuteInFlight);
     HWND hwnd = g_controlHwnd.load(std::memory_order_acquire);
     if (hwnd) {
         PostMessageW(hwnd, kMsgSoftLockState, 1, 0);
@@ -2895,7 +2931,14 @@ void StopLockscreenHooks() {
                 break;
             }
         }
-        WaitForSingleObject(g_winlogonHookThread, 1000);
+        if (WaitForSingleObject(g_winlogonHookThread, 1000) == WAIT_TIMEOUT) {
+            HMODULE pinned = nullptr;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&StopLockscreenHooks), &pinned);
+            LogAlways(L"[winlogon] Lockscreen hook thread did not exit in time; pinning module");
+        }
         CloseHandle(g_winlogonHookThread);
         g_winlogonHookThread = nullptr;
         g_winlogonHookTid.store(0, std::memory_order_release);
@@ -3341,6 +3384,24 @@ BOOL Wh_ModInit() {
     }
 
     return FALSE;
+}
+
+void Wh_ModBeforeUninit() {
+    for (int i = 0;
+         i < 100 &&
+         g_delayLockExecuteInFlight.load(std::memory_order_acquire) > 0;
+         ++i) {
+        Sleep(10);
+    }
+    if (g_delayLockExecuteInFlight.load(std::memory_order_acquire) > 0) {
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&Wh_ModBeforeUninit), &pinned);
+        LogAlways(
+            L"[winlogon] WLGeneric_DelayLock_Execute_Hook still in flight during uninit; pinning module");
+    }
 }
 
 void Wh_ModUninit() {

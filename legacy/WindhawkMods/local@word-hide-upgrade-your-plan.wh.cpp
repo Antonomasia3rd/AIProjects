@@ -2726,51 +2726,40 @@ void Wh_ModUninit() {
     Wh_Log(
         L"Uninit");
 
-
-    if (g_loaderThread) {
-
-
-        CloseHandle(
-            g_loaderThread);
-
-
-        g_loaderThread =
-            nullptr;
-    }
-
-
-    if (g_scanThread) {
-
-
-        CloseHandle(
-            g_scanThread);
-
-
-        g_scanThread =
-            nullptr;
-    }
-
-
-    if (g_afterInitEvent) {
-
-
-        CloseHandle(
-            g_afterInitEvent);
-
-
-        g_afterInitEvent =
-            nullptr;
-    }
-
-
     if (g_stopEvent) {
+        SetEvent(g_stopEvent);
+    }
 
+    bool anyTimedOut = false;
+    auto stopWorkerThread = [&anyTimedOut](HANDLE& thread, const wchar_t* name) {
+        if (!thread) {
+            return;
+        }
+        DWORD wr = WaitForSingleObject(thread, 5000);
+        if (wr != WAIT_OBJECT_0) {
+            anyTimedOut = true;
+            HMODULE pinned = nullptr;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&Wh_ModUninit), &pinned);
+            Wh_Log(L"%s thread did not exit in time (wait=%lu); pinning module",
+                   name, wr);
+        }
+        CloseHandle(thread);
+        thread = nullptr;
+    };
 
-        CloseHandle(
-            g_stopEvent);
+    stopWorkerThread(g_loaderThread, L"Loader");
+    stopWorkerThread(g_scanThread, L"Scan");
 
+    if (!anyTimedOut && g_afterInitEvent) {
+        CloseHandle(g_afterInitEvent);
+        g_afterInitEvent = nullptr;
+    }
 
-        g_stopEvent =
-            nullptr;
+    if (!anyTimedOut && g_stopEvent) {
+        CloseHandle(g_stopEvent);
+        g_stopEvent = nullptr;
     }
 }

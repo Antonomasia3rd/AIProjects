@@ -1186,6 +1186,11 @@ static void DispatchTrayCommand(HWND h, UINT cmd)
         std::wstring logPath = GetLogPathCopy();
         if (!logPath.empty())
         {
+            if (logPath.find(L'"') != std::wstring::npos)
+            {
+                Log(L"[!] Refused to open log path containing quote characters in Explorer.");
+                break;
+            }
             std::wstring param = L"/select,\"" + logPath + L"\"";
             HINSTANCE result = ShellExecuteW(nullptr, L"open", L"explorer.exe", param.c_str(), nullptr, SW_SHOW);
             INT_PTR code = reinterpret_cast<INT_PTR>(result);

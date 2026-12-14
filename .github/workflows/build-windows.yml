@@ -158,14 +158,21 @@ jobs:
       - name: Detect projects to build
         id: detect
         shell: cmd
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          MANUAL_PROJECT: ${{ github.event.inputs.project }}
+          COMMIT_SHA: ${{ github.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          PULL_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PULL_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: >
           .github\scripts\Detect-Projects.cmd
-          --event "${{ github.event_name }}"
-          --manual-project "${{ github.event.inputs.project }}"
-          --sha "${{ github.sha }}"
-          --before "${{ github.event.before }}"
-          --pull-base "${{ github.event.pull_request.base.sha }}"
-          --pull-head "${{ github.event.pull_request.head.sha }}"
+          --event "%EVENT_NAME%"
+          --manual-project "%MANUAL_PROJECT%"
+          --sha "%COMMIT_SHA%"
+          --before "%BEFORE_SHA%"
+          --pull-base "%PULL_BASE_SHA%"
+          --pull-head "%PULL_HEAD_SHA%"
 
   test-windows-core:
     name: Test Windows shared baseline and sources

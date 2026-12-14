@@ -19,7 +19,8 @@ inline std::wstring Trim(const std::wstring& value) { const auto first=value.fin
 inline bool Snowflake(const std::wstring& value,std::uint64_t& number,bool allowZero=false) {
     if(value.empty()||value.size()>20||(value.size()>1&&value.front()==L'0'))return false;
     std::uint64_t parsed=0;for(auto c:value){if(c<L'0'||c>L'9'||parsed>((std::numeric_limits<std::uint64_t>::max)()-static_cast<unsigned>(c-L'0'))/10)return false;parsed=parsed*10+static_cast<unsigned>(c-L'0');}
-    if(!allowZero&&!parsed)return false;number=parsed;return true;
+    if(!allowZero&&!parsed)return false;
+    number=parsed;return true;
 }
 inline bool Snowflake(const std::wstring& value) { std::uint64_t ignored=0;return Snowflake(value,ignored); }
 inline bool SafeSingleLine(const std::wstring& value,std::size_t maximum) { return value.size()<=maximum&&std::none_of(value.begin(),value.end(),[](wchar_t c){return c<0x20||c==0x7f;}); }

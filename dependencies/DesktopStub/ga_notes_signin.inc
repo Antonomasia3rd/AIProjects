@@ -15,12 +15,19 @@ static constexpr UINT WM_SAVE_ACCOUNT = WM_APP + 171, WM_ACCOUNTS_READY = WM_APP
     WM_CLEAR_LOCAL_READY = WM_APP + 173, WM_CLEAR_LOCAL_RESULT = WM_APP + 174;
 static constexpr int ID_FIND = 110, ID_MANUAL = 111, ID_ACCOUNTS = 112, ID_RETRY = 113,
     ID_GAME_PAGE = 114, ID_CLEAR_LOCAL = 115, ID_RETAIN = 116;
+static void WipeWString(std::wstring& s) {
+    if (!s.empty()) { SecureZeroMemory(&s[0], s.size() * sizeof(wchar_t)); s.clear(); }
+}
+static void WipeString(std::string& s) {
+    if (!s.empty()) { SecureZeroMemory(&s[0], s.size()); s.clear(); }
+}
 struct Lookup {
     std::atomic<bool> canceled{false}, done{false};
     unsigned long long request = 0;
     bool saving = false, protect = false, success = false;
     std::wstring uid, server, token, user, error;
     std::vector<aip::notes::BoundGameAccount> accounts;
+    ~Lookup() { WipeWString(token); WipeWString(user); }
 };
 struct State {
     HWND window = nullptr, uid = nullptr, protect = nullptr, import = nullptr, status = nullptr,
@@ -142,7 +149,9 @@ static void StageAccount(const std::shared_ptr<State>& state, const std::wstring
     if (!Live(state) || !IEquals(aip::MakeAbsolutePath(g_iniPath), state->profile)) {
         SetBusy(state, false); SetSignInStatus(state, L"The active profile changed. Reopen sign-in; no account was saved."); return;
     }
-    std::string json = "{"; bool first = true;
+    std::string json = "{";
+    struct JsonWipe { std::string& s; ~JsonWipe() { WipeString(s); } } jsonWipe{json};
+    bool first = true;
     aip::JsonFieldString(json, first, "UID", uid); aip::JsonFieldString(json, first, "Server", server);
     aip::JsonFieldString(json, first, protect ? "LTokenProtected" : "LToken", protect ? aip::ProtectSecretForCurrentUser(token) : token);
     aip::JsonFieldString(json, first, protect ? "LTUidProtected" : "LTUid", protect ? aip::ProtectSecretForCurrentUser(user) : user);
@@ -150,8 +159,10 @@ static void StageAccount(const std::shared_ptr<State>& state, const std::wstring
     int refresh = 0;
     if (!aip::content::ParseInt(IniReadS(section.c_str(), L"RefreshSeconds", IniReadS(section.c_str(), L"RefreshIntervalSeconds", L"0").c_str()), 0, 86400, refresh)) throw std::runtime_error("refresh");
     aip::JsonFieldNumber(json, first, "RefreshSeconds", refresh); json += '}';
+    std::wstring wideJson = aip::Utf8ToWide(json);
+    struct WideWipe { std::wstring& s; ~WideWipe() { WipeWString(s); } } wideWipe{wideJson};
     std::wstring error;
-    if (!aip::notes::ImportCookieJson(state->resource, aip::Utf8ToWide(json), state->pending, error) ||
+    if (!aip::notes::ImportCookieJson(state->resource, wideJson, state->pending, error) ||
         !PostMessageW(state->window, WM_SAVE_ACCOUNT, static_cast<WPARAM>(state->request), 0)) throw std::runtime_error("stage");
 }
 static void BeginLookup(const std::shared_ptr<State>& state, const std::wstring& token, const std::wstring& user,
@@ -173,7 +184,7 @@ static void BeginLookup(const std::shared_ptr<State>& state, const std::wstring&
     if (!workers.Start([weakWork] { if (const auto current = weakWork.lock()) current->canceled = true; }, [work, request, resource, window] {
         work->success = aip::notes::FetchBoundGameAccounts(request, resource, work->accounts, work->error);
         work->done.store(true, std::memory_order_release);
-        if (!work->canceled.load()) PostMessageW(window, WM_ACCOUNTS_READY, static_cast<WPARAM>(work->request), 0);
+        if (!work->canceled.load() && IsWindow(window)) PostMessageW(window, WM_ACCOUNTS_READY, static_cast<WPARAM>(work->request), 0);
     })) {
         work->canceled = true; state->lookup.reset(); SetBusy(state, false);
         SetSignInStatus(state, L"Could not start game-account lookup. Retry or use manual UID entry. No account was saved."); return;
@@ -211,8 +222,10 @@ static void ReadCookies(const std::shared_ptr<State>& state, bool saving) {
                 UINT count = 0;
                 if (FAILED(result) || !cookies || FAILED(cookies->get_Count(&count)) || count > 512) throw std::runtime_error("cookies");
                 std::map<std::wstring, std::wstring> values;
+                struct MapWipe { std::map<std::wstring, std::wstring>& m; ~MapWipe() { for (auto& kv : m) WipeWString(kv.second); } } valuesWipe{values};
                 for (UINT index = 0; index < count; ++index) {
                     ComPtr<ICoreWebView2Cookie> cookie; std::wstring domain, name, value;
+                    struct ValueWipe { std::wstring& s; ~ValueWipe() { WipeWString(s); } } valueWipe{value};
                     if (FAILED(cookies->GetValueAtIndex(index, &cookie)) || !cookie ||
                         !CookieString(cookie.Get(), &ICoreWebView2Cookie::get_Domain, domain, 255) || !HoYoDomain(domain) ||
                         !CookieString(cookie.Get(), &ICoreWebView2Cookie::get_Name, name, 255)) continue;
@@ -223,8 +236,9 @@ static void ReadCookies(const std::shared_ptr<State>& state, bool saving) {
                     if (!inserted.second && inserted.first->second != value) throw std::runtime_error("ambiguous");
                 }
                 const bool v2 = !values[L"ltoken_v2"].empty() && !values[L"ltuid_v2"].empty();
-                const auto token = v2 ? values[L"ltoken_v2"] : values[L"ltoken"];
-                const auto user = v2 ? values[L"ltuid_v2"] : values[L"ltuid"];
+                std::wstring token = v2 ? values[L"ltoken_v2"] : values[L"ltoken"];
+                std::wstring user = v2 ? values[L"ltuid_v2"] : values[L"ltuid"];
+                struct TokenWipe { std::wstring& t; std::wstring& u; ~TokenWipe() { WipeWString(t); WipeWString(u); } } tokenWipe{token, user};
                 if (token.empty() || user.empty()) {
                     SetBusy(state, false); SetSignInStatus(state, L"Complete HoYoLAB sign-in and any security verification, then select Find game accounts. No account was saved."); return S_OK;
                 }
@@ -550,7 +564,7 @@ static bool OpenEmbeddedNotesSignInTarget(HWND owner, int resource, const std::w
     }
     state->retained = preference == L"1";
     const auto title = std::wstring(aip::notes::SignInGames[resource].name) + L" - HoYoLAB sign-in" + (tileId.empty() ? L"" : L" - " + tileId);
-    state->window = CreateWindowExW(WS_EX_APPWINDOW, cls.lpszClassName, title.c_str(), WS_OVERLAPPEDWINDOW,
+    state->window = CreateWindowExW(WS_EX_APPWINDOW | WS_EX_CONTROLPARENT, cls.lpszClassName, title.c_str(), WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT, CW_USEDEFAULT, 1040, 820, owner, nullptr, cls.hInstance, nullptr);
     if (!state->window) return false;
     state->comInitialized = comApartment.active; comApartment.active = false;

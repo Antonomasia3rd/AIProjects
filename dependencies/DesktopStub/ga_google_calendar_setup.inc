@@ -139,7 +139,7 @@ static void Start(const std::shared_ptr<State>& state,Operation operation){
         struct Completion {
             std::shared_ptr<Job> job;HWND window;
             ~Completion(){job->done.store(true,std::memory_order_release);
-                if(!job->canceled.load()&&g_running.load())PostMessageW(window,WM_READY,static_cast<WPARAM>(job->sequence),0);}
+                if(!job->canceled.load()&&g_running.load()&&IsWindow(window))PostMessageW(window,WM_READY,static_cast<WPARAM>(job->sequence),0);}
         } completion{job,window};
         const auto canceled=[job]{return job->canceled.load()||!g_running.load();};
         try{
