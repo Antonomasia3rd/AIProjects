@@ -140,7 +140,7 @@ static void ObserveCalendarReminders(const aip::content::TileInstance& tile,
     const auto user=CurrentTileRegistrationUserScope();if(profile.empty()||user.empty())return;
     const auto owner=aip::notifications::StableId(user+L"|"+ToLowerCopy(profile)+L"|"+tile.id);
     const auto source=tile.calendar.source==L"Google"?L"google|"+tile.googleCalendar.ownerKey+L"|"+tile.googleCalendar.clientId+
-        L"|"+tile.googleCalendar.refreshTokenProtected+L"|"+(tile.googleCalendar.allCalendars?L"all":tile.googleCalendar.calendarId):
+        L"|"+tile.googleCalendar.refreshToken+L"|"+tile.googleCalendar.refreshTokenProtected+L"|"+(tile.googleCalendar.allCalendars?L"all":tile.googleCalendar.calendarId):
         L"local|"+ToLowerCopy(tile.calendar.filePath);
     const auto scope=aip::notifications::StableId(owner+L"|"+source);
     auto& runtime=g_calendarReminders[tile.id];

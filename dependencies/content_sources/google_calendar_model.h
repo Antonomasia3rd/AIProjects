@@ -12,15 +12,16 @@ inline const wchar_t* OAuthScopes(OAuthPurpose purpose){
         L"https://www.googleapis.com/auth/calendar.events.readonly https://www.googleapis.com/auth/calendar.calendarlist.readonly";
 }
 struct Configuration {
-    std::wstring clientId,clientSecret,refreshTokenProtected,calendarId=L"primary";
+    std::wstring clientId,clientSecret,refreshToken,refreshTokenProtected,calendarId=L"primary";
     // Host-supplied stable profile identity and tile ID, never a display name.
     // Included inside the DPAPI envelope to reject cross-profile reuse.
     std::wstring ownerKey;
     int refreshSeconds=300,timeoutSeconds=15,maximumBytes=2097152;
     bool allCalendars=false;
     OAuthPurpose oauthPurpose=OAuthPurpose::Calendar; // Chosen by the provider, never an arbitrary scope/endpoint setting.
+    bool HasRefreshToken() const {return !refreshToken.empty()||!refreshTokenProtected.empty();}
 };
-struct Credentials {std::wstring refreshTokenProtected;};
+struct Credentials {std::wstring refreshToken,refreshTokenProtected;};
 struct CalendarChoice {std::wstring id,name,timeZone;bool primary=false;};
 struct Event {
     std::wstring id,summary,location,calendarTimeZone;
@@ -32,20 +33,23 @@ struct Event {
 };
 using Cancel=std::function<bool()>;
 inline constexpr aip::datetime::Setting Settings[]={
-    {L"ClientId",L""},{L"ClientSecret",L""},{L"RefreshTokenProtected",L""},{L"CalendarId",L"primary"},{L"AllCalendars",L"0"},
+    {L"ClientId",L""},{L"ClientSecret",L""},{L"RefreshToken",L""},{L"RefreshTokenProtected",L""},{L"CalendarId",L"primary"},{L"AllCalendars",L"0"},
     {L"RefreshSeconds",L"300"},{L"TimeoutSeconds",L"15"},{L"MaximumBytes",L"2097152"}};
 inline bool NormalizeSetting(std::wstring& key,std::wstring& value,std::wstring& error) {
     const auto lower=aip::datetime::Lower(key);const aip::datetime::Setting* known=nullptr;
     for(const auto& setting:Settings)if(lower==aip::datetime::Lower(setting.key))known=&setting;
     if(!known){error=L"Unknown Google Calendar setting.";return false;}key=known->key;value=aip::datetime::Trim(value);
     const auto bounded=[&](std::size_t limit){return value.size()<=limit&&std::none_of(value.begin(),value.end(),[](wchar_t c){return c<0x20||c==0x7f;});};
-    if(!bounded(lower==L"refreshtokenprotected"?131072:2048)){error=L"Google Calendar setting exceeds its bounded single-line format.";return false;}
+    if(!bounded(lower==L"refreshtokenprotected"?131072:lower==L"refreshtoken"?16384:2048)){error=L"Google Calendar setting exceeds its bounded single-line format.";return false;}
     if(lower==L"clientid"&&!value.empty()){
         const std::wstring suffix=L".apps.googleusercontent.com";
         if(value.size()<=suffix.size()||value.compare(value.size()-suffix.size(),suffix.size(),suffix)!=0||
             std::any_of(value.begin(),value.end(),[](wchar_t c){return !((c>=L'a'&&c<=L'z')||(c>=L'A'&&c<=L'Z')||(c>=L'0'&&c<=L'9')||c==L'-'||c==L'.');})){
             error=L"Enter the OAuth client ID for your Google Cloud Desktop app.";return false;
         }
+    }
+    if(lower==L"refreshtoken"&&!value.empty()&&std::any_of(value.begin(),value.end(),[](wchar_t c){return c<=0x20||c==0x7f;})){
+        error=L"Google refresh token has an invalid format.";return false;
     }
     if(lower==L"refreshtokenprotected"&&!value.empty()&&value.compare(0,14,L"dpapi:v1:utf8:")!=0){
         error=L"Google refresh tokens must be saved through Connect as user-protected credentials; plaintext tokens are not accepted.";return false;
@@ -69,7 +73,7 @@ template<class Reader> bool ReadConfiguration(Reader get,Configuration& output,s
     Configuration c;
     for(const auto& field:Settings){std::wstring key=field.key,value=get(field.key,field.fallback);if(!NormalizeSetting(key,value,error))return false;
         if(key==L"ClientId")c.clientId=value;else if(key==L"ClientSecret")c.clientSecret=value;
-        else if(key==L"CalendarId")c.calendarId=value;else if(key==L"RefreshTokenProtected")c.refreshTokenProtected=value;
+        else if(key==L"CalendarId")c.calendarId=value;else if(key==L"RefreshToken")c.refreshToken=value;else if(key==L"RefreshTokenProtected")c.refreshTokenProtected=value;
         else if(key==L"AllCalendars")c.allCalendars=value==L"1";
         else {int number=0;aip::datetime::Number(value,number);if(key==L"RefreshSeconds")c.refreshSeconds=number;else if(key==L"TimeoutSeconds")c.timeoutSeconds=number;else c.maximumBytes=number;}}
     output=std::move(c);return true;
@@ -77,7 +81,7 @@ template<class Reader> bool ReadConfiguration(Reader get,Configuration& output,s
 inline bool NormalizeGoogleCalendarSetting(std::wstring& key,std::wstring& value,std::wstring& error){return NormalizeSetting(key,value,error);}
 inline std::wstring ConfigurationKey(const Configuration& c) {
     // Private revision key only. Never write to diagnostics or notifications.
-    return c.ownerKey+L"\n"+c.clientId+L"\n"+c.clientSecret+L"\n"+c.refreshTokenProtected+L"\n"+c.calendarId+L"\n"+
+    return c.ownerKey+L"\n"+c.clientId+L"\n"+c.clientSecret+L"\n"+c.refreshToken+L"\n"+c.refreshTokenProtected+L"\n"+c.calendarId+L"\n"+
         std::to_wstring(c.refreshSeconds)+L":"+std::to_wstring(c.timeoutSeconds)+L":"+std::to_wstring(c.maximumBytes)+L":"+std::to_wstring(c.allCalendars)+L":"+std::to_wstring(static_cast<int>(c.oauthPurpose));
 }
 inline bool ParseDate(const std::wstring& text,aip::datetime::Civil& out) {

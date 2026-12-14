@@ -227,7 +227,8 @@ namespace AIProjects.Dependencies
             string replacement = SetCounterInText(reviewedText, newValue);
             if (isBrowserRunning()) throw new IOException("Chrome started while the counter change was being prepared. Local State was left unchanged.");
             string temporary = Path.Combine(UserDataDirectory, ".Local State." + Guid.NewGuid().ToString("N") + ".tmp");
-            using (var mutex = new Mutex(false, MutationMutexName(LocalStatePath)))
+            bool createdNew;
+            using (var mutex = ManagedNamedObjects.CreateMutex(false, MutationMutexName(LocalStatePath), false, out createdNew))
             {
                 bool locked = false;
                 try

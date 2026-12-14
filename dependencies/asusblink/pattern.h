@@ -41,18 +41,66 @@ inline std::wstring Trim(std::wstring value) {
 inline std::wstring Lower(std::wstring value) { for (auto& c : value) c = static_cast<wchar_t>(std::towlower(c)); return value; }
 inline bool ParseTime(const std::wstring& raw, std::uint64_t& result) {
     auto text = Lower(Trim(raw)); if (text.empty()) return false;
-    long double factor = 1;
+    std::uint64_t factorMantissa = 1; int factorPow10 = 0;
     if (text.size() > 2 && text.substr(text.size() - 2) == L"ms") text.resize(text.size() - 2);
     else if (std::iswalpha(text.back())) {
-        switch (text.back()) { case L's': factor = 1000; break; case L'm': factor = 60000; break;
-        case L'h': factor = 3600000; break; case L'd': factor = 86400000; break; default: return false; }
+        switch (text.back()) {
+            case L's': factorMantissa = 1; factorPow10 = 3; break;
+            case L'm': factorMantissa = 6; factorPow10 = 4; break;
+            case L'h': factorMantissa = 36; factorPow10 = 5; break;
+            case L'd': factorMantissa = 864; factorPow10 = 5; break;
+            default: return false;
+        }
         text.pop_back();
     }
-    try {
-        std::size_t consumed = 0; long double value = std::stold(text, &consumed) * factor;
-        if (consumed != text.size() || !std::isfinite(value) || value < 0 || value >= 9223372036854775808.0L || std::floor(value) != value) return false;
-        result = static_cast<std::uint64_t>(value); return true;
-    } catch (...) { return false; }
+    if (text.empty()) return false;
+    std::size_t i = 0;
+    if (text[i] == L'+') ++i;
+    std::string digits; bool sawDigit = false; std::int64_t scale = factorPow10;
+    while (i < text.size() && text[i] >= L'0' && text[i] <= L'9') {
+        sawDigit = true;
+        if (text[i] != L'0' || !digits.empty()) digits.push_back(static_cast<char>(text[i]));
+        ++i;
+    }
+    if (i < text.size() && text[i] == L'.') {
+        ++i;
+        while (i < text.size() && text[i] >= L'0' && text[i] <= L'9') {
+            sawDigit = true;
+            if (text[i] != L'0' || !digits.empty()) digits.push_back(static_cast<char>(text[i]));
+            --scale;
+            ++i;
+        }
+    }
+    if (!sawDigit) return false;
+    if (i < text.size() && text[i] == L'e') {
+        ++i; bool negExp = false;
+        if (i < text.size() && (text[i] == L'+' || text[i] == L'-')) negExp = (text[i++] == L'-');
+        if (i >= text.size() || text[i] < L'0' || text[i] > L'9') return false;
+        std::int64_t expVal = 0;
+        while (i < text.size() && text[i] >= L'0' && text[i] <= L'9') {
+            if (expVal < 1000000) expVal = expVal * 10 + (text[i] - L'0');
+            ++i;
+        }
+        scale += negExp ? -expVal : expVal;
+    }
+    if (i != text.size()) return false;
+    while (!digits.empty() && digits.back() == '0') { digits.pop_back(); ++scale; }
+    if (digits.empty()) { result = 0; return true; }
+    if (scale < -5) return false;
+    constexpr std::uint64_t kMaxMs = static_cast<std::uint64_t>((std::numeric_limits<std::int64_t>::max)());
+    std::uint64_t mantissa = 0;
+    for (char c : digits) {
+        const std::uint64_t d = static_cast<std::uint64_t>(c - '0');
+        if (mantissa > ((std::numeric_limits<std::uint64_t>::max)() - d) / 10) return false;
+        mantissa = mantissa * 10 + d;
+    }
+    if (mantissa > (std::numeric_limits<std::uint64_t>::max)() / factorMantissa) return false;
+    mantissa *= factorMantissa;
+    while (scale < 0) { if (mantissa % 10 != 0) return false; mantissa /= 10; ++scale; }
+    while (scale > 0) { if (mantissa > kMaxMs / 10) return false; mantissa *= 10; --scale; }
+    if (mantissa > kMaxMs) return false;
+    result = mantissa;
+    return true;
 }
 inline std::vector<std::wstring> Split(const std::wstring& raw) {
     std::vector<std::wstring> out; std::size_t start = 0;

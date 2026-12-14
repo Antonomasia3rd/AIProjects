@@ -88,6 +88,7 @@ Read from 23H2's `win32kfull.sys` (22631.6060) and its symbols:
 #include <dwmapi.h>
 #include <shellapi.h>
 
+#include <algorithm>
 #include <memory>
 #include <vector>
 
@@ -620,6 +621,12 @@ std::vector<HWND> RemoveNonTaskWindows(const std::vector<HWND>& list,
 
 // NextPrevTaskIndex.
 int NextPrevTaskIndex(const SwitchInfo& s, int index, int count, bool next) {
+    if (s.cTotal <= 0) {
+        return 0;
+    }
+    if (index < 0) {
+        return next ? 0 : s.cTotal - 1;
+    }
     if (next) {
         int i = index + count;
         return i < s.cTotal ? i : i - s.cTotal;
@@ -661,7 +668,9 @@ HWND InitSwitchWndInfo(std::shared_ptr<SwitchInfo>* ppswi,
     p->cShown = count;
     p->iconSize = GetSystemMetricsForDpiCompat(SM_CXICON, g_metrics.dpi);
     p->cellSize = p->iconSize + MulDiv(11, g_metrics.dpi, 96);
-    p->iSel = NextPrevTaskIndex(*p, iCurrent, 1, !fPrev);
+    p->iSel = (iCurrent < 0)
+                  ? (fPrev ? p->cTotal - 1 : 0)
+                  : NextPrevTaskIndex(*p, iCurrent, 1, !fPrev);
 
     int cols = count < g_maxColumns ? count : g_maxColumns;
     int rows = count / cols;
@@ -682,9 +691,9 @@ HWND InitSwitchWndInfo(std::shared_ptr<SwitchInfo>* ppswi,
     p->lastRowCols = rem ? rem : cols;
 
     if (p->iSel >= rows * cols) {
-        p->iRow = (rows >> 2) + 1;
-        p->iCol = (cols >> 2) + 1;
-        p->iFirst = p->iSel - p->iRow * cols - p->iCol;
+        p->iRow = (std::min)((rows >> 2) + 1, rows - 1);
+        p->iCol = (std::min)((cols >> 2) + 1, cols - 1);
+        p->iFirst = (std::max)(0, p->iSel - p->iRow * cols - p->iCol);
     } else {
         p->iRow = p->iSel / cols;
         p->iCol = p->iSel - p->iRow * cols;
@@ -1782,7 +1791,14 @@ void Wh_ModAfterInit() {
 }
 
 BOOL Wh_ModSettingsChanged(BOOL* bReload) {
-    if (g_isExplorer || g_isToolModProcessLauncher) {
+    if (g_isExplorer) {
+        return TRUE;
+    }
+
+    if (g_isToolModProcessLauncher) {
+        if (bReload) {
+            *bReload = TRUE;
+        }
         return TRUE;
     }
 

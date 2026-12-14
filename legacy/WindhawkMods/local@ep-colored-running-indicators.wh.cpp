@@ -1344,6 +1344,19 @@ GetGroup_t g_GetGroup = nullptr;
 GetHotTrackColor_t g_GetHotTrackColor = nullptr;
 TransformIndicatorColor_t g_TransformIndicatorColor_Original = nullptr;
 LoadLibraryExW_t g_LoadLibraryExW_Original = nullptr;
+std::atomic<bool> g_unloading{false};
+std::atomic<LONG> g_activeHookCalls{0};
+
+struct ActiveHookGuard {
+    ActiveHookGuard() {
+        g_activeHookCalls.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~ActiveHookGuard() {
+        g_activeHookCalls.fetch_sub(1, std::memory_order_acq_rel);
+    }
+    ActiveHookGuard(const ActiveHookGuard&) = delete;
+    ActiveHookGuard& operator=(const ActiveHookGuard&) = delete;
+};
 
 SIZE_T g_taskListWndOffset = 0;
 SIZE_T g_taskBtnGroupInterfaceOffset = 0;
@@ -2625,6 +2638,11 @@ DWORD __fastcall TransformIndicatorColor_Hook(
     DWORD sourceColor,
     DWORD parameter1,
     DWORD parameter2) {
+    ActiveHookGuard activeGuard;
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return g_TransformIndicatorColor_Original(
+            sourceColor, parameter1, parameter2);
+    }
 
     const DWORD nativeSourceColor =
         sourceColor;
@@ -2829,6 +2847,12 @@ void __fastcall DrawBarOld_Hook(
     const void* renderInfo,
     const void* renderInfoStates,
     void* taskItem) {
+    ActiveHookGuard activeGuard;
+    if (g_unloading.load(std::memory_order_acquire)) {
+        g_DrawBarOld_Original(
+            pThis, hdc, renderInfo, renderInfoStates, taskItem);
+        return;
+    }
 
     EnterDrawBarContext(
         pThis,
@@ -2851,6 +2875,7 @@ void __fastcall GetStatesFromRenderInfo_Hook(
     bool unknownBool,
     void* taskItem,
     void* renderInfoStates) {
+    ActiveHookGuard activeGuard;
 
     g_GetStatesFromRenderInfo_Original(
         pThis,
@@ -2858,6 +2883,10 @@ void __fastcall GetStatesFromRenderInfo_Hook(
         unknownBool,
         taskItem,
         renderInfoStates);
+
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
 
     RecordPendingTaskItem(
         pThis,
@@ -2870,6 +2899,11 @@ void __fastcall DrawBarNew_Hook(
     HDC hdc,
     const void* renderInfo,
     const void* renderInfoStates) {
+    ActiveHookGuard activeGuard;
+    if (g_unloading.load(std::memory_order_acquire)) {
+        g_DrawBarNew_Original(pThis, hdc, renderInfo, renderInfoStates);
+        return;
+    }
 
     void* taskItem = nullptr;
 
@@ -2908,8 +2942,24 @@ bool HookExplorerPatcherTaskbar(
     ScopedSrwExclusiveLock initLock(
         &g_epHookInitLock);
 
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return false;
+    }
+
     if (g_epHooked.load()) {
         return true;
+    }
+
+    // Pin ep_taskbar.*.dll so it cannot be unloaded while our hooks or
+    // return-address checks reference its code pages.
+    HMODULE pinnedEp = nullptr;
+    if (!GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(module),
+            &pinnedEp)) {
+        Wh_Log(L"Warning: could not pin ExplorerPatcher taskbar module (err=%lu).",
+               GetLastError());
     }
 
     if (g_epHookAttempted.load(
@@ -7438,6 +7488,7 @@ GetStatesFromRenderInfo_Hook(
     bool unknownBool,
     void* taskItem,
     void* renderInfoStates) {
+    ActiveHookGuard activeGuard;
 
     g_GetStatesFromRenderInfo_Original(
         pThis,
@@ -7446,7 +7497,7 @@ GetStatesFromRenderInfo_Hook(
         taskItem,
         renderInfoStates);
 
-    if (g_epModulePresent.load()) {
+    if (g_unloading.load(std::memory_order_acquire) || g_epModulePresent.load()) {
         return;
     }
 
@@ -7460,6 +7511,7 @@ TaskGroupSetIconId_Hook(
     void* taskGroup,
     void* taskItem,
     int iconId) {
+    ActiveHookGuard activeGuard;
 
     HRESULT hr =
         g_TaskGroupSetIconId_Original(
@@ -7467,7 +7519,7 @@ TaskGroupSetIconId_Hook(
             taskItem,
             iconId);
 
-    if (g_epModulePresent.load()) {
+    if (g_unloading.load(std::memory_order_acquire) || g_epModulePresent.load()) {
         return hr;
     }
 
@@ -7503,8 +7555,9 @@ TaskListTaskDestroyed_Hook(
     void* taskGroup,
     void* taskItem,
     int flags) {
+    ActiveHookGuard activeGuard;
 
-    if (!g_epModulePresent.load()) {
+    if (!g_unloading.load(std::memory_order_acquire) && !g_epModulePresent.load()) {
         RemoveDestroyedHotColors(
             taskGroup,
             taskItem);
@@ -7523,8 +7576,9 @@ TaskListTaskDestroyedLegacy_Hook(
     void* pThis,
     void* taskGroup,
     void* taskItem) {
+    ActiveHookGuard activeGuard;
 
-    if (!g_epModulePresent.load()) {
+    if (!g_unloading.load(std::memory_order_acquire) && !g_epModulePresent.load()) {
         RemoveDestroyedHotColors(
             taskGroup,
             taskItem);
@@ -7543,8 +7597,9 @@ DrawBar_Hook(
     HDC hdc,
     const void* renderInfo,
     const void* renderInfoStates) {
+    ActiveHookGuard activeGuard;
 
-    if (g_epModulePresent.load()) {
+    if (g_unloading.load(std::memory_order_acquire) || g_epModulePresent.load()) {
         g_DrawBar_Original(
             pThis,
             hdc,
@@ -7732,6 +7787,7 @@ GetColorFromPreferenceImpl_Hook(
     int colorType,
     bool unknownBool,
     int highContrastCacheMode) {
+    ActiveHookGuard activeGuard;
 
     DWORD nativeColor =
         g_ColorSource_Original(
@@ -7740,7 +7796,8 @@ GetColorFromPreferenceImpl_Hook(
             unknownBool,
             highContrastCacheMode);
 
-    if (g_epModulePresent.load() ||
+    if (g_unloading.load(std::memory_order_acquire) ||
+        g_epModulePresent.load() ||
         g_drawOverflow ||
         __builtin_return_address(0) !=
             g_exactColorCallReturn) {
@@ -7826,8 +7883,10 @@ int WINAPI StretchDIBits_Hook(
     const BITMAPINFO* lpbmi,
     UINT iUsage,
     DWORD rop) {
+    ActiveHookGuard activeGuard;
 
-    if (!g_epModulePresent.load() &&
+    if (!g_unloading.load(std::memory_order_acquire) &&
+        !g_epModulePresent.load() &&
         !g_drawOverflow) {
         DrawFrame* frame = CurrentDrawFrame();
         if (frame &&
@@ -7932,10 +7991,12 @@ ApplyColorHSBThreshold_Hook(
     DWORD sourceColor,
     DWORD parameter1,
     DWORD parameter2) {
+    ActiveHookGuard activeGuard;
 
     const DWORD nativeSourceColor = sourceColor;
 
-    if (g_epModulePresent.load() ||
+    if (g_unloading.load(std::memory_order_acquire) ||
+        g_epModulePresent.load() ||
         g_drawOverflow ||
         __builtin_return_address(0) !=
             g_exactColorCallReturn) {
@@ -8175,12 +8236,19 @@ HMODULE WINAPI LoadLibraryExW_Hook(
     LPCWSTR lpLibFileName,
     HANDLE hFile,
     DWORD dwFlags) {
+    ActiveHookGuard activeGuard;
 
     HMODULE module =
         g_LoadLibraryExW_Original(
             lpLibFileName,
             hFile,
             dwFlags);
+    const DWORD savedError = GetLastError();
+
+    if (g_unloading.load(std::memory_order_acquire)) {
+        SetLastError(savedError);
+        return module;
+    }
 
     constexpr DWORD kNonExecutableLoadFlags =
         LOAD_LIBRARY_AS_DATAFILE |
@@ -8230,12 +8298,15 @@ HMODULE WINAPI LoadLibraryExW_Hook(
         }
     }
 
+    SetLastError(savedError);
     return module;
 }
 
 }  // namespace
 
 BOOL Wh_ModInit() {
+    g_unloading.store(false, std::memory_order_release);
+    g_activeHookCalls.store(0, std::memory_order_release);
     ScopedModInitState initState;
     LoadSettings();
 
@@ -8349,6 +8420,29 @@ void Wh_ModSettingsChanged() {
     }
 }
 
+void Wh_ModBeforeUninit() {
+    g_unloading.store(true, std::memory_order_release);
+
+    const ULONGLONG drainDeadline = GetTickCount64() + 2000;
+    while (g_activeHookCalls.load(std::memory_order_acquire) > 0 &&
+           GetTickCount64() < drainDeadline) {
+        Sleep(1);
+    }
+
+    const LONG remaining = g_activeHookCalls.load(std::memory_order_acquire);
+    if (remaining > 0) {
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&Wh_ModBeforeUninit),
+            &pinned);
+        Wh_Log(L"Timed out waiting for %ld active hook call(s); pinning module.",
+               remaining);
+    }
+}
+
 void Wh_ModUninit() {
+    g_unloading.store(true, std::memory_order_release);
     NativeWin10::Uninitialize();
 }

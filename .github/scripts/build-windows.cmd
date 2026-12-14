@@ -1,5 +1,5 @@
 @echo off
-setlocal EnableExtensions EnableDelayedExpansion
+setlocal EnableExtensions
 
 set "SCRIPT_DIR=%~dp0"
 for %%I in ("%SCRIPT_DIR%..\..") do set "REPO=%%~fI"
@@ -12,48 +12,63 @@ type nul > "%ARTIFACTS%"
 :ParseArgs
 if "%~1"=="" goto Main
 set "ARG=%~1"
-if /i "!ARG!"=="--help" goto Usage
-if /i "!ARG!"=="-h" goto Usage
-if /i "!ARG!"=="/?" goto Usage
-if /i "!ARG:~0,6!"=="/skip:" (
-  set "SKIP_LIST=!SKIP_LIST!!ARG:~6!,"
-) else if /i "!ARG:~0,7!"=="--skip:" (
-  set "SKIP_LIST=!SKIP_LIST!!ARG:~7!,"
-) else if "!ARG:~0,1!"=="-" (
-  echo ERROR: Unrecognized option: !ARG!
+if /i "%ARG%"=="--help" goto Usage
+if /i "%ARG%"=="-h" goto Usage
+if /i "%ARG%"=="/?" goto Usage
+if /i "%ARG:~0,6%"=="/skip:" (
+  set "SKIP_LIST=%SKIP_LIST%%ARG:~6%,"
+) else if /i "%ARG:~0,7%"=="--skip:" (
+  set "SKIP_LIST=%SKIP_LIST%%ARG:~7%,"
+) else if "%ARG:~0,1%"=="-" (
+  echo ERROR: Unrecognized option: %ARG%
   goto Usage
-) else if "!ARG:~0,1!"=="/" (
-  echo ERROR: Unrecognized option: !ARG!
+) else if "%ARG:~0,1%"=="/" (
+  echo ERROR: Unrecognized option: %ARG%
   goto Usage
 ) else (
-  set "SKIP_LIST=!SKIP_LIST!%~1,"
+  set "SKIP_LIST=%SKIP_LIST%%~1,"
 )
-set "SKIP_LIST=!SKIP_LIST: =!"
+set "SKIP_LIST=%SKIP_LIST: =%"
 shift
 goto ParseArgs
 
 :Main
 where certutil.exe >nul 2>nul
-if errorlevel 1 (
+if not "%ERRORLEVEL%"=="0" (
   echo ERROR: certutil.exe is required to create SHA256 files.
   goto Fail
 )
 
-call :Section "Test shared registry notification service"
-call "%REPO%\tools\TestRegistryNotificationServices.cmd"
-if errorlevel 1 goto Fail
+set "RUN_REG_NOTIFY_TESTS=0"
+call :IsSkippedQuiet AllowContentAboveLock
+if "%SKIP_RESULT%"=="0" set "RUN_REG_NOTIFY_TESTS=1"
+call :IsSkippedQuiet YourPhoneHideBanner
+if "%SKIP_RESULT%"=="0" set "RUN_REG_NOTIFY_TESTS=1"
+if "%RUN_REG_NOTIFY_TESTS%"=="1" call :Section "Test shared registry notification service"
+if "%RUN_REG_NOTIFY_TESTS%"=="1" call "%REPO%\tools\TestRegistryNotificationServices.cmd"
+if not "%ERRORLEVEL%"=="0" goto Fail
 
-call :Section "Test legacy utility guardrails"
-call "%REPO%\tools\TestLegacyUtilities.cmd"
-if errorlevel 1 goto Fail
+set "RUN_LEGACY_UTILITY_TESTS=0"
+call :IsSkippedQuiet DNSAutoUpdate
+if "%SKIP_RESULT%"=="0" set "RUN_LEGACY_UTILITY_TESTS=1"
+call :IsSkippedQuiet PhotoCollage
+if "%SKIP_RESULT%"=="0" set "RUN_LEGACY_UTILITY_TESTS=1"
+call :IsSkippedQuiet TaskSchedulerMigration
+if "%SKIP_RESULT%"=="0" set "RUN_LEGACY_UTILITY_TESTS=1"
+if "%RUN_LEGACY_UTILITY_TESTS%"=="1" call :Section "Test legacy utility guardrails"
+if "%RUN_LEGACY_UTILITY_TESTS%"=="1" call "%REPO%\tools\TestLegacyUtilities.cmd"
+if not "%ERRORLEVEL%"=="0" goto Fail
 
-call :Section "Test Chrome profile configuration and engine"
-call "%REPO%\tools\TestChromeProfileCounter.cmd"
-if errorlevel 1 goto Fail
-call "%REPO%\tools\TestYouTubeMusicMigrate.cmd"
-if errorlevel 1 goto Fail
-call "%REPO%\tools\TestSecureDesktopControl.cmd"
-if errorlevel 1 goto Fail
+call :IsSkippedQuiet ChromeProfileCounter
+if "%SKIP_RESULT%"=="0" call :Section "Test Chrome profile configuration and engine"
+if "%SKIP_RESULT%"=="0" call "%REPO%\tools\TestChromeProfileCounter.cmd"
+if not "%ERRORLEVEL%"=="0" goto Fail
+call :IsSkippedQuiet YouTubeMusicMigrate
+if "%SKIP_RESULT%"=="0" call "%REPO%\tools\TestYouTubeMusicMigrate.cmd"
+if not "%ERRORLEVEL%"=="0" goto Fail
+call :IsSkippedQuiet SecureDesktopLauncher
+if "%SKIP_RESULT%"=="0" call "%REPO%\tools\TestSecureDesktopControl.cmd"
+if not "%ERRORLEVEL%"=="0" goto Fail
 
 call :BuildAllowContentAboveLock || goto Fail
 call :BuildADBController || goto Fail
@@ -81,67 +96,67 @@ exit /b 0
 
 :BuildAllowContentAboveLock
 call :IsSkipped AllowContentAboveLock
-if "!SKIP_RESULT!"=="1" exit /b 0
+if "%SKIP_RESULT%"=="1" exit /b 0
 call :Section "Build AllowContentAboveLock"
 call :RequireCsc
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 if not exist "%LEGACY%\AllowContentAboveLock\build" mkdir "%LEGACY%\AllowContentAboveLock\build"
 call :Run cmd.exe /d /c "%LEGACY%\AllowContentAboveLock\BuildAllowContentAboveLock.cmd"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%LEGACY%\AllowContentAboveLock\build\AllowContentAboveLock.exe"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%LEGACY%\AllowContentAboveLock\README.md"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%LEGACY%\AllowContentAboveLock\AllowContentAboveLock.example.ini"
 exit /b %ERRORLEVEL%
 
 :BuildADBController
 call :IsSkipped ADBController
-if "!SKIP_RESULT!"=="1" exit /b 0
+if "%SKIP_RESULT%"=="1" exit /b 0
 call :Section "Build ADBController"
 pushd "%LEGACY%\ADBController" || exit /b 1
 call :Run cmd.exe /d /c BuildADBController.cmd check
-if errorlevel 1 (
-  set "STATUS=%ERRORLEVEL%"
+set "STATUS=%ERRORLEVEL%"
+if not "%STATUS%"=="0" (
   popd
-  exit /b !STATUS!
+  exit /b %STATUS%
 )
 call :Run cmd.exe /d /c BuildADBController.cmd test-inert
-if errorlevel 1 (
-  set "STATUS=%ERRORLEVEL%"
+set "STATUS=%ERRORLEVEL%"
+if not "%STATUS%"=="0" (
   popd
-  exit /b !STATUS!
+  exit /b %STATUS%
 )
 call :Run cmd.exe /d /c BuildADBController.cmd build-only
 set "STATUS=%ERRORLEVEL%"
 popd
 if not "%STATUS%"=="0" exit /b %STATUS%
 call :RecordArtifact "%LEGACY%\ADBController\build\ADBController.exe"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%LEGACY%\ADBController\README.md"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%LEGACY%\ADBController\ADBController.example.ini"
 exit /b %ERRORLEVEL%
 
 :BuildYourPhoneHideBanner
 call :IsSkipped YourPhoneHideBanner
-if "!SKIP_RESULT!"=="1" exit /b 0
+if "%SKIP_RESULT%"=="1" exit /b 0
 call :Section "Build YourPhoneHideBanner"
 call :RequireCsc
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 if not exist "%LEGACY%\YourPhoneHideBanner\build" mkdir "%LEGACY%\YourPhoneHideBanner\build"
 call :Run cmd.exe /d /c "%LEGACY%\YourPhoneHideBanner\BuildYourPhoneHideBanner.cmd"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%LEGACY%\YourPhoneHideBanner\build\YourPhoneHideBanner.exe"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%LEGACY%\YourPhoneHideBanner\README.md"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%LEGACY%\YourPhoneHideBanner\YourPhoneHideBanner.example.ini"
 exit /b %ERRORLEVEL%
 
 :BuildDNSAutoUpdate
 call :IsSkipped DNSAutoUpdate
-if "!SKIP_RESULT!"=="1" exit /b 0
+if "%SKIP_RESULT%"=="1" exit /b 0
 call :Section "Build DNSAutoUpdate"
 pushd "%LEGACY%\DNSAutoUpdate" || exit /b 1
 call :Run cmd.exe /d /c BuildDNSAutoUpdate.cmd
@@ -153,7 +168,7 @@ exit /b %ERRORLEVEL%
 
 :BuildPhotoCollage
 call :IsSkipped PhotoCollage
-if "!SKIP_RESULT!"=="1" exit /b 0
+if "%SKIP_RESULT%"=="1" exit /b 0
 call :Section "Build PhotoCollage"
 pushd "%LEGACY%\PhotoCollage" || exit /b 1
 call :Run cmd.exe /d /c BuildPhotoCollage.cmd
@@ -165,7 +180,7 @@ exit /b %ERRORLEVEL%
 
 :BuildChromeProfileCounter
 call :IsSkipped ChromeProfileCounter
-if "!SKIP_RESULT!"=="1" exit /b 0
+if "%SKIP_RESULT%"=="1" exit /b 0
 call :Section "Build ChromeProfileCounter"
 pushd "%LEGACY%\ChromeProfileCounter" || exit /b 1
 call :Run cmd.exe /d /c BuildChromeProfileCounter.cmd
@@ -173,19 +188,19 @@ set "STATUS=%ERRORLEVEL%"
 popd
 if not "%STATUS%"=="0" exit /b %STATUS%
 call :RecordArtifact "%LEGACY%\ChromeProfileCounter\build\ChromeProfileCounter.exe"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%LEGACY%\ChromeProfileCounter\build\powershell_native_launcher.ps1"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%LEGACY%\ChromeProfileCounter\README.md"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%LEGACY%\ChromeProfileCounter\ChromeProfileCounter.example.ini"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%LEGACY%\ChromeProfileCounter\ChromeProfileCounter.ps1"
 exit /b %ERRORLEVEL%
 
 :BuildYouTubeMusicMigrate
 call :IsSkipped YouTubeMusicMigrate
-if "!SKIP_RESULT!"=="1" exit /b 0
+if "%SKIP_RESULT%"=="1" exit /b 0
 call :Section "Build YouTubeMusicMigrate"
 pushd "%LEGACY%\YouTubeMusicMigrate" || exit /b 1
 call :Run cmd.exe /d /c BuildYouTubeMusicMigrate.cmd
@@ -193,54 +208,54 @@ set "STATUS=%ERRORLEVEL%"
 popd
 if not "%STATUS%"=="0" exit /b %STATUS%
 call :RecordArtifact "%LEGACY%\YouTubeMusicMigrate\build\YouTubeMusicMigrate.exe"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%LEGACY%\YouTubeMusicMigrate\build\youtube_music_worker_bridge.ps1"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%LEGACY%\YouTubeMusicMigrate\build\youtube_music_tidy_app.ps1"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%LEGACY%\YouTubeMusicMigrate\build\youtube_music_legacy_frontend.ps1"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%LEGACY%\YouTubeMusicMigrate\build\powershell_native_launcher.ps1"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%LEGACY%\YouTubeMusicMigrate\README.md"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%LEGACY%\YouTubeMusicMigrate\YouTubeMusicMigrate.example.ini"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%LEGACY%\YouTubeMusicMigrate\youtube_music_tidy.ps1"
 exit /b %ERRORLEVEL%
 
 :BuildDesktopStub
 call :IsSkipped DesktopStub
-if "!SKIP_RESULT!"=="1" exit /b 0
+if "%SKIP_RESULT%"=="1" exit /b 0
 call :Section "Build DesktopStub"
 pushd "%REPO%\DesktopStub" || exit /b 1
 call :Run cmd.exe /d /c TestDesktopStubSource.cmd
-if errorlevel 1 (
-  set "STATUS=%ERRORLEVEL%"
+set "STATUS=%ERRORLEVEL%"
+if not "%STATUS%"=="0" (
   popd
-  exit /b !STATUS!
+  exit /b %STATUS%
 )
 call :Run cmd.exe /d /c BuildDesktopStub.cmd
 set "STATUS=%ERRORLEVEL%"
 popd
 if not "%STATUS%"=="0" exit /b %STATUS%
 call :RecordArtifact "%REPO%\DesktopStub\build\DesktopStub.exe"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%REPO%\DesktopStub\build\DesktopStubLiveTileBroker.exe"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%REPO%\DesktopStub\build\DesktopStubTileLauncher.exe"
 exit /b %ERRORLEVEL%
 
 :BuildCharmTray
 call :IsSkipped CharmTray
-if "!SKIP_RESULT!"=="1" exit /b 0
+if "%SKIP_RESULT%"=="1" exit /b 0
 call :Section "Build CharmTray"
 pushd "%LEGACY%\CharmTray" || exit /b 1
 call :Run cmd.exe /d /c TestCharmTraySource.cmd
-if errorlevel 1 (
-  set "STATUS=%ERRORLEVEL%"
+set "STATUS=%ERRORLEVEL%"
+if not "%STATUS%"=="0" (
   popd
-  exit /b !STATUS!
+  exit /b %STATUS%
 )
 call :Run cmd.exe /d /c BuildCharmTray.cmd
 set "STATUS=%ERRORLEVEL%"
@@ -251,41 +266,38 @@ exit /b %ERRORLEVEL%
 
 :BuildSecureDesktopLauncher
 call :IsSkipped SecureDesktopLauncher
-if "!SKIP_RESULT!"=="1" exit /b 0
+if "%SKIP_RESULT%"=="1" exit /b 0
 call :Section "Build SecureDesktopLauncher"
 pushd "%LEGACY%\SecureDesktopLauncher" || exit /b 1
 call :Run cmd.exe /d /c TestSecureDesktopLauncherSource.cmd
-if errorlevel 1 (
-  set "STATUS=%ERRORLEVEL%"
+set "STATUS=%ERRORLEVEL%"
+if not "%STATUS%"=="0" (
   popd
-  exit /b !STATUS!
+  exit /b %STATUS%
 )
 call :Run cmd.exe /d /c build_launcher.cmd
 set "STATUS=%ERRORLEVEL%"
-if "!STATUS!"=="0" (
-  call :Run cmd.exe /d /c build_password_launcher.cmd
-  set "STATUS=!ERRORLEVEL!"
-)
-if "!STATUS!"=="0" (
-  call :Run cmd.exe /d /c build_control.cmd
-  set "STATUS=!ERRORLEVEL!"
-)
+if "%STATUS%"=="0" call :Run cmd.exe /d /c build_password_launcher.cmd
+if "%STATUS%"=="0" set "STATUS=%ERRORLEVEL%"
+if "%STATUS%"=="0" call :Run cmd.exe /d /c build_control.cmd
+if "%STATUS%"=="0" set "STATUS=%ERRORLEVEL%"
+
 popd
 if not "%STATUS%"=="0" exit /b %STATUS%
 call :RecordArtifact "%LEGACY%\SecureDesktopLauncher\build\SecureDesktopLauncher.exe"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%LEGACY%\SecureDesktopLauncher\build\SecureDesktopPasswordLauncher.exe"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%LEGACY%\SecureDesktopLauncher\build\SecureDesktopLauncherControl.exe"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%LEGACY%\SecureDesktopLauncher\SecureDesktopLauncher.example.ini"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%LEGACY%\SecureDesktopLauncher\README.md"
 exit /b %ERRORLEVEL%
 
 :BuildTaskSchedulerMigration
 call :IsSkipped TaskSchedulerMigration
-if "!SKIP_RESULT!"=="1" exit /b 0
+if "%SKIP_RESULT%"=="1" exit /b 0
 call :Section "Build TaskSchedulerMigration"
 pushd "%LEGACY%\TaskSchedulerMigration" || exit /b 1
 call :Run cmd.exe /d /c BuildTaskSchedulerMigration.cmd
@@ -298,11 +310,12 @@ exit /b %ERRORLEVEL%
 :WriteChecksums
 call :Section "Checksums"
 for /f "usebackq delims=" %%A in ("%ARTIFACTS%") do (
-  if not "%%~A"=="" call :WriteChecksum "%%A" || exit /b !ERRORLEVEL!
+  if not "%%~A"=="" call :WriteChecksum "%%A" || exit /b 1
 )
 exit /b 0
 
 :WriteChecksum
+setlocal EnableDelayedExpansion
 set "HASH="
 set "HASH_TMP=%TEMP%\AIProjects-hash-%RANDOM%%RANDOM%.txt"
 certutil.exe -hashfile "%~1" SHA256 > "%HASH_TMP%" 2>&1
@@ -331,12 +344,13 @@ if not "!HASH:~64,1!"=="" (
   exit /b 1
 )
 echo(!HASH!| findstr /r /c:"^[0-9A-Fa-f][0-9A-Fa-f]*$" >nul
-if errorlevel 1 (
+if not "!ERRORLEVEL!"=="0" (
   echo ERROR: Invalid SHA256 characters for "%~1": "!HASH!".
   exit /b 1
 )
 for %%F in ("%~1") do > "%~1.sha256" echo !HASH!  %%~nxF
 echo Created "%~1.sha256"
+endlocal
 exit /b 0
 
 :RecordArtifact
@@ -348,9 +362,13 @@ for %%I in ("%~1") do echo %%~fI>>"%ARTIFACTS%"
 exit /b 0
 
 :IsSkipped
+call :IsSkippedQuiet "%~1"
+if "%SKIP_RESULT%"=="1" echo Skipping %~1.
+exit /b 0
+
+:IsSkippedQuiet
 set "SKIP_RESULT=0"
-echo(!SKIP_LIST! | findstr /i /c:",%~1," >nul && set "SKIP_RESULT=1"
-if "!SKIP_RESULT!"=="1" echo Skipping %~1.
+echo(%SKIP_LIST% | findstr /i /c:",%~1," >nul && set "SKIP_RESULT=1"
 exit /b 0
 
 :Section

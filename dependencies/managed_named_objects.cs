@@ -106,6 +106,8 @@ namespace AIProjects.Dependencies
 
         static MutexSecurity BuildMutexSecurity(bool machineScoped, bool privilegedOnly)
         {
+            if (!machineScoped && privilegedOnly)
+                throw new ArgumentException("Privileged-only mutexes must be machine-scoped.", "privilegedOnly");
             var security = new MutexSecurity();
             bool callerIsLocalSystem = false;
             using (WindowsIdentity identity = WindowsIdentity.GetCurrent())

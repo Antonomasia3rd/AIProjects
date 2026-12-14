@@ -620,6 +620,14 @@ static aip::capture::Reply CaptureWindowToHandle(const aip::capture::HelperReque
     }
 
     HGDIOBJ oldObj = SelectObject(memDc, bitmap);
+    if (!oldObj || oldObj == HGDI_ERROR)
+    {
+        DeleteObject(bitmap);
+        DeleteDC(memDc);
+        ReleaseDC(nullptr, screenDc);
+        reply.error = GetLastError();
+        return reply;
+    }
     if (!GetWindowThreadProcessId(hwnd, &owner) || owner != request.windowProcessId) {
         if (oldObj && oldObj != HGDI_ERROR) SelectObject(memDc, oldObj);
         DeleteObject(bitmap); DeleteDC(memDc); ReleaseDC(nullptr, screenDc);

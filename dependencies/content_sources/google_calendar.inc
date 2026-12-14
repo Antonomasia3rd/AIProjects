@@ -21,6 +21,7 @@ struct Hooks {
         std::wstring&,std::wstring&,std::wstring&,const Cancel&)> authorize;
     SecretTransform protect,unprotect;
     bool inert=false;
+    bool protectRefreshToken=true;
     std::function<ULONGLONG()> monotonicNow; // Inert deadline fixtures only.
 };
 class Session {
@@ -43,11 +44,11 @@ inline bool SafeToken(const std::wstring& token){return !token.empty()&&token.si
 inline bool Configured(const Configuration& c,std::wstring& error,bool token=false) {
     if(c.oauthPurpose!=OAuthPurpose::Calendar&&c.oauthPurpose!=OAuthPurpose::GmailMetadata&&c.oauthPurpose!=OAuthPurpose::GmailReadOnly){error=L"Unsupported Google authorization purpose.";return false;}
     for(const auto& pair:std::vector<std::pair<std::wstring,std::wstring>>{{L"ClientId",c.clientId},{L"ClientSecret",c.clientSecret},
-        {L"RefreshTokenProtected",c.refreshTokenProtected},{L"CalendarId",c.calendarId}}){auto key=pair.first,value=pair.second;if(!NormalizeSetting(key,value,error))return false;}
+        {L"RefreshToken",c.refreshToken},{L"RefreshTokenProtected",c.refreshTokenProtected},{L"CalendarId",c.calendarId}}){auto key=pair.first,value=pair.second;if(!NormalizeSetting(key,value,error))return false;}
     if(c.clientId.empty()){error=L"Set the OAuth client ID from your Google Cloud Desktop app before connecting.";return false;}
     if(c.ownerKey.empty()||c.ownerKey.size()>4096||c.ownerKey.find_first_of(std::wstring(L"\r\n\0",3))!=std::wstring::npos){error=L"Google Calendar account has no valid tile/profile owner.";return false;}
     if(c.refreshSeconds<30||c.refreshSeconds>86400||c.timeoutSeconds<1||c.timeoutSeconds>120||c.maximumBytes<1024||c.maximumBytes>4194304){error=L"Google Calendar request bounds are invalid.";return false;}
-    if(token&&c.refreshTokenProtected.empty()){error=L"Connect this Calendar tile to Google first.";return false;}return true;
+    if(token&&!c.HasRefreshToken()){error=L"Connect this Calendar tile to Google first.";return false;}return true;
 }
 inline void Wipe(std::wstring& value){if(!value.empty())SecureZeroMemory(&value[0],value.size()*sizeof(wchar_t));value.clear();}
 inline void Wipe(std::string& value){if(!value.empty())SecureZeroMemory(&value[0],value.size());value.clear();}
@@ -222,6 +223,10 @@ inline bool Protect(const Configuration& c,const std::wstring& token,const Hooks
     catch(...){}error=L"Google refresh credential could not be protected for this Windows user.";return false;
 }
 inline bool Unprotect(const Configuration& c,const Hooks& hooks,Sensitive& token,std::wstring& error) {
+    if(c.refreshTokenProtected.empty()){
+        if(!SafeToken(c.refreshToken)){error=L"Saved Google authorization is invalid. Connect again.";return false;}
+        token.value=c.refreshToken;return true;
+    }
     Sensitive envelope;bool ok=false;
     try {if(hooks.unprotect)ok=hooks.unprotect(c.refreshTokenProtected,envelope.value);
         else if(!hooks.inert){envelope.value=aip::UnprotectSecretForCurrentUser(c.refreshTokenProtected,aip::DpapiLegacyEncoding::Utf8);ok=true;}}
@@ -289,7 +294,7 @@ inline bool ImportDesktopClientJson(const std::string& json,Configuration& outpu
         error=L"Google Desktop OAuth credentials are incomplete.";return false;}
     auto key=std::wstring(L"ClientId");if(result.clientId.empty()||!NormalizeSetting(key,result.clientId,error))return false;
     key=L"ClientSecret";if(!NormalizeSetting(key,result.clientSecret,error))return false;
-    result.refreshTokenProtected.clear();output=std::move(result);error.clear();return true;
+    result.refreshToken.clear();result.refreshTokenProtected.clear();output=std::move(result);error.clear();return true;
 }
 // ICU's documented ucal_getWindowsTimeZoneID maps Google's IANA identifiers to
 // Windows time-zone IDs. Load only the OS System32 library, on demand. Unknown
@@ -323,8 +328,14 @@ inline bool Connect(const Configuration& c,Credentials& credentials,std::wstring
     auto body="grant_type=authorization_code&code="+detail::Encode(code.value)+"&code_verifier="+detail::Encode(verifier.value)+"&redirect_uri="+detail::Encode(redirect);
     int expires=0;const auto exchanged=detail::Token(c,hooks,bounded,body,access,&refresh,error,&expires);detail::Wipe(body);if(!exchanged)return false;
     if(refresh.value.empty()){error=L"Google did not provide offline Calendar access. Reconnect and approve the requested read-only access.";return false;}
-    if(detail::Canceled(bounded)||!detail::Protect(c,refresh.value,hooks,credentials.refreshTokenProtected,error))return false;
-    if(session){auto configured=c;configured.refreshTokenProtected=credentials.refreshTokenProtected;std::lock_guard<std::mutex> lock(session->mutex);
+    if(detail::Canceled(bounded))return false;
+    if(hooks.protectRefreshToken){
+        if(!detail::Protect(c,refresh.value,hooks,credentials.refreshTokenProtected,error))return false;
+    }else{
+        if(!detail::SafeToken(refresh.value)){error=L"Google returned an invalid refresh credential.";return false;}
+        credentials.refreshToken=refresh.value;
+    }
+    if(session){auto configured=c;configured.refreshToken=credentials.refreshToken;configured.refreshTokenProtected=credentials.refreshTokenProtected;std::lock_guard<std::mutex> lock(session->mutex);
         detail::Wipe(session->accessToken);session->key=ConfigurationKey(configured);session->accessToken=access.value;session->expires=GetTickCount64()+static_cast<ULONGLONG>((std::max)(0,expires-30))*1000;}
     return true;
 }

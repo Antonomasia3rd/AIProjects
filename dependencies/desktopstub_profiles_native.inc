@@ -73,7 +73,7 @@ inline bool RandomId(std::wstring& output){
 }
 inline bool ReadText(const std::wstring& path,std::wstring& text,bool& missing,std::wstring& error){
     missing=false;text.clear();if(!PlainPath(path,true,error))return false;
-    HANDLE file=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    HANDLE file=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
     if(file==INVALID_HANDLE_VALUE){const auto failure=GetLastError();missing=failure==ERROR_FILE_NOT_FOUND||failure==ERROR_PATH_NOT_FOUND;
         if(!missing)error=L"The profile file could not be opened.";return missing;}
     BY_HANDLE_FILE_INFORMATION info{};LARGE_INTEGER length{};

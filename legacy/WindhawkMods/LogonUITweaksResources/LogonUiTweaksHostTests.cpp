@@ -171,6 +171,7 @@ namespace LockScreen {
 void LoadSettings() {}
 void ApplyIdleTimeout() {}
 void InstallLockRoutineHook() {}
+void ReleaseLockRoutineModule() {}
 void RestoreIdleTimeout() {}
 void StopPowerWatch() {}
 void StartVideoPlayer() {}

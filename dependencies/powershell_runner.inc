@@ -243,34 +243,64 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
         return result;
     }
 
+    struct ScopedHandle
+    {
+        HANDLE h = nullptr;
+        ~ScopedHandle() { Reset(); }
+        void Reset(HANDLE next = nullptr) noexcept
+        {
+            if (h != nullptr && h != INVALID_HANDLE_VALUE)
+            {
+                CloseHandle(h);
+            }
+            h = next;
+        }
+        HANDLE Release() noexcept
+        {
+            HANDLE out = h;
+            h = nullptr;
+            return out;
+        }
+        explicit operator bool() const noexcept { return h != nullptr && h != INVALID_HANDLE_VALUE; }
+    };
+    struct ScopedAttrList
+    {
+        LPPROC_THREAD_ATTRIBUTE_LIST list = nullptr;
+        ~ScopedAttrList() { Reset(); }
+        void Reset() noexcept
+        {
+            if (list != nullptr)
+            {
+                DeleteProcThreadAttributeList(list);
+                list = nullptr;
+            }
+        }
+    };
+
     SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
-    HANDLE r = nullptr;
-    HANDLE w = nullptr;
-    if (!CreatePipe(&r, &w, &sa, 0))
+    ScopedHandle r;
+    ScopedHandle w;
+    if (!CreatePipe(&r.h, &w.h, &sa, 0))
     {
         result.started = false;
         result.failedCall = L"CreatePipe";
         result.failedCallError = GetLastError();
         return result;
     }
-    if (!SetHandleInformation(r, HANDLE_FLAG_INHERIT, 0))
+    if (!SetHandleInformation(r.h, HANDLE_FLAG_INHERIT, 0))
     {
         result.started = false;
         result.failedCall = L"SetHandleInformation(pipe read handle)";
         result.failedCallError = GetLastError();
-        CloseHandle(r);
-        CloseHandle(w);
         return result;
     }
 
-    HANDLE nulIn = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (nulIn == INVALID_HANDLE_VALUE)
+    ScopedHandle nulIn{ CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr) };
+    if (!nulIn)
     {
         result.started = false;
         result.failedCall = L"CreateFileW(NUL)";
         result.failedCallError = GetLastError();
-        CloseHandle(r);
-        CloseHandle(w);
         return result;
     }
 
@@ -278,12 +308,12 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
     siEx.StartupInfo.cb = sizeof(siEx);
     siEx.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
     siEx.StartupInfo.wShowWindow = SW_HIDE;
-    siEx.StartupInfo.hStdInput = nulIn;
-    siEx.StartupInfo.hStdOutput = w;
-    siEx.StartupInfo.hStdError = w;
+    siEx.StartupInfo.hStdInput = nulIn.h;
+    siEx.StartupInfo.hStdOutput = w.h;
+    siEx.StartupInfo.hStdError = w.h;
 
-    HANDLE inheritedHandles[2] = { nulIn, w };
-    DWORD inheritedCount = (nulIn != INVALID_HANDLE_VALUE && nulIn != nullptr) ? 2 : 1;
+    HANDLE inheritedHandles[2] = { nulIn.h, w.h };
+    DWORD inheritedCount = nulIn ? 2 : 1;
     HANDLE* handleList = (inheritedCount == 2) ? inheritedHandles : &inheritedHandles[1];
     SIZE_T attrSize = 0;
     InitializeProcThreadAttributeList(nullptr, 1, 0, &attrSize);
@@ -291,28 +321,21 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
     LPPROC_THREAD_ATTRIBUTE_LIST attrList = attrSize > 0
         ? reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrStorage.data())
         : nullptr;
-    bool attrListInitialized = attrList != nullptr &&
-        InitializeProcThreadAttributeList(attrList, 1, 0, &attrSize) != FALSE;
-    if (!attrListInitialized)
+    ScopedAttrList attrGuard;
+    if (attrList == nullptr || !InitializeProcThreadAttributeList(attrList, 1, 0, &attrSize))
     {
         result.started = false;
         result.failedCall = L"InitializeProcThreadAttributeList";
         result.failedCallError = GetLastError();
-        CloseHandle(w);
-        CloseHandle(nulIn);
-        CloseHandle(r);
         return result;
     }
+    attrGuard.list = attrList;
     if (!UpdateProcThreadAttribute(attrList, 0,
             PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handleList, sizeof(HANDLE) * inheritedCount, nullptr, nullptr))
     {
         result.started = false;
         result.failedCall = L"UpdateProcThreadAttribute";
         result.failedCallError = GetLastError();
-        DeleteProcThreadAttributeList(attrList);
-        CloseHandle(w);
-        CloseHandle(nulIn);
-        CloseHandle(r);
         return result;
     }
     siEx.lpAttributeList = attrList;
@@ -322,18 +345,40 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
     DWORD creationFlags = CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT;
     BOOL started = CreateProcessW(options.powerShellExe.c_str(), &cmdline[0], nullptr, nullptr, TRUE,
         creationFlags, nullptr, nullptr, &siEx.StartupInfo, &pi);
-    DeleteProcThreadAttributeList(attrList);
+    attrGuard.Reset();
 
-    CloseHandle(w);
-    CloseHandle(nulIn);
+    w.Reset();
+    nulIn.Reset();
     if (!started)
     {
         result.started = false;
         result.failedCall = L"CreateProcessW";
         result.failedCallError = GetLastError();
-        CloseHandle(r);
         return result;
     }
+
+    ScopedHandle hProcess{ pi.hProcess };
+    ScopedHandle hThread{ pi.hThread };
+    struct ProcessUnwindGuard
+    {
+        ScopedHandle& process;
+        DWORD terminateWaitMs = 0;
+        bool armed = true;
+        ~ProcessUnwindGuard()
+        {
+            if (armed && process)
+            {
+                if (WaitForSingleObject(process.h, 0) != WAIT_OBJECT_0)
+                {
+                    TerminateProcess(process.h, ERROR_OPERATION_ABORTED);
+                    if (terminateWaitMs > 0)
+                    {
+                        WaitForSingleObject(process.h, terminateWaitMs);
+                    }
+                }
+            }
+        }
+    } processGuard{ hProcess, options.terminateWaitMs, true };
 
     result.processId = pi.dwProcessId;
 
@@ -350,14 +395,14 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
         while (drainedThisPass < drainBudgetBytes)
         {
             DWORD available = 0;
-            if (!PeekNamedPipe(r, nullptr, 0, nullptr, &available, nullptr) || available == 0)
+            if (!PeekNamedPipe(r.h, nullptr, 0, nullptr, &available, nullptr) || available == 0)
             {
                 break;
             }
 
             DWORD toRead = (std::min)(available, static_cast<DWORD>(sizeof(buf)));
             DWORD n = 0;
-            if (!ReadFile(r, buf, toRead, &n, nullptr) || n == 0)
+            if (!ReadFile(r.h, buf, toRead, &n, nullptr) || n == 0)
             {
                 break;
             }
@@ -397,15 +442,15 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
         drainPipe();
         if (outputLimitExceeded)
         {
-            TerminateProcess(pi.hProcess, ERROR_FILE_TOO_LARGE);
+            TerminateProcess(hProcess.h, ERROR_FILE_TOO_LARGE);
             if (options.terminateWaitMs > 0)
             {
-                timeoutExitConfirmed = WaitForSingleObject(pi.hProcess, options.terminateWaitMs) == WAIT_OBJECT_0;
+                timeoutExitConfirmed = WaitForSingleObject(hProcess.h, options.terminateWaitMs) == WAIT_OBJECT_0;
             }
             break;
         }
 
-        DWORD waitResult = WaitForSingleObject(pi.hProcess, options.pollMs);
+        DWORD waitResult = WaitForSingleObject(hProcess.h, options.pollMs);
         if (waitResult == WAIT_OBJECT_0)
         {
             // Drain all remaining buffered output after the child exits
@@ -435,23 +480,23 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
             // RssLiveTile's slightly more defensive handling.
             waitFailed = true;
             waitError = GetLastError();
-            TerminateProcess(pi.hProcess, waitError);
+            TerminateProcess(hProcess.h, waitError);
             if (options.terminateWaitMs > 0)
             {
-                timeoutExitConfirmed = WaitForSingleObject(pi.hProcess, options.terminateWaitMs) == WAIT_OBJECT_0;
+                timeoutExitConfirmed = WaitForSingleObject(hProcess.h, options.terminateWaitMs) == WAIT_OBJECT_0;
             }
             break;
         }
         if (options.timeoutMs > 0 && (GetTickCount64() - psStart) >= options.timeoutMs)
         {
             timedOut = true;
-            TerminateProcess(pi.hProcess, WAIT_TIMEOUT);
+            TerminateProcess(hProcess.h, WAIT_TIMEOUT);
             if (options.terminateWaitMs > 0)
             {
-                DWORD terminateWaitResult = WaitForSingleObject(pi.hProcess, options.terminateWaitMs);
+                DWORD terminateWaitResult = WaitForSingleObject(hProcess.h, options.terminateWaitMs);
                 timeoutExitConfirmed = terminateWaitResult == WAIT_OBJECT_0;
             }
-            else if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0)
+            else if (WaitForSingleObject(hProcess.h, 0) == WAIT_OBJECT_0)
             {
                 timeoutExitConfirmed = true;
             }
@@ -460,10 +505,11 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
         }
     }
 
-    CloseHandle(r);
+    r.Reset();
+    processGuard.armed = false;
 
     DWORD exitCode = STILL_ACTIVE;
-    bool gotExitCode = GetExitCodeProcess(pi.hProcess, &exitCode) != FALSE;
+    bool gotExitCode = GetExitCodeProcess(hProcess.h, &exitCode) != FALSE;
     if (!gotExitCode)
     {
         exitCode = 1;
@@ -479,23 +525,20 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
 
     if ((timedOut || outputLimitExceeded || waitFailed) && !timeoutExitConfirmed)
     {
-        DWORD finalWait = WaitForSingleObject(pi.hProcess, 0);
+        DWORD finalWait = WaitForSingleObject(hProcess.h, 0);
         if (finalWait == WAIT_OBJECT_0)
         {
             timeoutExitConfirmed = true;
         }
         else if (options.onUnresolvedAfterTimeout)
         {
-            options.onUnresolvedAfterTimeout(options.unresolvedReason, pi.hProcess, pi.dwProcessId);
-            pi.hProcess = nullptr; // Ownership transferred to the callback.
+            options.onUnresolvedAfterTimeout(options.unresolvedReason, hProcess.h, pi.dwProcessId);
+            hProcess.Release(); // Ownership transferred to the callback.
         }
     }
 
-    if (pi.hProcess)
-    {
-        CloseHandle(pi.hProcess);
-    }
-    CloseHandle(pi.hThread);
+    hProcess.Reset();
+    hThread.Reset();
 
     result.rawOutput = DecodePowerShellOutputBytes(outBytes);
     result.exitCode = exitCode;

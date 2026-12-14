@@ -53,7 +53,9 @@ void Model(){
     auto disabled=cfg;disabled.badgeEnabled=false;Check(ConfigurationKey(disabled)!=ConfigurationKey(cfg),"badge enablement participates in the per-tile immutable configuration");
     for(const auto& field:Settings){auto value=std::wstring(field.fallback);Check(NormalizeSetting(field.key,value,error),"Mail factory field validates");}
     for(const auto& bad:std::vector<std::pair<std::wstring,std::wstring>>{{L"Preview",L"Raw"},{L"UnreadOnly",L"maybe"},{L"MaxMessages",L"0"},{L"MaxMessages",L"6"},
-        {L"RefreshTokenProtected",L"PLAIN-REFRESH"},{L"ClientId",L"other-client"},{L"PrimaryField",L"Html"},{L"SecondaryField",L"RawBody"},{L"BadgeEnabled",L"sometimes"}}){auto value=bad.second;Check(!NormalizeSetting(bad.first,value,error),"unsafe/unsupported Mail input fails before use");}
+        {L"RefreshToken",L"BAD TOKEN"},{L"RefreshTokenProtected",L"PLAIN-REFRESH"},{L"ClientId",L"other-client"},{L"PrimaryField",L"Html"},{L"SecondaryField",L"RawBody"},{L"BadgeEnabled",L"sometimes"}}){auto value=bad.second;Check(!NormalizeSetting(bad.first,value,error),"unsafe/unsupported Mail input fails before use");}
+    {std::wstring plain=L"PLAIN-REFRESH-TOKEN";Check(NormalizeSetting(L"RefreshToken",plain,error)&&plain==L"PLAIN-REFRESH-TOKEN","plaintext Mail RefreshToken validates separately from RefreshTokenProtected");}
+    {Configuration plainCfg;Check(ReadConfiguration([](const wchar_t* k,const wchar_t* fallback){return std::wstring(k)==L"RefreshToken"?L"PLAIN-REFRESH-TOKEN":std::wstring(fallback);},plainCfg,error)&&plainCfg.account.refreshToken==L"PLAIN-REFRESH-TOKEN"&&plainCfg.account.refreshTokenProtected.empty(),"ReadConfiguration loads plaintext Mail.RefreshToken");}
     cfg=Config();Check(AccountConfiguration(cfg).oauthPurpose==aip::google_calendar::OAuthPurpose::GmailMetadata,"headers default derives the distinct Gmail metadata purpose");
     const auto key=ConfigurationKey(cfg);cfg.preview=L"Snippet";Check(AccountConfiguration(cfg).oauthPurpose==aip::google_calendar::OAuthPurpose::GmailReadOnly&&key!=ConfigurationKey(cfg),"Snippet changes both the permission purpose and immutable source identity");
     Message message{L"id",L"Sender",L"Subject",L"Sensitive preview"};cfg.preview=L"Headers";
@@ -90,7 +92,9 @@ void Fetch(){
     Check(!FetchInbox(t.cfg,result,error,{},hooks)&&t.calls==0&&!result.ok,"Calendar-protected credentials cannot make any Gmail or token request");
     t=Transport();hooks=t.Make();t.badScopes=true;Check(!FetchInbox(t.cfg,result,error,{},hooks)&&t.calls==1,"token granting only Calendar scope cannot fetch Gmail");
     t=Transport();hooks=t.Make();Check(!FetchInbox(t.cfg,result,error,[]{return true;},hooks)&&t.calls==0,"cancellation before fetch performs no account request");
-    t=Transport();hooks=t.Make();t.cfg.account.refreshTokenProtected.clear();Check(!FetchInbox(t.cfg,result,error,{},hooks)&&t.calls==0,"unconfigured Mail is inert without a saved Gmail grant");
+    t=Transport();hooks=t.Make();t.cfg.account.refreshTokenProtected.clear();t.cfg.account.refreshToken=L"PLAIN-REFRESH-FIXTURE";unsigned unprotectCalls=0;hooks.unprotect=[&](const std::wstring&,std::wstring&){++unprotectCalls;return false;};
+    Check(FetchInbox(t.cfg,result,error,{},hooks)&&result.ok&&unprotectCalls==0,"plaintext Mail.RefreshToken fetches Inbox directly without invoking DPAPI unprotect");
+    t=Transport();hooks=t.Make();t.cfg.account.refreshTokenProtected.clear();t.cfg.account.refreshToken.clear();Check(!FetchInbox(t.cfg,result,error,{},hooks)&&t.calls==0,"unconfigured Mail is inert without a saved Gmail grant");
     for(const auto status:{301,401,403,429,503}){t=Transport();hooks=t.Make();t.failAt=L"/messages/m1?";t.failureStatus=status;
         Check(!FetchInbox(t.cfg,result,error,{},hooks)&&result.messages.empty()&&!result.ok&&error.find(L"PRIVATE REMOTE")==std::wstring::npos&&error.find(L"ACCESS_FIXTURE")==std::wstring::npos,
             "redirect/auth/rate/server failures reject partial results and redact remote contents and credentials");
@@ -102,6 +106,10 @@ void Fetch(){
     t=Transport();hooks=t.Make();t.messages[L"m1"]=std::string(3000,'x');t.cfg.account.maximumBytes=1024;Check(!FetchInbox(t.cfg,result,error,{},hooks),"aggregate byte budget bounds malformed/oversized message data");
     t=Transport();hooks=t.Make();ULONGLONG clock=0;hooks.monotonicNow=[&]{const auto value=clock;clock+=50000;return value;};
     Check(!FetchInbox(t.cfg,result,error,{},hooks)&&t.calls==0,"one shared source deadline expires before a later-stage request without sleeping");
+    Check(aip::gmail::detail::Header(L"=?UTF-8?Q?Hello_?= =?UTF-8?Q?World?=")==L"Hello World",
+        "multi-part RFC 2047 encoded-words preserve internal word-separating spaces");
+    Check(aip::gmail::detail::Header(L"=?UTF-8?Q?=20Lead_=09?= =?UTF-8?Q?Trail=7F=20?=")==L"Lead  Trail",
+        "RFC 2047 header decoding sanitizes control chars per word and trims once at header level");
 }
 void MailLayout(){
     using aip::content::TextMode;aip::content::Snapshot frame;frame.mailSource=true;frame.active=true;frame.secondaryBranding=L"Auto";

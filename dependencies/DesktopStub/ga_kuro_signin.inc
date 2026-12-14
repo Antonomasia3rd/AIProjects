@@ -1,5 +1,5 @@
 // User-directed overseas WuWa SDK sign-in. The password stays in this
-// temporary dialog/worker; only a game token is saved, always using DPAPI.
+// temporary dialog/worker; only a game token is saved (DPAPI is optional).
 // The embedded browser receives a human CAPTCHA, never email/password/token.
 #ifndef DESKTOPSTUB_INERT_HARDWARE
 #include "../third_party/WebView2/WebView2.h"
@@ -10,7 +10,7 @@
 namespace kuro_signin {
 using Microsoft::WRL::ComPtr;using Microsoft::WRL::Callback;
 static constexpr UINT WM_READY=WM_APP+185;
-static constexpr int ID_LOGIN=110,ID_ROLES=111,ID_SAVE=112,ID_RETRY=113;
+static constexpr int ID_LOGIN=110,ID_ROLES=111,ID_SAVE=112,ID_RETRY=113,ID_PROTECT=114;
 struct Job {
     std::atomic<bool> canceled{false},done{false};unsigned long long sequence=0;
     std::shared_ptr<aip::kuro::auth::Credentials> credentials;
@@ -51,7 +51,7 @@ static void CleanupBrowserDataWithRetry(const std::wstring& dir) noexcept {
 }
 struct State {
     HWND window=nullptr,heading=nullptr,emailLabel=nullptr,email=nullptr,passwordLabel=nullptr,password=nullptr,login=nullptr,
-        retry=nullptr,roles=nullptr,save=nullptr,close=nullptr,status=nullptr;
+        retry=nullptr,roles=nullptr,protect=nullptr,save=nullptr,close=nullptr,status=nullptr;
     bool closed=false,busy=false,captcha=false,captchaRetry=false,browserVisible=false,navigationReady=false,scriptReady=false,comInitialized=false;
     int compactHeight=aip::kuro::signin::CompactHeight;UINT64 challengeNavigation=0;
     unsigned long long sequence=0,browserGeneration=0;ULONGLONG browserLoadDeadline=0;
@@ -92,7 +92,9 @@ static void Resize(const std::shared_ptr<State>& state){
     const auto move=[](HWND control,const aip::kuro::signin::Box& box){if(control)MoveWindow(control,box.x,box.y,box.width,box.height,TRUE);};
     move(state->heading,layout.heading);move(state->emailLabel,layout.emailLabel);move(state->email,layout.email);
     move(state->passwordLabel,layout.passwordLabel);move(state->password,layout.password);move(state->login,layout.login);
-    move(state->retry,layout.retry);move(state->save,layout.save);move(state->close,layout.close);move(state->roles,layout.roles);move(state->status,layout.status);
+    move(state->retry,layout.retry);move(state->save,layout.save);move(state->close,layout.close);move(state->roles,layout.roles);
+    move(state->protect,{12,158,(std::max)(0,static_cast<int>(area.right)-24),20});
+    move(state->status,{layout.status.x,layout.status.y+8,layout.status.width,(std::max)(36,layout.status.height-8)});
     if(state->controller){RECT bounds{layout.browser.x,layout.browser.y,layout.browser.Right(),layout.browser.Bottom()};state->controller->put_Bounds(bounds);}
 }
 static void ShowChallenge(const std::shared_ptr<State>& state){
@@ -258,9 +260,15 @@ static bool Save(const std::shared_ptr<State>& state){
     if(!RetryableRoles(state))return false;
     const auto selected=SendMessageW(state->roles,CB_GETCURSEL,0,0);
     if(selected==CB_ERR||static_cast<size_t>(selected)>=state->job->roles.size()){Status(state,L"Choose the Wuthering Waves character and server to use for this tile.");return false;}
-    const auto role=state->job->roles[static_cast<size_t>(selected)];std::wstring protectedToken,error;
-    try{protectedToken=aip::ProtectSecretForCurrentUser(state->job->result.token);}catch(...){}
-    if(protectedToken.empty()){Status(state,L"Windows could not protect the game token. Nothing was saved.");return false;}
+    const auto role=state->job->roles[static_cast<size_t>(selected)];
+    const bool protect=state->protect&&SendMessageW(state->protect,BM_GETCHECK,0,0)==BST_CHECKED;
+    std::wstring storedToken,protectedToken,error;
+    if(protect){
+        try{protectedToken=aip::ProtectSecretForCurrentUser(state->job->result.token);}catch(...){}
+        if(protectedToken.empty()){Status(state,L"Windows could not protect the game token. Nothing was saved.");return false;}
+    }else{
+        storedToken=state->job->result.token;
+    }
     const auto saved=MutateDesktopStubIniWithWait([&](std::wstring& text){
         if(!IEquals(aip::MakeAbsolutePath(g_iniPath),state->profile)){error=L"The active profile changed. Reopen sign-in before saving.";return false;}
         auto document=aip::ParseIniDocument(text);aip::content::TileInstanceConfiguration cfg;
@@ -270,15 +278,17 @@ static bool Save(const std::shared_ptr<State>& state){
         if(found==cfg.tiles.end()||found->type!=aip::content::TileInstanceType::Wuwa||aip::kuro::ConfigurationKey(found->kuro)!=state->fingerprint){
             error=L"This tile or its account settings changed. Reopen sign-in; the previous account was kept.";return false;}
         auto candidate=text;const auto section=aip::content::TileInstanceSection(state->tileId);
-        for(const auto& setting:std::vector<std::pair<const wchar_t*,std::wstring>>{{L"Kuro.GameToken",L""},{L"Kuro.GameTokenProtected",protectedToken},
+        for(const auto& setting:std::vector<std::pair<const wchar_t*,std::wstring>>{{L"Kuro.GameToken",storedToken},{L"Kuro.GameTokenProtected",protectedToken},
             {L"Kuro.PlayerId",role.playerId},{L"Kuro.Region",role.region},{L"Kuro.DeviceId",state->deviceId}})
             if(!aip::WriteIniValueToText(candidate,section.c_str(),setting.first,setting.second))return false;
         document=aip::ParseIniDocument(candidate);if(!ValidateTileInstanceHostConfiguration(read,cfg,error))return false;
         text=std::move(candidate);return true;
     },CurrentIniWriteLockWaitMs());
+    if(!storedToken.empty())aip::kuro::auth::Wipe(storedToken);
     if(!saved){Status(state,error.empty()?L"The game account could not be saved. The previous settings were kept.":error);return false;}
     RefreshTileInstanceNow(state->tileId);Cancel(state);Busy(state,false);
-    Status(state,L"Wuthering Waves account saved with Windows protection. This tile will refresh automatically. You may close this window.");
+    Status(state,protect?L"Wuthering Waves account saved with Windows protection. This tile will refresh automatically. You may close this window.":
+        L"Wuthering Waves account saved. This tile will refresh automatically. You may close this window.");
     NotifyUserOperation(L"kuro-account-saved-"+state->tileId,Text(L"KuroAccountSavedTitle",L"Wuthering Waves account saved"),
         Text(L"KuroAccountSavedMessage",L"The selected character is connected. Its tile will refresh automatically."));return true;
 }
@@ -393,8 +403,9 @@ static bool OpenKuroSignInForTile(HWND owner,const std::wstring& tileId){
     state->save=child(L"BUTTON",L"Save selected account",BS_PUSHBUTTON|WS_TABSTOP,317,90,185,30,ID_SAVE);
     state->close=child(L"BUTTON",L"Close",BS_PUSHBUTTON|WS_TABSTOP,640,90,85,30,IDCANCEL);
     state->roles=child(L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP,12,132,700,230,ID_ROLES);
-    state->status=child(L"STATIC",L"Use your Kuro game account, not a HoYoLAB account. Google/Apple-only sign-in is not implemented here. No credentials are read from another app.",SS_NOPREFIX,12,175,700,56,102);
-    if(!state->heading||!state->emailLabel||!state->email||!state->passwordLabel||!state->password||!state->login||!state->retry||!state->save||!state->close||!state->roles||!state->status)return false;
+    state->protect=child(L"BUTTON",L"Protect saved game token with Windows DPAPI (optional)",BS_AUTOCHECKBOX|WS_TABSTOP,12,158,700,20,ID_PROTECT);
+    state->status=child(L"STATIC",L"Use your Kuro game account, not a HoYoLAB account. Google/Apple-only sign-in is not implemented here. No credentials are read from another app.",SS_NOPREFIX,12,183,700,48,102);
+    if(!state->heading||!state->emailLabel||!state->email||!state->passwordLabel||!state->password||!state->login||!state->retry||!state->save||!state->close||!state->roles||!state->protect||!state->status)return false;
     Busy(state,false);Resize(state);ShowWindow(state->window,SW_SHOW);SetForegroundWindow(state->window);SetFocus(state->email);guard.released=true;return true;
 }
 static bool IsKuroSignInMessage(MSG& message){

@@ -20,7 +20,7 @@ inline bool Token(const Profile& profile,const std::wstring& connection,const Cr
     const auto decode=decoder?decoder:CredentialDecoder([](const std::wstring& protectedValue){return aip::UnprotectSecretForCurrentUser(protectedValue,aip::DpapiLegacyEncoding::Utf8);});
     std::wstring error;bool resolved=false;
     if(connection==L"UserTokenExperimental")resolved=ResolveConfiguredToken(Value(profile,L"general",L"token"),Value(profile,L"general",L"token_protected"),decode,token,error);
-    else resolved=ResolveConfiguredToken(L"",Value(profile,L"reader",connection==L"Bot"?L"bot_token_protected":L"oauth_token_protected"),decode,token,error);
+    else resolved=ResolveConfiguredToken(Value(profile,L"reader",connection==L"Bot"?L"bot_token":L"oauth_token"),Value(profile,L"reader",connection==L"Bot"?L"bot_token_protected":L"oauth_token_protected"),decode,token,error);
     if(!resolved||token.size()<8||token.size()>8192||std::any_of(token.begin(),token.end(),[](wchar_t c){return c<=0x20||c>0x7e;})){Wipe(token);return false;}return true;
 }
 inline bool NativeHttp(const ReaderHttpRequest& request,ReaderHttpResponse& response,std::wstring& error){
@@ -78,14 +78,16 @@ inline bool Prepare(const ReaderOptions& source,ReaderOptions& result,std::wstri
     return ProfileCopy(source.profilePath,source.profileOverride,result.profileOverride,error);
 }
 class NativeGateway final:public ReaderGateway {
-    std::unique_ptr<DiscordGatewayClient> client_;std::wstring token_,clientId_;GatewayOptions options_;int timeoutMs_;CancellationRelay deadline_;
+    CancellationRelay cancellation_;std::unique_ptr<DiscordGatewayClient> client_;std::wstring token_,clientId_;GatewayOptions options_;
 public:
-    NativeGateway(std::wstring token,std::wstring clientId,GatewayOptions options,int timeoutMs):token_(std::move(token)),clientId_(std::move(clientId)),options_(std::move(options)),timeoutMs_(timeoutMs){
-        options_.connectTimeoutMs=(std::min)(options_.connectTimeoutMs,timeoutMs_);options_.sendTimeoutMs=(std::min)(options_.sendTimeoutMs,timeoutMs_);options_.closeTimeoutMs=(std::min)(options_.closeTimeoutMs,timeoutMs_);}
+    NativeGateway(std::wstring token,std::wstring clientId,GatewayOptions options,int timeoutMs):token_(std::move(token)),clientId_(std::move(clientId)),options_(std::move(options)){
+        options_.connectTimeoutMs=(std::min)(options_.connectTimeoutMs,timeoutMs);options_.sendTimeoutMs=(std::min)(options_.sendTimeoutMs,timeoutMs);options_.closeTimeoutMs=(std::min)(options_.closeTimeoutMs,timeoutMs);}
     ~NativeGateway()override{Close();Wipe(token_);}
     void Connect(const ReaderDispatch& dispatch,const Cancel& cancel)override{
-        const auto until=Clock::now()+std::chrono::milliseconds(timeoutMs_);auto operation=deadline_.Begin([until]{return Clock::now()>=until;});
-        if(!client_){const auto deadline=deadline_.Callback();client_.reset(new DiscordGatewayClient(token_,clientId_,false,options_,[cancel,deadline]{return Canceled(cancel)||Canceled(deadline);},true,dispatch));}
+        // Bound login with Gateway's own connect/HELLO/READY timeouts plus external cancellation
+        // rather than wrapping full READY inside the per-operation timeout.
+        auto operation=cancellation_.Begin(cancel);
+        if(!client_)client_.reset(new DiscordGatewayClient(token_,clientId_,false,options_,cancellation_.Callback(),true,dispatch));
         client_->Connect("{}",L"online");
     }
     bool IsConnected()const override{return client_&&client_->IsConnected();}

@@ -369,11 +369,13 @@ static void RestoreOrDiscardClaimedFile(const std::wstring& claimedPath, const s
         DeleteFileW(claimedPath.c_str());
 }
 
-static bool ReadUtf8BomTextFile(const std::wstring& path, std::wstring& out, PendingFileStamp* outStamp = nullptr)
+static bool ReadUtf8BomTextFile(const std::wstring& path, std::wstring& out, PendingFileStamp* outStamp = nullptr, bool* outInvalidContent = nullptr)
 {
     out.clear();
     if (outStamp)
         *outStamp = {};
+    if (outInvalidContent)
+        *outInvalidContent = false;
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE)
@@ -392,9 +394,16 @@ static bool ReadUtf8BomTextFile(const std::wstring& path, std::wstring& out, Pen
     }
 
     LARGE_INTEGER li{};
-    if (!GetFileSizeEx(h, &li) || li.QuadPart < 0 || li.QuadPart >
+    if (!GetFileSizeEx(h, &li) || li.QuadPart < 0)
+    {
+        CloseHandle(h);
+        return false;
+    }
+    if (li.QuadPart >
         static_cast<LONGLONG>(aip::tile_notification::MaximumXmlUtf8Bytes + aip::tile_notification::MaximumHeaderCharacters + 3u))
     {
+        if (outInvalidContent)
+            *outInvalidContent = true;
         CloseHandle(h);
         return false;
     }
@@ -418,11 +427,17 @@ static bool ReadUtf8BomTextFile(const std::wstring& path, std::wstring& out, Pen
 
     int need = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), static_cast<int>(bytes.size()), nullptr, 0);
     if (need <= 0)
+    {
+        if (outInvalidContent)
+            *outInvalidContent = true;
         return false;
+    }
     out.resize(static_cast<size_t>(need));
     int written = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), static_cast<int>(bytes.size()), &out[0], need);
     if (written != need)
     {
+        if (outInvalidContent)
+            *outInvalidContent = true;
         out.clear();
         return false;
     }
@@ -517,16 +532,50 @@ static bool UpdateLiveTileFromPendingXml(std::wstring& failure)
     const bool claimed = TryClaimPendingFile(sourcePath, claimedPath);
     const std::wstring& readPath = claimed ? claimedPath : sourcePath;
     PendingFileStamp readStamp{};
-    if (!ReadUtf8BomTextFile(readPath, xmlText, &readStamp) || TrimCopy(xmlText).empty())
+    bool invalidContent = false;
+    const bool readOk = ReadUtf8BomTextFile(readPath, xmlText, &readStamp, &invalidContent);
+    if (!readOk || TrimCopy(xmlText).empty())
     {
         if (claimed)
-            RestoreOrDiscardClaimedFile(claimedPath, sourcePath);
+        {
+            if (readOk || invalidContent)
+                DeleteFileW(claimedPath.c_str());
+            else
+                RestoreOrDiscardClaimedFile(claimedPath, sourcePath);
+        }
         failure = L"No pending Live Tile XML was found for the background task.";
         return false;
     }
 
     try
     {
+        aip::tile_notification::Payload parsedPayload;
+        if (!aip::tile_notification::Decode(xmlText, parsedPayload, failure))
+        {
+            if (claimed)
+                DeleteFileW(claimedPath.c_str());
+            return false;
+        }
+        {
+            const auto xmlFactory = aip::AcquireUncachedActivationFactory<winrt::Windows::Data::Xml::Dom::XmlDocument, winrt::Windows::Foundation::IActivationFactory>();
+            auto xmlDoc = xmlFactory.ActivateInstance<winrt::Windows::Data::Xml::Dom::XmlDocument>();
+            try
+            {
+                xmlDoc.LoadXml(winrt::hstring(parsedPayload.xml));
+            }
+            catch (const winrt::hresult_error& e)
+            {
+                if (claimed)
+                    DeleteFileW(claimedPath.c_str());
+                wchar_t buf[128]{};
+                swprintf_s(buf, L"Pending Live Tile XML failed to parse in background task, hresult=0x%08X", static_cast<unsigned int>(e.code().value));
+                failure = buf;
+                std::wstring msg = e.message().c_str();
+                if (!msg.empty())
+                    failure += L", message=" + msg;
+                return false;
+            }
+        }
         if (!aip::tile_notification::DeliverWinrt(xmlText, failure))
         {
             if (claimed)
@@ -626,7 +675,7 @@ extern "C" HRESULT __stdcall DllGetActivationFactory(HSTRING classId, void** fac
 
 STDAPI DllCanUnloadNow(void)
 {
-    return S_FALSE;
+    return winrt::get_module_lock() ? S_FALSE : S_OK;
 }
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)

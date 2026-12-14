@@ -169,6 +169,7 @@ async function fetchChannelHistory(args: {
   channel: FetchableMessageChannel;
   clientUserId: string | null;
   cutoffTimestampMs: number | null;
+  cutoffMessageId?: string | null;
   maxMessages: number;
   stopIfCancelled?: () => boolean;
   onMessage: (message: Message) => Promise<void>;
@@ -177,11 +178,13 @@ async function fetchChannelHistory(args: {
     channel,
     clientUserId,
     cutoffTimestampMs,
+    cutoffMessageId = null,
     maxMessages,
     stopIfCancelled,
     onMessage
   } = args;
 
+  const cutoffMessageIdBigInt = cutoffMessageId ? BigInt(cutoffMessageId) : null;
   let before: string | undefined;
   let count = 0;
 
@@ -204,8 +207,10 @@ async function fetchChannelHistory(args: {
       if (stopIfCancelled?.()) break;
 
       if (
-        cutoffTimestampMs !== null &&
-        message.createdTimestamp <= cutoffTimestampMs
+        (cutoffMessageIdBigInt !== null &&
+          BigInt(message.id) <= cutoffMessageIdBigInt) ||
+        (cutoffTimestampMs !== null &&
+          message.createdTimestamp <= cutoffTimestampMs)
       ) {
         reachedCutoff = true;
         break;
@@ -597,6 +602,7 @@ async function cacheChannelHistory(args: {
   clientUserId: string | null;
   retentionDays: number;
   cutoffTimestampMs: number | null;
+  cutoffMessageId?: string | null;
   maxMessages: number;
   signal?: AbortSignal;
 }): Promise<number> {
@@ -604,6 +610,7 @@ async function cacheChannelHistory(args: {
     channel: args.channel,
     clientUserId: args.clientUserId,
     cutoffTimestampMs: args.cutoffTimestampMs,
+    cutoffMessageId: args.cutoffMessageId ?? null,
     maxMessages: args.maxMessages,
     stopIfCancelled: () => Boolean(args.signal?.aborted),
     onMessage: async (message) => {
@@ -645,7 +652,8 @@ async function startupCatchupGuild(
           channel,
           clientUserId: client.user?.id ?? null,
           retentionDays: settings.message_retention_days,
-          cutoffTimestampMs: cursor.createdAt.getTime(),
+          cutoffTimestampMs: null,
+          cutoffMessageId: cursor.messageId,
           maxMessages: 0,
           signal
         });

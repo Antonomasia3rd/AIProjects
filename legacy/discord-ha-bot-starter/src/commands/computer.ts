@@ -78,7 +78,7 @@ async function resolveTarget(target: string): Promise<ComputerNode | null> {
     FROM computer_nodes
     WHERE lower(node_id) = lower($1)
        OR lower(hostname) = lower($1)
-    ORDER BY last_seen DESC
+    ORDER BY (lower(node_id) = lower($1)) DESC, last_seen DESC
     LIMIT 1
     `,
     [target]

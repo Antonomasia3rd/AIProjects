@@ -2062,6 +2062,7 @@ std::atomic<unsigned> g_captureAsyncInFlight{0};
 std::atomic<bool> g_lateAttachPending{false};
 std::atomic<HHOOK> g_lateAttachHook{nullptr};
 std::atomic<HHOOK> g_lateAttachCallWndHook{nullptr};
+std::atomic<unsigned> g_lateAttachHookCallsInFlight{0};
 UINT g_lateAttachMessage = 0;
 HANDLE g_lateAttachCompletedEvent = nullptr;
 std::atomic<bool> g_lateAttachProbeMatched{false};
@@ -2889,6 +2890,7 @@ std::atomic<int> g_clockDateTimeOffsetY{0};
 SRWLOCK g_classicClockBackendLock = SRWLOCK_INIT;
 HMODULE g_timeDateModule = nullptr;
 IUnknown* g_trayClockObject = nullptr;
+DWORD g_trayClockOwnerThreadId = 0;
 bool g_classicClockResolveAttempted = false;
 std::atomic<ClassicClockAbiResolveState> g_classicClockAbiResolveState{
     ClassicClockAbiResolveState::NotStarted};
@@ -6366,23 +6368,24 @@ bool CanResetLegacyBatteryIconResourceCache() {
 }
 
 void CleanupBatMeterBackendAndUnload() {
+    HMODULE module = nullptr;
+    void* cleanup = nullptr;
     AcquireSRWLockExclusive(&g_batMeterBackendLock);
-    HMODULE module = g_batMeterModule.load(std::memory_order_acquire);
+    module = g_batMeterModule.exchange(nullptr, std::memory_order_acq_rel);
+    cleanup = g_cleanupBatteryDataTarget.exchange(nullptr, std::memory_order_acq_rel);
+    g_updateBatteryDataTarget.store(nullptr, std::memory_order_release);
+    g_queryBatteryDataTarget.store(nullptr, std::memory_order_release);
+    g_getBatteryImmersiveIconTarget.store(nullptr, std::memory_order_release);
+    ReleaseSRWLockExclusive(&g_batMeterBackendLock);
+
     if (module) {
-        if (void* cleanup =
-                g_cleanupBatteryDataTarget.load(std::memory_order_acquire)) {
+        if (cleanup) {
             using CleanupBatteryData_t = void(WINAPI*)();
             reinterpret_cast<CleanupBatteryData_t>(cleanup)();
             ModLog(L"BatMeter backend cleaned up");
         }
-        g_cleanupBatteryDataTarget.store(nullptr, std::memory_order_release);
-        g_updateBatteryDataTarget.store(nullptr, std::memory_order_release);
-        g_queryBatteryDataTarget.store(nullptr, std::memory_order_release);
-        g_getBatteryImmersiveIconTarget.store(nullptr, std::memory_order_release);
-        g_batMeterModule.store(nullptr, std::memory_order_release);
         FreeLibrary(module);
     }
-    ReleaseSRWLockExclusive(&g_batMeterBackendLock);
 }
 
 bool ResetLegacyBatteryIconResourceCache() {
@@ -7648,14 +7651,43 @@ bool GetCurrentLogonUiHostHwnd(HWND* hostOut) {
     return true;
 }
 
-IUnknown* ResolveClassicClockObjectLocked() {
-    if (g_trayClockObject) {
-        return g_trayClockObject;
+void HideAndReleaseClassicClockObject(IUnknown* object, HMODULE module) {
+    if (!object) {
+        return;
     }
-    if (g_classicClockResolveAttempted) {
+    void** vtable = *reinterpret_cast<void***>(object);
+    if (vtable && module) {
+        const uintptr_t hideFlyoutRva =
+            g_classicClockHideFlyoutRva.load(std::memory_order_acquire);
+        auto expected = hideFlyoutRva
+            ? reinterpret_cast<BYTE*>(module) + hideFlyoutRva
+            : nullptr;
+        if (expected && vtable[4] == expected) {
+            using HideFlyout_t = HRESULT(STDMETHODCALLTYPE*)(IUnknown*);
+            auto hideFlyout = reinterpret_cast<HideFlyout_t>(vtable[4]);
+            const HRESULT hr = hideFlyout(object);
+            ModLog(L"Classic Clock: CTrayClock::HideFlyout during cleanup returned 0x%08X",
+                   static_cast<unsigned>(hr));
+        }
+    }
+    object->Release();
+}
+
+IUnknown* AcquireClassicClockObject() {
+    AcquireSRWLockExclusive(&g_classicClockBackendLock);
+    if (g_trayClockObject) {
+        IUnknown* existing = g_trayClockObject;
+        existing->AddRef();
+        ReleaseSRWLockExclusive(&g_classicClockBackendLock);
+        return existing;
+    }
+    if (g_classicClockResolveAttempted ||
+        g_unloading.load(std::memory_order_acquire)) {
+        ReleaseSRWLockExclusive(&g_classicClockBackendLock);
         return nullptr;
     }
     g_classicClockResolveAttempted = true;
+    ReleaseSRWLockExclusive(&g_classicClockBackendLock);
 
     wchar_t systemDir[MAX_PATH]{};
     const UINT length = GetSystemDirectoryW(systemDir, ARRAYSIZE(systemDir));
@@ -7776,13 +7808,35 @@ IUnknown* ResolveClassicClockObjectLocked() {
         return nullptr;
     }
 
-    g_timeDateModule = module;
-    g_trayClockObject = object;
+    IUnknown* result = nullptr;
+    bool discardNewObject = false;
+    AcquireSRWLockExclusive(&g_classicClockBackendLock);
+    if (g_unloading.load(std::memory_order_acquire)) {
+        discardNewObject = true;
+    } else if (g_trayClockObject) {
+        result = g_trayClockObject;
+        result->AddRef();
+        discardNewObject = true;
+    } else {
+        g_timeDateModule = module;
+        g_trayClockObject = object;
+        g_trayClockOwnerThreadId = GetCurrentThreadId();
+        object->AddRef();
+        result = object;
+    }
+    ReleaseSRWLockExclusive(&g_classicClockBackendLock);
+
+    if (discardNewObject) {
+        object->Release();
+        if (loadedByUs) { FreeLibrary(module); }
+        return result;
+    }
+
     ModLog(L"Classic Clock: verified CTrayClock backend ready object=%p ShowFlyout=RVA 0x%I64X HideFlyout=RVA 0x%I64X",
-           object,
+           result,
            static_cast<unsigned long long>(verifiedShowFlyoutRva),
            static_cast<unsigned long long>(verifiedHideFlyoutRva));
-    return object;
+    return result;
 }
 
 bool ShowClassicClockFlyout(Controls::Button const& clockButton) {
@@ -7809,10 +7863,8 @@ bool ShowClassicClockFlyout(Controls::Button const& clockButton) {
         StoreClockAnchorRect(anchor);
     }
 
-    AcquireSRWLockExclusive(&g_classicClockBackendLock);
-    IUnknown* object = ResolveClassicClockObjectLocked();
+    IUnknown* object = AcquireClassicClockObject();
     if (!object) {
-        ReleaseSRWLockExclusive(&g_classicClockBackendLock);
         return false;
     }
 
@@ -7821,7 +7873,7 @@ bool ShowClassicClockFlyout(Controls::Button const& clockButton) {
         IUnknown*, HWND, const RECT*);
     auto showFlyout = reinterpret_cast<ShowFlyout_t>(vtable[3]);
     const HRESULT hr = showFlyout(object, host, &anchor);
-    ReleaseSRWLockExclusive(&g_classicClockBackendLock);
+    object->Release();
 
     ModLog(L"Classic Clock: CTrayClock::ShowFlyout host=%p rect=(%ld,%ld)-(%ld,%ld) returned 0x%08X",
            host,
@@ -7841,38 +7893,43 @@ bool ShowClassicClockFlyout(Controls::Button const& clockButton) {
     return SUCCEEDED(hr);
 }
 
-void ShutdownClassicClockBackend() {
+void ShutdownClassicClockBackendOnUiThread() {
+    IUnknown* object = nullptr;
+    HMODULE module = nullptr;
+    const DWORD currentTid = GetCurrentThreadId();
     AcquireSRWLockExclusive(&g_classicClockBackendLock);
-
-    if (g_trayClockObject) {
-        void** vtable = *reinterpret_cast<void***>(g_trayClockObject);
-        if (vtable && g_timeDateModule) {
-            const uintptr_t hideFlyoutRva =
-                g_classicClockHideFlyoutRva.load(std::memory_order_acquire);
-            auto expected = hideFlyoutRva
-                ? reinterpret_cast<BYTE*>(g_timeDateModule) + hideFlyoutRva
-                : nullptr;
-            if (expected && vtable[4] == expected) {
-                using HideFlyout_t = HRESULT(STDMETHODCALLTYPE*)(IUnknown*);
-                auto hideFlyout =
-                    reinterpret_cast<HideFlyout_t>(vtable[4]);
-                const HRESULT hr = hideFlyout(g_trayClockObject);
-                ModLog(L"Classic Clock: CTrayClock::HideFlyout during cleanup returned 0x%08X",
-                       static_cast<unsigned>(hr));
-            }
-        }
-        g_trayClockObject->Release();
+    if (g_trayClockObject &&
+        (g_trayClockOwnerThreadId == 0 ||
+         g_trayClockOwnerThreadId == currentTid)) {
+        object = g_trayClockObject;
+        module = g_timeDateModule;
         g_trayClockObject = nullptr;
+        g_timeDateModule = nullptr;
+        g_trayClockOwnerThreadId = 0;
+        g_classicClockResolveAttempted = false;
     }
+    ReleaseSRWLockExclusive(&g_classicClockBackendLock);
 
+    HideAndReleaseClassicClockObject(object, module);
+}
+
+void ShutdownClassicClockBackend() {
+    IUnknown* object = nullptr;
+    HMODULE module = nullptr;
+    AcquireSRWLockExclusive(&g_classicClockBackendLock);
+    object = g_trayClockObject;
+    module = g_timeDateModule;
+    g_trayClockObject = nullptr;
     // Keep timedate.cpl mapped until LogonUI exits. Its flyout owns a helper
     // thread and Windows-side callbacks; avoiding FreeLibrary here prevents a
     // module-lifetime race during hot-disable while still releasing our COM
     // object and closing the visible flyout.
     g_timeDateModule = nullptr;
+    g_trayClockOwnerThreadId = 0;
     g_classicClockResolveAttempted = false;
-
     ReleaseSRWLockExclusive(&g_classicClockBackendLock);
+
+    HideAndReleaseClassicClockObject(object, module);
 }
 
 thread_local bool g_dateTimeMainDialogPositioned = false;
@@ -21888,9 +21945,24 @@ void DetachLateAttachRendezvousHooks() {
     }
 }
 
+void WaitForLateAttachHookCalls() {
+    while (g_lateAttachHookCallsInFlight.load(std::memory_order_acquire) != 0) {
+        Sleep(1);
+    }
+}
+
 LRESULT CALLBACK LateAttachGetMsgProc(int code, WPARAM wParam, LPARAM lParam) {
+    struct Guard {
+        Guard() {
+            g_lateAttachHookCallsInFlight.fetch_add(1, std::memory_order_acq_rel);
+        }
+        ~Guard() {
+            g_lateAttachHookCallsInFlight.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    } guard;
+
     bool handled = false;
-    if (code >= 0 && lParam) {
+    if (!g_unloading.load(std::memory_order_acquire) && code >= 0 && lParam) {
         const auto* message = reinterpret_cast<const MSG*>(lParam);
         handled = TryHandleLateAttachRendezvous(
             message->message, message->wParam);
@@ -21905,8 +21977,17 @@ LRESULT CALLBACK LateAttachGetMsgProc(int code, WPARAM wParam, LPARAM lParam) {
 
 LRESULT CALLBACK LateAttachCallWndProc(
         int code, WPARAM wParam, LPARAM lParam) {
+    struct Guard {
+        Guard() {
+            g_lateAttachHookCallsInFlight.fetch_add(1, std::memory_order_acq_rel);
+        }
+        ~Guard() {
+            g_lateAttachHookCallsInFlight.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    } guard;
+
     bool handled = false;
-    if (code >= 0 && lParam) {
+    if (!g_unloading.load(std::memory_order_acquire) && code >= 0 && lParam) {
         const auto* message =
             reinterpret_cast<const CWPSTRUCT*>(lParam);
         handled = TryHandleLateAttachRendezvous(
@@ -22247,6 +22328,7 @@ void HotCleanupOnUiThread() {
     XamlStyler::CleanupOnUiThread();
     LockScreen1511::CleanupOnUiThread();
     LockAppElements::CleanupOnUiThread();
+    ShutdownClassicClockBackendOnUiThread();
     // The user list's own rendezvous (UserStatus::BeforeUninit) gives up
     // after 1.2 s, and a LogonUI UI thread can be busy for longer (binding a
     // Remote Audio endpoint took 8 s); its XAML callbacks then outlived the
@@ -22583,13 +22665,30 @@ bool RequestHotCleanupOnUiThread() {
                post.focusHwnd,
                target.hwnd);
 
-        const DWORD waitMs = target.required ? INFINITE : 1500;
-        const DWORD cleanupWait = WaitForSingleObject(
-            g_hotCleanupCompletedEvent, waitMs);
+        HANDLE targetThread = nullptr;
+        if (target.required) {
+            targetThread = OpenThread(SYNCHRONIZE, FALSE, target.threadId);
+        }
+        auto waitForEventOrThreadExit =
+            [targetThread, required = target.required](HANDLE eventHandle) -> DWORD {
+            if (!required) {
+                return WaitForSingleObject(eventHandle, 1500);
+            }
+            if (targetThread) {
+                HANDLE handles[2] = {eventHandle, targetThread};
+                return WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+            }
+            return WaitForSingleObject(eventHandle, 5000);
+        };
+
+        const DWORD cleanupWait =
+            waitForEventOrThreadExit(g_hotCleanupCompletedEvent);
         DWORD fenceWait = WAIT_FAILED;
         if (cleanupWait == WAIT_OBJECT_0) {
-            fenceWait = WaitForSingleObject(
-                g_hotCleanupFenceEvent, waitMs);
+            fenceWait = waitForEventOrThreadExit(g_hotCleanupFenceEvent);
+        }
+        if (targetThread) {
+            CloseHandle(targetThread);
         }
 
         DetachHotCleanupRendezvousHooks();
@@ -32903,22 +33002,23 @@ bool TryHandleUiRendezvous(
                 std::memory_order_acquire));
 
     if (action ==
-        UiRendezvousAction::Refresh) {
-
-        matched =
-            RefreshCurrentXamlWindowOnUiThread();
-    } else if (
-        action ==
-        UiRendezvousAction::TransientFast) {
-
-        matched =
-            RefreshNativeTransientFastOnUiThread();
-    } else if (
-        action ==
         UiRendezvousAction::Cleanup) {
 
         matched =
             CleanupCurrentXamlWindowOnUiThread();
+    } else if (!g_unloading.load(std::memory_order_acquire)) {
+        if (action ==
+            UiRendezvousAction::Refresh) {
+
+            matched =
+                RefreshCurrentXamlWindowOnUiThread();
+        } else if (
+            action ==
+            UiRendezvousAction::TransientFast) {
+
+            matched =
+                RefreshNativeTransientFastOnUiThread();
+        }
     }
 
     g_uiRendezvousDone.store(
@@ -32933,10 +33033,21 @@ bool TryHandleUiRendezvous(
     return true;
 }
 
+std::atomic<unsigned> g_uiRendezvousHookCallsInFlight{0};
+
 LRESULT CALLBACK UiRendezvousGetMsgProc(
     int code,
     WPARAM wParam,
     LPARAM lParam) {
+
+    struct Guard {
+        Guard() {
+            g_uiRendezvousHookCallsInFlight.fetch_add(1, std::memory_order_acq_rel);
+        }
+        ~Guard() {
+            g_uiRendezvousHookCallsInFlight.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    } guard;
 
     bool handled = false;
 
@@ -32971,6 +33082,15 @@ LRESULT CALLBACK UiRendezvousCallWndProc(
     int code,
     WPARAM wParam,
     LPARAM lParam) {
+
+    struct Guard {
+        Guard() {
+            g_uiRendezvousHookCallsInFlight.fetch_add(1, std::memory_order_acq_rel);
+        }
+        ~Guard() {
+            g_uiRendezvousHookCallsInFlight.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    } guard;
 
     bool handled = false;
 
@@ -34523,6 +34643,9 @@ void Uninitialize() {
     }
 
     DetachUiRendezvousHooks();
+    while (g_uiRendezvousHookCallsInFlight.load(std::memory_order_acquire) != 0) {
+        Sleep(1);
+    }
 
     if (g_uiRendezvousCompletedEvent) {
         CloseHandle(
@@ -37633,12 +37756,42 @@ bool DecodeMfVideo(Decoder& d,
             LONG pitch = 0;
             if (SUCCEEDED(buffer->QueryInterface(k2DBuffer, rows.put_void())) &&
                 SUCCEEDED(rows->Lock2D(&bits, &pitch))) {
-                g_frameContext->UpdateSubresource(
-                    target.texture.get(), 0, nullptr,
-                    bits + static_cast<ptrdiff_t>(crop.top) * pitch +
-                        crop.left * 4,
-                    static_cast<UINT>(pitch), 0);
+                const UINT absPitch = static_cast<UINT>(
+                    pitch < 0 ? -static_cast<int64_t>(pitch)
+                              : static_cast<int64_t>(pitch));
+                bool uploaded = false;
+                if (bits && absPitch >= crop.right * 4) {
+                    if (pitch > 0) {
+                        g_frameContext->UpdateSubresource(
+                            target.texture.get(), 0, nullptr,
+                            bits + static_cast<ptrdiff_t>(crop.top) * pitch +
+                                crop.left * 4,
+                            absPitch, 0);
+                        uploaded = true;
+                    } else if (pitch < 0) {
+                        const ptrdiff_t signedPitch =
+                            static_cast<ptrdiff_t>(pitch);
+                        flipScratch.resize(static_cast<size_t>(d.width) *
+                                           d.height * 4);
+                        for (UINT y = 0; y < d.height; ++y) {
+                            const ptrdiff_t rowOffset =
+                                static_cast<ptrdiff_t>(crop.top + y) *
+                                signedPitch;
+                            memcpy(flipScratch.data() +
+                                       static_cast<size_t>(y) * d.width * 4,
+                                   bits + rowOffset + crop.left * 4,
+                                   static_cast<size_t>(d.width) * 4);
+                        }
+                        g_frameContext->UpdateSubresource(
+                            target.texture.get(), 0, nullptr,
+                            flipScratch.data(), d.width * 4, 0);
+                        uploaded = true;
+                    }
+                }
                 rows->Unlock2D();
+                if (!uploaded) {
+                    continue;
+                }
             } else {
                 DWORD maxLen = 0;
                 DWORD curLen = 0;
@@ -37711,6 +37864,9 @@ bool DecodeMfVideo(Decoder& d,
 DWORD WINAPI DecodeThread(void*) {
     auto& d = g_decoder;
     winrt::init_apartment(winrt::apartment_type::multi_threaded);
+    struct ApartmentGuard {
+        ~ApartmentGuard() { winrt::uninit_apartment(); }
+    } apartmentGuard;
     AcquireSRWLockExclusive(&g_framesLock);
     winrt::com_ptr<ID3D11Device> device;
     device.copy_from(FrameDevice());
@@ -38495,6 +38651,7 @@ constexpr GUID kAcDcPowerSource = {  // GUID_ACDC_POWER_SOURCE
 std::atomic<DWORD> g_displayState{1};  // 0 off, 1 on, 2 dimmed
 std::atomic<DWORD> g_powerSource{0};   // 0 AC, 1 battery, 2 short-term (UPS)
 std::atomic<unsigned> g_powerCallsInFlight{0};
+SRWLOCK g_powerWatchLock = SRWLOCK_INIT;
 std::atomic<bool> g_powerWatched{false};
 HMODULE g_powrprof = nullptr;
 HPOWERNOTIFY g_displayNotification = nullptr;
@@ -38525,9 +38682,13 @@ VideoPowerSubscription g_videoPowerSubscription = {VideoPowerCallback, nullptr};
 
 // On the page's thread, with the first video.
 void StartPowerWatch() {
-    if (g_powerWatched.exchange(true, std::memory_order_acq_rel)) {
+    AcquireSRWLockExclusive(&g_powerWatchLock);
+    if (g_unloading.load(std::memory_order_acquire) ||
+        g_powerWatched.load(std::memory_order_acquire)) {
+        ReleaseSRWLockExclusive(&g_powerWatchLock);
         return;
     }
+    g_powerWatched.store(true, std::memory_order_release);
     SYSTEM_POWER_STATUS status{};
     if (GetSystemPowerStatus(&status) && status.ACLineStatus == 0) {
         g_powerSource.store(1, std::memory_order_release);
@@ -38548,44 +38709,55 @@ void StartPowerWatch() {
             *notification = nullptr;
         }
     }
-    if (!g_displayNotification) {
+    const bool hasDisplayNotification = g_displayNotification != nullptr;
+    ReleaseSRWLockExclusive(&g_powerWatchLock);
+    if (!hasDisplayNotification) {
         ModLog(L"Live wallpaper: can't follow the display; the video also plays while it's off");
     }
 }
 
 void StopPowerWatch() {
-    if (!g_powerWatched.load(std::memory_order_acquire)) {
+    HMODULE powrprof = nullptr;
+    HPOWERNOTIFY displayNotification = nullptr;
+    HPOWERNOTIFY sourceNotification = nullptr;
+    AcquireSRWLockExclusive(&g_powerWatchLock);
+    powrprof = g_powrprof;
+    displayNotification = g_displayNotification;
+    sourceNotification = g_sourceNotification;
+    g_powrprof = nullptr;
+    g_displayNotification = nullptr;
+    g_sourceNotification = nullptr;
+    g_powerWatched.store(false, std::memory_order_release);
+    ReleaseSRWLockExclusive(&g_powerWatchLock);
+
+    if (!powrprof && !displayNotification && !sourceNotification) {
         return;
     }
+
     using Unregister_t = DWORD(WINAPI*)(HPOWERNOTIFY);
     const auto unregisterNotification = reinterpret_cast<Unregister_t>(
-        g_powrprof
-            ? GetProcAddress(g_powrprof, "PowerSettingUnregisterNotification")
+        powrprof
+            ? GetProcAddress(powrprof, "PowerSettingUnregisterNotification")
             : nullptr);
     bool allUnregistered = true;
-    for (HPOWERNOTIFY* notification :
-         {&g_displayNotification, &g_sourceNotification}) {
-        if (!*notification) {
+    for (HPOWERNOTIFY notification : {displayNotification, sourceNotification}) {
+        if (!notification) {
             continue;
         }
         if (!unregisterNotification ||
-            unregisterNotification(*notification) != ERROR_SUCCESS) {
+            unregisterNotification(notification) != ERROR_SUCCESS) {
             allUnregistered = false;
-            continue;
         }
-        *notification = nullptr;
     }
     if (!allUnregistered) {
         MarkCallbackRevocationFailure(L"lock-screen power notification");
         return;
     }
-    g_powerWatched.store(false, std::memory_order_release);
     while (g_powerCallsInFlight.load(std::memory_order_acquire) != 0) {
         Sleep(1);
     }
-    if (g_powrprof) {
-        FreeLibrary(g_powrprof);
-        g_powrprof = nullptr;
+    if (powrprof) {
+        FreeLibrary(powrprof);
     }
 }
 
@@ -39315,6 +39487,7 @@ void ApplyIdleTimeout() {
 // screen with WluirSecureDisplayLocked, which is what Windows does when the
 // lock app is missing. The session is locked either way.
 void* g_displayLockedOriginal = nullptr;
+HMODULE g_logonControllerModule = nullptr;
 
 HRESULT WINAPI DisplayLocked_Hook() {
     MiscHookCallGuard guard;
@@ -39329,21 +39502,35 @@ void InstallLockRoutineHook() {
     // that, so hook before the process starts to run.
     const HMODULE module = LoadLibraryExW(L"LogonController.dll", nullptr,
                                           LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!module) {
+        ModLog(L"Lock screen: LogonController's routine table wasn't recognized, the lock app stays");
+        return;
+    }
     StobjectPeView view{};
     LogonControllerLockRoutines routines{};
-    if (!module || !GetStobjectPeView(module, &view) ||
+    if (!GetStobjectPeView(module, &view) ||
         !FindLogonControllerLockRoutines(view, &routines)) {
+        FreeLibrary(module);
         ModLog(L"Lock screen: LogonController's routine table wasn't recognized, the lock app stays");
         return;
     }
     if (!GuardedWhSetFunctionHook(routines.displayLocked,
                             reinterpret_cast<void*>(DisplayLocked_Hook),
                             &g_displayLockedOriginal)) {
+        FreeLibrary(module);
         ModLog(L"Lock screen: couldn't hook the lock routine, the lock app stays");
         return;
     }
+    g_logonControllerModule = module;
     ModLog(L"Lock screen: LogonUI's own lock screen will be used (%lu routines)",
            routines.routineCount);
+}
+
+void ReleaseLockRoutineModule() {
+    if (g_logonControllerModule) {
+        FreeLibrary(g_logonControllerModule);
+        g_logonControllerModule = nullptr;
+    }
 }
 
 } // namespace LockScreen
@@ -49661,6 +49848,7 @@ static void** DelayImportSlot(HMODULE module, const char* dllPrefix,
 void HookAccountPictureScale(HMODULE logonUx) {
     // Claimed before the check, which walks every module, so that it runs once.
     if (!logonUx ||
+        g_unloading.load(std::memory_order_acquire) ||
         g_accountPictureClaimed.exchange(true, std::memory_order_acq_rel) ||
         !WantsTouchKeyboardHandler()) {
         return;
@@ -49689,7 +49877,7 @@ void HookAccountPictureScale(HMODULE logonUx) {
 
     bool patched = false;
     AcquireSRWLockExclusive(&g_scaleFactorSlotLock);
-    if (!g_scaleFactorSlot) {
+    if (!g_unloading.load(std::memory_order_acquire) && !g_scaleFactorSlot) {
         DWORD protection = 0;
         if (VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &protection)) {
             GetScaleFactorForWindow_Original = original;
@@ -49725,7 +49913,6 @@ static void HookAccountPictureScaleIfLoaded() {
 // Before the mod unloads: LogonUX calls Windows' function again.
 void UnhookAccountPictureScale() {
     HMODULE logonUxToFree = nullptr;
-    HMODULE scalingToFree = nullptr;
     AcquireSRWLockExclusive(&g_scaleFactorSlotLock);
     if (g_scaleFactorSlot) {
         HMODULE currentLogonUx = nullptr;
@@ -49748,13 +49935,23 @@ void UnhookAccountPictureScale() {
         g_scaleFactorSlotValue = nullptr;
         logonUxToFree = g_scaleFactorLogonUxModule;
         g_scaleFactorLogonUxModule = nullptr;
-        scalingToFree = g_scaleFactorScalingModule;
-        g_scaleFactorScalingModule = nullptr;
     }
     ReleaseSRWLockExclusive(&g_scaleFactorSlotLock);
     if (logonUxToFree) {
         FreeLibrary(logonUxToFree);
     }
+}
+
+// Called after CustomScale::WaitForCalls() once no in-flight hook call can
+// still execute GetScaleFactorForWindow_Original.
+void ReleaseScalingModule() {
+    HMODULE scalingToFree = nullptr;
+    AcquireSRWLockExclusive(&g_scaleFactorSlotLock);
+    if (!g_scaleFactorSlot) {
+        scalingToFree = g_scaleFactorScalingModule;
+        g_scaleFactorScalingModule = nullptr;
+    }
+    ReleaseSRWLockExclusive(&g_scaleFactorSlotLock);
     if (scalingToFree) {
         FreeLibrary(scalingToFree);
     }
@@ -49815,6 +50012,7 @@ void AfterInit() {
 // Wh_ModUninit, after Windhawk removed the hooks: XAML goes back to
 // Windows' own scale.
 void AfterUnhook() {
+    ReleaseScalingModule();
     if (g_enableScaleOverride && g_xamlHooksRegistered) {
         RequeryXamlScale(L"the mod unloaded");
     }
@@ -49864,6 +50062,7 @@ Check_t g_featureOriginal = nullptr;
 Check_t g_handheldOriginal = nullptr;
 
 bool __fastcall Yes(void*) {
+    MiscHookCallGuard guard;
     return true;
 }
 
@@ -62246,6 +62445,7 @@ BOOL Wh_ModInit() {
         StatusScreen::WaitForCalls();
         Biometrics::WaitForCalls();
         CustomScale::AfterUnhook();
+        LockScreen::ReleaseLockRoutineModule();
         RemoveLegacyBatteryResourceRedirectHook();
         WaitForLoadImageHookCalls();
         CleanupBatMeterBackendAndUnload();
@@ -62450,6 +62650,7 @@ void Wh_ModUninit() {
 
     g_lateAttachPending.store(false, std::memory_order_release);
     DetachLateAttachRendezvousHooks();
+    WaitForLateAttachHookCalls();
     if (g_lateAttachCompletedEvent) {
         SetEvent(g_lateAttachCompletedEvent);
     }
@@ -62483,6 +62684,8 @@ void Wh_ModUninit() {
     CustomScale::WaitForCalls();
     StatusScreen::WaitForCalls();
     Biometrics::WaitForCalls();
+    WaitForMiscHookCalls();
+    LockScreen::ReleaseLockRoutineModule();
     CustomScale::AfterUnhook();
 
     if (g_lateAttachCompletedEvent) {

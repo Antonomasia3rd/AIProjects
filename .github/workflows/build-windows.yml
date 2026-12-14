@@ -79,8 +79,13 @@ jobs:
       - name: Test Minecraft-Bedrock-AFK offline suite
         working-directory: legacy/Minecraft-Bedrock-AFK
         run: |
+          npm run check
           npm run test:offline-audit
           node disconnect-blackbox-test.js
+          node post-respawn-sync-test.js
+          node post-respawn-rearm-test.js
+          node post-respawn-physics-test.js
+          node post-respawn-reinit-test.js
 
       - name: Install, build, and test discord-ha-bot-starter
         working-directory: legacy/discord-ha-bot-starter
@@ -132,11 +137,13 @@ jobs:
                 $runLogonUiTests = $true
               } else {
                 foreach ($path in $changed) {
-                  if ($path -eq 'tools/TestWindhawkModsCompile.ps1' -or $path -eq '.github/workflows/build-windows.yml') {
+                  if ($path -eq 'tools/TestWindhawkModsCompile.ps1' -or $path -eq '.github/workflows/build-windows.yml' -or $path -match '^legacy/WindhawkMods/TestWindhawkMods\.cmd$') {
                     $compileAll = $true
                     $runLogonUiTests = $true
                   } elseif ($path -like 'legacy/WindhawkMods/LogonUITweaksResources/*') {
                     $runLogonUiTests = $true
+                  } elseif ($path -match '^legacy/WindhawkMods/LockScreenWin10/') {
+                    $compileAll = $true
                   } elseif ($path -match '^legacy/WindhawkMods/[^/]+\.cpp$') {
                     $modFiles.Add($path)
                     if ($path -eq 'legacy/WindhawkMods/local@logonui-tweaks.wh.cpp') {

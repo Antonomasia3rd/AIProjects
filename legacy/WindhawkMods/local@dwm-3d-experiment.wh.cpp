@@ -494,6 +494,23 @@ ULONG g_buildNumber = 0;
 std::atomic<bool> g_fWindows81{false};
 std::atomic<bool> g_fScaleShrink{false};
 std::atomic<bool> g_unloading{false};
+std::atomic<LONG> g_activeHookCalls{0};
+std::atomic<bool> g_pendingCompositorCleanup{false};
+std::atomic<bool> g_compositorCleanupDone{true};
+
+struct ActiveHookGuard
+{
+    ActiveHookGuard()
+    {
+        g_activeHookCalls.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~ActiveHookGuard()
+    {
+        g_activeHookCalls.fetch_sub(1, std::memory_order_acq_rel);
+    }
+    ActiveHookGuard(const ActiveHookGuard&) = delete;
+    ActiveHookGuard& operator=(const ActiveHookGuard&) = delete;
+};
 
 struct CBaseObject
 {
@@ -782,6 +799,50 @@ HRESULT (*CEffectGroupProxy_Update)(void *, double, void *, void *);
 HRESULT (*CVisualProxy_SetEffect)(void *, void *);
 void (*CVisual_SetDirtyFlags)(CVisual *, DWORD);
 
+static void CleanupAllTrackedProxiesOnCompositorThread()
+{
+    if (!g_pendingCompositorCleanup.exchange(false, std::memory_order_acq_rel))
+    {
+        return;
+    }
+
+    decltype(g_windowMap) windowMap;
+    decltype(g_transitionVisualMap) transitionVisualMap;
+    {
+        std::lock_guard<std::mutex> lock(g_mapsMutex);
+        windowMap.swap(g_windowMap);
+        transitionVisualMap.swap(g_transitionVisualMap);
+    }
+
+    for (auto& [window3d, animData] : windowMap)
+    {
+        if (window3d && CVisualProxy_SetEffect && animData.emptyEffect)
+        {
+            if (auto visualProxy = window3d->GetVisualProxy())
+            {
+                CVisualProxy_SetEffect(visualProxy, animData.emptyEffect);
+            }
+        }
+        ReleaseAnimationDataProxies(animData);
+    }
+    for (auto& [visual, animData] : transitionVisualMap)
+    {
+        if (visual && CVisualProxy_SetEffect)
+        {
+            if (auto innerVisual = visual->GetVisual())
+            {
+                if (auto visualProxy = innerVisual->GetVisualProxy())
+                {
+                    CVisualProxy_SetEffect(visualProxy, nullptr);
+                }
+            }
+        }
+        ReleaseTransitionAnimationDataProxies(animData);
+    }
+
+    g_compositorCleanupDone.store(true, std::memory_order_release);
+}
+
 bool HasDwminitWarningRecently()
 {
     const WCHAR* queryPath = L"Application";
@@ -988,6 +1049,15 @@ void UpdateTransitionVisual(CAnimatedTransitionVisual *pThis, TransitionAnimatio
 HRESULT (*CTopLevelWindow3D_StartAnimation_orig)(CTopLevelWindow3D *pThis, WindowAnimationType);
 HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAnimationType currentAnimationType)
 {
+    ActiveHookGuard activeGuard;
+    if (g_unloading.load(std::memory_order_acquire))
+    {
+        if (g_pendingCompositorCleanup.load(std::memory_order_acquire))
+        {
+            CleanupAllTrackedProxiesOnCompositorThread();
+        }
+        return CTopLevelWindow3D_StartAnimation_orig(pThis, currentAnimationType);
+    }
     auto data = pThis ? pThis->GetData() : nullptr;
     RECT previousRect = data ? *data->GetWindowRect() : RECT{};
     auto desktopManager = CDesktopManager::GetInstance();
@@ -1181,6 +1251,12 @@ HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAn
 HRESULT (*CTopLevelWindow3D_Destructor_orig)(CTopLevelWindow3D *);
 HRESULT CTopLevelWindow3D_Destructor_hook(CTopLevelWindow3D *pThis)
 {
+    ActiveHookGuard activeGuard;
+    if (g_unloading.load(std::memory_order_acquire) &&
+        g_pendingCompositorCleanup.load(std::memory_order_acquire))
+    {
+        CleanupAllTrackedProxiesOnCompositorThread();
+    }
 	AnimationData removedData{};
 	bool hasRemovedData = false;
 	{
@@ -1204,7 +1280,16 @@ HRESULT CTopLevelWindow3D_Destructor_hook(CTopLevelWindow3D *pThis)
 HRESULT (*CTopLevelWindow3D_UpdateAnimatedResources_orig)(CTopLevelWindow3D *);
 HRESULT CTopLevelWindow3D_UpdateAnimatedResources_hook(CTopLevelWindow3D *pThis)
 {
-    if (!pThis || g_unloading.load(std::memory_order_acquire))
+    ActiveHookGuard activeGuard;
+    if (g_unloading.load(std::memory_order_acquire))
+    {
+        if (g_pendingCompositorCleanup.load(std::memory_order_acquire))
+        {
+            CleanupAllTrackedProxiesOnCompositorThread();
+        }
+        return CTopLevelWindow3D_UpdateAnimatedResources_orig(pThis);
+    }
+    if (!pThis)
     {
         return CTopLevelWindow3D_UpdateAnimatedResources_orig(pThis);
     }
@@ -1266,7 +1351,16 @@ HRESULT CTopLevelWindow3D_UpdateAnimatedResources_hook(CTopLevelWindow3D *pThis)
 HRESULT (*CTopLevelWindow3D_CreateTimelineForTransform_orig)(CTopLevelWindow3D *pThis, UINT eWindowTransformAttribute, float, float, float, void *);
 HRESULT CTopLevelWindow3D_CreateTimelineForTransform_hook(CTopLevelWindow3D *pThis, UINT eWindowTransformAttribute, float f1, float f2, float f3, void *pInterpolationOrMode)
 {
-    if (!pThis || g_unloading.load(std::memory_order_acquire))
+    ActiveHookGuard activeGuard;
+    if (g_unloading.load(std::memory_order_acquire))
+    {
+        if (g_pendingCompositorCleanup.load(std::memory_order_acquire))
+        {
+            CleanupAllTrackedProxiesOnCompositorThread();
+        }
+        return CTopLevelWindow3D_CreateTimelineForTransform_orig(pThis, eWindowTransformAttribute, f1, f2, f3, pInterpolationOrMode);
+    }
+    if (!pThis)
     {
         return CTopLevelWindow3D_CreateTimelineForTransform_orig(pThis, eWindowTransformAttribute, f1, f2, f3, pInterpolationOrMode);
     }
@@ -1283,6 +1377,15 @@ HRESULT CTopLevelWindow3D_CreateTimelineForTransform_hook(CTopLevelWindow3D *pTh
 HRESULT (*CAnimatedTransitionVisual_OnStoryboardBegin_orig)(CAnimatedTransitionVisual *, UINT);
 HRESULT CAnimatedTransitionVisual_OnStoryboardBegin_hook(CAnimatedTransitionVisual *pThis, UINT uStoryboard)
 {
+    ActiveHookGuard activeGuard;
+    if (g_unloading.load(std::memory_order_acquire))
+    {
+        if (g_pendingCompositorCleanup.load(std::memory_order_acquire))
+        {
+            CleanupAllTrackedProxiesOnCompositorThread();
+        }
+        return CAnimatedTransitionVisual_OnStoryboardBegin_orig(pThis, uStoryboard);
+    }
     auto desktopManager = CDesktopManager::GetInstance();
     auto compositor = desktopManager ? desktopManager->GetCompositor() : nullptr;
 
@@ -1400,7 +1503,16 @@ HRESULT CAnimatedTransitionVisual_OnStoryboardBegin_hook(CAnimatedTransitionVisu
 HRESULT (*CAnimatedTransitionVisual_UpdateGeometry2DAndOpacity_orig)(CAnimatedTransitionVisual *);
 HRESULT CAnimatedTransitionVisual_UpdateGeometry2DAndOpacity_hook(CAnimatedTransitionVisual *pThis)
 {
-    if (pThis && !g_unloading.load(std::memory_order_acquire))
+    ActiveHookGuard activeGuard;
+    if (g_unloading.load(std::memory_order_acquire))
+    {
+        if (g_pendingCompositorCleanup.load(std::memory_order_acquire))
+        {
+            CleanupAllTrackedProxiesOnCompositorThread();
+        }
+        return CAnimatedTransitionVisual_UpdateGeometry2DAndOpacity_orig(pThis);
+    }
+    if (pThis)
     {
         TransitionAnimationData localData{};
         bool hasLocalData = false;
@@ -1454,10 +1566,27 @@ HRESULT CAnimatedTransitionVisual_UpdateGeometry2DAndOpacity_hook(CAnimatedTrans
 HRESULT (*CAnimatedTransitionVisual_Scale2D_orig)(CAnimatedTransitionVisual *, const void *);
 HRESULT CAnimatedTransitionVisual_Scale2D_hook(CAnimatedTransitionVisual *pThis, const void *pTransform)
 {
+    ActiveHookGuard activeGuard;
+    if (g_unloading.load(std::memory_order_acquire))
+    {
+        if (g_pendingCompositorCleanup.load(std::memory_order_acquire))
+        {
+            CleanupAllTrackedProxiesOnCompositorThread();
+        }
+        return CAnimatedTransitionVisual_Scale2D_orig(pThis, pTransform);
+    }
+    if (!pThis)
+    {
+        return CAnimatedTransitionVisual_Scale2D_orig(pThis, pTransform);
+    }
+
     bool tracked = false;
     {
         std::lock_guard<std::mutex> lock(g_mapsMutex);
-        tracked = g_transitionVisualMap.find(pThis) != g_transitionVisualMap.end();
+        if (!g_unloading.load(std::memory_order_acquire))
+        {
+            tracked = g_transitionVisualMap.find(pThis) != g_transitionVisualMap.end();
+        }
     }
     if (tracked)
     {
@@ -1474,12 +1603,29 @@ HRESULT CAnimatedTransitionVisual_Scale2D_hook(CAnimatedTransitionVisual *pThis,
 HRESULT (*CAnimatedTransitionVisual_Opacity_orig)(CAnimatedTransitionVisual *, const TA_TRANSFORM_OPACITY *);
 HRESULT CAnimatedTransitionVisual_Opacity_hook(CAnimatedTransitionVisual *pThis, const TA_TRANSFORM_OPACITY *pTransform)
 {
+    ActiveHookGuard activeGuard;
+    if (g_unloading.load(std::memory_order_acquire))
+    {
+        if (g_pendingCompositorCleanup.load(std::memory_order_acquire))
+        {
+            CleanupAllTrackedProxiesOnCompositorThread();
+        }
+        return CAnimatedTransitionVisual_Opacity_orig(pThis, pTransform);
+    }
+    if (!pThis || !pTransform)
+    {
+        return CAnimatedTransitionVisual_Opacity_orig(pThis, pTransform);
+    }
+
     bool tracked = false;
     {
         std::lock_guard<std::mutex> lock(g_mapsMutex);
-        tracked = g_transitionVisualMap.find(pThis) != g_transitionVisualMap.end();
+        if (!g_unloading.load(std::memory_order_acquire))
+        {
+            tracked = g_transitionVisualMap.find(pThis) != g_transitionVisualMap.end();
+        }
     }
-    if (tracked && pTransform)
+    if (tracked)
     {
         TA_TRANSFORM_OPACITY transform = *pTransform;
         transform.rOpacity = 1.0f;
@@ -1492,6 +1638,12 @@ HRESULT CAnimatedTransitionVisual_Opacity_hook(CAnimatedTransitionVisual *pThis,
 HRESULT (*CAnimatedTransitionVisual_Destructor_orig)(CAnimatedTransitionVisual *);
 HRESULT CAnimatedTransitionVisual_Destructor_hook(CAnimatedTransitionVisual *pThis)
 {
+    ActiveHookGuard activeGuard;
+    if (g_unloading.load(std::memory_order_acquire) &&
+        g_pendingCompositorCleanup.load(std::memory_order_acquire))
+    {
+        CleanupAllTrackedProxiesOnCompositorThread();
+    }
     TransitionAnimationData removedData{};
     bool hasRemovedData = false;
     {
@@ -1541,6 +1693,9 @@ BOOL Wh_ModInit()
     }
 
     g_unloading.store(false, std::memory_order_release);
+    g_activeHookCalls.store(0, std::memory_order_release);
+    g_pendingCompositorCleanup.store(false, std::memory_order_release);
+    g_compositorCleanupDone.store(true, std::memory_order_release);
     g_fWindows81.store(Wh_GetIntSetting(L"windows81") != 0, std::memory_order_relaxed);
     g_fScaleShrink.store(Wh_GetIntSetting(L"scaleshrink") != 0, std::memory_order_relaxed);
 
@@ -1698,42 +1853,57 @@ void Wh_ModSettingsChanged(void)
 void Wh_ModBeforeUninit()
 {
     Wh_Log(L"BeforeUninit");
-    g_unloading.store(true, std::memory_order_release);
-    // Avoid off-thread CVisualProxy_SetEffect mutation against DWM's render thread;
-    // move tracked proxies out under g_mapsMutex and release them after unlocking.
-    decltype(g_windowMap) windowMap;
-    decltype(g_transitionVisualMap) transitionVisualMap;
+
+    bool hasTrackedProxies = false;
     {
         std::lock_guard<std::mutex> lock(g_mapsMutex);
-        windowMap.swap(g_windowMap);
-        transitionVisualMap.swap(g_transitionVisualMap);
+        hasTrackedProxies = !g_windowMap.empty() || !g_transitionVisualMap.empty();
     }
-    for (auto& [window3d, animData] : windowMap)
+
+    if (hasTrackedProxies)
     {
-        ReleaseAnimationDataProxies(animData);
+        // Never call CBaseObject::Release() on DWM proxies from the unload thread;
+        // request cleanup on DWM's compositor thread while hooks are still active.
+        g_compositorCleanupDone.store(false, std::memory_order_release);
+        g_pendingCompositorCleanup.store(true, std::memory_order_release);
     }
-    for (auto& [visual, animData] : transitionVisualMap)
+
+    g_unloading.store(true, std::memory_order_release);
+
+    if (hasTrackedProxies)
     {
-        ReleaseTransitionAnimationDataProxies(animData);
+        const ULONGLONG cleanupDeadline = GetTickCount64() + 1500;
+        while (!g_compositorCleanupDone.load(std::memory_order_acquire) &&
+               GetTickCount64() < cleanupDeadline)
+        {
+            Sleep(1);
+        }
+        g_pendingCompositorCleanup.store(false, std::memory_order_release);
+    }
+
+    const ULONGLONG drainDeadline = GetTickCount64() + 2000;
+    while (g_activeHookCalls.load(std::memory_order_acquire) > 0 &&
+           GetTickCount64() < drainDeadline)
+    {
+        Sleep(1);
+    }
+
+    const bool cleanupIncomplete =
+        hasTrackedProxies && !g_compositorCleanupDone.load(std::memory_order_acquire);
+    const LONG remainingCalls = g_activeHookCalls.load(std::memory_order_acquire);
+    if (cleanupIncomplete || remainingCalls > 0)
+    {
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&Wh_ModBeforeUninit),
+            &pinned);
+        Wh_Log(L"Pinning module on unload (cleanupIncomplete=%d, remainingCalls=%ld)",
+               int(cleanupIncomplete), remainingCalls);
     }
 }
 
 void Wh_ModUninit()
 {
     Wh_Log(L"Uninit");
-    decltype(g_windowMap) windowMap;
-    decltype(g_transitionVisualMap) transitionVisualMap;
-    {
-        std::lock_guard<std::mutex> lock(g_mapsMutex);
-        windowMap.swap(g_windowMap);
-        transitionVisualMap.swap(g_transitionVisualMap);
-    }
-    for (auto& [window3d, animData] : windowMap)
-    {
-        ReleaseAnimationDataProxies(animData);
-    }
-    for (auto& [visual, animData] : transitionVisualMap)
-    {
-        ReleaseTransitionAnimationDataProxies(animData);
-    }
 }

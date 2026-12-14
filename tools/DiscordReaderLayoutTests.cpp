@@ -55,6 +55,7 @@ void TestLayout(){namespace c=aip::content;c::Snapshot frame;frame.discordAccoun
 void TestConfiguration(){namespace d=aip::discord_tiles;std::wstring error,value=L"true";Check(d::NormalizeReaderSetting(L"RememberCredential",value,error)&&value==L"1","remember protected credential is validated by the shared configuration schema");
     value=L"plaintext-private-value";Check(!d::NormalizeReaderSetting(L"CredentialProtected",value,error)&&error.find(value)==std::wstring::npos,"protected-only setting never accepts or echoes plaintext");
     value=L"dpapi:synthetic";Check(d::NormalizeReaderSetting(L"CredentialProtected",value,error),"synthetic protected envelope validates without a Windows account or decryption");
+    value=L"plaintext-private-value";Check(d::NormalizeReaderSetting(L"Credential",value,error)&&value==L"plaintext-private-value","separate plaintext Credential key validates single-line tokens");
     value=L"Token";Check(!d::NormalizeReaderSetting(L"Token",value,error),"reader namespace has no generic plaintext token field");
     d::Configuration cfg;Check(!cfg.enabled&&!cfg.rememberCredential&&!cfg.allowReviewedSend&&!cfg.directSendEnabled&&cfg.clickAction==L"Compose","fresh readers require connection and default to temporary credentials and reviewed compose");
 }

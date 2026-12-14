@@ -186,11 +186,16 @@ function Test-ForbiddenFormatSpecifiers {
     param([pscustomobject]$Mod)
 
     $violations = New-Object System.Collections.Generic.List[string]
-    $lines = $Mod.Text -split "\r?\n"
+    $strippedText = [regex]::Replace(
+        $Mod.Text,
+        '/\*[\s\S]*?\*/',
+        { param($m) [regex]::Replace($m.Value, '[^\r\n]', ' ') }
+    )
+    $lines = $strippedText -split "\r?\n"
     for ($i = 0; $i -lt $lines.Length; $i++) {
         $line = $lines[$i]
         if ($line -match '^\s*//') { continue }
-        if ($line -match 'L?"[^"]*%(?:[0-9#+\- .*]*)(?:zu|zd|lld|llu|llx|llX)') {
+        if ($line -match 'L?"[^"]*%(?:[0-9#+\- .*]*)(?:z[duxXi]|ll[duxXi]|hh[duxXi])') {
             $violations.Add("$($Mod.FileName):$($i + 1): $($line.Trim())")
         }
     }

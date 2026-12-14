@@ -364,6 +364,11 @@ public:
     bool AuthenticationFailed()const{return closeStatus_.load()==4004;}
     // True once the latest Connect sent IDENTIFY, i.e. attempted a login.
     bool IdentifySent()const{return identifySent_.load();}
+    bool CanResume() const
+    {
+        std::lock_guard<std::mutex> lock(sessionMutex_);
+        return !resumeSessionId_.empty() && lastSequence_.load() != LLONG_MIN;
+    }
 
     bool IsConnected() const
     {
@@ -1482,13 +1487,19 @@ private:
         std::uniform_int_distribution<int> initialDelay(0, std::max(interval - 1, 0));
         int remaining = initialDelay(random);
 
+        auto nextHeartbeat = std::chrono::steady_clock::now() + std::chrono::milliseconds(remaining);
         while (connected_.load())
         {
-            while (remaining > 0 && connected_.load())
+            while (connected_.load())
             {
-                int slice = std::min(remaining, 250);
-                Sleep(static_cast<DWORD>(slice));
-                remaining -= slice;
+                const auto now = std::chrono::steady_clock::now();
+                if (now >= nextHeartbeat)
+                {
+                    break;
+                }
+                const auto leftMs = std::chrono::duration_cast<std::chrono::milliseconds>(nextHeartbeat - now).count();
+                const DWORD slice = static_cast<DWORD>(std::min<long long>(std::max<long long>(leftMs, 1), 250));
+                Sleep(slice);
             }
             if (!connected_.load())
             {
@@ -1516,7 +1527,8 @@ private:
                 break;
             }
             interval = heartbeatIntervalMs_.load();
-            remaining = interval > 0 ? interval : 41250;
+            const int nextInterval = interval > 0 ? interval : 41250;
+            nextHeartbeat = std::chrono::steady_clock::now() + std::chrono::milliseconds(nextInterval);
         }
     }
 
@@ -1602,6 +1614,15 @@ private:
                         return;
                     }
 
+                    if (type == WINHTTP_WEB_SOCKET_BINARY_FRAGMENT_BUFFER_TYPE ||
+                        type == WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE)
+                    {
+                        LogError(L"Gateway received unsupported binary WebSocket frame; closing connection.");
+                        connected_ = false;
+                        AbortSocket(false);
+                        return;
+                    }
+
                     if (bytesRead > 0)
                     {
                         if (message.size() >
@@ -1613,8 +1634,7 @@ private:
                         message.append(buffer.data(), buffer.data() + bytesRead);
                     }
 
-                    if (type == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE ||
-                        type == WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE)
+                    if (type == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE)
                     {
                         break;
                     }

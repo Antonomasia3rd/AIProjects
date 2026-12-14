@@ -413,21 +413,39 @@ static std::atomic<bool> g_sessionNotifyAvailable { false };
 static std::vector<bool> g_ruleTriggerActive;
 static bool              g_anyTriggerActive = false;
 
+// Unload fence for NtUserEnableIAMAccess_Hook
+static std::atomic<bool> g_unloading{false};
+static std::atomic<LONG> g_activeIamHookCalls{0};
+
+struct ActiveIamHookGuard {
+    ActiveIamHookGuard() {
+        g_activeIamHookCalls.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~ActiveIamHookGuard() {
+        g_activeIamHookCalls.fetch_sub(1, std::memory_order_acq_rel);
+    }
+    ActiveIamHookGuard(const ActiveIamHookGuard&) = delete;
+    ActiveIamHookGuard& operator=(const ActiveIamHookGuard&) = delete;
+};
+
 // Settings
-static bool                  g_scanOnStartup       = true;
-static bool                  g_logWindowClasses    = false;
+static std::atomic<bool>     g_scanOnStartup       { true };
+static std::atomic<bool>     g_logWindowClasses    { false };
 static std::mutex            g_bandRulesMtx;
 static std::vector<BandRule> g_bandRules;
 static bool                  g_hasWindowClassRules = false;
-static bool                  g_hasDisplayOffRule   = false;
-static bool                  g_hasScreensaverRule  = false;
+static std::atomic<bool>     g_hasDisplayOffRule   { false };
+static std::atomic<bool>     g_hasScreensaverRule  { false };
 
-// PID → full process path cache. Avoids repeated OpenProcess +
-// QueryFullProcessImageName for the same process (common during window
-// creation bursts). The cache is invalidated on settings reload because
-// per-rule process lists may have changed.
-static std::mutex                          g_pidCacheMtx;
-static std::unordered_map<DWORD, std::wstring> g_pidPathCache;
+// (PID, creationTime) -> full process path cache. Keying by creation time
+// prevents PID reuse from misclassifying an unrelated process.
+struct PidCacheEntry {
+    ULONGLONG creationTime = 0;
+    std::wstring path;
+};
+static constexpr size_t                        kMaxPidCacheEntries = 512;
+static std::mutex                              g_pidCacheMtx;
+static std::unordered_map<DWORD, PidCacheEntry> g_pidPathCache;
 
 // Records each window's band immediately before a rule first elevates it, so
 // it can be restored exactly once no rule applies any more, instead of
@@ -437,8 +455,24 @@ static std::unordered_map<DWORD, std::wstring> g_pidPathCache;
 static std::mutex                      g_origBandMtx;
 static std::unordered_map<HWND, DWORD> g_origBand;
 
+static constexpr size_t              kMaxPendingQueueSize = 256;
 static std::mutex                    g_pendingMtx;
 static std::deque<PendingBandChange> g_pendingQueue;
+
+static void EnqueuePendingBandChange(HWND hwnd, DWORD band, bool isRestore) {
+    std::lock_guard<std::mutex> lk(g_pendingMtx);
+    for (auto& item : g_pendingQueue) {
+        if (item.hwnd == hwnd) {
+            item.band = band;
+            item.isRestore = isRestore;
+            return;
+        }
+    }
+    if (g_pendingQueue.size() >= kMaxPendingQueueSize) {
+        g_pendingQueue.pop_front();
+    }
+    g_pendingQueue.push_back({hwnd, band, isRestore});
+}
 
 // Power notification / screensaver-poll handles, only touched on the WinEvent
 // thread (registration, message handling, and teardown all happen there).
@@ -574,29 +608,75 @@ static bool IsProcessPathInPatterns(LPCWSTR processPath,
 // Returns the full process image path for the process owning hwnd, or empty
 // string if it can't be determined or belongs to explorer.exe itself.
 // Results are cached per-PID; the cache is cleared on settings reload.
+static void PruneDeadPidCacheEntriesLocked() {
+    for (auto it = g_pidPathCache.begin(); it != g_pidPathCache.end(); ) {
+        bool alive = false;
+        HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, it->first);
+        if (p) {
+            FILETIME ftCreate{}, ftExit{}, ftKernel{}, ftUser{};
+            DWORD exitCode = 0;
+            if (GetExitCodeProcess(p, &exitCode) && exitCode == STILL_ACTIVE &&
+                GetProcessTimes(p, &ftCreate, &ftExit, &ftKernel, &ftUser)) {
+                const ULONGLONG createTime =
+                    (static_cast<ULONGLONG>(ftCreate.dwHighDateTime) << 32) |
+                    ftCreate.dwLowDateTime;
+                alive = (createTime == it->second.creationTime);
+            }
+            CloseHandle(p);
+        }
+        if (!alive) {
+            it = g_pidPathCache.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (g_pidPathCache.size() >= kMaxPidCacheEntries) {
+        g_pidPathCache.clear();
+    }
+}
+
 static std::wstring GetProcessPathForHwnd(HWND hwnd) {
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
     if (!pid || pid == GetCurrentProcessId()) return {};
 
-    {
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) {
+        std::lock_guard<std::mutex> lk(g_pidCacheMtx);
+        g_pidPathCache.erase(pid);
+        return {};
+    }
+
+    FILETIME ftCreate{}, ftExit{}, ftKernel{}, ftUser{};
+    ULONGLONG createTime = 0;
+    if (GetProcessTimes(proc, &ftCreate, &ftExit, &ftKernel, &ftUser)) {
+        createTime =
+            (static_cast<ULONGLONG>(ftCreate.dwHighDateTime) << 32) |
+            ftCreate.dwLowDateTime;
+    }
+
+    if (createTime != 0) {
         std::lock_guard<std::mutex> lk(g_pidCacheMtx);
         auto it = g_pidPathCache.find(pid);
-        if (it != g_pidPathCache.end()) return it->second;
+        if (it != g_pidPathCache.end() && it->second.creationTime == createTime) {
+            std::wstring cached = it->second.path;
+            CloseHandle(proc);
+            return cached;
+        }
     }
 
     std::wstring path;
-    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (proc) {
-        WCHAR buf[MAX_PATH]{};
-        DWORD len = MAX_PATH;
-        if (QueryFullProcessImageNameW(proc, 0, buf, &len)) path = buf;
-        CloseHandle(proc);
-    }
+    WCHAR buf[MAX_PATH]{};
+    DWORD len = MAX_PATH;
+    if (QueryFullProcessImageNameW(proc, 0, buf, &len)) path = buf;
+    CloseHandle(proc);
 
-    {
+    if (createTime != 0) {
         std::lock_guard<std::mutex> lk(g_pidCacheMtx);
-        g_pidPathCache[pid] = path;
+        if (g_pidPathCache.size() >= kMaxPidCacheEntries) {
+            PruneDeadPidCacheEntriesLocked();
+        }
+        g_pidPathCache[pid] = PidCacheEntry{createTime, path};
     }
     return path;
 }
@@ -699,8 +779,8 @@ static void LoadBandRules() {
     std::lock_guard<std::mutex> lk(g_bandRulesMtx);
     g_bandRules = std::move(newRules);
     g_hasWindowClassRules = hasWindowClassRules;
-    g_hasDisplayOffRule   = hasDisplayOffRule;
-    g_hasScreensaverRule  = hasScreensaverRule;
+    g_hasDisplayOffRule.store(hasDisplayOffRule, std::memory_order_relaxed);
+    g_hasScreensaverRule.store(hasScreensaverRule, std::memory_order_relaxed);
 }
 
 // ============================================================================
@@ -710,8 +790,8 @@ static void LoadBandRules() {
 static void LoadSettings() {
     LoadBandRules();
 
-    g_scanOnStartup    = Wh_GetIntSetting(L"scanExistingWindows") != 0;
-    g_logWindowClasses = Wh_GetIntSetting(L"logWindowClasses") != 0;
+    g_scanOnStartup.store(Wh_GetIntSetting(L"scanExistingWindows") != 0, std::memory_order_relaxed);
+    g_logWindowClasses.store(Wh_GetIntSetting(L"logWindowClasses") != 0, std::memory_order_relaxed);
 
     // Invalidate PID path cache — per-rule process lists may have changed.
     {
@@ -821,7 +901,7 @@ static void CALLBACK WinEventProc(
         return;
     }
 
-    if (g_logWindowClasses) {
+    if (g_logWindowClasses.load(std::memory_order_relaxed)) {
         WCHAR cls[256]{};
         DWORD pid = 0;
         GetWindowThreadProcessId(hwnd, &pid);
@@ -903,8 +983,7 @@ static BOOL CALLBACK BandScanEnumProc(HWND hwnd, LPARAM /*lp*/) {
         isRestore = true;
     }
 
-    std::lock_guard<std::mutex> lk(g_pendingMtx);
-    g_pendingQueue.push_back({hwnd, band, isRestore});
+    EnqueuePendingBandChange(hwnd, band, isRestore);
     return TRUE;
 }
 
@@ -932,7 +1011,7 @@ static void ReevaluateRules() {
     }
     g_anyTriggerActive = anyActive;
 
-    if (g_scanOnStartup) {
+    if (g_scanOnStartup.load(std::memory_order_relaxed)) {
         EnumWindows(BandScanEnumProc, 0);
     }
 }
@@ -957,22 +1036,22 @@ static LRESULT CALLBACK DispatchWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         }
 
         // (Re-)register the display-off watcher if a rule now needs it.
-        if (g_hasDisplayOffRule && !g_powerNotifyHandle) {
+        if (g_hasDisplayOffRule.load(std::memory_order_relaxed) && !g_powerNotifyHandle) {
             g_powerNotifyHandle = RegisterPowerSettingNotification(
                 hwnd, &kGuidConsoleDisplayState, DEVICE_NOTIFY_WINDOW_HANDLE);
             if (!g_powerNotifyHandle)
                 Wh_Log(L"[LockBand] RegisterPowerSettingNotification failed: %u", GetLastError());
-        } else if (!g_hasDisplayOffRule && g_powerNotifyHandle) {
+        } else if (!g_hasDisplayOffRule.load(std::memory_order_relaxed) && g_powerNotifyHandle) {
             UnregisterPowerSettingNotification(g_powerNotifyHandle);
             g_powerNotifyHandle = nullptr;
             g_displayOff.store(false, std::memory_order_relaxed);
         }
 
         // (Re-)start the screensaver poll if a rule now needs it.
-        if (g_hasScreensaverRule && !g_screensaverTimerActive) {
+        if (g_hasScreensaverRule.load(std::memory_order_relaxed) && !g_screensaverTimerActive) {
             SetTimer(hwnd, kScreensaverPollTimerId, 1500, nullptr);
             g_screensaverTimerActive = true;
-        } else if (!g_hasScreensaverRule && g_screensaverTimerActive) {
+        } else if (!g_hasScreensaverRule.load(std::memory_order_relaxed) && g_screensaverTimerActive) {
             KillTimer(hwnd, kScreensaverPollTimerId);
             g_screensaverTimerActive = false;
             g_screensaverActive.store(false, std::memory_order_relaxed);
@@ -1037,8 +1116,7 @@ static LRESULT CALLBACK DispatchWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 
         DWORD band;
         if (ComputeDesiredBandForWindow(path.c_str(), band)) {
-            std::lock_guard<std::mutex> lk(g_pendingMtx);
-            g_pendingQueue.push_back({target, band, /*isRestore=*/false});
+            EnqueuePendingBandChange(target, band, /*isRestore=*/false);
             Wh_Log(L"[LockBand] Grace period elapsed, queued HWND %p for band %u (%s)",
                    target, band, ZbidName(band));
         }
@@ -1160,9 +1238,70 @@ thread_exit:
 // perceptible and only happens once per mod load.
 // ============================================================================
 
+static bool AreUserModifiersHeld() {
+    return (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0 ||
+           (GetAsyncKeyState(VK_MENU)    & 0x8000) != 0 ||
+           (GetAsyncKeyState(VK_SHIFT)   & 0x8000) != 0 ||
+           (GetAsyncKeyState(VK_LWIN)    & 0x8000) != 0 ||
+           (GetAsyncKeyState(VK_RWIN)    & 0x8000) != 0;
+}
+
+static bool IsForegroundFullscreenOrDialog() {
+    HWND fg = GetForegroundWindow();
+    if (!fg || !IsWindow(fg)) return false;
+
+    WCHAR cls[64]{};
+    if (GetClassNameW(fg, cls, ARRAYSIZE(cls)) > 0) {
+        if (wcscmp(cls, L"#32770") == 0) {
+            return true;
+        }
+        if (wcscmp(cls, L"Progman") == 0 ||
+            wcscmp(cls, L"WorkerW") == 0 ||
+            wcscmp(cls, L"Shell_TrayWnd") == 0) {
+            return false;
+        }
+    }
+
+    const LONG_PTR exStyle = GetWindowLongPtrW(fg, GWL_EXSTYLE);
+    if (exStyle & WS_EX_DLGMODALFRAME) {
+        return true;
+    }
+
+    HMONITOR mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    RECT rc{};
+    if (mon && GetMonitorInfoW(mon, &mi) && GetWindowRect(fg, &rc)) {
+        if (rc.left <= mi.rcMonitor.left &&
+            rc.top <= mi.rcMonitor.top &&
+            rc.right >= mi.rcMonitor.right &&
+            rc.bottom >= mi.rcMonitor.bottom) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static DWORD WINAPI IAMTriggerThreadProc(LPVOID) {
     if (WaitForSingleObject(g_stopEvent, 1500) == WAIT_OBJECT_0) return 0;
-    if (g_iamKeyCaptured.load(std::memory_order_relaxed))        return 0;
+    if (g_iamKeyCaptured.load(std::memory_order_acquire))        return 0;
+
+    // Defer synthetic Start-key injection while user modifiers are held or the
+    // foreground window is a fullscreen app/dialog so we don't disrupt input.
+    constexpr int kMaxSafeWaitAttempts = 10;
+    for (int attempt = 0; attempt < kMaxSafeWaitAttempts; ++attempt) {
+        if (g_iamKeyCaptured.load(std::memory_order_acquire)) return 0;
+        if (!AreUserModifiersHeld() && !IsForegroundFullscreenOrDialog()) {
+            break;
+        }
+        if (attempt + 1 == kMaxSafeWaitAttempts) {
+            Wh_Log(L"[LockBand] Skipping synthetic IAM trigger (modifiers held or fullscreen/dialog active); waiting for natural capture");
+            return 0;
+        }
+        if (WaitForSingleObject(g_stopEvent, 1000) == WAIT_OBJECT_0) return 0;
+    }
+
+    if (g_iamKeyCaptured.load(std::memory_order_acquire)) return 0;
 
     Wh_Log(L"[LockBand] Triggering IAM key capture via Start menu open");
 
@@ -1176,16 +1315,18 @@ static DWORD WINAPI IAMTriggerThreadProc(LPVOID) {
 
     for (int i = 0; i < 12; ++i) {
         if (WaitForSingleObject(g_stopEvent, 50) == WAIT_OBJECT_0) break;
-        if (g_iamKeyCaptured.load(std::memory_order_relaxed))      break;
+        if (g_iamKeyCaptured.load(std::memory_order_acquire))      break;
     }
 
-    INPUT close[2]{};
-    close[0].type       = INPUT_KEYBOARD;
-    close[0].ki.wVk     = VK_ESCAPE;
-    close[1].type       = INPUT_KEYBOARD;
-    close[1].ki.wVk     = VK_ESCAPE;
-    close[1].ki.dwFlags = KEYEVENTF_KEYUP;
-    SendInput(ARRAYSIZE(close), close, sizeof(INPUT));
+    if (!AreUserModifiersHeld()) {
+        INPUT close[2]{};
+        close[0].type       = INPUT_KEYBOARD;
+        close[0].ki.wVk     = VK_ESCAPE;
+        close[1].type       = INPUT_KEYBOARD;
+        close[1].ki.wVk     = VK_ESCAPE;
+        close[1].ki.dwFlags = KEYEVENTF_KEYUP;
+        SendInput(ARRAYSIZE(close), close, sizeof(INPUT));
+    }
 
     return 0;
 }
@@ -1208,7 +1349,11 @@ static DWORD WINAPI IAMTriggerThreadProc(LPVOID) {
 // ============================================================================
 
 static BOOL WINAPI NtUserEnableIAMAccess_Hook(ULONG64 key, BOOL enable) {
+    ActiveIamHookGuard activeGuard;
     BOOL result = g_NtUserEnableIAMAccess_Orig(key, enable);
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return result;
+    }
 
     if (key != 0 && enable && result) {
         if (!g_iamKeyCaptured.load(std::memory_order_relaxed)) {
@@ -1330,6 +1475,8 @@ static bool IsShellExplorerProcess() {
 }
 
 BOOL Wh_ModInit() {
+    g_unloading.store(false, std::memory_order_release);
+    g_activeIamHookCalls.store(0, std::memory_order_release);
     LoadSettings();
 
     if (!IsShellExplorerProcess()) {
@@ -1434,7 +1581,47 @@ void Wh_ModSettingsChanged() {
 }
 
 void Wh_ModBeforeUninit() {
+    g_unloading.store(true, std::memory_order_release);
     if (g_stopEvent) SetEvent(g_stopEvent);
+
+    // Restore all tracked HWNDs back to their original Z-band while
+    // SetWindowBand and NtUserEnableIAMAccess are still valid.
+    std::unordered_map<HWND, DWORD> toRestore;
+    {
+        std::lock_guard<std::mutex> lk(g_origBandMtx);
+        toRestore.swap(g_origBand);
+    }
+    if (!toRestore.empty() && g_SetWindowBand &&
+        g_iamKeyCaptured.load(std::memory_order_acquire) &&
+        g_NtUserEnableIAMAccess_Orig) {
+        const ULONG64 key = g_iamKey.load(std::memory_order_acquire);
+        if (key != 0 && g_NtUserEnableIAMAccess_Orig(key, TRUE)) {
+            for (const auto& [hwnd, origBand] : toRestore) {
+                if (IsWindow(hwnd)) {
+                    g_SetWindowBand(hwnd, nullptr, origBand);
+                }
+            }
+            g_NtUserEnableIAMAccess_Orig(key, FALSE);
+        }
+    }
+
+    const ULONGLONG drainDeadline = GetTickCount64() + 2000;
+    while (g_activeIamHookCalls.load(std::memory_order_acquire) > 0 &&
+           GetTickCount64() < drainDeadline) {
+        Sleep(1);
+    }
+
+    const LONG remaining = g_activeIamHookCalls.load(std::memory_order_acquire);
+    if (remaining > 0) {
+        HMODULE pinnedModule = nullptr;
+        static int s_lockBandHookPinAnchor = 0;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&s_lockBandHookPinAnchor),
+            &pinnedModule);
+        Wh_Log(L"[LockBand] Timed out waiting for %ld IAM hook call(s); pinning module", remaining);
+    }
 }
 
 void Wh_ModUninit() {
@@ -1462,7 +1649,7 @@ void Wh_ModUninit() {
         g_wineventThread = nullptr;
     }
 
-    if (threadTimedOut) {
+    if (threadTimedOut || g_activeIamHookCalls.load(std::memory_order_acquire) > 0) {
         HMODULE pinnedModule = nullptr;
         static int s_lockBandPinAnchor = 0;
         GetModuleHandleExW(
@@ -1501,7 +1688,7 @@ void Wh_ModUninit() {
         g_ruleTriggerActive.clear();
         g_bandRules.clear();
         g_hasWindowClassRules = false;
-        g_hasDisplayOffRule   = false;
-        g_hasScreensaverRule  = false;
+        g_hasDisplayOffRule.store(false, std::memory_order_relaxed);
+        g_hasScreensaverRule.store(false, std::memory_order_relaxed);
     }
 }

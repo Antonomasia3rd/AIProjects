@@ -31,6 +31,7 @@ import { runStartupReconciliation } from "./reconcile.js";
 import {
   advanceAuditCursor,
   claimAuditEntry,
+  enqueueGuildAuditTask,
   isTimeoutAuditEntry,
   logGenericAuditEntry,
   shouldLogGenericLiveAudit,
@@ -357,12 +358,19 @@ async function sendLog(
   const channel = await client.channels.fetch(channelId).catch(() => null);
   if (!channel?.isTextBased() || channel.isDMBased()) return false;
 
-  await channel.send({
-    embeds: [embed],
-    allowedMentions: { parse: [] }
-  });
-
-  return true;
+  try {
+    await channel.send({
+      embeds: [embed],
+      allowedMentions: { parse: [] }
+    });
+    return true;
+  } catch (error) {
+    log.warn(
+      { err: error, guildId, category, channelId },
+      "Failed to deliver Discord log embed; continuing DB persistence"
+    );
+    return false;
+  }
 }
 
 function addCachedMessageFields(
@@ -1413,7 +1421,8 @@ Audit entry: \`${audit.entryId}\``
   // moderator-applied timeout changes. This works even when the target member
   // was not previously present in discord.js' cache (for example, an account
   // that has never sent a message).
-  client.on(Events.GuildAuditLogEntryCreate, async (entry, guild) => {
+  client.on(Events.GuildAuditLogEntryCreate, (entry, guild) => {
+    void enqueueGuildAuditTask(guild.id, async () => {
     let claimed = false;
     try {
       const settings = await getGuildSettings(guild.id);
@@ -1586,6 +1595,7 @@ Audit entry: \`${audit.entryId}\``
       }
       log.error({ err: error }, "Audit-log timeout logger failed");
     }
+    });
   });
 
   client.on(Events.GuildBanAdd, async (ban) => {

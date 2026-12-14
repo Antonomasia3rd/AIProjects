@@ -118,7 +118,7 @@ bool FindPngEncoder()
 
     if (GetImageEncoders(n, sz, p) == Ok)
         for (UINT i=0;i<n;i++)
-            if (wcscmp(p[i].MimeType, L"image/png")==0)
+            if (p[i].MimeType && wcscmp(p[i].MimeType, L"image/png")==0)
                 g_png = p[i].Clsid;
 
     return g_png.Data1 != 0;
@@ -724,7 +724,7 @@ static bool RenderDiscordAccountSimulation(Graphics& graphics,const aip::content
     REAL y=left;
     if(!DrawTopSourceField(graphics,frame.text.primary,font,left,y,static_cast<REAL>(layout.textWidth*scale),bottom,height>200?2:1,255,static_cast<REAL>(2*scale),nullptr,false,aip::content::StatusTilePrimaryStyle(width,height))||
        !DrawTopSourceField(graphics,frame.text.secondary,font,left,y,static_cast<REAL>(layout.textWidth*scale),bottom,frame.discordProfileSource?1:aip::content::DiscordReaderBodyLines(width,height),153,static_cast<REAL>(2*scale)))return false;
-    if(avatar){const auto side=static_cast<REAL>(layout.avatarSide*scale);const auto ratio=(std::min)(side/avatar->GetWidth(),side/avatar->GetHeight());
+    if(avatar&&avatar->GetWidth()>0&&avatar->GetHeight()>0){const auto side=static_cast<REAL>(layout.avatarSide*scale);const auto ratio=(std::min)(side/avatar->GetWidth(),side/avatar->GetHeight());
         const auto w=avatar->GetWidth()*ratio,h=avatar->GetHeight()*ratio;
         if(graphics.DrawImage(avatar.get(),RectF(static_cast<REAL>(layout.avatarX*scale)+(side-w)/2,left+(side-h)/2,w,h))!=Ok)return false;
         y=(std::max)(y,left+side+static_cast<REAL>(2*scale));}
@@ -789,7 +789,7 @@ static bool RenderGameRowsSimulation(Graphics& graphics,const aip::content::Snap
     for(const auto& row:rows){REAL textY=y;const auto x=static_cast<REAL>(row.geometry.textX*scale),textWidth=static_cast<REAL>(row.geometry.textWidth*scale);
         if(!DrawTopSourceField(graphics,row.row->primary,font,x,textY,textWidth,y+row.height,2,255,labelGap,&row.primary)||
             !DrawTopSourceField(graphics,row.row->secondary,font,x,textY,textWidth,y+row.height,2,153,0,&row.secondary))return false;
-        if(row.icon){const REAL side=static_cast<REAL>(row.geometry.iconSide*scale),ratio=(std::min)(side/row.icon->GetWidth(),side/row.icon->GetHeight());
+        if(row.icon&&row.icon->GetWidth()>0&&row.icon->GetHeight()>0){const REAL side=static_cast<REAL>(row.geometry.iconSide*scale),ratio=(std::min)(side/row.icon->GetWidth(),side/row.icon->GetHeight());
             const REAL iconWidth=row.icon->GetWidth()*ratio,iconHeight=row.icon->GetHeight()*ratio;
             if(graphics.DrawImage(row.icon.get(),RectF(static_cast<REAL>(row.geometry.iconX*scale)+(side-iconWidth)*.5f,y+(row.height-iconHeight)*.5f,iconWidth,iconHeight))!=Ok)return false;}
         y+=row.height+spacing;

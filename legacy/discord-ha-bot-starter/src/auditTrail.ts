@@ -191,10 +191,34 @@ async function sendAuditEmbed(
   const channel = await client.channels.fetch(channelId).catch(() => null);
   if (!channel?.isSendable()) return;
 
-  await channel.send({
-    embeds: [embed],
-    allowedMentions: { parse: [] }
+  try {
+    await channel.send({
+      embeds: [embed],
+      allowedMentions: { parse: [] }
+    });
+  } catch (error) {
+    log.warn(
+      { err: error, guildId: guild.id, category, channelId },
+      "Failed to deliver Discord audit embed; continuing DB persistence"
+    );
+  }
+}
+
+const auditEntryQueues = new Map<string, Promise<void>>();
+
+export function enqueueGuildAuditTask(
+  guildId: string,
+  task: () => Promise<void>
+): Promise<void> {
+  const previous = auditEntryQueues.get(guildId) ?? Promise.resolve();
+  const next = previous.catch(() => undefined).then(task);
+  const tracked = next.finally(() => {
+    if (auditEntryQueues.get(guildId) === tracked) {
+      auditEntryQueues.delete(guildId);
+    }
   });
+  auditEntryQueues.set(guildId, tracked);
+  return tracked;
 }
 
 export function auditActionName(action: number): string {

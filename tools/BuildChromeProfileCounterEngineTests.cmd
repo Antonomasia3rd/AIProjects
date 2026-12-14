@@ -10,10 +10,11 @@ if not exist "%CSC%" (
     exit /b 1
 )
 if not exist "%OUT_DIR%" mkdir "%OUT_DIR%"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 "%CSC%" /nologo /warn:4 /warnaserror+ /optimize+ /target:exe /main:ChromeProfileCounterEngineTests /r:System.Core.dll /r:System.Web.Extensions.dll /out:"%OUT%" ^
+    "%ROOT%\dependencies\managed_named_objects.cs" ^
     "%ROOT%\dependencies\ChromeProfileCounter\chrome_profile_counter_engine.cs" ^
     "%ROOT%\tools\ChromeProfileCounterEngineTests.cs"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 echo Built "%OUT%". No tests were executed.
 exit /b 0

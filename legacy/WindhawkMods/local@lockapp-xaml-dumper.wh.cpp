@@ -1979,8 +1979,10 @@ public:
 
         m_site.copy_from(site);
         if (m_site) {
-            // InitializeXamlDiagnosticsEx loads our module once more.
-            FreeLibrary(GetCurrentModuleHandle());
+            if (!m_releasedSelfModule.exchange(true, std::memory_order_acq_rel)) {
+                // InitializeXamlDiagnosticsEx loads our module once more.
+                FreeLibrary(GetCurrentModuleHandle());
+            }
             auto newWatcher = winrt::make_self<VisualTreeWatcher>(m_site);
             std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
             g_visualTreeWatcher = std::move(newWatcher);
@@ -1996,6 +1998,7 @@ public:
 
 private:
     winrt::com_ptr<IUnknown> m_site;
+    std::atomic<bool> m_releasedSelfModule{false};
 };
 
 template <class T>
@@ -2062,7 +2065,33 @@ HRESULT InjectWindhawkTAP() noexcept {
     return hr;
 }
 
+std::atomic<bool> g_unloading{false};
+std::atomic<int> g_inFlightHookCalls{0};
+
+struct ScopedInFlightCall {
+    std::atomic<int>& counter;
+    explicit ScopedInFlightCall(std::atomic<int>& c) noexcept : counter(c) {
+        counter.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~ScopedInFlightCall() {
+        counter.fetch_sub(1, std::memory_order_acq_rel);
+    }
+    ScopedInFlightCall(const ScopedInFlightCall&) = delete;
+    ScopedInFlightCall& operator=(const ScopedInFlightCall&) = delete;
+};
+
+void DrainInFlightCounter(std::atomic<int>& counter, DWORD timeoutMs = 3000) {
+    const ULONGLONG deadline = GetTickCount64() + timeoutMs;
+    while (counter.load(std::memory_order_acquire) > 0 &&
+           GetTickCount64() < deadline) {
+        Sleep(10);
+    }
+}
+
 void InitializeTap() {
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
     if (g_initialized.exchange(true)) {
         return;
     }
@@ -2100,6 +2129,10 @@ bool RunFromWindowThread(HWND hWnd, std::function<void()> fn) {
     static std::unordered_map<ULONG_PTR, std::shared_ptr<CallState>> pendingCalls;
     static std::atomic<ULONG_PTR> nextCallId{1};
 
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return false;
+    }
+
     DWORD threadId = GetWindowThreadProcessId(hWnd, nullptr);
     if (!threadId) {
         return false;
@@ -2119,7 +2152,9 @@ bool RunFromWindowThread(HWND hWnd, std::function<void()> fn) {
     HHOOK hook = SetWindowsHookExW(
         WH_CALLWNDPROC,
         [](int code, WPARAM wParam, LPARAM lParam) -> LRESULT {
-            if (code == HC_ACTION) {
+            ScopedInFlightCall inFlightGuard(g_inFlightHookCalls);
+            if (!g_unloading.load(std::memory_order_acquire) &&
+                code == HC_ACTION) {
                 auto cwp = reinterpret_cast<const CWPSTRUCT*>(lParam);
                 if (cwp->message == message) {
                     std::shared_ptr<CallState> claimed;
@@ -2163,6 +2198,9 @@ bool RunFromWindowThread(HWND hWnd, RunFromWindowThreadProc_t proc,
 }
 
 void OnWindowCreated(HWND hWnd, LPCWSTR className) {
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
     if (!className ||
         (reinterpret_cast<ULONG_PTR>(className) & ~static_cast<ULONG_PTR>(0xFFFF)) == 0) {
         return;
@@ -2184,10 +2222,11 @@ HWND WINAPI CreateWindowInBand_Hook(DWORD exStyle, LPCWSTR className,
                                     int y, int width, int height, HWND parent,
                                     HMENU menu, HINSTANCE instance, PVOID param,
                                     DWORD band) {
+    ScopedInFlightCall inFlightGuard(g_inFlightHookCalls);
     HWND hWnd = CreateWindowInBand_Original(
         exStyle, className, windowName, style, x, y, width, height, parent, menu,
         instance, param, band);
-    if (hWnd) {
+    if (hWnd && !g_unloading.load(std::memory_order_acquire)) {
         OnWindowCreated(hWnd, className);
     }
     return hWnd;
@@ -2203,10 +2242,11 @@ HWND WINAPI CreateWindowInBandEx_Hook(DWORD exStyle, LPCWSTR className,
                                       int y, int width, int height, HWND parent,
                                       HMENU menu, HINSTANCE instance,
                                       PVOID param, DWORD band, DWORD typeFlags) {
+    ScopedInFlightCall inFlightGuard(g_inFlightHookCalls);
     HWND hWnd = CreateWindowInBandEx_Original(
         exStyle, className, windowName, style, x, y, width, height, parent, menu,
         instance, param, band, typeFlags);
-    if (hWnd) {
+    if (hWnd && !g_unloading.load(std::memory_order_acquire)) {
         OnWindowCreated(hWnd, className);
     }
     return hWnd;
@@ -2291,7 +2331,21 @@ void Wh_ModAfterInit() {
     }
 }
 
+void Wh_ModBeforeUninit() {
+    g_unloading.store(true, std::memory_order_release);
+}
+
 void Wh_ModUninit() {
+    g_unloading.store(true, std::memory_order_release);
+    DrainInFlightCounter(g_inFlightHookCalls);
+    if (g_inFlightHookCalls.load(std::memory_order_acquire) > 0) {
+        HMODULE pinnedModule = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&Wh_ModUninit), &pinnedModule);
+        Wh_Log(L"Hook call still in flight during uninit; pinning module");
+    }
 
     UninitializeTap();
     g_writer.Close();

@@ -303,9 +303,15 @@ static class ManagedIniDocumentTests
             string error;
             Check(transaction.TryRestoreOriginal(out error) && !File.Exists(absent.FilePath), "document transaction restores original absence after multi-section creation");
         }
-        var invalid = Spec(root, "invalid-utf8.ini");
-        File.WriteAllBytes(invalid.FilePath, new byte[] { 0xC3, 0x28 });
-        Throws<DecoderFallbackException>(delegate { ManagedIniFile.LoadDocument(invalid); }, "document reader rejects malformed UTF-8 losslessly");
+        var ansi = Spec(root, "ansi-fallback.ini");
+        byte[] ansiPrefix = Encoding.ASCII.GetBytes("[First]\r\nValue=");
+        byte[] ansiBytes = ansiPrefix.Concat(new byte[] { 0xC3, 0x28 }).ToArray();
+        File.WriteAllBytes(ansi.FilePath, ansiBytes);
+        Check(Value(ManagedIniFile.LoadDocument(ansi), "First", "Value") == Encoding.Default.GetString(new byte[] { 0xC3, 0x28 }),
+            "document reader falls back to Encoding.Default for BOM-less non-UTF-8 bytes");
+        var invalid = Spec(root, "invalid-utf8-bom.ini");
+        File.WriteAllBytes(invalid.FilePath, new byte[] { 0xEF, 0xBB, 0xBF, 0xC3, 0x28 });
+        Throws<DecoderFallbackException>(delegate { ManagedIniFile.LoadDocument(invalid); }, "document reader rejects malformed UTF-8 BOM bytes losslessly");
     }
 
     static void TestBoundsAndWriteRetry(string root)

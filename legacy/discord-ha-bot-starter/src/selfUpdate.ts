@@ -62,6 +62,7 @@ type PreparedUpdate = {
   sha256: string;
   packageId: string;
   apply: () => void;
+  cleanup: () => Promise<void>;
 };
 
 function hashFile(file: string): Promise<string> {
@@ -789,11 +790,16 @@ export async function prepareSelfUpdate(
     }, delay).unref();
   };
 
+  const cleanup = async () => {
+    await fsp.rm(baseDir, { recursive: true, force: true }).catch(() => undefined);
+  };
+
   return {
     version,
     filename: updatePackage.filename,
     sha256: updatePackage.sha256,
     packageId: updatePackage.id,
-    apply
+    apply,
+    cleanup
   };
 }

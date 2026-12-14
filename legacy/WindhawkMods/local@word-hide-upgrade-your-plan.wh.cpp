@@ -59,6 +59,7 @@ This build is intentionally NOT portable to arbitrary Office builds.
 #include <windows.h>
 #include <uiautomation.h>
 #include <wchar.h>
+#include <atomic>
 
 
 // ============================================================================
@@ -611,6 +612,11 @@ static bool ValidateMso(
         reinterpret_cast<IMAGE_DOS_HEADER*>(
             base);
 
+    if (!IsReadableMemory(dos, sizeof(IMAGE_DOS_HEADER))) {
+        Wh_Log(
+            L"Unreadable mso.dll DOS header");
+        return false;
+    }
 
     if (dos->e_magic !=
             IMAGE_DOS_SIGNATURE ||
@@ -629,6 +635,11 @@ static bool ValidateMso(
             base +
             dos->e_lfanew);
 
+    if (!IsReadableMemory(nt, sizeof(IMAGE_NT_HEADERS))) {
+        Wh_Log(
+            L"Unreadable mso.dll NT headers");
+        return false;
+    }
 
     if (nt->Signature !=
             IMAGE_NT_SIGNATURE ||
@@ -886,15 +897,36 @@ static void LogHandshakeFailure(
 // Provider hook
 // ============================================================================
 
+static SRWLOCK g_unloadLock = SRWLOCK_INIT;
+static std::atomic<bool> g_unloading{false};
+static std::atomic<LONG> g_activeProviderGetNameCalls{0};
+static std::atomic<bool> g_anyWorkerTimedOut{false};
+
+struct ActiveProviderGetNameGuard {
+    ActiveProviderGetNameGuard() {
+        g_activeProviderGetNameCalls.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~ActiveProviderGetNameGuard() {
+        g_activeProviderGetNameCalls.fetch_sub(1, std::memory_order_acq_rel);
+    }
+    ActiveProviderGetNameGuard(const ActiveProviderGetNameGuard&) = delete;
+    ActiveProviderGetNameGuard& operator=(const ActiveProviderGetNameGuard&) = delete;
+};
+
 static long __fastcall
 ProviderGetName_Hook(
     void* provider,
     VARIANT* value) {
+    ActiveProviderGetNameGuard activeGuard;
 
     long result =
         g_origProviderGetName(
             provider,
             value);
+
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return result;
+    }
 
 
     // The returned/localized Name is intentionally ignored.
@@ -2542,22 +2574,28 @@ LoaderThreadProc(
             continue;
 
 
-        if (!Install(
-                mso)) {
-
-
+        AcquireSRWLockExclusive(&g_unloadLock);
+        if (g_unloading.load(std::memory_order_acquire)) {
+            ReleaseSRWLockExclusive(&g_unloadLock);
+            return 0;
+        }
+        const bool installed = Install(mso);
+        if (!installed) {
+            ReleaseSRWLockExclusive(&g_unloadLock);
             return 0;
         }
 
-
-        g_scanThread =
-            CreateThread(
-                nullptr,
-                0,
-                ScanThreadProc,
-                nullptr,
-                0,
-                nullptr);
+        if (!g_unloading.load(std::memory_order_acquire)) {
+            g_scanThread =
+                CreateThread(
+                    nullptr,
+                    0,
+                    ScanThreadProc,
+                    nullptr,
+                    0,
+                    nullptr);
+        }
+        ReleaseSRWLockExclusive(&g_unloadLock);
 
 
         if (!g_scanThread) {
@@ -2588,6 +2626,9 @@ LoaderThreadProc(
 // ============================================================================
 
 BOOL Wh_ModInit() {
+    g_unloading.store(false, std::memory_order_release);
+    g_activeProviderGetNameCalls.store(0, std::memory_order_release);
+    g_anyWorkerTimedOut.store(false, std::memory_order_release);
 
     Wh_Log(
         L"Word Upgrade remover "
@@ -2692,9 +2733,54 @@ void Wh_ModAfterInit() {
 }
 
 
+static void StopWorkerThreadBounded(HANDLE& thread, const wchar_t* name) {
+    if (!thread) {
+        return;
+    }
+    DWORD wr = WaitForSingleObject(thread, 5000);
+    if (wr != WAIT_OBJECT_0) {
+        g_anyWorkerTimedOut.store(true, std::memory_order_release);
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&StopWorkerThreadBounded), &pinned);
+        Wh_Log(L"%s thread did not exit in time (wait=%lu); pinning module",
+               name, wr);
+    }
+    CloseHandle(thread);
+    thread = nullptr;
+}
+
 void Wh_ModBeforeUninit() {
+    AcquireSRWLockExclusive(&g_unloadLock);
+    g_unloading.store(true, std::memory_order_release);
     if (g_stopEvent) {
         SetEvent(g_stopEvent);
+    }
+    ReleaseSRWLockExclusive(&g_unloadLock);
+
+    // Join the loader thread before unhooking so it cannot call
+    // Wh_SetFunctionHook / Wh_ApplyHookOperations concurrently with unload.
+    StopWorkerThreadBounded(g_loaderThread, L"Loader");
+
+    const ULONGLONG drainDeadline = GetTickCount64() + 2000;
+    while (g_activeProviderGetNameCalls.load(std::memory_order_acquire) > 0 &&
+           GetTickCount64() < drainDeadline) {
+        Sleep(1);
+    }
+
+    const LONG remaining =
+        g_activeProviderGetNameCalls.load(std::memory_order_acquire);
+    if (remaining > 0) {
+        g_anyWorkerTimedOut.store(true, std::memory_order_release);
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&Wh_ModBeforeUninit), &pinned);
+        Wh_Log(L"Timed out waiting for %ld ProviderGetName hook call(s); pinning module",
+               remaining);
     }
 }
 
@@ -2704,33 +2790,17 @@ void Wh_ModUninit() {
     Wh_Log(
         L"Uninit");
 
+    AcquireSRWLockExclusive(&g_unloadLock);
+    g_unloading.store(true, std::memory_order_release);
     if (g_stopEvent) {
         SetEvent(g_stopEvent);
     }
+    ReleaseSRWLockExclusive(&g_unloadLock);
 
-    bool anyTimedOut = false;
-    auto stopWorkerThread = [&anyTimedOut](HANDLE& thread, const wchar_t* name) {
-        if (!thread) {
-            return;
-        }
-        DWORD wr = WaitForSingleObject(thread, 5000);
-        if (wr != WAIT_OBJECT_0) {
-            anyTimedOut = true;
-            HMODULE pinned = nullptr;
-            GetModuleHandleExW(
-                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                    GET_MODULE_HANDLE_EX_FLAG_PIN,
-                reinterpret_cast<LPCWSTR>(&Wh_ModUninit), &pinned);
-            Wh_Log(L"%s thread did not exit in time (wait=%lu); pinning module",
-                   name, wr);
-        }
-        CloseHandle(thread);
-        thread = nullptr;
-    };
+    StopWorkerThreadBounded(g_loaderThread, L"Loader");
+    StopWorkerThreadBounded(g_scanThread, L"Scan");
 
-    stopWorkerThread(g_loaderThread, L"Loader");
-    stopWorkerThread(g_scanThread, L"Scan");
-
+    const bool anyTimedOut = g_anyWorkerTimedOut.load(std::memory_order_acquire);
     if (!anyTimedOut && g_afterInitEvent) {
         CloseHandle(g_afterInitEvent);
         g_afterInitEvent = nullptr;

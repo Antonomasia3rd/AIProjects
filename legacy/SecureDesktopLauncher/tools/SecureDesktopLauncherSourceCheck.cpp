@@ -104,7 +104,7 @@ int main()
             {"service launch path checks shutdown before creating a process", &service, R"rx(CriticalSectionLock lock\(launchLock\).*gStopping\.load\(\).*CreateProcessAsUserW)rx"},
             {"service consumes the shared desktop baseline", &service, R"rx(#include "\.\./desktop_app_baseline\.h")rx"},
             {"password launcher consumes the shared desktop baseline", &password, R"rx(#include "\.\./desktop_app_baseline\.h")rx"},
-            {"service config is loaded from one shared parsed snapshot", &service, R"rx(aip::LoadIniDocument\(config\.configPath,\s*document\))rx"},
+            {"service config is loaded from one shared parsed snapshot", &service, R"rx(ReadPinnedIniDocument\(HANDLE file,[\s\S]*?aip::DecodeTextBytes\(bytes, text\)[\s\S]*?aip::ParseIniDocument\(text\)[\s\S]*?ReadPinnedIniDocument\(pinnedConfigHandle,\s*document\))rx"},
             {"service program sections are enumerated from the parsed snapshot", &service, R"rx(for \(const aip::IniSectionData& sectionData : document\))rx"},
             {"service program sections follow case-insensitive INI semantics", &service, R"rx(aip::StartsWithI\(section,\s*prefix\.c_str\(\)\))rx"},
             {"service boolean settings use the shared strict parser", &service, R"rx(aip::ParseBoolValue\(ReadIniString)rx"},

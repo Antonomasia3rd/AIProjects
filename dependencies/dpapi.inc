@@ -63,6 +63,10 @@ inline std::wstring DecodeUtf8(const BYTE* bytes, size_t byteCount, const char* 
     std::wstring result;
     if (!TryUtf8ToWide(utf8.value, result))
     {
+        if (!result.empty())
+        {
+            SecureZeroMemory(result.data(), result.size() * sizeof(wchar_t));
+        }
         throw std::runtime_error(invalidMessage);
     }
     return result;

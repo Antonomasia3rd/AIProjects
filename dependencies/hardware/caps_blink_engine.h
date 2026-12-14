@@ -237,10 +237,21 @@ class Controller {
         for (;;)
         {
             Config session;
+            std::uint64_t sessionRevision = 0;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                if (stop_ || !config_.actionsEnabled) break;
+                if (stop_ || !config_.actionsEnabled)
+                {
+                    state.running = false;
+                    state.actionsEnabled = config_.actionsEnabled;
+                    state.phase = !state.error.empty() || !state.cleanupError.empty() ? Phase::Error :
+                        (config_.actionsEnabled ? Phase::Stopped : Phase::Disabled);
+                    snapshot_ = state;
+                    running_ = false;
+                    return;
+                }
                 session = config_;
+                sessionRevision = revision_;
             }
             state = {};
             state.running = state.actionsEnabled = true;
@@ -269,6 +280,7 @@ class Controller {
                             std::lock_guard<std::mutex> lock(mutex_);
                             session.intervalMs = config_.intervalMs;
                             revision = revision_;
+                            sessionRevision = revision_;
                         }
                         state.intervalMs = session.intervalMs;
                         Indicators current;
@@ -314,16 +326,17 @@ class Controller {
             }
             catch (...) { state.error = L"Keyboard backend threw an exception"; }
             Cleanup(opened, state);
-            if (!state.error.empty() || !state.cleanupError.empty()) break;
-        }
-        state.running = false;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            state.actionsEnabled = config_.actionsEnabled;
-            state.phase = !state.error.empty() || !state.cleanupError.empty() ? Phase::Error :
-                (config_.actionsEnabled ? Phase::Stopped : Phase::Disabled);
-            snapshot_ = state;
-            running_ = false;
+            if (!state.error.empty() || !state.cleanupError.empty())
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (!stop_ && config_.actionsEnabled && revision_ != sessionRevision) continue;
+                state.running = false;
+                state.actionsEnabled = config_.actionsEnabled;
+                state.phase = Phase::Error;
+                snapshot_ = state;
+                running_ = false;
+                return;
+            }
         }
     }
     void Join()

@@ -27,6 +27,10 @@ import {
   startHistoryScan
 } from "../backfill.js";
 
+function truncReply(value: string, max = 2000): string {
+  return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
+}
+
 function formatBytes(value: number | null | undefined): string {
   if (value === null || value === undefined) return "unknown";
   const units = ["B", "KiB", "MiB", "GiB"];
@@ -434,7 +438,7 @@ export const configLoggingCommand: BotCommand = {
         });
       } catch (error) {
         await interaction.reply({
-          content: `❌ Could not start history scan: ${error instanceof Error ? error.message : String(error)}`,
+          content: truncReply(`❌ Could not start history scan: ${error instanceof Error ? error.message : String(error)}`),
           flags: MessageFlags.Ephemeral
         });
       }
@@ -455,7 +459,7 @@ export const configLoggingCommand: BotCommand = {
 
       if (job) {
         await interaction.reply({
-          content: [
+          content: truncReply([
             `**Operation:** ${job.kind}`,
             `**Status:** ${job.status}`,
             `**Scope:** ${job.scope}`,
@@ -469,14 +473,14 @@ export const configLoggingCommand: BotCommand = {
             job.dbBytesAfter !== null ? `**DB size after import:** ${formatBytes(job.dbBytesAfter)}` : null,
             job.dbBytesDelta !== null ? `**DB growth:** ${formatBytes(job.dbBytesDelta)}` : null,
             job.error ? `**Error:** ${job.error}` : null
-          ].filter(Boolean).join("\n"),
+          ].filter(Boolean).join("\n")),
           flags: MessageFlags.Ephemeral
         });
         return;
       }
 
       await interaction.reply({
-        content: [
+        content: truncReply([
           "**Latest completed local scan:**",
           `**Messages:** ${stage!.messages}`,
           `**Channels:** ${stage!.channels}`,
@@ -484,7 +488,7 @@ export const configLoggingCommand: BotCommand = {
           `**Compressed local file:** ${formatBytes(stage!.compressedBytes)}`,
           `**Local file:** \`${stage!.stagePath}\``,
           "Nothing from this staged scan has to be uploaded until you explicitly run `/logging history-import confirm:true`."
-        ].join("\n"),
+        ].join("\n")),
         flags: MessageFlags.Ephemeral
       });
       return;
@@ -508,18 +512,18 @@ export const configLoggingCommand: BotCommand = {
 
         await startHistoryImport(interaction.guild);
         await interaction.reply({
-          content: [
+          content: truncReply([
             "⬆️ **Supabase history import started.**",
             `**Messages staged:** ${stage.messages}`,
             `**Raw payload:** ${formatBytes(stage.rawBytes)}`,
             `**Compressed local copy:** ${formatBytes(stage.compressedBytes)}`,
             "Use `/logging history-status` to watch progress and see the actual PostgreSQL size increase when finished."
-          ].join("\n"),
+          ].join("\n")),
           flags: MessageFlags.Ephemeral
         });
       } catch (error) {
         await interaction.reply({
-          content: `❌ Could not start history import: ${error instanceof Error ? error.message : String(error)}`,
+          content: truncReply(`❌ Could not start history import: ${error instanceof Error ? error.message : String(error)}`),
           flags: MessageFlags.Ephemeral
         });
       }

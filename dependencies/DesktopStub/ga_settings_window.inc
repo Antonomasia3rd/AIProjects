@@ -461,7 +461,7 @@ static LRESULT CALLBACK WindowProc(HWND window,UINT message,WPARAM wParam,LPARAM
         if(message==WM_SIZE){s->pointer.Cancel();CaptionMetrics(s);InvalidateRect(window,nullptr,FALSE);return 0;}
         if(message==PropertiesChangedMessage){s->pointer.Cancel();Theme(s);Reload(s);return 0;}
         if(message==WM_THEMECHANGED||message==WM_SETTINGCHANGE||message==WM_DWMCOMPOSITIONCHANGED){Theme(s);Fonts(s);InvalidateRect(window,nullptr,FALSE);return 0;}
-        if(message==WM_ACTIVATE){Theme(s);InvalidateRect(window,nullptr,FALSE);}
+        if(message==WM_ACTIVATE){InvalidateRect(window,nullptr,FALSE);}
         if(message==WM_DPICHANGED){s->dpi=HIWORD(wParam);Fonts(s);const auto r=reinterpret_cast<const RECT*>(lParam);SetWindowPos(window,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED);Theme(s);return 0;}
         if(message==WM_MOUSEMOVE){POINT point{static_cast<short>(LOWORD(lParam)),static_cast<short>(HIWORD(lParam))};const int hit=HitAt(*s,point);
             if(!s->trackingMouse){TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,window,0};s->trackingMouse=TrackMouseEvent(&track)!=FALSE;}

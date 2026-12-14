@@ -2,6 +2,7 @@
 #define AIP_DEPENDENCIES_CONFIG_INI_INC
 
 #include "named_objects.inc"
+#include <set>
 
 namespace aip
 {
@@ -1517,11 +1518,15 @@ inline bool IniEnsureDefaultsRaw(
     }
 
     bool changed = false;
-    std::vector<IniSectionData> doc = ParseIniDocument(text);
+    const std::vector<IniSectionData> doc = ParseIniDocument(text);
+    std::set<std::pair<std::wstring, std::wstring>> inserted;
     for (size_t i = 0; i < defaultCount; ++i)
     {
         const IniDefaultValue& entry = defaults[i];
-        if (IniHasKeyInDoc(doc, entry.section, entry.key))
+        const std::pair<std::wstring, std::wstring> normalizedKey(
+            ToLower(Trim(entry.section ? entry.section : L"")),
+            ToLower(Trim(entry.key ? entry.key : L"")));
+        if (inserted.count(normalizedKey) != 0 || IniHasKeyInDoc(doc, entry.section, entry.key))
         {
             continue;
         }
@@ -1533,7 +1538,7 @@ inline bool IniEnsureDefaultsRaw(
             }
             return false;
         }
-        doc = ParseIniDocument(text);
+        inserted.insert(normalizedKey);
         changed = true;
     }
 

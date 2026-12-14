@@ -337,9 +337,31 @@ bool g_waitForAllReleased = false;
 // twinui.dll suppression hook state (explorer.exe only).
 using PfnGetGestureTarget = HRESULT(__cdecl*)(void* pThis, int type, int direction, void** target);
 PfnGetGestureTarget g_getGestureTargetOriginal = nullptr;
+bool g_twinuiHookQueued = false;
 bool g_twinuiHookInstalled = false;
 bool g_twinuiHookGaveUp = false;
 int g_twinuiHookAttempts = 0;
+std::atomic<LONG> g_activeGestureTargetCalls{0};
+
+using PfnQueryUserNotificationState = HRESULT(WINAPI*)(int* state);
+using PfnGetDpiForMonitor = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+HMODULE g_shell32Mod = nullptr;
+PfnQueryUserNotificationState g_pQueryUserNotificationState = nullptr;
+bool g_shell32InitTried = false;
+HMODULE g_shcoreMod = nullptr;
+PfnGetDpiForMonitor g_pGetDpiForMonitor = nullptr;
+bool g_shcoreInitTried = false;
+
+struct ActiveGestureTargetGuard {
+    ActiveGestureTargetGuard() {
+        g_activeGestureTargetCalls.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~ActiveGestureTargetGuard() {
+        g_activeGestureTargetCalls.fetch_sub(1, std::memory_order_acq_rel);
+    }
+    ActiveGestureTargetGuard(const ActiveGestureTargetGuard&) = delete;
+    ActiveGestureTargetGuard& operator=(const ActiveGestureTargetGuard&) = delete;
+};
 
 // ---------------------------------------------------------------------------
 // Process & Environment Helpers
@@ -394,22 +416,23 @@ bool IsCtfmonWorkerActive() {
 }
 
 bool IsFullscreenOrBusyActive() {
-    using PfnQueryUserNotificationState = HRESULT(WINAPI*)(int* state);
-    static PfnQueryUserNotificationState pQueryState = []() -> PfnQueryUserNotificationState {
-        HMODULE shell32 = LoadLibraryExW(
+    if (!g_shell32InitTried) {
+        g_shell32InitTried = true;
+        g_shell32Mod = LoadLibraryExW(
             L"shell32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        return shell32
-                   ? reinterpret_cast<PfnQueryUserNotificationState>(
-                         reinterpret_cast<void*>(
-                             GetProcAddress(shell32, "SHQueryUserNotificationState")))
-                   : nullptr;
-    }();
+        if (g_shell32Mod) {
+            g_pQueryUserNotificationState =
+                reinterpret_cast<PfnQueryUserNotificationState>(
+                    reinterpret_cast<void*>(
+                        GetProcAddress(g_shell32Mod, "SHQueryUserNotificationState")));
+        }
+    }
 
-    if (!pQueryState) {
+    if (!g_pQueryUserNotificationState) {
         return false;
     }
     int state = 0;
-    if (FAILED(pQueryState(&state))) {
+    if (FAILED(g_pQueryUserNotificationState(&state))) {
         return false;
     }
     // QUNS_BUSY (2), QUNS_RUNNING_D3D_FULL_SCREEN (3), QUNS_PRESENTATION_MODE (4)
@@ -437,19 +460,20 @@ bool IsSecondaryExplorerCommandLine() {
 }
 
 UINT GetMonitorDpiSafe(HMONITOR mon) {
-    using PfnGetDpiForMonitor = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
-    static PfnGetDpiForMonitor pGetDpi = []() -> PfnGetDpiForMonitor {
-        HMODULE shcore = LoadLibraryExW(
+    if (!g_shcoreInitTried) {
+        g_shcoreInitTried = true;
+        g_shcoreMod = LoadLibraryExW(
             L"shcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        return shcore
-                   ? reinterpret_cast<PfnGetDpiForMonitor>(
-                         reinterpret_cast<void*>(
-                             GetProcAddress(shcore, "GetDpiForMonitor")))
-                   : nullptr;
-    }();
+        if (g_shcoreMod) {
+            g_pGetDpiForMonitor = reinterpret_cast<PfnGetDpiForMonitor>(
+                reinterpret_cast<void*>(
+                    GetProcAddress(g_shcoreMod, "GetDpiForMonitor")));
+        }
+    }
     UINT dx = 96;
     UINT dy = 96;
-    if (!pGetDpi || !mon || FAILED(pGetDpi(mon, 0, &dx, &dy)) || dx < 96) {
+    if (!g_pGetDpiForMonitor || !mon ||
+        FAILED(g_pGetDpiForMonitor(mon, 0, &dx, &dy)) || dx < 96) {
         return 96;
     }
     return dx;
@@ -521,6 +545,10 @@ HRESULT __cdecl GetGestureTarget_Hook(
     int type,
     int direction,
     void** target) {
+    ActiveGestureTargetGuard activeGuard;
+    if (g_shuttingDown.load(std::memory_order_acquire)) {
+        return g_getGestureTargetOriginal(pThis, type, direction, target);
+    }
     if (!g_shuttingDown.load(std::memory_order_acquire) &&
         g_hookSuppressNativeSwipes.load(std::memory_order_acquire) &&
         target != nullptr &&
@@ -554,45 +582,56 @@ HRESULT __cdecl GetGestureTarget_Hook(
 }
 
 void TryInstallTwinuiSuppressionHook() {
-    if (g_twinuiHookInstalled || g_twinuiHookGaveUp || g_shuttingDown.load()) {
+    if (g_twinuiHookInstalled || g_twinuiHookGaveUp || g_shuttingDown.load(std::memory_order_acquire)) {
         return;
     }
 
-    HMODULE twinui = GetModuleHandleW(L"twinui.dll");
-    if (!twinui) {
-        return;
-    }
-
-    void* targetAddr = nullptr;
-    WindhawkUtils::SYMBOL_HOOK hooks[] = {
-        {
-            {LR"(public: virtual long __cdecl TouchpadSettingsManager::GetGestureTarget(enum TOUCHPAD_GESTURE_TYPE,enum TOUCHPAD_GESTURE_DIRECTION,struct ITouchpadGesture * *))"},
-            &targetAddr,
-            nullptr,
-            true,
-        },
-    };
-
-    const bool lookupOk = WindhawkUtils::HookSymbols(twinui, hooks, ARRAYSIZE(hooks));
-    if (lookupOk && !targetAddr) {
-        g_twinuiHookGaveUp = true;
-        Wh_Log(L"TouchpadSettingsManager::GetGestureTarget not found in twinui.dll; native swipe suppression unavailable.");
-        return;
-    }
-    if (!targetAddr) {
-        ++g_twinuiHookAttempts;
-        if (g_twinuiHookAttempts >= 20) {
-            g_twinuiHookGaveUp = true;
-            Wh_Log(L"Failed to resolve twinui.dll symbols after retries; native swipe suppression unavailable.");
+    if (!g_twinuiHookQueued) {
+        HMODULE twinui = GetModuleHandleW(L"twinui.dll");
+        if (!twinui) {
+            return;
         }
-        return;
+
+        void* targetAddr = nullptr;
+        WindhawkUtils::SYMBOL_HOOK hooks[] = {
+            {
+                {LR"(public: virtual long __cdecl TouchpadSettingsManager::GetGestureTarget(enum TOUCHPAD_GESTURE_TYPE,enum TOUCHPAD_GESTURE_DIRECTION,struct ITouchpadGesture * *))"},
+                &targetAddr,
+                nullptr,
+                true,
+            },
+        };
+
+        const bool lookupOk = WindhawkUtils::HookSymbols(twinui, hooks, ARRAYSIZE(hooks));
+        if (lookupOk && !targetAddr) {
+            g_twinuiHookGaveUp = true;
+            Wh_Log(L"TouchpadSettingsManager::GetGestureTarget not found in twinui.dll; native swipe suppression unavailable.");
+            return;
+        }
+        if (!targetAddr) {
+            ++g_twinuiHookAttempts;
+            if (g_twinuiHookAttempts >= 20) {
+                g_twinuiHookGaveUp = true;
+                Wh_Log(L"Failed to resolve twinui.dll symbols after retries; native swipe suppression unavailable.");
+            }
+            return;
+        }
+
+        if (!WindhawkUtils::SetFunctionHook(
+                reinterpret_cast<PfnGetGestureTarget>(targetAddr),
+                GetGestureTarget_Hook,
+                &g_getGestureTargetOriginal)) {
+            ++g_twinuiHookAttempts;
+            if (g_twinuiHookAttempts >= 20) {
+                g_twinuiHookGaveUp = true;
+                Wh_Log(L"Failed to queue twinui.dll suppression hook.");
+            }
+            return;
+        }
+        g_twinuiHookQueued = true;
     }
 
-    if (WindhawkUtils::SetFunctionHook(
-            reinterpret_cast<PfnGetGestureTarget>(targetAddr),
-            GetGestureTarget_Hook,
-            &g_getGestureTargetOriginal) &&
-        Wh_ApplyHookOperations()) {
+    if (Wh_ApplyHookOperations()) {
         g_twinuiHookInstalled = true;
         Wh_Log(L"Hooked twinui.dll!TouchpadSettingsManager::GetGestureTarget (native swipe suppression active).");
     } else {
@@ -1216,10 +1255,16 @@ void OnHidReport(const TouchpadDevice& dev, PCHAR report, ULONG length) {
         if (HidP_GetUsageValue(
                 HidP_Input, kPageDigitizer, dev.contactCountCollection,
                 kUsageContactCount, &count, preparsed, report, length) ==
-                HIDP_STATUS_SUCCESS &&
-            count > 0) {
-            g_frame.clear();
-            g_frameExpected = count;
+                HIDP_STATUS_SUCCESS) {
+            if (count > 0) {
+                g_frame.clear();
+                g_frameExpected = count;
+            } else if (g_frameExpected == 0 &&
+                       (g_gesture.active || g_pending.active || g_waitForAllReleased)) {
+                g_frame.clear();
+                ProcessTouchpadFrame(dev);
+                return;
+            }
         }
 
         if (g_frameExpected == 0) {
@@ -1689,6 +1734,24 @@ void Wh_ModBeforeUninit() {
     Wh_Log(L"Touchpad Touchscreen-Style Gestures stopping worker thread before unhook.");
     g_shuttingDown.store(true, std::memory_order_release);
     StopWorkerThreadBounded(5000);
+
+    const ULONGLONG drainDeadline = GetTickCount64() + 2000;
+    while (g_activeGestureTargetCalls.load(std::memory_order_acquire) > 0 &&
+           GetTickCount64() < drainDeadline) {
+        Sleep(1);
+    }
+
+    const LONG remaining = g_activeGestureTargetCalls.load(std::memory_order_acquire);
+    if (remaining > 0) {
+        g_threadTimedOut.store(true, std::memory_order_release);
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&Wh_ModBeforeUninit), &pinned);
+        Wh_Log(L"Timed out waiting for %ld GetGestureTarget hook call(s); pinning module.",
+               remaining);
+    }
 }
 
 void Wh_ModUninit() {
@@ -1696,8 +1759,22 @@ void Wh_ModUninit() {
     g_shuttingDown.store(true, std::memory_order_release);
     StopWorkerThreadBounded(5000);
 
-    if (!g_threadTimedOut.load(std::memory_order_acquire) && g_readyEvent) {
-        CloseHandle(g_readyEvent);
-        g_readyEvent = nullptr;
+    if (!g_threadTimedOut.load(std::memory_order_acquire)) {
+        if (g_readyEvent) {
+            CloseHandle(g_readyEvent);
+            g_readyEvent = nullptr;
+        }
+        g_pQueryUserNotificationState = nullptr;
+        g_shell32InitTried = false;
+        if (g_shell32Mod) {
+            FreeLibrary(g_shell32Mod);
+            g_shell32Mod = nullptr;
+        }
+        g_pGetDpiForMonitor = nullptr;
+        g_shcoreInitTried = false;
+        if (g_shcoreMod) {
+            FreeLibrary(g_shcoreMod);
+            g_shcoreMod = nullptr;
+        }
     }
 }

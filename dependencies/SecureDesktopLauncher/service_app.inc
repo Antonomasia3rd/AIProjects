@@ -556,7 +556,18 @@ static std::wstring ExpandTokens(const std::wstring& value, const ProgramConfig&
                         const bool atTokenStart = result.empty() || iswspace(result.back()) != 0;
                         const std::wstring expanded = SanitizeExpandedToken(*token.value, inDoubleQuotes, atTokenStart);
                         result.append(expanded);
-                        consecutiveBackslashes = 0;
+                        if (!expanded.empty()) {
+                            size_t trailingBackslashes = 0;
+                            while (trailingBackslashes < expanded.size() &&
+                                   expanded[expanded.size() - 1 - trailingBackslashes] == L'\\') {
+                                ++trailingBackslashes;
+                            }
+                            if (trailingBackslashes == expanded.size()) {
+                                consecutiveBackslashes += trailingBackslashes;
+                            } else {
+                                consecutiveBackslashes = trailingBackslashes;
+                            }
+                        }
                     } else {
                         for (wchar_t ch : *token.value) {
                             appendTrackedChar(ch);
@@ -818,6 +829,62 @@ static SessionContext GetSessionContext(DWORD sessionId, WTS_CONNECTSTATE_CLASS 
     return session;
 }
 
+static bool ReadPinnedIniDocument(HANDLE file, std::vector<aip::IniSectionData>& doc)
+{
+    doc.clear();
+    if (file == nullptr || file == INVALID_HANDLE_VALUE)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return false;
+    }
+    LARGE_INTEGER zero = {};
+    if (!SetFilePointerEx(file, zero, nullptr, FILE_BEGIN))
+    {
+        return false;
+    }
+    LARGE_INTEGER fileSize = {};
+    if (!GetFileSizeEx(file, &fileSize))
+    {
+        return false;
+    }
+    if (fileSize.QuadPart < 0 || static_cast<unsigned long long>(fileSize.QuadPart) > aip::kMaxIniFileBytes)
+    {
+        SetLastError(ERROR_FILE_TOO_LARGE);
+        return false;
+    }
+
+    std::vector<BYTE> bytes;
+    bytes.reserve(static_cast<size_t>(fileSize.QuadPart));
+    BYTE buffer[8192];
+    for (;;)
+    {
+        DWORD read = 0;
+        if (!ReadFile(file, buffer, sizeof(buffer), &read, nullptr))
+        {
+            return false;
+        }
+        if (read == 0)
+        {
+            break;
+        }
+        if (read > aip::kMaxIniFileBytes - bytes.size())
+        {
+            SetLastError(ERROR_FILE_TOO_LARGE);
+            return false;
+        }
+        bytes.insert(bytes.end(), buffer, buffer + read);
+    }
+
+    std::wstring text;
+    if (!aip::DecodeTextBytes(bytes, text))
+    {
+        SetLastError(ERROR_NO_UNICODE_TRANSLATION);
+        return false;
+    }
+    doc = aip::ParseIniDocument(text);
+    return true;
+}
+
 static AppConfig LoadConfig()
 {
     AppConfig config;
@@ -849,7 +916,8 @@ static AppConfig LoadConfig()
     config.configPath = configFile.finalPath;
 
     std::vector<aip::IniSectionData> document;
-    if (!aip::LoadIniDocument(config.configPath, document))
+    HANDLE pinnedConfigHandle = configFile.handles.empty() ? INVALID_HANDLE_VALUE : configFile.handles.back().Get();
+    if (!ReadPinnedIniDocument(pinnedConfigHandle, document))
     {
         LogServiceWarning(
             L"Could not parse configuration file: " +
@@ -1079,7 +1147,7 @@ static bool LaunchProgramOnDesktop(const AppConfig& config, const ProgramConfig&
         if (!LookupPrivilegeValueW(nullptr, privilegeName, &tp.Privileges[0].Luid)) {
             return false;
         }
-        tp.Privileges[0].Attributes = 0;
+        tp.Privileges[0].Attributes = SE_PRIVILEGE_REMOVED;
         if (!AdjustTokenPrivileges(token, FALSE, &tp, sizeof(tp), nullptr, nullptr)) {
             return false;
         }

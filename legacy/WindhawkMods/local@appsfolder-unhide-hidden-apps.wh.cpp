@@ -43,6 +43,22 @@ bool g_bindHookInstalled = false;
 HMODULE g_loadedShell32 = nullptr;
 SRWLOCK g_enumHookLock = SRWLOCK_INIT;
 std::atomic<LONG> g_liveShellFolderWrappers{0};
+std::atomic<bool> g_unloading{false};
+std::atomic<LONG> g_activeHookCalls{0};
+
+struct ActiveHookGuard
+{
+    ActiveHookGuard()
+    {
+        g_activeHookCalls.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~ActiveHookGuard()
+    {
+        g_activeHookCalls.fetch_sub(1, std::memory_order_acq_rel);
+    }
+    ActiveHookGuard(const ActiveHookGuard&) = delete;
+    ActiveHookGuard& operator=(const ActiveHookGuard&) = delete;
+};
 
 static const GUID IID_IUnknown_Local =
     {0x00000000, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
@@ -55,6 +71,12 @@ static const GUID IID_IShellFolder_Local =
 
 static const GUID IID_IShellFolder2_Local =
     {0x93F2F68C, 0x1D1B, 0x11D3, {0xA3, 0x0E, 0x00, 0xC0, 0x4F, 0x79, 0xAB, 0xD1}};
+
+static const GUID IID_IPersistFolder2_Local =
+    {0x1AC3D9F0, 0x175C, 0x11D1, {0x95, 0xBE, 0x00, 0x60, 0x97, 0x97, 0xEA, 0x4F}};
+
+static const GUID FOLDERID_AppsFolder_Local =
+    {0x1E87508D, 0x89C2, 0x42F0, {0x8A, 0x7E, 0x64, 0x5A, 0x0F, 0x50, 0xCA, 0x58}};
 
 static bool GuidEqual(REFIID a, REFGUID b)
 {
@@ -272,9 +294,17 @@ public:
 
             if (FAILED(hr))
             {
+                for (ULONG i = 0; i < fetched; i++)
+                {
+                    if (rgelt[i])
+                    {
+                        ILFree(rgelt[i]);
+                        rgelt[i] = nullptr;
+                    }
+                }
                 if (pceltFetched)
                 {
-                    *pceltFetched = fetched;
+                    *pceltFetched = 0;
                 }
 
                 return hr;
@@ -298,9 +328,17 @@ public:
             rgelt[fetched] = ILClone(m_extras[m_extraIndex]);
             if (!rgelt[fetched])
             {
+                for (ULONG i = 0; i < fetched; i++)
+                {
+                    if (rgelt[i])
+                    {
+                        ILFree(rgelt[i]);
+                        rgelt[i] = nullptr;
+                    }
+                }
                 if (pceltFetched)
                 {
-                    *pceltFetched = fetched;
+                    *pceltFetched = 0;
                 }
                 return E_OUTOFMEMORY;
             }
@@ -547,6 +585,49 @@ static bool TryParseHiddenAumid(IShellFolder* folder, const wchar_t* aumid)
 
 static bool IsAppsFolderObject(IShellFolder* folder)
 {
+    if (!folder)
+    {
+        return false;
+    }
+
+    // Prefer exact PIDL comparison against FOLDERID_AppsFolder via IPersistFolder2.
+    IPersistFolder2* persistFolder = nullptr;
+    if (SUCCEEDED(folder->QueryInterface(
+            IID_IPersistFolder2_Local,
+            reinterpret_cast<void**>(&persistFolder))) &&
+        persistFolder)
+    {
+        PIDLIST_ABSOLUTE curPidl = nullptr;
+        HRESULT hrCur = persistFolder->GetCurFolder(&curPidl);
+        persistFolder->Release();
+
+        if (SUCCEEDED(hrCur) && curPidl)
+        {
+            using SHGetKnownFolderIDList_t = HRESULT(WINAPI*)(
+                REFKNOWNFOLDERID, DWORD, HANDLE, PIDLIST_ABSOLUTE*);
+            HMODULE shell32 = GetModuleHandleW(L"shell32.dll");
+            auto pSHGetKnownFolderIDList = shell32
+                ? reinterpret_cast<SHGetKnownFolderIDList_t>(
+                      reinterpret_cast<void*>(
+                          GetProcAddress(shell32, "SHGetKnownFolderIDList")))
+                : nullptr;
+
+            PIDLIST_ABSOLUTE appsPidl = nullptr;
+            if (pSHGetKnownFolderIDList &&
+                SUCCEEDED(pSHGetKnownFolderIDList(
+                    FOLDERID_AppsFolder_Local, 0, nullptr, &appsPidl)) &&
+                appsPidl)
+            {
+                const bool matched = ILIsEqual(curPidl, appsPidl) != FALSE;
+                ILFree(appsPidl);
+                ILFree(curPidl);
+                return matched;
+            }
+
+            ILFree(curPidl);
+        }
+    }
+
     return TryParseHiddenAumid(
         folder,
         L"c5e2524a-ea46-4f67-841f-6a9465d9d515_cw5n1h2txyewy!App"
@@ -559,12 +640,17 @@ HRESULT STDMETHODCALLTYPE EnumObjects_Hook(
     DWORD grfFlags,
     IEnumIDList** ppenumIDList)
 {
+    ActiveHookGuard activeGuard;
     HRESULT hr = EnumObjects_Original(
         self,
         hwndOwner,
         grfFlags,
         ppenumIDList
     );
+    if (g_unloading.load(std::memory_order_acquire))
+    {
+        return hr;
+    }
 
     Wh_Log(
         L"Real AppsFolder EnumObjects called, hr=0x%08X, grfFlags=0x%08X",
@@ -614,15 +700,17 @@ HRESULT STDMETHODCALLTYPE EnumObjects_Hook(
 
 static bool InstallEnumObjectsHookFromFolder(IShellFolder* appsFolder)
 {
-    if (!appsFolder)
+    if (!appsFolder || g_unloading.load(std::memory_order_acquire))
     {
         return false;
     }
 
     AcquireSRWLockExclusive(&g_enumHookLock);
-    if (g_enumHookInstalled || g_enumHookInstalling)
+    if (g_unloading.load(std::memory_order_acquire) ||
+        g_enumHookInstalled || g_enumHookInstalling)
     {
-        const bool alreadyInstalled = g_enumHookInstalled;
+        const bool alreadyInstalled =
+            !g_unloading.load(std::memory_order_acquire) && g_enumHookInstalled;
         ReleaseSRWLockExclusive(&g_enumHookLock);
         return alreadyInstalled;
     }
@@ -733,8 +821,14 @@ public:
         *ppvObject = nullptr;
 
         if (GuidEqual(riid, IID_IUnknown_Local) ||
-            GuidEqual(riid, IID_IShellFolder_Local) ||
-            GuidEqual(riid, IID_IShellFolder2_Local))
+            GuidEqual(riid, IID_IShellFolder_Local))
+        {
+            *ppvObject = static_cast<IShellFolder*>(this);
+            AddRef();
+            return S_OK;
+        }
+
+        if (GuidEqual(riid, IID_IShellFolder2_Local) && m_inner2 != nullptr)
         {
             *ppvObject = static_cast<IShellFolder2*>(this);
             AddRef();
@@ -1030,6 +1124,7 @@ HRESULT WINAPI SHBindToObject_Hook(
     REFIID riid,
     void** ppv)
 {
+    ActiveHookGuard activeGuard;
     HRESULT hr = SHBindToObject_Original(
         psf,
         pidl,
@@ -1037,6 +1132,11 @@ HRESULT WINAPI SHBindToObject_Hook(
         riid,
         ppv
     );
+
+    if (g_unloading.load(std::memory_order_acquire))
+    {
+        return hr;
+    }
 
     if (SUCCEEDED(hr) && ppv && *ppv && ShouldWrapRequestedInterface(riid))
     {
@@ -1138,8 +1238,37 @@ static bool InstallSHBindToObjectHook()
 BOOL Wh_ModInit()
 {
     Wh_Log(L"Init");
+    g_unloading.store(false, std::memory_order_release);
+    g_activeHookCalls.store(0, std::memory_order_release);
 
     return InstallSHBindToObjectHook() ? TRUE : FALSE;
+}
+
+void Wh_ModBeforeUninit()
+{
+    g_unloading.store(true, std::memory_order_release);
+
+    const ULONGLONG drainDeadline = GetTickCount64() + 2000;
+    while (g_activeHookCalls.load(std::memory_order_acquire) > 0 &&
+           GetTickCount64() < drainDeadline)
+    {
+        Sleep(1);
+    }
+
+    const LONG remaining = g_activeHookCalls.load(std::memory_order_acquire);
+    if (remaining > 0)
+    {
+        HMODULE pinnedModule = nullptr;
+        static int s_hookPinAnchor = 0;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&s_hookPinAnchor),
+            &pinnedModule);
+        Wh_Log(
+            L"BeforeUninit: %ld active hook call(s) still running; pinning module.",
+            remaining);
+    }
 }
 
 void Wh_ModUninit()

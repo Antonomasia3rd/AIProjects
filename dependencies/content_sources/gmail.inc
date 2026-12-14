@@ -9,8 +9,11 @@ namespace detail {
 namespace google=aip::google_calendar::detail;
 inline std::wstring MailError(std::wstring error){std::size_t at=0;while((at=error.find(L"Calendar",at))!=std::wstring::npos){error.replace(at,8,L"Mail");at+=4;}at=0;while((at=error.find(L"calendar",at))!=std::wstring::npos){error.replace(at,8,L"mail");at+=4;}return error;}
 inline bool Id(const std::wstring& id){return !id.empty()&&id.size()<=256&&std::all_of(id.begin(),id.end(),[](wchar_t c){return(c>=L'a'&&c<=L'z')||(c>=L'A'&&c<=L'Z')||(c>=L'0'&&c<=L'9')||c==L'-'||c==L'_';});}
+inline std::wstring SanitizeControls(std::wstring text,std::size_t maximum=2048){
+    for(auto& c:text)if(c<0x20||c==0x7f)c=L' ';return text.substr(0,maximum);
+}
 inline std::wstring Clean(std::wstring text,std::size_t maximum=2048){
-    for(auto& c:text)if(c<0x20||c==0x7f)c=L' ';return aip::datetime::Trim(text.substr(0,maximum));
+    return aip::datetime::Trim(SanitizeControls(std::move(text),maximum));
 }
 inline std::wstring DecodeWord(const std::wstring& word){
     if(word.size()>8192||word.compare(0,2,L"=?")!=0)return word;
@@ -36,7 +39,7 @@ inline std::wstring DecodeWord(const std::wstring& word){
         const auto page=charset==L"windows-1252"?1252u:charset==L"iso-8859-1"?28591u:20127u;
         const auto length=MultiByteToWideChar(page,0,bytes.data(),static_cast<int>(bytes.size()),nullptr,0);if(length<=0)return word;
         decoded.resize(length);if(!MultiByteToWideChar(page,0,bytes.data(),static_cast<int>(bytes.size()),&decoded[0],length))return word;
-    }else return word;return Clean(std::move(decoded));
+    }else return word;return SanitizeControls(std::move(decoded));
 }
 inline std::size_t EncodedWordEnd(const std::wstring& text,std::size_t begin){
     if(begin+8>text.size()||text.compare(begin,2,L"=?")!=0)return std::wstring::npos;

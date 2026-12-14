@@ -5,6 +5,7 @@ static constexpr int TEXT_INPUT_EDIT_ID=1001,TEXT_INPUT_PROMPT_ID=1002;
 struct TextInputDialogState {
     std::wstring* value=nullptr;
     bool allowEmpty=false,password=false,interactive=false;
+    std::wstring emptyMessage;
 };
 static std::vector<BYTE> TextInputDialogTemplate(const std::wstring& title,const std::wstring& prompt,bool password)
 {
@@ -88,7 +89,7 @@ INT_PTR CALLBACK RenameDlgProc(HWND dialog,UINT message,WPARAM wParam,LPARAM lPa
         if(message==WM_COMMAND){
             const auto id=LOWORD(wParam);
             if(id==IDOK){if(CommitTextInputDialog(dialog,*state))EndDialog(dialog,IDOK);
-                else MessageBoxW(dialog,g_ui.pathCannotBeEmpty.c_str(),g_ui.errorTitle.c_str(),MB_OK|MB_ICONWARNING);return TRUE;}
+                else MessageBoxW(dialog,state->emptyMessage.empty()?L"This value cannot be empty.":state->emptyMessage.c_str(),g_ui.errorTitle.c_str(),MB_OK|MB_ICONWARNING);return TRUE;}
             if(id==IDCANCEL){EndDialog(dialog,IDCANCEL);return TRUE;}
         }
         if(message==WM_CLOSE){EndDialog(dialog,IDCANCEL);return TRUE;}

@@ -6417,6 +6417,7 @@ void StopTrayUiThread() {
             &pinnedModule);
         Wh_Log(L"[tablet-explorer] trayThread did not exit in time (wait=%lu); pinning module",
                waitResult);
+        CloseHandle(g_trayThread);
         g_trayThread = nullptr;
     }
     g_trayWindow.store(nullptr, std::memory_order_release);
@@ -12506,6 +12507,7 @@ void StopTabletIcons() {
                 &pinnedModule);
             Wh_Log(L"[tablet-icons] tabletIconsThread did not exit in time (wait=%lu); pinning module",
                    waitResult);
+            CloseHandle(g_tabletIconsThread);
             g_tabletIconsThread = nullptr;
         }
     }
@@ -12872,6 +12874,8 @@ BOOL Wh_ModSettingsChanged(BOOL* bReload) {
     return TRUE;
 }
 
+bool g_anyExplorerWorkerTimedOut = false;
+
 void Wh_ModBeforeUninit() {
     // A reload for new settings keeps the mode, so the compatibility layer
     // keeps answering for it until the threads have stopped.
@@ -12918,6 +12922,10 @@ void Wh_ModBeforeUninit() {
 
     StopTabletIcons();
 
+    const bool anyTimedOut =
+        anyWorkerTimedOut || g_tabletIconsTimedOut || g_trayThreadTimedOut;
+    g_anyExplorerWorkerTimedOut = anyTimedOut;
+
     if (anyWorkerTimedOut || g_tabletIconsTimedOut) {
         // Keep g_stopEvent valid for any still-running worker thread.
         g_stopEvent = nullptr;
@@ -12959,25 +12967,27 @@ void Wh_ModUninit() {
         g_tabletIconsEvent = nullptr;
     }
 
-    if (g_loadedTwinui && g_twinui) {
-        FreeLibrary(g_twinui);
-    }
-    g_twinui = nullptr;
-    g_loadedTwinui = false;
+    if (!g_anyExplorerWorkerTimedOut) {
+        if (g_loadedTwinui && g_twinui) {
+            FreeLibrary(g_twinui);
+        }
+        g_twinui = nullptr;
+        g_loadedTwinui = false;
 
-    if (g_pcshellLoadedForStartup) {
-        FreeLibrary(g_pcshellLoadedForStartup);
-        g_pcshellLoadedForStartup = nullptr;
-    }
+        if (g_pcshellLoadedForStartup) {
+            FreeLibrary(g_pcshellLoadedForStartup);
+            g_pcshellLoadedForStartup = nullptr;
+        }
 
-    if (g_loadedQueryServiceModule) {
-        FreeLibrary(g_loadedQueryServiceModule);
-        g_loadedQueryServiceModule = nullptr;
-    }
+        if (g_loadedQueryServiceModule) {
+            FreeLibrary(g_loadedQueryServiceModule);
+            g_loadedQueryServiceModule = nullptr;
+        }
 
-    if (g_loadedServiceProviderModule) {
-        FreeLibrary(g_loadedServiceProviderModule);
-        g_loadedServiceProviderModule = nullptr;
+        if (g_loadedServiceProviderModule) {
+            FreeLibrary(g_loadedServiceProviderModule);
+            g_loadedServiceProviderModule = nullptr;
+        }
     }
 
     Wh_Log(L"[tablet-movesize] totals apply=%lu remove=%lu queryFailures=%lu",
@@ -15052,25 +15062,27 @@ void Wh_ModBeforeUninit() {
             Wh_Log(L"[tablet-start] workerThread did not exit in time (wait=%lu); pinning module",
                    waitResult);
         }
+        CloseHandle(g_workerThread);
+        g_workerThread = nullptr;
     }
 }
 
 void Wh_ModUninit() {
-    if (!g_workerTimedOut) {
-        if (g_workerThread) {
-            CloseHandle(g_workerThread);
-            g_workerThread = nullptr;
-        }
+    if (g_workerThread) {
+        CloseHandle(g_workerThread);
+        g_workerThread = nullptr;
+    }
 
+    if (!g_workerTimedOut) {
         if (g_stopEvent) {
             CloseHandle(g_stopEvent);
             g_stopEvent = nullptr;
         }
-    }
 
-    if (g_loadedCombaseModule) {
-        FreeLibrary(g_loadedCombaseModule);
-        g_loadedCombaseModule = nullptr;
+        if (g_loadedCombaseModule) {
+            FreeLibrary(g_loadedCombaseModule);
+            g_loadedCombaseModule = nullptr;
+        }
     }
 
     Wh_Log(L"Unloading merged StartUI Tablet Mode restoration subsystem");
@@ -15140,12 +15152,36 @@ constexpr HarvestedFunction kNotifyMoveSizeIntercept[] = {
 constexpr wchar_t kNotifyMoveSizeInterceptSymbol[] =
     L"?NotifyMoveSizeIntercept@CWindowManager@@QEAAXPEAUHWND__@@IUtagPOINT@@@Z";
 
+bool IsReadableExecutableRange(const BYTE* code, size_t byteCount) {
+    if (!code || byteCount == 0) return false;
+    MEMORY_BASIC_INFORMATION mbi{};
+    const BYTE* cur = code;
+    const BYTE* end = code + byteCount;
+    while (cur < end) {
+        if (VirtualQuery(cur, &mbi, sizeof(mbi)) != sizeof(mbi)) return false;
+        if (mbi.State != MEM_COMMIT) return false;
+        const DWORD prot = mbi.Protect & 0xFF;
+        if (prot == PAGE_NOACCESS || (mbi.Protect & PAGE_GUARD)) return false;
+        if (prot != PAGE_EXECUTE_READ && prot != PAGE_EXECUTE_READWRITE &&
+            prot != PAGE_EXECUTE_WRITECOPY && prot != PAGE_READONLY &&
+            prot != PAGE_READWRITE && prot != PAGE_WRITECOPY) {
+            return false;
+        }
+        const BYTE* regionEnd =
+            static_cast<const BYTE*>(mbi.BaseAddress) + mbi.RegionSize;
+        if (regionEnd <= cur) return false;
+        cur = regionEnd;
+    }
+    return true;
+}
+
 // sub rsp,28h / mov rcx,[the move/size sink] / test rcx,rcx / je /
 // call OnMoveSizeIntercept / add rsp,28h / ret
 bool IsNotifyMoveSizeInterceptCode(const BYTE* code) {
     static constexpr int kCode[] = {0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x0D, -1, -1,
                                     -1,   -1,   0x48, 0x85, 0xC9, 0x74, 0x05, 0xE8, -1,
                                     -1,   -1,   -1,   0x48, 0x83, 0xC4, 0x28, 0xC3};
+    if (!IsReadableExecutableRange(code, ARRAYSIZE(kCode))) return false;
     for (size_t i = 0; i < ARRAYSIZE(kCode); ++i) {
         if (kCode[i] >= 0 && code[i] != kCode[i]) return false;
     }
@@ -15158,6 +15194,7 @@ NotifyMoveSizeIntercept_t NotifyMoveSizeIntercept_Original = nullptr;
 
 std::atomic<bool> g_relayEnabled{false};
 std::atomic<bool> g_hookSet{false};
+bool g_hookedInInit = false;
 std::atomic<HWND> g_relayWindow{nullptr};
 std::atomic<unsigned long> g_relayed{0};
 UINT g_relayMessage = 0;
@@ -15262,7 +15299,11 @@ bool SetRelayHook(bool apply) {
     g_hookSet = true;
     Wh_Log(L"[tablet-dwm] relaying win32k's move/size hand-off from dwmredir!CWindowManager::NotifyMoveSizeIntercept (%p)",
            target);
-    Announce(true);
+    if (apply) {
+        Announce(true);
+    } else {
+        g_hookedInInit = true;
+    }
     return true;
 }
 
@@ -15334,7 +15375,15 @@ void StopWaitThreadAndPinIfTimedOut() {
     }
 }
 
+void Wh_ModAfterInit() {
+    if (g_hookedInInit && g_relayEnabled.load(std::memory_order_acquire) && g_helloMessage) {
+        Announce(true);
+    }
+}
+
 void Wh_ModBeforeUninit() {
+    g_relayEnabled.store(false, std::memory_order_release);
+    if (g_helloMessage) Announce(false);
     StopWaitThreadAndPinIfTimedOut();
 }
 
@@ -15344,7 +15393,7 @@ void Wh_ModUninit() {
         CloseHandle(g_stopEvent);
         g_stopEvent = nullptr;
     }
-    g_relayEnabled = false;
+    g_relayEnabled.store(false, std::memory_order_release);
     if (g_helloMessage) Announce(false);
 }
 
@@ -15406,9 +15455,33 @@ constexpr HarvestedFunction kOnSystemKeyPressedComplete[] = {
 constexpr wchar_t kOnSystemKeyPressedCompleteSymbol[] =
     L"?OnSystemKeyPressedComplete@ViewManagerBridge@WindowManagement@ApplicationModel@Internal@Windows@@UEAAJIW4SystemKey@Navigation@@_N@Z";
 
+bool IsReadableExecutableRange(const BYTE* code, size_t byteCount) {
+    if (!code || byteCount == 0) return false;
+    MEMORY_BASIC_INFORMATION mbi{};
+    const BYTE* cur = code;
+    const BYTE* end = code + byteCount;
+    while (cur < end) {
+        if (VirtualQuery(cur, &mbi, sizeof(mbi)) != sizeof(mbi)) return false;
+        if (mbi.State != MEM_COMMIT) return false;
+        const DWORD prot = mbi.Protect & 0xFF;
+        if (prot == PAGE_NOACCESS || (mbi.Protect & PAGE_GUARD)) return false;
+        if (prot != PAGE_EXECUTE_READ && prot != PAGE_EXECUTE_READWRITE &&
+            prot != PAGE_EXECUTE_WRITECOPY && prot != PAGE_READONLY &&
+            prot != PAGE_READWRITE && prot != PAGE_WRITECOPY) {
+            return false;
+        }
+        const BYTE* regionEnd =
+            static_cast<const BYTE*>(mbi.BaseAddress) + mbi.RegionSize;
+        if (regionEnd <= cur) return false;
+        cur = regionEnd;
+    }
+    return true;
+}
+
 // Its prologue keeps the four arguments, in registers that differ from build
 // to build: a byte from r9, 32 bits from r8 and rdx, the object from rcx.
 bool IsOnSystemKeyPressedCompleteCode(const BYTE* code) {
+    if (!IsReadableExecutableRange(code, 0x28)) return false;
     bool handled = false, key = false, view = false, self = false;
     for (size_t i = 0; i + 3 <= 0x28; ++i) {
         const BYTE* b = code + i;
@@ -15663,6 +15736,9 @@ void Wh_ModAfterInit() {
             break;
         case HostProcess::StartMenuExperienceHost:
             StartHost::Wh_ModAfterInit();
+            break;
+        case HostProcess::Dwm:
+            DwmHost::Wh_ModAfterInit();
             break;
         case HostProcess::Sihost:
             SihostHost::Wh_ModAfterInit();

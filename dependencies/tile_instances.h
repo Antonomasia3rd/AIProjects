@@ -371,7 +371,7 @@ template<class Reader> bool ReadTileInstanceConfiguration(Reader read, TileInsta
                 if(aip::discord_tiles::NormalizeSetting(key,value,error))tile.settings[L"discordreader."+Lower(key)]=value;
                 return value;
             },tile.discordReader,error)){error=section+L": "+error;return false;}
-            for(const auto* key:{L"CredentialProtected",L"CredentialConnection",L"CredentialRevision",L"AcknowledgedCredentialRevision"}){
+            for(const auto* key:{L"Credential",L"CredentialProtected",L"CredentialConnection",L"CredentialRevision",L"AcknowledgedCredentialRevision"}){
                 auto value=TileInstanceRead(tile,read,L"DiscordReader",key,L"");
                 if(!aip::discord_tiles::NormalizeHostSetting(key,value,error)){error=section+L": "+error;return false;}
                 tile.settings[L"discordreader."+Lower(key)]=std::move(value);

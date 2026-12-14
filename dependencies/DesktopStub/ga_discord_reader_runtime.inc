@@ -20,7 +20,7 @@ static std::shared_ptr<const aip::discord::Profile> DiscordReaderSessionProfile(
 static std::wstring DiscordReaderCredentialRevision(const aip::content::TileInstance& tile){
     if(tile.discordReader.view==L"Presence"){const auto path=DiscordReaderProfilePath(tile);return path.empty()?L"":FileFingerprint(path);}
     std::wstring sessionRevision;if(DiscordReaderSessionProfile(tile,&sessionRevision))return sessionRevision;
-    if(tile.discordReader.rememberCredential&&!DiscordReaderExtra(tile,L"CredentialProtected").empty())return DiscordReaderExtra(tile,L"CredentialRevision");
+    if(tile.discordReader.rememberCredential&&(!DiscordReaderExtra(tile,L"CredentialProtected").empty()||!DiscordReaderExtra(tile,L"Credential").empty()))return DiscordReaderExtra(tile,L"CredentialRevision");
     const auto path=DiscordReaderProfilePath(tile);return path.empty()?L"":FileFingerprint(path);
 }
 static std::mutex g_discordReaderWarningMutex;
@@ -40,10 +40,14 @@ static std::atomic<std::uint64_t> g_discordReaderGenerations{0};
 static std::shared_ptr<aip::discord::AccountReader> DiscordReaderForTile(const aip::content::TileInstance& tile){std::lock_guard<std::mutex> lock(g_discordReaderRegistryMutex);const auto found=g_discordReaderRegistry.find(DiscordReaderProfileKey(tile.id));return found!=g_discordReaderRegistry.end()&&found->second.key==DiscordReaderRequestKey(tile)?found->second.reader.lock():std::shared_ptr<aip::discord::AccountReader>{};}
 static std::shared_ptr<const aip::discord::Profile> DiscordReaderInlineProfile(const aip::content::TileInstance& tile,std::wstring& error,bool pendingCredential=false){
     if(!pendingCredential&&!tile.discordReader.rememberCredential)return DiscordReaderSessionProfile(tile);
-    const auto value=DiscordReaderExtra(tile,L"CredentialProtected");if(value.empty())return {};
+    auto value=DiscordReaderExtra(tile,L"CredentialProtected");
+    if(value.empty())value=DiscordReaderExtra(tile,L"Credential");
+    if(value.empty())return {};
     if(DiscordReaderExtra(tile,L"CredentialConnection")!=tile.discordReader.connection){error=L"The saved credential belongs to a different Discord connection type. Replace it in this tile's settings.";return {};}
     auto profile=std::make_shared<aip::discord::Profile>();const bool personal=tile.discordReader.connection==L"UserTokenExperimental";
-    profile->values[{personal?L"general":L"reader",personal?L"token_protected":tile.discordReader.connection==L"Bot"?L"bot_token_protected":L"oauth_token_protected"}]=value;return profile;
+    const bool dpapi=aip::IsDpapiProtectedValue(value);
+    const wchar_t* key=personal?(dpapi?L"token_protected":L"token"):tile.discordReader.connection==L"Bot"?(dpapi?L"bot_token_protected":L"bot_token"):(dpapi?L"oauth_token_protected":L"oauth_token");
+    profile->values[{personal?L"general":L"reader",key}]=value;return profile;
 }
 static bool DiscordReaderPersonalAcknowledged(const aip::content::TileInstance& tile){
     const auto& c=tile.discordReader;
