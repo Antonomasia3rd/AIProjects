@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.37
+// @version         0.8.38
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -635,6 +635,13 @@ it doesn't require mounted F:/E:/K: drives.
 
 ## Recent changes
 
+- 0.8.38: guards `MediaBroker` single-instance ownership with a dedicated
+  named mutex (`Local\\Windhawk.LogonUITweaks.MediaBroker`) and reuses an
+  existing user-owned media section (recovering any odd sequence counter) so
+  restarting `explorer.exe` while `LogonUI.exe` holds the section no longer
+  locks out lock-screen media controls; frees `shlwapi.dll` and `shell32.dll`
+  via RAII in `SecondarySlideshow`; and lets `Screenshots::MakeFolder` succeed
+  on existing directories including drive roots (e.g. `C:\\`).
 - 0.8.37: caches `IMMDeviceEnumerator` in `VolumeOsd::State` and skips
   default-endpoint re-queries on the 30 ms `kRefreshTimer` unless a read fails,
   applies the same default-endpoint rebind/retry logic to `VolumeOsd::RefreshMic`,
@@ -51194,6 +51201,8 @@ namespace MediaShare {
 constexpr wchar_t kSectionName[] = L"Local\\Windhawk.LogonUITweaks.Media";
 constexpr wchar_t kCommandEventName[] =
     L"Local\\Windhawk.LogonUITweaks.MediaCommand";
+constexpr wchar_t kBrokerMutexName[] =
+    L"Local\\Windhawk.LogonUITweaks.MediaBroker";
 constexpr UINT32 kVersion = 2;
 constexpr UINT32 kMaxArt = 256;
 constexpr UINT32 kTextLength = 256;
@@ -51258,6 +51267,28 @@ std::wstring SecurityDescriptor() {
         CloseHandle(token);
     }
     return result;
+}
+
+bool OwnedByCurrentUser(HANDLE object) {
+    PSID owner = nullptr;
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (GetSecurityInfo(object, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION,
+                        &owner, nullptr, nullptr, nullptr,
+                        &descriptor) != ERROR_SUCCESS) {
+        return false;
+    }
+    HANDLE token = nullptr;
+    BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    DWORD size = 0;
+    const bool same =
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token) &&
+        GetTokenInformation(token, TokenUser, buffer, sizeof(buffer), &size) &&
+        EqualSid(reinterpret_cast<TOKEN_USER*>(buffer)->User.Sid, owner);
+    if (token) {
+        CloseHandle(token);
+    }
+    LocalFree(descriptor);
+    return same;
 }
 
 }  // namespace MediaShare
@@ -51887,25 +51918,32 @@ DWORD WINAPI ThreadProc(void*) {
     const std::wstring security = MediaShare::SecurityDescriptor();
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     SECURITY_ATTRIBUTES attributes = {sizeof(attributes), nullptr, FALSE};
+    HANDLE mutex = nullptr;
+    bool ownsMutex = false;
     HANDLE section = nullptr;
     HANDLE command = nullptr;
     if (!security.empty() &&
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
             security.c_str(), SDDL_REVISION_1, &descriptor, nullptr)) {
         attributes.lpSecurityDescriptor = descriptor;
-        // Another explorer.exe of the session may have it; try again later.
-        while (!section) {
-            section = CreateFileMappingW(INVALID_HANDLE_VALUE, &attributes,
-                                         PAGE_READWRITE, 0,
-                                         sizeof(MediaShare::Section),
-                                         MediaShare::kSectionName);
-            if (section && GetLastError() == ERROR_ALREADY_EXISTS) {
-                CloseHandle(section);
-                section = nullptr;
-            }
-            if (!section &&
-                WaitForSingleObject(g_stop, 10000) != WAIT_TIMEOUT) {
-                break;
+        // One explorer.exe of the session publishes media; another takes over
+        // when that one ends, even if LogonUI still holds the shared section.
+        mutex = CreateMutexW(&attributes, FALSE, MediaShare::kBrokerMutexName);
+        if (mutex) {
+            const HANDLE first[] = {g_stop, mutex};
+            const DWORD owner = WaitForMultipleObjects(ARRAYSIZE(first), first,
+                                                       FALSE, INFINITE);
+            if (owner == WAIT_OBJECT_0 + 1 ||
+                owner == WAIT_ABANDONED_0 + 1) {
+                ownsMutex = true;
+                section = CreateFileMappingW(
+                    INVALID_HANDLE_VALUE, &attributes, PAGE_READWRITE, 0,
+                    sizeof(MediaShare::Section), MediaShare::kSectionName);
+                if (section && GetLastError() == ERROR_ALREADY_EXISTS &&
+                    !MediaShare::OwnedByCurrentUser(section)) {
+                    CloseHandle(section);
+                    section = nullptr;
+                }
             }
         }
     }
@@ -51918,6 +51956,11 @@ DWORD WINAPI ThreadProc(void*) {
         broker.changed = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     }
     if (broker.view && command && broker.changed) {
+        // Recover if a previous broker crashed mid-write while a reader kept
+        // the section alive.
+        if (InterlockedCompareExchange(&broker.view->sequence, 0, 0) & 1) {
+            InterlockedIncrement(&broker.view->sequence);
+        }
         broker.view->version = MediaShare::kVersion;
         const HANDLE waits[] = {g_stop, broker.changed, command};
         for (;;) {
@@ -51986,6 +52029,12 @@ DWORD WINAPI ThreadProc(void*) {
         if (handle) {
             CloseHandle(handle);
         }
+    }
+    if (ownsMutex) {
+        ReleaseMutex(mutex);
+    }
+    if (mutex) {
+        CloseHandle(mutex);
     }
     if (broker.shcore) {
         FreeLibrary(broker.shcore);
@@ -57017,6 +57066,10 @@ bool MakeFolder(std::wstring folder) {
     while (folder.size() > 3 && folder.back() == L'\\') {
         folder.pop_back();
     }
+    const DWORD existing = GetFileAttributesW(folder.c_str());
+    if (existing != INVALID_FILE_ATTRIBUTES) {
+        return (existing & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    }
     for (size_t at = folder.find(L'\\', 3);; at = folder.find(L'\\', at + 1)) {
         const std::wstring part = folder.substr(0, at);
         if (!CreateDirectoryW(part.c_str(), nullptr) &&
@@ -57665,20 +57718,30 @@ inline bool DecodePidlStringToPath(std::wstring_view encoded,
     using SHGetPathFromIDListW_t = BOOL(WINAPI*)(const void*, PWSTR);
     using ILFree_t = void(WINAPI*)(void*);
 
-    static const HMODULE shlwapi =
-        LoadLibraryExW(L"shlwapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    static const HMODULE shell32 =
-        LoadLibraryExW(L"shell32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    static const auto createMemStream = reinterpret_cast<SHCreateMemStream_t>(
-        shlwapi ? GetProcAddress(shlwapi, "SHCreateMemStream") : nullptr);
-    static const auto loadFromStreamEx = reinterpret_cast<ILLoadFromStreamEx_t>(
-        shell32 ? GetProcAddress(shell32, "ILLoadFromStreamEx") : nullptr);
-    static const auto getPathFromIdList =
-        reinterpret_cast<SHGetPathFromIDListW_t>(
-            shell32 ? GetProcAddress(shell32, "SHGetPathFromIDListW")
+    struct ModuleGuard {
+        HMODULE mod = nullptr;
+        ~ModuleGuard() {
+            if (mod) {
+                FreeLibrary(mod);
+            }
+        }
+    };
+    const ModuleGuard shlwapi{
+        LoadLibraryExW(L"shlwapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)};
+    const ModuleGuard shell32{
+        LoadLibraryExW(L"shell32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)};
+    const auto createMemStream = reinterpret_cast<SHCreateMemStream_t>(
+        shlwapi.mod ? GetProcAddress(shlwapi.mod, "SHCreateMemStream")
                     : nullptr);
-    static const auto ilFree = reinterpret_cast<ILFree_t>(
-        shell32 ? GetProcAddress(shell32, "ILFree") : nullptr);
+    const auto loadFromStreamEx = reinterpret_cast<ILLoadFromStreamEx_t>(
+        shell32.mod ? GetProcAddress(shell32.mod, "ILLoadFromStreamEx")
+                    : nullptr);
+    const auto getPathFromIdList =
+        reinterpret_cast<SHGetPathFromIDListW_t>(
+            shell32.mod ? GetProcAddress(shell32.mod, "SHGetPathFromIDListW")
+                        : nullptr);
+    const auto ilFree = reinterpret_cast<ILFree_t>(
+        shell32.mod ? GetProcAddress(shell32.mod, "ILFree") : nullptr);
 
     if (!createMemStream || !loadFromStreamEx || !getPathFromIdList ||
         !ilFree) {
