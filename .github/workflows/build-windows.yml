@@ -158,15 +158,25 @@ jobs:
         uses: actions/cache@v4.2.3
         with:
           path: ${{ runner.temp }}\windhawk-portable
-          key: windhawk-portable-${{ env.WINDHAWK_VERSION }}-x64
+          key: windhawk-portable-${{ env.WINDHAWK_VERSION }}-x64-v2
 
       - name: Install Windhawk portable toolchain
-        if: steps.changes.outputs.should_run == 'true' && (steps.changes.outputs.compile_all == 'true' || steps.changes.outputs.mod_files != '' || steps.changes.outputs.run_logonui_tests == 'true') && steps.wh-cache.outputs.cache-hit != 'true'
+        if: steps.changes.outputs.should_run == 'true' && (steps.changes.outputs.compile_all == 'true' || steps.changes.outputs.mod_files != '' || steps.changes.outputs.run_logonui_tests == 'true')
         shell: pwsh
         run: |
+          $dest = Join-Path $env:RUNNER_TEMP 'windhawk-portable'
+          $clang = Join-Path $dest 'Compiler\bin\clang++.exe'
+          $engineRoot = Join-Path $dest 'Engine'
+          $hasApi = (Test-Path -LiteralPath $engineRoot) -and [bool](Get-ChildItem -LiteralPath $engineRoot -Filter 'windhawk_api.h' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1)
+          if ((Test-Path -LiteralPath $clang) -and $hasApi) {
+            Write-Host "Using cached Windhawk portable toolchain at $dest"
+            exit 0
+          }
+          if (Test-Path -LiteralPath $dest) {
+            Remove-Item -LiteralPath $dest -Recurse -Force -ErrorAction SilentlyContinue
+          }
           $url = "https://github.com/ramensoftware/windhawk/releases/download/$($env:WINDHAWK_VERSION)/windhawk_setup.exe"
           $installer = Join-Path $env:RUNNER_TEMP 'windhawk_setup.exe'
-          $dest = Join-Path $env:RUNNER_TEMP 'windhawk-portable'
           Write-Host "Downloading $url..."
           Invoke-WebRequest -Uri $url -OutFile $installer
           $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -174,11 +184,16 @@ jobs:
             throw "Windhawk installer SHA-256 mismatch: expected $($env:WINDHAWK_SHA256), got $hash"
           }
           New-Item -ItemType Directory -Path $dest -Force | Out-Null
-          $proc = Start-Process -FilePath $installer -ArgumentList "/S /PORTABLE /D=$dest" -Wait -PassThru
+          $proc = Start-Process -FilePath $installer -ArgumentList @('/S', '/PORTABLE', "/D=$dest") -Wait -PassThru
           if ($proc.ExitCode -ne 0) {
             throw "Windhawk portable install failed with exit code $($proc.ExitCode)"
           }
           Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
+          $hasApi = (Test-Path -LiteralPath $engineRoot) -and [bool](Get-ChildItem -LiteralPath $engineRoot -Filter 'windhawk_api.h' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1)
+          if (-not (Test-Path -LiteralPath $clang) -or -not $hasApi) {
+            $listing = if (Test-Path -LiteralPath $dest) { (Get-ChildItem -LiteralPath $dest -Force -Depth 2 | Out-String) } else { '<missing>' }
+            throw "Windhawk portable install incomplete at $dest`n$listing"
+          }
 
       - name: Compile Windhawk mods
         if: steps.changes.outputs.should_run == 'true' && (steps.changes.outputs.compile_all == 'true' || steps.changes.outputs.mod_files != '')
