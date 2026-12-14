@@ -61,6 +61,7 @@ function Invoke-AipNativeExecutable {
     # Its complete body is never evaluated; all API/clipboard/account code stays inert.
     $tokens = $null; $errors = $null
     $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $RepositoryRoot 'dependencies/YouTubeMusicMigrate/youtube_music_tidy_app.ps1'), [ref]$tokens, [ref]$errors)
+    $writeAtomicFunction = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Write-AtomicUtf8File' }, $false).Extent.Text
     $saveFunction = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Save-UserConfig' }, $false).Extent.Text
     $traceStatement = $ast.Find({ param($node) $node -is [Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -eq '$TraceRequests' }, $false).Extent.Text
     $evaluateTrace = [scriptblock]::Create('param([switch]$TraceRequests,[switch]$QuietRequests)' + "`n" + $traceStatement + "`n[bool]`$TraceRequests")
@@ -93,7 +94,7 @@ try {
 } finally { $probe.Dispose(); $probeRunspace.Dispose() }
 $config = [pscustomobject]@{ Version = 1; ExpectedAccountName = 'confirmed fixture'; ExpectedChannelHandle = '@confirmed'; SetupCompletedAt = 'fixture-time' }
 '@
-    [IO.File]::WriteAllText((Join-Path $build 'youtube_music_tidy_app.ps1'), $stub + "`n" + $saveFunction + "`nSave-UserConfig -Config `$config`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $build 'youtube_music_tidy_app.ps1'), $stub + "`n" + $writeAtomicFunction + "`n" + $saveFunction + "`nSave-UserConfig -Config `$config`n", $utf8)
     $requestPath = Join-Path $root 'request.json'
     [IO.File]::WriteAllText($requestPath, ($request | ConvertTo-Json -Depth 10), $utf8)
     & (Join-Path $build 'youtube_music_worker_bridge.ps1') -RequestPath $requestPath
