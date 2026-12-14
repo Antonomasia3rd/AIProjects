@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.36
+// @version         0.8.37
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -635,6 +635,11 @@ it doesn't require mounted F:/E:/K: drives.
 
 ## Recent changes
 
+- 0.8.37: caches `IMMDeviceEnumerator` in `VolumeOsd::State` and skips
+  default-endpoint re-queries on the 30 ms `kRefreshTimer` unless a read fails,
+  applies the same default-endpoint rebind/retry logic to `VolumeOsd::RefreshMic`,
+  and calls `StopDecoder()` on partial thread creation failure in
+  `LockScreen::StartDecoder`.
 - 0.8.36: hardens `LockAppHost` (`GetMsgProc` in-flight call fence on unload
   and `PM_REMOVE` check to avoid duplicate `RunUiTick` work on `PM_NOREMOVE`),
   re-checks the default render endpoint in `VolumeOsd::Refresh` so Bluetooth
@@ -37760,6 +37765,7 @@ bool StartDecoder(std::wstring const& path) {
                        : nullptr;
     if (!d.decodeThread || !d.showThread) {
         DecoderFails(L"couldn't start", HRESULT_FROM_WIN32(GetLastError()));
+        StopDecoder();
         return false;
     }
     return true;
@@ -53097,9 +53103,11 @@ struct Tooltip {
 
 struct State {
     const Text* text = nullptr;
+    winrt::com_ptr<IMMDeviceEnumerator> enumerator;
     winrt::com_ptr<IAudioEndpointVolume> volume;
     std::wstring volumeDeviceId;
     winrt::com_ptr<IAudioEndpointVolume> micVolume;
+    std::wstring micDeviceId;
     Panel panel = Panel::Volume;
     int level = 0;
     bool muted = false;
@@ -53231,36 +53239,48 @@ bool UseDarkIcons() {
            GetSysColor(COLOR_WINDOW) == 0xFFFFFF;
 }
 
-bool Refresh(State& state) {
+bool EnsureEnumerator(State& state) {
+    if (state.enumerator) {
+        return true;
+    }
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr,
+                                CLSCTX_ALL,
+                                IID_PPV_ARGS(state.enumerator.put())))) {
+        state.enumerator = nullptr;
+        return false;
+    }
+    return true;
+}
+
+bool Refresh(State& state, bool recheckDefault = true) {
     for (int attempt = 0; attempt < 2; ++attempt) {
-        winrt::com_ptr<IMMDeviceEnumerator> enumerator;
-        winrt::com_ptr<IMMDevice> device;
-        if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr,
-                                    CLSCTX_ALL,
-                                    IID_PPV_ARGS(enumerator.put()))) ||
-            FAILED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole,
-                                                       device.put()))) {
-            state.volume = nullptr;
-            state.volumeDeviceId.clear();
-            return false;
-        }
-        std::wstring currentId;
-        LPWSTR rawId = nullptr;
-        if (SUCCEEDED(device->GetId(&rawId)) && rawId) {
-            currentId = rawId;
-            CoTaskMemFree(rawId);
-        }
-        if (!state.volume || currentId.empty() ||
-            state.volumeDeviceId != currentId) {
-            state.volume = nullptr;
-            state.volumeDeviceId.clear();
-            if (FAILED(device->Activate(__uuidof(IAudioEndpointVolume),
-                                        CLSCTX_ALL, nullptr,
-                                        state.volume.put_void()))) {
+        if (!state.volume || recheckDefault || attempt > 0) {
+            winrt::com_ptr<IMMDevice> device;
+            if (!EnsureEnumerator(state) ||
+                FAILED(state.enumerator->GetDefaultAudioEndpoint(
+                    eRender, eConsole, device.put()))) {
                 state.volume = nullptr;
+                state.volumeDeviceId.clear();
                 return false;
             }
-            state.volumeDeviceId = std::move(currentId);
+            std::wstring currentId;
+            LPWSTR rawId = nullptr;
+            if (SUCCEEDED(device->GetId(&rawId)) && rawId) {
+                currentId = rawId;
+                CoTaskMemFree(rawId);
+            }
+            if (!state.volume || currentId.empty() ||
+                state.volumeDeviceId != currentId) {
+                state.volume = nullptr;
+                state.volumeDeviceId.clear();
+                if (FAILED(device->Activate(__uuidof(IAudioEndpointVolume),
+                                            CLSCTX_ALL, nullptr,
+                                            state.volume.put_void()))) {
+                    state.volume = nullptr;
+                    return false;
+                }
+                state.volumeDeviceId = std::move(currentId);
+            }
         }
         float level = 0;
         BOOL muted = FALSE;
@@ -55697,9 +55717,11 @@ void Hide(HWND window, State& state) {
     ShowWindow(window, SW_HIDE);
     // The default device can be another one next time, and the broker may
     // have gone.
+    state.enumerator = nullptr;
     state.volume = nullptr;
     state.volumeDeviceId.clear();
     state.micVolume = nullptr;
+    state.micDeviceId.clear();
     CloseMedia(state.media);
     state.mediaVisible = false;
     state.mediaHover = -1;
@@ -55795,27 +55817,42 @@ void ShowPanel(HWND window, State& state) {
 }
 
 bool RefreshMic(State& state) {
-    if (!state.micVolume) {
-        winrt::com_ptr<IMMDeviceEnumerator> enumerator;
+    for (int attempt = 0; attempt < 2; ++attempt) {
         winrt::com_ptr<IMMDevice> device;
-        if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr,
-                                    CLSCTX_ALL,
-                                    IID_PPV_ARGS(enumerator.put()))) ||
-            FAILED(enumerator->GetDefaultAudioEndpoint(eCapture, eConsole,
-                                                       device.put())) ||
-            FAILED(device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL,
-                                    nullptr, state.micVolume.put_void()))) {
+        if (!EnsureEnumerator(state) ||
+            FAILED(state.enumerator->GetDefaultAudioEndpoint(
+                eCapture, eConsole, device.put()))) {
             state.micVolume = nullptr;
+            state.micDeviceId.clear();
             return false;
         }
-    }
-    BOOL muted = FALSE;
-    if (FAILED(state.micVolume->GetMute(&muted))) {
+        std::wstring currentId;
+        LPWSTR rawId = nullptr;
+        if (SUCCEEDED(device->GetId(&rawId)) && rawId) {
+            currentId = rawId;
+            CoTaskMemFree(rawId);
+        }
+        if (!state.micVolume || currentId.empty() ||
+            state.micDeviceId != currentId) {
+            state.micVolume = nullptr;
+            state.micDeviceId.clear();
+            if (FAILED(device->Activate(__uuidof(IAudioEndpointVolume),
+                                        CLSCTX_ALL, nullptr,
+                                        state.micVolume.put_void()))) {
+                state.micVolume = nullptr;
+                return false;
+            }
+            state.micDeviceId = std::move(currentId);
+        }
+        BOOL muted = FALSE;
+        if (SUCCEEDED(state.micVolume->GetMute(&muted))) {
+            state.micMuted = muted != FALSE;
+            return true;
+        }
         state.micVolume = nullptr;
-        return false;
+        state.micDeviceId.clear();
     }
-    state.micMuted = muted != FALSE;
-    return true;
+    return false;
 }
 
 std::wstring FormatMicMuteText(State& state, bool muted) {
@@ -56485,7 +56522,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
                 const int level = state->level;
                 const bool muted = state->muted;
                 const LONG width = PanelSize(*state).cx;
-                if (!Refresh(*state)) {
+                if (!Refresh(*state, false)) {
                     Hide(window, *state);
                     return 0;
                 }
@@ -56845,9 +56882,11 @@ DWORD WINAPI ThreadProc(void*) {
         ModLog(L"Volume display: couldn't create the window: %lu",
                GetLastError());
     }
+    state.enumerator = nullptr;
     state.volume = nullptr;
     state.volumeDeviceId.clear();
     state.micVolume = nullptr;
+    state.micDeviceId.clear();
     state.text = nullptr;
     if (state.icon) {
         DestroyIcon(state.icon);
