@@ -1,8 +1,8 @@
 // ==WindhawkMod==
 // @id              winlogon-tweaks
 // @name            Winlogon Tweaks
-// @description     Centralized Winlogon-level hotkeys & key remapping: Screen Off Without Sleep (umpo ALPC or native ScreenOff, with PowerToys Awake override & lid-close support), Genuine Soft Lockscreen, Native Slide to Shutdown, and Winlogon-level Keyboard Manager media/custom remaps—symbol-free offline PE resolution on Win 10–11, Windhawk 1.7+ compatible.
-// @version         0.3.0
+// @description     Centralized Winlogon-level hotkeys, ACPI power-button multi-tap actions, & key remapping: Screen Off Without Sleep (umpo ALPC or native ScreenOff, with PowerToys Awake override & lid-close support), Genuine Soft Lockscreen, Native Slide to Shutdown, and Winlogon-level Keyboard Manager media/custom remaps—symbol-free offline PE resolution on Win 10–11, Windhawk 1.7+ compatible.
+// @version         0.4.0
 // @author          Antonomasia3rd
 // @include         winlogon.exe
 // @include         svchost.exe
@@ -74,6 +74,21 @@ action to **Do nothing** (`0`) so Windows does not enter sleep first:
 ```cmd
 powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0
 powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0
+powercfg /setactive SCHEME_CURRENT
+```
+
+5. **ACPI Power Button Multi-Tap Actions (opt-in, symbol-free ETW)**:
+   - Subscribes in real time to `Microsoft-Windows-Kernel-Acpi` ETW Event ID 24
+     (`ACPI_ETW_EVENT_BUTTON_NOTIFICATION`, `{c514638f-7723-485b-bcfc-96565d735d4a}`)
+     directly from `winlogon.exe` (`LocalSystem`), catching every Control Method
+     (`PNP0C0C`) power button press (filtering out `SYS_BUTTON_WAKE` events).
+   - Maps **single**, **double**, and **triple** presses within a configurable
+     tap window to Screen Off, Soft Lockscreen, Native Slide to Shutdown, Sleep,
+     Hibernate, Graceful Shutdown, or Manual BSoD (`0xDEADDEAD`).
+   - Set Windows' native power-button action to **Do nothing** (`0`) first:
+```cmd
+powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS PBUTTONACTION 0
+powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS PBUTTONACTION 0
 powercfg /setactive SCHEME_CURRENT
 ```
 */
@@ -296,6 +311,53 @@ powercfg /setactive SCHEME_CURRENT
     - alwaysAllLocks: Always use LogonUI's own lock screen for soft and real locks
     - off: Stock Windows behavior (LockApp only)
   $name: Soft Lockscreen Options
+- powerButton:
+  - enable: false
+    $name: Enable ACPI power button multi-tap actions
+    $description: >-
+      Listen to Microsoft-Windows-Kernel-Acpi ETW (Event ID 24) for Control
+      Method (PNP0C0C) power button presses and map single/double/triple taps
+      to custom actions. Requires Windows' native power-button action to be set
+      to "Do nothing" (PBUTTONACTION = 0).
+  - tapWindowMs: 600
+    $name: Multi-tap window (milliseconds)
+    $description: >-
+      Maximum interval (200 to 2500 ms) between consecutive power button presses
+      to count as a double or triple press.
+  - singlePress: screenOff
+    $name: Single press action
+    $options:
+    - none: Do nothing
+    - screenOff: Screen Off
+    - softLock: Soft Lockscreen
+    - slideToShutdown: Slide to Shutdown
+    - sleep: Sleep
+    - hibernate: Hibernate
+    - shutdown: Shut down
+    - bsod: Manual BSoD (0xDEADDEAD)
+  - doublePress: slideToShutdown
+    $name: Double press action
+    $options:
+    - none: Do nothing
+    - screenOff: Screen Off
+    - softLock: Soft Lockscreen
+    - slideToShutdown: Slide to Shutdown
+    - sleep: Sleep
+    - hibernate: Hibernate
+    - shutdown: Shut down
+    - bsod: Manual BSoD (0xDEADDEAD)
+  - triplePress: none
+    $name: Triple press action
+    $options:
+    - none: Do nothing
+    - screenOff: Screen Off
+    - softLock: Soft Lockscreen
+    - slideToShutdown: Slide to Shutdown
+    - sleep: Sleep
+    - hibernate: Hibernate
+    - shutdown: Shut down
+    - bsod: Manual BSoD (0xDEADDEAD)
+  $name: Power Button Multi-Tap (ACPI ETW)
 - enableLogging: false
   $name: Verbose logging
   $description: Log state transitions and diagnostics to Windhawk's mod log.
@@ -303,6 +365,8 @@ powercfg /setactive SCHEME_CURRENT
 // ==/WindhawkModSettings==
 
 #include <windows.h>
+#include <evntrace.h>
+#include <evntcons.h>
 #include <powrprof.h>
 #include <sddl.h>
 #include <wtsapi32.h>
@@ -354,6 +418,11 @@ constexpr GUID kGuidLidSwitchStateChange = {
     0xba3e0f4d, 0xb817, 0x4094,
     {0xa2, 0xd1, 0xd5, 0x63, 0x79, 0xe6, 0xa0, 0xf3}};
 
+// {c514638f-7723-485b-bcfc-96565d735d4a} — Microsoft-Windows-Kernel-Acpi
+constexpr GUID kGuidKernelAcpiProvider = {
+    0xc514638f, 0x7723, 0x485b,
+    {0xbc, 0xfc, 0x96, 0x56, 0x5d, 0x73, 0x5d, 0x4a}};
+
 constexpr GUID kGuidPowerModeNone = {0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0}};
 
 // ---------------------------------------------------------------------------
@@ -372,8 +441,16 @@ constexpr int kHotkeyIdBase = 0x5700;
 constexpr UINT kMsgReloadSettings = WM_APP + 1;
 constexpr UINT kMsgLockscreenHotkey = WM_APP + 2;
 constexpr UINT kMsgSoftLockState = WM_APP + 3;
+constexpr UINT kMsgPowerButtonTap = WM_APP + 4;
 constexpr UINT_PTR kTimerWaitKeyRelease = 1;
 constexpr UINT_PTR kTimerWatchdog = 2;
+constexpr UINT_PTR kTimerPowerButtonTap = 3;
+
+constexpr USHORT kAcpiEventButtonNotification = 24;
+constexpr ULONGLONG kAcpiButtonKeyword = 0x8000000000000001ULL;
+constexpr DWORD kSysButtonPowerFlag = 0x00000001u;
+constexpr DWORD kSysButtonWakeFlag = 0x80000000u;
+constexpr ULONGLONG kPowerBtnDebounceMs = 80;
 
 constexpr DWORD kKeyReleasePollMs = 40;
 constexpr DWORD kMaxKeyReleaseWaitMs = 1000;
@@ -412,6 +489,17 @@ enum class HotkeyAction {
     SoftLock,
     SlideToShutdown,
     SendKey,
+};
+
+enum class PowerButtonAction : uint32_t {
+    None = 0,
+    ScreenOff = 1,
+    SoftLock = 2,
+    SlideToShutdown = 3,
+    Sleep = 4,
+    Hibernate = 5,
+    Shutdown = 6,
+    Bsod = 7,
 };
 
 struct RegisteredHotkey {
@@ -539,6 +627,14 @@ std::atomic<DWORD> g_screenOffIdleSeconds{1};
 std::atomic<bool> g_overrideDisplayRequests{true};
 std::atomic<bool> g_lockOnScreenOff{false};
 std::atomic<bool> g_handleLidClose{false};
+std::atomic<bool> g_powerButtonEnable{false};
+std::atomic<DWORD> g_powerButtonTapWindowMs{600};
+std::atomic<uint32_t> g_powerButtonSingleAction{
+    static_cast<uint32_t>(PowerButtonAction::ScreenOff)};
+std::atomic<uint32_t> g_powerButtonDoubleAction{
+    static_cast<uint32_t>(PowerButtonAction::SlideToShutdown)};
+std::atomic<uint32_t> g_powerButtonTripleAction{
+    static_cast<uint32_t>(PowerButtonAction::None)};
 std::atomic<bool> g_instantBlackout{false};
 std::atomic<DWORD> g_softLockDelaySeconds{300};
 std::atomic<bool> g_softLockApplyAll{false};
@@ -607,6 +703,16 @@ ULONGLONG g_lastDisplayOnTick = 0;
 bool g_lidStateInitialized = false;
 bool g_lidClosed = false;
 
+// ACPI ETW power button listener state
+SRWLOCK g_acpiTraceLock = SRWLOCK_INIT;
+HANDLE g_acpiTraceThread = nullptr;
+std::atomic<TRACEHANDLE> g_acpiTraceHandle{INVALID_PROCESSTRACE_HANDLE};
+std::atomic<bool> g_acpiTraceStopping{false};
+std::atomic<ULONGLONG> g_lastAcpiPowerBtnEventMs{0};
+int g_powerBtnTapCount = 0;
+ULONGLONG g_powerBtnLastTapEventMs = 0;
+std::wstring g_acpiTraceSessionName;
+
 // ---------------------------------------------------------------------------
 // Logging & Common Settings
 // ---------------------------------------------------------------------------
@@ -644,6 +750,53 @@ void LoadCommonSettings() {
                             std::memory_order_relaxed);
     g_handleLidClose.store(Wh_GetIntSetting(L"screenOff.handleLidClose") != 0,
                            std::memory_order_relaxed);
+    g_powerButtonEnable.store(Wh_GetIntSetting(L"powerButton.enable") != 0,
+                              std::memory_order_relaxed);
+
+    int tapWindowMs = Wh_GetIntSetting(L"powerButton.tapWindowMs");
+    if (tapWindowMs < 200) {
+        tapWindowMs = 200;
+    } else if (tapWindowMs > 2500) {
+        tapWindowMs = 2500;
+    }
+    g_powerButtonTapWindowMs.store(static_cast<DWORD>(tapWindowMs),
+                                   std::memory_order_relaxed);
+
+    auto parsePbAction = [](PCWSTR key, PowerButtonAction fallback) {
+        PCWSTR val = Wh_GetStringSetting(key);
+        PowerButtonAction act = fallback;
+        if (val) {
+            if (_wcsicmp(val, L"none") == 0) {
+                act = PowerButtonAction::None;
+            } else if (_wcsicmp(val, L"screenOff") == 0) {
+                act = PowerButtonAction::ScreenOff;
+            } else if (_wcsicmp(val, L"softLock") == 0) {
+                act = PowerButtonAction::SoftLock;
+            } else if (_wcsicmp(val, L"slideToShutdown") == 0) {
+                act = PowerButtonAction::SlideToShutdown;
+            } else if (_wcsicmp(val, L"sleep") == 0) {
+                act = PowerButtonAction::Sleep;
+            } else if (_wcsicmp(val, L"hibernate") == 0) {
+                act = PowerButtonAction::Hibernate;
+            } else if (_wcsicmp(val, L"shutdown") == 0) {
+                act = PowerButtonAction::Shutdown;
+            } else if (_wcsicmp(val, L"bsod") == 0) {
+                act = PowerButtonAction::Bsod;
+            }
+            Wh_FreeStringSetting(val);
+        }
+        return static_cast<uint32_t>(act);
+    };
+    g_powerButtonSingleAction.store(
+        parsePbAction(L"powerButton.singlePress", PowerButtonAction::ScreenOff),
+        std::memory_order_relaxed);
+    g_powerButtonDoubleAction.store(
+        parsePbAction(L"powerButton.doublePress",
+                      PowerButtonAction::SlideToShutdown),
+        std::memory_order_relaxed);
+    g_powerButtonTripleAction.store(
+        parsePbAction(L"powerButton.triplePress", PowerButtonAction::None),
+        std::memory_order_relaxed);
     g_instantBlackout.store(Wh_GetIntSetting(L"screenOff.instantBlackout") != 0,
                             std::memory_order_relaxed);
 
@@ -2530,6 +2683,362 @@ void TriggerSlideToShutdown() {
         ok);
 }
 
+using RtlAdjustPrivilege_t = LONG(NTAPI*)(ULONG privilege,
+                                          BOOLEAN enable,
+                                          BOOLEAN currentThread,
+                                          PBOOLEAN enabled);
+using NtRaiseHardError_t = LONG(NTAPI*)(LONG errorStatus,
+                                        ULONG numberOfParameters,
+                                        ULONG unicodeStringParameterMask,
+                                        PULONG_PTR parameters,
+                                        ULONG validResponseOption,
+                                        PULONG response);
+
+void TriggerManualBsod() {
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    if (!ntdll) {
+        return;
+    }
+    auto pRtlAdjustPrivilege = reinterpret_cast<RtlAdjustPrivilege_t>(
+        GetProcAddress(ntdll, "RtlAdjustPrivilege"));
+    auto pNtRaiseHardError = reinterpret_cast<NtRaiseHardError_t>(
+        GetProcAddress(ntdll, "NtRaiseHardError"));
+    if (!pRtlAdjustPrivilege || !pNtRaiseHardError) {
+        LogAlways(L"[winlogon] Manual BSoD unavailable (ntdll exports missing)");
+        return;
+    }
+
+    BOOLEAN prevEnabled = FALSE;
+    // SeShutdownPrivilege = 19
+    pRtlAdjustPrivilege(19, TRUE, FALSE, &prevEnabled);
+    ULONG response = 0;
+    // 0xDEADDEAD = MANUALLY_INITIATED_CRASH1, OptionShutdownSystem = 6
+    const LONG st = pNtRaiseHardError(static_cast<LONG>(0xDEADDEADu), 0, 0,
+                                      nullptr, 6, &response);
+    LogAlways(L"[winlogon] NtRaiseHardError(0xDEADDEAD) returned 0x%08lX", st);
+}
+
+void TriggerGracefulShutdown() {
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    if (ntdll) {
+        auto pRtlAdjustPrivilege = reinterpret_cast<RtlAdjustPrivilege_t>(
+            GetProcAddress(ntdll, "RtlAdjustPrivilege"));
+        if (pRtlAdjustPrivilege) {
+            BOOLEAN prev = FALSE;
+            pRtlAdjustPrivilege(19, TRUE, FALSE, &prev);
+        }
+    }
+    InitiateSystemShutdownExW(nullptr, nullptr, 0, FALSE, FALSE,
+                              SHTDN_REASON_MAJOR_OTHER |
+                                  SHTDN_REASON_MINOR_OTHER |
+                                  SHTDN_REASON_FLAG_PLANNED);
+}
+
+void ExecutePowerButtonAction(HWND hwnd,
+                              PowerButtonAction action,
+                              const wchar_t* label) {
+    if (action == PowerButtonAction::None) {
+        return;
+    }
+    if (!IsActiveConsoleSession()) {
+        return;
+    }
+    LogInfo(L"[winlogon] Power button %s -> action=%u", label,
+            static_cast<unsigned>(action));
+    switch (action) {
+        case PowerButtonAction::ScreenOff:
+            if (!IsWakeGuardActive()) {
+                TriggerScreenOff(hwnd, label);
+            }
+            break;
+        case PowerButtonAction::SoftLock:
+            TriggerSoftLockscreen(hwnd);
+            break;
+        case PowerButtonAction::SlideToShutdown:
+            TriggerSlideToShutdown();
+            break;
+        case PowerButtonAction::Sleep:
+            SetSuspendState(FALSE, FALSE, FALSE);
+            break;
+        case PowerButtonAction::Hibernate:
+            SetSuspendState(TRUE, FALSE, FALSE);
+            break;
+        case PowerButtonAction::Shutdown:
+            TriggerGracefulShutdown();
+            break;
+        case PowerButtonAction::Bsod:
+            TriggerManualBsod();
+            break;
+        case PowerButtonAction::None:
+        default:
+            break;
+    }
+}
+
+void FlushPowerButtonTaps(HWND hwnd) {
+    KillTimer(hwnd, kTimerPowerButtonTap);
+    const int count = g_powerBtnTapCount;
+    g_powerBtnTapCount = 0;
+    if (count <= 0) {
+        return;
+    }
+    if (count == 1) {
+        ExecutePowerButtonAction(
+            hwnd,
+            static_cast<PowerButtonAction>(
+                g_powerButtonSingleAction.load(std::memory_order_relaxed)),
+            L"power button single press");
+    } else if (count == 2) {
+        ExecutePowerButtonAction(
+            hwnd,
+            static_cast<PowerButtonAction>(
+                g_powerButtonDoubleAction.load(std::memory_order_relaxed)),
+            L"power button double press");
+    } else {
+        ExecutePowerButtonAction(
+            hwnd,
+            static_cast<PowerButtonAction>(
+                g_powerButtonTripleAction.load(std::memory_order_relaxed)),
+            L"power button triple press");
+    }
+}
+
+void HandlePowerButtonTap(HWND hwnd, ULONGLONG eventTimeMs) {
+    if (!g_powerButtonEnable.load(std::memory_order_relaxed)) {
+        return;
+    }
+
+    const DWORD windowMs =
+        g_powerButtonTapWindowMs.load(std::memory_order_relaxed);
+    const auto doubleAct = static_cast<PowerButtonAction>(
+        g_powerButtonDoubleAction.load(std::memory_order_relaxed));
+    const auto tripleAct = static_cast<PowerButtonAction>(
+        g_powerButtonTripleAction.load(std::memory_order_relaxed));
+
+    if (g_powerBtnTapCount > 0 && eventTimeMs >= g_powerBtnLastTapEventMs &&
+        (eventTimeMs - g_powerBtnLastTapEventMs) > windowMs) {
+        FlushPowerButtonTaps(hwnd);
+    }
+
+    g_powerBtnTapCount++;
+    g_powerBtnLastTapEventMs = eventTimeMs;
+    LogInfo(L"[winlogon] ACPI power button tap #%d (ts=%llu ms)",
+            g_powerBtnTapCount, eventTimeMs);
+
+    const int maxConfiguredTaps =
+        (tripleAct != PowerButtonAction::None)
+            ? 3
+            : ((doubleAct != PowerButtonAction::None) ? 2 : 1);
+
+    if (g_powerBtnTapCount >= maxConfiguredTaps) {
+        FlushPowerButtonTaps(hwnd);
+    } else {
+        SetTimer(hwnd, kTimerPowerButtonTap, windowMs + 150, nullptr);
+    }
+}
+
+VOID WINAPI AcpiButtonEventRecordCallback(PEVENT_RECORD eventRecord) {
+    if (!eventRecord || g_acpiTraceStopping.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (!GuidEqual(eventRecord->EventHeader.ProviderId,
+                   kGuidKernelAcpiProvider)) {
+        return;
+    }
+    if (eventRecord->EventHeader.EventDescriptor.Id !=
+        kAcpiEventButtonNotification) {
+        return;
+    }
+
+    // Verified payload layout from acpi!AcpiDiagTraceButtonNotification:
+    //   UINT16 NameLength (WCHAR count)
+    //   WCHAR  Name[NameLength]
+    //   UINT32 Capabilities (bit 0 = SYS_BUTTON_POWER)
+    //   UINT32 Events       (bit 0 = SYS_BUTTON_POWER, bit 31 = SYS_BUTTON_WAKE)
+    const auto* data = static_cast<const uint8_t*>(eventRecord->UserData);
+    const USHORT len = eventRecord->UserDataLength;
+    if (!data || len < sizeof(UINT16) + sizeof(UINT32) * 2) {
+        return;
+    }
+
+    UINT16 nameChars = 0;
+    std::memcpy(&nameChars, data, sizeof(nameChars));
+    const size_t offset =
+        sizeof(UINT16) + static_cast<size_t>(nameChars) * sizeof(WCHAR);
+    if (offset + sizeof(UINT32) * 2 > len) {
+        return;
+    }
+
+    UINT32 capabilities = 0;
+    UINT32 events = 0;
+    std::memcpy(&capabilities, data + offset, sizeof(capabilities));
+    std::memcpy(&events, data + offset + sizeof(UINT32), sizeof(events));
+
+    if ((events & kSysButtonPowerFlag) == 0 ||
+        (events & kSysButtonWakeFlag) != 0) {
+        return;
+    }
+
+    // ClientContext = 2 (System time in 100ns units) -> milliseconds
+    const ULONGLONG eventMs =
+        static_cast<ULONGLONG>(eventRecord->EventHeader.TimeStamp.QuadPart) /
+        10000ULL;
+    const ULONGLONG prevMs =
+        g_lastAcpiPowerBtnEventMs.exchange(eventMs, std::memory_order_relaxed);
+    if (prevMs != 0 && eventMs >= prevMs &&
+        (eventMs - prevMs) < kPowerBtnDebounceMs) {
+        return;
+    }
+
+    HWND hwnd = g_controlHwnd.load(std::memory_order_acquire);
+    if (hwnd) {
+        PostMessageW(hwnd, kMsgPowerButtonTap, static_cast<WPARAM>(eventMs), 0);
+    }
+}
+
+std::wstring BuildAcpiTraceSessionName() {
+    DWORD sid = 0;
+    ProcessIdToSessionId(GetCurrentProcessId(), &sid);
+    wchar_t buf[96];
+    _snwprintf(buf, ARRAYSIZE(buf) - 1, L"WinlogonTweaksAcpiBtn_S%lu", sid);
+    buf[ARRAYSIZE(buf) - 1] = L'\0';
+    return buf;
+}
+
+void StopAcpiTraceSessionByName(const std::wstring& sessionName) {
+    if (sessionName.empty()) {
+        return;
+    }
+    const size_t nameBytes = (sessionName.size() + 1) * sizeof(WCHAR);
+    const size_t totalBytes = sizeof(EVENT_TRACE_PROPERTIES) + nameBytes;
+    std::vector<uint8_t> buf(totalBytes, 0);
+    auto* props = reinterpret_cast<EVENT_TRACE_PROPERTIES*>(buf.data());
+    props->Wnode.BufferSize = static_cast<ULONG>(totalBytes);
+    props->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
+    ControlTraceW(0, sessionName.c_str(), props, EVENT_TRACE_CONTROL_STOP);
+}
+
+DWORD WINAPI AcpiPowerButtonTraceThread(LPVOID) {
+    const std::wstring sessionName = g_acpiTraceSessionName;
+    StopAcpiTraceSessionByName(sessionName);
+
+    const size_t nameBytes = (sessionName.size() + 1) * sizeof(WCHAR);
+    const size_t totalBytes = sizeof(EVENT_TRACE_PROPERTIES) + nameBytes;
+    std::vector<uint8_t> buf(totalBytes, 0);
+    auto* props = reinterpret_cast<EVENT_TRACE_PROPERTIES*>(buf.data());
+    props->Wnode.BufferSize = static_cast<ULONG>(totalBytes);
+    props->Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+    props->Wnode.ClientContext = 2;  // System time (100ns units)
+    props->BufferSize = 4;           // 4 KB buffers
+    props->MinimumBuffers = 2;
+    props->MaximumBuffers = 4;
+    props->FlushTimer = 1;
+    props->LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
+    props->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
+
+    TRACEHANDLE sessionHandle = 0;
+    ULONG status = StartTraceW(&sessionHandle, sessionName.c_str(), props);
+    if (status != ERROR_SUCCESS) {
+        LogAlways(L"[winlogon] StartTraceW(%s) failed (%lu)",
+                  sessionName.c_str(), status);
+        return 0;
+    }
+
+    status = EnableTraceEx2(sessionHandle, &kGuidKernelAcpiProvider,
+                            EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                            TRACE_LEVEL_INFORMATION, kAcpiButtonKeyword, 0, 0,
+                            nullptr);
+    if (status != ERROR_SUCCESS) {
+        LogAlways(L"[winlogon] EnableTraceEx2(Kernel-Acpi) failed (%lu)",
+                  status);
+        StopAcpiTraceSessionByName(sessionName);
+        return 0;
+    }
+
+    EVENT_TRACE_LOGFILEW logfile{};
+    logfile.LoggerName = const_cast<LPWSTR>(sessionName.c_str());
+    logfile.ProcessTraceMode =
+        PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
+    logfile.EventRecordCallback = AcpiButtonEventRecordCallback;
+
+    TRACEHANDLE traceHandle = OpenTraceW(&logfile);
+    if (traceHandle == INVALID_PROCESSTRACE_HANDLE) {
+        LogAlways(L"[winlogon] OpenTraceW(%s) failed (%lu)",
+                  sessionName.c_str(), GetLastError());
+        StopAcpiTraceSessionByName(sessionName);
+        return 0;
+    }
+
+    g_acpiTraceHandle.store(traceHandle, std::memory_order_release);
+    LogInfo(L"[winlogon] ACPI power button ETW listener started (%s)",
+            sessionName.c_str());
+
+    ProcessTrace(&traceHandle, 1, nullptr, nullptr);
+
+    TRACEHANDLE toClose = g_acpiTraceHandle.exchange(
+        INVALID_PROCESSTRACE_HANDLE, std::memory_order_acq_rel);
+    if (toClose != INVALID_PROCESSTRACE_HANDLE) {
+        CloseTrace(toClose);
+    }
+    StopAcpiTraceSessionByName(sessionName);
+    LogInfo(L"[winlogon] ACPI power button ETW listener stopped");
+    return 0;
+}
+
+void StopPowerButtonTrace() {
+    AcquireSRWLockExclusive(&g_acpiTraceLock);
+    g_acpiTraceStopping.store(true, std::memory_order_release);
+    const std::wstring sessionName = g_acpiTraceSessionName;
+    HANDLE thread = g_acpiTraceThread;
+    g_acpiTraceThread = nullptr;
+    ReleaseSRWLockExclusive(&g_acpiTraceLock);
+
+    if (!sessionName.empty()) {
+        StopAcpiTraceSessionByName(sessionName);
+    }
+    TRACEHANDLE th = g_acpiTraceHandle.exchange(INVALID_PROCESSTRACE_HANDLE,
+                                                std::memory_order_acq_rel);
+    if (th != INVALID_PROCESSTRACE_HANDLE) {
+        CloseTrace(th);
+    }
+    if (thread) {
+        if (WaitForSingleObject(thread, 2500) == WAIT_OBJECT_0) {
+            CloseHandle(thread);
+        } else {
+            HMODULE pinned = nullptr;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&StopPowerButtonTrace), &pinned);
+            LogAlways(
+                L"[winlogon] ACPI trace thread did not exit in time; pinning");
+        }
+    }
+}
+
+void SyncPowerButtonTrace(HWND hwnd) {
+    const bool wantEnabled =
+        g_powerButtonEnable.load(std::memory_order_relaxed);
+    if (!wantEnabled) {
+        if (hwnd) {
+            KillTimer(hwnd, kTimerPowerButtonTap);
+        }
+        g_powerBtnTapCount = 0;
+        StopPowerButtonTrace();
+        return;
+    }
+    AcquireSRWLockExclusive(&g_acpiTraceLock);
+    if (!g_acpiTraceThread) {
+        g_acpiTraceStopping.store(false, std::memory_order_release);
+        g_lastAcpiPowerBtnEventMs.store(0, std::memory_order_relaxed);
+        g_acpiTraceSessionName = BuildAcpiTraceSessionName();
+        g_acpiTraceThread = CreateThread(nullptr, 0, AcpiPowerButtonTraceThread,
+                                         nullptr, 0, nullptr);
+    }
+    ReleaseSRWLockExclusive(&g_acpiTraceLock);
+}
+
+
 bool IsExtendedVk(UINT vk) {
     switch (vk) {
         case VK_INSERT:
@@ -3482,6 +3991,7 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd,
             g_lidStateInitialized = false;
             g_lidClosed = false;
             ApplyAllHotkeySettings(hwnd);
+            SyncPowerButtonTrace(hwnd);
             g_hardLocked = IsCurrentSessionLocked();
             g_softLockActive = false;
             if (g_hardLocked) {
@@ -3540,6 +4050,10 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd,
             HandleHotkeyTrigger(hwnd, static_cast<int>(wParam), L"lockscreen");
             return 0;
 
+        case kMsgPowerButtonTap:
+            HandlePowerButtonTap(hwnd, static_cast<ULONGLONG>(wParam));
+            return 0;
+
         case kMsgSoftLockState:
             if (wParam != 0) {
                 g_softLockActive = true;
@@ -3573,11 +4087,16 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd,
                 FinishFlowRestoreAll(hwnd, L"watchdog");
                 return 0;
             }
+            if (wParam == kTimerPowerButtonTap) {
+                FlushPowerButtonTaps(hwnd);
+                return 0;
+            }
 
             break;
 
         case kMsgReloadSettings:
             ApplyAllHotkeySettings(hwnd);
+            SyncPowerButtonTrace(hwnd);
             return 0;
 
         case WM_CLOSE:
@@ -3589,8 +4108,11 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd,
             g_hardLocked = false;
             g_softLockActive = false;
             StopLockscreenHooks();
+            StopPowerButtonTrace();
             KillTimer(hwnd, kTimerWaitKeyRelease);
             KillTimer(hwnd, kTimerWatchdog);
+            KillTimer(hwnd, kTimerPowerButtonTap);
+            g_powerBtnTapCount = 0;
             g_hasPendingHotkey = false;
             DestroyBlackoutOverlay();
             if (g_displayNotify) {
@@ -3888,7 +4410,7 @@ BOOL Wh_ModInit() {
 
         g_role = Role::Winlogon;
         LogInfo(
-            L"[winlogon] Winlogon Tweaks v0.3.0 initialized (SoftLock=%d SlideToShutdown=%d)",
+            L"[winlogon] Winlogon Tweaks v0.4.0 initialized (SoftLock=%d SlideToShutdown=%d)",
             g_softLockReady ? 1 : 0, g_slideToShutdownReady ? 1 : 0);
         return TRUE;
     }
@@ -3902,6 +4424,7 @@ void Wh_ModBeforeUninit() {
     }
 
     if (g_role == Role::Winlogon) {
+        StopPowerButtonTrace();
         HWND hwnd = g_controlHwnd.load(std::memory_order_acquire);
         if (hwnd) {
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
