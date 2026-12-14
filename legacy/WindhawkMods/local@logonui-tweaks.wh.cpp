@@ -1069,6 +1069,12 @@ the mod's source in LogonUITweaksResources.
     $description: >-
       Removes rounded corners on sign-in controls while keeping circular
       account pictures (not Windows 11 default).
+  - squareAvatar: false
+    $name: Square account pictures (Windows 8 / 8.1 style)
+    $description: >-
+      Removes circular rounding on account pictures and profile avatars so they
+      render as sharp squares like Windows 8 and 8.1. Also enabled automatically
+      when Lock screen and sign-in style is set to Windows 8 or Windows 8.1.
   - keepOnLoading:
     - wallpaper: false
       $name: Wallpaper
@@ -1129,26 +1135,30 @@ the mod's source in LogonUITweaksResources.
   - style: windows
     $name: Lock screen and sign-in style
     $description: >-
-      Restores Windows 10 1507/1511's sliding curtain (no swipe fade),
-      preloaded controls, and separate sign-in background.
+      Restores classic sliding lock curtain (no swipe fade), preloaded
+      controls, and separate sign-in background. Windows 8 and Windows 8.1
+      presets also apply sharp controls, square account pictures, dotted
+      ProgressRing, and solid accent status screens when left at defaults.
     $options:
     - windows: Same as Windows
     - windows10_1511: Windows 10 1507 and 1511
+    - windows81: Windows 8.1
+    - windows8: Windows 8
   - signInBackground: accent
-    $name: Sign-in background (1507 / 1511 style)
+    $name: Sign-in background (classic style)
     $description: >-
       What appears behind the sign-in box under the sliding lock screen curtain.
     $options:
-    - accent: Windows 10 dark accent colour (DisableLogonBackgroundImage)
+    - accent: Accent colour (DisableLogonBackgroundImage)
     - image: Image file below (e.g. Windows 10 Hero wallpaper)
     - customColor: Custom solid colour below (not Windows behaviour)
   - signInBackgroundImage: ""
-    $name: Sign-in background image path (1507 / 1511 style)
+    $name: Sign-in background image path (classic style)
     $description: >-
       Full path to an image file when Sign-in background is set to Image file
       below.
   - signInBackgroundColor: "#005A9E"
-    $name: Custom sign-in background colour (1507 / 1511 style)
+    $name: Custom sign-in background colour (classic style)
     $description: >-
       Hex colour (#RRGGBB) when Sign-in background is set to Custom solid
       colour below.
@@ -39361,15 +39371,45 @@ bool ShouldForceCredentialPage(ViewMode mode,
            !credentialPageActive && !alreadyForcedOnRoot;
 }
 
-bool ShouldZeroCornerRadius(double topLeft,
-                            double topRight,
-                            double bottomRight,
-                            double bottomLeft) {
+bool ShouldZeroCornerRadiusForOptions(double topLeft,
+                                      double topRight,
+                                      double bottomRight,
+                                      double bottomLeft,
+                                      bool zeroControlCorners,
+                                      bool zeroCircularCorners) {
     const double minCorner =
         std::min({topLeft, topRight, bottomRight, bottomLeft});
     const double maxCorner =
         std::max({topLeft, topRight, bottomRight, bottomLeft});
-    return minCorner >= 0.0 && maxCorner > 0.0 && maxCorner <= 12.0;
+    if (minCorner < 0.0 || maxCorner <= 0.0) {
+        return false;
+    }
+    if (zeroControlCorners && zeroCircularCorners) {
+        return true;
+    }
+    if (zeroControlCorners) {
+        return maxCorner <= 12.0;
+    }
+    if (zeroCircularCorners) {
+        return maxCorner > 12.0;
+    }
+    return false;
+}
+
+bool ShouldZeroCornerRadius(double topLeft,
+                            double topRight,
+                            double bottomRight,
+                            double bottomLeft) {
+    return ShouldZeroCornerRadiusForOptions(topLeft, topRight, bottomRight,
+                                            bottomLeft, true, false);
+}
+
+bool ShouldSquareAvatarEllipse(double width, double height) {
+    if (width < 24.0 || height < 24.0) {
+        return false;
+    }
+    const double diff = width > height ? (width - height) : (height - width);
+    return diff <= 2.0;
 }
 // [statusscreen-logic end]
 
@@ -39970,14 +40010,22 @@ struct SavedCorner {
     IInspectable originalValue{nullptr};
 };
 
+struct SavedSquareAvatar {
+    winrt::weak_ref<Shapes::Ellipse> ellipse;
+    void* ellipseAbi = nullptr;
+    winrt::weak_ref<Controls::Panel> parent;
+    winrt::weak_ref<Shapes::Rectangle> rect;
+    IInspectable originalOpacity{nullptr};
+    int64_t fillCallbackToken = 0;
+    int64_t visCallbackToken = 0;
+};
+
 struct SavedCorners {
     std::vector<SavedCorner> entries;
+    std::vector<SavedSquareAvatar> squareAvatars;
 };
 
 void RestoreSharpCorners(SavedCorners& saved) {
-    if (saved.entries.empty()) {
-        return;
-    }
     const IInspectable unset = DependencyProperty::UnsetValue();
     for (const auto& entry : saved.entries) {
         try {
@@ -39994,15 +40042,53 @@ void RestoreSharpCorners(SavedCorners& saved) {
         }
     }
     saved.entries.clear();
+
+    for (const auto& avatar : saved.squareAvatars) {
+        try {
+            if (const auto ellipse = avatar.ellipse.get()) {
+                if (avatar.fillCallbackToken != 0) {
+                    ellipse.UnregisterPropertyChangedCallback(
+                        Shapes::Shape::FillProperty(),
+                        avatar.fillCallbackToken);
+                }
+                if (avatar.visCallbackToken != 0) {
+                    ellipse.UnregisterPropertyChangedCallback(
+                        UIElement::VisibilityProperty(),
+                        avatar.visCallbackToken);
+                }
+                if (avatar.originalOpacity == unset) {
+                    ellipse.ClearValue(UIElement::OpacityProperty());
+                } else {
+                    ellipse.SetValue(UIElement::OpacityProperty(),
+                                     avatar.originalOpacity);
+                }
+            }
+            if (const auto parent = avatar.parent.get()) {
+                if (const auto rect = avatar.rect.get()) {
+                    const auto children = parent.Children();
+                    uint32_t idx = 0;
+                    if (children.IndexOf(rect, idx)) {
+                        children.RemoveAt(idx);
+                    }
+                }
+            }
+        } catch (...) {
+        }
+    }
+    saved.squareAvatars.clear();
 }
 
 void TryZeroCornerElement(DependencyObject const& element,
                           DependencyProperty const& dp,
                           CornerRadius const& radius,
+                          bool zeroControlCorners,
+                          bool zeroCircularCorners,
                           SavedCorners* saved) {
     if (!element || !dp || !saved ||
-        !ShouldZeroCornerRadius(radius.TopLeft, radius.TopRight,
-                                 radius.BottomRight, radius.BottomLeft)) {
+        !ShouldZeroCornerRadiusForOptions(radius.TopLeft, radius.TopRight,
+                                          radius.BottomRight, radius.BottomLeft,
+                                          zeroControlCorners,
+                                          zeroCircularCorners)) {
         return;
     }
     void* const elementAbi = ComIdentity(element);
@@ -40018,13 +40104,128 @@ void TryZeroCornerElement(DependencyObject const& element,
     element.SetValue(dp, winrt::box_value(CornerRadius{0.0, 0.0, 0.0, 0.0}));
 }
 
+void SyncSquareAvatarVisual(Shapes::Ellipse const& ellipse,
+                            Shapes::Rectangle const& rect) {
+    try {
+        rect.Fill(ellipse.Fill());
+        rect.Stroke(ellipse.Stroke());
+        rect.StrokeThickness(ellipse.StrokeThickness());
+        rect.Visibility(ellipse.Visibility());
+        const double w = ellipse.Width();
+        const double h = ellipse.Height();
+        if (w > 0.0 && w == w) {
+            rect.Width(w);
+        }
+        if (h > 0.0 && h == h) {
+            rect.Height(h);
+        }
+        rect.Margin(ellipse.Margin());
+        rect.HorizontalAlignment(ellipse.HorizontalAlignment());
+        rect.VerticalAlignment(ellipse.VerticalAlignment());
+        Controls::Grid::SetRow(rect, Controls::Grid::GetRow(ellipse));
+        Controls::Grid::SetColumn(rect, Controls::Grid::GetColumn(ellipse));
+        Controls::Grid::SetRowSpan(rect, Controls::Grid::GetRowSpan(ellipse));
+        Controls::Grid::SetColumnSpan(rect,
+                                      Controls::Grid::GetColumnSpan(ellipse));
+    } catch (...) {
+    }
+}
+
+void TrySquareAvatarEllipse(Shapes::Ellipse const& ellipse,
+                            SavedCorners* saved) {
+    if (!ellipse || !saved) {
+        return;
+    }
+    try {
+        double w = ellipse.Width();
+        double h = ellipse.Height();
+        if (!(w > 0.0 && w == w) || !(h > 0.0 && h == h)) {
+            w = ellipse.ActualWidth();
+            h = ellipse.ActualHeight();
+        }
+        if (!ShouldSquareAvatarEllipse(w, h)) {
+            return;
+        }
+        if (!ellipse.Fill()) {
+            return;
+        }
+        void* const ellipseAbi = ComIdentity(ellipse);
+        for (const auto& existing : saved->squareAvatars) {
+            if (existing.ellipseAbi == ellipseAbi) {
+                if (const auto rect = existing.rect.get()) {
+                    SyncSquareAvatarVisual(ellipse, rect);
+                }
+                return;
+            }
+        }
+        const auto parentObj = Media::VisualTreeHelper::GetParent(ellipse);
+        const auto parentPanel =
+            parentObj ? parentObj.try_as<Controls::Panel>() : nullptr;
+        if (!parentPanel) {
+            return;
+        }
+        const auto children = parentPanel.Children();
+        uint32_t ellipseIndex = 0;
+        if (!children.IndexOf(ellipse, ellipseIndex)) {
+            return;
+        }
+
+        Shapes::Rectangle rect;
+        rect.Name(L"WindhawkLogonUITweaksSquareAvatarRect");
+        rect.IsHitTestVisible(false);
+        SyncSquareAvatarVisual(ellipse, rect);
+
+        const IInspectable prevOpacity =
+            ellipse.ReadLocalValue(UIElement::OpacityProperty());
+        ellipse.Opacity(0.0);
+        children.InsertAt(ellipseIndex + 1, rect);
+
+        const winrt::weak_ref<Shapes::Ellipse> weakEllipse =
+            winrt::make_weak(ellipse);
+        const winrt::weak_ref<Shapes::Rectangle> weakRect =
+            winrt::make_weak(rect);
+        const int64_t fillTok = ellipse.RegisterPropertyChangedCallback(
+            Shapes::Shape::FillProperty(),
+            [weakEllipse, weakRect](DependencyObject const&,
+                                    DependencyProperty const&) {
+                if (g_unloading.load(std::memory_order_acquire)) {
+                    return;
+                }
+                if (const auto e = weakEllipse.get()) {
+                    if (const auto r = weakRect.get()) {
+                        SyncSquareAvatarVisual(e, r);
+                    }
+                }
+            });
+        const int64_t visTok = ellipse.RegisterPropertyChangedCallback(
+            UIElement::VisibilityProperty(),
+            [weakEllipse, weakRect](DependencyObject const&,
+                                    DependencyProperty const&) {
+                if (g_unloading.load(std::memory_order_acquire)) {
+                    return;
+                }
+                if (const auto e = weakEllipse.get()) {
+                    if (const auto r = weakRect.get()) {
+                        SyncSquareAvatarVisual(e, r);
+                    }
+                }
+            });
+
+        saved->squareAvatars.push_back({weakEllipse, ellipseAbi,
+                                        winrt::make_weak(parentPanel), weakRect,
+                                        prevOpacity, fillTok, visTok});
+    } catch (...) {
+    }
+}
+
 bool ApplySharpCorners(DependencyObject const& root,
-                       bool enable,
+                       bool zeroControlCorners,
+                       bool zeroCircularCorners,
                        SavedCorners* saved) {
     if (!saved) {
         return false;
     }
-    if (!enable) {
+    if (!zeroControlCorners && !zeroCircularCorners) {
         RestoreSharpCorners(*saved);
         return true;
     }
@@ -40037,31 +40238,42 @@ bool ApplySharpCorners(DependencyObject const& root,
         VisitSubtree(root, 4096, [&](DependencyObject const& node) {
             if (const auto border = node.try_as<Controls::Border>()) {
                 TryZeroCornerElement(node, props.border, border.CornerRadius(),
+                                     zeroControlCorners, zeroCircularCorners,
                                      saved);
             }
             if (props.control) {
                 if (const auto ctrl = node.try_as<Controls::IControl7>()) {
                     TryZeroCornerElement(node, props.control,
-                                         ctrl.CornerRadius(), saved);
+                                         ctrl.CornerRadius(),
+                                         zeroControlCorners,
+                                         zeroCircularCorners, saved);
                 }
             }
             if (props.presenter) {
                 if (const auto cp =
                         node.try_as<Controls::IContentPresenter4>()) {
                     TryZeroCornerElement(node, props.presenter,
-                                         cp.CornerRadius(), saved);
+                                         cp.CornerRadius(), zeroControlCorners,
+                                         zeroCircularCorners, saved);
                 }
             }
             if (props.grid) {
                 if (const auto g = node.try_as<Controls::IGrid2>()) {
                     TryZeroCornerElement(node, props.grid, g.CornerRadius(),
-                                         saved);
+                                         zeroControlCorners,
+                                         zeroCircularCorners, saved);
                 }
             }
             if (props.stackPanel) {
                 if (const auto sp = node.try_as<Controls::IStackPanel2>()) {
                     TryZeroCornerElement(node, props.stackPanel,
-                                         sp.CornerRadius(), saved);
+                                         sp.CornerRadius(), zeroControlCorners,
+                                         zeroCircularCorners, saved);
+                }
+            }
+            if (zeroCircularCorners) {
+                if (const auto ellipse = node.try_as<Shapes::Ellipse>()) {
+                    TrySquareAvatarEllipse(ellipse, saved);
                 }
             }
             return true;
@@ -40080,7 +40292,10 @@ struct Settings {
     SpinnerLayout spinnerLayout = SpinnerLayout::kWindows;
     SpinnerStyle spinnerStyle = SpinnerStyle::kWindows;
     bool sharpCorners = false;
+    bool squareAvatar = false;
     KeepOnLoadingConfig keepOnLoading;
+
+    bool AnyCornerTweaks() const { return sharpCorners || squareAvatar; }
 };
 
 Settings g_settings{};
@@ -40129,6 +40344,8 @@ void LoadSettings() {
 
     g_settings.sharpCorners =
         GuardedWhGetIntSetting(L"statusScreen.sharpCorners") != 0;
+    g_settings.squareAvatar =
+        GuardedWhGetIntSetting(L"statusScreen.squareAvatar") != 0;
     g_settings.keepOnLoading.wallpaper =
         GuardedWhGetIntSetting(L"statusScreen.keepOnLoading.wallpaper") != 0;
     g_settings.keepOnLoading.userList =
@@ -40136,6 +40353,25 @@ void LoadSettings() {
     g_settings.keepOnLoading.systemButtons =
         GuardedWhGetIntSetting(L"statusScreen.keepOnLoading.systemButtons") !=
         0;
+
+    // Authentic Windows 8 / 8.1 preset defaults when lockScreen.style selects
+    // windows8 or windows81: sharp controls, square account pictures, dotted
+    // ProgressRing, and solid accent status screens (respecting explicit overrides).
+    PCWSTR lockStyle = GuardedWhGetStringSetting(L"lockScreen.style");
+    const bool isWin8Preset =
+        lockStyle && (_wcsicmp(lockStyle, L"windows8") == 0 ||
+                      _wcsicmp(lockStyle, L"windows81") == 0);
+    GuardedWhFreeStringSetting(lockStyle);
+    if (isWin8Preset) {
+        g_settings.sharpCorners = true;
+        g_settings.squareAvatar = true;
+        if (g_settings.spinnerStyle == SpinnerStyle::kWindows) {
+            g_settings.spinnerStyle = SpinnerStyle::kWindows10;
+        }
+        if (g_settings.background == BackgroundMode::kWindows) {
+            g_settings.background = BackgroundMode::kAccent;
+        }
+    }
 }
 
 bool WantsLogonFunctions() {
@@ -40143,7 +40379,7 @@ bool WantsLogonFunctions() {
            g_settings.background != BackgroundMode::kWindows ||
            g_settings.spinnerLayout != SpinnerLayout::kWindows ||
            g_settings.spinnerStyle != SpinnerStyle::kWindows ||
-           g_settings.sharpCorners || g_settings.keepOnLoading.Any();
+           g_settings.AnyCornerTweaks() || g_settings.keepOnLoading.Any();
 }
 
 bool WantsPageHook() {
@@ -40151,7 +40387,7 @@ bool WantsPageHook() {
            g_settings.background != BackgroundMode::kWindows ||
            g_settings.spinnerLayout != SpinnerLayout::kWindows ||
            g_settings.spinnerStyle != SpinnerStyle::kWindows ||
-           g_settings.sharpCorners || g_settings.keepOnLoading.Any();
+           g_settings.AnyCornerTweaks() || g_settings.keepOnLoading.Any();
 }
 
 SRWLOCK g_stateLock = SRWLOCK_INIT;
@@ -40909,8 +41145,9 @@ void ApplyToTrackedControl(std::shared_ptr<TrackedControl> const& entry,
     if (g_settings.spinnerStyle != SpinnerStyle::kWindows) {
         ApplySpinnerStyle(control, g_settings.spinnerStyle, &entry->style);
     }
-    if (g_settings.sharpCorners) {
-        ApplySharpCorners(control, true, &entry->corners);
+    if (g_settings.AnyCornerTweaks()) {
+        ApplySharpCorners(control, g_settings.sharpCorners,
+                          g_settings.squareAvatar, &entry->corners);
     }
     if (!entry->fullScreen && (g_settings.keepOnLoading.userList ||
                                g_settings.keepOnLoading.systemButtons)) {
@@ -41017,7 +41254,7 @@ void TrackFrame(Controls::Page const& frame) {
         if (g_settings.keepOnLoading.Any()) {
             EnsureFrameKeepOnLoadingAttached(entry, frame);
         }
-        if (g_settings.sharpCorners) {
+        if (g_settings.AnyCornerTweaks()) {
             AcquireSRWLockExclusive(&g_stateLock);
             std::shared_ptr<TrackedCornerScope> scope;
             for (const auto& existing : g_cornerScopes) {
@@ -41034,7 +41271,8 @@ void TrackFrame(Controls::Page const& frame) {
                 g_cornerScopes.push_back(scope);
             }
             ReleaseSRWLockExclusive(&g_stateLock);
-            ApplySharpCorners(frame, true, &scope->corners);
+            ApplySharpCorners(frame, g_settings.sharpCorners,
+                              g_settings.squareAvatar, &scope->corners);
         }
         if (!entry->loadedAttached) {
             const std::weak_ptr<TrackedFrame> weakEntry = entry;
@@ -41095,7 +41333,7 @@ void AttachFromVisualTree(DependencyObject const& root) {
             return true;
         });
 
-        if (g_settings.sharpCorners) {
+        if (g_settings.AnyCornerTweaks()) {
             void* const identity = ComIdentity(top);
             AcquireSRWLockExclusive(&g_stateLock);
             std::shared_ptr<TrackedCornerScope> scope;
@@ -41113,7 +41351,8 @@ void AttachFromVisualTree(DependencyObject const& root) {
                 g_cornerScopes.push_back(scope);
             }
             ReleaseSRWLockExclusive(&g_stateLock);
-            ApplySharpCorners(top, true, &scope->corners);
+            ApplySharpCorners(top, g_settings.sharpCorners,
+                              g_settings.squareAvatar, &scope->corners);
         }
     } catch (...) {
     }
@@ -41220,7 +41459,7 @@ void __cdecl DisplayMessageInit_Hook(void* pThis) {
         if (const auto control = unknown.try_as<Controls::UserControl>()) {
             if (g_settings.spinnerLayout != SpinnerLayout::kWindows ||
                 g_settings.spinnerStyle != SpinnerStyle::kWindows ||
-                g_settings.sharpCorners || g_settings.keepOnLoading.Any()) {
+                g_settings.AnyCornerTweaks() || g_settings.keepOnLoading.Any()) {
                 TrackStatusControl(control, true);
             }
             if (g_settings.keepOnLoading.Any()) {
@@ -41244,7 +41483,7 @@ void __cdecl CredDisplayMessageInit_Hook(void* pThis) {
         if (const auto control = unknown.try_as<Controls::UserControl>()) {
             if (g_settings.spinnerLayout != SpinnerLayout::kWindows ||
                 g_settings.spinnerStyle != SpinnerStyle::kWindows ||
-                g_settings.sharpCorners || g_settings.keepOnLoading.Any()) {
+                g_settings.AnyCornerTweaks() || g_settings.keepOnLoading.Any()) {
                 TrackStatusControl(control, false);
             }
             XamlStyler::AttachFromVisualTree(control);
@@ -41264,7 +41503,7 @@ void __cdecl FrameInit_Hook(void* pThis) {
         winrt::copy_from_abi(unknown, pThis);
         if (const auto frame = unknown.try_as<Controls::Page>()) {
             if (g_settings.background != BackgroundMode::kWindows ||
-                g_settings.sharpCorners || g_settings.keepOnLoading.Any()) {
+                g_settings.AnyCornerTweaks() || g_settings.keepOnLoading.Any()) {
                 TrackFrame(frame);
             }
             XamlStyler::AttachFromVisualTree(frame);
@@ -41344,7 +41583,7 @@ void Hook(void* displayLogonStatus,
     const bool stylerWantsStatusHooks = XamlStyler::WantsLogonFunctions();
     if (g_settings.spinnerLayout != SpinnerLayout::kWindows ||
         g_settings.spinnerStyle != SpinnerStyle::kWindows ||
-        g_settings.sharpCorners || g_settings.keepOnLoading.Any() ||
+        g_settings.AnyCornerTweaks() || g_settings.keepOnLoading.Any() ||
         stylerWantsStatusHooks) {
         install(displayMessageInit,
                 reinterpret_cast<void*>(DisplayMessageInit_Hook),
@@ -41354,7 +41593,7 @@ void Hook(void* displayLogonStatus,
                 reinterpret_cast<void*>(CredDisplayMessageInit_Hook),
                 reinterpret_cast<void**>(&g_CredDisplayMessageInit_Original),
                 L"CredentialDisplayMessageUserControl::InitializeComponent");
-        if (g_settings.sharpCorners || stylerWantsStatusHooks) {
+        if (g_settings.AnyCornerTweaks() || stylerWantsStatusHooks) {
             hookFrame();
         }
     }
@@ -44456,12 +44695,27 @@ std::vector<DWORD> SnapshotThreads() {
 namespace LockScreen1511 {
 
 // [lockscreen1511-logic begin]
-enum class StyleMode { kWindows, kWindows10_1511 };
+enum class StyleMode { kWindows, kWindows10_1511, kWindows8, kWindows81 };
 enum class SignInBgMode { kAccent, kImage, kCustomColor };
+
+inline bool IsClassicCurtainStyle(StyleMode style) {
+    return style == StyleMode::kWindows10_1511 ||
+           style == StyleMode::kWindows8 || style == StyleMode::kWindows81;
+}
+
+inline bool IsWindows8Style(StyleMode style) {
+    return style == StyleMode::kWindows8 || style == StyleMode::kWindows81;
+}
 
 inline StyleMode ParseStyleMode(PCWSTR value) {
     if (value && _wcsicmp(value, L"windows10_1511") == 0) {
         return StyleMode::kWindows10_1511;
+    }
+    if (value && _wcsicmp(value, L"windows8") == 0) {
+        return StyleMode::kWindows8;
+    }
+    if (value && _wcsicmp(value, L"windows81") == 0) {
+        return StyleMode::kWindows81;
     }
     return StyleMode::kWindows;
 }
@@ -44515,7 +44769,7 @@ inline bool ParseHexRgb(PCWSTR text, COLORREF* out) {
 }
 
 inline bool ShouldApplySignInBackground(StyleMode style, bool highContrast) {
-    return style == StyleMode::kWindows10_1511 && !highContrast;
+    return IsClassicCurtainStyle(style) && !highContrast;
 }
 
 inline bool ShouldShowSignInLayer(bool inLockLayout, bool hasOpaqueCurtain) {
@@ -44523,15 +44777,19 @@ inline bool ShouldShowSignInLayer(bool inLockLayout, bool hasOpaqueCurtain) {
 }
 
 inline bool ShouldDisableSwipeFadeOut(StyleMode style) {
-    return style == StyleMode::kWindows10_1511;
+    return IsClassicCurtainStyle(style);
 }
 
 inline bool ShouldPreloadSignInControls(StyleMode style) {
-    return style == StyleMode::kWindows10_1511;
+    return IsClassicCurtainStyle(style);
 }
 
 inline bool ShouldClampSwipeOpacity(StyleMode style, double opacity) {
-    return style == StyleMode::kWindows10_1511 && opacity < 0.999;
+    return IsClassicCurtainStyle(style) && opacity < 0.999;
+}
+
+inline double ClassicCurtainDimOpacity(StyleMode style) {
+    return style == StyleMode::kWindows8 ? 0.0 : 0.2;
 }
 // [lockscreen1511-logic end]
 
@@ -45139,7 +45397,7 @@ inline void ScanFrameAndAttach(State& state,
                                DependencyObject const& node,
                                Config const& cfg,
                                COLORREF accentDark1Rgb) {
-    if (!node || cfg.style != StyleMode::kWindows10_1511 ||
+    if (!node || !IsClassicCurtainStyle(cfg.style) ||
         g_unloading.load(std::memory_order_acquire)) {
         return;
     }
@@ -45307,6 +45565,10 @@ void LoadSettings() {
     ReleaseSRWLockExclusive(&g_configLock);
 }
 
+StyleMode GetStyleMode() {
+    return g_style.load(std::memory_order_acquire);
+}
+
 bool WantsLogonFunctions() {
     return ShouldPreloadSignInControls(
         g_style.load(std::memory_order_acquire));
@@ -45325,7 +45587,7 @@ void AttachFromVisualTree(DependencyObject const& root) {
     AcquireSRWLockShared(&g_configLock);
     cfg = g_config;
     ReleaseSRWLockShared(&g_configLock);
-    if (cfg.style != StyleMode::kWindows10_1511) {
+    if (!IsClassicCurtainStyle(cfg.style)) {
         return;
     }
 
@@ -60682,7 +60944,8 @@ inline void ApplyLockApp1511Layout(LockAppTreeState& state,
                 Shapes::Rectangle dimRect;
                 dimRect.Fill(Media::SolidColorBrush(
                     winrt::Windows::UI::Color{0xFF, 0x00, 0x00, 0x00}));
-                dimRect.Opacity(0.2);
+                dimRect.Opacity(LockScreen1511::ClassicCurtainDimOpacity(
+                    LockScreen1511::GetStyleMode()));
                 dimRect.IsHitTestVisible(false);
 
                 curtain.Children().Append(curtainImg);
