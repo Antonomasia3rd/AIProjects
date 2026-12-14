@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.35
+// @version         0.8.36
 // @author          AI-assisted reverse-engineering experiment
 // @include         logonui.exe
 // @include         explorer.exe
@@ -635,6 +635,14 @@ it doesn't require mounted F:/E:/K: drives.
 
 ## Recent changes
 
+- 0.8.36: hardens `LockAppHost` (`GetMsgProc` in-flight call fence on unload
+  and `PM_REMOVE` check to avoid duplicate `RunUiTick` work on `PM_NOREMOVE`),
+  re-checks the default render endpoint in `VolumeOsd::Refresh` so Bluetooth
+  connect/disconnect switches never stick to a stale endpoint or drop the first
+  OSD press, checks `RtlUnsubscribeWnfStateChangeNotification` status and frees
+  `SndVolSSO.dll` in `VolumeOsd`, adds in-flight call guards to remaining
+  LogonUI hook detours, and skips `QueryProcessExeBase` in `SecondaryMonitors`
+  when `wantsLockApp` is false.
 - 0.8.35: subscribes `VolumeOsd` to `WNF_BLTH_BLUETOOTH_AVRCP_VOLUME_CHANGED`
   for live Bluetooth AVRCP volume display on LogonUI, and adds
   `keyDisplay.startupVolume` (`off` / `bluetooth` / `always`) to optionally
@@ -2496,6 +2504,23 @@ void GuardedWhFindCloseSymbol(HANDLE search) {
         Wh_FindCloseSymbol(search);
     }
     ReleaseSRWLockShared(&g_windhawkApiLock);
+}
+
+std::atomic<unsigned> g_miscHookCallsInFlight{0};
+
+struct MiscHookCallGuard {
+    MiscHookCallGuard() {
+        g_miscHookCallsInFlight.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~MiscHookCallGuard() {
+        g_miscHookCallsInFlight.fetch_sub(1, std::memory_order_acq_rel);
+    }
+};
+
+void WaitForMiscHookCalls() {
+    while (g_miscHookCallsInFlight.load(std::memory_order_acquire) != 0) {
+        Sleep(1);
+    }
 }
 
 void MarkCallbackRevocationFailure(PCWSTR owner) {
@@ -8081,6 +8106,7 @@ std::wstring FormatClockText(bool showSeconds, bool showDate) {
 }
 
 HRESULT WINAPI LaunchPowerCPL_Hook() {
+    MiscHookCallGuard guard;
     if (g_unloading.load(std::memory_order_acquire)) {
         return g_launchPowerCplOriginal ? g_launchPowerCplOriginal() : E_FAIL;
     }
@@ -38532,6 +38558,7 @@ IsAcrylicDisabled_t g_isAcrylicDisabledOriginal = nullptr;
 std::atomic<bool> g_blurHooked{false};
 
 bool IsAcrylicDisabled_Hook(void* self) {
+    MiscHookCallGuard guard;
     switch (g_settings.blur) {
         case Blur::Always:
             return false;
@@ -39185,6 +39212,7 @@ void ApplyIdleTimeout() {
 void* g_displayLockedOriginal = nullptr;
 
 HRESULT WINAPI DisplayLocked_Hook() {
+    MiscHookCallGuard guard;
     return E_FAIL;
 }
 
@@ -52831,6 +52859,7 @@ std::atomic<unsigned> g_callsInFlight{0};
 
 using AudioHIDProcessAppCommand_t = BOOL(WINAPI*)(UINT);
 AudioHIDProcessAppCommand_t g_processAppCommand = nullptr;
+HMODULE g_sndVolSsoModule = nullptr;
 
 // powrprof.dll, loaded by the display's thread. The off-screen tests put
 // stand-ins here, so that they never change the brightness.
@@ -53069,6 +53098,7 @@ struct Tooltip {
 struct State {
     const Text* text = nullptr;
     winrt::com_ptr<IAudioEndpointVolume> volume;
+    std::wstring volumeDeviceId;
     winrt::com_ptr<IAudioEndpointVolume> micVolume;
     Panel panel = Panel::Volume;
     int level = 0;
@@ -53202,29 +53232,48 @@ bool UseDarkIcons() {
 }
 
 bool Refresh(State& state) {
-    if (!state.volume) {
+    for (int attempt = 0; attempt < 2; ++attempt) {
         winrt::com_ptr<IMMDeviceEnumerator> enumerator;
         winrt::com_ptr<IMMDevice> device;
         if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr,
-                                    CLSCTX_ALL, IID_PPV_ARGS(enumerator.put()))) ||
+                                    CLSCTX_ALL,
+                                    IID_PPV_ARGS(enumerator.put()))) ||
             FAILED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole,
-                                                       device.put())) ||
-            FAILED(device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL,
-                                    nullptr, state.volume.put_void()))) {
+                                                       device.put()))) {
             state.volume = nullptr;
+            state.volumeDeviceId.clear();
             return false;
         }
-    }
-    float level = 0;
-    BOOL muted = FALSE;
-    if (FAILED(state.volume->GetMasterVolumeLevelScalar(&level)) ||
-        FAILED(state.volume->GetMute(&muted))) {
+        std::wstring currentId;
+        LPWSTR rawId = nullptr;
+        if (SUCCEEDED(device->GetId(&rawId)) && rawId) {
+            currentId = rawId;
+            CoTaskMemFree(rawId);
+        }
+        if (!state.volume || currentId.empty() ||
+            state.volumeDeviceId != currentId) {
+            state.volume = nullptr;
+            state.volumeDeviceId.clear();
+            if (FAILED(device->Activate(__uuidof(IAudioEndpointVolume),
+                                        CLSCTX_ALL, nullptr,
+                                        state.volume.put_void()))) {
+                state.volume = nullptr;
+                return false;
+            }
+            state.volumeDeviceId = std::move(currentId);
+        }
+        float level = 0;
+        BOOL muted = FALSE;
+        if (SUCCEEDED(state.volume->GetMasterVolumeLevelScalar(&level)) &&
+            SUCCEEDED(state.volume->GetMute(&muted))) {
+            state.level = static_cast<int>(level * 100.0f + 0.5f);
+            state.muted = muted != FALSE;
+            return true;
+        }
         state.volume = nullptr;
-        return false;
+        state.volumeDeviceId.clear();
     }
-    state.level = static_cast<int>(level * 100.0f + 0.5f);
-    state.muted = muted != FALSE;
-    return true;
+    return false;
 }
 
 // A layered window wants premultiplied colors.
@@ -55649,6 +55698,7 @@ void Hide(HWND window, State& state) {
     // The default device can be another one next time, and the broker may
     // have gone.
     state.volume = nullptr;
+    state.volumeDeviceId.clear();
     state.micVolume = nullptr;
     CloseMedia(state.media);
     state.mediaVisible = false;
@@ -56665,13 +56715,16 @@ void* SubscribeToAvrcpVolume() {
 }
 
 void UnsubscribeFromRadio(void* subscription) {
+    if (!subscription) {
+        return;
+    }
     using Unsubscribe_t = LONG(NTAPI*)(void*);
     const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
     const auto unsubscribe = reinterpret_cast<Unsubscribe_t>(
         ntdll ? GetProcAddress(ntdll, "RtlUnsubscribeWnfStateChangeNotification")
               : nullptr);
-    if (subscription && unsubscribe) {
-        unsubscribe(subscription);
+    if (!unsubscribe || unsubscribe(subscription) < 0) {
+        MarkCallbackRevocationFailure(L"VolumeOsd WNF subscription");
     }
 }
 
@@ -56793,6 +56846,7 @@ DWORD WINAPI ThreadProc(void*) {
                GetLastError());
     }
     state.volume = nullptr;
+    state.volumeDeviceId.clear();
     state.micVolume = nullptr;
     state.text = nullptr;
     if (state.icon) {
@@ -56849,8 +56903,13 @@ void Start() {
         !GuardedWhSetFunctionHook(
             target, reinterpret_cast<void*>(AudioHIDProcessAppCommand_Hook),
             reinterpret_cast<void**>(&g_processAppCommand))) {
+        if (module) {
+            FreeLibrary(module);
+        }
         // The other panels don't need it.
         ModLog(L"Volume display: couldn't hook SndVolSSO's volume key function");
+    } else {
+        g_sndVolSsoModule = module;
     }
     DWORD threadId = 0;
     g_thread = CreateThread(nullptr, 0, ThreadProc, nullptr, 0, &threadId);
@@ -56876,6 +56935,10 @@ void Stop() {
 void WaitForCalls() {
     while (g_callsInFlight.load(std::memory_order_acquire) != 0) {
         Sleep(10);
+    }
+    if (g_sndVolSsoModule) {
+        FreeLibrary(g_sndVolSsoModule);
+        g_sndVolSsoModule = nullptr;
     }
 }
 
@@ -58543,6 +58606,9 @@ BOOL CALLBACK EnumMirrorSourceProc(HWND hwnd, LPARAM lParam) {
         return FALSE;
     }
 
+    if (!search->wantsLockApp) {
+        return TRUE;
+    }
     wchar_t exeBase[128] = {};
     if (_wcsicmp(cls, L"LockAppHostFrameWindow") != 0 &&
         _wcsicmp(cls, L"LockAppHostFrameHostWindow") != 0) {
@@ -61025,8 +61091,20 @@ void RunUiTick() {
     }
 }
 
+std::atomic<unsigned> g_hookCallsInFlight{0};
+
+struct HookCallGuard {
+    HookCallGuard() {
+        g_hookCallsInFlight.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~HookCallGuard() {
+        g_hookCallsInFlight.fetch_sub(1, std::memory_order_acq_rel);
+    }
+};
+
 LRESULT CALLBACK GetMsgProc(int code, WPARAM wParam, LPARAM lParam) {
-    if (code >= 0 && lParam) {
+    HookCallGuard guard;
+    if (code >= 0 && wParam == PM_REMOVE && lParam) {
         const auto* msg = reinterpret_cast<const MSG*>(lParam);
         if (msg->message == g_cleanupMsg ||
             (g_tickMsg && msg->message == g_tickMsg)) {
@@ -61172,6 +61250,9 @@ void Stop() {
         MarkCallbackRevocationFailure(L"LockAppHost UI state unhooked");
     }
     DetachHook();
+    while (g_hookCallsInFlight.load(std::memory_order_acquire) != 0) {
+        Sleep(1);
+    }
     LockScreen::StopVideoPlayer();
     LockScreen::StopPowerWatch();
     if (g_cleanupDoneEvent) {
@@ -61187,6 +61268,7 @@ void Stop() {
 }  // namespace LockAppHost
 
 void OnLoaded_Hook(void* pThis, void* sender, void* args) {
+    MiscHookCallGuard guard;
     RememberXamlThread(GetCurrentThreadId(), true);
     ModLog(L"SystemProviderUserControl::_OnLoaded hook fired on XAML thread=%lu",
            GetCurrentThreadId());
@@ -61218,6 +61300,7 @@ PageLoaded_t g_PageLoaded_Original = nullptr;
 // fallback. Same shape as the buttons' handler; the sender is the page or,
 // should a build hand it to a child, below it.
 void PageLoaded_Hook(void* pThis, void* sender, void* args) {
+    MiscHookCallGuard guard;
     StatusScreen::NotifyCredentialPageLoaded();
     g_PageLoaded_Original(pThis, sender, args);
     if (g_unloading.load(std::memory_order_acquire) || !sender) {
@@ -61796,6 +61879,7 @@ void Wh_ModUninit() {
     CustomScale::WaitForCalls();
     StatusScreen::WaitForCalls();
     Biometrics::WaitForCalls();
+    WaitForMiscHookCalls();
     ModLog(L"Uninit");
 
     g_lateAttachPending.store(false, std::memory_order_release);
