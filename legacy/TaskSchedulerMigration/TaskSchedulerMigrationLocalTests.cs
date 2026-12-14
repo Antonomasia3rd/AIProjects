@@ -44,7 +44,7 @@ static class TaskSchedulerMigrationLocalTests
         Check(
             source.Contains("TASK_REGISTRATION_FLAGS,") &&
             source.Contains("registrationLogonType,") &&
-            source.Contains("GetSecurityDescriptor(0xF)") &&
+            source.Contains("GetSecurityDescriptor(0x7)") &&
             source.Contains("existingSddl);"),
             "RegisterTask receives the guarded flags, inspected logon type, and preserved SDDL");
         Check(
