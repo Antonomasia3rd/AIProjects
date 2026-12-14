@@ -142,7 +142,7 @@ struct AccountReader::Impl {
             const auto cancel=[state,generation]{if(state->stop)return true;std::lock_guard<std::mutex> lock(state->mutex);return generation!=state->optionsGeneration;};
             const auto deadline=account_detail::Clock::now()+std::chrono::milliseconds(options.operationTimeoutMs);const auto operationCancel=[&]{return cancel()||account_detail::Clock::now()>=deadline;};
             bool ok=true;unsigned retry=0;
-            {std::lock_guard<std::mutex> network(state->network);
+            {
                 auto identity=account_detail::Request(options.http,token,options.configuration.connection,L"/users/@me",options.operationTimeoutMs,options.maximumBytes,operationCancel);discord_tiles::UserPatch user;
                 if(!identity.ok||!DecodeReaderIdentity(identity.body,user)||user.id!=options.binding.accountId){const auto failure=identity.ok?discord_tiles::Failure::Authentication:identity.failure;retry=identity.retryAfter;account_detail::Wipe(identity.body);Failure(state,failure,generation);ok=false;}
                 else{account_detail::Wipe(identity.body);std::lock_guard<std::mutex> lock(state->mutex);if(generation==state->optionsGeneration&&!state->stop){discord_tiles::Event e;e.kind=discord_tiles::EventKind::Identity;e.binding=options.binding;e.sequence=++state->receipt;e.user=user;state->reducer.Apply(e);}}

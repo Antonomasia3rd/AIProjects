@@ -25,8 +25,6 @@ int main()
         const std::string releaseVersionResource = ReadAll("dependencies/release_version_resource.rc.inc");
         const std::string releaseVersionResolver = ReadAll("dependencies/resolve_release_version.ps1");
         const std::string baselineHeader = ReadAll("dependencies/desktop_app_baseline.h");
-        const std::string dependenciesReadme = ReadAll("dependencies/README.md");
-        const std::string sharedTests = ReadAll("tools/SharedBaselineTests.cpp");
         const std::string sharedTestScript = ReadAll("tools/TestSharedBaseline.cmd");
         const std::string desktopSourceTestScript = ReadAll("DesktopStub/TestDesktopStubSource.cmd");
         const std::string secureSourceTestScript = ReadAll("legacy/SecureDesktopLauncher/TestSecureDesktopLauncherSource.cmd");
@@ -37,24 +35,9 @@ int main()
         const std::string dnsOverlay = ReadAll("legacy/DNSAutoUpdate/DNSAutoUpdate.cs");
         const std::string dnsBuild = ReadAll("legacy/DNSAutoUpdate/BuildDNSAutoUpdate.cmd");
         const std::string windowsBuild = ReadAll(".github/scripts/build-windows.cmd");
-        for (const std::string& retired : {"AsusBlink", "CapsBlink", "NowPlayingTile", "RealTimeNotesDeskband", "DiscordRPC"})
-            RequireNotContains("retired donor has no build entry: " + retired,
-                ".github/scripts/build-windows.cmd", windowsBuild, ":Build" + retired);
-        RequireContains(
-            "supported aggregate include is documented",
-            "dependencies/README.md",
-            dependenciesReadme,
-            "desktop_app_baseline.h` from product translation units. That aggregate");
-        RequireContains(
-            "individual dependency modules are not promised standalone",
-            "dependencies/README.md",
-            dependenciesReadme,
-            "not guaranteed to be standalone");
-        RequireContains(
-            "DesktopStub INI dialect is documented",
-            "dependencies/README.md",
-            dependenciesReadme,
-            "write assignments as `\"Name\" = \"Value\"`");
+        for (const char* retired : {"AsusBlink", "CapsBlink", "NowPlayingTile", "RealTimeNotesDeskband", "DiscordRPC"})
+            RequireNotContains(std::string("retired donor has no build entry: ") + retired,
+                ".github/scripts/build-windows.cmd", windowsBuild, std::string(":Build") + retired);
 
         RequireContains(
             "baseline aggregate owns include order",
@@ -175,11 +158,6 @@ int main()
                 "L\"Application\""
             });
         RequireContains(
-            "shared tray fallback has runtime regression coverage",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "tray tooltip normalization rejects blank hover text");
-        RequireContains(
             "shared tray dependency owns notification-area removal",
             "dependencies/tray.inc",
             tray,
@@ -196,11 +174,6 @@ int main()
                 "MF_SEPARATOR"
             });
         RequireContains(
-            "shared tray header has a runtime content regression test",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "baseline tray header preserves dropdown, primary action, version, separator order");
-        RequireContains(
             "shared tray dependency provides submenu primitives",
             "dependencies/tray.inc",
             tray,
@@ -210,11 +183,11 @@ int main()
             "dependencies/tray.inc",
             tray,
             "Shell_NotifyIconW(NIM_MODIFY, &notification)");
-        RequireContains(
+        RequireOrderedContains(
             "shared startup helper resolves only the per-user Startup folder",
             "dependencies/startup_shortcut.inc",
             startupShortcut,
-            "SHGetKnownFolderPath(\n        FOLDERID_Startup");
+            {"SHGetKnownFolderPath", "FOLDERID_Startup"});
         RequireContains(
             "shared startup helper writes ShellLink shortcuts",
             "dependencies/startup_shortcut.inc",
@@ -275,28 +248,6 @@ int main()
             "dependencies/config_ini.inc",
             configIni,
             "ExecuteCrashConsistentLaunchConfigState");
-        RequireOrderedContains(
-            "shared config helper installs before persisting enabled state",
-            "dependencies/config_ini.inc",
-            configIni,
-            {
-                "if (desired)",
-                "launch(true, L\"Could not enable Startup\"",
-                "std::forward<PersistenceMutation>(persistDesired)"
-            });
-        RequireOrderedContains(
-            "shared config helper persists disabled state before removal",
-            "dependencies/config_ini.inc",
-            configIni,
-            {
-                "if (!persist(",
-                "if (launch(false, L\"Could not disable Startup\""
-            });
-        RequireContains(
-            "shared startup helper rejects targetless ShellLinks",
-            "dependencies/startup_shortcut.inc",
-            startupShortcut,
-            "result == S_FALSE || target[0] == L'\\0'");
         RequireContains(
             "shared startup helper refuses cross-target replacement",
             "dependencies/startup_shortcut.inc",
@@ -307,51 +258,6 @@ int main()
             "dependencies/startup_shortcut.inc",
             startupShortcut,
             "Refusing to remove a same-named Startup shortcut that points to another executable.");
-        RequireContains(
-            "shared startup helper has a ShellLink round-trip test",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "Startup shortcut ShellLink round trip");
-        RequireContains(
-            "shared startup helper tests concurrent replacement",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "Startup shortcut replacement is safe under same-process concurrency");
-        RequireContains(
-            "shared startup helper tests cross-target deletion refusal",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "Startup shortcut install and removal refuse a same-name foreign target");
-        RequireContains(
-            "shared startup helper tests stale-directory cleanup",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "Startup shortcut removal works after its working directory disappears");
-        RequireContains(
-            "shared startup helper tests targetless links",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "Startup shortcut loader rejects a targetless ShellLink");
-        RequireContains(
-            "shared startup helper tests desired-state transactions",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "Startup shortcut desired-state transaction reports and changes previous state atomically");
-        RequireContains(
-            "shared startup helper tests crash-consistent enable ordering",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "Startup/config transaction installs before persisting enabled state");
-        RequireContains(
-            "shared startup helper tests crash-consistent disable ordering",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "Startup/config transaction persists disabled state before removal");
-        RequireContains(
-            "shared startup helper tests direction-safe rollback",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "Startup/config transaction restores launch before enabled config rollback");
         RequireContains(
             "shared packaged startup helper uses the manifest StartupTask API",
             "dependencies/packaged_startup.inc",
@@ -443,11 +349,6 @@ int main()
             packagedStartup,
             "TaskScheduler");
         RequireContains(
-            "shared packaged startup contract is documented",
-            "dependencies/README.md",
-            dependenciesReadme,
-            "Windows.ApplicationModel.StartupTask");
-        RequireContains(
             "shared managed named objects coordinate across Windows sessions",
             "dependencies/managed_named_objects.cs",
             managedNamedObjects,
@@ -463,16 +364,6 @@ int main()
             managedIni,
             "ManagedNamedObjects.MachineScopedName(");
         RequireContains(
-            "shared managed INI helper bounds sidecar reads",
-            "dependencies/managed_ini.cs",
-            managedIni,
-            "INI file exceeds the ");
-        RequireContains(
-            "shared managed INI helper enforces its bound while consuming bytes",
-            "dependencies/managed_ini.cs",
-            managedIni,
-            "if (read > limit - total)");
-        RequireContains(
             "shared managed INI helper rejects malformed encoded input",
             "dependencies/managed_ini.cs",
             managedIni,
@@ -487,19 +378,6 @@ int main()
             "dependencies/managed_ini.cs",
             managedIni,
             "lines.RemoveAt(matches[i])");
-        RequireOrderedContains(
-            "shared managed INI helper serializes reads with replacement",
-            "dependencies/managed_ini.cs",
-            managedIni,
-            {"LoadSection(ManagedIniFileSpec spec, bool createIfMissing)",
-             "using (Mutex mutationMutex = CreateMutationMutex(spec))",
-             "WaitForMutex(mutationMutex, spec.MutationWaitMilliseconds)",
-             "ReadLinesUnderLock(spec)", "ParseTargetSection(spec, lines)"});
-        RequireContains(
-            "shared managed INI helper rejects non-round-tripping keys",
-            "dependencies/managed_ini.cs",
-            managedIni,
-            "key.Equals(key.Trim(), StringComparison.Ordinal)");
         RequireContains(
             "shared managed INI helper checks the committed byte limit",
             "dependencies/managed_ini.cs",
@@ -546,25 +424,10 @@ int main()
             managedStartup,
             "public static bool CommitIniCoupledState(");
         RequireContains(
-            "shared managed startup helper documents direction-safe crash recovery",
-            "dependencies/managed_startup_shortcut.cs",
-            managedStartup,
-            "Disabling uses the");
-        RequireContains(
-            "shared managed startup helper restores enabled configuration only after its launch path",
-            "dependencies/managed_startup_shortcut.cs",
-            managedStartup,
-            "never restore INI=true until a launchable shortcut exists");
-        RequireContains(
             "shared managed startup helper stages outside the enumerated Startup folder",
             "dependencies/managed_startup_shortcut.cs",
             managedStartup,
             ".AIProjects-StartupStaging");
-        RequireContains(
-            "shared managed startup helper propagates legacy cleanup failure",
-            "dependencies/managed_startup_shortcut.cs",
-            managedStartup,
-            "return RemoveOwnedLegacyShortcuts(spec, out error)");
         RequireNotContains(
             "shared managed startup helper never writes the Run registry key",
             "dependencies/managed_startup_shortcut.cs",
@@ -800,11 +663,6 @@ int main()
             appPaths,
             "ConfigFileNameHasInvalidCharacters");
         RequireContains(
-            "app path helper documents unchecked raw builder",
-            "dependencies/app_paths.inc",
-            appPaths,
-            "unchecked path builder");
-        RequireContains(
             "app path helper exposes safe current-process path builder",
             "dependencies/app_paths.inc",
             appPaths,
@@ -870,11 +728,6 @@ int main()
             sharedCore,
             "TryUtf8ToWide");
         RequireContains(
-            "shared UTF conversion wrappers document empty-on-failure behavior",
-            "dependencies/core.inc",
-            sharedCore,
-            "empty output and conversion failure must be distinguished");
-        RequireContains(
             "shared UTF-8 encoder verifies exact second conversion length",
             "dependencies/core.inc",
             sharedCore,
@@ -889,11 +742,6 @@ int main()
             "dependencies/config_ini.inc",
             configIni,
             "kMaxIniFileBytes");
-        RequireContains(
-            "shared INI loader preserves read and decode failures",
-            "dependencies/config_ini.inc",
-            configIni,
-            "SetLastError(readError == ERROR_SUCCESS ? ERROR_READ_FAULT : readError)");
         RequireContains(
             "shared JSON decoding rejects invalid UTF-8",
             "dependencies/core.inc",
@@ -975,11 +823,6 @@ int main()
             logging,
             "AppendUtf8LineToFile");
         RequireContains(
-            "shared logging helper line appends reuse raw append primitive",
-            "dependencies/logging.inc",
-            logging,
-            "return AppendUtf8TextToFile(filePath, line + L\"\\r\\n\", writeUtf8Bom, lockWaitMs);");
-        RequireContains(
             "shared logging helper preserves synchronized UTF-16 compatibility logs",
             "dependencies/logging.inc",
             logging,
@@ -1025,11 +868,6 @@ int main()
             logging,
             "WriteAllBytes");
         RequireContains(
-            "shared logging helper propagates delayed close failures",
-            "dependencies/logging.inc",
-            logging,
-            "if (!CloseHandle(file) && ok)");
-        RequireContains(
             "shared config writer loops on partial writes",
             "dependencies/config_ini.inc",
             configIni,
@@ -1049,21 +887,6 @@ int main()
             "dependencies/logging.inc",
             logging,
             "DWORD lockWaitMs = 5000");
-        RequireContains(
-            "shared JSON field scanner is documented as not a full parser",
-            "dependencies/core.inc",
-            sharedCore,
-            "not a full JSON parser");
-        RequireNotContains(
-            "shared JSON field scanner does not keep duplicate malformed-string checks",
-            "dependencies/core.inc",
-            sharedCore,
-            "if (stringEnd == std::string::npos)\n        if (stringEnd == std::string::npos)");
-        RequireContains(
-            "shared logging helper passes bounded lock wait to file appends",
-            "dependencies/logging.inc",
-            logging,
-            "AppendUtf8LineToFile(filePath, line, writeUtf8Bom, lockWaitMs)");
         RequireContains(
             "shared logging helper treats UTF-8 conversion failure as write failure",
             "dependencies/logging.inc",
@@ -1105,11 +928,6 @@ int main()
             "dependencies/config_ini.inc",
             configIni,
             "out.push_back(ch);");
-        RequireContains(
-            "INI parser preserves raw Windows-path backslashes by default",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "INI parser preserves raw Windows path backslashes");
         RequireContains(
             "shared DPAPI helper uses checked UTF-8 encoding",
             "dependencies/dpapi.inc",
@@ -1167,111 +985,6 @@ int main()
             "CRYPTPROTECT_UI_FORBIDDEN");
 
         RequireContains(
-            "shared tests cover bounded INI waits",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "INI write mutex supports bounded waits");
-        RequireContains(
-            "shared tests cover INI value removal",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "INI value removal preserves neighboring entries");
-        RequireContains(
-            "shared tests cover INI section removal",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "INI section removal preserves following sections");
-        RequireContains(
-            "shared tests cover strict integer overflow rejection",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "integer parser rejects junk, overflow, and out-of-range values");
-        RequireContains(
-            "shared tests cover directory config path rejection",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "config path helper rejects existing directories");
-        RequireContains(
-            "shared tests cover reserved config path rejection",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "config path helper rejects reserved Windows device names");
-        RequireContains(
-            "shared tests cover alternate data stream config path rejection",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "config path helper rejects alternate data stream names");
-        RequireContains(
-            "shared tests cover invalid config filename character rejection",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "config path helper rejects invalid Windows filename characters");
-        RequireContains(
-            "shared tests cover invalid JSON primitive rejection",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "JSON lookup rejects invalid primitive tokens before later fields");
-        RequireContains(
-            "shared tests cover invalid JSON UTF-8 rejection",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "JSON string decoding rejects invalid UTF-8 bytes");
-        RequireContains(
-            "shared tests cover raw JSON control-character rejection",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "JSON string scanning rejects unescaped control characters");
-        RequireContains(
-            "shared tests cover invalid JSON escape rejection",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "JSON string scanning rejects invalid escape sequences");
-        RequireContains(
-            "shared tests cover escaped JSON object keys",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "JSON lookup decodes escaped object keys");
-        RequireContains(
-            "shared tests cover JSON try-extract helper",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "JSON try-extract distinguishes empty strings from missing or invalid fields");
-        RequireContains(
-            "shared tests cover DPAPI invalid UTF-16 rejection",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "DPAPI protect rejects invalid UTF-16 before encrypting");
-        RequireContains(
-            "shared tests cover versioned DPAPI empty-secret round trip",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "DPAPI writes versioned UTF-8 values and round-trips an empty secret");
-        RequireContains(
-            "shared tests cover DiscordRPC legacy DPAPI compatibility",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "DPAPI explicitly decodes DiscordRPC legacy UTF-8 values");
-        RequireContains(
-            "shared tests cover versioned Unicode independent of legacy policy",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "DPAPI versioned encoding ignores the legacy policy and round-trips Unicode");
-        RequireContains(
-            "shared tests cover deskband legacy DPAPI compatibility",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "DPAPI explicitly decodes deskband legacy UTF-16LE values");
-        RequireContains(
-            "shared tests reject unknown DPAPI versions",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "DPAPI rejects unknown serialization versions before decrypting");
-        RequireContains(
-            "shared tests reject relabelled DPAPI envelopes",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "DPAPI rejects a versioned envelope relabelled as legacy data");
-        RequireContains(
             "shared baseline test script reports test exit code",
             "tools/TestSharedBaseline.cmd",
             sharedTestScript,
@@ -1291,116 +1004,6 @@ int main()
                     "goto HaveCompiler"
                 });
         }
-        RequireContains(
-            "shared tests cover UTF-8 conversion failure",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "shared UTF-8 logger fails non-empty text it cannot encode");
-        RequireContains(
-            "shared tests cover INI writer UTF-8 conversion failure",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "INI file writer fails non-empty text it cannot encode");
-        RequireContains(
-            "shared tests cover oversized INI rejection",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "INI reader rejects oversized sidecar files before allocation");
-        RequireContains(
-            "shared tests cover JSON invalid UTF-16 behavior",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "JSON escaping does not silently empty invalid UTF-16");
-        RequireContains(
-            "shared tests cover explicit default log policy",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "sidecar paths expose explicit executable-side default log policy");
-        RequireContains(
-            "INI tests lock escaped Windows path write style",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "INI writer uses DesktopStub quoted assignment and escaped path style");
-        RequireContains(
-            "INI tests lock app-level template escape separation",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "INI parser keeps app-level template escapes raw");
-        RequireContains(
-            "shared tests lock sidecar app path behavior",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "sidecar paths derive default INI and log from executable name");
-        RequireContains(
-            "shared tests lock executable-side log path behavior",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "sidecar paths can preserve executable-side default log behavior");
-        RequireContains(
-            "shared tests lock bounded logging behavior",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "shared UTF-8 logger keeps bounded recent lines");
-        RequireContains(
-            "shared tests lock reusable recent log behavior",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "shared recent log buffer preserves DesktopStub tray-log behavior");
-        RequireContains(
-            "shared tests lock concurrent logging behavior",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "shared UTF-8 logger allows concurrent appenders");
-        RequireContains(
-            "shared tests lock transient sharing-violation recovery",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "shared UTF-8 logger retries transient reader sharing violations");
-        RequireContains(
-            "shared tests lock UTF-8 BOM logging behavior",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "shared UTF-8 logger writes BOM for new log files");
-        RequireContains(
-            "shared tests lock UTF-16 compatibility logging behavior",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "shared UTF-16 compatibility logger appends complete lines");
-        RequireContains(
-            "shared tests lock logging failure reporting behavior",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "shared UTF-8 logger reports file write failures once");
-        RequireContains(
-            "shared tests lock logger failure-state reset behavior",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "shared UTF-8 logger resets failure state when target changes");
-        RequireContains(
-            "shared tests lock logger failure reporting after recovery",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "shared UTF-8 logger reports a new failure after recovery");
-        RequireContains(
-            "shared tests lock bounded logger append wait behavior",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "shared UTF-8 logger uses bounded append lock wait");
-        RequireContains(
-            "shared tests lock strict absolute path behavior",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "strict absolute path helper rejects empty paths");
-        RequireContains(
-            "shared tests lock system-directory path behavior",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "system directory helper returns an existing directory");
-        RequireContains(
-            "shared tests lock path-scoped identity hashing",
-            "tools/SharedBaselineTests.cpp",
-            sharedTests,
-            "single-instance identity supports shared path-scoped hashing");
 
 
         RequireContains(

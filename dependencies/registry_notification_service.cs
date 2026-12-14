@@ -1475,8 +1475,16 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
         {
             Log(
                 "Session " + changeDescription.SessionId +
-                " logged off; releasing open HKU watcher handles.");
+                " logged off; releasing open HKU watcher handles and scheduling re-attach for remaining sessions.");
             CancelActiveSidWatchers();
+            if (running)
+            {
+                StartWatcher(delegate()
+                {
+                    if (!stopEvent.WaitOne(1500) && running)
+                        AttachToExistingUsers();
+                });
+            }
         }
     }
 
@@ -2023,13 +2031,13 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
         }
         try
         {
-            // Enforce policy before arming change notifications so initial
-            // self-writes do not immediately trigger a redundant second scan.
-            ProcessAllKeys(baseKey, sid);
+            bool firstPass = true;
             while (running && !watcher.Cancelled)
             {
                 using (ManualResetEvent changed = new ManualResetEvent(false))
                 {
+                    // Arm notifications before processing keys so concurrent updates
+                    // during ProcessAllKeys cannot be missed.
                     int status = RegisterNotifyChange(
                         baseKey.Handle,
                         true,
@@ -2046,14 +2054,17 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
                         break;
                     }
 
+                    if (!firstPass)
+                        Log("Change detected for " + sid);
+                    firstPass = false;
+
+                    ProcessAllKeys(baseKey, sid);
+
                     int signaled = WaitHandle.WaitAny(
                         new WaitHandle[] { stopEvent, watcher.CancelEvent, changed });
                     if (signaled == 0 || signaled == 1 || !running || watcher.Cancelled)
                         return;
                 }
-
-                Log("Change detected for " + sid);
-                ProcessAllKeys(baseKey, sid);
             }
         }
         finally

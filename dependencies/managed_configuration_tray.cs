@@ -121,13 +121,12 @@ namespace AIProjects.Dependencies
             var security = new PipeSecurity();
             using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
             {
-                if (identity != null && identity.User != null)
-                {
-                    security.AddAccessRule(new PipeAccessRule(
-                        identity.User,
-                        PipeAccessRights.FullControl,
-                        AccessControlType.Allow));
-                }
+                if (identity == null || identity.User == null)
+                    throw new InvalidOperationException("Could not resolve the current user SID for named pipe security.");
+                security.AddAccessRule(new PipeAccessRule(
+                    identity.User,
+                    PipeAccessRights.FullControl,
+                    AccessControlType.Allow));
             }
             security.AddAccessRule(new PipeAccessRule(
                 new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
@@ -142,16 +141,9 @@ namespace AIProjects.Dependencies
 
         NamedPipeServerStream NewPipe()
         {
-            PipeSecurity security = null;
-            try { security = BuildPipeSecurity(); }
-            catch { security = null; }
-            if (security != null)
-            {
-                return new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
-                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 256, 256, security);
-            }
+            PipeSecurity security = BuildPipeSecurity();
             return new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
-                PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 256, 256);
+                PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 256, 256, security);
         }
 
         static void ObserveFailure(Task task)

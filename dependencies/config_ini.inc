@@ -392,11 +392,18 @@ inline bool WriteTextFileUtf8Bom(const std::wstring& path, const std::wstring& t
                 break;
             }
             err = GetLastError();
-            if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
+            if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND ||
+                err == ERROR_INVALID_FUNCTION || err == ERROR_NOT_SUPPORTED)
             {
                 break;
             }
-            if ((err == ERROR_SHARING_VIOLATION || err == ERROR_ACCESS_DENIED) && attempt + 1 < kMaxReplaceAttempts)
+            const bool retryable =
+                err == ERROR_SHARING_VIOLATION ||
+                err == ERROR_ACCESS_DENIED ||
+                err == ERROR_UNABLE_TO_REMOVE_REPLACED ||
+                err == ERROR_UNABLE_TO_MOVE_REPLACEMENT ||
+                err == ERROR_UNABLE_TO_MOVE_REPLACEMENT_2;
+            if (retryable && attempt + 1 < kMaxReplaceAttempts)
             {
                 Sleep(static_cast<DWORD>(25 * (attempt + 1)));
                 continue;
@@ -640,6 +647,8 @@ inline std::wstring ParseIniValue(std::wstring text)
     wchar_t quote = s.front();
     if (quote != L'\"' && quote != L'\'')
     {
+        // Preserve shared dialect (tools/fixtures/ini-dialect.txt: BareHashComment=yes#comment);
+        // FormatIniAssignment always quotes written values via QuoteIniString.
         return UnquoteIniString(StripIniInlineComment(std::move(text), false));
     }
 

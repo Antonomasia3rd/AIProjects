@@ -2217,8 +2217,43 @@ static bool OfferDowngradeReinstallIfHigherVersionInstalled(const std::wstring& 
     if (!g_running.load() || g_shutdownState.IsRequested() || !hostHwnd || !IsWindow(hostHwnd))
         return false;
 
+    const DWORD dialogThreadId = GetCurrentThreadId();
+    std::atomic<bool> promptDone{false};
+    std::thread shutdownWatcher;
+    struct WatcherJoinGuard
+    {
+        std::atomic<bool>& done;
+        std::thread& thread;
+        ~WatcherJoinGuard()
+        {
+            done = true;
+            if (thread.joinable())
+                thread.join();
+        }
+    } watcherGuard{promptDone, shutdownWatcher};
+    try
+    {
+        shutdownWatcher = std::thread([dialogThreadId, &promptDone]()
+        {
+            while (!promptDone.load())
+            {
+                if (!g_running.load() || g_shutdownState.IsRequested())
+                {
+                    EnumThreadWindows(dialogThreadId, [](HWND wnd, LPARAM) -> BOOL
+                    {
+                        if (IsWindowVisible(wnd))
+                            PostMessageW(wnd, WM_COMMAND, MAKEWPARAM(IDNO, BN_CLICKED), 0);
+                        return TRUE;
+                    }, 0);
+                }
+                Sleep(50);
+            }
+        });
+    }
+    catch (...) {}
+
     int choice = MessageBoxW(
-        nullptr,
+        hostHwnd,
         L"AppX registration failed with error 0x80073D06 because a higher version of this DesktopStub package is already installed.\r\n\r\n"
         L"This happens when downgrading DesktopStub or switching to an older build.\r\n\r\n"
         L"Do you want to uninstall the currently installed higher-version package for this user and re-register this version now?",
@@ -3088,9 +3123,10 @@ static void NotifyShutdownDelayed()
 
 static void MaybeCompleteRequestedShutdown()
 {
-    if (g_shutdownState.IsRequested() && !GenerationWorkPending() && g_hwnd)
+    const HWND shutdownHwnd = g_shutdownWindow.load();
+    if (g_shutdownState.IsRequested() && !GenerationWorkPending() && shutdownHwnd)
     {
-        if (!PostMessageW(g_hwnd, WM_APP_SHUTDOWN_READY, 0, 0))
+        if (!PostMessageW(shutdownHwnd, WM_APP_SHUTDOWN_READY, 0, 0))
             LogWin32Failure(L"PostMessageW(WM_APP_SHUTDOWN_READY)");
     }
 }
@@ -3263,7 +3299,7 @@ static void GenerationWorkerThread()
             snapshots.size(), attemptedFrames, completedFrames, cleanupPasses, ok ? 1 : 0,
             static_cast<long long>(ElapsedMs(batchStart, steady_clock::now())));
         RecordGenerationCompletion(requestId, ok);
-        if(g_desktopHostSetupPending.load()&&g_hwnd)PostMessageW(g_hwnd,WM_APP_DESKTOP_HOST_SETUP_COMPLETE,0,0);
+        const HWND setupHwnd=g_shutdownWindow.load();if(g_desktopHostSetupPending.load()&&setupHwnd)PostMessageW(setupHwnd,WM_APP_DESKTOP_HOST_SETUP_COMPLETE,0,0);
         if (ok) g_contentQueueRetryAfter = 0;
         else if (!snapshots.empty() || ContentQueueHasAcknowledgedFrames())
             g_contentQueueRetryAfter = GetTickCount64() + 10000;

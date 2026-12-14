@@ -10,14 +10,15 @@ Source-only C++ mods for [Windhawk](https://windhawk.net/). Import any `.wh.cpp`
 ## 📂 Mod Catalog
 
 ### Sign-in, Lock Screen & Shell
-- **[LogonUI Tweaks](local@logonui-tweaks.wh.cpp)** (`0.8.34`) — Brings Windows 8.1 sign-in/lock-screen features to Windows 10/11, plus battery/volume controls, custom status screens, split buttons, and scaling.
-- **[Winlogon Tweaks](local@winlogon-tweaks.wh.cpp)** (`0.2.8`) — Centralized Winlogon-level hotkeys & key remapping: Screen Off Without Sleep (umpo ALPC or native ScreenOff, with PowerToys Awake override & lid-close support), Genuine Soft Lockscreen, Native Slide to Shutdown, and Winlogon-level Keyboard Manager media/custom remaps—symbol-free offline PE resolution on Win 10–11, Windhawk 1.7+ compatible.
+- **[LogonUI Tweaks](local@logonui-tweaks.wh.cpp)** (`0.8.38`) — Brings Windows 8.1 sign-in/lock-screen features to Windows 10/11, plus battery/volume controls, custom status screens, split buttons, and scaling.
+- **[Winlogon Tweaks](local@winlogon-tweaks.wh.cpp)** (`0.3.0`) — Centralized Winlogon-level hotkeys & key remapping: Screen Off Without Sleep (umpo ALPC or native ScreenOff, with PowerToys Awake override & lid-close support), Genuine Soft Lockscreen, Native Slide to Shutdown, and Winlogon-level Keyboard Manager media/custom remaps—symbol-free offline PE resolution on Win 10–11, Windhawk 1.7+ compatible.
 - **[Windows 10 Tablet Mode restoration](local@windows-10-tablet-mode-restoration.wh.cpp)** (`0.5.22`) — Restores Windows 10 Tablet Mode shell, taskbar, Start, and switching behavior on Windows 11.
 - **[Windows NT Alt+Tab restoration](local@windows-nt-alt-tab-restoration.wh.cpp)** (`0.1.0`) — Restores the classic Windows NT–Windows 11 23H2 Alt+Tab switcher removed from the kernel in Windows 11 24H2.
 - **[Windows 11 Lock Screen Styler — Win10 layout](local@windows-11-lockapp-styler.wh.cpp)** (`1.0.3`) — Windows 10 lock-screen layout variant (see also [LockScreenWin10](LockScreenWin10/README.md)).
 - **[ExplorerPatcher camera notice fix](local@ep-camera-osd-fix.wh.cpp)** (`1.0.0`) — Fixes ExplorerPatcher taskbar crashes on camera toggle and hides the notice on the lock screen.
 - **[Classic taskbar colored running indicators](local@ep-colored-running-indicators.wh.cpp)** (`0.13`) — Customizes per-app running indicators on Windows 10 (10240–19045 / Server 20348), Windows 11 classic (`22000`–`22631`), and ExplorerPatcher taskbars with symbol-free offline resolution and `finalOutput` post-transform.
 - **[AppsFolder Unhide Hidden Apps](local@appsfolder-unhide-hidden-apps.wh.cpp)** (`1.1`) — Exposes selected hidden apps in `shell:AppsFolder`.
+- **[Touchpad Touchscreen-Style Gestures](local@touchpad-touch-gestures.wh.cpp)** (`0.4.0`) — Turns multi-finger Precision Touchpad swipes into real synthetic touchscreen gestures for Chromium, Electron, and UWP apps.
 
 ### Windows, Apps & Audio
 - **[Center Windows + Geometry](local@center-window-geometry.wh.cpp)** (`0.2`) — Centers new windows and displays coordinates/size while moving or resizing.

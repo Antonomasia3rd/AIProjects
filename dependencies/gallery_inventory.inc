@@ -384,8 +384,12 @@ inline bool WritePng(const std::vector<std::uint8_t>& encoded, const std::wstrin
     if (SUCCEEDED(status)) status = factory->CreateDecoderFromStream(input.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder);
     GUID format{};
     if (SUCCEEDED(status)) status = decoder->GetContainerFormat(&format);
-    if (SUCCEEDED(status) && format != GUID_ContainerFormatPng && format != GUID_ContainerFormatJpeg &&
-        format != GUID_ContainerFormatBmp && format != GUID_ContainerFormatGif && format != GUID_ContainerFormatTiff) status = WINCODEC_ERR_BADIMAGE;
+    bool allowedFormat = format == GUID_ContainerFormatPng || format == GUID_ContainerFormatJpeg ||
+        format == GUID_ContainerFormatBmp || format == GUID_ContainerFormatGif || format == GUID_ContainerFormatTiff;
+#ifdef GUID_ContainerFormatWebp
+    allowedFormat = allowedFormat || format == GUID_ContainerFormatWebp;
+#endif
+    if (SUCCEEDED(status) && !allowedFormat) status = WINCODEC_ERR_BADIMAGE;
     if (SUCCEEDED(status)) status = decoder->GetFrame(0, &source);
     UINT width = 0, height = 0;
     if (SUCCEEDED(status)) status = source->GetSize(&width, &height);

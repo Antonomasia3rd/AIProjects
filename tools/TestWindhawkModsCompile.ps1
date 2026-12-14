@@ -1,3 +1,4 @@
+#requires -Version 7.0
 <#
 .SYNOPSIS
 Compiles Windhawk mods under legacy/WindhawkMods using Windhawk's exact Clang/MinGW toolchain.
@@ -172,7 +173,7 @@ function Test-ForbiddenFormatSpecifiers {
     for ($i = 0; $i -lt $lines.Length; $i++) {
         $line = $lines[$i]
         if ($line -match '^\s*//') { continue }
-        if ($line -match 'L"[^"]*%(?:[0-9#+\- .*]*)(?:zu|zd|lld|llu|llx|llX)') {
+        if ($line -match 'L?"[^"]*%(?:[0-9#+\- .*]*)(?:zu|zd|lld|llu|llx|llX)') {
             $violations.Add("$($Mod.FileName):$($i + 1): $($line.Trim())")
         }
     }
@@ -184,13 +185,20 @@ Write-Host "Using Windhawk toolchain:"
 Write-Host "  Clang:     $($toolchain.Clang)"
 Write-Host "  EngineDir: $($toolchain.EngineDir)"
 
+$failures = New-Object System.Collections.Generic.List[string]
+$formatFailures = New-Object System.Collections.Generic.List[string]
+$compiledCount = 0
+
+$explicitModPaths = $ModPaths.Count -gt 0
 $files = New-Object System.Collections.Generic.List[string]
-if ($ModPaths.Count -gt 0) {
+if ($explicitModPaths) {
     foreach ($p in $ModPaths) {
         if ([string]::IsNullOrWhiteSpace($p)) { continue }
         $resolved = if ([IO.Path]::IsPathRooted($p)) { $p } else { Join-Path $repoRoot $p }
         if (Test-Path -LiteralPath $resolved -PathType Leaf) {
             $files.Add((Resolve-Path -LiteralPath $resolved).Path)
+        } else {
+            $failures.Add("$p : file not found")
         }
     }
 } else {
@@ -202,6 +210,13 @@ if ($ModPaths.Count -gt 0) {
 }
 
 if ($files.Count -eq 0) {
+    if ($explicitModPaths) {
+        Write-Host "No valid Windhawk mod files found for supplied -ModPaths." -ForegroundColor Red
+        foreach ($f in $failures) {
+            Write-Host "  - $f" -ForegroundColor Red
+        }
+        exit 1
+    }
     Write-Host "No Windhawk mod files selected."
     exit 0
 }
@@ -209,14 +224,13 @@ if ($files.Count -eq 0) {
 $outRoot = Join-Path ([IO.Path]::GetTempPath()) ("windhawk-ci-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $outRoot -Force | Out-Null
 
-$failures = New-Object System.Collections.Generic.List[string]
-$formatFailures = New-Object System.Collections.Generic.List[string]
-$compiledCount = 0
-
 try {
     foreach ($file in $files) {
         $mod = Parse-ModMetadata -FilePath $file
         if (-not $mod) {
+            if ($explicitModPaths) {
+                $failures.Add("$([IO.Path]::GetFileName($file)): missing // ==WindhawkMod== header")
+            }
             continue
         }
 
@@ -283,6 +297,10 @@ try {
     if (Test-Path -LiteralPath $outRoot) {
         Remove-Item -LiteralPath $outRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
+}
+
+if ($explicitModPaths -and $compiledCount -eq 0 -and $failures.Count -eq 0) {
+    $failures.Add("No Windhawk mod targets were compiled for the supplied -ModPaths.")
 }
 
 Write-Host ""

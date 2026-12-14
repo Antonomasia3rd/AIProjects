@@ -718,7 +718,7 @@ static bool ReconcileDesktopStubStartupShortcutFromConfig(std::wstring& error)
         error);
 }
 
-static std::mutex g_iniWriteMutex;
+static std::recursive_mutex g_iniWriteMutex;
 static std::mutex g_iniCacheMutex;
 static bool g_iniCacheLoaded = false;
 static unsigned long long g_iniCacheRevision = 0;
@@ -738,8 +738,13 @@ class DesktopStubIniMutationGuard
 {
 public:
     explicit DesktopStubIniMutationGuard(DWORD waitMs = CurrentIniWriteLockWaitMs())
+        : DesktopStubIniMutationGuard(g_iniPath, waitMs)
+    {
+    }
+
+    DesktopStubIniMutationGuard(const std::wstring& profilePath, DWORD waitMs)
         : processLock_(g_iniWriteMutex),
-          sharedLock_(g_iniPath, waitMs)
+          sharedLock_(profilePath, waitMs)
     {
         if (!sharedLock_.IsLocked())
             SetLastError(sharedLock_.Error());
@@ -751,7 +756,7 @@ public:
     }
 
 private:
-    std::unique_lock<std::mutex> processLock_;
+    std::unique_lock<std::recursive_mutex> processLock_;
     aip::IniWriteMutexGuard sharedLock_;
 };
 

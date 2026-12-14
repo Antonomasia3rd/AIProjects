@@ -54,10 +54,10 @@ Generated outputs belong in each project's `build/` folder and are ignored by Gi
 
 ### Windhawk Mods
 
-`legacy/WindhawkMods` contains source-only `.wh.cpp` files compiled and loaded by Windhawk; they are not built by the repository Windows workflow. With an installed Windhawk compiler, validate both x64 and x86 sources using:
+`legacy/WindhawkMods` contains source-only `.wh.cpp` files compiled and loaded by Windhawk. The `test-windhawk-mods` job in `.github/workflows/build-windows.yml` compile-tests changed mods against Windhawk's portable Clang/MinGW toolchain via `tools\TestWindhawkModsCompile.ps1` (and runs `LogonUITweaksResources\TestLogonUiTweaks.ps1` when LogonUI Tweaks changes). Locally, with Windhawk installed (or `-WindhawkDir` / `WINDHAWK_DIR`), validate both x64 and x86 sources using:
 
-```cmd
-legacy\WindhawkMods\TestWindhawkMods.cmd
+```powershell
+pwsh -NoProfile -File tools\TestWindhawkModsCompile.ps1
 ```
 
 ## Validation & Smoke Checks
@@ -90,7 +90,7 @@ Additional targeted checks:
 - **Windows binary workflow metadata**: `.github/project-map.json` is the source of truth for built projects. Keep `.github/project-map.json`, `.github/workflows/build-windows.yml`, `.github/scripts/build-windows.cmd`, and the root `README.md` project list in sync when adding or removing projects. `Validate-ProjectMap.cmd` and `Test-WorkflowProjectSelection.cmd` verify selector options, upload conditions, artifact names, declared payload paths, and build-script recording before building.
 - **Release tag families**:
   - Any built project publishes under `<Project>-vN` (e.g. `DesktopStub-v1`, `CharmTray-v1`, `ADBController-v1`).
-  - Shared workflow/repository changes or manual `All` runs publish one release per built project in each project's `<Project>-vN` family.
+  - On `main` pushes, shared workflow/repository changes trigger a full build, while `RepoTools.cs` (`ProjectsNeedingRelease`) publishes only projects whose build-triggering files or referenced `dependencies/` changed since their latest `<Project>-vN` tag. Manual `workflow_dispatch` runs with `publish_release: true` and `project: All` publish one release per project in each project's `<Project>-vN` family.
   - `DesktopStub-vN` bundles `DesktopStub.exe`, `DesktopStubLiveTileBroker.exe`, and `DesktopStubTileLauncher.exe`.
   - Release assets and workflow artifacts are direct project files (not project-created ZIPs); SHA256 checksums are written to the workflow summary and release notes rather than uploaded as separate `.sha256` files.
   - Include `[ci-artifacts-only]` in a commit subject when you want CI builds and artifacts without publishing GitHub Releases.

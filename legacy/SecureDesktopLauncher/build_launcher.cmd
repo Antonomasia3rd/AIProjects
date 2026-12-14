@@ -33,6 +33,7 @@ pushd "%ROOT%" || exit /b 1
 if /i "%~1"=="check" goto Check
 if /i "%~1"=="new" goto New
 if not exist build mkdir build
+if errorlevel 1 exit /b 1
 cl /nologo /utf-8 /std:c++17 /EHsc /W4 /WX /Fo.\build\SecureDesktopLauncher.obj /Fe.\build\SecureDesktopLauncher.exe SecureDesktopLauncherService.cpp advapi32.lib wtsapi32.lib userenv.lib
 set "STATUS=%ERRORLEVEL%"
 popd
@@ -46,6 +47,7 @@ exit /b %STATUS%
 
 :New
 if not exist build mkdir build
+if errorlevel 1 exit /b 1
 cl /nologo /utf-8 /std:c++17 /EHsc /W4 /WX /Fo.\build\SecureDesktopLauncher.new.obj /Fe.\build\SecureDesktopLauncher.new.exe SecureDesktopLauncherService.cpp advapi32.lib wtsapi32.lib userenv.lib
 set "STATUS=%ERRORLEVEL%"
 popd

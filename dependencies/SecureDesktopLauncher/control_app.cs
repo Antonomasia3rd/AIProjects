@@ -204,6 +204,8 @@ internal static class SecureDesktopLauncherControl
             }
         }
         else arguments = action == "install-service" ? "install" : "set-password";
+        if (!Is(Path.GetExtension(tool), ".exe"))
+            throw new ArgumentException("Elevated native commands require an .exe executable.");
         if (action != "stop-service" && !File.Exists(executable)) throw new FileNotFoundException("The explicitly selected native helper must already exist.", executable);
         if ((action == "install-service" || action == "start-service") && !File.Exists(ini))
             throw new FileNotFoundException("Save the native helper's sibling configuration before installing or starting its service.", ini);
@@ -211,6 +213,8 @@ internal static class SecureDesktopLauncherControl
     }
     static int LaunchElevated(string tool, string arguments, string mode)
     {
+        if (!Is(Path.GetExtension(tool), ".exe"))
+            throw new ArgumentException("Elevated native commands require an .exe executable.");
         var info = new ProcessStartInfo(tool, arguments) { UseShellExecute = true, Verb = "runas",
             WorkingDirectory = Path.GetDirectoryName(tool), WindowStyle = mode == "password" ? ProcessWindowStyle.Normal : ProcessWindowStyle.Hidden };
         using (var process = Process.Start(info))

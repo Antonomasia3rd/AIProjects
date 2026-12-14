@@ -83,7 +83,8 @@ static std::string CompilerCommandForSource(const std::string& script,const std:
         const auto end=script.find('\n',position);auto line=script.substr(position,end==std::string::npos?end:end-position);
         if(!line.empty()&&line.back()=='\r')line.pop_back();
         const auto last=line.find_last_not_of(" \t");const bool continued=last!=std::string::npos&&line[last]=='^';
-        if(continued)line.erase(last);logical+=line;
+        if(continued)line.erase(last);
+        logical+=line;
         if(!continued) {
             auto command=NormalizeSource(logical);const auto first=command.find_first_not_of(' ');if(first!=std::string::npos)command.erase(0,first);
             if((command.compare(0,3,"cl ")==0||command.compare(0,7,"cl.exe ")==0)&&
@@ -95,7 +96,8 @@ static std::string CompilerCommandForSource(const std::string& script,const std:
             }
             logical.clear();
         }else logical+=' ';
-        if(end==std::string::npos)break;position=end+1;
+        if(end==std::string::npos)break;
+        position=end+1;
     }
     return matches==1?result:std::string();
 }
@@ -215,15 +217,11 @@ static std::vector<std::string> SplitRegexAlternatives(const std::string& patter
     std::vector<std::string> expanded;
     for (const std::string& topAlt : SplitTopLevelAlternatives(pattern))
     {
-        bool escaped = false;
-        bool inBracket = false;
+        // Find the first parenthesized group that actually contains an alternation '|'
         size_t openPos = std::string::npos;
         size_t closePos = std::string::npos;
-        // Find the first parenthesized group that actually contains an alternation '|'
-        openPos = std::string::npos;
-        closePos = std::string::npos;
-        escaped = false;
-        inBracket = false;
+        bool escaped = false;
+        bool inBracket = false;
         for (size_t i = 0; i < topAlt.size(); ++i)
         {
             char ch = topAlt[i];
@@ -262,6 +260,8 @@ static std::vector<std::string> SplitRegexAlternatives(const std::string& patter
         {
             std::string prefix = topAlt.substr(0, openPos);
             std::string inner = topAlt.substr(openPos + 1, closePos - openPos - 1);
+            if (inner.size() >= 2 && inner[0] == '?' && inner[1] == ':')
+                inner.erase(0, 2);
             std::string suffix = topAlt.substr(closePos + 1);
             for (const std::string& innerAlt : SplitRegexAlternatives(inner))
             {
@@ -295,13 +295,16 @@ static std::vector<std::string> ExtractOrderedNeedlesFromRegexLikePattern(const 
             }
 
             char escaped = cleaned[++i];
-            if (escaped == 's')
+            if (escaped == 's' || escaped == 'S' || escaped == 'd' || escaped == 'D' ||
+                escaped == 'w' || escaped == 'W' || escaped == 'b' || escaped == 'B')
             {
                 PushNormalizedNeedle(needles, token);
                 if (i + 1 < cleaned.size() &&
                     (cleaned[i + 1] == '*' || cleaned[i + 1] == '+' || cleaned[i + 1] == '?'))
                 {
                     ++i;
+                    if (i + 1 < cleaned.size() && cleaned[i + 1] == '?')
+                        ++i;
                 }
                 continue;
             }
@@ -320,6 +323,8 @@ static std::vector<std::string> ExtractOrderedNeedlesFromRegexLikePattern(const 
         {
             PushNormalizedNeedle(needles, token);
             ++i;
+            if (i + 1 < cleaned.size() && cleaned[i + 1] == '?')
+                ++i;
             continue;
         }
 
@@ -327,13 +332,19 @@ static std::vector<std::string> ExtractOrderedNeedlesFromRegexLikePattern(const 
         {
             PushNormalizedNeedle(needles, token);
             while (i + 1 < cleaned.size() && cleaned[i + 1] != ']')
+            {
                 ++i;
+                if (cleaned[i] == '\\' && i + 1 < cleaned.size())
+                    ++i;
+            }
             if (i + 1 < cleaned.size())
                 ++i;
             if (i + 1 < cleaned.size() &&
                 (cleaned[i + 1] == '*' || cleaned[i + 1] == '+' || cleaned[i + 1] == '?'))
             {
                 ++i;
+                if (i + 1 < cleaned.size() && cleaned[i + 1] == '?')
+                    ++i;
             }
             continue;
         }
@@ -1108,7 +1119,7 @@ int main(int argc, char** argv)
         AssertContainsAll(
             "Native settings applies captured commands through existing guarded dispatchers",
             "native settings apply boundary",SliceSource(settingsWindow,"static void Apply(", "static void Activate("),
-            {"RevisionMatches(s)", "IniWriteMutexGuard>(s->profile", "!lease->IsLocked()||!RevisionMatches(s)",
+            {"RevisionMatches(s)", "DesktopStubIniMutationGuard>(s->profile", "!lease->IsLocked()||!RevisionMatches(s)",
                 "RegistryScope registry", "RegisterTileInstanceCommand(command)", "DispatchTileInstanceCommand(g_hwnd,id)",
                 "DispatchTrayCommand(g_hwnd,node.global)"},
             "the property window must retain revision checks and the shared typed/global command paths rather than create a parallel configuration engine");
@@ -1214,7 +1225,8 @@ int main(int argc, char** argv)
                 "g_iniWriteLockWaitMs",
                 "L\"IniWriteLockWaitMs\", L\"5000\"",
                 "CurrentIniWriteLockWaitMs()",
-                "sharedLock_(g_iniPath, waitMs)",
+                "DesktopStubIniMutationGuard(g_iniPath, waitMs)",
+                "sharedLock_(profilePath, waitMs)",
                 "WriteIniValueWithWait"
             },
             "DesktopStub INI writes should use the shared bounded mutex wait so tray/CLI writes cannot hang forever on a wedged writer");

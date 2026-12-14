@@ -218,7 +218,13 @@ if errorlevel 1 (
     popd
     exit /b !STATUS!
 )
-if not exist "%OBJECT_DIR%\discord" mkdir "%OBJECT_DIR%\discord"
+if not exist "%OBJECT_DIR%\discord" (
+    mkdir "%OBJECT_DIR%\discord"
+    if errorlevel 1 (
+        popd
+        exit /b 1
+    )
+)
 cl /nologo /MP %OPTIMIZATION_FLAGS% /utf-8 /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE /c ..\dependencies\DiscordRPC\service.cpp ..\dependencies\DiscordRPC\profile_edit.cpp /Fo"%OBJECT_DIR%\discord\\"
 if errorlevel 1 (
     set "STATUS=!ERRORLEVEL!"
@@ -229,7 +235,13 @@ set "HARDWARE_OBJECTS="
 set "HARDWARE_LINK_LIBRARIES="
 if "%DESKTOPSTUB_ENABLE_HARDWARE_SOURCES%"=="1" (
     echo Building optional hardware source support...
-    if not exist "%OBJECT_DIR%\asus" mkdir "%OBJECT_DIR%\asus"
+    if not exist "%OBJECT_DIR%\asus" (
+        mkdir "%OBJECT_DIR%\asus"
+        if errorlevel 1 (
+            popd
+            exit /b 1
+        )
+    )
     cl /nologo /MP %OPTIMIZATION_FLAGS% /utf-8 /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE /c ..\dependencies\asusblink\service.cpp ..\dependencies\asusblink\native_backend.cpp /Fo"%OBJECT_DIR%\asus\\"
     if errorlevel 1 (
         set "STATUS=!ERRORLEVEL!"

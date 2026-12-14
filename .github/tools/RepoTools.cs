@@ -2740,7 +2740,7 @@ static class RepoTools
         var environmentLines = new List<string>();
         foreach (Project project in selected)
         {
-            if (String.IsNullOrWhiteSpace(project.releaseTagEnvironment))
+            if (!deleteReplaceable && String.IsNullOrWhiteSpace(project.releaseTagEnvironment))
                 continue;
 
             GitHubReleaseInfo replaceable = FindReplaceableLatestRelease(
@@ -2766,10 +2766,13 @@ static class RepoTools
                     " before build so the version can be cleanly reused for " + project.label + ".");
             }
 
-            environmentLines.Add(project.releaseTagEnvironment + "=" + replaceable.tagName);
-            Console.WriteLine(
-                "Reusing zero-download release version for " +
-                project.label + ": " + replaceable.tagName);
+            if (!String.IsNullOrWhiteSpace(project.releaseTagEnvironment))
+            {
+                environmentLines.Add(project.releaseTagEnvironment + "=" + replaceable.tagName);
+                Console.WriteLine(
+                    "Reusing zero-download release version for " +
+                    project.label + ": " + replaceable.tagName);
+            }
         }
 
         if (environmentLines.Count == 0)
@@ -2886,7 +2889,7 @@ static class RepoTools
         if (!Directory.Exists(artifactsRoot))
             throw new InvalidOperationException("Artifacts directory not found: " + artifactsRoot);
 
-        RunRequired("git", "fetch --force --tags", root);
+        RunRequired("git", "fetch --force --tags --prune-tags", root);
         var projects = LoadProjectMap(root);
         var releaseKeys = new HashSet<string>(
             ResolveReleaseProjects(projects, releaseProjectList).Select(p => p.key),

@@ -76,19 +76,44 @@ inline std::wstring ArtworkKey(const Configuration& configuration){
 inline std::unique_ptr<Gdiplus::Bitmap> IconBitmap(HICON icon){
     using namespace Gdiplus;if(!icon)return {};ICONINFO info{};if(!GetIconInfo(icon,&info))return {};
     struct Icons{ICONINFO& value;~Icons(){if(value.hbmColor)DeleteObject(value.hbmColor);if(value.hbmMask)DeleteObject(value.hbmMask);}}cleanup{info};
-    BITMAP dimensions{};if(!info.hbmColor||!GetObjectW(info.hbmColor,sizeof(dimensions),&dimensions)||dimensions.bmWidth<=0||dimensions.bmHeight<=0||
-        dimensions.bmWidth>512||dimensions.bmHeight>512)return {};
-    const int width=dimensions.bmWidth,height=dimensions.bmHeight;BITMAPINFO format{};format.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+    BITMAP dimensions{};int width=0,height=0;
+    if(info.hbmColor){
+        if(!GetObjectW(info.hbmColor,sizeof(dimensions),&dimensions)||dimensions.bmWidth<=0||dimensions.bmHeight<=0||
+            dimensions.bmWidth>512||dimensions.bmHeight>512)return {};
+        width=dimensions.bmWidth;height=dimensions.bmHeight;
+    }else{
+        if(!info.hbmMask||!GetObjectW(info.hbmMask,sizeof(dimensions),&dimensions)||dimensions.bmWidth<=0||dimensions.bmHeight<2||
+            (dimensions.bmHeight%2)!=0||dimensions.bmWidth>512||dimensions.bmHeight/2>512)return {};
+        width=dimensions.bmWidth;height=dimensions.bmHeight/2;
+    }
+    BITMAPINFO format{};format.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
     format.bmiHeader.biWidth=width;format.bmiHeader.biHeight=-height;format.bmiHeader.biPlanes=1;format.bmiHeader.biBitCount=32;format.bmiHeader.biCompression=BI_RGB;
-    const auto screen=GetDC(nullptr);if(!screen)return {};std::vector<std::uint32_t> pixels(static_cast<std::size_t>(width)*height);
-    const bool read=GetDIBits(screen,info.hbmColor,0,height,pixels.data(),&format,DIB_RGB_COLORS)!=0;
+    const auto screen=GetDC(nullptr);if(!screen)return {};std::vector<std::uint32_t> pixels(static_cast<std::size_t>(width)*height,0u);
+    bool read=false;
+    if(info.hbmColor){
+        read=GetDIBits(screen,info.hbmColor,0,height,pixels.data(),&format,DIB_RGB_COLORS)!=0;
+    }else{
+        void* dibBits=nullptr;
+        const HDC memDc=CreateCompatibleDC(screen);
+        const HBITMAP dib=memDc?CreateDIBSection(screen,&format,DIB_RGB_COLORS,&dibBits,nullptr,0):nullptr;
+        if(memDc&&dib&&dibBits){
+            const HGDIOBJ oldObj=SelectObject(memDc,dib);
+            memset(dibBits,0,pixels.size()*sizeof(std::uint32_t));
+            read=DrawIconEx(memDc,0,0,icon,width,height,0,nullptr,DI_NORMAL)!=0;
+            if(read){GdiFlush();memcpy(pixels.data(),dibBits,pixels.size()*sizeof(std::uint32_t));}
+            SelectObject(memDc,oldObj);
+        }
+        if(dib)DeleteObject(dib);
+        if(memDc)DeleteDC(memDc);
+    }
     if(!read){ReleaseDC(nullptr,screen);return {};}
     const bool alpha=std::any_of(pixels.begin(),pixels.end(),[](std::uint32_t pixel){return(pixel&0xff000000u)!=0;});
     if(!alpha){
+        const int maskHeight=info.hbmColor?height:height*2;
         struct MaskInfo{BITMAPINFOHEADER header;RGBQUAD colors[2];}mask{};mask.header.biSize=sizeof(BITMAPINFOHEADER);mask.header.biWidth=width;
-        mask.header.biHeight=-height;mask.header.biPlanes=1;mask.header.biBitCount=1;mask.header.biCompression=BI_RGB;
-        const auto stride=static_cast<std::size_t>((width+31)/32)*4;std::vector<BYTE> bits(stride*height,0);
-        if(!info.hbmMask||!GetDIBits(screen,info.hbmMask,0,height,bits.data(),reinterpret_cast<BITMAPINFO*>(&mask),DIB_RGB_COLORS)){ReleaseDC(nullptr,screen);return {};}
+        mask.header.biHeight=-maskHeight;mask.header.biPlanes=1;mask.header.biBitCount=1;mask.header.biCompression=BI_RGB;
+        const auto stride=static_cast<std::size_t>((width+31)/32)*4;std::vector<BYTE> bits(stride*static_cast<std::size_t>(maskHeight),0);
+        if(!info.hbmMask||!GetDIBits(screen,info.hbmMask,0,maskHeight,bits.data(),reinterpret_cast<BITMAPINFO*>(&mask),DIB_RGB_COLORS)){ReleaseDC(nullptr,screen);return {};}
         for(int y=0;y<height;++y)for(int x=0;x<width;++x){
             auto& pixel=pixels[static_cast<std::size_t>(y)*width+x];
             if(!(bits[static_cast<std::size_t>(y)*stride+x/8]&(0x80u>>(x%8))))pixel|=0xff000000u;

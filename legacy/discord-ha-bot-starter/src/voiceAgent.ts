@@ -102,7 +102,7 @@ async function sendVoiceSystemLog(
   const channel = await client.channels.fetch(channelId).catch(() => null);
   if (signal?.aborted || !channel?.isSendable()) return;
 
-  await channel.send({ embeds: [embed] }).catch((error: unknown) => {
+  await channel.send({ embeds: [embed], allowedMentions: { parse: [] } }).catch((error: unknown) => {
     log.warn(
       { err: error, guildId, channelId },
       "Failed to send voice HA lifecycle log"

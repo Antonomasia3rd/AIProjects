@@ -192,7 +192,8 @@ inline bool Array(const std::string& json,std::vector<std::string>& output,std::
     }
 }
 inline bool Request(const Configuration& c,const Hooks& hooks,const Cancel& cancel,const std::wstring& url,const std::wstring& bearer,
-    std::string& json,std::wstring& error,const std::string& body={},bool post=false) {
+    std::string& json,std::wstring& error,const std::string& body={},bool post=false,unsigned* statusCode=nullptr) {
+    if(statusCode)*statusCode=0;
     if(Canceled(cancel)){error=L"Google Calendar request canceled.";return false;}if(hooks.inert&&!hooks.http){error=L"Google network access is disabled in inert validation.";return false;}
     aip::HttpFetchOptions request;request.url=url;request.userAgent=L"DesktopStub Calendar";request.accept=L"application/json";request.followRedirects=false;request.allowNon2xx=true;
     request.timeout=std::chrono::seconds(c.timeoutSeconds);request.maximumBytes=static_cast<std::size_t>(c.maximumBytes);request.canceled=cancel;
@@ -201,6 +202,7 @@ inline bool Request(const Configuration& c,const Hooks& hooks,const Cancel& canc
     aip::HttpFetchResponse response;std::wstring privateError;const auto ok=hooks.http?hooks.http(request,response,privateError):aip::FetchHttpBytes(request,response,privateError);
     Wipe(request.body);for(auto& header:request.headers)if(header.first==L"Authorization")Wipe(header.second);
     if(!ok||Canceled(cancel)){error=Canceled(cancel)?L"Google Calendar request canceled.":L"Google Calendar could not be reached. Check connectivity and retry.";return false;}
+    if(statusCode)*statusCode=response.statusCode;
     if(response.body.size()>static_cast<std::size_t>(c.maximumBytes)){error=L"Google Calendar response exceeded the configured size limit.";return false;}
     if(response.statusCode<200||response.statusCode>=300){error=response.statusCode==401?L"Google authorization expired. Connect this Calendar tile again.":
         response.statusCode==403?L"Google denied Calendar access. Check the API, consent scopes and calendar permissions.":
@@ -254,11 +256,12 @@ inline bool Token(const Configuration& c,const Hooks& hooks,const Cancel& cancel
         (!aip::notes::detail::ParseAsciiInt(duration->second,*expires)||*expires<1||*expires>86400)){error=L"Google returned an invalid access-token lifetime.";return false;}}
     return true;
 }
-inline bool Access(const Configuration& c,const Hooks& hooks,const Cancel& cancel,Sensitive& access,std::wstring& error,Session* session=nullptr) {
+inline bool Access(const Configuration& c,const Hooks& hooks,const Cancel& cancel,Sensitive& access,std::wstring& error,Session* session=nullptr,bool* fromCache=nullptr) {
+    if(fromCache)*fromCache=false;
     if(!Configured(c,error,true)||Canceled(cancel))return false;
     const auto key=ConfigurationKey(c);
     if(session){std::lock_guard<std::mutex> lock(session->mutex);if(session->key==key&&session->expires>GetTickCount64()&&!session->accessToken.empty()){
-        access.value=session->accessToken;return true;}}
+        access.value=session->accessToken;if(fromCache)*fromCache=true;return true;}}
     Sensitive refresh;if(!Unprotect(c,hooks,refresh,error))return false;int expires=0;
     auto body="grant_type=refresh_token&refresh_token="+Encode(refresh.value);const bool ok=Token(c,hooks,cancel,body,access,nullptr,error,&expires);Wipe(body);
     if(ok&&session&&!Canceled(cancel)){std::lock_guard<std::mutex> lock(session->mutex);Wipe(session->accessToken);session->key=key;session->accessToken=access.value;
@@ -327,12 +330,12 @@ inline bool Connect(const Configuration& c,Credentials& credentials,std::wstring
 }
 namespace detail {
 inline bool ListReadableCalendars(const Configuration& c,const std::wstring& access,std::vector<CalendarChoice>& output,std::wstring& error,
-    const Cancel& bounded,const Hooks& hooks,std::size_t maximum,bool includeHidden=false) {
+    const Cancel& bounded,const Hooks& hooks,std::size_t maximum,bool includeHidden=false,unsigned* statusCode=nullptr) {
     output.clear();std::vector<CalendarChoice> gathered;std::wstring next;std::set<std::wstring> pages,ids;
     for(unsigned pageIndex=0;pageIndex<8;++pageIndex){std::string json;auto url=L"https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=100&minAccessRole=reader&showDeleted=false";
         std::wstring request=url;if(!next.empty())request+=L"&pageToken="+detail::Query(next);
         if(c.allCalendars||includeHidden)request+=L"&showHidden=true";
-        if(!detail::Request(c,hooks,bounded,request,access,json,error))return false;detail::Object page;std::vector<std::string> items;
+        if(!detail::Request(c,hooks,bounded,request,access,json,error,{},false,statusCode))return false;detail::Object page;std::vector<std::string> items;
         if(!detail::Items(json,page,items,next,100)){error=L"Google returned an invalid calendar list.";return false;}
         for(const auto& item:items){detail::Object row;CalendarChoice calendar;
             if(!detail::ReadObject(item,row)||!detail::String(row,"id",calendar.id,2048)||calendar.id.empty()||
@@ -350,12 +353,12 @@ inline bool ListReadableCalendars(const Configuration& c,const std::wstring& acc
     error=L"Google calendar list exceeds the bounded 800-calendar picker. Choose a calendar ID explicitly.";return false;
 }
 inline bool FetchCalendar(const Configuration& c,const std::wstring& calendarId,const std::wstring& timeZone,const std::wstring& access,
-    aip::datetime::UTC minimum,aip::datetime::UTC maximum,std::vector<Event>& gathered,std::size_t& scanned,std::wstring& error,const Cancel& bounded,const Hooks& hooks) {
+    aip::datetime::UTC minimum,aip::datetime::UTC maximum,std::vector<Event>& gathered,std::size_t& scanned,std::wstring& error,const Cancel& bounded,const Hooks& hooks,unsigned* statusCode=nullptr) {
     std::wstring next;std::set<std::wstring> pages,ids;
     for(unsigned pageIndex=0;pageIndex<8;++pageIndex){
         auto url=L"https://www.googleapis.com/calendar/v3/calendars/"+detail::Query(calendarId)+
             L"/events?singleEvents=true&orderBy=startTime&showDeleted=false&maxResults=250&timeZone=UTC&timeMin="+detail::Query(Rfc3339(minimum))+L"&timeMax="+detail::Query(Rfc3339(maximum));
-        if(!next.empty())url+=L"&pageToken="+detail::Query(next);std::string json;if(!detail::Request(c,hooks,bounded,url,access,json,error))return false;
+        if(!next.empty())url+=L"&pageToken="+detail::Query(next);std::string json;if(!detail::Request(c,hooks,bounded,url,access,json,error,{},false,statusCode))return false;
         detail::Object page;std::vector<std::string> items;if(!detail::Items(json,page,items,next,250)){error=L"Google returned an invalid event page.";return false;}
         for(const auto& item:items){detail::Object row,start,end;Event event;std::wstring status;
             if(++scanned>4000){error=L"Google Calendar window exceeds the bounded 4000-row scan. Reduce Days ahead or select one calendar.";return false;}
@@ -414,38 +417,54 @@ inline bool AllDayUtc(const aip::datetime::Civil& date,const std::wstring& iana,
 } // detail
 inline bool ListCalendars(const Configuration& c,std::vector<CalendarChoice>& output,std::wstring& error,const Cancel& cancel={},const Hooks& hooks={},Session* session=nullptr) {
     output.clear();const auto bounded=detail::Deadline(cancel,45000,hooks.inert?hooks.monotonicNow:std::function<ULONGLONG()>{});
-    detail::Sensitive access;if(!detail::Access(c,hooks,bounded,access,error,session))return false;
-    if(detail::ListReadableCalendars(c,access.value,output,error,bounded,hooks,800))return true;if(session)session->Clear();return false;
+    detail::Sensitive access;bool fromCache=false;if(!detail::Access(c,hooks,bounded,access,error,session,&fromCache))return false;
+    unsigned status=0;
+    if(detail::ListReadableCalendars(c,access.value,output,error,bounded,hooks,800,false,&status))return true;
+    if(status==401&&fromCache&&session){
+        session->Clear();error.clear();output.clear();
+        if(detail::Access(c,hooks,bounded,access,error,session)&&
+            detail::ListReadableCalendars(c,access.value,output,error,bounded,hooks,800))return true;
+    }
+    if(session)session->Clear();return false;
 }
 inline bool FetchEvents(const Configuration& c,aip::datetime::UTC minimum,aip::datetime::UTC maximum,std::vector<Event>& output,
     std::wstring& error,const Cancel& cancel={},const Hooks& hooks={},Session* session=nullptr) {
     output.clear();if(minimum<aip::datetime::Seconds({1601,1,1})||maximum>aip::datetime::Seconds({9999,12,31,23,59,59})||
         maximum<=minimum||maximum-minimum>32LL*86400){error=L"Google Calendar query must cover a supported positive window of at most 32 days.";return false;}
     const auto bounded=detail::Deadline(cancel,45000,hooks.inert?hooks.monotonicNow:std::function<ULONGLONG()>{});
-    detail::Sensitive access;if(!detail::Access(c,hooks,bounded,access,error,session))return false;
-    std::vector<CalendarChoice> calendars;std::vector<Event> gathered;std::size_t scanned=0;
+    detail::Sensitive access;bool fromCache=false;if(!detail::Access(c,hooks,bounded,access,error,session,&fromCache))return false;
     const auto failed=[&]{if(session)session->Clear();if(error.empty())error=L"Google Calendar request canceled or timed out.";return false;};
-    if(c.allCalendars){
-        if(!detail::ListReadableCalendars(c,access.value,calendars,error,bounded,hooks,100))return failed();
-        for(const auto& calendar:calendars){if(detail::Canceled(bounded)||!detail::FetchCalendar(c,calendar.id,calendar.timeZone,access.value,minimum,maximum,
-            gathered,scanned,error,bounded,hooks))return failed();}
-        std::map<std::wstring,DYNAMIC_TIME_ZONE_INFORMATION> zones;
-        for(auto& event:gathered){if(detail::Canceled(bounded))return failed();if(event.allDay){
-            if(!detail::AllDayUtc(event.startDate,event.calendarTimeZone,zones,event.start)||!detail::AllDayUtc(event.endDate,event.calendarTimeZone,zones,event.end)){
-                error=L"An all-day Google Calendar event has an unavailable or ambiguous original time zone.";return failed();}
-            event.allDayUtcResolved=true;}}
-        std::stable_sort(gathered.begin(),gathered.end(),[](const Event& a,const Event& b){return a.start<b.start;});
-    }else{
-        const auto calendarId=c.calendarId.empty()?L"primary":c.calendarId;
-        if(!detail::FetchCalendar(c,calendarId,L"",access.value,minimum,maximum,gathered,scanned,error,bounded,hooks))return failed();
-        if(std::any_of(gathered.begin(),gathered.end(),[](const Event& e){return e.allDay;})){
-            if(!detail::ListReadableCalendars(c,access.value,calendars,error,bounded,hooks,800,true))return failed();
-            std::wstring originalZone;for(const auto& calendar:calendars)if(calendar.id==calendarId||(calendarId==L"primary"&&calendar.primary)){originalZone=calendar.timeZone;break;}
-            if(originalZone.empty()){error=L"The selected Google calendar has no available original timezone for all-day events.";return failed();}
-            for(auto& event:gathered)if(event.allDay)event.calendarTimeZone=originalZone;
+    const auto runFetch=[&](unsigned& status){
+        status=0;std::vector<CalendarChoice> calendars;std::vector<Event> gathered;std::size_t scanned=0;
+        if(c.allCalendars){
+            if(!detail::ListReadableCalendars(c,access.value,calendars,error,bounded,hooks,100,false,&status))return false;
+            for(const auto& calendar:calendars){if(detail::Canceled(bounded)||!detail::FetchCalendar(c,calendar.id,calendar.timeZone,access.value,minimum,maximum,
+                gathered,scanned,error,bounded,hooks,&status))return false;}
+            std::map<std::wstring,DYNAMIC_TIME_ZONE_INFORMATION> zones;
+            for(auto& event:gathered){if(detail::Canceled(bounded))return false;if(event.allDay){
+                if(!detail::AllDayUtc(event.startDate,event.calendarTimeZone,zones,event.start)||!detail::AllDayUtc(event.endDate,event.calendarTimeZone,zones,event.end)){
+                    error=L"An all-day Google Calendar event has an unavailable or ambiguous original time zone.";return false;}
+                event.allDayUtcResolved=true;}}
+            std::stable_sort(gathered.begin(),gathered.end(),[](const Event& a,const Event& b){return a.start<b.start;});
+        }else{
+            const auto calendarId=c.calendarId.empty()?L"primary":c.calendarId;
+            if(!detail::FetchCalendar(c,calendarId,L"",access.value,minimum,maximum,gathered,scanned,error,bounded,hooks,&status))return false;
+            if(std::any_of(gathered.begin(),gathered.end(),[](const Event& e){return e.allDay;})){
+                if(!detail::ListReadableCalendars(c,access.value,calendars,error,bounded,hooks,800,true,&status))return false;
+                std::wstring originalZone;for(const auto& calendar:calendars)if(calendar.id==calendarId||(calendarId==L"primary"&&calendar.primary)){originalZone=calendar.timeZone;break;}
+                if(originalZone.empty()){error=L"The selected Google calendar has no available original timezone for all-day events.";return false;}
+                for(auto& event:gathered)if(event.allDay)event.calendarTimeZone=originalZone;
+            }
         }
+        if(detail::Canceled(bounded))return false;output=std::move(gathered);return true;
+    };
+    unsigned status=0;
+    if(runFetch(status))return true;
+    if(status==401&&fromCache&&session){
+        session->Clear();error.clear();output.clear();
+        if(detail::Access(c,hooks,bounded,access,error,session)&&runFetch(status))return true;
     }
-    if(detail::Canceled(bounded))return failed();output=std::move(gathered);return true;
+    return failed();
 }
 // Disconnect in the UI should always remove its local protected token even if
 // this best-effort server revocation fails. Google revocation affects this

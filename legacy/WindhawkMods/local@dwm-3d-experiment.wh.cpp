@@ -6,6 +6,7 @@
 // @author          xalejandro
 // @github          https://github.com/tetawaves
 // @include         dwm.exe
+// @architecture    x86-64
 // @compilerOptions -ld2d1 -lwevtapi -lntdll
 // ==/WindhawkMod==
 
@@ -1209,20 +1210,24 @@ HRESULT CTopLevelWindow3D_UpdateAnimatedResources_hook(CTopLevelWindow3D *pThis)
     }
 
     AnimationData animData{};
+    bool hasAnimData = false;
     {
         std::lock_guard<std::mutex> lock(g_mapsMutex);
-        if (g_unloading.load(std::memory_order_acquire))
+        if (!g_unloading.load(std::memory_order_acquire))
         {
-            return CTopLevelWindow3D_UpdateAnimatedResources_orig(pThis);
+            auto it = g_windowMap.find(pThis);
+            if (it != g_windowMap.end() && it->second.matrix && it->second.effect)
+            {
+                animData = it->second;
+                animData.matrix->AddRef();
+                animData.effect->AddRef();
+                hasAnimData = true;
+            }
         }
-        auto it = g_windowMap.find(pThis);
-        if (it == g_windowMap.end() || !it->second.matrix || !it->second.effect)
-        {
-            return CTopLevelWindow3D_UpdateAnimatedResources_orig(pThis);
-        }
-        animData = it->second;
-        animData.matrix->AddRef();
-        animData.effect->AddRef();
+    }
+    if (!hasAnimData)
+    {
+        return CTopLevelWindow3D_UpdateAnimatedResources_orig(pThis);
     }
 
     struct ProxyGuard
@@ -1261,6 +1266,10 @@ HRESULT CTopLevelWindow3D_UpdateAnimatedResources_hook(CTopLevelWindow3D *pThis)
 HRESULT (*CTopLevelWindow3D_CreateTimelineForTransform_orig)(CTopLevelWindow3D *pThis, UINT eWindowTransformAttribute, float, float, float, void *);
 HRESULT CTopLevelWindow3D_CreateTimelineForTransform_hook(CTopLevelWindow3D *pThis, UINT eWindowTransformAttribute, float f1, float f2, float f3, void *pInterpolationOrMode)
 {
+    if (!pThis || g_unloading.load(std::memory_order_acquire))
+    {
+        return CTopLevelWindow3D_CreateTimelineForTransform_orig(pThis, eWindowTransformAttribute, f1, f2, f3, pInterpolationOrMode);
+    }
     WindowAnimationType currentAnimationType = pThis->GetCurrentAnimationType();
     if (currentAnimationType == WindowAnimationType::AnimationOpen || currentAnimationType == WindowAnimationType::AnimationClose ||
         currentAnimationType == WindowAnimationType::AnimationMinimize || currentAnimationType == WindowAnimationType::AnimationRestoreFromMinimized
@@ -1284,48 +1293,157 @@ HRESULT CAnimatedTransitionVisual_OnStoryboardBegin_hook(CAnimatedTransitionVisu
         return hr;
     }
 
-    std::lock_guard<std::mutex> lock(g_mapsMutex);
-    if (g_unloading.load(std::memory_order_acquire))
+    bool needMatrix = false;
+    bool needEffect = false;
     {
-        return hr;
-    }
-    auto& animData = g_transitionVisualMap[pThis];
-
-    if (compositor && !animData.matrix)
-    {
-        if (hr = CCompositor_CreateProxy_CMatrixTransform3dProxy(compositor, &animData.matrix); FAILED(hr))
+        std::lock_guard<std::mutex> lock(g_mapsMutex);
+        if (g_unloading.load(std::memory_order_acquire))
         {
-            Wh_Log(L"Failed to create matrix transform 3d proxy: %x", hr);
             return hr;
         }
+        auto& animData = g_transitionVisualMap[pThis];
+        needMatrix = compositor && !animData.matrix;
+        needEffect = compositor && !animData.effect;
     }
-    if (compositor && !animData.effect)
-    {
-        if (hr = CCompositor_CreateProxy_CEffectGroupProxy(compositor, &animData.effect); FAILED(hr))
+
+    CMatrixTransform3dProxy* newMatrix = nullptr;
+    CEffectGroupProxy* newEffect = nullptr;
+    auto releaseNewProxies = [&]() {
+        if (newMatrix)
         {
-            Wh_Log(L"Failed to create effect group proxy: %x", hr);
-            return hr;
+            newMatrix->Release();
+            newMatrix = nullptr;
+        }
+        if (newEffect)
+        {
+            newEffect->Release();
+            newEffect = nullptr;
+        }
+    };
+
+    if (needMatrix)
+    {
+        if (HRESULT createHr = CCompositor_CreateProxy_CMatrixTransform3dProxy(compositor, &newMatrix); FAILED(createHr))
+        {
+            Wh_Log(L"Failed to create matrix transform 3d proxy: %x", createHr);
+            releaseNewProxies();
+            return createHr;
+        }
+    }
+    if (needEffect)
+    {
+        if (HRESULT createHr = CCompositor_CreateProxy_CEffectGroupProxy(compositor, &newEffect); FAILED(createHr))
+        {
+            Wh_Log(L"Failed to create effect group proxy: %x", createHr);
+            releaseNewProxies();
+            return createHr;
         }
     }
 
-    animData.startTime = -1.0f;
-    UpdateTransitionVisual(pThis, animData);
+    TransitionAnimationData localData{};
+    bool hasLocalData = false;
+    {
+        std::lock_guard<std::mutex> lock(g_mapsMutex);
+        if (!g_unloading.load(std::memory_order_acquire))
+        {
+            auto& animData = g_transitionVisualMap[pThis];
+            if (newMatrix && !animData.matrix)
+            {
+                animData.matrix = newMatrix;
+                newMatrix = nullptr;
+            }
+            if (newEffect && !animData.effect)
+            {
+                animData.effect = newEffect;
+                newEffect = nullptr;
+            }
+            animData.startTime = -1.0f;
+            localData = animData;
+            if (localData.matrix) localData.matrix->AddRef();
+            if (localData.effect) localData.effect->AddRef();
+            hasLocalData = true;
+        }
+    }
+    releaseNewProxies();
 
-    return hr;    
+    if (hasLocalData)
+    {
+        struct ProxyGuard
+        {
+            CMatrixTransform3dProxy* matrix;
+            CEffectGroupProxy* effect;
+            ~ProxyGuard()
+            {
+                if (matrix) matrix->Release();
+                if (effect) effect->Release();
+            }
+        } proxyGuard{localData.matrix, localData.effect};
+
+        UpdateTransitionVisual(pThis, localData);
+        if (localData.startTime >= 0.f)
+        {
+            std::lock_guard<std::mutex> lock(g_mapsMutex);
+            if (!g_unloading.load(std::memory_order_acquire))
+            {
+                auto it = g_transitionVisualMap.find(pThis);
+                if (it != g_transitionVisualMap.end() && it->second.startTime < 0.f)
+                {
+                    it->second.startTime = localData.startTime;
+                }
+            }
+        }
+    }
+
+    return hr;
 }
 
 HRESULT (*CAnimatedTransitionVisual_UpdateGeometry2DAndOpacity_orig)(CAnimatedTransitionVisual *);
 HRESULT CAnimatedTransitionVisual_UpdateGeometry2DAndOpacity_hook(CAnimatedTransitionVisual *pThis)
 {
-    if (!g_unloading.load(std::memory_order_acquire))
+    if (pThis && !g_unloading.load(std::memory_order_acquire))
     {
-        std::lock_guard<std::mutex> lock(g_mapsMutex);
-        if (!g_unloading.load(std::memory_order_acquire))
+        TransitionAnimationData localData{};
+        bool hasLocalData = false;
         {
-            auto it = g_transitionVisualMap.find(pThis);
-            if (it != g_transitionVisualMap.end())
+            std::lock_guard<std::mutex> lock(g_mapsMutex);
+            if (!g_unloading.load(std::memory_order_acquire))
             {
-                UpdateTransitionVisual(pThis, it->second);
+                auto it = g_transitionVisualMap.find(pThis);
+                if (it != g_transitionVisualMap.end())
+                {
+                    localData = it->second;
+                    if (localData.matrix) localData.matrix->AddRef();
+                    if (localData.effect) localData.effect->AddRef();
+                    hasLocalData = true;
+                }
+            }
+        }
+        if (hasLocalData)
+        {
+            struct ProxyGuard
+            {
+                CMatrixTransform3dProxy* matrix;
+                CEffectGroupProxy* effect;
+                ~ProxyGuard()
+                {
+                    if (matrix) matrix->Release();
+                    if (effect) effect->Release();
+                }
+            } proxyGuard{localData.matrix, localData.effect};
+
+            const bool wasUnstarted = localData.startTime < 0.f;
+            UpdateTransitionVisual(pThis, localData);
+            if (wasUnstarted && localData.startTime >= 0.f)
+            {
+                std::lock_guard<std::mutex> lock(g_mapsMutex);
+                if (!g_unloading.load(std::memory_order_acquire))
+                {
+                    auto it = g_transitionVisualMap.find(pThis);
+                    if (it != g_transitionVisualMap.end() && it->second.startTime < 0.f)
+                    {
+                        it->second.startTime = localData.startTime;
+                    }
+                }
             }
         }
     }

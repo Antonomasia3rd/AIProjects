@@ -1368,49 +1368,71 @@ private:
     }
 
     void StartSnapshotScheduler() {
-        m_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!m_stopEvent) {
+        HANDLE stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!stopEvent) {
             Wh_Log(L"CreateEvent for snapshot scheduler failed: %u", GetLastError());
             return;
         }
 
-        AddRef();
-        m_schedulerThread = CreateThread(
-            nullptr, 0,
-            [](LPVOID param) -> DWORD {
-                auto watcher = reinterpret_cast<VisualTreeWatcher*>(param);
-                watcher->SnapshotSchedulerLoop();
-                watcher->Release();
-                return 0;
-            },
-            this, 0, nullptr);
+        bool threadFailed = false;
+        {
+            std::lock_guard<std::mutex> lock(m_schedulerMutex);
+            if (m_schedulerThread || m_stopEvent) {
+                CloseHandle(stopEvent);
+                return;
+            }
+            m_stopEvent = stopEvent;
 
-        if (!m_schedulerThread) {
-            Wh_Log(L"CreateThread for snapshot scheduler failed: %u", GetLastError());
+            AddRef();
+            m_schedulerThread = CreateThread(
+                nullptr, 0,
+                [](LPVOID param) -> DWORD {
+                    auto watcher = reinterpret_cast<VisualTreeWatcher*>(param);
+                    watcher->SnapshotSchedulerLoop();
+                    watcher->Release();
+                    return 0;
+                },
+                this, 0, nullptr);
+
+            if (!m_schedulerThread) {
+                Wh_Log(L"CreateThread for snapshot scheduler failed: %u", GetLastError());
+                m_stopEvent = nullptr;
+                CloseHandle(stopEvent);
+                threadFailed = true;
+            }
+        }
+        if (threadFailed) {
             Release();
-            CloseHandle(m_stopEvent);
-            m_stopEvent = nullptr;
         }
     }
 
     void StopSnapshotScheduler() {
-        HANDLE thread = m_schedulerThread;
-        HANDLE stopEvent = m_stopEvent;
-        if (!stopEvent) {
+        HANDLE thread = nullptr;
+        HANDLE stopEvent = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(m_schedulerMutex);
+            thread = m_schedulerThread;
+            stopEvent = m_stopEvent;
+            m_schedulerThread = nullptr;
+            m_stopEvent = nullptr;
+        }
+        if (!stopEvent && !thread) {
             return;
         }
 
-        SetEvent(stopEvent);
+        if (stopEvent) {
+            SetEvent(stopEvent);
+        }
         if (thread && GetCurrentThreadId() != GetThreadId(thread)) {
             WaitForSingleObject(thread, INFINITE);
         }
 
         if (thread) {
             CloseHandle(thread);
-            m_schedulerThread = nullptr;
         }
-        CloseHandle(stopEvent);
-        m_stopEvent = nullptr;
+        if (stopEvent) {
+            CloseHandle(stopEvent);
+        }
     }
 
     std::mutex m_liveMutex;
@@ -1608,7 +1630,12 @@ private:
 
 
     void SnapshotSchedulerLoop() {
-        while (WaitForSingleObject(m_stopEvent, g_settings.interactionTraceSeconds ? std::min(250, g_settings.interactionTraceIntervalMs) : 250) == WAIT_TIMEOUT) {
+        HANDLE stopEvent = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(m_schedulerMutex);
+            stopEvent = m_stopEvent;
+        }
+        while (stopEvent && WaitForSingleObject(stopEvent, g_settings.interactionTraceSeconds ? std::min(250, g_settings.interactionTraceIntervalMs) : 250) == WAIT_TIMEOUT) {
             if (!g_writer.HasOutput()) {
                 continue;
             }
@@ -1746,7 +1773,7 @@ private:
             m_verificationSnapshotTaken = true;
         }
 
-        if (request.failures) Wh_Log(L"XAML snapshot %u completed with errors: %u/%u elements, %u failures, %llu ms (%s)",
+        if (request.failures) Wh_Log(L"XAML snapshot %u completed with errors: %u/%u elements, %u failures, %I64u ms (%s)",
                request.sequence, request.captured, request.attempted,
                request.failures,
                static_cast<unsigned long long>(request.durationMs), reason);
@@ -1886,6 +1913,7 @@ private:
     std::mutex m_elementsMutex;
     std::unordered_map<InstanceHandle, ElementMeta> m_elements;
 
+    std::mutex m_schedulerMutex;
     HANDLE m_stopEvent = nullptr;
     HANDLE m_schedulerThread = nullptr;
     std::atomic<HANDLE> m_adviseThread{nullptr};
@@ -1898,6 +1926,7 @@ private:
     bool m_verificationSnapshotTaken = false;
 };
 
+std::mutex g_visualTreeWatcherMutex;
 winrt::com_ptr<VisualTreeWatcher> g_visualTreeWatcher;
 
 // {C85D8CC7-5463-40E8-A432-F5916B6427E5}
@@ -1912,16 +1941,22 @@ class WindhawkTAP
                                winrt::non_agile> {
 public:
     HRESULT STDMETHODCALLTYPE SetSite(IUnknown* site) override try {
-        if (g_visualTreeWatcher) {
-            winrt::com_ptr<VisualTreeWatcher> watcher = std::move(g_visualTreeWatcher);
-            watcher->UnadviseVisualTreeChange();
+        winrt::com_ptr<VisualTreeWatcher> oldWatcher;
+        {
+            std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
+            oldWatcher = std::move(g_visualTreeWatcher);
+        }
+        if (oldWatcher) {
+            oldWatcher->UnadviseVisualTreeChange();
         }
 
         m_site.copy_from(site);
         if (m_site) {
             // InitializeXamlDiagnosticsEx loads our module once more.
             FreeLibrary(GetCurrentModuleHandle());
-            g_visualTreeWatcher = winrt::make_self<VisualTreeWatcher>(m_site);
+            auto newWatcher = winrt::make_self<VisualTreeWatcher>(m_site);
+            std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
+            g_visualTreeWatcher = std::move(newWatcher);
         }
         return S_OK;
     } catch (...) {
@@ -2013,8 +2048,12 @@ void InitializeTap() {
 }
 
 void UninitializeTap() {
-    if (g_visualTreeWatcher) {
-        winrt::com_ptr<VisualTreeWatcher> watcher = std::move(g_visualTreeWatcher);
+    winrt::com_ptr<VisualTreeWatcher> watcher;
+    {
+        std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
+        watcher = std::move(g_visualTreeWatcher);
+    }
+    if (watcher) {
         watcher->UnadviseVisualTreeChange();
     }
     g_initialized = false;
@@ -2058,9 +2097,12 @@ bool RunFromWindowThread(HWND hWnd, RunFromWindowThreadProc_t proc,
         return false;
     }
 
-    SendMessageW(hWnd, message, 0, reinterpret_cast<LPARAM>(&call));
+    DWORD_PTR result = 0;
+    const bool sent =
+        SendMessageTimeoutW(hWnd, message, 0, reinterpret_cast<LPARAM>(&call),
+                            SMTO_ABORTIFHUNG | SMTO_NORMAL, 2000, &result) != 0;
     UnhookWindowsHookEx(hook);
-    return true;
+    return sent;
 }
 
 void OnWindowCreated(HWND hWnd, LPCWSTR className) {

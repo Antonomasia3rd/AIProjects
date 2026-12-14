@@ -37,8 +37,10 @@ struct Transport {
                 Check(request.url.find(L"labelIds=INBOX")!=std::wstring::npos&&request.url.find(L"q=")==std::wstring::npos,"Gmail metadata filtering uses labelIds instead of unsupported q searches");
                 Check((request.url.find(L"labelIds=UNREAD")!=std::wstring::npos)==cfg.unreadOnly,"unread-only filtering belongs to this Mail tile");Reply(response,list);return true;}
             const bool snippet=cfg.preview==L"Snippet";
-            Check((request.url.find(L"format=full")!=std::wstring::npos)==snippet&&(request.url.find(L"format=metadata")!=std::wstring::npos)!=snippet,
-                "only explicitly selected Snippet mode requests the read-only full format");
+            Check(request.url.find(L"format=metadata")!=std::wstring::npos&&
+                request.url.find(L"metadataHeaders=From&metadataHeaders=Subject")!=std::wstring::npos&&
+                (request.url.find(L"snippet")!=std::wstring::npos)==snippet,
+                "both Headers and Snippet modes use format=metadata with From/Subject headers and only Snippet requests snippet");
             Check(request.url.find(L"body")==std::wstring::npos&&request.url.find(L"parts")==std::wstring::npos&&request.url.find(L"attachments")==std::wstring::npos,
                 "partial response fields exclude bodies, MIME parts and attachments");
             for(const auto& entry:messages)if(request.url.find(L"/messages/"+entry.first+L"?")!=std::wstring::npos){Reply(response,entry.second);return true;}

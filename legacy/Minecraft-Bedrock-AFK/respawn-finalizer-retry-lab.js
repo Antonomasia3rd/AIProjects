@@ -21,6 +21,7 @@
 
 const fs = require('fs')
 const { openCaptureSink } = require('./relay-capture')
+const { inspectOutboundPacket } = require('./safety')
 const path = require('path')
 
 const RETRY_DELAYS_MS = [1200, 2600]
@@ -381,10 +382,15 @@ function installOnClient (client, options) {
 
   client.on('packet', observeInbound)
 
+  let replaying = false
+
   function wrapOutbound (methodName, original) {
     if (typeof original !== 'function') return
 
     client[methodName] = function wrapped (name, params, ...rest) {
+      if (replaying) {
+        return original.call(this, name, params, ...rest)
+      }
       const normalized = String(name || '').replace(/^packet_/, '')
 
       try {
@@ -402,10 +408,21 @@ function installOnClient (client, options) {
               firstFinalizerAt = Date.now()
               cachedFinalizer = clonePacket(params)
 
-              // Re-use exactly the same transport method, bypassing this wrapper
-              // for retries so we don't recursively schedule more retries.
-              cachedSender = (packetName, packetData) =>
-                original.call(client, packetName, packetData)
+              // Route retries through client[methodName] and safety inspection so
+              // safety.js is never bypassed while preventing recursive retry scheduling.
+              cachedSender = (packetName, packetData) => {
+                const decision = inspectOutboundPacket(packetName, packetData)
+                if (!decision.allowed) {
+                  throw new Error(`safety blocked replayed ${packetName}: ${decision.reason}`)
+                }
+                const target = typeof client[methodName] === 'function' ? client[methodName] : original
+                replaying = true
+                try {
+                  return target.call(client, packetName, packetData)
+                } finally {
+                  replaying = false
+                }
+              }
 
               const readyDelta = readyAt ? firstFinalizerAt - readyAt : null
               say(`➡️ first wire-6 finalizer observed${readyDelta !== null ? ` (${readyDelta}ms after ReadyToSpawn)` : ''}`)
@@ -431,9 +448,15 @@ function installOnClient (client, options) {
   wrapOutbound('write', originalWrite)
 
   let closed = false
+  const onSigint = () => close('signal:SIGINT')
+  const onSigterm = () => close('signal:SIGTERM')
+  const onBeforeExit = () => close('process:beforeExit')
   const close = reason => {
     if (closed) return
     closed = true
+    process.off('SIGINT', onSigint)
+    process.off('SIGTERM', onSigterm)
+    process.off('beforeExit', onBeforeExit)
     clearTimers()
     record('stop', {
       reason,
@@ -446,6 +469,9 @@ function installOnClient (client, options) {
   }
   client.once('close', () => close('close'))
   client.once('end', () => close('end'))
+  process.once('SIGINT', onSigint)
+  process.once('SIGTERM', onSigterm)
+  process.once('beforeExit', onBeforeExit)
 
   record('start', {
     version: '1.7.18-finalizer-retry-lab',

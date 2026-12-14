@@ -43,7 +43,7 @@ static std::atomic<int> g_notificationTimeoutMs(4000);
 static std::atomic<int> g_shutdownInitialNoticeMs(1000);
 static std::atomic<int> g_shutdownRepeatNoticeMs(5000);
 static std::atomic<int> g_trayIconHiddenDelayMs(750);
-static std::atomic<int> g_logBufferLines(1024);
+static std::atomic<int> g_logBufferLines(128);
 static std::atomic<bool> g_trimWorkingSetOnIdle(true);
 static std::atomic<bool> g_compactCrtHeapOnIdle(true);
 static std::atomic<int> g_idleTrimIntervalMs(60000);
@@ -81,6 +81,7 @@ static constexpr UINT WM_APP_SHUTDOWN_READY = WM_APP + 1;
 static constexpr UINT WM_APP_REQUEST_SHUTDOWN = WM_APP + 2;
 static constexpr UINT_PTR SHUTDOWN_NOTICE_TIMER_ID = 1;
 static constexpr UINT_PTR APPX_ACTIVATION_REQUEST_TIMER_ID = 2;
+static constexpr UINT_PTR TRAY_ICON_HIDE_TIMER_ID = 3;
 static std::atomic<HWND> g_shutdownWindow(nullptr);
 static std::atomic<bool> g_consoleControlShutdownPending(false);
 

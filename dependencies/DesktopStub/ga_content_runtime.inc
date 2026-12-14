@@ -1080,8 +1080,9 @@ static bool ContentEngineTick(bool synchronous, bool queueGeneration)
         PublishSecondarySnapshots(frames);
         if (primaryReady && !frameReadySeen) {
             frameReadySeen = true;
-            if (g_hwnd && !g_contentFrameReadyPosted.exchange(true) &&
-                !PostMessageW(g_hwnd, WM_APP_CONTENT_FRAME_READY, 0, 0)) g_contentFrameReadyPosted = false;
+            const HWND targetHwnd = g_shutdownWindow.load();
+            if (targetHwnd && !g_contentFrameReadyPosted.exchange(true) &&
+                !PostMessageW(targetHwnd, WM_APP_CONTENT_FRAME_READY, 0, 0)) g_contentFrameReadyPosted = false;
         }
         if (synchronous || !queueGeneration) return primaryReady || !frames.empty();
         if (!ContentDirectLiveDeliveryAvailable()) {
@@ -1129,8 +1130,9 @@ static bool ContentEngineTick(bool synchronous, bool queueGeneration)
     }
     if (!frameReadySeen) {
         frameReadySeen = true;
-        if (g_hwnd && !g_contentFrameReadyPosted.exchange(true) &&
-            !PostMessageW(g_hwnd, WM_APP_CONTENT_FRAME_READY, 0, 0)) g_contentFrameReadyPosted = false;
+        const HWND targetHwnd = g_shutdownWindow.load();
+        if (targetHwnd && !g_contentFrameReadyPosted.exchange(true) &&
+            !PostMessageW(targetHwnd, WM_APP_CONTENT_FRAME_READY, 0, 0)) g_contentFrameReadyPosted = false;
     }
     auto frame = ContentSnapshotKey(snapshot);
     if (synchronous || !queueGeneration) return true; // Caller queues its own generation.

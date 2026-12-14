@@ -6,12 +6,13 @@ const assert = require('node:assert/strict')
 const { EventEmitter } = require('node:events')
 const World = require('./world')
 const { inspectOutboundPacket } = require('./safety')
+const { resolveRespawnActionCompat } = require('./protocol-compat')
 const { createCaptureSink, openCaptureSink, sanitizeDiagnosticFields } = require('./relay-capture')
 const { createShutdownCoordinator, installShutdownSignals } = require('./relay-shutdown')
 let checks = 0
 function check (value, label) { ++checks; assert.ok(value, label) }
 
-function testTransactionalChunk () {
+async function testTransactionalChunk () {
   let constructions = 0, constructorFailure = false
   class FakeVec3 { constructor (x, y, z) { Object.assign(this, { x, y, z }) } }
   class FakeColumn {
@@ -20,8 +21,9 @@ function testTransactionalChunk () {
       if (constructorFailure) throw new Error('synthetic constructor failure')
       this.position = position; this.value = 'empty'
     }
-    networkDecodeNoCache (payload) {
+    async networkDecodeNoCache (payload) {
       this.value = 'partially decoded'
+      await Promise.resolve()
       if (payload.fail) throw new Error('synthetic malformed chunk')
       this.value = payload.value
     }
@@ -30,29 +32,34 @@ function testTransactionalChunk () {
   const world = new World({ createRegistry: () => ({ version: { majorVersion: 'test' } }),
     createChunkColumn: () => FakeColumn, Vec3: FakeVec3 })
   const packet = (x, payload, sub_chunk_count = 1) => ({ x, z: 2, sub_chunk_count, payload })
-  check(world.loadLevelChunk(packet(1, { value: 'stone' })), 'valid initial chunk is published')
+  check(await world.loadLevelChunk(packet(1, { value: 'stone' })), 'valid initial chunk is published')
   const original = world.columns.get('1,2')
+  world.setBlockOverride(16, 0, 32, 'minecraft:oak_planks')
+  world.setBlockOverride(32, 0, 32, 'minecraft:cobblestone')
   const savedError = console.error; const errors = []
   console.error = (...args) => errors.push(args)
   try {
-    check(!world.loadLevelChunk(packet(1, { fail: true })) && world.columns.get('1,2') === original &&
-      world.blockAt(16, 0, 32) === 'stone' && world.loadedChunks === 1, 'failed replacement preserves readable old geometry and successful decode count')
-    check(!world.loadLevelChunk(packet(9, { fail: true })) && !world.columns.has('9,2'), 'failed first decode cannot publish partially initialized terrain')
+    check(!(await world.loadLevelChunk(packet(1, { fail: true }))) && world.columns.get('1,2') === original &&
+      world.blockAt(16, 0, 32) === 'oak_planks' && world.loadedChunks === 1, 'failed replacement preserves readable old geometry, overrides, and successful decode count')
+    check(!(await world.loadLevelChunk(packet(9, { fail: true }))) && !world.columns.has('9,2'), 'failed first decode cannot publish partially initialized terrain')
     const beforeSentinel = constructions
-    check(!world.loadLevelChunk(packet(1, {}, -1)) && !world.loadLevelChunk(packet(1, {}, -2)) &&
+    check(!(await world.loadLevelChunk(packet(1, {}, -1))) && !(await world.loadLevelChunk(packet(1, {}, -2))) &&
       constructions === beforeSentinel && world.columns.get('1,2') === original, 'unsupported negative chunk sentinels preserve cache without allocation')
     constructorFailure = true
-    check(!world.loadLevelChunk(packet(1, {})) && world.columns.get('1,2') === original, 'constructor failures preserve the old column')
+    check(!(await world.loadLevelChunk(packet(1, {}))) && world.columns.get('1,2') === original, 'constructor failures preserve the old column')
     constructorFailure = false
   } finally { console.error = savedError }
   check(errors.length === 3, 'decode/acquisition failures remain observable without leaking fake data')
-  check(world.loadLevelChunk(packet(1, { value: 'dirt' })) && world.columns.get('1,2') !== original &&
-    world.blockAt(16, 0, 32) === 'dirt' && world.loadedChunks === 1, 'successful replacement commits atomically without inflating loadedChunks')
-  check(world.loadLevelChunk(packet(2, { value: 'sand' })) && world.loadedChunks === 2, 'distinct chunk key increments loadedChunks')
+  check(await world.loadLevelChunk(packet(1, { value: 'dirt' })) && world.columns.get('1,2') !== original &&
+    world.blockAt(16, 0, 32) === 'dirt' && world.blockAt(32, 0, 32) === 'cobblestone' && world.loadedChunks === 1,
+    'successful replacement commits atomically, prunes stale overrides for that chunk only, and does not inflate loadedChunks')
+  check(await world.loadLevelChunk(packet(2, { value: 'torch' })) && !world.isSolid(32, 0, 32),
+    'isSolid treats raw chunk non-solid block names as non-solid even without boundingBox metadata')
+  check(await world.loadLevelChunk(packet(2, { value: 'sand' })) && world.loadedChunks === 2, 'distinct chunk key increments loadedChunks')
   world.clearFarChunks({ x: 16, y: 64, z: 32 }, 0)
   check(world.loadedChunks === 1 && !world.columns.has('2,2'), 'clearFarChunks removes distant columns and updates loadedChunks')
-  check(!world.loadLevelChunk(null) && !world.loadLevelChunk({ x: NaN, z: 0, sub_chunk_count: 1, payload: {} }) &&
-    !world.loadLevelChunk({ x: 0, z: Infinity, sub_chunk_count: 1, payload: {} }), 'malformed chunk packets fail safely without throwing')
+  check(!(await world.loadLevelChunk(null)) && !(await world.loadLevelChunk({ x: NaN, z: 0, sub_chunk_count: 1, payload: {} })) &&
+    !(await world.loadLevelChunk({ x: 0, z: Infinity, sub_chunk_count: 1, payload: {} })), 'malformed chunk packets fail safely without throwing')
 }
 
 class FakeStream extends EventEmitter {
@@ -254,7 +261,7 @@ async function testSubChunkIsolationAndOverrides () {
     createChunkColumn: () => FakeColumn,
     Vec3: FakeVec3
   })
-  world.loadLevelChunk({ x: 0, z: 0, sub_chunk_count: 1, payload: {} })
+  await world.loadLevelChunk({ x: 0, z: 0, sub_chunk_count: 1, payload: {} })
   const savedError = console.error
   const errors = []
   console.error = (...args) => errors.push(args)
@@ -302,12 +309,49 @@ function testSafetyFailClosed () {
   check(inspectOutboundPacket('player_auth_input', { input_data: 1n << 34n }).allowed === false, 'non-zero BigInt bitmask fails closed')
   check(inspectOutboundPacket('player_auth_input', { input_data: 'up' }).allowed === false, 'unexpected string input_data fails closed')
   check(inspectOutboundPacket('player_auth_input', { input_data: ['up', 'jumping'] }).allowed === true, 'safe array input_data remains allowed')
+  check(inspectOutboundPacket('player_auth_input', {
+    input_data: ['block_action'],
+    block_action: [{ action: 'respawn', position: { x: 0, y: 0, z: 0 }, face: 0 }]
+  }).allowed === true, 'strict numeric zero position and face 0 allowed for respawn block_action')
+  for (const bad of [
+    { position: { x: null, y: 0, z: 0 }, face: 0 },
+    { position: { x: '', y: 0, z: 0 }, face: 0 },
+    { position: { x: 0, y: false, z: 0 }, face: 0 },
+    { position: { x: 0, y: 0, z: 0 }, face: null },
+    { position: { x: 0, y: 0, z: 0 }, face: '0' }
+  ]) {
+    check(inspectOutboundPacket('player_auth_input', {
+      input_data: ['block_action'],
+      block_action: [{ action: 'respawn', ...bad }]
+    }).allowed === false, 'non-numeric zero-coercing position/face values fail closed')
+  }
+}
+
+function testProtocolCompat () {
+  const makeVaruintPacket = ordinal => {
+    const zigzag = (ordinal << 1) ^ (ordinal >> 31)
+    return Buffer.from([0x24, 0x01, zigzag & 0x7f])
+  }
+  const shiftedSerializer = () => ({
+    createPacketBuffer ({ params }) {
+      if (params.action === 'respawn') return makeVaruintPacket(7)
+      if (params.action === 'stop_sleeping') return makeVaruintPacket(6)
+      throw new Error('unknown action')
+    }
+  })
+  const compat2193 = resolveRespawnActionCompat({ version: '1.26.51', createSerializer: shiftedSerializer })
+  check(compat2193.token === 'stop_sleeping' && compat2193.mapperShimActive === true && compat2193.expectedOrdinal === 6,
+    'protocol 2193 / 1.26.51 activates ordinal-6 stop_sleeping shim when respawn maps to 7')
+  const compatNewer = resolveRespawnActionCompat({ version: '1.26.60', createSerializer: shiftedSerializer })
+  check(compatNewer.token === 'respawn' && compatNewer.mapperShimActive === false && compatNewer.expectedOrdinal === 7,
+    'non-2193 versions do not activate the 1.26.51 ordinal-6 shim')
 }
 
 async function main () {
-  testTransactionalChunk()
+  await testTransactionalChunk()
   await testSubChunkIsolationAndOverrides()
   testSafetyFailClosed()
+  testProtocolCompat()
   testCaptureLifecycle()
   testRedaction()
   await testFileCreationAndPhysicalClose()

@@ -1538,13 +1538,24 @@ void WhTool_ModUninit() {
         PostMessageW(g_host, WM_CLOSE, 0, 0);
     }
 
+    bool uiThreadExited = true;
     if (g_uiThread) {
-        WaitForSingleObject(g_uiThread, 10000);
+        const DWORD wr = WaitForSingleObject(g_uiThread, 10000);
+        if (wr != WAIT_OBJECT_0) {
+            uiThreadExited = false;
+            HMODULE pinned = nullptr;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&WhTool_ModUninit), &pinned);
+            Wh_Log(L"UI thread did not exit in time (wait=%lu); pinning module",
+                   wr);
+        }
         CloseHandle(g_uiThread);
         g_uiThread = nullptr;
     }
 
-    if (g_uiReady) {
+    if (uiThreadExited && g_uiReady) {
         CloseHandle(g_uiReady);
         g_uiReady = nullptr;
     }

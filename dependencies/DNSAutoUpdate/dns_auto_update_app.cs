@@ -10,7 +10,9 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -55,6 +57,7 @@ static class DNSAutoUpdate
     static EventWaitHandle reloadEvent;
     static EventWaitHandle exitEvent;
     static EventWaitHandle runNowEvent;
+    static AutoResetEvent pauseStateChangedEvent;
     static Mutex profileMutex;
     static bool ownsProfileMutex;
     static Thread workerThread;
@@ -1033,11 +1036,69 @@ static class DNSAutoUpdate
         catch { }
     }
 
+    static bool IsCurrentProcessElevated()
+    {
+        try
+        {
+            using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+            {
+                if (identity == null)
+                    return false;
+                return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    static EventWaitHandleSecurity BuildControlEventSecurity()
+    {
+        var security = new EventWaitHandleSecurity();
+        using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+        {
+            if (identity == null || identity.User == null)
+                throw new InvalidOperationException("Could not resolve the current user SID for control event security.");
+            security.AddAccessRule(new EventWaitHandleAccessRule(
+                identity.User,
+                EventWaitHandleRights.FullControl,
+                AccessControlType.Allow));
+        }
+        security.AddAccessRule(new EventWaitHandleAccessRule(
+            new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+            EventWaitHandleRights.FullControl,
+            AccessControlType.Allow));
+        security.AddAccessRule(new EventWaitHandleAccessRule(
+            new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+            EventWaitHandleRights.FullControl,
+            AccessControlType.Allow));
+        return security;
+    }
+
+    static EventWaitHandle CreateControlEvent(EventResetMode mode, string name, bool hardenAcl)
+    {
+        if (!hardenAcl)
+            return new EventWaitHandle(false, mode, name);
+        EventWaitHandleSecurity security = BuildControlEventSecurity();
+        bool createdNew;
+        try
+        {
+            return new EventWaitHandle(false, mode, name, out createdNew, security);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return EventWaitHandle.OpenExisting(name, EventWaitHandleRights.Modify | EventWaitHandleRights.Synchronize);
+        }
+    }
+
     static void InitializeControlObjects()
     {
-        reloadEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ReloadEventName());
-        exitEvent = new EventWaitHandle(false, EventResetMode.ManualReset, ExitEventName());
-        runNowEvent = new EventWaitHandle(false, EventResetMode.AutoReset, RunNowEventName());
+        bool elevated = IsCurrentProcessElevated();
+        reloadEvent = CreateControlEvent(EventResetMode.AutoReset, ReloadEventName(), elevated);
+        exitEvent = CreateControlEvent(EventResetMode.ManualReset, ExitEventName(), elevated);
+        runNowEvent = CreateControlEvent(EventResetMode.AutoReset, RunNowEventName(), elevated);
+        pauseStateChangedEvent = new AutoResetEvent(false);
         profileMutex = ManagedNamedObjects.CreateMutex(false, ProfileMutexName());
     }
 
@@ -1105,6 +1166,12 @@ static class DNSAutoUpdate
             runNowEvent.Set();
     }
 
+    static void NotifyPauseStateChanged()
+    {
+        if (pauseStateChangedEvent != null)
+            pauseStateChangedEvent.Set();
+    }
+
     static void RequestExit()
     {
         if (exitEvent != null)
@@ -1143,6 +1210,11 @@ static class DNSAutoUpdate
         {
             runNowEvent.Dispose();
             runNowEvent = null;
+        }
+        if (pauseStateChangedEvent != null)
+        {
+            pauseStateChangedEvent.Dispose();
+            pauseStateChangedEvent = null;
         }
     }
 
@@ -1234,7 +1306,7 @@ static class DNSAutoUpdate
                     ? checked(settings.SleepSeconds * 1000)
                     : Timeout.Infinite;
                 int signaled = WaitHandle.WaitAny(
-                    new WaitHandle[] { exitEvent, reloadEvent, runNowEvent },
+                    new WaitHandle[] { exitEvent, reloadEvent, runNowEvent, pauseStateChangedEvent },
                     timeout);
                 if (signaled == 0)
                     break;
@@ -1260,6 +1332,10 @@ static class DNSAutoUpdate
                 if (signaled == 2)
                 {
                     forcedCycle = true;
+                    continue;
+                }
+                if (signaled == 3)
+                {
                     continue;
                 }
                 // WaitHandle.WaitTimeout means the normal polling interval elapsed.
@@ -1491,16 +1567,11 @@ static class DNSAutoUpdate
             pauseItem = new MenuItem("Pause");
             pauseItem.Click += delegate
             {
-                bool nowPaused;
                 lock (statusLock)
                 {
                     paused = !paused;
-                    nowPaused = paused;
                 }
-                if (nowPaused)
-                    RequestReload();
-                else
-                    RequestRunNow();
+                NotifyPauseStateChanged();
             };
             menu.MenuItems.Add(pauseItem);
             menu.MenuItems.Add("-");

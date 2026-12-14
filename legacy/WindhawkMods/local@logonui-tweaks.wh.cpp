@@ -7,7 +7,7 @@
 // @include         logonui.exe
 // @include         explorer.exe
 // @include         LockApp.exe
-// @architecture    amd64
+// @architecture    x86-64
 // @compilerOptions -ladvapi32 -lole32 -loleaut32 -lruntimeobject -lgdi32 -lwtsapi32
 // @license         MIT
 // ==/WindhawkMod==
@@ -4851,18 +4851,38 @@ bool GetStobjectPeView(HMODULE module, StobjectPeView* view) {
         return false;
     }
 
+    const uint64_t imageSize = nt->OptionalHeader.SizeOfImage;
+    const auto* sections = IMAGE_FIRST_SECTION(
+        const_cast<IMAGE_NT_HEADERS64*>(nt));
+    const WORD sectionCount = nt->FileHeader.NumberOfSections;
+    const uint64_t sectionsOffset =
+        static_cast<uint64_t>(reinterpret_cast<const BYTE*>(sections) - base);
+    const uint64_t sectionsBytes =
+        static_cast<uint64_t>(sectionCount) * sizeof(IMAGE_SECTION_HEADER);
+    if (sectionsOffset > imageSize || sectionsBytes > imageSize - sectionsOffset) {
+        return false;
+    }
+
     view->base = base;
     view->nt = nt;
-    view->sections = IMAGE_FIRST_SECTION(
-        const_cast<IMAGE_NT_HEADERS64*>(nt));
-    view->sectionCount = nt->FileHeader.NumberOfSections;
+    view->sections = sections;
+    view->sectionCount = sectionCount;
     return true;
 }
 
-size_t PeSectionVirtualSpan(const IMAGE_SECTION_HEADER& section) {
-    return std::max<size_t>(
+size_t PeSectionVirtualSpan(const StobjectPeView& view,
+                            const IMAGE_SECTION_HEADER& section) {
+    if (!view.nt) {
+        return 0;
+    }
+    const size_t imageSize = view.nt->OptionalHeader.SizeOfImage;
+    if (section.VirtualAddress >= imageSize) {
+        return 0;
+    }
+    const size_t rawSpan = std::max<size_t>(
         section.Misc.VirtualSize,
         section.SizeOfRawData);
+    return std::min<size_t>(rawSpan, imageSize - section.VirtualAddress);
 }
 
 const IMAGE_SECTION_HEADER* FindPeSectionByName(
@@ -4890,7 +4910,7 @@ const IMAGE_SECTION_HEADER* FindPeSectionForRva(
         DWORD rva) {
     for (WORD i = 0; i < view.sectionCount; ++i) {
         const auto& section = view.sections[i];
-        const size_t span = PeSectionVirtualSpan(section);
+        const size_t span = PeSectionVirtualSpan(view, section);
         if (rva >= section.VirtualAddress &&
             static_cast<uint64_t>(rva) <
                 static_cast<uint64_t>(section.VirtualAddress) + span) {
@@ -4927,7 +4947,7 @@ bool IsWritableNonExecutableRva(
 
     const uint64_t sectionEnd =
         static_cast<uint64_t>(section->VirtualAddress) +
-        PeSectionVirtualSpan(*section);
+        PeSectionVirtualSpan(view, *section);
     const uint64_t rangeEnd =
         static_cast<uint64_t>(rva) + size;
     return rangeEnd >= rva && rangeEnd <= sectionEnd;
@@ -5001,7 +5021,7 @@ std::vector<DWORD> FindWideLiteralRvas(
             continue;
         }
 
-        const size_t span = PeSectionVirtualSpan(section);
+        const size_t span = PeSectionVirtualSpan(view, section);
         if (span < totalBytes ||
             !IsPeRvaRangeValid(
                 view,
@@ -5048,7 +5068,7 @@ std::vector<DWORD> FindRipRelativeLeaXrefs(
         return xrefs;
     }
 
-    const size_t span = PeSectionVirtualSpan(*text);
+    const size_t span = PeSectionVirtualSpan(view, *text);
     if (span < 7 ||
         !IsPeRvaRangeValid(
             view,
@@ -5138,7 +5158,7 @@ std::vector<DWORD> FindDirectCallerFunctions(
         return callers;
     }
 
-    const size_t span = PeSectionVirtualSpan(*text);
+    const size_t span = PeSectionVirtualSpan(view, *text);
     if (span < 5 ||
         !IsPeRvaRangeValid(
             view,
@@ -5489,7 +5509,7 @@ std::vector<DWORD> FindIndirectCallSitesToIat(
         return calls;
     }
 
-    const size_t span = PeSectionVirtualSpan(*text);
+    const size_t span = PeSectionVirtualSpan(view, *text);
     if (span < 6 ||
         !IsPeRvaRangeValid(
             view,
@@ -5888,7 +5908,7 @@ bool FindClassicClockMethods(const StobjectPeView& view,
             !(section.Characteristics & IMAGE_SCN_MEM_READ)) {
             continue;
         }
-        const DWORD span = static_cast<DWORD>(PeSectionVirtualSpan(section));
+        const DWORD span = static_cast<DWORD>(PeSectionVirtualSpan(view, section));
         if (span < 16 ||
             !IsPeRvaRangeValid(view, section.VirtualAddress, span)) {
             continue;
@@ -5937,7 +5957,7 @@ bool HasExpectedBatteryIconTable(const StobjectPeView& view) {
     unsigned matches = 0;
     for (WORD i = 0; i < view.sectionCount; ++i) {
         const auto& section = view.sections[i];
-        const DWORD span = static_cast<DWORD>(PeSectionVirtualSpan(section));
+        const DWORD span = static_cast<DWORD>(PeSectionVirtualSpan(view, section));
         if (!(section.Characteristics & IMAGE_SCN_MEM_WRITE) ||
             (section.Characteristics & IMAGE_SCN_MEM_EXECUTE) ||
             span < sizeof(ImmersiveBitmapRow) * 3 ||
@@ -6009,7 +6029,7 @@ bool FindLogonControllerLockRoutines(const StobjectPeView& view,
     unsigned matches = 0;
     for (WORD i = 0; i < view.sectionCount; ++i) {
         const auto& section = view.sections[i];
-        const DWORD span = static_cast<DWORD>(PeSectionVirtualSpan(section));
+        const DWORD span = static_cast<DWORD>(PeSectionVirtualSpan(view, section));
         if (section.Characteristics & IMAGE_SCN_MEM_EXECUTE ||
             span < 0x60 ||
             !IsPeRvaRangeValid(view, section.VirtualAddress, span)) {
@@ -6082,7 +6102,7 @@ bool ContainsReturnToLockState(const StobjectPeView& view) {
                                       0x21, 0x01, 0x81, 0x0F};
     for (WORD i = 0; i < view.sectionCount; ++i) {
         const auto& section = view.sections[i];
-        const DWORD span = static_cast<DWORD>(PeSectionVirtualSpan(section));
+        const DWORD span = static_cast<DWORD>(PeSectionVirtualSpan(view, section));
         if (span < sizeof(kState) ||
             !IsPeRvaRangeValid(view, section.VirtualAddress, span)) {
             continue;
@@ -8995,6 +9015,41 @@ bool LaunchNativeSndVol(FrameworkElement const& anchorElement) {
                                              commandLine.end());
     mutableCommandLine.push_back(L'\0');
 
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (!job) {
+        ModLog(L"SndVol launch failed: CreateJobObjectW error=%lu",
+               GetLastError());
+        return false;
+    }
+
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION extLimits{};
+    extLimits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+    extLimits.BasicLimitInformation.ActiveProcessLimit = 1;
+    if (!SetInformationJobObject(job,
+                                 JobObjectExtendedLimitInformation,
+                                 &extLimits,
+                                 sizeof(extLimits))) {
+        ModLog(L"SndVol launch failed: SetInformationJobObject(ExtendedLimit) error=%lu",
+               GetLastError());
+        CloseHandle(job);
+        return false;
+    }
+
+    JOBOBJECT_BASIC_UI_RESTRICTIONS uiLimits{};
+    uiLimits.UIRestrictionsClass =
+        JOB_OBJECT_UILIMIT_DESKTOP |
+        JOB_OBJECT_UILIMIT_EXITWINDOWS |
+        JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS;
+    if (!SetInformationJobObject(job,
+                                 JobObjectBasicUIRestrictions,
+                                 &uiLimits,
+                                 sizeof(uiLimits))) {
+        ModLog(L"SndVol launch failed: SetInformationJobObject(BasicUIRestrictions) error=%lu",
+               GetLastError());
+        CloseHandle(job);
+        return false;
+    }
+
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
@@ -9003,17 +9058,42 @@ bool LaunchNativeSndVol(FrameworkElement const& anchorElement) {
                         nullptr,
                         nullptr,
                         FALSE,
-                        CREATE_UNICODE_ENVIRONMENT,
+                        CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
                         nullptr,
                         nullptr,
                         &si,
                         &pi)) {
         ModLog(L"SndVol launch failed: error=%lu command=%s",
                GetLastError(), commandLine.c_str());
+        CloseHandle(job);
         return false;
     }
 
-    ModLog(L"SndVol launched: pid=%lu parameters=%s",
+    if (!AssignProcessToJobObject(job, pi.hProcess)) {
+        ModLog(L"SndVol launch failed: AssignProcessToJobObject error=%lu",
+               GetLastError());
+        TerminateProcess(pi.hProcess, 1);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        CloseHandle(job);
+        return false;
+    }
+
+    if (ResumeThread(pi.hThread) == static_cast<DWORD>(-1)) {
+        ModLog(L"SndVol launch failed: ResumeThread error=%lu",
+               GetLastError());
+        TerminateProcess(pi.hProcess, 1);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        CloseHandle(job);
+        return false;
+    }
+
+    // Without JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, the kernel keeps the job
+    // object active until SndVol.exe exits.
+    CloseHandle(job);
+
+    ModLog(L"SndVol launched (sandboxed job): pid=%lu parameters=%s",
            pi.dwProcessId,
            parameters.empty() ? L"<empty>" : parameters.c_str());
     CloseHandle(pi.hThread);
@@ -15488,7 +15568,7 @@ void* ResolveOnLoadedByStructure(HMODULE module) {
     }
 
     const DWORD textRva = textSection->VirtualAddress;
-    const size_t textSpan = PeSectionVirtualSpan(*textSection);
+    const size_t textSpan = PeSectionVirtualSpan(view, *textSection);
     if (!textSpan ||
         textSpan > view.nt->OptionalHeader.SizeOfImage ||
         !IsPeRvaRangeValid(view, textRva, textSpan)) {
@@ -50302,65 +50382,99 @@ int Calls(const Image& image, DWORD begin, DWORD end, DWORD* slot) {
 
 // The import address slot of a function imported by name (also delay-loaded).
 DWORD ImportSlot(const Image& image, const char* function) {
-    const auto& imports =
-        image.nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-    if (imports.VirtualAddress && InRange(image, imports.VirtualAddress, imports.Size)) {
-        for (auto* descriptor = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(
-                 image.base + imports.VirtualAddress);
-             InRange(image, static_cast<DWORD>(reinterpret_cast<const BYTE*>(descriptor) -
-                                               image.base),
-                     sizeof(*descriptor)) &&
-             descriptor->Name;
-             ++descriptor) {
-            const DWORD names = descriptor->OriginalFirstThunk
-                                    ? descriptor->OriginalFirstThunk
-                                    : descriptor->FirstThunk;
-            for (DWORD i = 0;; ++i) {
-                const DWORD at = names + i * 8;
-                if (!InRange(image, at, 8)) {
-                    break;
-                }
-                const ULONGLONG entry = *reinterpret_cast<const ULONGLONG*>(image.base + at);
-                if (!entry) {
-                    break;
-                }
-                if (entry & IMAGE_ORDINAL_FLAG64) {
+    if (!function) {
+        return 0;
+    }
+    const size_t len = strlen(function);
+    constexpr DWORD kMaxImportDescriptors = 4096;
+    constexpr DWORD kMaxImportThunks = 4096;
+
+    if (image.nt->OptionalHeader.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_IMPORT) {
+        const auto& imports =
+            image.nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+        if (imports.VirtualAddress && InRange(image, imports.VirtualAddress, imports.Size)) {
+            auto* descriptor = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(
+                image.base + imports.VirtualAddress);
+            for (DWORD d = 0;
+                 d < kMaxImportDescriptors &&
+                 InRange(image, static_cast<DWORD>(reinterpret_cast<const BYTE*>(descriptor) -
+                                                   image.base),
+                         sizeof(*descriptor)) &&
+                 descriptor->Name;
+                 ++d, ++descriptor) {
+                const DWORD names = descriptor->OriginalFirstThunk;
+                if (!names) {
                     continue;
                 }
-                const DWORD name = static_cast<DWORD>(entry) + 2;
-                if (InRange(image, name, 1) &&
-                    strcmp(reinterpret_cast<const char*>(image.base + name), function) == 0) {
-                    return descriptor->FirstThunk + i * 8;
+                for (DWORD i = 0; i < kMaxImportThunks; ++i) {
+                    const DWORD offset = i * 8;
+                    if (names > MAXDWORD - offset) {
+                        break;
+                    }
+                    const DWORD at = names + offset;
+                    if (!InRange(image, at, 8)) {
+                        break;
+                    }
+                    const ULONGLONG entry = *reinterpret_cast<const ULONGLONG*>(image.base + at);
+                    if (!entry) {
+                        break;
+                    }
+                    if ((entry & IMAGE_ORDINAL_FLAG64) || entry > MAXDWORD - 2) {
+                        continue;
+                    }
+                    const DWORD name = static_cast<DWORD>(entry) + 2;
+                    if (InRange(image, name, len + 1) &&
+                        memcmp(image.base + name, function, len + 1) == 0) {
+                        if (descriptor->FirstThunk > MAXDWORD - offset) {
+                            return 0;
+                        }
+                        return descriptor->FirstThunk + offset;
+                    }
                 }
             }
         }
     }
-    const auto& delayed =
-        image.nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
-    if (delayed.VirtualAddress && InRange(image, delayed.VirtualAddress, delayed.Size)) {
-        for (auto* descriptor = reinterpret_cast<const IMAGE_DELAYLOAD_DESCRIPTOR*>(
-                 image.base + delayed.VirtualAddress);
-             InRange(image, static_cast<DWORD>(reinterpret_cast<const BYTE*>(descriptor) -
-                                               image.base),
-                     sizeof(*descriptor)) &&
-             descriptor->DllNameRVA;
-             ++descriptor) {
-            for (DWORD i = 0;; ++i) {
-                const DWORD at = descriptor->ImportNameTableRVA + i * 8;
-                if (!InRange(image, at, 8)) {
-                    break;
-                }
-                const ULONGLONG entry = *reinterpret_cast<const ULONGLONG*>(image.base + at);
-                if (!entry) {
-                    break;
-                }
-                if (entry & IMAGE_ORDINAL_FLAG64) {
+    if (image.nt->OptionalHeader.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT) {
+        const auto& delayed =
+            image.nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
+        if (delayed.VirtualAddress && InRange(image, delayed.VirtualAddress, delayed.Size)) {
+            auto* descriptor = reinterpret_cast<const IMAGE_DELAYLOAD_DESCRIPTOR*>(
+                image.base + delayed.VirtualAddress);
+            for (DWORD d = 0;
+                 d < kMaxImportDescriptors &&
+                 InRange(image, static_cast<DWORD>(reinterpret_cast<const BYTE*>(descriptor) -
+                                                   image.base),
+                         sizeof(*descriptor)) &&
+                 descriptor->DllNameRVA;
+                 ++d, ++descriptor) {
+                const DWORD names = descriptor->ImportNameTableRVA;
+                if (!names) {
                     continue;
                 }
-                const DWORD name = static_cast<DWORD>(entry) + 2;
-                if (InRange(image, name, 1) &&
-                    strcmp(reinterpret_cast<const char*>(image.base + name), function) == 0) {
-                    return descriptor->ImportAddressTableRVA + i * 8;
+                for (DWORD i = 0; i < kMaxImportThunks; ++i) {
+                    const DWORD offset = i * 8;
+                    if (names > MAXDWORD - offset) {
+                        break;
+                    }
+                    const DWORD at = names + offset;
+                    if (!InRange(image, at, 8)) {
+                        break;
+                    }
+                    const ULONGLONG entry = *reinterpret_cast<const ULONGLONG*>(image.base + at);
+                    if (!entry) {
+                        break;
+                    }
+                    if ((entry & IMAGE_ORDINAL_FLAG64) || entry > MAXDWORD - 2) {
+                        continue;
+                    }
+                    const DWORD name = static_cast<DWORD>(entry) + 2;
+                    if (InRange(image, name, len + 1) &&
+                        memcmp(image.base + name, function, len + 1) == 0) {
+                        if (descriptor->ImportAddressTableRVA > MAXDWORD - offset) {
+                            return 0;
+                        }
+                        return descriptor->ImportAddressTableRVA + offset;
+                    }
                 }
             }
         }
@@ -62247,25 +62361,27 @@ void Wh_ModBeforeUninit() {
     // also lives in this DLL. It is off by default, but if enabled, don't let
     // Windhawk unload the module until an already-started capture has resumed
     // and completed.
-    ULONGLONG nextCaptureWaitLog = GetTickCount64() + 5000;
+    const ULONGLONG captureDeadline = GetTickCount64() + 5000;
     while (g_captureAsyncInFlight.load(std::memory_order_acquire) != 0) {
-        Sleep(10);
-        if (GetTickCount64() >= nextCaptureWaitLog) {
-            ModLog(L"BeforeUninit: waiting for diagnostic XAML capture coroutine to finish before DLL unload");
-            nextCaptureWaitLog = GetTickCount64() + 5000;
+        if (GetTickCount64() >= captureDeadline) {
+            ModLog(L"BeforeUninit: timed out waiting for diagnostic XAML capture coroutine to finish; retaining module");
+            RetainModuleOrWait();
+            return;
         }
+        Sleep(10);
     }
 
-    ULONGLONG nextAudioWaitLog = GetTickCount64() + 5000;
+    const ULONGLONG audioDeadline = GetTickCount64() + 5000;
     while (g_audioCallbackObjectsAlive.load(std::memory_order_acquire) != 0 ||
            g_audioCallbacksInFlight.load(std::memory_order_acquire) != 0) {
-        Sleep(10);
-        if (GetTickCount64() >= nextAudioWaitLog) {
-            ModLog(L"BeforeUninit: waiting for Core Audio callback objects to be released before DLL unload (objects=%u inFlight=%u)",
+        if (GetTickCount64() >= audioDeadline) {
+            ModLog(L"BeforeUninit: timed out waiting for Core Audio callback objects to be released (objects=%u inFlight=%u); retaining module",
                    g_audioCallbackObjectsAlive.load(std::memory_order_relaxed),
                    g_audioCallbacksInFlight.load(std::memory_order_relaxed));
-            nextAudioWaitLog = GetTickCount64() + 5000;
+            RetainModuleOrWait();
+            return;
         }
+        Sleep(10);
     }
 }
 

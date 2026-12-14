@@ -401,6 +401,12 @@ inline std::wstring ZzzSaleStateText(const std::string& saleState)
     return L"ERROR";
 }
 
+inline void WipeString(std::string& value) noexcept
+{
+    if (!value.empty()) SecureZeroMemory(&value[0], value.size());
+    value.clear();
+}
+struct StringWiper { std::string& value; ~StringWiper() noexcept { WipeString(value); } };
 inline void WipeWide(std::wstring& value) noexcept
 {
     if (!value.empty()) SecureZeroMemory(&value[0], value.size() * sizeof(wchar_t));
@@ -653,12 +659,19 @@ inline bool BuildRequest(const Configuration& configuration, aip::HttpFetchOptio
     }
     // Preserve the deskband's current protocol literals. Storage/decryption is
     // intentionally absent: callers supply the account values explicitly.
+    std::wstring cookie;
+    detail::WideWiper cookieWiper{cookie};
+    cookie.reserve(token.size() + userId.size() + 32);
+    cookie += configuration.v1Cookies ? L"ltoken=" : L"ltoken_v2=";
+    cookie += token;
+    cookie += configuration.v1Cookies ? L"; ltuid=" : L"; ltuid_v2=";
+    cookie += userId;
     request.headers = {
         {L"Accept-Language", L"en-US,en;q=0.5"},
         {L"x-rpc-client_type", L"5"}, {L"x-rpc-app_version", L"1.5.0"}, {L"x-rpc-language", L"en-us"},
         {L"Origin", L"https://act.hoyolab.com"}, {L"Referer", L"https://act.hoyolab.com/"},
         {L"Sec-Fetch-Dest", L"empty"}, {L"Sec-Fetch-Mode", L"cors"}, {L"Sec-Fetch-Site", L"same-site"},
-        {L"Cookie", (configuration.v1Cookies ? L"ltoken=" : L"ltoken_v2=") + token + (configuration.v1Cookies ? L"; ltuid=" : L"; ltuid_v2=") + userId}, {L"DS", detail::Utf8ToWide(signature)}
+        {L"Cookie", std::move(cookie)}, {L"DS", detail::Utf8ToWide(signature)}
     };
     std::wstring ignoredHeaders;
     detail::WideWiper ignoredHeadersWiper{ignoredHeaders};
@@ -708,6 +721,7 @@ inline Snapshot Fetch(const Configuration& configuration, const HttpTransport& t
                 if (remaining.count() >= 1 && !(configuration.canceled && configuration.canceled()))
                 {
                     Configuration v1Config = configuration;
+                    detail::StringWiper v1TokenWiper{v1Config.ltoken}, v1UserWiper{v1Config.ltuid};
                     v1Config.v1Cookies = true;
                     v1Config.timeout = remaining;
                     auto v1Snapshot = Fetch(v1Config, transport);

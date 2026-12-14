@@ -66,7 +66,7 @@ class World {
   chunkKey (x, z) { return `${x},${z}` }
   blockKey (x, y, z) { return `${x},${y},${z}` }
 
-  loadLevelChunk (packet) {
+  async loadLevelChunk (packet) {
     try {
       if (!packet || typeof packet !== 'object') return false
       const cx = packet.x
@@ -74,9 +74,15 @@ class World {
       if (!Number.isFinite(cx) || !Number.isFinite(cz)) return false
       if (!Number.isFinite(packet.sub_chunk_count) || packet.sub_chunk_count < 0) return false
       const column = new this.ChunkColumn({ x: cx, z: cz })
-      column.networkDecodeNoCache(packet.payload, packet.sub_chunk_count)
+      await column.networkDecodeNoCache(packet.payload, packet.sub_chunk_count)
       // A failed replacement must not discard an already decoded column.
       this.columns.set(this.chunkKey(cx, cz), column)
+      for (const key of this.blockOverrides.keys()) {
+        const [x, , z] = key.split(',').map(Number)
+        if (Math.floor(x / 16) === cx && Math.floor(z / 16) === cz) {
+          this.blockOverrides.delete(key)
+        }
+      }
       return true
     } catch (err) {
       console.error(`❌ Gagal decode chunk ${packet?.x},${packet?.z}:`, err?.message || err)
@@ -203,6 +209,7 @@ class World {
     const info = this.blockInfoAt(x, y, z)
     if (!info) return false
     if (this.isAirName(info.name) || this.isLiquidName(info.name)) return false
+    if (this.isNonSolidName(info.name)) return false
 
     // Bedrock chunks can have a solid/plant primary layer plus water in a
     // superimposed layer. Use the actual collision description instead of

@@ -49,17 +49,22 @@ struct NativeUserConfirmation
     winrt::Windows::UI::Notifications::ToastNotification toast{nullptr};
     winrt::Windows::UI::Notifications::ToastNotifier notifier{nullptr};
     winrt::event_token activated{},dismissed{},failed{};
+    bool ownsWinrtInit=false;
 };
 static std::map<std::wstring,NativeUserConfirmation> g_nativeConfirmations;
 static void RetireNativeUserConfirmations(std::vector<NativeUserConfirmation> records)
 {
+    if(records.empty())return;
     const HRESULT initialized=RoInitialize(RO_INIT_MULTITHREADED);
+    size_t ownedInits=0;
     for(auto& record:records){
+        if(record.ownsWinrtInit)++ownedInits;
         try{record.toast.Activated(record.activated);record.toast.Dismissed(record.dismissed);record.toast.Failed(record.failed);record.notifier.Hide(record.toast);}catch(...){}
         record.toast=nullptr;record.notifier=nullptr;
     }
     records.clear();
     if(SUCCEEDED(initialized))RoUninitialize();
+    for(size_t i=0;i<ownedInits;++i)RoUninitialize();
 }
 static void PruneNativeUserConfirmations(const std::vector<aip::notifications::PendingConfirmation>& pending)
 {
@@ -77,7 +82,7 @@ static void PruneNativeUserConfirmations(const std::vector<aip::notifications::P
 static bool ShowUserConfirmationToast(const std::wstring& key,const std::wstring& title,const std::wstring& message,const std::wstring& token)
 {
     const HRESULT initialized=RoInitialize(RO_INIT_MULTITHREADED);
-    struct Cleanup{HRESULT result;~Cleanup(){if(SUCCEEDED(result))RoUninitialize();}} cleanup{initialized};
+    struct Cleanup{bool active=false;~Cleanup(){if(active)RoUninitialize();}} cleanup{SUCCEEDED(initialized)};
     if(FAILED(initialized)&&initialized!=RPC_E_CHANGED_MODE)return false;
     NativeUserConfirmation record;
     try{
@@ -107,11 +112,13 @@ static bool ShowUserConfirmationToast(const std::wstring& key,const std::wstring
             try{if(args.Reason()!=ToastDismissalReason::TimedOut)QueueUserConfirmationAction(L"confirm="+token+L"&choice=no");}catch(...){}
         });
         record.failed=record.toast.Failed([token](const auto&,const auto&) noexcept{try{QueueUserConfirmationAction(L"confirm="+token+L"&choice=no");}catch(...){}});
+        record.ownsWinrtInit=cleanup.active;
         {
             std::lock_guard<std::mutex> lock(g_confirmationMutex);
             g_nativeConfirmations.emplace(token,record);
         }
         record.notifier.Show(record.toast);
+        cleanup.active=false;
         return true;
     }catch(...){
         // Retire all handlers before the apartment is released, including a

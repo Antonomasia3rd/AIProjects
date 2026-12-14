@@ -112,26 +112,30 @@ export async function getGuildSettings(guildId: string): Promise<GuildSettings> 
   return cloneSettings(settings);
 }
 
+const LOG_CHANNEL_COLUMNS: Record<LogChannelKind, string> = {
+  everything: "log_channel_id",
+  messages: "log_channel_id",
+  members: "member_log_channel_id",
+  voice: "voice_log_channel_id",
+  moderation: "moderation_log_channel_id",
+  archive: "archive_channel_id"
+};
+
 export async function setLoggingChannel(
   guildId: string,
   kind: LogChannelKind,
   channelId: string
 ): Promise<void> {
+  if (!Object.hasOwn(LOG_CHANNEL_COLUMNS, kind)) {
+    throw new Error(`Unsupported logging channel kind: ${String(kind)}`);
+  }
+
   if (kind === "everything") {
     await setAllLoggingChannels(guildId, channelId);
     return;
   }
 
-  const column =
-    kind === "messages"
-      ? "log_channel_id"
-      : kind === "members"
-        ? "member_log_channel_id"
-        : kind === "voice"
-          ? "voice_log_channel_id"
-          : kind === "moderation"
-            ? "moderation_log_channel_id"
-            : "archive_channel_id";
+  const column = LOG_CHANNEL_COLUMNS[kind];
 
   await db.query(
     `

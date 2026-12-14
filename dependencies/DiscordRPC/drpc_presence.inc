@@ -706,7 +706,7 @@ static AssetInfo ChooseTimedAsset(const wchar_t* rangeSection, const wchar_t* as
 
     AssetInfo asset;
     asset.image = ApplyTemplate(IniReadS(assetSection, (slot + L"_image").c_str(), L""), ctx);
-    asset.text = ApplyTemplate(IniReadS(assetSection, (slot + L"_text").c_str(), IniReadS(assetSection, L"default_text", L"").c_str()), ctx);
+    asset.text = ApplyTemplate(IniReadS(assetSection, (slot + L"_text").c_str(), IniReadRaw(assetSection, L"default_text", L"").c_str()), ctx);
     return asset;
 }
 

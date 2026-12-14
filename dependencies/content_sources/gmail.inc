@@ -15,7 +15,9 @@ inline std::wstring Clean(std::wstring text,std::size_t maximum=2048){
 inline std::wstring DecodeWord(const std::wstring& word){
     if(word.size()>8192||word.compare(0,2,L"=?")!=0)return word;
     const auto charsetEnd=word.find(L'?',2);if(charsetEnd==std::wstring::npos||charsetEnd+3>=word.size()||word[charsetEnd+2]!=L'?'||word.substr(word.size()-2)!=L"?=")return word;
-    const auto charset=aip::datetime::Lower(word.substr(2,charsetEnd-2));const auto encoding=word[charsetEnd+1];
+    auto charset=aip::datetime::Lower(word.substr(2,charsetEnd-2));
+    const auto languageTag=charset.find(L'*');if(languageTag!=std::wstring::npos)charset.resize(languageTag);
+    const auto encoding=word[charsetEnd+1];
     const auto encoded=word.substr(charsetEnd+3,word.size()-charsetEnd-5);std::string bytes;
     if(encoding==L'B'||encoding==L'b'){
         DWORD size=0;if(!CryptStringToBinaryW(encoded.c_str(),static_cast<DWORD>(encoded.size()),CRYPT_STRING_BASE64,nullptr,&size,nullptr,nullptr)||size>8192)return word;
@@ -66,7 +68,7 @@ inline std::wstring Header(std::wstring text){
     return Clean(std::move(result));
 }
 inline std::wstring Sender(std::wstring text){
-    text=Header(std::move(text));const auto address=text.find(L'<');
+    text=Header(std::move(text));const auto address=text.rfind(L'<');
     if(address!=std::wstring::npos&&address>0){auto name=aip::datetime::Trim(text.substr(0,address));
         if(name.size()>1&&name.front()==L'\"'&&name.back()==L'\"')name=name.substr(1,name.size()-2);if(!name.empty())return name;}
     return text;
@@ -110,13 +112,20 @@ inline bool FetchInbox(const Configuration& configuration,Snapshot& output,std::
     const auto fail=[&]{if(session)session->Clear();if(error.empty())error=L"Gmail refresh was canceled or timed out.";error=detail::MailError(error);output={};output.error=error;return false;};
     if(cfg.maxMessages<1||cfg.maxMessages>5||(cfg.preview!=L"Headers"&&cfg.preview!=L"Snippet")){error=L"Mail preview settings are invalid.";return fail();}
     const auto bounded=aip::google_calendar::detail::Deadline(cancel,45000,hooks.inert?hooks.monotonicNow:std::function<ULONGLONG()>{});
-    aip::google_calendar::detail::Sensitive access;
-    if(!aip::google_calendar::detail::Access(cfg.account,hooks,bounded,access,error,session))return fail();
+    aip::google_calendar::detail::Sensitive access;bool fromCache=false,retried401=false;
+    if(!aip::google_calendar::detail::Access(cfg.account,hooks,bounded,access,error,session,&fromCache))return fail();
     std::size_t remaining=static_cast<std::size_t>(cfg.account.maximumBytes);
     const auto request=[&](const std::wstring& url,std::string& json){
         if(!remaining){error=L"Gmail inbox data exceeded this tile's aggregate response limit.";return false;}
         auto options=cfg.account;options.maximumBytes=static_cast<int>(remaining);
-        if(!aip::google_calendar::detail::Request(options,hooks,bounded,url,access.value,json,error))return false;
+        unsigned status=0;
+        if(!aip::google_calendar::detail::Request(options,hooks,bounded,url,access.value,json,error,{},false,&status)){
+            if(status==401&&fromCache&&!retried401&&session){
+                retried401=true;fromCache=false;session->Clear();error.clear();
+                if(!aip::google_calendar::detail::Access(cfg.account,hooks,bounded,access,error,session))return false;
+                if(!aip::google_calendar::detail::Request(options,hooks,bounded,url,access.value,json,error))return false;
+            }else return false;
+        }
         if(json.size()>remaining){error=L"Gmail inbox data exceeded the aggregate response limit.";return false;}remaining-=json.size();return true;
     };
     std::string json;detail::google::Object profile;
@@ -138,9 +147,8 @@ inline bool FetchInbox(const Configuration& configuration,Snapshot& output,std::
     for(const auto& raw:ids){detail::google::Object item;std::wstring messageId;
         if(!detail::google::ReadObject(raw,item)||!detail::google::String(item,"id",messageId,256)||!detail::Id(messageId)||!unique.insert(messageId).second){error=L"Google returned an invalid Gmail message identity.";return fail();}
         const auto fields=cfg.preview==L"Snippet"?L"id,internalDate,snippet,payload(headers)":L"id,internalDate,payload(headers)";
-        auto url=L"https://gmail.googleapis.com/gmail/v1/users/me/messages/"+messageId+L"?format="+(cfg.preview==L"Snippet"?L"full":L"metadata")+
-            L"&fields="+aip::google_calendar::detail::Query(fields);
-        if(cfg.preview==L"Headers")url+=L"&metadataHeaders=From&metadataHeaders=Subject";
+        auto url=L"https://gmail.googleapis.com/gmail/v1/users/me/messages/"+messageId+L"?format=metadata&fields="+
+            aip::google_calendar::detail::Query(fields)+L"&metadataHeaders=From&metadataHeaders=Subject";
         Message message;if(!request(url,json)||!detail::MessageRow(json,messageId,cfg,message)){if(error.empty())error=L"Google returned invalid Gmail message metadata.";return fail();}
         output.messages.push_back(std::move(message));
     }
@@ -149,9 +157,17 @@ inline bool FetchInbox(const Configuration& configuration,Snapshot& output,std::
 }
 inline bool FetchMailboxAddress(const Configuration& cfg,std::wstring& address,std::wstring& error,const Cancel& cancel={},const Hooks& hooks={},Session* session=nullptr){
     address.clear();const auto account=AccountConfiguration(cfg);const auto bounded=aip::google_calendar::detail::Deadline(cancel,45000,hooks.inert?hooks.monotonicNow:std::function<ULONGLONG()>{});
-    aip::google_calendar::detail::Sensitive access;std::string json;detail::google::Object profile;
-    if(!aip::google_calendar::detail::Access(account,hooks,bounded,access,error,session)||
-        !aip::google_calendar::detail::Request(account,hooks,bounded,L"https://gmail.googleapis.com/gmail/v1/users/me/profile?fields=emailAddress",access.value,json,error)||
+    aip::google_calendar::detail::Sensitive access;bool fromCache=false;std::string json;detail::google::Object profile;
+    const auto profileUrl=L"https://gmail.googleapis.com/gmail/v1/users/me/profile?fields=emailAddress";
+    unsigned status=0;
+    bool fetched=aip::google_calendar::detail::Access(account,hooks,bounded,access,error,session,&fromCache)&&
+        aip::google_calendar::detail::Request(account,hooks,bounded,profileUrl,access.value,json,error,{},false,&status);
+    if(!fetched&&status==401&&fromCache&&session){
+        session->Clear();error.clear();
+        fetched=aip::google_calendar::detail::Access(account,hooks,bounded,access,error,session)&&
+            aip::google_calendar::detail::Request(account,hooks,bounded,profileUrl,access.value,json,error);
+    }
+    if(!fetched||
         !detail::google::ReadObject(json,profile)||!detail::google::String(profile,"emailAddress",address,512)||address.find(L'@')==std::wstring::npos||
         address.find_first_of(L" \t\r\n<>")!=std::wstring::npos||bounded()){
         address.clear();if(session)session->Clear();error=error.empty()?L"Gmail account identity could not be read.":detail::MailError(error);return false;}

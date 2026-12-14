@@ -24,6 +24,7 @@
 
 const fs = require('fs')
 const { openCaptureSink } = require('./relay-capture')
+const { inspectOutboundPacket } = require('./safety')
 const path = require('path')
 
 const INITIAL_DELAY_MS = Math.max(
@@ -422,10 +423,15 @@ function installOnClient (client, options) {
 
   client.on('packet', onInbound)
 
+  let replaying = false
+
   function wrapOutbound (methodName, original) {
     if (typeof original !== 'function') return
 
     client[methodName] = function wrapped (name, params, ...rest) {
+      if (replaying) {
+        return original.call(this, name, params, ...rest)
+      }
       const normalized = String(name || '').replace(/^packet_/, '')
 
       try {
@@ -435,8 +441,19 @@ function installOnClient (client, options) {
           initialSpawnComplete &&
           deathActive
         ) {
-          const sender = (packetName, packetData) =>
-            original.call(client, packetName, packetData)
+          const sender = (packetName, packetData) => {
+            const decision = inspectOutboundPacket(packetName, packetData)
+            if (!decision.allowed) {
+              throw new Error(`safety blocked replayed ${packetName}: ${decision.reason}`)
+            }
+            const target = typeof client[methodName] === 'function' ? client[methodName] : original
+            replaying = true
+            try {
+              return target.call(client, packetName, packetData)
+            } finally {
+              replaying = false
+            }
+          }
 
           if (holdState2(params, sender, methodName)) {
             // Deliberately suppress the immediate original send.
@@ -497,7 +514,14 @@ function installOnClient (client, options) {
   wrapOutbound('queue', originalQueue)
   wrapOutbound('write', originalWrite)
 
+  const onSigint = () => shutdown('signal:SIGINT')
+  const onSigterm = () => shutdown('signal:SIGTERM')
+  const onBeforeExit = () => shutdown('process:beforeExit')
+
   function shutdown (reason) {
+    process.off('SIGINT', onSigint)
+    process.off('SIGTERM', onSigterm)
+    process.off('beforeExit', onBeforeExit)
     if (heldState2Timer) clearTimeout(heldState2Timer)
     if (observeTimer) clearTimeout(observeTimer)
     record('stop', {
@@ -512,6 +536,9 @@ function installOnClient (client, options) {
 
   client.once('close', () => shutdown('close'))
   client.once('end', () => shutdown('end'))
+  process.once('SIGINT', onSigint)
+  process.once('SIGTERM', onSigterm)
+  process.once('beforeExit', onBeforeExit)
 
   record('start', {
     version: '1.7.19-reference-timing-lab',

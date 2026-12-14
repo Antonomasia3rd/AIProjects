@@ -356,7 +356,7 @@ static bool Paint(const std::shared_ptr<State>& s,HDC destination){
     }
     RECT restart{D(*s,15),bottom+D(*s,6),D(*s,180),area.bottom-D(*s,6)};const auto hit=static_cast<int>(s->hits.size());s->hits.push_back({restart,false,-1,false,true});const bool restartMouse=mark(restart,hit,hit);
     draw(Text(L"SettingsWindowRestart",L"Restart DesktopStub"),restart,s->regular,restartMouse||s->focusArea==2?s->highlight:s->foreground);
-    const RECT footer{D(*s,195),bottom+D(*s,6),area.right-D(*s,15),area.bottom-D(*s,6)};draw(s->actionFailed?std::wstring_view(FailureText):std::wstring_view(s->statusText),footer,s->regular,s->foreground);
+    const RECT footer{D(*s,195),bottom+D(*s,6),area.right-D(*s,15),area.bottom-D(*s,6)};draw(s->actionFailed&&s->statusText.empty()?std::wstring_view(FailureText):std::wstring_view(s->statusText),footer,s->regular,s->foreground);
     // The STATIC remains a name-change accessibility target. Its text is
     // painted here so an ordinary child control cannot cover Mica with RGB.
     if(textFailed){surface.commit=false;fallbackOpaque=true;}
@@ -370,10 +370,10 @@ static void Apply(const std::shared_ptr<State>& s,Node node,const std::wstring* 
     // Regular field writes keep the cooperating INI mutex through the existing
     // validated dispatcher. Windows mutex ownership is recursive on this UI
     // thread. Interactive migration/account actions retain their own guards.
-    std::unique_ptr<aip::IniWriteMutexGuard> lease;
+    std::unique_ptr<DesktopStubIniMutationGuard> lease;
     if((node.typed&&command.verb==TileInstanceMenuVerb::Set&&aip::content::Lower(command.key)!=L"delivery.mode")||
         (!node.typed&&node.global&&(GlobalToggle(node.global)||GlobalSettingChoice(node.global)))){
-        lease=std::make_unique<aip::IniWriteMutexGuard>(s->profile,CurrentIniWriteLockWaitMs());if(!lease->IsLocked()||!RevisionMatches(s))return;
+        lease=std::make_unique<DesktopStubIniMutationGuard>(s->profile,CurrentIniWriteLockWaitMs());if(!lease->IsLocked()||!RevisionMatches(s))return;
     }
     if(node.typed&&command.verb==TileInstanceMenuVerb::SignIn){const auto tile=std::find_if(s->tiles.begin(),s->tiles.end(),[&](const Tile& t){return t.value.id==command.id;});
         if(tile!=s->tiles.end()&&tile->value.type==aip::content::TileInstanceType::Calendar){OpenGoogleCalendarSetup(s->window,command.id);return;}
@@ -417,7 +417,7 @@ static void Activate(const std::shared_ptr<State>& s,int index){
         POINT point{D(*s,195),ContentTop(*s)+D(*s,(index-s->scroll+1)*26)};ClientToScreen(s->window,&point);const auto chosen=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,point.x,point.y,0,s->window,nullptr);DestroyMenu(menu);if(!chosen)return;
         if(node.special==SelectTile&&chosen<=s->tiles.size()){s->tileId=s->tiles[chosen-1].value.id;Reload(s,false);}
         else if(node.special==AddTile&&chosen<=std::size(aip::content::TileInstanceTypes)&&RevisionMatches(s)){
-            const auto& type=aip::content::TileInstanceTypes[chosen-1];if(type.type==aip::content::TileInstanceType::Gallery){Node add;add.kind=Kind::Action;add.global=ID_GALLERY_ADD;Apply(s,add);}else AddIndependentTile(s->window,type.value);Reload(s);}
+            const auto& type=aip::content::TileInstanceTypes[chosen-1];if(type.type==aip::content::TileInstanceType::Gallery){Node add;add.kind=Kind::Action;add.global=ID_GALLERY_ADD;Apply(s,add);}else{AddIndependentTile(s->window,type.value);Reload(s);}}
         return;
     }
     Apply(s,node);
@@ -506,7 +506,7 @@ static LRESULT CALLBACK WindowProc(HWND window,UINT message,WPARAM wParam,LPARAM
             }
         if(message==WM_CLOSE){DestroyWindow(window);return 0;}
         if(message==WM_NCDESTROY){s->closed=true;current.reset();}
-    }catch(...){const auto s=current;if(s&&!s->closed){s->actionFailed=true;
+    }catch(...){const auto s=current;if(s&&!s->closed){s->statusText.clear();s->actionFailed=true;
         // This exception boundary must not allocate a second diagnostic string.
         try{if(s->status){SetWindowTextW(s->status,FailureText);NotifyWinEvent(EVENT_OBJECT_NAMECHANGE,s->status,OBJID_CLIENT,CHILDID_SELF);}InvalidateRect(window,nullptr,FALSE);}catch(...){}
         }return 0;}

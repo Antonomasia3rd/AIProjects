@@ -7,7 +7,6 @@
 // @include         SnippingTool.exe
 // ==/WindhawkMod==
 
-#include <windhawk_utils.h>
 #include <dwmapi.h>
 
 // Define the original function structure
@@ -29,7 +28,7 @@ BOOL Wh_ModInit() {
 
     HMODULE hDwmapi = GetModuleHandle(L"dwmapi.dll");
     if (!hDwmapi) {
-        hDwmapi = LoadLibraryW(L"dwmapi.dll");
+        hDwmapi = LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         g_hLoadedDwmapi = hDwmapi;
     }
     if (!hDwmapi) {

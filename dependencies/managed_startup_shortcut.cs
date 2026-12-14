@@ -661,6 +661,12 @@ namespace AIProjects.Dependencies
                         File.Delete(temporary);
                 }
                 catch { }
+                try
+                {
+                    if (Directory.Exists(stagingDirectory))
+                        Directory.Delete(stagingDirectory, false);
+                }
+                catch { }
             }
         }
 

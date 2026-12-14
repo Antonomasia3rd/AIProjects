@@ -231,6 +231,18 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
         return result;
     }
 
+    std::wstring cmdline = QuoteCommandLineArg(options.powerShellExe) +
+        L" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " +
+        PowerShellEncodedCommand(PowerShellUtf8Preamble() + command);
+    if (cmdline.size() >= 32767)
+    {
+        result.started = false;
+        result.failedCall = L"Validate PowerShell command line length";
+        result.failedCallError = ERROR_FILENAME_EXCED_RANGE;
+        SetLastError(result.failedCallError);
+        return result;
+    }
+
     SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
     HANDLE r = nullptr;
     HANDLE w = nullptr;
@@ -290,9 +302,6 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
         siEx.StartupInfo.cb = sizeof(STARTUPINFOW);
 
     PROCESS_INFORMATION pi{};
-    std::wstring cmdline = QuoteCommandLineArg(options.powerShellExe) +
-        L" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " +
-        PowerShellEncodedCommand(PowerShellUtf8Preamble() + command);
 
     DWORD creationFlags = CREATE_NO_WINDOW | (hasAttrList ? EXTENDED_STARTUPINFO_PRESENT : 0);
     BOOL started = CreateProcessW(options.powerShellExe.c_str(), &cmdline[0], nullptr, nullptr, TRUE,

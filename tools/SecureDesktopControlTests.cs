@@ -181,6 +181,10 @@ static class SecureDesktopControlTests
                 SecureDesktopLauncherControl.InstalledImagePath = () => ManagedConfigurationStartup.QuoteArgument(exe);
                 Check(SecureDesktopLauncherControl.ExecuteNative("stop-service", exe, ini) == 0 && elevatedCalls == 1, "Owned routing can dispatch an explicit stop through the injected platform.");
                 Throws<ArgumentException>(() => SecureDesktopLauncherControl.ExecuteNative("unknown", exe, ini), "Unknown native actions must never fall through to password setup.");
+                string scriptTool = Path.Combine(root, "not-an-exe.cmd");
+                File.WriteAllText(scriptTool, "@echo off");
+                Throws<ArgumentException>(() => SecureDesktopLauncherControl.ExecuteNative("install-service", scriptTool, ini), "Non-.exe native tools must be rejected before elevation.");
+                Check(run(new[] { "--configure-only", "--set", "Control.ServiceExecutable=" + scriptTool }) != 0, "Control.ServiceExecutable must reject non-.exe paths.");
                 Console.WriteLine("SecureDesktop control checks passed: " + checks + ". No service, elevation, Startup or native launcher ran.");
                 return 0;
             }

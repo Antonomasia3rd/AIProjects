@@ -226,6 +226,7 @@ static void AppendLiveTileImageBinding(
     xml += L"    </binding>\r\n";
 }
 
+#include <wrl/client.h>
 #include "ga_live_tile_templates.inc"
 
 #include "../rss_tile_layout.h"
@@ -1590,15 +1591,19 @@ static bool ActivateRegisteredPackageApplication(
 
     std::wstring appUserModelId = packageFamilyName + L"!" + manifestInfo.applicationId;
     HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    bool shouldUninit = SUCCEEDED(hrInit);
     if (FAILED(hrInit) && hrInit != RPC_E_CHANGED_MODE)
     {
         failureMessage = FormatWide(g_ui.liveTileActivationCoInitializeFailed.c_str(),
             Hex64(static_cast<uint32_t>(hrInit)).c_str());
         return false;
     }
+    struct CoUninitGuard
+    {
+        bool active = false;
+        ~CoUninitGuard() { if (active) CoUninitialize(); }
+    } coUninitGuard{ SUCCEEDED(hrInit) };
 
-    IApplicationActivationManager* manager = nullptr;
+    Microsoft::WRL::ComPtr<IApplicationActivationManager> manager;
     HRESULT hr = CoCreateInstance(
         CLSID_ApplicationActivationManager,
         nullptr,
@@ -1606,8 +1611,6 @@ static bool ActivateRegisteredPackageApplication(
         IID_PPV_ARGS(&manager));
     if (FAILED(hr) || !manager)
     {
-        if (shouldUninit)
-            CoUninitialize();
         failureMessage = FormatWide(g_ui.liveTileActivationManagerCreateFailed.c_str(),
             Hex64(static_cast<uint32_t>(hr)).c_str());
         return false;
@@ -1615,9 +1618,12 @@ static bool ActivateRegisteredPackageApplication(
 
     DWORD pid = 0;
     hr = manager->ActivateApplication(appUserModelId.c_str(), arguments ? arguments : L"", AO_NOERRORUI, &pid);
-    manager->Release();
-    if (shouldUninit)
+    manager.Reset();
+    if (coUninitGuard.active)
+    {
+        coUninitGuard.active = false;
         CoUninitialize();
+    }
 
     if (FAILED(hr))
     {
@@ -1646,15 +1652,19 @@ static bool ActivatePackagedLiveTileUpdateStub(
 
     std::wstring appUserModelId = packageFamilyName + L"!" + manifestInfo.applicationId;
     HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    bool shouldUninit = SUCCEEDED(hrInit);
     if (FAILED(hrInit) && hrInit != RPC_E_CHANGED_MODE)
     {
         failureMessage = FormatWide(g_ui.liveTileActivationCoInitializeFailed.c_str(),
             Hex64(static_cast<uint32_t>(hrInit)).c_str());
         return false;
     }
+    struct CoUninitGuard
+    {
+        bool active = false;
+        ~CoUninitGuard() { if (active) CoUninitialize(); }
+    } coUninitGuard{ SUCCEEDED(hrInit) };
 
-    IApplicationActivationManager* manager = nullptr;
+    Microsoft::WRL::ComPtr<IApplicationActivationManager> manager;
     HRESULT hr = CoCreateInstance(
         CLSID_ApplicationActivationManager,
         nullptr,
@@ -1662,8 +1672,6 @@ static bool ActivatePackagedLiveTileUpdateStub(
         IID_PPV_ARGS(&manager));
     if (FAILED(hr) || !manager)
     {
-        if (shouldUninit)
-            CoUninitialize();
         failureMessage = FormatWide(g_ui.liveTileActivationManagerCreateFailed.c_str(),
             Hex64(static_cast<uint32_t>(hr)).c_str());
         return false;
@@ -1703,9 +1711,12 @@ static bool ActivatePackagedLiveTileUpdateStub(
 
     DWORD pid = 0;
     hr = manager->ActivateApplication(appUserModelId.c_str(), L"tile-update", AO_NOERRORUI, &pid);
-    manager->Release();
-    if (shouldUninit)
+    manager.Reset();
+    if (coUninitGuard.active)
+    {
+        coUninitGuard.active = false;
         CoUninitialize();
+    }
 
     if (FAILED(hr))
     {

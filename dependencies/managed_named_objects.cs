@@ -42,15 +42,11 @@ namespace AIProjects.Dependencies
 
         public static Mutex CreateMutex(bool initiallyOwned, string name, bool machineScoped, out bool createdNew)
         {
-            MutexSecurity security = null;
-            try { security = BuildMutexSecurity(machineScoped); }
-            catch { security = null; }
+            MutexSecurity security = BuildMutexSecurity(machineScoped);
 
             try
             {
-                if (security != null)
-                    return new Mutex(initiallyOwned, name, out createdNew, security);
-                return new Mutex(initiallyOwned, name, out createdNew);
+                return new Mutex(initiallyOwned, name, out createdNew, security);
             }
             catch (UnauthorizedAccessException)
             {
@@ -73,21 +69,14 @@ namespace AIProjects.Dependencies
         static MutexSecurity BuildMutexSecurity(bool machineScoped)
         {
             var security = new MutexSecurity();
-            try
+            using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
             {
-                using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
-                {
-                    if (identity != null && identity.User != null)
-                    {
-                        security.AddAccessRule(new MutexAccessRule(
-                            identity.User,
-                            MutexRights.FullControl,
-                            AccessControlType.Allow));
-                    }
-                }
-            }
-            catch
-            {
+                if (identity == null || identity.User == null)
+                    throw new InvalidOperationException("Could not resolve the current user SID for mutex security.");
+                security.AddAccessRule(new MutexAccessRule(
+                    identity.User,
+                    MutexRights.FullControl,
+                    AccessControlType.Allow));
             }
             if (machineScoped)
             {

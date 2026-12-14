@@ -144,7 +144,11 @@ internal sealed class SecureDesktopControlProfile
         if (Is(section, "Control"))
         {
             if (String.IsNullOrWhiteSpace(value)) throw new ArgumentException(key + " requires a path.");
-            ManagedProfile.ValidatePath(Environment.ExpandEnvironmentVariables(value), key);
+            string expanded = Environment.ExpandEnvironmentVariables(value);
+            ManagedProfile.ValidatePath(expanded, key);
+            if ((Is(key, "ServiceExecutable") || Is(key, "PasswordExecutable")) &&
+                !Is(Path.GetExtension(expanded), ".exe"))
+                throw new ArgumentException(key + " must point to an .exe executable.");
         }
         return value;
     }

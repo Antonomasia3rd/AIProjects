@@ -542,7 +542,7 @@ static class TaskSchedulerMigration
 
                     int logonType;
                     string logonError;
-                    if (!TryGetLogonType(taskRef, out logonType, out logonError))
+                    if (!TryGetLogonType(taskRef, xml, out logonType, out logonError))
                     {
                         Console.ForegroundColor = ConsoleColor.Red;
                         Console.WriteLine("[SKIP] Could not inspect task logon type safely: " + fullName);
@@ -598,7 +598,9 @@ static class TaskSchedulerMigration
                     Console.ForegroundColor = ConsoleColor.Cyan;
                     Console.WriteLine("[ACTION] Re-registering: " + fullName);
                     Console.ResetColor();
-                    string existingSddl = (string)taskRef.Task.GetSecurityDescriptor(0x7);
+                    // Request only DACL_SECURITY_INFORMATION (0x4) so RegisterTask does not
+                    // fail with E_ACCESSDENIED when rewriting an O: owner SID without SeRestorePrivilege.
+                    string existingSddl = (string)taskRef.Task.GetSecurityDescriptor(0x4);
                     if (newUserSid == null)
                         newUserSid = ResolveUserSid(o.NewUser);
                     string migratedSddl = RewriteSddlSid(existingSddl, o.OldSID, newUserSid);
@@ -812,7 +814,7 @@ static class TaskSchedulerMigration
     {
         if (String.IsNullOrEmpty(sddl) || String.IsNullOrWhiteSpace(oldSid) || String.IsNullOrWhiteSpace(newSid))
             return sddl;
-        string pattern = @"(?<![A-Za-z0-9\-])" + Regex.Escape(oldSid.Trim()) + @"(?![0-9\-])";
+        string pattern = @"(?<![A-Za-z0-9\-])" + Regex.Escape(oldSid.Trim()) + @"(?![A-Za-z0-9\-])";
         return Regex.Replace(sddl, pattern, newSid.Trim(), RegexOptions.IgnoreCase);
     }
 
@@ -885,7 +887,88 @@ static class TaskSchedulerMigration
         return doc;
     }
 
-    static bool TryGetLogonType(TaskRef taskRef, out int logonType, out string error)
+    static bool TryParseXmlLogonType(string raw, out int logonType)
+    {
+        string trimmed = (raw ?? "").Trim();
+        if (String.Equals(trimmed, "None", StringComparison.OrdinalIgnoreCase)) { logonType = TASK_LOGON_NONE; return true; }
+        if (String.Equals(trimmed, "Password", StringComparison.OrdinalIgnoreCase)) { logonType = TASK_LOGON_PASSWORD; return true; }
+        if (String.Equals(trimmed, "S4U", StringComparison.OrdinalIgnoreCase)) { logonType = TASK_LOGON_S4U; return true; }
+        if (String.Equals(trimmed, "InteractiveToken", StringComparison.OrdinalIgnoreCase)) { logonType = TASK_LOGON_INTERACTIVE_TOKEN; return true; }
+        if (String.Equals(trimmed, "Group", StringComparison.OrdinalIgnoreCase)) { logonType = TASK_LOGON_GROUP; return true; }
+        if (String.Equals(trimmed, "ServiceAccount", StringComparison.OrdinalIgnoreCase)) { logonType = TASK_LOGON_SERVICE_ACCOUNT; return true; }
+        if (String.Equals(trimmed, "InteractiveTokenOrPassword", StringComparison.OrdinalIgnoreCase)) { logonType = TASK_LOGON_INTERACTIVE_TOKEN_OR_PASSWORD; return true; }
+        logonType = TASK_LOGON_NONE;
+        return false;
+    }
+
+    static bool TryInspectXmlPrincipalLogonTypes(string xml, int comLogonType, out int resolvedLogonType, out string error)
+    {
+        resolvedLogonType = comLogonType;
+        error = "";
+        XmlDocument doc = LoadTaskXml(xml);
+        var principals = new List<XmlElement>();
+        foreach (XmlNode node in doc.GetElementsByTagName("Principal", "*"))
+        {
+            XmlElement element = node as XmlElement;
+            if (element != null &&
+                element.ParentNode != null &&
+                element.ParentNode.NodeType == XmlNodeType.Element &&
+                String.Equals(element.ParentNode.LocalName, "Principals", StringComparison.Ordinal))
+            {
+                principals.Add(element);
+            }
+        }
+        if (principals.Count == 0)
+            return true;
+
+        var discovered = new List<int>();
+        foreach (XmlElement principalElement in principals)
+        {
+            XmlElement logonNode = null;
+            foreach (XmlNode child in principalElement.ChildNodes)
+            {
+                XmlElement childElement = child as XmlElement;
+                if (childElement != null && String.Equals(childElement.LocalName, "LogonType", StringComparison.Ordinal))
+                {
+                    logonNode = childElement;
+                    break;
+                }
+            }
+            if (logonNode == null)
+                continue;
+
+            int parsed;
+            if (!TryParseXmlLogonType(logonNode.InnerText, out parsed))
+            {
+                resolvedLogonType = TASK_LOGON_NONE;
+                error = "Task XML contains an unrecognized <LogonType> value: " + (logonNode.InnerText ?? "").Trim();
+                return false;
+            }
+            if (!discovered.Contains(parsed))
+                discovered.Add(parsed);
+        }
+
+        if (discovered.Count > 1)
+        {
+            resolvedLogonType = TASK_LOGON_NONE;
+            error = "Task XML declares multiple <Principal> elements with conflicting <LogonType> values; refusing to collapse them into one registration logon type.";
+            return false;
+        }
+        if (discovered.Count == 1 && discovered[0] != comLogonType)
+        {
+            if (principals.Count > 1 ||
+                discovered[0] == TASK_LOGON_PASSWORD ||
+                discovered[0] == TASK_LOGON_INTERACTIVE_TOKEN_OR_PASSWORD ||
+                discovered[0] == TASK_LOGON_S4U)
+            {
+                resolvedLogonType = discovered[0];
+                return true;
+            }
+        }
+        return true;
+    }
+
+    static bool TryGetLogonType(TaskRef taskRef, string xml, out int logonType, out string error)
     {
         dynamic definition = null;
         dynamic principal = null;
@@ -893,9 +976,8 @@ static class TaskSchedulerMigration
         {
             definition = taskRef.Task.Definition;
             principal = definition.Principal;
-            logonType = (int)principal.LogonType;
-            error = "";
-            return true;
+            int comLogonType = (int)principal.LogonType;
+            return TryInspectXmlPrincipalLogonTypes(xml, comLogonType, out logonType, out error);
         }
         catch (Exception ex)
         {

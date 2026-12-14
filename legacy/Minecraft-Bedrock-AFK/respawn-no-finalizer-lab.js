@@ -418,7 +418,14 @@ function installOnClient (client, options) {
     }
   }
 
+  const onSigint = () => shutdown('signal:SIGINT')
+  const onSigterm = () => shutdown('signal:SIGTERM')
+  const onBeforeExit = () => shutdown('process:beforeExit')
+
   function shutdown (reason) {
+    process.off('SIGINT', onSigint)
+    process.off('SIGTERM', onSigterm)
+    process.off('beforeExit', onBeforeExit)
     if (observeTimer) {
       clearTimeout(observeTimer)
       observeTimer = null
@@ -436,6 +443,9 @@ function installOnClient (client, options) {
 
   client.once('close', () => shutdown('close'))
   client.once('end', () => shutdown('end'))
+  process.once('SIGINT', onSigint)
+  process.once('SIGTERM', onSigterm)
+  process.once('beforeExit', onBeforeExit)
 
   record('start', {
     version: '1.7.22-no-finalizer-lab',

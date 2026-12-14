@@ -182,7 +182,7 @@ struct Session {
         options.timeout = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
         if (options.timeout.count() < 1) { error = L"The Kuro request exceeded its total timeout."; return false; }
         options.maximumBytes = static_cast<std::size_t>(cfg.maximumBytes); options.canceled = canceled;
-        aip::HttpFetchResponse result; BytesWiper resultBodyWiper{result.body}; std::wstring transportError;
+        aip::HttpFetchResponse result; BytesWiper resultBodyWiper{result.body}; std::wstring transportError; WideWiper transportErrorWiper{transportError};
         bool ok = false;
         try { ok = transport && transport(options, result, transportError); } catch (...) {}
         // Never expose upstream error/message strings: they can echo tokens,
@@ -193,7 +193,8 @@ struct Session {
             error=L"The Kuro service returned HTTP "+std::to_wstring(result.statusCode)+L". The saved login was kept; DesktopStub will retry.";return false;
         }
         if ((canceled && canceled()) || std::chrono::steady_clock::now() >= deadline) { error = L"The Kuro request was canceled or exceeded its total timeout."; return false; }
-        if (result.body.size() > static_cast<std::size_t>(cfg.maximumBytes) || !Object(std::string(result.body.begin(), result.body.end()), response)) { failure=FailureKind::InvalidData; error = L"The Kuro service returned invalid or oversized JSON."; return false; }
+        std::string responseText(result.body.begin(), result.body.end()); StringWiper responseTextWiper{responseText};
+        if (result.body.size() > static_cast<std::size_t>(cfg.maximumBytes) || !Object(responseText, response)) { failure=FailureKind::InvalidData; error = L"The Kuro service returned invalid or oversized JSON."; return false; }
         return true;
     }
     bool OAuth(std::wstring& code, std::wstring& error) const {
@@ -252,7 +253,8 @@ inline bool ParseRoles(const Members& response, std::vector<Role>& roles, std::w
 }
 inline bool Discover(const Session& session, const std::wstring& code, std::vector<Role>& roles, std::wstring& error) {
     Members response;
-    std::string body = "{\"oauthCode\":" + aip::JsonEscape(code) + "}"; StringWiper bodyWiper{body};
+    std::string escapedCode = aip::JsonEscape(code); StringWiper escapedCodeWiper{escapedCode};
+    std::string body = "{\"oauthCode\":" + escapedCode + "}"; StringWiper bodyWiper{body};
     return session.Query(L"https://pc-launcher-sdk-api.kurogame.net/game/queryPlayerInfo", body, response, error) && ParseRoles(response, roles, error);
 }
 } // namespace detail
@@ -319,7 +321,8 @@ inline Snapshot Fetch(const Configuration& input, const HttpTransport& transport
         role = roles.front();
     }
     detail::Members response;
-    std::string body = "{\"oauthCode\":" + aip::JsonEscape(code) + ",\"playerId\":" + aip::WideToUtf8(role.playerId) + ",\"region\":" + aip::JsonEscape(role.region) + "}";
+    std::string escapedCode = aip::JsonEscape(code); detail::StringWiper escapedCodeWiper{escapedCode};
+    std::string body = "{\"oauthCode\":" + escapedCode + ",\"playerId\":" + aip::WideToUtf8(role.playerId) + ",\"region\":" + aip::JsonEscape(role.region) + "}";
     detail::StringWiper bodyWiper{body};
     if (!session.Query(L"https://pc-launcher-sdk-api.kurogame.net/game/queryRole", body, response, error)) return MakeError(L"Kuro refresh failed", error,session.failure);
     // Reconstitute the already validated object without logging any response.

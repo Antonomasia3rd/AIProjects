@@ -1497,6 +1497,9 @@ static BOOL CALLBACK TrackProcessWindowProc(HWND hwnd, LPARAM lParam)
     if (!context || !context->state || !context->pids || hwnd == context->state->hwnd) {
         return TRUE;
     }
+    if (!IsWindowVisible(hwnd)) {
+        return TRUE;
+    }
 
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
@@ -1544,6 +1547,9 @@ static void CALLBACK LockWindowEventProc(
     if ((GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CHILD) != 0) {
         return;
     }
+    if (!IsWindowVisible(hwnd)) {
+        return;
+    }
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
     if (pid == 0 || pid == GetCurrentProcessId()) {
@@ -1567,7 +1573,7 @@ static void HideTrackedWindows(ControlWindowState* state)
     for (HWND hwnd : state->trackedWindows) {
         DWORD pid = 0;
         GetWindowThreadProcessId(hwnd, &pid);
-        if (IsWindow(hwnd) && hwnd != state->hwnd && ContainsProcessId(ownedPids, pid)) {
+        if (IsWindow(hwnd) && IsWindowVisible(hwnd) && hwnd != state->hwnd && ContainsProcessId(ownedPids, pid)) {
             ShowWindow(hwnd, SW_HIDE);
         }
     }

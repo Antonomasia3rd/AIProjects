@@ -65,7 +65,7 @@ export const statusCommand: BotCommand = {
     const configuredGuildId = config.DISCORD_GUILD_ID?.trim();
     const isConfiguredGuild = Boolean(configuredGuildId && interaction.guildId === configuredGuildId);
     const isAllowedOperator = allowedUsers().has(interaction.user.id);
-    if (!isConfiguredGuild && !isAllowedOperator) {
+    if (!isConfiguredGuild || !isAllowedOperator) {
       await interaction.reply({
         content: "You are not authorized to view cluster host and process status from this server.",
         flags: MessageFlags.Ephemeral

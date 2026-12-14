@@ -522,6 +522,9 @@ static bool SaveHBitmapAsBmpHandle(HBITMAP hBitmap, int width, int height, HANDL
     bih.biCompression = BI_RGB;
     bih.biSizeImage = static_cast<DWORD>(imageSize);
 
+    BITMAPINFO bi{};
+    bi.bmiHeader = bih;
+
     BITMAPFILEHEADER bfh{};
     bfh.bfType = 0x4D42;
     bfh.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
@@ -561,7 +564,7 @@ static bool SaveHBitmapAsBmpHandle(HBITMAP hBitmap, int width, int height, HANDL
         int rows = std::min(rowsPerChunk, height - start);
         size_t chunkBytes = stride * static_cast<size_t>(rows);
         int scanLines = GetDIBits(hdc, hBitmap, static_cast<UINT>(start), static_cast<UINT>(rows),
-            chunk.data(), reinterpret_cast<BITMAPINFO*>(&bih), DIB_RGB_COLORS);
+            chunk.data(), &bi, DIB_RGB_COLORS);
         if (scanLines != rows || chunkBytes > static_cast<size_t>(DWORD_MAX))
         {
             ok = false;

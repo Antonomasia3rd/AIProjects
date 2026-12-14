@@ -1,11 +1,12 @@
 import "dotenv/config";
+import crypto from "node:crypto";
 import { z } from "zod";
 
 const boolString = z.string().transform((v, ctx) => {
   const normalized = v.trim().toLowerCase();
   if (normalized === "true" || normalized === "1" || normalized === "yes") return true;
   if (normalized === "false" || normalized === "0" || normalized === "no") return false;
-  ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Invalid boolean env value: "${v}"` });
+  ctx.addIssue({ code: "custom", message: `Invalid boolean env value: "${v}"` });
   return z.NEVER;
 });
 
@@ -27,6 +28,8 @@ const schema = z.object({
   STARTUP_BOOTSTRAP_MESSAGES: z.coerce.number().int().min(0).max(1000).default(100),
   COMPUTER_CONTROL_ENABLED: boolString.default(true),
   COMPUTER_CONTROL_USER_IDS: z.string().default(""),
+  CLUSTER_UPDATE_PUBLIC_KEY_PEM: z.string().default(""),
+  CLUSTER_UPDATE_ALLOW_UNSIGNED: boolString.default(false),
   COMPUTER_AGENT_POLL_MS: z.coerce.number().int().min(750).max(30000).default(2000),
   COMPUTER_AGENT_HEARTBEAT_MS: z.coerce.number().int().min(2000).max(60000).default(5000),
   VOICE_HA_ENABLED: boolString.default(true),
@@ -40,6 +43,25 @@ const schema = z.object({
 });
 
 export const config = schema.parse(process.env);
+
+const normalizedUpdatePublicKeyPem = config.CLUSTER_UPDATE_PUBLIC_KEY_PEM.replace(/\\n/g, "\n").trim();
+if (config.COMPUTER_CONTROL_ENABLED && normalizedUpdatePublicKeyPem) {
+  let publicKey: crypto.KeyObject;
+  try {
+    publicKey = crypto.createPublicKey(normalizedUpdatePublicKeyPem);
+  } catch (error) {
+    throw new Error(
+      `CLUSTER_UPDATE_PUBLIC_KEY_PEM is not a valid public key PEM: ${
+        error instanceof Error ? error.message : String(error)
+      }`
+    );
+  }
+  if (publicKey.asymmetricKeyType !== "ed25519") {
+    throw new Error(
+      `CLUSTER_UPDATE_PUBLIC_KEY_PEM must be an Ed25519 public key (received "${publicKey.asymmetricKeyType ?? "unknown"}").`
+    );
+  }
+}
 
 if (config.CLUSTER_FAILSAFE_MS >= config.CLUSTER_LEASE_MS) {
   throw new Error("CLUSTER_FAILSAFE_MS must be smaller than CLUSTER_LEASE_MS.");
