@@ -87,6 +87,114 @@ jobs:
           npm run build
           npm run test:offline
 
+  test-windhawk-mods:
+    name: Compile-test Windhawk mods
+    runs-on: windows-2022
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      WINDHAWK_VERSION: v1.7.3
+      WINDHAWK_SHA256: 5116cc1703384aac88b8d7a3b57f172aea5da32b6df7355fb2f8247d23813c8f
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6.0.2
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed Windhawk mods
+        id: changes
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          PULL_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          $compileAll = $false
+          $runLogonUiTests = $false
+          $modFiles = New-Object System.Collections.Generic.List[string]
+
+          if ($env:EVENT_NAME -eq 'workflow_dispatch') {
+            $compileAll = $true
+            $runLogonUiTests = $true
+          } else {
+            $base = if ($env:EVENT_NAME -eq 'pull_request') { $env:PULL_BASE_SHA } else { $env:BEFORE_SHA }
+            if ([string]::IsNullOrWhiteSpace($base) -or $base -match '^0+$') {
+              $compileAll = $true
+              $runLogonUiTests = $true
+            } else {
+              $changed = @(git diff --name-only --diff-filter=ACMR $base $env:HEAD_SHA)
+              foreach ($path in $changed) {
+                if ($path -eq 'tools/TestWindhawkModsCompile.ps1' -or $path -eq '.github/workflows/build-windows.yml') {
+                  $compileAll = $true
+                  $runLogonUiTests = $true
+                } elseif ($path -like 'legacy/WindhawkMods/*.cpp') {
+                  $modFiles.Add($path)
+                  if ($path -eq 'legacy/WindhawkMods/local@logonui-tweaks.wh.cpp') {
+                    $runLogonUiTests = $true
+                  }
+                } elseif ($path -like 'legacy/WindhawkMods/LogonUITweaksResources/*') {
+                  $runLogonUiTests = $true
+                }
+              }
+            }
+          }
+
+          $shouldRun = $compileAll -or ($modFiles.Count -gt 0) -or $runLogonUiTests
+          "should_run=$($shouldRun.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "compile_all=$($compileAll.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "run_logonui_tests=$($runLogonUiTests.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "mod_files=$($modFiles -join ';')" >> $env:GITHUB_OUTPUT
+
+      - name: Cache Windhawk portable compiler
+        if: steps.changes.outputs.should_run == 'true' && (steps.changes.outputs.compile_all == 'true' || steps.changes.outputs.mod_files != '')
+        id: wh-cache
+        uses: actions/cache@v4.2.3
+        with:
+          path: ${{ runner.temp }}\windhawk-portable
+          key: windhawk-portable-${{ env.WINDHAWK_VERSION }}-x64
+
+      - name: Install Windhawk portable toolchain
+        if: steps.changes.outputs.should_run == 'true' && (steps.changes.outputs.compile_all == 'true' || steps.changes.outputs.mod_files != '') && steps.wh-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $url = "https://github.com/ramensoftware/windhawk/releases/download/$($env:WINDHAWK_VERSION)/windhawk_setup.exe"
+          $installer = Join-Path $env:RUNNER_TEMP 'windhawk_setup.exe'
+          $dest = Join-Path $env:RUNNER_TEMP 'windhawk-portable'
+          Write-Host "Downloading $url..."
+          Invoke-WebRequest -Uri $url -OutFile $installer
+          $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:WINDHAWK_SHA256) {
+            throw "Windhawk installer SHA-256 mismatch: expected $($env:WINDHAWK_SHA256), got $hash"
+          }
+          New-Item -ItemType Directory -Path $dest -Force | Out-Null
+          $proc = Start-Process -FilePath $installer -ArgumentList "/S /PORTABLE /D=$dest" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) {
+            throw "Windhawk portable install failed with exit code $($proc.ExitCode)"
+          }
+          Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
+
+      - name: Compile Windhawk mods
+        if: steps.changes.outputs.should_run == 'true' && (steps.changes.outputs.compile_all == 'true' || steps.changes.outputs.mod_files != '')
+        shell: pwsh
+        env:
+          COMPILE_ALL: ${{ steps.changes.outputs.compile_all }}
+          MOD_FILES: ${{ steps.changes.outputs.mod_files }}
+        run: |
+          $whDir = Join-Path $env:RUNNER_TEMP 'windhawk-portable'
+          if ($env:COMPILE_ALL -eq 'true') {
+            & tools\TestWindhawkModsCompile.ps1 -WindhawkDir $whDir
+          } else {
+            $paths = @($env:MOD_FILES -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            & tools\TestWindhawkModsCompile.ps1 -WindhawkDir $whDir -ModPaths $paths
+          }
+
+      - name: Run LogonUI Tweaks host tests
+        if: steps.changes.outputs.run_logonui_tests == 'true'
+        shell: pwsh
+        run: legacy\WindhawkMods\LogonUITweaksResources\TestLogonUiTweaks.ps1
+
   detect-projects:
     name: Detect changed projects
     runs-on: windows-2022
