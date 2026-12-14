@@ -622,6 +622,16 @@ void run() {
     check(!ShouldZeroCornerRadius(96.0, 96.0, 96.0, 96.0), "preserve circular 96");
     check(!ShouldZeroCornerRadius(20.0, 20.0, 20.0, 20.0), "preserve circular 20");
     check(!ShouldZeroCornerRadius(-1.0, 4.0, 4.0, 4.0), "reject negative radius");
+    check(ShouldZeroCornerRadiusForOptions(96.0, 96.0, 96.0, 96.0, true, true),
+          "zero circular avatar when squareAvatar + sharpCorners");
+    check(ShouldZeroCornerRadiusForOptions(96.0, 96.0, 96.0, 96.0, false, true),
+          "zero circular avatar when squareAvatar only");
+    check(!ShouldZeroCornerRadiusForOptions(4.0, 4.0, 4.0, 4.0, false, true),
+          "preserve Fluent 4 when squareAvatar only");
+    check(ShouldSquareAvatarEllipse(192.0, 192.0), "square 192x192 avatar ellipse");
+    check(ShouldSquareAvatarEllipse(40.0, 40.0), "square 40x40 user list ellipse");
+    check(!ShouldSquareAvatarEllipse(8.0, 8.0), "skip tiny spinner dot ellipse");
+    check(!ShouldSquareAvatarEllipse(40.0, 80.0), "skip non-square ellipse");
 
     {
         KeepOnLoadingConfig none{};
@@ -1293,6 +1303,21 @@ void run() {
           "null style defaults to windows");
     check(ParseStyleMode(L"windows10_1511") == StyleMode::kWindows10_1511,
           "windows10_1511 style");
+    check(ParseStyleMode(L"windows8") == StyleMode::kWindows8,
+          "windows8 style");
+    check(ParseStyleMode(L"windows81") == StyleMode::kWindows81,
+          "windows81 style");
+    check(IsWindows8Style(StyleMode::kWindows8) &&
+              IsWindows8Style(StyleMode::kWindows81) &&
+              !IsWindows8Style(StyleMode::kWindows10_1511) &&
+              !IsWindows8Style(StyleMode::kWindows),
+          "IsWindows8Style");
+    check(ShouldPreloadSignInControls(StyleMode::kWindows8) &&
+              ShouldPreloadSignInControls(StyleMode::kWindows81),
+          "Windows 8 / 8.1 preload sign-in controls");
+    check(ClassicCurtainDimOpacity(StyleMode::kWindows8) == 0.0 &&
+              ClassicCurtainDimOpacity(StyleMode::kWindows81) > 0.0,
+          "Windows 8 vs 8.1 curtain dim opacity");
     check(ParseSignInBgMode(nullptr) == SignInBgMode::kAccent,
           "null signInBackground defaults to accent");
     check(ParseSignInBgMode(L"image") == SignInBgMode::kImage,

@@ -281,16 +281,19 @@ powercfg /setactive SCHEME_CURRENT
       Lockscreen hotkey. When enabled, it overrides Windows' DelayLock interval
       for natural display-off timeouts, Screen Off, and lid close too.
   - secureDesktopFallback: fallback
-    $name: Use LogonUI secure desktop for Soft Lockscreen (Windows 10/11)
+    $name: Use LogonUI secure desktop for Lock Screen (Windows 10/11)
     $description: >-
       On Windows 10/11, Soft Lockscreen normally launches LockApp.exe and
       escalates to a real lock if explorer.exe is not running or LockApp is
-      removed. Fallback automatically switches to Windows' built-in
-      LogonUI secure-desktop DelayLock (no password) when LockApp/explorer
-      is unavailable; Always forces Windows 8-style LogonUI soft lock.
+      removed. Fallback switches to LogonUI's built-in secure-desktop
+      DelayLock (no password) when LockApp/explorer is unavailable or when
+      LogonUI Tweaks has LogonUI's own lock screen enabled; Always forces
+      Windows 8-style LogonUI soft lock; Always (soft + real locks) also
+      routes Win+L / hard locks straight to LogonUI's secure desktop.
     $options:
-    - fallback: Automatic fallback when LockApp/explorer is unavailable
-    - always: Always use LogonUI's own lock screen (Windows 8 style)
+    - fallback: Automatic fallback (LockApp/explorer missing or LogonUI lock screen enabled)
+    - always: Always use LogonUI's own lock screen for Soft Lockscreen (Windows 8 style)
+    - alwaysAllLocks: Always use LogonUI's own lock screen for soft and real locks
     - off: Stock Windows behavior (LockApp only)
   $name: Soft Lockscreen Options
 - enableLogging: false
@@ -471,7 +474,36 @@ static_assert(offsetof(UmpoPolicyAlpcMessage, data) == 0x28 + 0x44,
 static_assert(sizeof(UmpoPolicyAlpcMessage) == 0x28 + 0x4E,
               "UmpoPolicyAlpcMessage total size must be 0x76");
 
+// Exact x64 Windows 8.0/8.1 UMPO_MSG policy payload passed to exported
+// UmpoAlpcSendPowerMessage(const void* payload, ULONG payloadSize), verified
+// from Windows 8.0 umpo.dll (0x180004660, 0x180004e73..0x180004fbc).
+// UmpoAlpcSendPowerMessage wraps this payload in a 0x28-byte PORT_MESSAGE
+// (DataLength = 0x3E, TotalLength = 0x66) and sends it over UMPO's ALPC port.
+#pragma pack(push, 1)
+struct UmpoWin8PolicyPayload {
+    ULONG msgType;        // +0x00: 4 (UMPO_MSG_POLICY_CHANGE)
+    ULONG pad1;           // +0x04: 0
+    ULONG version;        // +0x08: 1
+    GUID settingGuid;     // +0x0C: setting GUID
+    ULONG acDc;           // +0x1C: 0 = AC, 1 = DC
+    ULONG dataSize;       // +0x20: 4
+    ULONG data;           // +0x24: DWORD value
+    BYTE trailingPad[22]; // +0x28..0x3D (total payload = 0x3E)
+};
+#pragma pack(pop)
+
+static_assert(offsetof(UmpoWin8PolicyPayload, settingGuid) == 0x0C,
+              "UmpoWin8PolicyPayload settingGuid offset must be +0x0C");
+static_assert(offsetof(UmpoWin8PolicyPayload, acDc) == 0x1C,
+              "UmpoWin8PolicyPayload acDc offset must be +0x1C");
+static_assert(offsetof(UmpoWin8PolicyPayload, data) == 0x24,
+              "UmpoWin8PolicyPayload data offset must be +0x24");
+static_assert(sizeof(UmpoWin8PolicyPayload) == 0x3E,
+              "UmpoWin8PolicyPayload total size must be 0x3E");
+
 using UmpoAlpcSendPortMessage_t = LONG(NTAPI*)(void* portMessage);
+using UmpoAlpcSendPowerMessage_t = LONG(NTAPI*)(const void* payload,
+                                                ULONG payloadSize);
 using NtPowerInformation_t = LONG(NTAPI*)(ULONG informationLevel,
                                           PVOID inputBuffer,
                                           ULONG inputBufferLength,
@@ -491,7 +523,8 @@ using GetLockScreenDesktop_t = DWORD(WINAPI*)(void* sessionThis,
 enum class SoftLockSecureDesktopMode : uint32_t {
     Fallback = 0,
     Always = 1,
-    Off = 2,
+    AlwaysAllLocks = 2,
+    Off = 3,
 };
 
 // ---------------------------------------------------------------------------
@@ -517,6 +550,7 @@ HANDLE g_workerThread = nullptr;
 
 // svchost (umpo.dll) state
 UmpoAlpcSendPortMessage_t g_pUmpoAlpcSendPortMessage = nullptr;
+UmpoAlpcSendPowerMessage_t g_pUmpoAlpcSendPowerMessage = nullptr;
 
 // winlogon native targets
 WlStateMachineSetSignal_t g_pWlStateMachineSetSignal = nullptr;
@@ -654,6 +688,8 @@ void LoadCommonSettings() {
     if (PCWSTR modeStr = Wh_GetStringSetting(L"softLock.secureDesktopFallback")) {
         if (_wcsicmp(modeStr, L"always") == 0) {
             secureMode = SoftLockSecureDesktopMode::Always;
+        } else if (_wcsicmp(modeStr, L"alwaysAllLocks") == 0) {
+            secureMode = SoftLockSecureDesktopMode::AlwaysAllLocks;
         } else if (_wcsicmp(modeStr, L"off") == 0) {
             secureMode = SoftLockSecureDesktopMode::Off;
         }
@@ -1068,28 +1104,58 @@ bool ResolveUmpoAlpcSendPortMessageFallbackPdb(HMODULE umpoModule,
     return found;
 }
 
+bool IsWindows8FamilyOs() {
+    using RtlGetVersion_t = LONG(NTAPI*)(OSVERSIONINFOW*);
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    if (!ntdll) {
+        return false;
+    }
+    auto pRtlGetVersion = reinterpret_cast<RtlGetVersion_t>(
+        GetProcAddress(ntdll, "RtlGetVersion"));
+    if (!pRtlGetVersion) {
+        return false;
+    }
+    OSVERSIONINFOW vi{};
+    vi.dwOSVersionInfoSize = sizeof(vi);
+    if (pRtlGetVersion(&vi) != 0) {
+        return false;
+    }
+    return vi.dwMajorVersion == 6 &&
+           (vi.dwMinorVersion == 2 || vi.dwMinorVersion == 3);
+}
+
 LONG SendKernelPolicyDword(const GUID& subgroupGuid,
                            const GUID& settingGuid,
                            const wchar_t* label,
                            DWORD acValue,
                            DWORD dcValue) {
-    if (!g_pUmpoAlpcSendPortMessage) {
+    if (!g_pUmpoAlpcSendPortMessage && !g_pUmpoAlpcSendPowerMessage) {
         return static_cast<LONG>(0xC0000001L);
     }
 
     auto sendOne = [&](ULONG acDc, DWORD val) -> LONG {
-        UmpoPolicyAlpcMessage msg{};
-        msg.dataLength = 0x4E;
-        msg.totalLength = 0x76;
-        msg.msgType = 4;  // UMPO_MSG_POLICY_CHANGE -> PopSetNewPolicyValue
-        msg.version = 1;
-        msg.powerModeGuid = kGuidPowerModeNone;
-        msg.settingGuid = settingGuid;
-        msg.subgroupGuid = subgroupGuid;
-        msg.acDc = acDc;
-        msg.dataSize = sizeof(ULONG);
-        msg.data = val;
-        return g_pUmpoAlpcSendPortMessage(&msg);
+        if (g_pUmpoAlpcSendPortMessage) {
+            UmpoPolicyAlpcMessage msg{};
+            msg.dataLength = 0x4E;
+            msg.totalLength = 0x76;
+            msg.msgType = 4;  // UMPO_MSG_POLICY_CHANGE -> PopSetNewPolicyValue
+            msg.version = 1;
+            msg.powerModeGuid = kGuidPowerModeNone;
+            msg.settingGuid = settingGuid;
+            msg.subgroupGuid = subgroupGuid;
+            msg.acDc = acDc;
+            msg.dataSize = sizeof(ULONG);
+            msg.data = val;
+            return g_pUmpoAlpcSendPortMessage(&msg);
+        }
+        UmpoWin8PolicyPayload payload{};
+        payload.msgType = 4;  // UMPO_MSG_POLICY_CHANGE -> PopSetNewPolicyValue
+        payload.version = 1;
+        payload.settingGuid = settingGuid;
+        payload.acDc = acDc;
+        payload.dataSize = sizeof(ULONG);
+        payload.data = val;
+        return g_pUmpoAlpcSendPowerMessage(&payload, sizeof(payload));
     };
 
     const LONG stAc = sendOne(0, acValue);
@@ -1850,21 +1916,85 @@ struct ScopedThreadDepth {
     ~ScopedThreadDepth() { --depth; }
 };
 
+bool IsLogonUiTweaksUsingLogonUiLockScreen() {
+    static constexpr const wchar_t* kModIds[] = {
+        L"local@logonui-tweaks",
+        L"logonui-tweaks",
+    };
+    for (const wchar_t* modId : kModIds) {
+        std::wstring modKeyPath =
+            L"SOFTWARE\Windhawk\Engine\Mods\";
+        modKeyPath += modId;
+
+        HKEY hModKey = nullptr;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, modKeyPath.c_str(), 0,
+                          KEY_READ | KEY_WOW64_64KEY, &hModKey) !=
+            ERROR_SUCCESS) {
+            continue;
+        }
+        DWORD disabled = 0;
+        DWORD disabledSize = sizeof(disabled);
+        DWORD disabledType = 0;
+        const bool isDisabled =
+            RegQueryValueExW(hModKey, L"Disabled", nullptr, &disabledType,
+                             reinterpret_cast<BYTE*>(&disabled),
+                             &disabledSize) == ERROR_SUCCESS &&
+            disabledType == REG_DWORD && disabled != 0;
+        if (isDisabled) {
+            RegCloseKey(hModKey);
+            continue;
+        }
+
+        HKEY hSettingsKey = nullptr;
+        bool useLogonUi = false;
+        if (RegOpenKeyExW(hModKey, L"Settings", 0, KEY_READ | KEY_WOW64_64KEY,
+                          &hSettingsKey) == ERROR_SUCCESS) {
+            DWORD val = 0;
+            DWORD valSize = sizeof(val);
+            DWORD valType = 0;
+            if (RegQueryValueExW(hSettingsKey, L"lockScreen.useLogonUi",
+                                 nullptr, &valType,
+                                 reinterpret_cast<BYTE*>(&val),
+                                 &valSize) == ERROR_SUCCESS &&
+                valType == REG_DWORD && val != 0) {
+                useLogonUi = true;
+            }
+            RegCloseKey(hSettingsKey);
+        }
+        RegCloseKey(hModKey);
+        if (useLogonUi) {
+            return true;
+        }
+    }
+    return false;
+}
+
 DWORD WINAPI GetLockScreenDesktop_Hook(void* sessionThis, void* globalContext) {
     ScopedInFlightGuard inFlight(g_winlogonHooksInFlight);
+    const auto mode = static_cast<SoftLockSecureDesktopMode>(
+        g_softLockSecureDesktopMode.load(std::memory_order_relaxed));
+    if (mode == SoftLockSecureDesktopMode::AlwaysAllLocks) {
+        LogInfo(
+            L"[winlogon] Lock screen using secure desktop LogonUI (alwaysAllLocks)");
+        return 0;
+    }
     if (g_delayLockExecuteDepth > 0) {
-        const auto mode = static_cast<SoftLockSecureDesktopMode>(
-            g_softLockSecureDesktopMode.load(std::memory_order_relaxed));
         if (mode == SoftLockSecureDesktopMode::Always) {
             LogInfo(
                 L"[winlogon] DelayLock using secure desktop LogonUI (always)");
             return 0;
         }
-        if (mode == SoftLockSecureDesktopMode::Fallback &&
-            !IsLockAppLikelyAvailable()) {
-            LogInfo(
-                L"[winlogon] LockApp/explorer unavailable; falling back to secure desktop LogonUI for DelayLock");
-            return 0;
+        if (mode == SoftLockSecureDesktopMode::Fallback) {
+            if (!IsLockAppLikelyAvailable()) {
+                LogInfo(
+                    L"[winlogon] LockApp/explorer unavailable; falling back to secure desktop LogonUI for DelayLock");
+                return 0;
+            }
+            if (IsLogonUiTweaksUsingLogonUiLockScreen()) {
+                LogInfo(
+                    L"[winlogon] LogonUI Tweaks lockScreen.useLogonUi enabled; using secure desktop LogonUI for DelayLock");
+                return 0;
+            }
         }
     }
     return g_pGetLockScreenDesktopOriginal(sessionThis, globalContext);
@@ -3542,17 +3672,32 @@ BOOL Wh_ModInit() {
         LoadCommonSettings();
 
         void* sendPortAddr = nullptr;
-        if (!ResolveUmpoAlpcSendPortMessageStructural(umpoModule,
-                                                      sendPortAddr) &&
-            !ResolveUmpoAlpcSendPortMessageFallbackPdb(umpoModule,
-                                                       sendPortAddr)) {
-            LogAlways(
-                L"[umpo] Failed to resolve UmpoAlpcSendPortMessage (offline + PDB)");
-            return FALSE;
+        if (ResolveUmpoAlpcSendPortMessageStructural(umpoModule,
+                                                     sendPortAddr)) {
+            g_pUmpoAlpcSendPortMessage =
+                reinterpret_cast<UmpoAlpcSendPortMessage_t>(sendPortAddr);
+        } else if (IsWindows8FamilyOs()) {
+            FARPROC win8Send =
+                GetProcAddress(umpoModule, "UmpoAlpcSendPowerMessage");
+            if (win8Send) {
+                g_pUmpoAlpcSendPowerMessage =
+                    reinterpret_cast<UmpoAlpcSendPowerMessage_t>(win8Send);
+                LogInfo(
+                    L"[umpo] Resolved exported UmpoAlpcSendPowerMessage (Windows 8/8.1)");
+            }
         }
 
-        g_pUmpoAlpcSendPortMessage =
-            reinterpret_cast<UmpoAlpcSendPortMessage_t>(sendPortAddr);
+        if (!g_pUmpoAlpcSendPortMessage && !g_pUmpoAlpcSendPowerMessage) {
+            if (ResolveUmpoAlpcSendPortMessageFallbackPdb(umpoModule,
+                                                          sendPortAddr)) {
+                g_pUmpoAlpcSendPortMessage =
+                    reinterpret_cast<UmpoAlpcSendPortMessage_t>(sendPortAddr);
+            } else {
+                LogAlways(
+                    L"[umpo] Failed to resolve UmpoAlpcSendPortMessage / UmpoAlpcSendPowerMessage");
+                return FALSE;
+            }
+        }
 
         g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (!g_stopEvent) {
