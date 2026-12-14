@@ -157,8 +157,6 @@ static int RunRenderOnlyCommand()
         return 0;
     }
     LoadUiStrings();
-    ValidateFormatStrings();
-    NormalizeSeparatorStrings();
     LoadRuntimeSettingsFromIni(false, false);
     g_tray = false;
     g_logging = false; // A profile-selected log may point outside the output tree.

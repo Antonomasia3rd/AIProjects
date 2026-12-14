@@ -14,7 +14,6 @@ const respawnActionCompat = resolveRespawnActionCompat(config.server?.version ||
 // Bedrock movement packets use the player's eye/movement position, not feet position.
 // Vanilla standing eye height for the current Bedrock line (1.26.x).
 const EYE_HEIGHT = 1.6200100183486938
-const GROUND_SLIPPERINESS = 0.60000002
 const AIR_FRICTION_XZ = 0.91000003
 const GROUND_FRICTION_XZ = 0.54600006
 const PLAYER_HALF_WIDTH = 0.30
@@ -761,18 +760,6 @@ function probeAtRelative (distance, yOffset, angle = yaw, lateralOffset = 0, for
   return { ...probeWorldAt(x, y, z), x, y, z }
 }
 
-function blockAtRelative (distance, yOffset, angle = yaw) {
-  return probeAtRelative(distance, yOffset, angle).name
-}
-
-function isSolidName (name) {
-  // Hanya fallback untuk tempat yang benar-benar cuma punya nama block.
-  // Obstacle/path planner harus memakai world.isSolid(x,y,z) agar tanaman,
-  // kelp, seagrass, dan non-full collision blocks tidak dianggap tembok.
-  if (name === null || name === undefined) return null
-  return !world.isAirName(name) && !world.isLiquidName(name)
-}
-
 function scanObstacle (force = false) {
   const origin = perceptionOrigin(force)
   if (!origin || !world) return null
@@ -1358,7 +1345,6 @@ function canOccupy (p) {
 }
 
 function calculatePredictedPosition (moveX, moveZ, env) {
-  const oldPos = { ...pos }
   const next = { ...pos }
   const yawRad = yaw * Math.PI / 180
   const forwardX = -Math.sin(yawRad)
@@ -2804,6 +2790,9 @@ async function connectBot () {
   // discovery RakNet + NetherNet dan memilih yang berhasil.
   if (server.transport === 'raknet' || server.transport === 'nethernet') {
     options.transport = server.transport
+  }
+  if (server.version) {
+    options.version = server.version
   }
 
   client = bedrock.createClient(options)

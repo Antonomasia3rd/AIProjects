@@ -88,6 +88,7 @@ No osk.exe token source is used.
 #include <sddl.h>
 #include <tlhelp32.h>
 #include <atomic>
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <vector>
@@ -1396,6 +1397,202 @@ static bool VerifyTrustedHookHostClient(DWORD clientPid,
     return true;
 }
 
+static bool IsTokenElevated(HANDLE token) {
+    TOKEN_ELEVATION elevation{};
+    DWORD returned = 0;
+    return GetTokenInformation(token, TokenElevation, &elevation,
+                               sizeof(elevation), &returned) &&
+           elevation.TokenIsElevated != 0;
+}
+
+static bool IsProcessFullySuspended(DWORD targetPid) {
+    struct LocalUnicodeString {
+        USHORT Length;
+        USHORT MaximumLength;
+        PWSTR Buffer;
+    };
+    struct LocalClientId {
+        HANDLE UniqueProcess;
+        HANDLE UniqueThread;
+    };
+    struct LocalSystemThreadInformation {
+        LARGE_INTEGER KernelTime;
+        LARGE_INTEGER UserTime;
+        LARGE_INTEGER CreateTime;
+        ULONG WaitTime;
+        PVOID StartAddress;
+        LocalClientId ClientId;
+        LONG Priority;
+        LONG BasePriority;
+        ULONG ContextSwitches;
+        ULONG ThreadState;
+        ULONG WaitReason;
+    };
+    struct LocalSystemProcessInformation {
+        ULONG NextEntryOffset;
+        ULONG NumberOfThreads;
+        LARGE_INTEGER WorkingSetPrivateSize;
+        ULONG HardFaultCount;
+        ULONG NumberOfThreadsHighWatermark;
+        ULONGLONG CycleTime;
+        LARGE_INTEGER CreateTime;
+        LARGE_INTEGER UserTime;
+        LARGE_INTEGER KernelTime;
+        LocalUnicodeString ImageName;
+        LONG BasePriority;
+        HANDLE UniqueProcessId;
+        HANDLE InheritedFromUniqueProcessId;
+        ULONG HandleCount;
+        ULONG SessionId;
+        ULONG_PTR UniqueProcessKey;
+        SIZE_T PeakVirtualSize;
+        SIZE_T VirtualSize;
+        ULONG PageFaultCount;
+        SIZE_T PeakWorkingSetSize;
+        SIZE_T WorkingSetSize;
+        SIZE_T QuotaPeakPagedPoolUsage;
+        SIZE_T QuotaPagedPoolUsage;
+        SIZE_T QuotaPeakNonPagedPoolUsage;
+        SIZE_T QuotaNonPagedPoolUsage;
+        SIZE_T PagefileUsage;
+        SIZE_T PeakPagefileUsage;
+        SIZE_T PrivatePageCount;
+        LARGE_INTEGER ReadOperationCount;
+        LARGE_INTEGER WriteOperationCount;
+        LARGE_INTEGER OtherOperationCount;
+        LARGE_INTEGER ReadTransferCount;
+        LARGE_INTEGER WriteTransferCount;
+        LARGE_INTEGER OtherTransferCount;
+        LocalSystemThreadInformation Threads[1];
+    };
+    using NtQuerySystemInformation_t = NTSTATUS(NTAPI*)(
+        ULONG SystemInformationClass,
+        PVOID SystemInformation,
+        ULONG SystemInformationLength,
+        PULONG ReturnLength);
+
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    if (!ntdll) {
+        return false;
+    }
+    auto pNtQuerySystemInformation = reinterpret_cast<NtQuerySystemInformation_t>(
+        reinterpret_cast<void*>(GetProcAddress(ntdll, "NtQuerySystemInformation")));
+    if (!pNtQuerySystemInformation) {
+        return false;
+    }
+
+    constexpr ULONG kSystemProcessInformation = 5;
+    constexpr NTSTATUS kStatusInfoLengthMismatch = static_cast<NTSTATUS>(0xC0000004L);
+    constexpr ULONG kThreadStateWait = 5;
+    constexpr ULONG kWaitReasonSuspended = 5;
+
+    std::vector<BYTE> buffer(256 * 1024);
+    ULONG returnedLength = 0;
+    NTSTATUS status = kStatusInfoLengthMismatch;
+    for (int attempt = 0; attempt < 6; ++attempt) {
+        status = pNtQuerySystemInformation(
+            kSystemProcessInformation,
+            buffer.data(),
+            static_cast<ULONG>(buffer.size()),
+            &returnedLength);
+        if (status != kStatusInfoLengthMismatch) {
+            break;
+        }
+        size_t nextSize = returnedLength > buffer.size()
+            ? static_cast<size_t>(returnedLength) + 65536
+            : buffer.size() * 2;
+        if (nextSize > 64 * 1024 * 1024) {
+            return false;
+        }
+        buffer.resize(nextSize);
+    }
+    if (status < 0) {
+        return false;
+    }
+
+    size_t offset = 0;
+    while (offset + sizeof(LocalSystemProcessInformation) <= buffer.size()) {
+        const auto* info = reinterpret_cast<const LocalSystemProcessInformation*>(
+            buffer.data() + offset);
+        if (reinterpret_cast<ULONG_PTR>(info->UniqueProcessId) ==
+            static_cast<ULONG_PTR>(targetPid)) {
+            if (info->NumberOfThreads == 0) {
+                return false;
+            }
+            const size_t threadsOffset =
+                offsetof(LocalSystemProcessInformation, Threads);
+            const size_t neededBytes =
+                threadsOffset +
+                static_cast<size_t>(info->NumberOfThreads) *
+                    sizeof(LocalSystemThreadInformation);
+            if (offset + neededBytes > buffer.size()) {
+                return false;
+            }
+            for (ULONG i = 0; i < info->NumberOfThreads; ++i) {
+                if (info->Threads[i].ThreadState != kThreadStateWait ||
+                    info->Threads[i].WaitReason != kWaitReasonSuspended) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (info->NextEntryOffset == 0 ||
+            info->NextEntryOffset > buffer.size() - offset) {
+            break;
+        }
+        offset += info->NextEntryOffset;
+    }
+    return false;
+}
+
+static bool HasDisallowedNonElevatedCommandLineFlags(const std::wstring& commandLine) {
+    static constexpr const wchar_t* kDisallowedFlags[] = {
+        L"--inspect",
+        L"--inspect-brk",
+        L"--gpu-launcher",
+        L"--renderer-cmd-prefix",
+        L"--utility-cmd-prefix",
+        L"--no-sandbox",
+        L"--load-extension",
+        L"--disable-web-security",
+    };
+
+    size_t i = 0;
+    const size_t n = commandLine.size();
+    while (i < n) {
+        while (i < n && std::iswspace(commandLine[i])) {
+            ++i;
+        }
+        if (i >= n) {
+            break;
+        }
+        std::wstring token;
+        bool inQuotes = false;
+        while (i < n) {
+            const wchar_t ch = commandLine[i];
+            if (ch == L'"') {
+                inQuotes = !inQuotes;
+                ++i;
+                continue;
+            }
+            if (!inQuotes && std::iswspace(ch)) {
+                break;
+            }
+            token.push_back(static_cast<wchar_t>(std::towlower(ch)));
+            ++i;
+        }
+        for (const wchar_t* flag : kDisallowedFlags) {
+            const size_t flagLen = wcslen(flag);
+            if (token.size() >= flagLen &&
+                token.compare(0, flagLen, flag) == 0 &&
+                (token.size() == flagLen || token[flagLen] == L'=')) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 static bool PatchClientProcessTokenUIAccess(DWORD clientPid,
                                             PCWSTR clientPathForPolicy,
                                             const Settings& settings,
@@ -1448,14 +1645,6 @@ static bool PatchClientProcessTokenUIAccess(DWORD clientPid,
         return false;
     }
 
-    if (!IsPathInTargetAllowlist(normalizedActual.c_str(), settings)) {
-        CloseHandle(process);
-        SetResponseError(response,
-                         L"Target process image is not in the UIAccess allowlist.",
-                         ERROR_ACCESS_DENIED);
-        return false;
-    }
-
     if (expectedParentPid) {
         DWORD actualParentPid = 0;
         if (!QueryProcessParentId(clientPid, &actualParentPid) ||
@@ -1482,6 +1671,7 @@ static bool PatchClientProcessTokenUIAccess(DWORD clientPid,
 
     CloseHandle(process);
 
+    bool callerElevated = false;
     if (expectedParentPid) {
         HANDLE parentProcess = OpenProcess(
             PROCESS_QUERY_LIMITED_INFORMATION, FALSE, expectedParentPid);
@@ -1490,6 +1680,7 @@ static bool PatchClientProcessTokenUIAccess(DWORD clientPid,
         if (parentProcess) {
             if (OpenProcessToken(parentProcess, TOKEN_QUERY, &parentToken)) {
                 matched = TokensMatchUserAndSession(parentToken, token);
+                callerElevated = IsTokenElevated(parentToken);
                 CloseHandle(parentToken);
             }
             CloseHandle(parentProcess);
@@ -1502,6 +1693,35 @@ static bool PatchClientProcessTokenUIAccess(DWORD clientPid,
                 ERROR_ACCESS_DENIED);
             return false;
         }
+    } else {
+        callerElevated = IsTokenElevated(token);
+    }
+
+    if (!callerElevated && !IsLocalDrivePath(normalizedActual.c_str())) {
+        CloseHandle(token);
+        SetResponseError(response,
+                         L"Non-elevated callers require a canonical local target executable path.",
+                         ERROR_ACCESS_DENIED);
+        return false;
+    }
+
+    if (!IsPathInTargetAllowlist(normalizedActual.c_str(), settings, callerElevated)) {
+        CloseHandle(token);
+        SetResponseError(response,
+                         callerElevated
+                             ? L"Target process image is not in the UIAccess allowlist."
+                             : L"Non-elevated callers require an explicit full-path UIAccess allowlist match.",
+                         ERROR_ACCESS_DENIED);
+        return false;
+    }
+
+    if (expectedParentPid && !callerElevated && !IsProcessFullySuspended(clientPid)) {
+        CloseHandle(token);
+        SetResponseError(
+            response,
+            L"Non-elevated child token patching requires the target process to be suspended.",
+            ERROR_ACCESS_DENIED);
+        return false;
     }
 
     if (!SetTokenUIAccess(token, response)) {
@@ -1874,6 +2094,15 @@ static bool CreateUIAccessTargetProcessForClient(DWORD clientPid,
         ? request->commandLine
         : std::wstring(L"\"") + effectiveExePath + L"\"";
 
+    if (!callerElevated && HasDisallowedNonElevatedCommandLineFlags(commandLine)) {
+        CloseHandle(token);
+        SetResponseError(
+            response,
+            L"Command line contains a flag disallowed for non-elevated UIAccess requests.",
+            ERROR_ACCESS_DENIED);
+        return false;
+    }
+
     DWORD previousErrorMode = 0;
     bool changedErrorMode =
         (request->creationFlags & CREATE_DEFAULT_ERROR_MODE) == 0;
@@ -2064,6 +2293,15 @@ static bool CreateUIAccessProcessForClient(DWORD clientPid,
     std::wstring commandLine = request->commandLine[0]
         ? request->commandLine
         : std::wstring(L"\"") + effectiveExePath + L"\"";
+
+    if (!callerElevated && HasDisallowedNonElevatedCommandLineFlags(commandLine)) {
+        CloseHandle(token);
+        SetResponseError(
+            response,
+            L"Command line contains a flag disallowed for non-elevated UIAccess requests.",
+            ERROR_ACCESS_DENIED);
+        return false;
+    }
 
     DWORD previousErrorMode = 0;
     bool changedErrorMode =
@@ -2993,10 +3231,19 @@ static BOOL WINAPI CreateProcessW_Hook(
 
     if (canUseBrokerCreation) {
         DWORD brokerCreationFlags = dwCreationFlags;
+        if ((brokerCreationFlags & REALTIME_PRIORITY_CLASS) != 0) {
+            brokerCreationFlags =
+                (brokerCreationFlags & ~REALTIME_PRIORITY_CLASS) |
+                HIGH_PRIORITY_CLASS;
+        }
         if ((brokerCreationFlags & kPriorityClassFlags) == 0) {
             DWORD priorityClass = GetPriorityClass(GetCurrentProcess());
+            if (priorityClass == REALTIME_PRIORITY_CLASS) {
+                priorityClass = HIGH_PRIORITY_CLASS;
+            }
             if (priorityClass) {
-                brokerCreationFlags |= priorityClass;
+                brokerCreationFlags |=
+                    (priorityClass & kAllowedProxiedCreationFlags);
             }
         }
 
@@ -3267,17 +3514,7 @@ void Wh_ModSettingsChanged() {
     }
 }
 
-void Wh_ModBeforeUninit() {
-    g_unloading.store(true, std::memory_order_release);
-
-    if (g_stopEvent) {
-        SetEvent(g_stopEvent);
-    }
-
-    if (g_autoTopmostStopEvent) {
-        SetEvent(g_autoTopmostStopEvent);
-    }
-
+static void DrainActiveCreateProcessCalls(const wchar_t* phase) {
     const ULONGLONG drainDeadline = GetTickCount64() + 2000;
     while (g_activeCreateProcessCalls.load(std::memory_order_acquire) > 0 &&
            GetTickCount64() < drainDeadline) {
@@ -3289,14 +3526,32 @@ void Wh_ModBeforeUninit() {
         HMODULE pinned = nullptr;
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-            reinterpret_cast<LPCWSTR>(&Wh_ModBeforeUninit),
+            reinterpret_cast<LPCWSTR>(&DrainActiveCreateProcessCalls),
             &pinned);
-        Wh_Log(L"[Always UIAccess] Timed out waiting for %ld CreateProcessW hook call(s); pinning module",
-               remaining);
+        Wh_Log(L"[Always UIAccess] %ls: timed out waiting for %ld CreateProcessW hook call(s); pinning module",
+               phase, remaining);
     }
 }
 
+void Wh_ModBeforeUninit() {
+    g_unloading.store(true, std::memory_order_release);
+
+    if (g_stopEvent) {
+        SetEvent(g_stopEvent);
+    }
+
+    if (g_autoTopmostStopEvent) {
+        SetEvent(g_autoTopmostStopEvent);
+    }
+
+    DrainActiveCreateProcessCalls(L"Wh_ModBeforeUninit");
+}
+
 void Wh_ModUninit() {
+    g_unloading.store(true, std::memory_order_release);
+    // Re-drain after Windhawk removes hooks so any call that entered between
+    // Wh_ModBeforeUninit returning and unhooking completing drains safely.
+    DrainActiveCreateProcessCalls(L"Wh_ModUninit");
     StopAutoTopmostThread();
 
     if (g_pipeThread) {

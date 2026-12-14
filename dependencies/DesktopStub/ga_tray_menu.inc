@@ -749,8 +749,6 @@ void Menu(HWND h)
     EnsureIniStringDefaults();
     UpgradeRenamedStringDefaults();
     LoadUiStrings();
-    ValidateFormatStrings();
-    NormalizeSeparatorStrings();
     if (TrayIconPresent())
     {
         DWORD tooltipError = ERROR_SUCCESS;

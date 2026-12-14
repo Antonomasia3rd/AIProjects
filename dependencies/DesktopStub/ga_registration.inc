@@ -16,7 +16,7 @@ static std::wstring ReadPowerShellExe()
     bool usedInvalidOverride = false;
     std::wstring resolved = aip::ResolveConfiguredPowerShellExe(IniReadS(L"Settings", L"PowerShellExe", L""), usedInvalidOverride);
     if (usedInvalidOverride)
-        Log(g_ui.powerShellExeInvalidPath.c_str(), resolved.c_str());
+        Log(GetUiStringsSnapshot()->powerShellExeInvalidPath.c_str(), resolved.c_str());
 
     return resolved;
 }
@@ -138,8 +138,8 @@ void PS_Clear()
 
 bool PS_Run(const std::wstring& cmd)
 {
-    LogText(g_ui.launchingPowerShellRegistration);
-    Log(g_ui.powerShellCommand.c_str(), cmd.c_str());
+    LogText(GetUiStringsSnapshot()->launchingPowerShellRegistration);
+    Log(GetUiStringsSnapshot()->powerShellCommand.c_str(), cmd.c_str());
     PS_Clear();
 
     aip::PowerShellRunOptions options;
@@ -152,10 +152,10 @@ bool PS_Run(const std::wstring& cmd)
     // without limit. Set to 0 to restore the old unbounded behavior.
     options.outputLimitBytes = static_cast<size_t>(IniReadClampedI(L"Settings", L"PowerShellOutputLimitBytes", 4 * 1024 * 1024, 0, 64 * 1024 * 1024));
     options.onUnresolvedAfterTimeout = &MarkRegistrationUnresolved;
-    options.unresolvedReason = g_ui.powerShellTimedOut;
+    options.unresolvedReason = GetUiStringsSnapshot()->powerShellTimedOut;
 
     std::wstring timeoutDisplay = TimeoutDisplayText(static_cast<int>(options.timeoutMs));
-    Log(g_ui.powerShellLaunchDetails.c_str(), options.powerShellExe.c_str(), timeoutDisplay.c_str(), static_cast<int>(options.pollMs), static_cast<int>(options.terminateWaitMs));
+    Log(GetUiStringsSnapshot()->powerShellLaunchDetails.c_str(), options.powerShellExe.c_str(), timeoutDisplay.c_str(), static_cast<int>(options.pollMs), static_cast<int>(options.terminateWaitMs));
 
     aip::PowerShellRunResult psResult = aip::RunPowerShellCaptured(cmd, options);
 
@@ -164,7 +164,7 @@ bool PS_Run(const std::wstring& cmd)
         LogWin32Failure(psResult.failedCall.c_str(), psResult.failedCallError);
         return false;
     }
-    Log(g_ui.powerShellProcessStarted.c_str(), psResult.processId);
+    Log(GetUiStringsSnapshot()->powerShellProcessStarted.c_str(), psResult.processId);
 
     if (psResult.waitFailed)
         LogWin32Failure(L"WaitForSingleObject", psResult.waitError);
@@ -175,11 +175,11 @@ bool PS_Run(const std::wstring& cmd)
     bool timedOut = psResult.timedOut;
     if (timedOut)
     {
-        Log(g_ui.powerShellTerminateRequested.c_str(), psResult.processId);
+        Log(GetUiStringsSnapshot()->powerShellTerminateRequested.c_str(), psResult.processId);
         if (psResult.terminateConfirmed)
-            Log(g_ui.powerShellTerminatedAfterTimeout.c_str(), psResult.processId);
+            Log(GetUiStringsSnapshot()->powerShellTerminatedAfterTimeout.c_str(), psResult.processId);
         else
-            Log(g_ui.powerShellStillRunningAfterTimeout.c_str(), psResult.processId);
+            Log(GetUiStringsSnapshot()->powerShellStillRunningAfterTimeout.c_str(), psResult.processId);
         // aip::RunPowerShellCaptured already invoked MarkRegistrationUnresolved
         // itself (via options.onUnresolvedAfterTimeout) if the process still
         // could not be confirmed terminated after every wait window.
@@ -191,7 +191,7 @@ bool PS_Run(const std::wstring& cmd)
     std::wstring psMsg;
     bool psErr = false;
     if (psResult.ok) {
-        psMsg = g_ui.powerShellCompleted;
+        psMsg = GetUiStringsSnapshot()->powerShellCompleted;
         {
             std::lock_guard<std::mutex> lk(g_psMutex);
             g_psOut = out;
@@ -199,14 +199,14 @@ bool PS_Run(const std::wstring& cmd)
             g_psErr = false;
             g_psMsg = psMsg;
         }
-        LogText(g_ui.powerShellCompleted);
+        LogText(GetUiStringsSnapshot()->powerShellCompleted);
         return true;
     }
 
     psErr = true;
 
     if (timedOut) {
-        psMsg = g_ui.powerShellTimedOut;
+        psMsg = GetUiStringsSnapshot()->powerShellTimedOut;
         {
             std::lock_guard<std::mutex> lk(g_psMutex);
             g_psOut = out;
@@ -214,7 +214,7 @@ bool PS_Run(const std::wstring& cmd)
             g_psErr = psErr;
             g_psMsg = psMsg;
         }
-        LogText(g_ui.powerShellTimedOut);
+        LogText(GetUiStringsSnapshot()->powerShellTimedOut);
     } else if (psResult.outputLimitExceeded) {
         psMsg = L"PowerShell output exceeded the configured limit and the process was terminated.";
         {
@@ -245,7 +245,7 @@ bool PS_Run(const std::wstring& cmd)
         }
         LogText(psMsg);
     } else {
-        psMsg = FormatWide(g_ui.powerShellErrorCode.c_str(), ec);
+        psMsg = FormatWide(GetUiStringsSnapshot()->powerShellErrorCode.c_str(), ec);
         {
             std::lock_guard<std::mutex> lk(g_psMutex);
             g_psOut = out;
@@ -253,10 +253,10 @@ bool PS_Run(const std::wstring& cmd)
             g_psErr = psErr;
             g_psMsg = psMsg;
         }
-        Log(g_ui.powerShellErrorCode.c_str(), ec);
+        Log(GetUiStringsSnapshot()->powerShellErrorCode.c_str(), ec);
     }
 
-    LogText(g_ui.powerShellOutputFollows);
+    LogText(GetUiStringsSnapshot()->powerShellOutputFollows);
     Log(L"%ls", out.c_str());
 
     return false;
@@ -278,22 +278,22 @@ static void LogComRegistrationDeploymentResult(const DeploymentResult& result)
 {
     HRESULT extendedError = result.ExtendedErrorCode().value;
     if (extendedError != S_OK)
-        Log(g_ui.comRegistrationDeploymentError.c_str(), static_cast<unsigned int>(extendedError));
+        Log(GetUiStringsSnapshot()->comRegistrationDeploymentError.c_str(), static_cast<unsigned int>(extendedError));
 
     std::wstring errorText = result.ErrorText().c_str();
     if (!TrimCopy(errorText).empty())
-        Log(g_ui.comRegistrationDeploymentMessage.c_str(), errorText.c_str());
+        Log(GetUiStringsSnapshot()->comRegistrationDeploymentMessage.c_str(), errorText.c_str());
 }
 
 static void LogComRegistrationOperationFailure(
     const DeploymentOperation& op,
     FoundationAsyncStatus status)
 {
-    Log(g_ui.comRegistrationStatusFailed.c_str(), static_cast<int>(status));
+    Log(GetUiStringsSnapshot()->comRegistrationStatusFailed.c_str(), static_cast<int>(status));
 
     HRESULT asyncError = op.ErrorCode().value;
     if (asyncError != S_OK)
-        Log(g_ui.comRegistrationAsyncError.c_str(), static_cast<unsigned int>(asyncError));
+        Log(GetUiStringsSnapshot()->comRegistrationAsyncError.c_str(), static_cast<unsigned int>(asyncError));
 
     try
     {
@@ -303,9 +303,9 @@ static void LogComRegistrationOperationFailure(
     {
         HRESULT getResultsError = e.code().value;
         if (getResultsError != S_OK && getResultsError != asyncError)
-            Log(g_ui.comRegistrationAsyncError.c_str(), static_cast<unsigned int>(getResultsError));
+            Log(GetUiStringsSnapshot()->comRegistrationAsyncError.c_str(), static_cast<unsigned int>(getResultsError));
         if (!std::wstring(e.message().c_str()).empty())
-            Log(g_ui.comExceptionMessage.c_str(), e.message().c_str());
+            Log(GetUiStringsSnapshot()->comExceptionMessage.c_str(), e.message().c_str());
     }
 }
 
@@ -344,7 +344,7 @@ static AppxRegistrationResult Appx_Register_COM_InProcessMta(const std::wstring&
     try
     {
         if (allowWorkerFallback)
-            LogText(g_ui.usingComRegistration);
+            LogText(GetUiStringsSnapshot()->usingComRegistration);
 
         WinrtApartmentGuard apartment(winrt::apartment_type::multi_threaded);
         if (apartment.changedMode)
@@ -378,10 +378,10 @@ static AppxRegistrationResult Appx_Register_COM_InProcessMta(const std::wstring&
         std::wstring uriStr = MakeFileUri(manifestPath);
         if (uriStr.empty())
         {
-            LogText(g_ui.invalidManifestPath);
+            LogText(GetUiStringsSnapshot()->invalidManifestPath);
             return AppxRegistrationResult::Failed;
         }
-        Log(g_ui.comRegistrationUri.c_str(), uriStr.c_str());
+        Log(GetUiStringsSnapshot()->comRegistrationUri.c_str(), uriStr.c_str());
         const auto uriFactory = aip::AcquireUncachedActivationFactory<Uri, IUriRuntimeClassFactory>();
         auto uri = uriFactory.CreateUri(winrt::hstring(uriStr));
 
@@ -396,14 +396,14 @@ static AppxRegistrationResult Appx_Register_COM_InProcessMta(const std::wstring&
         int timeoutMs = IniReadClampedI(L"Settings", L"ComRegistrationTimeoutMs", 120000, 0, 600000);
         int cancelWaitMs = IniReadClampedI(L"Settings", L"ComRegistrationCancelWaitMs", 5000, 0, 60000);
         std::wstring timeoutDisplay = TimeoutDisplayText(timeoutMs);
-        Log(g_ui.comRegistrationTimeoutDetails.c_str(), timeoutDisplay.c_str(), cancelWaitMs);
+        Log(GetUiStringsSnapshot()->comRegistrationTimeoutDetails.c_str(), timeoutDisplay.c_str(), cancelWaitMs);
         if (timeoutMs > 0)
         {
             auto status = op.wait_for(std::chrono::milliseconds(timeoutMs));
             if (status == winrt::Windows::Foundation::AsyncStatus::Started)
             {
                 op.Cancel();
-                LogText(g_ui.comRegistrationTimedOut);
+                LogText(GetUiStringsSnapshot()->comRegistrationTimedOut);
 
                 if (cancelWaitMs <= 0)
                     return AppxRegistrationResult::TimeoutUncertain;
@@ -411,7 +411,7 @@ static AppxRegistrationResult Appx_Register_COM_InProcessMta(const std::wstring&
                 status = op.wait_for(std::chrono::milliseconds(cancelWaitMs));
                 if (status == winrt::Windows::Foundation::AsyncStatus::Started)
                 {
-                    LogText(g_ui.comRegistrationCancelStillRunning);
+                    LogText(GetUiStringsSnapshot()->comRegistrationCancelStillRunning);
                     return AppxRegistrationResult::TimeoutUncertain;
                 }
             }
@@ -432,7 +432,7 @@ static AppxRegistrationResult Appx_Register_COM_InProcessMta(const std::wstring&
         if (op.Status() == winrt::Windows::Foundation::AsyncStatus::Completed)
         {
             LogComRegistrationDeploymentResult(result);
-            LogText(g_ui.comRegistrationSuccess);
+            LogText(GetUiStringsSnapshot()->comRegistrationSuccess);
             return AppxRegistrationResult::Success;
         }
         else
@@ -443,18 +443,18 @@ static AppxRegistrationResult Appx_Register_COM_InProcessMta(const std::wstring&
     }
     catch (const winrt::hresult_error& e)
     {
-        Log(g_ui.comRegistrationException.c_str(), e.code().value);
-        Log(g_ui.comExceptionMessage.c_str(), e.message().c_str());
+        Log(GetUiStringsSnapshot()->comRegistrationException.c_str(), e.code().value);
+        Log(GetUiStringsSnapshot()->comExceptionMessage.c_str(), e.message().c_str());
         return AppxRegistrationResult::Failed;
     }
     catch (const std::exception& ex)
     {
-        Log(g_ui.comExceptionMessage.c_str(), ExceptionTextToWide(ex).c_str());
+        Log(GetUiStringsSnapshot()->comExceptionMessage.c_str(), ExceptionTextToWide(ex).c_str());
         return AppxRegistrationResult::Failed;
     }
     catch (...)
     {
-        Log(g_ui.comExceptionMessage.c_str(), g_ui.unknownException.c_str());
+        Log(GetUiStringsSnapshot()->comExceptionMessage.c_str(), GetUiStringsSnapshot()->unknownException.c_str());
         return AppxRegistrationResult::Failed;
     }
 }
@@ -474,8 +474,6 @@ static void InitializeComRegistrationHelperRuntime()
     EnsureIniStringDefaults();
     UpgradeRenamedStringDefaults();
     LoadUiStrings();
-    ValidateFormatStrings();
-    NormalizeSeparatorStrings();
 
     g_logging = IniReadI(L"Settings", L"Logging", 1) != 0;
     SetLogPathCopy(EffectiveConfiguredLogPath());
@@ -492,7 +490,7 @@ static int RunComRegistrationHelper(const std::wstring& manifestPath)
 
     if (TrimCopy(manifestPath).empty())
     {
-        LogText(g_ui.invalidManifestPath);
+        LogText(GetUiStringsSnapshot()->invalidManifestPath);
         return 1;
     }
 
@@ -511,12 +509,12 @@ static int RunComRegistrationHelper(const std::wstring& manifestPath)
 
 static AppxRegistrationResult Appx_Register_COM_OutOfProcess(const std::wstring& manifestPath)
 {
-    LogText(g_ui.usingComRegistration);
+    LogText(GetUiStringsSnapshot()->usingComRegistration);
 
     const int timeoutMs = IniReadClampedI(L"Settings", L"ComRegistrationTimeoutMs", 120000, 0, 600000);
     const int cancelWaitMs = IniReadClampedI(L"Settings", L"ComRegistrationCancelWaitMs", 5000, 0, 60000);
     std::wstring timeoutDisplay = TimeoutDisplayText(timeoutMs);
-    Log(g_ui.comRegistrationTimeoutDetails.c_str(), timeoutDisplay.c_str(), cancelWaitMs);
+    Log(GetUiStringsSnapshot()->comRegistrationTimeoutDetails.c_str(), timeoutDisplay.c_str(), cancelWaitMs);
 
     if (g_exePath.empty())
     {
@@ -543,35 +541,35 @@ static AppxRegistrationResult Appx_Register_COM_OutOfProcess(const std::wstring&
         return AppxRegistrationResult::Failed;
     }
 
-    Log(g_ui.comRegistrationHelperStarted.c_str(), pi.dwProcessId);
+    Log(GetUiStringsSnapshot()->comRegistrationHelperStarted.c_str(), pi.dwProcessId);
 
     DWORD waitMs = timeoutMs > 0 ? static_cast<DWORD>(timeoutMs) : INFINITE;
     DWORD waitResult = WaitForSingleObject(pi.hProcess, waitMs);
     if (waitResult == WAIT_TIMEOUT)
     {
-        LogText(g_ui.comRegistrationHelperTimedOut);
+        LogText(GetUiStringsSnapshot()->comRegistrationHelperTimedOut);
         bool helperExitConfirmed = false;
         if (!TerminateProcess(pi.hProcess, 3))
         {
-            Log(g_ui.comRegistrationHelperTerminateFailed.c_str(), pi.dwProcessId);
+            Log(GetUiStringsSnapshot()->comRegistrationHelperTerminateFailed.c_str(), pi.dwProcessId);
         }
         else if (cancelWaitMs > 0)
         {
             DWORD terminateWait = WaitForSingleObject(pi.hProcess, static_cast<DWORD>(cancelWaitMs));
             if (terminateWait == WAIT_TIMEOUT)
-                Log(g_ui.comRegistrationHelperStillRunning.c_str(), pi.dwProcessId);
+                Log(GetUiStringsSnapshot()->comRegistrationHelperStillRunning.c_str(), pi.dwProcessId);
             else if (terminateWait == WAIT_FAILED)
                 LogWin32Failure(L"WaitForSingleObject(COM registration helper terminate)");
             else
             {
                 helperExitConfirmed = true;
-                Log(g_ui.comRegistrationHelperTerminated.c_str(), pi.dwProcessId);
+                Log(GetUiStringsSnapshot()->comRegistrationHelperTerminated.c_str(), pi.dwProcessId);
             }
         }
         else if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0)
         {
             helperExitConfirmed = true;
-            Log(g_ui.comRegistrationHelperTerminated.c_str(), pi.dwProcessId);
+            Log(GetUiStringsSnapshot()->comRegistrationHelperTerminated.c_str(), pi.dwProcessId);
         }
 
         if (!helperExitConfirmed)
@@ -579,7 +577,7 @@ static AppxRegistrationResult Appx_Register_COM_OutOfProcess(const std::wstring&
             DWORD finalWait = WaitForSingleObject(pi.hProcess, 0);
             if (finalWait == WAIT_OBJECT_0)
             {
-                Log(g_ui.comRegistrationHelperTerminated.c_str(), pi.dwProcessId);
+                Log(GetUiStringsSnapshot()->comRegistrationHelperTerminated.c_str(), pi.dwProcessId);
             }
             else if (finalWait == WAIT_FAILED)
             {
@@ -587,7 +585,7 @@ static AppxRegistrationResult Appx_Register_COM_OutOfProcess(const std::wstring&
             }
             else
             {
-                MarkRegistrationUnresolved(g_ui.comRegistrationHelperTimedOut, pi.hProcess, pi.dwProcessId);
+                MarkRegistrationUnresolved(GetUiStringsSnapshot()->comRegistrationHelperTimedOut, pi.hProcess, pi.dwProcessId);
                 pi.hProcess = nullptr;
             }
         }
@@ -618,13 +616,13 @@ static AppxRegistrationResult Appx_Register_COM_OutOfProcess(const std::wstring&
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
 
-    Log(g_ui.comRegistrationHelperExitCode.c_str(), exitCode);
+    Log(GetUiStringsSnapshot()->comRegistrationHelperExitCode.c_str(), exitCode);
     if (exitCode == 0)
         return AppxRegistrationResult::Success;
     if (exitCode == 2)
         return AppxRegistrationResult::TimeoutUncertain;
     if ((exitCode & 0x80000000UL) != 0)
-        Log(g_ui.comRegistrationHelperCrashed.c_str(), exitCode);
+        Log(GetUiStringsSnapshot()->comRegistrationHelperCrashed.c_str(), exitCode);
     return AppxRegistrationResult::Failed;
 }
 

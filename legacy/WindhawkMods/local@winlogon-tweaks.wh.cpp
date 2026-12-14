@@ -1835,9 +1835,12 @@ bool HasWin8DelayLockSlateGate(const LoadedImageInfo& img, void* executeAddr) {
     return hasRoleLoad && hasSlateCmp;
 }
 
+SRWLOCK g_win8SlateRoleLock = SRWLOCK_INIT;
+
 struct ScopedWin8SlateRoleOverride {
-    DWORD* roleField = nullptr;
-    DWORD savedRole = 0;
+    volatile LONG* roleField = nullptr;
+    LONG savedRole = 0;
+    bool locked = false;
     explicit ScopedWin8SlateRoleOverride(void* callContext, bool enable) {
         if (!enable || !callContext) {
             return;
@@ -1851,19 +1854,27 @@ struct ScopedWin8SlateRoleOverride {
         if (!subCtx) {
             return;
         }
-        auto* field = reinterpret_cast<DWORD*>(subCtx + 0x110);
-        if (*field != 8) {
+        AcquireSRWLockExclusive(&g_win8SlateRoleLock);
+        locked = true;
+        auto* field = reinterpret_cast<volatile LONG*>(subCtx + 0x110);
+        const LONG prev = InterlockedExchange(field, 8);
+        if (prev != 8) {
             roleField = field;
-            savedRole = *field;
-            *roleField = 8;
+            savedRole = prev;
             LogInfo(
                 L"[winlogon] Win8 DelayLock Slate-role override active (saved=%lu -> 8)",
-                savedRole);
+                static_cast<unsigned long>(savedRole));
+        } else {
+            ReleaseSRWLockExclusive(&g_win8SlateRoleLock);
+            locked = false;
         }
     }
     ~ScopedWin8SlateRoleOverride() {
         if (roleField) {
-            *roleField = savedRole;
+            InterlockedExchange(roleField, savedRole);
+        }
+        if (locked) {
+            ReleaseSRWLockExclusive(&g_win8SlateRoleLock);
         }
     }
 };
@@ -2988,9 +2999,16 @@ bool ParseKeyToken(const std::wstring& token, UINT& outVk) {
     }
 
     // Optional raw hex virtual-key code (e.g. "0xB3" or "VK_0xB3")
+    const wchar_t* hexStart = nullptr;
     if (token.size() >= 3 && token[0] == L'0' && token[1] == L'X') {
+        hexStart = token.c_str() + 2;
+    } else if (token.size() >= 6 && token[0] == L'V' && token[1] == L'K' &&
+               token[2] == L'_' && token[3] == L'0' && token[4] == L'X') {
+        hexStart = token.c_str() + 5;
+    }
+    if (hexStart) {
         wchar_t* endPtr = nullptr;
-        unsigned long vkVal = wcstoul(token.c_str() + 2, &endPtr, 16);
+        unsigned long vkVal = wcstoul(hexStart, &endPtr, 16);
         if (endPtr && *endPtr == L'\0' && vkVal >= 1 && vkVal <= 0xFE) {
             outVk = static_cast<UINT>(vkVal);
             return true;
@@ -3172,9 +3190,6 @@ void ApplyAllHotkeySettings(HWND hwnd) {
         const std::wstring scTrim = TrimUpper(scKey);
         const std::wstring tgtTrim = TrimUpper(tgtKey);
         if (scTrim.empty() && tgtTrim.empty()) {
-            if (i > 0) {
-                break;
-            }
             continue;
         }
         if (scTrim.empty() || tgtTrim.empty()) {

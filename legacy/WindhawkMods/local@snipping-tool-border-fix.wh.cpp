@@ -26,7 +26,7 @@ HRESULT WINAPI DwmGetWindowAttribute_Hook(HWND hwnd, DWORD dwAttribute, PVOID pv
 BOOL Wh_ModInit() {
     Wh_Log(L"Snipping Fix: Searching for DWM API...");
 
-    HMODULE hDwmapi = GetModuleHandle(L"dwmapi.dll");
+    HMODULE hDwmapi = GetModuleHandleW(L"dwmapi.dll");
     if (!hDwmapi) {
         hDwmapi = LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         g_hLoadedDwmapi = hDwmapi;

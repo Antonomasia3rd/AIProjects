@@ -116,12 +116,12 @@ int main()
             "shared PowerShell runner validates an absolute executable path",
             "dependencies/powershell_runner.inc",
             powershellRunner,
-            "IsLocalAbsoluteFilePath(options.powerShellExe)");
+            "IsLocalAbsoluteFilePath(powerShellExe)");
         RequireContains(
             "shared PowerShell runner pins CreateProcess to the selected executable",
             "dependencies/powershell_runner.inc",
             powershellRunner,
-            "CreateProcessW(options.powerShellExe.c_str()");
+            "CreateProcessW(powerShellExe.c_str()");
         RequireNotContains(
             "shared PowerShell runner never relies on first-token executable resolution",
             "dependencies/powershell_runner.inc",

@@ -387,8 +387,9 @@ static bool OpenKuroSignInForTile(HWND owner,const std::wstring& tileId){
     const auto title=found->name+L" — Wuthering Waves sign-in";
     state->window=CreateWindowExW(WS_EX_APPWINDOW|WS_EX_CONTROLPARENT,cls.lpszClassName,UiLiteralText(title,true).c_str(),WS_OVERLAPPEDWINDOW,
         (work.left+work.right-width)/2,(work.top+work.bottom-height)/2,width,height,owner,nullptr,cls.hInstance,nullptr);
-    if(!state->window)return false;state->comInitialized=comGuard.active;comGuard.active=false;windows.emplace(state->window,state);
+    if(!state->window)return false;
     struct NewWindowGuard{HWND window;bool released=false;~NewWindowGuard(){if(!released&&IsWindow(window))DestroyWindow(window);}} guard{state->window};
+    windows.emplace(state->window,state);state->comInitialized=comGuard.active;comGuard.active=false;
     const auto child=[&](const wchar_t* type,const wchar_t* caption,DWORD style,int x,int y,int w,int h,int id){
         const auto localized=UiLiteralText(caption);auto control=CreateWindowExW(std::wstring(type)==L"EDIT"?WS_EX_CLIENTEDGE:0,type,localized.c_str(),WS_CHILD|WS_VISIBLE|style,
             x,y,w,h,state->window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),cls.hInstance,nullptr);

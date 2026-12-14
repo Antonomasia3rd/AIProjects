@@ -1,5 +1,6 @@
 #pragma once
 #include "account_reader_protocol.inc"
+#include "gateway_login_pacer.h"
 #include <condition_variable>
 namespace aip { namespace discord { namespace account_detail {
 using Clock=std::chrono::steady_clock;
@@ -91,6 +92,8 @@ public:
         client_->Connect("{}",L"online");
     }
     bool IsConnected()const override{return client_&&client_->IsConnected();}
+    bool CanResume()const override{return client_&&client_->CanResume();}
+    bool IdentifySent()const override{return client_&&client_->IdentifySent();}
     discord_tiles::Failure LastFailure()const override{return client_&&client_->AuthenticationFailed()?discord_tiles::Failure::Authentication:discord_tiles::Failure::Disconnected;}
     void Close()override{if(client_)client_->Close();}
 };
@@ -124,12 +127,12 @@ struct AccountReader::Impl {
         state->receipt=sequence;state->decoder=decoder;for(const auto& event:events)state->reducer.Apply(event);++state->revision;
     }
     static void Run(std::shared_ptr<State> state)noexcept{
-        std::unique_ptr<ReaderGateway> gateway;ReaderOptions options;std::wstring token;std::uint64_t generation=0;unsigned failures=0;bool initial=true;auto next=account_detail::Clock::now();
+        GatewayLoginPacer pacer;std::unique_ptr<ReaderGateway> gateway;ReaderOptions options;std::wstring token;std::uint64_t generation=0;unsigned failures=0;bool initial=true;auto next=account_detail::Clock::now();
         try{for(;;){
             const bool disconnected=gateway&&!gateway->IsConnected();
             const auto disconnectFailure=disconnected?gateway->LastFailure():discord_tiles::Failure::None;
             {std::unique_lock<std::mutex> lock(state->mutex);if(state->stop)break;
-                if(generation!=state->optionsGeneration){lock.unlock();if(gateway)gateway->Close();gateway.reset();account_detail::Wipe(token);lock.lock();options=state->options;generation=state->optionsGeneration;
+                if(generation!=state->optionsGeneration){lock.unlock();if(gateway)gateway->Close();gateway.reset();pacer=GatewayLoginPacer();account_detail::Wipe(token);lock.lock();options=state->options;generation=state->optionsGeneration;
                     state->reducer.Reset(options.binding,options.configuration,state->status);state->decoder={};state->receipt=0;state->terminal=false;state->connected=false;initial=true;failures=0;next=account_detail::Clock::now();
                     discord_tiles::Event cap;cap.kind=discord_tiles::EventKind::Capabilities;cap.binding=options.binding;cap.sequence=++state->receipt;cap.capabilities=account_detail::BasicCapabilities(options);state->reducer.Apply(cap);++state->revision;
                 }
@@ -172,20 +175,55 @@ struct AccountReader::Impl {
                 }else if(ok){std::lock_guard<std::mutex> lock(state->mutex);if(generation==state->optionsGeneration&&!state->stop){discord_tiles::Event e;e.binding=options.binding;e.sequence=++state->receipt;e.observedAt=account_detail::Now();e.kind=discord_tiles::EventKind::SyncComplete;state->reducer.Apply(e);}}
             }
             if(cancel())continue;
+            GatewayLoginPacer::Clock::duration loginWait{};
             if(ok&&options.configuration.connection==L"UserTokenExperimental"&&options.useGateway){
-                if(!gateway){
-                    if(options.gatewayFactory)gateway=options.gatewayFactory();
-                    else{Options environment;environment.profileOverride=options.profileOverride;
-                        struct Scope{const Options* saved;explicit Scope(const Options* value):saved(g_embeddedOptions){g_embeddedOptions=value;}~Scope(){g_embeddedOptions=saved;}} scoped(&environment);
-                        const auto config=LoadGatewayOptions();const auto clientId=account_detail::Value(*options.profileOverride,L"general",L"client_id");
-                        gateway.reset(new account_detail::NativeGateway(token,clientId,config,options.operationTimeoutMs));}
+                if(!gateway||!gateway->IsConnected()){
+                    // Only full IDENTIFY logins consume the login pacer; a RESUME reuses
+                    // the existing session without a fresh IDENTIFY/READY burst.
+                    const bool willResume=gateway&&gateway->CanResume();
+                    const auto now=GatewayLoginPacer::Clock::now();
+                    if(pacer.CredentialRejected()){
+                        Failure(state,discord_tiles::Failure::Authentication,generation);
+                        {std::lock_guard<std::mutex> lock(state->mutex);if(generation==state->optionsGeneration&&!state->stop)state->status=Utf8ToWide(pacer.PausedText({}));}
+                        ok=false;
+                    }else if(!willResume&&(pacer.ConnectionClosed(now),!pacer.MayLogIn(now,loginWait))){
+                        Failure(state,discord_tiles::Failure::Disconnected,generation);
+                        {std::lock_guard<std::mutex> lock(state->mutex);if(generation==state->optionsGeneration&&!state->stop)state->status=Utf8ToWide(pacer.PausedText(loginWait));}
+                        ok=false;
+                    }
+                    if(ok){
+                        if(!gateway){
+                            if(options.gatewayFactory)gateway=options.gatewayFactory();
+                            else{Options environment;environment.profileOverride=options.profileOverride;
+                                struct Scope{const Options* saved;explicit Scope(const Options* value):saved(g_embeddedOptions){g_embeddedOptions=value;}~Scope(){g_embeddedOptions=saved;}} scoped(&environment);
+                                const auto config=LoadGatewayOptions();const auto clientId=account_detail::Value(*options.profileOverride,L"general",L"client_id");
+                                gateway.reset(new account_detail::NativeGateway(token,clientId,config,options.operationTimeoutMs));}
+                        }
+                        try{
+                            if(!gateway)throw std::runtime_error("No Gateway reader");
+                            gateway->Connect([state,generation](const std::string& event){Dispatch(state,generation,event);},cancel);
+                            if(gateway->IsConnected()){
+                                if(gateway->IdentifySent())pacer.LoggedIn(GatewayLoginPacer::Clock::now());
+                            }else{
+                                const auto failure=gateway->LastFailure();
+                                const bool authFailed=failure==discord_tiles::Failure::Authentication;
+                                if(gateway->IdentifySent()){const auto failedAt=GatewayLoginPacer::Clock::now();pacer.LoginFailed(failedAt,authFailed);if(!authFailed)pacer.MayLogIn(failedAt,loginWait);}
+                                if(authFailed)gateway.reset();
+                                Failure(state,failure,generation);ok=false;
+                            }
+                        }catch(...){
+                            const auto failure=gateway?gateway->LastFailure():discord_tiles::Failure::Disconnected;
+                            const bool authFailed=failure==discord_tiles::Failure::Authentication;
+                            if(gateway&&gateway->IdentifySent()){const auto failedAt=GatewayLoginPacer::Clock::now();pacer.LoginFailed(failedAt,authFailed);if(!authFailed)pacer.MayLogIn(failedAt,loginWait);}
+                            if(authFailed)gateway.reset();
+                            Failure(state,failure,generation);ok=false;
+                        }
+                    }
                 }
-                try{if(!gateway)throw std::runtime_error("No Gateway reader");if(!gateway->IsConnected()){gateway->Connect([state,generation](const std::string& event){Dispatch(state,generation,event);},cancel);}if(!gateway->IsConnected()){Failure(state,gateway->LastFailure(),generation);ok=false;}}
-                catch(...){Failure(state,gateway?gateway->LastFailure():discord_tiles::Failure::Disconnected,generation);ok=false;}
             }
             {std::lock_guard<std::mutex> lock(state->mutex);if(generation!=state->optionsGeneration||state->stop)continue;state->connected=ok;
                 if(ok){state->status=L"Discord reader refreshed; background reading never acknowledges or sends messages.";initial=false;failures=0;next=account_detail::Clock::now()+std::chrono::milliseconds(options.refreshMs);}
-                else{failures=(std::min)(failures+1,20u);const auto shifted=static_cast<std::uint64_t>(options.reconnectMinimumMs)<<(std::min)(failures-1,16u);const auto delay=(std::max)(static_cast<std::uint64_t>(retry),(std::min)(shifted,static_cast<std::uint64_t>(options.reconnectMaximumMs)));next=account_detail::Clock::now()+std::chrono::milliseconds(delay);if(retry)state->requestsAfter=(std::max)(state->requestsAfter,account_detail::Clock::now()+std::chrono::milliseconds(retry));}
+                else{failures=(std::min)(failures+1,20u);const auto shifted=static_cast<std::uint64_t>(options.reconnectMinimumMs)<<(std::min)(failures-1,16u);const auto delay=(std::max)(static_cast<std::uint64_t>(retry),(std::min)(shifted,static_cast<std::uint64_t>(options.reconnectMaximumMs)));const auto now=account_detail::Clock::now();next=(std::max)(now+std::chrono::milliseconds(delay),now+loginWait);if(retry)state->requestsAfter=(std::max)(state->requestsAfter,now+std::chrono::milliseconds(retry));}
                 ++state->revision;
             }
         }}catch(...){Failure(state,discord_tiles::Failure::Transient,generation);}

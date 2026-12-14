@@ -32,8 +32,8 @@ static void TestSecondaryTileHost(const std::wstring& bitmapPath)
     actionValue = L"5";
     Check(NormalizeDesktopStubTypedSetting(L"MediaActions", L"VolumeStepPercent", actionValue, issue), "volume steps are configurable");
     {
-        const auto savedWindow = g_hwnd;
-        g_hwnd = reinterpret_cast<HWND>(static_cast<UINT_PTR>(1)); // Injected destination, never a native window.
+        const HWND savedWindow = GetMainHwnd();
+        SetMainHwnd(reinterpret_cast<HWND>(static_cast<UINT_PTR>(1))); // Injected destination, never a native window.
         std::wstring document = L"[Content]\r\nEnabled=0\r\nCount=1\r\n";
         Check(WriteContentFixture(document), "appearance notice fixture starts from a synthetic profile");
         std::wstring fingerprint;
@@ -68,7 +68,7 @@ static void TestSecondaryTileHost(const std::wstring& bitmapPath)
         Check(secondaryAppearancePosts == posts + 3, "failed posting retries the same key on the next poll");
         SecondaryTileHandleMessage(g_hwnd, WM_APP_SECONDARY_APPEARANCE_CHANGED, 0, 0);
         Check(secondaryAppearanceRefreshes == refreshes + 2, "post retry still produces only one UI refresh");
-        g_hwnd = savedWindow;
+        SetMainHwnd(savedWindow);
         Check(WriteContentFixture(original), "appearance notice regression restores private profile and main-window identity");
     }
     {

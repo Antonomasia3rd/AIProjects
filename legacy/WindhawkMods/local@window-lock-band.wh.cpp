@@ -459,19 +459,31 @@ static constexpr size_t              kMaxPendingQueueSize = 256;
 static std::mutex                    g_pendingMtx;
 static std::deque<PendingBandChange> g_pendingQueue;
 
+static void FlushPendingBandChangesProactively();
+
 static void EnqueuePendingBandChange(HWND hwnd, DWORD band, bool isRestore) {
-    std::lock_guard<std::mutex> lk(g_pendingMtx);
-    for (auto& item : g_pendingQueue) {
-        if (item.hwnd == hwnd) {
-            item.band = band;
-            item.isRestore = isRestore;
-            return;
+    {
+        std::lock_guard<std::mutex> lk(g_pendingMtx);
+        bool updated = false;
+        for (auto& item : g_pendingQueue) {
+            if (item.hwnd == hwnd) {
+                item.band = band;
+                item.isRestore = isRestore;
+                updated = true;
+                break;
+            }
+        }
+        if (!updated) {
+            if (g_pendingQueue.size() >= kMaxPendingQueueSize) {
+                g_pendingQueue.pop_front();
+            }
+            g_pendingQueue.push_back({hwnd, band, isRestore});
         }
     }
-    if (g_pendingQueue.size() >= kMaxPendingQueueSize) {
-        g_pendingQueue.pop_front();
+    if (g_iamKeyCaptured.load(std::memory_order_acquire) &&
+        !g_unloading.load(std::memory_order_acquire)) {
+        FlushPendingBandChangesProactively();
     }
-    g_pendingQueue.push_back({hwnd, band, isRestore});
 }
 
 // Power notification / screensaver-poll handles, only touched on the WinEvent
@@ -666,9 +678,19 @@ static std::wstring GetProcessPathForHwnd(HWND hwnd) {
     }
 
     std::wstring path;
-    WCHAR buf[MAX_PATH]{};
-    DWORD len = MAX_PATH;
-    if (QueryFullProcessImageNameW(proc, 0, buf, &len)) path = buf;
+    std::wstring buf(MAX_PATH, L'\0');
+    for (;;) {
+        DWORD len = static_cast<DWORD>(buf.size());
+        if (QueryFullProcessImageNameW(proc, 0, &buf[0], &len)) {
+            buf.resize(len);
+            path = std::move(buf);
+            break;
+        }
+        if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || buf.size() >= 32768) {
+            break;
+        }
+        buf.resize(buf.size() * 2);
+    }
     CloseHandle(proc);
 
     if (createTime != 0) {
@@ -1282,9 +1304,24 @@ static bool IsForegroundFullscreenOrDialog() {
     return false;
 }
 
+static bool CurrentProcessOwnsShellTray();
+
 static DWORD WINAPI IAMTriggerThreadProc(LPVOID) {
+    // Wait for twinui.pcshell.dll and our own Shell_TrayWnd to come up (e.g.
+    // during logon or Explorer restart) before attempting synthetic capture.
+    for (int waitShell = 0; waitShell < 60; ++waitShell) {
+        if (g_iamKeyCaptured.load(std::memory_order_acquire)) return 0;
+        if (GetModuleHandleW(L"twinui.pcshell.dll") && CurrentProcessOwnsShellTray()) {
+            break;
+        }
+        if (WaitForSingleObject(g_stopEvent, 500) == WAIT_OBJECT_0) return 0;
+    }
+
     if (WaitForSingleObject(g_stopEvent, 1500) == WAIT_OBJECT_0) return 0;
     if (g_iamKeyCaptured.load(std::memory_order_acquire))        return 0;
+    if (!GetModuleHandleW(L"twinui.pcshell.dll") || !CurrentProcessOwnsShellTray()) {
+        return 0;
+    }
 
     // Defer synthetic Start-key injection while user modifiers are held or the
     // foreground window is a fullscreen app/dialog so we don't disrupt input.
@@ -1348,6 +1385,110 @@ static DWORD WINAPI IAMTriggerThreadProc(LPVOID) {
 //     call we just forwarded.
 // ============================================================================
 
+static void ApplyPendingBandChanges(const std::deque<PendingBandChange>& local,
+                                    const wchar_t* tag) {
+    for (const auto& item : local) {
+        HWND h = item.hwnd;
+        if (!IsWindow(h)) {
+            std::lock_guard<std::mutex> lk(g_origBandMtx);
+            g_origBand.erase(h);
+            continue;
+        }
+        if (GetAncestor(h, GA_ROOT) != h)               continue;
+        if (GetWindowLongPtrW(h, GWL_STYLE) & WS_CHILD) continue;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(h, &pid);
+        if (!pid || pid == GetCurrentProcessId())        continue;
+
+        DWORD preBand = 0;
+        bool  hasPre  = g_GetWindowBand && !!g_GetWindowBand(h, &preBand);
+
+        if (hasPre && preBand == item.band) {
+            Wh_Log(L"[LockBand] %ls: HWND %p already at band %u (%s), skipping",
+                   tag, h, preBand, ZbidName(preBand));
+            if (item.isRestore) {
+                std::lock_guard<std::mutex> lk(g_origBandMtx);
+                g_origBand.erase(h);
+            }
+            continue;
+        }
+
+        if (g_SetWindowBand && g_SetWindowBand(h, nullptr, item.band)) {
+            DWORD postBand = 0;
+            bool  hasPost  = g_GetWindowBand && !!g_GetWindowBand(h, &postBand);
+            bool  ok       = !hasPost || postBand == item.band;
+
+            if (ok) {
+                Wh_Log(L"[LockBand] %ls: HWND %p (PID %u) band %u(%s) -> %u(%s) OK (%s)",
+                       tag, h, pid,
+                       hasPre ? preBand : 0, ZbidName(hasPre ? preBand : 0),
+                       item.band, ZbidName(item.band),
+                       item.isRestore ? L"restore" : L"apply rule");
+
+                std::lock_guard<std::mutex> lk(g_origBandMtx);
+                if (item.isRestore) {
+                    g_origBand.erase(h);
+                } else {
+                    // emplace is a no-op if an entry already exists, so the
+                    // TRUE pre-any-rule baseline is preserved even when a
+                    // window moves between two different rule-driven bands
+                    // (e.g. LOCK while locked, then IMMERSIVE_NOTIFICATION
+                    // while Action Center is open) without ever going back
+                    // through "no rule active" in between.
+                    g_origBand.emplace(h, hasPre ? preBand : kZbidDesktop);
+                }
+            } else {
+                Wh_Log(L"[LockBand] %ls: HWND %p (PID %u) SetWindowBand "
+                       L"returned TRUE but GetWindowBand shows %u (%s), expected %u (%s) "
+                       L"— change may not have taken effect",
+                       tag, h, pid, postBand, ZbidName(postBand),
+                       item.band, ZbidName(item.band));
+            }
+        } else {
+            Wh_Log(L"[LockBand] %ls: SetWindowBand(%p, band %u/%s) failed: err %u "
+                   L"(pre-band was %u/%s)",
+                   tag, h, item.band, ZbidName(item.band), GetLastError(),
+                   hasPre ? preBand : 0, ZbidName(hasPre ? preBand : 0));
+        }
+    }
+}
+
+static void FlushPendingBandChangesProactively() {
+    if (g_unloading.load(std::memory_order_acquire) ||
+        !g_iamKeyCaptured.load(std::memory_order_acquire) ||
+        !g_NtUserEnableIAMAccess_Orig || !g_SetWindowBand) {
+        return;
+    }
+
+    const ULONG64 key = g_iamKey.load(std::memory_order_acquire);
+    if (key == 0) {
+        return;
+    }
+
+    std::deque<PendingBandChange> local;
+    {
+        std::lock_guard<std::mutex> lk(g_pendingMtx);
+        if (g_pendingQueue.empty()) {
+            return;
+        }
+        local.swap(g_pendingQueue);
+    }
+
+    if (g_NtUserEnableIAMAccess_Orig(key, TRUE)) {
+        ApplyPendingBandChanges(local, L"Proactive");
+        g_NtUserEnableIAMAccess_Orig(key, FALSE);
+    } else {
+        // Re-enqueue so the next piggyback IAM call can still apply them.
+        std::lock_guard<std::mutex> lk(g_pendingMtx);
+        for (const auto& item : local) {
+            if (g_pendingQueue.size() >= kMaxPendingQueueSize) {
+                g_pendingQueue.pop_front();
+            }
+            g_pendingQueue.push_back(item);
+        }
+    }
+}
+
 static BOOL WINAPI NtUserEnableIAMAccess_Hook(ULONG64 key, BOOL enable) {
     ActiveIamHookGuard activeGuard;
     BOOL result = g_NtUserEnableIAMAccess_Orig(key, enable);
@@ -1369,69 +1510,8 @@ static BOOL WINAPI NtUserEnableIAMAccess_Hook(ULONG64 key, BOOL enable) {
                 local.swap(g_pendingQueue);
         }
 
-        for (const auto& item : local) {
-            HWND h = item.hwnd;
-            if (!IsWindow(h)) {
-                std::lock_guard<std::mutex> lk(g_origBandMtx);
-                g_origBand.erase(h);
-                continue;
-            }
-            if (GetAncestor(h, GA_ROOT) != h)               continue;
-            if (GetWindowLongPtrW(h, GWL_STYLE) & WS_CHILD) continue;
-            DWORD pid = 0;
-            GetWindowThreadProcessId(h, &pid);
-            if (!pid || pid == GetCurrentProcessId())        continue;
-
-            DWORD preBand = 0;
-            bool  hasPre  = g_GetWindowBand && !!g_GetWindowBand(h, &preBand);
-
-            if (hasPre && preBand == item.band) {
-                Wh_Log(L"[LockBand] Piggyback: HWND %p already at band %u (%s), skipping",
-                       h, preBand, ZbidName(preBand));
-                if (item.isRestore) {
-                    std::lock_guard<std::mutex> lk(g_origBandMtx);
-                    g_origBand.erase(h);
-                }
-                continue;
-            }
-
-            if (g_SetWindowBand && g_SetWindowBand(h, nullptr, item.band)) {
-                DWORD postBand = 0;
-                bool  hasPost  = g_GetWindowBand && !!g_GetWindowBand(h, &postBand);
-                bool  ok       = !hasPost || postBand == item.band;
-
-                if (ok) {
-                    Wh_Log(L"[LockBand] Piggyback: HWND %p (PID %u) band %u(%s) -> %u(%s) OK (%s)",
-                           h, pid,
-                           hasPre ? preBand : 0, ZbidName(hasPre ? preBand : 0),
-                           item.band, ZbidName(item.band),
-                           item.isRestore ? L"restore" : L"apply rule");
-
-                    std::lock_guard<std::mutex> lk(g_origBandMtx);
-                    if (item.isRestore) {
-                        g_origBand.erase(h);
-                    } else {
-                        // emplace is a no-op if an entry already exists, so the
-                        // TRUE pre-any-rule baseline is preserved even when a
-                        // window moves between two different rule-driven bands
-                        // (e.g. LOCK while locked, then IMMERSIVE_NOTIFICATION
-                        // while Action Center is open) without ever going back
-                        // through "no rule active" in between.
-                        g_origBand.emplace(h, hasPre ? preBand : kZbidDesktop);
-                    }
-                } else {
-                    Wh_Log(L"[LockBand] Piggyback: HWND %p (PID %u) SetWindowBand "
-                           L"returned TRUE but GetWindowBand shows %u (%s), expected %u (%s) "
-                           L"— change may not have taken effect",
-                           h, pid, postBand, ZbidName(postBand),
-                           item.band, ZbidName(item.band));
-                }
-            } else {
-                Wh_Log(L"[LockBand] Piggyback: SetWindowBand(%p, band %u/%s) failed: err %u "
-                       L"(pre-band was %u/%s)",
-                       h, item.band, ZbidName(item.band), GetLastError(),
-                       hasPre ? preBand : 0, ZbidName(hasPre ? preBand : 0));
-            }
+        if (!local.empty()) {
+            ApplyPendingBandChanges(local, L"Piggyback");
         }
     }
 
@@ -1461,17 +1541,37 @@ static bool IsInExplorerProcess() {
     return base && _wcsicmp(base + 1, L"explorer.exe") == 0;
 }
 
-// On multi-explorer systems (file explorer windows, Hyper-V sessions, etc.) there
-// can be several explorer.exe processes, some of which also load twinui.pcshell.dll.
-// The *shell* instance is uniquely identified by owning Shell_TrayWnd.  All others
-// lack a taskbar and can never successfully call NtUserEnableIAMAccess.
-static bool IsShellExplorerProcess() {
-    if (!IsInExplorerProcess()) return false;
-    if (!GetModuleHandleW(L"twinui.pcshell.dll")) return false;
-
+static bool CurrentProcessOwnsShellTray() {
     FindShellTrayCtx ctx { GetCurrentProcessId(), false };
     EnumWindows(FindShellTrayProc, reinterpret_cast<LPARAM>(&ctx));
     return ctx.found;
+}
+
+// On multi-explorer systems (file explorer windows, Hyper-V sessions, etc.) there
+// can be several explorer.exe processes. Skip secondary instances when another
+// process already owns Shell_TrayWnd, but allow loading during logon / Explorer
+// restart when Shell_TrayWnd has not been created yet.
+static bool IsShellExplorerProcess() {
+    if (!IsInExplorerProcess()) return false;
+
+    HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
+    if (tray) {
+        DWORD trayPid = 0;
+        GetWindowThreadProcessId(tray, &trayPid);
+        if (trayPid != 0 && trayPid != GetCurrentProcessId()) {
+            return false;
+        }
+        return true;
+    }
+
+    // No Shell_TrayWnd exists yet (e.g. logon or Explorer restart). Skip
+    // obvious secondary explorer invocations, otherwise allow loading.
+    LPCWSTR cmd = GetCommandLineW();
+    if (cmd && (wcsstr(cmd, L"/factory") || wcsstr(cmd, L"/FACTORY") ||
+                wcsstr(cmd, L"/separate") || wcsstr(cmd, L"/SEPARATE"))) {
+        return false;
+    }
+    return true;
 }
 
 BOOL Wh_ModInit() {
@@ -1580,9 +1680,60 @@ void Wh_ModSettingsChanged() {
     Wh_Log(L"[LockBand] Settings reloaded. %Iu band rule(s)", ruleCount);
 }
 
+static std::atomic<bool> g_workerTimedOut{false};
+
+static void StopWorkerThreads() {
+    if (g_iamTriggerThread) {
+        const DWORD waitResult = WaitForSingleObject(g_iamTriggerThread, 5000);
+        if (waitResult != WAIT_OBJECT_0) {
+            g_workerTimedOut.store(true, std::memory_order_release);
+            Wh_Log(L"[LockBand] IAM trigger thread did not exit in time (wait=%lu); pinning module", waitResult);
+        }
+        CloseHandle(g_iamTriggerThread);
+        g_iamTriggerThread = nullptr;
+    }
+
+    if (g_wineventThread) {
+        const DWORD waitResult = WaitForSingleObject(g_wineventThread, 5000);
+        if (waitResult != WAIT_OBJECT_0) {
+            g_workerTimedOut.store(true, std::memory_order_release);
+            Wh_Log(L"[LockBand] WinEvent thread did not exit in time (wait=%lu); pinning module", waitResult);
+        }
+        CloseHandle(g_wineventThread);
+        g_wineventThread = nullptr;
+    }
+}
+
+static LONG DrainActiveIamHookCalls(const wchar_t* phase) {
+    const ULONGLONG drainDeadline = GetTickCount64() + 2000;
+    while (g_activeIamHookCalls.load(std::memory_order_acquire) > 0 &&
+           GetTickCount64() < drainDeadline) {
+        Sleep(1);
+    }
+
+    const LONG remaining = g_activeIamHookCalls.load(std::memory_order_acquire);
+    if (remaining > 0) {
+        HMODULE pinnedModule = nullptr;
+        static int s_lockBandHookPinAnchor = 0;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&s_lockBandHookPinAnchor),
+            &pinnedModule);
+        Wh_Log(L"[LockBand] %ls: timed out waiting for %ld IAM hook call(s); pinning module",
+               phase, remaining);
+    }
+    return remaining;
+}
+
 void Wh_ModBeforeUninit() {
+    g_workerTimedOut.store(false, std::memory_order_release);
     g_unloading.store(true, std::memory_order_release);
     if (g_stopEvent) SetEvent(g_stopEvent);
+
+    // Stop and join worker threads BEFORE restoring g_origBand so WinEvent
+    // callbacks cannot race with or undo restoration.
+    StopWorkerThreads();
 
     // Restore all tracked HWNDs back to their original Z-band while
     // SetWindowBand and NtUserEnableIAMAccess are still valid.
@@ -1605,51 +1756,20 @@ void Wh_ModBeforeUninit() {
         }
     }
 
-    const ULONGLONG drainDeadline = GetTickCount64() + 2000;
-    while (g_activeIamHookCalls.load(std::memory_order_acquire) > 0 &&
-           GetTickCount64() < drainDeadline) {
-        Sleep(1);
-    }
-
-    const LONG remaining = g_activeIamHookCalls.load(std::memory_order_acquire);
-    if (remaining > 0) {
-        HMODULE pinnedModule = nullptr;
-        static int s_lockBandHookPinAnchor = 0;
-        GetModuleHandleExW(
-            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                GET_MODULE_HANDLE_EX_FLAG_PIN,
-            reinterpret_cast<LPCWSTR>(&s_lockBandHookPinAnchor),
-            &pinnedModule);
-        Wh_Log(L"[LockBand] Timed out waiting for %ld IAM hook call(s); pinning module", remaining);
-    }
+    DrainActiveIamHookCalls(L"Wh_ModBeforeUninit");
 }
 
 void Wh_ModUninit() {
+    g_unloading.store(true, std::memory_order_release);
     if (g_stopEvent) SetEvent(g_stopEvent);
 
-    bool threadTimedOut = false;
+    StopWorkerThreads();
 
-    if (g_iamTriggerThread) {
-        const DWORD waitResult = WaitForSingleObject(g_iamTriggerThread, 5000);
-        if (waitResult != WAIT_OBJECT_0) {
-            threadTimedOut = true;
-            Wh_Log(L"[LockBand] IAM trigger thread did not exit in time (wait=%lu); pinning module", waitResult);
-        }
-        CloseHandle(g_iamTriggerThread);
-        g_iamTriggerThread = nullptr;
-    }
+    // Re-drain after Windhawk removes hooks so any call that entered between
+    // Wh_ModBeforeUninit returning and unhooking completing drains safely.
+    const LONG remaining = DrainActiveIamHookCalls(L"Wh_ModUninit");
 
-    if (g_wineventThread) {
-        const DWORD waitResult = WaitForSingleObject(g_wineventThread, 5000);
-        if (waitResult != WAIT_OBJECT_0) {
-            threadTimedOut = true;
-            Wh_Log(L"[LockBand] WinEvent thread did not exit in time (wait=%lu); pinning module", waitResult);
-        }
-        CloseHandle(g_wineventThread);
-        g_wineventThread = nullptr;
-    }
-
-    if (threadTimedOut || g_activeIamHookCalls.load(std::memory_order_acquire) > 0) {
+    if (g_workerTimedOut.load(std::memory_order_acquire) || remaining > 0) {
         HMODULE pinnedModule = nullptr;
         static int s_lockBandPinAnchor = 0;
         GetModuleHandleExW(

@@ -216,6 +216,7 @@
 #include <commctrl.h>
 #include <tlhelp32.h>
 #include <algorithm>
+#include <cstdlib>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -3390,12 +3391,17 @@ bool HookExplorerPatcherTaskbar(
 }
 
 bool ApplyQueuedEpHookOperationsOnce() {
-    if (!g_modAfterInitReached.load(std::memory_order_acquire)) {
+    if (!g_modAfterInitReached.load(std::memory_order_acquire) ||
+        g_unloading.load(std::memory_order_acquire)) {
         return false;
     }
 
     ScopedSrwExclusiveLock applyLock(
         &g_epHookApplyLock);
+
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return false;
+    }
 
     if (g_epHookApplyAttempted.exchange(
             true,
@@ -6343,6 +6349,7 @@ bool GetTaskGroupAndTaskList(
 // ---------------------------------------------------------------------------
 
 struct RenderItemEntry {
+    const void* btnGroup = nullptr;
     const void* renderInfo = nullptr;
     void* taskItem = nullptr;
 };
@@ -6357,10 +6364,12 @@ thread_local unsigned
     g_renderItemWrite = 0;
 
 void RememberRenderItem(
+    const void* btnGroup,
     const void* renderInfo,
     void* taskItem) {
 
-    if (!renderInfo) {
+    if (!btnGroup ||
+        !renderInfo) {
         return;
     }
 
@@ -6369,6 +6378,8 @@ void RememberRenderItem(
             g_renderItemWrite %
             kRenderItemEntries];
 
+    entry.btnGroup =
+        btnGroup;
     entry.renderInfo =
         renderInfo;
     entry.taskItem =
@@ -6378,10 +6389,12 @@ void RememberRenderItem(
 }
 
 bool ConsumeRenderItem(
+    const void* btnGroup,
     const void* renderInfo,
     void** taskItemOut) {
 
-    if (!renderInfo ||
+    if (!btnGroup ||
+        !renderInfo ||
         !taskItemOut) {
         return false;
     }
@@ -6401,12 +6414,16 @@ bool ConsumeRenderItem(
         RenderItemEntry& entry =
             g_renderItems[index];
 
-        if (entry.renderInfo ==
-            renderInfo) {
+        if (entry.btnGroup ==
+                btnGroup &&
+            entry.renderInfo ==
+                renderInfo) {
 
             *taskItemOut =
                 entry.taskItem;
 
+            entry.btnGroup =
+                nullptr;
             entry.renderInfo =
                 nullptr;
             entry.taskItem =
@@ -6633,6 +6650,12 @@ void RemoveDestroyedHotColors(
             entry->taskItem ==
                 taskItem;
 
+        const bool groupDestroyMatch =
+            taskGroup &&
+            !taskItem &&
+            entry->taskGroup ==
+                taskGroup;
+
         const bool groupLevelMatch =
             taskGroup &&
             entry->taskGroup ==
@@ -6641,6 +6664,7 @@ void RemoveDestroyedHotColors(
                 nullptr;
 
         if (itemMatch ||
+            groupDestroyMatch ||
             groupLevelMatch) {
 
             *link =
@@ -6847,23 +6871,26 @@ ExtractColorResult ExtractEpHotTrackColor(
             // EP un-premultiplies all nonzero-alpha pixels. Skipping the
             // division at alpha==255 is mathematically identical.
             if (a != 255) {
-                b = static_cast<BYTE>(
+                b = static_cast<BYTE>(std::min<unsigned>(
+                    255u,
                     (static_cast<unsigned>(
                          b) *
                      255u) /
-                    a);
+                        a));
 
-                g = static_cast<BYTE>(
+                g = static_cast<BYTE>(std::min<unsigned>(
+                    255u,
                     (static_cast<unsigned>(
                          g) *
                      255u) /
-                    a);
+                        a));
 
-                r = static_cast<BYTE>(
+                r = static_cast<BYTE>(std::min<unsigned>(
+                    255u,
                     (static_cast<unsigned>(
                          r) *
                      255u) /
-                    a);
+                        a));
             }
 
             BYTE maxChannel = r;
@@ -7502,6 +7529,7 @@ GetStatesFromRenderInfo_Hook(
     }
 
     RememberRenderItem(
+        pThis,
         renderInfo,
         taskItem);
 }
@@ -7642,6 +7670,7 @@ DrawBar_Hook(
         settings.source == ColorSource::Icon &&
         settings.strength > 0 &&
         ConsumeRenderItem(
+            pThis,
             renderInfo,
             &taskItem)) {
 
@@ -7669,6 +7698,7 @@ DrawBar_Hook(
     } else {
         void* ignored = nullptr;
         ConsumeRenderItem(
+            pThis,
             renderInfo,
             &ignored);
     }
@@ -7891,11 +7921,15 @@ int WINAPI StretchDIBits_Hook(
         DrawFrame* frame = CurrentDrawFrame();
         if (frame &&
             frame->awaitingMainBarStretch &&
+            xSrc == 0 &&
+            ySrc == 0 &&
             srcWidth == 1 &&
             srcHeight == 1 &&
             lpBits &&
             lpbmi &&
             lpbmi->bmiHeader.biSize >= sizeof(BITMAPINFOHEADER) &&
+            lpbmi->bmiHeader.biWidth == 1 &&
+            std::abs(lpbmi->bmiHeader.biHeight) == 1 &&
             lpbmi->bmiHeader.biBitCount == 32 &&
             iUsage == DIB_RGB_COLORS &&
             rop == SRCCOPY) {
@@ -8420,9 +8454,7 @@ void Wh_ModSettingsChanged() {
     }
 }
 
-void Wh_ModBeforeUninit() {
-    g_unloading.store(true, std::memory_order_release);
-
+static void DrainActiveHookCalls(const wchar_t* phase) {
     const ULONGLONG drainDeadline = GetTickCount64() + 2000;
     while (g_activeHookCalls.load(std::memory_order_acquire) > 0 &&
            GetTickCount64() < drainDeadline) {
@@ -8435,14 +8467,28 @@ void Wh_ModBeforeUninit() {
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                 GET_MODULE_HANDLE_EX_FLAG_PIN,
-            reinterpret_cast<LPCWSTR>(&Wh_ModBeforeUninit),
+            reinterpret_cast<LPCWSTR>(&DrainActiveHookCalls),
             &pinned);
-        Wh_Log(L"Timed out waiting for %ld active hook call(s); pinning module.",
-               remaining);
+        Wh_Log(L"%ls: timed out waiting for %ld active hook call(s); pinning module.",
+               phase, remaining);
     }
 }
 
+void Wh_ModBeforeUninit() {
+    {
+        ScopedSrwExclusiveLock applyLock(&g_epHookApplyLock);
+        g_unloading.store(true, std::memory_order_release);
+    }
+    DrainActiveHookCalls(L"Wh_ModBeforeUninit");
+}
+
 void Wh_ModUninit() {
-    g_unloading.store(true, std::memory_order_release);
+    {
+        ScopedSrwExclusiveLock applyLock(&g_epHookApplyLock);
+        g_unloading.store(true, std::memory_order_release);
+    }
+    // Re-drain after Windhawk removes hooks so any call that entered between
+    // Wh_ModBeforeUninit returning and unhooking completing drains safely.
+    DrainActiveHookCalls(L"Wh_ModUninit");
     NativeWin10::Uninitialize();
 }

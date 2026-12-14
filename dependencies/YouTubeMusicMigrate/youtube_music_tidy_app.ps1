@@ -148,6 +148,9 @@ function Write-AtomicUtf8File {
             Set-Content -LiteralPath $tmp -Value $Content -Encoding UTF8
         }
         if (Test-Path -LiteralPath $Path) {
+            if ($null -ne $acl) {
+                [System.IO.File]::SetAccessControl($Path, $acl)
+            }
             [System.IO.File]::Replace($tmp, $Path, $null)
             if ($null -ne $acl) {
                 [System.IO.File]::SetAccessControl($Path, $acl)
@@ -667,8 +670,25 @@ function Write-Section([string]$Text) {
 }
 
 function Get-BackoffSeconds([int]$Attempt) {
-    $seconds = [Math]::Pow(2, [Math]::Max(0, $Attempt - 1)) * $RetryBaseSeconds
-    return [Math]::Min([int]$seconds, 60)
+    $base = [Math]::Max(0.0, [double]$RetryBaseSeconds)
+    $exponent = [Math]::Min([Math]::Max(0, $Attempt - 1), 30)
+    $seconds = [Math]::Pow(2.0, $exponent) * $base
+    if ([double]::IsNaN($seconds) -or [double]::IsInfinity($seconds) -or $seconds -gt 60.0) {
+        return 60
+    }
+    return [int][Math]::Max(0.0, [Math]::Min($seconds, 60.0))
+}
+
+function Get-BatchDelayMilliseconds([double]$Scale = 1000.0) {
+    $delay = [double]$BatchDelaySeconds
+    if ([double]::IsNaN($delay) -or [double]::IsInfinity($delay) -or $delay -le 0.0 -or $Scale -le 0.0) {
+        return 0
+    }
+    $ms = $delay * $Scale
+    if ([double]::IsNaN($ms) -or [double]::IsInfinity($ms) -or $ms -ge [double][int]::MaxValue) {
+        return [int]::MaxValue
+    }
+    return [int][Math]::Max(0.0, [Math]::Min($ms, [double][int]::MaxValue))
 }
 
 function Get-NestedValue {
@@ -1055,7 +1075,7 @@ function New-YtmWebSession {
 
         try {
             $cookieValue = $value
-            if (($cookieValue.Contains(',') -or $cookieValue.Contains(';')) -and
+            if ($cookieValue.Contains(',') -and
                 -not ($cookieValue.StartsWith('"') -and $cookieValue.EndsWith('"'))) {
                 $cookieValue = '"' + $cookieValue + '"'
             }
@@ -3186,7 +3206,7 @@ function Get-PlaylistFullSnapshot {
         }
 
         if ($BatchDelaySeconds -gt 0) {
-            Start-PausableSleep -Milliseconds ([int]($BatchDelaySeconds * 250)) -Phase "batch delay"
+            Start-PausableSleep -Milliseconds (Get-BatchDelayMilliseconds 250) -Phase "batch delay"
         }
 
         $page++
@@ -3409,7 +3429,7 @@ function Get-LikedFullSnapshot {
         }
 
         if ($BatchDelaySeconds -gt 0) {
-            Start-PausableSleep -Milliseconds ([int]($BatchDelaySeconds * 250)) -Phase "batch delay"
+            Start-PausableSleep -Milliseconds (Get-BatchDelayMilliseconds 250) -Phase "batch delay"
         }
 
         $page++
@@ -3741,7 +3761,7 @@ function Get-LibraryFullSnapshot {
         }
 
         if ($BatchDelaySeconds -gt 0) {
-            Start-PausableSleep -Milliseconds ([int]($BatchDelaySeconds * 250)) -Phase "batch delay"
+            Start-PausableSleep -Milliseconds (Get-BatchDelayMilliseconds 250) -Phase "batch delay"
         }
 
         $page++
@@ -5671,7 +5691,7 @@ function Invoke-FeedbackBatch {
         $index += $take
 
         if ($BatchDelaySeconds -gt 0 -and $index -lt $Tokens.Count) {
-            Start-PausableSleep -Milliseconds ([int]($BatchDelaySeconds * 1000)) -Phase "batch delay"
+            Start-PausableSleep -Milliseconds (Get-BatchDelayMilliseconds 1000) -Phase "batch delay"
         }
     }
 }
@@ -5688,7 +5708,7 @@ function Invoke-LikeBatch {
             -ContextLabel ("liking song {0}/{1}" -f $index, @($Rows).Count))
 
         if ($BatchDelaySeconds -gt 0 -and $index -lt @($Rows).Count) {
-            Start-PausableSleep -Milliseconds ([int]($BatchDelaySeconds * 500)) -Phase "batch delay"
+            Start-PausableSleep -Milliseconds (Get-BatchDelayMilliseconds 500) -Phase "batch delay"
         }
     }
 }
@@ -5739,7 +5759,7 @@ function Invoke-RemovePlaylistBatch {
         $index += $take
 
         if ($BatchDelaySeconds -gt 0 -and $index -lt $actions.Count) {
-            Start-PausableSleep -Milliseconds ([int]($BatchDelaySeconds * 1000)) -Phase "batch delay"
+            Start-PausableSleep -Milliseconds (Get-BatchDelayMilliseconds 1000) -Phase "batch delay"
         }
     }
 }
@@ -7525,7 +7545,7 @@ if ($addLibraryRows.Count -gt 0) {
             $writeIndex += $take
 
             if ($BatchDelaySeconds -gt 0 -and $writeIndex -lt $selectedCount) {
-                Start-PausableSleep -Milliseconds ([int]($BatchDelaySeconds * 1000)) -Phase "batch delay"
+                Start-PausableSleep -Milliseconds (Get-BatchDelayMilliseconds 1000) -Phase "batch delay"
             }
         }
 
@@ -7652,7 +7672,7 @@ if (
 
             $index += $take
             if ($BatchDelaySeconds -gt 0 -and $index -lt $ids.Count) {
-                Start-PausableSleep -Milliseconds ([int]($BatchDelaySeconds * 1000)) -Phase "batch delay"
+                Start-PausableSleep -Milliseconds (Get-BatchDelayMilliseconds 1000) -Phase "batch delay"
             }
         }
     }

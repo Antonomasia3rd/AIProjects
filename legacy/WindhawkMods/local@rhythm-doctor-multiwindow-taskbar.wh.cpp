@@ -206,6 +206,7 @@ If a level still misbehaves, report the `CREATE-W`, `TRACK`, `STYLE`, `HOLD`,
 #include <propidl.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cwchar>
 #include <map>
@@ -266,7 +267,7 @@ void SignalWakeEvent() {
 }
 // Thread id of our own worker. Hooks ignore calls from it so the mod never
 // counts or "corrects" its own style/visibility changes.
-volatile DWORD g_workerThreadId = 0;
+std::atomic<DWORD> g_workerThreadId{0};
 
 using CreateWindowExW_t = HWND(WINAPI*)(DWORD, LPCWSTR, LPCWSTR, DWORD,
     int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID);
@@ -772,7 +773,7 @@ HWND WINAPI CreateWindowExA_Hook(DWORD exStyle, LPCSTR className,
 // guard that keeps the taskbar bits if the game ever rewrites GWL_EXSTYLE.
 // ---------------------------------------------------------------------------
 bool IsForeignThread() {
-    return GetCurrentThreadId() != g_workerThreadId;
+    return GetCurrentThreadId() != g_workerThreadId.load(std::memory_order_acquire);
 }
 
 void RecordStyleCall(HWND hwnd, int index, bool guarded) {
@@ -1289,7 +1290,7 @@ void RemoveRegistration(ITaskbarList* taskbar, HWND hwnd,
 }
 
 DWORD WINAPI WorkerThread(LPVOID) {
-    g_workerThreadId = GetCurrentThreadId();
+    g_workerThreadId.store(GetCurrentThreadId(), std::memory_order_release);
     // The worker reacts to window moves from the hooks; keep that snappy.
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -1619,7 +1620,8 @@ BOOL Wh_ModInit() {
         g_stopEvent = nullptr;
         return FALSE;
     }
-    g_worker = CreateThread(nullptr, 0, WorkerThread, nullptr, 0, nullptr);
+    DWORD workerTid = 0;
+    g_worker = CreateThread(nullptr, 0, WorkerThread, nullptr, 0, &workerTid);
     if (!g_worker) {
         CloseHandle(g_wakeEvent);
         g_wakeEvent = nullptr;
@@ -1627,6 +1629,7 @@ BOOL Wh_ModInit() {
         g_stopEvent = nullptr;
         return FALSE;
     }
+    g_workerThreadId.store(workerTid, std::memory_order_release);
     Wh_Log(L"Started v0.7.0: class=%s uniqueIDs=%d style=%d atCreation=%d "
            L"refresh=%d addTab=%d hostSuppress=%d hostClass=%s grace=%lu "
            L"interval=%lu activityLog=%d monitorLog=%d deferOffscreen=%d "
@@ -1641,11 +1644,28 @@ BOOL Wh_ModInit() {
     return TRUE;
 }
 
-void Wh_ModBeforeUninit() {
-    // From now on the hooks only pass calls through.
-    InterlockedExchange(&g_shuttingDown, 1);
-    if (g_stopEvent) SetEvent(g_stopEvent);
+static void JoinWorkerThread() {
+    if (!g_worker) {
+        return;
+    }
+    // Join the worker while hooks/trampolines are still valid (so
+    // RestoreHeldBackWindows() -> RealShowWindow() -> g_ShowWindow_Original
+    // never runs against a torn-down trampoline), servicing sent messages to
+    // avoid cross-thread SendMessage deadlocks.
+    for (;;) {
+        DWORD wait = MsgWaitForMultipleObjects(1, &g_worker, FALSE,
+                                               INFINITE, QS_SENDMESSAGE);
+        if (wait != WAIT_OBJECT_0 + 1) break;
+        MSG msg;
+        PeekMessageW(&msg, nullptr, 0, 0,
+                     PM_NOREMOVE | PM_QS_SENDMESSAGE);
+    }
+    CloseHandle(g_worker);
+    g_worker = nullptr;
+    g_workerThreadId.store(0, std::memory_order_release);
+}
 
+static void DrainActiveHookCalls(const wchar_t* phase) {
     const ULONGLONG drainDeadline = GetTickCount64() + 2000;
     while (InterlockedCompareExchange(&g_activeHookCalls, 0, 0) > 0 &&
            GetTickCount64() < drainDeadline) {
@@ -1657,32 +1677,31 @@ void Wh_ModBeforeUninit() {
         HMODULE pinned = nullptr;
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-            reinterpret_cast<LPCWSTR>(&Wh_ModBeforeUninit),
+            reinterpret_cast<LPCWSTR>(&DrainActiveHookCalls),
             &pinned);
-        Wh_Log(L"Timed out waiting for %ld active hook call(s); pinning module",
-               remaining);
+        Wh_Log(L"%ls: timed out waiting for %ld active hook call(s); pinning module",
+               phase, remaining);
     }
+}
+
+void Wh_ModBeforeUninit() {
+    // From now on the hooks only pass calls through.
+    InterlockedExchange(&g_shuttingDown, 1);
+    if (g_stopEvent) SetEvent(g_stopEvent);
+
+    // Join g_worker BEFORE returning from Wh_ModBeforeUninit so its cleanup
+    // calls to g_ShowWindow_Original complete while trampolines are still valid.
+    JoinWorkerThread();
+    DrainActiveHookCalls(L"Wh_ModBeforeUninit");
 }
 
 void Wh_ModUninit() {
     InterlockedExchange(&g_shuttingDown, 1);
     if (g_stopEvent) SetEvent(g_stopEvent);
-    if (g_worker) {
-        // Do not unload the DLL while the worker still executes mod code. The
-        // worker restores window styles with cross-thread calls, so keep
-        // servicing sent messages while waiting: if this thread happens to own
-        // one of those windows, a plain blocking wait would deadlock.
-        for (;;) {
-            DWORD wait = MsgWaitForMultipleObjects(1, &g_worker, FALSE,
-                                                   INFINITE, QS_SENDMESSAGE);
-            if (wait != WAIT_OBJECT_0 + 1) break;
-            MSG msg;
-            PeekMessageW(&msg, nullptr, 0, 0,
-                         PM_NOREMOVE | PM_QS_SENDMESSAGE);
-        }
-        CloseHandle(g_worker);
-        g_worker = nullptr;
-    }
+    JoinWorkerThread();
+    // Re-drain after Windhawk removes hooks so any call that entered between
+    // Wh_ModBeforeUninit returning and unhooking completing drains safely.
+    DrainActiveHookCalls(L"Wh_ModUninit");
     if (g_stopEvent) {
         CloseHandle(g_stopEvent);
         g_stopEvent = nullptr;

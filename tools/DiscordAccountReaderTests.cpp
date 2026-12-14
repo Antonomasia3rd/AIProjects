@@ -173,6 +173,10 @@ void TerminalAndCancel(){
     dispatch(Envelope("MESSAGE_CREATE",2,Message("623456789012345679","concurrent")));traffic->blockHistory=false;
     const auto recovered=Wait(reader,[&](const auto& view){return view.data.lastSuccess>baseline.data.lastSuccess;});
     Check(recovered.data.messages.size()==2,"a stale REST page cannot delete cached messages when a live event arrived during the request");Check(reader.Stop(2000),"concurrent recovery reader stops");
+    options=Options();traffic=std::make_shared<Traffic>();options.http=Http(traffic);options.gatewayFactory=[traffic]{return std::unique_ptr<ReaderGateway>(new FakeGateway(traffic));};
+    Check(reader.Start(options,error),"Gateway login pacing fixture starts");Wait(reader,[](const auto& view){return view.connected;});
+    traffic->socket=false;const auto paced=Wait(reader,[](const auto& view){return !view.connected&&view.status.find(L"Gateway login paused")!=std::wstring::npos;});
+    Check(traffic->connected==1&&paced.status.find(L"Gateway login paused")!=std::wstring::npos,"rapid post-READY disconnect is paced instead of immediately re-sending IDENTIFY");Check(reader.Stop(2000),"paced reader stops");
 }
 void LegacyGatewayGate(){
     aip::discord::Options options;options.sendEnabled=true;options.clearOnStop=false;options.refreshMs=1000;options.operationTimeoutMs=200;

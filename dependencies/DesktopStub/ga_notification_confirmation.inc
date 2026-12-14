@@ -39,7 +39,7 @@ static void QueueUserConfirmationAction(const std::wstring& arguments)
         g_confirmationActions.push_back(action);
     }
 #ifndef DESKTOPSTUB_TEST_NOTIFICATION_TOAST
-    if(g_hwnd)PostMessageW(g_hwnd,WM_APP_NOTIFICATION_CONFIRMATION,0,0);
+    if(const HWND mainHwnd=GetMainHwnd())PostMessageW(mainHwnd,WM_APP_NOTIFICATION_CONFIRMATION,0,0);
 #endif
 }
 

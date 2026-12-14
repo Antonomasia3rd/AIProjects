@@ -19,7 +19,7 @@ static bool AcquireGdiPlus()
         Status status = GdiplusStartup(&token, &input, nullptr);
         if (status != Ok)
         {
-            LogText(g_ui.gdiPlusStartupFailedMessage);
+            LogText(GetUiStringsSnapshot()->gdiPlusStartupFailedMessage);
             return false;
         }
         g_gdiPlusToken = token;
@@ -129,7 +129,7 @@ static bool GdiOk(Status status, const wchar_t* operation)
     if (status == Ok)
         return true;
 
-    Log(g_ui.gdiPlusOperationFailed.c_str(), operation ? operation : L"operation", static_cast<int>(status));
+    Log(GetUiStringsSnapshot()->gdiPlusOperationFailed.c_str(), operation ? operation : L"operation", static_cast<int>(status));
     return false;
 }
 
@@ -1569,7 +1569,7 @@ bool SavePNG(Bitmap* b, const wchar_t* f)
     const wchar_t* pathForLog = (f && *f) ? f : L"(empty path)";
     if (!b || !f || !*f || !FindPngEncoder())
     {
-        Log(g_ui.savePngInvalidInput.c_str(), pathForLog);
+        Log(GetUiStringsSnapshot()->savePngInvalidInput.c_str(), pathForLog);
         return false;
     }
 
@@ -1581,7 +1581,7 @@ bool SavePNG(Bitmap* b, const wchar_t* f)
     if (saveStatus != Ok)
     {
         DeleteFileW(tempPath.c_str());
-        Log(g_ui.savePngGdiFailure.c_str(), path.c_str(), static_cast<int>(saveStatus));
+        Log(GetUiStringsSnapshot()->savePngGdiFailure.c_str(), path.c_str(), static_cast<int>(saveStatus));
         return false;
     }
 
@@ -1598,7 +1598,7 @@ bool SavePNG(Bitmap* b, const wchar_t* f)
         finalErr = GetLastError();
         if (attempt < maxAttempts && retryDelayMs > 0)
         {
-            Log(g_ui.savePngReplaceRetrying.c_str(), attempt, maxAttempts, path.c_str(), finalErr, Win32ErrorString(finalErr).c_str(), retryDelayMs);
+            Log(GetUiStringsSnapshot()->savePngReplaceRetrying.c_str(), attempt, maxAttempts, path.c_str(), finalErr, Win32ErrorString(finalErr).c_str(), retryDelayMs);
             Sleep(static_cast<DWORD>(retryDelayMs));
         }
     }
@@ -1607,7 +1607,7 @@ bool SavePNG(Bitmap* b, const wchar_t* f)
         finalErr = ERROR_WRITE_FAULT;
 
     DeleteFileW(tempPath.c_str());
-    Log(g_ui.savePngReplaceFailed.c_str(), path.c_str(), tempPath.c_str());
+    Log(GetUiStringsSnapshot()->savePngReplaceFailed.c_str(), path.c_str(), tempPath.c_str());
     LogWin32Failure(L"MoveFileExW", finalErr);
     SetLastError(finalErr);
     return false;

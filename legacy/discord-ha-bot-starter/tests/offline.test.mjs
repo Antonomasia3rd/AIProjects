@@ -268,7 +268,11 @@ test('tar -tvf validation accepts regular files/dirs and rejects links, devices,
   assert.throws(() => validateVerboseArchiveListing('crw-r--r--  0 0 0 0 Oct 15 12:34 dev/null'), /unsupported entry type/);
   assert.throws(() => validateVerboseArchiveListing('-rw-r--r--  0 0 0 10 Oct 15 12:34 ../escape.txt'), /path traversal/);
   assert.throws(() => validateVerboseArchiveListing('-rw-r--r--  0 0 0 10 Oct 15 12:34 /abs/file.txt'), /absolute/);
+  assert.throws(() => validateVerboseArchiveListing('-rw-r--r--  0 0 0 10 Oct 15 12:34 ././../escape.txt'), /path traversal/);
+  assert.throws(() => validateVerboseArchiveListing('-rw-r--r--  0 0 0 10 Oct 15 12:34 ././/abs/file.txt'), /absolute/);
+  assert.throws(() => validateVerboseArchiveListing('-rw-r--r--  0 0 0 10 Oct 15 12:34 ././C:/evil.txt'), /absolute/);
   assert.throws(() => validateVerboseArchiveListing('-rw-r--r--  0 0 0 10 Oct 15 12:34 .env'), /\.env/);
+  validateVerboseArchiveListing('-rw-r--r--  0 0 0 10 Oct 15 12:34 ././src/index.ts');
 });
 
 test('visibility helpers fail closed when permissionsFor is missing', () => {

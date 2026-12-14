@@ -215,6 +215,8 @@ static bool ParseCommandLine(
         }
     }
 
+    int loggingToggle = 0;
+    int startupToggle = 0;
     bool ok = true;
     for (int i = 1; ok && i < argc; ++i)
     {
@@ -256,21 +258,31 @@ static bool ParseCommandLine(
             }
             options.settings.push_back(std::move(setting));
         }
-        else if (aip::EqualsI(arg, L"--logging"))
+        else if (aip::EqualsI(arg, L"--logging") || aip::EqualsI(arg, L"--no-logging"))
         {
-            QueueBooleanSetting(options, L"LoggingEnabled", true);
+            bool enabled = aip::EqualsI(arg, L"--logging");
+            int direction = enabled ? 1 : -1;
+            if (loggingToggle != 0 && loggingToggle != direction)
+            {
+                error = L"Cannot combine --logging and --no-logging.";
+                ok = false;
+                break;
+            }
+            loggingToggle = direction;
+            QueueBooleanSetting(options, L"LoggingEnabled", enabled);
         }
-        else if (aip::EqualsI(arg, L"--no-logging"))
+        else if (aip::EqualsI(arg, L"--startup") || aip::EqualsI(arg, L"--no-startup"))
         {
-            QueueBooleanSetting(options, L"LoggingEnabled", false);
-        }
-        else if (aip::EqualsI(arg, L"--startup"))
-        {
-            QueueBooleanSetting(options, L"RunAtStartup", true);
-        }
-        else if (aip::EqualsI(arg, L"--no-startup"))
-        {
-            QueueBooleanSetting(options, L"RunAtStartup", false);
+            bool enabled = aip::EqualsI(arg, L"--startup");
+            int direction = enabled ? 1 : -1;
+            if (startupToggle != 0 && startupToggle != direction)
+            {
+                error = L"Cannot combine --startup and --no-startup.";
+                ok = false;
+                break;
+            }
+            startupToggle = direction;
+            QueueBooleanSetting(options, L"RunAtStartup", enabled);
         }
         else if (aip::EqualsI(arg, L"--reload"))
         {

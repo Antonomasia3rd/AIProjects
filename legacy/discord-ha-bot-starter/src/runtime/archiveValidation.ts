@@ -1,5 +1,5 @@
 export function validateArchiveEntry(entry: string): void {
-  const clean = entry.replace(/\\/g, "/").replace(/^\.\//, "");
+  const clean = entry.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
   if (!clean) return;
   if (clean.startsWith("/") || /^[A-Za-z]:/.test(clean)) {
     throw new Error(`Update archive contains an absolute or drive-relative path: ${entry}`);

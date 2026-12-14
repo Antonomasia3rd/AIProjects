@@ -14,12 +14,12 @@ static std::wstring ExceptionTextToWide(const std::exception& ex)
             return decoded;
     }
 
-    return g_ui.unknownException.empty() ? L"unknown exception" : g_ui.unknownException;
+    return GetUiStringsSnapshot()->unknownException.empty() ? L"unknown exception" : GetUiStringsSnapshot()->unknownException;
 }
 
 static std::wstring UnknownExceptionText()
 {
-    return g_ui.unknownException.empty() ? L"unknown exception" : g_ui.unknownException;
+    return GetUiStringsSnapshot()->unknownException.empty() ? L"unknown exception" : GetUiStringsSnapshot()->unknownException;
 }
 // -----------------------------------------------------------------------------
 // Helpers
@@ -108,9 +108,10 @@ void Log(const wchar_t* fmt, ...)
                     err = ERROR_WRITE_FAULT;
                 if (!g_logWriteFailureReported.exchange(true))
                 {
-                    const wchar_t* failureFmt = g_ui.logWriteFailed.empty()
+                    const auto ui = GetUiStringsSnapshot();
+                    const wchar_t* failureFmt = ui->logWriteFailed.empty()
                         ? L"[!] Log file write failed (error %lu: %s): %s"
-                        : g_ui.logWriteFailed.c_str();
+                        : ui->logWriteFailed.c_str();
                     std::wstring failureLine = ts + FormatWide(failureFmt, err, Win32ErrorString(err).c_str(), logPath.c_str());
                     bufferLine(failureLine);
                 }
@@ -147,7 +148,7 @@ static void ReplayLogBufferToConsole()
 
 static void LogWin32FailureText(const wchar_t* what, DWORD err)
 {
-    Log(g_ui.win32FailureFmt.c_str(), what, err, Win32ErrorString(err).c_str());
+    Log(GetUiStringsSnapshot()->win32FailureFmt.c_str(), what, err, Win32ErrorString(err).c_str());
 }
 
 void LogWin32Failure(const wchar_t* what, DWORD err = GetLastError())
@@ -184,7 +185,7 @@ static void TrimIdleWorkingSetIfConfigured()
     {
         DWORD err = GetLastError();
         if (err != ERROR_SUCCESS)
-            LogWin32FailureText(g_ui.trimWorkingSetOperation.c_str(), err);
+            LogWin32FailureText(GetUiStringsSnapshot()->trimWorkingSetOperation.c_str(), err);
     }
 #endif
 }
@@ -228,7 +229,7 @@ static void ApplyConsoleSetting(bool enable, bool writeIni, bool logState)
             ReplayLogBufferToConsole();
             if (streamBindError != 0)
                 Log(L"[w] One or more CRT console streams could not be rebound (errno=%d).", static_cast<int>(streamBindError));
-            LogText(g_ui.consoleAllocated);
+            LogText(GetUiStringsSnapshot()->consoleAllocated);
         }
     }
     else
@@ -244,7 +245,10 @@ static void ApplyConsoleSetting(bool enable, bool writeIni, bool logState)
     if (writeIni && !IniWrite(L"Settings", L"ShowConsole", g_console ? L"1" : L"0"))
         return;
     if (logState)
-        Log(g_ui.consoleSummary.c_str(), StateOn(g_console));
+    {
+        const auto ui = GetUiStringsSnapshot();
+        Log(ui->consoleSummary.c_str(), g_console ? ui->onText.c_str() : ui->offText.c_str());
+    }
 }
 
 static void FlushStartupWarnings()
@@ -375,7 +379,7 @@ static std::wstring IntToWString(int value)
 static std::wstring TimeoutDisplayText(int timeoutMs)
 {
     if (timeoutMs <= 0)
-        return g_ui.timeoutInfiniteText.empty() ? L"infinite" : g_ui.timeoutInfiniteText;
+        return GetUiStringsSnapshot()->timeoutInfiniteText.empty() ? L"infinite" : GetUiStringsSnapshot()->timeoutInfiniteText;
     return IntToWString(timeoutMs) + L" ms";
 }
 
@@ -398,9 +402,10 @@ bool IniWrite(const wchar_t* s, const wchar_t* k, const wchar_t* v)
     if (err == ERROR_SUCCESS)
         err = ERROR_WRITE_FAULT;
 
-    const wchar_t* fmt = g_ui.iniWriteFailed.empty()
+    const auto ui = GetUiStringsSnapshot();
+    const wchar_t* fmt = ui->iniWriteFailed.empty()
         ? L"[!] Failed to write INI value [%s] %s (error %lu: %s)."
-        : g_ui.iniWriteFailed.c_str();
+        : ui->iniWriteFailed.c_str();
     Log(fmt, s ? s : L"", k ? k : L"", err, Win32ErrorString(err).c_str());
     return false;
 }

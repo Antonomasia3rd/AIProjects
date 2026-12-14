@@ -524,13 +524,13 @@ static bool Appx_Update_LiveTileXmlBare(const std::wstring& tileXml, std::wstrin
     if (!CurrentProcessPackageFullName(packageFullName))
     {
         DWORD err = GetLastError();
-        failureMessage = FormatWide(g_ui.liveTileUpdateRequiresIdentityDetails.c_str(), static_cast<unsigned long>(err));
+        failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileUpdateRequiresIdentityDetails.c_str(), static_cast<unsigned long>(err));
         return false;
     }
 
     if (TrimCopy(tileXml).empty())
     {
-        failureMessage = g_ui.liveTileXmlEmpty;
+        failureMessage = GetUiStringsSnapshot()->liveTileXmlEmpty;
         return false;
     }
 
@@ -545,20 +545,20 @@ static bool Appx_Update_LiveTileXmlBare(const std::wstring& tileXml, std::wstrin
     }
     catch (const winrt::hresult_error& e)
     {
-        failureMessage = FormatWide(g_ui.liveTileUpdateFailedHresult.c_str(), Hex64(static_cast<uint32_t>(e.code().value)).c_str());
+        failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileUpdateFailedHresult.c_str(), Hex64(static_cast<uint32_t>(e.code().value)).c_str());
         std::wstring msg = e.message().c_str();
         if (!msg.empty())
-            failureMessage += FormatWide(g_ui.liveTileErrorMessageSuffix.c_str(), msg.c_str());
+            failureMessage += FormatWide(GetUiStringsSnapshot()->liveTileErrorMessageSuffix.c_str(), msg.c_str());
         return false;
     }
     catch (const std::exception& ex)
     {
-        failureMessage = FormatWide(g_ui.liveTileUpdateFailedException.c_str(), ExceptionTextToWide(ex).c_str());
+        failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileUpdateFailedException.c_str(), ExceptionTextToWide(ex).c_str());
         return false;
     }
     catch (...)
     {
-        failureMessage = FormatWide(g_ui.liveTileUpdateFailedException.c_str(), UnknownExceptionText().c_str());
+        failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileUpdateFailedException.c_str(), UnknownExceptionText().c_str());
         return false;
     }
 }
@@ -617,7 +617,7 @@ static bool Appx_Clear_LiveTileBare(std::wstring& failureMessage,bool shutdownPo
     if (!CurrentProcessPackageFullName(packageFullName))
     {
         DWORD err = GetLastError();
-        failureMessage = FormatWide(g_ui.liveTileClearRequiresIdentityDetails.c_str(), static_cast<unsigned long>(err));
+        failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileClearRequiresIdentityDetails.c_str(), static_cast<unsigned long>(err));
         return false;
     }
 
@@ -648,20 +648,20 @@ static bool Appx_Clear_LiveTileBare(std::wstring& failureMessage,bool shutdownPo
     }
     catch (const winrt::hresult_error& e)
     {
-        failureMessage = FormatWide(g_ui.liveTileClearFailedHresult.c_str(), Hex64(static_cast<uint32_t>(e.code().value)).c_str());
+        failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileClearFailedHresult.c_str(), Hex64(static_cast<uint32_t>(e.code().value)).c_str());
         std::wstring msg = e.message().c_str();
         if (!msg.empty())
-            failureMessage += FormatWide(g_ui.liveTileErrorMessageSuffix.c_str(), msg.c_str());
+            failureMessage += FormatWide(GetUiStringsSnapshot()->liveTileErrorMessageSuffix.c_str(), msg.c_str());
         return false;
     }
     catch (const std::exception& ex)
     {
-        failureMessage = FormatWide(g_ui.liveTileClearFailedException.c_str(), ExceptionTextToWide(ex).c_str());
+        failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileClearFailedException.c_str(), ExceptionTextToWide(ex).c_str());
         return false;
     }
     catch (...)
     {
-        failureMessage = FormatWide(g_ui.liveTileClearFailedException.c_str(), UnknownExceptionText().c_str());
+        failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileClearFailedException.c_str(), UnknownExceptionText().c_str());
         return false;
     }
 }
@@ -699,7 +699,7 @@ static bool Appx_Update_LiveTileFromPendingXmlForActivationStub(std::wstring& fa
     tileXml = BuildLiveTileXml(GetExeDir(), manifestInfo, fallbackAssets);
     if (tileXml.empty())
     {
-    failureMessage = g_ui.liveTileNoPendingXmlOrAssets;
+    failureMessage = GetUiStringsSnapshot()->liveTileNoPendingXmlOrAssets;
     return false;
 }
 
@@ -1057,11 +1057,11 @@ static bool TryReadRegisteredPackageViaPowerShell(
     if (!PS_Run(command))
     {
         std::lock_guard<std::mutex> lk(g_psMutex);
-        failureMessage = g_ui.powerShellPackageLookupFailed;
+        failureMessage = GetUiStringsSnapshot()->powerShellPackageLookupFailed;
         if (!TrimCopy(g_psMsg).empty())
-            failureMessage += FormatWide(g_ui.liveTilePowerShellFailureDetailsSuffix.c_str(), TrimCopy(g_psMsg).c_str());
+            failureMessage += FormatWide(GetUiStringsSnapshot()->liveTilePowerShellFailureDetailsSuffix.c_str(), TrimCopy(g_psMsg).c_str());
         if (!TrimCopy(g_psOut).empty())
-            failureMessage += FormatWide(g_ui.liveTilePowerShellOutputDetailsSuffix.c_str(), TrimCopy(g_psOut).c_str());
+            failureMessage += FormatWide(GetUiStringsSnapshot()->liveTilePowerShellOutputDetailsSuffix.c_str(), TrimCopy(g_psOut).c_str());
         return false;
     }
 
@@ -1091,9 +1091,9 @@ static bool TryReadRegisteredPackageViaPowerShell(
     size_t sep = selectedLine.find(L"|@|");
     if (sep == std::wstring::npos)
     {
-        failureMessage = FormatWide(g_ui.powerShellPackageLookupNoPackage.c_str(), manifestInfo.identityName.c_str());
+        failureMessage = FormatWide(GetUiStringsSnapshot()->powerShellPackageLookupNoPackage.c_str(), manifestInfo.identityName.c_str());
         if (!out.empty())
-            failureMessage += FormatWide(g_ui.liveTilePowerShellOutputDetailsSuffix.c_str(), out.c_str());
+            failureMessage += FormatWide(GetUiStringsSnapshot()->liveTilePowerShellOutputDetailsSuffix.c_str(), out.c_str());
         return false;
     }
 
@@ -1101,11 +1101,11 @@ static bool TryReadRegisteredPackageViaPowerShell(
     packageFullName = TrimCopy(selectedLine.substr(sep + 3));
     if (packageFamilyName.empty() || packageFullName.empty())
     {
-        failureMessage = FormatWide(g_ui.powerShellPackageLookupIncomplete.c_str(), selectedLine.c_str());
+        failureMessage = FormatWide(GetUiStringsSnapshot()->powerShellPackageLookupIncomplete.c_str(), selectedLine.c_str());
         return false;
     }
 
-    Log(g_ui.powerShellPackageLookupFound.c_str(), packageFullName.c_str());
+    Log(GetUiStringsSnapshot()->powerShellPackageLookupFound.c_str(), packageFullName.c_str());
     return true;
 }
 
@@ -1135,7 +1135,7 @@ static bool FindRegisteredPackageFamilyNameForManifest(
             packageFullName = id.FullName().c_str();
             if (packageFamilyName.empty())
                 return false;
-            Log(g_ui.liveTilePackageLookupFound.c_str(), source, packageFullName.c_str());
+            Log(GetUiStringsSnapshot()->liveTilePackageLookupFound.c_str(), source, packageFullName.c_str());
             return true;
         };
 
@@ -1184,18 +1184,18 @@ static bool FindRegisteredPackageFamilyNameForManifest(
                 return true;
         }
 
-        apiFailure = FormatWide(g_ui.liveTileWinRtPackageLookupNoPackage.c_str(), manifestInfo.identityName.c_str());
+        apiFailure = FormatWide(GetUiStringsSnapshot()->liveTileWinRtPackageLookupNoPackage.c_str(), manifestInfo.identityName.c_str());
     }
     catch (const winrt::hresult_error& e)
     {
-        apiFailure = FormatWide(g_ui.liveTileWinRtPackageLookupFailedHresult.c_str(), Hex64(static_cast<uint32_t>(e.code().value)).c_str());
+        apiFailure = FormatWide(GetUiStringsSnapshot()->liveTileWinRtPackageLookupFailedHresult.c_str(), Hex64(static_cast<uint32_t>(e.code().value)).c_str());
         std::wstring msg = e.message().c_str();
         if (!msg.empty())
-            apiFailure += FormatWide(g_ui.liveTileErrorMessageSuffix.c_str(), msg.c_str());
+            apiFailure += FormatWide(GetUiStringsSnapshot()->liveTileErrorMessageSuffix.c_str(), msg.c_str());
     }
     catch (...)
     {
-        apiFailure = FormatWide(g_ui.liveTileWinRtPackageLookupFailedException.c_str(), UnknownExceptionText().c_str());
+        apiFailure = FormatWide(GetUiStringsSnapshot()->liveTileWinRtPackageLookupFailedException.c_str(), UnknownExceptionText().c_str());
     }
 
     LogText(apiFailure);
@@ -1204,7 +1204,7 @@ static bool FindRegisteredPackageFamilyNameForManifest(
     if (TryReadRegisteredPackageViaPowerShell(manifestInfo, packageFamilyName, packageFullName, psFailure))
         return true;
 
-    failureMessage = FormatWide(g_ui.liveTilePackageLookupFallbackFailure.c_str(), apiFailure.c_str(), psFailure.c_str());
+    failureMessage = FormatWide(GetUiStringsSnapshot()->liveTilePackageLookupFallbackFailure.c_str(), apiFailure.c_str(), psFailure.c_str());
     return false;
 }
 
@@ -1240,12 +1240,12 @@ static bool EnsurePackagedLiveTileUpdateStubRegistered(
     if (refreshExistingPackage)
     {
         s_refreshedWin8BrokerRegistrationThisProcess = true;
-        Log(g_ui.liveTileExistingPackageRefresh.c_str(),
+        Log(GetUiStringsSnapshot()->liveTileExistingPackageRefresh.c_str(),
             existingPackageFullName.c_str());
     }
     else
     {
-        Log(g_ui.liveTilePackageLookupNotFound.c_str(), lookupFailure.c_str());
+        Log(GetUiStringsSnapshot()->liveTilePackageLookupNotFound.c_str(), lookupFailure.c_str());
     }
 
     std::wstring manifestPath;
@@ -1253,20 +1253,20 @@ static bool EnsurePackagedLiveTileUpdateStubRegistered(
     DWORD manifestError = ERROR_SUCCESS;
     if (!EnsureAppxManifest(manifestPath, manifestCreated, manifestError))
     {
-        failureMessage = FormatWide(g_ui.liveTilePrepareManifestForHelperFailed.c_str(),
+        failureMessage = FormatWide(GetUiStringsSnapshot()->liveTilePrepareManifestForHelperFailed.c_str(),
             manifestPath.c_str(), static_cast<unsigned long>(manifestError));
         LogText(failureMessage);
         return false;
     }
 
     if (manifestCreated)
-        Log(g_ui.appxManifestCreated.c_str(), manifestPath.c_str());
+        Log(GetUiStringsSnapshot()->appxManifestCreated.c_str(), manifestPath.c_str());
     else
-        Log(g_ui.appxManifestExisting.c_str(), manifestPath.c_str());
+        Log(GetUiStringsSnapshot()->appxManifestExisting.c_str(), manifestPath.c_str());
 
     LogText((Win8LiveTileBrokerAppEnabled() && ConfiguredManifestCompatibilityTarget() != ManifestCompatibilityTarget::Windows10) ?
-        g_ui.liveTileRegisteringManifestBroker :
-        g_ui.liveTileRegisteringManifestHelper);
+        GetUiStringsSnapshot()->liveTileRegisteringManifestBroker :
+        GetUiStringsSnapshot()->liveTileRegisteringManifestHelper);
     std::wstring registrationFailure;
     bool registrationOk = false;
     if (ConfiguredManifestCompatibilityTarget() == ManifestCompatibilityTarget::Windows10)
@@ -1281,7 +1281,7 @@ static bool EnsurePackagedLiveTileUpdateStubRegistered(
         auto setPowerShellFailureMessage = [&]()
         {
             std::lock_guard<std::mutex> lk(g_psMutex);
-            registrationFailure = g_psMsg.empty() ? g_ui.powerShellRegistrationFailed : g_psMsg;
+            registrationFailure = g_psMsg.empty() ? GetUiStringsSnapshot()->powerShellRegistrationFailed : g_psMsg;
         };
         std::wstring ps = aip::BuildAppxRegistrationScript(
             {manifestPath, true},
@@ -1298,7 +1298,7 @@ static bool EnsurePackagedLiveTileUpdateStubRegistered(
             // dev package and immediately register the loose package again.
             if (refreshExistingPackage && !existingPackageFullName.empty())
             {
-                Log(g_ui.liveTileRegistrationBlockedRemoving.c_str(),
+                Log(GetUiStringsSnapshot()->liveTileRegistrationBlockedRemoving.c_str(),
                     existingPackageFullName.c_str());
                 std::wstring retryPs =
                     L"Remove-AppxPackage -Package " +
@@ -1316,10 +1316,10 @@ static bool EnsurePackagedLiveTileUpdateStubRegistered(
 
     if (!registrationOk)
     {
-        failureMessage = FormatWide(g_ui.liveTileHelperRegistrationFailed.c_str(), registrationFailure.c_str());
+        failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileHelperRegistrationFailed.c_str(), registrationFailure.c_str());
         if (hadExistingPackage)
         {
-            Log(g_ui.liveTileContinueExistingPackage.c_str(),
+            Log(GetUiStringsSnapshot()->liveTileContinueExistingPackage.c_str(),
                 failureMessage.c_str(), existingPackageFullName.c_str());
             packageFamilyName = existingPackageFamilyName;
             packageFullName = existingPackageFullName;
@@ -1329,15 +1329,15 @@ static bool EnsurePackagedLiveTileUpdateStubRegistered(
         return false;
     }
 
-    LogText(g_ui.liveTileHelperRegistrationVerifying);
+    LogText(GetUiStringsSnapshot()->liveTileHelperRegistrationVerifying);
     lookupFailure.clear();
     if (FindRegisteredPackageFamilyNameForManifest(manifestInfo, packageFamilyName, packageFullName, lookupFailure))
     {
-        Log(g_ui.liveTileHelperPackageReady.c_str(), packageFullName.c_str());
+        Log(GetUiStringsSnapshot()->liveTileHelperPackageReady.c_str(), packageFullName.c_str());
         return true;
     }
 
-    failureMessage = FormatWide(g_ui.liveTileHelperPackageMissingAfterRegister.c_str(), lookupFailure.c_str());
+    failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileHelperPackageMissingAfterRegister.c_str(), lookupFailure.c_str());
     LogText(failureMessage);
     return false;
 }
@@ -1362,42 +1362,42 @@ static bool ForceRegisterWin8HelperManifestForBackgroundTask(
     DWORD manifestError = ERROR_SUCCESS;
     if (!EnsureAppxManifest(manifestPath, manifestCreated, manifestError))
     {
-        failureMessage = FormatWide(g_ui.liveTilePrepareManifestForBackgroundTaskFailed.c_str(),
+        failureMessage = FormatWide(GetUiStringsSnapshot()->liveTilePrepareManifestForBackgroundTaskFailed.c_str(),
             manifestPath.c_str(), static_cast<unsigned long>(manifestError));
         return false;
     }
 
     if (manifestCreated)
-        Log(g_ui.appxManifestCreated.c_str(), manifestPath.c_str());
+        Log(GetUiStringsSnapshot()->appxManifestCreated.c_str(), manifestPath.c_str());
     else
-        Log(g_ui.appxManifestExisting.c_str(), manifestPath.c_str());
+        Log(GetUiStringsSnapshot()->appxManifestExisting.c_str(), manifestPath.c_str());
 
     static bool refreshedThisProcess = false;
     if (!refreshedThisProcess)
     {
-        LogText(g_ui.liveTileRegisteringBackgroundTaskManifest);
+        LogText(GetUiStringsSnapshot()->liveTileRegisteringBackgroundTaskManifest);
         std::wstring ps = aip::BuildAppxRegistrationScript(
             {manifestPath, true},
             aip::PowerShellSingleQuotedString);
         if (!PS_Run(ps))
         {
             std::lock_guard<std::mutex> lk(g_psMutex);
-            failureMessage = g_ui.liveTileBackgroundTaskRegistrationFailed;
+            failureMessage = GetUiStringsSnapshot()->liveTileBackgroundTaskRegistrationFailed;
             if (!TrimCopy(g_psMsg).empty())
-                failureMessage += FormatWide(g_ui.liveTilePowerShellFailureDetailsSuffix.c_str(), TrimCopy(g_psMsg).c_str());
+                failureMessage += FormatWide(GetUiStringsSnapshot()->liveTilePowerShellFailureDetailsSuffix.c_str(), TrimCopy(g_psMsg).c_str());
             if (!TrimCopy(g_psOut).empty())
-                failureMessage += FormatWide(g_ui.liveTilePowerShellOutputDetailsSuffix.c_str(), TrimCopy(g_psOut).c_str());
+                failureMessage += FormatWide(GetUiStringsSnapshot()->liveTilePowerShellOutputDetailsSuffix.c_str(), TrimCopy(g_psOut).c_str());
             return false;
         }
         refreshedThisProcess = true;
-        LogText(g_ui.liveTileBackgroundTaskRegistrationVerifying);
+        LogText(GetUiStringsSnapshot()->liveTileBackgroundTaskRegistrationVerifying);
     }
 
     std::wstring lookupFailure;
     if (FindRegisteredPackageFamilyNameForManifest(manifestInfo, packageFamilyName, packageFullName, lookupFailure))
         return true;
 
-    failureMessage = FormatWide(g_ui.liveTileBackgroundTaskPackageMissingAfterRegister.c_str(), lookupFailure.c_str());
+    failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileBackgroundTaskPackageMissingAfterRegister.c_str(), lookupFailure.c_str());
     return false;
 }
 
@@ -1446,9 +1446,9 @@ static std::vector<LiveTileSuccessLogWatch> PreparePackagedLiveTileActivationWat
         if (ReadTextFile(PendingLiveTileXmlPath(), pendingXmlText) && !pendingXmlText.empty())
         {
             if (WriteUtf8BomTextFile(packagePendingXml, pendingXmlText))
-                Log(g_ui.liveTilePendingXmlMirrored.c_str(), packagePendingXml.c_str());
+                Log(GetUiStringsSnapshot()->liveTilePendingXmlMirrored.c_str(), packagePendingXml.c_str());
             else
-                Log(g_ui.liveTilePendingXmlMirrorFailed.c_str(), packagePendingXml.c_str(), static_cast<unsigned long>(GetLastError()));
+                Log(GetUiStringsSnapshot()->liveTilePendingXmlMirrorFailed.c_str(), packagePendingXml.c_str(), static_cast<unsigned long>(GetLastError()));
         }
     }
 
@@ -1477,7 +1477,7 @@ static bool TriggerPackagedLiveTileBackgroundTask(
             {
                 if (!allowWorkerFallback)
                 {
-                    failureMessage = FormatWide(g_ui.liveTileBackgroundTaskFailedHresult.c_str(),
+                    failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileBackgroundTaskFailedHresult.c_str(),
                         Hex64(static_cast<uint32_t>(RPC_E_CHANGED_MODE)).c_str());
                     return false;
                 }
@@ -1493,12 +1493,12 @@ static bool TriggerPackagedLiveTileBackgroundTask(
                 }
                 catch (const std::exception& ex)
                 {
-                    failureMessage = FormatWide(g_ui.liveTileBackgroundTaskFailedException.c_str(), ExceptionTextToWide(ex).c_str());
+                    failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileBackgroundTaskFailedException.c_str(), ExceptionTextToWide(ex).c_str());
                     return false;
                 }
                 catch (...)
                 {
-                    failureMessage = FormatWide(g_ui.liveTileBackgroundTaskFailedException.c_str(), UnknownExceptionText().c_str());
+                    failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileBackgroundTaskFailedException.c_str(), UnknownExceptionText().c_str());
                     return false;
                 }
                 return workerOk;
@@ -1512,7 +1512,7 @@ static bool TriggerPackagedLiveTileBackgroundTask(
                 executionManager.RequestAccessAsync(),
                 backgroundTaskTimeout,
                 L"Background task access request timed out.");
-            Log(g_ui.liveTileBackgroundAccessRequestReturned.c_str(),
+            Log(GetUiStringsSnapshot()->liveTileBackgroundAccessRequestReturned.c_str(),
                 BackgroundAccessStatusText(access).c_str(), static_cast<int>(access));
 
             const std::wstring taskName = ManifestLiveTileBackgroundTaskName();
@@ -1524,7 +1524,7 @@ static bool TriggerPackagedLiveTileBackgroundTask(
                 auto registration = item.Value();
                 if (IEquals(std::wstring(registration.Name().c_str()), taskName))
                 {
-                    Log(g_ui.liveTileBackgroundTaskRemovingPrevious.c_str(), taskName.c_str());
+                    Log(GetUiStringsSnapshot()->liveTileBackgroundTaskRemovingPrevious.c_str(), taskName.c_str());
                     registration.Unregister(true);
                 }
             }
@@ -1537,49 +1537,49 @@ static bool TriggerPackagedLiveTileBackgroundTask(
             builder.TaskEntryPoint(winrt::hstring(entryPoint));
             builder.SetTrigger(trigger);
             auto registration = builder.Register();
-            Log(g_ui.liveTileBackgroundTaskRegistered.c_str(),
+            Log(GetUiStringsSnapshot()->liveTileBackgroundTaskRegistered.c_str(),
                 std::wstring(registration.Name().c_str()).c_str(), entryPoint.c_str());
 
             ApplicationTriggerResult result = aip::AwaitWinrtOperation(
                 trigger.RequestAsync(),
                 backgroundTaskTimeout,
                 L"Background task activation request timed out.");
-            Log(g_ui.liveTileBackgroundTaskRequestReturned.c_str(),
+            Log(GetUiStringsSnapshot()->liveTileBackgroundTaskRequestReturned.c_str(),
                 ApplicationTriggerResultName(result), static_cast<int>(result));
 
             if (result != ApplicationTriggerResult::Allowed && result != ApplicationTriggerResult::CurrentlyRunning)
             {
-                failureMessage = FormatWide(g_ui.liveTileBackgroundTaskRequestFailed.c_str(),
+                failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileBackgroundTaskRequestFailed.c_str(),
                     ApplicationTriggerResultName(result));
                 return false;
             }
 
             if (WaitForPackagedLiveTileHelperSuccess(successWatches, 10000))
             {
-                LogText(g_ui.liveTileBackgroundTaskReportedSuccess);
+                LogText(GetUiStringsSnapshot()->liveTileBackgroundTaskReportedSuccess);
                 return true;
             }
 
-            failureMessage = FormatWide(g_ui.liveTileBackgroundTaskNoSuccess.c_str(), ApplicationTriggerResultName(result));
+            failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileBackgroundTaskNoSuccess.c_str(), ApplicationTriggerResultName(result));
             return false;
         }
         catch (const winrt::hresult_error& e)
         {
-            failureMessage = FormatWide(g_ui.liveTileBackgroundTaskFailedHresult.c_str(),
+            failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileBackgroundTaskFailedHresult.c_str(),
                 Hex64(static_cast<uint32_t>(e.code().value)).c_str());
             std::wstring msg = e.message().c_str();
             if (!msg.empty())
-                failureMessage += FormatWide(g_ui.liveTileErrorMessageSuffix.c_str(), msg.c_str());
+                failureMessage += FormatWide(GetUiStringsSnapshot()->liveTileErrorMessageSuffix.c_str(), msg.c_str());
             return false;
         }
         catch (const std::exception& ex)
         {
-            failureMessage = FormatWide(g_ui.liveTileBackgroundTaskFailedException.c_str(), ExceptionTextToWide(ex).c_str());
+            failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileBackgroundTaskFailedException.c_str(), ExceptionTextToWide(ex).c_str());
             return false;
         }
         catch (...)
         {
-            failureMessage = FormatWide(g_ui.liveTileBackgroundTaskFailedException.c_str(), UnknownExceptionText().c_str());
+            failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileBackgroundTaskFailedException.c_str(), UnknownExceptionText().c_str());
             return false;
         }
     };
@@ -1604,7 +1604,7 @@ static bool ActivatePackagedLiveTileUpdateOopServer(
     bool shouldUninit = SUCCEEDED(hrInit);
     if (FAILED(hrInit) && hrInit != RPC_E_CHANGED_MODE)
     {
-        failureMessage = FormatWide(g_ui.liveTileOopRoInitializeFailed.c_str(),
+        failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileOopRoInitializeFailed.c_str(),
             Hex64(static_cast<uint32_t>(hrInit)).c_str());
         return false;
     }
@@ -1631,21 +1631,21 @@ static bool ActivatePackagedLiveTileUpdateOopServer(
 
     if (FAILED(hr))
     {
-        failureMessage = FormatWide(g_ui.liveTileOopActivateFailed.c_str(),
+        failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileOopActivateFailed.c_str(),
             classId.c_str(), Hex64(static_cast<uint32_t>(hr)).c_str());
         return false;
     }
 
-    Log(g_ui.liveTileOopActivated.c_str(),
+    Log(GetUiStringsSnapshot()->liveTileOopActivated.c_str(),
         classId.c_str(), packageFullName.c_str());
 
     if (WaitForPackagedLiveTileHelperSuccess(successWatches, 5000))
     {
-        LogText(g_ui.liveTileOopReportedSuccess);
+        LogText(GetUiStringsSnapshot()->liveTileOopReportedSuccess);
         return true;
     }
 
-    failureMessage = FormatWide(g_ui.liveTileOopNoSuccess.c_str(), classId.c_str());
+    failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileOopNoSuccess.c_str(), classId.c_str());
     return false;
 }
 
@@ -1668,7 +1668,7 @@ static bool ActivateRegisteredPackageApplication(
     HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (FAILED(hrInit) && hrInit != RPC_E_CHANGED_MODE)
     {
-        failureMessage = FormatWide(g_ui.liveTileActivationCoInitializeFailed.c_str(),
+        failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileActivationCoInitializeFailed.c_str(),
             Hex64(static_cast<uint32_t>(hrInit)).c_str());
         return false;
     }
@@ -1686,7 +1686,7 @@ static bool ActivateRegisteredPackageApplication(
         IID_PPV_ARGS(&manager));
     if (FAILED(hr) || !manager)
     {
-        failureMessage = FormatWide(g_ui.liveTileActivationManagerCreateFailed.c_str(),
+        failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileActivationManagerCreateFailed.c_str(),
             Hex64(static_cast<uint32_t>(hr)).c_str());
         return false;
     }
@@ -1702,12 +1702,12 @@ static bool ActivateRegisteredPackageApplication(
 
     if (FAILED(hr))
     {
-        failureMessage = FormatWide(g_ui.liveTileActivateApplicationFailed.c_str(),
+        failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileActivateApplicationFailed.c_str(),
             appUserModelId.c_str(), Hex64(static_cast<uint32_t>(hr)).c_str());
         return false;
     }
 
-    Log(g_ui.liveTileRegisteredPackageActivated.c_str(),
+    Log(GetUiStringsSnapshot()->liveTileRegisteredPackageActivated.c_str(),
         appUserModelId.c_str(), packageFullName.c_str(), static_cast<unsigned long>(pid));
     if (activatedPid)
         *activatedPid = pid;
@@ -1729,7 +1729,7 @@ static bool ActivatePackagedLiveTileUpdateStub(
     HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (FAILED(hrInit) && hrInit != RPC_E_CHANGED_MODE)
     {
-        failureMessage = FormatWide(g_ui.liveTileActivationCoInitializeFailed.c_str(),
+        failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileActivationCoInitializeFailed.c_str(),
             Hex64(static_cast<uint32_t>(hrInit)).c_str());
         return false;
     }
@@ -1747,7 +1747,7 @@ static bool ActivatePackagedLiveTileUpdateStub(
         IID_PPV_ARGS(&manager));
     if (FAILED(hr) || !manager)
     {
-        failureMessage = FormatWide(g_ui.liveTileActivationManagerCreateFailed.c_str(),
+        failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileActivationManagerCreateFailed.c_str(),
             Hex64(static_cast<uint32_t>(hr)).c_str());
         return false;
     }
@@ -1778,9 +1778,9 @@ static bool ActivatePackagedLiveTileUpdateStub(
         if (ReadTextFile(PendingLiveTileXmlPath(), pendingXmlText) && !pendingXmlText.empty())
         {
             if (WriteUtf8BomTextFile(packagePendingXml, pendingXmlText))
-                Log(g_ui.liveTilePendingXmlMirrored.c_str(), packagePendingXml.c_str());
+                Log(GetUiStringsSnapshot()->liveTilePendingXmlMirrored.c_str(), packagePendingXml.c_str());
             else
-                Log(g_ui.liveTilePendingXmlMirrorFailed.c_str(), packagePendingXml.c_str(), static_cast<unsigned long>(GetLastError()));
+                Log(GetUiStringsSnapshot()->liveTilePendingXmlMirrorFailed.c_str(), packagePendingXml.c_str(), static_cast<unsigned long>(GetLastError()));
         }
     }
 
@@ -1803,31 +1803,31 @@ static bool ActivatePackagedLiveTileUpdateStub(
         // line to the activation trace after this request was made.
         if (WaitForPackagedLiveTileHelperSuccess(successWatches, 5000))
         {
-            Log(g_ui.liveTileActivateReturnedSuccessWithHelperSuccess.c_str(),
+            Log(GetUiStringsSnapshot()->liveTileActivateReturnedSuccessWithHelperSuccess.c_str(),
                 appUserModelId.c_str(), Hex64(static_cast<uint32_t>(hr)).c_str());
             return true;
         }
 
-        failureMessage = FormatWide(g_ui.liveTileActivateApplicationFailed.c_str(),
+        failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileActivateApplicationFailed.c_str(),
             appUserModelId.c_str(), Hex64(static_cast<uint32_t>(hr)).c_str());
         return false;
     }
 
     Log((Win8LiveTileBrokerAppEnabled() && ConfiguredManifestCompatibilityTarget() != ManifestCompatibilityTarget::Windows10) ?
-        g_ui.liveTilePackagedBrokerActivated.c_str() :
-        g_ui.liveTilePackagedHelperActivated.c_str(),
+        GetUiStringsSnapshot()->liveTilePackagedBrokerActivated.c_str() :
+        GetUiStringsSnapshot()->liveTilePackagedHelperActivated.c_str(),
         appUserModelId.c_str(), packageFullName.c_str(), static_cast<unsigned long>(pid));
 
     if (WaitForPackagedLiveTileHelperSuccess(successWatches, 5000))
     {
         // Maintainer guardrail: Packaged WinRT Live Tile broker reported success.
         LogText((Win8LiveTileBrokerAppEnabled() && ConfiguredManifestCompatibilityTarget() != ManifestCompatibilityTarget::Windows10) ?
-            g_ui.liveTilePackagedBrokerReportedSuccess :
-            g_ui.liveTilePackagedHelperReportedSuccess);
+            GetUiStringsSnapshot()->liveTilePackagedBrokerReportedSuccess :
+            GetUiStringsSnapshot()->liveTilePackagedHelperReportedSuccess);
         return true;
     }
 
-    failureMessage = FormatWide(g_ui.liveTilePackagedHelperNoSuccess.c_str(),
+    failureMessage = FormatWide(GetUiStringsSnapshot()->liveTilePackagedHelperNoSuccess.c_str(),
         appUserModelId.c_str(),
         packageFullName.c_str(),
         static_cast<unsigned long>(pid));
@@ -1845,7 +1845,7 @@ static bool Appx_Request_LiveTileUpdateViaPackagedActivation(
     std::wstring tileXml = BuildLiveTileXml(exeDir, manifestInfo, liveTileAssets);
     if (tileXml.empty())
     {
-        failureMessage = g_ui.liveTileUpdateNoUsableAssets;
+        failureMessage = GetUiStringsSnapshot()->liveTileUpdateNoUsableAssets;
         LogText(failureMessage);
         return false;
     }
@@ -1855,20 +1855,20 @@ static bool Appx_Request_LiveTileUpdateViaPackagedActivation(
         DWORD err = GetLastError();
         if (err == ERROR_SUCCESS)
             err = ERROR_WRITE_FAULT;
-        failureMessage = FormatWide(g_ui.liveTilePendingXmlWriteFailed.c_str(),
+        failureMessage = FormatWide(GetUiStringsSnapshot()->liveTilePendingXmlWriteFailed.c_str(),
             PendingLiveTileXmlPath().c_str(), static_cast<unsigned long>(err));
         LogText(failureMessage);
         return false;
     }
 
-    Log(g_ui.liveTilePendingXmlWritten.c_str(), PendingLiveTileXmlPath().c_str());
+    Log(GetUiStringsSnapshot()->liveTilePendingXmlWritten.c_str(), PendingLiveTileXmlPath().c_str());
 
     if (ConfiguredManifestCompatibilityTarget() != ManifestCompatibilityTarget::Windows10)
     {
         if (Win8LiveTileBrokerAppEnabled())
-            LogText(g_ui.liveTileHelperModeBroker);
+            LogText(GetUiStringsSnapshot()->liveTileHelperModeBroker);
         else
-            LogText(g_ui.liveTileHelperModeLegacy);
+            LogText(GetUiStringsSnapshot()->liveTileHelperModeLegacy);
     }
 
     std::wstring backgroundFailure;
@@ -1877,7 +1877,7 @@ static bool Appx_Request_LiveTileUpdateViaPackagedActivation(
         std::wstring backgroundTaskDllPath;
         if (!Win8LiveTileBackgroundTaskDllPresent(&backgroundTaskDllPath))
         {
-            backgroundFailure = FormatWide(g_ui.win8LiveTileBackgroundTaskMissingDll.c_str(), backgroundTaskDllPath.c_str());
+            backgroundFailure = FormatWide(GetUiStringsSnapshot()->win8LiveTileBackgroundTaskMissingDll.c_str(), backgroundTaskDllPath.c_str());
             LogText(backgroundFailure);
         }
         else
@@ -1885,8 +1885,8 @@ static bool Appx_Request_LiveTileUpdateViaPackagedActivation(
             std::wstring currentPackageFullName;
             if (!CurrentProcessPackageFullName(currentPackageFullName))
             {
-                backgroundFailure = g_ui.liveTileBackgroundTaskSkippedUnpackaged;
-                LogText(g_ui.liveTileBackgroundTaskSkippedUnpackaged);
+                backgroundFailure = GetUiStringsSnapshot()->liveTileBackgroundTaskSkippedUnpackaged;
+                LogText(GetUiStringsSnapshot()->liveTileBackgroundTaskSkippedUnpackaged);
             }
             else if (TriggerPackagedLiveTileBackgroundTask(manifestInfo, backgroundFailure))
             {
@@ -1895,7 +1895,7 @@ static bool Appx_Request_LiveTileUpdateViaPackagedActivation(
 
             if (!backgroundFailure.empty())
             {
-                Log(g_ui.liveTileBackgroundTaskUnavailable.c_str(), backgroundFailure.c_str());
+                Log(GetUiStringsSnapshot()->liveTileBackgroundTaskUnavailable.c_str(), backgroundFailure.c_str());
             }
         }
     }
@@ -1911,7 +1911,7 @@ static bool Appx_Request_LiveTileUpdateViaPackagedActivation(
         if (ActivatePackagedLiveTileUpdateOopServer(manifestInfo, oopFailure))
             return true;
 
-        Log(g_ui.liveTileOopActivationFailedFallback.c_str(),
+        Log(GetUiStringsSnapshot()->liveTileOopActivationFailedFallback.c_str(),
             oopFailure.c_str());
     }
     else
@@ -1923,7 +1923,7 @@ static bool Appx_Request_LiveTileUpdateViaPackagedActivation(
     if (ActivatePackagedLiveTileUpdateStub(manifestInfo, foregroundFailure))
         return true;
 
-    failureMessage = FormatWide(g_ui.liveTileActivationFailureSummary.c_str(),
+    failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileActivationFailureSummary.c_str(),
         backgroundFailure.c_str(), oopFailure.c_str(), foregroundFailure.c_str());
     return false;
 }
@@ -1939,16 +1939,16 @@ static bool Appx_Update_LiveTile(
     std::wstring packageFullName;
     if (!CurrentProcessPackageFullName(packageFullName))
     {
-        failureMessage = g_ui.liveTileUpdateRequiresIdentity;
+        failureMessage = GetUiStringsSnapshot()->liveTileUpdateRequiresIdentity;
         LogText(failureMessage);
         return false;
     }
-    Log(g_ui.liveTilePackageIdentity.c_str(), packageFullName.c_str());
+    Log(GetUiStringsSnapshot()->liveTilePackageIdentity.c_str(), packageFullName.c_str());
 
     std::wstring tileXml = BuildLiveTileXml(exeDir, manifestInfo, liveTileAssets);
     if (tileXml.empty())
     {
-        failureMessage = g_ui.liveTileUpdateNoUsableAssets;
+        failureMessage = GetUiStringsSnapshot()->liveTileUpdateNoUsableAssets;
         LogText(failureMessage);
         return false;
     }
@@ -1962,28 +1962,28 @@ static bool Appx_Update_LiveTile(
             return false;
         }
 
-        LogText(g_ui.liveTileUpdateSuccess);
+        LogText(GetUiStringsSnapshot()->liveTileUpdateSuccess);
         return true;
     }
     catch (const winrt::hresult_error& e)
     {
-        Log(g_ui.liveTileUpdateException.c_str(), static_cast<unsigned int>(e.code().value));
+        Log(GetUiStringsSnapshot()->liveTileUpdateException.c_str(), static_cast<unsigned int>(e.code().value));
         if (!std::wstring(e.message().c_str()).empty())
-            Log(g_ui.liveTileUpdateMessage.c_str(), e.message().c_str());
-        failureMessage = g_ui.liveTileUpdateFailed;
+            Log(GetUiStringsSnapshot()->liveTileUpdateMessage.c_str(), e.message().c_str());
+        failureMessage = GetUiStringsSnapshot()->liveTileUpdateFailed;
         return false;
     }
     catch (const std::exception& ex)
     {
         std::wstring message = ExceptionTextToWide(ex);
-        Log(g_ui.liveTileUpdateMessage.c_str(), message.c_str());
-        failureMessage = g_ui.liveTileUpdateFailed;
+        Log(GetUiStringsSnapshot()->liveTileUpdateMessage.c_str(), message.c_str());
+        failureMessage = GetUiStringsSnapshot()->liveTileUpdateFailed;
         return false;
     }
     catch (...)
     {
-        Log(g_ui.liveTileUpdateMessage.c_str(), UnknownExceptionText().c_str());
-        failureMessage = g_ui.liveTileUpdateFailed;
+        Log(GetUiStringsSnapshot()->liveTileUpdateMessage.c_str(), UnknownExceptionText().c_str());
+        failureMessage = GetUiStringsSnapshot()->liveTileUpdateFailed;
         return false;
     }
 }
@@ -2037,7 +2037,7 @@ static bool Appx_Clear_Or_Request_LiveTile(std::wstring& failureMessage,bool shu
                 if (err == ERROR_SUCCESS)
                     err = ERROR_WRITE_FAULT;
                 failureMessage = FormatWide(
-                    g_ui.liveTileClearRequestWriteFailed.c_str(),
+                    GetUiStringsSnapshot()->liveTileClearRequestWriteFailed.c_str(),
                     PendingLiveTileClearPath().c_str(),
                     static_cast<unsigned long>(err));
                 return false;
@@ -2069,7 +2069,7 @@ static bool Appx_Clear_Or_Request_LiveTile(std::wstring& failureMessage,bool shu
 
             std::wstring appUserModelId = packageFamilyName + L"!" + manifestInfo.applicationId;
             failureMessage = FormatWide(
-                g_ui.liveTileClearHelperNoSuccess.c_str(),
+                GetUiStringsSnapshot()->liveTileClearHelperNoSuccess.c_str(),
                 appUserModelId.c_str(),
                 packageFullName.c_str(),
                 static_cast<unsigned long>(activatedPid));
@@ -2085,7 +2085,7 @@ static bool Appx_Clear_Or_Request_LiveTile(std::wstring& failureMessage,bool shu
                 return true;
 
             failureMessage = FormatWide(
-                g_ui.liveTileClearHelperExitFailed.c_str(),
+                GetUiStringsSnapshot()->liveTileClearHelperExitFailed.c_str(),
                 appUserModelId.c_str(),
                 packageFullName.c_str(),
                 static_cast<unsigned long>(pid),
@@ -2102,7 +2102,7 @@ static bool Appx_Clear_Or_Request_LiveTile(std::wstring& failureMessage,bool shu
         return true;
     }
 
-    failureMessage = g_ui.liveTileUpdateRequiresIdentity;
+    failureMessage = GetUiStringsSnapshot()->liveTileUpdateRequiresIdentity;
     return false;
 }
 
@@ -2123,7 +2123,7 @@ static bool Appx_Update_Or_Request_LiveTile(
     ManifestCompatibilityTarget target = ConfiguredManifestCompatibilityTarget();
     if (target == ManifestCompatibilityTarget::Windows81 || target == ManifestCompatibilityTarget::Windows8)
     {
-        LogText(g_ui.liveTileRequestThroughActivationStub);
+        LogText(GetUiStringsSnapshot()->liveTileRequestThroughActivationStub);
         return Appx_Request_LiveTileUpdateViaPackagedActivation(exeDir, manifestInfo, liveTileAssets, failureMessage);
     }
 

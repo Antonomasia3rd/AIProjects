@@ -649,8 +649,8 @@ static bool TileInstanceEngineTick(bool synchronous, bool queueGeneration)
     std::set<std::wstring> permissionOwners;for(const auto& frame:frames)permissionOwners.insert(frame.secondaryTileId);
     PruneLiveTilePermissions(permissionOwners);
     PublishSecondarySnapshots(frames);
-    if (primary.active && !primarySeen && g_hwnd && !g_contentFrameReadyPosted.exchange(true)) {
-        if (!PostMessageW(g_hwnd, WM_APP_CONTENT_FRAME_READY, 0, 0)) g_contentFrameReadyPosted = false;
+    if (const HWND mainHwnd = GetMainHwnd(); primary.active && !primarySeen && mainHwnd && !g_contentFrameReadyPosted.exchange(true)) {
+        if (!PostMessageW(mainHwnd, WM_APP_CONTENT_FRAME_READY, 0, 0)) g_contentFrameReadyPosted = false;
     }
     primarySeen = primary.active;
     if (synchronous || !queueGeneration) return !frames.empty();

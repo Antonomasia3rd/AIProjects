@@ -151,6 +151,7 @@ async function sendComputerAudit(
 
   const channelId =
     settings.moderation_log_channel_id ??
+    settings.member_log_channel_id ??
     settings.log_channel_id;
   if (!channelId) return;
 

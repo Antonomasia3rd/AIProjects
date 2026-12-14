@@ -417,7 +417,7 @@ export const clusterUpdateCommand: BotCommand = {
         "",
         ...scheduled,
         "",
-        "Each node validates the ZIP, stages a full local copy, runs `npm run build`, migrations and slash-command deployment **before** replacing its live files. `.env` and local archives/logs are preserved. Standbys/offline nodes are queued first; active gateway/voice owners are delayed. Offline registered nodes keep the command for up to 30 days and update when their agent returns."
+        "Each node validates the ZIP, stages a full local copy, runs the TypeScript build (`tsc`), migrations and slash-command deployment **before** replacing its live files. `.env` and local archives/logs are preserved. Standbys/offline nodes are queued first; active gateway/voice owners are delayed. Offline registered nodes keep the command for up to 30 days and update when their agent returns."
       ]
         .join("\n")
         .slice(0, 1900)

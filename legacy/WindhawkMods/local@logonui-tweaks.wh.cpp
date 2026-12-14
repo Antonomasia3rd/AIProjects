@@ -62013,7 +62013,21 @@ void Stop() {
         MarkCallbackRevocationFailure(L"LockAppHost UI state unhooked");
     }
     DetachHook();
+    const ULONGLONG drainDeadline = GetTickCount64() + 2000;
     while (g_hookCallsInFlight.load(std::memory_order_acquire) != 0) {
+        if (GetTickCount64() >= drainDeadline) {
+            HMODULE pinnedModule = nullptr;
+            static int s_lockAppPinAnchor = 0;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&s_lockAppPinAnchor),
+                &pinnedModule);
+            MarkCallbackRevocationFailure(L"LockAppHost hook drain timeout");
+            ModLog(L"LockAppHost: timed out waiting for %u hook calls to drain; pinning module",
+                   g_hookCallsInFlight.load(std::memory_order_relaxed));
+            break;
+        }
         Sleep(1);
     }
     LockScreen::StopVideoPlayer();
@@ -62376,6 +62390,11 @@ BOOL Wh_ModInit() {
     g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!g_stopEvent) {
         ModLog(L"CreateEvent failed: %lu", GetLastError());
+        g_unloading.store(true, std::memory_order_release);
+        CustomScale::UnhookAccountPictureScale();
+        CustomScale::WaitForCalls();
+        Biometrics::WaitForCalls();
+        CustomScale::AfterUnhook();
         ReleaseLegacyBatteryResourceDll();
         ReleaseLifecycleGuardEvent();
         return FALSE;

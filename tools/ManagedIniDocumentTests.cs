@@ -159,12 +159,14 @@ static class ManagedIniDocumentTests
             !text.Contains("VALUE=stale"), "edited keys are deduplicated across repeated section blocks");
 
         string dialect = "[\"Dialect\"] ; header\nBare=yes#comment\n'One'='it\\'s fine' # comment\n" +
-            "Path=\"C:\\logs\\\" ; path comment\nTemplate=\"Line1\\nLine2\\r\\t\"\n" +
+            "Path=\"C:\\logs\\\" ; path comment with \"quotes\"\n" +
+            "HashPath=\"C:\\logs\\\" # hash comment with \"quotes\"\nTemplate=\"Line1\\nLine2\\r\\t\"\n" +
             "Literal=\"#topic;literal=equals\" ; real comment\nEscaped=\"say \\\"hello\\\"\"\n";
         var parsed = ManagedIniFile.ParseDocumentText(dialect);
         var sectionParsed = ManagedIniFile.ParseSectionText(dialect, "Dialect");
         Check(parsed.GetSection("Dialect").Count == sectionParsed.Count && sectionParsed.All(pair => Value(parsed, "Dialect", pair.Key) == pair.Value) &&
             Value(parsed, "Dialect", "One") == "it's fine" && Value(parsed, "Dialect", "Path") == "C:\\logs\\" &&
+            Value(parsed, "Dialect", "HashPath") == "C:\\logs\\" &&
             Value(parsed, "Dialect", "Template") == "Line1\\nLine2\\r\\t", "document parser reuses the existing native-compatible quote, comment and template dialect");
         File.WriteAllText(spec.FilePath, dialect);
         Save(spec, Change("Dialect", "Path", "new path"), Change("Section.With.Dot", "Key.With.Dot", "value"),

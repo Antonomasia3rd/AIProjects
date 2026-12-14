@@ -210,37 +210,97 @@ static void LogLine(const std::wstring& message)
     }
 }
 
+static bool ReadPinnedIniDocument(HANDLE file, std::vector<aip::IniSectionData>& doc)
+{
+    doc.clear();
+    if (file == nullptr || file == INVALID_HANDLE_VALUE)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return false;
+    }
+    LARGE_INTEGER zero = {};
+    if (!SetFilePointerEx(file, zero, nullptr, FILE_BEGIN))
+    {
+        return false;
+    }
+    LARGE_INTEGER fileSize = {};
+    if (!GetFileSizeEx(file, &fileSize))
+    {
+        return false;
+    }
+    if (fileSize.QuadPart < 0 || static_cast<unsigned long long>(fileSize.QuadPart) > aip::kMaxIniFileBytes)
+    {
+        SetLastError(ERROR_FILE_TOO_LARGE);
+        return false;
+    }
+
+    std::vector<BYTE> bytes;
+    bytes.reserve(static_cast<size_t>(fileSize.QuadPart));
+    BYTE buffer[8192];
+    for (;;)
+    {
+        DWORD read = 0;
+        if (!ReadFile(file, buffer, sizeof(buffer), &read, nullptr))
+        {
+            return false;
+        }
+        if (read == 0)
+        {
+            break;
+        }
+        if (read > aip::kMaxIniFileBytes - bytes.size())
+        {
+            SetLastError(ERROR_FILE_TOO_LARGE);
+            return false;
+        }
+        bytes.insert(bytes.end(), buffer, buffer + read);
+    }
+
+    std::wstring text;
+    if (!aip::DecodeTextBytes(bytes, text))
+    {
+        SetLastError(ERROR_NO_UNICODE_TRANSLATION);
+        return false;
+    }
+    doc = aip::ParseIniDocument(text);
+    return true;
+}
+
 static std::wstring ReadIniString(
-    const std::wstring& path,
+    const std::vector<aip::IniSectionData>& document,
     const std::wstring& section,
     const std::wstring& key,
     const std::wstring& defaultValue)
 {
-    return Trim(aip::IniConfigStore(path).ReadRaw(
+    std::wstring value;
+    return Trim(aip::ReadIniValueFromDoc(
+        document,
         section.c_str(),
         key.c_str(),
-        defaultValue.c_str()));
+        value)
+        ? value
+        : defaultValue);
 }
 
 static bool ReadIniBool(
-    const std::wstring& path,
+    const std::vector<aip::IniSectionData>& document,
     const std::wstring& section,
     const std::wstring& key,
     bool defaultValue)
 {
     bool value = false;
-    return aip::ParseBoolValue(ReadIniString(path, section, key, L""), value)
+    return aip::ParseBoolValue(ReadIniString(document, section, key, L""), value)
         ? value
         : defaultValue;
 }
 
 static DWORD ReadIniDword(
-    const std::wstring& path,
+    const std::vector<aip::IniSectionData>& document,
     const std::wstring& section,
     const std::wstring& key,
     DWORD defaultValue)
 {
-    std::wstring raw = ReadIniString(path, section, key, L"");
+    std::wstring raw = ReadIniString(document, section, key, L"");
     if (raw.empty()) {
         return defaultValue;
     }
@@ -258,13 +318,13 @@ static DWORD ReadIniDword(
 }
 
 static int ReadIniInt(
-    const std::wstring& path,
+    const std::vector<aip::IniSectionData>& document,
     const std::wstring& section,
     const std::wstring& key,
     int defaultValue)
 {
     int value = 0;
-    return aip::ParseIntValue(ReadIniString(path, section, key, L""), value)
+    return aip::ParseIntValue(ReadIniString(document, section, key, L""), value)
         ? value
         : defaultValue;
 }
@@ -308,6 +368,7 @@ static GateConfig LoadConfig(
         return config;
     }
     aip::PrivilegedPathPin configFile;
+    std::vector<aip::IniSectionData> document;
     if (configExists)
     {
         if (!aip::OpenPinnedProtectedFile(
@@ -321,51 +382,75 @@ static GateConfig LoadConfig(
             return config;
         }
         config.configPath = configFile.finalPath;
+        HANDLE pinnedConfigHandle = configFile.handles.empty() ? INVALID_HANDLE_VALUE : configFile.handles.back().Get();
+        if (!ReadPinnedIniDocument(pinnedConfigHandle, document))
+        {
+            MarkInvalid(
+                config,
+                L"Could not parse password launcher config: " +
+                    config.configPath + L" (error " +
+                    std::to_wstring(GetLastError()) + L")");
+            return config;
+        }
     }
 
-    config.kdf = ReadIniString(config.configPath, L"Security", L"Kdf", L"");
-    config.kdfIterations = ReadIniDword(config.configPath, L"Security", L"Iterations", kPasswordKdfIterations);
+    config.kdf = ReadIniString(document, L"Security", L"Kdf", L"");
+    config.kdfIterations = ReadIniDword(document, L"Security", L"Iterations", kPasswordKdfIterations);
     if (config.kdfIterations == 0) {
         config.kdfIterations = kPasswordKdfIterations;
     }
     constexpr DWORD kPasswordKdfMinIterations = 100000;
     if (config.kdfIterations < kPasswordKdfMinIterations) {
-        MarkInvalid(config, L"Password KDF iteration count is too small: " + std::to_wstring(config.kdfIterations));
-        return config;
+        if (enforceValidation) {
+            MarkInvalid(config, L"Password KDF iteration count is too small: " + std::to_wstring(config.kdfIterations));
+            return config;
+        }
+        config.kdfIterations = kPasswordKdfIterations;
     }
     if (config.kdfIterations > kPasswordKdfMaxIterations) {
-        MarkInvalid(config, L"Password KDF iteration count is too large: " + std::to_wstring(config.kdfIterations));
-        return config;
+        if (enforceValidation) {
+            MarkInvalid(config, L"Password KDF iteration count is too large: " + std::to_wstring(config.kdfIterations));
+            return config;
+        }
+        config.kdfIterations = kPasswordKdfIterations;
     }
-    config.saltHex = ReadIniString(config.configPath, L"Security", L"SaltHex", L"");
-    config.hashHex = ReadIniString(config.configPath, L"Security", L"PasswordHashHex", L"");
-    config.pbkdf2HashHex = ReadIniString(config.configPath, L"Security", L"PasswordPbkdf2HashHex", L"");
-    config.keepLegacySha256Hash = ReadIniBool(config.configPath, L"Security", L"KeepLegacySha256Hash", false);
-    config.maxAttempts = ReadIniDword(config.configPath, L"Security", L"MaxAttempts", 3);
-    config.lockoutSeconds = ReadIniDword(config.configPath, L"Security", L"LockoutSeconds", 30);
+    config.saltHex = ReadIniString(document, L"Security", L"SaltHex", L"");
+    config.hashHex = ReadIniString(document, L"Security", L"PasswordHashHex", L"");
+    config.pbkdf2HashHex = ReadIniString(document, L"Security", L"PasswordPbkdf2HashHex", L"");
+    config.keepLegacySha256Hash = ReadIniBool(document, L"Security", L"KeepLegacySha256Hash", false);
+    config.maxAttempts = ReadIniDword(document, L"Security", L"MaxAttempts", 3);
+    config.lockoutSeconds = ReadIniDword(document, L"Security", L"LockoutSeconds", 30);
     if (config.maxAttempts == 0 || config.maxAttempts > 100)
     {
-        MarkInvalid(
-            config,
-            L"MaxAttempts must be between 1 and 100: " +
-                std::to_wstring(config.maxAttempts));
-        return config;
+        if (enforceValidation)
+        {
+            MarkInvalid(
+                config,
+                L"MaxAttempts must be between 1 and 100: " +
+                    std::to_wstring(config.maxAttempts));
+            return config;
+        }
+        config.maxAttempts = 3;
     }
-    config.launchPath = ReadIniString(config.configPath, L"Launch", L"Path", config.launchPath);
-    config.arguments = ReadIniString(config.configPath, L"Launch", L"Arguments", L"");
-    config.workingDirectory = ReadIniString(config.configPath, L"Launch", L"WorkingDirectory", config.workingDirectory);
-    config.desktop = ReadIniString(config.configPath, L"Launch", L"Desktop", config.desktop);
+    config.launchPath = ReadIniString(document, L"Launch", L"Path", config.launchPath);
+    config.arguments = ReadIniString(document, L"Launch", L"Arguments", L"");
+    config.workingDirectory = ReadIniString(document, L"Launch", L"WorkingDirectory", config.workingDirectory);
+    config.desktop = ReadIniString(document, L"Launch", L"Desktop", config.desktop);
     if (!aip::EqualsI(config.desktop, L"WinSta0\\Winlogon"))
     {
-        MarkInvalid(
-            config,
-            L"Desktop must be WinSta0\\Winlogon: " + config.desktop);
-        return config;
+        if (enforceValidation)
+        {
+            MarkInvalid(
+                config,
+                L"Desktop must be WinSta0\\Winlogon: " + config.desktop);
+            return config;
+        }
+        config.desktop = L"WinSta0\\Winlogon";
     }
-    config.showWindow = ReadIniInt(config.configPath, L"Launch", L"ShowWindow", SW_SHOWNORMAL);
-    config.startMinimized = ReadIniBool(config.configPath, L"UI", L"StartMinimized", true);
-    config.topMost = ReadIniBool(config.configPath, L"UI", L"TopMost", false);
-    config.autoLockMinutes = ReadIniDword(config.configPath, L"UI", L"AutoLockMinutes", 0);
+    config.showWindow = ReadIniInt(document, L"Launch", L"ShowWindow", SW_SHOWNORMAL);
+    config.startMinimized = ReadIniBool(document, L"UI", L"StartMinimized", true);
+    config.topMost = ReadIniBool(document, L"UI", L"TopMost", false);
+    config.autoLockMinutes = ReadIniDword(document, L"UI", L"AutoLockMinutes", 0);
     if (enforceValidation)
     {
         aip::PrivilegedPathPin targetFile;
@@ -1035,10 +1120,16 @@ static bool ShowPasswordDialog(const std::wstring& title, const std::wstring& pr
     for (;;) {
         BOOL result = GetMessageW(&msg, nullptr, 0, 0);
         if (result == 0) {
+            if (IsWindow(hwnd)) {
+                DestroyWindow(hwnd);
+            }
             break;
         }
         if (result == -1) {
             LogLine(L"GetMessageW(password dialog) failed: " + std::to_wstring(GetLastError()));
+            if (IsWindow(hwnd)) {
+                DestroyWindow(hwnd);
+            }
             SecureClear(state.password);
             if (outAborted) {
                 *outAborted = true;
@@ -1046,6 +1137,10 @@ static bool ShowPasswordDialog(const std::wstring& title, const std::wstring& pr
             return false;
         }
         if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) {
+            if (state.confirm && state.edit1 && state.edit2 && GetFocus() == state.edit1) {
+                SetFocus(state.edit2);
+                continue;
+            }
             SendMessageW(hwnd, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
             continue;
         }
@@ -2250,15 +2345,6 @@ static bool LaunchConfiguredTarget(ControlWindowState* state)
         return false;
     }
 
-    if (ResumeThread(pi.hThread) == static_cast<DWORD>(-1)) {
-        TerminateProcess(pi.hProcess, 1);
-        WaitForSingleObject(pi.hProcess, 5000);
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        MessageBoxW(state->hwnd, L"Failed to resume the target program.", L"Secure Desktop Password Launcher", MB_OK | MB_ICONERROR);
-        return false;
-    }
-
     LaunchedProcess launched = {};
     launched.process = pi.hProcess;
     launched.pid = pi.dwProcessId;
@@ -2274,6 +2360,16 @@ static bool LaunchConfiguredTarget(ControlWindowState* state)
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
         MessageBoxW(state->hwnd, L"Failed to register target process monitoring.", L"Secure Desktop Password Launcher", MB_OK | MB_ICONERROR);
+        return false;
+    }
+
+    if (ResumeThread(pi.hThread) == static_cast<DWORD>(-1)) {
+        UnregisterWaitEx(launched.wait, INVALID_HANDLE_VALUE);
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, 5000);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        MessageBoxW(state->hwnd, L"Failed to resume the target program.", L"Secure Desktop Password Launcher", MB_OK | MB_ICONERROR);
         return false;
     }
     try {

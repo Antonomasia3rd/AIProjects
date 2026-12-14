@@ -89,6 +89,8 @@ Read from 23H2's `win32kfull.sys` (22631.6060) and its symbols:
 #include <shellapi.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cstdlib>
 #include <memory>
 #include <vector>
 
@@ -117,15 +119,47 @@ bool g_isExplorer;
 
 using RegisterHotKey_t = BOOL(WINAPI*)(HWND, int, UINT, UINT);
 RegisterHotKey_t RegisterHotKey_Original;
+std::atomic<bool> g_unloading{false};
+std::atomic<LONG> g_activeHookCalls{0};
+
+struct ActiveHookGuard {
+    ActiveHookGuard() {
+        g_activeHookCalls.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~ActiveHookGuard() {
+        g_activeHookCalls.fetch_sub(1, std::memory_order_acq_rel);
+    }
+    ActiveHookGuard(const ActiveHookGuard&) = delete;
+    ActiveHookGuard& operator=(const ActiveHookGuard&) = delete;
+};
+
+void DrainActiveHookCalls(const wchar_t* phase) {
+    const ULONGLONG deadline = GetTickCount64() + 2000;
+    while (g_activeHookCalls.load(std::memory_order_acquire) > 0 &&
+           GetTickCount64() < deadline) {
+        Sleep(1);
+    }
+    const LONG remaining = g_activeHookCalls.load(std::memory_order_acquire);
+    if (remaining > 0) {
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&DrainActiveHookCalls), &pinned);
+        Wh_Log(L"%ls: timed out waiting for %ld active hook call(s); pinning module",
+               phase, remaining);
+    }
+}
 
 BOOL WINAPI RegisterHotKey_Hook(HWND hWnd, int id, UINT fsModifiers, UINT vk) {
-    if (vk == VK_TAB &&
+    ActiveHookGuard activeGuard;
+    if (!g_unloading.load(std::memory_order_acquire) && vk == VK_TAB &&
         (fsModifiers & (MOD_ALT | MOD_CONTROL | MOD_WIN)) == MOD_ALT) {
         HWND host = FindWindowExW(HWND_MESSAGE, nullptr, kHostClass, nullptr);
-        if (host) {
+        if (host && !g_unloading.load(std::memory_order_acquire)) {
             DWORD_PTR released = 0;
             SendMessageTimeoutW(host, RegisterWindowMessageW(kReleaseMessageName),
-                                0, 0, SMTO_ABORTIFHUNG, 2000, &released);
+                                0, 0, SMTO_ABORTIFHUNG, 250, &released);
             Wh_Log(L"Explorer registers Alt+%sTab; the switcher let go: %d",
                    (fsModifiers & MOD_SHIFT) ? L"Shift+" : L"", (int)released);
         }
@@ -287,10 +321,15 @@ int ReadDesktopInt(PCWSTR name, int fallback) {
     return _wtoi(reinterpret_cast<PCWSTR>(data));
 }
 
+FARPROC GetUser32Proc(LPCSTR name) {
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    return user32 ? GetProcAddress(user32, name) : nullptr;
+}
+
 UINT GetSystemDpiCompat() {
     using GetDpiForSystem_t = UINT(WINAPI*)();
-    static const auto pGetDpiForSystem = reinterpret_cast<GetDpiForSystem_t>(
-        GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForSystem"));
+    static const auto pGetDpiForSystem =
+        reinterpret_cast<GetDpiForSystem_t>(GetUser32Proc("GetDpiForSystem"));
     if (pGetDpiForSystem) {
         UINT dpi = pGetDpiForSystem();
         if (dpi > 0) {
@@ -315,8 +354,8 @@ BOOL SystemParametersInfoForDpiCompat(UINT uiAction,
     using SystemParametersInfoForDpi_t =
         BOOL(WINAPI*)(UINT, UINT, PVOID, UINT, UINT);
     static const auto pSystemParametersInfoForDpi =
-        reinterpret_cast<SystemParametersInfoForDpi_t>(GetProcAddress(
-            GetModuleHandleW(L"user32.dll"), "SystemParametersInfoForDpi"));
+        reinterpret_cast<SystemParametersInfoForDpi_t>(
+            GetUser32Proc("SystemParametersInfoForDpi"));
     if (pSystemParametersInfoForDpi) {
         return pSystemParametersInfoForDpi(uiAction, uiParam, pvParam, fWinIni,
                                            dpi);
@@ -327,8 +366,8 @@ BOOL SystemParametersInfoForDpiCompat(UINT uiAction,
 int GetSystemMetricsForDpiCompat(int nIndex, UINT dpi) {
     using GetSystemMetricsForDpi_t = int(WINAPI*)(int, UINT);
     static const auto pGetSystemMetricsForDpi =
-        reinterpret_cast<GetSystemMetricsForDpi_t>(GetProcAddress(
-            GetModuleHandleW(L"user32.dll"), "GetSystemMetricsForDpi"));
+        reinterpret_cast<GetSystemMetricsForDpi_t>(
+            GetUser32Proc("GetSystemMetricsForDpi"));
     if (pGetSystemMetricsForDpi) {
         return pGetSystemMetricsForDpi(nIndex, dpi);
     }
@@ -339,8 +378,8 @@ void SetThreadDpiAwarenessContextCompat(DPI_AWARENESS_CONTEXT dpiContext) {
     using SetThreadDpiAwarenessContext_t =
         DPI_AWARENESS_CONTEXT(WINAPI*)(DPI_AWARENESS_CONTEXT);
     static const auto pSetThreadDpiAwarenessContext =
-        reinterpret_cast<SetThreadDpiAwarenessContext_t>(GetProcAddress(
-            GetModuleHandleW(L"user32.dll"), "SetThreadDpiAwarenessContext"));
+        reinterpret_cast<SetThreadDpiAwarenessContext_t>(
+            GetUser32Proc("SetThreadDpiAwarenessContext"));
     if (pSetThreadDpiAwarenessContext) {
         pSetThreadDpiAwarenessContext(dpiContext);
     }
@@ -365,18 +404,19 @@ void LoadMetrics() {
     g_metrics.font = CreateFontIndirectW(&ncm.lfCaptionFont);
 
     // GetCharDimensions, as the kernel measured the font.
-    HDC hdc = GetDC(nullptr);
-    HGDIOBJ oldFont = SelectObject(hdc, g_metrics.font);
     TEXTMETRICW tm{};
-    GetTextMetricsW(hdc, &tm);
     SIZE size{};
-    GetTextExtentPoint32W(
-        hdc, L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", 52, &size);
-    SelectObject(hdc, oldFont);
-    ReleaseDC(nullptr, hdc);
+    if (HDC hdc = GetDC(nullptr)) {
+        HGDIOBJ oldFont = SelectObject(hdc, g_metrics.font);
+        GetTextMetricsW(hdc, &tm);
+        GetTextExtentPoint32W(
+            hdc, L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", 52, &size);
+        SelectObject(hdc, oldFont);
+        ReleaseDC(nullptr, hdc);
+    }
 
-    g_metrics.cxChar = (size.cx / 26 + 1) / 2;
-    g_metrics.cyChar = tm.tmHeight;
+    g_metrics.cxChar = size.cx > 0 ? (size.cx / 26 + 1) / 2 : 8;
+    g_metrics.cyChar = tm.tmHeight > 0 ? tm.tmHeight : 16;
 
     // The border width, scaled from 96 DPI as EnsureServerInfoForDpi does.
     UINT border = 1;
@@ -435,29 +475,38 @@ std::vector<BYTE> IconBits(HICON icon) {
     }
 
     HDC hdc = GetDC(nullptr);
-    for (HBITMAP bitmap : {info.hbmColor, info.hbmMask}) {
-        BITMAP bm{};
-        if (!bitmap || !GetObjectW(bitmap, sizeof(bm), &bm)) {
-            continue;
+    if (hdc) {
+        for (HBITMAP bitmap : {info.hbmColor, info.hbmMask}) {
+            BITMAP bm{};
+            if (!bitmap || !GetObjectW(bitmap, sizeof(bm), &bm)) {
+                continue;
+            }
+            const int width = bm.bmWidth;
+            const int height = std::abs(bm.bmHeight);
+            if (width <= 0 || height <= 0) {
+                continue;
+            }
+
+            BITMAPINFO bi{};
+            bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+            bi.bmiHeader.biWidth = width;
+            bi.bmiHeader.biHeight = height;
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            bi.bmiHeader.biCompression = BI_RGB;
+
+            size_t offset = bits.size();
+            bits.resize(offset + 8 +
+                        static_cast<size_t>(width) *
+                            static_cast<size_t>(height) * 4);
+            memcpy(&bits[offset], &width, 4);
+            memcpy(&bits[offset + 4], &height, 4);
+            GetDIBits(hdc, bitmap, 0, height, &bits[offset + 8], &bi,
+                      DIB_RGB_COLORS);
         }
 
-        BITMAPINFO bi{};
-        bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
-        bi.bmiHeader.biWidth = bm.bmWidth;
-        bi.bmiHeader.biHeight = bm.bmHeight;
-        bi.bmiHeader.biPlanes = 1;
-        bi.bmiHeader.biBitCount = 32;
-        bi.bmiHeader.biCompression = BI_RGB;
-
-        size_t offset = bits.size();
-        bits.resize(offset + 8 + (size_t)bm.bmWidth * bm.bmHeight * 4);
-        memcpy(&bits[offset], &bm.bmWidth, 4);
-        memcpy(&bits[offset + 4], &bm.bmHeight, 4);
-        GetDIBits(hdc, bitmap, 0, bm.bmHeight, &bits[offset + 8], &bi,
-                  DIB_RGB_COLORS);
+        ReleaseDC(nullptr, hdc);
     }
-
-    ReleaseDC(nullptr, hdc);
 
     if (info.hbmColor) {
         DeleteObject(info.hbmColor);
@@ -752,6 +801,9 @@ void DrawSwitchWndHilite(const std::shared_ptr<SwitchInfo>& p,
                          int iRow,
                          bool fShow) {
     HDC hdc = hdcIn ? hdcIn : GetDC(g_hwndSwitch);
+    if (!hdc) {
+        return;
+    }
 
     RECT rc;
     rc.left = p->xFirst + iCol * p->cellSize;
@@ -835,6 +887,9 @@ void PaintIconsInSwitchWindow(const std::shared_ptr<SwitchInfo>& p,
                               bool fScrollDown,
                               HICON oneIcon) {
     HDC hdc = hdcIn ? hdcIn : GetDC(g_hwndSwitch);
+    if (!hdc) {
+        return;
+    }
     const int cell = p->cellSize;
     const int iconSize = p->iconSize;
     const int gap = cell - iconSize;
@@ -938,13 +993,16 @@ void PaintIconsInSwitchWindow(const std::shared_ptr<SwitchInfo>& p,
 }
 
 // xxxPaintSwitchWindow, which the kernel ran on WM_ERASEBKGND.
-void PaintSwitchWindow(HWND hwnd) {
+void PaintSwitchWindow(HWND hwnd, HDC hdcIn = nullptr) {
     std::shared_ptr<SwitchInfo> p = g_pswi;
     if (!p || hwnd != g_hwndSwitch || !(Style(hwnd) & WS_VISIBLE)) {
         return;
     }
 
-    HDC hdc = GetDC(hwnd);
+    HDC hdc = hdcIn ? hdcIn : GetDC(hwnd);
+    if (!hdc) {
+        return;
+    }
     const Metrics& m = g_metrics;
 
     if (AltDown()) {
@@ -976,7 +1034,9 @@ void PaintSwitchWindow(HWND hwnd) {
         }
     }
 
-    ReleaseDC(hwnd, hdc);
+    if (!hdcIn) {
+        ReleaseDC(hwnd, hdc);
+    }
 }
 
 // xxxMoveSwitchWndHilite. Returns the window now selected.
@@ -1021,6 +1081,9 @@ HWND MoveSwitchWndHilite(const std::shared_ptr<SwitchInfo>& p, bool fPrev) {
     p->iSel = NextPrevPhwnd(*p, p->iSel, !fPrev);
 
     HDC hdc = GetDC(g_hwndSwitch);
+    if (!hdc) {
+        return nullptr;
+    }
     DrawSwitchWndHilite(p, hdc, p->iCol, p->iRow, false);
     if (g_pswi != p) {
         ReleaseDC(g_hwndSwitch, hdc);
@@ -1376,8 +1439,15 @@ LRESULT CALLBACK SwitchWndProc(HWND hwnd,
             break;
 
         case WM_ERASEBKGND:
-            PaintSwitchWindow(hwnd);
+            return 1;
+
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC paintDc = BeginPaint(hwnd, &ps);
+            PaintSwitchWindow(hwnd, paintDc);
+            EndPaint(hwnd, &ps);
             return 0;
+        }
     }
 
     return DefWindowProcW(hwnd, msg, wParam, lParam);
@@ -1809,8 +1879,20 @@ BOOL Wh_ModSettingsChanged(BOOL* bReload) {
     return TRUE;
 }
 
+void Wh_ModBeforeUninit() {
+    g_unloading.store(true, std::memory_order_release);
+    if (g_isExplorer) {
+        DrainActiveHookCalls(L"Wh_ModBeforeUninit");
+    }
+}
+
 void Wh_ModUninit() {
-    if (g_isExplorer || g_isToolModProcessLauncher) {
+    g_unloading.store(true, std::memory_order_release);
+    if (g_isExplorer) {
+        DrainActiveHookCalls(L"Wh_ModUninit");
+        return;
+    }
+    if (g_isToolModProcessLauncher) {
         return;
     }
 

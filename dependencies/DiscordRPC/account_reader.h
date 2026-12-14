@@ -21,6 +21,8 @@ public:
     virtual ~ReaderGateway()=default;
     virtual void Connect(const ReaderDispatch& dispatch,const Cancel& canceled)=0;
     virtual bool IsConnected() const=0;
+    virtual bool CanResume()const{return false;}
+    virtual bool IdentifySent()const{return true;}
     virtual discord_tiles::Failure LastFailure()const{return discord_tiles::Failure::Disconnected;}
     virtual void Close()=0;
 };

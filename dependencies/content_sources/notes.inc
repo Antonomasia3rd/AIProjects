@@ -136,10 +136,68 @@ inline bool ValidateValue(const std::string& json, size_t& position, unsigned de
     position = end;
     return true;
 }
+inline bool IsValidUtf8(const std::string& text) noexcept
+{
+    const auto* bytes = reinterpret_cast<const unsigned char*>(text.data());
+    const size_t size = text.size();
+    for (size_t i = 0; i < size;)
+    {
+        const unsigned char b0 = bytes[i];
+        if (b0 <= 0x7Fu)
+        {
+            ++i;
+        }
+        else if (b0 >= 0xC2u && b0 <= 0xDFu)
+        {
+            if (i + 1 >= size || (bytes[i + 1] & 0xC0u) != 0x80u) return false;
+            i += 2;
+        }
+        else if (b0 == 0xE0u)
+        {
+            if (i + 2 >= size || bytes[i + 1] < 0xA0u || bytes[i + 1] > 0xBFu ||
+                (bytes[i + 2] & 0xC0u) != 0x80u) return false;
+            i += 3;
+        }
+        else if ((b0 >= 0xE1u && b0 <= 0xECu) || b0 == 0xEEu || b0 == 0xEFu)
+        {
+            if (i + 2 >= size || (bytes[i + 1] & 0xC0u) != 0x80u ||
+                (bytes[i + 2] & 0xC0u) != 0x80u) return false;
+            i += 3;
+        }
+        else if (b0 == 0xEDu)
+        {
+            if (i + 2 >= size || bytes[i + 1] < 0x80u || bytes[i + 1] > 0x9Fu ||
+                (bytes[i + 2] & 0xC0u) != 0x80u) return false;
+            i += 3;
+        }
+        else if (b0 == 0xF0u)
+        {
+            if (i + 3 >= size || bytes[i + 1] < 0x90u || bytes[i + 1] > 0xBFu ||
+                (bytes[i + 2] & 0xC0u) != 0x80u || (bytes[i + 3] & 0xC0u) != 0x80u) return false;
+            i += 4;
+        }
+        else if (b0 >= 0xF1u && b0 <= 0xF3u)
+        {
+            if (i + 3 >= size || (bytes[i + 1] & 0xC0u) != 0x80u ||
+                (bytes[i + 2] & 0xC0u) != 0x80u || (bytes[i + 3] & 0xC0u) != 0x80u) return false;
+            i += 4;
+        }
+        else if (b0 == 0xF4u)
+        {
+            if (i + 3 >= size || bytes[i + 1] < 0x80u || bytes[i + 1] > 0x8Fu ||
+                (bytes[i + 2] & 0xC0u) != 0x80u || (bytes[i + 3] & 0xC0u) != 0x80u) return false;
+            i += 4;
+        }
+        else
+        {
+            return false;
+        }
+    }
+    return true;
+}
 inline bool ValidDocument(const std::string& json)
 {
-    std::wstring decoded;
-    if (!aip::TryUtf8ToWide(json, decoded)) return false;
+    if (!IsValidUtf8(json)) return false;
     size_t position = 0;
     SkipWhitespace(json, position);
     if (position >= json.size() || json[position] != '{' || !ValidateValue(json, position, 0)) return false;

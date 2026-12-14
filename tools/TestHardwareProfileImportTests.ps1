@@ -1,3 +1,4 @@
+#requires -Version 7.0
 param([switch]$Run)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'ReviewValidation.ps1')

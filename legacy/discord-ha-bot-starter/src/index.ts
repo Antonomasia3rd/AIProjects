@@ -31,7 +31,7 @@ async function startDiscord(signal?: AbortSignal): Promise<void> {
   if (signal?.aborted || shuttingDown) throw new Error("Discord startup was cancelled.");
   const client = createDiscordClient();
   discord = client;
-  const cancel = () => { client.destroy(); if (discord === client) discord = null; };
+  const cancel = () => { void client.destroy().catch(() => {}); if (discord === client) discord = null; };
   signal?.addEventListener("abort", cancel, { once: true });
   try {
     await client.login(config.DISCORD_TOKEN);

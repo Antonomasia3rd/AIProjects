@@ -135,6 +135,7 @@ namespace {
 // ---------------------------------------------------------------------------
 
 constexpr UINT WM_APP_SETTINGS = WM_APP + 1;
+constexpr UINT WM_APP_AFTER_INIT = WM_APP + 2;
 
 constexpr UINT_PTR kTimerKeepAlive = 1;
 constexpr UINT_PTR kTimerSettle = 2;
@@ -253,6 +254,7 @@ struct ModSettings {
 struct TouchpadDevice {
     HANDLE hDevice = nullptr;
     bool valid = false;
+    ULONGLONG retryAfterTick = 0;
     bool hasContactCount = false;
     bool hasConfidence = false;
     USHORT contactCountCollection = 0;
@@ -309,6 +311,7 @@ std::atomic<bool> g_hookSuppressNativeSwipes{true};
 std::atomic<bool> g_hookDebugLogging{false};
 std::atomic<bool> g_explorerHasRawListener{false};
 std::atomic<bool> g_shuttingDown{false};
+std::atomic<bool> g_afterInitDone{false};
 
 // Dedicated worker thread state.
 ModSettings g_settings;
@@ -1152,34 +1155,51 @@ void ProcessTouchpadFrame(const TouchpadDevice& dev) {
 }
 
 const TouchpadDevice* GetOrInitDevice(HANDLE hDevice) {
+    const ULONGLONG now = GetTickCount64();
     auto it = g_devices.find(hDevice);
     if (it != g_devices.end()) {
-        return it->second.valid ? &it->second : nullptr;
+        if (it->second.valid) {
+            return &it->second;
+        }
+        if (it->second.retryAfterTick == 0 || now < it->second.retryAfterTick) {
+            return nullptr;
+        }
     }
 
-    TouchpadDevice& dev = g_devices[hDevice];
-    dev.hDevice = hDevice;
+    TouchpadDevice candidate{};
+    candidate.hDevice = hDevice;
+    auto recordTransientFailure = [&]() -> const TouchpadDevice* {
+        TouchpadDevice& slot = g_devices[hDevice];
+        slot.hDevice = hDevice;
+        slot.valid = false;
+        slot.retryAfterTick = now + 2000;
+        return nullptr;
+    };
 
     UINT size = 0;
     if (GetRawInputDeviceInfoW(hDevice, RIDI_PREPARSEDDATA, nullptr, &size) != 0 || !size) {
-        return nullptr;
+        return recordTransientFailure();
     }
 
-    dev.preparsed.resize(size);
+    candidate.preparsed.resize(size);
     if (GetRawInputDeviceInfoW(
-            hDevice, RIDI_PREPARSEDDATA, dev.preparsed.data(), &size) ==
+            hDevice, RIDI_PREPARSEDDATA, candidate.preparsed.data(), &size) ==
         static_cast<UINT>(-1)) {
-        return nullptr;
+        return recordTransientFailure();
     }
 
-    auto preparsed = reinterpret_cast<PHIDP_PREPARSED_DATA>(dev.preparsed.data());
+    auto preparsed = reinterpret_cast<PHIDP_PREPARSED_DATA>(candidate.preparsed.data());
     HIDP_CAPS caps = {};
     if (HidP_GetCaps(preparsed, &caps) != HIDP_STATUS_SUCCESS) {
-        return nullptr;
+        return recordTransientFailure();
     }
 
     USHORT valueCapsCount = caps.NumberInputValueCaps;
     if (!valueCapsCount) {
+        TouchpadDevice& slot = g_devices[hDevice];
+        slot = std::move(candidate);
+        slot.valid = false;
+        slot.retryAfterTick = 0;
         return nullptr;
     }
 
@@ -1187,8 +1207,12 @@ const TouchpadDevice* GetOrInitDevice(HANDLE hDevice) {
     if (HidP_GetValueCaps(
             HidP_Input, valueCaps.data(), &valueCapsCount, preparsed) !=
         HIDP_STATUS_SUCCESS) {
-        return nullptr;
+        return recordTransientFailure();
     }
+
+    TouchpadDevice& dev = g_devices[hDevice];
+    dev = std::move(candidate);
+    dev.retryAfterTick = 0;
 
     for (USHORT i = 0; i < valueCapsCount; ++i) {
         const HIDP_VALUE_CAPS& vc = valueCaps[i];
@@ -1591,16 +1615,33 @@ DWORD WINAPI TouchpadThreadProc(LPVOID) {
                    g_settings.enableFourFinger ? 1 : 0,
                    g_settings.triggerMode == TriggerMode::Immediate ? L"immediate" : L"swipe");
         }
-    } else if (g_role == ProcessRole::Explorer) {
+    }
+
+    bool explorerSyncStarted = false;
+    auto startExplorerSyncIfReady = [&]() {
+        if (g_role != ProcessRole::Explorer || explorerSyncStarted ||
+            !g_afterInitDone.load(std::memory_order_acquire) ||
+            g_shuttingDown.load(std::memory_order_acquire)) {
+            return;
+        }
+        explorerSyncStarted = true;
         CheckTouchGestureSetting();
         SyncExplorerRoleState();
         SetTimer(g_msgWindow, kTimerExplorerSync, kExplorerSyncMs, nullptr);
+    };
+
+    if (g_role == ProcessRole::Explorer) {
+        startExplorerSyncIfReady();
     }
 
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (msg.hwnd == nullptr && msg.message == WM_APP_AFTER_INIT) {
+            startExplorerSyncIfReady();
+            continue;
+        }
         if (msg.hwnd == nullptr && msg.message == WM_APP_SETTINGS) {
             LoadSettings();
-            if (g_role == ProcessRole::Explorer) {
+            if (g_role == ProcessRole::Explorer && explorerSyncStarted) {
                 CheckTouchGestureSetting();
                 SyncExplorerRoleState();
             }
@@ -1651,8 +1692,21 @@ void Wh_ModSettingsChanged() {
     }
 }
 
+
+void Wh_ModAfterInit() {
+    g_afterInitDone.store(true, std::memory_order_release);
+    if (g_shuttingDown.load(std::memory_order_acquire)) {
+        return;
+    }
+    const DWORD threadId = g_threadId.load(std::memory_order_acquire);
+    if (threadId) {
+        PostThreadMessageW(threadId, WM_APP_AFTER_INIT, 0, 0);
+    }
+}
+
 BOOL Wh_ModInit() {
     g_shuttingDown.store(false, std::memory_order_release);
+    g_afterInitDone.store(false, std::memory_order_release);
     g_role = DetectProcessRole();
 
     if (g_role == ProcessRole::Unknown) {

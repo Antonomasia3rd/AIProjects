@@ -254,12 +254,13 @@ static bool CurrentSecondaryAppearanceFingerprint(std::wstring& result, aip::con
 static void PostSourceTileNameChanges(bool post)
 {
     if (!post) return;
+    const HWND mainHwnd = GetMainHwnd();
 #ifdef DESKTOPSTUB_TEST_SOURCE_RENAME_POST
-    const bool posted = DESKTOPSTUB_TEST_SOURCE_RENAME_POST(g_hwnd, WM_APP_SECONDARY_NAMES_CHANGED);
+    const bool posted = DESKTOPSTUB_TEST_SOURCE_RENAME_POST(mainHwnd, WM_APP_SECONDARY_NAMES_CHANGED);
 #elif defined(DESKTOPSTUB_INERT_HARDWARE)
-    const bool posted = g_testSourceRenamePost && g_testSourceRenamePost(g_hwnd, WM_APP_SECONDARY_NAMES_CHANGED);
+    const bool posted = g_testSourceRenamePost && g_testSourceRenamePost(mainHwnd, WM_APP_SECONDARY_NAMES_CHANGED);
 #else
-    const bool posted = g_hwnd && PostMessageW(g_hwnd, WM_APP_SECONDARY_NAMES_CHANGED, 0, 0) != FALSE;
+    const bool posted = mainHwnd && PostMessageW(mainHwnd, WM_APP_SECONDARY_NAMES_CHANGED, 0, 0) != FALSE;
 #endif
     if (!posted) g_sourceTileNameNotice.PostFailed();
 }
@@ -285,15 +286,16 @@ static void ObserveExplicitSourceTileNameSettings(const std::vector<aip::IniSett
 }
 static void PollSecondaryTileAppearance()
 {
+    const HWND mainHwnd = GetMainHwnd();
 #ifndef DESKTOPSTUB_INERT_HARDWARE
-    if (g_hwnd && g_secondaryPinInventory.RequestDue(GetTickCount64()) &&
-        !PostMessageW(g_hwnd, WM_APP_SECONDARY_PIN_INVENTORY, 0, 0))
+    if (mainHwnd && g_secondaryPinInventory.RequestDue(GetTickCount64()) &&
+        !PostMessageW(mainHwnd, WM_APP_SECONDARY_PIN_INVENTORY, 0, 0))
         g_secondaryPinInventory.Complete(false, {}, GetTickCount64());
 #endif
 #if defined(DESKTOPSTUB_INERT_HARDWARE) && !defined(DESKTOPSTUB_TEST_APPEARANCE_POST)
     return;
 #else
-    if (!g_hwnd) return;
+    if (!mainHwnd) return;
     std::wstring fingerprint;
     aip::content::SourceTileNames names;
     aip::content::SourceTileNameIntents intents;
@@ -301,10 +303,11 @@ static void PollSecondaryTileAppearance()
     PostSourceTileNameChanges(g_sourceTileNameNotice.ObserveIntents(intents));
     PostSourceTileNameChanges(g_sourceTileNameNotice.Observe(names));
     if (!g_secondaryAppearanceNotice.Observe(fingerprint)) return;
+    const HWND postHwnd = GetMainHwnd();
 #ifdef DESKTOPSTUB_TEST_APPEARANCE_POST
-    const bool posted = DESKTOPSTUB_TEST_APPEARANCE_POST(g_hwnd, WM_APP_SECONDARY_APPEARANCE_CHANGED);
+    const bool posted = DESKTOPSTUB_TEST_APPEARANCE_POST(postHwnd, WM_APP_SECONDARY_APPEARANCE_CHANGED);
 #else
-    const bool posted = PostMessageW(g_hwnd, WM_APP_SECONDARY_APPEARANCE_CHANGED, 0, 0) != FALSE;
+    const bool posted = postHwnd && PostMessageW(postHwnd, WM_APP_SECONDARY_APPEARANCE_CHANGED, 0, 0) != FALSE;
 #endif
     if (!posted) g_secondaryAppearanceNotice.PostFailed();
 #endif

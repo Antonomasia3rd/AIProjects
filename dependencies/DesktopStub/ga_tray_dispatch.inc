@@ -1235,7 +1235,7 @@ static void HandleExistingInstanceMessageBoxRequest()
     if (!g_notificationsEnabled || !g_notifyOnAlreadyRunning)
         return;
 
-    MessageBoxW(g_hwnd ? g_hwnd : nullptr,
+    MessageBoxW(GetMainHwnd(),
         g_ui.notificationAlreadyRunning.c_str(),
         g_ui.notificationTitle.c_str(),
         MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);

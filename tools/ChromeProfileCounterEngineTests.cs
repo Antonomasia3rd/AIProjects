@@ -147,7 +147,7 @@ static class ChromeProfileCounterEngineTests
         Throws<ArgumentOutOfRangeException>(() => ChromeProfileCounterEngine.SetCounterInText(Original, 0), "Zero replacement was accepted.");
         Throws<ArgumentOutOfRangeException>(() => ChromeProfileCounterEngine.SetCounterInText(Original, -1), "Negative replacement was accepted.");
         Throws<InvalidDataException>(() => ChromeProfileCounterEngine.GetRegisteredProfiles("{\"profile\":{\"info_cache\":[]}}"), "A malformed registration cache must not become an empty set.");
-        Throws<InvalidDataException>(() => ChromeProfileCounterEngine.GetRegisteredProfiles("{\"profile\":{\"info_cache\":{\"Profile 2147483648\":{}}}}"), "An overflowing registered number was silently ignored.");
+        Require(ChromeProfileCounterEngine.GetRegisteredProfiles("{\"profile\":{\"info_cache\":{\"Profile 2147483648\":{}}}}").Count == 0, "An overflowing registered number must be skipped consistently with disk enumeration.");
         Throws<InvalidDataException>(() => ChromeProfileCounterEngine.GetCounter("{\"profile\":{\"profiles_created\":4},\"deep\":" + new string('[', 260) + "0" + new string(']', 260) + "}"), "Unbounded JSON recursion was accepted.");
     }
 

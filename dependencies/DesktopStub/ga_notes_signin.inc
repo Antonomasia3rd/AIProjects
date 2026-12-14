@@ -608,6 +608,13 @@ static bool OpenEmbeddedNotesSignInTarget(HWND owner, int resource, const std::w
 }
 static bool OpenEmbeddedNotesSignIn(HWND owner, int resource) { return OpenEmbeddedNotesSignInTarget(owner, resource, L""); }
 static bool OpenEmbeddedNotesSignInForTile(HWND owner, int resource, const std::wstring& tileId) { return OpenEmbeddedNotesSignInTarget(owner, resource, tileId); }
+static bool IsEmbeddedNotesSignInMessage(MSG& message) {
+    std::vector<HWND> open;
+    open.reserve(notes_signin::windows.size());
+    for (const auto& item : notes_signin::windows) open.push_back(item.first);
+    for (const auto hwnd : open) if (IsWindow(hwnd) && IsDialogMessageW(hwnd, &message)) return true;
+    return false;
+}
 static void CloseEmbeddedNotesSignIns() {
     // All worker cancellation is issued before joining. WinHTTP checks it every
     // pending wait; the lookup's one 15-second deadline remains the upper bound.
@@ -620,5 +627,6 @@ static void CloseEmbeddedNotesSignIns() {
 #else
 static bool OpenEmbeddedNotesSignIn(HWND, int) { return false; }
 static bool OpenEmbeddedNotesSignInForTile(HWND, int, const std::wstring&) { return false; }
+static bool IsEmbeddedNotesSignInMessage(MSG&) { return false; }
 static void CloseEmbeddedNotesSignIns() {}
 #endif

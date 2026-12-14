@@ -132,8 +132,9 @@ void TestUrls()
         "URL parsing keeps query parameters and excludes the client-only fragment");
     Check(!aip::http_detail::ParseUrl(L"file:///tmp/a", url, error) &&
         !aip::http_detail::ParseUrl(L"http://user:pass@example.test/", url, error) &&
-        !aip::http_detail::ParseUrl(std::wstring(L"http://host/\0hidden", 19), url, error),
-        "URL parsing rejects unsupported schemes, ignored credentials, and embedded NULs");
+        !aip::http_detail::ParseUrl(std::wstring(L"http://host/\0hidden", 19), url, error) &&
+        !aip::http_detail::ParseUrl(L"http://host/\x7f", url, error),
+        "URL parsing rejects unsupported schemes, ignored credentials, embedded NULs, and DEL");
 }
 void TestResponses()
 {
@@ -246,6 +247,7 @@ void TestPostAndRedirectPolicy()
         if (request.find("POST /redirect ") == 0) Send(socket,
             "HTTP/1.1 307 Temporary Redirect\r\nLocation: /forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
         else if (request.find("POST /echo ") == 0) Reply(socket, body);
+        else if (request.find("GET /headers ") == 0) Reply(socket, request.substr(0, split));
         else Reply(socket, "unexpected verb/path", "400 Bad Request");
     }, true);
     auto options = Options(server, L"/echo");
@@ -268,6 +270,13 @@ void TestPostAndRedirectPolicy()
     const int unchanged = server.requests;
     Check(!aip::FetchHttpBytes(options, response, error) && server.requests == unchanged,
         "an accidental GET body is rejected without contacting loopback");
+    auto duplicateHeaders = Options(server, L"/headers");
+    duplicateHeaders.headers.push_back({L"X-Duplicate", L"first"});
+    duplicateHeaders.headers.push_back({L"X-Duplicate", L"second"});
+    Check(aip::FetchHttpBytes(duplicateHeaders, response, error) &&
+        std::string(response.body.begin(), response.body.end()).find("first") != std::string::npos &&
+        std::string(response.body.begin(), response.body.end()).find("second") != std::string::npos,
+        "duplicate custom headers are preserved instead of overwritten by REPLACE");
 }
 void TestPostCancellationLifetime()
 {

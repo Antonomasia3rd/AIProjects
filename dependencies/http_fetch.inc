@@ -99,7 +99,7 @@ inline bool ParseUrl(const std::wstring& input, Url& result, std::wstring& error
 {
     result = {};
     if (input.empty() || input.size() > 32768 || std::any_of(input.begin(), input.end(),
-        [](wchar_t ch) { return ch == L'\0' || iswspace(ch) || ch < 0x20; }))
+        [](wchar_t ch) { return ch == L'\0' || iswspace(ch) || ch < 0x20 || ch == 0x7F; }))
     {
         error = L"HTTP URL must be nonempty, at most 32768 characters, and contain no raw whitespace/control characters.";
         return false;
@@ -343,9 +343,42 @@ inline bool FetchHttpBytes(const HttpFetchOptions& options, HttpFetchResponse& r
         if (!WinHttpSetOption(request.value, WINHTTP_OPTION_CONTEXT_VALUE, &context, sizeof(context)))
             return Started(FALSE, error);
         lease.release(); // Request handle's final callback owns this reference.
-        if (!WinHttpAddRequestHeaders(request.value, headers.c_str(), static_cast<DWORD>(headers.size()), WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE))
-            return Started(FALSE, error);
         scrubHeaders.Scrub();
+        const auto isAcceptHeader = [](const std::wstring& name) {
+            if (name.size() != 6) return false;
+            constexpr wchar_t target[] = L"accept";
+            for (size_t i = 0; i < 6; ++i)
+            {
+                const wchar_t ch = name[i];
+                const wchar_t lower = (ch >= L'A' && ch <= L'Z') ? static_cast<wchar_t>(ch - L'A' + L'a') : ch;
+                if (lower != target[i]) return false;
+            }
+            return true;
+        };
+        const bool callerHasAccept = std::any_of(options.headers.begin(), options.headers.end(),
+            [&](const std::pair<std::wstring, std::wstring>& item) { return isAcceptHeader(item.first); });
+        if (!callerHasAccept)
+        {
+            std::wstring acceptHeader = L"Accept: " + options.accept + L"\r\n";
+            HeaderScrub scrubAccept{acceptHeader};
+            if (!WinHttpAddRequestHeaders(request.value, acceptHeader.c_str(), static_cast<DWORD>(acceptHeader.size()),
+                WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE))
+                return Started(FALSE, error);
+        }
+        bool replacedAccept = false;
+        for (const auto& item : options.headers)
+        {
+            std::wstring line = item.first + L": " + item.second + L"\r\n";
+            HeaderScrub scrubLine{line};
+            DWORD flags = WINHTTP_ADDREQ_FLAG_ADD;
+            if (callerHasAccept && !replacedAccept && isAcceptHeader(item.first))
+            {
+                flags |= WINHTTP_ADDREQ_FLAG_REPLACE;
+                replacedAccept = true;
+            }
+            if (!WinHttpAddRequestHeaders(request.value, line.c_str(), static_cast<DWORD>(line.size()), flags))
+                return Started(FALSE, error);
+        }
         if (!Continue(options, deadline, error)) return false;
         Prepare(state);
         if (!Started(WinHttpSendRequest(request.value, WINHTTP_NO_ADDITIONAL_HEADERS, 0,

@@ -193,9 +193,8 @@ namespace AIProjects.Dependencies
                 Match match = RegisteredProfilePattern.Match(name);
                 if (!match.Success) continue;
                 int number;
-                if (!Int32.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out number))
-                    throw new InvalidDataException("A registered profile number exceeds the counter range.");
-                result.Add(number);
+                if (Int32.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out number))
+                    result.Add(number);
             }
             return result;
         }
