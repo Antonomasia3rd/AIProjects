@@ -36,15 +36,16 @@ static const wchar_t* WallpaperDetectionMethodName(WallpaperDetectionMethod meth
     }
 }
 
-static const wchar_t* LiveWallpaperProviderName(LiveWallpaperProvider provider)
+static std::wstring LiveWallpaperProviderName(LiveWallpaperProvider provider)
 {
+    const auto ui = GetUiStringsSnapshot();
     switch (provider)
     {
     case LiveWallpaperProvider::Active:
-        return g_ui.liveWallpaperProviderLive.empty() ? L"Live wallpaper" : g_ui.liveWallpaperProviderLive.c_str();
+        return ui->liveWallpaperProviderLive.empty() ? L"Live wallpaper" : ui->liveWallpaperProviderLive;
     case LiveWallpaperProvider::None:
     default:
-        return g_ui.liveWallpaperProviderNone.empty() ? L"None" : g_ui.liveWallpaperProviderNone.c_str();
+        return ui->liveWallpaperProviderNone.empty() ? L"None" : ui->liveWallpaperProviderNone;
     }
 }
 
@@ -882,9 +883,10 @@ static std::wstring TryGetLiveWallpaperSnapshot()
             s_startupSettleActive = false;
         }
 
-        std::wstring key = L"live-wallpaper-no-window:" + std::wstring(LiveWallpaperProviderName(provider));
+        const std::wstring providerName = LiveWallpaperProviderName(provider);
+        std::wstring key = L"live-wallpaper-no-window:" + providerName;
         if (ShouldLogWallpaperDetectionEvent(key))
-            Log(g_ui.liveWallpaperCaptureNoWindow.c_str(), LiveWallpaperProviderName(provider));
+            Log(GetUiStringsSnapshot()->liveWallpaperCaptureNoWindow.c_str(), providerName.c_str());
         return L"";
     }
 
@@ -937,9 +939,10 @@ static std::wstring TryGetLiveWallpaperSnapshot()
         steady_clock::time_point activeSinceBeforeCapture = s_activeSince;
         if (path.empty())
         {
-            std::wstring key = L"live-wallpaper-temp-path:" + std::wstring(LiveWallpaperProviderName(provider));
+            const std::wstring providerName = LiveWallpaperProviderName(provider);
+            std::wstring key = L"live-wallpaper-temp-path:" + providerName;
             if (ShouldLogWallpaperDetectionEvent(key))
-                Log(g_ui.liveWallpaperCaptureSnapshotPathFailed.c_str(), LiveWallpaperProviderName(provider));
+                Log(GetUiStringsSnapshot()->liveWallpaperCaptureSnapshotPathFailed.c_str(), providerName.c_str());
             return false;
         }
 
@@ -990,15 +993,17 @@ static std::wstring TryGetLiveWallpaperSnapshot()
 
         if (!captured)
         {
-            std::wstring key = L"live-wallpaper-capture-failed:" + std::wstring(LiveWallpaperProviderName(provider));
+            const std::wstring providerName = LiveWallpaperProviderName(provider);
+            std::wstring key = L"live-wallpaper-capture-failed:" + providerName;
             if (ShouldLogWallpaperDetectionEvent(key))
             {
+                const auto ui = GetUiStringsSnapshot();
                 if (rejectedTooSmall)
-                    Log(g_ui.liveWallpaperCaptureSnapshotRejectedTooSmall.c_str(), LiveWallpaperProviderName(provider), rejectedWidth, rejectedHeight, rejectedMinWidth, rejectedMinHeight);
+                    Log(ui->liveWallpaperCaptureSnapshotRejectedTooSmall.c_str(), providerName.c_str(), rejectedWidth, rejectedHeight, rejectedMinWidth, rejectedMinHeight);
                 else if (rejectedBlank)
-                    Log(g_ui.liveWallpaperCaptureSnapshotRejectedBlank.c_str(), LiveWallpaperProviderName(provider));
+                    Log(ui->liveWallpaperCaptureSnapshotRejectedBlank.c_str(), providerName.c_str());
                 else
-                    Log(g_ui.liveWallpaperCaptureSnapshotFailed.c_str(), LiveWallpaperProviderName(provider));
+                    Log(ui->liveWallpaperCaptureSnapshotFailed.c_str(), providerName.c_str());
             }
             lk.lock();
             return false;
@@ -1011,9 +1016,10 @@ static std::wstring TryGetLiveWallpaperSnapshot()
         s_lastCapture = steady_clock::now();
         capturedPath = path;
 
-        std::wstring key = L"live-wallpaper-capture-success:" + std::wstring(LiveWallpaperProviderName(provider)) + L":" + capturedPath;
+        const std::wstring providerName = LiveWallpaperProviderName(provider);
+        std::wstring key = L"live-wallpaper-capture-success:" + providerName + L":" + capturedPath;
         if (ShouldLogWallpaperDetectionEvent(key))
-            Log(g_ui.liveWallpaperCaptureSnapshotCaptured.c_str(), LiveWallpaperProviderName(provider), capturedPath.c_str());
+            Log(GetUiStringsSnapshot()->liveWallpaperCaptureSnapshotCaptured.c_str(), providerName.c_str(), capturedPath.c_str());
         return true;
     };
 
@@ -1118,9 +1124,9 @@ static std::wstring TryWallpaperMethod(WallpaperDetectionMethod method, bool log
         if (ShouldLogWallpaperDetectionEvent(key))
         {
             if (wallpaper.empty())
-                Log(g_ui.wallpaperDetectionMethodFailed.c_str(), name);
+                Log(GetUiStringsSnapshot()->wallpaperDetectionMethodFailed.c_str(), name);
             else
-                Log(g_ui.wallpaperDetectionMethodReturnedInvalid.c_str(), name, wallpaper.c_str());
+                Log(GetUiStringsSnapshot()->wallpaperDetectionMethodReturnedInvalid.c_str(), name, wallpaper.c_str());
         }
     }
     return L"";
@@ -1148,7 +1154,7 @@ static std::wstring FindWallpaperByFallback(WallpaperDetectionMethod skip)
             key += L":";
             key += wallpaper;
             if (ShouldLogWallpaperDetectionEvent(key))
-                Log(g_ui.wallpaperDetectionFallbackSelected.c_str(), WallpaperDetectionMethodName(candidate), wallpaper.c_str());
+                Log(GetUiStringsSnapshot()->wallpaperDetectionFallbackSelected.c_str(), WallpaperDetectionMethodName(candidate), wallpaper.c_str());
             return wallpaper;
         }
     }
@@ -1161,7 +1167,7 @@ std::wstring GetWallpaper(bool includeLiveWallpaper = true)
     std::wstring liveWallpaper = includeLiveWallpaper ? TryGetLiveWallpaperSnapshot() : L"";
     if (!liveWallpaper.empty())
         return liveWallpaper;
-    if (g_liveWallpaperCapturePending)
+    if (includeLiveWallpaper && g_liveWallpaperCapturePending)
         return L"";
 
     WallpaperDetectionMethod method = CurrentWallpaperDetectionMethod();
@@ -1195,9 +1201,9 @@ std::wstring GetWallpaper(bool includeLiveWallpaper = true)
         if (ShouldLogWallpaperDetectionEvent(key))
         {
             if (wallpaper.empty())
-                Log(g_ui.wallpaperDetectionMethodFailed.c_str(), methodName);
+                Log(GetUiStringsSnapshot()->wallpaperDetectionMethodFailed.c_str(), methodName);
             else
-                Log(g_ui.wallpaperDetectionMethodReturnedInvalid.c_str(), methodName, wallpaper.c_str());
+                Log(GetUiStringsSnapshot()->wallpaperDetectionMethodReturnedInvalid.c_str(), methodName, wallpaper.c_str());
         }
 
         if (!WallpaperDetectionFallbackEnabled())
@@ -1205,7 +1211,7 @@ std::wstring GetWallpaper(bool includeLiveWallpaper = true)
             std::wstring disabledKey = L"wallpaper-fallback-disabled:";
             disabledKey += methodName;
             if (ShouldLogWallpaperDetectionEvent(disabledKey))
-                Log(g_ui.wallpaperDetectionFallbackDisabled.c_str(), methodName);
+                Log(GetUiStringsSnapshot()->wallpaperDetectionFallbackDisabled.c_str(), methodName);
             return wallpaper;
         }
 

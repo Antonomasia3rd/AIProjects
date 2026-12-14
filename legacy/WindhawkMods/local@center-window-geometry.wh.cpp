@@ -708,13 +708,29 @@ LRESULT CALLBACK OverlayWndProc(
             textRect.top += 5;
             textRect.bottom -= 5;
 
+            RECT calcRect = textRect;
+            DrawTextW(
+                dc,
+                g_overlayText,
+                -1,
+                &calcRect,
+                DT_CENTER |
+                DT_WORDBREAK |
+                DT_NOPREFIX |
+                DT_CALCRECT);
+
+            int textHeight = calcRect.bottom - calcRect.top;
+            int availHeight = textRect.bottom - textRect.top;
+            if (textHeight < availHeight) {
+                textRect.top += (availHeight - textHeight) / 2;
+            }
+
             DrawTextW(
                 dc,
                 g_overlayText,
                 -1,
                 &textRect,
                 DT_CENTER |
-                DT_VCENTER |
                 DT_WORDBREAK |
                 DT_NOPREFIX);
 
@@ -729,11 +745,32 @@ LRESULT CALLBACK OverlayWndProc(
             return 0;
         }
 
+        case WM_TIMER:
+            if (wParam == 1) {
+                for (auto it = g_knownWindows.begin(); it != g_knownWindows.end();) {
+                    if (!IsWindow(*it)) {
+                        it = g_knownWindows.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+                for (auto it = g_newWindows.begin(); it != g_newWindows.end();) {
+                    if (!IsWindow(*it)) {
+                        it = g_newWindows.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+                return 0;
+            }
+            break;
+
         case WM_CLOSE:
             DestroyWindow(hwnd);
             return 0;
 
         case WM_DESTROY:
+            KillTimer(hwnd, 1);
             if (g_objectHook) {
                 UnhookWinEvent(g_objectHook);
                 g_objectHook = nullptr;
@@ -785,6 +822,19 @@ BOOL CALLBACK EnumExistingWindowsProc(
 
 DWORD WINAPI WorkerThreadProc(LPVOID) {
     if (g_worker.StopRequested()) return 0;
+
+    if (HMODULE user32 = GetModuleHandleW(L"user32.dll")) {
+        using SetThreadDpiAwarenessContext_t = HANDLE(WINAPI*)(HANDLE);
+        auto pSetThreadDpiAwarenessContext =
+            reinterpret_cast<SetThreadDpiAwarenessContext_t>(
+                GetProcAddress(user32, "SetThreadDpiAwarenessContext"));
+        if (pSetThreadDpiAwarenessContext) {
+            // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 == (DPI_AWARENESS_CONTEXT)-4
+            pSetThreadDpiAwarenessContext(
+                reinterpret_cast<HANDLE>(static_cast<INT_PTR>(-4)));
+        }
+    }
+
     LoadSettings();
 
     HINSTANCE instance =
@@ -842,6 +892,8 @@ DWORD WINAPI WorkerThreadProc(LPVOID) {
         0,
         235,
         LWA_ALPHA);
+
+    SetTimer(overlay, 1, 60000, nullptr);
 
     // Mark every window which already existed when the tool started.
     // Those windows should not later be mistaken for newly opened ones.

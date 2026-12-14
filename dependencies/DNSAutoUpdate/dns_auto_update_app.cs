@@ -307,7 +307,7 @@ static class DNSAutoUpdate
 
             if (inlineValue == null && TryMapFlag(name, out key, out flagValue))
             {
-                parsed.Settings[key] = flagValue;
+                SetParsedSetting(parsed.Settings, key, flagValue);
                 continue;
             }
 
@@ -354,7 +354,7 @@ static class DNSAutoUpdate
                 key = CanonicalSettingName(rawKey);
                 if (key == null)
                     throw new ArgumentException("Unknown setting: " + rawKey);
-                parsed.Settings[key] = NormalizeSettingValue(key, rawValue);
+                SetParsedSetting(parsed.Settings, key, NormalizeSettingValue(key, rawValue));
                 continue;
             }
 
@@ -362,7 +362,7 @@ static class DNSAutoUpdate
             if (key == null)
                 throw new ArgumentException("Unknown option: " + argument);
             value = inlineValue ?? RequireNextValue(args, ref i, argument);
-            parsed.Settings[key] = NormalizeSettingValue(key, value);
+            SetParsedSetting(parsed.Settings, key, NormalizeSettingValue(key, value));
         }
 
         int controlActions = (parsed.ReloadRequested ? 1 : 0) +
@@ -384,6 +384,17 @@ static class DNSAutoUpdate
         if (controlActions != 0 && parsed.Settings.Count != 0)
             throw new ArgumentException("Resident-control actions cannot be combined with setting changes.");
         return parsed;
+    }
+
+    static void SetParsedSetting(Dictionary<string, string> settings, string key, string value)
+    {
+        string existing;
+        if (settings.TryGetValue(key, out existing) &&
+            !String.Equals(existing, value, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("Conflicting values specified for setting " + key + ".");
+        }
+        settings[key] = value;
     }
 
     static bool TryMapFlag(string name, out string key, out string value)
@@ -1057,6 +1068,7 @@ static class DNSAutoUpdate
     static EventWaitHandleSecurity BuildControlEventSecurity()
     {
         var security = new EventWaitHandleSecurity();
+        security.SetAccessRuleProtection(true, false);
         using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
         {
             if (identity == null || identity.User == null)
@@ -1083,14 +1095,32 @@ static class DNSAutoUpdate
             return new EventWaitHandle(false, mode, name);
         EventWaitHandleSecurity security = BuildControlEventSecurity();
         bool createdNew;
+        EventWaitHandle handle;
         try
         {
-            return new EventWaitHandle(false, mode, name, out createdNew, security);
+            handle = new EventWaitHandle(false, mode, name, out createdNew, security);
         }
-        catch (UnauthorizedAccessException)
+        catch (UnauthorizedAccessException ex)
         {
-            return EventWaitHandle.OpenExisting(name, EventWaitHandleRights.Modify | EventWaitHandleRights.Synchronize);
+            throw new UnauthorizedAccessException(
+                "Control event '" + name + "' already exists with an incompatible or untrusted ACL.", ex);
         }
+        if (!createdNew)
+        {
+            try
+            {
+                handle.SetAccessControl(security);
+            }
+            catch (Exception ex)
+            {
+                handle.Dispose();
+                if (ex is UnauthorizedAccessException || ex is PrivilegeNotHeldException)
+                    throw new UnauthorizedAccessException(
+                        "Existing control event '" + name + "' could not be hardened with an elevated ACL.", ex);
+                throw;
+            }
+        }
+        return handle;
     }
 
     static void InitializeControlObjects()
@@ -2579,7 +2609,41 @@ static class DNSAutoUpdate
         return true;
     }
     static bool WildcardAny(string value, List<string> patterns) { return patterns.Any(p => Wildcard(value, p)); }
-    static bool Wildcard(string value, string pattern) { return Regex.IsMatch(value ?? "", "^" + Regex.Escape(pattern ?? "").Replace("\\*", ".*").Replace("\\?", ".") + "$", RegexOptions.IgnoreCase); }
+    static bool Wildcard(string value, string pattern)
+    {
+        string text = value ?? "";
+        string pat = pattern ?? "";
+        int ti = 0;
+        int pi = 0;
+        int starIndex = -1;
+        int matchIndex = 0;
+        while (ti < text.Length)
+        {
+            if (pi < pat.Length && (pat[pi] == '?' ||
+                Char.ToUpperInvariant(pat[pi]) == Char.ToUpperInvariant(text[ti])))
+            {
+                ++ti;
+                ++pi;
+            }
+            else if (pi < pat.Length && pat[pi] == '*')
+            {
+                starIndex = pi++;
+                matchIndex = ti;
+            }
+            else if (starIndex >= 0)
+            {
+                pi = starIndex + 1;
+                ti = ++matchIndex;
+            }
+            else
+            {
+                return false;
+            }
+        }
+        while (pi < pat.Length && pat[pi] == '*')
+            ++pi;
+        return pi == pat.Length;
+    }
     static string Quote(string value)
     {
         if (value == null || value.IndexOf('"') >= 0 || value.IndexOf('\0') >= 0 ||

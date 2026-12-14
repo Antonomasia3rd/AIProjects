@@ -5532,6 +5532,17 @@ DWORD WINAPI TabletDragBridgeThreadProc(void*) {
         for (int i = 0; i < 200 && g_dragBridgeMessageHookInFlight.load(std::memory_order_acquire) > 0; ++i) {
             Sleep(5);
         }
+        if (g_dragBridgeMessageHookInFlight.load(std::memory_order_acquire) > 0) {
+            HMODULE pinnedModule = nullptr;
+            static int s_dragBridgePinAnchor = 0;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&s_dragBridgePinAnchor),
+                &pinnedModule);
+            Wh_Log(L"[tablet-dragbridge] message hook still in flight (%d) after drain timeout; pinning module",
+                   g_dragBridgeMessageHookInFlight.load(std::memory_order_relaxed));
+        }
     }
     return 0;
 }
@@ -13560,10 +13571,15 @@ void NoteStartProperties(void* props, PCWSTR how = L"Start laid itself out") {
            window, GetCurrentThreadId(), props, coreWindow, how);
 }
 
+SRWLOCK g_startReattachLock = SRWLOCK_INIT;
+
 // Start's UI thread, on the first message it takes after the hook went in.
 LRESULT CALLBACK StartReattachHookProc(int code, WPARAM wParam, LPARAM lParam) {
     if (code >= 0) {
-        if (HHOOK hook = g_startReattachHook.exchange(nullptr, std::memory_order_acq_rel)) {
+        AcquireSRWLockExclusive(&g_startReattachLock);
+        HHOOK hook = g_startReattachHook.exchange(nullptr, std::memory_order_acq_rel);
+        ReleaseSRWLockExclusive(&g_startReattachLock);
+        if (hook) {
             UnhookWindowsHookEx(hook);
             HWND coreWindow = g_startCoreWindow.load(std::memory_order_acquire);
             auto* record = coreWindow ? static_cast<StartReattachRecord*>(
@@ -13571,6 +13587,7 @@ LRESULT CALLBACK StartReattachHookProc(int code, WPARAM wParam, LPARAM lParam) {
                                       : nullptr;
             IInspectable* object = nullptr;
             if (record && record->weak &&
+                !g_unloading.load(std::memory_order_acquire) &&
                 !g_startModeSyncPaused.load(std::memory_order_acquire) &&
                 SUCCEEDED(record->weak->Resolve(kIidInspectableForStart, &object)) &&
                 object) {
@@ -13580,7 +13597,8 @@ LRESULT CALLBACK StartReattachHookProc(int code, WPARAM wParam, LPARAM lParam) {
                                         L"left by the previous copy of the mod");
                 }
                 object->Release();
-            } else if (record) {
+            } else if (record && !g_unloading.load(std::memory_order_acquire) &&
+                       !g_startModeSyncPaused.load(std::memory_order_acquire)) {
                 Wh_Log(L"[start-tablet] the StartProperties the previous copy of the mod used is gone; Start is found at its next layout");
             }
         }
@@ -13590,7 +13608,11 @@ LRESULT CALLBACK StartReattachHookProc(int code, WPARAM wParam, LPARAM lParam) {
 
 // Worker thread, once the hooks are in.
 void ReattachStartFromEarlierCopy() {
-    if (g_startModeSyncWindow.load(std::memory_order_acquire)) return;
+    if (g_unloading.load(std::memory_order_acquire) ||
+        g_startModeSyncPaused.load(std::memory_order_acquire) ||
+        g_startModeSyncWindow.load(std::memory_order_acquire)) {
+        return;
+    }
     HWND coreWindow = nullptr;
     EnumWindows(
         [](HWND hwnd, LPARAM lParam) -> BOOL {
@@ -13612,13 +13634,26 @@ void ReattachStartFromEarlierCopy() {
                        reinterpret_cast<LPCWSTR>(&StartReattachHookProc), &module);
     const DWORD thread = GetWindowThreadProcessId(coreWindow, nullptr);
     g_startCoreWindow.store(coreWindow, std::memory_order_release);
-    HHOOK hook = SetWindowsHookExW(WH_GETMESSAGE, StartReattachHookProc, module, thread);
+
+    HHOOK hook = nullptr;
+    AcquireSRWLockExclusive(&g_startReattachLock);
+    if (!g_unloading.load(std::memory_order_acquire) &&
+        !g_startModeSyncPaused.load(std::memory_order_acquire)) {
+        hook = SetWindowsHookExW(WH_GETMESSAGE, StartReattachHookProc, module, thread);
+        if (hook) {
+            g_startReattachHook.store(hook, std::memory_order_release);
+        }
+    }
+    ReleaseSRWLockExclusive(&g_startReattachLock);
+
     if (!hook) {
-        Wh_Log(L"[start-tablet] could not reach Start's UI thread %lu (%lu); Start is found at its next layout",
-               thread, GetLastError());
+        if (!g_unloading.load(std::memory_order_acquire) &&
+            !g_startModeSyncPaused.load(std::memory_order_acquire)) {
+            Wh_Log(L"[start-tablet] could not reach Start's UI thread %lu (%lu); Start is found at its next layout",
+                   thread, GetLastError());
+        }
         return;
     }
-    g_startReattachHook.store(hook, std::memory_order_release);
     PostMessageW(coreWindow, WM_NULL, 0, 0);
     Wh_Log(L"[start-tablet] the previous copy of the mod left Start's StartProperties on window %p; resolving it on thread %lu",
            coreWindow, thread);
@@ -13635,7 +13670,10 @@ void __cdecl StartProperties_Dtor_Hook(void* pThis) {
 // The record on Start's CoreWindow stays for the next copy of the mod.
 void StopStartModeSync() {
     g_startModeSyncPaused.store(true, std::memory_order_release);
-    if (HHOOK hook = g_startReattachHook.exchange(nullptr, std::memory_order_acq_rel)) {
+    AcquireSRWLockExclusive(&g_startReattachLock);
+    HHOOK hook = g_startReattachHook.exchange(nullptr, std::memory_order_acq_rel);
+    ReleaseSRWLockExclusive(&g_startReattachLock);
+    if (hook) {
         UnhookWindowsHookEx(hook);
     }
     // Whatever this copy already runs on Start's UI thread (a reattach, a
@@ -15045,8 +15083,6 @@ bool g_workerTimedOut = false;
 
 void Wh_ModBeforeUninit() {
     g_unloading.store(true, std::memory_order_release);
-    // While the hooks and the setter's trampoline are still in place.
-    StopStartModeSync();
     if (g_stopEvent) SetEvent(g_stopEvent);
     if (g_workerThread) {
         const DWORD waitResult = WaitForSingleObject(g_workerThread, 3000);
@@ -15065,6 +15101,8 @@ void Wh_ModBeforeUninit() {
         CloseHandle(g_workerThread);
         g_workerThread = nullptr;
     }
+    // While the hooks and the setter's trampoline are still in place.
+    StopStartModeSync();
 }
 
 void Wh_ModUninit() {
@@ -15290,12 +15328,20 @@ bool SetRelayHook(bool apply) {
                target ? L"has other code on this build" : L"was not found");
         return true;
     }
+    if (apply && g_stopEvent && WaitForSingleObject(g_stopEvent, 0) != WAIT_TIMEOUT) {
+        return true;
+    }
     if (!Wh_SetFunctionHook(target, reinterpret_cast<void*>(&NotifyMoveSizeIntercept_Hook),
                             reinterpret_cast<void**>(&NotifyMoveSizeIntercept_Original))) {
         Wh_Log(L"[tablet-dwm] hooking NotifyMoveSizeIntercept failed; relay off");
         return true;
     }
-    if (apply) Wh_ApplyHookOperations();
+    if (apply) {
+        if (g_stopEvent && WaitForSingleObject(g_stopEvent, 0) != WAIT_TIMEOUT) {
+            return true;
+        }
+        Wh_ApplyHookOperations();
+    }
     g_hookSet = true;
     Wh_Log(L"[tablet-dwm] relaying win32k's move/size hand-off from dwmredir!CWindowManager::NotifyMoveSizeIntercept (%p)",
            target);
@@ -15383,8 +15429,8 @@ void Wh_ModAfterInit() {
 
 void Wh_ModBeforeUninit() {
     g_relayEnabled.store(false, std::memory_order_release);
-    if (g_helloMessage) Announce(false);
     StopWaitThreadAndPinIfTimedOut();
+    if (g_helloMessage) Announce(false);
 }
 
 void Wh_ModUninit() {
@@ -15506,7 +15552,8 @@ bool g_hookedInInit = false;
 std::atomic<HWND> g_relayWindow{nullptr};
 std::atomic<unsigned long> g_relayed{0};
 UINT g_answerMessage = 0;
-HANDLE g_presence = nullptr;
+SRWLOCK g_presenceLock = SRWLOCK_INIT;
+HANDLE g_presence = nullptr;  // g_presenceLock
 HANDLE g_stopEvent = nullptr;
 HANDLE g_waitThread = nullptr;
 
@@ -15536,12 +15583,15 @@ HRESULT __cdecl OnSystemKeyPressedComplete_Hook(void* self, UINT view, int key,
 
 // Tells Explorer that answers will come.
 void Announce() {
-    if (g_presence) return;
-    g_presence = CreateMutexW(nullptr, FALSE, kBackRelayPresenceName);
+    AcquireSRWLockExclusive(&g_presenceLock);
     if (!g_presence) {
-        Wh_Log(L"[tablet-sihost] CreateMutex(%s) failed: %lu", kBackRelayPresenceName,
-               GetLastError());
+        g_presence = CreateMutexW(nullptr, FALSE, kBackRelayPresenceName);
+        if (!g_presence) {
+            Wh_Log(L"[tablet-sihost] CreateMutex(%s) failed: %lu", kBackRelayPresenceName,
+                   GetLastError());
+        }
     }
+    ReleaseSRWLockExclusive(&g_presenceLock);
 }
 
 // Returns false while windowmanagement.dll is not loaded yet, or (in
@@ -15569,12 +15619,20 @@ bool SetRelayHook(bool apply) {
                target ? L"has other code on this build" : L"was not found");
         return true;
     }
+    if (apply && g_stopEvent && WaitForSingleObject(g_stopEvent, 0) != WAIT_TIMEOUT) {
+        return true;
+    }
     if (!Wh_SetFunctionHook(target, reinterpret_cast<void*>(&OnSystemKeyPressedComplete_Hook),
                             reinterpret_cast<void**>(&OnSystemKeyPressedComplete_Original))) {
         Wh_Log(L"[tablet-sihost] hooking OnSystemKeyPressedComplete failed; relay off");
         return true;
     }
-    if (apply) Wh_ApplyHookOperations();
+    if (apply) {
+        if (g_stopEvent && WaitForSingleObject(g_stopEvent, 0) != WAIT_TIMEOUT) {
+            return true;
+        }
+        Wh_ApplyHookOperations();
+    }
     g_hookSet = true;
     Wh_Log(L"[tablet-sihost] passing UWP apps' Back answers on from windowmanagement!ViewManagerBridge::OnSystemKeyPressedComplete (%p)",
            target);
@@ -15649,10 +15707,12 @@ void Wh_ModBeforeUninit() {
             g_waitThread = nullptr;
         }
     }
+    AcquireSRWLockExclusive(&g_presenceLock);
     if (g_presence) {
         CloseHandle(g_presence);
         g_presence = nullptr;
     }
+    ReleaseSRWLockExclusive(&g_presenceLock);
 }
 
 void Wh_ModUninit() {

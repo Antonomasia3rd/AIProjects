@@ -185,7 +185,7 @@ export async function getNewestCachedMessageCursor(
     SELECT message_id, message_created_at
     FROM message_cache
     WHERE channel_id = $1
-    ORDER BY message_created_at DESC, message_id DESC
+    ORDER BY message_created_at DESC, LENGTH(message_id) DESC, message_id DESC
     LIMIT 1
     `,
     [channelId]

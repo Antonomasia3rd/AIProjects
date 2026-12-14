@@ -999,7 +999,16 @@ namespace AIProjects.Dependencies
 
         static bool HasLaterQuote(string value, int start, char quote)
         {
-            for (int i = start; i < value.Length; ++i)
+            int pos = start;
+            while (pos < value.Length && Char.IsWhiteSpace(value[pos]))
+                ++pos;
+            if (pos >= value.Length)
+                return false;
+            // If only whitespace precedes an inline comment (';' or '#'), the quote
+            // before `start` closes the value; do not scan into the comment text.
+            if (pos > start && (value[pos] == ';' || value[pos] == '#'))
+                return false;
+            for (int i = pos; i < value.Length; ++i)
                 if (value[i] == quote && !IsBackslashEscaped(value, i))
                     return true;
             return false;

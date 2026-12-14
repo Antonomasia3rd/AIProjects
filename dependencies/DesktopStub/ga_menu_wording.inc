@@ -54,7 +54,7 @@ static bool DispatchMenuWordingCommand(HWND owner,UINT command) {
     const auto found=g_menuWordingDefaults.find(key);
     auto value=IniReadS(L"Strings",key.c_str(),found==g_menuWordingDefaults.end()?L"":found->second.c_str());
     if(ShowTextInputDialog(owner,L"Interface wording",L"Replacement text. {value} keeps a menu setting's current value.",value,true)==IDOK&&SaveSecondaryTileMenuSettings(owner,{{L"Strings",key,value}})) {
-        LoadUiStrings();ValidateFormatStrings();NormalizeSeparatorStrings();
+        LoadUiStrings();
     }
     return true;
 }

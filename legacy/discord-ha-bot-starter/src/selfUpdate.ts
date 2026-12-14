@@ -12,6 +12,7 @@ import { resolveNpmInvocation } from "./runtime/npmRuntime.js";
 import { validateVerboseArchiveListing } from "./runtime/archiveValidation.js";
 
 const MAX_PROCESS_OUTPUT = 2 * 1024 * 1024;
+let activeSelfUpdateCommandId: string | null = null;
 
 type UpdatePackageRow = {
   id: string;
@@ -388,7 +389,25 @@ async function main() {
   remove(backupRoot);
   fs.mkdirSync(backupRoot, { recursive: true });
 
-  for (const name of ["src", "sql", "dist"]) {
+  const preserve = new Set([
+    ".env",
+    ".nifibot-updates",
+    "history-staging",
+    "archives",
+    "logs",
+    "node_modules"
+  ]);
+
+  const stageEntries = fs.readdirSync(stage, { withFileTypes: true })
+    .filter((entry) => !preserve.has(entry.name));
+  const managedDirs = new Set(["src", "sql", "dist"]);
+  for (const entry of stageEntries) {
+    if (entry.isDirectory()) {
+      managedDirs.add(entry.name);
+    }
+  }
+
+  for (const name of managedDirs) {
     const source = path.join(root, name);
     if (exists(source)) {
       copy(source, path.join(backupRoot, name));
@@ -396,7 +415,7 @@ async function main() {
   }
 
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
-    if (entry.isFile() && entry.name !== ".env") {
+    if (entry.isFile() && !preserve.has(entry.name)) {
       copy(path.join(root, entry.name), path.join(backupRoot, entry.name));
     }
   }
@@ -405,7 +424,7 @@ async function main() {
   remove(oldNodeModules);
 
   try {
-    for (const name of ["src", "sql", "dist"]) {
+    for (const name of managedDirs) {
       remove(path.join(root, name));
     }
 
@@ -416,17 +435,7 @@ async function main() {
       }
     }
 
-    const preserve = new Set([
-      ".env",
-      ".nifibot-updates",
-      "history-staging",
-      "archives",
-      "logs",
-      "node_modules"
-    ]);
-
-    for (const entry of fs.readdirSync(stage, { withFileTypes: true })) {
-      if (preserve.has(entry.name)) continue;
+    for (const entry of stageEntries) {
       copy(path.join(stage, entry.name), path.join(root, entry.name));
     }
 
@@ -439,7 +448,7 @@ async function main() {
         (error && error.stack ? error.stack : String(error))
     );
 
-    for (const name of ["src", "sql", "dist"]) {
+    for (const name of managedDirs) {
       remove(path.join(root, name));
       const backup = path.join(backupRoot, name);
       if (exists(backup)) {
@@ -560,22 +569,51 @@ export async function prepareSelfUpdate(
     throw new Error("Cluster self-update is currently implemented for Windows nodes only.");
   }
 
-  const packageResult = await db.query<UpdatePackageRow>(
-    `
-    SELECT id, filename, sha256, size_bytes, archive
-    FROM cluster_update_packages
-    WHERE id = $1
-    `,
-    [packageId]
-  );
-  const updatePackage = packageResult.rows[0];
-  if (!updatePackage) throw new Error(`Update package ${packageId} no longer exists.`);
+  if (activeSelfUpdateCommandId !== null) {
+    throw new Error(
+      `Another self-update (command ${activeSelfUpdateCommandId}) is already in progress or scheduled on this node.`
+    );
+  }
+  activeSelfUpdateCommandId = commandId;
 
-  const root = process.cwd();
-  const baseDir = await fsp.mkdtemp(path.join(os.tmpdir(), `nifibot-update-${commandId}-`));
-  const archivePath = path.join(baseDir, "release.zip");
-  const overlayDir = path.join(baseDir, "overlay");
-  const stageDir = path.join(baseDir, "stage");
+  const releaseSelfUpdateLock = () => {
+    if (activeSelfUpdateCommandId === commandId) {
+      activeSelfUpdateCommandId = null;
+    }
+  };
+
+  let baseDir: string | null = null;
+  let updatePackage: UpdatePackageRow;
+  let root: string;
+  let archivePath: string;
+  let overlayDir: string;
+  let stageDir: string;
+  try {
+    const packageResult = await db.query<UpdatePackageRow>(
+      `
+      SELECT id, filename, sha256, size_bytes, archive
+      FROM cluster_update_packages
+      WHERE id = $1
+      `,
+      [packageId]
+    );
+    const foundPackage = packageResult.rows[0];
+    if (!foundPackage) throw new Error(`Update package ${packageId} no longer exists.`);
+    updatePackage = foundPackage;
+
+    root = process.cwd();
+    baseDir = await fsp.mkdtemp(path.join(os.tmpdir(), `nifibot-update-${commandId}-`));
+    archivePath = path.join(baseDir, "release.zip");
+    overlayDir = path.join(baseDir, "overlay");
+    stageDir = path.join(baseDir, "stage");
+  } catch (error) {
+    releaseSelfUpdateLock();
+    if (baseDir) {
+      await fsp.rm(baseDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+    throw error;
+  }
+  const stagedBaseDir: string = baseDir;
 
   let replaceNodeModules = true;
   let version: string;
@@ -710,13 +748,18 @@ export async function prepareSelfUpdate(
       commandId
     ));
   } catch (error) {
+    releaseSelfUpdateLock();
     await fsp.rm(baseDir, { recursive: true, force: true }).catch(() => undefined);
     throw error;
   }
 
+  let applied = false;
   const apply = () => {
+    if (applied || activeSelfUpdateCommandId !== commandId) return;
+    applied = true;
     const delay = Math.max(0, (applyNotBeforeMs ?? Date.now()) - Date.now());
     setTimeout(() => {
+      if (activeSelfUpdateCommandId !== commandId) return;
       const applyArgs = [
         scriptPath,
         root,
@@ -728,11 +771,22 @@ export async function prepareSelfUpdate(
         replaceNodeModules ? "1" : "0"
       ];
 
-      const child = spawn(process.execPath, applyArgs, {
-        detached: true,
-        windowsHide: true,
-        stdio: "ignore"
-      });
+      let child: ReturnType<typeof spawn>;
+      try {
+        child = spawn(process.execPath, applyArgs, {
+          detached: true,
+          windowsHide: true,
+          stdio: "ignore"
+        });
+      } catch (error) {
+        releaseSelfUpdateLock();
+        log.error(
+          { err: error, packageId, version, applyLogPath },
+          "Failed to spawn detached Node self-update helper; keeping Nifibot online"
+        );
+        void fsp.rm(stagedBaseDir, { recursive: true, force: true }).catch(() => undefined);
+        return;
+      }
       child.unref();
 
       child.once("error", (error) => {
@@ -782,7 +836,8 @@ export async function prepareSelfUpdate(
             : "Self-update helper did not acknowledge startup; update aborted and Nifibot will stay online"
         );
         if (!helperAlive) {
-          await fsp.rm(baseDir, { recursive: true, force: true }).catch(() => undefined);
+          releaseSelfUpdateLock();
+          await fsp.rm(stagedBaseDir, { recursive: true, force: true }).catch(() => undefined);
         }
       };
 
@@ -791,7 +846,8 @@ export async function prepareSelfUpdate(
   };
 
   const cleanup = async () => {
-    await fsp.rm(baseDir, { recursive: true, force: true }).catch(() => undefined);
+    releaseSelfUpdateLock();
+    await fsp.rm(stagedBaseDir, { recursive: true, force: true }).catch(() => undefined);
   };
 
   return {

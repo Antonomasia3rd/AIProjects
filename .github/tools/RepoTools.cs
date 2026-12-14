@@ -1323,8 +1323,7 @@ static class RepoTools
         var selected = new List<Project>();
         foreach (var p in projects)
         {
-            string latestTag = RunCapture("git", "tag --list " + QuoteArg(p.key + "-v*") + " --sort=-v:refname", root, 120000)
-                .Output
+            string latestTag = RunCaptureRequired("git", "tag --list " + QuoteArg(p.key + "-v*") + " --sort=-v:refname", root)
                 .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
                 .Where(t => IsReleaseFamilyTag(p.key, t))
                 .FirstOrDefault();

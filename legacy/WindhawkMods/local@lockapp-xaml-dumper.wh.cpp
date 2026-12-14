@@ -302,22 +302,39 @@ public:
                           nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
         if (m_file==INVALID_HANDLE_VALUE) return false;
         m_path=path; m_byteLimit=byteLimit; m_queueLimit=queueLimit;
+        { std::lock_guard lock(m_mutex); m_stopping=false; }
+        m_accepting.store(true);
         m_wake=CreateEventW(nullptr,FALSE,FALSE,nullptr);
         if (m_wake) m_thread=CreateThread(nullptr,0,[](void* ptr)->DWORD {
             static_cast<DumpWriter*>(ptr)->Worker(); return 0;
         },this,0,nullptr);
         if (!m_thread) {
+            m_accepting.store(false);
             DWORD error=GetLastError(); if (m_wake) CloseHandle(m_wake); m_wake=nullptr;
             CloseHandle(m_file); m_file=INVALID_HANDLE_VALUE; SetLastError(error); return false;
         }
-        m_accepting.store(true); return true;
+        return true;
     }
     void Close() noexcept {
         m_accepting.store(false);
         { std::lock_guard lock(m_mutex); m_stopping=true; if (m_wake) SetEvent(m_wake); }
-        if (m_thread) { WaitForSingleObject(m_thread,INFINITE); CloseHandle(m_thread); m_thread=nullptr; }
-        if (m_wake) { CloseHandle(m_wake); m_wake=nullptr; }
-        if (m_file!=INVALID_HANDLE_VALUE) { CloseHandle(m_file); m_file=INVALID_HANDLE_VALUE; }
+        bool workerTimedOut=false;
+        if (m_thread) {
+            DWORD wr=WaitForSingleObject(m_thread,5000);
+            if (wr!=WAIT_OBJECT_0) {
+                workerTimedOut=true;
+                HMODULE pinned=nullptr;
+                GetModuleHandleExW(
+                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
+                    reinterpret_cast<LPCWSTR>(&GetCurrentModuleHandle),&pinned);
+                Wh_Log(L"DumpWriter thread did not exit within 5000 ms (wait=%lu); pinning module",wr);
+            }
+            CloseHandle(m_thread); m_thread=nullptr;
+        }
+        if (!workerTimedOut) {
+            if (m_wake) { CloseHandle(m_wake); m_wake=nullptr; }
+            if (m_file!=INVALID_HANDLE_VALUE) { CloseHandle(m_file); m_file=INVALID_HANDLE_VALUE; }
+        }
     }
     const std::wstring& Path() const { return m_path; }
     bool HasOutput() const { return m_accepting.load(); }
@@ -1963,6 +1980,8 @@ static constexpr CLSID CLSID_WindhawkTAP = {
     0x40e8,
     {0xa4, 0x32, 0xf5, 0x91, 0x6b, 0x64, 0x27, 0xe5}};
 
+std::atomic<DWORD> g_tapUiThreadId{0};
+
 class WindhawkTAP
     : public winrt::implements<WindhawkTAP, IObjectWithSite,
                                winrt::non_agile> {
@@ -1979,10 +1998,10 @@ public:
 
         m_site.copy_from(site);
         if (m_site) {
-            if (!m_releasedSelfModule.exchange(true, std::memory_order_acq_rel)) {
-                // InitializeXamlDiagnosticsEx loads our module once more.
-                FreeLibrary(GetCurrentModuleHandle());
-            }
+            // Keep the module reference acquired by InitializeXamlDiagnosticsEx
+            // while the COM site is live so the DLL cannot be unloaded out from
+            // under active XAML diagnostics callbacks.
+            g_tapUiThreadId.store(GetCurrentThreadId(), std::memory_order_release);
             auto newWatcher = winrt::make_self<VisualTreeWatcher>(m_site);
             std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
             g_visualTreeWatcher = std::move(newWatcher);
@@ -1998,7 +2017,6 @@ public:
 
 private:
     winrt::com_ptr<IUnknown> m_site;
-    std::atomic<bool> m_releasedSelfModule{false};
 };
 
 template <class T>
@@ -2006,6 +2024,9 @@ struct SimpleFactory
     : winrt::implements<SimpleFactory<T>, IClassFactory, winrt::non_agile> {
     HRESULT STDMETHODCALLTYPE CreateInstance(IUnknown* outer, REFIID riid,
                                              void** object) override try {
+        if (!object) {
+            return E_POINTER;
+        }
         if (outer) {
             return CLASS_E_NOAGGREGATION;
         }
@@ -2103,7 +2124,7 @@ void InitializeTap() {
     }
 }
 
-void UninitializeTap() {
+void UninitializeTapOnCurrentThread() {
     winrt::com_ptr<VisualTreeWatcher> watcher;
     {
         std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
@@ -2111,6 +2132,34 @@ void UninitializeTap() {
     }
     if (watcher) {
         watcher->UnadviseVisualTreeChange();
+    }
+    g_initialized = false;
+}
+
+void UninitializeTap() {
+    const DWORD uiTid = g_tapUiThreadId.load(std::memory_order_acquire);
+    if (uiTid == 0 || uiTid == GetCurrentThreadId()) {
+        UninitializeTapOnCurrentThread();
+        return;
+    }
+
+    // VisualTreeWatcher lives on the CoreWindow UI STA; never invoke
+    // UnadviseVisualTreeChange cross-apartment from the unload thread.
+    winrt::com_ptr<VisualTreeWatcher> watcher;
+    {
+        std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
+        watcher = std::move(g_visualTreeWatcher);
+    }
+    if (watcher) {
+        HMODULE pinnedModule = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&UninitializeTap), &pinnedModule);
+        Wh_Log(L"Skipping cross-apartment UnadviseVisualTreeChange on tid=%lu (uiTid=%lu); pinning module",
+               GetCurrentThreadId(), uiTid);
+        // Detach so ~VisualTreeWatcher() is not invoked cross-apartment on the unload thread.
+        watcher.detach();
     }
     g_initialized = false;
 }
@@ -2281,6 +2330,9 @@ std::vector<HWND> GetCoreWindows() {
 
 __declspec(dllexport) _Use_decl_annotations_ STDAPI
 DllGetClassObject(REFCLSID rclsid, REFIID riid, LPVOID* object) try {
+    if (!object) {
+        return E_POINTER;
+    }
     if (rclsid != CLSID_WindhawkTAP) {
         return CLASS_E_CLASSNOTAVAILABLE;
     }
@@ -2332,6 +2384,20 @@ void Wh_ModAfterInit() {
 }
 
 void Wh_ModBeforeUninit() {
+    // Marshal UnadviseVisualTreeChange onto the CoreWindow UI thread while
+    // RunFromWindowThread is still enabled, before setting g_unloading.
+    const DWORD uiTid = g_tapUiThreadId.load(std::memory_order_acquire);
+    if (uiTid != 0) {
+        auto windows = GetCoreWindows();
+        for (HWND hWnd : windows) {
+            if (GetWindowThreadProcessId(hWnd, nullptr) == uiTid &&
+                RunFromWindowThread(
+                    hWnd, [](PVOID) { UninitializeTapOnCurrentThread(); },
+                    nullptr)) {
+                break;
+            }
+        }
+    }
     g_unloading.store(true, std::memory_order_release);
 }
 

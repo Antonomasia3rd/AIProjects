@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <map>
 #include <functional>
 #include <memory>
@@ -240,6 +241,7 @@ std::mutex g_activeProcessMutex;
 HANDLE g_activeProcess = nullptr;
 bool g_busy = false;
 bool g_reloadRequested = false;
+bool g_exitRequested = false;
 bool g_existingInstanceActivated = false;
 bool g_deviceEditorClassRegistered = false;
 ThemeMode g_themeMode = ThemeMode::Auto;
@@ -1147,6 +1149,19 @@ bool ParseCommandLine(CommandLineOptions& options, std::wstring& error, const wc
         }
     }
 
+    int startupToggle = 0;
+    int trayToggle = 0;
+    int menuToggle = 0;
+    int loggingToggle = 0;
+    auto recordToggle = [&](int& slot, int direction, const wchar_t* positiveFlag, const wchar_t* negativeFlag) -> bool {
+        if (slot != 0 && slot != direction)
+        {
+            error = std::wstring(L"Cannot combine ") + positiveFlag + L" and " + negativeFlag + L".";
+            return false;
+        }
+        slot = direction;
+        return true;
+    };
     bool ok = true;
     for (int i = 1; ok && i < argc; ++i)
     {
@@ -1193,13 +1208,29 @@ bool ParseCommandLine(CommandLineOptions& options, std::wstring& error, const wc
                 QueueCommandLineSetting(options, L"Settings", L"Theme", value, error);
         }
         else if (aip::EqualsI(arg, L"--startup") || aip::EqualsI(arg, L"--no-startup"))
-            ok = QueueCommandLineSetting(options, L"Settings", L"RunAtStartup", aip::EqualsI(arg, L"--startup") ? L"1" : L"0", error);
+        {
+            bool enabled = aip::EqualsI(arg, L"--startup");
+            ok = recordToggle(startupToggle, enabled ? 1 : -1, L"--startup", L"--no-startup") &&
+                QueueCommandLineSetting(options, L"Settings", L"RunAtStartup", enabled ? L"1" : L"0", error);
+        }
         else if (aip::EqualsI(arg, L"--tray") || aip::EqualsI(arg, L"--no-tray"))
-            ok = QueueCommandLineSetting(options, L"Settings", L"ShowTrayIcon", aip::EqualsI(arg, L"--tray") ? L"1" : L"0", error);
+        {
+            bool enabled = aip::EqualsI(arg, L"--tray");
+            ok = recordToggle(trayToggle, enabled ? 1 : -1, L"--tray", L"--no-tray") &&
+                QueueCommandLineSetting(options, L"Settings", L"ShowTrayIcon", enabled ? L"1" : L"0", error);
+        }
         else if (aip::EqualsI(arg, L"--menu-dropdown") || aip::EqualsI(arg, L"--menu-flat"))
-            ok = QueueCommandLineSetting(options, L"Settings", L"ShowMenuAsDropdown", aip::EqualsI(arg, L"--menu-dropdown") ? L"1" : L"0", error);
+        {
+            bool dropdown = aip::EqualsI(arg, L"--menu-dropdown");
+            ok = recordToggle(menuToggle, dropdown ? 1 : -1, L"--menu-dropdown", L"--menu-flat") &&
+                QueueCommandLineSetting(options, L"Settings", L"ShowMenuAsDropdown", dropdown ? L"1" : L"0", error);
+        }
         else if (aip::EqualsI(arg, L"--logging") || aip::EqualsI(arg, L"--no-logging"))
-            ok = QueueCommandLineSetting(options, L"Settings", L"LoggingEnabled", aip::EqualsI(arg, L"--logging") ? L"1" : L"0", error);
+        {
+            bool enabled = aip::EqualsI(arg, L"--logging");
+            ok = recordToggle(loggingToggle, enabled ? 1 : -1, L"--logging", L"--no-logging") &&
+                QueueCommandLineSetting(options, L"Settings", L"LoggingEnabled", enabled ? L"1" : L"0", error);
+        }
         else if (aip::IsOptionOrInlineValue(arg, L"--device"))
         {
             if (!aip::TakeCommandLineValue(argc, argv, i, arg, value, error))
@@ -1983,13 +2014,27 @@ CommandResult RunScreenshot(const CommandRequest& request)
         {
             verifyError = GetLastError();
         }
-        else if (size.QuadPart <= 0)
+        else if (size.QuadPart < 8)
         {
             verifyError = ERROR_INVALID_DATA;
         }
         else
         {
-            valid = true;
+            static const unsigned char kPngSignature[8] = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
+            unsigned char header[8] = {};
+            DWORD bytesRead = 0;
+            if (!ReadFile(verify, header, sizeof(header), &bytesRead, nullptr))
+            {
+                verifyError = GetLastError();
+            }
+            else if (bytesRead != sizeof(header) || std::memcmp(header, kPngSignature, sizeof(header)) != 0)
+            {
+                verifyError = ERROR_INVALID_DATA;
+            }
+            else
+            {
+                valid = true;
+            }
         }
         if (verify != INVALID_HANDLE_VALUE)
         {
@@ -2159,6 +2204,16 @@ void SetBusy(bool busy)
     SetWindowTextSafe(g_statusText, busy ? L"Running ADB command..." : L"Ready");
     UpdateTrayState();
     InvalidateRect(g_window, nullptr, FALSE);
+    if (!busy && g_exitRequested)
+    {
+        g_exitRequested = false;
+        g_reloadRequested = false;
+        if (g_window != nullptr)
+        {
+            PostMessageW(g_window, WM_CLOSE, 0, 0);
+        }
+        return;
+    }
     if (!busy && g_reloadRequested)
     {
         g_reloadRequested = false;
@@ -2951,6 +3006,10 @@ LRESULT CALLBACK DeviceEditorProcedure(HWND window, UINT message, WPARAM wParam,
         DestroyWindow(window);
         return 0;
 
+    case WM_NCDESTROY:
+        SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+        break;
+
     case WM_ERASEBKGND:
     {
         RECT client = {};
@@ -3039,7 +3098,7 @@ bool ShowDeviceEditor(const wchar_t* title, DeviceEditorState& state)
     ShowWindow(editor, SW_SHOW);
     SetForegroundWindow(editor);
     MSG message = {};
-    int result = 0;
+    BOOL result = 1;
     while (IsWindow(editor) && (result = GetMessageW(&message, nullptr, 0, 0)) > 0)
     {
         if (!IsDialogMessageW(editor, &message))
@@ -3048,11 +3107,15 @@ bool ShowDeviceEditor(const wchar_t* title, DeviceEditorState& state)
             DispatchMessageW(&message);
         }
     }
+    if (IsWindow(editor))
+    {
+        DestroyWindow(editor);
+    }
     EnableWindow(g_window, TRUE);
     SetForegroundWindow(g_window);
     if (result == 0)
     {
-        PostQuitMessage(0);
+        PostQuitMessage(static_cast<int>(message.wParam));
     }
     return state.accepted;
 }
@@ -4330,7 +4393,8 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         {
             if (g_busy)
             {
-                return 0;
+                g_exitRequested = true;
+                return aip::INSTANCE_REQUEST_HANDLED;
             }
             SendMessageW(window, WM_CLOSE, 0, 0);
             return aip::INSTANCE_REQUEST_HANDLED;
@@ -4741,10 +4805,39 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     Log(L"info", L"ADB TV Controller started.");
 
     MSG message = {};
-    while (GetMessageW(&message, nullptr, 0, 0) > 0)
+    BOOL messageResult = 0;
+    while ((messageResult = GetMessageW(&message, nullptr, 0, 0)) > 0)
     {
         TranslateMessage(&message);
         DispatchMessageW(&message);
+    }
+    if (messageResult < 0)
+    {
+        if (g_window != nullptr && IsWindow(g_window))
+        {
+            DestroyWindow(g_window);
+        }
+        else
+        {
+            RemoveTrayIcon();
+            g_cancelWorker.store(true);
+            {
+                std::lock_guard<std::mutex> lock(g_activeProcessMutex);
+                if (g_activeProcess != nullptr)
+                {
+                    TerminateProcess(g_activeProcess, ERROR_CANCELLED);
+                }
+            }
+            if (g_worker.joinable())
+            {
+                g_worker.join();
+            }
+        }
+        if (g_controlWindow != nullptr && IsWindow(g_controlWindow))
+        {
+            DestroyWindow(g_controlWindow);
+            g_controlWindow = nullptr;
+        }
     }
 
     if (g_instanceMutex != nullptr)
@@ -4752,5 +4845,5 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         CloseHandle(g_instanceMutex);
         g_instanceMutex = nullptr;
     }
-    return static_cast<int>(message.wParam);
+    return messageResult < 0 ? 1 : static_cast<int>(message.wParam);
 }

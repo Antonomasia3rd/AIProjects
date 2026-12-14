@@ -465,7 +465,12 @@ static void DoubleTrailingBackslashes(std::wstring& text)
     }
 }
 
-static std::wstring SanitizeExpandedToken(const std::wstring& value, bool inDoubleQuotes, bool atTokenStart)
+static std::wstring SanitizeExpandedToken(
+    const std::wstring& value,
+    bool inDoubleQuotes,
+    bool atTokenStart,
+    size_t precedingBackslashes = 0,
+    bool followedByQuote = false)
 {
     std::wstring sanitized;
     sanitized.reserve(value.size());
@@ -500,7 +505,17 @@ static std::wstring SanitizeExpandedToken(const std::wstring& value, bool inDoub
         }
     }
     if (inDoubleQuotes) {
+        bool allBackslashes = true;
+        for (wchar_t ch : sanitized) {
+            if (ch != L'\\') {
+                allBackslashes = false;
+                break;
+            }
+        }
         DoubleTrailingBackslashes(sanitized);
+        if (allBackslashes && followedByQuote && (precedingBackslashes % 2) != 0) {
+            sanitized.push_back(L'\\');
+        }
         return sanitized;
     }
     if (hasWhitespace) {
@@ -554,7 +569,13 @@ static std::wstring ExpandTokens(const std::wstring& value, const ProgramConfig&
                 if (value.compare(pos, tokenLen, token.name) == 0) {
                     if (token.sanitize) {
                         const bool atTokenStart = result.empty() || iswspace(result.back()) != 0;
-                        const std::wstring expanded = SanitizeExpandedToken(*token.value, inDoubleQuotes, atTokenStart);
+                        const bool followedByQuote = (pos + tokenLen < value.size() && value[pos + tokenLen] == L'"');
+                        const std::wstring expanded = SanitizeExpandedToken(
+                            *token.value,
+                            inDoubleQuotes,
+                            atTokenStart,
+                            consecutiveBackslashes,
+                            followedByQuote);
                         result.append(expanded);
                         if (!expanded.empty()) {
                             size_t trailingBackslashes = 0;
@@ -1259,18 +1280,14 @@ static bool LaunchProgramOnDesktop(const AppConfig& config, const ProgramConfig&
 
 static bool ShouldHandleSessionEvent(const AppConfig& config, DWORD eventType);
 
-static void EnsureProgramsForSession(
+static void EnsureProgramsForSessionWithConfig(
+    const AppConfig& config,
     DWORD sessionId,
     WTS_CONNECTSTATE_CLASS fallbackState = WTSDisconnected,
     bool hasSessionEvent = false,
     DWORD sessionEventType = 0)
 {
-    if (gStopping.load() || sessionId == 0 || sessionId == 0xFFFFFFFF) {
-        return;
-    }
-
-    AppConfig config = LoadConfig();
-    if (!config.valid) {
+    if (gStopping.load() || sessionId == 0 || sessionId == 0xFFFFFFFF || !config.valid) {
         return;
     }
     if (hasSessionEvent && !ShouldHandleSessionEvent(config, sessionEventType)) {
@@ -1295,6 +1312,23 @@ static void EnsureProgramsForSession(
             ++startedOrPresent;
         }
     }
+}
+
+static void EnsureProgramsForSession(
+    DWORD sessionId,
+    WTS_CONNECTSTATE_CLASS fallbackState = WTSDisconnected,
+    bool hasSessionEvent = false,
+    DWORD sessionEventType = 0)
+{
+    if (gStopping.load() || sessionId == 0 || sessionId == 0xFFFFFFFF) {
+        return;
+    }
+
+    AppConfig config = LoadConfig();
+    if (!config.valid) {
+        return;
+    }
+    EnsureProgramsForSessionWithConfig(config, sessionId, fallbackState, hasSessionEvent, sessionEventType);
 }
 
 static void StopConfiguredProcesses()
@@ -1443,14 +1477,14 @@ static void ReconcileSessions()
                 if (sessions[i].SessionId == consoleSession) {
                     consoleSessionProcessed = true;
                 }
-                EnsureProgramsForSession(sessions[i].SessionId, sessions[i].State);
+                EnsureProgramsForSessionWithConfig(config, sessions[i].SessionId, sessions[i].State);
             }
         }
         WTSFreeMemory(sessions);
     }
 
     if (consoleSession != 0xFFFFFFFF && !consoleSessionProcessed) {
-        EnsureProgramsForSession(consoleSession, WTSActive);
+        EnsureProgramsForSessionWithConfig(config, consoleSession, WTSActive);
     }
 }
 

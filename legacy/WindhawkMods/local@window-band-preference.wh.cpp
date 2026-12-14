@@ -386,15 +386,16 @@ HWND WINAPI CreateWindowInBandEx_Hook(DWORD dwExStyle,
         hWndParent, hMenu, hInstance, lpParam, dwBand, dwTypeFlags);
 }
 
+HMODULE g_loadedUser32 = nullptr;
+
 BOOL Wh_ModInit() {
     const std::wstring processNameStorage = CurrentProcessFileName();
     PCWSTR processName =
         processNameStorage.empty() ? nullptr : processNameStorage.c_str();
 
-    // Stay loaded but inert outside the target list. Returning TRUE without
-    // hooks lets a later settings change reload the mod here and re-evaluate.
+    // Do not stay loaded in non-targeted processes.
     if (!IsCurrentProcessTargeted(processName)) {
-        return TRUE;
+        return FALSE;
     }
 
     LoadSettings();
@@ -406,8 +407,16 @@ BOOL Wh_ModInit() {
 
     HMODULE user32 = GetModuleHandleW(L"user32.dll");
     if (!user32) {
-        Wh_Log(L"user32.dll is not loaded; no window-band hooks were installed.");
-        return TRUE;
+        user32 = LoadLibraryExW(L"user32.dll", nullptr,
+                                LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (user32) {
+            g_loadedUser32 = user32;
+        }
+    }
+    if (!user32) {
+        Wh_Log(L"user32.dll could not be loaded (err=%lu); no window-band hooks were installed.",
+               GetLastError());
+        return FALSE;
     }
 
     bool hookInstalled = false;
@@ -441,12 +450,23 @@ BOOL Wh_ModInit() {
     if (!hookInstalled) {
         Wh_Log(L"Neither CreateWindowInBand export could be hooked in %s.",
                processName);
-    } else {
-        Wh_Log(L"Window-band hooks installed in target process %s.",
-               processName);
+        if (g_loadedUser32) {
+            FreeLibrary(g_loadedUser32);
+            g_loadedUser32 = nullptr;
+        }
+        return FALSE;
     }
 
+    Wh_Log(L"Window-band hooks installed in target process %s.",
+           processName);
     return TRUE;
+}
+
+void Wh_ModUninit() {
+    if (g_loadedUser32) {
+        FreeLibrary(g_loadedUser32);
+        g_loadedUser32 = nullptr;
+    }
 }
 
 // Both the target list and the band are read at load. Reloading on every

@@ -14,8 +14,8 @@ Styles Windows 11's lock screen to match Windows 10's layout (**candidate 4 / 1.
 
 - `builds/` — Ready-to-paste `.wh.cpp` files for Windhawk.
 - `preferences/` — Advanced JSON, YAML, and preferences-only compatibility files.
-- `sources/` & `releases/archive/` — Original upstream sources and earlier candidates for rollback.
-- `markdowns/`, `tools/`, `reports/` — Validation scripts, capture guides ([DUMPER-0.5.0.md](markdowns/DUMPER-0.5.0.md), [CANDIDATE4.md](markdowns/CANDIDATE4.md), [VALIDATION.md](markdowns/VALIDATION.md)), and offline XAML comparison reports.
+- `sources/` — Original upstream sources.
+- `markdowns/` & `tools/` — Validation scripts and capture guides ([DUMPER-0.5.0.md](markdowns/DUMPER-0.5.0.md), [CANDIDATE4.md](markdowns/CANDIDATE4.md), [VALIDATION.md](markdowns/VALIDATION.md)).
 
 ## 🛠️ Build & License
 

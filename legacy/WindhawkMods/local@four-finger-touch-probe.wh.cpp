@@ -49,7 +49,9 @@ constexpr DWORD kHoldMs = 2000;
 constexpr DWORD kFrameMs = 16;
 
 HANDLE g_stopEvent = nullptr;
+HANDLE g_initEvent = nullptr;
 HANDLE g_thread = nullptr;
+volatile LONG g_hotkeyRegistered = 0;
 
 // Called only on the dedicated worker thread, never in Wh_ModInit.
 void RunTouchProbe(bool& touchInitialized) {
@@ -147,7 +149,15 @@ DWORD WINAPI WorkerThread(LPVOID) {
                         VK_F9)) {
         Wh_Log(L"RegisterHotKey(Ctrl+Alt+Shift+F9) failed: error=%lu",
                GetLastError());
+        InterlockedExchange(&g_hotkeyRegistered, 0);
+        if (g_initEvent) {
+            SetEvent(g_initEvent);
+        }
         return 0;
+    }
+    InterlockedExchange(&g_hotkeyRegistered, 1);
+    if (g_initEvent) {
+        SetEvent(g_initEvent);
     }
     Wh_Log(L"Ready: press Ctrl+Alt+Shift+F9 for a four-finger HOLD probe");
 
@@ -186,15 +196,44 @@ cleanup:
 }  // namespace
 
 BOOL Wh_ModInit() {
+    InterlockedExchange(&g_hotkeyRegistered, 0);
     g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!g_stopEvent) {
-        Wh_Log(L"CreateEvent failed: error=%lu", GetLastError());
+        Wh_Log(L"CreateEvent(stop) failed: error=%lu", GetLastError());
+        return FALSE;
+    }
+
+    g_initEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!g_initEvent) {
+        Wh_Log(L"CreateEvent(init) failed: error=%lu", GetLastError());
+        CloseHandle(g_stopEvent);
+        g_stopEvent = nullptr;
         return FALSE;
     }
 
     g_thread = CreateThread(nullptr, 0, WorkerThread, nullptr, 0, nullptr);
     if (!g_thread) {
         Wh_Log(L"CreateThread failed: error=%lu", GetLastError());
+        CloseHandle(g_initEvent);
+        g_initEvent = nullptr;
+        CloseHandle(g_stopEvent);
+        g_stopEvent = nullptr;
+        return FALSE;
+    }
+
+    HANDLE waitHandles[2] = {g_initEvent, g_thread};
+    const DWORD waitResult =
+        WaitForMultipleObjects(2, waitHandles, FALSE, 5000);
+    if (waitResult != WAIT_OBJECT_0 ||
+        InterlockedCompareExchange(&g_hotkeyRegistered, 0, 0) == 0) {
+        Wh_Log(L"WorkerThread hotkey initialization failed (wait=%lu)",
+               waitResult);
+        SetEvent(g_stopEvent);
+        WaitForSingleObject(g_thread, INFINITE);
+        CloseHandle(g_thread);
+        g_thread = nullptr;
+        CloseHandle(g_initEvent);
+        g_initEvent = nullptr;
         CloseHandle(g_stopEvent);
         g_stopEvent = nullptr;
         return FALSE;
@@ -211,6 +250,10 @@ void Wh_ModUninit() {
         WaitForSingleObject(g_thread, INFINITE);
         CloseHandle(g_thread);
         g_thread = nullptr;
+    }
+    if (g_initEvent) {
+        CloseHandle(g_initEvent);
+        g_initEvent = nullptr;
     }
     if (g_stopEvent) {
         CloseHandle(g_stopEvent);

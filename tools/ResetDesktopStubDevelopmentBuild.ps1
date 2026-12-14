@@ -144,7 +144,7 @@ if($ValidateColdStart){
  Start-Sleep -Seconds 8
  $end=[DateTime]::UtcNow.AddSeconds(67);while([DateTime]::UtcNow-lt $end){if($trial.HasExited){throw 'Ordinary beta first launch exited unexpectedly.'};Start-Sleep -Seconds 2}
  $ini=Get-Content -LiteralPath (Join-Path $taskBuild 'DesktopStub.ini') -Raw
- if($ini-notmatch '"?Delivery.Mode"?\s*=\s*"?Registration"?'-or $ini-notmatch '"?Delivery.PrimaryRegistration"?\s*=\s*"?Main"?'){throw 'First launch did not retain requested primary Registration defaults.'}
+ if($ini-notmatch '"?Delivery\.Mode"?\s*=\s*"?Registration"?'-or $ini-notmatch '"?Delivery\.PrimaryRegistration"?\s*=\s*"?Main"?'){throw 'First launch did not retain requested primary Registration defaults.'}
  $log=Get-Content -LiteralPath (Join-Path $taskBuild 'DesktopStub.log') -Raw
  $env:DESKTOPSTUB_BETA_CHECK_DIRECTORY=$taskBuild
  try{$registered=Run $taskPowerShell @('-NoProfile','-NonInteractive','-Command','$ErrorActionPreference="Stop";$ProgressPreference="SilentlyContinue";$d=[IO.Path]::GetFullPath($env:DESKTOPSTUB_BETA_CHECK_DIRECTORY).TrimEnd("\");ConvertTo-Json -InputObject @(Get-AppxPackage | Where-Object {$_.InstallLocation -and [IO.Path]::GetFullPath($_.InstallLocation).TrimEnd("\") -eq $d} | Select-Object Name,PackageFullName,InstallLocation) -Compress') 'trial-registered-main'}finally{Remove-Item Env:DESKTOPSTUB_BETA_CHECK_DIRECTORY -ErrorAction SilentlyContinue}

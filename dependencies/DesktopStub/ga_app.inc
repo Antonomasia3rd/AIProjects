@@ -50,8 +50,6 @@ static void ApplySettingsChangedByCommandLine(bool applyTrayIcon)
     EnsureIniStringDefaults();
     UpgradeRenamedStringDefaults();
     LoadUiStrings();
-    ValidateFormatStrings();
-    NormalizeSeparatorStrings();
     std::wstring startupError;
     if (!ReconcileDesktopStubStartupShortcutFromConfig(startupError))
         Log(L"[!] Could not synchronize the shell:startup shortcut after settings reload: %s", startupError.c_str());
@@ -939,7 +937,7 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l)
         ClearUserConfirmations();g_tileActivationNotices.clear();
         CaptureContentLogicalCapsState();
         g_shutdownWindow = nullptr;
-        g_hwnd = nullptr;
+        SetMainHwnd(nullptr);
         TrayRemove();
         PostQuitMessage(0);
         return 0;
@@ -1836,8 +1834,6 @@ static int HandleAppxActivationAndExit()
     if (CommandLineRequestsLiveTileClearOnly())
     {
         LoadUiStrings();
-        ValidateFormatStrings();
-        NormalizeSeparatorStrings();
         std::wstring clearFailure;
         if (Appx_Clear_LiveTileBare(clearFailure,CommandLineRequestsLiveTileClearShutdownPolicy()))
         {
@@ -1873,8 +1869,6 @@ static int HandlePackagedLiveTileClearOnlyAndExit()
     }
 
     LoadUiStrings();
-    ValidateFormatStrings();
-    NormalizeSeparatorStrings();
     LoadRuntimeSettingsFromIni(false);
 
     std::wstring failure;
@@ -2453,8 +2447,6 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
         ReleaseSingleInstanceMutex();return profileExitCode;
     }
     LoadUiStrings();
-    ValidateFormatStrings();
-    NormalizeSeparatorStrings();
     auto iniDone = steady_clock::now();
     LoadRuntimeSettingsFromIni(true);
     std::wstring tileMigrationError;
@@ -2614,15 +2606,16 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
         ReleaseSingleInstanceMutex();
         return 1;
     }
-    g_hwnd = CreateWindowExW(0, WINDOW_CLASS_NAME, g_instanceWindowTitle.c_str(), 0, 0, 0, 0, 0, nullptr, nullptr, hi, nullptr);
-    if (!g_hwnd)
+    const HWND mainHwnd = CreateWindowExW(0, WINDOW_CLASS_NAME, g_instanceWindowTitle.c_str(), 0, 0, 0, 0, 0, nullptr, nullptr, hi, nullptr);
+    SetMainHwnd(mainHwnd);
+    if (!mainHwnd)
     {
         LogWin32Failure(L"CreateWindowExW");
         ShutdownGdiPlusForExit();
         ReleaseSingleInstanceMutex();
         return 1;
     }
-    g_shutdownWindow = g_hwnd;
+    g_shutdownWindow = mainHwnd;
 
     // Finish/roll back a proven interrupted gallery transaction before any
     // gallery provider or initial composed frame can observe the reset ledger.
@@ -2721,19 +2714,19 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
 
         ShutdownSecondaryTileUi();
         ClearProfileManager();
-        if (g_hwnd)
+        if (const HWND onceHwnd = GetMainHwnd())
         {
-            KillTimer(g_hwnd, APPX_ACTIVATION_REQUEST_TIMER_ID);
-            KillTimer(g_hwnd, SHUTDOWN_NOTICE_TIMER_ID);
+            KillTimer(onceHwnd, APPX_ACTIVATION_REQUEST_TIMER_ID);
+            KillTimer(onceHwnd, SHUTDOWN_NOTICE_TIMER_ID);
         }
         StopContentProviders();
         JoinGeneratedAssetPrecache();
         TrayRemove();
         ShutdownGdiPlusForExit();
-        if (g_hwnd && IsWindow(g_hwnd))
+        if (const HWND onceHwnd = GetMainHwnd(); onceHwnd && IsWindow(onceHwnd))
         {
-            DestroyWindow(g_hwnd);
-            g_hwnd = nullptr;
+            DestroyWindow(onceHwnd);
+            SetMainHwnd(nullptr);
         }
         ReleaseSingleInstanceMutex();
         return ok ? 0 : 1;
@@ -2826,17 +2819,17 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
             messageLoopExitCode = 1;
             break;
         }
-        if(IsGoogleCalendarSetupMessage(msg)||IsGmailSetupMessage(msg)||IsKuroSignInMessage(msg)||IsDesktopStubSettingsMessage(msg)||IsProfileManagerDialogMessage(&msg))continue;
+        if(IsGoogleCalendarSetupMessage(msg)||IsGmailSetupMessage(msg)||IsKuroSignInMessage(msg)||IsEmbeddedNotesSignInMessage(msg)||IsDesktopStubSettingsMessage(msg)||IsProfileManagerDialogMessage(&msg))continue;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
 
     g_running=false;
     WakePollThread();
-    if (g_hwnd)
+    if (const HWND exitHwnd = GetMainHwnd())
     {
-        KillTimer(g_hwnd, APPX_ACTIVATION_REQUEST_TIMER_ID);
-        KillTimer(g_hwnd, TRAY_ICON_HIDE_TIMER_ID);
+        KillTimer(exitHwnd, APPX_ACTIVATION_REQUEST_TIMER_ID);
+        KillTimer(exitHwnd, TRAY_ICON_HIDE_TIMER_ID);
     }
     if (th.joinable()) th.join();
     StopDesktopStubPackagedStartup();
@@ -2858,7 +2851,7 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
 
     TrayRemove();
     ShutdownGdiPlusForExit();
-    if(g_hwnd&&IsWindow(g_hwnd))DestroyWindow(g_hwnd);
+    if(const HWND exitHwnd=GetMainHwnd();exitHwnd&&IsWindow(exitHwnd))DestroyWindow(exitHwnd);
     ReleaseSingleInstanceMutex();
     if(g_relaunchAfterExit.load()==3){
         if(!FinalizePendingProfileIdentityMigration(profileError))LogText(L"[!] Profile identity migration could not finish: "+profileError);

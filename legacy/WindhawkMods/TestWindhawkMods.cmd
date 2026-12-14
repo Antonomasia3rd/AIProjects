@@ -25,11 +25,11 @@ call :RequireAppsFolderSource "folder->CompareIDs"
 if errorlevel 1 exit /b 1
 
 where pwsh >nul 2>nul
-if %errorlevel%==0 (
-    pwsh -NoProfile -ExecutionPolicy Bypass -File "%COMPILE_SCRIPT%" %*
-) else (
-    powershell -NoProfile -ExecutionPolicy Bypass -File "%COMPILE_SCRIPT%" %*
+if errorlevel 1 (
+    echo ERROR: PowerShell 7 ^(pwsh^) is required to run %COMPILE_SCRIPT%.
+    exit /b 1
 )
+pwsh -NoProfile -ExecutionPolicy Bypass -File "%COMPILE_SCRIPT%" %*
 exit /b %errorlevel%
 
 :RequireUIAccessSource

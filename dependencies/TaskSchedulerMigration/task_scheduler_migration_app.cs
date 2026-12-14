@@ -163,8 +163,13 @@ static class TaskSchedulerMigration
                 parsed.Tray = true;
             else if (Is(a, "--startup") || Is(a, "--no-startup"))
             {
+                string desired = Is(a, "--startup") ? "1" : "0";
+                string existing;
+                if (parsed.PersistentSettings.TryGetValue(ManagedConfigurationStartup.Key, out existing) &&
+                    !String.Equals(existing, desired, StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException("Cannot combine --startup and --no-startup.");
                 parsed.StartupManagement = true;
-                SetPersistentSetting(parsed, ManagedConfigurationStartup.Key + "=" + (Is(a, "--startup") ? "1" : "0"));
+                SetPersistentSetting(parsed, ManagedConfigurationStartup.Key + "=" + desired);
             }
             else if (Is(a, "--show-config") || Is(a, "--print-config"))
                 parsed.ShowConfiguration = true;

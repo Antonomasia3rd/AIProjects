@@ -441,7 +441,7 @@ static bool ApplyTileDeliveryMigration(HWND owner,const TileDeliveryMigrationSel
                 L"%s now uses Live Tile delivery. Existing Registration pins were kept.",tile.name));
     ForgetSecondaryTileDelivery(aip::content::TileInstanceNativeId(tile));
     RefreshTileInstanceNow(tile.id);
-    if (g_hwnd) PostMessageW(g_hwnd,WM_APP_CONTENT_FRAME_READY,0,0);
+    if (const HWND mainHwnd = GetMainHwnd()) PostMessageW(mainHwnd,WM_APP_CONTENT_FRAME_READY,0,0);
     if (!registration && !tile.primary && SecondaryTilePinUiAvailable() && !SecondaryTileExists(aip::content::TileInstanceNativeId(tile)))
         RequestPinSecondaryTile(owner,aip::content::TileInstanceNativeId(tile),tile.name);
     return true;
@@ -460,7 +460,7 @@ static bool OfferTileDeliveryMigration(HWND owner,const std::wstring& tileId,con
     const auto prompt=registration?
         IniReadS(L"Strings",L"TileRegistrationMigrationPrompt",L"Registration uses a separate app identity and rendered tile images. Your existing Live Tile pin will be kept. After the first successful update, pin the new app from Start's All apps list; Windows cannot convert the existing pin in place. Prepare this separate Registration tile now?"):
         IniReadS(L"Strings",L"TileLiveMigrationPrompt",L"Live Tile delivery uses DesktopStub's native tile identity. Your separate Registration app and its pin will be kept. Windows may ask you to pin the Live Tile separately. Change this tile's delivery method now?");
-    return ConfirmUserOperation(owner,L"delivery-"+tileId,selected.tile.name,prompt,[owner,selected,mode]{HWND effectiveOwner=(owner&&IsWindow(owner))?owner:g_hwnd;ApplyTileDeliveryMigration(effectiveOwner,selected,mode);});
+    return ConfirmUserOperation(owner,L"delivery-"+tileId,selected.tile.name,prompt,[owner,selected,mode]{HWND effectiveOwner=(owner&&IsWindow(owner))?owner:GetMainHwnd();ApplyTileDeliveryMigration(effectiveOwner,selected,mode);});
 }
 static bool ClearTileRegistrationImages(aip::tile_registration::Target& target,std::wstring& error)
 {

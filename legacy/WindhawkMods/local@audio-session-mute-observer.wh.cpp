@@ -111,7 +111,6 @@ std::atomic<unsigned> g_overrideLogs{0};
 // Tracked IDs are a deliberately bounded test-scoped set; not logon identities.
 SRWLOCK g_trackLock = SRWLOCK_INIT;
 DWORD g_trackedIds[kMaxTrackedSessions] = {};
-unsigned g_trackedCount = 0; // only touched while g_trackLock is held
 
 enum class TrackResult { Already, Added, Full, Invalid };
 
@@ -135,7 +134,6 @@ TrackResult TrackOutgoingSession(DWORD oldId, DWORD newId) {
         for (DWORD& id : g_trackedIds) {
             if (id == 0) {
                 id = oldId;
-                ++g_trackedCount;
                 result = TrackResult::Added;
                 break;
             }
@@ -162,7 +160,6 @@ bool IsTracked(DWORD sessionId) {
 void ClearTracked() {
     AcquireSRWLockExclusive(&g_trackLock);
     std::memset(g_trackedIds, 0, sizeof(g_trackedIds));
-    g_trackedCount = 0;
     ReleaseSRWLockExclusive(&g_trackLock);
     g_queryLogs.store(0, std::memory_order_relaxed);
     g_overrideLogs.store(0, std::memory_order_relaxed);
@@ -372,6 +369,14 @@ BOOL Wh_ModInit() {
     Wh_Log(L"[AudioSession] Candidate AudioSrv host pid=%lu dll=%p",
            GetCurrentProcessId(), dll);
     if (!ModuleMatches(dll)) return FALSE;
+    HMODULE pinnedTarget = nullptr;
+    if (!GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(dll), &pinnedTarget)) {
+        Wh_Log(L"[AudioSession] Failed to pin AudioSrvPolicyManager.dll (err=%lu); aborting init",
+               GetLastError());
+        return FALSE;
+    }
     g_targetProcess.store(true, std::memory_order_release);
     LoadSettings();
     const uintptr_t base = reinterpret_cast<uintptr_t>(dll);
@@ -410,11 +415,7 @@ void Wh_ModSettingsChanged() {
     }
 }
 
-void Wh_ModBeforeUninit() {
-    g_unloading.store(true, std::memory_order_release);
-    g_mode.store(0, std::memory_order_release);
-    g_hooksReady.store(false, std::memory_order_release);
-
+static void DrainActiveHookCalls(const wchar_t* phase) {
     const ULONGLONG deadline = GetTickCount64() + 2000;
     while (g_activeHookCalls.load(std::memory_order_acquire) > 0 &&
            GetTickCount64() < deadline) {
@@ -426,17 +427,27 @@ void Wh_ModBeforeUninit() {
         HMODULE pinned = nullptr;
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-            reinterpret_cast<LPCWSTR>(&Wh_ModBeforeUninit),
+            reinterpret_cast<LPCWSTR>(&DrainActiveHookCalls),
             &pinned);
-        Wh_Log(L"[AudioSession] Timed out waiting for %ld active hook call(s); pinning module",
-               remaining);
+        Wh_Log(L"[AudioSession] Timed out in %ls waiting for %ld active hook call(s); pinning module",
+               phase, remaining);
     }
+}
+
+void Wh_ModBeforeUninit() {
+    g_unloading.store(true, std::memory_order_release);
+    g_mode.store(0, std::memory_order_release);
+    g_hooksReady.store(false, std::memory_order_release);
+    DrainActiveHookCalls(L"Wh_ModBeforeUninit");
 }
 
 void Wh_ModUninit() {
     g_unloading.store(true, std::memory_order_release);
     g_mode.store(0, std::memory_order_release);
     g_hooksReady.store(false, std::memory_order_release);
+    // Re-drain after Windhawk has removed all hooks so any call that entered
+    // between Wh_ModBeforeUninit returning and unhooking completing finishes safely.
+    DrainActiveHookCalls(L"Wh_ModUninit");
     ClearTracked();
     if (g_targetProcess.load(std::memory_order_acquire))
         Wh_Log(L"[AudioSession] v0.6 unloaded");

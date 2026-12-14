@@ -137,17 +137,39 @@ static bool IsAudioServiceHost() {
     }
 
     // Shared host: same "-k <group>" as Audiosrv's configured ImagePath.
-    WCHAR imagePath[512];
-    DWORD size = sizeof(imagePath);
-    LSTATUS status = RegGetValueW(
-        HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\Audiosrv",
-        L"ImagePath", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, nullptr,
-        imagePath, &size);
-    if (status != ERROR_SUCCESS) {
+    std::wstring imagePath;
+    DWORD size = 0;
+    LSTATUS status = ERROR_MORE_DATA;
+    for (int attempt = 0; attempt < 3 && status == ERROR_MORE_DATA; ++attempt) {
+        if (size == 0) {
+            status = RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                L"SYSTEM\\CurrentControlSet\\Services\\Audiosrv",
+                L"ImagePath",
+                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
+                nullptr, nullptr, &size);
+            if (status != ERROR_SUCCESS || size == 0) {
+                break;
+            }
+        }
+        imagePath.assign((size + sizeof(WCHAR) - 1) / sizeof(WCHAR) + 1, L'\0');
+        DWORD bufBytes = static_cast<DWORD>(imagePath.size() * sizeof(WCHAR));
+        status = RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            L"SYSTEM\\CurrentControlSet\\Services\\Audiosrv",
+            L"ImagePath",
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
+            nullptr, &imagePath[0], &bufBytes);
+        if (status == ERROR_MORE_DATA) {
+            size = bufBytes;
+        }
+    }
+    if (status != ERROR_SUCCESS || imagePath.empty()) {
         Wh_Log(L"Audiosrv ImagePath not readable (%ld); skipping unverified svchost",
                (long)status);
         return false;
     }
+    imagePath.resize(std::wcslen(imagePath.c_str()));
 
     std::wstring serviceGroup = GetSvchostArg(imagePath, L"-k");
     std::wstring ourGroup = GetSvchostArg(commandLine, L"-k");

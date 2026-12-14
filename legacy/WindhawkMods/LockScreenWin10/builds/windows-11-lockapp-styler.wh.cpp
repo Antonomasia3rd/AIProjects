@@ -3591,12 +3591,14 @@ struct Context : std::enable_shared_from_this<Context> {
     }
     ~Context() { Stop(); }
     void Schedule() { if (!busy && !stopping) { attempts=0; timer.Start(); } }
-    void Remove(InstanceHandle handle) {
-        auto badge=badges.extract(handle); auto fade=fades.extract(handle); nodes.erase(handle);
+    bool Remove(InstanceHandle handle) {
+        auto badge=badges.extract(handle); auto fade=fades.extract(handle);
+        bool hadNode=nodes.erase(handle)>0;
         auto icon=feedbackIcons.extract(handle);
         if (badge) badge.mapped()->Dispose();
         if (fade) fade.mapped()->Dispose();
         if (icon) icon.mapped()->Dispose();
+        return hadNode || !badge.empty() || !fade.empty() || !icon.empty();
     }
     bool InstallFeedbackIcon(InstanceHandle handle,x::FrameworkElement const& owner) {
         auto root=Child(owner,0).try_as<c::Grid>(); if (!root) return false;
@@ -3648,6 +3650,7 @@ struct Context : std::enable_shared_from_this<Context> {
         return true;
     }
     bool InstallFade(InstanceHandle handle,x::FrameworkElement const& target) {
+        if (stopping) return false;
         auto clock=Find(Ancestor(target,L"LockScreenTextContent"),L"TimeAndDatePanel");
         if (!clock) return false;
         if (auto it=fades.find(handle); it!=fades.end()) {
@@ -3661,6 +3664,7 @@ struct Context : std::enable_shared_from_this<Context> {
         auto animation=state->visual.Compositor().CreateExpressionAnimation(L"clock.Opacity");
         animation.SetReferenceParameter(L"clock",source);
         state->visual.StartAnimation(L"Opacity",animation); state->started=true;
+        if (stopping) { state->Dispose(); return true; }
         fades.emplace(handle,std::move(state)); return true;
     }
     void Update() noexcept {
@@ -3707,12 +3711,14 @@ void Win10TrackElement(InstanceHandle handle,winrt::Windows::UI::Xaml::Framework
     auto ctx=win10lock::context; if (!ctx || ctx->stopping) return;
     auto type=winrt::get_class_name(element); auto name=element.Name();
     if (type==L"LockApp.Hotspot" || type==L"LockApp.InfoHotspot" || type==L"LockApp.LikeDislikeButton" ||
-        name==L"WidgetCanvasPanel" || name==L"MediaControlsContainer") ctx->nodes[handle]=element;
-    ctx->Schedule();
+        name==L"WidgetCanvasPanel" || name==L"MediaControlsContainer") {
+        ctx->nodes[handle]=element;
+        ctx->Schedule();
+    }
 }
 void Win10RemoveElement(InstanceHandle handle) {
     auto ctx=win10lock::context; if (!ctx || ctx->stopping) return;
-    ctx->Remove(handle); ctx->Schedule();
+    if (ctx->Remove(handle)) ctx->Schedule();
 }
 
 

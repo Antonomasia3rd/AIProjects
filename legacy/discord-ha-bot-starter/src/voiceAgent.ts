@@ -121,7 +121,6 @@ export class VoiceHaAgent {
   private joinedGuildIds = new Set<string>();
   private loopPromise: Promise<void> | null = null;
   private client: Client | null = null;
-  private clientReady = false;
 
   async start(): Promise<void> {
     if (!config.VOICE_HA_ENABLED) {
@@ -161,9 +160,8 @@ export class VoiceHaAgent {
     if (this.client?.isReady()) return this.client;
 
     if (this.client) {
-      this.client.destroy();
+      void this.client.destroy().catch(() => {});
       this.client = null;
-      this.clientReady = false;
     }
 
     const client = new Client({
@@ -174,13 +172,12 @@ export class VoiceHaAgent {
     this.client = client;
     const cancel = () => {
       void client.destroy().catch(() => undefined);
-      if (this.client === client) { this.client = null; this.clientReady = false; }
+      if (this.client === client) { this.client = null; }
     };
     signal.addEventListener("abort", cancel, { once: true });
 
     client.once(Events.ClientReady, (readyClient) => {
       if (this.client !== client || signal.aborted || this.stopping) return;
-      this.clientReady = true;
       log.info(
         {
           node: config.NODE_ID,
@@ -215,7 +212,7 @@ export class VoiceHaAgent {
 
   private async stopClient(): Promise<void> {
     const client = this.client;
-    this.client = null; this.clientReady = false;
+    this.client = null;
     if (client) await client.destroy().catch(() => undefined);
   }
 

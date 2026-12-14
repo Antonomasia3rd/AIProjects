@@ -689,7 +689,7 @@ public:
         // WinHttpWebSocketReceive on the reader thread. Send the close frame
         // with WinHttpWebSocketShutdown under sendMutex_, then abortively
         // close the handle to unblock the reader before joining worker threads.
-        AbortSocket(true);
+        const bool sentCloseFrame = AbortSocket(true);
 
         if (reader_.joinable() && reader_.get_id() != std::this_thread::get_id())
         {
@@ -698,6 +698,13 @@ public:
         if (heartbeat_.joinable() && heartbeat_.get_id() != std::this_thread::get_id())
         {
             heartbeat_.join();
+        }
+
+        if (sentCloseFrame)
+        {
+            // WinHttpWebSocketShutdown sends close status 1000, which invalidates
+            // the Discord Gateway session so subsequent Connect() must not RESUME.
+            ClearResumeSession();
         }
 
         if (request_ != nullptr)
@@ -774,7 +781,7 @@ private:
             }
         }
 
-        void Shutdown()
+        bool Shutdown()
         {
             HINTERNET h = nullptr;
             {
@@ -782,7 +789,7 @@ private:
                 if (aborted || closePending || closed || handle == nullptr)
                 {
                     aborted = true;
-                    return;
+                    return false;
                 }
                 aborted = true;
                 h = handle;
@@ -790,6 +797,7 @@ private:
             }
             WinHttpWebSocketShutdown(h, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
             EndCall();
+            return true;
         }
 
         void AbortClose()
@@ -1055,6 +1063,27 @@ private:
                 WINHTTP_NO_PROXY_BYPASS,
                 0);
         }
+        if (session == nullptr)
+        {
+            return nullptr;
+        }
+#ifndef WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3
+        constexpr DWORD kTls13Flag = 0x00002000;
+#else
+        constexpr DWORD kTls13Flag = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
+#endif
+        DWORD secureProtocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | kTls13Flag;
+        if (!WinHttpSetOption(session, WINHTTP_OPTION_SECURE_PROTOCOLS, &secureProtocols, sizeof(secureProtocols)))
+        {
+            secureProtocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+            if (!WinHttpSetOption(session, WINHTTP_OPTION_SECURE_PROTOCOLS, &secureProtocols, sizeof(secureProtocols)))
+            {
+                const DWORD err = GetLastError();
+                WinHttpCloseHandle(session);
+                SetLastError(err);
+                return nullptr;
+            }
+        }
         return session;
     }
 
@@ -1273,21 +1302,23 @@ private:
         LogInfo(L"Gateway IDENTIFY sent.");
     }
 
-    void AbortSocket(bool sendCloseFrame)
+    bool AbortSocket(bool sendCloseFrame)
     {
+        bool sentCloseFrame = false;
         std::shared_ptr<WebSocketHandle> ws;
         {
             std::lock_guard<std::mutex> lock(sendMutex_);
             ws = std::move(websocket_);
             if (ws && sendCloseFrame)
             {
-                ws->Shutdown();
+                sentCloseFrame = ws->Shutdown();
             }
         }
         if (ws)
         {
             ws->AbortClose();
         }
+        return sentCloseFrame;
     }
 
     void Resume()

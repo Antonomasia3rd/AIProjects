@@ -206,7 +206,7 @@ class WindowsBackend final : public Backend {
 public:
     explicit WindowsBackend(LogicalCapsReader logical = {}, bool deviceInterface = false)
         : logical_(std::move(logical)), deviceInterface_(deviceInterface) {}
-    ~WindowsBackend() override { try { std::wstring ignored; Close(ignored); } catch (...) {} }
+    ~WindowsBackend() override { try { std::wstring ignored; CloseInternal(ignored, true); } catch (...) {} }
 
     bool Open(const std::wstring& target, const Cancel& canceled, std::wstring& error) override
     {
@@ -280,18 +280,24 @@ public:
     }
     bool Close(std::wstring& error) override
     {
+        return CloseInternal(error, false);
+    }
+private:
+    bool CloseInternal(std::wstring& error, bool forceCleanup)
+    {
         error.clear();
         bool ok = true;
         if (device_) CancelIoEx(device_->value, nullptr);
-        if (HasPendingOperation())
+        if (!forceCleanup && HasPendingOperation())
         {
             error = L"Keyboard cancellation is still pending; target ownership is retained";
             return false;
         }
         // Any unfinished operation retains its handle, event and buffer until
-        // completion. The Controller keeps this owner thread, mapping and
-        // mutex alive until that completion, then retries restoration before
-        // calling Close. A nonresponsive driver can delay final shutdown.
+        // completion via CompletionWait. During normal Close, the Controller
+        // keeps this owner thread, mapping and mutex alive until completion;
+        // during final destruction (forceCleanup), remove the session symlink
+        // and release/close the kernel mutex so neither leaks.
         pending_.reset();
         device_.reset();
         if (mapping_)

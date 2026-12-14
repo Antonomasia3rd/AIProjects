@@ -370,6 +370,11 @@ public:
                 ILFree(pidl);
             }
 
+            if (FAILED(hr))
+            {
+                return hr;
+            }
+
             if (hr != S_OK || fetched == 0)
             {
                 return S_FALSE;
@@ -658,7 +663,7 @@ HRESULT STDMETHODCALLTYPE EnumObjects_Hook(
         grfFlags
     );
 
-    if (FAILED(hr) || !ppenumIDList || !*ppenumIDList)
+    if (FAILED(hr) || !ppenumIDList || !*ppenumIDList || !IsAppsFolderObject(self))
     {
         return hr;
     }
@@ -700,6 +705,7 @@ HRESULT STDMETHODCALLTYPE EnumObjects_Hook(
 
 static bool InstallEnumObjectsHookFromFolder(IShellFolder* appsFolder)
 {
+    ActiveHookGuard activeGuard;
     if (!appsFolder || g_unloading.load(std::memory_order_acquire))
     {
         return false;
@@ -752,7 +758,9 @@ static bool InstallEnumObjectsHookFromFolder(IShellFolder* appsFolder)
     g_enumHookInstalling = true;
     ReleaseSRWLockExclusive(&g_enumHookLock);
 
-    const bool applied = Wh_ApplyHookOperations() != FALSE;
+    const bool applied =
+        !g_unloading.load(std::memory_order_acquire) &&
+        Wh_ApplyHookOperations() != FALSE;
 
     AcquireSRWLockExclusive(&g_enumHookLock);
     g_enumHookInstalling = false;
@@ -764,7 +772,7 @@ static bool InstallEnumObjectsHookFromFolder(IShellFolder* appsFolder)
 
     if (!applied)
     {
-        Wh_Log(L"Wh_ApplyHookOperations(EnumObjects) failed.");
+        Wh_Log(L"Wh_ApplyHookOperations(EnumObjects) failed or skipped during unload.");
         return false;
     }
 
@@ -1244,10 +1252,8 @@ BOOL Wh_ModInit()
     return InstallSHBindToObjectHook() ? TRUE : FALSE;
 }
 
-void Wh_ModBeforeUninit()
+static void DrainActiveHookCalls(const wchar_t* phase)
 {
-    g_unloading.store(true, std::memory_order_release);
-
     const ULONGLONG drainDeadline = GetTickCount64() + 2000;
     while (g_activeHookCalls.load(std::memory_order_acquire) > 0 &&
            GetTickCount64() < drainDeadline)
@@ -1266,13 +1272,31 @@ void Wh_ModBeforeUninit()
             reinterpret_cast<LPCWSTR>(&s_hookPinAnchor),
             &pinnedModule);
         Wh_Log(
-            L"BeforeUninit: %ld active hook call(s) still running; pinning module.",
+            L"%ls: %ld active hook call(s) still running; pinning module.",
+            phase,
             remaining);
     }
 }
 
+void Wh_ModBeforeUninit()
+{
+    AcquireSRWLockExclusive(&g_enumHookLock);
+    g_unloading.store(true, std::memory_order_release);
+    ReleaseSRWLockExclusive(&g_enumHookLock);
+
+    DrainActiveHookCalls(L"BeforeUninit");
+}
+
 void Wh_ModUninit()
 {
+    AcquireSRWLockExclusive(&g_enumHookLock);
+    g_unloading.store(true, std::memory_order_release);
+    ReleaseSRWLockExclusive(&g_enumHookLock);
+
+    // Re-drain after Windhawk removes hooks so any call that entered between
+    // Wh_ModBeforeUninit returning and unhooking completing drains safely.
+    DrainActiveHookCalls(L"Uninit");
+
     g_bindHookInstalled = false;
     if (g_loadedShell32)
     {

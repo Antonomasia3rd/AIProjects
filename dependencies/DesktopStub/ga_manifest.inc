@@ -1595,12 +1595,12 @@ static bool RegenerateAppxManifestFromConfigAndLog()
     DWORD manifestError = ERROR_SUCCESS;
     if (RegenerateAppxManifestFromConfig(manifestPath, manifestError))
     {
-        Log(g_ui.appxManifestRegenerated.c_str(), manifestPath.c_str());
+        Log(GetUiStringsSnapshot()->appxManifestRegenerated.c_str(), manifestPath.c_str());
         return true;
     }
 
-    Log(g_ui.appxManifestRegenerateFailed.c_str(), manifestPath.c_str());
-    Log(g_ui.win32FailureFmt.c_str(), L"Regenerate AppxManifest.xml",
+    Log(GetUiStringsSnapshot()->appxManifestRegenerateFailed.c_str(), manifestPath.c_str());
+    Log(GetUiStringsSnapshot()->win32FailureFmt.c_str(), L"Regenerate AppxManifest.xml",
         manifestError, Win32ErrorString(manifestError).c_str());
     return false;
 }
@@ -1674,7 +1674,7 @@ static bool EnsureAppxManifest(std::wstring& manifestPath, bool& created, DWORD&
 
             if (executableMismatch || identityNameMismatch)
             {
-                LogText(g_ui.manifestExistingDefaultsChanged);
+                LogText(GetUiStringsSnapshot()->manifestExistingDefaultsChanged);
                 std::wstring rebuiltManifest = BuildDefaultAppxManifest();
                 if (executableMismatch &&
                     !existingIdentityName.empty() &&
@@ -1711,7 +1711,7 @@ static bool EnsureAppxManifest(std::wstring& manifestPath, bool& created, DWORD&
 
                 if (WriteUtf8BomTextFile(manifestPath, updatedXml))
                 {
-                    Log(g_ui.appxManifestVersionUpdated.c_str(), expectedPackageVersion.c_str());
+                    Log(GetUiStringsSnapshot()->appxManifestVersionUpdated.c_str(), expectedPackageVersion.c_str());
                     return true;
                 }
 
@@ -1721,7 +1721,7 @@ static bool EnsureAppxManifest(std::wstring& manifestPath, bool& created, DWORD&
                 return false;
             }
 
-            Log(g_ui.appxManifestExisting.c_str(), manifestPath.c_str());
+            Log(GetUiStringsSnapshot()->appxManifestExisting.c_str(), manifestPath.c_str());
             return true;
         }
         error = ERROR_ALREADY_EXISTS;

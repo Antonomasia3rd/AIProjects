@@ -26,6 +26,7 @@ Source-only C++ mods for [Windhawk](https://windhawk.net/). Import any `.wh.cpp`
 - **[Word — Remove Upgrade button](local@word-hide-upgrade-your-plan.wh.cpp)** (`1.1.0`) — Hides Microsoft Word's Upgrade button in the title bar.
 - **[Rhythm Doctor multi-window taskbar entries](local@rhythm-doctor-multiwindow-taskbar.wh.cpp)** (`0.7.0`) — Shows Rhythm Doctor's auxiliary windows on the taskbar.
 - **[Keep audio playing in switched-away sessions](local@keep-session-audio.playing.wh.cpp)** (`0.2.0`) — Prevents audio from muting when switching Windows user sessions.
+- **[Restore Legacy Battery Saver Signal](local@restore-legacy-battery-saver-signal.wh.cpp)** (`2.0.0`) — Restores legacy Battery Saver status and notifications on Windows 11 24H2+ whenever Energy Saver is active, using a single Power service host.
 - **[Always UIAccess](local@always-uiaccess.wh.cpp)** (`2.4.3`) — Launches/patches allowlisted child processes as UIAccess via Windhawk's service.
 - **[Window Band Preference](local@window-band-preference.wh.cpp)** (`0.2.1`) & **[Window Lock Band](local@window-lock-band.wh.cpp)** (`2.2.0`) — Control Z-order window bands for listed processes *(overlapping; use one)*.
 

@@ -411,7 +411,7 @@ static void CopyLiveTileAssetsToStablePaths(
         if (!CopyFileW(sourcePath.c_str(), stablePath.c_str(), FALSE))
         {
             const DWORD err = GetLastError();
-            Log(g_ui.failedSaveAsset.c_str(), stablePath.c_str());
+            Log(GetUiStringsSnapshot()->failedSaveAsset.c_str(), stablePath.c_str());
             LogWin32Failure(L"CopyFileW", err);
         }
     }
@@ -597,6 +597,19 @@ static void PruneGeneratedAssetCache(const std::wstring& exeDir)
         DeleteDirectoryTree(candidates[i].path);
 }
 
+static bool IsStaticWallpaperAssetEnabledForTile(const wchar_t* tileName, bool liveTileUpdateMode)
+{
+    bool enabled = !liveTileUpdateMode && IniReadI(L"Assets", tileName, 0) != 0;
+    if (!liveTileUpdateMode && g_renderContent &&
+        (g_renderContent->calendarSource || g_renderContent->batterySource) &&
+        IEquals(tileName, L"SmallTile") &&
+        g_renderContent->textMode != aip::content::TextMode::Off)
+    {
+        enabled = true;
+    }
+    return enabled;
+}
+
 static std::vector<GeneratedAssetCacheFile> BuildGeneratedAssetCacheFileList(
     const std::wstring& exeDir,
     const ManifestDisplayInfo& manifestInfo,
@@ -613,7 +626,7 @@ static std::vector<GeneratedAssetCacheFile> BuildGeneratedAssetCacheFileList(
         std::wstring manifestAssetPath = ManifestAssetPathForTile(manifestInfo, t);
         std::wstring outPath = ResolveManifestAssetPath(exeDir, manifestAssetPath);
 
-        bool staticWallpaperAssetEnabled = !liveTileUpdateMode && IniReadI(L"Assets", t.name, 0) != 0;
+        bool staticWallpaperAssetEnabled = IsStaticWallpaperAssetEnabledForTile(t.name, liveTileUpdateMode);
         if (!staticWallpaperAssetEnabled && !RenderIconForDisabled() &&
             !(g_renderContent && TileSnapshotUsesRegistration(*g_renderContent)))
             continue;
@@ -694,7 +707,7 @@ static void DeleteDisabledAssetsForCurrentConfig(
     if (SecondaryLiveAssetsOnly(liveTileUpdateMode)) return;
     for (const auto& t : g_tiles)
     {
-        bool staticWallpaperAssetEnabled = !liveTileUpdateMode && IniReadI(L"Assets", t.name, 0) != 0;
+        bool staticWallpaperAssetEnabled = IsStaticWallpaperAssetEnabledForTile(t.name, liveTileUpdateMode);
         if (staticWallpaperAssetEnabled || RenderIconForDisabled())
             continue;
 
@@ -773,7 +786,7 @@ static bool TryRestoreGeneratedAssetCache(
         }
     }
 
-    Log(g_ui.generatedAssetCacheHit.c_str(), stateKey.c_str());
+    Log(GetUiStringsSnapshot()->generatedAssetCacheHit.c_str(), stateKey.c_str());
     return true;
 }
 
@@ -833,7 +846,7 @@ static void SaveGeneratedAssetCache(
             return;
         }
 
-        Log(g_ui.generatedAssetCacheSaved.c_str(), stateKey.c_str());
+        Log(GetUiStringsSnapshot()->generatedAssetCacheSaved.c_str(), stateKey.c_str());
         PruneGeneratedAssetCache(exeDir);
         return;
     }
@@ -1203,7 +1216,7 @@ static void MarkRegistrationUnresolved(const std::wstring& reason, HANDLE proces
     if (oldHandle && oldHandle != processHandle)
         CloseHandle(oldHandle);
 
-    Log(g_ui.registrationUnresolvedMarked.c_str(), storedReason.c_str());
+    Log(GetUiStringsSnapshot()->registrationUnresolvedMarked.c_str(), storedReason.c_str());
 }
 
 static bool RegistrationUnresolvedRecorded()
@@ -1262,9 +1275,9 @@ static bool RegistrationBlockedByUnresolved(std::wstring& reason)
     }
 
     if (!clearedReason.empty())
-        Log(g_ui.registrationUnresolvedCleared.c_str(), clearedReason.c_str());
+        Log(GetUiStringsSnapshot()->registrationUnresolvedCleared.c_str(), clearedReason.c_str());
     if (!expiredReason.empty())
-        Log(g_ui.registrationUnresolvedExpired.c_str(), expiredReason.c_str());
+        Log(GetUiStringsSnapshot()->registrationUnresolvedExpired.c_str(), expiredReason.c_str());
 
     return blocked;
 }
@@ -1662,15 +1675,15 @@ static bool SaveGeneratedAssetCacheBitmap(Bitmap* bitmap, const std::wstring& pa
     DWORD dirError = ERROR_SUCCESS;
     if (!EnsureParentDirectoryForFile(path, &dirError))
     {
-        LogWin32Failure(g_ui.createAssetsDirectoryOperation.c_str(), dirError);
-        Log(g_ui.failedSaveAsset.c_str(), path.c_str());
+        LogWin32Failure(GetUiStringsSnapshot()->createAssetsDirectoryOperation.c_str(), dirError);
+        Log(GetUiStringsSnapshot()->failedSaveAsset.c_str(), path.c_str());
         return false;
     }
 
     if (SavePNG(bitmap, path.c_str()))
         return true;
 
-    Log(g_ui.failedSaveAsset.c_str(), path.c_str());
+    Log(GetUiStringsSnapshot()->failedSaveAsset.c_str(), path.c_str());
     return false;
 }
 
@@ -1781,13 +1794,13 @@ static void LogWallpaperBitmapLoad(const WallpaperBitmapLoadInfo& info, Bitmap* 
     int bitmapHeight = 0;
     if (!BitmapDimensionsToInt(bitmap, bitmapWidth, bitmapHeight))
     {
-        LogText(g_ui.failedLoadWallpaper);
+        LogText(GetUiStringsSnapshot()->failedLoadWallpaper);
         return;
     }
 
     if (info.usedWic && info.memoryConstrained)
     {
-        Log(g_ui.wallpaperImageLoadedWicMemoryConstrained.c_str(),
+        Log(GetUiStringsSnapshot()->wallpaperImageLoadedWicMemoryConstrained.c_str(),
             static_cast<unsigned long>(info.originalWidth),
             static_cast<unsigned long>(info.originalHeight),
             static_cast<unsigned long>(info.loadedWidth),
@@ -1800,7 +1813,7 @@ static void LogWallpaperBitmapLoad(const WallpaperBitmapLoadInfo& info, Bitmap* 
 
     if (info.usedWic && info.downscaled)
     {
-        Log(g_ui.wallpaperImageLoadedWicDownscaled.c_str(),
+        Log(GetUiStringsSnapshot()->wallpaperImageLoadedWicDownscaled.c_str(),
             static_cast<unsigned long>(info.originalWidth),
             static_cast<unsigned long>(info.originalHeight),
             static_cast<unsigned long>(info.loadedWidth),
@@ -1811,7 +1824,7 @@ static void LogWallpaperBitmapLoad(const WallpaperBitmapLoadInfo& info, Bitmap* 
 
     if (info.usedWic)
     {
-        Log(g_ui.wallpaperImageLoadedWic.c_str(),
+        Log(GetUiStringsSnapshot()->wallpaperImageLoadedWic.c_str(),
             static_cast<unsigned long>(info.loadedWidth),
             static_cast<unsigned long>(info.loadedHeight),
             info.maxLongEdge);
@@ -1820,11 +1833,11 @@ static void LogWallpaperBitmapLoad(const WallpaperBitmapLoadInfo& info, Bitmap* 
 
     if (info.attemptedWic)
     {
-        Log(g_ui.wallpaperImageLoadedGdiWicFallback.c_str(), bitmapWidth, bitmapHeight, info.maxLongEdge);
+        Log(GetUiStringsSnapshot()->wallpaperImageLoadedGdiWicFallback.c_str(), bitmapWidth, bitmapHeight, info.maxLongEdge);
         return;
     }
 
-    Log(g_ui.wallpaperImageLoaded.c_str(), bitmapWidth, bitmapHeight);
+    Log(GetUiStringsSnapshot()->wallpaperImageLoaded.c_str(), bitmapWidth, bitmapHeight);
 }
 
 static bool RenderWallpaperToGeneratedAssetCache(
@@ -1979,7 +1992,7 @@ static bool RenderWallpaperToGeneratedAssetCache(
             return false;
         }
 
-        Log(g_ui.generatedAssetPrecacheSaved.c_str(), stateKey.c_str());
+        Log(GetUiStringsSnapshot()->generatedAssetPrecacheSaved.c_str(), stateKey.c_str());
         PruneGeneratedAssetCache(exeDir);
     }
 
@@ -2142,12 +2155,12 @@ static void GeneratedAssetPrecacheThread()
         catch (const std::exception& ex)
         {
             // Pre-caching is opportunistic; foreground generation remains authoritative.
-            Log(g_ui.generatedAssetPrecacheFailed.c_str(), ExceptionTextToWide(ex).c_str());
+            Log(GetUiStringsSnapshot()->generatedAssetPrecacheFailed.c_str(), ExceptionTextToWide(ex).c_str());
         }
         catch (...)
         {
             // Pre-caching is opportunistic; foreground generation remains authoritative.
-            Log(g_ui.generatedAssetPrecacheFailed.c_str(), UnknownExceptionText().c_str());
+            Log(GetUiStringsSnapshot()->generatedAssetPrecacheFailed.c_str(), UnknownExceptionText().c_str());
         }
     }
 }
@@ -2275,7 +2288,7 @@ static bool OfferDowngradeReinstallIfHigherVersionInstalled(const std::wstring& 
     }
     {
         std::lock_guard<std::mutex> lk(g_psMutex);
-        failureMessage = g_psMsg.empty() ? g_ui.powerShellRegistrationFailed : g_psMsg;
+        failureMessage = g_psMsg.empty() ? GetUiStringsSnapshot()->powerShellRegistrationFailed : g_psMsg;
     }
     return false;
 #endif
@@ -2288,13 +2301,13 @@ static bool RegisterAppxManifest(const std::wstring& manifestPath, std::wstring&
     auto setPowerShellFailureMessage = [&]()
     {
         std::lock_guard<std::mutex> lk(g_psMutex);
-        failureMessage = g_psMsg.empty() ? g_ui.powerShellRegistrationFailed : g_psMsg;
+        failureMessage = g_psMsg.empty() ? GetUiStringsSnapshot()->powerShellRegistrationFailed : g_psMsg;
     };
 
     std::wstring unresolvedReason;
     if (RegistrationBlockedByUnresolved(unresolvedReason))
     {
-        Log(g_ui.registrationBlockedUnresolved.c_str(), unresolvedReason.c_str());
+        Log(GetUiStringsSnapshot()->registrationBlockedUnresolved.c_str(), unresolvedReason.c_str());
         failureMessage = unresolvedReason;
         return false;
     }
@@ -2307,14 +2320,14 @@ static bool RegisterAppxManifest(const std::wstring& manifestPath, std::wstring&
 
         if (comResult == AppxRegistrationResult::TimeoutUncertain)
         {
-            LogText(g_ui.comRegistrationFallbackSkippedAfterTimeout);
+            LogText(GetUiStringsSnapshot()->comRegistrationFallbackSkippedAfterTimeout);
             if (!RegistrationUnresolvedRecorded())
-                MarkRegistrationUnresolved(g_ui.comRegistrationFallbackSkippedAfterTimeout, nullptr, 0);
-            failureMessage = g_ui.comRegistrationFallbackSkippedAfterTimeout;
+                MarkRegistrationUnresolved(GetUiStringsSnapshot()->comRegistrationFallbackSkippedAfterTimeout, nullptr, 0);
+            failureMessage = GetUiStringsSnapshot()->comRegistrationFallbackSkippedAfterTimeout;
             return false;
         }
 
-        LogText(g_ui.comRegistrationFailed);
+        LogText(GetUiStringsSnapshot()->comRegistrationFailed);
         std::wstring ps = aip::BuildAppxRegistrationScript({manifestPath, true}, aip::PowerShellSingleQuotedString);
         bool ok = PS_Run(ps);
         if (!ok)
@@ -2340,7 +2353,7 @@ static std::wstring CleanGenerationReasonForSentence(const wchar_t* reason)
 {
     std::wstring text = TrimCopy(reason ? reason : L"");
     if (text.empty())
-        text = g_ui.unspecifiedReason;
+        text = GetUiStringsSnapshot()->unspecifiedReason;
 
     if (text.rfind(L"[i]", 0) == 0 || text.rfind(L"[!]", 0) == 0)
         text = TrimCopy(text.substr(3));
@@ -2354,7 +2367,7 @@ static std::wstring CleanGenerationReasonForSentence(const wchar_t* reason)
             break;
     }
 
-    return text.empty() ? g_ui.unspecifiedReason : text;
+    return text.empty() ? GetUiStringsSnapshot()->unspecifiedReason : text;
 }
 
 static bool IsPrimaryRetirementGenerationFrame(const aip::content::Snapshot& frame)
@@ -2437,9 +2450,9 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
     std::unique_lock<std::mutex> opLock(g_generationMutex, std::defer_lock);
     if (!opLock.try_lock())
     {
-        LogText(g_ui.generationRequestBusy);
+        LogText(GetUiStringsSnapshot()->generationRequestBusy);
         if (g_notifyOnBusy)
-            NotifyTrayBalloon(g_ui.notificationTitle, g_ui.notificationGenerationBusy, NIIF_WARNING);
+            NotifyTrayBalloon(GetUiStringsSnapshot()->notificationTitle, GetUiStringsSnapshot()->notificationGenerationBusy, NIIF_WARNING);
         return false;
     }
 
@@ -2500,19 +2513,19 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
 
     if (!wp || !*wp)
     {
-        LogText(g_ui.emptyWallpaper);
+        LogText(GetUiStringsSnapshot()->emptyWallpaper);
         if (g_notifyOnFailure)
-            NotifyTrayBalloon(g_ui.notificationTitle, g_ui.wallpaperNotFound, NIIF_WARNING);
+            NotifyTrayBalloon(GetUiStringsSnapshot()->notificationTitle, GetUiStringsSnapshot()->wallpaperNotFound, NIIF_WARNING);
         return false;
     }
 
     std::wstring why = CleanGenerationReasonForSentence(reason);
-    Log(g_ui.startingWallpaperGeneration.c_str(), why.c_str());
+    Log(GetUiStringsSnapshot()->startingWallpaperGeneration.c_str(), why.c_str());
     Log(L"[i] Tile target: %ls", contentScope.snapshot.secondaryTileId.empty() ? L"primary" : contentScope.snapshot.secondaryTileId.c_str());
-    Log(g_ui.wallpaperSource.c_str(), wp);
+    Log(GetUiStringsSnapshot()->wallpaperSource.c_str(), wp);
 
     if (g_notifyOnStart)
-        NotifyTrayBalloon(g_ui.notificationTitle, g_ui.notificationGenerationStarted, NIIF_INFO);
+        NotifyTrayBalloon(GetUiStringsSnapshot()->notificationTitle, GetUiStringsSnapshot()->notificationGenerationStarted, NIIF_INFO);
 
     std::wstring exeDir = GetExeDir();
     ManifestDisplayInfo manifestInfo = CurrentManifestDisplayInfo();
@@ -2577,7 +2590,7 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
             if (i > 0) scaleList += L", ";
             scaleList += IntToWString(scales[i]) + L"%";
         }
-        Log(g_ui.activeScales.c_str(), scaleList.c_str());
+        Log(GetUiStringsSnapshot()->activeScales.c_str(), scaleList.c_str());
     }
     std::vector<std::wstring> loggedAssetDirs;
     auto logAssetDirIfNeeded = [&](const std::wstring& assetDir)
@@ -2594,7 +2607,7 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
         if (!directoryAlreadyLogged)
         {
             loggedAssetDirs.push_back(assetDir);
-            Log(g_ui.assetsDirectoryReady.c_str(), assetDir.c_str());
+            Log(GetUiStringsSnapshot()->assetsDirectoryReady.c_str(), assetDir.c_str());
         }
     };
 
@@ -2612,9 +2625,9 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
             &wallpaperLoadInfo);
         if (!src || src->GetLastStatus() != Ok)
         {
-            LogText(g_ui.failedLoadWallpaper);
+            LogText(GetUiStringsSnapshot()->failedLoadWallpaper);
             if (g_notifyOnFailure)
-                NotifyTrayBalloon(g_ui.notificationTitle, g_ui.failedLoadWallpaper, NIIF_ERROR);
+                NotifyTrayBalloon(GetUiStringsSnapshot()->notificationTitle, GetUiStringsSnapshot()->failedLoadWallpaper, NIIF_ERROR);
             return false;
         }
         LogWallpaperBitmapLoad(wallpaperLoadInfo, src.get());
@@ -2623,7 +2636,8 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
         std::unique_ptr<Bitmap> preparedWallpaper;
         Bitmap* renderSource = nullptr;
         PrepareWallpaperRenderSource(src.get(), renderMode, preparedWallpaper, renderSource);
-        Log(g_ui.renderModeSummary.c_str(), FitModeToString(renderMode));
+        const auto renderUi = GetUiStringsSnapshot();
+        Log(renderUi->renderModeSummary.c_str(), FitModeToString(renderMode, *renderUi));
 
         if (!SecondaryLiveAssetsOnly(liveTileUpdateMode)) for (auto& t : g_tiles)
         {
@@ -2633,15 +2647,13 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
         if (!EnsureParentDirectoryForFile(outPath, &assetDirError))
         {
             assetsOk = false;
-            LogWin32Failure(g_ui.createAssetsDirectoryOperation.c_str(), assetDirError);
-            Log(g_ui.failedSaveAsset.c_str(), outPath.c_str());
+            LogWin32Failure(GetUiStringsSnapshot()->createAssetsDirectoryOperation.c_str(), assetDirError);
+            Log(GetUiStringsSnapshot()->failedSaveAsset.c_str(), outPath.c_str());
             continue;
         }
         logAssetDirIfNeeded(ParentDirectoryOfPath(outPath));
 
-        bool staticWallpaperAssetEnabled = !liveTileUpdateMode && IniReadI(L"Assets", t.name, 0) != 0;
-        if(!liveTileUpdateMode&&(contentScope.snapshot.calendarSource||contentScope.snapshot.batterySource)&&IEquals(t.name,L"SmallTile")&&
-            contentScope.snapshot.textMode!=aip::content::TextMode::Off)staticWallpaperAssetEnabled=true;
+        bool staticWallpaperAssetEnabled = IsStaticWallpaperAssetEnabledForTile(t.name, liveTileUpdateMode);
         if (separateRegistration && contentScope.snapshot.textMode == aip::content::TextMode::Off &&
             !contentScope.snapshot.artworkTopic.empty() && contentScope.snapshot.backgroundId == aip::content::BackgroundId::Transparent)
             staticWallpaperAssetEnabled = false;
@@ -2649,7 +2661,7 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
         {
             if (!RenderIconForDisabled() && !separateRegistration)
             {
-                Log((liveTileUpdateMode ? g_ui.skippingStaticAssetLiveTileMode : g_ui.skippingAssetDisabled).c_str(), t.name);
+                Log((liveTileUpdateMode ? GetUiStringsSnapshot()->skippingStaticAssetLiveTileMode : GetUiStringsSnapshot()->skippingAssetDisabled).c_str(), t.name);
                 if ((RenderDeleteDisabled() || liveTileUpdateMode) && !DeleteDisabledAssetFiles(outPath))
                     assetsOk = false;
                 continue;
@@ -2662,12 +2674,12 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
                 bool ok = desktopAsset && SavePNG(desktopAsset.get(), outPath.c_str());
                 if (ok)
                 {
-                    Log(g_ui.generatedDesktopIconAsset.c_str(), outPath.c_str());
+                    Log(GetUiStringsSnapshot()->generatedDesktopIconAsset.c_str(), outPath.c_str());
                     AddGeneratedAssetCacheFile(generatedAssetCacheFiles, ManifestGeneratedAssetCacheName(t.name), outPath, t.w, t.h);
                 }
                 else
                 {
-                    Log(g_ui.failedSaveAsset.c_str(), outPath.c_str());
+                    Log(GetUiStringsSnapshot()->failedSaveAsset.c_str(), outPath.c_str());
                 }
 
                 for (int scale : scales)
@@ -2679,7 +2691,7 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
                     bool scaledOk = scaledDesktopAsset && SavePNG(scaledDesktopAsset.get(), scaledPath.c_str());
                     if (scaledOk)
                     {
-                        Log(g_ui.savedScaledAsset.c_str(), scaledPath.c_str(), scale);
+                        Log(GetUiStringsSnapshot()->savedScaledAsset.c_str(), scaledPath.c_str(), scale);
                         AddGeneratedAssetCacheFile(
                             generatedAssetCacheFiles,
                             ScaleAssetPath(ManifestGeneratedAssetCacheName(t.name), scale),
@@ -2689,7 +2701,7 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
                     }
                     else
                     {
-                        Log(g_ui.failedSaveScaledAsset.c_str(), scaledPath.c_str(), scale);
+                        Log(GetUiStringsSnapshot()->failedSaveScaledAsset.c_str(), scaledPath.c_str(), scale);
                     }
                     ok = ok && scaledOk;
                 }
@@ -2708,12 +2720,12 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
             saved = SavePNG(o.get(), outPath.c_str());
             if (saved)
             {
-                Log(g_ui.savedAsset.c_str(), outPath.c_str());
+                Log(GetUiStringsSnapshot()->savedAsset.c_str(), outPath.c_str());
                 AddGeneratedAssetCacheFile(generatedAssetCacheFiles, ManifestGeneratedAssetCacheName(t.name), outPath, t.w, t.h);
             }
             else
             {
-                Log(g_ui.failedSaveAsset.c_str(), outPath.c_str());
+                Log(GetUiStringsSnapshot()->failedSaveAsset.c_str(), outPath.c_str());
             }
         }
 
@@ -2730,7 +2742,7 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
                 bool scaledSaved = SavePNG(scaled.get(), scaledPath.c_str());
                 if (scaledSaved)
                 {
-                    Log(g_ui.savedScaledAsset.c_str(), scaledPath.c_str(), scale);
+                    Log(GetUiStringsSnapshot()->savedScaledAsset.c_str(), scaledPath.c_str(), scale);
                     AddGeneratedAssetCacheFile(
                         generatedAssetCacheFiles,
                         ScaleAssetPath(ManifestGeneratedAssetCacheName(t.name), scale),
@@ -2740,13 +2752,13 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
                 }
                 else
                 {
-                    Log(g_ui.failedSaveScaledAsset.c_str(), scaledPath.c_str(), scale);
+                    Log(GetUiStringsSnapshot()->failedSaveScaledAsset.c_str(), scaledPath.c_str(), scale);
                 }
                 saved = scaledSaved && saved;
             }
             else
             {
-                Log(g_ui.failedSaveScaledAsset.c_str(), scaledPath.c_str(), scale);
+                Log(GetUiStringsSnapshot()->failedSaveScaledAsset.c_str(), scaledPath.c_str(), scale);
                 saved = false;
             }
         }
@@ -2766,8 +2778,8 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
                 if (!EnsureParentDirectoryForFile(outPath, &assetDirError))
                 {
                     assetsOk = false;
-                    LogWin32Failure(g_ui.createAssetsDirectoryOperation.c_str(), assetDirError);
-                    Log(g_ui.failedSaveAsset.c_str(), outPath.c_str());
+                    LogWin32Failure(GetUiStringsSnapshot()->createAssetsDirectoryOperation.c_str(), assetDirError);
+                    Log(GetUiStringsSnapshot()->failedSaveAsset.c_str(), outPath.c_str());
                     continue;
                 }
                 logAssetDirIfNeeded(ParentDirectoryOfPath(outPath));
@@ -2780,13 +2792,13 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
                         assetsOk = false;
                     saved = SavePNG(o.get(), outPath.c_str());
                     if (saved)
-                        Log(g_ui.savedAsset.c_str(), outPath.c_str());
+                        Log(GetUiStringsSnapshot()->savedAsset.c_str(), outPath.c_str());
                     else
-                        Log(g_ui.failedSaveAsset.c_str(), outPath.c_str());
+                        Log(GetUiStringsSnapshot()->failedSaveAsset.c_str(), outPath.c_str());
                 }
                 else
                 {
-                    Log(g_ui.failedSaveAsset.c_str(), outPath.c_str());
+                    Log(GetUiStringsSnapshot()->failedSaveAsset.c_str(), outPath.c_str());
                 }
 
                 if (!saved)
@@ -2806,21 +2818,21 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
         renderAssets, restoredFromGeneratedAssetCache)) return false;
 
     auto assetsDone = steady_clock::now();
-    Log(g_ui.timingLog.c_str(), g_ui.timingAssetGeneration.c_str(), ElapsedMs(generationStart, assetsDone));
+    Log(GetUiStringsSnapshot()->timingLog.c_str(), GetUiStringsSnapshot()->timingAssetGeneration.c_str(), ElapsedMs(generationStart, assetsDone));
 
     if (!assetsOk)
     {
         auto generationDone = steady_clock::now();
         LogText(useLiveTileUpdateForThisRun
-            ? g_ui.skippingLiveTileUpdateDueToAssetFailure
-            : g_ui.skippingRegistrationDueToAssetFailure);
-        Log(g_ui.timingLog.c_str(),
-            useLiveTileUpdateForThisRun ? g_ui.timingLiveTileUpdate.c_str() : g_ui.timingAppRegistration.c_str(),
+            ? GetUiStringsSnapshot()->skippingLiveTileUpdateDueToAssetFailure
+            : GetUiStringsSnapshot()->skippingRegistrationDueToAssetFailure);
+        Log(GetUiStringsSnapshot()->timingLog.c_str(),
+            useLiveTileUpdateForThisRun ? GetUiStringsSnapshot()->timingLiveTileUpdate.c_str() : GetUiStringsSnapshot()->timingAppRegistration.c_str(),
             0);
-        Log(g_ui.timingLog.c_str(), g_ui.timingGenerationTotal.c_str(), ElapsedMs(generationStart, generationDone));
-        LogText(g_ui.assetGenerationFailed);
+        Log(GetUiStringsSnapshot()->timingLog.c_str(), GetUiStringsSnapshot()->timingGenerationTotal.c_str(), ElapsedMs(generationStart, generationDone));
+        LogText(GetUiStringsSnapshot()->assetGenerationFailed);
         if (g_notifyOnFailure)
-            NotifyTrayBalloon(g_ui.notificationTitle, g_ui.notificationGenerationFailed, NIIF_ERROR);
+            NotifyTrayBalloon(GetUiStringsSnapshot()->notificationTitle, GetUiStringsSnapshot()->notificationGenerationFailed, NIIF_ERROR);
         return false;
     }
 
@@ -2840,8 +2852,8 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
     if(contentScope.snapshot.galleryFrame)PrepareGalleryImageActivation(contentScope.snapshot);
 
     LogText(liveTileModeReregistrationPending
-        ? g_ui.reRegisteringManifestForLiveTileModeChange
-        : (useLiveTileUpdateForThisRun ? g_ui.updatingLiveTile : g_ui.reRegisteringManifest));
+        ? GetUiStringsSnapshot()->reRegisteringManifestForLiveTileModeChange
+        : (useLiveTileUpdateForThisRun ? GetUiStringsSnapshot()->updatingLiveTile : GetUiStringsSnapshot()->reRegisteringManifest));
 
     std::wstring manifestPath;
     bool manifestCreated = false;
@@ -2851,15 +2863,15 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
         EnsureAppxManifest(manifestPath, manifestCreated, manifestError);
     if (separateRegistration) manifestPath = registrationTarget.manifestPath;
     if (manifestCreated)
-        Log(g_ui.appxManifestCreated.c_str(), manifestPath.c_str());
+        Log(GetUiStringsSnapshot()->appxManifestCreated.c_str(), manifestPath.c_str());
     if (!manifestReady)
     {
-        Log(g_ui.appxManifestCreateFailed.c_str(), manifestPath.c_str());
+        Log(GetUiStringsSnapshot()->appxManifestCreateFailed.c_str(), manifestPath.c_str());
         LogWin32Failure(L"Create AppxManifest.xml", manifestError);
     }
     else
     {
-        Log(g_ui.manifestPath.c_str(), manifestPath.c_str());
+        Log(GetUiStringsSnapshot()->manifestPath.c_str(), manifestPath.c_str());
     }
 
     bool appUpdateOk = false;
@@ -2869,7 +2881,7 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
     if (!manifestReady)
     {
         appUpdateOk = false;
-        appUpdateFailureMessage = FormatWide(g_ui.appxManifestCreateFailed.c_str(), manifestPath.c_str());
+        appUpdateFailureMessage = FormatWide(GetUiStringsSnapshot()->appxManifestCreateFailed.c_str(), manifestPath.c_str());
     }
     else if (separateRegistration)
     {
@@ -2881,13 +2893,13 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
         std::wstring nativeLiveTileClearFailure;
         if (!liveTileUpdateMode)
         {
-            LogText(g_ui.liveTileClearForRegistration);
+            LogText(GetUiStringsSnapshot()->liveTileClearForRegistration);
             nativeLiveTileClearOk = Appx_Clear_Or_Request_LiveTile(nativeLiveTileClearFailure);
             if (nativeLiveTileClearOk)
-                LogText(g_ui.liveTileClearForRegistrationSuccess);
+                LogText(GetUiStringsSnapshot()->liveTileClearForRegistrationSuccess);
             else
-                Log(g_ui.liveTileClearForRegistrationFailed.c_str(),
-                    nativeLiveTileClearFailure.empty() ? g_ui.unknownError.c_str() : nativeLiveTileClearFailure.c_str());
+                Log(GetUiStringsSnapshot()->liveTileClearForRegistrationFailed.c_str(),
+                    nativeLiveTileClearFailure.empty() ? GetUiStringsSnapshot()->unknownError.c_str() : nativeLiveTileClearFailure.c_str());
         }
 
         bool registrationOk = false;
@@ -2898,7 +2910,7 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
         else
         {
             appUpdateFailureMessage = nativeLiveTileClearFailure.empty()
-                ? g_ui.liveTileClearForRegistrationFailedUnknown
+                ? GetUiStringsSnapshot()->liveTileClearForRegistrationFailedUnknown
                 : nativeLiveTileClearFailure;
             appUpdateFailureIsLiveTile = true;
         }
@@ -2908,7 +2920,7 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
         {
             SetLiveTileModeReregistrationPending(false);
             StoreLiveTileModeReregistrationState();
-            LogText(g_ui.liveTileModeReregistrationComplete);
+            LogText(GetUiStringsSnapshot()->liveTileModeReregistrationComplete);
 
             if (liveTileUpdateMode)
             {
@@ -2919,7 +2931,7 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
 
                 if (deferLiveTileUpdateUntilPackagedRelaunch)
                 {
-                    LogText(g_ui.liveTileDeferredUntilPackagedRelaunch);
+                    LogText(GetUiStringsSnapshot()->liveTileDeferredUntilPackagedRelaunch);
                 }
                 else
                 {
@@ -2928,7 +2940,7 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
                     {
                         appUpdateFailureIsLiveTile = true;
                         if (appUpdateFailureMessage.empty())
-                            appUpdateFailureMessage = g_ui.liveTileUpdateFailed;
+                            appUpdateFailureMessage = GetUiStringsSnapshot()->liveTileUpdateFailed;
                     }
                 }
             }
@@ -2940,7 +2952,7 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
         appUpdateOk = Appx_Update_Or_Request_LiveTile(exeDir, manifestInfo, liveTileUpdateAssets, appUpdateFailureMessage);
         appUpdateFailureIsLiveTile = !appUpdateOk;
         if (!appUpdateOk && appUpdateFailureMessage.empty())
-            appUpdateFailureMessage = g_ui.liveTileUpdateFailed;
+            appUpdateFailureMessage = GetUiStringsSnapshot()->liveTileUpdateFailed;
     }
     else
     {
@@ -2951,16 +2963,16 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
 
     bool ok = assetsOk && appUpdateOk;
     auto registrationDone = steady_clock::now();
-    Log(g_ui.timingLog.c_str(),
-        useLiveTileUpdateForThisRun ? g_ui.timingLiveTileUpdate.c_str() : g_ui.timingAppRegistration.c_str(),
+    Log(GetUiStringsSnapshot()->timingLog.c_str(),
+        useLiveTileUpdateForThisRun ? GetUiStringsSnapshot()->timingLiveTileUpdate.c_str() : GetUiStringsSnapshot()->timingAppRegistration.c_str(),
         ElapsedMs(assetsDone, registrationDone));
-    Log(g_ui.timingLog.c_str(), g_ui.timingGenerationTotal.c_str(), ElapsedMs(generationStart, registrationDone));
+    Log(GetUiStringsSnapshot()->timingLog.c_str(), GetUiStringsSnapshot()->timingGenerationTotal.c_str(), ElapsedMs(generationStart, registrationDone));
     std::wstring missingManifestAssets;
     if (!separateRegistration && !appUpdateOk && !appUpdateFailureIsLiveTile)
     {
         missingManifestAssets = FindMissingManifestAssets(exeDir);
         if (!missingManifestAssets.empty())
-            Log(g_ui.missingManifestAssets.c_str(), missingManifestAssets.c_str());
+            Log(GetUiStringsSnapshot()->missingManifestAssets.c_str(), missingManifestAssets.c_str());
     }
 
     if (ok)
@@ -2972,38 +2984,38 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
             RequestVersionedLiveTileAssetCleanup(exeDir, liveTileUpdateAssets);
         }
         if (!restoredFromGeneratedAssetCache)
-            SaveGeneratedAssetCache(exeDir, BuildGenerationStateKey(wp), generatedAssetCacheFiles);
+            SaveGeneratedAssetCache(exeDir, generationStateKey, generatedAssetCacheFiles);
         if (!separateRegistration && contentScope.snapshot.secondaryTileId.empty()) StoreSuccessfulGenerationState(wp);
         SetLiveTileClearedOnShutdown(false);
         if (contentScope.snapshot.galleryFrame) {
             ContentAcknowledgeGalleryFrame(contentScope.snapshot); galleryGuard.delivered = true;
         } else AcknowledgeContentQueueFrame(contentScope.snapshot);
         AcknowledgeSecondaryFrame(contentScope.snapshot);
-        LogText(liveTileUpdateMode ? g_ui.assetGenerationLiveTileFinished : g_ui.assetGenerationFinished);
+        LogText(liveTileUpdateMode ? GetUiStringsSnapshot()->assetGenerationLiveTileFinished : GetUiStringsSnapshot()->assetGenerationFinished);
         if (g_notifyOnSuccess)
-            NotifyTrayBalloon(g_ui.notificationTitle, g_ui.notificationGenerationSuccess, NIIF_INFO);
+            NotifyTrayBalloon(GetUiStringsSnapshot()->notificationTitle, GetUiStringsSnapshot()->notificationGenerationSuccess, NIIF_INFO);
     }
     else
     {
         if (!assetsOk)
-            LogText(g_ui.assetGenerationFailed);
+            LogText(GetUiStringsSnapshot()->assetGenerationFailed);
         if (!appUpdateOk)
-            LogText(appUpdateFailureIsLiveTile ? g_ui.liveTileUpdateFailed : g_ui.appRegistrationFailed);
+            LogText(appUpdateFailureIsLiveTile ? GetUiStringsSnapshot()->liveTileUpdateFailed : GetUiStringsSnapshot()->appRegistrationFailed);
         if (g_notifyOnFailure)
         {
             std::wstring failMsg = appUpdateFailureMessage.empty()
-                ? g_ui.notificationGenerationFailed
+                ? GetUiStringsSnapshot()->notificationGenerationFailed
                 : appUpdateFailureMessage;
             if (!missingManifestAssets.empty() &&
                 (appUpdateFailureMessage.empty() ||
-                    failMsg == g_ui.notificationGenerationFailed ||
-                    failMsg == g_ui.appRegistrationFailed ||
-                    failMsg == g_ui.powerShellRegistrationFailed ||
-                    failMsg == g_ui.liveTileUpdateFailed))
+                    failMsg == GetUiStringsSnapshot()->notificationGenerationFailed ||
+                    failMsg == GetUiStringsSnapshot()->appRegistrationFailed ||
+                    failMsg == GetUiStringsSnapshot()->powerShellRegistrationFailed ||
+                    failMsg == GetUiStringsSnapshot()->liveTileUpdateFailed))
             {
-                failMsg = g_ui.notificationMissingManifestAssets;
+                failMsg = GetUiStringsSnapshot()->notificationMissingManifestAssets;
             }
-            NotifyTrayBalloon(g_ui.notificationTitle, failMsg, NIIF_ERROR);
+            NotifyTrayBalloon(GetUiStringsSnapshot()->notificationTitle, failMsg, NIIF_ERROR);
         }
     }
 
@@ -3048,7 +3060,7 @@ static std::wstring CurrentGenerationReason()
     }
 
     std::lock_guard<std::mutex> lk(g_generationStateMutex);
-    return g_generationActiveReason.empty() ? g_ui.unspecifiedReason : g_generationActiveReason;
+    return g_generationActiveReason.empty() ? GetUiStringsSnapshot()->unspecifiedReason : g_generationActiveReason;
 }
 
 static bool GenerationWorkPending()
@@ -3069,7 +3081,7 @@ static std::wstring ForceShutdownCleanupDownsideSummary()
 
 static bool RecordForceShutdownPendingCleanup()
 {
-    std::wstring reason = GenerationWorkPending() ? CurrentGenerationReason() : g_ui.unspecifiedReason;
+    std::wstring reason = GenerationWorkPending() ? CurrentGenerationReason() : GetUiStringsSnapshot()->unspecifiedReason;
     std::wstring skipped = ForceShutdownSkippedCleanupSummary();
     std::wstring downside = ForceShutdownCleanupDownsideSummary();
 
@@ -3089,7 +3101,7 @@ static bool ConsumePreviousForceShutdownCleanupWarning(std::wstring& warning)
 
     std::wstring reason = IniReadS(L"State", L"ForceShutdownReason", L"");
     if (TrimCopy(reason).empty())
-        reason = g_ui.unspecifiedReason;
+        reason = GetUiStringsSnapshot()->unspecifiedReason;
 
     std::wstring skipped = IniReadS(L"State", L"ForceShutdownSkippedCleanup", L"");
     if (TrimCopy(skipped).empty())
@@ -3099,7 +3111,7 @@ static bool ConsumePreviousForceShutdownCleanupWarning(std::wstring& warning)
     if (TrimCopy(downside).empty())
         downside = ForceShutdownCleanupDownsideSummary();
 
-    warning = FormatWide(g_ui.previousForceShutdownCleanupWarning.c_str(), reason.c_str(), skipped.c_str(), downside.c_str());
+    warning = FormatWide(GetUiStringsSnapshot()->previousForceShutdownCleanupWarning.c_str(), reason.c_str(), skipped.c_str(), downside.c_str());
 
     bool cleared = true;
     cleared = IniWrite(L"State", L"ForceShutdownPendingCleanup", L"0") && cleared;
@@ -3115,8 +3127,8 @@ static void NotifyShutdownDelayed()
 {
     std::wstring reason = CurrentGenerationReason();
     NotifyTrayBalloon(
-        g_ui.notificationTitle,
-        FormatWide(g_ui.shutdownDelayedNotification.c_str(), reason.c_str()),
+        GetUiStringsSnapshot()->notificationTitle,
+        FormatWide(GetUiStringsSnapshot()->shutdownDelayedNotification.c_str(), reason.c_str()),
         NIIF_WARNING,
         true);
 }
@@ -3162,7 +3174,7 @@ static void RequestGracefulShutdown(HWND h)
 
     g_shutdownState.Request();
     WakePollThread();
-    LogText(g_ui.shutdownRequested);
+    LogText(GetUiStringsSnapshot()->shutdownRequested);
 
     if (GenerationWorkPending())
     {
@@ -3184,12 +3196,12 @@ static void CancelRequestedShutdown(HWND h)
     WakePollThread();
     if (h)
         KillTimer(h, SHUTDOWN_NOTICE_TIMER_ID);
-    LogText(g_ui.shutdownCancelled);
+    LogText(GetUiStringsSnapshot()->shutdownCancelled);
 }
 
 static void ForceShutdownNow()
 {
-    LogText(g_ui.forceShutdownRequested);
+    LogText(GetUiStringsSnapshot()->forceShutdownRequested);
     if (!RecordForceShutdownPendingCleanup())
         LogText(L"[!] Force shutdown cleanup state could not be recorded before process exit.");
     TrayRemove();
@@ -3230,12 +3242,12 @@ static FrozenGenerationBatchResult RunFrozenGenerationBatch(const std::vector<ai
         bool completed=false;
         try{completed=generate&&generate(snapshot);}
         catch(const std::exception& ex){
-            const auto message=ExceptionTextToWide(ex);Log(g_ui.generationUnhandledException.c_str(),message.c_str());
-            if(g_notifyOnFailure)NotifyTrayBalloon(g_ui.notificationTitle,g_ui.notificationGenerationFailed,NIIF_ERROR);
+            const auto message=ExceptionTextToWide(ex);Log(GetUiStringsSnapshot()->generationUnhandledException.c_str(),message.c_str());
+            if(g_notifyOnFailure)NotifyTrayBalloon(GetUiStringsSnapshot()->notificationTitle,GetUiStringsSnapshot()->notificationGenerationFailed,NIIF_ERROR);
         }
         catch(...){
-            const auto message=UnknownExceptionText();Log(g_ui.generationUnhandledException.c_str(),message.c_str());
-            if(g_notifyOnFailure)NotifyTrayBalloon(g_ui.notificationTitle,g_ui.notificationGenerationFailed,NIIF_ERROR);
+            const auto message=UnknownExceptionText();Log(GetUiStringsSnapshot()->generationUnhandledException.c_str(),message.c_str());
+            if(g_notifyOnFailure)NotifyTrayBalloon(GetUiStringsSnapshot()->notificationTitle,GetUiStringsSnapshot()->notificationGenerationFailed,NIIF_ERROR);
         }
         if(completed)++result.completed;
         else{result.success=false;failedDestinations.insert(destination);}
@@ -3284,16 +3296,16 @@ static void GenerationWorkerThread()
         catch (const std::exception& ex)
         {
             std::wstring message = ExceptionTextToWide(ex);
-            Log(g_ui.generationUnhandledException.c_str(), message.c_str());
+            Log(GetUiStringsSnapshot()->generationUnhandledException.c_str(), message.c_str());
             if (g_notifyOnFailure)
-                NotifyTrayBalloon(g_ui.notificationTitle, g_ui.notificationGenerationFailed, NIIF_ERROR);
+                NotifyTrayBalloon(GetUiStringsSnapshot()->notificationTitle, GetUiStringsSnapshot()->notificationGenerationFailed, NIIF_ERROR);
         }
         catch (...)
         {
             std::wstring message = UnknownExceptionText();
-            Log(g_ui.generationUnhandledException.c_str(), message.c_str());
+            Log(GetUiStringsSnapshot()->generationUnhandledException.c_str(), message.c_str());
             if (g_notifyOnFailure)
-                NotifyTrayBalloon(g_ui.notificationTitle, g_ui.notificationGenerationFailed, NIIF_ERROR);
+                NotifyTrayBalloon(GetUiStringsSnapshot()->notificationTitle, GetUiStringsSnapshot()->notificationGenerationFailed, NIIF_ERROR);
         }
         if (!snapshots.empty()) Log(L"[i] Tile batch: frames=%zu attempted=%zu completed=%zu cleanup=%zu success=%d elapsedMs=%lld",
             snapshots.size(), attemptedFrames, completedFrames, cleanupPasses, ok ? 1 : 0,
@@ -3387,9 +3399,9 @@ static unsigned long long QueueGenerate(std::wstring wallpaper, std::wstring rea
     if (threadStartFailed)
     {
         RecordGenerationCompletion(requestId, false);
-        Log(g_ui.generationThreadStartFailed.c_str(), threadStartError.c_str());
+        Log(GetUiStringsSnapshot()->generationThreadStartFailed.c_str(), threadStartError.c_str());
         if (g_notifyOnFailure)
-            NotifyTrayBalloon(g_ui.notificationTitle, g_ui.notificationGenerationFailed, NIIF_ERROR);
+            NotifyTrayBalloon(GetUiStringsSnapshot()->notificationTitle, GetUiStringsSnapshot()->notificationGenerationFailed, NIIF_ERROR);
         MaybeCompleteRequestedShutdown();
         return 0;
     }
@@ -3423,12 +3435,12 @@ static bool QueueLiveTileModeReregistration()
     {
         LogText(CompositionRequested()
             ? L"[!] Live Tile mode changed; re-registration is pending until a tile content background is available."
-            : g_ui.liveTileModeReregistrationQueuedNoWallpaper);
+            : GetUiStringsSnapshot()->liveTileModeReregistrationQueuedNoWallpaper);
         return false;
     }
 
-    LogText(g_ui.liveTileModeReregistrationQueued);
-    return DESKTOPSTUB_CONTENT_QUEUE_GENERATE(wp, g_ui.liveTileModeChanged) != 0;
+    LogText(GetUiStringsSnapshot()->liveTileModeReregistrationQueued);
+    return DESKTOPSTUB_CONTENT_QUEUE_GENERATE(wp, GetUiStringsSnapshot()->liveTileModeChanged) != 0;
 }
 
 static void JoinQueuedGenerations()
@@ -3524,7 +3536,7 @@ void PollThread()
                 emptyWallpaperAlreadyReported = false;
 
                 if (!generationSucceeded)
-                    LogText(g_ui.pollBaselineUpdatedAfterFailedGeneration);
+                    LogText(GetUiStringsSnapshot()->pollBaselineUpdatedAfterFailedGeneration);
 
                 pendingPollGeneration = false;
                 pendingPollGenerationId = 0;
@@ -3620,29 +3632,30 @@ void PollThread()
                     if (generationWallpaper.empty() && onlyNonWallpaperChange && IsUsableWallpaperPath(last))
                     {
                         generationWallpaper = last;
-                        Log(g_ui.wallpaperDetectionEmptyUsingLast.c_str(), generationWallpaper.c_str());
+                        Log(GetUiStringsSnapshot()->wallpaperDetectionEmptyUsingLast.c_str(), generationWallpaper.c_str());
                     }
 
                     if (generationWallpaper.empty())
                     {
                         if (!emptyWallpaperAlreadyReported)
-                            LogText(g_ui.wallpaperDetectionEmptyDuringPoll);
+                            LogText(GetUiStringsSnapshot()->wallpaperDetectionEmptyDuringPoll);
                         emptyWallpaperAlreadyReported = true;
                         lastGen = now;
                         continue;
                     }
 
-                    const wchar_t* reason = g_ui.changeDetected.c_str();
+                    const auto ui = GetUiStringsSnapshot();
+                    const wchar_t* reason = ui->changeDetected.c_str();
                     if (dpiScaleChanged2 && !wallpaperChangeConfirmed && !fitChanged2)
-                        reason = g_ui.dpiScaleChangeDetected.c_str();
+                        reason = ui->dpiScaleChangeDetected.c_str();
                     else if (wallpaperChangeConfirmed && fitChanged2)
-                        reason = g_ui.wallpaperAndFitChangeDetected.c_str();
+                        reason = ui->wallpaperAndFitChangeDetected.c_str();
                     else if (wallpaperChangeConfirmed)
-                        reason = g_ui.wallpaperChangeDetected.c_str();
+                        reason = ui->wallpaperChangeDetected.c_str();
                     else if (fitChanged2)
-                        reason = g_ui.fitModeChangeDetected.c_str();
+                        reason = ui->fitModeChangeDetected.c_str();
 
-                    LogText(g_ui.changeConfirmed);
+                    LogText(ui->changeConfirmed);
 
                     unsigned long long requestId = QueueGenerate(generationWallpaper, reason);
                     if (requestId != 0)
@@ -3664,12 +3677,12 @@ void PollThread()
     catch (const std::exception& ex)
     {
         std::wstring message = ExceptionTextToWide(ex);
-        Log(g_ui.pollThreadUnhandledException.c_str(), message.c_str());
+        Log(GetUiStringsSnapshot()->pollThreadUnhandledException.c_str(), message.c_str());
     }
     catch (...)
     {
         std::wstring message = UnknownExceptionText();
-        Log(g_ui.pollThreadUnhandledException.c_str(), message.c_str());
+        Log(GetUiStringsSnapshot()->pollThreadUnhandledException.c_str(), message.c_str());
     }
 }
 

@@ -12,7 +12,9 @@ static bool g_psErr = false;
 // Tray
 static std::mutex g_trayMutex;
 static NOTIFYICONDATAW g_nid{};
-static HWND g_hwnd = nullptr;
+static std::atomic<HWND> g_hwnd{ nullptr };
+static HWND GetMainHwnd() noexcept { return g_hwnd.load(std::memory_order_acquire); }
+static void SetMainHwnd(HWND hwnd) noexcept { g_hwnd.store(hwnd, std::memory_order_release); }
 
 
 struct UiStrings
@@ -660,6 +662,27 @@ struct UiStrings
 };
 
 static UiStrings g_ui;
+static std::mutex g_uiSnapshotMutex;
+static std::shared_ptr<const UiStrings> g_uiSnapshot = std::make_shared<const UiStrings>();
+
+static std::shared_ptr<const UiStrings> GetUiStringsSnapshot()
+{
+    std::lock_guard<std::mutex> lock(g_uiSnapshotMutex);
+    if (!g_uiSnapshot)
+        g_uiSnapshot = std::make_shared<const UiStrings>();
+    return g_uiSnapshot;
+}
+
+static void PublishUiStringsSnapshot(UiStrings&& staged)
+{
+    auto snapshot = std::make_shared<const UiStrings>(staged);
+    {
+        std::lock_guard<std::mutex> lock(g_uiSnapshotMutex);
+        g_uiSnapshot = std::move(snapshot);
+    }
+    g_ui = std::move(staged);
+}
+
 static const wchar_t* StateEnabled(bool v) { return v ? g_ui.enabledText.c_str() : g_ui.disabledText.c_str(); }
 static const wchar_t* StateOn(bool v) { return v ? g_ui.onText.c_str() : g_ui.offText.c_str(); }
 

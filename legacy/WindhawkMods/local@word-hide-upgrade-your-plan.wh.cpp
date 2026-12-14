@@ -2015,6 +2015,10 @@ static void ScanOneWordWindow(
         SysAllocString(
             kRibbonClass);
 
+    if (!classValue.bstrVal) {
+        root->Release();
+        return;
+    }
 
     IUIAutomationCondition* classCondition =
         nullptr;
@@ -2585,6 +2589,7 @@ LoaderThreadProc(
             return 0;
         }
 
+        bool scanThreadCreated = false;
         if (!g_unloading.load(std::memory_order_acquire)) {
             g_scanThread =
                 CreateThread(
@@ -2594,11 +2599,12 @@ LoaderThreadProc(
                     nullptr,
                     0,
                     nullptr);
+            scanThreadCreated = (g_scanThread != nullptr);
         }
         ReleaseSRWLockExclusive(&g_unloadLock);
 
 
-        if (!g_scanThread) {
+        if (!scanThreadCreated) {
 
 
             Wh_Log(
@@ -2752,18 +2758,7 @@ static void StopWorkerThreadBounded(HANDLE& thread, const wchar_t* name) {
     thread = nullptr;
 }
 
-void Wh_ModBeforeUninit() {
-    AcquireSRWLockExclusive(&g_unloadLock);
-    g_unloading.store(true, std::memory_order_release);
-    if (g_stopEvent) {
-        SetEvent(g_stopEvent);
-    }
-    ReleaseSRWLockExclusive(&g_unloadLock);
-
-    // Join the loader thread before unhooking so it cannot call
-    // Wh_SetFunctionHook / Wh_ApplyHookOperations concurrently with unload.
-    StopWorkerThreadBounded(g_loaderThread, L"Loader");
-
+static void DrainProviderGetNameHookCalls(const wchar_t* phase) {
     const ULONGLONG drainDeadline = GetTickCount64() + 2000;
     while (g_activeProviderGetNameCalls.load(std::memory_order_acquire) > 0 &&
            GetTickCount64() < drainDeadline) {
@@ -2778,10 +2773,35 @@ void Wh_ModBeforeUninit() {
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                 GET_MODULE_HANDLE_EX_FLAG_PIN,
-            reinterpret_cast<LPCWSTR>(&Wh_ModBeforeUninit), &pinned);
-        Wh_Log(L"Timed out waiting for %ld ProviderGetName hook call(s); pinning module",
-               remaining);
+            reinterpret_cast<LPCWSTR>(&DrainProviderGetNameHookCalls), &pinned);
+        Wh_Log(L"Timed out in %ls waiting for %ld ProviderGetName hook call(s); pinning module",
+               phase, remaining);
     }
+}
+
+static HANDLE TakeScanThreadHandle() {
+    AcquireSRWLockExclusive(&g_unloadLock);
+    HANDLE scanThread = g_scanThread;
+    g_scanThread = nullptr;
+    ReleaseSRWLockExclusive(&g_unloadLock);
+    return scanThread;
+}
+
+void Wh_ModBeforeUninit() {
+    AcquireSRWLockExclusive(&g_unloadLock);
+    g_unloading.store(true, std::memory_order_release);
+    if (g_stopEvent) {
+        SetEvent(g_stopEvent);
+    }
+    ReleaseSRWLockExclusive(&g_unloadLock);
+
+    // Join the loader and scan threads before unhooking so they cannot call
+    // Wh_SetFunctionHook / Wh_ApplyHookOperations or trigger hooks during unload.
+    StopWorkerThreadBounded(g_loaderThread, L"Loader");
+    HANDLE scanThread = TakeScanThreadHandle();
+    StopWorkerThreadBounded(scanThread, L"Scan");
+
+    DrainProviderGetNameHookCalls(L"Wh_ModBeforeUninit");
 }
 
 
@@ -2798,7 +2818,12 @@ void Wh_ModUninit() {
     ReleaseSRWLockExclusive(&g_unloadLock);
 
     StopWorkerThreadBounded(g_loaderThread, L"Loader");
-    StopWorkerThreadBounded(g_scanThread, L"Scan");
+    HANDLE scanThread = TakeScanThreadHandle();
+    StopWorkerThreadBounded(scanThread, L"Scan");
+
+    // Re-drain after Windhawk removes hooks so any call that entered between
+    // Wh_ModBeforeUninit returning and unhooking completing drains safely.
+    DrainProviderGetNameHookCalls(L"Wh_ModUninit");
 
     const bool anyTimedOut = g_anyWorkerTimedOut.load(std::memory_order_acquire);
     if (!anyTimedOut && g_afterInitEvent) {

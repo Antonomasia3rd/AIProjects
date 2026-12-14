@@ -772,7 +772,7 @@ static bool ContentEngineTick(bool synchronous, bool queueGeneration)
         PublishSecondarySnapshots({}); PublishContentSnapshot({}); lastFrame.clear(); frameReadySeen = false; backgroundCache.clear();
         if (error != lastError) {
             Log(L"Content configuration: %s", error.c_str());
-            NotifyTrayBalloon(g_ui.notificationTitle, error, NIIF_WARNING);
+            NotifyTrayBalloon(GetUiStringsSnapshot()->notificationTitle, error, NIIF_WARNING);
             lastError = error;
         }
         return false;
@@ -796,7 +796,7 @@ static bool ContentEngineTick(bool synchronous, bool queueGeneration)
         lastWarning = warning;
         if (!warning.empty()) {
             LogText(warning);
-            NotifyTrayBalloon(g_ui.notificationTitle, warning, NIIF_WARNING);
+            NotifyTrayBalloon(GetUiStringsSnapshot()->notificationTitle, warning, NIIF_WARNING);
         }
     }
     const auto separateIndices = separateTiles ? aip::content::SecondaryTileContentIndices(tiles, cfg) : std::set<std::size_t>{};
@@ -1125,7 +1125,7 @@ static bool ContentEngineTick(bool synchronous, bool queueGeneration)
     PublishContentSnapshot(snapshot);
     if (!IsUsableWallpaperPath(snapshot.backgroundPath)) {
         auto message = L"Content background is unavailable: " + snapshot.backgroundPath;
-        if (lastFrame != message) { LogText(message); NotifyTrayBalloon(g_ui.notificationTitle, message, NIIF_WARNING); lastFrame = message; }
+        if (lastFrame != message) { LogText(message); NotifyTrayBalloon(GetUiStringsSnapshot()->notificationTitle, message, NIIF_WARNING); lastFrame = message; }
         return false;
     }
     if (!frameReadySeen) {

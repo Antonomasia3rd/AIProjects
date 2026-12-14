@@ -174,7 +174,10 @@ inline bool ResolveStoredAccount(const aip::content::NotesAccount& saved, Accoun
     if (saved.uid.empty() || (saved.token.empty() && saved.tokenProtected.empty()) || (saved.userId.empty() && saved.userIdProtected.empty())) {
         error = L"Configure the selected game's UID and account cookies."; return false;
     }
-    std::wstring token = saved.token, user = saved.userId;
+    std::wstring token = saved.token;
+    detail::WideWiper tokenWiper{token};
+    std::wstring user = saved.userId;
+    detail::WideWiper userWiper{user};
     try {
         if ((!saved.tokenProtected.empty() && (!decoder || !decoder(saved.tokenProtected, token))) ||
             (!saved.userIdProtected.empty() && (!decoder || !decoder(saved.userIdProtected, user)))) {

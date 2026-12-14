@@ -639,7 +639,22 @@ inline std::wstring UnquoteIniString(const std::wstring& text)
 
 inline bool HasLaterQuote(const std::wstring& text, size_t start, wchar_t quote)
 {
-    for (size_t i = start; i < text.size(); ++i)
+    size_t pos = start;
+    while (pos < text.size() && iswspace(text[pos]) != 0)
+    {
+        ++pos;
+    }
+    if (pos >= text.size())
+    {
+        return false;
+    }
+    // If only whitespace precedes an inline comment (';' or '#'), the quote
+    // before `start` closes the value; do not scan into the comment text.
+    if (pos > start && (text[pos] == L';' || text[pos] == L'#'))
+    {
+        return false;
+    }
+    for (size_t i = pos; i < text.size(); ++i)
     {
         if (text[i] == quote && !IsBackslashEscaped(text, i))
         {

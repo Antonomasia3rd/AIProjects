@@ -412,12 +412,12 @@ static bool DeleteFileIfExistsForDisabledAsset(const std::wstring& path)
 
     if (DeleteFileW(path.c_str()))
     {
-        Log(g_ui.deletedDisabledAsset.c_str(), path.c_str());
+        Log(GetUiStringsSnapshot()->deletedDisabledAsset.c_str(), path.c_str());
         return true;
     }
 
     const DWORD err = GetLastError();
-    Log(g_ui.failedDeleteDisabledAsset.c_str(), path.c_str());
+    Log(GetUiStringsSnapshot()->failedDeleteDisabledAsset.c_str(), path.c_str());
     LogWin32Failure(L"DeleteFileW", err);
     return false;
 }
@@ -430,18 +430,23 @@ static bool DeleteDisabledAssetFiles(const std::wstring& basePath)
     return ok;
 }
 
-const wchar_t* FitModeToString(FitMode m)
+static const wchar_t* FitModeToString(FitMode m, const UiStrings& ui)
 {
     switch (m)
     {
-    case FitMode::Fill:    return g_ui.fitFill.c_str();
-    case FitMode::Fit:     return g_ui.fitFit.c_str();
-    case FitMode::Stretch: return g_ui.fitStretch.c_str();
-    case FitMode::Center:  return g_ui.fitCenter.c_str();
-    case FitMode::Tile:    return g_ui.fitTile.c_str();
-    case FitMode::Span:    return g_ui.fitSpan.c_str();
+    case FitMode::Fill:    return ui.fitFill.c_str();
+    case FitMode::Fit:     return ui.fitFit.c_str();
+    case FitMode::Stretch: return ui.fitStretch.c_str();
+    case FitMode::Center:  return ui.fitCenter.c_str();
+    case FitMode::Tile:    return ui.fitTile.c_str();
+    case FitMode::Span:    return ui.fitSpan.c_str();
     default:               return L"?";
     }
+}
+
+const wchar_t* FitModeToString(FitMode m)
+{
+    return FitModeToString(m, g_ui);
 }
 
 static void AppendDialogTemplateString(WORD*& dst, const std::wstring& text)

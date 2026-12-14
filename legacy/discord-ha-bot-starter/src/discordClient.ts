@@ -962,7 +962,7 @@ export function createDiscordClient(): Client {
 
     try {
       const settings = await getGuildSettings(first.guildId);
-      if (!settings.logging_enabled) return;
+      if (!settings.logging_enabled || !settings.log_message_deletes) return;
       if (isConfiguredOutputChannel(settings, first.channelId)) return;
 
       const details: Array<{

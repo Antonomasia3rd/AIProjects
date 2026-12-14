@@ -159,6 +159,62 @@ internal static class SecureDesktopLauncherControl
         profile.AddProgram(name, Empty());
         EditorRunner(spec);
     }
+    static string ExpectedNativeExecutableName(string action)
+    {
+        return action == "set-password" ? "SecureDesktopPasswordLauncher.exe" : "SecureDesktopLauncher.exe";
+    }
+    static void ValidateNativeExecutable(string action, string executable, string nativeIni)
+    {
+        if (String.IsNullOrWhiteSpace(executable) || !Is(Path.GetExtension(executable), ".exe"))
+            throw new ArgumentException("Elevated native commands require an .exe executable.");
+        string fullExecutable = Path.GetFullPath(executable);
+        string expectedName = ExpectedNativeExecutableName(action);
+        if (!Is(Path.GetFileName(fullExecutable), expectedName))
+            throw new ArgumentException("The selected native helper must be " + expectedName + ".");
+        if (!String.IsNullOrWhiteSpace(nativeIni))
+        {
+            string fullIni = Path.GetFullPath(nativeIni);
+            if (!Is(Path.GetDirectoryName(fullExecutable), Path.GetDirectoryName(fullIni)))
+                throw new ArgumentException("The native helper must reside in the same directory as its sibling INI.");
+        }
+        if (Is(fullExecutable, Assembly.GetExecutingAssembly().Location))
+            throw new ArgumentException("Choose the native helper, not this configuration companion.");
+    }
+    static bool IsUnderTrustedRootWithoutReparse(string fullPath, string root)
+    {
+        if (String.IsNullOrWhiteSpace(root)) return false;
+        string fullRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string prefix = fullRoot + Path.DirectorySeparatorChar;
+        if (!fullPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+        string current = fullPath;
+        while (!String.IsNullOrEmpty(current))
+        {
+            if ((File.Exists(current) || Directory.Exists(current)) &&
+                (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                return false;
+            if (Is(current, fullRoot)) return true;
+            string parent = Path.GetDirectoryName(current);
+            if (String.IsNullOrEmpty(parent) || Is(parent, current)) break;
+            current = parent;
+        }
+        return false;
+    }
+    static void ValidateElevatedToolTrust(string tool)
+    {
+        string fullTool = Path.GetFullPath(tool);
+        if (!Is(Path.GetExtension(fullTool), ".exe"))
+            throw new ArgumentException("Elevated native commands require an .exe executable.");
+        string systemSc = Path.GetFullPath(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "sc.exe"));
+        if (Is(fullTool, systemSc)) return;
+        string fileName = Path.GetFileName(fullTool);
+        if (!Is(fileName, "SecureDesktopLauncher.exe") && !Is(fileName, "SecureDesktopPasswordLauncher.exe"))
+            throw new UnauthorizedAccessException("Refusing to elevate an unrecognized executable: " + fullTool);
+        bool trustedRoot =
+            IsUnderTrustedRootWithoutReparse(fullTool, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles)) ||
+            IsUnderTrustedRootWithoutReparse(fullTool, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86));
+        if (!trustedRoot)
+            throw new UnauthorizedAccessException("Refusing to elevate native helper outside Program Files or through a reparse point: " + fullTool);
+    }
     internal static int RunNative(string ini, string action, string passwordOverride)
     {
         var values = new SecureDesktopControlProfile(ini, false).Read();
@@ -167,7 +223,7 @@ internal static class SecureDesktopLauncherControl
         string nativeIni = password ? (passwordOverride == null ? ResolvePath(ini, values["Control.PasswordIniPath"]) : Path.GetFullPath(passwordOverride)) : Path.GetFullPath(ini);
         if (!Is(Path.ChangeExtension(executable, ".ini"), nativeIni))
             throw new ArgumentException("The native helper reads only its sibling INI. Choose the profile beside " + executable + "; alternate profiles are editable drafts and are not deployed automatically.");
-        if (Is(executable, Assembly.GetExecutingAssembly().Location)) throw new ArgumentException("Choose the native helper, not this configuration companion.");
+        ValidateNativeExecutable(action, executable, nativeIni);
         return NativeCommand(action, executable, nativeIni);
     }
     internal static bool OwnsInstalledImage(string image, string executable)
@@ -204,6 +260,7 @@ internal static class SecureDesktopLauncherControl
             }
         }
         else arguments = action == "install-service" ? "install" : "set-password";
+        ValidateNativeExecutable(action, executable, ini);
         if (!Is(Path.GetExtension(tool), ".exe"))
             throw new ArgumentException("Elevated native commands require an .exe executable.");
         if (action != "stop-service" && !File.Exists(executable)) throw new FileNotFoundException("The explicitly selected native helper must already exist.", executable);
@@ -213,8 +270,7 @@ internal static class SecureDesktopLauncherControl
     }
     static int LaunchElevated(string tool, string arguments, string mode)
     {
-        if (!Is(Path.GetExtension(tool), ".exe"))
-            throw new ArgumentException("Elevated native commands require an .exe executable.");
+        ValidateElevatedToolTrust(tool);
         var info = new ProcessStartInfo(tool, arguments) { UseShellExecute = true, Verb = "runas",
             WorkingDirectory = Path.GetDirectoryName(tool), WindowStyle = mode == "password" ? ProcessWindowStyle.Normal : ProcessWindowStyle.Hidden };
         using (var process = Process.Start(info))

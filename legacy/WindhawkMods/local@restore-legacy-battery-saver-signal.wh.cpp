@@ -4,6 +4,7 @@
 // @description     Restores legacy Battery Saver status and notifications on Windows 11 24H2+ whenever Energy Saver is active, using a single Power service process
 // @version         2.0.0
 // @include         svchost.exe
+// @architecture    x86-64
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
@@ -78,6 +79,9 @@ constexpr uint64_t kWnfPoEnergySaverStateV2 = 0x41C6013DA3BDC875ULL;
 constexpr DWORD kEnergySaverV1EngagedBit = 0x02;
 constexpr ULONG kSystemBatteryStateInfoLevel = 5;
 constexpr ULONG kPowerSettingNotificationNameInfoLevel = 0x3A;
+constexpr LONG kStatusUnsuccessful = static_cast<LONG>(0xC0000001L);
+constexpr LONG kStatusBufferTooSmall = static_cast<LONG>(0xC0000023L);
+constexpr int kMaxWnfCasAttempts = 4;
 
 constexpr bool NtSuccess(LONG status) {
     return status >= 0;
@@ -143,6 +147,9 @@ NtPowerInformation_t g_ntPowerInformation = nullptr;
 PowerSettingRegisterNotification_t g_powerSettingRegister = nullptr;
 PowerSettingUnregisterNotification_t g_powerSettingUnregister = nullptr;
 
+HMODULE g_powrprofModule = nullptr;
+bool g_powrprofOwned = false;
+
 uint64_t g_powerSavingWnfName = 0;
 HPOWERNOTIFY g_energySaverNotify = nullptr;
 HPOWERNOTIFY g_powerSavingNotify = nullptr;
@@ -171,11 +178,70 @@ bool ContainsCaseInsensitive(const wchar_t* haystack, const wchar_t* needle) {
     return false;
 }
 
+bool HasServiceSwitch(const wchar_t* cmdLine, const wchar_t* expectedService) {
+    if (!cmdLine) {
+        return false;
+    }
+    const wchar_t* p = cmdLine;
+    while (*p) {
+        while (*p && std::iswspace(*p)) {
+            ++p;
+        }
+        if (!*p) {
+            break;
+        }
+        const wchar_t* tokStart = p;
+        while (*p && !std::iswspace(*p)) {
+            ++p;
+        }
+        const size_t tokLen = static_cast<size_t>(p - tokStart);
+        if (tokLen == 2 && (tokStart[0] == L'-' || tokStart[0] == L'/') &&
+            std::towlower(tokStart[1]) == L's') {
+            if (!expectedService) {
+                return true;
+            }
+            while (*p && std::iswspace(*p)) {
+                ++p;
+            }
+            const wchar_t* argStart = p;
+            while (*p && !std::iswspace(*p)) {
+                ++p;
+            }
+            const wchar_t* argEnd = p;
+            if (argEnd - argStart >= 2 && argStart[0] == L'"' && argEnd[-1] == L'"') {
+                ++argStart;
+                --argEnd;
+            }
+            const size_t argLen = static_cast<size_t>(argEnd - argStart);
+            const size_t expLen = wcslen(expectedService);
+            if (argLen == expLen) {
+                bool match = true;
+                for (size_t i = 0; i < expLen; ++i) {
+                    if (std::towlower(argStart[i]) != std::towlower(expectedService[i])) {
+                        match = false;
+                        break;
+                    }
+                }
+                if (match) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 bool IsTargetPowerServiceHost() {
     if (GetModuleHandleW(L"umpo.dll") != nullptr) {
         return true;
     }
     const wchar_t* cmdLine = GetCommandLineW();
+    if (!cmdLine) {
+        return false;
+    }
+    if (HasServiceSwitch(cmdLine, nullptr)) {
+        return HasServiceSwitch(cmdLine, L"Power");
+    }
     return ContainsCaseInsensitive(cmdLine, L"DcomLaunch");
 }
 
@@ -230,47 +296,76 @@ bool QueryPowerSavingWnfName(uint64_t* outWnfName) {
     return true;
 }
 
-DWORD NextSyntheticChangeStamp() {
+DWORD NextSyntheticChangeStamp(DWORD observedStamp = 0) {
     // High bit set (0x80000001..0xFFFFFFFF) so our stamp never collides with
     // ntoskrnl!PopPowerSettingChangeStamp (1..0x7FFFFFFF).
-    uint32_t next = g_syntheticStampCounter.fetch_add(1, std::memory_order_relaxed) + 1;
-    return 0x80000000U | (next & 0x7FFFFFFFU);
+    if (observedStamp >= 0x80000001U) {
+        const uint32_t observedSeq = observedStamp & 0x7FFFFFFFU;
+        uint32_t cur = g_syntheticStampCounter.load(std::memory_order_relaxed);
+        while (cur < observedSeq &&
+               !g_syntheticStampCounter.compare_exchange_weak(
+                   cur, observedSeq, std::memory_order_relaxed)) {
+        }
+    }
+    while (true) {
+        uint32_t cur = g_syntheticStampCounter.load(std::memory_order_relaxed);
+        uint32_t next = (cur >= 0x7FFFFFFFU) ? 1U : (cur + 1U);
+        if (g_syntheticStampCounter.compare_exchange_weak(
+                cur, next, std::memory_order_relaxed)) {
+            return 0x80000000U | next;
+        }
+    }
 }
 
 void PublishLegacyWnfEnergySaverBit(bool engaged) {
-    DWORD payload[2] = {1, 0xFFFFFFFFU};
-    ULONG size = sizeof(payload);
-    ULONG stamp = 0;
-    LONG qStatus = g_ntQueryWnfStateData(
-        &kWnfPoEnergySaverState, nullptr, nullptr, &stamp, payload, &size);
-    if (!NtSuccess(qStatus) || size < sizeof(DWORD)) {
-        payload[0] = 1;
-        payload[1] = 0xFFFFFFFFU;
-        size = sizeof(payload);
-    }
+    for (int attempt = 0; attempt < kMaxWnfCasAttempts; ++attempt) {
+        DWORD payload[2] = {1, 0xFFFFFFFFU};
+        ULONG size = sizeof(payload);
+        ULONG stamp = 0;
+        LONG qStatus = g_ntQueryWnfStateData(
+            &kWnfPoEnergySaverState, nullptr, nullptr, &stamp, payload, &size);
+        if (qStatus == kStatusBufferTooSmall) {
+            Wh_Log(L"NtQueryWnfStateData(WNF_PO_ENERGY_SAVER_STATE) returned STATUS_BUFFER_TOO_SMALL (need=%lu); aborting write",
+                   size);
+            return;
+        }
+        const bool querySucceeded = NtSuccess(qStatus);
+        if (!querySucceeded || size < sizeof(DWORD)) {
+            payload[0] = 1;
+            payload[1] = 0xFFFFFFFFU;
+            size = sizeof(payload);
+        }
 
-    const bool currentlyEngaged = (payload[0] & kEnergySaverV1EngagedBit) != 0;
-    if (currentlyEngaged == engaged) {
-        return;
-    }
+        const bool currentlyEngaged = (payload[0] & kEnergySaverV1EngagedBit) != 0;
+        if (currentlyEngaged == engaged) {
+            return;
+        }
 
-    if (engaged) {
-        payload[0] |= kEnergySaverV1EngagedBit;
-    } else {
-        payload[0] &= ~kEnergySaverV1EngagedBit;
-    }
+        if (engaged) {
+            payload[0] |= kEnergySaverV1EngagedBit;
+        } else {
+            payload[0] &= ~kEnergySaverV1EngagedBit;
+        }
 
-    LONG uStatus = g_ntUpdateWnfStateData(
-        &kWnfPoEnergySaverState,
-        payload,
-        size,
-        nullptr,
-        nullptr,
-        0,
-        0);
-    if (!NtSuccess(uStatus)) {
+        const ULONG checkStamp = querySucceeded ? 1U : 0U;
+        LONG uStatus = g_ntUpdateWnfStateData(
+            &kWnfPoEnergySaverState,
+            payload,
+            size,
+            nullptr,
+            nullptr,
+            stamp,
+            checkStamp);
+        if (NtSuccess(uStatus)) {
+            return;
+        }
+        if (uStatus == kStatusUnsuccessful && checkStamp != 0 &&
+            attempt + 1 < kMaxWnfCasAttempts) {
+            continue;
+        }
         Wh_Log(L"NtUpdateWnfStateData(WNF_PO_ENERGY_SAVER_STATE) failed: 0x%08X",
                static_cast<unsigned int>(uStatus));
+        return;
     }
 }
 
@@ -282,34 +377,51 @@ void PublishLegacyPowerSavingSetting(bool engaged) {
         }
     }
 
-    PowerSettingWnfPayload payload{};
-    ULONG size = sizeof(payload);
-    ULONG stamp = 0;
-    LONG qStatus = g_ntQueryWnfStateData(
-        &g_powerSavingWnfName, nullptr, nullptr, &stamp, &payload, &size);
-
     const DWORD desiredData = engaged ? 1U : 0U;
-    if (NtSuccess(qStatus) && size == sizeof(payload) &&
-        payload.dataLength == sizeof(DWORD) && payload.data == desiredData) {
-        return;
-    }
+    for (int attempt = 0; attempt < kMaxWnfCasAttempts; ++attempt) {
+        PowerSettingWnfPayload payload{};
+        ULONG size = sizeof(payload);
+        ULONG stamp = 0;
+        LONG qStatus = g_ntQueryWnfStateData(
+            &g_powerSavingWnfName, nullptr, nullptr, &stamp, &payload, &size);
+        if (qStatus == kStatusBufferTooSmall) {
+            Wh_Log(L"NtQueryWnfStateData(GUID_POWER_SAVING_STATUS) returned STATUS_BUFFER_TOO_SMALL (need=%lu); aborting write",
+                   size);
+            return;
+        }
 
-    PowerSettingWnfPayload updated{};
-    updated.changeStamp = NextSyntheticChangeStamp();
-    updated.dataLength = sizeof(DWORD);
-    updated.data = desiredData;
+        const bool querySucceeded = NtSuccess(qStatus);
+        if (querySucceeded && size == sizeof(payload) &&
+            payload.dataLength == sizeof(DWORD) && payload.data == desiredData) {
+            return;
+        }
 
-    LONG uStatus = g_ntUpdateWnfStateData(
-        &g_powerSavingWnfName,
-        &updated,
-        sizeof(updated),
-        nullptr,
-        nullptr,
-        0,
-        0);
-    if (!NtSuccess(uStatus)) {
+        const DWORD observedStamp =
+            (querySucceeded && size == sizeof(payload)) ? payload.changeStamp : 0U;
+        PowerSettingWnfPayload updated{};
+        updated.changeStamp = NextSyntheticChangeStamp(observedStamp);
+        updated.dataLength = sizeof(DWORD);
+        updated.data = desiredData;
+
+        const ULONG checkStamp = querySucceeded ? 1U : 0U;
+        LONG uStatus = g_ntUpdateWnfStateData(
+            &g_powerSavingWnfName,
+            &updated,
+            sizeof(updated),
+            nullptr,
+            nullptr,
+            stamp,
+            checkStamp);
+        if (NtSuccess(uStatus)) {
+            return;
+        }
+        if (uStatus == kStatusUnsuccessful && checkStamp != 0 &&
+            attempt + 1 < kMaxWnfCasAttempts) {
+            continue;
+        }
         Wh_Log(L"NtUpdateWnfStateData(GUID_POWER_SAVING_STATUS) failed: 0x%08X",
                static_cast<unsigned int>(uStatus));
+        return;
     }
 }
 
@@ -392,16 +504,31 @@ BOOL Wh_ModInit() {
     HMODULE hPowrprof = GetModuleHandleW(L"powrprof.dll");
     if (!hPowrprof) {
         hPowrprof = LoadLibraryW(L"powrprof.dll");
+        if (hPowrprof) {
+            g_powrprofOwned = true;
+        }
     }
     if (!hPowrprof) {
         return FALSE;
     }
+    g_powrprofModule = hPowrprof;
+
+    auto releaseOwnedPowrprof = []() {
+        g_powerSettingRegister = nullptr;
+        g_powerSettingUnregister = nullptr;
+        if (g_powrprofOwned && g_powrprofModule) {
+            FreeLibrary(g_powrprofModule);
+        }
+        g_powrprofModule = nullptr;
+        g_powrprofOwned = false;
+    };
 
     g_powerSettingRegister = reinterpret_cast<PowerSettingRegisterNotification_t>(
         GetProcAddress(hPowrprof, "PowerSettingRegisterNotification"));
     g_powerSettingUnregister = reinterpret_cast<PowerSettingUnregisterNotification_t>(
         GetProcAddress(hPowrprof, "PowerSettingUnregisterNotification"));
     if (!g_powerSettingRegister || !g_powerSettingUnregister) {
+        releaseOwnedPowrprof();
         return FALSE;
     }
 
@@ -414,22 +541,32 @@ BOOL Wh_ModInit() {
     DWORD err = g_powerSettingRegister(
         &kGuidEnergySaverStatus, DEVICE_NOTIFY_CALLBACK, &params, &g_energySaverNotify);
     if (err != ERROR_SUCCESS) {
+        g_energySaverNotify = nullptr;
         Wh_Log(L"Failed to register GUID_ENERGY_SAVER_STATUS: %lu", err);
+        releaseOwnedPowrprof();
         return FALSE;
     }
 
     // Also subscribe to GUID_POWER_SAVING_STATUS and GUID_ACDC_POWER_SOURCE so we
     // immediately re-sync if the kernel resets GUID_POWER_SAVING_STATUS or AC/DC changes.
-    g_powerSettingRegister(
+    DWORD powerSavingErr = g_powerSettingRegister(
         &kGuidPowerSavingStatus, DEVICE_NOTIFY_CALLBACK, &params, &g_powerSavingNotify);
-    g_powerSettingRegister(
+    if (powerSavingErr != ERROR_SUCCESS) {
+        g_powerSavingNotify = nullptr;
+        Wh_Log(L"Failed to register GUID_POWER_SAVING_STATUS: %lu", powerSavingErr);
+    }
+    DWORD acDcErr = g_powerSettingRegister(
         &kGuidAcDcPowerSource, DEVICE_NOTIFY_CALLBACK, &params, &g_acDcNotify);
+    if (acDcErr != ERROR_SUCCESS) {
+        g_acDcNotify = nullptr;
+        Wh_Log(L"Failed to register GUID_ACDC_POWER_SOURCE: %lu", acDcErr);
+    }
 
     // Sync once immediately in case Energy Saver is already ON.
     SyncLegacyBatterySaverState();
 
-    Wh_Log(L"Initialized in Power service host (WNF=0x%016llX, stateV2=0x%lX).",
-           static_cast<unsigned long long>(g_powerSavingWnfName),
+    Wh_Log(L"Initialized in Power service host (WNF=0x%016I64X, stateV2=0x%lX).",
+           static_cast<ULONGLONG>(g_powerSavingWnfName),
            probeState);
     return TRUE;
 }
@@ -454,6 +591,14 @@ void Wh_ModUninit() {
 
     // Restore stock Windows 11 24H2 legacy state on unload.
     SyncLegacyBatterySaverState(/*restoringStockOnUnload=*/true);
+
+    g_powerSettingRegister = nullptr;
+    g_powerSettingUnregister = nullptr;
+    if (g_powrprofOwned && g_powrprofModule) {
+        FreeLibrary(g_powrprofModule);
+    }
+    g_powrprofModule = nullptr;
+    g_powrprofOwned = false;
 }
 
 void Wh_ModSettingsChanged() {

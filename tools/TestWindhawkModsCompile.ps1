@@ -88,7 +88,9 @@ function Resolve-WindhawkToolchain {
         $apiHeader = Get-ChildItem -LiteralPath $dir -Filter 'windhawk_api.h' -Recurse -File -ErrorAction SilentlyContinue |
             Sort-Object FullName -Descending |
             Select-Object -First 1
-        if (-not $apiHeader -or (-not (Test-Path -LiteralPath $lib64) -and -not (Test-Path -LiteralPath $lib32))) {
+        $hasLib64 = -not [string]::IsNullOrWhiteSpace($lib64) -and (Test-Path -LiteralPath $lib64)
+        $hasLib32 = -not [string]::IsNullOrWhiteSpace($lib32) -and (Test-Path -LiteralPath $lib32)
+        if (-not $apiHeader -or (-not $hasLib64 -and -not $hasLib32)) {
             continue
         }
 
@@ -195,7 +197,7 @@ function Test-ForbiddenFormatSpecifiers {
     for ($i = 0; $i -lt $lines.Length; $i++) {
         $line = $lines[$i]
         if ($line -match '^\s*//') { continue }
-        if ($line -match 'L?"[^"]*%(?:[0-9#+\- .*]*)(?:z[duxXi]|ll[duxXi]|hh[duxXi])') {
+        if ($line -match 'L?"(?:\\.|%%|%(?!%)|[^"\\%])*%(?:[-+#0]*(?:\*|\d+)?(?:\.(?:\*|\d+))?)(?:z[duxXi]|ll[duxXi]|hh[duxXi])') {
             $violations.Add("$($Mod.FileName):$($i + 1): $($line.Trim())")
         }
     }
@@ -271,7 +273,7 @@ try {
         foreach ($target in $mod.Targets) {
             $triple = if ($target -eq 'x86-64') { 'x86_64-w64-mingw32' } else { 'i686-w64-mingw32' }
             $whLib = if ($target -eq 'x86-64') { $toolchain.Lib64 } else { $toolchain.Lib32 }
-            if (-not (Test-Path -LiteralPath $whLib)) {
+            if ([string]::IsNullOrWhiteSpace($whLib) -or -not (Test-Path -LiteralPath $whLib)) {
                 $failures.Add("$($mod.FileName) [$target]: missing windhawk.lib at $whLib")
                 continue
             }

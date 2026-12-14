@@ -84,7 +84,15 @@ static class YouTubeMusicProfile
             if (!Int32.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out number)) throw new ArgumentException(key + " requires an integer.");
             if ((key == "BatchSize" && (number < 1 || number > 50)) ||
                 (key == "AddLibraryFeedbackBatchSize" && number < 1) ||
-                ((key == "AddLibraryWriteLimit" || key == "AddLibraryVerificationDelaySeconds" || key == "RecentWritePreflightMaxAgeMinutes") && number < 0))
+                ((key == "AddLibraryWriteLimit" || key == "AddLibraryVerificationDelaySeconds" || key == "RecentWritePreflightMaxAgeMinutes") && number < 0) ||
+                (key == "RetryBaseSeconds" && (number < 0 || number > 3600)) ||
+                (key == "MaxRetries" && (number < 0 || number > 100)) ||
+                (key == "HeadCheckCount" && (number < 0 || number > 10000)) ||
+                (key == "TasteLaneCount" && (number < 1 || number > 100)) ||
+                (key == "ResolveLibraryLimit" && (number < 0 || number > 100000)) ||
+                (key == "EnrichLibraryTokenLimit" && (number < 0 || number > 100000)) ||
+                (key == "NetworkOutageRetryMinutes" && (number < 0 || number > 1440)) ||
+                (key == "CheckpointEveryPlaylists" && (number < 1 || number > 10000)))
                 throw new ArgumentOutOfRangeException(key, "The value is outside the existing worker's supported range.");
             return number.ToString(CultureInfo.InvariantCulture);
         }
@@ -93,6 +101,8 @@ static class YouTubeMusicProfile
             double number;
             if (!Double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out number) || Double.IsNaN(number) || Double.IsInfinity(number))
                 throw new ArgumentException(key + " requires a finite number using a decimal point.");
+            if (key == "BatchDelaySeconds" && (number < 0.0 || number > 3600.0))
+                throw new ArgumentOutOfRangeException(key, "The value is outside the existing worker's supported range.");
             return number.ToString("R", CultureInfo.InvariantCulture);
         }
         if (type == Kind.List)

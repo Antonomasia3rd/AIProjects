@@ -398,7 +398,7 @@ namespace D2D1
         Determinant() const
         {
             FLOAT minor1 = _41 * (_12 * (_23 * _34 - _33 * _24) - _13 * (_22 * _34 - _24 * _32) + _14 * (_22 * _33 - _23 * _32));
-            FLOAT minor2 = _42 * (_11 * (_21 * _34 - _31 * _24) - _13 * (_21 * _34 - _24 * _31) + _14 * (_21 * _33 - _23 * _31));
+            FLOAT minor2 = _42 * (_11 * (_23 * _34 - _33 * _24) - _13 * (_21 * _34 - _24 * _31) + _14 * (_21 * _33 - _23 * _31));
             FLOAT minor3 = _43 * (_11 * (_22 * _34 - _32 * _24) - _12 * (_21 * _34 - _24 * _31) + _14 * (_21 * _32 - _22 * _31));
             FLOAT minor4 = _44 * (_11 * (_22 * _33 - _32 * _23) - _12 * (_21 * _33 - _23 * _31) + _13 * (_21 * _32 - _22 * _31));
 
@@ -572,7 +572,7 @@ struct CWindowData
 {
     const RECT *GetWindowRect()
     {
-       return reinterpret_cast<const RECT *>(this + 48);
+       return reinterpret_cast<const RECT *>(reinterpret_cast<const BYTE *>(this) + 48);
     }
 };
 struct CTopLevelWindow3D : CVisual
@@ -616,19 +616,19 @@ struct CTopLevelWindow3D : CVisual
         const RECT *minimizeRect = nullptr;
         if (g_buildNumber < os_build::build_w11_21h2)
         {
-            minimizeRect = reinterpret_cast<const RECT *>(this + 292);
+            minimizeRect = reinterpret_cast<const RECT *>(reinterpret_cast<const BYTE *>(this) + 292);
         }
         else if (g_buildNumber < os_build::build_w11_22h2)
         {
-            minimizeRect = reinterpret_cast<const RECT *>(this + 300);
+            minimizeRect = reinterpret_cast<const RECT *>(reinterpret_cast<const BYTE *>(this) + 300);
         }
         else if (g_buildNumber < os_build::build_w11_24h2)
         {
-            minimizeRect = reinterpret_cast<const RECT *>(this + 304);
+            minimizeRect = reinterpret_cast<const RECT *>(reinterpret_cast<const BYTE *>(this) + 304);
         }
         else
         {
-            minimizeRect = reinterpret_cast<const RECT *>(this + 256);
+            minimizeRect = reinterpret_cast<const RECT *>(reinterpret_cast<const BYTE *>(this) + 256);
         }
         return minimizeRect;
     }
@@ -654,7 +654,7 @@ struct CAnimatedTransitionVisual
 {
     CVisual *GetVisual()
     {
-        return reinterpret_cast<CVisual *>(this + 8);
+        return reinterpret_cast<CVisual *>(reinterpret_cast<BYTE *>(this) + 8);
     }
     int GetStoryboardId() const
     {
@@ -678,15 +678,15 @@ struct CAnimatedTransitionVisual
         const RECT *beginRect = nullptr;
         if (g_buildNumber < os_build::build_w11_21h2)
         {
-            beginRect = reinterpret_cast<const RECT *>(this + 848);
+            beginRect = reinterpret_cast<const RECT *>(reinterpret_cast<const BYTE *>(this) + 848);
         }
         else if (g_buildNumber < os_build::build_w11_24h2)
         {
-            beginRect = reinterpret_cast<const RECT *>(this + 856);
+            beginRect = reinterpret_cast<const RECT *>(reinterpret_cast<const BYTE *>(this) + 856);
         }
         else
         {
-            beginRect = reinterpret_cast<const RECT *>(this + 808);
+            beginRect = reinterpret_cast<const RECT *>(reinterpret_cast<const BYTE *>(this) + 808);
         }
         return beginRect;
     }
@@ -1121,7 +1121,7 @@ HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAn
         {
             Wh_Log(L"Failed to create effect group proxy: %x", createHr);
             releaseNewProxies();
-            return createHr;
+            return hr;
         }
     }
     if (needMatrix)
@@ -1130,7 +1130,7 @@ HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAn
         {
             Wh_Log(L"Failed to create matrix transform 3d proxy: %x", createHr);
             releaseNewProxies();
-            return createHr;
+            return hr;
         }
     }
     if (needEffect)
@@ -1139,7 +1139,7 @@ HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAn
         {
             Wh_Log(L"Failed to create effect group proxy: %x", createHr);
             releaseNewProxies();
-            return createHr;
+            return hr;
         }
     }
 
@@ -1209,7 +1209,7 @@ HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAn
     if (HRESULT setHr = CVisualProxy_SetEffect(visualProxy, effectToSet); FAILED(setHr))
     {
         Wh_Log(L"Failed to set effect to visual proxy: %x", setHr);
-        return setHr;
+        return hr;
     }
 
     if (isTrackedAnimation)
@@ -1248,8 +1248,8 @@ HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAn
     return hr;
 }
 
-HRESULT (*CTopLevelWindow3D_Destructor_orig)(CTopLevelWindow3D *);
-HRESULT CTopLevelWindow3D_Destructor_hook(CTopLevelWindow3D *pThis)
+void (*CTopLevelWindow3D_Destructor_orig)(CTopLevelWindow3D *);
+void CTopLevelWindow3D_Destructor_hook(CTopLevelWindow3D *pThis)
 {
     ActiveHookGuard activeGuard;
     if (g_unloading.load(std::memory_order_acquire) &&
@@ -1274,7 +1274,7 @@ HRESULT CTopLevelWindow3D_Destructor_hook(CTopLevelWindow3D *pThis)
 		ReleaseAnimationDataProxies(removedData);
 	}
     
-    return CTopLevelWindow3D_Destructor_orig(pThis);
+    CTopLevelWindow3D_Destructor_orig(pThis);
 }
 
 HRESULT (*CTopLevelWindow3D_UpdateAnimatedResources_orig)(CTopLevelWindow3D *);
@@ -1430,7 +1430,7 @@ HRESULT CAnimatedTransitionVisual_OnStoryboardBegin_hook(CAnimatedTransitionVisu
         {
             Wh_Log(L"Failed to create matrix transform 3d proxy: %x", createHr);
             releaseNewProxies();
-            return createHr;
+            return hr;
         }
     }
     if (needEffect)
@@ -1439,7 +1439,7 @@ HRESULT CAnimatedTransitionVisual_OnStoryboardBegin_hook(CAnimatedTransitionVisu
         {
             Wh_Log(L"Failed to create effect group proxy: %x", createHr);
             releaseNewProxies();
-            return createHr;
+            return hr;
         }
     }
 
@@ -1635,8 +1635,8 @@ HRESULT CAnimatedTransitionVisual_Opacity_hook(CAnimatedTransitionVisual *pThis,
     return CAnimatedTransitionVisual_Opacity_orig(pThis, pTransform);
 }
 
-HRESULT (*CAnimatedTransitionVisual_Destructor_orig)(CAnimatedTransitionVisual *);
-HRESULT CAnimatedTransitionVisual_Destructor_hook(CAnimatedTransitionVisual *pThis)
+void (*CAnimatedTransitionVisual_Destructor_orig)(CAnimatedTransitionVisual *);
+void CAnimatedTransitionVisual_Destructor_hook(CAnimatedTransitionVisual *pThis)
 {
     ActiveHookGuard activeGuard;
     if (g_unloading.load(std::memory_order_acquire) &&
@@ -1661,7 +1661,7 @@ HRESULT CAnimatedTransitionVisual_Destructor_hook(CAnimatedTransitionVisual *pTh
         ReleaseTransitionAnimationDataProxies(removedData);
     }
 
-    return CAnimatedTransitionVisual_Destructor_orig(pThis);
+    CAnimatedTransitionVisual_Destructor_orig(pThis);
 }
 
 BOOL Wh_ModInit() 
@@ -1835,11 +1835,12 @@ BOOL Wh_ModInit()
         }
     };
 
-    if (!WindhawkUtils::HookSymbols(GetModuleHandleW(L"uDWM.dll"), udwmDllHooks, ARRAYSIZE(udwmDllHooks)))
+    HMODULE udwmModule = GetModuleHandleW(L"uDWM.dll");
+    if (!udwmModule || !WindhawkUtils::HookSymbols(udwmModule, udwmDllHooks, ARRAYSIZE(udwmDllHooks)))
     {
-        Wh_Log(L"Failed to hook uDWM.dll");
+        Wh_Log(L"Failed to hook uDWM.dll (module=%p)", udwmModule);
         return FALSE;
-    };
+    }
 
     return TRUE;
 }
@@ -1848,6 +1849,43 @@ void Wh_ModSettingsChanged(void)
 {
     g_fWindows81.store(Wh_GetIntSetting(L"windows81") != 0, std::memory_order_relaxed);
     g_fScaleShrink.store(Wh_GetIntSetting(L"scaleshrink") != 0, std::memory_order_relaxed);
+}
+
+static void TriggerDwmCompositionFrame()
+{
+    using DwmFlush_t = HRESULT(WINAPI*)();
+    if (HMODULE dwmapi = GetModuleHandleW(L"dwmapi.dll"))
+    {
+        auto pDwmFlush = reinterpret_cast<DwmFlush_t>(
+            reinterpret_cast<void*>(GetProcAddress(dwmapi, "DwmFlush")));
+        if (pDwmFlush)
+        {
+            pDwmFlush();
+        }
+    }
+}
+
+static LONG DrainActiveHookCalls(const wchar_t* phase)
+{
+    const ULONGLONG drainDeadline = GetTickCount64() + 2000;
+    while (g_activeHookCalls.load(std::memory_order_acquire) > 0 &&
+           GetTickCount64() < drainDeadline)
+    {
+        Sleep(1);
+    }
+
+    const LONG remainingCalls = g_activeHookCalls.load(std::memory_order_acquire);
+    if (remainingCalls > 0)
+    {
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&DrainActiveHookCalls),
+            &pinned);
+        Wh_Log(L"%ls: timed out waiting for %ld active hook call(s); pinning module",
+               phase, remainingCalls);
+    }
+    return remainingCalls;
 }
 
 void Wh_ModBeforeUninit()
@@ -1872,6 +1910,7 @@ void Wh_ModBeforeUninit()
 
     if (hasTrackedProxies)
     {
+        TriggerDwmCompositionFrame();
         const ULONGLONG cleanupDeadline = GetTickCount64() + 1500;
         while (!g_compositorCleanupDone.load(std::memory_order_acquire) &&
                GetTickCount64() < cleanupDeadline)
@@ -1881,29 +1920,27 @@ void Wh_ModBeforeUninit()
         g_pendingCompositorCleanup.store(false, std::memory_order_release);
     }
 
-    const ULONGLONG drainDeadline = GetTickCount64() + 2000;
-    while (g_activeHookCalls.load(std::memory_order_acquire) > 0 &&
-           GetTickCount64() < drainDeadline)
-    {
-        Sleep(1);
-    }
+    const LONG remainingCalls = DrainActiveHookCalls(L"Wh_ModBeforeUninit");
 
     const bool cleanupIncomplete =
         hasTrackedProxies && !g_compositorCleanupDone.load(std::memory_order_acquire);
-    const LONG remainingCalls = g_activeHookCalls.load(std::memory_order_acquire);
-    if (cleanupIncomplete || remainingCalls > 0)
+    if (cleanupIncomplete && remainingCalls == 0)
     {
         HMODULE pinned = nullptr;
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
             reinterpret_cast<LPCWSTR>(&Wh_ModBeforeUninit),
             &pinned);
-        Wh_Log(L"Pinning module on unload (cleanupIncomplete=%d, remainingCalls=%ld)",
-               int(cleanupIncomplete), remainingCalls);
+        Wh_Log(L"Pinning module on unload (cleanupIncomplete=%d)",
+               int(cleanupIncomplete));
     }
 }
 
 void Wh_ModUninit()
 {
     Wh_Log(L"Uninit");
+    g_unloading.store(true, std::memory_order_release);
+    // Re-drain after Windhawk removes hooks so any call that entered between
+    // Wh_ModBeforeUninit returning and unhooking completing drains safely.
+    DrainActiveHookCalls(L"Wh_ModUninit");
 }

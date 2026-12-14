@@ -90,6 +90,16 @@ static void TestIniBehavior()
         aip::ReadIniValueFromDoc(desktopStubDialect, L"App", L"UnknownEscape", dialectValue) &&
             dialectValue == L"Keep\\q",
         "INI parser preserves unknown backslash escapes");
+    auto commentedTrailing = aip::ParseIniDocument(
+        L"[App]\r\n"
+        L"\"PathSemicolon\" = \"C:\\logs\\\" ; comment with \"quotes\"\r\n"
+        L"\"PathHash\" = \"C:\\logs\\\" # comment with \"quotes\"\r\n");
+    Check(
+        aip::ReadIniValueFromDoc(commentedTrailing, L"App", L"PathSemicolon", dialectValue) &&
+            dialectValue == L"C:\\logs\\" &&
+        aip::ReadIniValueFromDoc(commentedTrailing, L"App", L"PathHash", dialectValue) &&
+            dialectValue == L"C:\\logs\\",
+        "INI parser does not scan into quoted inline comments after a trailing backslash");
 
     std::wstring fixtureText;
     std::wstring expectedText;

@@ -13,11 +13,11 @@ static void TestSecondaryAppearanceViewCacheHost()
 {
     using namespace aip::content;
     std::wstring original; ReadIniFileForMutation(original);
-    const auto savedWindow = g_hwnd;
+    const HWND savedWindow = GetMainHwnd();
     const auto savedRefresh = g_iniCacheRefreshMs.load();
     const auto savedWait = g_iniWriteLockWaitMs.load();
     std::wstring profile; { std::lock_guard<std::mutex> lock(g_pathMutex); profile = g_iniPath; }
-    g_hwnd = reinterpret_cast<HWND>(static_cast<UINT_PTR>(1));
+    SetMainHwnd(reinterpret_cast<HWND>(static_cast<UINT_PTR>(1)));
     std::wstring text = L"[Content]\r\nEnabled=0\r\nCount=1\r\n[Tile.rss]\r\nName=Cache baseline\r\n";
     Check(WriteContentFixture(text), "appearance view cache starts from a private sparse profile");
     std::wstring fingerprint; SourceTileNames names; SourceTileNameIntents intents;
@@ -101,7 +101,7 @@ static void TestSecondaryAppearanceViewCacheHost()
     std::vector<IniEntry> absent; bool cacheReady = false;
     Check(!ReadIniSectionCached(L"AbsentAppearanceFixtureSection", absent, &cacheReady) && cacheReady,
         "a valid sparse profile with an absent section remains cache-ready, distinct from refresh failure");
-    g_iniCacheRefreshMs = savedRefresh; g_hwnd = savedWindow; g_sourceTileNameNotice.Clear();
+    g_iniCacheRefreshMs = savedRefresh; SetMainHwnd(savedWindow); g_sourceTileNameNotice.Clear();
     Check(WriteContentFixture(original), "appearance view cache fixture restores the prior private profile");
     if (CurrentSecondaryAppearanceFingerprint(fingerprint)) g_secondaryAppearanceNotice.RecordScheduled(fingerprint);
 }
@@ -140,9 +140,9 @@ static void TestSourceTileRenameHost()
     Check(!notice.Observe(names) && notice.Consume().empty(), "a fresh resident baseline never treats old profile names as an explicit startup rename");
 
     std::wstring original, issue; ReadIniFileForMutation(original);
-    const auto savedWindow = g_hwnd;
+    const HWND savedWindow = GetMainHwnd();
     const auto savedPost = g_testSourceRenamePost; const auto savedRequest = g_testSourceRenameRequest;
-    g_hwnd = reinterpret_cast<HWND>(static_cast<UINT_PTR>(1)); // Injected only, never a native window.
+    SetMainHwnd(reinterpret_cast<HWND>(static_cast<UINT_PTR>(1))); // Injected only, never a native window.
     g_testSourceRenamePost = SourceRenameTestPost; g_testSourceRenameRequest = SourceRenameTestRequest;
     sourceRenameTestRequests.clear(); sourceRenameTestPosts = 0; sourceRenameTestPostSucceeds = true; g_sourceTileNameNotice.Clear();
     std::wstring text = L"[Content]\r\nEnabled=0\r\nCount=1\r\n[Tile.rss]\r\nName=Feed baseline\r\n";
@@ -222,7 +222,7 @@ static void TestSourceTileRenameHost()
     const auto unchanged = corrupt;
     Check(!StageExplicitSourceTileNameIntents(corrupt, {{L"Tile.rss", L"Name", L"Uncommitted"}}, issue) && corrupt == unchanged,
         "malformed intent metadata rejects staging without changing candidate bytes");
-    g_sourceTileNameNotice.Clear(); g_testSourceRenamePost = savedPost; g_testSourceRenameRequest = savedRequest; g_hwnd = savedWindow;
+    g_sourceTileNameNotice.Clear(); g_testSourceRenamePost = savedPost; g_testSourceRenameRequest = savedRequest; SetMainHwnd(savedWindow);
     Check(WriteContentFixture(original), "rename fixture restores the prior private INI");
     if (CurrentSecondaryAppearanceFingerprint(fingerprint)) g_secondaryAppearanceNotice.RecordScheduled(fingerprint);
 }

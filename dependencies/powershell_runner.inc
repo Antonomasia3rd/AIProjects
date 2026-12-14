@@ -222,7 +222,8 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
 {
     PowerShellRunResult result;
 
-    if (!IsLocalAbsoluteFilePath(options.powerShellExe))
+    const std::wstring powerShellExe = Trim(options.powerShellExe);
+    if (!IsLocalAbsoluteFilePath(powerShellExe))
     {
         result.started = false;
         result.failedCall = L"Validate PowerShell executable path";
@@ -231,7 +232,7 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
         return result;
     }
 
-    std::wstring cmdline = QuoteCommandLineArg(options.powerShellExe) +
+    std::wstring cmdline = QuoteCommandLineArg(powerShellExe) +
         L" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " +
         PowerShellEncodedCommand(PowerShellUtf8Preamble() + command);
     if (cmdline.size() >= 32767)
@@ -343,7 +344,7 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
     PROCESS_INFORMATION pi{};
 
     DWORD creationFlags = CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT;
-    BOOL started = CreateProcessW(options.powerShellExe.c_str(), &cmdline[0], nullptr, nullptr, TRUE,
+    BOOL started = CreateProcessW(powerShellExe.c_str(), &cmdline[0], nullptr, nullptr, TRUE,
         creationFlags, nullptr, nullptr, &siEx.StartupInfo, &pi);
     attrGuard.Reset();
 

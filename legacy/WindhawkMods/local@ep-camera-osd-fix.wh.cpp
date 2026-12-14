@@ -78,6 +78,7 @@ nothing and says so in its log. It has no settings.
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
+#include <vector>
 
 namespace {
 
@@ -244,18 +245,27 @@ void ForEachMatch(const Range& range,
                   const Pattern (&pattern)[N],
                   Callback cb) {
     static_assert(N > 0);
-    const uint8_t first = static_cast<uint8_t>(pattern[0]);
     const uint8_t* p = range.begin;
-    while (static_cast<size_t>(range.end - p) >= N) {
-        p = static_cast<const uint8_t*>(
-            memchr(p, first, static_cast<size_t>(range.end - p) - N + 1));
-        if (!p) {
-            return;
+    if (pattern[0] >= 0) {
+        const uint8_t first = static_cast<uint8_t>(pattern[0]);
+        while (static_cast<size_t>(range.end - p) >= N) {
+            p = static_cast<const uint8_t*>(
+                memchr(p, first, static_cast<size_t>(range.end - p) - N + 1));
+            if (!p) {
+                return;
+            }
+            if (MatchAt(p, range, pattern) && !cb(p)) {
+                return;
+            }
+            p++;
         }
-        if (MatchAt(p, range, pattern) && !cb(p)) {
-            return;
+    } else {
+        while (static_cast<size_t>(range.end - p) >= N) {
+            if (MatchAt(p, range, pattern) && !cb(p)) {
+                return;
+            }
+            p++;
         }
-        p++;
     }
 }
 
@@ -501,15 +511,22 @@ bool IsEpTaskbarModule(HMODULE module) {
 }
 
 HMODULE FindLoadedEpTaskbar() {
-    HMODULE modules[1024];
+    std::vector<HMODULE> modules(256);
     DWORD needed = 0;
-    if (!K32EnumProcessModules(GetCurrentProcess(), modules, sizeof(modules),
-                               &needed)) {
-        return nullptr;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        DWORD bufBytes = static_cast<DWORD>(modules.size() * sizeof(HMODULE));
+        if (!K32EnumProcessModules(GetCurrentProcess(), modules.data(),
+                                   bufBytes, &needed)) {
+            return nullptr;
+        }
+        if (needed <= bufBytes) {
+            break;
+        }
+        modules.resize(needed / sizeof(HMODULE) + 64);
     }
     DWORD count = needed / sizeof(HMODULE);
-    if (count > ARRAYSIZE(modules)) {
-        count = ARRAYSIZE(modules);
+    if (count > modules.size()) {
+        count = static_cast<DWORD>(modules.size());
     }
     for (DWORD i = 0; i < count; i++) {
         if (IsEpTaskbarModule(modules[i])) {
@@ -537,6 +554,7 @@ bool HandleEpTaskbar(HMODULE module) {
     ModuleImage image;
     if (!GetModuleImage(module, &image)) {
         Wh_Log(L"Not a 64-bit image; left alone");
+        g_epHandled.store(false);
         ReleaseSRWLockExclusive(&g_epLock);
         return false;
     }
