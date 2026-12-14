@@ -2,7 +2,7 @@
 // @id              winlogon-tweaks
 // @name            Winlogon Tweaks
 // @description     Centralized Winlogon-level hotkeys & key remapping: Screen Off Without Sleep (umpo ALPC or native ScreenOff, with PowerToys Awake override & lid-close support), Genuine Soft Lockscreen, Native Slide to Shutdown, and Winlogon-level Keyboard Manager media/custom remaps—symbol-free offline PE resolution on Win 10–11, Windhawk 1.7+ compatible.
-// @version         0.2.1
+// @version         0.2.6
 // @author          Antonomasia3rd
 // @include         winlogon.exe
 // @include         svchost.exe
@@ -254,8 +254,12 @@ constexpr wchar_t kExternalTriggerMsgName[] =
 
 constexpr int kHotkeyIdBase = 0x5700;
 constexpr UINT kMsgReloadSettings = WM_APP + 1;
+constexpr UINT kMsgLockscreenHotkey = WM_APP + 2;
 constexpr UINT_PTR kTimerWaitKeyRelease = 1;
 constexpr UINT_PTR kTimerWatchdog = 2;
+constexpr UINT_PTR kTimerSoftLockWatch = 3;
+constexpr DWORD kSoftLockWatchPollMs = 1000;
+constexpr ULONGLONG kSoftLockSettleMs = 2000;
 
 constexpr DWORD kKeyReleasePollMs = 40;
 constexpr DWORD kMaxKeyReleaseWaitMs = 1000;
@@ -410,10 +414,23 @@ HPOWERNOTIFY g_displayNotify = nullptr;
 HPOWERNOTIFY g_lidNotify = nullptr;
 UINT g_externalTriggerMsg = 0;
 
+SRWLOCK g_hotkeysLock = SRWLOCK_INIT;
 std::vector<RegisteredHotkey> g_registeredHotkeys;
 bool g_hasPendingHotkey = false;
 RegisteredHotkey g_pendingHotkey{};
 ULONGLONG g_keyReleaseDeadline = 0;
+
+std::atomic<bool> g_sessionLocked{false};
+bool g_hardLocked = false;
+bool g_softLockHookActive = false;
+ULONGLONG g_softLockArmedTick = 0;
+HHOOK g_defaultLlHook = nullptr;
+HANDLE g_winlogonHookThread = nullptr;
+std::atomic<DWORD> g_winlogonHookTid{0};
+std::atomic<bool> g_swallowedKey[256]{};
+
+void StartLockscreenHooks(const wchar_t* reason);
+void StopLockscreenHooks();
 
 bool g_wtsRegistered = false;
 bool g_reattachDesktop = false;
@@ -1769,7 +1786,7 @@ void TriggerScreenOff(HWND hwnd, const wchar_t* source) {
         defaults.videoAc, defaults.videoDc);
 }
 
-void TriggerSoftLockscreen() {
+void TriggerSoftLockscreen(HWND hwnd) {
     if (!g_softLockReady || !g_pWlStateMachineSetSignal) {
         LogAlways(
             L"[winlogon] Soft Lockscreen unavailable (targets not resolved)");
@@ -1791,6 +1808,18 @@ void TriggerSoftLockscreen() {
         g_displayOffSignalId, rc, delaySec);
     if (rc != 0) {
         g_pendingDelayOverrideSeconds.store(0, std::memory_order_release);
+        return;
+    }
+
+    // LockApp.exe activates before WTS_SESSION_LOCK fires during the grace
+    // period; arm the lockscreen keyboard hooks now and watch for dismissal.
+    if (!g_hardLocked) {
+        g_softLockHookActive = true;
+        g_softLockArmedTick = GetTickCount64();
+        StartLockscreenHooks(L"soft lockscreen");
+        if (hwnd) {
+            SetTimer(hwnd, kTimerSoftLockWatch, kSoftLockWatchPollMs, nullptr);
+        }
     }
 }
 
@@ -1880,7 +1909,71 @@ void AppendKeyInput(std::vector<INPUT>& inputs, UINT vk, bool keyUp) {
     inputs.push_back(in);
 }
 
-void TriggerSendKey(const RegisteredHotkey& hk) {
+struct ActiveDesktopSendInputCtx {
+    const INPUT* inputs;
+    UINT count;
+    UINT sent;
+    DWORD err;
+};
+
+DWORD WINAPI SendInputOnActiveDesktopThread(void* param) {
+    auto* ctx = static_cast<ActiveDesktopSendInputCtx*>(param);
+    HDESK origDesk = GetThreadDesktop(GetCurrentThreadId());
+    HDESK inputDesk = OpenInputDesktop(
+        0, FALSE,
+        DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS | DESKTOP_JOURNALPLAYBACK);
+    if (!inputDesk) {
+        ctx->err = GetLastError();
+        return 0;
+    }
+    if (!SetThreadDesktop(inputDesk)) {
+        ctx->err = GetLastError();
+        CloseDesktop(inputDesk);
+        return 0;
+    }
+    SetLastError(0);
+    ctx->sent = SendInput(ctx->count, const_cast<INPUT*>(ctx->inputs),
+                          sizeof(INPUT));
+    ctx->err = (ctx->sent == ctx->count) ? 0 : GetLastError();
+    if (origDesk) {
+        SetThreadDesktop(origDesk);
+    }
+    CloseDesktop(inputDesk);
+    return 0;
+}
+
+UINT SendInputOnActiveInputDesktop(const std::vector<INPUT>& inputs,
+                                   DWORD& outErr) {
+    ActiveDesktopSendInputCtx ctx{inputs.data(),
+                                  static_cast<UINT>(inputs.size()), 0, 0};
+    HANDLE th = CreateThread(nullptr, 0, SendInputOnActiveDesktopThread, &ctx,
+                             0, nullptr);
+    if (!th) {
+        outErr = GetLastError();
+        return 0;
+    }
+    WaitForSingleObject(th, INFINITE);
+    CloseHandle(th);
+    outErr = ctx.err;
+    return ctx.sent;
+}
+
+WORD MapMediaVkToAppCommand(UINT vk) {
+    switch (vk) {
+        case VK_MEDIA_NEXT_TRACK:
+            return APPCOMMAND_MEDIA_NEXTTRACK;
+        case VK_MEDIA_PREV_TRACK:
+            return APPCOMMAND_MEDIA_PREVIOUSTRACK;
+        case VK_MEDIA_STOP:
+            return APPCOMMAND_MEDIA_STOP;
+        case VK_MEDIA_PLAY_PAUSE:
+            return APPCOMMAND_MEDIA_PLAY_PAUSE;
+        default:
+            return 0;
+    }
+}
+
+void TriggerSendKey(HWND hwnd, const RegisteredHotkey& hk) {
     if (!IsActiveConsoleSession() || hk.targetVk == 0) {
         return;
     }
@@ -1918,19 +2011,47 @@ void TriggerSendKey(const RegisteredHotkey& hk) {
     }
 
     SetLastError(0);
-    const UINT sent =
+    UINT sent =
         SendInput(static_cast<UINT>(inputs.size()), inputs.data(),
                   sizeof(INPUT));
-    const DWORD err = (sent == inputs.size()) ? 0 : GetLastError();
+    DWORD err = (sent == inputs.size()) ? 0 : GetLastError();
+    bool usedActiveDesk = false;
+
+    // When the lock screen, sign-in screen, or UAC secure desktop is active,
+    // grpdeskRitInput switches to WinSta0\Winlogon so SendInput from our
+    // Default-desktop thread fails with ERROR_ACCESS_DENIED (5). Retry via a
+    // windowless helper thread attached to OpenInputDesktop() so the active
+    // desktop receives a genuine VK_* keystroke (preserving the lock/sign-in
+    // screen media OSD). Fall back to Default-desktop WM_APPCOMMAND only if
+    // active-desktop SendInput itself fails.
+    if (sent == 0 && err == ERROR_ACCESS_DENIED) {
+        usedActiveDesk = true;
+        sent = SendInputOnActiveInputDesktop(inputs, err);
+        if (sent == 0 && hk.targetMods == 0 && hwnd != nullptr) {
+            const WORD appCmd = MapMediaVkToAppCommand(hk.targetVk);
+            if (appCmd != 0) {
+                DefWindowProcW(hwnd, WM_APPCOMMAND,
+                               reinterpret_cast<WPARAM>(hwnd),
+                               MAKELPARAM(0, appCmd));
+                LogInfo(
+                    L"[winlogon] Key remap '%s' -> vk=0x%02X via Default-desktop WM_APPCOMMAND(%u) fallback",
+                    hk.label.c_str(), hk.targetVk,
+                    static_cast<unsigned>(appCmd));
+                return;
+            }
+        }
+    }
+
     if (err != 0) {
         LogAlways(
-            L"[winlogon] Key remap '%s' -> vk=0x%02X mods=0x%X (SendInput=%u/%zu err=%lu)",
+            L"[winlogon] Key remap '%s' -> vk=0x%02X mods=0x%X (SendInput=%u/%zu err=%lu%s)",
             hk.label.c_str(), hk.targetVk, hk.targetMods, sent, inputs.size(),
-            err);
+            err, usedActiveDesk ? L" via active desktop" : L"");
     } else {
         LogInfo(
-            L"[winlogon] Key remap '%s' -> vk=0x%02X mods=0x%X (SendInput=%u/%zu)",
-            hk.label.c_str(), hk.targetVk, hk.targetMods, sent, inputs.size());
+            L"[winlogon] Key remap '%s' -> vk=0x%02X mods=0x%X (SendInput=%u/%zu%s)",
+            hk.label.c_str(), hk.targetVk, hk.targetMods, sent, inputs.size(),
+            usedActiveDesk ? L" via active desktop" : L"");
     }
 }
 
@@ -1940,13 +2061,13 @@ void ExecuteHotkeyAction(HWND hwnd, const RegisteredHotkey& hk) {
             TriggerScreenOff(hwnd, L"hotkey");
             break;
         case HotkeyAction::SoftLock:
-            TriggerSoftLockscreen();
+            TriggerSoftLockscreen(hwnd);
             break;
         case HotkeyAction::SlideToShutdown:
             TriggerSlideToShutdown();
             break;
         case HotkeyAction::SendKey:
-            TriggerSendKey(hk);
+            TriggerSendKey(hwnd, hk);
             break;
     }
 }
@@ -2228,10 +2349,12 @@ bool AreHotkeyKeysPressed(const RegisteredHotkey& hk) {
 }
 
 void UnregisterAllHotkeys(HWND hwnd) {
+    AcquireSRWLockExclusive(&g_hotkeysLock);
     for (const auto& hk : g_registeredHotkeys) {
         UnregisterHotKey(hwnd, hk.id);
     }
     g_registeredHotkeys.clear();
+    ReleaseSRWLockExclusive(&g_hotkeysLock);
 }
 
 void RegisterSingleHotkey(HWND hwnd,
@@ -2272,7 +2395,9 @@ void RegisterSingleHotkey(HWND hwnd,
     entry.targetMods = targetMods;
     entry.targetVk = targetVk;
     entry.waitForRelease = waitForRelease;
+    AcquireSRWLockExclusive(&g_hotkeysLock);
     g_registeredHotkeys.push_back(std::move(entry));
+    ReleaseSRWLockExclusive(&g_hotkeysLock);
 
     LogInfo(L"[winlogon] Registered %s hotkey '%s' (id=0x%X)", label.c_str(),
             spec.c_str(), id);
@@ -2368,6 +2493,231 @@ const RegisteredHotkey* FindRegisteredHotkeyById(int id) {
     return nullptr;
 }
 
+bool IsCurrentSessionLocked() {
+    LPWSTR buf = nullptr;
+    DWORD bytes = 0;
+    if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE,
+                                     WTS_CURRENT_SESSION, WTSSessionInfoEx,
+                                     &buf, &bytes) ||
+        !buf || bytes < sizeof(WTSINFOEXW)) {
+        if (buf) {
+            WTSFreeMemory(buf);
+        }
+        return false;
+    }
+    const auto* info = reinterpret_cast<const WTSINFOEXW*>(buf);
+    const bool locked =
+        (info->Level == 1 &&
+         info->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK);
+    WTSFreeMemory(buf);
+    return locked;
+}
+
+bool IsForegroundLockApp() {
+    HWND fg = GetForegroundWindow();
+    if (!fg) {
+        return false;
+    }
+    DWORD pid = 0;
+    GetWindowThreadProcessId(fg, &pid);
+    if (pid == 0) {
+        return false;
+    }
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) {
+        return false;
+    }
+    wchar_t path[MAX_PATH]{};
+    DWORD len = MAX_PATH;
+    bool isLockApp = false;
+    if (QueryFullProcessImageNameW(proc, 0, path, &len) && len > 0) {
+        const wchar_t* slash = wcsrchr(path, L'\');
+        const wchar_t* base = slash ? (slash + 1) : path;
+        isLockApp = (_wcsicmp(base, L"LockApp.exe") == 0);
+    }
+    CloseHandle(proc);
+    return isLockApp;
+}
+
+LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
+    if (nCode == HC_ACTION && lParam != 0) {
+        const auto* kb = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
+        if ((kb->flags & LLKHF_INJECTED) == 0 &&
+            kb->dwExtraInfo != kInjectedKeyExtraInfo) {
+            if (wParam == WM_KEYUP || wParam == WM_SYSKEYUP) {
+                if (kb->vkCode < 256 &&
+                    g_swallowedKey[kb->vkCode].exchange(
+                        false, std::memory_order_acq_rel)) {
+                    return 1;
+                }
+            } else if (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) {
+                auto isDown = [](int vk) {
+                    return (GetAsyncKeyState(vk) & 0x8000) != 0;
+                };
+                UINT mods = 0;
+                if (isDown(VK_LCONTROL) || isDown(VK_RCONTROL) ||
+                    isDown(VK_CONTROL)) {
+                    mods |= MOD_CONTROL;
+                }
+                if (isDown(VK_LMENU) || isDown(VK_RMENU) || isDown(VK_MENU)) {
+                    mods |= MOD_ALT;
+                }
+                if (isDown(VK_LSHIFT) || isDown(VK_RSHIFT) ||
+                    isDown(VK_SHIFT)) {
+                    mods |= MOD_SHIFT;
+                }
+                if (isDown(VK_LWIN) || isDown(VK_RWIN)) {
+                    mods |= MOD_WIN;
+                }
+
+                int matchedId = 0;
+                AcquireSRWLockShared(&g_hotkeysLock);
+                for (const auto& hk : g_registeredHotkeys) {
+                    if (hk.vk == kb->vkCode && hk.mods == mods) {
+                        matchedId = hk.id;
+                        break;
+                    }
+                }
+                ReleaseSRWLockShared(&g_hotkeysLock);
+
+                if (matchedId != 0) {
+                    if (kb->vkCode < 256) {
+                        g_swallowedKey[kb->vkCode].store(
+                            true, std::memory_order_release);
+                    }
+                    HWND hwnd = g_controlHwnd.load(std::memory_order_acquire);
+                    if (hwnd) {
+                        PostMessageW(hwnd, kMsgLockscreenHotkey,
+                                     static_cast<WPARAM>(matchedId), 0);
+                    }
+                    return 1;
+                }
+            }
+        }
+    }
+    return CallNextHookEx(nullptr, nCode, wParam, lParam);
+}
+
+DWORD WINAPI WinlogonDesktopHookThread(void*) {
+    HDESK origDesk = GetThreadDesktop(GetCurrentThreadId());
+    HDESK wlDesk = OpenDesktopW(
+        L"Winlogon", 0, FALSE,
+        DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS | DESKTOP_HOOKCONTROL);
+    if (!wlDesk || !SetThreadDesktop(wlDesk)) {
+        LogAlways(
+            L"[winlogon] WinlogonDesktopHookThread failed to attach (err=%lu)",
+            GetLastError());
+        if (wlDesk) {
+            CloseDesktop(wlDesk);
+        }
+        return 0;
+    }
+
+    MSG msg{};
+    PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE);
+    g_winlogonHookTid.store(GetCurrentThreadId(), std::memory_order_release);
+
+    HHOOK hook =
+        SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, nullptr, 0);
+    if (!hook) {
+        LogAlways(
+            L"[winlogon] SetWindowsHookExW(Winlogon) failed (err=%lu)",
+            GetLastError());
+    } else {
+        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        UnhookWindowsHookEx(hook);
+    }
+
+    g_winlogonHookTid.store(0, std::memory_order_release);
+    if (origDesk) {
+        SetThreadDesktop(origDesk);
+    }
+    CloseDesktop(wlDesk);
+    return 0;
+}
+
+void StartLockscreenHooks(const wchar_t* reason) {
+    g_sessionLocked.store(true, std::memory_order_release);
+    const bool alreadyArmed =
+        (g_defaultLlHook != nullptr && g_winlogonHookThread != nullptr);
+    if (!g_defaultLlHook) {
+        g_defaultLlHook =
+            SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, nullptr, 0);
+    }
+    if (!g_winlogonHookThread) {
+        g_winlogonHookTid.store(0, std::memory_order_release);
+        g_winlogonHookThread = CreateThread(
+            nullptr, 0, WinlogonDesktopHookThread, nullptr, 0, nullptr);
+    }
+    if (!alreadyArmed) {
+        LogInfo(
+            L"[winlogon] Lockscreen keyboard hooks armed (%s: Default=%d Winlogon=%d)",
+            reason, g_defaultLlHook ? 1 : 0, g_winlogonHookThread ? 1 : 0);
+    }
+}
+
+void StopLockscreenHooks() {
+    const bool wasActive =
+        g_sessionLocked.exchange(false, std::memory_order_acq_rel) ||
+        g_defaultLlHook != nullptr || g_winlogonHookThread != nullptr;
+    for (auto& flag : g_swallowedKey) {
+        flag.store(false, std::memory_order_release);
+    }
+    if (g_defaultLlHook) {
+        UnhookWindowsHookEx(g_defaultLlHook);
+        g_defaultLlHook = nullptr;
+    }
+    if (g_winlogonHookThread) {
+        for (int i = 0; i < 20; ++i) {
+            DWORD tid = g_winlogonHookTid.load(std::memory_order_acquire);
+            if (tid != 0) {
+                PostThreadMessageW(tid, WM_QUIT, 0, 0);
+                break;
+            }
+            if (WaitForSingleObject(g_winlogonHookThread, 10) ==
+                WAIT_OBJECT_0) {
+                break;
+            }
+        }
+        WaitForSingleObject(g_winlogonHookThread, 1000);
+        CloseHandle(g_winlogonHookThread);
+        g_winlogonHookThread = nullptr;
+        g_winlogonHookTid.store(0, std::memory_order_release);
+    }
+    if (wasActive) {
+        LogInfo(L"[winlogon] Lockscreen keyboard hooks disarmed");
+    }
+}
+
+void HandleHotkeyTrigger(HWND hwnd, int hotkeyId, const wchar_t* source) {
+    const RegisteredHotkey* hk = FindRegisteredHotkeyById(hotkeyId);
+    if (!hk) {
+        return;
+    }
+    if (hk->action == HotkeyAction::ScreenOff && IsWakeGuardActive()) {
+        LogInfo(L"[winlogon] Screen Off hotkey ignored during wake guard");
+        return;
+    }
+
+    if (!hk->waitForRelease) {
+        ExecuteHotkeyAction(hwnd, *hk);
+        return;
+    }
+
+    if (g_hasPendingHotkey) {
+        return;
+    }
+    g_hasPendingHotkey = true;
+    g_pendingHotkey = *hk;
+    g_keyReleaseDeadline = GetTickCount64() + kMaxKeyReleaseWaitMs;
+    SetTimer(hwnd, kTimerWaitKeyRelease, kKeyReleasePollMs, nullptr);
+    LogInfo(L"[winlogon] %s hotkey pressed (%s); waiting for key release",
+            hk->label.c_str(), source);
+}
+
 LRESULT CALLBACK ControlWndProc(HWND hwnd,
                                 UINT msg,
                                 WPARAM wParam,
@@ -2400,12 +2750,31 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd,
             g_lidStateInitialized = false;
             g_lidClosed = false;
             ApplyAllHotkeySettings(hwnd);
+            g_hardLocked = IsCurrentSessionLocked();
+            g_softLockHookActive = false;
+            if (g_hardLocked) {
+                StartLockscreenHooks(L"already locked");
+            }
             return 0;
 
         case WM_WTSSESSION_CHANGE:
-            if (wParam == WTS_SESSION_LOGOFF) {
+            if (wParam == WTS_SESSION_LOCK) {
+                g_hardLocked = true;
+                g_softLockHookActive = false;
+                KillTimer(hwnd, kTimerSoftLockWatch);
+                StartLockscreenHooks(L"session lock");
+            } else if (wParam == WTS_SESSION_UNLOCK) {
+                g_hardLocked = false;
+                g_softLockHookActive = false;
+                KillTimer(hwnd, kTimerSoftLockWatch);
+                StopLockscreenHooks();
+            } else if (wParam == WTS_SESSION_LOGOFF) {
                 LogInfo(
                     L"[winlogon] Session logoff detected; releasing Default desktop");
+                g_hardLocked = false;
+                g_softLockHookActive = false;
+                KillTimer(hwnd, kTimerSoftLockWatch);
+                StopLockscreenHooks();
                 FinishFlowRestoreAll(hwnd, L"session logoff");
                 g_reattachDesktop = true;
                 DestroyWindow(hwnd);
@@ -2434,34 +2803,13 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd,
             }
             break;
 
-        case WM_HOTKEY: {
-            const RegisteredHotkey* hk =
-                FindRegisteredHotkeyById(static_cast<int>(wParam));
-            if (!hk) {
-                return 0;
-            }
-            if (hk->action == HotkeyAction::ScreenOff && IsWakeGuardActive()) {
-                LogInfo(
-                    L"[winlogon] Screen Off hotkey ignored during wake guard");
-                return 0;
-            }
-
-            if (!hk->waitForRelease) {
-                ExecuteHotkeyAction(hwnd, *hk);
-                return 0;
-            }
-
-            if (g_hasPendingHotkey) {
-                return 0;
-            }
-            g_hasPendingHotkey = true;
-            g_pendingHotkey = *hk;
-            g_keyReleaseDeadline = GetTickCount64() + kMaxKeyReleaseWaitMs;
-            SetTimer(hwnd, kTimerWaitKeyRelease, kKeyReleasePollMs, nullptr);
-            LogInfo(L"[winlogon] %s hotkey pressed; waiting for key release",
-                    hk->label.c_str());
+        case WM_HOTKEY:
+            HandleHotkeyTrigger(hwnd, static_cast<int>(wParam), L"WM_HOTKEY");
             return 0;
-        }
+
+        case kMsgLockscreenHotkey:
+            HandleHotkeyTrigger(hwnd, static_cast<int>(wParam), L"lockscreen");
+            return 0;
 
         case WM_TIMER:
             if (wParam == kTimerWaitKeyRelease) {
@@ -2484,6 +2832,20 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd,
                 FinishFlowRestoreAll(hwnd, L"watchdog");
                 return 0;
             }
+            if (wParam == kTimerSoftLockWatch) {
+                if (!g_softLockHookActive || g_hardLocked) {
+                    KillTimer(hwnd, kTimerSoftLockWatch);
+                    return 0;
+                }
+                const ULONGLONG now = GetTickCount64();
+                if (now >= g_softLockArmedTick + kSoftLockSettleMs &&
+                    g_displayOn && !IsForegroundLockApp()) {
+                    KillTimer(hwnd, kTimerSoftLockWatch);
+                    g_softLockHookActive = false;
+                    StopLockscreenHooks();
+                }
+                return 0;
+            }
             break;
 
         case kMsgReloadSettings:
@@ -2496,6 +2858,10 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd,
             return 0;
 
         case WM_DESTROY:
+            g_hardLocked = false;
+            g_softLockHookActive = false;
+            KillTimer(hwnd, kTimerSoftLockWatch);
+            StopLockscreenHooks();
             KillTimer(hwnd, kTimerWaitKeyRelease);
             KillTimer(hwnd, kTimerWatchdog);
             g_hasPendingHotkey = false;
@@ -2690,7 +3056,7 @@ BOOL Wh_ModInit() {
         }
 
         g_role = Role::UmpoHost;
-        LogInfo(L"[umpo] Winlogon Tweaks v0.2.1 initialized");
+        LogInfo(L"[umpo] Winlogon Tweaks v0.2.6 initialized");
         return TRUE;
     }
 
@@ -2741,7 +3107,7 @@ BOOL Wh_ModInit() {
 
         g_role = Role::Winlogon;
         LogInfo(
-            L"[winlogon] Winlogon Tweaks v0.2.1 initialized (SoftLock=%d SlideToShutdown=%d)",
+            L"[winlogon] Winlogon Tweaks v0.2.6 initialized (SoftLock=%d SlideToShutdown=%d)",
             g_softLockReady ? 1 : 0, g_slideToShutdownReady ? 1 : 0);
         return TRUE;
     }
