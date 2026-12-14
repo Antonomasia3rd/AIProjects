@@ -1,0 +1,462 @@
+// ==WindhawkMod==
+// @id              restore-legacy-battery-saver-signal
+// @name            Restore Legacy Battery Saver Signal
+// @description     Restores legacy Battery Saver status and notifications on Windows 11 24H2+ whenever Energy Saver is active, using a single Power service process
+// @version         2.0.0
+// @include         svchost.exe
+// ==/WindhawkMod==
+
+// ==WindhawkModReadme==
+/*
+# Restore Legacy Battery Saver Signal
+
+Starting in Windows 11 24H2, Microsoft replaced Battery Saver with **Energy Saver**, which uses a three-state model (`Off`, `Standard` when battery > 20% or on AC, and `HighSavings` when battery ≤ 20%).
+
+In `ntoskrnl!PopEsEvaluateNextStateV2`, the 20% threshold is hardcoded (`cmp eax, 0x14`), and `ntoskrnl!PopEsPublishStateV2` only sets the legacy Battery Saver outputs (`WNF_PO_ENERGY_SAVER_STATE` bit 1 and `GUID_POWER_SAVING_STATUS = 1`) when `PopEsState == 0xF0` (`HighSavings`). As a result, third-party apps (Google Chrome, OneDrive, Battery Mode, Electron apps, and WinRT `PowerManager.EnergySaverStatus` callers) see Battery Saver as **Off** whenever Energy Saver is active above 20%.
+
+## How it works (single-process, zero hooks, 100% symbol-free)
+
+Because `ntoskrnl!PopCreateNotificationName` grants `NT AUTHORITY\SYSTEM` full read/write (`0x1F0003`) on `GUID_POWER_SAVING_STATUS`'s WNF state—and `WNF_PO_ENERGY_SAVER_STATE` also grants `SYSTEM` write access—this mod does **not** inject into third-party apps or hook any functions:
+
+1. Activates **only** inside the single `svchost.exe` instance hosting the `Power` service (`umpo.dll` / `-k DcomLaunch`, running as `NT AUTHORITY\SYSTEM`), and immediately unloads from all other `svchost.exe` processes.
+2. Subscribes to `GUID_ENERGY_SAVER_STATUS`, `GUID_POWER_SAVING_STATUS`, and `GUID_ACDC_POWER_SOURCE` via `powrprof.dll!PowerSettingRegisterNotification`.
+3. Whenever Energy Saver is active (`Standard` / `0x80`), republishes:
+   - `WNF_PO_ENERGY_SAVER_STATE` (`0x41C6013DA3BC2075`) with bit 1 (`0x02`) set, fixing `GetSystemPowerStatus` and WinRT `PowerManager.EnergySaverStatus` / `EnergySaverStatusChanged`.
+   - `GUID_POWER_SAVING_STATUS`'s WNF state (obtained via `NtPowerInformation(PowerSettingNotificationName)`) with `{changeStamp | 0x80000000, 4, 1}`, fixing `RegisterPowerSettingNotification` and `PowerSettingRegisterNotification` for all apps—including already-running ones, without restarting them.
+
+## Notes
+
+- On Windows 10 or Windows 11 23H2 and earlier (where `WNF_PO_ENERGY_SAVER_STATE_V2` does not exist), the mod detects this automatically and exits cleanly.
+- On desktop PCs without a battery (`BatteryPresent == 0`), `kernel32!GetSystemPowerStatus` skips reading `WNF_PO_ENERGY_SAVER_STATE`, though `GUID_POWER_SAVING_STATUS` notifications still work. On laptops with a battery, both work.
+*/
+// ==/WindhawkModReadme==
+
+// ==WindhawkModSettings==
+/*
+- onlyOnBattery: false
+  $name: Only report Battery Saver on battery power (DC)
+  $description: When enabled, legacy Battery Saver is only reported when Energy Saver is active AND the device is running on battery (matching pre-24H2 Battery Saver behavior). When disabled, any active Energy Saver state reports Battery Saver as ON, even while plugged in.
+*/
+// ==/WindhawkModSettings==
+
+#include <windows.h>
+#include <powrprof.h>
+
+#include <atomic>
+#include <cstdint>
+#include <cstring>
+#include <cwctype>
+
+namespace {
+
+#ifndef DEVICE_NOTIFY_CALLBACK
+#define DEVICE_NOTIFY_CALLBACK 2
+#endif
+
+#ifndef PBT_POWERSETTINGCHANGE
+#define PBT_POWERSETTINGCHANGE 0x8013
+#endif
+
+// {E00958C0-C213-4ACE-AC77-FECCED2EEEA5}
+constexpr GUID kGuidPowerSavingStatus = {
+    0xE00958C0, 0xC213, 0x4ACE, {0xAC, 0x77, 0xFE, 0xCC, 0xED, 0x2E, 0xEE, 0xA5}};
+
+// {550E8400-E29B-41D4-A716-446655440000}
+constexpr GUID kGuidEnergySaverStatus = {
+    0x550E8400, 0xE29B, 0x41D4, {0xA7, 0x16, 0x44, 0x66, 0x55, 0x44, 0x00, 0x00}};
+
+// {5D3E9A59-E9D5-4B00-A6BD-FF34FF516548}
+constexpr GUID kGuidAcDcPowerSource = {
+    0x5D3E9A59, 0xE9D5, 0x4B00, {0xA6, 0xBD, 0xFF, 0x34, 0xFF, 0x51, 0x65, 0x48}};
+
+// Verified from Windows 11 24H2/25H2 kernel32.dll & ntoskrnl.exe:
+// WNF_PO_ENERGY_SAVER_STATE:    8-byte payload, dword[0] bit 1 (0x02) = legacy Battery Saver on
+// WNF_PO_ENERGY_SAVER_STATE_V2: 4-byte payload, 0x00 = Off, 0x80 = Standard, 0xF0 = HighSavings
+constexpr uint64_t kWnfPoEnergySaverState = 0x41C6013DA3BC2075ULL;
+constexpr uint64_t kWnfPoEnergySaverStateV2 = 0x41C6013DA3BDC875ULL;
+
+constexpr DWORD kEnergySaverV1EngagedBit = 0x02;
+constexpr ULONG kSystemBatteryStateInfoLevel = 5;
+constexpr ULONG kPowerSettingNotificationNameInfoLevel = 0x3A;
+
+constexpr bool NtSuccess(LONG status) {
+    return status >= 0;
+}
+
+using DeviceNotifyCallbackRoutine_t = ULONG(CALLBACK*)(PVOID context, ULONG type, PVOID setting);
+
+struct DeviceNotifySubscribeParameters {
+    DeviceNotifyCallbackRoutine_t Callback;
+    PVOID Context;
+};
+
+struct PowerSettingNotificationNameInput {
+    GUID settingGuid;
+    ULONG sessionId;
+};
+static_assert(sizeof(PowerSettingNotificationNameInput) == 0x14,
+              "PowerSettingNotificationNameInput must be 20 bytes");
+
+struct PowerSettingWnfPayload {
+    DWORD changeStamp;
+    DWORD dataLength;
+    DWORD data;
+};
+static_assert(sizeof(PowerSettingWnfPayload) == 12,
+              "PowerSettingWnfPayload must be 12 bytes");
+
+using NtQueryWnfStateData_t = LONG(NTAPI*)(
+    const uint64_t* stateName,
+    const void* typeId,
+    const void* explicitScope,
+    ULONG* changeStamp,
+    PVOID buffer,
+    ULONG* bufferSize);
+
+using NtUpdateWnfStateData_t = LONG(NTAPI*)(
+    const uint64_t* stateName,
+    const void* buffer,
+    ULONG length,
+    const void* typeId,
+    const void* explicitScope,
+    ULONG matchingChangeStamp,
+    ULONG checkStamp);
+
+using NtPowerInformation_t = LONG(NTAPI*)(
+    ULONG informationLevel,
+    PVOID inputBuffer,
+    ULONG inputBufferLength,
+    PVOID outputBuffer,
+    ULONG outputBufferLength);
+
+using PowerSettingRegisterNotification_t = DWORD(WINAPI*)(
+    LPCGUID settingGuid,
+    DWORD flags,
+    HANDLE recipient,
+    PHPOWERNOTIFY registrationHandle);
+
+using PowerSettingUnregisterNotification_t = DWORD(WINAPI*)(HPOWERNOTIFY registrationHandle);
+
+NtQueryWnfStateData_t g_ntQueryWnfStateData = nullptr;
+NtUpdateWnfStateData_t g_ntUpdateWnfStateData = nullptr;
+NtPowerInformation_t g_ntPowerInformation = nullptr;
+PowerSettingRegisterNotification_t g_powerSettingRegister = nullptr;
+PowerSettingUnregisterNotification_t g_powerSettingUnregister = nullptr;
+
+uint64_t g_powerSavingWnfName = 0;
+HPOWERNOTIFY g_energySaverNotify = nullptr;
+HPOWERNOTIFY g_powerSavingNotify = nullptr;
+HPOWERNOTIFY g_acDcNotify = nullptr;
+
+SRWLOCK g_syncLock = SRWLOCK_INIT;
+std::atomic<bool> g_onlyOnBattery{false};
+std::atomic<bool> g_unloading{false};
+std::atomic<uint32_t> g_syntheticStampCounter{0};
+
+bool ContainsCaseInsensitive(const wchar_t* haystack, const wchar_t* needle) {
+    if (!haystack || !needle || !*needle) {
+        return false;
+    }
+    for (const wchar_t* p = haystack; *p; ++p) {
+        const wchar_t* a = p;
+        const wchar_t* b = needle;
+        while (*a && *b && std::towlower(*a) == std::towlower(*b)) {
+            ++a;
+            ++b;
+        }
+        if (!*b) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool IsTargetPowerServiceHost() {
+    if (GetModuleHandleW(L"umpo.dll") != nullptr) {
+        return true;
+    }
+    const wchar_t* cmdLine = GetCommandLineW();
+    return ContainsCaseInsensitive(cmdLine, L"DcomLaunch");
+}
+
+bool QueryEnergySaverV2(DWORD* outState) {
+    if (!g_ntQueryWnfStateData || !outState) {
+        return false;
+    }
+    DWORD state = 0;
+    ULONG size = sizeof(state);
+    ULONG stamp = 0;
+    LONG status = g_ntQueryWnfStateData(
+        &kWnfPoEnergySaverStateV2, nullptr, nullptr, &stamp, &state, &size);
+    if (!NtSuccess(status) || size != sizeof(state)) {
+        return false;
+    }
+    *outState = state;
+    return true;
+}
+
+bool IsOnBatteryPower() {
+    if (!g_ntPowerInformation) {
+        return true;
+    }
+    SYSTEM_BATTERY_STATE sbs{};
+    LONG status = g_ntPowerInformation(
+        kSystemBatteryStateInfoLevel, nullptr, 0, &sbs, sizeof(sbs));
+    if (!NtSuccess(status)) {
+        return true;
+    }
+    return sbs.BatteryPresent && !sbs.AcOnLine;
+}
+
+bool QueryPowerSavingWnfName(uint64_t* outWnfName) {
+    if (!g_ntPowerInformation || !outWnfName) {
+        return false;
+    }
+    PowerSettingNotificationNameInput input{};
+    input.settingGuid = kGuidPowerSavingStatus;
+    input.sessionId = static_cast<ULONG>(-1);
+
+    uint64_t wnfName = 0;
+    LONG status = g_ntPowerInformation(
+        kPowerSettingNotificationNameInfoLevel,
+        &input,
+        sizeof(input),
+        &wnfName,
+        sizeof(wnfName));
+    if (!NtSuccess(status) || wnfName == 0) {
+        return false;
+    }
+    *outWnfName = wnfName;
+    return true;
+}
+
+DWORD NextSyntheticChangeStamp() {
+    // High bit set (0x80000001..0xFFFFFFFF) so our stamp never collides with
+    // ntoskrnl!PopPowerSettingChangeStamp (1..0x7FFFFFFF).
+    uint32_t next = g_syntheticStampCounter.fetch_add(1, std::memory_order_relaxed) + 1;
+    return 0x80000000U | (next & 0x7FFFFFFFU);
+}
+
+void PublishLegacyWnfEnergySaverBit(bool engaged) {
+    DWORD payload[2] = {1, 0xFFFFFFFFU};
+    ULONG size = sizeof(payload);
+    ULONG stamp = 0;
+    LONG qStatus = g_ntQueryWnfStateData(
+        &kWnfPoEnergySaverState, nullptr, nullptr, &stamp, payload, &size);
+    if (!NtSuccess(qStatus) || size < sizeof(DWORD)) {
+        payload[0] = 1;
+        payload[1] = 0xFFFFFFFFU;
+        size = sizeof(payload);
+    }
+
+    const bool currentlyEngaged = (payload[0] & kEnergySaverV1EngagedBit) != 0;
+    if (currentlyEngaged == engaged) {
+        return;
+    }
+
+    if (engaged) {
+        payload[0] |= kEnergySaverV1EngagedBit;
+    } else {
+        payload[0] &= ~kEnergySaverV1EngagedBit;
+    }
+
+    LONG uStatus = g_ntUpdateWnfStateData(
+        &kWnfPoEnergySaverState,
+        payload,
+        size,
+        nullptr,
+        nullptr,
+        0,
+        0);
+    if (!NtSuccess(uStatus)) {
+        Wh_Log(L"NtUpdateWnfStateData(WNF_PO_ENERGY_SAVER_STATE) failed: 0x%08X",
+               static_cast<unsigned int>(uStatus));
+    }
+}
+
+void PublishLegacyPowerSavingSetting(bool engaged) {
+    if (g_powerSavingWnfName == 0) {
+        QueryPowerSavingWnfName(&g_powerSavingWnfName);
+        if (g_powerSavingWnfName == 0) {
+            return;
+        }
+    }
+
+    PowerSettingWnfPayload payload{};
+    ULONG size = sizeof(payload);
+    ULONG stamp = 0;
+    LONG qStatus = g_ntQueryWnfStateData(
+        &g_powerSavingWnfName, nullptr, nullptr, &stamp, &payload, &size);
+
+    const DWORD desiredData = engaged ? 1U : 0U;
+    if (NtSuccess(qStatus) && size == sizeof(payload) &&
+        payload.dataLength == sizeof(DWORD) && payload.data == desiredData) {
+        return;
+    }
+
+    PowerSettingWnfPayload updated{};
+    updated.changeStamp = NextSyntheticChangeStamp();
+    updated.dataLength = sizeof(DWORD);
+    updated.data = desiredData;
+
+    LONG uStatus = g_ntUpdateWnfStateData(
+        &g_powerSavingWnfName,
+        &updated,
+        sizeof(updated),
+        nullptr,
+        nullptr,
+        0,
+        0);
+    if (!NtSuccess(uStatus)) {
+        Wh_Log(L"NtUpdateWnfStateData(GUID_POWER_SAVING_STATUS) failed: 0x%08X",
+               static_cast<unsigned int>(uStatus));
+    }
+}
+
+void SyncLegacyBatterySaverState(bool restoringStockOnUnload = false) {
+    AcquireSRWLockExclusive(&g_syncLock);
+
+    DWORD stateV2 = 0;
+    if (QueryEnergySaverV2(&stateV2)) {
+        bool desiredLegacyOn = false;
+        if (restoringStockOnUnload) {
+            // Stock 24H2 behavior: legacy Battery Saver is ON only when PopEsState == 0xF0.
+            desiredLegacyOn = (stateV2 == 0xF0);
+        } else if (stateV2 != 0) {
+            desiredLegacyOn = !g_onlyOnBattery.load(std::memory_order_relaxed) ||
+                              IsOnBatteryPower();
+        }
+
+        PublishLegacyWnfEnergySaverBit(desiredLegacyOn);
+        PublishLegacyPowerSavingSetting(desiredLegacyOn);
+    }
+
+    ReleaseSRWLockExclusive(&g_syncLock);
+}
+
+ULONG CALLBACK PowerSettingCallback(PVOID /*context*/, ULONG type, PVOID setting) {
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return ERROR_SUCCESS;
+    }
+    if (type != PBT_POWERSETTINGCHANGE || !setting) {
+        return ERROR_SUCCESS;
+    }
+
+    auto* pbs = static_cast<const POWERBROADCAST_SETTING*>(setting);
+    if (IsEqualGUID(pbs->PowerSetting, kGuidEnergySaverStatus) ||
+        IsEqualGUID(pbs->PowerSetting, kGuidPowerSavingStatus) ||
+        (g_onlyOnBattery.load(std::memory_order_relaxed) &&
+         IsEqualGUID(pbs->PowerSetting, kGuidAcDcPowerSource))) {
+        SyncLegacyBatterySaverState();
+    }
+
+    return ERROR_SUCCESS;
+}
+
+void LoadSettings() {
+    g_onlyOnBattery.store(
+        Wh_GetIntSetting(L"onlyOnBattery") != 0, std::memory_order_relaxed);
+}
+
+}  // namespace
+
+BOOL Wh_ModInit() {
+    if (!IsTargetPowerServiceHost()) {
+        return FALSE;
+    }
+
+    LoadSettings();
+
+    HMODULE hNtdll = GetModuleHandleW(L"ntdll.dll");
+    if (!hNtdll) {
+        return FALSE;
+    }
+
+    g_ntQueryWnfStateData = reinterpret_cast<NtQueryWnfStateData_t>(
+        GetProcAddress(hNtdll, "NtQueryWnfStateData"));
+    g_ntUpdateWnfStateData = reinterpret_cast<NtUpdateWnfStateData_t>(
+        GetProcAddress(hNtdll, "NtUpdateWnfStateData"));
+    g_ntPowerInformation = reinterpret_cast<NtPowerInformation_t>(
+        GetProcAddress(hNtdll, "NtPowerInformation"));
+    if (!g_ntQueryWnfStateData || !g_ntUpdateWnfStateData || !g_ntPowerInformation) {
+        return FALSE;
+    }
+
+    // Verify Windows 11 24H2+ Energy Saver V2 is active on this OS.
+    DWORD probeState = 0;
+    if (!QueryEnergySaverV2(&probeState)) {
+        Wh_Log(L"WNF_PO_ENERGY_SAVER_STATE_V2 unavailable (pre-24H2 OS); exiting.");
+        return FALSE;
+    }
+
+    HMODULE hPowrprof = GetModuleHandleW(L"powrprof.dll");
+    if (!hPowrprof) {
+        hPowrprof = LoadLibraryW(L"powrprof.dll");
+    }
+    if (!hPowrprof) {
+        return FALSE;
+    }
+
+    g_powerSettingRegister = reinterpret_cast<PowerSettingRegisterNotification_t>(
+        GetProcAddress(hPowrprof, "PowerSettingRegisterNotification"));
+    g_powerSettingUnregister = reinterpret_cast<PowerSettingUnregisterNotification_t>(
+        GetProcAddress(hPowrprof, "PowerSettingUnregisterNotification"));
+    if (!g_powerSettingRegister || !g_powerSettingUnregister) {
+        return FALSE;
+    }
+
+    QueryPowerSavingWnfName(&g_powerSavingWnfName);
+
+    DeviceNotifySubscribeParameters params{};
+    params.Callback = PowerSettingCallback;
+    params.Context = nullptr;
+
+    DWORD err = g_powerSettingRegister(
+        &kGuidEnergySaverStatus, DEVICE_NOTIFY_CALLBACK, &params, &g_energySaverNotify);
+    if (err != ERROR_SUCCESS) {
+        Wh_Log(L"Failed to register GUID_ENERGY_SAVER_STATUS: %lu", err);
+        return FALSE;
+    }
+
+    // Also subscribe to GUID_POWER_SAVING_STATUS and GUID_ACDC_POWER_SOURCE so we
+    // immediately re-sync if the kernel resets GUID_POWER_SAVING_STATUS or AC/DC changes.
+    g_powerSettingRegister(
+        &kGuidPowerSavingStatus, DEVICE_NOTIFY_CALLBACK, &params, &g_powerSavingNotify);
+    g_powerSettingRegister(
+        &kGuidAcDcPowerSource, DEVICE_NOTIFY_CALLBACK, &params, &g_acDcNotify);
+
+    // Sync once immediately in case Energy Saver is already ON.
+    SyncLegacyBatterySaverState();
+
+    Wh_Log(L"Initialized in Power service host (WNF=0x%016llX, stateV2=0x%lX).",
+           static_cast<unsigned long long>(g_powerSavingWnfName),
+           probeState);
+    return TRUE;
+}
+
+void Wh_ModUninit() {
+    g_unloading.store(true, std::memory_order_release);
+
+    if (g_powerSettingUnregister) {
+        if (g_energySaverNotify) {
+            g_powerSettingUnregister(g_energySaverNotify);
+            g_energySaverNotify = nullptr;
+        }
+        if (g_powerSavingNotify) {
+            g_powerSettingUnregister(g_powerSavingNotify);
+            g_powerSavingNotify = nullptr;
+        }
+        if (g_acDcNotify) {
+            g_powerSettingUnregister(g_acDcNotify);
+            g_acDcNotify = nullptr;
+        }
+    }
+
+    // Restore stock Windows 11 24H2 legacy state on unload.
+    SyncLegacyBatterySaverState(/*restoringStockOnUnload=*/true);
+}
+
+void Wh_ModSettingsChanged() {
+    LoadSettings();
+    SyncLegacyBatterySaverState();
+}
