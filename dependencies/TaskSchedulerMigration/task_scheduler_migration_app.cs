@@ -812,7 +812,7 @@ static class TaskSchedulerMigration
     {
         if (String.IsNullOrEmpty(sddl) || String.IsNullOrWhiteSpace(oldSid) || String.IsNullOrWhiteSpace(newSid))
             return sddl;
-        string pattern = @"(?<![A-Za-z0-9\-])" + Regex.Escape(oldSid.Trim()) + @"(?![A-Za-z0-9\-])";
+        string pattern = @"(?<![A-Za-z0-9\-])" + Regex.Escape(oldSid.Trim()) + @"(?![0-9\-])";
         return Regex.Replace(sddl, pattern, newSid.Trim(), RegexOptions.IgnoreCase);
     }
 
