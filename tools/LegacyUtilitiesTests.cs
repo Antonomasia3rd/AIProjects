@@ -1129,8 +1129,9 @@ static class LegacyUtilitiesTests
             "Always UIAccess native System32 validation supports long Windows paths");
         Check(
             source.Contains("CopyEnvironmentToRequest(") &&
-            !source.Contains("CreateEnvironmentBlock"),
-            "Always UIAccess forwards the caller environment instead of inheriting the service environment");
+            source.Contains("pCreateEnvironmentBlock(&cleanEnv, token, FALSE)") &&
+            source.Contains("callerElevated"),
+            "Always UIAccess forwards elevated caller environments and isolates non-elevated callers with a clean user environment");
         Check(
             source.Contains("PipeReadWithStop(") &&
             source.Contains("PipeWriteWithStop(") &&

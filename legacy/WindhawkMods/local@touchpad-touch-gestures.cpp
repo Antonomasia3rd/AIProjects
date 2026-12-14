@@ -1,0 +1,1637 @@
+// ==WindhawkMod==
+// @id              touchpad-touch-gestures
+// @name            Touchpad Touchscreen-Style Gestures
+// @description     Brings Windows 11's fluid 3-finger (app switch) and 4-finger (desktop switch) touchscreen animations to Precision Touchpads, including over elevated windows and with automatic suppression of built-in touchpad swipes.
+// @version         0.4.0
+// @author          Antonomasia3rd
+// @include         ctfmon.exe
+// @include         explorer.exe
+// @architecture    x86-64
+// @compilerOptions -luser32 -lhid -ladvapi32 -lwtsapi32
+// ==/WindhawkMod==
+
+// ==WindhawkModReadme==
+/*
+# Touchpad Touchscreen-Style Gestures
+
+Reads multi-finger Precision Touchpad contacts via Windows Raw Input HID
+(`HID_USAGE_PAGE_DIGITIZER` / `HID_USAGE_DIGITIZER_TOUCH_PAD`) and bridges
+3-finger and 4-finger touches/swipes to synthetic touchscreen contacts
+(`PT_TOUCH`), triggering Windows 11's native follow-the-finger touchscreen
+animations for switching apps (3 fingers), switching virtual desktops
+(4 fingers), Task View, and Show Desktop.
+
+## How It Works
+
+- **`ctfmon.exe` (UIAccess worker):** Runs the Raw HID reader and synthetic
+  touch injector inside the interactive session's `ctfmon.exe` (`UIAccess=1`),
+  so gestures work seamlessly even when an **elevated (Administrator)** window
+  is in the foreground. If `ctfmon.exe` is not running or excluded, the shell's
+  `explorer.exe` automatically acts as a fallback worker.
+- **`explorer.exe` (native swipe suppressor):** Hooks
+  `TouchpadSettingsManager::GetGestureTarget` in `twinui.dll` to suppress
+  Windows' built-in 3-finger and 4-finger touchpad swipes automatically while
+  a Raw HID listener is active (leaving 3- and 4-finger taps untouched), so you
+  do not need to disable swipes manually in Windows Settings.
+- **Immediate touch animation:** In the default **Immediate on touch** mode,
+  the native Windows 11 preview triggers as soon as 3 or 4 fingers touch the
+  touchpad (with a brief 24 ms coalesce window so 4-finger landings don't flash
+  3-finger first). Switch to **Swipe only** if you prefer requiring finger
+  travel before injecting touch contacts.
+
+## Requirement
+
+Windows 11's 3- and 4-finger touchscreen gesture engine requires
+`HKCU\Control Panel\Desktop\TouchGestureSetting` (`REG_DWORD`) to be `1`:
+- Touchscreen devices: **Settings > Bluetooth & devices > Touch > Three- and
+  four-finger touch gestures**.
+- Non-touchscreen laptops: set the registry value to `1` manually, or turn on
+  the opt-in **Auto-enable TouchGestureSetting** setting in this mod.
+*/
+// ==/WindhawkModReadme==
+
+// ==WindhawkModSettings==
+/*
+- enableThreeFinger: true
+  $name: Enable 3-finger touchscreen animations
+  $description: Bridge 3-finger Precision Touchpad touches/swipes to native 3-finger touchscreen animations (app switching, Task View, show desktop).
+- enableFourFinger: true
+  $name: Enable 4-finger touchscreen animations
+  $description: Bridge 4-finger Precision Touchpad touches/swipes to native 4-finger touchscreen animations (virtual desktop switching, Task View, show desktop).
+- suppressNativeSwipes: true
+  $name: Suppress built-in Windows touchpad swipes
+  $description: Hooks twinui.dll in explorer.exe to block Windows' default 3- and 4-finger touchpad swipe actions automatically (leaves taps untouched) so you don't need to set Swipes to Nothing in Settings.
+- triggerMode: immediate
+  $name: Activation trigger
+  $description: Immediate triggers the Windows 11 preview as soon as 3 or 4 fingers touch the touchpad (just like a touchscreen). Swipe waits for finger movement past the deadzone so quick taps never trigger touch input.
+  $options:
+  - immediate: Immediate on touch (touchscreen-like)
+  - swipe: On swipe only (preserve quick taps)
+- sensitivity: 100
+  $name: Swipe sensitivity (%)
+  $description: Controls how far synthetic touch contacts travel across the screen relative to touchpad width (25 to 400).
+- verticalSensitivity: 100
+  $name: Vertical sensitivity multiplier (%, opt-in)
+  $description: Multiplier for vertical swipe travel relative to horizontal sensitivity (50 to 400; default 100 = 1:1 native aspect ratio).
+- swipeDeadzoneTenthsPct: 12
+  $name: Swipe start deadzone (0.1% of touchpad width, Swipe mode)
+  $description: Used in Swipe mode only. Minimum finger travel before injecting touch contacts (0 to 100; default 12 = 1.2%).
+- fourFingerSettleMs: 24
+  $name: 4-finger landing coalesce window (ms)
+  $description: When both 3- and 4-finger gestures are enabled, briefly waits for a 4th finger before committing a 3-finger touch (0 to 80 ms).
+- invertHorizontal: false
+  $name: Invert horizontal swipe direction
+  $description: Reverses left/right swipe direction.
+- invertVertical: false
+  $name: Invert vertical swipe direction
+  $description: Reverses up/down swipe direction.
+- palmRejection: false
+  $name: Filter low-confidence HID contacts (opt-in)
+  $description: Ignores touchpad contacts flagged as low-confidence/palm by the driver (HID Confidence usage 0x47) so a resting palm does not trigger 3- or 4-finger gestures.
+- disableInFullscreen: false
+  $name: Disable over fullscreen apps and games (opt-in)
+  $description: Skips synthetic touch injection while a fullscreen D3D app, game, or presentation is active.
+- injectionBackend: synthetic
+  $name: Touch injection backend
+  $description: Synthetic uses CreateSyntheticPointerDevice (cleanly destroyed on unload, with automatic fallback to legacy). Legacy uses InitializeTouchInjection + InjectTouchInput.
+  $options:
+  - synthetic: Synthetic pointer device (recommended)
+  - legacy: Legacy touch injection (InjectTouchInput)
+- autoEnableTouchGestures: false
+  $name: Auto-enable TouchGestureSetting (opt-in)
+  $description: If enabled, sets HKCU\Control Panel\Desktop\TouchGestureSetting = 1 on startup so Windows 11 enables 3- and 4-finger touch animations even on laptops without a physical touchscreen.
+- debugLogging: false
+  $name: Debug logging
+  $description: Log detected touchpad devices, gesture start/end, suppressed native swipes, and UIAccess status to Windhawk Logs.
+*/
+// ==/WindhawkModSettings==
+
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+
+#include <windows.h>
+#include <hidusage.h>
+#include <hidpi.h>
+#include <wtsapi32.h>
+#include <windhawk_utils.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cwchar>
+#include <cwctype>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// Constants & Cross-Process Coordination
+// ---------------------------------------------------------------------------
+
+constexpr UINT WM_APP_SETTINGS = WM_APP + 1;
+
+constexpr UINT_PTR kTimerKeepAlive = 1;
+constexpr UINT_PTR kTimerSettle = 2;
+constexpr UINT_PTR kTimerExplorerSync = 3;
+
+constexpr UINT kKeepAliveMs = 16;
+constexpr UINT kExplorerSyncMs = 1500;
+
+constexpr PCWSTR kCtfmonActiveEventName =
+    L"Local\\WindhawkTouchpadTouchGesturesCtfmonActive";
+
+constexpr USAGE kPageGeneric = 0x01;
+constexpr USAGE kUsageX = 0x30;
+constexpr USAGE kUsageY = 0x31;
+constexpr USAGE kPageDigitizer = 0x0D;
+constexpr USAGE kUsageTouchPad = 0x05;
+constexpr USAGE kUsageTipSwitch = 0x42;
+constexpr USAGE kUsageConfidence = 0x47;
+constexpr USAGE kUsageContactId = 0x51;
+constexpr USAGE kUsageContactCount = 0x54;
+
+constexpr UINT32 kMaxInjectedContacts = 4;
+constexpr float kBaseScreenSpanFraction = 0.65f;
+constexpr float kFallbackAspectRatioYOverX = 0.62f;
+constexpr int kEdgeSafetyMarginPx = 32;
+
+// ABI-compatible definition for CreateSyntheticPointerDevice / InjectSyntheticPointerInput
+// (Windows 10 1809+ user32.dll) so compilation never depends on NTDDI_VERSION guards.
+DECLARE_HANDLE(HSYNTHETICPOINTERDEVICE_LOCAL);
+
+constexpr DWORD kPointerFeedbackNone = 3;
+
+struct SyntheticPointerTypeInfo {
+    POINTER_INPUT_TYPE type;
+    union {
+        POINTER_TOUCH_INFO touchInfo;
+        POINTER_PEN_INFO penInfo;
+    };
+};
+
+using PfnCreateSyntheticPointerDevice = HSYNTHETICPOINTERDEVICE_LOCAL(WINAPI*)(
+    POINTER_INPUT_TYPE pointerType,
+    ULONG maxCount,
+    DWORD mode);
+using PfnInjectSyntheticPointerInput = BOOL(WINAPI*)(
+    HSYNTHETICPOINTERDEVICE_LOCAL device,
+    const SyntheticPointerTypeInfo* pointerInfo,
+    UINT32 count);
+using PfnDestroySyntheticPointerDevice = VOID(WINAPI*)(
+    HSYNTHETICPOINTERDEVICE_LOCAL device);
+
+struct SyntheticPointerApi {
+    PfnCreateSyntheticPointerDevice create = nullptr;
+    PfnInjectSyntheticPointerInput inject = nullptr;
+    PfnDestroySyntheticPointerDevice destroy = nullptr;
+    bool loaded = false;
+
+    bool EnsureLoaded() {
+        if (!loaded) {
+            loaded = true;
+            HMODULE user32 = GetModuleHandleW(L"user32.dll");
+            if (user32) {
+                create = reinterpret_cast<PfnCreateSyntheticPointerDevice>(
+                    reinterpret_cast<void*>(
+                        GetProcAddress(user32, "CreateSyntheticPointerDevice")));
+                inject = reinterpret_cast<PfnInjectSyntheticPointerInput>(
+                    reinterpret_cast<void*>(
+                        GetProcAddress(user32, "InjectSyntheticPointerInput")));
+                destroy = reinterpret_cast<PfnDestroySyntheticPointerDevice>(
+                    reinterpret_cast<void*>(
+                        GetProcAddress(user32, "DestroySyntheticPointerDevice")));
+            }
+        }
+        return create != nullptr && inject != nullptr && destroy != nullptr;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Settings & State
+// ---------------------------------------------------------------------------
+
+enum class ProcessRole {
+    Unknown,
+    Ctfmon,
+    Explorer,
+};
+
+enum class InjectionBackend {
+    Synthetic,
+    Legacy,
+};
+
+enum class TriggerMode {
+    Immediate,
+    Swipe,
+};
+
+struct ModSettings {
+    bool enableThreeFinger = true;
+    bool enableFourFinger = true;
+    bool suppressNativeSwipes = true;
+    TriggerMode triggerMode = TriggerMode::Immediate;
+    int sensitivity = 100;
+    int verticalSensitivity = 100;
+    int swipeDeadzoneTenthsPct = 12;
+    int fourFingerSettleMs = 24;
+    bool invertHorizontal = false;
+    bool invertVertical = false;
+    bool palmRejection = false;
+    bool disableInFullscreen = false;
+    InjectionBackend backend = InjectionBackend::Synthetic;
+    bool autoEnableTouchGestures = false;
+    bool debugLogging = false;
+};
+
+struct TouchpadDevice {
+    bool valid = false;
+    bool hasContactCount = false;
+    bool hasConfidence = false;
+    USHORT contactCountCollection = 0;
+    std::vector<BYTE> preparsed;
+    std::vector<USHORT> fingerCollections;
+    double rangeX = 0.0;
+    double rangeY = 0.0;
+    double physX = 0.0;
+    double physY = 0.0;
+};
+
+struct RawContact {
+    ULONG id = 0;
+    LONG x = 0;
+    LONG y = 0;
+    bool tip = false;
+    bool confidence = true;
+};
+
+struct PendingGesture {
+    bool active = false;
+    UINT32 fingerCount = 0;
+    ULONGLONG startTickMs = 0;
+    double downCentroidX = 0.0;
+    double downCentroidY = 0.0;
+    double lastCentroidX = 0.0;
+    double lastCentroidY = 0.0;
+    const TouchpadDevice* device = nullptr;
+};
+
+struct ActiveTouchGesture {
+    bool active = false;
+    UINT32 contactCount = 0;  // 3 or 4
+    double startCentroidX = 0.0;
+    double startCentroidY = 0.0;
+    double rangeX = 1.0;
+    double rangeY = 1.0;
+    float aspectYOverX = kFallbackAspectRatioYOverX;
+    float dpiScale = 1.0f;
+    RECT monitorRect = {};
+    int anchorX = 0;
+    int anchorY = 0;
+    std::array<POINT, kMaxInjectedContacts> baseOffsets = {};
+    std::array<POINTER_TOUCH_INFO, kMaxInjectedContacts> lastContacts = {};
+};
+
+ProcessRole g_role = ProcessRole::Unknown;
+
+// Atomic mirrors for the twinui.dll hook (called on Explorer's input threads).
+std::atomic<bool> g_hookEnableThreeFinger{true};
+std::atomic<bool> g_hookEnableFourFinger{true};
+std::atomic<bool> g_hookSuppressNativeSwipes{true};
+std::atomic<bool> g_hookDebugLogging{false};
+std::atomic<bool> g_explorerHasRawListener{false};
+std::atomic<bool> g_shuttingDown{false};
+
+// Dedicated worker thread state.
+ModSettings g_settings;
+SyntheticPointerApi g_synthApi;
+HSYNTHETICPOINTERDEVICE_LOCAL g_synthDevice = nullptr;
+bool g_legacyTouchInitialized = false;
+bool g_usingLegacyFallback = false;
+
+HANDLE g_readyEvent = nullptr;
+HANDLE g_thread = nullptr;
+DWORD g_threadId = 0;
+HWND g_msgWindow = nullptr;
+HANDLE g_ctfmonActiveEvent = nullptr;
+bool g_wtsRegistered = false;
+bool g_rawInputRegistered = false;
+
+std::map<HANDLE, TouchpadDevice> g_devices;
+std::vector<RawContact> g_frame;
+ULONG g_frameExpected = 0;
+
+PendingGesture g_pending;
+ActiveTouchGesture g_gesture;
+bool g_waitForAllReleased = false;
+
+// twinui.dll suppression hook state (explorer.exe only).
+using PfnGetGestureTarget = HRESULT(__cdecl*)(void* pThis, int type, int direction, void** target);
+PfnGetGestureTarget g_getGestureTargetOriginal = nullptr;
+bool g_twinuiHookInstalled = false;
+bool g_twinuiHookGaveUp = false;
+int g_twinuiHookAttempts = 0;
+
+// ---------------------------------------------------------------------------
+// Process & Environment Helpers
+// ---------------------------------------------------------------------------
+
+int ClampInt(int value, int lo, int hi) {
+    return (std::max)(lo, (std::min)(value, hi));
+}
+
+int SettingInt(PCWSTR name, int lo, int hi) {
+    return ClampInt(Wh_GetIntSetting(name), lo, hi);
+}
+
+ProcessRole DetectProcessRole() {
+    WCHAR path[MAX_PATH] = {};
+    const DWORD len = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
+    if (len == 0 || len >= ARRAYSIZE(path)) {
+        return ProcessRole::Unknown;
+    }
+    const WCHAR* name = wcsrchr(path, L'\\');
+    name = name ? (name + 1) : path;
+    if (_wcsicmp(name, L"ctfmon.exe") == 0) {
+        return ProcessRole::Ctfmon;
+    }
+    if (_wcsicmp(name, L"explorer.exe") == 0) {
+        return ProcessRole::Explorer;
+    }
+    return ProcessRole::Unknown;
+}
+
+bool CurrentProcessHasUIAccess() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        return false;
+    }
+    DWORD uiAccess = 0;
+    DWORD returned = 0;
+    const BOOL ok = GetTokenInformation(
+        token, TokenUIAccess, &uiAccess, sizeof(uiAccess), &returned);
+    CloseHandle(token);
+    return ok && uiAccess != 0;
+}
+
+bool IsCtfmonWorkerActive() {
+    HANDLE ev = OpenEventW(SYNCHRONIZE, FALSE, kCtfmonActiveEventName);
+    if (!ev) {
+        return false;
+    }
+    const bool signaled = (WaitForSingleObject(ev, 0) == WAIT_OBJECT_0);
+    CloseHandle(ev);
+    return signaled;
+}
+
+bool IsFullscreenOrBusyActive() {
+    using PfnQueryUserNotificationState = HRESULT(WINAPI*)(int* state);
+    static PfnQueryUserNotificationState pQueryState = []() -> PfnQueryUserNotificationState {
+        HMODULE shell32 = LoadLibraryExW(
+            L"shell32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        return shell32
+                   ? reinterpret_cast<PfnQueryUserNotificationState>(
+                         reinterpret_cast<void*>(
+                             GetProcAddress(shell32, "SHQueryUserNotificationState")))
+                   : nullptr;
+    }();
+
+    if (!pQueryState) {
+        return false;
+    }
+    int state = 0;
+    if (FAILED(pQueryState(&state))) {
+        return false;
+    }
+    // QUNS_BUSY (2), QUNS_RUNNING_D3D_FULL_SCREEN (3), QUNS_PRESENTATION_MODE (4)
+    return state == 2 || state == 3 || state == 4;
+}
+
+int ShellWindowOwner() {
+    HWND shell = GetShellWindow();
+    if (!shell) {
+        return 0;
+    }
+    DWORD pid = 0;
+    GetWindowThreadProcessId(shell, &pid);
+    return pid == GetCurrentProcessId() ? 1 : -1;
+}
+
+bool IsSecondaryExplorerCommandLine() {
+    std::wstring cmd = GetCommandLineW();
+    for (auto& ch : cmd) {
+        ch = static_cast<wchar_t>(towlower(ch));
+    }
+    return cmd.find(L"/factory") != std::wstring::npos ||
+           cmd.find(L"-embedding") != std::wstring::npos ||
+           cmd.find(L"/separate") != std::wstring::npos;
+}
+
+UINT GetMonitorDpiSafe(HMONITOR mon) {
+    using PfnGetDpiForMonitor = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+    static PfnGetDpiForMonitor pGetDpi = []() -> PfnGetDpiForMonitor {
+        HMODULE shcore = LoadLibraryExW(
+            L"shcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        return shcore
+                   ? reinterpret_cast<PfnGetDpiForMonitor>(
+                         reinterpret_cast<void*>(
+                             GetProcAddress(shcore, "GetDpiForMonitor")))
+                   : nullptr;
+    }();
+    UINT dx = 96;
+    UINT dy = 96;
+    if (!pGetDpi || !mon || FAILED(pGetDpi(mon, 0, &dx, &dy)) || dx < 96) {
+        return 96;
+    }
+    return dx;
+}
+
+double LogicalRange(const HIDP_VALUE_CAPS& caps) {
+    const LONGLONG range =
+        static_cast<LONGLONG>(caps.LogicalMax) - static_cast<LONGLONG>(caps.LogicalMin);
+    return range > 0 ? static_cast<double>(range) : 0.0;
+}
+
+double PhysicalRange(const HIDP_VALUE_CAPS& caps) {
+    const LONGLONG range =
+        static_cast<LONGLONG>(caps.PhysicalMax) - static_cast<LONGLONG>(caps.PhysicalMin);
+    return range > 0 ? static_cast<double>(range) : 0.0;
+}
+
+void CheckTouchGestureSetting() {
+    HKEY key = nullptr;
+    const LSTATUS openRes = RegOpenKeyExW(
+        HKEY_CURRENT_USER,
+        L"Control Panel\\Desktop",
+        0,
+        KEY_QUERY_VALUE | (g_settings.autoEnableTouchGestures ? KEY_SET_VALUE : 0),
+        &key);
+    if (openRes != ERROR_SUCCESS) {
+        return;
+    }
+
+    DWORD value = 0;
+    DWORD type = 0;
+    DWORD size = sizeof(value);
+    const LSTATUS queryRes = RegQueryValueExW(
+        key, L"TouchGestureSetting", nullptr, &type,
+        reinterpret_cast<BYTE*>(&value), &size);
+    const bool enabled =
+        (queryRes == ERROR_SUCCESS && type == REG_DWORD && value != 0);
+
+    if (!enabled) {
+        if (g_settings.autoEnableTouchGestures) {
+            const DWORD one = 1;
+            const LSTATUS setRes = RegSetValueExW(
+                key, L"TouchGestureSetting", 0, REG_DWORD,
+                reinterpret_cast<const BYTE*>(&one), sizeof(one));
+            if (setRes == ERROR_SUCCESS) {
+                Wh_Log(L"Enabled HKCU\\Control Panel\\Desktop\\TouchGestureSetting = 1 (opt-in).");
+                SendNotifyMessageW(
+                    HWND_BROADCAST, WM_SETTINGCHANGE, 0,
+                    reinterpret_cast<LPARAM>(L"Control Panel\\Desktop"));
+            } else {
+                Wh_Log(L"Failed to set TouchGestureSetting = 1 (error=%ld).", setRes);
+            }
+        } else {
+            Wh_Log(
+                L"Note: HKCU\\Control Panel\\Desktop\\TouchGestureSetting is not 1. "
+                L"Windows 11 3-/4-finger touchscreen animations require it to be 1 "
+                L"(enable in Settings > Touch, or turn on Auto-enable TouchGestureSetting).");
+        }
+    }
+    RegCloseKey(key);
+}
+
+// ---------------------------------------------------------------------------
+// Native Windows Precision Touchpad Swipe Suppression (explorer.exe / twinui.dll)
+// ---------------------------------------------------------------------------
+
+HRESULT __cdecl GetGestureTarget_Hook(
+    void* pThis,
+    int type,
+    int direction,
+    void** target) {
+    if (!g_shuttingDown.load(std::memory_order_acquire) &&
+        g_hookSuppressNativeSwipes.load(std::memory_order_acquire) &&
+        target != nullptr &&
+        direction >= 1 && direction <= 4) {
+        const bool suppressThree =
+            (type == 1 && g_hookEnableThreeFinger.load(std::memory_order_acquire));
+        const bool suppressFour =
+            (type == 2 && g_hookEnableFourFinger.load(std::memory_order_acquire));
+
+        if (suppressThree || suppressFour) {
+            // Fail-open gate: only suppress native swipes when a Raw HID
+            // worker is actually active to handle them.
+            const bool workerReady =
+                g_explorerHasRawListener.load(std::memory_order_acquire) ||
+                IsCtfmonWorkerActive();
+            if (workerReady) {
+                if (g_hookDebugLogging.load(std::memory_order_acquire)) {
+                    Wh_Log(L"Suppressed native touchpad swipe (type=%d, direction=%d).",
+                           type, direction);
+                }
+                *target = nullptr;
+                return S_OK;
+            }
+        }
+    } else if (g_hookDebugLogging.load(std::memory_order_acquire)) {
+        Wh_Log(L"Passing through native touchpad gesture (type=%d, direction=%d).",
+               type, direction);
+    }
+
+    return g_getGestureTargetOriginal(pThis, type, direction, target);
+}
+
+void TryInstallTwinuiSuppressionHook() {
+    if (g_twinuiHookInstalled || g_twinuiHookGaveUp || g_shuttingDown.load()) {
+        return;
+    }
+
+    HMODULE twinui = GetModuleHandleW(L"twinui.dll");
+    if (!twinui) {
+        return;
+    }
+
+    void* targetAddr = nullptr;
+    WindhawkUtils::SYMBOL_HOOK hooks[] = {
+        {
+            {LR"(public: virtual long __cdecl TouchpadSettingsManager::GetGestureTarget(enum TOUCHPAD_GESTURE_TYPE,enum TOUCHPAD_GESTURE_DIRECTION,struct ITouchpadGesture * *))"},
+            &targetAddr,
+            nullptr,
+            true,
+        },
+    };
+
+    const bool lookupOk = WindhawkUtils::HookSymbols(twinui, hooks, ARRAYSIZE(hooks));
+    if (lookupOk && !targetAddr) {
+        g_twinuiHookGaveUp = true;
+        Wh_Log(L"TouchpadSettingsManager::GetGestureTarget not found in twinui.dll; native swipe suppression unavailable.");
+        return;
+    }
+    if (!targetAddr) {
+        ++g_twinuiHookAttempts;
+        if (g_twinuiHookAttempts >= 20) {
+            g_twinuiHookGaveUp = true;
+            Wh_Log(L"Failed to resolve twinui.dll symbols after retries; native swipe suppression unavailable.");
+        }
+        return;
+    }
+
+    if (WindhawkUtils::SetFunctionHook(
+            reinterpret_cast<PfnGetGestureTarget>(targetAddr),
+            GetGestureTarget_Hook,
+            &g_getGestureTargetOriginal) &&
+        Wh_ApplyHookOperations()) {
+        g_twinuiHookInstalled = true;
+        Wh_Log(L"Hooked twinui.dll!TouchpadSettingsManager::GetGestureTarget (native swipe suppression active).");
+    } else {
+        ++g_twinuiHookAttempts;
+        if (g_twinuiHookAttempts >= 20) {
+            g_twinuiHookGaveUp = true;
+            Wh_Log(L"Failed to apply twinui.dll suppression hook.");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Synthetic Touch Injection Backend
+// ---------------------------------------------------------------------------
+
+void ShutdownTouchBackend() {
+    if (g_synthDevice && g_synthApi.destroy) {
+        g_synthApi.destroy(g_synthDevice);
+        g_synthDevice = nullptr;
+    }
+    g_usingLegacyFallback = false;
+}
+
+bool EnsureTouchBackendReady() {
+    if (g_settings.backend == InjectionBackend::Synthetic && !g_usingLegacyFallback) {
+        if (g_synthDevice) {
+            return true;
+        }
+        if (g_synthApi.EnsureLoaded()) {
+            g_synthDevice = g_synthApi.create(
+                PT_TOUCH, kMaxInjectedContacts, kPointerFeedbackNone);
+            if (g_synthDevice) {
+                if (g_settings.debugLogging) {
+                    Wh_Log(L"Created synthetic touch pointer device.");
+                }
+                return true;
+            }
+            Wh_Log(
+                L"CreateSyntheticPointerDevice failed (error=%lu); falling back to InjectTouchInput.",
+                GetLastError());
+        } else {
+            Wh_Log(L"CreateSyntheticPointerDevice unavailable; falling back to InjectTouchInput.");
+        }
+        g_usingLegacyFallback = true;
+    }
+
+    if (!g_legacyTouchInitialized) {
+        if (!InitializeTouchInjection(kMaxInjectedContacts, TOUCH_FEEDBACK_NONE)) {
+            Wh_Log(L"InitializeTouchInjection failed (error=%lu).", GetLastError());
+            return false;
+        }
+        g_legacyTouchInitialized = true;
+        if (g_settings.debugLogging) {
+            Wh_Log(L"Initialized legacy touch injection.");
+        }
+    }
+    return true;
+}
+
+bool InjectTouchFrame(const POINTER_TOUCH_INFO* contacts, UINT32 count) {
+    if (!EnsureTouchBackendReady()) {
+        return false;
+    }
+
+    if (g_settings.backend == InjectionBackend::Synthetic &&
+        !g_usingLegacyFallback && g_synthDevice) {
+        std::array<SyntheticPointerTypeInfo, kMaxInjectedContacts> items = {};
+        for (UINT32 i = 0; i < count; ++i) {
+            items[i].type = PT_TOUCH;
+            items[i].touchInfo = contacts[i];
+        }
+        if (!g_synthApi.inject(g_synthDevice, items.data(), count)) {
+            Wh_Log(L"InjectSyntheticPointerInput failed (error=%lu).", GetLastError());
+            return false;
+        }
+        return true;
+    }
+
+    if (!InjectTouchInput(count, contacts)) {
+        Wh_Log(L"InjectTouchInput failed (error=%lu).", GetLastError());
+        return false;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Synthetic Touch Gesture Lifecycle
+// ---------------------------------------------------------------------------
+
+void StopSettleTimer() {
+    if (g_msgWindow) {
+        KillTimer(g_msgWindow, kTimerSettle);
+    }
+}
+
+void StopKeepAliveTimer() {
+    if (g_msgWindow) {
+        KillTimer(g_msgWindow, kTimerKeepAlive);
+    }
+}
+
+void CancelPendingGesture() {
+    StopSettleTimer();
+    g_pending = {};
+}
+
+void ComputeScaledDelta(
+    double deltaX,
+    double deltaY,
+    double rangeX,
+    double rangeY,
+    float aspectYOverX,
+    int monitorWidth,
+    int& outDxPx,
+    int& outDyPx) {
+    const float horizSpanPx =
+        static_cast<float>(monitorWidth) * kBaseScreenSpanFraction *
+        (static_cast<float>(g_settings.sensitivity) / 100.0f);
+    const float vertScale =
+        static_cast<float>(g_settings.verticalSensitivity) / 100.0f;
+
+    float dx = static_cast<float>(deltaX / rangeX) * horizSpanPx;
+    float dy = static_cast<float>(deltaY / rangeY) *
+               horizSpanPx * aspectYOverX * vertScale;
+    if (g_settings.invertHorizontal) {
+        dx = -dx;
+    }
+    if (g_settings.invertVertical) {
+        dy = -dy;
+    }
+    outDxPx = static_cast<int>(std::lround(dx));
+    outDyPx = static_cast<int>(std::lround(dy));
+}
+
+void FillContactsAtOffset(
+    int dxPx,
+    int dyPx,
+    POINTER_FLAGS flags,
+    std::array<POINTER_TOUCH_INFO, kMaxInjectedContacts>& outContacts) {
+    const UINT32 n = g_gesture.contactCount;
+
+    int minBaseX = g_gesture.baseOffsets[0].x;
+    int maxBaseX = g_gesture.baseOffsets[0].x;
+    int minBaseY = g_gesture.baseOffsets[0].y;
+    int maxBaseY = g_gesture.baseOffsets[0].y;
+    for (UINT32 i = 1; i < n; ++i) {
+        minBaseX = (std::min)(minBaseX, static_cast<int>(g_gesture.baseOffsets[i].x));
+        maxBaseX = (std::max)(maxBaseX, static_cast<int>(g_gesture.baseOffsets[i].x));
+        minBaseY = (std::min)(minBaseY, static_cast<int>(g_gesture.baseOffsets[i].y));
+        maxBaseY = (std::max)(maxBaseY, static_cast<int>(g_gesture.baseOffsets[i].y));
+    }
+
+    const int margin = static_cast<int>(
+        std::lround(static_cast<float>(kEdgeSafetyMarginPx) * g_gesture.dpiScale));
+    const int minCenterX = g_gesture.monitorRect.left + margin - minBaseX;
+    const int maxCenterX = g_gesture.monitorRect.right - margin - maxBaseX;
+    const int minCenterY = g_gesture.monitorRect.top + margin - minBaseY;
+    const int maxCenterY = g_gesture.monitorRect.bottom - margin - maxBaseY;
+
+    int cx = g_gesture.anchorX + dxPx;
+    int cy = g_gesture.anchorY + dyPx;
+    if (minCenterX <= maxCenterX) {
+        cx = ClampInt(cx, minCenterX, maxCenterX);
+    }
+    if (minCenterY <= maxCenterY) {
+        cy = ClampInt(cy, minCenterY, maxCenterY);
+    }
+
+    for (UINT32 i = 0; i < n; ++i) {
+        auto& c = outContacts[i];
+        c = {};
+        const int x = cx + g_gesture.baseOffsets[i].x;
+        const int y = cy + g_gesture.baseOffsets[i].y;
+
+        c.pointerInfo.pointerType = PT_TOUCH;
+        c.pointerInfo.pointerId = i;
+        c.pointerInfo.pointerFlags = flags;
+        c.pointerInfo.ptPixelLocation.x = x;
+        c.pointerInfo.ptPixelLocation.y = y;
+        c.touchFlags = TOUCH_FLAG_NONE;
+        c.touchMask =
+            TOUCH_MASK_CONTACTAREA | TOUCH_MASK_ORIENTATION | TOUCH_MASK_PRESSURE;
+        c.rcContact = {x - 3, y - 3, x + 3, y + 3};
+        c.orientation = 90;
+        c.pressure = 32000;
+    }
+}
+
+void EndTouchGesture(bool latchUntilAllReleased) {
+    CancelPendingGesture();
+    StopKeepAliveTimer();
+
+    if (!g_gesture.active) {
+        return;
+    }
+
+    const UINT32 n = g_gesture.contactCount;
+    for (UINT32 i = 0; i < n; ++i) {
+        g_gesture.lastContacts[i].pointerInfo.pointerFlags = POINTER_FLAG_UP;
+    }
+    InjectTouchFrame(g_gesture.lastContacts.data(), n);
+
+    if (g_settings.debugLogging) {
+        Wh_Log(L"Touch gesture UP (%u fingers).", n);
+    }
+
+    g_gesture.active = false;
+    g_gesture.contactCount = 0;
+
+    if (latchUntilAllReleased) {
+        g_waitForAllReleased = true;
+    }
+}
+
+void StartTouchGesture(
+    const TouchpadDevice& dev,
+    UINT32 fingerCount,
+    double startCx,
+    double startCy,
+    double currentCx,
+    double currentCy) {
+    CancelPendingGesture();
+    if (g_gesture.active) {
+        return;
+    }
+    if (fingerCount == 3 && !g_settings.enableThreeFinger) {
+        return;
+    }
+    if (fingerCount == 4 && !g_settings.enableFourFinger) {
+        return;
+    }
+    if (g_settings.disableInFullscreen && IsFullscreenOrBusyActive()) {
+        if (g_settings.debugLogging) {
+            Wh_Log(L"Skipping touch gesture in fullscreen/busy state.");
+        }
+        g_waitForAllReleased = true;
+        return;
+    }
+
+    POINT cursorPos = {};
+    GetCursorPos(&cursorPos);
+    HMONITOR mon = MonitorFromPoint(cursorPos, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi = {};
+    mi.cbSize = sizeof(mi);
+    if (!mon || !GetMonitorInfoW(mon, &mi)) {
+        mi.rcMonitor = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    }
+
+    const int width = mi.rcMonitor.right - mi.rcMonitor.left;
+    const int height = mi.rcMonitor.bottom - mi.rcMonitor.top;
+    if (width < 400 || height < 200) {
+        return;
+    }
+
+    const UINT dpi = GetMonitorDpiSafe(mon);
+    const float dpiScale = static_cast<float>(dpi) / 96.0f;
+    const int spacing = (std::min)(
+        width / 10, static_cast<int>(std::lround(64.0f * dpiScale)));
+    const int staggerY = static_cast<int>(std::lround(12.0f * dpiScale));
+
+    float aspectYOverX = kFallbackAspectRatioYOverX;
+    if (dev.physX > 0.0 && dev.physY > 0.0) {
+        const float ratio = static_cast<float>(dev.physY / dev.physX);
+        if (ratio >= 0.25f && ratio <= 2.5f) {
+            aspectYOverX = ratio;
+        }
+    }
+
+    g_gesture = {};
+    g_gesture.contactCount = fingerCount;
+    g_gesture.startCentroidX = startCx;
+    g_gesture.startCentroidY = startCy;
+    g_gesture.rangeX = dev.rangeX;
+    g_gesture.rangeY = dev.rangeY;
+    g_gesture.aspectYOverX = aspectYOverX;
+    g_gesture.dpiScale = dpiScale;
+    g_gesture.monitorRect = mi.rcMonitor;
+    g_gesture.anchorX = (mi.rcMonitor.left + mi.rcMonitor.right) / 2;
+    g_gesture.anchorY = (mi.rcMonitor.top + mi.rcMonitor.bottom) / 2;
+
+    const int halfSpanTimes2 = static_cast<int>(fingerCount) - 1;
+    for (UINT32 i = 0; i < fingerCount; ++i) {
+        const int idxOffset = static_cast<int>(i) * 2 - halfSpanTimes2;
+        g_gesture.baseOffsets[i].x = (idxOffset * spacing) / 2;
+        g_gesture.baseOffsets[i].y = (i % 2 == 0) ? -staggerY : staggerY;
+    }
+
+    FillContactsAtOffset(
+        0, 0,
+        POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
+        g_gesture.lastContacts);
+
+    if (!InjectTouchFrame(g_gesture.lastContacts.data(), fingerCount)) {
+        return;
+    }
+
+    g_gesture.active = true;
+    if (g_msgWindow) {
+        SetTimer(g_msgWindow, kTimerKeepAlive, kKeepAliveMs, nullptr);
+    }
+
+    if (g_settings.debugLogging) {
+        Wh_Log(L"Touch gesture DOWN (%u fingers) at (%d,%d), dpi=%u.",
+               fingerCount, g_gesture.anchorX, g_gesture.anchorY, dpi);
+    }
+
+    if (currentCx != startCx || currentCy != startCy) {
+        int dxPx = 0;
+        int dyPx = 0;
+        ComputeScaledDelta(
+            currentCx - startCx, currentCy - startCy,
+            dev.rangeX, dev.rangeY, aspectYOverX, width,
+            dxPx, dyPx);
+        FillContactsAtOffset(
+            dxPx, dyPx,
+            POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
+            g_gesture.lastContacts);
+        InjectTouchFrame(g_gesture.lastContacts.data(), fingerCount);
+    }
+}
+
+void UpdateTouchGesturePosition(double currentCx, double currentCy) {
+    if (!g_gesture.active) {
+        return;
+    }
+
+    const int width = g_gesture.monitorRect.right - g_gesture.monitorRect.left;
+    int dxPx = 0;
+    int dyPx = 0;
+    ComputeScaledDelta(
+        currentCx - g_gesture.startCentroidX,
+        currentCy - g_gesture.startCentroidY,
+        g_gesture.rangeX,
+        g_gesture.rangeY,
+        g_gesture.aspectYOverX,
+        width,
+        dxPx,
+        dyPx);
+
+    FillContactsAtOffset(
+        dxPx, dyPx,
+        POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
+        g_gesture.lastContacts);
+
+    if (!InjectTouchFrame(g_gesture.lastContacts.data(), g_gesture.contactCount)) {
+        EndTouchGesture(true);
+    }
+}
+
+void SendKeepAliveFrame() {
+    if (!g_gesture.active) {
+        StopKeepAliveTimer();
+        return;
+    }
+
+    for (UINT32 i = 0; i < g_gesture.contactCount; ++i) {
+        g_gesture.lastContacts[i].pointerInfo.pointerFlags =
+            POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+    }
+    if (!InjectTouchFrame(g_gesture.lastContacts.data(), g_gesture.contactCount)) {
+        EndTouchGesture(true);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Raw Input HID Precision Touchpad Processing
+// ---------------------------------------------------------------------------
+
+void TryCommitPendingGesture(const TouchpadDevice& dev, bool fromTimer) {
+    if (!g_pending.active || g_gesture.active) {
+        return;
+    }
+
+    const ULONGLONG elapsed = GetTickCount64() - g_pending.startTickMs;
+    if (!fromTimer && g_pending.fingerCount == 3 && g_settings.enableFourFinger &&
+        elapsed < static_cast<ULONGLONG>(g_settings.fourFingerSettleMs)) {
+        return;
+    }
+
+    if (g_settings.triggerMode == TriggerMode::Immediate) {
+        const UINT32 cnt = g_pending.fingerCount;
+        const double sx = g_pending.downCentroidX;
+        const double sy = g_pending.downCentroidY;
+        const double lx = g_pending.lastCentroidX;
+        const double ly = g_pending.lastCentroidY;
+        StartTouchGesture(dev, cnt, sx, sy, lx, ly);
+        return;
+    }
+
+    const double aspect = (dev.physX > 0.0 && dev.physY > 0.0)
+                              ? (dev.physY / dev.physX)
+                              : static_cast<double>(kFallbackAspectRatioYOverX);
+    const double normDx =
+        (g_pending.lastCentroidX - g_pending.downCentroidX) / dev.rangeX;
+    const double normDy =
+        ((g_pending.lastCentroidY - g_pending.downCentroidY) / dev.rangeY) * aspect;
+    const double travel = std::hypot(normDx, normDy);
+    const double threshold =
+        static_cast<double>(g_settings.swipeDeadzoneTenthsPct) / 1000.0;
+
+    if (travel >= threshold) {
+        const UINT32 cnt = g_pending.fingerCount;
+        const double sx = g_pending.downCentroidX;
+        const double sy = g_pending.downCentroidY;
+        const double lx = g_pending.lastCentroidX;
+        const double ly = g_pending.lastCentroidY;
+        StartTouchGesture(dev, cnt, sx, sy, lx, ly);
+    }
+}
+
+void ProcessTouchpadFrame(const TouchpadDevice& dev) {
+    double sumX = 0.0;
+    double sumY = 0.0;
+    UINT32 tipCount = 0;
+    UINT32 rawTipCount = 0;
+
+    for (const auto& c : g_frame) {
+        if (c.tip) {
+            ++rawTipCount;
+            if (g_settings.palmRejection && !c.confidence) {
+                continue;
+            }
+            sumX += static_cast<double>(c.x);
+            sumY += static_cast<double>(c.y);
+            ++tipCount;
+        }
+    }
+
+    if (rawTipCount == 0) {
+        g_waitForAllReleased = false;
+        CancelPendingGesture();
+        if (g_gesture.active) {
+            EndTouchGesture(false);
+        }
+        return;
+    }
+
+    if (tipCount == 0) {
+        if (g_gesture.active) {
+            EndTouchGesture(true);
+        } else {
+            CancelPendingGesture();
+        }
+        return;
+    }
+
+    if (g_waitForAllReleased) {
+        return;
+    }
+
+    const double cx = sumX / static_cast<double>(tipCount);
+    const double cy = sumY / static_cast<double>(tipCount);
+
+    if (g_gesture.active) {
+        if (tipCount < g_gesture.contactCount) {
+            EndTouchGesture(true);
+        } else {
+            UpdateTouchGesturePosition(cx, cy);
+        }
+        return;
+    }
+
+    if (tipCount < 3) {
+        CancelPendingGesture();
+        return;
+    }
+
+    const UINT32 desiredCount = (tipCount >= 4) ? 4 : 3;
+    const bool desiredEnabled =
+        (desiredCount == 4) ? g_settings.enableFourFinger : g_settings.enableThreeFinger;
+
+    if (!desiredEnabled) {
+        CancelPendingGesture();
+        return;
+    }
+
+    const ULONGLONG now = GetTickCount64();
+    if (!g_pending.active || g_pending.device != &dev) {
+        g_pending.active = true;
+        g_pending.fingerCount = desiredCount;
+        g_pending.startTickMs = now;
+        g_pending.downCentroidX = cx;
+        g_pending.downCentroidY = cy;
+        g_pending.lastCentroidX = cx;
+        g_pending.lastCentroidY = cy;
+        g_pending.device = &dev;
+
+        const bool needSettle =
+            (desiredCount == 3 && g_settings.enableFourFinger &&
+             g_settings.fourFingerSettleMs > 0);
+        if (needSettle && g_msgWindow) {
+            SetTimer(
+                g_msgWindow,
+                kTimerSettle,
+                static_cast<UINT>(g_settings.fourFingerSettleMs),
+                nullptr);
+            return;
+        }
+
+        TryCommitPendingGesture(dev, false);
+        return;
+    }
+
+    // Upgrade 3 -> 4 cleanly if a 4th finger lands before committing.
+    if (desiredCount > g_pending.fingerCount) {
+        StopSettleTimer();
+        g_pending.fingerCount = desiredCount;
+        g_pending.startTickMs = now;
+        g_pending.downCentroidX = cx;
+        g_pending.downCentroidY = cy;
+    }
+
+    g_pending.lastCentroidX = cx;
+    g_pending.lastCentroidY = cy;
+
+    TryCommitPendingGesture(dev, false);
+}
+
+const TouchpadDevice* GetOrInitDevice(HANDLE hDevice) {
+    auto it = g_devices.find(hDevice);
+    if (it != g_devices.end()) {
+        return it->second.valid ? &it->second : nullptr;
+    }
+
+    TouchpadDevice& dev = g_devices[hDevice];
+
+    UINT size = 0;
+    if (GetRawInputDeviceInfoW(hDevice, RIDI_PREPARSEDDATA, nullptr, &size) != 0 || !size) {
+        return nullptr;
+    }
+
+    dev.preparsed.resize(size);
+    if (GetRawInputDeviceInfoW(
+            hDevice, RIDI_PREPARSEDDATA, dev.preparsed.data(), &size) ==
+        static_cast<UINT>(-1)) {
+        return nullptr;
+    }
+
+    auto preparsed = reinterpret_cast<PHIDP_PREPARSED_DATA>(dev.preparsed.data());
+    HIDP_CAPS caps = {};
+    if (HidP_GetCaps(preparsed, &caps) != HIDP_STATUS_SUCCESS) {
+        return nullptr;
+    }
+
+    USHORT valueCapsCount = caps.NumberInputValueCaps;
+    if (!valueCapsCount) {
+        return nullptr;
+    }
+
+    std::vector<HIDP_VALUE_CAPS> valueCaps(valueCapsCount);
+    if (HidP_GetValueCaps(
+            HidP_Input, valueCaps.data(), &valueCapsCount, preparsed) !=
+        HIDP_STATUS_SUCCESS) {
+        return nullptr;
+    }
+
+    for (USHORT i = 0; i < valueCapsCount; ++i) {
+        const HIDP_VALUE_CAPS& vc = valueCaps[i];
+        const USAGE usage = vc.IsRange ? vc.Range.UsageMin : vc.NotRange.Usage;
+
+        if (vc.UsagePage == kPageDigitizer && usage == kUsageContactCount) {
+            dev.hasContactCount = true;
+            dev.contactCountCollection = vc.LinkCollection;
+        } else if (vc.UsagePage == kPageGeneric && usage == kUsageX) {
+            if (std::find(dev.fingerCollections.begin(),
+                          dev.fingerCollections.end(),
+                          vc.LinkCollection) == dev.fingerCollections.end()) {
+                dev.fingerCollections.push_back(vc.LinkCollection);
+            }
+            if (dev.rangeX == 0.0) {
+                dev.rangeX = LogicalRange(vc);
+                dev.physX = PhysicalRange(vc);
+            }
+        } else if (vc.UsagePage == kPageGeneric && usage == kUsageY) {
+            if (dev.rangeY == 0.0) {
+                dev.rangeY = LogicalRange(vc);
+                dev.physY = PhysicalRange(vc);
+            }
+        }
+    }
+
+    USHORT buttonCapsCount = caps.NumberInputButtonCaps;
+    if (buttonCapsCount > 0) {
+        std::vector<HIDP_BUTTON_CAPS> buttonCaps(buttonCapsCount);
+        if (HidP_GetButtonCaps(
+                HidP_Input, buttonCaps.data(), &buttonCapsCount, preparsed) ==
+            HIDP_STATUS_SUCCESS) {
+            for (USHORT i = 0; i < buttonCapsCount; ++i) {
+                const HIDP_BUTTON_CAPS& bc = buttonCaps[i];
+                if (bc.UsagePage != kPageDigitizer) {
+                    continue;
+                }
+                const bool hasConf = bc.IsRange
+                                         ? (kUsageConfidence >= bc.Range.UsageMin &&
+                                            kUsageConfidence <= bc.Range.UsageMax)
+                                         : (bc.NotRange.Usage == kUsageConfidence);
+                if (hasConf) {
+                    dev.hasConfidence = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    dev.valid = !dev.fingerCollections.empty() && dev.rangeX > 0.0 && dev.rangeY > 0.0;
+    Wh_Log(L"Precision Touchpad %p: valid=%d, slots=%zu, contactCount=%d, confidence=%d, range=%.0fx%.0f",
+           hDevice, dev.valid ? 1 : 0, dev.fingerCollections.size(),
+           dev.hasContactCount ? 1 : 0, dev.hasConfidence ? 1 : 0,
+           dev.rangeX, dev.rangeY);
+    return dev.valid ? &dev : nullptr;
+}
+
+void OnHidReport(const TouchpadDevice& dev, PCHAR report, ULONG length) {
+    auto preparsed = reinterpret_cast<PHIDP_PREPARSED_DATA>(
+        const_cast<BYTE*>(dev.preparsed.data()));
+
+    if (dev.hasContactCount) {
+        ULONG count = 0;
+        if (HidP_GetUsageValue(
+                HidP_Input, kPageDigitizer, dev.contactCountCollection,
+                kUsageContactCount, &count, preparsed, report, length) ==
+                HIDP_STATUS_SUCCESS &&
+            count > 0) {
+            g_frame.clear();
+            g_frameExpected = count;
+        }
+
+        if (g_frameExpected == 0) {
+            return;
+        }
+    }
+
+    for (USHORT collection : dev.fingerCollections) {
+        ULONG x = 0;
+        ULONG y = 0;
+        if (HidP_GetUsageValue(
+                HidP_Input, kPageGeneric, collection, kUsageX, &x, preparsed,
+                report, length) != HIDP_STATUS_SUCCESS ||
+            HidP_GetUsageValue(
+                HidP_Input, kPageGeneric, collection, kUsageY, &y, preparsed,
+                report, length) != HIDP_STATUS_SUCCESS) {
+            continue;
+        }
+
+        ULONG id = collection;
+        HidP_GetUsageValue(
+            HidP_Input, kPageDigitizer, collection, kUsageContactId, &id,
+            preparsed, report, length);
+
+        bool tip = false;
+        bool confidence = true;
+        USAGE usages[16] = {};
+        ULONG usageCount = ARRAYSIZE(usages);
+        if (HidP_GetUsages(
+                HidP_Input, kPageDigitizer, collection, usages, &usageCount,
+                preparsed, report, length) == HIDP_STATUS_SUCCESS) {
+            tip = std::find(usages, usages + usageCount, kUsageTipSwitch) !=
+                  usages + usageCount;
+            if (dev.hasConfidence) {
+                confidence = std::find(usages, usages + usageCount, kUsageConfidence) !=
+                             usages + usageCount;
+            }
+        }
+
+        g_frame.push_back({id, static_cast<LONG>(x), static_cast<LONG>(y), tip, confidence});
+    }
+
+    if (!dev.hasContactCount || g_frame.size() >= g_frameExpected) {
+        ProcessTouchpadFrame(dev);
+        g_frame.clear();
+        g_frameExpected = 0;
+    }
+}
+
+void OnRawInput(HRAWINPUT hRawInput) {
+    UINT size = 0;
+    if (GetRawInputData(
+            hRawInput, RID_INPUT, nullptr, &size, sizeof(RAWINPUTHEADER)) != 0 ||
+        !size) {
+        return;
+    }
+
+    static std::vector<BYTE> buffer;
+    buffer.resize(size);
+    if (GetRawInputData(
+            hRawInput, RID_INPUT, buffer.data(), &size, sizeof(RAWINPUTHEADER)) ==
+        static_cast<UINT>(-1)) {
+        return;
+    }
+
+    const auto* raw = reinterpret_cast<const RAWINPUT*>(buffer.data());
+    if (raw->header.dwType != RIM_TYPEHID) {
+        return;
+    }
+
+    const TouchpadDevice* dev = GetOrInitDevice(raw->header.hDevice);
+    if (!dev) {
+        return;
+    }
+
+    const RAWHID& hid = raw->data.hid;
+    for (DWORD i = 0; i < hid.dwCount; ++i) {
+        OnHidReport(
+            *dev,
+            const_cast<PCHAR>(reinterpret_cast<const CHAR*>(hid.bRawData) +
+                              i * hid.dwSizeHid),
+            hid.dwSizeHid);
+    }
+}
+
+void OnInputDeviceChange(WPARAM change, HANDLE hDevice) {
+    g_devices.erase(hDevice);
+    if (change == GIDC_REMOVAL) {
+        g_frame.clear();
+        g_frameExpected = 0;
+        EndTouchGesture(false);
+        g_waitForAllReleased = false;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Settings & Raw Input Registration
+// ---------------------------------------------------------------------------
+
+void LoadSettings() {
+    const InjectionBackend prevBackend = g_settings.backend;
+
+    g_settings.enableThreeFinger = Wh_GetIntSetting(L"enableThreeFinger") != 0;
+    g_settings.enableFourFinger = Wh_GetIntSetting(L"enableFourFinger") != 0;
+    g_settings.suppressNativeSwipes = Wh_GetIntSetting(L"suppressNativeSwipes") != 0;
+    g_settings.sensitivity = SettingInt(L"sensitivity", 25, 400);
+    g_settings.verticalSensitivity = SettingInt(L"verticalSensitivity", 50, 400);
+    g_settings.swipeDeadzoneTenthsPct = SettingInt(L"swipeDeadzoneTenthsPct", 0, 100);
+    g_settings.fourFingerSettleMs = SettingInt(L"fourFingerSettleMs", 0, 80);
+    g_settings.invertHorizontal = Wh_GetIntSetting(L"invertHorizontal") != 0;
+    g_settings.invertVertical = Wh_GetIntSetting(L"invertVertical") != 0;
+    g_settings.palmRejection = Wh_GetIntSetting(L"palmRejection") != 0;
+    g_settings.disableInFullscreen = Wh_GetIntSetting(L"disableInFullscreen") != 0;
+    g_settings.autoEnableTouchGestures =
+        Wh_GetIntSetting(L"autoEnableTouchGestures") != 0;
+    g_settings.debugLogging = Wh_GetIntSetting(L"debugLogging") != 0;
+
+    auto triggerStr = WindhawkUtils::StringSetting::make(L"triggerMode");
+    g_settings.triggerMode = (wcscmp(triggerStr.get(), L"swipe") == 0)
+                                 ? TriggerMode::Swipe
+                                 : TriggerMode::Immediate;
+
+    auto backendStr = WindhawkUtils::StringSetting::make(L"injectionBackend");
+    g_settings.backend = (wcscmp(backendStr.get(), L"legacy") == 0)
+                             ? InjectionBackend::Legacy
+                             : InjectionBackend::Synthetic;
+
+    g_hookEnableThreeFinger.store(g_settings.enableThreeFinger, std::memory_order_release);
+    g_hookEnableFourFinger.store(g_settings.enableFourFinger, std::memory_order_release);
+    g_hookSuppressNativeSwipes.store(g_settings.suppressNativeSwipes, std::memory_order_release);
+    g_hookDebugLogging.store(g_settings.debugLogging, std::memory_order_release);
+
+    if (prevBackend != g_settings.backend) {
+        EndTouchGesture(false);
+        ShutdownTouchBackend();
+    }
+}
+
+bool SetTouchpadRawInputEnabled(HWND hwnd, bool enable) {
+    if (enable == g_rawInputRegistered) {
+        return true;
+    }
+    RAWINPUTDEVICE rid = {};
+    rid.usUsagePage = kPageDigitizer;
+    rid.usUsage = kUsageTouchPad;
+    rid.dwFlags = enable ? (RIDEV_INPUTSINK | RIDEV_DEVNOTIFY) : RIDEV_REMOVE;
+    rid.hwndTarget = enable ? hwnd : nullptr;
+    if (!RegisterRawInputDevices(&rid, 1, sizeof(rid))) {
+        Wh_Log(L"RegisterRawInputDevices(enable=%d) failed (error=%lu).",
+               enable ? 1 : 0, GetLastError());
+        return false;
+    }
+    g_rawInputRegistered = enable;
+    if (g_role == ProcessRole::Explorer) {
+        g_explorerHasRawListener.store(enable, std::memory_order_release);
+    }
+    if (!enable) {
+        EndTouchGesture(false);
+        g_frame.clear();
+        g_frameExpected = 0;
+        g_waitForAllReleased = false;
+    }
+    return true;
+}
+
+void SyncExplorerRoleState() {
+    if (g_role != ProcessRole::Explorer) {
+        return;
+    }
+
+    if (g_settings.suppressNativeSwipes && !g_twinuiHookInstalled && !g_twinuiHookGaveUp) {
+        TryInstallTwinuiSuppressionHook();
+    }
+
+    const bool ctfmonActive = IsCtfmonWorkerActive();
+    if (ctfmonActive && g_rawInputRegistered) {
+        Wh_Log(L"ctfmon.exe UIAccess worker detected; yielding Explorer fallback Raw HID listener.");
+        SetTouchpadRawInputEnabled(g_msgWindow, false);
+        ShutdownTouchBackend();
+    } else if (!ctfmonActive && !g_rawInputRegistered && g_msgWindow) {
+        if (SetTouchpadRawInputEnabled(g_msgWindow, true)) {
+            Wh_Log(L"ctfmon.exe worker not active; Explorer fallback Raw HID listener enabled (non-elevated windows only).");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Message Window & Dedicated Worker Thread
+// ---------------------------------------------------------------------------
+
+void ResetGestureState() {
+    EndTouchGesture(false);
+    g_frame.clear();
+    g_frameExpected = 0;
+    g_waitForAllReleased = false;
+}
+
+LRESULT CALLBACK MsgWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case WM_INPUT:
+            OnRawInput(reinterpret_cast<HRAWINPUT>(lParam));
+            return 0;
+
+        case WM_INPUT_DEVICE_CHANGE:
+            OnInputDeviceChange(wParam, reinterpret_cast<HANDLE>(lParam));
+            return 0;
+
+        case WM_TIMER:
+            if (wParam == kTimerKeepAlive) {
+                SendKeepAliveFrame();
+                return 0;
+            }
+            if (wParam == kTimerSettle) {
+                StopSettleTimer();
+                if (g_pending.active && !g_gesture.active && g_pending.device) {
+                    TryCommitPendingGesture(*g_pending.device, true);
+                }
+                return 0;
+            }
+            if (wParam == kTimerExplorerSync) {
+                SyncExplorerRoleState();
+                return 0;
+            }
+            break;
+
+        case WM_WTSSESSION_CHANGE:
+            if (wParam == WTS_SESSION_LOCK || wParam == WTS_CONSOLE_DISCONNECT) {
+                ResetGestureState();
+            }
+            return 0;
+
+        case WM_POWERBROADCAST:
+            if (wParam == PBT_APMSUSPEND || wParam == PBT_APMRESUMEAUTOMATIC) {
+                ResetGestureState();
+            }
+            return TRUE;
+
+        default:
+            break;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+DWORD WINAPI TouchpadThreadProc(LPVOID) {
+    MSG msg{};
+    PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+    SetEvent(g_readyEvent);
+
+    using PfnSetThreadDpi = HANDLE(WINAPI*)(HANDLE);
+    auto setDpi = reinterpret_cast<PfnSetThreadDpi>(reinterpret_cast<void*>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"),
+                       "SetThreadDpiAwarenessContext")));
+    if (setDpi) {
+        setDpi(reinterpret_cast<HANDLE>(-4));  // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+    }
+
+    HINSTANCE modInst = nullptr;
+    GetModuleHandleExW(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCWSTR>(&MsgWndProc),
+        &modInst);
+
+    WNDCLASSW wc = {};
+    wc.lpfnWndProc = MsgWndProc;
+    wc.hInstance = modInst;
+    wc.lpszClassName = L"WindhawkTouchpadTouchGesturesRawWnd";
+    const ATOM wndClassAtom = RegisterClassW(&wc);
+
+    if (wndClassAtom) {
+        g_msgWindow = CreateWindowExW(
+            0,
+            reinterpret_cast<LPCWSTR>(static_cast<uintptr_t>(wndClassAtom)),
+            L"",
+            0,
+            0, 0, 0, 0,
+            HWND_MESSAGE,
+            nullptr,
+            modInst,
+            nullptr);
+    }
+
+    if (!g_msgWindow) {
+        Wh_Log(L"Failed to create message window (error=%lu).", GetLastError());
+        if (wndClassAtom) {
+            UnregisterClassW(
+                reinterpret_cast<LPCWSTR>(static_cast<uintptr_t>(wndClassAtom)),
+                modInst);
+        }
+        return 0;
+    }
+
+    LoadSettings();
+    g_wtsRegistered =
+        WTSRegisterSessionNotification(g_msgWindow, NOTIFY_FOR_THIS_SESSION) != FALSE;
+
+    if (g_role == ProcessRole::Ctfmon) {
+        const bool hasUiAccess = CurrentProcessHasUIAccess();
+        Wh_Log(L"Running in ctfmon.exe (UIAccess=%d).", hasUiAccess ? 1 : 0);
+        if (SetTouchpadRawInputEnabled(g_msgWindow, true)) {
+            g_ctfmonActiveEvent = CreateEventW(
+                nullptr, TRUE, TRUE, kCtfmonActiveEventName);
+            if (g_ctfmonActiveEvent) {
+                SetEvent(g_ctfmonActiveEvent);
+            }
+            Wh_Log(L"Listening for Precision Touchpad Raw HID in ctfmon.exe (3-finger=%d, 4-finger=%d, mode=%s).",
+                   g_settings.enableThreeFinger ? 1 : 0,
+                   g_settings.enableFourFinger ? 1 : 0,
+                   g_settings.triggerMode == TriggerMode::Immediate ? L"immediate" : L"swipe");
+        }
+    } else if (g_role == ProcessRole::Explorer) {
+        CheckTouchGestureSetting();
+        SyncExplorerRoleState();
+        SetTimer(g_msgWindow, kTimerExplorerSync, kExplorerSyncMs, nullptr);
+    }
+
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (msg.hwnd == nullptr && msg.message == WM_APP_SETTINGS) {
+            LoadSettings();
+            if (g_role == ProcessRole::Explorer) {
+                CheckTouchGestureSetting();
+                SyncExplorerRoleState();
+            }
+            continue;
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    if (g_ctfmonActiveEvent) {
+        ResetEvent(g_ctfmonActiveEvent);
+        CloseHandle(g_ctfmonActiveEvent);
+        g_ctfmonActiveEvent = nullptr;
+    }
+
+    KillTimer(g_msgWindow, kTimerExplorerSync);
+    ResetGestureState();
+    ShutdownTouchBackend();
+    g_devices.clear();
+
+    SetTouchpadRawInputEnabled(g_msgWindow, false);
+    if (g_wtsRegistered) {
+        WTSUnRegisterSessionNotification(g_msgWindow);
+        g_wtsRegistered = false;
+    }
+    DestroyWindow(g_msgWindow);
+    g_msgWindow = nullptr;
+
+    if (wndClassAtom) {
+        UnregisterClassW(
+            reinterpret_cast<LPCWSTR>(static_cast<uintptr_t>(wndClassAtom)),
+            modInst);
+    }
+
+    return 0;
+}
+
+}  // namespace
+
+void Wh_ModSettingsChanged() {
+    if (!g_threadId || !PostThreadMessageW(g_threadId, WM_APP_SETTINGS, 0, 0)) {
+        LoadSettings();
+    }
+}
+
+BOOL Wh_ModInit() {
+    g_shuttingDown.store(false, std::memory_order_release);
+    g_role = DetectProcessRole();
+
+    if (g_role == ProcessRole::Unknown) {
+        return FALSE;
+    }
+
+    Wh_Log(L"Touchpad Touchscreen-Style Gestures %s initializing in %s.",
+           WH_MOD_VERSION,
+           g_role == ProcessRole::Ctfmon ? L"ctfmon.exe" : L"explorer.exe");
+
+    if (g_role == ProcessRole::Explorer) {
+        const int shellOwner = ShellWindowOwner();
+        if (shellOwner < 0 || (shellOwner == 0 && IsSecondaryExplorerCommandLine())) {
+            Wh_Log(L"Skipping non-shell explorer.exe instance.");
+            return FALSE;
+        }
+    }
+
+    g_readyEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!g_readyEvent) {
+        Wh_Log(L"CreateEventW failed (error=%lu).", GetLastError());
+        return FALSE;
+    }
+
+    g_thread = CreateThread(nullptr, 0, TouchpadThreadProc, nullptr, 0, &g_threadId);
+    if (!g_thread) {
+        Wh_Log(L"CreateThread failed (error=%lu).", GetLastError());
+        CloseHandle(g_readyEvent);
+        g_readyEvent = nullptr;
+        return FALSE;
+    }
+
+    HANDLE waits[2] = {g_readyEvent, g_thread};
+    WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+    return TRUE;
+}
+
+void Wh_ModUninit() {
+    Wh_Log(L"Touchpad Touchscreen-Style Gestures shutting down.");
+    g_shuttingDown.store(true, std::memory_order_release);
+
+    if (g_thread) {
+        PostThreadMessageW(g_threadId, WM_QUIT, 0, 0);
+        WaitForSingleObject(g_thread, INFINITE);
+        CloseHandle(g_thread);
+        g_thread = nullptr;
+        g_threadId = 0;
+    }
+
+    if (g_readyEvent) {
+        CloseHandle(g_readyEvent);
+        g_readyEvent = nullptr;
+    }
+}
