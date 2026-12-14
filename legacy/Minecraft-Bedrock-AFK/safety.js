@@ -137,9 +137,14 @@ function inspectOutboundPacket (name, params = {}) {
           return { allowed: false, reason: `destructive/unknown PlayerAuthInput block_action ${action || '<empty>'}` }
         }
         const p = entry?.position
-        const face = Number(entry?.face)
-        const zeroPosition = p && Number(p.x) === 0 && Number(p.y) === 0 && Number(p.z) === 0
-        if (!zeroPosition || face !== 0) {
+        const face = entry?.face
+        const zeroPosition = Boolean(
+          p &&
+          typeof p.x === 'number' && p.x === 0 &&
+          typeof p.y === 'number' && p.y === 0 &&
+          typeof p.z === 'number' && p.z === 0
+        )
+        if (!zeroPosition || typeof face !== 'number' || face !== 0) {
           return { allowed: false, reason: 'respawn PlayerAuthInput block_action must use zero position and face 0' }
         }
       }

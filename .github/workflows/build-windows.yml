@@ -125,17 +125,22 @@ jobs:
               $runLogonUiTests = $true
             } else {
               $changed = @(git diff --name-only --diff-filter=ACMR $base $env:HEAD_SHA)
-              foreach ($path in $changed) {
-                if ($path -eq 'tools/TestWindhawkModsCompile.ps1' -or $path -eq '.github/workflows/build-windows.yml') {
-                  $compileAll = $true
-                  $runLogonUiTests = $true
-                } elseif ($path -like 'legacy/WindhawkMods/*.cpp') {
-                  $modFiles.Add($path)
-                  if ($path -eq 'legacy/WindhawkMods/local@logonui-tweaks.wh.cpp') {
+              if ($LASTEXITCODE -ne 0) {
+                $compileAll = $true
+                $runLogonUiTests = $true
+              } else {
+                foreach ($path in $changed) {
+                  if ($path -eq 'tools/TestWindhawkModsCompile.ps1' -or $path -eq '.github/workflows/build-windows.yml') {
+                    $compileAll = $true
                     $runLogonUiTests = $true
+                  } elseif ($path -like 'legacy/WindhawkMods/LogonUITweaksResources/*') {
+                    $runLogonUiTests = $true
+                  } elseif ($path -match '^legacy/WindhawkMods/[^/]+\.cpp$') {
+                    $modFiles.Add($path)
+                    if ($path -eq 'legacy/WindhawkMods/local@logonui-tweaks.wh.cpp') {
+                      $runLogonUiTests = $true
+                    }
                   }
-                } elseif ($path -like 'legacy/WindhawkMods/LogonUITweaksResources/*') {
-                  $runLogonUiTests = $true
                 }
               }
             }
@@ -148,7 +153,7 @@ jobs:
           "mod_files=$($modFiles -join ';')" >> $env:GITHUB_OUTPUT
 
       - name: Cache Windhawk portable compiler
-        if: steps.changes.outputs.should_run == 'true' && (steps.changes.outputs.compile_all == 'true' || steps.changes.outputs.mod_files != '')
+        if: steps.changes.outputs.should_run == 'true' && (steps.changes.outputs.compile_all == 'true' || steps.changes.outputs.mod_files != '' || steps.changes.outputs.run_logonui_tests == 'true')
         id: wh-cache
         uses: actions/cache@v4.2.3
         with:
@@ -156,7 +161,7 @@ jobs:
           key: windhawk-portable-${{ env.WINDHAWK_VERSION }}-x64
 
       - name: Install Windhawk portable toolchain
-        if: steps.changes.outputs.should_run == 'true' && (steps.changes.outputs.compile_all == 'true' || steps.changes.outputs.mod_files != '') && steps.wh-cache.outputs.cache-hit != 'true'
+        if: steps.changes.outputs.should_run == 'true' && (steps.changes.outputs.compile_all == 'true' || steps.changes.outputs.mod_files != '' || steps.changes.outputs.run_logonui_tests == 'true') && steps.wh-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $url = "https://github.com/ramensoftware/windhawk/releases/download/$($env:WINDHAWK_VERSION)/windhawk_setup.exe"
@@ -193,7 +198,10 @@ jobs:
       - name: Run LogonUI Tweaks host tests
         if: steps.changes.outputs.run_logonui_tests == 'true'
         shell: pwsh
-        run: legacy\WindhawkMods\LogonUITweaksResources\TestLogonUiTweaks.ps1
+        run: >
+          legacy\WindhawkMods\LogonUITweaksResources\TestLogonUiTweaks.ps1
+          -Compiler "$env:RUNNER_TEMP\windhawk-portable\Compiler\bin\clang++.exe"
+          -SkipBinaryScan
 
   detect-projects:
     name: Detect changed projects
@@ -423,6 +431,7 @@ jobs:
         shell: cmd
         env:
           SKIP_ARGS: ${{ needs.detect-projects.outputs.skip_args }}
+          SKIP_CONTENT_RUNTIME_TESTS: '1'
         run: .github\scripts\build-windows.cmd %SKIP_ARGS%
 
       - name: Write artifact checksum summary

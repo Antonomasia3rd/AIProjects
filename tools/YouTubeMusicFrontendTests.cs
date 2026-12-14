@@ -91,6 +91,10 @@ static class YouTubeMusicFrontendTests
                 { "AdditionalNonMusicPlaylistIds", new[] { "x", "y" } }, { "ExpectedAccountName", "" } } });
             Check(YouTubeMusicMigrate.Run(new[] { "--legacy-request", legacy }) == 17 && observed.Intent == "legacy" && observed.Explicit.Length == 5 &&
                 observed.Values["HeadCheckCount"].Equals(0) && observed.Values["ExpectedAccountName"].Equals(""), "Legacy typed request/explicitness was changed.");
+            string scalarListLegacy = Request("legacy-scalar-list", new { DataRoot = root, IniPath = ini, Arguments = new Dictionary<string, object> {
+                { "AdditionalNonMusicPlaylistIds", "single-id" } } });
+            Check(YouTubeMusicMigrate.Run(new[] { "--legacy-request", scalarListLegacy }) == 17 &&
+                ((object[])observed.Values["AdditionalNonMusicPlaylistIds"]).SequenceEqual(new object[] { "single-id" }), "Legacy scalar string list parameter was not wrapped into a 1-element array.");
             int before = jobs;
             var identity = new Dictionary<string, string> { { "ExpectedAccountName", "new fixture" }, { "ExpectedChannelHandle", "@new" } };
             string update = Request("identity", new { IniPath = ini, DataRoot = root, Baseline = observed.IdentityBaseline, Values = identity });

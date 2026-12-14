@@ -429,24 +429,25 @@ static bool ReadUtf8BomTextFile(const std::wstring& path, std::wstring& out, Pen
     return true;
 }
 
-static bool FileExists(const std::wstring& path)
-{
-    DWORD attrs = GetFileAttributesW(path.c_str());
-    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
-}
-
 static bool ClearLiveTileIfRequested(bool& handled, std::wstring& failure)
 {
     handled = false;
     failure.clear();
 
     std::wstring localClear = LocalStatePendingClearPath();
+    std::wstring moduleClear = PendingClearPath();
     std::wstring clearPath;
     PendingFileStamp clearStamp{};
+    PendingFileStamp moduleClearStamp{};
+    bool consumedLocal = false;
     if (!localClear.empty() && QueryPendingFileStamp(localClear, clearStamp))
+    {
         clearPath = localClear;
-    else if (QueryPendingFileStamp(PendingClearPath(), clearStamp))
-        clearPath = PendingClearPath();
+        consumedLocal = true;
+        QueryPendingFileStamp(moduleClear, moduleClearStamp);
+    }
+    else if (QueryPendingFileStamp(moduleClear, clearStamp))
+        clearPath = moduleClear;
     else
         return true;
 
@@ -462,6 +463,8 @@ static bool ClearLiveTileIfRequested(bool& handled, std::wstring& failure)
             DeleteFileW(claimedPath.c_str());
         else if (PendingFileStampMatches(clearPath, clearStamp))
             DeleteFileW(clearPath.c_str());
+        if (consumedLocal && moduleClearStamp.valid && PendingFileStampMatches(moduleClear, moduleClearStamp))
+            DeleteFileW(moduleClear.c_str());
         return true;
     }
     catch (const winrt::hresult_error& e)
@@ -490,13 +493,20 @@ static bool UpdateLiveTileFromPendingXml(std::wstring& failure)
     failure.clear();
     std::wstring xmlText;
     std::wstring localPending = LocalStatePendingXmlPath();
-    std::wstring sourcePath = PendingXmlPath();
+    std::wstring modulePending = PendingXmlPath();
+    std::wstring sourcePath = modulePending;
+    PendingFileStamp modulePendingStamp{};
+    bool consumedLocal = false;
     if (!localPending.empty())
     {
         const auto attributes = GetFileAttributesW(localPending.c_str());
         const auto queryError = attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
         if (attributes != INVALID_FILE_ATTRIBUTES)
+        {
             sourcePath = localPending;
+            consumedLocal = true;
+            QueryPendingFileStamp(modulePending, modulePendingStamp);
+        }
         else if (queryError != ERROR_FILE_NOT_FOUND && queryError != ERROR_PATH_NOT_FOUND)
         {
             failure = L"The LocalState tile notification payload could not be inspected.";
@@ -527,6 +537,8 @@ static bool UpdateLiveTileFromPendingXml(std::wstring& failure)
             DeleteFileW(claimedPath.c_str());
         else if (PendingFileStampMatches(sourcePath, readStamp))
             DeleteFileW(sourcePath.c_str());
+        if (consumedLocal && modulePendingStamp.valid && PendingFileStampMatches(modulePending, modulePendingStamp))
+            DeleteFileW(modulePending.c_str());
         return true;
     }
     catch (const winrt::hresult_error& e)

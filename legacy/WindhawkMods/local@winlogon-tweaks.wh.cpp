@@ -2548,6 +2548,8 @@ void AppendKeyInput(std::vector<INPUT>& inputs, UINT vk, bool keyUp) {
     inputs.push_back(in);
 }
 
+std::atomic<int> g_sendInputThreadsInFlight{0};
+
 struct ActiveDesktopSendInputCtx {
     std::vector<INPUT> inputs;
     UINT sent = 0;
@@ -2555,6 +2557,11 @@ struct ActiveDesktopSendInputCtx {
 };
 
 DWORD WINAPI SendInputOnActiveDesktopThread(void* param) {
+    struct InFlightRelease {
+        ~InFlightRelease() {
+            g_sendInputThreadsInFlight.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    } releaseGuard;
     std::unique_ptr<std::shared_ptr<ActiveDesktopSendInputCtx>> holder(
         static_cast<std::shared_ptr<ActiveDesktopSendInputCtx>*>(param));
     auto ctx = *holder;
@@ -2587,9 +2594,11 @@ UINT SendInputOnActiveInputDesktop(const std::vector<INPUT>& inputs,
     auto ctx = std::make_shared<ActiveDesktopSendInputCtx>();
     ctx->inputs = inputs;
     auto* threadParam = new std::shared_ptr<ActiveDesktopSendInputCtx>(ctx);
+    g_sendInputThreadsInFlight.fetch_add(1, std::memory_order_acq_rel);
     HANDLE th = CreateThread(nullptr, 0, SendInputOnActiveDesktopThread,
                              threadParam, 0, nullptr);
     if (!th) {
+        g_sendInputThreadsInFlight.fetch_sub(1, std::memory_order_acq_rel);
         delete threadParam;
         outErr = GetLastError();
         return 0;
@@ -3281,6 +3290,12 @@ DWORD WINAPI WinlogonDesktopHookThread(void*) {
 
 void StartLockscreenHooks(const wchar_t* reason) {
     g_sessionLocked.store(true, std::memory_order_release);
+    if (g_winlogonHookThread &&
+        WaitForSingleObject(g_winlogonHookThread, 0) == WAIT_OBJECT_0) {
+        CloseHandle(g_winlogonHookThread);
+        g_winlogonHookThread = nullptr;
+        g_winlogonHookTid.store(0, std::memory_order_release);
+    }
     const bool alreadyArmed =
         (g_defaultLlHook != nullptr && g_winlogonHookThread != nullptr);
     if (!g_defaultLlHook) {
@@ -3812,20 +3827,15 @@ BOOL Wh_ModInit() {
 }
 
 void Wh_ModBeforeUninit() {
-    for (int i = 0;
-         i < 100 &&
-         g_winlogonHooksInFlight.load(std::memory_order_acquire) > 0;
-         ++i) {
-        Sleep(10);
+    if (g_stopEvent) {
+        SetEvent(g_stopEvent);
     }
-    if (g_winlogonHooksInFlight.load(std::memory_order_acquire) > 0) {
-        HMODULE pinned = nullptr;
-        GetModuleHandleExW(
-            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                GET_MODULE_HANDLE_EX_FLAG_PIN,
-            reinterpret_cast<LPCWSTR>(&Wh_ModBeforeUninit), &pinned);
-        LogAlways(
-            L"[winlogon] Winlogon hook still in flight during uninit; pinning module");
+
+    if (g_role == Role::Winlogon) {
+        HWND hwnd = g_controlHwnd.load(std::memory_order_acquire);
+        if (hwnd) {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
     }
 }
 
@@ -3858,6 +3868,26 @@ void Wh_ModUninit() {
             LogAlways(L"Worker thread did not exit in time (wait=%lu); pinning",
                       wr);
         }
+    }
+
+    for (int i = 0;
+         i < 100 &&
+         (g_winlogonHooksInFlight.load(std::memory_order_acquire) > 0 ||
+          g_sendInputThreadsInFlight.load(std::memory_order_acquire) > 0);
+         ++i) {
+        Sleep(10);
+    }
+    if (g_winlogonHooksInFlight.load(std::memory_order_acquire) > 0 ||
+        g_sendInputThreadsInFlight.load(std::memory_order_acquire) > 0) {
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&Wh_ModUninit), &pinned);
+        LogAlways(
+            L"[winlogon] Hook or SendInput worker still in flight during uninit (hooks=%d sendInput=%d); pinning module",
+            g_winlogonHooksInFlight.load(std::memory_order_relaxed),
+            g_sendInputThreadsInFlight.load(std::memory_order_relaxed));
     }
 
     if (threadExited && g_stopEvent) {

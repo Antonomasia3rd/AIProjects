@@ -152,7 +152,16 @@ static class YouTubeMusicMigrate
             string key = YouTubeMusicProfile.Canonical(entry.Key);
             var parameter = YouTubeMusicProfile.Parameters.FirstOrDefault(p => p.Name == key);
             if (parameter == null) throw new ArgumentException("Unknown legacy parameter: " + entry.Key);
-            string value = parameter.Type == YouTubeMusicProfile.Kind.List ? Json().Serialize(entry.Value) : Convert.ToString(entry.Value, CultureInfo.InvariantCulture);
+            string value;
+            if (parameter.Type == YouTubeMusicProfile.Kind.List)
+            {
+                object listValue = entry.Value is string ? (object)new string[] { (string)entry.Value } : entry.Value;
+                value = Json().Serialize(listValue);
+            }
+            else
+            {
+                value = Convert.ToString(entry.Value, CultureInfo.InvariantCulture);
+            }
             value = YouTubeMusicProfile.Normalize(key, value);
             if (parameter.Type == YouTubeMusicProfile.Kind.Path) value = Path.GetFullPath(Environment.ExpandEnvironmentVariables(value));
             overrides[key] = value;

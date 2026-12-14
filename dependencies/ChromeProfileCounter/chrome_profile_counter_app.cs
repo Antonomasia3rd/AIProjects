@@ -20,7 +20,10 @@ static class ChromeProfileCounter
     internal static Func<string> ReadAnswer = Console.ReadLine;
     internal static Action<string> OpenFolder = path =>
     {
-        using (Process started = Process.Start(new ProcessStartInfo("explorer.exe", ManagedConfigurationStartup.QuoteArgument(path)) { UseShellExecute = true }))
+        string explorerPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+            "explorer.exe");
+        using (Process started = Process.Start(new ProcessStartInfo(explorerPath, ManagedConfigurationStartup.QuoteArgument(path)) { UseShellExecute = true }))
         {
         }
     };

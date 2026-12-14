@@ -1,6 +1,13 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([string]$Tag='DesktopStub-v28-beta1',[string]$Version='28.0.0.0',[string]$HostBinary='DesktopStubBetaOct26.exe',[string]$BrokerBinary='DesktopStubBetaOct26LiveTileBroker.exe',[string]$LauncherBinary='DesktopStubBetaOct26TileLauncher.exe')
+param(
+    [Parameter(Mandatory)][string]$Tag,
+    [Parameter(Mandatory)][string]$Version,
+    [Parameter(Mandatory)][string]$HostBinary,
+    [string]$BrokerBinary='DesktopStubLiveTileBroker.exe',
+    [string]$LauncherBinary='DesktopStubTileLauncher.exe',
+    [string]$ReleaseNotesDoc=''
+)
 $ErrorActionPreference='Stop'
 $taskRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 if($Tag-notmatch '^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$'){throw 'Use a plain release tag.'}
@@ -66,8 +73,7 @@ Read-only 1809 report (PowerShell 5.1+):
 Choose a new report filename. Review public paths/metadata before sharing it.
 
 Source and current beta notes:
-https://github.com/Antonomasia3rd/AIProjects
-docs/desktopstub-beta-2026-10-26.md
+https://github.com/Antonomasia3rd/AIProjects$(if(-not [string]::IsNullOrWhiteSpace($ReleaseNotesDoc)){"`n$ReleaseNotesDoc"})
 "@
 [IO.File]::WriteAllText((Join-Path $taskOutput 'README-beta.txt'),$readme,[Text.UTF8Encoding]::new($false))
 $taskManifest=@(Get-ChildItem -LiteralPath $taskOutput -File | ForEach-Object {[pscustomobject]@{Name=$_.Name;SHA256=(Get-FileHash -LiteralPath $_.FullName).Hash;Bytes=$_.Length}})

@@ -1971,8 +1971,24 @@ CommandResult RunScreenshot(const CommandRequest& request)
     {
         LARGE_INTEGER size = {};
         HANDLE verify = CreateFileW(temporary.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        bool valid = verify != INVALID_HANDLE_VALUE && GetFileSizeEx(verify, &size) && size.QuadPart > 0;
-        DWORD verifyError = valid ? ERROR_SUCCESS : GetLastError();
+        DWORD verifyError = ERROR_SUCCESS;
+        bool valid = false;
+        if (verify == INVALID_HANDLE_VALUE)
+        {
+            verifyError = GetLastError();
+        }
+        else if (!GetFileSizeEx(verify, &size))
+        {
+            verifyError = GetLastError();
+        }
+        else if (size.QuadPart <= 0)
+        {
+            verifyError = ERROR_INVALID_DATA;
+        }
+        else
+        {
+            valid = true;
+        }
         if (verify != INVALID_HANDLE_VALUE)
         {
             CloseHandle(verify);
@@ -3277,7 +3293,14 @@ void OpenConfiguration()
     {
         return;
     }
-    HINSTANCE result = ShellExecuteW(g_window, L"open", g_config->Path().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    std::wstring systemDirectory = aip::GetSystemDirectoryPath();
+    std::wstring notepadPath = systemDirectory.empty()
+        ? L""
+        : (systemDirectory + L"\\notepad.exe");
+    std::wstring parameters = aip::QuoteCommandLineArg(g_config->Path());
+    HINSTANCE result = notepadPath.empty()
+        ? reinterpret_cast<HINSTANCE>(static_cast<INT_PTR>(ERROR_PATH_NOT_FOUND))
+        : ShellExecuteW(g_window, L"open", notepadPath.c_str(), parameters.c_str(), nullptr, SW_SHOWNORMAL);
     INT_PTR shellError = reinterpret_cast<INT_PTR>(result);
     if (shellError <= 32)
     {
@@ -4186,7 +4209,10 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             {
                 g_reloadRequested = true;
             }
-            else ReloadConfiguration();
+            else
+            {
+                PostMessageW(window, WM_COMMAND, MAKEWPARAM(IdReloadConfiguration, 0), 0);
+            }
         }
         if (request == InstanceRequest::Activate ||
             request == InstanceRequest::ReloadAndActivate)

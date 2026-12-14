@@ -157,19 +157,28 @@ class Controller {
         state.phase = Phase::Stopping;
         Publish(state);
         const Cancel cleanupCanceled = [] { return false; };
+        bool settleTimedOut = false;
         auto settlePending = [&] {
+            const auto settleDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(3000);
             while (backend_->HasPendingOperation())
             {
                 state.cleanupPending = true;
                 Publish(state);
+                if (std::chrono::steady_clock::now() >= settleDeadline)
+                {
+                    settleTimedOut = true;
+                    AddError(state.cleanupError, L"Pending keyboard operation did not settle before cleanup deadline");
+                    return false;
+                }
                 std::unique_lock<std::mutex> lock(mutex_);
                 wake_.wait_for(lock, std::chrono::milliseconds(20));
             }
             state.cleanupPending = false;
+            return true;
         };
         settlePending();
         unsigned pendingRetries = 0;
-        while (opened && state.originalKnown)
+        while (!settleTimedOut && opened && state.originalKnown)
         {
             try
             {
@@ -178,7 +187,7 @@ class Controller {
                 const bool fresh = backend_->ReadIndicators(current, cleanupCanceled, error);
                 if (backend_->HasPendingOperation())
                 {
-                    settlePending();
+                    if (!settlePending()) break;
                     if (++pendingRetries >= 4) { AddError(state.cleanupError, L"Indicator restoration repeatedly exceeded its operation deadline"); break; }
                     continue;
                 }
@@ -193,7 +202,7 @@ class Controller {
                     logical, cleanupCanceled, desired, needsWrite, error);
                 if (backend_->HasPendingOperation())
                 {
-                    settlePending();
+                    if (!settlePending()) break;
                     if (++pendingRetries >= 4) { AddError(state.cleanupError, L"Indicator restoration repeatedly exceeded its operation deadline"); break; }
                     continue;
                 }
@@ -210,11 +219,11 @@ class Controller {
             catch (...)
             {
                 AddError(state.cleanupError, L"Indicator restoration threw an exception");
-                if (backend_->HasPendingOperation()) { settlePending(); if (++pendingRetries < 4) continue; }
+                if (backend_->HasPendingOperation()) { if (!settlePending()) break; if (++pendingRetries < 4) continue; }
             }
             break;
         }
-        settlePending();
+        if (!settleTimedOut) settlePending();
         try
         {
             std::wstring error;

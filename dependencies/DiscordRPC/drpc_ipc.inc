@@ -362,7 +362,7 @@ private:
         }
     }
 
-    void SendRawFrame(uint32_t opcode, const std::string& payload)
+    void SendRawFrame(uint32_t opcode, const std::string& payload, DWORD timeoutMs)
     {
         if (!IsConnected())
         {
@@ -375,11 +375,22 @@ private:
         }
 
         uint32_t header[2] = { opcode, static_cast<uint32_t>(payload.size()) };
-        WriteExact(header, sizeof(header), static_cast<DWORD>(options_.responseTimeoutMs));
+        const ULONGLONG writeDeadline = GetTickCount64() + timeoutMs;
+        WriteExact(header, sizeof(header), timeoutMs);
         if (!payload.empty())
         {
-            WriteExact(payload.data(), static_cast<DWORD>(payload.size()), static_cast<DWORD>(options_.responseTimeoutMs));
+            DWORD remainingWrite = RemainingTimeout(writeDeadline);
+            if (remainingWrite == 0)
+            {
+                throw std::runtime_error("Discord IPC write timed out.");
+            }
+            WriteExact(payload.data(), static_cast<DWORD>(payload.size()), remainingWrite);
         }
+    }
+
+    void SendRawFrame(uint32_t opcode, const std::string& payload)
+    {
+        SendRawFrame(opcode, payload, static_cast<DWORD>(std::max(options_.responseTimeoutMs, 0)));
     }
 
     void SendFrame(uint32_t opcode, const std::string& payload)
@@ -440,7 +451,13 @@ private:
 
             if (opcode == 3)
             {
-                SendRawFrame(4, payload);
+                ThrowIfCancellationRequested();
+                remaining = RemainingTimeout(deadline);
+                if (remaining == 0)
+                {
+                    throw std::runtime_error("Discord IPC read timed out.");
+                }
+                SendRawFrame(4, payload, remaining);
                 continue;
             }
             if (opcode == 2)

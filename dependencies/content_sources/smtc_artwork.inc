@@ -57,13 +57,13 @@ struct Directory {
     ~Directory() { if (!path.empty()) RemoveDirectoryW(path.c_str()); }
     bool Prepare() {
         if (!path.empty()) return true;
-        wchar_t temporary[32768]{};
-        const auto count = GetTempPathW(_countof(temporary), temporary);
-        if (!count || count >= _countof(temporary)) return false;
+        std::vector<wchar_t> temporary(32768, L'\0');
+        const auto count = GetTempPathW(static_cast<DWORD>(temporary.size()), temporary.data());
+        if (!count || count >= temporary.size()) return false;
         const auto key = Hash(reinterpret_cast<const BYTE*>(identity.data()), identity.size() * sizeof(wchar_t));
         if (key.empty()) return false;
         static std::atomic<unsigned long> sequence{0};
-        auto candidate = std::wstring(temporary) + L"AIProjects-SMTC-" + key + L"-" +
+        auto candidate = std::wstring(temporary.data(), count) + L"AIProjects-SMTC-" + key + L"-" +
             std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(++sequence);
         if (!CreateDirectoryW(candidate.c_str(), nullptr)) return false;
         path = std::move(candidate); return true;
@@ -94,8 +94,12 @@ inline bool Decode(const std::vector<std::uint8_t>& encoded, std::vector<BYTE>& 
     if (SUCCEEDED(status)) status = factory->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder);
     GUID container{};
     if (SUCCEEDED(status)) status = decoder->GetContainerFormat(&container);
-    if (SUCCEEDED(status) && container != GUID_ContainerFormatPng && container != GUID_ContainerFormatJpeg &&
-        container != GUID_ContainerFormatBmp && container != GUID_ContainerFormatGif) status = WINCODEC_ERR_BADIMAGE;
+    bool allowedContainer = container == GUID_ContainerFormatPng || container == GUID_ContainerFormatJpeg ||
+        container == GUID_ContainerFormatBmp || container == GUID_ContainerFormatGif;
+#ifdef GUID_ContainerFormatWebp
+    allowedContainer = allowedContainer || container == GUID_ContainerFormatWebp;
+#endif
+    if (SUCCEEDED(status) && !allowedContainer) status = WINCODEC_ERR_BADIMAGE;
     if (SUCCEEDED(status)) status = decoder->GetFrame(0, &frame);
     UINT originalWidth = 0, originalHeight = 0;
     if (SUCCEEDED(status)) status = frame->GetSize(&originalWidth, &originalHeight);

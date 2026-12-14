@@ -902,6 +902,14 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l)
         return 0;
     }
 
+    if (m == WM_TIMER && w == TRAY_ICON_HIDE_TIMER_ID)
+    {
+        KillTimer(h, TRAY_ICON_HIDE_TIMER_ID);
+        if (!g_tray)
+            TrayRemove();
+        return 0;
+    }
+
     if (m == WM_QUERYENDSESSION)
     {
         RequestGracefulShutdown(h);
@@ -931,6 +939,7 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l)
         ClearUserConfirmations();g_tileActivationNotices.clear();
         CaptureContentLogicalCapsState();
         g_shutdownWindow = nullptr;
+        g_hwnd = nullptr;
         TrayRemove();
         PostQuitMessage(0);
         return 0;
@@ -1361,9 +1370,21 @@ static std::wstring HStringToWideForTrace(HSTRING value)
     return raw ? std::wstring(raw, raw + len) : std::wstring();
 }
 
+static std::atomic<LONG> g_liveTileOopActiveObjects{0};
+
 struct LiveTileOopInspectable final : ::IInspectable
 {
     volatile ULONG refCount = 1;
+
+    LiveTileOopInspectable()
+    {
+        g_liveTileOopActiveObjects.fetch_add(1);
+    }
+
+    ~LiveTileOopInspectable()
+    {
+        g_liveTileOopActiveObjects.fetch_sub(1);
+    }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** object) override
     {
@@ -1744,7 +1765,38 @@ static int RunLiveTileOopServerAndExit()
     if (waitResult == WAIT_TIMEOUT)
         AppxActivationTrace(L"Live Tile OOP server timed out waiting for activation");
     else
+    {
         AppxActivationTrace(L"Live Tile OOP server activation completed, waitResult=" + std::to_wstring(waitResult));
+        // Give COM marshaling a brief bounded window to finish returning the
+        // activated instance and process release calls before revoking factories.
+        const ULONGLONG graceStart = GetTickCount64();
+        const ULONGLONG minGraceDeadline = graceStart + 150ULL;
+        const ULONGLONG maxGraceDeadline = graceStart + 1000ULL;
+        bool graceQuit = false;
+        while (!graceQuit)
+        {
+            MSG graceMsg{};
+            while (PeekMessageW(&graceMsg, nullptr, 0, 0, PM_REMOVE))
+            {
+                if (graceMsg.message == WM_QUIT)
+                {
+                    graceQuit = true;
+                    break;
+                }
+                TranslateMessage(&graceMsg);
+                DispatchMessageW(&graceMsg);
+            }
+            if (graceQuit)
+                break;
+
+            const ULONGLONG now = GetTickCount64();
+            if (now >= maxGraceDeadline || (now >= minGraceDeadline && g_liveTileOopActiveObjects.load() <= 0))
+                break;
+
+            const DWORD stepMs = static_cast<DWORD>(std::min<ULONGLONG>(50ULL, maxGraceDeadline - now));
+            MsgWaitForMultipleObjects(0, nullptr, FALSE, stepMs, QS_ALLINPUT);
+        }
+    }
 
     RoRevokeActivationFactories(cookie);
 
@@ -2049,6 +2101,13 @@ static void ReadChaseableRssActivation(CommandLineOptions& options)
 
 int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
 {
+    struct PackagedStartupScopeGuard
+    {
+        ~PackagedStartupScopeGuard() noexcept
+        {
+            try { StopDesktopStubPackagedStartup(); } catch (...) {}
+        }
+    } packagedStartupGuard;
     // Capture children inherit only their private output/reply handles. Handle
     // this isolated endpoint before sidecars, resident signaling or integration.
     int captureArgc = 0;
@@ -2780,7 +2839,11 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
     CloseDesktopStubSettings();
     ClearProfileManager();
     ShutdownMediaTileActions();
-    KillTimer(g_hwnd, APPX_ACTIVATION_REQUEST_TIMER_ID);
+    if (g_hwnd)
+    {
+        KillTimer(g_hwnd, APPX_ACTIVATION_REQUEST_TIMER_ID);
+        KillTimer(g_hwnd, TRAY_ICON_HIDE_TIMER_ID);
+    }
     g_running=false;
     WakePollThread();
     if (th.joinable()) th.join();

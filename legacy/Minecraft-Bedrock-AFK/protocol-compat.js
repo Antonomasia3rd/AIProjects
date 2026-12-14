@@ -1,10 +1,25 @@
 'use strict'
 
-const { createSerializer } = require('bedrock-protocol/src/transforms/serializer')
-
 const DEFAULT_VERSION = '1.26.51'
+const PROTOCOL_2193_VERSION = '1.26.51'
+const PROTOCOL_2193_NUMBER = 2193
 const PROTOCOL_2193_RESPAWN_ACTION = 6
 const PROTOCOL_2193_RESPAWN_FACE = -1
+
+function loadCreateSerializer () {
+  try {
+    const serializerModule = require('bedrock-protocol/src/transforms/serializer')
+    if (!serializerModule || typeof serializerModule.createSerializer !== 'function') {
+      throw new Error('bedrock-protocol/src/transforms/serializer did not export createSerializer()')
+    }
+    return serializerModule.createSerializer
+  } catch (error) {
+    throw new Error(
+      `Unable to load bedrock-protocol internal serializer ('bedrock-protocol/src/transforms/serializer'). ` +
+      `Ensure bedrock-protocol is installed and compatible with protocol-compat.js: ${error?.message || error}`
+    )
+  }
+}
 
 function readVaruint (buffer, start = 0) {
   let value = 0n
@@ -49,7 +64,6 @@ function makeProbePacket (serializer, action) {
   })
 }
 
-
 function makeRespawnPlayerActionParams (runtimeEntityId, actionToken) {
   return {
     runtime_entity_id: runtimeEntityId,
@@ -82,9 +96,47 @@ function makeRespawnClientReadyParams (runtimeEntityId, position) {
   }
 }
 
-function resolveRespawnActionCompat (version = DEFAULT_VERSION) {
-  const serializer = createSerializer(version)
-  const candidates = ['respawn', 'stop_sleeping']
+function resolveTargetVersion (versionOrOptions) {
+  let explicitVersion = null
+  let protocolVersion = null
+  let injectedCreateSerializer = null
+
+  if (versionOrOptions && typeof versionOrOptions === 'object') {
+    explicitVersion = versionOrOptions.version ?? null
+    protocolVersion = versionOrOptions.protocolVersion ?? null
+    if (typeof versionOrOptions.createSerializer === 'function') {
+      injectedCreateSerializer = versionOrOptions.createSerializer
+    }
+  } else if (versionOrOptions !== undefined && versionOrOptions !== null) {
+    explicitVersion = versionOrOptions
+  }
+
+  const envVersion = String(process.env.MC_PROTOCOL_VERSION || '').trim()
+  const rawVersion = explicitVersion !== null && String(explicitVersion).trim() !== ''
+    ? String(explicitVersion).trim()
+    : (envVersion || DEFAULT_VERSION)
+
+  const parsedProtocolNumber = protocolVersion !== null && protocolVersion !== undefined
+    ? Number(protocolVersion)
+    : (/^\d+$/.test(rawVersion) ? Number(rawVersion) : null)
+
+  return {
+    version: rawVersion,
+    protocolVersion: Number.isFinite(parsedProtocolNumber) ? parsedProtocolNumber : null,
+    createSerializer: injectedCreateSerializer
+  }
+}
+
+function isProtocol2193Target (version, protocolVersion) {
+  return version === PROTOCOL_2193_VERSION || protocolVersion === PROTOCOL_2193_NUMBER
+}
+
+function resolveRespawnActionCompat (versionOrOptions) {
+  const target = resolveTargetVersion(versionOrOptions)
+  const createSerializer = target.createSerializer || loadCreateSerializer()
+  const serializer = createSerializer(target.version)
+  const shimEligible = isProtocol2193Target(target.version, target.protocolVersion)
+  const candidates = shimEligible ? ['respawn', 'stop_sleeping'] : ['respawn']
   const observed = {}
 
   for (const token of candidates) {
@@ -92,6 +144,22 @@ function resolveRespawnActionCompat (version = DEFAULT_VERSION) {
       observed[token] = decodePlayerActionOrdinal(makeProbePacket(serializer, token))
     } catch (error) {
       observed[token] = { error: error?.message || String(error) }
+    }
+  }
+
+  if (!shimEligible) {
+    if (typeof observed.respawn !== 'number') {
+      throw new Error(
+        `Unable to encode Bedrock ${target.version} respawn action; mapper probe=${JSON.stringify(observed)}`
+      )
+    }
+    return {
+      version: target.version,
+      token: 'respawn',
+      expectedOrdinal: observed.respawn,
+      symbolicRespawnOrdinal: observed.respawn,
+      observed,
+      mapperShimActive: false
     }
   }
 
@@ -105,12 +173,12 @@ function resolveRespawnActionCompat (version = DEFAULT_VERSION) {
 
   if (!token) {
     throw new Error(
-      `Unable to encode Bedrock 1.26.51 respawn action ${expectedOrdinal}; mapper probe=${JSON.stringify(observed)}`
+      `Unable to encode Bedrock ${target.version} respawn action ${expectedOrdinal}; mapper probe=${JSON.stringify(observed)}`
     )
   }
 
   return {
-    version,
+    version: target.version,
     token,
     expectedOrdinal,
     symbolicRespawnOrdinal: observed.respawn,
@@ -120,6 +188,7 @@ function resolveRespawnActionCompat (version = DEFAULT_VERSION) {
 }
 
 module.exports = {
+  DEFAULT_VERSION,
   PROTOCOL_2193_RESPAWN_ACTION,
   PROTOCOL_2193_RESPAWN_FACE,
   decodePlayerActionOrdinal,

@@ -562,9 +562,15 @@ function attachDiagnostics (client, options = {}) {
   wrapOutbound('write')
 
   let shutdownDone = false
+  const onSigint = () => shutdown('signal:SIGINT')
+  const onSigterm = () => shutdown('signal:SIGTERM')
+  const onBeforeExit = () => shutdown('process:beforeExit')
   const shutdown = reason => {
     if (shutdownDone) return
     shutdownDone = true
+    process.off('SIGINT', onSigint)
+    process.off('SIGTERM', onSigterm)
+    process.off('beforeExit', onBeforeExit)
     for (const timer of timers) {
       clearTimeout(timer)
     }
@@ -583,6 +589,9 @@ function attachDiagnostics (client, options = {}) {
 
   client.once('close', () => shutdown('client-close'))
   client.once('end', () => shutdown('client-end'))
+  process.once('SIGINT', onSigint)
+  process.once('SIGTERM', onSigterm)
+  process.once('beforeExit', onBeforeExit)
 
   log.write('client-attached', {
     serial,

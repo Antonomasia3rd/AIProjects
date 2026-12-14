@@ -25,6 +25,7 @@
 
 const fs = require('fs')
 const { openCaptureSink } = require('./relay-capture')
+const { inspectOutboundPacket } = require('./safety')
 const path = require('path')
 
 const OUTPUT_DIR = path.resolve(process.cwd(), process.env.MC_RESPAWN_LAB_DIR || 'diag')
@@ -239,17 +240,28 @@ function installOnClient (client, options) {
     })
   }
 
+  let replaying = false
+
   function sendDirect (preferredVia, name, data) {
-    if (preferredVia === 'write' && typeof originalWrite === 'function') {
-      return originalWrite.call(client, name, data)
+    const decision = inspectOutboundPacket(name, data)
+    if (!decision.allowed) {
+      throw new Error(`safety blocked replayed ${name}: ${decision.reason}`)
     }
-    if (typeof originalQueue === 'function') {
-      return originalQueue.call(client, name, data)
+    const target =
+      (preferredVia === 'write' && typeof client.write === 'function' && client.write) ||
+      (typeof client.queue === 'function' && client.queue) ||
+      (typeof client.write === 'function' && client.write) ||
+      originalQueue ||
+      originalWrite
+    if (typeof target !== 'function') {
+      throw new Error('No outbound method available')
     }
-    if (typeof originalWrite === 'function') {
-      return originalWrite.call(client, name, data)
+    replaying = true
+    try {
+      return target.call(client, name, data)
+    } finally {
+      replaying = false
     }
-    throw new Error('No outbound method available')
   }
 
   function replayReadyHandshake () {
@@ -461,6 +473,9 @@ function installOnClient (client, options) {
     if (typeof original !== 'function') return
 
     client[methodName] = function wrapped (name, params, ...rest) {
+      if (replaying) {
+        return original.call(this, name, params, ...rest)
+      }
       const normalized = String(name || '').replace(/^packet_/, '')
 
       try {
@@ -538,7 +553,14 @@ function installOnClient (client, options) {
   wrapOutbound('queue', originalQueue)
   wrapOutbound('write', originalWrite)
 
+  const onSigint = () => shutdown('signal:SIGINT')
+  const onSigterm = () => shutdown('signal:SIGTERM')
+  const onBeforeExit = () => shutdown('process:beforeExit')
+
   function shutdown (reason) {
+    process.off('SIGINT', onSigint)
+    process.off('SIGTERM', onSigterm)
+    process.off('beforeExit', onBeforeExit)
     if (observeTimer) clearTimeout(observeTimer)
     for (const t of replayTimers) clearTimeout(t)
     replayTimers.clear()
@@ -555,6 +577,9 @@ function installOnClient (client, options) {
 
   client.once('close', () => shutdown('close'))
   client.once('end', () => shutdown('end'))
+  process.once('SIGINT', onSigint)
+  process.once('SIGTERM', onSigterm)
+  process.once('beforeExit', onBeforeExit)
 
   record('start', {
     version: '1.7.20-safe-ready-replay-lab',

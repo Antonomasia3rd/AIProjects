@@ -650,13 +650,22 @@ inline bool WriteStartupShortcut(
     {
         result = E_FAIL;
     }
+    std::wstring stagingDirectory;
     if (!temporaryPath.empty())
     {
-        std::wstring stagingDirectory = GetDirectoryName(temporaryPath);
+        stagingDirectory = GetDirectoryName(temporaryPath);
         if (!CreateDirectoryW(stagingDirectory.c_str(), nullptr) &&
             GetLastError() != ERROR_ALREADY_EXISTS)
         {
             result = HRESULT_FROM_WIN32(GetLastError());
+        }
+        else
+        {
+            const DWORD attrs = GetFileAttributesW(stagingDirectory.c_str());
+            if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_HIDDEN) == 0)
+            {
+                SetFileAttributesW(stagingDirectory.c_str(), attrs | FILE_ATTRIBUTE_HIDDEN);
+            }
         }
     }
     if (SUCCEEDED(result) && persist != nullptr)
@@ -675,6 +684,10 @@ inline bool WriteStartupShortcut(
         if (!temporaryPath.empty())
         {
             DeleteFileW(temporaryPath.c_str());
+            if (!stagingDirectory.empty())
+            {
+                RemoveDirectoryW(stagingDirectory.c_str());
+            }
         }
         if (error == nullptr || error->empty())
         {
@@ -691,8 +704,16 @@ inline bool WriteStartupShortcut(
     {
         DWORD moveError = GetLastError();
         DeleteFileW(temporaryPath.c_str());
+        if (!stagingDirectory.empty())
+        {
+            RemoveDirectoryW(stagingDirectory.c_str());
+        }
         SetStartupShortcutWin32Error(error, L"Commit Startup shortcut", moveError);
         return false;
+    }
+    if (!stagingDirectory.empty())
+    {
+        RemoveDirectoryW(stagingDirectory.c_str());
     }
     return true;
 }

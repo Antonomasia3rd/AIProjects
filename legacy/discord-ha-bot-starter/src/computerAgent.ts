@@ -115,8 +115,9 @@ async function powershell(script: string): Promise<string> {
   return result.stdout;
 }
 
-function scheduleWindowsSleep(): void {
-  setTimeout(() => {
+function scheduleWindowsSleep(onDone?: () => void): ReturnType<typeof setTimeout> {
+  return setTimeout(() => {
+    onDone?.();
     const script = String.raw`
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
@@ -185,8 +186,10 @@ async function setWindowsPowerMode(payload: Record<string, unknown>): Promise<Ac
     throw new Error(`Unsupported settings key: ${key || "(missing)"}`);
   }
 
+  if (!Object.hasOwn(POWER_MODE_GUIDS, value)) {
+    throw new Error(`Unsupported power mode value: ${value || "(missing)"}`);
+  }
   const mode = POWER_MODE_GUIDS[value];
-  if (!mode) throw new Error(`Unsupported power mode value: ${value || "(missing)"}`);
   if (!["AC", "DC", "BOTH"].includes(appliesTo)) {
     throw new Error(`applies_to must be AC, DC, or BOTH (received ${appliesTo || "missing"}).`);
   }
@@ -227,7 +230,10 @@ $results -join '; '
   };
 }
 
-async function executeAction(command: ComputerCommandRow): Promise<ActionResult> {
+async function executeAction(
+  command: ComputerCommandRow,
+  onScheduleSleep: () => void
+): Promise<ActionResult> {
   if (command.action === "status") {
     return {
       summary: `Host ${os.hostname()} is online.`,
@@ -258,7 +264,7 @@ async function executeAction(command: ComputerCommandRow): Promise<ActionResult>
     return {
       summary: "Sleep accepted. Windows will enter sleep in about 4 seconds.",
       details: { delaySeconds: 4 },
-      deferredAction: scheduleWindowsSleep
+      deferredAction: onScheduleSleep
     };
   }
 
@@ -272,6 +278,7 @@ async function executeAction(command: ComputerCommandRow): Promise<ActionResult>
 export class ComputerAgent {
   private stopping = false;
   private loopPromise: Promise<void> | null = null;
+  private sleepTimers = new Set<ReturnType<typeof setTimeout>>();
 
   constructor(
     private readonly requestGracefulRestart: (reason: string) => void = () => {
@@ -294,6 +301,10 @@ export class ComputerAgent {
 
   async stop(): Promise<void> {
     this.stopping = true;
+    for (const timer of this.sleepTimers) {
+      clearTimeout(timer);
+    }
+    this.sleepTimers.clear();
     if (this.loopPromise) {
       await Promise.race([this.loopPromise, wait(config.COMPUTER_AGENT_POLL_MS + 500)]).catch(
         () => undefined
@@ -458,7 +469,13 @@ export class ComputerAgent {
       const result =
         command.action === "self_update"
           ? await this.prepareUpdateAction(command)
-          : await executeAction(command);
+          : await executeAction(command, () => {
+              if (this.stopping) return;
+              const timer = scheduleWindowsSleep(() => {
+                this.sleepTimers.delete(timer);
+              });
+              this.sleepTimers.add(timer);
+            });
       await this.complete(command, "completed", {
         ok: true,
         summary: result.summary,

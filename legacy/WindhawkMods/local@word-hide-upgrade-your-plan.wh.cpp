@@ -2693,30 +2693,8 @@ void Wh_ModAfterInit() {
 
 
 void Wh_ModBeforeUninit() {
-
     if (g_stopEvent) {
-
-
-        SetEvent(
-            g_stopEvent);
-    }
-
-
-    if (g_loaderThread) {
-
-
-        WaitForSingleObject(
-            g_loaderThread,
-            INFINITE);
-    }
-
-
-    if (g_scanThread) {
-
-
-        WaitForSingleObject(
-            g_scanThread,
-            INFINITE);
+        SetEvent(g_stopEvent);
     }
 }
 

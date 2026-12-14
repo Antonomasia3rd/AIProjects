@@ -4,6 +4,7 @@ param(
     [string]$OutputDirectory,
     [switch]$SkipSyntaxCheck,
     [switch]$SkipResolverTests,
+    [switch]$SkipBinaryScan,
     [string[]]$ReferenceIsos = @(),
     [string]$SevenZip = 'C:\Program Files\7-Zip\7z.exe',
     [switch]$UseWinbindexFallback
@@ -56,11 +57,28 @@ $videoLogic = Get-Excerpt '// [lockscreen-video-logic begin]' '// [lockscreen-vi
 $logonResolve = Get-Excerpt '// [logonresolve-resolver begin]' '// [logonresolve-resolver end]'
 [System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-logonresolve-excerpt.inc'), $logonResolve, $encoding)
 
+$engineDir = $null
+$compilerFull = [System.IO.Path]::GetFullPath($Compiler)
+$windhawkRoot = Split-Path (Split-Path (Split-Path $compilerFull -Parent) -Parent) -Parent
+$engineRoot = Join-Path $windhawkRoot 'Engine'
+if (Test-Path -LiteralPath $engineRoot -PathType Container) {
+    $apiHeader = Get-ChildItem -LiteralPath $engineRoot -Filter 'windhawk_api.h' -Recurse -File -ErrorAction SilentlyContinue |
+        Sort-Object FullName -Descending |
+        Select-Object -First 1
+    if ($apiHeader) {
+        $engineDir = $apiHeader.DirectoryName
+    }
+}
+
 if (-not $SkipSyntaxCheck) {
     $syntaxArgs = @('-x', 'c++', '-std=c++23', '-target', 'x86_64-w64-mingw32',
         '-DUNICODE', '-D_UNICODE', '-DWINVER=0x0A00', '-D_WIN32_WINNT=0x0A00',
         '-D_WIN32_IE=0x0A00', '-DNTDDI_VERSION=0x0A000008', '-D__USE_MINGW_ANSI_STDIO=0',
-        '-DWH_MOD', '-DWH_EDITING', '-include', 'windhawk_api.h', '-fsyntax-only', $candidate)
+        '-DWH_MOD', '-DWH_EDITING')
+    if ($engineDir) {
+        $syntaxArgs += @('-I', $engineDir)
+    }
+    $syntaxArgs += @('-include', 'windhawk_api.h', '-fsyntax-only', $candidate)
     & $Compiler @syntaxArgs
     if ($LASTEXITCODE -ne 0) { throw "Candidate syntax check failed: $LASTEXITCODE" }
     Write-Output 'Complete candidate x64 syntax check passed.'
@@ -69,12 +87,23 @@ $exe = Join-Path $OutputDirectory 'LogonUiTweaksInertHostTests.exe'
 & $Compiler -std=c++23 -target x86_64-w64-mingw32 -municode -static -O0 -I $OutputDirectory $hostTests -o $exe
 if ($LASTEXITCODE -ne 0) { throw "Inert host-test compilation failed: $LASTEXITCODE" }
 
+$centerGeomTests = Join-Path $PSScriptRoot 'CenterGeometryLifecycleTests.cpp'
+if (Test-Path -LiteralPath $centerGeomTests -PathType Leaf) {
+    $centerGeomExe = Join-Path $OutputDirectory 'CenterGeometryLifecycleTests.exe'
+    $modsDir = Split-Path $PSScriptRoot -Parent
+    & $Compiler -std=c++23 -target x86_64-w64-mingw32 -static -O0 -I $modsDir $centerGeomTests -luser32 -o $centerGeomExe
+    if ($LASTEXITCODE -ne 0) { throw "CenterGeometry lifecycle test compilation failed: $LASTEXITCODE" }
+    & $centerGeomExe
+    if ($LASTEXITCODE -ne 0) { throw "CenterGeometry lifecycle tests failed: $LASTEXITCODE" }
+    Write-Output 'CenterGeometry lifecycle tests passed.'
+}
+
 # Targets below were independently named by matching-image public PDBs.
 # Images are read into ordinary data buffers, never loaded or called. A build
 # without those reference volumes can still run the production startup harness.
 $samples = @()
 $testArgs = @()
-if ($SkipResolverTests) {
+if ($SkipResolverTests -or $SkipBinaryScan) {
     $testArgs += '--rollback-only'
 } else {
     $isoRoot = Join-Path $OutputDirectory 'iso-references'
@@ -195,8 +224,18 @@ if ($SkipResolverTests) {
             $info = $entry.Value.fileInfo
             $symbolId = ('{0:X8}{1:X}' -f [uint32]$info.timestamp, [uint32]$info.virtualSize)
             $winbindexDll = Join-Path $isoRoot 'win10-1809-Windows.UI.Logon.dll'
-            $url = "https://msdl.microsoft.com/download/symbols/Windows.UI.Logon.dll/$symbolId/Windows.UI.Logon.dll"
-            Invoke-WebRequest -Uri $url -OutFile $winbindexDll
+            $needDownload = $true
+            if (Test-Path -LiteralPath $winbindexDll -PathType Leaf) {
+                $cachedHash = (Get-FileHash -LiteralPath $winbindexDll -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($cachedHash -eq $entry.Key) {
+                    $needDownload = $false
+                }
+            }
+            if ($needDownload) {
+                New-Item -ItemType Directory -Path $isoRoot -Force | Out-Null
+                $url = "https://msdl.microsoft.com/download/symbols/Windows.UI.Logon.dll/$symbolId/Windows.UI.Logon.dll"
+                Invoke-WebRequest -Uri $url -OutFile $winbindexDll
+            }
             $actualHash = (Get-FileHash -LiteralPath $winbindexDll -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($actualHash -ne $entry.Key) {
                 throw "Winbindex 1809 download hash mismatch: expected $($entry.Key), got $actualHash"
@@ -224,7 +263,7 @@ $receipt = [ordered]@{
     source = [System.IO.Path]::GetFullPath($candidate)
     sourceSha256 = $sourceHash
     completeSyntaxCheck = -not $SkipSyntaxCheck
-    resolverTestsRun = -not $SkipResolverTests
+    resolverTestsRun = (-not $SkipResolverTests) -and (-not $SkipBinaryScan)
     hostTestsSha256 = (Get-FileHash -LiteralPath $hostTests -Algorithm SHA256).Hash
     compiler = $Compiler
     executableSha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash

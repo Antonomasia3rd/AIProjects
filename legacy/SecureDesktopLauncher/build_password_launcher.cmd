@@ -33,6 +33,7 @@ pushd "%ROOT%" || exit /b 1
 if /i "%~1"=="check" goto Check
 if /i "%~1"=="new" goto New
 if not exist build mkdir build
+if errorlevel 1 exit /b 1
 cl /nologo /utf-8 /std:c++17 /EHsc /W4 /WX /Fo.\build\SecureDesktopPasswordLauncher.obj /Fe.\build\SecureDesktopPasswordLauncher.exe SecureDesktopPasswordLauncher.cpp bcrypt.lib advapi32.lib shell32.lib user32.lib gdi32.lib comctl32.lib version.lib /link /SUBSYSTEM:WINDOWS
 set "STATUS=%ERRORLEVEL%"
 popd
@@ -46,6 +47,7 @@ exit /b %STATUS%
 
 :New
 if not exist build mkdir build
+if errorlevel 1 exit /b 1
 cl /nologo /utf-8 /std:c++17 /EHsc /W4 /WX /Fo.\build\SecureDesktopPasswordLauncher.new.obj /Fe.\build\SecureDesktopPasswordLauncher.new.exe SecureDesktopPasswordLauncher.cpp bcrypt.lib advapi32.lib shell32.lib user32.lib gdi32.lib comctl32.lib version.lib /link /SUBSYSTEM:WINDOWS
 set "STATUS=%ERRORLEVEL%"
 popd

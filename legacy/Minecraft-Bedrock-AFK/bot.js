@@ -9,7 +9,7 @@ const { resolveRespawnActionCompat, makeRespawnPlayerActionParams, makeRespawnCl
 const packageVersion = require('./package.json').version
 
 const { instance, server, movement, behavior, perception, pathfinding, survival, swimming, recovery, reconnect, safety, debug, testing } = config
-const respawnActionCompat = resolveRespawnActionCompat('1.26.51')
+const respawnActionCompat = resolveRespawnActionCompat(config.server?.version || process.env.MC_PROTOCOL_VERSION)
 
 // Bedrock movement packets use the player's eye/movement position, not feet position.
 // Vanilla standing eye height for the current Bedrock line (1.26.x).
@@ -2307,7 +2307,10 @@ function maybeAdoptRespawnRuntimeId (packetRuntimeId) {
 function sendRespawnPlayerAction (trigger = 'server-ready') {
   const rid = validRuntimeIdForRespawn()
   if (!client || rid === null || !lifecycle.dead) return
-  if (!lifecycle.respawnReadyReceived || !lifecycle.respawnClientReadySent || lifecycle.respawnActionSent) return
+  if (!lifecycle.respawnReadyReceived || lifecycle.respawnActionSent) return
+  if (!lifecycle.respawnClientReadySent) {
+    sendRespawnClientReady('pre-action-fallback', { allowWhenReady: true })
+  }
 
   const params = makeRespawnPlayerActionParams(rid, respawnActionCompat.token)
 
@@ -2350,10 +2353,10 @@ function sendRespawnPlayerAction (trigger = 'server-ready') {
   }
 }
 
-function sendRespawnClientReady (trigger = 'timer') {
+function sendRespawnClientReady (trigger = 'timer', { allowWhenReady = false } = {}) {
   const rid = validRuntimeIdForRespawn()
   if (!client || rid === null || !lifecycle.dead) return
-  if (lifecycle.respawnReadyReceived || lifecycle.respawnActionSent) return
+  if ((lifecycle.respawnReadyReceived && !allowWhenReady) || lifecycle.respawnActionSent) return
 
   // BDS 1.26.51 used by this bot has repeatedly demonstrated this transition:
   // server SearchingForSpawn(0) -> client ClientReadyToSpawn(2) -> server
@@ -2524,6 +2527,11 @@ function handleRespawn (packet) {
   } else if (state === 1) {
     lifecycle.respawnReadyReceived = true
     console.log('♻️ Server ReadyToSpawn diterima')
+    // If server ReadyToSpawn arrived before ClientReadyToSpawn was sent,
+    // send ClientReadyToSpawn first so the respawn handshake cannot deadlock.
+    if (!lifecycle.respawnClientReadySent) {
+      sendRespawnClientReady('server-ready-first', { allowWhenReady: true })
+    }
     // Observed target-server transition: client state2 -> server state1.
     // Finalise with the standalone PlayerAction used by the working
     // Mineflayer-Bedrock implementation. The target StartGame explicitly
@@ -3058,7 +3066,7 @@ async function connectBot () {
       ai.verticalVelocity = 0
       ai.horizontalVelocityX = 0
       ai.horizontalVelocityZ = 0
-      if (!finalizedThisPacket && !lifecycle.dead) {
+      if (!lifecycle.dead) {
         handledTeleportPending = true
         handledTeleportReason = `MovePlayer/${packet.mode}`
       }
@@ -3083,10 +3091,14 @@ async function connectBot () {
     updateSelfAirMetadata(packet)
   })
 
-  thisClient.on('level_chunk', packet => {
+  thisClient.on('level_chunk', async packet => {
     if (client !== thisClient || !packet || typeof packet !== 'object') return
-    const ok = world.loadLevelChunk(packet)
-    if (debug.logChunks && ok) console.log(`🧱 Chunk ${packet?.x},${packet?.z} loaded`)
+    try {
+      const ok = await world.loadLevelChunk(packet)
+      if (debug.logChunks && ok) console.log(`🧱 Chunk ${packet?.x},${packet?.z} loaded`)
+    } catch (err) {
+      console.error('❌ Gagal memproses packet level_chunk:', err?.message || err)
+    }
   })
 
   thisClient.on('subchunk', async packet => {

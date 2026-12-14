@@ -376,11 +376,15 @@ public:
         Close();
         const auto retainedSequence=lastSequence_.load();
         std::wstring savedSessionId;
+        std::wstring savedResumeHost;
+        INTERNET_PORT savedResumePort = INTERNET_DEFAULT_HTTPS_PORT;
         {
             std::lock_guard<std::mutex> lock(sessionMutex_);
             savedSessionId = resumeSessionId_;
+            savedResumeHost = resumeGatewayHost_;
+            savedResumePort = resumeGatewayPort_;
         }
-        const bool resume = readerOnly_ && !savedSessionId.empty() && retainedSequence != LLONG_MIN;
+        const bool resume = !savedSessionId.empty() && retainedSequence != LLONG_MIN;
         if (Trim(token_).empty())
         {
             throw std::runtime_error("Missing [general] token_protected for Discord Gateway. Legacy plaintext token is only read for migration.");
@@ -394,7 +398,7 @@ public:
             }
             if (!IsValidDiscordApplicationId(trimmedClientId))
             {
-                throw std::runtime_error("Invalid [general] client_id for Discord Gateway: must be 1 to 32 ASCII digits.");
+                throw std::runtime_error("Invalid [general] client_id for Discord Gateway: must be 17 to 20 ASCII digits.");
             }
         }
 
@@ -405,6 +409,8 @@ public:
         lastSequence_ = resume?retainedSequence:LLONG_MIN;
         closeStatus_=0;
         identifySent_ = false;
+        invalidSessionReceived_ = false;
+        invalidSessionResumable_ = false;
 
         struct ConnectCleanupGuard
         {
@@ -418,12 +424,7 @@ public:
             }
         } cleanupGuard{ this };
 
-        session_ = WinHttpOpen(
-            options_.browserUserAgent.c_str(),
-            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-            WINHTTP_NO_PROXY_NAME,
-            WINHTTP_NO_PROXY_BYPASS,
-            0);
+        session_ = OpenWinHttpSession(options_.browserUserAgent.c_str());
         if (session_ == nullptr)
         {
             ThrowWinHttp("WinHttpOpen");
@@ -439,7 +440,9 @@ public:
             ThrowWinHttp("WinHttpSetTimeouts(Gateway)");
         }
 
-        connect_ = WinHttpConnect(session_, L"gateway.discord.gg", INTERNET_DEFAULT_HTTPS_PORT, 0);
+        const std::wstring connectHost = (resume && !savedResumeHost.empty()) ? savedResumeHost : L"gateway.discord.gg";
+        const INTERNET_PORT connectPort = (resume && !savedResumeHost.empty()) ? savedResumePort : INTERNET_DEFAULT_HTTPS_PORT;
+        connect_ = WinHttpConnect(session_, connectHost.c_str(), connectPort, 0);
         if (connect_ == nullptr)
         {
             ThrowWinHttp("WinHttpConnect");
@@ -549,16 +552,17 @@ public:
 
         try
         {
-            heartbeat_ = std::thread([this]() { HeartbeatLoop(); });
+            if (resume) Resume(); else Identify(initialActivityJson, initialStatus);
         }
         catch (...)
         {
+            if (resume) ClearResumeSession();
             Close();
             throw;
         }
         try
         {
-            if (resume) Resume(); else Identify(initialActivityJson, initialStatus);
+            heartbeat_ = std::thread([this]() { HeartbeatLoop(); });
         }
         catch (...)
         {
@@ -585,8 +589,14 @@ public:
         std::wstring authError = GetLastConnectError();
         if (!authError.empty())
         {
-            if (resume) ClearResumeSession();
+            const bool transientResumeInvalidSession = resume && invalidSessionReceived_.load();
+            const bool keepResumeSession = transientResumeInvalidSession && invalidSessionResumable_.load();
+            if (resume && !keepResumeSession) ClearResumeSession();
             Close();
+            if (transientResumeInvalidSession)
+            {
+                throw std::runtime_error(WideToUtf8(L"Gateway reconnect required: " + authError));
+            }
             throw std::runtime_error(WideToUtf8(L"Gateway authentication error: " + authError));
         }
         if (!identified_.load())
@@ -845,8 +855,12 @@ private:
     bool readerOnly_=false;
     std::function<void(const std::string&)> observer_;
     std::wstring resumeSessionId_;
+    std::wstring resumeGatewayHost_;
+    INTERNET_PORT resumeGatewayPort_ = INTERNET_DEFAULT_HTTPS_PORT;
     std::atomic<unsigned> closeStatus_{0};
     std::atomic<bool> identifySent_{ false };
+    std::atomic<bool> invalidSessionReceived_{ false };
+    std::atomic<bool> invalidSessionResumable_{ false };
     mutable std::mutex sendMutex_;
     std::mutex errorMutex_;
     mutable std::mutex sessionMutex_;
@@ -998,13 +1012,118 @@ private:
 
     static bool IsValidDiscordApplicationId(const std::wstring& value)
     {
-        if (value.empty() || value.size() > 32)
+        if (value.size() < 17 || value.size() > 20)
         {
             return false;
         }
         return std::all_of(value.begin(), value.end(), [](wchar_t c) {
             return c >= L'0' && c <= L'9';
         });
+    }
+
+    static HINTERNET OpenWinHttpSession(const wchar_t* userAgent)
+    {
+        HINTERNET session = WinHttpOpen(
+            userAgent,
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            WINHTTP_NO_PROXY_NAME,
+            WINHTTP_NO_PROXY_BYPASS,
+            0);
+        // Automatic-proxy mode was added in Windows 8.1; fall back to
+        // default-proxy mode on systems that reject it with ERROR_INVALID_PARAMETER.
+        if (session == nullptr && GetLastError() == ERROR_INVALID_PARAMETER)
+        {
+            session = WinHttpOpen(
+                userAgent,
+                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                WINHTTP_NO_PROXY_NAME,
+                WINHTTP_NO_PROXY_BYPASS,
+                0);
+        }
+        return session;
+    }
+
+    static bool TryParseResumeGatewayUrl(const std::wstring& url, std::wstring& hostOut, INTERNET_PORT& portOut)
+    {
+        hostOut.clear();
+        portOut = INTERNET_DEFAULT_HTTPS_PORT;
+        if (url.size() < 18 || url.size() > 512)
+        {
+            return false;
+        }
+        for (wchar_t c : url)
+        {
+            if (c < 0x20 || c == 0x7f)
+            {
+                return false;
+            }
+        }
+        std::wstring prefix = url.substr(0, 6);
+        for (wchar_t& c : prefix)
+        {
+            if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+        }
+        if (prefix != L"wss://")
+        {
+            return false;
+        }
+        const size_t authorityStart = 6;
+        const size_t delim = url.find_first_of(L"/?#", authorityStart);
+        const std::wstring authority = delim == std::wstring::npos
+            ? url.substr(authorityStart)
+            : url.substr(authorityStart, delim - authorityStart);
+        if (delim != std::wstring::npos && url.substr(delim) != L"/")
+        {
+            return false;
+        }
+        if (authority.empty() || authority.find(L'@') != std::wstring::npos)
+        {
+            return false;
+        }
+        std::wstring host = authority;
+        INTERNET_PORT port = INTERNET_DEFAULT_HTTPS_PORT;
+        const size_t colon = authority.rfind(L':');
+        if (colon != std::wstring::npos)
+        {
+            host = authority.substr(0, colon);
+            const std::wstring portText = authority.substr(colon + 1);
+            if (portText.empty() || portText.size() > 5)
+            {
+                return false;
+            }
+            unsigned long parsedPort = 0;
+            for (wchar_t c : portText)
+            {
+                if (c < L'0' || c > L'9') return false;
+                parsedPort = parsedPort * 10 + static_cast<unsigned long>(c - L'0');
+            }
+            if (parsedPort == 0 || parsedPort > 65535)
+            {
+                return false;
+            }
+            port = static_cast<INTERNET_PORT>(parsedPort);
+        }
+        for (wchar_t& c : host)
+        {
+            if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+            if (!((c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9') || c == L'-' || c == L'.'))
+            {
+                return false;
+            }
+        }
+        constexpr wchar_t kSuffix[] = L".discord.gg";
+        constexpr size_t kSuffixLen = 11;
+        if (host.size() <= kSuffixLen ||
+            host.front() == L'.' || host.front() == L'-' ||
+            host.back() == L'.' || host.back() == L'-' ||
+            host.find(L"..") != std::wstring::npos ||
+            host.compare(host.size() - kSuffixLen, kSuffixLen, kSuffix) != 0)
+        {
+            return false;
+        }
+        hostOut = std::move(host);
+        portOut = port;
+        return true;
     }
 
     template <typename Operation, typename ClearOwner>
@@ -1564,8 +1683,28 @@ private:
 
         if (op == 9)
         {
-            ClearResumeSession();
-            SetLastConnectError(L"Invalid Gateway session.");
+            bool resumable = false;
+            size_t dataKey = 0, dataStart = 0, dataEnd = 0;
+            if (FindJsonFieldValue(json, "d", dataKey, dataStart, dataEnd))
+            {
+                std::string token = json.substr(dataStart, dataEnd - dataStart);
+                const size_t first = token.find_first_not_of(" \t\r\n");
+                const size_t last = token.find_last_not_of(" \t\r\n");
+                if (first != std::string::npos)
+                {
+                    token = token.substr(first, last - first + 1);
+                }
+                resumable = (token == "true");
+            }
+            invalidSessionReceived_ = true;
+            invalidSessionResumable_ = resumable;
+            if (!resumable)
+            {
+                ClearResumeSession();
+            }
+            SetLastConnectError(resumable
+                ? L"Invalid Gateway session (resumable)."
+                : L"Invalid Gateway session.");
             connected_ = false;
             if(observer_)observer_(json);
             return;
@@ -1581,13 +1720,25 @@ private:
             if (eventNamePresent && eventName == L"READY")
             {
                 size_t dataKey=0,dataStart=0,dataEnd=0;std::wstring sessionId;
-                if (FindJsonFieldValue(json, "d", dataKey, dataStart, dataEnd) &&
-                    TryExtractJsonStringValue(json.substr(dataStart, dataEnd - dataStart), "session_id", sessionId) &&
-                    !sessionId.empty() && sessionId.size() <= 256 &&
-                    std::none_of(sessionId.begin(), sessionId.end(), [](wchar_t c) { return c < 0x20 || c == 0x7f; }))
+                if (FindJsonFieldValue(json, "d", dataKey, dataStart, dataEnd))
                 {
-                    std::lock_guard<std::mutex> lock(sessionMutex_);
-                    resumeSessionId_ = std::move(sessionId);
+                    const std::string dataJson = json.substr(dataStart, dataEnd - dataStart);
+                    if (TryExtractJsonStringValue(dataJson, "session_id", sessionId) &&
+                        !sessionId.empty() && sessionId.size() <= 256 &&
+                        std::none_of(sessionId.begin(), sessionId.end(), [](wchar_t c) { return c < 0x20 || c == 0x7f; }))
+                    {
+                        std::wstring resumeUrl;
+                        std::wstring validatedHost;
+                        INTERNET_PORT validatedPort = INTERNET_DEFAULT_HTTPS_PORT;
+                        if (TryExtractJsonStringValue(dataJson, "resume_gateway_url", resumeUrl))
+                        {
+                            TryParseResumeGatewayUrl(resumeUrl, validatedHost, validatedPort);
+                        }
+                        std::lock_guard<std::mutex> lock(sessionMutex_);
+                        resumeSessionId_ = std::move(sessionId);
+                        resumeGatewayHost_ = std::move(validatedHost);
+                        resumeGatewayPort_ = validatedPort;
+                    }
                 }
                 identified_ = true;
                 LogInfo(readerOnly_?L"Gateway account reader READY.":L"Gateway READY received. Presence is now live.");
@@ -1620,6 +1771,8 @@ private:
         {
             std::lock_guard<std::mutex> lock(sessionMutex_);
             resumeSessionId_.clear();
+            resumeGatewayHost_.clear();
+            resumeGatewayPort_ = INTERNET_DEFAULT_HTTPS_PORT;
         }
         lastSequence_ = LLONG_MIN;
     }
@@ -1740,12 +1893,8 @@ private:
 
     std::string HttpGetDiscord(const std::wstring& path, const std::wstring& userAgent, int timeoutMs)
     {
-        HINTERNET session = WinHttpOpen(
-            userAgent.empty() ? L"DiscordRPC" : userAgent.c_str(),
-            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-            WINHTTP_NO_PROXY_NAME,
-            WINHTTP_NO_PROXY_BYPASS,
-            0);
+        HINTERNET session = OpenWinHttpSession(
+            userAgent.empty() ? L"DiscordRPC" : userAgent.c_str());
         if (session == nullptr)
         {
             ThrowWinHttp("WinHttpOpen");

@@ -4,6 +4,7 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { config } from "./config.js";
 import { db } from "./db.js";
 import { log } from "./logger.js";
 import { getAppVersion } from "./version.js";
@@ -21,11 +22,11 @@ type UpdatePackageRow = {
   signature?: string | null;
 };
 
-function normalizePublicKeyPem(raw: string): string {
+export function normalizePublicKeyPem(raw: string): string {
   return raw.replace(/\\n/g, "\n").trim();
 }
 
-function verifyUpdateSignature(
+export function verifyUpdateSignature(
   archive: Buffer,
   sha256: string,
   signatureBase64: string | null | undefined,
@@ -42,6 +43,11 @@ function verifyUpdateSignature(
     throw new Error("Update package Ed25519 signature has invalid length.");
   }
   const publicKey = crypto.createPublicKey(normalizePublicKeyPem(publicKeyPem));
+  if (publicKey.asymmetricKeyType !== "ed25519") {
+    throw new Error(
+      `CLUSTER_UPDATE_PUBLIC_KEY_PEM must be an Ed25519 public key (got ${publicKey.asymmetricKeyType ?? "unknown"}).`
+    );
+  }
   const validArchive = crypto.verify(null, archive, publicKey, signature);
   const validSha =
     !validArchive && crypto.verify(null, Buffer.from(sha256, "utf8"), publicKey, signature);
@@ -585,7 +591,7 @@ export async function prepareSelfUpdate(
       );
     }
 
-    const publicKeyPem = (process.env.CLUSTER_UPDATE_PUBLIC_KEY_PEM ?? "").trim();
+    const publicKeyPem = config.CLUSTER_UPDATE_PUBLIC_KEY_PEM.trim();
     if (publicKeyPem) {
       let signature = updatePackage.signature ?? null;
       if (signature === null) {
@@ -606,6 +612,10 @@ export async function prepareSelfUpdate(
         }
       }
       verifyUpdateSignature(updatePackage.archive, actualSha, signature, publicKeyPem);
+    } else if (!config.CLUSTER_UPDATE_ALLOW_UNSIGNED) {
+      throw new Error(
+        "Refusing unsigned self-update: CLUSTER_UPDATE_PUBLIC_KEY_PEM is not configured (set CLUSTER_UPDATE_ALLOW_UNSIGNED=true to explicitly allow unsigned updates)."
+      );
     }
 
     const buildEnv = sanitizedBuildEnv();
@@ -649,7 +659,13 @@ export async function prepareSelfUpdate(
       await requireNpmSuccess(["ci", "--ignore-scripts"], stageDir, 10 * 60_000, buildEnv);
     }
 
-    await requireNpmSuccess(["run", "build"], stageDir, 5 * 60_000, buildEnv);
+    // Invoke TypeScript directly instead of `npm run build` so untrusted
+    // package.json lifecycle scripts (prebuild/build/postbuild) cannot execute.
+    const tscBin = path.join(stageDir, "node_modules", "typescript", "bin", "tsc");
+    if (!fs.existsSync(tscBin)) {
+      throw new Error(`Staged TypeScript compiler not found at ${tscBin}`);
+    }
+    await requireSuccess(process.execPath, [tscBin, "-p", "tsconfig.json"], stageDir, 5 * 60_000, buildEnv);
     // Migrations are expected to remain backwards-compatible/additive so an old
     // leader can keep serving during a rolling update. Run the compiled scripts
     // directly with Node instead of npm (so package.json lifecycle scripts never

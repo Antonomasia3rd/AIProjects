@@ -83,12 +83,16 @@ static void QueueMediaTileAction(HWND owner, const std::wstring& action, int req
     if (g_mediaActionThread.joinable()) g_mediaActionThread.join();
     const int step = requestedStep > 0 ? std::clamp(requestedStep, 1, 100) : IniReadClampedI(L"MediaActions", L"VolumeStepPercent", 5, 1, 100);
     try {
-        g_mediaActionThread = std::thread([owner, action, step,selection] {
+        g_mediaActionThread = std::thread([owner, action, step, selection] {
             std::wstring error;
-            RunNativeMediaAction(action, step, error,selection);
+            RunNativeMediaAction(action, step, error, selection);
             { std::lock_guard<std::mutex> lock(g_mediaActionResultMutex); g_mediaActionError = std::move(error); }
-            g_mediaActionBusy = false;
-            PostMessageW(owner, WM_APP_MEDIA_ACTION_COMPLETE, 0, 0);
+            if (g_shutdownState.IsRequested() || !IsWindow(owner) || !PostMessageW(owner, WM_APP_MEDIA_ACTION_COMPLETE, 0, 0))
+            {
+                std::lock_guard<std::mutex> lock(g_mediaActionResultMutex);
+                g_mediaActionError.clear();
+                g_mediaActionBusy = false;
+            }
         });
     } catch (...) { g_mediaActionBusy = false; }
 }
@@ -97,8 +101,9 @@ static bool MediaTileActionHandleMessage(HWND owner, UINT message)
     if (message != WM_APP_MEDIA_ACTION_COMPLETE) return false;
     std::wstring error;
     { std::lock_guard<std::mutex> lock(g_mediaActionResultMutex); error.swap(g_mediaActionError); }
+    g_mediaActionBusy = false;
     if (!error.empty()) DESKTOPSTUB_CONTENT_MESSAGEBOX(owner, error.c_str(), L"Media action", MB_OK | MB_ICONINFORMATION);
     else WakePollThread();
     return true;
 }
-static void ShutdownMediaTileActions() { if (g_mediaActionThread.joinable()) g_mediaActionThread.join(); }
+static void ShutdownMediaTileActions() { if (g_mediaActionThread.joinable()) g_mediaActionThread.join(); g_mediaActionBusy = false; }

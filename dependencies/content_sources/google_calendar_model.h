@@ -87,12 +87,12 @@ inline bool ParseDate(const std::wstring& text,aip::datetime::Civil& out) {
 }
 inline bool ParseRfc3339(const std::wstring& text,aip::datetime::UTC& result) {
     using namespace aip::datetime;
-    if(text.size()<20||text[10]!=L'T'||text[13]!=L':'||text[16]!=L':')return false;
+    if(text.size()<20||(text[10]!=L'T'&&text[10]!=L't')||text[13]!=L':'||text[16]!=L':')return false;
     Civil c;if(!ParseDate(text.substr(0,10),c)||!Number(text.substr(11,2),c.hour)||!Number(text.substr(14,2),c.minute)||
         !Number(text.substr(17,2),c.second)||!Valid(c))return false;
     std::size_t pos=19;if(pos<text.size()&&text[pos]==L'.'){const auto begin=++pos;while(pos<text.size()&&text[pos]>=L'0'&&text[pos]<=L'9')++pos;if(pos==begin)return false;}
     int bias=0;
-    if(pos+1==text.size()&&text[pos]==L'Z'){}
+    if(pos+1==text.size()&&(text[pos]==L'Z'||text[pos]==L'z')){}
     else {int h=0,m=0;if(pos+6!=text.size()||(text[pos]!=L'+'&&text[pos]!=L'-')||text[pos+3]!=L':'||
         !Number(text.substr(pos+1,2),h)||!Number(text.substr(pos+4,2),m)||h>23||m>59)return false;
         bias=(h*60+m)*(text[pos]==L'+'?1:-1);}

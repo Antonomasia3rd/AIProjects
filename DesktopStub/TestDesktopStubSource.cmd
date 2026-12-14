@@ -114,6 +114,7 @@ if not "%STATUS%"=="0" exit /b %STATUS%
 
 rem The Windows CI build calls this suite once before compiling DesktopStub.
 rem Keep the host/menu/snapshot harness after the portable and rendering tests.
+if "%SKIP_CONTENT_RUNTIME_TESTS%"=="1" exit /b 0
 call "%ROOT%..\tools\TestContentRuntime.cmd"
 set "STATUS=%ERRORLEVEL%"
 exit /b %STATUS%

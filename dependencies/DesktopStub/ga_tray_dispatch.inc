@@ -216,11 +216,14 @@ static void DispatchTrayCommand(HWND h, UINT cmd)
         if (!g_tray)
         {
             NotifyTrayBalloon(g_ui.notificationTitle, g_ui.notificationTrayIconHidden, NIIF_WARNING, true);
-            Sleep(static_cast<DWORD>(ClampInt(g_trayIconHiddenDelayMs.load(), 0, 10000)));
-            TrayRemove();
+            const UINT hideDelayMs = static_cast<UINT>(ClampInt(g_trayIconHiddenDelayMs.load(), 0, 10000));
+            if (hideDelayMs == 0 || !h || !SetTimer(h, TRAY_ICON_HIDE_TIMER_ID, hideDelayMs, nullptr))
+                TrayRemove();
         }
         else
         {
+            if (h)
+                KillTimer(h, TRAY_ICON_HIDE_TIMER_ID);
             DWORD err = 0;
             if (!EnsureTrayIcon(&err))
             {

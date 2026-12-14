@@ -1148,13 +1148,13 @@ static bool LaunchProgramOnDesktop(const AppConfig& config, const ProgramConfig&
     }
 
     if (ok && spacingMs > 0 && !gStopping.load()) {
-        bool hasStopEvent = false;
+        HANDLE stopEvent = nullptr;
         {
             std::lock_guard<std::mutex> lock(gStopEventMutex);
-            hasStopEvent = gStopEvent != nullptr;
+            stopEvent = gStopEvent;
         }
-        if (hasStopEvent) {
-            DWORD wait = WaitForSingleObject(gStopEvent, spacingMs);
+        if (stopEvent != nullptr) {
+            DWORD wait = WaitForSingleObject(stopEvent, spacingMs);
             if (wait == WAIT_FAILED) {
                 LogServiceWarningNoThrow(L"Waiting between configured program launches failed.");
             }

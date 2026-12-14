@@ -90,13 +90,34 @@ function Load-UserConfig {
     }
 }
 
+function New-CurrentUserOnlyFileAcl {
+    $acl = New-Object System.Security.AccessControl.FileSecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        if ($null -eq $identity -or $null -eq $identity.User) {
+            throw "Could not resolve the current user SID for private file ACL."
+        }
+        $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+            $identity.User,
+            [System.Security.AccessControl.FileSystemRights]::FullControl,
+            [System.Security.AccessControl.AccessControlType]::Allow)
+        $acl.SetAccessRule($rule)
+    }
+    finally {
+        if ($null -ne $identity) { $identity.Dispose() }
+    }
+    return $acl
+}
+
 function Write-AtomicUtf8File {
     param(
         [Parameter(Mandatory = $true)]
         [string]$Path,
         [Parameter(Mandatory = $true)]
         [AllowEmptyString()]
-        [string]$Content
+        [string]$Content,
+        [switch]$PrivateAcl
     )
 
     $parentDir = [IO.Path]::GetDirectoryName($Path)
@@ -104,10 +125,33 @@ function Write-AtomicUtf8File {
         New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
     }
     $tmp = "{0}.{1}.tmp" -f $Path, ([Guid]::NewGuid().ToString("N"))
+    $acl = $null
     try {
-        Set-Content -LiteralPath $tmp -Value $Content -Encoding UTF8
+        if ($PrivateAcl.IsPresent -and [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+            $acl = New-CurrentUserOnlyFileAcl
+            $encoding = New-Object System.Text.UTF8Encoding($false)
+            $stream = [System.IO.File]::Create($tmp, 4096, [System.IO.FileOptions]::None, $acl)
+            try {
+                $writer = New-Object System.IO.StreamWriter($stream, $encoding)
+                try {
+                    $writer.Write($Content)
+                }
+                finally {
+                    $writer.Dispose()
+                }
+            }
+            finally {
+                $stream.Dispose()
+            }
+        }
+        else {
+            Set-Content -LiteralPath $tmp -Value $Content -Encoding UTF8
+        }
         if (Test-Path -LiteralPath $Path) {
             [System.IO.File]::Replace($tmp, $Path, $null)
+            if ($null -ne $acl) {
+                [System.IO.File]::SetAccessControl($Path, $acl)
+            }
         }
         else {
             Move-Item -LiteralPath $tmp -Destination $Path -Force
@@ -126,7 +170,9 @@ function Protect-CsvFormulaCell {
 
     if ($Value -is [string] -and $Value.Length -gt 0) {
         $first = $Value[0]
-        if ($first -eq '=' -or $first -eq '+' -or $first -eq '-' -or $first -eq '@') {
+        $trimmed = $Value.TrimStart(" ", "`t", "`r", "`n")
+        if ($first -eq "`t" -or $first -eq "`r" -or $first -eq "`n" -or
+            ($trimmed.Length -gt 0 -and ($trimmed[0] -eq '=' -or $trimmed[0] -eq '+' -or $trimmed[0] -eq '-' -or $trimmed[0] -eq '@'))) {
             return "'" + $Value
         }
     }
@@ -247,11 +293,7 @@ then rerun setup.
 "@
     }
 
-    $headersDir = [IO.Path]::GetDirectoryName($HeadersPath)
-    if (-not [string]::IsNullOrWhiteSpace($headersDir) -and -not (Test-Path -LiteralPath $headersDir)) {
-        New-Item -ItemType Directory -Path $headersDir -Force | Out-Null
-    }
-    $raw | Set-Content -LiteralPath $HeadersPath -Encoding UTF8
+    Write-AtomicUtf8File -Path $HeadersPath -Content $raw -PrivateAcl
     $setClipboard = Get-Command Set-Clipboard -ErrorAction SilentlyContinue
     if ($null -ne $setClipboard) {
         try { Set-Clipboard -Value $null } catch { try { Set-Clipboard -Value "" } catch {} }
@@ -904,13 +946,22 @@ function New-YtmContext {
         $clientVersion = [string]$script:BrowserAuth.ClientVersion
     }
 
+    $gl = "US"
+    try {
+        $regionCode = [Globalization.RegionInfo]::CurrentRegion.TwoLetterISORegionName
+        if (-not [string]::IsNullOrWhiteSpace($regionCode)) {
+            $gl = $regionCode.Trim().ToUpperInvariant()
+        }
+    }
+    catch {}
+
     return @{
         context = @{
             client = @{
                 clientName = $YtmClientName
                 clientVersion = $clientVersion
                 hl = "en"
-                gl = "ID"
+                gl = $gl
             }
             user = $user
         }
@@ -924,19 +975,37 @@ function Get-HttpErrorInfo {
     $body = $null
     $message = $ErrorRecord.Exception.Message
 
+    $response = $null
     try {
-        if ($ErrorRecord.Exception.Response) {
-            try { $status = [int]$ErrorRecord.Exception.Response.StatusCode } catch {}
+        $response = $ErrorRecord.Exception.Response
+        if ($null -ne $response) {
+            try { $status = [int]$response.StatusCode } catch {}
+            $stream = $null
+            $reader = $null
             try {
-                $stream = $ErrorRecord.Exception.Response.GetResponseStream()
-                if ($stream) {
+                $stream = $response.GetResponseStream()
+                if ($null -ne $stream) {
                     $reader = New-Object System.IO.StreamReader($stream)
                     $body = $reader.ReadToEnd()
-                    $reader.Dispose()
                 }
-            } catch {}
+            }
+            catch {}
+            finally {
+                if ($null -ne $reader) {
+                    try { $reader.Dispose() } catch {}
+                }
+                if ($null -ne $stream) {
+                    try { $stream.Dispose() } catch {}
+                }
+            }
         }
-    } catch {}
+    }
+    catch {}
+    finally {
+        if ($null -ne $response) {
+            try { $response.Dispose() } catch { try { $response.Close() } catch {} }
+        }
+    }
 
     if (-not $body) {
         try { $body = $ErrorRecord.ErrorDetails.Message } catch {}

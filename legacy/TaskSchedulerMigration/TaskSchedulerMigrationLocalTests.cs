@@ -44,19 +44,31 @@ static class TaskSchedulerMigrationLocalTests
         Check(
             source.Contains("TASK_REGISTRATION_FLAGS,") &&
             source.Contains("registrationLogonType,") &&
-            source.Contains("GetSecurityDescriptor(0x7)") &&
+            source.Contains("GetSecurityDescriptor(0x4)") &&
             source.Contains("RewriteSddlSid(existingSddl, o.OldSID, newUserSid)") &&
             source.Contains("migratedSddl);") &&
             !source.Contains("existingSddl = null;"),
-            "RegisterTask receives the guarded flags, inspected logon type, and SID-rewritten SDDL without swallowing GetSecurityDescriptor errors");
+            "RegisterTask receives the guarded flags, inspected logon type, and DACL SID-rewritten SDDL without swallowing GetSecurityDescriptor errors");
 
-        string sddl = "O:S-1-5-21-1G:SYD:(A;;FA;;;S-1-5-21-1)(A;;FR;;;S-1-5-21-10)";
+        string sddl = "D:(A;;FA;;;S-1-5-21-1)(A;;FR;;;S-1-5-21-10)(A;;FR;;;S-1-5-21-1A)";
         string rewritten = (string)PrivateMethod("RewriteSddlSid").Invoke(
             null,
             new object[] { sddl, "S-1-5-21-1", "S-1-5-21-2" });
         Check(
-            rewritten == "O:S-1-5-21-2G:SYD:(A;;FA;;;S-1-5-21-2)(A;;FR;;;S-1-5-21-10)",
-            "RewriteSddlSid replaces exact OldSID tokens without corrupting longer SID prefixes");
+            rewritten == "D:(A;;FA;;;S-1-5-21-2)(A;;FR;;;S-1-5-21-10)(A;;FR;;;S-1-5-21-1A)",
+            "RewriteSddlSid replaces exact OldSID tokens without corrupting longer numeric or alphanumeric SID tokens");
+
+        string multiPrincipalXml =
+            "<Task xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">" +
+            "<Principals>" +
+            "<Principal id=\"Author\"><UserId>S-1-5-21-1</UserId><LogonType>InteractiveToken</LogonType></Principal>" +
+            "<Principal id=\"Secondary\"><UserId>S-1-5-21-1</UserId><LogonType>Password</LogonType></Principal>" +
+            "</Principals></Task>";
+        object[] inspectArgs = new object[] { multiPrincipalXml, 3, 0, null };
+        bool multiAccepted = (bool)PrivateMethod("TryInspectXmlPrincipalLogonTypes").Invoke(null, inspectArgs);
+        Check(
+            !multiAccepted && ((string)inspectArgs[3]).Contains("conflicting"),
+            "TryInspectXmlPrincipalLogonTypes rejects tasks with multiple conflicting Principal LogonType elements");
         Check(
             !source.Contains("TASK_CREATE_OR_UPDATE, null, null, TASK_LOGON_NONE"),
             "RegisterTask no longer forces TASK_LOGON_NONE");

@@ -47,6 +47,7 @@ export class LeaseElectorCore {
   private epoch: string | null = null;
   private generation = 0;
   private lost: () => Promise<void> = async () => {};
+  private pendingLost: Promise<void> = Promise.resolve();
   private pendingRelease: Promise<void> = Promise.resolve();
   constructor(store: LeaseStore, options: LeaseOptions, clock = monotonicClock,
       log: (message: string, error?: unknown) => void = () => {}) {
@@ -70,8 +71,12 @@ export class LeaseElectorCore {
     // Abort first: an in-flight login must destroy its unpublished client too.
     this.ownerSignal?.abort(); this.ownerSignal = null;
     this.log(reason);
-    try { void this.lost().catch(error => this.log("Leader workload stop failed", error)); }
-    catch (error) { this.log("Leader workload stop failed", error); }
+    try {
+      this.pendingLost = Promise.resolve(this.lost()).catch(error => this.log("Leader workload stop failed", error));
+    } catch (error) {
+      this.log("Leader workload stop failed", error);
+      this.pendingLost = Promise.resolve();
+    }
     if (this.options.enabled) {
       this.pendingRelease = bounded(this.store.release(epoch), this.options.operationMs, this.clock)
         .catch(error => this.log("Lease release failed; server expiry remains authoritative", error));
@@ -96,6 +101,9 @@ export class LeaseElectorCore {
     while (!this.stopSignal.signal.aborted) {
       if (!this.isLeader()) {
         if (this.epoch !== null) this.demote("Lease deadline passed before an awaited continuation");
+        await bounded(this.pendingLost, this.options.operationMs, this.clock, this.stopSignal.signal)
+          .catch(error => { if (!this.stopSignal.signal.aborted) this.log("Leader workload stop timed out", error); });
+        if (this.stopSignal.signal.aborted) break;
         if (this.options.beforeAcquire) {
           const preparation = new AbortController();
           const stopPreparation = () => preparation.abort();

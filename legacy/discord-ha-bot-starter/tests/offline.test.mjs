@@ -279,3 +279,42 @@ test('visibility helpers fail closed when permissionsFor is missing', () => {
   assert.equal(botCanViewChannel(guild, readable), true);
   assert.equal(botCanReadMessageHistory(guild, readable), true);
 });
+
+test('demote awaits in-flight lost() cleanup (bounded by operationMs) before next acquire', async () => {
+  const clock = new Clock();
+  let acquireCount = 0;
+  let lostFinished = false;
+  let resolveLost;
+  const store = {
+    async acquire() {
+      ++acquireCount;
+      if (acquireCount === 1) return { epoch: '1' };
+      return { epoch: '2' };
+    },
+    async renew() { return false; },
+    async release() {}
+  };
+  const core = new LeaseElectorCore(store, options, clock);
+  const run = core.run(
+    async () => {},
+    () => new Promise(resolve => {
+      resolveLost = () => { lostFinished = true; resolve(); };
+    })
+  );
+  await flush();
+  assert.equal(acquireCount, 1);
+  // Trigger renewal failure -> demote(), which starts lost()
+  await clock.advance(100);
+  assert.equal(core.isLeader(), false);
+  // Advance past standbyMs (50ms) but stay below operationMs (200ms): must NOT re-acquire while lost() is still pending
+  await clock.advance(100);
+  assert.equal(lostFinished, false);
+  assert.equal(acquireCount, 1);
+  // Once lost() resolves, the next acquire proceeds
+  resolveLost();
+  await flush();
+  assert.equal(lostFinished, true);
+  assert.equal(acquireCount, 2);
+  core.stop();
+  await run;
+});

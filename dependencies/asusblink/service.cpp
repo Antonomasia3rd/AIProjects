@@ -24,7 +24,7 @@ struct Service::Impl {
         Options options;
         Snapshot snapshot;
         std::atomic<bool> stop{false}, paused{false};
-        std::atomic<std::uint64_t> generation{1};
+        std::atomic<std::uint64_t> generation{1}, pauseRevision{0};
         bool done = false;
     };
     mutable std::mutex lifecycle, statePointer;
@@ -46,6 +46,7 @@ struct Service::Impl {
                     if (!pattern.Reset(options.configuration, error)) throw std::runtime_error("Invalid ASUS configuration.");
                     snapshot = {}; snapshot.running = true; snapshot.hardwareEnabled = options.hardwareEnabled;
                 }
+                const std::uint64_t pauseRevision = state->pauseRevision.load();
                 const auto cancelled = [state, generation] { return state->stop.load() || state->generation.load() != generation; };
                 const auto ensureBackend = [&] {
                     if (backend) return;
@@ -106,7 +107,8 @@ struct Service::Impl {
                 snapshot.status = state->paused ? L"Paused" : options.hardwareEnabled ? (snapshot.pattern.complete ? L"Completed" : L"Hardware control enabled") : L"Preview: hardware control disabled";
                 if (state->generation == generation) Publish(state, snapshot);
                 std::unique_lock<std::mutex> lock(state->mutex);
-                state->changed.wait_for(lock, std::chrono::milliseconds(options.pollMs), cancelled);
+                state->changed.wait_for(lock, std::chrono::milliseconds(options.pollMs),
+                    [&] { return cancelled() || state->pauseRevision.load() != pauseRevision; });
             }
         } catch (...) { snapshot.error = L"ASUS source worker failed."; snapshot.faulted = true; }
         backend.reset(); snapshot.running = false; snapshot.status = snapshot.faulted ? L"Source faulted" : L"Stopped";
@@ -140,7 +142,7 @@ bool Service::Reload(const Options& options, std::wstring& error) {
     { std::lock_guard<std::mutex> stateLock(state->mutex); state->options = options; ++state->generation; }
     state->changed.notify_all(); return true;
 }
-void Service::Pause(bool paused) { std::shared_ptr<Impl::State> state; { std::lock_guard<std::mutex> lock(impl_->statePointer); state = impl_->state; } if (state) { { std::lock_guard<std::mutex> stateLock(state->mutex); state->paused = paused; } state->changed.notify_all(); } }
+void Service::Pause(bool paused) { std::shared_ptr<Impl::State> state; { std::lock_guard<std::mutex> lock(impl_->statePointer); state = impl_->state; } if (state) { { std::lock_guard<std::mutex> stateLock(state->mutex); state->paused = paused; ++state->pauseRevision; } state->changed.notify_all(); } }
 bool Service::Stop(unsigned timeoutMs) {
     std::lock_guard<std::mutex> lock(impl_->lifecycle); if (!impl_->worker.joinable()) return true;
     auto state = impl_->state;

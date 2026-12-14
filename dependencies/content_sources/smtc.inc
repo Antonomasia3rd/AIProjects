@@ -35,17 +35,23 @@ public:
 };
 
 template<class Operation>
-inline auto Await(Operation const& operation, Clock::time_point deadline)
+inline auto Await(Operation const& operation, Clock::time_point deadline, const SmtcCancel& canceled = {})
 {
     using winrt::Windows::Foundation::AsyncStatus;
-    const auto now = Clock::now();
     auto status = operation.Status();
-    if (status == AsyncStatus::Started && now < deadline)
+    while (status == AsyncStatus::Started)
     {
-        // Only one completion handler is attached to this operation. Calling
-        // wait_for repeatedly on a WinRT operation would attach it twice.
-        status = operation.wait_for(std::chrono::duration_cast<std::chrono::milliseconds>(
-            deadline - now));
+        if (canceled && canceled())
+        {
+            try { operation.Cancel(); } catch (...) {}
+            throw winrt::hresult_error(
+                HRESULT_FROM_WIN32(ERROR_CANCELLED), L"Media information request was canceled.");
+        }
+        const auto now = Clock::now();
+        if (now >= deadline) break;
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+        const auto slice = (std::min)(remaining, std::chrono::milliseconds(50));
+        status = operation.wait_for(slice.count() > 0 ? slice : std::chrono::milliseconds(1));
     }
     if (status == AsyncStatus::Started)
     {
@@ -57,6 +63,33 @@ inline auto Await(Operation const& operation, Clock::time_point deadline)
     }
     // GetResults does not wait. It also propagates terminal error/cancel states.
     return operation.GetResults();
+}
+
+inline bool ReadStreamBytes(
+    winrt::Windows::Storage::Streams::IRandomAccessStream const& stream,
+    std::uint32_t expectedSize,
+    Clock::time_point deadline,
+    const SmtcCancel& canceled,
+    std::vector<std::uint8_t>& output)
+{
+    using namespace winrt::Windows::Storage::Streams;
+    output.clear();
+    output.reserve(expectedSize);
+    const auto readerFactory = aip::AcquireUncachedActivationFactory<DataReader, IDataReaderFactory>();
+    const auto reader = readerFactory.CreateDataReader(stream.GetInputStreamAt(0));
+    std::uint32_t remaining = expectedSize;
+    while (remaining > 0)
+    {
+        if (canceled && canceled()) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_CANCELLED));
+        const auto loaded = Await(reader.LoadAsync(remaining), deadline, canceled);
+        if (loaded == 0) { output.clear(); return false; }
+        const auto chunk = (std::min)(loaded, remaining);
+        const auto offset = output.size();
+        output.resize(offset + chunk);
+        reader.ReadBytes(winrt::array_view<std::uint8_t>(output.data() + offset, output.data() + offset + chunk));
+        remaining -= chunk;
+    }
+    return true;
 }
 
 inline std::wstring Clean(std::wstring value)
@@ -161,7 +194,7 @@ inline SmtcManager AcquireNativeSmtcManager(smtc_detail::Clock::time_point deadl
     if (canceled && canceled()) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_CANCELLED));
     const auto factory = aip::AcquireUncachedActivationFactory<SmtcManager,
         winrt::Windows::Media::Control::IGlobalSystemMediaTransportControlsSessionManagerStatics>();
-    auto manager = smtc_detail::Await(factory.RequestAsync(), deadline);
+    auto manager = smtc_detail::Await(factory.RequestAsync(), deadline, canceled);
     if (canceled && canceled()) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_CANCELLED));
     return manager;
 }
@@ -173,7 +206,7 @@ inline SmtcSessionData ReadSmtcSessionProperties(
     if (canceled && canceled()) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_CANCELLED));
     SmtcSessionData data;
     if (session == nullptr) return data;
-    const auto properties = smtc_detail::Await(session.TryGetMediaPropertiesAsync(), deadline);
+    const auto properties = smtc_detail::Await(session.TryGetMediaPropertiesAsync(), deadline, canceled);
     data.hasSession = true;
     data.title = std::wstring(properties.Title());
     data.artist = std::wstring(properties.Artist());
@@ -209,19 +242,12 @@ inline SmtcSessionData ReadSmtcSessionProperties(
     if (includeArtwork && properties.Thumbnail() != nullptr) {
         try {
             if (canceled && canceled()) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_CANCELLED));
-            const auto stream = smtc_detail::Await(properties.Thumbnail().OpenReadAsync(), deadline);
+            const auto stream = smtc_detail::Await(properties.Thumbnail().OpenReadAsync(), deadline, canceled);
             const auto size = stream.Size();
             if (size > SmtcMaximumArtworkBytes) data.artworkError = L"The media artwork exceeds the encoded byte limit.";
             else if (size != 0) {
-                using namespace winrt::Windows::Storage::Streams;
-                const auto readerFactory = aip::AcquireUncachedActivationFactory<DataReader, IDataReaderFactory>();
-                const auto reader = readerFactory.CreateDataReader(stream.GetInputStreamAt(0));
-                const auto loaded = smtc_detail::Await(reader.LoadAsync(static_cast<std::uint32_t>(size)), deadline);
-                if (loaded != size) data.artworkError = L"The media artwork stream was incomplete.";
-                else {
-                    data.artworkBytes.resize(loaded);
-                    reader.ReadBytes(winrt::array_view<std::uint8_t>(data.artworkBytes));
-                }
+                if (!smtc_detail::ReadStreamBytes(stream, static_cast<std::uint32_t>(size), deadline, canceled, data.artworkBytes))
+                    data.artworkError = L"The media artwork stream was incomplete.";
             }
         } catch (const winrt::hresult_error& exception) {
             if (static_cast<HRESULT>(exception.code()) == HRESULT_FROM_WIN32(ERROR_CANCELLED) ||
@@ -311,16 +337,12 @@ class SmtcWorkerSession {
                 const auto app = factory.GetFromAppUserModelId(data.appId);
                 if (app == nullptr) throw winrt::hresult_error(E_FAIL);
                 const auto logo = app.DisplayInfo().GetLogo({48, 48});
-                const auto stream = smtc_detail::Await(logo.OpenReadAsync(), deadline);
+                const auto stream = smtc_detail::Await(logo.OpenReadAsync(), deadline, canceled);
                 const auto size = stream.Size();
                 if (!size || size > 1024 * 1024) throw winrt::hresult_error(E_INVALIDARG);
-                using namespace winrt::Windows::Storage::Streams;
-                const auto readerFactory = aip::AcquireUncachedActivationFactory<DataReader, IDataReaderFactory>();
-                const auto reader = readerFactory.CreateDataReader(stream.GetInputStreamAt(0));
-                const auto loaded = smtc_detail::Await(reader.LoadAsync(static_cast<std::uint32_t>(size)), deadline);
-                if (loaded != size) throw winrt::hresult_error(E_FAIL);
-                std::vector<std::uint8_t> bytes(loaded);
-                reader.ReadBytes(winrt::array_view<std::uint8_t>(bytes));
+                std::vector<std::uint8_t> bytes;
+                if (!smtc_detail::ReadStreamBytes(stream, static_cast<std::uint32_t>(size), deadline, canceled, bytes))
+                    throw winrt::hresult_error(E_FAIL);
                 if (canceled && canceled()) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_CANCELLED));
                 appIconBytes_ = std::move(bytes); appIconError_.clear();
             } catch (const winrt::hresult_error& exception) {

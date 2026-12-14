@@ -5,18 +5,47 @@
 #include <pdhmsg.h>
 #include "service.h"
 #include "protocol.h"
+#include <cmath>
+#include <limits>
+#include <memory>
 
 namespace aip { namespace asus {
 namespace {
+struct DeviceHandle {
+    HANDLE value = INVALID_HANDLE_VALUE;
+    ~DeviceHandle() { if (value != INVALID_HANDLE_VALUE) CloseHandle(value); }
+};
+struct IoData {
+    std::shared_ptr<DeviceHandle> device;
+    OVERLAPPED overlapped{};
+    std::array<unsigned char, 16> input{};
+    std::array<unsigned char, 16> output{};
+    ~IoData() { if (overlapped.hEvent) CloseHandle(overlapped.hEvent); }
+};
+// Created before an IOCTL is issued. If cancellation or timeout occurs while
+// the driver still owns the IRP, this one-shot threadpool wait keeps the device
+// handle, OVERLAPPED struct, and buffers alive until the event signals.
+struct CompletionWait {
+    std::shared_ptr<IoData> data;
+    PTP_WAIT wait = nullptr;
+    explicit CompletionWait(std::shared_ptr<IoData> value) : data(std::move(value)) {
+        wait = CreateThreadpoolWait(Completed, this, nullptr);
+    }
+    ~CompletionWait() { if (wait) CloseThreadpoolWait(wait); }
+    static void CALLBACK Completed(PTP_CALLBACK_INSTANCE, void* context, PTP_WAIT, TP_WAIT_RESULT) {
+        delete static_cast<CompletionWait*>(context);
+    }
+};
 class NativeBackend final : public Backend {
-    HANDLE device_ = INVALID_HANDLE_VALUE;
+    std::shared_ptr<DeviceHandle> device_;
     PDH_HQUERY query_ = nullptr;
     PDH_HCOUNTER disk_ = nullptr;
     ULONGLONG lastSample_ = 0;
     std::uint64_t lastBytes_ = 0;
 public:
     ~NativeBackend() override {
-        if (device_ != INVALID_HANDLE_VALUE) CloseHandle(device_);
+        if (device_) CancelIoEx(device_->value, nullptr);
+        device_.reset();
         if (query_) PdhCloseQuery(query_);
     }
     bool Apply(Device device, int state, const Cancel& cancel, std::wstring& error) override {
@@ -25,40 +54,56 @@ public:
             error = L"Invalid ASUS output device/state."; return false;
         }
         // Device access occurs only from an explicitly enabled hardware action.
-        if (device_ == INVALID_HANDLE_VALUE) device_ = CreateFileW(L"\\\\.\\ATKACPI", GENERIC_READ | GENERIC_WRITE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr);
-        if (device_ == INVALID_HANDLE_VALUE) { error = L"Cannot open ASUS ATKACPI (error " + std::to_wstring(GetLastError()) + L")."; return false; }
-        auto input = SetRequest(device, state);
-        std::array<unsigned char, 16> output{};
-        OVERLAPPED request{}; request.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!request.hEvent) { error = L"Cannot create ASUS request completion event."; return false; }
+        if (!device_) {
+            auto handle = std::make_shared<DeviceHandle>();
+            handle->value = CreateFileW(L"\\\\.\\ATKACPI", GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr);
+            if (handle->value == INVALID_HANDLE_VALUE) { error = L"Cannot open ASUS ATKACPI (error " + std::to_wstring(GetLastError()) + L")."; return false; }
+            device_ = std::move(handle);
+        }
+        auto data = std::make_shared<IoData>();
+        data->device = device_;
+        data->input = SetRequest(device, state);
+        data->overlapped.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!data->overlapped.hEvent) { error = L"Cannot create ASUS request completion event."; return false; }
+        auto completion = std::make_unique<CompletionWait>(data);
+        if (!completion->wait) { error = L"Cannot create ASUS request completion wait."; return false; }
         DWORD bytes = 0;
-        BOOL ok = DeviceIoControl(device_, ControlCode, input.data(), static_cast<DWORD>(input.size()), output.data(),
-            static_cast<DWORD>(output.size()), &bytes, &request);
+        BOOL ok = DeviceIoControl(device_->value, ControlCode, data->input.data(), static_cast<DWORD>(data->input.size()), data->output.data(),
+            static_cast<DWORD>(data->output.size()), &bytes, &data->overlapped);
         DWORD failure = ok ? ERROR_SUCCESS : GetLastError();
         if (!ok && failure == ERROR_IO_PENDING) {
-            for (;;) {
-                DWORD wait = WaitForSingleObject(request.hEvent, 50);
-                if (wait == WAIT_OBJECT_0) { ok = GetOverlappedResult(device_, &request, &bytes, FALSE); break; }
-                if (wait == WAIT_FAILED || cancel()) {
-                    CancelIoEx(device_, &request);
-                    // Retain the request buffers until the driver acknowledges
-                    // cancellation. Service::Stop reports a pending timeout if
-                    // a broken driver fails to complete; never free live I/O.
-                    GetOverlappedResult(device_, &request, &bytes, TRUE);
-                    failure = ERROR_OPERATION_ABORTED; ok = FALSE; break;
+            auto parkPending = [&]() noexcept {
+                CancelIoEx(device_->value, &data->overlapped);
+                auto* retained = completion.release();
+                SetThreadpoolWait(retained->wait, data->overlapped.hEvent, nullptr);
+                device_.reset();
+            };
+            try {
+                for (;;) {
+                    DWORD wait = WaitForSingleObject(data->overlapped.hEvent, 50);
+                    if (wait == WAIT_OBJECT_0) {
+                        ok = GetOverlappedResult(device_->value, &data->overlapped, &bytes, FALSE);
+                        if (!ok) failure = GetLastError();
+                        break;
+                    }
+                    if (wait == WAIT_FAILED || cancel()) {
+                        parkPending();
+                        error = L"ASUS device request failed (error " + std::to_wstring(ERROR_OPERATION_ABORTED) + L").";
+                        return false;
+                    }
                 }
+            } catch (...) {
+                parkPending();
+                throw;
             }
-            if (!ok && failure == ERROR_IO_PENDING) failure = GetLastError();
         }
-        CloseHandle(request.hEvent);
         if (!ok) {
-            CloseHandle(device_);
-            device_ = INVALID_HANDLE_VALUE;
+            device_.reset();
             error = L"ASUS device request failed (error " + std::to_wstring(failure) + L").";
             return false;
         }
-        if (!AcceptedResponse(output.data(), bytes)) { error = L"ASUS firmware returned a truncated or rejected response."; return false; }
+        if (!AcceptedResponse(data->output.data(), bytes)) { error = L"ASUS firmware returned a truncated or rejected response."; return false; }
         error.clear(); return true;
     }
     bool ReadDiskBytes(std::uint64_t& bytes, const Cancel& cancel, std::wstring& error) override {

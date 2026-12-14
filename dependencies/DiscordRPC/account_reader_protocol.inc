@@ -6,8 +6,8 @@ namespace aip { namespace discord { namespace reader_detail {
 using Object=std::map<std::string,std::string>;
 inline bool ValidJson(const std::string& json){if(json.size()>64u*1024u*1024u)return false;std::wstring decoded;if(!aip::TryUtf8ToWide(json,decoded))return false;
     std::size_t p=0;if(!aip::notes::detail::ValidateValue(json,p,0))return false;aip::notes::detail::SkipWhitespace(json,p);return p==json.size();}
-inline bool ObjectValue(const std::string& json,Object& out){
-    out.clear();if(!ValidJson(json))return false;
+inline bool ObjectValueValidated(const std::string& json,Object& out){
+    out.clear();
     std::size_t p=0;aip::notes::detail::SkipWhitespace(json,p);if(p>=json.size()||json[p++]!='{')return false;
     for(;;){aip::notes::detail::SkipWhitespace(json,p);if(p>=json.size())return false;if(json[p]=='}')return true;
         const auto end=aip::JsonStringEnd(json,p);std::string key;if(end==std::string::npos||!aip::DecodeJsonStringUtf8Range(json,p,end,key))return false;
@@ -16,14 +16,22 @@ inline bool ObjectValue(const std::string& json,Object& out){
         p=valueEnd;aip::notes::detail::SkipWhitespace(json,p);if(p<json.size()&&json[p]==',')++p;
     }
 }
-inline bool ArrayValue(const std::string& json,std::vector<std::string>& out,std::size_t maximum,bool& complete){
-    out.clear();complete=true;if(!ValidJson(json))return false;
+inline bool ArrayValueValidated(const std::string& json,std::vector<std::string>& out,std::size_t maximum,bool& complete){
+    out.clear();complete=true;
     std::size_t p=0;aip::notes::detail::SkipWhitespace(json,p);if(p>=json.size()||json[p++]!='[')return false;
     for(;;){aip::notes::detail::SkipWhitespace(json,p);if(p>=json.size())return false;if(json[p]==']')return true;
         const auto end=aip::JsonValueEnd(json,p);if(end==std::string::npos)return false;
         if(out.size()<maximum)out.push_back(json.substr(p,end-p));else complete=false;
         p=end;aip::notes::detail::SkipWhitespace(json,p);if(p<json.size()&&json[p]==',')++p;
     }
+}
+inline bool ObjectValue(const std::string& json,Object& out){
+    out.clear();if(!ValidJson(json))return false;
+    return ObjectValueValidated(json,out);
+}
+inline bool ArrayValue(const std::string& json,std::vector<std::string>& out,std::size_t maximum,bool& complete){
+    out.clear();complete=true;if(!ValidJson(json))return false;
+    return ArrayValueValidated(json,out,maximum,complete);
 }
 inline const std::string* Raw(const Object& object,const char* key){const auto f=object.find(key);return f==object.end()?nullptr:&f->second;}
 inline bool Wide(const std::string& raw,std::wstring& value,std::size_t maximum=8192){std::string decoded;return aip::DecodeJsonStringUtf8Range(raw,0,raw.size(),decoded)&&aip::TryUtf8ToWide(decoded,value)&&value.size()<=maximum&&value.find(L'\0')==std::wstring::npos;}
@@ -56,21 +64,21 @@ inline bool Timestamp(const std::wstring& text,discord_tiles::Timestamp& output)
 }
 inline bool Message(const Object& o,const discord_tiles::Binding& binding,discord_tiles::MessagePatch& message){
     message={};if(!Identifier(o,"id",message.id)||!Identifier(o,"channel_id",message.channelId))return false;
-    if(const auto* raw=Raw(o,"author")){Object author;discord_tiles::UserPatch user;if(!ObjectValue(*raw,author)||!User(author,user))return false;message.authorId=user.id;message.authorName=user.displayName&&!user.displayName->empty()?user.displayName:user.username;}
+    if(const auto* raw=Raw(o,"author")){Object author;discord_tiles::UserPatch user;if(!ObjectValueValidated(*raw,author)||!User(author,user))return false;message.authorId=user.id;message.authorName=user.displayName&&!user.displayName->empty()?user.displayName:user.username;}
     if(const auto* raw=Raw(o,"content")){std::wstring text;if(!Wide(*raw,text,65536))return false;message.content=std::move(text);}
     for(const auto* key:{"timestamp","edited_timestamp"})if(const auto* raw=Raw(o,key)){if(*raw=="null")continue;std::wstring text;discord_tiles::Timestamp value;if(!Wide(*raw,text,40)||!Timestamp(text,value))return false;
         if(std::string(key)=="timestamp")message.sentAt=value;else message.editedAt=value;}
-    if(const auto* raw=Raw(o,"mentions")){std::vector<std::string> values;bool complete=false;if(!ArrayValue(*raw,values,1000,complete)||!complete)return false;bool direct=false;
-        for(const auto& item:values){Object person;std::wstring id;if(!ObjectValue(item,person)||!Identifier(person,"id",id))return false;direct|=id==binding.accountId;}message.mentions.direct=direct;}
+    if(const auto* raw=Raw(o,"mentions")){std::vector<std::string> values;bool complete=false;if(!ArrayValueValidated(*raw,values,1000,complete)||!complete)return false;bool direct=false;
+        for(const auto& item:values){Object person;std::wstring id;if(!ObjectValueValidated(item,person)||!Identifier(person,"id",id))return false;direct|=id==binding.accountId;}message.mentions.direct=direct;}
     bool everyone=false;if(Boolean(o,"mention_everyone",everyone))message.mentions.everyone=everyone;
     // mention_roles alone does not establish that the current user has a role.
     return true;
 }
 inline std::optional<discord_tiles::Status> Status(const std::wstring& value){using S=discord_tiles::Status;if(value==L"online")return S::Online;if(value==L"idle")return S::Idle;if(value==L"dnd")return S::DoNotDisturb;if(value==L"offline")return S::Offline;if(value==L"invisible")return S::Invisible;return {};}
-inline bool Presence(const Object& o,discord_tiles::PresencePatch& presence){presence={};Object user;if(const auto* raw=Raw(o,"user")){if(!ObjectValue(*raw,user)||!Identifier(user,"id",presence.userId))return false;}
+inline bool Presence(const Object& o,discord_tiles::PresencePatch& presence){presence={};Object user;if(const auto* raw=Raw(o,"user")){if(!ObjectValueValidated(*raw,user)||!Identifier(user,"id",presence.userId))return false;}
     else if(!Identifier(o,"user_id",presence.userId))return false;
     if(const auto* raw=Raw(o,"status")){std::wstring status;if(!Wide(*raw,status,32))return false;presence.status=Status(status);}
-    if(const auto* raw=Raw(o,"client_status")){Object platforms;if(!ObjectValue(*raw,platforms))return false;discord_tiles::Platforms result;
+    if(const auto* raw=Raw(o,"client_status")){Object platforms;if(!ObjectValueValidated(*raw,platforms))return false;discord_tiles::Platforms result;
         for(const auto* key:{"desktop","mobile","web"})if(const auto* field=Raw(platforms,key)){std::wstring status;if(!Wide(*field,status,32))return false;const auto value=Status(status);
             if(std::string(key)=="desktop")result.desktop=value;else if(std::string(key)=="mobile")result.mobile=value;else result.web=value;}
         presence.platforms=result;presence.platformSnapshot=true;}
@@ -94,7 +102,7 @@ bool DecodeReaderHistory(const std::string& json,const discord_tiles::Binding& b
     using namespace reader_detail;events.clear();std::vector<std::string> rows;bool complete=false;if(!ArrayValue(json,rows,static_cast<std::size_t>(cfg.messageLimit),complete)){error=L"Discord channel history was not a bounded valid array.";return false;}
     Emitter output{binding,sequence,now,{}};std::wstring watermark=L"0";std::uint64_t maximum=0;
     for(const auto& row:rows){Object object;discord_tiles::Event event;event.kind=discord_tiles::EventKind::MessageCreate;event.origin=origin;
-        if(!ObjectValue(row,object)||!Message(object,binding,event.message)||event.message.channelId!=binding.channelId){error=L"Discord channel history did not match the selected channel.";return false;}
+        if(!ObjectValueValidated(row,object)||!Message(object,binding,event.message)||event.message.channelId!=binding.channelId){error=L"Discord channel history did not match the selected channel.";return false;}
         std::uint64_t id=0;discord_tiles::Snowflake(event.message.id,id);if(id>maximum){maximum=id;watermark=event.message.id;}if(!output.Add(std::move(event)))return false;}
     discord_tiles::Event done;done.kind=discord_tiles::EventKind::SyncComplete;done.baselineWatermark=watermark;done.complete=complete&&rows.size()<static_cast<std::size_t>(cfg.messageLimit);
     if(!output.Add(std::move(done)))return false;sequence=output.sequence;events=std::move(output.events);error.clear();return true;
@@ -113,37 +121,37 @@ bool DecodeReaderDispatch(const std::string& json,const discord_tiles::Binding& 
     if(previous&&wire>*previous+1&&!output.Simple(K::Gap))return fail();
     const std::set<std::wstring> relevant={L"READY",L"RESUMED",L"USER_UPDATE",L"CURRENT_USER_UPDATE",L"MESSAGE_CREATE",L"MESSAGE_UPDATE",L"MESSAGE_DELETE",L"MESSAGE_DELETE_BULK",L"MESSAGE_ACK",L"READ_STATE_UPDATE",L"PRESENCE_UPDATE",L"RELATIONSHIP_ADD",L"RELATIONSHIP_UPDATE",L"RELATIONSHIP_REMOVE"};
     if(!relevant.count(name)){decoder.wireSequence=wire;sequence=output.sequence;events=std::move(output.events);error.clear();return true;}
-    Object data;const auto* raw=Raw(envelope,"d");if(!raw||!ObjectValue(*raw,data))return fail();
+    Object data;const auto* raw=Raw(envelope,"d");if(!raw||!ObjectValueValidated(*raw,data))return fail();
     if(name==L"READY"){
-        Object user;discord_tiles::UserPatch identity;const auto* current=Raw(data,"user");if(!current||!ObjectValue(*current,user)||!User(user,identity)||identity.id!=binding.accountId){error=L"Discord returned a different or invalid account for this reader binding.";return false;}
+        Object user;discord_tiles::UserPatch identity;const auto* current=Raw(data,"user");if(!current||!ObjectValueValidated(*current,user)||!User(user,identity)||identity.id!=binding.accountId){error=L"Discord returned a different or invalid account for this reader binding.";return false;}
         auto caps=discord_tiles::HonestCapabilities(verified);caps.identity=true;
         if(caps.backend==discord_tiles::Backend::UserTokenExperimental){const auto* relations=Raw(data,"relationships");const auto* reads=Raw(data,"read_state");caps.friends=relations&&*relations!="null";caps.personalReadState=reads&&*reads!="null";caps.personalMentions=caps.personalReadState;}
         discord_tiles::Event capability;capability.kind=K::Capabilities;capability.capabilities=caps;if(!output.Add(std::move(capability)))return fail();
         discord_tiles::Event self;self.kind=K::Identity;self.user=identity;if(!output.Add(std::move(self)))return fail();
         std::map<std::wstring,discord_tiles::UserPatch> people;people.emplace(identity.id,identity);
-        if(const auto* users=Raw(data,"users");users&&*users!="null"){std::vector<std::string> rows;bool complete=false;if(!ArrayValue(*users,rows,10000,complete))return fail();
-            for(const auto& row:rows){Object person;discord_tiles::UserPatch u;if(!ObjectValue(row,person)||!User(person,u))return fail();people.emplace(u.id,std::move(u));}}
-        if(caps.friends){std::vector<std::string> rows;bool complete=false;if(!ArrayValue(*Raw(data,"relationships"),rows,static_cast<std::size_t>((std::min)(cfg.friendsCacheLimit,2000)),complete)||!output.Simple(K::FriendsBegin))return fail();
-            for(const auto& row:rows){Object relation;discord_tiles::Event e;e.kind=K::Relationship;std::uint64_t type=0;if(!ObjectValue(row,relation)||!UInt(relation,"type",type))return fail();
-                if(const auto* u=Raw(relation,"user")){Object object;if(!ObjectValue(*u,object)||!User(object,e.user))return fail();}
+        if(const auto* users=Raw(data,"users");users&&*users!="null"){std::vector<std::string> rows;bool complete=false;if(!ArrayValueValidated(*users,rows,10000,complete))return fail();
+            for(const auto& row:rows){Object person;discord_tiles::UserPatch u;if(!ObjectValueValidated(row,person)||!User(person,u))return fail();people.emplace(u.id,std::move(u));}}
+        if(caps.friends){std::vector<std::string> rows;bool complete=false;if(!ArrayValueValidated(*Raw(data,"relationships"),rows,static_cast<std::size_t>((std::min)(cfg.friendsCacheLimit,2000)),complete)||!output.Simple(K::FriendsBegin))return fail();
+            for(const auto& row:rows){Object relation;discord_tiles::Event e;e.kind=K::Relationship;std::uint64_t type=0;if(!ObjectValueValidated(row,relation)||!UInt(relation,"type",type))return fail();
+                if(const auto* u=Raw(relation,"user")){Object object;if(!ObjectValueValidated(*u,object)||!User(object,e.user))return fail();}
                 else{std::wstring id;if(!Identifier(relation,"user_id",id)&&!Identifier(relation,"id",id))return fail();const auto found=people.find(id);if(found!=people.end())e.user=found->second;else e.user.id=id;}
                 e.relationship=Relationship(type);if(!output.Add(std::move(e)))return fail();}
             discord_tiles::Event done;done.kind=K::FriendsComplete;done.complete=complete;if(!output.Add(std::move(done)))return fail();}
-        const auto presenceRows=[&](const std::string& array){std::vector<std::string> rows;bool complete=false;if(!ArrayValue(array,rows,2000,complete))return false;for(const auto& row:rows){Object object;discord_tiles::Event e;e.kind=K::Presence;if(!ObjectValue(row,object)||!Presence(object,e.presence)||!output.Add(std::move(e)))return false;}return true;};
+        const auto presenceRows=[&](const std::string& array){std::vector<std::string> rows;bool complete=false;if(!ArrayValueValidated(array,rows,2000,complete))return false;for(const auto& row:rows){Object object;discord_tiles::Event e;e.kind=K::Presence;if(!ObjectValueValidated(row,object)||!Presence(object,e.presence)||!output.Add(std::move(e)))return false;}return true;};
         if(const auto* presences=Raw(data,"presences");presences&&*presences!="null"){if(!presenceRows(*presences))return fail();}
-        if(const auto* merged=Raw(data,"merged_presences");merged&&*merged!="null"){Object object;if(!ObjectValue(*merged,object))return fail();if(const auto* friends=Raw(object,"friends");friends&&*friends!="null")if(!presenceRows(*friends))return fail();}
+        if(const auto* merged=Raw(data,"merged_presences");merged&&*merged!="null"){Object object;if(!ObjectValueValidated(*merged,object))return fail();if(const auto* friends=Raw(object,"friends");friends&&*friends!="null")if(!presenceRows(*friends))return fail();}
         if(caps.personalReadState){const auto* reads=Raw(data,"read_state");Object object;std::vector<std::string> rows;bool complete=false;
-            if(!reads->empty()&&reads->front()=='['){if(!ArrayValue(*reads,rows,10000,complete))return fail();}
-            else if(!ObjectValue(*reads,object)||!Raw(object,"entries")||!ArrayValue(*Raw(object,"entries"),rows,10000,complete))return fail();
-            for(const auto& row:rows){Object read;discord_tiles::Event e;e.kind=K::ReadState;if(!ObjectValue(row,read)||!ReadState(read,e.readState))return fail();if(e.readState.channelId==binding.channelId&&!output.Add(std::move(e)))return fail();}}
+            if(!reads->empty()&&reads->front()=='['){if(!ArrayValueValidated(*reads,rows,10000,complete))return fail();}
+            else if(!ObjectValueValidated(*reads,object)||!Raw(object,"entries")||!ArrayValueValidated(*Raw(object,"entries"),rows,10000,complete))return fail();
+            for(const auto& row:rows){Object read;discord_tiles::Event e;e.kind=K::ReadState;if(!ObjectValueValidated(row,read)||!ReadState(read,e.readState))return fail();if(e.readState.channelId==binding.channelId&&!output.Add(std::move(e)))return fail();}}
     }else if(name==L"USER_UPDATE"||name==L"CURRENT_USER_UPDATE"){discord_tiles::Event e;e.kind=K::Identity;if(!User(data,e.user)||!output.Add(std::move(e)))return fail();}
     else if(name==L"MESSAGE_CREATE"||name==L"MESSAGE_UPDATE"){std::wstring channel;if(!Identifier(data,"channel_id",channel))return fail();if(channel==binding.channelId){discord_tiles::Event e;e.kind=name==L"MESSAGE_CREATE"?K::MessageCreate:K::MessageUpdate;if(!Message(data,binding,e.message)||!output.Add(std::move(e)))return fail();}}
     else if(name==L"MESSAGE_DELETE"){std::wstring channel;if(!Identifier(data,"channel_id",channel))return fail();if(channel==binding.channelId){discord_tiles::Event e;e.kind=K::MessageDelete;e.message.channelId=channel;if(!Identifier(data,"id",e.messageId)||!output.Add(std::move(e)))return fail();}}
-    else if(name==L"MESSAGE_DELETE_BULK"){std::wstring channel;if(!Identifier(data,"channel_id",channel))return fail();if(channel==binding.channelId){if(!Raw(data,"ids"))return fail();std::vector<std::string> rows;bool complete=false;if(!ArrayValue(*Raw(data,"ids"),rows,1000,complete)||!complete)return fail();for(const auto& row:rows){discord_tiles::Event e;e.kind=K::MessageDelete;e.message.channelId=channel;if(!Wide(row,e.messageId,20)||!discord_tiles::Snowflake(e.messageId)||!output.Add(std::move(e)))return fail();}}}
+    else if(name==L"MESSAGE_DELETE_BULK"){std::wstring channel;if(!Identifier(data,"channel_id",channel))return fail();if(channel==binding.channelId){if(!Raw(data,"ids"))return fail();std::vector<std::string> rows;bool complete=false;if(!ArrayValueValidated(*Raw(data,"ids"),rows,1000,complete)||!complete)return fail();for(const auto& row:rows){discord_tiles::Event e;e.kind=K::MessageDelete;e.message.channelId=channel;if(!Wide(row,e.messageId,20)||!discord_tiles::Snowflake(e.messageId)||!output.Add(std::move(e)))return fail();}}}
     else if(name==L"MESSAGE_ACK"||name==L"READ_STATE_UPDATE"){std::wstring channel;if(!Identifier(data,"channel_id",channel)&&!Identifier(data,"id",channel))return fail();if(channel==binding.channelId){discord_tiles::Event e;e.kind=K::ReadState;Object read=data;if(name==L"MESSAGE_ACK"){if(const auto* id=Raw(read,"message_id"))read["last_message_id"]=*id;}if(!ReadState(read,e.readState)||!output.Add(std::move(e)))return fail();}}
     else if(name==L"PRESENCE_UPDATE"){discord_tiles::Event e;e.kind=K::Presence;if(!Presence(data,e.presence)||!output.Add(std::move(e)))return fail();}
     else if(name==L"RELATIONSHIP_ADD"||name==L"RELATIONSHIP_UPDATE"||name==L"RELATIONSHIP_REMOVE"){discord_tiles::Event e;e.kind=K::Relationship;std::uint64_t type=0;if(name!=L"RELATIONSHIP_REMOVE"&&!UInt(data,"type",type))return fail();
-        if(const auto* rawUser=Raw(data,"user")){Object object;if(!ObjectValue(*rawUser,object)||!User(object,e.user))return fail();}else if(!Identifier(data,"id",e.user.id)&&!Identifier(data,"user_id",e.user.id))return fail();e.relationship=name==L"RELATIONSHIP_REMOVE"?discord_tiles::Relationship::None:Relationship(type);if(!output.Add(std::move(e)))return fail();}
+        if(const auto* rawUser=Raw(data,"user")){Object object;if(!ObjectValueValidated(*rawUser,object)||!User(object,e.user))return fail();}else if(!Identifier(data,"id",e.user.id)&&!Identifier(data,"user_id",e.user.id))return fail();e.relationship=name==L"RELATIONSHIP_REMOVE"?discord_tiles::Relationship::None:Relationship(type);if(!output.Add(std::move(e)))return fail();}
     decoder.wireSequence=wire;sequence=output.sequence;events=std::move(output.events);error.clear();return true;
 }
 } }

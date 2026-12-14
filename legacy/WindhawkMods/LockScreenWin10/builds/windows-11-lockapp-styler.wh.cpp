@@ -326,7 +326,9 @@ HRESULT VisualTreeWatcher::OnElementStateChanged(InstanceHandle, VisualElementSt
 #pragma region tap_hpp
 
 #include <ocidl.h>
+#include <mutex>
 
+std::mutex g_visualTreeWatcherMutex;
 winrt::com_ptr<VisualTreeWatcher> g_visualTreeWatcher;
 
 // {C85D8CC7-5463-40E8-A432-F5916B6427E5}
@@ -351,10 +353,14 @@ HRESULT WindhawkTAP::SetSite(IUnknown *pUnkSite) try
     // Only ever 1 VTW at once. Hold a strong reference across
     // UnadviseVisualTreeChange/JoinAdviseThread so the advise thread cannot
     // destroy VisualTreeWatcher on itself.
-    if (g_visualTreeWatcher)
+    winrt::com_ptr<VisualTreeWatcher> oldWatcher;
     {
-        winrt::com_ptr<VisualTreeWatcher> watcher = std::move(g_visualTreeWatcher);
-        watcher->UnadviseVisualTreeChange();
+        std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
+        oldWatcher = std::move(g_visualTreeWatcher);
+    }
+    if (oldWatcher)
+    {
+        oldWatcher->UnadviseVisualTreeChange();
     }
 
     site.copy_from(pUnkSite);
@@ -364,7 +370,9 @@ HRESULT WindhawkTAP::SetSite(IUnknown *pUnkSite) try
         // Decrease refcount increased by InitializeXamlDiagnosticsEx.
         FreeLibrary(GetCurrentModuleHandle());
 
-        g_visualTreeWatcher = winrt::make_self<VisualTreeWatcher>(site);
+        auto newWatcher = winrt::make_self<VisualTreeWatcher>(site);
+        std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
+        g_visualTreeWatcher = std::move(newWatcher);
     }
 
     return S_OK;
@@ -2049,7 +2057,7 @@ const PropertyOverrides& GetResolvedPropertyOverrides(
             }
         }
 
-        Wh_Log(L"%.*s: %zu override styles", static_cast<int>(type.length()),
+        Wh_Log(L"%.*s: %Iu override styles", static_cast<int>(type.length()),
                type.data(), propertyOverrides.size());
     } catch (winrt::hresult_error const& ex) {
         Wh_Log(L"Error %08X: %s", ex.code(), ex.message().c_str());
@@ -2098,7 +2106,7 @@ const PropertyValues& GetResolvedPropertyValues(
             }
         }
 
-        Wh_Log(L"%.*s: %zu matcher styles", static_cast<int>(type.length()),
+        Wh_Log(L"%.*s: %Iu matcher styles", static_cast<int>(type.length()),
                type.data(), propertyValues.size());
     } catch (winrt::hresult_error const& ex) {
         Wh_Log(L"Error %08X: %s", ex.code(), ex.message().c_str());
@@ -2974,7 +2982,7 @@ void RefreshThemeResourceEntries() {
         return;
     }
 
-    Wh_Log(L"Refreshing %zu theme resource entries",
+    Wh_Log(L"Refreshing %Iu theme resource entries",
            g_themeResourceEntries.size());
 
     auto resources = Application::Current().Resources();
@@ -3695,8 +3703,12 @@ void UninitializeForCurrentThread() {
 }
 
 void UninitializeSettingsAndTap() {
-    if (g_visualTreeWatcher) {
-        winrt::com_ptr<VisualTreeWatcher> watcher = std::move(g_visualTreeWatcher);
+    winrt::com_ptr<VisualTreeWatcher> watcher;
+    {
+        std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
+        watcher = std::move(g_visualTreeWatcher);
+    }
+    if (watcher) {
         watcher->UnadviseVisualTreeChange();
     }
 
@@ -3722,6 +3734,7 @@ void InitializeSettingsAndTap() {
 
     HRESULT hr = InjectWindhawkTAP();
     if (FAILED(hr)) {
+        g_initialized = false;
         Wh_Log(L"Error %08X", hr);
     }
 }
@@ -3771,15 +3784,26 @@ bool RunFromWindowThread(HWND hWnd,
     RUN_FROM_WINDOW_THREAD_PARAM param;
     param.proc = proc;
     param.procParam = procParam;
-    SendMessage(hWnd, runFromWindowThreadRegisteredMsg, 0, (LPARAM)&param);
+    DWORD_PTR result = 0;
+    bool sent = SendMessageTimeoutW(hWnd, runFromWindowThreadRegisteredMsg, 0,
+                                    (LPARAM)&param,
+                                    SMTO_ABORTIFHUNG | SMTO_NORMAL, 2000,
+                                    &result) != 0;
 
     UnhookWindowsHookEx(hook);
 
-    return true;
+    return sent;
 }
 
+struct RUN_FROM_WINDOW_THREAD_POST_PARAM {
+    RunFromWindowThreadProc_t proc;
+    PVOID procParam;
+    HHOOK hook;
+};
+
 std::mutex g_postMessageHooksMutex;
-std::unordered_set<HHOOK> g_postMessageHooks;
+std::unordered_map<HHOOK, std::unique_ptr<RUN_FROM_WINDOW_THREAD_POST_PARAM>>
+    g_postMessageHooks;
 
 bool RunFromWindowThreadViaPostMessage(HWND hWnd,
                                        RunFromWindowThreadProc_t proc,
@@ -3787,12 +3811,6 @@ bool RunFromWindowThreadViaPostMessage(HWND hWnd,
     static const UINT runFromWindowThreadRegisteredMsgViaPostMessage =
         RegisterWindowMessage(
             L"Windhawk_RunFromWindowThreadViaPostMessage_" WH_MOD_ID);
-
-    struct RUN_FROM_WINDOW_THREAD_PARAM {
-        RunFromWindowThreadProc_t proc;
-        PVOID procParam;
-        HHOOK hook;
-    };
 
     DWORD dwThreadId = GetWindowThreadProcessId(hWnd, nullptr);
     if (dwThreadId == 0) {
@@ -3806,20 +3824,28 @@ bool RunFromWindowThreadViaPostMessage(HWND hWnd,
                 MSG* msg = (MSG*)lParam;
                 if (msg->message ==
                     runFromWindowThreadRegisteredMsgViaPostMessage) {
-                    auto* param = (RUN_FROM_WINDOW_THREAD_PARAM*)msg->lParam;
-                    if (param) {
+                    auto* rawParam =
+                        (RUN_FROM_WINDOW_THREAD_POST_PARAM*)msg->lParam;
+                    if (rawParam) {
                         msg->lParam = 0;
-                        bool claimed = false;
+                        std::unique_ptr<RUN_FROM_WINDOW_THREAD_POST_PARAM>
+                            ownedParam;
                         {
                             std::lock_guard<std::mutex> lock(
                                 g_postMessageHooksMutex);
-                            claimed = g_postMessageHooks.erase(param->hook) > 0;
+                            for (auto it = g_postMessageHooks.begin();
+                                 it != g_postMessageHooks.end(); ++it) {
+                                if (it->second.get() == rawParam) {
+                                    ownedParam = std::move(it->second);
+                                    g_postMessageHooks.erase(it);
+                                    break;
+                                }
+                            }
                         }
-                        if (claimed) {
-                            UnhookWindowsHookEx(param->hook);
-                            param->proc(param->procParam);
+                        if (ownedParam) {
+                            UnhookWindowsHookEx(ownedParam->hook);
+                            ownedParam->proc(ownedParam->procParam);
                         }
-                        delete param;
                     }
                 }
             }
@@ -3831,27 +3857,32 @@ bool RunFromWindowThreadViaPostMessage(HWND hWnd,
         return false;
     }
 
+    auto ownedParam = std::make_unique<RUN_FROM_WINDOW_THREAD_POST_PARAM>(
+        RUN_FROM_WINDOW_THREAD_POST_PARAM{
+            .proc = proc,
+            .procParam = procParam,
+            .hook = hook,
+        });
+    auto* rawParam = ownedParam.get();
     {
         std::lock_guard<std::mutex> lock(g_postMessageHooksMutex);
-        g_postMessageHooks.insert(hook);
+        g_postMessageHooks.emplace(hook, std::move(ownedParam));
     }
 
-    auto* param = new RUN_FROM_WINDOW_THREAD_PARAM{
-        .proc = proc,
-        .procParam = procParam,
-        .hook = hook,
-    };
     if (!PostMessage(hWnd, runFromWindowThreadRegisteredMsgViaPostMessage, 0,
-                     (LPARAM)param)) {
-        bool needUnhook = false;
+                     (LPARAM)rawParam)) {
+        std::unique_ptr<RUN_FROM_WINDOW_THREAD_POST_PARAM> failedParam;
         {
             std::lock_guard<std::mutex> lock(g_postMessageHooksMutex);
-            needUnhook = g_postMessageHooks.erase(hook) > 0;
+            auto it = g_postMessageHooks.find(hook);
+            if (it != g_postMessageHooks.end()) {
+                failedParam = std::move(it->second);
+                g_postMessageHooks.erase(it);
+            }
         }
-        if (needUnhook) {
+        if (failedParam) {
             UnhookWindowsHookEx(hook);
         }
-        delete param;
         return false;
     }
 
@@ -4091,12 +4122,14 @@ void Wh_ModUninit() {
     Wh_Log(L">");
 
     {
-        std::unordered_set<HHOOK> pendingHooks;
+        std::unordered_map<HHOOK,
+                           std::unique_ptr<RUN_FROM_WINDOW_THREAD_POST_PARAM>>
+            pendingHooks;
         {
             std::lock_guard<std::mutex> lock(g_postMessageHooksMutex);
             pendingHooks.swap(g_postMessageHooks);
         }
-        for (HHOOK hook : pendingHooks) {
+        for (auto& [hook, param] : pendingHooks) {
             UnhookWindowsHookEx(hook);
         }
     }

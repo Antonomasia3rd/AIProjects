@@ -6,6 +6,7 @@ import {
 } from "discord.js";
 import { config } from "../config.js";
 import { db } from "../db.js";
+import { verifyUpdateSignature } from "../selfUpdate.js";
 import type { BotCommand } from "./types.js";
 
 const ONLINE_WITHIN_MS = 20_000;
@@ -74,22 +75,50 @@ async function storePackage(
   reason: string,
   signature: string | null
 ): Promise<string> {
-  const result = await db.query<{ id: string }>(
-    `
-    INSERT INTO cluster_update_packages (
-      filename, sha256, size_bytes, archive, uploaded_by, reason, signature
-    )
-    VALUES ($1, $2, $3, $4, $5, $6, $7)
-    ON CONFLICT (sha256) DO UPDATE
-    SET filename = EXCLUDED.filename,
-        uploaded_by = EXCLUDED.uploaded_by,
-        reason = EXCLUDED.reason,
-        signature = COALESCE(EXCLUDED.signature, cluster_update_packages.signature),
-        created_at = clock_timestamp()
-    RETURNING id
-    `,
-    [filename, sha256, bytes.length, bytes, uploadedBy, reason, signature]
-  );
+  let result: { rows: Array<{ id: string }> };
+  try {
+    result = await db.query<{ id: string }>(
+      `
+      INSERT INTO cluster_update_packages (
+        filename, sha256, size_bytes, archive, uploaded_by, reason, signature
+      )
+      VALUES ($1, $2, $3, $4, $5, $6, $7)
+      ON CONFLICT (sha256) DO UPDATE
+      SET filename = EXCLUDED.filename,
+          uploaded_by = EXCLUDED.uploaded_by,
+          reason = EXCLUDED.reason,
+          signature = COALESCE(EXCLUDED.signature, cluster_update_packages.signature),
+          created_at = clock_timestamp()
+      RETURNING id
+      `,
+      [filename, sha256, bytes.length, bytes, uploadedBy, reason, signature]
+    );
+  } catch (error) {
+    const code = (error as { code?: string })?.code;
+    if (code === "42703" && signature === null) {
+      result = await db.query<{ id: string }>(
+        `
+        INSERT INTO cluster_update_packages (
+          filename, sha256, size_bytes, archive, uploaded_by, reason
+        )
+        VALUES ($1, $2, $3, $4, $5, $6)
+        ON CONFLICT (sha256) DO UPDATE
+        SET filename = EXCLUDED.filename,
+            uploaded_by = EXCLUDED.uploaded_by,
+            reason = EXCLUDED.reason,
+            created_at = clock_timestamp()
+        RETURNING id
+        `,
+        [filename, sha256, bytes.length, bytes, uploadedBy, reason]
+      );
+    } else if (code === "42703") {
+      throw new Error(
+        "Cannot store signed update package because cluster_update_packages.signature column does not exist."
+      );
+    } else {
+      throw error;
+    }
+  }
 
   const packageId = result.rows[0].id;
 
@@ -308,6 +337,23 @@ export const clusterUpdateCommand: BotCommand = {
     }
 
     const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+    const publicKeyPem = config.CLUSTER_UPDATE_PUBLIC_KEY_PEM.trim();
+    if (publicKeyPem) {
+      try {
+        verifyUpdateSignature(bytes, sha256, signature, publicKeyPem);
+      } catch (error) {
+        await interaction.editReply(
+          `Update rejected: ${error instanceof Error ? error.message : String(error)}`
+        );
+        return;
+      }
+    } else if (!config.CLUSTER_UPDATE_ALLOW_UNSIGNED) {
+      await interaction.editReply(
+        "Update rejected: `CLUSTER_UPDATE_PUBLIC_KEY_PEM` is not configured and `CLUSTER_UPDATE_ALLOW_UNSIGNED` is false."
+      );
+      return;
+    }
+
     const packageId = await storePackage(
       attachment.name,
       bytes,

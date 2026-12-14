@@ -115,6 +115,7 @@ module.exports = {
   server: {
     host: process.env.MC_HOST || '127.0.0.1',
     port: portEnv(process.env.MC_PORT, 19132),
+    version: process.env.MC_PROTOCOL_VERSION || '1.26.51',
     username,
     offline: booleanEnv(process.env.MC_OFFLINE, true),
 

@@ -1099,13 +1099,20 @@ static void ShowOperationError(HWND owner, const std::wstring& message)
 
 static void OpenConfigFile(HWND owner)
 {
-    HINSTANCE result = ShellExecuteW(
-        owner,
-        L"open",
-        g_paths.configPath.c_str(),
-        nullptr,
-        g_paths.exeDir.c_str(),
-        SW_SHOWNORMAL);
+    std::wstring systemDirectory = aip::GetSystemDirectoryPath();
+    std::wstring notepadPath = systemDirectory.empty()
+        ? L""
+        : (systemDirectory + L"\\notepad.exe");
+    std::wstring parameters = aip::QuoteCommandLineArg(g_paths.configPath);
+    HINSTANCE result = notepadPath.empty()
+        ? reinterpret_cast<HINSTANCE>(static_cast<INT_PTR>(ERROR_PATH_NOT_FOUND))
+        : ShellExecuteW(
+            owner,
+            L"open",
+            notepadPath.c_str(),
+            parameters.c_str(),
+            g_paths.exeDir.c_str(),
+            SW_SHOWNORMAL);
     if (reinterpret_cast<INT_PTR>(result) <= 32)
     {
         ShowOperationError(
@@ -1321,7 +1328,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         else
         {
-            ReloadSettings(hwnd);
+            PostMessageW(hwnd, WM_COMMAND, ID_RELOAD, 0);
         }
         return aip::INSTANCE_REQUEST_HANDLED;
     }

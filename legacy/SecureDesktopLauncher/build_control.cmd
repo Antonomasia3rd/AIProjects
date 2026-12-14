@@ -3,8 +3,12 @@ setlocal EnableExtensions
 set "ROOT=%~dp0"
 for %%I in ("%ROOT%..\..") do set "REPO=%%~fI"
 set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+if not exist "%CSC%" (
+  echo ERROR: csc.exe not found at "%CSC%".
+  exit /b 1
+)
 if not exist "%ROOT%build" mkdir "%ROOT%build"
-if errorlevel 1 exit /b %ERRORLEVEL%
+if errorlevel 1 exit /b 1
 "%CSC%" /nologo /warn:4 /warnaserror+ /optimize+ /target:exe /main:SecureDesktopLauncherControl ^
  /r:System.Core.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll ^
  /out:"%ROOT%build\SecureDesktopLauncherControl.exe" ^

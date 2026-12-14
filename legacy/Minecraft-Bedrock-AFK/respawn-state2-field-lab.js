@@ -32,6 +32,7 @@
 
 const fs = require('fs')
 const { openCaptureSink } = require('./relay-capture')
+const { inspectOutboundPacket } = require('./safety')
 const path = require('path')
 
 const MODE = String(
@@ -636,6 +637,14 @@ function installOnClient (client, options) {
         )
       }
 
+      if (sendParams !== params) {
+        const decision = inspectOutboundPacket(name, sendParams)
+        if (!decision.allowed) {
+          record('safety-blocked', { via: methodName, name, reason: decision.reason })
+          return false
+        }
+      }
+
       return original.call(
         this,
         name,
@@ -648,7 +657,14 @@ function installOnClient (client, options) {
   wrapOutbound('queue', originalQueue)
   wrapOutbound('write', originalWrite)
 
+  const onSigint = () => shutdown('signal:SIGINT')
+  const onSigterm = () => shutdown('signal:SIGTERM')
+  const onBeforeExit = () => shutdown('process:beforeExit')
+
   function shutdown (reason) {
+    process.off('SIGINT', onSigint)
+    process.off('SIGTERM', onSigterm)
+    process.off('beforeExit', onBeforeExit)
     if (observeTimer) {
       clearTimeout(observeTimer)
       observeTimer = null
@@ -667,6 +683,9 @@ function installOnClient (client, options) {
 
   client.once('close', () => shutdown('close'))
   client.once('end', () => shutdown('end'))
+  process.once('SIGINT', onSigint)
+  process.once('SIGTERM', onSigterm)
+  process.once('beforeExit', onBeforeExit)
 
   record('start', {
     version: '1.7.21-state2-field-lab',

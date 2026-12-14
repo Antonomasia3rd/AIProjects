@@ -264,9 +264,13 @@ public:
     bool ReadLogicalCaps(bool& enabled, const Cancel& canceled, std::wstring& error) override
     {
         if (canceled && canceled()) { error = L"Logical Caps Lock read canceled"; return false; }
-        // The default matches the legacy implementation. Hosts can inject a
-        // UI-thread-sampled logical state without adding a global hook.
+        // Hosts running the worker off a message-pumping UI thread should
+        // inject a UI-thread-sampled LogicalCapsReader. GetKeyState(VK_CAPITAL)
+        // reads the calling thread's message-queue toggle state (bit 0) and is
+        // kept as a safe fallback when no reader is supplied (GetAsyncKeyState
+        // does not report toggle state).
         if (logical_) return logical_(enabled, error);
+        error.clear();
         enabled = (GetKeyState(VK_CAPITAL) & 1) != 0;
         return true;
     }
