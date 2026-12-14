@@ -119,6 +119,7 @@ Windows 11's 3- and 4-finger touchscreen gesture engine requires
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <utility>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>

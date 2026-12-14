@@ -44,6 +44,7 @@ Because `ntoskrnl!PopCreateNotificationName` grants `NT AUTHORITY\SYSTEM` full r
 #include <powrprof.h>
 
 #include <atomic>
+#include <cwchar>
 #include <cstdint>
 #include <cstring>
 #include <cwctype>

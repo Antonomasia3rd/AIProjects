@@ -87,6 +87,7 @@ No osk.exe token source is used.
 #include <windows.h>
 #include <sddl.h>
 #include <tlhelp32.h>
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <memory>

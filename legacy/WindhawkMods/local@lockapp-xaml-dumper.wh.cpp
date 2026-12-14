@@ -278,6 +278,8 @@ std::wstring MakeTimestampForFileName() {
 }
 
 // File I/O and UTF-8 conversion run on one worker. Producers only queue text.
+HMODULE GetCurrentModuleHandle();
+
 class DumpWriter {
 public:
     ~DumpWriter() { Close(); }
