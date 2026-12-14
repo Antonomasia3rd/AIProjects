@@ -280,6 +280,18 @@ powercfg /setactive SCHEME_CURRENT
       When disabled (default), the duration above applies only to the Soft
       Lockscreen hotkey. When enabled, it overrides Windows' DelayLock interval
       for natural display-off timeouts, Screen Off, and lid close too.
+  - secureDesktopFallback: fallback
+    $name: Use LogonUI secure desktop for Soft Lockscreen (Windows 10/11)
+    $description: >-
+      On Windows 10/11, Soft Lockscreen normally launches LockApp.exe and
+      escalates to a real lock if explorer.exe is not running or LockApp is
+      removed. Fallback automatically switches to Windows' built-in
+      LogonUI secure-desktop DelayLock (no password) when LockApp/explorer
+      is unavailable; Always forces Windows 8-style LogonUI soft lock.
+    $options:
+    - fallback: Automatic fallback when LockApp/explorer is unavailable
+    - always: Always use LogonUI's own lock screen (Windows 8 style)
+    - off: Stock Windows behavior (LockApp only)
   $name: Soft Lockscreen Options
 - enableLogging: false
   $name: Verbose logging
@@ -473,6 +485,14 @@ using WlAccessibilityOnWin32KMessage_t = BOOL(WINAPI*)(void* globalContext,
                                                        DWORD messageCode);
 using WLGeneric_DelayLock_Execute_t = DWORD(WINAPI*)(void* callContext);
 using WLGeneric_DelayLock_Exit_t = void(WINAPI*)(void* callContext);
+using GetLockScreenDesktop_t = DWORD(WINAPI*)(void* sessionThis,
+                                              void* globalContext);
+
+enum class SoftLockSecureDesktopMode : uint32_t {
+    Fallback = 0,
+    Always = 1,
+    Off = 2,
+};
 
 // ---------------------------------------------------------------------------
 // Shared Globals
@@ -489,6 +509,8 @@ std::atomic<bool> g_handleLidClose{false};
 std::atomic<bool> g_instantBlackout{false};
 std::atomic<DWORD> g_softLockDelaySeconds{300};
 std::atomic<bool> g_softLockApplyAll{false};
+std::atomic<uint32_t> g_softLockSecureDesktopMode{
+    static_cast<uint32_t>(SoftLockSecureDesktopMode::Fallback)};
 
 HANDLE g_stopEvent = nullptr;
 HANDLE g_workerThread = nullptr;
@@ -510,6 +532,7 @@ WLGeneric_DelayLock_Execute_t g_pWlDelayLockExecuteOriginal = nullptr;
 WLGeneric_DelayLock_Exit_t g_pWlDelayLockExitOriginal = nullptr;
 std::atomic<bool> g_delayLockStateHooked{false};
 std::atomic<bool> g_win8DelayLockSlateGate{false};
+GetLockScreenDesktop_t g_pGetLockScreenDesktopOriginal = nullptr;
 
 std::atomic<DWORD> g_pendingDelayOverrideSeconds{0};
 std::atomic<ULONGLONG> g_pendingDelayOverrideExpiryTick{0};
@@ -627,6 +650,17 @@ void LoadCommonSettings() {
     g_softLockApplyAll.store(
         Wh_GetIntSetting(L"softLock.applyToAllDisplayOff") != 0,
         std::memory_order_relaxed);
+    SoftLockSecureDesktopMode secureMode = SoftLockSecureDesktopMode::Fallback;
+    if (PCWSTR modeStr = Wh_GetStringSetting(L"softLock.secureDesktopFallback")) {
+        if (_wcsicmp(modeStr, L"always") == 0) {
+            secureMode = SoftLockSecureDesktopMode::Always;
+        } else if (_wcsicmp(modeStr, L"off") == 0) {
+            secureMode = SoftLockSecureDesktopMode::Off;
+        }
+        Wh_FreeStringSetting(modeStr);
+    }
+    g_softLockSecureDesktopMode.store(static_cast<uint32_t>(secureMode),
+                                      std::memory_order_relaxed);
 }
 
 bool GuidEqual(const GUID& a, const GUID& b) {
@@ -1731,8 +1765,114 @@ struct ScopedWin8SlateRoleOverride {
     }
 };
 
+bool StructuralFindGetLockScreenDesktop(const LoadedImageInfo& img,
+                                        void*& outAddr) {
+    // Windows 10/11 CSession::GetLockScreenDesktop references both
+    // L"DisableLockScreenAppNotifications" and L"EnableLostMode".
+    DWORD strRva1 = 0;
+    DWORD strRva2 = 0;
+    if (!FindUniqueWideStringRva(img, L"DisableLockScreenAppNotifications",
+                                 strRva1) ||
+        !FindUniqueWideStringRva(img, L"EnableLostMode", strRva2)) {
+        return false;
+    }
+    const auto xrefs1 = FindLeaXrefs(img, strRva1);
+    const auto xrefs2 = FindLeaXrefs(img, strRva2);
+    DWORD matchedBeginRva = 0;
+    size_t hits = 0;
+    for (DWORD xr1 : xrefs1) {
+        RuntimeFuncEntry fn1{};
+        if (!FindFunctionRange(img, xr1, fn1)) {
+            continue;
+        }
+        bool hasSecond = false;
+        for (DWORD xr2 : xrefs2) {
+            RuntimeFuncEntry fn2{};
+            if (FindFunctionRange(img, xr2, fn2) &&
+                fn2.beginRva == fn1.beginRva) {
+                hasSecond = true;
+                break;
+            }
+        }
+        if (hasSecond && (hits == 0 || matchedBeginRva != fn1.beginRva)) {
+            matchedBeginRva = fn1.beginRva;
+            ++hits;
+        }
+    }
+    if (hits == 1) {
+        outAddr = const_cast<BYTE*>(img.base + matchedBeginRva);
+        return true;
+    }
+    return false;
+}
+
+bool IsLockAppLikelyAvailable() {
+    wchar_t lockAppPath[MAX_PATH]{};
+    const DWORD n = ExpandEnvironmentStringsW(
+        L"%SystemRoot%\\SystemApps\\Microsoft.LockApp_cw5n1h2txyewy\\LockApp.exe",
+        lockAppPath, ARRAYSIZE(lockAppPath));
+    if (n == 0 || n >= ARRAYSIZE(lockAppPath)) {
+        return false;
+    }
+    const DWORD attrs = GetFileAttributesW(lockAppPath);
+    if (attrs == INVALID_FILE_ATTRIBUTES ||
+        (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        return false;
+    }
+
+    DWORD mySessionId = 0;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &mySessionId)) {
+        return true;
+    }
+    PWTS_PROCESS_INFOW procs = nullptr;
+    DWORD procCount = 0;
+    if (!WTSEnumerateProcessesW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &procs,
+                                &procCount)) {
+        return true;
+    }
+    bool explorerFound = false;
+    for (DWORD i = 0; i < procCount; ++i) {
+        if (procs[i].SessionId == mySessionId && procs[i].pProcessName &&
+            _wcsicmp(procs[i].pProcessName, L"explorer.exe") == 0) {
+            explorerFound = true;
+            break;
+        }
+    }
+    WTSFreeMemory(procs);
+    return explorerFound;
+}
+
+thread_local int g_delayLockExecuteDepth = 0;
+
+struct ScopedThreadDepth {
+    int& depth;
+    explicit ScopedThreadDepth(int& d) : depth(d) { ++depth; }
+    ~ScopedThreadDepth() { --depth; }
+};
+
+DWORD WINAPI GetLockScreenDesktop_Hook(void* sessionThis, void* globalContext) {
+    ScopedInFlightGuard inFlight(g_winlogonHooksInFlight);
+    if (g_delayLockExecuteDepth > 0) {
+        const auto mode = static_cast<SoftLockSecureDesktopMode>(
+            g_softLockSecureDesktopMode.load(std::memory_order_relaxed));
+        if (mode == SoftLockSecureDesktopMode::Always) {
+            LogInfo(
+                L"[winlogon] DelayLock using secure desktop LogonUI (always)");
+            return 0;
+        }
+        if (mode == SoftLockSecureDesktopMode::Fallback &&
+            !IsLockAppLikelyAvailable()) {
+            LogInfo(
+                L"[winlogon] LockApp/explorer unavailable; falling back to secure desktop LogonUI for DelayLock");
+            return 0;
+        }
+    }
+    return g_pGetLockScreenDesktopOriginal(sessionThis, globalContext);
+}
+
 DWORD WINAPI WLGeneric_DelayLock_Execute_Hook(void* callContext) {
     ScopedInFlightGuard inFlight(g_winlogonHooksInFlight);
+    ScopedThreadDepth delayLockDepth(g_delayLockExecuteDepth);
     if (g_delayLockStateHooked.load(std::memory_order_acquire)) {
         HWND hwnd = g_controlHwnd.load(std::memory_order_acquire);
         if (hwnd) {
@@ -1767,7 +1907,8 @@ void ResolveAllWinlogonTargets(void*& outSetSignal,
                                void*& outAccOnWin32K,
                                void*& outGlobalContext,
                                void*& outDelayLockExecute,
-                               void*& outDelayLockExit) {
+                               void*& outDelayLockExit,
+                               void*& outGetLockScreenDesktop) {
     outSetSignal = nullptr;
     outDelayLock = nullptr;
     outDisplayOffSignalId = kFallbackDisplayOffSignal;
@@ -1775,6 +1916,7 @@ void ResolveAllWinlogonTargets(void*& outSetSignal,
     outGlobalContext = nullptr;
     outDelayLockExecute = nullptr;
     outDelayLockExit = nullptr;
+    outGetLockScreenDesktop = nullptr;
 
     LoadedImageInfo img{};
     bool okSet = false;
@@ -1782,6 +1924,7 @@ void ResolveAllWinlogonTargets(void*& outSetSignal,
     bool okDispId = false;
     bool okSlide = false;
     bool okDelayState = false;
+    bool okGetLockDesk = false;
 
     if (ParseLoadedImage(GetModuleHandleW(nullptr), img)) {
         okSet = StructuralFindSetSignal(img, outSetSignal);
@@ -1792,6 +1935,8 @@ void ResolveAllWinlogonTargets(void*& outSetSignal,
                                                 outGlobalContext);
         okDelayState = StructuralFindDelayLockState(img, outDelayLockExecute,
                                                     outDelayLockExit);
+        okGetLockDesk =
+            StructuralFindGetLockScreenDesktop(img, outGetLockScreenDesktop);
     }
 
     if (okSet) {
@@ -1814,6 +1959,11 @@ void ResolveAllWinlogonTargets(void*& outSetSignal,
         LogInfo(
             L"[winlogon] Offline resolve DelayLock state -> exec=%p exit=%p",
             outDelayLockExecute, outDelayLockExit);
+    }
+    if (okGetLockDesk) {
+        LogInfo(
+            L"[winlogon] Offline resolve CSession::GetLockScreenDesktop -> %p",
+            outGetLockScreenDesktop);
     }
 
     if (okSet && okDelay && okDispId && okSlide && okDelayState) {
@@ -1863,6 +2013,12 @@ void ResolveAllWinlogonTargets(void*& outSetSignal,
                                  L"g_xWl_DisplayOff_Signal",
                                  L"g_xWl_DisplayOff_Signal")) {
             displayOffSignalPtr = sym.address;
+        } else if (!outGetLockScreenDesktop &&
+                   MatchesSymbol(dec, undec,
+                                 L"?GetLockScreenDesktop@CSession@@",
+                                 L"CSession::GetLockScreenDesktop(",
+                                 L"CSession::GetLockScreenDesktop")) {
+            outGetLockScreenDesktop = sym.address;
         } else if (!outAccOnWin32K &&
                    MatchesSymbol(dec, undec,
                                  L"?WlAccessibilityOnWin32KMessage@@",
@@ -3425,10 +3581,11 @@ BOOL Wh_ModInit() {
         void* globalContextAddr = nullptr;
         void* delayLockExecuteAddr = nullptr;
         void* delayLockExitAddr = nullptr;
+        void* getLockScreenDesktopAddr = nullptr;
         ResolveAllWinlogonTargets(setSignalAddr, delayLockAddr,
                                   g_displayOffSignalId, accOnWin32KAddr,
                                   globalContextAddr, delayLockExecuteAddr,
-                                  delayLockExitAddr);
+                                  delayLockExitAddr, getLockScreenDesktopAddr);
 
         if (setSignalAddr && delayLockAddr) {
             g_pWlStateMachineSetSignal =
@@ -3473,6 +3630,16 @@ BOOL Wh_ModInit() {
                 LogAlways(
                     L"[winlogon] Failed to hook WLGeneric_DelayLock state (exec=%d exit=%d)",
                     okExec ? 1 : 0, okExit ? 1 : 0);
+            }
+        }
+
+        if (getLockScreenDesktopAddr) {
+            if (!Wh_SetFunctionHook(
+                    getLockScreenDesktopAddr,
+                    reinterpret_cast<void*>(GetLockScreenDesktop_Hook),
+                    reinterpret_cast<void**>(&g_pGetLockScreenDesktopOriginal))) {
+                LogAlways(
+                    L"[winlogon] Failed to hook CSession::GetLockScreenDesktop");
             }
         }
 
