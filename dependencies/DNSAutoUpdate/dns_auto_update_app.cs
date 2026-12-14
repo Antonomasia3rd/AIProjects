@@ -566,8 +566,8 @@ static class DNSAutoUpdate
             if (trimmed.Length == 0 || trimmed.Length > 32767 ||
                 trimmed.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
                 throw new ArgumentException(LogFileKey + " must be a non-empty valid path.");
-            if (IsDisallowedExecutableExtension(trimmed))
-                throw new ArgumentException(LogFileKey + " cannot use an executable file extension.");
+            if (!IsAllowedTextExtension(trimmed))
+                throw new ArgumentException(LogFileKey + " must use an allowed text/log file extension (.ini, .txt, .cfg, .log).");
             return trimmed;
         }
         if (key.Equals(MaxLogMegabytesKey, StringComparison.OrdinalIgnoreCase))
