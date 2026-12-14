@@ -767,8 +767,17 @@ static class RepoTools
 
         string windowsBuild = ReadAll(
             Path.Combine(root, ".github", "scripts", "build-windows.cmd"));
-        if (!windowsBuild.Contains("if \"!STATUS!\"==\"0\" (") ||
-            !windowsBuild.Contains("set \"STATUS=!ERRORLEVEL!\""))
+        bool usesDelayedPropagation =
+            windowsBuild.Contains("if \"!STATUS!\"==\"0\" (") &&
+            windowsBuild.Contains("set \"STATUS=!ERRORLEVEL!\"");
+        bool usesSequentialPropagation =
+            Regex.IsMatch(
+                windowsBuild,
+                @"(?m)^[ \t]*if\s+""%STATUS%""==""0""\s+call\s+:Run\s+cmd\.exe\s+/d\s+/c\s+build_password_launcher\.cmd[ \t]*\r?\n[ \t]*if\s+""%STATUS%""==""0""\s+set\s+""STATUS=%ERRORLEVEL%""[ \t]*\r?$") &&
+            Regex.IsMatch(
+                windowsBuild,
+                @"(?m)^[ \t]*if\s+""%STATUS%""==""0""\s+call\s+:Run\s+cmd\.exe\s+/d\s+/c\s+build_control\.cmd[ \t]*\r?\n[ \t]*if\s+""%STATUS%""==""0""\s+set\s+""STATUS=%ERRORLEVEL%""[ \t]*\r?$");
+        if (!usesDelayedPropagation && !usesSequentialPropagation)
         {
             throw new InvalidOperationException(
                 "SecureDesktopLauncher's two-stage workflow build must propagate the second build failure.");
