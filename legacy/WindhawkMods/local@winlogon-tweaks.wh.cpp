@@ -1664,7 +1664,7 @@ bool HasWin8DelayLockSlateGate(const LoadedImageInfo& img, void* executeAddr) {
     DWORD fnBegin = 0;
     DWORD fnEnd = 0;
     bool foundFn = false;
-    for (const auto& fn : img.functions) {
+    for (const auto& fn : img.pdata) {
         if (fn.beginRva == execRva && fn.endRva > fn.beginRva &&
             fn.endRva <= img.sizeOfImage) {
             fnBegin = fn.beginRva;
