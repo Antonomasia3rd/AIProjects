@@ -1,0 +1,309 @@
+<#
+.SYNOPSIS
+Compiles Windhawk mods under legacy/WindhawkMods using Windhawk's exact Clang/MinGW toolchain.
+
+.DESCRIPTION
+Parses each mod's // ==WindhawkMod== metadata (@id, @version, @architecture,
+@compilerOptions), compiles and links every target architecture into a temporary
+DLL using Windhawk's bundled clang++.exe, windhawk_api.h, and windhawk.lib, and
+checks for MSVCRT-incompatible format specifiers (%zu/%ll*) that crash Windows 8.0.
+#>
+[CmdletBinding()]
+param(
+    [string]$WindhawkDir = '',
+    [string]$ModsDir = '',
+    [string[]]$ModPaths = @(),
+    [string]$ModFilter = '',
+    [switch]$SkipFormatCheck
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+if ([string]::IsNullOrWhiteSpace($ModsDir)) {
+    $ModsDir = Join-Path $repoRoot 'legacy\WindhawkMods'
+}
+
+function Resolve-WindhawkToolchain {
+    param([string]$HintDir)
+
+    $candidates = @()
+    if (-not [string]::IsNullOrWhiteSpace($HintDir)) {
+        $candidates += $HintDir
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:WINDHAWK_DIR)) {
+        $candidates += $env:WINDHAWK_DIR
+    }
+    $candidates += @(
+        'C:\Program Files\Windhawk',
+        'D:\Program Files\Windhawk',
+        (Join-Path $env:LOCALAPPDATA 'Programs\Windhawk')
+    )
+
+    foreach ($dir in $candidates) {
+        if ([string]::IsNullOrWhiteSpace($dir) -or -not (Test-Path -LiteralPath $dir)) {
+            continue
+        }
+        $clang = Join-Path $dir 'Compiler\bin\clang++.exe'
+        $engineRoot = Join-Path $dir 'Engine'
+        if (-not (Test-Path -LiteralPath $clang) -or -not (Test-Path -LiteralPath $engineRoot)) {
+            continue
+        }
+
+        $apiHeader = Get-ChildItem -LiteralPath $engineRoot -Filter 'windhawk_api.h' -Recurse -File -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+        if (-not $apiHeader) {
+            continue
+        }
+        $engineDir = $apiHeader.DirectoryName
+        $lib64 = Join-Path $engineDir '64\windhawk.lib'
+        $lib32 = Join-Path $engineDir '32\windhawk.lib'
+        if (-not (Test-Path -LiteralPath $lib64)) {
+            $found64 = Get-ChildItem -LiteralPath $engineRoot -Filter 'windhawk.lib' -Recurse -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Directory.Name -eq '64' } |
+                Sort-Object FullName -Descending |
+                Select-Object -First 1
+            if ($found64) { $lib64 = $found64.FullName }
+        }
+        if (-not (Test-Path -LiteralPath $lib32)) {
+            $found32 = Get-ChildItem -LiteralPath $engineRoot -Filter 'windhawk.lib' -Recurse -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Directory.Name -eq '32' } |
+                Sort-Object FullName -Descending |
+                Select-Object -First 1
+            if ($found32) { $lib32 = $found32.FullName }
+        }
+
+        return [pscustomobject]@{
+            Root      = $dir
+            Clang     = $clang
+            EngineDir = $engineDir
+            Lib64     = $lib64
+            Lib32     = $lib32
+        }
+    }
+
+    throw "Windhawk toolchain not found. Pass -WindhawkDir <path> or set WINDHAWK_DIR."
+}
+
+function Split-CompilerArgs {
+    param([string]$Raw)
+
+    $result = New-Object System.Collections.Generic.List[string]
+    if ([string]::IsNullOrWhiteSpace($Raw)) {
+        return $result
+    }
+    $pattern = '"((?:\\.|[^"\\])*)"|''([^'']*)''|(\S+)'
+    foreach ($m in [regex]::Matches($Raw, $pattern)) {
+        if ($m.Groups[1].Success) {
+            $result.Add(($m.Groups[1].Value -replace '\\"', '"'))
+        } elseif ($m.Groups[2].Success) {
+            $result.Add($m.Groups[2].Value)
+        } else {
+            $result.Add($m.Groups[3].Value)
+        }
+    }
+    return $result
+}
+
+function Parse-ModMetadata {
+    param([string]$FilePath)
+
+    $text = [IO.File]::ReadAllText($FilePath, [Text.UTF8Encoding]::new($false))
+    if ($text -notmatch '(?m)^//\s*==WindhawkMod==') {
+        return $null
+    }
+    $headerMatch = [regex]::Match($text, '(?ms)^//\s*==WindhawkMod==\s*(.*?)^//\s*==/WindhawkMod==')
+    if (-not $headerMatch.Success) {
+        throw "Malformed WindhawkMod header in $FilePath"
+    }
+    $header = $headerMatch.Groups[1].Value
+
+    $id = [IO.Path]::GetFileNameWithoutExtension($FilePath) -replace '\.wh$', ''
+    $version = '0.0.0'
+    $archs = New-Object System.Collections.Generic.List[string]
+    $compilerOpts = ''
+
+    foreach ($line in ($header -split "\r?\n")) {
+        if ($line -match '^//\s*@id\s+(.+?)\s*$') {
+            $id = $Matches[1].Trim()
+        } elseif ($line -match '^//\s*@version\s+(.+?)\s*$') {
+            $version = $Matches[1].Trim()
+        } elseif ($line -match '^//\s*@architecture\s+(.+?)\s*$') {
+            $archs.Add($Matches[1].Trim().ToLowerInvariant())
+        } elseif ($line -match '^//\s*@compilerOptions\s+(.+?)\s*$') {
+            $compilerOpts = $Matches[1].Trim()
+        }
+    }
+
+    $targets = New-Object System.Collections.Generic.List[string]
+    if ($archs.Count -eq 0) {
+        $targets.Add('x86-64')
+        $targets.Add('x86')
+    } else {
+        foreach ($a in $archs) {
+            switch ($a) {
+                'x86-64'      { if (-not $targets.Contains('x86-64')) { $targets.Add('x86-64') } }
+                'amd64'       { if (-not $targets.Contains('x86-64')) { $targets.Add('x86-64') } }
+                'x86-64-avx2' { if (-not $targets.Contains('x86-64')) { $targets.Add('x86-64') } }
+                'x86'         { if (-not $targets.Contains('x86'))    { $targets.Add('x86') } }
+                default       { Write-Warning "Skipping unsupported @architecture '$a' in $FilePath" }
+            }
+        }
+    }
+
+    return [pscustomobject]@{
+        FilePath        = $FilePath
+        FileName        = [IO.Path]::GetFileName($FilePath)
+        Id              = $id
+        Version         = $version
+        Targets         = $targets
+        CompilerOptions = $compilerOpts
+        Text            = $text
+    }
+}
+
+function Test-ForbiddenFormatSpecifiers {
+    param([pscustomobject]$Mod)
+
+    $violations = New-Object System.Collections.Generic.List[string]
+    $lines = $Mod.Text -split "\r?\n"
+    for ($i = 0; $i -lt $lines.Length; $i++) {
+        $line = $lines[$i]
+        if ($line -match '^\s*//') { continue }
+        if ($line -match 'L"[^"]*%(?:[0-9#+\- .*]*)(?:zu|zd|lld|llu|llx|llX)') {
+            $violations.Add("$($Mod.FileName):$($i + 1): $($line.Trim())")
+        }
+    }
+    return $violations
+}
+
+$toolchain = Resolve-WindhawkToolchain -HintDir $WindhawkDir
+Write-Host "Using Windhawk toolchain:"
+Write-Host "  Clang:     $($toolchain.Clang)"
+Write-Host "  EngineDir: $($toolchain.EngineDir)"
+
+$files = New-Object System.Collections.Generic.List[string]
+if ($ModPaths.Count -gt 0) {
+    foreach ($p in $ModPaths) {
+        if ([string]::IsNullOrWhiteSpace($p)) { continue }
+        $resolved = if ([IO.Path]::IsPathRooted($p)) { $p } else { Join-Path $repoRoot $p }
+        if (Test-Path -LiteralPath $resolved -PathType Leaf) {
+            $files.Add((Resolve-Path -LiteralPath $resolved).Path)
+        }
+    }
+} else {
+    Get-ChildItem -LiteralPath $ModsDir -Filter '*.cpp' -File | Sort-Object Name | ForEach-Object {
+        if ([string]::IsNullOrWhiteSpace($ModFilter) -or $_.Name -like $ModFilter) {
+            $files.Add($_.FullName)
+        }
+    }
+}
+
+if ($files.Count -eq 0) {
+    Write-Host "No Windhawk mod files selected."
+    exit 0
+}
+
+$outRoot = Join-Path ([IO.Path]::GetTempPath()) ("windhawk-ci-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $outRoot -Force | Out-Null
+
+$failures = New-Object System.Collections.Generic.List[string]
+$formatFailures = New-Object System.Collections.Generic.List[string]
+$compiledCount = 0
+
+try {
+    foreach ($file in $files) {
+        $mod = Parse-ModMetadata -FilePath $file
+        if (-not $mod) {
+            continue
+        }
+
+        if (-not $SkipFormatCheck) {
+            foreach ($v in (Test-ForbiddenFormatSpecifiers -Mod $mod)) {
+                $formatFailures.Add($v)
+            }
+        }
+
+        $extraArgs = Split-CompilerArgs -Raw $mod.CompilerOptions
+        $hasStd = $false
+        foreach ($a in $extraArgs) {
+            if ($a -like '-std=*') { $hasStd = $true; break }
+        }
+
+        foreach ($target in $mod.Targets) {
+            $triple = if ($target -eq 'x86-64') { 'x86_64-w64-mingw32' } else { 'i686-w64-mingw32' }
+            $whLib = if ($target -eq 'x86-64') { $toolchain.Lib64 } else { $toolchain.Lib32 }
+            if (-not (Test-Path -LiteralPath $whLib)) {
+                $failures.Add("$($mod.FileName) [$target]: missing windhawk.lib at $whLib")
+                continue
+            }
+
+            $outDll = Join-Path $outRoot ("$($mod.Id)_$target.dll" -replace '[^A-Za-z0-9._-]', '_')
+            $clangArgs = New-Object System.Collections.Generic.List[string]
+            if (-not $hasStd) {
+                $clangArgs.Add('-std=c++23')
+            }
+            $clangArgs.Add('-O2')
+            $clangArgs.Add('-shared')
+            $clangArgs.Add('-DWH_MOD')
+            $clangArgs.Add("-DWH_MOD_ID=L`"$($mod.Id)`"")
+            $clangArgs.Add("-DWH_MOD_VERSION=L`"$($mod.Version)`"")
+            $clangArgs.Add("-I$($toolchain.EngineDir)")
+            $clangArgs.Add('-include')
+            $clangArgs.Add('windhawk_api.h')
+            $clangArgs.Add('-target')
+            $clangArgs.Add($triple)
+            $clangArgs.Add($whLib)
+            $clangArgs.Add('-x')
+            $clangArgs.Add('c++')
+            $clangArgs.Add($mod.FilePath)
+            $clangArgs.Add('-o')
+            $clangArgs.Add($outDll)
+            foreach ($a in $extraArgs) {
+                $clangArgs.Add($a)
+            }
+
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            Write-Host "Compiling $($mod.FileName) [$target]..."
+            & $toolchain.Clang @clangArgs 2>&1 | ForEach-Object { Write-Host "  $_" }
+            $code = $LASTEXITCODE
+            $sw.Stop()
+
+            if ($code -ne 0 -or -not (Test-Path -LiteralPath $outDll)) {
+                $failures.Add("$($mod.FileName) [$target] (exit $code, $([math]::Round($sw.Elapsed.TotalSeconds, 1))s)")
+            } else {
+                $compiledCount++
+                Write-Host "  OK ($([math]::Round($sw.Elapsed.TotalSeconds, 1))s)"
+            }
+        }
+    }
+} finally {
+    if (Test-Path -LiteralPath $outRoot) {
+        Remove-Item -LiteralPath $outRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Write-Host ""
+Write-Host "Windhawk compile summary: $compiledCount target(s) succeeded, $($failures.Count) failed."
+
+if ($formatFailures.Count -gt 0) {
+    Write-Host ""
+    Write-Host "Forbidden MSVCRT format specifiers (%zu/%zd/%ll*) found (crashes Windows 8.0 msvcrt.dll):" -ForegroundColor Red
+    foreach ($v in $formatFailures) {
+        Write-Host "  $v" -ForegroundColor Red
+    }
+}
+
+if ($failures.Count -gt 0) {
+    Write-Host ""
+    Write-Host "Failed Windhawk mod builds:" -ForegroundColor Red
+    foreach ($f in $failures) {
+        Write-Host "  - $f" -ForegroundColor Red
+    }
+}
+
+if ($failures.Count -gt 0 -or $formatFailures.Count -gt 0) {
+    exit 1
+}
