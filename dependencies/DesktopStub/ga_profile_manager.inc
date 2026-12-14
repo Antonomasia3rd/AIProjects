@@ -194,9 +194,12 @@ static bool RegisterProfileChildWatch(const std::shared_ptr<ProfileChildWatch>& 
 static void ClearProfileManager()
 {
     std::vector<std::shared_ptr<ProfileChildWatch>> children;
-    {std::lock_guard<std::mutex> lock(g_profileChildMutex);for(auto& row:g_profileChildren)children.push_back(row.second);g_profileChildren.clear();g_profileExited.clear();}
+    {std::lock_guard<std::mutex> lock(g_profileChildMutex);
+        const auto add=[&](const std::shared_ptr<ProfileChildWatch>& item){if(item&&std::none_of(children.begin(),children.end(),[&](const auto& existing){return existing.get()==item.get();}))children.push_back(item);};
+        for(auto& row:g_profileChildren)add(row.second);
+        for(auto& item:g_profileExited)add(item);
+        g_profileChildren.clear();g_profileExited.clear();}
     for(const auto& child:children){if(child->wait){UnregisterWaitEx(child->wait,INVALID_HANDLE_VALUE);child->wait=nullptr;}if(child->process){CloseHandle(child->process);child->process=nullptr;}}
-
 }
 static bool HandleProfileManagerMessage(UINT message)
 {

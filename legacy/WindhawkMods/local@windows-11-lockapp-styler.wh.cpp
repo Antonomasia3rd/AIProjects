@@ -2057,7 +2057,7 @@ const PropertyOverrides& GetResolvedPropertyOverrides(
             }
         }
 
-        Wh_Log(L"%.*s: %zu override styles", static_cast<int>(type.length()),
+        Wh_Log(L"%.*s: %Iu override styles", static_cast<int>(type.length()),
                type.data(), propertyOverrides.size());
     } catch (winrt::hresult_error const& ex) {
         Wh_Log(L"Error %08X: %s", ex.code(), ex.message().c_str());
@@ -2106,7 +2106,7 @@ const PropertyValues& GetResolvedPropertyValues(
             }
         }
 
-        Wh_Log(L"%.*s: %zu matcher styles", static_cast<int>(type.length()),
+        Wh_Log(L"%.*s: %Iu matcher styles", static_cast<int>(type.length()),
                type.data(), propertyValues.size());
     } catch (winrt::hresult_error const& ex) {
         Wh_Log(L"Error %08X: %s", ex.code(), ex.message().c_str());
@@ -2982,7 +2982,7 @@ void RefreshThemeResourceEntries() {
         return;
     }
 
-    Wh_Log(L"Refreshing %zu theme resource entries",
+    Wh_Log(L"Refreshing %Iu theme resource entries",
            g_themeResourceEntries.size());
 
     auto resources = Application::Current().Resources();

@@ -564,7 +564,7 @@ static bool ValidateCodeSignature(
 
             Wh_Log(
                 L"Signature mismatch: %s "
-                L"RVA=0x%llX offset=%llu "
+                L"RVA=0x%I64X offset=%I64u "
                 L"expected=%02X actual=%02X",
                 name,
                 static_cast<unsigned long long>(

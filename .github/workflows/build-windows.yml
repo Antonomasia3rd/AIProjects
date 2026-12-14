@@ -70,7 +70,7 @@ jobs:
         uses: actions/checkout@v6.0.2
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v4.4.0
         with:
           node-version: '24'
           cache: npm
@@ -313,7 +313,9 @@ jobs:
 
       - name: Build
         shell: cmd
-        run: .github\scripts\build-windows.cmd ${{ needs.detect-projects.outputs.skip_args }}
+        env:
+          SKIP_ARGS: ${{ needs.detect-projects.outputs.skip_args }}
+        run: .github\scripts\build-windows.cmd %SKIP_ARGS%
 
       - name: Write artifact checksum summary
         shell: cmd
@@ -328,7 +330,9 @@ jobs:
 
       - name: Run smoke tests
         shell: cmd
-        run: .github\scripts\Smoke-WindowsBuild.cmd --projects "${{ needs.detect-projects.outputs.project_list }}"
+        env:
+          PROJECT_LIST: ${{ needs.detect-projects.outputs.project_list }}
+        run: .github\scripts\Smoke-WindowsBuild.cmd --projects "%PROJECT_LIST%"
 
       - name: Upload AllowContentAboveLock artifact
         if: needs.detect-projects.outputs.build_allow_content_above_lock == 'true'

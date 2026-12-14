@@ -200,7 +200,7 @@ public:
                 if (device == 0) snapshot_.micState = state; else snapshot_.keyboardState = state;
                 std::uint64_t delay = event.intervalsMs.empty() ? 0 : event.intervalsMs[(event.hddActivity ? 0 : track.state) % event.intervalsMs.size()];
                 if (event.hddActivity) delay = event.durationMs == -1 ? 0 : (delay == 0 ? 500 : delay);
-                else if (event.durationMs == 0 && delay == 0) { track.held = true; delay = 200; }
+                else if (event.durationMs == 0 && delay == 0) { if (event.states.size() <= 1) track.held = true; delay = 200; }
                 else if (event.durationMs > 0 && delay == 0) delay = 200;
                 if (!track.held) ++track.state;
                 if (event.hddActivity && event.durationMs > 0 && active_ - track.started >= static_cast<std::uint64_t>(event.durationMs)) { track.finished = true; delay = 0; }

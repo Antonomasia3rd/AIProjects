@@ -84,7 +84,7 @@ function makeRespawnClientReadyParams (runtimeEntityId, position) {
 
 function resolveRespawnActionCompat (version = DEFAULT_VERSION) {
   const serializer = createSerializer(version)
-  const candidates = ['respawn', 'stop_sleeping', 'jump']
+  const candidates = ['respawn', 'stop_sleeping']
   const observed = {}
 
   for (const token of candidates) {

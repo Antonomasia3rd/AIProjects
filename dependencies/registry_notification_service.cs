@@ -1868,7 +1868,11 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
         RegistryKey rootKey = null;
         try
         {
-            rootKey = Registry.Users.OpenSubKey(sid, false);
+            rootKey = OpenNonLinkSubKey(
+                Registry.Users,
+                sid,
+                sid,
+                KeyQueryValue | KeyEnumerateSubKeys | KeyNotify);
             if (rootKey == null)
             {
                 lock (watcherLock)

@@ -71,31 +71,38 @@ async function storePackage(
   bytes: Buffer,
   sha256: string,
   uploadedBy: string,
-  reason: string
+  reason: string,
+  signature: string | null
 ): Promise<string> {
   const result = await db.query<{ id: string }>(
     `
     INSERT INTO cluster_update_packages (
-      filename, sha256, size_bytes, archive, uploaded_by, reason
+      filename, sha256, size_bytes, archive, uploaded_by, reason, signature
     )
-    VALUES ($1, $2, $3, $4, $5, $6)
+    VALUES ($1, $2, $3, $4, $5, $6, $7)
     ON CONFLICT (sha256) DO UPDATE
     SET filename = EXCLUDED.filename,
         uploaded_by = EXCLUDED.uploaded_by,
-        reason = EXCLUDED.reason
+        reason = EXCLUDED.reason,
+        signature = COALESCE(EXCLUDED.signature, cluster_update_packages.signature),
+        created_at = clock_timestamp()
     RETURNING id
     `,
-    [filename, sha256, bytes.length, bytes, uploadedBy, reason]
+    [filename, sha256, bytes.length, bytes, uploadedBy, reason, signature]
   );
+
+  const packageId = result.rows[0].id;
 
   // Release ZIPs are small, but don't let the Postgres transport turn into an
   // unbounded archive. Keep the ten newest packages; historical source should
   // live in the user's normal backup/Syncthing/Git workflow instead.
-  await db.query(`
+  await db.query(
+    `
     DELETE FROM cluster_update_packages AS package
     WHERE package.id NOT IN (
       SELECT id FROM cluster_update_packages ORDER BY created_at DESC LIMIT 10
     )
+      AND package.id <> $1
       AND NOT EXISTS (
         SELECT 1
         FROM computer_commands AS command
@@ -103,9 +110,11 @@ async function storePackage(
           AND command.status IN ('pending', 'claimed')
           AND command.payload->>'packageId' = package.id::text
       )
-  `);
+    `,
+    [packageId]
+  );
 
-  return result.rows[0].id;
+  return packageId;
 }
 
 async function queueNodeUpdate(
@@ -163,6 +172,12 @@ export const clusterUpdateCommand: BotCommand = {
         .setDescription("Node to update, or leave blank for every registered node.")
         .setAutocomplete(true)
         .setMaxLength(128)
+    )
+    .addStringOption((option) =>
+      option
+        .setName("signature")
+        .setDescription("Optional base64 Ed25519 signature for the update package.")
+        .setMaxLength(256)
     ),
 
   async autocomplete(interaction) {
@@ -263,6 +278,7 @@ export const clusterUpdateCommand: BotCommand = {
     const attachment = interaction.options.getAttachment("package", true);
     const reason = interaction.options.getString("reason", true).trim();
     const requestedTarget = interaction.options.getString("target") ?? "*";
+    const signature = interaction.options.getString("signature")?.trim() || null;
 
     if (!attachment.name.toLowerCase().endsWith(".zip")) {
       await interaction.reply({
@@ -297,7 +313,8 @@ export const clusterUpdateCommand: BotCommand = {
       bytes,
       sha256,
       interaction.user.id,
-      reason
+      reason,
+      signature
     );
 
     const allNodes = await listNodes();

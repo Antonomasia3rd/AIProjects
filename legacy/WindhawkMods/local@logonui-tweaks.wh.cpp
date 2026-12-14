@@ -5750,7 +5750,7 @@ void* ResolveClassicBatteryFlyoutStructurally(
                   reinterpret_cast<uintptr_t>(module)
             : 0;
 
-    ModLog(L"Symbol-free Battery resolver succeeded: ShowBatteryUI RVA=0x%llX g_bs/BATTERY_STATE RVA=0x%llX LaunchPowerCPL=%s0x%llX",
+    ModLog(L"Symbol-free Battery resolver succeeded: ShowBatteryUI RVA=0x%I64X g_bs/BATTERY_STATE RVA=0x%I64X LaunchPowerCPL=%s0x%I64X",
            static_cast<unsigned long long>(showRva),
            static_cast<unsigned long long>(stateRva),
            launchPowerCpl ? L"" : L"unresolved/",
@@ -6188,7 +6188,7 @@ void* ResolveShowBatteryUiBySymbols(HMODULE module) {
     void* target = distinctTargets.front();
     const auto rva = reinterpret_cast<uintptr_t>(target) -
                      reinterpret_cast<uintptr_t>(module);
-    ModLog(L"Resolved stobject!ShowBatteryUI RVA=0x%llX",
+    ModLog(L"Resolved stobject!ShowBatteryUI RVA=0x%I64X",
            static_cast<unsigned long long>(rva));
     return target;
 }
@@ -6239,7 +6239,7 @@ void* ResolveClassicBatteryFlyoutTargetBlocking() {
         g_stobjectBatteryState.store(
             reinterpret_cast<BYTE*>(module) + kBatteryStateRva,
             std::memory_order_release);
-        ModLog(L"Known stobject.dll fast path: ShowBatteryUI RVA=0x%llX LaunchPowerCPL RVA=0x%llX g_bs RVA=0x%llX",
+        ModLog(L"Known stobject.dll fast path: ShowBatteryUI RVA=0x%I64X LaunchPowerCPL RVA=0x%I64X g_bs RVA=0x%I64X",
                static_cast<unsigned long long>(kShowBatteryUiRva),
                static_cast<unsigned long long>(kLaunchPowerCplRva),
                static_cast<unsigned long long>(kBatteryStateRva));
@@ -7453,7 +7453,7 @@ bool ResolveClassicClockAbiBySymbols(
 
     *showFlyoutRva = show - base;
     *hideFlyoutRva = hide - base;
-    ModLog(L"Classic Clock: symbol fallback resolved ShowFlyout RVA=0x%llX HideFlyout RVA=0x%llX",
+    ModLog(L"Classic Clock: symbol fallback resolved ShowFlyout RVA=0x%I64X HideFlyout RVA=0x%I64X",
            static_cast<unsigned long long>(*showFlyoutRva),
            static_cast<unsigned long long>(*hideFlyoutRva));
     return true;
@@ -7518,7 +7518,7 @@ bool ResolveClassicClockAbiBlocking() {
                    timestamp, sizeOfImage, &showRva, &hideRva)) {
         ok = showRva < sizeOfImage && hideRva < sizeOfImage;
         if (ok) {
-            ModLog(L"Classic Clock: corpus fast path matched timedate.cpl timestamp=0x%08X size=0x%X ShowFlyout=0x%llX HideFlyout=0x%llX",
+            ModLog(L"Classic Clock: corpus fast path matched timedate.cpl timestamp=0x%08X size=0x%X ShowFlyout=0x%I64X HideFlyout=0x%I64X",
                    timestamp,
                    sizeOfImage,
                    static_cast<unsigned long long>(showRva),
@@ -7748,7 +7748,7 @@ IUnknown* ResolveClassicClockObjectLocked() {
 
     g_timeDateModule = module;
     g_trayClockObject = object;
-    ModLog(L"Classic Clock: verified CTrayClock backend ready object=%p ShowFlyout=RVA 0x%llX HideFlyout=RVA 0x%llX",
+    ModLog(L"Classic Clock: verified CTrayClock backend ready object=%p ShowFlyout=RVA 0x%I64X HideFlyout=RVA 0x%I64X",
            object,
            static_cast<unsigned long long>(verifiedShowFlyoutRva),
            static_cast<unsigned long long>(verifiedHideFlyoutRva));
@@ -13259,7 +13259,7 @@ VOID CALLBACK WarmUpDefaultEndpoint(PTP_CALLBACK_INSTANCE, PVOID, PTP_WORK) {
     g_endpointWarm.store(true, std::memory_order_release);
     waiting.swap(g_endpointWarmWaiting);
     ReleaseSRWLockExclusive(&g_endpointWarmLock);
-    ModLog(L"Volume: the endpoint's first activation took %llu ms off the UI thread (0x%08X); %zu button(s) bind now",
+    ModLog(L"Volume: the endpoint's first activation took %I64u ms off the UI thread (0x%08X); %Iu button(s) bind now",
            GetTickCount64() - started, static_cast<unsigned>(hr),
            waiting.size());
     for (const auto& weak : waiting) {
@@ -15623,7 +15623,7 @@ void* ResolveOnLoadedBySymbols(HMODULE module) {
 
     const auto rva = reinterpret_cast<uintptr_t>(target) -
                      reinterpret_cast<uintptr_t>(module);
-    ModLog(L"Resolved SystemProviderUserControl::_OnLoaded RVA=0x%llX",
+    ModLog(L"Resolved SystemProviderUserControl::_OnLoaded RVA=0x%I64X",
            static_cast<unsigned long long>(rva));
     return target;
 }
@@ -18110,7 +18110,7 @@ bool WriteBgraBmp(const wchar_t* path,
     const uint64_t expected64 =
         static_cast<uint64_t>(width) * static_cast<uint64_t>(height) * 4ull;
     if (expected64 > UINT32_MAX || byteCount < static_cast<uint32_t>(expected64)) {
-        ModLog(L"XAML capture: unexpected pixel buffer size=%u expected=%llu",
+        ModLog(L"XAML capture: unexpected pixel buffer size=%u expected=%I64u",
                byteCount, expected64);
         return false;
     }
@@ -24949,7 +24949,7 @@ bool InitializeTransientBridge() {
     }
 
     ProbeLog(
-        L"TRANSIENT_BRIDGE ready mapCreated=%u map=\"%s\" readerEvent=\"%s\" fastConsoleReader=%u processCreateTime=0x%llX",
+        L"TRANSIENT_BRIDGE ready mapCreated=%u map=\"%s\" readerEvent=\"%s\" fastConsoleReader=%u processCreateTime=0x%I64X",
         mapCreateError == ERROR_ALREADY_EXISTS ? 0u : 1u,
         kTransientBridgeMapName,
         eventName.c_str(),
@@ -24991,7 +24991,7 @@ void SignalActiveConsoleTransientReaders(
             CloseHandle(fastEvent);
 
             ProbeLog(
-                L"TRANSIENT_BRIDGE signal serial=%llu activeConsole=%lu fastSessionEvent=%u",
+                L"TRANSIENT_BRIDGE signal serial=%I64u activeConsole=%lu fastSessionEvent=%u",
                 static_cast<unsigned long long>(serial),
                 activeConsole,
                 signaled ? 1u : 0u);
@@ -25051,7 +25051,7 @@ void SignalActiveConsoleTransientReaders(
     }
 
     ProbeLog(
-        L"TRANSIENT_BRIDGE signal serial=%llu activeConsole=%lu fastSessionEvent=0 candidateLogonUI=%u signaled=%u",
+        L"TRANSIENT_BRIDGE signal serial=%I64u activeConsole=%lu fastSessionEvent=0 candidateLogonUI=%u signaled=%u",
         static_cast<unsigned long long>(serial),
         activeConsole,
         candidates,
@@ -25263,7 +25263,7 @@ bool PublishNativeTransientStatus(
     SignalActiveConsoleTransientReaders(serial);
 
     ProbeLog(
-        L"TRANSIENT_BRIDGE publish reason=%s serial=%llu session=%lu writerPid=%lu user=\"%s\" client=\"%s\" protocol=%u state=%s text=\"%s\"",
+        L"TRANSIENT_BRIDGE publish reason=%s serial=%I64u session=%lu writerPid=%lu user=\"%s\" client=\"%s\" protocol=%u state=%s text=\"%s\"",
         reason ? reason : L"<unknown>",
         static_cast<unsigned long long>(serial),
         sessionId,
@@ -25425,7 +25425,7 @@ void MergeNativeTransientStatusIntoSessions(
             slot.serial;
 
         ProbeLog(
-            L"TRANSIENT_BRIDGE shadow session=%lu writerPid=%lu serial=%llu qualified=\"%s\" protocol=%u state=%s text=\"%s\"",
+            L"TRANSIENT_BRIDGE shadow session=%lu writerPid=%lu serial=%I64u qualified=\"%s\" protocol=%u state=%s text=\"%s\"",
             shadow.sessionId,
             shadow.nativeTransientWriterPid,
             static_cast<unsigned long long>(
@@ -25476,7 +25476,7 @@ void ClearTransientBridgeSession(
 
     if (changed) {
         ProbeLog(
-            L"TRANSIENT_BRIDGE retired session=%lu reason=%s serial=%llu",
+            L"TRANSIENT_BRIDGE retired session=%lu reason=%s serial=%I64u",
             sessionId,
             reason ? reason : L"<unknown>",
             static_cast<unsigned long long>(serial));
@@ -25517,7 +25517,7 @@ void ClearOwnedTransientBridgeSlots(
 
     if (changed) {
         ProbeLog(
-            L"TRANSIENT_BRIDGE cleared owned slot(s) reason=%s serial=%llu",
+            L"TRANSIENT_BRIDGE cleared owned slot(s) reason=%s serial=%I64u",
             reason ? reason : L"<unknown>",
             static_cast<unsigned long long>(serial));
         SignalActiveConsoleTransientReaders(serial);
@@ -28585,7 +28585,7 @@ bool TryRestoreRemoteStatusInPresenter(
             L"RESTORE_ROW updated DisplayName=\"%s\" "
             L"QualifiedName=\"%s\" loggedIn=%d effectiveLoggedIn=%u remote=%u "
             L"statusBehavior=%s session=%s%lu lockState=%s "
-            L"status=\"%s\" nativeTransient=\"%s\" transientWriterPid=%lu transientSerial=%llu "
+            L"status=\"%s\" nativeTransient=\"%s\" transientWriterPid=%lu transientSerial=%I64u "
             L"qualifiedVisible=%u lines=%u tile=%s",
             displayName.c_str(),
             qualifiedName.c_str(),
@@ -29737,7 +29737,7 @@ bool RefreshNativeTransientFastOnUiThread() {
              stats.pendingSlots != 0 ||
              stats.needsFullRefresh)) {
             ProbeLog(
-                L"TRANSIENT_FAST_APPLY serial=%llu presenters=%u matchedRows=%u ownedBranches=%u changedBranches=%u pending=%u footer=%u needsFull=%u",
+                L"TRANSIENT_FAST_APPLY serial=%I64u presenters=%u matchedRows=%u ownedBranches=%u changedBranches=%u pending=%u footer=%u needsFull=%u",
                 static_cast<unsigned long long>(
                     snapshot.serial),
                 stats.presenters,
@@ -30603,7 +30603,7 @@ RestoreStats RefreshRemoteStatusRows(
             const auto elapsedUs = static_cast<unsigned long long>(
                 (end.QuadPart - correlationStart.QuadPart) * 1000000LL /
                 frequency.QuadPart);
-            ProbeLog(L"VM_STATE_CORRELATION repairWalk us=%llu rows=%u "
+            ProbeLog(L"VM_STATE_CORRELATION repairWalk us=%I64u rows=%u "
                      L"changed=%u signatureMisses=%u",
                 elapsedUs, stats.userRows, stats.patchedRows,
                 stats.signatureMisses);
@@ -30973,7 +30973,7 @@ void EnsureTransientRenderProbeOnCurrentThread() {
                 DescribeNativeStatusAtRenderPass(
                     &nativeText, &visible, &total);
                 ProbeLog(
-                    L"TRANSIENT_RENDER_PASS frame=%u nativeSerial=%llu consoleSerial=%llu nativeAgeMs=%llu consoleAgeMs=%llu observers=%u visible=%u nativeText=\"%s\"",
+                    L"TRANSIENT_RENDER_PASS frame=%u nativeSerial=%I64u consoleSerial=%I64u nativeAgeMs=%I64u consoleAgeMs=%I64u observers=%u visible=%u nativeText=\"%s\"",
                     reg->sampledFrames,
                     static_cast<unsigned long long>(sourceSerial),
                     static_cast<unsigned long long>(appliedSerial),
@@ -31500,7 +31500,7 @@ void AttachTransientStatusRootObserver(
         &g_transientStatusRootLock);
 
     ProbeLog(
-        L"TRANSIENT_STATUS retained root observer attached thread=%lu root=%p throttleMs=%llu",
+        L"TRANSIENT_STATUS retained root observer attached thread=%lu root=%p throttleMs=%I64u",
         threadId,
         rootIdentity,
         static_cast<unsigned long long>(
@@ -31783,7 +31783,7 @@ void AttachInitialLayoutRetry(
 
                             ProbeLog(
                                 L"LIFECYCLE_LAYOUT repair armed generation=%u "
-                                L"windowMs=%llu thread=%lu root=%p",
+                                L"windowMs=%I64u thread=%lu root=%p",
                                 currentGeneration,
                                 static_cast<unsigned long long>(
                                     kLifecycleRepairWindowMs),
@@ -31823,7 +31823,7 @@ void AttachInitialLayoutRetry(
 
                             if (g_adaptiveRepairCoalescing.load(
                                     std::memory_order_acquire)) {
-                                ProbeLog(L"REPAIR_COALESCE deadline generation=%u root=%p walks=%u clean=%u dirty=%u deferredCallbacks=%u maxCooldownMs=%llu",
+                                ProbeLog(L"REPAIR_COALESCE deadline generation=%u root=%p walks=%u clean=%u dirty=%u deferredCallbacks=%u maxCooldownMs=%I64u",
                                     currentGeneration, registration->rootIdentity,
                                     registration->repairWalkCount.load(),
                                     registration->repairCleanWalks.load(),
@@ -31878,7 +31878,7 @@ void AttachInitialLayoutRetry(
                                 true,
                                 std::memory_order_acq_rel)) {
                             ProbeLog(
-                                L"LIFECYCLE_LAYOUT repair deferred for native transient generation=%u serial=%llu thread=%lu",
+                                L"LIFECYCLE_LAYOUT repair deferred for native transient generation=%u serial=%I64u thread=%lu",
                                 currentGeneration,
                                 static_cast<unsigned long long>(
                                     g_transientBurstSerial.load(
@@ -31994,7 +31994,7 @@ void AttachInitialLayoutRetry(
                                 std::memory_order_relaxed)) {
                             ProbeLog(
                                 L"LIFECYCLE_LAYOUT waiting for user rows generation=%u "
-                                L"retryAfterMs=%llu deadlineInMs=%llu",
+                                L"retryAfterMs=%I64u deadlineInMs=%I64u",
                                 currentGeneration,
                                 static_cast<unsigned long long>(
                                     kLifecycleEmptyTreeThrottleMs),
@@ -32082,7 +32082,7 @@ void AttachInitialLayoutRetry(
                     ProbeLog(
                         L"LIFECYCLE_LAYOUT repair pass userRows=%u changedRows=%u "
                         L"signatureMisses=%u rowCountStable=%u grace=%u stable=%u/%u "
-                        L"generation=%u deadlineInMs=%llu cooldownMs=%llu",
+                        L"generation=%u deadlineInMs=%I64u cooldownMs=%I64u",
                         stats.userRows,
                         stats.patchedRows,
                         stats.signatureMisses,
@@ -32118,7 +32118,7 @@ void AttachInitialLayoutRetry(
 
                         if (g_adaptiveRepairCoalescing.load(
                                 std::memory_order_acquire)) {
-                            ProbeLog(L"REPAIR_COALESCE settled generation=%u root=%p walks=%u clean=%u dirty=%u deferredCallbacks=%u maxCooldownMs=%llu",
+                            ProbeLog(L"REPAIR_COALESCE settled generation=%u root=%p walks=%u clean=%u dirty=%u deferredCallbacks=%u maxCooldownMs=%I64u",
                                 currentGeneration, registration->rootIdentity,
                                 registration->repairWalkCount.load(),
                                 registration->repairCleanWalks.load(),
@@ -33436,7 +33436,7 @@ LRESULT CALLBACK SessionNotifyWndProc(
         }
 
         ProbeLog(
-            L"SESSION_EVENT WM_WTSSESSION_CHANGE event=%llu session=%llu",
+            L"SESSION_EVENT WM_WTSSESSION_CHANGE event=%I64u session=%I64u",
             static_cast<unsigned long long>(
                 wParam),
             static_cast<unsigned long long>(
@@ -33856,7 +33856,7 @@ DWORD WINAPI WorkerThreadProc(void*) {
             g_enableLayoutDiagnostics.load(
                 std::memory_order_relaxed)) {
             ProbeLog(
-                L"TRANSIENT_BURST active=%u bridgeSerial=%llu newestTextSerial=%llu session=%lu writerPid=%lu",
+                L"TRANSIENT_BURST active=%u bridgeSerial=%I64u newestTextSerial=%I64u session=%lu writerPid=%lu",
                 transientBurst.active ? 1u : 0u,
                 static_cast<unsigned long long>(
                     transientBurst.bridgeSerial),
@@ -33897,7 +33897,7 @@ DWORD WINAPI WorkerThreadProc(void*) {
             // Diagnostic logging comes *after* PostMessage/rendezvous so shared
             // file I/O cannot delay the XAML update itself.
             ProbeLog(
-                L"TRANSIENT_FAST dispatch serial=%llu previous=%llu coalesced=%u queued=%u persistentHwnd=%p",
+                L"TRANSIENT_FAST dispatch serial=%I64u previous=%I64u coalesced=%u queued=%u persistentHwnd=%p",
                 static_cast<unsigned long long>(transientWakeSerial),
                 static_cast<unsigned long long>(transientWakePrevious),
                 transientWakeCoalesced ? 1u : 0u,
@@ -33922,7 +33922,7 @@ DWORD WINAPI WorkerThreadProc(void*) {
             transientBurst.active) {
             if (!deferredStructuralRefresh) {
                 ProbeLog(
-                    L"STRUCTURAL_REFRESH deferred nativeTransient=1 bridgeSerial=%llu session=%lu writerPid=%lu",
+                    L"STRUCTURAL_REFRESH deferred nativeTransient=1 bridgeSerial=%I64u session=%lu writerPid=%lu",
                     static_cast<unsigned long long>(
                         transientBurst.bridgeSerial),
                     transientBurst.sessionId,
@@ -33937,7 +33937,7 @@ DWORD WINAPI WorkerThreadProc(void*) {
             deferredStructuralRefresh = false;
             regularRefresh = true;
             ProbeLog(
-                L"STRUCTURAL_REFRESH resumed after native transient clear bridgeSerial=%llu",
+                L"STRUCTURAL_REFRESH resumed after native transient clear bridgeSerial=%I64u",
                 static_cast<unsigned long long>(
                     transientBurst.bridgeSerial));
         }
@@ -35693,7 +35693,7 @@ void ApplyTransition(Page& page,
         !page.backdrop) {
         KeepLockScreenPicture(page, control);
     }
-    ModLog(L"Lock screen: changed %u transition animations in %zu storyboards, %u picture fades instant, the layer %s, the picture's mask %s",
+    ModLog(L"Lock screen: changed %u transition animations in %Iu storyboards, %u picture fades instant, the layer %s, the picture's mask %s",
            edited, storyboards.size(), instantFades,
            page.backdrop ? L"clipped" : L"as Windows has it",
            page.ownMask ? L"the mod's own" : L"Windows'");
@@ -38030,7 +38030,7 @@ void StopVideo(Video& video) {
     }
     if (video.frames) {
         RemoveFrameTarget(video.frames);
-        ModLog(L"Live wallpaper: %llu frames drawn, at most %.0f ms apart",
+        ModLog(L"Live wallpaper: %I64u frames drawn, at most %.0f ms apart",
                static_cast<unsigned long long>(
                    g_framesDrawn.load(std::memory_order_relaxed)),
                LongestFrameGapMs());
@@ -38084,7 +38084,7 @@ void UpdateVideo(Video& video) {
         video.failed = true;
         g_videoGaveUp.store(true, std::memory_order_release);
         if (!video.source.failed() && !FramesBroken()) {
-            ModLog(L"Live wallpaper: the video didn't open within %llu seconds",
+            ModLog(L"Live wallpaper: the video didn't open within %I64u seconds",
                    kVideoOpenLimit / 1000);
         }
         if (video.loading == VideoLoading::BlackAlways) {
@@ -42831,7 +42831,7 @@ std::wstring FormatNumberClean(double v) {
     wchar_t buf[64]{};
     const double rounded = std::round(v);
     if (std::fabs(v - rounded) < 1e-6 && rounded >= -1e9 && rounded <= 1e9) {
-        _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"%lld",
+        _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"%I64d",
                      static_cast<long long>(rounded));
     } else {
         _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"%g", v);
@@ -46078,7 +46078,7 @@ void Show(Page& page, Controls::UserControl const& control) {
         if (page.shown.empty()) {
             return;
         }
-        ModLog(L"Switch user: showing Windows' button (%zu elements)",
+        ModLog(L"Switch user: showing Windows' button (%Iu elements)",
                page.shown.size());
     }
     for (const auto& shown : page.shown) {
@@ -47880,7 +47880,8 @@ static bool GetPeImageInfo(HMODULE module, PeImageInfo* info) {
 
     const IMAGE_DOS_HEADER* dos =
         reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0)
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0 ||
+        dos->e_lfanew > 0x100000)
         return false;
 
     const IMAGE_NT_HEADERS64* nt =
@@ -51137,7 +51138,7 @@ bool FromCode(HMODULE module, Found* found, bool* missing) {
         missing[i] = !rvas[i] && Expected(i, version);
         complete = complete && !missing[i];
     }
-    ModLog(L"Windows.UI.Logon %u.%u.%u.%u read from its code in %lld ms: handler %lx feature %lx handheld %lx page %lx acrylic %lx status %lx/%lx/%lx/%lx controls %lx/%lx/%lx/%lx selector %lx%s",
+    ModLog(L"Windows.UI.Logon %u.%u.%u.%u read from its code in %I64d ms: handler %lx feature %lx handheld %lx page %lx acrylic %lx status %lx/%lx/%lx/%lx controls %lx/%lx/%lx/%lx selector %lx%s",
            static_cast<unsigned>(version >> 48),
            static_cast<unsigned>(version >> 32 & 0xFFFF),
            static_cast<unsigned>(version >> 16 & 0xFFFF),
@@ -61146,7 +61147,7 @@ void RunUiTick() {
 
     const ULONGLONG now = GetTickCount64();
     if (g_lastMsgTick != 0 && now - g_lastMsgTick > 5000) {
-        ModLog(L"LockAppHost: resumed after %llu ms suspend gap",
+        ModLog(L"LockAppHost: resumed after %I64u ms suspend gap",
                static_cast<unsigned long long>(now - g_lastMsgTick));
     }
     g_lastMsgTick = now;

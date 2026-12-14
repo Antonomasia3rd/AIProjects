@@ -1194,7 +1194,7 @@ const TouchpadDevice* GetOrInitDevice(HANDLE hDevice) {
     }
 
     dev.valid = !dev.fingerCollections.empty() && dev.rangeX > 0.0 && dev.rangeY > 0.0;
-    Wh_Log(L"Precision Touchpad %p: valid=%d, slots=%zu, contactCount=%d, confidence=%d, range=%.0fx%.0f",
+    Wh_Log(L"Precision Touchpad %p: valid=%d, slots=%Iu, contactCount=%d, confidence=%d, range=%.0fx%.0f",
            hDevice, dev.valid ? 1 : 0, dev.fingerCollections.size(),
            dev.hasContactCount ? 1 : 0, dev.hasConfidence ? 1 : 0,
            dev.rangeX, dev.rangeY);
@@ -1574,8 +1574,13 @@ DWORD WINAPI TouchpadThreadProc(LPVOID) {
 }  // namespace
 
 void Wh_ModSettingsChanged() {
-    if (!g_threadId || !PostThreadMessageW(g_threadId, WM_APP_SETTINGS, 0, 0)) {
-        LoadSettings();
+    if (g_shuttingDown.load(std::memory_order_acquire)) {
+        return;
+    }
+    const DWORD threadId = g_threadId;
+    if (!threadId || !PostThreadMessageW(threadId, WM_APP_SETTINGS, 0, 0)) {
+        Wh_Log(L"Failed to post settings reload message to worker thread (tid=%lu, error=%lu).",
+               threadId, GetLastError());
     }
 }
 
@@ -1618,12 +1623,29 @@ BOOL Wh_ModInit() {
     return TRUE;
 }
 
+void Wh_ModBeforeUninit() {
+    Wh_Log(L"Touchpad Touchscreen-Style Gestures stopping worker thread before unhook.");
+    g_shuttingDown.store(true, std::memory_order_release);
+
+    if (g_thread) {
+        if (g_threadId) {
+            PostThreadMessageW(g_threadId, WM_QUIT, 0, 0);
+        }
+        WaitForSingleObject(g_thread, INFINITE);
+        CloseHandle(g_thread);
+        g_thread = nullptr;
+        g_threadId = 0;
+    }
+}
+
 void Wh_ModUninit() {
     Wh_Log(L"Touchpad Touchscreen-Style Gestures shutting down.");
     g_shuttingDown.store(true, std::memory_order_release);
 
     if (g_thread) {
-        PostThreadMessageW(g_threadId, WM_QUIT, 0, 0);
+        if (g_threadId) {
+            PostThreadMessageW(g_threadId, WM_QUIT, 0, 0);
+        }
         WaitForSingleObject(g_thread, INFINITE);
         CloseHandle(g_thread);
         g_thread = nullptr;

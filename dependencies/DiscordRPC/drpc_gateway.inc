@@ -406,6 +406,18 @@ public:
         closeStatus_=0;
         identifySent_ = false;
 
+        struct ConnectCleanupGuard
+        {
+            DiscordGatewayClient* self = nullptr;
+            ~ConnectCleanupGuard()
+            {
+                if (self != nullptr)
+                {
+                    self->Close();
+                }
+            }
+        } cleanupGuard{ this };
+
         session_ = WinHttpOpen(
             options_.browserUserAgent.c_str(),
             WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
@@ -584,6 +596,7 @@ public:
             throw std::runtime_error("Gateway disconnected before READY.");
         }
 
+        cleanupGuard.self = nullptr;
         LogInfo(L"Connected to Discord Gateway and identified.");
     }
 
@@ -1089,7 +1102,10 @@ private:
 
     void Identify(const std::string& initialActivityJson, const std::wstring& initialStatus)
     {
-        FetchAssetIds(clientId_);
+        if (!readerOnly_ && !clientId_.empty())
+        {
+            FetchAssetIds(clientId_);
+        }
 
         std::string properties = "{";
         bool propFirst = true;

@@ -116,7 +116,7 @@ static std::string SliceSource(
 {
     size_t start = sourceText.find(startMarker);
     if (start == std::string::npos)
-        return std::string();
+        throw std::runtime_error("SliceSource missing start marker: " + startMarker);
     size_t end = sourceText.find(endMarker, start + startMarker.size());
     if (end == std::string::npos)
         return sourceText.substr(start);
@@ -142,13 +142,16 @@ static void PushNormalizedNeedle(std::vector<std::string>& needles, std::string&
     token.clear();
 }
 
-static std::vector<std::string> SplitRegexAlternatives(const std::string& pattern)
+static std::vector<std::string> SplitTopLevelAlternatives(const std::string& pattern)
 {
     std::vector<std::string> alternatives;
     std::string current;
     bool escaped = false;
-    for (char ch : pattern)
+    int parenDepth = 0;
+    bool inBracket = false;
+    for (size_t i = 0; i < pattern.size(); ++i)
     {
+        char ch = pattern[i];
         if (escaped)
         {
             current.push_back('\\');
@@ -161,7 +164,39 @@ static std::vector<std::string> SplitRegexAlternatives(const std::string& patter
             escaped = true;
             continue;
         }
-        if (ch == '|')
+        if (inBracket)
+        {
+            if (ch == ']')
+                inBracket = false;
+            current.push_back(ch);
+            continue;
+        }
+        if (ch == '[')
+        {
+            inBracket = true;
+            current.push_back(ch);
+            continue;
+        }
+        if (ch == '(')
+        {
+            ++parenDepth;
+            current.push_back(ch);
+            continue;
+        }
+        if (ch == ')' && parenDepth > 0)
+        {
+            --parenDepth;
+            current.push_back(ch);
+            continue;
+        }
+        if (ch == '|' && i + 1 < pattern.size() && pattern[i + 1] == '|')
+        {
+            current.push_back('|');
+            current.push_back('|');
+            ++i;
+            continue;
+        }
+        if (ch == '|' && parenDepth == 0)
         {
             alternatives.push_back(current);
             current.clear();
@@ -173,6 +208,73 @@ static std::vector<std::string> SplitRegexAlternatives(const std::string& patter
         current.push_back('\\');
     alternatives.push_back(current);
     return alternatives;
+}
+
+static std::vector<std::string> SplitRegexAlternatives(const std::string& pattern)
+{
+    std::vector<std::string> expanded;
+    for (const std::string& topAlt : SplitTopLevelAlternatives(pattern))
+    {
+        bool escaped = false;
+        bool inBracket = false;
+        size_t openPos = std::string::npos;
+        size_t closePos = std::string::npos;
+        // Find the first parenthesized group that actually contains an alternation '|'
+        openPos = std::string::npos;
+        closePos = std::string::npos;
+        escaped = false;
+        inBracket = false;
+        for (size_t i = 0; i < topAlt.size(); ++i)
+        {
+            char ch = topAlt[i];
+            if (escaped) { escaped = false; continue; }
+            if (ch == '\\') { escaped = true; continue; }
+            if (inBracket) { if (ch == ']') inBracket = false; continue; }
+            if (ch == '[') { inBracket = true; continue; }
+            if (ch == '(')
+            {
+                int innerDepth = 1;
+                bool innerEsc = false;
+                bool innerBr = false;
+                bool hasPipe = false;
+                size_t j = i + 1;
+                for (; j < topAlt.size() && innerDepth > 0; ++j)
+                {
+                    char c2 = topAlt[j];
+                    if (innerEsc) { innerEsc = false; continue; }
+                    if (c2 == '\\') { innerEsc = true; continue; }
+                    if (innerBr) { if (c2 == ']') innerBr = false; continue; }
+                    if (c2 == '[') { innerBr = true; continue; }
+                    if (c2 == '(') ++innerDepth;
+                    else if (c2 == ')') --innerDepth;
+                    else if (c2 == '|' && j + 1 < topAlt.size() && topAlt[j + 1] == '|') { ++j; }
+                    else if (c2 == '|' && innerDepth == 1) hasPipe = true;
+                }
+                if (innerDepth == 0 && hasPipe)
+                {
+                    openPos = i;
+                    closePos = j - 1;
+                    break;
+                }
+            }
+        }
+        if (openPos != std::string::npos && closePos != std::string::npos)
+        {
+            std::string prefix = topAlt.substr(0, openPos);
+            std::string inner = topAlt.substr(openPos + 1, closePos - openPos - 1);
+            std::string suffix = topAlt.substr(closePos + 1);
+            for (const std::string& innerAlt : SplitRegexAlternatives(inner))
+            {
+                auto combined = SplitRegexAlternatives(prefix + innerAlt + suffix);
+                expanded.insert(expanded.end(), combined.begin(), combined.end());
+            }
+        }
+        else
+        {
+            expanded.push_back(topAlt);
+        }
+    }
+    return expanded;
 }
 
 static std::vector<std::string> ExtractOrderedNeedlesFromRegexLikePattern(const std::string& pattern)
@@ -676,7 +778,7 @@ int main(int argc, char** argv)
         checks.push_back({"DesktopStub uses shared command-line primitives", "..\\dependencies\\DesktopStub\\ga_command_line.inc", commandLine, R"rx(using CommandLineIniSetting = aip::IniSetting.*aip::IsOptionOrInlineValue.*aip::TakeCommandLineValue.*aip::ParseBoolValue.*aip::ParseIniSetSpec)rx", "DesktopStub must retain its product-specific option semantics while consuming the shared command-line primitives", false});
         checks.push_back({"DesktopStub uses shared INI parsing primitives", "DesktopStub INI sources", desktopStub + "\n" + core, R"rx(dependencies\\desktop_app_baseline\.h.*aip::ReadWholeFileBytes.*aip::DecodeTextBytes.*aip::ParseIniDocument.*aip::WriteIniValueToText)rx", "DesktopStub must retain its cache and synchronization while consuming the shared baseline INI implementation", false});
         checks.push_back({"DesktopStub mutations bypass the timestamp cache", "..\\dependencies\\DesktopStub\\ga_core.inc", core, R"rx(static bool ReadIniFileForMutation\(std::wstring& text\)\s*\{\s*if \(!aip::IniConfigStore\(g_iniPath\)\.ReadFreshText\(text\)\).*\}\s*static bool ReadIniValueCached)rx", "INI mutations must reread disk after taking the mutation lock so preserved or coalesced timestamps cannot overwrite external edits", false});
-        checks.push_back({"DesktopStub mutation reads do not reuse cached text", "..\\dependencies\\DesktopStub\\ga_core.inc", core, R"rx(static bool ReadIniFileForMutation\(std::wstring& text\)\s*\{[^}]*ReadIniFileAuto)rx", "the mutation path must never trust the read cache", true});
+        checks.push_back({"DesktopStub mutation reads do not reuse cached text", "..\\dependencies\\DesktopStub\\ga_core.inc", SliceSource(core, "static bool ReadIniFileForMutation(", "static bool ReadIniValueCached"), R"rx(ReadIniFileAuto)rx", "the mutation path must never trust the read cache", true});
         checks.push_back({"DesktopStub consumes shared application subsystems", "DesktopStub baseline sources", desktopStub + "\n" + app + "\n" + commandLine + "\n" + tray, R"rx(dependencies\\desktop_app_baseline\.h.*aip::BuildPathScopedInstanceIdentity.*aip::SendInstanceWindowRequest.*aip::RegisterTaskbarCreatedMessage.*aip::FormatTextTemplate.*aip::TraySectionLayout)rx", "DesktopStub must be a consumer of the reusable baseline rather than the source of private implementations", false});
         checks.push_back({"Advanced Discord host fragment precedes tray and offline consumers", "DesktopStub.cpp", desktopStub,
             R"rx(ga_content_runtime\.inc.*ga_discord_profile\.inc.*ga_tray\.inc.*ga_render_only\.inc)rx", "advanced profile transactions must be defined before UI/offline consumers", false});

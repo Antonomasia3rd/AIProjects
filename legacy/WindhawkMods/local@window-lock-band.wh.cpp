@@ -953,7 +953,7 @@ static LRESULT CALLBACK DispatchWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 std::lock_guard<std::mutex> lk(g_bandRulesMtx);
                 ruleCount = g_bandRules.size();
             }
-            Wh_Log(L"[LockBand] Settings reloaded. %zu band rule(s)", ruleCount);
+            Wh_Log(L"[LockBand] Settings reloaded. %Iu band rule(s)", ruleCount);
         }
 
         // (Re-)register the display-off watcher if a rule now needs it.
@@ -1411,7 +1411,7 @@ BOOL Wh_ModInit() {
         std::lock_guard<std::mutex> lk(g_bandRulesMtx);
         initialRuleCount = g_bandRules.size();
     }
-    Wh_Log(L"[LockBand] Initialised. %zu band rule(s)", initialRuleCount);
+    Wh_Log(L"[LockBand] Initialised. %Iu band rule(s)", initialRuleCount);
     return TRUE;
 }
 
@@ -1430,7 +1430,7 @@ void Wh_ModSettingsChanged() {
         std::lock_guard<std::mutex> lk(g_bandRulesMtx);
         ruleCount = g_bandRules.size();
     }
-    Wh_Log(L"[LockBand] Settings reloaded. %zu band rule(s)", ruleCount);
+    Wh_Log(L"[LockBand] Settings reloaded. %Iu band rule(s)", ruleCount);
 }
 
 void Wh_ModBeforeUninit() {

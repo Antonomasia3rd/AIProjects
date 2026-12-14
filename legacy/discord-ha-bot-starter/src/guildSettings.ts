@@ -27,7 +27,23 @@ export type GuildSettings = {
 };
 
 const GUILD_SETTINGS_CACHE_TTL_MS = 15_000;
+const GUILD_SETTINGS_CACHE_MAX_ENTRIES = 500;
 const guildSettingsCache = new Map<string, { value: GuildSettings; expiresAt: number }>();
+
+function pruneGuildSettingsCache(now: number): void {
+  for (const [key, entry] of guildSettingsCache) {
+    if (entry.expiresAt <= now) {
+      guildSettingsCache.delete(key);
+    }
+  }
+  while (guildSettingsCache.size > GUILD_SETTINGS_CACHE_MAX_ENTRIES) {
+    const oldestKey = guildSettingsCache.keys().next().value;
+    if (oldestKey === undefined) {
+      break;
+    }
+    guildSettingsCache.delete(oldestKey);
+  }
+}
 
 function cloneSettings(settings: GuildSettings): GuildSettings {
   return {
@@ -57,9 +73,13 @@ const defaultSettings = (guildId: string): GuildSettings => ({
 });
 
 export async function getGuildSettings(guildId: string): Promise<GuildSettings> {
+  const now = Date.now();
   const cached = guildSettingsCache.get(guildId);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cloneSettings(cached.value);
+  if (cached) {
+    if (cached.expiresAt > now) {
+      return cloneSettings(cached.value);
+    }
+    guildSettingsCache.delete(guildId);
   }
 
   const settings = await withDbRetry("getGuildSettings", async () => {
@@ -82,10 +102,13 @@ export async function getGuildSettings(guildId: string): Promise<GuildSettings> 
     return result.rows[0] ?? defaultSettings(guildId);
   });
 
+  const writeNow = Date.now();
+  guildSettingsCache.delete(guildId);
   guildSettingsCache.set(guildId, {
     value: cloneSettings(settings),
-    expiresAt: Date.now() + GUILD_SETTINGS_CACHE_TTL_MS
+    expiresAt: writeNow + GUILD_SETTINGS_CACHE_TTL_MS
   });
+  pruneGuildSettingsCache(writeNow);
   return cloneSettings(settings);
 }
 

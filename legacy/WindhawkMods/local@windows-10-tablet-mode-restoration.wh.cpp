@@ -954,7 +954,8 @@ template <size_t N>
 DWORD HarvestedRva(HMODULE module, const HarvestedFunction (&table)[N]) {
     auto* base = reinterpret_cast<const BYTE*>(module);
     auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) return 0;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0 ||
+        dos->e_lfanew > 0x100000) return 0;
     auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE ||
         nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64) {
@@ -1938,7 +1939,7 @@ void RecordShellStart(PCWSTR what) {
     GetLocalTime(&now);
     wchar_t text[600];
     if (swprintf_s(text, ARRAYSIZE(text),
-                   L"%04u-%02u-%02u %02u:%02u:%02u explorer.exe PID %lu, mod init at age %llu-%llu ms: %s",
+                   L"%04u-%02u-%02u %02u:%02u:%02u explorer.exe PID %lu, mod init at age %I64u-%I64u ms: %s",
                    now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute,
                    now.wSecond, GetCurrentProcessId(),
                    static_cast<unsigned long long>(g_modInitStartAgeMs),
@@ -1970,7 +1971,7 @@ bool WaitForMinimumExplorerAge() {
     const ULONGLONG age = GetCurrentProcessAgeMs();
     if (age == ~0ULL || age >= minAge) return true;
     const DWORD waitMs = static_cast<DWORD>(minAge - age);
-    Wh_Log(L"[tablet] fresh Explorer detected (age=%llu ms); deferring real Tablet Mode for %lu ms",
+    Wh_Log(L"[tablet] fresh Explorer detected (age=%I64u ms); deferring real Tablet Mode for %lu ms",
            static_cast<unsigned long long>(age), waitMs);
     return WaitForSingleObject(g_stopEvent, waitMs) == WAIT_TIMEOUT;
 }
@@ -1983,7 +1984,7 @@ bool WaitForSafeShellInitialization() {
     ULONGLONG age = GetCurrentProcessAgeMs();
     if (age != ~0ULL && age < minAge &&
         g_nativeStartupMode.load(std::memory_order_acquire) < 0) {
-        Wh_Log(L"[tablet] fresh Explorer detected (age=%llu ms); deferring real Tablet Mode for %lu ms unless the controller starts in the mode itself",
+        Wh_Log(L"[tablet] fresh Explorer detected (age=%I64u ms); deferring real Tablet Mode for %lu ms unless the controller starts in the mode itself",
                static_cast<unsigned long long>(age),
                static_cast<DWORD>(minAge - age));
         while (age != ~0ULL && age < minAge &&
@@ -1995,7 +1996,7 @@ bool WaitForSafeShellInitialization() {
         }
     }
     if (g_nativeStartupMode.load(std::memory_order_acquire) >= 0) {
-        Wh_Log(L"[tablet] the controller started in its mode; no switch to wait for (Explorer age=%llu ms)",
+        Wh_Log(L"[tablet] the controller started in its mode; no switch to wait for (Explorer age=%I64u ms)",
                static_cast<unsigned long long>(GetCurrentProcessAgeMs()));
     }
 
@@ -2019,14 +2020,14 @@ bool WaitForSafeShellInitialization() {
 
         if (ShellInitializationLooksReady()) {
             if (stableTarget == 0) {
-                Wh_Log(L"[tablet] shell startup safety gate passed (Explorer age=%llu ms)",
+                Wh_Log(L"[tablet] shell startup safety gate passed (Explorer age=%I64u ms)",
                        static_cast<unsigned long long>(GetCurrentProcessAgeMs()));
                 return true;
             }
 
             stableMs += kPollMs;
             if (stableMs >= stableTarget) {
-                Wh_Log(L"[tablet] shell startup safety gate passed (Explorer age=%llu ms, shell stable=%lu ms)",
+                Wh_Log(L"[tablet] shell startup safety gate passed (Explorer age=%I64u ms, shell stable=%lu ms)",
                        static_cast<unsigned long long>(GetCurrentProcessAgeMs()),
                        stableMs);
                 return true;
@@ -3198,7 +3199,7 @@ DWORD WINAPI TabletMoveSizeThreadProc(void*) {
         for (HWND hwnd : topLevel) {
             if (SetMoveSizeIntercept(operations, hwnd, false, nullptr)) ++cleared;
         }
-        Wh_Log(L"[tablet-movesize] cleared marks a previous Explorer left: %u of %zu windows",
+        Wh_Log(L"[tablet-movesize] cleared marks a previous Explorer left: %u of %Iu windows",
                cleared, topLevel.size());
         Wh_SetIntValue(kMoveSizeInterceptDirtyValue, 0);
         dirty = false;
@@ -3441,7 +3442,7 @@ void LogSnapAssistRequestFailure(const wchar_t* how, void* callSite, unsigned li
                                  const char* file, HRESULT hr) {
     if (!t_inTabletShowSnapAssist) return;
     const char* name = file ? strrchr(file, '\\') : nullptr;
-    Wh_Log(L"[tablet-snap] during the Snap Assist request: %s at %S(%u) -> 0x%08X, call site twinui.pcshell+0x%llX",
+    Wh_Log(L"[tablet-snap] during the Snap Assist request: %s at %S(%u) -> 0x%08X, call site twinui.pcshell+0x%I64X",
            how, name ? name + 1 : (file ? file : "?"), line, static_cast<unsigned>(hr),
            PcshellRva(callSite));
 }
@@ -3572,7 +3573,7 @@ void __cdecl GuidedSnapAssistViewController_DismissViewAnimated_Hook(void* pThis
                                                                      int options) {
     wchar_t foreground[200];
     DescribeForeground(foreground, ARRAYSIZE(foreground));
-    Wh_Log(L"[tablet-snap] Snap Assist closing (animated, options=%d) from twinui.pcshell+0x%llX; %s",
+    Wh_Log(L"[tablet-snap] Snap Assist closing (animated, options=%d) from twinui.pcshell+0x%I64X; %s",
            options, PcshellRva(__builtin_return_address(0)), foreground);
     GuidedSnapAssistViewController_DismissViewAnimated_Original(pThis, options);
 }
@@ -3919,7 +3920,7 @@ LRESULT __cdecl TabletModeInputHandler_WndProc_Hook(void* pThis, HWND hwnd,
                 if (gap > stats.longestGap) stats.longestGap = gap;
                 if (gap >= 150 && stats.gapsLogged < 10) {
                     ++stats.gapsLogged;
-                    LogDragBridge(L"drag window %p: no mouse move for %llu ms before move %u",
+                    LogDragBridge(L"drag window %p: no mouse move for %I64u ms before move %u",
                                   hwnd, gap, stats.moves + 1);
                 }
             }
@@ -3934,7 +3935,7 @@ LRESULT __cdecl TabletModeInputHandler_WndProc_Hook(void* pThis, HWND hwnd,
             HWND expected = hwnd;
             g_bridgeDragWindow.compare_exchange_strong(expected, nullptr,
                                                        std::memory_order_acq_rel);
-            LogDragBridge(L"drag window %p %s at (%d,%d) after %u moves, longest gap %llu ms, bridged=%d, forwarded moves so far %lu",
+            LogDragBridge(L"drag window %p %s at (%d,%d) after %u moves, longest gap %I64u ms, bridged=%d, forwarded moves so far %lu",
                           hwnd,
                           message == WM_LBUTTONUP ? L"got the button-up"
                                                   : L"lost capture",
@@ -3977,12 +3978,12 @@ void LogLongShellWait(PCWSTR module, ULONGLONG elapsed, DWORD count,
         const void* frame = frames[i];
         int written = 0;
         if (AddressInModule(pcshell, frame)) {
-            written = swprintf_s(stack + used, ARRAYSIZE(stack) - used, L" P+%llX",
+            written = swprintf_s(stack + used, ARRAYSIZE(stack) - used, L" P+%I64X",
                                  static_cast<unsigned long long>(
                                      static_cast<const BYTE*>(frame) -
                                      reinterpret_cast<const BYTE*>(pcshell)));
         } else if (AddressInModule(twinui, frame)) {
-            written = swprintf_s(stack + used, ARRAYSIZE(stack) - used, L" T+%llX",
+            written = swprintf_s(stack + used, ARRAYSIZE(stack) - used, L" T+%I64X",
                                  static_cast<unsigned long long>(
                                      static_cast<const BYTE*>(frame) -
                                      reinterpret_cast<const BYTE*>(twinui)));
@@ -3992,7 +3993,7 @@ void LogLongShellWait(PCWSTR module, ULONGLONG elapsed, DWORD count,
         if (written <= 0) break;
         used += static_cast<size_t>(written);
     }
-    Wh_Log(L"[tablet-wait] %s SHProcessMessagesUntilEventsEx waited %llu ms (handles %lu, timeout %lu) tid=%lu stack:%s",
+    Wh_Log(L"[tablet-wait] %s SHProcessMessagesUntilEventsEx waited %I64u ms (handles %lu, timeout %lu) tid=%lu stack:%s",
            module, elapsed, count, timeout, GetCurrentThreadId(), stack);
 }
 
@@ -4329,7 +4330,7 @@ void HideDragCatcher(const wchar_t* reason) {
         KillTimer(catcher, kDragCatcherPollTimer);
         ShowWindow(catcher, SW_HIDE);
     }
-    LogDragBridge(L"drag catcher for hwnd=%p put away (%s) after %llu ms", state.target,
+    LogDragBridge(L"drag catcher for hwnd=%p put away (%s) after %I64u ms", state.target,
                   reason, GetTickCount64() - state.armedTick);
     state = DragCatcher{};
 }
@@ -5183,7 +5184,7 @@ void* FindTabletViewManagerInMemory() {
         }
         address = regionEnd;
     }
-    Wh_Log(L"[tablet-dragbridge] memory scan: %u match(es) in %zu MB", matches,
+    Wh_Log(L"[tablet-dragbridge] memory scan: %u match(es) in %Iu MB", matches,
            scanned >> 20);
     return matches == 1 ? found : nullptr;
 }
@@ -5539,7 +5540,8 @@ IMAGE_NT_HEADERS* GetImageNtHeaders(HMODULE module) {
     if (!module) return nullptr;
 
     auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(module);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) {
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0 ||
+        dos->e_lfanew > 0x100000) {
         return nullptr;
     }
 
@@ -5629,7 +5631,7 @@ const ControllerPrivateLayout* ResolveControllerPrivateLayout(HMODULE module) {
     const ULONGLONG start = GetTickCount64();
     ControllerCode code{};
     const size_t found = ResolveControllerCode(image, &code);
-    Wh_Log(L"[tablet] controller code: %zu match(es) in %llu ms; GetMode +0x%llX, SetMode +0x%llX, interface +0x%llX, mode +0x%llX, availability +0x%llX",
+    Wh_Log(L"[tablet] controller code: %Iu match(es) in %I64u ms; GetMode +0x%I64X, SetMode +0x%I64X, interface +0x%I64X, mode +0x%I64X, availability +0x%I64X",
            found, static_cast<unsigned long long>(GetTickCount64() - start),
            static_cast<unsigned long long>(code.getModeRva),
            static_cast<unsigned long long>(code.setModeRva),
@@ -5685,7 +5687,7 @@ bool PrepareAndVerifyTwinui() {
         g_controllerLayout = ResolveControllerPrivateLayout(g_twinui);
     }
     if (g_controllerLayout) {
-        Wh_Log(L"[tablet] controller layout recognized: %s, availability +0x%llX",
+        Wh_Log(L"[tablet] controller layout recognized: %s, availability +0x%I64X",
                g_controllerLayout->description,
                static_cast<unsigned long long>(
                    g_controllerLayout->availabilityOffset));
@@ -5895,7 +5897,7 @@ HRESULT ApplyControllerMode(int targetMode, bool rememberOriginal,
         g_bypassAvailability.load() && availabilityBefore == 0) {
         WriteAvailability(controller, 1);
         availabilityWasPatched = true;
-        Wh_Log(L"[tablet] patched cached Tablet Mode availability 0 -> 1 at interface +0x%llX",
+        Wh_Log(L"[tablet] patched cached Tablet Mode availability 0 -> 1 at interface +0x%I64X",
                static_cast<unsigned long long>(
                    g_controllerLayout->availabilityOffset));
     }
@@ -6885,7 +6887,7 @@ void ChooseControllerStartupMode(void* self, int sessionKeyCreated) {
 
     wchar_t summary[400];
     swprintf_s(summary, ARRAYSIZE(summary),
-               L"%s: the controller started in %s at Explorer age %llu ms (%s: %d; Windows chose %ld; availability %u -> %u%s)",
+               L"%s: the controller started in %s at Explorer age %I64u ms (%s: %d; Windows chose %ld; availability %u -> %u%s)",
                signIn ? L"sign-in" : L"Explorer restart",
                target == 1 ? L"Tablet Mode" : L"desktop mode",
                static_cast<unsigned long long>(GetCurrentProcessAgeMs()),
@@ -6904,7 +6906,7 @@ HRESULT __cdecl TabletModeController_RuntimeClassInitialize_Hook(void* self) {
     const HRESULT hr = TabletModeController_RuntimeClassInitialize_Original(self);
     t_inControllerInitialize = false;
     const int sessionKeyCreated = t_controllerSessionKeyCreated;
-    Wh_Log(L"[tablet-start] TabletModeController::RuntimeClassInitialize(%p) returned 0x%08X; session key %s (Explorer age %llu ms)",
+    Wh_Log(L"[tablet-start] TabletModeController::RuntimeClassInitialize(%p) returned 0x%08X; session key %s (Explorer age %I64u ms)",
            self, static_cast<unsigned>(hr),
            sessionKeyCreated == 1   ? L"created: a sign-in"
            : sessionKeyCreated == 0 ? L"already there: an Explorer restart"
@@ -7160,7 +7162,7 @@ bool RunControllerStartup() {
         if (age != ~0ULL && age < 60000) {
             wchar_t what[200];
             swprintf_s(what, ARRAYSIZE(what),
-                       L"the controller had started before the mod's hook; switching the mode at Explorer age %llu ms",
+                       L"the controller had started before the mod's hook; switching the mode at Explorer age %I64u ms",
                        static_cast<unsigned long long>(age));
             RecordShellStart(what);
         }
@@ -7388,7 +7390,7 @@ void RefreshTaskbarLayoutAfterModeTransition(PCWSTR reason) {
         RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN |
             RDW_UPDATENOW);
 
-    Wh_Log(L"[tablet-refresh] %s tray=%p edge=%s window=%dx%d client=%dx%d pulse=%d restore=%d traySettings=%d composition=%lld redraw=%d",
+    Wh_Log(L"[tablet-refresh] %s tray=%p edge=%s window=%dx%d client=%dx%d pulse=%d restore=%d traySettings=%d composition=%I64d redraw=%d",
            reason ? reason : L"refresh", tray, TrayDockEdgeName(edge),
            windowWidth, windowHeight, clientWidth, clientHeight,
            pulseOk ? 1 : 0, restoreOk ? 1 : 0,
@@ -7655,7 +7657,7 @@ bool FindEpTouchWidthFlag(HMODULE ep) {
         flag = offset;
     }
     g_epTouchWidthFlag.store(flag);
-    Wh_Log(L"[tablet-touch] ExplorerPatcher's touch-width flag: %s+0x%llX",
+    Wh_Log(L"[tablet-touch] ExplorerPatcher's touch-width flag: %s+0x%I64X",
            flag ? L"" : L"none, ", static_cast<unsigned long long>(flag));
     return flag != 0;
 }
@@ -7767,7 +7769,7 @@ LONG NTAPI RtlQueryWnfStateData_Hook(
             g_startSwitchWnfOverrideCount.fetch_add(
                 1, std::memory_order_relaxed) + 1;
         if (g_verbose.load(std::memory_order_relaxed) && count <= 50) {
-            Wh_Log(L"[tablet-start-switch] WNF override #%lu state=0x%016llX stamp=%lu raw=>1",
+            Wh_Log(L"[tablet-start-switch] WNF override #%lu state=0x%016I64X stamp=%lu raw=>1",
                    count, stateName, stamp);
         }
     }
@@ -7777,7 +7779,7 @@ LONG NTAPI RtlQueryWnfStateData_Hook(
             g_edgeSetVisibleWnfOverrideCount.fetch_add(
                 1, std::memory_order_relaxed) + 1;
         if (count <= 40 || g_verbose.load(std::memory_order_relaxed)) {
-            Wh_Log(L"[tablet-mouse-gate] edge-2 SetVisible WNF override #%lu state=0x%016llX stamp=%lu raw=>1 tid=%lu",
+            Wh_Log(L"[tablet-mouse-gate] edge-2 SetVisible WNF override #%lu state=0x%016I64X stamp=%lu raw=>1 tid=%lu",
                    count, stateName, stamp, GetCurrentThreadId());
         }
     }
@@ -8220,7 +8222,7 @@ HRESULT __cdecl SnapAssistViewHost_DismissView_Hook(void* pThis) {
                    GetCurrentThreadId());
             return S_OK;
         }
-        Wh_Log(L"[tablet-snap] Snap Assist window dismissed (visible=%d) from twinui.pcshell+0x%llX (tid=%lu)",
+        Wh_Log(L"[tablet-snap] Snap Assist window dismissed (visible=%d) from twinui.pcshell+0x%I64X (tid=%lu)",
                static_cast<BYTE*>(pThis)[kSnapAssistHostVisibleOffset],
                PcshellRva(__builtin_return_address(0)), GetCurrentThreadId());
     }
@@ -8672,7 +8674,7 @@ int CEdgeUiManager_IndexFromEdgeInput_Hook(void* pThis, void* edgeInput) {
 
     const auto n =
         g_mouseIndexRemapCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-mouse-fix] _IndexFromEdgeInput #%lu caller=%s rva=0x%llX real=%d -> legacy=2 edgeInput=%p scopeTop=%d bridge=%d tid=%lu",
+    Wh_Log(L"[tablet-mouse-fix] _IndexFromEdgeInput #%lu caller=%s rva=0x%I64X real=%d -> legacy=2 edgeInput=%p scopeTop=%d bridge=%d tid=%lu",
            n, mouseHit ? L"MouseHitCornerOrEdge" : L"MouseDragStart",
            static_cast<unsigned long long>(rva), real, edgeInput,
            t_mouseHitScopePhysicalTop ? 1 : 0,
@@ -8929,7 +8931,7 @@ HRESULT WINAPI IUnknown_QueryService_TitleBarTrace_Hook(
                 reinterpret_cast<uintptr_t>(providerModule));
         }
 
-        Wh_Log(L"[tablet-mouse-startsvc] QueryService ENTER depth=%lu provider=%p pvtable=%p qi=%p qiModule=%s qiRva=0x%llX tid=%lu",
+        Wh_Log(L"[tablet-mouse-startsvc] QueryService ENTER depth=%lu provider=%p pvtable=%p qi=%p qiModule=%s qiRva=0x%I64X tid=%lu",
                depth, punk, providerVtable, providerQi, providerModuleName,
                providerQiRva, GetCurrentThreadId());
     }
@@ -8964,7 +8966,7 @@ HRESULT WINAPI IUnknown_QueryService_TitleBarTrace_Hook(
                 reinterpret_cast<uintptr_t>(slotModule));
         }
 
-        Wh_Log(L"[tablet-mouse-startsvc] QueryService EXIT #%lu depth=%lu provider=%p pvtable=%p qi=%p qiModule=%s qiRva=0x%llX hr=0x%08X service=%p vtable=%p slot+0x48=%p module=%s rva=0x%llX tid=%lu",
+        Wh_Log(L"[tablet-mouse-startsvc] QueryService EXIT #%lu depth=%lu provider=%p pvtable=%p qi=%p qiModule=%s qiRva=0x%I64X hr=0x%08X service=%p vtable=%p slot+0x48=%p module=%s rva=0x%I64X tid=%lu",
                n, depth, punk, providerVtable, providerQi, providerModuleName,
                providerQiRva, static_cast<unsigned>(hr), service, vtable, slot48,
                moduleName, slotRva, GetCurrentThreadId());
@@ -9106,7 +9108,7 @@ LRESULT CEdgeUiInput_WndProc_Hook(void* pThis, unsigned int msg, UINT_PTR wParam
         if (n <= 160 || (n % 100) == 0) {
             POINT p{static_cast<short>(LOWORD(static_cast<DWORD_PTR>(lParam))),
                     static_cast<short>(HIWORD(static_cast<DWORD_PTR>(lParam)))};
-            Wh_Log(L"[tablet-mouse-winmsg] CEdgeUiInput::_WndProc #%lu this=%p msg=0x%04X wParam=0x%llX pt=(%ld,%ld) forwarded=%d compat=%d tid=%lu",
+            Wh_Log(L"[tablet-mouse-winmsg] CEdgeUiInput::_WndProc #%lu this=%p msg=0x%04X wParam=0x%I64X pt=(%ld,%ld) forwarded=%d compat=%d tid=%lu",
                    n, pThis, msg, static_cast<unsigned long long>(wParam), p.x, p.y,
                    forwarded ? 1 : 0,
                    g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
@@ -9281,7 +9283,7 @@ bool __cdecl Twinui_TabletModeHelpers_IsTabletMode_EdgeScoped_Hook() {
     const auto n = g_edgeTabletGateForcedCalls.fetch_add(
                        1, std::memory_order_relaxed) + 1;
     if (n <= 40 || g_verbose.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[tablet-edge-gate] force TabletModeHelpers::IsTabletMode=1 #%lu caller=%s rva=0x%llX real=%d tid=%lu",
+        Wh_Log(L"[tablet-edge-gate] force TabletModeHelpers::IsTabletMode=1 #%lu caller=%s rva=0x%I64X real=%d tid=%lu",
                n, edgeLayout ? L"CEdgeUiManager::_LayoutEdgeUiInputs"
                              : L"CEdgeUiInput::_OnPointerUpdate",
                static_cast<unsigned long long>(rva), real ? 1 : 0,
@@ -9494,7 +9496,7 @@ const ModuleSymbolCache* GetModuleSymbolCache(HMODULE module,
 
     std::stable_sort(cache.symbols.begin(), cache.symbols.end(),
                      CachedSymbolLess);
-    Wh_Log(L"[tablet-compat] read %zu symbols of %s once for this and later passes",
+    Wh_Log(L"[tablet-compat] read %Iu symbols of %s once for this and later passes",
            cache.symbols.size(), moduleName);
     g_symbolCaches.push_back(std::move(cache));
     return &g_symbolCaches.back();
@@ -9645,7 +9647,7 @@ void EnsurePcshellLayout() {
         ReadPcshellLayout(image, symbols, &g_pcshellLayout);
     }
     const PcshellLayout& layout = g_pcshellLayout;
-    Wh_Log(L"[tablet-pcshell] layout read from the code: move/size vtable +0x%llX@%llX, drag vtable +0x%llX@%llX, lock band helper %llX, Snap Assist state %llX, guided data %llX/%llX, Back view %llX, desktops %llX/%llX, marks +0x%llX, resize data %llX",
+    Wh_Log(L"[tablet-pcshell] layout read from the code: move/size vtable +0x%I64X@%I64X, drag vtable +0x%I64X@%I64X, lock band helper %I64X, Snap Assist state %I64X, guided data %I64X/%I64X, Back view %I64X, desktops %I64X/%I64X, marks +0x%I64X, resize data %I64X",
            static_cast<unsigned long long>(layout.moveSizeVtable),
            static_cast<unsigned long long>(layout.moveSizeInterface),
            static_cast<unsigned long long>(layout.dragVtable),
@@ -9812,7 +9814,7 @@ bool InstallTabletWindowGestureTraceHooks() {
         // symbols that were already queued successfully.
         g_pcshellGestureHooksQueued.store(true, std::memory_order_release);
     }
-    Wh_Log(L"[tablet-gesture] installed %llu/%llu read-only routing/chrome/gesture trace hooks; no legacy TabletModeHelpers forcing",
+    Wh_Log(L"[tablet-gesture] installed %I64u/%I64u read-only routing/chrome/gesture trace hooks; no legacy TabletModeHelpers forcing",
            static_cast<unsigned long long>(installed),
            static_cast<unsigned long long>(ARRAYSIZE(hooks)));
     return installed == ARRAYSIZE(hooks);
@@ -10259,7 +10261,7 @@ struct TaskGroupsOwnerScope {
         // Normally empty here. If an exception left events queued, release
         // them on this thread rather than let another thread deliver them.
         if (!g_queuedTaskGroupsEvents.empty()) {
-            Wh_Log(L"[tablet-taskgroups] discarding %zu queued snap-group event(s) after an exception",
+            Wh_Log(L"[tablet-taskgroups] discarding %Iu queued snap-group event(s) after an exception",
                    g_queuedTaskGroupsEvents.size());
             for (const auto& event : g_queuedTaskGroupsEvents) {
                 ReleaseQueuedTaskGroupsEvent(event);
@@ -10305,7 +10307,7 @@ void QueueTaskGroupsEvent(const QueuedTaskGroupsEvent& event,
         const auto dropped =
             g_taskGroupsDropped.fetch_add(1, std::memory_order_relaxed) + 1;
         if (dropped <= 20) {
-            Wh_Log(L"[tablet-taskgroups] %s dropped: %zu events already queued #%lu",
+            Wh_Log(L"[tablet-taskgroups] %s dropped: %Iu events already queued #%lu",
                    name, g_queuedTaskGroupsEvents.size(), dropped);
         }
         return;
@@ -10360,7 +10362,7 @@ void DeliverQueuedTaskGroupsEvents() {
         ++delivered;
     }
     if (delivered && g_taskGroupsQueued.load(std::memory_order_relaxed) <= 200) {
-        Wh_Log(L"[tablet-taskgroups] delivered %zu queued snap-group event(s)",
+        Wh_Log(L"[tablet-taskgroups] delivered %Iu queued snap-group event(s)",
                delivered);
     }
 }
@@ -10699,7 +10701,7 @@ bool InstallTaskGroupsReentrancyGuardHooks() {
     // The hooks are independent; don't retry a partial set.
     g_taskGroupsGuardQueued.store(true, std::memory_order_release);
     if (installed != ARRAYSIZE(hooks)) {
-        Wh_Log(L"[tablet-taskgroups] re-entrancy guard hooks installed: %zu of %zu",
+        Wh_Log(L"[tablet-taskgroups] re-entrancy guard hooks installed: %Iu of %Iu",
                installed, ARRAYSIZE(hooks));
     }
     return installed == ARRAYSIZE(hooks);
@@ -10746,7 +10748,7 @@ bool InstallSnapAssistDismissGuardHooks() {
     const size_t installed =
         InstallExactHooks(pcshell, hooks, ARRAYSIZE(hooks), L"twinui.pcshell.dll");
     if (installed != ARRAYSIZE(hooks)) {
-        Wh_Log(L"[tablet-snap] Snap Assist dismissal guard hooks installed: %zu of %zu",
+        Wh_Log(L"[tablet-snap] Snap Assist dismissal guard hooks installed: %Iu of %Iu",
                installed, ARRAYSIZE(hooks));
     }
     return installed == ARRAYSIZE(hooks);
@@ -11085,7 +11087,7 @@ bool InstallTitleBarStartDragServiceTraceHook() {
         return false;
     }
 
-    Wh_Log(L"[tablet-mouse-startsvc] queued exact comhelpers IUnknown_QueryService trace resolvedFrom=%s handle=%p target=%p module=%s rva=0x%llX; no COM vtable patches",
+    Wh_Log(L"[tablet-mouse-startsvc] queued exact comhelpers IUnknown_QueryService trace resolvedFrom=%s handle=%p target=%p module=%s rva=0x%I64X; no COM vtable patches",
            resolvedName, resolvedFrom, reinterpret_cast<void*>(proc),
            targetModuleName, targetRva);
     return true;
@@ -11338,7 +11340,7 @@ void OnUwpBackAnswer(UINT view, bool handled) {
         break;
     }
     ReleaseSRWLockExclusive(&g_uwpBackLock);
-    Wh_Log(L"[tablet-back] sihost.exe: view 0x%X answered Back handled=%d after %llu ms; %s",
+    Wh_Log(L"[tablet-back] sihost.exe: view 0x%X answered Back handled=%d after %I64u ms; %s",
            view, handled ? 1 : 0, static_cast<unsigned long long>(waited),
            held ? L"completing the held Back"
                 : (found ? L"before OnBackComplete" : L"no Back is waiting for it"));
@@ -11381,7 +11383,7 @@ DWORD ExpireUwpBacks() {
     }
     ReleaseSRWLockExclusive(&g_uwpBackLock);
     for (const auto& [wrapper, handled] : expired) {
-        Wh_Log(L"[tablet-back] held Back still waiting after %llu ms; completing it as handled=%d",
+        Wh_Log(L"[tablet-back] held Back still waiting after %I64u ms; completing it as handled=%d",
                static_cast<unsigned long long>(kUwpBackAnswerTimeoutMs), handled ? 1 : 0);
         CompleteHeldUwpBack(wrapper, handled);
     }
@@ -11472,7 +11474,7 @@ bool InstallUwpBackHooks() {
     if (pcshell) EnsurePcshellLayout();
     // Up to 23H2 the app's answer still reaches Explorer, as on Windows 10.
     if (!pcshell || OsBuild() < 26100 || !g_pcshellLayout.uwpWrapperView) {
-        Wh_Log(L"[tablet-back] UWP Back hooks not installed (pcshell %p, build %lu, view id at +0x%llX)",
+        Wh_Log(L"[tablet-back] UWP Back hooks not installed (pcshell %p, build %lu, view id at +0x%I64X)",
                pcshell, OsBuild(),
                static_cast<unsigned long long>(g_pcshellLayout.uwpWrapperView));
         return false;
@@ -11489,7 +11491,7 @@ bool InstallUwpBackHooks() {
     };
     const size_t installed =
         InstallExactHooks(pcshell, hooks, ARRAYSIZE(hooks), L"twinui.pcshell.dll");
-    Wh_Log(L"[tablet-back] installed %zu/%zu UWP Back hooks", installed, ARRAYSIZE(hooks));
+    Wh_Log(L"[tablet-back] installed %Iu/%Iu UWP Back hooks", installed, ARRAYSIZE(hooks));
     return installed == ARRAYSIZE(hooks);
 }
 
@@ -11520,7 +11522,7 @@ bool InstallBackTrackerHooks() {
     };
     const size_t installed =
         InstallExactHooks(twinui, hooks, ARRAYSIZE(hooks), L"twinui.dll");
-    Wh_Log(L"[tablet-back] installed %zu/%zu BackTracker hooks", installed,
+    Wh_Log(L"[tablet-back] installed %Iu/%Iu BackTracker hooks", installed,
            ARRAYSIZE(hooks));
     return installed == ARRAYSIZE(hooks);
 }
@@ -11757,7 +11759,7 @@ bool InstallTwinuiEdgeInputTraceHooks() {
     ApplyLegacyTitlebarMouseInvocationGate(
         g_compatActive.load(std::memory_order_acquire));
 
-    Wh_Log(L"[tablet-edge] installed %llu/%llu twinui edge/mouse-route/Win32-message/derived-invoker hooks; scopedEdgeGate=%d mouseIndexFix=%d titlebarMouseGate=%d listenerHwnd=%p (pcshell/snap gates untouched)",
+    Wh_Log(L"[tablet-edge] installed %I64u/%I64u twinui edge/mouse-route/Win32-message/derived-invoker hooks; scopedEdgeGate=%d mouseIndexFix=%d titlebarMouseGate=%d listenerHwnd=%p (pcshell/snap gates untouched)",
            static_cast<unsigned long long>(installed),
            static_cast<unsigned long long>(ARRAYSIZE(hooks) - 5),
            gate ? 1 : 0, mouseFix ? 1 : 0, mouseGate ? 1 : 0, getListenerHwnd);
@@ -11838,7 +11840,7 @@ bool InstallExplorerCompatibilityHooks() {
 
     size_t installed =
         InstallExactHooks(explorer, hooks, ARRAYSIZE(hooks), L"explorer.exe");
-    Wh_Log(L"[tablet-compat] installed %llu/2 Explorer compatibility hooks",
+    Wh_Log(L"[tablet-compat] installed %I64u/2 Explorer compatibility hooks",
            static_cast<unsigned long long>(installed));
     return installed != 0;
 }
@@ -12597,7 +12599,7 @@ bool InstallExplorerPatcherHooks(HMODULE ep) {
     }
     if (tabletIcons) ListTabletIconsAgain();
 
-    Wh_Log(L"[tablet-compat] installed %llu/%llu ExplorerPatcher compatibility hooks",
+    Wh_Log(L"[tablet-compat] installed %I64u/%I64u ExplorerPatcher compatibility hooks",
            static_cast<unsigned long long>(installed),
            static_cast<unsigned long long>(expected));
     return true;
@@ -12850,7 +12852,7 @@ BOOL Wh_ModInit() {
     }
 
     g_modInitEndAgeMs = GetCurrentProcessAgeMs();
-    Wh_Log(L"[tablet-start] mod init ran from Explorer age %llu to %llu ms",
+    Wh_Log(L"[tablet-start] mod init ran from Explorer age %I64u to %I64u ms",
            static_cast<unsigned long long>(g_modInitStartAgeMs),
            static_cast<unsigned long long>(g_modInitEndAgeMs));
     return TRUE;
@@ -13227,7 +13229,7 @@ void LogBoolQuery(PCWSTR name, unsigned long callNo, bool realValue,
     uintptr_t offset = 0;
     DescribeCaller(caller, moduleName, ARRAYSIZE(moduleName), &offset);
 
-    Wh_Log(L"[start-tablet] %s call=%lu real=%d returned=%d caller=%s+0x%llX tid=%lu",
+    Wh_Log(L"[start-tablet] %s call=%lu real=%d returned=%d caller=%s+0x%I64X tid=%lu",
            name, callNo, realValue ? 1 : 0, returnedValue ? 1 : 0,
            moduleName, static_cast<unsigned long long>(offset),
            GetCurrentThreadId());
@@ -13724,7 +13726,7 @@ StartProperties_SetIsTabletMode_Hook(void* pThis, bool value) {
         uintptr_t offset = 0;
         DescribeCaller(__builtin_return_address(0), moduleName,
                        ARRAYSIZE(moduleName), &offset);
-        Wh_Log(L"[start-tablet] StartProperties::IsTabletMode SET call=%lu requested=%d stored=%d force=%d caller=%s+0x%llX tid=%lu",
+        Wh_Log(L"[start-tablet] StartProperties::IsTabletMode SET call=%lu requested=%d stored=%d force=%d caller=%s+0x%I64X tid=%lu",
                n, value ? 1 : 0, valueToStore ? 1 : 0, force ? 1 : 0,
                moduleName, static_cast<unsigned long long>(offset),
                GetCurrentThreadId());
@@ -14594,7 +14596,7 @@ bool InstallStartTileDataHooks(HMODULE startTileData) {
         InstallExactHooks(startTileData, hooks, ARRAYSIZE(hooks));
 
     if (installed != ARRAYSIZE(hooks)) {
-        Wh_Log(L"[start-directlaunch] queued %llu/%llu StartTileData hooks; expected exact match",
+        Wh_Log(L"[start-directlaunch] queued %I64u/%I64u StartTileData hooks; expected exact match",
                static_cast<unsigned long long>(installed),
                static_cast<unsigned long long>(ARRAYSIZE(hooks)));
         return false;
@@ -14902,7 +14904,7 @@ bool InstallHooks(HMODULE startUi) {
         return false;
     }
 
-    Wh_Log(L"[start-tablet] installed %llu/%llu hooks; forceStartTablet=%d forceShellEvent=%d traceVerb=%d mapOpenNewWindow=%d mapOpenFallback=%d restoreIcon=%d disableDirectLaunch=%d traceTileActivation=%d forceWin10Surface=%d forceStartWindowId=%d focusExistingDesktop=%d",
+    Wh_Log(L"[start-tablet] installed %I64u/%I64u hooks; forceStartTablet=%d forceShellEvent=%d traceVerb=%d mapOpenNewWindow=%d mapOpenFallback=%d restoreIcon=%d disableDirectLaunch=%d traceTileActivation=%d forceWin10Surface=%d forceStartWindowId=%d focusExistingDesktop=%d",
            static_cast<unsigned long long>(installed),
            static_cast<unsigned long long>(ARRAYSIZE(hooks)),
            g_forceStartPropertiesTabletMode.load() ? 1 : 0,
