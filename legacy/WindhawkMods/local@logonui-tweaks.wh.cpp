@@ -37764,6 +37764,8 @@ DWORD WINAPI ShowThread(void*) {
     return 0;
 }
 
+void StopDecoder();
+
 // Wh_ModInit in LogonUI: opening and decoding start now, so that frames are
 // there by the time the sign-in page shows.
 bool StartDecoder(std::wstring const& path) {
@@ -50075,6 +50077,37 @@ struct Image {
     DWORD size = 0;  // SizeOfImage
     const IMAGE_NT_HEADERS64* nt = nullptr;
 };
+
+bool IsReadableRange(const void* address, SIZE_T size) {
+    if (!address || size == 0) {
+        return false;
+    }
+    const BYTE* cur = reinterpret_cast<const BYTE*>(address);
+    SIZE_T remaining = size;
+    while (remaining > 0) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery(cur, &mbi, sizeof(mbi)) != sizeof(mbi) ||
+            mbi.State != MEM_COMMIT) {
+            return false;
+        }
+        const DWORD prot = mbi.Protect & 0xFF;
+        if (prot == PAGE_NOACCESS || (mbi.Protect & PAGE_GUARD) != 0) {
+            return false;
+        }
+        const BYTE* regionEnd =
+            reinterpret_cast<const BYTE*>(mbi.BaseAddress) + mbi.RegionSize;
+        if (regionEnd <= cur) {
+            return false;
+        }
+        const SIZE_T avail = static_cast<SIZE_T>(regionEnd - cur);
+        if (avail >= remaining) {
+            return true;
+        }
+        cur += avail;
+        remaining -= avail;
+    }
+    return true;
+}
 
 bool Open(HMODULE module, Image* image) {
     const BYTE* base = reinterpret_cast<const BYTE*>(

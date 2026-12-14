@@ -1923,7 +1923,7 @@ bool IsLogonUiTweaksUsingLogonUiLockScreen() {
     };
     for (const wchar_t* modId : kModIds) {
         std::wstring modKeyPath =
-            L"SOFTWARE\Windhawk\Engine\Mods\";
+            L"SOFTWARE\\Windhawk\\Engine\\Mods\\";
         modKeyPath += modId;
 
         HKEY hModKey = nullptr;
