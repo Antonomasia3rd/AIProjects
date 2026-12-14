@@ -706,7 +706,8 @@ bool g_lidClosed = false;
 // ACPI ETW power button listener state
 SRWLOCK g_acpiTraceLock = SRWLOCK_INIT;
 HANDLE g_acpiTraceThread = nullptr;
-std::atomic<TRACEHANDLE> g_acpiTraceHandle{INVALID_PROCESSTRACE_HANDLE};
+constexpr TRACEHANDLE kInvalidTraceHandle = ~TRACEHANDLE{0};
+std::atomic<TRACEHANDLE> g_acpiTraceHandle{kInvalidTraceHandle};
 std::atomic<bool> g_acpiTraceStopping{false};
 std::atomic<ULONGLONG> g_lastAcpiPowerBtnEventMs{0};
 int g_powerBtnTapCount = 0;
@@ -2718,20 +2719,49 @@ void TriggerManualBsod() {
     LogAlways(L"[winlogon] NtRaiseHardError(0xDEADDEAD) returned 0x%08lX", st);
 }
 
-void TriggerGracefulShutdown() {
-    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-    if (ntdll) {
-        auto pRtlAdjustPrivilege = reinterpret_cast<RtlAdjustPrivilege_t>(
+struct ScopedShutdownPrivilege {
+    RtlAdjustPrivilege_t adjust = nullptr;
+    BOOLEAN prevEnabled = FALSE;
+    bool acquired = false;
+
+    ScopedShutdownPrivilege() {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        if (!ntdll) return;
+        adjust = reinterpret_cast<RtlAdjustPrivilege_t>(
             GetProcAddress(ntdll, "RtlAdjustPrivilege"));
-        if (pRtlAdjustPrivilege) {
-            BOOLEAN prev = FALSE;
-            pRtlAdjustPrivilege(19, TRUE, FALSE, &prev);
+        if (!adjust) return;
+        const LONG st = adjust(19, TRUE, FALSE, &prevEnabled);
+        if (st >= 0) {
+            acquired = true;
+        } else {
+            LogAlways(L"[winlogon] RtlAdjustPrivilege(SeShutdown) failed: 0x%08lX", st);
         }
     }
-    InitiateSystemShutdownExW(nullptr, nullptr, 0, FALSE, FALSE,
-                              SHTDN_REASON_MAJOR_OTHER |
-                                  SHTDN_REASON_MINOR_OTHER |
-                                  SHTDN_REASON_FLAG_PLANNED);
+
+    ~ScopedShutdownPrivilege() {
+        if (acquired && !prevEnabled && adjust) {
+            BOOLEAN ignored = FALSE;
+            adjust(19, FALSE, FALSE, &ignored);
+        }
+    }
+};
+
+void TriggerGracefulShutdown() {
+    ScopedShutdownPrivilege priv;
+    if (!InitiateSystemShutdownExW(nullptr, nullptr, 0, FALSE, FALSE,
+                                   SHTDN_REASON_MAJOR_OTHER |
+                                       SHTDN_REASON_MINOR_OTHER |
+                                       SHTDN_REASON_FLAG_PLANNED)) {
+        LogAlways(L"[winlogon] InitiateSystemShutdownExW failed (%lu)", GetLastError());
+    }
+}
+
+void TriggerSuspendState(BOOLEAN hibernate) {
+    ScopedShutdownPrivilege priv;
+    if (!SetSuspendState(hibernate, FALSE, FALSE)) {
+        LogAlways(L"[winlogon] SetSuspendState(hibernate=%d) failed (%lu)",
+                  hibernate ? 1 : 0, GetLastError());
+    }
 }
 
 void ExecutePowerButtonAction(HWND hwnd,
@@ -2758,10 +2788,10 @@ void ExecutePowerButtonAction(HWND hwnd,
             TriggerSlideToShutdown();
             break;
         case PowerButtonAction::Sleep:
-            SetSuspendState(FALSE, FALSE, FALSE);
+            TriggerSuspendState(FALSE);
             break;
         case PowerButtonAction::Hibernate:
-            SetSuspendState(TRUE, FALSE, FALSE);
+            TriggerSuspendState(TRUE);
             break;
         case PowerButtonAction::Shutdown:
             TriggerGracefulShutdown();
@@ -2822,7 +2852,7 @@ void HandlePowerButtonTap(HWND hwnd, ULONGLONG eventTimeMs) {
 
     g_powerBtnTapCount++;
     g_powerBtnLastTapEventMs = eventTimeMs;
-    LogInfo(L"[winlogon] ACPI power button tap #%d (ts=%llu ms)",
+    LogInfo(L"[winlogon] ACPI power button tap #%d (ts=%I64u ms)",
             g_powerBtnTapCount, eventTimeMs);
 
     const int maxConfiguredTaps =
@@ -2833,7 +2863,9 @@ void HandlePowerButtonTap(HWND hwnd, ULONGLONG eventTimeMs) {
     if (g_powerBtnTapCount >= maxConfiguredTaps) {
         FlushPowerButtonTaps(hwnd);
     } else {
-        SetTimer(hwnd, kTimerPowerButtonTap, windowMs + 150, nullptr);
+        // ETW FlushTimer=1 can delay real-time delivery by up to ~1000 ms.
+        const DWORD timerMs = (windowMs + 150 > 1100) ? (windowMs + 150) : 1100;
+        SetTimer(hwnd, kTimerPowerButtonTap, timerMs, nullptr);
     }
 }
 
@@ -2869,9 +2901,7 @@ VOID WINAPI AcpiButtonEventRecordCallback(PEVENT_RECORD eventRecord) {
         return;
     }
 
-    UINT32 capabilities = 0;
     UINT32 events = 0;
-    std::memcpy(&capabilities, data + offset, sizeof(capabilities));
     std::memcpy(&events, data + offset + sizeof(UINT32), sizeof(events));
 
     if ((events & kSysButtonPowerFlag) == 0 ||
@@ -2879,15 +2909,27 @@ VOID WINAPI AcpiButtonEventRecordCallback(PEVENT_RECORD eventRecord) {
         return;
     }
 
-    // ClientContext = 2 (System time in 100ns units) -> milliseconds
-    const ULONGLONG eventMs =
-        static_cast<ULONGLONG>(eventRecord->EventHeader.TimeStamp.QuadPart) /
-        10000ULL;
-    const ULONGLONG prevMs =
-        g_lastAcpiPowerBtnEventMs.exchange(eventMs, std::memory_order_relaxed);
-    if (prevMs != 0 && eventMs >= prevMs &&
-        (eventMs - prevMs) < kPowerBtnDebounceMs) {
-        return;
+    // ClientContext = 1 (QPC) -> monotonic milliseconds (overflow-safe)
+    ULONGLONG eventMs = GetTickCount64();
+    LARGE_INTEGER qpcFreq{};
+    const ULONGLONG qpc =
+        static_cast<ULONGLONG>(eventRecord->EventHeader.TimeStamp.QuadPart);
+    if (qpc > 0 && QueryPerformanceFrequency(&qpcFreq) && qpcFreq.QuadPart > 0) {
+        const ULONGLONG freq = static_cast<ULONGLONG>(qpcFreq.QuadPart);
+        eventMs = (qpc / freq) * 1000ULL + ((qpc % freq) * 1000ULL) / freq;
+    }
+    // Only advance debounce timestamp when an event is actually accepted.
+    ULONGLONG prevMs = g_lastAcpiPowerBtnEventMs.load(std::memory_order_relaxed);
+    for (;;) {
+        if (prevMs != 0 && eventMs >= prevMs &&
+            (eventMs - prevMs) < kPowerBtnDebounceMs) {
+            return;
+        }
+        if (g_lastAcpiPowerBtnEventMs.compare_exchange_weak(
+                prevMs, eventMs, std::memory_order_acq_rel,
+                std::memory_order_relaxed)) {
+            break;
+        }
     }
 
     HWND hwnd = g_controlHwnd.load(std::memory_order_acquire);
@@ -2919,8 +2961,19 @@ void StopAcpiTraceSessionByName(const std::wstring& sessionName) {
 }
 
 DWORD WINAPI AcpiPowerButtonTraceThread(LPVOID) {
-    const std::wstring sessionName = g_acpiTraceSessionName;
+    std::wstring sessionName;
+    AcquireSRWLockExclusive(&g_acpiTraceLock);
+    if (g_acpiTraceStopping.load(std::memory_order_acquire)) {
+        ReleaseSRWLockExclusive(&g_acpiTraceLock);
+        return 0;
+    }
+    sessionName = g_acpiTraceSessionName;
+    ReleaseSRWLockExclusive(&g_acpiTraceLock);
+
     StopAcpiTraceSessionByName(sessionName);
+    if (g_acpiTraceStopping.load(std::memory_order_acquire)) {
+        return 0;
+    }
 
     const size_t nameBytes = (sessionName.size() + 1) * sizeof(WCHAR);
     const size_t totalBytes = sizeof(EVENT_TRACE_PROPERTIES) + nameBytes;
@@ -2928,10 +2981,10 @@ DWORD WINAPI AcpiPowerButtonTraceThread(LPVOID) {
     auto* props = reinterpret_cast<EVENT_TRACE_PROPERTIES*>(buf.data());
     props->Wnode.BufferSize = static_cast<ULONG>(totalBytes);
     props->Wnode.Flags = WNODE_FLAG_TRACED_GUID;
-    props->Wnode.ClientContext = 2;  // System time (100ns units)
-    props->BufferSize = 4;           // 4 KB buffers
-    props->MinimumBuffers = 2;
-    props->MaximumBuffers = 4;
+    props->Wnode.ClientContext = 1;  // QPC (monotonic)
+    props->BufferSize = 16;          // 16 KB buffers
+    props->MinimumBuffers = 4;
+    props->MaximumBuffers = 16;
     props->FlushTimer = 1;
     props->LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
     props->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
@@ -2944,13 +2997,23 @@ DWORD WINAPI AcpiPowerButtonTraceThread(LPVOID) {
         return 0;
     }
 
+    if (g_acpiTraceStopping.load(std::memory_order_acquire)) {
+        StopAcpiTraceSessionByName(sessionName);
+        return 0;
+    }
+
     status = EnableTraceEx2(sessionHandle, &kGuidKernelAcpiProvider,
                             EVENT_CONTROL_CODE_ENABLE_PROVIDER,
-                            TRACE_LEVEL_INFORMATION, kAcpiButtonKeyword, 0, 0,
+                            TRACE_LEVEL_INFORMATION, kAcpiButtonKeyword, 0x1ULL, 0,
                             nullptr);
     if (status != ERROR_SUCCESS) {
         LogAlways(L"[winlogon] EnableTraceEx2(Kernel-Acpi) failed (%lu)",
                   status);
+        StopAcpiTraceSessionByName(sessionName);
+        return 0;
+    }
+
+    if (g_acpiTraceStopping.load(std::memory_order_acquire)) {
         StopAcpiTraceSessionByName(sessionName);
         return 0;
     }
@@ -2969,15 +3032,29 @@ DWORD WINAPI AcpiPowerButtonTraceThread(LPVOID) {
         return 0;
     }
 
-    g_acpiTraceHandle.store(traceHandle, std::memory_order_release);
+    // Atomically publish traceHandle only if StopPowerButtonTrace has not run.
+    bool shouldRun = false;
+    AcquireSRWLockExclusive(&g_acpiTraceLock);
+    if (!g_acpiTraceStopping.load(std::memory_order_acquire)) {
+        g_acpiTraceHandle.store(traceHandle, std::memory_order_release);
+        shouldRun = true;
+    }
+    ReleaseSRWLockExclusive(&g_acpiTraceLock);
+
+    if (!shouldRun) {
+        CloseTrace(traceHandle);
+        StopAcpiTraceSessionByName(sessionName);
+        return 0;
+    }
+
     LogInfo(L"[winlogon] ACPI power button ETW listener started (%s)",
             sessionName.c_str());
 
     ProcessTrace(&traceHandle, 1, nullptr, nullptr);
 
     TRACEHANDLE toClose = g_acpiTraceHandle.exchange(
-        INVALID_PROCESSTRACE_HANDLE, std::memory_order_acq_rel);
-    if (toClose != INVALID_PROCESSTRACE_HANDLE) {
+        kInvalidTraceHandle, std::memory_order_acq_rel);
+    if (toClose != kInvalidTraceHandle) {
         CloseTrace(toClose);
     }
     StopAcpiTraceSessionByName(sessionName);
@@ -2991,20 +3068,18 @@ void StopPowerButtonTrace() {
     const std::wstring sessionName = g_acpiTraceSessionName;
     HANDLE thread = g_acpiTraceThread;
     g_acpiTraceThread = nullptr;
+    TRACEHANDLE th = g_acpiTraceHandle.exchange(kInvalidTraceHandle,
+                                                std::memory_order_acq_rel);
     ReleaseSRWLockExclusive(&g_acpiTraceLock);
 
     if (!sessionName.empty()) {
         StopAcpiTraceSessionByName(sessionName);
     }
-    TRACEHANDLE th = g_acpiTraceHandle.exchange(INVALID_PROCESSTRACE_HANDLE,
-                                                std::memory_order_acq_rel);
-    if (th != INVALID_PROCESSTRACE_HANDLE) {
+    if (th != kInvalidTraceHandle) {
         CloseTrace(th);
     }
     if (thread) {
-        if (WaitForSingleObject(thread, 2500) == WAIT_OBJECT_0) {
-            CloseHandle(thread);
-        } else {
+        if (WaitForSingleObject(thread, 2500) != WAIT_OBJECT_0) {
             HMODULE pinned = nullptr;
             GetModuleHandleExW(
                 GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
@@ -3013,12 +3088,15 @@ void StopPowerButtonTrace() {
             LogAlways(
                 L"[winlogon] ACPI trace thread did not exit in time; pinning");
         }
+        CloseHandle(thread);
     }
 }
 
 void SyncPowerButtonTrace(HWND hwnd) {
+    const bool unloading =
+        g_stopEvent && WaitForSingleObject(g_stopEvent, 0) == WAIT_OBJECT_0;
     const bool wantEnabled =
-        g_powerButtonEnable.load(std::memory_order_relaxed);
+        !unloading && g_powerButtonEnable.load(std::memory_order_relaxed);
     if (!wantEnabled) {
         if (hwnd) {
             KillTimer(hwnd, kTimerPowerButtonTap);
@@ -3028,6 +3106,11 @@ void SyncPowerButtonTrace(HWND hwnd) {
         return;
     }
     AcquireSRWLockExclusive(&g_acpiTraceLock);
+    if (g_acpiTraceThread &&
+        WaitForSingleObject(g_acpiTraceThread, 0) == WAIT_OBJECT_0) {
+        CloseHandle(g_acpiTraceThread);
+        g_acpiTraceThread = nullptr;
+    }
     if (!g_acpiTraceThread) {
         g_acpiTraceStopping.store(false, std::memory_order_release);
         g_lastAcpiPowerBtnEventMs.store(0, std::memory_order_relaxed);
@@ -4438,6 +4521,7 @@ void Wh_ModUninit() {
     }
 
     if (g_role == Role::Winlogon) {
+        StopPowerButtonTrace();
         HWND hwnd = g_controlHwnd.load(std::memory_order_acquire);
         if (hwnd) {
             PostMessageW(hwnd, WM_CLOSE, 0, 0);

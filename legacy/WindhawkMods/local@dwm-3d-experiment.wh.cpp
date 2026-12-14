@@ -43,6 +43,7 @@ Before reporting an issue make sure this is not the case.
 #include <winevt.h>
 #include <uxtheme.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <mutex>

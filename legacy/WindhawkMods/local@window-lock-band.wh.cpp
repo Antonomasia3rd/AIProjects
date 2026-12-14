@@ -256,6 +256,7 @@ Migrating from the original targetBand / elevateOnlyWhenLocked settings
 #include <deque>
 #include <mutex>
 #include <atomic>
+#include <utility>
 #include <unordered_map>
 #include <cwctype>
 #include <cwchar>
