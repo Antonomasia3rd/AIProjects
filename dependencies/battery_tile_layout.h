@@ -64,7 +64,8 @@ inline BatteryTilePlan BuildBatteryTilePlan(const BatteryTileText& text,int widt
 }
 inline std::wstring BatteryXmlEscape(const std::wstring& text) {
     std::wstring escaped;for(const auto c:text)switch(c){case L'&':escaped+=L"&amp;";break;case L'<':escaped+=L"&lt;";break;
-        case L'>':escaped+=L"&gt;";break;case L'\"':escaped+=L"&quot;";break;case L'\'':escaped+=L"&apos;";break;default:escaped+=c;}return escaped;
+        case L'>':escaped+=L"&gt;";break;case L'\"':escaped+=L"&quot;";break;case L'\'':escaped+=L"&apos;";break;
+        default:if(c==L'\t'||c==L'\n'||c==L'\r'||(c>=0x20&&c!=0xFFFE&&c!=0xFFFF))escaped+=c;break;}return escaped;
 }
 inline void AppendBatteryPlanText(std::wstring& xml,const BatteryPlanText& field,const TextPresentation& presentation) {
     if(field.text.empty())return;const bool editable=presentation.Active()&&field.role!=BatteryFieldRole::Fixed;

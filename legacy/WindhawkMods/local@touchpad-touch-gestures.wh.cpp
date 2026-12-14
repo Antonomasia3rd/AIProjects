@@ -120,6 +120,7 @@ Windows 11's 3- and 4-finger touchscreen gesture engine requires
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cwchar>
 #include <cwctype>
@@ -250,6 +251,7 @@ struct ModSettings {
 };
 
 struct TouchpadDevice {
+    HANDLE hDevice = nullptr;
     bool valid = false;
     bool hasContactCount = false;
     bool hasConfidence = false;
@@ -278,6 +280,7 @@ struct PendingGesture {
     double downCentroidY = 0.0;
     double lastCentroidX = 0.0;
     double lastCentroidY = 0.0;
+    HANDLE hDevice = nullptr;
     const TouchpadDevice* device = nullptr;
 };
 
@@ -1075,6 +1078,7 @@ void ProcessTouchpadFrame(const TouchpadDevice& dev) {
         g_pending.downCentroidY = cy;
         g_pending.lastCentroidX = cx;
         g_pending.lastCentroidY = cy;
+        g_pending.hDevice = dev.hDevice;
         g_pending.device = &dev;
 
         const bool needSettle =
@@ -1115,6 +1119,7 @@ const TouchpadDevice* GetOrInitDevice(HANDLE hDevice) {
     }
 
     TouchpadDevice& dev = g_devices[hDevice];
+    dev.hDevice = hDevice;
 
     UINT size = 0;
     if (GetRawInputDeviceInfoW(hDevice, RIDI_PREPARSEDDATA, nullptr, &size) != 0 || !size) {
@@ -1280,8 +1285,16 @@ void OnRawInput(HRAWINPUT hRawInput) {
         return;
     }
 
+    if (size < sizeof(RAWINPUTHEADER)) {
+        return;
+    }
+
     const auto* raw = reinterpret_cast<const RAWINPUT*>(buffer.data());
     if (raw->header.dwType != RIM_TYPEHID) {
+        return;
+    }
+
+    if (size < offsetof(RAWINPUT, data.hid.bRawData)) {
         return;
     }
 
@@ -1291,16 +1304,24 @@ void OnRawInput(HRAWINPUT hRawInput) {
     }
 
     const RAWHID& hid = raw->data.hid;
+    const size_t rawDataBytes = size - offsetof(RAWINPUT, data.hid.bRawData);
+    if (hid.dwSizeHid == 0 || hid.dwCount > rawDataBytes / hid.dwSizeHid) {
+        return;
+    }
+
     for (DWORD i = 0; i < hid.dwCount; ++i) {
         OnHidReport(
             *dev,
             const_cast<PCHAR>(reinterpret_cast<const CHAR*>(hid.bRawData) +
-                              i * hid.dwSizeHid),
+                              static_cast<size_t>(i) * hid.dwSizeHid),
             hid.dwSizeHid);
     }
 }
 
 void OnInputDeviceChange(WPARAM change, HANDLE hDevice) {
+    if (g_pending.active && g_pending.hDevice == hDevice) {
+        CancelPendingGesture();
+    }
     g_devices.erase(hDevice);
     if (change == GIDC_REMOVAL) {
         g_frame.clear();

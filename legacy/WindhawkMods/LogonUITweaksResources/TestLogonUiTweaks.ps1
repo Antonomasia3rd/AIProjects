@@ -1,3 +1,4 @@
+#requires -Version 7.0
 [CmdletBinding()]
 param(
     [string]$Compiler = "$env:ProgramFiles\Windhawk\Compiler\bin\clang++.exe",
@@ -203,6 +204,7 @@ if ($SkipResolverTests -or $SkipBinaryScan) {
         if ($UseWinbindexFallback) {
             $winbindexJson = Join-Path $isoRoot 'windows.ui.logon.dll.json'
             if (-not (Test-Path -LiteralPath $winbindexJson -PathType Leaf)) {
+                New-Item -ItemType Directory -Path $isoRoot -Force | Out-Null
                 $compressed = "$winbindexJson.gz"
                 Invoke-WebRequest -Uri 'https://winbindex.m417z.com/data/by_filename_compressed/windows.ui.logon.dll.json.gz' -OutFile $compressed
                 $inputStream = [System.IO.File]::OpenRead($compressed)

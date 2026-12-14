@@ -3,11 +3,9 @@ import { config } from "../config.js";
 import { commands } from "../commands/index.js";
 
 async function main() {
-  if (!config.DISCORD_GUILD_ID) {
-    throw new Error(
-      "DISCORD_GUILD_ID is required by this starter deploy script. " +
-      "Use a development/test guild first."
-    );
+  if (!config.DISCORD_GUILD_ID?.trim()) {
+    console.log("DISCORD_GUILD_ID is not set; skipping guild command deployment.");
+    return;
   }
 
   const rest = new REST({ version: "10" }).setToken(config.DISCORD_TOKEN);

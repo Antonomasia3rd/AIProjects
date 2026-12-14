@@ -49,22 +49,103 @@ struct NativeUserConfirmation
     winrt::Windows::UI::Notifications::ToastNotification toast{nullptr};
     winrt::Windows::UI::Notifications::ToastNotifier notifier{nullptr};
     winrt::event_token activated{},dismissed{},failed{};
-    bool ownsWinrtInit=false;
 };
 static std::map<std::wstring,NativeUserConfirmation> g_nativeConfirmations;
+// Dedicated MTA worker keeps WinRT toast objects and event tokens alive while
+// confirmations are pending without initializing MTA on the UI thread or
+// pairing RoInitialize/RoUninitialize across threads.
+struct NativeConfirmationMta
+{
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::deque<std::function<void(bool)>> tasks;
+    std::thread worker;
+    size_t activeTasks=0;
+    bool stopping=false;
+
+    ~NativeConfirmationMta(){StopIfIdle(true);}
+
+    bool Run(std::function<void(bool)> fn)
+    {
+        std::mutex doneMutex;
+        std::condition_variable doneCv;
+        bool done=false;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if(!worker.joinable()){
+                stopping=false;
+                try{
+                    worker=std::thread([this](){
+                        const HRESULT initialized=RoInitialize(RO_INIT_MULTITHREADED);
+                        const bool mtaReady=SUCCEEDED(initialized)||initialized==RPC_E_CHANGED_MODE;
+                        for(;;){
+                            std::function<void(bool)> task;
+                            {
+                                std::unique_lock<std::mutex> lk(mutex);
+                                cv.wait(lk,[this](){return stopping||!tasks.empty();});
+                                if(tasks.empty()&&stopping)break;
+                                task=std::move(tasks.front());
+                                tasks.pop_front();
+                            }
+                            task(mtaReady);
+                        }
+                        if(SUCCEEDED(initialized))RoUninitialize();
+                    });
+                }catch(...){
+                    return false;
+                }
+            }
+            ++activeTasks;
+            tasks.push_back([this,&fn,&doneMutex,&doneCv,&done](bool mtaReady){
+                try{fn(mtaReady);}catch(...){}
+                {
+                    std::lock_guard<std::mutex> lk(mutex);
+                    if(activeTasks>0)--activeTasks;
+                }
+                {
+                    std::lock_guard<std::mutex> lk(doneMutex);
+                    done=true;
+                }
+                doneCv.notify_one();
+            });
+        }
+        cv.notify_one();
+        std::unique_lock<std::mutex> lk(doneMutex);
+        doneCv.wait(lk,[&](){return done;});
+        return true;
+    }
+
+    void StopIfIdle(bool force=false)
+    {
+        std::thread toJoin;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if(!worker.joinable())return;
+            if(!force){
+                if(!tasks.empty()||activeTasks!=0)return;
+                std::lock_guard<std::mutex> confLock(g_confirmationMutex);
+                if(!g_nativeConfirmations.empty())return;
+            }
+            stopping=true;
+            toJoin=std::move(worker);
+        }
+        cv.notify_one();
+        if(toJoin.joinable())toJoin.join();
+    }
+};
+static NativeConfirmationMta g_nativeConfirmationMta;
 static void RetireNativeUserConfirmations(std::vector<NativeUserConfirmation> records)
 {
     if(records.empty())return;
-    const HRESULT initialized=RoInitialize(RO_INIT_MULTITHREADED);
-    size_t ownedInits=0;
-    for(auto& record:records){
-        if(record.ownsWinrtInit)++ownedInits;
-        try{record.toast.Activated(record.activated);record.toast.Dismissed(record.dismissed);record.toast.Failed(record.failed);record.notifier.Hide(record.toast);}catch(...){}
-        record.toast=nullptr;record.notifier=nullptr;
-    }
-    records.clear();
-    if(SUCCEEDED(initialized))RoUninitialize();
-    for(size_t i=0;i<ownedInits;++i)RoUninitialize();
+    auto retire=[&records](bool){
+        for(auto& record:records){
+            try{record.toast.Activated(record.activated);record.toast.Dismissed(record.dismissed);record.toast.Failed(record.failed);record.notifier.Hide(record.toast);}catch(...){}
+            record.toast=nullptr;record.notifier=nullptr;
+        }
+        records.clear();
+    };
+    if(!g_nativeConfirmationMta.Run(retire))retire(false);
+    g_nativeConfirmationMta.StopIfIdle();
 }
 static void PruneNativeUserConfirmations(const std::vector<aip::notifications::PendingConfirmation>& pending)
 {
@@ -81,53 +162,57 @@ static void PruneNativeUserConfirmations(const std::vector<aip::notifications::P
 }
 static bool ShowUserConfirmationToast(const std::wstring& key,const std::wstring& title,const std::wstring& message,const std::wstring& token)
 {
-    const HRESULT initialized=RoInitialize(RO_INIT_MULTITHREADED);
-    struct Cleanup{bool active=false;~Cleanup(){if(active)RoUninitialize();}} cleanup{SUCCEEDED(initialized)};
-    if(FAILED(initialized)&&initialized!=RPC_E_CHANGED_MODE)return false;
-    NativeUserConfirmation record;
-    try{
-        using namespace winrt::Windows::UI::Notifications;
-        UINT32 size=0;
-        if(GetCurrentApplicationUserModelId(&size,nullptr)!=ERROR_INSUFFICIENT_BUFFER||size<2||size>1024)return false;
-        std::vector<wchar_t> id(size);
-        if(GetCurrentApplicationUserModelId(&size,id.data())!=ERROR_SUCCESS)return false;
-        const auto manager=aip::AcquireUncachedActivationFactory<ToastNotificationManager,IToastNotificationManagerStatics>();
-        record.notifier=manager.CreateToastNotifier(id.data());
-        if(record.notifier.Setting()!=NotificationSetting::Enabled)return false;
-        const auto factory=aip::AcquireUncachedActivationFactory<winrt::Windows::Data::Xml::Dom::XmlDocument,winrt::Windows::Foundation::IActivationFactory>();
-        auto xml=factory.ActivateInstance<winrt::Windows::Data::Xml::Dom::XmlDocument>();
-        xml.LoadXml(aip::notifications::XMLConfirmationXml(title,message,token,
-            IniReadS(L"Strings",L"NotificationConfirmationYes",L"Yes"),IniReadS(L"Strings",L"NotificationConfirmationNo",L"No"),UserConfirmationProfile()));
-        const auto toastFactory=aip::AcquireUncachedActivationFactory<ToastNotification,IToastNotificationFactory>();
-        record.toast=toastFactory.CreateToastNotification(xml);
-        record.toast.Tag(aip::notifications::StableId(L"confirmation-"+key));record.toast.Group(NotificationGroup());
-        const auto expires=winrt::clock::now()+std::chrono::minutes(5);
-        record.toast.ExpirationTime(winrt::box_value(expires).as<winrt::Windows::Foundation::IReference<winrt::Windows::Foundation::DateTime>>());
-        record.activated=record.toast.Activated([](const auto&,const winrt::Windows::Foundation::IInspectable& args) noexcept{
-            try{auto action=args.as<ToastActivatedEventArgs>();QueueUserConfirmationAction(std::wstring(action.Arguments()));}catch(...){}
-        });
-        record.dismissed=record.toast.Dismissed([token](const auto&,const ToastDismissedEventArgs& args) noexcept{
-            // TimedOut only hides the popup. Its Action Center buttons remain
-            // usable until our own deadline, so it must not cancel consent.
-            try{if(args.Reason()!=ToastDismissalReason::TimedOut)QueueUserConfirmationAction(L"confirm="+token+L"&choice=no");}catch(...){}
-        });
-        record.failed=record.toast.Failed([token](const auto&,const auto&) noexcept{try{QueueUserConfirmationAction(L"confirm="+token+L"&choice=no");}catch(...){}});
-        record.ownsWinrtInit=cleanup.active;
-        {
-            std::lock_guard<std::mutex> lock(g_confirmationMutex);
-            g_nativeConfirmations.emplace(token,record);
+    bool shown=false;
+    const std::wstring yesText=IniReadS(L"Strings",L"NotificationConfirmationYes",L"Yes");
+    const std::wstring noText=IniReadS(L"Strings",L"NotificationConfirmationNo",L"No");
+    const std::wstring profile=UserConfirmationProfile();
+    const std::wstring group=NotificationGroup();
+    const bool dispatched=g_nativeConfirmationMta.Run([&](bool mtaReady){
+        if(!mtaReady)return;
+        NativeUserConfirmation record;
+        try{
+            using namespace winrt::Windows::UI::Notifications;
+            UINT32 size=0;
+            if(GetCurrentApplicationUserModelId(&size,nullptr)!=ERROR_INSUFFICIENT_BUFFER||size<2||size>1024)return;
+            std::vector<wchar_t> id(size);
+            if(GetCurrentApplicationUserModelId(&size,id.data())!=ERROR_SUCCESS)return;
+            const auto manager=aip::AcquireUncachedActivationFactory<ToastNotificationManager,IToastNotificationManagerStatics>();
+            record.notifier=manager.CreateToastNotifier(id.data());
+            if(record.notifier.Setting()!=NotificationSetting::Enabled)return;
+            const auto factory=aip::AcquireUncachedActivationFactory<winrt::Windows::Data::Xml::Dom::XmlDocument,winrt::Windows::Foundation::IActivationFactory>();
+            auto xml=factory.ActivateInstance<winrt::Windows::Data::Xml::Dom::XmlDocument>();
+            xml.LoadXml(aip::notifications::XMLConfirmationXml(title,message,token,yesText,noText,profile));
+            const auto toastFactory=aip::AcquireUncachedActivationFactory<ToastNotification,IToastNotificationFactory>();
+            record.toast=toastFactory.CreateToastNotification(xml);
+            record.toast.Tag(aip::notifications::StableId(L"confirmation-"+key));record.toast.Group(group);
+            const auto expires=winrt::clock::now()+std::chrono::minutes(5);
+            record.toast.ExpirationTime(winrt::box_value(expires).as<winrt::Windows::Foundation::IReference<winrt::Windows::Foundation::DateTime>>());
+            record.activated=record.toast.Activated([](const auto&,const winrt::Windows::Foundation::IInspectable& args) noexcept{
+                try{auto action=args.as<ToastActivatedEventArgs>();QueueUserConfirmationAction(std::wstring(action.Arguments()));}catch(...){}
+            });
+            record.dismissed=record.toast.Dismissed([token](const auto&,const ToastDismissedEventArgs& args) noexcept{
+                // TimedOut only hides the popup. Its Action Center buttons remain
+                // usable until our own deadline, so it must not cancel consent.
+                try{if(args.Reason()!=ToastDismissalReason::TimedOut)QueueUserConfirmationAction(L"confirm="+token+L"&choice=no");}catch(...){}
+            });
+            record.failed=record.toast.Failed([token](const auto&,const auto&) noexcept{try{QueueUserConfirmationAction(L"confirm="+token+L"&choice=no");}catch(...){}});
+            {
+                std::lock_guard<std::mutex> lock(g_confirmationMutex);
+                g_nativeConfirmations.emplace(token,record);
+            }
+            record.notifier.Show(record.toast);
+            shown=true;
+        }catch(...){
+            // Retire all handlers before releasing a partially constructed toast.
+            // A failed display is never approval.
+            {std::lock_guard<std::mutex> lock(g_confirmationMutex);g_nativeConfirmations.erase(token);}
+            if(record.toast){try{record.toast.Activated(record.activated);record.toast.Dismissed(record.dismissed);record.toast.Failed(record.failed);}catch(...){}}
+            record.toast=nullptr;record.notifier=nullptr;
+            shown=false;
         }
-        record.notifier.Show(record.toast);
-        cleanup.active=false;
-        return true;
-    }catch(...){
-        // Retire all handlers before the apartment is released, including a
-        // partially constructed toast. A failed display is never approval.
-        {std::lock_guard<std::mutex> lock(g_confirmationMutex);g_nativeConfirmations.erase(token);}
-        if(record.toast){try{record.toast.Activated(record.activated);record.toast.Dismissed(record.dismissed);record.toast.Failed(record.failed);}catch(...){}}
-        record.toast=nullptr;record.notifier=nullptr;
-        return false;
-    }
+    });
+    if(!dispatched||!shown)g_nativeConfirmationMta.StopIfIdle();
+    return dispatched&&shown;
 }
 #else
 static void PruneNativeUserConfirmations(const std::vector<aip::notifications::PendingConfirmation>&){}

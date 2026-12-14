@@ -43,6 +43,7 @@ let spawned = false
 let shuttingDown = false
 let reconnectAttempt = 0
 let reconnectTimer = null
+let errorFallbackTimer = null
 let readyHandshakeSent = false
 let movementPacketsSent = 0
 let movementCorrections = 0
@@ -246,6 +247,7 @@ function clearRuntimeTimers () {
   }
   timers.clear()
   respawnTimers.clear()
+  errorFallbackTimer = null
 }
 
 function isFinitePosition (p) {
@@ -2076,7 +2078,13 @@ function resetPostRespawnRearm () {
 
 function beginPostRespawnRearm (initialPosition = null) {
   const now = Date.now()
+  const priorReinitCount = postRespawnRearm.reinitCount
+  const priorReinitLastAt = postRespawnRearm.reinitLastAt
+  const priorReinitLastSource = postRespawnRearm.reinitLastSource
   resetPostRespawnRearm()
+  postRespawnRearm.reinitCount = priorReinitCount
+  postRespawnRearm.reinitLastAt = priorReinitLastAt
+  postRespawnRearm.reinitLastSource = priorReinitLastSource
   postRespawnRearm.active = true
   postRespawnRearm.startedAt = now
   postRespawnRearm.warmupUntil = now + 650
@@ -2895,9 +2903,9 @@ async function connectBot () {
         postRespawnSync: postRespawnSync.active,
         postRespawnRearm: postRespawnRearm.active
       })
-      if (respawnPhase) {
+      if (postRespawnSync.active || postRespawnRearm.active) {
         sendPostRespawnReinitialize('play_status/player_spawn')
-      } else {
+      } else if (!lifecycle.dead) {
         // Fallback jika server tidak mengirim available_commands dalam urutan normal.
         sendClientReadyHandshake('play_status/player_spawn')
       }
@@ -2914,7 +2922,11 @@ async function connectBot () {
     reconnectAttempt = 0
 
     if (wasRespawning) {
-      finishRespawn('bedrock-protocol spawn event', pos)
+      if (canFinalizeRespawn()) {
+        finishRespawn('bedrock-protocol spawn event', pos)
+      } else if (canRecordEarlyRespawnConfirm()) {
+        recordEarlyRespawnConfirm('bedrock-protocol spawn event (buffered)', pos)
+      }
     } else {
       spawned = true
       resetAiState()
@@ -3038,26 +3050,22 @@ async function connectBot () {
     }
 
     if (typeof packet.on_ground === 'boolean') onGround = packet.on_ground
+    if (Number.isFinite(packet.yaw)) yaw = packet.yaw
+    if (Number.isFinite(packet.pitch)) pitch = packet.pitch
+
     if (hasValidPosition) {
       pos = snapGroundedEyePosition(packet.position, onGround)
       if (!lifecycle.dead || canFinalizeRespawn()) {
         movementReady = true
       }
       recordAuthoritativeState(pos, packet.delta || null)
-      notePostRespawnFeedback(pos, `MovePlayer/${packet.mode || 'normal'}`)
-      notePostRespawnRearmFeedback(pos, packet.delta || null, `MovePlayer/${packet.mode || 'normal'}`, packet.on_ground)
-    }
-    if (Number.isFinite(packet.yaw)) yaw = packet.yaw
-    if (Number.isFinite(packet.pitch)) pitch = packet.pitch
-
-    let finalizedThisPacket = false
-    if (hasValidPosition) {
       if (canFinalizeRespawn()) {
         finishRespawn('MovePlayer authoritative', pos)
-        finalizedThisPacket = true
       } else if (canRecordEarlyRespawnConfirm()) {
         recordEarlyRespawnConfirm('MovePlayer authoritative (buffered)', pos)
       }
+      notePostRespawnFeedback(pos, `MovePlayer/${packet.mode || 'normal'}`)
+      notePostRespawnRearmFeedback(pos, packet.delta || null, `MovePlayer/${packet.mode || 'normal'}`, packet.on_ground)
     }
 
     // reset/teleport adalah authoritative correction besar. Local velocity lama
@@ -3161,13 +3169,13 @@ async function connectBot () {
         movementReady = true
       }
       recordAuthoritativeState(pos, packet.delta || null)
-      notePostRespawnFeedback(pos, 'CorrectPlayerMovePrediction')
-      notePostRespawnRearmFeedback(pos, packet.delta || null, 'CorrectPlayerMovePrediction', packet.on_ground)
       if (canFinalizeRespawn()) {
         finishRespawn('CorrectPlayerMovePrediction authoritative', pos)
       } else if (canRecordEarlyRespawnConfirm()) {
         recordEarlyRespawnConfirm('CorrectPlayerMovePrediction authoritative (buffered)', pos)
       }
+      notePostRespawnFeedback(pos, 'CorrectPlayerMovePrediction')
+      notePostRespawnRearmFeedback(pos, packet.delta || null, 'CorrectPlayerMovePrediction', packet.on_ground)
     }
     // Untuk prediction_type=player, rotation pada correction bukan authoritative
     // look rotation; pertahankan yaw/pitch lokal. Rotation dipakai untuk vehicle.
@@ -3267,7 +3275,7 @@ async function connectBot () {
     }
   })
 
-  let errorFallbackTimer = null
+  errorFallbackTimer = null
   thisClient.on('kick', reason => {
     if (client !== thisClient) return
     thisBlackBox?.recordKick(reason)

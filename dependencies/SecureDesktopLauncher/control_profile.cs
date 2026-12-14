@@ -141,6 +141,14 @@ internal sealed class SecureDesktopControlProfile
             if (!Int32.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out number)) throw new ArgumentException(section + ".ShowWindow must be an integer.");
             return number.ToString(CultureInfo.InvariantCulture);
         }
+        if (Is(key, "Desktop"))
+        {
+            if (ProgramName(section) != null && String.IsNullOrEmpty(value))
+                return "";
+            if (!Is(value, @"WinSta0\Winlogon"))
+                throw new ArgumentException(section + ".Desktop must be WinSta0\\Winlogon.");
+            return @"WinSta0\Winlogon";
+        }
         if (Is(section, "Control"))
         {
             if (String.IsNullOrWhiteSpace(value)) throw new ArgumentException(key + " requires a path.");

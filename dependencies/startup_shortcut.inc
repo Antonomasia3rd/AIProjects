@@ -163,7 +163,7 @@ public:
             error_ = GetLastError();
             if (error_ == ERROR_ACCESS_DENIED)
             {
-                handle_.Reset(OpenMutexW(SYNCHRONIZE, FALSE, name.c_str()));
+                handle_.Reset(OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE, name.c_str()));
                 if (!handle_)
                 {
                     error_ = GetLastError();

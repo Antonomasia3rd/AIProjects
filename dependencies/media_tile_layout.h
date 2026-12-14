@@ -7,7 +7,11 @@ inline std::wstring MediaXmlEscape(const std::wstring& text) {
     for (const auto ch : text) switch (ch) {
     case L'&': out += L"&amp;"; break; case L'<': out += L"&lt;"; break;
     case L'>': out += L"&gt;"; break; case L'\"': out += L"&quot;"; break;
-    case L'\'': out += L"&apos;"; break; default: out += ch; break;
+    case L'\'': out += L"&apos;"; break;
+    default:
+        if (ch == L'\t' || ch == L'\n' || ch == L'\r' || (ch >= 0x20 && ch != 0xFFFE && ch != 0xFFFF))
+            out += ch;
+        break;
     }
     return out;
 }

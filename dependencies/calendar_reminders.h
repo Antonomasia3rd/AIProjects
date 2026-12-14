@@ -184,12 +184,18 @@ inline std::wstring Xml(const std::wstring& title,const std::wstring& body,const
     using namespace aip::notifications;
     if(!ValidSettings(settings))return {};
     auto xml=SourceEventXml(title,body,settings.type,settings.sound);const auto actions=xml.find(L"<actions>");
-    if(actions!=std::wstring::npos)xml.erase(actions,xml.find(L"</actions>",actions)+10-actions);
+    if(actions!=std::wstring::npos){
+        const auto actionsEnd=xml.find(L"</actions>",actions);
+        if(actionsEnd==std::wstring::npos)return {};
+        xml.erase(actions,actionsEnd+10-actions);
+    }
     std::wstring controls=L"<actions><input id=\"SnoozeTime\" type=\"selection\" defaultInput=\""+std::to_wstring(settings.defaultSnoozeMinutes)+L"\">";
     for(const auto n:settings.snoozeMinutes)controls+=L"<selection id=\""+std::to_wstring(n)+L"\" content=\""+
         Escape(Replace(minuteLabel,L"%minutes%",std::to_wstring(n)),128)+L"\"/>";
     controls+=L"</input><action activationType=\"system\" arguments=\"snooze\" hint-inputId=\"SnoozeTime\" content=\"\"/>"
         L"<action activationType=\"system\" arguments=\"dismiss\" content=\"\"/></actions>";
-    xml.insert(xml.rfind(L"</toast>"),controls);return xml;
+    const auto toastEnd=xml.rfind(L"</toast>");
+    if(toastEnd==std::wstring::npos)return {};
+    xml.insert(toastEnd,controls);return xml;
 }
 } }

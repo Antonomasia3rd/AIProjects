@@ -138,8 +138,12 @@ bool Service::Start(const Options& options, std::wstring& error) {
 bool Service::Reload(const Options& options, std::wstring& error) {
     if (!ValidOptions(options, error)) return false;
     std::lock_guard<std::mutex> lock(impl_->lifecycle); auto state = impl_->state;
-    if (!state || state->stop) { error = L"ASUS source is not running."; return false; }
-    { std::lock_guard<std::mutex> stateLock(state->mutex); state->options = options; ++state->generation; }
+    if (!state) { error = L"ASUS source is not running."; return false; }
+    {
+        std::lock_guard<std::mutex> stateLock(state->mutex);
+        if (state->stop || state->done) { error = L"ASUS source is not running."; return false; }
+        state->options = options; ++state->generation;
+    }
     state->changed.notify_all(); return true;
 }
 void Service::Pause(bool paused) { std::shared_ptr<Impl::State> state; { std::lock_guard<std::mutex> lock(impl_->statePointer); state = impl_->state; } if (state) { { std::lock_guard<std::mutex> stateLock(state->mutex); state->paused = paused; ++state->pauseRevision; } state->changed.notify_all(); } }

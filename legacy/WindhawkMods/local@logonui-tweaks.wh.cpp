@@ -52141,6 +52141,26 @@ bool DecodeFileAt(const std::wstring& path, int side,
                reinterpret_cast<BYTE*>(pixels.data())));
 }
 
+UINT SystemDpi() {
+    using GetDpiForSystem_t = UINT(WINAPI*)();
+    const auto getDpi = reinterpret_cast<GetDpiForSystem_t>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForSystem"));
+    if (getDpi) {
+        const UINT dpi = getDpi();
+        if (dpi > 0) {
+            return dpi;
+        }
+    }
+    if (HDC dc = GetDC(nullptr)) {
+        const int dpi = GetDeviceCaps(dc, LOGPIXELSX);
+        ReleaseDC(nullptr, dc);
+        if (dpi > 0) {
+            return static_cast<UINT>(dpi);
+        }
+    }
+    return 96;
+}
+
 // A packaged app's tile logo, as 8.1's broker finds it.
 bool TileLogo(Broker& broker, IShellItem2* item, AppDetails& app) {
     using LoadIndirect_t = HRESULT(WINAPI*)(PCWSTR, PWSTR, UINT, void**);
@@ -52187,7 +52207,7 @@ bool TileLogo(Broker& broker, IShellItem2* item, AppDetails& app) {
     }
     const int side = std::min<int>(
         MediaShare::kMaxArt,
-        MulDiv(kLogoBox, static_cast<int>(GetDpiForSystem()), 96));
+        MulDiv(kLogoBox, static_cast<int>(SystemDpi()), 96));
     if (path.empty() ||
         !DecodeFileAt(path, side, app.logo, app.width, app.height)) {
         app.logo.clear();
@@ -52241,7 +52261,7 @@ void LoadAppDetails(Broker& broker, AppDetails& app) {
     const auto factory = item.try_as<IShellItemImageFactory>();
     const int size = std::min<int>(
         MediaShare::kMaxArt,
-        MulDiv(kLogoBox, static_cast<int>(GetDpiForSystem()), 96));
+        MulDiv(kLogoBox, static_cast<int>(SystemDpi()), 96));
     HBITMAP bitmap = nullptr;
     if (factory &&
         SUCCEEDED(factory->GetImage({size, size},

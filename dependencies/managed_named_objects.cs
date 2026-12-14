@@ -42,7 +42,12 @@ namespace AIProjects.Dependencies
 
         public static Mutex CreateMutex(bool initiallyOwned, string name, bool machineScoped, out bool createdNew)
         {
-            MutexSecurity security = BuildMutexSecurity(machineScoped);
+            return CreateMutex(initiallyOwned, name, machineScoped, false, out createdNew);
+        }
+
+        public static Mutex CreateMutex(bool initiallyOwned, string name, bool machineScoped, bool privilegedOnly, out bool createdNew)
+        {
+            MutexSecurity security = BuildMutexSecurity(machineScoped, privilegedOnly);
 
             try
             {
@@ -59,6 +64,39 @@ namespace AIProjects.Dependencies
             }
         }
 
+        public static bool IsProtectedProgramFilesPath(string path)
+        {
+            if (String.IsNullOrWhiteSpace(path)) return false;
+            string normalized;
+            try { normalized = NormalizeFileIdentity(path); }
+            catch (Exception) { return false; }
+            string[] roots = new[]
+            {
+                Environment.GetEnvironmentVariable("ProgramFiles"),
+                Environment.GetEnvironmentVariable("ProgramFiles(x86)"),
+                Environment.GetEnvironmentVariable("ProgramW6432")
+            };
+            for (int i = 0; i < roots.Length; ++i)
+            {
+                if (String.IsNullOrWhiteSpace(roots[i])) continue;
+                string root;
+                try { root = NormalizeFileIdentity(roots[i]); }
+                catch (Exception) { continue; }
+                if (normalized.Length >= root.Length &&
+                    normalized.StartsWith(root, StringComparison.Ordinal) &&
+                    (normalized.Length == root.Length || normalized[root.Length] == '\\'))
+                    return true;
+            }
+            if (normalized.Length >= 16 && normalized[1] == ':' && normalized[2] == '\\')
+            {
+                string tail = normalized.Substring(3);
+                if (tail == "PROGRAM FILES" || tail.StartsWith(@"PROGRAM FILES\", StringComparison.Ordinal) ||
+                    tail == "PROGRAM FILES (X86)" || tail.StartsWith(@"PROGRAM FILES (X86)\", StringComparison.Ordinal))
+                    return true;
+            }
+            return false;
+        }
+
         static bool IsCurrentUserScopedName(string name)
         {
             if (String.IsNullOrEmpty(name)) return false;
@@ -66,24 +104,32 @@ namespace AIProjects.Dependencies
             return name.IndexOf(userMarker, StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
-        static MutexSecurity BuildMutexSecurity(bool machineScoped)
+        static MutexSecurity BuildMutexSecurity(bool machineScoped, bool privilegedOnly)
         {
             var security = new MutexSecurity();
+            bool callerIsLocalSystem = false;
             using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
             {
                 if (identity == null || identity.User == null)
                     throw new InvalidOperationException("Could not resolve the current user SID for mutex security.");
-                security.AddAccessRule(new MutexAccessRule(
-                    identity.User,
-                    MutexRights.FullControl,
-                    AccessControlType.Allow));
+                callerIsLocalSystem = identity.User.IsWellKnown(WellKnownSidType.LocalSystemSid);
+                if (!privilegedOnly)
+                {
+                    security.AddAccessRule(new MutexAccessRule(
+                        identity.User,
+                        MutexRights.FullControl,
+                        AccessControlType.Allow));
+                }
             }
             if (machineScoped)
             {
-                security.AddAccessRule(new MutexAccessRule(
-                    new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
-                    MutexRights.Synchronize | MutexRights.Modify,
-                    AccessControlType.Allow));
+                if (!privilegedOnly && !callerIsLocalSystem)
+                {
+                    security.AddAccessRule(new MutexAccessRule(
+                        new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
+                        MutexRights.Synchronize | MutexRights.Modify,
+                        AccessControlType.Allow));
+                }
                 security.AddAccessRule(new MutexAccessRule(
                     new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
                     MutexRights.FullControl,

@@ -2096,7 +2096,7 @@ static class DNSAutoUpdate
         {
             if (Regex.IsMatch(
                 combined,
-                @"(?i)\bDNS_ERROR_(?:RECORD|NAME)_DOES_NOT_EXIST\b|\b(?:9701|9714)\b"))
+                @"(?i)\bDNS_ERROR_(?:RECORD|NAME)_DOES_NOT_EXIST\b|\bStatus\s*=\s*(?:9701|9714)\b|\b0x(?:0000)?25(?:e5|f2)\b"))
                 return new List<string>();
             throw new InvalidOperationException(combined.Trim());
         }

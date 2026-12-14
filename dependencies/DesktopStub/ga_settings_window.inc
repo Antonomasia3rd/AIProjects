@@ -367,13 +367,14 @@ static void Apply(const std::shared_ptr<State>& s,Node node,const std::wstring* 
     struct SecretCommand{TileInstanceMenuCommand& command;~SecretCommand(){if(command.secret&&!command.value.empty())SecureZeroMemory(&command.value[0],command.value.size()*sizeof(wchar_t));}} sensitive{command};
     if(replacement){command.value=*replacement;command.verb=TileInstanceMenuVerb::Set;}
     else if(node.kind==Kind::Toggle&&node.typed){command.value=node.checked?L"0":L"1";command.verb=TileInstanceMenuVerb::Set;}
-    // Regular field writes keep the cooperating INI mutex through the existing
-    // validated dispatcher. Windows mutex ownership is recursive on this UI
-    // thread. Interactive migration/account actions retain their own guards.
+    // Verify the cooperating INI mutex and revision before dispatching, then
+    // release the guard before DispatchTileInstanceCommand/DispatchTrayCommand
+    // so downstream prompts or worker threads cannot block on a held UI lock.
     std::unique_ptr<DesktopStubIniMutationGuard> lease;
     if((node.typed&&command.verb==TileInstanceMenuVerb::Set&&aip::content::Lower(command.key)!=L"delivery.mode")||
         (!node.typed&&node.global&&(GlobalToggle(node.global)||GlobalSettingChoice(node.global)))){
         lease=std::make_unique<DesktopStubIniMutationGuard>(s->profile,CurrentIniWriteLockWaitMs());if(!lease->IsLocked()||!RevisionMatches(s))return;
+        lease.reset();
     }
     if(node.typed&&command.verb==TileInstanceMenuVerb::SignIn){const auto tile=std::find_if(s->tiles.begin(),s->tiles.end(),[&](const Tile& t){return t.value.id==command.id;});
         if(tile!=s->tiles.end()&&tile->value.type==aip::content::TileInstanceType::Calendar){OpenGoogleCalendarSetup(s->window,command.id);return;}
@@ -382,7 +383,7 @@ static void Apply(const std::shared_ptr<State>& s,Node node,const std::wstring* 
         ~DisableWindow(){if(current==state&&!state->closed&&IsWindow(state->window))EnableWindow(state->window,enabled);}} disabled(s);
     if(node.typed){RegistryScope registry;const auto id=RegisterTileInstanceCommand(command);if(id)DispatchTileInstanceCommand(g_hwnd,id);}
     else if(node.global){WordingScope wording;g_menuWordingDefaults=s->wording;DispatchTrayCommand(g_hwnd,node.global);}
-    lease.reset();Reload(s);Status(s,Text(L"SettingsWindowApplied",L"Settings refreshed. Any requested confirmation must finish before its change is applied."));
+    Reload(s);Status(s,Text(L"SettingsWindowApplied",L"Settings refreshed. Any requested confirmation must finish before its change is applied."));
 }
 static void Activate(const std::shared_ptr<State>& s,int index){
     Rows(s);if(index<0||static_cast<std::size_t>(index)>=s->rows.size())return;const Node node=*s->rows[index];if(!node.enabled)return;

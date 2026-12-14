@@ -415,14 +415,19 @@ public:
         struct ConnectCleanupGuard
         {
             DiscordGatewayClient* self = nullptr;
+            bool clearResumeOnFailure = false;
             ~ConnectCleanupGuard()
             {
                 if (self != nullptr)
                 {
+                    if (clearResumeOnFailure)
+                    {
+                        self->ClearResumeSession();
+                    }
                     self->Close();
                 }
             }
-        } cleanupGuard{ this };
+        } cleanupGuard{ this, resume };
 
         session_ = OpenWinHttpSession(options_.browserUserAgent.c_str());
         if (session_ == nullptr)
@@ -527,6 +532,7 @@ public:
         }
         catch (...)
         {
+            if (resume) ClearResumeSession();
             Close();
             throw;
         }
@@ -535,20 +541,24 @@ public:
                 return heartbeatIntervalMs_.load() > 0 || !connected_.load() || CancellationRequested();
             }, options_.helloTimeoutMs))
         {
+            if (resume) ClearResumeSession();
             Close();
             throw std::runtime_error("Did not receive Gateway HELLO before timeout.");
         }
         if (CancellationRequested())
         {
+            if (resume) ClearResumeSession();
             Close();
             throw std::runtime_error("Gateway connection cancelled.");
         }
         if (!connected_.load())
         {
             const std::wstring helloError = GetLastConnectError();
+            if (resume) ClearResumeSession();
             Close();
             throw std::runtime_error(helloError.empty() ? std::string("Gateway disconnected before HELLO.") : WideToUtf8(helloError));
         }
+        cleanupGuard.clearResumeOnFailure = false;
 
         try
         {

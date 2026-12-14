@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <bcrypt.h>
 #include <commctrl.h>
+#include <objbase.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
 #include <winver.h>
@@ -2589,6 +2590,19 @@ static int RunControlWindow(const GateConfig& config)
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 {
+    const HRESULT comInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    struct ComApartmentGuard
+    {
+        bool initialized = false;
+        ~ComApartmentGuard()
+        {
+            if (initialized)
+            {
+                CoUninitialize();
+            }
+        }
+    } comGuard{ SUCCEEDED(comInit) };
+
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     std::wstring command;

@@ -50,7 +50,11 @@ inline std::wstring RssXmlEscape(const std::wstring& text) {
     for (wchar_t c : text) switch(c) {
     case L'&': out += L"&amp;"; break; case L'<': out += L"&lt;"; break;
     case L'>': out += L"&gt;"; break; case L'\"': out += L"&quot;"; break;
-    case L'\'': out += L"&apos;"; break; default: out += c;
+    case L'\'': out += L"&apos;"; break;
+    default:
+        if (c == L'\t' || c == L'\n' || c == L'\r' || (c >= 0x20 && c != 0xFFFE && c != 0xFFFF))
+            out += c;
+        break;
     }
     return out;
 }

@@ -89,6 +89,7 @@ have public change notifications. No XAML properties or native actions are chang
 #include <cmath>
 #include <cstdint>
 #include <cwchar>
+#include <functional>
 #include <iomanip>
 #include <locale>
 #include <memory>
@@ -826,6 +827,7 @@ HMODULE GetCurrentModuleHandle() {
 
 // Implemented below. The snapshot scheduler runs on a worker thread, but all
 // XAML object/property access is marshalled back to LockApp's CoreWindow thread.
+bool RunFromWindowThread(HWND hWnd, std::function<void()> fn);
 bool RunFromWindowThread(HWND hWnd, void(WINAPI* proc)(PVOID), PVOID param);
 std::vector<HWND> GetCoreWindows();
 
@@ -1300,8 +1302,31 @@ private:
                << static_cast<unsigned long>(p.MetadataBits) << L"}";
         }
 
-        CoTaskMemFree(sources);
-        CoTaskMemFree(values);
+        auto freeBstr = [](BSTR b) {
+            if (b) {
+                SysFreeString(b);
+            }
+        };
+        if (sources) {
+            for (unsigned int i = 0; i < sourceCount; ++i) {
+                freeBstr(sources[i].TargetType);
+                freeBstr(sources[i].Name);
+                freeBstr(sources[i].SrcInfo.FileName);
+                freeBstr(sources[i].SrcInfo.Hash);
+            }
+            CoTaskMemFree(sources);
+        }
+        if (values) {
+            for (unsigned int i = 0; i < propertyCount; ++i) {
+                freeBstr(values[i].Type);
+                freeBstr(values[i].DeclaringType);
+                freeBstr(values[i].ValueType);
+                freeBstr(values[i].ItemType);
+                freeBstr(values[i].Value);
+                freeBstr(values[i].PropertyName);
+            }
+            CoTaskMemFree(values);
+        }
         ss << L"]";
     }
 
@@ -1580,12 +1605,12 @@ private:
     void TakeInteractionTrace() {
         auto windows = GetCoreWindows();
         if (windows.empty()) return;
-        TraceRequest request{this, {}};
-        if (RunFromWindowThread(windows.front(), [](PVOID param) {
-                auto& request = *static_cast<TraceRequest*>(param);
-                request.watcher->CollectInteractionTrace(request);
-            }, &request)) {
-            g_writer.WriteBatch(request.records);
+        auto request = std::make_shared<TraceRequest>();
+        request->watcher = this;
+        if (RunFromWindowThread(windows.front(), [request]() {
+                request->watcher->CollectInteractionTrace(*request);
+            })) {
+            g_writer.WriteBatch(request->records);
         }
     }
 
@@ -1724,31 +1749,33 @@ private:
             return;
         }
 
-        SnapshotRequest request;
-        request.watcher = this;
-        request.sequence = m_snapshotCount + 1;
-        request.generation = generation;
-        request.reason = reason;
+        auto request = std::make_shared<SnapshotRequest>();
+        request->watcher = this;
+        request->sequence = m_snapshotCount + 1;
+        request->generation = generation;
+        request->reason = reason;
 
-        if (!RunFromWindowThread(coreWindow, SnapshotUiThreadProc, &request)) {
+        if (!RunFromWindowThread(coreWindow, [request]() {
+                request->watcher->CollectSnapshotOnUiThread(*request);
+            })) {
             Wh_Log(L"Failed to marshal XAML snapshot to LockApp CoreWindow thread");
             return;
         }
 
         std::vector<std::wstring> batch;
-        batch.reserve(request.elementRecords.size() + 2);
+        batch.reserve(request->elementRecords.size() + 2);
 
         std::wostringstream begin;
         begin.imbue(std::locale::classic());
         begin << std::setprecision(9);
         begin << L"{\"event\":\"snapshotBegin\",\"elapsedMs\":" << GetTickCount64()-m_startedTick << L",\"sequence\":"
-              << request.sequence << L",\"generation\":" << request.generation
+              << request->sequence << L",\"generation\":" << request->generation
               << L",\"reason\":";
-        AppendJsonString(begin, request.reason);
-        begin << L",\"attempted\":" << request.attempted << L"}";
+        AppendJsonString(begin, request->reason);
+        begin << L",\"attempted\":" << request->attempted << L"}";
         batch.push_back(begin.str());
 
-        for (auto& record : request.elementRecords) {
+        for (auto& record : request->elementRecords) {
             batch.push_back(std::move(record));
         }
 
@@ -1756,10 +1783,10 @@ private:
         end.imbue(std::locale::classic());
         end << std::setprecision(9);
         end << L"{\"event\":\"snapshotEnd\",\"elapsedMs\":" << GetTickCount64()-m_startedTick << L",\"sequence\":"
-            << request.sequence << L",\"generation\":" << request.generation
-            << L",\"captured\":" << request.captured
-            << L",\"failures\":" << request.failures
-            << L",\"durationMs\":" << request.durationMs << L"}";
+            << request->sequence << L",\"generation\":" << request->generation
+            << L",\"captured\":" << request->captured
+            << L",\"failures\":" << request->failures
+            << L",\"durationMs\":" << request->durationMs << L"}";
         batch.push_back(end.str());
 
         g_writer.WriteBatch(std::move(batch));
@@ -1773,10 +1800,10 @@ private:
             m_verificationSnapshotTaken = true;
         }
 
-        if (request.failures) Wh_Log(L"XAML snapshot %u completed with errors: %u/%u elements, %u failures, %I64u ms (%s)",
-               request.sequence, request.captured, request.attempted,
-               request.failures,
-               static_cast<unsigned long long>(request.durationMs), reason);
+        if (request->failures) Wh_Log(L"XAML snapshot %u completed with errors: %u/%u elements, %u failures, %I64u ms (%s)",
+               request->sequence, request->captured, request->attempted,
+               request->failures,
+               static_cast<unsigned long long>(request->durationMs), reason);
     }
 
     void CollectSnapshotOnUiThread(SnapshotRequest& request) {
@@ -2061,23 +2088,32 @@ void UninitializeTap() {
 
 using RunFromWindowThreadProc_t = void(WINAPI*)(PVOID);
 
-bool RunFromWindowThread(HWND hWnd, RunFromWindowThreadProc_t proc,
-                         PVOID param) {
+bool RunFromWindowThread(HWND hWnd, std::function<void()> fn) {
     static const UINT message =
         RegisterWindowMessageW(L"Windhawk_RunFromWindowThread_" WH_MOD_ID);
 
-    struct CallParam {
-        RunFromWindowThreadProc_t proc;
-        PVOID param;
-    } call{proc, param};
+    struct CallState {
+        std::function<void()> fn;
+    };
+
+    static std::mutex pendingMutex;
+    static std::unordered_map<ULONG_PTR, std::shared_ptr<CallState>> pendingCalls;
+    static std::atomic<ULONG_PTR> nextCallId{1};
 
     DWORD threadId = GetWindowThreadProcessId(hWnd, nullptr);
     if (!threadId) {
         return false;
     }
     if (threadId == GetCurrentThreadId()) {
-        proc(param);
+        fn();
         return true;
+    }
+
+    auto state = std::make_shared<CallState>(CallState{std::move(fn)});
+    const ULONG_PTR callId = nextCallId.fetch_add(1, std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lock(pendingMutex);
+        pendingCalls.emplace(callId, state);
     }
 
     HHOOK hook = SetWindowsHookExW(
@@ -2086,23 +2122,44 @@ bool RunFromWindowThread(HWND hWnd, RunFromWindowThreadProc_t proc,
             if (code == HC_ACTION) {
                 auto cwp = reinterpret_cast<const CWPSTRUCT*>(lParam);
                 if (cwp->message == message) {
-                    auto call = reinterpret_cast<CallParam*>(cwp->lParam);
-                    call->proc(call->param);
+                    std::shared_ptr<CallState> claimed;
+                    {
+                        std::lock_guard<std::mutex> lock(pendingMutex);
+                        auto it = pendingCalls.find(static_cast<ULONG_PTR>(cwp->lParam));
+                        if (it != pendingCalls.end()) {
+                            claimed = std::move(it->second);
+                            pendingCalls.erase(it);
+                        }
+                    }
+                    if (claimed) {
+                        claimed->fn();
+                    }
                 }
             }
             return CallNextHookEx(nullptr, code, wParam, lParam);
         },
         nullptr, threadId);
     if (!hook) {
+        std::lock_guard<std::mutex> lock(pendingMutex);
+        pendingCalls.erase(callId);
         return false;
     }
 
     DWORD_PTR result = 0;
     const bool sent =
-        SendMessageTimeoutW(hWnd, message, 0, reinterpret_cast<LPARAM>(&call),
+        SendMessageTimeoutW(hWnd, message, 0, static_cast<LPARAM>(callId),
                             SMTO_ABORTIFHUNG | SMTO_NORMAL, 2000, &result) != 0;
     UnhookWindowsHookEx(hook);
+    {
+        std::lock_guard<std::mutex> lock(pendingMutex);
+        pendingCalls.erase(callId);
+    }
     return sent;
+}
+
+bool RunFromWindowThread(HWND hWnd, RunFromWindowThreadProc_t proc,
+                         PVOID param) {
+    return RunFromWindowThread(hWnd, [proc, param]() { proc(param); });
 }
 
 void OnWindowCreated(HWND hWnd, LPCWSTR className) {

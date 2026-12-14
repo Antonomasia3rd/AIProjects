@@ -102,39 +102,6 @@ inline bool CivilOffset(const std::wstring& clock, Date date, UTC instant, int& 
     return true;
 }
 
-inline bool ParseDayJson(const std::string& bytes, Date requested, Day& result, std::wstring& error) {
-    result = {}; error = L"PrayerTimes returned an invalid or incomplete daily schedule.";
-    if (bytes.size() > 1048576) return false;
-    const auto json = bytes.compare(0,3,"\xEF\xBB\xBF") == 0 ? bytes.substr(3) : bytes;
-    if (!source_detail::Document(json)) return false;
-    int code = 0;
-    if (!source_detail::Number(json,"code",code)) return false;
-    if (code != 200) { error = L"PrayerTimes API returned status " + std::to_wstring(code) + L"."; return false; }
-    std::string data,meta,timings,date,gregorian,hijri;
-    if (!source_detail::Object(json,"data",data) || !source_detail::Object(data,"meta",meta) ||
-        !source_detail::Object(data,"timings",timings) || !source_detail::Object(data,"date",date) ||
-        !source_detail::Object(date,"gregorian",gregorian)) return false;
-    Day day; std::wstring formattedDate;
-    if (!aip::TryExtractJsonStringValue(gregorian,"date",formattedDate) || !ParseDate(formattedDate,day.date,true) || day.date != requested ||
-        !aip::TryExtractJsonStringValue(meta,"timezone",day.timeZone) || day.timeZone.empty()) return false;
-    if (source_detail::Object(date,"hijri",hijri)) aip::TryExtractJsonStringValue(hijri,"date",day.hijriDate);
-    static const char* keys[] = {"Fajr","Dhuhr","Asr","Maghrib","Isha"};
-    for (size_t i=0; i<5; ++i) {
-        std::wstring value; IsoTime parsed;
-        if (!aip::TryExtractJsonStringValue(timings,keys[i],value) || !ParseIso8601(value,parsed)) {
-            error = std::wstring(L"PrayerTimes is missing a valid explicit-offset ") + PrayerName(static_cast<PrayerId>(i)) + L" time."; return false;
-        }
-        day.prayers[i] = {static_cast<PrayerId>(i),parsed.utcSeconds,parsed.offsetMinutes};
-    }
-    std::wstring sunrise; IsoTime parsedSunrise;
-    if (aip::TryExtractJsonStringValue(timings,"Sunrise",sunrise) && ParseIso8601(sunrise,parsedSunrise)) {
-        day.sunrise = {PrayerId::Sunrise,parsedSunrise.utcSeconds,parsedSunrise.offsetMinutes}; day.hasSunrise = true;
-    }
-    day.offsetMinutes = day.prayers[1].offsetMinutes;
-    if (!ValidDay(day)) return false;
-    result = std::move(day); error.clear(); return true;
-}
-
 inline bool ParseDayJson(const std::string& bytes, const std::string& civilBytes, Date requested, Day& result, std::wstring& error) {
     result = {}; error = L"PrayerTimes returned an invalid or incomplete daily schedule.";
     if (bytes.size() > 1048576 || civilBytes.size() > 1048576) return false;
@@ -231,10 +198,10 @@ inline Data Refresh(const Configuration& input, UTC now, const Data& previous = 
             body.assign(response.body.begin(),response.body.end()); return true;
         };
         auto fetch = [&](Date date) {
-            std::string iso;
-            if (!download(date,true,iso)) return false;
+            std::string iso,civil;
+            if (!download(date,true,iso) || !download(date,false,civil)) return false;
             Day day;
-            if (!ParseDayJson(iso,date,day,error)) return false;
+            if (!ParseDayJson(iso,civil,date,day,error)) return false;
             day.fetchedAtUtc = now; source_detail::Store(data,std::move(day)); data.lastSuccessUtc = now; return true;
         };
         if (source_detail::Expired(FindDay(data,today),cfg,now) && !fetch(today)) return fail(error);
