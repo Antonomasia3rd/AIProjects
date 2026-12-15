@@ -239,7 +239,7 @@ static void StartJob(const std::shared_ptr<State>& state,const aip::kuro::auth::
     if(retry&&!RetryableRoles(state))return;
     auto job=std::make_shared<Job>();job->sequence=state->sequence=++nextSequence;
     const auto& sourceCredentials=retry?retry->credentials:state->credentials;
-    job->credentials=sourceCredentials?std::make_shared<aip::kuro::auth::Credentials>(*sourceCredentials):nullptr;
+    if(sourceCredentials){auto copy=std::make_shared<aip::kuro::auth::Credentials>();copy->email=sourceCredentials->email;copy->password=sourceCredentials->password;copy->deviceId=sourceCredentials->deviceId;job->credentials=std::move(copy);}
     job->proof=proof;
     if(retry){job->lookupOnly=true;job->result.status=aip::kuro::auth::Status::Authenticated;job->result.token=retry->result.token;}
     if(state->job)state->job->canceled=true;

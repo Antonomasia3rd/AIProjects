@@ -123,8 +123,8 @@ int wmain(int argc, wchar_t** argv) {
         Check(run(L"partial", 2000).status == Status::InvalidBitmap && preserved(), "a success reply with truncated BMP is rejected before publishing");
         const auto blank = run(L"blank", 2000);
         Check(blank.status == Status::CaptureFailed && (blank.flags & RejectedBlank) && preserved(), "blank rejection metadata crosses the helper boundary without altering output");
-        const auto small = run(L"small", 2000);
-        Check(small.status == Status::CaptureFailed && (small.flags & RejectedTooSmall) && small.minimumWidth == 1 && small.height == 1 && preserved(),
+        const auto tooSmall = run(L"small", 2000);
+        Check(tooSmall.status == Status::CaptureFailed && (tooSmall.flags & RejectedTooSmall) && tooSmall.minimumWidth == 1 && tooSmall.height == 1 && preserved(),
             "dimension rejection metadata crosses the helper boundary intact");
         {
             // The outer Job is only a fixture safety net. Its two-process

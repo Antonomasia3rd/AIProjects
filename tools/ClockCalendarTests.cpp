@@ -4,7 +4,9 @@
 #include <iostream>
 #include <stdexcept>
 #define DESKTOPSTUB_CLOCK_CALENDAR_TESTING 1
+#include "../dependencies/content_engine.h"
 #include "../dependencies/content_sources/clock_calendar_model.h"
+static std::wstring IniReadS(const wchar_t*,const wchar_t*,const wchar_t* fallback){return fallback?fallback:L"";}
 #include "../dependencies/DesktopStub/ga_clock_calendar.inc"
 using namespace aip::datetime;
 namespace {
