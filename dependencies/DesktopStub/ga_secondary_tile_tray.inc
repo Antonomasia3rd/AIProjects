@@ -178,7 +178,7 @@ static int ChoosePrayerContentMapping(HWND owner)
     POINT point{}; GetCursorPos(&point); if (owner) SetForegroundWindow(owner);
     const auto selected = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, owner, nullptr);
     DestroyMenu(menu); if (owner) AfterTrayPopupClosed(owner);
-    return selected >= 1 && selected <= static_cast<UINT>(count) ? static_cast<int>(selected) : 0;
+    return selected >= 1 && static_cast<UINT>(selected) <= static_cast<UINT>(count) ? static_cast<int>(selected) : 0;
 #endif
 }
 
