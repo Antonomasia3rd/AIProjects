@@ -95,6 +95,25 @@ export async function upsertSerializedMessages(
 ): Promise<void> {
   if (records.length === 0) return;
 
+  const dedupedById = new Map<string, SerializedMessageRecord>();
+  for (const record of records) {
+    const existing = dedupedById.get(record.message_id);
+    if (!existing) {
+      dedupedById.set(record.message_id, record);
+      continue;
+    }
+    const existingUpdated = existing.message_updated_at
+      ? Date.parse(existing.message_updated_at)
+      : Number.NEGATIVE_INFINITY;
+    const incomingUpdated = record.message_updated_at
+      ? Date.parse(record.message_updated_at)
+      : Number.NEGATIVE_INFINITY;
+    if (incomingUpdated >= existingUpdated) {
+      dedupedById.set(record.message_id, record);
+    }
+  }
+  const uniqueRecords = [...dedupedById.values()];
+
   await withDbRetry("upsertSerializedMessages", () => db.query(
     `
     WITH input AS (
@@ -160,7 +179,7 @@ export async function upsertSerializedMessages(
       AND EXCLUDED.message_updated_at IS NULL
     )
     `,
-    [JSON.stringify(records), retentionDays]
+    [JSON.stringify(uniqueRecords), retentionDays]
   ));
 }
 

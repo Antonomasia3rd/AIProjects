@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Threading;
 using System.Windows.Forms;
 using AIProjects.Dependencies;
@@ -187,6 +189,30 @@ static class SecureDesktopControlTests
                 File.WriteAllText(scriptTool, "@echo off");
                 Throws<ArgumentException>(() => SecureDesktopLauncherControl.ExecuteNative("install-service", scriptTool, ini), "Non-.exe native tools must be rejected before elevation.");
                 Check(run(new[] { "--configure-only", "--set", "Control.ServiceExecutable=" + scriptTool }) != 0, "Control.ServiceExecutable must reject non-.exe paths.");
+
+                var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+                var everyone = new SecurityIdentifier(WellKnownSidType.WorldSid, null);
+                var inheritOnlySecurity = new DirectorySecurity();
+                inheritOnlySecurity.SetOwner(admins);
+                inheritOnlySecurity.AddAccessRule(new FileSystemAccessRule(
+                    admins, FileSystemRights.FullControl,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                    PropagationFlags.None, AccessControlType.Allow));
+                inheritOnlySecurity.AddAccessRule(new FileSystemAccessRule(
+                    everyone, FileSystemRights.FullControl,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                    PropagationFlags.InheritOnly, AccessControlType.Allow));
+                Check(SecureDesktopLauncherControl.HasTrustedOwnerAndDacl(inheritOnlySecurity),
+                    "HasTrustedOwnerAndDacl must ignore InheritOnly ACEs.");
+
+                var activeUntrustedSecurity = new DirectorySecurity();
+                activeUntrustedSecurity.SetOwner(admins);
+                activeUntrustedSecurity.AddAccessRule(new FileSystemAccessRule(
+                    everyone, FileSystemRights.WriteData,
+                    InheritanceFlags.None, PropagationFlags.None, AccessControlType.Allow));
+                Check(!SecureDesktopLauncherControl.HasTrustedOwnerAndDacl(activeUntrustedSecurity),
+                    "HasTrustedOwnerAndDacl must reject active untrusted write ACEs.");
+
                 Console.WriteLine("SecureDesktop control checks passed: " + checks + ". No service, elevation, Startup or native launcher ran.");
                 return 0;
             }

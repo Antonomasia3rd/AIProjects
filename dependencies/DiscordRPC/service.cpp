@@ -88,17 +88,26 @@ class ActualTransport final : public Transport {
     std::unique_ptr<DiscordGatewayClient> gateway_;
     GatewayLoginPacer* pacer_ = nullptr; // Owned by the service worker and outlives this transport.
     bool autoGatewayPrepared_ = false;
+    bool gatewayPresencePrepared_ = false;
+    std::string preparedActivity_;
+    std::wstring preparedStatus_;
+    struct TokenWiper {
+        std::wstring& value;
+        ~TokenWiper() {
+            if (!value.empty()) SecureZeroMemory(&value[0], value.size() * sizeof(wchar_t));
+        }
+    };
     static std::wstring ClientId() {
         const auto client = Trim(IniReadS(L"general", L"client_id", L""));
         if (client.empty()) throw std::runtime_error("Missing [general] client_id.");
         return client;
     }
-    void ConnectGateway(const std::wstring& client, const std::string& activity, const std::wstring& status) {
+    bool ConnectGateway(const std::wstring& client, const std::string& activity, const std::wstring& status) {
         ipc_.reset();
         if(!g_embeddedOptions||!g_embeddedOptions->experimentalGatewayAcknowledged)
             throw std::runtime_error("Review the experimental personal-account warning before using Discord Gateway. No personal-token connection was started.");
         if (!IniReadB(L"gateway", L"supported", true)) throw std::runtime_error("Gateway transport is disabled in the profile.");
-        if (gateway_ && gateway_->IsConnected()) return;
+        if (gateway_ && gateway_->IsConnected()) return false;
         // Only full IDENTIFY logins consume the login pacer; a RESUME reuses
         // the existing session without a fresh IDENTIFY/READY burst.
         const bool willResume = gateway_ && gateway_->CanResume();
@@ -115,8 +124,9 @@ class ActualTransport final : public Transport {
         // transports. No migration, encryption or configuration write occurs.
         if (!gateway_) {
             auto token = ResolveDiscordToken();
+            TokenWiper tokenWiper{ token };
             if (token.empty()) throw std::runtime_error("Gateway sending needs a configured token.");
-            gateway_.reset(new DiscordGatewayClient(token, client, false, LoadGatewayOptions(), cancellation_.Callback()));
+            gateway_.reset(new DiscordGatewayClient(std::move(token), client, false, LoadGatewayOptions(), cancellation_.Callback()));
         }
         try {
             gateway_->Connect(activity, status);
@@ -127,6 +137,7 @@ class ActualTransport final : public Transport {
             throw;
         }
         if (pacer_ && gateway_->IdentifySent()) pacer_->LoggedIn(std::chrono::steady_clock::now());
+        return gateway_->InitialPresenceSentInIdentify();
     }
 public:
     explicit ActualTransport(GatewayLoginPacer* pacer = nullptr) : pacer_(pacer) {}
@@ -136,11 +147,18 @@ public:
     // Reload aborts it.
     void Prepare(const std::string& activity, const std::wstring& status, const Cancel& abort) override {
         autoGatewayPrepared_ = false;
+        gatewayPresencePrepared_ = false;
+        preparedActivity_.clear();
+        preparedStatus_.clear();
         const auto mode = NormalizeTransportMode(IniReadS(L"general", L"transport_mode", L"ipc"));
         if (mode == L"gateway") {
             if (gateway_ && gateway_->IsConnected()) return;
             auto operation = cancellation_.Begin(abort);
-            ConnectGateway(ClientId(), activity, status);
+            if (ConnectGateway(ClientId(), activity, status)) {
+                gatewayPresencePrepared_ = true;
+                preparedActivity_ = activity;
+                preparedStatus_ = status;
+            }
             return;
         }
         if (mode != L"auto") return;
@@ -155,11 +173,19 @@ public:
         } catch (...) {
             if (abort()) throw;
         }
-        if (!(gateway_ && gateway_->IsConnected())) ConnectGateway(client, activity, status);
+        if (!(gateway_ && gateway_->IsConnected()) && ConnectGateway(client, activity, status)) {
+            gatewayPresencePrepared_ = true;
+            preparedActivity_ = activity;
+            preparedStatus_ = status;
+        }
         autoGatewayPrepared_ = true;
     }
     void Send(const std::string& activity, const std::wstring& status, const Cancel& cancel) override {
         auto operation = cancellation_.Begin(cancel);
+        const bool alreadySentInIdentify = gatewayPresencePrepared_ && preparedActivity_ == activity && preparedStatus_ == status;
+        gatewayPresencePrepared_ = false;
+        preparedActivity_.clear();
+        preparedStatus_.clear();
         const auto client = ClientId();
         const auto ipc = [&] {
             if (!ipc_) ipc_.reset(new DiscordIpcClient(client, false, LoadIpcOptions(), cancellation_.Callback()));
@@ -171,7 +197,8 @@ public:
             ipc_->SetActivity(activity);
         };
         const auto gateway = [&] {
-            ConnectGateway(client, activity, status);
+            if (alreadySentInIdentify && gateway_ && gateway_->IsConnected()) return;
+            if (ConnectGateway(client, activity, status)) return;
             try {
                 gateway_->SetPresence(activity, status);
             } catch (...) {
@@ -190,6 +217,9 @@ public:
         } else ipc();
     }
     void Clear(const std::wstring& status, const Cancel& cancel) override {
+        gatewayPresencePrepared_ = false;
+        preparedActivity_.clear();
+        preparedStatus_.clear();
         auto operation = cancellation_.Begin(cancel);
         if (ipc_ && ipc_->IsConnected()) ipc_->ClearActivity();
         if (gateway_ && gateway_->IsConnected()) gateway_->ClearPresence(status);

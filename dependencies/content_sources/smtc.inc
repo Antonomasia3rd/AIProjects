@@ -189,11 +189,14 @@ inline winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSession
         if(sessions.size()>=64)break;const auto id=std::wstring(session.SourceAppUserModelId());
         std::wstring checked=id,issue;if(!NormalizeSmtcSelectionSetting(L"sessionappid",checked,issue)||checked.empty())continue;
         if(session==current)currentIndex=sessions.size();
-        sessions.push_back(session);ids.push_back(id);
+        sessions.push_back(session);ids.push_back(checked);
     }}catch(...){if(selection.mode!=L"Current")throw;}
     if(applications){*applications=ids;std::sort(applications->begin(),applications->end());applications->erase(std::unique(applications->begin(),applications->end()),applications->end());}
     if(selection.mode==L"Current")return current;
-    if(!selection.instance&&current!=nullptr&&std::wstring(current.SourceAppUserModelId())==selection.appId&&!selection.appId.empty())return current;
+    if(!selection.instance&&current!=nullptr&&!selection.appId.empty()){
+        std::wstring checked=std::wstring(current.SourceAppUserModelId()),issue;
+        if(NormalizeSmtcSelectionSetting(L"sessionappid",checked,issue)&&checked==selection.appId)return current;
+    }
     const auto index=SelectSmtcApplicationIndex(selection,ids,currentIndex);
     return index<sessions.size()?sessions[index]:Session{nullptr};
 }

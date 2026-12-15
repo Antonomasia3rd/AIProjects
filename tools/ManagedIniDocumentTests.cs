@@ -97,6 +97,13 @@ static class ManagedIniDocumentTests
             "parser retains empty sections and merges repeated sections using the last assignment");
         Throws<InvalidDataException>(delegate { ManagedIniFile.ParseDocumentText("[First]\n[broken=1\n"); },
             "document parser rejects malformed section headers instead of treating them as keys");
+        var unspacedComment = ManagedIniFile.ParseDocumentText(
+            "[First]\nPath = \"C:\\Dir\\\";comment with \"quote\"\nHash = \"C:\\Dir\\\"#comment with \"quote\"\n");
+        Check(Value(unspacedComment, "First", "Path") == "C:\\Dir\\" &&
+            Value(unspacedComment, "First", "Hash") == "C:\\Dir\\",
+            "parser stops before unspaced inline comments after a closing quote");
+        Throws<InvalidDataException>(delegate { ManagedIniFile.ParseDocumentText("\uFEFF\uFEFF[First]\nKey=1\n"); },
+            "document parser strips at most one leading BOM");
     }
 
     static void TestPureSnapshotChanges(string root)

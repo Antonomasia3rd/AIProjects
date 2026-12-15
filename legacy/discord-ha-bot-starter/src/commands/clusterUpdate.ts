@@ -391,9 +391,12 @@ export const clusterUpdateCommand: BotCommand = {
 
     const baseApplyAt = Date.now() + 5_000;
     const scheduled: string[] = [];
-    for (const [index, node] of targets.entries()) {
-      const applyDelayMs = 5_000 + index * 45_000;
-      const applyNotBeforeMs = baseApplyAt + index * 45_000;
+    let onlineStaggerIndex = 0;
+    for (const node of targets) {
+      const online = isOnline(node);
+      const staggerIndex = online ? onlineStaggerIndex++ : 0;
+      const applyDelayMs = 5_000 + staggerIndex * 45_000;
+      const applyNotBeforeMs = baseApplyAt + staggerIndex * 45_000;
       const commandId = await queueNodeUpdate(
         interaction.guildId,
         interaction.user.id,
@@ -404,7 +407,7 @@ export const clusterUpdateCommand: BotCommand = {
         applyDelayMs
       );
       scheduled.push(
-        `• ${isOnline(node) ? "🟢" : "⚫"} **${node.hostname}** (\`${node.node_id}\`)${
+        `• ${online ? "🟢" : "⚫"} **${node.hostname}** (\`${node.node_id}\`)${
           node.current_version ? ` currently v${node.current_version}` : ""
         } — command \`${commandId}\` — restart not before <t:${Math.floor(applyNotBeforeMs / 1000)}:T>`
       );

@@ -504,7 +504,7 @@ static std::wstring SanitizeExpandedToken(
             break;
         }
     }
-    if (inDoubleQuotes) {
+    auto escapeTrailingForFollowingQuote = [&]() {
         bool allBackslashes = true;
         for (wchar_t ch : sanitized) {
             if (ch != L'\\') {
@@ -513,14 +513,22 @@ static std::wstring SanitizeExpandedToken(
             }
         }
         DoubleTrailingBackslashes(sanitized);
-        if (allBackslashes && followedByQuote && (precedingBackslashes % 2) != 0) {
+        if (allBackslashes && (precedingBackslashes % 2) != 0) {
             sanitized.push_back(L'\\');
+        }
+    };
+    if (inDoubleQuotes) {
+        if (followedByQuote) {
+            escapeTrailingForFollowingQuote();
         }
         return sanitized;
     }
     if (hasWhitespace) {
         DoubleTrailingBackslashes(sanitized);
         return Quote(sanitized);
+    }
+    if (followedByQuote) {
+        escapeTrailingForFollowingQuote();
     }
     return sanitized;
 }
@@ -609,25 +617,133 @@ static std::wstring ExpandTokens(const std::wstring& value, const ProgramConfig&
     return result;
 }
 
-static bool EnablePrivilege(const wchar_t* name)
+static bool EnablePrivilegeOnToken(HANDLE token, const wchar_t* name)
 {
-    HANDLE token = nullptr;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token)) {
+    if (!token) {
         return false;
     }
 
     TOKEN_PRIVILEGES tp = {};
     tp.PrivilegeCount = 1;
     if (!LookupPrivilegeValueW(nullptr, name, &tp.Privileges[0].Luid)) {
-        CloseHandle(token);
         return false;
     }
 
     tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
-    AdjustTokenPrivileges(token, FALSE, &tp, sizeof(tp), nullptr, nullptr);
+    if (!AdjustTokenPrivileges(token, FALSE, &tp, sizeof(tp), nullptr, nullptr)) {
+        return false;
+    }
+    return GetLastError() == ERROR_SUCCESS;
+}
+
+struct ScopedLaunchPrivileges
+{
+    bool impersonating = false;
+    aip::UniqueKernelHandle threadToken;
+
+    bool Acquire()
+    {
+        if (!ImpersonateSelf(SecurityImpersonation)) {
+            return false;
+        }
+        impersonating = true;
+
+        HANDLE rawThreadToken = nullptr;
+        if (!OpenThreadToken(
+                GetCurrentThread(),
+                TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+                TRUE,
+                &rawThreadToken)) {
+            Release();
+            return false;
+        }
+        threadToken.Reset(rawThreadToken);
+
+        if (!EnablePrivilegeOnToken(threadToken.Get(), SE_ASSIGNPRIMARYTOKEN_NAME) ||
+            !EnablePrivilegeOnToken(threadToken.Get(), SE_INCREASE_QUOTA_NAME) ||
+            !EnablePrivilegeOnToken(threadToken.Get(), SE_TCB_NAME)) {
+            Release();
+            return false;
+        }
+        return true;
+    }
+
+    void Release() noexcept
+    {
+        threadToken.Reset();
+        if (impersonating) {
+            RevertToSelf();
+            impersonating = false;
+        }
+    }
+
+    ~ScopedLaunchPrivileges()
+    {
+        Release();
+    }
+};
+
+static bool StripUnneededChildPrivileges(HANDLE token)
+{
+    if (!token) {
+        return false;
+    }
+
+    DWORD needed = 0;
+    GetTokenInformation(token, TokenPrivileges, nullptr, 0, &needed);
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || needed < sizeof(TOKEN_PRIVILEGES)) {
+        return AdjustTokenPrivileges(token, TRUE, nullptr, 0, nullptr, nullptr) != FALSE;
+    }
+
+    std::vector<BYTE> buffer(needed);
+    if (!GetTokenInformation(token, TokenPrivileges, buffer.data(), needed, &needed)) {
+        return false;
+    }
+
+    LUID changeNotifyLuid = {};
+    const bool keepChangeNotify =
+        LookupPrivilegeValueW(nullptr, SE_CHANGE_NOTIFY_NAME, &changeNotifyLuid) != FALSE;
+
+    TOKEN_PRIVILEGES* privileges = reinterpret_cast<TOKEN_PRIVILEGES*>(buffer.data());
+    std::vector<LUID_AND_ATTRIBUTES> toRemove;
+    toRemove.reserve(privileges->PrivilegeCount);
+    for (DWORD i = 0; i < privileges->PrivilegeCount; ++i) {
+        const LUID& luid = privileges->Privileges[i].Luid;
+        if (keepChangeNotify &&
+            luid.LowPart == changeNotifyLuid.LowPart &&
+            luid.HighPart == changeNotifyLuid.HighPart) {
+            continue;
+        }
+        LUID_AND_ATTRIBUTES entry = {};
+        entry.Luid = luid;
+        entry.Attributes = SE_PRIVILEGE_REMOVED;
+        toRemove.push_back(entry);
+    }
+    if (toRemove.empty()) {
+        return true;
+    }
+
+    const size_t removeBytes =
+        sizeof(DWORD) + toRemove.size() * sizeof(LUID_AND_ATTRIBUTES);
+    std::vector<BYTE> removeBuffer(removeBytes);
+    TOKEN_PRIVILEGES* removeTp = reinterpret_cast<TOKEN_PRIVILEGES*>(removeBuffer.data());
+    removeTp->PrivilegeCount = static_cast<DWORD>(toRemove.size());
+    std::memcpy(
+        removeTp->Privileges,
+        toRemove.data(),
+        toRemove.size() * sizeof(LUID_AND_ATTRIBUTES));
+
+    if (!AdjustTokenPrivileges(
+            token,
+            FALSE,
+            removeTp,
+            static_cast<DWORD>(removeBuffer.size()),
+            nullptr,
+            nullptr)) {
+        return false;
+    }
     DWORD err = GetLastError();
-    CloseHandle(token);
-    return err == ERROR_SUCCESS;
+    return err == ERROR_SUCCESS || err == ERROR_NOT_ALL_ASSIGNED;
 }
 
 static bool IsLocalSystemProcess(DWORD pid)
@@ -1133,9 +1249,8 @@ static bool LaunchProgramOnDesktop(const AppConfig& config, const ProgramConfig&
         verifiedProgram.workingDirectory = workingDirectoryPin.finalPath;
     }
 
-    if (!EnablePrivilege(SE_ASSIGNPRIMARYTOKEN_NAME) ||
-        !EnablePrivilege(SE_INCREASE_QUOTA_NAME) ||
-        !EnablePrivilege(SE_TCB_NAME)) {
+    ScopedLaunchPrivileges launchPrivileges;
+    if (!launchPrivileges.Acquire()) {
         LogServiceWarning(L"Could not enable required token privileges for session " + std::to_wstring(session.id));
         return false;
     }
@@ -1162,23 +1277,8 @@ static bool LaunchProgramOnDesktop(const AppConfig& config, const ProgramConfig&
     }
     aip::UniqueKernelHandle primaryToken(rawPrimaryToken);
 
-    auto disableTokenPrivilege = [](HANDLE token, const wchar_t* privilegeName) -> bool {
-        TOKEN_PRIVILEGES tp = {};
-        tp.PrivilegeCount = 1;
-        if (!LookupPrivilegeValueW(nullptr, privilegeName, &tp.Privileges[0].Luid)) {
-            return false;
-        }
-        tp.Privileges[0].Attributes = SE_PRIVILEGE_REMOVED;
-        if (!AdjustTokenPrivileges(token, FALSE, &tp, sizeof(tp), nullptr, nullptr)) {
-            return false;
-        }
-        DWORD err = GetLastError();
-        return err == ERROR_SUCCESS || err == ERROR_NOT_ALL_ASSIGNED;
-    };
-    if (!disableTokenPrivilege(primaryToken.Get(), SE_TCB_NAME) ||
-        !disableTokenPrivilege(primaryToken.Get(), SE_ASSIGNPRIMARYTOKEN_NAME) ||
-        !disableTokenPrivilege(primaryToken.Get(), SE_INCREASE_QUOTA_NAME)) {
-        LogServiceWarning(L"Could not disable sensitive privileges on child token for session " + std::to_wstring(session.id));
+    if (!StripUnneededChildPrivileges(primaryToken.Get())) {
+        LogServiceWarning(L"Could not strip unneeded privileges on child token for session " + std::to_wstring(session.id));
         return false;
     }
 

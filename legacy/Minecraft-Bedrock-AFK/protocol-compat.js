@@ -6,18 +6,33 @@ const PROTOCOL_2193_NUMBER = 2193
 const PROTOCOL_2193_RESPAWN_ACTION = 6
 const PROTOCOL_2193_RESPAWN_FACE = -1
 
+let cachedSerializerLookup = null
+
 function loadCreateSerializer () {
+  if (cachedSerializerLookup) return cachedSerializerLookup
   try {
     const serializerModule = require('bedrock-protocol/src/transforms/serializer')
     if (!serializerModule || typeof serializerModule.createSerializer !== 'function') {
-      throw new Error('bedrock-protocol/src/transforms/serializer did not export createSerializer()')
+      cachedSerializerLookup = {
+        createSerializer: null,
+        error: new Error('bedrock-protocol/src/transforms/serializer did not export createSerializer()')
+      }
+      return cachedSerializerLookup
     }
-    return serializerModule.createSerializer
+    cachedSerializerLookup = {
+      createSerializer: serializerModule.createSerializer,
+      error: null
+    }
+    return cachedSerializerLookup
   } catch (error) {
-    throw new Error(
-      `Unable to load bedrock-protocol internal serializer ('bedrock-protocol/src/transforms/serializer'). ` +
-      `Ensure bedrock-protocol is installed and compatible with protocol-compat.js: ${error?.message || error}`
-    )
+    cachedSerializerLookup = {
+      createSerializer: null,
+      error: new Error(
+        `Unable to load bedrock-protocol internal serializer ('bedrock-protocol/src/transforms/serializer'). ` +
+        `Falling back to default symbolic respawn token: ${error?.message || error}`
+      )
+    }
+    return cachedSerializerLookup
   }
 }
 
@@ -133,9 +148,24 @@ function isProtocol2193Target (version, protocolVersion) {
 
 function resolveRespawnActionCompat (versionOrOptions) {
   const target = resolveTargetVersion(versionOrOptions)
-  const createSerializer = target.createSerializer || loadCreateSerializer()
-  const serializer = createSerializer(target.version)
   const shimEligible = isProtocol2193Target(target.version, target.protocolVersion)
+  let createSerializer = target.createSerializer
+  if (!createSerializer) {
+    const loaded = loadCreateSerializer()
+    createSerializer = loaded.createSerializer
+    if (!createSerializer) {
+      return {
+        version: target.version,
+        token: 'respawn',
+        expectedOrdinal: shimEligible ? PROTOCOL_2193_RESPAWN_ACTION : null,
+        symbolicRespawnOrdinal: null,
+        observed: { fallback: loaded.error?.message || 'serializer unavailable' },
+        mapperShimActive: false,
+        fallback: true
+      }
+    }
+  }
+  const serializer = createSerializer(target.version)
   const candidates = shimEligible ? ['respawn', 'stop_sleeping'] : ['respawn']
   const observed = {}
 

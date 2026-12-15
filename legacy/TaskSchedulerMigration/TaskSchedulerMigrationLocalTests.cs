@@ -334,6 +334,22 @@ static class TaskSchedulerMigrationLocalTests
 
             output = CaptureMain(
                 PrivateMethod("Main"),
+                new[] { "--ini", profile, "--startup", "--set", "Settings.Confirm=0" },
+                out result);
+            Check(
+                result == 1 && File.ReadAllText(profile) == beforeInvalidUpdate,
+                "--startup cannot bypass --configure-only for non-Startup --set mutations");
+
+            output = CaptureMain(
+                PrivateMethod("Main"),
+                new[] { "--ini", profile, "--tray", "--startup", "--set", "Settings.Confirm=0" },
+                out result);
+            Check(
+                result == 1 && File.ReadAllText(profile) == beforeInvalidUpdate,
+                "--tray --startup rejects non-Startup --set mutations");
+
+            output = CaptureMain(
+                PrivateMethod("Main"),
                 new[] { "--ini", profile, "--old-sid", "S-1-5-18", "--configure-only" },
                 out result);
             Check(

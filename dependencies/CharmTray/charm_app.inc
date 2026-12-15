@@ -51,6 +51,10 @@ static UINT g_taskbarCreated = 0;
 static UINT g_instanceMessage = 0;
 static bool g_trayCreated = false;
 static bool g_trayVersion4 = true;
+static constexpr UINT_PTR kTrayRetryTimerId = 1;
+static constexpr UINT kTrayRetryIntervalMs = 2000;
+static constexpr int kMaxTrayStartupRetries = 30;
+static int g_trayRetryCount = 0;
 static POINT g_lastTrayAnchor = {};
 static bool g_useLastTrayAnchor = false;
 static bool g_menuOpen = false;
@@ -1353,9 +1357,15 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     if (g_taskbarCreated != 0 && msg == g_taskbarCreated)
     {
         g_trayCreated = false;
-        if (!AddTrayIcon(hwnd))
+        if (AddTrayIcon(hwnd))
         {
-            LogLine(L"Failed to restore the tray icon after Explorer restarted.");
+            KillTimer(hwnd, kTrayRetryTimerId);
+        }
+        else
+        {
+            LogLine(L"Failed to restore the tray icon after Explorer restarted; scheduling retry.");
+            g_trayRetryCount = 0;
+            SetTimer(hwnd, kTrayRetryTimerId, kTrayRetryIntervalMs, nullptr);
         }
         return 0;
     }
@@ -1455,7 +1465,24 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
 
+    case WM_TIMER:
+        if (wp == kTrayRetryTimerId)
+        {
+            if (g_trayCreated || AddTrayIcon(hwnd))
+            {
+                KillTimer(hwnd, kTrayRetryTimerId);
+            }
+            else if (++g_trayRetryCount >= kMaxTrayStartupRetries)
+            {
+                LogLine(L"Tray icon retry limit reached; remaining resident for TaskbarCreated.");
+                KillTimer(hwnd, kTrayRetryTimerId);
+            }
+            return 0;
+        }
+        break;
+
     case WM_DESTROY:
+        KillTimer(hwnd, kTrayRetryTimerId);
         RemoveTrayIcon();
         PostQuitMessage(0);
         return 0;
@@ -1630,13 +1657,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int)
 
     if (!AddTrayIcon(hwnd))
     {
-        ShowStartupError(L"Failed to add the tray icon.");
-        DestroyWindow(hwnd);
-        UnregisterClassW(kWindowClass, hInstance);
-        CoUninitialize();
-        ReleaseMutex(hMutex);
-        CloseHandle(hMutex);
-        return 1;
+        LogLine(L"Initial tray icon registration failed; scheduling retry and waiting for TaskbarCreated.");
+        g_trayRetryCount = 0;
+        if (SetTimer(hwnd, kTrayRetryTimerId, kTrayRetryIntervalMs, nullptr) == 0)
+        {
+            LogLine(L"Failed to schedule tray icon retry timer; remaining resident for TaskbarCreated.");
+        }
     }
 
     MSG msg = {};

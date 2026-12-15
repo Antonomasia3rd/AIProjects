@@ -196,8 +196,11 @@ static class DNSAutoUpdate
                 throw new IOException("Could not inspect the existing Startup shortcut: " + startupQueryError);
         }
 
-        if (!PersistSettingsAtomically(commandLine.Settings))
-            throw new IOException("Could not persist the command-line setting batch.");
+        string persistError;
+        if (!PersistSettingsAtomically(commandLine.Settings, out persistError))
+            throw new IOException(String.IsNullOrEmpty(persistError)
+                ? "Could not persist the command-line setting batch."
+                : "Could not persist the command-line setting batch: " + persistError);
 
         Options initialSettings = LoadRuntimeSettings();
         if (!commandLine.Once)
@@ -513,10 +516,13 @@ static class DNSAutoUpdate
         if (MatchesSetting(value, WhatIfKey, "what-if")) return WhatIfKey;
         if (MatchesSetting(value, ConfirmKey, "confirm")) return ConfirmKey;
         if (MatchesSetting(value, EnabledKey, "enabled")) return EnabledKey;
-        if (MatchesSetting(value, StartupKey, "run-at-startup")) return StartupKey;
+        if (MatchesSetting(value, StartupKey, "run-at-startup") ||
+            String.Equals(value, "startup", StringComparison.OrdinalIgnoreCase)) return StartupKey;
         if (MatchesSetting(value, ShowTrayKey, "show-tray-icon") ||
-            String.Equals(value, "show-tray", StringComparison.OrdinalIgnoreCase)) return ShowTrayKey;
-        if (MatchesSetting(value, DropdownKey, "show-menu-as-dropdown")) return DropdownKey;
+            String.Equals(value, "show-tray", StringComparison.OrdinalIgnoreCase) ||
+            String.Equals(value, "tray", StringComparison.OrdinalIgnoreCase)) return ShowTrayKey;
+        if (MatchesSetting(value, DropdownKey, "show-menu-as-dropdown") ||
+            String.Equals(value, "dropdown", StringComparison.OrdinalIgnoreCase)) return DropdownKey;
         return null;
     }
 
@@ -795,12 +801,22 @@ static class DNSAutoUpdate
         return Path.GetFullPath(path);
     }
 
-    static bool PersistSettingsAtomically(IDictionary<string, string> settings)
+    static bool PersistSettingsAtomically(IDictionary<string, string> settings, out string error)
     {
+        error = null;
         if (settings == null || settings.Count == 0)
         {
-            ManagedIniFile.EnsureExists(iniFile);
-            return true;
+            try
+            {
+                ManagedIniFile.EnsureExists(iniFile);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                Diagnostic("Could not ensure settings file exists: " + ex.Message);
+                return false;
+            }
         }
 
         try
@@ -810,6 +826,7 @@ static class DNSAutoUpdate
         }
         catch (Exception ex)
         {
+            error = ex.Message;
             Diagnostic("Could not commit setting batch: " + ex.Message);
             return false;
         }
@@ -1354,9 +1371,10 @@ static class DNSAutoUpdate
                     {
                         SetStatus(settings.WhatIf ? "Previewing DNS cycle" : "Running DNS cycle");
                         bool succeeded;
+                        bool safetyHoldDeferred = false;
                         try
                         {
-                            succeeded = RunCycle(settings, managed, observation, false);
+                            succeeded = RunCycle(settings, managed, observation, out safetyHoldDeferred, false);
                         }
                         catch (OperationCanceledException)
                         {
@@ -1370,7 +1388,9 @@ static class DNSAutoUpdate
                             succeeded = false;
                         }
                         SetStatus(succeeded
-                            ? (settings.WhatIf ? "Preview cycle complete" : "Cycle complete")
+                            ? (safetyHoldDeferred
+                                ? (settings.WhatIf ? "Preview cycle complete (safety hold)" : "Safety hold pending confirmation")
+                                : (settings.WhatIf ? "Preview cycle complete" : "Cycle complete"))
                             : "Cycle incomplete - see log");
                     }
                 }
@@ -1531,7 +1551,8 @@ static class DNSAutoUpdate
                     Log(options, "ERROR: Timed out waiting for exclusive ownership of DNS zone " + options.ZoneName + ".");
                     return false;
                 }
-                return RunCycle(options, managed, observation, allowImmediateRemoval);
+                bool ignoredSafetyHold;
+                return RunCycle(options, managed, observation, out ignoredSafetyHold, allowImmediateRemoval);
             }
             finally
             {
@@ -1769,6 +1790,13 @@ static class DNSAutoUpdate
         MenuItem item = new MenuItem(label);
         item.Click += delegate
         {
+            if (key.Equals(StartupKey, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!startupStateCached)
+                    RefreshStartupStateCache();
+                PersistTraySetting(key, (!cachedStartupInstalled).ToString());
+                return;
+            }
             int ignored;
             Options current = GetPublishedSettings(out ignored);
             if (current != null)
@@ -1874,9 +1902,12 @@ static class DNSAutoUpdate
         {
             { key, value }
         };
-        if (!PersistSettingsAtomically(settings))
+        string persistError;
+        if (!PersistSettingsAtomically(settings, out persistError))
         {
-            ShowTrayError("Could not save " + key + " to " + iniPath + ".");
+            ShowTrayError(String.IsNullOrEmpty(persistError)
+                ? "Could not save " + key + " to " + iniPath + "."
+                : "Could not save " + key + " to " + iniPath + ": " + persistError);
             return false;
         }
         if (key.Equals(StartupKey, StringComparison.OrdinalIgnoreCase))
@@ -2025,8 +2056,10 @@ static class DNSAutoUpdate
         Options o,
         List<string> managed,
         AddressObservation observation,
+        out bool safetyHoldDeferred,
         bool allowImmediateRemoval = false)
     {
+        safetyHoldDeferred = false;
         var serverIps = GetEligibleServerIPv4(o);
         if (serverIps.Count == 0)
         {
@@ -2045,7 +2078,11 @@ static class DNSAutoUpdate
         if (!removalsAllowed)
             Log(o, "Safety hold: stale-record deletion is deferred until the same automatically discovered address set is observed in two consecutive cycles.");
         foreach (string recordName in managed)
-            succeeded = SyncARecords(o, recordName, serverIps, removalsAllowed) && succeeded;
+        {
+            bool recordDeferred;
+            succeeded = SyncARecords(o, recordName, serverIps, removalsAllowed, out recordDeferred) && succeeded;
+            safetyHoldDeferred = safetyHoldDeferred || recordDeferred;
+        }
         return succeeded;
     }
 
@@ -2071,9 +2108,11 @@ static class DNSAutoUpdate
         Options o,
         string recordName,
         List<string> serverIps,
-        bool removalsAllowed)
+        bool removalsAllowed,
+        out bool deferredBySafetyHold)
     {
         bool succeeded = true;
+        deferredBySafetyHold = false;
         List<string> existing;
         try
         {
@@ -2130,8 +2169,7 @@ static class DNSAutoUpdate
             if (!removalsAllowed)
             {
                 Log(o, "   Stale IP " + ip + " retained during the address-stability safety hold.");
-                if (!o.WhatIf)
-                    succeeded = false;
+                deferredBySafetyHold = true;
                 continue;
             }
             if (!o.WhatIf && !verifiedReplacementExists)
@@ -2171,7 +2209,10 @@ static class DNSAutoUpdate
             try
             {
                 List<string> finalRecords = GetExactARecords(o, recordName);
-                if (!finalRecords.SequenceEqual(serverIps, StringComparer.OrdinalIgnoreCase))
+                bool verified = deferredBySafetyHold
+                    ? serverIps.All(ip => finalRecords.Contains(ip, StringComparer.OrdinalIgnoreCase))
+                    : finalRecords.SequenceEqual(serverIps, StringComparer.OrdinalIgnoreCase);
+                if (!verified)
                 {
                     Log(o, "ERROR: final A-record verification for '" + recordName +
                         "' did not match the desired set. Found: " + String.Join(", ", finalRecords));

@@ -60,10 +60,10 @@ async function shutdown(signal: string, exitCode = 0): Promise<void> {
   }, SHUTDOWN_TIMEOUT_MS);
   forceExitTimer.unref();
 
+  await elector.stop().catch(() => undefined);
   await stopDiscord().catch(() => undefined);
   await voiceAgent.stop().catch(() => undefined);
   await computerAgent.stop().catch(() => undefined);
-  await elector.stop().catch(() => undefined);
   await db.end().catch(() => undefined);
   await localInstanceLock?.close().catch(() => undefined);
   localInstanceLock = null;

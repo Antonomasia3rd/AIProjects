@@ -33,11 +33,11 @@ animations for switching apps (3 fingers), switching virtual desktops
   Windows' built-in 3-finger and 4-finger touchpad swipes automatically while
   a Raw HID listener is active (leaving 3- and 4-finger taps untouched), so you
   do not need to disable swipes manually in Windows Settings.
-- **Immediate touch animation:** In the default **Immediate on touch** mode,
-  the native Windows 11 preview triggers as soon as 3 or 4 fingers touch the
-  touchpad (with a brief 24 ms coalesce window so 4-finger landings don't flash
-  3-finger first). Switch to **Swipe only** if you prefer requiring finger
-  travel before injecting touch contacts.
+- **Drag vs. immediate activation:** In the default **On swipe/drag only** mode,
+  synthetic touch contacts start once fingers move past the deadzone so quick
+  3- and 4-finger taps remain untouched. Switch to **Immediate on touch
+  (non-native)** if you want the preview as soon as 3 or 4 fingers land
+  (overrides multi-finger taps).
 
 ## Requirement
 
@@ -61,12 +61,12 @@ Windows 11's 3- and 4-finger touchscreen gesture engine requires
 - suppressNativeSwipes: true
   $name: Suppress built-in Windows touchpad swipes
   $description: Hooks twinui.dll in explorer.exe to block Windows' default 3- and 4-finger touchpad swipe actions automatically (leaves taps untouched) so you don't need to set Swipes to Nothing in Settings.
-- triggerMode: immediate
+- triggerMode: drag
   $name: Activation trigger
-  $description: Immediate triggers the Windows 11 preview as soon as 3 or 4 fingers touch the touchpad (just like a touchscreen). Swipe waits for finger movement past the deadzone so quick taps never trigger touch input.
+  $description: Drag waits for finger movement past the deadzone so quick 3- and 4-finger taps remain untouched. Immediate (non-native) triggers as soon as 3 or 4 fingers touch the touchpad and overrides multi-finger taps.
   $options:
-  - immediate: Immediate on touch (touchscreen-like)
-  - swipe: On swipe only (preserve quick taps)
+  - drag: On swipe/drag only (preserve quick taps)
+  - immediate: Immediate on touch (non-native; overrides multi-finger taps)
 - sensitivity: 100
   $name: Swipe sensitivity (%)
   $description: Controls how far synthetic touch contacts travel across the screen relative to touchpad width (25 to 400).
@@ -238,7 +238,7 @@ struct ModSettings {
     bool enableThreeFinger = true;
     bool enableFourFinger = true;
     bool suppressNativeSwipes = true;
-    TriggerMode triggerMode = TriggerMode::Immediate;
+    TriggerMode triggerMode = TriggerMode::Swipe;
     int sensitivity = 100;
     int verticalSensitivity = 100;
     int swipeDeadzoneTenthsPct = 12;
@@ -341,6 +341,7 @@ bool g_waitForAllReleased = false;
 // twinui.dll suppression hook state (explorer.exe only).
 using PfnGetGestureTarget = HRESULT(__cdecl*)(void* pThis, int type, int direction, void** target);
 PfnGetGestureTarget g_getGestureTargetOriginal = nullptr;
+SRWLOCK g_twinuiHookLock = SRWLOCK_INIT;
 bool g_twinuiHookQueued = false;
 bool g_twinuiHookInstalled = false;
 bool g_twinuiHookGaveUp = false;
@@ -586,17 +587,28 @@ HRESULT __cdecl GetGestureTarget_Hook(
 }
 
 void TryInstallTwinuiSuppressionHook() {
-    if (g_twinuiHookInstalled || g_twinuiHookGaveUp || g_shuttingDown.load(std::memory_order_acquire)) {
+    if (g_shuttingDown.load(std::memory_order_acquire)) {
         return;
     }
 
-    if (!g_twinuiHookQueued) {
+    bool needLookup = false;
+    AcquireSRWLockExclusive(&g_twinuiHookLock);
+    if (g_twinuiHookInstalled || g_twinuiHookGaveUp ||
+        g_shuttingDown.load(std::memory_order_acquire)) {
+        ReleaseSRWLockExclusive(&g_twinuiHookLock);
+        return;
+    }
+    needLookup = !g_twinuiHookQueued;
+    ReleaseSRWLockExclusive(&g_twinuiHookLock);
+
+    void* targetAddr = nullptr;
+    bool lookupOk = false;
+    if (needLookup) {
         HMODULE twinui = GetModuleHandleW(L"twinui.dll");
         if (!twinui) {
             return;
         }
 
-        void* targetAddr = nullptr;
         WindhawkUtils::SYMBOL_HOOK hooks[] = {
             {
                 {LR"(public: virtual long __cdecl TouchpadSettingsManager::GetGestureTarget(enum TOUCHPAD_GESTURE_TYPE,enum TOUCHPAD_GESTURE_DIRECTION,struct ITouchpadGesture * *))"},
@@ -606,16 +618,31 @@ void TryInstallTwinuiSuppressionHook() {
             },
         };
 
-        const bool lookupOk = WindhawkUtils::HookSymbols(twinui, hooks, ARRAYSIZE(hooks));
+        lookupOk = WindhawkUtils::HookSymbols(twinui, hooks, ARRAYSIZE(hooks));
+    }
+
+    AcquireSRWLockExclusive(&g_twinuiHookLock);
+    if (g_twinuiHookInstalled || g_twinuiHookGaveUp ||
+        g_shuttingDown.load(std::memory_order_acquire)) {
+        ReleaseSRWLockExclusive(&g_twinuiHookLock);
+        return;
+    }
+
+    if (!g_twinuiHookQueued) {
         if (lookupOk && !targetAddr) {
             g_twinuiHookGaveUp = true;
+            ReleaseSRWLockExclusive(&g_twinuiHookLock);
             Wh_Log(L"TouchpadSettingsManager::GetGestureTarget not found in twinui.dll; native swipe suppression unavailable.");
             return;
         }
         if (!targetAddr) {
             ++g_twinuiHookAttempts;
-            if (g_twinuiHookAttempts >= 20) {
+            const bool gaveUp = g_twinuiHookAttempts >= 20;
+            if (gaveUp) {
                 g_twinuiHookGaveUp = true;
+            }
+            ReleaseSRWLockExclusive(&g_twinuiHookLock);
+            if (gaveUp) {
                 Wh_Log(L"Failed to resolve twinui.dll symbols after retries; native swipe suppression unavailable.");
             }
             return;
@@ -626,8 +653,12 @@ void TryInstallTwinuiSuppressionHook() {
                 GetGestureTarget_Hook,
                 &g_getGestureTargetOriginal)) {
             ++g_twinuiHookAttempts;
-            if (g_twinuiHookAttempts >= 20) {
+            const bool gaveUp = g_twinuiHookAttempts >= 20;
+            if (gaveUp) {
                 g_twinuiHookGaveUp = true;
+            }
+            ReleaseSRWLockExclusive(&g_twinuiHookLock);
+            if (gaveUp) {
                 Wh_Log(L"Failed to queue twinui.dll suppression hook.");
             }
             return;
@@ -637,11 +668,16 @@ void TryInstallTwinuiSuppressionHook() {
 
     if (Wh_ApplyHookOperations()) {
         g_twinuiHookInstalled = true;
+        ReleaseSRWLockExclusive(&g_twinuiHookLock);
         Wh_Log(L"Hooked twinui.dll!TouchpadSettingsManager::GetGestureTarget (native swipe suppression active).");
     } else {
         ++g_twinuiHookAttempts;
-        if (g_twinuiHookAttempts >= 20) {
+        const bool gaveUp = g_twinuiHookAttempts >= 20;
+        if (gaveUp) {
             g_twinuiHookGaveUp = true;
+        }
+        ReleaseSRWLockExclusive(&g_twinuiHookLock);
+        if (gaveUp) {
             Wh_Log(L"Failed to apply twinui.dll suppression hook.");
         }
     }
@@ -1217,25 +1253,32 @@ const TouchpadDevice* GetOrInitDevice(HANDLE hDevice) {
 
     for (USHORT i = 0; i < valueCapsCount; ++i) {
         const HIDP_VALUE_CAPS& vc = valueCaps[i];
-        const USAGE usage = vc.IsRange ? vc.Range.UsageMin : vc.NotRange.Usage;
+        const USAGE usageMin = vc.IsRange ? vc.Range.UsageMin : vc.NotRange.Usage;
+        const USAGE usageMax = vc.IsRange ? vc.Range.UsageMax : vc.NotRange.Usage;
+        if (usageMax < usageMin) {
+            continue;
+        }
 
-        if (vc.UsagePage == kPageDigitizer && usage == kUsageContactCount) {
-            dev.hasContactCount = true;
-            dev.contactCountCollection = vc.LinkCollection;
-        } else if (vc.UsagePage == kPageGeneric && usage == kUsageX) {
-            if (std::find(dev.fingerCollections.begin(),
-                          dev.fingerCollections.end(),
-                          vc.LinkCollection) == dev.fingerCollections.end()) {
-                dev.fingerCollections.push_back(vc.LinkCollection);
-            }
-            if (dev.rangeX == 0.0) {
-                dev.rangeX = LogicalRange(vc);
-                dev.physX = PhysicalRange(vc);
-            }
-        } else if (vc.UsagePage == kPageGeneric && usage == kUsageY) {
-            if (dev.rangeY == 0.0) {
-                dev.rangeY = LogicalRange(vc);
-                dev.physY = PhysicalRange(vc);
+        for (UINT32 u = usageMin; u <= usageMax; ++u) {
+            const USAGE usage = static_cast<USAGE>(u);
+            if (vc.UsagePage == kPageDigitizer && usage == kUsageContactCount) {
+                dev.hasContactCount = true;
+                dev.contactCountCollection = vc.LinkCollection;
+            } else if (vc.UsagePage == kPageGeneric && usage == kUsageX) {
+                if (std::find(dev.fingerCollections.begin(),
+                              dev.fingerCollections.end(),
+                              vc.LinkCollection) == dev.fingerCollections.end()) {
+                    dev.fingerCollections.push_back(vc.LinkCollection);
+                }
+                if (dev.rangeX == 0.0) {
+                    dev.rangeX = LogicalRange(vc);
+                    dev.physX = PhysicalRange(vc);
+                }
+            } else if (vc.UsagePage == kPageGeneric && usage == kUsageY) {
+                if (dev.rangeY == 0.0) {
+                    dev.rangeY = LogicalRange(vc);
+                    dev.physY = PhysicalRange(vc);
+                }
             }
         }
     }
@@ -1424,9 +1467,9 @@ void LoadSettings() {
     g_settings.debugLogging = Wh_GetIntSetting(L"debugLogging") != 0;
 
     auto triggerStr = WindhawkUtils::StringSetting::make(L"triggerMode");
-    g_settings.triggerMode = (wcscmp(triggerStr.get(), L"swipe") == 0)
-                                 ? TriggerMode::Swipe
-                                 : TriggerMode::Immediate;
+    g_settings.triggerMode = (wcscmp(triggerStr.get(), L"immediate") == 0)
+                                 ? TriggerMode::Immediate
+                                 : TriggerMode::Swipe;
 
     auto backendStr = WindhawkUtils::StringSetting::make(L"injectionBackend");
     g_settings.backend = (wcscmp(backendStr.get(), L"legacy") == 0)
@@ -1614,7 +1657,7 @@ DWORD WINAPI TouchpadThreadProc(LPVOID) {
             Wh_Log(L"Listening for Precision Touchpad Raw HID in ctfmon.exe (3-finger=%d, 4-finger=%d, mode=%s).",
                    g_settings.enableThreeFinger ? 1 : 0,
                    g_settings.enableFourFinger ? 1 : 0,
-                   g_settings.triggerMode == TriggerMode::Immediate ? L"immediate" : L"swipe");
+                   g_settings.triggerMode == TriggerMode::Immediate ? L"immediate" : L"drag");
         }
     }
 
@@ -1807,7 +1850,9 @@ void DrainActiveGestureTargetCalls(const wchar_t* phase) {
 
 void Wh_ModBeforeUninit() {
     Wh_Log(L"Touchpad Touchscreen-Style Gestures stopping worker thread before unhook.");
+    AcquireSRWLockExclusive(&g_twinuiHookLock);
     g_shuttingDown.store(true, std::memory_order_release);
+    ReleaseSRWLockExclusive(&g_twinuiHookLock);
     StopWorkerThreadBounded(5000);
     DrainActiveGestureTargetCalls(L"Wh_ModBeforeUninit");
 }

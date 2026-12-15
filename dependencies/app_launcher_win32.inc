@@ -214,7 +214,7 @@ inline bool EnsureAssets(const Configuration& configuration,const std::wstring& 
     if(GdiplusStartup(&session.token,&input,nullptr)!=Ok){error=L"Windows could not initialize launcher artwork rendering.";return false;}
     UINT count=0,bytes=0;if(GetImageEncodersSize(&count,&bytes)!=Ok||!bytes){error=L"Windows could not query PNG artwork encoders.";return false;}
     std::vector<BYTE> storage(bytes);auto* codecs=reinterpret_cast<ImageCodecInfo*>(storage.data());if(GetImageEncoders(count,bytes,codecs)!=Ok){error=L"Windows could not enumerate PNG artwork encoders.";return false;}
-    CLSID png{};bool found=false;for(UINT index=0;index<count;++index)if(wcscmp(codecs[index].MimeType,L"image/png")==0){png=codecs[index].Clsid;found=true;break;}
+    CLSID png{};bool found=false;for(UINT index=0;index<count;++index)if(codecs[index].MimeType!=nullptr&&wcscmp(codecs[index].MimeType,L"image/png")==0){png=codecs[index].Clsid;found=true;break;}
     if(!found){error=L"PNG artwork encoding is unavailable.";return false;}
     auto artwork=configuration.iconMode==L"None"?nullptr:LoadArtwork(configuration);
     if(configuration.iconMode==L"Custom"&&!artwork){error=L"The custom icon could not be loaded. Choose a fully downloaded local PNG/JPEG/BMP/GIF/ICO or EXE/DLL icon resource, outside linked/cloud folders.";return false;}

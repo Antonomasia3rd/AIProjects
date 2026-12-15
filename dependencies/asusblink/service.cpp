@@ -118,7 +118,25 @@ struct Service::Impl {
     }
 };
 Service::Service() : impl_(new Impl()) {}
-Service::~Service() { if (!Stop(2000)) { std::lock_guard<std::mutex> lock(impl_->lifecycle); if (impl_->worker.joinable()) impl_->worker.detach(); } }
+Service::~Service() {
+    // Allow any legitimately running hardware/disk request up to its configured
+    // requestTimeoutMs (plus a small cleanup margin, capped by Stop()'s 30s ceiling)
+    // to finish cooperatively before resorting to detach on a wedged backend.
+    unsigned waitMs = 2000;
+    {
+        std::shared_ptr<Impl::State> state;
+        { std::lock_guard<std::mutex> pointerLock(impl_->statePointer); state = impl_->state; }
+        if (state) {
+            std::lock_guard<std::mutex> stateLock(state->mutex);
+            const unsigned requestBudget = state->options.requestTimeoutMs <= 28000u ? state->options.requestTimeoutMs + 2000u : 30000u;
+            if (requestBudget > waitMs) waitMs = requestBudget;
+        }
+    }
+    if (!Stop(waitMs)) {
+        std::lock_guard<std::mutex> lock(impl_->lifecycle);
+        if (impl_->worker.joinable()) impl_->worker.detach();
+    }
+}
 bool Service::Start(const Options& options, std::wstring& error) {
     if (!ValidOptions(options, error)) return false;
     std::lock_guard<std::mutex> lock(impl_->lifecycle);

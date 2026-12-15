@@ -288,8 +288,9 @@ static class PhotoCollage
         if (values.TryGetValue(MaxCanvasMegapixelsKey, out value))
             options.MaxCanvasMegapixels = ParseLongInRange(value, MaxCanvasMegapixelsKey, 1, 1024);
         if (values.TryGetValue(LogFileKey, out value))
-            options.LogFile = ResolveExecutableDirectoryPath(
-                String.IsNullOrWhiteSpace(value) ? DefaultLogFileName : value);
+            options.LogFile = String.IsNullOrWhiteSpace(value)
+                ? ResolveExecutableDirectoryPath(DefaultLogFileName)
+                : ResolveWorkingDirectoryPath(value);
     }
 
     static void ValidateConfiguration(Options options)
@@ -354,7 +355,7 @@ static class PhotoCollage
 
     static string ResolveWorkingDirectoryPath(string value)
     {
-        return ManagedProfile.ResolvePath(Directory.GetCurrentDirectory(), value);
+        return ManagedProfile.ResolvePath(Environment.CurrentDirectory, value);
     }
 
     static string ResolveExecutableDirectoryPath(string value)
@@ -424,7 +425,7 @@ static class PhotoCollage
         Console.WriteLine("  -MaxImages N             maximum readable images (default 25)");
         Console.WriteLine("  -JpegQuality N           JPEG quality from 1 through 100");
         Console.WriteLine("  -MaxCanvasMegapixels N   canvas safety limit (default 100)");
-        Console.WriteLine("  -LogFile PATH            log path relative to the executable by default");
+        Console.WriteLine("  -LogFile PATH            log path (resolved relative to the current directory)");
         Console.WriteLine();
         Console.WriteLine("Persistent profile:");
         Console.WriteLine("  --ini PATH               profile path (default: PhotoCollage.ini beside the executable)");
@@ -755,15 +756,18 @@ static class PhotoCollage
                 break;
             try
             {
-                using (Image probe = Image.FromFile(path))
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (Image probe = Image.FromStream(stream, false, false))
                 {
-                    ApplyExifOrientation(probe);
-                    if (probe.Width <= 0 || probe.Height <= 0)
-                        throw new InvalidOperationException("The decoded image has invalid dimensions.");
+                    int orientedWidth;
+                    int orientedHeight;
+                    GetOrientedDimensions(probe, out orientedWidth, out orientedHeight);
+                    if (orientedWidth <= 0 || orientedHeight <= 0)
+                        throw new InvalidOperationException("The image has invalid dimensions.");
                     if (selected.Count == 0)
                     {
-                        photoWidth = probe.Width;
-                        photoHeight = probe.Height;
+                        photoWidth = orientedWidth;
+                        photoHeight = orientedHeight;
                     }
                 }
                 selected.Add(path);
@@ -786,19 +790,39 @@ static class PhotoCollage
             ex is NotSupportedException;
     }
 
-    static void ApplyExifOrientation(Image image)
+    const int ExifOrientationTagId = 0x0112;
+
+    static ushort GetExifOrientation(Image image)
     {
-        const int ExifOrientationTagId = 0x0112;
         if (image == null)
-            return;
+            return 1;
         int[] propertyIds = image.PropertyIdList;
         if (propertyIds == null || Array.IndexOf(propertyIds, ExifOrientationTagId) < 0)
-            return;
+            return 1;
         PropertyItem prop = image.GetPropertyItem(ExifOrientationTagId);
         if (prop == null || prop.Value == null || prop.Value.Length < 2)
-            return;
+            return 1;
+        return BitConverter.ToUInt16(prop.Value, 0);
+    }
 
-        ushort orientation = BitConverter.ToUInt16(prop.Value, 0);
+    static void GetOrientedDimensions(Image image, out int width, out int height)
+    {
+        width = image != null ? image.Width : 0;
+        height = image != null ? image.Height : 0;
+        ushort orientation = GetExifOrientation(image);
+        if (orientation >= 5 && orientation <= 8)
+        {
+            int swap = width;
+            width = height;
+            height = swap;
+        }
+    }
+
+    static void ApplyExifOrientation(Image image)
+    {
+        if (image == null)
+            return;
+        ushort orientation = GetExifOrientation(image);
         RotateFlipType flip = RotateFlipType.RotateNoneFlipNone;
         switch (orientation)
         {

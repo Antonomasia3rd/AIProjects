@@ -10,6 +10,7 @@ import { log } from "./logger.js";
 import {
   advanceAuditCursor,
   claimAuditEntry,
+  enqueueGuildAuditTask,
   getAuditCursor,
   initializeAuditCursor,
   logGenericAuditEntry,
@@ -358,7 +359,9 @@ export async function runStartupReconciliation(
   if (signal?.aborted) return;
   for (const guild of client.guilds.cache.values()) {
     if (signal?.aborted) return;
-    await reconcileGuild(client, guild, signal).catch((error) => {
+    await enqueueGuildAuditTask(guild.id, () =>
+      reconcileGuild(client, guild, signal)
+    ).catch((error) => {
       if (signal?.aborted) return;
       log.warn(
         { error: compactDiscordError(error), guildId: guild.id },

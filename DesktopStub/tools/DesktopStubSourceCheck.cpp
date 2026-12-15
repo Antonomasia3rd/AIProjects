@@ -1035,7 +1035,7 @@ int main(int argc, char** argv)
         checks.push_back({"Cold confirmation initializes renamed executable scope before IPC", "confirmation launch endpoint", SliceSource(app,"static int HandleNotificationConfirmationLaunch", "static bool TryGetAlreadyRunningRequest"),
             R"rx(ParseConfirmationLaunch(arguments,launch,recognized).*if(!recognized)return -1;if(!valid)return 2;if(launch.review)return 0;.*TryBuildSidecarPathsFromExecutable.*g_exePath=paths.exePath;.*ConfigureSingleInstanceIdentity.*FindWindowW.*NOTIFICATION_CONFIRMATION_COPY_DATA.*launch.action.size().*SendMessageTimeoutW.*return 0;)rx",
             "the one-shot confirmation endpoint must scope the current executable/profile, send only the bounded action, and exit without starting a resident", false});
-        checks.push_back({"Native confirmation callback only queues action arguments", "native confirmation callback", SliceSource(confirmationAdapter,"record.activated=", "record.dismissed="),
+        checks.push_back({"Native confirmation callback only queues action arguments", "native confirmation callback", SliceSource(confirmationAdapter,"record.activated=record.toast.Activated", "record.dismissed=record.toast.Dismissed"),
             R"rx(Activated.*noexcept.*ToastActivatedEventArgs.*QueueUserConfirmationAction)rx",
             "native toast activation must marshal a decision to the resident UI queue, never execute a continuation on the notification thread", false});
         checks.push_back({"Confirmation UI drain requires a live profile-bound resolution", "confirmation UI drain", SliceSource(confirmationAdapter,"static void DrainUserConfirmations()", "static bool ConfirmUserOperation"),
@@ -1707,9 +1707,15 @@ int main(int argc, char** argv)
                 "TryWideToUtf8",
                 "WC_ERR_INVALID_CHARS",
                 "WriteAllBytes",
-                "FILE_APPEND_DATA"
+                "FILE_APPEND_DATA",
+                "GetFileSizeEx(h, &size) && size.QuadPart == 0",
+                "ProductRuntimeBaseName() + L\"LiveTileBrokerActivationLogMutex\"",
+                "CreateMutexW",
+                "WaitForSingleObject",
+                "if (logMutex != nullptr && !logLocked)",
+                "ReleaseMutex"
             },
-            "background-task activation logging must use checked UTF-8 conversion and looped writes instead of silent conversion loss or partial WriteFile calls");
+            "background-task activation logging must use checked UTF-8 conversion, looped writes, FILE_APPEND_DATA, and the shared product-scoped cross-process mutex");
         AssertContainsAll(
             "Live Tile broker activation logging is hardened",
             "..\\dependencies\\DesktopStub\\ga_livetile_broker_app.inc",
@@ -1718,14 +1724,15 @@ int main(int argc, char** argv)
                 "TryWideToUtf8",
                 "WC_ERR_INVALID_CHARS",
                 "WriteAllBytes",
-                "SetFilePointerEx(h, eof, nullptr, FILE_END)",
+                "FILE_APPEND_DATA",
+                "GetFileSizeEx(h, &size) && size.QuadPart == 0",
                 "ProductRuntimeBaseName() + L\"LiveTileBrokerActivationLogMutex\"",
                 "CreateMutexW",
                 "WaitForSingleObject",
                 "if (logMutex != nullptr && !logLocked)",
                 "ReleaseMutex"
             },
-            "packaged broker activation logging must use checked UTF-8 conversion, looped writes, and a product-scoped cross-process mutex instead of silent conversion loss or partial/racing WriteFile calls");
+            "packaged broker activation logging must use checked UTF-8 conversion, looped writes, FILE_APPEND_DATA, and a product-scoped cross-process mutex instead of silent conversion loss or partial/racing WriteFile calls");
         AssertNotContainsAny(
             "Live Tile broker activation logging has no duplicated EOF seek check",
             "..\\dependencies\\DesktopStub\\ga_livetile_broker_app.inc",

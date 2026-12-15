@@ -123,6 +123,81 @@ inline bool IsPrivilegedKernelObjectOwner(HANDLE handle) {
     if (sd != nullptr) LocalFree(sd);
     return trusted;
 }
+inline bool IsCurrentUserOrPrivilegedKernelObjectOwner(HANDLE handle) {
+    if (handle == nullptr || handle == INVALID_HANDLE_VALUE) return false;
+    PSID owner = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    DWORD status = GetSecurityInfo(
+        handle,
+        SE_KERNEL_OBJECT,
+        OWNER_SECURITY_INFORMATION,
+        &owner,
+        nullptr,
+        nullptr,
+        nullptr,
+        &sd);
+    if (status != ERROR_SUCCESS || owner == nullptr) {
+        if (sd != nullptr) LocalFree(sd);
+        return false;
+    }
+    bool trusted =
+        IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != FALSE ||
+        IsWellKnownSid(owner, WinLocalSystemSid) != FALSE;
+    if (!trusted) {
+        LPWSTR ownerSidText = nullptr;
+        std::wstring currentIdentity;
+        if (ConvertSidToStringSidW(owner, &ownerSidText) && ownerSidText != nullptr) {
+            std::wstring upperOwner;
+            if (UpperInvariant(ownerSidText, upperOwner) && CurrentUserIdentity(currentIdentity)) {
+                trusted = currentIdentity == (L"SID:" + upperOwner);
+            }
+            LocalFree(ownerSidText);
+        }
+    }
+    if (sd != nullptr) LocalFree(sd);
+    return trusted;
+}
+inline HANDLE CreateCurrentUserScopedMutex(const std::wstring& name, BOOL initialOwner = FALSE, bool* alreadyExists = nullptr) {
+    if (alreadyExists != nullptr) *alreadyExists = false;
+    std::wstring currentIdentity;
+    if (!CurrentUserIdentity(currentIdentity) || currentIdentity.rfind(L"SID:", 0) != 0) {
+        return nullptr;
+    }
+    std::wstring sddl = L"D:(A;;GA;;;" + currentIdentity.substr(4) + L")(A;;GA;;;SY)(A;;GA;;;BA)";
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &sd, nullptr)) {
+        return nullptr;
+    }
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = sd;
+    sa.bInheritHandle = FALSE;
+
+    HANDLE handle = CreateMutexW(&sa, initialOwner, name.c_str());
+    DWORD createErr = GetLastError();
+    LocalFree(sd);
+
+    bool existed = (handle != nullptr && createErr == ERROR_ALREADY_EXISTS);
+    if (handle == nullptr && createErr == ERROR_ACCESS_DENIED) {
+        handle = OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE | READ_CONTROL, FALSE, name.c_str());
+        if (handle == nullptr) {
+            return nullptr;
+        }
+        existed = true;
+    }
+    if (handle == nullptr) {
+        SetLastError(createErr);
+        return nullptr;
+    }
+    if (existed && !IsCurrentUserOrPrivilegedKernelObjectOwner(handle)) {
+        CloseHandle(handle);
+        SetLastError(ERROR_ACCESS_DENIED);
+        return nullptr;
+    }
+    if (alreadyExists != nullptr) *alreadyExists = existed;
+    SetLastError(existed ? ERROR_ALREADY_EXISTS : ERROR_SUCCESS);
+    return handle;
+}
 inline bool IniMutationName(const std::wstring& path, std::wstring& result) {
     std::wstring identity;
     return NormalizeFileIdentity(path, identity) && MachineScopedName(L"ConfigIni", identity, result);

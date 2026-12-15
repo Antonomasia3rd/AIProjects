@@ -160,6 +160,17 @@ static void TestIniBehavior()
     std::wstring oldNameText = L"[\"Options\"]\r\n\"Old\\\\Name\" = \"legacy\"\r\n";
     Check(aip::ReadIniValueFromDoc(aip::ParseIniDocument(oldNameText), L"Options", L"Old\\\\Name", parsedValue) &&
         parsedValue == L"legacy", "legacy name parsing retains literal doubled backslashes");
+    std::wstring unspacedCommentText = L"[Options]\r\nPath = \"C:\\\\Dir\\\\\";comment with \"quote\"\r\nHash = \"C:\\\\Dir\\\\\"#comment with \"quote\"\r\n";
+    auto unspacedDoc = aip::ParseIniDocument(unspacedCommentText);
+    std::wstring unspacedHash;
+    Check(aip::ReadIniValueFromDoc(unspacedDoc, L"Options", L"Path", parsedValue) && parsedValue == L"C:\\Dir\\" &&
+        aip::ReadIniValueFromDoc(unspacedDoc, L"Options", L"Hash", unspacedHash) && unspacedHash == L"C:\\Dir\\",
+        "native INI stops before unspaced inline comments after a closing quote");
+    std::wstring malformedText = L"[Options]\r\n[broken=1\r\n=orphan\r\nValid=ok\r\n";
+    auto malformedDoc = aip::ParseIniDocument(malformedText);
+    Check(malformedDoc.size() == 1 && malformedDoc.front().entries.size() == 1 &&
+        aip::ReadIniValueFromDoc(malformedDoc, L"Options", L"Valid", parsedValue) && parsedValue == L"ok",
+        "native INI ignores malformed section headers and empty-key assignments");
 
     struct InvalidAssignment { std::wstring section, key, value; };
     const std::vector<InvalidAssignment> invalidAssignments = {
@@ -876,11 +887,13 @@ static void TestLoggingBehavior()
     std::wstring invalidWideText;
     invalidWideText.push_back(0xD800);
     std::string invalidUtf8;
+    std::wstring decodedLog;
     Check(
         !aip::TryWideToUtf8(invalidWideText, invalidUtf8) &&
-            !aip::AppendUtf8TextToFile(logPath, invalidWideText) &&
-            GetLastError() == ERROR_NO_UNICODE_TRANSLATION,
-        "shared UTF-8 logger fails non-empty text it cannot encode");
+            aip::AppendUtf8TextToFile(logPath, invalidWideText) &&
+            aip::ReadTextFileUtf8BomAware(logPath, decodedLog) &&
+            decodedLog == L"\xFFFD",
+        "shared UTF-8 logger writes lossy replacement for unpaired surrogates");
     DeleteFileW(logPath.c_str());
 
     HANDLE held = CreateFileW(

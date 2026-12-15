@@ -355,7 +355,7 @@ static bool RssDecodeFeedBytes(
     if (codePage == 0)
         codePage = RssCharsetCodePage(RssXmlDeclaredEncoding(bytes));
 
-    if (codePage != 0 && aip::DecodeCodePageText(codePage, bytes.data(), bytes.size(), text, 0))
+    if (codePage != 0 && aip::DecodeCodePageText(codePage, bytes.data(), bytes.size(), text, codePage == CP_UTF8 ? MB_ERR_INVALID_CHARS : 0))
         return true;
     if (aip::DecodeCodePageText(CP_UTF8, bytes.data(), bytes.size(), text, MB_ERR_INVALID_CHARS))
         return true;
@@ -559,7 +559,7 @@ static RssFeedSnapshot RssParseFeedXml(const std::wstring& xml, const RssFeedSet
         for (const auto& node : items)
         {
             RssFeedItem item;
-            item.title = RssLimitText(RssChildText(node, { L"title" }), 180);
+            item.title = RssLimitText(RssChildHtmlText(node, { L"title" }), 180);
             item.summary = RssLimitText(RssChildHtmlText(node, { L"description", L"summary", L"content" }), 240);
             item.date = RssLimitText(RssChildText(node, { L"pubdate", L"published", L"updated", L"date" }), 80);
             item.link = RssChildLink(node);

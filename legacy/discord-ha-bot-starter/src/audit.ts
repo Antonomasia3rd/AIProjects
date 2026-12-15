@@ -15,7 +15,8 @@ export async function findRecentAuditActor(
   guild: Guild,
   type: AuditLogEvent,
   targetId: string | null,
-  maxAgeMs = 15_000
+  maxAgeMs = 15_000,
+  predicate?: (entry: GuildAuditLogsEntry) => boolean
 ): Promise<AuditActor> {
   const logs = await guild.fetchAuditLogs({ type, limit: 8 }).catch(() => null);
   if (!logs) return null;
@@ -27,10 +28,14 @@ export async function findRecentAuditActor(
       const age = now - entry.createdTimestamp;
       if (age < -5_000 || age > maxAgeMs) return false;
 
-      if (!targetId) return true;
+      if (targetId) {
+        const target = entry.target as { id?: string } | null;
+        if (target?.id !== targetId) return false;
+      }
 
-      const target = entry.target as { id?: string } | null;
-      return target?.id === targetId;
+      if (predicate && !predicate(entry)) return false;
+
+      return true;
     })
     .sort(
       (a: GuildAuditLogsEntry, b: GuildAuditLogsEntry) =>

@@ -189,8 +189,11 @@ BOOL ExplorerModInit() {
         return FALSE;
     }
 
-    Wh_SetFunctionHook(target, (void*)RegisterHotKey_Hook,
-                       (void**)&RegisterHotKey_Original);
+    if (!Wh_SetFunctionHook(target, (void*)RegisterHotKey_Hook,
+                            (void**)&RegisterHotKey_Original)) {
+        Wh_Log(L"Wh_SetFunctionHook(RegisterHotKey) failed");
+        return FALSE;
+    }
     return TRUE;
 }
 
@@ -226,7 +229,7 @@ HANDLE g_uiThread;
 HANDLE g_uiReady;
 HWND g_host;
 UINT g_releaseMsg;
-bool g_haveAltTab;
+std::atomic<bool> g_haveAltTab{false};
 bool g_grabPaused;
 DWORD g_grabPausedUntil;
 
@@ -288,11 +291,6 @@ void PaintIconsInSwitchWindow(const std::shared_ptr<SwitchInfo>& p,
                               HICON oneIcon);
 
 bool AltDown() {
-#ifdef NTALTTAB_RENDER_TEST
-    if (g_renderTestIgnoreAlt) {
-        return true;
-    }
-#endif
     return GetAsyncKeyState(VK_MENU) < 0;
 }
 
@@ -1462,18 +1460,18 @@ LRESULT CALLBACK SwitchWndProc(HWND hwnd,
 }
 
 void ReleaseAltTab() {
-    if (!g_haveAltTab) {
+    if (!g_haveAltTab.load(std::memory_order_acquire)) {
         return;
     }
 
     UnregisterHotKey(g_host, kHotkeyAltTab);
     UnregisterHotKey(g_host, kHotkeyAltShiftTab);
-    g_haveAltTab = false;
+    g_haveAltTab.store(false, std::memory_order_release);
     Wh_Log(L"Alt+Tab released");
 }
 
 void TryGrabAltTab() {
-    if (g_haveAltTab) {
+    if (g_haveAltTab.load(std::memory_order_acquire)) {
         return;
     }
 
@@ -1495,7 +1493,7 @@ void TryGrabAltTab() {
         return;
     }
 
-    g_haveAltTab = true;
+    g_haveAltTab.store(true, std::memory_order_release);
     Wh_Log(L"Alt+Tab is free: the switcher took it");
 }
 
@@ -1673,11 +1671,9 @@ BOOL WhTool_ModInit() {
 
     WaitForSingleObject(g_uiReady, 10000);
     Wh_Log(L"Switcher ready: grid of %d by %d, Alt+Tab %s", g_maxColumns,
-           g_maxRows, g_haveAltTab ? L"taken" : L"in use by another program");
+           g_maxRows, g_haveAltTab.load(std::memory_order_acquire) ? L"taken" : L"in use by another program");
     return g_host != nullptr;
 }
-
-void WhTool_ModSettingsChanged() {}
 
 void WhTool_ModUninit() {
     if (g_host) {
@@ -1866,25 +1862,6 @@ void Wh_ModAfterInit() {
 
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
-}
-
-BOOL Wh_ModSettingsChanged(BOOL* bReload) {
-    if (g_isExplorer) {
-        return TRUE;
-    }
-
-    if (g_isToolModProcessLauncher) {
-        if (bReload) {
-            *bReload = TRUE;
-        }
-        return TRUE;
-    }
-
-    WhTool_ModSettingsChanged();
-    if (bReload) {
-        *bReload = TRUE;
-    }
-    return TRUE;
 }
 
 void Wh_ModBeforeUninit() {

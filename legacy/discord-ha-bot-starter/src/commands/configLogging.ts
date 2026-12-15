@@ -330,15 +330,15 @@ export const configLoggingCommand: BotCommand = {
     }
 
     if (sub === "retention") {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const days = interaction.options.getInteger("days", true);
       await setMessageRetentionDays(interaction.guildId, days);
 
-      await interaction.reply({
+      await interaction.editReply({
         content:
           days === 0
             ? "✅ Message retention is now **forever**."
-            : `✅ Message retention is now **${days} day(s)**.`,
-        flags: MessageFlags.Ephemeral
+            : `✅ Message retention is now **${days} day(s)**.`
       });
       return;
     }

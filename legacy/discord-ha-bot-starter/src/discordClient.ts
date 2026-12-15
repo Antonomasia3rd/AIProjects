@@ -727,7 +727,7 @@ export function createDiscordClient(): Client {
 
     try {
       const settings = await getGuildSettings(newMessage.guildId);
-      if (!settings.logging_enabled || !settings.log_message_edits) return;
+      if (!settings.logging_enabled) return;
 
       if (newMessage.partial) {
         await newMessage.fetch().catch(() => undefined);
@@ -738,6 +738,11 @@ export function createDiscordClient(): Client {
       if (isConfiguredOutputChannel(settings, newMessage.channelId)) return;
 
       const current = newMessage as Message;
+      if (!settings.log_message_edits) {
+        await cacheMessage(current, settings.message_retention_days);
+        return;
+      }
+
       const old = await getCachedMessage(newMessage.id);
 
       // Ignored users/bots are still kept in the message cache so history
@@ -1286,7 +1291,9 @@ export function createDiscordClient(): Client {
         const audit = await findRecentAuditActor(
           newMember.guild,
           AuditLogEvent.MemberUpdate,
-          newMember.id
+          newMember.id,
+          15_000,
+          (entry) => entry.changes.some((change) => change.key === "nick")
         );
 
         const embed = new EmbedBuilder()

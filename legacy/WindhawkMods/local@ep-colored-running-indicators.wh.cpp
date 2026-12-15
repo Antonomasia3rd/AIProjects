@@ -6056,7 +6056,11 @@ bool DiscoverApplyColorHSBThresholdCallsite() {
     return true;
 }
 
+HMODULE g_loadedUxThemeModule = nullptr;
+HMODULE g_loadedComctl32Module = nullptr;
+
 bool DiscoverUxThemeOrdinalColorCallsite() {
+    bool loadedUxTheme = false;
     HMODULE uxTheme =
         GetModuleHandleW(
             L"uxtheme.dll");
@@ -6065,11 +6069,19 @@ bool DiscoverUxThemeOrdinalColorCallsite() {
         uxTheme =
             LoadLibraryW(
                 L"uxtheme.dll");
+        loadedUxTheme = (uxTheme != nullptr);
     }
 
     if (!uxTheme) {
         return false;
     }
+
+    auto releaseUxThemeIfLoaded = [&]() {
+        if (loadedUxTheme) {
+            FreeLibrary(uxTheme);
+            loadedUxTheme = false;
+        }
+    };
 
     void* target =
         reinterpret_cast<void*>(
@@ -6093,6 +6105,7 @@ bool DiscoverUxThemeOrdinalColorCallsite() {
         !IsReadableMemory(
             start,
             0x240)) {
+        releaseUxThemeIfLoaded();
         return false;
     }
 
@@ -6160,7 +6173,17 @@ bool DiscoverUxThemeOrdinalColorCallsite() {
             L"Expected exactly one ordinary UxTheme ordinal-121 "
             L"call; found %u.",
             count);
+        releaseUxThemeIfLoaded();
         return false;
+    }
+
+    if (loadedUxTheme) {
+        if (g_loadedUxThemeModule) {
+            FreeLibrary(uxTheme);
+        } else {
+            g_loadedUxThemeModule = uxTheme;
+        }
+        loadedUxTheme = false;
     }
 
     g_exactColorCallReturn =
@@ -6198,6 +6221,7 @@ bool DiscoverExactColorCallsite() {
 }
 
 bool ResolveImageListExport() {
+    bool loadedComctl32 = false;
     HMODULE comctl32 =
         GetModuleHandleW(
             L"comctl32.dll");
@@ -6206,6 +6230,7 @@ bool ResolveImageListExport() {
         comctl32 =
             LoadLibraryW(
                 L"comctl32.dll");
+        loadedComctl32 = (comctl32 != nullptr);
     }
 
     if (!comctl32) {
@@ -6226,9 +6251,17 @@ bool ResolveImageListExport() {
                     comctl32,
                     "ImageList_GetIconSize"));
 
-    return
+    const bool ok =
         g_ImageListGetIcon != nullptr &&
         g_ImageListGetIconSize != nullptr;
+    if (loadedComctl32) {
+        if (!ok || g_loadedComctl32Module) {
+            FreeLibrary(comctl32);
+        } else {
+            g_loadedComctl32Module = comctl32;
+        }
+    }
+    return ok;
 }
 
 // ---------------------------------------------------------------------------
@@ -8310,7 +8343,19 @@ InitResult Initialize() {
 }
 
 bool IsHooked() { return g_hooked.load(); }
-void Uninitialize() { FreeAllHotColors(); }
+void Uninitialize() {
+    FreeAllHotColors();
+    g_ImageListGetIcon = nullptr;
+    g_ImageListGetIconSize = nullptr;
+    if (g_loadedComctl32Module) {
+        FreeLibrary(g_loadedComctl32Module);
+        g_loadedComctl32Module = nullptr;
+    }
+    if (g_loadedUxThemeModule) {
+        FreeLibrary(g_loadedUxThemeModule);
+        g_loadedUxThemeModule = nullptr;
+    }
+}
 
 } // namespace NativeWin10
 

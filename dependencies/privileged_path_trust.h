@@ -4,6 +4,7 @@
 #include "desktop_app_baseline.h"
 
 #include <aclapi.h>
+#include <sddl.h>
 #include <shlobj.h>
 
 #include <cstring>
@@ -28,9 +29,13 @@ enum class PrivilegedRootPolicy
 
 struct PrivilegedPathPin
 {
-    // Retaining every component prevents ordinary name-based replacement after
-    // validation. This cannot revoke dangerous handles opened before a
-    // deployment was secured, so callers must begin from a protected state.
+    // Retaining every component keeps the validated chain pinned: the leaf
+    // file is opened with leafFileShareMode (default FILE_SHARE_READ, denying
+    // write/delete sharing), while ancestor directories use full sharing
+    // (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE) and rely on
+    // verified DACLs so legitimate OS/admin access is not disrupted. This
+    // cannot revoke dangerous handles opened before a deployment was secured,
+    // so callers must begin from a protected state.
     std::vector<UniqueKernelHandle> handles;
     std::wstring finalPath;
 };
@@ -296,33 +301,23 @@ inline std::vector<std::vector<BYTE>> BuildTrustedWriterSids()
     AddWellKnownSid(sids, WinLocalSystemSid);
     AddWellKnownSid(sids, WinBuiltinAdministratorsSid);
 
-    DWORD sidSize = 0;
-    DWORD domainSize = 0;
-    SID_NAME_USE sidUse = SidTypeUnknown;
-    LookupAccountNameW(
-        nullptr,
-        L"NT SERVICE\\TrustedInstaller",
-        nullptr,
-        &sidSize,
-        nullptr,
-        &domainSize,
-        &sidUse);
-    if (GetLastError() == ERROR_INSUFFICIENT_BUFFER && sidSize > 0)
+    PSID trustedInstallerSid = nullptr;
+    if (ConvertStringSidToSidW(
+        L"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+        &trustedInstallerSid) &&
+        trustedInstallerSid)
     {
-        std::vector<BYTE> sid(sidSize);
-        std::vector<wchar_t> domain(domainSize == 0 ? 1 : domainSize);
-        if (LookupAccountNameW(
-            nullptr,
-            L"NT SERVICE\\TrustedInstaller",
-            sid.data(),
-            &sidSize,
-            domain.data(),
-            &domainSize,
-            &sidUse))
+        if (IsValidSid(trustedInstallerSid))
         {
-            sid.resize(sidSize);
-            sids.push_back(std::move(sid));
+            DWORD sidSize = GetLengthSid(trustedInstallerSid);
+            if (sidSize > 0)
+            {
+                std::vector<BYTE> sid(sidSize);
+                std::memcpy(sid.data(), trustedInstallerSid, sidSize);
+                sids.push_back(std::move(sid));
+            }
         }
+        LocalFree(trustedInstallerSid);
     }
     return sids;
 }

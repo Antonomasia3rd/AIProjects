@@ -180,16 +180,20 @@ static class TaskSchedulerMigration
             parsed.PersistentSettings.Count != 0 ||
             parsed.ConfigureOnly ||
             parsed.ShowConfiguration;
+        bool hasNonStartupPersistentSettings = parsed.PersistentSettings.Keys.Any(
+            key => !String.Equals(key, ManagedConfigurationStartup.Key, StringComparison.OrdinalIgnoreCase));
         if (parsed.Tray && (parsed.ConfigureOnly || parsed.ShowConfiguration ||
-            parsed.DirectSettings.Count != 0 || (parsed.PersistentSettings.Count != 0 && !parsed.StartupManagement)))
+            parsed.DirectSettings.Count != 0 || hasNonStartupPersistentSettings ||
+            (parsed.PersistentSettings.Count != 0 && !parsed.StartupManagement)))
             throw new ArgumentException("--tray accepts --ini and optional Startup management, but no migration or offline configuration options.");
-        if (parsed.StartupManagement && (parsed.ConfigureOnly || parsed.ShowConfiguration || parsed.DirectSettings.Count != 0))
+        if (parsed.StartupManagement && (parsed.ConfigureOnly || parsed.ShowConfiguration ||
+            parsed.DirectSettings.Count != 0 || hasNonStartupPersistentSettings))
             throw new ArgumentException("Startup management cannot be combined with migrations or offline configuration/inspection.");
         if (parsed.PersistentSettings.ContainsKey(ManagedConfigurationStartup.Key) && !parsed.StartupManagement)
             throw new ArgumentException("Use --startup or --no-startup to change Startup; --configure-only does not perform Startup operations.");
         if (parsed.ConfigureOnly && parsed.DirectSettings.Count != 0)
             throw new ArgumentException("--configure-only accepts persistent --set values, not one-run migration options.");
-        if (parsed.PersistentSettings.Count != 0 && !parsed.ConfigureOnly && !parsed.StartupManagement)
+        if (hasNonStartupPersistentSettings && !parsed.ConfigureOnly)
             throw new ArgumentException("--set requires --configure-only so a configuration change cannot also start a migration.");
         return parsed;
     }
@@ -372,11 +376,6 @@ static class TaskSchedulerMigration
     static string ResolveProfilePath(string profileDirectory, string value)
     {
         return ManagedProfile.ResolvePath(profileDirectory, value);
-    }
-
-    static string ResolveExecutableDirectoryPath(string value)
-    {
-        return ManagedProfile.ResolvePath(AppDomain.CurrentDomain.BaseDirectory, value);
     }
 
     static string CanonicalSettingName(string value)
@@ -596,8 +595,6 @@ static class TaskSchedulerMigration
                     // fail with E_ACCESSDENIED when rewriting an O: owner SID without SeRestorePrivilege.
                     // Validate the security descriptor and SDDL rewrite before writing a backup file.
                     string existingSddl = (string)taskRef.Task.GetSecurityDescriptor(0x4);
-                    if (newUserSid == null)
-                        newUserSid = ResolveUserSid(o.NewUser);
                     string migratedSddl = RewriteSddlSid(existingSddl, o.OldSID, newUserSid);
 
                     string backupPath = SaveBackupAtomically(

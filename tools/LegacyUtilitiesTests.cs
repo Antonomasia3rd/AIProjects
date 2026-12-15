@@ -246,7 +246,7 @@ static class LegacyUtilitiesTests
         }
     }
 
-    sealed class FixtureConfigurationStartupPlatform : IManagedConfigurationStartupPlatform
+    sealed class FixtureConfigurationStartupPlatform : IManagedConfigurationStartupPlatform, IManagedConfigurationStartupOwnedShortcutQuery
     {
         readonly object mutationGate = new object();
         public bool LaunchExists;
@@ -268,6 +268,14 @@ static class LegacyUtilitiesTests
             LastShortcut = spec;
             error = QueryError;
             return String.IsNullOrEmpty(error) && LaunchExists && ExactLaunch;
+        }
+
+        public bool HasOwnedShortcut(ManagedStartupShortcutSpec spec, out string error)
+        {
+            ++Queries;
+            LastShortcut = spec;
+            error = QueryError;
+            return String.IsNullOrEmpty(error) && LaunchExists;
         }
 
         public bool Commit(ManagedStartupShortcutSpec spec, bool desired, Func<IDisposable> acquireScope,
@@ -345,7 +353,8 @@ static class LegacyUtilitiesTests
                 ManagedConfigurationStartup.PlatformFactory = delegate { return platform; };
                 Func<IDictionary<string, string>, bool> save = delegate(IDictionary<string, string> changes)
                 {
-                    return (bool)InvokePrivate(product, "PersistSettingsAtomically", new object[] { changes });
+                    object[] args = new object[] { changes, null };
+                    return (bool)InvokePrivate(product, "PersistSettingsAtomically", args);
                 };
                 string key = "SleepSeconds", first = "60", second = "90";
                 try
@@ -712,9 +721,26 @@ static class LegacyUtilitiesTests
 
                 // Required job inputs stay empty: even a Main fall-through
                 // regression reaches usage, never real Task Scheduler/image work.
-                Check(InvokeMainAndCapture(product, new[] { "--ini", ini, "--startup", "--set", key + "=" + first }, out output) == 0 &&
-                    output.Contains("Saved Startup configuration") && platform.LaunchExists && platform.ExactLaunch,
-                    product.Name + " Startup CLI persists a complete batch and returns before its job path");
+                if (product == typeof(TaskSchedulerMigration))
+                {
+                    Check(InvokeMainAndCapture(product, new[] { "--ini", ini, "--startup", "--set", key + "=" + first }, out output) != 0 &&
+                        !platform.LaunchExists && !File.Exists(ini),
+                        product.Name + " rejects non-Startup --set combined with --startup");
+                    Check(InvokeMainAndCapture(product, new[] { "--ini", ini, "--tray", "--startup", "--set", key + "=" + first }, out output) != 0 &&
+                        !platform.LaunchExists && !File.Exists(ini),
+                        product.Name + " rejects non-Startup --set combined with --tray --startup");
+                    Check(InvokeMainAndCapture(product, new[] { "--ini", ini, "--startup" }, out output) == 0 &&
+                        output.Contains("Saved Startup configuration") && platform.LaunchExists && platform.ExactLaunch,
+                        product.Name + " Startup CLI persists Startup and returns before its job path");
+                    Check(InvokeMainAndCapture(product, new[] { "--ini", ini, "--configure-only", "--set", key + "=" + first }, out output) == 0,
+                        product.Name + " configure-only persists non-Startup settings separately");
+                }
+                else
+                {
+                    Check(InvokeMainAndCapture(product, new[] { "--ini", ini, "--startup", "--set", key + "=" + first }, out output) == 0 &&
+                        output.Contains("Saved Startup configuration") && platform.LaunchExists && platform.ExactLaunch,
+                        product.Name + " Startup CLI persists a complete batch and returns before its job path");
+                }
                 platform.BeforeMutation = null;
                 Check(checkedHeldScope, product.Name + " enable transaction reached the injected shortcut mutation");
                 var spec = (ManagedConfigurationTraySpec)InvokePrivate(product, "BuildConfigurationTraySpec", new object[] { ini });
@@ -826,6 +852,10 @@ static class LegacyUtilitiesTests
                 spec.Startup.Reconcile();
                 Check(!platform.LaunchExists && before.SequenceEqual(File.ReadAllBytes(ini)) && platform.Order.Contains("shortcut=False"),
                     product.Name + " disabled reconciliation removes stale owned launch arguments despite IsInstalled=false");
+                int beforeDisabledNoOp = platform.Commits;
+                spec.Startup.Reconcile();
+                Check(platform.Commits == beforeDisabledNoOp,
+                    product.Name + " disabled reconciliation is a no-op when no owned shortcut exists");
                 File.WriteAllText(ini, "[Settings]\nRunAtStartup=yes\n");
                 platform.LaunchExists = true; platform.ExactLaunch = false;
                 spec.Startup.Reconcile();
@@ -946,7 +976,7 @@ static class LegacyUtilitiesTests
             Check(
                 (int)GetField(oneRunOptions, "Cols") == 3 &&
                 (string)GetField(oneRunOptions, "LogFile") == Path.Combine(
-                    AppDomain.CurrentDomain.BaseDirectory,
+                    Environment.CurrentDirectory,
                     "one-run.log") &&
                 File.ReadAllText(profile).Contains("\"Cols\" = \"2\""),
                 "PhotoCollage one-run switches override but do not mutate the persistent profile");

@@ -13,6 +13,11 @@ namespace AIProjects.Dependencies
             ManagedStartupPersistenceMutation restorePrevious, out string error);
     }
 
+    public interface IManagedConfigurationStartupOwnedShortcutQuery
+    {
+        bool HasOwnedShortcut(ManagedStartupShortcutSpec spec, out string error);
+    }
+
     public sealed class ManagedConfigurationStartupState
     {
         public bool Configured;
@@ -185,8 +190,20 @@ namespace AIProjects.Dependencies
             if (!String.IsNullOrEmpty(state.Error)) throw new IOException(state.Error);
             // False from IsInstalled may mean an owned shortcut has obsolete
             // arguments, not that no launch path exists. Disabling must still
-            // remove that owned entry; enabling an exact match is a true no-op.
+            // remove that owned entry; when no owned shortcut exists, disabling
+            // is a no-op just like enabling an exact match.
             if (state.Configured && state.Installed) return;
+            if (!state.Configured && !state.Installed)
+            {
+                var ownedQuery = Platform as IManagedConfigurationStartupOwnedShortcutQuery;
+                if (ownedQuery != null)
+                {
+                    string ownedError;
+                    bool hasOwned = ownedQuery.HasOwnedShortcut(Shortcut, out ownedError);
+                    if (!String.IsNullOrEmpty(ownedError)) throw new IOException(ownedError);
+                    if (!hasOwned) return;
+                }
+            }
             bool desired = state.Configured;
             string error;
             // Recheck after acquiring Startup -> INI locks; never apply a stale
@@ -211,10 +228,13 @@ namespace AIProjects.Dependencies
             if (!reconciled) throw new IOException("Could not apply the saved Startup preference: " + error);
         }
 
-        sealed class WindowsPlatform : IManagedConfigurationStartupPlatform
+        sealed class WindowsPlatform : IManagedConfigurationStartupPlatform, IManagedConfigurationStartupOwnedShortcutQuery
         {
             public bool IsInstalled(ManagedStartupShortcutSpec spec, out string error)
             { return ManagedStartupShortcut.IsInstalled(spec, out error); }
+
+            public bool HasOwnedShortcut(ManagedStartupShortcutSpec spec, out string error)
+            { return ManagedStartupShortcut.HasOwnedTarget(spec, out error); }
 
             public bool Commit(ManagedStartupShortcutSpec spec, bool desired, Func<IDisposable> scope,
                 ManagedStartupPersistenceSnapshot capture, ManagedStartupPersistenceMutation persist,

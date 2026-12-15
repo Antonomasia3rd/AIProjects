@@ -33,9 +33,10 @@ export function validateVerboseArchiveListing(stdout: string): void {
       throw new Error(`Update archive contains an unsupported entry type (${typeChar}): ${line}`);
     }
     // Support both GNU tar (-rw-r--r-- user/group 123 2026-10-15 12:34 path)
-    // and BSD/Windows tar.exe (-rw-r--r--  0 user group 123 Oct 15 12:34 path).
-    const gnuMatch = /^[-d][rwxstST-]{9}[+@.]?\s+\S+\s+\d+\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?\s+(.+)$/.exec(line);
-    const bsdMatch = /^[-d][rwxstST-]{9}[+@.]?\s+\d+\s+\S+\s+\S+\s+\d+\s+\S+\s+\d{1,2}\s+(?:\d{2}:\d{2}|\d{4})\s+(.+)$/.exec(line);
+    // and BSD/Windows tar.exe (-rw-r--r--  0 user group 123 Oct 15 12:34 path),
+    // including Windows usernames/groups containing spaces.
+    const gnuMatch = /^[-d][rwxstST-]{9}[+@.]?\s+.+?\s+\d+\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?\s+(.+)$/.exec(line);
+    const bsdMatch = /^[-d][rwxstST-]{9}[+@.]?\s+\d+\s+.+?\s+\d+\s+[^\s\d]\S*\s+\d{1,2}\s+(?:\d{2}:\d{2}|\d{4})\s+(.+)$/.exec(line);
     const entryPath = (gnuMatch?.[1] ?? bsdMatch?.[1])?.trim();
     if (!entryPath) {
       throw new Error(`Unable to parse update archive listing entry: ${line}`);

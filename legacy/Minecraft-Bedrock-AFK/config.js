@@ -152,7 +152,9 @@ module.exports = {
     entityRadius: 3.5,
     forwardEntityDistance: 1.9,
     obstacleDistance: 0.9,
-    obstacleCheckIntervalMs: 150
+    obstacleCheckIntervalMs: 150,
+    entityFreshMs: 5000,
+    entityStaleMs: 30000
   },
 
   pathfinding: {

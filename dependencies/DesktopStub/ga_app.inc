@@ -2095,6 +2095,13 @@ static void ReadChaseableRssActivation(CommandLineOptions& options)
 
 int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
 {
+    struct UserConfirmationShutdownGuard
+    {
+        ~UserConfirmationShutdownGuard() noexcept
+        {
+            ShutdownUserConfirmations();
+        }
+    } userConfirmationShutdownGuard;
     struct PackagedStartupScopeGuard
     {
         ~PackagedStartupScopeGuard() noexcept
@@ -2714,6 +2721,7 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
 
         ShutdownSecondaryTileUi();
         ClearProfileManager();
+        ShutdownUserConfirmations();
         if (const HWND onceHwnd = GetMainHwnd())
         {
             KillTimer(onceHwnd, APPX_ACTIVATION_REQUEST_TIMER_ID);
@@ -2845,7 +2853,7 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
     CloseDesktopStubSettings();
     ClearProfileManager();
     ShutdownMediaTileActions();
-    ClearUserConfirmations();
+    ShutdownUserConfirmations();
 
     MaybeClearLiveTileOnShutdown();
 

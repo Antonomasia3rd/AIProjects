@@ -285,35 +285,61 @@ static void AppendActivationLog(const std::wstring& message)
     if (!TryWideToUtf8(line, bytes) || bytes.empty())
         return;
 
-    auto appendToPath = [&](const std::wstring& path)
+    auto appendToPath = [&](const std::wstring& path) -> bool
     {
         if (path.empty())
-            return;
+            return false;
 
-        HANDLE h = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        HANDLE h = CreateFileW(path.c_str(), FILE_APPEND_DATA | FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (h == INVALID_HANDLE_VALUE)
-            return;
+            return false;
 
-        const bool createdNew = (GetLastError() != ERROR_ALREADY_EXISTS);
-        if (createdNew)
+        bool ok = true;
+        LARGE_INTEGER size{};
+        if (GetFileSizeEx(h, &size) && size.QuadPart == 0)
         {
             std::string payload;
             payload.reserve(3 + bytes.size());
             static const char bom[3] = { static_cast<char>(0xEF), static_cast<char>(0xBB), static_cast<char>(0xBF) };
             payload.append(bom, sizeof(bom));
             payload.append(bytes);
-            (void)WriteAllBytes(h, payload.data(), static_cast<DWORD>(payload.size()));
+            ok = WriteAllBytes(h, payload.data(), static_cast<DWORD>(payload.size()));
         }
         else
         {
-            (void)WriteAllBytes(h, bytes.data(), static_cast<DWORD>(bytes.size()));
+            ok = WriteAllBytes(h, bytes.data(), static_cast<DWORD>(bytes.size()));
         }
         CloseHandle(h);
+        return ok;
     };
 
-    appendToPath(LocalStateActivationLogPath());
-    appendToPath(ActivationLogPath());
+    std::wstring mutexName = L"Local\\" + ProductRuntimeBaseName() + L"LiveTileBrokerActivationLogMutex";
+    HANDLE logMutex = CreateMutexW(nullptr, FALSE, mutexName.c_str());
+    bool logLocked = false;
+    if (logMutex != nullptr)
+    {
+        DWORD wait = WaitForSingleObject(logMutex, 5000);
+        logLocked = (wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED);
+    }
+
+    if (logMutex != nullptr && !logLocked)
+    {
+        CloseHandle(logMutex);
+        return;
+    }
+
+    bool wroteLocalState = appendToPath(LocalStateActivationLogPath());
+    bool wroteModuleDir = appendToPath(ActivationLogPath());
+
+    if (logLocked)
+        ReleaseMutex(logMutex);
+    if (logMutex != nullptr)
+        CloseHandle(logMutex);
+
+    (void)wroteLocalState;
+    (void)wroteModuleDir;
 }
 
 struct PendingFileStamp

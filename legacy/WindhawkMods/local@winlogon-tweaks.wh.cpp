@@ -343,8 +343,8 @@ powercfg /setactive SCHEME_CURRENT
     $description: >-
       In-memory VIDEOIDLE value (1 to 60 seconds) used when "Native Idle Without
       Sleep" is selected. Restored automatically as soon as the panel turns off.
-  - overrideDisplayRequests: true
-    $name: Override display keep-awake requests (e.g. PowerToys Awake)
+  - overrideDisplayRequests: false
+    $name: Override display keep-awake requests (non-native, e.g. PowerToys Awake)
     $description: >-
       Temporarily suppress active ES_DISPLAY_REQUIRED holds in kernel RAM via
       GUID_ALLOW_DISPLAY_REQUIRED=0 during "Native Idle Without Sleep", then
@@ -771,7 +771,7 @@ std::atomic<bool> g_verboseLogging{false};
 std::atomic<uint32_t> g_screenOffMethod{
     static_cast<uint32_t>(ScreenOffMethod::NativeIdleNoSleep)};
 std::atomic<DWORD> g_screenOffIdleSeconds{1};
-std::atomic<bool> g_overrideDisplayRequests{true};
+std::atomic<bool> g_overrideDisplayRequests{false};
 std::atomic<bool> g_lockOnScreenOff{false};
 std::atomic<bool> g_handleLidClose{false};
 std::atomic<bool> g_powerButtonEnable{false};
@@ -792,6 +792,7 @@ std::atomic<bool> g_rotatePersist{false};
 std::atomic<bool> g_rotateSkipIfSame{true};
 std::atomic<bool> g_rotationInProgress{false};
 
+std::atomic<bool> g_unloading{false};
 HANDLE g_stopEvent = nullptr;
 HANDLE g_workerThread = nullptr;
 
@@ -1737,8 +1738,17 @@ HRESULT WINAPI UdwmProcessAsyncDwmMessage_Hook(void* pThis,
 }
 
 HRESULT InvokeDwmRotationModeChange(bool entering) {
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return E_ABORT;
+    }
+    g_dwmHooksInFlight.fetch_add(1, std::memory_order_acq_rel);
+    if (g_unloading.load(std::memory_order_acquire)) {
+        g_dwmHooksInFlight.fetch_sub(1, std::memory_order_acq_rel);
+        return E_ABORT;
+    }
     void* pWindowList = g_pDwmWindowList.load(std::memory_order_acquire);
     if (!pWindowList || !g_pUdwmProcessAsyncOriginal) {
+        g_dwmHooksInFlight.fetch_sub(1, std::memory_order_acq_rel);
         return E_PENDING;
     }
     MilCmdNotifyRotationModeChange msg{};
@@ -1750,6 +1760,7 @@ HRESULT InvokeDwmRotationModeChange(bool entering) {
     const HRESULT hr = g_pUdwmProcessAsyncOriginal(
         pWindowList, kMilCmdNotifyRotationModeChange, &msg,
         static_cast<UINT32>(sizeof(msg)), true);
+    g_dwmHooksInFlight.fetch_sub(1, std::memory_order_acq_rel);
     LogInfo(L"[dwm] RotationModeChange(entering=%d) -> 0x%08lX",
             entering ? 1 : 0, static_cast<unsigned long>(hr));
     return hr;
@@ -5478,6 +5489,7 @@ BOOL Wh_ModInit() {
 }
 
 void Wh_ModBeforeUninit() {
+    g_unloading.store(true, std::memory_order_release);
     if (g_stopEvent) {
         SetEvent(g_stopEvent);
     }
@@ -5492,6 +5504,7 @@ void Wh_ModBeforeUninit() {
 }
 
 void Wh_ModUninit() {
+    g_unloading.store(true, std::memory_order_release);
     if (g_stopEvent) {
         SetEvent(g_stopEvent);
     }
@@ -5540,9 +5553,10 @@ void Wh_ModUninit() {
                 GET_MODULE_HANDLE_EX_FLAG_PIN,
             reinterpret_cast<LPCWSTR>(&Wh_ModUninit), &pinned);
         LogAlways(
-            L"[winlogon] Hook or SendInput worker still in flight during uninit (hooks=%d sendInput=%d); pinning module",
+            L"[winlogon] Hook or SendInput worker still in flight during uninit (hooks=%d sendInput=%d dwm=%d); pinning module",
             g_winlogonHooksInFlight.load(std::memory_order_relaxed),
-            g_sendInputThreadsInFlight.load(std::memory_order_relaxed));
+            g_sendInputThreadsInFlight.load(std::memory_order_relaxed),
+            g_dwmHooksInFlight.load(std::memory_order_acquire));
     }
 
     if (threadExited && g_stopEvent) {

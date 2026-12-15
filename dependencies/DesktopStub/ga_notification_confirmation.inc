@@ -63,7 +63,9 @@ struct NativeConfirmationMta
     std::shared_ptr<std::atomic<bool>> workerStopToken;
     size_t activeTasks=0;
 
-    ~NativeConfirmationMta(){StopIfIdle(true);}
+    ~NativeConfirmationMta(){Shutdown();}
+
+    void Shutdown(){StopIfIdle(true);}
 
     bool Run(std::function<void(bool)> fn)
     {
@@ -142,7 +144,12 @@ static void RetireNativeUserConfirmations(std::vector<NativeUserConfirmation> re
     if(records.empty())return;
     auto retire=[&records](bool){
         for(auto& record:records){
-            try{record.toast.Activated(record.activated);record.toast.Dismissed(record.dismissed);record.toast.Failed(record.failed);record.notifier.Hide(record.toast);}catch(...){}
+            if(record.toast){
+                if(record.activated.value!=0){try{record.toast.Activated(record.activated);}catch(...){}record.activated={};}
+                if(record.dismissed.value!=0){try{record.toast.Dismissed(record.dismissed);}catch(...){}record.dismissed={};}
+                if(record.failed.value!=0){try{record.toast.Failed(record.failed);}catch(...){}record.failed={};}
+            }
+            if(record.notifier&&record.toast){try{record.notifier.Hide(record.toast);}catch(...){}}
             record.toast=nullptr;record.notifier=nullptr;
         }
         records.clear();
@@ -209,7 +216,12 @@ static bool ShowUserConfirmationToast(const std::wstring& key,const std::wstring
             // Retire all handlers before releasing a partially constructed toast.
             // A failed display is never approval.
             {std::lock_guard<std::mutex> lock(g_confirmationMutex);g_nativeConfirmations.erase(token);}
-            if(record.toast){try{record.toast.Activated(record.activated);record.toast.Dismissed(record.dismissed);record.toast.Failed(record.failed);}catch(...){}}
+            if(record.toast){
+                if(record.activated.value!=0){try{record.toast.Activated(record.activated);}catch(...){}record.activated={};}
+                if(record.dismissed.value!=0){try{record.toast.Dismissed(record.dismissed);}catch(...){}record.dismissed={};}
+                if(record.failed.value!=0){try{record.toast.Failed(record.failed);}catch(...){}record.failed={};}
+            }
+            if(record.notifier&&record.toast){try{record.notifier.Hide(record.toast);}catch(...){}}
             record.toast=nullptr;record.notifier=nullptr;
             shown=false;
         }
@@ -217,8 +229,13 @@ static bool ShowUserConfirmationToast(const std::wstring& key,const std::wstring
     if(!dispatched||!shown)g_nativeConfirmationMta.StopIfIdle();
     return dispatched&&shown;
 }
+static void ShutdownNativeUserConfirmations()
+{
+    g_nativeConfirmationMta.Shutdown();
+}
 #else
 static void PruneNativeUserConfirmations(const std::vector<aip::notifications::PendingConfirmation>&){}
+static void ShutdownNativeUserConfirmations(){}
 static bool ShowUserConfirmationToast(const std::wstring& key,const std::wstring& title,const std::wstring& message,const std::wstring& token)
 {
 #ifdef DESKTOPSTUB_INERT_HARDWARE
@@ -245,6 +262,11 @@ static void ClearUserConfirmations()
 {
     {std::lock_guard<std::mutex> lock(g_confirmationMutex);g_confirmations.Clear();g_confirmationCallbacks.clear();g_confirmationActions.clear();}
     PruneNativeUserConfirmations({});
+}
+static void ShutdownUserConfirmations()
+{
+    ClearUserConfirmations();
+    ShutdownNativeUserConfirmations();
 }
 static void DrainUserConfirmations()
 {

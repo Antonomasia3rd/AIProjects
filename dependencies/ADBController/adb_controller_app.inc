@@ -226,7 +226,6 @@ HFONT g_iconFont = nullptr;
 HBRUSH g_windowBrush = nullptr;
 HBRUSH g_surfaceBrush = nullptr;
 HBRUSH g_controlBrush = nullptr;
-HMENU g_themeMenu = nullptr;
 std::vector<HWND> g_actionControls;
 std::vector<Device> g_devices;
 std::vector<Device> g_discoveredDevices;
@@ -478,24 +477,12 @@ void ApplyThemeToControl(HWND control)
     SetWindowTheme(control, g_darkMode ? L"Explorer" : nullptr, nullptr);
 }
 
-void UpdateThemeMenu()
-{
-    if (g_themeMenu == nullptr)
-    {
-        return;
-    }
-    UINT selected = g_themeMode == ThemeMode::Light ? IdThemeLight :
-        (g_themeMode == ThemeMode::Dark ? IdThemeDark : IdThemeAuto);
-    CheckMenuRadioItem(g_themeMenu, IdThemeAuto, IdThemeDark, selected, MF_BYCOMMAND);
-}
-
 void ApplyCurrentTheme()
 {
     g_darkMode = g_themeMode == ThemeMode::Dark ||
         (g_themeMode == ThemeMode::Auto && IsWindowsAppsThemeDark());
     ConfigurePreferredAppMode();
     RecreateThemeBrushes();
-    UpdateThemeMenu();
 
     ApplyThemeToWindow(g_window);
     ApplyThemeToControl(g_deviceList);
@@ -1823,6 +1810,8 @@ CommandResult RunProcessCapture(
         if (wait == WAIT_FAILED)
         {
             result.win32Error = GetLastError();
+            TerminateProcess(process, ERROR_GEN_FAILURE);
+            WaitForSingleObject(process, 2000);
             break;
         }
         if (GetTickCount64() - started >= timeoutMs)
@@ -1858,17 +1847,22 @@ CommandResult RunProcessCapture(
 bool OutputReportsFailure(const std::wstring& output)
 {
     std::wstring lower = aip::ToLower(output);
-    static const wchar_t* failures[] =
+    static const wchar_t* transportFailures[] =
     {
         L"failed to connect",
-        L"cannot connect",
-        L"unable to connect",
-        L"error:",
+        L"cannot connect to",
+        L"unable to connect to",
+        L"no such device",
         L"device not found",
+        L"device offline",
+        L"device unauthorized",
         L"no devices/emulators found",
-        L"more than one device"
+        L"more than one device",
+        L"protocol fault",
+        L"adb server didn't ack",
+        L"daemon still not running"
     };
-    for (const wchar_t* failure : failures)
+    for (const wchar_t* failure : transportFailures)
     {
         if (lower.find(failure) != std::wstring::npos)
         {
@@ -1876,6 +1870,20 @@ bool OutputReportsFailure(const std::wstring& output)
         }
     }
 
+    static const wchar_t* linePrefixes[] =
+    {
+        L"adb: error:",
+        L"adb: failed",
+        L"error: device",
+        L"error: no devices",
+        L"error: more than one",
+        L"error: closed",
+        L"error: protocol fault",
+        L"error: transport",
+        L"error: cannot connect",
+        L"error: failed to",
+        L"error: unknown host service"
+    };
     size_t lineStart = 0;
     while (lineStart < lower.size())
     {
@@ -1889,9 +1897,13 @@ bool OutputReportsFailure(const std::wstring& output)
         {
             ++pos;
         }
-        if (lineEnd - pos >= 6 && lower.compare(pos, 6, L"error ") == 0)
+        for (const wchar_t* prefix : linePrefixes)
         {
-            return true;
+            const size_t prefixLen = wcslen(prefix);
+            if (lineEnd - pos >= prefixLen && lower.compare(pos, prefixLen, prefix) == 0)
+            {
+                return true;
+            }
         }
         lineStart = lineEnd + 1;
     }
@@ -1999,9 +2011,9 @@ CommandResult RunScreenshot(const CommandRequest& request)
     {
         result.win32Error = GetLastError();
     }
-    result.succeeded = result.launched && !result.timedOut && result.win32Error == ERROR_SUCCESS && result.exitCode == 0 &&
-        !OutputReportsFailure(result.output);
-    if (result.succeeded)
+    const bool processOk = result.launched && !result.timedOut && result.win32Error == ERROR_SUCCESS && result.exitCode == 0;
+    result.succeeded = false;
+    if (processOk)
     {
         LARGE_INTEGER size = {};
         HANDLE verify = CreateFileW(temporary.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -2041,16 +2053,17 @@ CommandResult RunScreenshot(const CommandRequest& request)
         {
             CloseHandle(verify);
         }
-        if (!valid || !MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH))
+        if (valid && MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH))
+        {
+            result.succeeded = true;
+            result.screenshotPath = target;
+        }
+        else
         {
             result.succeeded = false;
             result.win32Error = verifyError == ERROR_SUCCESS ? GetLastError() : verifyError;
             result.output += L"\r\nThe screenshot was not saved: " + GetLastErrorMessage(result.win32Error);
             DeleteFileW(temporary.c_str());
-        }
-        else
-        {
-            result.screenshotPath = target;
         }
     }
     else
@@ -2400,7 +2413,6 @@ void SetDeviceStatus(const std::wstring& serial, const std::wstring& status)
         {
             g_devices[i].status = status;
             UpdateDeviceRow(i);
-            return;
         }
     }
 }
@@ -2956,6 +2968,10 @@ LRESULT CALLBACK DeviceEditorProcedure(HWND window, UINT message, WPARAM wParam,
         HWND host = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", state ? state->host.c_str() : L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 0, 0, 0, 0, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IdEditorHost)), g_instance, nullptr);
         HWND save = CreateWindowExW(0, L"BUTTON", L"Save", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 0, 0, 0, 0, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IdEditorSave)), g_instance, nullptr);
         HWND cancel = CreateWindowExW(0, L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 0, 0, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDCANCEL)), g_instance, nullptr);
+        if (!nameLabel || !hostLabel || !name || !host || !save || !cancel)
+        {
+            return -1;
+        }
         for (HWND control : { nameLabel, hostLabel, name, host, save, cancel })
         {
             SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
@@ -3785,6 +3801,10 @@ HWND MakeButton(HWND parent, int id, const wchar_t* text)
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
         g_instance,
         nullptr);
+    if (button == nullptr)
+    {
+        return nullptr;
+    }
     SendMessageW(button, WM_SETFONT, reinterpret_cast<WPARAM>(g_buttonFont != nullptr ? g_buttonFont : GetStockObject(DEFAULT_GUI_FONT)), TRUE);
     ApplyThemeToControl(button);
     SetWindowSubclass(button, ActionButtonSubclassProcedure, 1, 0);
@@ -3808,6 +3828,10 @@ HWND MakeHeaderButton(HWND parent, int id, const wchar_t* text)
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
         g_instance,
         nullptr);
+    if (button == nullptr)
+    {
+        return nullptr;
+    }
     SendMessageW(button, WM_SETFONT, reinterpret_cast<WPARAM>(g_sectionFont != nullptr ? g_sectionFont : GetStockObject(DEFAULT_GUI_FONT)), TRUE);
     ApplyThemeToControl(button);
     SetWindowSubclass(button, ActionButtonSubclassProcedure, 1, 0);
@@ -3829,6 +3853,10 @@ HWND MakeSectionHeading(HWND parent, const wchar_t* text)
         nullptr,
         g_instance,
         nullptr);
+    if (heading == nullptr)
+    {
+        return nullptr;
+    }
     SendMessageW(heading, WM_SETFONT, reinterpret_cast<WPARAM>(g_sectionFont != nullptr ? g_sectionFont : GetStockObject(DEFAULT_GUI_FONT)), TRUE);
     ApplyThemeToControl(heading);
     return heading;
@@ -4178,6 +4206,10 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             nullptr,
             g_instance,
             nullptr);
+        if (g_deviceList == nullptr)
+        {
+            return -1;
+        }
         ListView_SetExtendedListViewStyle(g_deviceList, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_BORDERSELECT);
         SendMessageW(g_deviceList, WM_SETFONT, reinterpret_cast<WPARAM>(g_buttonFont != nullptr ? g_buttonFont : GetStockObject(DEFAULT_GUI_FONT)), TRUE);
         const std::array<std::pair<const wchar_t*, int>, 3> columns =
@@ -4197,6 +4229,10 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         }
 
         g_statusText = CreateWindowExW(0, L"STATIC", L"Ready", WS_CHILD | WS_VISIBLE | SS_NOPREFIX, 0, 0, 0, 0, window, nullptr, g_instance, nullptr);
+        if (g_statusText == nullptr)
+        {
+            return -1;
+        }
         SendMessageW(g_statusText, WM_SETFONT, reinterpret_cast<WPARAM>(g_subtitleFont != nullptr ? g_subtitleFont : GetStockObject(DEFAULT_GUI_FONT)), TRUE);
         g_outputText = CreateWindowExW(
             0,
@@ -4211,6 +4247,10 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             nullptr,
             g_instance,
             nullptr);
+        if (g_outputText == nullptr)
+        {
+            return -1;
+        }
         SendMessageW(g_outputText, WM_SETFONT, reinterpret_cast<WPARAM>(g_buttonFont != nullptr ? g_buttonFont : GetStockObject(DEFAULT_GUI_FONT)), TRUE);
 
         MakeButton(window, IdConnect, L"Connect selected");
@@ -4476,6 +4516,7 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         return 0;
 
     case WM_DESTROY:
+        KillTimer(window, kWorkerCompletionTimer);
         RemoveTrayIcon();
         g_cancelWorker.store(true);
         {

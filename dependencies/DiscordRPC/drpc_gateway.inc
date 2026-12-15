@@ -364,6 +364,7 @@ public:
     bool AuthenticationFailed()const{return closeStatus_.load()==4004;}
     // True once the latest Connect sent IDENTIFY, i.e. attempted a login.
     bool IdentifySent()const{return identifySent_.load();}
+    bool InitialPresenceSentInIdentify()const{return initialPresenceSentInIdentify_.load();}
     bool CanResume() const
     {
         std::lock_guard<std::mutex> lock(sessionMutex_);
@@ -415,6 +416,8 @@ public:
         lastSequence_ = resume?retainedSequence:LLONG_MIN;
         closeStatus_=0;
         identifySent_ = false;
+        initialPresenceSentInIdentify_ = false;
+        reconnectRequested_ = false;
         invalidSessionReceived_ = false;
         invalidSessionResumable_ = false;
 
@@ -605,12 +608,13 @@ public:
         std::wstring authError = GetLastConnectError();
         if (!authError.empty())
         {
+            const bool reconnectRequested = reconnectRequested_.load();
             const bool transientResumeInvalidSession = resume && invalidSessionReceived_.load();
-            const bool keepResumeSession = transientResumeInvalidSession && invalidSessionResumable_.load();
+            const bool keepResumeSession = reconnectRequested || (transientResumeInvalidSession && invalidSessionResumable_.load());
             if (resume && !keepResumeSession) ClearResumeSession();
             CloseInternal(keepResumeSession);
             cleanupGuard.self = nullptr;
-            if (transientResumeInvalidSession)
+            if (reconnectRequested || transientResumeInvalidSession)
             {
                 throw std::runtime_error(WideToUtf8(L"Gateway reconnect required: " + authError));
             }
@@ -890,6 +894,8 @@ private:
     INTERNET_PORT resumeGatewayPort_ = INTERNET_DEFAULT_HTTPS_PORT;
     std::atomic<unsigned> closeStatus_{0};
     std::atomic<bool> identifySent_{ false };
+    std::atomic<bool> initialPresenceSentInIdentify_{ false };
+    std::atomic<bool> reconnectRequested_{ false };
     std::atomic<bool> invalidSessionReceived_{ false };
     std::atomic<bool> invalidSessionResumable_{ false };
     mutable std::mutex sendMutex_;
@@ -1302,18 +1308,21 @@ private:
             "\"private_channels_version\":\"0\","
             "\"api_code_version\":0}";
 
+        bool includedInitialPresence = !readerOnly_;
         std::string data=aip::discord::BuildGatewayIdentifyBody(token_,properties,clientState,options_.capabilities,
             readerOnly_?std::string{}:BuildPresenceData(initialActivityJson,initialStatus),readerOnly_);
         SensitiveStringWiper dataWiper{ data };
         if (!readerOnly_ && data.size() + 14 > 4096)
         {
             LogInfo(L"Gateway IDENTIFY payload with initial presence exceeds 4096 bytes; omitting initial presence.");
+            includedInitialPresence = false;
             std::string trimmed = aip::discord::BuildGatewayIdentifyBody(token_, properties, clientState, options_.capabilities, std::string{}, true);
             data.swap(trimmed);
             SensitiveStringWiper trimmedWiper{ trimmed };
         }
 
         identifySent_ = true; // counted even if the send fails part-way
+        initialPresenceSentInIdentify_ = includedInitialPresence;
         SendPayload(2, data);
         LogInfo(L"Gateway IDENTIFY sent.");
     }
@@ -1663,6 +1672,10 @@ private:
                             {
                                 SetLastConnectError(L"4004 Authentication failed. Check [general] token_protected. Legacy plaintext token is only read for migration.");
                             }
+                            else if (closeStatus != 0)
+                            {
+                                SetLastConnectError(L"Gateway websocket closed (status " + std::to_wstring(closeStatus) + L").");
+                            }
                         }
                         LogError(closeText);
                         connected_ = false;
@@ -1805,7 +1818,7 @@ private:
             if(observer_)observer_(json);
             return;
         }
-        if(op==7){SetLastConnectError(L"Discord requested a Gateway reconnect.");connected_=false;AbortSocket(false);if(observer_)observer_(json);
+        if(op==7){reconnectRequested_=true;SetLastConnectError(L"Discord requested a Gateway reconnect.");connected_=false;AbortSocket(false);if(observer_)observer_(json);
             return;
         }
 
