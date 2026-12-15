@@ -358,9 +358,8 @@ bool IsCenterEligible(HWND hwnd) {
     HMONITOR monitor =
         MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
 
-    MONITORINFO mi{
-        sizeof(mi)
-    };
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
 
     if (!GetMonitorInfoW(monitor, &mi)) {
         return false;
@@ -407,9 +406,8 @@ void CenterWindow(HWND hwnd) {
     HMONITOR monitor =
         MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
 
-    MONITORINFO mi{
-        sizeof(mi)
-    };
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
 
     if (!GetMonitorInfoW(monitor, &mi)) {
         return;
@@ -543,9 +541,8 @@ void UpdateGeometryOverlay(HWND hwnd) {
             cursor,
             MONITOR_DEFAULTTONEAREST);
 
-    MONITORINFO mi{
-        sizeof(mi)
-    };
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
 
     if (!GetMonitorInfoW(monitor, &mi)) {
         return;
@@ -603,13 +600,13 @@ void UpdateGeometryOverlay(HWND hwnd) {
 // -----------------------------------------------------------------------------
 
 void CALLBACK WinEventProc(
-    HWINEVENTHOOK hook,
+    HWINEVENTHOOK /*hook*/,
     DWORD event,
     HWND hwnd,
     LONG idObject,
     LONG idChild,
-    DWORD eventThread,
-    DWORD eventTime) {
+    DWORD /*eventThread*/,
+    DWORD /*eventTime*/) {
 
     if (!hwnd) {
         return;
@@ -893,7 +890,7 @@ LRESULT CALLBACK OverlayWndProc(
 
 BOOL CALLBACK EnumExistingWindowsProc(
     HWND hwnd,
-    LPARAM lParam) {
+    LPARAM /*lParam*/) {
 
     if (IsRootWindow(hwnd)) {
         g_knownWindows.insert(hwnd);

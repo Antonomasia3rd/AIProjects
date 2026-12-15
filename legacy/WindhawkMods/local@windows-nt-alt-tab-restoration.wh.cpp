@@ -849,7 +849,7 @@ void DrawSwitchWndHilite(const std::shared_ptr<SwitchInfo>& p,
 
 // DrawIconCallBack: the answer to WM_QUERYDRAGICON.
 void CALLBACK DrawIconCallBack(HWND hwnd,
-                               UINT msg,
+                               UINT /*msg*/,
                                ULONG_PTR data,
                                LRESULT result) {
     HWND hwndSwitch = reinterpret_cast<HWND>(data);
@@ -1848,10 +1848,9 @@ void Wh_ModAfterInit() {
         return;
     }
 
-    STARTUPINFO si{
-        .cb = sizeof(STARTUPINFO),
-        .dwFlags = STARTF_FORCEOFFFEEDBACK,
-    };
+    STARTUPINFO si{};
+    si.cb = sizeof(STARTUPINFO);
+    si.dwFlags = STARTF_FORCEOFFFEEDBACK;
     PROCESS_INFORMATION pi;
     if (!pCreateProcessInternalW(nullptr, currentProcessPath, commandLine,
                                  nullptr, nullptr, FALSE, NORMAL_PRIORITY_CLASS,

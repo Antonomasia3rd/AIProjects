@@ -562,7 +562,10 @@ namespace AIProjects.Dependencies
             bool inTargetSection = false;
             for (int i = 0; i < lines.Count; ++i)
             {
-                string trimmed = lines[i].Trim();
+                string lineText = lines[i] ?? "";
+                if (i == 0 && lineText.Length > 0 && lineText[0] == '\uFEFF')
+                    lineText = lineText.Substring(1);
+                string trimmed = lineText.Trim();
                 string section;
                 if (TryParseSectionHeader(trimmed, out section))
                 {
@@ -980,10 +983,7 @@ namespace AIProjects.Dependencies
         static bool TryParseSectionHeader(string text, out string name)
         {
             name = null;
-            string raw = text ?? "";
-            if (raw.Length > 0 && raw[0] == '\uFEFF')
-                raw = raw.Substring(1);
-            string value = raw.Trim();
+            string value = (text ?? "").Trim();
             if (value.Length == 0 || value[0] != '[')
                 return false;
             char quote = '\0';

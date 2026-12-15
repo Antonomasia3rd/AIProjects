@@ -2273,7 +2273,7 @@ bool RunFromWindowThread(HWND hWnd, RunFromWindowThreadProc_t proc,
     return RunFromWindowThread(hWnd, [proc, param]() { proc(param); });
 }
 
-void OnWindowCreated(HWND hWnd, LPCWSTR className) {
+void OnWindowCreated(HWND /*hWnd*/, LPCWSTR className) {
     if (g_unloading.load(std::memory_order_acquire)) {
         return;
     }
