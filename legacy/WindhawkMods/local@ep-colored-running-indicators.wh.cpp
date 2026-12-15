@@ -1666,33 +1666,43 @@ bool IsReadableMemory(const void* address, SIZE_T bytes) {
         return false;
     }
 
-    MEMORY_BASIC_INFORMATION mbi = {};
+    const BYTE* current =
+        reinterpret_cast<const BYTE*>(address);
+    SIZE_T remaining = bytes;
 
-    if (!VirtualQuery(address, &mbi, sizeof(mbi))) {
-        return false;
+    while (remaining > 0) {
+        MEMORY_BASIC_INFORMATION mbi = {};
+        if (!VirtualQuery(current, &mbi, sizeof(mbi))) {
+            return false;
+        }
+
+        if (mbi.State != MEM_COMMIT ||
+            (mbi.Protect & PAGE_GUARD)) {
+            return false;
+        }
+
+        const DWORD protection = mbi.Protect & 0xFF;
+        if (protection == PAGE_NOACCESS ||
+            protection == PAGE_EXECUTE) {
+            return false;
+        }
+
+        const BYTE* regionEnd =
+            reinterpret_cast<const BYTE*>(mbi.BaseAddress) +
+            mbi.RegionSize;
+        if (regionEnd <= current) {
+            return false;
+        }
+
+        const SIZE_T available =
+            static_cast<SIZE_T>(regionEnd - current);
+        const SIZE_T step =
+            remaining < available ? remaining : available;
+        current += step;
+        remaining -= step;
     }
 
-    if (mbi.State != MEM_COMMIT ||
-        (mbi.Protect & PAGE_GUARD) ||
-        (mbi.Protect & PAGE_NOACCESS)) {
-        return false;
-    }
-
-    const uintptr_t start =
-        reinterpret_cast<uintptr_t>(address);
-    const uintptr_t end = start + bytes;
-
-    if (end < start) {
-        return false;
-    }
-
-    const uintptr_t regionStart =
-        reinterpret_cast<uintptr_t>(mbi.BaseAddress);
-    const uintptr_t regionEnd =
-        regionStart + mbi.RegionSize;
-
-    return start >= regionStart &&
-           end <= regionEnd;
+    return true;
 }
 
 bool IsExecutableAddress(const void* address) {
@@ -3620,40 +3630,53 @@ bool IsReadableMemory(
         return false;
     }
 
-    MEMORY_BASIC_INFORMATION mbi = {};
-
-    if (!VirtualQuery(
-            address,
-            &mbi,
-            sizeof(mbi))) {
-        return false;
-    }
-
-    if (mbi.State != MEM_COMMIT ||
-        (mbi.Protect & PAGE_GUARD) ||
-        (mbi.Protect & PAGE_NOACCESS)) {
-        return false;
-    }
-
-    uintptr_t begin =
-        reinterpret_cast<uintptr_t>(
+    const BYTE* current =
+        reinterpret_cast<const BYTE*>(
             address);
-    uintptr_t end =
-        begin + bytes;
+    SIZE_T remaining = bytes;
 
-    if (end < begin) {
-        return false;
+    while (remaining > 0) {
+        MEMORY_BASIC_INFORMATION mbi = {};
+
+        if (!VirtualQuery(
+                current,
+                &mbi,
+                sizeof(mbi))) {
+            return false;
+        }
+
+        if (mbi.State != MEM_COMMIT ||
+            (mbi.Protect & PAGE_GUARD)) {
+            return false;
+        }
+
+        const DWORD protection =
+            mbi.Protect & 0xFF;
+        if (protection == PAGE_NOACCESS ||
+            protection == PAGE_EXECUTE) {
+            return false;
+        }
+
+        const BYTE* regionEnd =
+            reinterpret_cast<const BYTE*>(
+                mbi.BaseAddress) +
+            mbi.RegionSize;
+        if (regionEnd <= current) {
+            return false;
+        }
+
+        const SIZE_T available =
+            static_cast<SIZE_T>(
+                regionEnd - current);
+        const SIZE_T step =
+            remaining < available
+                ? remaining
+                : available;
+        current += step;
+        remaining -= step;
     }
 
-    uintptr_t regionBegin =
-        reinterpret_cast<uintptr_t>(
-            mbi.BaseAddress);
-    uintptr_t regionEnd =
-        regionBegin +
-        mbi.RegionSize;
-
-    return begin >= regionBegin &&
-           end <= regionEnd;
+    return true;
 }
 
 bool IsExecutableAddress(
@@ -6373,6 +6396,19 @@ void RememberRenderItem(
         return;
     }
 
+    // renderInfo is commonly stack-backed and can be reused. Replace any
+    // pending association for this button group and address so an older
+    // association cannot win merely because it occupies a later ring slot.
+    for (RenderItemEntry& existing :
+         g_renderItems) {
+        if (existing.btnGroup ==
+                btnGroup &&
+            existing.renderInfo ==
+                renderInfo) {
+            existing = {};
+        }
+    }
+
     RenderItemEntry& entry =
         g_renderItems[
             g_renderItemWrite %
@@ -6430,6 +6466,18 @@ bool ConsumeRenderItem(
                 nullptr;
 
             return true;
+        }
+    }
+
+    // A renderInfo pointer can be reused by the caller with another button
+    // group. Once an unmatched draw proves that the old association cannot
+    // belong to this draw, discard same-address entries so a later stack
+    // reuse cannot inherit an unrelated task item.
+    for (RenderItemEntry& entry :
+         g_renderItems) {
+        if (entry.renderInfo ==
+            renderInfo) {
+            entry = {};
         }
     }
 

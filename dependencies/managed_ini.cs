@@ -369,7 +369,7 @@ namespace AIProjects.Dependencies
                 throw new ArgumentException(error, "spec");
             if (!createIfMissing)
             {
-                List<string> lines = File.Exists(spec.FilePath)
+                List<string> lines = ConfiguredFileExists(spec.FilePath)
                     ? ReadLinesUnderLock(spec)
                     : SplitLines(spec.DefaultContents ?? "");
                 return ParseTargetSection(spec, lines);

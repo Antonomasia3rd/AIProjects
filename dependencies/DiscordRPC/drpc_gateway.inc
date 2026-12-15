@@ -378,7 +378,7 @@ public:
 
     void Connect(const std::string& initialActivityJson, const std::wstring& initialStatus)
     {
-        Close();
+        CloseInternal(true);
         const auto retainedSequence=lastSequence_.load();
         std::wstring savedSessionId;
         std::wstring savedResumeHost;
@@ -607,7 +607,8 @@ public:
             const bool transientResumeInvalidSession = resume && invalidSessionReceived_.load();
             const bool keepResumeSession = transientResumeInvalidSession && invalidSessionResumable_.load();
             if (resume && !keepResumeSession) ClearResumeSession();
-            Close();
+            CloseInternal(keepResumeSession);
+            cleanupGuard.self = nullptr;
             if (transientResumeInvalidSession)
             {
                 throw std::runtime_error(WideToUtf8(L"Gateway reconnect required: " + authError));
@@ -680,6 +681,12 @@ public:
 
     void Close()
     {
+        CloseInternal(false);
+    }
+
+private:
+    void CloseInternal(bool preserveResume)
+    {
         connected_ = false;
         identified_ = false;
         heartbeatIntervalMs_ = 0;
@@ -689,7 +696,7 @@ public:
         // WinHttpWebSocketReceive on the reader thread. Send the close frame
         // with WinHttpWebSocketShutdown under sendMutex_, then abortively
         // close the handle to unblock the reader before joining worker threads.
-        const bool sentCloseFrame = AbortSocket(true);
+        const bool sentCloseFrame = AbortSocket(!preserveResume);
 
         if (reader_.joinable() && reader_.get_id() != std::this_thread::get_id())
         {
@@ -700,7 +707,7 @@ public:
             heartbeat_.join();
         }
 
-        if (sentCloseFrame)
+        if (!preserveResume && sentCloseFrame)
         {
             // WinHttpWebSocketShutdown sends close status 1000, which invalidates
             // the Discord Gateway session so subsequent Connect() must not RESUME.
@@ -724,7 +731,6 @@ public:
         }
     }
 
-private:
     struct WebSocketHandle
     {
         std::mutex stateMutex;
@@ -795,9 +801,9 @@ private:
                 h = handle;
                 ++activeCalls;
             }
-            WinHttpWebSocketShutdown(h, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
+            const DWORD status = WinHttpWebSocketShutdown(h, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
             EndCall();
-            return true;
+            return status == ERROR_SUCCESS;
         }
 
         void AbortClose()
@@ -1606,6 +1612,7 @@ private:
                             LogError(L"Gateway receive failed: " + GetLastErrorText(result));
                         }
                         connected_ = false;
+                        AbortSocket(false);
                         return;
                     }
 
@@ -1614,15 +1621,18 @@ private:
                         USHORT closeStatus = 0;
                         char reason[256] = {};
                         DWORD reasonLength = 0;
-                        WebSocketCallGuard closeQueryCall(ws);
-                        DWORD closeResult = closeQueryCall.handle != nullptr
-                            ? WinHttpWebSocketQueryCloseStatus(
-                                closeQueryCall.handle,
-                                &closeStatus,
-                                reason,
-                                static_cast<DWORD>(sizeof(reason) - 1),
-                                &reasonLength)
-                            : ERROR_INVALID_HANDLE;
+                        DWORD closeResult = ERROR_INVALID_HANDLE;
+                        {
+                            WebSocketCallGuard closeQueryCall(ws);
+                            closeResult = closeQueryCall.handle != nullptr
+                                ? WinHttpWebSocketQueryCloseStatus(
+                                    closeQueryCall.handle,
+                                    &closeStatus,
+                                    reason,
+                                    static_cast<DWORD>(sizeof(reason) - 1),
+                                    &reasonLength)
+                                : ERROR_INVALID_HANDLE;
+                        }
                         std::wstring closeText = L"Gateway websocket closed.";
                         if (closeResult == ERROR_SUCCESS)
                         {
@@ -1642,6 +1652,7 @@ private:
                         }
                         LogError(closeText);
                         connected_ = false;
+                        AbortSocket(false);
                         return;
                     }
 
@@ -1767,10 +1778,11 @@ private:
                 ? L"Invalid Gateway session (resumable)."
                 : L"Invalid Gateway session.");
             connected_ = false;
+            AbortSocket(false);
             if(observer_)observer_(json);
             return;
         }
-        if(op==7){SetLastConnectError(L"Discord requested a Gateway reconnect.");connected_=false;if(observer_)observer_(json);
+        if(op==7){SetLastConnectError(L"Discord requested a Gateway reconnect.");connected_=false;AbortSocket(false);if(observer_)observer_(json);
             return;
         }
 

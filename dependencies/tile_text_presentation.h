@@ -107,7 +107,15 @@ inline std::wstring ApplyTextPresentationXml(const std::wstring& xml, const Text
     std::wstring out; std::size_t pos = 0; unsigned role = 0;
     while (pos < xml.size()) {
         const auto begin = xml.find(L'<',pos); if (begin == std::wstring::npos) { out += xml.substr(pos); break; }
-        out += xml.substr(pos,begin-pos); const auto end = xml.find(L'>',begin); if (end == std::wstring::npos) { out += xml.substr(begin); break; }
+        out += xml.substr(pos,begin-pos);
+        wchar_t quote = 0; std::size_t end = begin + 1;
+        for (; end < xml.size(); ++end) {
+            const auto c = xml[end];
+            if (quote) { if (c == quote) quote = 0; }
+            else if (c == L'"' || c == L'\'') quote = c;
+            else if (c == L'>') break;
+        }
+        if (end >= xml.size()) { out += xml.substr(begin); break; }
         auto tag = xml.substr(begin,end-begin+1);
         if (TextPresentationTagIs(tag,L"<binding",8) || TextPresentationTagIs(tag,L"<subgroup",9)) { TextPresentationAttribute(tag,L"hint-textStacking",p.stacking); role = 0; }
         if (TextPresentationTagIs(tag,L"<group",6)) role = 0;

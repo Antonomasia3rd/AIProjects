@@ -1193,6 +1193,14 @@ std::atomic<bool> g_verbose{false};
 
 std::atomic<bool> g_afterInit{false};
 std::atomic<bool> g_unloading{false};
+SRWLOCK g_postInitHookLock = SRWLOCK_INIT;
+
+struct ScopedPostInitHookLock {
+    ScopedPostInitHookLock() { AcquireSRWLockExclusive(&g_postInitHookLock); }
+    ~ScopedPostInitHookLock() { ReleaseSRWLockExclusive(&g_postInitHookLock); }
+    ScopedPostInitHookLock(const ScopedPostInitHookLock&) = delete;
+    ScopedPostInitHookLock& operator=(const ScopedPostInitHookLock&) = delete;
+};
 std::atomic<bool> g_compatActive{false};
 std::atomic<unsigned long> g_cTrayTabletCalls{0};
 std::atomic<unsigned long> g_cTrayImmersiveCalls{0};
@@ -5375,13 +5383,17 @@ bool InstallTaskViewDesktopBarHook() {
         code.cache ? reinterpret_cast<volatile bool*>(base + code.cache) : nullptr;
     g_switcherDesktopsEnabledGuard =
         code.guard ? reinterpret_cast<volatile LONG*>(base + code.guard) : nullptr;
-    if (!Wh_SetFunctionHook(base + code.desktopsEnabled,
-                            reinterpret_cast<void*>(&Switcher_DesktopsEnabled_Hook),
-                            reinterpret_cast<void**>(&Switcher_DesktopsEnabled_Original))) {
-        Wh_Log(L"[tablet-taskview] hooking Task View's desktops check failed");
-        return true;
+    {
+        ScopedPostInitHookLock hookLock;
+        if (g_unloading.load(std::memory_order_acquire)) return true;
+        if (!Wh_SetFunctionHook(base + code.desktopsEnabled,
+                                reinterpret_cast<void*>(&Switcher_DesktopsEnabled_Hook),
+                                reinterpret_cast<void**>(&Switcher_DesktopsEnabled_Original))) {
+            Wh_Log(L"[tablet-taskview] hooking Task View's desktops check failed");
+            return true;
+        }
+        Wh_ApplyHookOperations();
     }
-    Wh_ApplyHookOperations();
     g_switcherHooked.store(true);
     Wh_Log(L"[tablet-taskview] Task View's desktop bar follows Tablet Mode (check %p, cache %p)",
            base + code.desktopsEnabled, base + code.cache);
@@ -5424,6 +5436,14 @@ DWORD ServicePendingSnapAssist() {
 }
 
 DWORD WINAPI TabletDragBridgeThreadProc(void*) {
+    while (!g_afterInit.load(std::memory_order_acquire)) {
+        if (g_unloading.load(std::memory_order_acquire) ||
+            WaitForSingleObject(g_stopEvent, 20) != WAIT_TIMEOUT) {
+            return 0;
+        }
+    }
+    if (g_unloading.load(std::memory_order_acquire)) return 0;
+
     // Only the shell's Explorer on the validated build has the view manager.
     for (;;) {
         if (WaitForSingleObject(g_stopEvent, 250) != WAIT_TIMEOUT) return 0;
@@ -12665,11 +12685,17 @@ DWORD WINAPI ExplorerPatcherThreadProc(void*) {
             // ExplorerPatcher, and delayed twinui.pcshell hook installation.
             if (!startSwitchHooksAttempted) {
                 startSwitchHooksAttempted = true;
-                InstallStartAppSwitchCompatibilityHooks();
+                ScopedPostInitHookLock hookLock;
+                if (!g_unloading.load(std::memory_order_acquire)) {
+                    InstallStartAppSwitchCompatibilityHooks();
+                }
             }
 
             if (NeedDeferredPcshellHooks()) {
-                InstallDeferredPcshellHooksIfReady();
+                ScopedPostInitHookLock hookLock;
+                if (!g_unloading.load(std::memory_order_acquire)) {
+                    InstallDeferredPcshellHooksIfReady();
+                }
             }
 
             if (!epHooksAttempted) {
@@ -12680,7 +12706,10 @@ DWORD WINAPI ExplorerPatcherThreadProc(void*) {
                     GetModuleFileNameW(ep, name, ARRAYSIZE(name));
                     Wh_Log(L"[tablet-compat] ExplorerPatcher taskbar %s appeared at %p",
                            name, ep);
-                    InstallExplorerPatcherHooks(ep);
+                    ScopedPostInitHookLock hookLock;
+                    if (!g_unloading.load(std::memory_order_acquire)) {
+                        InstallExplorerPatcherHooks(ep);
+                    }
                 }
             }
 
@@ -12721,12 +12750,25 @@ DWORD WINAPI Windows10ThreadProc(void*) {
         if (CurrentProcessOwnsShell(false)) {
             if (!g_appResizeGuardQueued.load(std::memory_order_acquire)) {
                 SymbolCacheScope symbolCache;
-                if (InstallAppResizeGuardHook()) Wh_ApplyHookOperations();
+                ScopedPostInitHookLock hookLock;
+                if (!g_unloading.load(std::memory_order_acquire) &&
+                    InstallAppResizeGuardHook()) {
+                    Wh_ApplyHookOperations();
+                }
             }
             HMODULE ep = epTried ? nullptr : FindExplorerPatcherTaskbarModule();
             if (ep) {
                 epTried = true;
-                if (InstallTabletIconsExplorerPatcherHook(ep) && Wh_ApplyHookOperations()) {
+                bool epApplied = false;
+                {
+                    ScopedPostInitHookLock hookLock;
+                    if (!g_unloading.load(std::memory_order_acquire) &&
+                        InstallTabletIconsExplorerPatcherHook(ep) &&
+                        Wh_ApplyHookOperations()) {
+                        epApplied = true;
+                    }
+                }
+                if (epApplied) {
                     ListTabletIconsAgain();
                 }
             }

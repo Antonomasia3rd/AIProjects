@@ -1423,9 +1423,11 @@ Audit entry: \`${audit.entryId}\``
   // that has never sent a message).
   client.on(Events.GuildAuditLogEntryCreate, (entry, guild) => {
     void enqueueGuildAuditTask(guild.id, async () => {
+    if (lifecycleAbort.signal.aborted) return;
     let claimed = false;
     try {
       const settings = await getGuildSettings(guild.id);
+      if (lifecycleAbort.signal.aborted) return;
       if (!settings.logging_enabled) return;
 
       // Claim every audit entry even if another richer Gateway logger handles
@@ -1433,11 +1435,16 @@ Audit entry: \`${audit.entryId}\``
       // cursor and prevents replay duplicates after failover/restart.
       claimed = await claimAuditEntry(guild.id, entry, "live", { advanceCursor: false });
       if (!claimed) return;
+      if (lifecycleAbort.signal.aborted) {
+        await unclaimAuditEntry(guild.id, entry.id).catch(() => undefined);
+        return;
+      }
 
       if (!isTimeoutAuditEntry(entry)) {
         if (shouldLogGenericLiveAudit(Number(entry.action))) {
           await logGenericAuditEntry(client, guild, entry, "live");
         }
+        if (lifecycleAbort.signal.aborted) return;
         await advanceAuditCursor(guild.id, entry.id);
         return;
       }
@@ -1446,12 +1453,14 @@ Audit entry: \`${audit.entryId}\``
         (change) => change.key === "communication_disabled_until"
       );
       if (!timeoutChange) {
+        if (lifecycleAbort.signal.aborted) return;
         await advanceAuditCursor(guild.id, entry.id);
         return;
       }
 
       const targetId = entry.targetId;
       if (!targetId) {
+        if (lifecycleAbort.signal.aborted) return;
         await advanceAuditCursor(guild.id, entry.id);
         return;
       }
@@ -1570,6 +1579,10 @@ Audit entry: \`${audit.entryId}\``
           "Discord Audit Log gateway event (`MEMBER_UPDATE` → `communication_disabled_until`)."
       });
 
+      if (lifecycleAbort.signal.aborted) {
+        await unclaimAuditEntry(guild.id, entry.id).catch(() => undefined);
+        return;
+      }
       await sendLog(client, guild.id, "moderation", embed);
       await recordEvent({
         guildId: guild.id,
@@ -1588,6 +1601,7 @@ Audit entry: \`${audit.entryId}\``
           auditEntryId: entry.id
         }
       });
+      if (lifecycleAbort.signal.aborted) return;
       await advanceAuditCursor(guild.id, entry.id);
     } catch (error) {
       if (claimed) {

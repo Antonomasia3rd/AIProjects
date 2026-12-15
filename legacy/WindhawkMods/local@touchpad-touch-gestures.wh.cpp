@@ -1785,11 +1785,7 @@ void StopWorkerThreadBounded(DWORD timeoutMs) {
     }
 }
 
-void Wh_ModBeforeUninit() {
-    Wh_Log(L"Touchpad Touchscreen-Style Gestures stopping worker thread before unhook.");
-    g_shuttingDown.store(true, std::memory_order_release);
-    StopWorkerThreadBounded(5000);
-
+void DrainActiveGestureTargetCalls(const wchar_t* phase) {
     const ULONGLONG drainDeadline = GetTickCount64() + 2000;
     while (g_activeGestureTargetCalls.load(std::memory_order_acquire) > 0 &&
            GetTickCount64() < drainDeadline) {
@@ -1803,16 +1799,24 @@ void Wh_ModBeforeUninit() {
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                 GET_MODULE_HANDLE_EX_FLAG_PIN,
-            reinterpret_cast<LPCWSTR>(&Wh_ModBeforeUninit), &pinned);
-        Wh_Log(L"Timed out waiting for %ld GetGestureTarget hook call(s); pinning module.",
-               remaining);
+            reinterpret_cast<LPCWSTR>(&DrainActiveGestureTargetCalls), &pinned);
+        Wh_Log(L"%s timed out waiting for %ld GetGestureTarget hook call(s); pinning module.",
+               phase, remaining);
     }
+}
+
+void Wh_ModBeforeUninit() {
+    Wh_Log(L"Touchpad Touchscreen-Style Gestures stopping worker thread before unhook.");
+    g_shuttingDown.store(true, std::memory_order_release);
+    StopWorkerThreadBounded(5000);
+    DrainActiveGestureTargetCalls(L"Wh_ModBeforeUninit");
 }
 
 void Wh_ModUninit() {
     Wh_Log(L"Touchpad Touchscreen-Style Gestures shutting down.");
     g_shuttingDown.store(true, std::memory_order_release);
     StopWorkerThreadBounded(5000);
+    DrainActiveGestureTargetCalls(L"Wh_ModUninit");
 
     if (!g_threadTimedOut.load(std::memory_order_acquire)) {
         if (g_readyEvent) {

@@ -662,6 +662,18 @@ thread_local std::unordered_map<InstanceHandle, ElementCustomizationState>
 
 thread_local bool g_elementPropertyModifying;
 
+struct ScopedElementPropertyModifying {
+    bool previous;
+    ScopedElementPropertyModifying() : previous(g_elementPropertyModifying) {
+        g_elementPropertyModifying = true;
+    }
+    ~ScopedElementPropertyModifying() {
+        g_elementPropertyModifying = previous;
+    }
+    ScopedElementPropertyModifying(const ScopedElementPropertyModifying&) = delete;
+    ScopedElementPropertyModifying& operator=(const ScopedElementPropertyModifying&) = delete;
+};
+
 // Global list to track ImageBrushes with failed loads for retry on network
 // reconnection.
 struct ImageBrushFailedLoadInfo {
@@ -854,6 +866,7 @@ private:
 	std::optional<uint8_t> m_tintOpacity;
 	winrt::hstring m_tintThemeResourceKey;
 	winrt::Windows::UI::ViewManagement::UISettings m_uiSettings;
+	winrt::Windows::UI::ViewManagement::UISettings::ColorValuesChanged_revoker m_colorValuesChangedRevoker;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1393,7 +1406,9 @@ XamlBlurBrush::XamlBlurBrush(wuc::Compositor compositor,
 
 		if (auto dq = winrt::Windows::System::DispatcherQueue::GetForCurrentThread())
 		{
-			m_uiSettings.ColorValuesChanged([weakThis = get_weak(), dq] (auto const&, auto const&)
+			m_colorValuesChangedRevoker = m_uiSettings.ColorValuesChanged(
+				winrt::auto_revoke,
+				[weakThis = get_weak(), dq] (auto const&, auto const&)
 			{
 				dq.TryEnqueue([weakThis]
 				{
@@ -1439,6 +1454,8 @@ void XamlBlurBrush::OnConnected()
 
 void XamlBlurBrush::OnDisconnected()
 {
+	m_colorValuesChangedRevoker.revoke();
+
 	if (const auto brush = CompositionBrush())
 	{
 		brush.Close();
@@ -2401,10 +2418,9 @@ void ApplyCustomizationsForVisualStateGroup(
                     }
                 }
 
-                g_elementPropertyModifying = true;
+                ScopedElementPropertyModifying modifyingGuard;
                 SetOrClearValue(element, property,
                                 *propertyCustomizationState.customValue);
-                g_elementPropertyModifying = false;
             });
     }
 
@@ -2425,7 +2441,7 @@ void ApplyCustomizationsForVisualStateGroup(
                     Wh_Log(L"Re-applying all styles for %s",
                            winrt::get_class_name(element).c_str());
 
-                    g_elementPropertyModifying = true;
+                    ScopedElementPropertyModifying modifyingGuard;
 
                     auto& propertyCustomizationStates =
                         elementCustomizationStateForVisualStateGroup
@@ -2474,8 +2490,6 @@ void ApplyCustomizationsForVisualStateGroup(
                             propertyCustomizationState.customValue.reset();
                         }
                     }
-
-                    g_elementPropertyModifying = false;
                 });
     }
 }

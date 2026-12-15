@@ -71,9 +71,9 @@ static void AppendPrayerSettingsMenu(HMENU menu)
     aip::AppendTrayMenuItem(menu,ID_PRAYER_SETTINGS+33,PrayerUiString(L"PrayerNextSunrise",L"Include Sunrise / Shuruq in next-event countdown"),nextSunrise,true);
     aip::AppendTrayMenuItem(menu,ID_PRAYER_SETTINGS+34,PrayerUiString(L"PrayerTimetableGap",L"Blank lines before timetable (0–3)")+L": "+IniReadS(L"PrayerTimes",L"TimetableGapLines",L"1"),false,true);
     HMENU advanced=aip::BeginTrayNestedMenu(menu);
-    aip::AppendTrayMenuItem(advanced,ID_PRAYER_SETTINGS+40,PrayerUiString(L"PrayerRefreshSeconds",L"Schedule refresh (seconds)")+L": "+ContentMenuValue(IniReadS(L"PrayerTimes",L"RefreshSeconds",L"")),false,true);
-    aip::AppendTrayMenuItem(advanced,ID_PRAYER_SETTINGS+41,PrayerUiString(L"PrayerTimeoutSeconds",L"HTTP timeout (seconds)")+L": "+ContentMenuValue(IniReadS(L"PrayerTimes",L"TimeoutSeconds",L"")),false,true);
-    aip::AppendTrayMenuItem(advanced,ID_PRAYER_SETTINGS+42,PrayerUiString(L"PrayerMaximumBytes",L"Response limit (bytes)")+L": "+ContentMenuValue(IniReadS(L"PrayerTimes",L"MaximumBytes",L"")),false,true);
+    aip::AppendTrayMenuItem(advanced,ID_PRAYER_SETTINGS+40,PrayerUiString(L"PrayerRefreshSeconds",L"Schedule refresh (seconds)")+L": "+ContentMenuValue(IniReadS(L"PrayerTimes",L"RefreshSeconds",L"43200")),false,true);
+    aip::AppendTrayMenuItem(advanced,ID_PRAYER_SETTINGS+41,PrayerUiString(L"PrayerTimeoutSeconds",L"HTTP timeout (seconds)")+L": "+ContentMenuValue(IniReadS(L"PrayerTimes",L"TimeoutSeconds",L"10")),false,true);
+    aip::AppendTrayMenuItem(advanced,ID_PRAYER_SETTINGS+42,PrayerUiString(L"PrayerMaximumBytes",L"Response limit (bytes)")+L": "+ContentMenuValue(IniReadS(L"PrayerTimes",L"MaximumBytes",L"262144")),false,true);
     aip::EndTrayNestedMenu(menu,advanced,PrayerUiString(L"TileInstanceAdvanced",L"Advanced"));
     add(60, L"PrayerRefreshNow", L"Refresh prayer schedule now");
 }
@@ -111,7 +111,8 @@ static bool DispatchPrayerSettingsCommand(HWND owner, UINT command)
         offset == 12 ? L"Method" : offset == 15 ? L"LatitudeAdjustmentMethod" : offset == 40 ? L"RefreshSeconds" :
         offset == 41 ? L"TimeoutSeconds" : offset == 42 ? L"MaximumBytes" : offset == 34 ? L"TimetableGapLines" : offset >= 20 && offset < 25 ? g_prayerAdjustmentKeys[offset - 20] : nullptr;
     if (!key) return true;
-    auto value = IniReadS(L"PrayerTimes", key, L"");
+    const wchar_t* fallback = offset == 40 ? L"43200" : offset == 41 ? L"10" : offset == 42 ? L"262144" : L"";
+    auto value = IniReadS(L"PrayerTimes", key, fallback);
     if (ShowTextInputDialog(owner, PrayerUiString(L"PrayerSettingsTitle", L"Prayer times settings"),
         PrayerUiString(L"PrayerSettingPrompt", L"Edit PrayerTimes setting:") + L" " + key, value, true) == IDOK)
         SaveContentMenuSettings(owner, {{L"PrayerTimes", key, value}});

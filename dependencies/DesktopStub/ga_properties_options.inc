@@ -54,7 +54,7 @@ static bool DispatchDesktopStubPropertiesOption(HWND owner,UINT command){
     if(command==ID_PROPERTIES_COLOR){value=IniReadS(L"Properties",key,L"#0078D4");
         if(ShowTextInputDialog(owner,IniReadS(L"Strings",L"PropertiesOptions",L"Properties window"),IniReadS(L"Strings",L"PropertiesColorPrompt",L"Enter a color as #RRGGBB, for example #0078D4. Select Custom color to use it."),value,true)!=IDOK)return true;}
     if(!aip::properties::NormalizeSetting(key,value,error)){NotifyTrayBalloon(g_ui.notificationTitle,error,NIIF_WARNING);return true;}
-    aip::IniWriteMutexGuard lease(profile,CurrentIniWriteLockWaitMs());
+    DesktopStubIniMutationGuard lease(profile,CurrentIniWriteLockWaitMs());
     std::wstring active;{std::lock_guard<std::mutex> lock(g_pathMutex);active=aip::MakeAbsolutePath(g_iniPath);}
     if(!lease.IsLocked()||!IEquals(active,profile)||!ReadIniFileForMutation(current)||current!=revision){NotifyTrayBalloon(g_ui.notificationTitle,IniReadS(L"Strings",L"SettingsWindowStale",L"The profile or settings changed. Press F5 to reload before applying another change."),NIIF_WARNING);return true;}
     if(!IniWrite(L"Properties",key,value.c_str())){NotifyTrayBalloon(g_ui.notificationTitle,IniReadS(L"Strings",L"PropertiesSaveFailed",L"The Properties preference could not be saved."),NIIF_WARNING);return true;}

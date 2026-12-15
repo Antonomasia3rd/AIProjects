@@ -1,3 +1,8 @@
+static_assert(ID_TEXT_PRESENTATION >= ID_GALLERY_GROUP + aip::gallery::MaxTiles * 4,
+    "ID_TEXT_PRESENTATION must not overlap ID_GALLERY_GROUP range");
+static_assert(ID_TEXT_PRESENTATION + (aip::content::SecondaryTileCount + 1) * TEXT_PRESENTATION_STRIDE <= ID_MENU_WORDING_EXPORT,
+    "ID_TEXT_PRESENTATION must not overlap ID_MENU_WORDING_EXPORT");
+
 static void DispatchTrayCommand(HWND h, UINT cmd)
 {
     if(DispatchProfileManagerCommand(h,cmd))return;
@@ -785,6 +790,10 @@ static void DispatchTrayCommand(HWND h, UINT cmd)
         CycleSettingIntPreset(L"IniCacheRefreshMs", 250, 0, 60000, { 0, 100, 250, 500, 1000, 2500, 5000, 10000, 60000 });
         break;
 
+    case ID_ADV_INI_WRITE_LOCK_WAIT_MS:
+        CycleSettingIntPreset(L"IniWriteLockWaitMs", 5000, 0, 60000, { 0, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000 });
+        break;
+
     case ID_ADV_WALLPAPER_DETECTION_LOG_REPEAT_MS:
         CycleSettingIntPreset(L"WallpaperDetectionLogRepeatMs", 60000, 0, 3600000, { 0, 10000, 30000, 60000, 300000, 600000, 1800000, 3600000 });
         break;
@@ -1163,9 +1172,9 @@ static void DispatchTrayCommand(HWND h, UINT cmd)
         if (GetSaveFileNameW(&ofn))
         {
             std::wstring newLogPath = file.data();
-            SetLogPathCopy(newLogPath);
             if (!IniWrite(L"Settings", L"LogPath", newLogPath.c_str()))
                 return;
+            SetLogPathCopy(newLogPath);
 
             Log(g_ui.logPathChanged.c_str(), newLogPath.c_str());
             LogText(g_ui.futureLogEntriesNewPath);
@@ -1178,9 +1187,9 @@ static void DispatchTrayCommand(HWND h, UINT cmd)
         std::wstring newPath = GetLogPathCopy();
         if (ShowRenameDialog(h, newPath) == IDOK)
         {
-            SetLogPathCopy(newPath);
             if (!IniWrite(L"Settings", L"LogPath", newPath.c_str()))
                 return;
+            SetLogPathCopy(newPath);
             Log(g_ui.logPathRenamed.c_str(), newPath.c_str());
             LogText(g_ui.futureLogEntriesRenamedPath);
         }
@@ -1209,9 +1218,9 @@ static void DispatchTrayCommand(HWND h, UINT cmd)
     case ID_LOG_RESET:
     {
         std::wstring newLogPath = DefaultLogPath();
-        SetLogPathCopy(newLogPath);
         if (!IniWrite(L"Settings", L"LogPath", L""))
             return;
+        SetLogPathCopy(newLogPath);
         Log(g_ui.logPathReset.c_str(), newLogPath.c_str());
         LogText(g_ui.futureLogEntriesDefaultPath);
     }

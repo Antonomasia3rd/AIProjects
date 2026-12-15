@@ -796,7 +796,7 @@ LPCWSTR g_kNoInjectDwmMsg =
 HRESULT (*CCompositor_CreateProxy_CMatrixTransform3dProxy)(void *, CMatrixTransform3dProxy **); 
 HRESULT (*CCompositor_CreateProxy_CEffectGroupProxy)(void *, CEffectGroupProxy **);
 HRESULT (*CMatrixTransform3dProxy_Update)(CMatrixTransform3dProxy *, D3DMATRIX *);
-HRESULT (*CEffectGroupProxy_Update)(void *, double, void *, void *);
+HRESULT (*CEffectGroupProxy_Update)(void *, double, unsigned int, const void *);
 HRESULT (*CVisualProxy_SetEffect)(void *, void *);
 void (*CVisual_SetDirtyFlags)(CVisual *, DWORD);
 
@@ -1665,6 +1665,19 @@ void CAnimatedTransitionVisual_Destructor_hook(CAnimatedTransitionVisual *pThis)
     CAnimatedTransitionVisual_Destructor_orig(pThis);
 }
 
+using CVisual_RenderRecursive_t = HRESULT(__cdecl*)(CVisual* pThis);
+CVisual_RenderRecursive_t CVisual_RenderRecursive_orig = nullptr;
+
+HRESULT __cdecl CVisual_RenderRecursive_hook(CVisual* pThis)
+{
+    ActiveHookGuard activeGuard;
+    if (g_pendingCompositorCleanup.load(std::memory_order_acquire))
+    {
+        CleanupAllTrackedProxiesOnCompositorThread();
+    }
+    return CVisual_RenderRecursive_orig(pThis);
+}
+
 BOOL Wh_ModInit() 
 {
     Wh_Log(L"Init");
@@ -1828,6 +1841,14 @@ BOOL Wh_ModInit()
         },
         {
             {
+                L"public: virtual long __cdecl CVisual::RenderRecursive(void)"
+            },
+            &CVisual_RenderRecursive_orig,
+            CVisual_RenderRecursive_hook,
+            true
+        },
+        {
+            {
                 L"private: static class CDesktopManager * CDesktopManager::s_pDesktopManagerInstance"
             },
             &CDesktopManager::s_pDesktopManagerInstance,
@@ -1854,14 +1875,17 @@ void Wh_ModSettingsChanged(void)
 
 static void TriggerDwmCompositionFrame()
 {
-    using DwmFlush_t = HRESULT(WINAPI*)();
-    if (HMODULE dwmapi = GetModuleHandleW(L"dwmapi.dll"))
+    // Never call dwmapi.dll!DwmFlush() from inside dwm.exe; in-process ALPC
+    // back into DWM can stall or deadlock. Schedule an asynchronous desktop
+    // repaint so DWM runs a composition pass on its compositor thread.
+    using InvalidateRect_t = BOOL(WINAPI*)(HWND, const RECT*, BOOL);
+    if (HMODULE user32 = GetModuleHandleW(L"user32.dll"))
     {
-        auto pDwmFlush = reinterpret_cast<DwmFlush_t>(
-            reinterpret_cast<void*>(GetProcAddress(dwmapi, "DwmFlush")));
-        if (pDwmFlush)
+        auto pInvalidateRect = reinterpret_cast<InvalidateRect_t>(
+            reinterpret_cast<void*>(GetProcAddress(user32, "InvalidateRect")));
+        if (pInvalidateRect)
         {
-            pDwmFlush();
+            pInvalidateRect(nullptr, nullptr, FALSE);
         }
     }
 }

@@ -72,9 +72,9 @@ namespace AIProjects.Dependencies
             catch (Exception) { return false; }
             string[] roots = new[]
             {
-                Environment.GetEnvironmentVariable("ProgramFiles"),
-                Environment.GetEnvironmentVariable("ProgramFiles(x86)"),
-                Environment.GetEnvironmentVariable("ProgramW6432")
+                SafeGetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                SafeGetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+                GetSystemDriveProgramW6432()
             };
             for (int i = 0; i < roots.Length; ++i)
             {
@@ -87,14 +87,40 @@ namespace AIProjects.Dependencies
                     (normalized.Length == root.Length || normalized[root.Length] == '\\'))
                     return true;
             }
-            if (normalized.Length >= 16 && normalized[1] == ':' && normalized[2] == '\\')
-            {
-                string tail = normalized.Substring(3);
-                if (tail == "PROGRAM FILES" || tail.StartsWith(@"PROGRAM FILES\", StringComparison.Ordinal) ||
-                    tail == "PROGRAM FILES (X86)" || tail.StartsWith(@"PROGRAM FILES (X86)\", StringComparison.Ordinal))
-                    return true;
-            }
             return false;
+        }
+
+        static string SafeGetFolderPath(Environment.SpecialFolder folder)
+        {
+            try { return Environment.GetFolderPath(folder); }
+            catch (Exception) { return null; }
+        }
+
+        static string GetSystemDriveProgramW6432()
+        {
+            string candidate = Environment.GetEnvironmentVariable("ProgramW6432");
+            if (String.IsNullOrWhiteSpace(candidate)) return null;
+            string windowsDir = SafeGetFolderPath(Environment.SpecialFolder.Windows);
+            if (String.IsNullOrWhiteSpace(windowsDir))
+                windowsDir = Environment.SystemDirectory;
+            if (String.IsNullOrWhiteSpace(windowsDir)) return null;
+            try
+            {
+                string systemDriveRoot = Path.GetPathRoot(Path.GetFullPath(windowsDir));
+                if (String.IsNullOrWhiteSpace(systemDriveRoot) || systemDriveRoot.Length < 3 ||
+                    systemDriveRoot[1] != ':' || systemDriveRoot[2] != '\\')
+                    return null;
+                string normalizedCandidate = NormalizeFileIdentity(candidate);
+                string normalizedDrivePrefix = systemDriveRoot.ToUpperInvariant();
+                if (normalizedCandidate.Length <= normalizedDrivePrefix.Length ||
+                    !normalizedCandidate.StartsWith(normalizedDrivePrefix, StringComparison.Ordinal))
+                    return null;
+                return normalizedCandidate;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
         }
 
         static bool IsCurrentUserScopedName(string name)

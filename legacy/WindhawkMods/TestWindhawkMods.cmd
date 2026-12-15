@@ -9,9 +9,9 @@ if not exist "%COMPILE_SCRIPT%" (
     exit /b 1
 )
 
-call :RequireUIAccessSource "std::atomic_load_explicit"
+call :RequireUIAccessSource "AcquireSRWLockShared(&g_settingsLock)"
 if errorlevel 1 exit /b 1
-call :RequireUIAccessSource "std::atomic_store_explicit"
+call :RequireUIAccessSource "AcquireSRWLockExclusive(&g_settingsLock)"
 if errorlevel 1 exit /b 1
 call :RequireUIAccessSource "SettingsSnapshot settings = GetSettingsSnapshot"
 if errorlevel 1 exit /b 1

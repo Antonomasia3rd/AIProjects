@@ -1251,7 +1251,8 @@ static PasswordAttemptReservation CheckPasswordLockout(
     }
 
     std::vector<aip::IniSectionData> document;
-    if (!aip::LoadIniDocument(configFile.finalPath, document))
+    HANDLE pinnedConfigHandle = configFile.handles.empty() ? INVALID_HANDLE_VALUE : configFile.handles.back().Get();
+    if (!ReadPinnedIniDocument(pinnedConfigHandle, document))
     {
         error = L"Could not read password launcher configuration: " + configFile.finalPath;
         return PasswordAttemptReservation::Error;
@@ -1564,6 +1565,36 @@ static std::vector<DWORD> QueryJobProcessIds(HANDLE job)
     return pids;
 }
 
+static void PruneExitedProcesses(ControlWindowState* state);
+
+static bool QueryLiveProcessCreationTime(DWORD pid, ULONGLONG& creationTime)
+{
+    creationTime = 0;
+    if (pid == 0) {
+        return false;
+    }
+
+    HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
+    if (!handle) {
+        return false;
+    }
+
+    bool live = WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
+    FILETIME creation = {};
+    FILETIME exit = {};
+    FILETIME kernel = {};
+    FILETIME user = {};
+    bool ok = live && GetProcessTimes(handle, &creation, &exit, &kernel, &user) != FALSE;
+    CloseHandle(handle);
+    if (!ok) {
+        return false;
+    }
+
+    creationTime = (static_cast<ULONGLONG>(creation.dwHighDateTime) << 32) |
+        static_cast<ULONGLONG>(creation.dwLowDateTime);
+    return true;
+}
+
 static std::vector<DWORD> QueryOwnedProcessIds(ControlWindowState* state)
 {
     std::vector<DWORD> pids;
@@ -1571,9 +1602,22 @@ static std::vector<DWORD> QueryOwnedProcessIds(ControlWindowState* state)
         return pids;
     }
 
-    pids = QueryJobProcessIds(state->job);
+    PruneExitedProcesses(state);
+
+    if (state->job) {
+        pids = QueryJobProcessIds(state->job);
+        for (const LaunchedProcess& process : state->processes) {
+            if (process.process && WaitForSingleObject(process.process, 0) == WAIT_TIMEOUT) {
+                AddProcessId(pids, process.pid);
+            }
+        }
+        return pids;
+    }
+
     for (const LaunchedProcess& process : state->processes) {
-        AddProcessId(pids, process.pid);
+        if (process.process && WaitForSingleObject(process.process, 0) == WAIT_TIMEOUT) {
+            AddProcessId(pids, process.pid);
+        }
     }
 
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -1591,8 +1635,14 @@ static std::vector<DWORD> QueryOwnedProcessIds(ControlWindowState* state)
             do {
                 if (ContainsProcessId(pids, pe.th32ParentProcessID) &&
                     !ContainsProcessId(pids, pe.th32ProcessID)) {
-                    pids.push_back(pe.th32ProcessID);
-                    changed = true;
+                    ULONGLONG parentCreation = 0;
+                    ULONGLONG childCreation = 0;
+                    if (QueryLiveProcessCreationTime(pe.th32ParentProcessID, parentCreation) &&
+                        QueryLiveProcessCreationTime(pe.th32ProcessID, childCreation) &&
+                        parentCreation <= childCreation) {
+                        pids.push_back(pe.th32ProcessID);
+                        changed = true;
+                    }
                 }
             } while (Process32NextW(snap, &pe));
         }
@@ -2553,10 +2603,8 @@ static LRESULT CALLBACK ControlWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         if (!state || !state->processCount || !quickLock || !openProgram || !exit) {
             return -1;
         }
-        if (state && state->config.autoLockMinutes > 0) {
-            if (SetTimer(hwnd, kAutoLockTimerId, 10000, nullptr) == 0) {
-                return -1;
-            }
+        if (SetTimer(hwnd, kAutoLockTimerId, 10000, nullptr) == 0) {
+            return -1;
         }
         UpdateProcessListDisplay(state);
         return 0;

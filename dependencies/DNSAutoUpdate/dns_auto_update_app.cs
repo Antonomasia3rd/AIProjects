@@ -1065,19 +1065,50 @@ static class DNSAutoUpdate
         }
     }
 
+    static bool IsPrivilegedControlEventSid(SecurityIdentifier sid)
+    {
+        return sid != null && (
+            sid.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) ||
+            sid.IsWellKnown(WellKnownSidType.LocalSystemSid));
+    }
+
+    static void VerifyExistingControlEventSecurity(EventWaitHandle handle, string name)
+    {
+        EventWaitHandleSecurity existing = handle.GetAccessControl();
+        SecurityIdentifier owner = existing.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+        if (!IsPrivilegedControlEventSid(owner))
+            throw new UnauthorizedAccessException(
+                "Existing control event '" + name + "' is not owned by BuiltinAdministrators or LocalSystem.");
+
+        AuthorizationRuleCollection rules = existing.GetAccessRules(true, true, typeof(SecurityIdentifier));
+        if (rules == null || rules.Count == 0)
+            throw new UnauthorizedAccessException(
+                "Existing control event '" + name + "' has an empty or missing DACL.");
+
+        const EventWaitHandleRights MutatingRights =
+            EventWaitHandleRights.Modify |
+            EventWaitHandleRights.Delete |
+            EventWaitHandleRights.ChangePermissions |
+            EventWaitHandleRights.TakeOwnership;
+
+        foreach (AuthorizationRule rawRule in rules)
+        {
+            EventWaitHandleAccessRule rule = rawRule as EventWaitHandleAccessRule;
+            if (rule == null || rule.AccessControlType != AccessControlType.Allow)
+                continue;
+            if ((rule.EventWaitHandleRights & MutatingRights) == 0)
+                continue;
+            SecurityIdentifier sid = rule.IdentityReference as SecurityIdentifier;
+            if (!IsPrivilegedControlEventSid(sid))
+                throw new UnauthorizedAccessException(
+                    "Existing control event '" + name + "' grants non-privileged modify/write access.");
+        }
+    }
+
     static EventWaitHandleSecurity BuildControlEventSecurity()
     {
         var security = new EventWaitHandleSecurity();
         security.SetAccessRuleProtection(true, false);
-        using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
-        {
-            if (identity == null || identity.User == null)
-                throw new InvalidOperationException("Could not resolve the current user SID for control event security.");
-            security.AddAccessRule(new EventWaitHandleAccessRule(
-                identity.User,
-                EventWaitHandleRights.FullControl,
-                AccessControlType.Allow));
-        }
         security.AddAccessRule(new EventWaitHandleAccessRule(
             new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
             EventWaitHandleRights.FullControl,
@@ -1107,13 +1138,18 @@ static class DNSAutoUpdate
         }
         if (!createdNew)
         {
+            bool verified = false;
             try
             {
+                VerifyExistingControlEventSecurity(handle, name);
+                verified = true;
                 handle.SetAccessControl(security);
             }
             catch (Exception ex)
             {
                 handle.Dispose();
+                if (!verified && ex is UnauthorizedAccessException)
+                    throw;
                 if (ex is UnauthorizedAccessException || ex is PrivilegeNotHeldException)
                     throw new UnauthorizedAccessException(
                         "Existing control event '" + name + "' could not be hardened with an elevated ACL.", ex);

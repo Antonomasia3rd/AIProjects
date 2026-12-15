@@ -1585,17 +1585,19 @@ function decodeClientInputLocks (packet = {}) {
     }
   }
 
-  const n = Number(candidate)
-  if (Number.isFinite(n)) {
-    return {
-      raw: n,
-      move: Boolean(n & 0x02),
-      jump: Boolean(n & 0x04),
-      sneak: Boolean(n & 0x08),
-      mount: Boolean(n & 0x10),
-      dismount: Boolean(n & 0x20),
-      rotation: Boolean(n & 0x40),
-      updatedAt: Date.now()
+  if (typeof candidate === 'number' || (typeof candidate === 'string' && candidate.trim() !== '')) {
+    const n = Number(candidate)
+    if (Number.isFinite(n)) {
+      return {
+        raw: n,
+        move: Boolean(n & 0x02),
+        jump: Boolean(n & 0x04),
+        sneak: Boolean(n & 0x08),
+        mount: Boolean(n & 0x10),
+        dismount: Boolean(n & 0x20),
+        rotation: Boolean(n & 0x40),
+        updatedAt: Date.now()
+      }
     }
   }
 
@@ -2317,6 +2319,7 @@ function sendRespawnPlayerAction (trigger = 'server-ready') {
   if (!lifecycle.respawnReadyReceived || lifecycle.respawnActionSent) return
   if (!lifecycle.respawnClientReadySent) {
     sendRespawnClientReady('pre-action-fallback', { allowWhenReady: true })
+    if (!lifecycle.respawnClientReadySent) return
   }
 
   const params = makeRespawnPlayerActionParams(rid, respawnActionCompat.token)

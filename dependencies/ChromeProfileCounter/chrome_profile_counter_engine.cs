@@ -214,9 +214,9 @@ namespace AIProjects.Dependencies
 
         internal static string MutationMutexName(string localStatePath)
         {
-            using (var hash = SHA256.Create())
-                return "Local\\AIProjects.ChromeProfileCounter." + BitConverter.ToString(hash.ComputeHash(
-                    Encoding.UTF8.GetBytes(Path.GetFullPath(localStatePath).ToUpperInvariant()))).Replace("-", "");
+            return ManagedNamedObjects.CurrentUserScopedName(
+                "ChromeProfileCounter",
+                ManagedNamedObjects.NormalizeFileIdentity(localStatePath));
         }
 
         // The caller owns review/confirmation. Only a freshly generated digit

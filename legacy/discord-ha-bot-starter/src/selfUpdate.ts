@@ -423,6 +423,76 @@ async function main() {
   const oldNodeModules = path.join(updateRoot, "node_modules-backup");
   remove(oldNodeModules);
 
+  async function launchRestart(label) {
+    // Keep a small manual fallback launcher for humans, but do NOT use cmd.exe
+    // for the automatic restart. We observed cmd.exe being spawned successfully
+    // while Nifibot itself never appeared. Launch node.exe directly instead.
+    const watchdogEntry = path.join(root, "dist", "watchdog.js");
+    const directEntry = path.join(root, "dist", "index.js");
+    const restartEntry = exists(watchdogEntry) ? watchdogEntry : directEntry;
+
+    const restartCmd = path.join(updateRoot, "restart-nifibot.cmd");
+    const escapeCmdPercent = (value) => value.replace(/%/g, "%%");
+    const restartLines = [
+      "@echo off",
+      "chcp 65001 >nul",
+      "setlocal DisableDelayedExpansion",
+      'cd /d "' + escapeCmdPercent(root) + '"',
+      '"' + escapeCmdPercent(nodeExe) + '" "' + escapeCmdPercent(restartEntry) + '"'
+    ];
+    fs.writeFileSync(restartCmd, restartLines.join("\r\n") + "\r\n", "utf8");
+
+    const applyLogName = path.basename(logPath);
+    const applyLogMatch = /^apply-(.+)\.log$/i.exec(applyLogName);
+    const restartLog = path.join(
+      path.dirname(logPath),
+      applyLogMatch ? "restart-" + applyLogMatch[1] + ".log" : "restart-nifibot.log"
+    );
+    const restartFd = fs.openSync(restartLog, "a");
+
+    const restartEnv = { ...process.env };
+    delete restartEnv.NIFIBOT_WATCHDOG_PID;
+
+    writeLog(
+      "Launching " +
+        label +
+        " Nifibot through " +
+        (restartEntry === watchdogEntry ? "watchdog" : "direct node") +
+        "."
+    );
+    const restarted = spawn(
+      nodeExe,
+      [restartEntry],
+      {
+        cwd: root,
+        detached: true,
+        windowsHide: true,
+        env: restartEnv,
+        stdio: ["ignore", restartFd, restartFd]
+      }
+    );
+
+    fs.closeSync(restartFd);
+    restarted.unref();
+    writeLog(
+      "Restart process spawned with PID " +
+        restarted.pid +
+        ". Output: " +
+        restartLog
+    );
+
+    // Catch the common case where the replacement process dies immediately.
+    await sleep(3000);
+    if (processExists(restarted.pid)) {
+      writeLog("Restart supervisor process is still alive after 3 seconds.");
+    } else {
+      writeLog(
+        "WARNING: Restart supervisor exited within 3 seconds. Inspect " +
+          restartLog
+      );
+    }
+  }
+
   try {
     for (const name of managedDirs) {
       remove(path.join(root, name));
@@ -456,6 +526,12 @@ async function main() {
       }
     }
 
+    for (const entry of stageEntries) {
+      if (!managedDirs.has(entry.name) && !exists(path.join(backupRoot, entry.name))) {
+        remove(path.join(root, entry.name));
+      }
+    }
+
     for (const entry of fs.readdirSync(backupRoot, { withFileTypes: true })) {
       if (entry.isFile()) {
         copy(path.join(backupRoot, entry.name), path.join(root, entry.name));
@@ -467,6 +543,16 @@ async function main() {
       fs.renameSync(oldNodeModules, path.join(root, "node_modules"));
     }
 
+    writeLog("Rollback completed; restarting rolled-back Nifibot installation.");
+    try {
+      await launchRestart("rolled-back");
+    } catch (restartError) {
+      writeLog(
+        "Failed to restart rolled-back Nifibot installation: " +
+          (restartError && restartError.stack ? restartError.stack : String(restartError))
+      );
+    }
+
     throw error;
   }
 
@@ -475,68 +561,7 @@ async function main() {
   }
 
   writeLog("Live files replaced successfully.");
-
-  // Keep a small manual fallback launcher for humans, but do NOT use cmd.exe
-  // for the automatic restart. We observed cmd.exe being spawned successfully
-  // while Nifibot itself never appeared. Launch node.exe directly instead.
-  const watchdogEntry = path.join(root, "dist", "watchdog.js");
-  const directEntry = path.join(root, "dist", "index.js");
-  const restartEntry = exists(watchdogEntry) ? watchdogEntry : directEntry;
-
-  const restartCmd = path.join(updateRoot, "restart-nifibot.cmd");
-  const escapeCmdPercent = (value) => value.replace(/%/g, "%%");
-  const restartLines = [
-    "@echo off",
-    "chcp 65001 >nul",
-    "setlocal DisableDelayedExpansion",
-    'cd /d "' + escapeCmdPercent(root) + '"',
-    '"' + escapeCmdPercent(nodeExe) + '" "' + escapeCmdPercent(restartEntry) + '"'
-  ];
-  fs.writeFileSync(restartCmd, restartLines.join("\r\n") + "\r\n", "utf8");
-
-  const applyLogName = path.basename(logPath);
-  const applyLogMatch = /^apply-(.+)\.log$/i.exec(applyLogName);
-  const restartLog = path.join(
-    path.dirname(logPath),
-    applyLogMatch ? "restart-" + applyLogMatch[1] + ".log" : "restart-nifibot.log"
-  );
-  const restartFd = fs.openSync(restartLog, "a");
-
-  const restartEnv = { ...process.env };
-  delete restartEnv.NIFIBOT_WATCHDOG_PID;
-
-  writeLog("Launching restarted Nifibot through " + (restartEntry === watchdogEntry ? "watchdog" : "direct node") + ".");
-  const restarted = spawn(
-    nodeExe,
-    [restartEntry],
-    {
-      cwd: root,
-      detached: true,
-      windowsHide: true,
-      env: restartEnv,
-      stdio: ["ignore", restartFd, restartFd]
-    }
-  );
-
-  fs.closeSync(restartFd);
-  restarted.unref();
-  writeLog(
-    "Restart process spawned with PID " +
-      restarted.pid +
-      ". Output: " +
-      restartLog
-  );
-
-  // Catch the common case where the replacement process dies immediately.
-  await sleep(3000);
-  if (processExists(restarted.pid)) {
-    writeLog("Restart supervisor process is still alive after 3 seconds.");
-  } else {
-    writeLog(
-      "WARNING: Restart supervisor exited within 3 seconds. Inspect " +
-        restartLog
-    );
-  }
+  await launchRestart("restarted");
 }
 
 main()
@@ -819,7 +844,7 @@ export async function prepareSelfUpdate(
           await new Promise((resolve) => setTimeout(resolve, 100));
         }
 
-        const helperAlive = (() => {
+        const isHelperAlive = () => {
           if (!child.pid) return false;
           try {
             process.kill(child.pid, 0);
@@ -827,18 +852,40 @@ export async function prepareSelfUpdate(
           } catch (error) {
             return (error as NodeJS.ErrnoException)?.code === "EPERM";
           }
-        })();
+        };
+
+        let helperAlive = isHelperAlive();
+        if (helperAlive && child.pid) {
+          if (fs.existsSync(readyPath)) {
+            log.warn(
+              { packageId, version, delayMs: delay, applyLogPath },
+              "Self-update staged; updater helper is ready; restarting Nifibot to apply release"
+            );
+            setTimeout(() => requestGracefulRestart(`self-update ${version}`), 500);
+            return;
+          }
+          try {
+            process.kill(child.pid, "SIGTERM");
+          } catch {
+            // ignore ESRCH / EPERM
+          }
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          if (isHelperAlive()) {
+            try {
+              process.kill(child.pid, "SIGKILL");
+            } catch {
+              // ignore ESRCH / EPERM
+            }
+          }
+          helperAlive = isHelperAlive();
+        }
 
         log.error(
           { packageId, version, applyLogPath, helperPid: child.pid ?? null, helperAlive },
-          helperAlive
-            ? "Self-update helper did not acknowledge startup within timeout but is still alive; leaving staging directory intact"
-            : "Self-update helper did not acknowledge startup; update aborted and Nifibot will stay online"
+          "Self-update helper did not acknowledge startup within timeout; aborted update and Nifibot will stay online"
         );
-        if (!helperAlive) {
-          releaseSelfUpdateLock();
-          await fsp.rm(stagedBaseDir, { recursive: true, force: true }).catch(() => undefined);
-        }
+        releaseSelfUpdateLock();
+        await fsp.rm(stagedBaseDir, { recursive: true, force: true }).catch(() => undefined);
       };
 
       void waitForHelperReady();

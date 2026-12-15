@@ -143,7 +143,7 @@ function Parse-ModMetadata {
     $id = [IO.Path]::GetFileNameWithoutExtension($FilePath) -replace '\.wh$', ''
     $version = '0.0.0'
     $archs = New-Object System.Collections.Generic.List[string]
-    $compilerOpts = ''
+    $compilerOpts = New-Object System.Collections.Generic.List[string]
 
     foreach ($line in ($header -split "\r?\n")) {
         if ($line -match '^//\s*@id\s+(.+?)\s*$') {
@@ -153,7 +153,7 @@ function Parse-ModMetadata {
         } elseif ($line -match '^//\s*@architecture\s+(.+?)\s*$') {
             $archs.Add($Matches[1].Trim().ToLowerInvariant())
         } elseif ($line -match '^//\s*@compilerOptions\s+(.+?)\s*$') {
-            $compilerOpts = $Matches[1].Trim()
+            $compilerOpts.Add($Matches[1].Trim())
         }
     }
 
@@ -179,7 +179,7 @@ function Parse-ModMetadata {
         Id              = $id
         Version         = $version
         Targets         = $targets
-        CompilerOptions = $compilerOpts
+        CompilerOptions = ($compilerOpts -join ' ')
         Text            = $text
     }
 }
@@ -197,7 +197,12 @@ function Test-ForbiddenFormatSpecifiers {
     for ($i = 0; $i -lt $lines.Length; $i++) {
         $line = $lines[$i]
         if ($line -match '^\s*//') { continue }
-        if ($line -match 'L?"(?:\\.|%%|%(?!%)|[^"\\%])*%(?:[-+#0]*(?:\*|\d+)?(?:\.(?:\*|\d+))?)(?:z[duxXi]|ll[duxXi]|hh[duxXi])') {
+        $codeLine = [regex]::Replace(
+            $line,
+            '("(?:\\.|[^"\\])*")|//.*$',
+            { param($m) if ($m.Groups[1].Success) { $m.Groups[1].Value } else { '' } }
+        )
+        if ($codeLine -match 'L?"(?:\\.|%%|%(?!%)|[^"\\%])*%(?:[-+#0]*(?:\*|\d+)?(?:\.(?:\*|\d+))?)(?:z[duxXi]|ll[duxXi]|hh[duxXi]|j[duxXi]|t[duxXi])') {
             $violations.Add("$($Mod.FileName):$($i + 1): $($line.Trim())")
         }
     }
@@ -284,6 +289,8 @@ try {
                 $clangArgs.Add('-std=c++23')
             }
             $clangArgs.Add('-O2')
+            $clangArgs.Add('-Wall')
+            $clangArgs.Add('-Wextra')
             $clangArgs.Add('-shared')
             $clangArgs.Add('-s')
             $clangArgs.Add('-DUNICODE')

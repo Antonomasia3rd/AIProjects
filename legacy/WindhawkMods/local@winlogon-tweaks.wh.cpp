@@ -2909,14 +2909,12 @@ VOID WINAPI AcpiButtonEventRecordCallback(PEVENT_RECORD eventRecord) {
         return;
     }
 
-    // ClientContext = 1 (QPC) -> monotonic milliseconds (overflow-safe)
+    // Without PROCESS_TRACE_MODE_RAW_TIMESTAMP, ETW delivers TimeStamp as
+    // 100-ns FILETIME ticks (even when ClientContext = 1 / QPC is configured).
     ULONGLONG eventMs = GetTickCount64();
-    LARGE_INTEGER qpcFreq{};
-    const ULONGLONG qpc =
-        static_cast<ULONGLONG>(eventRecord->EventHeader.TimeStamp.QuadPart);
-    if (qpc > 0 && QueryPerformanceFrequency(&qpcFreq) && qpcFreq.QuadPart > 0) {
-        const ULONGLONG freq = static_cast<ULONGLONG>(qpcFreq.QuadPart);
-        eventMs = (qpc / freq) * 1000ULL + ((qpc % freq) * 1000ULL) / freq;
+    const LONGLONG rawTs = eventRecord->EventHeader.TimeStamp.QuadPart;
+    if (rawTs > 0) {
+        eventMs = static_cast<ULONGLONG>(rawTs) / 10000ULL;
     }
     // Only advance debounce timestamp when an event is actually accepted.
     ULONGLONG prevMs = g_lastAcpiPowerBtnEventMs.load(std::memory_order_relaxed);
@@ -4403,7 +4401,7 @@ BOOL Wh_ModInit() {
         }
 
         g_role = Role::UmpoHost;
-        LogInfo(L"[umpo] Winlogon Tweaks v0.3.0 initialized");
+        LogInfo(L"[umpo] Winlogon Tweaks v%s initialized", WH_MOD_VERSION);
         return TRUE;
     }
 

@@ -448,50 +448,65 @@ namespace AIProjects.Dependencies
                                         catch (Exception ex) { MessageBox.Show(ex.Message, spec.ProductName, MessageBoxButtons.OK, MessageBoxIcon.Error); }
                                     }));
                                 }
-                            if (spec.Startup != null)
+                            if (spec.Startup != null || spec.ReloadResidentSession != null)
                             {
-                                var startup = new MenuItem("Start tray at sign-in (Startup folder)");
-                                var status = new MenuItem { Enabled = false, Visible = false };
+                                MenuItem startup = spec.Startup == null ? null : new MenuItem("Start tray at sign-in (Startup folder)");
+                                MenuItem status = spec.Startup == null ? null : new MenuItem { Enabled = false, Visible = false };
                                 Action<bool> refresh = delegate(bool showError)
                                 {
                                     try
                                     {
                                         if (showError && spec.ReloadResidentSession != null) spec.ReloadResidentSession();
-                                        spec.Startup.Reconcile();
-                                        var state = spec.Startup.ReadState();
-                                        if (!String.IsNullOrEmpty(state.Error)) throw new IOException(state.Error);
-                                        startup.Checked = state.Installed;
-                                        startup.Enabled = true;
-                                        status.Visible = false;
+                                        if (spec.Startup != null)
+                                        {
+                                            spec.Startup.Reconcile();
+                                            var state = spec.Startup.ReadState();
+                                            if (!String.IsNullOrEmpty(state.Error)) throw new IOException(state.Error);
+                                            startup.Checked = state.Installed;
+                                            startup.Enabled = true;
+                                            status.Visible = false;
+                                        }
                                     }
                                     catch (Exception ex)
                                     {
-                                        startup.Checked = false;
-                                        startup.Enabled = false;
-                                        status.Text = "Startup status unavailable; use Settings or Reload";
-                                        status.Visible = true;
+                                        if (startup != null)
+                                        {
+                                            startup.Checked = false;
+                                            startup.Enabled = false;
+                                        }
+                                        if (status != null)
+                                        {
+                                            status.Text = "Startup status unavailable; use Settings or Reload";
+                                            status.Visible = true;
+                                        }
                                         if (showError) MessageBox.Show(ex.Message, spec.ProductName, MessageBoxButtons.OK, MessageBoxIcon.Error);
                                         else Console.Error.WriteLine("Startup: " + ex.Message);
                                     }
                                 };
-                                startup.Click += delegate
+                                if (spec.Startup != null)
                                 {
-                                    try
+                                    startup.Click += delegate
                                     {
-                                        var state = spec.Startup.ReadState();
-                                        if (!String.IsNullOrEmpty(state.Error)) throw new IOException(state.Error);
-                                        spec.SaveSettings(new Dictionary<string, string> {
-                                            { ManagedConfigurationStartup.Key, state.Configured ? "0" : "1" }
-                                        });
-                                    }
-                                    catch (Exception ex) { MessageBox.Show(ex.Message, spec.ProductName, MessageBoxButtons.OK, MessageBoxIcon.Error); }
-                                    refresh(false);
-                                };
-                                menu.MenuItems.Add(startup);
-                                menu.MenuItems.Add(status);
+                                        try
+                                        {
+                                            var state = spec.Startup.ReadState();
+                                            if (!String.IsNullOrEmpty(state.Error)) throw new IOException(state.Error);
+                                            spec.SaveSettings(new Dictionary<string, string> {
+                                                { ManagedConfigurationStartup.Key, state.Configured ? "0" : "1" }
+                                            });
+                                        }
+                                        catch (Exception ex) { MessageBox.Show(ex.Message, spec.ProductName, MessageBoxButtons.OK, MessageBoxIcon.Error); }
+                                        refresh(false);
+                                    };
+                                    menu.MenuItems.Add(startup);
+                                    menu.MenuItems.Add(status);
+                                }
                                 menu.MenuItems.Add(new MenuItem("Reload configuration", delegate { refresh(true); }));
-                                menu.Popup += delegate { refresh(false); };
-                                refresh(false);
+                                if (spec.Startup != null)
+                                {
+                                    menu.Popup += delegate { refresh(false); };
+                                    refresh(false);
+                                }
                             }
                             menu.MenuItems.Add(new MenuItem("Profile: " + Path.GetFileName(spec.IniPath).Replace("&", "&&")) { Enabled = false });
                             menu.MenuItems.Add("-");

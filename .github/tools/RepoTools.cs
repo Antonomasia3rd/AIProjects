@@ -1239,6 +1239,7 @@ static class RepoTools
         outputs.Add("skip_args=" + String.Join(" ", skip));
         bool runWindowsTests = forceAll ||
             (eventName == "workflow_dispatch" && selected.Count > 0) ||
+            releaseSelected.Count > 0 ||
             (selected.Count > 0 && changed.Any(c => !c.EndsWith(".md", StringComparison.OrdinalIgnoreCase)));
         outputs.Add("project_list=" + projectList);
         outputs.Add("release_project_list=" + releaseProjectList);

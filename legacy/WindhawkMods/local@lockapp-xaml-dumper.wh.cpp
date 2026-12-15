@@ -1450,6 +1450,7 @@ private:
         }
     }
 
+public:
     void StopSnapshotScheduler() {
         HANDLE thread = nullptr;
         HANDLE stopEvent = nullptr;
@@ -1478,6 +1479,8 @@ private:
             CloseHandle(stopEvent);
         }
     }
+
+private:
 
     std::mutex m_liveMutex;
     std::unordered_map<InstanceHandle,std::shared_ptr<LiveElement>> m_liveElements;
@@ -2160,6 +2163,7 @@ void UninitializeTap() {
             reinterpret_cast<LPCWSTR>(&UninitializeTap), &pinnedModule);
         Wh_Log(L"Skipping cross-apartment UnadviseVisualTreeChange on tid=%lu (uiTid=%lu); pinning module",
                GetCurrentThreadId(), uiTid);
+        watcher->StopSnapshotScheduler();
         // Detach so ~VisualTreeWatcher() is not invoked cross-apartment on the unload thread.
         watcher.detach();
     }

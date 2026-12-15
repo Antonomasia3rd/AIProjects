@@ -161,7 +161,7 @@ static class ChromeProfileCounterEngineTests
             var engine = f.Engine();
             Require(engine.GetDiskProfiles().SetEquals(new[] { 1, 2, 5, 7 }), "Directory enumeration must match Profile N case-insensitively and ignore files/overflow.");
             Require(engine.GetFirstSafeNumber(Original) == 4, "First free number must combine disk and registration sets.");
-            Require(ChromeProfileCounterEngine.MutationMutexName(f.State).StartsWith("Local\\AIProjects.ChromeProfileCounter.", StringComparison.Ordinal), "Per-user Local State mutex must use Local\\ namespace.");
+            Require(ChromeProfileCounterEngine.MutationMutexName(f.State) == ManagedNamedObjects.CurrentUserScopedName("ChromeProfileCounter", ManagedNamedObjects.NormalizeFileIdentity(f.State)), "Per-user Local State mutex must use ManagedNamedObjects.CurrentUserScopedName.");
             Throws<FileNotFoundException>(() => engine.ReadStateText(), "Missing Local State must fail without being synthesized.");
             Require(!File.Exists(f.State), "Read-only inspection created Local State.");
             Require(!Directory.Exists(f.Backups), "Read-only inspection created backups.");

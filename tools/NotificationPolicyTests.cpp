@@ -91,6 +91,12 @@ void TestModel() {
     }
     Check(StableId(L"one").size() == 16 && StableId(L"one") == StableId(L"one") && StableId(L"one") != StableId(L"two"), "bounded stable notification identity");
     Check(Escape(L"<&>\"'\x01") == L"&lt;&amp;&gt;&quot;&apos;", "untrusted XML contents are escaped and invalid control characters removed");
+    const std::wstring surrogatePair{static_cast<wchar_t>(0xD83D), static_cast<wchar_t>(0xDE00)};
+    const std::wstring badChars{L'a', static_cast<wchar_t>(0xD800), static_cast<wchar_t>(0xDC00), static_cast<wchar_t>(0xD83D), L'b', static_cast<wchar_t>(0xDC00), static_cast<wchar_t>(0xFFFE), static_cast<wchar_t>(0xFFFF), L'c'};
+    Check(Escape(L"x" + surrogatePair, 3) == L"x" + surrogatePair && Escape(L"x" + surrogatePair, 2) == L"x",
+        "surrogate pairs are kept atomically within the limit and never split");
+    Check(Escape(badChars) == L"a" + std::wstring{static_cast<wchar_t>(0xD800), static_cast<wchar_t>(0xDC00)} + L"bc",
+        "lone UTF-16 surrogates and XML noncharacters 0xFFFE/0xFFFF are stripped");
     Check(MessageXml(L"<unsafe>", L"a&b").find(L"<unsafe>") == std::wstring::npos, "message XML cannot inject markup");
     Check(ProgressXml(L"pin<&").find(L"status=\"{progressStatus}\"") != std::wstring::npos && ProgressXml(L"pin<&").find(L"pin&lt;&amp;") != std::wstring::npos, "progress XML binds each mutable field and escapes title");
     Progress progress; progress.completed = 1; progress.total = 3;
