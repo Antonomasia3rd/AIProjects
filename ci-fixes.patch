@@ -1,0 +1,295 @@
+# commit: Fix CI ManagedIniDocumentTests BOM check and Windhawk -Werror warnings
+
+diff --git a/dependencies/managed_ini.cs b/dependencies/managed_ini.cs
+index f1b35ef..d4e2e07 100644
+--- a/dependencies/managed_ini.cs
++++ b/dependencies/managed_ini.cs
+@@ -562,7 +562,10 @@ namespace AIProjects.Dependencies
+             bool inTargetSection = false;
+             for (int i = 0; i < lines.Count; ++i)
+             {
+-                string trimmed = lines[i].Trim();
++                string lineText = lines[i] ?? "";
++                if (i == 0 && lineText.Length > 0 && lineText[0] == '\uFEFF')
++                    lineText = lineText.Substring(1);
++                string trimmed = lineText.Trim();
+                 string section;
+                 if (TryParseSectionHeader(trimmed, out section))
+                 {
+@@ -980,10 +983,7 @@ namespace AIProjects.Dependencies
+         static bool TryParseSectionHeader(string text, out string name)
+         {
+             name = null;
+-            string raw = text ?? "";
+-            if (raw.Length > 0 && raw[0] == '\uFEFF')
+-                raw = raw.Substring(1);
+-            string value = raw.Trim();
++            string value = (text ?? "").Trim();
+             if (value.Length == 0 || value[0] != '[')
+                 return false;
+             char quote = '\0';
+diff --git a/legacy/WindhawkMods/local@center-window-geometry.wh.cpp b/legacy/WindhawkMods/local@center-window-geometry.wh.cpp
+index 77b5110..b41d855 100644
+--- a/legacy/WindhawkMods/local@center-window-geometry.wh.cpp
++++ b/legacy/WindhawkMods/local@center-window-geometry.wh.cpp
+@@ -358,9 +358,8 @@ bool IsCenterEligible(HWND hwnd) {
+     HMONITOR monitor =
+         MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+ 
+-    MONITORINFO mi{
+-        sizeof(mi)
+-    };
++    MONITORINFO mi{};
++    mi.cbSize = sizeof(mi);
+ 
+     if (!GetMonitorInfoW(monitor, &mi)) {
+         return false;
+@@ -407,9 +406,8 @@ void CenterWindow(HWND hwnd) {
+     HMONITOR monitor =
+         MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+ 
+-    MONITORINFO mi{
+-        sizeof(mi)
+-    };
++    MONITORINFO mi{};
++    mi.cbSize = sizeof(mi);
+ 
+     if (!GetMonitorInfoW(monitor, &mi)) {
+         return;
+@@ -543,9 +541,8 @@ void UpdateGeometryOverlay(HWND hwnd) {
+             cursor,
+             MONITOR_DEFAULTTONEAREST);
+ 
+-    MONITORINFO mi{
+-        sizeof(mi)
+-    };
++    MONITORINFO mi{};
++    mi.cbSize = sizeof(mi);
+ 
+     if (!GetMonitorInfoW(monitor, &mi)) {
+         return;
+@@ -603,13 +600,13 @@ void UpdateGeometryOverlay(HWND hwnd) {
+ // -----------------------------------------------------------------------------
+ 
+ void CALLBACK WinEventProc(
+-    HWINEVENTHOOK hook,
++    HWINEVENTHOOK /*hook*/,
+     DWORD event,
+     HWND hwnd,
+     LONG idObject,
+     LONG idChild,
+-    DWORD eventThread,
+-    DWORD eventTime) {
++    DWORD /*eventThread*/,
++    DWORD /*eventTime*/) {
+ 
+     if (!hwnd) {
+         return;
+@@ -893,7 +890,7 @@ LRESULT CALLBACK OverlayWndProc(
+ 
+ BOOL CALLBACK EnumExistingWindowsProc(
+     HWND hwnd,
+-    LPARAM lParam) {
++    LPARAM /*lParam*/) {
+ 
+     if (IsRootWindow(hwnd)) {
+         g_knownWindows.insert(hwnd);
+diff --git a/legacy/WindhawkMods/local@lockapp-xaml-dumper.wh.cpp b/legacy/WindhawkMods/local@lockapp-xaml-dumper.wh.cpp
+index 8c08875..a0a6beb 100644
+--- a/legacy/WindhawkMods/local@lockapp-xaml-dumper.wh.cpp
++++ b/legacy/WindhawkMods/local@lockapp-xaml-dumper.wh.cpp
+@@ -2273,7 +2273,7 @@ bool RunFromWindowThread(HWND hWnd, RunFromWindowThreadProc_t proc,
+     return RunFromWindowThread(hWnd, [proc, param]() { proc(param); });
+ }
+ 
+-void OnWindowCreated(HWND hWnd, LPCWSTR className) {
++void OnWindowCreated(HWND /*hWnd*/, LPCWSTR className) {
+     if (g_unloading.load(std::memory_order_acquire)) {
+         return;
+     }
+diff --git a/legacy/WindhawkMods/local@logonui-tweaks.wh.cpp b/legacy/WindhawkMods/local@logonui-tweaks.wh.cpp
+index bb38cda..8173d7b 100644
+--- a/legacy/WindhawkMods/local@logonui-tweaks.wh.cpp
++++ b/legacy/WindhawkMods/local@logonui-tweaks.wh.cpp
+@@ -48423,8 +48423,8 @@ static bool IsReadableRange(const void* address, SIZE_T size) {
+         return false;
+ 
+     const BYTE* cur = static_cast<const BYTE*>(address);
+-    const BYTE* end = cur + size;
+-    if (end < cur)
++    const uintptr_t curAddr = reinterpret_cast<uintptr_t>(cur);
++    if (static_cast<uintptr_t>(curAddr + size) < curAddr)
+         return false;
+ 
+     SIZE_T remaining = size;
+@@ -50452,7 +50452,8 @@ bool IsReadableRange(const void* address, SIZE_T size) {
+         return false;
+     }
+     const BYTE* cur = reinterpret_cast<const BYTE*>(address);
+-    if (cur + size < cur) {
++    const uintptr_t curAddr = reinterpret_cast<uintptr_t>(cur);
++    if (static_cast<uintptr_t>(curAddr + size) < curAddr) {
+         return false;
+     }
+     SIZE_T remaining = size;
+diff --git a/legacy/WindhawkMods/local@windows-10-tablet-mode-restoration.wh.cpp b/legacy/WindhawkMods/local@windows-10-tablet-mode-restoration.wh.cpp
+index 69efbac..c9da90d 100644
+--- a/legacy/WindhawkMods/local@windows-10-tablet-mode-restoration.wh.cpp
++++ b/legacy/WindhawkMods/local@windows-10-tablet-mode-restoration.wh.cpp
+@@ -4396,7 +4396,8 @@ void ArmDragCatcher(HWND target, int type, POINT press, bool elevated) {
+     if (!catcher) return;
+     POINT cursor{};
+     GetCursorPos(&cursor);
+-    MONITORINFO info{sizeof(info)};
++    MONITORINFO info{};
++    info.cbSize = sizeof(info);
+     if (!GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &info)) {
+         return;
+     }
+@@ -4663,7 +4664,8 @@ void CreateMoveSizeRelayWindows() {
+     g_moveSizeRelayHello = RegisterWindowMessageW(kMoveSizeRelayHelloName);
+     HINSTANCE instance = GetThisModule();
+ 
+-    WNDCLASSEXW relayClass{sizeof(relayClass)};
++    WNDCLASSEXW relayClass{};
++    relayClass.cbSize = sizeof(relayClass);
+     relayClass.lpfnWndProc = MoveSizeRelayWndProc;
+     relayClass.hInstance = instance;
+     relayClass.lpszClassName = kMoveSizeRelayWindowClass;
+@@ -4674,7 +4676,8 @@ void CreateMoveSizeRelayWindows() {
+     // The same kind of window as the shell's own edge listeners: no
+     // redirection bitmap, so it shows nothing, but it is hit-tested; and in
+     // their band, as the shell creates them (CreateWindowInBand).
+-    WNDCLASSEXW catcherClass{sizeof(catcherClass)};
++    WNDCLASSEXW catcherClass{};
++    catcherClass.cbSize = sizeof(catcherClass);
+     catcherClass.lpfnWndProc = DragCatcherWndProc;
+     catcherClass.hInstance = instance;
+     catcherClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+@@ -4815,7 +4818,8 @@ POINT ClipToCursorArea(POINT point) {
+         point.x = std::clamp(point.x, clip.left, clip.right - 1);
+         point.y = std::clamp(point.y, clip.top, clip.bottom - 1);
+     }
+-    MONITORINFO monitor{sizeof(monitor)};
++    MONITORINFO monitor{};
++    monitor.cbSize = sizeof(monitor);
+     if (GetMonitorInfoW(MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST),
+                         &monitor)) {
+         point.x = std::clamp(point.x, monitor.rcMonitor.left,
+@@ -11628,7 +11632,8 @@ DWORD WINAPI UwpBackRelayThreadProc(void*) {
+     const HRESULT coInit = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+     g_uwpBackAnswerMessage = RegisterWindowMessageW(kBackRelayMessageName);
+     HINSTANCE instance = GetThisModule();
+-    WNDCLASSEXW relayClass{sizeof(relayClass)};
++    WNDCLASSEXW relayClass{};
++    relayClass.cbSize = sizeof(relayClass);
+     relayClass.lpfnWndProc = UwpBackRelayWndProc;
+     relayClass.hInstance = instance;
+     relayClass.lpszClassName = kBackRelayWindowClass;
+@@ -13770,7 +13775,8 @@ void NoteStartProperties(void* props, PCWSTR how = L"Start laid itself out") {
+     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                        reinterpret_cast<LPCWSTR>(&StartModeSyncWndProc), &instance);
+-    WNDCLASSEXW syncClass{sizeof(syncClass)};
++    WNDCLASSEXW syncClass{};
++    syncClass.cbSize = sizeof(syncClass);
+     syncClass.lpfnWndProc = StartModeSyncWndProc;
+     syncClass.hInstance = instance;
+     syncClass.lpszClassName = kStartModeSyncClass;
+@@ -15522,7 +15528,8 @@ void SetPresence(bool relaying) {
+     AcquireSRWLockExclusive(&g_presenceLock);
+     if (relaying && !g_presence) {
+         PSECURITY_DESCRIPTOR descriptor = nullptr;
+-        SECURITY_ATTRIBUTES attributes{sizeof(attributes)};
++        SECURITY_ATTRIBUTES attributes{};
++        attributes.nLength = sizeof(attributes);
+         if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                 L"D:(A;;0x00100000;;;WD)", SDDL_REVISION_1, &descriptor, nullptr)) {
+             attributes.lpSecurityDescriptor = descriptor;
+diff --git a/legacy/WindhawkMods/local@windows-11-lockapp-styler.wh.cpp b/legacy/WindhawkMods/local@windows-11-lockapp-styler.wh.cpp
+index 55af79d..67a4ceb 100644
+--- a/legacy/WindhawkMods/local@windows-11-lockapp-styler.wh.cpp
++++ b/legacy/WindhawkMods/local@windows-11-lockapp-styler.wh.cpp
+@@ -847,7 +847,7 @@ public:
+ 	winrt::Windows::UI::Color Color() const {
+ 		return m_tint;
+ 	}
+-	void Color(winrt::Windows::UI::Color const& value) {
++	void Color(winrt::Windows::UI::Color const& /*value*/) {
+ 		// Do nothing.
+ 	}
+ 
+@@ -1546,7 +1546,7 @@ void RetryFailedImageLoadsOnCurrentThread() {
+ }
+ 
+ void OnNetworkStatusChanged(
+-    winrt::Windows::Foundation::IInspectable const& sender) {
++    winrt::Windows::Foundation::IInspectable const& /*sender*/) {
+     ScopedInFlightCall inFlightGuard(g_inFlightNetworkCallbacks);
+     if (g_unloading.load(std::memory_order_acquire)) {
+         return;
+@@ -1608,7 +1608,7 @@ void SetupImageBrushTracking(Media::ImageBrush const& brush,
+     info.imageFailedRevoker = brush.ImageFailed(
+         winrt::auto_revoke,
+         [brushWeak = winrt::make_weak(brush), imageSourceUrl](
+-            winrt::Windows::Foundation::IInspectable const& sender,
++            winrt::Windows::Foundation::IInspectable const& /*sender*/,
+             ExceptionRoutedEventArgs const& e) {
+             Wh_Log(L"ImageBrush load failed for: %s, error: %s",
+                    imageSourceUrl.c_str(), e.ErrorMessage().c_str());
+@@ -1620,8 +1620,8 @@ void SetupImageBrushTracking(Media::ImageBrush const& brush,
+     info.imageOpenedRevoker = brush.ImageOpened(
+         winrt::auto_revoke,
+         [brushWeak = winrt::make_weak(brush)](
+-            winrt::Windows::Foundation::IInspectable const& sender,
+-            RoutedEventArgs const& e) {
++            winrt::Windows::Foundation::IInspectable const& /*sender*/,
++            RoutedEventArgs const& /*e*/) {
+             Wh_Log(L"ImageBrush loaded successfully, removing from retry list");
+ 
+             if (auto brush = brushWeak.get()) {
+@@ -2426,7 +2426,7 @@ void ApplyCustomizationsForVisualStateGroup(
+             visualStateGroup.CurrentStateChanged(
+                 [elementWeakRef, propertyOverrides,
+                  elementCustomizationStateForVisualStateGroup](
+-                    winrt::Windows::Foundation::IInspectable const& sender,
++                    winrt::Windows::Foundation::IInspectable const& /*sender*/,
+                     VisualStateChangedEventArgs const& e) {
+                     auto element = elementWeakRef.get();
+                     if (!element) {
+@@ -3022,7 +3022,7 @@ bool ProcessResourceVariableFromSetting(ResourceDictionary resources,
+     }
+ 
+     resources.Insert(boxedKey, Markup::XamlBindingHelper::ConvertValue(
+-                                   Interop::TypeName{resourceClassName},
++                                   Interop::TypeName{resourceClassName, {}},
+                                    winrt::box_value(entry.value)));
+     return false;
+ }
+diff --git a/legacy/WindhawkMods/local@windows-nt-alt-tab-restoration.wh.cpp b/legacy/WindhawkMods/local@windows-nt-alt-tab-restoration.wh.cpp
+index 67ddbef..133ad8a 100644
+--- a/legacy/WindhawkMods/local@windows-nt-alt-tab-restoration.wh.cpp
++++ b/legacy/WindhawkMods/local@windows-nt-alt-tab-restoration.wh.cpp
+@@ -849,7 +849,7 @@ void DrawSwitchWndHilite(const std::shared_ptr<SwitchInfo>& p,
+ 
+ // DrawIconCallBack: the answer to WM_QUERYDRAGICON.
+ void CALLBACK DrawIconCallBack(HWND hwnd,
+-                               UINT msg,
++                               UINT /*msg*/,
+                                ULONG_PTR data,
+                                LRESULT result) {
+     HWND hwndSwitch = reinterpret_cast<HWND>(data);
+@@ -1848,10 +1848,9 @@ void Wh_ModAfterInit() {
+         return;
+     }
+ 
+-    STARTUPINFO si{
+-        .cb = sizeof(STARTUPINFO),
+-        .dwFlags = STARTF_FORCEOFFFEEDBACK,
+-    };
++    STARTUPINFO si{};
++    si.cb = sizeof(STARTUPINFO);
++    si.dwFlags = STARTF_FORCEOFFFEEDBACK;
+     PROCESS_INFORMATION pi;
+     if (!pCreateProcessInternalW(nullptr, currentProcessPath, commandLine,
+                                  nullptr, nullptr, FALSE, NORMAL_PRIORITY_CLASS,
