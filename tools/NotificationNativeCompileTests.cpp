@@ -28,6 +28,8 @@ static int IniReadI(const wchar_t*, const wchar_t*, int fallback) { return fallb
 static int ClampInt(int value, int minimum, int maximum) { return std::max(minimum, std::min(value, maximum)); }
 static void LogWin32Failure(const wchar_t*, DWORD) {}
 static void LogText(const std::wstring&) {}
+static HWND GetMainHwnd() { return g_hwnd; }
+static bool EnsureProfileBalloonTray() { return true; }
 #include "../dependencies/DesktopStub/ga_notifications.inc"
 void NotificationCompileWitness() {
     // This symbol is used only by the compiler and this object is never linked.
