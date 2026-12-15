@@ -153,9 +153,10 @@ function Assert-ReviewScan {
         & $assertInput
         $inspectionSucceeded=$false; $inspectionError=''; $inspectionExitCode=0; $detections=@()
         try {
+            $resourcePattern = '(?i)(?:^|[:_\s])' + [regex]::Escape($Path) + '(?:$|->)'
             $detections = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object {
                 $_.InitialDetectionTime -ge $scanStart.AddSeconds(-5) -and
-                ($_.Resources | Where-Object { $_ -and $_.IndexOf($Path,[StringComparison]::OrdinalIgnoreCase) -ge 0 })
+                ($_.Resources | Where-Object { $_ -and $_ -match $resourcePattern })
             })
             $inspectionSucceeded=$true
         } catch {

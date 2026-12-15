@@ -987,7 +987,6 @@ static class RepoTools
         string trimmed = line.Trim();
         var suppressions = new[]
         {
-            Tuple.Create("README.md", "Profile storage", "If a non-INI configuration format is unavoidable"),
             Tuple.Create("DesktopStub/DEVELOPER.md", "Maintenance marker", "live-wallpaper capture path does not look for a specific process name"),
             Tuple.Create("dependencies/DesktopStub/ga_app.inc", "Maintenance marker", JoinLiteral("ob", "solete") + " AppX launch-forwarding fallback kept for diagnostics/rollback"),
             Tuple.Create("dependencies/DesktopStub/ga_livetile_broker_app.inc", "Profile storage", JoinLiteral("Application", "Data::Current().LocalFolder()")),
@@ -1605,10 +1604,15 @@ static class RepoTools
         var requested = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string item in selection.Split(','))
         {
-            string key = item.Trim();
-            if (key.Length == 0 || !projects.Any(p => p.key.Equals(key, StringComparison.OrdinalIgnoreCase)))
+            string token = item.Trim();
+            Project match = token.Length == 0
+                ? null
+                : projects.FirstOrDefault(p =>
+                    p.key.Equals(token, StringComparison.OrdinalIgnoreCase) ||
+                    p.label.Equals(token, StringComparison.OrdinalIgnoreCase));
+            if (match == null)
                 throw new InvalidOperationException("Unknown smoke-test project: " + item);
-            requested.Add(key);
+            requested.Add(match.key);
         }
         return projects.Where(p => requested.Contains(p.key)).ToList();
     }
