@@ -39738,10 +39738,10 @@ bool ShouldZeroCornerRadiusForOptions(double topLeft,
     return false;
 }
 
-bool ShouldZeroCornerRadius(double topLeft,
-                            double topRight,
-                            double bottomRight,
-                            double bottomLeft) {
+[[maybe_unused]] bool ShouldZeroCornerRadius(double topLeft,
+                                             double topRight,
+                                             double bottomRight,
+                                             double bottomLeft) {
     return ShouldZeroCornerRadiusForOptions(topLeft, topRight, bottomRight,
                                             bottomLeft, true, false);
 }
@@ -45039,7 +45039,7 @@ inline bool IsClassicCurtainStyle(StyleMode style) {
            style == StyleMode::kWindows8 || style == StyleMode::kWindows81;
 }
 
-inline bool IsWindows8Style(StyleMode style) {
+[[maybe_unused]] inline bool IsWindows8Style(StyleMode style) {
     return style == StyleMode::kWindows8 || style == StyleMode::kWindows81;
 }
 
