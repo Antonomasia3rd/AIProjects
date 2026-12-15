@@ -557,6 +557,8 @@ constexpr UINT kMsgPowerButtonTap = WM_APP + 4;
 constexpr UINT_PTR kTimerWaitKeyRelease = 1;
 constexpr UINT_PTR kTimerWatchdog = 2;
 constexpr UINT_PTR kTimerPowerButtonTap = 3;
+constexpr UINT_PTR kTimerPowerButtonFlushGrace = 4;
+constexpr DWORD kPowerBtnFlushGraceMs = 50;
 
 constexpr USHORT kAcpiEventButtonNotification = 24;
 constexpr ULONGLONG kAcpiButtonKeyword = 0x8000000000000001ULL;
@@ -3448,6 +3450,22 @@ void TriggerGracefulShutdown() {
 }
 
 void TriggerSuspendState(BOOLEAN hibernate) {
+    if (!hibernate) {
+        SYSTEM_POWER_CAPABILITIES caps{};
+        if (GetPwrCapabilities(&caps) && caps.AoAc && !caps.SystemS3) {
+            static NtPowerInformation_t pNtPowerInformation =
+                reinterpret_cast<NtPowerInformation_t>(GetProcAddress(
+                    GetModuleHandleW(L"ntdll.dll"), "NtPowerInformation"));
+            if (pNtPowerInformation) {
+                const LONG st = pNtPowerInformation(kPowerInfoScreenOff,
+                                                    nullptr, 0, nullptr, 0);
+                LogInfo(
+                    L"[winlogon] Triggered Modern Standby Sleep via NtPowerInformation(ScreenOff) -> 0x%08lX",
+                    static_cast<unsigned long>(st));
+                return;
+            }
+        }
+    }
     ScopedShutdownPrivilege priv;
     if (!SetSuspendState(hibernate, FALSE, FALSE)) {
         LogAlways(L"[winlogon] SetSuspendState(hibernate=%d) failed (%lu)",
@@ -3498,6 +3516,7 @@ void ExecutePowerButtonAction(HWND hwnd,
 
 void FlushPowerButtonTaps(HWND hwnd) {
     KillTimer(hwnd, kTimerPowerButtonTap);
+    KillTimer(hwnd, kTimerPowerButtonFlushGrace);
     const int count = g_powerBtnTapCount;
     g_powerBtnTapCount = 0;
     if (count <= 0) {
@@ -3531,10 +3550,27 @@ void HandlePowerButtonTap(HWND hwnd, ULONGLONG eventTimeMs) {
 
     const DWORD windowMs =
         g_powerButtonTapWindowMs.load(std::memory_order_relaxed);
+    const auto singleAct = static_cast<PowerButtonAction>(
+        g_powerButtonSingleAction.load(std::memory_order_relaxed));
     const auto doubleAct = static_cast<PowerButtonAction>(
         g_powerButtonDoubleAction.load(std::memory_order_relaxed));
     const auto tripleAct = static_cast<PowerButtonAction>(
         g_powerButtonTripleAction.load(std::memory_order_relaxed));
+
+    const int maxConfiguredTaps =
+        (tripleAct != PowerButtonAction::None)
+            ? 3
+            : ((doubleAct != PowerButtonAction::None)
+                   ? 2
+                   : ((singleAct != PowerButtonAction::None) ? 1 : 0));
+    if (maxConfiguredTaps == 0) {
+        KillTimer(hwnd, kTimerPowerButtonTap);
+        KillTimer(hwnd, kTimerPowerButtonFlushGrace);
+        g_powerBtnTapCount = 0;
+        return;
+    }
+
+    KillTimer(hwnd, kTimerPowerButtonFlushGrace);
 
     if (g_powerBtnTapCount > 0 && eventTimeMs >= g_powerBtnLastTapEventMs &&
         (eventTimeMs - g_powerBtnLastTapEventMs) > windowMs) {
@@ -3546,17 +3582,13 @@ void HandlePowerButtonTap(HWND hwnd, ULONGLONG eventTimeMs) {
     LogInfo(L"[winlogon] ACPI power button tap #%d (ts=%I64u ms)",
             g_powerBtnTapCount, eventTimeMs);
 
-    const int maxConfiguredTaps =
-        (tripleAct != PowerButtonAction::None)
-            ? 3
-            : ((doubleAct != PowerButtonAction::None) ? 2 : 1);
-
     if (g_powerBtnTapCount >= maxConfiguredTaps) {
         FlushPowerButtonTaps(hwnd);
     } else {
-        // ETW FlushTimer=1 can delay real-time delivery by up to ~1000 ms.
-        const DWORD timerMs = (windowMs + 150 > 1100) ? (windowMs + 150) : 1100;
-        SetTimer(hwnd, kTimerPowerButtonTap, timerMs, nullptr);
+        // Respect tapWindowMs directly; when this timer fires we explicitly
+        // flush the kernel ETW buffer (EVENT_TRACE_CONTROL_FLUSH) before
+        // committing the tap count, avoiding the 1100 ms FlushTimer floor.
+        SetTimer(hwnd, kTimerPowerButtonTap, windowMs, nullptr);
     }
 }
 
@@ -3649,6 +3681,24 @@ void StopAcpiTraceSessionByName(const std::wstring& sessionName) {
     props->Wnode.BufferSize = static_cast<ULONG>(totalBytes);
     props->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
     ControlTraceW(0, sessionName.c_str(), props, EVENT_TRACE_CONTROL_STOP);
+}
+
+void FlushAcpiTraceSession() {
+    AcquireSRWLockShared(&g_acpiTraceLock);
+    const std::wstring sessionName = g_acpiTraceSessionName;
+    ReleaseSRWLockShared(&g_acpiTraceLock);
+    if (sessionName.empty()) {
+        return;
+    }
+    const size_t nameBytes = (sessionName.size() + 1) * sizeof(WCHAR);
+    const size_t logFileBytes = (MAX_PATH + 1) * sizeof(WCHAR);
+    const size_t totalBytes =
+        sizeof(EVENT_TRACE_PROPERTIES) + nameBytes + logFileBytes;
+    std::vector<uint8_t> buf(totalBytes, 0);
+    auto* props = reinterpret_cast<EVENT_TRACE_PROPERTIES*>(buf.data());
+    props->Wnode.BufferSize = static_cast<ULONG>(totalBytes);
+    props->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
+    ControlTraceW(0, sessionName.c_str(), props, EVENT_TRACE_CONTROL_FLUSH);
 }
 
 DWORD WINAPI AcpiPowerButtonTraceThread(LPVOID) {
@@ -3791,6 +3841,7 @@ void SyncPowerButtonTrace(HWND hwnd) {
     if (!wantEnabled) {
         if (hwnd) {
             KillTimer(hwnd, kTimerPowerButtonTap);
+            KillTimer(hwnd, kTimerPowerButtonFlushGrace);
         }
         g_powerBtnTapCount = 0;
         StopPowerButtonTrace();
@@ -4995,6 +5046,13 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd,
                 return 0;
             }
             if (wParam == kTimerPowerButtonTap) {
+                KillTimer(hwnd, kTimerPowerButtonTap);
+                FlushAcpiTraceSession();
+                SetTimer(hwnd, kTimerPowerButtonFlushGrace,
+                         kPowerBtnFlushGraceMs, nullptr);
+                return 0;
+            }
+            if (wParam == kTimerPowerButtonFlushGrace) {
                 FlushPowerButtonTaps(hwnd);
                 return 0;
             }
@@ -5019,6 +5077,7 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd,
             KillTimer(hwnd, kTimerWaitKeyRelease);
             KillTimer(hwnd, kTimerWatchdog);
             KillTimer(hwnd, kTimerPowerButtonTap);
+            KillTimer(hwnd, kTimerPowerButtonFlushGrace);
             g_powerBtnTapCount = 0;
             g_hasPendingHotkey = false;
             DestroyBlackoutOverlay();
