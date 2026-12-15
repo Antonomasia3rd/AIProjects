@@ -1157,18 +1157,34 @@ static LRESULT CALLBACK DispatchWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 // WinEvent thread
 // ============================================================================
 
+static HINSTANCE GetModInstance() {
+    HMODULE mod = nullptr;
+    GetModuleHandleExW(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCWSTR>(&GetModInstance), &mod);
+    return mod ? mod : GetModuleHandleW(nullptr);
+}
+
 static DWORD WINAPI WinEventThreadProc(LPVOID) {
+    HINSTANCE modInst = GetModInstance();
     WNDCLASSEXW wc{};
     wc.cbSize        = sizeof(wc);
     wc.lpfnWndProc   = DispatchWndProc;
-    wc.hInstance     = GetModuleHandleW(nullptr);
+    wc.hInstance     = modInst;
     wc.lpszClassName = kDispatchWndClass;
-    RegisterClassExW(&wc);
+    ATOM clsAtom = RegisterClassExW(&wc);
+    if (!clsAtom && GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+        UnregisterClassW(kDispatchWndClass, modInst);
+        clsAtom = RegisterClassExW(&wc);
+    }
 
-    HWND dispatchHwnd = CreateWindowExW(
-        0, kDispatchWndClass, nullptr, 0,
-        0, 0, 0, 0,
-        HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    HWND dispatchHwnd = clsAtom
+        ? CreateWindowExW(
+              0, kDispatchWndClass, nullptr, 0,
+              0, 0, 0, 0,
+              HWND_MESSAGE, nullptr, modInst, nullptr)
+        : nullptr;
     g_dispatchHwnd.store(dispatchHwnd, std::memory_order_release);
 
     if (!dispatchHwnd) {
@@ -1245,7 +1261,9 @@ thread_exit:
         WTSUnRegisterSessionNotification(hwndToDestroy);
         DestroyWindow(hwndToDestroy);
     }
-    UnregisterClassW(kDispatchWndClass, GetModuleHandleW(nullptr));
+    if (clsAtom) {
+        UnregisterClassW(kDispatchWndClass, modInst);
+    }
     Wh_Log(L"[LockBand] WinEvent thread exited");
     return 0;
 }

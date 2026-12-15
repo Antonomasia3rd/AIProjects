@@ -19,19 +19,84 @@ function Test-ReviewScanRpcUnavailable {
     if($exitHex -notin $allowedExit) { return $false }
     return $exitHex -in $known -or @($codes | Where-Object { $_ -in $known }).Count -gt 0
 }
+function Test-ReviewScanSkipped {
+    param([AllowEmptyString()][string]$ScanOutput)
+    if ([string]::IsNullOrWhiteSpace($ScanOutput)) { return $false }
+    $patterns = @(
+        '(?im)^[ \t]*Scanning[ \t]+[^\r\n]+[ \t]+was[ \t]+skipped\.[ \t]*\r?$',
+        '(?im)^[ \t]*(?:Die[ \t]+)?(?:Überprüfung|Scananalyse|Überpruefung)[ \t]+[^\r\n]+[ \t]+wurde[ \t]+übersprungen\.[ \t]*\r?$',
+        '(?im)^[ \t]*L[''’]analyse[ \t]+[^\r\n]+[ \t]+a[ \t]+été[ \t]+ignorée?\.[ \t]*\r?$',
+        '(?im)^[ \t]*Se[ \t]+omitió[ \t]+el[ \t]+examen[ \t]+[^\r\n]+\.[ \t]*\r?$',
+        '(?im)^[ \t]*A[ \t]+verificação[ \t]+[^\r\n]+[ \t]+foi[ \t]+ignorad[ao]\.[ \t]*\r?$',
+        '(?im)^[ \t]*La[ \t]+scansione[ \t]+[^\r\n]+[ \t]+è[ \t]+stata[ \t]+ignorata\.[ \t]*\r?$',
+        '(?im)^[ \t]*Het[ \t]+scannen[ \t]+[^\r\n]+[ \t]+is[ \t]+overgeslagen\.[ \t]*\r?$',
+        '(?im)^[ \t]*Skanowanie[ \t]+[^\r\n]+[ \t]+zostało[ \t]+pominięte\.[ \t]*\r?$',
+        '(?im)^[ \t]*Pemindaian[ \t]+[^\r\n]+[ \t]+dilewati\.[ \t]*\r?$',
+        '(?im)^[ \t]*Сканирование[ \t]+[^\r\n]+[ \t]+(?:было[ \t]+)?пропущено\.[ \t]*\r?$',
+        '(?im)^[ \t]*[^\r\n]+のスキャンはスキップされました。?[ \t]*\r?$',
+        '(?im)^[ \t]*已(?:跳过|略過)[^\r\n]+(?:的扫描|的掃描)。?[ \t]*\r?$',
+        '(?im)^[ \t]*[^\r\n]+[ \t]+검사를[ \t]+건너뛰었습니다\.?[ \t]*\r?$'
+    )
+    foreach ($pattern in $patterns) {
+        if ($ScanOutput -match $pattern) { return $true }
+    }
+    return $false
+}
+function Test-ReviewScanPathExcluded {
+    param(
+        [string]$Path,
+        [string[]]$ExclusionPaths,
+        [string[]]$ExclusionExtensions
+    )
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+    if (-not $PSBoundParameters.ContainsKey('ExclusionPaths') -and
+        -not $PSBoundParameters.ContainsKey('ExclusionExtensions')) {
+        if (Get-Command -Name 'Get-MpPreference' -ErrorAction SilentlyContinue) {
+            try {
+                $prefs = Get-MpPreference -ErrorAction Stop
+                $ExclusionPaths = @($prefs.ExclusionPath)
+                $ExclusionExtensions = @($prefs.ExclusionExtension)
+            } catch {
+                return $false
+            }
+        }
+    }
+    $normalizedTarget = $Path.Trim().Replace('/', '\').TrimEnd('\')
+    foreach ($entry in @($ExclusionPaths)) {
+        if ([string]::IsNullOrWhiteSpace($entry)) { continue }
+        $normalizedEntry = $entry.Trim().Replace('/', '\').TrimEnd('\')
+        if ([string]::IsNullOrWhiteSpace($normalizedEntry)) { continue }
+        if ($normalizedTarget.Equals($normalizedEntry, [StringComparison]::OrdinalIgnoreCase) -or
+            $normalizedTarget.StartsWith($normalizedEntry + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            return $true
+        }
+    }
+    $ext = [IO.Path]::GetExtension($normalizedTarget).TrimStart('.')
+    if (-not [string]::IsNullOrWhiteSpace($ext)) {
+        foreach ($entry in @($ExclusionExtensions)) {
+            if ([string]::IsNullOrWhiteSpace($entry)) { continue }
+            if ($ext.Equals($entry.Trim().TrimStart('.'), [StringComparison]::OrdinalIgnoreCase)) {
+                return $true
+            }
+        }
+    }
+    return $false
+}
 function Get-ReviewScanDecision {
     param([int]$Attempt, [long]$ScanExitCode,
         [AllowEmptyString()][string]$ScanOutput,
         [bool]$InspectionSucceeded, [long]$InspectionExitCode,
         [AllowEmptyString()][string]$InspectionError,
-        [bool]$InputUnchanged, [bool]$DetectedThreat)
+        [bool]$InputUnchanged, [bool]$DetectedThreat,
+        [bool]$PathExcluded = $false)
     $block = { param($why) [pscustomobject]@{ Action='Block'; Reason=$why; DelaySeconds=0 } }
     if ($Attempt -lt 1 -or $Attempt -gt 3) { return & $block 'Invalid scan-attempt number.' }
     if (-not $InputUnchanged) { return & $block 'The input is missing or changed.' }
     if ($DetectedThreat) { return & $block 'Defender reported a matching detection.' }
+    if ($PathExcluded) { return & $block 'Defender exclusion covers the scan target.' }
     # MpCmdRun can exit zero after explicitly skipping an excluded file. An
     # empty threat query does not turn that unperformed scan into a clean one.
-    if ($ScanOutput -match '(?im)^[ \t]*Scanning[ \t]+[^\r\n]+[ \t]+was[ \t]+skipped\.[ \t]*\r?$') {
+    if (Test-ReviewScanSkipped -ScanOutput $ScanOutput) {
         return & $block 'Defender explicitly skipped this scan.'
     }
     $scanRpc = Test-ReviewScanRpcUnavailable -ExitCode $ScanExitCode -FailureText $ScanOutput

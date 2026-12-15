@@ -1476,17 +1476,19 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
     protected override void OnSessionChange(SessionChangeDescription changeDescription)
     {
         base.OnSessionChange(changeDescription);
+        if (!running || !policyEnabled)
+            return;
         if (changeDescription.Reason == SessionChangeReason.SessionLogoff)
         {
             Log(
                 "Session " + changeDescription.SessionId +
                 " logged off; releasing open HKU watcher handles and scheduling re-attach for remaining sessions.");
             CancelActiveSidWatchers();
-            if (running)
+            if (running && policyEnabled)
             {
                 StartWatcher(delegate()
                 {
-                    if (!stopEvent.WaitOne(1500) && running)
+                    if (!stopEvent.WaitOne(1500) && running && policyEnabled)
                         AttachToExistingUsers();
                 });
             }

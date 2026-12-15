@@ -1397,10 +1397,18 @@ static std::wstring BuildDefaultAppxManifest()
         return manifest;
     }
 
+#if defined(_M_ARM64)
+    constexpr const wchar_t* processorArchitecture = L"arm64";
+#elif defined(_M_IX86)
+    constexpr const wchar_t* processorArchitecture = L"x86";
+#else
+    constexpr const wchar_t* processorArchitecture = L"x64";
+#endif
+
     if (target == ManifestCompatibilityTarget::Windows81)
     {
         manifest += L"<Package xmlns=\"http://schemas.microsoft.com/appx/2010/manifest\" xmlns:m2=\"http://schemas.microsoft.com/appx/2013/manifest\">\r\n\r\n";
-        manifest += L"  <Identity Name=\"" + identity + L"\" Publisher=\"" + publisher + L"\" Version=\"" + version + L"\" ProcessorArchitecture=\"x64\" />\r\n\r\n";
+        manifest += L"  <Identity Name=\"" + identity + L"\" Publisher=\"" + publisher + L"\" Version=\"" + version + L"\" ProcessorArchitecture=\"" + processorArchitecture + L"\" />\r\n\r\n";
         manifest += L"  <Properties>\r\n";
         manifest += L"    <DisplayName>" + displayName + L"</DisplayName>\r\n";
         manifest += L"    <PublisherDisplayName>" + publisherDisplayName + L"</PublisherDisplayName>\r\n";
@@ -1470,7 +1478,7 @@ static std::wstring BuildDefaultAppxManifest()
     }
 
     manifest += L"<Package xmlns=\"http://schemas.microsoft.com/appx/2010/manifest\">\r\n\r\n";
-    manifest += L"  <Identity Name=\"" + identity + L"\" Publisher=\"" + publisher + L"\" Version=\"" + version + L"\" ProcessorArchitecture=\"x64\" />\r\n\r\n";
+    manifest += L"  <Identity Name=\"" + identity + L"\" Publisher=\"" + publisher + L"\" Version=\"" + version + L"\" ProcessorArchitecture=\"" + processorArchitecture + L"\" />\r\n\r\n";
     manifest += L"  <Properties>\r\n";
     manifest += L"    <DisplayName>" + displayName + L"</DisplayName>\r\n";
     manifest += L"    <PublisherDisplayName>" + publisherDisplayName + L"</PublisherDisplayName>\r\n";

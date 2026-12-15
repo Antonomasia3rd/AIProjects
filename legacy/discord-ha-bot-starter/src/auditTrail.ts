@@ -93,7 +93,6 @@ const detailedLiveActions = new Set<number>([
   AuditLogEvent.MemberBanRemove,
   AuditLogEvent.MemberRoleUpdate,
   AuditLogEvent.MemberMove,
-  AuditLogEvent.MemberDisconnect,
   AuditLogEvent.MessageDelete,
   AuditLogEvent.MessageBulkDelete
 ]);
@@ -142,10 +141,33 @@ function formatChanges(changes: readonly AuditChange[]): string {
 }
 
 
-function targetLabel(action: number, targetId: string | null): string {
+function targetLabel(
+  action: number,
+  targetId: string | null,
+  target?: unknown
+): string {
   if (!targetId) return "*No target ID supplied*";
 
-  if ([10, 11, 12, 13, 14, 15, 40, 41, 42, 50, 51, 52, 110, 111, 112].includes(action)) {
+  if ([40, 41, 42].includes(action)) {
+    const code =
+      target && typeof target === "object" && "code" in target && typeof (target as { code?: unknown }).code === "string"
+        ? (target as { code: string }).code
+        : null;
+    if (code && code !== targetId) {
+      return `\`${code}\` (\`${targetId}\`)`;
+    }
+    return `\`${code ?? targetId}\``;
+  }
+
+  if ([50, 51, 52].includes(action)) {
+    const name =
+      target && typeof target === "object" && "name" in target && typeof (target as { name?: unknown }).name === "string"
+        ? (target as { name: string }).name
+        : null;
+    return name ? `${trunc(name, 100)} (\`${targetId}\`)` : `\`${targetId}\``;
+  }
+
+  if ([10, 11, 12, 13, 14, 15, 110, 111, 112].includes(action)) {
     return `<#${targetId}> (\`${targetId}\`)`;
   }
 
@@ -363,7 +385,7 @@ export async function logGenericAuditEntry(
       },
       {
         name: "Target",
-        value: targetLabel(action, entry.targetId ?? null)
+        value: targetLabel(action, entry.targetId ?? null, entry.target)
       },
       {
         name: "Occurred",

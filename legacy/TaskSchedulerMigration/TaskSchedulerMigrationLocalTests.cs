@@ -21,6 +21,10 @@ static class TaskSchedulerMigrationLocalTests
         TestAtomicBackupWrite(sourcePath);
         TestProfileConfiguration();
         TestInformationalOptions();
+        Check(
+            (string)PrivateMethod("NormalizeTaskPath").Invoke(null, new object[] { "\\Folder\\" }) == "\\Folder" &&
+            (string)PrivateMethod("NormalizeTaskPath").Invoke(null, new object[] { "\\" }) == "\\",
+            "NormalizeTaskPath trims trailing backslashes for non-root paths while preserving root");
 
         if (failures != 0)
         {

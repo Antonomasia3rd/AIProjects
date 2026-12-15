@@ -40,7 +40,8 @@ class World {
     const createRegistry = dependencies.createRegistry || require('prismarine-registry')
     const createChunkColumn = dependencies.createChunkColumn || require('prismarine-chunk')
     this.Vec3 = dependencies.Vec3 || require('vec3')
-    const registry = createRegistry(REGISTRY_VERSION)
+    const registryVersion = dependencies.registryVersion || REGISTRY_VERSION
+    const registry = createRegistry(registryVersion)
     this.registry = registry
 
     // prismarine-chunk 1.41 belum punya decoder khusus 1.26.
@@ -53,6 +54,7 @@ class World {
     this.ChunkColumn = createChunkColumn(chunkRegistry)
     this.columns = new Map()
     this.blockOverrides = new Map()
+    this.blockOverridesByChunk = new Map()
     this.chunkQueues = new Map()
     this.maxBlockOverrides =
       Number.isInteger(dependencies.maxBlockOverrides) && dependencies.maxBlockOverrides > 0
@@ -66,6 +68,30 @@ class World {
 
   chunkKey (x, z) { return `${x},${z}` }
   blockKey (x, y, z) { return `${x},${y},${z}` }
+
+  _chunkKeyForBlockKey (blockKey) {
+    const parts = blockKey.split(',')
+    return this.chunkKey(Math.floor(Number(parts[0]) / 16), Math.floor(Number(parts[2]) / 16))
+  }
+
+  _indexBlockOverride (chunkKey, blockKey) {
+    let bucket = this.blockOverridesByChunk.get(chunkKey)
+    if (!bucket) {
+      bucket = new Set()
+      this.blockOverridesByChunk.set(chunkKey, bucket)
+    }
+    bucket.add(blockKey)
+  }
+
+  _unindexBlockOverride (blockKey) {
+    const chunkKey = this._chunkKeyForBlockKey(blockKey)
+    const bucket = this.blockOverridesByChunk.get(chunkKey)
+    if (!bucket) return
+    bucket.delete(blockKey)
+    if (bucket.size === 0) {
+      this.blockOverridesByChunk.delete(chunkKey)
+    }
+  }
 
   _enqueueChunkTask (key, task) {
     const prev = this.chunkQueues.get(key) || Promise.resolve()
@@ -92,11 +118,12 @@ class World {
         await column.networkDecodeNoCache(packet.payload, packet.sub_chunk_count)
         // A failed replacement must not discard an already decoded column.
         this.columns.set(key, column)
-        for (const overrideKey of this.blockOverrides.keys()) {
-          const [x, , z] = overrideKey.split(',').map(Number)
-          if (Math.floor(x / 16) === cx && Math.floor(z / 16) === cz) {
+        const chunkOverrides = this.blockOverridesByChunk.get(key)
+        if (chunkOverrides) {
+          for (const overrideKey of chunkOverrides) {
             this.blockOverrides.delete(overrideKey)
           }
+          this.blockOverridesByChunk.delete(key)
         }
         return true
       } catch (err) {
@@ -125,10 +152,17 @@ class World {
           if (!column) return
 
           await column.networkDecodeSubChunkNoCache(cy, entry.payload)
-          for (const overrideKey of this.blockOverrides.keys()) {
-            const [x, y, z] = overrideKey.split(',').map(Number)
-            if (Math.floor(x / 16) === cx && Math.floor(y / 16) === cy && Math.floor(z / 16) === cz) {
-              this.blockOverrides.delete(overrideKey)
+          const chunkOverrides = this.blockOverridesByChunk.get(key)
+          if (chunkOverrides) {
+            for (const overrideKey of [...chunkOverrides]) {
+              const y = Number(overrideKey.split(',')[1])
+              if (Math.floor(y / 16) === cy) {
+                this.blockOverrides.delete(overrideKey)
+                chunkOverrides.delete(overrideKey)
+              }
+            }
+            if (chunkOverrides.size === 0) {
+              this.blockOverridesByChunk.delete(key)
             }
           }
         } catch (err) {
@@ -247,16 +281,23 @@ class World {
 
   setBlockOverride (x, y, z, name) {
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return
-    const key = this.blockKey(Math.floor(x), Math.floor(y), Math.floor(z))
+    const fx = Math.floor(x)
+    const fy = Math.floor(y)
+    const fz = Math.floor(z)
+    const key = this.blockKey(fx, fy, fz)
+    const chunkKey = this.chunkKey(Math.floor(fx / 16), Math.floor(fz / 16))
     if (this.blockOverrides.has(key)) {
       this.blockOverrides.delete(key)
+      this._unindexBlockOverride(key)
     }
     const normalized = normalizeBlockName(name)
     if (!normalized) return
     this.blockOverrides.set(key, normalized)
+    this._indexBlockOverride(chunkKey, key)
     while (this.blockOverrides.size > this.maxBlockOverrides) {
       const oldestKey = this.blockOverrides.keys().next().value
       this.blockOverrides.delete(oldestKey)
+      this._unindexBlockOverride(oldestKey)
     }
   }
 
@@ -271,12 +312,13 @@ class World {
         this.columns.delete(key)
       }
     }
-    for (const key of this.blockOverrides.keys()) {
-      const [x, , z] = key.split(',').map(Number)
-      const cx = Math.floor(x / 16)
-      const cz = Math.floor(z / 16)
+    for (const [chunkKey, chunkOverrides] of this.blockOverridesByChunk.entries()) {
+      const [cx, cz] = chunkKey.split(',').map(Number)
       if (Math.max(Math.abs(cx - bx), Math.abs(cz - bz)) > radius) {
-        this.blockOverrides.delete(key)
+        for (const overrideKey of chunkOverrides) {
+          this.blockOverrides.delete(overrideKey)
+        }
+        this.blockOverridesByChunk.delete(chunkKey)
       }
     }
   }

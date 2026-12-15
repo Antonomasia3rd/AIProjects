@@ -530,8 +530,13 @@ private:
             }
             std::string response = ReadFrameUntil(deadline);
             std::wstring responseNonce;
-            if (TryExtractJsonStringValue(response, "nonce", responseNonce) &&
-                responseNonce == expectedNonce)
+            bool hasNonce = TryExtractJsonStringValue(response, "nonce", responseNonce);
+            if (hasNonce && responseNonce == expectedNonce)
+            {
+                return response;
+            }
+            if ((!hasNonce || responseNonce.empty()) &&
+                ExtractJsonStringValue(response, "evt") == L"ERROR")
             {
                 return response;
             }

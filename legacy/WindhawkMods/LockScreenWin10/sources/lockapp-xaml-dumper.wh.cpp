@@ -920,16 +920,31 @@ private:
         }
 
         SetEvent(stopEvent);
+        bool threadExited = true;
         if (thread && GetCurrentThreadId() != GetThreadId(thread)) {
-            WaitForSingleObject(thread, INFINITE);
+            const DWORD waitRes = WaitForSingleObject(thread, 5000);
+            if (waitRes != WAIT_OBJECT_0) {
+                threadExited = false;
+                HMODULE pinnedModule = nullptr;
+                static int s_pinAnchor = 0;
+                GetModuleHandleExW(
+                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                        GET_MODULE_HANDLE_EX_FLAG_PIN,
+                    reinterpret_cast<LPCWSTR>(&s_pinAnchor),
+                    &pinnedModule);
+                Wh_Log(L"Snapshot scheduler thread did not exit within 5000 ms (wait=%lu); pinning module",
+                       waitRes);
+            }
         }
 
         if (thread) {
             CloseHandle(thread);
             m_schedulerThread = nullptr;
         }
-        CloseHandle(stopEvent);
-        m_stopEvent = nullptr;
+        if (threadExited) {
+            CloseHandle(stopEvent);
+            m_stopEvent = nullptr;
+        }
     }
 
     void SnapshotSchedulerLoop() {
@@ -1232,6 +1247,13 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE GetSite(REFIID riid, void** site) noexcept override {
+        if (!site) {
+            return E_POINTER;
+        }
+        *site = nullptr;
+        if (!m_site) {
+            return E_FAIL;
+        }
         return m_site.as(riid, site);
     }
 
@@ -1399,7 +1421,7 @@ bool RunFromWindowThread(HWND hWnd, RunFromWindowThreadProc_t proc,
     return true;
 }
 
-void OnWindowCreated(HWND hWnd, LPCWSTR className) {
+void OnWindowCreated(HWND /*hWnd*/, LPCWSTR className) {
     if (!className ||
         (reinterpret_cast<ULONG_PTR>(className) & ~static_cast<ULONG_PTR>(0xFFFF)) == 0) {
         return;
@@ -1530,6 +1552,19 @@ void Wh_ModAfterInit() {
 }
 
 void Wh_ModBeforeUninit() {
+    // Stop and join the snapshot scheduler before marshaling TAP teardown onto
+    // the UI thread so it cannot contend with or re-enter RunFromWindowThread.
+    {
+        winrt::com_ptr<VisualTreeWatcher> watcher;
+        {
+            std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
+            watcher = g_visualTreeWatcher;
+        }
+        if (watcher) {
+            watcher->StopSnapshotScheduler();
+        }
+    }
+
     // Marshal UnadviseVisualTreeChange onto the CoreWindow UI thread while
     // RunFromWindowThread is still enabled.
     const DWORD uiTid = g_tapUiThreadId.load(std::memory_order_acquire);

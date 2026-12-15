@@ -178,7 +178,10 @@ inline Data Refresh(const Configuration& input, UTC now, const Data& previous = 
         if (!data.error.empty() && data.nextRefreshUtc > now && data.nextRefreshUtc <= now + 300) return data;
         const Day* current = CurrentDay(data,now);
         Date today = current ? current->date : DateAtUTC(now, data.schedule.days.empty() ? 0 : data.schedule.days.back().offsetMinutes);
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(cfg.timeoutSeconds);
+        // Scale the aggregate refresh deadline across up to 3 day-pairs (6 calls)
+        // while keeping each individual request bounded by cfg.timeoutSeconds.
+        const auto perRequestTimeout = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::seconds(cfg.timeoutSeconds));
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(cfg.timeoutSeconds * 3);
         unsigned requests = 0;
         const auto expired = [&] { return (canceled && canceled()) || std::chrono::steady_clock::now() >= deadline; };
         auto download = [&](Date date, bool iso, std::string& body) {
@@ -187,7 +190,7 @@ inline Data Refresh(const Configuration& input, UTC now, const Data& previous = 
             if (!BuildRequest(cfg,date,request,error,iso)) return false;
             const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
             if (left.count() <= 0) { error = L"PrayerTimes refresh exceeded its total deadline."; return false; }
-            request.timeout = left; request.canceled = expired;
+            request.timeout = (std::min)(perRequestTimeout, left); request.canceled = expired;
             if (!transport(request,response,error)) {
                 if (error.empty()) error = L"PrayerTimes daily request failed.";
                 return false;

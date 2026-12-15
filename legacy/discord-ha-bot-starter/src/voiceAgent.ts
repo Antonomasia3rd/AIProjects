@@ -436,10 +436,12 @@ export class VoiceHaAgent {
       }
     }
 
+    const results = await Promise.allSettled(
+      targets.map((target) => this.joinTarget(client, target, signal))
+    );
     let ready = 0;
-    for (const target of targets) {
-      if (!this.currentOwner(signal)) break;
-      if (await this.joinTarget(client, target, signal)) ready += 1;
+    for (const result of results) {
+      if (result.status === "fulfilled" && result.value) ready += 1;
     }
     return ready;
   }
@@ -460,6 +462,30 @@ export class VoiceHaAgent {
     this.owner = false;
     this.epoch = null;
     this.ownershipSignal = null;
+  }
+
+  private scheduleTargetSync(targets: VoiceTarget[], signal: AbortSignal): void {
+    if (this.syncInFlight || !this.currentOwner(signal)) return;
+    const syncTask = this.syncTargets(targets, signal)
+      .then((ready) => {
+        if (ready === 0 && this.currentOwner(signal)) {
+          log.warn(
+            { node: config.NODE_ID, targetCount: targets.length },
+            "Voice HA background target sync found no ready voice connections"
+          );
+        }
+      })
+      .catch((error) => {
+        if (this.currentOwner(signal)) {
+          log.warn({ err: error, node: config.NODE_ID }, "Voice HA background target sync failed");
+        }
+      })
+      .finally(() => {
+        if (this.syncInFlight === syncTask) {
+          this.syncInFlight = null;
+        }
+      });
+    this.syncInFlight = syncTask;
   }
 
   private async run(): Promise<void> {
@@ -492,8 +518,10 @@ export class VoiceHaAgent {
             .then(() => this.stopClient())
             .catch(error => log.warn({ err: error }, "Voice expiry cleanup failed"));
         }, { once: true });
-        if (await this.syncTargets(this.targets, signal) === 0)
-          throw new Error("No configured voice connection became ready before its ownership deadline.");
+        // Decouple initial Discord voice login and channel joins from the
+        // fail-safe lease window so lease renewals continue while connections
+        // establish in parallel.
+        this.scheduleTargetSync(this.targets, signal);
       }, async () => {
         this.clearOwnership(); await this.stopVoiceWorkload(); await this.stopClient();
       }, async signal => {
@@ -503,28 +531,7 @@ export class VoiceHaAgent {
         if (!targets.length) {
           throw new Error("No configured voice targets remain; yielding the lease.");
         }
-        if (!this.syncInFlight) {
-          const syncTask = this.syncTargets(targets, signal)
-            .then((ready) => {
-              if (ready === 0 && this.currentOwner(signal)) {
-                log.warn(
-                  { node: config.NODE_ID, targetCount: targets.length },
-                  "Voice HA background target sync found no ready voice connections"
-                );
-              }
-            })
-            .catch((error) => {
-              if (this.currentOwner(signal)) {
-                log.warn({ err: error, node: config.NODE_ID }, "Voice HA background target sync failed");
-              }
-            })
-            .finally(() => {
-              if (this.syncInFlight === syncTask) {
-                this.syncInFlight = null;
-              }
-            });
-          this.syncInFlight = syncTask;
-        }
+        this.scheduleTargetSync(targets, signal);
       });
     } finally {
       this.clearOwnership(); await this.stopVoiceWorkload(); await this.stopClient();

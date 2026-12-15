@@ -697,26 +697,26 @@ inline std::wstring UnquoteIniString(const std::wstring& text)
 
 inline bool HasLaterQuote(const std::wstring& text, size_t start, wchar_t quote)
 {
-    size_t pos = start;
-    while (pos < text.size() && iswspace(text[pos]) != 0)
+    // Scan inside the still-open quoted string (skipping escaped quotes/backslashes
+    // and ignoring ';'/'#' inside the value) to find the first unescaped closing
+    // quote. It is only a valid closing quote if optional whitespace and either
+    // end-of-line or an inline comment (';'/'#') follow it; otherwise a quote
+    // appearing inside a trailing comment after a trailing-backslash path is ignored.
+    for (size_t i = start; i < text.size(); ++i)
     {
-        ++pos;
-    }
-    if (pos >= text.size())
-    {
-        return false;
-    }
-    // If only optional whitespace precedes an inline comment (';' or '#'), the quote
-    // before `start` closes the value; do not scan into the comment text.
-    if (text[pos] == L';' || text[pos] == L'#')
-    {
-        return false;
-    }
-    for (size_t i = pos; i < text.size(); ++i)
-    {
-        if (text[i] == quote && !IsBackslashEscaped(text, i))
+        if (text[i] == L'\\' && i + 1 < text.size() && (text[i + 1] == quote || text[i + 1] == L'\\'))
         {
-            return true;
+            ++i;
+            continue;
+        }
+        if (text[i] == quote)
+        {
+            size_t after = i + 1;
+            while (after < text.size() && iswspace(text[after]) != 0)
+            {
+                ++after;
+            }
+            return after >= text.size() || text[after] == L';' || text[after] == L'#';
         }
     }
     return false;
@@ -1094,12 +1094,14 @@ inline bool ReadIniBooleanFromText(
     }
 
     raw = ToLower(Trim(raw));
-    if (raw == L"1" || raw == L"true" || raw == L"yes" || raw == L"on")
+    if (raw == L"1" || raw == L"true" || raw == L"yes" || raw == L"on" ||
+        raw == L"enable" || raw == L"enabled")
     {
         value = true;
         return true;
     }
-    if (raw == L"0" || raw == L"false" || raw == L"no" || raw == L"off")
+    if (raw == L"0" || raw == L"false" || raw == L"no" || raw == L"off" ||
+        raw == L"disable" || raw == L"disabled")
     {
         value = false;
         return true;

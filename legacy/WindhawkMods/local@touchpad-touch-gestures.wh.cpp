@@ -322,6 +322,7 @@ bool g_legacyTouchInitialized = false;
 bool g_usingLegacyFallback = false;
 
 HANDLE g_readyEvent = nullptr;
+std::atomic<bool> g_msgWindowReady{false};
 HANDLE g_thread = nullptr;
 std::atomic<DWORD> g_threadId{0};
 std::atomic<bool> g_threadTimedOut{false};
@@ -525,9 +526,11 @@ void CheckTouchGestureSetting() {
                 reinterpret_cast<const BYTE*>(&one), sizeof(one));
             if (setRes == ERROR_SUCCESS) {
                 Wh_Log(L"Enabled HKCU\\Control Panel\\Desktop\\TouchGestureSetting = 1 (opt-in).");
-                SendNotifyMessageW(
+                DWORD_PTR result = 0;
+                SendMessageTimeoutW(
                     HWND_BROADCAST, WM_SETTINGCHANGE, 0,
-                    reinterpret_cast<LPARAM>(L"Control Panel\\Desktop"));
+                    reinterpret_cast<LPARAM>(L"Control Panel\\Desktop"),
+                    SMTO_ABORTIFHUNG, 1000, &result);
             } else {
                 Wh_Log(L"Failed to set TouchGestureSetting = 1 (error=%ld).", setRes);
             }
@@ -1595,7 +1598,6 @@ LRESULT CALLBACK MsgWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 DWORD WINAPI TouchpadThreadProc(LPVOID) {
     MSG msg{};
     PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
-    SetEvent(g_readyEvent);
 
     using PfnSetThreadDpi = HANDLE(WINAPI*)(HANDLE);
     auto setDpi = reinterpret_cast<PfnSetThreadDpi>(reinterpret_cast<void*>(
@@ -1638,8 +1640,12 @@ DWORD WINAPI TouchpadThreadProc(LPVOID) {
                 reinterpret_cast<LPCWSTR>(static_cast<uintptr_t>(wndClassAtom)),
                 modInst);
         }
+        g_msgWindowReady.store(false, std::memory_order_release);
+        SetEvent(g_readyEvent);
         return 0;
     }
+    g_msgWindowReady.store(true, std::memory_order_release);
+    SetEvent(g_readyEvent);
 
     LoadSettings();
     g_wtsRegistered =
@@ -1776,6 +1782,7 @@ BOOL Wh_ModInit() {
     }
 
     g_threadTimedOut.store(false, std::memory_order_release);
+    g_msgWindowReady.store(false, std::memory_order_release);
     DWORD threadId = 0;
     g_thread = CreateThread(nullptr, 0, TouchpadThreadProc, nullptr, 0, &threadId);
     if (!g_thread) {
@@ -1788,8 +1795,11 @@ BOOL Wh_ModInit() {
 
     HANDLE waits[2] = {g_readyEvent, g_thread};
     const DWORD waitRes = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
-    if (waitRes != WAIT_OBJECT_0) {
-        Wh_Log(L"Worker thread exited before signaling ready (wait=%lu).", waitRes);
+    if (waitRes != WAIT_OBJECT_0 ||
+        !g_msgWindowReady.load(std::memory_order_acquire)) {
+        Wh_Log(L"Worker thread failed to initialize message window (wait=%lu, ready=%d).",
+               waitRes, g_msgWindowReady.load(std::memory_order_acquire) ? 1 : 0);
+        WaitForSingleObject(g_thread, 5000);
         CloseHandle(g_thread);
         g_thread = nullptr;
         g_threadId.store(0, std::memory_order_release);

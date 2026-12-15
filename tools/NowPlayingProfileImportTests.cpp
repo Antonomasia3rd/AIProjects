@@ -96,6 +96,9 @@ void DialectAndPreferences() {
     Check(ImportProfileText(L"[Settings]\nTileLayout=Artwork\n[SETTINGS]\nTILELAYOUT=Text\nUpdateIntervalSeconds=8\n", plan, error) &&
         plan.snapshot.layout == Layout::Text && plan.snapshot.updateIntervalSeconds == 8,
         "shared parser repeated-section and repeated-key effective values remain intact");
+    Check(ImportProfileText(L"[Settings]\nTile-Layout=Text\n[SETTINGS]\nTile-Layout=Artwork\n", plan, error) &&
+        plan.snapshot.layout == Layout::Artwork,
+        "repeated identical alias keys follow standard last-write-wins INI semantics");
     Check(ImportProfileText(L"[Settings]\nTileLayout=combined\nTile-Layout=COMBINED\n", plan, error) && plan.snapshot.layout == Layout::Combined,
         "equivalent semantic aliases agree after canonical normalization");
     Check(ImportProfileText(L"[Settings]\n", plan, error) && plan.snapshot.layout == Layout::Text && plan.settings.size() == 16,

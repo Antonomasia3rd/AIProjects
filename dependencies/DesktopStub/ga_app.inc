@@ -228,7 +228,7 @@ static bool ActivateTileInstance(HWND owner, const std::wstring& id, bool signIn
                     return reinterpret_cast<INT_PTR>(ShellExecuteW(owner,L"open",url.c_str(),nullptr,nullptr,SW_SHOWNORMAL))>32;
                 }
                 if (ReadTileInstanceSourceActivation(frame.activationArguments, url)) {
-                    ShellExecuteW(owner, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL); return true;
+                    return reinterpret_cast<INT_PTR>(ShellExecuteW(owner, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32;
                 }
             }
         return OpenTileInstanceSetup(owner, id);
@@ -910,13 +910,12 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l)
 
     if (m == WM_QUERYENDSESSION)
     {
-        RequestGracefulShutdown(h);
         return TRUE;
     }
 
     if (m == WM_ENDSESSION)
     {
-        if (w)
+        if (w != FALSE)
             RequestGracefulShutdown(h);
         else
             CancelRequestedShutdown(h);
@@ -1595,7 +1594,6 @@ struct LiveTileOopActivationFactory final : IActivationFactory
             std::wstring failureMessage;
             if (Appx_Update_LiveTileFromPendingXmlForActivationStub(failureMessage))
             {
-                DeleteFileW(PendingLiveTileXmlPath().c_str());
                 AppxActivationTrace(L"Live Tile update completed under package identity");
                 *instance = new (std::nothrow) LiveTileOopInspectable();
                 if (g_liveTileOopServerDoneEvent)
@@ -1848,7 +1846,6 @@ static int HandleAppxActivationAndExit()
     std::wstring failureMessage;
     if (Appx_Update_LiveTileFromPendingXmlForActivationStub(failureMessage))
     {
-        DeleteFileW(PendingLiveTileXmlPath().c_str());
         AppxActivationTrace(L"Live Tile update completed under package identity");
         return 0;
     }

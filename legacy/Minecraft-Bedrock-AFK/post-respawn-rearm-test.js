@@ -27,6 +27,7 @@ assert(source.includes('Preserve one-shot movement ACK flags across sync -> re-a
 assert(source.includes("consumeMovementAckFlags(inputData, outgoingTick, probing ? 'post-respawn-rearm-probe' : 'post-respawn-rearm-neutral')"), 're-arm packets must consume one-shot ACK flags')
 
 assert(source.includes('lockWaitElapsed >= maxInputLockWaitMs'), 'MOVE input lock wait during re-arm must be time-bounded')
+assert(source.includes('postRespawnRearm.rearmDeadline && now >= postRespawnRearm.rearmDeadline'), 're-arm must enforce an overall 45s deadline against oscillating input locks')
 assert(source.includes('lifecycle.respawnRequestSent = false'), 'sendRespawnClientReady catch must reset respawnRequestSent')
 assert(source.includes("[wasSpawned ? 'post-spawn-error-timeout' : 'pre-spawn-error-timeout']"), 'error fallback handler must report before nulling client')
 

@@ -280,14 +280,30 @@ export async function markMessagesDeleted(messageIds: string[]): Promise<void> {
   ));
 }
 
-export async function pruneExpiredMessages(): Promise<number> {
-  const result = await db.query(
-    `
-    DELETE FROM message_cache
-    WHERE expires_at IS NOT NULL
-      AND expires_at <= clock_timestamp()
-    `
-  );
+const PRUNE_BATCH_SIZE = 5000;
 
-  return result.rowCount ?? 0;
+export async function pruneExpiredMessages(): Promise<number> {
+  let totalDeleted = 0;
+
+  while (true) {
+    const result = await db.query(
+      `
+      DELETE FROM message_cache
+      WHERE ctid IN (
+        SELECT ctid
+        FROM message_cache
+        WHERE expires_at IS NOT NULL
+          AND expires_at <= clock_timestamp()
+        LIMIT $1
+      )
+      `,
+      [PRUNE_BATCH_SIZE]
+    );
+
+    const deleted = result.rowCount ?? 0;
+    totalDeleted += deleted;
+    if (deleted < PRUNE_BATCH_SIZE) break;
+  }
+
+  return totalDeleted;
 }

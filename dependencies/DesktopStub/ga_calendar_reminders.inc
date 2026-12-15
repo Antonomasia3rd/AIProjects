@@ -156,9 +156,11 @@ static void ObserveCalendarReminders(const aip::content::TileInstance& tile,
         DeactivateCalendarReminders(runtime);runtime={};runtime.owner=owner;runtime.group=NotificationGroup();
         runtime.path=profile+L".calendar-reminders."+owner+L"."+scope;runtime.state.scope=scope;
         runtime.historyBlocked=LoadCalendarReminderState(runtime)==CalendarReminderLoad::Failed;
-        if(!runtime.historyBlocked)runtime.lastSaved=Serialize(runtime.state);
+        if(runtime.historyBlocked){runtime.retryLoadAfter=GetTickCount64()+30000;if(!runtime.warned){runtime.warned=true;
+            LogText(L"[!] Calendar reminder history could not be read; delivery is paused to avoid replaying earlier reminders.");}return;}
+        runtime.lastSaved=Serialize(runtime.state);
     }
-    if(runtime.historyBlocked){
+    else if(runtime.historyBlocked){
         if(GetTickCount64()<runtime.retryLoadAfter)return;
         runtime.historyBlocked=LoadCalendarReminderState(runtime)==CalendarReminderLoad::Failed;
         if(runtime.historyBlocked){runtime.retryLoadAfter=GetTickCount64()+30000;if(!runtime.warned){runtime.warned=true;

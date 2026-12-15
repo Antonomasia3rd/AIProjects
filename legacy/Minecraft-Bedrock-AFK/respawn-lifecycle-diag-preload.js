@@ -255,17 +255,18 @@ function makeLogger (serial) {
       ts: nowIso(),
       monoMs: Math.round(Number(process.hrtime.bigint() / 1000000n)),
       type,
-      ...sanitizeDiagnosticFields(data)
+      ...data
     }
     capture.write(type, record)
     if (CONSOLE_ENABLED) {
+      const safeRecord = sanitizeDiagnosticFields(record)
       const prefix = '🩻 RESP-DIAG'
       if (type === 'inbound' || type === 'outbound') {
-        console.log(prefix, type === 'inbound' ? '⬅' : '➡', record.name, record.data)
+        console.log(prefix, type === 'inbound' ? '⬅' : '➡', safeRecord.name, safeRecord.data)
       } else if (type.startsWith('snapshot')) {
-        console.log(prefix, type, record.label || '', record.changed || '')
+        console.log(prefix, type, safeRecord.label || '', safeRecord.changed || '')
       } else {
-        console.log(prefix, type, record)
+        console.log(prefix, type, safeRecord)
       }
     }
   }

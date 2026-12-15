@@ -56,8 +56,8 @@ namespace AIProjects.Dependencies
                 throw new ArgumentException("RunAtStartup must be a single-line boolean value.");
             switch ((value ?? "").Trim().ToLowerInvariant())
             {
-                case "1": case "true": case "yes": case "on": return "1";
-                case "0": case "false": case "no": case "off": return "0";
+                case "1": case "true": case "yes": case "on": case "enable": case "enabled": return "1";
+                case "0": case "false": case "no": case "off": case "disable": case "disabled": return "0";
                 default: throw new ArgumentException("RunAtStartup must be true/false or 1/0.");
             }
         }

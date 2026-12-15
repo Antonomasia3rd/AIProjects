@@ -54,11 +54,67 @@ function listen(server: net.Server, endpoint: string): Promise<void> {
     server.listen(endpoint);
   });
 }
+const RECOVERY_LOCK_STALE_MS = 30_000;
+
+function isProcessDead(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return true;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
+
+async function isStaleRecoveryLock(lockPath: string): Promise<boolean> {
+  const stat = await fsp.stat(lockPath).catch(() => null);
+  if (!stat) return false;
+  const raw = await fsp.readFile(lockPath, "utf8").catch(() => "");
+  if (raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw) as { pid?: unknown; createdAt?: unknown };
+      const pid = typeof parsed.pid === "number" ? parsed.pid : NaN;
+      const createdAt = typeof parsed.createdAt === "number" ? parsed.createdAt : stat.mtimeMs;
+      if (isProcessDead(pid)) return true;
+      if (Date.now() - createdAt > RECOVERY_LOCK_STALE_MS) return true;
+      return false;
+    } catch {
+      // Fall through to mtime check for malformed/partial lock files.
+    }
+  }
+  return Date.now() - stat.mtimeMs > RECOVERY_LOCK_STALE_MS;
+}
+
+async function acquireRecoveryLock(lockPath: string): Promise<fsp.FileHandle | null> {
+  try {
+    const lock = await fsp.open(lockPath, "wx");
+    await lock.writeFile(
+      JSON.stringify({ pid: process.pid, createdAt: Date.now() }),
+      "utf8"
+    );
+    return lock;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") return null;
+    if (!(await isStaleRecoveryLock(lockPath))) return null;
+    await fsp.unlink(lockPath).catch(() => undefined);
+    try {
+      const lock = await fsp.open(lockPath, "wx");
+      await lock.writeFile(
+        JSON.stringify({ pid: process.pid, createdAt: Date.now() }),
+        "utf8"
+      );
+      return lock;
+    } catch {
+      return null;
+    }
+  }
+}
+
 async function recoverUnixEndpoint(server: net.Server, endpoint: string): Promise<boolean> {
-  // Serializes recovery with other Nifibot processes. Leave uncertain/active
-  // endpoints untouched, including an abandoned recovery lock.
+  // Serializes recovery with other Nifibot processes, reclaiming stale locks
+  // left behind by crashed processes or older than 30 seconds.
   const lockPath = endpoint + ".recovery";
-  const lock = await fsp.open(lockPath, "wx").catch(() => null);
+  const lock = await acquireRecoveryLock(lockPath);
   if (!lock) return false;
   try {
     const removed = await removeConfirmedStaleSocket({

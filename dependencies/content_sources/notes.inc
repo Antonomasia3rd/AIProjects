@@ -535,6 +535,10 @@ inline Snapshot ParseResponse(ResourceKind resource, const std::string& body, UI
         {
             recoveryParsed = ParseAsciiInt(recovery, seconds);
         }
+        else
+        {
+            recoveryParsed = JsonInt(data, "resin_recovery_time", seconds);
+        }
     }
     else if (resource == ResourceKind::Stamina)
     {

@@ -61,7 +61,7 @@ static class YouTubeMusicFrontendTests
                 new[] { "--menu", "--arg", "NoInteractive=1" },
                 new[] { "--arg", "FullScan=1" }, new[] { "--configure-only", "--set", "RunAtStartup=1" },
                 new[] { "--startup", "--set", "BatchSize=4" }, new[] { "--tray", "--startup", "--set", "BatchSize=4" },
-                new[] { "--configure-only", "--set", "BatchSize=51" }, new[] { "--configure-only", "--set", "BatchDelaySeconds=NaN" },
+                new[] { "--configure-only", "--set", "BatchSize=51" }, new[] { "--configure-only", "--set", "HeadCheckCount=0" }, new[] { "--configure-only", "--set", "BatchDelaySeconds=NaN" },
                 new[] { "--configure-only", "--set", "ReportPath=raw_headers.txt" },
                 new[] { "--configure-only", "--set", "ConfigPath=raw_headers.txt" },
                 new[] { "--configure-only", "--set", "ReportPath=reports/../youtube_music_tidy_cache.json" },
@@ -88,10 +88,10 @@ static class YouTubeMusicFrontendTests
                 observed.Intent == "menu" && observed.Explicit.OrderBy(x => x).SequenceEqual(new[] { "ExpectedChannelHandle", "ReportOnly" }) &&
                 observed.Values["ReportOnly"].Equals(false) && observed.Values["ExpectedChannelHandle"].Equals(""), "Explicit false/empty settings or menu intent was lost.");
             string legacy = Request("legacy", new { DataRoot = root, IniPath = ini, Arguments = new Dictionary<string, object> {
-                { "HeadCheckCount", 0 }, { "ReportOnly", false }, { "BatchDelaySeconds", 0.5 },
+                { "HeadCheckCount", 1 }, { "ReportOnly", false }, { "BatchDelaySeconds", 0.5 },
                 { "AdditionalNonMusicPlaylistIds", new[] { "x", "y" } }, { "ExpectedAccountName", "" } } });
             Check(YouTubeMusicMigrate.Run(new[] { "--legacy-request", legacy }) == 17 && observed.Intent == "legacy" && observed.Explicit.Length == 5 &&
-                observed.Values["HeadCheckCount"].Equals(0) && observed.Values["ExpectedAccountName"].Equals(""), "Legacy typed request/explicitness was changed.");
+                observed.Values["HeadCheckCount"].Equals(1) && observed.Values["ExpectedAccountName"].Equals(""), "Legacy typed request/explicitness was changed.");
             string scalarListLegacy = Request("legacy-scalar-list", new { DataRoot = root, IniPath = ini, Arguments = new Dictionary<string, object> {
                 { "AdditionalNonMusicPlaylistIds", "single-id" }, { "ReportPath", "custom/report.csv" } } });
             Check(YouTubeMusicMigrate.Run(new[] { "--legacy-request", scalarListLegacy }) == 17 &&

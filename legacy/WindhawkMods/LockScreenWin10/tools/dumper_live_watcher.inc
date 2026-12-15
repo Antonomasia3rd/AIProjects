@@ -55,8 +55,10 @@
             std::vector<InstanceHandle> handles;
             { std::lock_guard lock(self->m_elementsMutex); for (auto const& [handle,_]:self->m_elements) handles.push_back(handle); }
             for (auto handle:handles) self->TrackLiveElement(handle);
+            size_t monitoredCount=0;
+            { std::lock_guard lock(self->m_liveMutex); monitoredCount=self->m_liveElements.size(); }
             g_writer.Write(L"{\"event\":\"liveReady\",\"elapsedMs\":"+std::to_wstring(GetTickCount64()-self->m_startedTick)+
-                L",\"monitoredElements\":"+std::to_wstring(self->m_liveElements.size())+L"}");
+                L",\"monitoredElements\":"+std::to_wstring(monitoredCount)+L"}");
         },this)) LiveError(0);
     }
     void StopLiveCapture() noexcept {

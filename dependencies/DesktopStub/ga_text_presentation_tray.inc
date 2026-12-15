@@ -17,10 +17,11 @@ static void AppendTextPresentationMenu(HMENU parent, const std::wstring& section
     const wchar_t* controls[]={L"TextMaxLines",L"TextSecondaryMaxLines",L"TextBadgeMaxLines",L"TextGapLines"};
     for(UINT i=0;i<4;++i)aip::AppendTrayMenuItem(menu,base+80+i,IniReadS(L"Strings",controls[i],controls[i])+L"...",false,true);
     aip::AppendTrayMenuItem(menu,base+84,IniReadS(L"Strings",L"TextWrap",L"Wrap text"),IniReadS(section.c_str(),L"TextWrap",L"1")==L"1",true);
+    const auto textAlign=IniReadS(section.c_str(),L"TextAlign",L"left"),textStacking=IniReadS(section.c_str(),L"TextStacking",L"top");
     for(UINT i=0;i<3;++i) {
         const wchar_t* align[]={L"left",L"center",L"right"}; const wchar_t* stack[]={L"top",L"center",L"bottom"};
-        aip::AppendTrayMenuItem(menu,base+85+i,L"Align: "+std::wstring(align[i]),false,true);
-        aip::AppendTrayMenuItem(menu,base+88+i,L"Stack: "+std::wstring(stack[i]),false,true);
+        aip::AppendTrayMenuItem(menu,base+85+i,L"Align: "+std::wstring(align[i]),IEquals(textAlign,align[i]),true);
+        aip::AppendTrayMenuItem(menu,base+88+i,L"Stack: "+std::wstring(stack[i]),IEquals(textStacking,stack[i]),true);
     }
     aip::EndTrayNestedMenu(parent,menu,IniReadS(L"Strings",L"TextPresentationTitle",L"Text size, wrapping and layout"));
 }

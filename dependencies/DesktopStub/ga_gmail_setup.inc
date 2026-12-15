@@ -19,7 +19,7 @@ struct State {
 static std::map<HWND,std::shared_ptr<State>> windows;static aip::notes::SignInWorkers workers;static unsigned long long nextSequence=0;
 static std::wstring Text(const wchar_t* key,const wchar_t* fallback){return IniReadS(L"Strings",key,fallback);}
 static bool Live(const std::shared_ptr<State>& s){return s&&!s->closed&&IsWindow(s->window);}
-static void Status(const std::shared_ptr<State>& s,const std::wstring& value){if(Live(s))SetWindowTextW(s->status,UiLiteralText(value).c_str());}
+static void Status(const std::shared_ptr<State>& s,const std::wstring& value){if(Live(s))SetWindowTextW(s->status,value.c_str());}
 static std::wstring Fingerprint(const aip::content::TileInstance& tile){return aip::gmail::ConfigurationKey(GmailConfigurationForTile(tile));}
 static bool Current(const std::shared_ptr<State>& s,aip::content::TileInstance& output,std::wstring& error,bool same=true){
     if(!Live(s)||!IEquals(aip::MakeAbsolutePath(g_iniPath),s->profile)){error=Text(L"GmailProfileChanged",L"The active profile changed. Reopen Mail setup before continuing.");return false;}
@@ -43,7 +43,7 @@ static bool Reload(const std::shared_ptr<State>& s){
     const auto label=s->configuration.account.clientId.empty()?Text(L"GmailClientMissing",L"No Desktop OAuth client imported."):
         !s->configuration.account.HasRefreshToken()?Text(L"GmailClientReady",L"Desktop OAuth client ready. Choose Connect to Google."):
         Text(L"GmailGrantPresent",L"A Google credential is saved. Reconnect after changing Headers/Snippet access.");
-    SetWindowTextW(s->client,UiLiteralText(label).c_str());Buttons(s,s->busy);return true;
+    SetWindowTextW(s->client,label.c_str());Buttons(s,s->busy);return true;
 }
 static bool Save(const std::shared_ptr<State>& s,const std::vector<std::pair<const wchar_t*,std::wstring>>& settings,std::wstring& error){
     if(!Live(s))return false;const auto expected=s->fingerprint;std::wstring committed;
@@ -152,10 +152,10 @@ static bool OpenGmailSetup(HWND owner,const std::wstring& tileId) try {
     if(!RegisterClassW(&cls)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return false;auto s=std::make_shared<State>();s->tileId=tileId;s->profile=profile;s->configuration=GmailConfigurationForTile(*tile);s->fingerprint=Fingerprint(*tile);
     MONITORINFO monitor{};monitor.cbSize=sizeof(monitor);RECT work{};if(GetMonitorInfoW(MonitorFromWindow(owner,MONITOR_DEFAULTTONEAREST),&monitor))work=monitor.rcWork;else SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0);
     const int width=660,height=396;const auto title=tile->name+Text(L"GmailWindowSuffix",L" — Gmail account");
-    s->window=CreateWindowExW(WS_EX_APPWINDOW|WS_EX_CONTROLPARENT,cls.lpszClassName,UiLiteralText(title,true).c_str(),WS_OVERLAPPEDWINDOW,
+    s->window=CreateWindowExW(WS_EX_APPWINDOW|WS_EX_CONTROLPARENT,cls.lpszClassName,title.c_str(),WS_OVERLAPPEDWINDOW,
         (work.left+work.right-width)/2,(work.top+work.bottom-height)/2,width,height,owner,nullptr,cls.hInstance,nullptr);if(!s->window)return false;
     struct Guard{HWND window;bool released=false;~Guard(){if(!released&&IsWindow(window))DestroyWindow(window);}}guard{s->window};windows.emplace(s->window,s);
-    const auto child=[&](const wchar_t* type,const std::wstring& caption,DWORD style,int id){const auto control=CreateWindowExW(0,type,UiLiteralText(caption).c_str(),WS_CHILD|WS_VISIBLE|style,0,0,1,1,s->window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),cls.hInstance,nullptr);
+    const auto child=[&](const wchar_t* type,const std::wstring& caption,DWORD style,int id){const auto control=CreateWindowExW(0,type,caption.c_str(),WS_CHILD|WS_VISIBLE|style,0,0,1,1,s->window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),cls.hInstance,nullptr);
         SendMessageW(control,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),TRUE);return control;};
     s->instructions=child(L"STATIC",Text(L"GmailInstructions",L"Import your Google Cloud Desktop app JSON with the Gmail API enabled, then connect in your browser. Headers access reads sender/subject only. Snippet access is optional in the tile's source settings and requires reconnecting. No sending or editing permission is requested."),SS_NOPREFIX,0);
     s->client=child(L"STATIC",L"",SS_NOPREFIX,0);s->import=child(L"BUTTON",Text(L"GmailImportButton",L"Import Desktop OAuth JSON..."),BS_PUSHBUTTON|WS_TABSTOP,ID_IMPORT);

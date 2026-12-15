@@ -32,7 +32,7 @@ static aip::notes::SignInWorkers workers;
 static unsigned long long nextSequence=0;
 static std::wstring Text(const wchar_t* key,const wchar_t* fallback){return IniReadS(L"Strings",key,fallback);}
 static bool Live(const std::shared_ptr<State>& state){return state&&!state->closed&&IsWindow(state->window);}
-static void Status(const std::shared_ptr<State>& state,const std::wstring& text){if(Live(state))SetWindowTextW(state->status,UiLiteralText(text).c_str());}
+static void Status(const std::shared_ptr<State>& state,const std::wstring& text){if(Live(state))SetWindowTextW(state->status,text.c_str());}
 static std::wstring Fingerprint(const aip::content::TileInstance& tile){return tile.calendar.source+L"\n"+
     aip::google_calendar::ConfigurationKey(GoogleCalendarConfigurationForTile(tile));}
 static std::wstring AccountKey(const aip::google_calendar::Configuration& configuration){return configuration.ownerKey+L"\n"+
@@ -70,7 +70,7 @@ static bool Reload(const std::shared_ptr<State>& state){
     const auto status=state->configuration.clientId.empty()?Text(L"GoogleCalendarClientMissing",L"No Desktop OAuth client imported."):
         !state->configuration.HasRefreshToken()?Text(L"GoogleCalendarClientReady",L"Desktop OAuth client ready. Choose Connect to Google."):
         Text(L"GoogleCalendarClientConnected",L"Google account connected. Refresh the list, then choose All calendars or one calendar.");
-    SetWindowTextW(state->client,UiLiteralText(status).c_str());Buttons(state,state->busy);return true;
+    SetWindowTextW(state->client,status.c_str());Buttons(state,state->busy);return true;
 }
 static bool Save(const std::shared_ptr<State>& state,const std::vector<std::pair<const wchar_t*,std::wstring>>& settings,std::wstring& error){
     if(!Live(state))return false;
@@ -257,13 +257,13 @@ static bool OpenGoogleCalendarSetup(HWND owner,const std::wstring& tileId) try {
     MONITORINFO monitor{};monitor.cbSize=sizeof(monitor);RECT work{};
     if(GetMonitorInfoW(MonitorFromWindow(owner,MONITOR_DEFAULTTONEAREST),&monitor))work=monitor.rcWork;else SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0);
     const int width=700,height=436;const auto title=found->name+Text(L"GoogleCalendarWindowSuffix",L" — Google Calendar");
-    state->window=CreateWindowExW(WS_EX_APPWINDOW|WS_EX_CONTROLPARENT,cls.lpszClassName,UiLiteralText(title,true).c_str(),WS_OVERLAPPEDWINDOW,
+    state->window=CreateWindowExW(WS_EX_APPWINDOW|WS_EX_CONTROLPARENT,cls.lpszClassName,title.c_str(),WS_OVERLAPPEDWINDOW,
         (work.left+work.right-width)/2,(work.top+work.bottom-height)/2,width,height,owner,nullptr,cls.hInstance,nullptr);
     if(!state->window)return false;
     struct NewWindowGuard {HWND window;bool released=false;~NewWindowGuard(){if(!released&&IsWindow(window))DestroyWindow(window);}} guard{state->window};
     windows.emplace(state->window,state);
     const auto child=[&](const wchar_t* type,const std::wstring& caption,DWORD style,int id){
-        auto control=CreateWindowExW(std::wstring(type)==L"COMBOBOX"?WS_EX_CLIENTEDGE:0,type,UiLiteralText(caption).c_str(),WS_CHILD|WS_VISIBLE|style,
+        auto control=CreateWindowExW(std::wstring(type)==L"COMBOBOX"?WS_EX_CLIENTEDGE:0,type,caption.c_str(),WS_CHILD|WS_VISIBLE|style,
             0,0,1,1,state->window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),cls.hInstance,nullptr);
         SendMessageW(control,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),TRUE);return control;};
     state->instructions=child(L"STATIC",Text(L"GoogleCalendarSetupInstructions",L"Import your Google Cloud Desktop app credentials, then connect in your browser. Choose All calendars to combine upcoming events or select one calendar. Access is read-only; DesktopStub never asks for your Google password."),SS_NOPREFIX,0);

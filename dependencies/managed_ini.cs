@@ -1033,18 +1033,27 @@ namespace AIProjects.Dependencies
 
         static bool HasLaterQuote(string value, int start, char quote)
         {
-            int pos = start;
-            while (pos < value.Length && Char.IsWhiteSpace(value[pos]))
-                ++pos;
-            if (pos >= value.Length)
-                return false;
-            // If only optional whitespace precedes an inline comment (';' or '#'), the quote
-            // before `start` closes the value; do not scan into the comment text.
-            if (value[pos] == ';' || value[pos] == '#')
-                return false;
-            for (int i = pos; i < value.Length; ++i)
-                if (value[i] == quote && !IsBackslashEscaped(value, i))
-                    return true;
+            // Scan inside the still-open quoted string (skipping escaped quotes/backslashes
+            // and ignoring ';'/'#' inside the value) to find the first unescaped closing
+            // quote. It is only a valid closing quote if optional whitespace and either
+            // end-of-line or an inline comment (';'/'#') follow it; otherwise a quote
+            // appearing inside a trailing comment after a trailing-backslash path is ignored.
+            for (int i = start; i < value.Length; ++i)
+            {
+                if (value[i] == '\\' && i + 1 < value.Length &&
+                    (value[i + 1] == quote || value[i + 1] == '\\'))
+                {
+                    ++i;
+                    continue;
+                }
+                if (value[i] == quote)
+                {
+                    int after = i + 1;
+                    while (after < value.Length && Char.IsWhiteSpace(value[after]))
+                        ++after;
+                    return after >= value.Length || value[after] == ';' || value[after] == '#';
+                }
+            }
             return false;
         }
 

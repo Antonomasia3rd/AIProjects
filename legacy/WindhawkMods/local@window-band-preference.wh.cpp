@@ -117,6 +117,18 @@ static CreateWindowInBand_t g_CreateWindowInBand_Original = nullptr;
 static CreateWindowInBandEx_t g_CreateWindowInBandEx_Original = nullptr;
 static std::atomic<int> g_preferredBand{-1};
 static std::atomic<unsigned int> g_loggedFallbackCount{0};
+static std::atomic<int> g_activeHookCalls{0};
+static std::atomic<bool> g_unloading{false};
+static std::atomic<bool> g_modulePinned{false};
+
+struct ActiveHookGuard {
+    ActiveHookGuard() {
+        g_activeHookCalls.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~ActiveHookGuard() {
+        g_activeHookCalls.fetch_sub(1, std::memory_order_acq_rel);
+    }
+};
 
 static int ParsePreferredBand(PCWSTR value) {
     if (!value || _wcsicmp(value, L"passThrough") == 0) {
@@ -308,8 +320,10 @@ HWND WINAPI CreateWindowInBand_Hook(DWORD dwExStyle,
                                     HINSTANCE hInstance,
                                     PVOID lpParam,
                                     DWORD dwBand) {
+    ActiveHookGuard activeGuard;
     int preferredBand = g_preferredBand.load(std::memory_order_acquire);
-    if (!g_CreateWindowInBand_Original || preferredBand < 0 ||
+    if (!g_CreateWindowInBand_Original ||
+        g_unloading.load(std::memory_order_acquire) || preferredBand < 0 ||
         static_cast<DWORD>(preferredBand) == dwBand) {
         return g_CreateWindowInBand_Original
                    ? g_CreateWindowInBand_Original(
@@ -354,8 +368,10 @@ HWND WINAPI CreateWindowInBandEx_Hook(DWORD dwExStyle,
                                       PVOID lpParam,
                                       DWORD dwBand,
                                       DWORD dwTypeFlags) {
+    ActiveHookGuard activeGuard;
     int preferredBand = g_preferredBand.load(std::memory_order_acquire);
-    if (!g_CreateWindowInBandEx_Original || preferredBand < 0 ||
+    if (!g_CreateWindowInBandEx_Original ||
+        g_unloading.load(std::memory_order_acquire) || preferredBand < 0 ||
         static_cast<DWORD>(preferredBand) == dwBand) {
         return g_CreateWindowInBandEx_Original
                    ? g_CreateWindowInBandEx_Original(
@@ -389,6 +405,7 @@ HWND WINAPI CreateWindowInBandEx_Hook(DWORD dwExStyle,
 HMODULE g_loadedUser32 = nullptr;
 
 BOOL Wh_ModInit() {
+    g_unloading.store(false, std::memory_order_release);
     const std::wstring processNameStorage = CurrentProcessFileName();
     PCWSTR processName =
         processNameStorage.empty() ? nullptr : processNameStorage.c_str();
@@ -462,8 +479,34 @@ BOOL Wh_ModInit() {
     return TRUE;
 }
 
+static void DrainActiveHookCalls(const wchar_t* phase) {
+    const ULONGLONG deadline = GetTickCount64() + 2000;
+    while (g_activeHookCalls.load(std::memory_order_acquire) > 0 &&
+           GetTickCount64() < deadline) {
+        Sleep(1);
+    }
+    const int remaining = g_activeHookCalls.load(std::memory_order_acquire);
+    if (remaining > 0) {
+        g_modulePinned.store(true, std::memory_order_release);
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&DrainActiveHookCalls), &pinned);
+        Wh_Log(L"%s: timed out waiting for %d active hook call(s); pinning module.",
+               phase, remaining);
+    }
+}
+
+void Wh_ModBeforeUninit() {
+    g_unloading.store(true, std::memory_order_release);
+    DrainActiveHookCalls(L"Wh_ModBeforeUninit");
+}
+
 void Wh_ModUninit() {
-    if (g_loadedUser32) {
+    g_unloading.store(true, std::memory_order_release);
+    DrainActiveHookCalls(L"Wh_ModUninit");
+    if (g_loadedUser32 && !g_modulePinned.load(std::memory_order_acquire)) {
         FreeLibrary(g_loadedUser32);
         g_loadedUser32 = nullptr;
     }

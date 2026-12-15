@@ -156,8 +156,43 @@ static bool EnsureDirectoryExists(const std::wstring& path, DWORD* error = nullp
     return false;
 }
 
+static bool IsUncShareRootOrShorter(const std::wstring& path)
+{
+    size_t len = path.size();
+    while (len > 0 && (path[len - 1] == L'\\' || path[len - 1] == L'/'))
+        --len;
+    if (len < 2 || !((path[0] == L'\\' || path[0] == L'/') && (path[1] == L'\\' || path[1] == L'/')))
+        return false;
+
+    size_t pos = 2;
+    if (len >= 8 && (path[2] == L'?' || path[2] == L'.') && (path[3] == L'\\' || path[3] == L'/') &&
+        _wcsnicmp(path.c_str() + 4, L"UNC", 3) == 0 && (path[7] == L'\\' || path[7] == L'/'))
+    {
+        pos = 8;
+    }
+    else if (len >= 4 && (path[2] == L'?' || path[2] == L'.') && (path[3] == L'\\' || path[3] == L'/'))
+    {
+        return false;
+    }
+
+    size_t segments = 0;
+    while (pos < len)
+    {
+        while (pos < len && (path[pos] == L'\\' || path[pos] == L'/'))
+            ++pos;
+        if (pos >= len)
+            break;
+        ++segments;
+        while (pos < len && path[pos] != L'\\' && path[pos] != L'/')
+            ++pos;
+    }
+    return segments <= 2;
+}
+
 static std::wstring ParentDirectoryOfPath(const std::wstring& path)
 {
+    if (IsUncShareRootOrShorter(path))
+        return L"";
     size_t slash = path.find_last_of(L"\\/");
     if (slash == std::wstring::npos)
         return L"";

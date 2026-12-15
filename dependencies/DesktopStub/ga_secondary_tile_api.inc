@@ -536,7 +536,7 @@ static bool PrepareAppearanceAssets(const std::wstring& id, aip::tile_visual::As
     std::optional<aip::content::TilePolicyReadScope> iconPolicy;
     if(configuredInstance)iconPolicy.emplace(instance.policy);
     const auto configured = ConfiguredAppearance(id);
-    if(instance.type==aip::content::TileInstanceType::AppLauncher){
+    if(configuredInstance&&instance.type==aip::content::TileInstanceType::AppLauncher){
         published=aip::content::PublishTileAppearance(configured,0x202020);
         std::wstring profile;{std::lock_guard<std::mutex> lock(g_pathMutex);profile=aip::MakeAbsolutePath(g_iniPath);}
         return aip::app_launcher::EnsureAssets(instance.launcher,GetExeDir(),aip::notifications::StableId(profile+L"|"+id),

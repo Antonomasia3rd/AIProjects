@@ -793,6 +793,26 @@ std::atomic<bool> g_rotateSkipIfSame{true};
 std::atomic<bool> g_rotationInProgress{false};
 
 std::atomic<bool> g_unloading{false};
+std::atomic<bool> g_unhooking{false};
+std::atomic<bool> g_workerThreadTimedOut{false};
+
+HINSTANCE GetModInstance() {
+    HMODULE mod = nullptr;
+    GetModuleHandleExW(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCWSTR>(&GetModInstance), &mod);
+    return mod ? mod : GetModuleHandleW(nullptr);
+}
+
+ATOM RegisterModWindowClass(const WNDCLASSEXW& wc) {
+    ATOM atom = RegisterClassExW(&wc);
+    if (!atom && GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+        UnregisterClassW(wc.lpszClassName, wc.hInstance);
+        atom = RegisterClassExW(&wc);
+    }
+    return atom;
+}
 HANDLE g_stopEvent = nullptr;
 HANDLE g_workerThread = nullptr;
 
@@ -1737,12 +1757,18 @@ HRESULT WINAPI UdwmProcessAsyncDwmMessage_Hook(void* pThis,
     return hr;
 }
 
-HRESULT InvokeDwmRotationModeChange(bool entering) {
-    if (g_unloading.load(std::memory_order_acquire)) {
+HRESULT InvokeDwmRotationModeChange(bool entering,
+                                    bool allowDuringUnload = false) {
+    const auto isBlocked = [&]() {
+        return g_unhooking.load(std::memory_order_acquire) ||
+               (!allowDuringUnload &&
+                g_unloading.load(std::memory_order_acquire));
+    };
+    if (isBlocked()) {
         return E_ABORT;
     }
     g_dwmHooksInFlight.fetch_add(1, std::memory_order_acq_rel);
-    if (g_unloading.load(std::memory_order_acquire)) {
+    if (isBlocked()) {
         g_dwmHooksInFlight.fetch_sub(1, std::memory_order_acq_rel);
         return E_ABORT;
     }
@@ -1939,7 +1965,7 @@ DWORD WINAPI DwmPipeServerThread(void*) {
     }
 
     if (rotationModeActive) {
-        InvokeDwmRotationModeChange(false);
+        InvokeDwmRotationModeChange(false, true);
     }
 
     CloseHandle(ioEvent);
@@ -3226,7 +3252,7 @@ void ShowBlackoutOverlay() {
     g_blackoutHwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         kBlackoutWindowClass, L"", WS_POPUP, x, y, cx, cy, nullptr, nullptr,
-        GetModuleHandleW(nullptr), nullptr);
+        GetModInstance(), nullptr);
     if (g_blackoutHwnd) {
         SetWindowPos(g_blackoutHwnd, HWND_TOPMOST, x, y, cx, cy,
                      SWP_SHOWWINDOW | SWP_NOACTIVATE);
@@ -3687,6 +3713,8 @@ VOID WINAPI AcpiButtonEventRecordCallback(PEVENT_RECORD eventRecord) {
         }
     }
 
+    static_assert(sizeof(WPARAM) >= sizeof(ULONGLONG),
+                  "x64 required for 64-bit timestamp WPARAM");
     HWND hwnd = g_controlHwnd.load(std::memory_order_acquire);
     if (hwnd) {
         PostMessageW(hwnd, kMsgPowerButtonTap, static_cast<WPARAM>(eventMs), 0);
@@ -4178,18 +4206,14 @@ bool SendDwmRotationPipe(DwmPipeCmd cmd, LONG& outHr) {
     return reply.ok != 0;
 }
 
-void TriggerScreenRotation(DWORD targetOrientation, const wchar_t* label) {
-    if (g_rotationInProgress.exchange(true, std::memory_order_acq_rel)) {
-        LogInfo(L"[winlogon] Screen rotation (%s) ignored: rotation already in progress",
-                label);
-        return;
-    }
-    struct RotationScopeReset {
-        ~RotationScopeReset() {
-            g_rotationInProgress.store(false, std::memory_order_release);
-        }
-    } resetGuard;
+std::atomic<int> g_rotationThreadsInFlight{0};
 
+struct ScreenRotationTask {
+    DWORD targetOrientation;
+    const wchar_t* label;
+};
+
+void ExecuteScreenRotationSync(DWORD targetOrientation, const wchar_t* label) {
     DEVMODEW dm{};
     dm.dmSize = sizeof(dm);
     if (!EnumDisplaySettingsExW(nullptr, ENUM_CURRENT_SETTINGS, &dm, 0)) {
@@ -4259,6 +4283,46 @@ void TriggerScreenRotation(DWORD targetOrientation, const wchar_t* label) {
         LogAlways(L"[winlogon] ChangeDisplaySettingsExW(%s) failed: %ld", label,
                   static_cast<long>(applyRes));
     }
+}
+
+DWORD WINAPI ScreenRotationWorkerThread(void* param) {
+    struct RotationWorkerGuard {
+        ~RotationWorkerGuard() {
+            g_rotationInProgress.store(false, std::memory_order_release);
+            g_rotationThreadsInFlight.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    } guard;
+    std::unique_ptr<ScreenRotationTask> task(
+        static_cast<ScreenRotationTask*>(param));
+    if (!task || g_unloading.load(std::memory_order_acquire)) {
+        return 0;
+    }
+    ExecuteScreenRotationSync(task->targetOrientation, task->label);
+    return 0;
+}
+
+void TriggerScreenRotation(DWORD targetOrientation, const wchar_t* label) {
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (g_rotationInProgress.exchange(true, std::memory_order_acq_rel)) {
+        LogInfo(L"[winlogon] Screen rotation (%s) ignored: rotation already in progress",
+                label);
+        return;
+    }
+    auto* task = new ScreenRotationTask{targetOrientation, label};
+    g_rotationThreadsInFlight.fetch_add(1, std::memory_order_acq_rel);
+    HANDLE th = CreateThread(nullptr, 0, ScreenRotationWorkerThread, task, 0,
+                             nullptr);
+    if (!th) {
+        g_rotationThreadsInFlight.fetch_sub(1, std::memory_order_acq_rel);
+        g_rotationInProgress.store(false, std::memory_order_release);
+        delete task;
+        LogAlways(L"[winlogon] Failed to spawn screen rotation thread (err=%lu)",
+                  GetLastError());
+        return;
+    }
+    CloseHandle(th);
 }
 
 void ExecuteHotkeyAction(HWND hwnd, const RegisteredHotkey& hk) {
@@ -5206,7 +5270,7 @@ DWORD WINAPI WinlogonWorkerThread(void*) {
             }
         }
 
-        HINSTANCE hInst = GetModuleHandleW(nullptr);
+        HINSTANCE hInst = GetModInstance();
 
         WNDCLASSEXW bwc{};
         bwc.cbSize = sizeof(bwc);
@@ -5214,14 +5278,14 @@ DWORD WINAPI WinlogonWorkerThread(void*) {
         bwc.hInstance = hInst;
         bwc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
         bwc.lpszClassName = kBlackoutWindowClass;
-        ATOM blackoutAtom = RegisterClassExW(&bwc);
+        ATOM blackoutAtom = RegisterModWindowClass(bwc);
 
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = ControlWndProc;
         wc.hInstance = hInst;
         wc.lpszClassName = kControlWindowClass;
-        ATOM ctrlAtom = RegisterClassExW(&wc);
+        ATOM ctrlAtom = RegisterModWindowClass(wc);
 
         HWND hwnd = CreateWindowExW(
             0, kControlWindowClass, L"WinlogonTweaks", WS_OVERLAPPED, 0, 0, 0,
@@ -5488,6 +5552,59 @@ BOOL Wh_ModInit() {
     return FALSE;
 }
 
+void JoinWorkerThreadForUninit() {
+    if (!g_workerThread) {
+        return;
+    }
+    const DWORD wr = WaitForSingleObject(g_workerThread, 5000);
+    if (wr == WAIT_OBJECT_0) {
+        CloseHandle(g_workerThread);
+        g_workerThread = nullptr;
+    } else {
+        g_workerThreadTimedOut.store(true, std::memory_order_release);
+        HMODULE pinnedModule = nullptr;
+        static int s_pinAnchor = 0;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&s_pinAnchor), &pinnedModule);
+        LogAlways(L"Worker thread did not exit in time (wait=%lu); pinning",
+                  wr);
+    }
+}
+
+void DrainInFlightOperations(const wchar_t* phase,
+                             int maxIterations,
+                             bool pinOnTimeout) {
+    for (int i = 0;
+         i < maxIterations &&
+         (g_winlogonHooksInFlight.load(std::memory_order_acquire) > 0 ||
+          g_sendInputThreadsInFlight.load(std::memory_order_acquire) > 0 ||
+          g_rotationThreadsInFlight.load(std::memory_order_acquire) > 0 ||
+          g_dwmHooksInFlight.load(std::memory_order_acquire) > 0);
+         ++i) {
+        Sleep(10);
+    }
+    if (pinOnTimeout &&
+        (g_winlogonHooksInFlight.load(std::memory_order_acquire) > 0 ||
+         g_sendInputThreadsInFlight.load(std::memory_order_acquire) > 0 ||
+         g_rotationThreadsInFlight.load(std::memory_order_acquire) > 0 ||
+         g_dwmHooksInFlight.load(std::memory_order_acquire) > 0)) {
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&DrainInFlightOperations), &pinned);
+        LogAlways(
+            L"[winlogon] %s: work still in flight (hooks=%d sendInput=%d rotate=%d dwm=%d); pinning module",
+            phase,
+            g_winlogonHooksInFlight.load(std::memory_order_relaxed),
+            g_sendInputThreadsInFlight.load(std::memory_order_relaxed),
+            g_rotationThreadsInFlight.load(std::memory_order_relaxed),
+            g_dwmHooksInFlight.load(std::memory_order_acquire));
+    }
+}
+
 void Wh_ModBeforeUninit() {
     g_unloading.store(true, std::memory_order_release);
     if (g_stopEvent) {
@@ -5501,6 +5618,10 @@ void Wh_ModBeforeUninit() {
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
         }
     }
+
+    JoinWorkerThreadForUninit();
+    g_unhooking.store(true, std::memory_order_release);
+    DrainInFlightOperations(L"Wh_ModBeforeUninit", 100, true);
 }
 
 void Wh_ModUninit() {
@@ -5517,49 +5638,12 @@ void Wh_ModUninit() {
         }
     }
 
-    bool threadExited = true;
-    if (g_workerThread) {
-        const DWORD wr = WaitForSingleObject(g_workerThread, 5000);
-        if (wr == WAIT_OBJECT_0) {
-            CloseHandle(g_workerThread);
-            g_workerThread = nullptr;
-        } else {
-            threadExited = false;
-            HMODULE pinnedModule = nullptr;
-            static int s_pinAnchor = 0;
-            GetModuleHandleExW(
-                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                    GET_MODULE_HANDLE_EX_FLAG_PIN,
-                reinterpret_cast<LPCWSTR>(&s_pinAnchor), &pinnedModule);
-            LogAlways(L"Worker thread did not exit in time (wait=%lu); pinning",
-                      wr);
-        }
-    }
+    JoinWorkerThreadForUninit();
+    g_unhooking.store(true, std::memory_order_release);
+    DrainInFlightOperations(L"Wh_ModUninit", 50, true);
 
-    for (int i = 0;
-         i < 100 &&
-         (g_winlogonHooksInFlight.load(std::memory_order_acquire) > 0 ||
-          g_sendInputThreadsInFlight.load(std::memory_order_acquire) > 0 ||
-          g_dwmHooksInFlight.load(std::memory_order_acquire) > 0);
-         ++i) {
-        Sleep(10);
-    }
-    if (g_winlogonHooksInFlight.load(std::memory_order_acquire) > 0 ||
-        g_sendInputThreadsInFlight.load(std::memory_order_acquire) > 0 ||
-        g_dwmHooksInFlight.load(std::memory_order_acquire) > 0) {
-        HMODULE pinned = nullptr;
-        GetModuleHandleExW(
-            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                GET_MODULE_HANDLE_EX_FLAG_PIN,
-            reinterpret_cast<LPCWSTR>(&Wh_ModUninit), &pinned);
-        LogAlways(
-            L"[winlogon] Hook or SendInput worker still in flight during uninit (hooks=%d sendInput=%d dwm=%d); pinning module",
-            g_winlogonHooksInFlight.load(std::memory_order_relaxed),
-            g_sendInputThreadsInFlight.load(std::memory_order_relaxed),
-            g_dwmHooksInFlight.load(std::memory_order_acquire));
-    }
-
-    if (threadExited && g_stopEvent) {
+    if (!g_workerThreadTimedOut.load(std::memory_order_acquire) &&
+        g_stopEvent) {
         CloseHandle(g_stopEvent);
         g_stopEvent = nullptr;
     }

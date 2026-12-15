@@ -149,6 +149,7 @@ inline bool ImportProfileText(const std::wstring& text, ImportPlan& output, std:
     if (!ValidateText(text, error)) return false;
     ImportPlan next;
     std::map<std::wstring, std::wstring> donor;
+    std::map<std::wstring, std::map<std::wstring, std::wstring>> donorByAlias;
     bool settingsSeen = false;
     const auto document = aip::ParseIniDocument(text);
     for (const auto& section : document) {
@@ -167,13 +168,23 @@ inline bool ImportProfileText(const std::wstring& text, ImportPlan& output, std:
             }
             auto value = entry.value;
             if (!NormalizeDonorValue(key, value, error)) return false;
-            const auto inserted = donor.emplace(key, value);
-            if (!inserted.second && inserted.first->second != value) {
-                error = L"Conflicting NowPlayingTile aliases for [Settings] " + key + L"."; return false;
-            }
+            // Repeated identical raw keys follow standard last-write-wins INI semantics;
+            // distinct aliases for the same canonical key are checked for conflicts below.
+            donorByAlias[key][aip::ToLower(entry.key)] = value;
         }
     }
     if (!settingsSeen) { error = L"No NowPlayingTile [Settings] section was found in the selected profile."; return false; }
+    for (const auto& item : donorByAlias) {
+        const auto& canonical = item.first;
+        const auto& aliases = item.second;
+        const auto& firstValue = aliases.begin()->second;
+        for (const auto& alias : aliases) {
+            if (alias.second != firstValue) {
+                error = L"Conflicting NowPlayingTile aliases for [Settings] " + canonical + L"."; return false;
+            }
+        }
+        donor.emplace(canonical, firstValue);
+    }
     donor.emplace(L"TileLayout", L"Text"); donor.emplace(L"UpdateIntervalSeconds", L"2");
     donor.emplace(L"TileRefreshSeconds", L"60"); donor.emplace(L"ShowTrayIcon", L"1");
     donor.emplace(L"RunAtStartup", L"0"); donor.emplace(L"ShowMenuAsDropdown", L"1");

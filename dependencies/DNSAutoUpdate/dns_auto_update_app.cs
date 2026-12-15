@@ -114,6 +114,7 @@ static class DNSAutoUpdate
         public bool ReloadRequested;
         public bool ExitRequested;
         public bool RunNowRequested;
+        public bool HasExplicitSet;
     }
 
     [STAThread]
@@ -186,29 +187,38 @@ static class DNSAutoUpdate
             if (commandLine.ConfigureOnly) Console.WriteLine("Settings saved to " + iniPath + ".");
             return 0;
         }
-        bool iniExisted = File.Exists(iniPath);
-        if (!iniExisted && !commandLine.Settings.ContainsKey(StartupKey))
+        bool ephemeralOnce = commandLine.Once && !commandLine.HasExplicitSet;
+        Options initialSettings;
+        if (ephemeralOnce)
         {
-            string startupQueryError;
-            if (ManagedStartupShortcut.IsInstalled(startupShortcut, out startupQueryError))
-                commandLine.Settings[StartupKey] = "true";
-            else if (!String.IsNullOrEmpty(startupQueryError))
-                throw new IOException("Could not inspect the existing Startup shortcut: " + startupQueryError);
+            initialSettings = OptionsFromValues(LoadEffectiveSettingValues(commandLine.Settings));
         }
+        else
+        {
+            bool iniExisted = File.Exists(iniPath);
+            if (!iniExisted && !commandLine.Settings.ContainsKey(StartupKey))
+            {
+                string startupQueryError;
+                if (ManagedStartupShortcut.IsInstalled(startupShortcut, out startupQueryError))
+                    commandLine.Settings[StartupKey] = "true";
+                else if (!String.IsNullOrEmpty(startupQueryError))
+                    throw new IOException("Could not inspect the existing Startup shortcut: " + startupQueryError);
+            }
 
-        string persistError;
-        if (!PersistSettingsAtomically(commandLine.Settings, out persistError))
-            throw new IOException(String.IsNullOrEmpty(persistError)
-                ? "Could not persist the command-line setting batch."
-                : "Could not persist the command-line setting batch: " + persistError);
+            string persistError;
+            if (!PersistSettingsAtomically(commandLine.Settings, out persistError))
+                throw new IOException(String.IsNullOrEmpty(persistError)
+                    ? "Could not persist the command-line setting batch."
+                    : "Could not persist the command-line setting batch: " + persistError);
 
-        Options initialSettings = LoadRuntimeSettings();
+            initialSettings = LoadRuntimeSettings();
+        }
         if (!commandLine.Once)
             ReconcileStartup();
         InitializeControlObjects();
         if (!AcquireProfileMutex())
         {
-            if (commandLine.Settings.Count != 0)
+            if (!ephemeralOnce && commandLine.Settings.Count != 0)
             {
                 reloadEvent.Set();
                 if (commandLine.Once)
@@ -358,6 +368,7 @@ static class DNSAutoUpdate
                 if (key == null)
                     throw new ArgumentException("Unknown setting: " + rawKey);
                 SetParsedSetting(parsed.Settings, key, NormalizeSettingValue(key, rawValue));
+                parsed.HasExplicitSet = true;
                 continue;
             }
 
@@ -793,11 +804,17 @@ static class DNSAutoUpdate
         return String.Equals(value, "true", StringComparison.Ordinal);
     }
 
+    static string ProfileDirectory()
+    {
+        string directory = String.IsNullOrEmpty(iniPath) ? null : Path.GetDirectoryName(iniPath);
+        return String.IsNullOrEmpty(directory) ? executableDirectory : directory;
+    }
+
     static string ResolveModuleLocalPath(string value)
     {
         string path = value;
         if (!Path.IsPathRooted(path))
-            path = Path.Combine(executableDirectory, path);
+            path = Path.Combine(ProfileDirectory(), path);
         return Path.GetFullPath(path);
     }
 
@@ -1264,7 +1281,7 @@ static class DNSAutoUpdate
 
     static void RequestExit()
     {
-        if (exitEvent != null)
+        if (ownsProfileMutex && exitEvent != null)
             exitEvent.Set();
     }
 
@@ -1946,9 +1963,10 @@ static class DNSAutoUpdate
         if (key == ManagedRecordNameKey) return String.Join(",", settings.ManagedRecordName);
         if (key == LogFileKey)
         {
-            if (settings.LogFile.StartsWith(executableDirectory + Path.DirectorySeparatorChar,
+            string profileDirectory = ProfileDirectory();
+            if (settings.LogFile.StartsWith(profileDirectory + Path.DirectorySeparatorChar,
                 StringComparison.OrdinalIgnoreCase))
-                return settings.LogFile.Substring(executableDirectory.Length + 1);
+                return settings.LogFile.Substring(profileDirectory.Length + 1);
             return settings.LogFile;
         }
         if (key == MaxLogMegabytesKey) return settings.MaxLogMegabytes.ToString(CultureInfo.InvariantCulture);

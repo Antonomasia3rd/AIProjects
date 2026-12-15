@@ -330,6 +330,7 @@ HRESULT VisualTreeWatcher::OnElementStateChanged(InstanceHandle, VisualElementSt
 
 std::mutex g_visualTreeWatcherMutex;
 winrt::com_ptr<VisualTreeWatcher> g_visualTreeWatcher;
+std::atomic<DWORD> g_tapUiThreadId{0};
 
 // {C85D8CC7-5463-40E8-A432-F5916B6427E5}
 static constexpr CLSID CLSID_WindhawkTAP = { 0xc85d8cc7, 0x5463, 0x40e8, { 0xa4, 0x32, 0xf5, 0x91, 0x6b, 0x64, 0x27, 0xe5 } };
@@ -374,6 +375,7 @@ HRESULT WindhawkTAP::SetSite(IUnknown *pUnkSite) try
             FreeLibrary(GetCurrentModuleHandle());
         }
 
+        g_tapUiThreadId.store(GetCurrentThreadId(), std::memory_order_release);
         auto newWatcher = winrt::make_self<VisualTreeWatcher>(site);
         std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
         g_visualTreeWatcher = std::move(newWatcher);
@@ -3763,7 +3765,7 @@ void UninitializeForCurrentThread() {
     }
 }
 
-void UninitializeSettingsAndTap() {
+void UninitializeSettingsAndTapOnCurrentThread() {
     winrt::com_ptr<VisualTreeWatcher> watcher;
     {
         std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
@@ -3774,6 +3776,40 @@ void UninitializeSettingsAndTap() {
     }
 
     g_initialized = false;
+}
+
+bool UninitializeSettingsAndTap() {
+    const DWORD uiTid = g_tapUiThreadId.load(std::memory_order_acquire);
+    if (uiTid == 0 || uiTid == GetCurrentThreadId()) {
+        UninitializeSettingsAndTapOnCurrentThread();
+        return false;
+    }
+
+    // VisualTreeWatcher lives on the CoreWindow UI STA; never invoke
+    // UnadviseVisualTreeChange cross-apartment from the unload thread.
+    winrt::com_ptr<VisualTreeWatcher> watcher;
+    {
+        std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
+        watcher = std::move(g_visualTreeWatcher);
+    }
+    bool pinned = false;
+    if (watcher) {
+        HMODULE pinnedModule = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&UninitializeSettingsAndTap),
+            &pinnedModule);
+        Wh_Log(
+            L"Skipping cross-apartment UnadviseVisualTreeChange on tid=%lu (uiTid=%lu); pinning module",
+            GetCurrentThreadId(), uiTid);
+        // Detach so ~VisualTreeWatcher() is not invoked cross-apartment.
+        watcher.detach();
+        pinned = true;
+    }
+
+    g_initialized = false;
+    return pinned;
 }
 
 void InitializeForCurrentThread() {
@@ -4172,8 +4208,27 @@ void Wh_ModAfterInit() {
     }
 }
 
+void MarshalUninitializeTapToUiThread() {
+    const DWORD uiTid = g_tapUiThreadId.load(std::memory_order_acquire);
+    if (uiTid == 0) {
+        return;
+    }
+    for (auto hCoreWnd : GetCoreWnds()) {
+        if (GetWindowThreadProcessId(hCoreWnd, nullptr) == uiTid &&
+            RunFromWindowThread(
+                hCoreWnd,
+                [](PVOID) { UninitializeSettingsAndTapOnCurrentThread(); },
+                nullptr)) {
+            break;
+        }
+    }
+}
+
 void Wh_ModBeforeUninit() {
     Wh_Log(L">");
+    // Marshal UnadviseVisualTreeChange onto the CoreWindow UI thread while
+    // RunFromWindowThread is still enabled, before setting g_unloading.
+    MarshalUninitializeTapToUiThread();
     g_unloading.store(true, std::memory_order_release);
 }
 
@@ -4196,7 +4251,7 @@ void Wh_ModUninit() {
 
     DrainInFlightCounter(g_inFlightHookCalls);
 
-    UninitializeSettingsAndTap();
+    const bool tapPinned = UninitializeSettingsAndTap();
 
     bool uninitFailed = false;
     for (auto hCoreWnd : GetCoreWnds()) {
@@ -4240,17 +4295,23 @@ void Wh_ModUninit() {
         g_inFlightHookCalls.load(std::memory_order_acquire) > 0;
     const bool networkStillInFlight =
         g_inFlightNetworkCallbacks.load(std::memory_order_acquire) > 0;
+    const bool moduleLockNonZero = (winrt::get_module_lock() != 0);
+    bool modulePinned = tapPinned;
     if (uninitFailed || hasRemainingTrackedThreads || hooksStillInFlight ||
-        networkStillInFlight) {
-        HMODULE pinnedModule = nullptr;
-        GetModuleHandleExW(
-            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                GET_MODULE_HANDLE_EX_FLAG_PIN,
-            reinterpret_cast<LPCWSTR>(&Wh_ModUninit), &pinnedModule);
+        networkStillInFlight || moduleLockNonZero) {
+        if (!modulePinned) {
+            HMODULE pinnedModule = nullptr;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&Wh_ModUninit), &pinnedModule);
+            modulePinned = true;
+        }
         Wh_Log(
-            L"Pinning module during uninit (runFailed=%d remainingThreads=%d hooksInFlight=%d networkInFlight=%d)",
+            L"Pinning module during uninit (runFailed=%d remainingThreads=%d hooksInFlight=%d networkInFlight=%d moduleLock=%d tapPinned=%d)",
             uninitFailed ? 1 : 0, hasRemainingTrackedThreads ? 1 : 0,
-            hooksStillInFlight ? 1 : 0, networkStillInFlight ? 1 : 0);
+            hooksStillInFlight ? 1 : 0, networkStillInFlight ? 1 : 0,
+            moduleLockNonZero ? 1 : 0, tapPinned ? 1 : 0);
     }
 
     // Clear the dispatcher registry.
@@ -4259,7 +4320,7 @@ void Wh_ModUninit() {
         g_failedImageBrushesRegistry.clear();
     }
 
-    if (g_user32Module) {
+    if (g_user32Module && !modulePinned) {
         FreeLibrary(g_user32Module);
         g_user32Module = nullptr;
     }
@@ -4271,6 +4332,7 @@ void Wh_ModSettingsChanged() {
         return;
     }
 
+    MarshalUninitializeTapToUiThread();
     UninitializeSettingsAndTap();
 
     bool initialize = false;

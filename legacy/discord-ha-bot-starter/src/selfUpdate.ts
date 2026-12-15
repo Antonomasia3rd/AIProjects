@@ -222,17 +222,6 @@ const NODE_LOCAL_STATE_ENTRIES = new Set([
   "history-staging"
 ]);
 
-async function copyNodeLocalState(root: string, stage: string): Promise<void> {
-  for (const name of NODE_LOCAL_STATE_ENTRIES) {
-    const source = path.join(root, name);
-    if (!fs.existsSync(source)) continue;
-    await fsp.cp(source, path.join(stage, name), {
-      recursive: true,
-      force: true
-    });
-  }
-}
-
 async function resolveOverlayRoot(overlay: string): Promise<string> {
   const rootEntries = await fsp.readdir(overlay, { withFileTypes: true });
   const hasProjectShape = rootEntries.some((entry) =>
@@ -795,11 +784,6 @@ export async function prepareSelfUpdate(
         return !overlayExcluded.has(top);
       }
     });
-    // Copy only node-local persistent state from root; release-owned files/dirs
-    // (src/, sql/, package.json, package-lock.json, tsconfig.json) come cleanly
-    // from overlayRoot so deleted files cannot linger across releases.
-    await copyNodeLocalState(root, stageDir);
-
     for (const required of ["package.json", "src", "sql", "tsconfig.json"]) {
       if (!fs.existsSync(path.join(stageDir, required))) {
         throw new Error(`Staged release is missing required project item: ${required}`);

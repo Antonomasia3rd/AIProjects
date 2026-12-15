@@ -14,7 +14,8 @@
 # Rhythm Doctor Desktop Enhancements
 
 Enhances Rhythm Doctor's real desktop window-dance mode (`RealWindowChoreographer`)
-with two features inside `Rhythm Doctor.exe` (no `explorer.exe` injection):
+with two features inside `Rhythm Doctor.exe` (plus a Composition wallpaper host
+in `explorer.exe` starting in v0.9.0):
 
 1. **Multi-window taskbar entries:** gives every auxiliary `multiwindow` its own
    taskbar button and keeps offscreen parked windows out of the taskbar.
@@ -28,7 +29,8 @@ so Windows normally gives the whole game a single taskbar button. This mod makes
 every `multiwindow` taskbar-eligible (`WS_EX_APPWINDOW` on, `WS_EX_TOOLWINDOW`
 off) so each one gets its own button. With Windows' "show taskbar buttons on:
 taskbar where window is open" setting, a button follows its window between
-monitors. The mod only runs inside `Rhythm Doctor.exe`.
+monitors. Taskbar management runs inside `Rhythm Doctor.exe`; since v0.9.0,
+the mod also injects into `explorer.exe` for the Composition wallpaper host.
 
 ## How it works
 
@@ -1745,8 +1747,7 @@ class MonoDesktopReader {
             m_mono_field_get_value(inst, m_scnGamePausedField, &pausedByte);
         }
 
-        if (m_rdConstantsClass && m_rdConstantsDataField &&
-            m_rdConstantsDesktopColorField) {
+        if (m_rdConstantsClass && m_rdConstantsDataField) {
             MonoVTable* constVTable =
                 m_mono_class_vtable(m_domain, m_rdConstantsClass);
             if (constVTable) {
@@ -1754,10 +1755,20 @@ class MonoDesktopReader {
                 m_mono_field_static_get_value(
                     constVTable, m_rdConstantsDataField, &constData);
                 if (IsUnityObjectAlive(constData)) {
-                    m_mono_field_get_value(
-                        constData, m_rdConstantsDesktopColorField,
-                        &out.defaultColor);
-                    out.hasDefaultColor = true;
+                    if (!m_rdConstantsDesktopColorField) {
+                        MonoClass* constDataClass =
+                            m_mono_object_get_class(constData);
+                        if (constDataClass) {
+                            m_rdConstantsDesktopColorField = FindFieldInHierarchy(
+                                constDataClass, "simulatedDesktopColor");
+                        }
+                    }
+                    if (m_rdConstantsDesktopColorField) {
+                        m_mono_field_get_value(
+                            constData, m_rdConstantsDesktopColorField,
+                            &out.defaultColor);
+                        out.hasDefaultColor = true;
+                    }
                 }
             }
         }
@@ -1888,8 +1899,6 @@ class MonoDesktopReader {
         if (m_rdConstantsClass) {
             m_rdConstantsDataField =
                 FindFieldInHierarchy(m_rdConstantsClass, "internalData");
-            m_rdConstantsDesktopColorField = FindFieldInHierarchy(
-                m_rdConstantsClass, "simulatedDesktopColor");
         }
 
         if (!m_scnBaseInstanceField || !m_windowChoreographerField ||
@@ -2030,8 +2039,11 @@ class DesktopWallpaperRenderer {
             m_hwnd = nullptr;
         }
         if (m_classAtom) {
-            UnregisterClassW(kWallpaperHostClass, GetModuleHandleW(nullptr));
+            UnregisterClassW(kWallpaperHostClass,
+                             m_classInstance ? m_classInstance
+                                             : GetModuleHandleW(nullptr));
             m_classAtom = 0;
+            m_classInstance = nullptr;
         }
         SafeRelease(m_wicFactory);
     }
@@ -2335,7 +2347,12 @@ class DesktopWallpaperRenderer {
         m_width = vw;
         m_height = vh;
 
-        HINSTANCE hInst = GetModuleHandleW(nullptr);
+        HMODULE modHandle = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&WallpaperHostWndProc), &modHandle);
+        HINSTANCE hInst = modHandle ? modHandle : GetModuleHandleW(nullptr);
         if (!m_classAtom) {
             WNDCLASSEXW wc{};
             wc.cbSize = sizeof(wc);
@@ -2343,9 +2360,14 @@ class DesktopWallpaperRenderer {
             wc.hInstance = hInst;
             wc.lpszClassName = kWallpaperHostClass;
             m_classAtom = RegisterClassExW(&wc);
-            if (!m_classAtom && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+            if (!m_classAtom && GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+                UnregisterClassW(kWallpaperHostClass, hInst);
+                m_classAtom = RegisterClassExW(&wc);
+            }
+            if (!m_classAtom) {
                 return false;
             }
+            m_classInstance = hInst;
         }
 
         DWORD exStyle = WS_EX_LAYERED | WS_EX_TRANSPARENT |
@@ -2779,6 +2801,7 @@ class DesktopWallpaperRenderer {
 
     HWND m_hwnd = nullptr;
     ATOM m_classAtom = 0;
+    HINSTANCE m_classInstance = nullptr;
     DesktopHostTarget m_host{};
     int m_virtualX = 0;
     int m_virtualY = 0;
@@ -2815,6 +2838,8 @@ class DesktopWallpaperRenderer {
 // Compositor::CreateBackdropBrush() + HueRotation -> ArithmeticComposite at the
 // top of CWallpaperWindow's root ContainerVisual. Zero bitmap copies, zero WIC
 // decode, zero pixel jump, full multi-monitor/DPI/slideshow/HDR fidelity.
+
+void Wh_ModUninit();
 
 namespace explorer_wallpaper {
 
@@ -2857,22 +2882,44 @@ class WallpaperIpcChannel {
 public:
     bool EnsureOpen() {
         if (m_view) return true;
+        HANDLE initMutex = CreateMutexW(
+            nullptr, FALSE, L"Local\\RhythmDoctorWallpaperIpcInitMutex");
+        bool locked = false;
+        if (initMutex) {
+            DWORD waitRes = WaitForSingleObject(initMutex, 5000);
+            locked = (waitRes == WAIT_OBJECT_0 || waitRes == WAIT_ABANDONED);
+        }
+        auto releaseMutex = [&]() {
+            if (initMutex) {
+                if (locked) ReleaseMutex(initMutex);
+                CloseHandle(initMutex);
+            }
+        };
+
         m_mapping = CreateFileMappingW(
             INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
             sizeof(WallpaperIpcState), kIpcMappingName);
-        if (!m_mapping) return false;
+        DWORD createErr = GetLastError();
+        if (!m_mapping) {
+            releaseMutex();
+            return false;
+        }
+        bool alreadyExists = (createErr == ERROR_ALREADY_EXISTS);
         m_view = static_cast<WallpaperIpcState*>(MapViewOfFile(
             m_mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(WallpaperIpcState)));
         if (!m_view) {
             CloseHandle(m_mapping);
             m_mapping = nullptr;
+            releaseMutex();
             return false;
         }
-        if (m_view->magic != kIpcMagic || m_view->version != kIpcVersion) {
+        if (!alreadyExists || m_view->magic != kIpcMagic ||
+            m_view->version != kIpcVersion) {
             ZeroMemory(m_view, sizeof(WallpaperIpcState));
             m_view->magic = kIpcMagic;
             m_view->version = kIpcVersion;
         }
+        releaseMutex();
         return true;
     }
 
@@ -3715,6 +3762,49 @@ static bool IsPointerInModule(const void* ptr, HMODULE mod) {
     return addr >= base && addr < base + nt->OptionalHeader.SizeOfImage;
 }
 
+static bool IsValidComVtable(const void* vtbl) {
+    if (!vtbl || reinterpret_cast<uintptr_t>(vtbl) < 0x10000u) return false;
+    MEMORY_BASIC_INFORMATION vtblMbi{};
+    if (VirtualQuery(vtbl, &vtblMbi, sizeof(vtblMbi)) == 0) return false;
+    if (vtblMbi.State != MEM_COMMIT || vtblMbi.Type != MEM_IMAGE) return false;
+    if (vtblMbi.Protect & PAGE_GUARD) return false;
+    const DWORD vtblProt = vtblMbi.Protect & 0xFFu;
+    if (vtblProt != PAGE_READONLY && vtblProt != PAGE_EXECUTE_READ) {
+        return false;
+    }
+    uintptr_t vtblStart = reinterpret_cast<uintptr_t>(vtbl);
+    uintptr_t vtblRegionEnd =
+        reinterpret_cast<uintptr_t>(vtblMbi.BaseAddress) + vtblMbi.RegionSize;
+    if (vtblStart + 3 * sizeof(void*) > vtblRegionEnd) return false;
+
+    HMODULE vtblModule = nullptr;
+    if (!GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(vtbl), &vtblModule) ||
+        !vtblModule) {
+        return false;
+    }
+
+    const auto* entries = reinterpret_cast<const void* const*>(vtbl);
+    for (size_t i = 0; i < 3; ++i) {
+        const void* fn = entries[i];
+        if (!fn || reinterpret_cast<uintptr_t>(fn) < 0x10000u) return false;
+        MEMORY_BASIC_INFORMATION fnMbi{};
+        if (VirtualQuery(fn, &fnMbi, sizeof(fnMbi)) == 0) return false;
+        if (fnMbi.State != MEM_COMMIT || fnMbi.Type != MEM_IMAGE) return false;
+        if (fnMbi.Protect & PAGE_GUARD) return false;
+        const DWORD fnProt = fnMbi.Protect & 0xFFu;
+        if (fnProt != PAGE_EXECUTE_READ &&
+            fnProt != PAGE_EXECUTE_READWRITE &&
+            fnProt != PAGE_EXECUTE) {
+            return false;
+        }
+        if (!IsPointerInModule(fn, vtblModule)) return false;
+    }
+    return true;
+}
+
 static uint8_t FloatToByte(float v) {
     v = std::max(0.0f, std::min(1.0f, v));
     return static_cast<uint8_t>(v * 255.0f + 0.5f);
@@ -3748,21 +3838,50 @@ public:
 
     void Shutdown() {
         if (m_stopEvent) SetEvent(m_stopEvent);
+        bool pinnedDll = false;
         if (m_attachThread) {
-            WaitForSingleObject(m_attachThread, 3000);
+            DWORD waitRes = WaitForSingleObject(m_attachThread, 3000);
+            if (waitRes != WAIT_OBJECT_0) {
+                pinnedDll = true;
+                Wh_Log(L"EXPLORER-WP: Attach thread did not exit cleanly (wait=%lu); pinning module",
+                       waitRes);
+            }
             CloseHandle(m_attachThread);
             m_attachThread = nullptr;
         }
         HWND hwnd = m_workerHwnd.load(std::memory_order_acquire);
-        if (hwnd && IsWindow(hwnd)) {
-            SendMessageTimeoutW(
-                hwnd, m_wmDetach, 0, 0,
-                SMTO_ABORTIFHUNG | SMTO_NORMAL, 2000, nullptr);
+        if (hwnd) {
+            if (IsWindow(hwnd)) {
+                LRESULT sendRes = SendMessageTimeoutW(
+                    hwnd, m_wmDetach, 0, 0,
+                    SMTO_ABORTIFHUNG | SMTO_NORMAL, 2000, nullptr);
+                if (sendRes == 0 ||
+                    !m_detached.load(std::memory_order_acquire)) {
+                    pinnedDll = true;
+                    Wh_Log(L"EXPLORER-WP: Detach failed or timed out (res=%ld detached=%d); pinning module",
+                           static_cast<long>(sendRes),
+                           int(m_detached.load(std::memory_order_acquire)));
+                }
+            } else {
+                m_workerHwnd.store(nullptr, std::memory_order_release);
+            }
+        }
+        if (pinnedDll) {
+            m_pinned.store(true, std::memory_order_release);
+            HMODULE pinned = nullptr;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&::Wh_ModUninit), &pinned);
         }
         if (m_ipc.View()) {
             InterlockedExchange(&m_ipc.View()->explorerReady, 0);
             m_ipc.View()->explorerWorkerHwnd = 0;
         }
+        if (m_pinned.load(std::memory_order_acquire)) {
+            return;
+        }
+        s_instance = nullptr;
         m_ipc.Close();
         if (m_stopEvent) {
             CloseHandle(m_stopEvent);
@@ -3827,7 +3946,8 @@ private:
         if (!tid) return false;
         s_instance = this;
         m_pendingAttachHwnd = worker;
-        m_attachSucceeded = false;
+        m_attachSucceeded.store(false, std::memory_order_release);
+        m_detached.store(false, std::memory_order_release);
 
         HHOOK hook = SetWindowsHookExW(
             WH_CALLWNDPROC, &OneShotAttachHookProc, nullptr, tid);
@@ -3840,7 +3960,7 @@ private:
             worker, m_wmAttach, 0, 0,
             SMTO_ABORTIFHUNG | SMTO_NORMAL, 2000, nullptr);
         UnhookWindowsHookEx(hook);
-        return m_attachSucceeded;
+        return m_attachSucceeded.load(std::memory_order_acquire);
     }
 
     static LRESULT CALLBACK OneShotAttachHookProc(
@@ -3867,6 +3987,7 @@ private:
             if (msg == self->m_wmDetach) {
                 self->OnUiThreadDetach(hwnd);
                 RemoveWindowSubclass(hwnd, &WorkerWSubclassProc, subclassId);
+                self->m_detached.store(true, std::memory_order_release);
                 return 0;
             }
             if (msg == WM_TIMER && wParam == kWatchdogTimerId) {
@@ -3876,6 +3997,7 @@ private:
             if (msg == WM_NCDESTROY) {
                 self->OnUiThreadDetach(hwnd);
                 RemoveWindowSubclass(hwnd, &WorkerWSubclassProc, subclassId);
+                self->m_detached.store(true, std::memory_order_release);
             }
         }
         return DefSubclassProc(hwnd, msg, wParam, lParam);
@@ -3893,9 +4015,9 @@ private:
             if (!IsReadableMemory(rawPtr, sizeof(void*))) return false;
             auto* unk = const_cast<IUnknown*>(
                 reinterpret_cast<const IUnknown*>(rawPtr));
-            // Verify vtable pointer is readable before calling QI.
+            // Verify vtable and IUnknown entries reside in valid image memory before QI.
             const void* vtbl = *reinterpret_cast<const void* const*>(rawPtr);
-            if (!IsReadableMemory(vtbl, 3 * sizeof(void*))) return false;
+            if (!IsValidComVtable(vtbl)) return false;
 
             IWrtCompositor* comp = nullptr;
             IWrtCompositor2* comp2 = nullptr;
@@ -3939,7 +4061,7 @@ private:
                 *reinterpret_cast<const void* const*>(pObj + off);
             if (!IsReadableMemory(rawPtr, sizeof(void*))) return false;
             const void* vtbl = *reinterpret_cast<const void* const*>(rawPtr);
-            if (!IsReadableMemory(vtbl, 3 * sizeof(void*))) return false;
+            if (!IsValidComVtable(vtbl)) return false;
             auto* unk = const_cast<IUnknown*>(
                 reinterpret_cast<const IUnknown*>(rawPtr));
             IWrtSpriteVisual* sprite = nullptr;
@@ -4159,7 +4281,7 @@ private:
             return;
         }
         m_attached = true;
-        m_attachSucceeded = true;
+        m_attachSucceeded.store(true, std::memory_order_release);
         m_workerHwnd.store(worker, std::memory_order_release);
 
         if (m_ipc.EnsureOpen()) {
@@ -4347,7 +4469,9 @@ private:
     HWND m_pendingAttachHwnd = nullptr;
     std::atomic<HWND> m_workerHwnd{nullptr};
     bool m_attached = false;
-    bool m_attachSucceeded = false;
+    std::atomic<bool> m_attachSucceeded{false};
+    std::atomic<bool> m_detached{false};
+    std::atomic<bool> m_pinned{false};
     bool m_visible = false;
     DWORD m_lastOwnerPid = 0;
     ULONGLONG m_lastUpdateTickMs = 0;

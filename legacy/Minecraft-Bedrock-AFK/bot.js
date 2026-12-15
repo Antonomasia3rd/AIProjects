@@ -124,6 +124,7 @@ const postRespawnRearm = {
   active: false,
   startedAt: 0,
   maxUntil: 0,
+  rearmDeadline: 0,
   warmupUntil: 0,
   baselinePosition: null,
   latestPosition: null,
@@ -243,11 +244,21 @@ function clearRespawnTimers () {
   respawnTimers.clear()
 }
 
+function setDisconnectFallbackTimeout (fn, ms) {
+  const id = setTimeout(() => {
+    disconnectFallbackTimers.delete(id)
+    fn()
+  }, ms)
+  disconnectFallbackTimers.add(id)
+  return id
+}
+
 function clearDisconnectFallbackTimers () {
   for (const id of disconnectFallbackTimers) {
     clearTimeout(id)
   }
   disconnectFallbackTimers.clear()
+  errorFallbackTimer = null
 }
 
 function clearRuntimeTimers ({ preserveRespawnTimers = false } = {}) {
@@ -259,7 +270,6 @@ function clearRuntimeTimers ({ preserveRespawnTimers = false } = {}) {
   if (!preserveRespawnTimers) {
     clearRespawnTimers()
   }
-  errorFallbackTimer = null
 }
 
 function isFinitePosition (p) {
@@ -312,9 +322,10 @@ function sendClientReadyHandshake (source = 'unknown') {
 
   try {
     // Urutan ini mengikuti handshake client Bedrock modern yang diamati pada
-    // implementasi bot 1.26.x: end loading screen -> mouse-over sentinel ->
-    // player initialized. bedrock-protocol autoInitPlayer hanya mengirim
-    // packet terakhir, jadi tiga packet ini tetap kita kirim eksplisit.
+    // implementasi bot 1.26.x: start loading screen (type 1) -> end loading
+    // screen (type 2) -> mouse-over sentinel -> player initialized.
+    // bedrock-protocol autoInitPlayer hanya mengirim packet terakhir, jadi
+    // keempat packet ini tetap kita kirim eksplisit.
     client.queue('serverbound_loading_screen', {
       type: 1,
       loading_screen_id: undefined
@@ -1807,6 +1818,16 @@ function sendMovement () {
 
   if (postRespawnRearm.active) {
     const now = Date.now()
+    if (postRespawnRearm.rearmDeadline && now >= postRespawnRearm.rearmDeadline) {
+      console.error(`⏱️ Post-respawn movement re-arm melewati batas waktu total (${now - postRespawnRearm.startedAt}ms); paksa reconnect sebagai fallback`)
+      resetPostRespawnRearm()
+      forceDisconnectWithFallback(
+        'Post-respawn movement re-arm overall deadline exceeded',
+        'post-respawn-rearm-timeout',
+        'post-respawn re-arm overall deadline fallback'
+      )
+      return
+    }
     if (!clientInputLocks.move && now >= postRespawnRearm.maxUntil) {
       // Do not release normal wandering until the server has proven that movement
       // after respawn is accepted. Retry the controlled probe instead of entering
@@ -1856,7 +1877,10 @@ function sendMovement () {
         )
         return
       }
-      postRespawnRearm.maxUntil = Math.max(postRespawnRearm.maxUntil, now + 5000)
+      const extendedMaxUntil = Math.max(postRespawnRearm.maxUntil, now + 5000)
+      postRespawnRearm.maxUntil = postRespawnRearm.rearmDeadline
+        ? Math.min(extendedMaxUntil, postRespawnRearm.rearmDeadline)
+        : extendedMaxUntil
       if (!postRespawnRearm.inputLockWaitLogged) {
         postRespawnRearm.inputLockWaitLogged = true
         console.warn('🔒 Server mengunci input MOVE; re-arm menunggu unlock dan hanya mengirim neutral PlayerAuthInput', {
@@ -1868,7 +1892,9 @@ function sendMovement () {
       postRespawnRearm.inputLockWaitSince = 0
       postRespawnRearm.inputLockWaitLogged = false
       postRespawnRearm.warmupUntil = now + 350
-      postRespawnRearm.maxUntil = now + 5000
+      postRespawnRearm.maxUntil = postRespawnRearm.rearmDeadline
+        ? Math.min(now + 5000, postRespawnRearm.rearmDeadline)
+        : now + 5000
       postRespawnRearm.probeStartedAt = 0
       postRespawnRearm.probePackets = 0
       postRespawnRearm.baselinePosition = authoritativePos ? { ...authoritativePos } : { ...pos }
@@ -2144,6 +2170,7 @@ function resetPostRespawnRearm () {
   postRespawnRearm.active = false
   postRespawnRearm.startedAt = 0
   postRespawnRearm.maxUntil = 0
+  postRespawnRearm.rearmDeadline = 0
   postRespawnRearm.warmupUntil = 0
   postRespawnRearm.baselinePosition = null
   postRespawnRearm.latestPosition = null
@@ -2176,6 +2203,7 @@ function beginPostRespawnRearm (initialPosition = null) {
   postRespawnRearm.startedAt = now
   postRespawnRearm.warmupUntil = now + 650
   postRespawnRearm.maxUntil = now + 5000
+  postRespawnRearm.rearmDeadline = now + Math.max(15000, Number(survival.postRespawnRearmDeadlineMs) || 45000)
   postRespawnRearm.baselinePosition = initialPosition ? { ...initialPosition } : (authoritativePos ? { ...authoritativePos } : (pos ? { ...pos } : null))
   postRespawnRearm.latestPosition = postRespawnRearm.baselinePosition ? { ...postRespawnRearm.baselinePosition } : null
   postRespawnRearm.authoritativeOnGround = Boolean(onGround)
@@ -2378,6 +2406,7 @@ function finishRespawn (source = 'unknown', authoritativePosition = null) {
   resetAiState()
   resetLifecycleAfterRespawn()
   beginPostRespawnSync(authoritativePosition || pos)
+  startRuntimeTimers()
   console.log(`✅ Respawn handshake selesai (${source}); menunggu sinkronisasi posisi authoritative`)
   if (debug.diagnostics && pos) diagnosticSnapshot('respawn-handshake-complete', { source })
 }
@@ -2707,7 +2736,7 @@ function resetConnectionState () {
     updatedAt: 0
   }
   movementReady = false
-  world = new World()
+  world = new World({ registryVersion: `bedrock_${server.version || '1.26.51'}` })
   serverAir = null
   serverMaxAir = 300
   authoritativePos = null
@@ -3079,7 +3108,9 @@ async function connectBot () {
       const now = Date.now()
       postRespawnRearm.inputLockWaitSince = postRespawnRearm.inputLockWaitSince || now
       postRespawnRearm.warmupUntil = now + 350
-      postRespawnRearm.maxUntil = now + 5000
+      postRespawnRearm.maxUntil = postRespawnRearm.rearmDeadline
+        ? Math.min(now + 5000, postRespawnRearm.rearmDeadline)
+        : now + 5000
     }
   })
 
@@ -3140,6 +3171,27 @@ async function connectBot () {
     updateEntityPosition(packet.runtime_entity_id, packet.position)
   })
 
+  thisClient.on('move_entity_delta', packet => {
+    if (client !== thisClient || !packet || typeof packet !== 'object') return
+    const id = packet.runtime_entity_id ?? packet.runtime_id
+    if (id === undefined || id === null) return
+    if (isFinitePosition(packet.position)) {
+      updateEntityPosition(id, packet.position)
+      return
+    }
+    const entity = entities.get(String(id))
+    if (!entity || !entity.position) return
+    const hasX = Number.isFinite(packet.x)
+    const hasY = Number.isFinite(packet.y)
+    const hasZ = Number.isFinite(packet.z)
+    if (!hasX && !hasY && !hasZ) return
+    updateEntityPosition(id, {
+      x: hasX ? packet.x : entity.position.x,
+      y: hasY ? packet.y : entity.position.y,
+      z: hasZ ? packet.z : entity.position.z
+    })
+  })
+
   thisClient.on('move_player', packet => {
     if (client !== thisClient || !packet || typeof packet !== 'object') return
     const id = packet.runtime_id ?? packet.runtime_entity_id
@@ -3172,13 +3224,17 @@ async function connectBot () {
         movementReady = true
       }
       recordAuthoritativeState(pos, packet.delta || null)
+      let finalizedNow = false
       if (canFinalizeRespawn()) {
         finishRespawn('MovePlayer authoritative', pos)
+        finalizedNow = true
       } else if (canRecordEarlyRespawnConfirm()) {
         recordEarlyRespawnConfirm('MovePlayer authoritative (buffered)', pos)
       }
-      notePostRespawnFeedback(pos, `MovePlayer/${packet.mode || 'normal'}`)
-      notePostRespawnRearmFeedback(pos, packet.delta || null, `MovePlayer/${packet.mode || 'normal'}`, packet.on_ground)
+      if (!finalizedNow) {
+        notePostRespawnFeedback(pos, `MovePlayer/${packet.mode || 'normal'}`)
+        notePostRespawnRearmFeedback(pos, packet.delta || null, `MovePlayer/${packet.mode || 'normal'}`, packet.on_ground)
+      }
     }
 
     // reset/teleport adalah authoritative correction besar. Local velocity lama
@@ -3242,6 +3298,22 @@ async function connectBot () {
     }
   })
 
+  thisClient.on('update_block', packet => {
+    if (client !== thisClient || !thisWorld || !packet || typeof packet !== 'object') return
+    if (packet.layer !== undefined && packet.layer !== 0) return
+    const blockPos = packet.position
+    if (!blockPos || !Number.isFinite(blockPos.x) || !Number.isFinite(blockPos.y) || !Number.isFinite(blockPos.z)) return
+    const runtimeBlockId = packet.block_runtime_id
+    if (runtimeBlockId === undefined || runtimeBlockId === null) return
+    const blockEntry = thisWorld.registry?.blocksByStateId?.[runtimeBlockId]
+      ?? thisWorld.registry?.blocks?.[runtimeBlockId]
+      ?? null
+    const blockName = typeof blockEntry === 'string' ? blockEntry : blockEntry?.name
+    if (blockName) {
+      thisWorld.setBlockOverride(blockPos.x, blockPos.y, blockPos.z, blockName)
+    }
+  })
+
   thisClient.on('correct_player_move_prediction', packet => {
     if (client !== thisClient || !packet || typeof packet !== 'object') return
     if (packet.prediction_type && packet.prediction_type !== 'player') return
@@ -3293,13 +3365,17 @@ async function connectBot () {
         movementReady = true
       }
       recordAuthoritativeState(pos, packet.delta || null)
+      let finalizedNow = false
       if (canFinalizeRespawn()) {
         finishRespawn('CorrectPlayerMovePrediction authoritative', pos)
+        finalizedNow = true
       } else if (canRecordEarlyRespawnConfirm()) {
         recordEarlyRespawnConfirm('CorrectPlayerMovePrediction authoritative (buffered)', pos)
       }
-      notePostRespawnFeedback(pos, 'CorrectPlayerMovePrediction')
-      notePostRespawnRearmFeedback(pos, packet.delta || null, 'CorrectPlayerMovePrediction', packet.on_ground)
+      if (!finalizedNow) {
+        notePostRespawnFeedback(pos, 'CorrectPlayerMovePrediction')
+        notePostRespawnRearmFeedback(pos, packet.delta || null, 'CorrectPlayerMovePrediction', packet.on_ground)
+      }
     }
     // Untuk prediction_type=player, rotation pada correction bukan authoritative
     // look rotation; pertahankan yaw/pitch lokal. Rotation dipakai untuk vehicle.
@@ -3313,9 +3389,7 @@ async function connectBot () {
     ai.horizontalVelocityZ = 0
   })
 
-  thisClient.on('set_health', packet => {
-    if (client !== thisClient) return
-    const nextHealth = Number(packet.health)
+  function handleSelfHealthUpdate (nextHealth, source) {
     if (!Number.isFinite(nextHealth)) return
 
     lastHealth = currentHealth
@@ -3343,13 +3417,29 @@ async function connectBot () {
       console.log(`💚 HP ${lastHealth} → ${nextHealth}`)
     }
 
+    const label = source === 'update_attributes' ? 'UpdateAttributes(health)' : 'SetHealth'
     if (nextHealth <= 0) {
-      markDead('set_health/0', { source: 'set_health' })
+      markDead(`${source}/0`, { source })
     } else if (canFinalizeRespawn()) {
-      finishRespawn('SetHealth positive after handshake', lifecycle.respawnPosition || pos)
+      finishRespawn(`${label} positive after handshake`, lifecycle.respawnPosition || pos)
     } else if (canRecordEarlyRespawnConfirm()) {
-      recordEarlyRespawnConfirm('SetHealth positive after handshake (buffered)', lifecycle.respawnPosition || pos)
+      recordEarlyRespawnConfirm(`${label} positive after handshake (buffered)`, lifecycle.respawnPosition || pos)
     }
+  }
+
+  thisClient.on('set_health', packet => {
+    if (client !== thisClient) return
+    handleSelfHealthUpdate(Number(packet.health), 'set_health')
+  })
+
+  thisClient.on('update_attributes', packet => {
+    if (client !== thisClient || !packet || typeof packet !== 'object') return
+    const id = packet.runtime_entity_id ?? packet.runtime_id ?? packet.entity_runtime_id
+    if (runtimeId === null || id === undefined || String(id) !== String(runtimeId)) return
+    const attributes = Array.isArray(packet.attributes) ? packet.attributes : []
+    const healthAttr = attributes.find(attr => attr && (attr.name === 'minecraft:health' || attr.name === 'health'))
+    if (!healthAttr) return
+    handleSelfHealthUpdate(Number(healthAttr.current ?? healthAttr.value), 'update_attributes')
   })
 
   thisClient.on('entity_event', packet => {
@@ -3404,7 +3494,7 @@ async function connectBot () {
     if (client !== thisClient) return
     thisBlackBox?.recordKick(reason)
     console.error('👢 Bot di-kick:', reason)
-    setManagedTimeout(() => {
+    setDisconnectFallbackTimeout(() => {
       if (shuttingDown || client !== thisClient) return
       console.warn('⏱️ Socket belum tertutup 5000ms setelah kick; paksa tutup & reconnect')
       const disconnectReport = thisBlackBox?.report(disconnectStateSnapshot(thisClient), ['kick-close-timeout'])
@@ -3426,7 +3516,7 @@ async function connectBot () {
     console.error('❌ Connection error:', err?.stack || err)
     if (!shuttingDown && !reconnectTimer && !errorFallbackTimer) {
       const wasSpawned = spawned
-      errorFallbackTimer = setManagedTimeout(() => {
+      errorFallbackTimer = setDisconnectFallbackTimeout(() => {
         errorFallbackTimer = null
         if (shuttingDown || client !== thisClient) return
         const disconnectReport = thisBlackBox?.report(

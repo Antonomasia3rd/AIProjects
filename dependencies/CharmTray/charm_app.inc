@@ -311,6 +311,11 @@ static bool ParseCommandLine(
         error = L"--reload and --exit cannot be used together.";
         ok = false;
     }
+    if (ok && options.reload && !options.settings.empty())
+    {
+        error = L"--reload cannot be combined with persistent setting changes.";
+        ok = false;
+    }
     if (ok && options.exit && !options.settings.empty())
     {
         error = L"--exit cannot be combined with persistent setting changes.";
@@ -1265,7 +1270,17 @@ static void ShowContextMenu(HWND hwnd, POINT anchor)
         aip::AppendTrayMenuItem(hMenu, ID_DEVICES, L"Devices") &&
         aip::AppendTrayMenuItem(hMenu, ID_SETTINGS, L"Settings") &&
         AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr) != FALSE &&
-        aip::AppendTrayMenuItem(hMenu, ID_OPEN_CONFIG, L"Open CharmTray.ini") &&
+        aip::AppendTrayMenuItem(
+            hMenu,
+            ID_OPEN_CONFIG,
+            (L"Open " + [&]() -> std::wstring {
+                const size_t slash = g_paths.configPath.find_last_of(L"\\/");
+                if (slash != std::wstring::npos && slash + 1 < g_paths.configPath.size())
+                {
+                    return g_paths.configPath.substr(slash + 1);
+                }
+                return g_paths.configPath.empty() ? std::wstring(L"CharmTray.ini") : g_paths.configPath;
+            }()).c_str()) &&
         aip::AppendTrayMenuItem(hMenu, ID_RELOAD, L"Reload settings") &&
         aip::AppendTrayMenuItem(
             hMenu,
