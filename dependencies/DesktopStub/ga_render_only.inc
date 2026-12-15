@@ -108,6 +108,7 @@ static int RunRenderOnlyCommand()
 
     // Persist only the requested local INI values. Deliberately do not call the
     // normal settings transaction, which also owns external Startup changes.
+    g_iniWriteLockWaitMs = IniReadClampedI(L"Settings", L"IniWriteLockWaitMs", 5000, 0, 60000);
     bool initialIniCreated = false;
     if (!TryEnsureInitialIniTemplate(initialIniCreated) ||
         !EnsureIniDefaults() || !EnsureIniStringDefaults())

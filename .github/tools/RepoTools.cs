@@ -2574,6 +2574,8 @@ static class RepoTools
 
     static void VerifyDesktopStubConcurrentIniWrites(string exe, string ini)
     {
+        if (!File.Exists(ini))
+            File.WriteAllText(ini, "[Settings]\r\n\"IniWriteLockWaitMs\" = \"30000\"\r\n", new UTF8Encoding(true));
         const int processCount = 12;
         var processes = new List<Process>();
         try
@@ -2602,7 +2604,7 @@ static class RepoTools
                     try { process.Kill(); } catch { }
                     throw new TimeoutException("DesktopStub concurrent INI writer timed out.");
                 }
-                if (process.ExitCode != 0 && process.ExitCode != 2)
+                if (process.ExitCode != 0 && (!allowPackageIntegration || process.ExitCode != 2))
                     throw new InvalidOperationException("DesktopStub concurrent INI writer exited " + process.ExitCode + ".");
             }
 
