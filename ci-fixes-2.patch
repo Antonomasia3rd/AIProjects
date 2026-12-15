@@ -1,0 +1,51 @@
+# commit: Reject duplicate leading BOM in managed_ini and silence unused host-test helpers in logonui-tweaks
+
+diff --git a/dependencies/managed_ini.cs b/dependencies/managed_ini.cs
+index d4e2e07..043167f 100644
+--- a/dependencies/managed_ini.cs
++++ b/dependencies/managed_ini.cs
+@@ -664,6 +664,8 @@ namespace AIProjects.Dependencies
+                     firstLine = false;
+                     if (text.Length > 0 && text[0] == '\uFEFF')
+                         text = text.Substring(1);
++                    if (text.Length > 0 && text[0] == '\uFEFF')
++                        throw new InvalidDataException("Unexpected duplicate leading UTF-8 BOM.");
+                 }
+                 string line = text.Trim();
+                 if (line.Length == 0 || line.StartsWith(";") || line.StartsWith("#")) continue;
+@@ -923,6 +925,8 @@ namespace AIProjects.Dependencies
+                 {
+                     if (candidate.Length > 0 && candidate[0] == '\uFEFF')
+                         candidate = candidate.Substring(1);
++                    if (candidate.Length > 0 && candidate[0] == '\uFEFF')
++                        throw new InvalidDataException("Unexpected duplicate leading UTF-8 BOM.");
+                     firstLine = false;
+                 }
+                 string line = candidate.Trim();
+diff --git a/legacy/WindhawkMods/local@logonui-tweaks.wh.cpp b/legacy/WindhawkMods/local@logonui-tweaks.wh.cpp
+index 8173d7b..d7e8e0c 100644
+--- a/legacy/WindhawkMods/local@logonui-tweaks.wh.cpp
++++ b/legacy/WindhawkMods/local@logonui-tweaks.wh.cpp
+@@ -39738,10 +39738,10 @@ bool ShouldZeroCornerRadiusForOptions(double topLeft,
+     return false;
+ }
+ 
+-bool ShouldZeroCornerRadius(double topLeft,
+-                            double topRight,
+-                            double bottomRight,
+-                            double bottomLeft) {
++[[maybe_unused]] bool ShouldZeroCornerRadius(double topLeft,
++                                             double topRight,
++                                             double bottomRight,
++                                             double bottomLeft) {
+     return ShouldZeroCornerRadiusForOptions(topLeft, topRight, bottomRight,
+                                             bottomLeft, true, false);
+ }
+@@ -45039,7 +45039,7 @@ inline bool IsClassicCurtainStyle(StyleMode style) {
+            style == StyleMode::kWindows8 || style == StyleMode::kWindows81;
+ }
+ 
+-inline bool IsWindows8Style(StyleMode style) {
++[[maybe_unused]] inline bool IsWindows8Style(StyleMode style) {
+     return style == StyleMode::kWindows8 || style == StyleMode::kWindows81;
+ }
