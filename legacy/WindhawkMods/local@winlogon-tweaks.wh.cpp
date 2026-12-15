@@ -3726,15 +3726,37 @@ DWORD WINAPI AcpiPowerButtonTraceThread(LPVOID) {
     props->Wnode.BufferSize = static_cast<ULONG>(totalBytes);
     props->Wnode.Flags = WNODE_FLAG_TRACED_GUID;
     props->Wnode.ClientContext = 1;  // QPC (monotonic)
+    constexpr ULONG kEventTraceUseMsFlushTimer = 0x00000010u;
+    constexpr ULONG kEventTraceNoPerProcessorBuffering = 0x10000000u;
+
     props->BufferSize = 16;          // 16 KB buffers
     props->MinimumBuffers = 4;
     props->MaximumBuffers = 16;
-    props->FlushTimer = 1;
-    props->LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
+    props->FlushTimer = 50;          // 50 ms real-time flush (vs 1000-2200 ms default)
+    props->LogFileMode = EVENT_TRACE_REAL_TIME_MODE |
+                         kEventTraceUseMsFlushTimer |
+                         kEventTraceNoPerProcessorBuffering;
     props->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
 
     TRACEHANDLE sessionHandle = 0;
     ULONG status = StartTraceW(&sessionHandle, sessionName.c_str(), props);
+    if (status == ERROR_INVALID_PARAMETER) {
+        // Fallback if EVENT_TRACE_USE_MS_FLUSH_TIMER is unsupported on this OS
+        std::fill(buf.begin(), buf.end(), 0);
+        props->Wnode.BufferSize = static_cast<ULONG>(totalBytes);
+        props->Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+        props->Wnode.ClientContext = 1;
+        props->BufferSize = 16;
+        props->MinimumBuffers = 4;
+        props->MaximumBuffers = 16;
+        props->FlushTimer = 1;
+        props->LogFileMode =
+            EVENT_TRACE_REAL_TIME_MODE | kEventTraceNoPerProcessorBuffering;
+        props->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
+        status = StartTraceW(&sessionHandle, sessionName.c_str(), props);
+        LogInfo(L"[winlogon] ETW ms-flush unsupported; fell back to 1s flush (status=%lu)",
+                status);
+    }
     if (status != ERROR_SUCCESS) {
         LogAlways(L"[winlogon] StartTraceW(%s) failed (%lu)",
                   sessionName.c_str(), status);
