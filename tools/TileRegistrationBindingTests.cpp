@@ -96,8 +96,28 @@ void NativeFiles(){
     const std::string text="AIP public metadata fixture";DWORD written=0;
     const bool saved=file!=INVALID_HANDLE_VALUE&&WriteFile(file,text.data(),static_cast<DWORD>(text.size()),&written,nullptr)&&written==text.size();
     if(file!=INVALID_HANDLE_VALUE)CloseHandle(file);Check(saved,"metadata fixture writes only synthetic public text");
-    File metadata;std::wstring error,sid;aip::named_objects::CurrentUserIdentity(sid);
-    Check(saved&&ReadFile(path,true,false,metadata,error)&&metadata.ordinary&&!metadata.directory&&metadata.text==L"AIP public metadata fixture"&&Equal(metadata.ownerSid,sid),
+    File metadata;std::wstring error,sid,tokenOwnerSid;aip::named_objects::CurrentUserIdentity(sid);
+    {
+        HANDLE token=nullptr;
+        if(OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)){
+            DWORD size=0;
+            GetTokenInformation(token,TokenOwner,nullptr,0,&size);
+            if(size>0&&size<=65536){
+                std::vector<BYTE> buffer(size);
+                if(GetTokenInformation(token,TokenOwner,buffer.data(),size,&size)){
+                    auto* tokenOwner=reinterpret_cast<TOKEN_OWNER*>(buffer.data());
+                    LPWSTR ownerText=nullptr;
+                    if(tokenOwner&&tokenOwner->Owner&&ConvertSidToStringSidW(tokenOwner->Owner,&ownerText)!=FALSE){
+                        tokenOwnerSid=L"SID:"+std::wstring(ownerText);
+                        LocalFree(ownerText);
+                    }
+                }
+            }
+            CloseHandle(token);
+        }
+    }
+    Check(saved&&ReadFile(path,true,false,metadata,error)&&metadata.ordinary&&!metadata.directory&&metadata.text==L"AIP public metadata fixture"&&
+        (Equal(metadata.ownerSid,sid)||(!tokenOwnerSid.empty()&&Equal(metadata.ownerSid,tokenOwnerSid))),
         "actual local reader validates file ownership final path and bounded UTF-8 contents");
     File onlyMetadata;Check(ReadFile(path,false,false,onlyMetadata,error)&&onlyMetadata.text.empty(),"metadata-only reads do not read file contents");
     Check(!ReadFile(root,true,false,metadata,error),"file reader rejects directories in place of activation records");
