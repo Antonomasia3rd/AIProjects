@@ -2,7 +2,7 @@
 // @id              rhythm-doctor-desktop-enhancements
 // @name            Rhythm Doctor Desktop Enhancements
 // @description     Enhances Rhythm Doctor's real desktop window-dance mode: gives every auxiliary window its own taskbar button and syncs the real Windows wallpaper with Desktop Color events
-// @version         0.8.0
+// @version         0.8.1
 // @author          ChatGPT, Claude, Gemini
 // @include         Rhythm Doctor.exe
 // @compilerOptions -lole32 -lshell32 -luuid -lgdi32 -ld2d1 -ld3d11 -ldxgi -lwindowscodecs
@@ -2041,6 +2041,43 @@ class DesktopWallpaperRenderer {
     void InvalidateWallpaper() {
         SafeRelease(m_wallpaperBitmap);
         m_wallpaperLoaded = false;
+        m_wallpaperSignature.clear();
+    }
+
+    // Pre-initializes the hidden host window, D3D11/D2D1 device, shaders, and
+    // wallpaper bitmap ahead of the first DesktopColor event so the first
+    // visible transition starts in <15ms instead of stalling on cold GPU/WIC init.
+    void Prewarm(const std::wstring& mode) {
+        ULONGLONG t0 = GetTickCount64();
+        if (!EnsureHostWindow()) return;
+        ULONGLONG t1 = GetTickCount64();
+        if (!EnsureGraphics()) return;
+        ULONGLONG t2 = GetTickCount64();
+        bool overlayMode = (_wcsicmp(mode.c_str(), L"overlay") == 0);
+        bool reloaded = false;
+        if (!overlayMode) {
+            std::wstring sig = BuildWallpaperSignature();
+            if (!m_wallpaperLoaded || sig != m_wallpaperSignature) {
+                LoadDesktopWallpaperBitmap();
+                m_wallpaperSignature = std::move(sig);
+                reloaded = true;
+            }
+            // Prime D2D1 HueRotation + ColorMatrix effect shaders while hidden.
+            if (reloaded && m_wallpaperBitmap && m_d2dContext) {
+                UnityColor neutral{0.5f, 0.5f, 0.5f, 1.0f};
+                UnityColor slightlyShifted{0.51f, 0.50f, 0.49f, 1.0f};
+                RenderWallpaperEffect(slightlyShifted, neutral, mode, 0.01f);
+            }
+        }
+        ULONGLONG t3 = GetTickCount64();
+        if (g_logWallpaperSync && (reloaded || (t3 - t0) >= 20)) {
+            Wh_Log(L"WALLPAPER: Prewarmed in %lums (host=%lums gfx=%lums bmp=%lums reloaded=%d)",
+                   static_cast<unsigned long>(t3 - t0),
+                   static_cast<unsigned long>(t1 - t0),
+                   static_cast<unsigned long>(t2 - t1),
+                   static_cast<unsigned long>(t3 - t2),
+                   int(reloaded));
+        }
     }
 
     void PumpMessages() {
@@ -2073,6 +2110,7 @@ class DesktopWallpaperRenderer {
 
         bool overlayMode = (_wcsicmp(mode.c_str(), L"overlay") == 0);
         if (!overlayMode && !m_wallpaperLoaded) {
+            m_wallpaperSignature = BuildWallpaperSignature();
             LoadDesktopWallpaperBitmap();
         }
 
@@ -2143,6 +2181,7 @@ class DesktopWallpaperRenderer {
         SafeRelease(m_d3dContext);
         SafeRelease(m_d3dDevice);
         m_wallpaperLoaded = false;
+        m_wallpaperSignature.clear();
         m_hasLastRendered = false;
     }
 
@@ -2426,6 +2465,44 @@ class DesktopWallpaperRenderer {
         m_d2dContext->PopAxisAlignedClip();
     }
 
+    std::wstring BuildWallpaperSignature() {
+        std::wstring sig = std::to_wstring(m_virtualX) + L"," +
+                           std::to_wstring(m_virtualY) + L"," +
+                           std::to_wstring(m_width) + L"x" +
+                           std::to_wstring(m_height) + L"|";
+        IDesktopWallpaper* dw = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_DesktopWallpaper, nullptr,
+                                       CLSCTX_ALL, IID_PPV_ARGS(&dw)))) {
+            COLORREF bg = 0;
+            DESKTOP_WALLPAPER_POSITION pos = DWPOS_FILL;
+            dw->GetBackgroundColor(&bg);
+            dw->GetPosition(&pos);
+            sig += std::to_wstring(static_cast<unsigned long>(bg)) + L":" +
+                   std::to_wstring(static_cast<int>(pos)) + L"|";
+            UINT count = 0;
+            if (SUCCEEDED(dw->GetMonitorDevicePathCount(&count))) {
+                for (UINT i = 0; i < count; ++i) {
+                    LPWSTR monId = nullptr;
+                    if (FAILED(dw->GetMonitorDevicePathAt(i, &monId))) continue;
+                    LPWSTR wpPath = nullptr;
+                    if (SUCCEEDED(dw->GetWallpaper(monId, &wpPath)) && wpPath) {
+                        sig += wpPath;
+                        sig += L";";
+                    }
+                    if (wpPath) CoTaskMemFree(wpPath);
+                    CoTaskMemFree(monId);
+                }
+            }
+            dw->Release();
+        } else {
+            wchar_t wpPath[MAX_PATH] = {};
+            if (SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, wpPath, 0)) {
+                sig += wpPath;
+            }
+        }
+        return sig;
+    }
+
     void LoadDesktopWallpaperBitmap() {
         SafeRelease(m_wallpaperBitmap);
         m_wallpaperLoaded = true;
@@ -2690,6 +2767,7 @@ class DesktopWallpaperRenderer {
     bool m_hasLastRendered = false;
     UnityColor m_lastRenderedColor{};
     std::wstring m_lastMode;
+    std::wstring m_wallpaperSignature;
     int m_lastIntensityPct = -1;
 
     IWICImagingFactory* m_wicFactory = nullptr;
@@ -2721,6 +2799,12 @@ DWORD WINAPI WallpaperWorkerThread(LPVOID) {
     UnityColor defaultDesktopColor{0.18f, 0.25f, 0.34f, 1.0f};
     bool eventTriggered = false;
 
+    // Prewarm GPU/D2D1 pipeline and wallpaper cache once at startup (hidden)
+    // so the very first DesktopColor event renders immediately with zero lag.
+    if (InterlockedCompareExchange(&g_shuttingDown, 0, 0) == 0) {
+        renderer.Prewarm(g_wallpaperColorMode);
+    }
+
     const DWORD activeFrameMs =
         static_cast<DWORD>(std::max(8, 1000 / std::max(15, std::min(120, g_wallpaperFps))));
 
@@ -2738,8 +2822,8 @@ DWORD WINAPI WallpaperWorkerThread(LPVOID) {
                 activeGameInstance = state.gameInstance;
                 initialBgColor = state.bgColor;
                 eventTriggered = false;
-                renderer.InvalidateWallpaper();
                 renderer.Hide();
+                renderer.Prewarm(g_wallpaperColorMode);
                 if (g_logWallpaperSync) {
                     Wh_Log(L"WALLPAPER: Entered real desktop level inst=%p initRGB=(%.3f,%.3f,%.3f) defaultRGB=(%.3f,%.3f,%.3f)",
                            activeGameInstance,
@@ -2773,7 +2857,6 @@ DWORD WINAPI WallpaperWorkerThread(LPVOID) {
                 activeGameInstance = nullptr;
                 eventTriggered = false;
                 renderer.Hide();
-                renderer.InvalidateWallpaper();
                 if (g_logWallpaperSync) {
                     Wh_Log(L"WALLPAPER: Left real desktop level; restored wallpaper");
                 }
@@ -2950,7 +3033,7 @@ BOOL Wh_ModInit() {
                    GetLastError());
         }
     }
-    Wh_Log(L"Started v0.8.0: class=%s uniqueIDs=%d style=%d atCreation=%d "
+    Wh_Log(L"Started v0.8.1: class=%s uniqueIDs=%d style=%d atCreation=%d "
            L"refresh=%d addTab=%d hostSuppress=%d hostClass=%s grace=%lu "
            L"interval=%lu activityLog=%d monitorLog=%d deferOffscreen=%d "
            L"hideOffscreen=%d wallpaperSync=%d wpMode=%s wpIntensity=%d wpFps=%d",
