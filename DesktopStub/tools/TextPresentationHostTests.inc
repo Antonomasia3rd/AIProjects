@@ -6,8 +6,8 @@ static void TestTextPresentationHost()
     Check(WriteContentFixture(text),"presentation fixture owns only the private host profile");
     Configuration cfg;SecondaryTileConfiguration tiles;
     Check(ReadContentConfiguration(cfg,error,&tiles)&&!cfg.presentation.Active(),"new presentation defaults do not opt existing profiles into changed pixels");
-    Check(DispatchTextPresentationCommand(nullptr,ID_TEXT_PRESENTATION+1)&&DispatchTextPresentationCommand(nullptr,ID_TEXT_PRESENTATION+16+8)&&
-        ReadContentConfiguration(cfg,error,&tiles)&&cfg.presentation.Active()&&cfg.presentation.primaryStyle==L"title",
+    DispatchTrayCommand(nullptr,ID_TEXT_PRESENTATION+1);DispatchTrayCommand(nullptr,ID_TEXT_PRESENTATION+16+8);
+    Check(ReadContentConfiguration(cfg,error,&tiles)&&cfg.presentation.Active()&&cfg.presentation.primaryStyle==L"title",
         "named style and preset tray actions use canonical shared configuration");
     Check(SaveContentMenuSettings(nullptr,{{L"Tile.prayer",L"TextStyle",L"body"}})&&ReadContentConfiguration(cfg,error,&tiles)&&
         tiles.tiles.back().presentation.primaryStyle==L"body"&&cfg.presentation.primaryStyle==L"title","source text style overrides inherit global settings without replacing them");

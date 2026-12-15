@@ -2251,6 +2251,19 @@ SRWLOCK g_layoutRetryLock = SRWLOCK_INIT;
 std::vector<void*> g_layoutRetryOwners;
 SRWLOCK g_fileLogLock = SRWLOCK_INIT;
 SRWLOCK g_windhawkApiLock = SRWLOCK_INIT;
+SRWLOCK g_windhawkHookTxnLock = SRWLOCK_INIT;
+std::atomic<bool> g_modAfterInit{false};
+
+struct ScopedWindhawkHookTransaction {
+    ScopedWindhawkHookTransaction() {
+        AcquireSRWLockExclusive(&g_windhawkHookTxnLock);
+    }
+    ~ScopedWindhawkHookTransaction() {
+        ReleaseSRWLockExclusive(&g_windhawkHookTxnLock);
+    }
+    ScopedWindhawkHookTransaction(const ScopedWindhawkHookTransaction&) = delete;
+    ScopedWindhawkHookTransaction& operator=(const ScopedWindhawkHookTransaction&) = delete;
+};
 std::wstring g_sharedDiagnosticLogPath =
     L"C:\\Users\\Public\\Desktop\\LogonUITweaks.log";
 
@@ -4629,17 +4642,26 @@ bool EnsureLegacyBatteryResourceRedirectHook() {
         return false;
     }
 
-    if (!GuardedWhSetFunctionHook(
-            target,
-            reinterpret_cast<void*>(LoadImageW_Hook),
-            reinterpret_cast<void**>(&g_LoadImageW_Original))) {
-        ModLog(L"Legacy Battery resource redirect couldn't hook user32!LoadImageW");
-        return false;
+    BOOL applied = FALSE;
+    BOOL removed = FALSE;
+    BOOL rolledBack = FALSE;
+    {
+        ScopedWindhawkHookTransaction hookTxn;
+        if (!GuardedWhSetFunctionHook(
+                target,
+                reinterpret_cast<void*>(LoadImageW_Hook),
+                reinterpret_cast<void**>(&g_LoadImageW_Original))) {
+            ModLog(L"Legacy Battery resource redirect couldn't hook user32!LoadImageW");
+            return false;
+        }
+        applied = GuardedWhApplyHookOperations();
+        if (!applied) {
+            removed = GuardedWhRemoveFunctionHook(target);
+            rolledBack = GuardedWhApplyHookOperations();
+        }
     }
 
-    if (!GuardedWhApplyHookOperations()) {
-        const BOOL removed = GuardedWhRemoveFunctionHook(target);
-        const BOOL rolledBack = GuardedWhApplyHookOperations();
+    if (!applied) {
         if (!removed || !rolledBack) {
             MarkCallbackRevocationFailure(
                 L"failed LoadImageW hook rollback");
@@ -4667,8 +4689,13 @@ void RemoveLegacyBatteryResourceRedirectHook() {
         MarkCallbackRevocationFailure(L"user32!LoadImageW resource hook");
         return;
     }
-    const BOOL removed = GuardedWhRemoveFunctionHook(target);
-    const BOOL applied = GuardedWhApplyHookOperations();
+    BOOL removed = FALSE;
+    BOOL applied = FALSE;
+    {
+        ScopedWindhawkHookTransaction hookTxn;
+        removed = GuardedWhRemoveFunctionHook(target);
+        applied = GuardedWhApplyHookOperations();
+    }
     if (!removed || !applied) {
         MarkCallbackRevocationFailure(L"user32!LoadImageW resource hook");
     }
@@ -8246,17 +8273,20 @@ bool EnsureLaunchPowerCplHookInstalled() {
         return true;
     }
 
-    if (!GuardedWhSetFunctionHook(
-            target,
-            reinterpret_cast<void*>(LaunchPowerCPL_Hook),
-            reinterpret_cast<void**>(&g_launchPowerCplOriginal))) {
-        g_launchPowerCplHookInstalled.store(false,
-                                            std::memory_order_release);
-        ModLog(L"Wh_SetFunctionHook failed for stobject!LaunchPowerCPL");
-        return false;
-    }
+    {
+        ScopedWindhawkHookTransaction hookTxn;
+        if (!GuardedWhSetFunctionHook(
+                target,
+                reinterpret_cast<void*>(LaunchPowerCPL_Hook),
+                reinterpret_cast<void**>(&g_launchPowerCplOriginal))) {
+            g_launchPowerCplHookInstalled.store(false,
+                                                std::memory_order_release);
+            ModLog(L"Wh_SetFunctionHook failed for stobject!LaunchPowerCPL");
+            return false;
+        }
 
-    GuardedWhApplyHookOperations();
+        GuardedWhApplyHookOperations();
+    }
     ModLog(L"Hooked stobject!LaunchPowerCPL -> direct powercfg.cpl host");
     return true;
 }
@@ -38854,12 +38884,15 @@ void HookBlur(void* target) {
         ModLog(L"Lock screen: Windows' acrylic policy check wasn't found; the blur stays Windows'");
         return;
     }
-    if (!GuardedWhSetFunctionHook(target, reinterpret_cast<void*>(IsAcrylicDisabled_Hook),
-                            reinterpret_cast<void**>(&g_isAcrylicDisabledOriginal))) {
-        ModLog(L"Lock screen: couldn't hook Windows' acrylic policy check");
-        return;
+    {
+        ScopedWindhawkHookTransaction hookTxn;
+        if (!GuardedWhSetFunctionHook(target, reinterpret_cast<void*>(IsAcrylicDisabled_Hook),
+                                reinterpret_cast<void**>(&g_isAcrylicDisabledOriginal))) {
+            ModLog(L"Lock screen: couldn't hook Windows' acrylic policy check");
+            return;
+        }
+        GuardedWhApplyHookOperations();
     }
-    GuardedWhApplyHookOperations();
     g_blurHooked.store(true, std::memory_order_release);
     ModLog(L"Lock screen: blur behind the password screen %s, whatever the policy says",
            g_settings.blur == Blur::Always ? L"on" : L"off");
@@ -39172,14 +39205,24 @@ DWORD WINAPI StoreHookThreadProc(void*) {
         } else if (!GetModuleHandleExW(
                        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                            GET_MODULE_HANDLE_EX_FLAG_PIN,
-                       static_cast<LPCWSTR>(target), &owner) ||
-                   !GuardedWhSetFunctionHook(
-                       target, reinterpret_cast<void*>(StoreGetStream_Hook),
-                       reinterpret_cast<void**>(&g_storeGetStream_Original))) {
+                       static_cast<LPCWSTR>(target), &owner)) {
             ModLog(L"Live wallpaper: couldn't hook the lock screen store; LogonUI loads its picture under the video");
         } else {
-            GuardedWhApplyHookOperations();
-            g_keepPictures.store(true, std::memory_order_release);
+            bool hooked = false;
+            {
+                ScopedWindhawkHookTransaction hookTxn;
+                if (GuardedWhSetFunctionHook(
+                        target, reinterpret_cast<void*>(StoreGetStream_Hook),
+                        reinterpret_cast<void**>(&g_storeGetStream_Original))) {
+                    GuardedWhApplyHookOperations();
+                    hooked = true;
+                }
+            }
+            if (hooked) {
+                g_keepPictures.store(true, std::memory_order_release);
+            } else {
+                ModLog(L"Live wallpaper: couldn't hook the lock screen store; LogonUI loads its picture under the video");
+            }
         }
     }
     CoUninitialize();
@@ -41791,6 +41834,7 @@ void Hook(void* displayLogonStatus,
           void* displayMessageInit,
           void* credDisplayMessageInit,
           void* backgroundColorSet) {
+    ScopedWindhawkHookTransaction hookTxn;
     bool anyHook = false;
     auto install = [&](void* target, void* detour, void** original,
                        PCWSTR label) {
@@ -42257,14 +42301,17 @@ void HookDefaultSelector(void* target) {
                                                                 true)) {
         return;
     }
-    if (!GuardedWhSetFunctionHook(
-            target, reinterpret_cast<void*>(DefaultSelectorUseLast_Hook),
-            reinterpret_cast<void**>(&g_DefaultSelectorUseLast_Original))) {
-        g_defaultSelectorHookInstalled.store(false, std::memory_order_release);
-        ModLog(L"Biometrics: couldn't hook DefaultSelector::UseLastLoggedOnProvider");
-        return;
+    {
+        ScopedWindhawkHookTransaction hookTxn;
+        if (!GuardedWhSetFunctionHook(
+                target, reinterpret_cast<void*>(DefaultSelectorUseLast_Hook),
+                reinterpret_cast<void**>(&g_DefaultSelectorUseLast_Original))) {
+            g_defaultSelectorHookInstalled.store(false, std::memory_order_release);
+            ModLog(L"Biometrics: couldn't hook DefaultSelector::UseLastLoggedOnProvider");
+            return;
+        }
+        GuardedWhApplyHookOperations();
     }
-    GuardedWhApplyHookOperations();
     ModLog(L"Biometrics: preferring PIN or password over the last-used sign-in method");
 }
 
@@ -49539,6 +49586,7 @@ static NTSTATUS NTAPI LdrLoadDll_Hook(
         !g_xamlHooksRegistered &&
         GetModuleHandleW(L"Windows.UI.Xaml.dll")) {
 
+        ScopedWindhawkHookTransaction hookTxn;
         bool registered = InstallXamlHooks();
         if (registered) {
             BOOL applied = GuardedWhApplyHookOperations();
@@ -49698,14 +49746,17 @@ void HookTouchKeyboard(void* target) {
         ModLog(L"Custom scale: RequestCredentialUserControl::_OnTouchKeyboardChanged wasn't found; the touch keyboard keeps moving the page too far");
         return;
     }
-    if (!GuardedWhSetFunctionHook(target,
-                            reinterpret_cast<void*>(OnTouchKeyboardChanged_Hook),
-                            reinterpret_cast<void**>(
-                                &OnTouchKeyboardChanged_Original))) {
-        ModLog(L"Custom scale: couldn't hook _OnTouchKeyboardChanged");
-        return;
+    {
+        ScopedWindhawkHookTransaction hookTxn;
+        if (!GuardedWhSetFunctionHook(target,
+                                reinterpret_cast<void*>(OnTouchKeyboardChanged_Hook),
+                                reinterpret_cast<void**>(
+                                    &OnTouchKeyboardChanged_Original))) {
+            ModLog(L"Custom scale: couldn't hook _OnTouchKeyboardChanged");
+            return;
+        }
+        GuardedWhApplyHookOperations();
     }
-    GuardedWhApplyHookOperations();
     ModLog(L"Custom scale: touch keyboard handler hooked at %p", target);
 }
 
@@ -49959,6 +50010,7 @@ void ReleaseScalingModule() {
 
 // Wh_ModInit in LogonUI. Nothing is hooked while the option is off.
 void Init() {
+    g_modAfterInit.store(false, std::memory_order_release);
     LoadSettings();
     if (!g_enableScaleOverride)
         return;
@@ -50004,6 +50056,7 @@ void RequeryXamlScale(const wchar_t* why) {
 // before the mod loaded (a setting changed, or the mod turned on) takes the
 // custom scale now instead of when it next starts.
 void AfterInit() {
+    g_modAfterInit.store(true, std::memory_order_release);
     if (g_enableScaleOverride && g_xamlHooksRegistered) {
         RequeryXamlScale(L"the mod loaded");
     }
@@ -50080,19 +50133,22 @@ void Hook(void* feature, void* handheld) {
     // This Windows.UI.Logon opens the keyboard itself: the page's fields may
     // too (Show).
     g_canShow.store(true, std::memory_order_release);
-    if (!GuardedWhSetFunctionHook(feature, reinterpret_cast<void*>(Yes),
-                            reinterpret_cast<void**>(&g_featureOriginal))) {
-        ModLog(L"Touch keyboard: couldn't hook the feature check");
-        return;
+    {
+        ScopedWindhawkHookTransaction hookTxn;
+        if (!GuardedWhSetFunctionHook(feature, reinterpret_cast<void*>(Yes),
+                                reinterpret_cast<void**>(&g_featureOriginal))) {
+            ModLog(L"Touch keyboard: couldn't hook the feature check");
+            return;
+        }
+        if (!GuardedWhSetFunctionHook(handheld, reinterpret_cast<void*>(Yes),
+                                reinterpret_cast<void**>(&g_handheldOriginal))) {
+            // Both or neither.
+            GuardedWhRemoveFunctionHook(feature);
+            ModLog(L"Touch keyboard: couldn't hook the handheld check");
+            return;
+        }
+        GuardedWhApplyHookOperations();
     }
-    if (!GuardedWhSetFunctionHook(handheld, reinterpret_cast<void*>(Yes),
-                            reinterpret_cast<void**>(&g_handheldOriginal))) {
-        // Both or neither.
-        GuardedWhRemoveFunctionHook(feature);
-        ModLog(L"Touch keyboard: couldn't hook the handheld check");
-        return;
-    }
-    GuardedWhApplyHookOperations();
     ModLog(L"Touch keyboard: opens with the password box, as on gaming handhelds");
 }
 
@@ -62124,12 +62180,15 @@ void HookSignInPage(void* target) {
         }
         return;
     }
-    if (!GuardedWhSetFunctionHook(target, reinterpret_cast<void*>(PageLoaded_Hook),
-                            reinterpret_cast<void**>(&g_PageLoaded_Original))) {
-        ModLog(L"Sign-in page: couldn't hook _OnLoaded");
-        return;
+    {
+        ScopedWindhawkHookTransaction hookTxn;
+        if (!GuardedWhSetFunctionHook(target, reinterpret_cast<void*>(PageLoaded_Hook),
+                                reinterpret_cast<void**>(&g_PageLoaded_Original))) {
+            ModLog(L"Sign-in page: couldn't hook _OnLoaded");
+            return;
+        }
+        GuardedWhApplyHookOperations();
     }
-    GuardedWhApplyHookOperations();
     if (LockScreen::WantsPageHook()) {
         ModLog(L"Lock screen: options attach when the sign-in page loads");
     }
@@ -62161,16 +62220,19 @@ bool InstallHook(HMODULE module, DWORD build, DWORD ubr) {
         return true;
     }
 
-    if (!GuardedWhSetFunctionHook(
-            target,
-            reinterpret_cast<void*>(OnLoaded_Hook),
-            reinterpret_cast<void**>(&g_OnLoaded_Original))) {
-        ModLog(L"Wh_SetFunctionHook failed");
-        g_hookInstalled = false;
-        return false;
-    }
+    {
+        ScopedWindhawkHookTransaction hookTxn;
+        if (!GuardedWhSetFunctionHook(
+                target,
+                reinterpret_cast<void*>(OnLoaded_Hook),
+                reinterpret_cast<void**>(&g_OnLoaded_Original))) {
+            ModLog(L"Wh_SetFunctionHook failed");
+            g_hookInstalled = false;
+            return false;
+        }
 
-    GuardedWhApplyHookOperations();
+        GuardedWhApplyHookOperations();
+    }
 
     if (usedStructuralResolver) {
         ModLog(L"Hook installed via cross-build symbol-free structural resolver");
@@ -62186,6 +62248,17 @@ bool InstallHook(HMODULE module, DWORD build, DWORD ubr) {
 }
 
 DWORD WINAPI HookThreadProc(void*) {
+    while (!g_modAfterInit.load(std::memory_order_acquire)) {
+        if (g_unloading.load(std::memory_order_acquire) ||
+            !g_stopEvent ||
+            WaitForSingleObject(g_stopEvent, 20) != WAIT_TIMEOUT) {
+            return 0;
+        }
+    }
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return 0;
+    }
+
     DWORD build = 0;
     DWORD ubr = 0;
     if (GetOsBuild(&build, &ubr)) {
@@ -62544,6 +62617,7 @@ void Wh_ModBeforeUninit() {
         return;
     }
     g_unloading.store(true, std::memory_order_release);
+    g_modAfterInit.store(true, std::memory_order_release);
     ModLog(L"BeforeUninit: beginning hot-unload-safe teardown");
 
     // Stop producers first so the UI fence only has to drain work which was

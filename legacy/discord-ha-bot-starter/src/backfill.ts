@@ -548,30 +548,23 @@ export async function startHistoryImport(guild: Guild): Promise<HistoryJobSnapsh
     throw new Error("A history scan/import is already running for this server.");
   }
 
-  const manifest = await getLatestHistoryStage(guild.id);
-  if (!manifest) {
-    throw new Error("No completed local history scan exists yet.");
-  }
-
-  await fsp.access(manifest.stagePath);
-
   const job: HistoryJobInternal = {
     guildId: guild.id,
     kind: "import",
-    scope: manifest.scope,
-    channelId: manifest.channelId,
-    days: manifest.days,
-    maxPerChannel: manifest.maxPerChannel,
+    scope: "server",
+    channelId: null,
+    days: 0,
+    maxPerChannel: 0,
     status: "running",
     startedAt: new Date(),
     finishedAt: null,
-    channelsDone: manifest.channels,
-    channelsTotal: manifest.channels,
+    channelsDone: 0,
+    channelsTotal: 0,
     messagesProcessed: 0,
     currentChannelId: null,
-    rawBytes: manifest.rawBytes,
-    compressedBytes: manifest.compressedBytes,
-    stagePath: manifest.stagePath,
+    rawBytes: 0,
+    compressedBytes: 0,
+    stagePath: null,
     dbBytesBefore: null,
     dbBytesAfter: null,
     dbBytesDelta: null,
@@ -581,6 +574,36 @@ export async function startHistoryImport(guild: Guild): Promise<HistoryJobSnapsh
 
   pruneJobs();
   jobs.set(guild.id, job);
+
+  let manifest: HistoryStageManifest | null;
+  try {
+    manifest = await getLatestHistoryStage(guild.id);
+    if (!manifest) {
+      throw new Error("No completed local history scan exists yet.");
+    }
+
+    await fsp.access(manifest.stagePath);
+  } catch (error) {
+    if (jobs.get(guild.id) === job) {
+      if (existing) {
+        jobs.set(guild.id, existing);
+      } else {
+        jobs.delete(guild.id);
+      }
+    }
+    throw error;
+  }
+
+  job.scope = manifest.scope;
+  job.channelId = manifest.channelId;
+  job.days = manifest.days;
+  job.maxPerChannel = manifest.maxPerChannel;
+  job.channelsDone = manifest.channels;
+  job.channelsTotal = manifest.channels;
+  job.rawBytes = manifest.rawBytes;
+  job.compressedBytes = manifest.compressedBytes;
+  job.stagePath = manifest.stagePath;
+
   void runHistoryImport(guild, job, manifest).finally(() => pruneJobs());
   return { ...job };
 }

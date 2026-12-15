@@ -886,7 +886,8 @@ void PaintIconsInSwitchWindow(const std::shared_ptr<SwitchInfo>& p,
                               bool fScroll,
                               bool fScrollDown,
                               HICON oneIcon) {
-    HDC hdc = hdcIn ? hdcIn : GetDC(g_hwndSwitch);
+    HWND hwndSwitch = g_hwndSwitch;
+    HDC hdc = hdcIn ? hdcIn : GetDC(hwndSwitch);
     if (!hdc) {
         return;
     }
@@ -988,7 +989,7 @@ void PaintIconsInSwitchWindow(const std::shared_ptr<SwitchInfo>& p,
     }
 
     if (!hdcIn) {
-        ReleaseDC(g_hwndSwitch, hdc);
+        ReleaseDC(hwndSwitch, hdc);
     }
 }
 
@@ -1080,13 +1081,14 @@ HWND MoveSwitchWndHilite(const std::shared_ptr<SwitchInfo>& p, bool fPrev) {
 
     p->iSel = NextPrevPhwnd(*p, p->iSel, !fPrev);
 
-    HDC hdc = GetDC(g_hwndSwitch);
+    HWND hwnd = g_hwndSwitch;
+    HDC hdc = GetDC(hwnd);
     if (!hdc) {
         return nullptr;
     }
     DrawSwitchWndHilite(p, hdc, p->iCol, p->iRow, false);
     if (g_pswi != p) {
-        ReleaseDC(g_hwndSwitch, hdc);
+        ReleaseDC(hwnd, hdc);
         return nullptr;
     }
 
@@ -1097,13 +1099,13 @@ HWND MoveSwitchWndHilite(const std::shared_ptr<SwitchInfo>& p, bool fPrev) {
     if (fScroll) {
         PaintIconsInSwitchWindow(p, hdc, p->iFirst, 0, true, !fPrev, nullptr);
         if (g_pswi != p) {
-            ReleaseDC(g_hwndSwitch, hdc);
+            ReleaseDC(hwnd, hdc);
             return selected;
         }
     }
 
     DrawSwitchWndHilite(p, hdc, iCol, iRow, true);
-    ReleaseDC(g_hwndSwitch, hdc);
+    ReleaseDC(hwnd, hdc);
 
     if (g_pswi == p) {
         NotifyWinEvent(EVENT_OBJECT_FOCUS, g_hwndSwitch, OBJID_CLIENT,
@@ -1340,20 +1342,26 @@ void NextWindow() {
         // Move on, past windows closed meanwhile.
         HWND first = nullptr;
         HWND found = nullptr;
-        for (;;) {
+        for (int step = 0;; ++step) {
             std::shared_ptr<SwitchInfo> p = g_pswi;
             if (!p) {
                 return;
             }
+            if (step >= p->cTotal) {
+                break;
+            }
 
             HWND hwnd = MoveSwitchWndHilite(p, fPrev);
+            if (!hwnd) {
+                break;
+            }
             if (!first) {
                 first = hwnd;
             } else if (first == hwnd) {
                 break;
             }
 
-            if (hwnd && IsWindow(hwnd)) {
+            if (IsWindow(hwnd)) {
                 found = hwnd;
                 break;
             }

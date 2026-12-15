@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
 import { Watchdog } from '../.offline-tests/runtime/watchdogCore.js';
 import { LeaseElectorCore } from '../.offline-tests/runtime/leaseCore.js';
 import { resolveNpmInvocation } from '../.offline-tests/runtime/npmRuntime.js';
@@ -321,4 +322,31 @@ test('demote awaits in-flight lost() cleanup (bounded by operationMs) before nex
   assert.equal(acquireCount, 2);
   core.stop();
   await run;
+});
+
+test('config, selfUpdate, backfill, and discordClient audit regressions remain intact', () => {
+  const readSrc = (rel) => fs.readFileSync(new URL(`../src/${rel}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const configSrc = readSrc('config.ts');
+  assert.ok(configSrc.includes('if (config.VOICE_READY_TIMEOUT_MS >= config.VOICE_FAILSAFE_MS)'),
+    'VOICE_READY_TIMEOUT_MS must be validated against VOICE_FAILSAFE_MS');
+
+  const selfUpdateSrc = readSrc('selfUpdate.ts');
+  assert.ok(selfUpdateSrc.includes('await launchRestart("rolled-back")'),
+    'apply-update.cjs catch block restarts rolled-back install');
+  assert.ok(selfUpdateSrc.includes('!managedDirs.has(entry.name) && !exists(path.join(backupRoot, entry.name))'),
+    'apply-update.cjs rollback removes newly added top-level files absent from backupRoot');
+  assert.ok(selfUpdateSrc.includes('process.kill(child.pid, "SIGTERM")') &&
+    selfUpdateSrc.includes('releaseSelfUpdateLock();\n        await fsp.rm(stagedBaseDir'),
+    'waitForHelperReady timeout terminates orphaned helper and always releases lock/staging dir');
+
+  const backfillSrc = readSrc('backfill.ts');
+  const importStartIdx = backfillSrc.indexOf('export async function startHistoryImport');
+  const setJobIdx = backfillSrc.indexOf('jobs.set(guild.id, job);', importStartIdx);
+  const firstAwaitIdx = backfillSrc.indexOf('await getLatestHistoryStage', importStartIdx);
+  assert.ok(importStartIdx >= 0 && setJobIdx > importStartIdx && setJobIdx < firstAwaitIdx,
+    'startHistoryImport synchronously reserves guild job entry before first await');
+
+  const discordClientSrc = readSrc('discordClient.ts');
+  assert.ok(discordClientSrc.includes('void enqueueGuildAuditTask(guild.id, async () => {\n    if (lifecycleAbort.signal.aborted) return;'),
+    'GuildAuditLogEntryCreate checks lifecycleAbort.signal.aborted at task start');
 });

@@ -1,4 +1,4 @@
-static constexpr UINT ID_TEXT_PRESENTATION = 55000, TEXT_PRESENTATION_STRIDE = 128;
+static constexpr UINT ID_TEXT_PRESENTATION = 57000, TEXT_PRESENTATION_STRIDE = 128;
 static void AppendTextPresentationMenu(HMENU parent, const std::wstring& section, UINT slot)
 {
     const UINT base = ID_TEXT_PRESENTATION + slot * TEXT_PRESENTATION_STRIDE;

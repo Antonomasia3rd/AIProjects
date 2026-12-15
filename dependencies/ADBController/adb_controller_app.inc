@@ -4297,6 +4297,7 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
                 SetWindowTextSafe(g_statusText, L"Selected: " + g_devices[static_cast<size_t>(selected)].name + L" (" + g_devices[static_cast<size_t>(selected)].serial + L")");
                 UpdateTrayState();
             }
+            UpdateActionTooltips();
         }
         break;
     }

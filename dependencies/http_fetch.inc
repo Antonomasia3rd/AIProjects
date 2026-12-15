@@ -55,6 +55,36 @@ inline bool HasDisallowedControlChar(const std::wstring& value, bool allowTab = 
         return (ch < 0x20 && !(allowTab && ch == L'\t')) || ch == 0x7F;
     });
 }
+inline bool ValidateRequestHeaders(const HttpFetchOptions& options, std::wstring& error)
+{
+    error.clear();
+    if (HasDisallowedControlChar(options.accept) ||
+        options.accept.size() > 65526 || options.headers.size() > 64)
+    {
+        error = L"HTTP headers have invalid syntax or exceed the supported size.";
+        return false;
+    }
+    size_t totalSize = 10 + options.accept.size();
+    for (const auto& item : options.headers)
+    {
+        const auto validName = [](wchar_t ch) {
+            return (ch >= L'0' && ch <= L'9') || (ch >= L'A' && ch <= L'Z') ||
+                (ch >= L'a' && ch <= L'z') || (ch != L'\0' && std::wcschr(L"!#$%&'*+-.^_`|~", ch) != nullptr);
+        };
+        if (item.first.empty() || !std::all_of(item.first.begin(), item.first.end(), validName) ||
+            HasDisallowedControlChar(item.second, true) ||
+            totalSize > 65532 || item.first.size() > 65532 - totalSize ||
+            item.second.size() > 65532 - totalSize - item.first.size())
+        {
+            // Never include header names/values in diagnostics: callers may
+            // supply cookies or other authentication material.
+            error = L"HTTP headers have invalid syntax or exceed the supported size.";
+            return false;
+        }
+        totalSize += item.first.size() + 4 + item.second.size();
+    }
+    return true;
+}
 inline bool BuildRequestHeaders(const HttpFetchOptions& options, std::wstring& headers, std::wstring& error)
 {
     headers.clear();
@@ -283,7 +313,6 @@ inline bool FetchHttpBytes(const HttpFetchOptions& options, HttpFetchResponse& r
             return false;
         }
         const auto deadline = Clock::now() + options.timeout;
-        std::wstring headers;
         struct HeaderScrub {
             std::wstring& value;
             void Scrub() {
@@ -293,8 +322,8 @@ inline bool FetchHttpBytes(const HttpFetchOptions& options, HttpFetchResponse& r
                 }
             }
             ~HeaderScrub() { Scrub(); }
-        } scrubHeaders{headers};
-        if (!BuildRequestHeaders(options, headers, error)) return false;
+        };
+        if (!ValidateRequestHeaders(options, error)) return false;
         if (!Continue(options, deadline, error)) return false;
         Url url;
         if (!ParseUrl(options.url, url, error)) return false;
@@ -343,7 +372,6 @@ inline bool FetchHttpBytes(const HttpFetchOptions& options, HttpFetchResponse& r
         if (!WinHttpSetOption(request.value, WINHTTP_OPTION_CONTEXT_VALUE, &context, sizeof(context)))
             return Started(FALSE, error);
         lease.release(); // Request handle's final callback owns this reference.
-        scrubHeaders.Scrub();
         const auto isAcceptHeader = [](const std::wstring& name) {
             if (name.size() != 6) return false;
             constexpr wchar_t target[] = L"accept";

@@ -30,15 +30,32 @@ inline std::wstring StableId(const std::wstring& value) {
     return result; // Fits old Windows 10 tag/group limits too.
 }
 inline std::wstring Escape(const std::wstring& value, size_t limit = 1024) {
+    std::wstring clean;
+    for (size_t i = 0; i < value.size(); ++i) {
+        const auto ch = static_cast<uint32_t>(value[i]);
+        if (ch >= 0xD800 && ch <= 0xDBFF) {
+            if (i + 1 >= value.size()) continue;
+            const auto low = static_cast<uint32_t>(value[i + 1]);
+            if (low < 0xDC00 || low > 0xDFFF) continue;
+            if (clean.size() + 2 > limit) break;
+            clean += value[i];
+            clean += value[++i];
+            continue;
+        }
+        if ((ch >= 0xDC00 && ch <= 0xDFFF) || ch == 0xFFFE || ch == 0xFFFF ||
+            ch > 0x10FFFF || (ch < 0x20 && ch != L'\t' && ch != L'\n' && ch != L'\r')) continue;
+        if (clean.size() >= limit) break;
+        clean += value[i];
+    }
     std::wstring result;
-    for (size_t i = 0; i < value.size() && i < limit; ++i) {
-        const wchar_t ch = value[i];
+    result.reserve(clean.size());
+    for (const wchar_t ch : clean) {
         if (ch == L'&') result += L"&amp;";
         else if (ch == L'<') result += L"&lt;";
         else if (ch == L'>') result += L"&gt;";
         else if (ch == L'\"') result += L"&quot;";
         else if (ch == L'\'') result += L"&apos;";
-        else if (ch >= 0x20 || ch == L'\n' || ch == L'\r' || ch == L'\t') result += ch;
+        else result += ch;
     }
     return result;
 }

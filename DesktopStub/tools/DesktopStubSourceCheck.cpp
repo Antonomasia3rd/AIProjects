@@ -1832,6 +1832,16 @@ int main(int argc, char** argv)
             gitAttributes + "\n" + exportSourceOnly,
             {"**/build/** export-ignore", "**/*.ini export-ignore", "**/*.exe export-ignore", "git archive --format=zip"},
             "source archives should be created with git archive and export-ignore build/runtime artifacts");
+        AssertContainsAll(
+            "Tray dispatch guards text presentation IDs and handles IniWriteLockWaitMs",
+            "..\\dependencies\\DesktopStub\\ga_tray_dispatch.inc",
+            trayDispatch,
+            {
+                "static_assert(ID_TEXT_PRESENTATION >= ID_GALLERY_GROUP + aip::gallery::MaxTiles * 4",
+                "case ID_ADV_INI_WRITE_LOCK_WAIT_MS:",
+                "CycleSettingIntPreset(L\"IniWriteLockWaitMs\", 5000, 0, 60000,"
+            },
+            "Tray dispatch must prevent text-presentation command ID overlap with gallery groups and dispatch ID_ADV_INI_WRITE_LOCK_WAIT_MS");
         for (const auto& key : uiStringKeys)
             AssertUiStringWired(key, defaults, uiSources);
 

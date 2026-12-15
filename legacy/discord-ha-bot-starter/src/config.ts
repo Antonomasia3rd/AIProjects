@@ -81,6 +81,6 @@ if (config.VOICE_RENEW_MS >= config.VOICE_FAILSAFE_MS) {
   throw new Error("VOICE_RENEW_MS must be smaller than VOICE_FAILSAFE_MS.");
 }
 
-if (config.VOICE_READY_TIMEOUT_MS >= config.VOICE_LEASE_MS) {
-  throw new Error("VOICE_READY_TIMEOUT_MS must be smaller than VOICE_LEASE_MS.");
+if (config.VOICE_READY_TIMEOUT_MS >= config.VOICE_FAILSAFE_MS) {
+  throw new Error("VOICE_READY_TIMEOUT_MS must be smaller than VOICE_FAILSAFE_MS.");
 }

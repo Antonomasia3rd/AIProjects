@@ -264,6 +264,10 @@ async function testSubChunkIsolationAndOverrides () {
     Vec3: FakeVec3
   })
   await world.loadLevelChunk({ x: 0, z: 0, sub_chunk_count: 1, payload: {} })
+  world.setBlockOverride(1, 5, 1, 'minecraft:air')
+  world.setBlockOverride(1, 20, 1, 'minecraft:air')
+  world.setBlockOverride(1, 35, 1, 'minecraft:air')
+  world.setBlockOverride(1, 52, 1, 'minecraft:air')
   const savedError = console.error
   const errors = []
   console.error = (...args) => errors.push(args)
@@ -279,6 +283,10 @@ async function testSubChunkIsolationAndOverrides () {
   } finally { console.error = savedError }
   check(decoded.length === 2 && decoded[0].id === 'first' && decoded[1].id === 'third' && errors.length === 1,
     'corrupt subchunk entry is isolated and remaining subchunks still decode')
+  check(!world.blockOverrides.has('1,5,1') && !world.blockOverrides.has('1,35,1'),
+    'loadSubChunk clears stale blockOverrides inside decoded subchunks')
+  check(world.blockOverrides.has('1,20,1') && world.blockOverrides.has('1,52,1'),
+    'loadSubChunk preserves blockOverrides in failed or untouched subchunks')
 
   for (const name of ['air', 'water', 'lava', 'torch', 'poppy', 'kelp', 'seagrass', 'oak_sign', 'grass', 'short_grass']) {
     world.setBlockOverride(1, 64, 1, `minecraft:${name}`)
@@ -404,6 +412,23 @@ function testBotAuditRegressions () {
     'level_chunk and subchunk capture thisWorld and re-check client === thisClient after await')
   check(botSrc.includes('if (!postRespawnSync.active) {\n      if (!postRespawnRearm.active) return'),
     'sendMovement falls through to postRespawnRearm on the same tick when sync activates rearm')
+  check(
+    botSrc.includes("sendRespawnClientReady('pre-action-fallback', { allowWhenReady: true })\n    if (!lifecycle.respawnClientReadySent) return"),
+    'sendRespawnPlayerAction returns early if pre-action fallback fails to send ClientReadyToSpawn'
+  )
+  check(
+    botSrc.includes("if (typeof candidate === 'number' || (typeof candidate === 'string' && candidate.trim() !== ''))"),
+    'decodeClientInputLocks guards Number(candidate) against null/boolean/empty-string coercion'
+  )
+  const lockFnMatch = botSrc.match(/function decodeClientInputLocks[\s\S]*?\n\}/)
+  check(Boolean(lockFnMatch), 'decodeClientInputLocks definition found in bot.js')
+  const decodeLocks = new Function(`${lockFnMatch[0]}; return decodeClientInputLocks`)()
+  check(decodeLocks({ locks: null }).raw === null, 'decodeClientInputLocks does not coerce null to 0')
+  check(decodeLocks({ locks: false }).raw === false, 'decodeClientInputLocks does not coerce false to 0')
+  check(decodeLocks({ locks: '' }).raw === '', 'decodeClientInputLocks does not coerce empty string to 0')
+  check(decodeLocks({ locks: '   ' }).raw === '   ', 'decodeClientInputLocks does not coerce whitespace string to 0')
+  check(decodeLocks({ locks: 0x02 }).move === true && decodeLocks({ locks: '2' }).move === true,
+    'decodeClientInputLocks decodes numeric and numeric-string bitmasks')
 }
 
 async function main () {

@@ -37,6 +37,7 @@ EnumObjects_t EnumObjects_Original = nullptr;
 SHBindToObject_t SHBindToObject_Original = nullptr;
 
 void* g_enumObjectsPtr = nullptr;
+bool g_enumHookQueued = false;
 bool g_enumHookInstalled = false;
 bool g_enumHookInstalling = false;
 bool g_bindHookInstalled = false;
@@ -45,6 +46,7 @@ SRWLOCK g_enumHookLock = SRWLOCK_INIT;
 std::atomic<LONG> g_liveShellFolderWrappers{0};
 std::atomic<bool> g_unloading{false};
 std::atomic<LONG> g_activeHookCalls{0};
+std::atomic<LONG> g_activeWrapperCalls{0};
 
 struct ActiveHookGuard
 {
@@ -58,6 +60,20 @@ struct ActiveHookGuard
     }
     ActiveHookGuard(const ActiveHookGuard&) = delete;
     ActiveHookGuard& operator=(const ActiveHookGuard&) = delete;
+};
+
+struct ActiveWrapperCallGuard
+{
+    ActiveWrapperCallGuard()
+    {
+        g_activeWrapperCalls.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~ActiveWrapperCallGuard()
+    {
+        g_activeWrapperCalls.fetch_sub(1, std::memory_order_acq_rel);
+    }
+    ActiveWrapperCallGuard(const ActiveWrapperCallGuard&) = delete;
+    ActiveWrapperCallGuard& operator=(const ActiveWrapperCallGuard&) = delete;
 };
 
 static const GUID IID_IUnknown_Local =
@@ -210,7 +226,6 @@ public:
 
     ~EnumIDListWithExtras()
     {
-        g_liveShellFolderWrappers.fetch_sub(1, std::memory_order_release);
         if (m_folder)
         {
             m_folder->Release();
@@ -253,11 +268,13 @@ public:
 
     ULONG STDMETHODCALLTYPE Release() override
     {
+        ActiveWrapperCallGuard callGuard;
         ULONG ref = InterlockedDecrement(&m_ref);
 
         if (ref == 0)
         {
             delete this;
+            g_liveShellFolderWrappers.fetch_sub(1, std::memory_order_release);
         }
 
         return ref;
@@ -289,7 +306,10 @@ public:
                 &innerFetched
             );
 
-            ObserveInnerItems(rgelt + fetched, innerFetched);
+            if (SUCCEEDED(hr) && innerFetched > 0)
+            {
+                ObserveInnerItems(rgelt + fetched, innerFetched);
+            }
             fetched += innerFetched;
 
             if (FAILED(hr))
@@ -435,7 +455,10 @@ public:
         }
         if (!clone || !clone->IsValid())
         {
-            delete clone;
+            if (clone)
+            {
+                clone->Release();
+            }
             return E_OUTOFMEMORY;
         }
 
@@ -447,7 +470,7 @@ public:
         }
         catch (...)
         {
-            delete clone;
+            clone->Release();
             return E_OUTOFMEMORY;
         }
 
@@ -687,7 +710,10 @@ HRESULT STDMETHODCALLTYPE EnumObjects_Hook(
     }
     if (!wrapper || !wrapper->IsValid())
     {
-        delete wrapper;
+        if (wrapper)
+        {
+            wrapper->Release();
+        }
         Wh_Log(L"Could not allocate AppsFolder enumeration wrapper.");
         return hr;
     }
@@ -721,38 +747,43 @@ static bool InstallEnumObjectsHookFromFolder(IShellFolder* appsFolder)
         return alreadyInstalled;
     }
 
-    void** vtbl = *(void***)appsFolder;
-
-    // IShellFolder vtable:
-    // 0 QueryInterface
-    // 1 AddRef
-    // 2 Release
-    // 3 ParseDisplayName
-    // 4 EnumObjects
-    void* enumObjectsPtr = vtbl[4];
-
-    if (!enumObjectsPtr)
+    if (!g_enumHookQueued)
     {
-        Wh_Log(L"EnumObjects pointer is null");
-        ReleaseSRWLockExclusive(&g_enumHookLock);
-        return false;
-    }
+        void** vtbl = *(void***)appsFolder;
 
-    g_enumObjectsPtr = enumObjectsPtr;
+        // IShellFolder vtable:
+        // 0 QueryInterface
+        // 1 AddRef
+        // 2 Release
+        // 3 ParseDisplayName
+        // 4 EnumObjects
+        void* enumObjectsPtr = vtbl[4];
 
-    Wh_Log(
-        L"Installing real AppsFolder EnumObjects hook: %p",
-        enumObjectsPtr
-    );
+        if (!enumObjectsPtr)
+        {
+            Wh_Log(L"EnumObjects pointer is null");
+            ReleaseSRWLockExclusive(&g_enumHookLock);
+            return false;
+        }
 
-    if (!Wh_SetFunctionHook(
-            enumObjectsPtr,
-            reinterpret_cast<void*>(EnumObjects_Hook),
-            reinterpret_cast<void**>(&EnumObjects_Original)))
-    {
-        Wh_Log(L"Wh_SetFunctionHook(EnumObjects) failed.");
-        ReleaseSRWLockExclusive(&g_enumHookLock);
-        return false;
+        g_enumObjectsPtr = enumObjectsPtr;
+
+        Wh_Log(
+            L"Installing real AppsFolder EnumObjects hook: %p",
+            enumObjectsPtr
+        );
+
+        if (!Wh_SetFunctionHook(
+                enumObjectsPtr,
+                reinterpret_cast<void*>(EnumObjects_Hook),
+                reinterpret_cast<void**>(&EnumObjects_Original)))
+        {
+            Wh_Log(L"Wh_SetFunctionHook(EnumObjects) failed.");
+            ReleaseSRWLockExclusive(&g_enumHookLock);
+            return false;
+        }
+
+        g_enumHookQueued = true;
     }
 
     g_enumHookInstalling = true;
@@ -807,7 +838,6 @@ public:
 
     ~AppsFolderShellFolderWrapper()
     {
-        g_liveShellFolderWrappers.fetch_sub(1, std::memory_order_release);
         if (m_inner2)
         {
             m_inner2->Release();
@@ -858,11 +888,13 @@ public:
 
     ULONG STDMETHODCALLTYPE Release() override
     {
+        ActiveWrapperCallGuard callGuard;
         ULONG ref = InterlockedDecrement(&m_ref);
 
         if (ref == 0)
         {
             delete this;
+            g_liveShellFolderWrappers.fetch_sub(1, std::memory_order_release);
         }
 
         return ref;
@@ -1321,6 +1353,31 @@ void Wh_ModUninit()
     }
     else
     {
-        Wh_Log(L"Uninit");
+        const ULONGLONG wrapperDrainDeadline = GetTickCount64() + 2000;
+        while (g_activeWrapperCalls.load(std::memory_order_acquire) > 0 &&
+               GetTickCount64() < wrapperDrainDeadline)
+        {
+            Sleep(1);
+        }
+
+        const LONG remainingWrapperCalls =
+            g_activeWrapperCalls.load(std::memory_order_acquire);
+        if (remainingWrapperCalls > 0)
+        {
+            HMODULE pinnedModule = nullptr;
+            static int s_wrapperPinAnchor = 0;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&s_wrapperPinAnchor),
+                &pinnedModule);
+            Wh_Log(
+                L"Uninit: %ld active wrapper call(s) still running; pinning module.",
+                remainingWrapperCalls);
+        }
+        else
+        {
+            Wh_Log(L"Uninit");
+        }
     }
 }

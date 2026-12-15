@@ -106,6 +106,12 @@ class World {
         if (!column) continue
 
         await column.networkDecodeSubChunkNoCache(cy, entry.payload)
+        for (const key of this.blockOverrides.keys()) {
+          const [x, y, z] = key.split(',').map(Number)
+          if (Math.floor(x / 16) === cx && Math.floor(y / 16) === cy && Math.floor(z / 16) === cz) {
+            this.blockOverrides.delete(key)
+          }
+        }
       } catch (err) {
         console.error('❌ Gagal decode subchunk:', err?.message || err)
       }

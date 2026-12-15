@@ -150,12 +150,44 @@ OnCameraStateChange_t g_onCameraStateChangeOriginal;
 LoadLibraryExW_t g_loadLibraryExWOriginal;
 
 SRWLOCK g_epLock = SRWLOCK_INIT;
+SRWLOCK g_applyLock = SRWLOCK_INIT;
 std::atomic<bool> g_epHandled;
 uint8_t* g_patchedImmediate;
 HMODULE g_patchedModule;
 
 std::atomic<bool> g_afterInit;
 std::atomic<bool> g_applyPending;
+std::atomic<bool> g_unloading{false};
+std::atomic<LONG> g_activeHookCalls{0};
+
+struct ActiveHookGuard {
+    ActiveHookGuard() {
+        g_activeHookCalls.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~ActiveHookGuard() {
+        g_activeHookCalls.fetch_sub(1, std::memory_order_acq_rel);
+    }
+    ActiveHookGuard(const ActiveHookGuard&) = delete;
+    ActiveHookGuard& operator=(const ActiveHookGuard&) = delete;
+};
+
+void DrainActiveHookCalls(const wchar_t* phase) {
+    const ULONGLONG drainDeadline = GetTickCount64() + 2000;
+    while (g_activeHookCalls.load(std::memory_order_acquire) > 0 &&
+           GetTickCount64() < drainDeadline) {
+        Sleep(1);
+    }
+    const LONG remaining = g_activeHookCalls.load(std::memory_order_acquire);
+    if (remaining > 0) {
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&DrainActiveHookCalls), &pinned);
+        Wh_Log(L"%ls: %ld active hook call(s) still running; pinning module",
+               phase, remaining);
+    }
+}
 
 struct ModuleImage {
     const uint8_t* base;
@@ -433,6 +465,7 @@ bool WriteCodeByte(uint8_t* address, uint8_t value) {
 void WINAPI OnCameraStateChange_Hook(void* controller,
                                      const void* data,
                                      ULONG size) {
+    ActiveHookGuard activeGuard;
     if (!data || size < sizeof(KsvStreamStateEntry)) {
         g_onCameraStateChangeOriginal(controller, data, size);
         return;
@@ -540,7 +573,7 @@ HMODULE FindLoadedEpTaskbar() {
 // was queued and still needs Wh_ApplyHookOperations (after init).
 bool HandleEpTaskbar(HMODULE module) {
     AcquireSRWLockExclusive(&g_epLock);
-    if (g_epHandled.load()) {
+    if (g_epHandled.load() || g_unloading.load(std::memory_order_acquire)) {
         ReleaseSRWLockExclusive(&g_epLock);
         return false;
     }
@@ -605,23 +638,34 @@ bool HandleEpTaskbar(HMODULE module) {
 void ApplyHooksWhenAllowed() {
     // Wh_ApplyHookOperations may only run after Wh_ModInit has returned;
     // Wh_ModAfterInit applies what was queued before it.
-    g_applyPending.store(true);
-    if (g_afterInit.load() && g_applyPending.exchange(false)) {
+    AcquireSRWLockExclusive(&g_applyLock);
+    if (g_unloading.load(std::memory_order_acquire)) {
+        ReleaseSRWLockExclusive(&g_applyLock);
+        return;
+    }
+    g_applyPending.store(true, std::memory_order_release);
+    if (g_afterInit.load(std::memory_order_acquire) &&
+        g_applyPending.exchange(false, std::memory_order_acq_rel)) {
         Wh_ApplyHookOperations();
     }
+    ReleaseSRWLockExclusive(&g_applyLock);
 }
 
 HMODULE WINAPI LoadLibraryExW_Hook(LPCWSTR fileName,
                                    HANDLE file,
                                    DWORD flags) {
+    ActiveHookGuard activeGuard;
     HMODULE module = g_loadLibraryExWOriginal(fileName, file, flags);
-    if (module && fileName && !g_epHandled.load() &&
+    const DWORD lastError = GetLastError();
+    if (!g_unloading.load(std::memory_order_acquire) && module && fileName &&
+        !g_epHandled.load(std::memory_order_acquire) &&
         (reinterpret_cast<ULONG_PTR>(module) & 3) == 0 &&
         MentionsEpTaskbar(fileName) && IsEpTaskbarModule(module)) {
         if (HandleEpTaskbar(module)) {
             ApplyHooksWhenAllowed();
         }
     }
+    SetLastError(lastError);
     return module;
 }
 
@@ -629,6 +673,8 @@ HMODULE WINAPI LoadLibraryExW_Hook(LPCWSTR fileName,
 
 BOOL Wh_ModInit() {
     Wh_Log(L"Init");
+    g_unloading.store(false, std::memory_order_release);
+    g_activeHookCalls.store(0, std::memory_order_release);
 
     HMODULE kernelBase = GetModuleHandleW(L"kernelbase.dll");
     auto loadLibraryExW =
@@ -653,13 +699,32 @@ BOOL Wh_ModInit() {
 }
 
 void Wh_ModAfterInit() {
-    g_afterInit.store(true);
-    if (g_applyPending.exchange(false)) {
+    AcquireSRWLockExclusive(&g_applyLock);
+    g_afterInit.store(true, std::memory_order_release);
+    if (!g_unloading.load(std::memory_order_acquire) &&
+        g_applyPending.exchange(false, std::memory_order_acq_rel)) {
         Wh_ApplyHookOperations();
     }
+    ReleaseSRWLockExclusive(&g_applyLock);
+}
+
+void Wh_ModBeforeUninit() {
+    AcquireSRWLockExclusive(&g_applyLock);
+    g_unloading.store(true, std::memory_order_release);
+    g_applyPending.store(false, std::memory_order_release);
+    ReleaseSRWLockExclusive(&g_applyLock);
+
+    DrainActiveHookCalls(L"BeforeUninit");
 }
 
 void Wh_ModUninit() {
+    AcquireSRWLockExclusive(&g_applyLock);
+    g_unloading.store(true, std::memory_order_release);
+    g_applyPending.store(false, std::memory_order_release);
+    ReleaseSRWLockExclusive(&g_applyLock);
+
+    DrainActiveHookCalls(L"Uninit");
+
     AcquireSRWLockExclusive(&g_epLock);
     if (g_patchedImmediate && g_patchedModule) {
         HMODULE currentModule = nullptr;

@@ -568,7 +568,6 @@ void CALLBACK WinEventProc(
 
         case EVENT_SYSTEM_MOVESIZEEND:
             if (hwnd == g_dragWindow) {
-                UpdateGeometryOverlay(hwnd);
                 HideGeometryOverlay();
                 g_dragWindow = nullptr;
             }

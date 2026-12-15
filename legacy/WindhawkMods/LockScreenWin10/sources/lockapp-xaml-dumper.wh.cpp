@@ -1198,21 +1198,33 @@ static constexpr CLSID CLSID_WindhawkTAP = {
     0x40e8,
     {0xa4, 0x32, 0xf5, 0x91, 0x6b, 0x64, 0x27, 0xe5}};
 
+std::mutex g_visualTreeWatcherMutex;
+std::atomic<DWORD> g_tapUiThreadId{0};
+
 class WindhawkTAP
     : public winrt::implements<WindhawkTAP, IObjectWithSite,
                                winrt::non_agile> {
 public:
     HRESULT STDMETHODCALLTYPE SetSite(IUnknown* site) override try {
-        if (g_visualTreeWatcher) {
-            g_visualTreeWatcher->UnadviseVisualTreeChange();
-            g_visualTreeWatcher = nullptr;
+        winrt::com_ptr<VisualTreeWatcher> oldWatcher;
+        {
+            std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
+            oldWatcher = std::move(g_visualTreeWatcher);
+        }
+        if (oldWatcher) {
+            oldWatcher->UnadviseVisualTreeChange();
+            oldWatcher = nullptr;
         }
 
         m_site.copy_from(site);
         if (m_site) {
-            // InitializeXamlDiagnosticsEx loads our module once more.
-            FreeLibrary(GetCurrentModuleHandle());
-            g_visualTreeWatcher = winrt::make_self<VisualTreeWatcher>(m_site);
+            // Keep the module reference acquired by InitializeXamlDiagnosticsEx
+            // while the COM site is live so the DLL cannot be unloaded out from
+            // under active XAML diagnostics callbacks.
+            g_tapUiThreadId.store(GetCurrentThreadId(), std::memory_order_release);
+            auto newWatcher = winrt::make_self<VisualTreeWatcher>(m_site);
+            std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
+            g_visualTreeWatcher = std::move(newWatcher);
         }
         return S_OK;
     } catch (...) {
@@ -1232,6 +1244,9 @@ struct SimpleFactory
     : winrt::implements<SimpleFactory<T>, IClassFactory, winrt::non_agile> {
     HRESULT STDMETHODCALLTYPE CreateInstance(IUnknown* outer, REFIID riid,
                                              void** object) override try {
+        if (!object) {
+            return E_POINTER;
+        }
         if (outer) {
             return CLASS_E_NOAGGREGATION;
         }
@@ -1300,10 +1315,43 @@ void InitializeTap() {
     }
 }
 
+void UninitializeTapOnCurrentThread() {
+    winrt::com_ptr<VisualTreeWatcher> watcher;
+    {
+        std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
+        watcher = std::move(g_visualTreeWatcher);
+    }
+    if (watcher) {
+        watcher->UnadviseVisualTreeChange();
+        watcher = nullptr;
+    }
+    g_initialized = false;
+}
+
 void UninitializeTap() {
-    if (g_visualTreeWatcher) {
-        g_visualTreeWatcher->UnadviseVisualTreeChange();
-        g_visualTreeWatcher = nullptr;
+    const DWORD uiTid = g_tapUiThreadId.load(std::memory_order_acquire);
+    if (uiTid == 0 || uiTid == GetCurrentThreadId()) {
+        UninitializeTapOnCurrentThread();
+        return;
+    }
+
+    // VisualTreeWatcher lives on the CoreWindow UI STA; never invoke
+    // UnadviseVisualTreeChange cross-apartment from the unload thread.
+    winrt::com_ptr<VisualTreeWatcher> watcher;
+    {
+        std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
+        watcher = std::move(g_visualTreeWatcher);
+    }
+    if (watcher) {
+        HMODULE pinnedModule = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&UninitializeTap), &pinnedModule);
+        Wh_Log(L"Skipping cross-apartment UnadviseVisualTreeChange on tid=%lu (uiTid=%lu); pinning module",
+               GetCurrentThreadId(), uiTid);
+        // Detach so ~VisualTreeWatcher() is not invoked cross-apartment on the unload thread.
+        watcher.detach();
     }
     g_initialized = false;
 }
@@ -1430,6 +1478,9 @@ std::vector<HWND> GetCoreWindows() {
 
 __declspec(dllexport) _Use_decl_annotations_ STDAPI
 DllGetClassObject(REFCLSID rclsid, REFIID riid, LPVOID* object) try {
+    if (!object) {
+        return E_POINTER;
+    }
     if (rclsid != CLSID_WindhawkTAP) {
         return CLASS_E_CLASSNOTAVAILABLE;
     }
@@ -1474,6 +1525,23 @@ void Wh_ModAfterInit() {
         Wh_Log(L"Existing LockApp CoreWindow: %p", hWnd);
         if (RunFromWindowThread(hWnd, [](PVOID) { InitializeTap(); }, nullptr)) {
             break;
+        }
+    }
+}
+
+void Wh_ModBeforeUninit() {
+    // Marshal UnadviseVisualTreeChange onto the CoreWindow UI thread while
+    // RunFromWindowThread is still enabled.
+    const DWORD uiTid = g_tapUiThreadId.load(std::memory_order_acquire);
+    if (uiTid != 0) {
+        auto windows = GetCoreWindows();
+        for (HWND hWnd : windows) {
+            if (GetWindowThreadProcessId(hWnd, nullptr) == uiTid &&
+                RunFromWindowThread(
+                    hWnd, [](PVOID) { UninitializeTapOnCurrentThread(); },
+                    nullptr)) {
+                break;
+            }
         }
     }
 }

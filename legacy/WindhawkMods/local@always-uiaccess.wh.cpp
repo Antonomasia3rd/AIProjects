@@ -183,6 +183,7 @@ struct Settings {
 
 using SettingsSnapshot = std::shared_ptr<const Settings>;
 
+static SRWLOCK g_settingsLock = SRWLOCK_INIT;
 static SettingsSnapshot g_settings = std::make_shared<const Settings>();
 
 #pragma pack(push, 1)
@@ -603,7 +604,10 @@ static DWORD ClampDword(DWORD value, DWORD minimum, DWORD maximum) {
 }
 
 static SettingsSnapshot GetSettingsSnapshot() {
-    return std::atomic_load_explicit(&g_settings, std::memory_order_acquire);
+    AcquireSRWLockShared(&g_settingsLock);
+    SettingsSnapshot snapshot = g_settings;
+    ReleaseSRWLockShared(&g_settingsLock);
+    return snapshot;
 }
 
 static SettingsSnapshot LoadSettings() {
@@ -634,10 +638,9 @@ static SettingsSnapshot LoadSettings() {
         5000);
 
     SettingsSnapshot snapshot = settings;
-    std::atomic_store_explicit(
-        &g_settings,
-        snapshot,
-        std::memory_order_release);
+    AcquireSRWLockExclusive(&g_settingsLock);
+    g_settings = snapshot;
+    ReleaseSRWLockExclusive(&g_settingsLock);
     return snapshot;
 }
 
@@ -1013,9 +1016,62 @@ static bool SearchPathToString(PCWSTR fileName, std::wstring* resolved) {
     }
 }
 
+static bool IsExistingFilePath(PCWSTR path) {
+    DWORD attrs = GetFileAttributesW(path);
+    return attrs != INVALID_FILE_ATTRIBUTES &&
+           (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+static bool TryResolveExistingTargetCandidate(const std::wstring& rawCandidate,
+                                              std::wstring* resolved) {
+    std::wstring target = ExpandEnvironmentStringsToString(rawCandidate.c_str());
+    TrimStringInPlace(&target);
+    if (target.empty()) {
+        return false;
+    }
+
+    if (IsAbsolutePath(target.c_str()) || wcschr(target.c_str(), L'\') ||
+        wcschr(target.c_str(), L'/')) {
+        if (IsExistingFilePath(target.c_str())) {
+            *resolved = FullPathToString(target.c_str());
+            return !resolved->empty();
+        }
+        std::wstring withExe = target + L".exe";
+        if (IsExistingFilePath(withExe.c_str())) {
+            *resolved = FullPathToString(withExe.c_str());
+            return !resolved->empty();
+        }
+        return false;
+    }
+
+    return SearchPathToString(target.c_str(), resolved);
+}
+
 static bool ResolveCreateProcessTargetPath(LPCWSTR applicationName,
                                            LPCWSTR commandLine,
                                            std::wstring* resolved) {
+    if (!(applicationName && *applicationName) && commandLine) {
+        const WCHAR* start = commandLine;
+        while (*start == L' ' || *start == L'	') {
+            ++start;
+        }
+        if (*start && *start != L'"') {
+            const WCHAR* scan = start;
+            while (*scan) {
+                while (*scan && *scan != L' ' && *scan != L'	') {
+                    ++scan;
+                }
+                std::wstring prefix(start, scan);
+                if (TryResolveExistingTargetCandidate(prefix, resolved)) {
+                    return true;
+                }
+                while (*scan == L' ' || *scan == L'	') {
+                    ++scan;
+                }
+            }
+        }
+    }
+
     std::wstring rawTarget =
         applicationName && *applicationName
             ? std::wstring(applicationName)
@@ -1989,10 +2045,12 @@ static bool BuildHardenedEnvironmentAndCwd(HANDLE token,
     return true;
 }
 
-static bool CreateUIAccessTargetProcessForClient(DWORD clientPid,
-                                                 const UIAccessRequest* request,
-                                                 const Settings& settings,
-                                                 UIAccessResponse* response) {
+static bool CreateUIAccessTargetProcessForClient(
+    DWORD clientPid,
+    const UIAccessRequest* request,
+    const Settings& settings,
+    UIAccessResponse* response,
+    HANDLE* createdProcessHandleOut = nullptr) {
     response->size = sizeof(*response);
 
     if (!IsLocalDrivePath(request->exe)) {
@@ -2187,14 +2245,20 @@ static bool CreateUIAccessTargetProcessForClient(DWORD clientPid,
     response->message[0] = L'\0';
 
     CloseHandle(processInfo.hThread);
-    CloseHandle(processInfo.hProcess);
+    if (createdProcessHandleOut) {
+        *createdProcessHandleOut = processInfo.hProcess;
+    } else {
+        CloseHandle(processInfo.hProcess);
+    }
     return true;
 }
 
-static bool CreateUIAccessProcessForClient(DWORD clientPid,
-                                           const UIAccessRequest* request,
-                                           const Settings& settings,
-                                           UIAccessResponse* response) {
+static bool CreateUIAccessProcessForClient(
+    DWORD clientPid,
+    const UIAccessRequest* request,
+    const Settings& settings,
+    UIAccessResponse* response,
+    HANDLE* createdProcessHandleOut = nullptr) {
     response->size = sizeof(*response);
 
     if (!IsLocalDrivePath(request->exe)) {
@@ -2354,7 +2418,11 @@ static bool CreateUIAccessProcessForClient(DWORD clientPid,
     response->message[0] = L'\0';
 
     CloseHandle(processInfo.hThread);
-    CloseHandle(processInfo.hProcess);
+    if (createdProcessHandleOut) {
+        *createdProcessHandleOut = processInfo.hProcess;
+    } else {
+        CloseHandle(processInfo.hProcess);
+    }
     return true;
 }
 
@@ -2746,6 +2814,7 @@ static DWORD WINAPI PipeServerThread(LPVOID) {
             }
         }
 
+        HANDLE createdProcess = nullptr;
         if (requestReady) {
             SettingsSnapshot settings = GetSettingsSnapshot();
             if (request->flags & kRequestFlagCreateTargetProcess) {
@@ -2757,7 +2826,8 @@ static DWORD WINAPI PipeServerThread(LPVOID) {
                         clientPid,
                         request.get(),
                         *settings,
-                        &response);
+                        &response,
+                        &createdProcess);
                 }
             } else if (request->flags & kRequestFlagPatchTargetProcessToken) {
                 DWORD targetPid = request->targetPid;
@@ -2804,7 +2874,8 @@ static DWORD WINAPI PipeServerThread(LPVOID) {
                         clientPid,
                         request.get(),
                         *settings,
-                        &response);
+                        &response,
+                        &createdProcess);
                 }
             }
         }
@@ -2816,13 +2887,21 @@ static DWORD WINAPI PipeServerThread(LPVOID) {
             sizeof(response),
             &bytesWritten);
         if ((!writeOk || bytesWritten != sizeof(response)) &&
-            response.success && clientPid) {
-            CloseDuplicatedHandleInClient(
-                clientPid,
-                response.processHandle);
-            CloseDuplicatedHandleInClient(
-                clientPid,
-                response.threadHandle);
+            response.success) {
+            if (createdProcess) {
+                TerminateProcess(createdProcess, ERROR_BROKEN_PIPE);
+            }
+            if (clientPid) {
+                CloseDuplicatedHandleInClient(
+                    clientPid,
+                    response.processHandle);
+                CloseDuplicatedHandleInClient(
+                    clientPid,
+                    response.threadHandle);
+            }
+        }
+        if (createdProcess) {
+            CloseHandle(createdProcess);
         }
         DisconnectNamedPipe(pipe);
         CloseHandle(pipe);
@@ -3149,7 +3228,8 @@ static bool BrokerCanPreserveCreateProcessRequest(
     }
 
     if ((creationFlags &
-         ~(kAllowedProxiedCreationFlags | CREATE_UNICODE_ENVIRONMENT)) != 0 ||
+         ~(kAllowedProxiedCreationFlags | REALTIME_PRIORITY_CLASS |
+           CREATE_UNICODE_ENVIRONMENT)) != 0 ||
         (startupInfo->dwFlags & ~STARTF_USESHOWWINDOW) != 0) {
         return false;
     }

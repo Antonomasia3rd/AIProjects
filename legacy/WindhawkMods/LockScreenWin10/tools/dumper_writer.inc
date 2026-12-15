@@ -1,4 +1,6 @@
 // File I/O and UTF-8 conversion run on one worker. Producers only queue text.
+HMODULE GetCurrentModuleHandle();
+
 class DumpWriter {
 public:
     ~DumpWriter() { Close(); }
@@ -23,22 +25,39 @@ public:
                           nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
         if (m_file==INVALID_HANDLE_VALUE) return false;
         m_path=path; m_byteLimit=byteLimit; m_queueLimit=queueLimit;
+        { std::lock_guard lock(m_mutex); m_stopping=false; }
+        m_accepting.store(true);
         m_wake=CreateEventW(nullptr,FALSE,FALSE,nullptr);
         if (m_wake) m_thread=CreateThread(nullptr,0,[](void* ptr)->DWORD {
             static_cast<DumpWriter*>(ptr)->Worker(); return 0;
         },this,0,nullptr);
         if (!m_thread) {
+            m_accepting.store(false);
             DWORD error=GetLastError(); if (m_wake) CloseHandle(m_wake); m_wake=nullptr;
             CloseHandle(m_file); m_file=INVALID_HANDLE_VALUE; SetLastError(error); return false;
         }
-        m_accepting.store(true); return true;
+        return true;
     }
     void Close() noexcept {
         m_accepting.store(false);
         { std::lock_guard lock(m_mutex); m_stopping=true; if (m_wake) SetEvent(m_wake); }
-        if (m_thread) { WaitForSingleObject(m_thread,INFINITE); CloseHandle(m_thread); m_thread=nullptr; }
-        if (m_wake) { CloseHandle(m_wake); m_wake=nullptr; }
-        if (m_file!=INVALID_HANDLE_VALUE) { CloseHandle(m_file); m_file=INVALID_HANDLE_VALUE; }
+        bool workerTimedOut=false;
+        if (m_thread) {
+            DWORD wr=WaitForSingleObject(m_thread,5000);
+            if (wr!=WAIT_OBJECT_0) {
+                workerTimedOut=true;
+                HMODULE pinned=nullptr;
+                GetModuleHandleExW(
+                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
+                    reinterpret_cast<LPCWSTR>(&GetCurrentModuleHandle),&pinned);
+                Wh_Log(L"DumpWriter thread did not exit within 5000 ms (wait=%lu); pinning module",wr);
+            }
+            CloseHandle(m_thread); m_thread=nullptr;
+        }
+        if (!workerTimedOut) {
+            if (m_wake) { CloseHandle(m_wake); m_wake=nullptr; }
+            if (m_file!=INVALID_HANDLE_VALUE) { CloseHandle(m_file); m_file=INVALID_HANDLE_VALUE; }
+        }
     }
     const std::wstring& Path() const { return m_path; }
     bool HasOutput() const { return m_accepting.load(); }

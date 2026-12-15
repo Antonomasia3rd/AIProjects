@@ -259,8 +259,9 @@ inline std::wstring XmlEscape(const std::wstring& value)
 {
     std::wstring out;
     out.reserve(value.size());
-    for (wchar_t ch : value)
+    for (size_t i = 0; i < value.size(); ++i)
     {
+        const wchar_t ch = value[i];
         switch (ch)
         {
         case L'&': out += L"&amp;"; break;
@@ -269,8 +270,21 @@ inline std::wstring XmlEscape(const std::wstring& value)
         case L'"': out += L"&quot;"; break;
         case L'\'': out += L"&apos;"; break;
         default:
-            if (ch == L'\t' || ch == L'\n' || ch == L'\r' || (ch >= 0x20 && ch != 0xFFFE && ch != 0xFFFF))
+            if (ch >= 0xD800 && ch <= 0xDBFF)
+            {
+                if (i + 1 < value.size() && value[i + 1] >= 0xDC00 && value[i + 1] <= 0xDFFF)
+                {
+                    out.push_back(ch);
+                    out.push_back(value[++i]);
+                }
+            }
+            else if (ch >= 0xDC00 && ch <= 0xDFFF)
+            {
+            }
+            else if (ch == L'\t' || ch == L'\n' || ch == L'\r' || (ch >= 0x20 && ch != 0xFFFE && ch != 0xFFFF))
+            {
                 out.push_back(ch);
+            }
             break;
         }
     }
@@ -1013,6 +1027,7 @@ inline bool DecodeJsonStringUtf8Range(const std::string& json, size_t valueStart
 {
     value.clear();
     if (valueStart >= json.size() ||
+        valueEnd > json.size() ||
         valueEnd <= valueStart + 1 ||
         json[valueStart] != '"' ||
         json[valueEnd - 1] != '"')
