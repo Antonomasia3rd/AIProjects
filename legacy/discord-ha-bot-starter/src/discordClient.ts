@@ -456,6 +456,7 @@ function addCachedMessageFields(
 
 type ReactionInput = {
   partial: boolean;
+  message: { guildId: string | null };
   fetch(): Promise<MessageReaction>;
 };
 
