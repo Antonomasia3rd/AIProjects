@@ -951,14 +951,14 @@ the mod's source in LogonUITweaksResources.
     $options:
     - windows81: Windows 8.1
     - windows8: Windows 8
-  - startupVolume: off
+  - startupVolume: "off"
     $name: Show volume on startup
     $description: >-
       Shows the volume display whenever LogonUI starts: only when Bluetooth
       AVRCP volume has been active this boot (porting SndVolSSO.dll's
       WNF_BLTH_BLUETOOTH_AVRCP_VOLUME_CHANGED quirk), or always.
     $options:
-    - off: Off
+    - "off": Off
     - bluetooth: When Bluetooth audio was active (SndVolSSO quirk)
     - always: Always
   $name: Hardware button display
@@ -1600,7 +1600,7 @@ the mod's source in LogonUITweaksResources.
     - both: Drag a button, and the right-click menu
     - drag: Drag a button
     - menu: Right-click menu
-    - off: Off
+    - "off": Off
   - wrap: true
     $name: Wrap buttons that don't fit
     $description: >-
@@ -2436,7 +2436,8 @@ PCWSTR GuardedWhGetStringSetting(PCWSTR name, Args... args) {
 
     PCWSTR source = Wh_GetStringSetting(name, args...);
     if (!source) {
-        source = L"";
+        ReleaseSRWLockShared(&g_windhawkApiLock);
+        return kGuardedEmptySetting;
     }
     const size_t chars = wcslen(source);
     PWSTR copy = static_cast<PWSTR>(
@@ -8700,7 +8701,7 @@ void EnsureBatteryNotificationWatcherStarted() {
 bool StopBatteryNotificationWatcher() {
     if (g_batteryNotificationThread) {
         if (GetThreadId(g_batteryNotificationThread) == GetCurrentThreadId() ||
-            WaitForSingleObject(g_batteryNotificationThread, INFINITE) !=
+            WaitForSingleObject(g_batteryNotificationThread, 4000) !=
                 WAIT_OBJECT_0) {
             MarkCallbackRevocationFailure(
                 L"Battery notification worker exit");
@@ -39242,11 +39243,18 @@ void StartKeepingPictures() {
 void StopKeepingPictures() {
     g_keepPictures.store(false, std::memory_order_release);
     if (g_storeHookThread) {
-        WaitForSingleObject(g_storeHookThread, INFINITE);
+        if (WaitForSingleObject(g_storeHookThread, 4000) != WAIT_OBJECT_0) {
+            MarkCallbackRevocationFailure(L"LockScreen picture store hook worker");
+        }
         CloseHandle(g_storeHookThread);
         g_storeHookThread = nullptr;
     }
+    const ULONGLONG drainDeadline = GetTickCount64() + 4000;
     while (g_storeCallsInFlight.load(std::memory_order_acquire) != 0) {
+        if (GetTickCount64() >= drainDeadline) {
+            MarkCallbackRevocationFailure(L"LockScreen picture store hook call");
+            break;
+        }
         Sleep(1);
     }
 }
@@ -52780,13 +52788,17 @@ void Start() {
 }
 
 void Stop() {
+    bool timedOut = false;
     if (g_thread) {
         SetEvent(g_stop);
-        WaitForSingleObject(g_thread, INFINITE);
+        if (WaitForSingleObject(g_thread, 4000) != WAIT_OBJECT_0) {
+            timedOut = true;
+            MarkCallbackRevocationFailure(L"MediaBroker worker exit");
+        }
         CloseHandle(g_thread);
         g_thread = nullptr;
     }
-    if (g_stop) {
+    if (g_stop && !timedOut) {
         CloseHandle(g_stop);
         g_stop = nullptr;
     }
@@ -53423,13 +53435,17 @@ void Start() {
 }
 
 void Stop() {
+    bool timedOut = false;
     if (g_thread) {
         SetEvent(g_stop);
-        WaitForSingleObject(g_thread, INFINITE);
+        if (WaitForSingleObject(g_thread, 4000) != WAIT_OBJECT_0) {
+            timedOut = true;
+            MarkCallbackRevocationFailure(L"InactiveLock worker exit");
+        }
         CloseHandle(g_thread);
         g_thread = nullptr;
     }
-    if (g_stop) {
+    if (g_stop && !timedOut) {
         CloseHandle(g_stop);
         g_stop = nullptr;
     }
@@ -57725,11 +57741,15 @@ void Stop() {
         return;
     }
     const DWORD threadId = g_threadId.load(std::memory_order_acquire);
+    const ULONGLONG postDeadline = GetTickCount64() + 4000;
     // The thread may not have its message queue yet.
     while (!PostThreadMessageW(threadId, WM_QUIT, 0, 0) &&
-           WaitForSingleObject(g_thread, 10) == WAIT_TIMEOUT) {
+           WaitForSingleObject(g_thread, 10) == WAIT_TIMEOUT &&
+           GetTickCount64() < postDeadline) {
     }
-    WaitForSingleObject(g_thread, INFINITE);
+    if (WaitForSingleObject(g_thread, 4000) != WAIT_OBJECT_0) {
+        MarkCallbackRevocationFailure(L"VolumeOsd worker exit");
+    }
     CloseHandle(g_thread);
     g_thread = nullptr;
 }
@@ -57932,11 +57952,15 @@ void Stop() {
         return;
     }
     const DWORD threadId = g_threadId.load(std::memory_order_acquire);
+    const ULONGLONG postDeadline = GetTickCount64() + 4000;
     // The thread may not have its message queue yet.
     while (!PostThreadMessageW(threadId, WM_QUIT, 0, 0) &&
-           WaitForSingleObject(g_thread, 10) == WAIT_TIMEOUT) {
+           WaitForSingleObject(g_thread, 10) == WAIT_TIMEOUT &&
+           GetTickCount64() < postDeadline) {
     }
-    WaitForSingleObject(g_thread, INFINITE);
+    if (WaitForSingleObject(g_thread, 4000) != WAIT_OBJECT_0) {
+        MarkCallbackRevocationFailure(L"Screenshots worker exit");
+    }
     CloseHandle(g_thread);
     g_thread = nullptr;
 }
@@ -59881,10 +59905,14 @@ void Stop() {
         return;
     }
     const DWORD threadId = g_threadId.load(std::memory_order_acquire);
+    const ULONGLONG postDeadline = GetTickCount64() + 4000;
     while (!PostThreadMessageW(threadId, WM_QUIT, 0, 0) &&
-           WaitForSingleObject(g_thread, 10) == WAIT_TIMEOUT) {
+           WaitForSingleObject(g_thread, 10) == WAIT_TIMEOUT &&
+           GetTickCount64() < postDeadline) {
     }
-    WaitForSingleObject(g_thread, INFINITE);
+    if (WaitForSingleObject(g_thread, 4000) != WAIT_OBJECT_0) {
+        MarkCallbackRevocationFailure(L"SecondaryMonitors worker exit");
+    }
     CloseHandle(g_thread);
     g_thread = nullptr;
 }
@@ -62046,7 +62074,9 @@ void Stop() {
         SetEvent(g_stopEvent);
     }
     if (g_watcherThread) {
-        WaitForSingleObject(g_watcherThread, INFINITE);
+        if (WaitForSingleObject(g_watcherThread, 4000) != WAIT_OBJECT_0) {
+            MarkCallbackRevocationFailure(L"LockAppHost watcher exit");
+        }
         CloseHandle(g_watcherThread);
         g_watcherThread = nullptr;
     }
@@ -62505,12 +62535,20 @@ BOOL Wh_ModInit() {
         StopBatteryNotificationWatcher();
 
         if (g_batteryResolverThread) {
-            WaitForSingleObject(g_batteryResolverThread, INFINITE);
+            if (WaitForSingleObject(g_batteryResolverThread, 4000) !=
+                WAIT_OBJECT_0) {
+                MarkCallbackRevocationFailure(
+                    L"Battery symbol resolver worker exit");
+            }
             CloseHandle(g_batteryResolverThread);
             g_batteryResolverThread = nullptr;
         }
         if (g_classicClockResolverThread) {
-            WaitForSingleObject(g_classicClockResolverThread, INFINITE);
+            if (WaitForSingleObject(g_classicClockResolverThread, 4000) !=
+                WAIT_OBJECT_0) {
+                MarkCallbackRevocationFailure(
+                    L"Classic clock symbol resolver worker exit");
+            }
             CloseHandle(g_classicClockResolverThread);
             g_classicClockResolverThread = nullptr;
         }
@@ -62589,7 +62627,7 @@ bool WaitForWindhawkApiWorkers() {
             continue;
         }
         if (GetThreadId(worker) == GetCurrentThreadId() ||
-            WaitForSingleObject(worker, INFINITE) != WAIT_OBJECT_0) {
+            WaitForSingleObject(worker, 4000) != WAIT_OBJECT_0) {
             return false;
         }
     }
@@ -62766,11 +62804,36 @@ void Wh_ModUninit() {
             &ignored);
     }
 
-    if (g_hookThread) {
-        WaitForSingleObject(g_hookThread, INFINITE);
-        CloseHandle(g_hookThread);
-        g_hookThread = nullptr;
+    bool modulePinned = false;
+    auto pinModuleForTimeout = [&modulePinned](const wchar_t* name, DWORD timeoutMs) {
+        if (!modulePinned) {
+            HMODULE pinnedModule = nullptr;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&Wh_ModUninit),
+                &pinnedModule);
+            modulePinned = true;
+        }
+        ModLog(L"%s thread did not exit within %lums during uninit; pinned module to avoid unloading active code",
+               name, timeoutMs);
+    };
+    auto joinBoundedThread = [&pinModuleForTimeout](HANDLE& thread, const wchar_t* name, DWORD timeoutMs) {
+        if (!thread) {
+            return;
+        }
+        if (WaitForSingleObject(thread, timeoutMs) != WAIT_OBJECT_0) {
+            pinModuleForTimeout(name, timeoutMs);
+        }
+        CloseHandle(thread);
+        thread = nullptr;
+    };
+
+    if (g_callbackRevocationFailed.load(std::memory_order_acquire)) {
+        pinModuleForTimeout(L"Subsystem worker", 4000);
     }
+
+    joinBoundedThread(g_hookThread, L"Hook", 4000);
     // In case the hook thread pointed LogonUX's import here after
     // Wh_ModBeforeUninit.
     CustomScale::UnhookAccountPictureScale();
@@ -62781,32 +62844,17 @@ void Wh_ModUninit() {
     LockScreen::ReleaseLockRoutineModule();
     CustomScale::AfterUnhook();
 
-    if (g_lateAttachCompletedEvent) {
+    if (!modulePinned && g_lateAttachCompletedEvent) {
         CloseHandle(g_lateAttachCompletedEvent);
         g_lateAttachCompletedEvent = nullptr;
     }
 
-    if (g_batteryResolverThread) {
-        // Windhawk's symbol API doesn't expose cancellation. Wait for the
-        // worker so it can't execute code after this mod DLL is unloaded.
-        WaitForSingleObject(g_batteryResolverThread, INFINITE);
-        CloseHandle(g_batteryResolverThread);
-        g_batteryResolverThread = nullptr;
-    }
-
-    if (g_classicClockResolverThread) {
-        // Same rule as the Battery symbol worker: don't unload this mod while
-        // a Windhawk symbol enumeration can still call back into our code.
-        WaitForSingleObject(g_classicClockResolverThread, INFINITE);
-        CloseHandle(g_classicClockResolverThread);
-        g_classicClockResolverThread = nullptr;
-    }
-
-    if (g_batteryNotificationThread) {
-        WaitForSingleObject(g_batteryNotificationThread, INFINITE);
-        CloseHandle(g_batteryNotificationThread);
-        g_batteryNotificationThread = nullptr;
-    }
+    // Windhawk's symbol API doesn't expose cancellation. Wait with a bounded
+    // timeout and pin the module if the worker hasn't exited so it can't
+    // execute code after this mod DLL is unloaded.
+    joinBoundedThread(g_batteryResolverThread, L"Battery symbol resolver", 4000);
+    joinBoundedThread(g_classicClockResolverThread, L"Classic clock symbol resolver", 4000);
+    joinBoundedThread(g_batteryNotificationThread, L"Battery notification", 4000);
 
     HANDLE advancedPowerThread = nullptr;
     HANDLE dateTimeDialogThread = nullptr;
@@ -62824,8 +62872,7 @@ void Wh_ModUninit() {
         g_clockWindowMonitorThread = nullptr;
     }
 
-    bool modulePinned = false;
-    auto stopUiDialogThread = [&modulePinned](HANDLE thread, const wchar_t* name) {
+    auto stopUiDialogThread = [&pinModuleForTimeout](HANDLE thread, const wchar_t* name) {
         if (!thread) {
             return;
         }
@@ -62842,15 +62889,7 @@ void Wh_ModUninit() {
                 PostThreadMessageW(threadId, WM_QUIT, 0, 0);
             }
             if (WaitForSingleObject(thread, 3000) == WAIT_TIMEOUT) {
-                HMODULE pinnedModule = nullptr;
-                GetModuleHandleExW(
-                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                        GET_MODULE_HANDLE_EX_FLAG_PIN,
-                    reinterpret_cast<LPCWSTR>(&Wh_ModUninit),
-                    &pinnedModule);
-                modulePinned = true;
-                ModLog(L"%s thread did not exit within 3000ms during uninit; pinned module to avoid unloading active code",
-                       name);
+                pinModuleForTimeout(name, 3000);
             }
         }
         CloseHandle(thread);
@@ -62859,40 +62898,34 @@ void Wh_ModUninit() {
     stopUiDialogThread(advancedPowerThread, L"Advanced Power Options");
     stopUiDialogThread(dateTimeDialogThread, L"Date and Time");
 
-    if (sndVolWindowMonitorThread) {
-        WaitForSingleObject(sndVolWindowMonitorThread, INFINITE);
-        CloseHandle(sndVolWindowMonitorThread);
-    }
-
-    if (clockWindowMonitorThread) {
-        WaitForSingleObject(clockWindowMonitorThread, INFINITE);
-        CloseHandle(clockWindowMonitorThread);
-    }
-
-    // Process-local window classes outlive their windows unless explicitly
-    // unregistered. Leaving one registered would retain a WNDPROC pointer into
-    // this DLL after hot-disable and can crash the next hot-load via CFG or a
-    // jump into the same RVA of a newly mapped mod image.
-    UnregisterPrivateProcessWindowClass(
-        kBatteryUiBridgeClass, BatteryUiBridgeWndProc);
-    UnregisterPrivateProcessWindowClass(
-        kBatteryNotifyClass, BatteryNotifyWndProc);
-    UnregisterPrivateProcessWindowClass(
-        kLegacyVolumeUiWindowClass, LegacyVolumeUiWndProc);
+    joinBoundedThread(sndVolWindowMonitorThread, L"SndVol window monitor", 4000);
+    joinBoundedThread(clockWindowMonitorThread, L"Clock window monitor", 4000);
 
     WaitForLoadImageHookCalls();
-    CleanupBatMeterBackendAndUnload();
 
-    if (!modulePinned && g_stopEvent) {
-        CloseHandle(g_stopEvent);
-        g_stopEvent = nullptr;
-    }
-
-    LogonTypes::ForgetThreadTypes(0);
-
-    ReleaseLegacyBatteryResourceDll();
-    g_legacyBatteryThemeReady.store(false, std::memory_order_release);
     if (!modulePinned) {
+        // Process-local window classes outlive their windows unless explicitly
+        // unregistered. Leaving one registered would retain a WNDPROC pointer into
+        // this DLL after hot-disable and can crash the next hot-load via CFG or a
+        // jump into the same RVA of a newly mapped mod image.
+        UnregisterPrivateProcessWindowClass(
+            kBatteryUiBridgeClass, BatteryUiBridgeWndProc);
+        UnregisterPrivateProcessWindowClass(
+            kBatteryNotifyClass, BatteryNotifyWndProc);
+        UnregisterPrivateProcessWindowClass(
+            kLegacyVolumeUiWindowClass, LegacyVolumeUiWndProc);
+
+        CleanupBatMeterBackendAndUnload();
+
+        if (g_stopEvent) {
+            CloseHandle(g_stopEvent);
+            g_stopEvent = nullptr;
+        }
+
+        LogonTypes::ForgetThreadTypes(0);
+
+        ReleaseLegacyBatteryResourceDll();
+        g_legacyBatteryThemeReady.store(false, std::memory_order_release);
         ReleaseLifecycleGuardEvent();
     }
 }

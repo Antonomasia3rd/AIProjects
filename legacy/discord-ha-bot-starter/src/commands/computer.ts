@@ -156,7 +156,7 @@ async function sendComputerAudit(
   if (!channelId) return;
 
   const channel = await interaction.client.channels.fetch(channelId).catch(() => null);
-  if (!channel?.isTextBased() || channel.isDMBased()) return;
+  if (!channel?.isSendable() || channel.isDMBased()) return;
 
   const ok = row?.status === "completed";
   const embed = new EmbedBuilder()

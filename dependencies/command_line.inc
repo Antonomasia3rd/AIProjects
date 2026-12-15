@@ -201,13 +201,16 @@ inline bool ParseIniSetSpec(
     if (hasLineBreakOrNul(setting.section) ||
         hasLineBreakOrNul(setting.key) ||
         hasLineBreakOrNul(setting.value) ||
-        setting.section.find_first_of(L"[]") != std::wstring::npos)
+        setting.section.find_first_of(L"[]") != std::wstring::npos ||
+        setting.key.find_first_of(L"[]") != std::wstring::npos ||
+        setting.key.front() == L';' ||
+        setting.key.front() == L'#')
     {
         if (errorKind)
         {
             *errorKind = IniSetSpecError::UnsafeCharacters;
         }
-        error = L"--set section, key, and value must stay on one INI line; section names cannot contain brackets.";
+        error = L"--set section, key, and value must stay on one INI line; section and key names cannot contain brackets, and keys cannot start with ';' or '#'.";
         return false;
     }
     return true;

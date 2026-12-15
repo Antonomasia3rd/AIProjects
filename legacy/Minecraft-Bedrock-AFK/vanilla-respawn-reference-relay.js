@@ -44,12 +44,17 @@ if (!Number.isSafeInteger(MAX_CAPTURE_BYTES) || MAX_CAPTURE_BYTES < 65536 || MAX
   throw new Error('MC_REF_MAX_CAPTURE_BYTES must be an integer from 65536 through 1073741824')
 }
 
-const normalizedListenHost = LISTEN_HOST.trim().toLowerCase()
-const normalizedTargetHost = TARGET_HOST.trim().toLowerCase()
+function canonicalLocalHost (host) {
+  const h = String(host || '').trim().toLowerCase()
+  if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return '127.0.0.1'
+  return h
+}
+const normalizedListenHost = canonicalLocalHost(LISTEN_HOST)
+const normalizedTargetHost = canonicalLocalHost(TARGET_HOST)
 const isSameLocalEndpoint =
   normalizedListenHost === normalizedTargetHost ||
   ((normalizedListenHost === '0.0.0.0' || normalizedListenHost === '::') &&
-    (normalizedTargetHost === '127.0.0.1' || normalizedTargetHost === 'localhost' || normalizedTargetHost === '::1'))
+    normalizedTargetHost === '127.0.0.1')
 if (isSameLocalEndpoint && LISTEN_PORT === TARGET_PORT) {
   console.error(
     `REF-RELAY: refusing to start with UDP loopback configuration (${LISTEN_HOST}:${LISTEN_PORT} -> ${TARGET_HOST}:${TARGET_PORT}). ` +
@@ -210,14 +215,14 @@ const relay = new Relay({
   host: LISTEN_HOST,
   port: LISTEN_PORT,
 
-  // Keep downstream authentication enabled: this is a real retail-client reference.
-  offline: false,
+  // Keep downstream authentication enabled by default: this is a real retail-client reference.
+  offline: process.env.MC_REF_OFFLINE === 'true',
 
   destination: {
     host: TARGET_HOST,
     port: TARGET_PORT,
-    transport: 'raknet',
-    offline: false
+    transport: process.env.MC_REF_TARGET_TRANSPORT || 'raknet',
+    offline: process.env.MC_REF_TARGET_OFFLINE === 'true'
   },
 
   profilesFolder: PROFILES_DIR,
@@ -347,6 +352,7 @@ relay.on('connect', player => {
     closeTimer = setTimeout(() => {
       closeCapture('post-death-window-complete')
     }, POST_DEATH_MS)
+    closeTimer.unref?.()
   }
 
   function isSelf (params) {
@@ -553,6 +559,9 @@ Promise.resolve(relay.listen())
   })
   .catch(err => {
     console.error('❌ Could not start relay:', safe(err?.stack || String(err)))
+    try {
+      relay.close?.()
+    } catch {}
     process.exitCode = 1
   })
 

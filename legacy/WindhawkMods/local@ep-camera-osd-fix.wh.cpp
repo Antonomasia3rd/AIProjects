@@ -360,17 +360,21 @@ bool LoadsProcessIdFormat(const ModuleImage& image, const Range& function) {
     constexpr Pattern kLeaRdx[] = {0x48, 0x8D, 0x15};
     bool found = false;
     ForEachMatch(function, kLeaRdx, [&](const uint8_t* p) {
-        if (function.end - p < 7) {
+        if (function.end < p || static_cast<size_t>(function.end - p) < 7) {
             return true;
         }
         int32_t rel;
         memcpy(&rel, p + 3, sizeof(rel));
-        const uint8_t* target = p + 7 + rel;
-        if (target >= image.base &&
-            target + sizeof(kFormat) <= image.base + image.size &&
-            memcmp(target, kFormat, sizeof(kFormat)) == 0) {
-            found = true;
-            return false;
+        const intptr_t curOffset = static_cast<intptr_t>(p - image.base) + 7;
+        const intptr_t targetOffset = curOffset + static_cast<intptr_t>(rel);
+        if (targetOffset >= 0 &&
+            static_cast<size_t>(targetOffset) <= image.size &&
+            image.size - static_cast<size_t>(targetOffset) >= sizeof(kFormat)) {
+            const uint8_t* target = image.base + targetOffset;
+            if (memcmp(target, kFormat, sizeof(kFormat)) == 0) {
+                found = true;
+                return false;
+            }
         }
         return true;
     });
@@ -419,8 +423,9 @@ uint8_t* FindLockScreenStateImmediate(const ModuleImage& image) {
             unsigned rva = static_cast<unsigned>(p - image.base);
             Range function;
             if (!LookupFunction(image, p, &function) || function.begin != p ||
-                function.end - p < static_cast<ptrdiff_t>(
-                                       kShowCameraStateCallRel + 4)) {
+                function.end < p ||
+                static_cast<size_t>(function.end - p) <
+                    kShowCameraStateCallRel + 4) {
                 Wh_Log(L"Show camera state match at RVA 0x%X is not a "
                        L"function start",
                        rva);
@@ -428,10 +433,15 @@ uint8_t* FindLockScreenStateImmediate(const ModuleImage& image) {
             }
             int32_t rel;
             memcpy(&rel, p + kShowCameraStateCallRel, sizeof(rel));
-            const uint8_t* slot = p + kShowCameraStateCallRel + 4 + rel;
+            const intptr_t curOffset =
+                static_cast<intptr_t>(p - image.base) +
+                static_cast<intptr_t>(kShowCameraStateCallRel + 4);
+            const intptr_t slotOffset = curOffset + static_cast<intptr_t>(rel);
             void* callee = nullptr;
-            if (slot >= image.base &&
-                slot + sizeof(void*) <= image.base + image.size) {
+            if (slotOffset >= 0 &&
+                static_cast<size_t>(slotOffset) <= image.size &&
+                image.size - static_cast<size_t>(slotOffset) >= sizeof(void*)) {
+                const uint8_t* slot = image.base + slotOffset;
                 memcpy(&callee, slot, sizeof(callee));
             }
             if (!postMessageW || callee != postMessageW) {

@@ -221,8 +221,15 @@ static void ReadCookies(const std::shared_ptr<State>& state, bool saving) {
             try {
                 UINT count = 0;
                 if (FAILED(result) || !cookies || FAILED(cookies->get_Count(&count)) || count > 512) throw std::runtime_error("cookies");
-                std::map<std::wstring, std::wstring> values;
-                struct MapWipe { std::map<std::wstring, std::wstring>& m; ~MapWipe() { for (auto& kv : m) WipeWString(kv.second); } } valuesWipe{values};
+                struct CookieEntry { std::wstring value, domain; };
+                std::map<std::wstring, CookieEntry> values;
+                struct MapWipe { std::map<std::wstring, CookieEntry>& m; ~MapWipe() { for (auto& kv : m) WipeWString(kv.second.value); } } valuesWipe{values};
+                const auto domainSpecificity = [](std::wstring d) {
+                    d = aip::ToLower(d);
+                    const bool exact = !d.empty() && d.front() != L'.';
+                    if (!exact && !d.empty()) d.erase(0, 1);
+                    return std::make_pair(d.size(), exact ? 1 : 0);
+                };
                 for (UINT index = 0; index < count; ++index) {
                     ComPtr<ICoreWebView2Cookie> cookie; std::wstring domain, name, value;
                     struct ValueWipe { std::wstring& s; ~ValueWipe() { WipeWString(s); } } valueWipe{value};
@@ -232,12 +239,21 @@ static void ReadCookies(const std::shared_ptr<State>& state, bool saving) {
                     name = aip::ToLower(name);
                     if (name != L"ltoken" && name != L"ltuid" && name != L"ltoken_v2" && name != L"ltuid_v2") continue;
                     if (!CookieString(cookie.Get(), &ICoreWebView2Cookie::get_Value, value, 4096)) throw std::runtime_error("size");
-                    const auto inserted = values.emplace(name, value);
-                    if (!inserted.second && inserted.first->second != value) throw std::runtime_error("ambiguous");
+                    const auto inserted = values.emplace(name, CookieEntry{value, domain});
+                    if (!inserted.second && inserted.first->second.value != value) {
+                        const auto candidateSpec = domainSpecificity(domain);
+                        const auto existingSpec = domainSpecificity(inserted.first->second.domain);
+                        if (candidateSpec > existingSpec) {
+                            WipeWString(inserted.first->second.value);
+                            inserted.first->second = CookieEntry{value, domain};
+                        } else if (candidateSpec == existingSpec) {
+                            throw std::runtime_error("ambiguous");
+                        }
+                    }
                 }
-                const bool v2 = !values[L"ltoken_v2"].empty() && !values[L"ltuid_v2"].empty();
-                std::wstring token = v2 ? values[L"ltoken_v2"] : values[L"ltoken"];
-                std::wstring user = v2 ? values[L"ltuid_v2"] : values[L"ltuid"];
+                const bool v2 = !values[L"ltoken_v2"].value.empty() && !values[L"ltuid_v2"].value.empty();
+                std::wstring token = v2 ? values[L"ltoken_v2"].value : values[L"ltoken"].value;
+                std::wstring user = v2 ? values[L"ltuid_v2"].value : values[L"ltuid"].value;
                 struct TokenWipe { std::wstring& t; std::wstring& u; ~TokenWipe() { WipeWString(t); WipeWString(u); } } tokenWipe{token, user};
                 if (token.empty() || user.empty()) {
                     SetBusy(state, false); SetSignInStatus(state, L"Complete HoYoLAB sign-in and any security verification, then select Find game accounts. No account was saved."); return S_OK;
@@ -572,25 +588,33 @@ static bool OpenEmbeddedNotesSignInTarget(HWND owner, int resource, const std::w
     const auto child = [&](const wchar_t* type, const wchar_t* label, DWORD style, int x, int y, int w, int h, int id) {
         HWND control = CreateWindowExW(type == std::wstring(L"EDIT") ? WS_EX_CLIENTEDGE : 0, type, label,
             WS_CHILD | WS_VISIBLE | style, x, y, w, h, state->window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), cls.hInstance, nullptr);
-        SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE); return control;
+        if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+        return control;
     };
     const auto heading = std::wstring(aip::notes::SignInGames[resource].name) + L": sign in below, find your game accounts, choose a UID/server, then save.";
-    child(L"STATIC", heading.c_str(), 0, 12, 8, 990, 22, 0);
+    const HWND headingControl = child(L"STATIC", heading.c_str(), 0, 12, 8, 990, 22, 0);
     state->find = child(L"BUTTON", L"Find game accounts", BS_PUSHBUTTON | WS_TABSTOP, 12, 34, 170, 28, ID_FIND);
     state->accounts = child(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 192, 35, 800, 200, ID_ACCOUNTS);
     state->manual = child(L"BUTTON", L"Manual game UID", BS_AUTOCHECKBOX | WS_TABSTOP, 12, 70, 156, 24, ID_MANUAL);
     const auto section = state->accountSection;
     state->uid = child(L"EDIT", IniReadS(section.c_str(), L"UID", L"").c_str(), ES_AUTOHSCROLL | WS_TABSTOP, 176, 68, 210, 26, 100);
-    SendMessageW(state->uid, EM_SETLIMITTEXT, 32, 0);
+    if (state->uid) SendMessageW(state->uid, EM_SETLIMITTEXT, 32, 0);
     state->protect = child(L"BUTTON", L"Protect saved login fields with Windows DPAPI (optional)", BS_AUTOCHECKBOX | WS_TABSTOP, 402, 70, 580, 24, 101);
     state->import = child(L"BUTTON", L"Save selected account", BS_PUSHBUTTON | WS_TABSTOP, 12, 105, 170, 28, IDOK);
-    child(L"BUTTON", L"Retry", BS_PUSHBUTTON | WS_TABSTOP, 190, 105, 70, 28, ID_RETRY);
-    child(L"BUTTON", L"Open game page", BS_PUSHBUTTON | WS_TABSTOP, 268, 105, 125, 28, ID_GAME_PAGE);
-    child(L"BUTTON", L"Clear local browser data...", BS_PUSHBUTTON | WS_TABSTOP, 401, 105, 190, 28, ID_CLEAR_LOCAL);
+    const HWND retryBtn = child(L"BUTTON", L"Retry", BS_PUSHBUTTON | WS_TABSTOP, 190, 105, 70, 28, ID_RETRY);
+    const HWND gamePageBtn = child(L"BUTTON", L"Open game page", BS_PUSHBUTTON | WS_TABSTOP, 268, 105, 125, 28, ID_GAME_PAGE);
+    const HWND clearLocalBtn = child(L"BUTTON", L"Clear local browser data...", BS_PUSHBUTTON | WS_TABSTOP, 401, 105, 190, 28, ID_CLEAR_LOCAL);
     state->retain = child(L"BUTTON", L"Remember sign-in (restarts this game view)", BS_AUTOCHECKBOX | WS_TABSTOP, 602, 107, 330, 24, ID_RETAIN);
-    SendMessageW(state->retain, BM_SETCHECK, state->retained ? BST_CHECKED : BST_UNCHECKED, 0);
-    child(L"BUTTON", L"Close", BS_PUSHBUTTON | WS_TABSTOP, 937, 105, 65, 28, IDCANCEL);
+    if (state->retain) SendMessageW(state->retain, BM_SETCHECK, state->retained ? BST_CHECKED : BST_UNCHECKED, 0);
+    const HWND closeBtn = child(L"BUTTON", L"Close", BS_PUSHBUTTON | WS_TABSTOP, 937, 105, 65, 28, IDCANCEL);
     state->status = child(L"STATIC", L"Starting embedded sign-in...", 0, 12, 145, 990, 48, 102);
+    if (!headingControl || !state->find || !state->accounts || !state->manual || !state->uid || !state->protect ||
+        !state->import || !retryBtn || !gamePageBtn || !clearLocalBtn || !state->retain || !closeBtn || !state->status) {
+        const HWND window = state->window;
+        DestroyWindow(window);
+        windows.erase(window);
+        return false;
+    }
     SetBusy(state, false); ShowWindow(state->window, SW_SHOW); SetForegroundWindow(state->window);
     PWSTR local = nullptr;
     if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT, nullptr, &local))) { DestroyWindow(state->window); return false; }

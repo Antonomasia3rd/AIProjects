@@ -535,7 +535,7 @@ static std::wstring ExpandTokens(const std::wstring& value, const ProgramConfig&
         bool sanitize;
     };
     const TokenEntry tokens[] = {
-        { L"{ProgramName}", &program.name, false },
+        { L"{ProgramName}", &program.name, true },
         { L"{SessionId}", &sessionIdText, false },
         { L"{UserName}", &session.userName, true },
         { L"{Domain}", &session.domain, true },

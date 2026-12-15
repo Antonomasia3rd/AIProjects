@@ -59,7 +59,19 @@ struct State {
     std::chrono::steady_clock::time_point deadline;
     std::shared_ptr<aip::kuro::auth::Credentials> credentials;std::shared_ptr<Job> job;
     ComPtr<ICoreWebView2Environment> environment;ComPtr<ICoreWebView2Controller> controller;ComPtr<ICoreWebView2> view;
+    EventRegistrationToken navStartingToken{},newWindowToken{},navCompletedToken{},webMessageToken{},processFailedToken{};
+    bool hasNavStartingToken=false,hasNewWindowToken=false,hasNavCompletedToken=false,hasWebMessageToken=false,hasProcessFailedToken=false;
+    void UnregisterWebViewEvents() noexcept {
+        if(view){
+            if(hasNavStartingToken){view->remove_NavigationStarting(navStartingToken);hasNavStartingToken=false;}
+            if(hasNewWindowToken){view->remove_NewWindowRequested(newWindowToken);hasNewWindowToken=false;}
+            if(hasNavCompletedToken){view->remove_NavigationCompleted(navCompletedToken);hasNavCompletedToken=false;}
+            if(hasWebMessageToken){view->remove_WebMessageReceived(webMessageToken);hasWebMessageToken=false;}
+            if(hasProcessFailedToken){view->remove_ProcessFailed(processFailedToken);hasProcessFailedToken=false;}
+        }
+    }
     ~State(){
+        UnregisterWebViewEvents();
         if(controller)controller->Close();
         view.Reset();controller.Reset();environment.Reset();
         CleanupBrowserDataWithRetry(browserData);
@@ -112,6 +124,7 @@ static void ShowChallenge(const std::shared_ptr<State>& state){
 static void CloseBrowser(const std::shared_ptr<State>& state){
     ++state->browserGeneration;state->captcha=false;state->captchaRetry=false;state->navigationReady=state->scriptReady=false;
     state->challengeNavigation=0;state->browserLoadDeadline=0;KillTimer(state->window,2);aip::kuro::auth::Wipe(state->nonce);
+    state->UnregisterWebViewEvents();
     if(state->controller)state->controller->Close();state->view.Reset();state->controller.Reset();state->environment.Reset();
     CleanupBrowserDataWithRetry(state->browserData);
     const bool expanded=state->browserVisible;state->browserVisible=false;
@@ -173,18 +186,17 @@ static void StartCaptcha(const std::shared_ptr<State>& state){
                     if(!state->view){ChallengeUnavailable(state,L"The browser did not provide a verification view.");return S_OK;}
                     ComPtr<ICoreWebView2Settings> settings;if(SUCCEEDED(state->view->get_Settings(&settings))&&settings){
                         settings->put_AreDevToolsEnabled(FALSE);settings->put_AreDefaultContextMenusEnabled(FALSE);settings->put_IsStatusBarEnabled(FALSE);}
-                    EventRegistrationToken event{};
-                    state->view->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
+                    state->hasNavStartingToken=SUCCEEDED(state->view->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
                         [weak,generation](ICoreWebView2*,ICoreWebView2NavigationStartingEventArgs* args) noexcept ->HRESULT{
                             LPWSTR uri=nullptr;if(!args)return S_OK;
                             const auto state=weak.lock();
                             const bool allowed=state&&CurrentBrowser(state,generation)&&SUCCEEDED(args->get_Uri(&uri))&&uri&&wcscmp(uri,L"about:blank")==0;
                             if(allowed){state->navigationReady=state->scriptReady=false;state->challengeNavigation=0;args->get_NavigationId(&state->challengeNavigation);}
                             args->put_Cancel(!allowed);CoTaskMemFree(uri);return S_OK;
-                        }).Get(),&event);
-                    state->view->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>(
-                        [](ICoreWebView2*,ICoreWebView2NewWindowRequestedEventArgs* args) noexcept ->HRESULT{if(args)args->put_Handled(TRUE);return S_OK;}).Get(),&event);
-                    state->view->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>(
+                        }).Get(),&state->navStartingToken));
+                    state->hasNewWindowToken=SUCCEEDED(state->view->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+                        [](ICoreWebView2*,ICoreWebView2NewWindowRequestedEventArgs* args) noexcept ->HRESULT{if(args)args->put_Handled(TRUE);return S_OK;}).Get(),&state->newWindowToken));
+                    state->hasNavCompletedToken=SUCCEEDED(state->view->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>(
                         [weak,generation](ICoreWebView2*,ICoreWebView2NavigationCompletedEventArgs* args) noexcept ->HRESULT{try{
                             const auto state=weak.lock();if(!state||!CurrentBrowser(state,generation)||!args)return S_OK;
                             UINT64 navigation=0;args->get_NavigationId(&navigation);
@@ -192,8 +204,8 @@ static void StartCaptcha(const std::shared_ptr<State>& state){
                             BOOL success=FALSE;args->get_IsSuccess(&success);
                             if(success){state->navigationReady=true;ShowChallenge(state);}else ChallengeUnavailable(state,L"The human verification page could not load. Check the connection.");
                             return S_OK;
-                        }catch(...){BrowserFailure(weak);return E_FAIL;}}).Get(),&event);
-                    state->view->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+                        }catch(...){BrowserFailure(weak);return E_FAIL;}}).Get(),&state->navCompletedToken));
+                    state->hasWebMessageToken=SUCCEEDED(state->view->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
                         [weak,generation](ICoreWebView2*,ICoreWebView2WebMessageReceivedEventArgs* args) noexcept ->HRESULT{try{
                             const auto state=weak.lock();if(!state||!CurrentBrowser(state,generation)||!args)return S_OK;
                             BrowserString source,raw;raw.secret=true;
@@ -208,11 +220,11 @@ static void StartCaptcha(const std::shared_ptr<State>& state){
                             aip::kuro::auth::CaptchaProof proof;
                             const bool valid=bounded&&aip::kuro::auth::ParseCaptchaMessage(raw.value,state->nonce,proof);
                             if(valid){CloseBrowser(state);Status(state,L"Verification completed. Finishing Kuro sign-in...");StartJob(state,proof);}return S_OK;
-                        }catch(...){BrowserFailure(weak);return E_FAIL;}}).Get(),&event);
-                    state->view->add_ProcessFailed(Callback<ICoreWebView2ProcessFailedEventHandler>(
+                        }catch(...){BrowserFailure(weak);return E_FAIL;}}).Get(),&state->webMessageToken));
+                    state->hasProcessFailedToken=SUCCEEDED(state->view->add_ProcessFailed(Callback<ICoreWebView2ProcessFailedEventHandler>(
                         [weak,generation](ICoreWebView2*,ICoreWebView2ProcessFailedEventArgs*) noexcept ->HRESULT{try{
                             const auto state=weak.lock();if(state&&CurrentBrowser(state,generation))ChallengeUnavailable(state,L"The verification browser stopped.");return S_OK;
-                        }catch(...){BrowserFailure(weak);return E_FAIL;}}).Get(),&event);
+                        }catch(...){BrowserFailure(weak);return E_FAIL;}}).Get(),&state->processFailedToken));
                     RECT client{};GetClientRect(state->window,&client);
                     RECT viewport{0,0,(std::max)(600,static_cast<int>(client.right)-24),440};controller->put_Bounds(viewport);
                     if(FAILED(state->view->NavigateToString(aip::kuro::auth::CaptchaHtml(state->nonce).c_str())))ChallengeUnavailable(state,L"The verification page could not open.");
@@ -225,7 +237,10 @@ static void StartCaptcha(const std::shared_ptr<State>& state){
 static void StartJob(const std::shared_ptr<State>& state,const aip::kuro::auth::CaptchaProof& proof,const std::shared_ptr<Job>& retry){
     if(!Live(state)||(!retry&&!state->credentials))return;
     if(retry&&!RetryableRoles(state))return;
-    auto job=std::make_shared<Job>();job->sequence=state->sequence=++nextSequence;job->credentials=retry?retry->credentials:state->credentials;job->proof=proof;
+    auto job=std::make_shared<Job>();job->sequence=state->sequence=++nextSequence;
+    const auto& sourceCredentials=retry?retry->credentials:state->credentials;
+    job->credentials=sourceCredentials?std::make_shared<aip::kuro::auth::Credentials>(*sourceCredentials):nullptr;
+    job->proof=proof;
     if(retry){job->lookupOnly=true;job->result.status=aip::kuro::auth::Status::Authenticated;job->result.token=retry->result.token;}
     if(state->job)state->job->canceled=true;
     state->job=job;Busy(state,true);
@@ -340,7 +355,7 @@ static LRESULT CALLBACK WindowProc(HWND window,UINT message,WPARAM wParam,LPARAM
             Status(state,L"Signed in. Select your character/server, then choose Save selected account. The password has been discarded.");return 0;
         }
         if(message==WM_CLOSE){DestroyWindow(window);return 0;}
-        if(message==WM_NCDESTROY){const bool uninitCom=state->comInitialized;state->comInitialized=false;Cancel(state);state->closed=true;windows.erase(found);if(uninitCom)CoUninitialize();}
+        if(message==WM_NCDESTROY){const bool uninitCom=state->comInitialized;state->comInitialized=false;Cancel(state);state->closed=true;state->UnregisterWebViewEvents();state->view.Reset();state->controller.Reset();state->environment.Reset();windows.erase(found);if(uninitCom)CoUninitialize();}
     }catch(...){try{const auto found=windows.find(window);if(found!=windows.end()){
         Cancel(found->second);Busy(found->second,false);SetWindowTextW(found->second->status,L"Sign-in could not complete. No account was saved; retry when ready.");
     }}catch(...){}return 0;}

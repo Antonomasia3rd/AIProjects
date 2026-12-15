@@ -22,13 +22,16 @@ Seconds to wait before switching.
 .\Switch-TabletMode.ps1 -DelaySeconds 4
 Switches four seconds from now; open Start in the meantime.
 #>
-param([double]$DelaySeconds = 0)
+param(
+    [ValidateRange(0, 3600)]
+    [double]$DelaySeconds = 0
+)
 
 if (-not ('TabletModeTesting.Native' -as [type])) {
     Add-Type -Namespace TabletModeTesting -Name Native -MemberDefinition @'
 [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "FindWindowW", ExactSpelling = true)]
 public static extern System.IntPtr FindWindow(string className, string windowName);
-[DllImport("user32.dll", SetLastError = true)]
+[DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "PostMessageW", ExactSpelling = true, SetLastError = true)]
 public static extern bool PostMessage(System.IntPtr hwnd, uint message, System.IntPtr wParam, System.IntPtr lParam);
 '@
 }

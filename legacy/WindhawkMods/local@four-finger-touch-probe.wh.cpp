@@ -164,8 +164,8 @@ DWORD WINAPI WorkerThread(LPVOID) {
     bool touchInitialized = false;
     MSG msg;
     for (;;) {
-        const DWORD wait = MsgWaitForMultipleObjects(
-            1, &g_stopEvent, FALSE, INFINITE, QS_ALLINPUT);
+        const DWORD wait = MsgWaitForMultipleObjectsEx(
+            1, &g_stopEvent, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         if (wait == WAIT_OBJECT_0) {
             break;
         }
@@ -229,16 +229,33 @@ BOOL Wh_ModInit() {
         Wh_Log(L"WorkerThread hotkey initialization failed (wait=%lu)",
                waitResult);
         SetEvent(g_stopEvent);
-        WaitForSingleObject(g_thread, INFINITE);
+        bool timedOut = false;
+        if (WaitForSingleObject(g_thread, 5000) != WAIT_OBJECT_0) {
+            timedOut = true;
+            HMODULE pinned = nullptr;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&Wh_ModInit), &pinned);
+            Wh_Log(L"Timed out waiting for probe worker during init failure; pinning module");
+        }
         CloseHandle(g_thread);
         g_thread = nullptr;
-        CloseHandle(g_initEvent);
-        g_initEvent = nullptr;
-        CloseHandle(g_stopEvent);
-        g_stopEvent = nullptr;
+        if (!timedOut) {
+            CloseHandle(g_initEvent);
+            g_initEvent = nullptr;
+            CloseHandle(g_stopEvent);
+            g_stopEvent = nullptr;
+        }
         return FALSE;
     }
     return TRUE;
+}
+
+void Wh_ModBeforeUninit() {
+    if (g_stopEvent) {
+        SetEvent(g_stopEvent);
+    }
 }
 
 void Wh_ModUninit() {
@@ -246,16 +263,25 @@ void Wh_ModUninit() {
     if (g_stopEvent) {
         SetEvent(g_stopEvent);
     }
+    bool timedOut = false;
     if (g_thread) {
-        WaitForSingleObject(g_thread, INFINITE);
+        if (WaitForSingleObject(g_thread, 5000) != WAIT_OBJECT_0) {
+            timedOut = true;
+            HMODULE pinned = nullptr;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&Wh_ModUninit), &pinned);
+            Wh_Log(L"Timed out waiting for probe worker during uninit; pinning module");
+        }
         CloseHandle(g_thread);
         g_thread = nullptr;
     }
-    if (g_initEvent) {
+    if (g_initEvent && !timedOut) {
         CloseHandle(g_initEvent);
         g_initEvent = nullptr;
     }
-    if (g_stopEvent) {
+    if (g_stopEvent && !timedOut) {
         CloseHandle(g_stopEvent);
         g_stopEvent = nullptr;
     }

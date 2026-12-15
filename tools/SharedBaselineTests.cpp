@@ -137,7 +137,7 @@ static void TestIniBehavior()
         L"semi;#=name", L"Unicode \u65e5\u672c\u8a9e"
     };
     const std::vector<std::wstring> keys = {
-        L"", L"Key", L"  space key  ", L"#;[Bracket]", L"Quote\"Name",
+        L"", L"Key", L"  space key  ", L"Quote\"Name",
         L"Key\\Path", L"Trailing\\", L"Slash\\\"Name"
     };
     const std::vector<std::wstring> values = {
@@ -167,6 +167,8 @@ static void TestIniBehavior()
         {L"General]", L"Key", L"value"}, {L" General", L"Key", L"value"},
         {L"\"General\"", L"Key", L"value"}, {L"Unclosed\"", L"Key", L"value"},
         {L"General", L"a=b", L"value"}, {L"General", L"Key\nInjected", L"value"},
+        {L"General", L"Key[1]", L"value"}, {L"General", L"Key]", L"value"},
+        {L"General", L";comment", L"value"}, {L"General", L"#comment", L"value"},
         {L"General", L"Key", L"line1\nline2"}, {L"General", L"Key", L"line1\rline2"},
         {L"General", L"Key", std::wstring(L"before\0after", 12)}
     };
@@ -409,6 +411,19 @@ static void TestCommandLineBehavior()
         !aip::ParseIniSetSpec(L"section.key=value\r\n[injected]", setting, error, &errorKind) &&
             errorKind == aip::IniSetSpecError::UnsafeCharacters,
         "command-line INI override rejects value injection");
+    Check(
+        !aip::ParseIniSetSpec(L"section.key[1]=value", setting, error, &errorKind) &&
+            errorKind == aip::IniSetSpecError::UnsafeCharacters &&
+            !aip::ParseIniSetSpec(L"section.key]=value", setting, error, &errorKind) &&
+            errorKind == aip::IniSetSpecError::UnsafeCharacters &&
+            !aip::ParseIniSetSpec(L"section.;key=value", setting, error, &errorKind) &&
+            errorKind == aip::IniSetSpecError::UnsafeCharacters &&
+            !aip::ParseIniSetSpec(L"section.#key=value", setting, error, &errorKind) &&
+            errorKind == aip::IniSetSpecError::UnsafeCharacters,
+        "command-line INI override rejects bracket and comment-prefixed keys consistently with managed_ini");
+    Check(
+        aip::kDefaultIniWriteMutexWaitMs == 15000,
+        "default INI write mutex wait is bounded to 15 seconds");
 
     bool boolValue = false;
     Check(

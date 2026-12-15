@@ -75,7 +75,7 @@ struct Apartment {
 };
 
 inline bool Decode(const std::vector<std::uint8_t>& encoded, std::vector<BYTE>& bitmap,
-    UINT& width, UINT& height, std::wstring& error, Clock::time_point deadline, const SmtcCancel& canceled) {
+    UINT& width, UINT& height, std::wstring& error, Clock::time_point deadline, const SmtcCancel& canceled, bool decodePixels = true) {
     using Microsoft::WRL::ComPtr;
     bitmap.clear(); width = 0; height = 0;
     if (encoded.empty() || encoded.size() > SmtcMaximumArtworkBytes) {
@@ -109,6 +109,7 @@ inline bool Decode(const std::vector<std::uint8_t>& encoded, std::vector<BYTE>& 
     }
     if (!Continue(deadline, canceled)) { error = L"Artwork decoding timed out or was canceled."; return false; }
     width = originalWidth; height = originalHeight;
+    if (!decodePixels) return true;
     if (width > SmtcCachedArtworkDimension || height > SmtcCachedArtworkDimension) {
         const auto largest = (std::max)(width, height);
         width = (std::max)(1u, static_cast<UINT>(static_cast<std::uint64_t>(width) * SmtcCachedArtworkDimension / largest));
@@ -172,7 +173,7 @@ public:
         if (found != files_.end()) if (auto asset = found->second.lock()) return asset;
         std::vector<BYTE> bitmap;
         UINT width = 0, height = 0;
-        if (!smtc_artwork_detail::Decode(bytes, bitmap, width, height, error, deadline, canceled)) return {};
+        if (!smtc_artwork_detail::Decode(bytes, bitmap, width, height, error, deadline, canceled, !retainEncoded)) return {};
         if (retainEncoded && (width > 256 || height > 256)) { error = L"The application icon exceeds its decoded dimension limit."; return {}; }
         if (!directory_->Prepare()) { error = L"Could not create the profile's temporary artwork cache."; return {}; }
         auto asset = std::make_shared<SmtcArtworkFile>();

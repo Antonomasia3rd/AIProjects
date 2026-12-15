@@ -160,9 +160,9 @@ inline bool NativeAuthorize(const Configuration& c,const std::wstring&,const std
         sockaddr_in peer{};int peerLength=sizeof(peer);Socket client;client.value=accept(listener.value,reinterpret_cast<sockaddr*>(&peer),&peerLength);
         if(client.value==INVALID_SOCKET)continue;++attempts;if(peer.sin_addr.s_addr!=htonl(INADDR_LOOPBACK)){Reply(client.value,false);continue;}
         ioctlsocket(client.value,FIONBIO,&nonblocking);std::string request;const auto readDeadline=(std::min)(deadline,GetTickCount64()+3000);
-        while(!Canceled(cancel)&&GetTickCount64()<readDeadline&&request.size()<8192&&request.find("\r\n\r\n")==std::string::npos){
+        while(!Canceled(cancel)&&GetTickCount64()<readDeadline&&request.size()<65536&&request.find("\r\n\r\n")==std::string::npos){
             fd_set incoming{};FD_ZERO(&incoming);FD_SET(client.value,&incoming);timeval tick{0,100000};if(select(0,&incoming,nullptr,nullptr,&tick)<=0)continue;
-            char bytes[1024]{};const auto got=recv(client.value,bytes,static_cast<int>((std::min)(sizeof(bytes),8192-request.size())),0);if(got<=0)break;request.append(bytes,got);
+            char bytes[1024]{};const auto got=recv(client.value,bytes,static_cast<int>((std::min)(sizeof(bytes),65536-request.size())),0);if(got<=0)break;request.append(bytes,got);
         }
         bool denied=false;const bool valid=HttpCallback(request,host,path,state,code,denied);
         Reply(client.value,valid);Wipe(request);
@@ -432,11 +432,11 @@ inline bool ListCalendars(const Configuration& c,std::vector<CalendarChoice>& ou
     unsigned status=0;
     if(detail::ListReadableCalendars(c,access.value,output,error,bounded,hooks,800,false,&status))return true;
     if(status==401&&fromCache&&session){
-        session->Clear();error.clear();output.clear();
+        session->Clear();error.clear();output.clear();status=0;
         if(detail::Access(c,hooks,bounded,access,error,session)&&
-            detail::ListReadableCalendars(c,access.value,output,error,bounded,hooks,800))return true;
+            detail::ListReadableCalendars(c,access.value,output,error,bounded,hooks,800,false,&status))return true;
     }
-    if(session)session->Clear();return false;
+    if(session&&(status==401||status==403))session->Clear();return false;
 }
 inline bool FetchEvents(const Configuration& c,aip::datetime::UTC minimum,aip::datetime::UTC maximum,std::vector<Event>& output,
     std::wstring& error,const Cancel& cancel={},const Hooks& hooks={},Session* session=nullptr) {
@@ -444,7 +444,7 @@ inline bool FetchEvents(const Configuration& c,aip::datetime::UTC minimum,aip::d
         maximum<=minimum||maximum-minimum>32LL*86400){error=L"Google Calendar query must cover a supported positive window of at most 32 days.";return false;}
     const auto bounded=detail::Deadline(cancel,45000,hooks.inert?hooks.monotonicNow:std::function<ULONGLONG()>{});
     detail::Sensitive access;bool fromCache=false;if(!detail::Access(c,hooks,bounded,access,error,session,&fromCache))return false;
-    const auto failed=[&]{if(session)session->Clear();if(error.empty())error=L"Google Calendar request canceled or timed out.";return false;};
+    const auto failed=[&](unsigned statusCode=0){if(session&&(statusCode==401||statusCode==403))session->Clear();if(error.empty())error=L"Google Calendar request canceled or timed out.";return false;};
     const auto runFetch=[&](unsigned& status){
         status=0;std::vector<CalendarChoice> calendars;std::vector<Event> gathered;std::size_t scanned=0;
         if(c.allCalendars){
@@ -472,10 +472,10 @@ inline bool FetchEvents(const Configuration& c,aip::datetime::UTC minimum,aip::d
     unsigned status=0;
     if(runFetch(status))return true;
     if(status==401&&fromCache&&session){
-        session->Clear();error.clear();output.clear();
+        session->Clear();error.clear();output.clear();status=0;
         if(detail::Access(c,hooks,bounded,access,error,session)&&runFetch(status))return true;
     }
-    return failed();
+    return failed(status);
 }
 // Disconnect in the UI should always remove its local protected token even if
 // this best-effort server revocation fails. Google revocation affects this

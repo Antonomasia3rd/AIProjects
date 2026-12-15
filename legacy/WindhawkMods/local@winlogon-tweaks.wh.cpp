@@ -295,21 +295,22 @@ powercfg /setactive SCHEME_CURRENT
       When disabled (default), the duration above applies only to the Soft
       Lockscreen hotkey. When enabled, it overrides Windows' DelayLock interval
       for natural display-off timeouts, Screen Off, and lid close too.
-  - secureDesktopFallback: fallback
-    $name: Use LogonUI secure desktop for Lock Screen (Windows 10/11)
+  - secureDesktopFallback: "off"
+    $name: Use LogonUI secure desktop for Lock Screen (Windows 10/11, non-native)
     $description: >-
-      On Windows 10/11, Soft Lockscreen normally launches LockApp.exe and
-      escalates to a real lock if explorer.exe is not running or LockApp is
-      removed. Fallback switches to LogonUI's built-in secure-desktop
-      DelayLock (no password) when LockApp/explorer is unavailable or when
-      LogonUI Tweaks has LogonUI's own lock screen enabled; Always forces
-      Windows 8-style LogonUI soft lock; Always (soft + real locks) also
-      routes Win+L / hard locks straight to LogonUI's secure desktop.
+      Non-native override (default: off). On Windows 10/11, Soft Lockscreen
+      normally launches LockApp.exe and escalates to a real lock if explorer.exe
+      is not running or LockApp is removed. Fallback switches to LogonUI's
+      built-in secure-desktop DelayLock (no password) when LockApp/explorer is
+      unavailable or when LogonUI Tweaks has LogonUI's own lock screen enabled;
+      Always forces Windows 8-style LogonUI soft lock; Always (soft + real
+      locks) also routes Win+L / hard locks straight to LogonUI's secure
+      desktop.
     $options:
-    - fallback: Automatic fallback (LockApp/explorer missing or LogonUI lock screen enabled)
-    - always: Always use LogonUI's own lock screen for Soft Lockscreen (Windows 8 style)
-    - alwaysAllLocks: Always use LogonUI's own lock screen for soft and real locks
-    - off: Stock Windows behavior (LockApp only)
+    - "off": Stock Windows behavior (LockApp only, default)
+    - fallback: Non-native automatic fallback (LockApp/explorer missing or LogonUI lock screen enabled)
+    - always: Non-native always use LogonUI's own lock screen for Soft Lockscreen (Windows 8 style)
+    - alwaysAllLocks: Non-native always use LogonUI's own lock screen for soft and real locks
   $name: Soft Lockscreen Options
 - powerButton:
   - enable: false
@@ -639,7 +640,7 @@ std::atomic<bool> g_instantBlackout{false};
 std::atomic<DWORD> g_softLockDelaySeconds{300};
 std::atomic<bool> g_softLockApplyAll{false};
 std::atomic<uint32_t> g_softLockSecureDesktopMode{
-    static_cast<uint32_t>(SoftLockSecureDesktopMode::Fallback)};
+    static_cast<uint32_t>(SoftLockSecureDesktopMode::Off)};
 
 HANDLE g_stopEvent = nullptr;
 HANDLE g_workerThread = nullptr;
@@ -666,6 +667,7 @@ GetLockScreenDesktop_t g_pGetLockScreenDesktopOriginal = nullptr;
 
 std::atomic<DWORD> g_pendingDelayOverrideSeconds{0};
 std::atomic<ULONGLONG> g_pendingDelayOverrideExpiryTick{0};
+std::atomic<ULONGLONG> g_pendingWin8SlateBypassExpiryTick{0};
 
 // winlogon UI & centralized hotkey registry (worker thread only)
 std::atomic<HWND> g_controlHwnd{nullptr};
@@ -840,9 +842,11 @@ void LoadCommonSettings() {
     g_softLockApplyAll.store(
         Wh_GetIntSetting(L"softLock.applyToAllDisplayOff") != 0,
         std::memory_order_relaxed);
-    SoftLockSecureDesktopMode secureMode = SoftLockSecureDesktopMode::Fallback;
+    SoftLockSecureDesktopMode secureMode = SoftLockSecureDesktopMode::Off;
     if (PCWSTR modeStr = Wh_GetStringSetting(L"softLock.secureDesktopFallback")) {
-        if (_wcsicmp(modeStr, L"always") == 0) {
+        if (_wcsicmp(modeStr, L"fallback") == 0) {
+            secureMode = SoftLockSecureDesktopMode::Fallback;
+        } else if (_wcsicmp(modeStr, L"always") == 0) {
             secureMode = SoftLockSecureDesktopMode::Always;
         } else if (_wcsicmp(modeStr, L"alwaysAllLocks") == 0) {
             secureMode = SoftLockSecureDesktopMode::AlwaysAllLocks;
@@ -1390,7 +1394,9 @@ DWORD WINAPI UmpoPipeServerThread(void*) {
     bool timeoutOverrideActive = false;
     DWORD savedAcTimeout = 0;
     DWORD savedDcTimeout = 0;
+    constexpr ULONGLONG kDisplayReqFailsafeMs = 10ULL * 60ULL * 1000ULL;
     ULONGLONG timeoutFailsafeDeadline = 0;
+    ULONGLONG displayReqFailsafeDeadline = 0;
 
     bool displayReqOverrideActive = false;
     DWORD savedAllowDisplayAc = 1;
@@ -1414,6 +1420,7 @@ DWORD WINAPI UmpoPipeServerThread(void*) {
             return 0;
         }
         displayReqOverrideActive = false;
+        displayReqFailsafeDeadline = 0;
         LogInfo(
             L"[umpo] Restoring in-memory ALLOW_DISPLAY_REQUIRED (%s): AC=%lu DC=%lu",
             reason, savedAllowDisplayAc, savedAllowDisplayDc);
@@ -1436,12 +1443,27 @@ DWORD WINAPI UmpoPipeServerThread(void*) {
             if (err == ERROR_IO_PENDING) {
                 HANDLE waits[2] = {g_stopEvent, ioEvent};
                 DWORD waitMs = INFINITE;
-                if (timeoutOverrideActive) {
-                    ULONGLONG now = GetTickCount64();
-                    waitMs = (now >= timeoutFailsafeDeadline)
-                                 ? 0
-                                 : static_cast<DWORD>(timeoutFailsafeDeadline -
-                                                      now);
+                if (timeoutOverrideActive || displayReqOverrideActive) {
+                    const ULONGLONG now = GetTickCount64();
+                    ULONGLONG nextDeadline = 0;
+                    if (timeoutOverrideActive && displayReqOverrideActive) {
+                        nextDeadline =
+                            (timeoutFailsafeDeadline < displayReqFailsafeDeadline)
+                                ? timeoutFailsafeDeadline
+                                : displayReqFailsafeDeadline;
+                    } else if (timeoutOverrideActive) {
+                        nextDeadline = timeoutFailsafeDeadline;
+                    } else {
+                        nextDeadline = displayReqFailsafeDeadline;
+                    }
+                    if (now >= nextDeadline) {
+                        waitMs = 0;
+                    } else {
+                        const ULONGLONG rem = nextDeadline - now;
+                        waitMs = (rem > 0xFFFFFFFEULL)
+                                     ? 0xFFFFFFFEu
+                                     : static_cast<DWORD>(rem);
+                    }
                 }
                 DWORD wr = WaitForMultipleObjects(2, waits, FALSE, waitMs);
                 if (wr == WAIT_OBJECT_0) {
@@ -1457,8 +1479,16 @@ DWORD WINAPI UmpoPipeServerThread(void*) {
                     DWORD dummy = 0;
                     const BOOL lateConnected =
                         GetOverlappedResult(pipe, &ov, &dummy, TRUE);
-                    restoreTimeoutIfActive(L"server failsafe timeout");
-                    restoreDisplayReqIfActive(L"server failsafe timeout");
+                    const ULONGLONG now = GetTickCount64();
+                    if (timeoutOverrideActive &&
+                        now >= timeoutFailsafeDeadline) {
+                        restoreTimeoutIfActive(L"server failsafe timeout");
+                        restoreDisplayReqIfActive(L"server failsafe timeout");
+                    } else if (displayReqOverrideActive &&
+                               now >= displayReqFailsafeDeadline) {
+                        restoreDisplayReqIfActive(
+                            L"display-req failsafe timeout");
+                    }
                     if (!lateConnected) {
                         continue;
                     }
@@ -1523,6 +1553,8 @@ DWORD WINAPI UmpoPipeServerThread(void*) {
                         L"ALLOW_DISPLAY_REQUIRED", 0, 0);
                     if (stAllow >= 0) {
                         displayReqOverrideActive = true;
+                        displayReqFailsafeDeadline =
+                            GetTickCount64() + kDisplayReqFailsafeMs;
                         Sleep(kDisplayReqSettleMs);
                     }
                 }
@@ -1542,6 +1574,10 @@ DWORD WINAPI UmpoPipeServerThread(void*) {
             } else if (req.cmd ==
                        static_cast<uint32_t>(PipeCmd::RestoreTimeout)) {
                 reply.ntStatus = restoreTimeoutIfActive(L"display off");
+                if (displayReqOverrideActive) {
+                    displayReqFailsafeDeadline =
+                        GetTickCount64() + kDisplayReqFailsafeMs;
+                }
                 reply.ok = (reply.ntStatus >= 0) ? 1 : 0;
             } else if (req.cmd == static_cast<uint32_t>(PipeCmd::RestoreAll)) {
                 const LONG st1 = restoreTimeoutIfActive(L"restore all");
@@ -1790,7 +1826,15 @@ bool StructuralFindSlideToShutdown(const LoadedImageInfo& img,
     std::vector<DWORD> ctxCands;
     const auto callSites = FindDirectCallXrefs(img, accRva);
     for (DWORD callRva : callSites) {
-        const DWORD scanStart = (callRva > 24) ? (callRva - 24) : 0;
+        DWORD sectionStart = 0;
+        for (const auto& sec : img.sections) {
+            if (callRva >= sec.rva && callRva < sec.rva + sec.size) {
+                sectionStart = sec.rva;
+                break;
+            }
+        }
+        const DWORD scanStart =
+            (callRva >= sectionStart + 24) ? (callRva - 24) : sectionStart;
         for (DWORD pos = scanStart; pos + 7 <= callRva; ++pos) {
             const BYTE* p = img.base + pos;
             if (p[0] == 0x48 && p[1] == 0x8D && p[2] == 0x0D) {
@@ -1846,6 +1890,8 @@ void WINAPI WlLockGetDelayLock_Hook(void* globalContext, DWORD* outInterval) {
         const ULONGLONG expiry =
             g_pendingDelayOverrideExpiryTick.load(std::memory_order_acquire);
         if (overrideSec != 0 && GetTickCount64() <= expiry) {
+            g_pendingWin8SlateBypassExpiryTick.store(
+                expiry, std::memory_order_release);
             if (outInterval) {
                 *outInterval = overrideSec;
             }
@@ -1990,11 +2036,12 @@ bool HasWin8DelayLockSlateGate(const LoadedImageInfo& img, void* executeAddr) {
 }
 
 SRWLOCK g_win8SlateRoleLock = SRWLOCK_INIT;
+volatile LONG* g_win8SlateRoleField = nullptr;
+LONG g_win8SlateRoleSaved = 0;
+int g_win8SlateRoleRefCount = 0;
 
 struct ScopedWin8SlateRoleOverride {
-    volatile LONG* roleField = nullptr;
-    LONG savedRole = 0;
-    bool locked = false;
+    bool active = false;
     explicit ScopedWin8SlateRoleOverride(void* callContext, bool enable) {
         if (!enable || !callContext) {
             return;
@@ -2008,28 +2055,45 @@ struct ScopedWin8SlateRoleOverride {
         if (!subCtx) {
             return;
         }
-        AcquireSRWLockExclusive(&g_win8SlateRoleLock);
-        locked = true;
         auto* field = reinterpret_cast<volatile LONG*>(subCtx + 0x110);
-        const LONG prev = InterlockedExchange(field, 8);
-        if (prev != 8) {
-            roleField = field;
-            savedRole = prev;
+        bool logged = false;
+        LONG savedForLog = 0;
+        AcquireSRWLockExclusive(&g_win8SlateRoleLock);
+        if (g_win8SlateRoleRefCount == 0) {
+            const LONG prev = InterlockedExchange(field, 8);
+            if (prev != 8) {
+                g_win8SlateRoleField = field;
+                g_win8SlateRoleSaved = prev;
+                g_win8SlateRoleRefCount = 1;
+                active = true;
+                logged = true;
+                savedForLog = prev;
+            }
+        } else if (g_win8SlateRoleField == field) {
+            ++g_win8SlateRoleRefCount;
+            active = true;
+        }
+        ReleaseSRWLockExclusive(&g_win8SlateRoleLock);
+        if (logged) {
             LogInfo(
                 L"[winlogon] Win8 DelayLock Slate-role override active (saved=%lu -> 8)",
-                static_cast<unsigned long>(savedRole));
-        } else {
-            ReleaseSRWLockExclusive(&g_win8SlateRoleLock);
-            locked = false;
+                static_cast<unsigned long>(savedForLog));
         }
     }
     ~ScopedWin8SlateRoleOverride() {
-        if (roleField) {
-            InterlockedExchange(roleField, savedRole);
+        if (!active) {
+            return;
         }
-        if (locked) {
-            ReleaseSRWLockExclusive(&g_win8SlateRoleLock);
+        AcquireSRWLockExclusive(&g_win8SlateRoleLock);
+        if (g_win8SlateRoleRefCount > 0) {
+            --g_win8SlateRoleRefCount;
+            if (g_win8SlateRoleRefCount == 0 && g_win8SlateRoleField) {
+                InterlockedExchange(g_win8SlateRoleField, g_win8SlateRoleSaved);
+                g_win8SlateRoleField = nullptr;
+                g_win8SlateRoleSaved = 0;
+            }
         }
+        ReleaseSRWLockExclusive(&g_win8SlateRoleLock);
     }
 };
 
@@ -2168,6 +2232,44 @@ bool IsLogonUiTweaksUsingLogonUiLockScreen() {
             return true;
         }
     }
+
+    // Portable Windhawk fallback: settings are stored in Engine\Mods\<modId>.ini.
+    HMODULE selfMod = nullptr;
+    if (GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&IsLogonUiTweaksUsingLogonUiLockScreen),
+            &selfMod)) {
+        wchar_t dllPath[MAX_PATH]{};
+        const DWORD len = GetModuleFileNameW(selfMod, dllPath, ARRAYSIZE(dllPath));
+        if (len > 0 && len < ARRAYSIZE(dllPath)) {
+            std::wstring dir(dllPath, len);
+            for (int up = 0; up < 3; ++up) {
+                const size_t slash = dir.find_last_of(L"\\/");
+                if (slash == std::wstring::npos) {
+                    break;
+                }
+                dir.resize(slash);
+                for (const wchar_t* modId : kModIds) {
+                    std::wstring iniPath = dir + L"\\" + modId + L".ini";
+                    const DWORD attrs = GetFileAttributesW(iniPath.c_str());
+                    if (attrs == INVALID_FILE_ATTRIBUTES ||
+                        (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                        continue;
+                    }
+                    if (GetPrivateProfileIntW(L"Mod", L"Disabled", 0,
+                                              iniPath.c_str()) != 0) {
+                        continue;
+                    }
+                    if (GetPrivateProfileIntW(L"Settings",
+                                              L"lockScreen.useLogonUi", 0,
+                                              iniPath.c_str()) != 0) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
     return false;
 }
 
@@ -2211,12 +2313,27 @@ DWORD WINAPI WLGeneric_DelayLock_Execute_Hook(void* callContext) {
             PostMessageW(hwnd, kMsgSoftLockState, 1, 0);
         }
     }
+    bool hotkeyBypassWin8Slate = false;
+    const bool hasWin8SlateGate =
+        g_win8DelayLockSlateGate.load(std::memory_order_acquire);
+    if (hasWin8SlateGate) {
+        const ULONGLONG nowTick = GetTickCount64();
+        const ULONGLONG slateBypassExpiry =
+            g_pendingWin8SlateBypassExpiryTick.exchange(
+                0, std::memory_order_acq_rel);
+        if (slateBypassExpiry != 0 && nowTick <= slateBypassExpiry) {
+            hotkeyBypassWin8Slate = true;
+        } else if (g_pendingDelayOverrideSeconds.load(
+                       std::memory_order_acquire) != 0 &&
+                   nowTick <= g_pendingDelayOverrideExpiryTick.load(
+                                  std::memory_order_acquire)) {
+            hotkeyBypassWin8Slate = true;
+        }
+    }
     const bool shouldBypassWin8Slate =
-        g_win8DelayLockSlateGate.load(std::memory_order_acquire) &&
+        hasWin8SlateGate &&
         (g_softLockApplyAll.load(std::memory_order_relaxed) ||
-         (g_pendingDelayOverrideSeconds.load(std::memory_order_acquire) != 0 &&
-          GetTickCount64() <=
-              g_pendingDelayOverrideExpiryTick.load(std::memory_order_acquire)));
+         hotkeyBypassWin8Slate);
     ScopedWin8SlateRoleOverride slateOverride(callContext,
                                               shouldBypassWin8Slate);
     return g_pWlDelayLockExecuteOriginal(callContext);
@@ -2950,7 +3067,9 @@ void StopAcpiTraceSessionByName(const std::wstring& sessionName) {
         return;
     }
     const size_t nameBytes = (sessionName.size() + 1) * sizeof(WCHAR);
-    const size_t totalBytes = sizeof(EVENT_TRACE_PROPERTIES) + nameBytes;
+    const size_t logFileBytes = (MAX_PATH + 1) * sizeof(WCHAR);
+    const size_t totalBytes =
+        sizeof(EVENT_TRACE_PROPERTIES) + nameBytes + logFileBytes;
     std::vector<uint8_t> buf(totalBytes, 0);
     auto* props = reinterpret_cast<EVENT_TRACE_PROPERTIES*>(buf.data());
     props->Wnode.BufferSize = static_cast<ULONG>(totalBytes);
@@ -3104,12 +3223,14 @@ void SyncPowerButtonTrace(HWND hwnd) {
         return;
     }
     AcquireSRWLockExclusive(&g_acpiTraceLock);
+    const bool unloadingLocked =
+        g_stopEvent && WaitForSingleObject(g_stopEvent, 0) == WAIT_OBJECT_0;
     if (g_acpiTraceThread &&
         WaitForSingleObject(g_acpiTraceThread, 0) == WAIT_OBJECT_0) {
         CloseHandle(g_acpiTraceThread);
         g_acpiTraceThread = nullptr;
     }
-    if (!g_acpiTraceThread) {
+    if (!unloadingLocked && !g_acpiTraceThread) {
         g_acpiTraceStopping.store(false, std::memory_order_release);
         g_lastAcpiPowerBtnEventMs.store(0, std::memory_order_relaxed);
         g_acpiTraceSessionName = BuildAcpiTraceSessionName();
@@ -4491,8 +4612,9 @@ BOOL Wh_ModInit() {
 
         g_role = Role::Winlogon;
         LogInfo(
-            L"[winlogon] Winlogon Tweaks v0.4.0 initialized (SoftLock=%d SlideToShutdown=%d)",
-            g_softLockReady ? 1 : 0, g_slideToShutdownReady ? 1 : 0);
+            L"[winlogon] Winlogon Tweaks v%s initialized (SoftLock=%d SlideToShutdown=%d)",
+            WH_MOD_VERSION, g_softLockReady ? 1 : 0,
+            g_slideToShutdownReady ? 1 : 0);
         return TRUE;
     }
 

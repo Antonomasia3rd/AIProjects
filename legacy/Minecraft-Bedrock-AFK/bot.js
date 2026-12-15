@@ -154,7 +154,10 @@ const diagnostics = {
 }
 
 const timers = new Set()
+const MAX_TRACKED_ENTITIES = 512
+const ENTITY_STALE_MS = 30000
 const entities = new Map()
+const entityRuntimeByUniqueId = new Map()
 
 const ai = {
   mode: 'WALK',
@@ -270,6 +273,12 @@ function forceDisconnectWithFallback (reason, blackBoxReason, fallbackWhy, fallb
     targetClient?.disconnect(reason, true)
   } catch (err) {
     console.error(`❌ Gagal memutus koneksi untuk ${fallbackWhy}:`, err?.message || err)
+    try {
+      targetClient?.close?.()
+    } catch {}
+    if (client === targetClient) client = null
+    spawned = false
+    clearRuntimeTimers()
     scheduleReconnect(fallbackWhy)
     return
   }
@@ -560,27 +569,67 @@ function ignoredEntityType (type) {
   ].includes(type)
 }
 
+function removeTrackedEntityByRuntimeKey (runtimeKey) {
+  const existing = entities.get(runtimeKey)
+  if (!existing) return
+  if (existing.uniqueId !== undefined && existing.uniqueId !== null) {
+    const uidKey = String(existing.uniqueId)
+    if (entityRuntimeByUniqueId.get(uidKey) === runtimeKey) {
+      entityRuntimeByUniqueId.delete(uidKey)
+    }
+  }
+  entities.delete(runtimeKey)
+}
+
+function pruneTrackedEntities (now) {
+  for (const [key, entity] of entities) {
+    if (now - entity.lastUpdate > ENTITY_STALE_MS) {
+      removeTrackedEntityByRuntimeKey(key)
+    }
+  }
+  while (entities.size >= MAX_TRACKED_ENTITIES) {
+    const oldestKey = entities.keys().next().value
+    if (oldestKey === undefined) break
+    removeTrackedEntityByRuntimeKey(oldestKey)
+  }
+}
+
 function trackEntity (data) {
   if (!data || data.runtimeId === undefined || !data.position) return
   if (runtimeId !== null && String(data.runtimeId) === String(runtimeId)) return
   if (ignoredEntityType(data.entityType)) return
 
-  entities.set(String(data.runtimeId), {
+  const now = Date.now()
+  const runtimeKey = String(data.runtimeId)
+  if (entities.has(runtimeKey)) {
+    removeTrackedEntityByRuntimeKey(runtimeKey)
+  } else if (entities.size >= MAX_TRACKED_ENTITIES) {
+    pruneTrackedEntities(now)
+  }
+
+  entities.set(runtimeKey, {
     runtimeId: data.runtimeId,
     uniqueId: data.uniqueId,
     username: data.username || null,
     entityType: data.entityType || 'entity',
     position: { ...data.position },
-    lastUpdate: Date.now()
+    lastUpdate: now
   })
+  if (data.uniqueId !== undefined && data.uniqueId !== null) {
+    entityRuntimeByUniqueId.set(String(data.uniqueId), runtimeKey)
+  }
 }
 
 function updateEntityPosition (id, position) {
   if (id === undefined || !position) return
-  const entity = entities.get(String(id))
+  const key = String(id)
+  const entity = entities.get(key)
   if (!entity) return
   entity.position = { ...position }
   entity.lastUpdate = Date.now()
+  // Refresh insertion order for LRU eviction.
+  entities.delete(key)
+  entities.set(key, entity)
 }
 
 function getNearbyHostiles (radius = survival.hostileAvoidanceRadius) {
@@ -2267,6 +2316,13 @@ function maybeCompletePostRespawnSync () {
   }
 }
 
+function hasServerRespawnConfirmation () {
+  if (currentHealth > 0) return true
+  if (lifecycle.earlyRespawnConfirm) return true
+  if (lifecycle.respawnActionLastAt > 0 && lastAuthoritativeAt >= lifecycle.respawnActionLastAt) return true
+  return false
+}
+
 function finishRespawn (source = 'unknown', authoritativePosition = null) {
   if (!lifecycle.dead) return
 
@@ -2352,6 +2408,13 @@ function sendRespawnPlayerAction (trigger = 'server-ready') {
       lifecycle.finalizePending = true
       setRespawnTimeout(() => {
         if (!lifecycle.dead || !canFinalizeRespawn()) return
+        if (!hasServerRespawnConfirmation()) {
+          console.warn(
+            '⚠️ Respawn grace berakhir tanpa konfirmasi server (health<=0 & belum ada update authoritative); ' +
+            'tetap menahan lifecycle.dead hingga konfirmasi server atau respawnTimeoutMs'
+          )
+          return
+        }
         finishRespawn('final PlayerAction grace elapsed', lifecycle.respawnPosition || pos)
       }, Math.max(200, Number(survival.respawnFinalizeGraceMs) || 1200))
     }
@@ -2374,13 +2437,14 @@ function sendRespawnClientReady (trigger = 'timer', { allowWhenReady = false } =
   // corrected protocol-2193 PlayerAction payload (wire 6, face 0) as the final
   // step. Position=origin matches the request that successfully reached state 1
   // in v1.7.6; the server supplies the real respawn position in state 1.
-  const maxRequestAttempts = Math.min(Math.max(1, Number(survival.respawnMaxRetries) || 1), 2)
+  const maxRequestAttempts = Math.max(1, Math.floor(Number(survival.respawnMaxRetries) || 1))
   if (lifecycle.respawnAttempts >= maxRequestAttempts) return
 
   lifecycle.respawnAttempts++
   lifecycle.respawnRequestSent = true
   lifecycle.respawnClientReadySent = true
 
+  let sendFailed = false
   try {
     client.queue('respawn', makeRespawnClientReadyParams(rid, zeroBlockPosition()))
     console.log(
@@ -2388,17 +2452,17 @@ function sendRespawnClientReady (trigger = 'timer', { allowWhenReady = false } =
       `${lifecycle.respawnAttempts}/${maxRequestAttempts}, runtime=${String(rid)}, pos=0,0,0)`
     )
   } catch (err) {
+    sendFailed = true
     lifecycle.respawnRequestSent = false
     lifecycle.respawnClientReadySent = false
     console.error('❌ Gagal mengirim Respawn(ClientReadyToSpawn):', err?.stack || err)
-    return
   }
 
   if (lifecycle.respawnAttempts < maxRequestAttempts) {
     setRespawnTimeout(() => {
       if (!lifecycle.dead || lifecycle.respawnReadyReceived || lifecycle.respawnActionSent) return
-      if (lifecycle.respawnLastState === null || lifecycle.respawnLastState === 0) {
-        sendRespawnClientReady('single-retry')
+      if (sendFailed || lifecycle.respawnLastState === null || lifecycle.respawnLastState === 0) {
+        sendRespawnClientReady(sendFailed ? 'error-retry' : 'retry')
       }
     }, Math.max(1000, survival.respawnRetryMs * 2))
   }
@@ -2499,7 +2563,7 @@ function handleRespawn (packet) {
   // Initial join juga dapat memuat RespawnPacket. Jangan menjalankan death flow
   // sebelum bot pernah benar-benar spawn.
   if (!hasEverSpawned && !lifecycle.dead) {
-    if (packet.position && (state === 1 || state === 2)) {
+    if (isFinitePosition(packet.position) && (state === 1 || state === 2)) {
       pos = { ...packet.position }
       onGround = looksGroundedFromEyePosition(pos)
       if (onGround) pos = snapGroundedEyePosition(pos, true)
@@ -2575,6 +2639,7 @@ function scheduleReconnect (why = 'connection closed') {
 function resetConnectionState () {
   clearRuntimeTimers()
   entities.clear()
+  entityRuntimeByUniqueId.clear()
   runtimeId = null
   pos = null
   yaw = 0
@@ -2763,6 +2828,9 @@ async function connectBot () {
     } catch {}
     try {
       previousClient.close?.()
+    } catch {}
+    try {
+      previousClient.removeAllListeners?.()
     } catch {}
   }
   resetConnectionState()
@@ -3092,11 +3160,18 @@ async function connectBot () {
   thisClient.on('remove_entity', packet => {
     if (client !== thisClient) return
     const uniqueId = packet.entity_id_self
-    if (uniqueId === undefined) return
+    if (uniqueId === undefined || uniqueId === null) return
+
+    const uidKey = String(uniqueId)
+    const runtimeKey = entityRuntimeByUniqueId.get(uidKey)
+    if (runtimeKey !== undefined) {
+      removeTrackedEntityByRuntimeKey(runtimeKey)
+      return
+    }
 
     for (const [key, entity] of entities) {
-      if (entity.uniqueId !== undefined && String(entity.uniqueId) === String(uniqueId)) {
-        entities.delete(key)
+      if (entity.uniqueId !== undefined && String(entity.uniqueId) === uidKey) {
+        removeTrackedEntityByRuntimeKey(key)
         break
       }
     }

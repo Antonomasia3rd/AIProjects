@@ -8,11 +8,16 @@
 
 namespace aip { namespace gallery {
 struct IniNameLess {
-    bool operator()(const std::wstring& a,const std::wstring& b) const {return _wcsicmp(a.c_str(),b.c_str())<0;}
+    static wchar_t AsciiLower(wchar_t c) {return (c>=L'A'&&c<=L'Z')?static_cast<wchar_t>(c+(L'a'-L'A')):c;}
+    bool operator()(const std::wstring& a,const std::wstring& b) const {
+        const std::size_t n=(std::min)(a.size(),b.size());
+        for(std::size_t i=0;i<n;++i){const wchar_t la=AsciiLower(a[i]),lb=AsciiLower(b[i]);if(la!=lb)return la<lb;}
+        return a.size()<b.size();
+    }
 };
 inline bool ApplySettingsToText(std::wstring& text,const std::vector<aip::IniSetting>& input) {
     if(input.empty())return true;
-    struct Section {std::wstring name;std::vector<std::wstring> order;std::map<std::wstring,aip::IniSetting,IniNameLess> fields;std::map<std::wstring,std::size_t,IniNameLess> first;std::set<std::wstring,IniNameLess> seen;std::size_t firstInput=0;bool present=false,inserted=false;};
+    struct Section {std::wstring name;std::vector<std::wstring> order;std::map<std::wstring,aip::IniSetting,IniNameLess> fields;std::map<std::wstring,std::size_t,IniNameLess> first;std::set<std::wstring,IniNameLess> seen,updated;std::size_t firstInput=0;bool present=false,visited=false,inserted=false;};
     std::vector<Section> sections;std::map<std::wstring,std::size_t,IniNameLess> sectionIndex;
     std::size_t inputIndex=0;for(const auto& setting:input){
         if(!aip::ValidateIniAssignmentInput(setting.section,setting.key,setting.value))return false;
@@ -25,7 +30,12 @@ inline bool ApplySettingsToText(std::wstring& text,const std::vector<aip::IniSet
     auto lines=aip::SplitIniLines(text);if(!lines.empty())aip::StripLeadingIniBom(lines.front());
     Section* current=nullptr;
     for(const auto& line:lines){std::wstring name;
-        if(aip::TryParseIniSectionHeader(line,name)){const auto found=sectionIndex.find(name);current=found==sectionIndex.end()?nullptr:&sections[found->second];if(current)current->present=true;continue;}
+        if(aip::TryParseIniSectionHeader(line,name)){
+            const auto found=sectionIndex.find(name);
+            if(found!=sectionIndex.end()&&!sections[found->second].present){current=&sections[found->second];current->present=true;}
+            else current=nullptr;
+            continue;
+        }
         if(!current)continue;const auto trimmed=aip::Trim(line);if(trimmed.empty()||trimmed.front()==L';'||trimmed.front()==L'#')continue;
         const auto eq=line.find(L'=');if(eq==std::wstring::npos)continue;const auto key=aip::ParseIniName(line.substr(0,eq));
         if(current->fields.find(key)!=current->fields.end())current->seen.insert(key);
@@ -33,8 +43,14 @@ inline bool ApplySettingsToText(std::wstring& text,const std::vector<aip::IniSet
     std::vector<std::wstring> result;result.reserve(lines.size()+input.size()+sections.size()*2);current=nullptr;
     const auto insertMissing=[&](Section* section){if(!section||section->inserted)return;section->inserted=true;for(const auto& key:section->order)if(!section->seen.count(key)){const auto& setting=section->fields.at(key);result.push_back(aip::FormatIniAssignment(setting.key,setting.value));}};
     for(const auto& line:lines){std::wstring name;
-        if(aip::TryParseIniSectionHeader(line,name)){insertMissing(current);const auto found=sectionIndex.find(name);current=found==sectionIndex.end()?nullptr:&sections[found->second];result.push_back(line);continue;}
-        if(current){const auto trimmed=aip::Trim(line);const auto eq=line.find(L'=');if(!trimmed.empty()&&trimmed.front()!=L';'&&trimmed.front()!=L'#'&&eq!=std::wstring::npos){const auto found=current->fields.find(aip::ParseIniName(line.substr(0,eq)));if(found!=current->fields.end()){result.push_back(aip::FormatIniAssignment(found->second.key,found->second.value));continue;}}}
+        if(aip::TryParseIniSectionHeader(line,name)){
+            insertMissing(current);
+            const auto found=sectionIndex.find(name);
+            if(found!=sectionIndex.end()&&!sections[found->second].visited){current=&sections[found->second];current->visited=true;}
+            else current=nullptr;
+            result.push_back(line);continue;
+        }
+        if(current){const auto trimmed=aip::Trim(line);const auto eq=line.find(L'=');if(!trimmed.empty()&&trimmed.front()!=L';'&&trimmed.front()!=L'#'&&eq!=std::wstring::npos){const auto found=current->fields.find(aip::ParseIniName(line.substr(0,eq)));if(found!=current->fields.end()&&current->updated.insert(found->first).second){result.push_back(aip::FormatIniAssignment(found->second.key,found->second.value));continue;}}}
         result.push_back(line);
     }
     // For a final section, the single-setting writer trims trailing blank

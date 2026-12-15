@@ -52,7 +52,7 @@ static void Buttons(const std::shared_ptr<State>& state,bool busy){
     EnableWindow(state->import,!busy);EnableWindow(state->connect,!busy&&!state->configuration.clientId.empty());
     EnableWindow(state->list,!busy&&state->configuration.HasRefreshToken());
     EnableWindow(state->calendars,!busy&&!state->choices.empty());EnableWindow(state->save,!busy&&!state->choices.empty());
-    EnableWindow(state->disconnect,state->configuration.HasRefreshToken());EnableWindow(state->cancelJob,busy);
+    EnableWindow(state->disconnect,!busy&&state->configuration.HasRefreshToken());EnableWindow(state->cancelJob,busy);
 }
 static void Cancel(const std::shared_ptr<State>& state) noexcept {
     if(state->job)state->job->canceled=true;state->sequence=++nextSequence;state->job.reset();
@@ -233,7 +233,7 @@ static LRESULT CALLBACK WindowProc(HWND window,UINT message,WPARAM wParam,LPARAM
             case ID_CONNECT:Start(state,Operation::Connect);return 0;
             case ID_LIST:Start(state,Operation::List);return 0;
             case ID_SAVE:SaveSelected(state);return 0;
-            case ID_DISCONNECT:Disconnect(state);return 0;
+            case ID_DISCONNECT:if(!state->busy)Disconnect(state);return 0;
             case ID_CANCEL_JOB:Cancel(state);Buttons(state,false);Status(state,Text(L"GoogleCalendarCanceled",L"The pending operation was canceled. You may close the Google browser tab. Saved account settings were kept."));return 0;
             case IDCANCEL:DestroyWindow(window);return 0;
         }}

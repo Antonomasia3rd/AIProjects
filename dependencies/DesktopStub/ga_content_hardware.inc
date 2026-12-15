@@ -83,7 +83,11 @@ struct ContentAsusProvider
             // profile. Explicit cancel/restart clears the profile key below.
         }
         auto path = TrimCopy(cfg.profilePath);
-        if (!path.empty() && PathIsRelativeW(path.c_str())) path = ParentDirectoryOfPath(g_iniPath) + L"\\" + path;
+        if (!path.empty() && PathIsRelativeW(path.c_str())) {
+            std::wstring iniPath;
+            { std::lock_guard<std::mutex> lock(g_pathMutex); iniPath = g_iniPath; }
+            path = ParentDirectoryOfPath(iniPath) + L"\\" + path;
+        }
         auto requested = std::to_wstring(cfg.hardwareEnabled) + L":" + std::to_wstring(cfg.readDiskActivity);
         for (const auto& value : {path, FileFingerprint(path)}) requested += L":" + std::to_wstring(value.size()) + L":" + value;
         for (const auto& setting : cfg.settings) requested += L":" + setting.first + L":" + std::to_wstring(setting.second.size()) + L":" + setting.second;

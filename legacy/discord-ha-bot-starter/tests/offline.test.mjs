@@ -350,3 +350,46 @@ test('config, selfUpdate, backfill, and discordClient audit regressions remain i
   assert.ok(discordClientSrc.includes('void enqueueGuildAuditTask(guild.id, async () => {\n    if (lifecycleAbort.signal.aborted) return;'),
     'GuildAuditLogEntryCreate checks lifecycleAbort.signal.aborted at task start');
 });
+
+test('watchdog stop settles via post-SIGKILL fallback if exit never fires', async () => {
+  const f = supervision();
+  f.watchdog.stop('stuck-child', 0);
+  await f.clock.advance(10000);
+  assert.deepEqual(f.children[0].kills, ['SIGTERM', 'SIGKILL']);
+  assert.deepEqual(f.exits, []);
+  await f.clock.advance(5000);
+  assert.deepEqual(f.exits, [0]);
+  assert.equal(f.clock.timers.size, 0);
+});
+
+test('transient lease renewal error retries with shorter backoff before deadline', async () => {
+  let renewCalls = 0;
+  // Use larger renewMs (600) relative to failSafeMs (1000) so a full renewMs sleep would expire
+  const clock = new Clock();
+  let acquiredOnce = false;
+  const core = new LeaseElectorCore(
+    {
+      async acquire() { if (!acquiredOnce) { acquiredOnce = true; return { epoch: '1' }; } return null; },
+      async renew() {
+        ++renewCalls;
+        if (renewCalls === 1) throw new Error('transient network blip');
+        return true;
+      },
+      async release() {}
+    },
+    { enabled: true, renewMs: 600, failSafeMs: 1000, standbyMs: 50, operationMs: 200 },
+    clock
+  );
+  let losses = 0;
+  const run = core.run(async () => {}, async () => { ++losses; });
+  await flush();
+  assert.ok(core.isLeader());
+  // At t=600, first renew throws; remaining deadline is 400ms, backoff = min(600, max(250, floor(400/3))) = 250ms
+  // Retry fires at t=850 (< 1000) and succeeds!
+  await clock.advance(900);
+  assert.equal(renewCalls, 2);
+  assert.equal(losses, 0);
+  assert.ok(core.isLeader());
+  core.stop();
+  await run;
+});

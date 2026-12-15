@@ -36,7 +36,9 @@ if not "%ERRORLEVEL%"=="0" goto Fail
 
 "%ALLOW%" --help >"%OUTPUT%" 2>&1
 if not "%ERRORLEVEL%"=="0" goto Fail
-findstr /c:"--install" /c:"--uninstall" "%OUTPUT%" >nul
+findstr /c:"--install" "%OUTPUT%" >nul
+if not "%ERRORLEVEL%"=="0" goto Fail
+findstr /c:"--uninstall" "%OUTPUT%" >nul
 if not "%ERRORLEVEL%"=="0" goto Fail
 
 "%ALLOW%" --version >"%OUTPUT%" 2>&1
@@ -46,7 +48,9 @@ if not "%ERRORLEVEL%"=="0" goto Fail
 
 "%PHONE%" --help >"%OUTPUT%" 2>&1
 if not "%ERRORLEVEL%"=="0" goto Fail
-findstr /c:"--install" /c:"--uninstall" "%OUTPUT%" >nul
+findstr /c:"--install" "%OUTPUT%" >nul
+if not "%ERRORLEVEL%"=="0" goto Fail
+findstr /c:"--uninstall" "%OUTPUT%" >nul
 if not "%ERRORLEVEL%"=="0" goto Fail
 
 "%PHONE%" --version >"%OUTPUT%" 2>&1

@@ -23,6 +23,7 @@ export class Watchdog {
   private restartCount = 0;
   private restartTimer: Timer | null = null;
   private forceTimer: Timer | null = null;
+  private killFallbackTimer: Timer | null = null;
   private stopCode = 0;
   constructor(runtime: WatchdogRuntime) { this.runtime = runtime; }
   private finish(code: number): void {
@@ -30,7 +31,8 @@ export class Watchdog {
     this.finished = true;
     if (this.restartTimer) this.runtime.cancel(this.restartTimer);
     if (this.forceTimer) this.runtime.cancel(this.forceTimer);
-    this.restartTimer = this.forceTimer = null;
+    if (this.killFallbackTimer) this.runtime.cancel(this.killFallbackTimer);
+    this.restartTimer = this.forceTimer = this.killFallbackTimer = null;
     this.runtime.exit(code);
   }
   start(): void {
@@ -80,7 +82,18 @@ export class Watchdog {
     this.forceTimer = this.runtime.schedule(() => {
       this.forceTimer = null;
       // killed merely means a signal was sent; this reference tracks exit.
-      if (this.child === child) { this.runtime.write("Child shutdown deadline elapsed; forcing termination."); try { child.kill("SIGKILL"); } catch {} }
+      if (this.child === child) {
+        this.runtime.write("Child shutdown deadline elapsed; forcing termination.");
+        try { child.kill("SIGKILL"); } catch {}
+        this.killFallbackTimer = this.runtime.schedule(() => {
+          this.killFallbackTimer = null;
+          if (!this.finished) {
+            this.runtime.write("Child did not emit exit after SIGKILL; finishing watchdog stop.");
+            if (this.child === child) this.child = null;
+            this.finish(this.stopCode);
+          }
+        }, 5_000);
+      }
     }, 10_000);
   }
 }

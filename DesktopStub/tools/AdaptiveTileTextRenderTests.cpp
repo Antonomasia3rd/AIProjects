@@ -136,6 +136,14 @@ int wmain(int argc, wchar_t** argv)
                 if (output == directory) DeleteFileW(path.c_str());
             }
         }
+        {
+            Bitmap probe(150, 150, PixelFormat32bppARGB);
+            Graphics probeGraphics(&probe);
+            Check(!RenderAdaptiveTileTextSimulation(probeGraphics, static_cast<tiletext::TileSize>(99), L"AAAA", L"", L"", 1.0),
+                "RenderAdaptiveTileTextSimulation returns false when layout regions are empty for non-empty text");
+            Check(RenderAdaptiveTileTextSimulation(probeGraphics, static_cast<tiletext::TileSize>(99), L"", L"", L"", 1.0),
+                "RenderAdaptiveTileTextSimulation succeeds when all text fields are empty");
+        }
         for (int size = 0; size < 3; ++size) {
             snapshot.backgroundId = aip::content::BackgroundId::Image;
             snapshot.textMode = aip::content::TextMode::Auto;

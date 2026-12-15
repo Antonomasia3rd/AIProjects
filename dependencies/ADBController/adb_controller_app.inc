@@ -31,6 +31,7 @@
 
 #include "../desktop_app_baseline.h"
 #include "../startup_shortcut.inc"
+#include "../release_version.inc"
 
 namespace
 {
@@ -1964,10 +1965,10 @@ CommandResult RunScreenshot(const CommandRequest& request)
     }
 
     aip::EnsureDirectory(request.screenshotsDirectory);
-    if (!aip::FileExists(request.screenshotsDirectory) &&
-        GetFileAttributesW(request.screenshotsDirectory.c_str()) == INVALID_FILE_ATTRIBUTES)
+    DWORD attrs = GetFileAttributesW(request.screenshotsDirectory.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0)
     {
-        result.win32Error = GetLastError();
+        result.win32Error = attrs == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_DIRECTORY;
         result.output = L"Could not create screenshot directory: " + request.screenshotsDirectory + L"\r\n" +
             GetLastErrorMessage(result.win32Error);
         return result;
@@ -4658,7 +4659,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     }
     if (commandLine.showVersion)
     {
-        ShowCommandLineText(L"ADB TV Controller 1", false);
+        ShowCommandLineText(L"ADB TV Controller " + aip::ReleaseVersionDisplayText(), false);
         return 0;
     }
 
@@ -4736,10 +4737,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     windowClass.hbrBackground = nullptr;
     windowClass.lpszClassName = kWindowClass;
     windowClass.lpfnWndProc = WindowProcedure;
+    auto cleanupStartupFailure = [&]()
+    {
+        if (g_windowBrush != nullptr) { DeleteObject(g_windowBrush); g_windowBrush = nullptr; }
+        if (g_surfaceBrush != nullptr) { DeleteObject(g_surfaceBrush); g_surfaceBrush = nullptr; }
+        if (g_controlBrush != nullptr) { DeleteObject(g_controlBrush); g_controlBrush = nullptr; }
+        if (g_instanceMutex != nullptr) { CloseHandle(g_instanceMutex); g_instanceMutex = nullptr; }
+    };
+
     if (!RegisterClassExW(&windowClass))
     {
         MessageBoxW(nullptr, (L"Could not register the main window:\r\n" + GetLastErrorMessage(GetLastError())).c_str(), kWindowTitle, MB_OK | MB_ICONERROR);
-        CloseHandle(g_instanceMutex);
+        cleanupStartupFailure();
         return 1;
     }
 
@@ -4751,8 +4760,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     if (!RegisterClassExW(&controlClass))
     {
         MessageBoxW(nullptr, (L"Could not register the control window:\r\n" + GetLastErrorMessage(GetLastError())).c_str(), kWindowTitle, MB_OK | MB_ICONERROR);
-        CloseHandle(g_instanceMutex);
-        g_instanceMutex = nullptr;
+        cleanupStartupFailure();
         return 1;
     }
 
@@ -4772,7 +4780,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     if (g_window == nullptr)
     {
         MessageBoxW(nullptr, (L"Could not create the main window:\r\n" + GetLastErrorMessage(GetLastError())).c_str(), kWindowTitle, MB_OK | MB_ICONERROR);
-        CloseHandle(g_instanceMutex);
+        cleanupStartupFailure();
         return 1;
     }
 

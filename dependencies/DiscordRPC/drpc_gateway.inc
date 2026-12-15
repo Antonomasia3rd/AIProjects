@@ -411,6 +411,7 @@ public:
         heartbeatIntervalMs_ = 0;
         identified_ = false;
         heartbeatAcked_ = true;
+        pendingServerHeartbeats_ = 0;
         lastSequence_ = resume?retainedSequence:LLONG_MIN;
         closeStatus_=0;
         identifySent_ = false;
@@ -691,6 +692,7 @@ private:
         identified_ = false;
         heartbeatIntervalMs_ = 0;
         heartbeatAcked_ = true;
+        pendingServerHeartbeats_ = 0;
 
         // Do not call WinHttpWebSocketClose concurrently with a blocking
         // WinHttpWebSocketReceive on the reader thread. Send the close frame
@@ -898,6 +900,7 @@ private:
     std::atomic<bool> connected_{ false };
     std::atomic<bool> identified_{ false };
     std::atomic<bool> heartbeatAcked_{ true };
+    std::atomic<int> pendingServerHeartbeats_{ 0 };
     std::atomic<int> heartbeatIntervalMs_{ 0 };
     std::atomic<long long> lastSequence_{ LLONG_MIN };
     std::wstring lastConnectError_;
@@ -1302,6 +1305,13 @@ private:
         std::string data=aip::discord::BuildGatewayIdentifyBody(token_,properties,clientState,options_.capabilities,
             readerOnly_?std::string{}:BuildPresenceData(initialActivityJson,initialStatus),readerOnly_);
         SensitiveStringWiper dataWiper{ data };
+        if (!readerOnly_ && data.size() + 14 > 4096)
+        {
+            LogInfo(L"Gateway IDENTIFY payload with initial presence exceeds 4096 bytes; omitting initial presence.");
+            std::string trimmed = aip::discord::BuildGatewayIdentifyBody(token_, properties, clientState, options_.capabilities, std::string{}, true);
+            data.swap(trimmed);
+            SensitiveStringWiper trimmedWiper{ trimmed };
+        }
 
         identifySent_ = true; // counted even if the send fails part-way
         SendPayload(2, data);
@@ -1491,6 +1501,10 @@ private:
         {
             heartbeatAcked_ = false;
         }
+        else
+        {
+            pendingServerHeartbeats_.fetch_add(1);
+        }
         std::string payload = "{";
         bool first = true;
         JsonFieldNumber(payload, first, "op", 1);
@@ -1670,6 +1684,7 @@ private:
                         if (message.size() >
                             kMaxGatewayInboundPayloadBytes - bytesRead)
                         {
+                            AbortSocket(false);
                             throw std::runtime_error(
                                 "Gateway inbound payload exceeds the 64 MiB safety limit.");
                         }
@@ -1695,6 +1710,7 @@ private:
             {
                 LogError(L"Gateway read error: " + Utf8ToWide(ex.what()));
             }
+            AbortSocket(false);
         }
 
         connected_ = false;
@@ -1719,6 +1735,7 @@ private:
             {
                 SetLastConnectError(L"Gateway HELLO had no usable heartbeat_interval.");
                 connected_ = false;
+                AbortSocket(false);
                 return;
             }
             heartbeatIntervalMs_ = interval;
@@ -1728,7 +1745,12 @@ private:
 
         if (op == 11)
         {
-            heartbeatAcked_ = true;
+            int expected = pendingServerHeartbeats_.load();
+            while (expected > 0 && !pendingServerHeartbeats_.compare_exchange_weak(expected, expected - 1)) {}
+            if (expected == 0)
+            {
+                heartbeatAcked_ = true;
+            }
             if (verbose_)
             {
                 LogDebug(L"Gateway heartbeat ACK received.");
@@ -1749,6 +1771,7 @@ private:
                 SetLastConnectError(message);
                 LogError(message);
                 connected_ = false;
+                AbortSocket(false);
             }
             return;
         }

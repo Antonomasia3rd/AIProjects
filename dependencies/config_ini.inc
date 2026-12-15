@@ -2,11 +2,15 @@
 #define AIP_DEPENDENCIES_CONFIG_INI_INC
 
 #include "named_objects.inc"
+#include <shlobj.h>
 #include <set>
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "ole32.lib")
 
 namespace aip
 {
 inline constexpr size_t kMaxIniFileBytes = 16u * 1024u * 1024u;
+inline constexpr DWORD kDefaultIniWriteMutexWaitMs = 15000;
 
 struct IniEntry
 {
@@ -44,31 +48,68 @@ inline bool IsProtectedIniProgramFilesPath(const std::wstring& path)
         }
         return normalized.size() == root.size() || normalized[root.size()] == L'\\';
     };
-    const wchar_t* const envNames[] = { L"ProgramFiles", L"ProgramFiles(x86)", L"ProgramW6432" };
-    for (const wchar_t* envName : envNames)
+    const KNOWNFOLDERID* const knownFolders[] = {
+        &FOLDERID_ProgramFiles,
+        &FOLDERID_ProgramFilesX86,
+        &FOLDERID_ProgramFilesX64
+    };
+    for (const KNOWNFOLDERID* folderId : knownFolders)
     {
-        DWORD size = GetEnvironmentVariableW(envName, nullptr, 0);
-        if (size == 0)
+        PWSTR knownPath = nullptr;
+        HRESULT hr = SHGetKnownFolderPath(*folderId, KF_FLAG_DEFAULT, nullptr, &knownPath);
+        if (SUCCEEDED(hr) && knownPath != nullptr && *knownPath != L'\0')
         {
-            continue;
+            std::wstring root;
+            const bool matched = named_objects::NormalizeFileIdentity(knownPath, root) && matchesRoot(root);
+            CoTaskMemFree(knownPath);
+            if (matched)
+            {
+                return true;
+            }
         }
-        std::vector<wchar_t> buffer(size);
-        DWORD written = GetEnvironmentVariableW(envName, buffer.data(), size);
-        if (written == 0 || written >= size)
+        else if (knownPath != nullptr)
         {
-            continue;
-        }
-        std::wstring root;
-        if (named_objects::NormalizeFileIdentity(std::wstring(buffer.data(), written), root) && matchesRoot(root))
-        {
-            return true;
+            CoTaskMemFree(knownPath);
         }
     }
-    if (normalized.size() >= 16 && normalized[1] == L':' && normalized[2] == L'\\')
+    std::wstring systemDrivePrefix;
+    std::vector<wchar_t> windowsDir(MAX_PATH);
+    UINT winLen = GetWindowsDirectoryW(windowsDir.data(), static_cast<UINT>(windowsDir.size()));
+    if (winLen >= windowsDir.size())
     {
-        const std::wstring tail = normalized.substr(3);
-        if (tail == L"PROGRAM FILES" || tail.compare(0, 14, L"PROGRAM FILES\\") == 0 ||
-            tail == L"PROGRAM FILES (X86)" || tail.compare(0, 20, L"PROGRAM FILES (X86)\\") == 0)
+        windowsDir.resize(winLen + 1);
+        winLen = GetWindowsDirectoryW(windowsDir.data(), static_cast<UINT>(windowsDir.size()));
+    }
+    if (winLen >= 3 && windowsDir[1] == L':' && windowsDir[2] == L'\\')
+    {
+        std::wstring normalizedWin;
+        if (named_objects::NormalizeFileIdentity(std::wstring(windowsDir.data(), winLen), normalizedWin) &&
+            normalizedWin.size() >= 3 && normalizedWin[1] == L':' && normalizedWin[2] == L'\\')
+        {
+            systemDrivePrefix = normalizedWin.substr(0, 3);
+        }
+    }
+    if (!systemDrivePrefix.empty())
+    {
+        // Support 32-bit WOW64 processes checking native 64-bit ProgramW6432,
+        // anchored strictly to the real Windows system drive.
+        DWORD w64Size = GetEnvironmentVariableW(L"ProgramW6432", nullptr, 0);
+        if (w64Size > 0)
+        {
+            std::vector<wchar_t> w64Buf(w64Size);
+            DWORD w64Written = GetEnvironmentVariableW(L"ProgramW6432", w64Buf.data(), w64Size);
+            std::wstring w64Root;
+            if (w64Written > 0 && w64Written < w64Size &&
+                named_objects::NormalizeFileIdentity(std::wstring(w64Buf.data(), w64Written), w64Root) &&
+                w64Root.size() > systemDrivePrefix.size() &&
+                w64Root.compare(0, systemDrivePrefix.size(), systemDrivePrefix) == 0 &&
+                matchesRoot(w64Root))
+            {
+                return true;
+            }
+        }
+        if (matchesRoot(systemDrivePrefix + L"PROGRAM FILES") ||
+            matchesRoot(systemDrivePrefix + L"PROGRAM FILES (X86)"))
         {
             return true;
         }
@@ -85,7 +126,7 @@ inline bool IsLocalSystemIniCaller()
 class IniWriteMutexGuard
 {
 public:
-    explicit IniWriteMutexGuard(const std::wstring& path, DWORD waitMs = INFINITE)
+    explicit IniWriteMutexGuard(const std::wstring& path, DWORD waitMs = kDefaultIniWriteMutexWaitMs)
     {
         std::wstring name;
         if (!named_objects::IniMutationName(path, name)) {
@@ -111,6 +152,12 @@ public:
             sa.bInheritHandle = FALSE;
             psa = &sa;
         }
+        else if (privilegedOnly)
+        {
+            error_ = GetLastError();
+            if (error_ == ERROR_SUCCESS) error_ = ERROR_ACCESS_DENIED;
+            return;
+        }
         handle_ = CreateMutexW(psa, FALSE, name.c_str());
         DWORD createErr = handle_ == nullptr ? GetLastError() : ERROR_SUCCESS;
         if (sd != nullptr)
@@ -118,7 +165,7 @@ public:
             LocalFree(sd);
             sd = nullptr;
         }
-        if (handle_ == nullptr && psa != nullptr && createErr != ERROR_ACCESS_DENIED)
+        if (handle_ == nullptr && !privilegedOnly && psa != nullptr && createErr != ERROR_ACCESS_DENIED)
         {
             handle_ = CreateMutexW(nullptr, FALSE, name.c_str());
             createErr = handle_ == nullptr ? GetLastError() : ERROR_SUCCESS;
@@ -128,7 +175,10 @@ public:
             error_ = createErr;
             if (error_ == ERROR_ACCESS_DENIED)
             {
-                handle_ = OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE, name.c_str());
+                const DWORD openRights = privilegedOnly
+                    ? (SYNCHRONIZE | MUTEX_MODIFY_STATE | READ_CONTROL)
+                    : (SYNCHRONIZE | MUTEX_MODIFY_STATE);
+                handle_ = OpenMutexW(openRights, FALSE, name.c_str());
                 if (handle_ == nullptr)
                 {
                     error_ = GetLastError();
@@ -139,6 +189,13 @@ public:
             {
                 return;
             }
+        }
+        if (privilegedOnly && !named_objects::IsPrivilegedKernelObjectOwner(handle_))
+        {
+            CloseHandle(handle_);
+            handle_ = nullptr;
+            error_ = ERROR_ACCESS_DENIED;
+            return;
         }
 
         DWORD wait = WaitForSingleObject(handle_, waitMs);
@@ -805,6 +862,8 @@ inline bool ValidateIniAssignmentInput(
     const auto equals = assignment.find(L'=');
     if (hasLineBreakOrNul(section) || hasLineBreakOrNul(key) ||
         hasLineBreakOrNul(value) || key.find(L'=') != std::wstring::npos ||
+        key.find_first_of(L"[]") != std::wstring::npos ||
+        (!key.empty() && (key.front() == L';' || key.front() == L'#')) ||
         !TryParseIniSectionHeader(L"[" + section + L"]", parsedSection) ||
         parsedSection != section ||
         ParseIniName(assignment.substr(0, equals)) != key)
@@ -1480,7 +1539,7 @@ inline bool IniWriteRaw(
     const wchar_t* key,
     const std::wstring& value,
     const std::wstring& header = L"",
-    DWORD writeMutexWaitMs = INFINITE)
+    DWORD writeMutexWaitMs = kDefaultIniWriteMutexWaitMs)
 {
     IniWriteMutexGuard guard(path, writeMutexWaitMs);
     if (!guard.IsLocked())
@@ -1517,7 +1576,7 @@ inline bool IniEnsureDefaultsRaw(
     const IniDefaultValue* defaults,
     size_t defaultCount,
     const std::wstring& header = L"",
-    DWORD writeMutexWaitMs = INFINITE)
+    DWORD writeMutexWaitMs = kDefaultIniWriteMutexWaitMs)
 {
     IniWriteMutexGuard guard(path, writeMutexWaitMs);
     if (!guard.IsLocked())
@@ -1571,7 +1630,7 @@ inline bool IniEnsureDefaultsRaw(
 class IniConfigStore
 {
 public:
-    explicit IniConfigStore(std::wstring path, std::wstring header = L"", DWORD writeMutexWaitMs = INFINITE)
+    explicit IniConfigStore(std::wstring path, std::wstring header = L"", DWORD writeMutexWaitMs = kDefaultIniWriteMutexWaitMs)
         : path_(std::move(path)),
           header_(std::move(header)),
           writeMutexWaitMs_(writeMutexWaitMs)
@@ -1648,7 +1707,7 @@ public:
 private:
     std::wstring path_;
     std::wstring header_;
-    DWORD writeMutexWaitMs_ = INFINITE;
+    DWORD writeMutexWaitMs_ = kDefaultIniWriteMutexWaitMs;
 };
 }
 

@@ -4,14 +4,31 @@
 namespace aip { namespace content {
 inline std::wstring MediaXmlEscape(const std::wstring& text) {
     std::wstring out;
-    for (const auto ch : text) switch (ch) {
-    case L'&': out += L"&amp;"; break; case L'<': out += L"&lt;"; break;
-    case L'>': out += L"&gt;"; break; case L'\"': out += L"&quot;"; break;
-    case L'\'': out += L"&apos;"; break;
-    default:
-        if (ch == L'\t' || ch == L'\n' || ch == L'\r' || (ch >= 0x20 && ch != 0xFFFE && ch != 0xFFFF))
-            out += ch;
-        break;
+    out.reserve(text.size());
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const auto ch = text[i];
+        switch (ch) {
+        case L'&': out += L"&amp;"; break; case L'<': out += L"&lt;"; break;
+        case L'>': out += L"&gt;"; break; case L'\"': out += L"&quot;"; break;
+        case L'\'': out += L"&apos;"; break;
+        default: {
+            const auto u = static_cast<std::uint32_t>(ch);
+            if (u >= 0xD800 && u <= 0xDBFF) {
+                if (i + 1 < text.size()) {
+                    const auto low = static_cast<std::uint32_t>(text[i + 1]);
+                    if (low >= 0xDC00 && low <= 0xDFFF) {
+                        out += ch;
+                        out += text[++i];
+                    }
+                }
+            } else if (u >= 0xDC00 && u <= 0xDFFF) {
+                // Skip lone low surrogate.
+            } else if (ch == L'\t' || ch == L'\n' || ch == L'\r' || (u >= 0x20 && u != 0xFFFE && u != 0xFFFF)) {
+                out += ch;
+            }
+            break;
+        }
+        }
     }
     return out;
 }

@@ -33,14 +33,20 @@ function Resolve-WindhawkToolchain {
     if (-not [string]::IsNullOrWhiteSpace($HintDir)) {
         $candidates += $HintDir
     }
-    if (-not [string]::IsNullOrWhiteSpace($env:WINDHAWK_DIR)) {
-        $candidates += $env:WINDHAWK_DIR
+    if ([string]::IsNullOrWhiteSpace($HintDir)) {
+        $windhawkEnv = [Environment]::GetEnvironmentVariable('WINDHAWK_DIR')
+        if (-not [string]::IsNullOrWhiteSpace($windhawkEnv)) {
+            $candidates += $windhawkEnv
+        }
+        $candidates += @(
+            'C:\Program Files\Windhawk',
+            'D:\Program Files\Windhawk'
+        )
+        $localAppData = [Environment]::GetEnvironmentVariable('LOCALAPPDATA')
+        if (-not [string]::IsNullOrWhiteSpace($localAppData)) {
+            $candidates += (Join-Path $localAppData 'Programs\Windhawk')
+        }
     }
-    $candidates += @(
-        'C:\Program Files\Windhawk',
-        'D:\Program Files\Windhawk',
-        (Join-Path $env:LOCALAPPDATA 'Programs\Windhawk')
-    )
 
     foreach ($dir in $candidates) {
         if ([string]::IsNullOrWhiteSpace($dir) -or -not (Test-Path -LiteralPath $dir)) {
@@ -166,7 +172,7 @@ function Parse-ModMetadata {
             switch ($a) {
                 'x86-64'      { if (-not $targets.Contains('x86-64')) { $targets.Add('x86-64') } }
                 'amd64'       { if (-not $targets.Contains('x86-64')) { $targets.Add('x86-64') } }
-                'x86-64-avx2' { if (-not $targets.Contains('x86-64')) { $targets.Add('x86-64') } }
+                'x86-64-avx2' { if (-not $targets.Contains('x86-64-avx2')) { $targets.Add('x86-64-avx2') } }
                 'x86'         { if (-not $targets.Contains('x86'))    { $targets.Add('x86') } }
                 default       { Write-Warning "Skipping unsupported @architecture '$a' in $FilePath" }
             }
@@ -202,7 +208,7 @@ function Test-ForbiddenFormatSpecifiers {
             '("(?:\\.|[^"\\])*")|//.*$',
             { param($m) if ($m.Groups[1].Success) { $m.Groups[1].Value } else { '' } }
         )
-        if ($codeLine -match 'L?"(?:\\.|%%|%(?!%)|[^"\\%])*%(?:[-+#0]*(?:\*|\d+)?(?:\.(?:\*|\d+))?)(?:z[duxXi]|ll[duxXi]|hh[duxXi]|j[duxXi]|t[duxXi])') {
+        if ($codeLine -match 'L?"(?:\\.|%%|%(?!%)|[^"\\%])*%(?:[-+ #0]*(?:\*|\d+)?(?:\.(?:\*|\d+))?)(?:z[duoxXi]|ll[duoxXi]|hh[duoxXi]|j[duoxXi]|t[duoxXi])') {
             $violations.Add("$($Mod.FileName):$($i + 1): $($line.Trim())")
         }
     }
@@ -275,9 +281,15 @@ try {
             if ($a -like '-std=*') { $hasStd = $true; break }
         }
 
+        if ($mod.Targets.Count -eq 0) {
+            $failures.Add("$($mod.FileName): no supported @architecture targets remained to compile")
+            continue
+        }
+
         foreach ($target in $mod.Targets) {
-            $triple = if ($target -eq 'x86-64') { 'x86_64-w64-mingw32' } else { 'i686-w64-mingw32' }
-            $whLib = if ($target -eq 'x86-64') { $toolchain.Lib64 } else { $toolchain.Lib32 }
+            $is64Bit = $target -eq 'x86-64' -or $target -eq 'x86-64-avx2'
+            $triple = if ($is64Bit) { 'x86_64-w64-mingw32' } else { 'i686-w64-mingw32' }
+            $whLib = if ($is64Bit) { $toolchain.Lib64 } else { $toolchain.Lib32 }
             if ([string]::IsNullOrWhiteSpace($whLib) -or -not (Test-Path -LiteralPath $whLib)) {
                 $failures.Add("$($mod.FileName) [$target]: missing windhawk.lib at $whLib")
                 continue
@@ -289,8 +301,12 @@ try {
                 $clangArgs.Add('-std=c++23')
             }
             $clangArgs.Add('-O2')
+            if ($target -eq 'x86-64-avx2') {
+                $clangArgs.Add('-mavx2')
+            }
             $clangArgs.Add('-Wall')
             $clangArgs.Add('-Wextra')
+            $clangArgs.Add('-Werror')
             $clangArgs.Add('-shared')
             $clangArgs.Add('-s')
             $clangArgs.Add('-DUNICODE')
@@ -323,12 +339,20 @@ try {
 
             $sw = [Diagnostics.Stopwatch]::StartNew()
             Write-Host "Compiling $($mod.FileName) [$target]..."
-            & $toolchain.Clang @clangArgs 2>&1 | ForEach-Object { Write-Host "  $_" }
+            $hasWarning = $false
+            & $toolchain.Clang @clangArgs 2>&1 | ForEach-Object {
+                $line = "$_"
+                Write-Host "  $line"
+                if ($line -match '(?i)\bwarning:') {
+                    $hasWarning = $true
+                }
+            }
             $code = $LASTEXITCODE
             $sw.Stop()
 
-            if ($code -ne 0 -or -not (Test-Path -LiteralPath $outDll)) {
-                $failures.Add("$($mod.FileName) [$target] (exit $code, $([math]::Round($sw.Elapsed.TotalSeconds, 1))s)")
+            if ($code -ne 0 -or $hasWarning -or -not (Test-Path -LiteralPath $outDll)) {
+                $reason = if ($code -ne 0) { "exit $code" } elseif ($hasWarning) { "compiler warning" } else { "missing output DLL" }
+                $failures.Add("$($mod.FileName) [$target] ($reason, $([math]::Round($sw.Elapsed.TotalSeconds, 1))s)")
             } else {
                 $compiledCount++
                 Write-Host "  OK ($([math]::Round($sw.Elapsed.TotalSeconds, 1))s)"

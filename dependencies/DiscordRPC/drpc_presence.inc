@@ -837,7 +837,22 @@ static PresencePayload BuildPresencePayload(const TemplateContext* suppliedConte
             std::wstring urlKey = L"button_" + std::to_wstring(i) + L"_url";
             std::wstring label = LimitDiscordText(ApplyTemplate(IniReadS(L"buttons", labelKey.c_str(), L""), ctx), 32);
             std::wstring url = Trim(IniReadS(L"buttons", urlKey.c_str(), L""));
-            if (label.empty() || url.empty())
+            auto isValidButtonUrl = [](const std::wstring& u) {
+                if (u.empty() || u.size() > 512) return false;
+                for (wchar_t ch : u) {
+                    if (ch <= 0x20 || ch == 0x7F) return false;
+                }
+                std::wstring prefix;
+                const size_t n = u.size() < 8 ? u.size() : 8;
+                for (size_t k = 0; k < n; ++k) {
+                    wchar_t c = u[k];
+                    if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c + (L'a' - L'A'));
+                    prefix.push_back(c);
+                }
+                return (prefix.rfind(L"http://", 0) == 0 && u.size() > 7) ||
+                       (prefix.rfind(L"https://", 0) == 0 && u.size() > 8);
+            };
+            if (label.empty() || !isValidButtonUrl(url))
             {
                 continue;
             }

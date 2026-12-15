@@ -47,14 +47,31 @@ inline bool AppendRssRichTileBinding(std::wstring& xml, const wchar_t* binding, 
 inline std::size_t RssTileRows(int height) { return height > 200 ? 5u : 3u; }
 inline std::wstring RssXmlEscape(const std::wstring& text) {
     std::wstring out;
-    for (wchar_t c : text) switch(c) {
-    case L'&': out += L"&amp;"; break; case L'<': out += L"&lt;"; break;
-    case L'>': out += L"&gt;"; break; case L'\"': out += L"&quot;"; break;
-    case L'\'': out += L"&apos;"; break;
-    default:
-        if (c == L'\t' || c == L'\n' || c == L'\r' || (c >= 0x20 && c != 0xFFFE && c != 0xFFFF))
-            out += c;
-        break;
+    out.reserve(text.size());
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const wchar_t c = text[i];
+        switch (c) {
+        case L'&': out += L"&amp;"; break; case L'<': out += L"&lt;"; break;
+        case L'>': out += L"&gt;"; break; case L'\"': out += L"&quot;"; break;
+        case L'\'': out += L"&apos;"; break;
+        default: {
+            const auto u = static_cast<std::uint32_t>(c);
+            if (u >= 0xD800 && u <= 0xDBFF) {
+                if (i + 1 < text.size()) {
+                    const auto low = static_cast<std::uint32_t>(text[i + 1]);
+                    if (low >= 0xDC00 && low <= 0xDFFF) {
+                        out += c;
+                        out += text[++i];
+                    }
+                }
+            } else if (u >= 0xDC00 && u <= 0xDFFF) {
+                // Skip lone low surrogate.
+            } else if (c == L'\t' || c == L'\n' || c == L'\r' || (u >= 0x20 && u != 0xFFFE && u != 0xFFFF)) {
+                out += c;
+            }
+            break;
+        }
+        }
     }
     return out;
 }

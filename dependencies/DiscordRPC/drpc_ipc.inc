@@ -36,29 +36,48 @@ public:
         {
             ThrowIfCancellationRequested();
             std::wstring pipeName = L"\\\\.\\pipe\\discord-ipc-" + std::to_wstring(i);
-            if (!WaitForPipe(pipeName, static_cast<DWORD>(options_.connectTimeoutMs)))
+            const ULONGLONG connectDeadline = GetTickCount64() + static_cast<DWORD>(std::max(options_.connectTimeoutMs, 0));
+            HANDLE candidate = INVALID_HANDLE_VALUE;
+            for (;;)
             {
                 ThrowIfCancellationRequested();
-                DWORD err = GetLastError();
-                if (err != ERROR_FILE_NOT_FOUND && err != ERROR_SEM_TIMEOUT)
+                const DWORD remainingConnect = RemainingTimeout(connectDeadline);
+                if (!WaitForPipe(pipeName, remainingConnect))
                 {
-                    lastError = GetLastErrorText(err);
+                    ThrowIfCancellationRequested();
+                    DWORD err = GetLastError();
+                    if (err != ERROR_FILE_NOT_FOUND && err != ERROR_SEM_TIMEOUT)
+                    {
+                        lastError = GetLastErrorText(err);
+                    }
+                    break;
                 }
-                continue;
-            }
 
-            HANDLE candidate = CreateFileW(
-                pipeName.c_str(),
-                GENERIC_READ | GENERIC_WRITE,
-                0,
-                nullptr,
-                OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
-                nullptr);
+                candidate = CreateFileW(
+                    pipeName.c_str(),
+                    GENERIC_READ | GENERIC_WRITE,
+                    0,
+                    nullptr,
+                    OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
+                    nullptr);
+
+                if (candidate != INVALID_HANDLE_VALUE)
+                {
+                    break;
+                }
+
+                DWORD err = GetLastError();
+                if (err == ERROR_PIPE_BUSY && RemainingTimeout(connectDeadline) > 0)
+                {
+                    continue;
+                }
+                lastError = GetLastErrorText(err);
+                break;
+            }
 
             if (candidate == INVALID_HANDLE_VALUE)
             {
-                lastError = GetLastErrorText(GetLastError());
                 continue;
             }
 
@@ -422,61 +441,73 @@ private:
 
     std::string ReadFrameUntil(ULONGLONG deadline)
     {
-        for (;;)
+        try
         {
-            ThrowIfCancellationRequested();
-            DWORD remaining = RemainingTimeout(deadline);
-            if (remaining == 0)
-            {
-                throw std::runtime_error("Discord IPC read timed out.");
-            }
-
-            uint32_t header[2] = {};
-            ReadExact(header, sizeof(header), remaining);
-            uint32_t opcode = header[0];
-            uint32_t length = header[1];
-            if (length > 1024 * 1024)
-            {
-                throw std::runtime_error("Invalid Discord IPC frame length.");
-            }
-
-            std::string payload(length, '\0');
-            if (length > 0)
+            for (;;)
             {
                 ThrowIfCancellationRequested();
-                remaining = RemainingTimeout(deadline);
+                DWORD remaining = RemainingTimeout(deadline);
                 if (remaining == 0)
                 {
                     throw std::runtime_error("Discord IPC read timed out.");
                 }
-                ReadExact(payload.data(), length, remaining);
-            }
 
-            if (verbose_)
-            {
-                LogDebug(L"IPC recv: " + SummarizeRpcPayload(payload));
-            }
-
-            if (opcode == 3)
-            {
-                ThrowIfCancellationRequested();
-                remaining = RemainingTimeout(deadline);
-                if (remaining == 0)
+                uint32_t header[2] = {};
+                ReadExact(header, sizeof(header), remaining);
+                uint32_t opcode = header[0];
+                uint32_t length = header[1];
+                if (length > 1024 * 1024)
                 {
-                    throw std::runtime_error("Discord IPC read timed out.");
+                    throw std::runtime_error("Invalid Discord IPC frame length.");
                 }
-                SendRawFrame(4, payload, remaining);
-                continue;
+
+                std::string payload(length, '\0');
+                if (length > 0)
+                {
+                    ThrowIfCancellationRequested();
+                    remaining = RemainingTimeout(deadline);
+                    if (remaining == 0)
+                    {
+                        throw std::runtime_error("Discord IPC read timed out.");
+                    }
+                    ReadExact(payload.data(), length, remaining);
+                }
+
+                if (verbose_)
+                {
+                    LogDebug(L"IPC recv: " + SummarizeRpcPayload(payload));
+                }
+
+                if (opcode == 3)
+                {
+                    ThrowIfCancellationRequested();
+                    remaining = RemainingTimeout(deadline);
+                    if (remaining == 0)
+                    {
+                        throw std::runtime_error("Discord IPC read timed out.");
+                    }
+                    SendRawFrame(4, payload, remaining);
+                    continue;
+                }
+                if (opcode == 4)
+                {
+                    continue;
+                }
+                if (opcode == 2)
+                {
+                    throw std::runtime_error("Discord IPC closed: " + WideToUtf8(SummarizeJson(payload)));
+                }
+                if (opcode != 1)
+                {
+                    throw std::runtime_error("Unexpected Discord IPC opcode.");
+                }
+                return payload;
             }
-            if (opcode == 2)
-            {
-                throw std::runtime_error("Discord IPC closed: " + WideToUtf8(SummarizeJson(payload)));
-            }
-            if (opcode != 1)
-            {
-                throw std::runtime_error("Unexpected Discord IPC opcode.");
-            }
-            return payload;
+        }
+        catch (...)
+        {
+            Close();
+            throw;
         }
     }
 

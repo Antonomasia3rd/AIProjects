@@ -1441,11 +1441,21 @@ static class DNSAutoUpdate
             return true;
         ReleaseZoneOwnership(ref ownedMutex, ref ownedZone);
         bool zoneCreated;
-        var candidate = ManagedNamedObjects.CreateMutex(
-            false,
-            @"Global\AIProjects.DNSAutoUpdate.Zone." + StableTextHash(zone),
-            true,
-            out zoneCreated);
+        Mutex candidate;
+        try
+        {
+            candidate = ManagedNamedObjects.CreateMutex(
+                false,
+                @"Global\AIProjects.DNSAutoUpdate.Zone." + StableTextHash(zone),
+                true,
+                true,
+                out zoneCreated);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            Diagnostic("Refusing untrusted DNS zone mutex for " + zone + ": " + ex.Message);
+            return false;
+        }
         bool owns = false;
         try
         {
@@ -1493,7 +1503,17 @@ static class DNSAutoUpdate
         string mutexName = @"Global\AIProjects.DNSAutoUpdate.Zone." +
             StableTextHash(options.ZoneName);
         bool zoneCreated;
-        using (var zoneMutex = ManagedNamedObjects.CreateMutex(false, mutexName, true, out zoneCreated))
+        Mutex createdZoneMutex;
+        try
+        {
+            createdZoneMutex = ManagedNamedObjects.CreateMutex(false, mutexName, true, true, out zoneCreated);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            Log(options, "ERROR: Refusing untrusted DNS zone mutex for " + options.ZoneName + ": " + ex.Message);
+            return false;
+        }
+        using (var zoneMutex = createdZoneMutex)
         {
             bool owns = false;
             Stopwatch wait = Stopwatch.StartNew();

@@ -85,36 +85,32 @@ inline bool ValidateRequestHeaders(const HttpFetchOptions& options, std::wstring
     }
     return true;
 }
+inline bool HeaderNameEqualsAsciiI(const std::wstring& name, const wchar_t* target)
+{
+    size_t i = 0;
+    for (; target[i] != L'\0'; ++i)
+    {
+        if (i >= name.size()) return false;
+        const wchar_t ch = name[i];
+        const wchar_t lower = (ch >= L'A' && ch <= L'Z') ? static_cast<wchar_t>(ch - L'A' + L'a') : ch;
+        if (lower != target[i]) return false;
+    }
+    return i == name.size();
+}
+inline bool HasSensitiveAuthHeader(const std::vector<std::pair<std::wstring, std::wstring>>& headers)
+{
+    return std::any_of(headers.begin(), headers.end(), [](const std::pair<std::wstring, std::wstring>& item) {
+        return HeaderNameEqualsAsciiI(item.first, L"authorization") ||
+            HeaderNameEqualsAsciiI(item.first, L"cookie");
+    });
+}
 inline bool BuildRequestHeaders(const HttpFetchOptions& options, std::wstring& headers, std::wstring& error)
 {
     headers.clear();
-    error.clear();
-    if (HasDisallowedControlChar(options.accept) ||
-        options.accept.size() > 65526 || options.headers.size() > 64)
-    {
-        error = L"HTTP headers have invalid syntax or exceed the supported size.";
-        return false;
-    }
+    if (!ValidateRequestHeaders(options, error)) return false;
     headers = L"Accept: " + options.accept + L"\r\n";
     for (const auto& item : options.headers)
-    {
-        const auto validName = [](wchar_t ch) {
-            return (ch >= L'0' && ch <= L'9') || (ch >= L'A' && ch <= L'Z') ||
-                (ch >= L'a' && ch <= L'z') || (ch != L'\0' && std::wcschr(L"!#$%&'*+-.^_`|~", ch) != nullptr);
-        };
-        if (item.first.empty() || !std::all_of(item.first.begin(), item.first.end(), validName) ||
-            HasDisallowedControlChar(item.second, true) ||
-            headers.size() > 65532 || item.first.size() > 65532 - headers.size() ||
-            item.second.size() > 65532 - headers.size() - item.first.size())
-        {
-            // Never include header names/values in diagnostics: callers may
-            // supply cookies or other authentication material.
-            error = L"HTTP headers have invalid syntax or exceed the supported size.";
-            headers.clear();
-            return false;
-        }
         headers += item.first + L": " + item.second + L"\r\n";
-    }
     return true;
 }
 #ifdef AIP_HTTP_FETCH_TESTING
@@ -274,16 +270,21 @@ inline std::wstring Header(HINTERNET request, DWORD header)
     DWORD size = 0;
     WinHttpQueryHeaders(request, header, WINHTTP_HEADER_NAME_BY_INDEX, nullptr, &size, WINHTTP_NO_HEADER_INDEX);
     if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || size == 0 || size > 65536) return {};
-    std::vector<wchar_t> buffer((size + sizeof(wchar_t) - 1) / sizeof(wchar_t), L'\0');
+    std::vector<wchar_t> buffer(((size + sizeof(wchar_t) - 1) / sizeof(wchar_t)) + 1, L'\0');
     if (!WinHttpQueryHeaders(request, header, WINHTTP_HEADER_NAME_BY_INDEX, buffer.data(), &size, WINHTTP_NO_HEADER_INDEX)) return {};
     return std::wstring(buffer.data());
 }
 inline bool LengthExceeds(const std::wstring& length, size_t maximum)
 {
-    if (length.empty()) return false;
+    size_t start = 0;
+    size_t end = length.size();
+    while (start < end && (length[start] == L' ' || length[start] == L'\t' || length[start] == L'\r' || length[start] == L'\n')) ++start;
+    while (end > start && (length[end - 1] == L' ' || length[end - 1] == L'\t' || length[end - 1] == L'\r' || length[end - 1] == L'\n')) --end;
+    if (start == end) return false;
     size_t parsed = 0;
-    for (const auto ch : length)
+    for (size_t i = start; i < end; ++i)
     {
+        const auto ch = length[i];
         if (ch < L'0' || ch > L'9') return false;
         const auto digit = static_cast<size_t>(ch - L'0');
         if (parsed > maximum / 10 || (parsed == maximum / 10 && digit > maximum % 10)) return true;
@@ -358,7 +359,7 @@ inline bool FetchHttpBytes(const HttpFetchOptions& options, HttpFetchResponse& r
         request.value = WinHttpOpenRequest(connection.value, options.method.c_str(), url.target.c_str(), nullptr,
             WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, url.secure ? WINHTTP_FLAG_SECURE : 0);
         if (!request.value) return Started(FALSE, error);
-        if (!options.followRedirects) {
+        if (!options.followRedirects || HasSensitiveAuthHeader(options.headers)) {
             DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
             if (!WinHttpSetOption(request.value, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy)))
                 return Started(FALSE, error);

@@ -129,9 +129,12 @@ function installOnClient (client, options) {
     console.log('🚫 FINALIZER-LAB', ...args)
   }
 
+  let detachSignals = () => {}
+
   function closeLog (reason) {
     if (closed) return
     closed = true
+    detachSignals()
     capture.close('capture-complete', { reason, outputFile: file }, error => {
       if (!error) say(`📁 capture selesai dan file sudah UNLOCKED: ${file}`)
     })
@@ -173,6 +176,7 @@ function installOnClient (client, options) {
     if (observeTimer) clearTimeout(observeTimer)
 
     observeTimer = setTimeout(() => {
+      observeTimer = null
       if (!aliveEvidence) {
         record('no-alive-evidence', {
           afterDeathMs: Date.now() - deathAt,
@@ -185,6 +189,7 @@ function installOnClient (client, options) {
       }
       closeLog(aliveEvidence ? `success:${aliveEvidence}` : 'timeout-no-alive-evidence')
     }, OBSERVE_MS)
+    observeTimer.unref?.()
   }
 
   function onInbound (packet, meta) {
@@ -347,10 +352,11 @@ function installOnClient (client, options) {
 
   client.on('packet', onInbound)
 
-  const originalQueue = typeof client.queue === 'function' ? client.queue : null
+  function wrapOutbound (methodName) {
+    const original = typeof client[methodName] === 'function' ? client[methodName] : null
+    if (!original) return
 
-  if (originalQueue) {
-    client.queue = function wrappedQueue (name, params, ...rest) {
+    client[methodName] = function wrappedOutbound (name, params, ...rest) {
       const normalized = String(name || '').replace(/^packet_/, '')
 
       try {
@@ -363,7 +369,7 @@ function installOnClient (client, options) {
           state2At = Date.now()
           record('state2-out', {
             afterDeathMs: state2At - deathAt,
-            via: 'queue',
+            via: methodName,
             data: params
           })
           say(
@@ -387,7 +393,7 @@ function installOnClient (client, options) {
             afterDeathMs: now - deathAt,
             afterState2Ms: state2At ? now - state2At : null,
             afterReadyMs: readyAt ? now - readyAt : null,
-            via: 'queue',
+            via: methodName,
             data: params
           })
 
@@ -397,35 +403,41 @@ function installOnClient (client, options) {
               `🛑 SUPPRESSED final wire-6 ` +
               `(${readyAt ? now - readyAt : 'n/a'} ms after ReadyToSpawn)`
             )
-            say('   bot.js thinks queue() returned normally; packet was NOT put on wire')
+            say(`   bot.js thinks ${methodName}() returned normally; packet was NOT put on wire`)
             armObserve()
           } else {
             say(`🛑 SUPPRESSED duplicate final wire-6 #${suppressedCount}`)
           }
 
-          // Deliberately swallow. queue() is void-like; returning undefined
+          // Deliberately swallow. queue()/write() is void-like; returning undefined
           // preserves bot.js control flow while preventing the packet on wire.
           return undefined
         }
       } catch (err) {
         record('observer-error', {
-          where: 'queue',
+          where: methodName,
           error: err?.stack || String(err)
         })
       }
 
-      return originalQueue.call(this, name, params, ...rest)
+      return original.call(this, name, params, ...rest)
     }
   }
+
+  wrapOutbound('queue')
+  wrapOutbound('write')
 
   const onSigint = () => shutdown('signal:SIGINT')
   const onSigterm = () => shutdown('signal:SIGTERM')
   const onBeforeExit = () => shutdown('process:beforeExit')
-
-  function shutdown (reason) {
+  detachSignals = () => {
     process.off('SIGINT', onSigint)
     process.off('SIGTERM', onSigterm)
     process.off('beforeExit', onBeforeExit)
+  }
+
+  function shutdown (reason) {
+    detachSignals()
     if (observeTimer) {
       clearTimeout(observeTimer)
       observeTimer = null

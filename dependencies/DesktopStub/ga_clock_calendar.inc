@@ -280,7 +280,7 @@ public:
                 if(cache->expandedMinute!=now/86400||cache->expandedZone!=zoneScope||cache->expandedDays!=queryDays){
                     cache->expandedMinute=now/86400;cache->expandedZone=zoneScope;cache->expandedDays=queryDays;cache->expansionWarnings=cache->calendar.warnings;
                     const auto day=now/86400*86400;
-                    const auto resolve=[&](const Civil& civil,const std::wstring& zone,UTC& utc){return !canceled()&&ContentTimeZoneLocalToUtc(civil,zone,utc);};
+                    const auto resolve=[&](const Civil& civil,const std::wstring& zone,UTC& utc){return !canceled()&&ContentTimeZoneLocalToUtc(civil,zone,utc,true);};
                     cache->expanded=Expand(cache->calendar,day,day+static_cast<UTC>(queryDays+1)*86400,cfg.timeZone,resolve,cache->expansionWarnings);
                 }
                 if(canceled()){cache->expandedMinute=-1;return result;}

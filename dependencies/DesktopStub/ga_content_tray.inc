@@ -497,7 +497,8 @@ static bool MoveContentMenuEntry(HWND owner, int first, int second)
 
 static bool ImportContentNotesFile(HWND owner, int resource, const std::wstring& path)
 {
-    if (aip::ToLower(aip::MakeAbsolutePath(path)) == aip::ToLower(aip::MakeAbsolutePath(g_iniPath))) return false;
+    std::wstring iniPath; { std::lock_guard<std::mutex> lock(g_pathMutex); iniPath = g_iniPath; }
+    if (aip::ToLower(aip::MakeAbsolutePath(path)) == aip::ToLower(aip::MakeAbsolutePath(iniPath))) return false;
     std::wstring text, error;
     std::vector<aip::IniSetting> changes;
     if (!aip::notes::ReadImportFile(path, text, error) ||
@@ -590,9 +591,10 @@ static bool DispatchContentEngineCommand(HWND owner, UINT command)
         DiscordRawFileSnapshot host;
         std::wstring reference, path, error;
         aip::discord::ProfileDocument document;
-        if (!CaptureDiscordRawFile(g_iniPath, host, error) ||
+        std::wstring iniPath; { std::lock_guard<std::mutex> lock(g_pathMutex); iniPath = g_iniPath; }
+        if (!CaptureDiscordRawFile(iniPath, host, error) ||
             !aip::ReadIniValueFromDoc(aip::ParseIniDocument(host.text), L"Discord", L"ProfilePath", reference) || reference.empty() ||
-            !aip::discord::ResolveProfileReference(reference, g_iniPath, path, error) || !aip::discord::ReadProfileDocument(path, document, error)) {
+            !aip::discord::ResolveProfileReference(reference, iniPath, path, error) || !aip::discord::ReadProfileDocument(path, document, error)) {
             if (error.empty()) error = L"Choose or create an advanced INI before editing its options.";
             DESKTOPSTUB_CONTENT_MESSAGEBOX(owner, error.c_str(), L"Advanced Discord profile", MB_OK | MB_ICONWARNING); return true;
         }

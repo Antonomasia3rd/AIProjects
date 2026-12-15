@@ -418,6 +418,7 @@ if errorlevel 1 exit /b 0
 set "PARSED_TAG_NUMBER_TEXT="
 for /f "tokens=* delims=0" %%Z in ("!TAG_NUMBER!") do set "PARSED_TAG_NUMBER_TEXT=%%Z"
 if not defined PARSED_TAG_NUMBER_TEXT set "PARSED_TAG_NUMBER_TEXT=0"
+if not "!PARSED_TAG_NUMBER_TEXT:~5,1!"=="" exit /b 0
 set /a PARSED_TAG_NUMBER=!PARSED_TAG_NUMBER_TEXT! 2>nul
 if errorlevel 1 exit /b 0
 if !PARSED_TAG_NUMBER! LSS 1 exit /b 0
@@ -442,6 +443,7 @@ if errorlevel 1 exit /b 0
 set "PARSED_TAG_NUMBER_TEXT="
 for /f "tokens=* delims=0" %%Z in ("!TAG_NUMBER!") do set "PARSED_TAG_NUMBER_TEXT=%%Z"
 if not defined PARSED_TAG_NUMBER_TEXT set "PARSED_TAG_NUMBER_TEXT=0"
+if not "!PARSED_TAG_NUMBER_TEXT:~5,1!"=="" exit /b 0
 set /a PARSED_TAG_NUMBER=!PARSED_TAG_NUMBER_TEXT! 2>nul
 if errorlevel 1 exit /b 0
 if !PARSED_TAG_NUMBER! LSS 1 exit /b 0

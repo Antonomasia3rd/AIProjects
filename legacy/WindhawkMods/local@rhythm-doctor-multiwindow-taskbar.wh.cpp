@@ -1644,6 +1644,8 @@ BOOL Wh_ModInit() {
     return TRUE;
 }
 
+static std::atomic<bool> g_workerTimedOut{false};
+
 static void JoinWorkerThread() {
     if (!g_worker) {
         return;
@@ -1652,13 +1654,45 @@ static void JoinWorkerThread() {
     // RestoreHeldBackWindows() -> RealShowWindow() -> g_ShowWindow_Original
     // never runs against a torn-down trampoline), servicing sent messages to
     // avoid cross-thread SendMessage deadlocks.
+    const ULONGLONG deadline = GetTickCount64() + 5000;
+    bool exited = false;
     for (;;) {
-        DWORD wait = MsgWaitForMultipleObjects(1, &g_worker, FALSE,
-                                               INFINITE, QS_SENDMESSAGE);
-        if (wait != WAIT_OBJECT_0 + 1) break;
-        MSG msg;
-        PeekMessageW(&msg, nullptr, 0, 0,
-                     PM_NOREMOVE | PM_QS_SENDMESSAGE);
+        const ULONGLONG now = GetTickCount64();
+        if (now >= deadline) {
+            if (WaitForSingleObject(g_worker, 0) == WAIT_OBJECT_0) {
+                exited = true;
+            }
+            break;
+        }
+        const DWORD remainingMs = static_cast<DWORD>(deadline - now);
+        const DWORD wait = MsgWaitForMultipleObjects(
+            1, &g_worker, FALSE, remainingMs, QS_SENDMESSAGE);
+        if (wait == WAIT_OBJECT_0) {
+            exited = true;
+            break;
+        }
+        if (wait == WAIT_OBJECT_0 + 1) {
+            MSG msg;
+            PeekMessageW(&msg, nullptr, 0, 0,
+                         PM_NOREMOVE | PM_QS_SENDMESSAGE);
+            continue;
+        }
+        if (wait == WAIT_TIMEOUT) {
+            if (WaitForSingleObject(g_worker, 0) == WAIT_OBJECT_0) {
+                exited = true;
+            }
+            break;
+        }
+        break;
+    }
+    if (!exited) {
+        g_workerTimedOut.store(true, std::memory_order_release);
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&JoinWorkerThread), &pinned);
+        Wh_Log(L"JoinWorkerThread: timed out waiting for worker thread; pinning module");
     }
     CloseHandle(g_worker);
     g_worker = nullptr;
@@ -1702,17 +1736,19 @@ void Wh_ModUninit() {
     // Re-drain after Windhawk removes hooks so any call that entered between
     // Wh_ModBeforeUninit returning and unhooking completing drains safely.
     DrainActiveHookCalls(L"Wh_ModUninit");
-    if (g_stopEvent) {
-        CloseHandle(g_stopEvent);
-        g_stopEvent = nullptr;
-    }
-    HANDLE wakeToClose = nullptr;
-    AcquireSRWLockExclusive(&g_wakeEventLock);
-    wakeToClose = g_wakeEvent;
-    g_wakeEvent = nullptr;
-    ReleaseSRWLockExclusive(&g_wakeEventLock);
-    if (wakeToClose) {
-        CloseHandle(wakeToClose);
+    if (!g_workerTimedOut.load(std::memory_order_acquire)) {
+        if (g_stopEvent) {
+            CloseHandle(g_stopEvent);
+            g_stopEvent = nullptr;
+        }
+        HANDLE wakeToClose = nullptr;
+        AcquireSRWLockExclusive(&g_wakeEventLock);
+        wakeToClose = g_wakeEvent;
+        g_wakeEvent = nullptr;
+        ReleaseSRWLockExclusive(&g_wakeEventLock);
+        if (wakeToClose) {
+            CloseHandle(wakeToClose);
+        }
     }
     StateLock guard;
     g_created.clear();

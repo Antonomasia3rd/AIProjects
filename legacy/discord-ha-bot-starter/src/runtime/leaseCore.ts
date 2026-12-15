@@ -98,8 +98,10 @@ export class LeaseElectorCore {
         .catch(error => { this.demote("Unclustered workload failed to start"); throw error; });
       return;
     }
+    let nextRenewDelayMs = this.options.renewMs;
     while (!this.stopSignal.signal.aborted) {
       if (!this.isLeader()) {
+        nextRenewDelayMs = this.options.renewMs;
         if (this.epoch !== null) this.demote("Lease deadline passed before an awaited continuation");
         await bounded(this.pendingLost, this.options.operationMs, this.clock, this.stopSignal.signal)
           .catch(error => { if (!this.stopSignal.signal.aborted) this.log("Leader workload stop timed out", error); });
@@ -139,7 +141,7 @@ export class LeaseElectorCore {
         continue;
       }
       const signal = this.ownerSignal!.signal, generation = this.generation, epoch = this.epoch!;
-      await this.sleep(this.options.renewMs, signal);
+      await this.sleep(nextRenewDelayMs, signal);
       if (!this.isLeader() || this.stopSignal.signal.aborted || generation !== this.generation) continue;
       const startedAt = this.clock.now();
       try {
@@ -148,6 +150,7 @@ export class LeaseElectorCore {
         if (generation !== this.generation) continue;
         if (!renewed || this.clock.now() >= this.deadline) this.demote("Lease ownership lost or deadline elapsed");
         else {
+          nextRenewDelayMs = this.options.renewMs;
           this.arm(startedAt);
           if (refreshed) try { await bounded(refreshed(signal), this.deadline - this.clock.now(), this.clock, signal); }
           catch (error) {
@@ -156,7 +159,12 @@ export class LeaseElectorCore {
           }
         }
       } catch (error) {
-        if (generation === this.generation && this.clock.now() >= this.deadline) this.demote("Lease renewal deadline elapsed");
+        const now = this.clock.now();
+        if (generation === this.generation && now >= this.deadline) {
+          this.demote("Lease renewal deadline elapsed");
+        } else if (generation === this.generation) {
+          nextRenewDelayMs = Math.min(this.options.renewMs, Math.max(250, Math.floor((this.deadline - now) / 3)));
+        }
         if (!this.stopSignal.signal.aborted) this.log("Lease renewal failed", error);
       }
     }

@@ -26,7 +26,7 @@ inline bool PhotoPath(const std::wstring& path){
     auto value=detail::Lower(path);if(value.compare(0,4,L"\\\\?\\")==0)value.erase(0,4);
     if(value.size()<4||value[1]!=L':'||value[2]!=L'\\'||value.find(L':',2)!=std::wstring::npos)return false;
     const auto dot=value.find_last_of(L'.');if(dot==std::wstring::npos)return false;value.erase(0,dot);
-    return value==L".png"||value==L".jpg"||value==L".jpeg"||value==L".bmp"||value==L".gif"||value==L".tif"||value==L".tiff";
+    return value==L".png"||value==L".jpg"||value==L".jpeg"||value==L".bmp"||value==L".gif"||value==L".tif"||value==L".tiff"||value==L".webp";
 }
 inline bool Valid(const Record& r){return Valid(r.token)&&PhotoPath(r.path)&&detail::Text(r.fileIdentity,256,false)&&r.bytes>0&&r.bytes<=256u*1024u*1024u&&r.modified>0;}
 inline std::wstring Serialize(const Record& record){

@@ -500,9 +500,9 @@ static std::wstring PendingLiveTileClearPath()
     return ProductRuntimeFilePath(L".livetile.clear");
 }
 
-static bool WritePendingLiveTileClearRequest()
+static bool WritePendingLiveTileClearRequest(const std::wstring& payload = L"clear")
 {
-    return WriteUtf8BomTextFile(PendingLiveTileClearPath(), L"clear");
+    return WriteUtf8BomTextFile(PendingLiveTileClearPath(), payload);
 }
 
 static bool WritePendingLiveTileXml(const std::wstring& tileXml)
@@ -1050,8 +1050,11 @@ static bool TryReadRegisteredPackageViaPowerShell(
     failureMessage.clear();
 
     std::wstring identity = aip::PowerShellSingleQuotedString(manifestInfo.identityName);
+    std::wstring publisher = aip::PowerShellSingleQuotedString(manifestInfo.publisher);
     std::wstring command =
-        L"$p = Get-AppxPackage -Name " + identity + L" | Select-Object -First 1; "
+        L"$targetName = " + identity + L"; "
+        L"$targetPublisher = " + publisher + L"; "
+        L"$p = Get-AppxPackage | Where-Object { $_.Name -eq $targetName -and ($targetPublisher -eq '' -or $_.Publisher -eq $targetPublisher) } | Select-Object -First 1; "
         L"if ($null -ne $p) { Write-Output ($p.PackageFamilyName + '|@|' + $p.PackageFullName) }";
 
     if (!PS_Run(command))
@@ -1131,6 +1134,15 @@ static bool FindRegisteredPackageFamilyNameForManifest(
         auto acceptPackage = [&](auto const& package, const wchar_t* source) -> bool
         {
             auto id = package.Id();
+            std::wstring name = id.Name().c_str();
+            if (!IEquals(name, manifestInfo.identityName))
+                return false;
+            if (!manifestInfo.publisher.empty())
+            {
+                std::wstring pkgPublisher = id.Publisher().c_str();
+                if (!IEquals(pkgPublisher, manifestInfo.publisher))
+                    return false;
+            }
             packageFamilyName = id.FamilyName().c_str();
             packageFullName = id.FullName().c_str();
             if (packageFamilyName.empty())
@@ -1144,11 +1156,8 @@ static bool FindRegisteredPackageFamilyNameForManifest(
             auto packages = pm.FindPackagesForUser(winrt::hstring());
             for (auto const& package : packages)
             {
-                auto id = package.Id();
-                std::wstring name = id.Name().c_str();
-                if (!IEquals(name, manifestInfo.identityName))
-                    continue;
-                return acceptPackage(package, L"Enumerated");
+                if (acceptPackage(package, L"Enumerated"))
+                    return true;
             }
             return false;
         };
@@ -1601,7 +1610,19 @@ static bool ActivatePackagedLiveTileUpdateOopServer(
     std::wstring classId = ManifestLiveTileOopRuntimeClassId();
 
     HRESULT hrInit = RoInitialize(RO_INIT_MULTITHREADED);
-    bool shouldUninit = SUCCEEDED(hrInit);
+    struct RoUninitGuard
+    {
+        bool active = false;
+        void Reset() noexcept
+        {
+            if (active)
+            {
+                active = false;
+                RoUninitialize();
+            }
+        }
+        ~RoUninitGuard() noexcept { Reset(); }
+    } roGuard{ SUCCEEDED(hrInit) };
     if (FAILED(hrInit) && hrInit != RPC_E_CHANGED_MODE)
     {
         failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileOopRoInitializeFailed.c_str(),
@@ -1626,8 +1647,7 @@ static bool ActivatePackagedLiveTileUpdateOopServer(
         hr = E_POINTER;
     }
 
-    if (shouldUninit)
-        RoUninitialize();
+    roGuard.Reset();
 
     if (FAILED(hr))
     {
@@ -1995,6 +2015,11 @@ static bool Appx_Clear_Or_Request_LiveTile(std::wstring& failureMessage,bool shu
     if (CurrentProcessHasPackageIdentity())
         return Appx_Clear_LiveTileBare(failureMessage,shutdownPolicy);
 
+    const bool clearPrimary = !shutdownPolicy || TileInstancePrimaryClearsOnShutdown();
+    const auto ownedSecondaryIds = OwnedSecondaryTileIdsForClear(shutdownPolicy);
+    if (shutdownPolicy && !clearPrimary && ownedSecondaryIds.empty())
+        return true;
+
     ManifestCompatibilityTarget target = ConfiguredManifestCompatibilityTarget();
     if (target == ManifestCompatibilityTarget::Windows10 ||
         target == ManifestCompatibilityTarget::Windows81 ||
@@ -2020,7 +2045,20 @@ static bool Appx_Clear_Or_Request_LiveTile(std::wstring& failureMessage,bool shu
 
         if (target == ManifestCompatibilityTarget::Windows81 || target == ManifestCompatibilityTarget::Windows8)
         {
-            bool requestWritten = WritePendingLiveTileClearRequest();
+            std::wstring clearPayload;
+            if (clearPrimary && ownedSecondaryIds.empty())
+            {
+                clearPayload = L"clear";
+            }
+            else
+            {
+                if (clearPrimary)
+                    clearPayload += L"primary\r\n";
+                for (const auto& id : ownedSecondaryIds)
+                    clearPayload += L"secondary:" + id + L"\r\n";
+            }
+
+            bool requestWritten = WritePendingLiveTileClearRequest(clearPayload);
 
             std::wstring packageLocalState = PackageLocalStateDir(packageFamilyName);
             std::wstring packageClear = PackagePendingLiveTileClearPath(packageFamilyName);
@@ -2028,7 +2066,7 @@ static bool Appx_Clear_Or_Request_LiveTile(std::wstring& failureMessage,bool shu
             if (!packageLocalState.empty() && !packageClear.empty())
             {
                 SHCreateDirectoryExW(nullptr, packageLocalState.c_str(), nullptr);
-                packageRequestWritten = WriteUtf8BomTextFile(packageClear, L"clear");
+                packageRequestWritten = WriteUtf8BomTextFile(packageClear, clearPayload);
             }
 
             if (!requestWritten && !packageRequestWritten)

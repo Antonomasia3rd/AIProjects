@@ -48,6 +48,8 @@ jobs:
     name: Test portable source contracts and TileText layout
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - name: Check out repository
         uses: actions/checkout@v6.0.2
@@ -65,6 +67,8 @@ jobs:
     name: Test Node.js projects (offline)
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
       - name: Check out repository
         uses: actions/checkout@v6.0.2
@@ -131,7 +135,11 @@ jobs:
               $compileAll = $true
               $runLogonUiTests = $true
             } else {
-              $changed = @(git diff --name-only --diff-filter=ACMR $base $env:HEAD_SHA)
+              $changed = if ($env:EVENT_NAME -eq 'pull_request') {
+                @(git diff --name-only --diff-filter=ACMR "$base...$($env:HEAD_SHA)")
+              } else {
+                @(git diff --name-only --diff-filter=ACMR $base $env:HEAD_SHA)
+              }
               if ($LASTEXITCODE -ne 0) {
                 $compileAll = $true
                 $runLogonUiTests = $true
@@ -146,7 +154,7 @@ jobs:
                     $compileAll = $true
                   } elseif ($path -match '^legacy/WindhawkMods/[^/]+\.cpp$') {
                     $modFiles.Add($path)
-                    if ($path -eq 'legacy/WindhawkMods/local@logonui-tweaks.wh.cpp') {
+                    if ($path -eq 'legacy/WindhawkMods/local@logonui-tweaks.wh.cpp' -or $path -eq 'legacy/WindhawkMods/local@center-window-geometry.wh.cpp') {
                       $runLogonUiTests = $true
                     }
                   }
@@ -233,6 +241,8 @@ jobs:
     name: Detect changed projects
     runs-on: windows-2022
     timeout-minutes: 15
+    permissions:
+      contents: read
     outputs:
       build_all: ${{ steps.detect.outputs.build_all }}
       skip_args: ${{ steps.detect.outputs.skip_args }}
@@ -377,6 +387,39 @@ jobs:
         shell: cmd
         run: tools\TestCapsBlinkEngine.cmd
 
+      - name: Test TaskSchedulerMigration local suite
+        if: needs.detect-projects.outputs.build_task_scheduler_migration == 'true'
+        shell: cmd
+        run: legacy\TaskSchedulerMigration\TestTaskSchedulerMigration.cmd
+
+      - name: Test Windows-native C++ suites
+        shell: pwsh
+        run: |
+          $suites = @(
+            @{ Build = 'tools\BuildAppLauncherTests.cmd'; Exe = 'build\app-launcher-tests\AppLauncherTests.exe' },
+            @{ Build = 'tools\BuildBatteryNativeTests.cmd'; Exe = 'build\battery-native-tests\BatteryNativeTests.exe' },
+            @{ Build = 'tools\BuildClockCalendarTests.cmd'; Exe = 'build\content-integration\ClockCalendarTests.exe' },
+            @{ Build = 'tools\BuildDesktopStubProfileNativeTests.cmd'; Exe = 'build\profile-tests\DesktopStubProfileNativeTests.exe' },
+            @{ Build = 'tools\BuildGalleryIniBatchTests.cmd'; Exe = 'build\content-integration\GalleryIniBatchTests.exe' },
+            @{ Build = 'tools\BuildGmailTests.cmd'; Exe = 'build\gmail-tests\GmailTests.exe' },
+            @{ Build = 'tools\BuildGoogleCalendarTests.cmd'; Exe = 'build\google-calendar-tests\GoogleCalendarTests.exe' },
+            @{ Build = 'tools\BuildKuroAuthTests.cmd'; Exe = 'build\kuro-auth-tests\KuroAuthTests.exe' },
+            @{ Build = 'tools\BuildKuroNotesTests.cmd'; Exe = 'build\kuro-tests\KuroNotesTests.exe' },
+            @{ Build = 'tools\BuildLegacySettingsMigrationTests.cmd'; Exe = 'build\legacy-migration-tests\LegacySettingsMigrationTests.exe' },
+            @{ Build = 'tools\BuildNotificationPolicyTests.cmd'; Exe = 'build\notification-tests\NotificationPolicyTests.exe' },
+            @{ Build = 'tools\BuildTileRegistrationBindingTests.cmd'; Exe = 'build\tile-registration-tests\TileRegistrationBindingTests.exe' },
+            @{ Build = 'tools\BuildTileIconFontTests.cmd'; Exe = 'build\icon-font-tests\TileIconFontNativeTests.exe' },
+            @{ Build = 'tools\BuildTileNotificationPayloadTests.cmd'; Exe = 'build\tile-notification-tests\TileNotificationPayloadTests.exe' }
+          )
+          foreach ($suite in $suites) {
+            Write-Host "Building $($suite.Build)..."
+            & cmd.exe /d /c $suite.Build
+            if ($LASTEXITCODE -ne 0) { throw "Build failed ($LASTEXITCODE): $($suite.Build)" }
+            Write-Host "Running $($suite.Exe)..."
+            & $suite.Exe
+            if ($LASTEXITCODE -ne 0) { throw "Test suite failed ($LASTEXITCODE): $($suite.Exe)" }
+          }
+
   test-windows-content:
     name: Test Windows content integration
     needs: [detect-projects, test-portable-layout]
@@ -412,6 +455,9 @@ jobs:
     outputs:
       desktopstub_beta_tag: ${{ steps.desktopstub-beta.outputs.tag }}
       desktopstub_beta_version: ${{ steps.desktopstub-beta.outputs.version }}
+    # GitHub Actions job permissions cannot use dynamic expressions; contents: write
+    # is required solely for Prepare-ReleaseVersions.cmd (--delete-replaceable) on
+    # main push/manual release runs, which is explicitly gated away from pull_request.
     permissions:
       contents: write
 
@@ -422,7 +468,7 @@ jobs:
           fetch-depth: 0
 
       - name: Prepare reusable release versions
-        if: ((vars.AUTO_RELEASE_ENABLED == 'true' && !contains(github.event.head_commit.message, '[ci-artifacts-only]') && github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.desktopstub_draft_beta)) && github.ref == 'refs/heads/main' && needs.detect-projects.outputs.release_project_list != ''
+        if: github.event_name != 'pull_request' && ((vars.AUTO_RELEASE_ENABLED == 'true' && !contains(github.event.head_commit.message, '[ci-artifacts-only]') && github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.desktopstub_draft_beta)) && github.ref == 'refs/heads/main' && needs.detect-projects.outputs.release_project_list != ''
         shell: cmd
         env:
           GH_TOKEN: ${{ github.token }}
@@ -447,7 +493,9 @@ jobs:
           }
           # DesktopStub versions change only in the major part (N.0.0.0), derived
           # solely from published DesktopStub-vN git tags (ignoring local dev builds).
-          $tagged = @(git tag --list 'DesktopStub-v*' | ForEach-Object { if ($_ -match '^DesktopStub-v([0-9]+)$') { [int]$Matches[1] } } | Sort-Object -Descending)
+          $rawTags = @(git tag --list 'DesktopStub-v*')
+          if ($LASTEXITCODE -ne 0) { throw "git tag --list failed with exit code $LASTEXITCODE" }
+          $tagged = @($rawTags | ForEach-Object { if ($_ -match '^DesktopStub-v([0-9]+)$') { [int]$Matches[1] } } | Sort-Object -Descending)
           $major = if ($tagged.Count -gt 0) { $tagged[0] + 1 } else { 1 }
           $version = "$major.0.0.0"
           $tag = "DesktopStub-v$major-beta"

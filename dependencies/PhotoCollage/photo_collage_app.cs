@@ -542,7 +542,25 @@ static class PhotoCollage
             if (!String.IsNullOrEmpty(outDir))
                 Directory.CreateDirectory(outDir);
 
-            SaveCanvasAtomically(canvas, outputPath, ext, o.JpegQuality);
+            int actualRows = (rendered + o.Cols - 1) / o.Cols;
+            if (actualRows < rows)
+            {
+                int trimmedHeight = actualRows * photoH;
+                using (var trimmed = new Bitmap((int)canvasWidth, trimmedHeight))
+                using (var tg = Graphics.FromImage(trimmed))
+                {
+                    tg.DrawImage(
+                        canvas,
+                        new Rectangle(0, 0, (int)canvasWidth, trimmedHeight),
+                        new Rectangle(0, 0, (int)canvasWidth, trimmedHeight),
+                        GraphicsUnit.Pixel);
+                    SaveCanvasAtomically(trimmed, outputPath, ext, o.JpegQuality);
+                }
+            }
+            else
+            {
+                SaveCanvasAtomically(canvas, outputPath, ext, o.JpegQuality);
+            }
         }
 
         Log(o, "Done! Saved to " + outputPath);

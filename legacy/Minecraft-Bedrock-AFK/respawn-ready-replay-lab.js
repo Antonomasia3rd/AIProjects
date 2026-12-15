@@ -122,9 +122,12 @@ function installOnClient (client, options) {
     console.log('🧩 RESP-READY', ...args)
   }
 
+  let detachSignals = () => {}
+
   function closeLog (reason) {
     if (closed) return
     closed = true
+    detachSignals()
     capture.close('capture-complete', { reason, outputFile: file }, error => {
       if (!error) say(`📁 capture selesai dan file sudah UNLOCKED: ${file}`)
     })
@@ -172,6 +175,7 @@ function installOnClient (client, options) {
   function armObserveTimeout () {
     if (observeTimer) clearTimeout(observeTimer)
     observeTimer = setTimeout(() => {
+      observeTimer = null
       if (!aliveEvidence) {
         record('no-alive-evidence', {
           afterDeathMs: Date.now() - deathAt,
@@ -182,6 +186,7 @@ function installOnClient (client, options) {
       }
       closeLog(aliveEvidence ? `success:${aliveEvidence}` : 'timeout-no-alive-evidence')
     }, OBSERVE_MS)
+    observeTimer.unref?.()
   }
 
   function normalizeReplayPacket (name, data) {
@@ -312,6 +317,7 @@ function installOnClient (client, options) {
         }
       }, delay)
 
+      timer.unref?.()
       replayTimers.add(timer)
     })
   }
@@ -556,11 +562,14 @@ function installOnClient (client, options) {
   const onSigint = () => shutdown('signal:SIGINT')
   const onSigterm = () => shutdown('signal:SIGTERM')
   const onBeforeExit = () => shutdown('process:beforeExit')
-
-  function shutdown (reason) {
+  detachSignals = () => {
     process.off('SIGINT', onSigint)
     process.off('SIGTERM', onSigterm)
     process.off('beforeExit', onBeforeExit)
+  }
+
+  function shutdown (reason) {
+    detachSignals()
     if (observeTimer) clearTimeout(observeTimer)
     for (const t of replayTimers) clearTimeout(t)
     replayTimers.clear()

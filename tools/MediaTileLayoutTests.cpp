@@ -221,6 +221,19 @@ void TestRssReadableDefaults() {
         "named RSS preset shares the same readable title defaults as automatic RSS layout");
     std::wstring invalid;
     Check(!AppendRssRichTileBinding(invalid,nullptr,150,headlines,L"") && invalid.empty(),"invalid RSS binding preserves the output");
+    std::wstring surrogateSample = L"A";
+    surrogateSample.push_back(static_cast<wchar_t>(0xD83D));
+    surrogateSample.push_back(static_cast<wchar_t>(0xDE00));
+    surrogateSample.push_back(static_cast<wchar_t>(0xD800));
+    surrogateSample.push_back(L'B');
+    surrogateSample.push_back(static_cast<wchar_t>(0xDC00));
+    surrogateSample.push_back(L'C');
+    std::wstring expectedSurrogate = L"A";
+    expectedSurrogate.push_back(static_cast<wchar_t>(0xD83D));
+    expectedSurrogate.push_back(static_cast<wchar_t>(0xDE00));
+    expectedSurrogate += L"BC";
+    Check(MediaXmlEscape(surrogateSample) == expectedSurrogate && RssXmlEscape(surrogateSample) == expectedSurrogate,
+        "MediaXmlEscape and RssXmlEscape preserve valid surrogate pairs and skip lone unpaired surrogates");
 }
 void TestCenteredPinAnchor() {
     const auto primary = CenteredSecondaryPinAnchor({0,0,1920,1040},0,0,96);

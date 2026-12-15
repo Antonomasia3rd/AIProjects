@@ -63,43 +63,43 @@ echo Unknown content fixture stage. This script compiles only.
 set "CONTENT_STATUS=2"
 goto Done
 :DiscordService
-cl %CONTENT_FLAGS% /c dependencies\DiscordRPC\service.cpp /Fo:%CONTENT_OUT%\DiscordService.obj
+cl %CONTENT_FLAGS% /c dependencies\DiscordRPC\service.cpp /Fo:"%CONTENT_OUT%\DiscordService.obj"
 goto Result
 :DiscordEditor
-cl %CONTENT_FLAGS% /WX /c dependencies\DiscordRPC\profile_edit.cpp /Fo:%CONTENT_OUT%\DiscordEditor.obj
+cl %CONTENT_FLAGS% /WX /c dependencies\DiscordRPC\profile_edit.cpp /Fo:"%CONTENT_OUT%\DiscordEditor.obj"
 goto Result
 :DiscordServiceFixture
-cl %CONTENT_FLAGS% /WX tools\DiscordServiceTests.cpp %CONTENT_OUT%\DiscordService.obj /Fe:%CONTENT_OUT%\DiscordServiceTests.exe /Fo:%CONTENT_OUT%\DiscordServiceTests.obj /link user32.lib shell32.lib shlwapi.lib advapi32.lib ole32.lib uuid.lib winhttp.lib crypt32.lib
+cl %CONTENT_FLAGS% /WX tools\DiscordServiceTests.cpp "%CONTENT_OUT%\DiscordService.obj" /Fe:"%CONTENT_OUT%\DiscordServiceTests.exe" /Fo:"%CONTENT_OUT%\DiscordServiceTests.obj" /link user32.lib shell32.lib shlwapi.lib advapi32.lib ole32.lib uuid.lib winhttp.lib crypt32.lib
 goto Result
 :DiscordTileModel
-cl %CONTENT_FLAGS% /WX tools\DiscordTileModelTests.cpp /Fe:%CONTENT_OUT%\DiscordTileModelTests.exe /Fo:%CONTENT_OUT%\DiscordTileModelTests.obj
+cl %CONTENT_FLAGS% /WX tools\DiscordTileModelTests.cpp /Fe:"%CONTENT_OUT%\DiscordTileModelTests.exe" /Fo:"%CONTENT_OUT%\DiscordTileModelTests.obj"
 goto Result
 :DiscordReaderLayout
-cl %CONTENT_FLAGS% /WX tools\DiscordReaderLayoutTests.cpp /Fe:%CONTENT_OUT%\DiscordReaderLayoutTests.exe /Fo:%CONTENT_OUT%\DiscordReaderLayoutTests.obj
+cl %CONTENT_FLAGS% /WX tools\DiscordReaderLayoutTests.cpp /Fe:"%CONTENT_OUT%\DiscordReaderLayoutTests.exe" /Fo:"%CONTENT_OUT%\DiscordReaderLayoutTests.obj"
 goto Result
 :DiscordAccountReader
-cl %CONTENT_FLAGS% /WX tools\DiscordAccountReaderTests.cpp %CONTENT_OUT%\DiscordService.obj /Fe:%CONTENT_OUT%\DiscordAccountReaderTests.exe /Fo:%CONTENT_OUT%\DiscordAccountReaderTests.obj /link user32.lib shell32.lib shlwapi.lib advapi32.lib ole32.lib uuid.lib winhttp.lib crypt32.lib
+cl %CONTENT_FLAGS% /WX tools\DiscordAccountReaderTests.cpp "%CONTENT_OUT%\DiscordService.obj" /Fe:"%CONTENT_OUT%\DiscordAccountReaderTests.exe" /Fo:"%CONTENT_OUT%\DiscordAccountReaderTests.obj" /link user32.lib shell32.lib shlwapi.lib advapi32.lib ole32.lib uuid.lib winhttp.lib crypt32.lib
 goto Result
 :DiscordReaderHost
-cl %CONTENT_FLAGS% DesktopStub\tools\DiscordReaderHostTests.cpp %CONTENT_OUT%\DiscordService.obj %CONTENT_OUT%\DiscordEditor.obj %CONTENT_OUT%\AsusService.obj /Fe:%CONTENT_OUT%\DiscordReaderHostTests.exe /Fo:%CONTENT_OUT%\DiscordReaderHostTests.obj /link %CONTENT_NATIVE_LIBS%
+cl %CONTENT_FLAGS% DesktopStub\tools\DiscordReaderHostTests.cpp "%CONTENT_OUT%\DiscordService.obj" "%CONTENT_OUT%\DiscordEditor.obj" "%CONTENT_OUT%\AsusService.obj" /Fe:"%CONTENT_OUT%\DiscordReaderHostTests.exe" /Fo:"%CONTENT_OUT%\DiscordReaderHostTests.obj" /link %CONTENT_NATIVE_LIBS%
 goto Result
 :AsusService
-cl %CONTENT_FLAGS% /WX /DAIP_ASUS_NO_NATIVE_BACKEND /c dependencies\asusblink\service.cpp /Fo:%CONTENT_OUT%\AsusService.obj
+cl %CONTENT_FLAGS% /WX /DAIP_ASUS_NO_NATIVE_BACKEND /c dependencies\asusblink\service.cpp /Fo:"%CONTENT_OUT%\AsusService.obj"
 goto Result
 :Hardware
-cl %CONTENT_FLAGS% /WX tools\HardwareProfileImportTests.cpp /Fe:%CONTENT_OUT%\HardwareProfileImportTests.exe /Fo:%CONTENT_OUT%\HardwareProfileImportTests.obj /link user32.lib shell32.lib shlwapi.lib advapi32.lib
+cl %CONTENT_FLAGS% /WX tools\HardwareProfileImportTests.cpp /Fe:"%CONTENT_OUT%\HardwareProfileImportTests.exe" /Fo:"%CONTENT_OUT%\HardwareProfileImportTests.obj" /link user32.lib shell32.lib shlwapi.lib advapi32.lib
 goto Result
 :NowPlaying
-cl %CONTENT_FLAGS% /WX tools\NowPlayingProfileImportTests.cpp /Fe:%CONTENT_OUT%\NowPlayingProfileImportTests.exe /Fo:%CONTENT_OUT%\NowPlayingProfileImportTests.obj /link user32.lib shell32.lib shlwapi.lib advapi32.lib
+cl %CONTENT_FLAGS% /WX tools\NowPlayingProfileImportTests.cpp /Fe:"%CONTENT_OUT%\NowPlayingProfileImportTests.exe" /Fo:"%CONTENT_OUT%\NowPlayingProfileImportTests.obj" /link user32.lib shell32.lib shlwapi.lib advapi32.lib
 goto Result
 :Notes
-cl %CONTENT_FLAGS% /WX tools\NotesSourceTests.cpp /Fe:%CONTENT_OUT%\NotesSourceTests.exe /Fo:%CONTENT_OUT%\NotesSourceTests.obj /link winhttp.lib advapi32.lib
+cl %CONTENT_FLAGS% /WX tools\NotesSourceTests.cpp /Fe:"%CONTENT_OUT%\NotesSourceTests.exe" /Fo:"%CONTENT_OUT%\NotesSourceTests.obj" /link winhttp.lib advapi32.lib
 goto Result
 :Smtc
-cl %CONTENT_FLAGS% tools\SmtcSourceTests.cpp /Fe:%CONTENT_OUT%\SmtcSourceTests.exe /Fo:%CONTENT_OUT%\SmtcSourceTests.obj /link windowscodecs.lib advapi32.lib windowsapp.lib runtimeobject.lib ole32.lib
+cl %CONTENT_FLAGS% tools\SmtcSourceTests.cpp /Fe:"%CONTENT_OUT%\SmtcSourceTests.exe" /Fo:"%CONTENT_OUT%\SmtcSourceTests.obj" /link windowscodecs.lib advapi32.lib windowsapp.lib runtimeobject.lib ole32.lib
 goto Result
 :WinrtLifetime
-cl %CONTENT_FLAGS% /WX tools\WinrtFactoryLifetimeTests.cpp /Fe:%CONTENT_OUT%\WinrtFactoryLifetimeTests.exe /Fo:%CONTENT_OUT%\WinrtFactoryLifetimeTests.obj /link windowsapp.lib runtimeobject.lib ole32.lib
+cl %CONTENT_FLAGS% /WX tools\WinrtFactoryLifetimeTests.cpp /Fe:"%CONTENT_OUT%\WinrtFactoryLifetimeTests.exe" /Fo:"%CONTENT_OUT%\WinrtFactoryLifetimeTests.obj" /link windowsapp.lib runtimeobject.lib ole32.lib
 goto Result
 :Transparent
 call tools\BuildTransparentBackgroundTests.cmd
@@ -111,82 +111,82 @@ goto Result
 call tools\BuildAdaptiveTileTextTests.cmd Render
 goto Result
 :PngCrc
-cl %CONTENT_FLAGS% /WX tools\PngCrc32Tests.cpp /Fe:%CONTENT_OUT%\PngCrc32Tests.exe /Fo:%CONTENT_OUT%\PngCrc32Tests.obj
+cl %CONTENT_FLAGS% /WX tools\PngCrc32Tests.cpp /Fe:"%CONTENT_OUT%\PngCrc32Tests.exe" /Fo:"%CONTENT_OUT%\PngCrc32Tests.obj"
 goto Result
 :CaptureAttempt
-cl %CONTENT_FLAGS% /WX tools\CaptureAttemptTests.cpp /Fe:%CONTENT_OUT%\CaptureAttemptTests.exe /Fo:%CONTENT_OUT%\CaptureAttemptTests.obj
+cl %CONTENT_FLAGS% /WX tools\CaptureAttemptTests.cpp /Fe:"%CONTENT_OUT%\CaptureAttemptTests.exe" /Fo:"%CONTENT_OUT%\CaptureAttemptTests.obj"
 goto Result
 :ContentPreset
-cl %CONTENT_FLAGS% /WX tools\ContentPresetTests.cpp /Fe:%CONTENT_OUT%\ContentPresetTests.exe /Fo:%CONTENT_OUT%\ContentPresetTests.obj
+cl %CONTENT_FLAGS% /WX tools\ContentPresetTests.cpp /Fe:"%CONTENT_OUT%\ContentPresetTests.exe" /Fo:"%CONTENT_OUT%\ContentPresetTests.obj"
 goto Result
 :ContentQueue
-cl %CONTENT_FLAGS% /WX tools\ContentQueueTests.cpp /Fe:%CONTENT_OUT%\ContentQueueTests.exe /Fo:%CONTENT_OUT%\ContentQueueTests.obj
+cl %CONTENT_FLAGS% /WX tools\ContentQueueTests.cpp /Fe:"%CONTENT_OUT%\ContentQueueTests.exe" /Fo:"%CONTENT_OUT%\ContentQueueTests.obj"
 goto Result
 :SecondaryTiles
-cl %CONTENT_FLAGS% /WX tools\SecondaryTileTests.cpp /Fe:%CONTENT_OUT%\SecondaryTileTests.exe /Fo:%CONTENT_OUT%\SecondaryTileTests.obj
+cl %CONTENT_FLAGS% /WX tools\SecondaryTileTests.cpp /Fe:"%CONTENT_OUT%\SecondaryTileTests.exe" /Fo:"%CONTENT_OUT%\SecondaryTileTests.obj"
 goto Result
 :TilePayload
-cl %CONTENT_FLAGS% /WX tools\TileNotificationPayloadTests.cpp /Fe:%CONTENT_OUT%\TileNotificationPayloadTests.exe /Fo:%CONTENT_OUT%\TileNotificationPayloadTests.obj
+cl %CONTENT_FLAGS% /WX tools\TileNotificationPayloadTests.cpp /Fe:"%CONTENT_OUT%\TileNotificationPayloadTests.exe" /Fo:"%CONTENT_OUT%\TileNotificationPayloadTests.obj"
 goto Result
 :TilePayloadLimit
-cl %CONTENT_FLAGS% /WX tools\TilePayloadLimitTests.cpp /Fe:%CONTENT_OUT%\TilePayloadLimitTests.exe /Fo:%CONTENT_OUT%\TilePayloadLimitTests.obj
+cl %CONTENT_FLAGS% /WX tools\TilePayloadLimitTests.cpp /Fe:"%CONTENT_OUT%\TilePayloadLimitTests.exe" /Fo:"%CONTENT_OUT%\TilePayloadLimitTests.obj"
 goto Result
 :TileVisuals
-cl %CONTENT_FLAGS% /WX tools\TileVisualAssetsTests.cpp /Fe:%CONTENT_OUT%\TileVisualAssetsTests.exe /Fo:%CONTENT_OUT%\TileVisualAssetsTests.obj
+cl %CONTENT_FLAGS% /WX tools\TileVisualAssetsTests.cpp /Fe:"%CONTENT_OUT%\TileVisualAssetsTests.exe" /Fo:"%CONTENT_OUT%\TileVisualAssetsTests.obj"
 goto Result
 :NoteRows
-cl %CONTENT_FLAGS% /WX tools\NotesTileRowsTests.cpp /Fe:%CONTENT_OUT%\NotesTileRowsTests.exe /Fo:%CONTENT_OUT%\NotesTileRowsTests.obj
+cl %CONTENT_FLAGS% /WX tools\NotesTileRowsTests.cpp /Fe:"%CONTENT_OUT%\NotesTileRowsTests.exe" /Fo:"%CONTENT_OUT%\NotesTileRowsTests.obj"
 goto Result
 :MediaTileLayout
-cl %CONTENT_FLAGS% /WX tools\MediaTileLayoutTests.cpp /Fe:%CONTENT_OUT%\MediaTileLayoutTests.exe /Fo:%CONTENT_OUT%\MediaTileLayoutTests.obj
+cl %CONTENT_FLAGS% /WX tools\MediaTileLayoutTests.cpp /Fe:"%CONTENT_OUT%\MediaTileLayoutTests.exe" /Fo:"%CONTENT_OUT%\MediaTileLayoutTests.obj"
 goto Result
 :GalleryEngine
-cl %CONTENT_FLAGS% /WX tools\GalleryEngineTests.cpp /Fe:%CONTENT_OUT%\GalleryEngineTests.exe /Fo:%CONTENT_OUT%\GalleryEngineTests.obj
+cl %CONTENT_FLAGS% /WX tools\GalleryEngineTests.cpp /Fe:"%CONTENT_OUT%\GalleryEngineTests.exe" /Fo:"%CONTENT_OUT%\GalleryEngineTests.obj"
 goto Result
 :GalleryInventory
-cl %CONTENT_FLAGS% /WX tools\GalleryInventoryTests.cpp /Fe:%CONTENT_OUT%\GalleryInventoryTests.exe /Fo:%CONTENT_OUT%\GalleryInventoryTests.obj
+cl %CONTENT_FLAGS% /WX tools\GalleryInventoryTests.cpp /Fe:"%CONTENT_OUT%\GalleryInventoryTests.exe" /Fo:"%CONTENT_OUT%\GalleryInventoryTests.obj"
 goto Result
 :GalleryInventoryNative
-cl %CONTENT_FLAGS% /WX tools\GalleryInventoryNativeTests.cpp /Fe:%CONTENT_OUT%\GalleryInventoryNativeTests.exe /Fo:%CONTENT_OUT%\GalleryInventoryNativeTests.obj /link windowscodecs.lib ole32.lib advapi32.lib shell32.lib
+cl %CONTENT_FLAGS% /WX tools\GalleryInventoryNativeTests.cpp /Fe:"%CONTENT_OUT%\GalleryInventoryNativeTests.exe" /Fo:"%CONTENT_OUT%\GalleryInventoryNativeTests.obj" /link windowscodecs.lib ole32.lib advapi32.lib shell32.lib
 goto Result
 :GalleryRuntime
-cl %CONTENT_FLAGS% /WX tools\GalleryRuntimeTests.cpp /Fe:%CONTENT_OUT%\GalleryRuntimeTests.exe /Fo:%CONTENT_OUT%\GalleryRuntimeTests.obj
+cl %CONTENT_FLAGS% /WX tools\GalleryRuntimeTests.cpp /Fe:"%CONTENT_OUT%\GalleryRuntimeTests.exe" /Fo:"%CONTENT_OUT%\GalleryRuntimeTests.obj"
 goto Result
 :GalleryTransaction
-cl %CONTENT_FLAGS% /WX tools\GalleryTransactionTests.cpp /Fe:%CONTENT_OUT%\GalleryTransactionTests.exe /Fo:%CONTENT_OUT%\GalleryTransactionTests.obj
+cl %CONTENT_FLAGS% /WX tools\GalleryTransactionTests.cpp /Fe:"%CONTENT_OUT%\GalleryTransactionTests.exe" /Fo:"%CONTENT_OUT%\GalleryTransactionTests.obj"
 goto Result
 :PrayerModel
-cl %CONTENT_FLAGS% /WX tools\PrayerTimesModelTests.cpp /Fe:%CONTENT_OUT%\PrayerTimesModelTests.exe /Fo:%CONTENT_OUT%\PrayerTimesModelTests.obj
+cl %CONTENT_FLAGS% /WX tools\PrayerTimesModelTests.cpp /Fe:"%CONTENT_OUT%\PrayerTimesModelTests.exe" /Fo:"%CONTENT_OUT%\PrayerTimesModelTests.obj"
 goto Result
 :PrayerSource
-cl %CONTENT_FLAGS% /WX tools\PrayerTimesSourceTests.cpp /Fe:%CONTENT_OUT%\PrayerTimesSourceTests.exe /Fo:%CONTENT_OUT%\PrayerTimesSourceTests.obj /link winhttp.lib advapi32.lib
+cl %CONTENT_FLAGS% /WX tools\PrayerTimesSourceTests.cpp /Fe:"%CONTENT_OUT%\PrayerTimesSourceTests.exe" /Fo:"%CONTENT_OUT%\PrayerTimesSourceTests.obj" /link winhttp.lib advapi32.lib
 goto Result
 :TileVisualRender
-cl %CONTENT_FLAGS% tools\TileVisualAssetsRenderTests.cpp /Fe:%CONTENT_OUT%\TileVisualAssetsRenderTests.exe /Fo:%CONTENT_OUT%\TileVisualAssetsRenderTests.obj /link gdiplus.lib gdi32.lib user32.lib shell32.lib shlwapi.lib advapi32.lib
+cl %CONTENT_FLAGS% tools\TileVisualAssetsRenderTests.cpp /Fe:"%CONTENT_OUT%\TileVisualAssetsRenderTests.exe" /Fo:"%CONTENT_OUT%\TileVisualAssetsRenderTests.obj" /link gdiplus.lib gdi32.lib user32.lib shell32.lib shlwapi.lib advapi32.lib
 goto Result
 :CapsEngine
-cl %CONTENT_FLAGS% /WX tools\CapsBlinkEngineTests.cpp /Fe:%CONTENT_OUT%\CapsBlinkEngineTests.exe /Fo:%CONTENT_OUT%\CapsBlinkEngineTests.obj
+cl %CONTENT_FLAGS% /WX tools\CapsBlinkEngineTests.cpp /Fe:"%CONTENT_OUT%\CapsBlinkEngineTests.exe" /Fo:"%CONTENT_OUT%\CapsBlinkEngineTests.obj"
 goto Result
 :BoundedCapture
-cl %CONTENT_FLAGS% /WX tools\BoundedCaptureProcessTests.cpp /Fe:%CONTENT_OUT%\BoundedCaptureProcessTests.exe /Fo:%CONTENT_OUT%\BoundedCaptureProcessTests.obj /link user32.lib shell32.lib shlwapi.lib advapi32.lib ole32.lib uuid.lib crypt32.lib
+cl %CONTENT_FLAGS% /WX tools\BoundedCaptureProcessTests.cpp /Fe:"%CONTENT_OUT%\BoundedCaptureProcessTests.exe" /Fo:"%CONTENT_OUT%\BoundedCaptureProcessTests.obj" /link user32.lib shell32.lib shlwapi.lib advapi32.lib ole32.lib uuid.lib crypt32.lib
 goto Result
 :Discord
-cl %CONTENT_FLAGS% /WX tools\DiscordProfileEditTests.cpp %CONTENT_OUT%\DiscordService.obj %CONTENT_OUT%\DiscordEditor.obj /Fe:%CONTENT_OUT%\DiscordProfileEditTests.exe /Fo:%CONTENT_OUT%\DiscordProfileEditTests.obj /link user32.lib shell32.lib shlwapi.lib advapi32.lib ole32.lib uuid.lib winhttp.lib crypt32.lib
+cl %CONTENT_FLAGS% /WX tools\DiscordProfileEditTests.cpp "%CONTENT_OUT%\DiscordService.obj" "%CONTENT_OUT%\DiscordEditor.obj" /Fe:"%CONTENT_OUT%\DiscordProfileEditTests.exe" /Fo:"%CONTENT_OUT%\DiscordProfileEditTests.obj" /link user32.lib shell32.lib shlwapi.lib advapi32.lib ole32.lib uuid.lib winhttp.lib crypt32.lib
 goto Result
 :Runtime
-cl %CONTENT_FLAGS% DesktopStub\tools\ContentRuntimeTests.cpp %CONTENT_OUT%\DiscordService.obj %CONTENT_OUT%\DiscordEditor.obj %CONTENT_OUT%\AsusService.obj /Fe:%CONTENT_OUT%\ContentRuntimeTests.exe /Fo:%CONTENT_OUT%\ContentRuntimeTests.obj /link %CONTENT_NATIVE_LIBS%
+cl %CONTENT_FLAGS% DesktopStub\tools\ContentRuntimeTests.cpp "%CONTENT_OUT%\DiscordService.obj" "%CONTENT_OUT%\DiscordEditor.obj" "%CONTENT_OUT%\AsusService.obj" /Fe:"%CONTENT_OUT%\ContentRuntimeTests.exe" /Fo:"%CONTENT_OUT%\ContentRuntimeTests.obj" /link %CONTENT_NATIVE_LIBS%
 goto Result
 :Revisions
-cl %CONTENT_FLAGS% DesktopStub\tools\ContentRevisionHostTests.cpp %CONTENT_OUT%\DiscordService.obj %CONTENT_OUT%\DiscordEditor.obj %CONTENT_OUT%\AsusService.obj /Fe:%CONTENT_OUT%\ContentRevisionHostTests.exe /Fo:%CONTENT_OUT%\ContentRevisionHostTests.obj /link %CONTENT_NATIVE_LIBS%
+cl %CONTENT_FLAGS% DesktopStub\tools\ContentRevisionHostTests.cpp "%CONTENT_OUT%\DiscordService.obj" "%CONTENT_OUT%\DiscordEditor.obj" "%CONTENT_OUT%\AsusService.obj" /Fe:"%CONTENT_OUT%\ContentRevisionHostTests.exe" /Fo:"%CONTENT_OUT%\ContentRevisionHostTests.obj" /link %CONTENT_NATIVE_LIBS%
 goto Result
 :GalleryLifecycle
-cl %CONTENT_FLAGS% DesktopStub\tools\ContentGalleryLifecycleHostTests.cpp %CONTENT_OUT%\DiscordService.obj %CONTENT_OUT%\DiscordEditor.obj %CONTENT_OUT%\AsusService.obj /Fe:%CONTENT_OUT%\ContentGalleryLifecycleHostTests.exe /Fo:%CONTENT_OUT%\ContentGalleryLifecycleHostTests.obj /link %CONTENT_NATIVE_LIBS%
+cl %CONTENT_FLAGS% DesktopStub\tools\ContentGalleryLifecycleHostTests.cpp "%CONTENT_OUT%\DiscordService.obj" "%CONTENT_OUT%\DiscordEditor.obj" "%CONTENT_OUT%\AsusService.obj" /Fe:"%CONTENT_OUT%\ContentGalleryLifecycleHostTests.exe" /Fo:"%CONTENT_OUT%\ContentGalleryLifecycleHostTests.obj" /link %CONTENT_NATIVE_LIBS%
 goto Result
 :NewSources
-cl %CONTENT_FLAGS% DesktopStub\tools\ContentNewSourceHostTests.cpp %CONTENT_OUT%\DiscordService.obj %CONTENT_OUT%\DiscordEditor.obj %CONTENT_OUT%\AsusService.obj /Fe:%CONTENT_OUT%\ContentNewSourceHostTests.exe /Fo:%CONTENT_OUT%\ContentNewSourceHostTests.obj /link %CONTENT_NATIVE_LIBS%
+cl %CONTENT_FLAGS% DesktopStub\tools\ContentNewSourceHostTests.cpp "%CONTENT_OUT%\DiscordService.obj" "%CONTENT_OUT%\DiscordEditor.obj" "%CONTENT_OUT%\AsusService.obj" /Fe:"%CONTENT_OUT%\ContentNewSourceHostTests.exe" /Fo:"%CONTENT_OUT%\ContentNewSourceHostTests.obj" /link %CONTENT_NATIVE_LIBS%
 goto Result
 :Unavailable
-cl %CONTENT_FLAGS% DesktopStub\tools\ContentRuntimeNoHardwareTests.cpp %CONTENT_OUT%\DiscordService.obj %CONTENT_OUT%\DiscordEditor.obj /Fe:%CONTENT_OUT%\ContentRuntimeNoHardwareTests.exe /Fo:%CONTENT_OUT%\ContentRuntimeNoHardwareTests.obj /link %CONTENT_NATIVE_LIBS%
+cl %CONTENT_FLAGS% DesktopStub\tools\ContentRuntimeNoHardwareTests.cpp "%CONTENT_OUT%\DiscordService.obj" "%CONTENT_OUT%\DiscordEditor.obj" /Fe:"%CONTENT_OUT%\ContentRuntimeNoHardwareTests.exe" /Fo:"%CONTENT_OUT%\ContentRuntimeNoHardwareTests.obj" /link %CONTENT_NATIVE_LIBS%
 goto Result
 :Result
 set "CONTENT_STATUS=%ERRORLEVEL%"

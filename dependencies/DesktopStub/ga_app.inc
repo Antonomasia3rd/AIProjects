@@ -749,7 +749,7 @@ static bool StartPackagedRelaunchAfterExit()
         return true;
     }
 
-    Log(g_ui.liveTileClearOnShutdownSkipped.c_str(), failure.empty() ? L"packaged relaunch failed" : failure.c_str());
+    Log(L"[!] Packaged relaunch failed: %s", failure.empty() ? g_ui.unknownError.c_str() : failure.c_str());
     return false;
 }
 

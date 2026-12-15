@@ -1664,6 +1664,10 @@ BOOL Wh_ModInit() {
 }
 
 void Wh_ModSettingsChanged() {
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+
     // The rules are read on the WinEvent/dispatch thread; rebuild them there.
     HWND dispatchHwnd = g_dispatchHwnd.load(std::memory_order_acquire);
     if (dispatchHwnd &&

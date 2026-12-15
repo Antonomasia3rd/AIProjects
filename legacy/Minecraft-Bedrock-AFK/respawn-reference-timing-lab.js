@@ -121,9 +121,12 @@ function installOnClient (client, options) {
     console.log('⏱️ RESP-TIMING', ...args)
   }
 
+  let detachSignals = () => {}
+
   function closeLog (reason) {
     if (logClosed) return
     logClosed = true
+    detachSignals()
     capture.close('capture-complete', { reason, outputFile: file }, error => {
       if (!error) say(`📁 capture selesai dan file sudah UNLOCKED: ${file}`)
     })
@@ -186,12 +189,21 @@ function installOnClient (client, options) {
       data
     })
     say(`✅ SERVER ALIVE evidence: ${why}`)
+    if (heldState2Timer) {
+      clearTimeout(heldState2Timer)
+      heldState2Timer = null
+    }
+    if (observeTimer) {
+      clearTimeout(observeTimer)
+      observeTimer = null
+    }
     closeLog(`success:${why}`)
   }
 
   function scheduleCaptureClose () {
     if (observeTimer) clearTimeout(observeTimer)
     observeTimer = setTimeout(() => {
+      observeTimer = null
       if (!aliveEvidence) {
         record('no-alive-evidence', {
           afterDeathMs: Date.now() - deathAt,
@@ -204,6 +216,7 @@ function installOnClient (client, options) {
       }
       closeLog(aliveEvidence ? `success:${aliveEvidence}` : 'timeout-no-alive-evidence')
     }, OBSERVE_AFTER_FINALIZER_MS)
+    observeTimer.unref?.()
   }
 
   function actuallySendHeldState2 () {
@@ -266,6 +279,7 @@ function installOnClient (client, options) {
       actuallySendHeldState2()
     } else {
       heldState2Timer = setTimeout(actuallySendHeldState2, remaining)
+      heldState2Timer.unref?.()
     }
 
     return true
@@ -517,11 +531,14 @@ function installOnClient (client, options) {
   const onSigint = () => shutdown('signal:SIGINT')
   const onSigterm = () => shutdown('signal:SIGTERM')
   const onBeforeExit = () => shutdown('process:beforeExit')
-
-  function shutdown (reason) {
+  detachSignals = () => {
     process.off('SIGINT', onSigint)
     process.off('SIGTERM', onSigterm)
     process.off('beforeExit', onBeforeExit)
+  }
+
+  function shutdown (reason) {
+    detachSignals()
     if (heldState2Timer) clearTimeout(heldState2Timer)
     if (observeTimer) clearTimeout(observeTimer)
     record('stop', {

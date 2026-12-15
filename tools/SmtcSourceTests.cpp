@@ -179,6 +179,7 @@ void TestContract()
         smtc_detail::Clean(std::wstring(MaxText - 1, L'x') + L"\xD83D\xDE00").size() == MaxText - 1,
         "SMTC text is visible, bounded, and preserves complete Unicode pairs");
     Check(smtc_detail::SourceName(L"Vendor.Player_123!App") == L"Player" &&
+        smtc_detail::SourceName(L"foobar2000_x64.exe") == L"foobar2000_x64" &&
         smtc_detail::SourceName(L"") == L"SMTC",
         "SMTC app identifiers become readable source names");
 

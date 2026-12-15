@@ -14,7 +14,7 @@ param(
     [string]$OutputPath
 )
 $ErrorActionPreference='Stop'
-$taskRoot=[IO.Path]::GetFullPath($Directory).TrimEnd('\','/')
+$taskRoot=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Directory).TrimEnd('\','/')
 if($taskRoot.Length -lt 4){throw 'Select the DesktopStub folder, not a drive root.'}
 if($taskRoot.StartsWith('\\')){throw 'Run the collector on the affected PC against a local folder, not a network share.'}
 $taskRootItem=Get-Item -LiteralPath $taskRoot
@@ -115,7 +115,7 @@ try{$os=Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\Curre
 $report=[pscustomobject]@{CollectedUtc=[DateTime]::UtcNow;OSVersion=[Environment]::OSVersion.Version.ToString();WindowsBuild=$osBuild;Directory=$taskRoot;Identity=$identity;ManifestError=$manifestError;Packages=$packages;PackageLookupError=$packageError;Settings=$settings;ManifestAssets=$manifestAssets;RecentTopLevelAssets=$recent;PrayerTopicAssets=$topicAssets;Note='Read-only metadata, no account values, no image contents, no package/pin/ACL changes. Recent images are bounded and not recursive. Readability by this user does not prove readability by Start.'}
 $json=$report|ConvertTo-Json -Depth 8
 if($OutputPath){
-    $reportPath=[IO.Path]::GetFullPath($OutputPath)
+    $reportPath=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
     if([IO.Path]::GetExtension($reportPath)-ne '.json'-or (Test-Path -LiteralPath $reportPath)){throw 'Choose a new .json report file; existing files are never overwritten.'}
     [IO.File]::WriteAllText($reportPath,$json,[Text.UTF8Encoding]::new($false))
 }else{$json}

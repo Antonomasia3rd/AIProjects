@@ -177,8 +177,8 @@ template<class Input,class Output> bool Query(PendingState& pending,const std::s
 struct DeviceList {HDEVINFO value=INVALID_HANDLE_VALUE;~DeviceList(){if(value!=INVALID_HANDLE_VALUE)SetupDiDestroyDeviceInfoList(value);}};
 inline void ReadDevices(std::vector<Device>& devices,std::wstring& diagnostic,bool& complete,const CollectOptions& options,std::uint64_t deadline){
     complete=false;
-    auto& pending=Pending();std::unique_lock<std::mutex> lock(pending.mutex,std::try_to_lock);
-    if(!lock.owns_lock()){Diagnostic(diagnostic,L"Battery device details are already being refreshed.");return;}Reap(pending);
+    auto& pending=Pending();std::unique_lock<std::mutex> lock(pending.mutex);
+    Reap(pending);
     if(Stopped(options,deadline))return;
     DeviceList list;list.value=SetupDiGetClassDevsW(&batteryDeviceInterface,nullptr,nullptr,DIGCF_PRESENT|DIGCF_DEVICEINTERFACE);
     if(list.value==INVALID_HANDLE_VALUE){Diagnostic(diagnostic,L"Windows battery device details are unavailable.");return;}
