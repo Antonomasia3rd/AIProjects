@@ -4037,8 +4037,9 @@ private:
         HRESULT extErr = S_OK;
         factory->get_LoadStatus(&loadStatus);
         factory->get_ExtendedError(&extErr);
-        if (loadStatus != 0) {
-            Wh_Log(L"EXPLORER-WP: EffectFactory loadStatus=%d extErr=0x%08X",
+        // CompositionEffectFactoryLoadStatus: 0 = Success, 2 = Pending (async DWM compile).
+        if ((loadStatus != 0 && loadStatus != 2) || FAILED(extErr)) {
+            Wh_Log(L"EXPLORER-WP: EffectFactory failed loadStatus=%d extErr=0x%08X",
                    loadStatus, static_cast<unsigned>(extErr));
             factory->Release();
             return false;
