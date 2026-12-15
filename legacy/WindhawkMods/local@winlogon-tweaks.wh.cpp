@@ -1,11 +1,12 @@
 // ==WindhawkMod==
 // @id              winlogon-tweaks
 // @name            Winlogon Tweaks
-// @description     Centralized Winlogon-level hotkeys, ACPI power-button multi-tap actions, & key remapping: Screen Off Without Sleep (umpo ALPC or native ScreenOff, with PowerToys Awake override & lid-close support), Genuine Soft Lockscreen, Native Slide to Shutdown, and Winlogon-level Keyboard Manager media/custom remaps—symbol-free offline PE resolution on Win 10–11, Windhawk 1.7+ compatible.
-// @version         0.4.0
+// @description     Centralized Winlogon-level hotkeys, ACPI power-button multi-tap actions, native animated Screen Rotation hotkeys (DWM), & key remapping: Screen Off Without Sleep (umpo ALPC or native ScreenOff, with PowerToys Awake override & lid-close support), Genuine Soft Lockscreen, Native Slide to Shutdown, and Winlogon-level Keyboard Manager media/custom remaps—symbol-free offline PE resolution on Win 8–11, Windhawk 1.7+ compatible.
+// @version         0.5.0
 // @author          Antonomasia3rd
 // @include         winlogon.exe
 // @include         svchost.exe
+// @include         dwm.exe
 // @architecture    x86-64
 // @compilerOptions -luser32 -lwtsapi32 -lpowrprof -ladvapi32 -lgdi32 -std=c++17
 // ==/WindhawkMod==
@@ -64,10 +65,13 @@ a future Windows build cannot be structurally confirmed).
 
 ## Windhawk prerequisite
 
-Make sure Windhawk is allowed to inject into **`winlogon.exe`** and (when using
-**Native Idle Without Sleep**) **`svchost.exe`** (in Windhawk: **Settings ->
-Advanced settings -> More advanced settings -> Process inclusion list**). Every
-non-Power `svchost.exe` instance exits immediately with `return FALSE`.
+Make sure Windhawk is allowed to inject into **`winlogon.exe`**, **`svchost.exe`**
+(for **Native Idle Without Sleep**), and **`dwm.exe`** (for **Native Screen
+Rotation Animation**) in Windhawk: **Settings -> Advanced settings -> More
+advanced settings -> Process inclusion list**. Every non-Power `svchost.exe`
+instance exits immediately with `return FALSE`. If `dwm.exe` is not included,
+screen rotation hotkeys still rotate the primary display directly without the
+DWM animation.
 
 If you enable **Turn off display on lid close**, set Windows' native lid-close
 action to **Do nothing** (`0`) so Windows does not enter sleep first:
@@ -91,6 +95,22 @@ powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS PBUTTONACTION 0
 powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS PBUTTONACTION 0
 powercfg /setactive SCHEME_CURRENT
 ```
+
+6. **Native Screen Rotation Hotkeys (with genuine DWM animation)**:
+   - Default Intel-style hotkeys: `Ctrl+Alt+Up` (Landscape 0°),
+     `Ctrl+Alt+Left` (Portrait 90°), `Ctrl+Alt+Down` (Landscape Flipped 180°),
+     and `Ctrl+Alt+Right` (Portrait Flipped 270°) — all customizable or
+     disableable by clearing the key.
+   - Runs inside `winlogon.exe` (`LocalSystem`) so hotkeys survive
+     `explorer.exe` crashes and restarts.
+   - Brackets `ChangeDisplaySettingsExW` with `dwm.exe`'s native
+     `MILCMD_DWM_REDIRECTION_NOTIFYROTATIONMODECHANGE` (`0x40000038`) via
+     `uDWM!CWindowList::ProcessAsyncDwmMessage` (symbol-free offline PE
+     structural resolution verified across Windows 8.0 9200, 8.1 9600,
+     10 10240–19045, and 11 22000–28000, with PDB fallback).
+   - Matches native Windows auto-rotation rules: DWM animates when a single
+     display is active (`CDWMDisplaySet::IsEquivalentRotated`); multi-monitor
+     Extend setups still rotate cleanly without animation.
 */
 // ==/WindhawkModReadme==
 
@@ -201,6 +221,74 @@ powercfg /setactive SCHEME_CURRENT
     $description: >-
       Winlogon-level shortcut that sends Media Next Track (default: Win +
       VolumeUp).
+  - rotateLandscape:
+    - win: false
+      $name: Win
+    - ctrl: true
+      $name: Ctrl
+    - alt: true
+      $name: Alt
+    - shift: false
+      $name: Shift
+    - key: Up
+      $name: Key
+      $description: >-
+        Key name (e.g. Up, F1). Leave empty to disable.
+    $name: Rotate Screen - Landscape (0 deg)
+    $description: >-
+      Rotate primary display to Landscape (0 deg, DMDO_DEFAULT) with Windows'
+      native DWM rotation animation (default: Ctrl + Alt + Up).
+  - rotatePortrait:
+    - win: false
+      $name: Win
+    - ctrl: true
+      $name: Ctrl
+    - alt: true
+      $name: Alt
+    - shift: false
+      $name: Shift
+    - key: Left
+      $name: Key
+      $description: >-
+        Key name (e.g. Left, F2). Leave empty to disable.
+    $name: Rotate Screen - Portrait (90 deg)
+    $description: >-
+      Rotate primary display to Portrait (90 deg, DMDO_90) with Windows'
+      native DWM rotation animation (default: Ctrl + Alt + Left).
+  - rotateLandscapeFlipped:
+    - win: false
+      $name: Win
+    - ctrl: true
+      $name: Ctrl
+    - alt: true
+      $name: Alt
+    - shift: false
+      $name: Shift
+    - key: Down
+      $name: Key
+      $description: >-
+        Key name (e.g. Down, F3). Leave empty to disable.
+    $name: Rotate Screen - Landscape Flipped (180 deg)
+    $description: >-
+      Rotate primary display to Landscape Flipped (180 deg, DMDO_180) with
+      Windows' native DWM rotation animation (default: Ctrl + Alt + Down).
+  - rotatePortraitFlipped:
+    - win: false
+      $name: Win
+    - ctrl: true
+      $name: Ctrl
+    - alt: true
+      $name: Alt
+    - shift: false
+      $name: Shift
+    - key: Right
+      $name: Key
+      $description: >-
+        Key name (e.g. Right, F4). Leave empty to disable.
+    $name: Rotate Screen - Portrait Flipped (270 deg)
+    $description: >-
+      Rotate primary display to Portrait Flipped (270 deg, DMDO_270) with
+      Windows' native DWM rotation animation (default: Ctrl + Alt + Right).
   - customRemaps:
     - - shortcut:
         - win: false
@@ -359,6 +447,24 @@ powercfg /setactive SCHEME_CURRENT
     - shutdown: Shut down
     - bsod: Manual BSoD (0xDEADDEAD)
   $name: Power Button Multi-Tap (ACPI ETW)
+- screenRotation:
+  - animate: true
+    $name: Native DWM rotation animation
+    $description: >-
+      Trigger dwm.exe's native sensor-rotation transition around
+      ChangeDisplaySettingsExW (requires dwm.exe in Windhawk's Process
+      inclusion list). Disable to rotate immediately without animation.
+  - persistToRegistry: false
+    $name: Save orientation permanently (CDS_UPDATEREGISTRY)
+    $description: >-
+      Off by default so a reboot always restores your saved orientation if
+      you rotate accidentally. Enable to persist across reboots.
+  - skipIfAlreadyOriented: true
+    $name: Skip if already in target orientation
+    $description: >-
+      Ignore the hotkey when the primary display is already at the requested
+      orientation.
+  $name: Screen Rotation (DWM)
 - enableLogging: false
   $name: Verbose logging
   $description: Log state transitions and diagnostics to Windhawk's mod log.
@@ -372,6 +478,7 @@ powercfg /setactive SCHEME_CURRENT
 #include <sddl.h>
 #include <wtsapi32.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdarg>
 #include <cstddef>
@@ -432,6 +539,10 @@ constexpr GUID kGuidPowerModeNone = {0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0}};
 
 constexpr wchar_t kPipeName[] = L"\\\\.\\pipe\\WinlogonTweaksUmpoPipe";
 constexpr wchar_t kPipeSddl[] = L"D:(A;;GA;;;SY)";  // LocalSystem only
+constexpr wchar_t kDwmPipePrefix[] = L"\\\\.\\pipe\\WinlogonTweaksDwmPipe_";
+constexpr wchar_t kDwmPipeSddl[] = L"D:(A;;GA;;;SY)(A;;GA;;;OW)";  // LocalSystem + DWM owner
+constexpr UINT32 kMilCmdNotifyRotationModeChange = 0x40000038u;
+constexpr ULONGLONG kDwmRotationFailsafeMs = 5000ULL;
 
 constexpr wchar_t kControlWindowClass[] = L"WinlogonTweaks.ControlWindow";
 constexpr wchar_t kBlackoutWindowClass[] = L"WinlogonTweaks.BlackoutWindow";
@@ -472,6 +583,7 @@ enum class Role {
     None,
     UmpoHost,
     Winlogon,
+    Dwm,
 };
 
 enum class ScreenOffMethod : uint32_t {
@@ -485,11 +597,20 @@ enum class PipeCmd : uint32_t {
     RestoreAll = 3,
 };
 
+enum class DwmPipeCmd : uint32_t {
+    EnterRotation = 1,
+    ExitRotation = 2,
+};
+
 enum class HotkeyAction {
     ScreenOff,
     SoftLock,
     SlideToShutdown,
     SendKey,
+    RotateLandscape,
+    RotatePortrait,
+    RotateLandscapeFlipped,
+    RotatePortraitFlipped,
 };
 
 enum class PowerButtonAction : uint32_t {
@@ -529,6 +650,20 @@ struct PipeRequest {
 struct PipeReply {
     uint32_t ok;
     LONG ntStatus;
+};
+
+struct DwmPipeRequest {
+    uint32_t cmd;
+};
+
+struct DwmPipeReply {
+    uint32_t ok;
+    LONG hr;
+};
+
+struct MilCmdNotifyRotationModeChange {
+    UINT32 type;       // 0x40000038 (MILCMD_DWM_REDIRECTION_NOTIFYROTATIONMODECHANGE)
+    UINT32 fEntering;  // 1 = capture/PreTransition, 0 = Start/PostTransition
 };
 
 // Exact x64 PORT_MESSAGE (0x28) + UMPO_POLICY_MSG (0x4A + 4 = 0x4E) layout
@@ -608,6 +743,11 @@ using WLGeneric_DelayLock_Execute_t = DWORD(WINAPI*)(void* callContext);
 using WLGeneric_DelayLock_Exit_t = void(WINAPI*)(void* callContext);
 using GetLockScreenDesktop_t = DWORD(WINAPI*)(void* sessionThis,
                                               void* globalContext);
+using UdwmProcessAsyncDwmMessage_t = HRESULT(WINAPI*)(void* pThis,
+                                                      UINT32 dwmCmd,
+                                                      const void* pvData,
+                                                      UINT32 cbData,
+                                                      bool bFlag);
 
 enum class SoftLockSecureDesktopMode : uint32_t {
     Fallback = 0,
@@ -641,9 +781,18 @@ std::atomic<DWORD> g_softLockDelaySeconds{300};
 std::atomic<bool> g_softLockApplyAll{false};
 std::atomic<uint32_t> g_softLockSecureDesktopMode{
     static_cast<uint32_t>(SoftLockSecureDesktopMode::Off)};
+std::atomic<bool> g_rotateAnimate{true};
+std::atomic<bool> g_rotatePersist{false};
+std::atomic<bool> g_rotateSkipIfSame{true};
+std::atomic<bool> g_rotationInProgress{false};
 
 HANDLE g_stopEvent = nullptr;
 HANDLE g_workerThread = nullptr;
+
+// dwm.exe (uDWM.dll) state
+UdwmProcessAsyncDwmMessage_t g_pUdwmProcessAsyncOriginal = nullptr;
+std::atomic<void*> g_pDwmWindowList{nullptr};
+std::atomic<int> g_dwmHooksInFlight{0};
 
 // svchost (umpo.dll) state
 UmpoAlpcSendPortMessage_t g_pUmpoAlpcSendPortMessage = nullptr;
@@ -857,6 +1006,14 @@ void LoadCommonSettings() {
     }
     g_softLockSecureDesktopMode.store(static_cast<uint32_t>(secureMode),
                                       std::memory_order_relaxed);
+    g_rotateAnimate.store(Wh_GetIntSetting(L"screenRotation.animate") != 0,
+                          std::memory_order_relaxed);
+    g_rotatePersist.store(
+        Wh_GetIntSetting(L"screenRotation.persistToRegistry") != 0,
+        std::memory_order_relaxed);
+    g_rotateSkipIfSame.store(
+        Wh_GetIntSetting(L"screenRotation.skipIfAlreadyOriented") != 0,
+        std::memory_order_relaxed);
 }
 
 bool GuidEqual(const GUID& a, const GUID& b) {
@@ -1353,6 +1510,420 @@ LONG SendKernelPolicyDword(const GUID& subgroupGuid,
         label, acValue, dcValue, static_cast<unsigned long>(stAc),
         static_cast<unsigned long>(stDc));
     return (stAc < 0) ? stAc : stDc;
+}
+
+// ---------------------------------------------------------------------------
+// DWM Side (dwm.exe / uDWM.dll): Native Screen Rotation Transition Host
+// ---------------------------------------------------------------------------
+
+bool BuildSessionDwmPipeName(wchar_t* outBuf, size_t outCch) {
+    DWORD sessionId = 0;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &sessionId)) {
+        return false;
+    }
+    return swprintf_s(outBuf, outCch, L"%s%lu", kDwmPipePrefix,
+                      static_cast<unsigned long>(sessionId)) > 0;
+}
+
+bool ResolveUdwmProcessAsyncDwmMessageStructural(HMODULE udwmModule,
+                                                 void*& outAddr) {
+    LoadedImageInfo img{};
+    if (!ParseLoadedImage(udwmModule, img)) {
+        return false;
+    }
+
+    // Collect sorted executable function begin RVAs from .pdata.
+    std::vector<RuntimeFuncEntry> sortedPdata = img.pdata;
+    std::sort(sortedPdata.begin(), sortedPdata.end(),
+              [](const RuntimeFuncEntry& a, const RuntimeFuncEntry& b) {
+                  return a.beginRva < b.beginRva;
+              });
+
+    auto findFuncByBeginRva = [&](DWORD rva) -> const RuntimeFuncEntry* {
+        auto it = std::lower_bound(
+            sortedPdata.begin(), sortedPdata.end(), rva,
+            [](const RuntimeFuncEntry& entry, DWORD key) {
+                return entry.beginRva < key;
+            });
+        if (it != sortedPdata.end() && it->beginRva == rva) {
+            return &(*it);
+        }
+        return nullptr;
+    };
+
+    auto isExecutableRva = [&](DWORD rva) -> bool {
+        for (const auto& sec : img.sections) {
+            if ((sec.characteristics & IMAGE_SCN_MEM_EXECUTE) != 0 &&
+                rva >= sec.rva && rva < sec.rva + sec.size) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    // Map vtable target beginRva -> list of vtable slot RVAs in non-writable
+    // sections (handles both Win8/8.1 .text vtables and Win10/11 .rdata vtables).
+    struct VtableCandidate {
+        DWORD beginRva = 0;
+        std::vector<DWORD> slots;
+    };
+    std::vector<VtableCandidate> candidates;
+
+    const uintptr_t baseAddr = reinterpret_cast<uintptr_t>(img.base);
+    const uintptr_t endAddr = baseAddr + static_cast<uintptr_t>(img.sizeOfImage);
+
+    for (const auto& sec : img.sections) {
+        if ((sec.characteristics & IMAGE_SCN_MEM_READ) == 0 ||
+            (sec.characteristics & IMAGE_SCN_MEM_WRITE) != 0 ||
+            (sec.characteristics & IMAGE_SCN_MEM_DISCARDABLE) != 0 ||
+            sec.size < sizeof(uintptr_t)) {
+            continue;
+        }
+        const DWORD limit = sec.size - static_cast<DWORD>(sizeof(uintptr_t));
+        for (DWORD off = 0; off <= limit; off += static_cast<DWORD>(sizeof(uintptr_t))) {
+            uintptr_t ptr = 0;
+            memcpy(&ptr, img.base + sec.rva + off, sizeof(ptr));
+            if (ptr < baseAddr || ptr >= endAddr) {
+                continue;
+            }
+            const DWORD targetRva = static_cast<DWORD>(ptr - baseAddr);
+            if (!isExecutableRva(targetRva)) {
+                continue;
+            }
+            const RuntimeFuncEntry* fn = findFuncByBeginRva(targetRva);
+            if (!fn) {
+                continue;
+            }
+            const DWORD scanLen =
+                ((fn->endRva - fn->beginRva) < 0x300u)
+                    ? (fn->endRva - fn->beginRva)
+                    : 0x300u;
+            if (scanLen < 8 || !IsRvaRangeInImage(img, fn->beginRva, scanLen)) {
+                continue;
+            }
+
+            // Structural invariant verified across Win 8.0 (9200), 8.1 (9600),
+            // 10 (10240..19045), and 11 (22000..28000):
+            // CWindowList::ProcessAsyncDwmMessage is a virtual method whose
+            // opening chunk initializes hr = E_NOTIMPL (0x80004001) and tests a
+            // DWMCMD immediate in [0x40000001..0x40000080].
+            const BYTE* code = img.base + fn->beginRva;
+            bool hasNotImpl = false;
+            bool hasDwmCmd = false;
+            for (DWORD i = 0; i + 4 <= scanLen; ++i) {
+                UINT32 imm = 0;
+                memcpy(&imm, code + i, sizeof(imm));
+                if (imm == 0x80004001u) {
+                    hasNotImpl = true;
+                } else if (imm >= 0x40000001u && imm <= 0x40000080u) {
+                    hasDwmCmd = true;
+                }
+                if (hasNotImpl && hasDwmCmd) {
+                    break;
+                }
+            }
+            if (!hasNotImpl || !hasDwmCmd) {
+                continue;
+            }
+
+            const DWORD slotRva = sec.rva + off;
+            bool foundExisting = false;
+            for (auto& c : candidates) {
+                if (c.beginRva == targetRva) {
+                    c.slots.push_back(slotRva);
+                    foundExisting = true;
+                    break;
+                }
+            }
+            if (!foundExisting) {
+                VtableCandidate vc{};
+                vc.beginRva = targetRva;
+                vc.slots.push_back(slotRva);
+                candidates.push_back(std::move(vc));
+            }
+        }
+    }
+
+    DWORD resolvedRva = 0;
+    if (candidates.size() == 1) {
+        resolvedRva = candidates[0].beginRva;
+    } else if (candidates.size() >= 2) {
+        // When both ProcessAsyncDwmMessage and ProcessSyncDwmMessage match,
+        // ProcessAsyncDwmMessage always occupies the slot immediately preceding
+        // ProcessSyncDwmMessage (slot and slot + 8) in CWindowList's vtable.
+        size_t pairCount = 0;
+        for (const auto& c1 : candidates) {
+            for (DWORD s1 : c1.slots) {
+                for (const auto& c2 : candidates) {
+                    if (c2.beginRva == c1.beginRva) {
+                        continue;
+                    }
+                    for (DWORD s2 : c2.slots) {
+                        if (s2 == s1 + 8u) {
+                            resolvedRva = c1.beginRva;
+                            ++pairCount;
+                        }
+                    }
+                }
+            }
+        }
+        if (pairCount != 1) {
+            resolvedRva = 0;
+        }
+    }
+
+    if (resolvedRva == 0) {
+        return false;
+    }
+
+    outAddr = const_cast<BYTE*>(img.base + resolvedRva);
+    LogInfo(
+        L"[dwm] Structurally resolved uDWM!CWindowList::ProcessAsyncDwmMessage at RVA 0x%06lX (candidates=%lu)",
+        static_cast<unsigned long>(resolvedRva),
+        static_cast<unsigned long>(candidates.size()));
+    return true;
+}
+
+bool ResolveUdwmProcessAsyncDwmMessageFallbackPdb(HMODULE udwmModule,
+                                                  void*& outAddr) {
+    WH_FIND_SYMBOL sym{};
+    HANDLE findHandle = Wh_FindFirstSymbol(udwmModule, nullptr, &sym);
+    if (!findHandle) {
+        return false;
+    }
+    bool found = false;
+    do {
+        const wchar_t* undec = sym.symbol ? sym.symbol : L"";
+        const wchar_t* dec = sym.symbolDecorated ? sym.symbolDecorated : L"";
+        if (wcscmp(dec,
+                   L"?ProcessAsyncDwmMessage@CWindowList@@UEAAJW4DWMCMD@@PEBXI_N@Z") ==
+                0 ||
+            wcsstr(undec, L"CWindowList::ProcessAsyncDwmMessage") != nullptr) {
+            outAddr = sym.address;
+            found = true;
+            break;
+        }
+    } while (Wh_FindNextSymbol(findHandle, &sym));
+    Wh_FindCloseSymbol(findHandle);
+
+    if (found) {
+        LogInfo(
+            L"[dwm] Resolved uDWM!CWindowList::ProcessAsyncDwmMessage via PDB fallback");
+    }
+    return found;
+}
+
+HRESULT WINAPI UdwmProcessAsyncDwmMessage_Hook(void* pThis,
+                                               UINT32 dwmCmd,
+                                               const void* pvData,
+                                               UINT32 cbData,
+                                               bool bFlag) {
+    g_dwmHooksInFlight.fetch_add(1, std::memory_order_acq_rel);
+    if (pThis) {
+        g_pDwmWindowList.store(pThis, std::memory_order_release);
+    }
+    const HRESULT hr =
+        g_pUdwmProcessAsyncOriginal(pThis, dwmCmd, pvData, cbData, bFlag);
+    g_dwmHooksInFlight.fetch_sub(1, std::memory_order_acq_rel);
+    return hr;
+}
+
+HRESULT InvokeDwmRotationModeChange(bool entering) {
+    void* pWindowList = g_pDwmWindowList.load(std::memory_order_acquire);
+    if (!pWindowList || !g_pUdwmProcessAsyncOriginal) {
+        return E_PENDING;
+    }
+    MilCmdNotifyRotationModeChange msg{};
+    msg.type = kMilCmdNotifyRotationModeChange;
+    msg.fEntering = entering ? 1u : 0u;
+    const HRESULT hr = g_pUdwmProcessAsyncOriginal(
+        pWindowList, kMilCmdNotifyRotationModeChange, &msg,
+        static_cast<UINT32>(sizeof(msg)), false);
+    LogInfo(L"[dwm] RotationModeChange(entering=%d) -> 0x%08lX",
+            entering ? 1 : 0, static_cast<unsigned long>(hr));
+    return hr;
+}
+
+DWORD WINAPI DwmPipeServerThread(void*) {
+    wchar_t pipeName[128]{};
+    if (!BuildSessionDwmPipeName(pipeName, ARRAYSIZE(pipeName))) {
+        LogAlways(L"[dwm] Failed to build session DWM pipe name (err=%lu)",
+                  GetLastError());
+        return 1;
+    }
+
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            kDwmPipeSddl, SDDL_REVISION_1, &sd, nullptr)) {
+        LogAlways(L"[dwm] ConvertStringSecurityDescriptor failed: %lu",
+                  GetLastError());
+        return 1;
+    }
+
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = sd;
+    sa.bInheritHandle = FALSE;
+
+    HANDLE pipe = CreateNamedPipeW(
+        pipeName,
+        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+        1,
+        sizeof(DwmPipeReply),
+        sizeof(DwmPipeRequest),
+        0,
+        &sa);
+    LocalFree(sd);
+
+    if (pipe == INVALID_HANDLE_VALUE) {
+        LogAlways(L"[dwm] CreateNamedPipeW(%s) failed: %lu", pipeName,
+                  GetLastError());
+        return 1;
+    }
+
+    HANDLE ioEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!ioEvent) {
+        CloseHandle(pipe);
+        return 1;
+    }
+
+    bool rotationModeActive = false;
+    ULONGLONG failsafeDeadline = 0;
+
+    LogInfo(L"[dwm] Pipe server listening on %s", pipeName);
+
+    while (WaitForSingleObject(g_stopEvent, 0) != WAIT_OBJECT_0) {
+        ResetEvent(ioEvent);
+        OVERLAPPED ov{};
+        ov.hEvent = ioEvent;
+
+        BOOL connected = ConnectNamedPipe(pipe, &ov);
+        if (!connected) {
+            DWORD err = GetLastError();
+            if (err == ERROR_IO_PENDING) {
+                HANDLE waits[2] = {g_stopEvent, ioEvent};
+                DWORD waitMs = INFINITE;
+                if (rotationModeActive) {
+                    const ULONGLONG now = GetTickCount64();
+                    waitMs = (now >= failsafeDeadline)
+                                 ? 0u
+                                 : static_cast<DWORD>(failsafeDeadline - now);
+                }
+                DWORD wr = WaitForMultipleObjects(2, waits, FALSE, waitMs);
+                if (wr == WAIT_OBJECT_0) {
+                    CancelIoEx(pipe, &ov);
+                    DWORD dummy = 0;
+                    if (GetOverlappedResult(pipe, &ov, &dummy, TRUE)) {
+                        DisconnectNamedPipe(pipe);
+                    }
+                    break;
+                }
+                if (wr == WAIT_TIMEOUT) {
+                    CancelIoEx(pipe, &ov);
+                    DWORD dummy = 0;
+                    const BOOL lateConnected =
+                        GetOverlappedResult(pipe, &ov, &dummy, TRUE);
+                    if (rotationModeActive &&
+                        GetTickCount64() >= failsafeDeadline) {
+                        rotationModeActive = false;
+                        LogAlways(
+                            L"[dwm] Rotation mode failsafe timeout; forcing ExitRotation");
+                        InvokeDwmRotationModeChange(false);
+                    }
+                    if (!lateConnected) {
+                        continue;
+                    }
+                } else if (wr != WAIT_OBJECT_0 + 1) {
+                    CancelIoEx(pipe, &ov);
+                    DWORD dummy = 0;
+                    if (GetOverlappedResult(pipe, &ov, &dummy, TRUE)) {
+                        DisconnectNamedPipe(pipe);
+                    }
+                    continue;
+                } else {
+                    DWORD dummy = 0;
+                    if (!GetOverlappedResult(pipe, &ov, &dummy, FALSE)) {
+                        continue;
+                    }
+                }
+            } else if (err != ERROR_PIPE_CONNECTED) {
+                if (WaitForSingleObject(g_stopEvent, 100) == WAIT_OBJECT_0) {
+                    break;
+                }
+                continue;
+            }
+        }
+
+        DwmPipeRequest req{};
+        ResetEvent(ioEvent);
+        OVERLAPPED readOv{};
+        readOv.hEvent = ioEvent;
+        DWORD bytesRead = 0;
+        BOOL readOk = ReadFile(pipe, &req, sizeof(req), &bytesRead, &readOv);
+        if (!readOk && GetLastError() == ERROR_IO_PENDING) {
+            HANDLE waits[2] = {g_stopEvent, ioEvent};
+            DWORD wr = WaitForMultipleObjects(2, waits, FALSE, 1000);
+            if (wr == WAIT_OBJECT_0 + 1) {
+                readOk = GetOverlappedResult(pipe, &readOv, &bytesRead, FALSE);
+            } else {
+                CancelIoEx(pipe, &readOv);
+                DWORD dummy = 0;
+                GetOverlappedResult(pipe, &readOv, &dummy, TRUE);
+                readOk = FALSE;
+            }
+        }
+
+        if (readOk && bytesRead == sizeof(DwmPipeRequest)) {
+            DwmPipeReply reply{0, E_INVALIDARG};
+            if (req.cmd == static_cast<uint32_t>(DwmPipeCmd::EnterRotation)) {
+                const HRESULT hr = InvokeDwmRotationModeChange(true);
+                reply.hr = static_cast<LONG>(hr);
+                reply.ok = SUCCEEDED(hr) ? 1u : 0u;
+                if (SUCCEEDED(hr)) {
+                    rotationModeActive = true;
+                    failsafeDeadline = GetTickCount64() + kDwmRotationFailsafeMs;
+                }
+            } else if (req.cmd ==
+                       static_cast<uint32_t>(DwmPipeCmd::ExitRotation)) {
+                rotationModeActive = false;
+                failsafeDeadline = 0;
+                const HRESULT hr = InvokeDwmRotationModeChange(false);
+                reply.hr = static_cast<LONG>(hr);
+                reply.ok = SUCCEEDED(hr) ? 1u : 0u;
+            }
+
+            ResetEvent(ioEvent);
+            OVERLAPPED writeOv{};
+            writeOv.hEvent = ioEvent;
+            DWORD bytesWritten = 0;
+            BOOL writeOk =
+                WriteFile(pipe, &reply, sizeof(reply), &bytesWritten, &writeOv);
+            if (!writeOk && GetLastError() == ERROR_IO_PENDING) {
+                HANDLE waits[2] = {g_stopEvent, ioEvent};
+                if (WaitForMultipleObjects(2, waits, FALSE, 1000) ==
+                    WAIT_OBJECT_0 + 1) {
+                    GetOverlappedResult(pipe, &writeOv, &bytesWritten, FALSE);
+                } else {
+                    CancelIoEx(pipe, &writeOv);
+                    DWORD dummy = 0;
+                    GetOverlappedResult(pipe, &writeOv, &dummy, TRUE);
+                }
+            }
+            FlushFileBuffers(pipe);
+        }
+
+        DisconnectNamedPipe(pipe);
+    }
+
+    if (rotationModeActive) {
+        InvokeDwmRotationModeChange(false);
+    }
+
+    CloseHandle(ioEvent);
+    CloseHandle(pipe);
+    LogInfo(L"[dwm] Pipe server stopped");
+    return 0;
 }
 
 DWORD WINAPI UmpoPipeServerThread(void*) {
@@ -3473,6 +4044,113 @@ void TriggerSendKey(HWND hwnd, const RegisteredHotkey& hk) {
     }
 }
 
+bool SendDwmRotationPipe(DwmPipeCmd cmd, LONG& outHr) {
+    outHr = E_FAIL;
+    wchar_t pipeName[128]{};
+    if (!BuildSessionDwmPipeName(pipeName, ARRAYSIZE(pipeName))) {
+        return false;
+    }
+
+    DwmPipeRequest req{static_cast<uint32_t>(cmd)};
+    DwmPipeReply reply{0, E_FAIL};
+    DWORD bytesRead = 0;
+    if (!CallNamedPipeW(pipeName, &req, sizeof(req), &reply, sizeof(reply),
+                        &bytesRead, 1500)) {
+        LogInfo(
+            L"[winlogon] CallNamedPipeW(%s) failed (err=%lu). Add dwm.exe to Windhawk's Process inclusion list for native rotation animation.",
+            pipeName, GetLastError());
+        return false;
+    }
+    if (bytesRead != sizeof(DwmPipeReply)) {
+        return false;
+    }
+    outHr = reply.hr;
+    return reply.ok != 0;
+}
+
+void TriggerScreenRotation(DWORD targetOrientation, const wchar_t* label) {
+    if (g_rotationInProgress.exchange(true, std::memory_order_acq_rel)) {
+        LogInfo(L"[winlogon] Screen rotation (%s) ignored: rotation already in progress",
+                label);
+        return;
+    }
+    struct RotationScopeReset {
+        ~RotationScopeReset() {
+            g_rotationInProgress.store(false, std::memory_order_release);
+        }
+    } resetGuard;
+
+    DEVMODEW dm{};
+    dm.dmSize = sizeof(dm);
+    if (!EnumDisplaySettingsExW(nullptr, ENUM_CURRENT_SETTINGS, &dm, 0)) {
+        LogAlways(
+            L"[winlogon] EnumDisplaySettingsExW failed for %s (err=%lu)", label,
+            GetLastError());
+        return;
+    }
+
+    const DWORD currentOrientation = dm.dmDisplayOrientation;
+    if (currentOrientation == targetOrientation &&
+        g_rotateSkipIfSame.load(std::memory_order_relaxed)) {
+        LogInfo(L"[winlogon] Display already at %s (DMDO=%lu); skipping",
+                label, static_cast<unsigned long>(currentOrientation));
+        return;
+    }
+
+    const bool oldPortrait =
+        (currentOrientation == DMDO_90 || currentOrientation == DMDO_270);
+    const bool newPortrait =
+        (targetOrientation == DMDO_90 || targetOrientation == DMDO_270);
+    if (oldPortrait != newPortrait) {
+        std::swap(dm.dmPelsWidth, dm.dmPelsHeight);
+    }
+
+    dm.dmDisplayOrientation = targetOrientation;
+    dm.dmFields = DM_DISPLAYORIENTATION | DM_PELSWIDTH | DM_PELSHEIGHT;
+
+    const LONG testRes =
+        ChangeDisplaySettingsExW(nullptr, &dm, nullptr, CDS_TEST, nullptr);
+    if (testRes != DISP_CHANGE_SUCCESSFUL) {
+        LogAlways(
+            L"[winlogon] ChangeDisplaySettingsExW(CDS_TEST, %s) failed: %ld",
+            label, static_cast<long>(testRes));
+        return;
+    }
+
+    bool enteredDwm = false;
+    if (g_rotateAnimate.load(std::memory_order_relaxed)) {
+        LONG dwmHr = 0;
+        enteredDwm = SendDwmRotationPipe(DwmPipeCmd::EnterRotation, dwmHr);
+        if (!enteredDwm) {
+            LogInfo(
+                L"[winlogon] DWM EnterRotation unavailable (hr=0x%08lX); rotating without animation",
+                static_cast<unsigned long>(dwmHr));
+        }
+    }
+
+    const DWORD cdsFlags = g_rotatePersist.load(std::memory_order_relaxed)
+                               ? CDS_UPDATEREGISTRY
+                               : 0;
+    const LONG applyRes =
+        ChangeDisplaySettingsExW(nullptr, &dm, nullptr, cdsFlags, nullptr);
+
+    if (enteredDwm) {
+        LONG exitHr = 0;
+        SendDwmRotationPipe(DwmPipeCmd::ExitRotation, exitHr);
+    }
+
+    if (applyRes == DISP_CHANGE_SUCCESSFUL) {
+        LogInfo(
+            L"[winlogon] Rotated primary display to %s (%lux%lu, animated=%d, persist=%d)",
+            label, static_cast<unsigned long>(dm.dmPelsWidth),
+            static_cast<unsigned long>(dm.dmPelsHeight), enteredDwm ? 1 : 0,
+            (cdsFlags != 0) ? 1 : 0);
+    } else {
+        LogAlways(L"[winlogon] ChangeDisplaySettingsExW(%s) failed: %ld", label,
+                  static_cast<long>(applyRes));
+    }
+}
+
 void ExecuteHotkeyAction(HWND hwnd, const RegisteredHotkey& hk) {
     switch (hk.action) {
         case HotkeyAction::ScreenOff:
@@ -3486,6 +4164,18 @@ void ExecuteHotkeyAction(HWND hwnd, const RegisteredHotkey& hk) {
             break;
         case HotkeyAction::SendKey:
             TriggerSendKey(hwnd, hk);
+            break;
+        case HotkeyAction::RotateLandscape:
+            TriggerScreenRotation(DMDO_DEFAULT, L"Landscape (0 deg)");
+            break;
+        case HotkeyAction::RotatePortrait:
+            TriggerScreenRotation(DMDO_90, L"Portrait (90 deg)");
+            break;
+        case HotkeyAction::RotateLandscapeFlipped:
+            TriggerScreenRotation(DMDO_180, L"Landscape Flipped (180 deg)");
+            break;
+        case HotkeyAction::RotatePortraitFlipped:
+            TriggerScreenRotation(DMDO_270, L"Portrait Flipped (270 deg)");
             break;
     }
 }
@@ -3882,6 +4572,18 @@ void ApplyAllHotkeySettings(HWND hwnd) {
                     HotkeyAction::SendKey, 0, VK_MEDIA_PREV_TRACK, false);
     registerBuiltIn(L"Media Next Track", L"hotkeys.mediaNextTrack",
                     HotkeyAction::SendKey, 0, VK_MEDIA_NEXT_TRACK, false);
+
+    // 2b. Built-in Screen Rotation Hotkeys (fire immediately for snappy response)
+    registerBuiltIn(L"Rotate Landscape (0 deg)", L"hotkeys.rotateLandscape",
+                    HotkeyAction::RotateLandscape, 0, 0, false);
+    registerBuiltIn(L"Rotate Portrait (90 deg)", L"hotkeys.rotatePortrait",
+                    HotkeyAction::RotatePortrait, 0, 0, false);
+    registerBuiltIn(L"Rotate Landscape Flipped (180 deg)",
+                    L"hotkeys.rotateLandscapeFlipped",
+                    HotkeyAction::RotateLandscapeFlipped, 0, 0, false);
+    registerBuiltIn(L"Rotate Portrait Flipped (270 deg)",
+                    L"hotkeys.rotatePortraitFlipped",
+                    HotkeyAction::RotatePortraitFlipped, 0, 0, false);
 
     // 3. Extensible Custom Key Remaps (Keyboard Manager)
     for (int i = 0; i < 64; ++i) {
@@ -4526,6 +5228,53 @@ BOOL Wh_ModInit() {
         return TRUE;
     }
 
+    if (IsCurrentProcessName(L"dwm.exe")) {
+        HMODULE udwmModule = GetModuleHandleW(L"uDWM.dll");
+        if (!udwmModule) {
+            LogAlways(L"[dwm] uDWM.dll is not loaded");
+            return FALSE;
+        }
+
+        LoadCommonSettings();
+
+        void* processAsyncAddr = nullptr;
+        if (!ResolveUdwmProcessAsyncDwmMessageStructural(udwmModule,
+                                                         processAsyncAddr) &&
+            !ResolveUdwmProcessAsyncDwmMessageFallbackPdb(udwmModule,
+                                                         processAsyncAddr)) {
+            LogAlways(
+                L"[dwm] Failed to resolve uDWM!CWindowList::ProcessAsyncDwmMessage");
+            return FALSE;
+        }
+
+        if (!Wh_SetFunctionHook(
+                processAsyncAddr,
+                reinterpret_cast<void*>(UdwmProcessAsyncDwmMessage_Hook),
+                reinterpret_cast<void**>(&g_pUdwmProcessAsyncOriginal))) {
+            LogAlways(
+                L"[dwm] Failed to hook uDWM!CWindowList::ProcessAsyncDwmMessage");
+            return FALSE;
+        }
+
+        g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!g_stopEvent) {
+            return FALSE;
+        }
+
+        g_workerThread =
+            CreateThread(nullptr, 0, DwmPipeServerThread, nullptr, 0, nullptr);
+        if (!g_workerThread) {
+            CloseHandle(g_stopEvent);
+            g_stopEvent = nullptr;
+            return FALSE;
+        }
+
+        g_role = Role::Dwm;
+        LogInfo(L"[dwm] Winlogon Tweaks v%s initialized (DWM rotation host)",
+                WH_MOD_VERSION);
+        return TRUE;
+    }
+
     if (IsCurrentProcessName(L"winlogon.exe")) {
         LoadCommonSettings();
 
@@ -4670,12 +5419,14 @@ void Wh_ModUninit() {
     for (int i = 0;
          i < 100 &&
          (g_winlogonHooksInFlight.load(std::memory_order_acquire) > 0 ||
-          g_sendInputThreadsInFlight.load(std::memory_order_acquire) > 0);
+          g_sendInputThreadsInFlight.load(std::memory_order_acquire) > 0 ||
+          g_dwmHooksInFlight.load(std::memory_order_acquire) > 0);
          ++i) {
         Sleep(10);
     }
     if (g_winlogonHooksInFlight.load(std::memory_order_acquire) > 0 ||
-        g_sendInputThreadsInFlight.load(std::memory_order_acquire) > 0) {
+        g_sendInputThreadsInFlight.load(std::memory_order_acquire) > 0 ||
+        g_dwmHooksInFlight.load(std::memory_order_acquire) > 0) {
         HMODULE pinned = nullptr;
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
