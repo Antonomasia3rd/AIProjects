@@ -3452,7 +3452,10 @@ void TriggerGracefulShutdown() {
 void TriggerSuspendState(BOOLEAN hibernate) {
     if (!hibernate) {
         SYSTEM_POWER_CAPABILITIES caps{};
-        if (GetPwrCapabilities(&caps) && caps.AoAc && !caps.SystemS3) {
+        // MinGW-w64 winnt.h omits SYSTEM_POWER_CAPABILITIES::AoAc; S0 Modern
+        // Standby and S1-S3 are mutually exclusive in ACPI.
+        if (GetPwrCapabilities(&caps) && !caps.SystemS1 && !caps.SystemS2 &&
+            !caps.SystemS3) {
             static NtPowerInformation_t pNtPowerInformation =
                 reinterpret_cast<NtPowerInformation_t>(GetProcAddress(
                     GetModuleHandleW(L"ntdll.dll"), "NtPowerInformation"));
