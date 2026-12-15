@@ -100,6 +100,7 @@ jobs:
 
   test-windhawk-mods:
     name: Compile-test Windhawk mods
+    if: github.event_name != 'workflow_dispatch' || inputs.project == 'All'
     runs-on: windows-2022
     timeout-minutes: 30
     permissions:
@@ -136,9 +137,9 @@ jobs:
               $runLogonUiTests = $true
             } else {
               $changed = if ($env:EVENT_NAME -eq 'pull_request') {
-                @(git diff --name-only --diff-filter=ACMR "$base...$($env:HEAD_SHA)")
+                @(git diff --name-only --diff-filter=ACMRD "$base...$($env:HEAD_SHA)")
               } else {
-                @(git diff --name-only --diff-filter=ACMR $base $env:HEAD_SHA)
+                @(git diff --name-only --diff-filter=ACMRD $base $env:HEAD_SHA)
               }
               if ($LASTEXITCODE -ne 0) {
                 $compileAll = $true
@@ -153,7 +154,9 @@ jobs:
                   } elseif ($path -match '^legacy/WindhawkMods/LockScreenWin10/') {
                     $compileAll = $true
                   } elseif ($path -match '^legacy/WindhawkMods/[^/]+\.cpp$') {
-                    $modFiles.Add($path)
+                    if (Test-Path -LiteralPath $path -PathType Leaf) {
+                      $modFiles.Add($path)
+                    }
                     if ($path -eq 'legacy/WindhawkMods/local@logonui-tweaks.wh.cpp' -or $path -eq 'legacy/WindhawkMods/local@center-window-geometry.wh.cpp') {
                       $runLogonUiTests = $true
                     }
@@ -169,8 +172,37 @@ jobs:
           "run_logonui_tests=$($runLogonUiTests.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "mod_files=$($modFiles -join ';')" >> $env:GITHUB_OUTPUT
 
+      - name: Run Windhawk mod source guards
+        if: steps.changes.outputs.should_run == 'true'
+        shell: pwsh
+        run: |
+          $uiAccessText = [IO.File]::ReadAllText('legacy/WindhawkMods/local@always-uiaccess.wh.cpp')
+          $appsFolderText = [IO.File]::ReadAllText('legacy/WindhawkMods/local@appsfolder-unhide-hidden-apps.wh.cpp')
+          foreach ($required in @(
+            'AcquireSRWLockShared(&g_settingsLock)',
+            'AcquireSRWLockExclusive(&g_settingsLock)',
+            'SettingsSnapshot settings = GetSettingsSnapshot'
+          )) {
+            if (-not $uiAccessText.Contains($required)) {
+              throw "Always UIAccess settings snapshot guard is missing required source: $required"
+            }
+          }
+          if ($uiAccessText.Contains('g_uiAccessTargetPatterns')) {
+            throw 'Always UIAccess reintroduced unsafe mutable settings source: g_uiAccessTargetPatterns'
+          }
+          foreach ($required in @(
+            'PidlsCompareEqual',
+            'm_extraSuppressed',
+            'folder->CompareIDs'
+          )) {
+            if (-not $appsFolderText.Contains($required)) {
+              throw "AppsFolder duplicate-suppression guard is missing required source: $required"
+            }
+          }
+          Write-Host 'Windhawk mod source guards passed (7 assertions).'
+
       - name: Cache Windhawk portable compiler
-        if: steps.changes.outputs.should_run == 'true' && (steps.changes.outputs.compile_all == 'true' || steps.changes.outputs.mod_files != '' || steps.changes.outputs.run_logonui_tests == 'true')
+        if: steps.changes.outputs.should_run == 'true'
         id: wh-cache
         uses: actions/cache@v4.2.3
         with:
@@ -178,7 +210,7 @@ jobs:
           key: windhawk-portable-${{ env.WINDHAWK_VERSION }}-x64-v3
 
       - name: Install Windhawk portable toolchain
-        if: steps.changes.outputs.should_run == 'true' && (steps.changes.outputs.compile_all == 'true' || steps.changes.outputs.mod_files != '' || steps.changes.outputs.run_logonui_tests == 'true')
+        if: steps.changes.outputs.should_run == 'true'
         shell: pwsh
         run: |
           $dest = Join-Path $env:RUNNER_TEMP 'windhawk-portable'

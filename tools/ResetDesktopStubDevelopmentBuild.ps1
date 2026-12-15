@@ -51,7 +51,7 @@ function Run([string]$File,[string[]]$Arguments,[string]$Label,[int]$Seconds=120
  $p.StartInfo.StandardOutputEncoding=[Text.Encoding]::UTF8;$p.StartInfo.StandardErrorEncoding=[Text.Encoding]::UTF8
  for($i=0;$i-lt $Arguments.Count;$i++){$a=$Arguments[$i];if($i-and $Arguments[$i-1]-eq '-Command'){$a='[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);'+$a};$p.StartInfo.ArgumentList.Add($a)}
  try{if(!$p.Start()){throw ('Could not start '+$Label)};$out=$p.StandardOutput.ReadToEndAsync();$err=$p.StandardError.ReadToEndAsync()
-  if(!$p.WaitForExit($Seconds*1000)){$p.Kill($true);$p.WaitForExit();throw ('Timed out: '+$Label)}
+  if(!$p.WaitForExit($Seconds*1000)){$p.Kill($true);$null = $p.WaitForExit(5000);throw ('Timed out: '+$Label)}
   $text=$out.GetAwaiter().GetResult()+$err.GetAwaiter().GetResult();[IO.File]::WriteAllText((Join-Path $taskArchive ($Label+'.log')),$text)
   if($p.ExitCode-ne 0){throw ($Label+' exited '+$p.ExitCode+'; see archive log.')};return $text
  }finally{$p.Dispose()}

@@ -1,6 +1,7 @@
 #requires -Version 7.0
 param([switch]$Run, [switch]$PassiveOnly)
 $ErrorActionPreference = 'Stop'
+if ($PassiveOnly -and -not $Run) { throw '-PassiveOnly requires -Run.' }
 . (Join-Path $PSScriptRoot 'ReviewValidation.ps1')
 if (-not $PassiveOnly) {
     foreach ($stage in @('portable','asus','discord','runtime','passive','unavailable','source')) {

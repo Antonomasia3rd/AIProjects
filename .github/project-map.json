@@ -35,6 +35,7 @@
     "skipKey": "ADBController",
     "dependencyPaths": [
       "dependencies/desktop_app_baseline.h",
+      "dependencies/release_version.inc",
       "dependencies/startup_shortcut.inc",
       "dependencies/ADBController",
       "dependencies/app_paths.inc",
@@ -293,6 +294,7 @@
     "skipKey": "CharmTray",
     "dependencyPaths": [
       "dependencies/desktop_app_baseline.h",
+      "dependencies/release_version.inc",
       "dependencies/startup_shortcut.inc",
       "dependencies/CharmTray",
       "dependencies/app_paths.inc",
