@@ -102,6 +102,11 @@ void TestRequestsAndTransport()
         request.url == L"https://bbs-api-os.hoyolab.com/game_record/genshin/api/dailyNote?server=os_asia&role_id=800000001" &&
         request.timeout == std::chrono::milliseconds(15000) && request.maximumBytes == 1024u * 1024u,
         "the extracted Genshin request preserves endpoint, query, and bounded request policy");
+    configuration.uid = "1800000001";
+    Check(BuildRequest(configuration, request, error) &&
+        request.url == L"https://bbs-api-os.hoyolab.com/game_record/genshin/api/dailyNote?server=os_asia&role_id=1800000001",
+        "10-digit Genshin Asia UIDs map to os_asia instead of cn_gf01");
+    configuration.uid = "800000001";
     bool cookie = false, signature = false, clientVersion = false;
     for (const auto& header : request.headers)
     {

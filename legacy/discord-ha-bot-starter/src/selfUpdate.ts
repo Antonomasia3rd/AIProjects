@@ -63,7 +63,7 @@ type PreparedUpdate = {
   filename: string;
   sha256: string;
   packageId: string;
-  apply: () => () => void;
+  apply: (onSettled?: () => void) => () => void;
   cleanup: () => Promise<void>;
 };
 
@@ -215,27 +215,22 @@ async function assertSafeExtractedTree(dir: string): Promise<void> {
   }
 }
 
-async function copyCurrentProject(root: string, stage: string): Promise<void> {
-  const excluded = new Set([
-    "node_modules",
-    "dist",
-    ".env",
-    "history-staging",
-    "archives",
-    "logs",
-    ".nifibot-updates"
-  ]);
+const NODE_LOCAL_STATE_ENTRIES = new Set([
+  ".env",
+  "logs",
+  "archives",
+  "history-staging"
+]);
 
-  await fsp.cp(root, stage, {
-    recursive: true,
-    force: true,
-    filter(source) {
-      const rel = path.relative(root, source);
-      if (!rel) return true;
-      const top = rel.split(path.sep)[0];
-      return !excluded.has(top);
-    }
-  });
+async function copyNodeLocalState(root: string, stage: string): Promise<void> {
+  for (const name of NODE_LOCAL_STATE_ENTRIES) {
+    const source = path.join(root, name);
+    if (!fs.existsSync(source)) continue;
+    await fsp.cp(source, path.join(stage, name), {
+      recursive: true,
+      force: true
+    });
+  }
 }
 
 async function resolveOverlayRoot(overlay: string): Promise<string> {
@@ -472,29 +467,10 @@ async function main() {
     }
   }
 
-  try {
-    for (const name of managedDirs) {
-      remove(path.join(root, name));
-    }
-
-    if (replaceNodeModules) {
-      const nodeModules = path.join(root, "node_modules");
-      if (exists(nodeModules)) {
-        fs.renameSync(nodeModules, oldNodeModules);
-      }
-    }
-
-    for (const entry of stageEntries) {
-      copy(path.join(stage, entry.name), path.join(root, entry.name));
-    }
-
-    if (replaceNodeModules) {
-      copy(path.join(stage, "node_modules"), path.join(root, "node_modules"));
-    }
-  } catch (error) {
+  async function rollbackAndRestart(reasonError, contextLabel) {
     writeLog(
-      "Live-file replacement failed; rolling back: " +
-        (error && error.stack ? error.stack : String(error))
+      contextLabel + "; rolling back: " +
+        (reasonError && reasonError.stack ? reasonError.stack : String(reasonError))
     );
 
     for (const name of managedDirs) {
@@ -562,15 +538,30 @@ async function main() {
       );
     }
 
-    throw error;
+    throw reasonError;
   }
 
-  if (replaceNodeModules) {
-    try {
-      remove(oldNodeModules);
-    } catch (cleanupErr) {
-      writeLog("WARNING: failed to remove old node_modules backup: " + String(cleanupErr));
+  try {
+    for (const name of managedDirs) {
+      remove(path.join(root, name));
     }
+
+    if (replaceNodeModules) {
+      const nodeModules = path.join(root, "node_modules");
+      if (exists(nodeModules)) {
+        fs.renameSync(nodeModules, oldNodeModules);
+      }
+    }
+
+    for (const entry of stageEntries) {
+      copy(path.join(stage, entry.name), path.join(root, entry.name));
+    }
+
+    if (replaceNodeModules) {
+      copy(path.join(stage, "node_modules"), path.join(root, "node_modules"));
+    }
+  } catch (error) {
+    await rollbackAndRestart(error, "Live-file replacement failed");
   }
 
   writeLog("Live files replaced successfully.");
@@ -579,10 +570,10 @@ async function main() {
     const scriptFullPath = path.join(root, scriptRelPath);
     if (!exists(scriptFullPath)) {
       writeLog("Skipping post-swap " + label + " (not found at " + scriptFullPath + ").");
-      return;
+      return { ok: true, skipped: true, code: 0, message: "skipped" };
     }
     writeLog("Running post-swap " + label + " (" + scriptRelPath + ").");
-    await new Promise((resolve) => {
+    return await new Promise((resolve) => {
       const env = { ...process.env };
       delete env.DISCORD_TOKEN;
       delete env.DATABASE_URL;
@@ -600,25 +591,25 @@ async function main() {
       child.stdout.on("data", append);
       child.stderr.on("data", append);
       let done = false;
-      const finish = (msg) => {
+      const finish = (ok, code, msg) => {
         if (done) return;
         done = true;
         clearTimeout(timer);
         writeLog(msg);
-        resolve();
+        resolve({ ok, skipped: false, code, message: msg });
       };
       const timer = setTimeout(() => {
         try { child.kill(); } catch {}
-        finish("WARNING: post-swap " + label + " timed out after 180s.");
+        finish(false, null, "ERROR: post-swap " + label + " timed out after 180s.");
       }, 180000);
       child.on("error", (err) => {
-        finish("WARNING: post-swap " + label + " failed to start: " + String(err));
+        finish(false, null, "ERROR: post-swap " + label + " failed to start: " + String(err));
       });
       child.on("close", (code) => {
         if (code === 0) {
-          finish("Post-swap " + label + " succeeded.");
+          finish(true, 0, "Post-swap " + label + " succeeded.");
         } else {
-          finish("WARNING: post-swap " + label + " exited with " + code + (output.trim() ? ": " + output.trim() : ""));
+          finish(false, code, "ERROR: post-swap " + label + " exited with " + code + (output.trim() ? ": " + output.trim() : ""));
         }
       });
     });
@@ -626,7 +617,21 @@ async function main() {
 
   const migrateEnv = { DISCORD_TOKEN: "__not_provided_to_migrate__" };
   if (process.env.DATABASE_URL !== undefined) migrateEnv.DATABASE_URL = process.env.DATABASE_URL;
-  await runPostSwapScript(path.join("dist", "scripts", "migrate.js"), migrateEnv, "database migration");
+  const migrateResult = await runPostSwapScript(path.join("dist", "scripts", "migrate.js"), migrateEnv, "database migration");
+  if (!migrateResult.ok) {
+    await rollbackAndRestart(
+      new Error(migrateResult.message || "Post-swap database migration failed."),
+      "Post-swap database migration failed"
+    );
+  }
+
+  if (replaceNodeModules) {
+    try {
+      remove(oldNodeModules);
+    } catch (cleanupErr) {
+      writeLog("WARNING: failed to remove old node_modules backup: " + String(cleanupErr));
+    }
+  }
 
   const deployEnv = { DATABASE_URL: "postgres://unused.invalid/unused" };
   if (process.env.DISCORD_TOKEN !== undefined) deployEnv.DISCORD_TOKEN = process.env.DISCORD_TOKEN;
@@ -685,15 +690,31 @@ export async function prepareSelfUpdate(
   let archivePath: string;
   let overlayDir: string;
   let stageDir: string;
+  let signatureColumnMissing = false;
   try {
-    const packageResult = await db.query<UpdatePackageRow>(
-      `
-      SELECT id, filename, sha256, size_bytes, archive
-      FROM cluster_update_packages
-      WHERE id = $1
-      `,
-      [packageId]
-    );
+    let packageResult;
+    try {
+      packageResult = await db.query<UpdatePackageRow>(
+        `
+        SELECT id, filename, sha256, size_bytes, archive, signature
+        FROM cluster_update_packages
+        WHERE id = $1
+        `,
+        [packageId]
+      );
+    } catch (queryError) {
+      const code = (queryError as { code?: string })?.code;
+      if (code !== "42703") throw queryError;
+      signatureColumnMissing = true;
+      packageResult = await db.query<UpdatePackageRow>(
+        `
+        SELECT id, filename, sha256, size_bytes, archive
+        FROM cluster_update_packages
+        WHERE id = $1
+        `,
+        [packageId]
+      );
+    }
     const foundPackage = packageResult.rows[0];
     if (!foundPackage) throw new Error(`Update package ${packageId} no longer exists.`);
     updatePackage = foundPackage;
@@ -729,24 +750,12 @@ export async function prepareSelfUpdate(
 
     const publicKeyPem = config.CLUSTER_UPDATE_PUBLIC_KEY_PEM.trim();
     if (publicKeyPem) {
-      let signature = updatePackage.signature ?? null;
-      if (signature === null) {
-        try {
-          const sigResult = await db.query<{ signature: string | null }>(
-            `SELECT signature FROM cluster_update_packages WHERE id = $1`,
-            [packageId]
-          );
-          signature = sigResult.rows[0]?.signature ?? null;
-        } catch (sigError) {
-          const code = (sigError as { code?: string })?.code;
-          if (code === "42703") {
-            throw new Error(
-              "CLUSTER_UPDATE_PUBLIC_KEY_PEM is configured, but cluster_update_packages.signature column does not exist."
-            );
-          }
-          throw sigError;
-        }
+      if (signatureColumnMissing) {
+        throw new Error(
+          "CLUSTER_UPDATE_PUBLIC_KEY_PEM is configured, but cluster_update_packages.signature column does not exist."
+        );
       }
+      const signature = updatePackage.signature ?? null;
       verifyUpdateSignature(updatePackage.archive, actualSha, signature, publicKeyPem);
     } else if (!config.CLUSTER_UPDATE_ALLOW_UNSIGNED) {
       throw new Error(
@@ -769,9 +778,13 @@ export async function prepareSelfUpdate(
     await requireSuccess(archiveTool(), ["-xf", archivePath, "-C", overlayDir], root, 60_000, buildEnv);
     await assertSafeExtractedTree(overlayDir);
 
-    await copyCurrentProject(root, stageDir);
     const overlayRoot = await resolveOverlayRoot(overlayDir);
-    const overlayExcluded = new Set(["node_modules", ".nifibot-updates"]);
+    const overlayExcluded = new Set([
+      "node_modules",
+      "dist",
+      ".nifibot-updates",
+      ...NODE_LOCAL_STATE_ENTRIES
+    ]);
     await fsp.cp(overlayRoot, stageDir, {
       recursive: true,
       force: true,
@@ -782,6 +795,10 @@ export async function prepareSelfUpdate(
         return !overlayExcluded.has(top);
       }
     });
+    // Copy only node-local persistent state from root; release-owned files/dirs
+    // (src/, sql/, package.json, package-lock.json, tsconfig.json) come cleanly
+    // from overlayRoot so deleted files cannot linger across releases.
+    await copyNodeLocalState(root, stageDir);
 
     for (const required of ["package.json", "src", "sql", "tsconfig.json"]) {
       if (!fs.existsSync(path.join(stageDir, required))) {
@@ -837,19 +854,37 @@ export async function prepareSelfUpdate(
   let applied = false;
   let spawned = false;
   let applyTimer: ReturnType<typeof setTimeout> | null = null;
-  const cancelScheduledApply = () => {
-    if (applyTimer !== null) {
-      clearTimeout(applyTimer);
-      applyTimer = null;
-      if (!spawned) {
-        releaseSelfUpdateLock();
-        void fsp.rm(stagedBaseDir, { recursive: true, force: true }).catch(() => undefined);
-      }
+  let onApplySettled: (() => void) | null = null;
+  const notifySettled = () => {
+    const cb = onApplySettled;
+    onApplySettled = null;
+    try {
+      cb?.();
+    } catch {
+      // ignore settle callback errors
     }
   };
-  const apply = (): (() => void) => {
-    if (applied || activeSelfUpdateCommandId !== commandId) return () => undefined;
+  const cancelScheduledApply = () => {
+    try {
+      if (applyTimer !== null) {
+        clearTimeout(applyTimer);
+        applyTimer = null;
+        if (!spawned) {
+          releaseSelfUpdateLock();
+          void fsp.rm(stagedBaseDir, { recursive: true, force: true }).catch(() => undefined);
+        }
+      }
+    } finally {
+      notifySettled();
+    }
+  };
+  const apply = (onSettled?: () => void): (() => void) => {
+    if (applied || activeSelfUpdateCommandId !== commandId) {
+      onSettled?.();
+      return () => undefined;
+    }
     applied = true;
+    onApplySettled = onSettled ?? null;
     const rawDelay =
       typeof applyDelayMs === "number" && Number.isFinite(applyDelayMs)
         ? applyDelayMs
@@ -857,6 +892,7 @@ export async function prepareSelfUpdate(
     const delay = Math.min(MAX_APPLY_DELAY_MS, Math.max(0, rawDelay));
     applyTimer = setTimeout(() => {
       applyTimer = null;
+      notifySettled();
       if (activeSelfUpdateCommandId !== commandId) return;
       spawned = true;
       const applyArgs = [

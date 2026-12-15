@@ -34,9 +34,9 @@ Because `ntoskrnl!PopCreateNotificationName` grants `NT AUTHORITY\SYSTEM` full r
 
 // ==WindhawkModSettings==
 /*
-- onlyOnBattery: false
+- onlyOnBattery: true
   $name: Only report Battery Saver on battery power (DC)
-  $description: When enabled, legacy Battery Saver is only reported when Energy Saver is active AND the device is running on battery (matching pre-24H2 Battery Saver behavior). When disabled, any active Energy Saver state reports Battery Saver as ON, even while plugged in.
+  $description: When enabled (default, matching native pre-24H2 DC-only Battery Saver behavior), legacy Battery Saver is only reported when Energy Saver is active AND the device is running on battery. When disabled (non-native), any active Energy Saver state reports Battery Saver as ON even while plugged in.
 */
 // ==/WindhawkModSettings==
 
@@ -157,7 +157,7 @@ HPOWERNOTIFY g_powerSavingNotify = nullptr;
 HPOWERNOTIFY g_acDcNotify = nullptr;
 
 SRWLOCK g_syncLock = SRWLOCK_INIT;
-std::atomic<bool> g_onlyOnBattery{false};
+std::atomic<bool> g_onlyOnBattery{true};
 std::atomic<bool> g_unloading{false};
 std::atomic<uint32_t> g_syntheticStampCounter{0};
 
@@ -504,7 +504,7 @@ BOOL Wh_ModInit() {
 
     HMODULE hPowrprof = GetModuleHandleW(L"powrprof.dll");
     if (!hPowrprof) {
-        hPowrprof = LoadLibraryW(L"powrprof.dll");
+        hPowrprof = LoadLibraryExW(L"powrprof.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (hPowrprof) {
             g_powrprofOwned = true;
         }

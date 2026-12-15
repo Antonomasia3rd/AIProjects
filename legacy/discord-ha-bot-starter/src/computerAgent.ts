@@ -282,6 +282,7 @@ export class ComputerAgent {
   private loopPromise: Promise<void> | null = null;
   private sleepTimers = new Set<ReturnType<typeof setTimeout>>();
   private cancelHandles = new Set<() => void>();
+  private heartbeatInFlight = false;
 
   constructor(
     private readonly requestGracefulRestart: (reason: string) => void = () => {
@@ -476,8 +477,26 @@ export class ComputerAgent {
           void prepared.cleanup();
           return;
         }
-        const cancel = prepared.apply();
-        this.cancelHandles.add(cancel);
+        let settled = false;
+        let trackedCancel: (() => void) | null = null;
+        const rawCancel = prepared.apply(() => {
+          settled = true;
+          if (trackedCancel) {
+            this.cancelHandles.delete(trackedCancel);
+          }
+        });
+        if (!settled) {
+          trackedCancel = () => {
+            try {
+              rawCancel();
+            } finally {
+              if (trackedCancel) {
+                this.cancelHandles.delete(trackedCancel);
+              }
+            }
+          };
+          this.cancelHandles.add(trackedCancel);
+        }
       },
       cleanupAction: prepared.cleanup
     };
@@ -584,13 +603,17 @@ export class ComputerAgent {
         const command = await this.claimNext();
         if (command) {
           const heartbeatTimer = setInterval(() => {
-            if (this.stopping) return;
+            if (this.stopping || this.heartbeatInFlight) return;
+            this.heartbeatInFlight = true;
             void this.heartbeat()
               .then(() => {
                 lastHeartbeat = Date.now();
               })
               .catch((hbError) => {
                 log.warn({ err: hbError, node: config.NODE_ID }, "Periodic heartbeat during command execution failed");
+              })
+              .finally(() => {
+                this.heartbeatInFlight = false;
               });
           }, config.COMPUTER_AGENT_HEARTBEAT_MS);
           heartbeatTimer.unref();

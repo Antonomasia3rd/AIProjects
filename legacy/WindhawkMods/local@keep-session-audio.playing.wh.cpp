@@ -3,7 +3,7 @@
 // @name            Keep audio playing in switched-away sessions
 // @description     Windows 8 - 11: stop the Windows Audio service from muting the previous console session when another user takes over (restores the Windows 7 behavior)
 // @version         0.2.0
-// @author          you
+// @author          AI-assisted reverse-engineering experiment
 // @include         svchost.exe
 // @architecture    x86-64
 // @compilerOptions -ladvapi32

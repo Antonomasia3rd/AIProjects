@@ -706,9 +706,9 @@ inline bool HasLaterQuote(const std::wstring& text, size_t start, wchar_t quote)
     {
         return false;
     }
-    // If only whitespace precedes an inline comment (';' or '#'), the quote
+    // If only optional whitespace precedes an inline comment (';' or '#'), the quote
     // before `start` closes the value; do not scan into the comment text.
-    if (pos > start && (text[pos] == L';' || text[pos] == L'#'))
+    if (text[pos] == L';' || text[pos] == L'#')
     {
         return false;
     }
@@ -934,13 +934,18 @@ inline std::vector<IniSectionData> ParseIniDocument(const std::wstring& text)
             continue;
         }
 
+        if (trimmed.front() == L'[')
+        {
+            continue;
+        }
+
         if (!current)
         {
             continue;
         }
 
         size_t equals = line.find(L'=');
-        if (equals == std::wstring::npos)
+        if (equals == std::wstring::npos || Trim(line.substr(0, equals)).empty())
         {
             continue;
         }
@@ -1359,13 +1364,13 @@ inline bool WriteIniValueToText(std::wstring& text, const wchar_t* section, cons
             continue;
         }
 
-        if (!inTargetSection)
+        if (!inTargetSection || trimmed.front() == L'[')
         {
             continue;
         }
 
         size_t equals = lines[i].find(L'=');
-        if (equals == std::wstring::npos)
+        if (equals == std::wstring::npos || Trim(lines[i].substr(0, equals)).empty())
         {
             continue;
         }
@@ -1450,10 +1455,11 @@ inline bool RemoveIniValueFromText(
         if (inTargetSection &&
             !trimmed.empty() &&
             trimmed.front() != L';' &&
-            trimmed.front() != L'#')
+            trimmed.front() != L'#' &&
+            trimmed.front() != L'[')
         {
             size_t equals = line.find(L'=');
-            if (equals != std::wstring::npos)
+            if (equals != std::wstring::npos && !Trim(line.substr(0, equals)).empty())
             {
                 removeLine = IniEquals(ParseIniName(line.substr(0, equals)), keyName);
             }

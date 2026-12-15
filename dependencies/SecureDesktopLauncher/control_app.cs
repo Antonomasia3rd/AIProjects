@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
@@ -182,9 +183,34 @@ internal static class SecureDesktopLauncherControl
         if (Is(fullExecutable, Assembly.GetExecutingAssembly().Location))
             throw new ArgumentException("Choose the native helper, not this configuration companion.");
     }
+    static readonly Guid FolderIdProgramFilesX64 = new Guid("6D809377-6AF0-444B-8957-A3773F02200E");
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    static extern int SHGetKnownFolderPath(
+        [MarshalAs(UnmanagedType.LPStruct)] Guid rfid,
+        uint dwFlags,
+        IntPtr hToken,
+        out IntPtr ppszPath);
+
     static string GetSystemDriveProgramW6432()
     {
-        string candidate = Environment.GetEnvironmentVariable("ProgramW6432");
+        string candidate = null;
+        IntPtr pathPtr = IntPtr.Zero;
+        try
+        {
+            if (SHGetKnownFolderPath(FolderIdProgramFilesX64, 0, IntPtr.Zero, out pathPtr) == 0 && pathPtr != IntPtr.Zero)
+                candidate = Marshal.PtrToStringUni(pathPtr);
+        }
+        catch (Exception)
+        {
+            candidate = null;
+        }
+        finally
+        {
+            if (pathPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(pathPtr);
+        }
+        if (String.IsNullOrWhiteSpace(candidate) && Environment.Is64BitProcess)
+            candidate = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         if (String.IsNullOrWhiteSpace(candidate)) return null;
         string windowsDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         if (String.IsNullOrWhiteSpace(windowsDir)) windowsDir = Environment.SystemDirectory;
@@ -220,13 +246,11 @@ internal static class SecureDesktopLauncherControl
             sid.IsWellKnown(WellKnownSidType.LocalSystemSid) ||
             String.Equals(sid.Value, "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", StringComparison.OrdinalIgnoreCase);
     }
-    static bool HasTrustedOwnerAndDacl(string path, bool isDirectory)
+    internal static bool HasTrustedOwnerAndDacl(FileSystemSecurity security)
     {
+        if (security == null) return false;
         try
         {
-            FileSystemSecurity security = isDirectory
-                ? (FileSystemSecurity)Directory.GetAccessControl(path)
-                : File.GetAccessControl(path);
             if (!IsTrustedPrivilegedPrincipal(security.GetOwner(typeof(SecurityIdentifier))))
                 return false;
             const FileSystemRights dangerousRights =
@@ -245,10 +269,25 @@ internal static class SecureDesktopLauncherControl
             {
                 FileSystemAccessRule rule = rawRule as FileSystemAccessRule;
                 if (rule == null || rule.AccessControlType != AccessControlType.Allow) continue;
+                if ((rule.PropagationFlags & PropagationFlags.InheritOnly) != 0) continue;
                 if ((rule.FileSystemRights & dangerousRights) == 0) continue;
                 if (!IsTrustedPrivilegedPrincipal(rule.IdentityReference)) return false;
             }
             return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+    static bool HasTrustedOwnerAndDacl(string path, bool isDirectory)
+    {
+        try
+        {
+            FileSystemSecurity security = isDirectory
+                ? (FileSystemSecurity)Directory.GetAccessControl(path)
+                : File.GetAccessControl(path);
+            return HasTrustedOwnerAndDacl(security);
         }
         catch (Exception)
         {

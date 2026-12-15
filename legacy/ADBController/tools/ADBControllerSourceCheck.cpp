@@ -131,6 +131,10 @@ int main()
         RequireContains("screenshot directory checks FILE_ATTRIBUTE_DIRECTORY", source, "(attrs & FILE_ATTRIBUTE_DIRECTORY) == 0");
         RequireContains("version flag uses shared release version helper", source, "aip::ReleaseVersionDisplayText()");
         RequireContains("early startup failure cleans up theme brushes", source, "cleanupStartupFailure()");
+        RequireContains("WAIT_FAILED terminates runaway ADB child process", source, "TerminateProcess(process, ERROR_GEN_FAILURE);");
+        RequireAbsent("dead g_themeMenu was removed", source, "g_themeMenu");
+        RequireAbsent("dead UpdateThemeMenu was removed", source, "UpdateThemeMenu");
+        RequireContains("WM_DESTROY kills worker completion timer", source, "KillTimer(window, kWorkerCompletionTimer);");
 
         std::cout << "ADBController source checks passed: " << g_checks << std::endl;
         return 0;

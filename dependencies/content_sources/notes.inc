@@ -350,6 +350,17 @@ inline bool GenshinServer(const std::string& uid, std::wstring& server)
     {
         return false;
     }
+    if (uid.size() == 10 && uid[0] == '1')
+    {
+        switch (uid[1])
+        {
+        case '6': server = L"os_usa"; return true;
+        case '7': server = L"os_euro"; return true;
+        case '8': server = L"os_asia"; return true;
+        case '9': server = L"os_cht"; return true;
+        default: break;
+        }
+    }
     switch (uid[0])
     {
     case '1':

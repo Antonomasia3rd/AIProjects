@@ -1343,7 +1343,7 @@ std::atomic<bool> g_twinuiTitlebarHookQueued{false};
 std::atomic<bool> g_pcshellTitlebarHookQueued{false};
 std::atomic<bool> g_pcshellWindowManagementHookQueued{false};
 
-HANDLE g_stopEvent = nullptr;
+std::atomic<HANDLE> g_stopEvent{nullptr};
 HANDLE g_controllerThread = nullptr;
 HANDLE g_epThread = nullptr;
 HANDLE g_dragIdentityThread = nullptr;
@@ -1421,7 +1421,7 @@ ULONGLONG g_modInitEndAgeMs = ~0ULL;
 constexpr wchar_t kLastShellStartValue[] = L"lastShellStart";
 
 // Toggle requests from the optional tray icon and taskbar menu item.
-HANDLE g_toggleEvent = nullptr;
+std::atomic<HANDLE> g_toggleEvent{nullptr};
 HANDLE g_trayThread = nullptr;
 std::atomic<bool> g_togglePending{false};
 std::atomic<HWND> g_trayWindow{nullptr};
@@ -5533,9 +5533,11 @@ DWORD WINAPI TabletDragBridgeThreadProc(void*) {
                                 : 0;
         }
         timeout = std::min(timeout, ServicePendingSnapAssist());
-        const DWORD wait = MsgWaitForMultipleObjects(1, &g_stopEvent, FALSE, timeout,
+        const HANDLE stopEvent = g_stopEvent.load(std::memory_order_acquire);
+        if (!stopEvent) break;
+        const DWORD wait = MsgWaitForMultipleObjects(1, &stopEvent, FALSE, timeout,
                                                      QS_ALLINPUT);
-        if (wait == WAIT_OBJECT_0) break;
+        if (wait == WAIT_OBJECT_0 || wait == WAIT_FAILED) break;
 
         const bool want =
             g_compatActive.load(std::memory_order_acquire) &&
@@ -7275,7 +7277,9 @@ bool RunControllerStartup() {
 // and applies the one-display rule, until the mod unloads. All transitions
 // run on this one thread.
 void ServeControllerRequests() {
-    HANDLE waits[] = {g_stopEvent, g_toggleEvent};
+    HANDLE waits[] = {g_stopEvent.load(std::memory_order_acquire),
+                      g_toggleEvent.load(std::memory_order_acquire)};
+    if (!waits[0] || !waits[1]) return;
     for (;;) {
         const DWORD timeout =
             g_oneDisplayOnly.load(std::memory_order_relaxed) ? kDisplayPollMs
@@ -11644,7 +11648,9 @@ DWORD WINAPI UwpBackRelayThreadProc(void*) {
                window, SihostBackRelayPresent() ? L"running" : L"not running yet");
         DWORD timeout = INFINITE;
         for (;;) {
-            const DWORD wait = MsgWaitForMultipleObjectsEx(1, &g_stopEvent, timeout,
+            const HANDLE stopEvent = g_stopEvent.load(std::memory_order_acquire);
+            if (!stopEvent) break;
+            const DWORD wait = MsgWaitForMultipleObjectsEx(1, &stopEvent, timeout,
                                                            QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             if (wait == WAIT_OBJECT_0 || wait == WAIT_FAILED) break;
             MSG msg;
@@ -12131,7 +12137,7 @@ TabletIconsTarget g_tabletIconsTargets[kTabletIconsModuleCount];
 // Set before the hooks are, and not changed after that.
 std::vector<TabletIconRule> g_tabletIconRules;
 std::atomic<bool> g_tabletIconsActive{false};
-HANDLE g_tabletIconsEvent = nullptr;  // asks for the icons to be listed again
+std::atomic<HANDLE> g_tabletIconsEvent{nullptr};  // asks for the icons to be listed again
 HANDLE g_tabletIconsThread = nullptr;
 // Taskbar thread only.
 void* g_tabletIconsArea = nullptr;
@@ -12655,7 +12661,9 @@ void RunOnTaskbarThread(TaskbarCall_t function) {
 
 // Lists the icons again a second after the last time that was asked for.
 DWORD WINAPI TabletIconsThreadProc(void*) {
-    const HANDLE events[] = {g_stopEvent, g_tabletIconsEvent};
+    const HANDLE events[] = {g_stopEvent.load(std::memory_order_acquire),
+                             g_tabletIconsEvent.load(std::memory_order_acquire)};
+    if (!events[0] || !events[1]) return 0;
     DWORD wait = INFINITE;
     for (;;) {
         const DWORD result = WaitForMultipleObjects(ARRAYSIZE(events), events, FALSE, wait);
@@ -13102,7 +13110,9 @@ void Wh_ModBeforeUninit() {
     ForgetRemovedTabletModeAttempt();
     g_unloading = true;
 
-    if (g_stopEvent) SetEvent(g_stopEvent);
+    if (HANDLE stopEvent = g_stopEvent.load(std::memory_order_acquire)) {
+        SetEvent(stopEvent);
+    }
 
     StopTrayUiThread();
 
@@ -13144,16 +13154,16 @@ void Wh_ModBeforeUninit() {
     g_anyExplorerWorkerTimedOut = anyTimedOut;
 
     if (anyWorkerTimedOut || g_tabletIconsTimedOut) {
-        // Keep g_stopEvent valid for any still-running worker thread.
-        g_stopEvent = nullptr;
+        // Keep the underlying stop event valid for any still-running worker thread.
+        g_stopEvent.store(nullptr, std::memory_order_release);
     }
     if (anyWorkerTimedOut || g_trayThreadTimedOut) {
-        // Keep g_toggleEvent valid for a still-running controller/tray thread.
-        g_toggleEvent = nullptr;
+        // Keep the underlying toggle event valid for a still-running controller/tray thread.
+        g_toggleEvent.store(nullptr, std::memory_order_release);
     }
     if (g_tabletIconsTimedOut) {
-        // Keep g_tabletIconsEvent valid for a still-running tablet-icons thread.
-        g_tabletIconsEvent = nullptr;
+        // Keep the underlying tablet-icons event valid for a still-running tablet-icons thread.
+        g_tabletIconsEvent.store(nullptr, std::memory_order_release);
     }
 
     if (settingsReload && LeaveModeForSettingsReload()) {
@@ -13177,19 +13187,17 @@ void Wh_ModUninit() {
         g_anyExplorerWorkerTimedOut = true;
     }
 
-    if (g_stopEvent) {
-        CloseHandle(g_stopEvent);
-        g_stopEvent = nullptr;
+    if (HANDLE stopEvent = g_stopEvent.exchange(nullptr, std::memory_order_acq_rel)) {
+        CloseHandle(stopEvent);
     }
 
-    if (g_toggleEvent) {
-        CloseHandle(g_toggleEvent);
-        g_toggleEvent = nullptr;
+    if (HANDLE toggleEvent = g_toggleEvent.exchange(nullptr, std::memory_order_acq_rel)) {
+        CloseHandle(toggleEvent);
     }
 
-    if (g_tabletIconsEvent) {
-        CloseHandle(g_tabletIconsEvent);
-        g_tabletIconsEvent = nullptr;
+    if (HANDLE tabletIconsEvent =
+            g_tabletIconsEvent.exchange(nullptr, std::memory_order_acq_rel)) {
+        CloseHandle(tabletIconsEvent);
     }
 
     if (!g_anyExplorerWorkerTimedOut) {
@@ -15483,6 +15491,9 @@ using NotifyMoveSizeIntercept_t = void(__cdecl*)(void* self, HWND hwnd, UINT typ
                                                  POINT point);
 NotifyMoveSizeIntercept_t NotifyMoveSizeIntercept_Original = nullptr;
 
+std::atomic<bool> g_afterInit{false};
+std::atomic<bool> g_unloading{false};
+SRWLOCK g_hookLock = SRWLOCK_INIT;
 std::atomic<bool> g_relayEnabled{false};
 std::atomic<bool> g_hookSet{false};
 bool g_hookedInInit = false;
@@ -15490,7 +15501,7 @@ std::atomic<HWND> g_relayWindow{nullptr};
 std::atomic<unsigned long> g_relayed{0};
 UINT g_relayMessage = 0;
 UINT g_helloMessage = 0;
-HANDLE g_stopEvent = nullptr;
+std::atomic<HANDLE> g_stopEvent{nullptr};
 HANDLE g_waitThread = nullptr;
 SRWLOCK g_presenceLock = SRWLOCK_INIT;
 HANDLE g_presence = nullptr;  // g_presenceLock
@@ -15582,25 +15593,38 @@ bool SetRelayHook(bool apply) {
                target ? L"has other code on this build" : L"was not found");
         return true;
     }
-    if (apply && g_stopEvent && WaitForSingleObject(g_stopEvent, 0) != WAIT_TIMEOUT) {
-        return true;
-    }
-    if (!Wh_SetFunctionHook(target, reinterpret_cast<void*>(&NotifyMoveSizeIntercept_Hook),
-                            reinterpret_cast<void**>(&NotifyMoveSizeIntercept_Original))) {
-        Wh_Log(L"[tablet-dwm] hooking NotifyMoveSizeIntercept failed; relay off");
-        return true;
-    }
     if (apply) {
-        if (g_stopEvent && WaitForSingleObject(g_stopEvent, 0) != WAIT_TIMEOUT) {
+        AcquireSRWLockExclusive(&g_hookLock);
+        const HANDLE stopEvent = g_stopEvent.load(std::memory_order_acquire);
+        if (!g_afterInit.load(std::memory_order_acquire) ||
+            g_unloading.load(std::memory_order_acquire) ||
+            (stopEvent && WaitForSingleObject(stopEvent, 0) != WAIT_TIMEOUT)) {
+            ReleaseSRWLockExclusive(&g_hookLock);
+            return true;
+        }
+        if (!Wh_SetFunctionHook(target, reinterpret_cast<void*>(&NotifyMoveSizeIntercept_Hook),
+                                reinterpret_cast<void**>(&NotifyMoveSizeIntercept_Original))) {
+            ReleaseSRWLockExclusive(&g_hookLock);
+            Wh_Log(L"[tablet-dwm] hooking NotifyMoveSizeIntercept failed; relay off");
             return true;
         }
         Wh_ApplyHookOperations();
+        g_hookSet.store(true, std::memory_order_release);
+        ReleaseSRWLockExclusive(&g_hookLock);
+    } else {
+        if (!Wh_SetFunctionHook(target, reinterpret_cast<void*>(&NotifyMoveSizeIntercept_Hook),
+                                reinterpret_cast<void**>(&NotifyMoveSizeIntercept_Original))) {
+            Wh_Log(L"[tablet-dwm] hooking NotifyMoveSizeIntercept failed; relay off");
+            return true;
+        }
+        g_hookSet.store(true, std::memory_order_release);
     }
-    g_hookSet = true;
     Wh_Log(L"[tablet-dwm] relaying win32k's move/size hand-off from dwmredir!CWindowManager::NotifyMoveSizeIntercept (%p)",
            target);
     if (apply) {
-        Announce(true);
+        if (!g_unloading.load(std::memory_order_acquire)) {
+            Announce(true);
+        }
     } else {
         g_hookedInInit = true;
     }
@@ -15608,9 +15632,19 @@ bool SetRelayHook(bool apply) {
 }
 
 // dwmredir.dll may load after Windhawk injects this mod into a starting DWM.
-DWORD WINAPI WaitForDwmredirThreadProc(void*) {
+DWORD WINAPI WaitForDwmredirThreadProc(void* param) {
+    HANDLE stopEvent = static_cast<HANDLE>(param);
+    while (!g_afterInit.load(std::memory_order_acquire)) {
+        if (g_unloading.load(std::memory_order_acquire) ||
+            (stopEvent && WaitForSingleObject(stopEvent, 20) != WAIT_TIMEOUT)) {
+            return 0;
+        }
+    }
     for (int i = 0; i < 600; ++i) {
-        if (WaitForSingleObject(g_stopEvent, 200) != WAIT_TIMEOUT) return 0;
+        if (g_unloading.load(std::memory_order_acquire) ||
+            (stopEvent && WaitForSingleObject(stopEvent, 200) != WAIT_TIMEOUT)) {
+            return 0;
+        }
         if (SetRelayHook(true)) return 0;
     }
     Wh_Log(L"[tablet-dwm] dwmredir.dll did not load within 2 minutes; relay off");
@@ -15620,6 +15654,8 @@ DWORD WINAPI WaitForDwmredirThreadProc(void*) {
 }  // namespace
 
 BOOL Wh_ModInit() {
+    g_afterInit.store(false, std::memory_order_release);
+    g_unloading.store(false, std::memory_order_release);
     g_relayEnabled = Wh_GetIntSetting(L"relayMoveSizeThroughDwm") != 0;
     if (!g_relayEnabled) {
         Wh_Log(L"[tablet-dwm] relay off by setting");
@@ -15629,10 +15665,15 @@ BOOL Wh_ModInit() {
     g_helloMessage = RegisterWindowMessageW(kMoveSizeRelayHelloName);
     if (!g_relayMessage || !g_helloMessage) return TRUE;
     if (!SetRelayHook(false)) {
-        g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (g_stopEvent) {
+        HANDLE stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (stopEvent) {
+            g_stopEvent.store(stopEvent, std::memory_order_release);
             g_waitThread =
-                CreateThread(nullptr, 0, WaitForDwmredirThreadProc, nullptr, 0, nullptr);
+                CreateThread(nullptr, 0, WaitForDwmredirThreadProc, stopEvent, 0, nullptr);
+            if (!g_waitThread) {
+                g_stopEvent.store(nullptr, std::memory_order_release);
+                CloseHandle(stopEvent);
+            }
         }
     }
     return TRUE;
@@ -15650,7 +15691,9 @@ BOOL Wh_ModSettingsChanged(BOOL* bReload) {
 }
 
 void StopWaitThreadAndPinIfTimedOut() {
-    if (g_stopEvent) SetEvent(g_stopEvent);
+    if (HANDLE stopEvent = g_stopEvent.load(std::memory_order_acquire)) {
+        SetEvent(stopEvent);
+    }
     bool timedOut = false;
     if (g_waitThread) {
         const DWORD waitResult = WaitForSingleObject(g_waitThread, 5000);
@@ -15670,18 +15713,22 @@ void StopWaitThreadAndPinIfTimedOut() {
         g_waitThread = nullptr;
     }
     if (timedOut) {
-        // Keep g_stopEvent valid for the still-running wait thread.
-        g_stopEvent = nullptr;
+        // Keep the underlying stop event valid for the still-running wait thread.
+        g_stopEvent.store(nullptr, std::memory_order_release);
     }
 }
 
 void Wh_ModAfterInit() {
+    g_afterInit.store(true, std::memory_order_release);
     if (g_hookedInInit && g_relayEnabled.load(std::memory_order_acquire) && g_helloMessage) {
         Announce(true);
     }
 }
 
 void Wh_ModBeforeUninit() {
+    AcquireSRWLockExclusive(&g_hookLock);
+    g_unloading.store(true, std::memory_order_release);
+    ReleaseSRWLockExclusive(&g_hookLock);
     g_relayEnabled.store(false, std::memory_order_release);
     StopWaitThreadAndPinIfTimedOut();
     if (g_helloMessage) Announce(false);
@@ -15689,11 +15736,15 @@ void Wh_ModBeforeUninit() {
 }
 
 void Wh_ModUninit() {
+    AcquireSRWLockExclusive(&g_hookLock);
+    g_unloading.store(true, std::memory_order_release);
+    ReleaseSRWLockExclusive(&g_hookLock);
     StopWaitThreadAndPinIfTimedOut();
     const bool hooksDrained = DrainActiveHookCalls(L"[tablet-dwm] Wh_ModUninit");
-    if (hooksDrained && g_stopEvent) {
-        CloseHandle(g_stopEvent);
-        g_stopEvent = nullptr;
+    if (hooksDrained) {
+        if (HANDLE stopEvent = g_stopEvent.exchange(nullptr, std::memory_order_acq_rel)) {
+            CloseHandle(stopEvent);
+        }
     }
     g_relayEnabled.store(false, std::memory_order_release);
     if (g_helloMessage) Announce(false);
@@ -15803,6 +15854,10 @@ using OnSystemKeyPressedComplete_t = HRESULT(__cdecl*)(void* self, UINT view, in
                                                        bool handled);
 OnSystemKeyPressedComplete_t OnSystemKeyPressedComplete_Original = nullptr;
 
+std::atomic<bool> g_afterInit{false};
+std::atomic<bool> g_unloading{false};
+SRWLOCK g_hookLock = SRWLOCK_INIT;
+std::atomic<bool> g_relaySettingEnabled{false};
 std::atomic<bool> g_hookSet{false};
 bool g_hookedInInit = false;
 std::atomic<HWND> g_relayWindow{nullptr};
@@ -15810,7 +15865,7 @@ std::atomic<unsigned long> g_relayed{0};
 UINT g_answerMessage = 0;
 SRWLOCK g_presenceLock = SRWLOCK_INIT;
 HANDLE g_presence = nullptr;  // g_presenceLock
-HANDLE g_stopEvent = nullptr;
+std::atomic<HANDLE> g_stopEvent{nullptr};
 HANDLE g_waitThread = nullptr;
 
 HWND RelayWindow() {
@@ -15876,32 +15931,53 @@ bool SetRelayHook(bool apply) {
                target ? L"has other code on this build" : L"was not found");
         return true;
     }
-    if (apply && g_stopEvent && WaitForSingleObject(g_stopEvent, 0) != WAIT_TIMEOUT) {
-        return true;
-    }
-    if (!Wh_SetFunctionHook(target, reinterpret_cast<void*>(&OnSystemKeyPressedComplete_Hook),
-                            reinterpret_cast<void**>(&OnSystemKeyPressedComplete_Original))) {
-        Wh_Log(L"[tablet-sihost] hooking OnSystemKeyPressedComplete failed; relay off");
-        return true;
-    }
     if (apply) {
-        if (g_stopEvent && WaitForSingleObject(g_stopEvent, 0) != WAIT_TIMEOUT) {
+        AcquireSRWLockExclusive(&g_hookLock);
+        const HANDLE stopEvent = g_stopEvent.load(std::memory_order_acquire);
+        if (!g_afterInit.load(std::memory_order_acquire) ||
+            g_unloading.load(std::memory_order_acquire) ||
+            (stopEvent && WaitForSingleObject(stopEvent, 0) != WAIT_TIMEOUT)) {
+            ReleaseSRWLockExclusive(&g_hookLock);
+            return true;
+        }
+        if (!Wh_SetFunctionHook(target, reinterpret_cast<void*>(&OnSystemKeyPressedComplete_Hook),
+                                reinterpret_cast<void**>(&OnSystemKeyPressedComplete_Original))) {
+            ReleaseSRWLockExclusive(&g_hookLock);
+            Wh_Log(L"[tablet-sihost] hooking OnSystemKeyPressedComplete failed; relay off");
             return true;
         }
         Wh_ApplyHookOperations();
+        g_hookSet.store(true, std::memory_order_release);
+        ReleaseSRWLockExclusive(&g_hookLock);
+    } else {
+        if (!Wh_SetFunctionHook(target, reinterpret_cast<void*>(&OnSystemKeyPressedComplete_Hook),
+                                reinterpret_cast<void**>(&OnSystemKeyPressedComplete_Original))) {
+            Wh_Log(L"[tablet-sihost] hooking OnSystemKeyPressedComplete failed; relay off");
+            return true;
+        }
+        g_hookSet.store(true, std::memory_order_release);
     }
-    g_hookSet = true;
     Wh_Log(L"[tablet-sihost] passing UWP apps' Back answers on from windowmanagement!ViewManagerBridge::OnSystemKeyPressedComplete (%p)",
            target);
-    if (apply) Announce();
+    if (apply && !g_unloading.load(std::memory_order_acquire)) Announce();
     return true;
 }
 
 // windowmanagement.dll may load after Windhawk injects this mod into a
 // starting sihost.exe.
-DWORD WINAPI WaitForWindowManagementThreadProc(void*) {
+DWORD WINAPI WaitForWindowManagementThreadProc(void* param) {
+    HANDLE stopEvent = static_cast<HANDLE>(param);
+    while (!g_afterInit.load(std::memory_order_acquire)) {
+        if (g_unloading.load(std::memory_order_acquire) ||
+            (stopEvent && WaitForSingleObject(stopEvent, 20) != WAIT_TIMEOUT)) {
+            return 0;
+        }
+    }
     for (int i = 0; i < 600; ++i) {
-        if (WaitForSingleObject(g_stopEvent, 200) != WAIT_TIMEOUT) return 0;
+        if (g_unloading.load(std::memory_order_acquire) ||
+            (stopEvent && WaitForSingleObject(stopEvent, 200) != WAIT_TIMEOUT)) {
+            return 0;
+        }
         if (SetRelayHook(true)) return 0;
     }
     Wh_Log(L"[tablet-sihost] windowmanagement.dll did not load within 2 minutes; relay off");
@@ -15911,7 +15987,11 @@ DWORD WINAPI WaitForWindowManagementThreadProc(void*) {
 }  // namespace
 
 BOOL Wh_ModInit() {
-    if (Wh_GetIntSetting(L"relayBackThroughSihost") == 0) {
+    g_afterInit.store(false, std::memory_order_release);
+    g_unloading.store(false, std::memory_order_release);
+    const bool enabled = Wh_GetIntSetting(L"relayBackThroughSihost") != 0;
+    g_relaySettingEnabled.store(enabled, std::memory_order_release);
+    if (!enabled) {
         Wh_Log(L"[tablet-sihost] relay off by setting");
         return TRUE;
     }
@@ -15920,10 +16000,15 @@ BOOL Wh_ModInit() {
     if (SetRelayHook(false)) {
         g_hookedInInit = g_hookSet.load();
     } else {
-        g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (g_stopEvent) {
+        HANDLE stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (stopEvent) {
+            g_stopEvent.store(stopEvent, std::memory_order_release);
             g_waitThread = CreateThread(nullptr, 0, WaitForWindowManagementThreadProc,
-                                        nullptr, 0, nullptr);
+                                        stopEvent, 0, nullptr);
+            if (!g_waitThread) {
+                g_stopEvent.store(nullptr, std::memory_order_release);
+                CloseHandle(stopEvent);
+            }
         }
     }
     return TRUE;
@@ -15931,11 +16016,14 @@ BOOL Wh_ModInit() {
 
 // The hook set in Wh_ModInit is in place now.
 void Wh_ModAfterInit() {
+    g_afterInit.store(true, std::memory_order_release);
     if (g_hookedInInit) Announce();
 }
 
 BOOL Wh_ModSettingsChanged(BOOL* bReload) {
-    if (bReload) *bReload = TRUE;
+    const bool enabled = Wh_GetIntSetting(L"relayBackThroughSihost") != 0;
+    const bool changed = (enabled != g_relaySettingEnabled.load(std::memory_order_acquire));
+    if (bReload) *bReload = changed ? TRUE : FALSE;
     return TRUE;
 }
 
@@ -15943,7 +16031,12 @@ bool g_waitThreadTimedOut = false;
 
 // Explorer stops waiting for answers before the hook goes.
 void Wh_ModBeforeUninit() {
-    if (g_stopEvent) SetEvent(g_stopEvent);
+    AcquireSRWLockExclusive(&g_hookLock);
+    g_unloading.store(true, std::memory_order_release);
+    ReleaseSRWLockExclusive(&g_hookLock);
+    if (HANDLE stopEvent = g_stopEvent.load(std::memory_order_acquire)) {
+        SetEvent(stopEvent);
+    }
     if (g_waitThread) {
         const DWORD waitResult = WaitForSingleObject(g_waitThread, 5000);
         if (waitResult == WAIT_OBJECT_0) {
@@ -15962,6 +16055,7 @@ void Wh_ModBeforeUninit() {
                    waitResult);
             CloseHandle(g_waitThread);
             g_waitThread = nullptr;
+            g_stopEvent.store(nullptr, std::memory_order_release);
         }
     }
     AcquireSRWLockExclusive(&g_presenceLock);
@@ -15976,12 +16070,16 @@ void Wh_ModBeforeUninit() {
 }
 
 void Wh_ModUninit() {
+    AcquireSRWLockExclusive(&g_hookLock);
+    g_unloading.store(true, std::memory_order_release);
+    ReleaseSRWLockExclusive(&g_hookLock);
     if (!DrainActiveHookCalls(L"[tablet-sihost] Wh_ModUninit")) {
         g_waitThreadTimedOut = true;
     }
-    if (!g_waitThreadTimedOut && g_stopEvent) {
-        CloseHandle(g_stopEvent);
-        g_stopEvent = nullptr;
+    if (!g_waitThreadTimedOut) {
+        if (HANDLE stopEvent = g_stopEvent.exchange(nullptr, std::memory_order_acq_rel)) {
+            CloseHandle(stopEvent);
+        }
     }
 }
 

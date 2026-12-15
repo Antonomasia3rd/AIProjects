@@ -273,6 +273,15 @@ namespace D2D1
         {
             // Normalize the vector represented by x, y, and z
             FLOAT magnitude = D2D1Vec3Length(x, y, z);
+            if (magnitude == 0.0f)
+            {
+                return Matrix4x4F(
+                    1, 0, 0, 0,
+                    0, 1, 0, 0,
+                    0, 0, 1, 0,
+                    0, 0, 0, 1
+                    );
+            }
             x /= magnitude;
             y /= magnitude;
             z /= magnitude;
@@ -1845,7 +1854,7 @@ BOOL Wh_ModInit()
             },
             &CVisual_RenderRecursive_orig,
             CVisual_RenderRecursive_hook,
-            true
+            false
         },
         {
             {
@@ -1876,16 +1885,32 @@ void Wh_ModSettingsChanged(void)
 static void TriggerDwmCompositionFrame()
 {
     // Never call dwmapi.dll!DwmFlush() from inside dwm.exe; in-process ALPC
-    // back into DWM can stall or deadlock. Schedule an asynchronous desktop
-    // repaint so DWM runs a composition pass on its compositor thread.
+    // back into DWM can stall or deadlock. Prefer RedrawWindow across the
+    // desktop tree to schedule an asynchronous composition pass, falling back
+    // to InvalidateRect if RedrawWindow is unavailable or fails.
+    using RedrawWindow_t = BOOL(WINAPI*)(HWND, const RECT*, HRGN, UINT);
     using InvalidateRect_t = BOOL(WINAPI*)(HWND, const RECT*, BOOL);
     if (HMODULE user32 = GetModuleHandleW(L"user32.dll"))
     {
-        auto pInvalidateRect = reinterpret_cast<InvalidateRect_t>(
-            reinterpret_cast<void*>(GetProcAddress(user32, "InvalidateRect")));
-        if (pInvalidateRect)
+        bool scheduled = false;
+        auto pRedrawWindow = reinterpret_cast<RedrawWindow_t>(
+            reinterpret_cast<void*>(GetProcAddress(user32, "RedrawWindow")));
+        if (pRedrawWindow)
         {
-            pInvalidateRect(nullptr, nullptr, FALSE);
+            scheduled = pRedrawWindow(
+                nullptr,
+                nullptr,
+                nullptr,
+                RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE) != FALSE;
+        }
+        if (!scheduled)
+        {
+            auto pInvalidateRect = reinterpret_cast<InvalidateRect_t>(
+                reinterpret_cast<void*>(GetProcAddress(user32, "InvalidateRect")));
+            if (pInvalidateRect)
+            {
+                pInvalidateRect(nullptr, nullptr, FALSE);
+            }
         }
     }
 }
@@ -1938,10 +1963,20 @@ void Wh_ModBeforeUninit()
     if (hasTrackedProxies)
     {
         TriggerDwmCompositionFrame();
-        const ULONGLONG cleanupDeadline = GetTickCount64() + 1500;
-        while (!g_compositorCleanupDone.load(std::memory_order_acquire) &&
-               GetTickCount64() < cleanupDeadline)
+        ULONGLONG lastNudge = GetTickCount64();
+        const ULONGLONG cleanupDeadline = lastNudge + 1500;
+        while (!g_compositorCleanupDone.load(std::memory_order_acquire))
         {
+            const ULONGLONG now = GetTickCount64();
+            if (now >= cleanupDeadline)
+            {
+                break;
+            }
+            if (now - lastNudge >= 250)
+            {
+                TriggerDwmCompositionFrame();
+                lastNudge = now;
+            }
             Sleep(1);
         }
         g_pendingCompositorCleanup.store(false, std::memory_order_release);

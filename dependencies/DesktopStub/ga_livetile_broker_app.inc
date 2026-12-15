@@ -251,7 +251,8 @@ static void AppendActivationLog(const std::wstring& message)
         if (path.empty())
             return false;
 
-        HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        HANDLE h = CreateFileW(path.c_str(), FILE_APPEND_DATA | FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (h == INVALID_HANDLE_VALUE)
             return false;
@@ -260,15 +261,17 @@ static void AppendActivationLog(const std::wstring& message)
         LARGE_INTEGER size{};
         if (GetFileSizeEx(h, &size) && size.QuadPart == 0)
         {
-            static const unsigned char bom[] = { 0xEF, 0xBB, 0xBF };
-            ok = WriteAllBytes(h, bom, static_cast<DWORD>(sizeof(bom)));
+            std::string payload;
+            payload.reserve(3 + bytes.size());
+            static const char bom[3] = { static_cast<char>(0xEF), static_cast<char>(0xBB), static_cast<char>(0xBF) };
+            payload.append(bom, sizeof(bom));
+            payload.append(bytes);
+            ok = WriteAllBytes(h, payload.data(), static_cast<DWORD>(payload.size()));
         }
-
-        LARGE_INTEGER eof{};
-        if (ok && !SetFilePointerEx(h, eof, nullptr, FILE_END))
-            ok = false;
-        if (ok)
+        else
+        {
             ok = WriteAllBytes(h, bytes.data(), static_cast<DWORD>(bytes.size()));
+        }
         CloseHandle(h);
         return ok;
     };

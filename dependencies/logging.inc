@@ -193,10 +193,10 @@ inline bool AppendUtf8TextToFile(
                 }
             }
 
-            if (ok)
+            if (ok && !text.empty())
             {
-                std::string utf8;
-                if (!TryWideToUtf8(text, utf8))
+                std::string utf8 = WideToUtf8Lossy(text);
+                if (utf8.empty())
                 {
                     ok = false;
                     error = GetLastError();
@@ -205,7 +205,7 @@ inline bool AppendUtf8TextToFile(
                         error = ERROR_NO_UNICODE_TRANSLATION;
                     }
                 }
-                else if (!utf8.empty() && !WriteAllBytes(file, utf8.data(), static_cast<DWORD>(utf8.size())))
+                else if (!WriteAllBytes(file, utf8.data(), static_cast<DWORD>(utf8.size())))
                 {
                     ok = false;
                     error = GetLastError();

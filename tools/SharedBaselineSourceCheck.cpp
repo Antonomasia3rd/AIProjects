@@ -898,10 +898,10 @@ int main()
             logging,
             "DWORD lockWaitMs = 5000");
         RequireContains(
-            "shared logging helper treats UTF-8 conversion failure as write failure",
+            "shared logging helper uses lossy UTF-8 conversion so unpaired surrogates do not drop lines",
             "dependencies/logging.inc",
             logging,
-            "TryWideToUtf8(text, utf8)");
+            "WideToUtf8Lossy(text)");
         RequireContains(
             "shared logging helper exposes file write failure state",
             "dependencies/logging.inc",
@@ -1138,6 +1138,98 @@ int main()
             "dependencies/CharmTray/charm_app.inc",
             charmTray,
             "aip::ReleaseVersionDisplayText()");
+        const std::string drpcGateway = ReadAll("dependencies/DiscordRPC/drpc_gateway.inc");
+        const std::string drpcService = ReadAll("dependencies/DiscordRPC/service.cpp");
+        const std::string drpcPresence = ReadAll("dependencies/DiscordRPC/drpc_presence.inc");
+        const std::string registryNotificationApp = ReadAll("dependencies/registry_notification_app.cs");
+        const std::string managedConfigStartup = ReadAll("dependencies/managed_configuration_startup.cs");
+        const std::string taskSchedulerMigration = ReadAll("dependencies/TaskSchedulerMigration/task_scheduler_migration_app.cs");
+        const std::string ytmFrontend = ReadAll("dependencies/YouTubeMusicMigrate/youtube_music_frontend.cs");
+        RequireContains(
+            "DiscordRPC gateway tracks Op 7 reconnectRequested_ separately",
+            "dependencies/DiscordRPC/drpc_gateway.inc",
+            drpcGateway,
+            "reconnectRequested_");
+        RequireContains(
+            "DiscordRPC gateway records non-zero WebSocket close statuses",
+            "dependencies/DiscordRPC/drpc_gateway.inc",
+            drpcGateway,
+            "else if (closeStatus != 0)");
+        RequireContains(
+            "DiscordRPC service wipes resolved token with RAII SecureZeroMemory",
+            "dependencies/DiscordRPC/service.cpp",
+            drpcService,
+            "TokenWiper tokenWiper{ token };");
+        RequireContains(
+            "DiscordRPC service skips redundant immediate Op 3 after IDENTIFY",
+            "dependencies/DiscordRPC/service.cpp",
+            drpcService,
+            "InitialPresenceSentInIdentify()");
+        RequireContains(
+            "DiscordRPC presence short-circuits foreground lookup when disabled",
+            "dependencies/DiscordRPC/drpc_presence.inc",
+            drpcPresence,
+            "if (IniReadB(L\"general\", L\"window_title_detection_enabled\", true))");
+        RequireContains(
+            "managed_ini checks LocalSystemSid for privilegedOnly mutation mutex",
+            "dependencies/managed_ini.cs",
+            managedIni,
+            "WellKnownSidType.LocalSystemSid");
+        RequireContains(
+            "registry_notification_app disposes service in finally block",
+            "dependencies/registry_notification_app.cs",
+            registryNotificationApp,
+            "finally");
+        RequireContains(
+            "registry_notification_service checks UTF-32 BOM before UTF-16 BOM",
+            "dependencies/registry_notification_service.cs",
+            registryNotificationService,
+            "new UTF32Encoding(false, true, true)");
+        RequireContains(
+            "managed_configuration_startup checks owned shortcut before disabled commit",
+            "dependencies/managed_configuration_startup.cs",
+            managedConfigStartup,
+            "IManagedConfigurationStartupOwnedShortcutQuery");
+        RequireContains(
+            "DNSAutoUpdate toggles startup from cachedStartupInstalled",
+            "dependencies/DNSAutoUpdate/dns_auto_update_app.cs",
+            dnsAutoUpdate,
+            "(!cachedStartupInstalled).ToString()");
+        RequireContains(
+            "DNSAutoUpdate tracks safetyHoldDeferred as non-error pending state",
+            "dependencies/DNSAutoUpdate/dns_auto_update_app.cs",
+            dnsAutoUpdate,
+            "Safety hold pending confirmation");
+        RequireContains(
+            "TaskSchedulerMigration blocks non-Startup --set bypass with --startup",
+            "dependencies/TaskSchedulerMigration/task_scheduler_migration_app.cs",
+            taskSchedulerMigration,
+            "hasNonStartupPersistentSettings");
+        RequireContains(
+            "YouTubeMusicMigrate blocks non-Startup --set bypass with --startup",
+            "dependencies/YouTubeMusicMigrate/youtube_music_frontend.cs",
+            ytmFrontend,
+            "hasNonStartupChanges");
+        RequireContains(
+            "PhotoCollage probes oriented dimensions without double-rotating",
+            "dependencies/PhotoCollage/photo_collage_app.cs",
+            photoCollage,
+            "GetOrientedDimensions(probe, out orientedWidth, out orientedHeight)");
+        RequireContains(
+            "YouTubeMusicMigrate uses -UseBasicParsing on Invoke-RestMethod",
+            "dependencies/YouTubeMusicMigrate/youtube_music_tidy_app.ps1",
+            ytmTidyApp,
+            "-UseBasicParsing");
+        RequireContains(
+            "YouTubeMusicMigrate tracks confirmed multi-playlist additions by pair",
+            "dependencies/YouTubeMusicMigrate/youtube_music_tidy_app.ps1",
+            ytmTidyApp,
+            "$confirmedAddPairs");
+        RequireNotContains(
+            "YouTubeMusicMigrate removed dead function Get-PlaylistIdFromState",
+            "dependencies/YouTubeMusicMigrate/youtube_music_tidy_app.ps1",
+            ytmTidyApp,
+            "function Get-PlaylistIdFromState");
 
         std::cout << "Shared baseline source checks passed (" << g_checks << " checks).\n";
         return 0;

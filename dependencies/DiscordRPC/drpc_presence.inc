@@ -544,17 +544,16 @@ static TemplateContext BuildTemplateContext()
     BatteryInfo battery = GetBatteryInfo();
     ctx.idleSeconds = GetInputIdleSeconds();
 
-    std::wstring idleMessage = IniReadS(L"general", L"idle_message", L"Idle");
-    ForegroundWindowInfo rawWindow = GetForegroundWindowInfo(idleMessage);
-    rawWindow.title = ApplyCensorRules(rawWindow.title);
-
-    if (!IniReadB(L"general", L"window_title_detection_enabled", true))
+    ForegroundWindowInfo rawWindow;
+    if (IniReadB(L"general", L"window_title_detection_enabled", true))
+    {
+        std::wstring idleMessage = IniReadS(L"general", L"idle_message", L"Idle");
+        rawWindow = GetForegroundWindowInfo(idleMessage);
+        rawWindow.title = ApplyCensorRules(rawWindow.title);
+    }
+    else
     {
         rawWindow.title = IniReadS(L"general", L"fallback_details", L"Foreground program detection is disabled.");
-        rawWindow.className.clear();
-        rawWindow.exeName.clear();
-        rawWindow.exePath.clear();
-        rawWindow.pid = 0;
     }
 
     ctx.tokens[L"time"] = FormatTwoDigits((now.wHour + 11) % 12 + 1) + L":" + FormatTwoDigits(now.wMinute) + L" " + (now.wHour >= 12 ? L"PM" : L"AM");

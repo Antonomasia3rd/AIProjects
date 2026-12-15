@@ -1985,7 +1985,8 @@ static int FindStructuralTargetsInRibbon(
 static void ScanOneWordWindow(
     IUIAutomation* automation,
     IUIAutomationTreeWalker* walker,
-    HWND hwnd) {
+    HWND hwnd,
+    bool* collapsedOut) {
 
     IUIAutomationElement* root =
         nullptr;
@@ -2196,9 +2197,11 @@ static void ScanOneWordWindow(
     }
 
 
-    CollapseStructuralTarget(
-        target,
-        hwnd);
+    if (CollapseStructuralTarget(
+            target,
+            hwnd) && collapsedOut) {
+        *collapsedOut = true;
+    }
 
 
     target->Release();
@@ -2214,6 +2217,8 @@ struct WindowScanContext {
     IUIAutomation* automation;
 
     IUIAutomationTreeWalker* walker;
+
+    bool collapsedAny;
 };
 
 
@@ -2274,7 +2279,8 @@ EnumWordWindowProc(
     ScanOneWordWindow(
         context->automation,
         context->walker,
-        hwnd);
+        hwnd,
+        &context->collapsedAny);
 
 
     return TRUE;
@@ -2369,7 +2375,9 @@ ScanThreadProc(
 
         automation,
 
-        walker
+        walker,
+
+        false
     };
 
 
@@ -2377,29 +2385,34 @@ ScanThreadProc(
         L"Structural scanner active");
 
 
+    bool hasCollapsedOnce = false;
+    constexpr DWORD kInitialPollMs = 1000;
+    constexpr DWORD kBackoffPollMs = 15000;
+
     while (WaitForSingleObject(
                g_stopEvent,
                0) ==
            WAIT_TIMEOUT) {
 
 
+        context.collapsedAny = false;
         EnumWindows(
             EnumWordWindowProc,
             reinterpret_cast<LPARAM>(
                 &context));
 
+        if (context.collapsedAny) {
+            hasCollapsedOnce = true;
+        }
 
-        // One-second polling gives us:
-        //
-        // - additional Word windows
-        // - ribbon/theme reconstruction
-        // - account UI rebuilds
-        // - reappearance after Word restores the property
-        //
-        // without retaining any private Element* between scans.
+        // Poll at 1s until the button is collapsed, then back off to 15s to
+        // avoid running full-tree UIA FindAll every second while still
+        // catching new Word windows or ribbon/theme rebuilds.
+        const DWORD pollIntervalMs =
+            hasCollapsedOnce ? kBackoffPollMs : kInitialPollMs;
         if (WaitForSingleObject(
                 g_stopEvent,
-                1000) !=
+                pollIntervalMs) !=
             WAIT_TIMEOUT) {
 
 
@@ -2519,7 +2532,7 @@ static bool Install(
 
 
     if (!Wh_ApplyHookOperations()) {
-
+        Wh_RemoveFunctionHook(providerGetName);
 
         Wh_Log(
             L"Wh_ApplyHookOperations failed");

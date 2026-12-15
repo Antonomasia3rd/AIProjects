@@ -1,6 +1,6 @@
 import dotenv from "dotenv";
 
-dotenv.config({ override: true });
+dotenv.config();
 import crypto from "node:crypto";
 import { z } from "zod";
 

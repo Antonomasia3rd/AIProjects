@@ -53,6 +53,7 @@ class World {
     this.ChunkColumn = createChunkColumn(chunkRegistry)
     this.columns = new Map()
     this.blockOverrides = new Map()
+    this.chunkQueues = new Map()
     this.maxBlockOverrides =
       Number.isInteger(dependencies.maxBlockOverrides) && dependencies.maxBlockOverrides > 0
         ? dependencies.maxBlockOverrides
@@ -66,56 +67,76 @@ class World {
   chunkKey (x, z) { return `${x},${z}` }
   blockKey (x, y, z) { return `${x},${y},${z}` }
 
-  async loadLevelChunk (packet) {
-    try {
-      if (!packet || typeof packet !== 'object') return false
-      const cx = packet.x
-      const cz = packet.z
-      if (!Number.isFinite(cx) || !Number.isFinite(cz)) return false
-      if (!Number.isFinite(packet.sub_chunk_count) || packet.sub_chunk_count < 0) return false
-      const column = new this.ChunkColumn({ x: cx, z: cz })
-      await column.networkDecodeNoCache(packet.payload, packet.sub_chunk_count)
-      // A failed replacement must not discard an already decoded column.
-      this.columns.set(this.chunkKey(cx, cz), column)
-      for (const key of this.blockOverrides.keys()) {
-        const [x, , z] = key.split(',').map(Number)
-        if (Math.floor(x / 16) === cx && Math.floor(z / 16) === cz) {
-          this.blockOverrides.delete(key)
-        }
+  _enqueueChunkTask (key, task) {
+    const prev = this.chunkQueues.get(key) || Promise.resolve()
+    const next = prev.then(() => task(), () => task())
+    const cleanup = next.finally(() => {
+      if (this.chunkQueues.get(key) === cleanup) {
+        this.chunkQueues.delete(key)
       }
-      return true
-    } catch (err) {
-      console.error(`❌ Gagal decode chunk ${packet?.x},${packet?.z}:`, err?.message || err)
-      return false
-    }
+    })
+    this.chunkQueues.set(key, cleanup)
+    return next
   }
 
-  async loadSubChunk (packet) {
-    if (!packet || typeof packet !== 'object' || !packet.origin) return
-    if (!Number.isFinite(packet.origin.x) || !Number.isFinite(packet.origin.y) || !Number.isFinite(packet.origin.z)) return
-    for (const entry of Array.isArray(packet.entries) ? packet.entries : []) {
+  loadLevelChunk (packet) {
+    if (!packet || typeof packet !== 'object') return Promise.resolve(false)
+    const cx = packet.x
+    const cz = packet.z
+    if (!Number.isFinite(cx) || !Number.isFinite(cz)) return Promise.resolve(false)
+    if (!Number.isFinite(packet.sub_chunk_count) || packet.sub_chunk_count < 0) return Promise.resolve(false)
+    const key = this.chunkKey(cx, cz)
+    return this._enqueueChunkTask(key, async () => {
       try {
-        if (!entry || typeof entry !== 'object') continue
-        if (entry.result && entry.result !== 'success') continue
-        if (!Number.isFinite(entry.dx) || !Number.isFinite(entry.dy) || !Number.isFinite(entry.dz)) continue
-
-        const cx = packet.origin.x + entry.dx
-        const cz = packet.origin.z + entry.dz
-        const cy = packet.origin.y + entry.dy
-        const column = this.columns.get(this.chunkKey(cx, cz))
-        if (!column) continue
-
-        await column.networkDecodeSubChunkNoCache(cy, entry.payload)
-        for (const key of this.blockOverrides.keys()) {
-          const [x, y, z] = key.split(',').map(Number)
-          if (Math.floor(x / 16) === cx && Math.floor(y / 16) === cy && Math.floor(z / 16) === cz) {
-            this.blockOverrides.delete(key)
+        const column = new this.ChunkColumn({ x: cx, z: cz })
+        await column.networkDecodeNoCache(packet.payload, packet.sub_chunk_count)
+        // A failed replacement must not discard an already decoded column.
+        this.columns.set(key, column)
+        for (const overrideKey of this.blockOverrides.keys()) {
+          const [x, , z] = overrideKey.split(',').map(Number)
+          if (Math.floor(x / 16) === cx && Math.floor(z / 16) === cz) {
+            this.blockOverrides.delete(overrideKey)
           }
         }
+        return true
       } catch (err) {
-        console.error('❌ Gagal decode subchunk:', err?.message || err)
+        console.error(`❌ Gagal decode chunk ${packet?.x},${packet?.z}:`, err?.message || err)
+        return false
       }
+    })
+  }
+
+  loadSubChunk (packet) {
+    if (!packet || typeof packet !== 'object' || !packet.origin) return Promise.resolve()
+    if (!Number.isFinite(packet.origin.x) || !Number.isFinite(packet.origin.y) || !Number.isFinite(packet.origin.z)) return Promise.resolve()
+    const tasks = []
+    for (const entry of Array.isArray(packet.entries) ? packet.entries : []) {
+      if (!entry || typeof entry !== 'object') continue
+      if (entry.result && entry.result !== 'success') continue
+      if (!Number.isFinite(entry.dx) || !Number.isFinite(entry.dy) || !Number.isFinite(entry.dz)) continue
+
+      const cx = packet.origin.x + entry.dx
+      const cz = packet.origin.z + entry.dz
+      const cy = packet.origin.y + entry.dy
+      const key = this.chunkKey(cx, cz)
+      tasks.push(this._enqueueChunkTask(key, async () => {
+        try {
+          const column = this.columns.get(key)
+          if (!column) return
+
+          await column.networkDecodeSubChunkNoCache(cy, entry.payload)
+          for (const overrideKey of this.blockOverrides.keys()) {
+            const [x, y, z] = overrideKey.split(',').map(Number)
+            if (Math.floor(x / 16) === cx && Math.floor(y / 16) === cy && Math.floor(z / 16) === cz) {
+              this.blockOverrides.delete(overrideKey)
+            }
+          }
+        } catch (err) {
+          console.error('❌ Gagal decode subchunk:', err?.message || err)
+        }
+      }))
     }
+    return Promise.all(tasks).then(() => undefined)
   }
 
   _rawBlockAt (x, y, z) {

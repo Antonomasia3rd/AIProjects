@@ -1081,13 +1081,16 @@ function New-YtmWebSession {
         }
         if ($useRawCookieHeader) { continue }
 
+        if ($value.Contains(',')) {
+            # Avoid wrapping comma-containing cookie values in literal quotes or
+            # mixing CookieContainer with a raw Cookie header.
+            $useRawCookieHeader = $true
+            $session.Cookies = New-Object System.Net.CookieContainer
+            continue
+        }
+
         try {
-            $cookieValue = $value
-            if ($cookieValue.Contains(',') -and
-                -not ($cookieValue.StartsWith('"') -and $cookieValue.EndsWith('"'))) {
-                $cookieValue = '"' + $cookieValue + '"'
-            }
-            $cookie = New-Object System.Net.Cookie($name, $cookieValue, "/", ".youtube.com")
+            $cookie = New-Object System.Net.Cookie($name, $value, "/", ".youtube.com")
             $session.Cookies.Add($cookie)
         }
         catch [System.Net.CookieException] {
@@ -1194,6 +1197,7 @@ function Invoke-YtmRequest {
 
         try {
             $result = Invoke-RestMethod `
+                -UseBasicParsing `
                 -Method Post `
                 -Uri $url `
                 -WebSession $script:BrowserSession `
@@ -1461,83 +1465,6 @@ function Load-MigrationState {
     }
 }
 
-function Get-PlaylistIdFromState {
-    param(
-        $State,
-        [string]$Title
-    )
-
-    $match = @($State.playlists | Where-Object { $_.title -eq $Title } | Select-Object -First 1)
-    if ($match.Count -eq 0 -or -not $match[0].id) {
-        return $null
-    }
-
-    return [string]$match[0].id
-}
-
-function Get-DestinationTitles {
-    param(
-        $Rows,
-        [bool]$WithOverlays
-    )
-
-    $set = [System.Collections.Generic.HashSet[string]]::new()
-
-    foreach ($row in $Rows) {
-        if ($row.Unavailable -eq "YES") { continue }
-
-        if ($row.'Primary Playlist' -and $row.'Primary Playlist' -ne "09 · Inbox / Review") {
-            [void]$set.Add([string]$row.'Primary Playlist')
-        }
-
-        if ($WithOverlays) {
-            if ($row.'JP Overlay') {
-                [void]$set.Add([string]$row.'JP Overlay')
-            }
-
-            if ($row.'Other Overlays') {
-                foreach ($overlay in ($row.'Other Overlays' -split ';')) {
-                    $overlay = $overlay.Trim()
-                    if ($overlay) {
-                        [void]$set.Add($overlay)
-                    }
-                }
-            }
-        }
-    }
-
-    return @($set) | Sort-Object
-}
-
-function Get-DestinationsForRow {
-    param(
-        $Row,
-        [bool]$WithOverlays
-    )
-
-    $destinations = @()
-
-    if ($Row.'Primary Playlist' -and $Row.'Primary Playlist' -ne "09 · Inbox / Review") {
-        $destinations += [string]$Row.'Primary Playlist'
-    }
-
-    if ($WithOverlays) {
-        if ($Row.'JP Overlay') {
-            $destinations += [string]$Row.'JP Overlay'
-        }
-
-        if ($Row.'Other Overlays') {
-            $destinations += @(
-                $Row.'Other Overlays' -split ';' |
-                ForEach-Object { $_.Trim() } |
-                Where-Object { $_ }
-            )
-        }
-    }
-
-    return @($destinations | Select-Object -Unique)
-}
-
 function Get-ContinuationToken {
     param($Contents)
 
@@ -1678,144 +1605,6 @@ function Add-VideoIdsFromContents {
             [void]$Target.Add($videoId)
         }
     }
-}
-
-function Get-YtmPlaylistVideoIds {
-    param(
-        [string]$PlaylistId,
-        [string]$Title
-    )
-
-    $ids = [System.Collections.Generic.HashSet[string]]::new()
-
-    $response = Invoke-YtmRequest `
-        -Endpoint "browse" `
-        -Body @{ browseId = "VL$PlaylistId" } `
-        -ContextLabel "reading playlist '$Title'"
-
-    # Current ytmusicapi (2026) navigates owned playlists through:
-    # contents.twoColumnBrowseResultsRenderer.secondaryContents
-    #   .sectionListRenderer.contents[0].musicPlaylistShelfRenderer
-    #
-    # Use the exact current path first. Keep fallbacks for older/single-column
-    # layouts and for future minor renderer reshuffles.
-    $shelf = Get-NestedValue $response @(
-        "contents",
-        "twoColumnBrowseResultsRenderer",
-        "secondaryContents",
-        "sectionListRenderer",
-        "contents",
-        0,
-        "musicPlaylistShelfRenderer"
-    )
-
-    if ($null -eq $shelf) {
-        $shelf = Get-NestedValue $response @(
-            "contents",
-            "singleColumnBrowseResultsRenderer",
-            "tabs",
-            0,
-            "tabRenderer",
-            "content",
-            "sectionListRenderer",
-            "contents",
-            0,
-            "musicPlaylistShelfRenderer"
-        )
-    }
-
-    if ($null -eq $shelf) {
-        $shelves = @(Find-PropertyValues $response "musicPlaylistShelfRenderer")
-        foreach ($candidate in $shelves) {
-            $contentsCandidate = Get-NestedValue $candidate @("contents")
-            if ($contentsCandidate) {
-                $shelf = $candidate
-                break
-            }
-        }
-    }
-
-    if ($null -eq $shelf) {
-        # Save only the returned YouTube Music JSON, never request headers or
-        # cookies. This makes a future renderer change diagnosable locally.
-        $debugPath = Join-Path $DataRoot "ytm_last_playlist_response.json"
-        try {
-            Write-AtomicUtf8File -Path $debugPath -Content (($response | ConvertTo-Json -Depth 100) + [Environment]::NewLine)
-        } catch {}
-
-        throw @"
-Could not locate the playlist track shelf for '$Title' ($PlaylistId).
-
-The authenticated request succeeded, but the response layout did not match the
-known YouTube Music playlist layouts.
-
-A local diagnostic response was saved to:
-  $debugPath
-
-It contains the returned playlist-page JSON, NOT your raw_headers.txt cookies.
-Do not delete or change the destination playlists; no write was attempted.
-"@
-    }
-
-    $contents = @(Get-NestedValue $shelf @("contents"))
-    Add-VideoIdsFromContents $contents $ids
-    $token = Get-ContinuationToken $contents
-
-    $pages = 1
-    while ($token) {
-        $pages++
-        if ($pages -gt 100) {
-            throw "Stopped after 100 continuation pages while reading '$Title' to avoid an accidental infinite loop."
-        }
-
-        $next = Invoke-YtmRequest `
-            -Endpoint "browse" `
-            -Body @{ continuation = $token } `
-            -ContextLabel "reading continuation for '$Title'"
-
-        # Current continuation layout used by ytmusicapi's get_continuations_2025:
-        # onResponseReceivedActions[0].appendContinuationItemsAction.continuationItems
-        $continuationItems = Get-NestedValue $next @(
-            "onResponseReceivedActions",
-            0,
-            "appendContinuationItemsAction",
-            "continuationItems"
-        )
-
-        if ($null -eq $continuationItems) {
-            # Fallback for response variants.
-            $appendActions = @(Find-PropertyValues $next "appendContinuationItemsAction")
-            foreach ($action in $appendActions) {
-                $candidate = Get-NestedValue $action @("continuationItems")
-                if ($candidate) {
-                    $continuationItems = @($candidate)
-                    break
-                }
-            }
-        }
-
-        if ($null -eq $continuationItems) {
-            # Older continuation response layout.
-            $oldStyle = @(Find-PropertyValues $next "musicPlaylistShelfContinuation")
-            foreach ($candidate in $oldStyle) {
-                $candidateContents = Get-NestedValue $candidate @("contents")
-                if ($candidateContents) {
-                    $continuationItems = @($candidateContents)
-                    break
-                }
-            }
-        }
-
-        if ($null -eq $continuationItems -or @($continuationItems).Count -eq 0) {
-            break
-        }
-
-        $continuationItems = @($continuationItems)
-        Add-VideoIdsFromContents $continuationItems $ids
-        $token = Get-ContinuationToken $continuationItems
-    }
-
-    return ,$ids
 }
 
 function Invoke-AddBatch {
@@ -2624,56 +2413,6 @@ function Get-FirstFeedbackToken {
         }
     }
     return $null
-}
-
-function Get-MenuObjects {
-    param($Renderer)
-
-    $objects = [System.Collections.Generic.List[object]]::new()
-
-    $menuItems = @(
-        Get-NestedValue $Renderer @("menu", "menuRenderer", "items")
-    )
-
-    foreach ($item in $menuItems) {
-        # Current ytmusicapi parser key.
-        $toggle = Get-NestedValue $item @("toggleMenuServiceItemRenderer")
-        if ($null -ne $toggle) {
-            $objects.Add($toggle)
-            continue
-        }
-
-        # Older/alternate layout retained for compatibility.
-        $legacyToggle = Get-NestedValue $item @("musicToggleMenuServiceItemRenderer")
-        if ($null -ne $legacyToggle) {
-            $objects.Add($legacyToggle)
-            continue
-        }
-
-        # Current ytmusicapi also accepts menuServiceItemRenderer as a song
-        # menu item because some layouts expose BOOKMARK icons there.
-        $service = Get-NestedValue $item @("menuServiceItemRenderer")
-        if ($null -ne $service) {
-            $objects.Add($service)
-        }
-    }
-
-    if ($objects.Count -gt 0) {
-        return @($objects)
-    }
-
-    # Rare layout fallback.
-    foreach ($obj in @(Find-PropertyValues $Renderer "toggleMenuServiceItemRenderer")) {
-        if ($null -ne $obj) { $objects.Add($obj) }
-    }
-    foreach ($obj in @(Find-PropertyValues $Renderer "musicToggleMenuServiceItemRenderer")) {
-        if ($null -ne $obj) { $objects.Add($obj) }
-    }
-    foreach ($obj in @(Find-PropertyValues $Renderer "menuServiceItemRenderer")) {
-        if ($null -ne $obj) { $objects.Add($obj) }
-    }
-
-    return @($objects)
 }
 
 function Convert-YtmRendererToTrack {
@@ -5677,37 +5416,6 @@ function Build-TidyReport {
     }
 }
 
-function Invoke-FeedbackBatch {
-    param(
-        [string[]]$Tokens,
-        [string]$Label
-    )
-
-    if (@($Tokens).Count -eq 0) { return }
-
-    $index = 0
-    while ($index -lt $Tokens.Count) {
-        $take = [Math]::Min($BatchSize, $Tokens.Count - $index)
-        if ($take -eq 1) {
-            $batch = @($Tokens[$index])
-        }
-        else {
-            $batch = @($Tokens[$index..($index + $take - 1)])
-        }
-
-        [void](Invoke-YtmRequest `
-            -Endpoint "feedback" `
-            -Body @{ feedbackTokens = $batch } `
-            -ContextLabel $Label)
-
-        $index += $take
-
-        if ($BatchDelaySeconds -gt 0 -and $index -lt $Tokens.Count) {
-            Start-PausableSleep -Milliseconds (Get-BatchDelayMilliseconds 1000) -Phase "batch delay"
-        }
-    }
-}
-
 function Invoke-LikeBatch {
     param($Rows)
 
@@ -7634,11 +7342,18 @@ inspect the affected rows first.
 }
 
 $addExpectedRows = @($actions | Where-Object { $_.Action -eq "ADD_EXPECTED_PLAYLIST" })
-$expectedAddVideoIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+$expectedAddsByVideoId = @{}
 foreach ($row in $addExpectedRows) {
-    if ($row.VideoId) { [void]$expectedAddVideoIds.Add([string]$row.VideoId) }
+    $vid = [string]$row.VideoId
+    $toPlId = [string]$row.ToPlaylistId
+    if ($vid -and $toPlId) {
+        if (-not $expectedAddsByVideoId.ContainsKey($vid)) {
+            $expectedAddsByVideoId[$vid] = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        }
+        [void]$expectedAddsByVideoId[$vid].Add($toPlId)
+    }
 }
-$confirmedAddedVideoIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+$confirmedAddPairs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 if (
     Confirm-BulkAction `
         "Bulk action: add songs missing from their exact expected managed playlist" `
@@ -7668,7 +7383,7 @@ if (
             $res = Invoke-AddBatch $playlistIdKey $title $batch
             if ($res.Success) {
                 foreach ($id in $batch) {
-                    [void]$confirmedAddedVideoIds.Add([string]$id)
+                    [void]$confirmedAddPairs.Add(("{0}|{1}" -f [string]$id, $playlistIdKey))
                 }
             }
             else {
@@ -7677,7 +7392,7 @@ if (
                 foreach ($id in $batch) {
                     $singleRes = Invoke-AddBatch $playlistIdKey $title @($id)
                     if ($singleRes.Success) {
-                        [void]$confirmedAddedVideoIds.Add([string]$id)
+                        [void]$confirmedAddPairs.Add(("{0}|{1}" -f [string]$id, $playlistIdKey))
                     }
                 }
             }
@@ -7691,14 +7406,24 @@ if (
 
     $didWrite = $true
     $didTopologyWrite = $true
-    Write-Host ("Confirmed {0} of {1} missing exact playlist placement(s)." -f $confirmedAddedVideoIds.Count, $addExpectedRows.Count) -ForegroundColor Green
+    Write-Host ("Confirmed {0} of {1} missing exact playlist placement(s)." -f $confirmedAddPairs.Count, $addExpectedRows.Count) -ForegroundColor Green
 }
 
 $rawRemoveWrongRows = @($actions | Where-Object { $_.Action -eq "REMOVE_WRONG_MANAGED_PLAYLIST" })
 $removeWrongRows = @(
     $rawRemoveWrongRows | Where-Object {
         $vid = [string]$_.VideoId
-        (-not $expectedAddVideoIds.Contains($vid)) -or $confirmedAddedVideoIds.Contains($vid)
+        if (-not $expectedAddsByVideoId.ContainsKey($vid)) {
+            return $true
+        }
+        $allConfirmed = $true
+        foreach ($expectedPlId in $expectedAddsByVideoId[$vid]) {
+            if (-not $confirmedAddPairs.Contains(("{0}|{1}" -f $vid, $expectedPlId))) {
+                $allConfirmed = $false
+                break
+            }
+        }
+        $allConfirmed
     }
 )
 $skippedUnconfirmedRemovals = $rawRemoveWrongRows.Count - $removeWrongRows.Count

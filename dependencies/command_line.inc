@@ -64,17 +64,18 @@ inline bool WriteCommandLineText(
         return true;
     }
 
-    bool attached = AttachConsole(ATTACH_PARENT_PROCESS) != FALSE;
-    if (!attached && GetLastError() != ERROR_ACCESS_DENIED)
+    if (AttachConsole(ATTACH_PARENT_PROCESS) == FALSE)
     {
         return false;
     }
 
     handle = GetStdHandle(errorOutput ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE);
     bool ok = WriteCommandLineTextToHandle(handle, output);
-    if (attached)
+    DWORD writeError = ok ? ERROR_SUCCESS : GetLastError();
+    FreeConsole();
+    if (!ok)
     {
-        FreeConsole();
+        SetLastError(writeError);
     }
     return ok;
 }

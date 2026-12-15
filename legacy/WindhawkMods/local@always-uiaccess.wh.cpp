@@ -719,11 +719,17 @@ static bool StartAutoTopmostThreadIfNeeded(
         return g_autoTopmostThread != nullptr;
     }
 
-    g_autoTopmostStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!g_autoTopmostStopEvent) {
-        Wh_Log(L"[Always UIAccess] CreateEventW(auto-topmost stop) failed: %u",
-               GetLastError());
-        return false;
+    bool createdStopEvent = false;
+    if (g_autoTopmostStopEvent) {
+        ResetEvent(g_autoTopmostStopEvent);
+    } else {
+        g_autoTopmostStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!g_autoTopmostStopEvent) {
+            Wh_Log(L"[Always UIAccess] CreateEventW(auto-topmost stop) failed: %u",
+                   GetLastError());
+            return false;
+        }
+        createdStopEvent = true;
     }
 
     auto context = std::make_unique<AutoTopmostThreadContext>();
@@ -739,8 +745,12 @@ static bool StartAutoTopmostThreadIfNeeded(
     if (!g_autoTopmostThread) {
         Wh_Log(L"[Always UIAccess] CreateThread(auto-topmost) failed: %u",
                GetLastError());
-        CloseHandle(g_autoTopmostStopEvent);
-        g_autoTopmostStopEvent = nullptr;
+        if (createdStopEvent) {
+            CloseHandle(g_autoTopmostStopEvent);
+            g_autoTopmostStopEvent = nullptr;
+        } else {
+            SetEvent(g_autoTopmostStopEvent);
+        }
         return false;
     }
 
@@ -3367,11 +3377,14 @@ static BOOL WINAPI CreateProcessW_Hook(
                 static_cast<ULONG>(response.ntStatus));
     }
 
+    const bool patchRequested =
+        !debugCreation || settings->patchDebugChildrenEarly;
     bool forceSuspendedForPatch =
         targetIsUiAccessListed &&
+        patchRequested &&
         (dwCreationFlags & CREATE_SUSPENDED) == 0;
     DWORD actualCreationFlags = dwCreationFlags;
-    if (targetIsUiAccessListed) {
+    if (targetIsUiAccessListed && patchRequested) {
         actualCreationFlags |= CREATE_SUSPENDED;
         if (!canUseBrokerCreation && !debugCreation) {
             Wh_Log(L"[Always UIAccess] CreateProcessW request uses semantics the direct broker cannot preserve; creating it suspended in the caller and patching the child token instead: %s",
@@ -3395,8 +3408,6 @@ static BOOL WINAPI CreateProcessW_Hook(
     }
 
     UIAccessResponse response{};
-    bool patchRequested =
-        !debugCreation || settings->patchDebugChildrenEarly;
     if (patchRequested &&
         SendPatchTargetProcessTokenRequest(
             lpProcessInformation->dwProcessId,

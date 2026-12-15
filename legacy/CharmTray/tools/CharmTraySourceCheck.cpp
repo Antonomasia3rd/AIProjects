@@ -204,6 +204,18 @@ int main()
             source,
             "msg == g_taskbarCreated");
         RequireContains(
+            "startup tray icon failure retries via timer instead of exiting",
+            source,
+            "SetTimer(hwnd, kTrayRetryTimerId, kTrayRetryIntervalMs, nullptr)");
+        RequireContains(
+            "WM_DESTROY cleans up the tray retry timer",
+            source,
+            "KillTimer(hwnd, kTrayRetryTimerId);");
+        RequireNotContains(
+            "startup tray icon failure does not abort with MessageBox",
+            source,
+            "ShowStartupError(L\"Failed to add the tray icon.\")");
+        RequireContains(
             "tray activation supports keyboard selection",
             source,
             "notification == NIN_KEYSELECT");

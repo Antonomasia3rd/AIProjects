@@ -486,14 +486,20 @@ void WINAPI OnCameraStateChange_Hook(void* controller,
 
     WCHAR summary[160] = L"";
     size_t used = 0;
-    for (ULONG i = 0; i < count && i < 4; i++) {
-        int written = swprintf(summary + used, ARRAYSIZE(summary) - used,
+    for (ULONG i = 0; i < count && i < 4 && used + 1 < ARRAYSIZE(summary); i++) {
+        const size_t remaining = ARRAYSIZE(summary) - used;
+        int written = swprintf(summary + used, remaining,
                                L" %u:%u", static_cast<unsigned>(entries[i].processId),
                                static_cast<unsigned>(entries[i].state));
         if (written < 0) {
             break;
         }
-        used += static_cast<size_t>(written);
+        const size_t advance = static_cast<size_t>(written);
+        if (advance >= remaining) {
+            used = ARRAYSIZE(summary) - 1;
+            break;
+        }
+        used += advance;
     }
     Wh_Log(L"Camera state, %u entries (process:state)%s%s", count, summary,
            count > 4 ? L" ..." : L"");

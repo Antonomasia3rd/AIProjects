@@ -328,13 +328,17 @@ export class VoiceHaAgent {
     if (
       existing &&
       existing.joinConfig.channelId === channel.id &&
-      existing.state.status === VoiceConnectionStatus.Ready
+      (
+        existing.state.status === VoiceConnectionStatus.Ready ||
+        existing.state.status === VoiceConnectionStatus.Connecting ||
+        existing.state.status === VoiceConnectionStatus.Signalling
+      )
     ) {
       this.joinedGuildIds.add(guild.id);
       return true;
     }
 
-    if (existing) existing.destroy();
+    if (existing) this.safeDestroyConnection(existing);
 
     let connection: ReturnType<typeof joinVoiceChannel> | null = null;
     try {
@@ -353,9 +357,7 @@ export class VoiceHaAgent {
         config.VOICE_READY_TIMEOUT_MS
       );
       if (signal.aborted || !this.currentOwner(signal)) {
-        if (connection.state.status !== VoiceConnectionStatus.Destroyed) {
-          connection.destroy();
-        }
+        this.safeDestroyConnection(connection);
         return false;
       }
 
@@ -403,10 +405,10 @@ export class VoiceHaAgent {
       // Destroy the orphaned connection created by this call (even if signal
       // aborted and cleared ownershipSignal) without touching a replacement
       // owner's distinct VoiceConnection.
-      if (connection && connection.state.status !== VoiceConnectionStatus.Destroyed) {
-        connection.destroy();
+      if (connection) {
+        this.safeDestroyConnection(connection);
       } else if (this.ownershipSignal === signal) {
-        getVoiceConnection(guild.id)?.destroy();
+        this.safeDestroyConnection(getVoiceConnection(guild.id));
       }
       log.warn(
         {

@@ -314,8 +314,8 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
     siEx.StartupInfo.hStdError = w.h;
 
     HANDLE inheritedHandles[2] = { nulIn.h, w.h };
-    DWORD inheritedCount = nulIn ? 2 : 1;
-    HANDLE* handleList = (inheritedCount == 2) ? inheritedHandles : &inheritedHandles[1];
+    constexpr DWORD inheritedCount = 2;
+    HANDLE* handleList = inheritedHandles;
     SIZE_T attrSize = 0;
     InitializeProcThreadAttributeList(nullptr, 1, 0, &attrSize);
     std::vector<BYTE> attrStorage(attrSize);
@@ -341,9 +341,20 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
     }
     siEx.lpAttributeList = attrList;
 
+    ScopedHandle job{ CreateJobObjectW(nullptr, nullptr) };
+    if (job)
+    {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jobLimits{};
+        jobLimits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!SetInformationJobObject(job.h, JobObjectExtendedLimitInformation, &jobLimits, sizeof(jobLimits)))
+        {
+            job.Reset();
+        }
+    }
+
     PROCESS_INFORMATION pi{};
 
-    DWORD creationFlags = CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT;
+    DWORD creationFlags = CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED;
     BOOL started = CreateProcessW(powerShellExe.c_str(), &cmdline[0], nullptr, nullptr, TRUE,
         creationFlags, nullptr, nullptr, &siEx.StartupInfo, &pi);
     attrGuard.Reset();
@@ -362,6 +373,7 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
     ScopedHandle hThread{ pi.hThread };
     struct ProcessUnwindGuard
     {
+        ScopedHandle& job;
         ScopedHandle& process;
         DWORD terminateWaitMs = 0;
         bool armed = true;
@@ -371,6 +383,10 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
             {
                 if (WaitForSingleObject(process.h, 0) != WAIT_OBJECT_0)
                 {
+                    if (job)
+                    {
+                        TerminateJobObject(job.h, ERROR_OPERATION_ABORTED);
+                    }
                     TerminateProcess(process.h, ERROR_OPERATION_ABORTED);
                     if (terminateWaitMs > 0)
                     {
@@ -379,7 +395,38 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
                 }
             }
         }
-    } processGuard{ hProcess, options.terminateWaitMs, true };
+    } processGuard{ job, hProcess, options.terminateWaitMs, true };
+
+    if (job && !AssignProcessToJobObject(job.h, hProcess.h))
+    {
+        job.Reset();
+    }
+    if (ResumeThread(hThread.h) == static_cast<DWORD>(-1))
+    {
+        result.started = false;
+        result.failedCall = L"ResumeThread";
+        result.failedCallError = GetLastError();
+        if (job)
+        {
+            TerminateJobObject(job.h, ERROR_OPERATION_ABORTED);
+        }
+        TerminateProcess(hProcess.h, ERROR_OPERATION_ABORTED);
+        if (options.terminateWaitMs > 0)
+        {
+            WaitForSingleObject(hProcess.h, options.terminateWaitMs);
+        }
+        processGuard.armed = false;
+        return result;
+    }
+
+    auto terminateChildTree = [&](DWORD termExitCode)
+    {
+        if (job)
+        {
+            TerminateJobObject(job.h, termExitCode);
+        }
+        TerminateProcess(hProcess.h, termExitCode);
+    };
 
     result.processId = pi.dwProcessId;
 
@@ -449,7 +496,7 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
         drainPipe();
         if (outputLimitExceeded)
         {
-            TerminateProcess(hProcess.h, ERROR_FILE_TOO_LARGE);
+            terminateChildTree(ERROR_FILE_TOO_LARGE);
             if (options.terminateWaitMs > 0)
             {
                 timeoutExitConfirmed = WaitForSingleObject(hProcess.h, options.terminateWaitMs) == WAIT_OBJECT_0;
@@ -473,6 +520,7 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
                 if (options.timeoutMs > 0 && (GetTickCount64() - psStart) >= options.timeoutMs)
                 {
                     timedOut = true;
+                    terminateChildTree(WAIT_TIMEOUT);
                     break;
                 }
             }
@@ -487,7 +535,7 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
             // RssLiveTile's slightly more defensive handling.
             waitFailed = true;
             waitError = GetLastError();
-            TerminateProcess(hProcess.h, waitError);
+            terminateChildTree(waitError);
             if (options.terminateWaitMs > 0)
             {
                 timeoutExitConfirmed = WaitForSingleObject(hProcess.h, options.terminateWaitMs) == WAIT_OBJECT_0;
@@ -497,7 +545,7 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
         if (options.timeoutMs > 0 && (GetTickCount64() - psStart) >= options.timeoutMs)
         {
             timedOut = true;
-            TerminateProcess(hProcess.h, WAIT_TIMEOUT);
+            terminateChildTree(WAIT_TIMEOUT);
             if (options.terminateWaitMs > 0)
             {
                 DWORD terminateWaitResult = WaitForSingleObject(hProcess.h, options.terminateWaitMs);

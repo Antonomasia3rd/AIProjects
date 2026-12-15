@@ -129,6 +129,9 @@ Settings g_settings{};
 
 CenterGeometryWorkerLifecycle g_worker;
 std::atomic<HWND> g_overlayWindow{nullptr};
+std::atomic<bool> g_settingsDirty{false};
+HFONT g_overlayFont = nullptr;
+UINT g_overlayFontDpi = 0;
 
 HWINEVENTHOOK g_objectHook = nullptr;
 HWINEVENTHOOK g_moveSizeHook = nullptr;
@@ -148,6 +151,54 @@ constexpr UINT WM_APP_CENTER_WINDOW =
 
 constexpr UINT WM_APP_RELOAD_SETTINGS =
     WM_APP + 2;
+
+constexpr UINT_PTR kCleanupTimerId = 1;
+constexpr UINT_PTR kMoveSizeWatchdogTimerId = 2;
+constexpr UINT kMoveSizeWatchdogIntervalMs = 100;
+
+UINT GetWindowDpiCompat(HWND hwnd) {
+    if (HMODULE user32 = GetModuleHandleW(L"user32.dll")) {
+        using GetDpiForWindow_t = UINT(WINAPI*)(HWND);
+        auto pGetDpiForWindow = reinterpret_cast<GetDpiForWindow_t>(
+            reinterpret_cast<void*>(GetProcAddress(user32, "GetDpiForWindow")));
+        if (pGetDpiForWindow && hwnd) {
+            UINT dpi = pGetDpiForWindow(hwnd);
+            if (dpi > 0) {
+                return dpi;
+            }
+        }
+    }
+    return 96;
+}
+
+HFONT EnsureOverlayFont(UINT dpi) {
+    if (dpi == 0) {
+        dpi = 96;
+    }
+    if (g_overlayFont && g_overlayFontDpi == dpi) {
+        return g_overlayFont;
+    }
+    if (g_overlayFont) {
+        DeleteObject(g_overlayFont);
+        g_overlayFont = nullptr;
+        g_overlayFontDpi = 0;
+    }
+    g_overlayFont = CreateFontW(
+        -MulDiv(9, static_cast<int>(dpi), 72),
+        0, 0, 0,
+        FW_NORMAL,
+        FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS,
+        CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_SWISS,
+        L"Segoe UI");
+    if (g_overlayFont) {
+        g_overlayFontDpi = dpi;
+    }
+    return g_overlayFont;
+}
 
 
 // -----------------------------------------------------------------------------
@@ -428,9 +479,10 @@ void CenterWindow(HWND hwnd) {
 // -----------------------------------------------------------------------------
 
 void HideGeometryOverlay() {
-    HWND overlay = g_overlayWindow.load();
+    HWND overlay = g_overlayWindow.load(std::memory_order_acquire);
 
     if (overlay) {
+        KillTimer(overlay, kMoveSizeWatchdogTimerId);
         ShowWindow(overlay, SW_HIDE);
     }
 }
@@ -471,10 +523,14 @@ void UpdateGeometryOverlay(HWND hwnd) {
         return;
     }
 
-    constexpr int overlayWidth = 190;
-    constexpr int overlayHeight = 52;
-    constexpr int cursorOffsetX = 18;
-    constexpr int cursorOffsetY = 24;
+    UINT dpi = GetWindowDpiCompat(hwnd);
+    if (dpi == 0) {
+        dpi = GetWindowDpiCompat(overlay);
+    }
+    const int overlayWidth = MulDiv(190, static_cast<int>(dpi), 96);
+    const int overlayHeight = MulDiv(52, static_cast<int>(dpi), 96);
+    const int cursorOffsetX = MulDiv(18, static_cast<int>(dpi), 96);
+    const int cursorOffsetY = MulDiv(24, static_cast<int>(dpi), 96);
 
     POINT cursor;
 
@@ -532,6 +588,8 @@ void UpdateGeometryOverlay(HWND hwnd) {
         overlayHeight,
         SWP_NOACTIVATE |
         SWP_SHOWWINDOW);
+
+    SetTimer(overlay, kMoveSizeWatchdogTimerId, kMoveSizeWatchdogIntervalMs, nullptr);
 
     InvalidateRect(
         overlay,
@@ -653,6 +711,7 @@ LRESULT CALLBACK OverlayWndProc(
             return 0;
 
         case WM_APP_RELOAD_SETTINGS:
+            g_settingsDirty.store(false, std::memory_order_release);
             LoadSettings();
 
             if (!g_settings.showGeometry) {
@@ -694,18 +753,22 @@ LRESULT CALLBACK OverlayWndProc(
                 dc,
                 RGB(245, 245, 245));
 
+            const UINT dpi = GetWindowDpiCompat(hwnd);
+            HFONT scaledFont = EnsureOverlayFont(dpi);
             HFONT oldFont =
                 static_cast<HFONT>(
                     SelectObject(
                         dc,
-                        GetStockObject(DEFAULT_GUI_FONT)));
+                        scaledFont ? scaledFont : GetStockObject(DEFAULT_GUI_FONT)));
 
             RECT textRect = client;
 
-            textRect.left += 8;
-            textRect.right -= 8;
-            textRect.top += 5;
-            textRect.bottom -= 5;
+            const int padX = MulDiv(8, static_cast<int>(dpi), 96);
+            const int padY = MulDiv(5, static_cast<int>(dpi), 96);
+            textRect.left += padX;
+            textRect.right -= padX;
+            textRect.top += padY;
+            textRect.bottom -= padY;
 
             RECT calcRect = textRect;
             DrawTextW(
@@ -745,7 +808,7 @@ LRESULT CALLBACK OverlayWndProc(
         }
 
         case WM_TIMER:
-            if (wParam == 1) {
+            if (wParam == kCleanupTimerId) {
                 for (auto it = g_knownWindows.begin(); it != g_knownWindows.end();) {
                     if (!IsWindow(*it)) {
                         it = g_knownWindows.erase(it);
@@ -762,6 +825,25 @@ LRESULT CALLBACK OverlayWndProc(
                 }
                 return 0;
             }
+            if (wParam == kMoveSizeWatchdogTimerId) {
+                bool stillDragging = false;
+                if (g_dragWindow && IsWindow(g_dragWindow)) {
+                    DWORD tid = GetWindowThreadProcessId(g_dragWindow, nullptr);
+                    GUITHREADINFO gti{};
+                    gti.cbSize = sizeof(gti);
+                    if (tid && GetGUIThreadInfo(tid, &gti) &&
+                        (gti.flags & GUI_INMOVESIZE)) {
+                        stillDragging = true;
+                    } else if (GetAsyncKeyState(VK_LBUTTON) < 0) {
+                        stillDragging = true;
+                    }
+                }
+                if (!stillDragging) {
+                    g_dragWindow = nullptr;
+                    HideGeometryOverlay();
+                }
+                return 0;
+            }
             break;
 
         case WM_CLOSE:
@@ -769,7 +851,13 @@ LRESULT CALLBACK OverlayWndProc(
             return 0;
 
         case WM_DESTROY:
-            KillTimer(hwnd, 1);
+            KillTimer(hwnd, kCleanupTimerId);
+            KillTimer(hwnd, kMoveSizeWatchdogTimerId);
+            if (g_overlayFont) {
+                DeleteObject(g_overlayFont);
+                g_overlayFont = nullptr;
+                g_overlayFontDpi = 0;
+            }
             if (g_objectHook) {
                 UnhookWinEvent(g_objectHook);
                 g_objectHook = nullptr;
@@ -878,7 +966,11 @@ DWORD WINAPI WorkerThreadProc(LPVOID) {
         return 1;
     }
 
-    g_overlayWindow.store(overlay);
+    g_overlayWindow.store(overlay, std::memory_order_release);
+
+    if (g_settingsDirty.exchange(false, std::memory_order_acq_rel)) {
+        LoadSettings();
+    }
 
     if (g_worker.StopRequested()) {
         DestroyWindow(overlay);
@@ -892,7 +984,7 @@ DWORD WINAPI WorkerThreadProc(LPVOID) {
         235,
         LWA_ALPHA);
 
-    SetTimer(overlay, 1, 60000, nullptr);
+    SetTimer(overlay, kCleanupTimerId, 60000, nullptr);
 
     // Mark every window which already existed when the tool started.
     // Those windows should not later be mistaken for newly opened ones.
@@ -983,8 +1075,9 @@ BOOL WhTool_ModInit() {
 
 
 void WhTool_ModSettingsChanged() {
+    g_settingsDirty.store(true, std::memory_order_release);
     HWND overlay =
-        g_overlayWindow.load();
+        g_overlayWindow.load(std::memory_order_acquire);
 
     if (overlay) {
         PostMessageW(

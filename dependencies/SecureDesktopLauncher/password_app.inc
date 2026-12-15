@@ -104,6 +104,7 @@ static const int kOpenProgramButtonId = 2002;
 static const int kExitButtonId = 2003;
 static const UINT kProcessExitedMessage = WM_APP + 1;
 static const UINT_PTR kAutoLockTimerId = 3001;
+static const UINT_PTR kWindowRefreshTimerId = 3002;
 
 static std::wstring Trim(const std::wstring& value)
 {
@@ -376,7 +377,8 @@ static GateConfig LoadConfig(
             aip::PrivilegedRootPolicy::ProgramFilesOnly,
             L"password launcher configuration",
             configFile,
-            validationError))
+            validationError,
+            FILE_SHARE_READ | FILE_SHARE_WRITE))
         {
             MarkInvalid(config, validationError);
             return config;
@@ -1692,6 +1694,36 @@ static void AddWindowsForTrackedProcesses(ControlWindowState* state)
 
 static ControlWindowState* gLockHookState = nullptr;
 
+static bool IsOwnedProcessIdFast(ControlWindowState* state, DWORD pid)
+{
+    if (!state || pid == 0) {
+        return false;
+    }
+    for (const LaunchedProcess& process : state->processes) {
+        if (process.pid == pid) {
+            return true;
+        }
+    }
+    if (state->job) {
+        HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (process) {
+            BOOL inJob = FALSE;
+            BOOL ok = IsProcessInJob(process, state->job, &inJob);
+            CloseHandle(process);
+            if (ok) {
+                return inJob != FALSE;
+            }
+        }
+        std::vector<DWORD> jobPids = QueryJobProcessIds(state->job);
+        return ContainsProcessId(jobPids, pid);
+    }
+    if (state->processes.empty()) {
+        return false;
+    }
+    std::vector<DWORD> ownedPids = QueryOwnedProcessIds(state);
+    return ContainsProcessId(ownedPids, pid);
+}
+
 static void CALLBACK LockWindowEventProc(
     HWINEVENTHOOK,
     DWORD event,
@@ -1704,17 +1736,18 @@ static void CALLBACK LockWindowEventProc(
     if (event != EVENT_OBJECT_SHOW && event != EVENT_OBJECT_CREATE) {
         return;
     }
-    if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF || !hwnd || !IsWindow(hwnd)) {
+    if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF || !hwnd) {
         return;
     }
     ControlWindowState* state = gLockHookState;
-    if (!state || !state->lockInProgress || hwnd == state->hwnd) {
+    if (!state || !state->lockInProgress || hwnd == state->hwnd ||
+        (state->processes.empty() && !state->job)) {
+        return;
+    }
+    if (!IsWindow(hwnd) || !IsWindowVisible(hwnd)) {
         return;
     }
     if ((GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CHILD) != 0) {
-        return;
-    }
-    if (!IsWindowVisible(hwnd)) {
         return;
     }
     DWORD pid = 0;
@@ -1722,8 +1755,7 @@ static void CALLBACK LockWindowEventProc(
     if (pid == 0 || pid == GetCurrentProcessId()) {
         return;
     }
-    std::vector<DWORD> ownedPids = QueryOwnedProcessIds(state);
-    if (ContainsProcessId(ownedPids, pid)) {
+    if (IsOwnedProcessIdFast(state, pid)) {
         TrackWindow(state, hwnd);
         ShowWindow(hwnd, SW_HIDE);
     }
@@ -1882,7 +1914,7 @@ static std::wstring QueryFileDescription(const std::wstring& path)
                     &descriptionChars) &&
                 description &&
                 descriptionChars > 0) {
-                return Trim(description);
+                return Trim(std::wstring(description, wcsnlen(description, descriptionChars)));
             }
         }
     }
@@ -1896,7 +1928,7 @@ static std::wstring QueryFileDescription(const std::wstring& path)
             &descriptionChars) &&
         description &&
         descriptionChars > 0) {
-        return Trim(description);
+        return Trim(std::wstring(description, wcsnlen(description, descriptionChars)));
     }
 
     return L"";
@@ -2445,10 +2477,11 @@ static bool LaunchConfiguredTarget(ControlWindowState* state)
 
     CloseHandle(pi.hThread);
 
-    WaitForInputIdle(pi.hProcess, 1500);
-    Sleep(300);
     AddWindowsForTrackedProcesses(state);
     UpdateProcessListDisplay(state);
+    if (state->hwnd) {
+        SetTimer(state->hwnd, kWindowRefreshTimerId, 300, nullptr);
+    }
     return true;
 }
 
@@ -2634,6 +2667,12 @@ static LRESULT CALLBACK ControlWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         }
         break;
     case WM_TIMER:
+        if (wParam == kWindowRefreshTimerId) {
+            KillTimer(hwnd, kWindowRefreshTimerId);
+            AddWindowsForTrackedProcesses(state);
+            UpdateProcessListDisplay(state);
+            return 0;
+        }
         if (wParam == kAutoLockTimerId && ShouldAutoLock(state)) {
             QuickLock(state);
             UpdateProcessListDisplay(state);
@@ -2654,6 +2693,7 @@ static LRESULT CALLBACK ControlWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         return 0;
     case WM_DESTROY:
         KillTimer(hwnd, kAutoLockTimerId);
+        KillTimer(hwnd, kWindowRefreshTimerId);
         ReleaseTrackedProcessHandles(state);
         if (state) {
             state->hwnd = nullptr;

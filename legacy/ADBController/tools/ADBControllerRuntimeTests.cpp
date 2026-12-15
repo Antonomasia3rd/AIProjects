@@ -88,6 +88,26 @@ void TestConfigurationAndMenus()
         "version-4 mouse and keyboard notifications map to menu or foreground activation");
     Check(!TrayTooltip().empty() && TrayTooltip().size() <= 127,
         "idle tray tooltip is visible and respects the shared shell limit");
+
+    Check(OutputReportsFailure(L"adb: error: device not found") &&
+        OutputReportsFailure(L"cannot connect to 192.168.1.5:5555") &&
+        OutputReportsFailure(L"error: device offline"),
+        "OutputReportsFailure detects known ADB transport and protocol errors");
+    Check(!OutputReportsFailure(L"package:com.example.error:ok") &&
+        !OutputReportsFailure(L"error count: 0"),
+        "OutputReportsFailure does not false-positive on generic error text");
+
+    g_devices = {
+        { L"Living Room", L"192.168.1.10:5555", L"192.168.1.10:5555", L"Idle" },
+        { L"Living Room Alt", L"192.168.1.10:5555", L"192.168.1.10:5555", L"Idle" },
+        { L"Bedroom", L"192.168.1.20:5555", L"192.168.1.20:5555", L"Idle" }
+    };
+    SetDeviceStatus(L"192.168.1.10:5555", L"Connected");
+    Check(g_devices[0].status == L"Connected" &&
+        g_devices[1].status == L"Connected" &&
+        g_devices[2].status == L"Idle",
+        "SetDeviceStatus updates every device sharing a serial");
+    g_devices.clear();
 }
 
 struct FakeStartup {

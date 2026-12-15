@@ -77,6 +77,10 @@ internal sealed class ManagedPrivilegedPathPin : IDisposable
                         maximumBytes + " bytes.");
                 }
 
+                if (total >= 4 && contents[0] == 0xFF && contents[1] == 0xFE && contents[2] == 0x00 && contents[3] == 0x00)
+                    return new UTF32Encoding(false, true, true).GetString(contents, 4, total - 4);
+                if (total >= 4 && contents[0] == 0x00 && contents[1] == 0x00 && contents[2] == 0xFE && contents[3] == 0xFF)
+                    return new UTF32Encoding(true, true, true).GetString(contents, 4, total - 4);
                 if (total >= 3 && contents[0] == 0xEF && contents[1] == 0xBB && contents[2] == 0xBF)
                     return new UTF8Encoding(true, true).GetString(contents, 3, total - 3);
                 if (total >= 2 && contents[0] == 0xFF && contents[1] == 0xFE)

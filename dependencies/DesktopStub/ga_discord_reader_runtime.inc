@@ -2,8 +2,8 @@
 // explicit protected profile/inline value; avatar requests carry no auth header.
 #include "../DiscordRPC/account_reader.h"
 #include "../discord_reader_tile_layout.h"
-static std::wstring DiscordReaderProfileKey(const std::wstring& id){std::wstring path;if(!aip::named_objects::NormalizeFileIdentity(g_iniPath,path))return {};return path+L"#"+id;}
-static std::wstring DiscordReaderProfilePath(const aip::content::TileInstance& tile){auto path=TrimCopy(tile.configuration.discord.profilePath);if(!path.empty()&&PathIsRelativeW(path.c_str()))path=ParentDirectoryOfPath(g_iniPath)+L"\\"+path;return path;}
+static std::wstring DiscordReaderProfileKey(const std::wstring& id){std::wstring iniPath;{std::lock_guard<std::mutex> lock(g_pathMutex);iniPath=g_iniPath;}std::wstring path;if(!aip::named_objects::NormalizeFileIdentity(iniPath,path))return {};return path+L"#"+id;}
+static std::wstring DiscordReaderProfilePath(const aip::content::TileInstance& tile){auto path=TrimCopy(tile.configuration.discord.profilePath);if(!path.empty()&&PathIsRelativeW(path.c_str())){std::wstring iniPath;{std::lock_guard<std::mutex> lock(g_pathMutex);iniPath=g_iniPath;}path=ParentDirectoryOfPath(iniPath)+L"\\"+path;}return path;}
 static std::wstring DiscordReaderExtra(const aip::content::TileInstance& tile,const wchar_t* key){return aip::content::TileInstanceRead(tile,IniReadS,L"DiscordReader",key,L"");}
 // Session credentials are protected before reaching this map and never written
 // to settings. A different account, tile profile or connection cannot reuse one.

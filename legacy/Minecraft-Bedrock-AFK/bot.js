@@ -155,7 +155,8 @@ const diagnostics = {
 
 const timers = new Set()
 const MAX_TRACKED_ENTITIES = 512
-const ENTITY_STALE_MS = 30000
+const ENTITY_FRESH_MS = perception.entityFreshMs ?? 5000
+const ENTITY_STALE_MS = perception.entityStaleMs ?? 30000
 const entities = new Map()
 const entityRuntimeByUniqueId = new Map()
 
@@ -638,7 +639,7 @@ function getNearbyHostiles (radius = survival.hostileAvoidanceRadius) {
   const hostiles = []
 
   for (const entity of entities.values()) {
-    if (!entity.position || now - entity.lastUpdate > 5000) continue
+    if (!entity.position || now - entity.lastUpdate > ENTITY_FRESH_MS) continue
     if (!isHostileEntityType(entity.entityType)) continue
 
     const dx = entity.position.x - pos.x
@@ -730,9 +731,10 @@ function getEntityAhead () {
   const forward = forwardVector(yaw)
   let closest = null
   let closestDistance = Infinity
+  const now = Date.now()
 
   for (const entity of entities.values()) {
-    if (!entity.position || Date.now() - entity.lastUpdate > 5000) continue
+    if (!entity.position || now - entity.lastUpdate > ENTITY_FRESH_MS) continue
     const dx = entity.position.x - pos.x
     const dz = entity.position.z - pos.z
     const distance = Math.hypot(dx, dz)
@@ -865,9 +867,12 @@ function clearanceAtAngle (angle) {
   const step = Math.max(0.25, pathfinding.sampleStep)
   const canTrustFloor = floorDecodeReliable()
 
-  if (pathfinding.cliffCheck && onGround && !canTrustFloor && !floorDecodeWarningShown) {
-    floorDecodeWarningShown = true
-    console.log('⚠️ Decoder chunk belum bisa membuktikan lantai di posisi bot; cliff-check planner dinonaktifkan sementara agar semua arah tidak dianggap jurang')
+  if (pathfinding.cliffCheck && !ai.swimming && !canTrustFloor) {
+    if (onGround && !floorDecodeWarningShown) {
+      floorDecodeWarningShown = true
+      console.log('⚠️ Decoder chunk belum bisa membuktikan lantai di posisi bot; menahan langkah ke sel belum terverifikasi (fail-closed)')
+    }
+    return 0
   }
 
   for (let d = step; d <= pathfinding.lookAhead; d += step) {
@@ -890,13 +895,20 @@ function clearanceAtAngle (angle) {
       return Math.max(0, d - pathfinding.waterPenalty)
     }
 
-    if (pathfinding.cliffCheck && canTrustFloor && d >= 1.0) {
+    if (pathfinding.cliffCheck && !ai.swimming) {
       const belowName = world.blockAt(candidate.x, feetY - 0.25, candidate.z)
-      const fartherBelowName = world.blockAt(candidate.x, feetY - 1.25, candidate.z)
-      if (belowName !== null && fartherBelowName !== null &&
-          !world.isSolid(candidate.x, feetY - 0.25, candidate.z) &&
-          !world.isSolid(candidate.x, feetY - 1.25, candidate.z)) {
+      if (belowName === null) {
         return Math.max(0, d - step)
+      }
+      if (d >= 1.0) {
+        const fartherBelowName = world.blockAt(candidate.x, feetY - 1.25, candidate.z)
+        if (fartherBelowName === null) {
+          return Math.max(0, d - step)
+        }
+        if (!world.isSolid(candidate.x, feetY - 0.25, candidate.z) &&
+            !world.isSolid(candidate.x, feetY - 1.25, candidate.z)) {
+          return Math.max(0, d - step)
+        }
       }
     }
   }
@@ -1393,6 +1405,30 @@ function canOccupy (p) {
   return true
 }
 
+function hasVerifiedDestinationFloor (p) {
+  if (!world) return false
+  const feetY = feetYOf(p)
+  return world.blockAt(p.x, feetY - 0.25, p.z) !== null
+}
+
+function hasSolidAtFootprint (x, y, z) {
+  if (!world) return false
+  const r = PLAYER_HALF_WIDTH
+  const corners = [
+    [-r, -r],
+    [-r, r],
+    [r, -r],
+    [r, r]
+  ]
+  for (const [dx, dz] of corners) {
+    const sx = x + dx
+    const sz = z + dz
+    const block = world.blockAt(sx, y, sz)
+    if (block !== null && world.isSolid(sx, y, sz)) return true
+  }
+  return false
+}
+
 function calculatePredictedPosition (moveX, moveZ, env) {
   const next = { ...pos }
   const yawRad = yaw * Math.PI / 180
@@ -1419,9 +1455,10 @@ function calculatePredictedPosition (moveX, moveZ, env) {
   let requestedZ = ai.horizontalVelocityZ
   let horizontalCollision = false
 
+  const requireVerifiedFloor = !ai.swimming && pathfinding.cliffCheck && env.onGround
   if (requestedX !== 0) {
     const candidateX = { x: next.x + requestedX, y: next.y, z: next.z }
-    if (canOccupy(candidateX)) {
+    if (canOccupy(candidateX) && (!requireVerifiedFloor || hasVerifiedDestinationFloor(candidateX))) {
       next.x = candidateX.x
     } else {
       requestedX = 0
@@ -1431,7 +1468,7 @@ function calculatePredictedPosition (moveX, moveZ, env) {
   }
   if (requestedZ !== 0) {
     const candidateZ = { x: next.x, y: next.y, z: next.z + requestedZ }
-    if (canOccupy(candidateZ)) {
+    if (canOccupy(candidateZ) && (!requireVerifiedFloor || hasVerifiedDestinationFloor(candidateZ))) {
       next.z = candidateZ.z
     } else {
       requestedZ = 0
@@ -1455,8 +1492,7 @@ function calculatePredictedPosition (moveX, moveZ, env) {
     const feetY = feetYOf(verticalCandidate)
 
     if (requestedY > 0) {
-      const head = world.blockAt(verticalCandidate.x, verticalCandidate.y + 0.18, verticalCandidate.z)
-      if (head !== null && world.isSolid(verticalCandidate.x, verticalCandidate.y + 0.18, verticalCandidate.z)) {
+      if (hasSolidAtFootprint(verticalCandidate.x, verticalCandidate.y + 0.18, verticalCandidate.z)) {
         requestedY = 0
         ai.verticalVelocity = 0
         verticalCollision = true
@@ -1464,8 +1500,7 @@ function calculatePredictedPosition (moveX, moveZ, env) {
         next.y = verticalCandidate.y
       }
     } else {
-      const floor = world.blockAt(verticalCandidate.x, feetY - 0.02, verticalCandidate.z)
-      if (floor !== null && world.isSolid(verticalCandidate.x, feetY - 0.02, verticalCandidate.z)) {
+      if (hasSolidAtFootprint(verticalCandidate.x, feetY - 0.02, verticalCandidate.z)) {
         requestedY = 0
         ai.verticalVelocity = 0
         verticalCollision = true
@@ -2022,7 +2057,9 @@ function sendMovement () {
 function cleanupEntities () {
   const now = Date.now()
   for (const [key, entity] of entities) {
-    if (now - entity.lastUpdate > 15000) entities.delete(key)
+    if (now - entity.lastUpdate > ENTITY_STALE_MS) {
+      removeTrackedEntityByRuntimeKey(key)
+    }
   }
 }
 
@@ -2434,7 +2471,7 @@ function sendRespawnClientReady (trigger = 'timer', { allowWhenReady = false } =
   // BDS 1.26.51 used by this bot has repeatedly demonstrated this transition:
   // server SearchingForSpawn(0) -> client ClientReadyToSpawn(2) -> server
   // ReadyToSpawn(1). Keep that observed ordering, but combine it with the
-  // corrected protocol-2193 PlayerAction payload (wire 6, face 0) as the final
+  // corrected protocol-2193 PlayerAction payload (wire 6, face -1) as the final
   // step. Position=origin matches the request that successfully reached state 1
   // in v1.7.6; the server supplies the real respawn position in state 1.
   const maxRequestAttempts = Math.max(1, Math.floor(Number(survival.respawnMaxRetries) || 1))
@@ -3435,14 +3472,45 @@ function shutdown () {
   if (reconnectTimer) clearTimeout(reconnectTimer)
   reconnectTimer = null
 
-  try {
-    if (client && !client._closed) {
-      disconnectBlackBox?.markLocalDisconnect('Bot shutting down', 'shutdown')
-      client.disconnect('Bot shutting down', true)
-    }
-  } catch {}
+  const activeClient = client
+  const activeBlackBox = disconnectBlackBox
+  let finished = false
+  let fallbackTimer = null
 
-  setTimeout(() => process.exit(0), 100)
+  const finishShutdown = (closeArgs = []) => {
+    if (finished) return
+    finished = true
+    if (fallbackTimer) {
+      clearTimeout(fallbackTimer)
+      fallbackTimer = null
+    }
+    try {
+      if (activeBlackBox && !activeBlackBox.reported) {
+        activeBlackBox.markLocalDisconnect('Bot shutting down', 'shutdown')
+        const disconnectReport = activeBlackBox.report(disconnectStateSnapshot(activeClient), closeArgs)
+        if (disconnectReport) console.error(`🔎 Disconnect classification: ${disconnectReport.classification}`)
+      }
+      if (disconnectBlackBox === activeBlackBox) disconnectBlackBox = null
+    } catch (err) {
+      console.error('⚠️ Gagal flush disconnect black-box saat shutdown:', err?.message || err)
+    }
+    process.exit(0)
+  }
+
+  if (activeClient && !activeClient._closed) {
+    activeBlackBox?.markLocalDisconnect('Bot shutting down', 'shutdown')
+    if (typeof activeClient.once === 'function') {
+      activeClient.once('close', (...closeArgs) => finishShutdown(closeArgs))
+    }
+    fallbackTimer = setTimeout(() => finishShutdown(['shutdown-timeout']), 1000)
+    try {
+      activeClient.disconnect('Bot shutting down', true)
+    } catch {
+      finishShutdown(['shutdown-disconnect-error'])
+    }
+  } else {
+    finishShutdown(['shutdown-no-active-client'])
+  }
 }
 
 process.on('SIGINT', shutdown)

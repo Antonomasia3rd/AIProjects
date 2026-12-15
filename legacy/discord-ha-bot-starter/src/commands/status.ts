@@ -77,6 +77,8 @@ export const statusCommand: BotCommand = {
     const rssMiB = Math.round(mem.rss / 1024 / 1024);
     const uptime = Math.floor(process.uptime());
 
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
     const [leasesResult, nodesResult, reconcile] = await Promise.all([
       db.query<LeaseRow>(
         `SELECT lease_name, holder_id, epoch, lease_until, updated_at
@@ -135,7 +137,7 @@ export const statusCommand: BotCommand = {
       ? `<t:${Math.floor(new Date(reconcile.last_reconciled_at).getTime()/1000)}:R>`
       : "never / not initialized";
 
-    await interaction.reply({
+    await interaction.editReply({
       content: [
         "### Nifibot HA status",
         `**This command gateway:** \`${config.NODE_ID}\` on \`${os.hostname()}\` — **v${APP_VERSION}**`,
@@ -149,8 +151,7 @@ export const statusCommand: BotCommand = {
         "",
         "**Known Nifibot hosts:**",
         ...nodeLines
-      ].join("\n").slice(0, 1950),
-      flags: MessageFlags.Ephemeral
+      ].join("\n").slice(0, 1950)
     });
   }
 };

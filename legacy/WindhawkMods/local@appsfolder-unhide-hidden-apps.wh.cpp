@@ -680,16 +680,16 @@ HRESULT STDMETHODCALLTYPE EnumObjects_Hook(
         return hr;
     }
 
+    if (FAILED(hr) || !ppenumIDList || !*ppenumIDList || !IsAppsFolderObject(self))
+    {
+        return hr;
+    }
+
     Wh_Log(
         L"Real AppsFolder EnumObjects called, hr=0x%08X, grfFlags=0x%08X",
         hr,
         grfFlags
     );
-
-    if (FAILED(hr) || !ppenumIDList || !*ppenumIDList || !IsAppsFolderObject(self))
-    {
-        return hr;
-    }
 
     auto extras = BuildExtraPidls(self);
 
@@ -762,6 +762,18 @@ static bool InstallEnumObjectsHookFromFolder(IShellFolder* appsFolder)
         if (!enumObjectsPtr)
         {
             Wh_Log(L"EnumObjects pointer is null");
+            ReleaseSRWLockExclusive(&g_enumHookLock);
+            return false;
+        }
+
+        HMODULE enumObjectsModule = nullptr;
+        if (!GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(enumObjectsPtr),
+                &enumObjectsModule))
+        {
+            Wh_Log(L"Failed to pin module containing EnumObjects: %p", enumObjectsPtr);
             ReleaseSRWLockExclusive(&g_enumHookLock);
             return false;
         }
@@ -873,11 +885,8 @@ public:
             return S_OK;
         }
 
-        if (m_inner)
-        {
-            return m_inner->QueryInterface(riid, ppvObject);
-        }
-
+        // Do not delegate unknown IIDs to m_inner: doing so violates COM
+        // identity and lets callers bypass this wrapper.
         return E_NOINTERFACE;
     }
 
@@ -1278,7 +1287,14 @@ static bool InstallSHBindToObjectHook()
 BOOL Wh_ModInit()
 {
     Wh_Log(L"Init");
+    AcquireSRWLockExclusive(&g_enumHookLock);
     g_unloading.store(false, std::memory_order_release);
+    g_enumHookQueued = false;
+    g_enumHookInstalled = false;
+    g_enumHookInstalling = false;
+    g_enumObjectsPtr = nullptr;
+    EnumObjects_Original = nullptr;
+    ReleaseSRWLockExclusive(&g_enumHookLock);
     g_activeHookCalls.store(0, std::memory_order_release);
 
     return InstallSHBindToObjectHook() ? TRUE : FALSE;
@@ -1328,6 +1344,13 @@ void Wh_ModUninit()
     // Re-drain after Windhawk removes hooks so any call that entered between
     // Wh_ModBeforeUninit returning and unhooking completing drains safely.
     DrainActiveHookCalls(L"Uninit");
+
+    AcquireSRWLockExclusive(&g_enumHookLock);
+    g_enumHookQueued = false;
+    g_enumHookInstalled = false;
+    g_enumHookInstalling = false;
+    g_enumObjectsPtr = nullptr;
+    ReleaseSRWLockExclusive(&g_enumHookLock);
 
     g_bindHookInstalled = false;
     if (g_loadedShell32)

@@ -564,12 +564,7 @@ using namespace std::string_view_literals;
 
 using namespace winrt::Windows::UI::Xaml;
 
-enum class Target {
-    ShellExperienceHost,
-    ShellHost,  // Win11 24H2.
-};
-
-Target g_target;
+// Target is always LockApp.exe (Windows.UI.Core.CoreWindow).
 
 // https://stackoverflow.com/a/51274008
 template <auto fn>
@@ -4002,33 +3997,12 @@ void OnWindowCreated(HWND hWnd, LPCWSTR lpClassName, PCSTR funcName) {
 
     BOOL bTextualClassName = ((ULONG_PTR)lpClassName & ~(ULONG_PTR)0xffff) != 0;
 
-    switch (g_target) {
-        case Target::ShellExperienceHost:
-            if (bTextualClassName &&
-                _wcsicmp(lpClassName, L"Windows.UI.Core.CoreWindow") == 0) {
-                Wh_Log(L"Initializing - Created core window: %08X via %S",
-                       (DWORD)(ULONG_PTR)hWnd, funcName);
-                InitializeForCurrentThread();
-                InitializeSettingsAndTap();
-            }
-            break;
-
-        case Target::ShellHost:
-            if (bTextualClassName &&
-                _wcsicmp(lpClassName, L"ControlCenterWindow") == 0) {
-                Wh_Log(
-                    L"Initializing - Created ControlCenterWindow: %08X via %S",
-                    (DWORD)(ULONG_PTR)hWnd, funcName);
-                // Initializing at this point is too early and doesn't work.
-                RunFromWindowThreadViaPostMessage(
-                    hWnd,
-                    [](PVOID) {
-                        InitializeForCurrentThread();
-                        InitializeSettingsAndTap();
-                    },
-                    nullptr);
-            }
-            break;
+    if (bTextualClassName &&
+        _wcsicmp(lpClassName, L"Windows.UI.Core.CoreWindow") == 0) {
+        Wh_Log(L"Initializing - Created core window: %08X via %S",
+               (DWORD)(ULONG_PTR)hWnd, funcName);
+        InitializeForCurrentThread();
+        InitializeSettingsAndTap();
     }
 }
 
@@ -4136,19 +4110,8 @@ std::vector<HWND> GetCoreWnds() {
                 return TRUE;
             }
 
-            switch (g_target) {
-                case Target::ShellExperienceHost:
-                    if (_wcsicmp(szClassName, L"Windows.UI.Core.CoreWindow") ==
-                        0) {
-                        param.hWnds->push_back(hWnd);
-                    }
-                    break;
-
-                case Target::ShellHost:
-                    if (_wcsicmp(szClassName, L"ControlCenterWindow") == 0) {
-                        param.hWnds->push_back(hWnd);
-                    }
-                    break;
+            if (_wcsicmp(szClassName, L"Windows.UI.Core.CoreWindow") == 0) {
+                param.hWnds->push_back(hWnd);
             }
 
             return TRUE;
@@ -4162,28 +4125,7 @@ static HMODULE g_user32Module = nullptr;
 
 BOOL Wh_ModInit() {
     Wh_Log(L">");
-
-    g_target = Target::ShellExperienceHost;
-
-    WCHAR moduleFilePath[MAX_PATH];
-    switch (
-        GetModuleFileName(nullptr, moduleFilePath, ARRAYSIZE(moduleFilePath))) {
-        case 0:
-        case ARRAYSIZE(moduleFilePath):
-            Wh_Log(L"GetModuleFileName failed");
-            break;
-
-        default:
-            if (PCWSTR moduleFileName = wcsrchr(moduleFilePath, L'\\')) {
-                moduleFileName++;
-                if (_wcsicmp(moduleFileName, L"ShellHost.exe") == 0) {
-                    g_target = Target::ShellHost;
-                }
-            } else {
-                Wh_Log(L"GetModuleFileName returned an unsupported path");
-            }
-            break;
-    }
+    g_unloading.store(false, std::memory_order_release);
 
     g_user32Module =
         LoadLibraryEx(L"user32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -4325,6 +4267,9 @@ void Wh_ModUninit() {
 
 void Wh_ModSettingsChanged() {
     Wh_Log(L">");
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
 
     UninitializeSettingsAndTap();
 

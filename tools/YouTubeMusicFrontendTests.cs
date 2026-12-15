@@ -60,6 +60,7 @@ static class YouTubeMusicFrontendTests
                 new[] { "--run", "--tray" }, new[] { "--menu", "--startup" }, new[] { "--run", "--show-config" },
                 new[] { "--menu", "--arg", "NoInteractive=1" },
                 new[] { "--arg", "FullScan=1" }, new[] { "--configure-only", "--set", "RunAtStartup=1" },
+                new[] { "--startup", "--set", "BatchSize=4" }, new[] { "--tray", "--startup", "--set", "BatchSize=4" },
                 new[] { "--configure-only", "--set", "BatchSize=51" }, new[] { "--configure-only", "--set", "BatchDelaySeconds=NaN" },
                 new[] { "--configure-only", "--set", "ReportPath=raw_headers.txt" },
                 new[] { "--configure-only", "--set", "ConfigPath=raw_headers.txt" },

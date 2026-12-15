@@ -2554,16 +2554,40 @@ struct MiscHookCallGuard {
     }
 };
 
-void WaitForMiscHookCalls() {
-    while (g_miscHookCallsInFlight.load(std::memory_order_acquire) != 0) {
-        Sleep(1);
-    }
-}
-
 void MarkCallbackRevocationFailure(PCWSTR owner) {
     g_callbackRevocationFailed.store(true, std::memory_order_release);
     ModLog(L"Hot-unload: external callback cleanup failed for %s; the mod image will be retained",
            owner ? owner : L"an XAML callback");
+}
+
+template <typename T>
+bool DrainInFlightCallsBounded(std::atomic<T>& counter,
+                               PCWSTR owner,
+                               DWORD timeoutMs = 3000) {
+    const ULONGLONG deadline = GetTickCount64() + timeoutMs;
+    while (counter.load(std::memory_order_acquire) != 0 &&
+           GetTickCount64() < deadline) {
+        Sleep(1);
+    }
+    const auto remaining = counter.load(std::memory_order_acquire);
+    if (remaining != 0) {
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&DrainInFlightCallsBounded<T>),
+            &pinned);
+        ModLog(L"Hot-unload: timed out waiting for %ld in-flight call(s) in %s; pinning module",
+               static_cast<long>(remaining),
+               owner ? owner : L"hook");
+        MarkCallbackRevocationFailure(owner);
+        return false;
+    }
+    return true;
+}
+
+void WaitForMiscHookCalls() {
+    DrainInFlightCallsBounded(g_miscHookCallsInFlight, L"misc hooks");
 }
 
 bool CreateLifecycleGuardEvent() {
@@ -4700,16 +4724,15 @@ void RemoveLegacyBatteryResourceRedirectHook() {
     if (!removed || !applied) {
         MarkCallbackRevocationFailure(L"user32!LoadImageW resource hook");
     }
-    while (g_loadImageHookCallsInFlight.load(std::memory_order_acquire) != 0) {
-        Sleep(1);
+    if (DrainInFlightCallsBounded(g_loadImageHookCallsInFlight,
+                                  L"user32!LoadImageW resource hook")) {
+        g_LoadImageW_Original = nullptr;
     }
-    g_LoadImageW_Original = nullptr;
 }
 
 void WaitForLoadImageHookCalls() {
-    while (g_loadImageHookCallsInFlight.load(std::memory_order_acquire) != 0) {
-        Sleep(1);
-    }
+    DrainInFlightCallsBounded(g_loadImageHookCallsInFlight,
+                              L"user32!LoadImageW resource hook");
 }
 
 void ReleaseLegacyBatteryResourceDll() {
@@ -21977,9 +22000,8 @@ void DetachLateAttachRendezvousHooks() {
 }
 
 void WaitForLateAttachHookCalls() {
-    while (g_lateAttachHookCallsInFlight.load(std::memory_order_acquire) != 0) {
-        Sleep(1);
-    }
+    DrainInFlightCallsBounded(g_lateAttachHookCallsInFlight,
+                              L"late-attach rendezvous hooks");
 }
 
 LRESULT CALLBACK LateAttachGetMsgProc(int code, WPARAM wParam, LPARAM lParam) {
@@ -40634,9 +40656,7 @@ struct HookCallGuard {
 };
 
 void WaitForCalls() {
-    while (g_inFlightHooks.load(std::memory_order_acquire) != 0) {
-        Sleep(10);
-    }
+    DrainInFlightCallsBounded(g_inFlightHooks, L"StatusScreen hooks");
 }
 
 void LoadSettings() {
@@ -42324,15 +42344,7 @@ void HookDefaultSelector(void* target) {
 }
 
 void WaitForCalls() {
-    ULONGLONG nextLog = GetTickCount64() + 5000;
-    while (g_calls.load(std::memory_order_acquire) != 0) {
-        Sleep(1);
-        if (GetTickCount64() >= nextLog) {
-            ModLog(L"Biometrics: waiting for %d hook calls to return",
-                   g_calls.load(std::memory_order_relaxed));
-            nextLog = GetTickCount64() + 5000;
-        }
-    }
+    DrainInFlightCallsBounded(g_calls, L"Biometrics hooks");
 }
 
 } // namespace Biometrics
@@ -48410,26 +48422,39 @@ static bool IsReadableRange(const void* address, SIZE_T size) {
     if (!address || size == 0)
         return false;
 
-    const BYTE* start = static_cast<const BYTE*>(address);
-    const BYTE* end = start + size;
-    if (end < start)
+    const BYTE* cur = static_cast<const BYTE*>(address);
+    const BYTE* end = cur + size;
+    if (end < cur)
         return false;
 
-    MEMORY_BASIC_INFORMATION mbi = {};
-    if (VirtualQuery(start, &mbi, sizeof(mbi)) != sizeof(mbi))
-        return false;
-    if (mbi.State != MEM_COMMIT)
-        return false;
-    if ((mbi.Protect & PAGE_GUARD) != 0)
-        return false;
+    SIZE_T remaining = size;
+    while (remaining > 0) {
+        MEMORY_BASIC_INFORMATION mbi = {};
+        if (VirtualQuery(cur, &mbi, sizeof(mbi)) != sizeof(mbi))
+            return false;
+        if (mbi.State != MEM_COMMIT)
+            return false;
+        if ((mbi.Protect & PAGE_GUARD) != 0)
+            return false;
 
-    DWORD baseProtect = mbi.Protect & 0xFF;
-    if (baseProtect == PAGE_NOACCESS)
-        return false;
+        DWORD baseProtect = mbi.Protect & 0xFF;
+        if (baseProtect == PAGE_NOACCESS)
+            return false;
 
-    const BYTE* regionEnd =
-        static_cast<const BYTE*>(mbi.BaseAddress) + mbi.RegionSize;
-    return end <= regionEnd;
+        const BYTE* regionEnd =
+            static_cast<const BYTE*>(mbi.BaseAddress) + mbi.RegionSize;
+        if (regionEnd <= cur)
+            return false;
+
+        const SIZE_T avail = static_cast<SIZE_T>(regionEnd - cur);
+        if (avail >= remaining)
+            return true;
+
+        cur += avail;
+        remaining -= avail;
+    }
+
+    return true;
 }
 
 static bool MatchMasked(
@@ -48530,7 +48555,16 @@ static bool FindUniquePatternInText(
 
     const BYTE* base = reinterpret_cast<const BYTE*>(module);
     DWORD textRva = image.text->VirtualAddress;
+    const DWORD imageSize =
+        image.nt ? image.nt->OptionalHeader.SizeOfImage : 0;
+    if (imageSize == 0 || textRva >= imageSize)
+        return false;
+
     SIZE_T textSize = image.text->Misc.VirtualSize;
+    const SIZE_T maxTextSize = static_cast<SIZE_T>(imageSize - textRva);
+    if (textSize > maxTextSize)
+        textSize = maxTextSize;
+
     const BYTE* text = base + textRva;
 
     if (!IsReadableRange(text, textSize) || textSize < length)
@@ -50082,15 +50116,7 @@ void AfterUnhook() {
 // Wh_ModUninit, after Windhawk removed the hooks: calls already in them return
 // first.
 void WaitForCalls() {
-    ULONGLONG nextLog = GetTickCount64() + 5000;
-    while (g_calls.load(std::memory_order_acquire) != 0) {
-        Sleep(1);
-        if (GetTickCount64() >= nextLog) {
-            ModLog(L"Custom scale: waiting for %d hook calls to return",
-                   g_calls.load(std::memory_order_relaxed));
-            nextLog = GetTickCount64() + 5000;
-        }
-    }
+    DrainInFlightCallsBounded(g_calls, L"CustomScale hooks");
     if (g_enableScaleOverride) {
         ModLog(L"Custom scale: compensated hit tests %ld",
                InterlockedCompareExchange(&g_compensationCount, 0, 0));
@@ -50426,6 +50452,9 @@ bool IsReadableRange(const void* address, SIZE_T size) {
         return false;
     }
     const BYTE* cur = reinterpret_cast<const BYTE*>(address);
+    if (cur + size < cur) {
+        return false;
+    }
     SIZE_T remaining = size;
     while (remaining > 0) {
         MEMORY_BASIC_INFORMATION mbi{};
@@ -53642,6 +53671,8 @@ std::atomic<StartupVolume> g_startupVolume{StartupVolume::Off};
 std::atomic<HWND> g_window{nullptr};
 HANDLE g_thread = nullptr;
 std::atomic<DWORD> g_threadId{0};
+std::atomic<HANDLE> g_stopEvent{nullptr};
+std::atomic<bool> g_stopRequested{false};
 std::atomic<unsigned> g_callsInFlight{0};
 
 using AudioHIDProcessAppCommand_t = BOOL(WINAPI*)(UINT);
@@ -57580,7 +57611,8 @@ void UnloadPowerApi() {
     }
 }
 
-DWORD WINAPI ThreadProc(void*) {
+DWORD WINAPI ThreadProc(void* param) {
+    HANDLE stopEvent = static_cast<HANDLE>(param);
     const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSEXW windowClass{};
@@ -57635,10 +57667,33 @@ DWORD WINAPI ThreadProc(void*) {
             StartupVolume::Always) {
             PostMessageW(window, kShowMessage, 0, 0);
         }
-        MSG message;
-        while (GetMessageW(&message, nullptr, 0, 0) > 0) {
-            TranslateMessage(&message);
-            DispatchMessageW(&message);
+        bool running = !g_stopRequested.load(std::memory_order_acquire);
+        while (running) {
+            MSG message{};
+            while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+                if (message.message == WM_QUIT) {
+                    running = false;
+                    break;
+                }
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+            if (!running || g_stopRequested.load(std::memory_order_acquire)) {
+                break;
+            }
+            if (stopEvent) {
+                const DWORD wait = MsgWaitForMultipleObjects(
+                    1, &stopEvent, FALSE, INFINITE, QS_ALLINPUT);
+                if (wait == WAIT_OBJECT_0 || wait == WAIT_FAILED) {
+                    break;
+                }
+            } else {
+                if (GetMessageW(&message, nullptr, 0, 0) <= 0) {
+                    break;
+                }
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
         }
         g_window.store(nullptr, std::memory_order_release);
         UnsubscribeFromRadio(radio);
@@ -57731,8 +57786,17 @@ void Start() {
     } else {
         g_sndVolSsoModule = module;
     }
+    g_stopRequested.store(false, std::memory_order_release);
+    HANDLE stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    g_stopEvent.store(stopEvent, std::memory_order_release);
     DWORD threadId = 0;
-    g_thread = CreateThread(nullptr, 0, ThreadProc, nullptr, 0, &threadId);
+    g_thread = CreateThread(nullptr, 0, ThreadProc, stopEvent, 0, &threadId);
+    if (!g_thread) {
+        g_stopEvent.store(nullptr, std::memory_order_release);
+        if (stopEvent) {
+            CloseHandle(stopEvent);
+        }
+    }
     g_threadId.store(threadId, std::memory_order_release);
 }
 
@@ -57740,27 +57804,34 @@ void Stop() {
     if (!g_thread) {
         return;
     }
-    const DWORD threadId = g_threadId.load(std::memory_order_acquire);
-    const ULONGLONG postDeadline = GetTickCount64() + 4000;
-    // The thread may not have its message queue yet.
-    while (!PostThreadMessageW(threadId, WM_QUIT, 0, 0) &&
-           WaitForSingleObject(g_thread, 10) == WAIT_TIMEOUT &&
-           GetTickCount64() < postDeadline) {
+    g_stopRequested.store(true, std::memory_order_release);
+    HANDLE stopEvent = g_stopEvent.load(std::memory_order_acquire);
+    if (stopEvent) {
+        SetEvent(stopEvent);
     }
-    if (WaitForSingleObject(g_thread, 4000) != WAIT_OBJECT_0) {
+    if (const HWND window = g_window.load(std::memory_order_acquire)) {
+        PostMessageW(window, WM_NULL, 0, 0);
+    }
+    if (const DWORD threadId = g_threadId.load(std::memory_order_acquire)) {
+        PostThreadMessageW(threadId, WM_QUIT, 0, 0);
+    }
+    const bool exited = WaitForSingleObject(g_thread, 4000) == WAIT_OBJECT_0;
+    if (!exited) {
         MarkCallbackRevocationFailure(L"VolumeOsd worker exit");
+        g_stopEvent.store(nullptr, std::memory_order_release);
+    } else if (HANDLE ev = g_stopEvent.exchange(nullptr, std::memory_order_acq_rel)) {
+        CloseHandle(ev);
     }
     CloseHandle(g_thread);
     g_thread = nullptr;
+    g_threadId.store(0, std::memory_order_release);
 }
 
 // Once Windhawk has taken the hook away, and the display's thread has stopped
 // the brightness and airplane mode notifications.
 void WaitForCalls() {
-    while (g_callsInFlight.load(std::memory_order_acquire) != 0) {
-        Sleep(10);
-    }
-    if (g_sndVolSsoModule) {
+    if (DrainInFlightCallsBounded(g_callsInFlight, L"VolumeOsd hooks") &&
+        g_sndVolSsoModule) {
         FreeLibrary(g_sndVolSsoModule);
         g_sndVolSsoModule = nullptr;
     }
@@ -57796,6 +57867,8 @@ std::atomic<bool> g_enabled{false};
 std::wstring g_folder;
 HANDLE g_thread = nullptr;
 std::atomic<DWORD> g_threadId{0};
+std::atomic<HANDLE> g_stopEvent{nullptr};
+std::atomic<bool> g_stopRequested{false};
 
 // Each folder of the path that doesn't exist yet.
 bool MakeFolder(std::wstring folder) {
@@ -57907,9 +57980,10 @@ bool Save(const std::wstring& folder, std::wstring& path) {
     return saved;
 }
 
-DWORD WINAPI ThreadProc(void*) {
+DWORD WINAPI ThreadProc(void* param) {
+    HANDLE stopEvent = static_cast<HANDLE>(param);
     const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    MSG message;
+    MSG message{};
     // The thread's queue, for the hot key and for Stop.
     PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE);
     const bool registered =
@@ -57918,8 +57992,8 @@ DWORD WINAPI ThreadProc(void*) {
         ModLog(L"Screenshots: couldn't register Print Screen: %lu",
                GetLastError());
     }
-    while (GetMessageW(&message, nullptr, 0, 0) > 0) {
-        if (message.message == WM_HOTKEY && message.wParam == kHotKey) {
+    auto handleMessage = [](const MSG& msg) {
+        if (msg.message == WM_HOTKEY && msg.wParam == kHotKey) {
             std::wstring path;
             if (Save(g_folder, path)) {
                 ModLog(L"Screenshots: saved %s", path.c_str());
@@ -57927,6 +58001,31 @@ DWORD WINAPI ThreadProc(void*) {
                 ModLog(L"Screenshots: couldn't save in %s: %lu",
                        g_folder.c_str(), GetLastError());
             }
+        }
+    };
+    bool running = !g_stopRequested.load(std::memory_order_acquire);
+    while (running) {
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            if (message.message == WM_QUIT) {
+                running = false;
+                break;
+            }
+            handleMessage(message);
+        }
+        if (!running || g_stopRequested.load(std::memory_order_acquire)) {
+            break;
+        }
+        if (stopEvent) {
+            const DWORD wait = MsgWaitForMultipleObjects(
+                1, &stopEvent, FALSE, INFINITE, QS_ALLINPUT);
+            if (wait == WAIT_OBJECT_0 || wait == WAIT_FAILED) {
+                break;
+            }
+        } else {
+            if (GetMessageW(&message, nullptr, 0, 0) <= 0) {
+                break;
+            }
+            handleMessage(message);
         }
     }
     if (registered) {
@@ -57942,8 +58041,17 @@ void Start() {
     if (!g_enabled.load(std::memory_order_relaxed)) {
         return;
     }
+    g_stopRequested.store(false, std::memory_order_release);
+    HANDLE stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    g_stopEvent.store(stopEvent, std::memory_order_release);
     DWORD threadId = 0;
-    g_thread = CreateThread(nullptr, 0, ThreadProc, nullptr, 0, &threadId);
+    g_thread = CreateThread(nullptr, 0, ThreadProc, stopEvent, 0, &threadId);
+    if (!g_thread) {
+        g_stopEvent.store(nullptr, std::memory_order_release);
+        if (stopEvent) {
+            CloseHandle(stopEvent);
+        }
+    }
     g_threadId.store(threadId, std::memory_order_release);
 }
 
@@ -57951,18 +58059,23 @@ void Stop() {
     if (!g_thread) {
         return;
     }
-    const DWORD threadId = g_threadId.load(std::memory_order_acquire);
-    const ULONGLONG postDeadline = GetTickCount64() + 4000;
-    // The thread may not have its message queue yet.
-    while (!PostThreadMessageW(threadId, WM_QUIT, 0, 0) &&
-           WaitForSingleObject(g_thread, 10) == WAIT_TIMEOUT &&
-           GetTickCount64() < postDeadline) {
+    g_stopRequested.store(true, std::memory_order_release);
+    if (HANDLE stopEvent = g_stopEvent.load(std::memory_order_acquire)) {
+        SetEvent(stopEvent);
     }
-    if (WaitForSingleObject(g_thread, 4000) != WAIT_OBJECT_0) {
+    if (const DWORD threadId = g_threadId.load(std::memory_order_acquire)) {
+        PostThreadMessageW(threadId, WM_QUIT, 0, 0);
+    }
+    const bool exited = WaitForSingleObject(g_thread, 4000) == WAIT_OBJECT_0;
+    if (!exited) {
         MarkCallbackRevocationFailure(L"Screenshots worker exit");
+        g_stopEvent.store(nullptr, std::memory_order_release);
+    } else if (HANDLE ev = g_stopEvent.exchange(nullptr, std::memory_order_acq_rel)) {
+        CloseHandle(ev);
     }
     CloseHandle(g_thread);
     g_thread = nullptr;
+    g_threadId.store(0, std::memory_order_release);
 }
 
 } // namespace Screenshots
@@ -59223,6 +59336,8 @@ SecondarySlideshow::LayoutMode g_slideshowLayout =
 #endif
 HANDLE g_thread = nullptr;
 std::atomic<DWORD> g_threadId{0};
+std::atomic<HANDLE> g_stopEvent{nullptr};
+std::atomic<bool> g_stopRequested{false};
 constexpr wchar_t kWindowClass[] = L"Windhawk.LogonUITweaks.OtherMonitor";
 constexpr UINT_PTR kRebuildTimer = 1;
 constexpr UINT_PTR kColorTimer = 2;
@@ -59699,7 +59814,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
     return DefWindowProcW(window, message, wParam, lParam);
 }
 
-DWORD WINAPI ThreadProc(void*) {
+DWORD WINAPI ThreadProc(void* param) {
+    HANDLE stopEvent = static_cast<HANDLE>(param);
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSEXW windowClass{};
     windowClass.cbSize = sizeof(windowClass);
@@ -59707,7 +59823,7 @@ DWORD WINAPI ThreadProc(void*) {
     windowClass.hInstance = instance;
     windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     windowClass.lpszClassName = kWindowClass;
-    MSG message;
+    MSG message{};
     PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE);
     Frames frames;
     if (!RegisterClassExW(&windowClass)) {
@@ -59772,9 +59888,32 @@ DWORD WINAPI ThreadProc(void*) {
             SetTimer(frames.listener, kMirrorTimer, kMirrorIntervalMs, nullptr);
         }
     }
-    while (GetMessageW(&message, nullptr, 0, 0) > 0) {
-        TranslateMessage(&message);
-        DispatchMessageW(&message);
+    bool running = !g_stopRequested.load(std::memory_order_acquire);
+    while (running) {
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            if (message.message == WM_QUIT) {
+                running = false;
+                break;
+            }
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        if (!running || g_stopRequested.load(std::memory_order_acquire)) {
+            break;
+        }
+        if (stopEvent) {
+            const DWORD wait = MsgWaitForMultipleObjects(
+                1, &stopEvent, FALSE, INFINITE, QS_ALLINPUT);
+            if (wait == WAIT_OBJECT_0 || wait == WAIT_FAILED) {
+                break;
+            }
+        } else {
+            if (GetMessageW(&message, nullptr, 0, 0) <= 0) {
+                break;
+            }
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
     }
 #ifdef LOGONUI_HAS_SECONDARY_SLIDESHOW
     if (slideshow) {
@@ -59895,8 +60034,17 @@ void Start() {
     if (g_mode.load(std::memory_order_relaxed) == kWindows10) {
         return;
     }
+    g_stopRequested.store(false, std::memory_order_release);
+    HANDLE stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    g_stopEvent.store(stopEvent, std::memory_order_release);
     DWORD threadId = 0;
-    g_thread = CreateThread(nullptr, 0, ThreadProc, nullptr, 0, &threadId);
+    g_thread = CreateThread(nullptr, 0, ThreadProc, stopEvent, 0, &threadId);
+    if (!g_thread) {
+        g_stopEvent.store(nullptr, std::memory_order_release);
+        if (stopEvent) {
+            CloseHandle(stopEvent);
+        }
+    }
     g_threadId.store(threadId, std::memory_order_release);
 }
 
@@ -59904,17 +60052,23 @@ void Stop() {
     if (!g_thread) {
         return;
     }
-    const DWORD threadId = g_threadId.load(std::memory_order_acquire);
-    const ULONGLONG postDeadline = GetTickCount64() + 4000;
-    while (!PostThreadMessageW(threadId, WM_QUIT, 0, 0) &&
-           WaitForSingleObject(g_thread, 10) == WAIT_TIMEOUT &&
-           GetTickCount64() < postDeadline) {
+    g_stopRequested.store(true, std::memory_order_release);
+    if (HANDLE stopEvent = g_stopEvent.load(std::memory_order_acquire)) {
+        SetEvent(stopEvent);
     }
-    if (WaitForSingleObject(g_thread, 4000) != WAIT_OBJECT_0) {
+    if (const DWORD threadId = g_threadId.load(std::memory_order_acquire)) {
+        PostThreadMessageW(threadId, WM_QUIT, 0, 0);
+    }
+    const bool exited = WaitForSingleObject(g_thread, 4000) == WAIT_OBJECT_0;
+    if (!exited) {
         MarkCallbackRevocationFailure(L"SecondaryMonitors worker exit");
+        g_stopEvent.store(nullptr, std::memory_order_release);
+    } else if (HANDLE ev = g_stopEvent.exchange(nullptr, std::memory_order_acq_rel)) {
+        CloseHandle(ev);
     }
     CloseHandle(g_thread);
     g_thread = nullptr;
+    g_threadId.store(0, std::memory_order_release);
 }
 
 } // namespace SecondaryMonitors

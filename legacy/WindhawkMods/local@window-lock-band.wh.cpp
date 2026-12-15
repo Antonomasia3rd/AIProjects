@@ -533,9 +533,13 @@ static std::wstring ExpandEnv(LPCWSTR v) {
 
 static std::wstring FullPath(LPCWSTR v) {
     if (!v || !*v) return {};
-    WCHAR buf[MAX_PATH]{};
-    if (GetFullPathNameW(v, MAX_PATH, buf, nullptr)) return buf;
-    return v;
+    DWORD needed = GetFullPathNameW(v, 0, nullptr, nullptr);
+    if (needed == 0) return v;
+    std::wstring buf(needed, L'\0');
+    DWORD written = GetFullPathNameW(v, needed, buf.data(), nullptr);
+    if (written == 0 || written >= needed) return v;
+    buf.resize(written);
+    return buf;
 }
 
 static bool WildcardMatchI(LPCWSTR pat, LPCWSTR text) {
@@ -1651,14 +1655,26 @@ BOOL Wh_ModInit() {
 
     WaitForSingleObject(g_threadReadyEvt, 5000);
 
-    // ---- Start IAM trigger thread (joined during Wh_ModUninit) ----
-    g_iamTriggerThread = CreateThread(nullptr, 0, IAMTriggerThreadProc, nullptr, 0, nullptr);
-
     size_t initialRuleCount = 0;
+    bool hasActiveProcessRules = false;
     {
         std::lock_guard<std::mutex> lk(g_bandRulesMtx);
         initialRuleCount = g_bandRules.size();
+        for (const auto& r : g_bandRules) {
+            if (!r.processPatterns.empty()) {
+                hasActiveProcessRules = true;
+                break;
+            }
+        }
     }
+
+    // ---- Start IAM trigger thread only when active process rules exist ----
+    if (hasActiveProcessRules) {
+        g_iamTriggerThread = CreateThread(nullptr, 0, IAMTriggerThreadProc, nullptr, 0, nullptr);
+    } else {
+        Wh_Log(L"[LockBand] No active process rules configured; skipping synthetic IAM trigger");
+    }
+
     Wh_Log(L"[LockBand] Initialised. %Iu band rule(s)", initialRuleCount);
     return TRUE;
 }

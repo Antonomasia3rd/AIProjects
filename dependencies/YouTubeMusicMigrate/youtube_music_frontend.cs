@@ -88,10 +88,11 @@ static class YouTubeMusicMigrate
             if (intent != null && (configure || show || tray || startup || changes.Count != 0))
                 throw new ArgumentException("Worker execution cannot be combined with configuration, tray or Startup changes.");
             if (overrides.Count != 0 && intent == null) throw new ArgumentException("--arg requires explicit --run or --menu.");
-            if (tray && (configure || show || (changes.Count != 0 && !startup))) throw new ArgumentException("Tray mode accepts --ini and optional Startup management.");
-            if (startup && (configure || show)) throw new ArgumentException("Startup management is separate from offline configuration/inspection.");
+            bool hasNonStartupChanges = changes.Keys.Any(k => !String.Equals(k, "RunAtStartup", StringComparison.OrdinalIgnoreCase));
+            if (tray && (configure || show || hasNonStartupChanges || (changes.Count != 0 && !startup))) throw new ArgumentException("Tray mode accepts --ini and optional Startup management.");
+            if (startup && (configure || show || hasNonStartupChanges)) throw new ArgumentException("Startup management is separate from offline configuration/inspection.");
             if (changes.ContainsKey("RunAtStartup") && !startup) throw new ArgumentException("Use --startup or --no-startup; offline configuration never changes Startup integration.");
-            if (changes.Count != 0 && !configure && !startup) throw new ArgumentException("--set requires --configure-only or explicit Startup management.");
+            if (hasNonStartupChanges && !configure) throw new ArgumentException("--set requires --configure-only.");
             string root = DefaultDataRoot(); string ini = IniPath(suppliedIni, root);
             if (startup)
             {

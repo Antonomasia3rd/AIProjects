@@ -33,8 +33,14 @@ public static class ManagedRegistryNotificationApp
         public void Stop() { if (service != null) service.StopCurrentUser(); }
         public void Dispose()
         {
-            Stop();
-            if (service != null) { service.Dispose(); service = null; }
+            try
+            {
+                Stop();
+            }
+            finally
+            {
+                if (service != null) { service.Dispose(); service = null; }
+            }
         }
     }
 

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 
@@ -571,7 +572,7 @@ namespace AIProjects.Dependencies
                     if (inTargetSection && firstSectionHeader < 0) firstSectionHeader = i;
                     continue;
                 }
-                if (!inTargetSection || trimmed.Length == 0 || trimmed.StartsWith(";") || trimmed.StartsWith("#"))
+                if (!inTargetSection || trimmed.Length == 0 || trimmed.StartsWith(";") || trimmed.StartsWith("#") || trimmed.StartsWith("["))
                     continue;
                 int equals = trimmed.IndexOf('=');
                 if (equals > 0 && UnquoteIniString(trimmed.Substring(0, equals)).Equals(key, StringComparison.OrdinalIgnoreCase))
@@ -775,16 +776,34 @@ namespace AIProjects.Dependencies
             }
         }
 
+        static bool IsLocalSystemCaller()
+        {
+            try
+            {
+                using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+                {
+                    return identity != null && identity.User != null &&
+                        identity.User.IsWellKnown(WellKnownSidType.LocalSystemSid);
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         static Mutex CreateMutationMutex(ManagedIniFileSpec spec)
         {
             bool createdNew;
+            bool privilegedOnly = IsLocalSystemCaller() ||
+                ManagedNamedObjects.IsProtectedProgramFilesPath(spec.FilePath);
             return ManagedNamedObjects.CreateMutex(
                 false,
                 ManagedNamedObjects.MachineScopedName(
                     "ConfigIni",
                     NormalizePath(spec.FilePath)),
                 true,
-                ManagedNamedObjects.IsProtectedProgramFilesPath(spec.FilePath),
+                privilegedOnly,
                 out createdNew);
         }
 
@@ -899,7 +918,8 @@ namespace AIProjects.Dependencies
                 string candidate = rawLine ?? "";
                 if (firstLine)
                 {
-                    candidate = candidate.TrimStart('\uFEFF');
+                    if (candidate.Length > 0 && candidate[0] == '\uFEFF')
+                        candidate = candidate.Substring(1);
                     firstLine = false;
                 }
                 string line = candidate.Trim();
@@ -960,7 +980,10 @@ namespace AIProjects.Dependencies
         static bool TryParseSectionHeader(string text, out string name)
         {
             name = null;
-            string value = (text ?? "").TrimStart('\uFEFF').Trim();
+            string raw = text ?? "";
+            if (raw.Length > 0 && raw[0] == '\uFEFF')
+                raw = raw.Substring(1);
+            string value = raw.Trim();
             if (value.Length == 0 || value[0] != '[')
                 return false;
             char quote = '\0';
@@ -1011,9 +1034,9 @@ namespace AIProjects.Dependencies
                 ++pos;
             if (pos >= value.Length)
                 return false;
-            // If only whitespace precedes an inline comment (';' or '#'), the quote
+            // If only optional whitespace precedes an inline comment (';' or '#'), the quote
             // before `start` closes the value; do not scan into the comment text.
-            if (pos > start && (value[pos] == ';' || value[pos] == '#'))
+            if (value[pos] == ';' || value[pos] == '#')
                 return false;
             for (int i = pos; i < value.Length; ++i)
                 if (value[i] == quote && !IsBackslashEscaped(value, i))

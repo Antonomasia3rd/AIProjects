@@ -573,6 +573,8 @@ void TestApplicationSelection()
     select.instance=2;Check(winrt::get_abi(SelectNativeSmtcSession(manager,select))==winrt::get_abi(third),"second session from the same application can be selected independently");
     select.instance=3;Check(SelectNativeSmtcSession(manager,select)==nullptr,"missing selected occurrence never controls a different session");
     select.instance=0;select.appId=L"missing";Check(SelectNativeSmtcSession(manager,select)==nullptr,"missing selected application never falls through to Windows-current");
+    a->appId=L"  A  ";a2->appId=L" A ";state->current=third;select.appId=L"A";select.instance=0;roster.clear();
+    Check(winrt::get_abi(SelectNativeSmtcSession(manager,select,&roster))==winrt::get_abi(third)&&roster==std::vector<std::wstring>({L"A",L"B"}),"native selector stores and compares normalized application IDs");
     std::wstring value=L"65",error;Check(!NormalizeSmtcSelectionSetting(L"sessioninstance",value,error),"session occurrence is bounded");
     value=L"bad\napp";Check(!NormalizeSmtcSelectionSetting(L"sessionappid",value,error),"application identifiers reject multiline content");
     state->current=nullptr;state->sessions.clear();manager=nullptr;
