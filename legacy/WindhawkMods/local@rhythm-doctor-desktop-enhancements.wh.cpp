@@ -1,16 +1,25 @@
 // ==WindhawkMod==
-// @id              rhythm-doctor-multiwindow-taskbar
-// @name            Rhythm Doctor multi-window taskbar entries
-// @description     Gives every auxiliary Rhythm Doctor window its own taskbar button, and keeps windows that are still offscreen out of the taskbar
-// @version         0.7.0
-// @author          ChatGPT, Claude
+// @id              rhythm-doctor-desktop-enhancements
+// @name            Rhythm Doctor Desktop Enhancements
+// @description     Enhances Rhythm Doctor's real desktop window-dance mode: gives every auxiliary window its own taskbar button and syncs the real Windows wallpaper with Desktop Color events
+// @version         0.8.0
+// @author          ChatGPT, Claude, Gemini
 // @include         Rhythm Doctor.exe
-// @compilerOptions -lole32 -lshell32 -luuid
+// @compilerOptions -lole32 -lshell32 -luuid -lgdi32 -ld2d1 -ld3d11 -ldxgi -lwindowscodecs
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
 /*
-# Rhythm Doctor multi-window taskbar entries
+# Rhythm Doctor Desktop Enhancements
+
+Enhances Rhythm Doctor's real desktop window-dance mode (`RealWindowChoreographer`)
+with two features inside `Rhythm Doctor.exe` (no `explorer.exe` injection):
+
+1. **Multi-window taskbar entries:** gives every auxiliary `multiwindow` its own
+   taskbar button and keeps offscreen parked windows out of the taskbar.
+2. **Real desktop wallpaper color/hue sync (v0.8):** mirrors simulated-mode
+   `DesktopColor` level events onto your real Windows desktop wallpaper in real
+   time at 60 FPS using GPU Direct2D effects behind your desktop icons.
 
 Rhythm Doctor's window-dance levels open extra top-level windows of class
 `multiwindow`. They are owned by a hidden helper window (`multiwindow_parent`),
@@ -100,6 +109,33 @@ the game tried to change the extended style and the mod kept the taskbar bits).
 `HOLD`, `REVEAL` and `PARK` lines (with the window rectangle) are logged as well.
 If a level still misbehaves, report the `CREATE-W`, `TRACK`, `STYLE`, `HOLD`,
 `REVEAL`, `PARK` and `ACTIVITY` lines.
+
+## Real desktop wallpaper sync (v0.8)
+
+In Rhythm Doctor's `Assembly-CSharp.dll`, `RDLevelEditor.LevelEvent_DesktopColor`
+animates `scnGame.simulateWD.background.m_Color` via DOTween even when the level
+runs in real desktop mode (`RealWindowChoreographer`). This mod reads that live
+color through `mono-2.0-bdwgc.dll` and renders a GPU-accelerated Direct2D effect
+directly behind your desktop icons (supporting both Windows 11 24H2/26100/26200+
+raised-desktop `Progman` layering and classic Windows 10/11 `WorkerW` layering):
+
+* **`hue` (default):** shifts the real wallpaper's hue (`CLSID_D2D1HueRotation`)
+  and brightness/saturation (`CLSID_D2D1ColorMatrix`) relative to the game's
+  default `RDConstants.simulatedDesktopColor`.
+* **`tint`:** multiplies/tints the real wallpaper by the normalized event color.
+* **`overlay`:** renders a translucent color overlay without replacing the
+  underlying wallpaper, compatible with animated wallpapers (Wallpaper Engine,
+  Lively Wallpaper).
+* Never writes to disk or registry; levels without `DesktopColor` events leave
+  the desktop untouched, and leaving the level or disabling the mod restores the
+  native wallpaper immediately.
+
+## Changes since v0.7.0
+
+* Rebranded to **Rhythm Doctor Desktop Enhancements** (`rhythm-doctor-desktop-enhancements`).
+* New: Real desktop wallpaper color/hue sync (`enableWallpaperSync`,
+  `wallpaperColorMode`, `wallpaperEffectIntensity`, `wallpaperFps`,
+  `wallpaperClearOnPause`, `logWallpaperSync`).
 
 ## Changes since v0.6.0
 
@@ -194,6 +230,28 @@ If a level still misbehaves, report the `CREATE-W`, `TRACK`, `STYLE`, `HOLD`,
 - experimentalNoOwnerAtCreation: 0
   $name: "EXPERIMENT: Create multiwindow HWNDs without their hidden owner"
   $description: Dangerous diagnostic. Off by default. Requires starting a fresh level after enabling; disabling and restarting the game restores the stock creation path. May affect z-order, minimization and cleanup.
+- enableWallpaperSync: 1
+  $name: Sync real desktop wallpaper with Desktop Color events
+  $description: Mirrors Rhythm Doctor's simulated DesktopColor level events onto your real Windows wallpaper when playing in real desktop window-dance mode. No explorer.exe injection or disk writes.
+- wallpaperColorMode: hue
+  $name: Wallpaper color effect mode
+  $description: How DesktopColor events transform your real wallpaper.
+  $options:
+  - hue: Hue shift + brightness (recommended)
+  - tint: Color multiply / tint
+  - overlay: Translucent overlay (for animated wallpapers)
+- wallpaperEffectIntensity: 100
+  $name: Wallpaper effect intensity (%)
+  $description: Strength of the wallpaper hue/tint/overlay effect, from 0 to 100.
+- wallpaperFps: 60
+  $name: Wallpaper sync frame rate (FPS)
+  $description: Target update rate (15 to 120 FPS) while a DesktopColor transition is animating. Idle levels use near-zero CPU.
+- wallpaperClearOnPause: 0
+  $name: Restore original wallpaper while paused
+  $description: Temporarily hides the wallpaper effect whenever the game is paused.
+- logWallpaperSync: 0
+  $name: Log wallpaper sync state and color transitions
+  $description: Prints diagnostic WALLPAPER lines to the Windhawk log when attaching to Mono, the desktop layer, or applying DesktopColor updates.
 */
 // ==/WindhawkModSettings==
 
@@ -204,8 +262,16 @@ If a level still misbehaves, report the `CREATE-W`, `TRACK`, `STYLE`, `HOLD`,
 #include <shobjidl.h>
 #include <shellapi.h>
 #include <propidl.h>
+#include <d2d1.h>
+#include <d2d1_1.h>
+#include <d2d1effects.h>
+#include <d3d11.h>
+#include <dxgi1_2.h>
+#include <wincodec.h>
 
 #include <algorithm>
+#include <cmath>
+#include <type_traits>
 #include <atomic>
 #include <cstdint>
 #include <cwchar>
@@ -243,8 +309,15 @@ bool g_hideOffscreenWindows = true;
 std::wstring g_hostWindowClass = L"UnityWndClass";
 DWORD g_pollMs = 250;
 DWORD g_hostRestoreGraceMs = 1000;
+bool g_enableWallpaperSync = true;
+std::wstring g_wallpaperColorMode = L"hue";
+int g_wallpaperEffectIntensity = 100;
+int g_wallpaperFps = 60;
+bool g_wallpaperClearOnPause = false;
+bool g_logWallpaperSync = false;
 HANDLE g_stopEvent = nullptr;
 HANDLE g_worker = nullptr;
+HANDLE g_wallpaperWorker = nullptr;
 // Auto-reset event the hooks signal when the worker has visibility work to do.
 HANDLE g_wakeEvent = nullptr;
 SRWLOCK g_wakeEventLock = SRWLOCK_INIT;
@@ -1494,6 +1567,1232 @@ DWORD WINAPI WorkerThread(LPVOID) {
     return 0;
 }
 
+
+// ---------------------------------------------------------------------------
+// Real desktop wallpaper color/hue sync (v0.8)
+//
+// Reads Rhythm Doctor's live simulated desktop color
+// (`scnGame.simulateWD.background.m_Color`) via Mono's embedded C API in
+// `mono-2.0-bdwgc.dll` whenever `scnGame.windowChoreographer` is a
+// `RealWindowChoreographer`, and renders a GPU-accelerated Direct2D effect
+// directly behind desktop icons (Windows 11 24H2/26100/26200+ raised desktop
+// and classic Windows 10/11 WorkerW).
+// ---------------------------------------------------------------------------
+namespace wallpaper_sync {
+
+constexpr GUID kClsidD2D1ColorMatrix = {
+    0x921f03d6, 0x641c, 0x47df,
+    {0x85, 0x2d, 0xb4, 0xbb, 0x61, 0x53, 0xae, 0x11}};
+constexpr GUID kClsidD2D1HueRotation = {
+    0x0f4458ec, 0x4b32, 0x491b,
+    {0x9e, 0x85, 0xbd, 0x73, 0xf4, 0x4d, 0x3e, 0xb6}};
+constexpr wchar_t kWallpaperHostClass[] = L"WindhawkRDWallpaperHost";
+
+struct UnityColor {
+    float r = 1.0f;
+    float g = 1.0f;
+    float b = 1.0f;
+    float a = 1.0f;
+};
+
+struct HsvColor {
+    float h = 0.0f;  // degrees [0, 360)
+    float s = 0.0f;  // [0, 1]
+    float v = 0.0f;  // [0, 1]
+};
+
+float Clamp01(float x) {
+    return x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f : x);
+}
+
+float ColorDistanceRgb(const UnityColor& a, const UnityColor& b) {
+    float dr = std::fabs(a.r - b.r);
+    float dg = std::fabs(a.g - b.g);
+    float db = std::fabs(a.b - b.b);
+    return std::max(dr, std::max(dg, db));
+}
+
+HsvColor RgbToHsv(const UnityColor& c) {
+    float r = Clamp01(c.r);
+    float g = Clamp01(c.g);
+    float b = Clamp01(c.b);
+    float maxC = std::max(r, std::max(g, b));
+    float minC = std::min(r, std::min(g, b));
+    float delta = maxC - minC;
+
+    HsvColor out;
+    out.v = maxC;
+    out.s = (maxC > 1e-5f) ? (delta / maxC) : 0.0f;
+    if (delta <= 1e-5f) {
+        out.h = 0.0f;
+    } else if (maxC == r) {
+        out.h = 60.0f * std::fmod(((g - b) / delta), 6.0f);
+    } else if (maxC == g) {
+        out.h = 60.0f * (((b - r) / delta) + 2.0f);
+    } else {
+        out.h = 60.0f * (((r - g) / delta) + 4.0f);
+    }
+    if (out.h < 0.0f) out.h += 360.0f;
+    return out;
+}
+
+template <typename T>
+void SafeRelease(T*& ptr) {
+    if (ptr) {
+        ptr->Release();
+        ptr = nullptr;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Mono C API reader for Rhythm Doctor's live DesktopColor state
+// ---------------------------------------------------------------------------
+struct MonoDomain;
+struct MonoThread;
+struct MonoAssembly;
+struct MonoImage;
+struct MonoClass;
+struct MonoClassField;
+struct MonoVTable;
+struct MonoObject;
+
+using mono_get_root_domain_t = MonoDomain* (*)(void);
+using mono_thread_attach_t = MonoThread* (*)(MonoDomain*);
+using mono_thread_detach_t = void (*)(MonoThread*);
+using mono_assembly_foreach_t = void (*)(void (*)(void*, void*), void*);
+using mono_assembly_get_image_t = MonoImage* (*)(MonoAssembly*);
+using mono_image_get_name_t = const char* (*)(MonoImage*);
+using mono_class_from_name_t = MonoClass* (*)(MonoImage*, const char*, const char*);
+using mono_class_get_parent_t = MonoClass* (*)(MonoClass*);
+using mono_class_get_field_from_name_t = MonoClassField* (*)(MonoClass*, const char*);
+using mono_field_get_value_t = void (*)(MonoObject*, MonoClassField*, void*);
+using mono_field_static_get_value_t = void (*)(MonoVTable*, MonoClassField*, void*);
+using mono_class_vtable_t = MonoVTable* (*)(MonoDomain*, MonoClass*);
+using mono_object_get_class_t = MonoClass* (*)(MonoObject*);
+
+struct GameDesktopState {
+    bool inRealDesktopLevel = false;
+    bool paused = false;
+    bool hasDefaultColor = false;
+    void* gameInstance = nullptr;
+    UnityColor bgColor{};
+    UnityColor defaultColor{};
+};
+
+class MonoDesktopReader {
+ public:
+    ~MonoDesktopReader() { Detach(); }
+
+    void Detach() {
+        if (m_attachedThread && m_mono_thread_detach) {
+            m_mono_thread_detach(m_attachedThread);
+            m_attachedThread = nullptr;
+        }
+    }
+
+    bool Poll(GameDesktopState& out) {
+        out = GameDesktopState{};
+        if (!EnsureInitialized()) return false;
+
+        MonoVTable* scnBaseVTable = m_mono_class_vtable(m_domain, m_scnBaseClass);
+        if (!scnBaseVTable) return false;
+
+        MonoObject* inst = nullptr;
+        m_mono_field_static_get_value(scnBaseVTable, m_scnBaseInstanceField, &inst);
+        if (!IsUnityObjectAlive(inst)) return true;
+        if (m_mono_object_get_class(inst) != m_scnGameClass) return true;
+
+        MonoObject* choreo = nullptr;
+        m_mono_field_get_value(inst, m_windowChoreographerField, &choreo);
+        if (!choreo || m_mono_object_get_class(choreo) != m_realChoreoClass) {
+            return true;
+        }
+
+        MonoObject* simWd = nullptr;
+        m_mono_field_get_value(inst, m_simulateWdField, &simWd);
+        if (!IsUnityObjectAlive(simWd)) return true;
+
+        MonoObject* bg = nullptr;
+        m_mono_field_get_value(simWd, m_simWdBackgroundField, &bg);
+        if (!IsUnityObjectAlive(bg)) return true;
+
+        if (!m_graphicColorField) {
+            MonoClass* bgClass = m_mono_object_get_class(bg);
+            m_graphicColorField = FindFieldInHierarchy(bgClass, "m_Color");
+            if (!m_graphicColorField) {
+                if (!m_loggedMissingColorField) {
+                    Wh_Log(L"WALLPAPER: Graphic.m_Color field not found");
+                    m_loggedMissingColorField = true;
+                }
+                return false;
+            }
+        }
+
+        UnityColor currentColor{};
+        m_mono_field_get_value(bg, m_graphicColorField, &currentColor);
+
+        uint8_t pausedByte = 0;
+        if (m_scnGamePausedField) {
+            m_mono_field_get_value(inst, m_scnGamePausedField, &pausedByte);
+        }
+
+        if (m_rdConstantsClass && m_rdConstantsDataField &&
+            m_rdConstantsDesktopColorField) {
+            MonoVTable* constVTable =
+                m_mono_class_vtable(m_domain, m_rdConstantsClass);
+            if (constVTable) {
+                MonoObject* constData = nullptr;
+                m_mono_field_static_get_value(
+                    constVTable, m_rdConstantsDataField, &constData);
+                if (IsUnityObjectAlive(constData)) {
+                    m_mono_field_get_value(
+                        constData, m_rdConstantsDesktopColorField,
+                        &out.defaultColor);
+                    out.hasDefaultColor = true;
+                }
+            }
+        }
+
+        out.inRealDesktopLevel = true;
+        out.paused = pausedByte != 0;
+        out.gameInstance = inst;
+        out.bgColor = currentColor;
+        return true;
+    }
+
+ private:
+    struct FindImageCtx {
+        MonoDesktopReader* self;
+        const char* targetName;
+        MonoImage* found;
+    };
+
+    static void AssemblyCallback(void* assemblyPtr, void* userData) {
+        auto* ctx = reinterpret_cast<FindImageCtx*>(userData);
+        if (!ctx || ctx->found || !assemblyPtr) return;
+        MonoImage* img = ctx->self->m_mono_assembly_get_image(
+            reinterpret_cast<MonoAssembly*>(assemblyPtr));
+        if (!img) return;
+        const char* name = ctx->self->m_mono_image_get_name(img);
+        if (name && _stricmp(name, ctx->targetName) == 0) {
+            ctx->found = img;
+        }
+    }
+
+    MonoClassField* FindFieldInHierarchy(MonoClass* klass, const char* name) {
+        while (klass) {
+            MonoClassField* field =
+                m_mono_class_get_field_from_name(klass, name);
+            if (field) return field;
+            klass = m_mono_class_get_parent(klass);
+        }
+        return nullptr;
+    }
+
+    bool IsUnityObjectAlive(MonoObject* obj) {
+        if (!obj) return false;
+        if (!m_unityCachedPtrField) {
+            MonoClass* klass = m_mono_object_get_class(obj);
+            m_unityCachedPtrField = FindFieldInHierarchy(klass, "m_CachedPtr");
+            if (!m_unityCachedPtrField) return true;
+        }
+        void* cachedPtr = nullptr;
+        m_mono_field_get_value(obj, m_unityCachedPtrField, &cachedPtr);
+        return cachedPtr != nullptr;
+    }
+
+    bool EnsureInitialized() {
+        if (m_ready) return true;
+
+        HMODULE mono = GetModuleHandleW(L"mono-2.0-bdwgc.dll");
+        if (!mono) return false;
+
+        auto loadProc = [mono](auto& outFn, const char* name) {
+            void* sym = reinterpret_cast<void*>(GetProcAddress(mono, name));
+            outFn = reinterpret_cast<std::decay_t<decltype(outFn)>>(sym);
+        };
+        if (!m_apiBound) {
+            loadProc(m_mono_get_root_domain, "mono_get_root_domain");
+            loadProc(m_mono_thread_attach, "mono_thread_attach");
+            loadProc(m_mono_thread_detach, "mono_thread_detach");
+            loadProc(m_mono_assembly_foreach, "mono_assembly_foreach");
+            loadProc(m_mono_assembly_get_image, "mono_assembly_get_image");
+            loadProc(m_mono_image_get_name, "mono_image_get_name");
+            loadProc(m_mono_class_from_name, "mono_class_from_name");
+            loadProc(m_mono_class_get_parent, "mono_class_get_parent");
+            loadProc(m_mono_class_get_field_from_name, "mono_class_get_field_from_name");
+            loadProc(m_mono_field_get_value, "mono_field_get_value");
+            loadProc(m_mono_field_static_get_value, "mono_field_static_get_value");
+            loadProc(m_mono_class_vtable, "mono_class_vtable");
+            loadProc(m_mono_object_get_class, "mono_object_get_class");
+
+            if (!m_mono_get_root_domain || !m_mono_thread_attach ||
+                !m_mono_thread_detach || !m_mono_assembly_foreach ||
+                !m_mono_assembly_get_image || !m_mono_image_get_name ||
+                !m_mono_class_from_name || !m_mono_class_get_parent ||
+                !m_mono_class_get_field_from_name || !m_mono_field_get_value ||
+                !m_mono_field_static_get_value || !m_mono_class_vtable ||
+                !m_mono_object_get_class) {
+                if (!m_loggedApiError) {
+                    Wh_Log(L"WALLPAPER: Required Mono exports missing in mono-2.0-bdwgc.dll");
+                    m_loggedApiError = true;
+                }
+                return false;
+            }
+            m_apiBound = true;
+        }
+
+        m_domain = m_mono_get_root_domain();
+        if (!m_domain) return false;
+        if (!m_attachedThread) {
+            m_attachedThread = m_mono_thread_attach(m_domain);
+            if (!m_attachedThread) return false;
+        }
+
+        FindImageCtx ctx{this, "Assembly-CSharp", nullptr};
+        m_mono_assembly_foreach(AssemblyCallback, &ctx);
+        if (!ctx.found) return false;
+        MonoImage* gameImg = ctx.found;
+
+        m_scnBaseClass = m_mono_class_from_name(gameImg, "", "scnBase");
+        m_scnGameClass = m_mono_class_from_name(gameImg, "", "scnGame");
+        m_realChoreoClass =
+            m_mono_class_from_name(gameImg, "", "RealWindowChoreographer");
+        m_simulateWdClass =
+            m_mono_class_from_name(gameImg, "", "SimulateWDController");
+        m_rdConstantsClass = m_mono_class_from_name(gameImg, "", "RDConstants");
+
+        if (!m_scnBaseClass || !m_scnGameClass || !m_realChoreoClass ||
+            !m_simulateWdClass) {
+            return false;
+        }
+
+        m_scnBaseInstanceField =
+            FindFieldInHierarchy(m_scnBaseClass, "_instance");
+        m_windowChoreographerField =
+            FindFieldInHierarchy(m_scnGameClass, "windowChoreographer");
+        m_simulateWdField = FindFieldInHierarchy(m_scnGameClass, "simulateWD");
+        m_scnGamePausedField = FindFieldInHierarchy(m_scnGameClass, "paused");
+        m_simWdBackgroundField =
+            FindFieldInHierarchy(m_simulateWdClass, "background");
+
+        if (m_rdConstantsClass) {
+            m_rdConstantsDataField =
+                FindFieldInHierarchy(m_rdConstantsClass, "internalData");
+            m_rdConstantsDesktopColorField = FindFieldInHierarchy(
+                m_rdConstantsClass, "simulatedDesktopColor");
+        }
+
+        if (!m_scnBaseInstanceField || !m_windowChoreographerField ||
+            !m_simulateWdField || !m_simWdBackgroundField) {
+            return false;
+        }
+
+        m_ready = true;
+        if (g_logWallpaperSync) {
+            Wh_Log(L"WALLPAPER: Bound Mono Assembly-CSharp DesktopColor symbols");
+        }
+        return true;
+    }
+
+    bool m_apiBound = false;
+    bool m_ready = false;
+    bool m_loggedApiError = false;
+    bool m_loggedMissingColorField = false;
+
+    mono_get_root_domain_t m_mono_get_root_domain = nullptr;
+    mono_thread_attach_t m_mono_thread_attach = nullptr;
+    mono_thread_detach_t m_mono_thread_detach = nullptr;
+    mono_assembly_foreach_t m_mono_assembly_foreach = nullptr;
+    mono_assembly_get_image_t m_mono_assembly_get_image = nullptr;
+    mono_image_get_name_t m_mono_image_get_name = nullptr;
+    mono_class_from_name_t m_mono_class_from_name = nullptr;
+    mono_class_get_parent_t m_mono_class_get_parent = nullptr;
+    mono_class_get_field_from_name_t m_mono_class_get_field_from_name = nullptr;
+    mono_field_get_value_t m_mono_field_get_value = nullptr;
+    mono_field_static_get_value_t m_mono_field_static_get_value = nullptr;
+    mono_class_vtable_t m_mono_class_vtable = nullptr;
+    mono_object_get_class_t m_mono_object_get_class = nullptr;
+
+    MonoDomain* m_domain = nullptr;
+    MonoThread* m_attachedThread = nullptr;
+    MonoClass* m_scnBaseClass = nullptr;
+    MonoClass* m_scnGameClass = nullptr;
+    MonoClass* m_realChoreoClass = nullptr;
+    MonoClass* m_simulateWdClass = nullptr;
+    MonoClass* m_rdConstantsClass = nullptr;
+    MonoClassField* m_scnBaseInstanceField = nullptr;
+    MonoClassField* m_windowChoreographerField = nullptr;
+    MonoClassField* m_simulateWdField = nullptr;
+    MonoClassField* m_scnGamePausedField = nullptr;
+    MonoClassField* m_simWdBackgroundField = nullptr;
+    MonoClassField* m_rdConstantsDataField = nullptr;
+    MonoClassField* m_rdConstantsDesktopColorField = nullptr;
+    MonoClassField* m_unityCachedPtrField = nullptr;
+    MonoClassField* m_graphicColorField = nullptr;
+};
+
+// ---------------------------------------------------------------------------
+// Desktop wallpaper layer host + Direct2D 1.1 GPU effect renderer
+// ---------------------------------------------------------------------------
+struct DesktopHostTarget {
+    HWND parent = nullptr;
+    HWND insertAfter = nullptr;  // SHELLDLL_DefView on Win11 24H2+ raised desktop
+    HWND workerBelow = nullptr;  // WorkerW child on Win11 24H2+ raised desktop
+    bool raisedDesktop = false;
+};
+
+BOOL CALLBACK FindClassicWorkerWProc(HWND hwnd, LPARAM lParam) {
+    HWND defView = FindWindowExW(hwnd, nullptr, L"SHELLDLL_DefView", nullptr);
+    if (defView) {
+        auto* outWorker = reinterpret_cast<HWND*>(lParam);
+        *outWorker = FindWindowExW(nullptr, hwnd, L"WorkerW", nullptr);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+DesktopHostTarget FindDesktopHostTarget() {
+    DesktopHostTarget target;
+    HWND progman = FindWindowW(L"Progman", nullptr);
+    if (!progman) return target;
+
+    DWORD_PTR result = 0;
+    SendMessageTimeoutW(progman, 0x052C, 0xD, 0x1, SMTO_NORMAL, 1000, &result);
+
+    LONG_PTR progmanEx = GetWindowLongPtrW(progman, GWL_EXSTYLE);
+    HWND defViewChild =
+        FindWindowExW(progman, nullptr, L"SHELLDLL_DefView", nullptr);
+    HWND workerChild = FindWindowExW(progman, nullptr, L"WorkerW", nullptr);
+
+    if ((progmanEx & WS_EX_NOREDIRECTIONBITMAP) && defViewChild) {
+        // Windows 11 24H2 / 26100 / 26200+ raised desktop:
+        // Progman -> SHELLDLL_DefView (icons) -> [our layered window] -> WorkerW
+        target.parent = progman;
+        target.insertAfter = defViewChild;
+        target.workerBelow = workerChild;
+        target.raisedDesktop = true;
+        return target;
+    }
+
+    // Classic Windows 10 / Windows 11 <=23H2 WorkerW hierarchy
+    HWND classicWorker = nullptr;
+    EnumWindows(FindClassicWorkerWProc,
+                reinterpret_cast<LPARAM>(&classicWorker));
+    if (classicWorker) {
+        target.parent = classicWorker;
+        return target;
+    }
+
+    if (workerChild) {
+        target.parent = workerChild;
+        return target;
+    }
+
+    target.parent = progman;
+    target.insertAfter = defViewChild;
+    return target;
+}
+
+LRESULT CALLBACK WallpaperHostWndProc(HWND hwnd, UINT msg, WPARAM wParam,
+                                      LPARAM lParam) {
+    switch (msg) {
+        case WM_NCHITTEST:
+            return HTTRANSPARENT;
+        case WM_MOUSEACTIVATE:
+            return MA_NOACTIVATE;
+        case WM_ERASEBKGND:
+            return 1;
+        default:
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+}
+
+class DesktopWallpaperRenderer {
+ public:
+    ~DesktopWallpaperRenderer() { Shutdown(); }
+
+    void Shutdown() {
+        Hide();
+        ReleaseGraphics();
+        if (m_hwnd) {
+            SetParent(m_hwnd, nullptr);
+            DestroyWindow(m_hwnd);
+            m_hwnd = nullptr;
+        }
+        if (m_classAtom) {
+            UnregisterClassW(kWallpaperHostClass, GetModuleHandleW(nullptr));
+            m_classAtom = 0;
+        }
+        SafeRelease(m_wicFactory);
+    }
+
+    void Hide() {
+        if (m_hwnd && m_visible) {
+            ShowWindow(m_hwnd, SW_HIDE);
+            m_visible = false;
+            m_hasLastRendered = false;
+            if (g_logWallpaperSync) {
+                Wh_Log(L"WALLPAPER: Overlay hidden");
+            }
+        }
+    }
+
+    void InvalidateWallpaper() {
+        SafeRelease(m_wallpaperBitmap);
+        m_wallpaperLoaded = false;
+    }
+
+    void PumpMessages() {
+        if (!m_hwnd) return;
+        MSG msg;
+        while (PeekMessageW(&msg, m_hwnd, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    bool RenderColor(const UnityColor& currentColor,
+                     const UnityColor& defaultColor,
+                     const std::wstring& mode,
+                     int intensityPct) {
+        float intensity = Clamp01(static_cast<float>(intensityPct) / 100.0f);
+        if (intensity <= 0.001f) {
+            Hide();
+            return true;
+        }
+
+        if (m_hasLastRendered &&
+            ColorDistanceRgb(currentColor, m_lastRenderedColor) < 0.0015f &&
+            mode == m_lastMode && intensityPct == m_lastIntensityPct) {
+            return true;
+        }
+
+        if (!EnsureHostWindow()) return false;
+        if (!EnsureGraphics()) return false;
+
+        bool overlayMode = (_wcsicmp(mode.c_str(), L"overlay") == 0);
+        if (!overlayMode && !m_wallpaperLoaded) {
+            LoadDesktopWallpaperBitmap();
+        }
+
+        if (overlayMode) {
+            float delta = ColorDistanceRgb(currentColor, defaultColor);
+            float alpha = Clamp01(delta * 0.85f * intensity);
+            BYTE alphaByte = static_cast<BYTE>(std::lround(alpha * 255.0f));
+            if (alphaByte < 2) {
+                Hide();
+                return true;
+            }
+            SetLayeredWindowAttributes(m_hwnd, 0, alphaByte, LWA_ALPHA);
+            m_d2dContext->BeginDraw();
+            m_d2dContext->Clear(D2D1::ColorF(
+                Clamp01(currentColor.r), Clamp01(currentColor.g),
+                Clamp01(currentColor.b), 1.0f));
+            HRESULT hr = m_d2dContext->EndDraw();
+            if (hr == static_cast<HRESULT>(D2DERR_RECREATE_TARGET)) {
+                ReleaseGraphics();
+                return false;
+            }
+        } else {
+            SetLayeredWindowAttributes(m_hwnd, 0, 255, LWA_ALPHA);
+            HRESULT hr = RenderWallpaperEffect(
+                currentColor, defaultColor, mode, intensity);
+            if (hr == static_cast<HRESULT>(D2DERR_RECREATE_TARGET)) {
+                ReleaseGraphics();
+                return false;
+            }
+            if (FAILED(hr)) return false;
+        }
+
+        HRESULT presentHr = m_swapChain->Present(0, 0);
+        if (presentHr == DXGI_ERROR_DEVICE_REMOVED ||
+            presentHr == DXGI_ERROR_DEVICE_RESET) {
+            ReleaseGraphics();
+            return false;
+        }
+
+        if (!m_visible) {
+            ShowWindow(m_hwnd, SW_SHOWNOACTIVATE);
+            ApplyHostZOrder();
+            m_visible = true;
+            if (g_logWallpaperSync) {
+                Wh_Log(L"WALLPAPER: Overlay shown mode=%s raised=%d size=%dx%d",
+                       mode.c_str(), int(m_host.raisedDesktop),
+                       m_width, m_height);
+            }
+        }
+
+        m_lastRenderedColor = currentColor;
+        m_lastMode = mode;
+        m_lastIntensityPct = intensityPct;
+        m_hasLastRendered = true;
+        return true;
+    }
+
+ private:
+    void ReleaseGraphics() {
+        SafeRelease(m_colorMatrixEffect);
+        SafeRelease(m_hueRotationEffect);
+        SafeRelease(m_wallpaperBitmap);
+        SafeRelease(m_targetBitmap);
+        SafeRelease(m_d2dContext);
+        SafeRelease(m_d2dDevice);
+        SafeRelease(m_d2dFactory);
+        SafeRelease(m_swapChain);
+        SafeRelease(m_d3dContext);
+        SafeRelease(m_d3dDevice);
+        m_wallpaperLoaded = false;
+        m_hasLastRendered = false;
+    }
+
+    void ApplyHostZOrder() {
+        if (!m_hwnd || !m_host.parent || !IsWindow(m_host.parent)) return;
+        RECT r = {m_virtualX, m_virtualY,
+                  m_virtualX + m_width, m_virtualY + m_height};
+        MapWindowPoints(nullptr, m_host.parent, reinterpret_cast<LPPOINT>(&r), 2);
+        HWND insertAfter = (m_host.insertAfter && IsWindow(m_host.insertAfter))
+                               ? m_host.insertAfter
+                               : HWND_BOTTOM;
+        SetWindowPos(m_hwnd, insertAfter, r.left, r.top,
+                     r.right - r.left, r.bottom - r.top,
+                     SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        if (m_host.raisedDesktop && m_host.workerBelow &&
+            IsWindow(m_host.workerBelow)) {
+            SetWindowPos(m_host.workerBelow, m_hwnd, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE |
+                             SWP_NOOWNERZORDER);
+        }
+    }
+
+    bool EnsureHostWindow() {
+        int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if (vw <= 0 || vh <= 0) return false;
+
+        bool sizeChanged = (vw != m_width || vh != m_height ||
+                            vx != m_virtualX || vy != m_virtualY);
+        if (m_hwnd && IsWindow(m_hwnd) && m_host.parent &&
+            IsWindow(m_host.parent) && !sizeChanged) {
+            return true;
+        }
+
+        if (m_hwnd) {
+            Hide();
+            ReleaseGraphics();
+            SetParent(m_hwnd, nullptr);
+            DestroyWindow(m_hwnd);
+            m_hwnd = nullptr;
+        }
+
+        m_host = FindDesktopHostTarget();
+        if (!m_host.parent || !IsWindow(m_host.parent)) return false;
+
+        m_virtualX = vx;
+        m_virtualY = vy;
+        m_width = vw;
+        m_height = vh;
+
+        HINSTANCE hInst = GetModuleHandleW(nullptr);
+        if (!m_classAtom) {
+            WNDCLASSEXW wc{};
+            wc.cbSize = sizeof(wc);
+            wc.lpfnWndProc = WallpaperHostWndProc;
+            wc.hInstance = hInst;
+            wc.lpszClassName = kWallpaperHostClass;
+            m_classAtom = RegisterClassExW(&wc);
+            if (!m_classAtom && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+                return false;
+            }
+        }
+
+        DWORD exStyle = WS_EX_LAYERED | WS_EX_TRANSPARENT |
+                        WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        m_hwnd = CreateWindowExW(
+            exStyle, kWallpaperHostClass, L"", WS_POPUP,
+            vx, vy, vw, vh, nullptr, nullptr, hInst, nullptr);
+        if (!m_hwnd) return false;
+
+        SetLayeredWindowAttributes(m_hwnd, 0, 255, LWA_ALPHA);
+        SetParent(m_hwnd, m_host.parent);
+        LONG_PTR style = GetWindowLongPtrW(m_hwnd, GWL_STYLE);
+        style = (style & ~static_cast<LONG_PTR>(WS_POPUP)) | WS_CHILD;
+        SetWindowLongPtrW(m_hwnd, GWL_STYLE, style);
+        ApplyHostZOrder();
+
+        if (g_logWallpaperSync) {
+            Wh_Log(L"WALLPAPER: Attached host hwnd=%p parent=%p raised=%d rect=[%d,%d,%d,%d]",
+                   m_hwnd, m_host.parent, int(m_host.raisedDesktop),
+                   vx, vy, vw, vh);
+        }
+        return true;
+    }
+
+    bool EnsureGraphics() {
+        if (m_d2dContext && m_swapChain && m_targetBitmap) return true;
+        ReleaseGraphics();
+
+        D3D_FEATURE_LEVEL levels[] = {
+            D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0,
+            D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0};
+        UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        HRESULT hr = D3D11CreateDevice(
+            nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags,
+            levels, ARRAYSIZE(levels), D3D11_SDK_VERSION,
+            &m_d3dDevice, nullptr, &m_d3dContext);
+        if (FAILED(hr)) {
+            hr = D3D11CreateDevice(
+                nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags,
+                levels, ARRAYSIZE(levels), D3D11_SDK_VERSION,
+                &m_d3dDevice, nullptr, &m_d3dContext);
+        }
+        if (FAILED(hr)) {
+            Wh_Log(L"WALLPAPER: D3D11CreateDevice failed hr=0x%08X",
+                   static_cast<unsigned>(hr));
+            return false;
+        }
+
+        IDXGIDevice* dxgiDevice = nullptr;
+        hr = m_d3dDevice->QueryInterface(IID_PPV_ARGS(&dxgiDevice));
+        if (FAILED(hr)) { ReleaseGraphics(); return false; }
+
+        IDXGIAdapter* adapter = nullptr;
+        hr = dxgiDevice->GetAdapter(&adapter);
+        if (FAILED(hr)) {
+            SafeRelease(dxgiDevice);
+            ReleaseGraphics();
+            return false;
+        }
+
+        IDXGIFactory2* dxgiFactory = nullptr;
+        hr = adapter->GetParent(IID_PPV_ARGS(&dxgiFactory));
+        SafeRelease(adapter);
+        if (FAILED(hr)) {
+            SafeRelease(dxgiDevice);
+            ReleaseGraphics();
+            return false;
+        }
+
+        DXGI_SWAP_CHAIN_DESC1 scDesc{};
+        scDesc.Width = static_cast<UINT>(m_width);
+        scDesc.Height = static_cast<UINT>(m_height);
+        scDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        scDesc.SampleDesc.Count = 1;
+        scDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        scDesc.BufferCount = 1;
+        scDesc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+        scDesc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+
+        hr = dxgiFactory->CreateSwapChainForHwnd(
+            m_d3dDevice, m_hwnd, &scDesc, nullptr, nullptr, &m_swapChain);
+        SafeRelease(dxgiFactory);
+        if (FAILED(hr)) {
+            SafeRelease(dxgiDevice);
+            Wh_Log(L"WALLPAPER: CreateSwapChainForHwnd failed hr=0x%08X",
+                   static_cast<unsigned>(hr));
+            ReleaseGraphics();
+            return false;
+        }
+
+        hr = D2D1CreateFactory(
+            D2D1_FACTORY_TYPE_SINGLE_THREADED,
+            __uuidof(ID2D1Factory1), nullptr,
+            reinterpret_cast<void**>(&m_d2dFactory));
+        if (FAILED(hr)) {
+            SafeRelease(dxgiDevice);
+            ReleaseGraphics();
+            return false;
+        }
+
+        hr = m_d2dFactory->CreateDevice(dxgiDevice, &m_d2dDevice);
+        SafeRelease(dxgiDevice);
+        if (FAILED(hr)) { ReleaseGraphics(); return false; }
+
+        hr = m_d2dDevice->CreateDeviceContext(
+            D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &m_d2dContext);
+        if (FAILED(hr)) { ReleaseGraphics(); return false; }
+
+        IDXGISurface* backBuffer = nullptr;
+        hr = m_swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
+        if (FAILED(hr)) { ReleaseGraphics(); return false; }
+
+        D2D1_BITMAP_PROPERTIES1 bp{};
+        bp.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        bp.pixelFormat.alphaMode = D2D1_ALPHA_MODE_IGNORE;
+        bp.dpiX = 96.0f;
+        bp.dpiY = 96.0f;
+        bp.bitmapOptions =
+            D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
+        hr = m_d2dContext->CreateBitmapFromDxgiSurface(
+            backBuffer, &bp, &m_targetBitmap);
+        SafeRelease(backBuffer);
+        if (FAILED(hr)) { ReleaseGraphics(); return false; }
+
+        m_d2dContext->SetTarget(m_targetBitmap);
+        m_d2dContext->SetUnitMode(D2D1_UNIT_MODE_PIXELS);
+
+        m_d2dContext->CreateEffect(kClsidD2D1HueRotation, &m_hueRotationEffect);
+        m_d2dContext->CreateEffect(kClsidD2D1ColorMatrix, &m_colorMatrixEffect);
+        return true;
+    }
+
+    ID2D1Bitmap1* LoadBitmapFromFile(const wchar_t* path) {
+        if (!path || !path[0]) return nullptr;
+        if (!m_wicFactory) {
+            if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr,
+                                        CLSCTX_INPROC_SERVER,
+                                        IID_PPV_ARGS(&m_wicFactory)))) {
+                return nullptr;
+            }
+        }
+        IWICBitmapDecoder* decoder = nullptr;
+        if (FAILED(m_wicFactory->CreateDecoderFromFilename(
+                path, nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand,
+                &decoder))) {
+            return nullptr;
+        }
+        IWICBitmapFrameDecode* frame = nullptr;
+        IWICFormatConverter* converter = nullptr;
+        ID2D1Bitmap1* bmp = nullptr;
+        if (SUCCEEDED(decoder->GetFrame(0, &frame)) &&
+            SUCCEEDED(m_wicFactory->CreateFormatConverter(&converter)) &&
+            SUCCEEDED(converter->Initialize(
+                frame, GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone, nullptr, 0.0f,
+                WICBitmapPaletteTypeCustom))) {
+            D2D1_BITMAP_PROPERTIES1 props{};
+            props.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            props.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
+            props.dpiX = 96.0f;
+            props.dpiY = 96.0f;
+            m_d2dContext->CreateBitmapFromWicBitmap(converter, &props, &bmp);
+        }
+        SafeRelease(converter);
+        SafeRelease(frame);
+        SafeRelease(decoder);
+        return bmp;
+    }
+
+    void DrawPositionedBitmap(ID2D1Bitmap* bmp, const D2D1_RECT_F& dest,
+                              DESKTOP_WALLPAPER_POSITION pos) {
+        if (!bmp) return;
+        D2D1_SIZE_F img = bmp->GetSize();
+        if (img.width <= 0.0f || img.height <= 0.0f) return;
+
+        float dw = dest.right - dest.left;
+        float dh = dest.bottom - dest.top;
+        if (dw <= 0.0f || dh <= 0.0f) return;
+
+        m_d2dContext->PushAxisAlignedClip(dest, D2D1_ANTIALIAS_MODE_ALIASED);
+        if (pos == DWPOS_STRETCH) {
+            m_d2dContext->DrawBitmap(bmp, dest, 1.0f,
+                                     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        } else if (pos == DWPOS_CENTER) {
+            float x = dest.left + (dw - img.width) * 0.5f;
+            float y = dest.top + (dh - img.height) * 0.5f;
+            m_d2dContext->DrawBitmap(
+                bmp, D2D1::RectF(x, y, x + img.width, y + img.height),
+                1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        } else if (pos == DWPOS_TILE) {
+            for (float y = dest.top; y < dest.bottom; y += img.height) {
+                for (float x = dest.left; x < dest.right; x += img.width) {
+                    m_d2dContext->DrawBitmap(
+                        bmp, D2D1::RectF(x, y, x + img.width, y + img.height),
+                        1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                }
+            }
+        } else if (pos == DWPOS_FIT) {
+            float scale = std::min(dw / img.width, dh / img.height);
+            float rw = img.width * scale;
+            float rh = img.height * scale;
+            float x = dest.left + (dw - rw) * 0.5f;
+            float y = dest.top + (dh - rh) * 0.5f;
+            m_d2dContext->DrawBitmap(
+                bmp, D2D1::RectF(x, y, x + rw, y + rh),
+                1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        } else {
+            // DWPOS_FILL or DWPOS_SPAN
+            float scale = std::max(dw / img.width, dh / img.height);
+            float rw = img.width * scale;
+            float rh = img.height * scale;
+            float x = dest.left + (dw - rw) * 0.5f;
+            float y = dest.top + (dh - rh) * 0.5f;
+            m_d2dContext->DrawBitmap(
+                bmp, D2D1::RectF(x, y, x + rw, y + rh),
+                1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        }
+        m_d2dContext->PopAxisAlignedClip();
+    }
+
+    void LoadDesktopWallpaperBitmap() {
+        SafeRelease(m_wallpaperBitmap);
+        m_wallpaperLoaded = true;
+        if (!m_d2dContext) return;
+
+        D2D1_BITMAP_PROPERTIES1 bp{};
+        bp.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        bp.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
+        bp.dpiX = 96.0f;
+        bp.dpiY = 96.0f;
+        bp.bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET;
+
+        if (FAILED(m_d2dContext->CreateBitmap(
+                D2D1::SizeU(static_cast<UINT32>(m_width),
+                            static_cast<UINT32>(m_height)),
+                nullptr, 0, &bp, &m_wallpaperBitmap))) {
+            return;
+        }
+
+        COLORREF bgColorRef = GetSysColor(COLOR_DESKTOP);
+        DESKTOP_WALLPAPER_POSITION pos = DWPOS_FILL;
+        IDesktopWallpaper* dw = nullptr;
+        bool hasDw = SUCCEEDED(CoCreateInstance(
+            CLSID_DesktopWallpaper, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&dw)));
+        if (hasDw) {
+            dw->GetBackgroundColor(&bgColorRef);
+            dw->GetPosition(&pos);
+        }
+
+        D2D1_COLOR_F clearColor = D2D1::ColorF(
+            GetRValue(bgColorRef) / 255.0f,
+            GetGValue(bgColorRef) / 255.0f,
+            GetBValue(bgColorRef) / 255.0f, 1.0f);
+
+        m_d2dContext->SetTarget(m_wallpaperBitmap);
+        m_d2dContext->BeginDraw();
+        m_d2dContext->Clear(clearColor);
+
+        bool drewAny = false;
+        if (hasDw) {
+            UINT count = 0;
+            if (SUCCEEDED(dw->GetMonitorDevicePathCount(&count))) {
+                if (pos == DWPOS_SPAN && count > 0) {
+                    LPWSTR monId = nullptr;
+                    LPWSTR wpPath = nullptr;
+                    if (SUCCEEDED(dw->GetMonitorDevicePathAt(0, &monId))) {
+                        if (SUCCEEDED(dw->GetWallpaper(monId, &wpPath)) &&
+                            wpPath && wpPath[0]) {
+                            ID2D1Bitmap1* bmp = LoadBitmapFromFile(wpPath);
+                            if (bmp) {
+                                DrawPositionedBitmap(
+                                    bmp,
+                                    D2D1::RectF(0.0f, 0.0f,
+                                                static_cast<float>(m_width),
+                                                static_cast<float>(m_height)),
+                                    DWPOS_SPAN);
+                                drewAny = true;
+                                bmp->Release();
+                            }
+                        }
+                        if (wpPath) CoTaskMemFree(wpPath);
+                        CoTaskMemFree(monId);
+                    }
+                } else {
+                    for (UINT i = 0; i < count; ++i) {
+                        LPWSTR monId = nullptr;
+                        if (FAILED(dw->GetMonitorDevicePathAt(i, &monId))) {
+                            continue;
+                        }
+                        RECT monRect{};
+                        LPWSTR wpPath = nullptr;
+                        if (SUCCEEDED(dw->GetMonitorRECT(monId, &monRect)) &&
+                            SUCCEEDED(dw->GetWallpaper(monId, &wpPath)) &&
+                            wpPath && wpPath[0]) {
+                            ID2D1Bitmap1* bmp = LoadBitmapFromFile(wpPath);
+                            if (bmp) {
+                                D2D1_RECT_F dest = D2D1::RectF(
+                                    static_cast<float>(monRect.left - m_virtualX),
+                                    static_cast<float>(monRect.top - m_virtualY),
+                                    static_cast<float>(monRect.right - m_virtualX),
+                                    static_cast<float>(monRect.bottom - m_virtualY));
+                                DrawPositionedBitmap(bmp, dest, pos);
+                                drewAny = true;
+                                bmp->Release();
+                            }
+                        }
+                        if (wpPath) CoTaskMemFree(wpPath);
+                        CoTaskMemFree(monId);
+                    }
+                }
+            }
+            dw->Release();
+        }
+
+        if (!drewAny) {
+            wchar_t wpPath[MAX_PATH] = {};
+            if (SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH,
+                                      wpPath, 0) &&
+                wpPath[0]) {
+                ID2D1Bitmap1* bmp = LoadBitmapFromFile(wpPath);
+                if (bmp) {
+                    DrawPositionedBitmap(
+                        bmp,
+                        D2D1::RectF(0.0f, 0.0f,
+                                    static_cast<float>(m_width),
+                                    static_cast<float>(m_height)),
+                        pos);
+                    drewAny = true;
+                    bmp->Release();
+                }
+            }
+        }
+
+        m_d2dContext->EndDraw();
+        m_d2dContext->SetTarget(m_targetBitmap);
+
+        if (g_logWallpaperSync) {
+            Wh_Log(L"WALLPAPER: Captured desktop wallpaper bitmap (%dx%d, image=%d, pos=%d)",
+                   m_width, m_height, int(drewAny), int(pos));
+        }
+    }
+
+    HRESULT RenderWallpaperEffect(const UnityColor& currentColor,
+                                  const UnityColor& defaultColor,
+                                  const std::wstring& mode,
+                                  float intensity) {
+        if (!m_wallpaperBitmap || !m_colorMatrixEffect) {
+            m_d2dContext->BeginDraw();
+            m_d2dContext->Clear(D2D1::ColorF(
+                Clamp01(currentColor.r), Clamp01(currentColor.g),
+                Clamp01(currentColor.b), 1.0f));
+            return m_d2dContext->EndDraw();
+        }
+
+        bool tintMode = (_wcsicmp(mode.c_str(), L"tint") == 0);
+        D2D1_MATRIX_5X4_F matrix = D2D1::Matrix5x4F(
+            1, 0, 0, 0,
+            0, 1, 0, 0,
+            0, 0, 1, 0,
+            0, 0, 0, 1,
+            0, 0, 0, 0);
+
+        ID2D1Image* finalImage = nullptr;
+
+        if (tintMode) {
+            // Normalized RGB multiply relative to defaultColor, with smooth
+            // lift toward white when target channels exceed defaultColor.
+            float rr = Clamp01(currentColor.r) / std::max(defaultColor.r, 0.05f);
+            float gg = Clamp01(currentColor.g) / std::max(defaultColor.g, 0.05f);
+            float bb = Clamp01(currentColor.b) / std::max(defaultColor.b, 0.05f);
+
+            float scaleR = 1.0f + (std::min(rr, 2.0f) - 1.0f) * intensity;
+            float scaleG = 1.0f + (std::min(gg, 2.0f) - 1.0f) * intensity;
+            float scaleB = 1.0f + (std::min(bb, 2.0f) - 1.0f) * intensity;
+
+            float liftR = std::max(0.0f, Clamp01(currentColor.r) - defaultColor.r) *
+                          0.6f * intensity;
+            float liftG = std::max(0.0f, Clamp01(currentColor.g) - defaultColor.g) *
+                          0.6f * intensity;
+            float liftB = std::max(0.0f, Clamp01(currentColor.b) - defaultColor.b) *
+                          0.6f * intensity;
+
+            matrix._11 = scaleR;
+            matrix._22 = scaleG;
+            matrix._33 = scaleB;
+            matrix._51 = liftR;
+            matrix._52 = liftG;
+            matrix._53 = liftB;
+
+            m_colorMatrixEffect->SetInput(0, m_wallpaperBitmap);
+            m_colorMatrixEffect->SetValue(
+                D2D1_COLORMATRIX_PROP_COLOR_MATRIX, matrix);
+            m_colorMatrixEffect->GetOutput(&finalImage);
+        } else {
+            // Hue shift + brightness/saturation modulation (default)
+            HsvColor baseHsv = RgbToHsv(defaultColor);
+            HsvColor curHsv = RgbToHsv(currentColor);
+
+            float rawHueDelta = curHsv.h - baseHsv.h;
+            while (rawHueDelta > 180.0f) rawHueDelta -= 360.0f;
+            while (rawHueDelta < -180.0f) rawHueDelta += 360.0f;
+
+            // Fade hue shift cleanly when target color is near-grayscale
+            float hueWeight = Clamp01(curHsv.s / 0.15f) * intensity;
+            float hueAngle = std::fmod(rawHueDelta * hueWeight + 360.0f, 360.0f);
+
+            float brightnessScale = 1.0f;
+            float whiteMix = 0.0f;
+            if (curHsv.v < baseHsv.v && baseHsv.v > 0.01f) {
+                float darkRatio = curHsv.v / baseHsv.v;
+                brightnessScale = 1.0f + (darkRatio - 1.0f) * intensity;
+            } else if (curHsv.v > baseHsv.v) {
+                float brightFactor =
+                    (curHsv.v - baseHsv.v) / std::max(1.0f - baseHsv.v, 0.05f);
+                float desatBoost =
+                    (baseHsv.s > 0.05f && curHsv.s < baseHsv.s)
+                        ? Clamp01((baseHsv.s - curHsv.s) / baseHsv.s)
+                        : 0.0f;
+                whiteMix = Clamp01(std::max(brightFactor * 0.55f,
+                                            brightFactor * desatBoost)) *
+                           intensity;
+                brightnessScale = 1.0f - whiteMix;
+            }
+
+            // Saturation modulation (luma-preserving matrix)
+            float satFactor = 1.0f;
+            if (baseHsv.s > 0.05f) {
+                float targetSat = Clamp01(curHsv.s / baseHsv.s);
+                satFactor = 1.0f + (targetSat - 1.0f) * 0.5f * intensity;
+            }
+            const float lumR = 0.2126f;
+            const float lumG = 0.7152f;
+            const float lumB = 0.0722f;
+            float invS = 1.0f - satFactor;
+
+            matrix._11 = (lumR * invS + satFactor) * brightnessScale;
+            matrix._12 = (lumR * invS) * brightnessScale;
+            matrix._13 = (lumR * invS) * brightnessScale;
+
+            matrix._21 = (lumG * invS) * brightnessScale;
+            matrix._22 = (lumG * invS + satFactor) * brightnessScale;
+            matrix._23 = (lumG * invS) * brightnessScale;
+
+            matrix._31 = (lumB * invS) * brightnessScale;
+            matrix._32 = (lumB * invS) * brightnessScale;
+            matrix._33 = (lumB * invS + satFactor) * brightnessScale;
+
+            matrix._51 = whiteMix;
+            matrix._52 = whiteMix;
+            matrix._53 = whiteMix;
+
+            if (m_hueRotationEffect && hueAngle > 0.05f && hueAngle < 359.95f) {
+                m_hueRotationEffect->SetInput(0, m_wallpaperBitmap);
+                m_hueRotationEffect->SetValue(
+                    0u, hueAngle);
+                m_colorMatrixEffect->SetInputEffect(0, m_hueRotationEffect);
+            } else {
+                m_colorMatrixEffect->SetInput(0, m_wallpaperBitmap);
+            }
+            m_colorMatrixEffect->SetValue(
+                D2D1_COLORMATRIX_PROP_COLOR_MATRIX, matrix);
+            m_colorMatrixEffect->GetOutput(&finalImage);
+        }
+
+        m_d2dContext->BeginDraw();
+        if (finalImage) {
+            m_d2dContext->DrawImage(finalImage);
+            finalImage->Release();
+        }
+        return m_d2dContext->EndDraw();
+    }
+
+    HWND m_hwnd = nullptr;
+    ATOM m_classAtom = 0;
+    DesktopHostTarget m_host{};
+    int m_virtualX = 0;
+    int m_virtualY = 0;
+    int m_width = 0;
+    int m_height = 0;
+    bool m_visible = false;
+    bool m_wallpaperLoaded = false;
+    bool m_hasLastRendered = false;
+    UnityColor m_lastRenderedColor{};
+    std::wstring m_lastMode;
+    int m_lastIntensityPct = -1;
+
+    IWICImagingFactory* m_wicFactory = nullptr;
+    ID3D11Device* m_d3dDevice = nullptr;
+    ID3D11DeviceContext* m_d3dContext = nullptr;
+    IDXGISwapChain1* m_swapChain = nullptr;
+    ID2D1Factory1* m_d2dFactory = nullptr;
+    ID2D1Device* m_d2dDevice = nullptr;
+    ID2D1DeviceContext* m_d2dContext = nullptr;
+    ID2D1Bitmap1* m_targetBitmap = nullptr;
+    ID2D1Bitmap1* m_wallpaperBitmap = nullptr;
+    ID2D1Effect* m_hueRotationEffect = nullptr;
+    ID2D1Effect* m_colorMatrixEffect = nullptr;
+};
+
+DWORD WINAPI WallpaperWorkerThread(LPVOID) {
+    HRESULT coHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(coHr)) {
+        Wh_Log(L"WALLPAPER: CoInitializeEx failed hr=0x%08X",
+               static_cast<unsigned>(coHr));
+        return 0;
+    }
+
+    MonoDesktopReader reader;
+    DesktopWallpaperRenderer renderer;
+
+    void* activeGameInstance = nullptr;
+    UnityColor initialBgColor{};
+    UnityColor defaultDesktopColor{0.18f, 0.25f, 0.34f, 1.0f};
+    bool eventTriggered = false;
+
+    const DWORD activeFrameMs =
+        static_cast<DWORD>(std::max(8, 1000 / std::max(15, std::min(120, g_wallpaperFps))));
+
+    while (InterlockedCompareExchange(&g_shuttingDown, 0, 0) == 0) {
+        GameDesktopState state{};
+        bool ok = reader.Poll(state);
+        DWORD waitMs = 250;
+
+        if (ok && state.inRealDesktopLevel) {
+            waitMs = activeFrameMs;
+            if (state.hasDefaultColor) {
+                defaultDesktopColor = state.defaultColor;
+            }
+            if (state.gameInstance != activeGameInstance) {
+                activeGameInstance = state.gameInstance;
+                initialBgColor = state.bgColor;
+                eventTriggered = false;
+                renderer.InvalidateWallpaper();
+                renderer.Hide();
+                if (g_logWallpaperSync) {
+                    Wh_Log(L"WALLPAPER: Entered real desktop level inst=%p initRGB=(%.3f,%.3f,%.3f) defaultRGB=(%.3f,%.3f,%.3f)",
+                           activeGameInstance,
+                           initialBgColor.r, initialBgColor.g, initialBgColor.b,
+                           defaultDesktopColor.r, defaultDesktopColor.g, defaultDesktopColor.b);
+                }
+            }
+
+            if (!eventTriggered &&
+                ColorDistanceRgb(state.bgColor, initialBgColor) > 0.004f) {
+                eventTriggered = true;
+                if (g_logWallpaperSync) {
+                    Wh_Log(L"WALLPAPER: DesktopColor event active RGB=(%.3f,%.3f,%.3f)",
+                           state.bgColor.r, state.bgColor.g, state.bgColor.b);
+                }
+            }
+
+            bool isNeutral =
+                ColorDistanceRgb(state.bgColor, defaultDesktopColor) <= 0.004f;
+            if (!eventTriggered || isNeutral ||
+                (state.paused && g_wallpaperClearOnPause)) {
+                renderer.Hide();
+            } else {
+                renderer.RenderColor(state.bgColor, defaultDesktopColor,
+                                     g_wallpaperColorMode,
+                                     g_wallpaperEffectIntensity);
+            }
+            renderer.PumpMessages();
+        } else {
+            if (activeGameInstance != nullptr) {
+                activeGameInstance = nullptr;
+                eventTriggered = false;
+                renderer.Hide();
+                renderer.InvalidateWallpaper();
+                if (g_logWallpaperSync) {
+                    Wh_Log(L"WALLPAPER: Left real desktop level; restored wallpaper");
+                }
+            }
+        }
+
+        if (WaitForSingleObject(g_stopEvent, waitMs) == WAIT_OBJECT_0) {
+            break;
+        }
+    }
+
+    renderer.Shutdown();
+    reader.Detach();
+    CoUninitialize();
+    return 0;
+}
+
+}  // namespace wallpaper_sync
+
 }  // namespace
 
 BOOL Wh_ModInit() {
@@ -1533,6 +2832,18 @@ BOOL Wh_ModInit() {
     }
     int pollMs = Wh_GetIntSetting(L"pollMs");
     g_pollMs = static_cast<DWORD>(std::max(100, std::min(2000, pollMs)));
+
+    g_enableWallpaperSync = Wh_GetIntSetting(L"enableWallpaperSync") != 0;
+    PCWSTR wpMode = Wh_GetStringSetting(L"wallpaperColorMode");
+    g_wallpaperColorMode.assign(wpMode ? wpMode : L"hue");
+    if (wpMode) Wh_FreeStringSetting(wpMode);
+    if (g_wallpaperColorMode.empty()) g_wallpaperColorMode = L"hue";
+    g_wallpaperEffectIntensity =
+        std::max(0, std::min(100, Wh_GetIntSetting(L"wallpaperEffectIntensity")));
+    g_wallpaperFps =
+        std::max(15, std::min(120, Wh_GetIntSetting(L"wallpaperFps")));
+    g_wallpaperClearOnPause = Wh_GetIntSetting(L"wallpaperClearOnPause") != 0;
+    g_logWallpaperSync = Wh_GetIntSetting(L"logWallpaperSync") != 0;
 
     bool specificClass = g_windowClass != L"*";
     if (!specificClass) {
@@ -1630,17 +2941,28 @@ BOOL Wh_ModInit() {
         return FALSE;
     }
     g_workerThreadId.store(workerTid, std::memory_order_release);
-    Wh_Log(L"Started v0.7.0: class=%s uniqueIDs=%d style=%d atCreation=%d "
+    if (g_enableWallpaperSync) {
+        g_wallpaperWorker = CreateThread(
+            nullptr, 0, wallpaper_sync::WallpaperWorkerThread,
+            nullptr, 0, nullptr);
+        if (!g_wallpaperWorker) {
+            Wh_Log(L"WALLPAPER: Failed to start worker thread error=%lu",
+                   GetLastError());
+        }
+    }
+    Wh_Log(L"Started v0.8.0: class=%s uniqueIDs=%d style=%d atCreation=%d "
            L"refresh=%d addTab=%d hostSuppress=%d hostClass=%s grace=%lu "
            L"interval=%lu activityLog=%d monitorLog=%d deferOffscreen=%d "
-           L"hideOffscreen=%d",
+           L"hideOffscreen=%d wallpaperSync=%d wpMode=%s wpIntensity=%d wpFps=%d",
            g_windowClass.c_str(), int(g_forceUniqueAppIds),
            int(g_promoteStyle), int(g_promoteAtCreation),
            int(g_refreshVisibility), int(g_useAddTab),
            int(g_suppressHostEntry), g_hostWindowClass.c_str(),
            g_hostRestoreGraceMs, g_pollMs, int(g_logWindowActivity),
            int(g_logMonitorChanges), int(g_deferOffscreenShow),
-           int(g_hideOffscreenWindows));
+           int(g_hideOffscreenWindows), int(g_enableWallpaperSync),
+           g_wallpaperColorMode.c_str(), g_wallpaperEffectIntensity,
+           g_wallpaperFps);
     return TRUE;
 }
 
@@ -1699,6 +3021,23 @@ static void JoinWorkerThread() {
     g_workerThreadId.store(0, std::memory_order_release);
 }
 
+static void JoinWallpaperWorkerThread() {
+    if (!g_wallpaperWorker) {
+        return;
+    }
+    if (WaitForSingleObject(g_wallpaperWorker, 3000) != WAIT_OBJECT_0) {
+        g_workerTimedOut.store(true, std::memory_order_release);
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&JoinWallpaperWorkerThread), &pinned);
+        Wh_Log(L"JoinWallpaperWorkerThread: timed out; pinning module");
+    }
+    CloseHandle(g_wallpaperWorker);
+    g_wallpaperWorker = nullptr;
+}
+
 static void DrainActiveHookCalls(const wchar_t* phase) {
     const ULONGLONG drainDeadline = GetTickCount64() + 2000;
     while (InterlockedCompareExchange(&g_activeHookCalls, 0, 0) > 0 &&
@@ -1726,6 +3065,7 @@ void Wh_ModBeforeUninit() {
     // Join g_worker BEFORE returning from Wh_ModBeforeUninit so its cleanup
     // calls to g_ShowWindow_Original complete while trampolines are still valid.
     JoinWorkerThread();
+    JoinWallpaperWorkerThread();
     DrainActiveHookCalls(L"Wh_ModBeforeUninit");
 }
 
@@ -1733,6 +3073,7 @@ void Wh_ModUninit() {
     InterlockedExchange(&g_shuttingDown, 1);
     if (g_stopEvent) SetEvent(g_stopEvent);
     JoinWorkerThread();
+    JoinWallpaperWorkerThread();
     // Re-drain after Windhawk removes hooks so any call that entered between
     // Wh_ModBeforeUninit returning and unhooking completing drains safely.
     DrainActiveHookCalls(L"Wh_ModUninit");
