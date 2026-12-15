@@ -1,0 +1,78 @@
+name: Apply Pending Patches
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/pending-patches/*.patch'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apply-pending-patches-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  apply-patches:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6.0.2
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.PATCH_BOT_TOKEN || github.token }}
+
+      - name: Apply pending patches and push
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          patches=(.github/pending-patches/*.patch)
+          if [ ${#patches[@]} -eq 0 ]; then
+            echo "No pending patches found in .github/pending-patches/."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          applied=()
+          commit_msg=""
+
+          for patch in "${patches[@]}"; do
+            echo "Checking patch: $patch"
+            git apply --check "$patch"
+            echo "Applying patch: $patch"
+            git apply "$patch"
+
+            if [ -z "$commit_msg" ]; then
+              first_line="$(head -n 1 "$patch" | tr -d '\r')"
+              if [[ "$first_line" == "# commit:"* ]]; then
+                commit_msg="${first_line#\# commit:}"
+                commit_msg="${commit_msg#"${commit_msg%%[![:space:]]*}"}"
+              fi
+            fi
+
+            git rm -f "$patch"
+            applied+=("$(basename "$patch")")
+          done
+
+          git add -A
+
+          if git diff --cached --quiet; then
+            echo "No changes staged after applying patches."
+            exit 0
+          fi
+
+          if [ -z "$commit_msg" ]; then
+            joined="$(IFS=', '; echo "${applied[*]}")"
+            commit_msg="Apply pending patch: ${joined} [ci-artifacts-only]"
+          fi
+
+          git commit -m "$commit_msg"
+          git push origin HEAD:main
