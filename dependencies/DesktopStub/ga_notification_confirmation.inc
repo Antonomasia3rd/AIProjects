@@ -229,13 +229,13 @@ static bool ShowUserConfirmationToast(const std::wstring& key,const std::wstring
     if(!dispatched||!shown)g_nativeConfirmationMta.StopIfIdle();
     return dispatched&&shown;
 }
-static void ShutdownNativeUserConfirmations()
+static inline void ShutdownNativeUserConfirmations()
 {
     g_nativeConfirmationMta.Shutdown();
 }
 #else
 static void PruneNativeUserConfirmations(const std::vector<aip::notifications::PendingConfirmation>&){}
-static void ShutdownNativeUserConfirmations(){}
+static inline void ShutdownNativeUserConfirmations(){}
 static bool ShowUserConfirmationToast(const std::wstring& key,const std::wstring& title,const std::wstring& message,const std::wstring& token)
 {
 #ifdef DESKTOPSTUB_INERT_HARDWARE
@@ -263,7 +263,7 @@ static void ClearUserConfirmations()
     {std::lock_guard<std::mutex> lock(g_confirmationMutex);g_confirmations.Clear();g_confirmationCallbacks.clear();g_confirmationActions.clear();}
     PruneNativeUserConfirmations({});
 }
-static void ShutdownUserConfirmations()
+static inline void ShutdownUserConfirmations()
 {
     ClearUserConfirmations();
     ShutdownNativeUserConfirmations();
