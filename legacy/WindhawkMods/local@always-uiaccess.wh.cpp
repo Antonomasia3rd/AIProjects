@@ -1030,7 +1030,7 @@ static bool TryResolveExistingTargetCandidate(const std::wstring& rawCandidate,
         return false;
     }
 
-    if (IsAbsolutePath(target.c_str()) || wcschr(target.c_str(), L'\') ||
+    if (IsAbsolutePath(target.c_str()) || wcschr(target.c_str(), L'\\') ||
         wcschr(target.c_str(), L'/')) {
         if (IsExistingFilePath(target.c_str())) {
             *resolved = FullPathToString(target.c_str());
@@ -1052,20 +1052,20 @@ static bool ResolveCreateProcessTargetPath(LPCWSTR applicationName,
                                            std::wstring* resolved) {
     if (!(applicationName && *applicationName) && commandLine) {
         const WCHAR* start = commandLine;
-        while (*start == L' ' || *start == L'	') {
+        while (*start == L' ' || *start == L'\t') {
             ++start;
         }
         if (*start && *start != L'"') {
             const WCHAR* scan = start;
             while (*scan) {
-                while (*scan && *scan != L' ' && *scan != L'	') {
+                while (*scan && *scan != L' ' && *scan != L'\t') {
                     ++scan;
                 }
                 std::wstring prefix(start, scan);
                 if (TryResolveExistingTargetCandidate(prefix, resolved)) {
                     return true;
                 }
-                while (*scan == L' ' || *scan == L'	') {
+                while (*scan == L' ' || *scan == L'\t') {
                     ++scan;
                 }
             }
