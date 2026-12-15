@@ -418,6 +418,7 @@ powercfg /setactive SCHEME_CURRENT
     $options:
     - none: Do nothing
     - screenOff: Screen Off
+    - turnOffDisplay: Turn off the display
     - softLock: Soft Lockscreen
     - slideToShutdown: Slide to Shutdown
     - sleep: Sleep
@@ -429,6 +430,7 @@ powercfg /setactive SCHEME_CURRENT
     $options:
     - none: Do nothing
     - screenOff: Screen Off
+    - turnOffDisplay: Turn off the display
     - softLock: Soft Lockscreen
     - slideToShutdown: Slide to Shutdown
     - sleep: Sleep
@@ -440,6 +442,7 @@ powercfg /setactive SCHEME_CURRENT
     $options:
     - none: Do nothing
     - screenOff: Screen Off
+    - turnOffDisplay: Turn off the display
     - softLock: Soft Lockscreen
     - slideToShutdown: Slide to Shutdown
     - sleep: Sleep
@@ -624,6 +627,7 @@ enum class PowerButtonAction : uint32_t {
     Hibernate = 5,
     Shutdown = 6,
     Bsod = 7,
+    TurnOffDisplay = 8,
 };
 
 struct RegisteredHotkey {
@@ -924,6 +928,8 @@ void LoadCommonSettings() {
                 act = PowerButtonAction::None;
             } else if (_wcsicmp(val, L"screenOff") == 0) {
                 act = PowerButtonAction::ScreenOff;
+            } else if (_wcsicmp(val, L"turnOffDisplay") == 0) {
+                act = PowerButtonAction::TurnOffDisplay;
             } else if (_wcsicmp(val, L"softLock") == 0) {
                 act = PowerButtonAction::SoftLock;
             } else if (_wcsicmp(val, L"slideToShutdown") == 0) {
@@ -3491,6 +3497,20 @@ void ExecutePowerButtonAction(HWND hwnd,
         case PowerButtonAction::ScreenOff:
             if (!IsWakeGuardActive()) {
                 TriggerScreenOff(hwnd, label);
+            }
+            break;
+        case PowerButtonAction::TurnOffDisplay:
+            if (!IsWakeGuardActive()) {
+                static NtPowerInformation_t pNtPowerInformation =
+                    reinterpret_cast<NtPowerInformation_t>(GetProcAddress(
+                        GetModuleHandleW(L"ntdll.dll"), "NtPowerInformation"));
+                if (pNtPowerInformation) {
+                    const LONG st = pNtPowerInformation(
+                        kPowerInfoScreenOff, nullptr, 0, nullptr, 0);
+                    LogInfo(
+                        L"[winlogon] Native Turn off the display via %s -> 0x%08lX",
+                        label, static_cast<unsigned long>(st));
+                }
             }
             break;
         case PowerButtonAction::SoftLock:
