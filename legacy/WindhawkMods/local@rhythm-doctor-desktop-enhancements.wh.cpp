@@ -2,7 +2,7 @@
 // @id              rhythm-doctor-desktop-enhancements
 // @name            Rhythm Doctor Desktop Enhancements
 // @description     Enhances Rhythm Doctor's real desktop window-dance mode: gives every auxiliary window its own taskbar button and syncs the real Windows wallpaper with Desktop Color events
-// @version         0.8.1
+// @version         0.8.2
 // @author          ChatGPT, Claude, Gemini
 // @include         Rhythm Doctor.exe
 // @compilerOptions -lole32 -lshell32 -luuid -lgdi32 -ld2d1 -ld3d11 -ldxgi -lwindowscodecs
@@ -318,6 +318,7 @@ bool g_logWallpaperSync = false;
 HANDLE g_stopEvent = nullptr;
 HANDLE g_worker = nullptr;
 HANDLE g_wallpaperWorker = nullptr;
+HANDLE g_monoPollWorker = nullptr;
 // Auto-reset event the hooks signal when the worker has visibility work to do.
 HANDLE g_wakeEvent = nullptr;
 SRWLOCK g_wakeEventLock = SRWLOCK_INIT;
@@ -2047,33 +2048,108 @@ class DesktopWallpaperRenderer {
     // Pre-initializes the hidden host window, D3D11/D2D1 device, shaders, and
     // wallpaper bitmap ahead of the first DesktopColor event so the first
     // visible transition starts in <15ms instead of stalling on cold GPU/WIC init.
+    struct WallpaperSpec {
+        COLORREF bgColor = 0;
+        DESKTOP_WALLPAPER_POSITION pos = DWPOS_FILL;
+        std::vector<std::pair<RECT, std::wstring>> monitors;
+        std::wstring fallbackPath;
+        std::wstring signature;
+    };
+
+    // Queries IDesktopWallpaper / SPI_GETDESKWALLPAPER without requiring m_hwnd.
+    // Calling this before SetParent(m_hwnd, hProgman) avoids cross-process
+    // Explorer/Progman COM re-entrancy stalls (HungAppTimeout).
+    static WallpaperSpec QueryWallpaperSpec(int vx, int vy, int vw, int vh) {
+        WallpaperSpec spec;
+        spec.bgColor = GetSysColor(COLOR_DESKTOP);
+        spec.signature = std::to_wstring(vx) + L"," + std::to_wstring(vy) +
+                         L"," + std::to_wstring(vw) + L"x" +
+                         std::to_wstring(vh) + L"|";
+
+        IDesktopWallpaper* dw = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_DesktopWallpaper, nullptr,
+                                       CLSCTX_ALL, IID_PPV_ARGS(&dw)))) {
+            dw->GetBackgroundColor(&spec.bgColor);
+            dw->GetPosition(&spec.pos);
+            spec.signature += std::to_wstring(static_cast<unsigned long>(spec.bgColor)) +
+                              L":" + std::to_wstring(static_cast<int>(spec.pos)) + L"|";
+            UINT count = 0;
+            if (SUCCEEDED(dw->GetMonitorDevicePathCount(&count))) {
+                for (UINT i = 0; i < count; ++i) {
+                    LPWSTR monId = nullptr;
+                    if (FAILED(dw->GetMonitorDevicePathAt(i, &monId))) continue;
+                    RECT monRect{};
+                    LPWSTR wpPath = nullptr;
+                    if (SUCCEEDED(dw->GetMonitorRECT(monId, &monRect)) &&
+                        SUCCEEDED(dw->GetWallpaper(monId, &wpPath)) &&
+                        wpPath && wpPath[0]) {
+                        spec.monitors.emplace_back(monRect, std::wstring(wpPath));
+                        spec.signature += wpPath;
+                        spec.signature += L";";
+                    }
+                    if (wpPath) CoTaskMemFree(wpPath);
+                    CoTaskMemFree(monId);
+                }
+            }
+            dw->Release();
+        }
+        if (spec.monitors.empty()) {
+            wchar_t wpPath[MAX_PATH] = {};
+            if (SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, wpPath, 0) &&
+                wpPath[0]) {
+                spec.fallbackPath = wpPath;
+                spec.signature += wpPath;
+            }
+        }
+        return spec;
+    }
+
+    // Pre-initializes the hidden host window, D3D11/D2D1 device, shaders, and
+    // wallpaper bitmap ahead of the first DesktopColor event.
     void Prewarm(const std::wstring& mode) {
         ULONGLONG t0 = GetTickCount64();
-        if (!EnsureHostWindow()) return;
-        ULONGLONG t1 = GetTickCount64();
-        if (!EnsureGraphics()) return;
-        ULONGLONG t2 = GetTickCount64();
+        int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if (vw <= 0 || vh <= 0) return;
+
         bool overlayMode = (_wcsicmp(mode.c_str(), L"overlay") == 0);
-        bool reloaded = false;
+        WallpaperSpec spec;
+        bool needReload = false;
         if (!overlayMode) {
-            std::wstring sig = BuildWallpaperSignature();
-            if (!m_wallpaperLoaded || sig != m_wallpaperSignature) {
-                LoadDesktopWallpaperBitmap();
-                m_wallpaperSignature = std::move(sig);
-                reloaded = true;
-            }
-            // Prime D2D1 HueRotation + ColorMatrix effect shaders while hidden.
-            if (reloaded && m_wallpaperBitmap && m_d2dContext) {
+            // Query Explorer COM wallpaper metadata BEFORE SetParent to Progman.
+            spec = QueryWallpaperSpec(vx, vy, vw, vh);
+            needReload = !m_wallpaperLoaded || (spec.signature != m_wallpaperSignature);
+        }
+        ULONGLONG tSpec = GetTickCount64();
+
+        if (!EnsureHostWindow()) return;
+        PumpMessages();
+        ULONGLONG t1 = GetTickCount64();
+
+        if (!EnsureGraphics()) return;
+        PumpMessages();
+        ULONGLONG t2 = GetTickCount64();
+
+        bool reloaded = false;
+        if (!overlayMode && needReload) {
+            LoadDesktopWallpaperBitmapFromSpec(spec);
+            m_wallpaperSignature = std::move(spec.signature);
+            reloaded = true;
+            if (m_wallpaperBitmap && m_d2dContext) {
                 UnityColor neutral{0.5f, 0.5f, 0.5f, 1.0f};
                 UnityColor slightlyShifted{0.51f, 0.50f, 0.49f, 1.0f};
                 RenderWallpaperEffect(slightlyShifted, neutral, mode, 0.01f);
             }
+            PumpMessages();
         }
         ULONGLONG t3 = GetTickCount64();
         if (g_logWallpaperSync && (reloaded || (t3 - t0) >= 20)) {
-            Wh_Log(L"WALLPAPER: Prewarmed in %lums (host=%lums gfx=%lums bmp=%lums reloaded=%d)",
+            Wh_Log(L"WALLPAPER: Prewarmed in %lums (spec=%lums host=%lums gfx=%lums bmp=%lums reloaded=%d)",
                    static_cast<unsigned long>(t3 - t0),
-                   static_cast<unsigned long>(t1 - t0),
+                   static_cast<unsigned long>(tSpec - t0),
+                   static_cast<unsigned long>(t1 - tSpec),
                    static_cast<unsigned long>(t2 - t1),
                    static_cast<unsigned long>(t3 - t2),
                    int(reloaded));
@@ -2110,8 +2186,9 @@ class DesktopWallpaperRenderer {
 
         bool overlayMode = (_wcsicmp(mode.c_str(), L"overlay") == 0);
         if (!overlayMode && !m_wallpaperLoaded) {
-            m_wallpaperSignature = BuildWallpaperSignature();
-            LoadDesktopWallpaperBitmap();
+            WallpaperSpec spec = QueryWallpaperSpec(m_virtualX, m_virtualY, m_width, m_height);
+            LoadDesktopWallpaperBitmapFromSpec(spec);
+            m_wallpaperSignature = std::move(spec.signature);
         }
 
         if (overlayMode) {
@@ -2465,45 +2542,7 @@ class DesktopWallpaperRenderer {
         m_d2dContext->PopAxisAlignedClip();
     }
 
-    std::wstring BuildWallpaperSignature() {
-        std::wstring sig = std::to_wstring(m_virtualX) + L"," +
-                           std::to_wstring(m_virtualY) + L"," +
-                           std::to_wstring(m_width) + L"x" +
-                           std::to_wstring(m_height) + L"|";
-        IDesktopWallpaper* dw = nullptr;
-        if (SUCCEEDED(CoCreateInstance(CLSID_DesktopWallpaper, nullptr,
-                                       CLSCTX_ALL, IID_PPV_ARGS(&dw)))) {
-            COLORREF bg = 0;
-            DESKTOP_WALLPAPER_POSITION pos = DWPOS_FILL;
-            dw->GetBackgroundColor(&bg);
-            dw->GetPosition(&pos);
-            sig += std::to_wstring(static_cast<unsigned long>(bg)) + L":" +
-                   std::to_wstring(static_cast<int>(pos)) + L"|";
-            UINT count = 0;
-            if (SUCCEEDED(dw->GetMonitorDevicePathCount(&count))) {
-                for (UINT i = 0; i < count; ++i) {
-                    LPWSTR monId = nullptr;
-                    if (FAILED(dw->GetMonitorDevicePathAt(i, &monId))) continue;
-                    LPWSTR wpPath = nullptr;
-                    if (SUCCEEDED(dw->GetWallpaper(monId, &wpPath)) && wpPath) {
-                        sig += wpPath;
-                        sig += L";";
-                    }
-                    if (wpPath) CoTaskMemFree(wpPath);
-                    CoTaskMemFree(monId);
-                }
-            }
-            dw->Release();
-        } else {
-            wchar_t wpPath[MAX_PATH] = {};
-            if (SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, wpPath, 0)) {
-                sig += wpPath;
-            }
-        }
-        return sig;
-    }
-
-    void LoadDesktopWallpaperBitmap() {
+    void LoadDesktopWallpaperBitmapFromSpec(const WallpaperSpec& spec) {
         SafeRelease(m_wallpaperBitmap);
         m_wallpaperLoaded = true;
         if (!m_d2dContext) return;
@@ -2522,97 +2561,55 @@ class DesktopWallpaperRenderer {
             return;
         }
 
-        COLORREF bgColorRef = GetSysColor(COLOR_DESKTOP);
-        DESKTOP_WALLPAPER_POSITION pos = DWPOS_FILL;
-        IDesktopWallpaper* dw = nullptr;
-        bool hasDw = SUCCEEDED(CoCreateInstance(
-            CLSID_DesktopWallpaper, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&dw)));
-        if (hasDw) {
-            dw->GetBackgroundColor(&bgColorRef);
-            dw->GetPosition(&pos);
-        }
-
         D2D1_COLOR_F clearColor = D2D1::ColorF(
-            GetRValue(bgColorRef) / 255.0f,
-            GetGValue(bgColorRef) / 255.0f,
-            GetBValue(bgColorRef) / 255.0f, 1.0f);
+            GetRValue(spec.bgColor) / 255.0f,
+            GetGValue(spec.bgColor) / 255.0f,
+            GetBValue(spec.bgColor) / 255.0f, 1.0f);
 
         m_d2dContext->SetTarget(m_wallpaperBitmap);
         m_d2dContext->BeginDraw();
         m_d2dContext->Clear(clearColor);
 
         bool drewAny = false;
-        if (hasDw) {
-            UINT count = 0;
-            if (SUCCEEDED(dw->GetMonitorDevicePathCount(&count))) {
-                if (pos == DWPOS_SPAN && count > 0) {
-                    LPWSTR monId = nullptr;
-                    LPWSTR wpPath = nullptr;
-                    if (SUCCEEDED(dw->GetMonitorDevicePathAt(0, &monId))) {
-                        if (SUCCEEDED(dw->GetWallpaper(monId, &wpPath)) &&
-                            wpPath && wpPath[0]) {
-                            ID2D1Bitmap1* bmp = LoadBitmapFromFile(wpPath);
-                            if (bmp) {
-                                DrawPositionedBitmap(
-                                    bmp,
-                                    D2D1::RectF(0.0f, 0.0f,
-                                                static_cast<float>(m_width),
-                                                static_cast<float>(m_height)),
-                                    DWPOS_SPAN);
-                                drewAny = true;
-                                bmp->Release();
-                            }
-                        }
-                        if (wpPath) CoTaskMemFree(wpPath);
-                        CoTaskMemFree(monId);
-                    }
-                } else {
-                    for (UINT i = 0; i < count; ++i) {
-                        LPWSTR monId = nullptr;
-                        if (FAILED(dw->GetMonitorDevicePathAt(i, &monId))) {
-                            continue;
-                        }
-                        RECT monRect{};
-                        LPWSTR wpPath = nullptr;
-                        if (SUCCEEDED(dw->GetMonitorRECT(monId, &monRect)) &&
-                            SUCCEEDED(dw->GetWallpaper(monId, &wpPath)) &&
-                            wpPath && wpPath[0]) {
-                            ID2D1Bitmap1* bmp = LoadBitmapFromFile(wpPath);
-                            if (bmp) {
-                                D2D1_RECT_F dest = D2D1::RectF(
-                                    static_cast<float>(monRect.left - m_virtualX),
-                                    static_cast<float>(monRect.top - m_virtualY),
-                                    static_cast<float>(monRect.right - m_virtualX),
-                                    static_cast<float>(monRect.bottom - m_virtualY));
-                                DrawPositionedBitmap(bmp, dest, pos);
-                                drewAny = true;
-                                bmp->Release();
-                            }
-                        }
-                        if (wpPath) CoTaskMemFree(wpPath);
-                        CoTaskMemFree(monId);
-                    }
-                }
-            }
-            dw->Release();
-        }
-
-        if (!drewAny) {
-            wchar_t wpPath[MAX_PATH] = {};
-            if (SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH,
-                                      wpPath, 0) &&
-                wpPath[0]) {
-                ID2D1Bitmap1* bmp = LoadBitmapFromFile(wpPath);
+        if (!spec.monitors.empty()) {
+            if (spec.pos == DWPOS_SPAN) {
+                ID2D1Bitmap1* bmp = LoadBitmapFromFile(spec.monitors[0].second.c_str());
                 if (bmp) {
                     DrawPositionedBitmap(
                         bmp,
                         D2D1::RectF(0.0f, 0.0f,
                                     static_cast<float>(m_width),
                                     static_cast<float>(m_height)),
-                        pos);
+                        DWPOS_SPAN);
                     drewAny = true;
                     bmp->Release();
                 }
+            } else {
+                for (const auto& entry : spec.monitors) {
+                    ID2D1Bitmap1* bmp = LoadBitmapFromFile(entry.second.c_str());
+                    if (bmp) {
+                        D2D1_RECT_F dest = D2D1::RectF(
+                            static_cast<float>(entry.first.left - m_virtualX),
+                            static_cast<float>(entry.first.top - m_virtualY),
+                            static_cast<float>(entry.first.right - m_virtualX),
+                            static_cast<float>(entry.first.bottom - m_virtualY));
+                        DrawPositionedBitmap(bmp, dest, spec.pos);
+                        drewAny = true;
+                        bmp->Release();
+                    }
+                }
+            }
+        } else if (!spec.fallbackPath.empty()) {
+            ID2D1Bitmap1* bmp = LoadBitmapFromFile(spec.fallbackPath.c_str());
+            if (bmp) {
+                DrawPositionedBitmap(
+                    bmp,
+                    D2D1::RectF(0.0f, 0.0f,
+                                static_cast<float>(m_width),
+                                static_cast<float>(m_height)),
+                    spec.pos);
+                drewAny = true;
+                bmp->Release();
             }
         }
 
@@ -2621,7 +2618,7 @@ class DesktopWallpaperRenderer {
 
         if (g_logWallpaperSync) {
             Wh_Log(L"WALLPAPER: Captured desktop wallpaper bitmap (%dx%d, image=%d, pos=%d)",
-                   m_width, m_height, int(drewAny), int(pos));
+                   m_width, m_height, int(drewAny), int(spec.pos));
         }
     }
 
@@ -2783,6 +2780,40 @@ class DesktopWallpaperRenderer {
     ID2D1Effect* m_colorMatrixEffect = nullptr;
 };
 
+SRWLOCK g_wpStateLock = SRWLOCK_INIT;
+GameDesktopState g_latestState{};
+bool g_latestStateValid = false;
+
+// Dedicated Mono polling thread: owns NO HWNDs and makes NO COM/SendMessage
+// calls, so Mono Stop-The-World GC can safely suspend it without ever
+// deadlocking Explorer's Progman or the game's main UI thread.
+DWORD WINAPI MonoPollWorkerThread(LPVOID) {
+    MonoDesktopReader reader;
+    const DWORD activeFrameMs = static_cast<DWORD>(
+        std::max(8, 1000 / std::max(15, std::min(120, g_wallpaperFps))));
+
+    while (InterlockedCompareExchange(&g_shuttingDown, 0, 0) == 0) {
+        GameDesktopState state{};
+        bool ok = reader.Poll(state);
+
+        AcquireSRWLockExclusive(&g_wpStateLock);
+        g_latestState = state;
+        g_latestStateValid = ok;
+        ReleaseSRWLockExclusive(&g_wpStateLock);
+
+        DWORD waitMs = (ok && state.inRealDesktopLevel) ? activeFrameMs : 250;
+        if (WaitForSingleObject(g_stopEvent, waitMs) == WAIT_OBJECT_0) {
+            break;
+        }
+    }
+
+    reader.Detach();
+    return 0;
+}
+
+// Dedicated UI/GPU wallpaper thread: never attaches to Mono, and ALWAYS pumps
+// its HWND message queue via MsgWaitForMultipleObjects(QS_ALLINPUT) so
+// Progman/Explorer and Rhythm Doctor never block waiting on m_hwnd.
 DWORD WINAPI WallpaperWorkerThread(LPVOID) {
     HRESULT coHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (FAILED(coHr)) {
@@ -2791,7 +2822,6 @@ DWORD WINAPI WallpaperWorkerThread(LPVOID) {
         return 0;
     }
 
-    MonoDesktopReader reader;
     DesktopWallpaperRenderer renderer;
 
     void* activeGameInstance = nullptr;
@@ -2799,19 +2829,22 @@ DWORD WINAPI WallpaperWorkerThread(LPVOID) {
     UnityColor defaultDesktopColor{0.18f, 0.25f, 0.34f, 1.0f};
     bool eventTriggered = false;
 
-    // Prewarm GPU/D2D1 pipeline and wallpaper cache once at startup (hidden)
-    // so the very first DesktopColor event renders immediately with zero lag.
     if (InterlockedCompareExchange(&g_shuttingDown, 0, 0) == 0) {
         renderer.Prewarm(g_wallpaperColorMode);
     }
 
-    const DWORD activeFrameMs =
-        static_cast<DWORD>(std::max(8, 1000 / std::max(15, std::min(120, g_wallpaperFps))));
+    const DWORD activeFrameMs = static_cast<DWORD>(
+        std::max(8, 1000 / std::max(15, std::min(120, g_wallpaperFps))));
 
     while (InterlockedCompareExchange(&g_shuttingDown, 0, 0) == 0) {
         GameDesktopState state{};
-        bool ok = reader.Poll(state);
-        DWORD waitMs = 250;
+        bool ok = false;
+        AcquireSRWLockShared(&g_wpStateLock);
+        state = g_latestState;
+        ok = g_latestStateValid;
+        ReleaseSRWLockShared(&g_wpStateLock);
+
+        DWORD waitMs = 100;
 
         if (ok && state.inRealDesktopLevel) {
             waitMs = activeFrameMs;
@@ -2851,7 +2884,6 @@ DWORD WINAPI WallpaperWorkerThread(LPVOID) {
                                      g_wallpaperColorMode,
                                      g_wallpaperEffectIntensity);
             }
-            renderer.PumpMessages();
         } else {
             if (activeGameInstance != nullptr) {
                 activeGameInstance = nullptr;
@@ -2863,13 +2895,30 @@ DWORD WINAPI WallpaperWorkerThread(LPVOID) {
             }
         }
 
-        if (WaitForSingleObject(g_stopEvent, waitMs) == WAIT_OBJECT_0) {
-            break;
+        // Always pump messages on this thread (even in menus / idle!) so any
+        // synchronous broadcast or Progman/Explorer message is serviced at once.
+        ULONGLONG deadline = GetTickCount64() + waitMs;
+        bool stopNow = false;
+        for (;;) {
+            renderer.PumpMessages();
+            ULONGLONG nowTick = GetTickCount64();
+            if (nowTick >= deadline) break;
+            DWORD remaining = static_cast<DWORD>(deadline - nowTick);
+            DWORD w = MsgWaitForMultipleObjects(
+                1, &g_stopEvent, FALSE, remaining, QS_ALLINPUT);
+            if (w == WAIT_OBJECT_0) {
+                stopNow = true;
+                break;
+            }
+            if (w == WAIT_OBJECT_0 + 1) {
+                continue;  // pump queued messages immediately
+            }
+            break;  // timeout
         }
+        if (stopNow) break;
     }
 
     renderer.Shutdown();
-    reader.Detach();
     CoUninitialize();
     return 0;
 }
@@ -3025,15 +3074,22 @@ BOOL Wh_ModInit() {
     }
     g_workerThreadId.store(workerTid, std::memory_order_release);
     if (g_enableWallpaperSync) {
+        g_monoPollWorker = CreateThread(
+            nullptr, 0, wallpaper_sync::MonoPollWorkerThread,
+            nullptr, 0, nullptr);
+        if (!g_monoPollWorker) {
+            Wh_Log(L"WALLPAPER: Failed to start Mono poll thread error=%lu",
+                   GetLastError());
+        }
         g_wallpaperWorker = CreateThread(
             nullptr, 0, wallpaper_sync::WallpaperWorkerThread,
             nullptr, 0, nullptr);
         if (!g_wallpaperWorker) {
-            Wh_Log(L"WALLPAPER: Failed to start worker thread error=%lu",
+            Wh_Log(L"WALLPAPER: Failed to start render thread error=%lu",
                    GetLastError());
         }
     }
-    Wh_Log(L"Started v0.8.1: class=%s uniqueIDs=%d style=%d atCreation=%d "
+    Wh_Log(L"Started v0.8.2: class=%s uniqueIDs=%d style=%d atCreation=%d "
            L"refresh=%d addTab=%d hostSuppress=%d hostClass=%s grace=%lu "
            L"interval=%lu activityLog=%d monitorLog=%d deferOffscreen=%d "
            L"hideOffscreen=%d wallpaperSync=%d wpMode=%s wpIntensity=%d wpFps=%d",
@@ -3105,20 +3161,22 @@ static void JoinWorkerThread() {
 }
 
 static void JoinWallpaperWorkerThread() {
-    if (!g_wallpaperWorker) {
-        return;
-    }
-    if (WaitForSingleObject(g_wallpaperWorker, 3000) != WAIT_OBJECT_0) {
-        g_workerTimedOut.store(true, std::memory_order_release);
-        HMODULE pinned = nullptr;
-        GetModuleHandleExW(
-            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                GET_MODULE_HANDLE_EX_FLAG_PIN,
-            reinterpret_cast<LPCWSTR>(&JoinWallpaperWorkerThread), &pinned);
-        Wh_Log(L"JoinWallpaperWorkerThread: timed out; pinning module");
-    }
-    CloseHandle(g_wallpaperWorker);
-    g_wallpaperWorker = nullptr;
+    auto joinOne = [](HANDLE& h, const wchar_t* label) {
+        if (!h) return;
+        if (WaitForSingleObject(h, 3000) != WAIT_OBJECT_0) {
+            g_workerTimedOut.store(true, std::memory_order_release);
+            HMODULE pinned = nullptr;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&JoinWallpaperWorkerThread), &pinned);
+            Wh_Log(L"JoinWallpaperWorkerThread (%s): timed out; pinning module", label);
+        }
+        CloseHandle(h);
+        h = nullptr;
+    };
+    joinOne(g_monoPollWorker, L"mono");
+    joinOne(g_wallpaperWorker, L"render");
 }
 
 static void DrainActiveHookCalls(const wchar_t* phase) {
