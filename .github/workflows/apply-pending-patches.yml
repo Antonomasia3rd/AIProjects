@@ -18,6 +18,7 @@ concurrency:
 jobs:
   apply-patches:
     runs-on: ubuntu-latest
+    environment: patch-bot
     if: github.ref == 'refs/heads/main'
     steps:
       - name: Checkout repository
