@@ -470,9 +470,9 @@ static void DispatchTrayCommand(HWND h, UINT cmd)
         if (ConfiguredManifestCompatibilityTarget() == newTarget)
             break;
 
-        g_manifestCompatibilityTarget = static_cast<int>(newTarget);
         if (!IniWrite(L"Settings", L"AppxManifestTarget", ManifestCompatibilityTargetIniValue(newTarget).c_str()))
             return;
+        g_manifestCompatibilityTarget = static_cast<int>(newTarget);
         Log(g_ui.manifestTargetSummary.c_str(), ManifestCompatibilityTargetSummaryText().c_str());
         RegenerateManifestAndQueueGeneration(h);
     }
@@ -574,10 +574,11 @@ static void DispatchTrayCommand(HWND h, UINT cmd)
 
     case ID_GENERATE_STARTUP:
     {
-        g_generateOnStartup = !g_generateOnStartup;
-        if (!IniWrite(L"Settings", L"GenerateOnStartup", g_generateOnStartup ? L"1" : L"0"))
+        const bool nextValue = !g_generateOnStartup;
+        if (!IniWrite(L"Settings", L"GenerateOnStartup", nextValue ? L"1" : L"0"))
             return;
-        Log(g_ui.generateOnStartupSummary.c_str(), StateEnabled(g_generateOnStartup));
+        g_generateOnStartup = nextValue;
+        Log(g_ui.generateOnStartupSummary.c_str(), StateEnabled(nextValue));
     }
     break;
 
@@ -585,28 +586,31 @@ static void DispatchTrayCommand(HWND h, UINT cmd)
     {
         if (!g_generateOnStartup)
             break;
-        g_generateOnStartupOnlyWhenChanged = !g_generateOnStartupOnlyWhenChanged;
-        if (!IniWrite(L"Settings", L"GenerateOnStartupOnlyWhenChanged", g_generateOnStartupOnlyWhenChanged ? L"1" : L"0"))
+        const bool nextValue = !g_generateOnStartupOnlyWhenChanged;
+        if (!IniWrite(L"Settings", L"GenerateOnStartupOnlyWhenChanged", nextValue ? L"1" : L"0"))
             return;
-        Log(g_ui.generateOnStartupOnlyWhenChangedSummary.c_str(), StateEnabled(g_generateOnStartupOnlyWhenChanged));
+        g_generateOnStartupOnlyWhenChanged = nextValue;
+        Log(g_ui.generateOnStartupOnlyWhenChangedSummary.c_str(), StateEnabled(nextValue));
     }
     break;
 
     case ID_HIDE_DISABLED:
     {
-        g_hideDisabled = !g_hideDisabled;
-        if (!IniWrite(L"Settings", L"HideDisabledEntries", g_hideDisabled ? L"1" : L"0"))
+        const bool nextValue = !g_hideDisabled;
+        if (!IniWrite(L"Settings", L"HideDisabledEntries", nextValue ? L"1" : L"0"))
             return;
-        Log(g_ui.hideDisabledEntriesSummary.c_str(), StateEnabled(g_hideDisabled));
+        g_hideDisabled = nextValue;
+        Log(g_ui.hideDisabledEntriesSummary.c_str(), StateEnabled(nextValue));
     }
     break;
 
     case ID_GENERATE_DESKTOP_ICON_DISABLED:
     {
-        g_generateDesktopIconForDisabledEntries = !g_generateDesktopIconForDisabledEntries;
-        if (!IniWrite(L"Settings", L"GenerateDesktopIconForDisabledEntries", g_generateDesktopIconForDisabledEntries ? L"1" : L"0"))
+        const bool nextValue = !g_generateDesktopIconForDisabledEntries;
+        if (!IniWrite(L"Settings", L"GenerateDesktopIconForDisabledEntries", nextValue ? L"1" : L"0"))
             return;
-        Log(g_ui.generateDesktopIconForDisabledEntriesSummary.c_str(), StateEnabled(g_generateDesktopIconForDisabledEntries));
+        g_generateDesktopIconForDisabledEntries = nextValue;
+        Log(g_ui.generateDesktopIconForDisabledEntriesSummary.c_str(), StateEnabled(nextValue));
     }
     break;
 
@@ -614,19 +618,21 @@ static void DispatchTrayCommand(HWND h, UINT cmd)
     {
         if (g_generateDesktopIconForDisabledEntries)
             break;
-        g_deleteDisabledAssets = !g_deleteDisabledAssets;
-        if (!IniWrite(L"Settings", L"DeleteDisabledAssets", g_deleteDisabledAssets ? L"1" : L"0"))
+        const bool nextValue = !g_deleteDisabledAssets;
+        if (!IniWrite(L"Settings", L"DeleteDisabledAssets", nextValue ? L"1" : L"0"))
             return;
-        Log(g_ui.deleteDisabledAssetsSummary.c_str(), StateEnabled(g_deleteDisabledAssets));
+        g_deleteDisabledAssets = nextValue;
+        Log(g_ui.deleteDisabledAssetsSummary.c_str(), StateEnabled(nextValue));
     }
     break;
 
     case ID_SCALE_AUTO:
     {
-        g_generateScaleAuto = !g_generateScaleAuto;
-        if (!IniWrite(L"Settings", L"GenerateScaleAuto", g_generateScaleAuto ? L"1" : L"0"))
+        const bool nextValue = !g_generateScaleAuto;
+        if (!IniWrite(L"Settings", L"GenerateScaleAuto", nextValue ? L"1" : L"0"))
             return;
-        Log(g_ui.generateScaleAutoSummary.c_str(), StateEnabled(g_generateScaleAuto));
+        g_generateScaleAuto = nextValue;
+        Log(g_ui.generateScaleAutoSummary.c_str(), StateEnabled(nextValue));
     }
     break;
 
@@ -646,9 +652,9 @@ static void DispatchTrayCommand(HWND h, UINT cmd)
         else if (cmd == ID_SCALE_400) { scale = 400; setting = &g_generateScale400; key = L"GenerateScale400"; }
 
         bool value = !setting->load();
-        *setting = value;
         if (!IniWrite(L"Settings", key, value ? L"1" : L"0"))
             return;
+        *setting = value;
         Log(g_ui.generateScaleSummary.c_str(), scale, StateEnabled(value));
     }
     break;
@@ -844,11 +850,12 @@ static void DispatchTrayCommand(HWND h, UINT cmd)
 
     case ID_ADV_TRIM_WORKING_SET_ON_IDLE:
     {
-        g_trimWorkingSetOnIdle = !g_trimWorkingSetOnIdle;
-        if (!IniWrite(L"Settings", L"TrimWorkingSetOnIdle", g_trimWorkingSetOnIdle ? L"1" : L"0"))
+        const bool nextValue = !g_trimWorkingSetOnIdle;
+        if (!IniWrite(L"Settings", L"TrimWorkingSetOnIdle", nextValue ? L"1" : L"0"))
             return;
-        Log(g_ui.trimWorkingSetOnIdleSummary.c_str(), StateEnabled(g_trimWorkingSetOnIdle));
-        if (g_trimWorkingSetOnIdle)
+        g_trimWorkingSetOnIdle = nextValue;
+        Log(g_ui.trimWorkingSetOnIdleSummary.c_str(), StateEnabled(nextValue));
+        if (nextValue)
             TrimIdleWorkingSetIfConfigured();
     }
     break;
@@ -865,20 +872,22 @@ static void DispatchTrayCommand(HWND h, UINT cmd)
 
     case ID_ADV_COMPACT_CRT_HEAP_ON_IDLE:
     {
-        g_compactCrtHeapOnIdle = !g_compactCrtHeapOnIdle;
-        if (!IniWrite(L"Settings", L"CompactCrtHeapOnIdle", g_compactCrtHeapOnIdle ? L"1" : L"0"))
+        const bool nextValue = !g_compactCrtHeapOnIdle;
+        if (!IniWrite(L"Settings", L"CompactCrtHeapOnIdle", nextValue ? L"1" : L"0"))
             return;
-        Log(g_ui.compactCrtHeapOnIdleSummary.c_str(), StateEnabled(g_compactCrtHeapOnIdle));
+        g_compactCrtHeapOnIdle = nextValue;
+        Log(g_ui.compactCrtHeapOnIdleSummary.c_str(), StateEnabled(nextValue));
         TrimIdleWorkingSetIfConfigured();
     }
     break;
 
     case ID_ADV_KEEP_GDIPLUS_LOADED:
     {
-        g_keepGdiPlusLoaded = !g_keepGdiPlusLoaded;
-        if (!IniWrite(L"Settings", L"KeepGdiPlusLoaded", g_keepGdiPlusLoaded ? L"1" : L"0"))
+        const bool nextValue = !g_keepGdiPlusLoaded;
+        if (!IniWrite(L"Settings", L"KeepGdiPlusLoaded", nextValue ? L"1" : L"0"))
             return;
-        Log(g_ui.keepGdiPlusLoadedSummary.c_str(), StateEnabled(g_keepGdiPlusLoaded));
+        g_keepGdiPlusLoaded = nextValue;
+        Log(g_ui.keepGdiPlusLoadedSummary.c_str(), StateEnabled(nextValue));
         ReleaseIdleGdiPlusIfAllowed();
         TrimIdleWorkingSetIfConfigured();
     }
@@ -927,10 +936,11 @@ static void DispatchTrayCommand(HWND h, UINT cmd)
 
     case ID_SHOW_MENU_DROPDOWN:
     {
-        g_showMenuAsDropdown = !g_showMenuAsDropdown;
-        if (!IniWrite(L"Settings", L"ShowMenuAsDropdown", g_showMenuAsDropdown ? L"1" : L"0"))
+        const bool nextValue = !g_showMenuAsDropdown;
+        if (!IniWrite(L"Settings", L"ShowMenuAsDropdown", nextValue ? L"1" : L"0"))
             return;
-        Log(g_ui.showMenuAsDropdownSummary.c_str(), StateEnabled(g_showMenuAsDropdown));
+        g_showMenuAsDropdown = nextValue;
+        Log(g_ui.showMenuAsDropdownSummary.c_str(), StateEnabled(nextValue));
     }
     break;
 
@@ -954,64 +964,71 @@ static void DispatchTrayCommand(HWND h, UINT cmd)
         break;
     case ID_NOTIF_ENABLED:
     {
-        g_notificationsEnabled = !g_notificationsEnabled;
-        if (!IniWrite(L"Settings", L"NotificationsEnabled", g_notificationsEnabled ? L"1" : L"0"))
+        const bool nextValue = !g_notificationsEnabled;
+        if (!IniWrite(L"Settings", L"NotificationsEnabled", nextValue ? L"1" : L"0"))
             return;
-        Log(g_ui.notificationsSummary.c_str(), StateEnabled(g_notificationsEnabled), StateOn(g_notifyOnStart), StateOn(g_notifyOnSuccess), StateOn(g_notifyOnFailure), StateOn(g_notifyOnBusy), StateOn(g_notifyOnAlreadyRunning), StateOn(g_notifyOnSingleInstanceFailure));
+        g_notificationsEnabled = nextValue;
+        Log(g_ui.notificationsSummary.c_str(), StateEnabled(nextValue), StateOn(g_notifyOnStart), StateOn(g_notifyOnSuccess), StateOn(g_notifyOnFailure), StateOn(g_notifyOnBusy), StateOn(g_notifyOnAlreadyRunning), StateOn(g_notifyOnSingleInstanceFailure));
     }
     break;
 
     case ID_NOTIFY_START:
     {
-        g_notifyOnStart = !g_notifyOnStart;
-        if (!IniWrite(L"Settings", L"NotifyOnStart", g_notifyOnStart ? L"1" : L"0"))
+        const bool nextValue = !g_notifyOnStart;
+        if (!IniWrite(L"Settings", L"NotifyOnStart", nextValue ? L"1" : L"0"))
             return;
-        Log(g_ui.notifyOnStartState.c_str(), (int)g_notifyOnStart);
+        g_notifyOnStart = nextValue;
+        Log(g_ui.notifyOnStartState.c_str(), (int)nextValue);
     }
     break;
 
     case ID_NOTIFY_SUCCESS:
     {
-        g_notifyOnSuccess = !g_notifyOnSuccess;
-        if (!IniWrite(L"Settings", L"NotifyOnSuccess", g_notifyOnSuccess ? L"1" : L"0"))
+        const bool nextValue = !g_notifyOnSuccess;
+        if (!IniWrite(L"Settings", L"NotifyOnSuccess", nextValue ? L"1" : L"0"))
             return;
-        Log(g_ui.notifyOnSuccessState.c_str(), (int)g_notifyOnSuccess);
+        g_notifyOnSuccess = nextValue;
+        Log(g_ui.notifyOnSuccessState.c_str(), (int)nextValue);
     }
     break;
 
     case ID_NOTIFY_FAILURE:
     {
-        g_notifyOnFailure = !g_notifyOnFailure;
-        if (!IniWrite(L"Settings", L"NotifyOnFailure", g_notifyOnFailure ? L"1" : L"0"))
+        const bool nextValue = !g_notifyOnFailure;
+        if (!IniWrite(L"Settings", L"NotifyOnFailure", nextValue ? L"1" : L"0"))
             return;
-        Log(g_ui.notifyOnFailureState.c_str(), (int)g_notifyOnFailure);
+        g_notifyOnFailure = nextValue;
+        Log(g_ui.notifyOnFailureState.c_str(), (int)nextValue);
     }
     break;
 
     case ID_NOTIFY_BUSY:
     {
-        g_notifyOnBusy = !g_notifyOnBusy;
-        if (!IniWrite(L"Settings", L"NotifyOnBusy", g_notifyOnBusy ? L"1" : L"0"))
+        const bool nextValue = !g_notifyOnBusy;
+        if (!IniWrite(L"Settings", L"NotifyOnBusy", nextValue ? L"1" : L"0"))
             return;
-        Log(g_ui.notifyOnBusyState.c_str(), (int)g_notifyOnBusy);
+        g_notifyOnBusy = nextValue;
+        Log(g_ui.notifyOnBusyState.c_str(), (int)nextValue);
     }
     break;
 
     case ID_NOTIFY_ALREADY_RUNNING:
     {
-        g_notifyOnAlreadyRunning = !g_notifyOnAlreadyRunning;
-        if (!IniWrite(L"Settings", L"NotifyOnAlreadyRunning", g_notifyOnAlreadyRunning ? L"1" : L"0"))
+        const bool nextValue = !g_notifyOnAlreadyRunning;
+        if (!IniWrite(L"Settings", L"NotifyOnAlreadyRunning", nextValue ? L"1" : L"0"))
             return;
-        Log(g_ui.notifyOnAlreadyRunningState.c_str(), (int)g_notifyOnAlreadyRunning);
+        g_notifyOnAlreadyRunning = nextValue;
+        Log(g_ui.notifyOnAlreadyRunningState.c_str(), (int)nextValue);
     }
     break;
 
     case ID_NOTIFY_SINGLE_INSTANCE_FAILURE:
     {
-        g_notifyOnSingleInstanceFailure = !g_notifyOnSingleInstanceFailure;
-        if (!IniWrite(L"Settings", L"NotifyOnSingleInstanceFailure", g_notifyOnSingleInstanceFailure ? L"1" : L"0"))
+        const bool nextValue = !g_notifyOnSingleInstanceFailure;
+        if (!IniWrite(L"Settings", L"NotifyOnSingleInstanceFailure", nextValue ? L"1" : L"0"))
             return;
-        Log(g_ui.notifyOnSingleInstanceFailureState.c_str(), (int)g_notifyOnSingleInstanceFailure);
+        g_notifyOnSingleInstanceFailure = nextValue;
+        Log(g_ui.notifyOnSingleInstanceFailureState.c_str(), (int)nextValue);
     }
     break;
 
@@ -1025,39 +1042,42 @@ static void DispatchTrayCommand(HWND h, UINT cmd)
 
     case ID_LISTEN_WP:
     {
-        g_listenWallpaper = !g_listenWallpaper;
-        if (!IniWrite(L"Settings", L"ListenWallpaper", g_listenWallpaper ? L"1" : L"0"))
+        const bool nextValue = !g_listenWallpaper;
+        if (!IniWrite(L"Settings", L"ListenWallpaper", nextValue ? L"1" : L"0"))
             return;
-        Log(g_ui.listenWallpaperState.c_str(), (int)g_listenWallpaper);
+        g_listenWallpaper = nextValue;
+        Log(g_ui.listenWallpaperState.c_str(), (int)nextValue);
     }
     break;
 
     case ID_LISTEN_FIT:
     {
-        g_listenFit = !g_listenFit;
-        if (!IniWrite(L"Settings", L"ListenFit", g_listenFit ? L"1" : L"0"))
+        const bool nextValue = !g_listenFit;
+        if (!IniWrite(L"Settings", L"ListenFit", nextValue ? L"1" : L"0"))
             return;
-        Log(g_ui.listenFitState.c_str(), (int)g_listenFit);
+        g_listenFit = nextValue;
+        Log(g_ui.listenFitState.c_str(), (int)nextValue);
     }
     break;
 
     case ID_DISABLE_FIT:
     {
-        g_disableFitting = !g_disableFitting;
-        if (!IniWrite(L"Settings", L"DisableFitting", g_disableFitting ? L"1" : L"0"))
+        const bool nextValue = !g_disableFitting;
+        if (!IniWrite(L"Settings", L"DisableFitting", nextValue ? L"1" : L"0"))
             return;
-        if (g_disableFitting)
+        g_disableFitting = nextValue;
+        if (nextValue)
         {
             // Turn off listener to save CPU
             if (g_listenFit)
             {
-                g_listenFit = false;
                 if (!IniWrite(L"Settings", L"ListenFit", L"0"))
                     return;
+                g_listenFit = false;
                 LogText(g_ui.listenFitAutoDisabled);
             }
         }
-        Log(g_ui.disableFittingState.c_str(), (int)g_disableFitting);
+        Log(g_ui.disableFittingState.c_str(), (int)nextValue);
     }
     break;
 
@@ -1086,10 +1106,11 @@ static void DispatchTrayCommand(HWND h, UINT cmd)
 
     case ID_WP_METHOD_FALLBACK:
     {
-        g_wallpaperDetectionFallbackOnInvalid = !g_wallpaperDetectionFallbackOnInvalid;
-        if (!IniWrite(L"Settings", L"WallpaperDetectionFallbackOnInvalid", g_wallpaperDetectionFallbackOnInvalid ? L"1" : L"0"))
+        const bool nextValue = !g_wallpaperDetectionFallbackOnInvalid;
+        if (!IniWrite(L"Settings", L"WallpaperDetectionFallbackOnInvalid", nextValue ? L"1" : L"0"))
             return;
-        Log(g_ui.wallpaperDetectionFallbackSummary.c_str(), StateEnabled(g_wallpaperDetectionFallbackOnInvalid));
+        g_wallpaperDetectionFallbackOnInvalid = nextValue;
+        Log(g_ui.wallpaperDetectionFallbackSummary.c_str(), StateEnabled(nextValue));
     }
     break;
 

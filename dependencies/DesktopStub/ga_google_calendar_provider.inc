@@ -51,13 +51,14 @@ public:
                     events,result->error,cancel,hooks,sharedSession.get()))return result;
                 const auto resolve=[](const Civil& civil,const std::wstring& iana,UTC& utc){
                     std::wstring windows;
-                    return (aip::google_calendar::ResolveIanaWindowsTimeZone(iana,windows)&&ContentTimeZoneLocalToUtc(civil,windows,utc))||
-                        ContentTimeZoneLocalToUtc(civil,iana,utc);
+                    return (aip::google_calendar::ResolveIanaWindowsTimeZone(iana,windows)&&ContentTimeZoneLocalToUtc(civil,windows,utc,true))||
+                        ContentTimeZoneLocalToUtc(civil,iana,utc,true);
                 };
                 for(const auto& event:events){
                     if(cancel())return result;Occurrence occurrence;
                     if(!aip::google_calendar::ToOccurrence(event,resolve,occurrence)){
-                        result->error=L"A Google Calendar event has an unsupported or ambiguous time zone.";return result;
+                        if(result->warnings.size()<8)result->warnings.push_back(L"A Google Calendar event has an unsupported or ambiguous time zone and was skipped.");
+                        continue;
                     }
                     result->occurrences.push_back(std::move(occurrence));
                 }

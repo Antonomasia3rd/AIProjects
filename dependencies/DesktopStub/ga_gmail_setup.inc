@@ -112,7 +112,7 @@ static void Start(const std::shared_ptr<State>& s){
             aip::google_calendar::Hooks hooks;hooks.protectRefreshToken=job->protectToken;
             job->connected=aip::google_calendar::Connect(job->configuration.account,job->credentials,job->error,canceled,hooks,job->session.get());
             if(job->connected&&!canceled()){auto connected=job->configuration;connected.account.refreshToken=job->credentials.refreshToken;connected.account.refreshTokenProtected=job->credentials.refreshTokenProtected;
-                aip::gmail::FetchMailboxAddress(connected,job->mailboxAddress,job->error,canceled,hooks,job->session.get());}
+                if(!aip::gmail::FetchMailboxAddress(connected,job->mailboxAddress,job->error,canceled,hooks,job->session.get()))job->connected=false;}
         }catch(...){job->connected=false;job->error=failure;}
     })){Cancel(s);Buttons(s,false);Status(s,Text(L"GmailWorkerFailed",L"The Gmail sign-in worker could not start. No account was changed."));}
 }

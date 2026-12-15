@@ -528,7 +528,7 @@ static void ShowProfileIdentity(HWND owner,const aip::profiles::ProfileEntry& en
 {
     using namespace aip::profiles;
     std::wstring error;IdentityPlan current;if(!PlanProfileIdentityMigration(entry,IdentityMode::Auto,{},current,error)){DESKTOPSTUB_CONTENT_MESSAGEBOX(owner,error.c_str(),L"Profile identity",MB_OK|MB_ICONWARNING);return;}
-    HMENU menu=CreatePopupMenu();AppendMenuW(menu,MF_STRING,1,L"Identity status...");AppendMenuW(menu,MF_STRING,2,L"Migrate to automatic identity...");AppendMenuW(menu,MF_STRING,3,L"Use a static identity...");POINT cursor{};GetCursorPos(&cursor);const auto action=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY,cursor.x,cursor.y,0,owner,nullptr);DestroyMenu(menu);if(!action)return;
+    HMENU menu=CreatePopupMenu();if(!menu)return;AppendMenuW(menu,MF_STRING,1,L"Identity status...");AppendMenuW(menu,MF_STRING,2,L"Migrate to automatic identity...");AppendMenuW(menu,MF_STRING,3,L"Use a static identity...");POINT cursor{};GetCursorPos(&cursor);SetForegroundWindow(owner);const auto action=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY,cursor.x,cursor.y,0,owner,nullptr);PostMessageW(owner,WM_NULL,0,0);DestroyMenu(menu);if(!action)return;
     if(action==1){const auto status=current.current.preservedLegacy?L"Legacy identity preserved":current.current.mode==IdentityMode::Auto?L"Automatic profile identity":L"Static profile identity";
         const auto message=std::wstring(status)+L"\n\nName: "+current.current.package.name+L"\nPublisher: "+current.current.package.publisher+L"\n\nExisting Start pins retain this identity until an explicit migration.";DESKTOPSTUB_CONTENT_MESSAGEBOX(owner,message.c_str(),L"Profile identity",MB_OK|MB_ICONINFORMATION);return;}
     auto mode=IdentityMode::Auto;PackageIdentity fixed;

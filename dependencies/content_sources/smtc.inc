@@ -111,11 +111,20 @@ inline std::wstring SourceName(std::wstring source)
 {
     source = Clean(std::move(source));
     const auto bang = source.find(L'!');
-    if (bang != std::wstring::npos) source.resize(bang);
-    const auto suffix = source.find(L'_');
-    if (suffix != std::wstring::npos) source.resize(suffix);
+    if (bang != std::wstring::npos)
+    {
+        source.resize(bang);
+        const auto suffix = source.find(L'_');
+        if (suffix != std::wstring::npos) source.resize(suffix);
+    }
     const auto dot = source.find_last_of(L'.');
-    if (dot != std::wstring::npos && dot + 1 < source.size()) source.erase(0, dot + 1);
+    if (dot != std::wstring::npos && dot + 1 < source.size())
+    {
+        std::wstring ext = source.substr(dot + 1);
+        for (auto& c : ext) if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c + (L'a' - L'A'));
+        if (ext == L"exe") source.resize(dot);
+        else source.erase(0, dot + 1);
+    }
     return source.empty() ? L"SMTC" : source;
 }
 
@@ -348,6 +357,10 @@ class SmtcWorkerSession {
             } catch (const winrt::hresult_error& exception) {
                 if (static_cast<HRESULT>(exception.code()) == HRESULT_FROM_WIN32(ERROR_CANCELLED) ||
                     static_cast<HRESULT>(exception.code()) == E_ABORT || (canceled && canceled())) throw;
+                appIconRetryAfter_ = smtc_detail::Clock::now() + std::chrono::minutes(5);
+                appIconError_ = L"The player's application icon is unavailable; showing playback status.";
+            } catch (const std::exception&) {
+                if (canceled && canceled()) throw;
                 appIconRetryAfter_ = smtc_detail::Clock::now() + std::chrono::minutes(5);
                 appIconError_ = L"The player's application icon is unavailable; showing playback status.";
             }

@@ -28,13 +28,24 @@ function Invoke-Controller {
     $script:invocation++
     $stdout = Join-Path $testRoot ("stdout-" + $script:invocation + ".txt")
     $stderr = Join-Path $testRoot ("stderr-" + $script:invocation + ".txt")
+    $quotedArguments = @($Arguments | ForEach-Object {
+        if ($_ -match '[\s"]') {
+            '"' + ($_ -replace '(\\+)"', '$1$1\"' -replace '(?<!\\)"', '\"' -replace '(\\+)$', '$1$1') + '"'
+        } else {
+            $_
+        }
+    })
     $process = Start-Process `
         -FilePath $executablePath `
-        -ArgumentList $Arguments `
-        -Wait `
+        -ArgumentList $quotedArguments `
         -PassThru `
         -RedirectStandardOutput $stdout `
         -RedirectStandardError $stderr
+    if (-not $process.WaitForExit(30000)) {
+        try { $process.Kill() } catch {}
+        try { $process.WaitForExit(5000) } catch {}
+        throw "$Name timed out after 30 seconds."
+    }
     if ($process.ExitCode -ne $ExpectedExitCode) {
         $outText = if (Test-Path -LiteralPath $stdout) { Get-Content -Raw -LiteralPath $stdout } else { '' }
         $errText = if (Test-Path -LiteralPath $stderr) { Get-Content -Raw -LiteralPath $stderr } else { '' }

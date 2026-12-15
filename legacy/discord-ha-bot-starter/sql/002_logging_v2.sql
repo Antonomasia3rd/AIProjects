@@ -14,12 +14,18 @@ ALTER TABLE message_cache
   ADD COLUMN IF NOT EXISTS reply_to_message_id text,
   ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
 
--- User requested forever retention. Preserve existing cached test rows indefinitely.
+-- User requested forever retention by default while preserving non-zero guild settings.
 UPDATE guild_settings
-SET message_retention_days = 0;
+SET message_retention_days = 0
+WHERE message_retention_days IS NULL;
 
 UPDATE message_cache
-SET expires_at = NULL;
+SET expires_at = NULL
+WHERE guild_id IN (
+  SELECT guild_id
+  FROM guild_settings
+  WHERE message_retention_days = 0
+);
 
 CREATE TABLE IF NOT EXISTS event_log (
     id bigserial PRIMARY KEY,

@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using Microsoft.Win32;
 using AIProjects.Dependencies;
@@ -180,6 +182,79 @@ internal static class SecureDesktopLauncherControl
         if (Is(fullExecutable, Assembly.GetExecutingAssembly().Location))
             throw new ArgumentException("Choose the native helper, not this configuration companion.");
     }
+    static string GetSystemDriveProgramW6432()
+    {
+        string candidate = Environment.GetEnvironmentVariable("ProgramW6432");
+        if (String.IsNullOrWhiteSpace(candidate)) return null;
+        string windowsDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        if (String.IsNullOrWhiteSpace(windowsDir)) windowsDir = Environment.SystemDirectory;
+        if (String.IsNullOrWhiteSpace(windowsDir)) return null;
+        try
+        {
+            string systemDriveRoot = Path.GetPathRoot(Path.GetFullPath(windowsDir));
+            if (String.IsNullOrWhiteSpace(systemDriveRoot) || systemDriveRoot.Length < 3 ||
+                systemDriveRoot[1] != ':' || systemDriveRoot[2] != '\\')
+                return null;
+            string fullCandidate = Path.GetFullPath(candidate).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (fullCandidate.Length <= systemDriveRoot.Length ||
+                !fullCandidate.StartsWith(systemDriveRoot, StringComparison.OrdinalIgnoreCase))
+                return null;
+            return fullCandidate;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+    static bool IsTrustedPrivilegedPrincipal(IdentityReference reference)
+    {
+        if (reference == null) return false;
+        SecurityIdentifier sid = reference as SecurityIdentifier;
+        if (sid == null)
+        {
+            try { sid = reference.Translate(typeof(SecurityIdentifier)) as SecurityIdentifier; }
+            catch (Exception) { return false; }
+        }
+        if (sid == null) return false;
+        return sid.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) ||
+            sid.IsWellKnown(WellKnownSidType.LocalSystemSid) ||
+            String.Equals(sid.Value, "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", StringComparison.OrdinalIgnoreCase);
+    }
+    static bool HasTrustedOwnerAndDacl(string path, bool isDirectory)
+    {
+        try
+        {
+            FileSystemSecurity security = isDirectory
+                ? (FileSystemSecurity)Directory.GetAccessControl(path)
+                : File.GetAccessControl(path);
+            if (!IsTrustedPrivilegedPrincipal(security.GetOwner(typeof(SecurityIdentifier))))
+                return false;
+            const FileSystemRights dangerousRights =
+                FileSystemRights.WriteData |
+                FileSystemRights.AppendData |
+                FileSystemRights.WriteExtendedAttributes |
+                FileSystemRights.WriteAttributes |
+                FileSystemRights.Delete |
+                FileSystemRights.DeleteSubdirectoriesAndFiles |
+                FileSystemRights.ChangePermissions |
+                FileSystemRights.TakeOwnership |
+                FileSystemRights.Modify |
+                FileSystemRights.FullControl;
+            AuthorizationRuleCollection rules = security.GetAccessRules(true, true, typeof(SecurityIdentifier));
+            foreach (AuthorizationRule rawRule in rules)
+            {
+                FileSystemAccessRule rule = rawRule as FileSystemAccessRule;
+                if (rule == null || rule.AccessControlType != AccessControlType.Allow) continue;
+                if ((rule.FileSystemRights & dangerousRights) == 0) continue;
+                if (!IsTrustedPrivilegedPrincipal(rule.IdentityReference)) return false;
+            }
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
     static bool IsUnderTrustedRootWithoutReparse(string fullPath, string root)
     {
         if (String.IsNullOrWhiteSpace(root)) return false;
@@ -189,8 +264,12 @@ internal static class SecureDesktopLauncherControl
         string current = fullPath;
         while (!String.IsNullOrEmpty(current))
         {
-            if ((File.Exists(current) || Directory.Exists(current)) &&
-                (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+            bool isLeaf = Is(current, fullPath);
+            bool exists = isLeaf ? File.Exists(current) : Directory.Exists(current);
+            if (!exists) return false;
+            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                return false;
+            if (!HasTrustedOwnerAndDacl(current, !isLeaf))
                 return false;
             if (Is(current, fullRoot)) return true;
             string parent = Path.GetDirectoryName(current);
@@ -211,9 +290,10 @@ internal static class SecureDesktopLauncherControl
             throw new UnauthorizedAccessException("Refusing to elevate an unrecognized executable: " + fullTool);
         bool trustedRoot =
             IsUnderTrustedRootWithoutReparse(fullTool, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles)) ||
-            IsUnderTrustedRootWithoutReparse(fullTool, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86));
+            IsUnderTrustedRootWithoutReparse(fullTool, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)) ||
+            IsUnderTrustedRootWithoutReparse(fullTool, GetSystemDriveProgramW6432());
         if (!trustedRoot)
-            throw new UnauthorizedAccessException("Refusing to elevate native helper outside Program Files or through a reparse point: " + fullTool);
+            throw new UnauthorizedAccessException("Refusing to elevate native helper outside trusted Program Files, through a reparse point, or with untrusted owner/ACL: " + fullTool);
     }
     internal static int RunNative(string ini, string action, string passwordOverride)
     {

@@ -2409,6 +2409,7 @@ void Wh_ModBeforeUninit() {
 
 void Wh_ModUninit() {
     g_unloading.store(true, std::memory_order_release);
+    bool modulePinned = false;
     DrainInFlightCounter(g_inFlightHookCalls);
     if (g_inFlightHookCalls.load(std::memory_order_acquire) > 0) {
         HMODULE pinnedModule = nullptr;
@@ -2416,12 +2417,24 @@ void Wh_ModUninit() {
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                 GET_MODULE_HANDLE_EX_FLAG_PIN,
             reinterpret_cast<LPCWSTR>(&Wh_ModUninit), &pinnedModule);
+        modulePinned = true;
         Wh_Log(L"Hook call still in flight during uninit; pinning module");
     }
 
     UninitializeTap();
+    if (winrt::get_module_lock()) {
+        if (!modulePinned) {
+            HMODULE pinnedModule = nullptr;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&Wh_ModUninit), &pinnedModule);
+            modulePinned = true;
+        }
+        Wh_Log(L"Outstanding WinRT/COM references remain during uninit; pinning module");
+    }
     g_writer.Close();
-    if (g_user32Module) {
+    if (g_user32Module && !modulePinned) {
         FreeLibrary(g_user32Module);
         g_user32Module = nullptr;
     }

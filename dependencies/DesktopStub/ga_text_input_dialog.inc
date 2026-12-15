@@ -36,7 +36,9 @@ static void LayoutTextInputDialog(HWND dialog)
 {
     HWND prompt=GetDlgItem(dialog,TEXT_INPUT_PROMPT_ID),edit=GetDlgItem(dialog,TEXT_INPUT_EDIT_ID);
     RECT outer{},desktop{},promptBounds{},editBounds{};GetWindowRect(dialog,&outer);
-    if(!GetWindowRect(GetDesktopWindow(),&desktop))SystemParametersInfoW(SPI_GETWORKAREA,0,&desktop,0);
+    HMONITOR monitor=MonitorFromWindow(GetParent(dialog)?GetParent(dialog):dialog,MONITOR_DEFAULTTONEAREST);MONITORINFO monitorInfo{sizeof(monitorInfo)};
+    if(monitor&&GetMonitorInfoW(monitor,&monitorInfo))desktop=monitorInfo.rcWork;
+    else SystemParametersInfoW(SPI_GETWORKAREA,0,&desktop,0);
     if(prompt&&edit&&GetWindowRect(prompt,&promptBounds)&&GetWindowRect(edit,&editBounds)){
         MapWindowPoints(nullptr,dialog,reinterpret_cast<POINT*>(&promptBounds),2);MapWindowPoints(nullptr,dialog,reinterpret_cast<POINT*>(&editBounds),2);
         const int length=GetWindowTextLengthW(prompt);

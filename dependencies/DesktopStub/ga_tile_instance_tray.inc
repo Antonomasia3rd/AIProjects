@@ -29,6 +29,10 @@ static bool (*g_testTileDeliveryMigration)(HWND,const std::wstring&,const std::w
 static std::wstring TileInstanceUi(const wchar_t* key, const wchar_t* fallback) { return IniReadS(L"Strings", key, fallback); }
 static void ResetTileInstanceMenuCommands()
 {
+    for (auto& entry : g_tileInstanceMenuCommands) {
+        if (entry.second.secret && !entry.second.value.empty())
+            SecureZeroMemory(&entry.second.value[0], entry.second.value.size() * sizeof(wchar_t));
+    }
     g_tileInstanceMenuCommands.clear(); g_nextTileInstanceMenuCommand = ID_TILE_INSTANCE_FIRST;
 }
 static UINT RegisterTileInstanceCommand(TileInstanceMenuCommand item)
@@ -176,16 +180,18 @@ static void AppendTileInstanceEditable(HMENU menu, const aip::content::TileInsta
     const wchar_t* key, const wchar_t* label, const wchar_t* fallback, bool toggle = false, bool secret = false)
 {
     const auto section = TilePolicyMenuSection(tile);
-    const auto value = IniReadS(section.c_str(), key, fallback);
+    auto value = IniReadS(section.c_str(), key, fallback);
     bool checked = false; if (toggle) aip::content::ParseBool(value, checked);
     auto caption = TileInstanceUi((L"TileOption_" + std::wstring(key)).c_str(), label);
     if (!toggle && !secret) caption += L": " + ContentMenuValue(value);
     if (secret) {
         const bool protectedToken=aip::content::Lower(key)==L"kuro.gametoken"&&!IniReadS(section.c_str(),L"Kuro.GameTokenProtected",L"").empty();
         caption += value.empty()&&!protectedToken ? L": not configured" : L": configured";
+        if (!value.empty()) SecureZeroMemory(&value[0], value.size() * sizeof(wchar_t));
+        value = fallback ? fallback : L"";
     }
     AppendTileInstanceCommand(menu, caption, {toggle ? TileInstanceMenuVerb::Toggle : TileInstanceMenuVerb::Edit,
-        tile.id,key,value,label,secret}, checked);
+        tile.id,key,std::move(value),label,secret}, checked);
 }
 static void AppendTileInstanceChoices(HMENU parent, const aip::content::TileInstance& tile,
     const wchar_t* key, const wchar_t* label, const std::vector<std::pair<std::wstring,std::wstring>>& choices, const wchar_t* fallback)
@@ -975,6 +981,16 @@ static bool DispatchTileInstanceCommand(HWND owner,UINT command)
         SaveTileInstanceSettingsWithRemovalConfirmation(owner,{},tile.id,tile.id,registration);return true;
     }
     auto value = item.value;
+    const auto lowerKey = Lower(item.key);
+    const bool isSecretValue = item.secret || lowerKey == L"kuro.gametoken" || lowerKey == L"mail.clientsecret";
+    struct SecretWiper {
+        std::wstring& s;
+        bool active;
+        ~SecretWiper() {
+            if (active && !s.empty()) SecureZeroMemory(&s[0], s.size() * sizeof(wchar_t));
+            if (active) s.clear();
+        }
+    } wipeValue{value, isSecretValue};
     if (item.verb == TileInstanceMenuVerb::Edit) {
         value = IniReadS(section.c_str(),item.key.c_str(),item.value.c_str());
         if (ShowTextInputDialog(owner,tile.name,item.prompt,value,true,item.secret) != IDOK) return true;
@@ -1010,16 +1026,20 @@ static bool DispatchTileInstanceCommand(HWND owner,UINT command)
         return true;
     }
     std::vector<aip::IniSetting> settings{{section,item.key,value}};
+    struct SettingsSecretWiper {
+        std::vector<aip::IniSetting>& list;
+        bool active;
+        ~SettingsSecretWiper() {
+            if (!active) return;
+            for (auto& entry : list) {
+                if (!entry.value.empty()) SecureZeroMemory(&entry.value[0], entry.value.size() * sizeof(wchar_t));
+                entry.value.clear();
+            }
+        }
+    } wipeSettings{settings, isSecretValue};
     if(tile.type==TileInstanceType::Discord&&Lower(item.key)==L"discordreader.connection"&&value!=tile.discordReader.connection)
         settings.push_back({section,L"DiscordReader.Enabled",L"0"});
     if(Lower(item.key)==L"kuro.gametoken"){
-        struct SecretWiper {
-            std::wstring& s;
-            ~SecretWiper() {
-                if(!s.empty())SecureZeroMemory(&s[0],s.size()*sizeof(wchar_t));
-                s.clear();
-            }
-        } wipeValue{value};
         std::wstring tokenError; if(!aip::kuro::NormalizeSetting(L"GameToken",value,tokenError)){
             DESKTOPSTUB_CONTENT_MESSAGEBOX(owner,tokenError.c_str(),tile.name.c_str(),MB_OK|MB_ICONERROR);return true;
         }

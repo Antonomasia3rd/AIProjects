@@ -145,7 +145,7 @@ function Write-AtomicUtf8File {
             }
         }
         else {
-            Set-Content -LiteralPath $tmp -Value $Content -Encoding UTF8
+            [System.IO.File]::WriteAllText($tmp, $Content, (New-Object System.Text.UTF8Encoding($false)))
         }
         if (Test-Path -LiteralPath $Path) {
             if ($null -ne $acl) {
@@ -838,7 +838,7 @@ Do not upload, share, or commit it.
         foreach ($match in $headerRegex.Matches($raw)) {
             $name = [regex]::Replace($match.Groups["name"].Value, '`(["`$])', '$1').Trim().ToLowerInvariant()
             if (-not $allowedHeaders.Contains($name)) { continue }
-            if ($name -eq "cookie") { continue }
+            if ($name -eq "cookie" -and $cookiePairs.Count -gt 0) { continue }
 
             $value = [regex]::Replace($match.Groups["value"].Value, '`(["`$])', '$1')
             $headers[$name] = $value
@@ -1063,6 +1063,9 @@ function New-YtmWebSession {
     }
 
     $rawCookie = [string]$script:BrowserAuth.Headers["cookie"]
+    $parsedPairs = [System.Collections.Generic.List[string]]::new()
+    $hasSocs = $false
+    $useRawCookieHeader = $false
     foreach ($piece in ($rawCookie -split ';')) {
         $piece = $piece.Trim()
         if (-not $piece) { continue }
@@ -1072,6 +1075,11 @@ function New-YtmWebSession {
 
         $name = $piece.Substring(0, $eq).Trim()
         $value = $piece.Substring($eq + 1)
+        $parsedPairs.Add("$name=$value")
+        if ($name -ieq "SOCS") {
+            $hasSocs = $true
+        }
+        if ($useRawCookieHeader) { continue }
 
         try {
             $cookieValue = $value
@@ -1083,14 +1091,10 @@ function New-YtmWebSession {
             $session.Cookies.Add($cookie)
         }
         catch [System.Net.CookieException] {
-            $existingHeader = $session.Headers["Cookie"]
-            $pair = "$name=$value"
-            if ([string]::IsNullOrEmpty($existingHeader)) {
-                $session.Headers["Cookie"] = $pair
-            }
-            else {
-                $session.Headers["Cookie"] = "$existingHeader; $pair"
-            }
+            # Avoid mixing CookieContainer with a raw Cookie header, which can
+            # emit duplicate Cookie headers. Fall back to a single raw Cookie header.
+            $useRawCookieHeader = $true
+            $session.Cookies = New-Object System.Net.CookieContainer
         }
         catch {
             throw "Failed to load browser cookie '$name' into the PowerShell web session."
@@ -1099,12 +1103,20 @@ function New-YtmWebSession {
 
     # ytmusicapi itself supplies SOCS=CAI. Add it if the copied browser request
     # didn't include it.
-    try {
-        $soc = $session.Cookies.GetCookies([Uri]$YtmDomain)["SOCS"]
-        if ($null -eq $soc) {
-            $session.Cookies.Add((New-Object System.Net.Cookie("SOCS", "CAI", "/", ".youtube.com")))
+    if ($useRawCookieHeader) {
+        if (-not $hasSocs) {
+            $parsedPairs.Add("SOCS=CAI")
         }
-    } catch {}
+        $session.Headers["Cookie"] = ($parsedPairs -join "; ")
+    }
+    else {
+        try {
+            $soc = $session.Cookies.GetCookies([Uri]$YtmDomain)["SOCS"]
+            if ($null -eq $soc) {
+                $session.Cookies.Add((New-Object System.Net.Cookie("SOCS", "CAI", "/", ".youtube.com")))
+            }
+        } catch {}
+    }
 
     return $session
 }

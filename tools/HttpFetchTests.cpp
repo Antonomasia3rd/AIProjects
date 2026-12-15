@@ -244,7 +244,7 @@ void TestPostAndRedirectPolicy()
     Server server([](SOCKET socket, const std::string& request, const std::atomic<bool>&) {
         const auto split = request.find("\r\n\r\n");
         const auto body = split == std::string::npos ? std::string{} : request.substr(split + 4);
-        if (request.find("POST /redirect ") == 0) Send(socket,
+        if (request.find("POST /redirect ") == 0 || request.find("GET /auth-redirect ") == 0) Send(socket,
             "HTTP/1.1 307 Temporary Redirect\r\nLocation: /forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
         else if (request.find("POST /echo ") == 0) Reply(socket, body);
         else if (request.find("GET /headers ") == 0) Reply(socket, request.substr(0, split));
@@ -277,6 +277,22 @@ void TestPostAndRedirectPolicy()
         std::string(response.body.begin(), response.body.end()).find("first") != std::string::npos &&
         std::string(response.body.begin(), response.body.end()).find("second") != std::string::npos,
         "duplicate custom headers are preserved instead of overwritten by REPLACE");
+    auto authRedirect = Options(server, L"/auth-redirect");
+    authRedirect.followRedirects = true;
+    authRedirect.headers.push_back({L"Authorization", L"Bearer synthetic-test-token"});
+    const int beforeAuth = server.requests;
+    Check(!aip::FetchHttpBytes(authRedirect, response, error) && response.statusCode == 307 &&
+        server.requests == beforeAuth + 1,
+        "requests with Authorization headers disable automatic redirects so credentials never leak");
+    auto cookieRedirect = Options(server, L"/auth-redirect");
+    cookieRedirect.followRedirects = true;
+    cookieRedirect.headers.push_back({L"Cookie", L"session=synthetic-test-cookie"});
+    const int beforeCookie = server.requests;
+    Check(!aip::FetchHttpBytes(cookieRedirect, response, error) && response.statusCode == 307 &&
+        server.requests == beforeCookie + 1,
+        "requests with Cookie headers disable automatic redirects so cookies never leak");
+    Check(aip::http_detail::LengthExceeds(L" 65 ", 64) && !aip::http_detail::LengthExceeds(L" 64 ", 64),
+        "Content-Length limit check trims surrounding whitespace");
 }
 void TestPostCancellationLifetime()
 {

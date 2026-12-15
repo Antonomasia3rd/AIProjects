@@ -17,6 +17,7 @@
 #include <winrt/Windows.Data.Xml.Dom.h>
 #include <winrt/Windows.UI.Core.h>
 #include <winrt/Windows.UI.Notifications.h>
+#include <winrt/Windows.UI.StartScreen.h>
 #include <winrt/Windows.Storage.h>
 #include "../tile_notification_winrt.inc"
 
@@ -456,11 +457,62 @@ static bool ClearLiveTileIfRequested(bool& handled, std::wstring& failure)
     handled = true;
     std::wstring claimedPath;
     const bool claimed = TryClaimPendingFile(clearPath, claimedPath);
+    const std::wstring& readPath = claimed ? claimedPath : clearPath;
+    std::wstring requestText;
+    (void)ReadUtf8BomTextFile(readPath, requestText);
+    bool clearPrimary = false;
+    std::vector<std::wstring> secondaryIds;
+    {
+        size_t pos = 0;
+        while (pos <= requestText.size())
+        {
+            size_t next = requestText.find_first_of(L"\r\n", pos);
+            std::wstring line = TrimCopy(requestText.substr(pos, next == std::wstring::npos ? std::wstring::npos : next - pos));
+            if (!line.empty())
+            {
+                if (_wcsicmp(line.c_str(), L"clear") == 0 || _wcsicmp(line.c_str(), L"primary") == 0)
+                    clearPrimary = true;
+                else if (line.size() > 10 && _wcsnicmp(line.c_str(), L"secondary:", 10) == 0)
+                {
+                    std::wstring id = TrimCopy(line.substr(10));
+                    if (!id.empty())
+                        secondaryIds.push_back(std::move(id));
+                }
+            }
+            if (next == std::wstring::npos)
+                break;
+            pos = next + 1;
+        }
+        if (!clearPrimary && secondaryIds.empty())
+            clearPrimary = true;
+    }
     try
     {
         using namespace winrt::Windows::UI::Notifications;
-        TileUpdater updater = TileUpdateManager::CreateTileUpdaterForApplication();
-        updater.Clear();
+        const auto updates = aip::AcquireUncachedActivationFactory<TileUpdateManager, ITileUpdateManagerStatics>();
+        if (clearPrimary)
+        {
+            TileUpdater updater = updates.CreateTileUpdaterForApplication();
+            updater.Clear();
+        }
+        if (!secondaryIds.empty())
+        {
+            const auto nativeTiles = aip::AcquireUncachedActivationFactory<
+                winrt::Windows::UI::StartScreen::SecondaryTile,
+                winrt::Windows::UI::StartScreen::ISecondaryTileStatics>();
+            for (const auto& id : secondaryIds)
+            {
+                try
+                {
+                    if (nativeTiles.Exists(winrt::hstring(id)))
+                        updates.CreateTileUpdaterForSecondaryTile(winrt::hstring(id)).Clear();
+                }
+                catch (...)
+                {
+                    AppendActivationLog(L"Could not clear owned secondary tile notification in packaged broker: " + id);
+                }
+            }
+        }
         if (claimed)
             DeleteFileW(claimedPath.c_str());
         else if (PendingFileStampMatches(clearPath, clearStamp))

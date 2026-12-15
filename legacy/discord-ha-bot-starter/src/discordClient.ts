@@ -5,6 +5,7 @@ import {
   Events,
   GatewayIntentBits,
   MessageFlags,
+  Options,
   Partials,
   type Activity,
   type GuildMember,
@@ -20,7 +21,9 @@ import { getGuildSettings, isIgnoredMessageUser, type GuildSettings } from "./gu
 import {
   cacheMessage,
   getCachedMessage,
+  getCachedMessages,
   markMessageDeleted,
+  markMessagesDeleted,
   pruneExpiredMessages,
   type CachedMessage
 } from "./messageCache.js";
@@ -356,7 +359,7 @@ async function sendLog(
   if (!channelId) return false;
 
   const channel = await client.channels.fetch(channelId).catch(() => null);
-  if (!channel?.isTextBased() || channel.isDMBased()) return false;
+  if (!channel?.isSendable() || channel.isDMBased()) return false;
 
   try {
     await channel.send({
@@ -591,7 +594,28 @@ export function createDiscordClient(): Client {
       Partials.Message,
       Partials.Reaction,
       Partials.User
-    ]
+    ],
+    makeCache: Options.cacheWithLimits({
+      ...Options.DefaultMakeCacheSettings,
+      MessageManager: 200,
+      ReactionManager: 100,
+      PresenceManager: 500,
+      GuildMemberManager: {
+        maxSize: 2000,
+        keepOverLimit: (member) => member.id === member.client.user?.id
+      }
+    }),
+    sweepers: {
+      ...Options.DefaultSweeperSettings,
+      messages: {
+        interval: 300,
+        lifetime: 1800
+      },
+      reactions: {
+        interval: 300,
+        filter: () => () => true
+      }
+    }
   });
 
   client.on(Events.Error, (error) => {
@@ -971,10 +995,13 @@ export function createDiscordClient(): Client {
         content: string | null;
       }> = [];
 
+      const messageIds = [...messages.keys()];
+      const cachedMap = await getCachedMessages(messageIds);
+      await markMessagesDeleted(messageIds);
+
       for (const message of messages.values()) {
-        const cached = await getCachedMessage(message.id);
+        const cached = cachedMap.get(message.id) ?? null;
         const authorId = cached?.author_id ?? message.author?.id ?? null;
-        await markMessageDeleted(message.id);
 
         if (client.user && authorId === client.user.id) continue;
         if (isIgnoredMessageUser(settings, authorId)) continue;
@@ -1006,7 +1033,7 @@ export function createDiscordClient(): Client {
       const embed = new EmbedBuilder()
         .setTitle("🧹 Messages bulk deleted")
         .addFields(
-          { name: "Count", value: String(messages.size) },
+          { name: "Count", value: String(details.length) },
           { name: "Channel", value: `<#${first.channelId}>` },
           { name: "Preview", value: trunc(preview || "*No cached message bodies*") }
         )
@@ -1026,7 +1053,7 @@ export function createDiscordClient(): Client {
         eventType: "message.bulk_delete",
         actorId: audit?.id ?? null,
         channelId: first.channelId,
-        data: { count: messages.size, messages: details, auditActor: audit }
+        data: { count: details.length, totalDeleted: messages.size, messages: details, auditActor: audit }
       });
     } catch (error) {
       log.error({ err: error }, "Bulk-delete logger failed");
@@ -1039,6 +1066,7 @@ export function createDiscordClient(): Client {
     rawUser: UserInput
   ) => {
     try {
+      if (!rawReaction.message.guildId) return;
       const { reaction, user } = await hydrateReaction(rawReaction, rawUser);
       const message = reaction.message;
       if (!message.guildId || !message.guild) return;

@@ -21,6 +21,7 @@
 
 #include "../desktop_app_baseline.h"
 #include "../startup_shortcut.inc"
+#include "../release_version.inc"
 
 // ---------------------------------------------------------------------------
 // Tray / menu constants
@@ -486,7 +487,8 @@ static bool InitializePaths(
 
 static bool InitializeSettings(
     const CommandLineOptions& options,
-    std::wstring& startupWarning)
+    std::wstring& startupWarning,
+    bool reconcileStartup = true)
 {
     const aip::IniDefaultValue defaults[] =
     {
@@ -515,21 +517,24 @@ static bool InitializeSettings(
         return false;
     }
 
-    bool previousInstalled = false;
-    if (!SetStartupShortcutDesired(
-            g_runAtStartup,
-            previousInstalled,
-            startupWarning))
+    if (reconcileStartup)
     {
-        if (options.startupExplicit)
+        bool previousInstalled = false;
+        if (!SetStartupShortcutDesired(
+                g_runAtStartup,
+                previousInstalled,
+                startupWarning))
         {
-            ShowStartupError(startupWarning);
-            return false;
+            if (options.startupExplicit)
+            {
+                ShowStartupError(startupWarning);
+                return false;
+            }
         }
-    }
-    else
-    {
-        startupWarning.clear();
+        else
+        {
+            startupWarning.clear();
+        }
     }
     return true;
 }
@@ -1474,7 +1479,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int)
     }
     if (commandLine.showVersion)
     {
-        ShowCommandLineText(L"CharmTray 1", false);
+        ShowCommandLineText(L"CharmTray " + aip::ReleaseVersionDisplayText(), false);
         return 0;
     }
 
@@ -1508,7 +1513,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int)
         if (!commandLine.settings.empty())
         {
             std::wstring startupWarning;
-            if (!InitializeSettings(commandLine, startupWarning))
+            if (!InitializeSettings(commandLine, startupWarning, false))
             {
                 CloseHandle(hMutex);
                 return 1;

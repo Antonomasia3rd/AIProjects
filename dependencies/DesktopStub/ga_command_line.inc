@@ -2502,13 +2502,16 @@ static bool CommandLineWallpaper(std::wstring& wallpaper)
     return true;
 }
 
+bool HasMatchingPrintfSpecifiers(const std::wstring& candidate, const std::wstring& defaultFmt);
+
 static bool CommandLineStringFormat1(const wchar_t* key, const wchar_t* fallback, const std::wstring& value, std::wstring& out)
 {
-    std::wstring fmt = fallback ? fallback : L"%s";
+    const std::wstring defaultFmt = fallback ? fallback : L"%s";
+    std::wstring fmt = defaultFmt;
     if (!g_iniPath.empty())
     {
-        std::wstring configured = IniReadS(L"Strings", key, fmt.c_str());
-        if (!configured.empty())
+        std::wstring configured = IniReadS(L"Strings", key, defaultFmt.c_str());
+        if (!configured.empty() && HasMatchingPrintfSpecifiers(configured, defaultFmt))
             fmt = configured;
     }
 

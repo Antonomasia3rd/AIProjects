@@ -125,7 +125,15 @@ static void ClearCalendarReminders()
 }
 static void PruneCalendarReminders(const std::set<std::wstring>& used)
 {
-    for(auto& entry:g_calendarReminders)if(!used.count(entry.first))DeactivateCalendarReminders(entry.second);
+    for(auto it=g_calendarReminders.begin();it!=g_calendarReminders.end();){
+        if(!used.count(it->first)){
+            DeactivateCalendarReminders(it->second);
+#ifndef DESKTOPSTUB_INERT_HARDWARE
+            if(!it->second.path.empty())DeleteFileW(it->second.path.c_str());
+#endif
+            it=g_calendarReminders.erase(it);
+        }else ++it;
+    }
 }
 static void ObserveCalendarReminders(const aip::content::TileInstance& tile,
     const std::vector<aip::calendar_reminders::Occurrence>& occurrences,aip::calendar_reminders::UTC now,bool authoritative=true)

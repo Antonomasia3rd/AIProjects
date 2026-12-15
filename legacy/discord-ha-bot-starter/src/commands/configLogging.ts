@@ -562,7 +562,7 @@ export const configLoggingCommand: BotCommand = {
           } else {
             const channel = await interaction.client.channels.fetch(channelId).catch(() => null);
 
-            if (!channel?.isTextBased() || channel.isDMBased()) {
+            if (!channel?.isSendable() || channel.isDMBased()) {
               message += "\n⚠️ Configured archive channel is unavailable.";
             } else {
               try {

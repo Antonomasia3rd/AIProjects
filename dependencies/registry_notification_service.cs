@@ -77,20 +77,21 @@ internal sealed class ManagedPrivilegedPathPin : IDisposable
                         maximumBytes + " bytes.");
                 }
 
-                using (MemoryStream memory = new MemoryStream(
-                    contents,
-                    0,
-                    total,
-                    false,
-                    true))
-                using (StreamReader reader = new StreamReader(
-                    memory,
-                    new UTF8Encoding(false, true),
-                    true,
-                    4096,
-                    false))
+                if (total >= 3 && contents[0] == 0xEF && contents[1] == 0xBB && contents[2] == 0xBF)
+                    return new UTF8Encoding(true, true).GetString(contents, 3, total - 3);
+                if (total >= 2 && contents[0] == 0xFF && contents[1] == 0xFE)
+                    return new UnicodeEncoding(false, true, true).GetString(contents, 2, total - 2);
+                if (total >= 2 && contents[0] == 0xFE && contents[1] == 0xFF)
+                    return new UnicodeEncoding(true, true, true).GetString(contents, 2, total - 2);
+                try
                 {
-                    return reader.ReadToEnd();
+                    return new UTF8Encoding(false, true).GetString(contents, 0, total);
+                }
+                catch (DecoderFallbackException)
+                {
+                    // Match ManagedIniFile.DecodeIniBytes and native config_ini.inc
+                    // CP_ACP fallback for BOM-less ANSI INI files.
+                    return Encoding.Default.GetString(contents, 0, total);
                 }
             }
         }

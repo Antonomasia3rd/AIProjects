@@ -1,6 +1,7 @@
 import os from "node:os";
 import { spawn } from "node:child_process";
 import { db } from "./db.js";
+import { isRetryableDbError } from "./dbRetry.js";
 import { config } from "./config.js";
 import { log } from "./logger.js";
 import { APP_VERSION } from "./version.js";
@@ -280,6 +281,7 @@ export class ComputerAgent {
   private stopping = false;
   private loopPromise: Promise<void> | null = null;
   private sleepTimers = new Set<ReturnType<typeof setTimeout>>();
+  private cancelHandles = new Set<() => void>();
 
   constructor(
     private readonly requestGracefulRestart: (reason: string) => void = () => {
@@ -306,6 +308,14 @@ export class ComputerAgent {
       clearTimeout(timer);
     }
     this.sleepTimers.clear();
+    for (const cancel of this.cancelHandles) {
+      try {
+        cancel();
+      } catch {
+        // ignore cancel errors during shutdown
+      }
+    }
+    this.cancelHandles.clear();
     if (this.loopPromise) {
       await Promise.race([this.loopPromise, wait(config.COMPUTER_AGENT_POLL_MS + 500)]).catch(
         () => undefined
@@ -392,14 +402,14 @@ export class ComputerAgent {
     command: ComputerCommandRow,
     status: "completed" | "failed",
     result: Record<string, unknown>
-  ): Promise<void> {
+  ): Promise<boolean> {
     const maxAttempts = 3;
     const retryDelayMs = 500;
     let lastError: unknown;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       try {
-        await db.query(
+        const updateResult = await db.query(
           `
           UPDATE computer_commands
           SET status = $2,
@@ -407,19 +417,21 @@ export class ComputerAgent {
               result = $3::jsonb
           WHERE id = $1
             AND claimed_by = $4
+            AND status = 'claimed'
           `,
           [command.id, status, JSON.stringify(result), config.NODE_ID]
         );
-        return;
+        return (updateResult.rowCount ?? 0) > 0;
       } catch (error) {
         lastError = error;
-        if (attempt < maxAttempts) {
-          log.warn(
-            { err: error, commandId: command.id, status, attempt, maxAttempts },
-            "Failed to record computer command completion; retrying"
-          );
-          await wait(retryDelayMs * attempt);
+        if (!isRetryableDbError(error) || attempt >= maxAttempts) {
+          throw error;
         }
+        log.warn(
+          { err: error, commandId: command.id, status, attempt, maxAttempts },
+          "Transient DB error recording computer command completion; retrying"
+        );
+        await wait(retryDelayMs * attempt);
       }
     }
 
@@ -435,12 +447,18 @@ export class ComputerAgent {
       typeof applyNotBeforeRaw === "number" && Number.isFinite(applyNotBeforeRaw)
         ? applyNotBeforeRaw
         : null;
+    const applyDelayRaw = command.payload.applyDelayMs;
+    const applyDelayMs =
+      typeof applyDelayRaw === "number" && Number.isFinite(applyDelayRaw)
+        ? applyDelayRaw
+        : null;
 
     const prepared = await prepareSelfUpdate(
       packageId,
       command.id,
       applyNotBeforeMs,
-      (reason) => this.requestGracefulRestart(reason)
+      (reason) => this.requestGracefulRestart(reason),
+      applyDelayMs
     );
 
     return {
@@ -450,9 +468,17 @@ export class ComputerAgent {
         filename: prepared.filename,
         version: prepared.version,
         sha256: prepared.sha256,
-        applyNotBeforeMs
+        applyNotBeforeMs,
+        applyDelayMs
       },
-      deferredAction: prepared.apply,
+      deferredAction: () => {
+        if (this.stopping) {
+          void prepared.cleanup();
+          return;
+        }
+        const cancel = prepared.apply();
+        this.cancelHandles.add(cancel);
+      },
       cleanupAction: prepared.cleanup
     };
   }
@@ -496,8 +522,9 @@ export class ComputerAgent {
       return;
     }
 
+    let recorded = false;
     try {
-      await this.complete(command, "completed", {
+      recorded = await this.complete(command, "completed", {
         ok: true,
         summary: result.summary,
         details: result.details ?? null,
@@ -509,6 +536,15 @@ export class ComputerAgent {
       log.error(
         { err: error, commandId: command.id },
         "Computer command succeeded locally but completion reporting failed; aborted deferred action"
+      );
+      return;
+    }
+
+    if (!recorded) {
+      await result.cleanupAction?.();
+      log.warn(
+        { commandId: command.id, action: command.action },
+        "Computer command was no longer in claimed state; aborted deferred action"
       );
       return;
     }
@@ -547,7 +583,22 @@ export class ComputerAgent {
 
         const command = await this.claimNext();
         if (command) {
-          await this.execute(command);
+          const heartbeatTimer = setInterval(() => {
+            if (this.stopping) return;
+            void this.heartbeat()
+              .then(() => {
+                lastHeartbeat = Date.now();
+              })
+              .catch((hbError) => {
+                log.warn({ err: hbError, node: config.NODE_ID }, "Periodic heartbeat during command execution failed");
+              });
+          }, config.COMPUTER_AGENT_HEARTBEAT_MS);
+          heartbeatTimer.unref();
+          try {
+            await this.execute(command);
+          } finally {
+            clearInterval(heartbeatTimer);
+          }
           continue;
         }
       } catch (error) {

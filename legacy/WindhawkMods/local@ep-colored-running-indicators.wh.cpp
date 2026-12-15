@@ -8491,6 +8491,10 @@ void Wh_ModAfterInit() {
 }
 
 void Wh_ModSettingsChanged() {
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+
     LoadSettings();
     g_firstSubstitutionLogged.store(false);
 
@@ -8502,7 +8506,7 @@ void Wh_ModSettingsChanged() {
     }
 }
 
-static void DrainActiveHookCalls(const wchar_t* phase) {
+static bool DrainActiveHookCalls(const wchar_t* phase) {
     const ULONGLONG drainDeadline = GetTickCount64() + 2000;
     while (g_activeHookCalls.load(std::memory_order_acquire) > 0 &&
            GetTickCount64() < drainDeadline) {
@@ -8519,7 +8523,9 @@ static void DrainActiveHookCalls(const wchar_t* phase) {
             &pinned);
         Wh_Log(L"%ls: timed out waiting for %ld active hook call(s); pinning module.",
                phase, remaining);
+        return false;
     }
+    return true;
 }
 
 void Wh_ModBeforeUninit() {
@@ -8537,6 +8543,7 @@ void Wh_ModUninit() {
     }
     // Re-drain after Windhawk removes hooks so any call that entered between
     // Wh_ModBeforeUninit returning and unhooking completing drains safely.
-    DrainActiveHookCalls(L"Wh_ModUninit");
-    NativeWin10::Uninitialize();
+    if (DrainActiveHookCalls(L"Wh_ModUninit")) {
+        NativeWin10::Uninitialize();
+    }
 }

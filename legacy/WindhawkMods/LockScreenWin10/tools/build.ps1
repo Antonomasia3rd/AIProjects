@@ -25,10 +25,15 @@ function Get-StringMacro([string]$name, [string]$value) {
     if ($escapeQuotes) { return $definition.Replace('"', '\"') }
     return $definition
 }
-$mods = @(@{Id='windows-11-lockapp-styler'; Version='1.0.3'}, @{Id='lockapp-xaml-dumper'; Version='0.5.0'})
-if ($Only -ne 'all') { $mods = @($mods | Where-Object Id -eq $Only) }
-foreach ($mod in $mods) {
-    $sourceFile = Join-Path $project ('builds/' + $mod.Id + '.wh.cpp')
+$mods = @('windows-11-lockapp-styler', 'lockapp-xaml-dumper')
+if ($Only -ne 'all') { $mods = @($mods | Where-Object { $_ -eq $Only }) }
+foreach ($modId in $mods) {
+    $sourceFile = Join-Path $project ('builds/' + $modId + '.wh.cpp')
+    $sourceText = Get-Content -LiteralPath $sourceFile -Raw
+    if ($sourceText -notmatch '(?m)^//\s*@version\s+(.+?)\s*$') {
+        throw "${modId}: missing // @version header in $sourceFile"
+    }
+    $mod = @{ Id = $modId; Version = $Matches[1].Trim() }
     $sourceHash = (Get-FileHash -LiteralPath $sourceFile -Algorithm SHA256).Hash
     $libraries = @('-lole32','-loleaut32','-lruntimeobject')
     if ($mod.Id -eq 'windows-11-lockapp-styler') { $libraries += '-lcomctl32' }

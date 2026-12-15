@@ -15,6 +15,7 @@ assert(source.includes("notePostRespawnFeedback(pos, 'CorrectPlayerMovePredictio
 assert(source.includes('notePostRespawnFeedback(pos, `MovePlayer/${packet.mode'), 'MovePlayer feedback must feed post-respawn sync')
 assert(source.includes('if (postRespawnSync.active)'), 'movement path must gate on sync state')
 assert(source.includes("finishRespawn('final PlayerAction grace elapsed'"), 'v1.7.11 proven respawn handshake/grace path must remain')
+assert(source.includes('if (!hasServerRespawnConfirmation())'), 'respawn grace fallback must require server confirmation before declaring alive')
 assert(source.includes('face=${PROTOCOL_2193_RESPAWN_FACE}'), 'proven standalone PlayerAction payload must remain')
 
 console.log('✅ Post-respawn sync structural test OK')

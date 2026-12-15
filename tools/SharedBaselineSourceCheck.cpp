@@ -31,6 +31,16 @@ int main()
         const std::string discordMain = ReadAll("dependencies/DiscordRPC/drpc_environment.inc");
         const std::string discordCore = ReadAll("dependencies/DiscordRPC/drpc_core.inc");
         const std::string desktopMain = ReadAll("DesktopStub/DesktopStub.cpp");
+        const std::string namedObjects = ReadAll("dependencies/named_objects.inc");
+        const std::string httpFetch = ReadAll("dependencies/http_fetch.inc");
+        const std::string registryNotificationService = ReadAll("dependencies/registry_notification_service.cs");
+        const std::string secureDesktopControl = ReadAll("dependencies/SecureDesktopLauncher/control_app.cs");
+        const std::string secureDesktopPassword = ReadAll("dependencies/SecureDesktopLauncher/password_app.inc");
+        const std::string secureDesktopService = ReadAll("dependencies/SecureDesktopLauncher/service_app.inc");
+        const std::string ytmWorkerBridge = ReadAll("dependencies/YouTubeMusicMigrate/youtube_music_worker_bridge.ps1");
+        const std::string ytmTidyApp = ReadAll("dependencies/YouTubeMusicMigrate/youtube_music_tidy_app.ps1");
+        const std::string photoCollage = ReadAll("dependencies/PhotoCollage/photo_collage_app.cs");
+        const std::string charmTray = ReadAll("dependencies/CharmTray/charm_app.inc");
         const std::string dnsAutoUpdate = ReadAll("dependencies/DNSAutoUpdate/dns_auto_update_app.cs");
         const std::string dnsOverlay = ReadAll("legacy/DNSAutoUpdate/DNSAutoUpdate.cs");
         const std::string dnsBuild = ReadAll("legacy/DNSAutoUpdate/BuildDNSAutoUpdate.cmd");
@@ -1032,6 +1042,102 @@ int main()
             "dependencies/DiscordRPC/drpc_core.inc",
             discordCore,
             "WritePrivateProfileStringW");
+
+        RequireContains(
+            "config INI Program Files detection uses SHGetKnownFolderPath",
+            "dependencies/config_ini.inc",
+            configIni,
+            "SHGetKnownFolderPath(*folderId");
+        RequireContains(
+            "config INI write mutex defaults to a bounded 15-second wait",
+            "dependencies/config_ini.inc",
+            configIni,
+            "kDefaultIniWriteMutexWaitMs = 15000");
+        RequireContains(
+            "named_objects verifies privileged kernel object owners via GetSecurityInfo",
+            "dependencies/named_objects.inc",
+            namedObjects,
+            "IsPrivilegedKernelObjectOwner");
+        RequireContains(
+            "config INI write mutex verifies privileged owner on protected paths",
+            "dependencies/config_ini.inc",
+            configIni,
+            "named_objects::IsPrivilegedKernelObjectOwner(handle_)");
+        RequireContains(
+            "managed named objects verify privileged mutex owner via GetAccessControl",
+            "dependencies/managed_named_objects.cs",
+            managedNamedObjects,
+            "IsPrivilegedMutexOwner");
+        RequireContains(
+            "DNSAutoUpdate zone mutex uses privilegedOnly DACL and owner verification",
+            "dependencies/DNSAutoUpdate/dns_auto_update_app.cs",
+            dnsAutoUpdate,
+            "Refusing untrusted DNS zone mutex");
+        RequireContains(
+            "SecureDesktopLauncher control checks ProgramW6432 and owner/DACL before elevation",
+            "dependencies/SecureDesktopLauncher/control_app.cs",
+            secureDesktopControl,
+            "HasTrustedOwnerAndDacl");
+        RequireContains(
+            "YouTubeMusicMigrate worker mutex uses Local namespace",
+            "dependencies/YouTubeMusicMigrate/youtube_music_worker_bridge.ps1",
+            ytmWorkerBridge,
+            "Local\\AIProjects.YouTubeMusicWorker.");
+        RequireContains(
+            "YouTubeMusicMigrate keeps cookie header in -Headers when no session cookies were parsed",
+            "dependencies/YouTubeMusicMigrate/youtube_music_tidy_app.ps1",
+            ytmTidyApp,
+            "if ($name -eq \"cookie\" -and $cookiePairs.Count -gt 0)");
+        RequireContains(
+            "YouTubeMusicMigrate avoids mixing CookieContainer and raw Cookie header",
+            "dependencies/YouTubeMusicMigrate/youtube_music_tidy_app.ps1",
+            ytmTidyApp,
+            "$useRawCookieHeader = $true");
+        RequireContains(
+            "YouTubeMusicMigrate Write-AtomicUtf8File writes UTF-8 without BOM consistently",
+            "dependencies/YouTubeMusicMigrate/youtube_music_tidy_app.ps1",
+            ytmTidyApp,
+            "[System.IO.File]::WriteAllText($tmp, $Content, (New-Object System.Text.UTF8Encoding($false)))");
+        RequireContains(
+            "http_fetch disables automatic redirects when Authorization or Cookie headers are present",
+            "dependencies/http_fetch.inc",
+            httpFetch,
+            "HasSensitiveAuthHeader(options.headers)");
+        RequireContains(
+            "powershell_runner clamps pollMs to [10, timeoutMs]",
+            "dependencies/powershell_runner.inc",
+            powershellRunner,
+            "DWORD effectivePollMs = options.pollMs < 10 ? 10 : options.pollMs;");
+        RequireContains(
+            "registry_notification_service falls back to Encoding.Default on BOM-less ANSI INI files",
+            "dependencies/registry_notification_service.cs",
+            registryNotificationService,
+            "Encoding.Default.GetString(contents, 0, total)");
+        RequireContains(
+            "managed_ini only strips UTF-8 BOM on line 0 in ParseTargetSection",
+            "dependencies/managed_ini.cs",
+            managedIni,
+            "if (firstLine)");
+        RequireContains(
+            "SecureDesktopLauncher password app unregisters its control window class on cleanup",
+            "dependencies/SecureDesktopLauncher/password_app.inc",
+            secureDesktopPassword,
+            "UnregisterClassW(className, instance);");
+        RequireContains(
+            "SecureDesktopLauncher service sanitizes {ProgramName} token",
+            "dependencies/SecureDesktopLauncher/service_app.inc",
+            secureDesktopService,
+            "{ L\"{ProgramName}\", &program.name, true }");
+        RequireContains(
+            "PhotoCollage compacts trailing blank rows when images fail to open",
+            "dependencies/PhotoCollage/photo_collage_app.cs",
+            photoCollage,
+            "if (actualRows < rows)");
+        RequireContains(
+            "CharmTray uses shared ReleaseVersionDisplayText for --version",
+            "dependencies/CharmTray/charm_app.inc",
+            charmTray,
+            "aip::ReleaseVersionDisplayText()");
 
         std::cout << "Shared baseline source checks passed (" << g_checks << " checks).\n";
         return 0;

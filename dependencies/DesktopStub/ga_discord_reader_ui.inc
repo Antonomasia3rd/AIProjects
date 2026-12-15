@@ -78,14 +78,29 @@ static bool ConfirmDiscordOperation(HWND owner,const std::wstring& key,const std
     const bool queued=ConfirmUserOperation(owner,key,title,message,[completion,accepted]{completion->result=accepted();completion->finished=true;});
     return completion->finished.load()?completion->result.load():queued;
 }
-static aip::discord::ReaderIdentityProbeResult RunDiscordReaderIdentityProbe(aip::discord::ReaderIdentityProbeOptions options){
+struct DiscordOwnerDisableGuard {
+    HWND owner = nullptr;
+    bool disabled = false;
+    explicit DiscordOwnerDisableGuard(HWND w) : owner(w) {
+        if (owner && IsWindow(owner) && IsWindowEnabled(owner)) {
+            EnableWindow(owner, FALSE);
+            disabled = true;
+        }
+    }
+    ~DiscordOwnerDisableGuard() {
+        if (disabled && IsWindow(owner)) EnableWindow(owner, TRUE);
+    }
+};
+static aip::discord::ReaderIdentityProbeResult RunDiscordReaderIdentityProbe(aip::discord::ReaderIdentityProbeOptions options,HWND owner=nullptr){
 #ifdef DESKTOPSTUB_INERT_HARDWARE
+    (void)owner;
     if(g_testDiscordIdentityProbe)return g_testDiscordIdentityProbe(options);
     aip::discord::ReaderIdentityProbeResult result;result.status=L"Discord account lookup is inert in validation.";return result;
 #else
     static bool inFlight=false;
     if(inFlight){aip::discord::ReaderIdentityProbeResult busy;busy.status=L"A Discord account lookup is already in progress.";return busy;}
     struct InFlightGuard{bool& flag;~InFlightGuard(){flag=false;}}guard{inFlight};inFlight=true;
+    DiscordOwnerDisableGuard ownerGuard(owner);
     std::atomic<bool> done{false},canceled{false};aip::discord::ReaderIdentityProbeResult result;
     options.canceled=[&]{return canceled.load()||g_shutdownState.IsRequested();};
     std::thread worker([&]{try{result=aip::discord::ProbeReaderIdentity(options);}catch(...){result.status=L"The Discord account lookup could not complete.";}done=true;});
@@ -138,7 +153,7 @@ static bool ConfigureDiscordReaderImpl(HWND owner,const std::wstring& id,bool re
     probe.operationTimeoutMs=prospective.discordReader.operationTimeoutMs;probe.maximumBytes=static_cast<std::size_t>(prospective.discordReader.maximumBytes);
     if(presence)probe.profilePath=DiscordReaderProfilePath(tile);else{probe.profileOverride=enteredProfile?enteredProfile:DiscordReaderInlineProfile(prospective,error);probe.profilePath=probe.profileOverride?L"":DiscordReaderProfilePath(prospective);}
     if(!error.empty()||(!probe.profileOverride&&probe.profilePath.empty())){DiscordReaderNotice(owner,error.empty()?L"Set a protected credential or choose an explicit advanced Discord profile first.":error);return false;}
-    const auto identity=RunDiscordReaderIdentityProbe(probe);if(g_shutdownState.IsRequested())return false;
+    const auto identity=RunDiscordReaderIdentityProbe(probe,owner);if(g_shutdownState.IsRequested())return false;
     if(!identity.ok||!Snowflake(identity.user.id)){DiscordReaderNotice(owner,identity.status.empty()?L"The account could not be identified; nothing was saved.":identity.status);return false;}
     const auto name=PreferredUserName(identity.user.displayName,identity.user.username,L"Discord account");
     const auto prompt=L"Account: "+DisplayText(name,128)+L"\nUsername: @"+DisplayText(identity.user.username.value_or(L""),128)+L"\nAccount ID: "+identity.user.id+
@@ -162,6 +177,7 @@ static bool SendDiscordReaderIntent(HWND owner,const std::wstring& id,const std:
     struct InFlightGuard{bool& flag;~InFlightGuard(){flag=false;}}guard{inFlight};inFlight=true;
     aip::content::TileInstance current;std::wstring error;
     if(!ReadDiscordReaderTile(id,current,error)||DiscordReaderRequestKey(current)!=key||DiscordReaderForTile(current)!=reader){DiscordReaderNotice(owner,L"The tile, account, channel or credential changed. No message was sent.");return false;}
+    DiscordOwnerDisableGuard ownerGuard(owner);
     aip::discord::ReaderSendResult sent;std::atomic<bool> done{false};std::thread worker([&]{try{sent=reader->SendReviewed(intent);}catch(...){sent.status=L"The send could not be confirmed. Do not retry blindly.";}done=true;});
     bool quit=false,stopSignaled=false;int quitCode=0;
     struct WorkerJoinGuard{const std::shared_ptr<aip::discord::AccountReader>& reader;bool& stopSignaled;std::thread& thread;~WorkerJoinGuard(){if(thread.joinable()){if(!stopSignaled){stopSignaled=true;try{reader->Stop(0);}catch(...){}}thread.join();}}} workerGuard{reader,stopSignaled,worker};

@@ -33,7 +33,15 @@ static void ClearPrayerCurrentStatuses()
 }
 static void PrunePrayerCurrentStatuses(const std::set<std::wstring>& used)
 {
-    for(const auto& entry:g_tileSourceAlerts)if(!used.count(entry.first))RemovePrayerCurrentStatus(entry.first);
+    for(auto it=g_tileSourceAlerts.begin();it!=g_tileSourceAlerts.end();){
+        if(!used.count(it->first)){
+            RemovePrayerCurrentStatus(it->first);
+#ifndef DESKTOPSTUB_INERT_HARDWARE
+            if(!it->second.path.empty())DeleteFileW(it->second.path.c_str());
+#endif
+            it=g_tileSourceAlerts.erase(it);
+        }else ++it;
+    }
 }
 #ifdef DESKTOPSTUB_INERT_HARDWARE
 static bool (*g_testLoadSourceAlerts)(const std::wstring&,const std::wstring&,aip::notifications::AlertState&)=nullptr;

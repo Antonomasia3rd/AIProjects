@@ -33,3 +33,6 @@ CREATE TABLE IF NOT EXISTS computer_commands (
 
 CREATE INDEX IF NOT EXISTS computer_commands_target_pending_idx
   ON computer_commands (target_node_id, status, requested_at);
+
+CREATE INDEX IF NOT EXISTS computer_commands_action_status_idx
+  ON computer_commands (action, status);

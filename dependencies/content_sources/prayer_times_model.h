@@ -347,8 +347,27 @@ inline bool Text(const std::string& encoded, std::wstring& value, size_t maximum
 }
 inline std::string SerializeCache(const Data& data) {
     if (data.configKey.empty() || !PlainText(data.configKey,2048) || data.schedule.days.size() > 3) return {};
-    if (!PlainText(data.error,512)) return {};
-    std::ostringstream out; out << "AIP_PRAYER_1\n" << cache_detail::Text(data.configKey) << '\n' << data.nextRefreshUtc << ' ' << data.lastSuccessUtc << ' ' << data.stale << '\n' << cache_detail::Text(data.error) << '\n' << data.schedule.days.size() << '\n';
+    std::wstring sanitizedError;
+    sanitizedError.reserve((std::min)(data.error.size(), std::size_t(512)));
+    for (size_t i = 0; i < data.error.size() && sanitizedError.size() < 512; ++i) {
+        const auto ch = static_cast<std::uint32_t>(data.error[i]);
+        if (ch == L'\r' || ch == L'\n' || ch == L'\t') {
+            sanitizedError.push_back(L' ');
+        } else if (ch >= 0xD800 && ch <= 0xDBFF) {
+            if (i + 1 < data.error.size() && sanitizedError.size() + 2 <= 512) {
+                const auto low = static_cast<std::uint32_t>(data.error[i + 1]);
+                if (low >= 0xDC00 && low <= 0xDFFF) {
+                    sanitizedError.push_back(data.error[i]);
+                    sanitizedError.push_back(data.error[++i]);
+                }
+            }
+        } else if (ch >= 0xDC00 && ch <= 0xDFFF) {
+            // Skip lone low surrogate.
+        } else if (ch >= 0x20 && ch != 0x7F && ch <= 0x10FFFF) {
+            sanitizedError.push_back(data.error[i]);
+        }
+    }
+    std::ostringstream out; out << "AIP_PRAYER_1\n" << cache_detail::Text(data.configKey) << '\n' << data.nextRefreshUtc << ' ' << data.lastSuccessUtc << ' ' << data.stale << '\n' << cache_detail::Text(sanitizedError) << '\n' << data.schedule.days.size() << '\n';
     for (const auto& day : data.schedule.days) {
         if (!ValidDay(day)) return {};
         out << day.date.year << ' ' << day.date.month << ' ' << day.date.day << ' ' << day.offsetMinutes << ' ' << day.fetchedAtUtc << ' ' << day.hasSunrise << '\n';

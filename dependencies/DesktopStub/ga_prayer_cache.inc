@@ -16,13 +16,19 @@ static bool LoadPrayerCache(const std::wstring& profile, const aip::prayer::Conf
     aip::IniWriteMutexGuard guard(path, 250);
     if (!guard.IsLocked()) { error = L"The saved prayer schedule is temporarily busy."; return false; }
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
-        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
         const auto code = GetLastError();
         if (code != ERROR_FILE_NOT_FOUND && code != ERROR_PATH_NOT_FOUND) error = L"The saved prayer schedule could not be read.";
         return false;
     }
     struct CloseFile { HANDLE file; ~CloseFile() { CloseHandle(file); } } close{file};
+    BY_HANDLE_FILE_INFORMATION fileInfo{};
+    if (!GetFileInformationByHandle(file, &fileInfo) ||
+        (fileInfo.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+        error = L"The saved prayer schedule path is not a regular file.";
+        return false;
+    }
     LARGE_INTEGER length{};
     if (!GetFileSizeEx(file, &length) || length.QuadPart < 1 ||
         static_cast<unsigned long long>(length.QuadPart) > PrayerCacheMaximumBytes) {

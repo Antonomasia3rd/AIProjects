@@ -35,6 +35,8 @@ static bool RenderAdaptiveTileTextSimulation(Graphics& graphics, tiletext::TileS
     if (caption.GetLastStatus() != Ok || title.GetLastStatus() != Ok || captionHeight <= 0 || titleHeight <= 0) return false;
     const tiletext::TileTextInputs input{!primary.empty(), !secondary.empty(), !badge.empty()};
     const auto regions = tiletext::ComputeAdaptiveTileTextLayout(size, input, captionHeight, titleHeight);
+    if (regions.empty() && (input.hasPrimary || input.hasSecondary || input.hasBadge))
+        return false;
     for (const auto& region : regions) {
         const auto& text = region.sourceField == 0 ? primary : region.sourceField == 1 ? secondary : badge;
         const auto rectangle = ScaleTileRect(static_cast<REAL>(region.x), static_cast<REAL>(region.y),

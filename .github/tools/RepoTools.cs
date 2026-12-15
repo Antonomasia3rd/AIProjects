@@ -32,6 +32,7 @@ sealed class Project
 
 sealed class GitHubReleaseAssetInfo
 {
+    public string name { get; set; }
     public int downloadCount { get; set; }
 }
 
@@ -410,12 +411,10 @@ static class RepoTools
                 string buildScriptLegacySpec = normalizedArtifactSpec.StartsWith("legacy/", StringComparison.OrdinalIgnoreCase)
                     ? normalizedArtifactSpec.Substring("legacy/".Length).Replace('/', '\\')
                     : buildScriptArtifactSpec;
-                string artifactFileName = Path.GetFileName(normalizedArtifactSpec.Replace('/', Path.DirectorySeparatorChar));
                 bool buildScriptMentionsArtifact =
                     buildScript.Contains(buildScriptArtifactSpec) ||
                     buildScript.Contains(normalizedArtifactSpec) ||
-                    buildScript.Contains(buildScriptLegacySpec) ||
-                    (!String.IsNullOrWhiteSpace(artifactFileName) && buildScript.Contains(artifactFileName));
+                    buildScript.Contains(buildScriptLegacySpec);
 
                 if (!buildScriptMentionsArtifact)
                     throw new InvalidOperationException("Build script artifact recording does not mention declared artifact path for " + p.key + ": " + artifactSpec);
@@ -635,6 +634,9 @@ static class RepoTools
 
         if (!repoTools.Contains("Release-pending projects also selected for build:"))
             throw new InvalidOperationException("Project selection must build release-pending projects so follow-up CI fixes do not skip previously changed consumers.");
+
+        if (!repoTools.Contains("baseSha + \"...\" + head"))
+            throw new InvalidOperationException("Pull-request change detection must use three-dot merge-base git diff syntax.");
 
         var releaseNames = new[] { "DesktopStub-v2", "DesktopStub-v5", "DesktopStub-v4" };
         if (NextReleaseTag("DesktopStub", releaseNames) != "DesktopStub-v6")
@@ -1128,7 +1130,10 @@ static class RepoTools
 
             string commitMsg = RunCapture("git", "log -1 --format=%B " + QuoteArg(head), root, 60000).Output;
             bool artifactsOnly = commitMsg.IndexOf("[ci-artifacts-only]", StringComparison.OrdinalIgnoreCase) >= 0;
-            var diff = RunCapture("git", "diff --name-only " + QuoteArg(baseSha) + " " + QuoteArg(head), root, 120000);
+            string diffRange = eventName == "pull_request"
+                ? QuoteArg(baseSha + "..." + head)
+                : QuoteArg(baseSha) + " " + QuoteArg(head);
+            var diff = RunCapture("git", "diff --name-only " + diffRange, root, 120000);
             if (diff.ExitCode != 0)
             {
                 Warn("Could not diff changed files; falling back to a full build.");
@@ -3133,6 +3138,22 @@ static class RepoTools
                     if (existingRelease != null)
                     {
                         RunRequiredWithRetry("gh", "release edit " + QuoteArg(tag) + " --repo " + QuoteArg(repository) + " --draft --target " + QuoteArg(fullSha) + " --title " + QuoteArg(tag) + " --notes-file " + QuoteArg(notesPath), root, 120000, 3);
+                        var currentAssetNames = new HashSet<string>(
+                            releaseAssets.Select(Path.GetFileName),
+                            StringComparer.OrdinalIgnoreCase);
+                        GitHubReleaseInfo draftRelease = TryViewGitHubRelease(repository, tag, root) ?? existingRelease;
+                        foreach (GitHubReleaseAssetInfo existingAsset in (draftRelease.assets ?? new List<GitHubReleaseAssetInfo>()))
+                        {
+                            if (!String.IsNullOrWhiteSpace(existingAsset.name) && !currentAssetNames.Contains(existingAsset.name))
+                            {
+                                RunRequiredWithRetry(
+                                    "gh",
+                                    "release delete-asset " + QuoteArg(tag) + " " + QuoteArg(existingAsset.name) + " --repo " + QuoteArg(repository) + " --yes",
+                                    root,
+                                    120000,
+                                    3);
+                            }
+                        }
                     }
                     else
                     {
@@ -3545,7 +3566,26 @@ static class RepoTools
         ProcessResult result = null;
         for (int attempt = 1; attempt <= maxAttempts; attempt++)
         {
-            result = RunCapture(file, arguments, workingDirectory, timeoutMs);
+            try
+            {
+                result = RunCapture(file, arguments, workingDirectory, timeoutMs);
+            }
+            catch (TimeoutException)
+            {
+                if (attempt >= maxAttempts)
+                    throw;
+
+                int timeoutDelayMs = Math.Min(30000, 2000 * attempt);
+                if (printRetryWarnings)
+                {
+                    Console.Error.WriteLine(
+                        "WARNING: command timed out; retrying attempt " +
+                        (attempt + 1).ToString() + "/" + maxAttempts.ToString() +
+                        " after " + timeoutDelayMs.ToString() + " ms: " + file + " " + arguments);
+                }
+                System.Threading.Thread.Sleep(timeoutDelayMs);
+                continue;
+            }
             if (result.ExitCode == 0)
                 return result;
 
@@ -3581,7 +3621,7 @@ static class RepoTools
             return false;
         if (!Path.GetFileNameWithoutExtension(file).Equals("gh", StringComparison.OrdinalIgnoreCase))
             return false;
-        if (!Regex.IsMatch(arguments ?? "", @"(^|\s)release\s+(list|view|edit|upload|delete|create)\b", RegexOptions.IgnoreCase))
+        if (!Regex.IsMatch(arguments ?? "", @"(^|\s)release\s+(list|view|edit|upload|delete|delete-asset|create)\b", RegexOptions.IgnoreCase))
             return false;
 
         string text = (result.Output ?? "") + "\n" + (result.Error ?? "");

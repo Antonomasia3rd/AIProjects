@@ -12,6 +12,7 @@ import { resolveNpmInvocation } from "./runtime/npmRuntime.js";
 import { validateVerboseArchiveListing } from "./runtime/archiveValidation.js";
 
 const MAX_PROCESS_OUTPUT = 2 * 1024 * 1024;
+const MAX_APPLY_DELAY_MS = 15 * 60_000;
 let activeSelfUpdateCommandId: string | null = null;
 
 type UpdatePackageRow = {
@@ -62,7 +63,7 @@ type PreparedUpdate = {
   filename: string;
   sha256: string;
   packageId: string;
-  apply: () => void;
+  apply: () => () => void;
   cleanup: () => Promise<void>;
 };
 
@@ -80,28 +81,6 @@ function sanitizedBuildEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.DISCORD_TOKEN;
   delete env.DATABASE_URL;
-  return env;
-}
-
-function sanitizedMigrationEnv(): NodeJS.ProcessEnv {
-  const env = sanitizedBuildEnv();
-  if (process.env.DATABASE_URL !== undefined) {
-    env.DATABASE_URL = process.env.DATABASE_URL;
-  }
-  // config.ts validates DISCORD_TOKEN.min(20) on import; supply a non-secret
-  // placeholder so migrate.js never receives the real bot token.
-  env.DISCORD_TOKEN = "__not_provided_to_migrate__";
-  return env;
-}
-
-function sanitizedDeployCommandsEnv(): NodeJS.ProcessEnv {
-  const env = sanitizedBuildEnv();
-  if (process.env.DISCORD_TOKEN !== undefined) {
-    env.DISCORD_TOKEN = process.env.DISCORD_TOKEN;
-  }
-  // config.ts validates DATABASE_URL.min(10) on import; supply a non-secret
-  // placeholder so deployCommands.js never receives database credentials.
-  env.DATABASE_URL = "postgres://unused.invalid/unused";
   return env;
 }
 
@@ -432,7 +411,7 @@ async function main() {
     const restartEntry = exists(watchdogEntry) ? watchdogEntry : directEntry;
 
     const restartCmd = path.join(updateRoot, "restart-nifibot.cmd");
-    const escapeCmdPercent = (value) => value.replace(/%/g, "%%");
+    const escapeCmdPercent = (value) => value.replace(/"/g, '""').replace(/%/g, "%%");
     const restartLines = [
       "@echo off",
       "chcp 65001 >nul",
@@ -519,28 +498,58 @@ async function main() {
     );
 
     for (const name of managedDirs) {
-      remove(path.join(root, name));
+      try {
+        remove(path.join(root, name));
+      } catch (rollbackErr) {
+        writeLog("Rollback remove failed for dir " + name + ": " + String(rollbackErr));
+      }
       const backup = path.join(backupRoot, name);
       if (exists(backup)) {
-        copy(backup, path.join(root, name));
+        try {
+          copy(backup, path.join(root, name));
+        } catch (rollbackErr) {
+          writeLog("Rollback copy failed for dir " + name + ": " + String(rollbackErr));
+        }
       }
     }
 
     for (const entry of stageEntries) {
       if (!managedDirs.has(entry.name) && !exists(path.join(backupRoot, entry.name))) {
-        remove(path.join(root, entry.name));
+        try {
+          remove(path.join(root, entry.name));
+        } catch (rollbackErr) {
+          writeLog("Rollback remove failed for staged entry " + entry.name + ": " + String(rollbackErr));
+        }
       }
     }
 
-    for (const entry of fs.readdirSync(backupRoot, { withFileTypes: true })) {
+    let backupEntries = [];
+    try {
+      backupEntries = fs.readdirSync(backupRoot, { withFileTypes: true });
+    } catch (rollbackErr) {
+      writeLog("Rollback readdirSync failed for backupRoot: " + String(rollbackErr));
+    }
+    for (const entry of backupEntries) {
       if (entry.isFile()) {
-        copy(path.join(backupRoot, entry.name), path.join(root, entry.name));
+        try {
+          copy(path.join(backupRoot, entry.name), path.join(root, entry.name));
+        } catch (rollbackErr) {
+          writeLog("Rollback copy failed for file " + entry.name + ": " + String(rollbackErr));
+        }
       }
     }
 
     if (replaceNodeModules && exists(oldNodeModules)) {
-      remove(path.join(root, "node_modules"));
-      fs.renameSync(oldNodeModules, path.join(root, "node_modules"));
+      try {
+        remove(path.join(root, "node_modules"));
+      } catch (rollbackErr) {
+        writeLog("Rollback remove failed for node_modules: " + String(rollbackErr));
+      }
+      try {
+        fs.renameSync(oldNodeModules, path.join(root, "node_modules"));
+      } catch (rollbackErr) {
+        writeLog("Rollback renameSync failed for node_modules: " + String(rollbackErr));
+      }
     }
 
     writeLog("Rollback completed; restarting rolled-back Nifibot installation.");
@@ -557,10 +566,72 @@ async function main() {
   }
 
   if (replaceNodeModules) {
-    remove(oldNodeModules);
+    try {
+      remove(oldNodeModules);
+    } catch (cleanupErr) {
+      writeLog("WARNING: failed to remove old node_modules backup: " + String(cleanupErr));
+    }
   }
 
   writeLog("Live files replaced successfully.");
+
+  async function runPostSwapScript(scriptRelPath, envOverrides, label) {
+    const scriptFullPath = path.join(root, scriptRelPath);
+    if (!exists(scriptFullPath)) {
+      writeLog("Skipping post-swap " + label + " (not found at " + scriptFullPath + ").");
+      return;
+    }
+    writeLog("Running post-swap " + label + " (" + scriptRelPath + ").");
+    await new Promise((resolve) => {
+      const env = { ...process.env };
+      delete env.DISCORD_TOKEN;
+      delete env.DATABASE_URL;
+      Object.assign(env, envOverrides);
+      const child = spawn(nodeExe, [scriptFullPath], {
+        cwd: root,
+        windowsHide: true,
+        env,
+        stdio: ["ignore", "pipe", "pipe"]
+      });
+      let output = "";
+      const append = (chunk) => {
+        if (output.length < 16384) output += String(chunk).slice(0, 16384 - output.length);
+      };
+      child.stdout.on("data", append);
+      child.stderr.on("data", append);
+      let done = false;
+      const finish = (msg) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        writeLog(msg);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        try { child.kill(); } catch {}
+        finish("WARNING: post-swap " + label + " timed out after 180s.");
+      }, 180000);
+      child.on("error", (err) => {
+        finish("WARNING: post-swap " + label + " failed to start: " + String(err));
+      });
+      child.on("close", (code) => {
+        if (code === 0) {
+          finish("Post-swap " + label + " succeeded.");
+        } else {
+          finish("WARNING: post-swap " + label + " exited with " + code + (output.trim() ? ": " + output.trim() : ""));
+        }
+      });
+    });
+  }
+
+  const migrateEnv = { DISCORD_TOKEN: "__not_provided_to_migrate__" };
+  if (process.env.DATABASE_URL !== undefined) migrateEnv.DATABASE_URL = process.env.DATABASE_URL;
+  await runPostSwapScript(path.join("dist", "scripts", "migrate.js"), migrateEnv, "database migration");
+
+  const deployEnv = { DATABASE_URL: "postgres://unused.invalid/unused" };
+  if (process.env.DISCORD_TOKEN !== undefined) deployEnv.DISCORD_TOKEN = process.env.DISCORD_TOKEN;
+  await runPostSwapScript(path.join("dist", "scripts", "deployCommands.js"), deployEnv, "slash command deployment");
+
   await launchRestart("restarted");
 }
 
@@ -588,7 +659,8 @@ export async function prepareSelfUpdate(
   packageId: string,
   commandId: string,
   applyNotBeforeMs: number | null,
-  requestGracefulRestart: (reason: string) => void
+  requestGracefulRestart: (reason: string) => void,
+  applyDelayMs: number | null = null
 ): Promise<PreparedUpdate> {
   if (process.platform !== "win32") {
     throw new Error("Cluster self-update is currently implemented for Windows nodes only.");
@@ -743,26 +815,10 @@ export async function prepareSelfUpdate(
       throw new Error(`Staged TypeScript compiler not found at ${tscBin}`);
     }
     await requireSuccess(process.execPath, [tscBin, "-p", "tsconfig.json"], stageDir, 5 * 60_000, buildEnv);
-    // Migrations are expected to remain backwards-compatible/additive so an old
-    // leader can keep serving during a rolling update. Run the compiled scripts
-    // directly with Node instead of npm (so package.json lifecycle scripts never
-    // run with secrets), and scope each script's environment to only the secret
-    // it actually requires (DATABASE_URL for migrate.js; DISCORD_TOKEN for
-    // deployCommands.js).
-    await requireSuccess(
-      process.execPath,
-      [path.join(stageDir, "dist", "scripts", "migrate.js")],
-      stageDir,
-      3 * 60_000,
-      sanitizedMigrationEnv()
-    );
-    await requireSuccess(
-      process.execPath,
-      [path.join(stageDir, "dist", "scripts", "deployCommands.js")],
-      stageDir,
-      3 * 60_000,
-      sanitizedDeployCommandsEnv()
-    );
+    // Do NOT run migrate.js or deployCommands.js during staging before live
+    // files are swapped: a failed/aborted staging or rollback must never mutate
+    // the live database or slash commands. apply-update.cjs runs both scripts
+    // from the swapped installation right before restarting Nifibot.
 
     version = getAppVersion(stageDir);
     ({ scriptPath, readyPath, applyLogPath } = await writeApplyScript(
@@ -779,12 +835,30 @@ export async function prepareSelfUpdate(
   }
 
   let applied = false;
-  const apply = () => {
-    if (applied || activeSelfUpdateCommandId !== commandId) return;
+  let spawned = false;
+  let applyTimer: ReturnType<typeof setTimeout> | null = null;
+  const cancelScheduledApply = () => {
+    if (applyTimer !== null) {
+      clearTimeout(applyTimer);
+      applyTimer = null;
+      if (!spawned) {
+        releaseSelfUpdateLock();
+        void fsp.rm(stagedBaseDir, { recursive: true, force: true }).catch(() => undefined);
+      }
+    }
+  };
+  const apply = (): (() => void) => {
+    if (applied || activeSelfUpdateCommandId !== commandId) return () => undefined;
     applied = true;
-    const delay = Math.max(0, (applyNotBeforeMs ?? Date.now()) - Date.now());
-    setTimeout(() => {
+    const rawDelay =
+      typeof applyDelayMs === "number" && Number.isFinite(applyDelayMs)
+        ? applyDelayMs
+        : (applyNotBeforeMs ?? Date.now()) - Date.now();
+    const delay = Math.min(MAX_APPLY_DELAY_MS, Math.max(0, rawDelay));
+    applyTimer = setTimeout(() => {
+      applyTimer = null;
       if (activeSelfUpdateCommandId !== commandId) return;
+      spawned = true;
       const applyArgs = [
         scriptPath,
         root,
@@ -889,10 +963,16 @@ export async function prepareSelfUpdate(
       };
 
       void waitForHelperReady();
-    }, delay).unref();
+    }, delay);
+    applyTimer.unref();
+    return cancelScheduledApply;
   };
 
   const cleanup = async () => {
+    if (applyTimer !== null) {
+      clearTimeout(applyTimer);
+      applyTimer = null;
+    }
     releaseSelfUpdateLock();
     await fsp.rm(stagedBaseDir, { recursive: true, force: true }).catch(() => undefined);
   };

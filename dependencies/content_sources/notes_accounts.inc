@@ -6,7 +6,11 @@ namespace aip { namespace notes {
 struct BoundGameAccount {
     std::wstring uid, server, nickname, serverName;
 };
-inline bool BoundGameResponseList(const std::string& body, std::string& list, std::wstring& error) {
+inline std::string StripUtf8Bom(const std::string& body) {
+    return (body.size() >= 3 && body.compare(0, 3, "\xEF\xBB\xBF") == 0) ? body.substr(3) : body;
+}
+inline bool BoundGameResponseList(const std::string& rawBody, std::string& list, std::wstring& error) {
+    const std::string body = StripUtf8Bom(rawBody);
     int status = -1; std::string data;
     if (body.size() > 1048576 || !detail::ValidDocument(body) || !detail::JsonInt(body, "retcode", status) || status != 0 ||
         !detail::JsonObject(body, "data", data) || !detail::JsonArray(data, "list", list)) {
@@ -33,9 +37,10 @@ inline bool ParseBoundGameRegions(ResourceKind resource, const std::string& body
     }
     output = std::move(staged); return true;
 }
-inline bool ParseBoundGameAccounts(ResourceKind resource, const std::string& body,
+inline bool ParseBoundGameAccounts(ResourceKind resource, const std::string& rawBody,
     std::vector<BoundGameAccount>& output, std::wstring& error) {
     output.clear(); error.clear();
+    const std::string body = StripUtf8Bom(rawBody);
     const int game = static_cast<int>(resource);
     if (game < 0 || game >= 3 || body.size() > 1048576 || !detail::ValidDocument(body)) {
         error = L"The game-account response is invalid or exceeds its limit."; return false;

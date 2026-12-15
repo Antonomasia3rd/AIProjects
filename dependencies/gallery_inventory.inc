@@ -129,7 +129,7 @@ inline InventoryResult ScanGalleryInventoryInjected(std::vector<InventoryEntry> 
         if (!present.count(item->first)) item = result.index.files.erase(item); else ++item;
     if (!listingComplete) diagnostic(L"The gallery listing reached a file, entry, or depth limit, or could not be completed.");
     std::uint64_t listingHash = 14695981039346656037ull;
-    for (const auto& entry : entries) { inventory_detail::Mix(listingHash, entry.path); listingHash ^= entry.size; listingHash *= 1099511628211ull; listingHash ^= entry.modified; }
+    for (const auto& entry : entries) { inventory_detail::Mix(listingHash, entry.path); listingHash ^= entry.size; listingHash *= 1099511628211ull; listingHash ^= entry.modified; listingHash *= 1099511628211ull; }
     const auto listingKey = inventory_detail::Hex(listingHash);
     if (!samePolicy || !sameThumbnails || result.index.listingKey != listingKey || result.index.cursor >= entries.size()) result.index.cursor = 0;
     result.index.listingKey = listingKey;
@@ -346,7 +346,7 @@ inline bool Extension(std::wstring path) {
     if (dot == std::wstring::npos) return false;
     path.erase(0, dot);
     for (auto& c : path) if (c >= L'A' && c <= L'Z') c += L'a' - L'A';
-    return path == L".png" || path == L".jpg" || path == L".jpeg" || path == L".bmp" || path == L".gif" || path == L".tif" || path == L".tiff";
+    return path == L".png" || path == L".jpg" || path == L".jpeg" || path == L".bmp" || path == L".gif" || path == L".tif" || path == L".tiff" || path == L".webp";
 }
 inline bool Exists(const std::wstring& path) {
     const auto attributes = GetFileAttributesW(path.c_str());

@@ -327,7 +327,7 @@ namespace AIProjects.Dependencies
             string error;
             if (!ValidateSpec(spec, out error))
                 throw new ArgumentException(error, "spec");
-            if (File.Exists(spec.FilePath))
+            if (ConfiguredFileExists(spec.FilePath))
                 return;
 
             using (Mutex mutationMutex = CreateMutationMutex(spec))
@@ -380,7 +380,7 @@ namespace AIProjects.Dependencies
                 try
                 {
                     EnsureExistsUnderLock(spec);
-                    List<string> lines = File.Exists(spec.FilePath)
+                    List<string> lines = ConfiguredFileExists(spec.FilePath)
                         ? ReadLinesUnderLock(spec)
                         : SplitLines(spec.DefaultContents ?? "");
                     return ParseTargetSection(spec, lines);
@@ -447,7 +447,7 @@ namespace AIProjects.Dependencies
                     {
                         if (validateProspective != null)
                         {
-                            var prospective = ParseTargetSection(spec, File.Exists(spec.FilePath)
+                            var prospective = ParseTargetSection(spec, ConfiguredFileExists(spec.FilePath)
                                 ? ReadLinesUnderLock(spec) : SplitLines(spec.DefaultContents ?? ""));
                             foreach (var setting in settings ?? new Dictionary<string, string>())
                                 prospective[setting.Key] = setting.Value;
@@ -477,7 +477,7 @@ namespace AIProjects.Dependencies
 
         static void EnsureExistsUnderLock(ManagedIniFileSpec spec)
         {
-            if (File.Exists(spec.FilePath))
+            if (ConfiguredFileExists(spec.FilePath))
                 return;
             // Refuse to create a default that this same helper cannot load.
             ParseTargetSection(spec, SplitLines(spec.DefaultContents ?? ""));
@@ -499,7 +499,7 @@ namespace AIProjects.Dependencies
                 }
                 catch (IOException)
                 {
-                    if (!File.Exists(spec.FilePath))
+                    if (!ConfiguredFileExists(spec.FilePath))
                         throw;
                 }
             }
@@ -518,7 +518,7 @@ namespace AIProjects.Dependencies
             ManagedIniFileSpec spec,
             IDictionary<string, string> settings)
         {
-            var lines = File.Exists(spec.FilePath)
+            var lines = ConfiguredFileExists(spec.FilePath)
                 ? ReadLinesUnderLock(spec) : SplitLines(spec.DefaultContents ?? "");
             // A managed save never papers over a malformed target section. The
             // caller must repair invalid configuration before mutation.
@@ -537,7 +537,7 @@ namespace AIProjects.Dependencies
             {
                 File.WriteAllLines(temporaryPath, lines, new UTF8Encoding(true, true));
                 GuardFileSize(spec, temporaryPath);
-                if (File.Exists(spec.FilePath))
+                if (ConfiguredFileExists(spec.FilePath))
                     ReplaceFileWithRetry(temporaryPath, spec);
                 else
                     File.Move(temporaryPath, spec.FilePath);
@@ -893,9 +893,16 @@ namespace AIProjects.Dependencies
         {
             var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             string currentSection = "";
+            bool firstLine = true;
             foreach (string rawLine in lines)
             {
-                string line = (rawLine ?? "").TrimStart('\uFEFF').Trim();
+                string candidate = rawLine ?? "";
+                if (firstLine)
+                {
+                    candidate = candidate.TrimStart('\uFEFF');
+                    firstLine = false;
+                }
+                string line = candidate.Trim();
                 if (line.Length == 0 || line.StartsWith(";") || line.StartsWith("#"))
                     continue;
                 string section;

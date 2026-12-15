@@ -409,7 +409,8 @@ static bool RefreshGenerationConfiguration()
 {
     // Generation is an explicit publication boundary. Observe external edits
     // even inside the ordinary polling cache's refresh interval, without writes.
-    aip::IniWriteMutexGuard configurationScope(g_iniPath, CurrentIniWriteLockWaitMs());
+    std::wstring iniPath; { std::lock_guard<std::mutex> lock(g_pathMutex); iniPath = g_iniPath; }
+    aip::IniWriteMutexGuard configurationScope(iniPath, CurrentIniWriteLockWaitMs());
     if (!configurationScope.IsLocked()) return false;
     std::wstring text;
     return ReadIniFileForMutation(text);

@@ -78,7 +78,8 @@ static bool CommitDiscordHostProfile(const std::vector<aip::IniSetting>& hostSet
     const std::vector<aip::IniSetting>& profileSettings, const DiscordHostEditOptions& options, std::wstring& error)
 {
     error.clear();
-    const auto hostPath = aip::MakeAbsolutePath(g_iniPath);
+    std::wstring iniPath; { std::lock_guard<std::mutex> lock(g_pathMutex); iniPath = g_iniPath; }
+    const auto hostPath = aip::MakeAbsolutePath(iniPath);
     DiscordRawFileSnapshot initial;
     if (!CaptureDiscordRawFile(hostPath, initial, error)) return false;
     auto prospective = initial.existed ? initial.text : BuildInitialIniTemplate();

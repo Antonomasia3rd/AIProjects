@@ -753,13 +753,23 @@ static void StopAutoTopmostThread() {
         SetEvent(g_autoTopmostStopEvent);
     }
 
+    bool timedOut = false;
     if (g_autoTopmostThread) {
-        WaitForSingleObject(g_autoTopmostThread, INFINITE);
+        if (WaitForSingleObject(g_autoTopmostThread, 5000) != WAIT_OBJECT_0) {
+            timedOut = true;
+            HMODULE pinned = nullptr;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&StopAutoTopmostThread),
+                &pinned);
+            Wh_Log(L"[Always UIAccess] Timed out waiting for auto-topmost thread; pinning module");
+        }
         CloseHandle(g_autoTopmostThread);
         g_autoTopmostThread = nullptr;
     }
 
-    if (g_autoTopmostStopEvent) {
+    if (g_autoTopmostStopEvent && !timedOut) {
         CloseHandle(g_autoTopmostStopEvent);
         g_autoTopmostStopEvent = nullptr;
     }
@@ -3575,6 +3585,10 @@ BOOL Wh_ModInit() {
 }
 
 void Wh_ModSettingsChanged() {
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+
     SettingsSnapshot settings = LoadSettings();
 
     if (IsWindhawkProcess()) {
@@ -3635,13 +3649,23 @@ void Wh_ModUninit() {
     DrainActiveCreateProcessCalls(L"Wh_ModUninit");
     StopAutoTopmostThread();
 
+    bool pipeTimedOut = false;
     if (g_pipeThread) {
-        WaitForSingleObject(g_pipeThread, INFINITE);
+        if (WaitForSingleObject(g_pipeThread, 5000) != WAIT_OBJECT_0) {
+            pipeTimedOut = true;
+            HMODULE pinned = nullptr;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&Wh_ModUninit),
+                &pinned);
+            Wh_Log(L"[Always UIAccess] Timed out waiting for pipe thread; pinning module");
+        }
         CloseHandle(g_pipeThread);
         g_pipeThread = nullptr;
     }
 
-    if (g_stopEvent) {
+    if (g_stopEvent && !pipeTimedOut) {
         CloseHandle(g_stopEvent);
         g_stopEvent = nullptr;
     }

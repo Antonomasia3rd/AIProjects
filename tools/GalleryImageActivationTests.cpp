@@ -14,7 +14,7 @@ int main(){try{
     auto other=first;other.tile=L"two";Check(!Parse(bytes,other,parsed),"another tile cannot consume an existing image mapping");
     other=first;other.owner=L"fedcba9876543210";Check(!Parse(bytes,other,parsed),"another user/profile owner cannot consume image mapping");
     Check(!Parse(bytes+L"trailing",first,parsed)&&!Parse(std::wstring(40001,L'x'),first,parsed),"trailing and oversized mapping data are rejected");
-    for(const auto* path:{L"D:\\photo.jpg",L"D:\\photo.PNG",L"\\\\?\\D:\\Photo folder\\photo.tiff"})Check(PhotoPath(path),"owned local photo extension supported");
+    for(const auto* path:{L"D:\\photo.jpg",L"D:\\photo.PNG",L"D:\\photo.webp",L"\\\\?\\D:\\Photo folder\\photo.tiff"})Check(PhotoPath(path),"owned local photo extension supported");
     for(const auto* path:{L"D:\\program.exe",L"D:\\photo.jpg.exe",L"D:\\shortcut.lnk",L"D:\\image.svg",L"D:\\photo.jpg:stream.png",L"\\\\server\\share\\photo.png",L"https://example.invalid/photo.png",L"photo.png",L"D:\\a\nphoto.png"})
         Check(!PhotoPath(path),"paths cannot become executable, shortcut, ADS, remote or relative activation targets");
     Ledger ledger;ledger.groupId=first.group;ledger.epochId=first.epoch;ledger.images[first.image]={first.tile,0};

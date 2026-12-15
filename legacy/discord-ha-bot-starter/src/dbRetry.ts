@@ -2,13 +2,13 @@ import { log } from "./logger.js";
 
 const RETRY_DELAYS_MS = [250, 750, 1500];
 
-function isRetryableDbError(error: unknown): boolean {
+export function isRetryableDbError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
 
   const code = String((error as Error & { code?: unknown }).code ?? "");
   if (
     code.startsWith("08") ||
-    ["57P01", "57P02", "57P03", "53300", "53400"].includes(code)
+    ["40001", "40P01", "57P01", "57P02", "57P03", "53300", "53400"].includes(code)
   ) {
     return true;
   }

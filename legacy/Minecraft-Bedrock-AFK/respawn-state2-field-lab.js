@@ -202,10 +202,13 @@ function installOnClient (client, options) {
     console.log('🧬 STATE2-LAB', ...args)
   }
 
+  let detachSignals = () => {}
+
   function closeLog (reason) {
     if (closed) return
 
     closed = true
+    detachSignals()
     capture.close('capture-complete', { reason, mode: MODE, outputFile: file }, error => {
       if (!error) say(`📁 capture selesai dan file sudah UNLOCKED: ${file}`)
     })
@@ -309,12 +312,14 @@ function installOnClient (client, options) {
         )
       }
 
+      observeTimer = null
       closeLog(
         aliveEvidence
           ? `success:${aliveEvidence}`
           : 'timeout-no-alive-evidence'
       )
     }, OBSERVE_MS)
+    observeTimer.unref?.()
   }
 
   function transformState2 (params) {
@@ -322,12 +327,12 @@ function installOnClient (client, options) {
     const out = clonePacket(params)
 
     if (modeUsesZeroRuntime()) {
-      // Keep representation serializer-friendly and unambiguous.
-      out.runtime_entity_id = '0'
+      // Use BigInt 0n so varint64/zigzag64 Bedrock serializers receive the proper type.
+      out.runtime_entity_id = 0n
 
-      if ('runtimeEntityId' in out) out.runtimeEntityId = '0'
-      if ('runtime_id' in out) out.runtime_id = '0'
-      if ('runtimeId' in out) out.runtimeId = '0'
+      if ('runtimeEntityId' in out) out.runtimeEntityId = 0n
+      if ('runtime_id' in out) out.runtime_id = 0n
+      if ('runtimeId' in out) out.runtimeId = 0n
     }
 
     if (modeUsesServerPosition()) {
@@ -660,11 +665,14 @@ function installOnClient (client, options) {
   const onSigint = () => shutdown('signal:SIGINT')
   const onSigterm = () => shutdown('signal:SIGTERM')
   const onBeforeExit = () => shutdown('process:beforeExit')
-
-  function shutdown (reason) {
+  detachSignals = () => {
     process.off('SIGINT', onSigint)
     process.off('SIGTERM', onSigterm)
     process.off('beforeExit', onBeforeExit)
+  }
+
+  function shutdown (reason) {
+    detachSignals()
     if (observeTimer) {
       clearTimeout(observeTimer)
       observeTimer = null

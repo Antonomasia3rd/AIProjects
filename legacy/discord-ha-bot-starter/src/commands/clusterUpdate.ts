@@ -152,7 +152,8 @@ async function queueNodeUpdate(
   nodeId: string,
   packageId: string,
   reason: string,
-  applyNotBeforeMs: number
+  applyNotBeforeMs: number,
+  applyDelayMs: number
 ): Promise<string> {
   const result = await db.query<{ id: string }>(
     `
@@ -170,7 +171,7 @@ async function queueNodeUpdate(
       guildId,
       requestedBy,
       nodeId,
-      JSON.stringify({ packageId, applyNotBeforeMs }),
+      JSON.stringify({ packageId, applyNotBeforeMs, applyDelayMs }),
       reason
     ]
   );
@@ -391,6 +392,7 @@ export const clusterUpdateCommand: BotCommand = {
     const baseApplyAt = Date.now() + 5_000;
     const scheduled: string[] = [];
     for (const [index, node] of targets.entries()) {
+      const applyDelayMs = 5_000 + index * 45_000;
       const applyNotBeforeMs = baseApplyAt + index * 45_000;
       const commandId = await queueNodeUpdate(
         interaction.guildId,
@@ -398,7 +400,8 @@ export const clusterUpdateCommand: BotCommand = {
         node.node_id,
         packageId,
         reason,
-        applyNotBeforeMs
+        applyNotBeforeMs,
+        applyDelayMs
       );
       scheduled.push(
         `• ${isOnline(node) ? "🟢" : "⚫"} **${node.hostname}** (\`${node.node_id}\`)${
@@ -417,7 +420,7 @@ export const clusterUpdateCommand: BotCommand = {
         "",
         ...scheduled,
         "",
-        "Each node validates the ZIP, stages a full local copy, runs the TypeScript build (`tsc`), migrations and slash-command deployment **before** replacing its live files. `.env` and local archives/logs are preserved. Standbys/offline nodes are queued first; active gateway/voice owners are delayed. Offline registered nodes keep the command for up to 30 days and update when their agent returns."
+        "Each node validates the ZIP, stages a full local copy, and runs the TypeScript build (`tsc`) **before** replacing its live files, then runs migrations and slash-command deployment after the swap. `.env` and local archives/logs are preserved. Standbys/offline nodes are queued first; active gateway/voice owners are delayed. Offline registered nodes keep the command for up to 30 days and update when their agent returns."
       ]
         .join("\n")
         .slice(0, 1900)

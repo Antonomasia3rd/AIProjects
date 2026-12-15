@@ -1917,6 +1917,10 @@ void Wh_ModBeforeUninit()
 {
     Wh_Log(L"BeforeUninit");
 
+    // Set unloading before inspecting the maps so no in-flight hook can insert
+    // a new proxy after hasTrackedProxies is evaluated as false.
+    g_unloading.store(true, std::memory_order_release);
+
     bool hasTrackedProxies = false;
     {
         std::lock_guard<std::mutex> lock(g_mapsMutex);
@@ -1930,8 +1934,6 @@ void Wh_ModBeforeUninit()
         g_compositorCleanupDone.store(false, std::memory_order_release);
         g_pendingCompositorCleanup.store(true, std::memory_order_release);
     }
-
-    g_unloading.store(true, std::memory_order_release);
 
     if (hasTrackedProxies)
     {

@@ -603,6 +603,9 @@ void Wh_ModUninit() {
 }
 
 void Wh_ModSettingsChanged() {
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
     LoadSettings();
     SyncLegacyBatterySaverState();
 }

@@ -57,6 +57,7 @@ static void SetLogPathCopy(const std::wstring& path)
 std::wstring Win32ErrorString(DWORD err);
 static std::wstring FormatWideV(const wchar_t* fmt, va_list ap);
 std::wstring FormatWide(const wchar_t* fmt, ...);
+bool HasMatchingPrintfSpecifiers(const std::wstring& candidate, const std::wstring& defaultFmt);
 
 void Log(const wchar_t* fmt, ...)
 {
@@ -148,7 +149,11 @@ static void ReplayLogBufferToConsole()
 
 static void LogWin32FailureText(const wchar_t* what, DWORD err)
 {
-    Log(GetUiStringsSnapshot()->win32FailureFmt.c_str(), what, err, Win32ErrorString(err).c_str());
+    const auto ui = GetUiStringsSnapshot();
+    const wchar_t* fmt = ui->win32FailureFmt.empty()
+        ? L"[!] %s failed (error %lu: %s)."
+        : ui->win32FailureFmt.c_str();
+    Log(fmt, what, err, Win32ErrorString(err).c_str());
 }
 
 void LogWin32Failure(const wchar_t* what, DWORD err = GetLastError())

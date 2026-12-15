@@ -16,9 +16,13 @@ if ($packages.Count -eq 0) {
     $packages = @(Get-AppxPackage -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -match 'Minecraft' })
 }
-$packages |
-    Select-Object Name, PackageFamilyName, PackageFullName |
-    Format-Table -AutoSize
+if ($packages.Count -eq 0) {
+    Write-Host "  (No Minecraft AppX packages found on this PC.)"
+} else {
+    $packages |
+        Select-Object Name, PackageFamilyName, PackageFullName |
+        Format-Table -AutoSize
+}
 
 Write-Host ""
 Write-Host "If this Minecraft build is unpackaged/GDK desktop and localhost already works,"

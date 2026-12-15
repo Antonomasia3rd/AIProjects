@@ -170,5 +170,15 @@ int main() { try {
         Check(AppendPrayerTileBinding(waiting,L"TileMedium",150,fallback,{},L"",clock)&&waiting.find(L"Legacy text")!=std::wstring::npos&&
             waiting.find(L"headerNumeral")==std::wstring::npos,"unavailable schedule retains the readable setup/error fallback");
     }
+    {
+        Configuration errCfg; errCfg.city=L"Surabaya"; errCfg.country=L"Indonesia";
+        Data errData; errData.configKey=ConfigurationKey(errCfg);
+        errData.error=L"Line1\r\nLine2\t"+std::wstring(600,L'x');
+        const auto serializedErr=SerializeCache(errData);
+        Check(!serializedErr.empty(),"SerializeCache sanitizes newlines and truncates long errors instead of aborting");
+        Data parsedErr; std::wstring parseError;
+        Check(ParseCache(serializedErr,errCfg,parsedErr,parseError)&&parsedErr.error.size()==512&&parsedErr.error.find(L'\n')==std::wstring::npos,
+            "sanitized error roundtrips cleanly through ParseCache");
+    }
     std::cout<<"PrayerTimes model: "<<checks<<" checks passed\n";return 0;
 }catch(const std::exception& ex){std::cerr<<"FAIL: "<<ex.what()<<'\n';return 1;} }

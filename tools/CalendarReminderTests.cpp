@@ -27,8 +27,8 @@ void SettingsTests(){
 void DueTests(){
     auto s=Fresh();Settings cfg;cfg.enabled=true;const auto event=Event();
     Check(Due(s,{event},now-1,cfg).empty(),"calendar reminder is not early");
-    Check(Due(s,{event},now,cfg).size()==1&&Due(s,{event},now+90,cfg).size()==1,"due crossing includes only its bounded90-second jitter window");
-    Check(Due(s,{event},now+91,cfg).empty()&&Due(s,{event},now+3600,cfg).empty(),"startup and unlock do not backfill missed reminders");
+    Check(Due(s,{event},now,cfg).size()==1&&Due(s,{event},now+90,cfg).size()==1&&Due(s,{event},now+91,cfg).size()==1&&Due(s,{event},event.startUtc-1,cfg).size()==1,"overdue reminders still fire while before event start");
+    Check(Due(s,{event},event.startUtc,cfg).empty()&&Due(s,{event},now+3600,cfg).empty(),"startup and unlock do not backfill reminders once an event has started");
     auto off=cfg;off.enabled=false;Check(Due(s,{event},now,off).empty(),"disabled reminder settings produce no candidate");
     auto allDay=event;allDay.allDay=true;Check(Due(s,{allDay},now,cfg).empty(),"all-day events are excluded by default");
     cfg.includeAllDay=true;Check(Due(s,{allDay},now,cfg).size()==1,"explicit all-day reminder option is honored");

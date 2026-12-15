@@ -415,9 +415,12 @@ function attachDiagnostics (client, options = {}) {
   }
   shouldLogMovePlayer.last = 0
 
+  let genericPacketObserved = false
+
   function onInbound (packet, meta) {
     const { name, params } = unwrapInboundPacket(packet, meta)
     if (!name) return
+    genericPacketObserved = true
 
     notePacketNameDuringWindow(name)
 
@@ -485,6 +488,7 @@ function attachDiagnostics (client, options = {}) {
   // intentionally not attempted for named events; they are tagged separately.
   for (const name of IMPORTANT_INBOUND) {
     client.on(name, params => {
+      if (genericPacketObserved) return
       if (name === 'move_player' && !shouldLogMovePlayer(params)) return
       // If generic packet is working, cache/logging there is preferred.
       // Named-event fallback is only emitted when it carries useful lifecycle state.

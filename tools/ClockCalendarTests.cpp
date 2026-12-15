@@ -56,6 +56,12 @@ void IcsTests(){
     for(const auto* stamp:{L"20260229",L"20261023T250000",L"20261023T010000+0100",L"20261023Z"}){Timestamp t;Check(!ParseTimestamp(stamp,t),"reject bad date and non-iCalendar offset");}
     Calendar bad;std::wstring error;Check(!ParseCalendar(L"BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20261023\nEND:VCALENDAR",bad,error),"reject truncated event");
     Rule r;for(const auto* rule:{L"FREQ=DAILY;COUNT=1;UNTIL=20261024",L"FREQ=YEARLY",L"FREQ=WEEKLY;BYDAY=2MO",L"FREQ=DAILY;INTERVAL=0",L"FREQ=DAILY;BYSECOND=0"})Check(!ParseRule(rule,r),"reject unsupported recurrence rather than guessing");
+    for(const auto* wkst:{L"SU",L"MO",L"TU",L"WE",L"TH",L"FR",L"SA"}){Check(ParseRule(std::wstring(L"FREQ=WEEKLY;WKST=")+wkst,r),"accept all seven RFC 5545 WKST weekday codes");}
+    calendar=Parse(L"BEGIN:VEVENT\nDTSTART:20261024T100000Z\nRRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=SU,SA;WKST=SU\nSUMMARY:WkstSu\nEND:VEVENT\n");
+    events=Expand(calendar,At(2026,10,24),At(2026,11,9),L"Local",Fixed,warnings);
+    Check(events.size()==3&&events[0].start==At(2026,10,24,10)&&events[1].start==At(2026,11,1,10)&&events[2].start==At(2026,11,7,10),"WKST=SU starts new week on Sunday");
+    {Calendar lowerCal;std::wstring err;Check(ParseCalendar(L"begin:vcalendar\nbegin:vevent\nuid:c1\ndtstart:20261023T120000Z\nstatus:cancelled\nend:vevent\nbegin:vevent\nuid:k1\ndtstart:20261024T120000Z\nsummary:Kept\nend:vevent\nend:vcalendar\n",lowerCal,err)&&lowerCal.events.size()==1&&lowerCal.events[0].summary==L"Kept","case-insensitive VCALENDAR/VEVENT/STATUS:CANCELLED");}
+    {Calendar exCal=Parse(L"BEGIN:VEVENT\nDTSTART;TZID=Test/Zone:20261023T100000\nRRULE:FREQ=DAILY;COUNT=3\nEXDATE;TZID=Bad/Zone:20261024T100000\nSUMMARY:ExFail\nEND:VEVENT\n");std::vector<std::wstring> exWarnings;auto exEvents=Expand(exCal,At(2026,10,23),At(2026,10,30),L"Local",Fixed,exWarnings);Check(exEvents.empty()&&!exWarnings.empty(),"unresolvable EXDATE aborts event expansion rather than emitting excluded occurrence");}
     // Arithmetic seek count must equal the day-by-day definition for varied
     // weekly intervals and weekdays, including a DTSTART outside BYDAY.
     Event event;event.start.civil={2026,10,19};event.rule.frequency=Rule::Frequency::Weekly;

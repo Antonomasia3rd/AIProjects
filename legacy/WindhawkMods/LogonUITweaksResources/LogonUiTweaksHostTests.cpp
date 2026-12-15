@@ -72,6 +72,9 @@ void ReleaseLifecycleGuardEvent() { lifecycleGuardHeld = false; }
 void RetainModuleOrWait() { moduleRetained = true; }
 bool RequestHotCleanupOnUiThread() { return cleanupSucceeded; }
 std::atomic<bool> g_callbackRevocationFailed{false};
+void MarkCallbackRevocationFailure(const wchar_t*) {
+    g_callbackRevocationFailed.store(true, std::memory_order_release);
+}
 std::atomic<bool> g_enableLogging{false}, g_enableFileLogging{false};
 std::wstring g_sharedDiagnosticLogPath;
 template <typename... Args>

@@ -58,10 +58,128 @@ static std::wstring RssCollapseWhitespace(const std::wstring& value)
     return aip::Trim(out);
 }
 
+static std::wstring RssDecodeHtmlEntities(const std::wstring& value)
+{
+    std::wstring out;
+    out.reserve(value.size());
+    for (size_t i = 0; i < value.size(); ++i)
+    {
+        if (value[i] == L'&')
+        {
+            const size_t semi = value.find(L';', i + 1);
+            if (semi != std::wstring::npos && semi - i <= 12)
+            {
+                const std::wstring entity = value.substr(i + 1, semi - i - 1);
+                if (!entity.empty() && entity[0] == L'#')
+                {
+                    std::uint32_t cp = 0;
+                    bool valid = false;
+                    if (entity.size() > 2 && (entity[1] == L'x' || entity[1] == L'X'))
+                    {
+                        valid = true;
+                        for (size_t k = 2; k < entity.size(); ++k)
+                        {
+                            const wchar_t c = entity[k];
+                            const int d = c >= L'0' && c <= L'9' ? c - L'0' : c >= L'a' && c <= L'f' ? c - L'a' + 10 : c >= L'A' && c <= L'F' ? c - L'A' + 10 : -1;
+                            if (d < 0 || cp > 0x10FFFF) { valid = false; break; }
+                            cp = (cp << 4) | static_cast<std::uint32_t>(d);
+                        }
+                    }
+                    else if (entity.size() > 1)
+                    {
+                        valid = true;
+                        for (size_t k = 1; k < entity.size(); ++k)
+                        {
+                            const wchar_t c = entity[k];
+                            if (c < L'0' || c > L'9' || cp > 0x10FFFF) { valid = false; break; }
+                            cp = cp * 10 + static_cast<std::uint32_t>(c - L'0');
+                        }
+                    }
+                    if (valid && cp > 0 && cp <= 0x10FFFF && (cp < 0xD800 || cp > 0xDFFF))
+                    {
+                        if (cp < 0x20 || cp == 0x7F) out.push_back(L' ');
+                        else if (sizeof(wchar_t) == 2 && cp > 0xFFFF)
+                        {
+                            cp -= 0x10000;
+                            out.push_back(static_cast<wchar_t>(0xD800 + (cp >> 10)));
+                            out.push_back(static_cast<wchar_t>(0xDC00 + (cp & 0x3FF)));
+                        }
+                        else out.push_back(static_cast<wchar_t>(cp));
+                        i = semi;
+                        continue;
+                    }
+                }
+                else
+                {
+                    const wchar_t* replacement = nullptr;
+                    if (entity == L"amp") replacement = L"&";
+                    else if (entity == L"lt") replacement = L"<";
+                    else if (entity == L"gt") replacement = L">";
+                    else if (entity == L"quot") replacement = L"\"";
+                    else if (entity == L"apos") replacement = L"'";
+                    else if (entity == L"nbsp") replacement = L" ";
+                    else if (entity == L"mdash") replacement = L"\u2014";
+                    else if (entity == L"ndash") replacement = L"\u2013";
+                    else if (entity == L"hellip") replacement = L"\u2026";
+                    if (replacement)
+                    {
+                        out += replacement;
+                        i = semi;
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push_back(value[i]);
+    }
+    return out;
+}
+
 static std::wstring RssStripHtmlTags(const std::wstring& value)
 {
     std::wstring out;
     out.reserve(value.size());
+    const auto asciiLower = [](wchar_t c) -> wchar_t {
+        return (c >= L'A' && c <= L'Z') ? static_cast<wchar_t>(c + (L'a' - L'A')) : c;
+    };
+    const auto findTagClose = [&](size_t start) -> size_t {
+        wchar_t quote = 0;
+        for (size_t pos = start; pos < value.size(); ++pos)
+        {
+            const wchar_t ch = value[pos];
+            if (quote != 0)
+            {
+                if (ch == quote) quote = 0;
+            }
+            else if (ch == L'"' || ch == L'\'')
+            {
+                quote = ch;
+            }
+            else if (ch == L'>')
+            {
+                return pos;
+            }
+        }
+        return std::wstring::npos;
+    };
+    const auto findClosingRawTag = [&](size_t start, const wchar_t* tagName) -> size_t {
+        const size_t tagLen = wcslen(tagName);
+        for (size_t pos = start; pos + tagLen + 2 < value.size(); ++pos)
+        {
+            if (value[pos] != L'<' || value[pos + 1] != L'/') continue;
+            bool match = true;
+            for (size_t k = 0; k < tagLen; ++k)
+            {
+                if (asciiLower(value[pos + 2 + k]) != tagName[k]) { match = false; break; }
+            }
+            if (!match) continue;
+            size_t tail = pos + 2 + tagLen;
+            while (tail < value.size() && iswspace(value[tail])) ++tail;
+            if (tail < value.size() && value[tail] == L'>')
+                return tail;
+        }
+        return std::wstring::npos;
+    };
     for (size_t i = 0; i < value.size(); ++i)
     {
         if (value[i] == L'<')
@@ -85,11 +203,22 @@ static std::wstring RssStripHtmlTags(const std::wstring& value)
                     next == L'/' || next == L'!' || next == L'?';
                 if (looksLikeTag)
                 {
-                    const size_t close = value.find(L'>', i + 1);
+                    const size_t close = findTagClose(i + 1);
                     if (close != std::wstring::npos)
                     {
+                        std::wstring tagName;
+                        for (size_t p = i + 1; p < close && ((value[p] >= L'a' && value[p] <= L'z') || (value[p] >= L'A' && value[p] <= L'Z')); ++p)
+                            tagName.push_back(asciiLower(value[p]));
                         out.push_back(L' ');
-                        i = close;
+                        if (tagName == L"script" || tagName == L"style")
+                        {
+                            const size_t rawEnd = findClosingRawTag(close + 1, tagName.c_str());
+                            i = rawEnd != std::wstring::npos ? rawEnd : value.size() - 1;
+                        }
+                        else
+                        {
+                            i = close;
+                        }
                         continue;
                     }
                 }
@@ -97,7 +226,7 @@ static std::wstring RssStripHtmlTags(const std::wstring& value)
         }
         out.push_back(value[i]);
     }
-    return RssCollapseWhitespace(out);
+    return RssCollapseWhitespace(RssDecodeHtmlEntities(out));
 }
 
 static std::wstring RssLimitText(std::wstring value, size_t maxChars)
@@ -173,25 +302,40 @@ static std::wstring RssXmlDeclaredEncoding(const std::vector<BYTE>& bytes)
 {
     size_t scanLen = (std::min)(bytes.size(), static_cast<size_t>(256));
     std::string head(reinterpret_cast<const char*>(bytes.data()), scanLen);
-    size_t declStart = head.find("<?xml");
+    std::string lowerHead = head;
+    for (char& ch : lowerHead)
+    {
+        unsigned char uch = static_cast<unsigned char>(ch);
+        if (uch >= 'A' && uch <= 'Z') ch = static_cast<char>(uch + ('a' - 'A'));
+    }
+    size_t declStart = lowerHead.find("<?xml");
     if (declStart == std::string::npos)
         return L"";
-    size_t declEnd = head.find("?>", declStart);
+    size_t declEnd = lowerHead.find("?>", declStart);
     if (declEnd == std::string::npos)
         return L"";
     std::string decl = head.substr(declStart, declEnd - declStart);
-    size_t encPos = decl.find("encoding");
+    std::string lowerDecl = lowerHead.substr(declStart, declEnd - declStart);
+    size_t encPos = lowerDecl.find("encoding");
     if (encPos == std::string::npos)
         return L"";
-    size_t quoteStart = decl.find_first_of("\"'", encPos);
+    size_t eqPos = encPos + 8;
+    while (eqPos < lowerDecl.size() && (lowerDecl[eqPos] == ' ' || lowerDecl[eqPos] == '\t' || lowerDecl[eqPos] == '\r' || lowerDecl[eqPos] == '\n'))
+        ++eqPos;
+    if (eqPos >= lowerDecl.size() || lowerDecl[eqPos] != '=')
+        return L"";
+    size_t quoteStart = decl.find_first_of("\"'", eqPos + 1);
     if (quoteStart == std::string::npos)
         return L"";
     char quoteChar = decl[quoteStart];
     size_t quoteEnd = decl.find(quoteChar, quoteStart + 1);
     if (quoteEnd == std::string::npos)
         return L"";
-    std::string enc = decl.substr(quoteStart + 1, quoteEnd - quoteStart - 1);
-    return std::wstring(enc.begin(), enc.end());
+    std::wstring result;
+    result.reserve(quoteEnd - quoteStart - 1);
+    for (size_t pos = quoteStart + 1; pos < quoteEnd; ++pos)
+        result.push_back(static_cast<wchar_t>(static_cast<unsigned char>(decl[pos])));
+    return result;
 }
 
 static bool RssDecodeFeedBytes(
@@ -299,7 +443,11 @@ static std::wstring RssChildText(
         auto child = children.Item(i);
         std::wstring local = RssLocalXmlName(child.NodeName().c_str());
         if (RssNameMatches(local, names))
-            return RssCollapseWhitespace(child.InnerText().c_str());
+        {
+            std::wstring text = RssCollapseWhitespace(child.InnerText().c_str());
+            if (!text.empty())
+                return text;
+        }
     }
     return L"";
 }

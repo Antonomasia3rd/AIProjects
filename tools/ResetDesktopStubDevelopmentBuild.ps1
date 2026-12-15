@@ -13,7 +13,7 @@ param([Parameter(Mandatory=$true)][string]$BetaDirectory,[switch]$Apply,[switch]
 $ErrorActionPreference='Stop'
 $taskRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..')).TrimEnd('\')
 $taskBuild=Join-Path $taskRoot 'DesktopStub\build'
-$taskBeta=[IO.Path]::GetFullPath($BetaDirectory).TrimEnd('\')
+$taskBeta=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BetaDirectory).TrimEnd('\')
 $taskReleaseRoot=Join-Path $taskRoot 'DesktopStub\releases'
 if(!$taskBeta.StartsWith($taskReleaseRoot+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'Beta payload must be inside this checkout releases directory.'}
 $taskSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value

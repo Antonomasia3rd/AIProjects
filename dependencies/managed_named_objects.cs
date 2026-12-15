@@ -45,20 +45,53 @@ namespace AIProjects.Dependencies
             return CreateMutex(initiallyOwned, name, machineScoped, false, out createdNew);
         }
 
+        public static bool IsPrivilegedMutexOwner(Mutex mutex)
+        {
+            if (mutex == null) return false;
+            try
+            {
+                MutexSecurity security = mutex.GetAccessControl();
+                SecurityIdentifier owner = security.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+                return owner != null && (
+                    owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) ||
+                    owner.IsWellKnown(WellKnownSidType.LocalSystemSid));
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
         public static Mutex CreateMutex(bool initiallyOwned, string name, bool machineScoped, bool privilegedOnly, out bool createdNew)
         {
             MutexSecurity security = BuildMutexSecurity(machineScoped, privilegedOnly);
 
             try
             {
-                return new Mutex(initiallyOwned, name, out createdNew, security);
+                Mutex mutex = new Mutex(initiallyOwned, name, out createdNew, security);
+                if (privilegedOnly && !createdNew && !IsPrivilegedMutexOwner(mutex))
+                {
+                    mutex.Dispose();
+                    throw new UnauthorizedAccessException(
+                        "Refusing to use a privileged mutex owned by an untrusted principal: " + name);
+                }
+                return mutex;
             }
             catch (UnauthorizedAccessException)
             {
                 // Match new Mutex(initiallyOwned, name, out createdNew): when an
                 // existing mutex is opened (createdNew == false), ownership is
                 // never implicitly acquired here.
-                Mutex existing = Mutex.OpenExisting(name, MutexRights.Synchronize | MutexRights.Modify);
+                MutexRights openRights = privilegedOnly
+                    ? (MutexRights.Synchronize | MutexRights.Modify | MutexRights.ReadPermissions)
+                    : (MutexRights.Synchronize | MutexRights.Modify);
+                Mutex existing = Mutex.OpenExisting(name, openRights);
+                if (privilegedOnly && !IsPrivilegedMutexOwner(existing))
+                {
+                    existing.Dispose();
+                    throw new UnauthorizedAccessException(
+                        "Refusing to use a privileged mutex owned by an untrusted principal: " + name);
+                }
                 createdNew = false;
                 return existing;
             }

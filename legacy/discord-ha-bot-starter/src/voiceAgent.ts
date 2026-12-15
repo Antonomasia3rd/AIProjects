@@ -121,6 +121,18 @@ export class VoiceHaAgent {
   private joinedGuildIds = new Set<string>();
   private loopPromise: Promise<void> | null = null;
   private client: Client | null = null;
+  private syncInFlight: Promise<void> | null = null;
+
+  private safeDestroyConnection(connection: ReturnType<typeof getVoiceConnection>): void {
+    if (!connection) return;
+    try {
+      if (connection.state.status !== VoiceConnectionStatus.Destroyed) {
+        connection.destroy();
+      }
+    } catch (error) {
+      log.warn({ err: error, node: config.NODE_ID }, "Voice connection destroy failed");
+    }
+  }
 
   async start(): Promise<void> {
     if (!config.VOICE_HA_ENABLED) {
@@ -417,7 +429,7 @@ export class VoiceHaAgent {
 
     for (const guild of client.guilds.cache.values()) {
       if (!targetGuildIds.has(guild.id)) {
-        getVoiceConnection(guild.id)?.destroy();
+        this.safeDestroyConnection(getVoiceConnection(guild.id));
         this.joinedGuildIds.delete(guild.id);
       }
     }
@@ -431,11 +443,13 @@ export class VoiceHaAgent {
   }
 
   private async stopVoiceWorkload(): Promise<void> {
-    for (const guildId of this.joinedGuildIds) getVoiceConnection(guildId)?.destroy();
+    for (const guildId of this.joinedGuildIds) {
+      this.safeDestroyConnection(getVoiceConnection(guildId));
+    }
     this.joinedGuildIds.clear();
     if (this.client) {
       for (const guild of this.client.guilds.cache.values()) {
-        getVoiceConnection(guild.id)?.destroy();
+        this.safeDestroyConnection(getVoiceConnection(guild.id));
       }
     }
   }
@@ -483,9 +497,32 @@ export class VoiceHaAgent {
       }, async signal => {
         const targets = await configuredTargets();
         if (!this.currentOwner(signal)) throw new Error("Voice ownership expired during target refresh.");
-        if (!targets.length || await this.syncTargets(targets, signal) === 0)
-          throw new Error("No healthy configured voice connection remains; yielding the lease.");
         this.targets = targets;
+        if (!targets.length) {
+          throw new Error("No configured voice targets remain; yielding the lease.");
+        }
+        if (!this.syncInFlight) {
+          const syncTask = this.syncTargets(targets, signal)
+            .then((ready) => {
+              if (ready === 0 && this.currentOwner(signal)) {
+                log.warn(
+                  { node: config.NODE_ID, targetCount: targets.length },
+                  "Voice HA background target sync found no ready voice connections"
+                );
+              }
+            })
+            .catch((error) => {
+              if (this.currentOwner(signal)) {
+                log.warn({ err: error, node: config.NODE_ID }, "Voice HA background target sync failed");
+              }
+            })
+            .finally(() => {
+              if (this.syncInFlight === syncTask) {
+                this.syncInFlight = null;
+              }
+            });
+          this.syncInFlight = syncTask;
+        }
       });
     } finally {
       this.clearOwnership(); await this.stopVoiceWorkload(); await this.stopClient();

@@ -1946,8 +1946,16 @@ static HICON LoadTargetIcon(const std::wstring& path, bool useSmallIcon, bool* d
     }
 
     SHFILEINFOW info = {};
-    UINT flags = SHGFI_ICON | SHGFI_USEFILEATTRIBUTES | (useSmallIcon ? SHGFI_SMALLICON : SHGFI_LARGEICON);
-    if (SHGetFileInfoW(path.c_str(), FILE_ATTRIBUTE_NORMAL, &info, sizeof(info), flags) && info.hIcon) {
+    UINT sizeFlag = useSmallIcon ? SHGFI_SMALLICON : SHGFI_LARGEICON;
+    if (SHGetFileInfoW(path.c_str(), 0, &info, sizeof(info), SHGFI_ICON | sizeFlag) && info.hIcon) {
+        if (destroyRequired) {
+            *destroyRequired = true;
+        }
+        return info.hIcon;
+    }
+
+    info = {};
+    if (SHGetFileInfoW(path.c_str(), FILE_ATTRIBUTE_NORMAL, &info, sizeof(info), SHGFI_ICON | SHGFI_USEFILEATTRIBUTES | sizeFlag) && info.hIcon) {
         if (destroyRequired) {
             *destroyRequired = true;
         }
@@ -2711,6 +2719,9 @@ static int RunControlWindow(const GateConfig& config)
 
     if (!hwnd) {
         CleanupControlWindowState(&state);
+        if (classAtom != 0) {
+            UnregisterClassW(className, instance);
+        }
         return 1;
     }
 
@@ -2750,6 +2761,9 @@ static int RunControlWindow(const GateConfig& config)
     }
 
     CleanupControlWindowState(&state);
+    if (classAtom != 0) {
+        UnregisterClassW(className, instance);
+    }
     return rc;
 }
 

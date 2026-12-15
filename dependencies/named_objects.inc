@@ -5,6 +5,7 @@
 // file across accounts/sessions; interactive Startup coordination is per user.
 // This changes naming only. Standard object ACLs and access errors remain.
 #include <windows.h>
+#include <aclapi.h>
 #include <sddl.h>
 #include <wincrypt.h>
 #include <algorithm>
@@ -98,6 +99,29 @@ inline bool CurrentUserScopedName(const std::wstring& component, const std::wstr
     std::wstring user, userHash, identityHash;
     if (!CurrentUserIdentity(user) || !StableIdentityHash(user, userHash) || !StableIdentityHash(identity, identityHash)) return false;
     result = L"Global\\AIProjects." + component + L"." + userHash + L"." + identityHash; return true;
+}
+inline bool IsPrivilegedKernelObjectOwner(HANDLE handle) {
+    if (handle == nullptr || handle == INVALID_HANDLE_VALUE) return false;
+    PSID owner = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    DWORD status = GetSecurityInfo(
+        handle,
+        SE_KERNEL_OBJECT,
+        OWNER_SECURITY_INFORMATION,
+        &owner,
+        nullptr,
+        nullptr,
+        nullptr,
+        &sd);
+    if (status != ERROR_SUCCESS) {
+        if (sd != nullptr) LocalFree(sd);
+        return false;
+    }
+    const bool trusted = owner != nullptr && (
+        IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != FALSE ||
+        IsWellKnownSid(owner, WinLocalSystemSid) != FALSE);
+    if (sd != nullptr) LocalFree(sd);
+    return trusted;
 }
 inline bool IniMutationName(const std::wstring& path, std::wstring& result) {
     std::wstring identity;

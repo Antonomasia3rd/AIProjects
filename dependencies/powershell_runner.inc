@@ -438,6 +438,12 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
     DWORD waitError = ERROR_SUCCESS;
     bool timeoutExitConfirmed = false;
 
+    DWORD effectivePollMs = options.pollMs < 10 ? 10 : options.pollMs;
+    if (options.timeoutMs > 0 && effectivePollMs > options.timeoutMs)
+    {
+        effectivePollMs = options.timeoutMs;
+    }
+
     for (;;)
     {
         drainPipe();
@@ -451,7 +457,7 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
             break;
         }
 
-        DWORD waitResult = WaitForSingleObject(hProcess.h, options.pollMs);
+        DWORD waitResult = WaitForSingleObject(hProcess.h, effectivePollMs);
         if (waitResult == WAIT_OBJECT_0)
         {
             // Drain all remaining buffered output after the child exits

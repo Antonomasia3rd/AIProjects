@@ -82,7 +82,34 @@ static bool WriteGalleryClickRecord(const std::wstring& profile,const aip::galle
     const auto directory=ParentDirectoryOfPath(path);const auto attributes=GetFileAttributesW(directory.c_str());
     if(attributes!=INVALID_FILE_ATTRIBUTES&&(!(attributes&FILE_ATTRIBUTE_DIRECTORY)||(attributes&FILE_ATTRIBUTE_REPARSE_POINT)))return false;
     if(!EnsureDirectoryExists(directory))return false;
-    aip::IniWriteMutexGuard guard(path,250);return guard.IsLocked()&&WriteUtf8BomTextFile(path,text);
+    aip::IniWriteMutexGuard guard(path,250);
+    if(!guard.IsLocked()||!WriteUtf8BomTextFile(path,text))return false;
+    // Prune stale click records so .gallery-clicks does not grow unboundedly.
+    constexpr std::size_t kMaxClickRecords=64;
+    struct ClickFileEntry { std::wstring fullPath; ULONGLONG modified=0; };
+    std::vector<ClickFileEntry> entries;
+    WIN32_FIND_DATAW fd{};
+    HANDLE find=FindFirstFileW((directory+L"\\*.txt").c_str(),&fd);
+    if(find!=INVALID_HANDLE_VALUE){
+        do{
+            if(fd.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))continue;
+            const std::wstring candidate=directory+L"\\"+fd.cFileName;
+            const ULONGLONG ts=(static_cast<ULONGLONG>(fd.ftLastWriteTime.dwHighDateTime)<<32)|fd.ftLastWriteTime.dwLowDateTime;
+            entries.push_back({candidate,ts});
+        }while(FindNextFileW(find,&fd));
+        FindClose(find);
+    }
+    if(entries.size()>kMaxClickRecords){
+        std::sort(entries.begin(),entries.end(),[](const ClickFileEntry& a,const ClickFileEntry& b){return a.modified<b.modified;});
+        std::size_t excess=entries.size()-kMaxClickRecords;
+        for(const auto& entry:entries){
+            if(!excess)break;
+            if(IEquals(entry.fullPath,path))continue;
+            DeleteFileW(entry.fullPath.c_str());
+            --excess;
+        }
+    }
+    return true;
 #endif
 }
 static bool PrepareGalleryImageActivation(const aip::content::Snapshot& frame)

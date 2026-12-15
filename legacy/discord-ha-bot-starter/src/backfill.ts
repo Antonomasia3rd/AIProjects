@@ -14,7 +14,6 @@ import { finished } from "node:stream/promises";
 import { config } from "./config.js";
 import { getGuildSettings, type GuildSettings } from "./guildSettings.js";
 import {
-  cacheMessage,
   getMessageCacheStorageBytes,
   getNewestCachedMessageCursor,
   serializeMessageRecord,
@@ -197,9 +196,11 @@ async function fetchChannelHistory(args: {
 
     if (page.size === 0) break;
 
-    const messages = [...page.values()].sort(
-      (a, b) => b.createdTimestamp - a.createdTimestamp
-    );
+    const messages = [...page.values()].sort((a, b) => {
+      const aId = BigInt(a.id);
+      const bId = BigInt(b.id);
+      return bId > aId ? 1 : bId < aId ? -1 : 0;
+    });
 
     let reachedCutoff = false;
 
@@ -629,7 +630,16 @@ async function cacheChannelHistory(args: {
   maxMessages: number;
   signal?: AbortSignal;
 }): Promise<number> {
-  return fetchChannelHistory({
+  const BATCH_SIZE = 100;
+  let batch: SerializedMessageRecord[] = [];
+  const flushBatch = async () => {
+    if (batch.length === 0) return;
+    const toWrite = batch;
+    batch = [];
+    await upsertSerializedMessages(toWrite, args.retentionDays);
+  };
+
+  const count = await fetchChannelHistory({
     channel: args.channel,
     clientUserId: args.clientUserId,
     cutoffTimestampMs: args.cutoffTimestampMs,
@@ -637,10 +647,18 @@ async function cacheChannelHistory(args: {
     maxMessages: args.maxMessages,
     stopIfCancelled: () => Boolean(args.signal?.aborted),
     onMessage: async (message) => {
-      if (args.signal?.aborted) return;
-      await cacheMessage(message, args.retentionDays);
+      if (args.signal?.aborted || !message.guildId) return;
+      batch.push(serializeMessageRecord(message));
+      if (batch.length >= BATCH_SIZE) {
+        await flushBatch();
+      }
     }
   });
+
+  if (!args.signal?.aborted) {
+    await flushBatch();
+  }
+  return count;
 }
 
 async function startupCatchupGuild(

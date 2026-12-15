@@ -149,6 +149,16 @@ export async function upsertSerializedMessages(
         message_updated_at = EXCLUDED.message_updated_at,
         expires_at = EXCLUDED.expires_at,
         cached_at = clock_timestamp()
+    WHERE (
+      EXCLUDED.message_updated_at IS NOT NULL
+      AND (
+        message_cache.message_updated_at IS NULL
+        OR EXCLUDED.message_updated_at >= message_cache.message_updated_at
+      )
+    ) OR (
+      message_cache.message_updated_at IS NULL
+      AND EXCLUDED.message_updated_at IS NULL
+    )
     `,
     [JSON.stringify(records), retentionDays]
   ));
@@ -175,6 +185,27 @@ export async function getCachedMessage(messageId: string): Promise<CachedMessage
   ));
 
   return result.rows[0] ?? null;
+}
+
+export async function getCachedMessages(messageIds: string[]): Promise<Map<string, CachedMessage>> {
+  const map = new Map<string, CachedMessage>();
+  if (messageIds.length === 0) return map;
+
+  const result = await withDbRetry("getCachedMessages", () => db.query<CachedMessage>(
+    `
+    SELECT message_id, guild_id, channel_id, author_id, author_name,
+           author_is_bot, webhook_id, content, attachments, embeds, stickers,
+           reply_to_message_id, message_created_at, message_updated_at, deleted_at
+    FROM message_cache
+    WHERE message_id = ANY($1::text[])
+    `,
+    [messageIds]
+  ));
+
+  for (const row of result.rows) {
+    map.set(row.message_id, row);
+  }
+  return map;
 }
 
 export async function getNewestCachedMessageCursor(
@@ -213,6 +244,20 @@ export async function markMessageDeleted(messageId: string): Promise<void> {
     WHERE message_id = $1
     `,
     [messageId]
+  ));
+}
+
+export async function markMessagesDeleted(messageIds: string[]): Promise<void> {
+  if (messageIds.length === 0) return;
+
+  await withDbRetry("markMessagesDeleted", () => db.query(
+    `
+    UPDATE message_cache
+    SET deleted_at = COALESCE(deleted_at, clock_timestamp()),
+        cached_at = clock_timestamp()
+    WHERE message_id = ANY($1::text[])
+    `,
+    [messageIds]
   ));
 }
 
