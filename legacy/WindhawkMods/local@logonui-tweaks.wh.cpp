@@ -48423,8 +48423,8 @@ static bool IsReadableRange(const void* address, SIZE_T size) {
         return false;
 
     const BYTE* cur = static_cast<const BYTE*>(address);
-    const BYTE* end = cur + size;
-    if (end < cur)
+    const uintptr_t curAddr = reinterpret_cast<uintptr_t>(cur);
+    if (static_cast<uintptr_t>(curAddr + size) < curAddr)
         return false;
 
     SIZE_T remaining = size;
@@ -50452,7 +50452,8 @@ bool IsReadableRange(const void* address, SIZE_T size) {
         return false;
     }
     const BYTE* cur = reinterpret_cast<const BYTE*>(address);
-    if (cur + size < cur) {
+    const uintptr_t curAddr = reinterpret_cast<uintptr_t>(cur);
+    if (static_cast<uintptr_t>(curAddr + size) < curAddr) {
         return false;
     }
     SIZE_T remaining = size;

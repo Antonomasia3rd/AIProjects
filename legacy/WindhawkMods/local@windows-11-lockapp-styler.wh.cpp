@@ -847,7 +847,7 @@ public:
 	winrt::Windows::UI::Color Color() const {
 		return m_tint;
 	}
-	void Color(winrt::Windows::UI::Color const& value) {
+	void Color(winrt::Windows::UI::Color const& /*value*/) {
 		// Do nothing.
 	}
 
@@ -1546,7 +1546,7 @@ void RetryFailedImageLoadsOnCurrentThread() {
 }
 
 void OnNetworkStatusChanged(
-    winrt::Windows::Foundation::IInspectable const& sender) {
+    winrt::Windows::Foundation::IInspectable const& /*sender*/) {
     ScopedInFlightCall inFlightGuard(g_inFlightNetworkCallbacks);
     if (g_unloading.load(std::memory_order_acquire)) {
         return;
@@ -1608,7 +1608,7 @@ void SetupImageBrushTracking(Media::ImageBrush const& brush,
     info.imageFailedRevoker = brush.ImageFailed(
         winrt::auto_revoke,
         [brushWeak = winrt::make_weak(brush), imageSourceUrl](
-            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Windows::Foundation::IInspectable const& /*sender*/,
             ExceptionRoutedEventArgs const& e) {
             Wh_Log(L"ImageBrush load failed for: %s, error: %s",
                    imageSourceUrl.c_str(), e.ErrorMessage().c_str());
@@ -1620,8 +1620,8 @@ void SetupImageBrushTracking(Media::ImageBrush const& brush,
     info.imageOpenedRevoker = brush.ImageOpened(
         winrt::auto_revoke,
         [brushWeak = winrt::make_weak(brush)](
-            winrt::Windows::Foundation::IInspectable const& sender,
-            RoutedEventArgs const& e) {
+            winrt::Windows::Foundation::IInspectable const& /*sender*/,
+            RoutedEventArgs const& /*e*/) {
             Wh_Log(L"ImageBrush loaded successfully, removing from retry list");
 
             if (auto brush = brushWeak.get()) {
@@ -2426,7 +2426,7 @@ void ApplyCustomizationsForVisualStateGroup(
             visualStateGroup.CurrentStateChanged(
                 [elementWeakRef, propertyOverrides,
                  elementCustomizationStateForVisualStateGroup](
-                    winrt::Windows::Foundation::IInspectable const& sender,
+                    winrt::Windows::Foundation::IInspectable const& /*sender*/,
                     VisualStateChangedEventArgs const& e) {
                     auto element = elementWeakRef.get();
                     if (!element) {
@@ -3022,7 +3022,7 @@ bool ProcessResourceVariableFromSetting(ResourceDictionary resources,
     }
 
     resources.Insert(boxedKey, Markup::XamlBindingHelper::ConvertValue(
-                                   Interop::TypeName{resourceClassName},
+                                   Interop::TypeName{resourceClassName, {}},
                                    winrt::box_value(entry.value)));
     return false;
 }

@@ -4396,7 +4396,8 @@ void ArmDragCatcher(HWND target, int type, POINT press, bool elevated) {
     if (!catcher) return;
     POINT cursor{};
     GetCursorPos(&cursor);
-    MONITORINFO info{sizeof(info)};
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
     if (!GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &info)) {
         return;
     }
@@ -4663,7 +4664,8 @@ void CreateMoveSizeRelayWindows() {
     g_moveSizeRelayHello = RegisterWindowMessageW(kMoveSizeRelayHelloName);
     HINSTANCE instance = GetThisModule();
 
-    WNDCLASSEXW relayClass{sizeof(relayClass)};
+    WNDCLASSEXW relayClass{};
+    relayClass.cbSize = sizeof(relayClass);
     relayClass.lpfnWndProc = MoveSizeRelayWndProc;
     relayClass.hInstance = instance;
     relayClass.lpszClassName = kMoveSizeRelayWindowClass;
@@ -4674,7 +4676,8 @@ void CreateMoveSizeRelayWindows() {
     // The same kind of window as the shell's own edge listeners: no
     // redirection bitmap, so it shows nothing, but it is hit-tested; and in
     // their band, as the shell creates them (CreateWindowInBand).
-    WNDCLASSEXW catcherClass{sizeof(catcherClass)};
+    WNDCLASSEXW catcherClass{};
+    catcherClass.cbSize = sizeof(catcherClass);
     catcherClass.lpfnWndProc = DragCatcherWndProc;
     catcherClass.hInstance = instance;
     catcherClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
@@ -4815,7 +4818,8 @@ POINT ClipToCursorArea(POINT point) {
         point.x = std::clamp(point.x, clip.left, clip.right - 1);
         point.y = std::clamp(point.y, clip.top, clip.bottom - 1);
     }
-    MONITORINFO monitor{sizeof(monitor)};
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
     if (GetMonitorInfoW(MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST),
                         &monitor)) {
         point.x = std::clamp(point.x, monitor.rcMonitor.left,
@@ -11628,7 +11632,8 @@ DWORD WINAPI UwpBackRelayThreadProc(void*) {
     const HRESULT coInit = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     g_uwpBackAnswerMessage = RegisterWindowMessageW(kBackRelayMessageName);
     HINSTANCE instance = GetThisModule();
-    WNDCLASSEXW relayClass{sizeof(relayClass)};
+    WNDCLASSEXW relayClass{};
+    relayClass.cbSize = sizeof(relayClass);
     relayClass.lpfnWndProc = UwpBackRelayWndProc;
     relayClass.hInstance = instance;
     relayClass.lpszClassName = kBackRelayWindowClass;
@@ -13770,7 +13775,8 @@ void NoteStartProperties(void* props, PCWSTR how = L"Start laid itself out") {
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                        reinterpret_cast<LPCWSTR>(&StartModeSyncWndProc), &instance);
-    WNDCLASSEXW syncClass{sizeof(syncClass)};
+    WNDCLASSEXW syncClass{};
+    syncClass.cbSize = sizeof(syncClass);
     syncClass.lpfnWndProc = StartModeSyncWndProc;
     syncClass.hInstance = instance;
     syncClass.lpszClassName = kStartModeSyncClass;
@@ -15522,7 +15528,8 @@ void SetPresence(bool relaying) {
     AcquireSRWLockExclusive(&g_presenceLock);
     if (relaying && !g_presence) {
         PSECURITY_DESCRIPTOR descriptor = nullptr;
-        SECURITY_ATTRIBUTES attributes{sizeof(attributes)};
+        SECURITY_ATTRIBUTES attributes{};
+        attributes.nLength = sizeof(attributes);
         if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 L"D:(A;;0x00100000;;;WD)", SDDL_REVISION_1, &descriptor, nullptr)) {
             attributes.lpSecurityDescriptor = descriptor;
