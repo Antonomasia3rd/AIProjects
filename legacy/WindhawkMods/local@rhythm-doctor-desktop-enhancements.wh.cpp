@@ -3021,20 +3021,14 @@ static const GUID kIidICompositionObject = {
     0xbcb4ad45, 0x7609, 0x4550, {0x93, 0x4f, 0x16, 0x00, 0x2a, 0x68, 0xfd, 0xed}};
 static const GUID kIidIVisual = {
     0x117e202d, 0xa859, 0x4c89, {0x87, 0x3b, 0xc2, 0xaa, 0x56, 0x67, 0x88, 0xe3}};
+static const GUID kIidIInspectable = {
+    0xaf86e2e0, 0xb12d, 0x4c6a, {0x9c, 0x5a, 0xd7, 0xaa, 0x65, 0x10, 0x1e, 0x90}};
 static const GUID kIidIContainerVisual = {
     0x02f6bc74, 0xed20, 0x4773, {0xaf, 0xe6, 0xd4, 0x9b, 0x4a, 0x93, 0xdb, 0x32}};
-static const GUID kIidIVisualCollection = {
-    0x8b745505, 0xfd3e, 0x4a98, {0x84, 0xa8, 0xe9, 0x49, 0x46, 0x8c, 0x6b, 0xcb}};
 static const GUID kIidISpriteVisual = {
     0x08e05581, 0x1ad1, 0x4f97, {0x97, 0x57, 0x40, 0x2d, 0x76, 0xe4, 0x23, 0x3b}};
 static const GUID kIidICompositionBrush = {
     0xab0d7608, 0x30c0, 0x40e9, {0xb5, 0x68, 0xb6, 0x0a, 0x6b, 0xd1, 0xfb, 0x46}};
-static const GUID kIidICompositionColorBrush = {
-    0x2b264c5e, 0xbf35, 0x4831, {0x86, 0x42, 0xcf, 0x70, 0xc2, 0x0f, 0xff, 0x2f}};
-static const GUID kIidICompositionEffectBrush = {
-    0xbf7f795e, 0x83cc, 0x44bf, {0xa4, 0x47, 0x3e, 0x3c, 0x07, 0x17, 0x89, 0xec}};
-static const GUID kIidICompositionPropertySet = {
-    0xc9d6d202, 0x5f67, 0x4453, {0x91, 0x17, 0x9e, 0xad, 0xd4, 0x30, 0xd3, 0xc2}};
 static const GUID kIidICompositionEffectSourceParameterFactory = {
     0xb3d9f276, 0xaba3, 0x4724, {0xac, 0xf3, 0xd0, 0x39, 0x74, 0x64, 0xdb, 0x1c}};
 static const GUID kIidIGraphicsEffect = {
@@ -3311,7 +3305,7 @@ public:
         if (!ppv) return E_POINTER;
         *ppv = nullptr;
         if (IsEqualIID(riid, IID_IUnknown) ||
-            IsEqualIID(riid, IID_IInspectable) ||
+            IsEqualIID(riid, kIidIInspectable) ||
             IsEqualIID(riid, kIidIIteratorHString)) {
             *ppv = static_cast<IWrtIteratorHString*>(this);
             AddRef();
@@ -3390,7 +3384,7 @@ public:
         if (!ppv) return E_POINTER;
         *ppv = nullptr;
         if (IsEqualIID(riid, IID_IUnknown) ||
-            IsEqualIID(riid, IID_IInspectable) ||
+            IsEqualIID(riid, kIidIInspectable) ||
             IsEqualIID(riid, kIidIIterableHString)) {
             *ppv = static_cast<IWrtIterableHString*>(this);
             AddRef();
@@ -3451,7 +3445,7 @@ public:
         if (!ppv) return E_POINTER;
         *ppv = nullptr;
         if (IsEqualIID(riid, IID_IUnknown) ||
-            IsEqualIID(riid, IID_IInspectable) ||
+            IsEqualIID(riid, kIidIInspectable) ||
             IsEqualIID(riid, kIidIGraphicsEffect) ||
             IsEqualIID(riid, kIidIGraphicsEffectSource)) {
             *ppv = static_cast<IWrtGraphicsEffect*>(this);
@@ -3570,7 +3564,7 @@ public:
         if (!ppv) return E_POINTER;
         *ppv = nullptr;
         if (IsEqualIID(riid, IID_IUnknown) ||
-            IsEqualIID(riid, IID_IInspectable) ||
+            IsEqualIID(riid, kIidIInspectable) ||
             IsEqualIID(riid, kIidIGraphicsEffect) ||
             IsEqualIID(riid, kIidIGraphicsEffectSource)) {
             *ppv = static_cast<IWrtGraphicsEffect*>(this);
