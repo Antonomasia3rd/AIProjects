@@ -98,11 +98,24 @@ static bool WriteWholeFileBytes(const std::wstring& path, const std::vector<BYTE
         return false;
     }
 
-    if (!MoveFileExW(tempPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    bool moved = false;
+    DWORD moveErr = ERROR_SUCCESS;
+    for (int attempt = 0; attempt < 5; ++attempt)
     {
-        DWORD err = GetLastError();
+        if (MoveFileExW(tempPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        {
+            moved = true;
+            break;
+        }
+        moveErr = GetLastError();
+        if ((moveErr != ERROR_SHARING_VIOLATION && moveErr != ERROR_ACCESS_DENIED) || attempt + 1 >= 5)
+            break;
+        Sleep(20);
+    }
+    if (!moved)
+    {
         DeleteFileW(tempPath.c_str());
-        SetLastError(err);
+        SetLastError(moveErr);
         return false;
     }
 

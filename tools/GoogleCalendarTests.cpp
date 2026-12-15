@@ -68,7 +68,8 @@ void ConnectTests(){
          "opt-out Connect returns plaintext RefreshToken without invoking DPAPI protect");
      plainCfg.refreshToken=plainCreds.refreshToken;detail::Sensitive plainAccess;
      Check(detail::Access(plainCfg,plainHooks,{},plainAccess,error,&plainSession)&&plainAccess.value==L"ACCESS_ONLY_FIXTURE","plaintext Connect caches and reuses its instance access token");}
-    Check(!Connect(cfg,credentials,error,[]{return true;},hooks)&&credentials.refreshTokenProtected.empty()&&authorizeCalls==1,"canceled Connect cannot start browser exchange or return grant");
+    const auto previousAuthorizeCalls=authorizeCalls;
+    Check(!Connect(cfg,credentials,error,[]{return true;},hooks)&&credentials.refreshTokenProtected.empty()&&authorizeCalls==previousAuthorizeCalls,"canceled Connect cannot start browser exchange or return grant");
     auto inert=BaseHooks();Check(!Connect(cfg,credentials,error,{},inert),"inert validation cannot create loopback listener or open a browser");
 }
 void FetchTests(){
