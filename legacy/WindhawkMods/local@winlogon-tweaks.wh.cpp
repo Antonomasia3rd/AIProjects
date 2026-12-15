@@ -1736,9 +1736,12 @@ HRESULT InvokeDwmRotationModeChange(bool entering) {
     MilCmdNotifyRotationModeChange msg{};
     msg.type = kMilCmdNotifyRotationModeChange;
     msg.fEntering = entering ? 1u : 0u;
+    // 5th arg (bFlag / fKernel) MUST be true: kernel-originated DWMCMDs like
+    // MILCMD_DWM_REDIRECTION_NOTIFYROTATIONMODECHANGE (0x40000038) are only
+    // dispatched on the trusted kernel branch; false returns E_NOTIMPL.
     const HRESULT hr = g_pUdwmProcessAsyncOriginal(
         pWindowList, kMilCmdNotifyRotationModeChange, &msg,
-        static_cast<UINT32>(sizeof(msg)), false);
+        static_cast<UINT32>(sizeof(msg)), true);
     LogInfo(L"[dwm] RotationModeChange(entering=%d) -> 0x%08lX",
             entering ? 1 : 0, static_cast<unsigned long>(hr));
     return hr;
