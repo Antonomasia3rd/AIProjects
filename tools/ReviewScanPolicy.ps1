@@ -25,7 +25,7 @@ function Test-ReviewScanSkipped {
     $patterns = @(
         '(?im)^[ \t]*Scanning[ \t]+[^\r\n]+[ \t]+was[ \t]+skipped\.[ \t]*\r?$',
         '(?im)^[ \t]*(?:Die[ \t]+)?(?:Überprüfung|Scananalyse|Überpruefung)[ \t]+[^\r\n]+[ \t]+wurde[ \t]+übersprungen\.[ \t]*\r?$',
-        '(?im)^[ \t]*L[''’]analyse[ \t]+[^\r\n]+[ \t]+a[ \t]+été[ \t]+ignorée?\.[ \t]*\r?$',
+        '(?im)^[ \t]*L[''\u2019]analyse[ \t]+[^\r\n]+[ \t]+a[ \t]+été[ \t]+ignorée?\.[ \t]*\r?$',
         '(?im)^[ \t]*Se[ \t]+omitió[ \t]+el[ \t]+examen[ \t]+[^\r\n]+\.[ \t]*\r?$',
         '(?im)^[ \t]*A[ \t]+verificação[ \t]+[^\r\n]+[ \t]+foi[ \t]+ignorad[ao]\.[ \t]*\r?$',
         '(?im)^[ \t]*La[ \t]+scansione[ \t]+[^\r\n]+[ \t]+è[ \t]+stata[ \t]+ignorata\.[ \t]*\r?$',
