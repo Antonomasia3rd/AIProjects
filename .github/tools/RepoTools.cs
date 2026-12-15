@@ -740,6 +740,15 @@ static class RepoTools
             ProductOwnedDependencyOwner("dependencies/content_sources_other/module.inc") != "content_sources_other")
             throw new InvalidOperationException("Shared content-source namespace classification is incorrect.");
 
+        if (IsSharedWorkflowOrDependencyChange(root, projects, "dependencies/command_line.inc") ||
+            IsSharedWorkflowOrDependencyChange(root, projects, "dependencies/registry_notification_service.cs") ||
+            IsSharedWorkflowOrDependencyChange(root, projects, "dependencies/DiscordRPC/service.cpp") ||
+            IsSharedWorkflowOrDependencyChange(root, projects, "dependencies/DesktopStub/ga_app.inc"))
+            throw new InvalidOperationException("Mapped or product-owned dependency changes must not force a full build.");
+        if (!IsSharedWorkflowOrDependencyChange(root, projects, "dependencies/third_party/unmapped_vendor/helper.h") ||
+            !IsSharedWorkflowOrDependencyChange(root, projects, "dependencies/unmapped_root_helper.h"))
+            throw new InvalidOperationException("Unmapped non-product-owned dependency changes must fall back to a full build.");
+
         Console.WriteLine("Workflow project selector validation passed (" + projects.Count + " projects plus All).");
         return 0;
     }
@@ -853,30 +862,30 @@ static class RepoTools
         var rules = new[]
         {
             Tuple.Create("Profile storage", LiteralPattern(
-                "%APP" + "DATA%",
-                "%LOCAL" + "APPDATA%",
-                "%PROGRAM" + "DATA%",
-                "Application" + "Data",
-                "Local" + "Application" + "Data",
-                "Common" + "Application" + "Data",
-                "Special" + "Folder.Application" + "Data",
-                "Special" + "Folder.LocalApplication" + "Data",
-                "Special" + "Folder.CommonApplication" + "Data")),
+                "%APPDATA%",
+                "%LOCALAPPDATA%",
+                "%PROGRAMDATA%",
+                "ApplicationData",
+                "LocalApplicationData",
+                "CommonApplicationData",
+                "SpecialFolder.ApplicationData",
+                "SpecialFolder.LocalApplicationData",
+                "SpecialFolder.CommonApplicationData")),
             Tuple.Create("Access-control mutation", LiteralPattern(
-                "SetAccess" + "Control",
-                "File" + "Security",
-                "Directory" + "Security",
-                "ic" + "acls",
-                "take" + "own",
-                "SetNamed" + "Security" + "Info",
-                "Set" + "Security" + "Info")),
+                "SetAccessControl",
+                "FileSecurity",
+                "DirectorySecurity",
+                "icacls",
+                "takeown",
+                "SetNamedSecurityInfo",
+                "SetSecurityInfo")),
             Tuple.Create("Maintenance marker", LiteralPattern(
-                "TO" + "DO",
-                "FIX" + "ME",
-                "HA" + "CK",
-                "obso" + "lete",
-                "depre" + "cated",
-                "work" + "around"))
+                "TODO",
+                "FIXME",
+                "HACK",
+                "obsolete",
+                "deprecated",
+                "workaround"))
         };
         var extensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -884,13 +893,13 @@ static class RepoTools
         };
         var warnings = new List<string>();
         var deferredWarnings = new List<string>();
-        string exe = Path.GetFullPath(Process.GetCurrentProcess().MainModule.FileName);
 
         foreach (string file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
         {
             if (!extensions.Contains(Path.GetExtension(file)) || IsExcludedPath(root, file))
                 continue;
-            if (Path.GetFullPath(file).Equals(exe, StringComparison.OrdinalIgnoreCase))
+            string relPath = Rel(root, file);
+            if (relPath.Replace('\\', '/').Equals(".github/tools/RepoTools.cs", StringComparison.OrdinalIgnoreCase))
                 continue;
 
             bool isDeferredPath = IsDeferredPolicyPath(root, file);
@@ -905,7 +914,6 @@ static class RepoTools
                         continue;
                     if (rule.Item2.IsMatch(line))
                     {
-                        string relPath = Rel(root, file);
                         string entry = relPath + ":" + lineNo + " [" + rule.Item1 + "] " + line.Trim();
                         if (isDeferredPath)
                             deferredWarnings.Add("[Deferred] " + entry);
@@ -918,15 +926,21 @@ static class RepoTools
             }
         }
 
-        warnings.AddRange(TrackedGeneratedFileWarnings(root));
+        var trackedGeneratedErrors = TrackedGeneratedFileWarnings(root).ToList();
 
         string detailsPath = Path.Combine(root, ".github", "build", "policy-warnings-details.log");
-        if (warnings.Count > 0 || deferredWarnings.Count > 0)
+        if (warnings.Count > 0 || trackedGeneratedErrors.Count > 0 || deferredWarnings.Count > 0)
         {
             string detailsDir = Path.GetDirectoryName(detailsPath);
             if (!String.IsNullOrEmpty(detailsDir))
                 Directory.CreateDirectory(detailsDir);
             var reportLines = new List<string>();
+            if (trackedGeneratedErrors.Count > 0)
+            {
+                reportLines.Add("# Tracked generated/reference file errors (" + trackedGeneratedErrors.Count + ")");
+                reportLines.AddRange(trackedGeneratedErrors);
+                reportLines.Add("");
+            }
             if (warnings.Count > 0)
             {
                 reportLines.Add("# Actionable policy warnings (" + warnings.Count + ")");
@@ -951,16 +965,26 @@ static class RepoTools
                 " third-party/analysis/suppressed item(s) to " + Rel(root, detailsPath) + ".");
         }
 
+        if (warnings.Count > 0)
+        {
+            Warn("Policy warning scan found " + warnings.Count + " item(s). These are warnings only and do not fail CI.");
+            foreach (string warning in warnings)
+                Warn(warning);
+            AppendWarningSummary("Policy warning scan", warnings);
+        }
+
+        if (trackedGeneratedErrors.Count > 0)
+        {
+            Console.Error.WriteLine("ERROR: Policy scan found " + trackedGeneratedErrors.Count + " tracked generated/reference file(s) that must be removed from Git.");
+            foreach (string error in trackedGeneratedErrors)
+                Console.Error.WriteLine("ERROR: " + error);
+            return 1;
+        }
+
         if (warnings.Count == 0)
         {
             Console.WriteLine("Policy warning scan found no suspicious patterns.");
-            return 0;
         }
-
-        Warn("Policy warning scan found " + warnings.Count + " item(s). These are warnings only and do not fail CI.");
-        foreach (string warning in warnings)
-            Warn(warning);
-        AppendWarningSummary("Policy warning scan", warnings);
         return 0;
     }
 
@@ -976,23 +1000,17 @@ static class RepoTools
         return new Regex(String.Join("|", patterns), RegexOptions.IgnoreCase);
     }
 
-    static string JoinLiteral(params string[] parts)
-    {
-        return String.Concat(parts);
-    }
-
     static bool IsSuppressedPolicyWarning(string relPath, string ruleName, string line)
     {
         string rel = relPath.Replace('\\', '/');
         string trimmed = line.Trim();
         var suppressions = new[]
         {
-            Tuple.Create("DesktopStub/DEVELOPER.md", "Maintenance marker", "live-wallpaper capture path does not look for a specific process name"),
-            Tuple.Create("dependencies/DesktopStub/ga_app.inc", "Maintenance marker", JoinLiteral("ob", "solete") + " AppX launch-forwarding fallback kept for diagnostics/rollback"),
-            Tuple.Create("dependencies/DesktopStub/ga_livetile_broker_app.inc", "Profile storage", JoinLiteral("Application", "Data::Current().LocalFolder()")),
-            Tuple.Create("DesktopStub/tools/DesktopStubSourceCheck.cpp", "Maintenance marker", "INI template does not expose " + JoinLiteral("ob", "solete") + " Manifest section"),
-            Tuple.Create("DesktopStub/tools/DesktopStubSourceCheck.cpp", "Maintenance marker", JoinLiteral("Ob", "solete") + " Manifest INI section is preserved but blocked"),
-            Tuple.Create("DesktopStub/tools/DesktopStubSourceCheck.cpp", "Maintenance marker", JoinLiteral("Ob", "solete") + " Manifest INI section has no remover")
+            Tuple.Create("dependencies/DesktopStub/ga_app.inc", "Maintenance marker", "obsolete AppX launch-forwarding fallback kept for diagnostics/rollback"),
+            Tuple.Create("dependencies/DesktopStub/ga_livetile_broker_app.inc", "Profile storage", "ApplicationData::Current().LocalFolder()"),
+            Tuple.Create("DesktopStub/tools/DesktopStubSourceCheck.cpp", "Maintenance marker", "INI template does not expose obsolete Manifest section"),
+            Tuple.Create("DesktopStub/tools/DesktopStubSourceCheck.cpp", "Maintenance marker", "Obsolete Manifest INI section is preserved but blocked"),
+            Tuple.Create("DesktopStub/tools/DesktopStubSourceCheck.cpp", "Maintenance marker", "Obsolete Manifest INI section has no remover")
         };
 
         foreach (var suppression in suppressions)
@@ -1290,11 +1308,8 @@ static class RepoTools
             return false;
         if (ProductOwnedDependencyOwner(normalized) != null)
             return false;
-        string rel = normalized.Substring("dependencies/".Length);
-        if (rel.IndexOf('/') >= 0)
-            return false;
         var consumers = ProjectsUsingChangedDependencies(root, projects, new List<string> { normalized });
-        return consumers.Count != 1;
+        return consumers.Count == 0;
     }
 
     static bool IsBuildTriggeringProjectFile(Project p, string changedPath)
@@ -2763,10 +2778,33 @@ static class RepoTools
             if (!deleteReplaceable && String.IsNullOrWhiteSpace(project.releaseTagEnvironment))
                 continue;
 
+            var projectReleases = releases.Where(r => IsReleaseFamilyTag(project.key, r.tagName)).ToList();
+            GitHubReleaseInfo reusableDraft = projectReleases
+                .Where(r => r.isDraft)
+                .OrderByDescending(r => ReleaseVersion(project.key, r.tagName))
+                .FirstOrDefault();
+            int maxPublishedVersion = projectReleases
+                .Where(r => !r.isDraft)
+                .Select(r => ReleaseVersion(project.key, r.tagName))
+                .DefaultIfEmpty(0)
+                .Max();
+            if (reusableDraft != null &&
+                ReleaseVersion(project.key, reusableDraft.tagName) > maxPublishedVersion)
+            {
+                if (!String.IsNullOrWhiteSpace(project.releaseTagEnvironment))
+                {
+                    environmentLines.Add(project.releaseTagEnvironment + "=" + reusableDraft.tagName);
+                    Console.WriteLine(
+                        "Reusing draft release version for " +
+                        project.label + ": " + reusableDraft.tagName);
+                }
+                continue;
+            }
+
             GitHubReleaseInfo replaceable = FindReplaceableLatestRelease(
                 repository,
                 project.key,
-                releases.Where(r => IsReleaseFamilyTag(project.key, r.tagName)),
+                projectReleases,
                 root);
             if (replaceable == null)
                 continue;
@@ -3238,13 +3276,22 @@ static class RepoTools
 
     static GitHubReleaseInfo TryViewGitHubRelease(string repository, string tag, string root)
     {
-        ProcessResult result = TryRunWithRetry(
-            "gh",
-            "release view " + QuoteArg(tag) + " --repo " + QuoteArg(repository) + " --json tagName,isDraft,assets",
-            root,
-            120000,
-            3,
-            false);
+        ProcessResult result;
+        try
+        {
+            result = TryRunWithRetry(
+                "gh",
+                "release view " + QuoteArg(tag) + " --repo " + QuoteArg(repository) + " --json tagName,isDraft,assets",
+                root,
+                120000,
+                3,
+                false);
+        }
+        catch (TimeoutException ex)
+        {
+            Console.Error.WriteLine("WARNING: Timed out viewing GitHub release " + tag + ": " + ex.Message);
+            return null;
+        }
         if (result == null || result.ExitCode != 0)
         {
             return null;

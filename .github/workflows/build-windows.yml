@@ -65,6 +65,7 @@ jobs:
 
   test-node-projects:
     name: Test Node.js projects (offline)
+    if: github.event_name != 'workflow_dispatch' || inputs.project == 'All'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -152,9 +153,16 @@ jobs:
                   } elseif ($path -like 'legacy/WindhawkMods/LogonUITweaksResources/*') {
                     $runLogonUiTests = $true
                   } elseif ($path -match '^legacy/WindhawkMods/LockScreenWin10/') {
-                    $compileAll = $true
+                    foreach ($lockAppMod in @(
+                      'legacy/WindhawkMods/local@lockapp-xaml-dumper.wh.cpp',
+                      'legacy/WindhawkMods/local@windows-11-lockapp-styler.wh.cpp'
+                    )) {
+                      if ((Test-Path -LiteralPath $lockAppMod -PathType Leaf) -and -not $modFiles.Contains($lockAppMod)) {
+                        $modFiles.Add($lockAppMod)
+                      }
+                    }
                   } elseif ($path -match '^legacy/WindhawkMods/[^/]+\.cpp$') {
-                    if (Test-Path -LiteralPath $path -PathType Leaf) {
+                    if ((Test-Path -LiteralPath $path -PathType Leaf) -and -not $modFiles.Contains($path)) {
                       $modFiles.Add($path)
                     }
                     if ($path -eq 'legacy/WindhawkMods/local@logonui-tweaks.wh.cpp' -or $path -eq 'legacy/WindhawkMods/local@center-window-geometry.wh.cpp') {
@@ -267,6 +275,7 @@ jobs:
         run: >
           legacy\WindhawkMods\LogonUITweaksResources\TestLogonUiTweaks.ps1
           -Compiler "$env:RUNNER_TEMP\windhawk-portable\Compiler\bin\clang++.exe"
+          -OutputDirectory "$env:RUNNER_TEMP\logonui-validation"
           -SkipBinaryScan
 
   detect-projects:
@@ -510,7 +519,7 @@ jobs:
 
       - name: Configure DesktopStub beta testing
         id: desktopstub-beta
-        if: needs.detect-projects.outputs.build_desktop_stub == 'true' && (github.event_name == 'pull_request' || vars.AUTO_RELEASE_ENABLED != 'true' || contains(github.event.head_commit.message, '[ci-artifacts-only]') || inputs.desktopstub_draft_beta || (github.event_name == 'workflow_dispatch' && !inputs.publish_release)) && !(github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.desktopstub_draft_beta)
+        if: needs.detect-projects.outputs.build_desktop_stub == 'true' && (github.event_name == 'pull_request' || vars.AUTO_RELEASE_ENABLED != 'true' || contains(github.event.head_commit.message, '[ci-artifacts-only]') || inputs.desktopstub_draft_beta || (!contains(format(',{0},', needs.detect-projects.outputs.release_project_list), ',DesktopStub,') && !contains(format(',{0},', needs.detect-projects.outputs.release_project_list), ', DesktopStub,')) || (github.event_name == 'workflow_dispatch' && !inputs.publish_release)) && !(github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.desktopstub_draft_beta)
         shell: pwsh
         env:
           DRAFT_BETA: ${{ inputs.desktopstub_draft_beta }}
@@ -549,11 +558,6 @@ jobs:
         env:
           PROJECT_LIST: ${{ needs.detect-projects.outputs.project_list }}
         run: .github\scripts\Write-ChecksumSummary.cmd
-
-      - name: Test offline composed content independently
-        if: needs.detect-projects.outputs.build_desktop_stub == 'true'
-        shell: cmd
-        run: .github\scripts\Smoke-WindowsBuild.cmd --projects DesktopStub --desktopstub-phase content
 
       - name: Run smoke tests
         shell: cmd

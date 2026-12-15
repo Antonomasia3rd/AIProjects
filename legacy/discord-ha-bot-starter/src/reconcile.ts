@@ -26,6 +26,42 @@ import {
 
 const MAX_AUDIT_REPLAY = 1000;
 
+const reconciledGuilds = new Set<string>();
+const bufferedLiveAuditCursors = new Map<string, string>();
+
+export function resetAuditReconciliationState(): void {
+  reconciledGuilds.clear();
+  bufferedLiveAuditCursors.clear();
+}
+
+export async function advanceLiveAuditCursor(
+  guildId: string,
+  auditEntryId: string
+): Promise<void> {
+  if (reconciledGuilds.has(guildId)) {
+    await advanceAuditCursor(guildId, auditEntryId);
+    return;
+  }
+
+  const existing = bufferedLiveAuditCursors.get(guildId);
+  if (!existing || BigInt(auditEntryId) > BigInt(existing)) {
+    bufferedLiveAuditCursors.set(guildId, auditEntryId);
+  }
+}
+
+async function completeGuildAuditReconciliation(
+  guildId: string,
+  signal?: AbortSignal
+): Promise<void> {
+  if (signal?.aborted) return;
+  reconciledGuilds.add(guildId);
+  const buffered = bufferedLiveAuditCursors.get(guildId);
+  if (buffered) {
+    bufferedLiveAuditCursors.delete(guildId);
+    await advanceAuditCursor(guildId, buffered);
+  }
+}
+
 type AuditCatchupStatus =
   | "ok"
   | "baseline-initialized"
@@ -192,7 +228,11 @@ async function reconcileGuild(
 ): Promise<void> {
   if (signal?.aborted) return;
   const settings = await getGuildSettings(guild.id);
-  if (signal?.aborted || !settings.logging_enabled) return;
+  if (signal?.aborted) return;
+  if (!settings.logging_enabled) {
+    await completeGuildAuditReconciliation(guild.id, signal);
+    return;
+  }
 
   let cursor = await getAuditCursor(guild.id);
   if (signal?.aborted) return;
@@ -302,6 +342,11 @@ async function reconcileGuild(
   }
 
   if (signal?.aborted) return;
+
+  if (auditStatus === "ok" || auditStatus === "baseline-initialized") {
+    await completeGuildAuditReconciliation(guild.id, signal);
+    if (signal?.aborted) return;
+  }
 
   const snapshot = buildSnapshot(guild);
   await saveReconcileSnapshot(guild.id, snapshot);

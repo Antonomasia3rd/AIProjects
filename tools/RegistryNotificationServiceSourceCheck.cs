@@ -154,6 +154,12 @@ static class RegistryNotificationServiceSourceCheck
                 "AcquireRuntimeTrust();",
                 "StartWatcher(WatchUsersRoot)");
             RequireOrderAfter(
+                "session logoff handler respects Enabled=0 policy enforcement",
+                shared,
+                "protected override void OnSessionChange(SessionChangeDescription changeDescription)",
+                "if (!running || !policyEnabled)",
+                "if (!stopEvent.WaitOne(1500) && running && policyEnabled)");
+            RequireOrderAfter(
                 "runtime identity is checked before privileged path opening",
                 shared,
                 "private void AcquireRuntimeTrust()",

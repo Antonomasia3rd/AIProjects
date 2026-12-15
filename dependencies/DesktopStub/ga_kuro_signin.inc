@@ -83,14 +83,14 @@ static aip::notes::SignInWorkers workers;
 static unsigned long long nextSequence=0;
 static bool Live(const std::shared_ptr<State>& state){return state&&!state->closed&&IsWindow(state->window);}
 static std::wstring Text(const wchar_t* key,const wchar_t* fallback){return IniReadS(L"Strings",key,fallback);}
-static void Status(const std::shared_ptr<State>& state,const std::wstring& message){if(Live(state))SetWindowTextW(state->status,UiLiteralText(message).c_str());}
+static void Status(const std::shared_ptr<State>& state,const std::wstring& message){if(Live(state))SetWindowTextW(state->status,message.c_str());}
 static bool RetryableRoles(const std::shared_ptr<State>& state){return state->job&&!state->job->canceled.load()&&state->job->done.load(std::memory_order_acquire)&&
     state->job->result.status==aip::kuro::auth::Status::Authenticated&&!state->job->result.token.empty()&&std::chrono::steady_clock::now()<state->deadline;}
 static void Busy(const std::shared_ptr<State>& state,bool busy){
     state->busy=busy;EnableWindow(state->email,!busy);EnableWindow(state->password,!busy);EnableWindow(state->login,!busy);
     const bool ready=!busy&&RetryableRoles(state);
     EnableWindow(state->save,ready&&!state->job->roles.empty());EnableWindow(state->roles,ready&&!state->job->roles.empty());
-    SetWindowTextW(state->retry,UiLiteralText(state->captchaRetry?L"Retry verification":L"Retry character lookup").c_str());
+    SetWindowTextW(state->retry,state->captchaRetry?L"Retry verification":L"Retry character lookup");
     EnableWindow(state->retry,!busy&&(state->captchaRetry||ready));
 }
 static std::wstring RandomId(bool compact=false){
@@ -400,13 +400,13 @@ static bool OpenKuroSignInForTile(HWND owner,const std::wstring& tileId){
     if(GetMonitorInfoW(MonitorFromWindow(owner,MONITOR_DEFAULTTONEAREST),&monitor))work=monitor.rcWork;else SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0);
     const int width=760,height=aip::kuro::signin::CompactHeight;
     const auto title=found->name+L" — Wuthering Waves sign-in";
-    state->window=CreateWindowExW(WS_EX_APPWINDOW|WS_EX_CONTROLPARENT,cls.lpszClassName,UiLiteralText(title,true).c_str(),WS_OVERLAPPEDWINDOW,
+    state->window=CreateWindowExW(WS_EX_APPWINDOW|WS_EX_CONTROLPARENT,cls.lpszClassName,title.c_str(),WS_OVERLAPPEDWINDOW,
         (work.left+work.right-width)/2,(work.top+work.bottom-height)/2,width,height,owner,nullptr,cls.hInstance,nullptr);
     if(!state->window)return false;
     struct NewWindowGuard{HWND window;bool released=false;~NewWindowGuard(){if(!released&&IsWindow(window))DestroyWindow(window);}} guard{state->window};
     windows.emplace(state->window,state);state->comInitialized=comGuard.active;comGuard.active=false;
     const auto child=[&](const wchar_t* type,const wchar_t* caption,DWORD style,int x,int y,int w,int h,int id){
-        const auto localized=UiLiteralText(caption);auto control=CreateWindowExW(std::wstring(type)==L"EDIT"?WS_EX_CLIENTEDGE:0,type,localized.c_str(),WS_CHILD|WS_VISIBLE|style,
+        auto control=CreateWindowExW(std::wstring(type)==L"EDIT"?WS_EX_CLIENTEDGE:0,type,caption.c_str(),WS_CHILD|WS_VISIBLE|style,
             x,y,w,h,state->window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),cls.hInstance,nullptr);
         SendMessageW(control,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),TRUE);return control;
     };

@@ -246,6 +246,11 @@ inline bool ValidDay(const Day& day) {
 }
 inline const Day* FindDay(const Data& data, Date date) { for (const auto& day : data.schedule.days) if (day.date == date && ValidDay(day)) return &day; return nullptr; }
 inline UTC DayStartUtc(const Data& data, const Day& day) {
+    // When yesterday's schedule is present, anchor midnight to its Isha offset
+    // so DayStartUtc(day) == DayEndUtc(*prev) with no DST gap or overlap. When
+    // yesterday is absent (e.g., cold start), fall back to today's Fajr offset;
+    // on a DST transition day without a cached yesterday, midnight uses the
+    // post-transition Fajr offset until yesterday's schedule is available.
     const Day* prev = FindDay(data, AddDays(day.date, -1));
     const int startOffset = prev ? prev->prayers[4].offsetMinutes : day.prayers[0].offsetMinutes;
     return CivilDay(day.date) * 86400 - static_cast<UTC>(startOffset) * 60;

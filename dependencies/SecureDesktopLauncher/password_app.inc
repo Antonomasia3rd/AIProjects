@@ -862,6 +862,19 @@ static bool ResetPasswordAttemptState(
         error);
 }
 
+static LRESULT CALLBACK LockoutCountdownWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    if (message == WM_CLOSE)
+    {
+        return 0;
+    }
+    if (message == WM_SYSCOMMAND && (wParam & 0xFFF0) == SC_CLOSE)
+    {
+        return 0;
+    }
+    return DefWindowProcW(hwnd, message, wParam, lParam);
+}
+
 static bool WaitForPasswordLockout(ULONGLONG waitUntil)
 {
     const ULONGLONG now = CurrentUtcFileTimeValue();
@@ -873,6 +886,88 @@ static bool WaitForPasswordLockout(ULONGLONG waitUntil)
         (waitUntil - now + 9999ULL) / 10000ULL,
         3600ULL * 1000ULL);
     const ULONGLONG deadlineTick = GetTickCount64() + initialRemainingMs;
+
+    HINSTANCE instance = GetModuleHandleW(nullptr);
+    const wchar_t* className = L"SecureDesktopPasswordLockoutWindow";
+    WNDCLASSW wc = {};
+    wc.lpfnWndProc = LockoutCountdownWndProc;
+    wc.hInstance = instance;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+    wc.lpszClassName = className;
+    RegisterClassW(&wc);
+
+    struct WindowGuard
+    {
+        HWND hwnd = nullptr;
+        ~WindowGuard()
+        {
+            if (hwnd && IsWindow(hwnd))
+            {
+                DestroyWindow(hwnd);
+            }
+        }
+    };
+
+    WindowGuard guard;
+    HWND label = nullptr;
+    guard.hwnd = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_APPWINDOW,
+        className,
+        L"Locked",
+        WS_OVERLAPPED | WS_CAPTION,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        380,
+        120,
+        nullptr,
+        nullptr,
+        instance,
+        nullptr);
+    if (guard.hwnd)
+    {
+        RECT client = {};
+        GetClientRect(guard.hwnd, &client);
+        label = CreateWindowExW(
+            0,
+            L"STATIC",
+            L"",
+            WS_CHILD | WS_VISIBLE | SS_CENTER,
+            16,
+            20,
+            (std::max)(client.right - 32, 100L),
+            (std::max)(client.bottom - 36, 40L),
+            guard.hwnd,
+            nullptr,
+            instance,
+            nullptr);
+        if (label)
+        {
+            SendMessageW(
+                label,
+                WM_SETFONT,
+                reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),
+                TRUE);
+        }
+        RECT rect = {};
+        GetWindowRect(guard.hwnd, &rect);
+        int width = rect.right - rect.left;
+        int height = rect.bottom - rect.top;
+        int screenX = GetSystemMetrics(SM_CXSCREEN);
+        int screenY = GetSystemMetrics(SM_CYSCREEN);
+        SetWindowPos(
+            guard.hwnd,
+            HWND_TOPMOST,
+            (screenX - width) / 2,
+            (screenY - height) / 2,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOACTIVATE);
+        ShowWindow(guard.hwnd, SW_SHOWNORMAL);
+        UpdateWindow(guard.hwnd);
+    }
+
+    ULONGLONG lastDisplayedSeconds = 0;
     for (;;)
     {
         const ULONGLONG currentTick = GetTickCount64();
@@ -881,6 +976,17 @@ static bool WaitForPasswordLockout(ULONGLONG waitUntil)
             return true;
         }
         const ULONGLONG remainingMs = deadlineTick - currentTick;
+        const ULONGLONG remainingSeconds = (remainingMs + 999ULL) / 1000ULL;
+        if (label && remainingSeconds != lastDisplayedSeconds)
+        {
+            lastDisplayedSeconds = remainingSeconds;
+            std::wstring text =
+                L"Too many failed attempts.
+Try again in " +
+                std::to_wstring(remainingSeconds) +
+                (remainingSeconds == 1ULL ? L" second." : L" seconds.");
+            SetWindowTextW(label, text.c_str());
+        }
         const DWORD waitSlice = static_cast<DWORD>((std::min<ULONGLONG>)(remainingMs, 250ULL));
         MsgWaitForMultipleObjects(0, nullptr, FALSE, waitSlice, QS_ALLINPUT);
         MSG msg = {};
@@ -1214,7 +1320,9 @@ static int SetPassword(const std::wstring& executablePath)
                 aip::WriteIniValueToText(text, L"Launch", L"WorkingDirectory", config.workingDirectory) &&
                 aip::WriteIniValueToText(text, L"Launch", L"Desktop", config.desktop) &&
                 aip::WriteIniValueToText(text, L"Launch", L"ShowWindow", std::to_wstring(config.showWindow)) &&
-                aip::WriteIniValueToText(text, L"UI", L"AutoLockMinutes", std::to_wstring(config.autoLockMinutes));
+                aip::WriteIniValueToText(text, L"UI", L"AutoLockMinutes", std::to_wstring(config.autoLockMinutes)) &&
+                aip::WriteIniValueToText(text, L"UI", L"StartMinimized", config.startMinimized ? L"1" : L"0") &&
+                aip::WriteIniValueToText(text, L"UI", L"TopMost", config.topMost ? L"1" : L"0");
         },
         saveError);
     SecureClear(password);
@@ -1700,7 +1808,9 @@ static bool IsOwnedProcessIdFast(ControlWindowState* state, DWORD pid)
         return false;
     }
     for (const LaunchedProcess& process : state->processes) {
-        if (process.pid == pid) {
+        if (process.pid == pid &&
+            process.process != nullptr &&
+            WaitForSingleObject(process.process, 0) == WAIT_TIMEOUT) {
             return true;
         }
     }
@@ -2122,8 +2232,30 @@ static void ResizeControlWindow(ControlWindowState* state, size_t rowCount)
         return;
     }
 
+    MONITORINFO monitorInfo = {};
+    monitorInfo.cbSize = sizeof(monitorInfo);
+    RECT workArea = {};
+    HMONITOR monitor = MonitorFromWindow(state->hwnd, MONITOR_DEFAULTTONEAREST);
+    if (monitor && GetMonitorInfoW(monitor, &monitorInfo)) {
+        workArea = monitorInfo.rcWork;
+    } else if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0)) {
+        workArea.left = 0;
+        workArea.top = 0;
+        workArea.right = GetSystemMetrics(SM_CXSCREEN);
+        workArea.bottom = GetSystemMetrics(SM_CYSCREEN);
+    }
+    int maxWindowHeight = (std::max)(static_cast<int>(workArea.bottom - workArea.top), 200);
+
+    DWORD style = static_cast<DWORD>(GetWindowLongPtrW(state->hwnd, GWL_STYLE));
+    DWORD exStyle = static_cast<DWORD>(GetWindowLongPtrW(state->hwnd, GWL_EXSTYLE));
+    RECT ncProbe = { 0, 0, 620, 0 };
+    AdjustWindowRectEx(&ncProbe, style, FALSE, exStyle);
+    int ncHeight = static_cast<int>(ncProbe.bottom - ncProbe.top);
+    int maxClientHeight = (std::max)(maxWindowHeight - ncHeight, 120);
+    int maxButtonY = (std::max)(maxClientHeight - 48, 62);
+
     size_t visibleRows = (std::max)(rowCount, static_cast<size_t>(1));
-    int buttonY = 44 + static_cast<int>(visibleRows) * 54 + 18;
+    int buttonY = (std::min)(44 + static_cast<int>(visibleRows) * 54 + 18, maxButtonY);
 
     if (state->quickLock) {
         MoveWindow(state->quickLock, 16, buttonY, 190, 30, TRUE);
@@ -2136,17 +2268,33 @@ static void ResizeControlWindow(ControlWindowState* state, size_t rowCount)
     }
 
     RECT desired = { 0, 0, 620, buttonY + 48 };
-    DWORD style = static_cast<DWORD>(GetWindowLongPtrW(state->hwnd, GWL_STYLE));
-    DWORD exStyle = static_cast<DWORD>(GetWindowLongPtrW(state->hwnd, GWL_EXSTYLE));
     AdjustWindowRectEx(&desired, style, FALSE, exStyle);
-    SetWindowPos(
-        state->hwnd,
-        nullptr,
-        0,
-        0,
-        desired.right - desired.left,
-        desired.bottom - desired.top,
-        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    int windowWidth = static_cast<int>(desired.right - desired.left);
+    int windowHeight = (std::min)(static_cast<int>(desired.bottom - desired.top), maxWindowHeight);
+    RECT currentRect = {};
+    if (GetWindowRect(state->hwnd, &currentRect) &&
+        currentRect.top + windowHeight > workArea.bottom) {
+        int clampedTop = (std::max)(
+            static_cast<int>(workArea.top),
+            static_cast<int>(workArea.bottom) - windowHeight);
+        SetWindowPos(
+            state->hwnd,
+            nullptr,
+            currentRect.left,
+            clampedTop,
+            windowWidth,
+            windowHeight,
+            SWP_NOZORDER | SWP_NOACTIVATE);
+    } else {
+        SetWindowPos(
+            state->hwnd,
+            nullptr,
+            0,
+            0,
+            windowWidth,
+            windowHeight,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
 }
 
 static void AddProcessRow(ControlWindowState* state, HFONT font, int y, const DisplayProcess& process)

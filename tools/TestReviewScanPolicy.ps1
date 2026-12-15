@@ -51,6 +51,22 @@ foreach($exit in @(0,2)) {
 }
 Check ((Decision @{ScanOutput='Scanning C:\fixtures\worker.exe was skipped.';InspectionSucceeded=$false;
     InspectionError='HRESULT 0x800706ba'}).Action -eq 'Block') 'an inspection RPC outage cannot make a skipped scan retryable'
+foreach($localizedSkip in @(
+    'Die Überprüfung von C:\fixtures\worker.exe wurde übersprungen.',
+    "L'analyse de C:\fixtures\worker.exe a été ignorée.",
+    'Se omitió el examen de C:\fixtures\worker.exe.',
+    'Pemindaian C:\fixtures\worker.exe dilewati.',
+    'C:\fixtures\worker.exe のスキャンはスキップされました。',
+    '已跳过 C:\fixtures\worker.exe 的扫描。')) {
+    $skipped=Decision @{ScanExitCode=0;ScanOutput=$localizedSkip}
+    Check ($skipped.Action -eq 'Block' -and $skipped.DelaySeconds -eq 0) ('localized skipped scan output is terminal: ' + $localizedSkip)
+}
+Check ((Decision @{PathExcluded=$true}).Action -eq 'Block') 'an excluded target path cannot pass even with zero exit'
+Check (Test-ReviewScanPathExcluded -Path 'C:\fixtures\worker.exe' -ExclusionPaths @('C:\fixtures')) 'parent directory exclusion matches child executable'
+Check (Test-ReviewScanPathExcluded -Path 'C:\fixtures\worker.exe' -ExclusionPaths @('C:\fixtures\worker.exe')) 'exact file exclusion matches target'
+Check (-not (Test-ReviewScanPathExcluded -Path 'C:\fixtures2\worker.exe' -ExclusionPaths @('C:\fixtures'))) 'directory exclusion enforces path boundary'
+Check (Test-ReviewScanPathExcluded -Path 'C:\fixtures\worker.exe' -ExclusionPaths @() -ExclusionExtensions @('.exe')) 'extension exclusion matches target'
+Check (-not (Test-ReviewScanPathExcluded -Path 'C:\fixtures\worker.exe' -ExclusionPaths @('D:\other') -ExclusionExtensions @('.dll'))) 'non-matching exclusions do not block'
 foreach($output in @('Scanning C:\fixtures\was skipped.exe found no threats.',
     'Scanning C:\fixtures\was skipped.\worker.exe found no threats.',
     'Diagnostic filename: Scanning worker was skipped.',

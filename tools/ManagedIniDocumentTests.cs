@@ -102,6 +102,13 @@ static class ManagedIniDocumentTests
         Check(Value(unspacedComment, "First", "Path") == "C:\\Dir\\" &&
             Value(unspacedComment, "First", "Hash") == "C:\\Dir\\",
             "parser stops before unspaced inline comments after a closing quote");
+        var escapedQuoteCommentChars = ManagedIniFile.ParseDocumentText(
+            "[First]\nSemi = \"hello\\\";world\"\nHash = \"hello\\\"#world\"\nTrailing = \"hello\\\";world\" ; comment with \"quote\"\nRawDir = \"C:\\dir\\\"\n");
+        Check(Value(escapedQuoteCommentChars, "First", "Semi") == "hello\";world" &&
+            Value(escapedQuoteCommentChars, "First", "Hash") == "hello\"#world" &&
+            Value(escapedQuoteCommentChars, "First", "Trailing") == "hello\";world" &&
+            Value(escapedQuoteCommentChars, "First", "RawDir") == "C:\\dir\\",
+            "parser preserves escaped quotes followed by semicolon or hash while keeping trailing-backslash path support");
         Throws<InvalidDataException>(delegate { ManagedIniFile.ParseDocumentText("\uFEFF\uFEFF[First]\nKey=1\n"); },
             "document parser strips at most one leading BOM");
     }

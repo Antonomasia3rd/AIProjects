@@ -132,7 +132,10 @@ static int RunRenderOnlyCommand()
                 };
                 aip::content::TileInstanceConfiguration instances;
                 if (!ValidateTileInstanceHostConfiguration(read, instances, issue) || (!instances.configured &&
-                    !aip::content::ReadConfiguration(read, prospective, issue, ContentAsusEventsFromDocument(document)))) return false;
+                    !aip::content::ReadConfiguration(read, prospective, issue, ContentAsusEventsFromDocument(document)))) {
+                    if (!issue.empty()) g_commandLine.applyError = issue;
+                    return false;
+                }
             }
             if (!ValidateCommandLinePresetDocument(text, g_commandLine.applyError)) return false;
             if (!g_commandLine.presetName.empty()) {

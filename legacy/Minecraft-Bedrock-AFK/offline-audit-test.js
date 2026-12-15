@@ -429,6 +429,75 @@ function testBotAuditRegressions () {
   check(decodeLocks({ locks: '   ' }).raw === '   ', 'decodeClientInputLocks does not coerce whitespace string to 0')
   check(decodeLocks({ locks: 0x02 }).move === true && decodeLocks({ locks: '2' }).move === true,
     'decodeClientInputLocks decodes numeric and numeric-string bitmasks')
+
+  // H4: finishRespawn starts runtime timers for dead-join respawn recovery
+  const finishRespawnMatch = botSrc.match(/function finishRespawn[\s\S]*?\n\}/)
+  check(Boolean(finishRespawnMatch) && finishRespawnMatch[0].includes('startRuntimeTimers()'),
+    'finishRespawn calls startRuntimeTimers() so dead-join respawn starts movement intervals')
+
+  // M5: same packet that calls finishRespawn skips notePostRespawnFeedback / notePostRespawnRearmFeedback
+  check(
+    botSrc.includes("if (!finalizedNow) {\n        notePostRespawnFeedback(pos, `MovePlayer/${packet.mode || 'normal'}`)") &&
+    botSrc.includes("if (!finalizedNow) {\n        notePostRespawnFeedback(pos, 'CorrectPlayerMovePrediction')"),
+    'MovePlayer and CorrectPlayerMovePrediction skip post-respawn feedback on the finalizing packet'
+  )
+
+  // M6: kick and error fallback timers use disconnectFallbackTimers instead of timers
+  check(
+    botSrc.includes('function setDisconnectFallbackTimeout') &&
+    botSrc.includes("console.error('👢 Bot di-kick:', reason)\n    setDisconnectFallbackTimeout(() => {") &&
+    botSrc.includes('errorFallbackTimer = setDisconnectFallbackTimeout(() => {'),
+    'kick and error disconnect fallback timers are tracked in disconnectFallbackTimers'
+  )
+
+  // M7: update_attributes (minecraft:health) and move_entity_delta listeners exist
+  check(
+    botSrc.includes("thisClient.on('update_attributes'") &&
+    botSrc.includes("attr.name === 'minecraft:health'") &&
+    botSrc.includes("thisClient.on('move_entity_delta'"),
+    'update_attributes (minecraft:health) and move_entity_delta listeners are wired'
+  )
+
+  // M8: World receives registryVersion, update_block is wired, and blockOverridesByChunk stays synced
+  check(
+    botSrc.includes("world = new World({ registryVersion: `bedrock_${server.version || '1.26.51'}` })") &&
+    botSrc.includes("thisClient.on('update_block'"),
+    'bot.js passes registryVersion into World and wires update_block overrides'
+  )
+  let seenRegistryVersion = null
+  const indexedWorld = new World({
+    registryVersion: 'bedrock_1.26.99',
+    createRegistry: (ver) => { seenRegistryVersion = ver; return { version: { majorVersion: '1.26' }, blocksByName: {} } },
+    createChunkColumn: () => class DummyCol { async networkDecodeNoCache () {} async networkDecodeSubChunkNoCache () {} getBlock () { return null } },
+    Vec3: class DummyVec3 { constructor (x, y, z) { this.x = x; this.y = y; this.z = z } },
+    maxBlockOverrides: 3
+  })
+  check(seenRegistryVersion === 'bedrock_1.26.99', 'World passes dependencies.registryVersion to createRegistry')
+  indexedWorld.setBlockOverride(1, 64, 1, 'stone')
+  indexedWorld.setBlockOverride(2, 64, 2, 'dirt')
+  indexedWorld.setBlockOverride(32, 64, 32, 'sand')
+  check(indexedWorld.blockOverridesByChunk.get('0,0')?.size === 2 && indexedWorld.blockOverridesByChunk.get('2,2')?.size === 1,
+    'blockOverridesByChunk indexes overrides by chunk key')
+  indexedWorld.setBlockOverride(48, 64, 48, 'gravel')
+  check(indexedWorld.blockOverrides.size === 3 && !indexedWorld.blockOverridesByChunk.get('0,0')?.has('1,64,1') &&
+    indexedWorld.blockOverridesByChunk.get('3,3')?.has('48,64,48'),
+    'blockOverridesByChunk stays synchronized on LRU eviction')
+  indexedWorld.clearFarChunks({ x: 0, y: 64, z: 0 }, 1)
+  check(indexedWorld.blockOverrides.size === 1 && indexedWorld.blockOverridesByChunk.size === 1 &&
+    indexedWorld.blockOverridesByChunk.has('0,0'),
+    'clearFarChunks removes distant chunk overrides via blockOverridesByChunk index')
+
+  // L20: rearmDeadline bounds oscillating input locks
+  check(
+    botSrc.includes('postRespawnRearm.rearmDeadline = now + Math.max(15000, Number(survival.postRespawnRearmDeadlineMs) || 45000)') &&
+    botSrc.includes('if (postRespawnRearm.rearmDeadline && now >= postRespawnRearm.rearmDeadline)'),
+    'postRespawnRearm enforces overall 45s rearmDeadline'
+  )
+
+  // L21: respawn-lifecycle-diag-preload.js does not redundantly sanitize before capture.write
+  const preloadSrc = fs.readFileSync(path.join(__dirname, 'respawn-lifecycle-diag-preload.js'), 'utf8')
+  check(!preloadSrc.includes('...sanitizeDiagnosticFields(data)'),
+    'respawn-lifecycle-diag-preload.js avoids redundant sanitizeDiagnosticFields(data) before capture.write')
 }
 
 async function main () {

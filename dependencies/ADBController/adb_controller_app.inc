@@ -4019,8 +4019,9 @@ HMENU BuildConfigurationMenu()
 {
     HMENU menu = aip::CreateTrayPopupMenu();
     if (menu == nullptr) return nullptr;
+    const std::wstring headerTitle = L"ADB TV Controller " + aip::ReleaseVersionDisplayText();
     aip::AppendBaselineTrayMenuHeader(menu, IdShowMenuAsDropdown, L"Show menu as dropdown",
-        g_settings.showMenuAsDropdown, IdShowController, L"Show controller", L"ADB TV Controller 1");
+        g_settings.showMenuAsDropdown, IdShowController, L"Show controller", headerTitle.c_str());
     aip::TraySectionLayout layout(menu, g_settings.showMenuAsDropdown);
     HMENU general = layout.Begin(L"General");
     aip::AppendTrayMenuItem(general, IdRunAtStartup, L"Run at sign-in (Startup folder)", g_settings.runAtStartup, !g_busy);

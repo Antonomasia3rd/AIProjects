@@ -1369,6 +1369,43 @@ static class LegacyUtilitiesTests
                 new[] { "persist", "shortcut=False", "shortcut=True", "restore" }),
             "shared Startup/INI transaction recreates the launch path before restoring enabled configuration");
 
+        Check(
+            AIProjects.Dependencies.ManagedConfigurationStartup.NormalizeValue("enable") == "1" &&
+            AIProjects.Dependencies.ManagedConfigurationStartup.NormalizeValue("enabled") == "1" &&
+            AIProjects.Dependencies.ManagedConfigurationStartup.NormalizeValue("disable") == "0" &&
+            AIProjects.Dependencies.ManagedConfigurationStartup.NormalizeValue("disabled") == "0",
+            "ManagedConfigurationStartup.NormalizeValue accepts enable/enabled and disable/disabled");
+
+        var alreadyInstalledOrder = new List<string>();
+        bool enabledWhenAlreadyInstalled = AIProjects.Dependencies.ManagedStartupShortcut
+            .CommitObservedCoupledState(
+                true,
+                false,
+                true,
+                delegate(bool state, out string mutationError)
+                {
+                    alreadyInstalledOrder.Add("shortcut=" + state.ToString());
+                    mutationError = null;
+                    return true;
+                },
+                delegate(out string persistenceError)
+                {
+                    alreadyInstalledOrder.Add("persist");
+                    persistenceError = null;
+                    return true;
+                },
+                delegate(out string restoreError)
+                {
+                    alreadyInstalledOrder.Add("restore");
+                    restoreError = null;
+                    return true;
+                },
+                out coupledError);
+        Check(
+            enabledWhenAlreadyInstalled && String.IsNullOrEmpty(coupledError) &&
+            alreadyInstalledOrder.SequenceEqual(new[] { "shortcut=True", "persist" }),
+            "CommitObservedCoupledState skips redundant pre-reconciliation delete when desired and installed are both true");
+
         if (!allowStartupIntegration)
         {
             Console.WriteLine("skip - real Startup-folder integration (explicit --allow-startup-integration only); injected transaction tests remain enabled");

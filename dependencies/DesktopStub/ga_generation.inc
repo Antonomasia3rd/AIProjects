@@ -550,8 +550,11 @@ static bool DeleteDirectoryTree(const std::wstring& dir)
     return RemoveDirectoryW(dir.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND;
 }
 
+static std::mutex g_assetCacheMutex;
+
 static void PruneGeneratedAssetCache(const std::wstring& exeDir)
 {
+    std::lock_guard<std::mutex> cacheLock(g_assetCacheMutex);
     int maxEntries = GeneratedAssetCacheMaxEntries();
     if (maxEntries <= 0)
         return;
@@ -767,22 +770,25 @@ static bool TryRestoreGeneratedAssetCache(
     }
 
     std::wstring cacheDir = GeneratedAssetCacheDir(exeDir, stateKey);
-    if (!GeneratedAssetCacheFilesPresent(cacheDir, files))
     {
-        liveTileUpdateAssets.clear();
-        return false;
-    }
-
-    DeleteDisabledAssetsForCurrentConfig(exeDir, manifestInfo, liveTileUpdateMode);
-
-    for (const auto& file : files)
-    {
-        std::wstring sourcePath = GeneratedAssetCacheFilePath(cacheDir, file.cacheRelativePath);
-        if (!CopyPngFileAtomically(sourcePath, file.activePath) ||
-            !IsValidGeneratedPngWithDimensions(file.activePath, file.expectedWidth, file.expectedHeight))
+        std::lock_guard<std::mutex> cacheLock(g_assetCacheMutex);
+        if (!GeneratedAssetCacheFilesPresent(cacheDir, files))
         {
             liveTileUpdateAssets.clear();
             return false;
+        }
+
+        DeleteDisabledAssetsForCurrentConfig(exeDir, manifestInfo, liveTileUpdateMode);
+
+        for (const auto& file : files)
+        {
+            std::wstring sourcePath = GeneratedAssetCacheFilePath(cacheDir, file.cacheRelativePath);
+            if (!CopyPngFileAtomically(sourcePath, file.activePath) ||
+                !IsValidGeneratedPngWithDimensions(file.activePath, file.expectedWidth, file.expectedHeight))
+            {
+                liveTileUpdateAssets.clear();
+                return false;
+            }
         }
     }
 
@@ -838,16 +844,24 @@ static void SaveGeneratedAssetCache(
 
     if (savedAny && ok && GeneratedAssetCacheFilesPresent(stagingCacheDir, files))
     {
-        DeleteDirectoryTree(cacheDir);
-        if (!MoveFileExW(stagingCacheDir.c_str(), cacheDir.c_str(), MOVEFILE_WRITE_THROUGH))
+        bool published = false;
         {
-            LogWin32Failure(L"MoveFileExW(cache publish)");
-            DeleteDirectoryTree(stagingCacheDir);
-            return;
+            std::lock_guard<std::mutex> cacheLock(g_assetCacheMutex);
+            DeleteDirectoryTree(cacheDir);
+            if (!MoveFileExW(stagingCacheDir.c_str(), cacheDir.c_str(), MOVEFILE_WRITE_THROUGH))
+            {
+                LogWin32Failure(L"MoveFileExW(cache publish)");
+                DeleteDirectoryTree(stagingCacheDir);
+                return;
+            }
+            published = true;
         }
 
-        Log(GetUiStringsSnapshot()->generatedAssetCacheSaved.c_str(), stateKey.c_str());
-        PruneGeneratedAssetCache(exeDir);
+        if (published)
+        {
+            Log(GetUiStringsSnapshot()->generatedAssetCacheSaved.c_str(), stateKey.c_str());
+            PruneGeneratedAssetCache(exeDir);
+        }
         return;
     }
 
@@ -1851,9 +1865,13 @@ static bool RenderWallpaperToGeneratedAssetCache(
         return false;
 
     std::wstring stateKey = BuildGenerationStateKey(wallpaperPath);
-    if (stateKey.empty() ||
-        GeneratedAssetCacheComplete(exeDir, manifestInfo, scales, liveTileUpdateMode, stateKey))
+    if (stateKey.empty())
         return false;
+    {
+        std::lock_guard<std::mutex> cacheLock(g_assetCacheMutex);
+        if (GeneratedAssetCacheComplete(exeDir, manifestInfo, scales, liveTileUpdateMode, stateKey))
+            return false;
+    }
 
     ScopedGdiPlus gdi;
     if (!gdi.ok())
@@ -1978,18 +1996,21 @@ static bool RenderWallpaperToGeneratedAssetCache(
             return false;
         }
 
-        if (GeneratedAssetCacheComplete(exeDir, manifestInfo, scales, liveTileUpdateMode, stateKey))
         {
-            DeleteDirectoryTree(stagingCacheDir);
-            return false;
-        }
+            std::lock_guard<std::mutex> cacheLock(g_assetCacheMutex);
+            if (GeneratedAssetCacheComplete(exeDir, manifestInfo, scales, liveTileUpdateMode, stateKey))
+            {
+                DeleteDirectoryTree(stagingCacheDir);
+                return false;
+            }
 
-        DeleteDirectoryTree(cacheDir);
-        if (!MoveFileExW(stagingCacheDir.c_str(), cacheDir.c_str(), MOVEFILE_WRITE_THROUGH))
-        {
-            LogWin32Failure(L"MoveFileExW(pre-cache publish)");
-            DeleteDirectoryTree(stagingCacheDir);
-            return false;
+            DeleteDirectoryTree(cacheDir);
+            if (!MoveFileExW(stagingCacheDir.c_str(), cacheDir.c_str(), MOVEFILE_WRITE_THROUGH))
+            {
+                LogWin32Failure(L"MoveFileExW(pre-cache publish)");
+                DeleteDirectoryTree(stagingCacheDir);
+                return false;
+            }
         }
 
         Log(GetUiStringsSnapshot()->generatedAssetPrecacheSaved.c_str(), stateKey.c_str());
@@ -2877,6 +2898,7 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
     bool appUpdateOk = false;
     std::wstring appUpdateFailureMessage;
     bool appUpdateFailureIsLiveTile = false;
+    bool deferLiveTileUpdateUntilPackagedRelaunch = false;
 
     if (!manifestReady)
     {
@@ -2924,7 +2946,7 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
 
             if (liveTileUpdateMode)
             {
-                bool deferLiveTileUpdateUntilPackagedRelaunch =
+                deferLiveTileUpdateUntilPackagedRelaunch =
                     (g_relaunchAfterExit.load() == 1 || g_desktopHostSetupPending.load()) &&
                     !CurrentProcessHasPackageIdentity() &&
                     ConfiguredManifestCompatibilityTarget() == ManifestCompatibilityTarget::Windows10;
@@ -2985,8 +3007,11 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
         }
         if (!restoredFromGeneratedAssetCache)
             SaveGeneratedAssetCache(exeDir, generationStateKey, generatedAssetCacheFiles);
-        if (!separateRegistration && contentScope.snapshot.secondaryTileId.empty()) StoreSuccessfulGenerationState(wp);
-        SetLiveTileClearedOnShutdown(false);
+        if (!deferLiveTileUpdateUntilPackagedRelaunch)
+        {
+            if (!separateRegistration && contentScope.snapshot.secondaryTileId.empty()) StoreSuccessfulGenerationState(wp);
+            SetLiveTileClearedOnShutdown(false);
+        }
         if (contentScope.snapshot.galleryFrame) {
             ContentAcknowledgeGalleryFrame(contentScope.snapshot); galleryGuard.delivered = true;
         } else AcknowledgeContentQueueFrame(contentScope.snapshot);

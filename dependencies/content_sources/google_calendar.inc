@@ -371,6 +371,11 @@ inline bool FetchCalendar(const Configuration& c,const std::wstring& calendarId,
             L"/events?singleEvents=true&orderBy=startTime&showDeleted=false&maxResults=250&timeZone=UTC&timeMin="+detail::Query(Rfc3339(minimum))+L"&timeMax="+detail::Query(Rfc3339(maximum));
         if(!next.empty())url+=L"&pageToken="+detail::Query(next);std::string json;if(!detail::Request(c,hooks,bounded,url,access,json,error,{},false,statusCode))return false;
         detail::Object page;std::vector<std::string> items;if(!detail::Items(json,page,items,next,250)){error=L"Google returned an invalid event page.";return false;}
+        std::wstring effectiveZone=timeZone;
+        if(effectiveZone.empty()){
+            std::wstring responseZone;
+            if(detail::String(page,"timeZone",responseZone,128,true)&&!responseZone.empty()&&aip::datetime::Lower(responseZone)!=L"utc")effectiveZone=responseZone;
+        }
         for(const auto& item:items){detail::Object row,start,end;Event event;std::wstring status;
             if(++scanned>4000){error=L"Google Calendar window exceeds the bounded 4000-row scan. Reduce Days ahead or select one calendar.";return false;}
             if(!detail::ReadObject(item,row)||!detail::String(row,"status",status,32,true)){error=L"Google returned an invalid event.";return false;}
@@ -385,8 +390,9 @@ inline bool FetchCalendar(const Configuration& c,const std::wstring& calendarId,
                 if(!detail::String(start,"date",first,10)||!detail::String(end,"date",last,10)||!ParseDate(first,event.startDate)||!ParseDate(last,event.endDate)||
                     aip::datetime::Days(event.endDate)<=aip::datetime::Days(event.startDate)||start.count("dateTime")||end.count("dateTime")){
                     error=L"Google returned invalid all-day event dates.";return false;}
-                // UTC response metadata does not change all-day wall dates.
-                event.calendarTimeZone=timeZone;
+                // UTC response metadata does not change all-day wall dates; prefer a
+                // non-UTC calendar timeZone from the response when available.
+                event.calendarTimeZone=effectiveZone;
             }else if(!detail::String(start,"dateTime",first,128)||!detail::String(end,"dateTime",last,128)||
                 !ParseRfc3339(first,event.start)||!ParseRfc3339(last,event.end)||event.end<event.start){error=L"Google returned invalid event timestamps.";return false;}
             event.calendarId=calendarId;
@@ -460,11 +466,12 @@ inline bool FetchEvents(const Configuration& c,aip::datetime::UTC minimum,aip::d
         }else{
             const auto calendarId=c.calendarId.empty()?L"primary":c.calendarId;
             if(!detail::FetchCalendar(c,calendarId,L"",access.value,minimum,maximum,gathered,scanned,error,bounded,hooks,&status))return false;
-            if(std::any_of(gathered.begin(),gathered.end(),[](const Event& e){return e.allDay;})){
+            if(std::any_of(gathered.begin(),gathered.end(),[](const Event& e){return e.allDay&&e.calendarTimeZone.empty();})){
                 if(!detail::ListReadableCalendars(c,access.value,calendars,error,bounded,hooks,800,true,&status))return false;
-                std::wstring originalZone;for(const auto& calendar:calendars)if(calendar.id==calendarId||(calendarId==L"primary"&&calendar.primary)){originalZone=calendar.timeZone;break;}
+                const auto loweredId=aip::datetime::Lower(calendarId);
+                std::wstring originalZone;for(const auto& calendar:calendars)if(aip::datetime::Lower(calendar.id)==loweredId||(loweredId==L"primary"&&calendar.primary)){originalZone=calendar.timeZone;break;}
                 if(originalZone.empty()){error=L"The selected Google calendar has no available original timezone for all-day events.";return false;}
-                for(auto& event:gathered)if(event.allDay)event.calendarTimeZone=originalZone;
+                for(auto& event:gathered)if(event.allDay&&event.calendarTimeZone.empty())event.calendarTimeZone=originalZone;
             }
         }
         if(detail::Canceled(bounded))return false;output=std::move(gathered);return true;

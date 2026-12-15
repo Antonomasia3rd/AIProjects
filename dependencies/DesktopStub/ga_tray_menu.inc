@@ -439,24 +439,7 @@ static void PopulateDesktopStubTrayMenu(HMENU m, bool showMenuAsDropdown, bool s
     endSection(generalMenu, g_ui.generalTitle);
 
     HMENU diagnosticsMenu = beginSection(g_ui.diagnosticsTitle);
-    HMENU loggingMenu = beginNestedMenu(diagnosticsMenu, L"CreatePopupMenu(Logging)");
-    addTo(loggingMenu, ID_LOG, g_ui.loggingEnable.c_str(), g_logging);
-    addTo(loggingMenu, ID_LOGFILE, g_ui.changePath.c_str(), false, g_logging);
-    addTo(loggingMenu, ID_LOG_RENAME, g_ui.renamePath.c_str(), false, g_logging);
-    addTo(loggingMenu, ID_LOG_OPEN, g_ui.openInExplorer.c_str(), false, g_logging);
-    addTo(loggingMenu, ID_LOG_RESET, g_ui.resetDefault.c_str(), false, g_logging);
     addTo(diagnosticsMenu, ID_SHOW_PSLOG, g_ui.showPowerShellLog.c_str());
-
-    std::wstring pathLine = g_ui.logPathPrefix + GetLogPathCopy();
-    HMENU hPath = CreatePopupMenu();
-    if (!hPath)
-        LogWin32Failure(L"CreatePopupMenu(log path)");
-    else
-    {
-        AppendMenuChecked(hPath, MF_STRING | MF_DISABLED, 0, pathLine.c_str());
-        if (!AppendMenuChecked(loggingMenu, MF_POPUP, (UINT_PTR)hPath, g_ui.logPathTitle.c_str()))
-            DestroyMenu(hPath);
-    }
 
     std::wstring psLine = g_ui.psStatusPrefix;
     {
@@ -481,7 +464,25 @@ static void PopulateDesktopStubTrayMenu(HMENU m, bool showMenuAsDropdown, bool s
     endSection(diagnosticsMenu, g_ui.diagnosticsTitle);
 
     HMENU advancedMenu = beginSection(g_ui.advancedTitle);
-    if(loggingMenu!=diagnosticsMenu)endNestedMenu(advancedMenu,loggingMenu,g_ui.loggingTitle);
+    HMENU loggingMenu = beginNestedMenu(advancedMenu, L"CreatePopupMenu(Logging)");
+    addTo(loggingMenu, ID_LOG, g_ui.loggingEnable.c_str(), g_logging);
+    addTo(loggingMenu, ID_LOGFILE, g_ui.changePath.c_str(), false, g_logging);
+    addTo(loggingMenu, ID_LOG_RENAME, g_ui.renamePath.c_str(), false, g_logging);
+    addTo(loggingMenu, ID_LOG_OPEN, g_ui.openInExplorer.c_str(), false, g_logging);
+    addTo(loggingMenu, ID_LOG_RESET, g_ui.resetDefault.c_str(), false, g_logging);
+
+    std::wstring pathLine = g_ui.logPathPrefix + GetLogPathCopy();
+    HMENU hPath = CreatePopupMenu();
+    if (!hPath)
+        LogWin32Failure(L"CreatePopupMenu(log path)");
+    else
+    {
+        AppendMenuChecked(hPath, MF_STRING | MF_DISABLED, 0, pathLine.c_str());
+        if (!AppendMenuChecked(loggingMenu, MF_POPUP, (UINT_PTR)hPath, g_ui.logPathTitle.c_str()))
+            DestroyMenu(hPath);
+    }
+    if (loggingMenu != advancedMenu)
+        endNestedMenu(advancedMenu, loggingMenu, g_ui.loggingTitle);
     HMENU packageMenu = beginNestedMenu(advancedMenu, L"CreatePopupMenu(Package setup)");
         if(!DesktopHostSetupHasIdentity())addTo(packageMenu,ID_SETUP_DESKTOP_HOST,
             IniReadS(L"Strings",L"DesktopHostSetup",L"Prepare Live Tile support (keep tile delivery)..."),false,!g_desktopHostSetupPending.load());

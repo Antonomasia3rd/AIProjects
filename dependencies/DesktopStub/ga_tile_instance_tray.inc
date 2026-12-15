@@ -992,7 +992,7 @@ static bool DispatchTileInstanceCommand(HWND owner,UINT command)
         }
     } wipeValue{value, isSecretValue};
     if (item.verb == TileInstanceMenuVerb::Edit) {
-        value = IniReadS(section.c_str(),item.key.c_str(),item.value.c_str());
+        value = item.secret ? std::wstring() : IniReadS(section.c_str(),item.key.c_str(),item.value.c_str());
         if (ShowTextInputDialog(owner,tile.name,item.prompt,value,true,item.secret) != IDOK) return true;
     } else if (item.verb == TileInstanceMenuVerb::Toggle) {
         bool enabled = false; ParseBool(IniReadS(section.c_str(),item.key.c_str(),item.value.c_str()),enabled); value = enabled ? L"0" : L"1";

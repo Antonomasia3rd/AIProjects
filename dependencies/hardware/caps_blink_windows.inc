@@ -119,6 +119,7 @@ class WindowsBackend final : public Backend {
     std::wstring mappingName_, target_;
     LogicalCapsReader logical_;
     bool deviceInterface_ = false;
+    std::atomic<bool> loggedLogicalFallback_{false};
     std::chrono::milliseconds operationTimeout_{1000};
 
     bool WaitEvent(HANDLE event, const Cancel& canceled, std::wstring& error)
@@ -270,6 +271,10 @@ public:
         // kept as a safe fallback when no reader is supplied (GetAsyncKeyState
         // does not report toggle state).
         if (logical_) return logical_(enabled, error);
+        if (!loggedLogicalFallback_.exchange(true))
+        {
+            OutputDebugStringW(L"[caps_blink] LogicalCapsReader not injected; falling back to thread-local GetKeyState(VK_CAPITAL).\n");
+        }
         error.clear();
         enabled = (GetKeyState(VK_CAPITAL) & 1) != 0;
         return true;

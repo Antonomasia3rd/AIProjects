@@ -72,6 +72,11 @@ void TestResponses()
     result = ParseResponse(ResourceKind::Resin, R"({"retcode":0,"data":{"current_resin":20,"max_resin":200,"resin_recovery_time":"0"}})");
     Check(result.state == StateKind::Ok && result.line2 == L"Recovery unavailable",
         "a partial resource with zero recovery no longer falsely displays Full");
+    result = ParseResponse(ResourceKind::Resin, R"({"retcode":0,"data":{"current_resin":20,"max_resin":200,"resin_recovery_time":7200}})");
+    Check(result.state == StateKind::Ok && result.recoverySeconds == 7200 && result.line2 == L"2h 0m",
+        "Genshin resin_recovery_time accepts integer JSON values in addition to strings");
+    Check(ParseResponse(ResourceKind::Resin, R"({"retcode":0,"data":{"current_resin":20,"max_resin":200,"resin_recovery_time":-1}})").state == StateKind::Error,
+        "negative integer Genshin resin_recovery_time is rejected");
     result = ParseResponse(ResourceKind::Resin, R"({"retcode":0,"data":{"current_resin":200,"max_resin":200}})");
     Check(result.state == StateKind::Full && result.line2 == L"Full",
         "a fully recovered resource can omit a recovery countdown");

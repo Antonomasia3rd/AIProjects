@@ -57615,7 +57615,22 @@ void UnloadPowerApi() {
 DWORD WINAPI ThreadProc(void* param) {
     HANDLE stopEvent = static_cast<HANDLE>(param);
     const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    const HINSTANCE instance = GetModuleHandleW(nullptr);
+    HMODULE modHandle = nullptr;
+    GetModuleHandleExW(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCWSTR>(&WindowProc), &modHandle);
+    const HINSTANCE instance = modHandle ? modHandle : GetModuleHandleW(nullptr);
+    auto registerWithRecovery = [](const WNDCLASSEXW& wc) -> bool {
+        if (RegisterClassExW(&wc) != 0) {
+            return true;
+        }
+        if (GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+            UnregisterClassW(wc.lpszClassName, wc.hInstance);
+            return RegisterClassExW(&wc) != 0;
+        }
+        return false;
+    };
     WNDCLASSEXW windowClass{};
     windowClass.cbSize = sizeof(windowClass);
     windowClass.lpfnWndProc = WindowProc;
@@ -57627,14 +57642,14 @@ DWORD WINAPI ThreadProc(void* param) {
     tooltipClass.lpfnWndProc = TooltipProc;
     tooltipClass.hInstance = instance;
     tooltipClass.lpszClassName = kTooltipClass;
-    const bool tooltips = RegisterClassExW(&tooltipClass) != 0;
+    const bool tooltips = registerWithRecovery(tooltipClass);
     Text text;
     LoadText(text);
     const bool ownPower = LoadPowerApi();
     State state;
     state.text = &text;
     HWND window = nullptr;
-    if (RegisterClassExW(&windowClass)) {
+    if (registerWithRecovery(windowClass)) {
         window = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST |
                                      WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                                  kWindowClass, L"", WS_POPUP, 0, 0, 0, 0,
@@ -59788,7 +59803,13 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
                 if (wParam == kRebuildTimer) {
                     KillTimer(window, kRebuildTimer);
                     UpdateColor(*frames);
-                    Rebuild(*frames, GetModuleHandleW(nullptr));
+                    HMODULE rebuildMod = nullptr;
+                    GetModuleHandleExW(
+                        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                        reinterpret_cast<LPCWSTR>(&WindowProc), &rebuildMod);
+                    Rebuild(*frames,
+                            rebuildMod ? rebuildMod : GetModuleHandleW(nullptr));
                     UpdateMirrors(*frames);
 #ifdef LOGONUI_HAS_SECONDARY_SLIDESHOW
                     if (frames->slideshow) {
@@ -59817,7 +59838,12 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
 
 DWORD WINAPI ThreadProc(void* param) {
     HANDLE stopEvent = static_cast<HANDLE>(param);
-    const HINSTANCE instance = GetModuleHandleW(nullptr);
+    HMODULE modHandle = nullptr;
+    GetModuleHandleExW(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCWSTR>(&WindowProc), &modHandle);
+    const HINSTANCE instance = modHandle ? modHandle : GetModuleHandleW(nullptr);
     WNDCLASSEXW windowClass{};
     windowClass.cbSize = sizeof(windowClass);
     windowClass.lpfnWndProc = WindowProc;
@@ -59827,7 +59853,12 @@ DWORD WINAPI ThreadProc(void* param) {
     MSG message{};
     PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE);
     Frames frames;
-    if (!RegisterClassExW(&windowClass)) {
+    ATOM clsAtom = RegisterClassExW(&windowClass);
+    if (!clsAtom && GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+        UnregisterClassW(kWindowClass, instance);
+        clsAtom = RegisterClassExW(&windowClass);
+    }
+    if (!clsAtom) {
         ModLog(L"Other monitors: couldn't register the window class: %lu",
                GetLastError());
         return 0;

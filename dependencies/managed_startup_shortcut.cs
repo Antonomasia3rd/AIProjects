@@ -349,8 +349,10 @@ namespace AIProjects.Dependencies
             out string error)
         {
             // An enable transaction needs a valid rollback launch state.
-            // Disabling must not require installing an absent old shortcut.
-            if (desired && installed != previousConfigured &&
+            // Disabling must not require installing an absent old shortcut,
+            // and when desired && installed are both true skip the redundant
+            // pre-reconciliation delete before immediately re-enabling.
+            if (desired && !installed && installed != previousConfigured &&
                 !InvokeShortcutMutation(mutateShortcut, previousConfigured,
                     "Could not reconcile Startup before the INI transaction", out error))
                 return false;

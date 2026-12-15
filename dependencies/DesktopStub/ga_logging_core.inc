@@ -78,44 +78,53 @@ void Log(const wchar_t* fmt, ...)
 
     std::wstring line = ts + msg;
 
-    std::lock_guard<std::mutex> lk(g_logMutex);
-    int configuredMaxLogLines = g_logBufferLines.load();
-    if (configuredMaxLogLines < 1) configuredMaxLogLines = 1;
-    if (configuredMaxLogLines > 100000) configuredMaxLogLines = 100000;
-    size_t maxLogLines = static_cast<size_t>(configuredMaxLogLines);
-    g_logBuf.SetMaxLines(maxLogLines);
-    auto bufferLine = [&](const std::wstring& bufferedLine)
+    std::wstring logPath;
+    std::wstring formattedLine;
+    bool shouldWriteFile = false;
     {
-        g_logBuf.Push(bufferedLine);
+        std::lock_guard<std::mutex> lk(g_logMutex);
+        int configuredMaxLogLines = g_logBufferLines.load();
+        if (configuredMaxLogLines < 1) configuredMaxLogLines = 1;
+        if (configuredMaxLogLines > 100000) configuredMaxLogLines = 100000;
+        size_t maxLogLines = static_cast<size_t>(configuredMaxLogLines);
+        g_logBuf.SetMaxLines(maxLogLines);
+        g_logBuf.Push(line);
         if (g_console)
-            WriteConsoleLine(bufferedLine);
-    };
+            WriteConsoleLine(line);
 
-    bufferLine(line);
-
-    if (g_logging)
-    {
-        std::wstring logPath = GetLogPathCopy();
-        if (!logPath.empty())
+        if (g_logging)
         {
-            if (AppendUtf8TextFile(logPath, line + L"\r\n"))
+            logPath = GetLogPathCopy();
+            if (!logPath.empty())
             {
-                g_logWriteFailureReported = false;
+                formattedLine = line + L"\r\n";
+                shouldWriteFile = true;
             }
-            else
+        }
+    }
+
+    if (shouldWriteFile)
+    {
+        if (AppendUtf8TextFile(logPath, formattedLine))
+        {
+            g_logWriteFailureReported = false;
+        }
+        else
+        {
+            DWORD err = GetLastError();
+            if (err == ERROR_SUCCESS)
+                err = ERROR_WRITE_FAULT;
+            if (!g_logWriteFailureReported.exchange(true))
             {
-                DWORD err = GetLastError();
-                if (err == ERROR_SUCCESS)
-                    err = ERROR_WRITE_FAULT;
-                if (!g_logWriteFailureReported.exchange(true))
-                {
-                    const auto ui = GetUiStringsSnapshot();
-                    const wchar_t* failureFmt = ui->logWriteFailed.empty()
-                        ? L"[!] Log file write failed (error %lu: %s): %s"
-                        : ui->logWriteFailed.c_str();
-                    std::wstring failureLine = ts + FormatWide(failureFmt, err, Win32ErrorString(err).c_str(), logPath.c_str());
-                    bufferLine(failureLine);
-                }
+                const auto ui = GetUiStringsSnapshot();
+                const wchar_t* failureFmt = ui->logWriteFailed.empty()
+                    ? L"[!] Log file write failed (error %lu: %s): %s"
+                    : ui->logWriteFailed.c_str();
+                std::wstring failureLine = ts + FormatWide(failureFmt, err, Win32ErrorString(err).c_str(), logPath.c_str());
+                std::lock_guard<std::mutex> lk(g_logMutex);
+                g_logBuf.Push(failureLine);
+                if (g_console)
+                    WriteConsoleLine(failureLine);
             }
         }
     }

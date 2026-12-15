@@ -5524,8 +5524,6 @@ DWORD WINAPI TabletDragBridgeThreadProc(void*) {
     HHOOK mouseHook = nullptr;
     bool missingViewManagerLogged = false;
     ULONGLONG nextScanTick = 0;
-    bool taskViewHookDone = false;
-    ULONGLONG nextTaskViewCheck = 0;
     for (;;) {
         // The UWP top-edge strip is also polled, for when the mouse hook is
         // not installed yet (it waits for the view manager).
@@ -5559,11 +5557,6 @@ DWORD WINAPI TabletDragBridgeThreadProc(void*) {
             g_bridgeDragWindow.store(nullptr, std::memory_order_release);
             g_pendingDragRelease = PendingDragRelease{};
             Wh_Log(L"[tablet-dragbridge] mouse hook removed");
-        }
-        // Task View's DLL loads when Task View is first needed.
-        if (!taskViewHookDone && GetTickCount64() >= nextTaskViewCheck) {
-            nextTaskViewCheck = GetTickCount64() + 1000;
-            taskViewHookDone = InstallTaskViewDesktopBarHook();
         }
         SyncTaskViewDesktopBar(false);
 
@@ -5895,9 +5888,11 @@ void PublishTabletModeState(bool active, bool broadcast) {
                value, static_cast<unsigned long>(status));
         return;
     }
-    const BOOL sent = SendNotifyMessageW(
-        HWND_BROADCAST, WM_SETTINGCHANGE, 0,
-        reinterpret_cast<LPARAM>(L"UserInteractionMode"));
+    DWORD_PTR broadcastResult = 0;
+    const BOOL sent =
+        SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0,
+                            reinterpret_cast<LPARAM>(L"UserInteractionMode"),
+                            SMTO_ABORTIFHUNG, 1000, &broadcastResult) != 0;
     Wh_Log(L"[tablet-signal] published WNF_TMCN_ISTABLETMODE=%lu status=0x%08lX, UserInteractionMode broadcast=%d",
            value, static_cast<unsigned long>(status), sent ? 1 : 0);
 }
@@ -7284,18 +7279,33 @@ void ServeControllerRequests() {
     HANDLE waits[] = {g_stopEvent.load(std::memory_order_acquire),
                       g_toggleEvent.load(std::memory_order_acquire)};
     if (!waits[0] || !waits[1]) return;
+    bool taskViewHookDone = false;
+    ULONGLONG nextTaskViewCheck = 0;
     for (;;) {
-        const DWORD timeout =
+        const ULONGLONG now = GetTickCount64();
+        if (!taskViewHookDone && now >= nextTaskViewCheck) {
+            nextTaskViewCheck = now + 1000;
+            taskViewHookDone = InstallTaskViewDesktopBarHook();
+        }
+        SyncTaskViewDesktopBar(false);
+
+        DWORD timeout =
             g_oneDisplayOnly.load(std::memory_order_relaxed) ? kDisplayPollMs
                                                              : INFINITE;
+        if (!taskViewHookDone) {
+            timeout = std::min<DWORD>(timeout, 1000u);
+        }
         const DWORD wait =
             WaitForMultipleObjects(ARRAYSIZE(waits), waits, FALSE, timeout);
         if (wait == WAIT_TIMEOUT) {
-            CheckDisplayRule();
+            if (g_oneDisplayOnly.load(std::memory_order_relaxed)) {
+                CheckDisplayRule();
+            }
             continue;
         }
         if (wait != WAIT_OBJECT_0 + 1 ||
             g_unloading.load(std::memory_order_acquire)) {
+            SyncTaskViewDesktopBar(true);
             return;
         }
         ProcessToggleRequest();
@@ -7452,10 +7462,13 @@ void RefreshTaskbarLayoutAfterModeTransition(PCWSTR reason) {
     const bool sendTraySettings =
         !(g_compatActive.load(std::memory_order_acquire) &&
           g_publishTabletModeSignal.load(std::memory_order_relaxed));
+    DWORD_PTR traySettingsResult = 0;
     const BOOL traySettingsOk =
         sendTraySettings &&
-        SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, 0,
-                           reinterpret_cast<LPARAM>(L"TraySettings"));
+        (SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0,
+                             reinterpret_cast<LPARAM>(L"TraySettings"),
+                             SMTO_ABORTIFHUNG, 1000,
+                             &traySettingsResult) != 0);
 
     const BOOL pulseOk = SetWindowPos(
         tray, nullptr, pulseX, pulseY, pulseWidth, pulseHeight,

@@ -66,7 +66,6 @@ namespace AIProjects.Dependencies
         public virtual void DeleteTemporary(string path) { File.Delete(path); }
     }
 
-    // Engine-only migration: this class is not wired into the legacy launcher.
     // No environment lookup, process discovery, console UI or job dispatch
     // happens here. The caller must explicitly supply paths and observation.
     public sealed class ChromeProfileCounterEngine

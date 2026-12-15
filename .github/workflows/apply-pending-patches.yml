@@ -40,54 +40,71 @@ jobs:
             echo "::warning::PATCH_BOT_TOKEN is not set; falling back to github.token (pushes made with github.token will not trigger downstream workflows)."
           fi
 
-          patches=(*.patch .github/pending-patches/*.patch)
-          if [ ${#patches[@]} -eq 0 ]; then
-            echo "No pending patches found in repo root or .github/pending-patches/."
-            exit 0
-          fi
-
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          applied=()
-          commit_messages=()
+          max_attempts=3
+          for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+            git fetch origin main
+            git reset --hard origin/main
 
-          for patch in "${patches[@]}"; do
-            echo "Checking patch: $patch"
-            git apply --check "$patch"
-            echo "Applying patch: $patch"
-            git apply --index "$patch"
-
-            first_line="$(head -n 1 "$patch" | tr -d '\r')"
-            if [[ "$first_line" == "# commit:"* ]]; then
-              msg="${first_line#\# commit:}"
-              msg="${msg#"${msg%%[![:space:]]*}"}"
-              if [ -n "$msg" ]; then
-                commit_messages+=("$msg")
-              fi
+            patches=(*.patch .github/pending-patches/*.patch)
+            if [ ${#patches[@]} -eq 0 ]; then
+              echo "No pending patches found in repo root or .github/pending-patches/."
+              exit 0
             fi
 
-            git rm -f "$patch"
-            applied+=("$(basename "$patch")")
-          done
+            applied=()
+            commit_messages=()
 
-          if git diff --cached --quiet; then
-            echo "No changes staged after applying patches."
-            exit 0
-          fi
+            for patch in "${patches[@]}"; do
+              echo "Checking patch: $patch"
+              git apply --check -- "$patch"
+              echo "Applying patch: $patch"
+              git apply --index -- "$patch"
 
-          if [ ${#commit_messages[@]} -eq 0 ]; then
-            joined="$(IFS=', '; echo "${applied[*]}")"
-            git commit -m "Apply pending patch: ${joined} [ci-artifacts-only]"
-          elif [ ${#commit_messages[@]} -eq 1 ]; then
-            git commit -m "${commit_messages[0]}"
-          else
-            subject="${commit_messages[0]}"
-            body=""
-            for ((i = 1; i < ${#commit_messages[@]}; i++)); do
-              body+="- ${commit_messages[i]}"$'\n'
+              first_line="$(head -n 1 "$patch" | tr -d '\r')"
+              if [[ "$first_line" == "# commit:"* ]]; then
+                msg="${first_line#\# commit:}"
+                msg="${msg#"${msg%%[![:space:]]*}"}"
+                if [ -n "$msg" ]; then
+                  commit_messages+=("$msg")
+                fi
+              fi
+
+              git rm -f -- "$patch"
+              applied+=("$(basename "$patch")")
             done
-            git commit -m "$subject" -m "$body"
-          fi
 
-          git push origin HEAD:main
+            if git diff --cached --quiet; then
+              echo "No changes staged after applying patches."
+              exit 0
+            fi
+
+            if [ ${#commit_messages[@]} -eq 0 ]; then
+              printf -v joined '%s, ' "${applied[@]}"
+              joined="${joined%, }"
+              git commit -m "Apply pending patch: ${joined} [ci-artifacts-only]"
+            elif [ ${#commit_messages[@]} -eq 1 ]; then
+              git commit -m "${commit_messages[0]}"
+            else
+              subject="${commit_messages[0]}"
+              body=""
+              for ((i = 1; i < ${#commit_messages[@]}; i++)); do
+                body+="- ${commit_messages[i]}"$'\n'
+              done
+              git commit -m "$subject" -m "$body"
+            fi
+
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+
+            if [ "$attempt" -eq "$max_attempts" ]; then
+              echo "::error::Failed to push applied patches after ${max_attempts} attempts."
+              exit 1
+            fi
+
+            echo "Push failed (attempt ${attempt}/${max_attempts}); retrying after fetching latest origin/main..."
+            sleep 2
+          done

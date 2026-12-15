@@ -216,6 +216,7 @@ enum : UINT_PTR {
 };
 
 constexpr UINT kMsgAltUp = WM_APP + 1;
+constexpr UINT kMsgCancel = WM_APP + 2;
 
 using InternalGetWindowIcon_t = HICON(WINAPI*)(HWND, UINT);
 using InternalGetWindowText_t = int(WINAPI*)(HWND, LPWSTR, int);
@@ -227,7 +228,7 @@ SwitchToThisWindow_t pSwitchToThisWindow;
 
 HANDLE g_uiThread;
 HANDLE g_uiReady;
-HWND g_host;
+std::atomic<HWND> g_host{nullptr};
 UINT g_releaseMsg;
 std::atomic<bool> g_haveAltTab{false};
 bool g_grabPaused;
@@ -1237,10 +1238,16 @@ LRESULT CALLBACK KeyboardProc(int code, WPARAM wParam, LPARAM lParam) {
             // The window in front gets Alt's release first, as from the
             // kernel; the switch follows.
             if (vk == VK_MENU) {
-                PostMessageW(g_host, kMsgAltUp, 0, 0);
+                HWND host = g_host.load(std::memory_order_acquire);
+                if (host) {
+                    PostMessageW(host, kMsgAltUp, 0, 0);
+                }
             }
         } else if (vk != VK_TAB && vk != VK_SHIFT && vk != VK_MENU) {
-            CancelSwitch();
+            HWND host = g_host.load(std::memory_order_acquire);
+            if (host) {
+                PostMessageW(host, kMsgCancel, 0, 0);
+            }
             if (vk == VK_ESCAPE) {
                 return 1;
             }
@@ -1277,9 +1284,12 @@ void StartKeyWatch() {
 
     // For an elevated window in front, which the hook doesn't see: Alt's
     // release and other keys by polling, Esc as a hotkey.
-    SetTimer(g_host, kTimerKeys, USER_TIMER_MINIMUM, nullptr);
-    RegisterHotKey(g_host, kHotkeyAltEsc, MOD_ALT, VK_ESCAPE);
-    RegisterHotKey(g_host, kHotkeyAltShiftEsc, MOD_ALT | MOD_SHIFT, VK_ESCAPE);
+    HWND host = g_host.load(std::memory_order_acquire);
+    if (host) {
+        SetTimer(host, kTimerKeys, USER_TIMER_MINIMUM, nullptr);
+        RegisterHotKey(host, kHotkeyAltEsc, MOD_ALT, VK_ESCAPE);
+        RegisterHotKey(host, kHotkeyAltShiftEsc, MOD_ALT | MOD_SHIFT, VK_ESCAPE);
+    }
 }
 
 void StopKeyWatch() {
@@ -1288,10 +1298,11 @@ void StopKeyWatch() {
         g_keyboardHook = nullptr;
     }
 
-    if (g_host) {
-        KillTimer(g_host, kTimerKeys);
-        UnregisterHotKey(g_host, kHotkeyAltEsc);
-        UnregisterHotKey(g_host, kHotkeyAltShiftEsc);
+    HWND host = g_host.load(std::memory_order_acquire);
+    if (host) {
+        KillTimer(host, kTimerKeys);
+        UnregisterHotKey(host, kHotkeyAltEsc);
+        UnregisterHotKey(host, kHotkeyAltShiftEsc);
     }
 }
 
@@ -1464,8 +1475,11 @@ void ReleaseAltTab() {
         return;
     }
 
-    UnregisterHotKey(g_host, kHotkeyAltTab);
-    UnregisterHotKey(g_host, kHotkeyAltShiftTab);
+    HWND host = g_host.load(std::memory_order_acquire);
+    if (host) {
+        UnregisterHotKey(host, kHotkeyAltTab);
+        UnregisterHotKey(host, kHotkeyAltShiftTab);
+    }
     g_haveAltTab.store(false, std::memory_order_release);
     Wh_Log(L"Alt+Tab released");
 }
@@ -1483,13 +1497,18 @@ void TryGrabAltTab() {
         g_grabPaused = false;
     }
 
-    if (!RegisterHotKey(g_host, kHotkeyAltTab, MOD_ALT, VK_TAB)) {
+    HWND host = g_host.load(std::memory_order_acquire);
+    if (!host) {
         return;
     }
 
-    if (!RegisterHotKey(g_host, kHotkeyAltShiftTab, MOD_ALT | MOD_SHIFT,
+    if (!RegisterHotKey(host, kHotkeyAltTab, MOD_ALT, VK_TAB)) {
+        return;
+    }
+
+    if (!RegisterHotKey(host, kHotkeyAltShiftTab, MOD_ALT | MOD_SHIFT,
                         VK_TAB)) {
-        UnregisterHotKey(g_host, kHotkeyAltTab);
+        UnregisterHotKey(host, kHotkeyAltTab);
         return;
     }
 
@@ -1534,6 +1553,10 @@ LRESULT CALLBACK HostWndProc(HWND hwnd,
 
         case kMsgAltUp:
             OnAltUp();
+            return 0;
+
+        case kMsgCancel:
+            CancelSwitch();
             return 0;
 
         case WM_CLOSE:
@@ -1588,22 +1611,24 @@ DWORD WINAPI UiThreadProc(LPVOID) {
 
     g_releaseMsg = RegisterWindowMessageW(kReleaseMessageName);
 
+    HWND host = nullptr;
     if (RegisterSwitcherClasses()) {
-        g_host = CreateWindowExW(0, kHostClass, nullptr, 0, 0, 0, 0, 0,
-                                 HWND_MESSAGE, nullptr, ModuleInstance(),
-                                 nullptr);
-        if (!g_host) {
+        host = CreateWindowExW(0, kHostClass, nullptr, 0, 0, 0, 0, 0,
+                               HWND_MESSAGE, nullptr, ModuleInstance(),
+                               nullptr);
+        if (!host) {
             UnregisterSwitcherClasses();
         }
     }
+    g_host.store(host, std::memory_order_release);
 
-    if (g_host) {
+    if (host) {
         // Explorer may run at a lower integrity level than Windhawk.
-        ChangeWindowMessageFilterEx(g_host, g_releaseMsg, MSGFLT_ALLOW,
+        ChangeWindowMessageFilterEx(host, g_releaseMsg, MSGFLT_ALLOW,
                                     nullptr);
 
         if (pInternalGetWindowIcon) {
-            HICON copy = pInternalGetWindowIcon(g_host, ICON_BIG);
+            HICON copy = pInternalGetWindowIcon(host, ICON_BIG);
             if (copy) {
                 g_noIconBits = IconBits(copy);
                 DestroyIcon(copy);
@@ -1611,11 +1636,11 @@ DWORD WINAPI UiThreadProc(LPVOID) {
         }
 
         TryGrabAltTab();
-        SetTimer(g_host, kTimerGrab, 500, nullptr);
+        SetTimer(host, kTimerGrab, 500, nullptr);
     }
 
     SetEvent(g_uiReady);
-    if (!g_host) {
+    if (!host) {
         return 1;
     }
 
@@ -1624,7 +1649,7 @@ DWORD WINAPI UiThreadProc(LPVOID) {
         DispatchMessageW(&msg);
     }
 
-    g_host = nullptr;
+    g_host.store(nullptr, std::memory_order_release);
     if (g_metrics.font) {
         DeleteObject(g_metrics.font);
         g_metrics.font = nullptr;
@@ -1672,12 +1697,13 @@ BOOL WhTool_ModInit() {
     WaitForSingleObject(g_uiReady, 10000);
     Wh_Log(L"Switcher ready: grid of %d by %d, Alt+Tab %s", g_maxColumns,
            g_maxRows, g_haveAltTab.load(std::memory_order_acquire) ? L"taken" : L"in use by another program");
-    return g_host != nullptr;
+    return g_host.load(std::memory_order_acquire) != nullptr;
 }
 
 void WhTool_ModUninit() {
-    if (g_host) {
-        PostMessageW(g_host, WM_CLOSE, 0, 0);
+    HWND host = g_host.load(std::memory_order_acquire);
+    if (host) {
+        PostMessageW(host, WM_CLOSE, 0, 0);
     }
 
     bool uiThreadExited = true;

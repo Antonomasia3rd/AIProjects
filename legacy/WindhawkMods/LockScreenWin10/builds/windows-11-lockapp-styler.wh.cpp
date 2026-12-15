@@ -330,6 +330,7 @@ HRESULT VisualTreeWatcher::OnElementStateChanged(InstanceHandle, VisualElementSt
 
 std::mutex g_visualTreeWatcherMutex;
 winrt::com_ptr<VisualTreeWatcher> g_visualTreeWatcher;
+std::atomic<DWORD> g_tapUiThreadId{0};
 
 // {C85D8CC7-5463-40E8-A432-F5916B6427E5}
 static constexpr CLSID CLSID_WindhawkTAP = { 0xc85d8cc7, 0x5463, 0x40e8, { 0xa4, 0x32, 0xf5, 0x91, 0x6b, 0x64, 0x27, 0xe5 } };
@@ -374,6 +375,7 @@ HRESULT WindhawkTAP::SetSite(IUnknown *pUnkSite) try
             FreeLibrary(GetCurrentModuleHandle());
         }
 
+        g_tapUiThreadId.store(GetCurrentThreadId(), std::memory_order_release);
         auto newWatcher = winrt::make_self<VisualTreeWatcher>(site);
         std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
         g_visualTreeWatcher = std::move(newWatcher);
@@ -564,12 +566,7 @@ using namespace std::string_view_literals;
 
 using namespace winrt::Windows::UI::Xaml;
 
-enum class Target {
-    ShellExperienceHost,
-    ShellHost,  // Win11 24H2.
-};
-
-Target g_target;
+// Target is always LockApp.exe (Windows.UI.Core.CoreWindow).
 
 // https://stackoverflow.com/a/51274008
 template <auto fn>
@@ -852,7 +849,7 @@ public:
 	winrt::Windows::UI::Color Color() const {
 		return m_tint;
 	}
-	void Color(winrt::Windows::UI::Color const& value) {
+	void Color(winrt::Windows::UI::Color const& /*value*/) {
 		// Do nothing.
 	}
 
@@ -1551,7 +1548,7 @@ void RetryFailedImageLoadsOnCurrentThread() {
 }
 
 void OnNetworkStatusChanged(
-    winrt::Windows::Foundation::IInspectable const& sender) {
+    winrt::Windows::Foundation::IInspectable const& /*sender*/) {
     ScopedInFlightCall inFlightGuard(g_inFlightNetworkCallbacks);
     if (g_unloading.load(std::memory_order_acquire)) {
         return;
@@ -1613,7 +1610,7 @@ void SetupImageBrushTracking(Media::ImageBrush const& brush,
     info.imageFailedRevoker = brush.ImageFailed(
         winrt::auto_revoke,
         [brushWeak = winrt::make_weak(brush), imageSourceUrl](
-            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Windows::Foundation::IInspectable const& /*sender*/,
             ExceptionRoutedEventArgs const& e) {
             Wh_Log(L"ImageBrush load failed for: %s, error: %s",
                    imageSourceUrl.c_str(), e.ErrorMessage().c_str());
@@ -1625,8 +1622,8 @@ void SetupImageBrushTracking(Media::ImageBrush const& brush,
     info.imageOpenedRevoker = brush.ImageOpened(
         winrt::auto_revoke,
         [brushWeak = winrt::make_weak(brush)](
-            winrt::Windows::Foundation::IInspectable const& sender,
-            RoutedEventArgs const& e) {
+            winrt::Windows::Foundation::IInspectable const& /*sender*/,
+            RoutedEventArgs const& /*e*/) {
             Wh_Log(L"ImageBrush loaded successfully, removing from retry list");
 
             if (auto brush = brushWeak.get()) {
@@ -2431,7 +2428,7 @@ void ApplyCustomizationsForVisualStateGroup(
             visualStateGroup.CurrentStateChanged(
                 [elementWeakRef, propertyOverrides,
                  elementCustomizationStateForVisualStateGroup](
-                    winrt::Windows::Foundation::IInspectable const& sender,
+                    winrt::Windows::Foundation::IInspectable const& /*sender*/,
                     VisualStateChangedEventArgs const& e) {
                     auto element = elementWeakRef.get();
                     if (!element) {
@@ -3027,7 +3024,7 @@ bool ProcessResourceVariableFromSetting(ResourceDictionary resources,
     }
 
     resources.Insert(boxedKey, Markup::XamlBindingHelper::ConvertValue(
-                                   Interop::TypeName{resourceClassName},
+                                   Interop::TypeName{resourceClassName, {}},
                                    winrt::box_value(entry.value)));
     return false;
 }
@@ -3768,7 +3765,7 @@ void UninitializeForCurrentThread() {
     }
 }
 
-void UninitializeSettingsAndTap() {
+void UninitializeSettingsAndTapOnCurrentThread() {
     winrt::com_ptr<VisualTreeWatcher> watcher;
     {
         std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
@@ -3779,6 +3776,40 @@ void UninitializeSettingsAndTap() {
     }
 
     g_initialized = false;
+}
+
+bool UninitializeSettingsAndTap() {
+    const DWORD uiTid = g_tapUiThreadId.load(std::memory_order_acquire);
+    if (uiTid == 0 || uiTid == GetCurrentThreadId()) {
+        UninitializeSettingsAndTapOnCurrentThread();
+        return false;
+    }
+
+    // VisualTreeWatcher lives on the CoreWindow UI STA; never invoke
+    // UnadviseVisualTreeChange cross-apartment from the unload thread.
+    winrt::com_ptr<VisualTreeWatcher> watcher;
+    {
+        std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
+        watcher = std::move(g_visualTreeWatcher);
+    }
+    bool pinned = false;
+    if (watcher) {
+        HMODULE pinnedModule = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&UninitializeSettingsAndTap),
+            &pinnedModule);
+        Wh_Log(
+            L"Skipping cross-apartment UnadviseVisualTreeChange on tid=%lu (uiTid=%lu); pinning module",
+            GetCurrentThreadId(), uiTid);
+        // Detach so ~VisualTreeWatcher() is not invoked cross-apartment.
+        watcher.detach();
+        pinned = true;
+    }
+
+    g_initialized = false;
+    return pinned;
 }
 
 void InitializeForCurrentThread() {
@@ -4002,33 +4033,12 @@ void OnWindowCreated(HWND hWnd, LPCWSTR lpClassName, PCSTR funcName) {
 
     BOOL bTextualClassName = ((ULONG_PTR)lpClassName & ~(ULONG_PTR)0xffff) != 0;
 
-    switch (g_target) {
-        case Target::ShellExperienceHost:
-            if (bTextualClassName &&
-                _wcsicmp(lpClassName, L"Windows.UI.Core.CoreWindow") == 0) {
-                Wh_Log(L"Initializing - Created core window: %08X via %S",
-                       (DWORD)(ULONG_PTR)hWnd, funcName);
-                InitializeForCurrentThread();
-                InitializeSettingsAndTap();
-            }
-            break;
-
-        case Target::ShellHost:
-            if (bTextualClassName &&
-                _wcsicmp(lpClassName, L"ControlCenterWindow") == 0) {
-                Wh_Log(
-                    L"Initializing - Created ControlCenterWindow: %08X via %S",
-                    (DWORD)(ULONG_PTR)hWnd, funcName);
-                // Initializing at this point is too early and doesn't work.
-                RunFromWindowThreadViaPostMessage(
-                    hWnd,
-                    [](PVOID) {
-                        InitializeForCurrentThread();
-                        InitializeSettingsAndTap();
-                    },
-                    nullptr);
-            }
-            break;
+    if (bTextualClassName &&
+        _wcsicmp(lpClassName, L"Windows.UI.Core.CoreWindow") == 0) {
+        Wh_Log(L"Initializing - Created core window: %08X via %S",
+               (DWORD)(ULONG_PTR)hWnd, funcName);
+        InitializeForCurrentThread();
+        InitializeSettingsAndTap();
     }
 }
 
@@ -4136,19 +4146,8 @@ std::vector<HWND> GetCoreWnds() {
                 return TRUE;
             }
 
-            switch (g_target) {
-                case Target::ShellExperienceHost:
-                    if (_wcsicmp(szClassName, L"Windows.UI.Core.CoreWindow") ==
-                        0) {
-                        param.hWnds->push_back(hWnd);
-                    }
-                    break;
-
-                case Target::ShellHost:
-                    if (_wcsicmp(szClassName, L"ControlCenterWindow") == 0) {
-                        param.hWnds->push_back(hWnd);
-                    }
-                    break;
+            if (_wcsicmp(szClassName, L"Windows.UI.Core.CoreWindow") == 0) {
+                param.hWnds->push_back(hWnd);
             }
 
             return TRUE;
@@ -4162,28 +4161,7 @@ static HMODULE g_user32Module = nullptr;
 
 BOOL Wh_ModInit() {
     Wh_Log(L">");
-
-    g_target = Target::ShellExperienceHost;
-
-    WCHAR moduleFilePath[MAX_PATH];
-    switch (
-        GetModuleFileName(nullptr, moduleFilePath, ARRAYSIZE(moduleFilePath))) {
-        case 0:
-        case ARRAYSIZE(moduleFilePath):
-            Wh_Log(L"GetModuleFileName failed");
-            break;
-
-        default:
-            if (PCWSTR moduleFileName = wcsrchr(moduleFilePath, L'\\')) {
-                moduleFileName++;
-                if (_wcsicmp(moduleFileName, L"ShellHost.exe") == 0) {
-                    g_target = Target::ShellHost;
-                }
-            } else {
-                Wh_Log(L"GetModuleFileName returned an unsupported path");
-            }
-            break;
-    }
+    g_unloading.store(false, std::memory_order_release);
 
     g_user32Module =
         LoadLibraryEx(L"user32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -4230,8 +4208,27 @@ void Wh_ModAfterInit() {
     }
 }
 
+void MarshalUninitializeTapToUiThread() {
+    const DWORD uiTid = g_tapUiThreadId.load(std::memory_order_acquire);
+    if (uiTid == 0) {
+        return;
+    }
+    for (auto hCoreWnd : GetCoreWnds()) {
+        if (GetWindowThreadProcessId(hCoreWnd, nullptr) == uiTid &&
+            RunFromWindowThread(
+                hCoreWnd,
+                [](PVOID) { UninitializeSettingsAndTapOnCurrentThread(); },
+                nullptr)) {
+            break;
+        }
+    }
+}
+
 void Wh_ModBeforeUninit() {
     Wh_Log(L">");
+    // Marshal UnadviseVisualTreeChange onto the CoreWindow UI thread while
+    // RunFromWindowThread is still enabled, before setting g_unloading.
+    MarshalUninitializeTapToUiThread();
     g_unloading.store(true, std::memory_order_release);
 }
 
@@ -4254,7 +4251,7 @@ void Wh_ModUninit() {
 
     DrainInFlightCounter(g_inFlightHookCalls);
 
-    UninitializeSettingsAndTap();
+    const bool tapPinned = UninitializeSettingsAndTap();
 
     bool uninitFailed = false;
     for (auto hCoreWnd : GetCoreWnds()) {
@@ -4298,17 +4295,23 @@ void Wh_ModUninit() {
         g_inFlightHookCalls.load(std::memory_order_acquire) > 0;
     const bool networkStillInFlight =
         g_inFlightNetworkCallbacks.load(std::memory_order_acquire) > 0;
+    const bool moduleLockNonZero = (winrt::get_module_lock() != 0);
+    bool modulePinned = tapPinned;
     if (uninitFailed || hasRemainingTrackedThreads || hooksStillInFlight ||
-        networkStillInFlight) {
-        HMODULE pinnedModule = nullptr;
-        GetModuleHandleExW(
-            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                GET_MODULE_HANDLE_EX_FLAG_PIN,
-            reinterpret_cast<LPCWSTR>(&Wh_ModUninit), &pinnedModule);
+        networkStillInFlight || moduleLockNonZero) {
+        if (!modulePinned) {
+            HMODULE pinnedModule = nullptr;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&Wh_ModUninit), &pinnedModule);
+            modulePinned = true;
+        }
         Wh_Log(
-            L"Pinning module during uninit (runFailed=%d remainingThreads=%d hooksInFlight=%d networkInFlight=%d)",
+            L"Pinning module during uninit (runFailed=%d remainingThreads=%d hooksInFlight=%d networkInFlight=%d moduleLock=%d tapPinned=%d)",
             uninitFailed ? 1 : 0, hasRemainingTrackedThreads ? 1 : 0,
-            hooksStillInFlight ? 1 : 0, networkStillInFlight ? 1 : 0);
+            hooksStillInFlight ? 1 : 0, networkStillInFlight ? 1 : 0,
+            moduleLockNonZero ? 1 : 0, tapPinned ? 1 : 0);
     }
 
     // Clear the dispatcher registry.
@@ -4317,7 +4320,7 @@ void Wh_ModUninit() {
         g_failedImageBrushesRegistry.clear();
     }
 
-    if (g_user32Module) {
+    if (g_user32Module && !modulePinned) {
         FreeLibrary(g_user32Module);
         g_user32Module = nullptr;
     }
@@ -4325,7 +4328,11 @@ void Wh_ModUninit() {
 
 void Wh_ModSettingsChanged() {
     Wh_Log(L">");
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
 
+    MarshalUninitializeTapToUiThread();
     UninitializeSettingsAndTap();
 
     bool initialize = false;

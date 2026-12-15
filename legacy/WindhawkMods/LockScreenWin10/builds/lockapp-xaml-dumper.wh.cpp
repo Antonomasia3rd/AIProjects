@@ -1468,14 +1468,26 @@ public:
         if (stopEvent) {
             SetEvent(stopEvent);
         }
+        bool threadExited = true;
         if (thread && GetCurrentThreadId() != GetThreadId(thread)) {
-            WaitForSingleObject(thread, INFINITE);
+            const DWORD waitRes = WaitForSingleObject(thread, 5000);
+            if (waitRes != WAIT_OBJECT_0) {
+                threadExited = false;
+                HMODULE pinnedModule = nullptr;
+                GetModuleHandleExW(
+                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                        GET_MODULE_HANDLE_EX_FLAG_PIN,
+                    reinterpret_cast<LPCWSTR>(&PinFailedCleanup),
+                    &pinnedModule);
+                Wh_Log(L"Snapshot scheduler thread did not exit within 5000 ms (wait=%lu); pinning module",
+                       waitRes);
+            }
         }
 
         if (thread) {
             CloseHandle(thread);
         }
-        if (stopEvent) {
+        if (stopEvent && threadExited) {
             CloseHandle(stopEvent);
         }
     }
@@ -1539,8 +1551,10 @@ private:
             std::vector<InstanceHandle> handles;
             { std::lock_guard lock(self->m_elementsMutex); for (auto const& [handle,_]:self->m_elements) handles.push_back(handle); }
             for (auto handle:handles) self->TrackLiveElement(handle);
+            size_t monitoredCount=0;
+            { std::lock_guard lock(self->m_liveMutex); monitoredCount=self->m_liveElements.size(); }
             g_writer.Write(L"{\"event\":\"liveReady\",\"elapsedMs\":"+std::to_wstring(GetTickCount64()-self->m_startedTick)+
-                L",\"monitoredElements\":"+std::to_wstring(self->m_liveElements.size())+L"}");
+                L",\"monitoredElements\":"+std::to_wstring(monitoredCount)+L"}");
         },this)) LiveError(0);
     }
     void StopLiveCapture() noexcept {
@@ -2017,6 +2031,13 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE GetSite(REFIID riid, void** site) noexcept override {
+        if (!site) {
+            return E_POINTER;
+        }
+        *site = nullptr;
+        if (!m_site) {
+            return E_FAIL;
+        }
         return m_site.as(riid, site);
     }
 
@@ -2252,7 +2273,7 @@ bool RunFromWindowThread(HWND hWnd, RunFromWindowThreadProc_t proc,
     return RunFromWindowThread(hWnd, [proc, param]() { proc(param); });
 }
 
-void OnWindowCreated(HWND hWnd, LPCWSTR className) {
+void OnWindowCreated(HWND /*hWnd*/, LPCWSTR className) {
     if (g_unloading.load(std::memory_order_acquire)) {
         return;
     }
@@ -2390,6 +2411,19 @@ void Wh_ModAfterInit() {
 }
 
 void Wh_ModBeforeUninit() {
+    // Stop and join the snapshot scheduler before marshaling TAP teardown onto
+    // the UI thread so it cannot contend with or re-enter RunFromWindowThread.
+    {
+        winrt::com_ptr<VisualTreeWatcher> watcher;
+        {
+            std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
+            watcher = g_visualTreeWatcher;
+        }
+        if (watcher) {
+            watcher->StopSnapshotScheduler();
+        }
+    }
+
     // Marshal UnadviseVisualTreeChange onto the CoreWindow UI thread while
     // RunFromWindowThread is still enabled, before setting g_unloading.
     const DWORD uiTid = g_tapUiThreadId.load(std::memory_order_acquire);

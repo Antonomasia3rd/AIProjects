@@ -14,7 +14,7 @@ $ErrorActionPreference = 'Stop'
 $candidate = Join-Path $PSScriptRoot '..\local@logonui-tweaks.wh.cpp'
 $hostTests = Join-Path $PSScriptRoot 'LogonUiTweaksHostTests.cpp'
 if (-not $OutputDirectory) {
-    $OutputDirectory = Join-Path $PSScriptRoot '..\..\..\analysis\logonui-back-2026-10-26\candidate-validation'
+    $OutputDirectory = Join-Path $env:TEMP 'logonui-tweaks-validation'
 }
 foreach ($inputPath in @($Compiler, $candidate, $hostTests)) {
     if (-not (Test-Path -LiteralPath $inputPath -PathType Leaf)) { throw "Missing input: $inputPath" }

@@ -17,13 +17,13 @@ function Invoke-AipNativeExecutable {
         [string[]]$ArgumentList = @(),
         [scriptblock]$StartProcess = { param($info) [Diagnostics.Process]::Start($info) }
     )
-    $startInfo = New-Object Diagnostics.ProcessStartInfo
-    $startInfo.FileName = [IO.Path]::GetFullPath($ExecutablePath)
-    $startInfo.UseShellExecute = $false
     # Set-Location does not necessarily update Environment.CurrentDirectory.
-    # Relative INI/CLI paths must use the caller's current filesystem location.
+    # Relative executable and INI/CLI paths must use the caller's current filesystem location.
     $location = Get-Location
     if ($location.Provider.Name -ne 'FileSystem') { throw 'Launch from a filesystem directory so relative paths are unambiguous.' }
+    $startInfo = New-Object Diagnostics.ProcessStartInfo
+    $startInfo.FileName = [IO.Path]::GetFullPath([IO.Path]::Combine($location.ProviderPath, $ExecutablePath))
+    $startInfo.UseShellExecute = $false
     $startInfo.WorkingDirectory = $location.ProviderPath
     $startInfo.Arguments = (@($ArgumentList | ForEach-Object { ConvertTo-AipNativeArgument $_ }) -join ' ')
     $process = & $StartProcess $startInfo

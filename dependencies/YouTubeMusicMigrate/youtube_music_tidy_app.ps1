@@ -1563,7 +1563,8 @@ function Get-LegacyContinuationQuery {
 
     # Mirrors ytmusicapi get_continuation_string:
     # &ctoken=<token>&continuation=<token>
-    return ("&ctoken={0}&continuation={0}" -f $Token)
+    $encoded = [Uri]::EscapeDataString($Token)
+    return ("&ctoken={0}&continuation={0}" -f $encoded)
 }
 
 function Get-VideoIdFromPlaylistItem {
@@ -2127,7 +2128,7 @@ function Load-LibraryResolutionCache {
 function Get-LibraryResolutionMap {
     param($ResolutionCache)
 
-    $map = @{}
+    $map = [hashtable]::new([StringComparer]::Ordinal)
     foreach ($row in @($ResolutionCache.Results)) {
         if ($row.VideoId) {
             $map[[string]$row.VideoId] = $row
@@ -2190,7 +2191,7 @@ function Load-LibraryTokenCache {
 function Get-LibraryTokenMap {
     param($TokenCache)
 
-    $map = @{}
+    $map = [hashtable]::new([StringComparer]::Ordinal)
     foreach ($row in @($TokenCache.Results)) {
         if ($row.VideoId) {
             $map[[string]$row.VideoId] = $row
@@ -2248,7 +2249,7 @@ function Load-AddLibraryMutationState {
 function Get-AddLibraryMutationMap {
     param($State)
 
-    $map = @{}
+    $map = [hashtable]::new([StringComparer]::Ordinal)
     foreach ($row in @($State.Results)) {
         if ($row.VideoId) {
             $map[[string]$row.VideoId] = $row
@@ -2876,7 +2877,7 @@ function Test-SameStringArray {
 
     if ($aa.Count -ne $bb.Count) { return $false }
     for ($i = 0; $i -lt $aa.Count; $i++) {
-        if ([string]$aa[$i] -ne [string]$bb[$i]) {
+        if ([string]$aa[$i] -cne [string]$bb[$i]) {
             return $false
         }
     }
@@ -3795,7 +3796,7 @@ function Convert-CachedItems {
 function Get-CachedPlaylistMap {
     param($Cache)
 
-    $map = @{}
+    $map = [hashtable]::new([StringComparer]::Ordinal)
     foreach ($p in @($Cache.Playlists)) {
         if ($p.PlaylistId) {
             $map[[string]$p.PlaylistId] = $p
@@ -3830,7 +3831,7 @@ function Resolve-ManagedPlaylistMap {
         $PlaylistIndex
     )
 
-    $map = @{}
+    $map = [hashtable]::new([StringComparer]::Ordinal)
     $source = ""
 
     # 1) v27 cached discovery/import is authoritative for future runs.
@@ -3933,7 +3934,7 @@ review-only metadata-based category suggestions.
 function Get-KnownPlacementModel {
     param($Cache)
 
-    $exact = @{}
+    $exact = [hashtable]::new([StringComparer]::Ordinal)
     $artistCounts = @{}
     $history = [System.Collections.Generic.List[object]]::new()
 
@@ -4159,7 +4160,7 @@ function Get-ExactTrackMatchesFromSearch {
         Get-RendererTracksFromNode `
             -Node $parseNode `
             -SourceKind ("LibraryResolverSearch:{0}" -f $Scope) |
-        Where-Object { [string]$_.VideoId -eq $VideoId }
+        Where-Object { [string]$_.VideoId -ceq $VideoId }
     )
 }
 
@@ -4216,7 +4217,7 @@ function Resolve-LibraryFromAlbum {
         Get-RendererTracksFromNode `
             -Node $response `
             -SourceKind "LibraryResolverAlbum" |
-        Where-Object { [string]$_.VideoId -eq $VideoId }
+        Where-Object { [string]$_.VideoId -ceq $VideoId }
     )
 
     foreach ($match in $matches) {
@@ -4262,7 +4263,7 @@ function Resolve-LibraryFromPlayer {
         -ContextLabel ("exact player metadata for {0}" -f $VideoId)
 
     $returnedVideoId = [string](Get-NestedValue $response @("videoDetails", "videoId"))
-    if ($returnedVideoId -and $returnedVideoId -ne $VideoId) {
+    if ($returnedVideoId -and $returnedVideoId -cne $VideoId) {
         return $null
     }
 
@@ -4634,7 +4635,7 @@ function Get-AlbumTrackMapForTokenEnrichment {
         -Body @{ browseId = $AlbumBrowseId } `
         -ContextLabel ("token-enrichment album {0}" -f $AlbumBrowseId)
 
-    $map = @{}
+    $map = [hashtable]::new([StringComparer]::Ordinal)
     foreach ($track in @(
         Get-RendererTracksFromNode `
             -Node $response `
@@ -4903,7 +4904,7 @@ function Build-TidyReport {
         if ($item.VideoId) { [void]$libraryIds.Add([string]$item.VideoId) }
     }
 
-    $agg = @{}
+    $agg = [hashtable]::new([StringComparer]::Ordinal)
 
     function Add-AggregateItem {
         param(
@@ -5209,7 +5210,7 @@ function Build-TidyReport {
         if ($a.IdentityKey -and $identityMap.ContainsKey([string]$a.IdentityKey)) {
             $alternateIds = @(
                 $identityMap[[string]$a.IdentityKey] |
-                Where-Object { $_ -ne $id } |
+                Where-Object { $_ -cne $id } |
                 Select-Object -Unique
             )
         }
@@ -6035,6 +6036,10 @@ function Confirm-BulkAction {
         [string]$Detail
     )
 
+    if ($NoInteractive.IsPresent) {
+        Write-Warning ("Skipping bulk action '{0}' ({1} item(s)) because -NoInteractive is enabled." -f $Title, $Count)
+        return $false
+    }
     if ($Count -le 0) { return $false }
 
     Write-Host ""
@@ -6183,6 +6188,7 @@ if ($interactiveLaunch) {
         # explicitly requested for reconfiguration.
         if (
             $Setup.IsPresent -or
+            $script:CluiMode -eq "SETUP" -or
             -not [string]$script:UserConfig.ExpectedAccountName
         ) {
             [void](Invoke-IdentitySetup -Config $script:UserConfig)
@@ -6213,6 +6219,8 @@ and optionally:
   -ExpectedChannelHandle "@yourhandle"
 "@
 }
+
+if ($HeadCheckCount -lt 1) { $HeadCheckCount = 5 }
 
 Write-Section "YouTube Music tidy"
 Write-Host ("PowerShell: {0}" -f $PSVersionTable.PSVersion)
@@ -6250,7 +6258,6 @@ else {
     Write-Host "Runtime controls:    PP pause unavailable in this host/input mode"
 }
 
-if ($HeadCheckCount -lt 1) { $HeadCheckCount = 5 }
 if ($BatchSize -lt 1 -or $BatchSize -gt 50) {
     throw "BatchSize must be between 1 and 50."
 }

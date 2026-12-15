@@ -166,6 +166,16 @@ static void TestIniBehavior()
     Check(aip::ReadIniValueFromDoc(unspacedDoc, L"Options", L"Path", parsedValue) && parsedValue == L"C:\\Dir\\" &&
         aip::ReadIniValueFromDoc(unspacedDoc, L"Options", L"Hash", unspacedHash) && unspacedHash == L"C:\\Dir\\",
         "native INI stops before unspaced inline comments after a closing quote");
+    std::wstring escapedCommentCharsText =
+        L"[Options]\r\nSemi = \"hello\\\";world\"\r\nHash = \"hello\\\"#world\"\r\n"
+        L"Trailing = \"hello\\\";world\" ; comment with \"quote\"\r\nRawDir = \"C:\\dir\\\"\r\n";
+    auto escapedCommentCharsDoc = aip::ParseIniDocument(escapedCommentCharsText);
+    std::wstring escapedSemi, escapedHash, escapedTrailing, rawDir;
+    Check(aip::ReadIniValueFromDoc(escapedCommentCharsDoc, L"Options", L"Semi", escapedSemi) && escapedSemi == L"hello\";world" &&
+        aip::ReadIniValueFromDoc(escapedCommentCharsDoc, L"Options", L"Hash", escapedHash) && escapedHash == L"hello\"#world" &&
+        aip::ReadIniValueFromDoc(escapedCommentCharsDoc, L"Options", L"Trailing", escapedTrailing) && escapedTrailing == L"hello\";world" &&
+        aip::ReadIniValueFromDoc(escapedCommentCharsDoc, L"Options", L"RawDir", rawDir) && rawDir == L"C:\\dir\\",
+        "native INI preserves escaped quotes followed by semicolon or hash while keeping trailing-backslash path support");
     std::wstring malformedText = L"[Options]\r\n[broken=1\r\n=orphan\r\nValid=ok\r\n";
     auto malformedDoc = aip::ParseIniDocument(malformedText);
     Check(malformedDoc.size() == 1 && malformedDoc.front().entries.size() == 1 &&
@@ -1585,6 +1595,7 @@ static void TestCrashConsistentLaunchConfigState()
         "Startup/config transaction restores launch before enabled config rollback");
 
     bool parsed = false;
+    bool parsedEnable = false, parsedEnabled = false, parsedDisable = true, parsedDisabled = true;
     Check(
         aip::ReadIniBooleanFromText(
             L"[Settings]\r\nRunAtStartup=yes\r\n",
@@ -1592,6 +1603,10 @@ static void TestCrashConsistentLaunchConfigState()
             L"RunAtStartup",
             false,
             parsed) && parsed &&
+        aip::ReadIniBooleanFromText(L"[Settings]\r\nRunAtStartup=enable\r\n", L"Settings", L"RunAtStartup", false, parsedEnable) && parsedEnable &&
+        aip::ReadIniBooleanFromText(L"[Settings]\r\nRunAtStartup=enabled\r\n", L"Settings", L"RunAtStartup", false, parsedEnabled) && parsedEnabled &&
+        aip::ReadIniBooleanFromText(L"[Settings]\r\nRunAtStartup=disable\r\n", L"Settings", L"RunAtStartup", true, parsedDisable) && !parsedDisable &&
+        aip::ReadIniBooleanFromText(L"[Settings]\r\nRunAtStartup=disabled\r\n", L"Settings", L"RunAtStartup", true, parsedDisabled) && !parsedDisabled &&
         !aip::ReadIniBooleanFromText(
             L"[Settings]\r\nRunAtStartup=maybe\r\n",
             L"Settings",

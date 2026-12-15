@@ -159,7 +159,8 @@ static class PhotoCollage
         if (parsed.Tray && (parsed.ConfigureOnly || parsed.ShowConfiguration ||
             parsed.DirectSettings.Count != 0 || (parsed.PersistentSettings.Count != 0 && !parsed.StartupManagement)))
             throw new ArgumentException("--tray accepts --ini and optional Startup management, but no image-job or offline configuration options.");
-        if (parsed.StartupManagement && (parsed.ConfigureOnly || parsed.ShowConfiguration || parsed.DirectSettings.Count != 0))
+        if (parsed.StartupManagement && (parsed.ConfigureOnly || parsed.ShowConfiguration || parsed.DirectSettings.Count != 0 ||
+            parsed.PersistentSettings.Keys.Any(k => !k.Equals(ManagedConfigurationStartup.Key, StringComparison.OrdinalIgnoreCase))))
             throw new ArgumentException("Startup management cannot be combined with image jobs or offline configuration/inspection.");
         if (parsed.PersistentSettings.ContainsKey(ManagedConfigurationStartup.Key) && !parsed.StartupManagement)
             throw new ArgumentException("Use --startup or --no-startup to change Startup; --configure-only does not perform Startup operations.");
@@ -213,9 +214,10 @@ static class PhotoCollage
         foreach (var setting in command.DirectSettings) overrides[setting.Key] = setting.Value;
         var values = ManagedProfile.ResolveSettings(DefaultSettingValues(),
             ManagedIniFile.LoadSection(iniFile, false), overrides, CanonicalSettingName, NormalizeSettingValue);
-        Options options = OptionsFromSettings(values, Path.GetDirectoryName(iniPath));
+        string profileDirectory = Path.GetDirectoryName(iniPath);
+        Options options = OptionsFromSettings(values, profileDirectory);
         options.IniPath = iniPath;
-        ApplyDirectSettings(options, command.DirectSettings);
+        ApplyDirectSettings(options, command.DirectSettings, profileDirectory);
         ValidateConfiguration(options);
         if (command.ConfigureOnly)
         {
@@ -272,7 +274,7 @@ static class PhotoCollage
         };
     }
 
-    static void ApplyDirectSettings(Options options, Dictionary<string, string> values)
+    static void ApplyDirectSettings(Options options, Dictionary<string, string> values, string profileDirectory)
     {
         string value;
         if (values.TryGetValue(InputFolderKey, out value))
@@ -289,7 +291,7 @@ static class PhotoCollage
             options.MaxCanvasMegapixels = ParseLongInRange(value, MaxCanvasMegapixelsKey, 1, 1024);
         if (values.TryGetValue(LogFileKey, out value))
             options.LogFile = String.IsNullOrWhiteSpace(value)
-                ? ResolveExecutableDirectoryPath(DefaultLogFileName)
+                ? ResolveProfilePath(profileDirectory, DefaultLogFileName)
                 : ResolveWorkingDirectoryPath(value);
     }
 
@@ -457,8 +459,34 @@ static class PhotoCollage
         if (files.Count == 0)
             throw new InvalidOperationException("No readable supported images found in " + o.InputFolder);
 
-        int rows = (files.Count + o.Cols - 1) / o.Cols;
-        Log(o, "Detected photo size: " + photoW + "x" + photoH + ", grid: " + o.Cols + "x" + rows);
+        var renderableFiles = new List<string>(files.Count);
+        for (int i = 0; i < files.Count; ++i)
+        {
+            Image probe = null;
+            try
+            {
+                probe = Image.FromFile(files[i]);
+                ApplyExifOrientation(probe);
+                renderableFiles.Add(files[i]);
+            }
+            catch (Exception ex)
+            {
+                if (!IsRecoverableImageException(ex))
+                    throw;
+                Log(o, "WARNING: Skipped image that became unreadable before rendering: " + files[i] + " (" + ex.Message + ")");
+            }
+            finally
+            {
+                if (probe != null)
+                    probe.Dispose();
+            }
+        }
+
+        if (renderableFiles.Count == 0)
+            throw new InvalidOperationException("Every selected image became unreadable before rendering.");
+
+        int actualRows = (renderableFiles.Count + o.Cols - 1) / o.Cols;
+        Log(o, "Detected photo size: " + photoW + "x" + photoH + ", grid: " + o.Cols + "x" + actualRows);
 
         long canvasWidth;
         long canvasHeight;
@@ -468,7 +496,7 @@ static class PhotoCollage
             checked
             {
                 canvasWidth = (long)o.Cols * photoW;
-                canvasHeight = (long)rows * photoH;
+                canvasHeight = (long)actualRows * photoH;
                 pixels = canvasWidth * canvasHeight;
             }
         }
@@ -508,12 +536,12 @@ static class PhotoCollage
             g.Clear(Color.White);
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             int rendered = 0;
-            for (int i = 0; i < files.Count; ++i)
+            for (int i = 0; i < renderableFiles.Count; ++i)
             {
                 Image img = null;
                 try
                 {
-                    img = Image.FromFile(files[i]);
+                    img = Image.FromFile(renderableFiles[i]);
                     ApplyExifOrientation(img);
                 }
                 catch (Exception ex)
@@ -522,7 +550,7 @@ static class PhotoCollage
                         img.Dispose();
                     if (!IsRecoverableImageException(ex))
                         throw;
-                    Log(o, "WARNING: Skipped image that became unreadable during rendering: " + files[i] + " (" + ex.Message + ")");
+                    Log(o, "WARNING: Skipped image that became unreadable during rendering: " + renderableFiles[i] + " (" + ex.Message + ")");
                     continue;
                 }
 
@@ -533,7 +561,7 @@ static class PhotoCollage
                     DrawImagePreserveAspect(g, img, x, y, photoW, photoH);
                 }
                 rendered++;
-                Log(o, "[" + rendered + "/" + files.Count + "] " + Path.GetFileName(files[i]));
+                Log(o, "[" + rendered + "/" + renderableFiles.Count + "] " + Path.GetFileName(renderableFiles[i]));
             }
 
             if (rendered == 0)
@@ -543,10 +571,10 @@ static class PhotoCollage
             if (!String.IsNullOrEmpty(outDir))
                 Directory.CreateDirectory(outDir);
 
-            int actualRows = (rendered + o.Cols - 1) / o.Cols;
-            if (actualRows < rows)
+            int finalRows = (rendered + o.Cols - 1) / o.Cols;
+            if (finalRows < actualRows)
             {
-                int trimmedHeight = actualRows * photoH;
+                int trimmedHeight = finalRows * photoH;
                 using (var trimmed = new Bitmap((int)canvasWidth, trimmedHeight))
                 using (var tg = Graphics.FromImage(trimmed))
                 {

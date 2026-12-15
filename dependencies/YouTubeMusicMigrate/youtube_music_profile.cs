@@ -87,7 +87,7 @@ static class YouTubeMusicProfile
                 ((key == "AddLibraryWriteLimit" || key == "AddLibraryVerificationDelaySeconds" || key == "RecentWritePreflightMaxAgeMinutes") && number < 0) ||
                 (key == "RetryBaseSeconds" && (number < 0 || number > 3600)) ||
                 (key == "MaxRetries" && (number < 0 || number > 100)) ||
-                (key == "HeadCheckCount" && (number < 0 || number > 10000)) ||
+                (key == "HeadCheckCount" && (number < 1 || number > 10000)) ||
                 (key == "TasteLaneCount" && (number < 1 || number > 100)) ||
                 (key == "ResolveLibraryLimit" && (number < 0 || number > 100000)) ||
                 (key == "EnrichLibraryTokenLimit" && (number < 0 || number > 100000)) ||

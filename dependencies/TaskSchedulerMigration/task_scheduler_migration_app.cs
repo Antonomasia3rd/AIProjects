@@ -449,7 +449,10 @@ static class TaskSchedulerMigration
             return "";
         if (value.Any(ch => Char.IsControl(ch)))
             throw new ArgumentException("TaskPath contains control characters.");
-        return value;
+        string trimmed = value.TrimEnd('\\');
+        if (trimmed.Length == 0)
+            trimmed = "\\";
+        return trimmed;
     }
 
     static bool ParseBoolean(string value, string settingName)

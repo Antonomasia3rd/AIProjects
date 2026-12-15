@@ -738,18 +738,18 @@ static bool RenderDiscordAccountSimulation(Graphics& graphics,const aip::content
     std::unique_ptr<Bitmap> avatar;
     if(frame.discordProfileSource&&!frame.discordAvatarPath.empty()&&frame.discordAvatarLease){auto image=std::make_unique<Bitmap>(frame.discordAvatarPath.c_str());if(image->GetLastStatus()==Ok)avatar=std::move(image);}
     const auto layout=aip::content::ComputeDiscordAccountGeometry(width,height,avatar!=nullptr,frame.discordAvatarScalePercent);
-    Font font(L"Segoe UI",static_cast<REAL>(12*scale),FontStyleRegular,UnitPixel);if(font.GetLastStatus()!=Ok)return false;
+    auto font=CreateSystemTileFont(L"Segoe UI",static_cast<REAL>(12*scale),FontStyleRegular);if(!font)return false;
     const REAL left=static_cast<REAL>(10*scale),bottom=static_cast<REAL>(layout.bodyBottom*scale),full=static_cast<REAL>((width-20)*scale);
     REAL y=left;
-    if(!DrawTopSourceField(graphics,frame.text.primary,font,left,y,static_cast<REAL>(layout.textWidth*scale),bottom,height>200?2:1,255,static_cast<REAL>(2*scale),nullptr,false,aip::content::StatusTilePrimaryStyle(width,height))||
-       !DrawTopSourceField(graphics,frame.text.secondary,font,left,y,static_cast<REAL>(layout.textWidth*scale),bottom,frame.discordProfileSource?1:aip::content::DiscordReaderBodyLines(width,height),153,static_cast<REAL>(2*scale)))return false;
+    if(!DrawTopSourceField(graphics,frame.text.primary,*font,left,y,static_cast<REAL>(layout.textWidth*scale),bottom,height>200?2:1,255,static_cast<REAL>(2*scale),nullptr,false,aip::content::StatusTilePrimaryStyle(width,height))||
+       !DrawTopSourceField(graphics,frame.text.secondary,*font,left,y,static_cast<REAL>(layout.textWidth*scale),bottom,frame.discordProfileSource?1:aip::content::DiscordReaderBodyLines(width,height),153,static_cast<REAL>(2*scale)))return false;
     if(avatar&&avatar->GetWidth()>0&&avatar->GetHeight()>0){const auto side=static_cast<REAL>(layout.avatarSide*scale);const auto ratio=(std::min)(side/avatar->GetWidth(),side/avatar->GetHeight());
         const auto w=avatar->GetWidth()*ratio,h=avatar->GetHeight()*ratio;
         if(graphics.DrawImage(avatar.get(),RectF(static_cast<REAL>(layout.avatarX*scale)+(side-w)/2,left+(side-h)/2,w,h))!=Ok)return false;
         y=(std::max)(y,left+side+static_cast<REAL>(2*scale));}
-    if(!DrawTopSourceField(graphics,frame.text.badge,font,left,y,full,bottom,1,153,static_cast<REAL>(2*scale),nullptr,false,nullptr,true))return false;
+    if(!DrawTopSourceField(graphics,frame.text.badge,*font,left,y,full,bottom,1,153,static_cast<REAL>(2*scale),nullptr,false,nullptr,true))return false;
     for(std::size_t i=0;i<aip::content::DiscordReaderVisibleRows(frame,width,height);++i)
-        if(!DrawTopSourceField(graphics,frame.discordAccountRows[i].primary,font,left,y,full,bottom,1,153,static_cast<REAL>(2*scale)))return false;
+        if(!DrawTopSourceField(graphics,frame.discordAccountRows[i].primary,*font,left,y,full,bottom,1,153,static_cast<REAL>(2*scale)))return false;
     return graphics.GetLastStatus()==Ok;
 }
 static bool RenderMediaTileSimulation(Graphics& graphics, const aip::content::Snapshot& snapshot,
@@ -758,15 +758,15 @@ static bool RenderMediaTileSimulation(Graphics& graphics, const aip::content::Sn
     const auto extras = aip::content::MediaExtraTopics(snapshot);
     const bool mainIcon = snapshot.smtcIndicator != aip::content::MediaIndicatorMode::None;
     const auto layout = aip::content::ComputeMediaTileGeometry(logicalWidth, logicalHeight, mainIcon || !extras.empty(), extras.size());
-    Font font(L"Segoe UI", static_cast<REAL>(12 * scale), FontStyleRegular, UnitPixel);
-    if (font.GetLastStatus() != Ok) return false;
+    auto font = CreateSystemTileFont(L"Segoe UI", static_cast<REAL>(12 * scale), FontStyleRegular);
+    if (!font) return false;
     REAL y = static_cast<REAL>(layout.textY * scale) + PresentedTextOffset(snapshot, logicalHeight, scale);
     const REAL bottom = (std::min)(static_cast<REAL>((layout.textY + layout.textHeight) * scale),static_cast<REAL>((logicalHeight-SourceTextBottomInset(snapshot))*scale));
     const REAL x = static_cast<REAL>(layout.textX * scale), width = static_cast<REAL>(layout.textWidth * scale);
     const auto budget=aip::content::StatusMediaTextBudget(logicalWidth,logicalHeight,!extras.empty());
-    if (!DrawTopSourceField(graphics, snapshot.text.primary, font, x, y, width, bottom, budget.primary, 255, static_cast<REAL>(3 * scale),nullptr,false,aip::content::StatusTilePrimaryStyle(logicalWidth,logicalHeight)) ||
-        !DrawTopSourceField(graphics, snapshot.text.secondary, font, x, y, width, bottom, budget.secondary, 153, static_cast<REAL>(3 * scale)) ||
-        !DrawTopSourceField(graphics, snapshot.text.badge, font, x, y, width, bottom, budget.badge, 153, 0, nullptr, false, nullptr, true)) return false;
+    if (!DrawTopSourceField(graphics, snapshot.text.primary, *font, x, y, width, bottom, budget.primary, 255, static_cast<REAL>(3 * scale),nullptr,false,aip::content::StatusTilePrimaryStyle(logicalWidth,logicalHeight)) ||
+        !DrawTopSourceField(graphics, snapshot.text.secondary, *font, x, y, width, bottom, budget.secondary, 153, static_cast<REAL>(3 * scale)) ||
+        !DrawTopSourceField(graphics, snapshot.text.badge, *font, x, y, width, bottom, budget.badge, 153, 0, nullptr, false, nullptr, true)) return false;
     const RectF iconBounds(static_cast<REAL>(layout.iconX * scale), static_cast<REAL>(layout.iconY * scale),
         static_cast<REAL>(layout.iconSide * scale), static_cast<REAL>(layout.iconSide * scale));
     if (mainIcon) {
@@ -792,22 +792,22 @@ static bool RenderMediaTileSimulation(Graphics& graphics, const aip::content::Sn
 static bool RenderGameRowsSimulation(Graphics& graphics,const aip::content::Snapshot& snapshot,int width,int height,double scale){
     using namespace aip::content;auto presentation=GameTextPresentation(snapshot.presentation,width,height);const auto stacking=presentation.stacking;presentation.stacking=L"top";
     const auto count=GameVisibleRowCount(snapshot,width,height);if(!count)return true;
-    Font font(L"Segoe UI",static_cast<REAL>(12*scale),FontStyleRegular,UnitPixel);if(font.GetLastStatus()!=Ok)return false;
+    auto font=CreateSystemTileFont(L"Segoe UI",static_cast<REAL>(12*scale),FontStyleRegular);if(!font)return false;
     const REAL margin=static_cast<REAL>(10*scale),bottom=static_cast<REAL>((height-25)*scale),spacing=static_cast<REAL>(GameEffectiveRowSpacing(snapshot,width,height)*scale);
     const REAL labelGap=GameUsesRssLayout(snapshot.presentation)?0:static_cast<REAL>(2*scale);
     struct Prepared {const Text* row;std::unique_ptr<Bitmap> icon;GameRowGeometry geometry;REAL height;TextPresentation primary,secondary;};std::vector<Prepared> rows;REAL total=0;
     for(size_t index=0;index<count;++index){const auto& row=snapshot.detailRows[index];auto icon=presentation.iconPlacement==L"None"?std::unique_ptr<Bitmap>{}:LoadNotesTileIcon(row.iconTopic);
         const auto rowPresentation=GameRowPresentation(snapshot,presentation,index,width,height);auto secondaryPresentation=rowPresentation;secondaryPresentation.gapLines=0;
         const auto geometry=ComputeGameRowGeometry(width,icon!=nullptr,presentation);REAL y=0;const auto textWidth=static_cast<REAL>(geometry.textWidth*scale);
-        if(!DrawTopSourceField(graphics,row.primary,font,0,y,textWidth,100000,2,255,labelGap,&rowPresentation,true)||
-            !DrawTopSourceField(graphics,row.secondary,font,0,y,textWidth,100000,2,153,0,&secondaryPresentation,true))return false;
+        if(!DrawTopSourceField(graphics,row.primary,*font,0,y,textWidth,100000,2,255,labelGap,&rowPresentation,true)||
+            !DrawTopSourceField(graphics,row.secondary,*font,0,y,textWidth,100000,2,153,0,&secondaryPresentation,true))return false;
         const REAL rowHeight=(std::max)(y,static_cast<REAL>(geometry.iconSide*scale));const REAL required=total+(rows.empty()?0:spacing)+rowHeight;
         if(required>bottom-margin+.01f)break;total=required;rows.push_back({&row,std::move(icon),geometry,rowHeight,rowPresentation,secondaryPresentation});
     }
     REAL y=margin;if(stacking!=L"top")y+=(std::max)(0.0f,bottom-margin-total)*(stacking==L"bottom"?1.0f:.5f);
     for(const auto& row:rows){REAL textY=y;const auto x=static_cast<REAL>(row.geometry.textX*scale),textWidth=static_cast<REAL>(row.geometry.textWidth*scale);
-        if(!DrawTopSourceField(graphics,row.row->primary,font,x,textY,textWidth,y+row.height,2,255,labelGap,&row.primary)||
-            !DrawTopSourceField(graphics,row.row->secondary,font,x,textY,textWidth,y+row.height,2,153,0,&row.secondary))return false;
+        if(!DrawTopSourceField(graphics,row.row->primary,*font,x,textY,textWidth,y+row.height,2,255,labelGap,&row.primary)||
+            !DrawTopSourceField(graphics,row.row->secondary,*font,x,textY,textWidth,y+row.height,2,153,0,&row.secondary))return false;
         if(row.icon&&row.icon->GetWidth()>0&&row.icon->GetHeight()>0){const REAL side=static_cast<REAL>(row.geometry.iconSide*scale),ratio=(std::min)(side/row.icon->GetWidth(),side/row.icon->GetHeight());
             const REAL iconWidth=row.icon->GetWidth()*ratio,iconHeight=row.icon->GetHeight()*ratio;
             if(graphics.DrawImage(row.icon.get(),RectF(static_cast<REAL>(row.geometry.iconX*scale)+(side-iconWidth)*.5f,y+(row.height-iconHeight)*.5f,iconWidth,iconHeight))!=Ok)return false;}
@@ -820,8 +820,8 @@ static bool RenderDetailRowsSimulation(Graphics& graphics, const aip::content::S
     if(snapshot.gameSource)return RenderGameRowsSimulation(graphics,snapshot,logicalWidth,logicalHeight,scale);
     const auto count = std::min(snapshot.detailRows.size(), aip::content::DetailTileRows(logicalHeight));
     if (!count) return true;
-    Font font(L"Segoe UI", static_cast<REAL>(12 * scale), FontStyleRegular, UnitPixel);
-    if (font.GetLastStatus() != Ok) return false;
+    auto font = CreateSystemTileFont(L"Segoe UI", static_cast<REAL>(12 * scale), FontStyleRegular);
+    if (!font) return false;
     for (std::size_t index = 0; index < count; ++index) {
         const auto& row = snapshot.detailRows[index];
         auto icon = LoadNotesTileIcon(row.iconTopic);
@@ -830,8 +830,8 @@ static bool RenderDetailRowsSimulation(Graphics& graphics, const aip::content::S
         const auto geometry = aip::content::ComputeDetailRowGeometry(logicalWidth, logicalHeight, count, index, hasIcon);
         REAL y = static_cast<REAL>(geometry.textY * scale);
         const REAL x = static_cast<REAL>(geometry.textX * scale), width = static_cast<REAL>(geometry.textWidth * scale), bottom = static_cast<REAL>(geometry.bottom * scale);
-        if (!DrawTopSourceField(graphics, row.primary, font, x, y, width, bottom, 1, 255, static_cast<REAL>(2 * scale)) ||
-            !DrawTopSourceField(graphics, row.secondary, font, x, y, width, bottom, 1, 153, 0)) return false;
+        if (!DrawTopSourceField(graphics, row.primary, *font, x, y, width, bottom, 1, 255, static_cast<REAL>(2 * scale)) ||
+            !DrawTopSourceField(graphics, row.secondary, *font, x, y, width, bottom, 1, 153, 0)) return false;
         const RectF bounds(static_cast<REAL>(geometry.iconX * scale), static_cast<REAL>(geometry.iconY * scale),
             static_cast<REAL>(geometry.iconSide * scale), static_cast<REAL>(geometry.iconSide * scale));
         if (icon && graphics.DrawImage(icon.get(), bounds) != Ok) return false;
@@ -971,8 +971,8 @@ static bool RenderPrayerTileSimulation(Graphics& graphics, const aip::content::S
         }
         return graphics.GetLastStatus() == Ok;
     }
-    Font font(L"Segoe UI", static_cast<REAL>(12 * scale), FontStyleRegular, UnitPixel);
-    if (font.GetLastStatus() != Ok) return false;
+    auto font = CreateSystemTileFont(L"Segoe UI", static_cast<REAL>(12 * scale), FontStyleRegular);
+    if (!font) return false;
     const REAL margin = static_cast<REAL>(10 * scale), textWidth = static_cast<REAL>((width - 20) * scale);
     const REAL bottom = static_cast<REAL>((height - SourceTextBottomInset(snapshot)) * scale);
     const bool full = aip::content::PrayerTileShowsSchedule(height, snapshot.detailRows, snapshot.prayerClock);
@@ -985,7 +985,7 @@ static bool RenderPrayerTileSimulation(Graphics& graphics, const aip::content::S
         y = (std::min)(y, headerBottom);
         const auto gap = (std::clamp)(snapshot.prayerClock.timetableGapLines, 0, 3);
         if (gap) {
-            const auto line = font.GetHeight(&graphics);
+            const auto line = font->GetHeight(&graphics);
             if (line <= 0) return false;
             const REAL minSchedule = (std::min)((std::max)(0.0f, bottom - y), line * static_cast<REAL>(snapshot.detailRows.size()));
             const REAL maxScheduleTop = bottom - minSchedule;
@@ -998,8 +998,8 @@ static bool RenderPrayerTileSimulation(Graphics& graphics, const aip::content::S
             const REAL rowHeight = availableSchedule / static_cast<REAL>(snapshot.detailRows.size());
             for (const auto& row : snapshot.detailRows) {
                 REAL rowY = y, valueY = y;
-                if (!DrawTopSourceField(graphics, row.primary, font, margin, rowY, textWidth * .6f, y + rowHeight, 1, 255, 0) ||
-                    !DrawTopSourceField(graphics, row.secondary, font, margin + textWidth * .6f, valueY, textWidth * .4f, y + rowHeight, 1, 255, 0)) return false;
+                if (!DrawTopSourceField(graphics, row.primary, *font, margin, rowY, textWidth * .6f, y + rowHeight, 1, 255, 0) ||
+                    !DrawTopSourceField(graphics, row.secondary, *font, margin + textWidth * .6f, valueY, textWidth * .4f, y + rowHeight, 1, 255, 0)) return false;
                 y += rowHeight;
             }
         }
@@ -1017,8 +1017,8 @@ static bool RenderCalendarEventTile(Graphics& graphics,const aip::content::Snaps
         for(const auto& group:plan.groups){unsigned total=0;for(const auto& column:group.columns)total+=column.weight;if(!total)continue;
             const REAL gap=static_cast<REAL>(8*scale),available=fullWidth-gap*static_cast<REAL>(group.columns.size()-1);REAL x=margin,next=y;
             for(const auto& column:group.columns){const REAL columnWidth=available*column.weight/total;REAL columnY=y;
-                for(const auto& field:column.texts){if(field.spacer){Font spacer(L"Segoe UI",static_cast<REAL>(12*scale),FontStyleRegular,UnitPixel);
-                        const auto line=spacer.GetHeight(&graphics);if(spacer.GetLastStatus()!=Ok||line<=0)return false;columnY+=line+static_cast<REAL>(2*scale);continue;}
+                for(const auto& field:column.texts){if(field.spacer){auto spacer=CreateSystemTileFont(L"Segoe UI",static_cast<REAL>(12*scale),FontStyleRegular);
+                        if(!spacer)return false;const auto line=spacer->GetHeight(&graphics);if(spacer->GetLastStatus()!=Ok||line<=0)return false;columnY+=line+static_cast<REAL>(2*scale);continue;}
                     if(!DrawPrayerClockField(graphics,frame,field.text,field.style.c_str(),static_cast<unsigned>(field.role),x,columnY,columnWidth,limit,field.lines,scale,
                         field.align==L"right",field.align==L"center",!paint,field.wrap))return false;}
                 next=(std::max)(next,columnY);x+=columnWidth+gap;
@@ -1035,10 +1035,10 @@ static bool RenderCalendarEventTile(Graphics& graphics,const aip::content::Snaps
         // Registration manifests expose only one displayName across sizes.
         // Bake this per-size native date label while the manifest suppresses
         // Medium/Large names; Wide keeps the user's ordinary Calendar name.
-        const auto label=aip::content::CalendarDateBranding(frame);Font font(L"Segoe UI",static_cast<REAL>(12*scale),FontStyleRegular,UnitPixel);
+        const auto label=aip::content::CalendarDateBranding(frame);auto font=CreateSystemTileFont(L"Segoe UI",static_cast<REAL>(12*scale),FontStyleRegular);
         SolidBrush ink(Color(255,255,255,255));StringFormat format;format.SetFormatFlags(StringFormatFlagsNoWrap);format.SetTrimming(StringTrimmingEllipsisCharacter);
         const REAL logo=height>200?static_cast<REAL>(16*scale):0;RectF footer(margin,static_cast<REAL>((height-24)*scale),fullWidth-(logo?logo+static_cast<REAL>(8*scale):0),static_cast<REAL>(20*scale));
-        if(font.GetLastStatus()!=Ok||graphics.DrawString(label.c_str(),static_cast<INT>(label.size()),&font,footer,&format,&ink)!=Ok)return false;
+        if(!font||graphics.DrawString(label.c_str(),static_cast<INT>(label.size()),font.get(),footer,&format,&ink)!=Ok)return false;
         if(logo&&!aip::tile_visual::DrawTileTopicGlyph(graphics,L"calendar",RectF(static_cast<REAL>((width-26)*scale),static_cast<REAL>((height-24)*scale),logo,logo)))return false;
     }
     return graphics.GetLastStatus()==Ok;
@@ -1136,13 +1136,13 @@ static bool ApplyTileTextOverlay(Bitmap* bitmap, const wchar_t* tileName, int lo
         if (g_renderContent->smtcSource) return RenderMediaTileSimulation(graphics, *g_renderContent, logicalWidth, logicalHeight, scale);
         if (!g_renderContent->detailRows.empty()) return RenderDetailRowsSimulation(graphics, *g_renderContent, logicalWidth, logicalHeight, scale);
         if (g_renderContent->wrapSourceText) {
-            Font font(L"Segoe UI", static_cast<REAL>(12 * scale), FontStyleRegular, UnitPixel);
-            if (font.GetLastStatus() != Ok) return false;
+            auto font = CreateSystemTileFont(L"Segoe UI", static_cast<REAL>(12 * scale), FontStyleRegular);
+            if (!font) return false;
             REAL y = static_cast<REAL>(10 * scale);
             const REAL margin = y, bottom = static_cast<REAL>((logicalHeight - SourceTextBottomInset(*g_renderContent)) * scale);
             const REAL width = static_cast<REAL>(bitmapWidth) - margin * 2;
-            return DrawTopSourceField(graphics, primaryText, font, margin, y, width, bottom, 2, 255, static_cast<REAL>(3 * scale),nullptr,false,g_renderContent->gameSource?L"base":aip::content::StatusTilePrimaryStyle(logicalWidth,logicalHeight)) &&
-                DrawTopSourceField(graphics, secondaryText, font, margin, y, width, bottom, g_renderContent->gameSource?5:aip::content::StatusWrappedSecondaryLines(logicalWidth,logicalHeight), 153, 0);
+            return DrawTopSourceField(graphics, primaryText, *font, margin, y, width, bottom, 2, 255, static_cast<REAL>(3 * scale),nullptr,false,g_renderContent->gameSource?L"base":aip::content::StatusTilePrimaryStyle(logicalWidth,logicalHeight)) &&
+                DrawTopSourceField(graphics, secondaryText, *font, margin, y, width, bottom, g_renderContent->gameSource?5:aip::content::StatusWrappedSecondaryLines(logicalWidth,logicalHeight), 153, 0);
         }
     }
     if (g_renderContent && !g_renderContent->rssHeadlines.empty() && logicalHeight >= 150 && logicalWidth >= 150) {
@@ -1150,7 +1150,8 @@ static bool ApplyTileTextOverlay(Bitmap* bitmap, const wchar_t* tileName, int lo
             const bool rich = aip::content::RssUsesRichLayout(g_renderContent->presentation);
             const auto count = (std::min)(g_renderContent->rssHeadlines.size(), rich ? aip::content::RssRichTileRows(logicalWidth, logicalHeight) : aip::content::RssTileRows(logicalHeight));
             const auto presentation = rich ? aip::content::RssRichPresentation(g_renderContent->presentation, logicalWidth, logicalHeight) : g_renderContent->presentation;
-            Font font(L"Segoe UI", static_cast<REAL>(12 * scale), FontStyleRegular, UnitPixel);
+            auto font = CreateSystemTileFont(L"Segoe UI", static_cast<REAL>(12 * scale), FontStyleRegular);
+            if (!font) return false;
             const REAL margin = static_cast<REAL>(10 * scale), width = static_cast<REAL>((logicalWidth - 20) * scale);
             const REAL rowHeight = static_cast<REAL>((logicalHeight - 30) * scale / count);
             for (std::size_t row = 0; row < count; ++row) {
@@ -1158,15 +1159,16 @@ static bool ApplyTileTextOverlay(Bitmap* bitmap, const wchar_t* tileName, int lo
                 const REAL bottom = y + rowHeight;
                 const auto& item = g_renderContent->rssHeadlines[row];
                 const auto title = rich ? item.primary : std::to_wstring(row + 1) + L". " + item.primary;
-                if (!DrawTopSourceField(graphics, title, font, margin, y, width, bottom, 3, 255, 0, &presentation) ||
-                    ((rich || logicalHeight > 200) && !DrawTopSourceField(graphics, item.secondary, font, margin, y, width, bottom, 2, 153, 0, &presentation))) return false;
+                if (!DrawTopSourceField(graphics, title, *font, margin, y, width, bottom, 3, 255, 0, &presentation) ||
+                    ((rich || logicalHeight > 200) && !DrawTopSourceField(graphics, item.secondary, *font, margin, y, width, bottom, 2, 153, 0, &presentation))) return false;
             }
             return graphics.GetLastStatus() == Ok;
         }
         const auto count = (std::min)(g_renderContent->rssHeadlines.size(), logicalHeight > 200 ? std::size_t(5) : std::size_t(3));
         const REAL margin = static_cast<REAL>(10 * scale);
         const REAL rowHeight = static_cast<REAL>((logicalHeight - 30) * scale / count);
-        Font font(L"Segoe UI", static_cast<REAL>(12 * scale), FontStyleRegular, UnitPixel);
+        auto font = CreateSystemTileFont(L"Segoe UI", static_cast<REAL>(12 * scale), FontStyleRegular);
+        if (!font) return false;
         SolidBrush brush(Color(255, 255, 255, 255));
         StringFormat format; format.SetTrimming(StringTrimmingEllipsisWord);
         const auto saved = graphics.Save();
@@ -1175,7 +1177,7 @@ static bool ApplyTileTextOverlay(Bitmap* bitmap, const wchar_t* tileName, int lo
                 static_cast<REAL>(bitmapWidth) - margin * 2, rowHeight - static_cast<REAL>(4 * scale));
             graphics.SetClip(row, CombineModeReplace);
             const auto title = std::to_wstring(index + 1) + L". " + g_renderContent->rssHeadlines[index].primary;
-            graphics.DrawString(title.c_str(), static_cast<INT>(title.size()), &font, row, &format, &brush);
+            graphics.DrawString(title.c_str(), static_cast<INT>(title.size()), font.get(), row, &format, &brush);
         }
         graphics.Restore(saved);
         return graphics.GetLastStatus() == Ok;

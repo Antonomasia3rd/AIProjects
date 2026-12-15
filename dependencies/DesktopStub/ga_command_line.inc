@@ -3103,7 +3103,10 @@ static bool ApplyCommandLinePersistentSettings()
             aip::content::Configuration prospective; std::wstring issue;
             if (!aip::content::ReadConfiguration([&](const wchar_t* section, const wchar_t* key, const wchar_t* fallback) {
                 std::wstring read; return aip::ReadIniValueFromDoc(document, section, key, read) ? read : std::wstring(fallback);
-            }, prospective, issue, ContentAsusEventsFromDocument(document))) return false;
+            }, prospective, issue, ContentAsusEventsFromDocument(document))) {
+                if (!issue.empty()) g_commandLine.applyError = issue;
+                return false;
+            }
         }
         return ValidateCommandLinePresetDocument(text, g_commandLine.applyError);
     };

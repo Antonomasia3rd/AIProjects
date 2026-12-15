@@ -30,9 +30,12 @@ import {
 import { recordEvent } from "./eventLog.js";
 import { findRecentAuditActor, type AuditActor } from "./audit.js";
 import { runStartupCatchup } from "./backfill.js";
-import { runStartupReconciliation } from "./reconcile.js";
 import {
-  advanceAuditCursor,
+  advanceLiveAuditCursor,
+  resetAuditReconciliationState,
+  runStartupReconciliation
+} from "./reconcile.js";
+import {
   claimAuditEntry,
   enqueueGuildAuditTask,
   isTimeoutAuditEntry,
@@ -579,6 +582,43 @@ async function logLeaderStartup(client: Client): Promise<void> {
 }
 
 export function createDiscordClient(): Client {
+  resetAuditReconciliationState();
+
+  const recentBans = new Map<string, number>();
+  const RECENT_BAN_TTL_MS = 15_000;
+  const recordRecentBan = (guildId: string, userId: string): void => {
+    const now = Date.now();
+    for (const [key, expiresAt] of recentBans) {
+      if (expiresAt <= now) recentBans.delete(key);
+    }
+    recentBans.set(`${guildId}:${userId}`, now + RECENT_BAN_TTL_MS);
+  };
+  const wasRecentlyBanned = (guildId: string, userId: string): boolean => {
+    const key = `${guildId}:${userId}`;
+    const expiresAt = recentBans.get(key);
+    if (!expiresAt) return false;
+    if (expiresAt <= Date.now()) {
+      recentBans.delete(key);
+      return false;
+    }
+    return true;
+  };
+
+  const seenMessageDeleteAudits = new Map<string, { count: number; seenAt: number }>();
+  const SEEN_DELETE_AUDIT_TTL_MS = 60_000;
+  const pruneSeenDeleteAudits = (now: number): void => {
+    for (const [id, info] of seenMessageDeleteAudits) {
+      if (now - info.seenAt > SEEN_DELETE_AUDIT_TTL_MS) {
+        seenMessageDeleteAudits.delete(id);
+      }
+    }
+    while (seenMessageDeleteAudits.size > 500) {
+      const oldest = seenMessageDeleteAudits.keys().next().value;
+      if (!oldest) break;
+      seenMessageDeleteAudits.delete(oldest);
+    }
+  };
+
   const client = new Client({
     intents: [
       GatewayIntentBits.Guilds,
@@ -592,6 +632,7 @@ export function createDiscordClient(): Client {
     ],
     partials: [
       Partials.Channel,
+      Partials.GuildMember,
       Partials.Message,
       Partials.Reaction,
       Partials.User
@@ -933,12 +974,33 @@ export function createDiscordClient(): Client {
 
       let deletedBy = null;
       if (cached && message.guild) {
+        const now = Date.now();
+        pruneSeenDeleteAudits(now);
+        const candidateCounts = new Map<string, number>();
         deletedBy = await findRecentAuditActor(
           message.guild,
           AuditLogEvent.MessageDelete,
           cached.author_id,
-          10_000
+          10_000,
+          (entry) => {
+            const extra = entry.extra as
+              | { channel?: { id?: string } | null; count?: number }
+              | null
+              | undefined;
+            if (extra?.channel?.id !== message.channelId) return false;
+            const count = typeof extra?.count === "number" ? extra.count : 1;
+            const seen = seenMessageDeleteAudits.get(entry.id);
+            if (seen && count <= seen.count) return false;
+            candidateCounts.set(entry.id, count);
+            return true;
+          }
         );
+        if (deletedBy) {
+          seenMessageDeleteAudits.set(deletedBy.entryId, {
+            count: candidateCounts.get(deletedBy.entryId) ?? 1,
+            seenAt: Date.now()
+          });
+        }
       }
 
       const embed = new EmbedBuilder()
@@ -1200,14 +1262,28 @@ export function createDiscordClient(): Client {
       const settings = await getGuildSettings(member.guild.id);
       if (!settings.logging_enabled) return;
 
-      // Audit-log entries can lag the gateway event slightly.
+      // Audit-log entries and GuildBanAdd can lag GuildMemberRemove slightly.
       await sleep(500);
+      if (wasRecentlyBanned(member.guild.id, member.id)) return;
+
       const kick = await findRecentAuditActor(
         member.guild,
         AuditLogEvent.MemberKick,
         member.id,
         12_000
       );
+      if (!kick) {
+        const ban = await findRecentAuditActor(
+          member.guild,
+          AuditLogEvent.MemberBanAdd,
+          member.id,
+          12_000
+        );
+        if (ban) {
+          recordRecentBan(member.guild.id, member.id);
+          return;
+        }
+      }
 
       const joinedAt = member.joinedAt;
       const title = kick ? "🥾 Member kicked" : "👋 Member left";
@@ -1282,10 +1358,138 @@ export function createDiscordClient(): Client {
   });
 
   client.on(Events.GuildMemberUpdate, async (oldMember, newMember) => {
-    if (oldMember.partial) return;
     try {
       const settings = await getGuildSettings(newMember.guild.id);
       if (!settings.logging_enabled) return;
+
+      if (oldMember.partial) {
+        const now = Date.now();
+        const roleLogs = await newMember.guild
+          .fetchAuditLogs({ type: AuditLogEvent.MemberRoleUpdate, limit: 6 })
+          .catch(() => null);
+        const roleEntry = roleLogs?.entries.find(
+          (entry) =>
+            entry.targetId === newMember.id &&
+            now - entry.createdTimestamp >= -5_000 &&
+            now - entry.createdTimestamp <= 10_000
+        );
+        if (roleEntry) {
+          const extractRoleIds = (key: "$add" | "$remove"): string[] => {
+            const change = roleEntry.changes.find((c) => c.key === key);
+            if (!change || !Array.isArray(change.new)) return [];
+            return (change.new as Array<{ id?: unknown }>)
+              .map((item) => (typeof item?.id === "string" ? item.id : null))
+              .filter((id): id is string => Boolean(id));
+          };
+          const added = extractRoleIds("$add");
+          const removed = extractRoleIds("$remove");
+          if (added.length || removed.length) {
+            const audit: AuditActor = roleEntry.executor
+              ? {
+                  id: roleEntry.executor.id,
+                  tag: roleEntry.executor.tag ?? roleEntry.executor.username ?? roleEntry.executor.id,
+                  reason: roleEntry.reason ?? null,
+                  entryId: roleEntry.id
+                }
+              : null;
+            const embed = new EmbedBuilder()
+              .setTitle("🎭 Member roles changed")
+              .addFields({
+                name: "Member",
+                value: authorLabel(
+                  newMember.id,
+                  newMember.user.tag,
+                  newMember.user.bot
+                )
+              })
+              .setTimestamp();
+            if (added.length) {
+              embed.addFields({
+                name: "Added",
+                value: trunc(added.map((id) => `<@&${id}>`).join("\n"))
+              });
+            }
+            if (removed.length) {
+              embed.addFields({
+                name: "Removed",
+                value: trunc(removed.map((id) => `<@&${id}>`).join("\n"))
+              });
+            }
+            embed.addFields({
+              name: "Changed by",
+              value: audit
+                ? `<@${audit.id}> (\`${audit.id}\`)${audit.reason ? `\nReason: ${trunc(audit.reason, 500)}` : ""}\nAudit entry: \`${audit.entryId}\``
+                : "*Unknown / no matching audit entry*"
+            });
+            await sendLog(client, newMember.guild.id, "members", embed);
+            await recordEvent({
+              guildId: newMember.guild.id,
+              eventType: "member.roles",
+              actorId: audit?.id ?? null,
+              targetId: newMember.id,
+              data: { added, removed, auditActor: audit }
+            });
+          }
+        }
+
+        const nickLogs = await newMember.guild
+          .fetchAuditLogs({ type: AuditLogEvent.MemberUpdate, limit: 6 })
+          .catch(() => null);
+        const nickEntry = nickLogs?.entries.find(
+          (entry) =>
+            entry.targetId === newMember.id &&
+            now - entry.createdTimestamp >= -5_000 &&
+            now - entry.createdTimestamp <= 10_000 &&
+            entry.changes.some((change) => change.key === "nick")
+        );
+        if (nickEntry) {
+          const nickChange = nickEntry.changes.find((change) => change.key === "nick");
+          const beforeNick = typeof nickChange?.old === "string" ? nickChange.old : null;
+          const afterNick = typeof nickChange?.new === "string" ? nickChange.new : newMember.nickname ?? null;
+          const audit: AuditActor = nickEntry.executor
+            ? {
+                id: nickEntry.executor.id,
+                tag: nickEntry.executor.tag ?? nickEntry.executor.username ?? nickEntry.executor.id,
+                reason: nickEntry.reason ?? null,
+                entryId: nickEntry.id
+              }
+            : null;
+          const embed = new EmbedBuilder()
+            .setTitle("📝 Nickname changed")
+            .addFields(
+              {
+                name: "Member",
+                value: authorLabel(
+                  newMember.id,
+                  newMember.user.tag,
+                  newMember.user.bot
+                )
+              },
+              { name: "Before", value: beforeNick ?? "*No nickname*" },
+              { name: "After", value: afterNick ?? "*No nickname*" },
+              {
+                name: "Changed by",
+                value: audit
+                  ? `<@${audit.id}> (\`${audit.id}\`)${audit.reason ? `\nReason: ${trunc(audit.reason, 500)}` : ""}\nAudit entry: \`${audit.entryId}\``
+                  : "*Unknown / no matching audit entry*"
+              }
+            )
+            .setTimestamp();
+          await sendLog(client, newMember.guild.id, "members", embed);
+          await recordEvent({
+            guildId: newMember.guild.id,
+            eventType: "member.nickname",
+            actorId: audit?.id ?? null,
+            targetId: newMember.id,
+            data: {
+              before: beforeNick,
+              after: afterNick,
+              auditActor: audit
+            }
+          });
+        }
+        return;
+      }
 
       if (oldMember.nickname !== newMember.nickname) {
         const audit = await findRecentAuditActor(
@@ -1481,7 +1685,7 @@ Audit entry: \`${audit.entryId}\``
           await logGenericAuditEntry(client, guild, entry, "live");
         }
         if (lifecycleAbort.signal.aborted) return;
-        await advanceAuditCursor(guild.id, entry.id);
+        await advanceLiveAuditCursor(guild.id, entry.id);
         return;
       }
 
@@ -1490,14 +1694,14 @@ Audit entry: \`${audit.entryId}\``
       );
       if (!timeoutChange) {
         if (lifecycleAbort.signal.aborted) return;
-        await advanceAuditCursor(guild.id, entry.id);
+        await advanceLiveAuditCursor(guild.id, entry.id);
         return;
       }
 
       const targetId = entry.targetId;
       if (!targetId) {
         if (lifecycleAbort.signal.aborted) return;
-        await advanceAuditCursor(guild.id, entry.id);
+        await advanceLiveAuditCursor(guild.id, entry.id);
         return;
       }
 
@@ -1638,7 +1842,7 @@ Audit entry: \`${audit.entryId}\``
         }
       });
       if (lifecycleAbort.signal.aborted) return;
-      await advanceAuditCursor(guild.id, entry.id);
+      await advanceLiveAuditCursor(guild.id, entry.id);
     } catch (error) {
       if (claimed) {
         await unclaimAuditEntry(guild.id, entry.id).catch(() => undefined);
@@ -1649,6 +1853,7 @@ Audit entry: \`${audit.entryId}\``
   });
 
   client.on(Events.GuildBanAdd, async (ban) => {
+    recordRecentBan(ban.guild.id, ban.user.id);
     try {
       const settings = await getGuildSettings(ban.guild.id);
       if (!settings.logging_enabled) return;

@@ -501,7 +501,14 @@ static bool ClearLiveTileIfRequested(bool& handled, std::wstring& failure)
     const bool claimed = TryClaimPendingFile(clearPath, claimedPath);
     const std::wstring& readPath = claimed ? claimedPath : clearPath;
     std::wstring requestText;
-    (void)ReadUtf8BomTextFile(readPath, requestText);
+    if (!ReadUtf8BomTextFile(readPath, requestText))
+    {
+        if (claimed)
+            RestoreOrDiscardClaimedFile(claimedPath, clearPath);
+        failure = L"The pending Live Tile clear request could not be read in background task.";
+        AppendActivationLog(failure + L" Path=" + readPath);
+        return false;
+    }
     bool clearPrimary = false;
     std::vector<std::wstring> secondaryIds;
     {

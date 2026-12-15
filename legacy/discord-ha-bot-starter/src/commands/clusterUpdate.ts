@@ -253,7 +253,7 @@ export const clusterUpdateCommand: BotCommand = {
           value: node.node_id
         }))
     ]
-      .filter((choice) => !query || choice.value === "*" || choice.name.toLowerCase().includes(query))
+      .filter((choice) => !query || choice.value.toLowerCase().includes(query) || choice.name.toLowerCase().includes(query))
       .slice(0, 25);
 
     await interaction.respond(choices);

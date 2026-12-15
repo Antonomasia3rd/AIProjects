@@ -880,8 +880,19 @@ static void RefreshGallerySource()
 {
 #ifndef DESKTOPSTUB_INERT_HARDWARE
     aip::gallery::runtime::Input input; std::wstring error;
-    if (CaptureGalleryConfiguration(input, error)) g_galleryRuntime.Refresh(input);
-    else { input.configuration.enabled = false; g_galleryRuntime.Refresh(input); }
+    if (CaptureGalleryConfiguration(input, error)) {
+        g_galleryRuntime.Refresh(input);
+        return;
+    }
+    static std::atomic<ULONGLONG> s_lastGalleryConfigErrorLogTick{0};
+    const ULONGLONG now = GetTickCount64();
+    ULONGLONG previous = s_lastGalleryConfigErrorLogTick.load();
+    if (previous == 0 || now - previous >= 30000ULL) {
+        if (s_lastGalleryConfigErrorLogTick.compare_exchange_strong(previous, now)) {
+            Log(L"[!] Could not read gallery configuration; retaining previous gallery state: %ls",
+                error.empty() ? L"unknown error" : error.c_str());
+        }
+    }
 #endif
 }
 static aip::content::Snapshot GallerySnapshotForFrame(const aip::gallery::runtime::Frame& source)

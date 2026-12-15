@@ -666,25 +666,65 @@ static bool Appx_Clear_LiveTileBare(std::wstring& failureMessage,bool shutdownPo
     }
 }
 
+static bool TryClaimPendingLiveTileXmlFile(const std::wstring& sourcePath, std::wstring& claimedPath)
+{
+    claimedPath.clear();
+    static volatile LONG s_claimSeq = 0;
+    const LONG seq = InterlockedIncrement(&s_claimSeq);
+    std::wstring candidate = sourcePath + L".processing." +
+        std::to_wstring(GetCurrentProcessId()) + L"." +
+        std::to_wstring(GetTickCount64()) + L"." +
+        std::to_wstring(static_cast<unsigned long>(seq));
+    if (MoveFileExW(sourcePath.c_str(), candidate.c_str(), 0))
+    {
+        claimedPath = std::move(candidate);
+        return true;
+    }
+    return false;
+}
+
+static void RestoreOrDiscardClaimedLiveTileXmlFile(const std::wstring& claimedPath, const std::wstring& originalPath)
+{
+    if (claimedPath.empty())
+        return;
+    if (!MoveFileExW(claimedPath.c_str(), originalPath.c_str(), 0))
+        DeleteFileW(claimedPath.c_str());
+}
+
 static bool Appx_Update_LiveTileFromPendingXmlForActivationStub(std::wstring& failureMessage)
 {
     failureMessage.clear();
 
     std::wstring tileXml;
     const auto pendingPath = PendingLiveTileXmlPath();
-    const auto pendingAttributes = GetFileAttributesW(pendingPath.c_str());
-    const auto pendingError = pendingAttributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
-    if (pendingAttributes != INVALID_FILE_ATTRIBUTES ||
-        (pendingError != ERROR_FILE_NOT_FOUND && pendingError != ERROR_PATH_NOT_FOUND)) {
+    std::wstring claimedPath;
+    const bool claimed = TryClaimPendingLiveTileXmlFile(pendingPath, claimedPath);
+    const DWORD claimError = claimed ? ERROR_SUCCESS : GetLastError();
+    if (claimed || (claimError != ERROR_FILE_NOT_FOUND && claimError != ERROR_PATH_NOT_FOUND)) {
+        const std::wstring& readPath = claimed ? claimedPath : pendingPath;
         std::vector<BYTE> pendingBytes;
         const auto maximumLegacyBytes = 2u *
             (aip::tile_notification::MaximumXmlUtf8Bytes + aip::tile_notification::MaximumHeaderCharacters) + 4u;
-        if (!aip::ReadWholeFileBytes(pendingPath, pendingBytes, maximumLegacyBytes) ||
-            !DecodeTextBytes(pendingBytes, tileXml) || TrimCopy(tileXml).empty()) {
+        const bool readOk = aip::ReadWholeFileBytes(readPath, pendingBytes, maximumLegacyBytes);
+        const bool decodedOk = readOk && DecodeTextBytes(pendingBytes, tileXml);
+        if (!readOk || !decodedOk || TrimCopy(tileXml).empty()) {
+            if (claimed) {
+                if (readOk)
+                    DeleteFileW(claimedPath.c_str());
+                else
+                    RestoreOrDiscardClaimedLiveTileXmlFile(claimedPath, pendingPath);
+            }
             failureMessage = L"The pending tile notification payload could not be read or was empty.";
             return false;
         }
-        return Appx_Update_LiveTileXmlBare(tileXml, failureMessage);
+        if (!Appx_Update_LiveTileXmlBare(tileXml, failureMessage)) {
+            if (claimed)
+                RestoreOrDiscardClaimedLiveTileXmlFile(claimedPath, pendingPath);
+            return false;
+        }
+        if (claimed)
+            DeleteFileW(claimedPath.c_str());
+        return true;
     }
 
     // Manual tile clicks can happen without a freshly queued XML request. In

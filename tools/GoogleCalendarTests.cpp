@@ -99,6 +99,22 @@ void FetchTests(){
          Reply(response,R"({"timeZone":"UTC","items":[{"id":"plain-1","summary":"Plain event","start":{"dateTime":"2026-10-24T08:00:00+07:00"},"end":{"dateTime":"2026-10-24T09:00:00+07:00"}}]})");return true;};
      std::vector<Event> plainEvents;Check(FetchEvents(plainCfg,start,start+7*86400,plainEvents,error,{},plainHooks)&&plainEvents.size()==1&&plainEvents[0].id==L"plain-1"&&unprotectCalls==0,
          "plaintext GoogleCalendar.RefreshToken fetches events directly without invoking DPAPI unprotect");}
+    {auto directCfg=Config();directCfg.calendarId=L"direct@example.test";auto directHooks=BaseHooks();int listCalls=0;
+     directHooks.http=[&](const aip::HttpFetchOptions& options,aip::HttpFetchResponse& response,std::wstring&){
+         if(options.url==L"https://oauth2.googleapis.com/token"){Reply(response,tokens);return true;}
+         if(options.url.find(L"calendarList")!=std::wstring::npos){++listCalls;Reply(response,calendars);return true;}
+         Reply(response,R"({"timeZone":"Asia/Tokyo","items":[{"id":"ad-1","summary":"Tokyo all day","start":{"date":"2026-10-24"},"end":{"date":"2026-10-25"}}]})");return true;};
+     std::vector<Event> directEvents;Check(FetchEvents(directCfg,start,start+7*86400,directEvents,error,{},directHooks)&&directEvents.size()==1&&
+         directEvents[0].allDay&&directEvents[0].calendarTimeZone==L"Asia/Tokyo"&&listCalls==0,
+         "non-UTC events.list top-level timeZone resolves all-day timezone directly without calling calendarList");}
+    {auto caseCfg=Config();caseCfg.calendarId=L"FIXTURE@EXAMPLE.TEST";auto caseHooks=BaseHooks();
+     caseHooks.http=[&](const aip::HttpFetchOptions& options,aip::HttpFetchResponse& response,std::wstring&){
+         if(options.url==L"https://oauth2.googleapis.com/token"){Reply(response,tokens);return true;}
+         if(options.url.find(L"calendarList")!=std::wstring::npos){Reply(response,calendars);return true;}
+         Reply(response,R"({"timeZone":"UTC","items":[{"id":"ad-2","summary":"Fallback all day","start":{"date":"2026-10-24"},"end":{"date":"2026-10-25"}}]})");return true;};
+     std::vector<Event> caseEvents;Check(FetchEvents(caseCfg,start,start+7*86400,caseEvents,error,{},caseHooks)&&caseEvents.size()==1&&
+         caseEvents[0].allDay&&caseEvents[0].calendarTimeZone==L"Asia/Jakarta",
+         "calendarList fallback compares calendar.id case-insensitively");}
     session.Clear();Check(session.accessToken.empty()&&session.expires==0,"disconnect clears cached bearer material");
 }
 void TimeZoneTests(){std::wstring windows;Check(ResolveIanaWindowsTimeZone(L"Asia/Jakarta",windows)&&windows==L"SE Asia Standard Time","OS ICU maps Indonesian calendar zone without small hardcoded alias list");

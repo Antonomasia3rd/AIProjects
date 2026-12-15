@@ -196,19 +196,17 @@ function Test-ForbiddenFormatSpecifiers {
     $violations = New-Object System.Collections.Generic.List[string]
     $strippedText = [regex]::Replace(
         $Mod.Text,
-        '/\*[\s\S]*?\*/',
-        { param($m) [regex]::Replace($m.Value, '[^\r\n]', ' ') }
+        '((?:u8|[LuU])?"(?:\\[\s\S]|[^"\\])*"|(?:u8|[LuU])?''(?:\\[\s\S]|[^''\\])*'')|//[^\r\n]*|/\*[\s\S]*?\*/',
+        {
+            param($m)
+            if ($m.Groups[1].Success) { return $m.Groups[1].Value }
+            return [regex]::Replace($m.Value, '[^\r\n]', ' ')
+        }
     )
     $lines = $strippedText -split "\r?\n"
     for ($i = 0; $i -lt $lines.Length; $i++) {
         $line = $lines[$i]
-        if ($line -match '^\s*//') { continue }
-        $codeLine = [regex]::Replace(
-            $line,
-            '("(?:\\.|[^"\\])*")|//.*$',
-            { param($m) if ($m.Groups[1].Success) { $m.Groups[1].Value } else { '' } }
-        )
-        if ($codeLine -match 'L?"(?:\\.|%%|%(?!%)|[^"\\%])*%(?:[-+ #0]*(?:\*|\d+)?(?:\.(?:\*|\d+))?)(?:z[duoxXi]|ll[duoxXi]|hh[duoxXi]|j[duoxXi]|t[duoxXi])') {
+        if ($line -match 'L?"(?:\\.|%%|%(?!%)|[^"\\%])*%(?:[-+ #0]*(?:\*|\d+)?(?:\.(?:\*|\d+))?)(?:z[duoxXi]|ll[duoxXi]|hh[duoxXi]|j[duoxXi]|t[duoxXi])') {
             $violations.Add("$($Mod.FileName):$($i + 1): $($line.Trim())")
         }
     }

@@ -310,6 +310,7 @@ async function runHistoryScan(
 ): Promise<void> {
   let output: fs.WriteStream | null = null;
   let gzip: ReturnType<typeof createGzip> | null = null;
+  let stagePath: string | null = null;
 
   try {
     const settings = await getGuildSettings(guild.id);
@@ -326,7 +327,7 @@ async function runHistoryScan(
     await fsp.mkdir(dir, { recursive: true });
 
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    const stagePath = path.join(dir, `history-${stamp}.jsonl.gz`);
+    stagePath = path.join(dir, `history-${stamp}.jsonl.gz`);
     job.stagePath = stagePath;
 
     output = fs.createWriteStream(stagePath, { flags: "wx" });
@@ -413,6 +414,9 @@ async function runHistoryScan(
         JSON.stringify(manifest, null, 2),
         "utf8"
       );
+    } else if (stagePath) {
+      await fsp.unlink(stagePath).catch(() => undefined);
+      job.stagePath = null;
     }
 
     job.currentChannelId = null;
@@ -421,6 +425,10 @@ async function runHistoryScan(
   } catch (error) {
     gzip?.destroy();
     output?.destroy();
+    if (stagePath) {
+      await fsp.unlink(stagePath).catch(() => undefined);
+      job.stagePath = null;
+    }
     job.currentChannelId = null;
     job.finishedAt = new Date();
     job.status = "failed";
