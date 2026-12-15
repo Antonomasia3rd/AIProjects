@@ -2,10 +2,11 @@
 // @id              rhythm-doctor-desktop-enhancements
 // @name            Rhythm Doctor Desktop Enhancements
 // @description     Enhances Rhythm Doctor's real desktop window-dance mode: gives every auxiliary window its own taskbar button and syncs the real Windows wallpaper with Desktop Color events
-// @version         0.8.2
+// @version         0.9.0
 // @author          ChatGPT, Claude, Gemini
 // @include         Rhythm Doctor.exe
-// @compilerOptions -lole32 -lshell32 -luuid -lgdi32 -ld2d1 -ld3d11 -ldxgi -lwindowscodecs
+// @include         explorer.exe
+// @compilerOptions -lole32 -lshell32 -luuid -lgdi32 -ld2d1 -ld3d11 -ldxgi -lwindowscodecs -lcomctl32
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
@@ -232,7 +233,10 @@ raised-desktop `Progman` layering and classic Windows 10/11 `WorkerW` layering):
   $description: Dangerous diagnostic. Off by default. Requires starting a fresh level after enabling; disabling and restarting the game restores the stock creation path. May affect z-order, minimization and cleanup.
 - enableWallpaperSync: 1
   $name: Sync real desktop wallpaper with Desktop Color events
-  $description: Mirrors Rhythm Doctor's simulated DesktopColor level events onto your real Windows wallpaper when playing in real desktop window-dance mode. No explorer.exe injection or disk writes.
+  $description: Mirrors Rhythm Doctor's simulated DesktopColor level events onto your real Windows wallpaper when playing in real desktop window-dance mode.
+- useExplorerComposition: 1
+  $name: Use Explorer DirectComposition backdrop hook (Windows 11 24H2+)
+  $description: Attaches a zero-copy GPU HueRotation/ArithmeticComposite backdrop visual directly to explorer.exe's CWallpaperWindow (instant startup, zero pixel jump). Automatically falls back to the in-process Direct2D overlay on older Windows builds.
 - wallpaperColorMode: hue
   $name: Wallpaper color effect mode
   $description: How DesktopColor events transform your real wallpaper.
@@ -268,6 +272,8 @@ raised-desktop `Progman` layering and classic Windows 10/11 `WorkerW` layering):
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <wincodec.h>
+#include <commctrl.h>
+#include <inspectable.h>
 
 #include <algorithm>
 #include <cmath>
@@ -310,6 +316,8 @@ std::wstring g_hostWindowClass = L"UnityWndClass";
 DWORD g_pollMs = 250;
 DWORD g_hostRestoreGraceMs = 1000;
 bool g_enableWallpaperSync = true;
+bool g_useExplorerComposition = true;
+bool g_isExplorerProcess = false;
 std::wstring g_wallpaperColorMode = L"hue";
 int g_wallpaperEffectIntensity = 100;
 int g_wallpaperFps = 60;
@@ -2797,6 +2805,1585 @@ class DesktopWallpaperRenderer {
     ID2D1Effect* m_colorMatrixEffect = nullptr;
 };
 
+}  // namespace wallpaper_sync
+
+// ============================================================================
+// Explorer DirectComposition Wallpaper Backdrop Hook (Windows 11 24H2+ / 26100+)
+// ============================================================================
+// Hooks explorer.exe's CWallpaperWindow visual tree (symbol-free, self-verifying
+// via QueryInterface) and attaches a Windows.UI.Composition SpriteVisual using
+// Compositor::CreateBackdropBrush() + HueRotation -> ArithmeticComposite at the
+// top of CWallpaperWindow's root ContainerVisual. Zero bitmap copies, zero WIC
+// decode, zero pixel jump, full multi-monitor/DPI/slideshow/HDR fidelity.
+
+namespace explorer_wallpaper {
+
+constexpr uint32_t kIpcMagic = 0x52445750u;  // 'RDWP'
+constexpr uint32_t kIpcVersion = 1u;
+constexpr wchar_t kIpcMappingName[] =
+    L"Local\\RhythmDoctorDesktopEnhancements_WallpaperIPC_v1";
+constexpr wchar_t kMsgSyncName[] =
+    L"RhythmDoctorDesktopEnhancements_WallpaperSync_v1";
+constexpr wchar_t kMsgAttachName[] =
+    L"RhythmDoctorDesktopEnhancements_WallpaperAttach_v1";
+constexpr wchar_t kMsgDetachName[] =
+    L"RhythmDoctorDesktopEnhancements_WallpaperDetach_v1";
+constexpr UINT_PTR kSubclassId = 0x52445750u;
+constexpr UINT_PTR kWatchdogTimerId = 0x52445751u;
+
+struct WallpaperIpcState {
+    uint32_t magic;
+    uint32_t version;
+    volatile LONG explorerReady;
+    DWORD explorerPid;
+    uint64_t explorerWorkerHwnd;
+
+    // Seqlock: odd = writer in progress, even = stable snapshot
+    volatile LONG seq;
+    DWORD ownerPid;
+    ULONGLONG lastTickMs;
+    int32_t active;
+    int32_t mode;          // 0 = hue, 1 = tint, 2 = overlay
+    int32_t intensityPct;  // 0..100
+    float r;
+    float g;
+    float b;
+    float baseR;
+    float baseG;
+    float baseB;
+};
+
+class WallpaperIpcChannel {
+public:
+    bool EnsureOpen() {
+        if (m_view) return true;
+        m_mapping = CreateFileMappingW(
+            INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
+            sizeof(WallpaperIpcState), kIpcMappingName);
+        if (!m_mapping) return false;
+        m_view = static_cast<WallpaperIpcState*>(MapViewOfFile(
+            m_mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(WallpaperIpcState)));
+        if (!m_view) {
+            CloseHandle(m_mapping);
+            m_mapping = nullptr;
+            return false;
+        }
+        if (m_view->magic != kIpcMagic || m_view->version != kIpcVersion) {
+            ZeroMemory(m_view, sizeof(WallpaperIpcState));
+            m_view->magic = kIpcMagic;
+            m_view->version = kIpcVersion;
+        }
+        return true;
+    }
+
+    void Close() {
+        if (m_view) {
+            UnmapViewOfFile(m_view);
+            m_view = nullptr;
+        }
+        if (m_mapping) {
+            CloseHandle(m_mapping);
+            m_mapping = nullptr;
+        }
+    }
+
+    WallpaperIpcState* View() { return m_view; }
+
+    bool GetReadyExplorerWorker(HWND& outWorkerHwnd) {
+        outWorkerHwnd = nullptr;
+        if (!EnsureOpen()) return false;
+        if (InterlockedCompareExchange(&m_view->explorerReady, 0, 0) == 0) {
+            return false;
+        }
+        HWND hwnd = reinterpret_cast<HWND>(
+            static_cast<uintptr_t>(m_view->explorerWorkerHwnd));
+        DWORD expectedPid = m_view->explorerPid;
+        if (!hwnd || expectedPid == 0 || !IsWindow(hwnd)) {
+            return false;
+        }
+        DWORD actualPid = 0;
+        GetWindowThreadProcessId(hwnd, &actualPid);
+        if (actualPid != expectedPid) {
+            return false;
+        }
+        outWorkerHwnd = hwnd;
+        return true;
+    }
+
+    void PublishGameState(bool active, int mode, int intensityPct,
+                          float r, float g, float b,
+                          float baseR, float baseG, float baseB) {
+        if (!EnsureOpen()) return;
+        InterlockedIncrement(&m_view->seq);  // odd (writing)
+        MemoryBarrier();
+        m_view->ownerPid = GetCurrentProcessId();
+        m_view->lastTickMs = GetTickCount64();
+        m_view->active = active ? 1 : 0;
+        m_view->mode = mode;
+        m_view->intensityPct = intensityPct;
+        m_view->r = r;
+        m_view->g = g;
+        m_view->b = b;
+        m_view->baseR = baseR;
+        m_view->baseG = baseG;
+        m_view->baseB = baseB;
+        MemoryBarrier();
+        InterlockedIncrement(&m_view->seq);  // even (stable)
+    }
+
+    bool ReadGameState(WallpaperIpcState& out) {
+        if (!EnsureOpen()) return false;
+        for (int attempt = 0; attempt < 8; ++attempt) {
+            LONG s1 = InterlockedCompareExchange(&m_view->seq, 0, 0);
+            if ((s1 & 1) != 0) {
+                YieldProcessor();
+                continue;
+            }
+            MemoryBarrier();
+            out = *m_view;
+            MemoryBarrier();
+            LONG s2 = InterlockedCompareExchange(&m_view->seq, 0, 0);
+            if (s1 == s2) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+private:
+    HANDLE m_mapping = nullptr;
+    WallpaperIpcState* m_view = nullptr;
+};
+
+static int ModeStringToInt(const std::wstring& mode) {
+    if (_wcsicmp(mode.c_str(), L"tint") == 0) return 1;
+    if (_wcsicmp(mode.c_str(), L"overlay") == 0) return 2;
+    return 0;  // hue
+}
+
+// --- Minimal raw WinRT / Windows.UI.Composition ABI definitions ---
+// Verified against microsoft/windows-rs metadata; avoids Windows SDK C++/WinRT
+// header dependencies under Windhawk's Clang + MinGW-w64 toolchain.
+
+struct WrtColor {
+    uint8_t A;
+    uint8_t R;
+    uint8_t G;
+    uint8_t B;
+};
+
+struct WrtVector2 {
+    float X;
+    float Y;
+};
+
+struct WrtVector3 {
+    float X;
+    float Y;
+    float Z;
+};
+
+struct WrtVector4 {
+    float X;
+    float Y;
+    float Z;
+    float W;
+};
+
+struct WrtMatrix3x2 {
+    float M11, M12, M21, M22, M31, M32;
+};
+
+struct WrtMatrix4x4 {
+    float M[16];
+};
+
+struct WrtQuaternion {
+    float X, Y, Z, W;
+};
+
+enum WrtGraphicsEffectPropertyMapping : int32_t {
+    kPropMapUnknown = 0,
+    kPropMapDirect = 1,
+    kPropMapVectorX = 2,
+    kPropMapVectorY = 3,
+    kPropMapVectorZ = 4,
+    kPropMapVectorW = 5,
+    kPropMapRectToVector4 = 6,
+    kPropMapRadiansToDegrees = 7,
+};
+
+static const GUID kIidICompositor = {
+    0xb403ca50, 0x7f8c, 0x4e83, {0x98, 0x5f, 0xcc, 0x45, 0x06, 0x00, 0x36, 0xd8}};
+static const GUID kIidICompositor2 = {
+    0x735081dc, 0x5e24, 0x45da, {0xa3, 0x8f, 0xe3, 0x2c, 0xc3, 0x49, 0xa9, 0xa0}};
+static const GUID kIidICompositionObject = {
+    0xbcb4ad45, 0x7609, 0x4550, {0x93, 0x4f, 0x16, 0x00, 0x2a, 0x68, 0xfd, 0xed}};
+static const GUID kIidIVisual = {
+    0x117e202d, 0xa859, 0x4c89, {0x87, 0x3b, 0xc2, 0xaa, 0x56, 0x67, 0x88, 0xe3}};
+static const GUID kIidIContainerVisual = {
+    0x02f6bc74, 0xed20, 0x4773, {0xaf, 0xe6, 0xd4, 0x9b, 0x4a, 0x93, 0xdb, 0x32}};
+static const GUID kIidIVisualCollection = {
+    0x8b745505, 0xfd3e, 0x4a98, {0x84, 0xa8, 0xe9, 0x49, 0x46, 0x8c, 0x6b, 0xcb}};
+static const GUID kIidISpriteVisual = {
+    0x08e05581, 0x1ad1, 0x4f97, {0x97, 0x57, 0x40, 0x2d, 0x76, 0xe4, 0x23, 0x3b}};
+static const GUID kIidICompositionBrush = {
+    0xab0d7608, 0x30c0, 0x40e9, {0xb5, 0x68, 0xb6, 0x0a, 0x6b, 0xd1, 0xfb, 0x46}};
+static const GUID kIidICompositionColorBrush = {
+    0x2b264c5e, 0xbf35, 0x4831, {0x86, 0x42, 0xcf, 0x70, 0xc2, 0x0f, 0xff, 0x2f}};
+static const GUID kIidICompositionEffectBrush = {
+    0xbf7f795e, 0x83cc, 0x44bf, {0xa4, 0x47, 0x3e, 0x3c, 0x07, 0x17, 0x89, 0xec}};
+static const GUID kIidICompositionPropertySet = {
+    0xc9d6d202, 0x5f67, 0x4453, {0x91, 0x17, 0x9e, 0xad, 0xd4, 0x30, 0xd3, 0xc2}};
+static const GUID kIidICompositionEffectSourceParameterFactory = {
+    0xb3d9f276, 0xaba3, 0x4724, {0xac, 0xf3, 0xd0, 0x39, 0x74, 0x64, 0xdb, 0x1c}};
+static const GUID kIidIGraphicsEffect = {
+    0xcb51c0ce, 0x8fe6, 0x4636, {0xb2, 0x02, 0x86, 0x1f, 0xaa, 0x07, 0xd8, 0xf3}};
+static const GUID kIidIGraphicsEffectSource = {
+    0x2d8f9ddc, 0x4339, 0x4eb9, {0x92, 0x16, 0xf9, 0xde, 0xb7, 0x56, 0x58, 0xa2}};
+static const GUID kIidIGraphicsEffectD2D1Interop = {
+    0x2fc57384, 0xa068, 0x44d7, {0xa3, 0x31, 0x30, 0x98, 0x2f, 0xcf, 0x71, 0x77}};
+static const GUID kIidIPropertyValueStatics = {
+    0x629bdbc8, 0xd932, 0x4ff4, {0x96, 0xb9, 0x8d, 0x96, 0xc5, 0xc1, 0xe8, 0x58}};
+static const GUID kIidIIterableHString = {
+    0xe2fcc7c1, 0x3bfc, 0x5a0b, {0xb2, 0xb0, 0x72, 0xe7, 0x69, 0xd1, 0xcb, 0x7e}};
+static const GUID kIidIIteratorHString = {
+    0x8c304ebb, 0x6615, 0x50a4, {0x88, 0x29, 0x87, 0x9e, 0xcd, 0x44, 0x32, 0x36}};
+static const GUID kClsidD2D1HueRotationEffect = {
+    0x0f4458ec, 0x4b32, 0x491b, {0x9e, 0x85, 0xbd, 0x73, 0xf4, 0x4d, 0x3e, 0xb6}};
+static const GUID kClsidD2D1ArithmeticCompositeEffect = {
+    0xfc151437, 0x049a, 0x4784, {0xa2, 0x4a, 0xf1, 0xc4, 0xda, 0xf2, 0x09, 0x87}};
+
+struct IWrtGraphicsEffect : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_Name(HSTRING* name) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Name(HSTRING name) = 0;
+};
+
+struct IWrtGraphicsEffectD2D1Interop : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE GetEffectId(GUID* id) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetNamedPropertyMapping(
+        LPCWSTR name, UINT* index,
+        WrtGraphicsEffectPropertyMapping* mapping) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetPropertyCount(UINT* count) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetProperty(
+        UINT index, IInspectable** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetSource(
+        UINT index, IInspectable** source) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetSourceCount(UINT* count) = 0;
+};
+
+struct IWrtIteratorHString : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_Current(HSTRING* current) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_HasCurrent(unsigned char* hasCurrent) = 0;
+    virtual HRESULT STDMETHODCALLTYPE MoveNext(unsigned char* hasCurrent) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetMany(
+        UINT32 capacity, HSTRING* value, UINT32* actual) = 0;
+};
+
+struct IWrtIterableHString : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE First(IWrtIteratorHString** first) = 0;
+};
+
+struct IWrtPropertyValueStatics : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE CreateEmpty(IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateUInt8(uint8_t v, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateInt16(int16_t v, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateUInt16(uint16_t v, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateInt32(int32_t v, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateUInt32(uint32_t v, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateInt64(int64_t v, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateUInt64(uint64_t v, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateSingle(float v, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateDouble(double v, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateChar16(wchar_t v, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateBoolean(unsigned char v, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateString(HSTRING v, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateInspectable(IInspectable* v, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateGuid(GUID v, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateDateTime(int64_t v, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateTimeSpan(int64_t v, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreatePoint(WrtVector2 v, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateSize(WrtVector2 v, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateRect(WrtVector4 v, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateUInt8Array(UINT32 n, const uint8_t* p, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateInt16Array(UINT32 n, const int16_t* p, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateUInt16Array(UINT32 n, const uint16_t* p, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateInt32Array(UINT32 n, const int32_t* p, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateUInt32Array(UINT32 n, const uint32_t* p, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateInt64Array(UINT32 n, const int64_t* p, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateUInt64Array(UINT32 n, const uint64_t* p, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateSingleArray(UINT32 n, const float* p, IInspectable** out) = 0;
+};
+
+struct IWrtCompositionEffectSourceParameterFactory : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE Create(
+        HSTRING name, IInspectable** result) = 0;
+};
+
+struct IWrtCompositionPropertySet : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE InsertColor(HSTRING key, WrtColor val) = 0;
+    virtual HRESULT STDMETHODCALLTYPE InsertMatrix3x2(HSTRING key, WrtMatrix3x2 val) = 0;
+    virtual HRESULT STDMETHODCALLTYPE InsertMatrix4x4(HSTRING key, WrtMatrix4x4 val) = 0;
+    virtual HRESULT STDMETHODCALLTYPE InsertQuaternion(HSTRING key, WrtQuaternion val) = 0;
+    virtual HRESULT STDMETHODCALLTYPE InsertScalar(HSTRING key, float val) = 0;
+    virtual HRESULT STDMETHODCALLTYPE InsertVector2(HSTRING key, WrtVector2 val) = 0;
+    virtual HRESULT STDMETHODCALLTYPE InsertVector3(HSTRING key, WrtVector3 val) = 0;
+    virtual HRESULT STDMETHODCALLTYPE InsertVector4(HSTRING key, WrtVector4 val) = 0;
+};
+
+struct IWrtCompositionObject : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_Compositor(IInspectable** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Dispatcher(IInspectable** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Properties(IWrtCompositionPropertySet** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE StartAnimation(HSTRING name, IInspectable* anim) = 0;
+    virtual HRESULT STDMETHODCALLTYPE StopAnimation(HSTRING name) = 0;
+};
+
+struct IWrtCompositionColorBrush : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_Color(WrtColor* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Color(WrtColor value) = 0;
+};
+
+struct IWrtCompositionEffectBrush : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE GetSourceParameter(HSTRING name, IInspectable** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetSourceParameter(HSTRING name, IInspectable* source) = 0;
+};
+
+struct IWrtCompositionEffectFactory : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE CreateBrush(IWrtCompositionEffectBrush** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_ExtendedError(HRESULT* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_LoadStatus(int32_t* value) = 0;
+};
+
+struct IWrtVisual : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_AnchorPoint(WrtVector2* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_AnchorPoint(WrtVector2 value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_BackfaceVisibility(int32_t* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_BackfaceVisibility(int32_t value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_BorderMode(int32_t* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_BorderMode(int32_t value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_CenterPoint(WrtVector3* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_CenterPoint(WrtVector3 value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Clip(IInspectable** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Clip(IInspectable* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_CompositeMode(int32_t* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_CompositeMode(int32_t value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_IsVisible(unsigned char* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_IsVisible(unsigned char value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Offset(WrtVector3* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Offset(WrtVector3 value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Opacity(float* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Opacity(float value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Orientation(WrtQuaternion* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Orientation(WrtQuaternion value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Parent(IInspectable** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_RotationAngle(float* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_RotationAngle(float value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_RotationAngleInDegrees(float* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_RotationAngleInDegrees(float value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_RotationAxis(WrtVector3* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_RotationAxis(WrtVector3 value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Scale(WrtVector3* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Scale(WrtVector3 value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Size(WrtVector2* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Size(WrtVector2 value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_TransformMatrix(WrtMatrix4x4* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_TransformMatrix(WrtMatrix4x4 value) = 0;
+};
+
+struct IWrtVisualCollection : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_Count(int32_t* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE InsertAbove(IWrtVisual* newChild, IWrtVisual* sibling) = 0;
+    virtual HRESULT STDMETHODCALLTYPE InsertAtBottom(IWrtVisual* newChild) = 0;
+    virtual HRESULT STDMETHODCALLTYPE InsertAtTop(IWrtVisual* newChild) = 0;
+    virtual HRESULT STDMETHODCALLTYPE InsertBelow(IWrtVisual* newChild, IWrtVisual* sibling) = 0;
+    virtual HRESULT STDMETHODCALLTYPE Remove(IWrtVisual* child) = 0;
+    virtual HRESULT STDMETHODCALLTYPE RemoveAll() = 0;
+};
+
+struct IWrtContainerVisual : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_Children(IWrtVisualCollection** value) = 0;
+};
+
+struct IWrtSpriteVisual : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_Brush(IInspectable** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_Brush(IInspectable* value) = 0;
+};
+
+struct IWrtCompositor : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE CreateColorKeyFrameAnimation(IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateColorBrush(IWrtCompositionColorBrush** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateColorBrushWithColor(WrtColor color, IWrtCompositionColorBrush** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateContainerVisual(IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateCubicBezierEasingFunction(WrtVector2 c1, WrtVector2 c2, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateEffectFactory(IWrtGraphicsEffect* effect, IWrtCompositionEffectFactory** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateEffectFactoryWithProperties(
+        IWrtGraphicsEffect* effect, IWrtIterableHString* animatableProps,
+        IWrtCompositionEffectFactory** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateExpressionAnimation(IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateExpressionAnimationWithExpression(HSTRING expr, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateInsetClip(IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateInsetClipWithInsets(float l, float t, float r, float b, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateLinearEasingFunction(IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreatePropertySet(IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateQuaternionKeyFrameAnimation(IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateScalarKeyFrameAnimation(IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateScopedBatch(int32_t batchType, IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateSpriteVisual(IWrtSpriteVisual** out) = 0;
+};
+
+struct IWrtCompositor2 : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE CreateAmbientLight(IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateAnimationGroup(IInspectable** out) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateBackdropBrush(IInspectable** out) = 0;
+};
+
+// Dynamic combase.dll WinRT helpers (no extra link library needed).
+struct CombaseApi {
+    using RoGetActivationFactoryFn = HRESULT(WINAPI*)(HSTRING, REFIID, void**);
+    using WindowsCreateStringFn = HRESULT(WINAPI*)(LPCWSTR, UINT32, HSTRING*);
+    using WindowsDeleteStringFn = HRESULT(WINAPI*)(HSTRING);
+    using WindowsDuplicateStringFn = HRESULT(WINAPI*)(HSTRING, HSTRING*);
+
+    RoGetActivationFactoryFn RoGetActivationFactory = nullptr;
+    WindowsCreateStringFn WindowsCreateString = nullptr;
+    WindowsDeleteStringFn WindowsDeleteString = nullptr;
+    WindowsDuplicateStringFn WindowsDuplicateString = nullptr;
+
+    bool Init() {
+        if (RoGetActivationFactory && WindowsCreateString &&
+            WindowsDeleteString && WindowsDuplicateString) {
+            return true;
+        }
+        HMODULE mod = GetModuleHandleW(L"combase.dll");
+        if (!mod) mod = LoadLibraryW(L"combase.dll");
+        if (!mod) return false;
+        auto load = [mod](const char* name, auto& fn) {
+            void* p = reinterpret_cast<void*>(GetProcAddress(mod, name));
+            fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(p);
+        };
+        load("RoGetActivationFactory", RoGetActivationFactory);
+        load("WindowsCreateString", WindowsCreateString);
+        load("WindowsDeleteString", WindowsDeleteString);
+        load("WindowsDuplicateString", WindowsDuplicateString);
+        return RoGetActivationFactory && WindowsCreateString &&
+               WindowsDeleteString && WindowsDuplicateString;
+    }
+};
+
+static CombaseApi g_combase;
+
+class ScopedHString {
+public:
+    ScopedHString() = default;
+    explicit ScopedHString(const wchar_t* s) { Set(s); }
+    ~ScopedHString() { Reset(); }
+    ScopedHString(const ScopedHString&) = delete;
+    ScopedHString& operator=(const ScopedHString&) = delete;
+
+    bool Set(const wchar_t* s) {
+        Reset();
+        if (!s || !g_combase.WindowsCreateString) return false;
+        return SUCCEEDED(g_combase.WindowsCreateString(
+            s, static_cast<UINT32>(wcslen(s)), &m_hstr));
+    }
+
+    void Reset() {
+        if (m_hstr && g_combase.WindowsDeleteString) {
+            g_combase.WindowsDeleteString(m_hstr);
+        }
+        m_hstr = nullptr;
+    }
+
+    HSTRING Get() const { return m_hstr; }
+
+private:
+    HSTRING m_hstr = nullptr;
+};
+
+// Lightweight COM IIterator<HSTRING> / IIterable<HSTRING> for animatable property names.
+class StringArrayIterator final : public IWrtIteratorHString {
+public:
+    explicit StringArrayIterator(std::vector<std::wstring> items)
+        : m_items(std::move(items)) {}
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown) ||
+            IsEqualIID(riid, IID_IInspectable) ||
+            IsEqualIID(riid, kIidIIteratorHString)) {
+            *ppv = static_cast<IWrtIteratorHString*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return static_cast<ULONG>(InterlockedIncrement(&m_ref));
+    }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG c = static_cast<ULONG>(InterlockedDecrement(&m_ref));
+        if (c == 0) delete this;
+        return c;
+    }
+    HRESULT STDMETHODCALLTYPE GetIids(ULONG* iidCount, IID** iids) override {
+        if (iidCount) *iidCount = 0;
+        if (iids) *iids = nullptr;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetRuntimeClassName(HSTRING* name) override {
+        if (name) *name = nullptr;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetTrustLevel(TrustLevel* level) override {
+        if (level) *level = BaseTrust;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_Current(HSTRING* current) override {
+        if (!current) return E_POINTER;
+        *current = nullptr;
+        if (m_index >= m_items.size()) return static_cast<HRESULT>(0x8000000BL);
+        const std::wstring& s = m_items[m_index];
+        return g_combase.WindowsCreateString(
+            s.c_str(), static_cast<UINT32>(s.size()), current);
+    }
+    HRESULT STDMETHODCALLTYPE get_HasCurrent(unsigned char* hasCurrent) override {
+        if (!hasCurrent) return E_POINTER;
+        *hasCurrent = (m_index < m_items.size()) ? 1 : 0;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE MoveNext(unsigned char* hasCurrent) override {
+        if (!hasCurrent) return E_POINTER;
+        if (m_index < m_items.size()) ++m_index;
+        *hasCurrent = (m_index < m_items.size()) ? 1 : 0;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetMany(
+        UINT32 capacity, HSTRING* value, UINT32* actual) override {
+        if (!actual) return E_POINTER;
+        UINT32 count = 0;
+        while (count < capacity && m_index < m_items.size()) {
+            const std::wstring& s = m_items[m_index];
+            HRESULT hr = g_combase.WindowsCreateString(
+                s.c_str(), static_cast<UINT32>(s.size()), &value[count]);
+            if (FAILED(hr)) break;
+            ++count;
+            ++m_index;
+        }
+        *actual = count;
+        return S_OK;
+    }
+
+private:
+    volatile LONG m_ref = 1;
+    std::vector<std::wstring> m_items;
+    size_t m_index = 0;
+};
+
+class StringArrayIterable final : public IWrtIterableHString {
+public:
+    explicit StringArrayIterable(std::vector<std::wstring> items)
+        : m_items(std::move(items)) {}
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown) ||
+            IsEqualIID(riid, IID_IInspectable) ||
+            IsEqualIID(riid, kIidIIterableHString)) {
+            *ppv = static_cast<IWrtIterableHString*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return static_cast<ULONG>(InterlockedIncrement(&m_ref));
+    }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG c = static_cast<ULONG>(InterlockedDecrement(&m_ref));
+        if (c == 0) delete this;
+        return c;
+    }
+    HRESULT STDMETHODCALLTYPE GetIids(ULONG* iidCount, IID** iids) override {
+        if (iidCount) *iidCount = 0;
+        if (iids) *iids = nullptr;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetRuntimeClassName(HSTRING* name) override {
+        if (name) *name = nullptr;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetTrustLevel(TrustLevel* level) override {
+        if (level) *level = BaseTrust;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE First(IWrtIteratorHString** first) override {
+        if (!first) return E_POINTER;
+        *first = new StringArrayIterator(m_items);
+        return S_OK;
+    }
+
+private:
+    volatile LONG m_ref = 1;
+    std::vector<std::wstring> m_items;
+};
+
+// Custom IGraphicsEffect + IGraphicsEffectD2D1Interop node for CLSID_D2D1HueRotation.
+class HueRotationEffectNode final
+    : public IWrtGraphicsEffect,
+      public IWrtGraphicsEffectD2D1Interop {
+public:
+    HueRotationEffectNode(IWrtPropertyValueStatics* propStatics,
+                          IInspectable* source)
+        : m_propStatics(propStatics), m_source(source) {
+        if (m_propStatics) m_propStatics->AddRef();
+        if (m_source) m_source->AddRef();
+        m_name.Set(L"Hue");
+    }
+    ~HueRotationEffectNode() {
+        if (m_source) m_source->Release();
+        if (m_propStatics) m_propStatics->Release();
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown) ||
+            IsEqualIID(riid, IID_IInspectable) ||
+            IsEqualIID(riid, kIidIGraphicsEffect) ||
+            IsEqualIID(riid, kIidIGraphicsEffectSource)) {
+            *ppv = static_cast<IWrtGraphicsEffect*>(this);
+            AddRef();
+            return S_OK;
+        }
+        if (IsEqualIID(riid, kIidIGraphicsEffectD2D1Interop)) {
+            *ppv = static_cast<IWrtGraphicsEffectD2D1Interop*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return static_cast<ULONG>(InterlockedIncrement(&m_ref));
+    }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG c = static_cast<ULONG>(InterlockedDecrement(&m_ref));
+        if (c == 0) delete this;
+        return c;
+    }
+    HRESULT STDMETHODCALLTYPE GetIids(ULONG* iidCount, IID** iids) override {
+        if (iidCount) *iidCount = 0;
+        if (iids) *iids = nullptr;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetRuntimeClassName(HSTRING* name) override {
+        if (name) *name = nullptr;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetTrustLevel(TrustLevel* level) override {
+        if (level) *level = BaseTrust;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_Name(HSTRING* name) override {
+        if (!name) return E_POINTER;
+        return g_combase.WindowsDuplicateString(m_name.Get(), name);
+    }
+    HRESULT STDMETHODCALLTYPE put_Name(HSTRING) override { return S_OK; }
+
+    HRESULT STDMETHODCALLTYPE GetEffectId(GUID* id) override {
+        if (!id) return E_POINTER;
+        *id = kClsidD2D1HueRotationEffect;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetNamedPropertyMapping(
+        LPCWSTR name, UINT* index,
+        WrtGraphicsEffectPropertyMapping* mapping) override {
+        if (!name || !index || !mapping) return E_INVALIDARG;
+        if (_wcsicmp(name, L"Angle") == 0) {
+            *index = 0u;  // D2D1_HUEROTATION_PROP_ANGLE (degrees)
+            *mapping = kPropMapDirect;
+            return S_OK;
+        }
+        return E_INVALIDARG;
+    }
+    HRESULT STDMETHODCALLTYPE GetPropertyCount(UINT* count) override {
+        if (!count) return E_POINTER;
+        *count = 1u;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetProperty(
+        UINT index, IInspectable** value) override {
+        if (!value) return E_POINTER;
+        *value = nullptr;
+        if (index == 0u && m_propStatics) {
+            return m_propStatics->CreateSingle(0.0f, value);
+        }
+        return E_INVALIDARG;
+    }
+    HRESULT STDMETHODCALLTYPE GetSource(
+        UINT index, IInspectable** source) override {
+        if (!source) return E_POINTER;
+        *source = nullptr;
+        if (index == 0u && m_source) {
+            m_source->AddRef();
+            *source = m_source;
+            return S_OK;
+        }
+        return E_INVALIDARG;
+    }
+    HRESULT STDMETHODCALLTYPE GetSourceCount(UINT* count) override {
+        if (!count) return E_POINTER;
+        *count = 1u;
+        return S_OK;
+    }
+
+private:
+    volatile LONG m_ref = 1;
+    IWrtPropertyValueStatics* m_propStatics = nullptr;
+    IInspectable* m_source = nullptr;
+    ScopedHString m_name;
+};
+
+// Custom IGraphicsEffect + IGraphicsEffectD2D1Interop node for CLSID_D2D1ArithmeticComposite.
+class ArithmeticCompositeEffectNode final
+    : public IWrtGraphicsEffect,
+      public IWrtGraphicsEffectD2D1Interop {
+public:
+    ArithmeticCompositeEffectNode(IWrtPropertyValueStatics* propStatics,
+                                  IInspectable* source1,
+                                  IInspectable* source2)
+        : m_propStatics(propStatics), m_source1(source1), m_source2(source2) {
+        if (m_propStatics) m_propStatics->AddRef();
+        if (m_source1) m_source1->AddRef();
+        if (m_source2) m_source2->AddRef();
+        m_name.Set(L"Arith");
+    }
+    ~ArithmeticCompositeEffectNode() {
+        if (m_source2) m_source2->Release();
+        if (m_source1) m_source1->Release();
+        if (m_propStatics) m_propStatics->Release();
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown) ||
+            IsEqualIID(riid, IID_IInspectable) ||
+            IsEqualIID(riid, kIidIGraphicsEffect) ||
+            IsEqualIID(riid, kIidIGraphicsEffectSource)) {
+            *ppv = static_cast<IWrtGraphicsEffect*>(this);
+            AddRef();
+            return S_OK;
+        }
+        if (IsEqualIID(riid, kIidIGraphicsEffectD2D1Interop)) {
+            *ppv = static_cast<IWrtGraphicsEffectD2D1Interop*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return static_cast<ULONG>(InterlockedIncrement(&m_ref));
+    }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG c = static_cast<ULONG>(InterlockedDecrement(&m_ref));
+        if (c == 0) delete this;
+        return c;
+    }
+    HRESULT STDMETHODCALLTYPE GetIids(ULONG* iidCount, IID** iids) override {
+        if (iidCount) *iidCount = 0;
+        if (iids) *iids = nullptr;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetRuntimeClassName(HSTRING* name) override {
+        if (name) *name = nullptr;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetTrustLevel(TrustLevel* level) override {
+        if (level) *level = BaseTrust;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_Name(HSTRING* name) override {
+        if (!name) return E_POINTER;
+        return g_combase.WindowsDuplicateString(m_name.Get(), name);
+    }
+    HRESULT STDMETHODCALLTYPE put_Name(HSTRING) override { return S_OK; }
+
+    HRESULT STDMETHODCALLTYPE GetEffectId(GUID* id) override {
+        if (!id) return E_POINTER;
+        *id = kClsidD2D1ArithmeticCompositeEffect;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetNamedPropertyMapping(
+        LPCWSTR name, UINT* index,
+        WrtGraphicsEffectPropertyMapping* mapping) override {
+        if (!name || !index || !mapping) return E_INVALIDARG;
+        if (_wcsicmp(name, L"MultiplyAmount") == 0) {
+            *index = 0u;
+            *mapping = kPropMapVectorX;
+            return S_OK;
+        }
+        if (_wcsicmp(name, L"Source1Amount") == 0) {
+            *index = 0u;
+            *mapping = kPropMapVectorY;
+            return S_OK;
+        }
+        if (_wcsicmp(name, L"Source2Amount") == 0) {
+            *index = 0u;
+            *mapping = kPropMapVectorZ;
+            return S_OK;
+        }
+        if (_wcsicmp(name, L"Offset") == 0) {
+            *index = 0u;
+            *mapping = kPropMapVectorW;
+            return S_OK;
+        }
+        return E_INVALIDARG;
+    }
+    HRESULT STDMETHODCALLTYPE GetPropertyCount(UINT* count) override {
+        if (!count) return E_POINTER;
+        *count = 2u;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetProperty(
+        UINT index, IInspectable** value) override {
+        if (!value) return E_POINTER;
+        *value = nullptr;
+        if (!m_propStatics) return E_FAIL;
+        if (index == 0u) {
+            const float coeffs[4] = {0.0f, 1.0f, 0.0f, 0.0f};
+            return m_propStatics->CreateSingleArray(4u, coeffs, value);
+        }
+        if (index == 1u) {
+            return m_propStatics->CreateBoolean(1, value);
+        }
+        return E_INVALIDARG;
+    }
+    HRESULT STDMETHODCALLTYPE GetSource(
+        UINT index, IInspectable** source) override {
+        if (!source) return E_POINTER;
+        *source = nullptr;
+        if (index == 0u && m_source1) {
+            m_source1->AddRef();
+            *source = m_source1;
+            return S_OK;
+        }
+        if (index == 1u && m_source2) {
+            m_source2->AddRef();
+            *source = m_source2;
+            return S_OK;
+        }
+        return E_INVALIDARG;
+    }
+    HRESULT STDMETHODCALLTYPE GetSourceCount(UINT* count) override {
+        if (!count) return E_POINTER;
+        *count = 2u;
+        return S_OK;
+    }
+
+private:
+    volatile LONG m_ref = 1;
+    IWrtPropertyValueStatics* m_propStatics = nullptr;
+    IInspectable* m_source1 = nullptr;
+    IInspectable* m_source2 = nullptr;
+    ScopedHString m_name;
+};
+
+static bool IsReadableMemory(const void* ptr, size_t bytes) {
+    if (!ptr || reinterpret_cast<uintptr_t>(ptr) < 0x10000u) return false;
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(ptr, &mbi, sizeof(mbi)) == 0) return false;
+    if (mbi.State != MEM_COMMIT) return false;
+    const DWORD prot = mbi.Protect & 0xFFu;
+    if (prot == PAGE_NOACCESS || (mbi.Protect & PAGE_GUARD)) return false;
+    uintptr_t start = reinterpret_cast<uintptr_t>(ptr);
+    uintptr_t regionEnd =
+        reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    return start + bytes <= regionEnd;
+}
+
+static bool IsPointerInModule(const void* ptr, HMODULE mod) {
+    if (!ptr || !mod) return false;
+    auto base = reinterpret_cast<uintptr_t>(mod);
+    auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (!IsReadableMemory(dos, sizeof(IMAGE_DOS_HEADER)) ||
+        dos->e_magic != IMAGE_DOS_SIGNATURE) {
+        return false;
+    }
+    auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+    if (!IsReadableMemory(nt, sizeof(IMAGE_NT_HEADERS)) ||
+        nt->Signature != IMAGE_NT_SIGNATURE) {
+        return false;
+    }
+    uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
+    return addr >= base && addr < base + nt->OptionalHeader.SizeOfImage;
+}
+
+static uint8_t FloatToByte(float v) {
+    v = std::max(0.0f, std::min(1.0f, v));
+    return static_cast<uint8_t>(v * 255.0f + 0.5f);
+}
+
+static bool IsProcessAlive(DWORD pid) {
+    if (pid == 0) return false;
+    HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (!h) return false;
+    bool alive = (WaitForSingleObject(h, 0) == WAIT_TIMEOUT);
+    CloseHandle(h);
+    return alive;
+}
+
+// Singleton controller running inside explorer.exe (on WorkerW's UI thread).
+class ExplorerCompositionHost {
+public:
+    bool Init() {
+        m_wmSync = RegisterWindowMessageW(kMsgSyncName);
+        m_wmAttach = RegisterWindowMessageW(kMsgAttachName);
+        m_wmDetach = RegisterWindowMessageW(kMsgDetachName);
+        if (!m_wmSync || !m_wmAttach || !m_wmDetach) return false;
+
+        m_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!m_stopEvent) return false;
+
+        m_attachThread = CreateThread(
+            nullptr, 0, &AttachThreadProc, this, 0, nullptr);
+        return m_attachThread != nullptr;
+    }
+
+    void Shutdown() {
+        if (m_stopEvent) SetEvent(m_stopEvent);
+        if (m_attachThread) {
+            WaitForSingleObject(m_attachThread, 3000);
+            CloseHandle(m_attachThread);
+            m_attachThread = nullptr;
+        }
+        HWND hwnd = m_workerHwnd.load(std::memory_order_acquire);
+        if (hwnd && IsWindow(hwnd)) {
+            SendMessageTimeoutW(
+                hwnd, m_wmDetach, 0, 0,
+                SMTO_ABORTIFHUNG | SMTO_NORMAL, 2000, nullptr);
+        }
+        if (m_ipc.View()) {
+            InterlockedExchange(&m_ipc.View()->explorerReady, 0);
+            m_ipc.View()->explorerWorkerHwnd = 0;
+        }
+        m_ipc.Close();
+        if (m_stopEvent) {
+            CloseHandle(m_stopEvent);
+            m_stopEvent = nullptr;
+        }
+    }
+
+private:
+    static ExplorerCompositionHost* s_instance;
+
+    static HWND FindCWallpaperWindowHwnd() {
+        HWND progman = FindWindowW(L"Progman", nullptr);
+        if (!progman) return nullptr;
+        HMODULE shell32 = GetModuleHandleW(L"shell32.dll");
+        if (!shell32) return nullptr;
+        DWORD selfPid = GetCurrentProcessId();
+
+        HWND child = nullptr;
+        while ((child = FindWindowExW(progman, child, L"WorkerW", nullptr)) !=
+               nullptr) {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(child, &pid);
+            if (pid != selfPid) continue;
+            auto* pObj = reinterpret_cast<const BYTE*>(
+                GetWindowLongPtrW(child, 0));
+            if (!IsReadableMemory(pObj, 0x60)) continue;
+            const void* vtbl = *reinterpret_cast<const void* const*>(pObj);
+            if (!IsPointerInModule(vtbl, shell32)) continue;
+            HWND storedHwnd = *reinterpret_cast<const HWND*>(pObj + 0x08);
+            if (storedHwnd != child) continue;
+            return child;
+        }
+        return nullptr;
+    }
+
+    static DWORD WINAPI AttachThreadProc(LPVOID param) {
+        auto* self = static_cast<ExplorerCompositionHost*>(param);
+        // Wait up to 30 seconds for Progman -> WorkerW (CWallpaperWindow) on
+        // fresh explorer.exe startup, or attach immediately if already running.
+        for (int attempt = 0; attempt < 60; ++attempt) {
+            if (WaitForSingleObject(self->m_stopEvent, 0) == WAIT_OBJECT_0) {
+                return 0;
+            }
+            HWND worker = FindCWallpaperWindowHwnd();
+            if (worker) {
+                if (self->AttachOnWorkerThread(worker)) {
+                    return 0;
+                }
+            }
+            if (WaitForSingleObject(self->m_stopEvent, 500) == WAIT_OBJECT_0) {
+                return 0;
+            }
+        }
+        if (g_logWallpaperSync) {
+            Wh_Log(L"EXPLORER-WP: CWallpaperWindow not found (pre-24H2 or classic desktop); in-process fallback will be used");
+        }
+        return 0;
+    }
+
+    bool AttachOnWorkerThread(HWND worker) {
+        DWORD tid = GetWindowThreadProcessId(worker, nullptr);
+        if (!tid) return false;
+        s_instance = this;
+        m_pendingAttachHwnd = worker;
+        m_attachSucceeded = false;
+
+        HHOOK hook = SetWindowsHookExW(
+            WH_CALLWNDPROC, &OneShotAttachHookProc, nullptr, tid);
+        if (!hook) {
+            Wh_Log(L"EXPLORER-WP: SetWindowsHookExW failed err=%lu",
+                   GetLastError());
+            return false;
+        }
+        SendMessageTimeoutW(
+            worker, m_wmAttach, 0, 0,
+            SMTO_ABORTIFHUNG | SMTO_NORMAL, 2000, nullptr);
+        UnhookWindowsHookEx(hook);
+        return m_attachSucceeded;
+    }
+
+    static LRESULT CALLBACK OneShotAttachHookProc(
+        int code, WPARAM wParam, LPARAM lParam) {
+        if (code == HC_ACTION && lParam && s_instance) {
+            const auto* cwp = reinterpret_cast<const CWPSTRUCT*>(lParam);
+            if (cwp->hwnd == s_instance->m_pendingAttachHwnd &&
+                cwp->message == s_instance->m_wmAttach) {
+                s_instance->OnUiThreadAttach(cwp->hwnd);
+            }
+        }
+        return CallNextHookEx(nullptr, code, wParam, lParam);
+    }
+
+    static LRESULT CALLBACK WorkerWSubclassProc(
+        HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
+        UINT_PTR subclassId, DWORD_PTR refData) {
+        auto* self = reinterpret_cast<ExplorerCompositionHost*>(refData);
+        if (self) {
+            if (msg == self->m_wmSync) {
+                self->OnUiThreadSync();
+                return 0;
+            }
+            if (msg == self->m_wmDetach) {
+                self->OnUiThreadDetach(hwnd);
+                RemoveWindowSubclass(hwnd, &WorkerWSubclassProc, subclassId);
+                return 0;
+            }
+            if (msg == WM_TIMER && wParam == kWatchdogTimerId) {
+                self->OnUiThreadWatchdog(hwnd);
+                return 0;
+            }
+            if (msg == WM_NCDESTROY) {
+                self->OnUiThreadDetach(hwnd);
+                RemoveWindowSubclass(hwnd, &WorkerWSubclassProc, subclassId);
+            }
+        }
+        return DefSubclassProc(hwnd, msg, wParam, lParam);
+    }
+
+    // Self-verifying extraction of CWallpaperWindow's Compositor and Root ContainerVisual.
+    bool ExtractWallpaperComposition(HWND worker) {
+        const auto* pObj =
+            reinterpret_cast<const BYTE*>(GetWindowLongPtrW(worker, 0));
+        if (!IsReadableMemory(pObj, 0x90)) return false;
+
+        // Probe known Win11 24H2/25H2 offset (+0x38 -> Composition* -> +0x10 ICompositor*)
+        // with a safe fallback scan across [+0x20..+0x80].
+        auto tryCompositorPtr = [&](const void* rawPtr) -> bool {
+            if (!IsReadableMemory(rawPtr, sizeof(void*))) return false;
+            auto* unk = const_cast<IUnknown*>(
+                reinterpret_cast<const IUnknown*>(rawPtr));
+            // Verify vtable pointer is readable before calling QI.
+            const void* vtbl = *reinterpret_cast<const void* const*>(rawPtr);
+            if (!IsReadableMemory(vtbl, 3 * sizeof(void*))) return false;
+
+            IWrtCompositor* comp = nullptr;
+            IWrtCompositor2* comp2 = nullptr;
+            if (SUCCEEDED(unk->QueryInterface(
+                    kIidICompositor, reinterpret_cast<void**>(&comp))) &&
+                comp) {
+                if (SUCCEEDED(comp->QueryInterface(
+                        kIidICompositor2, reinterpret_cast<void**>(&comp2))) &&
+                    comp2) {
+                    m_compositor = comp;
+                    m_compositor2 = comp2;
+                    return true;
+                }
+                comp->Release();
+            }
+            return false;
+        };
+
+        auto probeCompositionAt = [&](size_t off) -> bool {
+            const void* pComp =
+                *reinterpret_cast<const void* const*>(pObj + off);
+            if (!IsReadableMemory(pComp, 0x20)) return false;
+            const auto* compBytes = reinterpret_cast<const BYTE*>(pComp);
+            const void* inner =
+                *reinterpret_cast<const void* const*>(compBytes + 0x10);
+            if (tryCompositorPtr(inner)) return true;
+            return tryCompositorPtr(pComp);
+        };
+
+        if (!probeCompositionAt(0x38)) {
+            for (size_t off = 0x20; off <= 0x80; off += sizeof(void*)) {
+                if (off == 0x38) continue;
+                if (probeCompositionAt(off)) break;
+            }
+        }
+        if (!m_compositor || !m_compositor2) return false;
+
+        // Probe known root SpriteVisual/ContainerVisual at +0x50, fallback [+0x30..+0x90].
+        auto probeRootAt = [&](size_t off) -> bool {
+            const void* rawPtr =
+                *reinterpret_cast<const void* const*>(pObj + off);
+            if (!IsReadableMemory(rawPtr, sizeof(void*))) return false;
+            const void* vtbl = *reinterpret_cast<const void* const*>(rawPtr);
+            if (!IsReadableMemory(vtbl, 3 * sizeof(void*))) return false;
+            auto* unk = const_cast<IUnknown*>(
+                reinterpret_cast<const IUnknown*>(rawPtr));
+            IWrtSpriteVisual* sprite = nullptr;
+            IWrtContainerVisual* container = nullptr;
+            if (SUCCEEDED(unk->QueryInterface(
+                    kIidISpriteVisual, reinterpret_cast<void**>(&sprite))) &&
+                sprite) {
+                bool ok = SUCCEEDED(sprite->QueryInterface(
+                              kIidIContainerVisual,
+                              reinterpret_cast<void**>(&container))) &&
+                          container != nullptr;
+                sprite->Release();
+                if (ok) {
+                    m_rootContainer = container;
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        if (!probeRootAt(0x50)) {
+            for (size_t off = 0x30; off <= 0x90; off += sizeof(void*)) {
+                if (off == 0x50) continue;
+                if (probeRootAt(off)) break;
+            }
+        }
+        return m_rootContainer != nullptr;
+    }
+
+    bool BuildEffectPipeline() {
+        if (!g_combase.Init()) return false;
+
+        ScopedHString propClassName(L"Windows.Foundation.PropertyValue");
+        HRESULT hr = g_combase.RoGetActivationFactory(
+            propClassName.Get(), kIidIPropertyValueStatics,
+            reinterpret_cast<void**>(&m_propStatics));
+        if (FAILED(hr) || !m_propStatics) {
+            Wh_Log(L"EXPLORER-WP: PropertyValue factory failed hr=0x%08X",
+                   static_cast<unsigned>(hr));
+            return false;
+        }
+
+        ScopedHString srcParamClass(
+            L"Windows.UI.Composition.CompositionEffectSourceParameter");
+        hr = g_combase.RoGetActivationFactory(
+            srcParamClass.Get(), kIidICompositionEffectSourceParameterFactory,
+            reinterpret_cast<void**>(&m_srcParamFactory));
+        if (FAILED(hr) || !m_srcParamFactory) {
+            Wh_Log(L"EXPLORER-WP: SourceParameter factory failed hr=0x%08X",
+                   static_cast<unsigned>(hr));
+            return false;
+        }
+
+        ScopedHString backdropName(L"Backdrop");
+        ScopedHString tintName(L"Tint");
+        IInspectable* srcBackdrop = nullptr;
+        IInspectable* srcTint = nullptr;
+        hr = m_srcParamFactory->Create(backdropName.Get(), &srcBackdrop);
+        if (FAILED(hr) || !srcBackdrop) return false;
+        hr = m_srcParamFactory->Create(tintName.Get(), &srcTint);
+        if (FAILED(hr) || !srcTint) {
+            srcBackdrop->Release();
+            return false;
+        }
+
+        auto* hueNode = new HueRotationEffectNode(m_propStatics, srcBackdrop);
+        auto* arithNode = new ArithmeticCompositeEffectNode(
+            m_propStatics, static_cast<IWrtGraphicsEffect*>(hueNode), srcTint);
+
+        auto* animProps = new StringArrayIterable({
+            L"Hue.Angle",
+            L"Arith.MultiplyAmount",
+            L"Arith.Source1Amount",
+            L"Arith.Source2Amount",
+            L"Arith.Offset",
+        });
+
+        IWrtCompositionEffectFactory* factory = nullptr;
+        hr = m_compositor->CreateEffectFactoryWithProperties(
+            static_cast<IWrtGraphicsEffect*>(arithNode), animProps, &factory);
+
+        animProps->Release();
+        arithNode->Release();
+        hueNode->Release();
+        srcTint->Release();
+        srcBackdrop->Release();
+
+        if (FAILED(hr) || !factory) {
+            Wh_Log(L"EXPLORER-WP: CreateEffectFactoryWithProperties failed hr=0x%08X",
+                   static_cast<unsigned>(hr));
+            return false;
+        }
+
+        int32_t loadStatus = -1;
+        HRESULT extErr = S_OK;
+        factory->get_LoadStatus(&loadStatus);
+        factory->get_ExtendedError(&extErr);
+        if (loadStatus != 0) {
+            Wh_Log(L"EXPLORER-WP: EffectFactory loadStatus=%d extErr=0x%08X",
+                   loadStatus, static_cast<unsigned>(extErr));
+            factory->Release();
+            return false;
+        }
+
+        hr = factory->CreateBrush(&m_effectBrush);
+        factory->Release();
+        if (FAILED(hr) || !m_effectBrush) {
+            Wh_Log(L"EXPLORER-WP: CreateBrush failed hr=0x%08X",
+                   static_cast<unsigned>(hr));
+            return false;
+        }
+
+        IWrtCompositionObject* brushObj = nullptr;
+        hr = m_effectBrush->QueryInterface(
+            kIidICompositionObject, reinterpret_cast<void**>(&brushObj));
+        if (FAILED(hr) || !brushObj) return false;
+        hr = brushObj->get_Properties(&m_effectProps);
+        brushObj->Release();
+        if (FAILED(hr) || !m_effectProps) return false;
+
+        hr = m_compositor2->CreateBackdropBrush(&m_backdropBrush);
+        if (FAILED(hr) || !m_backdropBrush) {
+            Wh_Log(L"EXPLORER-WP: CreateBackdropBrush failed hr=0x%08X",
+                   static_cast<unsigned>(hr));
+            return false;
+        }
+
+        WrtColor white{255, 255, 255, 255};
+        hr = m_compositor->CreateColorBrushWithColor(white, &m_tintBrush);
+        if (FAILED(hr) || !m_tintBrush) return false;
+
+        IInspectable* backdropAsBrush = nullptr;
+        IInspectable* tintAsBrush = nullptr;
+        m_backdropBrush->QueryInterface(
+            kIidICompositionBrush, reinterpret_cast<void**>(&backdropAsBrush));
+        m_tintBrush->QueryInterface(
+            kIidICompositionBrush, reinterpret_cast<void**>(&tintAsBrush));
+        if (!backdropAsBrush || !tintAsBrush) {
+            if (backdropAsBrush) backdropAsBrush->Release();
+            if (tintAsBrush) tintAsBrush->Release();
+            return false;
+        }
+
+        hr = m_effectBrush->SetSourceParameter(
+            backdropName.Get(), backdropAsBrush);
+        HRESULT hr2 = m_effectBrush->SetSourceParameter(
+            tintName.Get(), tintAsBrush);
+        backdropAsBrush->Release();
+        tintAsBrush->Release();
+        if (FAILED(hr) || FAILED(hr2)) {
+            Wh_Log(L"EXPLORER-WP: SetSourceParameter failed hr1=0x%08X hr2=0x%08X",
+                   static_cast<unsigned>(hr), static_cast<unsigned>(hr2));
+            return false;
+        }
+
+        hr = m_compositor->CreateSpriteVisual(&m_effectSprite);
+        if (FAILED(hr) || !m_effectSprite) return false;
+
+        hr = m_effectSprite->QueryInterface(
+            kIidIVisual, reinterpret_cast<void**>(&m_effectVisual));
+        if (FAILED(hr) || !m_effectVisual) return false;
+
+        IInspectable* effectAsBrush = nullptr;
+        m_effectBrush->QueryInterface(
+            kIidICompositionBrush, reinterpret_cast<void**>(&effectAsBrush));
+        if (!effectAsBrush) return false;
+        hr = m_effectSprite->put_Brush(effectAsBrush);
+        effectAsBrush->Release();
+        if (FAILED(hr)) return false;
+
+        // Match CWallpaperWindow's root virtual canvas size (32767 x 32767).
+        m_effectVisual->put_Size(WrtVector2{32767.0f, 32767.0f});
+        m_effectVisual->put_IsVisible(0);
+
+        m_propHueAngle.Set(L"Hue.Angle");
+        m_propMul.Set(L"Arith.MultiplyAmount");
+        m_propSrc1.Set(L"Arith.Source1Amount");
+        m_propSrc2.Set(L"Arith.Source2Amount");
+        m_propOffset.Set(L"Arith.Offset");
+
+        return EnsureAttachedToRoot();
+    }
+
+    bool EnsureAttachedToRoot() {
+        if (!m_rootContainer || !m_effectVisual) return false;
+        IInspectable* parent = nullptr;
+        if (SUCCEEDED(m_effectVisual->get_Parent(&parent)) && parent) {
+            parent->Release();
+            return true;
+        }
+        IWrtVisualCollection* children = nullptr;
+        if (FAILED(m_rootContainer->get_Children(&children)) || !children) {
+            return false;
+        }
+        HRESULT hr = children->InsertAtTop(m_effectVisual);
+        children->Release();
+        return SUCCEEDED(hr);
+    }
+
+    void OnUiThreadAttach(HWND worker) {
+        if (m_attached) return;
+        if (!ExtractWallpaperComposition(worker)) {
+            Wh_Log(L"EXPLORER-WP: Could not verify CWallpaperWindow composition fields on hwnd=%p",
+                   worker);
+            ReleaseComObjects();
+            return;
+        }
+        if (!BuildEffectPipeline()) {
+            ReleaseComObjects();
+            return;
+        }
+        if (!SetWindowSubclass(worker, &WorkerWSubclassProc, kSubclassId,
+                               reinterpret_cast<DWORD_PTR>(this))) {
+            Wh_Log(L"EXPLORER-WP: SetWindowSubclass failed on hwnd=%p", worker);
+            ReleaseComObjects();
+            return;
+        }
+        m_attached = true;
+        m_attachSucceeded = true;
+        m_workerHwnd.store(worker, std::memory_order_release);
+
+        if (m_ipc.EnsureOpen()) {
+            m_ipc.View()->explorerPid = GetCurrentProcessId();
+            m_ipc.View()->explorerWorkerHwnd =
+                static_cast<uint64_t>(reinterpret_cast<uintptr_t>(worker));
+            InterlockedExchange(&m_ipc.View()->explorerReady, 1);
+        }
+        Wh_Log(L"EXPLORER-WP: Attached zero-copy Composition backdrop effect to CWallpaperWindow hwnd=%p",
+               worker);
+    }
+
+    void OnUiThreadSync() {
+        if (!m_attached || !m_effectVisual || !m_effectProps || !m_tintBrush) {
+            return;
+        }
+        WallpaperIpcState st{};
+        if (!m_ipc.ReadGameState(st)) return;
+
+        if (!st.active || st.intensityPct <= 0) {
+            SetEffectVisible(false);
+            return;
+        }
+
+        // Re-insert at top if CWallpaperWindow::UpdateRootVisual cleared Children().
+        EnsureAttachedToRoot();
+
+        const float intensity =
+            std::max(0.0f, std::min(1.0f, st.intensityPct / 100.0f));
+        float hueDeg = 0.0f;
+        float k1 = 0.0f;
+        float k2 = 1.0f;
+        float k3 = 0.0f;
+        float k4 = 0.0f;
+        WrtColor tintCol{255, 255, 255, 255};
+
+        if (st.mode == 1) {
+            // Tint (1:1 multiply with UnityEngine.UI.Image.color)
+            // out = intensity * (backdrop * tint) + (1 - intensity) * backdrop
+            // Alpha: intensity*1*1 + (1-intensity)*1 = 1.0 (opaque)
+            tintCol = WrtColor{255, FloatToByte(st.r), FloatToByte(st.g),
+                               FloatToByte(st.b)};
+            k1 = intensity;
+            k2 = 1.0f - intensity;
+        } else if (st.mode == 2) {
+            // Overlay (translucent color wash)
+            // out = (1 - alpha) * backdrop + alpha * overlayColor
+            // Alpha: (1 - alpha)*1 + alpha*1 = 1.0 (opaque)
+            const float alpha = 0.45f * intensity;
+            tintCol = WrtColor{255, FloatToByte(st.r), FloatToByte(st.g),
+                               FloatToByte(st.b)};
+            k2 = 1.0f - alpha;
+            k3 = alpha;
+        } else {
+            // Hue rotation + brightness (opaque premultiplied-safe)
+            wallpaper_sync::UnityColor target{st.r, st.g, st.b, 1.0f};
+            wallpaper_sync::UnityColor base{st.baseR, st.baseG, st.baseB, 1.0f};
+            wallpaper_sync::HsvColor tHsv = wallpaper_sync::RgbToHsv(target);
+            wallpaper_sync::HsvColor bHsv = wallpaper_sync::RgbToHsv(base);
+
+            float deltaH = tHsv.h - bHsv.h;
+            while (deltaH > 180.0f) deltaH -= 360.0f;
+            while (deltaH < -180.0f) deltaH += 360.0f;
+            float satWeight = std::min(1.0f, tHsv.s * 2.5f);
+            hueDeg = deltaH * satWeight * intensity;
+            while (hueDeg < 0.0f) hueDeg += 360.0f;
+            while (hueDeg >= 360.0f) hueDeg -= 360.0f;
+
+            auto lum = [](const wallpaper_sync::UnityColor& c) {
+                return 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
+            };
+            float baseLum = std::max(0.08f, lum(base));
+            float targetLum = lum(target);
+            float lumRatio = std::max(0.15f, std::min(2.0f, targetLum / baseLum));
+            float brightness = 1.0f + (lumRatio - 1.0f) * intensity;
+
+            if (brightness <= 1.0f) {
+                uint8_t br = FloatToByte(brightness);
+                tintCol = WrtColor{255, br, br, br};
+                k1 = 1.0f;
+                k2 = 0.0f;
+            } else {
+                float lift = std::max(0.0f, std::min(1.0f, brightness - 1.0f));
+                tintCol = WrtColor{255, 255, 255, 255};
+                k2 = 1.0f - lift;
+                k3 = lift;
+            }
+        }
+
+        m_tintBrush->put_Color(tintCol);
+        m_effectProps->InsertScalar(m_propHueAngle.Get(), hueDeg);
+        m_effectProps->InsertScalar(m_propMul.Get(), k1);
+        m_effectProps->InsertScalar(m_propSrc1.Get(), k2);
+        m_effectProps->InsertScalar(m_propSrc2.Get(), k3);
+        m_effectProps->InsertScalar(m_propOffset.Get(), k4);
+
+        m_lastOwnerPid = st.ownerPid;
+        m_lastUpdateTickMs = GetTickCount64();
+        SetEffectVisible(true);
+    }
+
+    void SetEffectVisible(bool visible) {
+        if (!m_effectVisual) return;
+        if (m_visible == visible) return;
+        m_visible = visible;
+        m_effectVisual->put_IsVisible(visible ? 1 : 0);
+        HWND hwnd = m_workerHwnd.load(std::memory_order_acquire);
+        if (hwnd) {
+            if (visible) {
+                SetTimer(hwnd, kWatchdogTimerId, 500, nullptr);
+            } else {
+                KillTimer(hwnd, kWatchdogTimerId);
+            }
+        }
+        if (g_logWallpaperSync) {
+            Wh_Log(L"EXPLORER-WP: Effect visual %ls",
+                   visible ? L"SHOWN" : L"HIDDEN");
+        }
+    }
+
+    void OnUiThreadWatchdog(HWND hwnd) {
+        if (!m_visible) {
+            KillTimer(hwnd, kWatchdogTimerId);
+            return;
+        }
+        ULONGLONG now = GetTickCount64();
+        bool stale = (now - m_lastUpdateTickMs) > 4000;
+        bool dead = !IsProcessAlive(m_lastOwnerPid);
+        if (stale || dead) {
+            if (g_logWallpaperSync) {
+                Wh_Log(L"EXPLORER-WP: Auto-hiding effect (stale=%d dead=%d pid=%lu)",
+                       int(stale), int(dead), m_lastOwnerPid);
+            }
+            SetEffectVisible(false);
+        }
+    }
+
+    void OnUiThreadDetach(HWND hwnd) {
+        if (m_visible && hwnd) {
+            KillTimer(hwnd, kWatchdogTimerId);
+        }
+        m_visible = false;
+        if (m_rootContainer && m_effectVisual) {
+            IWrtVisualCollection* children = nullptr;
+            if (SUCCEEDED(m_rootContainer->get_Children(&children)) &&
+                children) {
+                children->Remove(m_effectVisual);
+                children->Release();
+            }
+        }
+        ReleaseComObjects();
+        m_attached = false;
+        m_workerHwnd.store(nullptr, std::memory_order_release);
+        if (m_ipc.View()) {
+            InterlockedExchange(&m_ipc.View()->explorerReady, 0);
+            m_ipc.View()->explorerWorkerHwnd = 0;
+        }
+    }
+
+    void ReleaseComObjects() {
+        auto rel = [](auto*& p) {
+            if (p) {
+                p->Release();
+                p = nullptr;
+            }
+        };
+        rel(m_effectVisual);
+        rel(m_effectSprite);
+        rel(m_effectProps);
+        rel(m_effectBrush);
+        rel(m_backdropBrush);
+        rel(m_tintBrush);
+        rel(m_srcParamFactory);
+        rel(m_propStatics);
+        rel(m_rootContainer);
+        rel(m_compositor2);
+        rel(m_compositor);
+    }
+
+    UINT m_wmSync = 0;
+    UINT m_wmAttach = 0;
+    UINT m_wmDetach = 0;
+    HANDLE m_stopEvent = nullptr;
+    HANDLE m_attachThread = nullptr;
+    HWND m_pendingAttachHwnd = nullptr;
+    std::atomic<HWND> m_workerHwnd{nullptr};
+    bool m_attached = false;
+    bool m_attachSucceeded = false;
+    bool m_visible = false;
+    DWORD m_lastOwnerPid = 0;
+    ULONGLONG m_lastUpdateTickMs = 0;
+    WallpaperIpcChannel m_ipc;
+
+    IWrtCompositor* m_compositor = nullptr;
+    IWrtCompositor2* m_compositor2 = nullptr;
+    IWrtContainerVisual* m_rootContainer = nullptr;
+    IWrtPropertyValueStatics* m_propStatics = nullptr;
+    IWrtCompositionEffectSourceParameterFactory* m_srcParamFactory = nullptr;
+    IWrtCompositionColorBrush* m_tintBrush = nullptr;
+    IInspectable* m_backdropBrush = nullptr;
+    IWrtCompositionEffectBrush* m_effectBrush = nullptr;
+    IWrtCompositionPropertySet* m_effectProps = nullptr;
+    IWrtSpriteVisual* m_effectSprite = nullptr;
+    IWrtVisual* m_effectVisual = nullptr;
+
+    ScopedHString m_propHueAngle;
+    ScopedHString m_propMul;
+    ScopedHString m_propSrc1;
+    ScopedHString m_propSrc2;
+    ScopedHString m_propOffset;
+};
+
+ExplorerCompositionHost* ExplorerCompositionHost::s_instance = nullptr;
+ExplorerCompositionHost g_explorerHost;
+
+}  // namespace explorer_wallpaper
+
+namespace wallpaper_sync {
+
 SRWLOCK g_wpStateLock = SRWLOCK_INIT;
 GameDesktopState g_latestState{};
 bool g_latestStateValid = false;
@@ -2840,15 +4427,48 @@ DWORD WINAPI WallpaperWorkerThread(LPVOID) {
     }
 
     DesktopWallpaperRenderer renderer;
+    explorer_wallpaper::WallpaperIpcChannel ipc;
+    const UINT wmSync = RegisterWindowMessageW(explorer_wallpaper::kMsgSyncName);
+    const int modeInt = explorer_wallpaper::ModeStringToInt(g_wallpaperColorMode);
+
+    auto probeExplorer = [&](HWND& outWorker) -> bool {
+        if (!g_useExplorerComposition || !wmSync) return false;
+        return ipc.GetReadyExplorerWorker(outWorker);
+    };
+
+    bool localPrewarmed = false;
+    bool ipcWasActive = false;
+    bool ipcHasLast = false;
+    UnityColor ipcLastColor{};
+    ULONGLONG ipcLastHeartbeatMs = 0;
+
+    HWND initialWorker = nullptr;
+    if (probeExplorer(initialWorker)) {
+        if (g_logWallpaperSync) {
+            Wh_Log(L"WALLPAPER: Using Explorer zero-copy Composition hook (hwnd=%p); skipping local prewarm",
+                   initialWorker);
+        }
+    } else if (InterlockedCompareExchange(&g_shuttingDown, 0, 0) == 0) {
+        renderer.Prewarm(g_wallpaperColorMode);
+        localPrewarmed = true;
+    }
+
+    auto clearExplorerEffect = [&]() {
+        if (!ipcWasActive) return;
+        ipcWasActive = false;
+        ipcHasLast = false;
+        HWND worker = nullptr;
+        if (probeExplorer(worker)) {
+            ipc.PublishGameState(false, modeInt, g_wallpaperEffectIntensity,
+                                 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+            PostMessageW(worker, wmSync, 0, 0);
+        }
+    };
 
     void* activeGameInstance = nullptr;
     UnityColor initialBgColor{};
     UnityColor defaultDesktopColor{0.18f, 0.25f, 0.34f, 1.0f};
     bool eventTriggered = false;
-
-    if (InterlockedCompareExchange(&g_shuttingDown, 0, 0) == 0) {
-        renderer.Prewarm(g_wallpaperColorMode);
-    }
 
     const DWORD activeFrameMs = static_cast<DWORD>(
         std::max(8, 1000 / std::max(15, std::min(120, g_wallpaperFps))));
@@ -2862,6 +4482,8 @@ DWORD WINAPI WallpaperWorkerThread(LPVOID) {
         ReleaseSRWLockShared(&g_wpStateLock);
 
         DWORD waitMs = 100;
+        HWND explorerWorker = nullptr;
+        bool useExplorer = probeExplorer(explorerWorker);
 
         if (ok && state.inRealDesktopLevel) {
             waitMs = activeFrameMs;
@@ -2873,10 +4495,15 @@ DWORD WINAPI WallpaperWorkerThread(LPVOID) {
                 initialBgColor = state.bgColor;
                 eventTriggered = false;
                 renderer.Hide();
-                renderer.Prewarm(g_wallpaperColorMode);
+                clearExplorerEffect();
+                if (!useExplorer) {
+                    renderer.Prewarm(g_wallpaperColorMode);
+                    localPrewarmed = true;
+                }
                 if (g_logWallpaperSync) {
-                    Wh_Log(L"WALLPAPER: Entered real desktop level inst=%p initRGB=(%.3f,%.3f,%.3f) defaultRGB=(%.3f,%.3f,%.3f)",
+                    Wh_Log(L"WALLPAPER: Entered real desktop level inst=%p backend=%ls initRGB=(%.3f,%.3f,%.3f) defaultRGB=(%.3f,%.3f,%.3f)",
                            activeGameInstance,
+                           useExplorer ? L"explorer-dcomp" : L"local-d2d",
                            initialBgColor.r, initialBgColor.g, initialBgColor.b,
                            defaultDesktopColor.r, defaultDesktopColor.g, defaultDesktopColor.b);
                 }
@@ -2896,7 +4523,31 @@ DWORD WINAPI WallpaperWorkerThread(LPVOID) {
             if (!eventTriggered || isNeutral ||
                 (state.paused && g_wallpaperClearOnPause)) {
                 renderer.Hide();
+                clearExplorerEffect();
+            } else if (useExplorer) {
+                renderer.Hide();
+                ULONGLONG nowMs = GetTickCount64();
+                bool changed =
+                    !ipcWasActive || !ipcHasLast ||
+                    ColorDistanceRgb(state.bgColor, ipcLastColor) > 0.0015f ||
+                    (nowMs - ipcLastHeartbeatMs) >= 1000;
+                if (changed) {
+                    ipc.PublishGameState(
+                        true, modeInt, g_wallpaperEffectIntensity,
+                        state.bgColor.r, state.bgColor.g, state.bgColor.b,
+                        defaultDesktopColor.r, defaultDesktopColor.g,
+                        defaultDesktopColor.b);
+                    PostMessageW(explorerWorker, wmSync, 0, 0);
+                    ipcWasActive = true;
+                    ipcHasLast = true;
+                    ipcLastColor = state.bgColor;
+                    ipcLastHeartbeatMs = nowMs;
+                }
             } else {
+                if (!localPrewarmed) {
+                    renderer.Prewarm(g_wallpaperColorMode);
+                    localPrewarmed = true;
+                }
                 renderer.RenderColor(state.bgColor, defaultDesktopColor,
                                      g_wallpaperColorMode,
                                      g_wallpaperEffectIntensity);
@@ -2906,6 +4557,7 @@ DWORD WINAPI WallpaperWorkerThread(LPVOID) {
                 activeGameInstance = nullptr;
                 eventTriggered = false;
                 renderer.Hide();
+                clearExplorerEffect();
                 if (g_logWallpaperSync) {
                     Wh_Log(L"WALLPAPER: Left real desktop level; restored wallpaper");
                 }
@@ -2935,6 +4587,8 @@ DWORD WINAPI WallpaperWorkerThread(LPVOID) {
         if (stopNow) break;
     }
 
+    clearExplorerEffect();
+    ipc.Close();
     renderer.Shutdown();
     CoUninitialize();
     return 0;
@@ -2946,7 +4600,32 @@ std::atomic<bool> g_workerTimedOut{false};
 
 }  // namespace
 
+static bool IsCurrentProcessNamed(const wchar_t* targetName) {
+    wchar_t path[MAX_PATH]{};
+    DWORD len = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH) return false;
+    const wchar_t* base = wcsrchr(path, L'\\');
+    base = base ? (base + 1) : path;
+    return _wcsicmp(base, targetName) == 0;
+}
+
 BOOL Wh_ModInit() {
+    g_isExplorerProcess = IsCurrentProcessNamed(L"explorer.exe");
+    g_enableWallpaperSync = Wh_GetIntSetting(L"enableWallpaperSync") != 0;
+    g_useExplorerComposition = Wh_GetIntSetting(L"useExplorerComposition") != 0;
+    g_logWallpaperSync = Wh_GetIntSetting(L"logWallpaperSync") != 0;
+
+    if (g_isExplorerProcess) {
+        if (!g_enableWallpaperSync || !g_useExplorerComposition) {
+            Wh_Log(L"EXPLORER-WP: Disabled by settings (wallpaperSync=%d useExplorerComposition=%d)",
+                   int(g_enableWallpaperSync), int(g_useExplorerComposition));
+            return TRUE;
+        }
+        Wh_Log(L"EXPLORER-WP: Starting v0.9.0 zero-copy Composition host in explorer.exe");
+        explorer_wallpaper::g_explorerHost.Init();
+        return TRUE;
+    }
+
     PCWSTR setting = Wh_GetStringSetting(L"windowClass");
     g_windowClass.assign(setting ? setting : L"multiwindow");
     if (setting) Wh_FreeStringSetting(setting);
@@ -3113,7 +4792,7 @@ BOOL Wh_ModInit() {
                    GetLastError());
         }
     }
-    Wh_Log(L"Started v0.8.2: class=%s uniqueIDs=%d style=%d atCreation=%d "
+    Wh_Log(L"Started v0.9.0: class=%s uniqueIDs=%d style=%d atCreation=%d "
            L"refresh=%d addTab=%d hostSuppress=%d hostClass=%s grace=%lu "
            L"interval=%lu activityLog=%d monitorLog=%d deferOffscreen=%d "
            L"hideOffscreen=%d wallpaperSync=%d wpMode=%s wpIntensity=%d wpFps=%d",
@@ -3247,6 +4926,10 @@ static void DrainActiveHookCalls(const wchar_t* phase) {
 }
 
 void Wh_ModBeforeUninit() {
+    if (g_isExplorerProcess) {
+        explorer_wallpaper::g_explorerHost.Shutdown();
+        return;
+    }
     // From now on the hooks only pass calls through.
     InterlockedExchange(&g_shuttingDown, 1);
     if (g_stopEvent) SetEvent(g_stopEvent);
@@ -3259,6 +4942,10 @@ void Wh_ModBeforeUninit() {
 }
 
 void Wh_ModUninit() {
+    if (g_isExplorerProcess) {
+        explorer_wallpaper::g_explorerHost.Shutdown();
+        return;
+    }
     InterlockedExchange(&g_shuttingDown, 1);
     if (g_stopEvent) SetEvent(g_stopEvent);
     JoinWorkerThread();
