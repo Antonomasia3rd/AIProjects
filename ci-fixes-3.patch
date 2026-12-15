@@ -1,0 +1,167 @@
+# commit: Fix MSVC C4505 in ga_notification_confirmation.inc and Rhythm Doctor v0.8.2 STA/reload fixes
+
+diff --git a/dependencies/DesktopStub/ga_notification_confirmation.inc b/dependencies/DesktopStub/ga_notification_confirmation.inc
+index c91ebdf..e169165 100644
+--- a/dependencies/DesktopStub/ga_notification_confirmation.inc
++++ b/dependencies/DesktopStub/ga_notification_confirmation.inc
+@@ -229,13 +229,13 @@ static bool ShowUserConfirmationToast(const std::wstring& key,const std::wstring
+     if(!dispatched||!shown)g_nativeConfirmationMta.StopIfIdle();
+     return dispatched&&shown;
+ }
+-static void ShutdownNativeUserConfirmations()
++static inline void ShutdownNativeUserConfirmations()
+ {
+     g_nativeConfirmationMta.Shutdown();
+ }
+ #else
+ static void PruneNativeUserConfirmations(const std::vector<aip::notifications::PendingConfirmation>&){}
+-static void ShutdownNativeUserConfirmations(){}
++static inline void ShutdownNativeUserConfirmations(){}
+ static bool ShowUserConfirmationToast(const std::wstring& key,const std::wstring& title,const std::wstring& message,const std::wstring& token)
+ {
+ #ifdef DESKTOPSTUB_INERT_HARDWARE
+@@ -263,7 +263,7 @@ static void ClearUserConfirmations()
+     {std::lock_guard<std::mutex> lock(g_confirmationMutex);g_confirmations.Clear();g_confirmationCallbacks.clear();g_confirmationActions.clear();}
+     PruneNativeUserConfirmations({});
+ }
+-static void ShutdownUserConfirmations()
++static inline void ShutdownUserConfirmations()
+ {
+     ClearUserConfirmations();
+     ShutdownNativeUserConfirmations();
+diff --git a/legacy/WindhawkMods/local@rhythm-doctor-desktop-enhancements.wh.cpp b/legacy/WindhawkMods/local@rhythm-doctor-desktop-enhancements.wh.cpp
+index 21ded48..5e8d760 100644
+--- a/legacy/WindhawkMods/local@rhythm-doctor-desktop-enhancements.wh.cpp
++++ b/legacy/WindhawkMods/local@rhythm-doctor-desktop-enhancements.wh.cpp
+@@ -2157,9 +2157,8 @@ class DesktopWallpaperRenderer {
+     }
+ 
+     void PumpMessages() {
+-        if (!m_hwnd) return;
+         MSG msg;
+-        while (PeekMessageW(&msg, m_hwnd, 0, 0, PM_REMOVE)) {
++        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+             TranslateMessage(&msg);
+             DispatchMessageW(&msg);
+         }
+@@ -2181,14 +2180,31 @@ class DesktopWallpaperRenderer {
+             return true;
+         }
+ 
++        bool overlayMode = (_wcsicmp(mode.c_str(), L"overlay") == 0);
++        WallpaperSpec pendingSpec;
++        bool havePendingSpec = false;
++        if (!overlayMode && !m_wallpaperLoaded) {
++            int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
++            int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
++            int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
++            int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
++            if (vw > 0 && vh > 0) {
++                pendingSpec = QueryWallpaperSpec(vx, vy, vw, vh);
++                havePendingSpec = true;
++            }
++        }
++
+         if (!EnsureHostWindow()) return false;
+         if (!EnsureGraphics()) return false;
+ 
+-        bool overlayMode = (_wcsicmp(mode.c_str(), L"overlay") == 0);
+         if (!overlayMode && !m_wallpaperLoaded) {
+-            WallpaperSpec spec = QueryWallpaperSpec(m_virtualX, m_virtualY, m_width, m_height);
+-            LoadDesktopWallpaperBitmapFromSpec(spec);
+-            m_wallpaperSignature = std::move(spec.signature);
++            if (!havePendingSpec) {
++                pendingSpec = QueryWallpaperSpec(m_virtualX, m_virtualY, m_width, m_height);
++            }
++            LoadDesktopWallpaperBitmapFromSpec(pendingSpec);
++            if (m_wallpaperLoaded) {
++                m_wallpaperSignature = std::move(pendingSpec.signature);
++            }
+         }
+ 
+         if (overlayMode) {
+@@ -2544,7 +2560,7 @@ class DesktopWallpaperRenderer {
+ 
+     void LoadDesktopWallpaperBitmapFromSpec(const WallpaperSpec& spec) {
+         SafeRelease(m_wallpaperBitmap);
+-        m_wallpaperLoaded = true;
++        m_wallpaperLoaded = false;
+         if (!m_d2dContext) return;
+ 
+         D2D1_BITMAP_PROPERTIES1 bp{};
+@@ -2613,8 +2629,9 @@ class DesktopWallpaperRenderer {
+             }
+         }
+ 
+-        m_d2dContext->EndDraw();
++        HRESULT endHr = m_d2dContext->EndDraw();
+         m_d2dContext->SetTarget(m_targetBitmap);
++        m_wallpaperLoaded = SUCCEEDED(endHr);
+ 
+         if (g_logWallpaperSync) {
+             Wh_Log(L"WALLPAPER: Captured desktop wallpaper bitmap (%dx%d, image=%d, pos=%d)",
+@@ -2925,6 +2942,8 @@ DWORD WINAPI WallpaperWorkerThread(LPVOID) {
+ 
+ }  // namespace wallpaper_sync
+ 
++std::atomic<bool> g_workerTimedOut{false};
++
+ }  // namespace
+ 
+ BOOL Wh_ModInit() {
+@@ -2947,6 +2966,11 @@ BOOL Wh_ModInit() {
+     g_hideOffscreenWindows = Wh_GetIntSetting(L"hideOffscreenWindows") != 0;
+     InterlockedExchange(&g_shuttingDown, 0);
+     InterlockedExchange(&g_activeHookCalls, 0);
++    g_workerTimedOut.store(false, std::memory_order_release);
++    AcquireSRWLockExclusive(&wallpaper_sync::g_wpStateLock);
++    wallpaper_sync::g_latestState = wallpaper_sync::GameDesktopState{};
++    wallpaper_sync::g_latestStateValid = false;
++    ReleaseSRWLockExclusive(&wallpaper_sync::g_wpStateLock);
+     g_hostRestoreGraceMs = static_cast<DWORD>(std::max(
+         0, std::min(5000, Wh_GetIntSetting(L"hostRestoreGraceMs"))));
+     PCWSTR hostClass = Wh_GetStringSetting(L"hostWindowClass");
+@@ -3105,8 +3129,6 @@ BOOL Wh_ModInit() {
+     return TRUE;
+ }
+ 
+-static std::atomic<bool> g_workerTimedOut{false};
+-
+ static void JoinWorkerThread() {
+     if (!g_worker) {
+         return;
+@@ -3163,7 +3185,33 @@ static void JoinWorkerThread() {
+ static void JoinWallpaperWorkerThread() {
+     auto joinOne = [](HANDLE& h, const wchar_t* label) {
+         if (!h) return;
+-        if (WaitForSingleObject(h, 3000) != WAIT_OBJECT_0) {
++        const ULONGLONG deadline = GetTickCount64() + 3000;
++        bool exited = false;
++        for (;;) {
++            const ULONGLONG now = GetTickCount64();
++            if (now >= deadline) {
++                exited = (WaitForSingleObject(h, 0) == WAIT_OBJECT_0);
++                break;
++            }
++            const DWORD remainingMs = static_cast<DWORD>(deadline - now);
++            const DWORD wait = MsgWaitForMultipleObjects(
++                1, &h, FALSE, remainingMs, QS_SENDMESSAGE);
++            if (wait == WAIT_OBJECT_0) {
++                exited = true;
++                break;
++            }
++            if (wait == WAIT_OBJECT_0 + 1) {
++                MSG msg;
++                PeekMessageW(&msg, nullptr, 0, 0,
++                             PM_NOREMOVE | PM_QS_SENDMESSAGE);
++                continue;
++            }
++            if (wait == WAIT_TIMEOUT) {
++                exited = (WaitForSingleObject(h, 0) == WAIT_OBJECT_0);
++            }
++            break;
++        }
++        if (!exited) {
+             g_workerTimedOut.store(true, std::memory_order_release);
+             HMODULE pinned = nullptr;
+             GetModuleHandleExW(
