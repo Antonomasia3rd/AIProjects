@@ -664,6 +664,8 @@ namespace AIProjects.Dependencies
                     firstLine = false;
                     if (text.Length > 0 && text[0] == '\uFEFF')
                         text = text.Substring(1);
+                    if (text.Length > 0 && text[0] == '\uFEFF')
+                        throw new InvalidDataException("Unexpected duplicate leading UTF-8 BOM.");
                 }
                 string line = text.Trim();
                 if (line.Length == 0 || line.StartsWith(";") || line.StartsWith("#")) continue;
@@ -923,6 +925,8 @@ namespace AIProjects.Dependencies
                 {
                     if (candidate.Length > 0 && candidate[0] == '\uFEFF')
                         candidate = candidate.Substring(1);
+                    if (candidate.Length > 0 && candidate[0] == '\uFEFF')
+                        throw new InvalidDataException("Unexpected duplicate leading UTF-8 BOM.");
                     firstLine = false;
                 }
                 string line = candidate.Trim();
