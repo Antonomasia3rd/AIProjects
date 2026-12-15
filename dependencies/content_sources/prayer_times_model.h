@@ -339,7 +339,7 @@ inline bool Text(const std::string& encoded, std::wstring& value, size_t maximum
         std::uint32_t cp = 0;
         for (size_t n = 0; n < 8; ++n) { const char c = encoded[i+n]; int digit = c >= '0' && c <= '9' ? c-'0' : c >= 'a' && c <= 'f' ? c-'a'+10 : -1; if (digit < 0) return false; cp = cp * 16 + static_cast<unsigned>(digit); }
         if (cp < 0x20 || cp == 0x7F || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return false;
-        if (sizeof(wchar_t) == 2 && cp > 0xFFFF) { cp -= 0x10000; value += static_cast<wchar_t>(0xD800 + (cp >> 10)); value += static_cast<wchar_t>(0xDC00 + (cp & 1023)); }
+        if (cp > 0xFFFF) { if constexpr (sizeof(wchar_t) == 2) { cp -= 0x10000; value += static_cast<wchar_t>(0xD800 + (cp >> 10)); value += static_cast<wchar_t>(0xDC00 + (cp & 1023)); } else value += static_cast<wchar_t>(cp); }
         else value += static_cast<wchar_t>(cp);
     }
     return value.size() <= maximum;

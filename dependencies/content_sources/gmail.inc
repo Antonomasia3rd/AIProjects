@@ -160,7 +160,7 @@ inline std::wstring DecodeHtmlEntities(const std::wstring& text){
                     }
                     if(valid&&cp>0&&cp<=0x10FFFF&&(cp<0xD800||cp>0xDFFF)){
                         if(cp<0x20||cp==0x7F)out+=L' ';
-                        else if(sizeof(wchar_t)==2&&cp>0xFFFF){cp-=0x10000;out+=static_cast<wchar_t>(0xD800+(cp>>10));out+=static_cast<wchar_t>(0xDC00+(cp&0x3FF));}
+                        else if(cp>0xFFFF){if constexpr(sizeof(wchar_t)==2){cp-=0x10000;out+=static_cast<wchar_t>(0xD800+(cp>>10));out+=static_cast<wchar_t>(0xDC00+(cp&0x3FF));}else out+=static_cast<wchar_t>(cp);}
                         else out+=static_cast<wchar_t>(cp);
                         i=semi;continue;
                     }

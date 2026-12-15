@@ -98,11 +98,15 @@ static std::wstring RssDecodeHtmlEntities(const std::wstring& value)
                     if (valid && cp > 0 && cp <= 0x10FFFF && (cp < 0xD800 || cp > 0xDFFF))
                     {
                         if (cp < 0x20 || cp == 0x7F) out.push_back(L' ');
-                        else if (sizeof(wchar_t) == 2 && cp > 0xFFFF)
+                        else if (cp > 0xFFFF)
                         {
-                            cp -= 0x10000;
-                            out.push_back(static_cast<wchar_t>(0xD800 + (cp >> 10)));
-                            out.push_back(static_cast<wchar_t>(0xDC00 + (cp & 0x3FF)));
+                            if constexpr (sizeof(wchar_t) == 2)
+                            {
+                                cp -= 0x10000;
+                                out.push_back(static_cast<wchar_t>(0xD800 + (cp >> 10)));
+                                out.push_back(static_cast<wchar_t>(0xDC00 + (cp & 0x3FF)));
+                            }
+                            else out.push_back(static_cast<wchar_t>(cp));
                         }
                         else out.push_back(static_cast<wchar_t>(cp));
                         i = semi;
