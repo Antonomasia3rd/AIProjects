@@ -41,7 +41,7 @@ index 8173d7b..d7e8e0c 100644
      return ShouldZeroCornerRadiusForOptions(topLeft, topRight, bottomRight,
                                              bottomLeft, true, false);
  }
-@@ -45039,7 +45039,7 @@ inline bool IsClassicCurtainStyle(StyleMode style) {
+@@ -45039,6 +45039,6 @@ inline bool IsClassicCurtainStyle(StyleMode style) {
             style == StyleMode::kWindows8 || style == StyleMode::kWindows81;
  }
  
