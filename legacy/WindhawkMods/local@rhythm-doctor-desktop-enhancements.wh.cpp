@@ -2,7 +2,7 @@
 // @id              rhythm-doctor-desktop-enhancements
 // @name            Rhythm Doctor Desktop Enhancements
 // @description     Adds per-window taskbar buttons and live wallpaper tint sync for Rhythm Doctor's desktop window-dance mode
-// @version         0.9.1
+// @version         0.9.2
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         Rhythm Doctor.exe
@@ -331,6 +331,14 @@ HANDLE g_stopEvent = nullptr;
 HANDLE g_worker = nullptr;
 HANDLE g_wallpaperWorker = nullptr;
 HANDLE g_monoPollWorker = nullptr;
+HANDLE g_monoStopEvent = nullptr;
+SRWLOCK g_monoLifecycleLock = SRWLOCK_INIT;
+std::atomic<DWORD> g_monoPollThreadId{0};
+std::atomic<bool> g_monoShuttingDown{false};
+std::atomic<bool> g_monoUnloaded{false};
+std::atomic<HMODULE> g_monoModule{nullptr};
+std::atomic<bool> g_monoCleanupHooked{false};
+std::atomic<bool> g_gamePaused{false};
 // Auto-reset event the hooks signal when the worker has visibility work to do.
 HANDLE g_wakeEvent = nullptr;
 SRWLOCK g_wakeEventLock = SRWLOCK_INIT;
@@ -1063,16 +1071,20 @@ BOOL CALLBACK CollectHostWindow(HWND hwnd, LPARAM parameter) {
 // ---------------------------------------------------------------------------
 // Host (UnityWndClass) button suppression
 // ---------------------------------------------------------------------------
-void SuppressHost(HWND hwnd, HostRecord& record) {
+void SuppressHost(HWND hwnd, HostRecord& record, ITaskbarList* taskbar) {
     record.originalExStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     record.suppressedExStyle =
         (record.originalExStyle & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW;
 
     bool shouldChange = record.originalExStyle != record.suppressedExStyle;
-    bool refresh = shouldChange && g_refreshVisibility &&
-                   IsWindowVisible(hwnd);
-    bool wasMinimized = refresh && IsIconic(hwnd);
-    if (refresh) ShowWindow(hwnd, SW_HIDE);
+    bool wasVisible = IsWindowVisible(hwnd) != FALSE;
+    bool bounceVisibility =
+        shouldChange && g_refreshVisibility && wasVisible && !taskbar;
+    if (bounceVisibility) {
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                         SWP_NOACTIVATE | SWP_HIDEWINDOW);
+    }
 
     if (shouldChange) {
         SetLastError(ERROR_SUCCESS);
@@ -1089,31 +1101,45 @@ void SuppressHost(HWND hwnd, HostRecord& record) {
         }
     }
 
-    if (refresh) {
-        ShowWindow(hwnd, wasMinimized ? SW_SHOWMINNOACTIVE : SW_SHOWNA);
+    if (bounceVisibility) {
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                         SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    } else if (taskbar && record.changedStyle && wasVisible) {
+        taskbar->DeleteTab(hwnd);
     }
     Wh_Log(L"HOST SUPPRESS HWND=%p owner=%p ex=0x%08X -> 0x%08X "
-           L"actual=0x%08X changed=%d refresh=%d",
+           L"actual=0x%08X changed=%d taskbar=%d bounce=%d",
            hwnd, GetWindow(hwnd, GW_OWNER),
            static_cast<unsigned>(record.originalExStyle),
            static_cast<unsigned>(record.suppressedExStyle),
            static_cast<unsigned>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE)),
-           int(record.changedStyle), int(refresh));
+           int(record.changedStyle), int(taskbar != nullptr),
+           int(bounceVisibility));
 }
 
-void RestoreHost(HWND hwnd, HostRecord& record) {
+void RestoreHost(HWND hwnd, HostRecord& record, ITaskbarList* taskbar) {
     bool sameHwnd = IsWindow(hwnd) &&
         GetPropW(hwnd, kHostMarker) == reinterpret_cast<HANDLE>(&record);
     if (!sameHwnd) return;
 
     LONG_PTR current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     constexpr LONG_PTR mask = WS_EX_APPWINDOW | WS_EX_TOOLWINDOW;
-    bool canRestore = record.changedStyle &&
-                      (current & mask) == (record.suppressedExStyle & mask);
-    bool refresh = canRestore && g_refreshVisibility &&
-                   IsWindowVisible(hwnd);
-    bool wasMinimized = refresh && IsIconic(hwnd);
-    if (refresh) ShowWindow(hwnd, SW_HIDE);
+    // Restore whenever we added WS_EX_TOOLWINDOW and it is still present,
+    // even if Unity touched WS_EX_APPWINDOW while the window was suppressed.
+    bool stillSuppressed =
+        (current & mask) == (record.suppressedExStyle & mask) ||
+        (!(record.originalExStyle & WS_EX_TOOLWINDOW) &&
+         (current & WS_EX_TOOLWINDOW) != 0);
+    bool canRestore = record.changedStyle && stillSuppressed;
+    bool wasVisible = IsWindowVisible(hwnd) != FALSE;
+    bool bounceVisibility =
+        canRestore && g_refreshVisibility && wasVisible && !taskbar;
+    if (bounceVisibility) {
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                         SWP_NOACTIVATE | SWP_HIDEWINDOW);
+    }
 
     if (canRestore) {
         // Preserve all styles the game changed except the two we own.
@@ -1128,15 +1154,21 @@ void RestoreHost(HWND hwnd, HostRecord& record) {
             SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
                              SWP_NOACTIVATE | SWP_FRAMECHANGED);
-            Wh_Log(L"HOST RESTORE HWND=%p ex=0x%08X",
-                   hwnd, static_cast<unsigned>(restored));
+            Wh_Log(L"HOST RESTORE HWND=%p ex=0x%08X taskbar=%d bounce=%d",
+                   hwnd, static_cast<unsigned>(restored),
+                   int(taskbar != nullptr), int(bounceVisibility));
         }
     } else if (record.changedStyle) {
-        Wh_Log(L"HOST RESTORE SKIPPED HWND=%p; game changed bits", hwnd);
+        Wh_Log(L"HOST RESTORE SKIPPED HWND=%p; game changed bits ex=0x%08X",
+               hwnd, static_cast<unsigned>(current));
     }
 
-    if (refresh) {
-        ShowWindow(hwnd, wasMinimized ? SW_SHOWMINNOACTIVE : SW_SHOWNA);
+    if (bounceVisibility) {
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                         SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    } else if (taskbar && canRestore && IsWindowVisible(hwnd)) {
+        taskbar->AddTab(hwnd);
     }
     RemovePropW(hwnd, kHostMarker);
 }
@@ -1407,7 +1439,7 @@ DWORD WINAPI WorkerThread(LPVOID) {
             }
         }
 
-        if (g_useAddTab && shellTaskbar && !taskbar) {
+        if ((g_useAddTab || g_suppressHostEntry) && shellTaskbar && !taskbar) {
             hr = CoCreateInstance(CLSID_TaskbarList, nullptr,
                                   CLSCTX_INPROC_SERVER,
                                   IID_PPV_ARGS(&taskbar));
@@ -1498,15 +1530,17 @@ DWORD WINAPI WorkerThread(LPVOID) {
         }
 
         std::vector<HWND> visibleHosts;
-        bool hostGracePeriod = visibleWindows.empty() &&
+        bool gamePaused = g_gamePaused.load(std::memory_order_acquire);
+        bool hostGracePeriod = !gamePaused &&
+                               visibleWindows.empty() &&
                                !hostWindows.empty() &&
                                lastAuxiliaryVisibleAt &&
                                scanTime - lastAuxiliaryVisibleAt <
                                    g_hostRestoreGraceMs;
         // Never suppress the only natural taskbar entry unless we are also
-        // promoting the auxiliary HWNDs. Keep the host suppressed briefly
-        // through a gap in visibility to avoid taskbar button flicker.
-        if (g_suppressHostEntry && g_promoteStyle &&
+        // promoting the auxiliary HWNDs, and always restore it immediately
+        // while the game is paused so the pause menu has its taskbar button.
+        if (g_suppressHostEntry && g_promoteStyle && !gamePaused &&
             (!visibleWindows.empty() || hostGracePeriod)) {
             EnumWindows(CollectHostWindow,
                         reinterpret_cast<LPARAM>(&visibleHosts));
@@ -1524,7 +1558,7 @@ DWORD WINAPI WorkerThread(LPVOID) {
         for (auto it = hostWindows.begin(); it != hostWindows.end();) {
             if (std::find(visibleHosts.begin(), visibleHosts.end(),
                           it->first) == visibleHosts.end()) {
-                RestoreHost(it->first, *it->second);
+                RestoreHost(it->first, *it->second, taskbar);
                 it = hostWindows.erase(it);
             } else {
                 ++it;
@@ -1540,7 +1574,7 @@ DWORD WINAPI WorkerThread(LPVOID) {
                        hwnd, GetLastError());
                 continue;
             }
-            SuppressHost(hwnd, *record);
+            SuppressHost(hwnd, *record, taskbar);
             hostWindows.emplace(hwnd, std::move(record));
         }
 
@@ -1569,7 +1603,7 @@ DWORD WINAPI WorkerThread(LPVOID) {
     }
 
     for (auto& item : hostWindows) {
-        RestoreHost(item.first, *item.second);
+        RestoreHost(item.first, *item.second, taskbar);
     }
     for (auto& item : tracked) {
         RemoveRegistration(taskbar, item.first, *item.second);
@@ -1682,6 +1716,79 @@ using mono_field_get_value_t = void (*)(MonoObject*, MonoClassField*, void*);
 using mono_field_static_get_value_t = void (*)(MonoVTable*, MonoClassField*, void*);
 using mono_class_vtable_t = MonoVTable* (*)(MonoDomain*, MonoClass*);
 using mono_object_get_class_t = MonoClass* (*)(MonoObject*);
+using mono_jit_cleanup_t = void (*)(MonoDomain*);
+using FreeLibrary_t = BOOL(WINAPI*)(HMODULE);
+
+mono_jit_cleanup_t g_mono_jit_cleanup_Original = nullptr;
+FreeLibrary_t g_FreeLibrary_Original = nullptr;
+
+void StopMonoPollWorkerForUnload(bool markUnloaded) {
+    g_monoShuttingDown.store(true, std::memory_order_release);
+    if (markUnloaded) {
+        g_monoUnloaded.store(true, std::memory_order_release);
+    }
+    HANDLE hDupThread = nullptr;
+    AcquireSRWLockShared(&g_monoLifecycleLock);
+    if (g_monoStopEvent) {
+        SetEvent(g_monoStopEvent);
+    }
+    if (g_monoPollWorker) {
+        DuplicateHandle(GetCurrentProcess(), g_monoPollWorker,
+                        GetCurrentProcess(), &hDupThread, SYNCHRONIZE,
+                        FALSE, 0);
+    }
+    ReleaseSRWLockShared(&g_monoLifecycleLock);
+
+    DWORD pollTid = g_monoPollThreadId.load(std::memory_order_acquire);
+    if (hDupThread) {
+        if (GetCurrentThreadId() != pollTid) {
+            WaitForSingleObject(hDupThread, 2000);
+        }
+        CloseHandle(hDupThread);
+    }
+}
+
+void mono_jit_cleanup_Hook(MonoDomain* domain) {
+    ActiveHookGuard activeGuard;
+    // Detach and stop the Mono poll worker BEFORE Unity tears down the domain
+    // and unloads mono-2.0-bdwgc.dll, preventing exit-time crashes.
+    StopMonoPollWorkerForUnload(/*markUnloaded=*/false);
+    g_monoUnloaded.store(true, std::memory_order_release);
+    if (g_mono_jit_cleanup_Original) {
+        g_mono_jit_cleanup_Original(domain);
+    }
+}
+
+BOOL WINAPI FreeLibrary_Hook(HMODULE hLibModule) {
+    HMODULE trackedMono = g_monoModule.load(std::memory_order_acquire);
+    if (trackedMono && hLibModule == trackedMono) {
+        ActiveHookGuard activeGuard;
+        StopMonoPollWorkerForUnload(/*markUnloaded=*/true);
+        g_monoModule.store(nullptr, std::memory_order_release);
+    }
+    return g_FreeLibrary_Original ? g_FreeLibrary_Original(hLibModule) : FALSE;
+}
+
+void TryHookMonoJitCleanup(HMODULE mono, bool applyNow) {
+    if (!mono || g_monoCleanupHooked.load(std::memory_order_acquire)) return;
+    FARPROC cleanupFn = GetProcAddress(mono, "mono_jit_cleanup");
+    if (!cleanupFn) return;
+    bool expected = false;
+    if (!g_monoCleanupHooked.compare_exchange_strong(
+            expected, true, std::memory_order_acq_rel)) {
+        return;
+    }
+    if (!Wh_SetFunctionHook(
+            reinterpret_cast<void*>(cleanupFn),
+            reinterpret_cast<void*>(mono_jit_cleanup_Hook),
+            reinterpret_cast<void**>(&g_mono_jit_cleanup_Original))) {
+        g_monoCleanupHooked.store(false, std::memory_order_release);
+        return;
+    }
+    if (applyNow) {
+        Wh_ApplyHookOperations();
+    }
+}
 
 struct GameDesktopState {
     bool inRealDesktopLevel = false;
@@ -1696,16 +1803,27 @@ class MonoDesktopReader {
  public:
     ~MonoDesktopReader() { Detach(); }
 
+    bool IsMonoAlive() const {
+        if (g_monoUnloaded.load(std::memory_order_acquire)) return false;
+        if (!m_monoModule) return false;
+        return GetModuleHandleW(L"mono-2.0-bdwgc.dll") == m_monoModule;
+    }
+
     void Detach() {
-        if (m_attachedThread && m_mono_thread_detach) {
+        if (m_attachedThread && m_mono_thread_detach && IsMonoAlive()) {
             m_mono_thread_detach(m_attachedThread);
-            m_attachedThread = nullptr;
         }
+        m_attachedThread = nullptr;
     }
 
     bool Poll(GameDesktopState& out) {
         out = GameDesktopState{};
+        if (g_monoShuttingDown.load(std::memory_order_acquire) ||
+            g_monoUnloaded.load(std::memory_order_acquire)) {
+            return false;
+        }
         if (!EnsureInitialized()) return false;
+        if (!IsMonoAlive()) return false;
 
         MonoVTable* scnBaseVTable = m_mono_class_vtable(m_domain, m_scnBaseClass);
         if (!scnBaseVTable) return false;
@@ -1714,6 +1832,12 @@ class MonoDesktopReader {
         m_mono_field_static_get_value(scnBaseVTable, m_scnBaseInstanceField, &inst);
         if (!IsUnityObjectAlive(inst)) return true;
         if (m_mono_object_get_class(inst) != m_scnGameClass) return true;
+
+        if (m_scnGamePausedField) {
+            uint8_t pausedByte = 0;
+            m_mono_field_get_value(inst, m_scnGamePausedField, &pausedByte);
+            out.paused = pausedByte != 0;
+        }
 
         MonoObject* choreo = nullptr;
         m_mono_field_get_value(inst, m_windowChoreographerField, &choreo);
@@ -1744,11 +1868,6 @@ class MonoDesktopReader {
         UnityColor currentColor{};
         m_mono_field_get_value(bg, m_graphicColorField, &currentColor);
 
-        uint8_t pausedByte = 0;
-        if (m_scnGamePausedField) {
-            m_mono_field_get_value(inst, m_scnGamePausedField, &pausedByte);
-        }
-
         if (m_rdConstantsClass && m_rdConstantsDataField) {
             MonoVTable* constVTable =
                 m_mono_class_vtable(m_domain, m_rdConstantsClass);
@@ -1776,7 +1895,6 @@ class MonoDesktopReader {
         }
 
         out.inRealDesktopLevel = true;
-        out.paused = pausedByte != 0;
         out.gameInstance = inst;
         out.bgColor = currentColor;
         return true;
@@ -1824,10 +1942,19 @@ class MonoDesktopReader {
     }
 
     bool EnsureInitialized() {
-        if (m_ready) return true;
+        if (g_monoShuttingDown.load(std::memory_order_acquire) ||
+            g_monoUnloaded.load(std::memory_order_acquire)) {
+            return false;
+        }
+        if (m_ready) return IsMonoAlive();
 
         HMODULE mono = GetModuleHandleW(L"mono-2.0-bdwgc.dll");
         if (!mono) return false;
+        m_monoModule = mono;
+        g_monoModule.store(mono, std::memory_order_release);
+        // Hook mono_jit_cleanup before attaching this thread to Mono so Unity's
+        // exit teardown always drains and detaches us before FreeLibrary.
+        TryHookMonoJitCleanup(mono, /*applyNow=*/true);
 
         auto loadProc = [mono](auto& outFn, const char* name) {
             void* sym = reinterpret_cast<void*>(GetProcAddress(mono, name));
@@ -1934,6 +2061,7 @@ class MonoDesktopReader {
     mono_class_vtable_t m_mono_class_vtable = nullptr;
     mono_object_get_class_t m_mono_object_get_class = nullptr;
 
+    HMODULE m_monoModule = nullptr;
     MonoDomain* m_domain = nullptr;
     MonoThread* m_attachedThread = nullptr;
     MonoClass* m_scnBaseClass = nullptr;
@@ -4663,13 +4791,21 @@ bool g_latestStateValid = false;
 // calls, so Mono Stop-The-World GC can safely suspend it without ever
 // deadlocking Explorer's Progman or the game's main UI thread.
 DWORD WINAPI MonoPollWorkerThread(LPVOID) {
+    g_monoPollThreadId.store(GetCurrentThreadId(), std::memory_order_release);
     MonoDesktopReader reader;
     const DWORD activeFrameMs = static_cast<DWORD>(
         std::max(8, 1000 / std::max(15, std::min(120, g_wallpaperFps))));
 
-    while (InterlockedCompareExchange(&g_shuttingDown, 0, 0) == 0) {
+    while (InterlockedCompareExchange(&g_shuttingDown, 0, 0) == 0 &&
+           !g_monoShuttingDown.load(std::memory_order_acquire)) {
         GameDesktopState state{};
         bool ok = reader.Poll(state);
+
+        bool pausedNow = ok && state.paused;
+        bool prevPaused = g_gamePaused.exchange(pausedNow, std::memory_order_acq_rel);
+        if (pausedNow != prevPaused) {
+            SignalWakeEvent();
+        }
 
         AcquireSRWLockExclusive(&g_wpStateLock);
         g_latestState = state;
@@ -4677,12 +4813,22 @@ DWORD WINAPI MonoPollWorkerThread(LPVOID) {
         ReleaseSRWLockExclusive(&g_wpStateLock);
 
         DWORD waitMs = (ok && state.inRealDesktopLevel) ? activeFrameMs : 250;
-        if (WaitForSingleObject(g_stopEvent, waitMs) == WAIT_OBJECT_0) {
+        HANDLE waitHandles[2] = {g_stopEvent, g_monoStopEvent};
+        DWORD handleCount = g_monoStopEvent ? 2u : 1u;
+        DWORD waitRes = WaitForMultipleObjects(handleCount, waitHandles, FALSE, waitMs);
+        if (waitRes == WAIT_OBJECT_0 || waitRes == WAIT_OBJECT_0 + 1) {
             break;
         }
     }
 
+    g_gamePaused.store(false, std::memory_order_release);
+    AcquireSRWLockExclusive(&g_wpStateLock);
+    g_latestState = GameDesktopState{};
+    g_latestStateValid = false;
+    ReleaseSRWLockExclusive(&g_wpStateLock);
+
     reader.Detach();
+    g_monoPollThreadId.store(0, std::memory_order_release);
     return 0;
 }
 
@@ -4892,7 +5038,7 @@ BOOL Wh_ModInit() {
                    int(g_enableWallpaperSync), int(g_useExplorerComposition));
             return TRUE;
         }
-        Wh_Log(L"EXPLORER-WP: Starting v0.9.1 zero-copy Composition host in explorer.exe");
+        Wh_Log(L"EXPLORER-WP: Starting v0.9.2 zero-copy Composition host in explorer.exe");
         explorer_wallpaper::g_explorerHost.Init();
         return TRUE;
     }
@@ -4917,6 +5063,12 @@ BOOL Wh_ModInit() {
     InterlockedExchange(&g_shuttingDown, 0);
     InterlockedExchange(&g_activeHookCalls, 0);
     g_workerTimedOut.store(false, std::memory_order_release);
+    g_monoPollThreadId.store(0, std::memory_order_release);
+    g_monoShuttingDown.store(false, std::memory_order_release);
+    g_monoUnloaded.store(false, std::memory_order_release);
+    g_monoModule.store(nullptr, std::memory_order_release);
+    g_monoCleanupHooked.store(false, std::memory_order_release);
+    g_gamePaused.store(false, std::memory_order_release);
     AcquireSRWLockExclusive(&wallpaper_sync::g_wpStateLock);
     wallpaper_sync::g_latestState = wallpaper_sync::GameDesktopState{};
     wallpaper_sync::g_latestStateValid = false;
@@ -5047,14 +5199,41 @@ BOOL Wh_ModInit() {
         return FALSE;
     }
     g_workerThreadId.store(workerTid, std::memory_order_release);
-    if (g_enableWallpaperSync) {
-        g_monoPollWorker = CreateThread(
+    if (g_enableWallpaperSync || g_suppressHostEntry) {
+        HMODULE hKernel = GetModuleHandleW(L"kernelbase.dll");
+        if (!hKernel) hKernel = GetModuleHandleW(L"kernel32.dll");
+        if (hKernel) {
+            FARPROC freeLibFn = GetProcAddress(hKernel, "FreeLibrary");
+            if (freeLibFn) {
+                Wh_SetFunctionHook(
+                    reinterpret_cast<void*>(freeLibFn),
+                    reinterpret_cast<void*>(wallpaper_sync::FreeLibrary_Hook),
+                    reinterpret_cast<void**>(&wallpaper_sync::g_FreeLibrary_Original));
+            }
+        }
+        if (HMODULE existingMono = GetModuleHandleW(L"mono-2.0-bdwgc.dll")) {
+            g_monoModule.store(existingMono, std::memory_order_release);
+            wallpaper_sync::TryHookMonoJitCleanup(existingMono, /*applyNow=*/false);
+        }
+        HANDLE monoStop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        AcquireSRWLockExclusive(&g_monoLifecycleLock);
+        g_monoStopEvent = monoStop;
+        ReleaseSRWLockExclusive(&g_monoLifecycleLock);
+        DWORD monoTid = 0;
+        HANDLE monoThread = CreateThread(
             nullptr, 0, wallpaper_sync::MonoPollWorkerThread,
-            nullptr, 0, nullptr);
-        if (!g_monoPollWorker) {
+            nullptr, 0, &monoTid);
+        if (monoThread) {
+            g_monoPollThreadId.store(monoTid, std::memory_order_release);
+            AcquireSRWLockExclusive(&g_monoLifecycleLock);
+            g_monoPollWorker = monoThread;
+            ReleaseSRWLockExclusive(&g_monoLifecycleLock);
+        } else {
             Wh_Log(L"WALLPAPER: Failed to start Mono poll thread error=%lu",
                    GetLastError());
         }
+    }
+    if (g_enableWallpaperSync) {
         g_wallpaperWorker = CreateThread(
             nullptr, 0, wallpaper_sync::WallpaperWorkerThread,
             nullptr, 0, nullptr);
@@ -5063,7 +5242,7 @@ BOOL Wh_ModInit() {
                    GetLastError());
         }
     }
-    Wh_Log(L"Started v0.9.1: class=%s uniqueIDs=%d style=%d atCreation=%d "
+    Wh_Log(L"Started v0.9.2: class=%s uniqueIDs=%d style=%d atCreation=%d "
            L"refresh=%d addTab=%d hostSuppress=%d hostClass=%s grace=%lu "
            L"interval=%lu activityLog=%d monitorLog=%d deferOffscreen=%d "
            L"hideOffscreen=%d wallpaperSync=%d wpMode=%s wpIntensity=%d wpFps=%d",
@@ -5173,7 +5352,12 @@ static void JoinWallpaperWorkerThread() {
         CloseHandle(h);
         h = nullptr;
     };
-    joinOne(g_monoPollWorker, L"mono");
+    HANDLE monoToJoin = nullptr;
+    AcquireSRWLockExclusive(&g_monoLifecycleLock);
+    monoToJoin = g_monoPollWorker;
+    g_monoPollWorker = nullptr;
+    ReleaseSRWLockExclusive(&g_monoLifecycleLock);
+    joinOne(monoToJoin, L"mono");
     joinOne(g_wallpaperWorker, L"render");
 }
 
@@ -5204,6 +5388,7 @@ void Wh_ModBeforeUninit() {
     // From now on the hooks only pass calls through.
     InterlockedExchange(&g_shuttingDown, 1);
     if (g_stopEvent) SetEvent(g_stopEvent);
+    if (g_monoStopEvent) SetEvent(g_monoStopEvent);
 
     // Join g_worker BEFORE returning from Wh_ModBeforeUninit so its cleanup
     // calls to g_ShowWindow_Original complete while trampolines are still valid.
@@ -5219,6 +5404,7 @@ void Wh_ModUninit() {
     }
     InterlockedExchange(&g_shuttingDown, 1);
     if (g_stopEvent) SetEvent(g_stopEvent);
+    if (g_monoStopEvent) SetEvent(g_monoStopEvent);
     JoinWorkerThread();
     JoinWallpaperWorkerThread();
     // Re-drain after Windhawk removes hooks so any call that entered between
@@ -5228,6 +5414,14 @@ void Wh_ModUninit() {
         if (g_stopEvent) {
             CloseHandle(g_stopEvent);
             g_stopEvent = nullptr;
+        }
+        HANDLE monoStopToClose = nullptr;
+        AcquireSRWLockExclusive(&g_monoLifecycleLock);
+        monoStopToClose = g_monoStopEvent;
+        g_monoStopEvent = nullptr;
+        ReleaseSRWLockExclusive(&g_monoLifecycleLock);
+        if (monoStopToClose) {
+            CloseHandle(monoStopToClose);
         }
         HANDLE wakeToClose = nullptr;
         AcquireSRWLockExclusive(&g_wakeEventLock);
