@@ -14,7 +14,7 @@ Prebuilt Windows binaries are published under project-scoped GitHub Release tags
 - Added low-memory wallpaper decoding, generated asset caching, idle memory trimming, and built-in WorkerW live wallpaper capture.
 
 ### 🧩 WindhawkMods
-- Expanded the local mod catalog to 22 source-only C++ mods, including **LogonUI Tweaks**, **Windows 10 Tablet Mode restoration**, **LockScreenWin10**, **Always UIAccess**, **ExplorerPatcher camera notice fix**, and **Snipping Tool Border Fix**.
+- Expanded the local mod catalog to 23 source-only C++ mods, including **LogonUI Tweaks**, **Windows 10 Tablet Mode restoration**, **LockScreenWin10**, **Always UIAccess**, **ExplorerPatcher camera notice fix**, **Snipping Tool Border Fix**, and **Metrolist DWM Backdrop**.
 
 ### 🧰 Repository & CI
 - Consolidated shared native and managed helpers under `dependencies/` with consistent INI, CLI, tray, and per-user `shell:startup` behavior across utilities.

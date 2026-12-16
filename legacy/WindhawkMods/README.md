@@ -25,6 +25,7 @@ Source-only C++ mods for [Windhawk](https://windhawk.net/). Import any `.wh.cpp`
 - **[Snipping Tool Border Fix](local@snipping-tool-border-fix.wh.cpp)** (`1.0`) — Avoids the Smart Crop border issue in Snipping Tool.
 - **[Word — Remove Upgrade button](local@word-hide-upgrade-your-plan.wh.cpp)** (`1.1.0`) — Hides Microsoft Word's Upgrade button in the title bar.
 - **[Rhythm Doctor Desktop Enhancements](local@rhythm-doctor-desktop-enhancements.wh.cpp)** (`0.9.0`) — Enhances Rhythm Doctor's real desktop window-dance mode with per-window taskbar entries and live GPU wallpaper hue/tint sync for simulated `DesktopColor` events.
+- **[Metrolist DWM Backdrop](local@metrolist-dwm-backdrop.wh.cpp)** (`2.3.1`) — Enables Acrylic, Mica, Tabbed, or BlurBehind DWM backdrops in Metrolist Desktop with background-only Skia translucency, live setting updates, and clean unload.
 - **[Keep audio playing in switched-away sessions](local@keep-session-audio.playing.wh.cpp)** (`0.2.0`) — Prevents audio from muting when switching Windows user sessions.
 - **[Restore Legacy Battery Saver Signal](local@restore-legacy-battery-saver-signal.wh.cpp)** (`2.0.0`) — Restores legacy Battery Saver status and notifications on Windows 11 24H2+ whenever Energy Saver is active, using a single Power service host.
 - **[Always UIAccess](local@always-uiaccess.wh.cpp)** (`2.4.3`) — Launches/patches allowlisted child processes as UIAccess via Windhawk's service.
