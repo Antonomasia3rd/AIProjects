@@ -2438,11 +2438,17 @@ ScanThreadProc(
 // ============================================================================
 
 static bool ResolveAndHookBySymbols(
-    HMODULE mso) {
+    HMODULE mso,
+    void** outHookedProviderGetName) {
+
+    if (outHookedProviderGetName) {
+        *outHookedProviderGetName = nullptr;
+    }
 
     SetWidthPixels_t setWidthPixels = nullptr;
     SetIsVisible_t setIsVisible = nullptr;
     ProviderGetElement_t providerGetElement = nullptr;
+    decltype(g_origProviderGetName) providerGetName = nullptr;
 
     const WindhawkUtils::SYMBOL_HOOK msoHooks[] = {
         {
@@ -2479,8 +2485,8 @@ static bool ResolveAndHookBySymbols(
                 LR"(public: long __cdecl NetUI::WinUia::ElementProvider::GetName(struct tagVARIANT *))",
                 LR"(protected: virtual long __cdecl NetUI::WinUia::ElementProvider::GetName(struct tagVARIANT *))",
             },
-            &g_origProviderGetName,
-            ProviderGetName_Hook,
+            &providerGetName,
+            nullptr,
             false,
         },
     };
@@ -2496,15 +2502,28 @@ static bool ResolveAndHookBySymbols(
 
     if (!IsExecutableAddress(reinterpret_cast<const void*>(setWidthPixels)) ||
         !IsExecutableAddress(reinterpret_cast<const void*>(setIsVisible)) ||
-        !IsExecutableAddress(reinterpret_cast<const void*>(providerGetElement))) {
+        !IsExecutableAddress(reinterpret_cast<const void*>(providerGetElement)) ||
+        !IsExecutableAddress(reinterpret_cast<const void*>(providerGetName))) {
         Wh_Log(
             L"Symbol-resolved mso.dll addresses failed executable check");
+        return false;
+    }
+
+    void* providerGetNameTarget = reinterpret_cast<void*>(providerGetName);
+    if (!Wh_SetFunctionHook(
+            providerGetNameTarget,
+            reinterpret_cast<void*>(ProviderGetName_Hook),
+            reinterpret_cast<void**>(&g_origProviderGetName))) {
+        Wh_Log(L"Symbol-resolved ProviderGetName hook failed");
         return false;
     }
 
     g_setWidthPixels = setWidthPixels;
     g_setIsVisible = setIsVisible;
     g_providerGetElement = providerGetElement;
+    if (outHookedProviderGetName) {
+        *outHookedProviderGetName = providerGetNameTarget;
+    }
     return true;
 }
 
@@ -2558,7 +2577,7 @@ static bool Install(
     } else {
         Wh_Log(
             L"Trying WindhawkUtils::HookSymbols fallback for mso.dll");
-        if (!ResolveAndHookBySymbols(mso)) {
+        if (!ResolveAndHookBySymbols(mso, &hookedProviderGetName)) {
             return false;
         }
     }

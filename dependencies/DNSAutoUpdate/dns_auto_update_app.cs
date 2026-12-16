@@ -79,6 +79,9 @@ static class DNSAutoUpdate
     static bool appliedDropdown;
     static bool cachedStartupInstalled;
     static bool startupStateCached;
+    static string lastRenderedTrayStatus;
+    static bool lastRenderedTrayPaused;
+    static int lastRenderedTrayVersion = -1;
 
     sealed class Options
     {
@@ -1734,9 +1737,22 @@ static class DNSAutoUpdate
         {
             ApplyUiSettings(settings);
             appliedSettingsVersion = version;
+            lastRenderedTrayVersion = version;
         }
         else if (settings != null && tray != null)
-            RefreshTray(settings);
+        {
+            string currentStatus = GetStatus();
+            bool currentPaused;
+            lock (statusLock)
+                currentPaused = paused;
+            if (version != lastRenderedTrayVersion ||
+                currentPaused != lastRenderedTrayPaused ||
+                !String.Equals(currentStatus, lastRenderedTrayStatus, StringComparison.Ordinal))
+            {
+                RefreshTray(settings);
+                lastRenderedTrayVersion = version;
+            }
+        }
     }
 
     static void ApplyUiSettings(Options settings)
@@ -1888,14 +1904,16 @@ static class DNSAutoUpdate
         ManagedTrayBaseline.UpdateTooltip(tray, BuildTooltip(settings), executableBaseName);
         if (statusItem != null)
             statusItem.Text = "Status: " + status;
+        bool isPaused;
+        lock (statusLock)
+            isPaused = paused;
         if (pauseItem != null)
         {
-            bool isPaused;
-            lock (statusLock)
-                isPaused = paused;
             pauseItem.Checked = isPaused;
             pauseItem.Text = isPaused ? "Resume" : "Pause";
         }
+        lastRenderedTrayStatus = status;
+        lastRenderedTrayPaused = isPaused;
 
         foreach (KeyValuePair<string, MenuItem> entry in settingMenuItems)
         {
@@ -2089,6 +2107,9 @@ static class DNSAutoUpdate
         settingMenuItems.Clear();
         statusItem = null;
         pauseItem = null;
+        lastRenderedTrayStatus = null;
+        lastRenderedTrayPaused = false;
+        lastRenderedTrayVersion = -1;
     }
 
     static void DisposeUi()

@@ -183,8 +183,65 @@ async function fetchChannelHistory(args: {
   } = args;
 
   const cutoffMessageIdBigInt = cutoffMessageId ? BigInt(cutoffMessageId) : null;
-  let before: string | undefined;
   let count = 0;
+
+  // When a cursor (cutoffMessageId) is provided for startup catch-up, walk
+  // forward (oldest -> newest) using `after` so an interruption/failover can
+  // never advance getNewestCachedMessageCursor() past un-fetched older messages.
+  if (cutoffMessageId && cutoffMessageIdBigInt !== null) {
+    let after: string = cutoffMessageId;
+
+    while (!stopIfCancelled?.()) {
+      const page = await channel.messages.fetch({
+        limit: 100,
+        after,
+        cache: false
+      });
+
+      if (page.size === 0) break;
+
+      const messages = [...page.values()].sort((a, b) => {
+        const aId = BigInt(a.id);
+        const bId = BigInt(b.id);
+        return aId < bId ? -1 : aId > bId ? 1 : 0;
+      });
+
+      for (const message of messages) {
+        if (stopIfCancelled?.()) break;
+
+        if (BigInt(message.id) <= cutoffMessageIdBigInt) {
+          continue;
+        }
+        if (
+          cutoffTimestampMs !== null &&
+          message.createdTimestamp <= cutoffTimestampMs
+        ) {
+          continue;
+        }
+
+        if (clientUserId && message.author.id === clientUserId) {
+          continue;
+        }
+
+        await onMessage(message);
+        count += 1;
+
+        if (maxMessages > 0 && count >= maxMessages) {
+          return count;
+        }
+      }
+
+      if (messages.length < 100) break;
+
+      const newest = messages[messages.length - 1];
+      if (!newest || newest.id === after) break;
+      after = newest.id;
+    }
+
+    return count;
+  }
+
+  let before: string | undefined;
 
   while (!stopIfCancelled?.()) {
     const page = await channel.messages.fetch({
@@ -207,10 +264,8 @@ async function fetchChannelHistory(args: {
       if (stopIfCancelled?.()) break;
 
       if (
-        (cutoffMessageIdBigInt !== null &&
-          BigInt(message.id) <= cutoffMessageIdBigInt) ||
-        (cutoffTimestampMs !== null &&
-          message.createdTimestamp <= cutoffTimestampMs)
+        cutoffTimestampMs !== null &&
+        message.createdTimestamp <= cutoffTimestampMs
       ) {
         reachedCutoff = true;
         break;

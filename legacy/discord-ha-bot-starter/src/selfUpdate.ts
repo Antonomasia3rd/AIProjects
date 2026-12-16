@@ -3,6 +3,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { spawn } from "node:child_process";
 import { config } from "./config.js";
 import { db } from "./db.js";
@@ -14,6 +15,56 @@ import { validateVerboseArchiveListing } from "./runtime/archiveValidation.js";
 const MAX_PROCESS_OUTPUT = 2 * 1024 * 1024;
 const MAX_APPLY_DELAY_MS = 15 * 60_000;
 let activeSelfUpdateCommandId: string | null = null;
+
+export function hasActiveSelfUpdate(): boolean {
+  return activeSelfUpdateCommandId !== null;
+}
+
+export function getActiveSelfUpdateCommandId(): string | null {
+  return activeSelfUpdateCommandId;
+}
+
+function assertPathInsideStage(stageDir: string, candidate: string, label: string): void {
+  const resolvedStage = path.resolve(stageDir);
+  const resolvedTarget = path.resolve(resolvedStage, candidate);
+  const rel = path.relative(resolvedStage, resolvedTarget);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error(`Staged tsconfig.json ${label} resolves outside stage directory: ${candidate}`);
+  }
+}
+
+async function validateStagedTsconfig(stageDir: string): Promise<void> {
+  const tsconfigPath = path.join(stageDir, "tsconfig.json");
+  const raw = await fsp.readFile(tsconfigPath, "utf8");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(
+      `Staged tsconfig.json is not valid JSON: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Staged tsconfig.json must be a JSON object.");
+  }
+  const record = parsed as Record<string, unknown>;
+  if (typeof record.extends === "string" && (record.extends.startsWith(".") || path.isAbsolute(record.extends))) {
+    assertPathInsideStage(stageDir, record.extends, "extends");
+  }
+  const compilerOptions = record.compilerOptions;
+  if (compilerOptions && typeof compilerOptions === "object" && !Array.isArray(compilerOptions)) {
+    const opts = compilerOptions as Record<string, unknown>;
+    if (typeof opts.outDir === "string") {
+      assertPathInsideStage(stageDir, opts.outDir, "compilerOptions.outDir");
+    }
+    if (typeof opts.declarationDir === "string") {
+      assertPathInsideStage(stageDir, opts.declarationDir, "compilerOptions.declarationDir");
+    }
+    if (typeof opts.tsBuildInfoFile === "string") {
+      assertPathInsideStage(stageDir, opts.tsBuildInfoFile, "compilerOptions.tsBuildInfoFile");
+    }
+  }
+}
 
 type UpdatePackageRow = {
   id: string;
@@ -672,6 +723,7 @@ export async function prepareSelfUpdate(
     );
   }
   activeSelfUpdateCommandId = commandId;
+  const prepareStartedAt = performance.now();
 
   const releaseSelfUpdateLock = () => {
     if (activeSelfUpdateCommandId === commandId) {
@@ -821,6 +873,7 @@ export async function prepareSelfUpdate(
     if (!fs.existsSync(tscBin)) {
       throw new Error(`Staged TypeScript compiler not found at ${tscBin}`);
     }
+    await validateStagedTsconfig(stageDir);
     await requireSuccess(process.execPath, [tscBin, "-p", "tsconfig.json"], stageDir, 5 * 60_000, buildEnv);
     // Do NOT run migrate.js or deployCommands.js during staging before live
     // files are swapped: a failed/aborted staging or rollback must never mutate
@@ -880,10 +933,10 @@ export async function prepareSelfUpdate(
     applied = true;
     onApplySettled = hooks.onSettled ?? null;
     const rawDelay =
-      typeof applyNotBeforeMs === "number" && Number.isFinite(applyNotBeforeMs)
-        ? applyNotBeforeMs - Date.now()
-        : typeof applyDelayMs === "number" && Number.isFinite(applyDelayMs)
-          ? applyDelayMs
+      typeof applyDelayMs === "number" && Number.isFinite(applyDelayMs)
+        ? applyDelayMs - (performance.now() - prepareStartedAt)
+        : typeof applyNotBeforeMs === "number" && Number.isFinite(applyNotBeforeMs)
+          ? applyNotBeforeMs - Date.now()
           : 0;
     const delay = Math.min(MAX_APPLY_DELAY_MS, Math.max(0, rawDelay));
     applyTimer = setTimeout(() => {

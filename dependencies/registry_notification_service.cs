@@ -1293,7 +1293,15 @@ public static class ManagedPrivilegedServiceHost
     {
         if (String.IsNullOrWhiteSpace(binaryPath) || String.IsNullOrWhiteSpace(expectedExecutable))
             return false;
-        string expectedName = Path.GetFileName(expectedExecutable.Trim());
+        string expectedTrimmed = expectedExecutable.Trim();
+        if (expectedTrimmed.StartsWith("\\\\?\\", StringComparison.Ordinal) &&
+            expectedTrimmed.Length >= 6 &&
+            Char.IsLetter(expectedTrimmed[4]) &&
+            expectedTrimmed[5] == ':')
+        {
+            expectedTrimmed = expectedTrimmed.Substring(4);
+        }
+        string expectedName = Path.GetFileName(expectedTrimmed);
         if (String.IsNullOrWhiteSpace(expectedName) ||
             !expectedName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
             return false;
@@ -1329,8 +1337,23 @@ public static class ManagedPrivilegedServiceHost
                 return false;
         }
 
-        string actualName = Path.GetFileName(registeredPath);
-        return String.Equals(actualName, expectedName, StringComparison.OrdinalIgnoreCase);
+        string normalizedRegistered;
+        string normalizedExpected;
+        try
+        {
+            normalizedRegistered = Path.GetFullPath(
+                registeredPath.Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar))
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            normalizedExpected = Path.GetFullPath(
+                expectedTrimmed.Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar))
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+
+        return String.Equals(normalizedRegistered, normalizedExpected, StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool IsOneOf(string value, params string[] choices)
@@ -2420,6 +2443,19 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
             trimmed.StartsWith("HKEY_USERS watcher error", StringComparison.OrdinalIgnoreCase) ||
             trimmed.StartsWith("Attach error", StringComparison.OrdinalIgnoreCase) ||
             trimmed.StartsWith("Root watch error", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool IsWatcherFault(string message)
+    {
+        if (!LooksLikeWarning(message))
+            return false;
+        string trimmed = message.TrimStart();
+        if (trimmed.StartsWith("Could not update ", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("Refusing registry symbolic link:", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        return true;
     }
 }
 

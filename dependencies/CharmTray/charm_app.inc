@@ -8,7 +8,7 @@
 //      legacy\CharmTray\CharmTray.cpp
 //      /link user32.lib ole32.lib shell32.lib uuid.lib
 //
-// Requires Windows 8 or newer (CLSID_ImmersiveShell and charm flyout GUIDs exist on Win8+ including Win10/11, with hotkey fallback).
+// Requires Windows 8 or newer (CLSID_ImmersiveShell and charm flyout GUIDs exist on Win8+ including Win10/11, with ms-settings: fallback for Settings).
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -812,85 +812,6 @@ static HWND GetImmersiveHWND(IServiceProvider_* pSP)
 }
 
 // ---------------------------------------------------------------------------
-// SendInput fallback (Win+Q / Win+H / Win+K / Win+I / VK_LWIN)
-// ---------------------------------------------------------------------------
-static bool SendCharmHotkey(WORD key)
-{
-    INPUT inputs[4] = {};
-    UINT count = 0;
-
-    inputs[count].type = INPUT_KEYBOARD;
-    inputs[count].ki.wVk = VK_LWIN;
-    ++count;
-
-    if (key != 0)
-    {
-        inputs[count].type = INPUT_KEYBOARD;
-        inputs[count].ki.wVk = key;
-        ++count;
-
-        inputs[count].type = INPUT_KEYBOARD;
-        inputs[count].ki.wVk = key;
-        inputs[count].ki.dwFlags = KEYEVENTF_KEYUP;
-        ++count;
-    }
-
-    inputs[count].type = INPUT_KEYBOARD;
-    inputs[count].ki.wVk = VK_LWIN;
-    inputs[count].ki.dwFlags = KEYEVENTF_KEYUP;
-    ++count;
-
-    UINT sent = SendInput(count, inputs, sizeof(INPUT));
-    if (sent != count)
-    {
-        DWORD sendError = GetLastError();
-        if (sent > 0)
-        {
-            INPUT release[2] = {};
-            UINT releaseCount = 0;
-            if (key != 0 && sent == 2)
-            {
-                release[releaseCount].type = INPUT_KEYBOARD;
-                release[releaseCount].ki.wVk = key;
-                release[releaseCount].ki.dwFlags = KEYEVENTF_KEYUP;
-                ++releaseCount;
-            }
-            release[releaseCount].type = INPUT_KEYBOARD;
-            release[releaseCount].ki.wVk = VK_LWIN;
-            release[releaseCount].ki.dwFlags = KEYEVENTF_KEYUP;
-            ++releaseCount;
-            SendInput(releaseCount, release, sizeof(INPUT));
-        }
-        LogLine(L"SendInput fallback failed: " + aip::GetLastErrorText(sendError));
-        return false;
-    }
-    return true;
-}
-
-static bool SendCharmFallback(int charmId)
-{
-    if (g_lastForegroundWindow != nullptr && IsWindow(g_lastForegroundWindow))
-    {
-        SetForegroundWindow(g_lastForegroundWindow);
-    }
-
-    switch (charmId)
-    {
-    case CHARM_SEARCH:
-        LogLine(L"Falling back to Win+Q for Search charm.");
-        return SendCharmHotkey('Q');
-    case CHARM_DEVICES:
-        LogLine(L"Opening Devices charm via Win+K.");
-        return SendCharmHotkey('K');
-    case CHARM_SETTINGS:
-        LogLine(L"Falling back to Win+I for Settings charm.");
-        return SendCharmHotkey('I');
-    default:
-        return false;
-    }
-}
-
-// ---------------------------------------------------------------------------
 // ShowCharm — the core function
 // ---------------------------------------------------------------------------
 static bool ShowCharm(int charmId)
@@ -1032,9 +953,25 @@ static bool ShowCharm(int charmId)
         pSP->Release();
     }
 
-    if (!shown && charmId != CHARM_SHARE)
+    if (!shown && charmId == CHARM_SETTINGS)
     {
-        shown = SendCharmFallback(charmId);
+        if (g_lastForegroundWindow != nullptr && IsWindow(g_lastForegroundWindow))
+        {
+            SetForegroundWindow(g_lastForegroundWindow);
+        }
+        LogLine(L"Falling back to ms-settings: for Settings charm.");
+        HINSTANCE launch = ShellExecuteW(
+            nullptr,
+            L"open",
+            L"ms-settings:",
+            nullptr,
+            nullptr,
+            SW_SHOWNORMAL);
+        shown = reinterpret_cast<INT_PTR>(launch) > 32;
+        if (!shown)
+        {
+            LogLine(L"ShellExecuteW(ms-settings:) failed.");
+        }
     }
     return shown;
 }
@@ -1236,7 +1173,7 @@ struct MenuOpenGuard
     }
 };
 
-static void ShowContextMenu(HWND hwnd, POINT anchor)
+static void ShowContextMenu(HWND hwnd, POINT anchor, bool hasAnchor)
 {
     if (g_menuOpen)
     {
@@ -1309,7 +1246,7 @@ static void ShowContextMenu(HWND hwnd, POINT anchor)
 
     SetForegroundWindow(hwnd);
     POINT pt = anchor;
-    if (pt.x == 0 && pt.y == 0)
+    if (!hasAnchor)
     {
         if (!GetCursorPos(&pt))
         {
@@ -1396,7 +1333,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 };
                 g_lastTrayAnchor = anchor;
                 g_useLastTrayAnchor = (notification == NIN_KEYSELECT);
-                ShowContextMenu(hwnd, anchor);
+                ShowContextMenu(hwnd, anchor, true);
             }
         }
         else
@@ -1407,10 +1344,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             case WM_RBUTTONUP:
             {
                 POINT anchor = {};
-                GetCursorPos(&anchor);
+                const bool hasAnchor = GetCursorPos(&anchor) != FALSE;
                 g_lastTrayAnchor = anchor;
                 g_useLastTrayAnchor = false;
-                ShowContextMenu(hwnd, anchor);
+                ShowContextMenu(hwnd, anchor, hasAnchor);
                 break;
             }
             default:
@@ -1536,7 +1473,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int)
         return 1;
     }
 
-    HANDLE hMutex = CreateMutexW(nullptr, TRUE, g_instanceIdentity.mutexName.c_str());
+    bool alreadyExists = false;
+    HANDLE hMutex = aip::named_objects::CreateCurrentUserScopedMutex(
+        g_instanceIdentity.mutexName,
+        TRUE,
+        &alreadyExists);
     DWORD mutexError = GetLastError();
     if (!hMutex && mutexError != ERROR_ACCESS_DENIED)
     {
@@ -1544,7 +1485,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int)
         return 1;
     }
 
-    bool alreadyRunning = (!hMutex && mutexError == ERROR_ACCESS_DENIED) ||
+    bool alreadyRunning = alreadyExists ||
+        (!hMutex && mutexError == ERROR_ACCESS_DENIED) ||
         mutexError == ERROR_ALREADY_EXISTS;
     if (alreadyRunning)
     {

@@ -17,6 +17,7 @@ type ComputerNode = {
   hostname: string;
   current_version: string | null;
   last_seen: Date;
+  is_online: boolean;
 };
 
 type LeaseRow = {
@@ -42,16 +43,18 @@ function ensureHomeGuild(interaction: { guildId: string | null }): void {
 }
 
 function isOnline(node: ComputerNode): boolean {
-  return Date.now() - new Date(node.last_seen).getTime() <= ONLINE_WITHIN_MS;
+  return Boolean(node.is_online);
 }
 
 async function listNodes(): Promise<ComputerNode[]> {
   const result = await db.query<ComputerNode>(
     `
-    SELECT node_id, hostname, current_version, last_seen
+    SELECT node_id, hostname, current_version, last_seen,
+           (clock_timestamp() - last_seen) <= ($1::int * interval '1 millisecond') AS is_online
     FROM computer_nodes
     ORDER BY last_seen DESC, node_id
-    `
+    `,
+    [ONLINE_WITHIN_MS]
   );
   return result.rows;
 }

@@ -6,7 +6,7 @@ import { config } from "./config.js";
 import { log } from "./logger.js";
 import { APP_VERSION } from "./version.js";
 import { BUILD_FINGERPRINT } from "./buildFingerprint.js";
-import { prepareSelfUpdate } from "./selfUpdate.js";
+import { getActiveSelfUpdateCommandId, hasActiveSelfUpdate, prepareSelfUpdate } from "./selfUpdate.js";
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -375,6 +375,7 @@ export class ComputerAgent {
   }
 
   private async claimNext(): Promise<ComputerCommandRow | null> {
+    const skipSelfUpdate = hasActiveSelfUpdate();
     const result = await db.query<ComputerCommandRow>(
       `
       WITH candidate AS (
@@ -383,6 +384,7 @@ export class ComputerAgent {
         WHERE target_node_id = $1
           AND status = 'pending'
           AND expires_at > clock_timestamp()
+          AND (NOT $2::boolean OR action <> 'self_update')
         ORDER BY requested_at, id
         FOR UPDATE SKIP LOCKED
         LIMIT 1
@@ -397,7 +399,7 @@ export class ComputerAgent {
                 command.target_node_id, command.action, command.payload,
                 command.reason
       `,
-      [config.NODE_ID]
+      [config.NODE_ID, skipSelfUpdate]
     );
 
     return result.rows[0] ?? null;
@@ -647,6 +649,20 @@ export class ComputerAgent {
       try {
         if (Date.now() - lastHeartbeat >= config.COMPUTER_AGENT_HEARTBEAT_MS) {
           await this.heartbeat();
+          const activeUpdateId = getActiveSelfUpdateCommandId();
+          if (activeUpdateId) {
+            await db.query(
+              `
+              UPDATE computer_commands
+              SET claimed_at = clock_timestamp()
+              WHERE id = $1
+                AND claimed_by = $2
+                AND status = 'claimed'
+                AND action = 'self_update'
+              `,
+              [activeUpdateId, config.NODE_ID]
+            ).catch(() => undefined);
+          }
           lastHeartbeat = Date.now();
         }
 
@@ -661,7 +677,10 @@ export class ComputerAgent {
                 status = 'claimed'
                 AND (
                   expires_at <= clock_timestamp()
-                  OR claimed_at <= clock_timestamp() - interval '25 minutes'
+                  OR claimed_at <= clock_timestamp() - CASE
+                    WHEN action = 'self_update' THEN interval '45 minutes'
+                    ELSE interval '25 minutes'
+                  END
                 )
               )
             )

@@ -23,6 +23,8 @@ type ComputerNode = {
   last_seen: Date;
   current_version: string | null;
   metadata: Record<string, unknown>;
+  is_online: boolean;
+  age_seconds: number;
 };
 
 type ComputerCommandStatus = {
@@ -51,11 +53,11 @@ function ensureHomeGuild(interaction: { guildId: string | null }): void {
 }
 
 function isOnline(node: ComputerNode): boolean {
-  return Date.now() - new Date(node.last_seen).getTime() <= ONLINE_WITHIN_MS;
+  return Boolean(node.is_online);
 }
 
-function formatAge(date: Date): string {
-  const seconds = Math.max(0, Math.round((Date.now() - new Date(date).getTime()) / 1000));
+function formatAge(ageSeconds: number): string {
+  const seconds = Math.max(0, Math.round(ageSeconds));
   return seconds < 60 ? `${seconds}s ago` : `${Math.floor(seconds / 60)}m ${seconds % 60}s ago`;
 }
 
@@ -63,10 +65,13 @@ async function listNodes(): Promise<ComputerNode[]> {
   const result = await db.query<ComputerNode>(
     `
     SELECT node_id, hostname, platform, os_release, arch, process_id,
-           last_seen, current_version, metadata
+           last_seen, current_version, metadata,
+           (clock_timestamp() - last_seen) <= ($1::int * interval '1 millisecond') AS is_online,
+           GREATEST(0, EXTRACT(EPOCH FROM (clock_timestamp() - last_seen)))::int AS age_seconds
     FROM computer_nodes
     ORDER BY last_seen DESC, node_id
-    `
+    `,
+    [ONLINE_WITHIN_MS]
   );
   return result.rows;
 }
@@ -75,14 +80,16 @@ async function resolveTarget(target: string): Promise<ComputerNode | null> {
   const result = await db.query<ComputerNode>(
     `
     SELECT node_id, hostname, platform, os_release, arch, process_id,
-           last_seen, current_version, metadata
+           last_seen, current_version, metadata,
+           (clock_timestamp() - last_seen) <= ($2::int * interval '1 millisecond') AS is_online,
+           GREATEST(0, EXTRACT(EPOCH FROM (clock_timestamp() - last_seen)))::int AS age_seconds
     FROM computer_nodes
     WHERE lower(node_id) = lower($1)
        OR lower(hostname) = lower($1)
     ORDER BY (lower(node_id) = lower($1)) DESC, last_seen DESC
     LIMIT 1
     `,
-    [target]
+    [target, ONLINE_WITHIN_MS]
   );
   return result.rows[0] ?? null;
 }
@@ -343,7 +350,7 @@ export const computerCommand: BotCommand = {
               typeof node.metadata?.buildFingerprint === "string"
                 ? ` — build \`${String(node.metadata.buildFingerprint).slice(0, 12)}\``
                 : " — build unknown";
-            return `${online ? "🟢" : "⚫"} **${node.hostname}** — \`${node.node_id}\`${version}${fingerprint} — ${node.platform} ${node.os_release} — last seen ${formatAge(node.last_seen)}`;
+            return `${online ? "🟢" : "⚫"} **${node.hostname}** — \`${node.node_id}\`${version}${fingerprint} — ${node.platform} ${node.os_release} — last seen ${formatAge(node.age_seconds)}`;
           })
         : ["No computer agents have registered yet."];
 
@@ -401,7 +408,7 @@ export const computerCommand: BotCommand = {
 
     if (!isOnline(target)) {
       await interaction.editReply({
-        content: `⚫ **${target.hostname}** (\`${target.node_id}\`) is stale/offline; last heartbeat ${formatAge(target.last_seen)}. Command not queued.`
+        content: `⚫ **${target.hostname}** (\`${target.node_id}\`) is stale/offline; last heartbeat ${formatAge(target.age_seconds)}. Command not queued.`
       });
       return;
     }

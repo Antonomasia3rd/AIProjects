@@ -3848,7 +3848,7 @@ public:
             CloseHandle(m_attachThread);
             m_attachThread = nullptr;
         }
-        HWND hwnd = m_workerHwnd.load(std::memory_order_acquire);
+        HWND hwnd = m_workerHwnd.exchange(nullptr, std::memory_order_acq_rel);
         if (hwnd) {
             if (IsWindow(hwnd)) {
                 LRESULT sendRes = SendMessageTimeoutW(
@@ -3861,8 +3861,6 @@ public:
                            static_cast<long>(sendRes),
                            int(m_detached.load(std::memory_order_acquire)));
                 }
-            } else {
-                m_workerHwnd.store(nullptr, std::memory_order_release);
             }
         }
         if (pinnedDll) {
@@ -3912,11 +3910,20 @@ private:
             if (pid != selfPid) continue;
             auto* pObj = reinterpret_cast<const BYTE*>(
                 GetWindowLongPtrW(child, 0));
-            if (!IsReadableMemory(pObj, 0x60)) continue;
-            const void* vtbl = *reinterpret_cast<const void* const*>(pObj);
-            if (!IsPointerInModule(vtbl, shell32)) continue;
-            HWND storedHwnd = *reinterpret_cast<const HWND*>(pObj + 0x08);
-            if (storedHwnd != child || !IsWindow(child)) continue;
+            if (!pObj) continue;
+            struct CWallpaperWindowHeader {
+                const void* vtbl;
+                HWND storedHwnd;
+            };
+            CWallpaperWindowHeader hdr{};
+            SIZE_T bytesRead = 0;
+            if (!ReadProcessMemory(GetCurrentProcess(), pObj, &hdr,
+                                   sizeof(hdr), &bytesRead) ||
+                bytesRead != sizeof(hdr)) {
+                continue;
+            }
+            if (!IsPointerInModule(hdr.vtbl, shell32)) continue;
+            if (hdr.storedHwnd != child || !IsWindow(child)) continue;
             return child;
         }
         return nullptr;

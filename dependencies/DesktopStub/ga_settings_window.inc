@@ -163,7 +163,7 @@ static void RebuildNavigation(const std::shared_ptr<State>& s){
             self(self,nodes[i].children,child,depth+1);parent.children.push_back(std::move(child));}};
     for(const int section:{0,ProfilesSection,1,2,3,4}){Branch branch;branch.key=std::to_wstring(section);branch.label=Text(pages[section].first,pages[section].second);branch.section=section;
         children(children,s->sections[section],branch,0);branches.push_back(std::move(branch));}
-    s->navigation=aip::properties::Navigation(branches,s->expanded);
+    s->navigation=aip::properties::Navigation(branches,s->expanded);s->hits.clear();
     RECT area{};GetClientRect(s->window,&area);const auto visible=(std::max)(1,(static_cast<int>(area.bottom)-D(*s,38)-ContentTop(*s))/D(*s,32));
     s->navScroll=(std::max)(0,(std::min)(s->navScroll,static_cast<int>(s->navigation.size())-visible));
 }
@@ -202,7 +202,7 @@ static void Reload(const std::shared_ptr<State>& s,bool preservePage=true){
     }else s->tileId.clear();
     const int activeSection=s->section;s->sections[0]=s->root;s->wording.clear();
     for(int section=1;section<SectionCount;++section){s->section=section;GlobalRows(s);s->sections[section]=std::move(s->globalRows);}
-    s->section=activeSection;s->globalRows=s->sections[activeSection];s->path.clear();s->focus=s->scroll=0;s->pointer.Cancel();
+    s->section=activeSection;s->globalRows=s->sections[activeSection];s->path.clear();s->focus=s->scroll=0;s->pointer.Cancel();s->hits.clear();
     if(preservePage&&(s->section!=0||previousTile==s->tileId)){auto* after=s->section==0?&s->root:&s->globalRows;
         for(const auto& part:trail){const auto found=std::find_if(after->begin(),after->end(),[&](const Node& node){return (part.first.empty()?node.label==part.second:node.stableKey==part.first)&&!node.children.empty();});
             if(found==after->end())break;s->path.push_back(static_cast<std::size_t>(found-after->begin()));after=&found->children;}s->focus=previousFocus;s->scroll=previousScroll;}
@@ -210,7 +210,7 @@ static void Reload(const std::shared_ptr<State>& s,bool preservePage=true){
 }
 static std::vector<Node>& Page(State& s){auto* nodes=s.section==0?&s.root:&s.globalRows;for(const auto index:s.path){if(index>=nodes->size())break;nodes=&(*nodes)[index].children;}return *nodes;}
 static void Rows(const std::shared_ptr<State>& s){
-    s->rows.clear();if(s->section==0){
+    s->rows.clear();s->hits.clear();if(s->section==0){
         const auto tile=std::find_if(s->tiles.begin(),s->tiles.end(),[&](const Tile& t){return t.value.id==s->tileId;});
         s->tileRow=SpecialRow(SelectTile,Text(L"SettingsWindowTile",L"Tile")+L": "+(tile==s->tiles.end()?Text(L"SettingsWindowNoTiles",L"No tiles configured"):tile->value.name)+L" \u25be");
         s->addRow=SpecialRow(AddTile,Text(L"SettingsWindowAdd",L"Add tile..."));s->rows.push_back(&s->tileRow);s->rows.push_back(&s->addRow);
@@ -424,11 +424,11 @@ static void Activate(const std::shared_ptr<State>& s,int index){
     Apply(s,node);
 }
 static void Navigate(const std::shared_ptr<State>& s,int index){if(index<0||static_cast<std::size_t>(index)>=s->navigation.size())return;const auto nav=s->navigation[index];
-    s->section=nav.section;s->path=nav.path;s->globalRows=s->sections[s->section];s->focus=s->scroll=0;s->pointer.Cancel();
+    s->section=nav.section;s->path=nav.path;s->globalRows=s->sections[s->section];s->focus=s->scroll=0;s->pointer.Cancel();s->hits.clear();
     RECT area{};GetClientRect(s->window,&area);const auto visible=(std::max)(1,(static_cast<int>(area.bottom)-D(*s,38)-ContentTop(*s))/D(*s,32));
     if(index<s->navScroll)s->navScroll=index;else if(index>=s->navScroll+visible)s->navScroll=index-visible+1;InvalidateRect(s->window,nullptr,FALSE);}
 static void Expand(const std::shared_ptr<State>& s,int index,bool open){if(index<0||static_cast<size_t>(index)>=s->navigation.size()||!s->navigation[index].expandable)return;
-    const auto key=s->navigation[index].key;if(open)s->expanded.insert(key);else s->expanded.erase(key);s->pointer.Cancel();RebuildNavigation(s);InvalidateRect(s->window,nullptr,FALSE);}
+    const auto key=s->navigation[index].key;if(open)s->expanded.insert(key);else s->expanded.erase(key);s->pointer.Cancel();s->hits.clear();RebuildNavigation(s);InvalidateRect(s->window,nullptr,FALSE);}
 static int HitAt(const State& s,POINT point){for(size_t i=0;i<s.hits.size();++i)if(PtInRect(&s.hits[i].area,point))return static_cast<int>(i);return -1;}
 static constexpr UINT PropertiesChangedMessage=WM_APP+137;
 static LRESULT CALLBACK WindowProc(HWND window,UINT message,WPARAM wParam,LPARAM lParam) noexcept {
@@ -474,7 +474,7 @@ static LRESULT CALLBACK WindowProc(HWND window,UINT message,WPARAM wParam,LPARAM
         if(message==WM_LBUTTONUP){POINT point{static_cast<short>(LOWORD(lParam)),static_cast<short>(HIWORD(lParam))};const auto chosen=s->pointer.Up(HitAt(*s,point));
             if(GetCapture()==window)ReleaseCapture();if(chosen>=0&&static_cast<size_t>(chosen)<s->hits.size()){const auto hit=s->hits[chosen];
                 if(hit.restart){s->focusArea=2;if(RevisionMatches(s))RequestDesktopStubRestart(g_hwnd);}
-                else if(hit.navigation){s->focusArea=1;if(hit.disclosure)Expand(s,hit.index,!s->navigation[hit.index].expanded);else Navigate(s,hit.index);}
+                else if(hit.navigation){s->focusArea=1;if(hit.index>=0&&static_cast<size_t>(hit.index)<s->navigation.size()){if(hit.disclosure)Expand(s,hit.index,!s->navigation[hit.index].expanded);else Navigate(s,hit.index);}}
                 else{s->focusArea=0;s->focus=hit.index;Activate(s,hit.index);}}
             InvalidateRect(window,nullptr,FALSE);return 0;}
         if(message==WM_MOUSEWHEEL||message==WM_VSCROLL){RECT area{};GetClientRect(window,&area);const int visible=VisibleRows(*s,area.bottom);

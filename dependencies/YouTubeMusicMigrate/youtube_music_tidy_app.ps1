@@ -1450,13 +1450,77 @@ function Confirm-YtmAccountWithAuthRecovery {
         }
     }
 }
+function Convert-JsonDeserializedNode {
+    param($Value)
+
+    if ($null -eq $Value) {
+        return $null
+    }
+
+    if ($Value -is [System.Collections.IDictionary]) {
+        $ordered = [ordered]@{}
+        foreach ($entry in $Value.GetEnumerator()) {
+            $ordered[[string]$entry.Key] = Convert-JsonDeserializedNode -Value $entry.Value
+        }
+        return [pscustomobject]$ordered
+    }
+
+    if ($Value -is [System.Collections.IEnumerable] -and -not ($Value -is [string])) {
+        $list = New-Object System.Collections.ArrayList
+        foreach ($item in $Value) {
+            [void]$list.Add((Convert-JsonDeserializedNode -Value $item))
+        }
+        return ,$list.ToArray()
+    }
+
+    return $Value
+}
+
+function ConvertFrom-LargeJson {
+    param(
+        [Parameter(Mandatory = $true, ValueFromPipeline = $true)]
+        [AllowEmptyString()]
+        [string]$Json
+    )
+
+    process {
+        if ([string]::IsNullOrWhiteSpace($Json)) {
+            return $null
+        }
+
+        $serializerType = 'System.Web.Script.Serialization.JavaScriptSerializer' -as [type]
+        if ($null -eq $serializerType) {
+            try {
+                Add-Type -AssemblyName System.Web.Extensions -ErrorAction Stop
+                $serializerType = 'System.Web.Script.Serialization.JavaScriptSerializer' -as [type]
+            }
+            catch {
+                $serializerType = $null
+            }
+        }
+
+        if ($null -ne $serializerType) {
+            $serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+            $serializer.MaxJsonLength = [int]::MaxValue
+            $raw = $serializer.DeserializeObject($Json)
+            $converted = Convert-JsonDeserializedNode -Value $raw
+            if ($converted -is [array]) {
+                return ,$converted
+            }
+            return $converted
+        }
+
+        return ($Json | ConvertFrom-Json)
+    }
+}
+
 function Load-MigrationState {
     if (-not (Test-Path -LiteralPath $StatePath)) {
         return $null
     }
 
     try {
-        return Get-Content -LiteralPath $StatePath -Raw -Encoding UTF8 | ConvertFrom-Json
+        return Get-Content -LiteralPath $StatePath -Raw -Encoding UTF8 | ConvertFrom-LargeJson
     }
     catch {
         Write-Warning (("Could not parse optional legacy migration state '{0}'. " +
@@ -2103,7 +2167,7 @@ function Load-LibraryResolutionCache {
     }
 
     try {
-        $cache = Get-Content -LiteralPath $LibraryResolutionCachePath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $cache = Get-Content -LiteralPath $LibraryResolutionCachePath -Raw -Encoding UTF8 | ConvertFrom-LargeJson
 
         if ($null -eq $cache.Results) {
             $cache | Add-Member -NotePropertyName Results -NotePropertyValue @()
@@ -2166,7 +2230,7 @@ function Load-LibraryTokenCache {
     }
 
     try {
-        $cache = Get-Content -LiteralPath $LibraryTokenCachePath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $cache = Get-Content -LiteralPath $LibraryTokenCachePath -Raw -Encoding UTF8 | ConvertFrom-LargeJson
 
         if ($null -eq $cache.Results) {
             $cache | Add-Member -NotePropertyName Results -NotePropertyValue @()
@@ -2228,7 +2292,7 @@ function Load-AddLibraryMutationState {
     }
 
     try {
-        $state = Get-Content -LiteralPath $AddLibraryMutationStatePath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $state = Get-Content -LiteralPath $AddLibraryMutationStatePath -Raw -Encoding UTF8 | ConvertFrom-LargeJson
 
         if ($null -eq $state.Results) {
             $state | Add-Member -NotePropertyName Results -NotePropertyValue @()
@@ -3723,7 +3787,7 @@ function Load-TidyCache {
     }
 
     try {
-        $cache = Get-Content -LiteralPath $CachePath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $cache = Get-Content -LiteralPath $CachePath -Raw -Encoding UTF8 | ConvertFrom-LargeJson
         if ($null -eq $cache.Version -or [int]$cache.Version -lt 2) {
             Write-Warning "Old/unknown tidy cache version. A full scan will rebuild it."
             $fresh = New-EmptyTidyCache

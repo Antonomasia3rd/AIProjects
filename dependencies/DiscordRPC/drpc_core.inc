@@ -167,7 +167,7 @@ static std::wstring ResolveDiscordToken()
 
 static int ClampInt(int value, int minValue, int maxValue)
 {
-    return std::max(minValue, std::min(maxValue, value));
+    return (std::max)(minValue, (std::min)(maxValue, value));
 }
 
 static IpcOptions LoadIpcOptions()

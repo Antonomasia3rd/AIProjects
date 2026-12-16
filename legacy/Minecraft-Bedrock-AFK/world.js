@@ -56,6 +56,8 @@ class World {
     this.blockOverrides = new Map()
     this.blockOverridesByChunk = new Map()
     this.chunkQueues = new Map()
+    this.evictionGeneration = 0
+    this.lastClearBounds = null
     this.maxBlockOverrides =
       Number.isInteger(dependencies.maxBlockOverrides) && dependencies.maxBlockOverrides > 0
         ? dependencies.maxBlockOverrides
@@ -105,17 +107,40 @@ class World {
     return next
   }
 
+  _wasEvictedSince (cx, cz, startGen) {
+    if (this.evictionGeneration === startGen || !this.lastClearBounds) return false
+    const { bx, bz, radius } = this.lastClearBounds
+    return Math.max(Math.abs(cx - bx), Math.abs(cz - bz)) > radius
+  }
+
   loadLevelChunk (packet) {
     if (!packet || typeof packet !== 'object') return Promise.resolve(false)
     const cx = packet.x
     const cz = packet.z
     if (!Number.isFinite(cx) || !Number.isFinite(cz)) return Promise.resolve(false)
-    if (!Number.isFinite(packet.sub_chunk_count) || packet.sub_chunk_count < 0) return Promise.resolve(false)
+    if (!Number.isFinite(packet.sub_chunk_count)) return Promise.resolve(false)
     const key = this.chunkKey(cx, cz)
+    const startGen = this.evictionGeneration
     return this._enqueueChunkTask(key, async () => {
       try {
         const column = new this.ChunkColumn({ x: cx, z: cz })
-        await column.networkDecodeNoCache(packet.payload, packet.sub_chunk_count)
+        if (packet.sub_chunk_count >= 0) {
+          await column.networkDecodeNoCache(packet.payload, packet.sub_chunk_count)
+        } else if (
+          Buffer.isBuffer(packet.payload) &&
+          packet.payload.length > 0 &&
+          typeof column.networkDecodeNoCache === 'function'
+        ) {
+          try {
+            await column.networkDecodeNoCache(packet.payload, 0)
+          } catch {
+            // Subchunk-request mode (sub_chunk_count < 0): keep initialized column
+            // so subsequent loadSubChunk() packets populate it cleanly.
+          }
+        }
+        if (this._wasEvictedSince(cx, cz, startGen)) {
+          return false
+        }
         // A failed replacement must not discard an already decoded column.
         this.columns.set(key, column)
         const chunkOverrides = this.blockOverridesByChunk.get(key)
@@ -305,6 +330,8 @@ class World {
     if (!botPos) return
     const bx = Math.floor(botPos.x / 16)
     const bz = Math.floor(botPos.z / 16)
+    this.evictionGeneration += 1
+    this.lastClearBounds = { bx, bz, radius }
 
     for (const key of this.columns.keys()) {
       const [cx, cz] = key.split(',').map(Number)

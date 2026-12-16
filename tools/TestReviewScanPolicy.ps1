@@ -37,20 +37,30 @@ Check ((Decision @{ScanExitCode=2;ScanOutput='[Failed][0x800106ba]';InspectionSu
 Check ((Decision @{ScanOutput='[Failed][0x800106ba]'}).Action -eq 'Retry') 'an RPC failure marker cannot pass solely because the native exit was zero'
 Check ((Decision @{ScanOutput='[Failed][0x80070005]'}).Action -eq 'Block') 'a zero scanner exit cannot mask an unknown reported failure'
 Check ((Decision @{ScanOutput='[Failed]'}).Action -eq 'Block') 'an unclassified failure marker remains blocked even with zero exit'
-foreach($exit in @(0,2)) {
-    foreach($attempt in @(1,2,3)) {
-        foreach($output in @('Scanning C:\fixtures\worker.exe was skipped.',
-            "Scan starting...`r`nScan finished.`r`nScanning C:\fixtures\worker.exe was skipped.`r`n",
-            "[Failed][0x800106ba]`nScanning C:\fixtures\worker.exe was skipped.",
-            "Scanning C:\fixtures\worker.exe was skipped.`n[Failed][0x800706ba]",
-            '  SCANNING C:\fixtures\worker.exe WAS SKIPPED.  ')) {
-            $skipped=Decision @{Attempt=$attempt;ScanExitCode=$exit;ScanOutput=$output}
-            Check ($skipped.Action -eq 'Warn' -and $skipped.DelaySeconds -eq 0) 'an explicit skipped scan warns without retry even with zero exit or mixed RPC output'
-        }
+foreach($attempt in @(1,2,3)) {
+    foreach($output in @('Scanning C:\fixtures\worker.exe was skipped.',
+        "Scan starting...`r`nScan finished.`r`nScanning C:\fixtures\worker.exe was skipped.`r`n",
+        "[Failed][0x800106ba]`nScanning C:\fixtures\worker.exe was skipped.",
+        "Scanning C:\fixtures\worker.exe was skipped.`n[Failed][0x800706ba]",
+        '  SCANNING C:\fixtures\worker.exe WAS SKIPPED.  ')) {
+        $skipped=Decision @{Attempt=$attempt;ScanExitCode=0;ScanOutput=$output}
+        Check ($skipped.Action -eq 'Warn' -and $skipped.DelaySeconds -eq 0) 'an explicit skipped scan with zero exit warns without retry'
+    }
+    foreach($output in @("[Failed][0x800106ba]`nScanning C:\fixtures\worker.exe was skipped.",
+        "Scanning C:\fixtures\worker.exe was skipped.`n[Failed][0x800706ba]")) {
+        $skipped=Decision @{Attempt=$attempt;ScanExitCode=2;ScanOutput=$output}
+        Check ($skipped.Action -eq 'Warn' -and $skipped.DelaySeconds -eq 0) 'an explicit skipped scan with allowed RPC failure warns without retry'
+    }
+    foreach($output in @('Scanning C:\fixtures\worker.exe was skipped.',
+        '  SCANNING C:\fixtures\worker.exe WAS SKIPPED.  ')) {
+        $blocked=Decision @{Attempt=$attempt;ScanExitCode=2;ScanOutput=$output}
+        Check ($blocked.Action -eq 'Block' -and $blocked.DelaySeconds -eq 0) 'non-zero non-RPC scanner failure blocks even if output says skipped'
     }
 }
 Check ((Decision @{ScanOutput='Scanning C:\fixtures\worker.exe was skipped.';InspectionSucceeded=$false;
     InspectionError='HRESULT 0x800706ba'}).Action -eq 'Warn') 'an inspection RPC outage cannot make a skipped scan retryable'
+Check ((Decision @{ScanOutput='Scanning C:\fixtures\worker.exe was skipped.';InspectionSucceeded=$false;
+    InspectionError='Access denied 0x80070005'}).Action -eq 'Block') 'unknown inspection failure blocks even when scan output says skipped'
 foreach($localizedSkip in @(
     'Die Überprüfung von C:\fixtures\worker.exe wurde übersprungen.',
     "L'analyse de C:\fixtures\worker.exe a été ignorée.",
@@ -64,6 +74,8 @@ foreach($localizedSkip in @(
 Check ((Decision @{PathExcluded=$true}).Action -eq 'Warn') 'an excluded target path warns instead of hard-failing'
 Check ((Decision @{PathExcluded=$true;DetectedThreat=$true}).Action -eq 'Block') 'a matching detection still blocks even when target path is excluded'
 Check ((Decision @{PathExcluded=$true;InputUnchanged=$false}).Action -eq 'Block') 'a missing or changed input still blocks even when target path is excluded'
+Check ((Decision @{PathExcluded=$true;ScanExitCode=2;ScanOutput='Unknown scanner error'}).Action -eq 'Block') 'unknown scanner failure still blocks even when target path is excluded'
+Check ((Decision @{PathExcluded=$true;InspectionSucceeded=$false;InspectionError='Access denied 0x80070005'}).Action -eq 'Block') 'unknown inspection failure still blocks even when target path is excluded'
 Check (Test-ReviewScanPathExcluded -Path 'C:\fixtures\worker.exe' -ExclusionPaths @('C:\fixtures')) 'parent directory exclusion matches child executable'
 Check (Test-ReviewScanPathExcluded -Path 'C:\fixtures\worker.exe' -ExclusionPaths @('C:\fixtures\worker.exe')) 'exact file exclusion matches target'
 Check (-not (Test-ReviewScanPathExcluded -Path 'C:\fixtures2\worker.exe' -ExclusionPaths @('C:\fixtures'))) 'directory exclusion enforces path boundary'
@@ -72,6 +84,7 @@ Check (-not (Test-ReviewScanPathExcluded -Path 'C:\fixtures\worker.exe' -Exclusi
 foreach($output in @('Scanning C:\fixtures\was skipped.exe found no threats.',
     'Scanning C:\fixtures\was skipped.\worker.exe found no threats.',
     'Diagnostic filename: Scanning worker was skipped.',
+    'Scanning C:\builds\[Failed]\worker.exe found no threats.',
     'Scan finished.', 'Scananalyse abgeschlossen.')) {
     Check ((Decision @{ScanOutput=$output}).Action -eq 'Pass') 'path spelling and unrelated prose do not force an English positive scan witness'
 }

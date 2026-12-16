@@ -62,6 +62,7 @@ struct NativeConfirmationMta
     std::thread worker;
     std::shared_ptr<std::atomic<bool>> workerStopToken;
     size_t activeTasks=0;
+    bool shuttingDown=false;
 
     ~NativeConfirmationMta(){Shutdown();}
 
@@ -74,6 +75,7 @@ struct NativeConfirmationMta
         bool done=false;
         {
             std::lock_guard<std::mutex> lock(mutex);
+            if(shuttingDown)return false;
             if(!worker.joinable()){
                 auto stopToken=std::make_shared<std::atomic<bool>>(false);
                 try{
@@ -124,6 +126,7 @@ struct NativeConfirmationMta
         std::shared_ptr<std::atomic<bool>> stopToken;
         {
             std::lock_guard<std::mutex> lock(mutex);
+            if(force)shuttingDown=true;
             if(!worker.joinable())return;
             if(!force){
                 if(!tasks.empty()||activeTasks!=0)return;

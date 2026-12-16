@@ -2405,12 +2405,16 @@ BOOL GuardedWhRemoveFunctionHook(void* target) {
 }
 
 BOOL GuardedWhApplyHookOperations() {
+    // Release g_windhawkApiLock before calling Wh_ApplyHookOperations() so
+    // RetainModuleOrWait() (which acquires g_windhawkApiLock exclusively on
+    // unload) cannot AB-BA deadlock with Windhawk's internal hook lock.
     AcquireSRWLockShared(&g_windhawkApiLock);
-    const BOOL result =
-        !g_windhawkApiDetached.load(std::memory_order_acquire) &&
-        Wh_ApplyHookOperations();
+    const bool detached = g_windhawkApiDetached.load(std::memory_order_acquire);
     ReleaseSRWLockShared(&g_windhawkApiLock);
-    return result;
+    if (detached) {
+        return FALSE;
+    }
+    return Wh_ApplyHookOperations();
 }
 
 constexpr wchar_t kGuardedEmptySetting[] = L"";
@@ -8309,7 +8313,13 @@ bool EnsureLaunchPowerCplHookInstalled() {
             return false;
         }
 
-        GuardedWhApplyHookOperations();
+        if (!GuardedWhApplyHookOperations()) {
+            GuardedWhRemoveFunctionHook(target);
+            g_launchPowerCplHookInstalled.store(false,
+                                                std::memory_order_release);
+            ModLog(L"Wh_ApplyHookOperations failed for stobject!LaunchPowerCPL");
+            return false;
+        }
     }
     ModLog(L"Hooked stobject!LaunchPowerCPL -> direct powercfg.cpl host");
     return true;
@@ -38914,7 +38924,11 @@ void HookBlur(void* target) {
             ModLog(L"Lock screen: couldn't hook Windows' acrylic policy check");
             return;
         }
-        GuardedWhApplyHookOperations();
+        if (!GuardedWhApplyHookOperations()) {
+            GuardedWhRemoveFunctionHook(target);
+            ModLog(L"Lock screen: Wh_ApplyHookOperations failed for Windows' acrylic policy check");
+            return;
+        }
     }
     g_blurHooked.store(true, std::memory_order_release);
     ModLog(L"Lock screen: blur behind the password screen %s, whatever the policy says",
@@ -39237,8 +39251,11 @@ DWORD WINAPI StoreHookThreadProc(void*) {
                 if (GuardedWhSetFunctionHook(
                         target, reinterpret_cast<void*>(StoreGetStream_Hook),
                         reinterpret_cast<void**>(&g_storeGetStream_Original))) {
-                    GuardedWhApplyHookOperations();
-                    hooked = true;
+                    if (GuardedWhApplyHookOperations()) {
+                        hooked = true;
+                    } else {
+                        GuardedWhRemoveFunctionHook(target);
+                    }
                 }
             }
             if (hooked) {
@@ -41940,7 +41957,9 @@ void Hook(void* displayLogonStatus,
     }
 
     if (anyHook) {
-        GuardedWhApplyHookOperations();
+        if (!GuardedWhApplyHookOperations()) {
+            ModLog(L"LogonUI XAML hooks: Wh_ApplyHookOperations failed");
+        }
     }
 }
 
@@ -42338,7 +42357,12 @@ void HookDefaultSelector(void* target) {
             ModLog(L"Biometrics: couldn't hook DefaultSelector::UseLastLoggedOnProvider");
             return;
         }
-        GuardedWhApplyHookOperations();
+        if (!GuardedWhApplyHookOperations()) {
+            GuardedWhRemoveFunctionHook(target);
+            g_defaultSelectorHookInstalled.store(false, std::memory_order_release);
+            ModLog(L"Biometrics: Wh_ApplyHookOperations failed for DefaultSelector::UseLastLoggedOnProvider");
+            return;
+        }
     }
     ModLog(L"Biometrics: preferring PIN or password over the last-used sign-in method");
 }
@@ -49797,7 +49821,11 @@ void HookTouchKeyboard(void* target) {
             ModLog(L"Custom scale: couldn't hook _OnTouchKeyboardChanged");
             return;
         }
-        GuardedWhApplyHookOperations();
+        if (!GuardedWhApplyHookOperations()) {
+            GuardedWhRemoveFunctionHook(target);
+            ModLog(L"Custom scale: Wh_ApplyHookOperations failed for _OnTouchKeyboardChanged");
+            return;
+        }
     }
     ModLog(L"Custom scale: touch keyboard handler hooked at %p", target);
 }
@@ -50181,7 +50209,13 @@ void Hook(void* feature, void* handheld) {
             ModLog(L"Touch keyboard: couldn't hook the handheld check");
             return;
         }
-        GuardedWhApplyHookOperations();
+        if (!GuardedWhApplyHookOperations()) {
+            GuardedWhRemoveFunctionHook(handheld);
+            GuardedWhRemoveFunctionHook(feature);
+            g_canShow.store(false, std::memory_order_release);
+            ModLog(L"Touch keyboard: Wh_ApplyHookOperations failed");
+            return;
+        }
     }
     ModLog(L"Touch keyboard: opens with the password box, as on gaming handhelds");
 }
@@ -62403,7 +62437,11 @@ void HookSignInPage(void* target) {
             ModLog(L"Sign-in page: couldn't hook _OnLoaded");
             return;
         }
-        GuardedWhApplyHookOperations();
+        if (!GuardedWhApplyHookOperations()) {
+            GuardedWhRemoveFunctionHook(target);
+            ModLog(L"Sign-in page: Wh_ApplyHookOperations failed for _OnLoaded");
+            return;
+        }
     }
     if (LockScreen::WantsPageHook()) {
         ModLog(L"Lock screen: options attach when the sign-in page loads");
@@ -62447,7 +62485,12 @@ bool InstallHook(HMODULE module, DWORD build, DWORD ubr) {
             return false;
         }
 
-        GuardedWhApplyHookOperations();
+        if (!GuardedWhApplyHookOperations()) {
+            GuardedWhRemoveFunctionHook(target);
+            ModLog(L"Wh_ApplyHookOperations failed");
+            g_hookInstalled = false;
+            return false;
+        }
     }
 
     if (usedStructuralResolver) {

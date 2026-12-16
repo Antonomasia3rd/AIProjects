@@ -1193,10 +1193,14 @@ HRESULT WINAPI SHBindToObject_Hook(
 
         if (IsAppsFolderObject(folder))
         {
-            Wh_Log(L"SHBindToObject returned AppsFolder; installing real hook and replacing with proxy");
-
             if (InstallEnumObjectsHookFromFolder(folder))
             {
+                Wh_Log(L"SHBindToObject returned AppsFolder; vtable hook installed on real folder");
+            }
+            else
+            {
+                Wh_Log(L"SHBindToObject returned AppsFolder; vtable hook failed, falling back to proxy wrapper");
+
                 AppsFolderShellFolderWrapper* wrapper =
                     new (std::nothrow) AppsFolderShellFolderWrapper(folder);
                 if (wrapper)

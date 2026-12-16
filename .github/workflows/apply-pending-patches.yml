@@ -52,6 +52,25 @@ jobs:
 
           normalize_patch_path() {
             local p="$1"
+            if [[ "$p" == \"*\" && ${#p} -ge 2 ]]; then
+              p="${p:1:${#p}-2}"
+              local out="" i=0 len=${#p} ch next
+              while (( i < len )); do
+                ch="${p:i:1}"
+                if [[ "$ch" == '\' && $((i + 1)) -lt len ]]; then
+                  next="${p:i+1:1}"
+                  case "$next" in
+                    '"'|'\') out+="$next"; i=$((i + 2)); continue ;;
+                    t) out+=$'\t'; i=$((i + 2)); continue ;;
+                    n) out+=$'\n'; i=$((i + 2)); continue ;;
+                    r) out+=$'\r'; i=$((i + 2)); continue ;;
+                  esac
+                fi
+                out+="$ch"
+                i=$((i + 1))
+              done
+              p="$out"
+            fi
             while [[ "$p" == *"//"* ]]; do
               p="${p//\/\//\/}"
             done
@@ -61,17 +80,31 @@ jobs:
           }
 
           is_forbidden_patch_path() {
-            local p
+            local p p_lower
             p="$(normalize_patch_path "$1")"
-            if [[ "$p" == *.patch ]] ||
-               [[ "$p" == .github/pending-patches ]] ||
-               [[ "$p" == .github/pending-patches/* ]] ||
-               [[ "$p" == .github/workflows ]] ||
-               [[ "$p" == .github/workflows/* ]] ||
-               [[ "$p" == .github/scripts ]] ||
-               [[ "$p" == .github/scripts/* ]] ||
-               [[ "$p" == .github/tools ]] ||
-               [[ "$p" == .github/tools/* ]]; then
+            p_lower="${p,,}"
+            if [[ "$p_lower" == *.patch ]] ||
+               [[ "$p_lower" == .github/pending-patches ]] ||
+               [[ "$p_lower" == .github/pending-patches/* ]] ||
+               [[ "$p_lower" == .github/workflows ]] ||
+               [[ "$p_lower" == .github/workflows/* ]] ||
+               [[ "$p_lower" == .github/scripts ]] ||
+               [[ "$p_lower" == .github/scripts/* ]] ||
+               [[ "$p_lower" == .github/tools ]] ||
+               [[ "$p_lower" == .github/tools/* ]] ||
+               [[ "$p_lower" == .github/project-map.json ]] ||
+               [[ "$p_lower" == tools ]] ||
+               [[ "$p_lower" == tools/* ]] ||
+               [[ "$p_lower" == desktopstub/builddesktopstub.cmd ]] ||
+               [[ "$p_lower" == desktopstub/test*.cmd ]] ||
+               [[ "$p_lower" == desktopstub/tools ]] ||
+               [[ "$p_lower" == desktopstub/tools/* ]] ||
+               [[ "$p_lower" == legacy/*/build*.cmd ]] ||
+               [[ "$p_lower" == legacy/*/test*.cmd ]] ||
+               [[ "$p_lower" == legacy/*/tools ]] ||
+               [[ "$p_lower" == legacy/*/tools/* ]] ||
+               [[ "$p_lower" == legacy/windhawkmods/logonuitweaksresources/test*.ps1 ]] ||
+               [[ "$p_lower" == legacy/windhawkmods/logonuitweaksresources/build*.ps1 ]]; then
               return 0
             fi
             return 1
@@ -196,12 +229,15 @@ jobs:
               echo "Applying patch: $patch"
               if ! git apply --index -- "$patch"; then
                 echo "::error::Patch apply failed: $patch"
+                git reset --hard HEAD
+                git clean -fd
                 failed_patches+=("$patch")
-                continue
+                break
               fi
 
               patch_name="$(basename "$patch")"
               first_line="$(head -n 1 "$patch" | tr -d '\r')"
+              first_line="${first_line#$'\xef\xbb\xbf'}"
               has_commit_msg=false
               if [[ "$first_line" == "# commit:"* ]]; then
                 msg="${first_line#\# commit:}"
@@ -219,11 +255,14 @@ jobs:
               applied+=("$patch_name")
             done
 
+            if [ ${#failed_patches[@]} -gt 0 ]; then
+              echo "::error::Aborting batch before commit/push because ${#failed_patches[@]} patch(es) failed: ${failed_patches[*]}"
+              git reset --hard origin/main
+              git clean -fd
+              exit 1
+            fi
+
             if [ ${#applied[@]} -eq 0 ] || git diff --cached --quiet; then
-              if [ ${#failed_patches[@]} -gt 0 ]; then
-                echo "::error::No patches could be applied; failed patches: ${failed_patches[*]}"
-                exit 1
-              fi
               echo "No changes staged after applying patches."
               exit 0
             fi
@@ -252,10 +291,6 @@ jobs:
             fi
 
             if git push origin HEAD:main; then
-              if [ ${#failed_patches[@]} -gt 0 ]; then
-                echo "::error::Applied ${#applied[@]} patch(es), but ${#failed_patches[@]} patch(es) failed: ${failed_patches[*]}"
-                exit 1
-              fi
               exit 0
             fi
 

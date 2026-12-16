@@ -45,8 +45,11 @@ async function testTransactionalChunk () {
       world.blockAt(16, 0, 32) === 'oak_planks' && world.loadedChunks === 1, 'failed replacement preserves readable old geometry, overrides, and successful decode count')
     check(!(await world.loadLevelChunk(packet(9, { fail: true }))) && !world.columns.has('9,2'), 'failed first decode cannot publish partially initialized terrain')
     const beforeSentinel = constructions
-    check(!(await world.loadLevelChunk(packet(1, {}, -1))) && !(await world.loadLevelChunk(packet(1, {}, -2))) &&
-      constructions === beforeSentinel && world.columns.get('1,2') === original, 'unsupported negative chunk sentinels preserve cache without allocation')
+    check((await world.loadLevelChunk(packet(5, {}, -1))) && (await world.loadLevelChunk(packet(6, {}, -2))) &&
+      constructions === beforeSentinel + 2 && world.columns.has('5,2') && world.columns.has('6,2'),
+      'negative sub_chunk_count sentinels (-1/-2) initialize and store ChunkColumn for loadSubChunk()')
+    world.columns.delete('5,2')
+    world.columns.delete('6,2')
     constructorFailure = true
     check(!(await world.loadLevelChunk(packet(1, {}))) && world.columns.get('1,2') === original, 'constructor failures preserve the old column')
     constructorFailure = false
@@ -500,8 +503,46 @@ function testBotAuditRegressions () {
     'respawn-lifecycle-diag-preload.js avoids redundant sanitizeDiagnosticFields(data) before capture.write')
 }
 
+async function testSubChunkRequestModeAndEvictionRace () {
+  class SlowColumn {
+    constructor () { this.subchunks = new Map() }
+    async networkDecodeNoCache (payload) {
+      if (payload && payload.wait) await payload.wait
+      this.decoded = true
+    }
+    async networkDecodeSubChunkNoCache (cy, payload) {
+      this.subchunks.set(cy, payload)
+    }
+    getBlock () { return { name: 'minecraft:stone' } }
+  }
+  const world = new World({
+    createRegistry: () => ({ version: { majorVersion: 'test' } }),
+    createChunkColumn: () => SlowColumn,
+    Vec3: class { constructor (x, y, z) { this.x = x; this.y = y; this.z = z } }
+  })
+
+  // Negative sub_chunk_count initializes column so loadSubChunk() populates it
+  const loaded = await world.loadLevelChunk({ x: 0, z: 0, sub_chunk_count: -2, payload: Buffer.alloc(0) })
+  check(loaded && world.columns.has('0,0'), 'negative sub_chunk_count (-2) stores column in world.columns')
+  await world.loadSubChunk({
+    origin: { x: 0, y: 0, z: 0 },
+    entries: [{ dx: 0, dy: 4, dz: 0, result: 'success', payload: 'sub4' }]
+  })
+  check(world.columns.get('0,0').subchunks.get(4) === 'sub4', 'loadSubChunk populates column created by negative sub_chunk_count')
+
+  // In-flight decode for a far chunk cannot re-insert after clearFarChunks()
+  let releaseDecode
+  const wait = new Promise(resolve => { releaseDecode = resolve })
+  const pending = world.loadLevelChunk({ x: 20, z: 20, sub_chunk_count: 1, payload: { wait } })
+  world.clearFarChunks({ x: 0, y: 64, z: 0 }, 8)
+  releaseDecode()
+  const ok = await pending
+  check(!ok && !world.columns.has('20,20'), 'clearFarChunks eviction generation prevents in-flight decode from re-inserting evicted chunk')
+}
+
 async function main () {
   await testTransactionalChunk()
+  await testSubChunkRequestModeAndEvictionRace()
   await testSubChunkIsolationAndOverrides()
   testSafetyFailClosed()
   testSafetyDisabledReinstall()

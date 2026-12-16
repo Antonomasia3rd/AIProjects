@@ -393,3 +393,48 @@ test('transient lease renewal error retries with shorter backoff before deadline
   core.stop();
   await run;
 });
+
+test('demote awaits lost() before calling store.release(epoch) and bounds hung lost()', async () => {
+  const clock = new Clock();
+  const events = [];
+  let resolveLost;
+  let acquired = false;
+  const store = {
+    async acquire() { if (!acquired) { acquired = true; return { epoch: '1' }; } return null; },
+    async renew() { return false; },
+    async release(epoch) { events.push(`release:${epoch}`); }
+  };
+  const core = new LeaseElectorCore(store, options, clock);
+  const run = core.run(
+    async () => {},
+    () => new Promise(resolve => {
+      events.push('lost:start');
+      resolveLost = () => { events.push('lost:end'); resolve(); };
+    })
+  );
+  await flush();
+  await clock.advance(100); // renew returns false -> demote()
+  assert.deepEqual(events, ['lost:start']);
+  // Even after 100ms (< operationMs 200ms), release must NOT have been called yet
+  await clock.advance(100);
+  assert.deepEqual(events, ['lost:start']);
+  resolveLost();
+  await flush();
+  assert.deepEqual(events, ['lost:start', 'lost:end', 'release:1']);
+  core.stop();
+  await run;
+});
+
+test('tar -tvf validation enforces max entry count and total uncompressed byte limit', () => {
+  const manyEntries = Array.from(
+    { length: 2001 },
+    (_, i) => `-rw-r--r--  0 0      0          10 Oct 15 12:34 src/file_${i}.ts`
+  ).join('\n');
+  assert.throws(() => validateVerboseArchiveListing(manyEntries), /maximum entry count/);
+
+  const hugeArchive = [
+    '-rw-r--r--  0 0      0    40000000 Oct 15 12:34 src/a.bin',
+    '-rw-r--r--  0 0      0    40000000 Oct 15 12:34 src/b.bin'
+  ].join('\n');
+  assert.throws(() => validateVerboseArchiveListing(hugeArchive), /maximum uncompressed size/);
+});

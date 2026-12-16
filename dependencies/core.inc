@@ -128,7 +128,7 @@ inline bool StartsWithI(const std::wstring& value, const wchar_t* prefix)
 
 inline int ClampInt(int value, int minValue, int maxValue)
 {
-    return std::max(minValue, std::min(maxValue, value));
+    return (std::max)(minValue, (std::min)(maxValue, value));
 }
 
 inline std::wstring GetLastErrorText(DWORD error)

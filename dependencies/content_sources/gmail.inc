@@ -7,7 +7,24 @@ namespace aip { namespace gmail {
 using Hooks=aip::google_calendar::Hooks;using Session=aip::google_calendar::Session;using Cancel=aip::google_calendar::Cancel;
 namespace detail {
 namespace google=aip::google_calendar::detail;
-inline std::wstring MailError(std::wstring error){std::size_t at=0;while((at=error.find(L"Calendar",at))!=std::wstring::npos){error.replace(at,8,L"Mail");at+=4;}at=0;while((at=error.find(L"calendar",at))!=std::wstring::npos){error.replace(at,8,L"mail");at+=4;}return error;}
+inline std::wstring MailError(std::wstring error){
+    const auto isWordBoundary=[&](std::size_t index,bool before){
+        if(before?index==0:index>=error.size())return true;
+        const wchar_t c=error[before?index-1:index];
+        if(c==L' '||c==L'\t'||c==L'\r'||c==L'\n'||c==L','||c==L';'||c==L'!'||c==L'?'||c==L'('||c==L')'||c==L'"'||c==L'\'')return true;
+        if(!before&&c==L'.')return index+1>=error.size()||error[index+1]==L' '||error[index+1]==L'\r'||error[index+1]==L'\n';
+        return false;
+    };
+    static const struct{const wchar_t* from;const wchar_t* to;} replacements[]={{L"Calendar",L"Mail"},{L"calendar",L"mail"}};
+    for(const auto& item:replacements){
+        std::size_t at=0;
+        while((at=error.find(item.from,at))!=std::wstring::npos){
+            if(isWordBoundary(at,true)&&isWordBoundary(at+8,false)){error.replace(at,8,item.to);at+=4;}
+            else at+=8;
+        }
+    }
+    return error;
+}
 inline bool Id(const std::wstring& id){return !id.empty()&&id.size()<=256&&std::all_of(id.begin(),id.end(),[](wchar_t c){return(c>=L'a'&&c<=L'z')||(c>=L'A'&&c<=L'Z')||(c>=L'0'&&c<=L'9')||c==L'-'||c==L'_';});}
 inline std::wstring TruncateSafe(std::wstring text,std::size_t maximum){
     if(text.size()>maximum){

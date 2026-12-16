@@ -1562,7 +1562,21 @@ static bool ParseCommandLineOptions()
             return fail(error);
         if (matched)
         {
-            AddCommandLineIniSetting(L"Settings", L"WallpaperDetectionMethod", value);
+            const std::wstring normalizedMethod = ToLowerCopy(TrimCopy(value));
+            const wchar_t* canonicalMethod = nullptr;
+            if (normalizedMethod == L"transcodedimagecache" || normalizedMethod == L"transcodedcache" || normalizedMethod == L"cache")
+                canonicalMethod = L"TranscodedImageCache";
+            else if (normalizedMethod == L"systemparametersinfo" || normalizedMethod == L"spi" || normalizedMethod == L"spi_getdeskwallpaper")
+                canonicalMethod = L"SystemParametersInfo";
+            else if (normalizedMethod == L"desktopwallpapercom" || normalizedMethod == L"desktopwallpaper" || normalizedMethod == L"idesktopwallpaper" || normalizedMethod == L"com")
+                canonicalMethod = L"DesktopWallpaperCOM";
+            else if (normalizedMethod == L"transcodedwallpaperfile" || normalizedMethod == L"transcodedwallpaper" || normalizedMethod == L"themefile" || normalizedMethod == L"cachedfile")
+                canonicalMethod = L"TranscodedWallpaperFile";
+            else if (normalizedMethod == L"auto")
+                canonicalMethod = L"Auto";
+            else
+                return fail(L"Invalid wallpaper detection method: " + value + L". Expected TranscodedImageCache, SystemParametersInfo, DesktopWallpaperCOM, TranscodedWallpaperFile, or Auto.");
+            AddCommandLineIniSetting(L"Settings", L"WallpaperDetectionMethod", canonicalMethod);
             continue;
         }
 

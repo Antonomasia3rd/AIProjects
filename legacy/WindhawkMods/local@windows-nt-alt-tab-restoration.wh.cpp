@@ -1675,11 +1675,15 @@ BOOL WhTool_ModInit() {
     g_maxColumns = ReadDesktopInt(L"CoolSwitchColumns", 7);
     if (g_maxColumns < 1) {
         g_maxColumns = 7;
+    } else if (g_maxColumns > 64) {
+        g_maxColumns = 64;
     }
 
     g_maxRows = ReadDesktopInt(L"CoolSwitchRows", 3);
     if (g_maxRows < 1) {
         g_maxRows = 3;
+    } else if (g_maxRows > 64) {
+        g_maxRows = 64;
     }
 
     g_uiReady = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -1811,13 +1815,26 @@ BOOL Wh_ModInit() {
 
         IMAGE_DOS_HEADER* dosHeader =
             (IMAGE_DOS_HEADER*)GetModuleHandle(nullptr);
+        if (!dosHeader || dosHeader->e_magic != IMAGE_DOS_SIGNATURE ||
+            dosHeader->e_lfanew < static_cast<LONG>(sizeof(IMAGE_DOS_HEADER))) {
+            Wh_Log(L"Invalid PE DOS header");
+            ExitProcess(1);
+        }
         IMAGE_NT_HEADERS* ntHeaders =
             (IMAGE_NT_HEADERS*)((BYTE*)dosHeader + dosHeader->e_lfanew);
+        if (ntHeaders->Signature != IMAGE_NT_SIGNATURE ||
+            ntHeaders->OptionalHeader.AddressOfEntryPoint == 0) {
+            Wh_Log(L"Invalid PE NT header or entry point");
+            ExitProcess(1);
+        }
 
         DWORD entryPointRVA = ntHeaders->OptionalHeader.AddressOfEntryPoint;
         void* entryPoint = (BYTE*)dosHeader + entryPointRVA;
 
-        Wh_SetFunctionHook(entryPoint, (void*)EntryPoint_Hook, nullptr);
+        if (!Wh_SetFunctionHook(entryPoint, (void*)EntryPoint_Hook, nullptr)) {
+            Wh_Log(L"Wh_SetFunctionHook(EntryPoint_Hook) failed");
+            ExitProcess(1);
+        }
         return TRUE;
     }
 

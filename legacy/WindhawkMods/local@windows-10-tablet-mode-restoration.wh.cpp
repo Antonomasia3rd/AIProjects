@@ -5445,7 +5445,11 @@ bool InstallTaskViewDesktopBarHook() {
             Wh_Log(L"[tablet-taskview] hooking Task View's desktops check failed");
             return true;
         }
-        Wh_ApplyHookOperations();
+        if (!Wh_ApplyHookOperations()) {
+            Wh_RemoveFunctionHook(base + code.desktopsEnabled);
+            Wh_Log(L"[tablet-taskview] Wh_ApplyHookOperations failed for Task View's desktops check");
+            return true;
+        }
     }
     g_switcherHooked.store(true);
     Wh_Log(L"[tablet-taskview] Task View's desktop bar follows Tablet Mode (check %p, cache %p)",
@@ -12943,7 +12947,9 @@ DWORD WINAPI Windows10ThreadProc(void*) {
                 ScopedPostInitHookLock hookLock;
                 if (!g_unloading.load(std::memory_order_acquire) &&
                     InstallAppResizeGuardHook()) {
-                    Wh_ApplyHookOperations();
+                    if (!Wh_ApplyHookOperations()) {
+                        Wh_Log(L"[tablet-divider] Wh_ApplyHookOperations failed for divider crash guard");
+                    }
                 }
             }
             HMODULE ep = epTried ? nullptr : FindExplorerPatcherTaskbarModule();
@@ -15628,9 +15634,13 @@ bool SetRelayHook(bool apply) {
             Wh_Log(L"[tablet-dwm] hooking NotifyMoveSizeIntercept failed; relay off");
             return true;
         }
-        Wh_ApplyHookOperations();
-        g_hookSet.store(true, std::memory_order_release);
         ReleaseSRWLockExclusive(&g_hookLock);
+        if (!Wh_ApplyHookOperations()) {
+            Wh_RemoveFunctionHook(target);
+            Wh_Log(L"[tablet-dwm] Wh_ApplyHookOperations failed for NotifyMoveSizeIntercept; relay off");
+            return true;
+        }
+        g_hookSet.store(true, std::memory_order_release);
     } else {
         if (!Wh_SetFunctionHook(target, reinterpret_cast<void*>(&NotifyMoveSizeIntercept_Hook),
                                 reinterpret_cast<void**>(&NotifyMoveSizeIntercept_Original))) {
@@ -15966,9 +15976,13 @@ bool SetRelayHook(bool apply) {
             Wh_Log(L"[tablet-sihost] hooking OnSystemKeyPressedComplete failed; relay off");
             return true;
         }
-        Wh_ApplyHookOperations();
-        g_hookSet.store(true, std::memory_order_release);
         ReleaseSRWLockExclusive(&g_hookLock);
+        if (!Wh_ApplyHookOperations()) {
+            Wh_RemoveFunctionHook(target);
+            Wh_Log(L"[tablet-sihost] Wh_ApplyHookOperations failed for OnSystemKeyPressedComplete; relay off");
+            return true;
+        }
+        g_hookSet.store(true, std::memory_order_release);
     } else {
         if (!Wh_SetFunctionHook(target, reinterpret_cast<void*>(&OnSystemKeyPressedComplete_Hook),
                                 reinterpret_cast<void**>(&OnSystemKeyPressedComplete_Original))) {

@@ -226,17 +226,19 @@ static class RegistryNotificationServiceRuntimeTests
         if (!ManagedPrivilegedServiceHost.MatchesRegisteredExecutable(
                 "\"" + current + "\"", current) ||
             !ManagedPrivilegedServiceHost.MatchesRegisteredExecutable(
-                "\"C:\\Program Files\\AIProjects\\OldDir\\AllowContentAboveLock.exe\"", current) ||
-            !ManagedPrivilegedServiceHost.MatchesRegisteredExecutable(
-                @"C:\Tools\AllowContentAboveLock.exe", current))
+                current.ToLowerInvariant(), current))
         {
             throw new InvalidOperationException(
-                "Service identity matching rejected a valid relocated executable path.");
+                "Service identity matching rejected a valid executable path.");
         }
-        Console.WriteLine("ok - service identity allows relocated same-name executable");
+        Console.WriteLine("ok - service identity matches exact canonical executable path");
 
         checks++;
         if (ManagedPrivilegedServiceHost.MatchesRegisteredExecutable(
+                "\"C:\\Program Files\\AIProjects\\OldDir\\AllowContentAboveLock.exe\"", current) ||
+            ManagedPrivilegedServiceHost.MatchesRegisteredExecutable(
+                @"C:\Tools\AllowContentAboveLock.exe", current) ||
+            ManagedPrivilegedServiceHost.MatchesRegisteredExecutable(
                 "\"C:\\Program Files\\AIProjects\\OldDir\\OtherService.exe\"", current) ||
             ManagedPrivilegedServiceHost.MatchesRegisteredExecutable(
                 "\"C:\\Program Files\\AIProjects\\OldDir\\AllowContentAboveLock.exe\" --extra", current) ||

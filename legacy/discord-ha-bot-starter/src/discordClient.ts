@@ -604,6 +604,26 @@ export function createDiscordClient(): Client {
     return true;
   };
 
+  const seenPartialMemberAudits = new Map<string, number>();
+  const SEEN_PARTIAL_MEMBER_AUDIT_TTL_MS = 60_000;
+  const markPartialMemberAuditSeen = (key: string, now = Date.now()): boolean => {
+    for (const [id, seenAt] of seenPartialMemberAudits) {
+      if (now - seenAt > SEEN_PARTIAL_MEMBER_AUDIT_TTL_MS) {
+        seenPartialMemberAudits.delete(id);
+      }
+    }
+    if (seenPartialMemberAudits.has(key)) {
+      return false;
+    }
+    while (seenPartialMemberAudits.size >= 500) {
+      const oldest = seenPartialMemberAudits.keys().next().value;
+      if (!oldest) break;
+      seenPartialMemberAudits.delete(oldest);
+    }
+    seenPartialMemberAudits.set(key, now);
+    return true;
+  };
+
   const seenMessageDeleteAudits = new Map<string, { count: number; seenAt: number }>();
   const SEEN_DELETE_AUDIT_TTL_MS = 60_000;
   const pruneSeenDeleteAudits = (now: number): void => {
@@ -1373,7 +1393,7 @@ export function createDiscordClient(): Client {
             now - entry.createdTimestamp >= -5_000 &&
             now - entry.createdTimestamp <= 10_000
         );
-        if (roleEntry) {
+        if (roleEntry && markPartialMemberAuditSeen(`role:${roleEntry.id}`, now)) {
           const extractRoleIds = (key: "$add" | "$remove"): string[] => {
             const change = roleEntry.changes.find((c) => c.key === key);
             if (!change || !Array.isArray(change.new)) return [];
@@ -1442,7 +1462,7 @@ export function createDiscordClient(): Client {
             now - entry.createdTimestamp <= 10_000 &&
             entry.changes.some((change) => change.key === "nick")
         );
-        if (nickEntry) {
+        if (nickEntry && markPartialMemberAuditSeen(`nick:${nickEntry.id}`, now)) {
           const nickChange = nickEntry.changes.find((change) => change.key === "nick");
           const beforeNick = typeof nickChange?.old === "string" ? nickChange.old : null;
           const afterNick = typeof nickChange?.new === "string" ? nickChange.new : newMember.nickname ?? null;

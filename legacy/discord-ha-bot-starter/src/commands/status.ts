@@ -13,6 +13,7 @@ type LeaseRow = {
   epoch: string;
   lease_until: Date;
   updated_at: Date;
+  lease_active: boolean;
 };
 
 type NodeRow = {
@@ -24,6 +25,8 @@ type NodeRow = {
   last_seen: Date;
   current_version: string | null;
   metadata: Record<string, unknown>;
+  is_online: boolean;
+  age_seconds: number;
 };
 
 function allowedUsers(): Set<string> {
@@ -34,8 +37,8 @@ function allowedUsers(): Set<string> {
   );
 }
 
-function age(date: Date): string {
-  const seconds = Math.max(0, Math.floor((Date.now() - new Date(date).getTime()) / 1000));
+function age(ageSeconds: number): string {
+  const seconds = Math.max(0, Math.floor(ageSeconds));
   if (seconds < 60) return `${seconds}s ago`;
   const minutes = Math.floor(seconds / 60);
   return `${minutes}m ${seconds % 60}s ago`;
@@ -43,7 +46,7 @@ function age(date: Date): string {
 
 function leaseLine(name: string, lease: LeaseRow | undefined): string {
   if (!lease) return `**${name}:** *(no lease row yet)*`;
-  const active = new Date(lease.lease_until).getTime() > Date.now();
+  const active = Boolean(lease.lease_active);
   return `**${name}:** ${active ? "🟢" : "⚫"} \`${lease.holder_id}\` — epoch \`${lease.epoch}\` — ${active ? "expires" : "expired"} <t:${Math.floor(new Date(lease.lease_until).getTime()/1000)}:R>`;
 }
 
@@ -79,28 +82,29 @@ export const statusCommand: BotCommand = {
 
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
+    const onlineWindowMs = Math.max(config.COMPUTER_AGENT_HEARTBEAT_MS * 3, 15_000);
     const [leasesResult, nodesResult, reconcile] = await Promise.all([
       db.query<LeaseRow>(
-        `SELECT lease_name, holder_id, epoch, lease_until, updated_at
+        `SELECT lease_name, holder_id, epoch, lease_until, updated_at,
+                (lease_until > clock_timestamp()) AS lease_active
          FROM cluster_leases
          WHERE lease_name IN ('discord-gateway', 'discord-voice')`
       ),
       db.query<NodeRow>(
-        `SELECT node_id, hostname, platform, os_release, process_id, last_seen, current_version, metadata
+        `SELECT node_id, hostname, platform, os_release, process_id, last_seen, current_version, metadata,
+                (clock_timestamp() - last_seen) <= ($1::int * interval '1 millisecond') AS is_online,
+                GREATEST(0, EXTRACT(EPOCH FROM (clock_timestamp() - last_seen)))::int AS age_seconds
          FROM computer_nodes
          ORDER BY last_seen DESC
-         LIMIT 12`
+         LIMIT 12`,
+        [onlineWindowMs]
       ),
       interaction.guildId ? getReconcileState(interaction.guildId) : Promise.resolve(null)
     ]);
 
     const leases = new Map(leasesResult.rows.map((row) => [row.lease_name, row]));
 
-    const onlineNodes = nodesResult.rows.filter(
-      (node) =>
-        Date.now() - new Date(node.last_seen).getTime() <=
-        Math.max(config.COMPUTER_AGENT_HEARTBEAT_MS * 3, 15_000)
-    );
+    const onlineNodes = nodesResult.rows.filter((node) => Boolean(node.is_online));
     const onlineFingerprints = onlineNodes.map((node) => {
       const value = node.metadata?.buildFingerprint;
       return typeof value === "string" && value ? value : null;
@@ -122,14 +126,14 @@ export const statusCommand: BotCommand = {
 
     const nodeLines = nodesResult.rows.length
       ? nodesResult.rows.map((node) => {
-          const online = Date.now() - new Date(node.last_seen).getTime() <= Math.max(config.COMPUTER_AGENT_HEARTBEAT_MS * 3, 15_000);
+          const online = Boolean(node.is_online);
           const here = node.node_id === config.NODE_ID ? " **← this process**" : "";
           const version = node.current_version ? `v${node.current_version}` : "version unknown";
           const fingerprint =
             typeof node.metadata?.buildFingerprint === "string"
               ? String(node.metadata.buildFingerprint).slice(0, 12)
               : "unknown";
-          return `${online ? "🟢" : "⚫"} **${node.hostname}** — \`${node.node_id}\` — ${version} — build \`${fingerprint}\` — ${node.platform} ${node.os_release} — ${age(node.last_seen)}${here}`;
+          return `${online ? "🟢" : "⚫"} **${node.hostname}** — \`${node.node_id}\` — ${version} — build \`${fingerprint}\` — ${node.platform} ${node.os_release} — ${age(node.age_seconds)}${here}`;
         })
       : ["*No computer-agent heartbeats found.*"];
 

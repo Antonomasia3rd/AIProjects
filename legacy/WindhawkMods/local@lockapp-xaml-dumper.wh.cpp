@@ -2386,14 +2386,19 @@ BOOL Wh_ModInit() {
     if (g_user32Module) {
         if (void* p = reinterpret_cast<void*>(
                 GetProcAddress(g_user32Module, "CreateWindowInBand"))) {
-            Wh_SetFunctionHook(p, reinterpret_cast<void*>(CreateWindowInBand_Hook),
-                               reinterpret_cast<void**>(&CreateWindowInBand_Original));
+            if (!Wh_SetFunctionHook(
+                    p, reinterpret_cast<void*>(CreateWindowInBand_Hook),
+                    reinterpret_cast<void**>(&CreateWindowInBand_Original))) {
+                Wh_Log(L"Wh_SetFunctionHook(CreateWindowInBand) failed");
+            }
         }
         if (void* p = reinterpret_cast<void*>(
                 GetProcAddress(g_user32Module, "CreateWindowInBandEx"))) {
-            Wh_SetFunctionHook(p,
-                               reinterpret_cast<void*>(CreateWindowInBandEx_Hook),
-                               reinterpret_cast<void**>(&CreateWindowInBandEx_Original));
+            if (!Wh_SetFunctionHook(
+                    p, reinterpret_cast<void*>(CreateWindowInBandEx_Hook),
+                    reinterpret_cast<void**>(&CreateWindowInBandEx_Original))) {
+                Wh_Log(L"Wh_SetFunctionHook(CreateWindowInBandEx) failed");
+            }
         }
     }
 

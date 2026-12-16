@@ -646,9 +646,24 @@ namespace AIProjects.Dependencies
                 }
 
                 if (File.Exists(destination))
-                    File.Replace(temporary, destination, null);
+                {
+                    try
+                    {
+                        File.Replace(temporary, destination, null);
+                    }
+                    catch (PlatformNotSupportedException)
+                    {
+                        ReplaceShortcutByMoveFallback(temporary, destination, stagingDirectory);
+                    }
+                    catch (IOException)
+                    {
+                        ReplaceShortcutByMoveFallback(temporary, destination, stagingDirectory);
+                    }
+                }
                 else
+                {
                     File.Move(temporary, destination);
+                }
 
                 if (!RemoveOwnedLegacyShortcuts(spec, out error))
                     return false;
@@ -988,16 +1003,47 @@ namespace AIProjects.Dependencies
             }
         }
 
+        static void ReplaceShortcutByMoveFallback(string temporaryPath, string destinationPath, string stagingDirectory)
+        {
+            string backupPath = Path.Combine(
+                stagingDirectory,
+                ".AIProjects-" + Guid.NewGuid().ToString("N") + ".bak.lnk");
+            bool movedOriginal = false;
+            try
+            {
+                if (File.Exists(destinationPath))
+                {
+                    File.Move(destinationPath, backupPath);
+                    movedOriginal = true;
+                }
+                File.Move(temporaryPath, destinationPath);
+                if (movedOriginal)
+                {
+                    try { File.Delete(backupPath); }
+                    catch { }
+                }
+            }
+            catch
+            {
+                if (movedOriginal && !File.Exists(destinationPath) && File.Exists(backupPath))
+                {
+                    try { File.Move(backupPath, destinationPath); }
+                    catch { }
+                }
+                throw;
+            }
+        }
+
         static string SanitizeFileName(string value)
         {
             string name = String.IsNullOrWhiteSpace(value) ? "AIProjects" : value.Trim();
             foreach (char invalid in Path.GetInvalidFileNameChars())
                 name = name.Replace(invalid, '_');
+            if (name.Length > 80)
+                name = name.Substring(0, 80);
             name = name.TrimEnd(' ', '.');
             if (name.Length == 0)
                 name = "AIProjects";
-            if (name.Length > 80)
-                name = name.Substring(0, 80).TrimEnd(' ', '.');
             return name;
         }
 

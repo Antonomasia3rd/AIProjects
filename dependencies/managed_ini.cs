@@ -758,6 +758,35 @@ namespace AIProjects.Dependencies
             }
         }
 
+        static void ReplaceFileByMoveFallback(string temporaryPath, string destinationPath)
+        {
+            string backupPath = destinationPath + ".AIProjects-" + Guid.NewGuid().ToString("N") + ".bak";
+            bool movedOriginal = false;
+            try
+            {
+                if (File.Exists(destinationPath))
+                {
+                    File.Move(destinationPath, backupPath);
+                    movedOriginal = true;
+                }
+                File.Move(temporaryPath, destinationPath);
+                if (movedOriginal)
+                {
+                    try { File.Delete(backupPath); }
+                    catch { }
+                }
+            }
+            catch
+            {
+                if (movedOriginal && !File.Exists(destinationPath) && File.Exists(backupPath))
+                {
+                    try { File.Move(backupPath, destinationPath); }
+                    catch { }
+                }
+                throw;
+            }
+        }
+
         static void ReplaceFileWithRetry(string temporaryPath, ManagedIniFileSpec spec)
         {
             const int maxAttempts = 5;
@@ -768,9 +797,18 @@ namespace AIProjects.Dependencies
                     File.Replace(temporaryPath, spec.FilePath, null);
                     return;
                 }
+                catch (PlatformNotSupportedException)
+                {
+                    ReplaceFileByMoveFallback(temporaryPath, spec.FilePath);
+                    return;
+                }
                 catch (IOException)
                 {
-                    if (attempt + 1 >= maxAttempts) throw;
+                    if (attempt + 1 >= maxAttempts)
+                    {
+                        ReplaceFileByMoveFallback(temporaryPath, spec.FilePath);
+                        return;
+                    }
                     Thread.Sleep(25 * (attempt + 1));
                 }
                 catch (UnauthorizedAccessException)

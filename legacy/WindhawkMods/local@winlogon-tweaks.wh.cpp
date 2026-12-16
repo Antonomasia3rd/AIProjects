@@ -5554,12 +5554,18 @@ BOOL Wh_ModInit() {
                 reinterpret_cast<void*>(WLGeneric_DelayLock_Exit_Hook),
                 reinterpret_cast<void**>(&g_pWlDelayLockExitOriginal));
             const bool bothHooked = (okExec && okExit);
-            g_delayLockStateHooked.store(bothHooked, std::memory_order_release);
             if (!bothHooked) {
+                if (okExec) {
+                    Wh_RemoveFunctionHook(delayLockExecuteAddr);
+                }
+                if (okExit) {
+                    Wh_RemoveFunctionHook(delayLockExitAddr);
+                }
                 LogAlways(
                     L"[winlogon] Failed to hook WLGeneric_DelayLock state (exec=%d exit=%d)",
                     okExec ? 1 : 0, okExit ? 1 : 0);
             }
+            g_delayLockStateHooked.store(bothHooked, std::memory_order_release);
         }
 
         if (getLockScreenDesktopAddr) {

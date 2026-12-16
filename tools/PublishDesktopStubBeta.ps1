@@ -56,9 +56,10 @@ https://github.com/Antonomasia3rd/AIProjects$notesLine
 "@
 [IO.File]::WriteAllText((Join-Path $taskOutput 'README-beta.txt'),$readme,[Text.UTF8Encoding]::new($false))
 $taskManifest=@(Get-ChildItem -LiteralPath $taskOutput -File | ForEach-Object {[pscustomobject]@{Name=$_.Name;SHA256=(Get-FileHash -LiteralPath $_.FullName).Hash;Bytes=$_.Length}})
-$taskCommitOutput=& git -C $taskRoot rev-parse HEAD
-if($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($taskCommitOutput)){throw 'Could not resolve source commit from git rev-parse HEAD.'}
-$taskCommit=$taskCommitOutput.Trim()
+$taskCommitLines=@(& git -C $taskRoot rev-parse HEAD | ForEach-Object { "$_".Trim() } | Where-Object { $_ -ne '' })
+if($LASTEXITCODE -ne 0 -or $taskCommitLines.Count -eq 0){throw 'Could not resolve source commit from git rev-parse HEAD.'}
+$taskCommit=($taskCommitLines | Select-Object -Last 1)
+if($taskCommit -notmatch '^[0-9a-fA-F]{40,64}$'){throw ('Unexpected commit SHA from git rev-parse HEAD: '+($taskCommitLines -join ' | '))}
 [IO.File]::WriteAllText((Join-Path $taskOutput 'beta-manifest.json'),([pscustomobject]@{Tag=$Tag;Version=$Version;SourceCommit=$taskCommit;Files=$taskManifest}|ConvertTo-Json -Depth 4))
 Compress-Archive -LiteralPath $taskOutput -DestinationPath $taskZip -CompressionLevel Optimal
 [pscustomobject]@{Directory=$taskOutput;Zip=$taskZip;SHA256=(Get-FileHash -LiteralPath $taskZip).Hash;SourceCommit=$taskCommit;Files=$taskManifest.Count}|ConvertTo-Json -Compress

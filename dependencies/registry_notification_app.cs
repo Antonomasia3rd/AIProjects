@@ -72,8 +72,10 @@ public static class ManagedRegistryNotificationApp
                     faulted = false;
                     runtime.Start(nextLogging, delegate(string message)
                     {
-                        if (RegistryNotificationServiceBase.LooksLikeWarning(message))
+                        if (RegistryNotificationServiceBase.IsWatcherFault(message))
                         { status = message; faulted = true; }
+                        else if (RegistryNotificationServiceBase.LooksLikeWarning(message))
+                        { status = message; }
                         if (nextLogging) Console.Error.WriteLine(message);
                     });
                     active = true;

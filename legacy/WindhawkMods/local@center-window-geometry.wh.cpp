@@ -1203,10 +1203,23 @@ BOOL Wh_ModInit() {
             reinterpret_cast<IMAGE_DOS_HEADER*>(
                 GetModuleHandleW(nullptr));
 
+        if (!dosHeader ||
+            dosHeader->e_magic != IMAGE_DOS_SIGNATURE ||
+            dosHeader->e_lfanew < static_cast<LONG>(sizeof(IMAGE_DOS_HEADER))) {
+            Wh_Log(L"Invalid PE DOS header");
+            ExitProcess(1);
+        }
+
         IMAGE_NT_HEADERS* ntHeaders =
             reinterpret_cast<IMAGE_NT_HEADERS*>(
                 reinterpret_cast<BYTE*>(dosHeader) +
                 dosHeader->e_lfanew);
+
+        if (ntHeaders->Signature != IMAGE_NT_SIGNATURE ||
+            ntHeaders->OptionalHeader.AddressOfEntryPoint == 0) {
+            Wh_Log(L"Invalid PE NT header or entry point");
+            ExitProcess(1);
+        }
 
         DWORD entryPointRVA =
             ntHeaders->OptionalHeader.AddressOfEntryPoint;
@@ -1215,10 +1228,13 @@ BOOL Wh_ModInit() {
             reinterpret_cast<BYTE*>(dosHeader) +
             entryPointRVA;
 
-        Wh_SetFunctionHook(
-            entryPoint,
-            reinterpret_cast<void*>(EntryPoint_Hook),
-            nullptr);
+        if (!Wh_SetFunctionHook(
+                entryPoint,
+                reinterpret_cast<void*>(EntryPoint_Hook),
+                nullptr)) {
+            Wh_Log(L"Wh_SetFunctionHook(EntryPoint_Hook) failed");
+            ExitProcess(1);
+        }
 
         return TRUE;
     }

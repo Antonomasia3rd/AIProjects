@@ -565,6 +565,10 @@ static bool UpdateLiveTileFromPendingXml(std::wstring& failure)
         const auto attributes = GetFileAttributesW(localPending.c_str());
         const auto queryError = attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
         if (attributes != INVALID_FILE_ATTRIBUTES) {
+            if ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                failure = L"The LocalState tile notification payload path is a directory.";
+                return false;
+            }
             sourcePath = localPending;
             consumedLocal = true;
             QueryPendingFileStamp(modulePending, modulePendingStamp);
