@@ -872,7 +872,9 @@ export async function prepareSelfUpdate(
     const rawDelay =
       typeof applyDelayMs === "number" && Number.isFinite(applyDelayMs)
         ? applyDelayMs
-        : (applyNotBeforeMs ?? Date.now()) - Date.now();
+        : applyNotBeforeMs === null
+          ? 0
+          : applyNotBeforeMs - Date.now();
     const delay = Math.min(MAX_APPLY_DELAY_MS, Math.max(0, rawDelay));
     applyTimer = setTimeout(() => {
       applyTimer = null;

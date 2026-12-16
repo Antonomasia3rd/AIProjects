@@ -3,10 +3,7 @@
 
 // Shared I/O and assertion helpers for the "read source files, assert
 // specific text patterns are present/absent/ordered" style of regression
-// check used by DiscordRPCSourceCheck.cpp and SharedBaselineSourceCheck.cpp.
-// Those two files had independently drifted into near-identical copies of
-// this exact code (same function names and signatures) under different
-// per-tool label text; this header is the single copy both now use.
+// check used by SharedBaselineSourceCheck.cpp and other source-check tools.
 //
 // DesktopStubSourceCheck.cpp uses a meaningfully different, regex-driven
 // approach (data-driven Check structs, ordered-alternative extraction from
@@ -15,8 +12,8 @@
 //
 // Before including this header, define SOURCE_CHECK_LABEL to a string
 // literal naming the tool for error/summary output, e.g.:
-//   #define SOURCE_CHECK_LABEL "DiscordRPC"
-//   #include "../../tools/source_check_common.h"
+//   #define SOURCE_CHECK_LABEL "SharedBaseline"
+//   #include "source_check_common.h"
 
 #ifndef SOURCE_CHECK_LABEL
 #error "Define SOURCE_CHECK_LABEL before including source_check_common.h"

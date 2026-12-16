@@ -61,6 +61,16 @@ void TestManifest() {
     target = valid; target.hostAumid = L"file:///not-an-app"; Check(rejected(target),"launcher only receives a validated canonical app identity");
     target = valid; target.displayName.clear(); Check(rejected(target),"empty app display text cannot create an invalid package");
     target = valid; target.publisher += L"\r\nInjected"; Check(rejected(target),"manifest values cannot inject additional XML through control characters");
+    const std::wstring loneHigh{L'A', static_cast<wchar_t>(0xD800), L'B'};
+    const std::wstring loneLow{L'A', static_cast<wchar_t>(0xDC00), L'B'};
+    const std::wstring validPair{L'A', static_cast<wchar_t>(0xD83D), static_cast<wchar_t>(0xDE00), L'B'};
+    const std::wstring nonChars{L'A', static_cast<wchar_t>(0xFFFE), static_cast<wchar_t>(0xFFFF), L'B'};
+    Check(!Text(loneHigh, 64) && !Text(loneLow, 64) && !Text(nonChars, 64) && Text(validPair, 64),
+        "manifest text validation rejects lone UTF-16 surrogates and XML noncharacters while preserving valid surrogate pairs");
+    Check(Escape(loneHigh) == L"AB" && Escape(loneLow) == L"AB" && Escape(nonChars) == L"AB" && Escape(validPair) == validPair,
+        "manifest XML escaping strips lone UTF-16 surrogates and XML noncharacters while preserving valid surrogate pairs");
+    Check(xml.find(std::wstring(L"ProcessorArchitecture=\"") + ProcessorArchitecture + L"\"") != std::wstring::npos,
+        "manifest ProcessorArchitecture matches the compile-time target architecture");
 }
 }
 int main() { TestManifest(); std::cout << checks << " registration tile model checks; " << failures << " failures\n"; return failures ? 1 : 0; }

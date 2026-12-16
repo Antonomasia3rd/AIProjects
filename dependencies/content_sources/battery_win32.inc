@@ -148,8 +148,12 @@ template<class Input,class Output> bool Query(PendingState& pending,const std::s
     DWORD code,const Input& input,Output& output,const CollectOptions& options,std::uint64_t deadline){
     static_assert(sizeof(Input)<=128&&sizeof(Output)<=128,"Battery query buffers are bounded");
     if(Stopped(options,deadline)){SetLastError(Canceled(options)?ERROR_OPERATION_ABORTED:ERROR_TIMEOUT);return false;}
-    auto slot=std::find_if(pending.requests.begin(),pending.requests.end(),[](const auto& request){return !request;});
-    if(slot==pending.requests.end()||Outstanding(pending,path)){SetLastError(ERROR_BUSY);return false;}
+    {
+        std::lock_guard<std::mutex> lock(pending.mutex);
+        Reap(pending);
+        const bool hasSlot=std::any_of(pending.requests.begin(),pending.requests.end(),[](const auto& request){return !request;});
+        if(!hasSlot||Outstanding(pending,path)){SetLastError(ERROR_BUSY);return false;}
+    }
     auto request=std::make_unique<PendingRequest>();request->device=device;request->path=path;
     request->overlapped.hEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);if(!request->overlapped.hEvent)return false;
     std::memcpy(request->input.data(),&input,sizeof(input));DWORD bytes=0;
@@ -168,7 +172,13 @@ template<class Input,class Output> bool Query(PendingState& pending,const std::s
             const auto failure=Canceled(options)?ERROR_OPERATION_ABORTED:GetTickCount64()>=ioDeadline?ERROR_TIMEOUT:GetLastError();
             // Even ERROR_NOT_FOUND from cancellation is not a completion fence.
             CancelIoEx(device->value,&request->overlapped);
-            if(!GetOverlappedResult(device->value,&request->overlapped,&bytes,FALSE)&&GetLastError()==ERROR_IO_INCOMPLETE)*slot=std::move(request);
+            if(!GetOverlappedResult(device->value,&request->overlapped,&bytes,FALSE)&&GetLastError()==ERROR_IO_INCOMPLETE){
+                std::lock_guard<std::mutex> lock(pending.mutex);
+                Reap(pending);
+                auto slot=std::find_if(pending.requests.begin(),pending.requests.end(),[](const auto& r){return !r;});
+                if(slot!=pending.requests.end())*slot=std::move(request);
+                else request.release();
+            }
             SetLastError(failure);return false;
         }
     }
@@ -177,8 +187,8 @@ template<class Input,class Output> bool Query(PendingState& pending,const std::s
 struct DeviceList {HDEVINFO value=INVALID_HANDLE_VALUE;~DeviceList(){if(value!=INVALID_HANDLE_VALUE)SetupDiDestroyDeviceInfoList(value);}};
 inline void ReadDevices(std::vector<Device>& devices,std::wstring& diagnostic,bool& complete,const CollectOptions& options,std::uint64_t deadline){
     complete=false;
-    auto& pending=Pending();std::unique_lock<std::mutex> lock(pending.mutex);
-    Reap(pending);
+    auto& pending=Pending();
+    {std::lock_guard<std::mutex> lock(pending.mutex);Reap(pending);}
     if(Stopped(options,deadline))return;
     DeviceList list;list.value=SetupDiGetClassDevsW(&batteryDeviceInterface,nullptr,nullptr,DIGCF_PRESENT|DIGCF_DEVICEINTERFACE);
     if(list.value==INVALID_HANDLE_VALUE){Diagnostic(diagnostic,L"Windows battery device details are unavailable.");return;}
@@ -192,7 +202,8 @@ inline void ReadDevices(std::vector<Device>& devices,std::wstring& diagnostic,bo
         std::vector<unsigned char> storage(size+sizeof(wchar_t),0);auto* data=reinterpret_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_W*>(storage.data());data->cbSize=sizeof(*data);
         if(!SetupDiGetDeviceInterfaceDetailW(list.value,&interfaceData,data,size,nullptr,nullptr)){complete=false;Diagnostic(diagnostic,L"A battery device path changed during collection.");continue;}
         const std::wstring path=data->DevicePath;
-        if(Outstanding(pending,path)){complete=false;Diagnostic(diagnostic,L"A battery driver is still completing an earlier request.");continue;}
+        bool busy=false;{std::lock_guard<std::mutex> lock(pending.mutex);busy=Outstanding(pending,path);}
+        if(busy){complete=false;Diagnostic(diagnostic,L"A battery driver is still completing an earlier request.");continue;}
         const auto handle=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OVERLAPPED,nullptr);
         if(handle==INVALID_HANDLE_VALUE){complete=false;Diagnostic(diagnostic,L"A battery device could not be opened for read-only access.");continue;}
         DeviceHandle opened(handle);auto device=std::make_shared<DeviceHandle>(opened.value);opened.value=INVALID_HANDLE_VALUE;ULONG tag=0;const ULONG noWait=0;

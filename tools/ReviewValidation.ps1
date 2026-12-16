@@ -163,9 +163,10 @@ function Assert-ReviewScan {
             $inspectionError=$_.ToString(); $inspectionExitCode=$_.Exception.HResult
         }
         & $assertInput
+        $pathExcluded = Test-ReviewScanPathExcluded -Path $Path
         $decision = Get-ReviewScanDecision -Attempt $attempt -ScanExitCode $scan.ExitCode -ScanOutput $scan.Output `
             -InspectionSucceeded $inspectionSucceeded -InspectionExitCode $inspectionExitCode -InspectionError $inspectionError `
-            -InputUnchanged $true -DetectedThreat ($detections.Count -gt 0)
+            -InputUnchanged $true -DetectedThreat ($detections.Count -gt 0) -PathExcluded $pathExcluded
         $status = 'Attempt=' + $attempt + '; scanExit=' + $scan.ExitCode + '; freshInspection=' + $inspectionSucceeded +
             '; matchingDetections=' + $detections.Count + '; action=' + $decision.Action + '; ' + $decision.Reason
         if ($inspectionError) { $status += "`n" + $inspectionError }

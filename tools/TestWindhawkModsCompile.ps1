@@ -120,15 +120,44 @@ function Split-CompilerArgs {
     if ([string]::IsNullOrWhiteSpace($Raw)) {
         return $result
     }
-    $pattern = '"((?:\\.|[^"\\])*)"|''([^'']*)''|(\S+)'
-    foreach ($m in [regex]::Matches($Raw, $pattern)) {
-        if ($m.Groups[1].Success) {
-            $result.Add(($m.Groups[1].Value -replace '\\"', '"'))
-        } elseif ($m.Groups[2].Success) {
-            $result.Add($m.Groups[2].Value)
+    $current = New-Object System.Text.StringBuilder
+    $hasToken = $false
+    $quote = [char]0
+    for ($i = 0; $i -lt $Raw.Length; $i++) {
+        $ch = $Raw[$i]
+        if ($quote -eq [char]0) {
+            if ([char]::IsWhiteSpace($ch)) {
+                if ($hasToken) {
+                    $result.Add($current.ToString())
+                    $null = $current.Clear()
+                    $hasToken = $false
+                }
+            } elseif ($ch -eq '"' -or $ch -eq '''') {
+                $quote = $ch
+                $hasToken = $true
+            } else {
+                $null = $current.Append($ch)
+                $hasToken = $true
+            }
+        } elseif ($quote -eq '"') {
+            if ($ch -eq '\' -and ($i + 1) -lt $Raw.Length -and $Raw[$i + 1] -eq '"') {
+                $null = $current.Append('"')
+                $i++
+            } elseif ($ch -eq '"') {
+                $quote = [char]0
+            } else {
+                $null = $current.Append($ch)
+            }
         } else {
-            $result.Add($m.Groups[3].Value)
+            if ($ch -eq '''') {
+                $quote = [char]0
+            } else {
+                $null = $current.Append($ch)
+            }
         }
+    }
+    if ($hasToken) {
+        $result.Add($current.ToString())
     }
     return $result
 }
@@ -206,7 +235,7 @@ function Test-ForbiddenFormatSpecifiers {
     $lines = $strippedText -split "\r?\n"
     for ($i = 0; $i -lt $lines.Length; $i++) {
         $line = $lines[$i]
-        if ($line -match 'L?"(?:\\.|%%|%(?!%)|[^"\\%])*%(?:[-+ #0]*(?:\*|\d+)?(?:\.(?:\*|\d+))?)(?:z[duoxXi]|ll[duoxXi]|hh[duoxXi]|j[duoxXi]|t[duoxXi])') {
+        if ($line -match '(?:u8|u|U|L)?"(?:\\.|%%|%(?!%)|[^"\\%])*%(?:[-+ #0]*(?:\*|\d+)?(?:\.(?:\*|\d+))?)(?:z[duoxXi]|ll[duoxXi]|hh[duoxXi]|j[duoxXi]|t[duoxXi])') {
             $violations.Add("$($Mod.FileName):$($i + 1): $($line.Trim())")
         }
     }

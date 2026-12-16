@@ -493,8 +493,14 @@ static aip::content::TileAppearance ConfiguredAppearance(const std::wstring& id)
         if (!FindConfiguredGalleryTile(id, gallery, tile)) throw winrt::hresult_error(E_INVALIDARG, L"Unknown gallery tile appearance.");
         return tile.appearance;
     }
-    const auto section = id.compare(0, 10, L"AipAction_") == 0 ? std::wstring(L"MediaActions") :
-        aip::content::SecondaryTileSection(id.substr(10));
+    std::wstring section;
+    if (id.compare(0, 10, L"AipAction_") == 0) {
+        section = L"MediaActions";
+    } else if (id.size() > 10 && id.compare(0, 10, L"AipSource_") == 0) {
+        section = aip::content::SecondaryTileSection(id.substr(10));
+    } else {
+        throw winrt::hresult_error(E_INVALIDARG, L"Unknown tile appearance.");
+    }
     aip::content::TileAppearance appearance; std::wstring error;
     if (!aip::content::ReadTileAppearance(IniReadS, section, appearance, error))
         throw winrt::hresult_error(E_INVALIDARG, winrt::hstring(error));
@@ -570,14 +576,20 @@ static NativeTile CreatePinTile(const std::wstring& id, const std::wstring& name
     const auto factory = aip::AcquireUncachedActivationFactory<NativeTile, ISecondaryTileFactory2>();
     std::wstring profile;
     { std::lock_guard<std::mutex> lock(g_pathMutex); profile = g_iniPath; }
-    const bool action = id.compare(0, std::wstring(L"AipAction_").size(), L"AipAction_") == 0;
-    auto activationKey = id.substr(10u);
-    if (action) std::replace(activationKey.begin(), activationKey.end(), L'_', L'-');
     std::wstring arguments = L"--ini " + aip::QuoteCommandLineArg(profile);
     aip::gallery::Configuration gallery; aip::gallery::TileConfiguration galleryTile;
-    if (FindConfiguredGalleryTile(id, gallery, galleryTile))
+    if (FindConfiguredGalleryTile(id, gallery, galleryTile)) {
         arguments += L" --open-folder " + aip::QuoteCommandLineArg(aip::gallery::EffectiveFolder(gallery, galleryTile));
-    else arguments += (action ? L" --media-action " : L" --tile-setup ") + activationKey;
+    } else {
+        const bool action = id.size() > 10 && id.compare(0, 10, L"AipAction_") == 0;
+        const bool source = id.size() > 10 && id.compare(0, 10, L"AipSource_") == 0;
+        const bool galleryPrefix = id.size() > 11 && id.compare(0, 11, L"AipGallery_") == 0;
+        if (!action && !source && !galleryPrefix)
+            throw winrt::hresult_error(E_INVALIDARG, L"Unknown secondary tile ID.");
+        auto activationKey = id.substr(galleryPrefix ? 11u : 10u);
+        if (action) std::replace(activationKey.begin(), activationKey.end(), L'_', L'-');
+        arguments += (action ? L" --media-action " : L" --tile-setup ") + activationKey;
+    }
     if (arguments.size() > 2048) throw winrt::hresult_error(E_INVALIDARG, L"The profile path is too long for Windows secondary tile activation arguments.");
     auto tile = factory.CreateMinimalTile(id, name, arguments, AssetUri(logos.medium), TileSize::Default);
     ApplyLogos(tile, logos);

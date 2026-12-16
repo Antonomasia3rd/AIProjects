@@ -115,7 +115,7 @@ inline unsigned WindowCount(const State& state,UTC now) {
     return now>=state.windowUtc&&now-state.windowUtc<90?state.windowCount:0;
 }
 inline std::vector<Occurrence> Due(const State& state,const std::vector<Occurrence>& events,UTC now,const Settings& settings) {
-    std::vector<Occurrence> due;if(!settings.enabled||!ValidSettings(settings)||!ValidUtc(now)||events.size()>2000||now<state.windowUtc)return due;
+    std::vector<Occurrence> due;if(!settings.enabled||!ValidSettings(settings)||!ValidUtc(now)||events.size()>2000)return due;
     const auto used=WindowCount(state,now);if(used>=3)return due;
     std::set<std::wstring> unique;
     for(const auto& event:events){if(!ValidOccurrence(event)||(!settings.includeAllDay&&event.allDay)||Expiry(event)<=now)continue;
@@ -128,10 +128,10 @@ inline std::vector<Occurrence> Due(const State& state,const std::vector<Occurren
     if(due.size()>3-used)due.resize(3-used);return due;
 }
 inline bool Claim(State& state,const Occurrence& event,UTC now) {
-    if(!ValidOccurrence(event)||!ValidUtc(now)||now<state.windowUtc||WindowCount(state,now)>=3||Delivered(state,OccurrenceKey(event)))return false;
+    if(!ValidOccurrence(event)||!ValidUtc(now)||WindowCount(state,now)>=3||Delivered(state,OccurrenceKey(event)))return false;
     if(state.delivered.size()>=512){const auto old=std::find_if(state.delivered.begin(),state.delivered.end(),[](const Record& r){return !r.active;});
-        if(old==state.delivered.end())return false;state.delivered.erase(old);}
-    if(now-state.windowUtc>=90){state.windowUtc=now;state.windowCount=0;}
+        state.delivered.erase(old!=state.delivered.end()?old:state.delivered.begin());}
+    if(now<state.windowUtc||now-state.windowUtc>=90){state.windowUtc=now;state.windowCount=0;}
     state.delivered.push_back({OccurrenceKey(event),Expiry(event),true});++state.windowCount;return true;
 }
 inline std::vector<std::wstring> Removals(const State& state,const std::vector<Occurrence>& events,UTC now,bool authoritative,bool enabled) {

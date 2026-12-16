@@ -64,11 +64,11 @@ inline bool Timestamp(const std::wstring& text,discord_tiles::Timestamp& output)
 }
 inline bool Message(const Object& o,const discord_tiles::Binding& binding,discord_tiles::MessagePatch& message){
     message={};if(!Identifier(o,"id",message.id)||!Identifier(o,"channel_id",message.channelId))return false;
-    if(const auto* raw=Raw(o,"author")){Object author;discord_tiles::UserPatch user;if(!ObjectValueValidated(*raw,author)||!User(author,user))return false;message.authorId=user.id;message.authorName=user.displayName&&!user.displayName->empty()?user.displayName:user.username;}
-    if(const auto* raw=Raw(o,"content")){std::wstring text;if(!Wide(*raw,text,65536))return false;message.content=std::move(text);}
+    if(const auto* raw=Raw(o,"author");raw&&*raw!="null"){Object author;discord_tiles::UserPatch user;if(!ObjectValueValidated(*raw,author)||!User(author,user))return false;message.authorId=user.id;message.authorName=user.displayName&&!user.displayName->empty()?user.displayName:user.username;}
+    if(const auto* raw=Raw(o,"content");raw&&*raw!="null"){std::wstring text;if(!Wide(*raw,text,65536))return false;message.content=std::move(text);}
     for(const auto* key:{"timestamp","edited_timestamp"})if(const auto* raw=Raw(o,key)){if(*raw=="null")continue;std::wstring text;discord_tiles::Timestamp value;if(!Wide(*raw,text,40)||!Timestamp(text,value))return false;
         if(std::string(key)=="timestamp")message.sentAt=value;else message.editedAt=value;}
-    if(const auto* raw=Raw(o,"mentions")){std::vector<std::string> values;bool complete=false;if(!ArrayValueValidated(*raw,values,1000,complete)||!complete)return false;bool direct=false;
+    if(const auto* raw=Raw(o,"mentions");raw&&*raw!="null"){std::vector<std::string> values;bool complete=false;if(!ArrayValueValidated(*raw,values,1000,complete)||!complete)return false;bool direct=false;
         for(const auto& item:values){Object person;std::wstring id;if(!ObjectValueValidated(item,person)||!Identifier(person,"id",id))return false;direct|=id==binding.accountId;}message.mentions.direct=direct;}
     bool everyone=false;if(Boolean(o,"mention_everyone",everyone))message.mentions.everyone=everyone;
     // mention_roles alone does not establish that the current user has a role.

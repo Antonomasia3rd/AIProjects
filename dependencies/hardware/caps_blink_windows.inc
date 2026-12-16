@@ -88,6 +88,7 @@ struct IoData {
     OVERLAPPED overlapped{};
     Indicators indicators;
     bool write = false;
+    bool canceled = false;
     ~IoData() { if (overlapped.hEvent) CloseHandle(overlapped.hEvent); }
 };
 // Created before an IOCTL is issued. If cancellation has not completed by the
@@ -149,7 +150,7 @@ class WindowsBackend final : public Backend {
             // blink completion could otherwise undo the restored state.
             if (!WaitEvent(pending_->overlapped.hEvent, canceled, error)) return false;
             auto completed = std::move(pending_);
-            if (!completed->write && !write)
+            if (!completed->write && !write && !completed->canceled)
             {
                 DWORD returned = 0;
                 if (!GetOverlappedResult(completed->device->value, &completed->overlapped, &returned, FALSE))
@@ -180,6 +181,7 @@ class WindowsBackend final : public Backend {
             catch (...)
             {
                 CancelIoEx(device_->value, &data->overlapped);
+                data->canceled = true;
                 pending_ = data;
                 auto* retained = completion.release();
                 SetThreadpoolWait(retained->wait, data->overlapped.hEvent, nullptr);
@@ -188,6 +190,7 @@ class WindowsBackend final : public Backend {
             if (!finished)
             {
                 CancelIoEx(device_->value, &data->overlapped);
+                data->canceled = true;
                 pending_ = data;
                 auto* retained = completion.release();
                 SetThreadpoolWait(retained->wait, data->overlapped.hEvent, nullptr);

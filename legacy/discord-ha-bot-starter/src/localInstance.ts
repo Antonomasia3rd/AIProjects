@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import fs from "node:fs";
 import fsp from "node:fs/promises";
 import { removeConfirmedStaleSocket } from "./runtime/staleSocket.js";
 
@@ -42,6 +43,15 @@ function listen(server: net.Server, endpoint: string): Promise<void> {
     };
     const onListening = () => {
       cleanup();
+      if (process.platform !== "win32") {
+        try {
+          fs.chmodSync(endpoint, 0o600);
+        } catch (error) {
+          server.close();
+          reject(error);
+          return;
+        }
+      }
       resolve();
     };
     const cleanup = () => {
@@ -87,7 +97,7 @@ async function isStaleRecoveryLock(lockPath: string): Promise<boolean> {
 
 async function acquireRecoveryLock(lockPath: string): Promise<fsp.FileHandle | null> {
   try {
-    const lock = await fsp.open(lockPath, "wx");
+    const lock = await fsp.open(lockPath, "wx", 0o600);
     await lock.writeFile(
       JSON.stringify({ pid: process.pid, createdAt: Date.now() }),
       "utf8"
@@ -98,7 +108,7 @@ async function acquireRecoveryLock(lockPath: string): Promise<fsp.FileHandle | n
     if (!(await isStaleRecoveryLock(lockPath))) return null;
     await fsp.unlink(lockPath).catch(() => undefined);
     try {
-      const lock = await fsp.open(lockPath, "wx");
+      const lock = await fsp.open(lockPath, "wx", 0o600);
       await lock.writeFile(
         JSON.stringify({ pid: process.pid, createdAt: Date.now() }),
         "utf8"

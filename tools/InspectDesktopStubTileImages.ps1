@@ -96,9 +96,13 @@ if((Test-LocalEvidencePath $iniPath)-and (Test-Path -LiteralPath $iniPath -PathT
     }
 }
 $packages=@();$packageError=$null
-if($identity -and $identity.Name -match '^[A-Za-z0-9.-]{3,50}$' -and (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue)){
+if(!(Get-Command Get-AppxPackage -ErrorAction SilentlyContinue)){
+    $packageError='Package lookup unavailable (Get-AppxPackage command not found); run this collector in Windows PowerShell on the affected user session.'
+}elseif(!$identity -or $identity.Name -notmatch '^[A-Za-z0-9.-]{3,50}$'){
+    $packageError='Package lookup skipped because AppxManifest.xml is missing, malformed, or lacks a valid Identity Name.'
+}else{
     try{$packages=@(Get-AppxPackage -Name $identity.Name | Select-Object Name,Version,PackageFamilyName,InstallLocation,Status)}catch{$packageError=$_.Exception.Message}
-}else{$packageError='Package lookup unavailable; run this collector in Windows PowerShell on the affected user session.'}
+}
 $recent=@();$assetsRoot=Join-Path $taskRoot 'Assets'
 if($RecentImages -gt 0 -and (Test-LocalEvidencePath $assetsRoot)-and (Test-Path -LiteralPath $assetsRoot -PathType Container)){
     $recent=@(Get-ChildItem -LiteralPath $assetsRoot -File -Filter '*.png' | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First $RecentImages | ForEach-Object {Read-TileFileEvidence $_.FullName})

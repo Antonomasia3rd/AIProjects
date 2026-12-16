@@ -6,6 +6,7 @@
 // @author          ChatGPT, Claude, Gemini
 // @include         Rhythm Doctor.exe
 // @include         explorer.exe
+// @architecture    x86-64
 // @compilerOptions -lole32 -lshell32 -luuid -lgdi32 -ld2d1 -ld3d11 -ldxgi -lwindowscodecs -lcomctl32
 // ==/WindhawkMod==
 
@@ -3899,9 +3900,14 @@ private:
         if (!shell32) return nullptr;
         DWORD selfPid = GetCurrentProcessId();
 
+        constexpr int kMaxWorkerWProbes = 64;
         HWND child = nullptr;
-        while ((child = FindWindowExW(progman, child, L"WorkerW", nullptr)) !=
-               nullptr) {
+        for (int probed = 0;
+             probed < kMaxWorkerWProbes &&
+             (child = FindWindowExW(progman, child, L"WorkerW", nullptr)) !=
+                 nullptr;
+             ++probed) {
+            if (!IsWindow(child)) continue;
             DWORD pid = 0;
             GetWindowThreadProcessId(child, &pid);
             if (pid != selfPid) continue;
@@ -3911,7 +3917,7 @@ private:
             const void* vtbl = *reinterpret_cast<const void* const*>(pObj);
             if (!IsPointerInModule(vtbl, shell32)) continue;
             HWND storedHwnd = *reinterpret_cast<const HWND*>(pObj + 0x08);
-            if (storedHwnd != child) continue;
+            if (storedHwnd != child || !IsWindow(child)) continue;
             return child;
         }
         return nullptr;
@@ -4005,9 +4011,10 @@ private:
 
     // Self-verifying extraction of CWallpaperWindow's Compositor and Root ContainerVisual.
     bool ExtractWallpaperComposition(HWND worker) {
+        if (!worker || !IsWindow(worker)) return false;
         const auto* pObj =
             reinterpret_cast<const BYTE*>(GetWindowLongPtrW(worker, 0));
-        if (!IsReadableMemory(pObj, 0x90)) return false;
+        if (!IsReadableMemory(pObj, 0x90 + sizeof(void*))) return false;
 
         // Probe known Win11 24H2/25H2 offset (+0x38 -> Composition* -> +0x10 ICompositor*)
         // with a safe fallback scan across [+0x20..+0x80].
@@ -4263,7 +4270,7 @@ private:
     }
 
     void OnUiThreadAttach(HWND worker) {
-        if (m_attached) return;
+        if (m_attached || !worker || !IsWindow(worker)) return;
         if (!ExtractWallpaperComposition(worker)) {
             Wh_Log(L"EXPLORER-WP: Could not verify CWallpaperWindow composition fields on hwnd=%p",
                    worker);

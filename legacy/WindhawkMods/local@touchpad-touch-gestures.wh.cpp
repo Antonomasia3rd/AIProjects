@@ -327,6 +327,7 @@ HANDLE g_thread = nullptr;
 std::atomic<DWORD> g_threadId{0};
 std::atomic<bool> g_threadTimedOut{false};
 HWND g_msgWindow = nullptr;
+std::atomic<HWND> g_msgWindowAtomic{nullptr};
 HANDLE g_ctfmonActiveEvent = nullptr;
 bool g_wtsRegistered = false;
 bool g_rawInputRegistered = false;
@@ -1644,6 +1645,7 @@ DWORD WINAPI TouchpadThreadProc(LPVOID) {
         SetEvent(g_readyEvent);
         return 0;
     }
+    g_msgWindowAtomic.store(g_msgWindow, std::memory_order_release);
     g_msgWindowReady.store(true, std::memory_order_release);
     SetEvent(g_readyEvent);
 
@@ -1685,11 +1687,13 @@ DWORD WINAPI TouchpadThreadProc(LPVOID) {
     }
 
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        if (msg.hwnd == nullptr && msg.message == WM_APP_AFTER_INIT) {
+        if ((msg.hwnd == nullptr || msg.hwnd == g_msgWindow) &&
+            msg.message == WM_APP_AFTER_INIT) {
             startExplorerSyncIfReady();
             continue;
         }
-        if (msg.hwnd == nullptr && msg.message == WM_APP_SETTINGS) {
+        if ((msg.hwnd == nullptr || msg.hwnd == g_msgWindow) &&
+            msg.message == WM_APP_SETTINGS) {
             LoadSettings();
             if (g_role == ProcessRole::Explorer && explorerSyncStarted) {
                 CheckTouchGestureSetting();
@@ -1717,6 +1721,7 @@ DWORD WINAPI TouchpadThreadProc(LPVOID) {
         WTSUnRegisterSessionNotification(g_msgWindow);
         g_wtsRegistered = false;
     }
+    g_msgWindowAtomic.store(nullptr, std::memory_order_release);
     DestroyWindow(g_msgWindow);
     g_msgWindow = nullptr;
 
@@ -1735,10 +1740,14 @@ void Wh_ModSettingsChanged() {
     if (g_shuttingDown.load(std::memory_order_acquire)) {
         return;
     }
+    const HWND msgHwnd = g_msgWindowAtomic.load(std::memory_order_acquire);
+    if (msgHwnd && PostMessageW(msgHwnd, WM_APP_SETTINGS, 0, 0)) {
+        return;
+    }
     const DWORD threadId = g_threadId.load(std::memory_order_acquire);
     if (!threadId || !PostThreadMessageW(threadId, WM_APP_SETTINGS, 0, 0)) {
-        Wh_Log(L"Failed to post settings reload message to worker thread (tid=%lu, error=%lu).",
-               threadId, GetLastError());
+        Wh_Log(L"Failed to post settings reload message to worker thread (hwnd=%p, tid=%lu, error=%lu).",
+               msgHwnd, threadId, GetLastError());
     }
 }
 
@@ -1746,6 +1755,10 @@ void Wh_ModSettingsChanged() {
 void Wh_ModAfterInit() {
     g_afterInitDone.store(true, std::memory_order_release);
     if (g_shuttingDown.load(std::memory_order_acquire)) {
+        return;
+    }
+    const HWND msgHwnd = g_msgWindowAtomic.load(std::memory_order_acquire);
+    if (msgHwnd && PostMessageW(msgHwnd, WM_APP_AFTER_INIT, 0, 0)) {
         return;
     }
     const DWORD threadId = g_threadId.load(std::memory_order_acquire);
@@ -1783,6 +1796,7 @@ BOOL Wh_ModInit() {
 
     g_threadTimedOut.store(false, std::memory_order_release);
     g_msgWindowReady.store(false, std::memory_order_release);
+    g_msgWindowAtomic.store(nullptr, std::memory_order_release);
     DWORD threadId = 0;
     g_thread = CreateThread(nullptr, 0, TouchpadThreadProc, nullptr, 0, &threadId);
     if (!g_thread) {
@@ -1794,17 +1808,32 @@ BOOL Wh_ModInit() {
     g_threadId.store(threadId, std::memory_order_release);
 
     HANDLE waits[2] = {g_readyEvent, g_thread};
-    const DWORD waitRes = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+    const DWORD waitRes = WaitForMultipleObjects(2, waits, FALSE, 5000);
     if (waitRes != WAIT_OBJECT_0 ||
         !g_msgWindowReady.load(std::memory_order_acquire)) {
         Wh_Log(L"Worker thread failed to initialize message window (wait=%lu, ready=%d).",
                waitRes, g_msgWindowReady.load(std::memory_order_acquire) ? 1 : 0);
-        WaitForSingleObject(g_thread, 5000);
+        g_shuttingDown.store(true, std::memory_order_release);
+        PostThreadMessageW(threadId, WM_QUIT, 0, 0);
+        const DWORD joinRes = WaitForSingleObject(g_thread, 5000);
+        const bool timedOut = (joinRes != WAIT_OBJECT_0);
+        if (timedOut) {
+            g_threadTimedOut.store(true, std::memory_order_release);
+            HMODULE pinned = nullptr;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&Wh_ModInit), &pinned);
+            Wh_Log(L"Worker thread did not exit within 5000 ms during init failure (wait=%lu); pinning module.",
+                   joinRes);
+        }
         CloseHandle(g_thread);
         g_thread = nullptr;
         g_threadId.store(0, std::memory_order_release);
-        CloseHandle(g_readyEvent);
-        g_readyEvent = nullptr;
+        if (!timedOut) {
+            CloseHandle(g_readyEvent);
+            g_readyEvent = nullptr;
+        }
         return FALSE;
     }
     return TRUE;

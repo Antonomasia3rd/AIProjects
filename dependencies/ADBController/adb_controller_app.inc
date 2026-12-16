@@ -474,7 +474,7 @@ void ApplyThemeToControl(HWND control)
     {
         allowDarkModeForWindow(control, g_darkMode ? TRUE : FALSE);
     }
-    SetWindowTheme(control, g_darkMode ? L"Explorer" : nullptr, nullptr);
+    SetWindowTheme(control, g_darkMode ? L"DarkMode_Explorer" : L"Explorer", nullptr);
 }
 
 void ApplyCurrentTheme()

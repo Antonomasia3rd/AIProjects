@@ -209,7 +209,7 @@ struct ContentNotesProvider
         return FormatSnapshot(ReadSnapshot(cfg, resource), detail);
     }
     void Cancel(int resource) { sources[resource].CancelPending(); keys[resource].clear(); }
-    void Cancel() { for (auto& source : sources) source.CancelPending(); }
+    void Cancel() { for (auto& source : sources) source.CancelPending(); for (auto& key : keys) key.clear(); }
     void Stop() { Cancel(); for (auto& source : sources) source.Stop(); }
 };
 static ContentNotesProvider g_contentNotes;
@@ -405,7 +405,10 @@ struct ContentPrayerProvider {
         const auto load = testLoad;
         const auto save = testSave;
 #endif
-        source.Request(key, milliseconds(300000), [cfg, profile, previous, now, force, gate, counter
+        const auto minInterval = (previous.data.nextRefreshUtc > 0 && previous.data.nextRefreshUtc <= now)
+            ? milliseconds(0)
+            : milliseconds((std::min)<long long>(300000, (std::max)<long long>(1000, static_cast<long long>(cfg.refreshSeconds) * 1000)));
+        source.Request(key, minInterval, [cfg, profile, previous, now, force, gate, counter
 #ifdef DESKTOPSTUB_INERT_HARDWARE
             , fetch, load, save
 #endif
@@ -1066,7 +1069,8 @@ static bool ContentEngineTick(bool synchronous, bool queueGeneration)
                     frame.rssHeadlines.push_back({feed.items[headline].title, feed.items[headline].summary, L""});
             }
             if (frame.activationArguments.empty()) frame.activationArguments = L"--tile-setup " + tile.id;
-            if (std::wstring(aip::content::FindSecondaryTileDescriptor(tile.id)->source) == L"Notes" &&
+            const auto* descriptor = aip::content::FindSecondaryTileDescriptor(tile.id);
+            if (descriptor && std::wstring(descriptor->source) == L"Notes" &&
                 notesSnapshots[cfg.entries[contentIndex].notesResource].state == aip::notes::StateKind::Error)
                 frame.activationArguments = L"--tile-setup " + tile.id + L" --tile-sign-in";
             frame.secondaryFrameKey = ContentSnapshotKey(frame);

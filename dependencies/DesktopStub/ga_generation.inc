@@ -2286,12 +2286,17 @@ static bool OfferDowngradeReinstallIfHigherVersionInstalled(const std::wstring& 
     }
     catch (...) {}
 
+    const auto ui = GetUiStringsSnapshot();
+    const std::wstring productName = (ui && !ui->notificationTitle.empty()) ? ui->notificationTitle : ProductRuntimeBaseName();
+    const std::wstring downgradeMessage =
+        L"AppX registration failed with error 0x80073D06 because a higher version of this " + productName + L" package is already installed.\r\n\r\n"
+        L"This happens when downgrading " + productName + L" or switching to an older build.\r\n\r\n"
+        L"Do you want to uninstall the currently installed higher-version package for this user and re-register this version now?";
+    const std::wstring downgradeTitle = productName + L" Registration (0x80073D06)";
     int choice = MessageBoxW(
         nullptr,
-        L"AppX registration failed with error 0x80073D06 because a higher version of this DesktopStub package is already installed.\r\n\r\n"
-        L"This happens when downgrading DesktopStub or switching to an older build.\r\n\r\n"
-        L"Do you want to uninstall the currently installed higher-version package for this user and re-register this version now?",
-        L"DesktopStub Registration (0x80073D06)",
+        downgradeMessage.c_str(),
+        downgradeTitle.c_str(),
         MB_YESNO | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
     if (choice != IDYES || !g_running.load() || g_shutdownState.IsRequested())
         return false;

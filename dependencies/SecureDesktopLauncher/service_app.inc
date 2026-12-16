@@ -692,7 +692,7 @@ static bool StripUnneededChildPrivileges(HANDLE token)
     DWORD needed = 0;
     GetTokenInformation(token, TokenPrivileges, nullptr, 0, &needed);
     if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || needed < sizeof(TOKEN_PRIVILEGES)) {
-        return AdjustTokenPrivileges(token, TRUE, nullptr, 0, nullptr, nullptr) != FALSE;
+        return false;
     }
 
     std::vector<BYTE> buffer(needed);
@@ -1109,6 +1109,10 @@ static AppConfig LoadConfig()
             L"WorkingDirectory",
             program.path.empty() ? L"" : DirectoryOf(program.path));
         program.desktop = ReadIniString(document, section, L"Desktop", config.desktop);
+        if (program.desktop.empty())
+        {
+            program.desktop = config.desktop;
+        }
         if (!aip::EqualsI(program.desktop, L"WinSta0\\Winlogon"))
         {
             LogServiceWarning(
@@ -1665,7 +1669,7 @@ static void QueueEnsure(DWORD sessionId, DWORD eventType = 0, bool hasEventType 
     }
 }
 
-static void WaitForEnsureWorkersToDrain()
+static bool WaitForEnsureWorkersToDrain()
 {
     constexpr ULONGLONG kWorkerDrainDeadlineMs = 15000ULL;
     const ULONGLONG started = GetTickCount64();
@@ -1673,13 +1677,13 @@ static void WaitForEnsureWorkersToDrain()
         {
             std::lock_guard<std::mutex> lock(gEnsureWorkersMutex);
             if (gEnsureWorkerCount == 0) {
-                return;
+                return true;
             }
         }
 
         if (GetTickCount64() - started >= kWorkerDrainDeadlineMs) {
             LogServiceWarningNoThrow(L"Timed out waiting for session ensure workers to drain during service shutdown.");
-            return;
+            return false;
         }
 
         DWORD wait = WaitForSingleObject(gEnsureWorkersDrainedEvent, 1000);
@@ -1903,8 +1907,9 @@ static void WINAPI ServiceMain(DWORD, LPWSTR*)
 
     gStopping.store(true);
     SetServiceState(SERVICE_STOP_PENDING, NO_ERROR, 10000);
+    bool workersDrained = false;
     try {
-        WaitForEnsureWorkersToDrain();
+        workersDrained = WaitForEnsureWorkersToDrain();
         StopConfiguredProcesses();
     }
     catch (const std::exception& ex) {
@@ -1916,7 +1921,18 @@ static void WINAPI ServiceMain(DWORD, LPWSTR*)
         LogServiceWarningNoThrow(L"Service shutdown cleanup failed with an unknown exception.");
     }
 
-    CloseServiceEventsNoThrow();
+    if (!workersDrained) {
+        try {
+            std::lock_guard<std::mutex> lock(gEnsureWorkersMutex);
+            workersDrained = (gEnsureWorkerCount == 0);
+        }
+        catch (...) {
+            workersDrained = false;
+        }
+    }
+    if (workersDrained) {
+        CloseServiceEventsNoThrow();
+    }
     SetServiceState(SERVICE_STOPPED, serviceError);
 }
 

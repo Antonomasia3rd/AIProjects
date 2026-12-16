@@ -1,4 +1,4 @@
-#requires -Version 7.0
+﻿#requires -Version 7.0
 # Pure retry policy. No scanner, service, filesystem, delay or process is used.
 function Test-ReviewScanRpcUnavailable {
     param([long]$ExitCode, [AllowEmptyString()][string]$FailureText,

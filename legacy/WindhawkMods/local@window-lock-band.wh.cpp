@@ -5,6 +5,7 @@
 // @version         2.2.0
 // @author          local
 // @include         explorer.exe
+// @architecture    x86-64
 // @compilerOptions -luser32 -lwtsapi32
 // ==/WindhawkMod==
 
@@ -392,6 +393,7 @@ static std::atomic<bool>    g_iamKeyCaptured { false };
 static HANDLE        g_stopEvent      = nullptr;  // manual-reset; set to stop all threads
 static HANDLE        g_threadReadyEvt = nullptr;  // set when WinEvent thread is ready
 static HANDLE        g_wineventThread   = nullptr;
+static std::mutex    g_iamTriggerMtx;
 static HANDLE        g_iamTriggerThread = nullptr;
 static DWORD         g_wineventTid    = 0;
 static HWINEVENTHOOK    g_wineventHook   = nullptr;
@@ -1084,6 +1086,30 @@ static LRESULT CALLBACK DispatchWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             g_screensaverActive.store(false, std::memory_order_relaxed);
         }
 
+        bool hasActiveProcessRules = false;
+        {
+            std::lock_guard<std::mutex> lk(g_bandRulesMtx);
+            for (const auto& r : g_bandRules) {
+                if (!r.processPatterns.empty()) {
+                    hasActiveProcessRules = true;
+                    break;
+                }
+            }
+        }
+        if (hasActiveProcessRules &&
+            !g_iamKeyCaptured.load(std::memory_order_acquire) &&
+            !g_unloading.load(std::memory_order_acquire)) {
+            std::lock_guard<std::mutex> lk(g_iamTriggerMtx);
+            if (!g_iamTriggerThread && !g_unloading.load(std::memory_order_acquire)) {
+                g_iamTriggerThread = CreateThread(nullptr, 0, IAMTriggerThreadProc, nullptr, 0, nullptr);
+                if (g_iamTriggerThread) {
+                    Wh_Log(L"[LockBand] Spawned IAM trigger thread after process rules became active");
+                } else {
+                    Wh_Log(L"[LockBand] CreateThread(IAMTrigger) failed: %u", GetLastError());
+                }
+            }
+        }
+
         ReevaluateRules();
         return 0;
     }
@@ -1671,7 +1697,10 @@ BOOL Wh_ModInit() {
         return FALSE;
     }
 
-    WaitForSingleObject(g_threadReadyEvt, 5000);
+    const DWORD readyWait = WaitForSingleObject(g_threadReadyEvt, 5000);
+    if (readyWait != WAIT_OBJECT_0) {
+        Wh_Log(L"[LockBand] WinEvent thread did not signal ready within 5000 ms (wait=%lu)", readyWait);
+    }
 
     size_t initialRuleCount = 0;
     bool hasActiveProcessRules = false;
@@ -1688,7 +1717,10 @@ BOOL Wh_ModInit() {
 
     // ---- Start IAM trigger thread only when active process rules exist ----
     if (hasActiveProcessRules) {
-        g_iamTriggerThread = CreateThread(nullptr, 0, IAMTriggerThreadProc, nullptr, 0, nullptr);
+        std::lock_guard<std::mutex> lk(g_iamTriggerMtx);
+        if (!g_iamTriggerThread) {
+            g_iamTriggerThread = CreateThread(nullptr, 0, IAMTriggerThreadProc, nullptr, 0, nullptr);
+        }
     } else {
         Wh_Log(L"[LockBand] No active process rules configured; skipping synthetic IAM trigger");
     }
@@ -1722,16 +1754,6 @@ void Wh_ModSettingsChanged() {
 static std::atomic<bool> g_workerTimedOut{false};
 
 static void StopWorkerThreads() {
-    if (g_iamTriggerThread) {
-        const DWORD waitResult = WaitForSingleObject(g_iamTriggerThread, 5000);
-        if (waitResult != WAIT_OBJECT_0) {
-            g_workerTimedOut.store(true, std::memory_order_release);
-            Wh_Log(L"[LockBand] IAM trigger thread did not exit in time (wait=%lu); pinning module", waitResult);
-        }
-        CloseHandle(g_iamTriggerThread);
-        g_iamTriggerThread = nullptr;
-    }
-
     if (g_wineventThread) {
         const DWORD waitResult = WaitForSingleObject(g_wineventThread, 5000);
         if (waitResult != WAIT_OBJECT_0) {
@@ -1740,6 +1762,21 @@ static void StopWorkerThreads() {
         }
         CloseHandle(g_wineventThread);
         g_wineventThread = nullptr;
+    }
+
+    HANDLE iamThread = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(g_iamTriggerMtx);
+        iamThread = g_iamTriggerThread;
+        g_iamTriggerThread = nullptr;
+    }
+    if (iamThread) {
+        const DWORD waitResult = WaitForSingleObject(iamThread, 5000);
+        if (waitResult != WAIT_OBJECT_0) {
+            g_workerTimedOut.store(true, std::memory_order_release);
+            Wh_Log(L"[LockBand] IAM trigger thread did not exit in time (wait=%lu); pinning module", waitResult);
+        }
+        CloseHandle(iamThread);
     }
 }
 

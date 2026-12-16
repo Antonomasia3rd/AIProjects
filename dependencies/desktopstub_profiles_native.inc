@@ -14,7 +14,23 @@
 #include <memory>
 #pragma comment(lib,"shell32.lib")
 #pragma comment(lib,"advapi32.lib")
+#ifndef DESKTOPSTUB_HOST_EXE_NAME
+#define DESKTOPSTUB_HOST_EXE_NAME "DesktopStub.exe"
+#endif
+#ifndef DESKTOPSTUB_BROKER_EXE_NAME
+#define DESKTOPSTUB_BROKER_EXE_NAME "DesktopStubLiveTileBroker.exe"
+#endif
+#ifndef DESKTOPSTUB_LAUNCHER_EXE_NAME
+#define DESKTOPSTUB_LAUNCHER_EXE_NAME "DesktopStubTileLauncher.exe"
+#endif
+#ifndef AIP_PROFILES_WIDEN2
+#define AIP_PROFILES_WIDEN2(x) L##x
+#define AIP_PROFILES_WIDEN(x) AIP_PROFILES_WIDEN2(x)
+#endif
 namespace aip { namespace profiles { namespace native {
+inline constexpr const wchar_t* HostExeFileName = AIP_PROFILES_WIDEN(DESKTOPSTUB_HOST_EXE_NAME);
+inline constexpr const wchar_t* BrokerExeFileName = AIP_PROFILES_WIDEN(DESKTOPSTUB_BROKER_EXE_NAME);
+inline constexpr const wchar_t* LauncherExeFileName = AIP_PROFILES_WIDEN(DESKTOPSTUB_LAUNCHER_EXE_NAME);
 struct Context {std::wstring ownerSid,userScope,installScope,sourceRoot,baseRoot,mainIniPath,runtimeGeneration,runtimeId,runtimeProfileKey,runtimeIniPath;std::vector<std::wstring> legacyBaseRoots;};
 inline bool PackageFamily(const PackageIdentity&,std::wstring&);
 struct Operations {
@@ -222,7 +238,7 @@ public:
     }
     std::wstring RuntimeRootFor(const ProfileEntry& e,const IdentityRecord& record)const{const auto generation=IdentityGeneration(record);return generation.empty()?std::wstring{}:ProfileRoot(e)+L"\\runtime\\"+generation;}
     std::wstring RuntimeRoot(const ProfileEntry& e)const{IdentityRecord record;std::wstring error;return CurrentIdentity(e,record,error)?RuntimeRootFor(e,record):std::wstring{};}
-    std::wstring RuntimeExe(const ProfileEntry& e)const{return RuntimeRoot(e)+L"\\DesktopStub.exe";}
+    std::wstring RuntimeExe(const ProfileEntry& e)const{return RuntimeRoot(e)+L"\\"+HostExeFileName;}
     std::wstring OwnerText(const ProfileEntry& e)const{IdentityRecord record;std::wstring error;return CurrentIdentity(e,record,error)?RuntimeOwner(context,e,IdentityGeneration(record)):std::wstring{};}
     bool RegisteredFamilyAvailable(const IdentityRecord& identity,bool allowVerifiedSource,std::wstring& error)const{
         std::vector<std::wstring> roots;if(!io.registeredRoots||!io.registeredRoots(identity.package,roots,error))return false;
@@ -339,7 +355,7 @@ public:
         const auto marker=root+L"\\runtime.owner";std::wstring old;bool missing=false;
         if(!io.read(marker,old,missing,error))return false;if(!missing&&(old!=RuntimeOwner(context,entry,generation)||!io.owner(marker,context.ownerSid,error))){error=L"The profile runtime belongs to another profile or installation; it was kept.";return false;}
         if(missing&&!io.write(marker,RuntimeOwner(context,entry,generation),true,error))return false;
-        for(const auto* name:{L"DesktopStub.exe",L"DesktopStubLiveTileBroker.exe",L"DesktopStubTileLauncher.exe"})if(!io.copy(context.sourceRoot+L"\\"+name,root+L"\\"+name,error))return false;
+        for(const auto* name:{HostExeFileName,BrokerExeFileName,LauncherExeFileName})if(!io.copy(context.sourceRoot+L"\\"+name,root+L"\\"+name,error))return false;
         return true;
     }
     bool Stage(const ProfileEntry& entry,std::wstring& error){IdentityRecord identity;return CurrentIdentity(entry,identity,error)&&StageForIdentity(entry,identity,error);}
@@ -349,14 +365,14 @@ public:
         std::wstring managed;return !aip::ReadIniValueFromDoc(aip::ParseIniDocument(text),L"Profile",L"ManagedRuntime",managed)||managed!=L"1";
     }
     bool Start(const ProfileEntry& entry,const std::wstring& additional,DWORD& pid,HANDLE& process,std::wstring& error){
-        if(UsesOriginalMainRuntime(entry)){IdentityRecord current;if(!CurrentIdentity(entry,current,error)||!RegisteredFamilyAvailable(current,true,error))return false;return io.launch(context.sourceRoot+L"\\DesktopStub.exe",LaunchArguments(entry)+(additional.empty()?L"":L" "+additional),pid,process,error);}
+        if(UsesOriginalMainRuntime(entry)){IdentityRecord current;if(!CurrentIdentity(entry,current,error)||!RegisteredFamilyAvailable(current,true,error))return false;return io.launch(context.sourceRoot+L"\\"+HostExeFileName,LaunchArguments(entry)+(additional.empty()?L"":L" "+additional),pid,process,error);}
         if(!Stage(entry,error))return false;
         return io.launch(RuntimeExe(entry),LaunchArguments(entry)+(additional.empty()?L"":L" "+additional),pid,process,error);
     }
     bool RunOneShot(const ProfileEntry& entry,const std::wstring& additional,int& exitCode,std::wstring& error,bool runtime=false){
         exitCode=2;if(!io.owner(entry.iniPath,context.ownerSid,error))return false;
         if(runtime){IdentityRecord current;if(!CurrentIdentity(entry,current,error)||!RegisteredFamilyAvailable(current,UsesOriginalMainRuntime(entry),error))return false;}
-        auto executable=context.sourceRoot+L"\\DesktopStub.exe";
+        auto executable=context.sourceRoot+L"\\"+HostExeFileName;
         if(runtime&&!UsesOriginalMainRuntime(entry)){
             if(!io.window(entry.iniPath)){if(!Stage(entry,error))return false;}
             else{const auto marker=RuntimeRoot(entry)+L"\\runtime.owner";std::wstring text;bool missing=false;

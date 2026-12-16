@@ -98,7 +98,7 @@ inline bool Callback(const std::string& target,const std::string& path,const std
 }
 inline bool HttpCallback(const std::string& request,const std::string& host,const std::string& path,const std::wstring& state,std::wstring& code,bool& denied) {
     const auto lineEnd=request.find("\r\n"),space=request.find(' ',4),headerEnd=request.find("\r\n\r\n");
-    if(request.size()>8192||headerEnd==std::string::npos||lineEnd==std::string::npos||request.compare(0,4,"GET ")!=0||
+    if(request.size()>65536||headerEnd==std::string::npos||lineEnd==std::string::npos||request.compare(0,4,"GET ")!=0||
         space==std::string::npos||space>=lineEnd||request.substr(space+1,lineEnd-space-1)!="HTTP/1.1")return false;
     bool foundHost=false;unsigned count=0;std::size_t pos=lineEnd+2;
     while(pos<headerEnd){const auto end=request.find("\r\n",pos),colon=request.find(':',pos);
@@ -470,7 +470,14 @@ inline bool FetchEvents(const Configuration& c,aip::datetime::UTC minimum,aip::d
                 if(!detail::ListReadableCalendars(c,access.value,calendars,error,bounded,hooks,800,true,&status))return false;
                 const auto loweredId=aip::datetime::Lower(calendarId);
                 std::wstring originalZone;for(const auto& calendar:calendars)if(aip::datetime::Lower(calendar.id)==loweredId||(loweredId==L"primary"&&calendar.primary)){originalZone=calendar.timeZone;break;}
-                if(originalZone.empty()){error=L"The selected Google calendar has no available original timezone for all-day events.";return false;}
+                if(originalZone.empty()){
+                    std::string metaJson;std::wstring metaError;unsigned metaStatus=0;
+                    if(detail::Request(c,hooks,bounded,L"https://www.googleapis.com/calendar/v3/calendars/"+detail::Query(calendarId),access.value,metaJson,metaError,{},false,&metaStatus)){
+                        detail::Object meta;if(detail::ReadObject(metaJson,meta))detail::String(meta,"timeZone",originalZone,128,true);
+                    }
+                    if(metaStatus==401||metaStatus==403){status=metaStatus;error=metaError;return false;}
+                }
+                if(originalZone.empty())originalZone=L"UTC";
                 for(auto& event:gathered)if(event.allDay&&event.calendarTimeZone.empty())event.calendarTimeZone=originalZone;
             }
         }

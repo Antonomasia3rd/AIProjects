@@ -38,9 +38,9 @@ inline bool ParseMigration(const Context& context,const ProfileEntry& entry,cons
     if(!Valid(value.before)||!Valid(value.after)||value.backup!=entry.iniPath+L".before-identity-migration."+value.operation+L".bak"||!AbsoluteIniPath(value.oldRuntime)||!AbsoluteIniPath(value.newRuntime)){
         error=L"The identity migration receipt contains invalid ownership or backup paths.";return false;}
     const auto root=context.baseRoot+L"\\"+LowerAscii(entry.id)+L"\\runtime\\";
-    const auto expectedNew=root+IdentityGeneration(value.after)+L"\\DesktopStub.exe";
-    const auto expectedOld=root+IdentityGeneration(value.before)+L"\\DesktopStub.exe";
-    if(value.newRuntime!=expectedNew||(value.oldRuntime!=expectedOld&&value.oldRuntime!=context.sourceRoot+L"\\DesktopStub.exe")){error=L"The identity migration runtime path is outside its owned generation.";return false;}
+    const auto expectedNew=root+IdentityGeneration(value.after)+L"\\"+HostExeFileName;
+    const auto expectedOld=root+IdentityGeneration(value.before)+L"\\"+HostExeFileName;
+    if(value.newRuntime!=expectedNew||(value.oldRuntime!=expectedOld&&value.oldRuntime!=context.sourceRoot+L"\\"+HostExeFileName)){error=L"The identity migration runtime path is outside its owned generation.";return false;}
     result=std::move(value);return true;
 }
 class MigrationEngine {
@@ -75,8 +75,8 @@ public:
         if(!store_.io.read(entry.iniPath,value.capturedText,missing,error)||missing)return false;
         std::optional<IdentityRecord> current;if(!IdentityFromText(value.capturedText,current,error)||!current||!SameRecord(*current,value.before)){error=L"The profile identity changed after approval. Reopen the identity settings.";return false;}
         if(!NoConflict(entry,value.after,error))return false;
-        value.oldRuntime=store_.UsesOriginalMainRuntime(entry)?store_.context.sourceRoot+L"\\DesktopStub.exe":store_.RuntimeRootFor(entry,value.before)+L"\\DesktopStub.exe";
-        value.newRuntime=store_.RuntimeRootFor(entry,value.after)+L"\\DesktopStub.exe";
+        value.oldRuntime=store_.UsesOriginalMainRuntime(entry)?store_.context.sourceRoot+L"\\"+HostExeFileName:store_.RuntimeRootFor(entry,value.before)+L"\\"+HostExeFileName;
+        value.newRuntime=store_.RuntimeRootFor(entry,value.after)+L"\\"+HostExeFileName;
         bool oldRuntimeExists=false;if(!store_.io.exists||!store_.io.exists(value.oldRuntime,oldRuntimeExists,error))return false;
         if(!oldRuntimeExists&&!store_.UsesOriginalMainRuntime(entry)&&!store_.StageForIdentity(entry,value.before,error))return false;
         if(!store_.StageForIdentity(entry,value.after,error)||!store_.io.backup||!store_.io.backup(entry.iniPath,value.backup,error)||!WriteReceipt(value,true,error))return false;

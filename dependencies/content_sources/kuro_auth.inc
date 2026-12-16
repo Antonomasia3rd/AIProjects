@@ -70,7 +70,7 @@ struct PrivateMembers:aip::kuro::detail::Members {
 }
 inline bool ParseCaptchaMessage(const std::wstring& json,const std::wstring& expectedNonce,CaptchaProof& proof) {
     proof.Clear();if(json.size()>16384||expectedNonce.size()!=32)return false;
-    aip::kuro::detail::Members values;if(!aip::kuro::detail::Object(aip::WideToUtf8(json),values)||values.size()!=6)return false;
+    aip::kuro::detail::Members values;if(!aip::kuro::detail::Object(aip::WideToUtf8(json),values)||values.size()<6)return false;
     std::wstring nonce,captcha;
     if(!aip::kuro::detail::Wide(values["nonce"],nonce)||nonce!=expectedNonce||
         !aip::kuro::detail::Wide(values["captcha_id"],captcha)||captcha!=GameCaptchaId)return false;

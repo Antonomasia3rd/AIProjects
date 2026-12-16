@@ -3,6 +3,20 @@
 
 namespace aip
 {
+inline std::wstring TruncateUtf16Safe(const std::wstring& text, size_t maxUnits)
+{
+    if (text.size() <= maxUnits)
+    {
+        return text;
+    }
+    size_t length = maxUnits;
+    if (length > 0 && text[length - 1] >= 0xD800 && text[length - 1] <= 0xDBFF)
+    {
+        --length;
+    }
+    return text.substr(0, length);
+}
+
 inline std::wstring NormalizeTrayTooltip(
     const std::wstring& tooltip,
     const std::wstring& fallbackTooltip)
@@ -310,15 +324,17 @@ inline bool ShowTrayBalloon(
 
     NOTIFYICONDATAW notification = nid;
     notification.uFlags = NIF_INFO;
+    const std::wstring safeTitle = TruncateUtf16Safe(title, ARRAYSIZE(notification.szInfoTitle) - 1);
+    const std::wstring safeMessage = TruncateUtf16Safe(message, ARRAYSIZE(notification.szInfo) - 1);
     wcsncpy_s(
         notification.szInfoTitle,
         ARRAYSIZE(notification.szInfoTitle),
-        title.c_str(),
+        safeTitle.c_str(),
         _TRUNCATE);
     wcsncpy_s(
         notification.szInfo,
         ARRAYSIZE(notification.szInfo),
-        message.c_str(),
+        safeMessage.c_str(),
         _TRUNCATE);
     notification.dwInfoFlags = icon;
     notification.uTimeout = timeoutMs;

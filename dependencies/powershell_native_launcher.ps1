@@ -3,7 +3,7 @@
 function ConvertTo-AipNativeArgument([string]$Value) {
     # Windows PowerShell's native splatting loses empty strings and can corrupt
     # a quoted path's trailing backslash. Follow the Windows argv convention.
-    return '"' + [regex]::Replace($Value, '(\\*)("|$)', {
+    return '"' + [regex]::Replace($Value, '(\\*)("|\z)', {
         param($match)
         $slashes = $match.Groups[1].Value
         if ($match.Groups[2].Value -eq '"') { return ($slashes * 2) + '\"' }

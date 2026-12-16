@@ -44,7 +44,9 @@ void DueTests(){
     auto bounded=Fresh();const auto due=Due(bounded,batch,now,cfg);Check(due.size()==3,"one due burst is limited to three reminders");
     for(const auto& e:due)Check(Claim(bounded,e,now),"bounded due reminder claim succeeds");
     Check(Due(bounded,batch,now+2,cfg).empty()&&Due(bounded,batch,now+89,cfg).empty(),"repeated polling cannot stretch one startup burst into a storm");
-    Check(Due(bounded,batch,now-1,cfg).empty(),"backward clock movement cannot replay the current window");
+    Check(Due(bounded,batch,now-1,cfg).empty(),"reminders before lead window do not fire early");
+    auto stepped=Fresh();stepped.windowUtc=now+3600;stepped.windowCount=3;
+    Check(Due(stepped,{event},now,cfg).size()==1&&Claim(stepped,event,now)&&stepped.windowUtc==now&&stepped.windowCount==1,"backward clock step resets the rate-limit window instead of stalling permanently");
     Check(Due(bounded,batch,(std::numeric_limits<UTC>::max)(),cfg).empty(),"unrepresentable current time is rejected without overflow");
 }
 void PersistenceTests(){
@@ -62,8 +64,10 @@ void PersistenceTests(){
     Check(Removals(state,{event},event.endUtc,false,true).size()==1,"event expiry requests owned toast/snooze cleanup");
     Deactivate(state,OccurrenceKey(event));Check(Removals(state,{},now,true,true).empty()&&Due(state,{event},now,cfg).empty(),"removal does not erase delivered identity or undo dismissal deduplication");
     auto full=Fresh();for(int i=0;i<512;++i)full.delivered.push_back({aip::notifications::StableId(std::to_wstring(i)),now+4000,true});
-    Check(!Claim(full,event,now)&&full.delivered.size()==512,"bounded ledger never drops active ownership to make room");
-    full.delivered[0].active=false;Check(Claim(full,event,now)&&full.delivered.size()==512,"inactive history can be evicted within the bounded ledger");
+    full.delivered[1].active=false;const auto inactiveKey=full.delivered[1].key;
+    Check(Claim(full,event,now)&&full.delivered.size()==512&&!Delivered(full,inactiveKey),"inactive history is preferred for eviction within the bounded ledger");
+    const auto oldestKey=full.delivered.front().key;auto nextEvent=Event(L"account/calendar/event-513");
+    Check(Claim(full,nextEvent,now)&&full.delivered.size()==512&&!Delivered(full,oldestKey),"when all 512 entries are active, oldest record is evicted instead of deadlocking");
     full.delivered.push_back(full.delivered.front());Check(Serialize(full).empty(),"oversized or duplicate state cannot be persisted");
 }
 void PayloadTests(){

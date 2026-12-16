@@ -106,7 +106,7 @@ static bool BuildContentCalendarEvent(const aip::datetime::Occurrence& event,con
     ContentDateTimeEvent row;row.title=event.summary;row.location=cfg.showLocation?event.location:L"";row.allDay=event.allDay;
     row.identity=event.uid;row.start=event.start;row.end=event.end;
     auto& native=row.presentation;native.title=row.title;native.location=row.location;native.allDay=event.allDay;
-    native.isToday=event.allDay?(startDay<=todayDay&&day(end)>todayDay):startDay==todayDay;
+    native.isToday=event.allDay?(startDay<=todayDay&&(day(end)>todayDay||(event.end==event.start&&startDay==todayDay))):startDay==todayDay;
     const auto& groupingDay=native.isToday?today:start;
     native.dayKey=std::to_wstring(groupingDay.year)+L"/"+std::to_wstring(groupingDay.month)+L"/"+std::to_wstring(groupingDay.day);
     native.dateLabel=native.isToday?IniReadS(L"Strings",L"CalendarToday",L"Today"):

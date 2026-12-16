@@ -406,7 +406,7 @@ static bool OpenKuroSignInForTile(HWND owner,const std::wstring& tileId){
     struct NewWindowGuard{HWND window;bool released=false;~NewWindowGuard(){if(!released&&IsWindow(window))DestroyWindow(window);}} guard{state->window};
     windows.emplace(state->window,state);state->comInitialized=comGuard.active;comGuard.active=false;
     const auto child=[&](const wchar_t* type,const wchar_t* caption,DWORD style,int x,int y,int w,int h,int id){
-        auto control=CreateWindowExW(std::wstring(type)==L"EDIT"?WS_EX_CLIENTEDGE:0,type,caption.c_str(),WS_CHILD|WS_VISIBLE|style,
+        auto control=CreateWindowExW(std::wstring(type)==L"EDIT"?WS_EX_CLIENTEDGE:0,type,caption,WS_CHILD|WS_VISIBLE|style,
             x,y,w,h,state->window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),cls.hInstance,nullptr);
         SendMessageW(control,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),TRUE);return control;
     };

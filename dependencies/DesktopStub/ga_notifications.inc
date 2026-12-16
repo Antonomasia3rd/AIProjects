@@ -115,7 +115,13 @@ static bool NotificationToast(const std::wstring& key, const std::wstring& title
             data.SequenceNumber(progress->sequence);
             data.Values().Insert(L"progressValue", progress->Value());
             data.Values().Insert(L"progressCount", progress->Count());
-            data.Values().Insert(L"progressStatus", (message.empty() ? title : message).substr(0, 1024));
+            const std::wstring& statusText = message.empty() ? title : message;
+            std::size_t statusLen = (std::min)(statusText.size(), std::size_t{1024});
+            if (statusLen < statusText.size() && statusLen > 0 &&
+                statusText[statusLen - 1] >= 0xD800 && statusText[statusLen - 1] <= 0xDBFF) {
+                --statusLen;
+            }
+            data.Values().Insert(L"progressStatus", statusText.substr(0, statusLen));
             if (!progress->first && !progress->finished && toastStarted)
             {
                 // Updating a dismissed toast must not create another popup.

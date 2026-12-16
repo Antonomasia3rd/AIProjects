@@ -57,7 +57,7 @@ template<class Reader> static std::wstring AccountFingerprint(Reader read, const
     }
     return result;
 }
-static bool SaveTargetAccount(HWND owner, const std::shared_ptr<State>& state) {
+static bool SaveTargetAccount(HWND owner, const std::shared_ptr<State>& state, bool* statusSet = nullptr) {
     if (state->tileId.empty()) return SaveSecondaryTileMenuSettings(owner, state->pending);
     std::wstring error;
     const bool saved = MutateDesktopStubIniWithWait([&](std::wstring& text) {
@@ -95,7 +95,7 @@ static bool SaveTargetAccount(HWND owner, const std::shared_ptr<State>& state) {
         NotifyUserOperation(L"account-saved-"+state->tileId,IniReadS(L"Strings",L"NotificationAccountSaved",L"Game account saved"),
             NotificationSubjectText(L"NotificationAccountSavedMessage",L"The account for %s was saved. Its resource information will refresh automatically.",
                 aip::notes::SignInGames[state->resource].name));
-    } else if (!error.empty()) SetWindowTextW(state->status, error.c_str());
+    } else if (!error.empty()) { SetWindowTextW(state->status, error.c_str()); if (statusSet) *statusSet = true; }
     return saved;
 }
 static aip::notes::SignInWorkers workers;
@@ -498,11 +498,12 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPA
         }
         if (message == WM_SAVE_ACCOUNT) {
             if (wParam != static_cast<WPARAM>(state->request)) return 0;
+            bool statusSet = false;
             if (!IEquals(aip::MakeAbsolutePath(g_iniPath), state->profile)) SetSignInStatus(state, L"The active profile changed. Reopen sign-in; no account was saved.");
-            else if (!state->pending.empty() && SaveTargetAccount(window, state)) {
+            else if (!state->pending.empty() && SaveTargetAccount(window, state, &statusSet)) {
                 RequestContentNotesRefresh(state->resource);
                 SetSignInStatus(state, std::wstring(aip::notes::SignInGames[state->resource].name) + L" account saved. Closing a fresh session discards local browser login; imported Notes credentials are kept.");
-            } else SetSignInStatus(state, L"The account could not be saved. Existing configuration was kept.");
+            } else if (!statusSet) SetSignInStatus(state, L"The account could not be saved. Existing configuration was kept.");
             state->pending.clear(); SetBusy(state, false); return 0;
         }
         if (message == WM_CLOSE) {

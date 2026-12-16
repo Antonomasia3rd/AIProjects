@@ -460,6 +460,8 @@ static class PhotoCollage
             throw new InvalidOperationException("No readable supported images found in " + o.InputFolder);
 
         var renderableFiles = new List<string>(files.Count);
+        photoW = 0;
+        photoH = 0;
         for (int i = 0; i < files.Count; ++i)
         {
             Image probe = null;
@@ -467,11 +469,18 @@ static class PhotoCollage
             {
                 probe = Image.FromFile(files[i]);
                 ApplyExifOrientation(probe);
+                if (probe.Width <= 0 || probe.Height <= 0)
+                    throw new InvalidOperationException("The image has invalid dimensions.");
+                if (renderableFiles.Count == 0)
+                {
+                    photoW = probe.Width;
+                    photoH = probe.Height;
+                }
                 renderableFiles.Add(files[i]);
             }
             catch (Exception ex)
             {
-                if (!IsRecoverableImageException(ex))
+                if (!IsRecoverableImageException(ex) && !(ex is InvalidOperationException))
                     throw;
                 Log(o, "WARNING: Skipped image that became unreadable before rendering: " + files[i] + " (" + ex.Message + ")");
             }
