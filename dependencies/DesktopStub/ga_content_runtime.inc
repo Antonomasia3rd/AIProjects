@@ -405,9 +405,12 @@ struct ContentPrayerProvider {
         const auto load = testLoad;
         const auto save = testSave;
 #endif
+        long long refreshMs = static_cast<long long>(cfg.refreshSeconds) * 1000;
+        if (refreshMs < 1000) refreshMs = 1000;
+        if (refreshMs > 300000) refreshMs = 300000;
         const auto minInterval = (previous.data.nextRefreshUtc > 0 && previous.data.nextRefreshUtc <= now)
             ? milliseconds(0)
-            : milliseconds((std::min)<long long>(300000, (std::max)<long long>(1000, static_cast<long long>(cfg.refreshSeconds) * 1000)));
+            : milliseconds(refreshMs);
         source.Request(key, minInterval, [cfg, profile, previous, now, force, gate, counter
 #ifdef DESKTOPSTUB_INERT_HARDWARE
             , fetch, load, save

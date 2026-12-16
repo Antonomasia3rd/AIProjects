@@ -721,26 +721,17 @@ static class LegacyUtilitiesTests
 
                 // Required job inputs stay empty: even a Main fall-through
                 // regression reaches usage, never real Task Scheduler/image work.
-                if (product == typeof(TaskSchedulerMigration))
-                {
-                    Check(InvokeMainAndCapture(product, new[] { "--ini", ini, "--startup", "--set", key + "=" + first }, out output) != 0 &&
-                        !platform.LaunchExists && !File.Exists(ini),
-                        product.Name + " rejects non-Startup --set combined with --startup");
-                    Check(InvokeMainAndCapture(product, new[] { "--ini", ini, "--tray", "--startup", "--set", key + "=" + first }, out output) != 0 &&
-                        !platform.LaunchExists && !File.Exists(ini),
-                        product.Name + " rejects non-Startup --set combined with --tray --startup");
-                    Check(InvokeMainAndCapture(product, new[] { "--ini", ini, "--startup" }, out output) == 0 &&
-                        output.Contains("Saved Startup configuration") && platform.LaunchExists && platform.ExactLaunch,
-                        product.Name + " Startup CLI persists Startup and returns before its job path");
-                    Check(InvokeMainAndCapture(product, new[] { "--ini", ini, "--configure-only", "--set", key + "=" + first }, out output) == 0,
-                        product.Name + " configure-only persists non-Startup settings separately");
-                }
-                else
-                {
-                    Check(InvokeMainAndCapture(product, new[] { "--ini", ini, "--startup", "--set", key + "=" + first }, out output) == 0 &&
-                        output.Contains("Saved Startup configuration") && platform.LaunchExists && platform.ExactLaunch,
-                        product.Name + " Startup CLI persists a complete batch and returns before its job path");
-                }
+                Check(InvokeMainAndCapture(product, new[] { "--ini", ini, "--startup", "--set", key + "=" + first }, out output) != 0 &&
+                    !platform.LaunchExists && !File.Exists(ini),
+                    product.Name + " rejects non-Startup --set combined with --startup");
+                Check(InvokeMainAndCapture(product, new[] { "--ini", ini, "--tray", "--startup", "--set", key + "=" + first }, out output) != 0 &&
+                    !platform.LaunchExists && !File.Exists(ini),
+                    product.Name + " rejects non-Startup --set combined with --tray --startup");
+                Check(InvokeMainAndCapture(product, new[] { "--ini", ini, "--startup" }, out output) == 0 &&
+                    output.Contains("Saved Startup configuration") && platform.LaunchExists && platform.ExactLaunch,
+                    product.Name + " Startup CLI persists Startup and returns before its job path");
+                Check(InvokeMainAndCapture(product, new[] { "--ini", ini, "--configure-only", "--set", key + "=" + first }, out output) == 0,
+                    product.Name + " configure-only persists non-Startup settings separately");
                 platform.BeforeMutation = null;
                 Check(checkedHeldScope, product.Name + " enable transaction reached the injected shortcut mutation");
                 var spec = (ManagedConfigurationTraySpec)InvokePrivate(product, "BuildConfigurationTraySpec", new object[] { ini });
