@@ -328,12 +328,36 @@ static bool WriteUtf8BomTextFile(const std::wstring& path, const std::wstring& t
 
 static constexpr std::uint64_t kDefaultMaxLogFileBytes = 10ULL * 1024ULL * 1024ULL;
 static std::atomic<std::uint64_t> g_maxLogFileBytes(kDefaultMaxLogFileBytes);
+static std::atomic<bool> g_verboseTileLogs(false);
+static thread_local int g_quietTileCycleLogDepth = 0;
+
+static bool IsQuietTileCycleLogging()
+{
+    return g_quietTileCycleLogDepth > 0 && !g_verboseTileLogs.load();
+}
+
+struct QuietTileCycleLogScope
+{
+    bool active;
+    explicit QuietTileCycleLogScope(bool enable) : active(enable)
+    {
+        if (active) ++g_quietTileCycleLogDepth;
+    }
+    ~QuietTileCycleLogScope()
+    {
+        if (active) --g_quietTileCycleLogDepth;
+    }
+    QuietTileCycleLogScope(const QuietTileCycleLogScope&) = delete;
+    QuietTileCycleLogScope& operator=(const QuietTileCycleLogScope&) = delete;
+};
 
 static bool AppendUtf8TextFile(const std::wstring& path, const std::wstring& text)
 {
     DWORD lockWaitMs = static_cast<DWORD>(ClampInt(g_logAppendLockWaitMs.load(), 0, 60000));
     std::uint64_t maxFileBytes = g_maxLogFileBytes.load();
-    return aip::AppendUtf8TextToFile(path, text, true, lockWaitMs, maxFileBytes);
+    if (maxFileBytes > 0)
+        return aip::AppendUtf8TextToFile(path, text, true, lockWaitMs, maxFileBytes);
+    return aip::AppendUtf8TextToFile(path, text, true, lockWaitMs);
 }
 
 enum class TextNormalizeResult

@@ -371,6 +371,7 @@ static void LoadRuntimeSettingsFromIni(bool includeTrayIcon, bool allowConsole =
         static_cast<int>(kDefaultMaxLogFileBytes),
         0,
         1024 * 1024 * 1024));
+    g_verboseTileLogs = IniReadI(L"Settings", L"VerboseTileLogs", 0) != 0;
     g_iniWriteLockWaitMs = IniReadClampedI(L"Settings", L"IniWriteLockWaitMs", 5000, 0, 60000);
     g_trimWorkingSetOnIdle = IniReadI(L"Settings", L"TrimWorkingSetOnIdle", 1) != 0;
     g_compactCrtHeapOnIdle = IniReadI(L"Settings", L"CompactCrtHeapOnIdle", 1) != 0;

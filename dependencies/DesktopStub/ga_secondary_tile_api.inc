@@ -1182,7 +1182,8 @@ static bool SecondaryTileHandleMessage(HWND window, UINT message, WPARAM wParam,
                 if (state.kind == Kind::VerifyLogos) for (const auto& expected : logoRefreshExpected)
                     if (!result.count(expected.first)) Log(L"Source tile %ls is no longer pinned; metadata refresh did not recreate it.", expected.first.c_str());
                 g_secondaryPinInventory.Complete(true, allIds, GetTickCount64());
-                LogText(L"Pinned source tile list refreshed.");
+                if (g_verboseTileLogs.load())
+                    LogText(L"Pinned source tile list refreshed.");
             } else {
                 const bool accepted = state.mutation.GetResults(); // Terminal only, no blocking wait/get.
                 batchResult = accepted ? aip::content::SecondaryPinBatch::Result::Applied :

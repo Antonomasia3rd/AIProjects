@@ -73,6 +73,8 @@ struct TileInstanceProviderState {
     std::unique_ptr<ContentBatteryProvider> battery;
     std::unique_ptr<ContentKuroProvider> kuro;
     std::uint64_t lastKuroDiagnosticSequence=0;
+    std::wstring lastKuroDiagnosticText;
+    ULONGLONG lastKuroDiagnosticTick=0;
     std::wstring backgroundKey, backgroundPath;
     ULONGLONG nextBackgroundRead = 0;
     std::wstring fitKey;
@@ -411,9 +413,18 @@ static aip::content::Snapshot ComposeTileInstance(const aip::content::TileInstan
             notes.state==aip::kuro::State::Error?aip::notifications::SourceState::Failed:aip::notifications::SourceState::Healthy,
             &tile.sourceHealth,&health,state.kuro->Now(),notes.diagnostic);
         frame.sourceDiagnostic=notes.diagnostic;
-        if(!notes.diagnostic.empty()&&notes.refreshSequence!=state.lastKuroDiagnosticSequence){
+        if(notes.diagnostic.empty()){
+            state.lastKuroDiagnosticText.clear();
+            state.lastKuroDiagnosticTick=0;
+        }else if(notes.refreshSequence!=state.lastKuroDiagnosticSequence){
             state.lastKuroDiagnosticSequence=notes.refreshSequence;
-            Log(L"Wuthering Waves refresh: %ls",notes.diagnostic.c_str());
+            const ULONGLONG nowTick=GetTickCount64();
+            constexpr ULONGLONG kKuroDiagnosticRepeatMs=3600000ULL;
+            if(notes.diagnostic!=state.lastKuroDiagnosticText||state.lastKuroDiagnosticTick==0||nowTick-state.lastKuroDiagnosticTick>=kKuroDiagnosticRepeatMs){
+                state.lastKuroDiagnosticText=notes.diagnostic;
+                state.lastKuroDiagnosticTick=nowTick;
+                Log(L"Wuthering Waves refresh: %ls",notes.diagnostic.c_str());
+            }
         }
         frame.text={notes.line1,notes.line2,L""};frame.wrapSourceText=true;
         for(const auto& row:notes.rows){Text text{row.label,row.value,L""};text.iconTopic=row.iconTopic;frame.detailRows.push_back(std::move(text));}
