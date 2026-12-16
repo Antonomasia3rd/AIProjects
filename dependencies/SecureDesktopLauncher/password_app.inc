@@ -89,6 +89,9 @@ struct ControlWindowState
     HWND quickLock = nullptr;
     HWND openProgram = nullptr;
     HWND exitButton = nullptr;
+    HINSTANCE classInstance = nullptr;
+    const wchar_t* className = nullptr;
+    ATOM classAtom = 0;
     HICON largeIcon = nullptr;
     HICON smallIcon = nullptr;
     bool destroyLargeIcon = false;
@@ -1617,7 +1620,18 @@ static void AddProcessId(std::vector<DWORD>& pids, DWORD pid)
 
 static void TrackWindow(ControlWindowState* state, HWND hwnd)
 {
-    if (!state || !hwnd || hwnd == state->hwnd || ContainsWindow(state->trackedWindows, hwnd)) {
+    if (!state) {
+        return;
+    }
+
+    state->trackedWindows.erase(
+        std::remove_if(
+            state->trackedWindows.begin(),
+            state->trackedWindows.end(),
+            [](HWND tracked) { return !tracked || !IsWindow(tracked); }),
+        state->trackedWindows.end());
+
+    if (!hwnd || !IsWindow(hwnd) || hwnd == state->hwnd || ContainsWindow(state->trackedWindows, hwnd)) {
         return;
     }
 
@@ -2513,6 +2527,19 @@ static void CleanupControlWindowState(ControlWindowState* state)
         state->job = nullptr;
     }
 
+    if (state->hwnd && IsWindow(state->hwnd)) {
+        DestroyWindow(state->hwnd);
+        state->hwnd = nullptr;
+    }
+    if (state->classAtom != 0 && state->className && state->classInstance) {
+        const wchar_t* className = state->className;
+        HINSTANCE instance = state->classInstance;
+        UnregisterClassW(className, instance);
+        state->classAtom = 0;
+        state->className = nullptr;
+        state->classInstance = nullptr;
+    }
+
     if (state->destroyLargeIcon && state->largeIcon) {
         DestroyIcon(state->largeIcon);
         state->largeIcon = nullptr;
@@ -2911,6 +2938,11 @@ static int RunControlWindow(const GateConfig& config)
         CleanupControlWindowState(&state);
         return 1;
     }
+    if (classAtom != 0) {
+        state.classInstance = instance;
+        state.className = className;
+        state.classAtom = classAtom;
+    }
 
     DWORD exStyle = WS_EX_APPWINDOW;
     if (config.topMost) {
@@ -2934,9 +2966,6 @@ static int RunControlWindow(const GateConfig& config)
 
     if (!hwnd) {
         CleanupControlWindowState(&state);
-        if (classAtom != 0) {
-            UnregisterClassW(className, instance);
-        }
         return 1;
     }
 
@@ -2976,14 +3005,13 @@ static int RunControlWindow(const GateConfig& config)
     }
 
     CleanupControlWindowState(&state);
-    if (classAtom != 0) {
-        UnregisterClassW(className, instance);
-    }
     return rc;
 }
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 {
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+
     const HRESULT comInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     struct ComApartmentGuard
     {

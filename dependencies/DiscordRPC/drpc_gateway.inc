@@ -702,7 +702,7 @@ private:
         // WinHttpWebSocketReceive on the reader thread. Send the close frame
         // with WinHttpWebSocketShutdown under sendMutex_, then abortively
         // close the handle to unblock the reader before joining worker threads.
-        const bool sentCloseFrame = AbortSocket(!preserveResume);
+        const bool sentCloseFrame = AbortSocket(!preserveResume && !CancellationRequested());
 
         if (reader_.joinable() && reader_.get_id() != std::this_thread::get_id())
         {
@@ -812,18 +812,18 @@ private:
             return status == ERROR_SUCCESS;
         }
 
-        void AbortClose()
+        void AbortClose(DWORD drainWaitMs = 250)
         {
             HINTERNET toClose = nullptr;
             {
                 std::unique_lock<std::mutex> lock(stateMutex);
                 aborted = true;
                 closePending = true;
-                if (activeCalls > 0 && !closed)
+                if (activeCalls > 0 && !closed && drainWaitMs > 0)
                 {
                     callsDrained.wait_for(
                         lock,
-                        std::chrono::milliseconds(250),
+                        std::chrono::milliseconds(drainWaitMs),
                         [this]() { return activeCalls == 0 || closed; });
                 }
                 if (!closed && handle != nullptr)
@@ -1482,15 +1482,53 @@ private:
                 std::to_string(json.size()) + " bytes).");
         }
 
+        if (CancellationRequested())
+        {
+            throw std::runtime_error("Gateway operation cancelled.");
+        }
+
         std::lock_guard<std::mutex> lock(sendMutex_);
         if (!connected_.load() || !websocket_)
         {
             throw std::runtime_error("Gateway WebSocket is not connected.");
         }
-        WebSocketCallGuard call(websocket_);
+        std::shared_ptr<WebSocketHandle> ws = websocket_;
+        WebSocketCallGuard call(ws);
         if (call.handle == nullptr)
         {
             throw std::runtime_error("Gateway WebSocket is not connected.");
+        }
+
+        HANDLE completed = nullptr;
+        std::thread cancellationThread;
+        std::atomic<bool> cancelledByWatcher{ false };
+        if (cancellationRequested_)
+        {
+            completed = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            if (completed != nullptr)
+            {
+                try
+                {
+                    cancellationThread = std::thread([this, ws, completed, &cancelledByWatcher]() {
+                        while (WaitForSingleObject(completed, 50) == WAIT_TIMEOUT)
+                        {
+                            if (!CancellationRequested())
+                            {
+                                continue;
+                            }
+                            cancelledByWatcher.store(true);
+                            connected_ = false;
+                            ws->AbortClose(0);
+                            return;
+                        }
+                    });
+                }
+                catch (...)
+                {
+                    CloseHandle(completed);
+                    completed = nullptr;
+                }
+            }
         }
 
         DWORD result = WinHttpWebSocketSend(
@@ -1498,6 +1536,23 @@ private:
             WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE,
             const_cast<char*>(json.data()),
             static_cast<DWORD>(json.size()));
+
+        if (completed != nullptr)
+        {
+            SetEvent(completed);
+            if (cancellationThread.joinable())
+            {
+                cancellationThread.join();
+            }
+            CloseHandle(completed);
+        }
+
+        if (cancelledByWatcher.load() || CancellationRequested())
+        {
+            connected_ = false;
+            ws->AbortClose(0);
+            throw std::runtime_error("Gateway operation cancelled.");
+        }
         if (result != ERROR_SUCCESS)
         {
             throw std::runtime_error(WideToUtf8(L"Gateway send failed: " + GetLastErrorText(result)));

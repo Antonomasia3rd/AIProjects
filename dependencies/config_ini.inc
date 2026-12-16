@@ -138,9 +138,12 @@ public:
         SECURITY_ATTRIBUTES sa{};
         PSECURITY_DESCRIPTOR sd = nullptr;
         LPSECURITY_ATTRIBUTES psa = nullptr;
-        const bool privilegedOnly = IsLocalSystemIniCaller() || IsProtectedIniProgramFilesPath(path);
+        const bool localSystemCaller = IsLocalSystemIniCaller();
+        const bool privilegedOnly = localSystemCaller || IsProtectedIniProgramFilesPath(path);
         const wchar_t* sddl = privilegedOnly
-            ? L"D:(A;;GA;;;SY)(A;;GA;;;BA)"
+            ? ((!localSystemCaller && named_objects::IsCurrentProcessElevated())
+                ? L"O:BAD:(A;;GA;;;SY)(A;;GA;;;BA)"
+                : L"D:(A;;GA;;;SY)(A;;GA;;;BA)")
             : L"D:(A;;0x00100001;;;AU)(A;;GA;;;SY)(A;;GA;;;BA)";
         if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 sddl,

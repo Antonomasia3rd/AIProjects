@@ -186,9 +186,13 @@ function unwrapInboundPacket (packet, meta) {
   }
 }
 
-function looksLikeDeathEvent (name, params) {
+function looksLikeDeathEvent (name, params, selfRuntimeId = null) {
   if (name === 'death_info') return true
   if (name !== 'entity_event') return false
+  const rid = pickSelfRuntimeId(params)
+  if (selfRuntimeId !== null && rid !== null && String(rid) !== String(selfRuntimeId)) {
+    return false
+  }
   const s = stableStringify(sanitize(params)).toLowerCase()
   return s.includes('death')
 }
@@ -432,9 +436,9 @@ function attachDiagnostics (client, options = {}) {
       if (uid !== null) selfUniqueId = uid
     }
 
-    if (looksLikeDeathEvent(name, params) && !inWindow()) {
+    if (looksLikeDeathEvent(name, params, selfRuntimeId) && !inWindow()) {
       beginDeathWindow(name, params)
-    } else if (looksLikeDeathEvent(name, params)) {
+    } else if (looksLikeDeathEvent(name, params, selfRuntimeId)) {
       extendWindow(name)
       log.write('death-trigger-extra', { name, data: sanitize(params) })
     }

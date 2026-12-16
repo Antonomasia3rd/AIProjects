@@ -205,6 +205,11 @@ inline bool AppendUtf8TextToFile(
                         error = ERROR_NO_UNICODE_TRANSLATION;
                     }
                 }
+                else if (utf8.size() > MAXDWORD)
+                {
+                    ok = false;
+                    error = ERROR_ARITHMETIC_OVERFLOW;
+                }
                 else if (!WriteAllBytes(file, utf8.data(), static_cast<DWORD>(utf8.size())))
                 {
                     ok = false;

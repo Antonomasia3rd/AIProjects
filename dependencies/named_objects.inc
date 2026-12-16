@@ -22,16 +22,27 @@ inline bool UpperInvariant(const std::wstring& value, std::wstring& result) {
     if (LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE, value.data(), static_cast<int>(value.size()), &upper[0], size, nullptr, nullptr, 0) != size) return false;
     result = std::move(upper); return true;
 }
+inline void StripExtendedPathPrefix(std::wstring& value) {
+    if (value.size() >= 8 && _wcsnicmp(value.c_str(), L"\\\\?\\UNC\\", 8) == 0) {
+        value = L"\\\\" + value.substr(8);
+    } else if (value.size() >= 6 && value.compare(0, 4, L"\\\\?\\") == 0 &&
+               ((value[4] >= L'A' && value[4] <= L'Z') || (value[4] >= L'a' && value[4] <= L'z')) &&
+               value[5] == L':') {
+        value.erase(0, 4);
+    }
+}
 inline bool NormalizeFileIdentity(const std::wstring& path, std::wstring& result) {
     if (path.empty() || path.find(L'\0') != std::wstring::npos) { SetLastError(ERROR_INVALID_NAME); return false; }
     auto input = path;
     std::replace(input.begin(), input.end(), L'/', L'\\');
+    StripExtendedPathPrefix(input);
     DWORD size = GetFullPathNameW(input.c_str(), 0, nullptr, nullptr);
     if (!size) return false;
     std::vector<wchar_t> buffer(size);
     DWORD length = GetFullPathNameW(input.c_str(), size, buffer.data(), nullptr);
     if (!length || length >= size) { if (length >= size) SetLastError(ERROR_INSUFFICIENT_BUFFER); return false; }
     std::wstring full(buffer.data(), length);
+    StripExtendedPathPrefix(full);
     while (!full.empty() && (full.back() == L'\\' || full.back() == L'/')) full.pop_back();
     return UpperInvariant(full, result);
 }
@@ -100,6 +111,15 @@ inline bool CurrentUserScopedName(const std::wstring& component, const std::wstr
     if (!CurrentUserIdentity(user) || !StableIdentityHash(user, userHash) || !StableIdentityHash(identity, identityHash)) return false;
     result = L"Global\\AIProjects." + component + L"." + userHash + L"." + identityHash; return true;
 }
+inline bool IsCurrentProcessElevated() {
+    std::wstring identity;
+    if (CurrentUserIdentity(identity) && identity == L"SID:S-1-5-18") return true;
+    BYTE sidBuffer[SECURITY_MAX_SID_SIZE]{};
+    DWORD sidSize = sizeof(sidBuffer);
+    if (!CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, sidBuffer, &sidSize)) return false;
+    BOOL isMember = FALSE;
+    return CheckTokenMembership(nullptr, sidBuffer, &isMember) != FALSE && isMember != FALSE;
+}
 inline bool IsPrivilegedKernelObjectOwner(HANDLE handle) {
     if (handle == nullptr || handle == INVALID_HANDLE_VALUE) return false;
     PSID owner = nullptr;
@@ -113,13 +133,24 @@ inline bool IsPrivilegedKernelObjectOwner(HANDLE handle) {
         nullptr,
         nullptr,
         &sd);
-    if (status != ERROR_SUCCESS) {
+    if (status != ERROR_SUCCESS || owner == nullptr) {
         if (sd != nullptr) LocalFree(sd);
         return false;
     }
-    const bool trusted = owner != nullptr && (
+    bool trusted =
         IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != FALSE ||
-        IsWellKnownSid(owner, WinLocalSystemSid) != FALSE);
+        IsWellKnownSid(owner, WinLocalSystemSid) != FALSE;
+    if (!trusted && IsCurrentProcessElevated()) {
+        LPWSTR ownerSidText = nullptr;
+        std::wstring currentIdentity;
+        if (ConvertSidToStringSidW(owner, &ownerSidText) && ownerSidText != nullptr) {
+            std::wstring upperOwner;
+            if (UpperInvariant(ownerSidText, upperOwner) && CurrentUserIdentity(currentIdentity)) {
+                trusted = currentIdentity == (L"SID:" + upperOwner);
+            }
+            LocalFree(ownerSidText);
+        }
+    }
     if (sd != nullptr) LocalFree(sd);
     return trusted;
 }

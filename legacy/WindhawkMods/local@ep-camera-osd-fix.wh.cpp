@@ -731,7 +731,9 @@ void ApplyHooksWhenAllowed() {
     ReleaseSRWLockExclusive(&g_applyLock);
 
     if (shouldApply && !g_unloading.load(std::memory_order_acquire)) {
-        Wh_ApplyHookOperations();
+        if (!Wh_ApplyHookOperations()) {
+            Wh_Log(L"Wh_ApplyHookOperations failed in ApplyHooksWhenAllowed");
+        }
     }
 }
 
@@ -793,7 +795,9 @@ void Wh_ModAfterInit() {
     ReleaseSRWLockExclusive(&g_applyLock);
 
     if (shouldApply && !g_unloading.load(std::memory_order_acquire)) {
-        Wh_ApplyHookOperations();
+        if (!Wh_ApplyHookOperations()) {
+            Wh_Log(L"Wh_ApplyHookOperations failed in Wh_ModAfterInit");
+        }
     }
 }
 

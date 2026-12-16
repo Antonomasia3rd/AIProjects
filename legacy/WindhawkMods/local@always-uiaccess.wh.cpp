@@ -3441,9 +3441,13 @@ static BOOL WINAPI CreateProcessW_Hook(
 
 static bool InstallCreateProcessHookIfNeeded(
     const SettingsSnapshot& settings,
-    bool* newlyInstalled = nullptr) {
+    bool* newlyInstalled = nullptr,
+    void** outHookTarget = nullptr) {
     if (newlyInstalled) {
         *newlyInstalled = false;
+    }
+    if (outHookTarget) {
+        *outHookTarget = nullptr;
     }
     if (g_createProcessHookInstalled) {
         return true;
@@ -3471,6 +3475,9 @@ static bool InstallCreateProcessHookIfNeeded(
     g_createProcessHookInstalled = true;
     if (newlyInstalled) {
         *newlyInstalled = true;
+    }
+    if (outHookTarget) {
+        *outHookTarget = createProcessW;
     }
     Wh_Log(L"[Always UIAccess] Installed CreateProcessW hook in PID %u. UIAccess target patterns=%u",
            GetCurrentProcessId(),
@@ -3607,9 +3614,18 @@ void Wh_ModSettingsChanged() {
     }
 
     bool newlyInstalled = false;
-    if (InstallCreateProcessHookIfNeeded(settings, &newlyInstalled) &&
+    void* hookTarget = nullptr;
+    if (InstallCreateProcessHookIfNeeded(settings, &newlyInstalled,
+                                         &hookTarget) &&
         newlyInstalled) {
-        Wh_ApplyHookOperations();
+        if (!Wh_ApplyHookOperations()) {
+            Wh_Log(L"[Always UIAccess] Wh_ApplyHookOperations(CreateProcessW) failed; rolling back hook.");
+            if (hookTarget) {
+                Wh_RemoveFunctionHook(hookTarget);
+            }
+            g_createProcessHookInstalled = false;
+            g_CreateProcessW_Original = nullptr;
+        }
     }
 
     // Restart so the worker uses exactly the newly-published duration,

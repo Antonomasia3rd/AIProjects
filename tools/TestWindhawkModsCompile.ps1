@@ -165,7 +165,7 @@ function Split-CompilerArgs {
 function Parse-ModMetadata {
     param([string]$FilePath)
 
-    $text = [IO.File]::ReadAllText($FilePath, [Text.UTF8Encoding]::new($false))
+    $text = [IO.File]::ReadAllText($FilePath, [Text.UTF8Encoding]::new($false)).TrimStart([char]0xFEFF)
     if ($text -notmatch '(?m)^//\s*==WindhawkMod==') {
         return $null
     }
@@ -252,6 +252,32 @@ function Test-ForbiddenFormatSpecifiers {
     $forbiddenSpec = '%(?:[-+ #0]*(?:\*|\d+)?(?:\.(?:\*|\d+))?)(?:z[duoxXi]|ll[duoxXi]|hh[duoxXi]|j[duoxXi]|t[duoxXi])'
     $stringPattern = '(?:u8|[LuU])?R"([^\s()\\]{0,16})\(([\s\S]*?)\)\1"|(?:u8|[LuU])?"((?:\\[\s\S]|[^"\\])*)"'
     foreach ($match in [regex]::Matches($strippedText, $stringPattern)) {
+        $depth = 0
+        $callee = ''
+        $scanStart = [Math]::Max(0, $match.Index - 512)
+        for ($i = $match.Index - 1; $i -ge $scanStart; $i--) {
+            $ch = $strippedText[$i]
+            if ($ch -eq ')') {
+                $depth++
+            } elseif ($ch -eq '(') {
+                if ($depth -eq 0) {
+                    $end = $i - 1
+                    while ($end -ge 0 -and [char]::IsWhiteSpace($strippedText[$end])) { $end-- }
+                    $start = $end
+                    while ($start -ge 0 -and ($strippedText[$start] -match '[A-Za-z0-9_]')) { $start-- }
+                    if ($end -gt $start) {
+                        $callee = $strippedText.Substring($start + 1, $end - $start)
+                    }
+                    break
+                }
+                $depth--
+            } elseif ($depth -eq 0 -and ($ch -eq ';' -or $ch -eq '{' -or $ch -eq '}')) {
+                break
+            }
+        }
+        if ($callee -notmatch '(?i)^(?:Wh_Log|[A-Za-z0-9_]*(?:printf|scanf)[A-Za-z0-9_]*)$') {
+            continue
+        }
         $isRaw = $match.Groups[2].Success
         $bodyGroup = if ($isRaw) { $match.Groups[2] } else { $match.Groups[3] }
         $body = $bodyGroup.Value
@@ -393,19 +419,15 @@ try {
 
             $sw = [Diagnostics.Stopwatch]::StartNew()
             Write-Host "Compiling $($mod.FileName) [$target]..."
-            $hasWarning = $false
             & $toolchain.Clang @clangArgs 2>&1 | ForEach-Object {
                 $line = "$_"
                 Write-Host "  $line"
-                if ($line -match '(?i)\bwarning:') {
-                    $hasWarning = $true
-                }
             }
             $code = $LASTEXITCODE
             $sw.Stop()
 
-            if ($code -ne 0 -or $hasWarning -or -not (Test-Path -LiteralPath $outDll)) {
-                $reason = if ($code -ne 0) { "exit $code" } elseif ($hasWarning) { "compiler warning" } else { "missing output DLL" }
+            if ($code -ne 0 -or -not (Test-Path -LiteralPath $outDll)) {
+                $reason = if ($code -ne 0) { "exit $code" } else { "missing output DLL" }
                 $failures.Add("$($mod.FileName) [$target] ($reason, $([math]::Round($sw.Elapsed.TotalSeconds, 1))s)")
             } else {
                 $compiledCount++

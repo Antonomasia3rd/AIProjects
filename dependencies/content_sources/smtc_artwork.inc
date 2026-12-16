@@ -182,9 +182,18 @@ public:
         const auto temporary = path + L".tmp";
         HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file == INVALID_HANDLE_VALUE) { error = L"Could not create the media artwork file."; return {}; }
-        DWORD written = 0;
         const auto& output = retainEncoded ? bytes : bitmap;
-        const bool saved = WriteFile(file, output.data(), static_cast<DWORD>(output.size()), &written, nullptr) && written == output.size();
+        bool saved = true;
+        std::size_t writtenTotal = 0;
+        while (writtenTotal < output.size()) {
+            const DWORD chunk = static_cast<DWORD>((std::min<std::size_t>)(output.size() - writtenTotal, MAXDWORD));
+            DWORD written = 0;
+            if (!WriteFile(file, output.data() + writtenTotal, chunk, &written, nullptr) || written == 0) {
+                saved = false;
+                break;
+            }
+            writtenTotal += written;
+        }
         CloseHandle(file);
         const bool complete = saved && smtc_artwork_detail::Continue(deadline, canceled) &&
             MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);

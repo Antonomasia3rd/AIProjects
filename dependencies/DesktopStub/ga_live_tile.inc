@@ -2126,9 +2126,17 @@ static bool Appx_Clear_Or_Request_LiveTile(std::wstring& failureMessage,bool shu
 
         DWORD activatedPid = 0;
         std::wstring activationFailure;
+        std::wstring customIniArgs;
+        if (target == ManifestCompatibilityTarget::Windows10 && g_commandLine.customIniPath)
+        {
+            std::wstring iniPath;
+            { std::lock_guard<std::mutex> lock(g_pathMutex); iniPath = g_iniPath; }
+            if (!iniPath.empty())
+                customIniArgs = L" --ini " + QuoteCommandLineArg(iniPath);
+        }
         bool activated = ActivateRegisteredPackageApplication(
             manifestInfo,
-            shutdownPolicy ? L"tile-clear-shutdown" : L"tile-clear",
+            (shutdownPolicy ? std::wstring(L"tile-clear-shutdown") : std::wstring(L"tile-clear")) + customIniArgs,
             activationFailure,
             &activatedPid);
 

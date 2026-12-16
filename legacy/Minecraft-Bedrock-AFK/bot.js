@@ -3059,10 +3059,20 @@ async function connectBot () {
     if (packet.server_authoritative_block_breaking !== undefined) {
       console.log(`🎛️ Server authoritative block actions: ${Boolean(packet.server_authoritative_block_breaking)}`)
     }
+    if (pendingAvailableCommandsHandshake && !readyHandshakeSent && runtimeId !== null) {
+      pendingAvailableCommandsHandshake = false
+      sendClientReadyHandshake('available_commands/after-start_game')
+    }
   })
 
-  thisClient.once('available_commands', () => {
-    if (client !== thisClient) return
+  let pendingAvailableCommandsHandshake = false
+  thisClient.on('available_commands', () => {
+    if (client !== thisClient || readyHandshakeSent) return
+    if (runtimeId === null) {
+      pendingAvailableCommandsHandshake = true
+      return
+    }
+    pendingAvailableCommandsHandshake = false
     sendClientReadyHandshake('available_commands')
   })
 
@@ -3338,9 +3348,7 @@ async function connectBot () {
     if (!blockPos || !Number.isFinite(blockPos.x) || !Number.isFinite(blockPos.y) || !Number.isFinite(blockPos.z)) return
     const runtimeBlockId = packet.block_runtime_id
     if (runtimeBlockId === undefined || runtimeBlockId === null) return
-    const blockEntry = thisWorld.registry?.blocksByStateId?.[runtimeBlockId]
-      ?? thisWorld.registry?.blocks?.[runtimeBlockId]
-      ?? null
+    const blockEntry = thisWorld.registry?.blocksByStateId?.[runtimeBlockId] ?? null
     const blockName = typeof blockEntry === 'string' ? blockEntry : blockEntry?.name
     if (blockName) {
       thisWorld.setBlockOverride(blockPos.x, blockPos.y, blockPos.z, blockName)
@@ -3543,10 +3551,31 @@ async function connectBot () {
     }, 5000)
   })
 
+  const FATAL_ERROR_CODES = new Set([
+    'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH',
+    'EPIPE', 'ERR_SOCKET_CLOSED', 'EAI_AGAIN', 'ENOTFOUND', 'ECONNABORTED',
+    'ENOTCONN', 'EOF'
+  ])
+  const isFatalTransportError = (err, activeClient) => {
+    if (!activeClient || activeClient._closed || activeClient.connection?.closed) return true
+    const code = typeof err?.code === 'string' ? err.code.toUpperCase() : ''
+    if (code && FATAL_ERROR_CODES.has(code)) return true
+    const msg = String(err?.message || err || '').toLowerCase()
+    if (/read error for|partialreaderror|deserialization|unknown packet|invalid tag|missing characters/.test(msg)) {
+      return false
+    }
+    return /socket|raknet|disconnect|closed|timed out|timeout|econn|epipe|handshake|encrypt|auth|login|fatal|ping/.test(msg)
+  }
+
   thisClient.on('error', err => {
     if (client !== thisClient) return
     thisBlackBox?.recordError(err)
     console.error('❌ Connection error:', err?.stack || err)
+    const shouldForceDisconnect = !spawned || isFatalTransportError(err, thisClient)
+    if (!shouldForceDisconnect) {
+      console.warn('⚠️ Recoverable post-spawn packet/parse error; keeping healthy connection alive')
+      return
+    }
     if (!shuttingDown && !reconnectTimer && !errorFallbackTimer) {
       const wasSpawned = spawned
       errorFallbackTimer = setDisconnectFallbackTimeout(() => {
@@ -3636,6 +3665,34 @@ function shutdown () {
   }
 }
 
+let fatalExiting = false
+function handleFatalProcessError (kind, err) {
+  if (fatalExiting) return
+  fatalExiting = true
+  const errorObj = err instanceof Error ? err : new Error(String(err))
+  console.error(`💥 Fatal ${kind}:`, errorObj.stack || errorObj)
+  try {
+    if (disconnectBlackBox && !disconnectBlackBox.reported) {
+      disconnectBlackBox.recordError(errorObj)
+      disconnectBlackBox.markLocalDisconnect(`Fatal ${kind}: ${errorObj.message}`, kind)
+      const disconnectReport = disconnectBlackBox.report(disconnectStateSnapshot(client), [kind])
+      if (disconnectReport) console.error(`🔎 Disconnect classification: ${disconnectReport.classification}`)
+    }
+  } catch (reportErr) {
+    console.error('⚠️ Gagal flush disconnect black-box saat fatal error:', reportErr?.message || reportErr)
+  }
+  try {
+    clearDisconnectFallbackTimers()
+    clearRuntimeTimers()
+    if (reconnectTimer) clearTimeout(reconnectTimer)
+    reconnectTimer = null
+    client?.close?.()
+  } catch {}
+  process.exit(1)
+}
+
+process.on('uncaughtException', err => handleFatalProcessError('uncaughtException', err))
+process.on('unhandledRejection', reason => handleFatalProcessError('unhandledRejection', reason))
 process.on('SIGINT', shutdown)
 process.on('SIGTERM', shutdown)
 

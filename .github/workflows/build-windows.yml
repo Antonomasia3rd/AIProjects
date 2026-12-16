@@ -478,22 +478,12 @@ jobs:
           _CL_: /Ob1
         run: tools\TestContentIntegration.ps1 -Run
 
-  build-windows:
-    name: Build Windows binaries
+  prepare-release-versions:
+    name: Prepare reusable release versions
     needs: [detect-projects, test-portable-layout]
-    if: needs.detect-projects.outputs.project_list != ''
+    if: github.event_name != 'pull_request' && ((vars.AUTO_RELEASE_ENABLED == 'true' && !contains(github.event.head_commit.message, '[ci-artifacts-only]') && github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.desktopstub_draft_beta)) && github.ref == 'refs/heads/main' && needs.detect-projects.outputs.release_project_list != ''
     runs-on: windows-2022
-    timeout-minutes: 45
-    env:
-      # GitHub-hosted windows-2022 runners exclude C:\ and D:\ from Defender,
-      # which causes MpCmdRun.exe to skip scans and fail Assert-ReviewScan.
-      AIPROJECTS_SKIP_DEFENDER_SCAN: '1'
-    outputs:
-      desktopstub_beta_tag: ${{ steps.desktopstub-beta.outputs.tag }}
-      desktopstub_beta_version: ${{ steps.desktopstub-beta.outputs.version }}
-    # GitHub Actions job permissions cannot use dynamic expressions; contents: write
-    # is required solely for Prepare-ReleaseVersions.cmd (--delete-replaceable) on
-    # main push/manual release runs, which is explicitly gated away from pull_request.
+    timeout-minutes: 15
     permissions:
       contents: write
 
@@ -504,13 +494,34 @@ jobs:
           fetch-depth: 0
 
       - name: Prepare reusable release versions
-        if: github.event_name != 'pull_request' && ((vars.AUTO_RELEASE_ENABLED == 'true' && !contains(github.event.head_commit.message, '[ci-artifacts-only]') && github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.desktopstub_draft_beta)) && github.ref == 'refs/heads/main' && needs.detect-projects.outputs.release_project_list != ''
         shell: cmd
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_PROJECT_LIST: ${{ needs.detect-projects.outputs.release_project_list }}
           REPO: ${{ github.repository }}
         run: .github\scripts\Prepare-ReleaseVersions.cmd --delete-replaceable
+
+  build-windows:
+    name: Build Windows binaries
+    needs: [detect-projects, test-portable-layout, prepare-release-versions]
+    if: ${{ !cancelled() && needs.detect-projects.result == 'success' && needs.test-portable-layout.result == 'success' && (needs.prepare-release-versions.result == 'success' || needs.prepare-release-versions.result == 'skipped') && needs.detect-projects.outputs.project_list != '' }}
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      # GitHub-hosted windows-2022 runners exclude C:\ and D:\ from Defender,
+      # which causes MpCmdRun.exe to skip scans and fail Assert-ReviewScan.
+      AIPROJECTS_SKIP_DEFENDER_SCAN: '1'
+    outputs:
+      desktopstub_beta_tag: ${{ steps.desktopstub-beta.outputs.tag }}
+      desktopstub_beta_version: ${{ steps.desktopstub-beta.outputs.version }}
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6.0.2
+        with:
+          fetch-depth: 0
 
       - name: Configure DesktopStub beta testing
         id: desktopstub-beta

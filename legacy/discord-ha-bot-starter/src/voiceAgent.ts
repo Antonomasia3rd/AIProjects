@@ -38,14 +38,16 @@ type VoiceTarget = {
  * Voice HA deliberately uses its own tiny PostgreSQL pool.
  * Lease health should not wait behind message-history/cache traffic.
  */
+const voiceOperationMs = Math.min(4_000, Math.max(1_000, config.VOICE_FAILSAFE_MS - 500));
+
 const voiceDb = new Pool({
   connectionString: config.DATABASE_URL,
   ssl: config.DATABASE_SSL ? { rejectUnauthorized: config.DATABASE_SSL_REJECT_UNAUTHORIZED } : undefined,
   max: 1,
   idleTimeoutMillis: 30_000,
-  connectionTimeoutMillis: 4_000,
-  query_timeout: 4_000,
-  statement_timeout: 4_000,
+  connectionTimeoutMillis: voiceOperationMs,
+  query_timeout: voiceOperationMs,
+  statement_timeout: voiceOperationMs,
   keepAlive: true,
   keepAliveInitialDelayMillis: 5_000
 });
@@ -164,6 +166,7 @@ export class VoiceHaAgent {
       this.loopPromise = null;
     }
 
+    await this.elector?.waitForLost().catch(() => undefined);
     await this.elector?.waitForRelease().catch(() => undefined);
     await voiceDb.end().catch(() => undefined);
   }
@@ -508,7 +511,7 @@ export class VoiceHaAgent {
         acquire: () => this.tryAcquire(), renew: epoch => this.renew(epoch), release: epoch => this.release(epoch)
       }, {
         enabled: true, renewMs: config.VOICE_RENEW_MS, failSafeMs: config.VOICE_FAILSAFE_MS,
-        standbyMs: config.VOICE_STANDBY_POLL_MS, operationMs: 4000,
+        standbyMs: config.VOICE_STANDBY_POLL_MS, operationMs: voiceOperationMs,
         prepareMs: config.VOICE_READY_TIMEOUT_MS + 5000,
         beforeAcquire: async signal => {
           const targets = await configuredTargets();

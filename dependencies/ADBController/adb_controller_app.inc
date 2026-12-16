@@ -868,6 +868,50 @@ bool TryNormalizeDeviceEndpoint(const std::wstring& value, std::wstring& endpoin
         return false;
     }
 
+    if (input.front() == L'[')
+    {
+        size_t closeBracket = input.find(L']');
+        if (closeBracket == std::wstring::npos || closeBracket <= 1)
+        {
+            return false;
+        }
+        std::wstring ipv6 = input.substr(1, closeBracket - 1);
+        std::wstring remainder = input.substr(closeBracket + 1);
+        std::wstring port;
+        if (!remainder.empty())
+        {
+            if (remainder.front() != L':' || remainder.size() < 2)
+            {
+                return false;
+            }
+            port = remainder.substr(1);
+            if (port.size() > 5 ||
+                !std::all_of(port.begin(), port.end(), [](wchar_t ch) { return ch >= L'0' && ch <= L'9'; }))
+            {
+                return false;
+            }
+            unsigned long parsedPort = 0;
+            for (wchar_t ch : port)
+            {
+                parsedPort = parsedPort * 10 + static_cast<unsigned long>(ch - L'0');
+            }
+            if (parsedPort == 0 || parsedPort > 65535)
+            {
+                return false;
+            }
+            port = std::to_wstring(parsedPort);
+        }
+        if (ipv6.size() > 45 || ipv6.find(L':') == std::wstring::npos ||
+            !std::all_of(ipv6.begin(), ipv6.end(), [](wchar_t ch) {
+                return iswxdigit(ch) != 0 || ch == L':' || ch == L'.';
+            }))
+        {
+            return false;
+        }
+        endpoint = L"[" + ipv6 + L"]" + (port.empty() ? L"" : L":" + port);
+        return true;
+    }
+
     std::wstring host = input;
     std::wstring port;
     size_t colon = input.rfind(L':');
@@ -2673,24 +2717,77 @@ bool IsNetworkAdbSerial(const std::wstring& serial)
     return TryNormalizeDeviceEndpoint(serial, endpoint) && endpoint.find(L':') != std::wstring::npos;
 }
 
+bool IsSafeAdbSerial(const std::wstring& serial)
+{
+    if (serial.empty() || serial.front() == L'-')
+    {
+        return false;
+    }
+    return std::none_of(serial.begin(), serial.end(), [](wchar_t ch) {
+        return ch <= 0x20 || ch == 0x7f || iswspace(ch) != 0;
+    });
+}
+
+bool TryParseKnownAdbDeviceState(const std::wstring& line, size_t stateStart, std::wstring& state)
+{
+    static const wchar_t* const kSingleTokenStates[] = {
+        L"device",
+        L"offline",
+        L"unauthorized",
+        L"recovery",
+        L"sideload",
+        L"bootloader",
+        L"authorizing",
+        L"connecting"
+    };
+    const std::wstring noPermissions = L"no permissions";
+    if (line.compare(stateStart, noPermissions.size(), noPermissions) == 0)
+    {
+        size_t after = stateStart + noPermissions.size();
+        if (after == line.size() || line[after] == L' ' || line[after] == L'\t')
+        {
+            state = noPermissions;
+            return true;
+        }
+    }
+    size_t stateEnd = line.find_first_of(L" \t", stateStart);
+    std::wstring token = line.substr(stateStart, stateEnd == std::wstring::npos ? std::wstring::npos : stateEnd - stateStart);
+    for (const wchar_t* known : kSingleTokenStates)
+    {
+        if (token == known)
+        {
+            state = token;
+            return true;
+        }
+    }
+    return false;
+}
+
 size_t MergeDiscoveredAdbDevices(const std::wstring& output)
 {
     std::vector<Device> discovered;
+    bool sawHeader = false;
     size_t start = 0;
     while (start < output.size())
     {
         size_t end = output.find_first_of(L"\r\n", start);
         std::wstring line = aip::Trim(output.substr(start, end == std::wstring::npos ? std::wstring::npos : end - start));
-        if (!line.empty() && line.rfind(L"List of devices attached", 0) != 0 && line.front() != L'*')
+        if (line.rfind(L"List of devices attached", 0) == 0)
+        {
+            sawHeader = true;
+        }
+        else if (sawHeader && !line.empty() && line.front() != L'*')
         {
             size_t serialEnd = line.find_first_of(L" \t");
             if (serialEnd != std::wstring::npos)
             {
                 std::wstring serial = line.substr(0, serialEnd);
                 size_t stateStart = line.find_first_not_of(L" \t", serialEnd);
-                size_t stateEnd = stateStart == std::wstring::npos ? std::wstring::npos : line.find_first_of(L" \t", stateStart);
-                std::wstring state = stateStart == std::wstring::npos ? L"Unknown" : line.substr(stateStart, stateEnd == std::wstring::npos ? std::wstring::npos : stateEnd - stateStart);
-                if (!serial.empty() && !std::any_of(discovered.begin(), discovered.end(), [&](const Device& device) {
+                std::wstring state;
+                if (IsSafeAdbSerial(serial) &&
+                    stateStart != std::wstring::npos &&
+                    TryParseKnownAdbDeviceState(line, stateStart, state) &&
+                    !std::any_of(discovered.begin(), discovered.end(), [&](const Device& device) {
                     return device.serial == serial;
                 }))
                 {
@@ -3466,7 +3563,7 @@ bool LaunchAdbShell(const Device& device, std::wstring& error)
     auto hasUnsafeSerialChars = [](const std::wstring& s) {
         return s.find_first_of(L"&|^%<>\r\n\"();,=!") != std::wstring::npos;
     };
-    if (hasUnsafeAdbPathChars(adbPath) || hasUnsafeSerialChars(device.serial))
+    if (hasUnsafeAdbPathChars(adbPath) || !IsSafeAdbSerial(device.serial) || hasUnsafeSerialChars(device.serial))
     {
         error = L"Refused to open ADB shell because the ADB path or device serial contains unsafe shell characters.";
         return false;
@@ -4506,6 +4603,24 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         info->ptMinTrackSize.y = ScaleForWindow(window, 620);
         return 0;
     }
+
+    case WM_QUERYENDSESSION:
+        return TRUE;
+
+    case WM_ENDSESSION:
+        if (wParam != FALSE)
+        {
+            g_cancelWorker.store(true);
+            {
+                std::lock_guard<std::mutex> lock(g_activeProcessMutex);
+                if (g_activeProcess != nullptr)
+                {
+                    TerminateProcess(g_activeProcess, ERROR_CANCELLED);
+                }
+            }
+            DestroyWindow(window);
+        }
+        return 0;
 
     case WM_CLOSE:
         if (g_busy)

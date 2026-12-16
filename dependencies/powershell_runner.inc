@@ -504,7 +504,11 @@ inline PowerShellRunResult RunPowerShellCaptured(const std::wstring& command, co
             break;
         }
 
-        DWORD waitResult = WaitForSingleObject(hProcess.h, effectivePollMs);
+        DWORD availableAfterDrain = 0;
+        const bool hasMorePipeData =
+            PeekNamedPipe(r.h, nullptr, 0, nullptr, &availableAfterDrain, nullptr) &&
+            availableAfterDrain > 0;
+        DWORD waitResult = WaitForSingleObject(hProcess.h, hasMorePipeData ? 0 : effectivePollMs);
         if (waitResult == WAIT_OBJECT_0)
         {
             // Drain all remaining buffered output after the child exits

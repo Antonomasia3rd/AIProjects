@@ -25,13 +25,65 @@ import {
 } from "./visibility.js";
 
 const MAX_AUDIT_REPLAY = 1000;
+const MAX_RECONCILE_RETRIES = 5;
+const RECONCILE_RETRY_BASE_MS = 30_000;
+const RECONCILE_RETRY_MAX_MS = 5 * 60_000;
 
 const reconciledGuilds = new Set<string>();
 const bufferedLiveAuditCursors = new Map<string, string>();
+const reconcileRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 export function resetAuditReconciliationState(): void {
+  for (const timer of reconcileRetryTimers.values()) {
+    clearTimeout(timer);
+  }
+  reconcileRetryTimers.clear();
   reconciledGuilds.clear();
   bufferedLiveAuditCursors.clear();
+}
+
+function clearReconcileRetry(guildId: string): void {
+  const existing = reconcileRetryTimers.get(guildId);
+  if (existing) {
+    clearTimeout(existing);
+    reconcileRetryTimers.delete(guildId);
+  }
+}
+
+function scheduleGuildReconcileRetry(
+  client: Client,
+  guild: Guild,
+  signal: AbortSignal | undefined,
+  nextAttempt: number
+): void {
+  if (signal?.aborted) return;
+  clearReconcileRetry(guild.id);
+  const delayMs = Math.min(
+    RECONCILE_RETRY_MAX_MS,
+    RECONCILE_RETRY_BASE_MS * Math.pow(2, Math.max(0, nextAttempt - 1))
+  );
+  const onAbort = () => clearReconcileRetry(guild.id);
+  signal?.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(() => {
+    reconcileRetryTimers.delete(guild.id);
+    signal?.removeEventListener("abort", onAbort);
+    if (signal?.aborted) return;
+    void enqueueGuildAuditTask(guild.id, () =>
+      reconcileGuild(client, guild, signal, nextAttempt)
+    ).catch((error) => {
+      if (signal?.aborted) return;
+      log.warn(
+        { error: compactDiscordError(error), guildId: guild.id, attempt: nextAttempt },
+        "Scheduled audit reconciliation retry failed"
+      );
+    });
+  }, delayMs);
+  timer.unref();
+  reconcileRetryTimers.set(guild.id, timer);
+  log.info(
+    { guildId: guild.id, attempt: nextAttempt, delayMs },
+    "Scheduled audit log reconciliation retry after fetch failure"
+  );
 }
 
 export async function advanceLiveAuditCursor(
@@ -224,8 +276,10 @@ async function fetchAuditPageAfter(
 async function reconcileGuild(
   client: Client,
   guild: Guild,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  attempt = 0
 ): Promise<void> {
+  clearReconcileRetry(guild.id);
   if (signal?.aborted) return;
   const settings = await getGuildSettings(guild.id);
   if (signal?.aborted) return;
@@ -346,39 +400,53 @@ async function reconcileGuild(
   if (auditStatus === "ok" || auditStatus === "baseline-initialized") {
     await completeGuildAuditReconciliation(guild.id, signal);
     if (signal?.aborted) return;
+  } else if (auditStatus === "fetch-failed") {
+    if (attempt < MAX_RECONCILE_RETRIES) {
+      scheduleGuildReconcileRetry(client, guild, signal, attempt + 1);
+    } else {
+      log.warn(
+        { guildId: guild.id, attempts: attempt + 1 },
+        "Audit reconciliation retries exhausted; flushing buffered live audit cursor to avoid permanent buffering"
+      );
+      await completeGuildAuditReconciliation(guild.id, signal);
+      if (signal?.aborted) return;
+    }
   }
 
-  const snapshot = buildSnapshot(guild);
-  await saveReconcileSnapshot(guild.id, snapshot);
-  if (signal?.aborted) return;
+  const shouldReport = attempt === 0 || auditStatus === "ok" || auditStatus === "baseline-initialized";
+  if (shouldReport) {
+    const snapshot = buildSnapshot(guild);
+    await saveReconcileSnapshot(guild.id, snapshot);
+    if (signal?.aborted) return;
 
-  await recordEvent({
-    guildId: guild.id,
-    eventType: "system.reconcile",
-    actorId: client.user?.id ?? null,
-    data: {
+    await recordEvent({
+      guildId: guild.id,
+      eventType: "system.reconcile",
+      actorId: client.user?.id ?? null,
+      data: {
+        recovered,
+        auditStatus,
+        truncated,
+        snapshot
+      }
+    }).catch(() => undefined);
+
+    if (signal?.aborted) return;
+
+    await sendReconcileSummary(
+      client,
+      guild,
       recovered,
       auditStatus,
       truncated,
       snapshot
-    }
-  }).catch(() => undefined);
-
-  if (signal?.aborted) return;
-
-  await sendReconcileSummary(
-    client,
-    guild,
-    recovered,
-    auditStatus,
-    truncated,
-    snapshot
-  ).catch((error) => {
-    log.warn(
-      { error: compactDiscordError(error), guildId: guild.id },
-      "Failed to send reconciliation summary"
-    );
-  });
+    ).catch((error) => {
+      log.warn(
+        { error: compactDiscordError(error), guildId: guild.id },
+        "Failed to send reconciliation summary"
+      );
+    });
+  }
 
   const logPayload = {
     guildId: guild.id,

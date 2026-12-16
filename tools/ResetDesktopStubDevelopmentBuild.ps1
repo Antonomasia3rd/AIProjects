@@ -11,6 +11,7 @@ Source photos, external browser accounts and unrelated packages are not changed.
 [CmdletBinding()]
 param([Parameter(Mandatory=$true)][string]$BetaDirectory,[switch]$Apply,[switch]$ValidateColdStart,[switch]$ValidateSingleExe,[switch]$ArchiveValidationBuild)
 $ErrorActionPreference='Stop'
+if($ValidateSingleExe -and !$ValidateColdStart){throw '-ValidateSingleExe requires -ValidateColdStart.'}
 $taskRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..')).TrimEnd('\')
 $taskBuild=Join-Path $taskRoot 'DesktopStub\build'
 $taskBeta=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BetaDirectory).TrimEnd('\')
@@ -146,8 +147,8 @@ foreach($file in $taskManifest.Files){Copy-Item -LiteralPath (Join-Path $taskBet
 Copy-Item -LiteralPath (Join-Path $taskBeta 'beta-manifest.json') -Destination (Join-Path $taskBuild 'beta-manifest.json')
 $taskColdPassed=$false
 if($ValidateColdStart){
- if($ValidateSingleExe){$held=Join-Path $taskArchive 'trial-held-helpers';$null=[IO.Directory]::CreateDirectory($held);foreach($name in @('DesktopStubLiveTileBroker.exe','DesktopStubTileLauncher.exe')){Move-Item -LiteralPath (Join-Path $taskBuild $name) -Destination (Join-Path $held $name)}}
  try{
+ if($ValidateSingleExe){$held=Join-Path $taskArchive 'trial-held-helpers';$null=[IO.Directory]::CreateDirectory($held);foreach($name in @('DesktopStubLiveTileBroker.exe','DesktopStubTileLauncher.exe')){Move-Item -LiteralPath (Join-Path $taskBuild $name) -Destination (Join-Path $held $name)}}
  $trial=Start-Process -FilePath (Join-Path $taskBuild 'DesktopStub.exe') -WorkingDirectory $taskBuild -WindowStyle Hidden -PassThru
  Start-Sleep -Seconds 8
  $end=[DateTime]::UtcNow.AddSeconds(67);while([DateTime]::UtcNow-lt $end){if($trial.HasExited){throw 'Ordinary beta first launch exited unexpectedly.'};Start-Sleep -Seconds 2}

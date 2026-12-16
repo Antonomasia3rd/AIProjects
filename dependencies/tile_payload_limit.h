@@ -208,7 +208,7 @@ inline std::wstring Unescape(const std::wstring& value)
                 valid = digit >= 0 && point <= 0x10ffff;
                 point = point * (hex ? 16u : 10u) + static_cast<unsigned long>(digit < 0 ? 0 : digit);
             }
-            if (!valid || point > 0x10ffff) { out += value[i]; continue; }
+            if (!valid || point == 0 || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff)) { out += value[i]; continue; }
             AppendCodePoint(out, point);
         } else { out += value[i]; continue; }
         i = end;

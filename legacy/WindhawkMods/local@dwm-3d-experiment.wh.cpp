@@ -807,7 +807,7 @@ struct CDesktopManager
 
     static CDesktopManager* GetInstance()
     {
-        return *s_pDesktopManagerInstance;
+        return s_pDesktopManagerInstance ? *s_pDesktopManagerInstance : nullptr;
     }
     void* GetCompositor() const
     {
@@ -1076,7 +1076,12 @@ void UpdateTransitionVisual(CAnimatedTransitionVisual *pThis, TransitionAnimatio
     {
         return;
     }
-    auto windowRect = *pThis->GetBeginRect();
+    const RECT* beginRect = pThis->GetBeginRect();
+    if (!beginRect)
+    {
+        return;
+    }
+    auto windowRect = *beginRect;
     double animationTime = desktopManager->GetAnimationTime();
     if (animData.startTime < 0.f)
         animData.startTime = animationTime;
@@ -1126,7 +1131,8 @@ HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAn
         return CTopLevelWindow3D_StartAnimation_orig(pThis, currentAnimationType);
     }
     auto data = pThis ? pThis->GetData() : nullptr;
-    RECT previousRect = data ? *data->GetWindowRect() : RECT{};
+    const RECT* dataWindowRect = data ? data->GetWindowRect() : nullptr;
+    RECT previousRect = dataWindowRect ? *dataWindowRect : RECT{};
     auto desktopManager = CDesktopManager::GetInstance();
     auto compositor = desktopManager ? desktopManager->GetCompositor() : nullptr;
 
@@ -1400,8 +1406,14 @@ HRESULT CTopLevelWindow3D_UpdateAnimatedResources_hook(CTopLevelWindow3D *pThis)
         return CTopLevelWindow3D_UpdateAnimatedResources_orig(pThis);
     }
 
-    auto windowRect = animData.currentAnimationType == WindowAnimationType::AnimationMinimize ?  animData.previousRect : *data->GetWindowRect();
-    auto minimizeRect = *pThis->GetMinimizeRect();
+    const RECT* dataWindowRect = data->GetWindowRect();
+    const RECT* minimizeRectPtr = pThis->GetMinimizeRect();
+    if ((!dataWindowRect && animData.currentAnimationType != WindowAnimationType::AnimationMinimize) || !minimizeRectPtr)
+    {
+        return CTopLevelWindow3D_UpdateAnimatedResources_orig(pThis);
+    }
+    auto windowRect = animData.currentAnimationType == WindowAnimationType::AnimationMinimize ? animData.previousRect : *dataWindowRect;
+    auto minimizeRect = *minimizeRectPtr;
     float timelineProgress = static_cast<float>(std::max(0.0, std::min(1.0, timeline->GetCurrentValue())));
     float opacity = 0.f;
 
@@ -1768,9 +1780,10 @@ BOOL Wh_ModInit()
     }
     if (g_buildNumber > os_build::build_w11_25h2)
     {
-        Wh_Log(L"Windows build %lu is newer than last tested build %lu; proceeding with 24H2+ offsets",
+        Wh_Log(L"Unsupported Windows build %lu (maximum verified build: %lu); refusing to proceed with unverified offsets",
                g_buildNumber,
                static_cast<ULONG>(os_build::build_w11_25h2));
+        return FALSE;
     }
 
     g_unloading.store(false, std::memory_order_release);

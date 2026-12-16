@@ -222,7 +222,13 @@ public:
         preparedStatus_.clear();
         auto operation = cancellation_.Begin(cancel);
         if (ipc_ && ipc_->IsConnected()) ipc_->ClearActivity();
-        if (gateway_ && gateway_->IsConnected()) gateway_->ClearPresence(status);
+        if (gateway_ && gateway_->IsConnected()) {
+            if (cancel()) gateway_->Close();
+            else {
+                gateway_->ClearPresence(status);
+                if (cancel()) gateway_->Close();
+            }
+        }
     }
 };
 bool Validate(const Options& options, std::wstring& error) {

@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cwchar>
 #include <cwctype>
 #include <mutex>
@@ -577,25 +578,23 @@ static std::wstring ExpandTokens(const std::wstring& value, const ProgramConfig&
                 if (value.compare(pos, tokenLen, token.name) == 0) {
                     if (token.sanitize) {
                         const bool atTokenStart = result.empty() || iswspace(result.back()) != 0;
-                        const bool followedByQuote = (pos + tokenLen < value.size() && value[pos + tokenLen] == L'"');
+                        size_t afterToken = pos + tokenLen;
+                        while (afterToken < value.size() && value[afterToken] == L'\\') {
+                            ++afterToken;
+                        }
+                        const bool followedByQuote = (afterToken < value.size() && value[afterToken] == L'"');
                         const std::wstring expanded = SanitizeExpandedToken(
                             *token.value,
                             inDoubleQuotes,
                             atTokenStart,
                             consecutiveBackslashes,
                             followedByQuote);
-                        result.append(expanded);
-                        if (!expanded.empty()) {
-                            size_t trailingBackslashes = 0;
-                            while (trailingBackslashes < expanded.size() &&
-                                   expanded[expanded.size() - 1 - trailingBackslashes] == L'\\') {
-                                ++trailingBackslashes;
-                            }
-                            if (trailingBackslashes == expanded.size()) {
-                                consecutiveBackslashes += trailingBackslashes;
-                            } else {
-                                consecutiveBackslashes = trailingBackslashes;
-                            }
+                        if (!expanded.empty() && expanded.front() == L'"' && consecutiveBackslashes > 0) {
+                            result.append(consecutiveBackslashes, L'\\');
+                            consecutiveBackslashes *= 2;
+                        }
+                        for (wchar_t ch : expanded) {
+                            appendTrackedChar(ch);
                         }
                     } else {
                         for (wchar_t ch : *token.value) {
@@ -1934,6 +1933,9 @@ static void WINAPI ServiceMain(DWORD, LPWSTR*)
         CloseServiceEventsNoThrow();
     }
     SetServiceState(SERVICE_STOPPED, serviceError);
+    if (!workersDrained) {
+        std::_Exit(serviceError == NO_ERROR ? 0 : 1);
+    }
 }
 
 static int InstallService()
@@ -2173,6 +2175,8 @@ static std::wstring ServiceCommandLineHelp()
 
 int wmain(int argc, wchar_t** argv)
 {
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+
     if (argc > 1) {
         if (argc != 2)
         {

@@ -807,6 +807,8 @@ static void LoadBandRules() {
 
     std::lock_guard<std::mutex> lk(g_bandRulesMtx);
     g_bandRules = std::move(newRules);
+    g_ruleTriggerActive.assign(g_bandRules.size(), false);
+    g_anyTriggerActive = false;
     g_hasWindowClassRules = hasWindowClassRules;
     g_hasDisplayOffRule.store(hasDisplayOffRule, std::memory_order_relaxed);
     g_hasScreensaverRule.store(hasScreensaverRule, std::memory_order_relaxed);
@@ -1618,9 +1620,13 @@ static bool IsShellExplorerProcess() {
     // No Shell_TrayWnd exists yet (e.g. logon or Explorer restart). Skip
     // obvious secondary explorer invocations, otherwise allow loading.
     LPCWSTR cmd = GetCommandLineW();
-    if (cmd && (wcsstr(cmd, L"/factory") || wcsstr(cmd, L"/FACTORY") ||
-                wcsstr(cmd, L"/separate") || wcsstr(cmd, L"/SEPARATE"))) {
-        return false;
+    if (cmd) {
+        std::wstring lowerCmd(cmd);
+        for (auto& c : lowerCmd) c = static_cast<wchar_t>(towlower(c));
+        if (lowerCmd.find(L"/factory") != std::wstring::npos ||
+            lowerCmd.find(L"/separate") != std::wstring::npos) {
+            return false;
+        }
     }
     return true;
 }

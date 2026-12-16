@@ -1020,9 +1020,15 @@ static bool CommitDesktopStubStartupIniState(
     IniMutator&& mutateIni,
     std::wstring& error)
 {
+    std::wstring iniPath;
+    {
+        std::lock_guard<std::mutex> pathLock(g_pathMutex);
+        iniPath = g_iniPath;
+    }
+    std::unique_lock<std::recursive_mutex> processLock(g_iniWriteMutex);
     bool committed = aip::CommitStartupShortcutIniState(
         DesktopStubStartupShortcutSpec(),
-        g_iniPath,
+        iniPath,
         L"",
         L"Settings",
         L"RunAtStartup",

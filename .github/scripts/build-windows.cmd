@@ -319,15 +319,15 @@ exit /b 0
 :WriteChecksum
 setlocal DisableDelayedExpansion
 for %%F in ("%~1") do set "_name=%%~nxF"
-setlocal EnableDelayedExpansion
 set "HASH="
 set "HASH_TMP=%TEMP%\AIProjects-hash-%RANDOM%%RANDOM%.txt"
 certutil.exe -hashfile "%~1" SHA256 > "%HASH_TMP%" 2>&1
-set "CERT_STATUS=!ERRORLEVEL!"
-if not "!CERT_STATUS!"=="0" (
+set "CERT_STATUS=%ERRORLEVEL%"
+if not "%CERT_STATUS%"=="0" (
   type "%HASH_TMP%"
   del /f /q "%HASH_TMP%" >nul 2>nul
-  echo ERROR: certutil.exe failed for "%~1" ^(exit code !CERT_STATUS!^).
+  echo ERROR: certutil.exe failed for "%~1" ^(exit code %CERT_STATUS%^).
+  endlocal
   exit /b 1
 )
 for /f "usebackq tokens=* delims=" %%H in (`findstr /r /c:"^[0-9A-Fa-f][0-9A-Fa-f ]*$" "%HASH_TMP%"`) do (
@@ -336,25 +336,28 @@ for /f "usebackq tokens=* delims=" %%H in (`findstr /r /c:"^[0-9A-Fa-f][0-9A-Fa-
 del /f /q "%HASH_TMP%" >nul 2>nul
 if not defined HASH (
   echo ERROR: Could not calculate SHA256 for "%~1".
+  endlocal
   exit /b 1
 )
-set "HASH=!HASH: =!"
-if "!HASH:~63,1!"=="" (
-  echo ERROR: Invalid SHA256 length for "%~1": "!HASH!".
+set "HASH=%HASH: =%"
+if "%HASH:~63,1%"=="" (
+  echo ERROR: Invalid SHA256 length for "%~1": "%HASH%".
+  endlocal
   exit /b 1
 )
-if not "!HASH:~64,1!"=="" (
-  echo ERROR: Invalid SHA256 length for "%~1": "!HASH!".
+if not "%HASH:~64,1%"=="" (
+  echo ERROR: Invalid SHA256 length for "%~1": "%HASH%".
+  endlocal
   exit /b 1
 )
-echo(!HASH!| findstr /r /c:"^[0-9A-Fa-f][0-9A-Fa-f]*$" >nul
-if not "!ERRORLEVEL!"=="0" (
-  echo ERROR: Invalid SHA256 characters for "%~1": "!HASH!".
+echo(%HASH%| findstr /r /c:"^[0-9A-Fa-f][0-9A-Fa-f]*$" >nul
+if errorlevel 1 (
+  echo ERROR: Invalid SHA256 characters for "%~1": "%HASH%".
+  endlocal
   exit /b 1
 )
-> "%~1.sha256" echo !HASH!  !_name!
+> "%~1.sha256" echo(%HASH%  %_name%
 echo Created "%~1.sha256"
-endlocal
 endlocal
 exit /b 0
 
@@ -382,9 +385,8 @@ echo ==^> %~1
 exit /b 0
 
 :Run
-setlocal EnableDelayedExpansion
-set "_cmd=%*"
-echo ^> !_cmd!
+setlocal DisableDelayedExpansion
+echo(^> %*
 endlocal
 %*
 exit /b %ERRORLEVEL%

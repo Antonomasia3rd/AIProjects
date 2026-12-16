@@ -654,6 +654,12 @@ static class RepoTools
                 new ProcessResult { ExitCode = 1, Output = "", Error = "HTTP 502 Bad Gateway" }))
             throw new InvalidOperationException("IsRetryableProcessFailure must allow retrying transient gh api --paginate failures.");
 
+        if (IsRetryableProcessFailure(
+                "gh",
+                "release create DesktopStub-v1 --draft",
+                new ProcessResult { ExitCode = 1, Output = "", Error = "HTTP 502 Bad Gateway" }))
+            throw new InvalidOperationException("IsRetryableProcessFailure must not blindly retry gh release create.");
+
         if (!publishReleasesBody.Contains("TryViewGitHubRelease(repository, tag, root)") ||
             !publishReleasesBody.Contains("release create reported failure, but draft release "))
             throw new InvalidOperationException("Automatic release creation must recover if a transient failure still created a draft.");
@@ -974,7 +980,10 @@ static class RepoTools
                     trimmed.StartsWith("//", StringComparison.Ordinal) ||
                     trimmed.StartsWith("#", StringComparison.Ordinal) ||
                     trimmed.StartsWith("/*", StringComparison.Ordinal) ||
-                    trimmed.StartsWith("*", StringComparison.Ordinal);
+                    trimmed == "*" ||
+                    trimmed.StartsWith("* ", StringComparison.Ordinal) ||
+                    trimmed.StartsWith("*\t", StringComparison.Ordinal) ||
+                    trimmed.StartsWith("*/", StringComparison.Ordinal);
                 foreach (var rule in rules)
                 {
                     if (isCommentLine && rule.Item1 != "Maintenance marker")
@@ -1073,11 +1082,10 @@ static class RepoTools
         string trimmed = line.Trim();
         var suppressions = new[]
         {
-            Tuple.Create("dependencies/DesktopStub/ga_app.inc", "Maintenance marker", "obsolete AppX launch-forwarding fallback kept for diagnostics/rollback"),
             Tuple.Create("dependencies/DesktopStub/ga_livetile_broker_app.inc", "Profile storage", "ApplicationData::Current().LocalFolder()"),
-            Tuple.Create("DesktopStub/tools/DesktopStubSourceCheck.cpp", "Maintenance marker", "INI template does not expose obsolete Manifest section"),
-            Tuple.Create("DesktopStub/tools/DesktopStubSourceCheck.cpp", "Maintenance marker", "Obsolete Manifest INI section is preserved but blocked"),
-            Tuple.Create("DesktopStub/tools/DesktopStubSourceCheck.cpp", "Maintenance marker", "Obsolete Manifest INI section has no remover"),
+            Tuple.Create("dependencies/DNSAutoUpdate/dns_auto_update_app.cs", "Access-control mutation", "handle.SetAccessControl(security);"),
+            Tuple.Create("dependencies/YouTubeMusicMigrate/youtube_music_tidy_app.ps1", "Access-control mutation", "New-Object System.Security.AccessControl.FileSecurity"),
+            Tuple.Create("dependencies/YouTubeMusicMigrate/youtube_music_tidy_app.ps1", "Access-control mutation", "[System.IO.File]::SetAccessControl($Path, $acl)"),
             Tuple.Create("tools/AppLauncherTests.cpp", "Profile storage", "%LOCALAPPDATA%"),
             Tuple.Create("tools/SecureDesktopControlTests.cs", "Access-control mutation", "new DirectorySecurity()")
         };
@@ -3335,21 +3343,31 @@ static class RepoTools
                     }
                     else
                     {
-                        try
+                        for (int createAttempt = 1; createAttempt <= 3; createAttempt++)
                         {
-                            RunRequiredWithRetry("gh", "release create " + QuoteArg(tag) + " --repo " + QuoteArg(repository) + " --draft --target " + QuoteArg(fullSha) + " --title " + QuoteArg(tag) + " --notes-file " + QuoteArg(notesPath), root, 120000, 3);
-                            createdDraft = true;
-                        }
-                        catch
-                        {
-                            GitHubReleaseInfo createdRelease = TryViewGitHubRelease(repository, tag, root);
-                            if (createdRelease == null || !createdRelease.isDraft)
+                            try
                             {
-                                throw;
+                                RunRequiredWithRetry("gh", "release create " + QuoteArg(tag) + " --repo " + QuoteArg(repository) + " --draft --target " + QuoteArg(fullSha) + " --title " + QuoteArg(tag) + " --notes-file " + QuoteArg(notesPath), root, 120000, 1);
+                                createdDraft = true;
+                                break;
                             }
+                            catch
+                            {
+                                GitHubReleaseInfo createdRelease = TryViewGitHubRelease(repository, tag, root);
+                                if (createdRelease != null && createdRelease.isDraft)
+                                {
+                                    createdDraft = true;
+                                    Console.Error.WriteLine("WARNING: release create reported failure, but draft release " + tag + " exists; continuing with upload.");
+                                    break;
+                                }
 
-                            createdDraft = true;
-                            Console.Error.WriteLine("WARNING: release create reported failure, but draft release " + tag + " exists; continuing with upload.");
+                                if (createAttempt >= 3)
+                                    throw;
+
+                                int retryDelayMs = 2000 * createAttempt;
+                                Console.Error.WriteLine("WARNING: release create failed and no draft exists yet; retrying attempt " + (createAttempt + 1).ToString() + "/3 after " + retryDelayMs.ToString() + " ms.");
+                                System.Threading.Thread.Sleep(retryDelayMs);
+                            }
                         }
                     }
 
@@ -3828,7 +3846,7 @@ static class RepoTools
             return false;
         if (!Path.GetFileNameWithoutExtension(file).Equals("gh", StringComparison.OrdinalIgnoreCase))
             return false;
-        if (!Regex.IsMatch(arguments ?? "", @"(^|\s)(release\s+(list|view|edit|upload|delete|delete-asset|create)|api)\b", RegexOptions.IgnoreCase))
+        if (!Regex.IsMatch(arguments ?? "", @"(^|\s)(release\s+(list|view|edit|upload|delete|delete-asset)|api)\b", RegexOptions.IgnoreCase))
             return false;
 
         string text = (result.Output ?? "") + "\n" + (result.Error ?? "");

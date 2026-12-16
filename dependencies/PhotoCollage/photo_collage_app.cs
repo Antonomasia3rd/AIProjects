@@ -513,27 +513,23 @@ static class PhotoCollage
                 g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                 for (int i = 0; i < files.Count; ++i)
                 {
-                    Image img = null;
+                    int x = (rendered % o.Cols) * photoW;
+                    int y = (rendered / o.Cols) * photoH;
                     try
                     {
-                        img = Image.FromFile(files[i]);
-                        ApplyExifOrientation(img);
+                        using (Image img = Image.FromFile(files[i]))
+                        {
+                            ApplyExifOrientation(img);
+                            DrawImagePreserveAspect(g, img, x, y, photoW, photoH);
+                        }
                     }
                     catch (Exception ex)
                     {
-                        if (img != null)
-                            img.Dispose();
+                        g.FillRectangle(Brushes.White, x, y, photoW, photoH);
                         if (!IsRecoverableImageException(ex))
                             throw;
                         Log(o, "WARNING: Skipped image that became unreadable during rendering: " + files[i] + " (" + ex.Message + ")");
                         continue;
-                    }
-
-                    using (img)
-                    {
-                        int x = (rendered % o.Cols) * photoW;
-                        int y = (rendered / o.Cols) * photoH;
-                        DrawImagePreserveAspect(g, img, x, y, photoW, photoH);
                     }
                     rendered++;
                     Log(o, "[" + rendered + "/" + files.Count + "] " + Path.GetFileName(files[i]));

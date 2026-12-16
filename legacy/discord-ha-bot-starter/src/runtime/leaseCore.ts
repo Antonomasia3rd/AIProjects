@@ -71,18 +71,29 @@ export class LeaseElectorCore {
     // Abort first: an in-flight login must destroy its unpublished client too.
     this.ownerSignal?.abort(); this.ownerSignal = null;
     this.log(reason);
+    let lostPromise: Promise<void>;
     try {
-      this.pendingLost = Promise.resolve(this.lost()).catch(error => this.log("Leader workload stop failed", error));
+      lostPromise = Promise.resolve(this.lost());
     } catch (error) {
       this.log("Leader workload stop failed", error);
-      this.pendingLost = Promise.resolve();
+      lostPromise = Promise.resolve();
     }
+    this.pendingLost = lostPromise.catch(error => this.log("Leader workload stop failed", error));
     if (this.options.enabled) {
-      this.pendingRelease = bounded(this.store.release(epoch), this.options.operationMs, this.clock)
+      const releaseNow = () => bounded(this.store.release(epoch), this.options.operationMs, this.clock);
+      this.pendingRelease = bounded(lostPromise, this.options.operationMs, this.clock)
+        .then(releaseNow, error => {
+          this.log("Leader workload stop failed or timed out before lease release", error);
+          return releaseNow();
+        })
         .catch(error => this.log("Lease release failed; server expiry remains authoritative", error));
     }
   }
   stop(): void { this.stopSignal.abort(); this.demote("Leader elector stopped"); }
+  async waitForLost(): Promise<void> {
+    await bounded(this.pendingLost, this.options.operationMs, this.clock)
+      .catch(error => this.log("Leader workload stop timed out during shutdown", error));
+  }
   async waitForRelease(): Promise<void> { await this.pendingRelease; }
   private async sleep(milliseconds: number, signal = this.stopSignal.signal): Promise<void> {
     // This resolved-by-timer promise also gets cancelled when shutdown/demotion

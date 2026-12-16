@@ -1632,16 +1632,21 @@ DWORD WINAPI TouchpadThreadProc(LPVOID) {
         reinterpret_cast<LPCWSTR>(&MsgWndProc),
         &modInst);
 
+    constexpr LPCWSTR kMsgWndClassName = L"WindhawkTouchpadTouchGesturesRawWnd";
     WNDCLASSW wc = {};
     wc.lpfnWndProc = MsgWndProc;
     wc.hInstance = modInst;
-    wc.lpszClassName = L"WindhawkTouchpadTouchGesturesRawWnd";
+    wc.lpszClassName = kMsgWndClassName;
     const ATOM wndClassAtom = RegisterClassW(&wc);
+    const bool classReady =
+        (wndClassAtom != 0) || (GetLastError() == ERROR_CLASS_ALREADY_EXISTS);
 
-    if (wndClassAtom) {
+    if (classReady) {
         g_msgWindow = CreateWindowExW(
             0,
-            reinterpret_cast<LPCWSTR>(static_cast<uintptr_t>(wndClassAtom)),
+            wndClassAtom
+                ? reinterpret_cast<LPCWSTR>(static_cast<uintptr_t>(wndClassAtom))
+                : kMsgWndClassName,
             L"",
             0,
             0, 0, 0, 0,
@@ -1703,7 +1708,8 @@ DWORD WINAPI TouchpadThreadProc(LPVOID) {
         startExplorerSyncIfReady();
     }
 
-    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+    while (!g_shuttingDown.load(std::memory_order_acquire) &&
+           GetMessageW(&msg, nullptr, 0, 0) > 0) {
         if ((msg.hwnd == nullptr || msg.hwnd == g_msgWindow) &&
             msg.message == WM_APP_AFTER_INIT) {
             startExplorerSyncIfReady();
@@ -1831,8 +1837,19 @@ BOOL Wh_ModInit() {
         Wh_Log(L"Worker thread failed to initialize message window (wait=%lu, ready=%d).",
                waitRes, g_msgWindowReady.load(std::memory_order_acquire) ? 1 : 0);
         g_shuttingDown.store(true, std::memory_order_release);
-        PostThreadMessageW(threadId, WM_QUIT, 0, 0);
-        const DWORD joinRes = WaitForSingleObject(g_thread, 5000);
+        DWORD joinRes = WAIT_TIMEOUT;
+        const ULONGLONG deadline = GetTickCount64() + 5000;
+        for (;;) {
+            PostThreadMessageW(threadId, WM_QUIT, 0, 0);
+            const ULONGLONG now = GetTickCount64();
+            const DWORD remaining =
+                (now < deadline) ? static_cast<DWORD>(deadline - now) : 0;
+            const DWORD slice = remaining < 50 ? remaining : 50;
+            joinRes = WaitForSingleObject(g_thread, slice);
+            if (joinRes == WAIT_OBJECT_0 || remaining == 0) {
+                break;
+            }
+        }
         const bool timedOut = (joinRes != WAIT_OBJECT_0);
         if (timedOut) {
             g_threadTimedOut.store(true, std::memory_order_release);

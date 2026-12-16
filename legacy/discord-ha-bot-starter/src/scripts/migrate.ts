@@ -51,7 +51,7 @@ async function main() {
         await client.query("COMMIT");
         log.info({ filename }, "Migration applied");
       } catch (error) {
-        await client.query("ROLLBACK");
+        await client.query("ROLLBACK").catch(() => undefined);
         throw error;
       }
     }

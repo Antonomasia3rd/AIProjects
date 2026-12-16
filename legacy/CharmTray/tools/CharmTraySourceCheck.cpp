@@ -191,10 +191,18 @@ int main()
             "Settings charm uses ISettingsPane::Show",
             source,
             "else if (charmId == CHARM_SETTINGS)");
-        RequireContains(
-            "SendInput fallback is available for charm hotkeys",
+        RequireNotContains(
+            "synthetic SendInput hotkey fallback was removed",
             source,
-            "SendInput(count, inputs, sizeof(INPUT))");
+            "SendInput(");
+        RequireContains(
+            "Settings charm falls back to ms-settings: via ShellExecuteW",
+            source,
+            "L\"ms-settings:\"");
+        RequireContains(
+            "single-instance mutex uses user-scoped security descriptor",
+            source,
+            "CreateCurrentUserScopedMutex");
         RequireNotContains(
             "Share charm does not fall back to Win+H (Voice Typing on Windows 10/11)",
             source,
@@ -323,6 +331,10 @@ int main()
             "manifest enables per-monitor DPI awareness",
             manifest,
             ">true/pm</dpiAware>");
+        RequireContains(
+            "manifest enables PerMonitorV2 DPI awareness",
+            manifest,
+            ">PerMonitorV2</dpiAwareness>");
 
         std::cout << "CharmTray source checks passed (" << g_checks << " checks).\n";
         return 0;
