@@ -1273,11 +1273,11 @@ static bool EnsurePackagedLiveTileUpdateStubRegistered(
     std::wstring existingPackageFullName;
     bool hadExistingPackage = FindRegisteredPackageFamilyNameForManifest(manifestInfo, existingPackageFamilyName, existingPackageFullName, lookupFailure);
 
-    static bool s_refreshedWin8BrokerRegistrationThisProcess = false;
+    static std::atomic<bool> s_refreshedWin8BrokerRegistrationThisProcess{false};
     bool refreshExistingPackage = hadExistingPackage &&
         ConfiguredManifestCompatibilityTarget() != ManifestCompatibilityTarget::Windows10 &&
         Win8LiveTileBrokerAppEnabled() &&
-        !s_refreshedWin8BrokerRegistrationThisProcess;
+        !s_refreshedWin8BrokerRegistrationThisProcess.exchange(true);
 
     if (hadExistingPackage && !refreshExistingPackage)
     {
@@ -1288,7 +1288,6 @@ static bool EnsurePackagedLiveTileUpdateStubRegistered(
 
     if (refreshExistingPackage)
     {
-        s_refreshedWin8BrokerRegistrationThisProcess = true;
         Log(GetUiStringsSnapshot()->liveTileExistingPackageRefresh.c_str(),
             existingPackageFullName.c_str());
     }
@@ -1421,8 +1420,8 @@ static bool ForceRegisterWin8HelperManifestForBackgroundTask(
     else
         Log(GetUiStringsSnapshot()->appxManifestExisting.c_str(), manifestPath.c_str());
 
-    static bool refreshedThisProcess = false;
-    if (!refreshedThisProcess)
+    static std::atomic<bool> refreshedThisProcess{false};
+    if (!refreshedThisProcess.load())
     {
         LogText(GetUiStringsSnapshot()->liveTileRegisteringBackgroundTaskManifest);
         std::wstring ps = aip::BuildAppxRegistrationScript(
@@ -1438,7 +1437,7 @@ static bool ForceRegisterWin8HelperManifestForBackgroundTask(
                 failureMessage += FormatWide(GetUiStringsSnapshot()->liveTilePowerShellOutputDetailsSuffix.c_str(), TrimCopy(g_psOut).c_str());
             return false;
         }
-        refreshedThisProcess = true;
+        refreshedThisProcess.store(true);
         LogText(GetUiStringsSnapshot()->liveTileBackgroundTaskRegistrationVerifying);
     }
 
@@ -2017,10 +2016,13 @@ static bool Appx_Update_LiveTile(
     {
         WinrtApartmentGuard apartment(winrt::apartment_type::single_threaded);
 
-        if (!aip::tile_notification::DeliverWinrt(tileXml, failureMessage)) {
+        std::wstring badgeError;
+        if (!aip::tile_notification::DeliverWinrt(tileXml, failureMessage, &badgeError)) {
             LogText(failureMessage);
             return false;
         }
+        if (!badgeError.empty())
+            LogText(L"[!] The tile updated, but Windows could not update its unread badge.");
 
         LogText(GetUiStringsSnapshot()->liveTileUpdateSuccess);
         return true;

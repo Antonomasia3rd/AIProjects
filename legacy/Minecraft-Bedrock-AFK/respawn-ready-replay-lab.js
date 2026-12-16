@@ -169,6 +169,7 @@ function installOnClient (client, options) {
     if (observeTimer) clearTimeout(observeTimer)
     for (const t of replayTimers) clearTimeout(t)
     replayTimers.clear()
+    deathActive = false
     closeLog(`success:${why}`)
   }
 
@@ -518,7 +519,7 @@ function installOnClient (client, options) {
           if (
             normalized === 'player_action' &&
             String(runtimeOf(params)) === String(selfRuntimeId) &&
-            (params?.action === 'stop_sleeping' || params?.action === 6 || params?.action === '6')
+            (params?.action === 'stop_sleeping' || params?.action === 'respawn' || params?.action === 6 || params?.action === '6')
           ) {
             const now = Date.now()
             record('finalizer-out', {

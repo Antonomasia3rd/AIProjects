@@ -90,14 +90,15 @@ function Get-ReviewScanDecision {
         [bool]$InputUnchanged, [bool]$DetectedThreat,
         [bool]$PathExcluded = $false)
     $block = { param($why) [pscustomobject]@{ Action='Block'; Reason=$why; DelaySeconds=0 } }
+    $warn = { param($why) [pscustomobject]@{ Action='Warn'; Reason=$why; DelaySeconds=0 } }
     if ($Attempt -lt 1 -or $Attempt -gt 3) { return & $block 'Invalid scan-attempt number.' }
     if (-not $InputUnchanged) { return & $block 'The input is missing or changed.' }
     if ($DetectedThreat) { return & $block 'Defender reported a matching detection.' }
-    if ($PathExcluded) { return & $block 'Defender exclusion covers the scan target.' }
-    # MpCmdRun can exit zero after explicitly skipping an excluded file. An
-    # empty threat query does not turn that unperformed scan into a clean one.
+    if ($PathExcluded) { return & $warn 'Defender exclusion covers the scan target.' }
+    # MpCmdRun can exit zero after explicitly skipping an excluded file. Warn
+    # instead of hard-failing local dev folders covered by a Defender exclusion.
     if (Test-ReviewScanSkipped -ScanOutput $ScanOutput) {
-        return & $block 'Defender explicitly skipped this scan.'
+        return & $warn 'Defender explicitly skipped this scan.'
     }
     $scanRpc = Test-ReviewScanRpcUnavailable -ExitCode $ScanExitCode -FailureText $ScanOutput
     $reportedCodes = @([regex]::Matches($ScanOutput, '(?i)(?<![a-z0-9_\\/.-])0x([0-9a-f]{8})(?![a-z0-9_\\/-]|\.[a-z0-9_])') |

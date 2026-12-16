@@ -46,7 +46,8 @@ function hasGlobalProfileWriteAccess(interaction: ChatInputCommandInteraction): 
 }
 
 function ensureHomeGuild(interaction: ChatInputCommandInteraction): void {
-  if (!config.DISCORD_GUILD_ID || interaction.guildId !== config.DISCORD_GUILD_ID) {
+  const configuredGuildId = config.DISCORD_GUILD_ID?.trim();
+  if (!configuredGuildId || interaction.guildId !== configuredGuildId) {
     throw new Error(
       "Global bot-profile changes are only allowed from Nifibot's configured home guild."
     );

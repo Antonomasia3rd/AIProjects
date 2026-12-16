@@ -11,11 +11,16 @@ $engine = Get-ChildItem -LiteralPath (Join-Path $Windhawk 'Engine') -Directory |
     Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
 if (-not $engine) { throw 'No installed Windhawk engine was found.' }
 $importLibrary = Join-Path $engine.FullName '64\windhawk.lib'
+$apiHeader = Get-ChildItem -LiteralPath $Windhawk -Filter 'windhawk_api.h' -Recurse -File -ErrorAction SilentlyContinue |
+    Sort-Object FullName -Descending |
+    Select-Object -First 1
+if (-not $apiHeader) { throw "Missing input: windhawk_api.h under $Windhawk" }
+$apiDir = $apiHeader.DirectoryName
 foreach ($inputPath in @($source, $compiler, $importLibrary)) {
     if (-not (Test-Path -LiteralPath $inputPath -PathType Leaf)) { throw "Missing input: $inputPath" }
 }
 if (-not $OutputDirectory) {
-    $OutputDirectory = Join-Path $PSScriptRoot '..\..\..\analysis\logonui-back-2026-10-26\candidate-validation'
+    $OutputDirectory = Join-Path $PSScriptRoot 'build'
 }
 $OutputDirectory = [System.IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
@@ -34,12 +39,12 @@ function Get-StringMacro([string]$name, [string]$value) {
     if ($escapeQuotes) { return $definition.Replace('"', '\"') }
     return $definition
 }
-$arguments = @('-std=c++23', '-O2', '-shared', '-target', 'x86_64-w64-mingw32',
+$arguments = @('-std=c++23', '-O2', '-Wall', '-Wextra', '-Werror', '-shared', '-target', 'x86_64-w64-mingw32',
     '-DUNICODE', '-D_UNICODE', '-DWINVER=0x0A00', '-D_WIN32_WINNT=0x0A00',
     '-D_WIN32_IE=0x0A00', '-DNTDDI_VERSION=0x0A000008', '-D__USE_MINGW_ANSI_STDIO=0',
     '-DWH_MOD', (Get-StringMacro 'WH_MOD_ID' 'logonui-tweaks'),
     (Get-StringMacro 'WH_MOD_VERSION' $version),
-    '-include', 'windhawk_api.h', $source, $importLibrary,
+    "-I$apiDir", '-include', 'windhawk_api.h', $source, $importLibrary,
     '-ladvapi32', '-lole32', '-loleaut32', '-lruntimeobject', '-lgdi32', '-lwtsapi32',
     '-Wl,--export-all-symbols', '-o', $output)
 & $compiler @arguments 2>&1 | Tee-Object -FilePath (Join-Path $OutputDirectory 'candidate-build.log')

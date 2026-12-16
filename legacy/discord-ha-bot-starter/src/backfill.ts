@@ -9,7 +9,6 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import readline from "node:readline";
 import { createGzip, createGunzip } from "node:zlib";
-import { once } from "node:events";
 import { finished } from "node:stream/promises";
 import { config } from "./config.js";
 import { getGuildSettings, type GuildSettings } from "./guildSettings.js";
@@ -247,6 +246,58 @@ function latestManifestPath(guildId: string): string {
   return path.join(stageDirectory(guildId), "latest.json");
 }
 
+async function waitForDrain(
+  stream: ReturnType<typeof createGzip>,
+  shouldAbort: () => boolean,
+  getError: () => Error | null
+): Promise<void> {
+  const existingError = getError();
+  if (existingError) throw existingError;
+  if (shouldAbort() || stream.destroyed || stream.closed || stream.writableEnded) {
+    return;
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      stream.off("drain", onDrain);
+      stream.off("close", onClose);
+      stream.off("finish", onClose);
+      stream.off("error", onError);
+      clearInterval(abortTimer);
+    };
+    const onDrain = () => {
+      cleanup();
+      resolve();
+    };
+    const onClose = () => {
+      cleanup();
+      const err = getError();
+      if (err) reject(err);
+      else resolve();
+    };
+    const onError = (error: Error) => {
+      cleanup();
+      reject(error);
+    };
+    const abortTimer = setInterval(() => {
+      const err = getError();
+      if (err) {
+        cleanup();
+        reject(err);
+      } else if (shouldAbort() || stream.destroyed || stream.closed || stream.writableEnded) {
+        cleanup();
+        resolve();
+      }
+    }, 100);
+    abortTimer.unref();
+
+    stream.once("drain", onDrain);
+    stream.once("close", onClose);
+    stream.once("finish", onClose);
+    stream.once("error", onError);
+  });
+}
+
 export async function getLatestHistoryStage(
   guildId: string
 ): Promise<HistoryStageManifest | null> {
@@ -364,7 +415,7 @@ async function runHistoryScan(
             job.messagesProcessed += 1;
 
             if (!gzip!.write(line, "utf8")) {
-              await once(gzip!, "drain");
+              await waitForDrain(gzip!, () => job.cancelled, () => streamState.error);
             }
             if (streamState.error) throw streamState.error;
           }
@@ -409,11 +460,19 @@ async function runHistoryScan(
         stagePath
       };
 
+      const manifestPath = latestManifestPath(guild.id);
+      const tempManifestPath = `${manifestPath}.${process.pid}.${Date.now()}.tmp`;
       await fsp.writeFile(
-        latestManifestPath(guild.id),
+        tempManifestPath,
         JSON.stringify(manifest, null, 2),
         "utf8"
       );
+      try {
+        await fsp.rename(tempManifestPath, manifestPath);
+      } catch (renameError) {
+        await fsp.unlink(tempManifestPath).catch(() => undefined);
+        throw renameError;
+      }
     } else if (stagePath) {
       await fsp.unlink(stagePath).catch(() => undefined);
       job.stagePath = null;

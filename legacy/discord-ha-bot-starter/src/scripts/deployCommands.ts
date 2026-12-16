@@ -3,7 +3,8 @@ import { config } from "../config.js";
 import { commands } from "../commands/index.js";
 
 async function main() {
-  if (!config.DISCORD_GUILD_ID?.trim()) {
+  const configuredGuildId = config.DISCORD_GUILD_ID?.trim();
+  if (!configuredGuildId) {
     console.log("DISCORD_GUILD_ID is not set; skipping guild command deployment.");
     return;
   }
@@ -14,7 +15,7 @@ async function main() {
   await rest.put(
     Routes.applicationGuildCommands(
       config.DISCORD_CLIENT_ID,
-      config.DISCORD_GUILD_ID
+      configuredGuildId
     ),
     { body }
   );

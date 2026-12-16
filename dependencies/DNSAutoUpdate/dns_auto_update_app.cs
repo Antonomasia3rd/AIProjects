@@ -1099,11 +1099,44 @@ static class DNSAutoUpdate
         }
     }
 
+    static bool IsCurrentProcessLocalSystem()
+    {
+        try
+        {
+            using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+            {
+                return identity != null && identity.User != null &&
+                    identity.User.IsWellKnown(WellKnownSidType.LocalSystemSid);
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     static bool IsPrivilegedControlEventSid(SecurityIdentifier sid)
     {
-        return sid != null && (
-            sid.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) ||
-            sid.IsWellKnown(WellKnownSidType.LocalSystemSid));
+        if (sid == null)
+            return false;
+        if (sid.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) ||
+            sid.IsWellKnown(WellKnownSidType.LocalSystemSid))
+            return true;
+        if (IsCurrentProcessElevated())
+        {
+            try
+            {
+                using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+                {
+                    if (identity != null && identity.User != null && identity.User.Equals(sid))
+                        return true;
+                }
+            }
+            catch
+            {
+            }
+        }
+        return false;
     }
 
     static void VerifyExistingControlEventSecurity(EventWaitHandle handle, string name)
@@ -1142,6 +1175,16 @@ static class DNSAutoUpdate
     static EventWaitHandleSecurity BuildControlEventSecurity()
     {
         var security = new EventWaitHandleSecurity();
+        if (IsCurrentProcessElevated() && !IsCurrentProcessLocalSystem())
+        {
+            try
+            {
+                security.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null));
+            }
+            catch
+            {
+            }
+        }
         security.SetAccessRuleProtection(true, false);
         security.AddAccessRule(new EventWaitHandleAccessRule(
             new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
@@ -1357,6 +1400,7 @@ static class DNSAutoUpdate
         bool forcedCycle = false;
         Mutex ownedZoneMutex = null;
         string ownedZone = null;
+        bool ownedZonePrivileged = false;
         try
         {
             LogStart(settings, settings.Enabled
@@ -1367,7 +1411,7 @@ static class DNSAutoUpdate
             {
                 if (!settings.Enabled)
                 {
-                    ReleaseZoneOwnership(ref ownedZoneMutex, ref ownedZone);
+                    ReleaseZoneOwnership(ref ownedZoneMutex, ref ownedZone, ref ownedZonePrivileged);
                     SetStatus("Disabled - configure Enabled to begin");
                 }
                 else if (IsPaused() && !forcedCycle)
@@ -1378,7 +1422,7 @@ static class DNSAutoUpdate
                 {
                     forcedCycle = false;
                     List<string> managed = ValidateAndBuildManagedRecordNames(settings);
-                    if (!EnsureZoneOwnership(settings.ZoneName, ref ownedZoneMutex, ref ownedZone))
+                    if (!EnsureZoneOwnership(settings.ZoneName, settings.WhatIf, ref ownedZoneMutex, ref ownedZone, ref ownedZonePrivileged))
                     {
                         SetStatus("Zone owned by another local profile");
                         Log(settings, "ERROR: Another local DNSAutoUpdate profile owns zone " +
@@ -1465,18 +1509,28 @@ static class DNSAutoUpdate
         }
         finally
         {
-            ReleaseZoneOwnership(ref ownedZoneMutex, ref ownedZone);
+            ReleaseZoneOwnership(ref ownedZoneMutex, ref ownedZone, ref ownedZonePrivileged);
         }
+    }
+
+    static bool ShouldRequirePrivilegedZoneMutex(bool whatIf)
+    {
+        return !whatIf && IsCurrentProcessElevated();
     }
 
     static bool EnsureZoneOwnership(
         string zone,
+        bool whatIf,
         ref Mutex ownedMutex,
-        ref string ownedZone)
+        ref string ownedZone,
+        ref bool ownedZonePrivileged)
     {
-        if (ownedMutex != null && String.Equals(ownedZone, zone, StringComparison.OrdinalIgnoreCase))
+        bool requirePrivileged = ShouldRequirePrivilegedZoneMutex(whatIf);
+        if (ownedMutex != null &&
+            String.Equals(ownedZone, zone, StringComparison.OrdinalIgnoreCase) &&
+            (!requirePrivileged || ownedZonePrivileged))
             return true;
-        ReleaseZoneOwnership(ref ownedMutex, ref ownedZone);
+        ReleaseZoneOwnership(ref ownedMutex, ref ownedZone, ref ownedZonePrivileged);
         bool zoneCreated;
         Mutex candidate;
         try
@@ -1485,7 +1539,7 @@ static class DNSAutoUpdate
                 false,
                 @"Global\AIProjects.DNSAutoUpdate.Zone." + StableTextHash(zone),
                 true,
-                true,
+                requirePrivileged,
                 out zoneCreated);
         }
         catch (UnauthorizedAccessException ex)
@@ -1505,6 +1559,7 @@ static class DNSAutoUpdate
             }
             ownedMutex = candidate;
             ownedZone = zone;
+            ownedZonePrivileged = requirePrivileged;
             return true;
         }
         catch
@@ -1519,11 +1574,12 @@ static class DNSAutoUpdate
         }
     }
 
-    static void ReleaseZoneOwnership(ref Mutex ownedMutex, ref string ownedZone)
+    static void ReleaseZoneOwnership(ref Mutex ownedMutex, ref string ownedZone, ref bool ownedZonePrivileged)
     {
         Mutex releasing = ownedMutex;
         ownedMutex = null;
         ownedZone = null;
+        ownedZonePrivileged = false;
         if (releasing == null)
             return;
         try { releasing.ReleaseMutex(); }
@@ -1541,9 +1597,10 @@ static class DNSAutoUpdate
             StableTextHash(options.ZoneName);
         bool zoneCreated;
         Mutex createdZoneMutex;
+        bool privilegedOnly = ShouldRequirePrivilegedZoneMutex(options.WhatIf);
         try
         {
-            createdZoneMutex = ManagedNamedObjects.CreateMutex(false, mutexName, true, true, out zoneCreated);
+            createdZoneMutex = ManagedNamedObjects.CreateMutex(false, mutexName, true, privilegedOnly, out zoneCreated);
         }
         catch (UnauthorizedAccessException ex)
         {

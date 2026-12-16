@@ -47,8 +47,13 @@ static int GetInputIdleSeconds()
         return 0;
     }
 
-    DWORD now = GetTickCount();
-    return static_cast<int>((now - info.dwTime) / 1000);
+    const DWORD now = GetTickCount();
+    const DWORD elapsedMs = static_cast<DWORD>(now - info.dwTime);
+    if (elapsedMs >= 0x80000000u)
+    {
+        return 0;
+    }
+    return static_cast<int>(elapsedMs / 1000u);
 }
 
 static SystemStats GetSystemStats()
@@ -448,14 +453,36 @@ static void ApplyPatternCensorRules(std::wstring& title, const std::wstring& raw
     bool applyPatternOnRaw = GetCachedApplyPatternOnRaw(IniReadRaw(L"censor_map", L"apply_pattern_on_raw", L"false"));
     std::wstring rawRules = IniReadS(L"censor_map", L"pattern_replace", L"");
     auto rules = GetCompiledPatternCensorRules(rawRules);
+    if (applyPatternOnRaw)
+    {
+        std::wstring candidate = rawTitle;
+        bool matchedAny = false;
+        for (const auto& rule : *rules)
+        {
+            try
+            {
+                if (!std::regex_search(candidate, rule.pattern))
+                {
+                    continue;
+                }
+                candidate = std::regex_replace(candidate, rule.pattern, rule.replacement);
+                matchedAny = true;
+            }
+            catch (const std::exception&)
+            {
+                ReportPatternRuntimeFailureOnce(rawRules, rule.patternText);
+            }
+        }
+        if (matchedAny)
+        {
+            title = std::move(candidate);
+        }
+        return;
+    }
     for (const auto& rule : *rules)
     {
         try
         {
-            if (applyPatternOnRaw && !std::regex_search(rawTitle, rule.pattern))
-            {
-                continue;
-            }
             title = std::regex_replace(title, rule.pattern, rule.replacement);
         }
         catch (const std::exception&)

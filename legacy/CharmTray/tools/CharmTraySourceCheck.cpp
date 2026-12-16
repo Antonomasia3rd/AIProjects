@@ -195,6 +195,18 @@ int main()
             "SendInput fallback is available for charm hotkeys",
             source,
             "SendInput(count, inputs, sizeof(INPUT))");
+        RequireNotContains(
+            "Share charm does not fall back to Win+H (Voice Typing on Windows 10/11)",
+            source,
+            "SendCharmHotkey('H')");
+        RequireNotContains(
+            "Start charm does not fall back to fake VK_LWIN",
+            source,
+            "SendCharmHotkey(0)");
+        RequireContains(
+            "CreateMutexW handles ERROR_ACCESS_DENIED for elevated existing instances",
+            source,
+            "mutexError == ERROR_ACCESS_DENIED");
         RequireContains(
             "flyout Show failures are checked",
             source,

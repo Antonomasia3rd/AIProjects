@@ -428,11 +428,6 @@ jobs:
         shell: cmd
         run: tools\TestCapsBlinkEngine.cmd
 
-      - name: Test TaskSchedulerMigration local suite
-        if: needs.detect-projects.outputs.build_task_scheduler_migration == 'true'
-        shell: cmd
-        run: legacy\TaskSchedulerMigration\TestTaskSchedulerMigration.cmd
-
       - name: Test Windows-native C++ suites
         shell: pwsh
         run: |
@@ -552,6 +547,11 @@ jobs:
           SKIP_ARGS: ${{ needs.detect-projects.outputs.skip_args }}
           SKIP_CONTENT_RUNTIME_TESTS: '1'
         run: .github\scripts\build-windows.cmd %SKIP_ARGS%
+
+      - name: Test TaskSchedulerMigration local suite
+        if: needs.detect-projects.outputs.build_task_scheduler_migration == 'true'
+        shell: cmd
+        run: legacy\TaskSchedulerMigration\TestTaskSchedulerMigration.cmd
 
       - name: Write artifact checksum summary
         shell: cmd

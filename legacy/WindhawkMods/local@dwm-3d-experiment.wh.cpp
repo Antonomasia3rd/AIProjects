@@ -1759,14 +1759,18 @@ BOOL Wh_ModInit()
         return FALSE;
     }
     g_buildNumber = osVersion.dwBuildNumber;
-    if (g_buildNumber < os_build::build_w10_2004 ||
-        g_buildNumber > os_build::build_w11_25h2)
+    if (g_buildNumber < os_build::build_w10_2004)
     {
-        Wh_Log(L"Unsupported Windows build: %lu (supported: %lu-%lu)",
+        Wh_Log(L"Unsupported Windows build: %lu (minimum supported: %lu)",
                g_buildNumber,
-               static_cast<ULONG>(os_build::build_w10_2004),
-               static_cast<ULONG>(os_build::build_w11_25h2));
+               static_cast<ULONG>(os_build::build_w10_2004));
         return FALSE;
+    }
+    if (g_buildNumber > os_build::build_w11_25h2)
+    {
+        Wh_Log(L"Windows build %lu is newer than last tested build %lu; proceeding with 24H2+ offsets",
+               g_buildNumber,
+               static_cast<ULONG>(os_build::build_w11_25h2));
     }
 
     g_unloading.store(false, std::memory_order_release);
@@ -2038,8 +2042,15 @@ void Wh_ModBeforeUninit()
 
     const LONG remainingCalls = DrainActiveHookCalls(L"Wh_ModBeforeUninit");
 
+    bool proxiesStillTracked = false;
+    if (remainingCalls == 0)
+    {
+        std::lock_guard<std::mutex> lock(g_mapsMutex);
+        proxiesStillTracked = !g_windowMap.empty() || !g_transitionVisualMap.empty();
+    }
     const bool cleanupIncomplete =
-        hasTrackedProxies && !g_compositorCleanupDone.load(std::memory_order_acquire);
+        proxiesStillTracked ||
+        (hasTrackedProxies && !g_compositorCleanupDone.load(std::memory_order_acquire));
     if (cleanupIncomplete && remainingCalls == 0)
     {
         HMODULE pinned = nullptr;
@@ -2047,8 +2058,8 @@ void Wh_ModBeforeUninit()
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
             reinterpret_cast<LPCWSTR>(&Wh_ModBeforeUninit),
             &pinned);
-        Wh_Log(L"Pinning module on unload (cleanupIncomplete=%d)",
-               int(cleanupIncomplete));
+        Wh_Log(L"Pinning module on unload (cleanupIncomplete=%d, proxiesStillTracked=%d)",
+               int(cleanupIncomplete), int(proxiesStillTracked));
     }
 }
 
@@ -2056,7 +2067,26 @@ void Wh_ModUninit()
 {
     Wh_Log(L"Uninit");
     g_unloading.store(true, std::memory_order_release);
+    g_pendingCompositorCleanup.store(false, std::memory_order_release);
     // Re-drain after Windhawk removes hooks so any call that entered between
     // Wh_ModBeforeUninit returning and unhooking completing drains safely.
-    DrainActiveHookCalls(L"Wh_ModUninit");
+    const LONG remainingCalls = DrainActiveHookCalls(L"Wh_ModUninit");
+    if (remainingCalls == 0)
+    {
+        bool proxiesStillTracked = false;
+        {
+            std::lock_guard<std::mutex> lock(g_mapsMutex);
+            proxiesStillTracked = !g_windowMap.empty() || !g_transitionVisualMap.empty();
+        }
+        if (proxiesStillTracked || !g_compositorCleanupDone.load(std::memory_order_acquire))
+        {
+            HMODULE pinned = nullptr;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&Wh_ModUninit),
+                &pinned);
+            Wh_Log(L"Wh_ModUninit: compositor cleanup incomplete (proxiesStillTracked=%d); pinning module",
+                   int(proxiesStillTracked));
+        }
+    }
 }

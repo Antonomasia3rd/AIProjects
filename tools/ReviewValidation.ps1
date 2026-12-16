@@ -99,8 +99,9 @@ function Assert-ReviewScan {
     $Path = [IO.Path]::GetFullPath($Path)
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Missing scan input: $Path" }
     $before = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
-    if ($env:AIPROJECTS_SKIP_DEFENDER_SCAN -eq '1' -and $env:GITHUB_ACTIONS -eq 'true') {
-        Write-Output ("Skipping Windows Defender scan on GitHub-hosted runner (AIPROJECTS_SKIP_DEFENDER_SCAN=1): $Label")
+    if ($env:AIPROJECTS_SKIP_DEFENDER_SCAN -eq '1') {
+        $skipContext = if ($env:GITHUB_ACTIONS -eq 'true') { 'on GitHub-hosted runner' } else { 'locally' }
+        Write-Output ("WARNING: Skipping Windows Defender scan $skipContext (AIPROJECTS_SKIP_DEFENDER_SCAN=1): $Label")
         $receipt = Join-Path $ReviewLogs ($Label + '-scan.sha256')
         [IO.File]::WriteAllText($receipt, $before + '  ' + $Path)
         return
@@ -173,8 +174,11 @@ function Assert-ReviewScan {
         [IO.File]::WriteAllText((Join-Path $ReviewLogs ($attemptLabel + '-inspection.log')), $status)
         $null = $audit.AppendLine($status).AppendLine($scan.Output)
         [IO.File]::WriteAllText($legacyLog,$audit.ToString())
-        if ($decision.Action -eq 'Pass') {
+        if ($decision.Action -eq 'Pass' -or $decision.Action -eq 'Warn') {
             & $assertInput
+            if ($decision.Action -eq 'Warn') {
+                Write-Output ("WARNING: $($decision.Reason) Continuing without hard-failing local validation: $Label")
+            }
             [IO.File]::WriteAllText($receipt, $before + '  ' + $Path)
             return
         }

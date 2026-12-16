@@ -212,7 +212,7 @@ static void TestCalendarStatusPresentationHost()
             }return true;};
         const auto allFrame=ComposeTileInstance(allCfg.tiles[3],connectedState,SmtcMediaSnapshot{},true);
         Check(allFrame.calendarSource&&allFrame.detailRows.size()==2&&allFrame.detailRows[0].primary==L"Earlier shared meeting"&&allFrame.detailRows[1].primary==L"Later primary meeting"&&
-            httpCalls==6&&decrypts==2&&lists==1&&hidden&&authorizations==0&&browsers==0,
+            httpCalls==6&&decrypts==2&&lists==1&&!hidden&&authorizations==0&&browsers==0,
             "all-calendars composition aggregates chronologically sorted rows with colliding raw IDs through one injected token and calendar list");
         ComposeTileInstance(allCfg.tiles[3],connectedState,SmtcMediaSnapshot{},false);
         Check(httpCalls==6&&lists==1&&decrypts==2,"unchanged all-calendar composition reuses its provider deadline and protected credential cache");

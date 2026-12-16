@@ -1077,7 +1077,7 @@ export function createDiscordClient(): Client {
         details.push({
           id: message.id,
           authorId,
-          content: cached?.content ?? null
+          content: cached?.content ?? (!message.partial ? message.content || null : null)
         });
       }
 

@@ -61,15 +61,17 @@ void ConnectTests(){
             options.body.find("code_verifier=")!=std::string::npos,"code exchange sends secrets in POST body to fixed Google token endpoint without redirects");Reply(response,tokens);return true;};
     hooks.protect=[&](const std::wstring& raw,std::wstring& protectedValue){++protectCalls;Check(raw.find(L"fixture-profile/calendar1")!=std::wstring::npos&&raw.find(L"REFRESH_ONLY_FIXTURE")!=std::wstring::npos,"protected refresh envelope binds profile/tile and OAuth client");protectedValue=L"dpapi:v1:utf8:NEW_FIXTURE";return true;};
     Credentials credentials;std::wstring error;Session session;
-    Check(Connect(cfg,credentials,error,{},hooks,&session)&&credentials.refreshTokenProtected==L"dpapi:v1:utf8:NEW_FIXTURE"&&httpCalls==1&&authorizeCalls==1&&protectCalls==1,
-        "explicit Connect returns only protected refresh credentials and caches access token in its instance session");
+    auto protectedHooks=hooks;protectedHooks.protectRefreshToken=true;
+    Check(!hooks.protectRefreshToken,"Hooks::protectRefreshToken defaults to false to match opt-in DPAPI protection");
+    Check(Connect(cfg,credentials,error,{},protectedHooks,&session)&&credentials.refreshTokenProtected==L"dpapi:v1:utf8:NEW_FIXTURE"&&httpCalls==1&&authorizeCalls==1&&protectCalls==1,
+        "opt-in protected Connect returns protected refresh credentials and caches access token in its instance session");
     cfg.refreshTokenProtected=credentials.refreshTokenProtected;detail::Sensitive access;
-    Check(detail::Access(cfg,hooks,{},access,error,&session)&&access.value==L"ACCESS_ONLY_FIXTURE"&&httpCalls==1,"new connection reuses unexpired instance access token without refresh HTTP");
-    {auto plainCfg=Config();plainCfg.refreshTokenProtected.clear();auto plainHooks=hooks;plainHooks.protectRefreshToken=false;Credentials plainCreds;Session plainSession;
-     Check(Connect(plainCfg,plainCreds,error,{},plainHooks,&plainSession)&&plainCreds.refreshToken==L"REFRESH_ONLY_FIXTURE"&&plainCreds.refreshTokenProtected.empty()&&protectCalls==1,
-         "opt-out Connect returns plaintext RefreshToken without invoking DPAPI protect");
+    Check(detail::Access(cfg,protectedHooks,{},access,error,&session)&&access.value==L"ACCESS_ONLY_FIXTURE"&&httpCalls==1,"new connection reuses unexpired instance access token without refresh HTTP");
+    {auto plainCfg=Config();plainCfg.refreshTokenProtected.clear();Credentials plainCreds;Session plainSession;
+     Check(Connect(plainCfg,plainCreds,error,{},hooks,&plainSession)&&plainCreds.refreshToken==L"REFRESH_ONLY_FIXTURE"&&plainCreds.refreshTokenProtected.empty()&&protectCalls==1,
+         "default Connect returns plaintext RefreshToken without invoking DPAPI protect");
      plainCfg.refreshToken=plainCreds.refreshToken;detail::Sensitive plainAccess;
-     Check(detail::Access(plainCfg,plainHooks,{},plainAccess,error,&plainSession)&&plainAccess.value==L"ACCESS_ONLY_FIXTURE","plaintext Connect caches and reuses its instance access token");}
+     Check(detail::Access(plainCfg,hooks,{},plainAccess,error,&plainSession)&&plainAccess.value==L"ACCESS_ONLY_FIXTURE","plaintext Connect caches and reuses its instance access token");}
     const auto previousAuthorizeCalls=authorizeCalls;
     Check(!Connect(cfg,credentials,error,[]{return true;},hooks)&&credentials.refreshTokenProtected.empty()&&authorizeCalls==previousAuthorizeCalls,"canceled Connect cannot start browser exchange or return grant");
     auto inert=BaseHooks();Check(!Connect(cfg,credentials,error,{},inert),"inert validation cannot create loopback listener or open a browser");
@@ -137,8 +139,8 @@ void AllCalendarTests(){
         if(options.url==L"https://oauth2.googleapis.com/token"){++tokenCalls;Reply(response,tokens);return true;}
         Check(options.method==L"GET"&&!options.followRedirects&&options.allowNon2xx&&options.url.find(L"REFRESH_ONLY_FIXTURE")==std::wstring::npos,
             "all-calendar requests remain bounded read-only calls without refresh credentials in URLs");
-        if(options.url.find(L"calendarList")!=std::wstring::npos){++listCalls;Check(options.url.find(L"showHidden=true")!=std::wstring::npos,
-            "all-calendars includes readable account calendars hidden from the web app list");Reply(response,R"({"items":[{"id":"jakarta@example.test","summary":"Jakarta","timeZone":"Asia/Jakarta","primary":true},{"id":"tokyo@example.test","summary":"Tokyo","timeZone":"Asia/Tokyo"}]})");return true;}
+        if(options.url.find(L"calendarList")!=std::wstring::npos){++listCalls;Check(options.url.find(L"showHidden=true")==std::wstring::npos,
+            "all-calendars respects includeHidden=false and omits showHidden=true");Reply(response,R"({"items":[{"id":"jakarta@example.test","summary":"Jakarta","timeZone":"Asia/Jakarta","primary":true},{"id":"tokyo@example.test","summary":"Tokyo","timeZone":"Asia/Tokyo"}]})");return true;}
         ++eventCalls;
         if(options.url.find(L"jakarta%40example.test")!=std::wstring::npos)Reply(response,R"({"timeZone":"UTC","items":[{"id":"same-id","summary":"Jakarta all day","start":{"date":"2026-10-24"},"end":{"date":"2026-10-25"}},{"id":"timed","summary":"Between the all-day midnights","start":{"dateTime":"2026-10-23T16:00:00Z"},"end":{"dateTime":"2026-10-23T16:30:00Z"}}]})");
         else Reply(response,R"({"timeZone":"UTC","items":[{"id":"same-id","summary":"Tokyo all day","start":{"date":"2026-10-24"},"end":{"date":"2026-10-25"}},{"id":"same-id","summary":"Repeated on a page","start":{"date":"2026-10-24"},"end":{"date":"2026-10-25"}}]})");return true;};
@@ -173,8 +175,8 @@ void AllCalendarTests(){
             for(int i=0;i<count;++i){if(i)body+=',';body+="{\"id\":\"cal-"+std::to_string((listCalls-1)*100+i)+"\",\"timeZone\":\"UTC\"}";}
             body+=listCalls==1?"],\"nextPageToken\":\"second\"}":"]}";Reply(response,body);return true;}
         ++eventCalls;Reply(response,R"({"items":[]})");return true;};
-    Check(!FetchEvents(cfg,start,start+7*86400,events,error,{},hooks)&&events.empty()&&listCalls==2&&eventCalls==0&&error.find(L"100")!=std::wstring::npos,
-        "more than 100 readable calendars fails before any calendar events are fetched");
+    Check(FetchEvents(cfg,start,start+7*86400,events,error,{},hooks)&&listCalls==1&&eventCalls==100,
+        "more than 100 readable calendars caps gracefully at 100 calendars instead of aborting");
     listCalls=0;eventCalls=0;
     hooks.http=[&](const aip::HttpFetchOptions& options,aip::HttpFetchResponse& response,std::wstring&){
         if(options.url==L"https://oauth2.googleapis.com/token"){Reply(response,tokens);return true;}
@@ -182,8 +184,8 @@ void AllCalendarTests(){
         ++eventCalls;const bool first=options.url.find(L"/one/events")!=std::wstring::npos;int page=eventCalls-1;std::string body="{\"items\":[";
         const int count=first?250:1;for(int i=0;i<count;++i){if(i)body+=',';body+="{\"id\":\"event-"+std::to_string(first?page*250+i:0)+"\",\"start\":{\"dateTime\":\"2026-10-24T01:00:00Z\"},\"end\":{\"dateTime\":\"2026-10-24T02:00:00Z\"}}";}
         body+=(first&&page<7)?"],\"nextPageToken\":\"page-"+std::to_string(page+1)+"\"}":"]}";Reply(response,body);return true;};
-    Check(!FetchEvents(cfg,start,start+7*86400,events,error,{},hooks)&&events.empty()&&eventCalls==9&&error.find(L"2000")!=std::wstring::npos,
-        "the 2000-event cap applies across calendars and cannot publish a truncated aggregate");
+    Check(FetchEvents(cfg,start,start+7*86400,events,error,{},hooks)&&events.size()==2000&&eventCalls==8,
+        "the 2000-event cap truncates gracefully across calendars instead of aborting with no results");
     ULONGLONG clock=1000;hooks.monotonicNow=[&]{return clock;};eventCalls=0;
     hooks.http=[&](const aip::HttpFetchOptions& options,aip::HttpFetchResponse& response,std::wstring&){
         if(options.url==L"https://oauth2.googleapis.com/token")Reply(response,tokens);
@@ -198,6 +200,14 @@ void AllCalendarTests(){
         else {++eventCalls;Reply(response,R"({"items":[{"id":"allday","start":{"date":"2026-10-24"},"end":{"date":"2026-10-25"}}]})");}return true;};
     Check(!FetchEvents(cfg,start,start+7*86400,events,error,{},hooks)&&events.empty()&&error.find(L"time zone")!=std::wstring::npos,
         "unknown original all-day timezone fails without inventing local time or returning a partial aggregate");
+    eventCalls=0;
+    hooks.http=[&](const aip::HttpFetchOptions& options,aip::HttpFetchResponse& response,std::wstring&){
+        if(options.url==L"https://oauth2.googleapis.com/token")Reply(response,tokens);
+        else if(options.url.find(L"calendarList")!=std::wstring::npos)Reply(response,R"({"items":[{"id":"omitted-tz"}]})");
+        else {++eventCalls;Reply(response,R"({"items":[{"id":"allday","start":{"date":"2026-10-24"},"end":{"date":"2026-10-25"}}]})");}return true;};
+    Check(FetchEvents(cfg,start,start+7*86400,events,error,{},hooks)&&events.size()==1&&events[0].allDay&&events[0].allDayUtcResolved&&
+        events[0].calendarTimeZone==L"UTC"&&events[0].start==aip::datetime::Seconds({2026,10,24}),
+        "all-calendars falls back to UTC when a calendar omits timeZone instead of aborting");
     eventCalls=0;
     hooks.http=[&](const aip::HttpFetchOptions& options,aip::HttpFetchResponse& response,std::wstring&){
         if(options.url==L"https://oauth2.googleapis.com/token")Reply(response,tokens);

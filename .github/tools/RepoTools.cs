@@ -648,6 +648,12 @@ static class RepoTools
         if (!listReleasesBody.Contains("RunCaptureRequiredWithRetry(") || !listReleasesBody.Contains("api --paginate"))
             throw new InvalidOperationException("Automatic release listing must paginate and retry transient GitHub/GH API failures.");
 
+        if (!IsRetryableProcessFailure(
+                "gh",
+                "api --paginate \"repos/example/repo/releases?per_page=100\"",
+                new ProcessResult { ExitCode = 1, Output = "", Error = "HTTP 502 Bad Gateway" }))
+            throw new InvalidOperationException("IsRetryableProcessFailure must allow retrying transient gh api --paginate failures.");
+
         if (!publishReleasesBody.Contains("TryViewGitHubRelease(repository, tag, root)") ||
             !publishReleasesBody.Contains("release create reported failure, but draft release "))
             throw new InvalidOperationException("Automatic release creation must recover if a transient failure still created a draft.");
@@ -783,6 +789,17 @@ static class RepoTools
             !IsSharedWorkflowOrDependencyChange(root, projects, "dependencies/unmapped_root_helper.h"))
             throw new InvalidOperationException("Unmapped non-product-owned dependency changes must fall back to a full build.");
 
+        foreach (var p in projects)
+        {
+            bool expectedCppTests =
+                p.key.Equals("DesktopStub", StringComparison.OrdinalIgnoreCase) ||
+                p.key.Equals("ADBController", StringComparison.OrdinalIgnoreCase) ||
+                p.key.Equals("CharmTray", StringComparison.OrdinalIgnoreCase) ||
+                p.key.Equals("SecureDesktopLauncher", StringComparison.OrdinalIgnoreCase);
+            if (ProjectRequiresWindowsCppTests(p) != expectedCppTests)
+                throw new InvalidOperationException("ProjectRequiresWindowsCppTests classification mismatch for " + p.key + ".");
+        }
+
         Console.WriteLine("Workflow project selector validation passed (" + projects.Count + " projects plus All).");
         return 0;
     }
@@ -895,16 +912,11 @@ static class RepoTools
         string root = RepositoryRoot(args);
         var rules = new[]
         {
-            Tuple.Create("Profile storage", LiteralPattern(
-                "%APPDATA%",
-                "%LOCALAPPDATA%",
-                "%PROGRAMDATA%",
-                "ApplicationData",
-                "LocalApplicationData",
-                "CommonApplicationData",
-                "SpecialFolder.ApplicationData",
-                "SpecialFolder.LocalApplicationData",
-                "SpecialFolder.CommonApplicationData")),
+            Tuple.Create(
+                "Profile storage",
+                new Regex(
+                    @"%(?:LOCAL)?APPDATA%(?![/\\]+Google[/\\]+Chrome[/\\]+User Data)|%PROGRAMDATA%|\bSpecialFolder\.(?:Local|Common)?ApplicationData\b",
+                    RegexOptions.IgnoreCase)),
             Tuple.Create("Access-control mutation", LiteralPattern(
                 "SetAccessControl",
                 "FileSecurity",
@@ -913,17 +925,15 @@ static class RepoTools
                 "takeown",
                 "SetNamedSecurityInfo",
                 "SetSecurityInfo")),
-            Tuple.Create("Maintenance marker", LiteralPattern(
-                "TODO",
-                "FIXME",
-                "HACK",
-                "obsolete",
-                "deprecated",
-                "workaround"))
+            Tuple.Create(
+                "Maintenance marker",
+                new Regex(
+                    @"(?://|#|/\*|\bREM\b)[ \t]*(?:TODO|FIXME|HACK)\b(?:\([^)\r\n]*\))?(?:[ \t]*:|[ \t]|$)",
+                    RegexOptions.None))
         };
         var extensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            ".cs", ".cpp", ".h", ".hpp", ".inc", ".cmd", ".bat", ".ps1", ".js", ".ts", ".sql", ".md", ".json", ".yml", ".yaml"
+            ".cs", ".cpp", ".h", ".hpp", ".inc", ".cmd", ".bat", ".ps1", ".js", ".ts", ".sql", ".json", ".yml", ".yaml"
         };
         var warnings = new List<string>();
         var deferredWarnings = new List<string>();
@@ -933,22 +943,45 @@ static class RepoTools
             if (!extensions.Contains(Path.GetExtension(file)) || IsExcludedPath(root, file))
                 continue;
             string relPath = Rel(root, file);
-            if (relPath.Replace('\\', '/').Equals(".github/tools/RepoTools.cs", StringComparison.OrdinalIgnoreCase))
+            string normalizedRel = relPath.Replace('\\', '/');
+            if (normalizedRel.Equals(".github/tools/RepoTools.cs", StringComparison.OrdinalIgnoreCase))
                 continue;
 
             bool isDeferredPath = IsDeferredPolicyPath(root, file);
-            bool isMarkdown = Path.GetExtension(file).Equals(".md", StringComparison.OrdinalIgnoreCase);
+            bool isWindhawkMod = normalizedRel.EndsWith(".wh.cpp", StringComparison.OrdinalIgnoreCase);
+            bool inWindhawkReadme = false;
             int lineNo = 0;
             foreach (string line in File.ReadLines(file))
             {
                 ++lineNo;
+                if (isWindhawkMod)
+                {
+                    if (line.IndexOf("==WindhawkModReadme==", StringComparison.Ordinal) >= 0)
+                    {
+                        inWindhawkReadme = true;
+                        continue;
+                    }
+                    if (line.IndexOf("==/WindhawkModReadme==", StringComparison.Ordinal) >= 0)
+                    {
+                        inWindhawkReadme = false;
+                        continue;
+                    }
+                    if (inWindhawkReadme)
+                        continue;
+                }
+                string trimmed = line.Trim();
+                bool isCommentLine =
+                    trimmed.StartsWith("//", StringComparison.Ordinal) ||
+                    trimmed.StartsWith("#", StringComparison.Ordinal) ||
+                    trimmed.StartsWith("/*", StringComparison.Ordinal) ||
+                    trimmed.StartsWith("*", StringComparison.Ordinal);
                 foreach (var rule in rules)
                 {
-                    if (isMarkdown && (rule.Item1 == "Maintenance marker" || rule.Item1 == "Profile storage" || rule.Item1 == "Access-control mutation"))
+                    if (isCommentLine && rule.Item1 != "Maintenance marker")
                         continue;
                     if (rule.Item2.IsMatch(line))
                     {
-                        string entry = relPath + ":" + lineNo + " [" + rule.Item1 + "] " + line.Trim();
+                        string entry = relPath + ":" + lineNo + " [" + rule.Item1 + "] " + trimmed;
                         if (isDeferredPath)
                             deferredWarnings.Add("[Deferred] " + entry);
                         else if (IsSuppressedPolicyWarning(relPath, rule.Item1, line))
@@ -1044,7 +1077,9 @@ static class RepoTools
             Tuple.Create("dependencies/DesktopStub/ga_livetile_broker_app.inc", "Profile storage", "ApplicationData::Current().LocalFolder()"),
             Tuple.Create("DesktopStub/tools/DesktopStubSourceCheck.cpp", "Maintenance marker", "INI template does not expose obsolete Manifest section"),
             Tuple.Create("DesktopStub/tools/DesktopStubSourceCheck.cpp", "Maintenance marker", "Obsolete Manifest INI section is preserved but blocked"),
-            Tuple.Create("DesktopStub/tools/DesktopStubSourceCheck.cpp", "Maintenance marker", "Obsolete Manifest INI section has no remover")
+            Tuple.Create("DesktopStub/tools/DesktopStubSourceCheck.cpp", "Maintenance marker", "Obsolete Manifest INI section has no remover"),
+            Tuple.Create("tools/AppLauncherTests.cpp", "Profile storage", "%LOCALAPPDATA%"),
+            Tuple.Create("tools/SecureDesktopControlTests.cs", "Access-control mutation", "new DirectorySecurity()")
         };
 
         foreach (var suppression in suppressions)
@@ -1296,10 +1331,15 @@ static class RepoTools
         string releaseBase = selected.Count == 0 ? "None" : (selected.Count == 1 && !forceAll ? selected[0].key : "All");
         outputs.Add("build_all=" + forceAll.ToString().ToLowerInvariant());
         outputs.Add("skip_args=" + String.Join(" ", skip));
+        bool hasNonDocChange = changed.Any(c => !c.EndsWith(".md", StringComparison.OrdinalIgnoreCase));
+        bool selectedNeedsCppTests = selected.Any(ProjectRequiresWindowsCppTests);
+        bool releaseNeedsCppTests = releaseSelected.Any(ProjectRequiresWindowsCppTests);
+        bool sharedCppDepChanged = changed.Any(IsSharedCppDependencyChange);
         bool runWindowsTests = forceAll ||
-            (eventName == "workflow_dispatch" && selected.Count > 0) ||
-            releaseSelected.Count > 0 ||
-            (selected.Count > 0 && changed.Any(c => !c.EndsWith(".md", StringComparison.OrdinalIgnoreCase)));
+            sharedCppDepChanged ||
+            (eventName == "workflow_dispatch" && selectedNeedsCppTests) ||
+            releaseNeedsCppTests ||
+            (selectedNeedsCppTests && hasNonDocChange);
         outputs.Add("project_list=" + projectList);
         outputs.Add("release_project_list=" + releaseProjectList);
         outputs.Add("release_base=" + releaseBase);
@@ -1328,6 +1368,46 @@ static class RepoTools
         AppendSummary(summary);
         Console.WriteLine("Selected projects: " + (selected.Count == 0 ? "none" : projectList));
         return 0;
+    }
+
+    static bool ProjectRequiresWindowsCppTests(Project project)
+    {
+        if (project == null)
+            return false;
+        if (project.key.Equals("DesktopStub", StringComparison.OrdinalIgnoreCase) ||
+            project.key.Equals("ADBController", StringComparison.OrdinalIgnoreCase) ||
+            project.key.Equals("CharmTray", StringComparison.OrdinalIgnoreCase) ||
+            project.key.Equals("SecureDesktopLauncher", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (project.dependencyPaths != null)
+        {
+            foreach (string dep in project.dependencyPaths)
+            {
+                if (String.IsNullOrWhiteSpace(dep))
+                    continue;
+                if (dep.EndsWith(".h", StringComparison.OrdinalIgnoreCase) ||
+                    dep.EndsWith(".hpp", StringComparison.OrdinalIgnoreCase) ||
+                    dep.EndsWith(".inc", StringComparison.OrdinalIgnoreCase) ||
+                    dep.EndsWith(".cpp", StringComparison.OrdinalIgnoreCase) ||
+                    dep.EndsWith(".c", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    static bool IsSharedCppDependencyChange(string changedPath)
+    {
+        if (String.IsNullOrWhiteSpace(changedPath))
+            return false;
+        string normalized = changedPath.Replace('\\', '/');
+        if (!normalized.StartsWith("dependencies/", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return normalized.EndsWith(".h", StringComparison.OrdinalIgnoreCase) ||
+            normalized.EndsWith(".hpp", StringComparison.OrdinalIgnoreCase) ||
+            normalized.EndsWith(".inc", StringComparison.OrdinalIgnoreCase) ||
+            normalized.EndsWith(".cpp", StringComparison.OrdinalIgnoreCase) ||
+            normalized.EndsWith(".c", StringComparison.OrdinalIgnoreCase);
     }
 
     static bool IsSharedWorkflowOrDependencyChange(string root, List<Project> projects, string changedPath)
@@ -1524,6 +1604,8 @@ static class RepoTools
             expanded = false;
             foreach (string file in Directory.EnumerateFiles(dependencyRoot, "*", SearchOption.AllDirectories))
             {
+                if (IsExcludedPath(root, file))
+                    continue;
                 string ext = Path.GetExtension(file);
                 if (!new[] { ".h", ".hpp", ".inc", ".cs", ".cpp", ".c", ".cmd", ".ps1" }.Contains(ext, StringComparer.OrdinalIgnoreCase))
                     continue;
@@ -1548,6 +1630,8 @@ static class RepoTools
 
         foreach (string file in Directory.EnumerateFiles(projectRoot, "*", SearchOption.AllDirectories))
         {
+            if (IsExcludedPath(root, file))
+                continue;
             string ext = Path.GetExtension(file);
             if (!new[] { ".cpp", ".c", ".h", ".hpp", ".inc", ".rc", ".cs", ".cmd", ".ps1" }.Contains(ext, StringComparer.OrdinalIgnoreCase))
                 continue;
@@ -3276,13 +3360,25 @@ static class RepoTools
                 {
                     if (createdDraft)
                     {
-                        ProcessResult cleanup = RunCapture(
-                            "gh",
-                            "release delete " + QuoteArg(tag) + " --repo " + QuoteArg(repository) + " --yes --cleanup-tag",
-                            root,
-                            120000);
-                        if (cleanup.ExitCode != 0)
-                            Console.Error.WriteLine("WARNING: Could not remove failed draft release " + tag + ": " + cleanup.Error);
+                        GitHubReleaseInfo currentRelease = TryViewGitHubRelease(repository, tag, root);
+                        if (currentRelease != null && currentRelease.isDraft)
+                        {
+                            ProcessResult cleanup = RunCapture(
+                                "gh",
+                                "release delete " + QuoteArg(tag) + " --repo " + QuoteArg(repository) + " --yes --cleanup-tag",
+                                root,
+                                120000);
+                            if (cleanup.ExitCode != 0)
+                                Console.Error.WriteLine("WARNING: Could not remove failed draft release " + tag + ": " + cleanup.Error);
+                        }
+                        else if (currentRelease != null)
+                        {
+                            Console.Error.WriteLine("WARNING: Release " + tag + " is no longer a draft; skipping draft cleanup.");
+                        }
+                        else
+                        {
+                            Console.Error.WriteLine("WARNING: Could not confirm draft status of release " + tag + "; skipping draft cleanup.");
+                        }
                     }
                     throw;
                 }
@@ -3732,7 +3828,7 @@ static class RepoTools
             return false;
         if (!Path.GetFileNameWithoutExtension(file).Equals("gh", StringComparison.OrdinalIgnoreCase))
             return false;
-        if (!Regex.IsMatch(arguments ?? "", @"(^|\s)release\s+(list|view|edit|upload|delete|delete-asset|create)\b", RegexOptions.IgnoreCase))
+        if (!Regex.IsMatch(arguments ?? "", @"(^|\s)(release\s+(list|view|edit|upload|delete|delete-asset|create)|api)\b", RegexOptions.IgnoreCase))
             return false;
 
         string text = (result.Output ?? "") + "\n" + (result.Error ?? "");

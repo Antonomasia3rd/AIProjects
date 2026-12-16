@@ -57,6 +57,7 @@ This build is intentionally NOT portable to arbitrary Office builds.
 
 
 #include <windows.h>
+#include <windhawk_utils.h>
 #include <uiautomation.h>
 #include <wchar.h>
 #include <atomic>
@@ -2436,116 +2437,151 @@ ScanThreadProc(
 // Install private functions / hook
 // ============================================================================
 
+static bool ResolveAndHookBySymbols(
+    HMODULE mso) {
+
+    SetWidthPixels_t setWidthPixels = nullptr;
+    SetIsVisible_t setIsVisible = nullptr;
+    ProviderGetElement_t providerGetElement = nullptr;
+
+    const WindhawkUtils::SYMBOL_HOOK msoHooks[] = {
+        {
+            {
+                LR"(public: long __cdecl NetUI::Element::SetWidthPixels(int,int))",
+                LR"(public: virtual long __cdecl NetUI::Element::SetWidthPixels(int,int))",
+            },
+            &setWidthPixels,
+            nullptr,
+            false,
+        },
+        {
+            {
+                LR"(public: long __cdecl NetUI::Element::SetIsVisible(bool))",
+                LR"(public: virtual long __cdecl NetUI::Element::SetIsVisible(bool))",
+            },
+            &setIsVisible,
+            nullptr,
+            false,
+        },
+        {
+            {
+                LR"(public: class NetUI::Element * __cdecl NetUI::WinUia::ElementProvider::GetElement(void))",
+                LR"(public: class NetUI::Element * __cdecl NetUI::WinUia::ElementProvider::GetElement(void)const )",
+                LR"(protected: class NetUI::Element * __cdecl NetUI::WinUia::ElementProvider::GetElement(void))",
+            },
+            &providerGetElement,
+            nullptr,
+            false,
+        },
+        {
+            {
+                LR"(public: virtual long __cdecl NetUI::WinUia::ElementProvider::GetName(struct tagVARIANT *))",
+                LR"(public: long __cdecl NetUI::WinUia::ElementProvider::GetName(struct tagVARIANT *))",
+                LR"(protected: virtual long __cdecl NetUI::WinUia::ElementProvider::GetName(struct tagVARIANT *))",
+            },
+            &g_origProviderGetName,
+            ProviderGetName_Hook,
+            false,
+        },
+    };
+
+    if (!WindhawkUtils::HookSymbols(
+            mso,
+            msoHooks,
+            ARRAYSIZE(msoHooks))) {
+        Wh_Log(
+            L"WindhawkUtils::HookSymbols fallback failed for mso.dll");
+        return false;
+    }
+
+    if (!IsExecutableAddress(reinterpret_cast<const void*>(setWidthPixels)) ||
+        !IsExecutableAddress(reinterpret_cast<const void*>(setIsVisible)) ||
+        !IsExecutableAddress(reinterpret_cast<const void*>(providerGetElement))) {
+        Wh_Log(
+            L"Symbol-resolved mso.dll addresses failed executable check");
+        return false;
+    }
+
+    g_setWidthPixels = setWidthPixels;
+    g_setIsVisible = setIsVisible;
+    g_providerGetElement = providerGetElement;
+    return true;
+}
+
 static bool Install(
     HMODULE mso) {
 
-    // -----------------------------------------------------------------------
-    // Layer 1:
-    // PE fingerprint.
-    // -----------------------------------------------------------------------
-
-    if (!ValidateMso(
-            mso)) {
-
-        return false;
-    }
-
+    void* hookedProviderGetName = nullptr;
 
     // -----------------------------------------------------------------------
-    // Layer 2:
-    // Exact executable addresses + machine-code prefixes.
+    // Layer 1 & Layer 2:
+    // Exact tested mso.dll PE fingerprint + machine-code prefixes; fall back
+    // to WindhawkUtils::HookSymbols when running on another Office build.
     // -----------------------------------------------------------------------
 
-    if (!ValidatePrivateFunctions(
-            mso)) {
+    if (ValidateMso(mso)) {
+        if (!ValidatePrivateFunctions(mso)) {
+            Wh_Log(
+                L"Private-code validation failed; "
+                L"mod disabled");
+            return false;
+        }
 
+        uintptr_t base =
+            reinterpret_cast<uintptr_t>(mso);
+
+        void* setWidthPixels =
+            reinterpret_cast<void*>(base + kRvaSetWidthPixels);
+        void* setIsVisible =
+            reinterpret_cast<void*>(base + kRvaSetIsVisible);
+        void* providerGetElement =
+            reinterpret_cast<void*>(base + kRvaProviderGetElement);
+        void* providerGetName =
+            reinterpret_cast<void*>(base + kRvaProviderGetName);
+
+        g_setWidthPixels =
+            reinterpret_cast<SetWidthPixels_t>(setWidthPixels);
+        g_setIsVisible =
+            reinterpret_cast<SetIsVisible_t>(setIsVisible);
+        g_providerGetElement =
+            reinterpret_cast<ProviderGetElement_t>(providerGetElement);
+
+        if (!Wh_SetFunctionHook(
+                providerGetName,
+                reinterpret_cast<void*>(ProviderGetName_Hook),
+                reinterpret_cast<void**>(&g_origProviderGetName))) {
+            Wh_Log(L"ProviderGetName hook failed");
+            return false;
+        }
+
+        hookedProviderGetName = providerGetName;
+    } else {
         Wh_Log(
-            L"Private-code validation failed; "
-            L"mod disabled");
-
-
-        return false;
+            L"Trying WindhawkUtils::HookSymbols fallback for mso.dll");
+        if (!ResolveAndHookBySymbols(mso)) {
+            return false;
+        }
     }
 
-
-    uintptr_t base =
-        reinterpret_cast<uintptr_t>(
-            mso);
-
-
-    void* setWidthPixels =
-        reinterpret_cast<void*>(
-            base +
-            kRvaSetWidthPixels);
-
-
-    void* setIsVisible =
-        reinterpret_cast<void*>(
-            base +
-            kRvaSetIsVisible);
-
-
-    void* providerGetElement =
-        reinterpret_cast<void*>(
-            base +
-            kRvaProviderGetElement);
-
-
-    void* providerGetName =
-        reinterpret_cast<void*>(
-            base +
-            kRvaProviderGetName);
-
-
-    g_setWidthPixels =
-        reinterpret_cast<
-            SetWidthPixels_t>(
-                setWidthPixels);
-
-
-    g_setIsVisible =
-        reinterpret_cast<
-            SetIsVisible_t>(
-                setIsVisible);
-
-
-    g_providerGetElement =
-        reinterpret_cast<
-            ProviderGetElement_t>(
-                providerGetElement);
-
-
-    if (!Wh_SetFunctionHook(
-            providerGetName,
-            reinterpret_cast<void*>(
-                ProviderGetName_Hook),
-            reinterpret_cast<void**>(
-                &g_origProviderGetName))) {
-
-
-        Wh_Log(
-            L"ProviderGetName hook failed");
-
-
+    if (g_unloading.load(std::memory_order_acquire)) {
+        if (hookedProviderGetName) {
+            Wh_RemoveFunctionHook(hookedProviderGetName);
+        }
         return false;
     }
-
 
     if (!Wh_ApplyHookOperations()) {
-        Wh_RemoveFunctionHook(providerGetName);
+        if (hookedProviderGetName) {
+            Wh_RemoveFunctionHook(hookedProviderGetName);
+        }
 
-        Wh_Log(
-            L"Wh_ApplyHookOperations failed");
-
-
+        Wh_Log(L"Wh_ApplyHookOperations failed");
         return false;
     }
-
 
     Wh_Log(
         L"Hardened language-independent "
         L"provider hook active");
-
 
     return true;
 }
@@ -2591,17 +2627,18 @@ LoaderThreadProc(
             continue;
 
 
-        AcquireSRWLockExclusive(&g_unloadLock);
         if (g_unloading.load(std::memory_order_acquire)) {
-            ReleaseSRWLockExclusive(&g_unloadLock);
-            return 0;
-        }
-        const bool installed = Install(mso);
-        if (!installed) {
-            ReleaseSRWLockExclusive(&g_unloadLock);
             return 0;
         }
 
+        // Do not hold g_unloadLock across symbol lookup or Wh_ApplyHookOperations
+        // to avoid lock-order inversion deadlocks with Wh_ModBeforeUninit.
+        const bool installed = Install(mso);
+        if (!installed) {
+            return 0;
+        }
+
+        AcquireSRWLockExclusive(&g_unloadLock);
         bool scanThreadCreated = false;
         if (!g_unloading.load(std::memory_order_acquire)) {
             g_scanThread =

@@ -93,7 +93,7 @@ function actionLooksLikeWire6Compat (action) {
   // Current mapper calls wire 6 "stop_sleeping"; v1.7.16 deliberately uses
   // that token as a compatibility shim because protocol 2193 defines wire 6
   // as Respawn.
-  return action === 'stop_sleeping' || action === 6 || action === '6'
+  return action === 'stop_sleeping' || action === 'respawn' || action === 6 || action === '6'
 }
 
 function installOnClient (client, options) {

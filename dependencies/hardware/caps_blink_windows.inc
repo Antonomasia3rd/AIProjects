@@ -315,7 +315,15 @@ private:
                 ok = windows_detail::Fail(error, L"Remove keyboard device mapping");
             else mapping_ = false;
         }
-        if (ownsMutex_ && !ReleaseMutex(mutex_)) ok = windows_detail::Fail(error, L"Release keyboard ownership mutex");
+        if (ownsMutex_ && !ReleaseMutex(mutex_))
+        {
+            const DWORD releaseError = GetLastError();
+            if (releaseError != ERROR_NOT_OWNER)
+            {
+                SetLastError(releaseError);
+                ok = windows_detail::Fail(error, L"Release keyboard ownership mutex");
+            }
+        }
         ownsMutex_ = false;
         if (mutex_ && !CloseHandle(mutex_)) ok = windows_detail::Fail(error, L"Close keyboard ownership mutex");
         mutex_ = nullptr;

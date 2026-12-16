@@ -2006,7 +2006,7 @@ static int InstallService()
                 if (!details || !QueryServiceConfigW(service, details, needed, &needed)) {
                     configurationError = GetLastError();
                     configured = false;
-                } else if (!aip::secure_desktop::OwnsService(
+                } else if (!aip::secure_desktop::MatchesServiceIdentity(
                     details->lpBinaryPathName ? details->lpBinaryPathName : L"",
                     details->lpServiceStartName ? details->lpServiceStartName : L"",
                     serviceExecutable.finalPath)) {
@@ -2108,7 +2108,7 @@ static int UninstallService()
         ? serviceExecutable.finalPath
         : CurrentExePath();
     if (!details || !QueryServiceConfigW(service, details, needed, &needed) ||
-        !aip::secure_desktop::OwnsService(details->lpBinaryPathName ? details->lpBinaryPathName : L"",
+        !aip::secure_desktop::MatchesServiceIdentity(details->lpBinaryPathName ? details->lpBinaryPathName : L"",
             details->lpServiceStartName ? details->lpServiceStartName : L"", currentPath))
     {
         aip::WriteCommandLineText(L"Refusing to uninstall a service belonging to a different executable or account.", true);

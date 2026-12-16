@@ -50,9 +50,69 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
+          normalize_patch_path() {
+            local p="$1"
+            while [[ "$p" == *"//"* ]]; do
+              p="${p//\/\//\/}"
+            done
+            p="${p#./}"
+            p="${p#/}"
+            printf '%s\n' "$p"
+          }
+
+          is_forbidden_patch_path() {
+            local p
+            p="$(normalize_patch_path "$1")"
+            if [[ "$p" == *.patch ]] ||
+               [[ "$p" == .github/pending-patches ]] ||
+               [[ "$p" == .github/pending-patches/* ]] ||
+               [[ "$p" == .github/workflows ]] ||
+               [[ "$p" == .github/workflows/* ]] ||
+               [[ "$p" == .github/scripts ]] ||
+               [[ "$p" == .github/scripts/* ]] ||
+               [[ "$p" == .github/tools ]] ||
+               [[ "$p" == .github/tools/* ]]; then
+              return 0
+            fi
+            return 1
+          }
+
+          expand_git_rename_paths() {
+            local spec="$1"
+            local prefix old_part new_part suffix
+            local brace_re='^(.*)\{(.*) => (.*)\}(.*)$'
+            if [[ "$spec" =~ $brace_re ]]; then
+              prefix="${BASH_REMATCH[1]}"
+              old_part="${BASH_REMATCH[2]}"
+              new_part="${BASH_REMATCH[3]}"
+              suffix="${BASH_REMATCH[4]}"
+              normalize_patch_path "${prefix}${old_part}${suffix}"
+              normalize_patch_path "${prefix}${new_part}${suffix}"
+            elif [[ "$spec" == *" => "* ]]; then
+              normalize_patch_path "${spec%% => *}"
+              normalize_patch_path "${spec#* => }"
+            else
+              normalize_patch_path "$spec"
+            fi
+          }
+
+          check_patch_path_spec() {
+            local spec="$1"
+            local patch_file="$2"
+            local candidate
+            while IFS= read -r candidate; do
+              [ -z "${candidate:-}" ] && continue
+              if is_forbidden_patch_path "$candidate"; then
+                echo "::error::Rejected patch touching forbidden path ($candidate from $spec): $patch_file"
+                return 1
+              fi
+            done < <(expand_git_rename_paths "$spec")
+            return 0
+          }
+
           validate_patch_safety() {
             local patch_file="$1"
-            local numstat summary touched_path
+            local numstat summary touched_path summary_line summary_spec
 
             if ! numstat="$(git -c core.quotepath=false apply --numstat -- "$patch_file")"; then
               echo "::error::Failed to inspect patch numstat: $patch_file"
@@ -61,13 +121,12 @@ jobs:
 
             while IFS=$'\t' read -r _ _ touched_path; do
               [ -z "${touched_path:-}" ] && continue
-              if [[ "$touched_path" == *.patch ]] ||                  [[ "$touched_path" == *".patch => "* ]] ||                  [[ "$touched_path" == *".patch}"* ]] ||                  [[ "$touched_path" == .github/pending-patches/* ]] ||                  [[ "$touched_path" == *".github/pending-patches/"* ]] ||                  [[ "$touched_path" == .github/workflows/* ]] ||                  [[ "$touched_path" == *".github/workflows/"* ]]; then
-                echo "::error::Rejected patch touching forbidden path ($touched_path): $patch_file"
+              if ! check_patch_path_spec "$touched_path" "$patch_file"; then
                 return 1
               fi
             done <<< "$numstat"
 
-            if ! summary="$(git apply --summary -- "$patch_file")"; then
+            if ! summary="$(git -c core.quotepath=false apply --summary -- "$patch_file")"; then
               echo "::error::Failed to inspect patch summary: $patch_file"
               return 1
             fi
@@ -76,6 +135,30 @@ jobs:
               echo "::error::Rejected patch creating or modifying symlink (mode 120000): $patch_file"
               return 1
             fi
+
+            while IFS= read -r summary_line; do
+              summary_line="${summary_line#"${summary_line%%[![:space:]]*}"}"
+              [ -z "${summary_line:-}" ] && continue
+              summary_spec=""
+              local rename_re='^(rename|copy)[[:space:]]+(.+)[[:space:]]+\([0-9]+%\)$'
+              local mode_re='^(create|delete)[[:space:]]+mode[[:space:]]+[0-7]+[[:space:]]+(.+)$'
+              local mode_change_re='^mode[[:space:]]+change[[:space:]]+[0-7]+[[:space:]]+=>[[:space:]]+[0-7]+[[:space:]]+(.+)$'
+              local rewrite_re='^rewrite[[:space:]]+(.+)[[:space:]]+\([0-9]+%\)$'
+              if [[ "$summary_line" =~ $rename_re ]]; then
+                summary_spec="${BASH_REMATCH[2]}"
+              elif [[ "$summary_line" =~ $mode_re ]]; then
+                summary_spec="${BASH_REMATCH[2]}"
+              elif [[ "$summary_line" =~ $mode_change_re ]]; then
+                summary_spec="${BASH_REMATCH[1]}"
+              elif [[ "$summary_line" =~ $rewrite_re ]]; then
+                summary_spec="${BASH_REMATCH[1]}"
+              fi
+              if [ -n "$summary_spec" ]; then
+                if ! check_patch_path_spec "$summary_spec" "$patch_file"; then
+                  return 1
+                fi
+              fi
+            done <<< "$summary"
 
             return 0
           }
@@ -94,6 +177,7 @@ jobs:
             applied=()
             failed_patches=()
             commit_messages=()
+            patches_without_commit_msg=()
 
             for patch in "${patches[@]}"; do
               echo "Validating patch safety: $patch"
@@ -116,17 +200,23 @@ jobs:
                 continue
               fi
 
+              patch_name="$(basename "$patch")"
               first_line="$(head -n 1 "$patch" | tr -d '\r')"
+              has_commit_msg=false
               if [[ "$first_line" == "# commit:"* ]]; then
                 msg="${first_line#\# commit:}"
                 msg="${msg#"${msg%%[![:space:]]*}"}"
                 if [ -n "$msg" ]; then
                   commit_messages+=("$msg")
+                  has_commit_msg=true
                 fi
+              fi
+              if [ "$has_commit_msg" = false ]; then
+                patches_without_commit_msg+=("$patch_name")
               fi
 
               git rm -f -- "$patch"
-              applied+=("$(basename "$patch")")
+              applied+=("$patch_name")
             done
 
             if [ ${#applied[@]} -eq 0 ] || git diff --cached --quiet; then
@@ -142,15 +232,23 @@ jobs:
               printf -v joined '%s, ' "${applied[@]}"
               joined="${joined%, }"
               git commit -m "Apply pending patch: ${joined} [ci-artifacts-only]"
-            elif [ ${#commit_messages[@]} -eq 1 ]; then
-              git commit -m "${commit_messages[0]}"
             else
               subject="${commit_messages[0]}"
+              if [ ${#patches_without_commit_msg[@]} -gt 0 ] && [[ "$subject" != *"[ci-artifacts-only]"* ]]; then
+                subject="${subject} [ci-artifacts-only]"
+              fi
               body=""
               for ((i = 1; i < ${#commit_messages[@]}; i++)); do
                 body+="- ${commit_messages[i]}"$'\n'
               done
-              git commit -m "$subject" -m "$body"
+              for unlabeled in "${patches_without_commit_msg[@]}"; do
+                body+="- Apply pending patch: ${unlabeled}"$'\n'
+              done
+              if [ -n "$body" ]; then
+                git commit -m "$subject" -m "$body"
+              else
+                git commit -m "$subject"
+              fi
             fi
 
             if git push origin HEAD:main; then

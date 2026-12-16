@@ -17,7 +17,7 @@ A standalone Node.js / TypeScript high-availability Discord bot with watchdog re
 
 ## ⚠️ Safety
 
-This bot can run computer-control actions and apply uploaded cluster updates under its Windows account permissions. Keep `.env`, logs, message-history exports, `archives/`, and release packages private, and restrict access with `COMPUTER_CONTROL_USER_IDS` and Discord command permissions (`COMPUTER_CONTROL_ENABLED=0` disables computer control but not `/cluster-update`).
+This bot can run computer-control actions and apply uploaded cluster updates under its Windows account permissions. Keep `.env`, logs, message-history exports, `archives/`, and release packages private, and restrict access with `COMPUTER_CONTROL_USER_IDS` and Discord command permissions (`COMPUTER_CONTROL_ENABLED=0` disables both `/computer` and `/cluster-update`, along with the local computer-control/self-update agent).
 
 ## 🛠️ Build, Watchdog & Offline Tests
 

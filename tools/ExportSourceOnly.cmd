@@ -17,9 +17,12 @@ if errorlevel 1 (
     exit /b 1
 )
 
-git diff --quiet HEAD --
-if errorlevel 1 (
-    echo WARNING: Working tree has uncommitted changes; git archive exports committed HEAD only.
+set "DIRTY_TREE=0"
+for /f "usebackq delims=" %%S in (`git status --porcelain`) do (
+    set "DIRTY_TREE=1"
+)
+if "%DIRTY_TREE%"=="1" (
+    echo WARNING: Working tree has uncommitted or untracked changes; git archive exports committed HEAD only.
 )
 
 git archive --format=zip --output "%OUT%" HEAD

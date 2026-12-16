@@ -42,7 +42,8 @@ function allowedUsers(): Set<string> {
 }
 
 function ensureHomeGuild(interaction: { guildId: string | null }): void {
-  if (!config.DISCORD_GUILD_ID || interaction.guildId !== config.DISCORD_GUILD_ID) {
+  const configuredGuildId = config.DISCORD_GUILD_ID?.trim();
+  if (!configuredGuildId || interaction.guildId !== configuredGuildId) {
     throw new Error(
       "`/computer` is only allowed from Nifibot's configured home guild."
     );
@@ -332,6 +333,7 @@ export const computerCommand: BotCommand = {
     const action = interaction.options.getString("action", true);
 
     if (action === "list") {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const nodes = await listNodes();
       const lines = nodes.length
         ? nodes.map((node) => {
@@ -345,9 +347,8 @@ export const computerCommand: BotCommand = {
           })
         : ["No computer agents have registered yet."];
 
-      await interaction.reply({
-        content: lines.join("\n").slice(0, 1900),
-        flags: MessageFlags.Ephemeral
+      await interaction.editReply({
+        content: lines.join("\n").slice(0, 1900)
       });
       return;
     }
@@ -356,23 +357,6 @@ export const computerCommand: BotCommand = {
     if (!targetInput) {
       await interaction.reply({
         content: "`target` is required for this action. Use `/computer action:list` to see targets.",
-        flags: MessageFlags.Ephemeral
-      });
-      return;
-    }
-
-    const target = await resolveTarget(targetInput);
-    if (!target) {
-      await interaction.reply({
-        content: `No registered computer matches \`${targetInput}\`. Use \`/computer action:list\`.`,
-        flags: MessageFlags.Ephemeral
-      });
-      return;
-    }
-
-    if (!isOnline(target)) {
-      await interaction.reply({
-        content: `⚫ **${target.hostname}** (\`${target.node_id}\`) is stale/offline; last heartbeat ${formatAge(target.last_seen)}. Command not queued.`,
         flags: MessageFlags.Ephemeral
       });
       return;
@@ -406,6 +390,21 @@ export const computerCommand: BotCommand = {
     }
 
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+    const target = await resolveTarget(targetInput);
+    if (!target) {
+      await interaction.editReply({
+        content: `No registered computer matches \`${targetInput}\`. Use \`/computer action:list\`.`
+      });
+      return;
+    }
+
+    if (!isOnline(target)) {
+      await interaction.editReply({
+        content: `⚫ **${target.hostname}** (\`${target.node_id}\`) is stale/offline; last heartbeat ${formatAge(target.last_seen)}. Command not queued.`
+      });
+      return;
+    }
 
     const commandId = await enqueue(
       interaction.guildId,

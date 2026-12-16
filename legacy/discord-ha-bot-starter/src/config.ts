@@ -1,6 +1,6 @@
 import dotenv from "dotenv";
 
-dotenv.config({ override: true });
+dotenv.config({ override: process.env.NIFIBOT_ISOLATED_ENV !== "1" });
 import crypto from "node:crypto";
 import { z } from "zod";
 
@@ -12,10 +12,30 @@ const boolString = z.string().transform((v, ctx) => {
   return z.NEVER;
 });
 
+const VALID_LOG_LEVELS = ["fatal", "error", "warn", "info", "debug", "trace", "silent"] as const;
+
+const logLevelString = z.string().transform((v, ctx) => {
+  const normalized = v.trim().toLowerCase();
+  if ((VALID_LOG_LEVELS as readonly string[]).includes(normalized)) {
+    return normalized as (typeof VALID_LOG_LEVELS)[number];
+  }
+  ctx.addIssue({
+    code: "custom",
+    message: `Invalid LOG_LEVEL "${v}". Expected one of: ${VALID_LOG_LEVELS.join(", ")}`
+  });
+  return z.NEVER;
+});
+
 const schema = z.object({
   DISCORD_TOKEN: z.string().min(20),
   DISCORD_CLIENT_ID: z.string().min(5),
-  DISCORD_GUILD_ID: z.string().optional(),
+  DISCORD_GUILD_ID: z
+    .string()
+    .optional()
+    .transform((v) => {
+      const trimmed = v?.trim();
+      return trimmed ? trimmed : undefined;
+    }),
   DATABASE_URL: z.string().min(10),
   DATABASE_SSL: boolString.default(true),
   DATABASE_SSL_REJECT_UNAUTHORIZED: boolString.default(true),
@@ -41,7 +61,7 @@ const schema = z.object({
   VOICE_FAILSAFE_MS: z.coerce.number().int().min(2000).max(30000).default(7000),
   VOICE_READY_TIMEOUT_MS: z.coerce.number().int().min(3000).max(30000).default(6000),
   VOICE_AGENT_START_DELAY_MS: z.coerce.number().int().min(0).max(30000).default(6000),
-  LOG_LEVEL: z.string().default("info")
+  LOG_LEVEL: logLevelString.default("info")
 });
 
 export const config = schema.parse(process.env);

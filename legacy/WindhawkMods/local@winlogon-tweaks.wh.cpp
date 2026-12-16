@@ -5601,10 +5601,7 @@ void JoinWorkerThreadForUninit() {
         return;
     }
     const DWORD wr = WaitForSingleObject(g_workerThread, 5000);
-    if (wr == WAIT_OBJECT_0) {
-        CloseHandle(g_workerThread);
-        g_workerThread = nullptr;
-    } else {
+    if (wr != WAIT_OBJECT_0) {
         g_workerThreadTimedOut.store(true, std::memory_order_release);
         HMODULE pinnedModule = nullptr;
         static int s_pinAnchor = 0;
@@ -5615,6 +5612,8 @@ void JoinWorkerThreadForUninit() {
         LogAlways(L"Worker thread did not exit in time (wait=%lu); pinning",
                   wr);
     }
+    CloseHandle(g_workerThread);
+    g_workerThread = nullptr;
 }
 
 void DrainInFlightOperations(const wchar_t* phase,

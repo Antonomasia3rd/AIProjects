@@ -45,6 +45,24 @@ namespace AIProjects.Dependencies
             return CreateMutex(initiallyOwned, name, machineScoped, false, out createdNew);
         }
 
+        static bool IsCurrentProcessElevated()
+        {
+            try
+            {
+                using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+                {
+                    if (identity == null) return false;
+                    if (identity.User != null && identity.User.IsWellKnown(WellKnownSidType.LocalSystemSid))
+                        return true;
+                    return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+                }
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
         public static bool IsPrivilegedMutexOwner(Mutex mutex)
         {
             if (mutex == null) return false;
@@ -52,9 +70,21 @@ namespace AIProjects.Dependencies
             {
                 MutexSecurity security = mutex.GetAccessControl();
                 SecurityIdentifier owner = security.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
-                return owner != null && (
-                    owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) ||
-                    owner.IsWellKnown(WellKnownSidType.LocalSystemSid));
+                if (owner == null) return false;
+                if (owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) ||
+                    owner.IsWellKnown(WellKnownSidType.LocalSystemSid))
+                {
+                    return true;
+                }
+                if (IsCurrentProcessElevated())
+                {
+                    using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+                    {
+                        if (identity != null && identity.User != null && owner.Equals(identity.User))
+                            return true;
+                    }
+                }
+                return false;
             }
             catch (Exception)
             {
@@ -169,11 +199,20 @@ namespace AIProjects.Dependencies
                 throw new ArgumentException("Privileged-only mutexes must be machine-scoped.", "privilegedOnly");
             var security = new MutexSecurity();
             bool callerIsLocalSystem = false;
+            bool callerIsAdministrator = false;
             using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
             {
                 if (identity == null || identity.User == null)
                     throw new InvalidOperationException("Could not resolve the current user SID for mutex security.");
                 callerIsLocalSystem = identity.User.IsWellKnown(WellKnownSidType.LocalSystemSid);
+                try
+                {
+                    callerIsAdministrator = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+                }
+                catch (Exception)
+                {
+                    callerIsAdministrator = false;
+                }
                 if (!privilegedOnly)
                 {
                     security.AddAccessRule(new MutexAccessRule(
@@ -184,6 +223,16 @@ namespace AIProjects.Dependencies
             }
             if (machineScoped)
             {
+                if (callerIsAdministrator && !callerIsLocalSystem)
+                {
+                    try
+                    {
+                        security.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null));
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
                 if (!privilegedOnly && !callerIsLocalSystem)
                 {
                     security.AddAccessRule(new MutexAccessRule(

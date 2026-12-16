@@ -238,6 +238,12 @@ static class RegistryNotificationServiceSourceCheck
                 shared,
                 "DeleteService also failed with error ");
             RequireOrderAfter(
+                "installer updates an existing service only after verifying identity",
+                shared,
+                "if (createError != ErrorServiceExists)",
+                "ValidateRegisteredService(service, executable.FinalPath);",
+                "ChangeServiceConfigW(");
+            RequireOrderAfter(
                 "uninstaller verifies registered path and account before deletion",
                 shared,
                 "private static void Uninstall(",

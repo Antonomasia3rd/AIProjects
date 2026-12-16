@@ -122,6 +122,7 @@ export class VoiceHaAgent {
   private loopPromise: Promise<void> | null = null;
   private client: Client | null = null;
   private syncInFlight: Promise<void> | null = null;
+  private pendingSync: { targets: VoiceTarget[]; signal: AbortSignal } | null = null;
 
   private safeDestroyConnection(connection: ReturnType<typeof getVoiceConnection>): void {
     if (!connection) return;
@@ -462,10 +463,15 @@ export class VoiceHaAgent {
     this.owner = false;
     this.epoch = null;
     this.ownershipSignal = null;
+    this.pendingSync = null;
   }
 
   private scheduleTargetSync(targets: VoiceTarget[], signal: AbortSignal): void {
-    if (this.syncInFlight || !this.currentOwner(signal)) return;
+    if (!this.currentOwner(signal)) return;
+    if (this.syncInFlight) {
+      this.pendingSync = { targets, signal };
+      return;
+    }
     const syncTask = this.syncTargets(targets, signal)
       .then((ready) => {
         if (ready === 0 && this.currentOwner(signal)) {
@@ -483,6 +489,11 @@ export class VoiceHaAgent {
       .finally(() => {
         if (this.syncInFlight === syncTask) {
           this.syncInFlight = null;
+          const next = this.pendingSync;
+          this.pendingSync = null;
+          if (next && this.currentOwner(next.signal)) {
+            this.scheduleTargetSync(next.targets, next.signal);
+          }
         }
       });
     this.syncInFlight = syncTask;

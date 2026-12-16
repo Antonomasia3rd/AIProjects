@@ -233,6 +233,36 @@ static class SecureDesktopControlTests
                 Check(!SecureDesktopLauncherControl.HasTrustedOwnerAndDacl(genericAllSecurity),
                     "HasTrustedOwnerAndDacl must reject untrusted GENERIC_ALL ACEs.");
 
+                var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+                var programFilesReadSecurity = new DirectorySecurity();
+                programFilesReadSecurity.SetOwner(admins);
+                programFilesReadSecurity.AddAccessRule(new FileSystemAccessRule(
+                    admins, FileSystemRights.FullControl,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                    PropagationFlags.None, AccessControlType.Allow));
+                programFilesReadSecurity.AddAccessRule(new FileSystemAccessRule(
+                    users, FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                    PropagationFlags.None, AccessControlType.Allow));
+                Check(SecureDesktopLauncherControl.HasTrustedOwnerAndDacl(programFilesReadSecurity),
+                    "HasTrustedOwnerAndDacl must allow BUILTIN\\Users ReadAndExecute | Synchronize.");
+
+                var usersModifySecurity = new DirectorySecurity();
+                usersModifySecurity.SetOwner(admins);
+                usersModifySecurity.AddAccessRule(new FileSystemAccessRule(
+                    users, FileSystemRights.Modify,
+                    InheritanceFlags.None, PropagationFlags.None, AccessControlType.Allow));
+                Check(!SecureDesktopLauncherControl.HasTrustedOwnerAndDacl(usersModifySecurity),
+                    "HasTrustedOwnerAndDacl must still reject BUILTIN\\Users Modify.");
+
+                var usersFullControlSecurity = new DirectorySecurity();
+                usersFullControlSecurity.SetOwner(admins);
+                usersFullControlSecurity.AddAccessRule(new FileSystemAccessRule(
+                    users, FileSystemRights.FullControl,
+                    InheritanceFlags.None, PropagationFlags.None, AccessControlType.Allow));
+                Check(!SecureDesktopLauncherControl.HasTrustedOwnerAndDacl(usersFullControlSecurity),
+                    "HasTrustedOwnerAndDacl must still reject BUILTIN\\Users FullControl.");
+
                 Console.WriteLine("SecureDesktop control checks passed: " + checks + ". No service, elevation, Startup or native launcher ran.");
                 return 0;
             }
