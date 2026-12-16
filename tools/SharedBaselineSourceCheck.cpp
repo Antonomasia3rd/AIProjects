@@ -1132,7 +1132,7 @@ int main()
             "PhotoCollage compacts trailing blank rows when images fail to open",
             "dependencies/PhotoCollage/photo_collage_app.cs",
             photoCollage,
-            "int actualRows = (renderableFiles.Count + o.Cols - 1) / o.Cols;");
+            "int actualRows = (files.Count + o.Cols - 1) / o.Cols;");
         RequireContains(
             "CharmTray uses shared ReleaseVersionDisplayText for --version",
             "dependencies/CharmTray/charm_app.inc",

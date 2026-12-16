@@ -6,7 +6,7 @@
 // @author          RE research prototype
 // @include         svchost.exe
 // @architecture    x86-64
-// @compilerOptions -std=c++17
+// @compilerOptions -std=c++20
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
