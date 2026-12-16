@@ -90,9 +90,9 @@ async function sendVoiceSystemLog(
   embed: EmbedBuilder,
   signal?: AbortSignal
 ): Promise<void> {
-  if (signal?.aborted) return;
+  if (signal?.aborted || !client.token) return;
   const settings = await getGuildSettings(guildId).catch(() => null);
-  if (signal?.aborted) return;
+  if (signal?.aborted || !client.token) return;
   if (!settings?.logging_enabled || !settings.startup_log_enabled) return;
 
   const channelId =
@@ -102,9 +102,10 @@ async function sendVoiceSystemLog(
   if (!channelId) return;
 
   const channel = await client.channels.fetch(channelId).catch(() => null);
-  if (signal?.aborted || !channel?.isSendable()) return;
+  if (signal?.aborted || !client.token || !channel?.isSendable()) return;
 
   await channel.send({ embeds: [embed], allowedMentions: { parse: [] } }).catch((error: unknown) => {
+    if (signal?.aborted || !client.token) return;
     log.warn(
       { err: error, guildId, channelId },
       "Failed to send voice HA lifecycle log"
@@ -352,6 +353,17 @@ export class VoiceHaAgent {
         adapterCreator: guild.voiceAdapterCreator,
         selfDeaf: true,
         selfMute: false
+      });
+      connection.on("error", (error: Error) => {
+        log.warn(
+          {
+            err: error,
+            node: config.NODE_ID,
+            guildId: guild.id,
+            channelId: channel.id
+          },
+          "Voice HA connection error"
+        );
       });
       this.joinedGuildIds.add(guild.id);
 

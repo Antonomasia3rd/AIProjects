@@ -187,6 +187,7 @@ using SkiaPaintGetBlendMode_t = int32_t(WINAPI*)(void*, void*, int64_t);
 using SkiaPaintSetBlendMode_t = void(WINAPI*)(void*, void*, int64_t, int32_t);
 using SkiaPaintSetShader_t = void(WINAPI*)(void*, void*, int64_t, int64_t);
 using SkiaPaintReset_t = void(WINAPI*)(void*, void*, int64_t);
+using SkiaPaintMakeClone_t = int64_t(WINAPI*)(void*, void*, int64_t);
 using SkiaPaintGetFinalizer_t = int64_t(WINAPI*)(void*, void*);
 using SkiaPaintDelete_t = void (*)(void*);
 
@@ -287,6 +288,7 @@ SkiaCanvasDrawRRect_t g_origSkiaDrawRRect = nullptr;
 SkiaCanvasDrawPaint_t g_origSkiaDrawPaint = nullptr;
 SkiaPaintSetShader_t g_origSkiaPaintSetShader = nullptr;
 SkiaPaintReset_t g_origSkiaPaintReset = nullptr;
+SkiaPaintMakeClone_t g_origSkiaPaintMakeClone = nullptr;
 SkiaPaintDelete_t g_origSkiaPaintDelete = nullptr;
 SkiaPaintGetColor_t g_skiaPaintGetColor = nullptr;
 SkiaPaintSetColor_t g_skiaPaintSetColor = nullptr;
@@ -294,16 +296,17 @@ SkiaPaintGetMode_t g_skiaPaintGetMode = nullptr;
 SkiaPaintGetBlendMode_t g_skiaPaintGetBlendMode = nullptr;
 SkiaPaintSetBlendMode_t g_skiaPaintSetBlendMode = nullptr;
 
-HMODULE g_loadedDwmapi = nullptr;
 HMODULE g_loadedDcomp = nullptr;
 HMODULE g_loadedDxgi = nullptr;
 
 // State & lifecycle synchronization.
 SRWLOCK g_stateLock = SRWLOCK_INIT;
 SRWLOCK g_shaderSetLock = SRWLOCK_INIT;
+SRWLOCK g_skiaInitLock = SRWLOCK_INIT;
 ModSettings g_settings{};
 std::vector<TrackedVisual> g_trackedVisuals;
 std::vector<HWND> g_subclassedWindows;
+std::vector<HWND> g_extendedFrameWindows;
 std::vector<PendingThreadHook> g_pendingUiHooks;
 std::vector<PendingCanvasRestore> g_pendingCanvasRestores;
 std::unordered_set<int64_t> g_paintsWithShader;
@@ -313,9 +316,9 @@ std::atomic<bool> g_unloading{false};
 std::atomic<bool> g_restoringForUnload{false};
 std::atomic<bool> g_loggedNoVisualWarning{false};
 std::atomic<bool> g_modulePinned{false};
+std::atomic<bool> g_keptLiveDcompObjects{false};
 std::atomic<bool> g_skiaHooksAttempted{false};
 std::atomic<bool> g_skiaHooksActive{false};
-std::atomic<bool> g_hasPendingCanvasRestore{false};
 std::atomic<int> g_canvasLogicalWidth{0};
 std::atomic<int> g_canvasLogicalHeight{0};
 
@@ -590,6 +593,24 @@ void ApplyAccentPolicy(HWND hwnd, ACCENT_STATE state, DWORD gradientColor) {
     g_setWindowCompositionAttribute(hwnd, &data);
 }
 
+void MarkFrameExtended(HWND hwnd) {
+    SrwExclusiveGuard guard(g_stateLock);
+    if (std::find(g_extendedFrameWindows.begin(), g_extendedFrameWindows.end(), hwnd) ==
+        g_extendedFrameWindows.end()) {
+        g_extendedFrameWindows.push_back(hwnd);
+    }
+}
+
+bool ConsumeFrameExtended(HWND hwnd) {
+    SrwExclusiveGuard guard(g_stateLock);
+    auto it = std::find(g_extendedFrameWindows.begin(), g_extendedFrameWindows.end(), hwnd);
+    if (it == g_extendedFrameWindows.end()) {
+        return false;
+    }
+    g_extendedFrameWindows.erase(it);
+    return true;
+}
+
 void ApplyBackdropToWindow(HWND hwnd, const ModSettings& settings) {
     if (!IsCurrentProcessTopLevelAppWindow(hwnd)) {
         return;
@@ -606,6 +627,10 @@ void ApplyBackdropToWindow(HWND hwnd, const ModSettings& settings) {
         bb.fEnable = FALSE;
         CallOrigDwmEnableBlurBehind(hwnd, &bb);
         ApplyAccentPolicy(hwnd, ACCENT_DISABLED, 0);
+        if (ConsumeFrameExtended(hwnd)) {
+            const MARGINS noExtend = {0, 0, 0, 0};
+            CallOrigDwmExtendFrame(hwnd, &noExtend);
+        }
         const DWORD sbNone = kDwmsbtNone;
         CallOrigDwmSetWindowAttribute(hwnd, kDwmwaSystemBackdropType, &sbNone, sizeof(sbNone));
         return;
@@ -615,6 +640,12 @@ void ApplyBackdropToWindow(HWND hwnd, const ModSettings& settings) {
     if (settings.extendFrame) {
         const MARGINS margins = {-1, -1, -1, -1};
         hrExtend = CallOrigDwmExtendFrame(hwnd, &margins);
+        if (SUCCEEDED(hrExtend)) {
+            MarkFrameExtended(hwnd);
+        }
+    } else if (ConsumeFrameExtended(hwnd)) {
+        const MARGINS noExtend = {0, 0, 0, 0};
+        hrExtend = CallOrigDwmExtendFrame(hwnd, &noExtend);
     }
 
     HRESULT hrPrimary = S_OK;
@@ -692,6 +723,7 @@ void RestoreWindowBackdrop(HWND hwnd) {
     CallOrigDwmEnableBlurBehind(hwnd, &bb);
     ApplyAccentPolicy(hwnd, ACCENT_DISABLED, 0);
 
+    ConsumeFrameExtended(hwnd);
     const MARGINS noExtend = {0, 0, 0, 0};
     CallOrigDwmExtendFrame(hwnd, &noExtend);
 
@@ -756,7 +788,6 @@ void RestoreCanvasSizeOnUiThread(HWND root) {
                 break;
             }
         }
-        g_hasPendingCanvasRestore.store(!g_pendingCanvasRestores.empty(), std::memory_order_release);
     }
 
     if (!found) {
@@ -819,7 +850,6 @@ void InvalidateComposeCanvasOnUiThread(HWND root) {
     {
         SrwExclusiveGuard guard(g_stateLock);
         g_pendingCanvasRestores.push_back(PendingCanvasRestore{root, canvas});
-        g_hasPendingCanvasRestore.store(true, std::memory_order_release);
     }
 
     // Dispatch a synthetic WM_SIZE to SunAwtFrame with thread-local GetWindowRect/GetClientRect
@@ -852,28 +882,25 @@ LRESULT CALLBACK EraseBkgndSubclassProc(
     LPARAM lParam,
     UINT_PTR uIdSubclass,
     DWORD_PTR /*dwRefData*/) {
+    ActiveHookGuard guard;
     if (g_unloading.load(std::memory_order_acquire)) {
-        if (uMsg == kMsgInvalidateComposeCanvas && IsCurrentProcessTopLevelAppWindow(hwnd)) {
-            InvalidateComposeCanvasOnUiThread(hwnd);
-            return 0;
-        }
-        if (uMsg == kMsgRestoreCanvasSize && IsCurrentProcessTopLevelAppWindow(hwnd)) {
-            RestoreCanvasSizeOnUiThread(hwnd);
-            return 0;
-        }
         KillTimer(hwnd, kTimerSafetyRestoreCanvas);
         if (IsCurrentProcessTopLevelAppWindow(hwnd)) {
             RestoreCanvasSizeOnUiThread(hwnd);
         }
         RemoveWindowSubclass(hwnd, EraseBkgndSubclassProc, uIdSubclass);
         UntrackSubclassedWindow(hwnd);
+        if (uMsg == kMsgInvalidateComposeCanvas || uMsg == kMsgRestoreCanvasSize ||
+            uMsg == kMsgAttachAndSyncSubclass) {
+            return 0;
+        }
         return DefSubclassProc(hwnd, uMsg, wParam, lParam);
     }
 
     if (uMsg == WM_NCDESTROY) {
         KillTimer(hwnd, kTimerSafetyRestoreCanvas);
         {
-            SrwExclusiveGuard guard(g_stateLock);
+            SrwExclusiveGuard lock(g_stateLock);
             g_pendingCanvasRestores.erase(
                 std::remove_if(
                     g_pendingCanvasRestores.begin(),
@@ -882,7 +909,9 @@ LRESULT CALLBACK EraseBkgndSubclassProc(
                         return item.root == hwnd || item.canvas == hwnd;
                     }),
                 g_pendingCanvasRestores.end());
-            g_hasPendingCanvasRestore.store(!g_pendingCanvasRestores.empty(), std::memory_order_release);
+            g_extendedFrameWindows.erase(
+                std::remove(g_extendedFrameWindows.begin(), g_extendedFrameWindows.end(), hwnd),
+                g_extendedFrameWindows.end());
         }
         RemoveWindowSubclass(hwnd, EraseBkgndSubclassProc, uIdSubclass);
         UntrackSubclassedWindow(hwnd);
@@ -990,6 +1019,7 @@ void TryAttachEraseBkgndSubclassTreeOnOwningThread(HWND rootOrChild) {
 }
 
 LRESULT CALLBACK OneShotUiAttachGetMsgProc(int code, WPARAM wParam, LPARAM lParam) {
+    ActiveHookGuard guard;
     if (code >= 0) {
         const DWORD tid = GetCurrentThreadId();
         HHOOK hookToRemove = nullptr;
@@ -1064,11 +1094,26 @@ void EnsureWindowSubclassed(HWND root) {
     if (!hookAlreadyPending) {
         HHOOK hook = SetWindowsHookExW(WH_GETMESSAGE, OneShotUiAttachGetMsgProc, nullptr, tid);
         if (hook) {
+            bool keepHook = false;
             {
                 SrwExclusiveGuard guard(g_stateLock);
-                g_pendingUiHooks.push_back(PendingThreadHook{tid, hook});
+                bool duplicate = false;
+                for (const auto& entry : g_pendingUiHooks) {
+                    if (entry.threadId == tid) {
+                        duplicate = true;
+                        break;
+                    }
+                }
+                if (!g_unloading.load(std::memory_order_acquire) && !duplicate) {
+                    g_pendingUiHooks.push_back(PendingThreadHook{tid, hook});
+                    keepHook = true;
+                }
             }
-            PostMessageW(root, kMsgAttachAndSyncSubclass, 0, 0);
+            if (keepHook) {
+                PostMessageW(root, kMsgAttachAndSyncSubclass, 0, 0);
+            } else {
+                UnhookWindowsHookEx(hook);
+            }
         }
     }
 }
@@ -1140,6 +1185,7 @@ void ApplyOpacityToTrackedVisualLocked(TrackedVisual& tv, const ModSettings& set
 
     if (!tv.effectGroup) {
         if (FAILED(tv.device->CreateEffectGroup(&tv.effectGroup)) || !tv.effectGroup) {
+            tv.device->Commit();
             return;
         }
     }
@@ -1458,6 +1504,18 @@ void WINAPI SkiaPaintReset_Hook(void* env, void* cls, int64_t paintPtr) {
     g_origSkiaPaintReset(env, cls, paintPtr);
 }
 
+int64_t WINAPI SkiaPaintMakeClone_Hook(void* env, void* cls, int64_t paintPtr) {
+    ActiveHookGuard guard;
+    const int64_t clonedPtr = g_origSkiaPaintMakeClone(env, cls, paintPtr);
+    if (!g_unloading.load(std::memory_order_acquire) && paintPtr && clonedPtr) {
+        SrwExclusiveGuard lock(g_shaderSetLock);
+        if (g_paintsWithShader.find(paintPtr) != g_paintsWithShader.end()) {
+            g_paintsWithShader.insert(clonedPtr);
+        }
+    }
+    return clonedPtr;
+}
+
 void SkiaPaintDelete_Hook(void* paintPtr) {
     ActiveHookGuard guard;
     if (!g_unloading.load(std::memory_order_acquire) && paintPtr) {
@@ -1500,13 +1558,19 @@ void TryInitSkiaHooks(bool applyImmediately) {
         g_unloading.load(std::memory_order_acquire)) {
         return;
     }
+
+    SrwExclusiveGuard initLock(g_skiaInitLock);
+    if (g_skiaHooksActive.load(std::memory_order_acquire) ||
+        g_skiaHooksAttempted.load(std::memory_order_acquire) ||
+        g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+
     HMODULE hSkiko = FindLoadedSkikoModule();
     if (!hSkiko) {
         return;
     }
-    if (g_skiaHooksAttempted.exchange(true, std::memory_order_acq_rel)) {
-        return;
-    }
+    g_skiaHooksAttempted.store(true, std::memory_order_release);
 
     void* pClear = reinterpret_cast<void*>(GetProcAddress(hSkiko, "Java_org_jetbrains_skia_CanvasKt__1nClear"));
     void* pDrawRect = reinterpret_cast<void*>(GetProcAddress(hSkiko, "Java_org_jetbrains_skia_CanvasKt__1nDrawRect"));
@@ -1535,17 +1599,48 @@ void TryInitSkiaHooks(bool applyImmediately) {
         return;
     }
 
+    std::vector<void*> registeredHooks;
+    auto registerHook = [&](void* target, void* hook, void** orig) -> bool {
+        if (!Wh_SetFunctionHook(target, hook, orig)) {
+            return false;
+        }
+        registeredHooks.push_back(target);
+        return true;
+    };
+    auto rollbackHooks = [&]() {
+        for (void* target : registeredHooks) {
+            Wh_RemoveFunctionHook(target);
+        }
+        registeredHooks.clear();
+    };
+
     const bool ok =
-        Wh_SetFunctionHook(pClear, reinterpret_cast<void*>(SkiaCanvasClear_Hook), reinterpret_cast<void**>(&g_origSkiaClear)) &&
-        Wh_SetFunctionHook(pDrawRect, reinterpret_cast<void*>(SkiaCanvasDrawRect_Hook), reinterpret_cast<void**>(&g_origSkiaDrawRect)) &&
-        Wh_SetFunctionHook(pDrawRRect, reinterpret_cast<void*>(SkiaCanvasDrawRRect_Hook), reinterpret_cast<void**>(&g_origSkiaDrawRRect)) &&
-        Wh_SetFunctionHook(pDrawPaint, reinterpret_cast<void*>(SkiaCanvasDrawPaint_Hook), reinterpret_cast<void**>(&g_origSkiaDrawPaint)) &&
-        Wh_SetFunctionHook(pSetShader, reinterpret_cast<void*>(SkiaPaintSetShader_Hook), reinterpret_cast<void**>(&g_origSkiaPaintSetShader)) &&
-        Wh_SetFunctionHook(pReset, reinterpret_cast<void*>(SkiaPaintReset_Hook), reinterpret_cast<void**>(&g_origSkiaPaintReset));
+        registerHook(pClear, reinterpret_cast<void*>(SkiaCanvasClear_Hook), reinterpret_cast<void**>(&g_origSkiaClear)) &&
+        registerHook(pDrawRect, reinterpret_cast<void*>(SkiaCanvasDrawRect_Hook), reinterpret_cast<void**>(&g_origSkiaDrawRect)) &&
+        registerHook(pDrawRRect, reinterpret_cast<void*>(SkiaCanvasDrawRRect_Hook), reinterpret_cast<void**>(&g_origSkiaDrawRRect)) &&
+        registerHook(pDrawPaint, reinterpret_cast<void*>(SkiaCanvasDrawPaint_Hook), reinterpret_cast<void**>(&g_origSkiaDrawPaint)) &&
+        registerHook(pSetShader, reinterpret_cast<void*>(SkiaPaintSetShader_Hook), reinterpret_cast<void**>(&g_origSkiaPaintSetShader)) &&
+        registerHook(pReset, reinterpret_cast<void*>(SkiaPaintReset_Hook), reinterpret_cast<void**>(&g_origSkiaPaintReset));
 
     if (!ok) {
-        Wh_Log(L"Metrolist DWM Backdrop: Failed to register Skiko JNI hooks.");
+        rollbackHooks();
+        Wh_Log(L"Metrolist DWM Backdrop: Failed to register Skiko JNI hooks; rolled back partial hooks.");
         return;
+    }
+
+    // Best-effort hook for Paint.makeClone so cloned shader paints are also tracked.
+    bool makeCloneHooked = false;
+    void* pMakeClone = reinterpret_cast<void*>(
+        GetProcAddress(hSkiko, "Java_org_jetbrains_skia_PaintKt__1nMakeClone"));
+    if (!pMakeClone) {
+        pMakeClone = reinterpret_cast<void*>(
+            GetProcAddress(hSkiko, "Java_org_jetbrains_skia_PaintKt_Paint_1nMakeClone"));
+    }
+    if (pMakeClone) {
+        makeCloneHooked = registerHook(
+            pMakeClone,
+            reinterpret_cast<void*>(SkiaPaintMakeClone_Hook),
+            reinterpret_cast<void**>(&g_origSkiaPaintMakeClone));
     }
 
     // Hook Skiko's native Paint finalizer so g_paintsWithShader evicts destroyed SkPaint* entries cleanly.
@@ -1559,23 +1654,25 @@ void TryInitSkiaHooks(bool applyImmediately) {
     if (getFinalizer) {
         const int64_t finalizerAddr = getFinalizer(nullptr, nullptr);
         if (finalizerAddr != 0) {
-            finalizerHooked =
-                Wh_SetFunctionHook(
-                    reinterpret_cast<void*>(finalizerAddr),
-                    reinterpret_cast<void*>(SkiaPaintDelete_Hook),
-                    reinterpret_cast<void**>(&g_origSkiaPaintDelete)) != FALSE;
+            finalizerHooked = registerHook(
+                reinterpret_cast<void*>(finalizerAddr),
+                reinterpret_cast<void*>(SkiaPaintDelete_Hook),
+                reinterpret_cast<void**>(&g_origSkiaPaintDelete));
         }
     }
 
-    if (applyImmediately) {
-        Wh_ApplyHookOperations();
+    if (applyImmediately && !Wh_ApplyHookOperations()) {
+        rollbackHooks();
+        Wh_Log(L"Metrolist DWM Backdrop: Wh_ApplyHookOperations failed for Skiko JNI hooks.");
+        return;
     }
 
     g_skiaHooksActive.store(true, std::memory_order_release);
     Wh_Log(
-        L"Metrolist DWM Backdrop: Skia background-only JNI hooks active on module %p (blendMode=%d, finalizer=%d).",
+        L"Metrolist DWM Backdrop: Skia background-only JNI hooks active on module %p (blendMode=%d, makeClone=%d, finalizer=%d).",
         hSkiko,
         (g_skiaPaintGetBlendMode && g_skiaPaintSetBlendMode) ? 1 : 0,
+        makeCloneHooked ? 1 : 0,
         finalizerHooked ? 1 : 0);
 }
 
@@ -1692,10 +1789,8 @@ HRESULT WINAPI DwmExtendFrameIntoClientArea_Hook(HWND hwnd, const MARGINS* pMarI
         EnsureWindowSubclassed(hwnd);
 
         if (settings.backdrop != BackdropMode::None && settings.extendFrame) {
-            const MARGINS fullGlass = {-1, -1, -1, -1};
-            const HRESULT hr = CallOrigDwmExtendFrame(hwnd, &fullGlass);
             ApplyBackdropToWindow(hwnd, settings);
-            return hr;
+            return S_OK;
         }
     }
 
@@ -1711,7 +1806,8 @@ HRESULT WINAPI DwmEnableBlurBehindWindow_Hook(HWND hwnd, const DWM_BLURBEHIND* p
 
     if (IsCurrentProcessTopLevelAppWindow(hwnd)) {
         const ModSettings settings = GetSettingsSnapshot();
-        if (settings.backdrop == BackdropMode::BlurBehind) {
+        EnsureWindowSubclassed(hwnd);
+        if (settings.backdrop != BackdropMode::None) {
             ApplyBackdropToWindow(hwnd, settings);
             return S_OK;
         }
@@ -1746,6 +1842,24 @@ HRESULT STDMETHODCALLTYPE DxgiCreateSwapChainForHwnd_Hook(
         const ModSettings settings = GetSettingsSnapshot();
 
         DXGI_SWAP_CHAIN_DESC1 compDesc = *pDesc;
+        if (compDesc.Width == 0 || compDesc.Height == 0) {
+            RECT rc{};
+            if (GetClientRect(hWnd, &rc)) {
+                if (compDesc.Width == 0) {
+                    compDesc.Width = static_cast<UINT>(std::max<LONG>(1, rc.right - rc.left));
+                }
+                if (compDesc.Height == 0) {
+                    compDesc.Height = static_cast<UINT>(std::max<LONG>(1, rc.bottom - rc.top));
+                }
+            } else {
+                if (compDesc.Width == 0) {
+                    compDesc.Width = 1;
+                }
+                if (compDesc.Height == 0) {
+                    compDesc.Height = 1;
+                }
+            }
+        }
         compDesc.Scaling = DXGI_SCALING_STRETCH;
         compDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
         compDesc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
@@ -1761,6 +1875,13 @@ HRESULT STDMETHODCALLTYPE DxgiCreateSwapChainForHwnd_Hook(
             IDCompositionDevice* dcDevice = nullptr;
             IDCompositionTarget* dcTarget = nullptr;
             IDCompositionVisual* dcVisual = nullptr;
+
+            // Release any prior DComp target for hWnd before creating a new one to avoid
+            // DCOMPOSITION_ERROR_WINDOW_ALREADY_COMPOSED on swapchain recreation.
+            {
+                SrwExclusiveGuard lock(g_stateLock);
+                PruneDeadVisualsLocked(hWnd);
+            }
 
             hr = g_dcompCreateDevice(
                 nullptr, __uuidof(IDCompositionDevice), reinterpret_cast<void**>(&dcDevice));
@@ -1785,12 +1906,9 @@ HRESULT STDMETHODCALLTYPE DxgiCreateSwapChainForHwnd_Hook(
 
                 {
                     SrwExclusiveGuard lock(g_stateLock);
-                    PruneDeadVisualsLocked(hWnd);
                     ApplyOpacityToTrackedVisualLocked(tv, settings);
                     g_trackedVisuals.push_back(tv);
                 }
-
-                dcDevice->Commit();
 
                 HWND root = GetAncestor(hWnd, GA_ROOT);
                 if (root && IsCurrentProcessTopLevelAppWindow(root)) {
@@ -1913,6 +2031,8 @@ void ReleaseTrackedVisuals() {
         }
         if (!tv.hwnd || !IsWindow(tv.hwnd)) {
             ReleaseTrackedVisualEntry(tv, false);
+        } else if (tv.device || tv.target || tv.visual) {
+            g_keptLiveDcompObjects.store(true, std::memory_order_release);
         }
     }
 }
@@ -1937,8 +2057,8 @@ void DetachAllSubclasses() {
     }
 
     const ULONGLONG deadline = GetTickCount64() + 500;
-    while (GetTickCount64() < deadline) {
-        size_t remaining = 0;
+    size_t remaining = 0;
+    for (;;) {
         {
             SrwExclusiveGuard guard(g_stateLock);
             g_subclassedWindows.erase(
@@ -1949,10 +2069,21 @@ void DetachAllSubclasses() {
                 g_subclassedWindows.end());
             remaining = g_subclassedWindows.size();
         }
-        if (remaining == 0) {
+        if (remaining == 0 || GetTickCount64() >= deadline) {
             break;
         }
         Sleep(10);
+    }
+
+    if (remaining > 0) {
+        g_modulePinned.store(true, std::memory_order_release);
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&DetachAllSubclasses),
+            &pinned);
+        Wh_Log(L"Metrolist DWM Backdrop: DetachAllSubclasses timed out with %u subclassed window(s); pinning module.",
+               static_cast<unsigned int>(remaining));
     }
 }
 
@@ -1981,33 +2112,33 @@ BOOL Wh_ModInit() {
     g_unloading.store(false, std::memory_order_release);
     g_restoringForUnload.store(false, std::memory_order_release);
     g_loggedNoVisualWarning.store(false, std::memory_order_release);
+    g_keptLiveDcompObjects.store(false, std::memory_order_release);
     g_skiaHooksAttempted.store(false, std::memory_order_release);
     g_skiaHooksActive.store(false, std::memory_order_release);
-    g_hasPendingCanvasRestore.store(false, std::memory_order_release);
     LoadSettings();
 
     if (HMODULE hUser32 = GetModuleHandleW(L"user32.dll")) {
         g_setWindowCompositionAttribute =
             GetProcAddressAs<SetWindowCompositionAttribute_t>(hUser32, "SetWindowCompositionAttribute");
         if (void* pGetWindowRect = reinterpret_cast<void*>(GetProcAddress(hUser32, "GetWindowRect"))) {
-            Wh_SetFunctionHook(
-                pGetWindowRect,
-                reinterpret_cast<void*>(GetWindowRect_Hook),
-                reinterpret_cast<void**>(&g_origGetWindowRect));
+            if (!Wh_SetFunctionHook(
+                    pGetWindowRect,
+                    reinterpret_cast<void*>(GetWindowRect_Hook),
+                    reinterpret_cast<void**>(&g_origGetWindowRect))) {
+                Wh_Log(L"Metrolist DWM Backdrop: failed to register GetWindowRect hook.");
+            }
         }
         if (void* pGetClientRect = reinterpret_cast<void*>(GetProcAddress(hUser32, "GetClientRect"))) {
-            Wh_SetFunctionHook(
-                pGetClientRect,
-                reinterpret_cast<void*>(GetClientRect_Hook),
-                reinterpret_cast<void**>(&g_origGetClientRect));
+            if (!Wh_SetFunctionHook(
+                    pGetClientRect,
+                    reinterpret_cast<void*>(GetClientRect_Hook),
+                    reinterpret_cast<void**>(&g_origGetClientRect))) {
+                Wh_Log(L"Metrolist DWM Backdrop: failed to register GetClientRect hook.");
+            }
         }
     }
 
     HMODULE hDwmapi = GetModuleHandleW(L"dwmapi.dll");
-    if (!hDwmapi) {
-        hDwmapi = LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        g_loadedDwmapi = hDwmapi;
-    }
     if (!hDwmapi) {
         Wh_Log(L"Metrolist DWM Backdrop: dwmapi.dll is unavailable.");
         return FALSE;
@@ -2078,19 +2209,19 @@ void Wh_ModUninit() {
         SrwExclusiveGuard lock(g_shaderSetLock);
         g_paintsWithShader.clear();
     }
+    {
+        SrwExclusiveGuard lock(g_stateLock);
+        g_extendedFrameWindows.clear();
+    }
 
     if (!g_modulePinned.load(std::memory_order_acquire)) {
         if (g_loadedDxgi) {
             FreeLibrary(g_loadedDxgi);
             g_loadedDxgi = nullptr;
         }
-        if (g_loadedDcomp) {
+        if (g_loadedDcomp && !g_keptLiveDcompObjects.load(std::memory_order_acquire)) {
             FreeLibrary(g_loadedDcomp);
             g_loadedDcomp = nullptr;
-        }
-        if (g_loadedDwmapi) {
-            FreeLibrary(g_loadedDwmapi);
-            g_loadedDwmapi = nullptr;
         }
     }
 }

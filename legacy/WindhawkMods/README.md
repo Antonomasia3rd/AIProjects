@@ -17,6 +17,7 @@ Source-only C++ mods for [Windhawk](https://windhawk.net/). Import any `.wh.cpp`
 - **[Windows 11 Lock Screen Styler — Win10 layout](local@windows-11-lockapp-styler.wh.cpp)** (`1.0.3`) — Windows 10 lock-screen layout variant (see also [LockScreenWin10](LockScreenWin10/README.md)).
 - **[ExplorerPatcher camera notice fix](local@ep-camera-osd-fix.wh.cpp)** (`1.0.0`) — Fixes ExplorerPatcher taskbar crashes on camera toggle and hides the notice on the lock screen.
 - **[Classic taskbar colored running indicators](local@ep-colored-running-indicators.wh.cpp)** (`0.13`) — Customizes per-app running indicators on Windows 10 (10240–19045 / Server 20348), Windows 11 classic (`22000`–`22631`), and ExplorerPatcher taskbars with symbol-free offline resolution and `finalOutput` post-transform.
+- **[Startup Apps Scheduler](local@startup-apps-scheduler.wh.cpp)** (`1.3.0`) — Schedule, reorder, delay, filter, or interactively pick Windows Startup Apps across Win7–Win11 with offline PE resolution.
 - **[AppsFolder Unhide Hidden Apps](local@appsfolder-unhide-hidden-apps.wh.cpp)** (`1.1`) — Exposes selected hidden apps in `shell:AppsFolder`.
 - **[Touchpad Touchscreen-Style Gestures](local@touchpad-touch-gestures.wh.cpp)** (`0.4.0`) — Turns multi-finger Precision Touchpad swipes into real synthetic touchscreen gestures for Chromium, Electron, and UWP apps.
 

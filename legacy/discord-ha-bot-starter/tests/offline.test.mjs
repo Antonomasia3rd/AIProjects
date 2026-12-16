@@ -349,6 +349,20 @@ test('config, selfUpdate, backfill, and discordClient audit regressions remain i
   const discordClientSrc = readSrc('discordClient.ts');
   assert.ok(discordClientSrc.includes('void enqueueGuildAuditTask(guild.id, async () => {\n    if (lifecycleAbort.signal.aborted) return;'),
     'GuildAuditLogEntryCreate checks lifecycleAbort.signal.aborted at task start');
+
+  assert.ok(configSrc.includes('process.env.NODE_TLS_REJECT_UNAUTHORIZED?.trim() !== "0"'),
+    'DATABASE_SSL_REJECT_UNAUTHORIZED defaults to false when NODE_TLS_REJECT_UNAUTHORIZED=0');
+
+  const voiceAgentSrc = readSrc('voiceAgent.ts');
+  assert.ok(voiceAgentSrc.includes('connection.on("error",'),
+    'VoiceConnection attaches an error listener immediately after joinVoiceChannel');
+  assert.ok(voiceAgentSrc.includes('if (signal?.aborted || !client.token) return;'),
+    'sendVoiceSystemLog guards against aborted/destroyed clients without a token');
+
+  assert.ok(discordClientSrc.includes('if (signal?.aborted || !client.token) return false;'),
+    'sendLog guards against aborted/destroyed clients without a token');
+  assert.ok(discordClientSrc.includes('await logLeaderStartup(readyClient, lifecycleAbort.signal)'),
+    'logLeaderStartup receives lifecycleAbort.signal');
 });
 
 test('watchdog stop settles via post-SIGKILL fallback if exit never fires', async () => {

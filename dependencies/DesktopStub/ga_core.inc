@@ -326,10 +326,14 @@ static bool WriteUtf8BomTextFile(const std::wstring& path, const std::wstring& t
     return WriteWholeFileBytes(path, bytes);
 }
 
+static constexpr std::uint64_t kDefaultMaxLogFileBytes = 10ULL * 1024ULL * 1024ULL;
+static std::atomic<std::uint64_t> g_maxLogFileBytes(kDefaultMaxLogFileBytes);
+
 static bool AppendUtf8TextFile(const std::wstring& path, const std::wstring& text)
 {
     DWORD lockWaitMs = static_cast<DWORD>(ClampInt(g_logAppendLockWaitMs.load(), 0, 60000));
-    return aip::AppendUtf8TextToFile(path, text, true, lockWaitMs);
+    std::uint64_t maxFileBytes = g_maxLogFileBytes.load();
+    return aip::AppendUtf8TextToFile(path, text, true, lockWaitMs, maxFileBytes);
 }
 
 enum class TextNormalizeResult

@@ -431,7 +431,7 @@ async function reconcileGuild(
       }
     }).catch(() => undefined);
 
-    if (signal?.aborted) return;
+    if (signal?.aborted || !client.token) return;
 
     await sendReconcileSummary(
       client,
@@ -441,6 +441,7 @@ async function reconcileGuild(
       truncated,
       snapshot
     ).catch((error) => {
+      if (signal?.aborted || !client.token) return;
       log.warn(
         { error: compactDiscordError(error), guildId: guild.id },
         "Failed to send reconciliation summary"
@@ -469,13 +470,13 @@ export async function runStartupReconciliation(
   client: Client,
   signal?: AbortSignal
 ): Promise<void> {
-  if (signal?.aborted) return;
+  if (signal?.aborted || !client.token) return;
   for (const guild of client.guilds.cache.values()) {
-    if (signal?.aborted) return;
+    if (signal?.aborted || !client.token) return;
     await enqueueGuildAuditTask(guild.id, () =>
       reconcileGuild(client, guild, signal)
     ).catch((error) => {
-      if (signal?.aborted) return;
+      if (signal?.aborted || !client.token) return;
       log.warn(
         { error: compactDiscordError(error), guildId: guild.id },
         "Startup audit/state reconciliation failed for guild"
