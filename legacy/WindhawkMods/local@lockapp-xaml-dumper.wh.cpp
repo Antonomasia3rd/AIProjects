@@ -1,9 +1,10 @@
 // ==WindhawkMod==
 // @id              lockapp-xaml-dumper
 // @name            LockApp XAML Dumper
-// @description     Dump LockApp.exe's Windows.UI.Xaml visual tree, properties, geometry and visual states to JSONL for offline comparison.
+// @description     Dumps LockApp.exe XAML visual tree, properties, geometry, and visual states to JSONL
 // @version         0.5.0
-// @author          generated with ChatGPT, based on UWPSpy and the Windows 11 Lock Screen Styler TAP approach
+// @author          Antonomasia
+// @github          https://github.com/Antonomasia3rd
 // @include         LockApp.exe
 // @architecture    x86-64
 // @compilerOptions -lole32 -loleaut32 -lruntimeobject -Wl,--export-all-symbols

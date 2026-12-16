@@ -1,9 +1,10 @@
 // ==WindhawkMod==
 // @id              window-lock-band
 // @name            Window Lock Band
-// @description     Moves top-level windows of allowlisted processes into a configurable Z-order band (above the lock screen, alongside Action Center, etc.) based on user-defined triggers, via explorer.exe's IAM key. No UIAccess token elevation needed. Only explorer.exe must be in the Windhawk include list.
+// @description     Moves allowlisted windows into a configurable Z-order band via explorer.exe without UIAccess elevation
 // @version         2.2.0
-// @author          local
+// @author          Antonomasia
+// @github          https://github.com/Antonomasia3rd
 // @include         explorer.exe
 // @architecture    x86-64
 // @compilerOptions -luser32 -lwtsapi32

@@ -1,9 +1,10 @@
 // ==WindhawkMod==
 // @id              center-window-geometry
 // @name            Center Windows + Geometry
-// @description     Centers newly opened windows and shows X/Y/width/height while moving or resizing.
+// @description     Centers new windows and shows live position and size while moving or resizing
 // @version         0.2
-// @author          Local
+// @author          Antonomasia
+// @github          https://github.com/Antonomasia3rd
 // @include         windhawk.exe
 // @compilerOptions -ldwmapi -lgdi32 -lshell32
 // ==/WindhawkMod==

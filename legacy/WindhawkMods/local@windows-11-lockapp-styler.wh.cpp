@@ -1,7 +1,10 @@
 // ==WindhawkMod==
 // @id              windows-11-lockapp-styler
 // @name            Windows 11 Lock Screen Styler - Windows 10 layout
+// @description     Fork of Windows 11 Lock Screen Styler tailored for a Windows 10 lock screen layout
 // @version         1.0.3
+// @author          m417z (forked by Antonomasia3rd)
+// @github          https://github.com/m417z
 // @include         LockApp.exe
 // @architecture    x86-64
 // @compilerOptions -lcomctl32 -lole32 -loleaut32 -lruntimeobject -Wl,--export-all-symbols

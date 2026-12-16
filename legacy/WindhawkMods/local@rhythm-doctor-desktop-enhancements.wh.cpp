@@ -1,9 +1,10 @@
 // ==WindhawkMod==
 // @id              rhythm-doctor-desktop-enhancements
 // @name            Rhythm Doctor Desktop Enhancements
-// @description     Enhances Rhythm Doctor's real desktop window-dance mode: gives every auxiliary window its own taskbar button and syncs the real Windows wallpaper with Desktop Color events
+// @description     Adds per-window taskbar buttons and live wallpaper tint sync for Rhythm Doctor's desktop window-dance mode
 // @version         0.9.0
-// @author          ChatGPT, Claude, Gemini
+// @author          Antonomasia
+// @github          https://github.com/Antonomasia3rd
 // @include         Rhythm Doctor.exe
 // @include         explorer.exe
 // @architecture    x86-64

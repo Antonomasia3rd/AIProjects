@@ -3,7 +3,8 @@
 // @name            Windows 10 Tablet Mode restoration
 // @description     Restores surviving Windows 10 Tablet Mode shell, taskbar, Start, and app-switch behavior on Windows 11
 // @version         0.5.22
-// @author          AI-assisted reverse-engineering experiment
+// @author          Antonomasia
+// @github          https://github.com/Antonomasia3rd
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
 // @include         dwm.exe

@@ -1,9 +1,10 @@
 // ==WindhawkMod==
 // @id              word-hide-upgrade-your-plan
 // @name            Word - Remove Upgrade button
-// @description     Removes Word's Upgrade button and reclaims its title-bar space.
+// @description     Removes Word's Upgrade button and reclaims its title-bar space
 // @version         1.1.0
-// @author          ChatGPT
+// @author          Antonomasia
+// @github          https://github.com/Antonomasia3rd
 // @include         WINWORD.EXE
 // @architecture    x86-64
 // @compilerOptions -lole32 -loleaut32 -luuid

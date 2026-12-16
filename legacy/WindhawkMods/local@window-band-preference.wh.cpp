@@ -1,9 +1,10 @@
 // ==WindhawkMod==
 // @id              window-band-preference
 // @name            Window Band Preference
-// @description     Replaces the requested ZBID for explicit CreateWindowInBand calls in explicitly listed processes, without changing process token privileges.
+// @description     Overrides the requested Z-order band for CreateWindowInBand calls in allowlisted processes
 // @version         0.2.1
-// @author          local
+// @author          Antonomasia
+// @github          https://github.com/Antonomasia3rd
 // @include         *
 // ==/WindhawkMod==
 

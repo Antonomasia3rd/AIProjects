@@ -1,9 +1,10 @@
 // ==WindhawkMod==
 // @id              ep-camera-osd-fix
 // @name            ExplorerPatcher camera notice fix
-// @description     Stops ExplorerPatcher's taskbar from crashing Explorer when an app turns the camera on or off, and shows its camera notice the way Windows 10 did
+// @description     Fixes ExplorerPatcher taskbar crashes on camera toggle and restores the Windows 10 camera OSD
 // @version         1.0.0
-// @author          AI-assisted reverse-engineering experiment
+// @author          Antonomasia
+// @github          https://github.com/Antonomasia3rd
 // @include         explorer.exe
 // @architecture    x86-64
 // @compilerOptions -luser32
