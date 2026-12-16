@@ -2840,8 +2840,6 @@ class DesktopWallpaperRenderer {
 // top of CWallpaperWindow's root ContainerVisual. Zero bitmap copies, zero WIC
 // decode, zero pixel jump, full multi-monitor/DPI/slideshow/HDR fidelity.
 
-void Wh_ModUninit();
-
 namespace explorer_wallpaper {
 
 constexpr uint32_t kIpcMagic = 0x52445750u;  // 'RDWP'

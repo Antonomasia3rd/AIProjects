@@ -1045,6 +1045,8 @@ static void ReevaluateRules() {
     }
 }
 
+static DWORD WINAPI IAMTriggerThreadProc(LPVOID);
+
 static LRESULT CALLBACK DispatchWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_LB_REEVALUATE) {
         ReevaluateRules();

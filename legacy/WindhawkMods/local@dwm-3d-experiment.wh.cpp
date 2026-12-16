@@ -652,7 +652,7 @@ struct CVisual
 {
     CVisualProxy *GetVisualProxy() const
     {
-        if (!this || !IsReadableMemory(this, 3 * sizeof(void*)))
+        if (!IsReadableMemory(this, 3 * sizeof(void*)))
         {
             return nullptr;
         }
