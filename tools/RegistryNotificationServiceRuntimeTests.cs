@@ -226,7 +226,7 @@ static class RegistryNotificationServiceRuntimeTests
         if (!ManagedPrivilegedServiceHost.MatchesRegisteredExecutable(
                 "\"" + current + "\"", current) ||
             !ManagedPrivilegedServiceHost.MatchesRegisteredExecutable(
-                current.ToLowerInvariant(), current))
+                "\"" + current.ToLowerInvariant() + "\"", current))
         {
             throw new InvalidOperationException(
                 "Service identity matching rejected a valid executable path.");
