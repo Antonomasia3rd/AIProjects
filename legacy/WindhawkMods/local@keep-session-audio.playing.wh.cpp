@@ -45,6 +45,7 @@ Notes:
 
 #include <windows.h>
 
+#include <atomic>
 #include <cwctype>
 #include <cwchar>
 #include <string>
@@ -57,6 +58,20 @@ using WinStationQueryEnforcementCore_t =
     BOOLEAN(WINAPI*)(HANDLE, ULONG, ULONG, PVOID, ULONG, PULONG);
 static WinStationQueryEnforcementCore_t WinStationQueryEnforcementCore_Original;
 static HMODULE g_winstaModule = nullptr;
+static std::atomic<bool> g_unloading{false};
+static std::atomic<LONG> g_activeCalls{0};
+static std::atomic<bool> g_drainTimedOut{false};
+
+struct ActiveCallGuard {
+    ActiveCallGuard() {
+        g_activeCalls.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~ActiveCallGuard() {
+        g_activeCalls.fetch_sub(1, std::memory_order_acq_rel);
+    }
+    ActiveCallGuard(const ActiveCallGuard&) = delete;
+    ActiveCallGuard& operator=(const ActiveCallGuard&) = delete;
+};
 
 static BOOLEAN WINAPI WinStationQueryEnforcementCore_Hook(HANDLE hServer,
                                                           ULONG arg2,
@@ -64,8 +79,13 @@ static BOOLEAN WINAPI WinStationQueryEnforcementCore_Hook(HANDLE hServer,
                                                           PVOID buffer,
                                                           ULONG bufferSize,
                                                           PULONG returnLength) {
+    ActiveCallGuard activeGuard;
     BOOLEAN ok = WinStationQueryEnforcementCore_Original(
         hServer, arg2, queryClass, buffer, bufferSize, returnLength);
+
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return ok;
+    }
 
     // Only the "max sessions" query audiosrv issues: class 1, DWORD output.
     if (queryClass == 1 && bufferSize == sizeof(DWORD) && buffer) {
@@ -180,7 +200,30 @@ static bool IsAudioServiceHost() {
     return serviceGroup == ourGroup;
 }
 
+static void DrainActiveCalls(const wchar_t* phase) {
+    const ULONGLONG deadline = GetTickCount64() + 2000;
+    while (g_activeCalls.load(std::memory_order_acquire) > 0 &&
+           GetTickCount64() < deadline) {
+        Sleep(1);
+    }
+
+    const LONG remaining = g_activeCalls.load(std::memory_order_acquire);
+    if (remaining > 0) {
+        g_drainTimedOut.store(true, std::memory_order_release);
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&DrainActiveCalls), &pinned);
+        Wh_Log(L"%s timed out waiting for %ld active hook call(s); pinning module",
+               phase, remaining);
+    }
+}
+
 BOOL Wh_ModInit() {
+    g_unloading.store(false, std::memory_order_release);
+    g_activeCalls.store(0, std::memory_order_release);
+    g_drainTimedOut.store(false, std::memory_order_release);
     if (!IsAudioServiceHost()) {
         return FALSE;
     }
@@ -221,8 +264,15 @@ BOOL Wh_ModInit() {
     return TRUE;
 }
 
+void Wh_ModBeforeUninit() {
+    g_unloading.store(true, std::memory_order_release);
+    DrainActiveCalls(L"Wh_ModBeforeUninit");
+}
+
 void Wh_ModUninit() {
-    if (g_winstaModule) {
+    g_unloading.store(true, std::memory_order_release);
+    DrainActiveCalls(L"Wh_ModUninit");
+    if (g_winstaModule && !g_drainTimedOut.load(std::memory_order_acquire)) {
         FreeLibrary(g_winstaModule);
         g_winstaModule = nullptr;
     }

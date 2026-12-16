@@ -253,6 +253,12 @@ internal static class SecureDesktopLauncherControl
         {
             if (!IsTrustedPrivilegedPrincipal(security.GetOwner(typeof(SecurityIdentifier))))
                 return false;
+            byte[] descriptorBytes = security.GetSecurityDescriptorBinaryForm();
+            if (descriptorBytes == null || descriptorBytes.Length == 0)
+                return false;
+            RawSecurityDescriptor raw = new RawSecurityDescriptor(descriptorBytes, 0);
+            if (raw.DiscretionaryAcl == null || raw.DiscretionaryAcl.Count == 0)
+                return false;
             const FileSystemRights dangerousRights =
                 FileSystemRights.WriteData |
                 FileSystemRights.AppendData |
@@ -263,7 +269,9 @@ internal static class SecureDesktopLauncherControl
                 FileSystemRights.ChangePermissions |
                 FileSystemRights.TakeOwnership |
                 FileSystemRights.Modify |
-                FileSystemRights.FullControl;
+                FileSystemRights.FullControl |
+                (FileSystemRights)0x40000000 |
+                (FileSystemRights)0x10000000;
             AuthorizationRuleCollection rules = security.GetAccessRules(true, true, typeof(SecurityIdentifier));
             foreach (AuthorizationRule rawRule in rules)
             {

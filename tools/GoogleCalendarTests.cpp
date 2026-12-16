@@ -41,6 +41,8 @@ void CallbackTests(){
     Check(detail::Callback("/oauth2callback?error=access_denied&state=SECURE_STATE","/oauth2callback",L"SECURE_STATE",code,denied)&&denied&&code.empty(),"consent refusal never approves account connection");
     const std::string validRequest="GET /oauth2callback?code=A&state=SECURE_STATE HTTP/1.1\r\nhost: 127.0.0.1:4242\r\nConnection: close\r\n\r\n";
     Check(detail::HttpCallback(validRequest,"127.0.0.1:4242","/oauth2callback",L"SECURE_STATE",code,denied),"callback HTTP headers are matched case-insensitively");
+    const std::string largeCookieRequest="GET /oauth2callback?code=A&state=SECURE_STATE HTTP/1.1\r\nHost: 127.0.0.1:4242\r\nCookie: "+std::string(12000,'c')+"\r\n\r\n";
+    Check(detail::HttpCallback(largeCookieRequest,"127.0.0.1:4242","/oauth2callback",L"SECURE_STATE",code,denied),"callback accepts HTTP requests up to 64 KiB with large loopback cookies");
     Check(!detail::HttpCallback(validRequest,"127.0.0.1:9999","/oauth2callback",L"SECURE_STATE",code,denied)&&
         !detail::HttpCallback("GET /oauth2callback?code=A&state=SECURE_STATE HTTP/1.1\r\nHost: 127.0.0.1:4242\r\nHost: attacker\r\n\r\n","127.0.0.1:4242","/oauth2callback",L"SECURE_STATE",code,denied),
         "foreign-port and duplicate Host headers cannot approve callback");
@@ -115,6 +117,15 @@ void FetchTests(){
      std::vector<Event> caseEvents;Check(FetchEvents(caseCfg,start,start+7*86400,caseEvents,error,{},caseHooks)&&caseEvents.size()==1&&
          caseEvents[0].allDay&&caseEvents[0].calendarTimeZone==L"Asia/Jakarta",
          "calendarList fallback compares calendar.id case-insensitively");}
+    {auto pubCfg=Config();pubCfg.calendarId=L"public@group.calendar.google.com";auto pubHooks=BaseHooks();int metaCalls=0;
+     pubHooks.http=[&](const aip::HttpFetchOptions& options,aip::HttpFetchResponse& response,std::wstring&){
+         if(options.url==L"https://oauth2.googleapis.com/token"){Reply(response,tokens);return true;}
+         if(options.url.find(L"calendarList")!=std::wstring::npos){Reply(response,calendars);return true;}
+         if(options.url.find(L"/events")!=std::wstring::npos){Reply(response,R"({"timeZone":"UTC","items":[{"id":"pub-1","summary":"Holiday","start":{"date":"2026-10-24"},"end":{"date":"2026-10-25"}}]})");return true;}
+         ++metaCalls;Reply(response,R"({"id":"public@group.calendar.google.com","timeZone":"America/New_York"})");return true;};
+     std::vector<Event> pubEvents;Check(FetchEvents(pubCfg,start,start+7*86400,pubEvents,error,{},pubHooks)&&pubEvents.size()==1&&
+         pubEvents[0].allDay&&pubEvents[0].calendarTimeZone==L"America/New_York"&&metaCalls==1,
+         "unsubscribed/public calendar falls back to calendars metadata endpoint for all-day timezone");}
     session.Clear();Check(session.accessToken.empty()&&session.expires==0,"disconnect clears cached bearer material");
 }
 void TimeZoneTests(){std::wstring windows;Check(ResolveIanaWindowsTimeZone(L"Asia/Jakarta",windows)&&windows==L"SE Asia Standard Time","OS ICU maps Indonesian calendar zone without small hardcoded alias list");

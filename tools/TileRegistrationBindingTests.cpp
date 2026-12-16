@@ -48,6 +48,13 @@ void Injected(){
     Check(base.profileContents==0&&base.hostContents==0,"loading an activation binding never reads account INI or executable contents");
     Fixture prefixed;prefixed.context.packageRoot=L"\\\\?\\"+prefixed.context.packageRoot;prefixed.context.executable=L"\\\\?\\"+prefixed.context.executable;
     Check(prefixed.LoadIt(),"equivalent extended package context paths normalize before ordinary file validation");
+    Fixture elevated;elevated.context.tokenOwnerSid=L"SID:S-1-5-32-544";
+    elevated.At(elevated.context.packageRoot+L"\\"+ActivationBindingFileName).ownerSid=elevated.context.tokenOwnerSid;
+    elevated.At(elevated.context.packageRoot+L"\\registration.owner").ownerSid=elevated.context.tokenOwnerSid;
+    elevated.At(elevated.binding.profile).ownerSid=elevated.context.tokenOwnerSid;
+    Check(elevated.LoadIt(),"elevated activation and profile files owned by TokenOwner SID are accepted consistently with setup");
+    elevated.At(elevated.binding.profile).ownerSid=L"SID:S-1-5-18";
+    Check(!elevated.LoadIt(),"files owned by an unrelated SID are still rejected when TokenOwner SID is set");
     for(unsigned kind=0;kind<21;++kind){
         Fixture bad;
         switch(kind){

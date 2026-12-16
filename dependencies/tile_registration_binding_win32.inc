@@ -10,7 +10,7 @@
 #pragma comment(lib,"advapi32.lib")
 
 namespace aip { namespace tile_registration { namespace binding_native {
-struct Context {std::wstring userSid,packageName,publisher,applicationId,packageRoot,executable;};
+struct Context {std::wstring userSid,packageName,publisher,applicationId,packageRoot,executable,tokenOwnerSid;};
 struct File {std::wstring finalPath,ownerSid,text;bool ordinary=false,directory=false;};
 struct Hooks {
     std::function<bool(Context&,std::wstring&)> context;
@@ -75,6 +75,25 @@ inline bool ReadFile(const std::wstring& path,bool contents,bool directory,File&
 inline bool ReadContext(Context& output,std::wstring& error) {
     const auto fail=[&]{error=L"Registration tile activation needs its own packaged identity on Windows 10 1703 or later.";return false;};
     Context value;if(!aip::named_objects::CurrentUserIdentity(value.userSid))return fail();
+    {
+        HANDLE token=nullptr;
+        if(OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)){
+            DWORD size=0;
+            GetTokenInformation(token,TokenOwner,nullptr,0,&size);
+            if(size>0&&size<=65536){
+                std::vector<BYTE> buffer(size);
+                if(GetTokenInformation(token,TokenOwner,buffer.data(),size,&size)){
+                    auto* tokenOwner=reinterpret_cast<TOKEN_OWNER*>(buffer.data());
+                    LPWSTR ownerText=nullptr;
+                    if(tokenOwner&&tokenOwner->Owner&&ConvertSidToStringSidW(tokenOwner->Owner,&ownerText)!=FALSE){
+                        value.tokenOwnerSid=L"SID:"+std::wstring(ownerText);
+                        LocalFree(ownerText);
+                    }
+                }
+            }
+            CloseHandle(token);
+        }
+    }
     UINT32 length=0;if(GetCurrentPackageFullName(&length,nullptr)!=ERROR_INSUFFICIENT_BUFFER||!length||length>512)return fail();
     std::vector<wchar_t> fullName(length);if(GetCurrentPackageFullName(&length,fullName.data())!=ERROR_SUCCESS)return fail();
     // FULL explicitly obtains the registered publisher; BASIC identity data is
@@ -112,10 +131,13 @@ inline bool LoadChecked(ActivationBinding& output,std::wstring& error,const Hook
     if(!read(root,false,true,rootFile,error)||!read(executable,false,false,launcherFile,error)||
         !rootFile.ordinary||!rootFile.directory||rootFile.finalPath!=root||!launcherFile.ordinary||launcherFile.directory||launcherFile.finalPath!=executable)
         return fail(L"The Registration package location is linked or does not match its executable.");
+    const auto ownedByCurrentUser=[&](const std::wstring& ownerSid){
+        return Equal(ownerSid,context.userSid)||(!context.tokenOwnerSid.empty()&&Equal(ownerSid,context.tokenOwnerSid));
+    };
     const auto bindingPath=root+L"\\"+ActivationBindingFileName,ownerPath=root+L"\\registration.owner";
     if(!read(bindingPath,true,false,bindingFile,error)||!read(ownerPath,true,false,ownerFile,error)||
         !bindingFile.ordinary||bindingFile.directory||!ownerFile.ordinary||ownerFile.directory||
-        !Equal(bindingFile.ownerSid,context.userSid)||!Equal(ownerFile.ownerSid,context.userSid))
+        !ownedByCurrentUser(bindingFile.ownerSid)||!ownedByCurrentUser(ownerFile.ownerSid))
         return fail(L"The Registration activation files are missing or belong to another Windows user.");
     std::wstring expectedBinding,expectedOwner;
     if(!Normalize(bindingPath,expectedBinding)||!Normalize(ownerPath,expectedOwner)||bindingFile.finalPath!=expectedBinding||ownerFile.finalPath!=expectedOwner)
@@ -132,7 +154,7 @@ inline bool LoadChecked(ActivationBinding& output,std::wstring& error,const Hook
     if(root.size()<suffix.size()||!Equal(root.substr(root.size()-suffix.size()),suffix)||ownerFile.text!=ActivationOwnerText(binding,profile))
         return fail(L"The Registration activation owner does not match its package folder and profile.");
     File profileFile,hostFile;std::wstring host;
-    if(!read(binding.profile,false,false,profileFile,error)||!profileFile.ordinary||profileFile.directory||!Equal(profileFile.ownerSid,context.userSid)||profileFile.finalPath!=profile||
+    if(!read(binding.profile,false,false,profileFile,error)||!profileFile.ordinary||profileFile.directory||!ownedByCurrentUser(profileFile.ownerSid)||profileFile.finalPath!=profile||
         !Normalize(binding.hostPath,host)||!read(binding.hostPath,false,false,hostFile,error)||!hostFile.ordinary||hostFile.directory||hostFile.finalPath!=host)
         return fail(L"The Registration profile must be a current-user ordinary file and its host must be available locally.");
     output=std::move(binding);error.clear();return true;

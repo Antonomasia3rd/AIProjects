@@ -981,8 +981,7 @@ static bool WaitForPasswordLockout(ULONGLONG waitUntil)
         {
             lastDisplayedSeconds = remainingSeconds;
             std::wstring text =
-                L"Too many failed attempts.
-Try again in " +
+                L"Too many failed attempts.\r\nTry again in " +
                 std::to_wstring(remainingSeconds) +
                 (remainingSeconds == 1ULL ? L" second." : L" seconds.");
             SetWindowTextW(label, text.c_str());
@@ -2226,10 +2225,10 @@ static void DestroyProcessRows(ControlWindowState* state)
     state->rowIcons.clear();
 }
 
-static void ResizeControlWindow(ControlWindowState* state, size_t rowCount)
+static int ResizeControlWindow(ControlWindowState* state, size_t rowCount)
 {
     if (!state || !state->hwnd) {
-        return;
+        return 62;
     }
 
     MONITORINFO monitorInfo = {};
@@ -2295,6 +2294,7 @@ static void ResizeControlWindow(ControlWindowState* state, size_t rowCount)
             windowHeight,
             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
+    return buttonY;
 }
 
 static void AddProcessRow(ControlWindowState* state, HFONT font, int y, const DisplayProcess& process)
@@ -2403,7 +2403,7 @@ static void UpdateProcessListDisplay(ControlWindowState* state)
     }
 
     DestroyProcessRows(state);
-    ResizeControlWindow(state, count);
+    int buttonY = ResizeControlWindow(state, count);
 
     HFONT font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
     if (count == 0) {
@@ -2411,10 +2411,37 @@ static void UpdateProcessListDisplay(ControlWindowState* state)
         return;
     }
 
+    size_t maxUnclippedRows = buttonY > 44 ? static_cast<size_t>((buttonY - 44) / 54) : 0;
+    size_t renderCount = count;
+    if (count > maxUnclippedRows) {
+        renderCount = buttonY > 70 ? static_cast<size_t>((buttonY - 70) / 54) : 0;
+    }
+
     int y = 44;
-    for (const DisplayProcess& process : displayProcesses) {
-        AddProcessRow(state, font, y, process);
+    for (size_t i = 0; i < renderCount; ++i) {
+        AddProcessRow(state, font, y, displayProcesses[i]);
         y += 54;
+    }
+    if (count > renderCount && y < buttonY) {
+        std::wstring moreText = L"+" + std::to_wstring(count - renderCount) + L" more...";
+        int labelHeight = (std::min)(20, buttonY - y);
+        HWND moreLabel = CreateWindowExW(
+            0,
+            L"STATIC",
+            moreText.c_str(),
+            WS_CHILD | WS_VISIBLE,
+            16,
+            y,
+            568,
+            labelHeight,
+            state->hwnd,
+            nullptr,
+            nullptr,
+            nullptr);
+        if (moreLabel) {
+            SendMessageW(moreLabel, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+            state->processRows.push_back(moreLabel);
+        }
     }
 }
 

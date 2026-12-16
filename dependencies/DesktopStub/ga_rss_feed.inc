@@ -289,16 +289,40 @@ static UINT RssCharsetCodePage(const std::wstring& charset)
 static std::wstring RssExtractCharset(const std::wstring& value)
 {
     std::wstring lower = aip::ToLower(value);
-    size_t pos = lower.find(L"charset=");
+    size_t search = 0;
+    size_t pos = std::wstring::npos;
+    while ((search = lower.find(L"charset", search)) != std::wstring::npos)
+    {
+        size_t eq = search + 7;
+        while (eq < lower.size() && iswspace(lower[eq]))
+            ++eq;
+        if (eq < lower.size() && lower[eq] == L'=')
+        {
+            pos = eq + 1;
+            break;
+        }
+        search += 7;
+    }
     if (pos == std::wstring::npos)
         return L"";
-    pos += 8;
-    size_t end = pos;
-    while (end < value.size() && value[end] != L';' && !iswspace(value[end]))
-        ++end;
-    std::wstring charset = value.substr(pos, end - pos);
-    if (charset.size() >= 2 && charset.front() == L'"' && charset.back() == L'"')
-        charset = charset.substr(1, charset.size() - 2);
+    while (pos < value.size() && iswspace(value[pos]))
+        ++pos;
+    if (pos >= value.size())
+        return L"";
+    std::wstring charset;
+    if (value[pos] == L'"' || value[pos] == L'\'')
+    {
+        const wchar_t quote = value[pos++];
+        size_t end = value.find(quote, pos);
+        charset = end == std::wstring::npos ? value.substr(pos) : value.substr(pos, end - pos);
+    }
+    else
+    {
+        size_t end = pos;
+        while (end < value.size() && value[end] != L';' && !iswspace(value[end]))
+            ++end;
+        charset = value.substr(pos, end - pos);
+    }
     return aip::Trim(charset);
 }
 
@@ -350,6 +374,23 @@ static bool RssDecodeFeedBytes(
     text.clear();
     if (bytes.empty())
         return true;
+
+    if (bytes.size() >= 2 && ((bytes[0] == 0xFF && bytes[1] == 0xFE) || (bytes[0] == 0xFE && bytes[1] == 0xFF)))
+    {
+        const bool bigEndian = bytes[0] == 0xFE;
+        const size_t payloadBytes = bytes.size() - 2;
+        if ((payloadBytes & 1u) != 0)
+            return false;
+        const size_t units = payloadBytes / 2;
+        text.resize(units);
+        for (size_t i = 0; i < units; ++i)
+        {
+            const unsigned b0 = bytes[2 + i * 2];
+            const unsigned b1 = bytes[2 + i * 2 + 1];
+            text[i] = static_cast<wchar_t>(bigEndian ? ((b0 << 8) | b1) : ((b1 << 8) | b0));
+        }
+        return true;
+    }
 
     UINT codePage = RssCharsetCodePage(RssExtractCharset(contentTypeHeader));
     if (codePage == 0)

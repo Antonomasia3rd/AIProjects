@@ -161,7 +161,7 @@ jobs:
                         $modFiles.Add($lockAppMod)
                       }
                     }
-                  } elseif ($path -match '^legacy/WindhawkMods/[^/]+\.cpp$') {
+                  } elseif ($path -match '^legacy/WindhawkMods/[^/]+\.wh\.cpp$') {
                     if ((Test-Path -LiteralPath $path -PathType Leaf) -and -not $modFiles.Contains($path)) {
                       $modFiles.Add($path)
                     }

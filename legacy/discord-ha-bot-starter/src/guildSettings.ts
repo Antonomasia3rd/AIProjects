@@ -1,4 +1,4 @@
-import { db } from "./db.js";
+import { connectLongRunningClient, db } from "./db.js";
 import { config } from "./config.js";
 import { withDbRetry } from "./dbRetry.js";
 
@@ -249,42 +249,48 @@ export async function setMessageRetentionDays(
   invalidateGuildSettingsCache(guildId);
 
   const BATCH_SIZE = 5_000;
-  if (days === 0) {
-    while (true) {
-      const result = await db.query(
-        `
-        UPDATE message_cache
-        SET expires_at = NULL
-        WHERE ctid IN (
-          SELECT ctid
-          FROM message_cache
-          WHERE guild_id = $1
-            AND expires_at IS NOT NULL
-          LIMIT $2
-        )
-        `,
-        [guildId, BATCH_SIZE]
-      );
-      if ((result.rowCount ?? 0) < BATCH_SIZE) break;
+  const client = await connectLongRunningClient();
+  try {
+    await client.query("SET statement_timeout = 0");
+    if (days === 0) {
+      while (true) {
+        const result = await client.query(
+          `
+          UPDATE message_cache
+          SET expires_at = NULL
+          WHERE ctid IN (
+            SELECT ctid
+            FROM message_cache
+            WHERE guild_id = $1
+              AND expires_at IS NOT NULL
+            LIMIT $2
+          )
+          `,
+          [guildId, BATCH_SIZE]
+        );
+        if ((result.rowCount ?? 0) < BATCH_SIZE) break;
+      }
+    } else {
+      while (true) {
+        const result = await client.query(
+          `
+          UPDATE message_cache
+          SET expires_at = message_created_at + ($2::int * interval '1 day')
+          WHERE ctid IN (
+            SELECT ctid
+            FROM message_cache
+            WHERE guild_id = $1
+              AND expires_at IS DISTINCT FROM (message_created_at + ($2::int * interval '1 day'))
+            LIMIT $3
+          )
+          `,
+          [guildId, days, BATCH_SIZE]
+        );
+        if ((result.rowCount ?? 0) < BATCH_SIZE) break;
+      }
     }
-  } else {
-    while (true) {
-      const result = await db.query(
-        `
-        UPDATE message_cache
-        SET expires_at = message_created_at + ($2::int * interval '1 day')
-        WHERE ctid IN (
-          SELECT ctid
-          FROM message_cache
-          WHERE guild_id = $1
-            AND expires_at IS DISTINCT FROM (message_created_at + ($2::int * interval '1 day'))
-          LIMIT $3
-        )
-        `,
-        [guildId, days, BATCH_SIZE]
-      );
-      if ((result.rowCount ?? 0) < BATCH_SIZE) break;
-    }
+  } finally {
+    await client.end().catch(() => undefined);
   }
 }
 

@@ -369,15 +369,6 @@ BOOL Wh_ModInit() {
     Wh_Log(L"[AudioSession] Candidate AudioSrv host pid=%lu dll=%p",
            GetCurrentProcessId(), dll);
     if (!ModuleMatches(dll)) return FALSE;
-    HMODULE pinnedTarget = nullptr;
-    if (!GetModuleHandleExW(
-            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-            reinterpret_cast<LPCWSTR>(dll), &pinnedTarget)) {
-        Wh_Log(L"[AudioSession] Failed to pin AudioSrvPolicyManager.dll (err=%lu); aborting init",
-               GetLastError());
-        return FALSE;
-    }
-    g_targetProcess.store(true, std::memory_order_release);
     LoadSettings();
     const uintptr_t base = reinterpret_cast<uintptr_t>(dll);
     const bool queue = Wh_SetFunctionHook(reinterpret_cast<void*>(base + kRvaQueue),
@@ -396,15 +387,27 @@ BOOL Wh_ModInit() {
                                             reinterpret_cast<void*>(IsMutedHook),
                                             reinterpret_cast<void**>(&g_isMutedOriginal));
     const bool allHooked = queue && apply && mute && unmute && isMuted;
-    g_hooksReady.store(allHooked, std::memory_order_release);
     Wh_Log(L"[AudioSession] v0.6 QUEUE=%d APPLY=%d MUTE=%d UNMUTE=%d ISMUTED=%d bypassReady=%d",
            int(queue), int(apply), int(mute), int(unmute), int(isMuted),
            int(allHooked));
     if (!allHooked) {
+        g_hooksReady.store(false, std::memory_order_release);
         g_targetProcess.store(false, std::memory_order_release);
         Wh_Log(L"[AudioSession] Required hook registration failed; aborting init");
         return FALSE;
     }
+    HMODULE pinnedTarget = nullptr;
+    if (!GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(dll), &pinnedTarget)) {
+        g_hooksReady.store(false, std::memory_order_release);
+        g_targetProcess.store(false, std::memory_order_release);
+        Wh_Log(L"[AudioSession] Failed to pin AudioSrvPolicyManager.dll (err=%lu); aborting init",
+               GetLastError());
+        return FALSE;
+    }
+    g_targetProcess.store(true, std::memory_order_release);
+    g_hooksReady.store(true, std::memory_order_release);
     return TRUE;
 }
 

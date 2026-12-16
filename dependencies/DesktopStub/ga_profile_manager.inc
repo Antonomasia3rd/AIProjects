@@ -223,14 +223,14 @@ static bool WriteProfileCoordinatorWatch(aip::profiles::native::Store& store,con
 static bool ControlledProfileProcessPath(aip::profiles::native::Store& store,const std::wstring& executable)
 {
     using namespace aip::profiles;using namespace aip::profiles::native;
-    std::wstring key,source;if(!aip::named_objects::NormalizeFileIdentity(executable,key)||!aip::named_objects::NormalizeFileIdentity(store.context.sourceRoot+L"\\DesktopStub.exe",source))return false;if(key==source)return true;
+    std::wstring key,source;if(!aip::named_objects::NormalizeFileIdentity(executable,key)||!aip::named_objects::NormalizeFileIdentity(store.context.sourceRoot+L"\\"+HostExeFileName,source))return false;if(key==source)return true;
     const auto root=Parent(executable),marker=root+L"\\runtime.owner";std::wstring text,error;bool missing=false;
     if(!store.io.owner(marker,store.context.ownerSid,error)||!store.io.read(marker,text,missing,error)||missing||text.size()>262144)return false;
     std::wistringstream input(text);std::wstring version,owner,scope,id,profile,origin,generation,exactIni,extra;
     if(!(input>>version>>std::quoted(owner)>>std::quoted(scope)>>std::quoted(id)>>std::quoted(profile)>>std::quoted(origin)>>std::quoted(generation))||version!=L"AIP_PROFILE_RUNTIME_2"||owner!=store.context.ownerSid||scope!=store.context.installScope||!Hex(id,32)||!Hex(generation,16)||!AbsoluteIniPath(profile))return false;
     input>>std::ws;if(!input.eof()){std::wstring normalized;if(!(input>>std::quoted(exactIni))||input>>extra||!AbsoluteIniPath(exactIni)||!aip::named_objects::NormalizeFileIdentity(exactIni,normalized)||normalized!=profile)return false;}
     std::wstring expected,actualOrigin,sourceOrigin;
-    return aip::named_objects::NormalizeFileIdentity(store.context.baseRoot+L"\\"+LowerAscii(id)+L"\\runtime\\"+LowerAscii(generation)+L"\\DesktopStub.exe",expected)&&expected==key&&
+    return aip::named_objects::NormalizeFileIdentity(store.context.baseRoot+L"\\"+LowerAscii(id)+L"\\runtime\\"+LowerAscii(generation)+L"\\"+HostExeFileName,expected)&&expected==key&&
         aip::named_objects::NormalizeFileIdentity(origin,actualOrigin)&&aip::named_objects::NormalizeFileIdentity(store.context.sourceRoot,sourceOrigin)&&actualOrigin==sourceOrigin;
 }
 static void InstallProfileCoordinatorWatch()
@@ -265,7 +265,7 @@ static bool StartManagedProfile(const aip::profiles::ProfileEntry& entry,const s
     if(!already&&preferences.notifyCrashes&&!WriteProfileCoordinatorWatch(*store,entry,error))LogText(L"[!] The profile coordinator watch could not be prepared; the profile can still start.");
     DWORD pid=0;HANDLE process=nullptr;
     if(already&&store->UsesOriginalMainRuntime(entry)){
-        if(!store->io.launch(store->context.sourceRoot+L"\\DesktopStub.exe",aip::profiles::LaunchArguments(entry)+(additional.empty()?L"":L" "+additional),pid,process,error))return false;
+        if(!store->io.launch(store->context.sourceRoot+L"\\"+aip::profiles::native::HostExeFileName,aip::profiles::LaunchArguments(entry)+(additional.empty()?L"":L" "+additional),pid,process,error))return false;
     }else if(already){std::wstring text;bool missing=false;const auto marker=store->RuntimeRoot(entry)+L"\\runtime.owner";
         if(!store->io.read(marker,text,missing,error)||missing||text!=store->OwnerText(entry)||!store->io.owner(marker,store->context.ownerSid,error)){error=L"The running profile has no verified managed runtime. Use its existing tray icon.";return false;}
         if(!store->io.launch(store->RuntimeExe(entry),aip::profiles::LaunchArguments(entry)+(additional.empty()?L"":L" "+additional),pid,process,error))return false;
@@ -417,7 +417,7 @@ static bool CurrentMigrationEntry(aip::profiles::native::Store& store,aip::profi
 }
 static std::wstring CurrentProfileRuntimeExe(const aip::profiles::native::Store& store)
 {
-    const auto& c=store.context;return c.runtimeGeneration.empty()?c.sourceRoot+L"\\DesktopStub.exe":c.baseRoot+L"\\"+aip::profiles::LowerAscii(c.runtimeId)+L"\\runtime\\"+aip::profiles::LowerAscii(c.runtimeGeneration)+L"\\DesktopStub.exe";
+    const auto& c=store.context;return c.runtimeGeneration.empty()?c.sourceRoot+L"\\"+aip::profiles::native::HostExeFileName:c.baseRoot+L"\\"+aip::profiles::LowerAscii(c.runtimeId)+L"\\runtime\\"+aip::profiles::LowerAscii(c.runtimeGeneration)+L"\\"+aip::profiles::native::HostExeFileName;
 }
 static bool PrepareProfileIdentityMigration(HWND owner,const aip::profiles::ProfileEntry& entry,const aip::profiles::IdentityPlan& plan,bool& needsCurrentShutdown,std::wstring& error)
 {

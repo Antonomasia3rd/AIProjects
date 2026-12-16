@@ -7,7 +7,7 @@
 // @github          https://github.com/tetawaves
 // @include         dwm.exe
 // @architecture    x86-64
-// @compilerOptions -ld2d1 -lwevtapi -lntdll
+// @compilerOptions -ld2d1 -lntdll
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
@@ -40,7 +40,6 @@ Before reporting an issue make sure this is not the case.
 #include <windhawk_utils.h>
 #include <d2d1_1.h>
 #include <d3d9types.h>
-#include <winevt.h>
 #include <uxtheme.h>
 
 #include <algorithm>
@@ -522,21 +521,118 @@ struct ActiveHookGuard
     ActiveHookGuard& operator=(const ActiveHookGuard&) = delete;
 };
 
+static bool IsReadableMemory(const void* ptr, size_t size)
+{
+    if (!ptr || size == 0)
+    {
+        return false;
+    }
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
+    if (addr < 0x10000)
+    {
+        return false;
+    }
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(ptr, &mbi, sizeof(mbi)) != sizeof(mbi))
+    {
+        return false;
+    }
+    if (mbi.State != MEM_COMMIT)
+    {
+        return false;
+    }
+    const DWORD protect = mbi.Protect & 0xFF;
+    const bool readable =
+        protect == PAGE_READONLY ||
+        protect == PAGE_READWRITE ||
+        protect == PAGE_WRITECOPY ||
+        protect == PAGE_EXECUTE_READ ||
+        protect == PAGE_EXECUTE_READWRITE ||
+        protect == PAGE_EXECUTE_WRITECOPY;
+    if (!readable || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)))
+    {
+        return false;
+    }
+    const uintptr_t regionEnd = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    return addr <= regionEnd && (regionEnd - addr) >= size;
+}
+
+static bool IsWritableMemory(const void* ptr, size_t size)
+{
+    if (!ptr || size == 0)
+    {
+        return false;
+    }
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
+    if (addr < 0x10000)
+    {
+        return false;
+    }
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(ptr, &mbi, sizeof(mbi)) != sizeof(mbi))
+    {
+        return false;
+    }
+    if (mbi.State != MEM_COMMIT)
+    {
+        return false;
+    }
+    const DWORD protect = mbi.Protect & 0xFF;
+    const bool writable =
+        protect == PAGE_READWRITE ||
+        protect == PAGE_WRITECOPY ||
+        protect == PAGE_EXECUTE_READWRITE ||
+        protect == PAGE_EXECUTE_WRITECOPY;
+    if (!writable || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)))
+    {
+        return false;
+    }
+    const uintptr_t regionEnd = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    return addr <= regionEnd && (regionEnd - addr) >= size;
+}
+
 struct CBaseObject
 {
+    static constexpr LONG kMaxSaneRefCount = 0x100000;
     size_t AddRef()
     {
-        return InterlockedIncrement(reinterpret_cast<DWORD*>(this) + 2);
+        auto* self = reinterpret_cast<BYTE*>(this);
+        if (!self || !IsWritableMemory(self, sizeof(void*) + sizeof(LONG)))
+        {
+            return 0;
+        }
+        auto* refPtr = reinterpret_cast<volatile LONG*>(self + sizeof(void*));
+        const LONG cur = *refPtr;
+        if (cur <= 0 || cur >= kMaxSaneRefCount)
+        {
+            return 0;
+        }
+        return static_cast<size_t>(InterlockedIncrement(refPtr));
     }
     size_t Release()
     {
-        auto result = InterlockedDecrement(reinterpret_cast<DWORD*>(this) + 2);
-        if (!result)
+        auto* self = reinterpret_cast<BYTE*>(this);
+        if (!self || !IsWritableMemory(self, sizeof(void*) + sizeof(LONG)))
+        {
+            return 0;
+        }
+        auto* refPtr = reinterpret_cast<volatile LONG*>(self + sizeof(void*));
+        const LONG cur = *refPtr;
+        if (cur <= 0 || cur > kMaxSaneRefCount)
+        {
+            return 0;
+        }
+        const LONG result = InterlockedDecrement(refPtr);
+        if (result == 0)
         {
             using ScalarDeletingDtor = void(__fastcall*)(void*, unsigned int);
-            (*reinterpret_cast<ScalarDeletingDtor**>(this))[0](this, 1);
+            auto* vtbl = *reinterpret_cast<ScalarDeletingDtor* const*>(self);
+            if (IsReadableMemory(vtbl, sizeof(ScalarDeletingDtor)) && vtbl[0])
+            {
+                vtbl[0](this, 1);
+            }
         }
-        return result;
+        return result > 0 ? static_cast<size_t>(result) : 0;
     }
     HRESULT QueryInterface(
         [[maybe_unused]] REFIID riid, 
@@ -556,6 +652,10 @@ struct CVisual
 {
     CVisualProxy *GetVisualProxy() const
     {
+        if (!this || !IsReadableMemory(this, 3 * sizeof(void*)))
+        {
+            return nullptr;
+        }
         return reinterpret_cast<CVisualProxy* const*>(this)[2];
     }
 };
@@ -798,10 +898,6 @@ static void ReleaseTransitionAnimationDataProxies(TransitionAnimationData& animD
     }
 }
 
-LPCWSTR g_kNoInjectDwmMsg =
-    L"DWM was unexpectedly restarted. The mod will not be reinjected to avoid a potential "
-    L"crash loop. Please disable and re-enable the mod to force reinjection.";
-
 HRESULT (*CCompositor_CreateProxy_CMatrixTransform3dProxy)(void *, CMatrixTransform3dProxy **); 
 HRESULT (*CCompositor_CreateProxy_CEffectGroupProxy)(void *, CEffectGroupProxy **);
 HRESULT (*CMatrixTransform3dProxy_Update)(CMatrixTransform3dProxy *, D3DMATRIX *);
@@ -851,45 +947,6 @@ static void CleanupAllTrackedProxiesOnCompositorThread()
     }
 
     g_compositorCleanupDone.store(true, std::memory_order_release);
-}
-
-bool HasDwminitWarningRecently()
-{
-    const WCHAR* queryPath = L"Application";
-    const WCHAR* query =
-        L"*[System[Provider[@Name='Dwminit'] and (Level=3) and "
-        L"TimeCreated[timediff(@SystemTime) <= 10000]]]";
-
-    EVT_HANDLE queryHandle = EvtQuery(nullptr,    // Local machine
-                                      queryPath,  // Log path (Application log)
-                                      query,      // Query
-                                      EvtQueryChannelPath  // Query flags
-    );
-
-    if (!queryHandle)
-    {
-        Wh_Log(L"EvtQuery failed with error: %u", GetLastError());
-        return false;
-    }
-
-    bool found = false;
-
-    EVT_HANDLE eventHandle = nullptr;
-    DWORD dwReturned = 0;
-    constexpr DWORD kTimeout = 1000;
-
-    if (EvtNext(queryHandle, 1, &eventHandle, kTimeout, 0, &dwReturned))
-    {
-        found = true;
-        EvtClose(eventHandle);
-    }
-    else if (GetLastError() != ERROR_NO_MORE_ITEMS)
-    {
-        Wh_Log(L"EvtNext failed with error: %u", GetLastError());
-    }
-
-    EvtClose(queryHandle);
-    return found;
 }
 
 D2D1::Matrix4x4F MakePerspective()
@@ -1691,11 +1748,8 @@ BOOL Wh_ModInit()
 {
     Wh_Log(L"Init");
 
-    if (HasDwminitWarningRecently())
-    {
-        Wh_Log(L"%s", g_kNoInjectDwmMsg);
-        return FALSE;
-    }
+    // Avoid synchronous EventLog RPC (EvtQuery/EvtNext) during dwm.exe init
+    // so composition startup is never stalled waiting on EventLog.
 
     RTL_OSVERSIONINFOW osVersion = {};
     osVersion.dwOSVersionInfoSize = sizeof(osVersion);

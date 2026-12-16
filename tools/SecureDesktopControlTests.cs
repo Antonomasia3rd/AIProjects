@@ -213,6 +213,26 @@ static class SecureDesktopControlTests
                 Check(!SecureDesktopLauncherControl.HasTrustedOwnerAndDacl(activeUntrustedSecurity),
                     "HasTrustedOwnerAndDacl must reject active untrusted write ACEs.");
 
+                var emptyDaclSecurity = new DirectorySecurity();
+                emptyDaclSecurity.SetOwner(admins);
+                Check(!SecureDesktopLauncherControl.HasTrustedOwnerAndDacl(emptyDaclSecurity),
+                    "HasTrustedOwnerAndDacl must reject empty DACLs.");
+
+                var nullDaclSecurity = new DirectorySecurity();
+                nullDaclSecurity.SetSecurityDescriptorSddlForm("O:BA");
+                Check(!SecureDesktopLauncherControl.HasTrustedOwnerAndDacl(nullDaclSecurity),
+                    "HasTrustedOwnerAndDacl must reject NULL DACLs.");
+
+                var genericWriteSecurity = new DirectorySecurity();
+                genericWriteSecurity.SetSecurityDescriptorSddlForm("O:BAD:(A;;GW;;;WD)");
+                Check(!SecureDesktopLauncherControl.HasTrustedOwnerAndDacl(genericWriteSecurity),
+                    "HasTrustedOwnerAndDacl must reject untrusted GENERIC_WRITE ACEs.");
+
+                var genericAllSecurity = new DirectorySecurity();
+                genericAllSecurity.SetSecurityDescriptorSddlForm("O:BAD:(A;;GA;;;WD)");
+                Check(!SecureDesktopLauncherControl.HasTrustedOwnerAndDacl(genericAllSecurity),
+                    "HasTrustedOwnerAndDacl must reject untrusted GENERIC_ALL ACEs.");
+
                 Console.WriteLine("SecureDesktop control checks passed: " + checks + ". No service, elevation, Startup or native launcher ran.");
                 return 0;
             }

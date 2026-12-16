@@ -19,6 +19,7 @@ concurrency:
 jobs:
   apply-patches:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment: patch-bot
     if: github.ref == 'refs/heads/main'
     steps:
@@ -32,6 +33,7 @@ jobs:
         shell: bash
         env:
           HAS_PATCH_BOT_TOKEN: ${{ secrets.PATCH_BOT_TOKEN != '' }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -40,8 +42,43 @@ jobs:
             echo "::warning::PATCH_BOT_TOKEN is not set; falling back to github.token (pushes made with github.token will not trigger downstream workflows)."
           fi
 
+          if [ "${EVENT_NAME:-}" = "push" ] && [ "$(git log -1 --format=%an)" = "github-actions[bot]" ]; then
+            echo "Skipping push triggered by github-actions[bot] commit to prevent self-retriggering loop."
+            exit 0
+          fi
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          validate_patch_safety() {
+            local patch_file="$1"
+            local numstat summary touched_path
+
+            if ! numstat="$(git -c core.quotepath=false apply --numstat -- "$patch_file")"; then
+              echo "::error::Failed to inspect patch numstat: $patch_file"
+              return 1
+            fi
+
+            while IFS=$'\t' read -r _ _ touched_path; do
+              [ -z "${touched_path:-}" ] && continue
+              if [[ "$touched_path" == *.patch ]] ||                  [[ "$touched_path" == *".patch => "* ]] ||                  [[ "$touched_path" == *".patch}"* ]] ||                  [[ "$touched_path" == .github/pending-patches/* ]] ||                  [[ "$touched_path" == *".github/pending-patches/"* ]] ||                  [[ "$touched_path" == .github/workflows/* ]] ||                  [[ "$touched_path" == *".github/workflows/"* ]]; then
+                echo "::error::Rejected patch touching forbidden path ($touched_path): $patch_file"
+                return 1
+              fi
+            done <<< "$numstat"
+
+            if ! summary="$(git apply --summary -- "$patch_file")"; then
+              echo "::error::Failed to inspect patch summary: $patch_file"
+              return 1
+            fi
+
+            if grep -Eq '(^|[[:space:]])120000([[:space:]]|$)' <<< "$summary"; then
+              echo "::error::Rejected patch creating or modifying symlink (mode 120000): $patch_file"
+              return 1
+            fi
+
+            return 0
+          }
 
           max_attempts=3
           for ((attempt = 1; attempt <= max_attempts; attempt++)); do
@@ -55,13 +92,29 @@ jobs:
             fi
 
             applied=()
+            failed_patches=()
             commit_messages=()
 
             for patch in "${patches[@]}"; do
+              echo "Validating patch safety: $patch"
+              if ! validate_patch_safety "$patch"; then
+                failed_patches+=("$patch")
+                continue
+              fi
+
               echo "Checking patch: $patch"
-              git apply --check -- "$patch"
+              if ! git apply --check -- "$patch"; then
+                echo "::error::Patch check failed: $patch"
+                failed_patches+=("$patch")
+                continue
+              fi
+
               echo "Applying patch: $patch"
-              git apply --index -- "$patch"
+              if ! git apply --index -- "$patch"; then
+                echo "::error::Patch apply failed: $patch"
+                failed_patches+=("$patch")
+                continue
+              fi
 
               first_line="$(head -n 1 "$patch" | tr -d '\r')"
               if [[ "$first_line" == "# commit:"* ]]; then
@@ -76,7 +129,11 @@ jobs:
               applied+=("$(basename "$patch")")
             done
 
-            if git diff --cached --quiet; then
+            if [ ${#applied[@]} -eq 0 ] || git diff --cached --quiet; then
+              if [ ${#failed_patches[@]} -gt 0 ]; then
+                echo "::error::No patches could be applied; failed patches: ${failed_patches[*]}"
+                exit 1
+              fi
               echo "No changes staged after applying patches."
               exit 0
             fi
@@ -97,6 +154,10 @@ jobs:
             fi
 
             if git push origin HEAD:main; then
+              if [ ${#failed_patches[@]} -gt 0 ]; then
+                echo "::error::Applied ${#applied[@]} patch(es), but ${#failed_patches[@]} patch(es) failed: ${failed_patches[*]}"
+                exit 1
+              fi
               exit 0
             fi
 

@@ -2659,19 +2659,55 @@ volatile LONG* g_win8SlateRoleField = nullptr;
 LONG g_win8SlateRoleSaved = 0;
 int g_win8SlateRoleRefCount = 0;
 
+bool IsWin8SlateMemoryAccessible(const void* ptr, size_t size, bool requireWrite) {
+    if (!ptr || size == 0) {
+        return false;
+    }
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
+    if (addr < 0x10000) {
+        return false;
+    }
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(ptr, &mbi, sizeof(mbi)) != sizeof(mbi)) {
+        return false;
+    }
+    if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS))) {
+        return false;
+    }
+    const DWORD protect = mbi.Protect & 0xFF;
+    const bool allowed = requireWrite
+        ? (protect == PAGE_READWRITE || protect == PAGE_WRITECOPY ||
+           protect == PAGE_EXECUTE_READWRITE || protect == PAGE_EXECUTE_WRITECOPY)
+        : (protect == PAGE_READONLY || protect == PAGE_READWRITE ||
+           protect == PAGE_WRITECOPY || protect == PAGE_EXECUTE_READ ||
+           protect == PAGE_EXECUTE_READWRITE || protect == PAGE_EXECUTE_WRITECOPY);
+    if (!allowed) {
+        return false;
+    }
+    const uintptr_t regionEnd =
+        reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    return addr <= regionEnd && (regionEnd - addr) >= size;
+}
+
 struct ScopedWin8SlateRoleOverride {
     bool active = false;
     explicit ScopedWin8SlateRoleOverride(void* callContext, bool enable) {
         if (!enable || !callContext) {
             return;
         }
-        auto* globalCtx = *reinterpret_cast<BYTE* const*>(
-            static_cast<const BYTE*>(callContext) + 0x08);
-        if (!globalCtx) {
+        const BYTE* globalCtxSlot = static_cast<const BYTE*>(callContext) + 0x08;
+        if (!IsWin8SlateMemoryAccessible(globalCtxSlot, sizeof(BYTE*), false)) {
+            return;
+        }
+        auto* globalCtx = *reinterpret_cast<BYTE* const*>(globalCtxSlot);
+        if (!globalCtx ||
+            !IsWin8SlateMemoryAccessible(globalCtx + 0x10, sizeof(BYTE*), false)) {
             return;
         }
         auto* subCtx = *reinterpret_cast<BYTE* const*>(globalCtx + 0x10);
-        if (!subCtx) {
+        if (!subCtx ||
+            !IsWin8SlateMemoryAccessible(subCtx + 0x110, sizeof(LONG), true) ||
+            (reinterpret_cast<uintptr_t>(subCtx + 0x110) & (alignof(LONG) - 1)) != 0) {
             return;
         }
         auto* field = reinterpret_cast<volatile LONG*>(subCtx + 0x110);

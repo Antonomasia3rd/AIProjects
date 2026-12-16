@@ -18,6 +18,8 @@ void ModelTests(){
     Check(aip::kuro::auth::detail::Signature(fields)==L"66b28962e4313fad92096bac1de9f182","signature sorts fields and excludes sign/market as upstream");
     std::wstring secret=L"temporary password";Wipe(secret);Check(secret.empty(),"explicit secret buffer clear empties the temporary input");
     CaptchaProof proof;Check(ParseCaptchaMessage(proofJson,nonce,proof)&&proof.Available()&&proof.lotNumber==L"LOT","strict nonce-bound human CAPTCHA proof parses");
+    auto extraProof=proofJson;extraProof.insert(extraProof.size()-1,L",\"extra_v4\":\"ok\"");
+    Check(ParseCaptchaMessage(extraProof,nonce,proof)&&proof.Available()&&proof.lotNumber==L"LOT","extra GeeTest v4 fields do not break CAPTCHA proof parsing");
     Check(!ParseCaptchaMessage(proofJson,L"ffffffffffffffffffffffffffffffff",proof)&&!proof.Available(),"another sign-in nonce cannot submit CAPTCHA proof");
     for(const auto& invalid:std::vector<std::wstring>{L"[]",proofJson+L"x",L"{\"nonce\":\"x\"}",std::wstring(16385,L'x')})
         Check(!ParseCaptchaMessage(invalid,nonce,proof)&&!proof.Available(),"malformed/oversized CAPTCHA messages fail closed");

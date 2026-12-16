@@ -315,6 +315,8 @@ for /f "usebackq delims=" %%A in ("%ARTIFACTS%") do (
 exit /b 0
 
 :WriteChecksum
+setlocal DisableDelayedExpansion
+for %%F in ("%~1") do set "_name=%%~nxF"
 setlocal EnableDelayedExpansion
 set "HASH="
 set "HASH_TMP=%TEMP%\AIProjects-hash-%RANDOM%%RANDOM%.txt"
@@ -348,8 +350,9 @@ if not "!ERRORLEVEL!"=="0" (
   echo ERROR: Invalid SHA256 characters for "%~1": "!HASH!".
   exit /b 1
 )
-for %%F in ("%~1") do > "%~1.sha256" echo !HASH!  %%~nxF
+> "%~1.sha256" echo !HASH!  !_name!
 echo Created "%~1.sha256"
+endlocal
 endlocal
 exit /b 0
 
@@ -377,7 +380,10 @@ echo ==^> %~1
 exit /b 0
 
 :Run
-echo ^> %*
+setlocal EnableDelayedExpansion
+set "_cmd=%*"
+echo ^> !_cmd!
+endlocal
 %*
 exit /b %ERRORLEVEL%
 

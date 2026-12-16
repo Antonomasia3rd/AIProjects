@@ -122,6 +122,7 @@ const postRespawnSync = {
 
 const postRespawnRearm = {
   active: false,
+  initialStartedAt: 0,
   startedAt: 0,
   maxUntil: 0,
   rearmDeadline: 0,
@@ -1768,58 +1769,58 @@ function sendMovement () {
       if (!postRespawnRearm.active) return
     } else {
       const hold = authoritativePos ? { ...authoritativePos } : { ...pos }
-    const inputData = buildInputData({
-      walking: false,
-      jumping: false,
-      swimming: false,
-      submerged: false,
-      horizontalCollision: false,
-      verticalCollision: onGround
-    })
-    const yawRad = yaw * Math.PI / 180
-
-    try {
-      const outgoingTick = ++tick
-      const delta = { x: 0, y: 0, z: 0 }
-      client.queue('player_auth_input', {
-        pitch,
-        yaw,
-        position: hold,
-        move_vector: { x: 0, z: 0 },
-        head_yaw: yaw,
-        input_data: inputData,
-        input_mode: 'mouse',
-        play_mode: 'screen',
-        interaction_model: 'crosshair',
-        interact_rotation: { x: pitch, z: yaw },
-        tick: outgoingTick,
-        delta,
-        analogue_move_vector: { x: 0, z: 0 },
-        camera_orientation: {
-          x: -Math.sin(yawRad),
-          y: 0,
-          z: Math.cos(yawRad)
-        },
-        raw_move_vector: { x: 0, z: 0 }
+      const inputData = buildInputData({
+        walking: false,
+        jumping: false,
+        swimming: false,
+        submerged: false,
+        horizontalCollision: false,
+        verticalCollision: onGround
       })
-      movementPacketsSent++
-      diagnostics.packets++
-      predictionHistory.set(String(outgoingTick), { position: { ...hold }, delta, onGround, sentAt: Date.now() })
-      while (predictionHistory.size > Math.max(32, debug.predictionHistorySize || 256)) {
-        predictionHistory.delete(predictionHistory.keys().next().value)
+      const yawRad = yaw * Math.PI / 180
+
+      try {
+        const outgoingTick = ++tick
+        const delta = { x: 0, y: 0, z: 0 }
+        client.queue('player_auth_input', {
+          pitch,
+          yaw,
+          position: hold,
+          move_vector: { x: 0, z: 0 },
+          head_yaw: yaw,
+          input_data: inputData,
+          input_mode: 'mouse',
+          play_mode: 'screen',
+          interaction_model: 'crosshair',
+          interact_rotation: { x: pitch, z: yaw },
+          tick: outgoingTick,
+          delta,
+          analogue_move_vector: { x: 0, z: 0 },
+          camera_orientation: {
+            x: -Math.sin(yawRad),
+            y: 0,
+            z: Math.cos(yawRad)
+          },
+          raw_move_vector: { x: 0, z: 0 }
+        })
+        movementPacketsSent++
+        diagnostics.packets++
+        predictionHistory.set(String(outgoingTick), { position: { ...hold }, delta, onGround, sentAt: Date.now() })
+        while (predictionHistory.size > Math.max(32, debug.predictionHistorySize || 256)) {
+          predictionHistory.delete(predictionHistory.keys().next().value)
+        }
+        consumeMovementAckFlags(inputData, outgoingTick, 'post-respawn-sync')
+      } catch (err) {
+        console.error('❌ Gagal kirim neutral post-respawn PlayerAuthInput:', err?.stack || err)
       }
-      consumeMovementAckFlags(inputData, outgoingTick, 'post-respawn-sync')
-    } catch (err) {
-      console.error('❌ Gagal kirim neutral post-respawn PlayerAuthInput:', err?.stack || err)
-    }
-    return
+      return
     }
   }
 
   if (postRespawnRearm.active) {
     const now = Date.now()
     if (postRespawnRearm.rearmDeadline && now >= postRespawnRearm.rearmDeadline) {
-      console.error(`⏱️ Post-respawn movement re-arm melewati batas waktu total (${now - postRespawnRearm.startedAt}ms); paksa reconnect sebagai fallback`)
+      console.error(`⏱️ Post-respawn movement re-arm melewati batas waktu total (${now - (postRespawnRearm.initialStartedAt || postRespawnRearm.startedAt)}ms); paksa reconnect sebagai fallback`)
       resetPostRespawnRearm()
       forceDisconnectWithFallback(
         'Post-respawn movement re-arm overall deadline exceeded',
@@ -2168,6 +2169,7 @@ function resetPostRespawnSync () {
 
 function resetPostRespawnRearm () {
   postRespawnRearm.active = false
+  postRespawnRearm.initialStartedAt = 0
   postRespawnRearm.startedAt = 0
   postRespawnRearm.maxUntil = 0
   postRespawnRearm.rearmDeadline = 0
@@ -2200,6 +2202,7 @@ function beginPostRespawnRearm (initialPosition = null) {
   postRespawnRearm.reinitLastAt = priorReinitLastAt
   postRespawnRearm.reinitLastSource = priorReinitLastSource
   postRespawnRearm.active = true
+  postRespawnRearm.initialStartedAt = now
   postRespawnRearm.startedAt = now
   postRespawnRearm.warmupUntil = now + 650
   postRespawnRearm.maxUntil = now + 5000
@@ -2704,6 +2707,7 @@ function scheduleReconnect (why = 'connection closed') {
 
 function resetConnectionState () {
   clearRuntimeTimers()
+  clearDisconnectFallbackTimers()
   entities.clear()
   entityRuntimeByUniqueId.clear()
   runtimeId = null

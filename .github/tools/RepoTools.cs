@@ -261,7 +261,7 @@ static class RepoTools
                 arg.Equals("-" + name.TrimStart('-'), StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("/" + name.TrimStart('-'), StringComparison.OrdinalIgnoreCase))
             {
-                return i + 1 < args.Length && !String.IsNullOrWhiteSpace(args[i + 1]) ? args[i + 1] : fallback;
+                return i + 1 < args.Length && !String.IsNullOrWhiteSpace(args[i + 1]) && !args[i + 1].StartsWith("--", StringComparison.Ordinal) ? args[i + 1] : fallback;
             }
 
             string prefix = name + "=";
@@ -579,15 +579,38 @@ static class RepoTools
         return "";
     }
 
+    static string ExtractStaticMethodBody(string source, string methodSignature)
+    {
+        Match header = Regex.Match(source, @"(?m)^    " + Regex.Escape(methodSignature) + @"\s*$");
+        if (!header.Success)
+            throw new InvalidOperationException("Could not locate method in RepoTools.cs: " + methodSignature);
+        int start = header.Index;
+        Match closing = Regex.Match(source.Substring(start), @"(?m)^    \}\s*$");
+        if (!closing.Success)
+            throw new InvalidOperationException("Could not locate end of method in RepoTools.cs: " + methodSignature);
+        return source.Substring(start, closing.Index + closing.Length);
+    }
+
     static int TestWorkflowProjectSelection(string[] args)
     {
         string root = RepositoryRoot(args);
         var projects = LoadProjectMap(root);
         string workflow = ReadAll(Path.Combine(root, ".github", "workflows", "build-windows.yml"));
         string repoTools = ReadAll(Path.Combine(root, ".github", "tools", "RepoTools.cs"));
+        Match optionsBlock = Regex.Match(
+            workflow,
+            @"(?ms)^(\s*)project:\s*\r?\n(?:^\1[ \t]+[^\r\n]*\r?\n)*?^(\s*)options:\s*\r?\n((?:^\2[ \t]+-\s+[^\r\n]+\r?\n)+)");
+        if (!optionsBlock.Success)
+            throw new InvalidOperationException("Could not locate workflow_dispatch.inputs.project.options in build-windows.yml.");
+        var workflowOptions = new HashSet<string>(StringComparer.Ordinal);
+        foreach (Match item in Regex.Matches(optionsBlock.Groups[3].Value, @"(?m)^\s+-\s+(\S+)\s*$"))
+            workflowOptions.Add(item.Groups[1].Value);
+        if (!workflowOptions.Contains("All"))
+            throw new InvalidOperationException("workflow_dispatch project selector is missing option: All");
+        var projectKeys = new HashSet<string>(projects.Select(x => x.key), StringComparer.Ordinal);
         foreach (var p in projects)
         {
-            if (!Regex.IsMatch(workflow, @"(?m)^\s{10}- " + Regex.Escape(p.key) + @"\s*$"))
+            if (!workflowOptions.Contains(p.key))
                 throw new InvalidOperationException("workflow_dispatch project selector is missing option: " + p.key);
 
             int matches = projects.Count(x => x.key == p.key);
@@ -598,29 +621,40 @@ static class RepoTools
             if (skip.Contains("/skip:" + p.skipKey, StringComparer.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Project selector would skip selected project: " + p.key);
         }
+        foreach (string option in workflowOptions)
+        {
+            if (option != "All" && !projectKeys.Contains(option))
+                throw new InvalidOperationException("workflow_dispatch project selector has unknown option not in project-map.json: " + option);
+        }
 
-        if (Regex.IsMatch(repoTools, @"Shared workflow/repository files changed; using a full build\.""\);\s*forceAll\s*=\s*true;\s*releaseSelected\s*=\s*projects\.ToList\(\);", RegexOptions.Singleline))
+        string mainBody = ExtractStaticMethodBody(repoTools, "static int Main(string[] args)");
+        string detectProjectsBody = ExtractStaticMethodBody(repoTools, "static int DetectProjects(string[] args)");
+        string prepareVersionsBody = ExtractStaticMethodBody(repoTools, "static int PrepareReleaseVersions(string[] args)");
+        string publishReleasesBody = ExtractStaticMethodBody(repoTools, "static int PublishProjectReleases(string[] args)");
+        string listReleasesBody = ExtractStaticMethodBody(repoTools, "static List<GitHubReleaseInfo> ListGitHubReleases(string repository, string root)");
+
+        if (Regex.IsMatch(detectProjectsBody, @"Shared workflow/repository files changed; using a full build\.""\);\s*forceAll\s*=\s*true;\s*releaseSelected\s*=\s*projects\.ToList\(\);", RegexOptions.Singleline))
             throw new InvalidOperationException("Shared changes must not force every project into the release list.");
 
         if (!Regex.IsMatch(
-                repoTools,
-                @"release edit .* --draft .* --target .*release create .* --draft .* --target .*release upload .* --clobber.*release edit .* --draft=false",
+                publishReleasesBody,
+                @"release edit .* --draft\s+--target .*release create .* --draft\s+--target .*release upload .* --clobber.*release edit .* --draft=false",
                 RegexOptions.Singleline))
             throw new InvalidOperationException("Automatic releases must remain retargeted drafts until every asset upload succeeds.");
 
-        if (!repoTools.Contains("RunRequiredWithRetry(\"gh\", \"release upload "))
+        if (!publishReleasesBody.Contains("RunRequiredWithRetry(\"gh\", \"release upload "))
             throw new InvalidOperationException("Automatic release uploads must retry transient GitHub/GH API failures.");
 
-        if (!repoTools.Contains("RunCaptureRequiredWithRetry(") || !repoTools.Contains("release list --repo "))
-            throw new InvalidOperationException("Automatic release listing must retry transient GitHub/GH API failures.");
+        if (!listReleasesBody.Contains("RunCaptureRequiredWithRetry(") || !listReleasesBody.Contains("api --paginate"))
+            throw new InvalidOperationException("Automatic release listing must paginate and retry transient GitHub/GH API failures.");
 
-        if (!repoTools.Contains("TryViewGitHubRelease(repository, tag, root)") ||
-            !repoTools.Contains("release create reported failure, but draft release "))
+        if (!publishReleasesBody.Contains("TryViewGitHubRelease(repository, tag, root)") ||
+            !publishReleasesBody.Contains("release create reported failure, but draft release "))
             throw new InvalidOperationException("Automatic release creation must recover if a transient failure still created a draft.");
 
-        if (!repoTools.Contains("prepare-release-versions") ||
-            !repoTools.Contains("FindReplaceableLatestRelease") ||
-            !repoTools.Contains("--cleanup-tag"))
+        if (!mainBody.Contains("prepare-release-versions") ||
+            !prepareVersionsBody.Contains("FindReplaceableLatestRelease") ||
+            !prepareVersionsBody.Contains("--cleanup-tag"))
             throw new InvalidOperationException("Automatic releases must reuse the latest zero-download version before building and clean up its old tag when replacing it.");
 
         if (!Regex.IsMatch(
@@ -632,10 +666,10 @@ static class RepoTools
                 "The workflow must prepare reusable zero-download release versions before compiling binaries.");
         }
 
-        if (!repoTools.Contains("Release-pending projects also selected for build:"))
+        if (!detectProjectsBody.Contains("Release-pending projects also selected for build:"))
             throw new InvalidOperationException("Project selection must build release-pending projects so follow-up CI fixes do not skip previously changed consumers.");
 
-        if (!repoTools.Contains("baseSha + \"...\" + head"))
+        if (!detectProjectsBody.Contains("baseSha + \"...\" + head"))
             throw new InvalidOperationException("Pull-request change detection must use three-dot merge-base git diff syntax.");
 
         var releaseNames = new[] { "DesktopStub-v2", "DesktopStub-v5", "DesktopStub-v4" };
@@ -839,7 +873,7 @@ static class RepoTools
                 warnings.Add(p.folder + "/README.md may be missing build instructions.");
             if (!Regex.IsMatch(text, @"(?im)^##?\s+(usage|running|install|quick start|how to)\b") && !Regex.IsMatch(text, "(?i)(usage|run|install|start)"))
                 warnings.Add(p.folder + "/README.md may be missing usage instructions.");
-            if (!Regex.IsMatch(text, "(?i)(admin|elevat|service|registry|secure desktop|appx|com|scheduled task|warning|safety|privilege)"))
+            if (!Regex.IsMatch(text, @"(?i)(admin|elevat|service|registry|secure desktop|appx|(?<![.\w])com\b|scheduled task|warning|safety|privilege)"))
                 warnings.Add(p.folder + "/README.md may be missing safety/privilege notes.");
         }
 
@@ -910,7 +944,7 @@ static class RepoTools
                 ++lineNo;
                 foreach (var rule in rules)
                 {
-                    if (isMarkdown && rule.Item1 == "Maintenance marker")
+                    if (isMarkdown && (rule.Item1 == "Maintenance marker" || rule.Item1 == "Profile storage" || rule.Item1 == "Access-control mutation"))
                         continue;
                     if (rule.Item2.IsMatch(line))
                     {
@@ -1063,7 +1097,10 @@ static class RepoTools
     {
         var result = RunCapture("git", "ls-files", root, 120000);
         if (result.ExitCode != 0)
+        {
+            Warn("git ls-files failed (exit " + result.ExitCode + "); skipped tracked generated-file check.");
             yield break;
+        }
 
         foreach (string raw in result.Output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
         {
@@ -1488,14 +1525,14 @@ static class RepoTools
             foreach (string file in Directory.EnumerateFiles(dependencyRoot, "*", SearchOption.AllDirectories))
             {
                 string ext = Path.GetExtension(file);
-                if (!new[] { ".h", ".hpp", ".inc", ".cs", ".cpp", ".c" }.Contains(ext, StringComparer.OrdinalIgnoreCase))
+                if (!new[] { ".h", ".hpp", ".inc", ".cs", ".cpp", ".c", ".cmd", ".ps1" }.Contains(ext, StringComparer.OrdinalIgnoreCase))
                     continue;
 
                 string fileRel = RelativeUnder(dependencyRoot, file).Replace('\\', '/');
                 if (dependencyRelPaths.Contains(fileRel))
                     continue;
 
-                string text = ReadAll(file);
+                string text = ReadAllCached(file);
                 if (FileReferencesAnyDependency(file, text, dependencyRootPrefix, dependencyRelPaths))
                 {
                     dependencyRelPaths.Add(fileRel);
@@ -1515,7 +1552,7 @@ static class RepoTools
             if (!new[] { ".cpp", ".c", ".h", ".hpp", ".inc", ".rc", ".cs", ".cmd", ".ps1" }.Contains(ext, StringComparer.OrdinalIgnoreCase))
                 continue;
 
-            string text = ReadAll(file);
+            string text = ReadAllCached(file);
             if (text.IndexOf("dependencies", StringComparison.OrdinalIgnoreCase) < 0)
                 continue;
 
@@ -1523,6 +1560,18 @@ static class RepoTools
                 return true;
         }
         return false;
+    }
+
+    static readonly Dictionary<string, string> fileTextCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+    static string ReadAllCached(string path)
+    {
+        string cached;
+        if (fileTextCache.TryGetValue(path, out cached))
+            return cached;
+        string text = ReadAll(path);
+        fileTextCache[path] = text;
+        return text;
     }
 
     static IEnumerable<string> ProjectArtifactPathSpecs(Project p)
@@ -2819,6 +2868,7 @@ static class RepoTools
                     root,
                     120000,
                     3);
+                RunCapture("git", "tag -d " + QuoteArg(replaceable.tagName), root, 30000);
                 Console.WriteLine(
                     "Deleted zero-download release " + replaceable.tagName +
                     " before build so the version can be cleanly reused for " + project.label + ".");
@@ -3068,7 +3118,7 @@ static class RepoTools
                 throw new InvalidOperationException(
                     p.label + " release tag does not match the executable FileVersion: " +
                     tag + " != " + embeddedBinaryTag);
-            string previousTag = matchingTags.FirstOrDefault(t => t != tag);
+            string previousTag = matchingTags.FirstOrDefault(t => !String.Equals(t, tag, StringComparison.OrdinalIgnoreCase));
 
             string workRoot = Path.Combine(Path.GetTempPath(), "release-assets-" + releaseBase + "-" + Guid.NewGuid().ToString("N"));
             try
@@ -3264,14 +3314,22 @@ static class RepoTools
 
     static List<GitHubReleaseInfo> ListGitHubReleases(string repository, string root)
     {
-        string json = RunCaptureRequiredWithRetry(
+        string ndjson = RunCaptureRequiredWithRetry(
             "gh",
-            "release list --repo " + QuoteArg(repository) + " --limit 1000 --json tagName,isDraft",
+            "api --paginate " + QuoteArg("repos/" + repository + "/releases?per_page=100") +
+            " --jq " + QuoteArg(".[] | {tagName: .tag_name, isDraft: .draft}"),
             root,
             120000,
             3);
         var serializer = new JavaScriptSerializer();
-        return serializer.Deserialize<List<GitHubReleaseInfo>>(json) ?? new List<GitHubReleaseInfo>();
+        var releases = new List<GitHubReleaseInfo>();
+        foreach (string line in ndjson.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var item = serializer.Deserialize<GitHubReleaseInfo>(line);
+            if (item != null)
+                releases.Add(item);
+        }
+        return releases;
     }
 
     static GitHubReleaseInfo TryViewGitHubRelease(string repository, string tag, string root)
