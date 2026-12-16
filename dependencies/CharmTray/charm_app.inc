@@ -753,13 +753,10 @@ static bool GetEdgePlacement(IServiceProvider_* pSP, IUnknown** placement)
     return true;
 }
 
-// func_0x1670 — get immersive shell HWND (prior foreground window or desktop as fallback)
+// func_0x1670 — get immersive shell HWND (GetDesktopWindow fallback, matching CharmBar.exe 0x14000167d)
 static HWND GetImmersiveHWND(IServiceProvider_* pSP)
 {
-    HWND hwnd =
-        (g_lastForegroundWindow != nullptr && IsWindow(g_lastForegroundWindow))
-            ? g_lastForegroundWindow
-            : GetDesktopWindow();
+    HWND hwnd = GetDesktopWindow();
     if (!pSP) return hwnd;
 
     // Step 1: QueryService(SID=IID=GUID_IShellHostObject) → IShellHostObject
@@ -915,11 +912,13 @@ static bool ShowCharm(int charmId)
     }
 
     // Start charm in CharmBar.exe (0x140005e1e) sends WM_SYSCOMMAND / SC_TASKLIST
-    // directly to the desktop window rather than invoking ImmersiveShell COM.
+    // to GetShellWindow() (Progman) rather than invoking ImmersiveShell COM.
     if (charmId == CHARM_START)
     {
-        HWND desktop = GetDesktopWindow();
-        if (desktop != nullptr && PostMessageW(desktop, WM_SYSCOMMAND, SC_TASKLIST, 0))
+        HWND shell = GetShellWindow();
+        if (shell != nullptr &&
+            SendMessageTimeoutW(
+                shell, WM_SYSCOMMAND, SC_TASKLIST, 0, SMTO_ABORTIFHUNG, 2000, nullptr) != 0)
         {
             return true;
         }
