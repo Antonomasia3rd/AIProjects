@@ -3867,11 +3867,12 @@ public:
         }
         if (pinnedDll) {
             m_pinned.store(true, std::memory_order_release);
+            static int s_moduleAnchor = 0;
             HMODULE pinned = nullptr;
             GetModuleHandleExW(
                 GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                     GET_MODULE_HANDLE_EX_FLAG_PIN,
-                reinterpret_cast<LPCWSTR>(&::Wh_ModUninit), &pinned);
+                reinterpret_cast<LPCWSTR>(&s_moduleAnchor), &pinned);
         }
         if (m_ipc.View()) {
             InterlockedExchange(&m_ipc.View()->explorerReady, 0);
