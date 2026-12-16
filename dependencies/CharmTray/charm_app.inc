@@ -778,7 +778,25 @@ static HWND GetImmersiveHWND(IServiceProvider_* pSP)
     pShellHost->Release();
     if (FAILED(result) || pContainer == nullptr)
     {
-        LogHResult(L"IShellHostObject::GetHostContainer", result);
+        // On Windows 11 (e.g. build 26200+), GetHostContainer routinely returns
+        // TYPE_E_ELEMENTNOTFOUND (0x8002802B) when triggered from the desktop;
+        // the GetDesktopWindow() fallback works, so log it at most once.
+        static constexpr HRESULT kTypeEElementNotFound = static_cast<HRESULT>(0x8002802BL);
+        if (result == kTypeEElementNotFound)
+        {
+            static bool s_loggedHostContainerNotFound = false;
+            if (!s_loggedHostContainerNotFound)
+            {
+                s_loggedHostContainerNotFound = true;
+                LogHResult(
+                    L"IShellHostObject::GetHostContainer (falling back to GetDesktopWindow; suppressing repeats)",
+                    result);
+            }
+        }
+        else
+        {
+            LogHResult(L"IShellHostObject::GetHostContainer", result);
+        }
         return hwnd;
     }
 

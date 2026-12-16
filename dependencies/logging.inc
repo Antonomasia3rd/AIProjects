@@ -13,6 +13,7 @@ struct Utf8LoggerOptions
     DWORD lockWaitMs = 5000;
     std::wstring filePath;
     size_t maxRecentLines = 250;
+    std::uint64_t maxFileBytes = 0;
 };
 
 class ExclusiveFileRangeLock
@@ -140,7 +141,8 @@ inline bool AppendUtf8TextToFile(
     const std::wstring& filePath,
     const std::wstring& text,
     bool writeUtf8Bom = true,
-    DWORD lockWaitMs = INFINITE)
+    DWORD lockWaitMs = INFINITE,
+    std::uint64_t maxFileBytes = 0)
 {
     if (filePath.empty())
     {
@@ -149,81 +151,125 @@ inline bool AppendUtf8TextToFile(
     }
 
     EnsureDirectory(GetDirectoryName(filePath));
-    HANDLE file = OpenAppendLogFileWithRetry(filePath, lockWaitMs);
-    if (file == INVALID_HANDLE_VALUE)
-    {
-        return false;
-    }
-
     bool ok = true;
     DWORD error = ERROR_SUCCESS;
+
+    for (int attempt = 0; attempt < 2; ++attempt)
     {
-        ExclusiveFileRangeLock lock(file, lockWaitMs);
-        if (!lock.IsLocked())
+        HANDLE file = OpenAppendLogFileWithRetry(filePath, lockWaitMs);
+        if (file == INVALID_HANDLE_VALUE)
         {
-            ok = false;
-            error = lock.Error();
+            return false;
         }
-        else
+
+        ok = true;
+        error = ERROR_SUCCESS;
+        bool needReopenAfterRotate = false;
         {
-            LARGE_INTEGER size = {};
-            if (!GetFileSizeEx(file, &size))
+            ExclusiveFileRangeLock lock(file, lockWaitMs);
+            if (!lock.IsLocked())
             {
                 ok = false;
-                error = GetLastError();
+                error = lock.Error();
             }
-
-            if (ok)
+            else
             {
-                LARGE_INTEGER end = {};
-                if (!SetFilePointerEx(file, end, nullptr, FILE_END))
+                LARGE_INTEGER size = {};
+                if (!GetFileSizeEx(file, &size))
                 {
                     ok = false;
                     error = GetLastError();
                 }
-            }
 
-            if (ok && writeUtf8Bom && size.QuadPart == 0)
-            {
-                static const BYTE bom[] = { 0xEF, 0xBB, 0xBF };
-                if (!WriteAllBytes(file, bom, static_cast<DWORD>(sizeof(bom))))
+                if (ok &&
+                    attempt == 0 &&
+                    maxFileBytes > 0 &&
+                    size.QuadPart > 0 &&
+                    static_cast<std::uint64_t>(size.QuadPart) >= maxFileBytes)
                 {
-                    ok = false;
-                    error = GetLastError();
-                }
-            }
-
-            if (ok && !text.empty())
-            {
-                std::string utf8 = WideToUtf8Lossy(text);
-                if (utf8.empty())
-                {
-                    ok = false;
-                    error = GetLastError();
-                    if (error == ERROR_SUCCESS)
+                    WIN32_FILE_ATTRIBUTE_DATA diskAttrs = {};
+                    if (!GetFileAttributesExW(filePath.c_str(), GetFileExInfoStandard, &diskAttrs))
                     {
-                        error = ERROR_NO_UNICODE_TRANSLATION;
+                        needReopenAfterRotate = true;
+                    }
+                    else
+                    {
+                        std::uint64_t diskSize =
+                            (static_cast<std::uint64_t>(diskAttrs.nFileSizeHigh) << 32) |
+                            static_cast<std::uint64_t>(diskAttrs.nFileSizeLow);
+                        if (diskSize < maxFileBytes)
+                        {
+                            needReopenAfterRotate = true;
+                        }
+                        else
+                        {
+                            std::wstring rotatedPath = filePath + L".1";
+                            if (MoveFileExW(filePath.c_str(), rotatedPath.c_str(), MOVEFILE_REPLACE_EXISTING))
+                            {
+                                needReopenAfterRotate = true;
+                            }
+                        }
                     }
                 }
-                else if (utf8.size() > MAXDWORD)
+
+                if (ok && !needReopenAfterRotate)
                 {
-                    ok = false;
-                    error = ERROR_ARITHMETIC_OVERFLOW;
+                    LARGE_INTEGER end = {};
+                    if (!SetFilePointerEx(file, end, nullptr, FILE_END))
+                    {
+                        ok = false;
+                        error = GetLastError();
+                    }
                 }
-                else if (!WriteAllBytes(file, utf8.data(), static_cast<DWORD>(utf8.size())))
+
+                if (ok && !needReopenAfterRotate && writeUtf8Bom && size.QuadPart == 0)
                 {
-                    ok = false;
-                    error = GetLastError();
+                    static const BYTE bom[] = { 0xEF, 0xBB, 0xBF };
+                    if (!WriteAllBytes(file, bom, static_cast<DWORD>(sizeof(bom))))
+                    {
+                        ok = false;
+                        error = GetLastError();
+                    }
+                }
+
+                if (ok && !needReopenAfterRotate && !text.empty())
+                {
+                    std::string utf8 = WideToUtf8Lossy(text);
+                    if (utf8.empty())
+                    {
+                        ok = false;
+                        error = GetLastError();
+                        if (error == ERROR_SUCCESS)
+                        {
+                            error = ERROR_NO_UNICODE_TRANSLATION;
+                        }
+                    }
+                    else if (utf8.size() > MAXDWORD)
+                    {
+                        ok = false;
+                        error = ERROR_ARITHMETIC_OVERFLOW;
+                    }
+                    else if (!WriteAllBytes(file, utf8.data(), static_cast<DWORD>(utf8.size())))
+                    {
+                        ok = false;
+                        error = GetLastError();
+                    }
                 }
             }
         }
+
+        if (!CloseHandle(file) && ok && !needReopenAfterRotate)
+        {
+            ok = false;
+            error = GetLastError();
+        }
+        if (needReopenAfterRotate)
+        {
+            continue;
+        }
+        break;
     }
 
-    if (!CloseHandle(file) && ok)
-    {
-        ok = false;
-        error = GetLastError();
-    }
     SetLastError(ok ? ERROR_SUCCESS : (error == ERROR_SUCCESS ? ERROR_WRITE_FAULT : error));
     return ok;
 }
@@ -232,9 +278,10 @@ inline bool AppendUtf8LineToFile(
     const std::wstring& filePath,
     const std::wstring& line,
     bool writeUtf8Bom = true,
-    DWORD lockWaitMs = INFINITE)
+    DWORD lockWaitMs = INFINITE,
+    std::uint64_t maxFileBytes = 0)
 {
-    return AppendUtf8TextToFile(filePath, line + L"\r\n", writeUtf8Bom, lockWaitMs);
+    return AppendUtf8TextToFile(filePath, line + L"\r\n", writeUtf8Bom, lockWaitMs, maxFileBytes);
 }
 
 inline bool AppendUtf16LineToFile(
@@ -384,6 +431,7 @@ public:
         lockWaitMs_ = options.lockWaitMs;
         filePath_ = options.filePath;
         maxRecentLines_ = options.maxRecentLines == 0 ? 1 : options.maxRecentLines;
+        maxFileBytes_ = options.maxFileBytes;
         if (targetChanged)
         {
             ++targetGeneration_;
@@ -516,6 +564,7 @@ private:
         bool writeUtf8Bom = true;
         bool reportFailure = true;
         DWORD lockWaitMs = INFINITE;
+        std::uint64_t maxFileBytes = 0;
         unsigned long long targetGeneration = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -532,6 +581,7 @@ private:
             writeUtf8Bom = writeUtf8Bom_;
             reportFailure = reportFileWriteFailuresToRecent_;
             lockWaitMs = lockWaitMs_;
+            maxFileBytes = maxFileBytes_;
             targetGeneration = targetGeneration_;
         }
 
@@ -545,7 +595,7 @@ private:
             return;
         }
 
-        if (AppendUtf8LineToFile(filePath, line, writeUtf8Bom, lockWaitMs))
+        if (AppendUtf8LineToFile(filePath, line, writeUtf8Bom, lockWaitMs, maxFileBytes))
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (targetGeneration_ == targetGeneration)
@@ -594,6 +644,7 @@ private:
     bool lastFileWriteFailed_ = false;
     DWORD lastFileWriteError_ = ERROR_SUCCESS;
     size_t maxRecentLines_ = 250;
+    std::uint64_t maxFileBytes_ = 0;
     std::wstring filePath_;
     std::deque<std::wstring> recent_;
 };

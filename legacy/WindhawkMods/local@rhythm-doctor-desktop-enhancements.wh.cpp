@@ -1582,9 +1582,12 @@ DWORD WINAPI WorkerThread(LPVOID) {
         FlushActivityLog(lastActivityLogAt, GetTickCount64());
 
         // Sleep until the next scan, but wake up at once when a hook reports
-        // that a window moved onto or off a monitor.
+        // that a window moved onto or off a monitor or pause state changed.
         ULONGLONG deadline = GetTickCount64() + g_pollMs;
         for (;;) {
+            if (g_gamePaused.load(std::memory_order_acquire) != gamePaused) {
+                break;
+            }
             ULONGLONG nowTick = GetTickCount64();
             if (nowTick >= deadline) break;
             HANDLE handles[2] = {g_stopEvent, g_wakeEvent};
@@ -1596,6 +1599,9 @@ DWORD WINAPI WorkerThread(LPVOID) {
             }
             if (wait == WAIT_OBJECT_0 + 1) {
                 ReconcileAllVisibility();
+                if (g_gamePaused.load(std::memory_order_acquire) != gamePaused) {
+                    break;
+                }
                 continue;
             }
             break;  // timeout: scan again
@@ -1760,9 +1766,9 @@ void mono_jit_cleanup_Hook(MonoDomain* domain) {
 }
 
 BOOL WINAPI FreeLibrary_Hook(HMODULE hLibModule) {
+    ActiveHookGuard activeGuard;
     HMODULE trackedMono = g_monoModule.load(std::memory_order_acquire);
     if (trackedMono && hLibModule == trackedMono) {
-        ActiveHookGuard activeGuard;
         StopMonoPollWorkerForUnload(/*markUnloaded=*/true);
         g_monoModule.store(nullptr, std::memory_order_release);
     }
@@ -1782,11 +1788,15 @@ void TryHookMonoJitCleanup(HMODULE mono, bool applyNow) {
             reinterpret_cast<void*>(cleanupFn),
             reinterpret_cast<void*>(mono_jit_cleanup_Hook),
             reinterpret_cast<void**>(&g_mono_jit_cleanup_Original))) {
+        Wh_Log(L"WALLPAPER: Failed to hook mono_jit_cleanup");
         g_monoCleanupHooked.store(false, std::memory_order_release);
         return;
     }
-    if (applyNow) {
-        Wh_ApplyHookOperations();
+    if (applyNow && !Wh_ApplyHookOperations()) {
+        Wh_Log(L"WALLPAPER: Wh_ApplyHookOperations failed for mono_jit_cleanup");
+        Wh_RemoveFunctionHook(reinterpret_cast<void*>(cleanupFn));
+        g_monoCleanupHooked.store(false, std::memory_order_release);
+        return;
     }
 }
 
@@ -2560,12 +2570,15 @@ class DesktopWallpaperRenderer {
             return false;
         }
 
-        if (m_host.kind == DesktopHostKind::ProgmanFallback &&
-            !m_loggedHostWarning) {
-            Wh_Log(L"WALLPAPER: Classic WorkerW split unavailable (animDisabled=%d); "
-                   L"enable 'Animate controls and elements inside windows' in Performance Options",
-                   int(m_host.animationsDisabled));
-            m_loggedHostWarning = true;
+        if (m_host.kind == DesktopHostKind::ProgmanFallback) {
+            if (!m_loggedHostWarning) {
+                Wh_Log(L"WALLPAPER: Classic WorkerW split unavailable (animDisabled=%d); "
+                       L"enable 'Animate controls and elements inside windows' in Performance Options",
+                       int(m_host.animationsDisabled));
+                m_loggedHostWarning = true;
+            }
+        } else {
+            m_loggedHostWarning = false;
         }
 
         m_virtualX = vx;
@@ -5189,26 +5202,18 @@ BOOL Wh_ModInit() {
         g_stopEvent = nullptr;
         return FALSE;
     }
-    DWORD workerTid = 0;
-    g_worker = CreateThread(nullptr, 0, WorkerThread, nullptr, 0, &workerTid);
-    if (!g_worker) {
-        CloseHandle(g_wakeEvent);
-        g_wakeEvent = nullptr;
-        CloseHandle(g_stopEvent);
-        g_stopEvent = nullptr;
-        return FALSE;
-    }
-    g_workerThreadId.store(workerTid, std::memory_order_release);
     if (g_enableWallpaperSync || g_suppressHostEntry) {
         HMODULE hKernel = GetModuleHandleW(L"kernelbase.dll");
         if (!hKernel) hKernel = GetModuleHandleW(L"kernel32.dll");
         if (hKernel) {
             FARPROC freeLibFn = GetProcAddress(hKernel, "FreeLibrary");
             if (freeLibFn) {
-                Wh_SetFunctionHook(
-                    reinterpret_cast<void*>(freeLibFn),
-                    reinterpret_cast<void*>(wallpaper_sync::FreeLibrary_Hook),
-                    reinterpret_cast<void**>(&wallpaper_sync::g_FreeLibrary_Original));
+                if (!Wh_SetFunctionHook(
+                        reinterpret_cast<void*>(freeLibFn),
+                        reinterpret_cast<void*>(wallpaper_sync::FreeLibrary_Hook),
+                        reinterpret_cast<void**>(&wallpaper_sync::g_FreeLibrary_Original))) {
+                    Wh_Log(L"WALLPAPER: Failed to hook FreeLibrary");
+                }
             }
         }
         if (HMODULE existingMono = GetModuleHandleW(L"mono-2.0-bdwgc.dll")) {
@@ -5219,28 +5224,6 @@ BOOL Wh_ModInit() {
         AcquireSRWLockExclusive(&g_monoLifecycleLock);
         g_monoStopEvent = monoStop;
         ReleaseSRWLockExclusive(&g_monoLifecycleLock);
-        DWORD monoTid = 0;
-        HANDLE monoThread = CreateThread(
-            nullptr, 0, wallpaper_sync::MonoPollWorkerThread,
-            nullptr, 0, &monoTid);
-        if (monoThread) {
-            g_monoPollThreadId.store(monoTid, std::memory_order_release);
-            AcquireSRWLockExclusive(&g_monoLifecycleLock);
-            g_monoPollWorker = monoThread;
-            ReleaseSRWLockExclusive(&g_monoLifecycleLock);
-        } else {
-            Wh_Log(L"WALLPAPER: Failed to start Mono poll thread error=%lu",
-                   GetLastError());
-        }
-    }
-    if (g_enableWallpaperSync) {
-        g_wallpaperWorker = CreateThread(
-            nullptr, 0, wallpaper_sync::WallpaperWorkerThread,
-            nullptr, 0, nullptr);
-        if (!g_wallpaperWorker) {
-            Wh_Log(L"WALLPAPER: Failed to start render thread error=%lu",
-                   GetLastError());
-        }
     }
     Wh_Log(L"Started v0.9.2: class=%s uniqueIDs=%d style=%d atCreation=%d "
            L"refresh=%d addTab=%d hostSuppress=%d hostClass=%s grace=%lu "
@@ -5256,6 +5239,48 @@ BOOL Wh_ModInit() {
            g_wallpaperColorMode.c_str(), g_wallpaperEffectIntensity,
            g_wallpaperFps);
     return TRUE;
+}
+
+void Wh_ModAfterInit() {
+    if (g_isExplorerProcess || InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0) {
+        return;
+    }
+
+    // Start worker threads after Windhawk has applied all initial hooks so
+    // they never race hook installation or call Wh_ApplyHookOperations() early.
+    DWORD workerTid = 0;
+    g_worker = CreateThread(nullptr, 0, WorkerThread, nullptr, 0, &workerTid);
+    if (g_worker) {
+        g_workerThreadId.store(workerTid, std::memory_order_release);
+    } else {
+        Wh_Log(L"Failed to start worker thread error=%lu", GetLastError());
+    }
+
+    if (g_enableWallpaperSync || g_suppressHostEntry) {
+        DWORD monoTid = 0;
+        HANDLE monoThread = CreateThread(
+            nullptr, 0, wallpaper_sync::MonoPollWorkerThread,
+            nullptr, 0, &monoTid);
+        if (monoThread) {
+            g_monoPollThreadId.store(monoTid, std::memory_order_release);
+            AcquireSRWLockExclusive(&g_monoLifecycleLock);
+            g_monoPollWorker = monoThread;
+            ReleaseSRWLockExclusive(&g_monoLifecycleLock);
+        } else {
+            Wh_Log(L"WALLPAPER: Failed to start Mono poll thread error=%lu",
+                   GetLastError());
+        }
+    }
+
+    if (g_enableWallpaperSync) {
+        g_wallpaperWorker = CreateThread(
+            nullptr, 0, wallpaper_sync::WallpaperWorkerThread,
+            nullptr, 0, nullptr);
+        if (!g_wallpaperWorker) {
+            Wh_Log(L"WALLPAPER: Failed to start render thread error=%lu",
+                   GetLastError());
+        }
+    }
 }
 
 static void JoinWorkerThread() {

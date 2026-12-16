@@ -788,14 +788,15 @@ async function startupCatchupGuild(
   guild: Guild,
   signal?: AbortSignal
 ): Promise<void> {
-  if (signal?.aborted) return;
+  const isStopped = () => Boolean(signal?.aborted || !client.token);
+  if (isStopped()) return;
   const settings = await getGuildSettings(guild.id);
-  if (signal?.aborted || !settings.logging_enabled) return;
+  if (isStopped() || !settings.logging_enabled) return;
 
   const discovered = (await collectServerMessageChannels(guild)).filter(
     (channel) => !isConfiguredOutputChannel(settings, channel.id)
   );
-  if (signal?.aborted) return;
+  if (isStopped()) return;
   const channels = discovered.filter((channel) =>
     botCanReadMessageHistory(guild, channel)
   );
@@ -805,10 +806,10 @@ async function startupCatchupGuild(
   let failedChannels = 0;
 
   for (const channel of channels) {
-    if (signal?.aborted) return;
+    if (isStopped()) return;
     try {
       const cursor = await getNewestCachedMessageCursor(channel.id);
-      if (signal?.aborted) return;
+      if (isStopped()) return;
 
       if (cursor) {
         total += await cacheChannelHistory({
@@ -831,7 +832,7 @@ async function startupCatchupGuild(
         });
       }
     } catch (error) {
-      if (signal?.aborted) return;
+      if (isStopped()) return;
       failedChannels += 1;
       log.warn(
         {
@@ -844,7 +845,7 @@ async function startupCatchupGuild(
     }
   }
 
-  if (signal?.aborted) return;
+  if (isStopped()) return;
 
   log.info(
     {
@@ -863,12 +864,12 @@ export async function runStartupCatchup(
   client: Client,
   signal?: AbortSignal
 ): Promise<void> {
-  if (!config.STARTUP_CATCHUP_ENABLED || signal?.aborted) return;
+  if (!config.STARTUP_CATCHUP_ENABLED || signal?.aborted || !client.token) return;
 
   for (const guild of client.guilds.cache.values()) {
-    if (signal?.aborted) return;
+    if (signal?.aborted || !client.token) return;
     await startupCatchupGuild(client, guild, signal).catch((error) => {
-      if (signal?.aborted) return;
+      if (signal?.aborted || !client.token) return;
       log.warn(
         { err: error, guildId: guild.id },
         "Startup message-history catch-up failed for guild"

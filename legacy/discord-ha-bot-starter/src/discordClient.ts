@@ -341,10 +341,13 @@ async function sendLog(
   client: Client,
   guildId: string,
   category: LogCategory,
-  embed: EmbedBuilder
+  embed: EmbedBuilder,
+  signal?: AbortSignal
 ): Promise<boolean> {
+  if (signal?.aborted || !client.token) return false;
+
   const settings = await getGuildSettings(guildId);
-  if (!settings.logging_enabled) return false;
+  if (signal?.aborted || !client.token || !settings.logging_enabled) return false;
 
   const channelId =
     category === "members"
@@ -362,7 +365,9 @@ async function sendLog(
   if (!channelId) return false;
 
   const channel = await client.channels.fetch(channelId).catch(() => null);
-  if (!channel?.isSendable() || channel.isDMBased()) return false;
+  if (signal?.aborted || !client.token || !channel?.isSendable() || channel.isDMBased()) {
+    return false;
+  }
 
   try {
     await channel.send({
@@ -371,6 +376,7 @@ async function sendLog(
     });
     return true;
   } catch (error) {
+    if (signal?.aborted || !client.token) return false;
     log.warn(
       { err: error, guildId, category, channelId },
       "Failed to deliver Discord log embed; continuing DB persistence"
@@ -538,11 +544,14 @@ function presenceHasEmbeddedActivity(
   );
 }
 
-async function logLeaderStartup(client: Client): Promise<void> {
+async function logLeaderStartup(client: Client, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted || !client.token) return;
   const startedAt = Date.now() - Math.floor(process.uptime() * 1000);
 
   for (const guild of client.guilds.cache.values()) {
+    if (signal?.aborted || !client.token) return;
     const settings = await getGuildSettings(guild.id);
+    if (signal?.aborted || !client.token) return;
     if (!settings.startup_log_enabled || !settings.logging_enabled) continue;
 
     const voiceValue = settings.startup_voice_channel_id
@@ -561,7 +570,8 @@ async function logLeaderStartup(client: Client): Promise<void> {
       )
       .setTimestamp();
 
-    await sendLog(client, guild.id, "system", embed);
+    await sendLog(client, guild.id, "system", embed, signal);
+    if (signal?.aborted || !client.token) return;
     await recordEvent({
       guildId: guild.id,
       eventType: "system.startup",
@@ -692,8 +702,9 @@ export function createDiscordClient(): Client {
       "Discord gateway ready"
     );
 
-    if (lifecycleAbort.signal.aborted) return;
-    await logLeaderStartup(readyClient).catch((error) => {
+    if (lifecycleAbort.signal.aborted || !readyClient.token) return;
+    await logLeaderStartup(readyClient, lifecycleAbort.signal).catch((error) => {
+      if (lifecycleAbort.signal.aborted || !readyClient.token) return;
       log.warn({ err: error }, "Startup Discord log failed");
     });
 
@@ -702,13 +713,15 @@ export function createDiscordClient(): Client {
     // events that begin and end while every node is offline are fundamentally
     // unavailable from Discord and are called out in the reconciliation card.
     void (async () => {
-      if (lifecycleAbort.signal.aborted) return;
+      if (lifecycleAbort.signal.aborted || !readyClient.token) return;
       await runStartupCatchup(readyClient, lifecycleAbort.signal).catch((error) => {
+        if (lifecycleAbort.signal.aborted || !readyClient.token) return;
         log.warn({ err: error }, "Startup message-history catch-up failed");
       });
 
-      if (lifecycleAbort.signal.aborted) return;
+      if (lifecycleAbort.signal.aborted || !readyClient.token) return;
       await runStartupReconciliation(readyClient, lifecycleAbort.signal).catch((error) => {
+        if (lifecycleAbort.signal.aborted || !readyClient.token) return;
         log.warn({ err: error }, "Startup audit/state reconciliation failed");
       });
     })();
