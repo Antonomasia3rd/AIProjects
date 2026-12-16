@@ -1,5 +1,5 @@
 // CharmTray product implementation overlay.
-// Tray icon launcher for Windows 8/8.1 immersive shell charm flyouts.
+// Tray icon launcher for Windows 8+ immersive shell charm flyouts.
 // GUIDs and vtable offsets verified by disassembly of CharmBar.exe.
 //
 // Build (x64, MSVC v142 / VS Build Tools 2019):
@@ -8,7 +8,7 @@
 //      legacy\CharmTray\CharmTray.cpp
 //      /link user32.lib ole32.lib shell32.lib uuid.lib
 //
-// Only runs on Windows 8 / 8.1 — ImmersiveShell does not exist on Win10+.
+// Requires Windows 8 or newer (CLSID_ImmersiveShell and charm flyout GUIDs exist on Win8+ including Win10/11, with hotkey fallback).
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -122,8 +122,8 @@ static bool IsSupportedWindowsVersion()
     OSVERSIONINFOW version = {};
     version.dwOSVersionInfoSize = sizeof(version);
     return getVersion(&version) >= 0 &&
-        version.dwMajorVersion == 6 &&
-        (version.dwMinorVersion == 2 || version.dwMinorVersion == 3);
+        (version.dwMajorVersion > 6 ||
+         (version.dwMajorVersion == 6 && version.dwMinorVersion >= 2));
 }
 
 static void ShowCommandLineText(const std::wstring& text, bool error)
@@ -327,7 +327,7 @@ static bool ParseCommandLine(
 static std::wstring HelpText()
 {
     return
-        L"CharmTray 1 - Windows 8/8.1 charm tray launcher\r\n\r\n"
+        L"CharmTray 1 - Windows 8+ charm tray launcher\r\n\r\n"
         L"Usage: CharmTray.exe [options]\r\n\r\n"
         L"  --help, -h, /?                 Show this help without creating files.\r\n"
         L"  --version, -v                  Show version information.\r\n"
@@ -364,7 +364,7 @@ static aip::StartupShortcutSpec StartupSpec()
     spec.fallbackBaseName = L"CharmTray";
     spec.arguments = L"--ini " + aip::QuoteCommandLineArg(g_paths.configPath);
     spec.workingDirectory = g_paths.exeDir;
-    spec.description = L"CharmTray Windows 8/8.1 charm launcher";
+    spec.description = L"CharmTray Windows 8+ charm launcher";
     return spec;
 }
 
@@ -1529,7 +1529,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int)
     {
         MessageBoxW(
             nullptr,
-            L"CharmTray supports only Windows 8 and Windows 8.1.",
+            L"CharmTray requires Windows 8 or newer.",
             L"CharmTray",
             MB_OK | MB_ICONERROR);
         return 1;
