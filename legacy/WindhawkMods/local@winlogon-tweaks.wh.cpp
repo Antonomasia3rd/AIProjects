@@ -2635,18 +2635,26 @@ bool HasWin8DelayLockSlateGate(const LoadedImageInfo& img, void* executeAddr) {
     const BYTE* code = img.base + fnBegin;
     const DWORD len = fnEnd - fnBegin;
     bool hasRoleLoad = false;  // mov eax, [rax+0x110] (8B 80 10 01 00 00)
-    bool hasSlateCmp = false;  // cmp dword ptr [rsp+0x58], 8 (83 7C 24 58 08)
+    bool hasRoleSlot = false;
+    BYTE roleSlot = 0x58;      // mov [rsp+disp8], eax (89 44 24 disp8): 0x54 on 9200, 0x58 on 8.0 servicing, 0x68 on 9600
+    bool hasSlateCmp = false;  // cmp dword ptr [rsp+disp8], 8 (83 7C 24 disp8 08)
     for (DWORD i = 0; i + 6 <= len; ++i) {
         if (code[i] == 0x8B && code[i + 1] == 0x80 && code[i + 2] == 0x10 &&
             code[i + 3] == 0x01 && code[i + 4] == 0x00 &&
             code[i + 5] == 0x00) {
             hasRoleLoad = true;
+            if (i + 10 <= len && code[i + 6] == 0x89 && code[i + 7] == 0x44 &&
+                code[i + 8] == 0x24) {
+                roleSlot = code[i + 9];
+                hasRoleSlot = true;
+            }
             break;
         }
     }
     for (DWORD i = 0; i + 5 <= len; ++i) {
         if (code[i] == 0x83 && code[i + 1] == 0x7C && code[i + 2] == 0x24 &&
-            code[i + 3] == 0x58 && code[i + 4] == 0x08) {
+            code[i + 4] == 0x08 &&
+            (hasRoleSlot ? code[i + 3] == roleSlot : code[i + 3] == 0x58)) {
             hasSlateCmp = true;
             break;
         }
