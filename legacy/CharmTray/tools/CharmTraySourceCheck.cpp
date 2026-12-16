@@ -172,6 +172,14 @@ int main()
             source,
             "WM_SYSCOMMAND, SC_TASKLIST");
         RequireContains(
+            "Start charm targets GetShellWindow",
+            source,
+            "HWND shell = GetShellWindow();");
+        RequireContains(
+            "GetImmersiveHWND defaults to GetDesktopWindow",
+            source,
+            "HWND hwnd = GetDesktopWindow();");
+        RequireContains(
             "Search charm uses two-level QueryService",
             source,
             "SID_SearchIntermediate");
