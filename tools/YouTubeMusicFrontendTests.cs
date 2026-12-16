@@ -105,9 +105,16 @@ static class YouTubeMusicFrontendTests
                 ManagedIniFile.LoadSection(YouTubeMusicProfile.Spec(ini), false)["ExpectedAccountName"] == "new fixture", "Worker setup did not use the shared INI writer.");
             byte[] fresh = File.ReadAllBytes(ini);
             Check(YouTubeMusicMigrate.Run(new[] { "--persist-worker-preferences", update }) != 0 && fresh.SequenceEqual(File.ReadAllBytes(ini)), "Stale worker identity overwrote a newer configuration.");
-            var editor = new ManagedConfigurationEditor(YouTubeMusicMigrate.TraySpec(ini, root));
+            var traySpec = YouTubeMusicMigrate.TraySpec(ini, root);
+            var editor = new ManagedConfigurationEditor(traySpec);
             var edited = editor.Values; edited["BatchSize"] = "7"; editor.Save(edited);
             Check(ManagedIniFile.LoadSection(YouTubeMusicProfile.Spec(ini), false)["BatchSize"] == "7" && jobs == before, "Tray configuration diverged from shared CLI validation or ran a job.");
+            Check(traySpec.Commands != null && traySpec.Commands.Count == 2, "Tray must expose explicit Run Migration and Interactive Menu commands.");
+            YouTubeMusicMigrate.WorkerRunner = request => { ++jobs; observed = request; return 0; };
+            traySpec.Commands.Single(c => c.Text == "Run Migration...").Execute();
+            Check(jobs == before + 1 && observed.Intent == "run", "Tray Run Migration command did not launch the run worker.");
+            traySpec.Commands.Single(c => c.Text == "Open Interactive Menu...").Execute();
+            Check(jobs == before + 2 && observed.Intent == "menu", "Tray Open Interactive Menu command did not launch the menu worker.");
             Console.WriteLine("Passed " + checks + " YouTube frontend checks; worker, Startup and tray operations were injected fixtures."); return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }

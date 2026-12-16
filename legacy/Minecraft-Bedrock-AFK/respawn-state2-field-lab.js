@@ -289,6 +289,7 @@ function installOnClient (client, options) {
       observeTimer = null
     }
 
+    deathActive = false
     closeLog(`success:${why}`)
   }
 
@@ -601,6 +602,7 @@ function installOnClient (client, options) {
           String(runtimeOf(params)) === String(selfRuntimeId) &&
           (
             params?.action === 'stop_sleeping' ||
+            params?.action === 'respawn' ||
             params?.action === 6 ||
             params?.action === '6'
           )

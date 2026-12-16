@@ -3406,16 +3406,24 @@ bool ApplyQueuedEpHookOperationsOnce() {
         return false;
     }
 
-    ScopedSrwExclusiveLock applyLock(
-        &g_epHookApplyLock);
+    {
+        ScopedSrwExclusiveLock applyLock(
+            &g_epHookApplyLock);
 
-    if (g_unloading.load(std::memory_order_acquire)) {
-        return false;
+        if (g_unloading.load(std::memory_order_acquire)) {
+            return false;
+        }
+
+        if (g_epHookApplyAttempted.exchange(
+                true,
+                std::memory_order_acq_rel)) {
+            return false;
+        }
     }
 
-    if (g_epHookApplyAttempted.exchange(
-            true,
-            std::memory_order_acq_rel)) {
+    // Release g_epHookApplyLock before Wh_ApplyHookOperations to avoid
+    // lock-order inversion deadlocks with Wh_ModBeforeUninit.
+    if (g_unloading.load(std::memory_order_acquire)) {
         return false;
     }
 

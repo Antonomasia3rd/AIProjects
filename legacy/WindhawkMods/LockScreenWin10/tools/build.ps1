@@ -10,6 +10,11 @@ $engine = Get-ChildItem -LiteralPath (Join-Path $Windhawk 'Engine') -Directory |
     Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
 if (-not $engine) { throw 'No installed Windhawk engine was found.' }
 $importLibrary = Join-Path $engine.FullName '64\windhawk.lib'
+$apiHeader = Get-ChildItem -LiteralPath $Windhawk -Filter 'windhawk_api.h' -Recurse -File -ErrorAction SilentlyContinue |
+    Sort-Object FullName -Descending |
+    Select-Object -First 1
+if (-not $apiHeader) { throw "Missing input: windhawk_api.h under $Windhawk" }
+$apiDir = $apiHeader.DirectoryName
 $buildPath = Join-Path $project 'build'
 New-Item -ItemType Directory -Force -Path $buildPath | Out-Null
 $records = @()
@@ -37,11 +42,11 @@ foreach ($modId in $mods) {
     $sourceHash = (Get-FileHash -LiteralPath $sourceFile -Algorithm SHA256).Hash
     $libraries = @('-lole32','-loleaut32','-lruntimeobject')
     if ($mod.Id -eq 'windows-11-lockapp-styler') { $libraries += '-lcomctl32' }
-    $arguments = @('-std=c++23','-O2','-shared','-target','x86_64-w64-mingw32',
+    $arguments = @('-std=c++23','-O2','-Wall','-Wextra','-Werror','-shared','-target','x86_64-w64-mingw32',
         '-DUNICODE','-D_UNICODE','-DWINVER=0x0A00','-D_WIN32_WINNT=0x0A00',
         '-D_WIN32_IE=0x0A00','-DNTDDI_VERSION=0x0A000008','-D__USE_MINGW_ANSI_STDIO=0','-DWH_MOD',
         (Get-StringMacro 'WH_MOD_ID' $mod.Id), (Get-StringMacro 'WH_MOD_VERSION' $mod.Version),
-        '-include','windhawk_api.h',$sourceFile,
+        "-I$apiDir",'-include','windhawk_api.h',$sourceFile,
         $importLibrary) + $libraries + @('-Wl,--export-all-symbols',
         '-o',(Join-Path $buildPath ($mod.Id + '.dll')))
     $log = Join-Path $buildPath ($mod.Id + '.build.log')

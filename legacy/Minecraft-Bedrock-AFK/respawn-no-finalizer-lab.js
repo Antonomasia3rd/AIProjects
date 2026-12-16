@@ -169,6 +169,7 @@ function installOnClient (client, options) {
       observeTimer = null
     }
 
+    deathActive = false
     closeLog(`success:${why}`)
   }
 

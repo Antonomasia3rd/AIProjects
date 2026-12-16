@@ -33,7 +33,8 @@ function allowedUsers(): Set<string> {
 }
 
 function ensureHomeGuild(interaction: { guildId: string | null }): void {
-  if (!config.DISCORD_GUILD_ID || interaction.guildId !== config.DISCORD_GUILD_ID) {
+  const configuredGuildId = config.DISCORD_GUILD_ID?.trim();
+  if (!configuredGuildId || interaction.guildId !== configuredGuildId) {
     throw new Error(
       "`/cluster-update` is only allowed from Nifibot's configured home guild."
     );

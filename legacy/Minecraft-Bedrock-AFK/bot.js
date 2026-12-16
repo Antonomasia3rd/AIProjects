@@ -815,7 +815,7 @@ function probeAtRelative (distance, yOffset, angle = yaw, lateralOffset = 0, for
   const origin = perceptionOrigin(forceAuthoritative)
   if (!origin || !world) return { name: null, info: null, solid: null, water: null }
   const dir = forwardVector(angle)
-  const right = { x: Math.cos(angle * Math.PI / 180), z: Math.sin(angle * Math.PI / 180) }
+  const right = { x: -Math.cos(angle * Math.PI / 180), z: -Math.sin(angle * Math.PI / 180) }
   const feetY = feetYOf(origin)
   const x = origin.x + dir.x * distance + right.x * lateralOffset
   const y = feetY + yOffset
@@ -1141,15 +1141,18 @@ function getEnvironment () {
   // chunk decoder may miss/flatten liquid storage on newer 1.26.x chunks.
   const serverSubmerged = Number.isFinite(serverAir) && Number.isFinite(serverMaxAir) && serverAir < serverMaxAir
 
+  const support = world.isSolid(origin.x, feetY - 0.08, origin.z) || world.isSolid(origin.x, feetY - 0.35, origin.z)
+
   if (blockWater || serverSubmerged) ai.waterEvidenceUntil = now + 4000
 
-  // Once swimming, keep the water state latched while we're unsupported. This
-  // prevents a one-tick decoder miss at the surface from immediately disabling
-  // buoyancy. It releases naturally after the bot reaches solid ground.
-  const latchedSwimming = ai.swimming && (!onGround || now < ai.waterEvidenceUntil)
-  const inWater = blockWater || serverSubmerged || now < ai.waterEvidenceUntil || latchedSwimming
+  // Keep swimming latched briefly only while we still have recent water evidence
+  // and are not standing on dry solid ground. This prevents a one-tick decoder
+  // miss at the surface from dropping buoyancy while avoiding a permanent latch
+  // on dry land or in midair.
+  const hasRecentWaterEvidence = now < ai.waterEvidenceUntil
+  const latchedSwimming = ai.swimming && !support && !onGround && hasRecentWaterEvidence
+  const inWater = blockWater || serverSubmerged || (!support && hasRecentWaterEvidence) || latchedSwimming
   const submerged = headWater || serverSubmerged
-  const support = world.isSolid(origin.x, feetY - 0.08, origin.z) || world.isSolid(origin.x, feetY - 0.35, origin.z)
 
   return {
     feet,
@@ -1446,8 +1449,8 @@ function calculatePredictedPosition (moveX, moveZ, env) {
   const yawRad = yaw * Math.PI / 180
   const forwardX = -Math.sin(yawRad)
   const forwardZ = Math.cos(yawRad)
-  const rightX = Math.cos(yawRad)
-  const rightZ = Math.sin(yawRad)
+  const rightX = -Math.cos(yawRad)
+  const rightZ = -Math.sin(yawRad)
 
   // Bedrock damps the local move vector by ~0.98 before moveRelative.
   const localMoveX = moveX * 0.98
@@ -1494,7 +1497,7 @@ function calculatePredictedPosition (moveX, moveZ, env) {
   let requestedY = ai.verticalVelocity
   let verticalCollision = false
 
-  if (!ai.swimming && env.onGround && !ai.jumping && requestedY <= 0) {
+  if ((!ai.swimming || !env.inWater) && env.onGround && !ai.jumping && requestedY <= 0) {
     // Ground supports the player: don't incorrectly move the eye position down.
     requestedY = 0
     verticalCollision = true
@@ -1524,7 +1527,7 @@ function calculatePredictedPosition (moveX, moveZ, env) {
   }
 
   // Post-move drag/gravity. This is what vanilla reports in PlayerAuthInput.delta.
-  if (ai.swimming || env.inWater) {
+  if (env.inWater) {
     ai.horizontalVelocityX *= 0.8
     ai.horizontalVelocityZ *= 0.8
     if (ai.swimming) {
@@ -1532,10 +1535,12 @@ function calculatePredictedPosition (moveX, moveZ, env) {
         const rise = ai.emergencySurfacing ? swimming.emergencyRisePerTick : swimming.normalRisePerTick
         const cap = ai.emergencySurfacing ? 0.10 : 0.065
         ai.verticalVelocity = Math.min(cap, Math.max(ai.verticalVelocity * 0.72 + rise, rise))
-      } else {
+      } else if (env.blockWater) {
         // Di permukaan jangan terus dipompa ke atas. Bias kecil cukup untuk menjaga
         // kepala di atas air tanpa gerakan pogo naik-turun seperti v1.5.
         ai.verticalVelocity = Math.max(swimming.surfaceBiasPerTick, ai.verticalVelocity * 0.35)
+      } else {
+        ai.verticalVelocity = env.onGround ? 0 : ai.verticalVelocity * 0.5 - 0.005
       }
     } else {
       ai.verticalVelocity = ai.verticalVelocity * 0.8 - 0.005
@@ -1719,8 +1724,8 @@ function calculatePostRespawnRearmProbe (moveX, moveZ) {
   const yawRad = yaw * Math.PI / 180
   const forwardX = -Math.sin(yawRad)
   const forwardZ = Math.cos(yawRad)
-  const rightX = Math.cos(yawRad)
-  const rightZ = Math.sin(yawRad)
+  const rightX = -Math.cos(yawRad)
+  const rightZ = -Math.sin(yawRad)
   const localMoveX = moveX * 0.98
   const localMoveZ = moveZ * 0.98
   const grounded = Boolean(postRespawnRearm.authoritativeOnGround)
@@ -2600,6 +2605,7 @@ function markDead (reason = 'unknown', details = {}) {
     })
   }
 
+  currentHealth = 0
   spawned = false
   movementReady = false
   onGround = false
@@ -2893,14 +2899,37 @@ async function connectBot () {
   if (client) {
     const previousClient = client
     client = null
+    let closedEmitted = false
+    const onClosed = () => { closedEmitted = true }
+    try {
+      previousClient.once?.('close', onClosed)
+      previousClient.once?.('end', onClosed)
+    } catch {}
     try {
       if (!previousClient._closed) previousClient.disconnect('Reconnecting', true)
     } catch {}
     try {
       previousClient.close?.()
     } catch {}
+    if (!closedEmitted) {
+      try {
+        previousClient.emit?.('close')
+      } catch {}
+    }
     try {
-      previousClient.removeAllListeners?.()
+      previousClient.off?.('close', onClosed)
+      previousClient.off?.('end', onClosed)
+    } catch {}
+    try {
+      const events = typeof previousClient.eventNames === 'function' ? previousClient.eventNames() : []
+      for (const evt of events) {
+        if (evt !== 'close' && evt !== 'end' && evt !== 'error') {
+          previousClient.removeAllListeners?.(evt)
+        }
+      }
+      if (typeof previousClient.listenerCount === 'function' && previousClient.listenerCount('error') === 0) {
+        previousClient.on?.('error', () => {})
+      }
     } catch {}
   }
   resetConnectionState()

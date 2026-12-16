@@ -4630,12 +4630,14 @@ bool InitializeApplication(const CommandLineOptions& options)
 {
     ConfigureLogger();
     g_instanceMutex = CreateMutexW(nullptr, FALSE, g_instanceIdentity.mutexName.c_str());
-    if (g_instanceMutex == nullptr)
+    DWORD mutexError = GetLastError();
+    if (g_instanceMutex == nullptr && mutexError != ERROR_ACCESS_DENIED)
     {
-        MessageBoxW(nullptr, (L"Could not create the instance lock:\r\n" + GetLastErrorMessage(GetLastError())).c_str(), kWindowTitle, MB_OK | MB_ICONERROR);
+        MessageBoxW(nullptr, (L"Could not create the instance lock:\r\n" + GetLastErrorMessage(mutexError)).c_str(), kWindowTitle, MB_OK | MB_ICONERROR);
         return false;
     }
-    if (GetLastError() == ERROR_ALREADY_EXISTS)
+    if ((g_instanceMutex == nullptr && mutexError == ERROR_ACCESS_DENIED) ||
+        mutexError == ERROR_ALREADY_EXISTS)
     {
         InstanceRequest request = options.exit ? InstanceRequest::Exit :
             (options.reload ? InstanceRequest::Reload :
@@ -4652,8 +4654,11 @@ bool InitializeApplication(const CommandLineOptions& options)
             3000,
             true);
         g_existingInstanceActivated = true;
-        CloseHandle(g_instanceMutex);
-        g_instanceMutex = nullptr;
+        if (g_instanceMutex != nullptr)
+        {
+            CloseHandle(g_instanceMutex);
+            g_instanceMutex = nullptr;
+        }
         if (!delivered)
         {
             ShowCommandLineText(

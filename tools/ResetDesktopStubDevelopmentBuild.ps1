@@ -77,7 +77,7 @@ function StopOwned{
 function ProfileKeys{
  $keys=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase);$null=$keys.Add((Full (Join-Path $taskBuild 'DesktopStub.ini')))
  foreach($dir in $taskProfiles){$ini=Join-Path $dir 'profiles.ini';if(Test-Path -LiteralPath $ini){
-  $text=Get-Content -LiteralPath $ini -Raw;if($text-notmatch [regex]::Escape($taskSid)){throw 'Coordinator owner SID differs; reset stopped.'}
+  $text=Get-Content -LiteralPath $ini -Raw;if($text-notmatch ('(?m)^\s*OwnerSid\s*=\s*"?'+[regex]::Escape($taskSid)+'"?\s*\r?$')){throw 'Coordinator owner SID differs; reset stopped.'}
   foreach($line in $text.Split("`n")){if($line-match '^\s*IniPath\s*=\s*"(.*)"\s*$'){$path=$Matches[1].Replace('\\','\');if($path-match '^[A-Za-z]:\\'){$null=$keys.Add((Full $path))}}}
  }}
  return ,$keys

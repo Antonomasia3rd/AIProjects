@@ -120,7 +120,20 @@ static class YouTubeMusicMigrate
         spec.Startup = new ManagedConfigurationStartup(YouTubeMusicProfile.Spec(ini),
             ManagedConfigurationStartup.BuildShortcut(spec.ProductName, Assembly.GetExecutingAssembly().Location, ini),
             spec.ReadSettings, changes => YouTubeMusicProfile.Save(ini, root, changes), changes => YouTubeMusicProfile.Read(ini, root, changes));
-        spec.SaveSettings = spec.Startup.Save; return spec;
+        spec.SaveSettings = spec.Startup.Save;
+        spec.Commands = new List<ManagedConfigurationCommand> {
+            TrayWorkerCommand("Run Migration...", ini, root, "run"),
+            TrayWorkerCommand("Open Interactive Menu...", ini, root, "menu")
+        };
+        return spec;
+    }
+    static ManagedConfigurationCommand TrayWorkerCommand(string label, string ini, string root, string intent)
+    {
+        return new ManagedConfigurationCommand { Text = label, Execute = delegate
+        {
+            int code = Launch(ini, root, Empty(), new string[0], intent);
+            if (code != 0) throw new IOException("The migration worker exited with code " + code + ".");
+        } };
     }
     static Dictionary<string, object> ReadRequest(string path)
     {

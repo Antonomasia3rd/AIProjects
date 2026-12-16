@@ -6,7 +6,7 @@
   "scripts": {
     "test:offline-audit": "node --test --test-timeout=5000 offline-audit-test.js",
     "start": "node bot.js",
-    "check": "node --check bot.js && node --check world.js && node --check config.js && node --check safety.js && node --check disconnect-blackbox.js && node --check disconnect-blackbox-test.js && node --check protocol-compat.js && node --check post-respawn-sync-test.js && node --check post-respawn-rearm-test.js && node --check post-respawn-physics-test.js && node --check post-respawn-reinit-test.js",
+    "check": "node -e \"const fs=require('fs'),cp=require('child_process');for(const f of fs.readdirSync('.').filter(f=>f.endsWith('.js')).sort()){const r=cp.spawnSync(process.execPath,['--check',f],{stdio:'inherit'});if(r.status!==0)process.exit(r.status||1)}\"",
     "test": "node disconnect-blackbox-test.js && node protocol-smoke-test.js && node post-respawn-sync-test.js && node post-respawn-rearm-test.js && node post-respawn-physics-test.js && node post-respawn-reinit-test.js && node --test offline-audit-test.js"
   },
   "keywords": [

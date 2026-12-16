@@ -64,9 +64,11 @@ if "%SKIP_RESULT%"=="0" call :Section "Test Chrome profile configuration and eng
 if "%SKIP_RESULT%"=="0" call "%REPO%\tools\TestChromeProfileCounter.cmd"
 if not "%ERRORLEVEL%"=="0" goto Fail
 call :IsSkippedQuiet YouTubeMusicMigrate
+if "%SKIP_RESULT%"=="0" call :Section "Test YouTube Music migration engine"
 if "%SKIP_RESULT%"=="0" call "%REPO%\tools\TestYouTubeMusicMigrate.cmd"
 if not "%ERRORLEVEL%"=="0" goto Fail
 call :IsSkippedQuiet SecureDesktopLauncher
+if "%SKIP_RESULT%"=="0" call :Section "Test SecureDesktopLauncher control utility"
 if "%SKIP_RESULT%"=="0" call "%REPO%\tools\TestSecureDesktopControl.cmd"
 if not "%ERRORLEVEL%"=="0" goto Fail
 

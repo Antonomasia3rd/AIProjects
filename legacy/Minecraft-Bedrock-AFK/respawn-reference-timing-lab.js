@@ -197,6 +197,7 @@ function installOnClient (client, options) {
       clearTimeout(observeTimer)
       observeTimer = null
     }
+    deathActive = false
     closeLog(`success:${why}`)
   }
 
@@ -480,7 +481,7 @@ function installOnClient (client, options) {
           initialSpawnComplete &&
           deathActive &&
           String(runtimeOf(params)) === String(selfRuntimeId) &&
-          (params?.action === 'stop_sleeping' || params?.action === 6 || params?.action === '6')
+          (params?.action === 'stop_sleeping' || params?.action === 'respawn' || params?.action === 6 || params?.action === '6')
         ) {
           const now = Date.now()
           record('finalizer-out', {

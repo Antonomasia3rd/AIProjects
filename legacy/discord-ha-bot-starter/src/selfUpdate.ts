@@ -58,12 +58,18 @@ export function verifyUpdateSignature(
   }
 }
 
+export type ApplySelfUpdateHooks = {
+  onSettled?: () => void;
+  onHandoff?: () => Promise<boolean> | boolean;
+  onFailed?: (error: Error) => Promise<void> | void;
+};
+
 type PreparedUpdate = {
   version: string;
   filename: string;
   sha256: string;
   packageId: string;
-  apply: (onSettled?: () => void) => () => void;
+  apply: (hooksOrOnSettled?: ApplySelfUpdateHooks | (() => void)) => () => void;
   cleanup: () => Promise<void>;
 };
 
@@ -563,7 +569,7 @@ async function main() {
     }
     writeLog("Running post-swap " + label + " (" + scriptRelPath + ").");
     return await new Promise((resolve) => {
-      const env = { ...process.env };
+      const env = { ...process.env, NIFIBOT_ISOLATED_ENV: "1" };
       delete env.DISCORD_TOKEN;
       delete env.DATABASE_URL;
       Object.assign(env, envOverrides);
@@ -862,19 +868,23 @@ export async function prepareSelfUpdate(
       notifySettled();
     }
   };
-  const apply = (onSettled?: () => void): (() => void) => {
+  const apply = (hooksOrOnSettled?: ApplySelfUpdateHooks | (() => void)): (() => void) => {
+    const hooks: ApplySelfUpdateHooks =
+      typeof hooksOrOnSettled === "function"
+        ? { onSettled: hooksOrOnSettled }
+        : (hooksOrOnSettled ?? {});
     if (applied || activeSelfUpdateCommandId !== commandId) {
-      onSettled?.();
+      hooks.onSettled?.();
       return () => undefined;
     }
     applied = true;
-    onApplySettled = onSettled ?? null;
+    onApplySettled = hooks.onSettled ?? null;
     const rawDelay =
-      typeof applyDelayMs === "number" && Number.isFinite(applyDelayMs)
-        ? applyDelayMs
-        : applyNotBeforeMs === null
-          ? 0
-          : applyNotBeforeMs - Date.now();
+      typeof applyNotBeforeMs === "number" && Number.isFinite(applyNotBeforeMs)
+        ? applyNotBeforeMs - Date.now()
+        : typeof applyDelayMs === "number" && Number.isFinite(applyDelayMs)
+          ? applyDelayMs
+          : 0;
     const delay = Math.min(MAX_APPLY_DELAY_MS, Math.max(0, rawDelay));
     applyTimer = setTimeout(() => {
       applyTimer = null;
@@ -906,6 +916,9 @@ export async function prepareSelfUpdate(
           "Failed to spawn detached Node self-update helper; keeping Nifibot online"
         );
         void fsp.rm(stagedBaseDir, { recursive: true, force: true }).catch(() => undefined);
+        void Promise.resolve(
+          hooks.onFailed?.(error instanceof Error ? error : new Error(String(error)))
+        ).catch(() => undefined);
         return;
       }
       child.unref();
@@ -927,19 +940,6 @@ export async function prepareSelfUpdate(
       });
 
       const waitForHelperReady = async () => {
-        const deadline = Date.now() + 5_000;
-        while (Date.now() < deadline) {
-          if (fs.existsSync(readyPath)) {
-            log.warn(
-              { packageId, version, delayMs: delay, applyLogPath },
-              "Self-update staged; updater helper is ready; restarting Nifibot to apply release"
-            );
-            setTimeout(() => requestGracefulRestart(`self-update ${version}`), 500);
-            return;
-          }
-          await new Promise((resolve) => setTimeout(resolve, 100));
-        }
-
         const isHelperAlive = () => {
           if (!child.pid) return false;
           try {
@@ -950,16 +950,8 @@ export async function prepareSelfUpdate(
           }
         };
 
-        let helperAlive = isHelperAlive();
-        if (helperAlive && child.pid) {
-          if (fs.existsSync(readyPath)) {
-            log.warn(
-              { packageId, version, delayMs: delay, applyLogPath },
-              "Self-update staged; updater helper is ready; restarting Nifibot to apply release"
-            );
-            setTimeout(() => requestGracefulRestart(`self-update ${version}`), 500);
-            return;
-          }
+        const killHelper = async () => {
+          if (!isHelperAlive() || !child.pid) return;
           try {
             process.kill(child.pid, "SIGTERM");
           } catch {
@@ -973,6 +965,50 @@ export async function prepareSelfUpdate(
               // ignore ESRCH / EPERM
             }
           }
+        };
+
+        const completeHandoff = async () => {
+          if (hooks.onHandoff) {
+            let proceed = false;
+            try {
+              proceed = Boolean(await hooks.onHandoff());
+            } catch (handoffError) {
+              log.error(
+                { err: handoffError, packageId, version, applyLogPath },
+                "Self-update handoff callback failed; aborting restart and keeping Nifibot online"
+              );
+              proceed = false;
+            }
+            if (!proceed) {
+              await killHelper();
+              releaseSelfUpdateLock();
+              await fsp.rm(stagedBaseDir, { recursive: true, force: true }).catch(() => undefined);
+              return;
+            }
+          }
+          log.warn(
+            { packageId, version, delayMs: delay, applyLogPath },
+            "Self-update staged; updater helper is ready; restarting Nifibot to apply release"
+          );
+          setTimeout(() => requestGracefulRestart(`self-update ${version}`), 500);
+        };
+
+        const deadline = Date.now() + 5_000;
+        while (Date.now() < deadline) {
+          if (fs.existsSync(readyPath)) {
+            await completeHandoff();
+            return;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+
+        let helperAlive = isHelperAlive();
+        if (helperAlive && child.pid) {
+          if (fs.existsSync(readyPath)) {
+            await completeHandoff();
+            return;
+          }
+          await killHelper();
           helperAlive = isHelperAlive();
         }
 
@@ -982,6 +1018,9 @@ export async function prepareSelfUpdate(
         );
         releaseSelfUpdateLock();
         await fsp.rm(stagedBaseDir, { recursive: true, force: true }).catch(() => undefined);
+        await Promise.resolve(
+          hooks.onFailed?.(new Error("Self-update helper did not acknowledge startup within timeout."))
+        ).catch(() => undefined);
       };
 
       void waitForHelperReady();

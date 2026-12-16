@@ -50,7 +50,6 @@ constexpr DWORD kFrameMs = 16;
 
 HANDLE g_stopEvent = nullptr;
 HANDLE g_thread = nullptr;
-volatile LONG g_hotkeyRegistered = 0;
 
 // Called only on the dedicated worker thread, never in Wh_ModInit.
 void RunTouchProbe(bool& touchInitialized) {
@@ -151,13 +150,10 @@ DWORD WINAPI WorkerThread(LPVOID) {
                         VK_F9)) {
         Wh_Log(L"RegisterHotKey(Ctrl+Alt+Shift+F9) failed: error=%lu",
                GetLastError());
-        InterlockedExchange(&g_hotkeyRegistered, 0);
         return 0;
     }
-    InterlockedExchange(&g_hotkeyRegistered, 1);
     if (WaitForSingleObject(g_stopEvent, 0) == WAIT_OBJECT_0) {
         UnregisterHotKey(nullptr, kHotkeyId);
-        InterlockedExchange(&g_hotkeyRegistered, 0);
         return 0;
     }
     Wh_Log(L"Ready: press Ctrl+Alt+Shift+F9 for a four-finger HOLD probe");
@@ -197,7 +193,6 @@ cleanup:
 }  // namespace
 
 BOOL Wh_ModInit() {
-    InterlockedExchange(&g_hotkeyRegistered, 0);
     g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!g_stopEvent) {
         Wh_Log(L"CreateEvent(stop) failed: error=%lu", GetLastError());

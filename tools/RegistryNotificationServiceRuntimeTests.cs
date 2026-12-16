@@ -53,6 +53,7 @@ static class RegistryNotificationServiceRuntimeTests
             VerifyLoggingParser();
             VerifyServiceBaseLoggingPolicy();
             VerifyDeclarativePolicies();
+            VerifyServiceIdentityMatching();
 
             string ini = Path.ChangeExtension(currentExecutable, ".ini");
             string log = Path.ChangeExtension(currentExecutable, ".log");
@@ -216,6 +217,41 @@ static class RegistryNotificationServiceRuntimeTests
         {
             Registry.CurrentUser.DeleteSubKeyTree(testPath, false);
         }
+    }
+
+    private static void VerifyServiceIdentityMatching()
+    {
+        string current = @"C:\Program Files\AIProjects\NewDir\AllowContentAboveLock.exe";
+        checks++;
+        if (!ManagedPrivilegedServiceHost.MatchesRegisteredExecutable(
+                "\"" + current + "\"", current) ||
+            !ManagedPrivilegedServiceHost.MatchesRegisteredExecutable(
+                "\"C:\\Program Files\\AIProjects\\OldDir\\AllowContentAboveLock.exe\"", current) ||
+            !ManagedPrivilegedServiceHost.MatchesRegisteredExecutable(
+                @"C:\Tools\AllowContentAboveLock.exe", current))
+        {
+            throw new InvalidOperationException(
+                "Service identity matching rejected a valid relocated executable path.");
+        }
+        Console.WriteLine("ok - service identity allows relocated same-name executable");
+
+        checks++;
+        if (ManagedPrivilegedServiceHost.MatchesRegisteredExecutable(
+                "\"C:\\Program Files\\AIProjects\\OldDir\\OtherService.exe\"", current) ||
+            ManagedPrivilegedServiceHost.MatchesRegisteredExecutable(
+                "\"C:\\Program Files\\AIProjects\\OldDir\\AllowContentAboveLock.exe\" --extra", current) ||
+            ManagedPrivilegedServiceHost.MatchesRegisteredExecutable(
+                "\"C:\\Program Files\\..\\Windows\\AllowContentAboveLock.exe\"", current) ||
+            ManagedPrivilegedServiceHost.MatchesRegisteredExecutable(
+                @"C:\Program Files\OldDir\AllowContentAboveLock.exe", current) ||
+            !ManagedPrivilegedServiceHost.IsTrustedServiceAccount("LocalSystem") ||
+            !ManagedPrivilegedServiceHost.IsTrustedServiceAccount(@"NT AUTHORITY\SYSTEM") ||
+            ManagedPrivilegedServiceHost.IsTrustedServiceAccount(@"NT AUTHORITY\LocalService"))
+        {
+            throw new InvalidOperationException(
+                "Service identity matching accepted an unsafe executable or account.");
+        }
+        Console.WriteLine("ok - service identity rejects foreign executables, arguments, traversal, and accounts");
     }
 
     private static void ExpectRejected(string name, string path)

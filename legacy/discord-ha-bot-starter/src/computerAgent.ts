@@ -33,6 +33,7 @@ type ActionResult = {
   details?: Record<string, unknown>;
   deferredAction?: () => void;
   cleanupAction?: () => Promise<void>;
+  completeOnHandoff?: boolean;
 };
 
 function windowsBuildNumber(): number | null {
@@ -281,7 +282,7 @@ export class ComputerAgent {
   private stopping = false;
   private loopPromise: Promise<void> | null = null;
   private sleepTimers = new Set<ReturnType<typeof setTimeout>>();
-  private cancelHandles = new Set<() => void>();
+  private cancelHandles = new Set<() => void | Promise<void>>();
   private heartbeatInFlight = false;
 
   constructor(
@@ -309,14 +310,17 @@ export class ComputerAgent {
       clearTimeout(timer);
     }
     this.sleepTimers.clear();
-    for (const cancel of this.cancelHandles) {
-      try {
-        cancel();
-      } catch {
-        // ignore cancel errors during shutdown
-      }
-    }
+    const cancels = [...this.cancelHandles];
     this.cancelHandles.clear();
+    await Promise.allSettled(
+      cancels.map(async (cancel) => {
+        try {
+          await cancel();
+        } catch {
+          // ignore cancel errors during shutdown
+        }
+      })
+    );
     if (this.loopPromise) {
       await Promise.race([this.loopPromise, wait(config.COMPUTER_AGENT_POLL_MS + 500)]).catch(
         () => undefined
@@ -439,6 +443,21 @@ export class ComputerAgent {
     throw lastError;
   }
 
+  private async releaseClaimed(commandId: string): Promise<void> {
+    await db.query(
+      `
+      UPDATE computer_commands
+      SET status = 'pending',
+          claimed_by = NULL,
+          claimed_at = NULL
+      WHERE id = $1
+        AND claimed_by = $2
+        AND status = 'claimed'
+      `,
+      [commandId, config.NODE_ID]
+    );
+  }
+
   private async prepareUpdateAction(command: ComputerCommandRow): Promise<ActionResult> {
     const packageId = String(command.payload.packageId ?? "");
     if (!packageId) throw new Error("self_update payload is missing packageId.");
@@ -462,37 +481,82 @@ export class ComputerAgent {
       applyDelayMs
     );
 
+    const summary = `Update ${prepared.filename} staged and validated as v${prepared.version}. This node will restart automatically to apply it.`;
+    const details = {
+      packageId: prepared.packageId,
+      filename: prepared.filename,
+      version: prepared.version,
+      sha256: prepared.sha256,
+      applyNotBeforeMs,
+      applyDelayMs
+    };
+
     return {
-      summary: `Update ${prepared.filename} staged and validated as v${prepared.version}. This node will restart automatically to apply it.`,
-      details: {
-        packageId: prepared.packageId,
-        filename: prepared.filename,
-        version: prepared.version,
-        sha256: prepared.sha256,
-        applyNotBeforeMs,
-        applyDelayMs
-      },
+      summary,
+      details,
+      completeOnHandoff: true,
       deferredAction: () => {
         if (this.stopping) {
           void prepared.cleanup();
+          void this.releaseClaimed(command.id).catch(() => undefined);
           return;
         }
         let settled = false;
-        let trackedCancel: (() => void) | null = null;
-        const rawCancel = prepared.apply(() => {
-          settled = true;
-          if (trackedCancel) {
-            this.cancelHandles.delete(trackedCancel);
+        let trackedCancel: (() => Promise<void>) | null = null;
+        const rawCancel = prepared.apply({
+          onSettled: () => {
+            settled = true;
+            if (trackedCancel) {
+              this.cancelHandles.delete(trackedCancel);
+            }
+          },
+          onHandoff: async () => {
+            const recorded = await this.complete(command, "completed", {
+              ok: true,
+              summary,
+              details,
+              executedBy: config.NODE_ID,
+              hostname: os.hostname()
+            });
+            if (!recorded) {
+              log.warn(
+                { commandId: command.id, action: command.action },
+                "Self-update command was no longer in claimed state at handoff; aborting restart"
+              );
+            }
+            return recorded;
+          },
+          onFailed: async (error) => {
+            await this.complete(command, "failed", {
+              ok: false,
+              error: error.message,
+              executedBy: config.NODE_ID,
+              hostname: os.hostname()
+            }).catch((completeError) => {
+              log.error(
+                { err: completeError, commandId: command.id },
+                "Failed to record failed self-update handoff status"
+              );
+            });
           }
         });
         if (!settled) {
-          trackedCancel = () => {
+          trackedCancel = async () => {
+            const wasPending = !settled;
             try {
               rawCancel();
             } finally {
               if (trackedCancel) {
                 this.cancelHandles.delete(trackedCancel);
               }
+            }
+            if (wasPending) {
+              await this.releaseClaimed(command.id).catch((releaseError) => {
+                log.warn(
+                  { err: releaseError, commandId: command.id },
+                  "Failed to release cancelled staggered self-update command back to pending"
+                );
+              });
             }
           };
           this.cancelHandles.add(trackedCancel);
@@ -538,6 +602,11 @@ export class ComputerAgent {
         );
       });
       log.warn({ err: error, commandId: command.id }, "Computer command failed");
+      return;
+    }
+
+    if (result.completeOnHandoff) {
+      result.deferredAction?.();
       return;
     }
 

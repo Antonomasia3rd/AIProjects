@@ -268,8 +268,6 @@ internal static class SecureDesktopLauncherControl
                 FileSystemRights.DeleteSubdirectoriesAndFiles |
                 FileSystemRights.ChangePermissions |
                 FileSystemRights.TakeOwnership |
-                FileSystemRights.Modify |
-                FileSystemRights.FullControl |
                 (FileSystemRights)0x40000000 |
                 (FileSystemRights)0x10000000;
             AuthorizationRuleCollection rules = security.GetAccessRules(true, true, typeof(SecurityIdentifier));

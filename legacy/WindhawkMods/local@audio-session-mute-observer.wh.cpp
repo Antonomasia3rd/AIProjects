@@ -53,6 +53,7 @@ Only one copy of this mod must run at a time.
 // ==/WindhawkModSettings==
 
 #include <windows.h>
+#include <windhawk_utils.h>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
@@ -359,6 +360,55 @@ bool ModuleMatches(HMODULE module) {
     if (!valid) Wh_Log(L"[AudioSession] Hook prologue mismatch; no hooks");
     return valid;
 }
+
+bool HookBySymbolsFallback(HMODULE dll) {
+    const WindhawkUtils::SYMBOL_HOOK hooks[] = {
+        {
+            {
+                LR"(long __cdecl TsSessionNewPrimaryConsoleAudioSession(unsigned long,unsigned long))",
+            },
+            &g_queueOriginal,
+            QueueHook,
+            false,
+        },
+        {
+            {
+                LR"(public: long __cdecl CSessionStateJob::ApplyNewPrimaryConsoleSession(unsigned long,unsigned long))",
+                LR"(private: long __cdecl CSessionStateJob::ApplyNewPrimaryConsoleSession(unsigned long,unsigned long))",
+            },
+            &g_applyOriginal,
+            ApplyHook,
+            false,
+        },
+        {
+            {
+                LR"(public: void __cdecl CApplicationManager::MuteAllAppsInSession(unsigned long))",
+                LR"(private: void __cdecl CApplicationManager::MuteAllAppsInSession(unsigned long))",
+            },
+            &g_muteOriginal,
+            MuteHook,
+            false,
+        },
+        {
+            {
+                LR"(public: void __cdecl CApplicationManager::UnmuteAllAppsInSession(unsigned long))",
+                LR"(private: void __cdecl CApplicationManager::UnmuteAllAppsInSession(unsigned long))",
+            },
+            &g_unmuteOriginal,
+            UnmuteHook,
+            false,
+        },
+        {
+            {
+                LR"(bool __cdecl TsSessionIdIsMuted(unsigned long))",
+            },
+            &g_isMutedOriginal,
+            IsMutedHook,
+            false,
+        },
+    };
+    return WindhawkUtils::HookSymbols(dll, hooks, ARRAYSIZE(hooks));
+}
 } // namespace
 
 BOOL Wh_ModInit() {
@@ -368,28 +418,34 @@ BOOL Wh_ModInit() {
     if (!dll) return FALSE;
     Wh_Log(L"[AudioSession] Candidate AudioSrv host pid=%lu dll=%p",
            GetCurrentProcessId(), dll);
-    if (!ModuleMatches(dll)) return FALSE;
     LoadSettings();
-    const uintptr_t base = reinterpret_cast<uintptr_t>(dll);
-    const bool queue = Wh_SetFunctionHook(reinterpret_cast<void*>(base + kRvaQueue),
-                                          reinterpret_cast<void*>(QueueHook),
-                                          reinterpret_cast<void**>(&g_queueOriginal));
-    const bool apply = Wh_SetFunctionHook(reinterpret_cast<void*>(base + kRvaApply),
-                                          reinterpret_cast<void*>(ApplyHook),
-                                          reinterpret_cast<void**>(&g_applyOriginal));
-    const bool mute = Wh_SetFunctionHook(reinterpret_cast<void*>(base + kRvaMute),
-                                         reinterpret_cast<void*>(MuteHook),
-                                         reinterpret_cast<void**>(&g_muteOriginal));
-    const bool unmute = Wh_SetFunctionHook(reinterpret_cast<void*>(base + kRvaUnmute),
-                                           reinterpret_cast<void*>(UnmuteHook),
-                                           reinterpret_cast<void**>(&g_unmuteOriginal));
-    const bool isMuted = Wh_SetFunctionHook(reinterpret_cast<void*>(base + kRvaIsMuted),
-                                            reinterpret_cast<void*>(IsMutedHook),
-                                            reinterpret_cast<void**>(&g_isMutedOriginal));
-    const bool allHooked = queue && apply && mute && unmute && isMuted;
-    Wh_Log(L"[AudioSession] v0.6 QUEUE=%d APPLY=%d MUTE=%d UNMUTE=%d ISMUTED=%d bypassReady=%d",
-           int(queue), int(apply), int(mute), int(unmute), int(isMuted),
-           int(allHooked));
+    bool allHooked = false;
+    if (ModuleMatches(dll)) {
+        const uintptr_t base = reinterpret_cast<uintptr_t>(dll);
+        const bool queue = Wh_SetFunctionHook(reinterpret_cast<void*>(base + kRvaQueue),
+                                              reinterpret_cast<void*>(QueueHook),
+                                              reinterpret_cast<void**>(&g_queueOriginal));
+        const bool apply = Wh_SetFunctionHook(reinterpret_cast<void*>(base + kRvaApply),
+                                              reinterpret_cast<void*>(ApplyHook),
+                                              reinterpret_cast<void**>(&g_applyOriginal));
+        const bool mute = Wh_SetFunctionHook(reinterpret_cast<void*>(base + kRvaMute),
+                                             reinterpret_cast<void*>(MuteHook),
+                                             reinterpret_cast<void**>(&g_muteOriginal));
+        const bool unmute = Wh_SetFunctionHook(reinterpret_cast<void*>(base + kRvaUnmute),
+                                               reinterpret_cast<void*>(UnmuteHook),
+                                               reinterpret_cast<void**>(&g_unmuteOriginal));
+        const bool isMuted = Wh_SetFunctionHook(reinterpret_cast<void*>(base + kRvaIsMuted),
+                                                reinterpret_cast<void*>(IsMutedHook),
+                                                reinterpret_cast<void**>(&g_isMutedOriginal));
+        allHooked = queue && apply && mute && unmute && isMuted;
+        Wh_Log(L"[AudioSession] v0.6 QUEUE=%d APPLY=%d MUTE=%d UNMUTE=%d ISMUTED=%d bypassReady=%d",
+               int(queue), int(apply), int(mute), int(unmute), int(isMuted),
+               int(allHooked));
+    } else {
+        Wh_Log(L"[AudioSession] Falling back to WindhawkUtils::HookSymbols for AudioSrvPolicyManager.dll");
+        allHooked = HookBySymbolsFallback(dll);
+        Wh_Log(L"[AudioSession] Symbol fallback bypassReady=%d", int(allHooked));
+    }
     if (!allHooked) {
         g_hooksReady.store(false, std::memory_order_release);
         g_targetProcess.store(false, std::memory_order_release);

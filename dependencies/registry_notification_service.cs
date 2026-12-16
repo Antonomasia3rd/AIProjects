@@ -810,6 +810,7 @@ public static class ManagedPrivilegedServiceHost
     private const uint ScManagerConnect = 0x0001;
     private const uint ScManagerCreateService = 0x0002;
     private const uint ServiceQueryConfig = 0x0001;
+    private const uint ServiceChangeConfig = 0x0002;
     private const uint ServiceQueryStatus = 0x0004;
     private const uint ServiceStop = 0x0020;
     private const uint ServiceAllAccess = 0x000F01FF;
@@ -824,6 +825,7 @@ public static class ManagedPrivilegedServiceHost
     private const uint ServiceConfigDescription = 1;
     private const int ErrorServiceDoesNotExist = 1060;
     private const int ErrorServiceMarkedForDelete = 1072;
+    private const int ErrorServiceExists = 1073;
     private const int ErrorInsufficientBuffer = 122;
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -873,6 +875,21 @@ public static class ManagedPrivilegedServiceHost
         IntPtr serviceManager,
         string serviceName,
         uint desiredAccess);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ChangeServiceConfigW(
+        IntPtr service,
+        uint serviceType,
+        uint startType,
+        uint errorControl,
+        string binaryPathName,
+        string loadOrderGroup,
+        IntPtr tagId,
+        string dependencies,
+        string serviceStartName,
+        string password,
+        string displayName);
 
     [DllImport("advapi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -1052,10 +1069,40 @@ public static class ManagedPrivilegedServiceHost
                     null,
                     "LocalSystem",
                     null);
+                bool createdNew = service != IntPtr.Zero;
                 if (service == IntPtr.Zero)
-                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                {
+                    int createError = Marshal.GetLastWin32Error();
+                    if (createError != ErrorServiceExists)
+                        throw new Win32Exception(createError);
+                    service = OpenServiceW(
+                        manager,
+                        serviceName,
+                        ServiceQueryConfig | ServiceChangeConfig);
+                    if (service == IntPtr.Zero)
+                        throw new Win32Exception(Marshal.GetLastWin32Error());
+                }
                 try
                 {
+                    if (!createdNew)
+                    {
+                        ValidateRegisteredService(service, executable.FinalPath);
+                        if (!ChangeServiceConfigW(
+                            service,
+                            ServiceWin32OwnProcess,
+                            ServiceDemandStart,
+                            ServiceErrorNormal,
+                            binaryPath,
+                            null,
+                            IntPtr.Zero,
+                            null,
+                            "LocalSystem",
+                            null,
+                            displayName))
+                        {
+                            throw new Win32Exception(Marshal.GetLastWin32Error());
+                        }
+                    }
                     try
                     {
                         IntPtr descriptionText = Marshal.StringToHGlobalUni(
@@ -1081,6 +1128,8 @@ public static class ManagedPrivilegedServiceHost
                     }
                     catch (Exception configurationError)
                     {
+                        if (!createdNew)
+                            throw;
                         bool rollbackDeleted = DeleteService(service);
                         int rollbackError = rollbackDeleted
                             ? 0
@@ -1212,34 +1261,76 @@ public static class ManagedPrivilegedServiceHost
                 Marshal.PtrToStructure(buffer, typeof(QueryServiceConfig));
             string binaryPath = Marshal.PtrToStringUni(config.BinaryPathName);
             string account = Marshal.PtrToStringUni(config.ServiceStartName);
-            string expectedBinaryPath = "\"" + expectedExecutable + "\"";
-            if (!String.Equals(
-                binaryPath,
-                expectedBinaryPath,
-                StringComparison.OrdinalIgnoreCase))
+            if (!IsTrustedServiceAccount(account))
             {
                 throw new InvalidOperationException(
-                    "Refusing to delete a same-name service registered for " +
-                    "a different executable.");
-            }
-            if (!String.Equals(
-                account,
-                "LocalSystem",
-                StringComparison.OrdinalIgnoreCase) &&
-                !String.Equals(
-                account,
-                "NT AUTHORITY\\SYSTEM",
-                StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException(
-                    "Refusing to delete a same-name service registered for " +
+                    "Refusing to modify or delete a same-name service registered for " +
                     "a different account.");
+            }
+            if (!MatchesRegisteredExecutable(binaryPath, expectedExecutable))
+            {
+                throw new InvalidOperationException(
+                    "Refusing to modify or delete a same-name service registered for " +
+                    "a different executable.");
             }
         }
         finally
         {
             Marshal.FreeHGlobal(buffer);
         }
+    }
+
+    internal static bool IsTrustedServiceAccount(string account)
+    {
+        if (String.IsNullOrWhiteSpace(account))
+            return false;
+        string trimmed = account.Trim();
+        return String.Equals(trimmed, "LocalSystem", StringComparison.OrdinalIgnoreCase) ||
+            String.Equals(trimmed, "NT AUTHORITY\\SYSTEM", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool MatchesRegisteredExecutable(string binaryPath, string expectedExecutable)
+    {
+        if (String.IsNullOrWhiteSpace(binaryPath) || String.IsNullOrWhiteSpace(expectedExecutable))
+            return false;
+        string expectedName = Path.GetFileName(expectedExecutable.Trim());
+        if (String.IsNullOrWhiteSpace(expectedName) ||
+            !expectedName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        string trimmed = binaryPath.Trim();
+        string registeredPath;
+        if (trimmed.Length >= 2 && trimmed[0] == '"' && trimmed[trimmed.Length - 1] == '"')
+        {
+            registeredPath = trimmed.Substring(1, trimmed.Length - 2);
+            if (registeredPath.Length == 0 || registeredPath.IndexOf('"') >= 0)
+                return false;
+        }
+        else
+        {
+            if (trimmed.IndexOfAny(new[] { ' ', '\t', '"' }) >= 0)
+                return false;
+            registeredPath = trimmed;
+        }
+
+        if (registeredPath.Length < 3 ||
+            !Char.IsLetter(registeredPath[0]) ||
+            registeredPath[1] != ':' ||
+            (registeredPath[2] != '\\' && registeredPath[2] != '/') ||
+            registeredPath.IndexOf(':', 2) >= 0)
+        {
+            return false;
+        }
+
+        string[] segments = registeredPath.Substring(3).Split(new[] { '\\', '/' });
+        for (int i = 0; i < segments.Length; ++i)
+        {
+            if (segments[i] == "..")
+                return false;
+        }
+
+        string actualName = Path.GetFileName(registeredPath);
+        return String.Equals(actualName, expectedName, StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool IsOneOf(string value, params string[] choices)

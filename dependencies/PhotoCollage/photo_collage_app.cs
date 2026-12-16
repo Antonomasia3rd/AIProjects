@@ -459,42 +459,7 @@ static class PhotoCollage
         if (files.Count == 0)
             throw new InvalidOperationException("No readable supported images found in " + o.InputFolder);
 
-        var renderableFiles = new List<string>(files.Count);
-        photoW = 0;
-        photoH = 0;
-        for (int i = 0; i < files.Count; ++i)
-        {
-            Image probe = null;
-            try
-            {
-                probe = Image.FromFile(files[i]);
-                ApplyExifOrientation(probe);
-                if (probe.Width <= 0 || probe.Height <= 0)
-                    throw new InvalidOperationException("The image has invalid dimensions.");
-                if (renderableFiles.Count == 0)
-                {
-                    photoW = probe.Width;
-                    photoH = probe.Height;
-                }
-                renderableFiles.Add(files[i]);
-            }
-            catch (Exception ex)
-            {
-                if (!IsRecoverableImageException(ex) && !(ex is InvalidOperationException))
-                    throw;
-                Log(o, "WARNING: Skipped image that became unreadable before rendering: " + files[i] + " (" + ex.Message + ")");
-            }
-            finally
-            {
-                if (probe != null)
-                    probe.Dispose();
-            }
-        }
-
-        if (renderableFiles.Count == 0)
-            throw new InvalidOperationException("Every selected image became unreadable before rendering.");
-
-        int actualRows = (renderableFiles.Count + o.Cols - 1) / o.Cols;
+        int actualRows = (files.Count + o.Cols - 1) / o.Cols;
         Log(o, "Detected photo size: " + photoW + "x" + photoH + ", grid: " + o.Cols + "x" + actualRows);
 
         long canvasWidth;
@@ -540,37 +505,39 @@ static class PhotoCollage
                 ex);
         }
         using (var canvas = allocatedCanvas)
-        using (var g = Graphics.FromImage(canvas))
         {
-            g.Clear(Color.White);
-            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             int rendered = 0;
-            for (int i = 0; i < renderableFiles.Count; ++i)
+            using (var g = Graphics.FromImage(canvas))
             {
-                Image img = null;
-                try
+                g.Clear(Color.White);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                for (int i = 0; i < files.Count; ++i)
                 {
-                    img = Image.FromFile(renderableFiles[i]);
-                    ApplyExifOrientation(img);
-                }
-                catch (Exception ex)
-                {
-                    if (img != null)
-                        img.Dispose();
-                    if (!IsRecoverableImageException(ex))
-                        throw;
-                    Log(o, "WARNING: Skipped image that became unreadable during rendering: " + renderableFiles[i] + " (" + ex.Message + ")");
-                    continue;
-                }
+                    Image img = null;
+                    try
+                    {
+                        img = Image.FromFile(files[i]);
+                        ApplyExifOrientation(img);
+                    }
+                    catch (Exception ex)
+                    {
+                        if (img != null)
+                            img.Dispose();
+                        if (!IsRecoverableImageException(ex))
+                            throw;
+                        Log(o, "WARNING: Skipped image that became unreadable during rendering: " + files[i] + " (" + ex.Message + ")");
+                        continue;
+                    }
 
-                using (img)
-                {
-                    int x = (rendered % o.Cols) * photoW;
-                    int y = (rendered / o.Cols) * photoH;
-                    DrawImagePreserveAspect(g, img, x, y, photoW, photoH);
+                    using (img)
+                    {
+                        int x = (rendered % o.Cols) * photoW;
+                        int y = (rendered / o.Cols) * photoH;
+                        DrawImagePreserveAspect(g, img, x, y, photoW, photoH);
+                    }
+                    rendered++;
+                    Log(o, "[" + rendered + "/" + files.Count + "] " + Path.GetFileName(files[i]));
                 }
-                rendered++;
-                Log(o, "[" + rendered + "/" + renderableFiles.Count + "] " + Path.GetFileName(renderableFiles[i]));
             }
 
             if (rendered == 0)
@@ -584,16 +551,7 @@ static class PhotoCollage
             if (finalRows < actualRows)
             {
                 int trimmedHeight = finalRows * photoH;
-                using (var trimmed = new Bitmap((int)canvasWidth, trimmedHeight))
-                using (var tg = Graphics.FromImage(trimmed))
-                {
-                    tg.DrawImage(
-                        canvas,
-                        new Rectangle(0, 0, (int)canvasWidth, trimmedHeight),
-                        new Rectangle(0, 0, (int)canvasWidth, trimmedHeight),
-                        GraphicsUnit.Pixel);
-                    SaveCanvasAtomically(trimmed, outputPath, ext, o.JpegQuality);
-                }
+                SaveCroppedTopRowsAtomically(canvas, (int)canvasWidth, trimmedHeight, outputPath, ext, o.JpegQuality);
             }
             else
             {
@@ -629,6 +587,31 @@ static class PhotoCollage
         if (ext != ".jpg" && ext != ".jpeg" && ext != ".png" && ext != ".bmp")
             throw new InvalidOperationException("Unsupported output extension '" + ext + "'. Use .jpg, .jpeg, .png, or .bmp.");
         return ext;
+    }
+
+    static void SaveCroppedTopRowsAtomically(
+        Bitmap canvas,
+        int width,
+        int trimmedHeight,
+        string outputPath,
+        string extension,
+        long jpegQuality)
+    {
+        BitmapData locked = canvas.LockBits(
+            new Rectangle(0, 0, width, trimmedHeight),
+            ImageLockMode.ReadOnly,
+            canvas.PixelFormat);
+        try
+        {
+            using (var croppedView = new Bitmap(width, trimmedHeight, locked.Stride, canvas.PixelFormat, locked.Scan0))
+            {
+                SaveCanvasAtomically(croppedView, outputPath, extension, jpegQuality);
+            }
+        }
+        finally
+        {
+            canvas.UnlockBits(locked);
+        }
     }
 
     static void SaveCanvasAtomically(Bitmap canvas, string outputPath, string extension, long jpegQuality)

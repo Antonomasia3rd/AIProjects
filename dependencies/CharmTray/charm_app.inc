@@ -879,12 +879,6 @@ static bool SendCharmFallback(int charmId)
     case CHARM_SEARCH:
         LogLine(L"Falling back to Win+Q for Search charm.");
         return SendCharmHotkey('Q');
-    case CHARM_SHARE:
-        LogLine(L"Falling back to Win+H for Share charm.");
-        return SendCharmHotkey('H');
-    case CHARM_START:
-        LogLine(L"Falling back to Win key for Start charm.");
-        return SendCharmHotkey(0);
     case CHARM_DEVICES:
         LogLine(L"Opening Devices charm via Win+K.");
         return SendCharmHotkey('K');
@@ -922,7 +916,8 @@ static bool ShowCharm(int charmId)
         {
             return true;
         }
-        return SendCharmFallback(CHARM_START);
+        LogLine(L"Start charm WM_SYSCOMMAND SC_TASKLIST failed.");
+        return false;
     }
 
     bool shown = false;
@@ -1037,7 +1032,7 @@ static bool ShowCharm(int charmId)
         pSP->Release();
     }
 
-    if (!shown)
+    if (!shown && charmId != CHARM_SHARE)
     {
         shown = SendCharmFallback(charmId);
     }
@@ -1542,13 +1537,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int)
     }
 
     HANDLE hMutex = CreateMutexW(nullptr, TRUE, g_instanceIdentity.mutexName.c_str());
-    if (!hMutex)
+    DWORD mutexError = GetLastError();
+    if (!hMutex && mutexError != ERROR_ACCESS_DENIED)
     {
         ShowStartupError(L"Failed to create the single-instance mutex.");
         return 1;
     }
 
-    bool alreadyRunning = GetLastError() == ERROR_ALREADY_EXISTS;
+    bool alreadyRunning = (!hMutex && mutexError == ERROR_ACCESS_DENIED) ||
+        mutexError == ERROR_ALREADY_EXISTS;
     if (alreadyRunning)
     {
         if (!commandLine.settings.empty())
@@ -1556,7 +1553,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int)
             std::wstring startupWarning;
             if (!InitializeSettings(commandLine, startupWarning, false))
             {
-                CloseHandle(hMutex);
+                if (hMutex)
+                {
+                    CloseHandle(hMutex);
+                }
                 return 1;
             }
             if (!startupWarning.empty())
@@ -1577,7 +1577,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int)
             50,
             3000,
             true);
-        CloseHandle(hMutex);
+        if (hMutex)
+        {
+            CloseHandle(hMutex);
+        }
         if (!delivered)
         {
             ShowCommandLineText(

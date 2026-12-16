@@ -670,15 +670,32 @@ void TryInstallTwinuiSuppressionHook() {
         g_twinuiHookQueued = true;
     }
 
-    if (Wh_ApplyHookOperations()) {
+    // Release g_twinuiHookLock before Wh_ApplyHookOperations to avoid
+    // lock-order inversion deadlocks with Wh_ModBeforeUninit.
+    const bool shuttingDownBeforeApply =
+        g_shuttingDown.load(std::memory_order_acquire);
+    ReleaseSRWLockExclusive(&g_twinuiHookLock);
+    if (shuttingDownBeforeApply) {
+        return;
+    }
+
+    const bool applied =
+        !g_shuttingDown.load(std::memory_order_acquire) &&
+        Wh_ApplyHookOperations();
+
+    AcquireSRWLockExclusive(&g_twinuiHookLock);
+    if (applied) {
         g_twinuiHookInstalled = true;
         ReleaseSRWLockExclusive(&g_twinuiHookLock);
         Wh_Log(L"Hooked twinui.dll!TouchpadSettingsManager::GetGestureTarget (native swipe suppression active).");
     } else {
-        ++g_twinuiHookAttempts;
-        const bool gaveUp = g_twinuiHookAttempts >= 20;
-        if (gaveUp) {
-            g_twinuiHookGaveUp = true;
+        bool gaveUp = false;
+        if (!g_shuttingDown.load(std::memory_order_acquire)) {
+            ++g_twinuiHookAttempts;
+            gaveUp = g_twinuiHookAttempts >= 20;
+            if (gaveUp) {
+                g_twinuiHookGaveUp = true;
+            }
         }
         ReleaseSRWLockExclusive(&g_twinuiHookLock);
         if (gaveUp) {

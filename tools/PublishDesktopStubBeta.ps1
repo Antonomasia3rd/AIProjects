@@ -28,52 +28,31 @@ $null=[IO.Directory]::CreateDirectory($taskOutput)
 foreach($pair in $taskFiles){Copy-Item -LiteralPath (Join-Path $taskRoot ('DesktopStub\build\'+$pair[0])) -Destination (Join-Path $taskOutput $pair[1])}
 Copy-Item -LiteralPath (Join-Path $taskRoot 'LICENSE') -Destination (Join-Path $taskOutput 'LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $taskRoot 'tools\InspectDesktopStubTileImages.ps1') -Destination (Join-Path $taskOutput 'InspectDesktopStubTileImages.ps1')
+$majorVersion=($Version -split '\.')[0]
+$notesLine=if(-not [string]::IsNullOrWhiteSpace($ReleaseNotesDoc)){"`nRelease notes: $ReleaseNotesDoc"}else{''}
 $readme=@"
-$Tag ($Version), x64 beta
+$Tag ($Version), x64 prerelease beta
 
-FRESH PC/VM: Extract to a permanent writable local folder. Run DesktopStub.exe
-normally as your Windows user. Desktop is the only initial tile, uses the main
-Registration path, and generates/registers its wallpaper on startup. Then pin
-Desktop from Start > All apps. Keep the utility running for wallpaper changes.
-Optional modules and both sign-in startup methods default off.
+FRESH INSTALL:
+Extract all files to a permanent writable local folder and run DesktopStub.exe
+normally as your Windows user. Keep DesktopStub.exe, DesktopStubLiveTileBroker.exe,
+and DesktopStubTileLauncher.exe together in the same folder. Do not copy generated
+INIs, manifests, profiles, or caches from another machine for a fresh install.
 
-Keep all three EXEs together for profiles, independent Registration and broker
-features. Do not copy another PC's generated INI, manifest, profiles or caches
-for a fresh installation. Windows must allow development/sideload registration.
-A Start implementation supporting tiles is required for the tile experience.
+UPGRADE FROM A PREVIOUS RELEASE:
+Close any running DesktopStub resident, back up the existing folder, retain your
+DesktopStub.ini, and replace the matching EXEs with the binaries from $Tag.
+Please report any migration or compatibility issues from earlier releases.
 
-UPGRADE: Close the old resident. Back up its folder, retain its INI, and replace
-the matching binaries in that folder. v1-v25 released defaults and representative
-customizations are tested; arbitrary old INIs/accounts still need beta feedback.
-The converter preserves complex legacy compositions rather than flatten them.
+BETA BUILD DETAILS:
+- Tag: $Tag
+- Version: $Version (major v$majorVersion prerelease)
+- Read-only diagnostic report (PowerShell 5.1+):
+    .\InspectDesktopStubTileImages.ps1 -Directory . -OutputPath .\tile-report.json
+  Choose a new report filename and review local paths/metadata before sharing.
 
-MEDIA: Source settings can follow Windows-current or a selected application;
-session occurrence 0 means current/first, positive values select an occurrence.
-Use the same selection for an Information tile and Album art only tile.
-
-ICONS: Artwork.IconFont supports Auto/MDL2/Fluent/Vector. Auto follows the Windows
-generation and checks actual glyph support. Independent Registration now uses
-an owned activation binding rather than uap10 parameters, with a 15063 baseline.
-1809 Start image display and real account/hardware flows still need acceptance.
-
-Optional LiveTile host setup: DesktopStub.exe --prepare-live-tile-host (the old
---setup-desktop alias also works). It keeps every tile's delivery choice;
-ordinary Registration first startup needs no command. The GUI action is under
-Advanced > Profile package identity and setup.
-
-PROPERTIES: Profiles now opens inside the same settings window. The unwanted
-filled row highlight is removed; Application > Interface > Properties window
-offers Windows color sources and readable contrast, including custom colors.
-
-WUWA: Source settings > Data freshness and failures keeps last-good values,
-shows their age and configures independent tile/popup failure thresholds.
-
-Read-only 1809 report (PowerShell 5.1+):
-  .\InspectDesktopStubTileImages.ps1 -Directory . -OutputPath .\tile-report.json
-Choose a new report filename. Review public paths/metadata before sharing it.
-
-Source and current beta notes:
-https://github.com/Antonomasia3rd/AIProjects$(if(-not [string]::IsNullOrWhiteSpace($ReleaseNotesDoc)){"`n$ReleaseNotesDoc"})
+Source repository:
+https://github.com/Antonomasia3rd/AIProjects$notesLine
 "@
 [IO.File]::WriteAllText((Join-Path $taskOutput 'README-beta.txt'),$readme,[Text.UTF8Encoding]::new($false))
 $taskManifest=@(Get-ChildItem -LiteralPath $taskOutput -File | ForEach-Object {[pscustomobject]@{Name=$_.Name;SHA256=(Get-FileHash -LiteralPath $_.FullName).Hash;Bytes=$_.Length}})

@@ -411,6 +411,61 @@ void* FindCameraStateHandler(const ModuleImage& image) {
     return candidates == 1 ? result : nullptr;
 }
 
+bool IsImportSlotFor(const ModuleImage& image,
+                     size_t slotRva,
+                     const char* targetFuncName) {
+    const auto& dir =
+        image.nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!dir.VirtualAddress || dir.Size < sizeof(IMAGE_IMPORT_DESCRIPTOR) ||
+        dir.VirtualAddress >= image.size ||
+        dir.Size > image.size - dir.VirtualAddress) {
+        return false;
+    }
+    const size_t targetLen = strlen(targetFuncName);
+    const size_t maxDescriptors = dir.Size / sizeof(IMAGE_IMPORT_DESCRIPTOR);
+    const auto* desc = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(
+        image.base + dir.VirtualAddress);
+    for (size_t i = 0; i < maxDescriptors; ++i, ++desc) {
+        if (desc->Name == 0 && desc->FirstThunk == 0 &&
+            desc->OriginalFirstThunk == 0) {
+            break;
+        }
+        if (desc->FirstThunk == 0 || desc->OriginalFirstThunk == 0 ||
+            desc->FirstThunk >= image.size ||
+            desc->OriginalFirstThunk >= image.size) {
+            continue;
+        }
+        size_t iatRva = desc->FirstThunk;
+        size_t intRva = desc->OriginalFirstThunk;
+        while (iatRva <= image.size - sizeof(IMAGE_THUNK_DATA64) &&
+               intRva <= image.size - sizeof(IMAGE_THUNK_DATA64)) {
+            IMAGE_THUNK_DATA64 intThunk;
+            memcpy(&intThunk, image.base + intRva, sizeof(intThunk));
+            if (intThunk.u1.AddressOfData == 0) {
+                break;
+            }
+            if (iatRva == slotRva) {
+                if (IMAGE_SNAP_BY_ORDINAL64(intThunk.u1.Ordinal)) {
+                    return false;
+                }
+                const ULONGLONG nameEntryRva = intThunk.u1.AddressOfData;
+                if (nameEntryRva > image.size ||
+                    image.size - static_cast<size_t>(nameEntryRva) <
+                        sizeof(WORD) + targetLen + 1) {
+                    return false;
+                }
+                const char* importedName = reinterpret_cast<const char*>(
+                    image.base + static_cast<size_t>(nameEntryRva) +
+                    sizeof(WORD));
+                return memcmp(importedName, targetFuncName, targetLen + 1) == 0;
+            }
+            iatRva += sizeof(IMAGE_THUNK_DATA64);
+            intRva += sizeof(IMAGE_THUNK_DATA64);
+        }
+    }
+    return false;
+}
+
 uint8_t* FindLockScreenStateImmediate(const ModuleImage& image) {
     uint8_t* result = nullptr;
     int candidates = 0;
@@ -437,14 +492,22 @@ uint8_t* FindLockScreenStateImmediate(const ModuleImage& image) {
                 static_cast<intptr_t>(p - image.base) +
                 static_cast<intptr_t>(kShowCameraStateCallRel + 4);
             const intptr_t slotOffset = curOffset + static_cast<intptr_t>(rel);
-            void* callee = nullptr;
+            bool callsPostMessageW = false;
             if (slotOffset >= 0 &&
                 static_cast<size_t>(slotOffset) <= image.size &&
                 image.size - static_cast<size_t>(slotOffset) >= sizeof(void*)) {
-                const uint8_t* slot = image.base + slotOffset;
-                memcpy(&callee, slot, sizeof(callee));
+                // Check PE import table name first so another mod/overlay
+                // IAT-hooking PostMessageW does not defeat detection.
+                callsPostMessageW = IsImportSlotFor(
+                    image, static_cast<size_t>(slotOffset), "PostMessageW");
+                if (!callsPostMessageW && postMessageW) {
+                    void* callee = nullptr;
+                    const uint8_t* slot = image.base + slotOffset;
+                    memcpy(&callee, slot, sizeof(callee));
+                    callsPostMessageW = (callee == postMessageW);
+                }
             }
-            if (!postMessageW || callee != postMessageW) {
+            if (!callsPostMessageW) {
                 Wh_Log(L"Show camera state match at RVA 0x%X does not call "
                        L"PostMessageW",
                        rva);
@@ -653,18 +716,23 @@ bool HandleEpTaskbar(HMODULE module) {
 
 void ApplyHooksWhenAllowed() {
     // Wh_ApplyHookOperations may only run after Wh_ModInit has returned;
-    // Wh_ModAfterInit applies what was queued before it.
+    // Wh_ModAfterInit applies what was queued before it. Release g_applyLock
+    // before calling Wh_ApplyHookOperations to avoid lock-order inversion
+    // deadlocks with Wh_ModBeforeUninit.
+    bool shouldApply = false;
     AcquireSRWLockExclusive(&g_applyLock);
-    if (g_unloading.load(std::memory_order_acquire)) {
-        ReleaseSRWLockExclusive(&g_applyLock);
-        return;
-    }
-    g_applyPending.store(true, std::memory_order_release);
-    if (g_afterInit.load(std::memory_order_acquire) &&
-        g_applyPending.exchange(false, std::memory_order_acq_rel)) {
-        Wh_ApplyHookOperations();
+    if (!g_unloading.load(std::memory_order_acquire)) {
+        g_applyPending.store(true, std::memory_order_release);
+        if (g_afterInit.load(std::memory_order_acquire) &&
+            g_applyPending.exchange(false, std::memory_order_acq_rel)) {
+            shouldApply = true;
+        }
     }
     ReleaseSRWLockExclusive(&g_applyLock);
+
+    if (shouldApply && !g_unloading.load(std::memory_order_acquire)) {
+        Wh_ApplyHookOperations();
+    }
 }
 
 HMODULE WINAPI LoadLibraryExW_Hook(LPCWSTR fileName,
@@ -715,13 +783,18 @@ BOOL Wh_ModInit() {
 }
 
 void Wh_ModAfterInit() {
+    bool shouldApply = false;
     AcquireSRWLockExclusive(&g_applyLock);
     g_afterInit.store(true, std::memory_order_release);
     if (!g_unloading.load(std::memory_order_acquire) &&
         g_applyPending.exchange(false, std::memory_order_acq_rel)) {
-        Wh_ApplyHookOperations();
+        shouldApply = true;
     }
     ReleaseSRWLockExclusive(&g_applyLock);
+
+    if (shouldApply && !g_unloading.load(std::memory_order_acquire)) {
+        Wh_ApplyHookOperations();
+    }
 }
 
 void Wh_ModBeforeUninit() {

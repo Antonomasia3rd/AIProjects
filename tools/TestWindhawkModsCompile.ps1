@@ -219,13 +219,28 @@ function Parse-ModMetadata {
     }
 }
 
+function Format-ClangStringMacro {
+    param(
+        [string]$Name,
+        [string]$Value
+    )
+
+    $definition = '-D' + $Name + '=L"' + $Value + '"'
+    $nativePassing = Get-Variable -Name 'PSNativeCommandArgumentPassing' -ValueOnly -ErrorAction SilentlyContinue
+    $escapeQuotes = $PSVersionTable.PSVersion -lt [version]'7.3' -or $nativePassing -eq 'Legacy'
+    if ($escapeQuotes) {
+        return $definition.Replace('"', '\"')
+    }
+    return $definition
+}
+
 function Test-ForbiddenFormatSpecifiers {
     param([pscustomobject]$Mod)
 
     $violations = New-Object System.Collections.Generic.List[string]
     $strippedText = [regex]::Replace(
         $Mod.Text,
-        '((?:u8|[LuU])?"(?:\\[\s\S]|[^"\\])*"|(?:u8|[LuU])?''(?:\\[\s\S]|[^''\\])*'')|//[^\r\n]*|/\*[\s\S]*?\*/',
+        '((?:u8|[LuU])?R"([^\s()\\]{0,16})\([\s\S]*?\)\2"|(?:u8|[LuU])?"(?:\\[\s\S]|[^"\\])*"|(?:u8|[LuU])?''(?:\\[\s\S]|[^''\\])*'')|//[^\r\n]*|/\*[\s\S]*?\*/',
         {
             param($m)
             if ($m.Groups[1].Success) { return $m.Groups[1].Value }
@@ -233,10 +248,22 @@ function Test-ForbiddenFormatSpecifiers {
         }
     )
     $lines = $strippedText -split "\r?\n"
-    for ($i = 0; $i -lt $lines.Length; $i++) {
-        $line = $lines[$i]
-        if ($line -match '(?:u8|u|U|L)?"(?:\\.|%%|%(?!%)|[^"\\%])*%(?:[-+ #0]*(?:\*|\d+)?(?:\.(?:\*|\d+))?)(?:z[duoxXi]|ll[duoxXi]|hh[duoxXi]|j[duoxXi]|t[duoxXi])') {
-            $violations.Add("$($Mod.FileName):$($i + 1): $($line.Trim())")
+    $reportedLines = New-Object System.Collections.Generic.HashSet[int]
+    $forbiddenSpec = '%(?:[-+ #0]*(?:\*|\d+)?(?:\.(?:\*|\d+))?)(?:z[duoxXi]|ll[duoxXi]|hh[duoxXi]|j[duoxXi]|t[duoxXi])'
+    $stringPattern = '(?:u8|[LuU])?R"([^\s()\\]{0,16})\(([\s\S]*?)\)\1"|(?:u8|[LuU])?"((?:\\[\s\S]|[^"\\])*)"'
+    foreach ($match in [regex]::Matches($strippedText, $stringPattern)) {
+        $isRaw = $match.Groups[2].Success
+        $bodyGroup = if ($isRaw) { $match.Groups[2] } else { $match.Groups[3] }
+        $body = $bodyGroup.Value
+        $scanPattern = if ($isRaw) { "%%|$forbiddenSpec" } else { "\\.|%%|$forbiddenSpec" }
+        foreach ($specMatch in [regex]::Matches($body, $scanPattern)) {
+            if ($specMatch.Value.StartsWith('%') -and $specMatch.Value -ne '%%') {
+                $absIndex = $bodyGroup.Index + $specMatch.Index
+                $lineNum = [regex]::Matches($strippedText.Substring(0, $absIndex), "\r?\n").Count + 1
+                if ($reportedLines.Add($lineNum)) {
+                    $violations.Add("$($Mod.FileName):${lineNum}: $($lines[$lineNum - 1].Trim())")
+                }
+            }
         }
     }
     return $violations
@@ -344,8 +371,8 @@ try {
             $clangArgs.Add('-DNTDDI_VERSION=0x0A000008')
             $clangArgs.Add('-D__USE_MINGW_ANSI_STDIO=0')
             $clangArgs.Add('-DWH_MOD')
-            $clangArgs.Add("-DWH_MOD_ID=L`"$($mod.Id)`"")
-            $clangArgs.Add("-DWH_MOD_VERSION=L`"$($mod.Version)`"")
+            $clangArgs.Add((Format-ClangStringMacro -Name 'WH_MOD_ID' -Value $mod.Id))
+            $clangArgs.Add((Format-ClangStringMacro -Name 'WH_MOD_VERSION' -Value $mod.Version))
             if (-not [string]::IsNullOrWhiteSpace($toolchain.ApiDir)) {
                 $clangArgs.Add("-I$($toolchain.ApiDir)")
             }

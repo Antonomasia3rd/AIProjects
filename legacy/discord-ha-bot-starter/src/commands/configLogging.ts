@@ -271,11 +271,11 @@ export const configLoggingCommand: BotCommand = {
 
     if (sub === "enabled") {
       const enabled = interaction.options.getBoolean("value", true);
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       await setLoggingEnabled(interaction.guildId, enabled);
 
-      await interaction.reply({
-        content: `✅ Logging is now **${enabled ? "enabled" : "disabled"}**.`,
-        flags: MessageFlags.Ephemeral
+      await interaction.editReply({
+        content: `✅ Logging is now **${enabled ? "enabled" : "disabled"}**.`
       });
       return;
     }
@@ -283,12 +283,12 @@ export const configLoggingCommand: BotCommand = {
     if (sub === "channel") {
       const kind = interaction.options.getString("kind", true) as LogChannelKind;
       const channel = interaction.options.getChannel("channel", true);
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
       await setLoggingChannel(interaction.guildId, kind, channel.id);
 
-      await interaction.reply({
-        content: `✅ **${kind}** logs will use <#${channel.id}>.`,
-        flags: MessageFlags.Ephemeral
+      await interaction.editReply({
+        content: `✅ **${kind}** logs will use <#${channel.id}>.`
       });
       return;
     }
@@ -305,26 +305,26 @@ export const configLoggingCommand: BotCommand = {
         return;
       }
 
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       await setStartupVoiceChannel(
         interaction.guildId,
         enabled ? channel!.id : null
       );
 
-      await interaction.reply({
+      await interaction.editReply({
         content: enabled
           ? `✅ Independent voice HA will keep Nifibot in <#${channel!.id}>. The voice-owning node does not have to be the Discord gateway leader.`
-          : "✅ Voice HA joining is disabled for this server.",
-        flags: MessageFlags.Ephemeral
+          : "✅ Voice HA joining is disabled for this server."
       });
       return;
     }
 
     if (sub === "startup-log") {
       const enabled = interaction.options.getBoolean("enabled", true);
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       await setStartupLogEnabled(interaction.guildId, enabled);
-      await interaction.reply({
-        content: `✅ Startup/leader-online Discord logging is now **${enabled ? "enabled" : "disabled"}**.`,
-        flags: MessageFlags.Ephemeral
+      await interaction.editReply({
+        content: `✅ Startup/leader-online Discord logging is now **${enabled ? "enabled" : "disabled"}**.`
       });
       return;
     }
@@ -353,28 +353,29 @@ export const configLoggingCommand: BotCommand = {
         return;
       }
 
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       await addIgnoredMessageUser(interaction.guildId, user.id);
-      await interaction.reply({
+      await interaction.editReply({
         content: [
           `🙈 Message/reaction logging will ignore <@${user.id}> (\`${user.id}\`).`,
           "Messages from this user/bot are **still cached** for history/recovery; Nifibot simply suppresses their edit/delete/reaction log spam."
-        ].join("\n"),
-        flags: MessageFlags.Ephemeral
+        ].join("\n")
       });
       return;
     }
 
     if (sub === "unignore-user") {
       const user = interaction.options.getUser("user", true);
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       await removeIgnoredMessageUser(interaction.guildId, user.id);
-      await interaction.reply({
-        content: `👀 Message/reaction logging will resume for <@${user.id}> (\`${user.id}\`).`,
-        flags: MessageFlags.Ephemeral
+      await interaction.editReply({
+        content: `👀 Message/reaction logging will resume for <@${user.id}> (\`${user.id}\`).`
       });
       return;
     }
 
     if (sub === "status") {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const settings = await getGuildSettings(interaction.guildId);
       const statusText = [
         `**Enabled:** ${settings.logging_enabled ? "yes" : "no"}`,
@@ -394,9 +395,8 @@ export const configLoggingCommand: BotCommand = {
         }`
       ].join("\n");
 
-      await interaction.reply({
-        content: statusText.length <= 2000 ? statusText : `${statusText.slice(0, 1999)}…`,
-        flags: MessageFlags.Ephemeral
+      await interaction.editReply({
+        content: statusText.length <= 2000 ? statusText : `${statusText.slice(0, 1999)}…`
       });
       return;
     }

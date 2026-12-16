@@ -45,12 +45,12 @@ foreach($exit in @(0,2)) {
             "Scanning C:\fixtures\worker.exe was skipped.`n[Failed][0x800706ba]",
             '  SCANNING C:\fixtures\worker.exe WAS SKIPPED.  ')) {
             $skipped=Decision @{Attempt=$attempt;ScanExitCode=$exit;ScanOutput=$output}
-            Check ($skipped.Action -eq 'Block' -and $skipped.DelaySeconds -eq 0) 'an explicit skipped scan is terminal even with zero exit or mixed RPC output'
+            Check ($skipped.Action -eq 'Warn' -and $skipped.DelaySeconds -eq 0) 'an explicit skipped scan warns without retry even with zero exit or mixed RPC output'
         }
     }
 }
 Check ((Decision @{ScanOutput='Scanning C:\fixtures\worker.exe was skipped.';InspectionSucceeded=$false;
-    InspectionError='HRESULT 0x800706ba'}).Action -eq 'Block') 'an inspection RPC outage cannot make a skipped scan retryable'
+    InspectionError='HRESULT 0x800706ba'}).Action -eq 'Warn') 'an inspection RPC outage cannot make a skipped scan retryable'
 foreach($localizedSkip in @(
     'Die Überprüfung von C:\fixtures\worker.exe wurde übersprungen.',
     "L'analyse de C:\fixtures\worker.exe a été ignorée.",
@@ -59,9 +59,11 @@ foreach($localizedSkip in @(
     'C:\fixtures\worker.exe のスキャンはスキップされました。',
     '已跳过 C:\fixtures\worker.exe 的扫描。')) {
     $skipped=Decision @{ScanExitCode=0;ScanOutput=$localizedSkip}
-    Check ($skipped.Action -eq 'Block' -and $skipped.DelaySeconds -eq 0) ('localized skipped scan output is terminal: ' + $localizedSkip)
+    Check ($skipped.Action -eq 'Warn' -and $skipped.DelaySeconds -eq 0) ('localized skipped scan output warns without retry: ' + $localizedSkip)
 }
-Check ((Decision @{PathExcluded=$true}).Action -eq 'Block') 'an excluded target path cannot pass even with zero exit'
+Check ((Decision @{PathExcluded=$true}).Action -eq 'Warn') 'an excluded target path warns instead of hard-failing'
+Check ((Decision @{PathExcluded=$true;DetectedThreat=$true}).Action -eq 'Block') 'a matching detection still blocks even when target path is excluded'
+Check ((Decision @{PathExcluded=$true;InputUnchanged=$false}).Action -eq 'Block') 'a missing or changed input still blocks even when target path is excluded'
 Check (Test-ReviewScanPathExcluded -Path 'C:\fixtures\worker.exe' -ExclusionPaths @('C:\fixtures')) 'parent directory exclusion matches child executable'
 Check (Test-ReviewScanPathExcluded -Path 'C:\fixtures\worker.exe' -ExclusionPaths @('C:\fixtures\worker.exe')) 'exact file exclusion matches target'
 Check (-not (Test-ReviewScanPathExcluded -Path 'C:\fixtures2\worker.exe' -ExclusionPaths @('C:\fixtures'))) 'directory exclusion enforces path boundary'
