@@ -739,7 +739,8 @@ static bool TryReusePublishedSecondaryLiveTileAssets(
     for (const auto& file : files)
         if (!IsValidGeneratedPngWithDimensions(file.activePath, file.expectedWidth, file.expectedHeight)) return false;
     liveTileUpdateAssets = std::move(candidate);
-    Log(L"[i] Reusing published secondary image assets: %ls", stateKey.c_str());
+    if (!IsQuietTileCycleLogging())
+        Log(L"[i] Reusing published secondary image assets: %ls", stateKey.c_str());
     return true;
 }
 
@@ -2545,10 +2546,14 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
         return false;
     }
 
+    QuietTileCycleLogScope quietTileLogs(suppliedContent != nullptr && !g_verboseTileLogs.load());
     std::wstring why = CleanGenerationReasonForSentence(reason);
-    Log(GetUiStringsSnapshot()->startingWallpaperGeneration.c_str(), why.c_str());
-    Log(L"[i] Tile target: %ls", contentScope.snapshot.secondaryTileId.empty() ? L"primary" : contentScope.snapshot.secondaryTileId.c_str());
-    Log(GetUiStringsSnapshot()->wallpaperSource.c_str(), wp);
+    if (!IsQuietTileCycleLogging())
+    {
+        Log(GetUiStringsSnapshot()->startingWallpaperGeneration.c_str(), why.c_str());
+        Log(L"[i] Tile target: %ls", contentScope.snapshot.secondaryTileId.empty() ? L"primary" : contentScope.snapshot.secondaryTileId.c_str());
+        Log(GetUiStringsSnapshot()->wallpaperSource.c_str(), wp);
+    }
 
     if (g_notifyOnStart)
         NotifyTrayBalloon(GetUiStringsSnapshot()->notificationTitle, GetUiStringsSnapshot()->notificationGenerationStarted, NIIF_INFO);
@@ -2616,7 +2621,8 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
             if (i > 0) scaleList += L", ";
             scaleList += IntToWString(scales[i]) + L"%";
         }
-        Log(GetUiStringsSnapshot()->activeScales.c_str(), scaleList.c_str());
+        if (!IsQuietTileCycleLogging())
+            Log(GetUiStringsSnapshot()->activeScales.c_str(), scaleList.c_str());
     }
     std::vector<std::wstring> loggedAssetDirs;
     auto logAssetDirIfNeeded = [&](const std::wstring& assetDir)
@@ -2844,7 +2850,8 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
         renderAssets, restoredFromGeneratedAssetCache)) return false;
 
     auto assetsDone = steady_clock::now();
-    Log(GetUiStringsSnapshot()->timingLog.c_str(), GetUiStringsSnapshot()->timingAssetGeneration.c_str(), ElapsedMs(generationStart, assetsDone));
+    if (!IsQuietTileCycleLogging())
+        Log(GetUiStringsSnapshot()->timingLog.c_str(), GetUiStringsSnapshot()->timingAssetGeneration.c_str(), ElapsedMs(generationStart, assetsDone));
 
     if (!assetsOk)
     {
@@ -2877,9 +2884,10 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
     if (contentScope.snapshot.galleryFrame && !ContentGalleryFrameCurrent(contentScope.snapshot)) return false;
     if(contentScope.snapshot.galleryFrame)PrepareGalleryImageActivation(contentScope.snapshot);
 
-    LogText(liveTileModeReregistrationPending
-        ? GetUiStringsSnapshot()->reRegisteringManifestForLiveTileModeChange
-        : (useLiveTileUpdateForThisRun ? GetUiStringsSnapshot()->updatingLiveTile : GetUiStringsSnapshot()->reRegisteringManifest));
+    if (!IsQuietTileCycleLogging() || liveTileModeReregistrationPending || !useLiveTileUpdateForThisRun)
+        LogText(liveTileModeReregistrationPending
+            ? GetUiStringsSnapshot()->reRegisteringManifestForLiveTileModeChange
+            : (useLiveTileUpdateForThisRun ? GetUiStringsSnapshot()->updatingLiveTile : GetUiStringsSnapshot()->reRegisteringManifest));
 
     std::wstring manifestPath;
     bool manifestCreated = false;
@@ -2895,7 +2903,7 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
         Log(GetUiStringsSnapshot()->appxManifestCreateFailed.c_str(), manifestPath.c_str());
         LogWin32Failure(L"Create AppxManifest.xml", manifestError);
     }
-    else
+    else if (!IsQuietTileCycleLogging())
     {
         Log(GetUiStringsSnapshot()->manifestPath.c_str(), manifestPath.c_str());
     }
@@ -2990,10 +2998,13 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
 
     bool ok = assetsOk && appUpdateOk;
     auto registrationDone = steady_clock::now();
-    Log(GetUiStringsSnapshot()->timingLog.c_str(),
-        useLiveTileUpdateForThisRun ? GetUiStringsSnapshot()->timingLiveTileUpdate.c_str() : GetUiStringsSnapshot()->timingAppRegistration.c_str(),
-        ElapsedMs(assetsDone, registrationDone));
-    Log(GetUiStringsSnapshot()->timingLog.c_str(), GetUiStringsSnapshot()->timingGenerationTotal.c_str(), ElapsedMs(generationStart, registrationDone));
+    if (!IsQuietTileCycleLogging())
+    {
+        Log(GetUiStringsSnapshot()->timingLog.c_str(),
+            useLiveTileUpdateForThisRun ? GetUiStringsSnapshot()->timingLiveTileUpdate.c_str() : GetUiStringsSnapshot()->timingAppRegistration.c_str(),
+            ElapsedMs(assetsDone, registrationDone));
+        Log(GetUiStringsSnapshot()->timingLog.c_str(), GetUiStringsSnapshot()->timingGenerationTotal.c_str(), ElapsedMs(generationStart, registrationDone));
+    }
     std::wstring missingManifestAssets;
     if (!separateRegistration && !appUpdateOk && !appUpdateFailureIsLiveTile)
     {
@@ -3021,7 +3032,8 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
             ContentAcknowledgeGalleryFrame(contentScope.snapshot); galleryGuard.delivered = true;
         } else AcknowledgeContentQueueFrame(contentScope.snapshot);
         AcknowledgeSecondaryFrame(contentScope.snapshot);
-        LogText(liveTileUpdateMode ? GetUiStringsSnapshot()->assetGenerationLiveTileFinished : GetUiStringsSnapshot()->assetGenerationFinished);
+        if (!IsQuietTileCycleLogging())
+            LogText(liveTileUpdateMode ? GetUiStringsSnapshot()->assetGenerationLiveTileFinished : GetUiStringsSnapshot()->assetGenerationFinished);
         if (g_notifyOnSuccess)
             NotifyTrayBalloon(GetUiStringsSnapshot()->notificationTitle, GetUiStringsSnapshot()->notificationGenerationSuccess, NIIF_INFO);
     }
@@ -3337,7 +3349,7 @@ static void GenerationWorkerThread()
             if (g_notifyOnFailure)
                 NotifyTrayBalloon(GetUiStringsSnapshot()->notificationTitle, GetUiStringsSnapshot()->notificationGenerationFailed, NIIF_ERROR);
         }
-        if (!snapshots.empty()) Log(L"[i] Tile batch: frames=%zu attempted=%zu completed=%zu cleanup=%zu success=%d elapsedMs=%lld",
+        if (!snapshots.empty() && (!ok || g_verboseTileLogs.load())) Log(L"[i] Tile batch: frames=%zu attempted=%zu completed=%zu cleanup=%zu success=%d elapsedMs=%lld",
             snapshots.size(), attemptedFrames, completedFrames, cleanupPasses, ok ? 1 : 0,
             static_cast<long long>(ElapsedMs(batchStart, steady_clock::now())));
         RecordGenerationCompletion(requestId, ok);

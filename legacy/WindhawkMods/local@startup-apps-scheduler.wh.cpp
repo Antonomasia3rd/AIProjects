@@ -2422,7 +2422,7 @@ static void ReplayCapturedItems() {
             showPopup = true;
         } else if (cfg.shiftKeyAction == ShiftAction::SkipAll) {
             if (cfg.logCapturedApps) {
-                Wh_Log(L"Shift held at startup -> skipping all %zu startup app(s)", schedule.size());
+                Wh_Log(L"Shift held at startup -> skipping all %u startup app(s)", static_cast<unsigned>(schedule.size()));
             }
             CleanupCapturedState();
             return;
@@ -2461,8 +2461,8 @@ static void ReplayCapturedItems() {
     }
 
     if (cfg.logCapturedApps) {
-        Wh_Log(L"Replaying %zu startup app(s) (initialDelayMs=%d, interAppDelayMs=%d, skipNativeIdleWait=%d, noDelays=%d)",
-               schedule.size(),
+        Wh_Log(L"Replaying %u startup app(s) (initialDelayMs=%d, interAppDelayMs=%d, skipNativeIdleWait=%d, noDelays=%d)",
+               static_cast<unsigned>(schedule.size()),
                cfg.initialDelayMs,
                cfg.defaultInterAppDelayMs,
                cfg.skipNativeIdleWait ? 1 : 0,
@@ -2513,8 +2513,8 @@ static void ReplayCapturedItems() {
         if (!entry.selected) {
             ++skippedCount;
             if (cfg.logCapturedApps) {
-                Wh_Log(L"[%zu/%zu] Skipping (%s): name=\"%s\" (%s)",
-                       pos + 1, schedule.size(),
+                Wh_Log(L"[%u/%u] Skipping (%s): name=\"%s\" (%s)",
+                       static_cast<unsigned>(pos + 1), static_cast<unsigned>(schedule.size()),
                        SourceKindToString(item.kind),
                        item.name.c_str(),
                        entry.skipReason.empty() ? L"unchecked" : entry.skipReason.c_str());
@@ -2525,8 +2525,8 @@ static void ReplayCapturedItems() {
         if (!noDelaysOverride && rule && rule->networkCondition == NetworkCond::WaitForOnline) {
             if (!HasNetworkRoute()) {
                 if (cfg.logCapturedApps) {
-                    Wh_Log(L"[%zu/%zu] Waiting up to %ds for network before \"%s\"",
-                           pos + 1, schedule.size(), cfg.networkWaitTimeoutSec, item.name.c_str());
+                    Wh_Log(L"[%u/%u] Waiting up to %ds for network before \"%s\"",
+                           static_cast<unsigned>(pos + 1), static_cast<unsigned>(schedule.size()), cfg.networkWaitTimeoutSec, item.name.c_str());
                 }
                 if (liveUi) {
                     pw.SetHeaderText(L"Waiting for network before " + item.name + L"...");
@@ -2558,8 +2558,8 @@ static void ReplayCapturedItems() {
 
         if (!noDelaysOverride && rule && rule->delayBeforeMs > 0) {
             if (cfg.logCapturedApps) {
-                Wh_Log(L"[%zu/%zu] Waiting %d ms before \"%s\"",
-                       pos + 1, schedule.size(), rule->delayBeforeMs, item.name.c_str());
+                Wh_Log(L"[%u/%u] Waiting %d ms before \"%s\"",
+                       static_cast<unsigned>(pos + 1), static_cast<unsigned>(schedule.size()), rule->delayBeforeMs, item.name.c_str());
             }
             if (liveUi) {
                 pw.SetHeaderText(L"Waiting " + std::to_wstring(rule->delayBeforeMs) + L" ms before " + item.name + L"...");
@@ -2575,8 +2575,8 @@ static void ReplayCapturedItems() {
         }
 
         if (cfg.logCapturedApps) {
-            Wh_Log(L"[%zu/%zu] Launching (%s): name=\"%s\" target=\"%s\" (rule=%d)",
-                   pos + 1, schedule.size(),
+            Wh_Log(L"[%u/%u] Launching (%s): name=\"%s\" target=\"%s\" (rule=%d)",
+                   static_cast<unsigned>(pos + 1), static_cast<unsigned>(schedule.size()),
                    SourceKindToString(item.kind),
                    item.name.c_str(), item.target.c_str(),
                    entry.ruleIndex);
@@ -2675,8 +2675,8 @@ static void ReplayCapturedItems() {
 
         if (!noDelaysOverride && rule && rule->delayAfterMs > 0) {
             if (cfg.logCapturedApps) {
-                Wh_Log(L"[%zu/%zu] Waiting %d ms after \"%s\"",
-                       pos + 1, schedule.size(), rule->delayAfterMs, item.name.c_str());
+                Wh_Log(L"[%u/%u] Waiting %d ms after \"%s\"",
+                       static_cast<unsigned>(pos + 1), static_cast<unsigned>(schedule.size()), rule->delayAfterMs, item.name.c_str());
             }
             if (liveUi) {
                 pw.SetHeaderText(L"Waiting " + std::to_wstring(rule->delayAfterMs) + L" ms after " + item.name + L"...");

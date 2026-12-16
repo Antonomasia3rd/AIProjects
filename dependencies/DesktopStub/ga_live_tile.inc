@@ -2002,7 +2002,8 @@ static bool Appx_Update_LiveTile(
         LogText(failureMessage);
         return false;
     }
-    Log(GetUiStringsSnapshot()->liveTilePackageIdentity.c_str(), packageFullName.c_str());
+    if (!IsQuietTileCycleLogging())
+        Log(GetUiStringsSnapshot()->liveTilePackageIdentity.c_str(), packageFullName.c_str());
 
     std::wstring tileXml = BuildLiveTileXml(exeDir, manifestInfo, liveTileAssets);
     if (tileXml.empty())
@@ -2024,7 +2025,8 @@ static bool Appx_Update_LiveTile(
         if (!badgeError.empty())
             LogText(L"[!] The tile updated, but Windows could not update its unread badge.");
 
-        LogText(GetUiStringsSnapshot()->liveTileUpdateSuccess);
+        if (!IsQuietTileCycleLogging())
+            LogText(GetUiStringsSnapshot()->liveTileUpdateSuccess);
         return true;
     }
     catch (const winrt::hresult_error& e)

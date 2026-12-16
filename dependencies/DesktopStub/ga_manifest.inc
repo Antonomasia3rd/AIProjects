@@ -1729,7 +1729,8 @@ static bool EnsureAppxManifest(std::wstring& manifestPath, bool& created, DWORD&
                 return false;
             }
 
-            Log(GetUiStringsSnapshot()->appxManifestExisting.c_str(), manifestPath.c_str());
+            if (!IsQuietTileCycleLogging())
+                Log(GetUiStringsSnapshot()->appxManifestExisting.c_str(), manifestPath.c_str());
             return true;
         }
         error = ERROR_ALREADY_EXISTS;
