@@ -1,9 +1,10 @@
 // ==WindhawkMod==
 // @id              four-finger-touch-probe
 // @name            Four-Finger Touchscreen Hold Probe
-// @description     Diagnostic: hotkey injects four stationary touchscreen contacts to test the native Windows 11 preview.
+// @description     Diagnostic hotkey that injects four stationary touchscreen contacts to test Windows 11 previews
 // @version         0.2.0
-// @author          ChatGPT
+// @author          Antonomasia
+// @github          https://github.com/Antonomasia3rd
 // @include         explorer.exe
 // @architecture    x86-64
 // @compilerOptions -luser32

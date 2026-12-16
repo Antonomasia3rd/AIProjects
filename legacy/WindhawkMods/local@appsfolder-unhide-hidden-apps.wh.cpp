@@ -1,9 +1,10 @@
 // ==WindhawkMod==
 // @id              appsfolder-unhide-hidden-apps
 // @name            AppsFolder Unhide Hidden Apps
-// @description     Adds selected hidden AppUserModelIDs to shell:AppsFolder enumeration.
+// @description     Adds selected hidden AppUserModelIDs to shell:AppsFolder enumeration
 // @version         1.1
 // @author          Antonomasia
+// @github          https://github.com/Antonomasia3rd
 // @include         explorer.exe
 // @include         powershell.exe
 // @include         pwsh.exe

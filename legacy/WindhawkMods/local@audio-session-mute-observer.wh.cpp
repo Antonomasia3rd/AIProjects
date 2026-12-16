@@ -1,9 +1,10 @@
 // ==WindhawkMod==
 // @id              audio-session-mute-observer
 // @name            Audio Session Mute Observer / Multi-Session Probe
-// @description     Experimental restoration of simultaneous desktop audio for observed Windows session handoffs
+// @description     Experimental restoration of simultaneous desktop audio across Windows session handoffs
 // @version         0.6.0
-// @author          RE research prototype
+// @author          Antonomasia
+// @github          https://github.com/Antonomasia3rd
 // @include         svchost.exe
 // @architecture    x86-64
 // @compilerOptions -std=c++20

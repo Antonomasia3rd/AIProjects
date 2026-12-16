@@ -1,10 +1,12 @@
 // ==WindhawkMod==
 // @id              snipping-tool-border-fix
 // @name            Snipping Tool Border Fix
-// @description     Disables extended-frame-bound queries inside Snipping Tool to avoid the Smart Crop border issue.
+// @description     Disables extended-frame-bound queries in Snipping Tool to fix the Smart Crop border issue
 // @version         1.0
-// @architecture    x86-64
+// @author          Antonomasia
+// @github          https://github.com/Antonomasia3rd
 // @include         SnippingTool.exe
+// @architecture    x86-64
 // ==/WindhawkMod==
 
 #include <dwmapi.h>

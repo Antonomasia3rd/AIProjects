@@ -1,8 +1,10 @@
 // ==WindhawkMod==
 // @id              restore-legacy-battery-saver-signal
 // @name            Restore Legacy Battery Saver Signal
-// @description     Restores legacy Battery Saver status and notifications on Windows 11 24H2+ whenever Energy Saver is active, using a single Power service process
+// @description     Restores legacy Battery Saver status and notifications on Windows 11 24H2+ when Energy Saver is active
 // @version         2.0.0
+// @author          Antonomasia
+// @github          https://github.com/Antonomasia3rd
 // @include         svchost.exe
 // @architecture    x86-64
 // ==/WindhawkMod==

@@ -1,9 +1,10 @@
 // ==WindhawkMod==
 // @id              always-uiaccess
 // @name            Always UIAccess
-// @description     Creates or patches allowlisted child processes as UIAccess from hook-host processes selected by Windhawk's own inclusion list.
+// @description     Launches or patches allowlisted child processes as UIAccess via Windhawk's inclusion list
 // @version         2.4.3
-// @author          local
+// @author          Antonomasia
+// @github          https://github.com/Antonomasia3rd
 // @include         windhawk.exe
 // @compilerOptions -ladvapi32 -luser32
 // ==/WindhawkMod==

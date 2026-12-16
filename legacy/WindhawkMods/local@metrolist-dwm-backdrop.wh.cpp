@@ -1,9 +1,10 @@
 // ==WindhawkMod==
 // @id              metrolist-dwm-backdrop
 // @name            Metrolist DWM Backdrop
-// @description     Enables Acrylic, Mica, Tabbed, DwmEnableBlurBehindWindow, or Accent BlurBehind backdrops in Metrolist Desktop with background-only Skia translucency and live updates
+// @description     Adds Acrylic, Mica, Tabbed, or BlurBehind backdrops to Metrolist Desktop with background-only translucency
 // @version         2.3.1
-// @author          Gemini
+// @author          Antonomasia
+// @github          https://github.com/Antonomasia3rd
 // @include         Metrolist.exe
 // @architecture    x86-64
 // @compilerOptions -ldwmapi -lgdi32 -lcomctl32 -luuid

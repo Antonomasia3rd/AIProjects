@@ -1,9 +1,10 @@
 // ==WindhawkMod==
 // @id              windows-nt-alt-tab-restoration
 // @name            Windows NT Alt+Tab restoration
-// @description     Brings back the classic Alt+Tab switcher (Windows NT to Windows 11 23H2) that Windows 11 24H2 removed from the kernel
+// @description     Restores the classic Alt+Tab switcher (Windows NT-11 23H2) removed in Windows 11 24H2
 // @version         0.1.0
-// @author          AI-assisted reverse-engineering experiment
+// @author          Antonomasia
+// @github          https://github.com/Antonomasia3rd
 // @include         windhawk.exe
 // @include         explorer.exe
 // @architecture    x86-64

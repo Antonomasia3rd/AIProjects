@@ -1,9 +1,10 @@
 // ==WindhawkMod==
 // @id              winlogon-tweaks
 // @name            Winlogon Tweaks
-// @description     Centralized Winlogon-level hotkeys, ACPI power-button multi-tap actions, native animated Screen Rotation hotkeys (DWM), & key remapping: Screen Off Without Sleep (umpo ALPC or native ScreenOff, with PowerToys Awake override & lid-close support), Genuine Soft Lockscreen, Native Slide to Shutdown, and Winlogon-level Keyboard Manager media/custom remaps—symbol-free offline PE resolution on Win 8–11, Windhawk 1.7+ compatible.
+// @description     Winlogon-level hotkeys, power-button actions, DWM screen rotation, screen-off, soft lock, and key remaps
 // @version         0.5.0
-// @author          Antonomasia3rd
+// @author          Antonomasia
+// @github          https://github.com/Antonomasia3rd
 // @include         winlogon.exe
 // @include         svchost.exe
 // @include         dwm.exe

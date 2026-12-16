@@ -3,7 +3,8 @@
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
 // @version         0.8.38
-// @author          AI-assisted reverse-engineering experiment
+// @author          Antonomasia
+// @github          https://github.com/Antonomasia3rd
 // @include         logonui.exe
 // @include         explorer.exe
 // @include         LockApp.exe

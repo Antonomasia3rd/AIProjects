@@ -1,9 +1,10 @@
 // ==WindhawkMod==
 // @id              keep-session-audio-playing
 // @name            Keep audio playing in switched-away sessions
-// @description     Windows 8 - 11: stop the Windows Audio service from muting the previous console session when another user takes over (restores the Windows 7 behavior)
+// @description     Prevents Windows Audio from muting the previous session when switching users (Windows 7 behavior)
 // @version         0.2.0
-// @author          AI-assisted reverse-engineering experiment
+// @author          Antonomasia
+// @github          https://github.com/Antonomasia3rd
 // @include         svchost.exe
 // @architecture    x86-64
 // @compilerOptions -ladvapi32

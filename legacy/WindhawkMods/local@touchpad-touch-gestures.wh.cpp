@@ -1,9 +1,10 @@
 // ==WindhawkMod==
 // @id              touchpad-touch-gestures
 // @name            Touchpad Touchscreen-Style Gestures
-// @description     Brings Windows 11's fluid 3-finger (app switch) and 4-finger (desktop switch) touchscreen animations to Precision Touchpads, including over elevated windows and with automatic suppression of built-in touchpad swipes.
+// @description     Maps 3-finger and 4-finger Precision Touchpad swipes to Windows 11 touchscreen animations
 // @version         0.4.0
-// @author          Antonomasia3rd
+// @author          Antonomasia
+// @github          https://github.com/Antonomasia3rd
 // @include         ctfmon.exe
 // @include         explorer.exe
 // @architecture    x86-64

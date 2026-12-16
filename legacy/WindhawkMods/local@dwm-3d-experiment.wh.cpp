@@ -3,7 +3,7 @@
 // @name            DWM 3D Transforms
 // @description     Restores Windows Vista-7-8.1 3D animations using DWM internal visuals
 // @version         0.3
-// @author          xalejandro
+// @author          xalejandro (forked by Antonomasia3rd)
 // @github          https://github.com/tetawaves
 // @include         dwm.exe
 // @architecture    x86-64

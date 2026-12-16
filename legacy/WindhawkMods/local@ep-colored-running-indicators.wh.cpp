@@ -1,9 +1,10 @@
 // ==WindhawkMod==
 // @id              ep-colored-running-indicators
 // @name            Classic taskbar colored running indicators
-// @description     Restores and customizes per-app colored running indicators on ExplorerPatcher x64 classic taskbars and native classic taskbars (Windows 10 10240-17763, 18362-19045, Server 20348, Windows 11 22000-22631 UndockingDisabled).
+// @description     Restores and customizes per-app colored running indicators on ExplorerPatcher and classic taskbars
 // @version         0.13
-// @author          ChatGPT
+// @author          Antonomasia
+// @github          https://github.com/Antonomasia3rd
 // @include         explorer.exe
 // @architecture    x86-64
 // @compilerOptions -luser32 -lgdi32 -ladvapi32
