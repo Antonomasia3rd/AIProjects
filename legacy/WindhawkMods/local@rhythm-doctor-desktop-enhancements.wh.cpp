@@ -2,7 +2,7 @@
 // @id              rhythm-doctor-desktop-enhancements
 // @name            Rhythm Doctor Desktop Enhancements
 // @description     Adds per-window taskbar buttons and live wallpaper tint sync for Rhythm Doctor's desktop window-dance mode
-// @version         0.9.0
+// @version         0.9.1
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         Rhythm Doctor.exe
@@ -1955,18 +1955,80 @@ class MonoDesktopReader {
 // ---------------------------------------------------------------------------
 // Desktop wallpaper layer host + Direct2D 1.1 GPU effect renderer
 // ---------------------------------------------------------------------------
+enum class DesktopHostKind {
+    None = 0,
+    RaisedProgman,
+    ClassicWorkerW,
+    ProgmanChildWorkerW,
+    ProgmanFallback,
+};
+
+const wchar_t* DesktopHostKindName(DesktopHostKind kind) {
+    switch (kind) {
+        case DesktopHostKind::RaisedProgman:
+            return L"raised-progman";
+        case DesktopHostKind::ClassicWorkerW:
+            return L"classic-workerw";
+        case DesktopHostKind::ProgmanChildWorkerW:
+            return L"progman-child-workerw";
+        case DesktopHostKind::ProgmanFallback:
+            return L"progman-fallback";
+        default:
+            return L"none";
+    }
+}
+
 struct DesktopHostTarget {
     HWND parent = nullptr;
     HWND insertAfter = nullptr;  // SHELLDLL_DefView on Win11 24H2+ raised desktop
     HWND workerBelow = nullptr;  // WorkerW child on Win11 24H2+ raised desktop
     bool raisedDesktop = false;
+    bool animationsDisabled = false;
+    DesktopHostKind kind = DesktopHostKind::None;
 };
+
+struct ClassicWorkerSearchCtx {
+    DWORD progmanPid = 0;
+    HWND foundWorker = nullptr;
+};
+
+bool IsUsableClassicWorkerW(HWND candidate, DWORD progmanPid) {
+    if (!candidate || !IsWindow(candidate) || !IsWindowVisible(candidate)) {
+        return false;
+    }
+    if (FindWindowExW(candidate, nullptr, L"SHELLDLL_DefView", nullptr)) {
+        return false;
+    }
+    if (progmanPid != 0) {
+        DWORD candPid = 0;
+        GetWindowThreadProcessId(candidate, &candPid);
+        if (candPid != progmanPid) {
+            return false;
+        }
+    }
+    RECT rc{};
+    if (!GetWindowRect(candidate, &rc) ||
+        (rc.right - rc.left) <= 0 || (rc.bottom - rc.top) <= 0) {
+        return false;
+    }
+    return true;
+}
 
 BOOL CALLBACK FindClassicWorkerWProc(HWND hwnd, LPARAM lParam) {
     HWND defView = FindWindowExW(hwnd, nullptr, L"SHELLDLL_DefView", nullptr);
     if (defView) {
-        auto* outWorker = reinterpret_cast<HWND*>(lParam);
-        *outWorker = FindWindowExW(nullptr, hwnd, L"WorkerW", nullptr);
+        auto* ctx = reinterpret_cast<ClassicWorkerSearchCtx*>(lParam);
+        // Walk top-level WorkerW windows behind the SHELLDLL_DefView host,
+        // skipping hidden or zero-sized shell helper WorkerW windows.
+        HWND cur = hwnd;
+        for (int i = 0; i < 32; ++i) {
+            cur = FindWindowExW(nullptr, cur, L"WorkerW", nullptr);
+            if (!cur) break;
+            if (IsUsableClassicWorkerW(cur, ctx->progmanPid)) {
+                ctx->foundWorker = cur;
+                break;
+            }
+        }
         return FALSE;
     }
     return TRUE;
@@ -1977,7 +2039,15 @@ DesktopHostTarget FindDesktopHostTarget() {
     HWND progman = FindWindowW(L"Progman", nullptr);
     if (!progman) return target;
 
+    BOOL animEnabled = TRUE;
+    if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animEnabled, 0)) {
+        target.animationsDisabled = (animEnabled == FALSE);
+    }
+
+    // Classic Win10 / Win11 <=23H2 split expects (0xD, 0) then (0xD, 1);
+    // Win11 24H2+ raised desktop accepts the same sequence cleanly.
     DWORD_PTR result = 0;
+    SendMessageTimeoutW(progman, 0x052C, 0xD, 0x0, SMTO_NORMAL, 1000, &result);
     SendMessageTimeoutW(progman, 0x052C, 0xD, 0x1, SMTO_NORMAL, 1000, &result);
 
     LONG_PTR progmanEx = GetWindowLongPtrW(progman, GWL_EXSTYLE);
@@ -1992,25 +2062,30 @@ DesktopHostTarget FindDesktopHostTarget() {
         target.insertAfter = defViewChild;
         target.workerBelow = workerChild;
         target.raisedDesktop = true;
+        target.kind = DesktopHostKind::RaisedProgman;
         return target;
     }
 
     // Classic Windows 10 / Windows 11 <=23H2 WorkerW hierarchy
-    HWND classicWorker = nullptr;
-    EnumWindows(FindClassicWorkerWProc,
-                reinterpret_cast<LPARAM>(&classicWorker));
-    if (classicWorker) {
-        target.parent = classicWorker;
+    DWORD progmanPid = 0;
+    GetWindowThreadProcessId(progman, &progmanPid);
+    ClassicWorkerSearchCtx ctx{progmanPid, nullptr};
+    EnumWindows(FindClassicWorkerWProc, reinterpret_cast<LPARAM>(&ctx));
+    if (ctx.foundWorker) {
+        target.parent = ctx.foundWorker;
+        target.kind = DesktopHostKind::ClassicWorkerW;
         return target;
     }
 
-    if (workerChild) {
+    if (workerChild && IsWindowVisible(workerChild)) {
         target.parent = workerChild;
+        target.kind = DesktopHostKind::ProgmanChildWorkerW;
         return target;
     }
 
     target.parent = progman;
     target.insertAfter = defViewChild;
+    target.kind = DesktopHostKind::ProgmanFallback;
     return target;
 }
 
@@ -2146,7 +2221,7 @@ class DesktopWallpaperRenderer {
         }
         ULONGLONG tSpec = GetTickCount64();
 
-        if (!EnsureHostWindow()) return;
+        if (!EnsureHostWindow(overlayMode)) return;
         PumpMessages();
         ULONGLONG t1 = GetTickCount64();
 
@@ -2216,7 +2291,7 @@ class DesktopWallpaperRenderer {
             }
         }
 
-        if (!EnsureHostWindow()) return false;
+        if (!EnsureHostWindow(overlayMode)) return false;
         if (!EnsureGraphics()) return false;
 
         if (!overlayMode && !m_wallpaperLoaded) {
@@ -2248,7 +2323,9 @@ class DesktopWallpaperRenderer {
                 return false;
             }
         } else {
-            SetLayeredWindowAttributes(m_hwnd, 0, 255, LWA_ALPHA);
+            if (m_usesLayered) {
+                SetLayeredWindowAttributes(m_hwnd, 0, 255, LWA_ALPHA);
+            }
             HRESULT hr = RenderWallpaperEffect(
                 currentColor, defaultColor, mode, intensity);
             if (hr == static_cast<HRESULT>(D2DERR_RECREATE_TARGET)) {
@@ -2307,7 +2384,7 @@ class DesktopWallpaperRenderer {
         MapWindowPoints(nullptr, m_host.parent, reinterpret_cast<LPPOINT>(&r), 2);
         HWND insertAfter = (m_host.insertAfter && IsWindow(m_host.insertAfter))
                                ? m_host.insertAfter
-                               : HWND_BOTTOM;
+                               : HWND_TOP;
         SetWindowPos(m_hwnd, insertAfter, r.left, r.top,
                      r.right - r.left, r.bottom - r.top,
                      SWP_NOACTIVATE | SWP_NOOWNERZORDER);
@@ -2319,7 +2396,7 @@ class DesktopWallpaperRenderer {
         }
     }
 
-    bool EnsureHostWindow() {
+    bool EnsureHostWindow(bool overlayMode) {
         int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
         int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
         int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
@@ -2328,8 +2405,13 @@ class DesktopWallpaperRenderer {
 
         bool sizeChanged = (vw != m_width || vh != m_height ||
                             vx != m_virtualX || vy != m_virtualY);
-        if (m_hwnd && IsWindow(m_hwnd) && m_host.parent &&
-            IsWindow(m_host.parent) && !sizeChanged) {
+        bool parentValid =
+            m_host.parent && IsWindow(m_host.parent) &&
+            (m_host.raisedDesktop || IsWindowVisible(m_host.parent));
+        bool wantLayeredCurrent = m_host.raisedDesktop || overlayMode;
+        if (m_hwnd && IsWindow(m_hwnd) && parentValid &&
+            GetParent(m_hwnd) == m_host.parent &&
+            m_usesLayered == wantLayeredCurrent && !sizeChanged) {
             return true;
         }
 
@@ -2342,12 +2424,30 @@ class DesktopWallpaperRenderer {
         }
 
         m_host = FindDesktopHostTarget();
-        if (!m_host.parent || !IsWindow(m_host.parent)) return false;
+        if (!m_host.parent || !IsWindow(m_host.parent)) {
+            if (!m_loggedHostWarning) {
+                Wh_Log(L"WALLPAPER: Could not find Progman/WorkerW desktop host");
+                m_loggedHostWarning = true;
+            }
+            return false;
+        }
+
+        if (m_host.kind == DesktopHostKind::ProgmanFallback &&
+            !m_loggedHostWarning) {
+            Wh_Log(L"WALLPAPER: Classic WorkerW split unavailable (animDisabled=%d); "
+                   L"enable 'Animate controls and elements inside windows' in Performance Options",
+                   int(m_host.animationsDisabled));
+            m_loggedHostWarning = true;
+        }
 
         m_virtualX = vx;
         m_virtualY = vy;
         m_width = vw;
         m_height = vh;
+        // Win11 24H2+ Progman (WS_EX_NOREDIRECTIONBITMAP) requires WS_EX_LAYERED
+        // on child HWNDs; classic Win10/11 <=23H2 WorkerW should omit WS_EX_LAYERED
+        // for opaque D3D11/DXGI modes so BitBlt presents are never dropped.
+        m_usesLayered = m_host.raisedDesktop || overlayMode;
 
         HMODULE modHandle = nullptr;
         GetModuleHandleExW(
@@ -2372,24 +2472,38 @@ class DesktopWallpaperRenderer {
             m_classInstance = hInst;
         }
 
-        DWORD exStyle = WS_EX_LAYERED | WS_EX_TRANSPARENT |
-                        WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        DWORD exStyle = WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        if (m_usesLayered) {
+            exStyle |= WS_EX_LAYERED;
+        }
         m_hwnd = CreateWindowExW(
             exStyle, kWallpaperHostClass, L"", WS_POPUP,
             vx, vy, vw, vh, nullptr, nullptr, hInst, nullptr);
         if (!m_hwnd) return false;
 
-        SetLayeredWindowAttributes(m_hwnd, 0, 255, LWA_ALPHA);
         SetParent(m_hwnd, m_host.parent);
         LONG_PTR style = GetWindowLongPtrW(m_hwnd, GWL_STYLE);
         style = (style & ~static_cast<LONG_PTR>(WS_POPUP)) | WS_CHILD;
         SetWindowLongPtrW(m_hwnd, GWL_STYLE, style);
+        SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                         SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        if (m_usesLayered) {
+            SetLayeredWindowAttributes(m_hwnd, 0, 255, LWA_ALPHA);
+        }
         ApplyHostZOrder();
 
         if (g_logWallpaperSync) {
-            Wh_Log(L"WALLPAPER: Attached host hwnd=%p parent=%p raised=%d rect=[%d,%d,%d,%d]",
-                   m_hwnd, m_host.parent, int(m_host.raisedDesktop),
-                   vx, vy, vw, vh);
+            RECT pRect{};
+            GetWindowRect(m_host.parent, &pRect);
+            Wh_Log(L"WALLPAPER: Attached host hwnd=%p parent=%p kind=%ls parentVis=%d "
+                   L"parentRect=[%ld,%ld,%ld,%ld] layered=%d raised=%d animDisabled=%d "
+                   L"rect=[%d,%d,%d,%d]",
+                   m_hwnd, m_host.parent, DesktopHostKindName(m_host.kind),
+                   int(IsWindowVisible(m_host.parent)),
+                   pRect.left, pRect.top, pRect.right, pRect.bottom,
+                   int(m_usesLayered), int(m_host.raisedDesktop),
+                   int(m_host.animationsDisabled), vx, vy, vw, vh);
         }
         return true;
     }
@@ -2466,21 +2580,38 @@ class DesktopWallpaperRenderer {
             reinterpret_cast<void**>(&m_d2dFactory));
         if (FAILED(hr)) {
             SafeRelease(dxgiDevice);
+            Wh_Log(L"WALLPAPER: D2D1CreateFactory failed hr=0x%08X",
+                   static_cast<unsigned>(hr));
             ReleaseGraphics();
             return false;
         }
 
         hr = m_d2dFactory->CreateDevice(dxgiDevice, &m_d2dDevice);
         SafeRelease(dxgiDevice);
-        if (FAILED(hr)) { ReleaseGraphics(); return false; }
+        if (FAILED(hr)) {
+            Wh_Log(L"WALLPAPER: ID2D1Factory1::CreateDevice failed hr=0x%08X",
+                   static_cast<unsigned>(hr));
+            ReleaseGraphics();
+            return false;
+        }
 
         hr = m_d2dDevice->CreateDeviceContext(
             D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &m_d2dContext);
-        if (FAILED(hr)) { ReleaseGraphics(); return false; }
+        if (FAILED(hr)) {
+            Wh_Log(L"WALLPAPER: CreateDeviceContext failed hr=0x%08X",
+                   static_cast<unsigned>(hr));
+            ReleaseGraphics();
+            return false;
+        }
 
         IDXGISurface* backBuffer = nullptr;
         hr = m_swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
-        if (FAILED(hr)) { ReleaseGraphics(); return false; }
+        if (FAILED(hr)) {
+            Wh_Log(L"WALLPAPER: SwapChain::GetBuffer failed hr=0x%08X",
+                   static_cast<unsigned>(hr));
+            ReleaseGraphics();
+            return false;
+        }
 
         D2D1_BITMAP_PROPERTIES1 bp{};
         bp.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -2492,7 +2623,12 @@ class DesktopWallpaperRenderer {
         hr = m_d2dContext->CreateBitmapFromDxgiSurface(
             backBuffer, &bp, &m_targetBitmap);
         SafeRelease(backBuffer);
-        if (FAILED(hr)) { ReleaseGraphics(); return false; }
+        if (FAILED(hr)) {
+            Wh_Log(L"WALLPAPER: CreateBitmapFromDxgiSurface failed hr=0x%08X",
+                   static_cast<unsigned>(hr));
+            ReleaseGraphics();
+            return false;
+        }
 
         m_d2dContext->SetTarget(m_targetBitmap);
         m_d2dContext->SetUnitMode(D2D1_UNIT_MODE_PIXELS);
@@ -2810,6 +2946,8 @@ class DesktopWallpaperRenderer {
     int m_width = 0;
     int m_height = 0;
     bool m_visible = false;
+    bool m_usesLayered = false;
+    bool m_loggedHostWarning = false;
     bool m_wallpaperLoaded = false;
     bool m_hasLastRendered = false;
     UnityColor m_lastRenderedColor{};
@@ -4754,7 +4892,7 @@ BOOL Wh_ModInit() {
                    int(g_enableWallpaperSync), int(g_useExplorerComposition));
             return TRUE;
         }
-        Wh_Log(L"EXPLORER-WP: Starting v0.9.0 zero-copy Composition host in explorer.exe");
+        Wh_Log(L"EXPLORER-WP: Starting v0.9.1 zero-copy Composition host in explorer.exe");
         explorer_wallpaper::g_explorerHost.Init();
         return TRUE;
     }
@@ -4925,7 +5063,7 @@ BOOL Wh_ModInit() {
                    GetLastError());
         }
     }
-    Wh_Log(L"Started v0.9.0: class=%s uniqueIDs=%d style=%d atCreation=%d "
+    Wh_Log(L"Started v0.9.1: class=%s uniqueIDs=%d style=%d atCreation=%d "
            L"refresh=%d addTab=%d hostSuppress=%d hostClass=%s grace=%lu "
            L"interval=%lu activityLog=%d monitorLog=%d deferOffscreen=%d "
            L"hideOffscreen=%d wallpaperSync=%d wpMode=%s wpIntensity=%d wpFps=%d",
