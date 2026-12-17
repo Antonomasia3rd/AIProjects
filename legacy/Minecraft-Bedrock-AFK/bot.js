@@ -2496,9 +2496,11 @@ function sendRespawnPlayerAction (trigger = 'server-ready') {
       setRespawnTimeout(() => {
         if (!lifecycle.dead || !canFinalizeRespawn()) return
         if (!hasServerRespawnConfirmation()) {
+          lifecycle.finalizePending = false
+          lifecycle.respawnActionSent = false
           console.warn(
             '⚠️ Respawn grace berakhir tanpa konfirmasi server (health<=0 & belum ada update authoritative); ' +
-            'tetap menahan lifecycle.dead hingga konfirmasi server atau respawnTimeoutMs'
+            'mengizinkan retry sebelum respawnTimeoutMs'
           )
           return
         }
@@ -2528,9 +2530,9 @@ function sendRespawnClientReady (trigger = 'timer', { allowWhenReady = false } =
   if (lifecycle.respawnAttempts >= maxRequestAttempts) return
 
   let sendFailed = false
+  lifecycle.respawnAttempts++
   try {
     client.queue('respawn', makeRespawnClientReadyParams(rid, zeroBlockPosition()))
-    lifecycle.respawnAttempts++
     lifecycle.respawnRequestSent = true
     lifecycle.respawnClientReadySent = true
     console.log(
@@ -3078,6 +3080,7 @@ async function connectBot () {
     console.log('✅ Bot berhasil login ke server')
   })
 
+  let pendingAvailableCommandsHandshake = false
   thisClient.on('start_game', packet => {
     if (client !== thisClient || !packet || typeof packet !== 'object') return
     runtimeId = packet.runtime_entity_id
@@ -3125,7 +3128,6 @@ async function connectBot () {
     }
   })
 
-  let pendingAvailableCommandsHandshake = false
   thisClient.on('available_commands', () => {
     if (client !== thisClient || readyHandshakeSent) return
     if (runtimeId === null) {

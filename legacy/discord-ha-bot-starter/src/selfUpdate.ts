@@ -495,7 +495,7 @@ async function main() {
       await sleep(100);
     }
     if (processExists(watchdogPid)) {
-      writeLog("WARNING: old watchdog is still alive after 10 seconds; continuing update cautiously.");
+      throw new Error("Timed out waiting for old watchdog PID " + watchdogPid + " to exit; aborting live-file replacement to prevent duplicate watchdogs.");
     } else {
       writeLog("Old watchdog exited for self-update.");
     }
@@ -1057,12 +1057,17 @@ export async function prepareSelfUpdate(
         replaceNodeModules ? "1" : "0"
       ];
 
+      const applyEnv: NodeJS.ProcessEnv = { ...sanitizedBuildEnv() };
+      for (const key of ["DISCORD_TOKEN", "DISCORD_CLIENT_ID", "DISCORD_GUILD_ID", "NIFIBOT_WATCHDOG_PID", "NIFIBOT_WATCHDOG_SCRIPT"]) {
+        if (process.env[key] !== undefined) applyEnv[key] = process.env[key];
+      }
       let child: ReturnType<typeof spawn>;
       try {
         child = spawn(process.execPath, applyArgs, {
           detached: true,
           windowsHide: true,
-          stdio: "ignore"
+          stdio: "ignore",
+          env: applyEnv
         });
       } catch (error) {
         releaseSelfUpdateLock();
