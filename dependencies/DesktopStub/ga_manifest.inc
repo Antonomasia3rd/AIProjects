@@ -1673,7 +1673,7 @@ static bool EnsureAppxManifest(std::wstring& manifestPath, bool& created, DWORD&
             auto parseAppxVersion = [](const std::wstring& text, unsigned int (&parts)[4]) -> bool
             {
                 parts[0] = parts[1] = parts[2] = parts[3] = 0;
-                std::wstring trimmed = Trim(text);
+                std::wstring trimmed = TrimCopy(text);
                 if (trimmed.empty())
                     return false;
                 size_t pos = 0;
