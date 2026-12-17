@@ -2,7 +2,7 @@
 // @id              ep-colored-running-indicators
 // @name            Classic taskbar colored running indicators
 // @description     Restores and customizes per-app colored running indicators on ExplorerPatcher and classic taskbars
-// @version         0.14
+// @version         0.14.1
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         explorer.exe
@@ -1464,17 +1464,17 @@ bool ReadIpcSnapshot(
         return false;
     }
     for (int attempt = 0; attempt < 8; ++attempt) {
-        const LONG s1 = InterlockedCompareExchange(
-            const_cast<volatile LONG*>(&view->seq), 0, 0);
+        // Pure read-only acquire load: never use InterlockedCompareExchange
+        // (lock cmpxchg writes to memory and faults 0xC0000005 on FILE_MAP_READ).
+        const LONG s1 = __atomic_load_n(&view->seq, __ATOMIC_ACQUIRE);
         if ((s1 & 1) != 0) {
             YieldProcessor();
             continue;
         }
-        MemoryBarrier();
+        std::atomic_thread_fence(std::memory_order_acquire);
         *out = *view;
-        MemoryBarrier();
-        const LONG s2 = InterlockedCompareExchange(
-            const_cast<volatile LONG*>(&view->seq), 0, 0);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        const LONG s2 = __atomic_load_n(&view->seq, __ATOMIC_ACQUIRE);
         if (s1 == s2) {
             return true;
         }
@@ -1709,9 +1709,6 @@ void StopLocked(const wchar_t* phase, bool allowRefresh) {
     HANDLE thread = g_thread;
     HANDLE stopEvent = g_stopEvent;
     HANDLE syncEvent = g_syncEvent;
-    g_thread = nullptr;
-    g_stopEvent = nullptr;
-    g_syncEvent = nullptr;
 
     const bool wasActive = g_isActive.load(std::memory_order_acquire);
     PublishCachedState(ActiveColorState{});
@@ -1719,9 +1716,11 @@ void StopLocked(const wchar_t* phase, bool allowRefresh) {
     if (stopEvent) {
         SetEvent(stopEvent);
     }
+    bool threadExited = true;
     if (thread) {
         const DWORD waitRes = WaitForSingleObject(thread, 2000);
         if (waitRes != WAIT_OBJECT_0) {
+            threadExited = false;
             HMODULE pinned = nullptr;
             GetModuleHandleExW(
                 GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
@@ -1733,11 +1732,16 @@ void StopLocked(const wchar_t* phase, bool allowRefresh) {
         }
         CloseHandle(thread);
     }
-    if (syncEvent) {
-        CloseHandle(syncEvent);
-    }
-    if (stopEvent) {
-        CloseHandle(stopEvent);
+    g_thread = nullptr;
+    g_stopEvent = nullptr;
+    g_syncEvent = nullptr;
+    if (threadExited) {
+        if (syncEvent) {
+            CloseHandle(syncEvent);
+        }
+        if (stopEvent) {
+            CloseHandle(stopEvent);
+        }
     }
     if (allowRefresh && wasActive) {
         RefreshTaskbars();
