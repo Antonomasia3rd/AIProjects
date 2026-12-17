@@ -157,25 +157,14 @@ public:
             if (error_ == ERROR_SUCCESS) error_ = ERROR_INVALID_NAME;
             return;
         }
-        handle_.Reset(CreateMutexW(nullptr, FALSE, name.c_str()));
+        handle_.Reset(named_objects::CreateCurrentUserScopedMutex(name, FALSE));
         if (!handle_)
         {
             error_ = GetLastError();
-            if (error_ == ERROR_ACCESS_DENIED)
-            {
-                handle_.Reset(OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE, name.c_str()));
-                if (!handle_)
-                {
-                    error_ = GetLastError();
-                    return;
-                }
-                error_ = ERROR_SUCCESS;
-            }
-            else
-            {
-                return;
-            }
+            if (error_ == ERROR_SUCCESS) error_ = ERROR_ACCESS_DENIED;
+            return;
         }
+        error_ = ERROR_SUCCESS;
 
         DWORD wait = WaitForSingleObject(handle_.Get(), 10000);
         if (wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED)

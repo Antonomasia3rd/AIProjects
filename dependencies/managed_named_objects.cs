@@ -93,18 +93,52 @@ namespace AIProjects.Dependencies
             }
         }
 
+        public static bool IsCurrentUserOrPrivilegedMutexOwner(Mutex mutex)
+        {
+            if (mutex == null) return false;
+            try
+            {
+                MutexSecurity security = mutex.GetAccessControl();
+                SecurityIdentifier owner = security.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+                if (owner == null) return false;
+                if (owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) ||
+                    owner.IsWellKnown(WellKnownSidType.LocalSystemSid))
+                {
+                    return true;
+                }
+                using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+                {
+                    return identity != null && identity.User != null && owner.Equals(identity.User);
+                }
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
         public static Mutex CreateMutex(bool initiallyOwned, string name, bool machineScoped, bool privilegedOnly, out bool createdNew)
         {
             MutexSecurity security = BuildMutexSecurity(machineScoped, privilegedOnly);
+            bool verifyUserOwner = !machineScoped && !privilegedOnly;
 
             try
             {
                 Mutex mutex = new Mutex(initiallyOwned, name, out createdNew, security);
-                if (privilegedOnly && !createdNew && !IsPrivilegedMutexOwner(mutex))
+                if (!createdNew)
                 {
-                    mutex.Dispose();
-                    throw new UnauthorizedAccessException(
-                        "Refusing to use a privileged mutex owned by an untrusted principal: " + name);
+                    if (privilegedOnly && !IsPrivilegedMutexOwner(mutex))
+                    {
+                        mutex.Dispose();
+                        throw new UnauthorizedAccessException(
+                            "Refusing to use a privileged mutex owned by an untrusted principal: " + name);
+                    }
+                    if (verifyUserOwner && !IsCurrentUserOrPrivilegedMutexOwner(mutex))
+                    {
+                        mutex.Dispose();
+                        throw new UnauthorizedAccessException(
+                            "Refusing to use a user-scoped mutex owned by an untrusted principal: " + name);
+                    }
                 }
                 return mutex;
             }
@@ -113,7 +147,7 @@ namespace AIProjects.Dependencies
                 // Match new Mutex(initiallyOwned, name, out createdNew): when an
                 // existing mutex is opened (createdNew == false), ownership is
                 // never implicitly acquired here.
-                MutexRights openRights = privilegedOnly
+                MutexRights openRights = (privilegedOnly || verifyUserOwner)
                     ? (MutexRights.Synchronize | MutexRights.Modify | MutexRights.ReadPermissions)
                     : (MutexRights.Synchronize | MutexRights.Modify);
                 Mutex existing = Mutex.OpenExisting(name, openRights);
@@ -122,6 +156,12 @@ namespace AIProjects.Dependencies
                     existing.Dispose();
                     throw new UnauthorizedAccessException(
                         "Refusing to use a privileged mutex owned by an untrusted principal: " + name);
+                }
+                if (verifyUserOwner && !IsCurrentUserOrPrivilegedMutexOwner(existing))
+                {
+                    existing.Dispose();
+                    throw new UnauthorizedAccessException(
+                        "Refusing to use a user-scoped mutex owned by an untrusted principal: " + name);
                 }
                 createdNew = false;
                 return existing;
@@ -292,7 +332,12 @@ namespace AIProjects.Dependencies
         public static string NormalizeFileIdentity(string path)
         {
             if (String.IsNullOrWhiteSpace(path)) throw new ArgumentException("A file path is required.", "path");
-            return Path.GetFullPath(path.Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar)).TrimEnd(
+            string normalized = path.Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar);
+            if (normalized.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+                normalized = @"\\" + normalized.Substring(8);
+            else if (normalized.StartsWith(@"\\?\", StringComparison.Ordinal))
+                normalized = normalized.Substring(4);
+            return Path.GetFullPath(normalized).TrimEnd(
                 Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).ToUpperInvariant();
         }
 
