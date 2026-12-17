@@ -2,7 +2,7 @@
 // @id              ep-colored-running-indicators
 // @name            Classic taskbar colored running indicators
 // @description     Restores and customizes per-app colored running indicators on ExplorerPatcher and classic taskbars
-// @version         0.14.1
+// @version         0.15
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         explorer.exe
@@ -140,6 +140,9 @@
   - strength: 100
     $name: Sync strength (%)
     $description: How strongly Rhythm Doctor's DesktopColor affects taskbar indicators. 0 = off, 100 = full effect.
+  - perIndicatorHueSpread: 0
+    $name: Per-indicator hue spread (degrees)
+    $description: Opt-in. Adds a unique deterministic hue offset to each taskbar button (including separate windows of the same app) while Rhythm Doctor DesktopColor is active. 0 = off, 180 = wide contrast, 360 = full rainbow spread.
 
 - usability:
   - refreshOnSettingsChange: true
@@ -357,6 +360,7 @@ struct Settings {
     bool rhythmDoctorSyncEnabled = false;
     RhythmDoctorSyncMode rhythmDoctorSyncMode = RhythmDoctorSyncMode::Transform;
     int rhythmDoctorSyncStrength = 100;
+    int rhythmDoctorSyncHueSpread = 0;
 
     bool refreshOnSettingsChange = true;
     bool logEverySubstitution = false;
@@ -1304,6 +1308,13 @@ Settings LoadSettingsSnapshot() {
             0,
             100);
 
+    settings.rhythmDoctorSyncHueSpread =
+        ClampSetting(
+            Wh_GetIntSetting(
+                L"rhythmDoctorSync.perIndicatorHueSpread"),
+            0,
+            360);
+
     settings.refreshOnSettingsChange =
         Wh_GetIntSetting(
             L"usability.refreshOnSettingsChange") != 0;
@@ -1327,7 +1338,7 @@ void LoadSettings() {
 
     Wh_Log(
         L"Settings loaded: enabled=%d source=%d strength=%d "
-        L"profile=%d palette=%d/%d final=%d rdSync=%d/%d/%d.",
+        L"profile=%d palette=%d/%d final=%d rdSync=%d/%d/%d/%d.",
         settings.enabled,
         static_cast<int>(settings.source),
         settings.strength,
@@ -1337,7 +1348,8 @@ void LoadSettings() {
         settings.finalOutputEnabled,
         settings.rhythmDoctorSyncEnabled,
         static_cast<int>(settings.rhythmDoctorSyncMode),
-        settings.rhythmDoctorSyncStrength);
+        settings.rhythmDoctorSyncStrength,
+        settings.rhythmDoctorSyncHueSpread);
 }
 
 Settings GetSettingsCopy() {
@@ -1767,6 +1779,7 @@ void Shutdown(const wchar_t* phase) {
 RgbColor ApplyColorSync(
     const RgbColor& input,
     const Settings& settings,
+    uintptr_t indicatorKey,
     bool* appliedOut) {
     if (appliedOut) {
         *appliedOut = false;
@@ -1852,6 +1865,36 @@ RgbColor ApplyColorSync(
         inHsl.l = Clamp01(
             inHsl.l * (1.0 + (lumRatio - 1.0) * strength));
         result = HslToRgb(inHsl);
+    }
+
+    if (indicatorKey != 0 && settings.rhythmDoctorSyncHueSpread > 0) {
+        // SplitMix64 hash of the taskbar button/item pointer (ignoring low
+        // alignment bits) for a stable, evenly distributed per-button offset.
+        uint64_t x = static_cast<uint64_t>(indicatorKey >> 4) +
+                     0x9E3779B97F4A7C15ULL;
+        x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+        x = x ^ (x >> 31);
+        const double centered =
+            (static_cast<double>(x & 0xFFFFFFULL) /
+             static_cast<double>(0x1000000ULL)) -
+            0.5;
+        const double spreadTurns =
+            (static_cast<double>(settings.rhythmDoctorSyncHueSpread) / 360.0) *
+            centered * strength * ramp;
+
+        HslColor outHsl = RgbToHsl(result);
+        outHsl.h += spreadTurns;
+        while (outHsl.h < 0.0) outHsl.h += 1.0;
+        while (outHsl.h >= 1.0) outHsl.h -= 1.0;
+
+        // Gently lift near-neutral icons (e.g. terminal/monochrome apps) so
+        // their per-indicator hue offset is visibly distinct, smoothly ramped.
+        const double minSat = 0.55 * strength * ramp;
+        if (outHsl.s < minSat) {
+            outHsl.s = minSat;
+        }
+        result = HslToRgb(outHsl);
     }
 
     if (appliedOut) {
@@ -3326,11 +3369,17 @@ DWORD __fastcall TransformIndicatorColor_Hook(
             settings.rhythmDoctorSyncEnabled &&
             settings.rhythmDoctorSyncStrength > 0) {
             bool rdApplied = false;
+            const uintptr_t indicatorKey =
+                reinterpret_cast<uintptr_t>(
+                    context->taskItem
+                        ? context->taskItem
+                        : context->taskBtnGroup);
             const RgbColor synced =
                 RhythmDoctorSync::ApplyColorSync(
                     SourceColorToRgb(
                         sourceColor & 0x00FFFFFF),
                     settings,
+                    indicatorKey,
                     &rdApplied);
             if (rdApplied) {
                 sourceColor =
@@ -8108,6 +8157,7 @@ struct DrawFrame {
     DWORD colorRef = 0;
     bool haveColor = false;
     bool awaitingMainBarStretch = false;
+    uintptr_t indicatorKey = 0;
 };
 
 constexpr unsigned
@@ -8290,6 +8340,7 @@ DrawBar_Hook(
             g_drawDepth++];
 
     frame = {};
+    frame.indicatorKey = reinterpret_cast<uintptr_t>(pThis);
 
     void* taskItem = nullptr;
 
@@ -8303,6 +8354,10 @@ DrawBar_Hook(
             pThis,
             renderInfo,
             &taskItem)) {
+
+        if (taskItem) {
+            frame.indicatorKey = reinterpret_cast<uintptr_t>(taskItem);
+        }
 
         void* taskGroup = nullptr;
         void* taskList = nullptr;
@@ -8504,10 +8559,13 @@ GetColorFromPreferenceImpl_Hook(
     if (settings.rhythmDoctorSyncEnabled &&
         settings.rhythmDoctorSyncStrength > 0) {
         bool rdApplied = false;
+        const uintptr_t indicatorKey =
+            frame ? frame->indicatorKey : 0;
         const RgbColor synced =
             RhythmDoctorSync::ApplyColorSync(
                 SourceColorToRgb(workingSourceRgb),
                 settings,
+                indicatorKey,
                 &rdApplied);
         if (rdApplied) {
             workingSourceRgb = RgbToSourceColor(synced);
@@ -8728,11 +8786,15 @@ ApplyColorHSBThreshold_Hook(
     if (settings.rhythmDoctorSyncEnabled &&
         settings.rhythmDoctorSyncStrength > 0) {
         bool rdApplied = false;
+        DrawFrame* rdFrame = CurrentDrawFrame();
+        const uintptr_t indicatorKey =
+            rdFrame ? rdFrame->indicatorKey : 0;
         const RgbColor synced =
             RhythmDoctorSync::ApplyColorSync(
                 SourceColorToRgb(
                     ColorRefToSourceRgb(sourceColor & 0x00FFFFFF)),
                 settings,
+                indicatorKey,
                 &rdApplied);
         if (rdApplied) {
             sourceColor =
