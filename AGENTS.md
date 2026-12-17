@@ -56,3 +56,18 @@ When searching outside the repository (such as Desktop, `%TEMP%`, mounted Window
 images, system files, or outputs from other sessions), check `AGENTS.local.md` in
 the repository root if present for machine-local indexed search endpoints and
 host-specific instructions. `AGENTS.local.md` is gitignored and optional.
+
+# CI, pushing, and session continuity
+
+After committing verified changes on `main`, push directly to `origin/main` so
+GitHub Actions CI runs as part of testing, then check the triggered workflow
+run (for example with `gh` CLI). Only skip pushing if the user explicitly asks to
+keep a commit local.
+
+Check `AGENTS.local.md` in the repository root at session start if present for
+machine-local tool paths, indexed search endpoints, and host-specific
+instructions. Keep durable session notes, findings trackers, and off-screen
+test harnesses inside the repository's gitignored `analysis/` directory (such
+as `analysis/session-notes/` and `analysis/logonui-tweaks/`) rather than
+external tool or `%TEMP%` folders so new sessions can pick up directly from the
+repository.
