@@ -831,6 +831,7 @@ struct DwmRotationMarshalState {
 };
 DwmRotationMarshalState g_dwmRotationMarshal{};
 std::atomic<bool> g_dwmRotationPending{false};
+std::atomic<uint64_t> g_dwmAsyncMsgCount{0};
 
 // svchost (umpo.dll) state
 UmpoAlpcSendPortMessage_t g_pUmpoAlpcSendPortMessage = nullptr;
@@ -1810,6 +1811,7 @@ HRESULT WINAPI UdwmProcessAsyncDwmMessage_Hook(void* pThis,
                                                UINT32 cbData,
                                                bool bFlag) {
     g_dwmHooksInFlight.fetch_add(1, std::memory_order_acq_rel);
+    g_dwmAsyncMsgCount.fetch_add(1, std::memory_order_relaxed);
     if (pThis) {
         g_pDwmWindowList.store(pThis, std::memory_order_release);
         g_dwmMessageThreadId.store(GetCurrentThreadId(),
@@ -1862,6 +1864,8 @@ HRESULT InvokeDwmRotationModeChange(bool entering,
     if (GetCurrentThreadId() == dwmTid) {
         hr = DispatchDwmRotationModeChangeOnDwmThread(pWindowList, entering);
     } else {
+        const uint64_t msgsBefore =
+            g_dwmAsyncMsgCount.load(std::memory_order_relaxed);
         HANDLE doneEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (!doneEvent) {
             const DWORD err = GetLastError();
@@ -1921,6 +1925,16 @@ HRESULT InvokeDwmRotationModeChange(bool entering,
         }
         g_dwmRotationMarshal.doneEvent = nullptr;
         ReleaseSRWLockExclusive(&g_dwmMarshalLock);
+
+        if (hr == HRESULT_FROM_WIN32(ERROR_TIMEOUT)) {
+            const uint64_t msgsAfter =
+                g_dwmAsyncMsgCount.load(std::memory_order_relaxed);
+            LogInfo(
+                L"[dwm] RotationModeChange timeout diagnostics (dwmTid=%lu hook=%d msgs=%llu->%llu)",
+                static_cast<unsigned long>(dwmTid), hook ? 1 : 0,
+                static_cast<unsigned long long>(msgsBefore),
+                static_cast<unsigned long long>(msgsAfter));
+        }
 
         CloseHandle(doneEvent);
     }
@@ -4364,29 +4378,28 @@ void TriggerSendKey(HWND hwnd, const RegisteredHotkey& hk) {
     }
 }
 
+HWND CreateDwmAsyncNudgeWindow() {
+    // A 1x1 0-alpha layered WS_POPUP window shown with SW_SHOWNOACTIVATE forces
+    // win32k to create a DWM redirection sprite and dispatch async MILCMD
+    // messages to uDWM!CWindowList::ProcessAsyncDwmMessage with zero visual
+    // flicker or focus change.
+    HWND hwnd = CreateWindowExW(
+        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        L"Static", L"", WS_POPUP, -32000, -32000, 1, 1, nullptr, nullptr,
+        nullptr, nullptr);
+    if (hwnd) {
+        SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+    return hwnd;
+}
+
 void NudgeDwmAsyncChannel(HWND nudgeHwnd, BOOL toggle) {
     if (!nudgeHwnd) {
         return;
     }
-    using DwmSetWindowAttribute_t =
-        HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
-    static DwmSetWindowAttribute_t pDwmSetWindowAttribute = []() {
-        HMODULE hDwm = GetModuleHandleW(L"dwmapi.dll");
-        if (!hDwm) {
-            hDwm = LoadLibraryW(L"dwmapi.dll");
-        }
-        return hDwm ? reinterpret_cast<DwmSetWindowAttribute_t>(
-                          GetProcAddress(hDwm, "DwmSetWindowAttribute"))
-                    : nullptr;
-    }();
-    if (pDwmSetWindowAttribute) {
-        constexpr DWORD kDwmwaTransitionsForceDisabled = 3;
-        pDwmSetWindowAttribute(nudgeHwnd, kDwmwaTransitionsForceDisabled,
-                               &toggle, sizeof(toggle));
-    }
-    SetWindowPos(nudgeHwnd, nullptr, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
-                     SWP_FRAMECHANGED);
+    SetWindowPos(nudgeHwnd, nullptr, toggle ? -32000 : -31999, -32000, 1, 1,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 bool SendDwmRotationPipe(DwmPipeCmd cmd, LONG& outHr) {
@@ -4452,11 +4465,7 @@ bool SendDwmRotationPipe(DwmPipeCmd cmd, LONG& outHr) {
     DWORD bytesRead = 0;
     BOOL readOk = ReadFile(pipe, &reply, sizeof(reply), &bytesRead, &readOv);
     if (!readOk && GetLastError() == ERROR_IO_PENDING) {
-        // Hidden 0x0 top-level window on the active input desktop so win32k
-        // dispatches an async DWM command to wake uDWM!CWindowList::ProcessAsyncDwmMessage.
-        HWND nudgeHwnd = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"Static", L"", WS_POPUP, 0,
-            0, 0, 0, nullptr, nullptr, nullptr, nullptr);
+        HWND nudgeHwnd = CreateDwmAsyncNudgeWindow();
 
         const ULONGLONG deadline = GetTickCount64() + 1800ULL;
         BOOL toggle = TRUE;
@@ -4575,6 +4584,17 @@ void ExecuteScreenRotationSync(DWORD targetOrientation, const wchar_t* label) {
     if (g_rotateAnimate.load(std::memory_order_relaxed)) {
         LONG dwmHr = 0;
         enteredDwm = SendDwmRotationPipe(DwmPipeCmd::EnterRotation, dwmHr);
+        if (!enteredDwm && dwmHr == E_PENDING) {
+            // Fresh DWM injection before the first async DWM message arrived:
+            // emit one invisible sprite nudge so uDWM captures CWindowList*, then retry.
+            HWND primeHwnd = CreateDwmAsyncNudgeWindow();
+            if (primeHwnd) {
+                NudgeDwmAsyncChannel(primeHwnd, TRUE);
+                Sleep(30);
+                DestroyWindow(primeHwnd);
+            }
+            enteredDwm = SendDwmRotationPipe(DwmPipeCmd::EnterRotation, dwmHr);
+        }
         if (!enteredDwm) {
             LogInfo(
                 L"[winlogon] DWM EnterRotation unavailable (hr=0x%08lX); rotating without animation",
