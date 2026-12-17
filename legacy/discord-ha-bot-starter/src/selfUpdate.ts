@@ -179,6 +179,16 @@ export function normalizePublicKeyPem(raw: string): string {
   return raw.replace(/\\n/g, "\n").trim();
 }
 
+export const UPDATE_SIGNATURE_DOMAIN_PREFIX = "nifibot-update-v1:";
+
+export function buildUpdateSignaturePayload(sha256: string): Buffer {
+  const normalizedSha = sha256.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(normalizedSha)) {
+    throw new Error("Update package SHA-256 digest has invalid format.");
+  }
+  return Buffer.from(`${UPDATE_SIGNATURE_DOMAIN_PREFIX}${normalizedSha}`, "utf8");
+}
+
 export function verifyUpdateSignature(
   archive: Buffer,
   sha256: string,
@@ -201,11 +211,19 @@ export function verifyUpdateSignature(
       `CLUSTER_UPDATE_PUBLIC_KEY_PEM must be an Ed25519 public key (got ${publicKey.asymmetricKeyType ?? "unknown"}).`
     );
   }
-  const validArchive = crypto.verify(null, archive, publicKey, signature);
-  const validSha =
-    !validArchive && crypto.verify(null, Buffer.from(sha256, "utf8"), publicKey, signature);
-  if (!validArchive && !validSha) {
-    throw new Error("Update package Ed25519 signature verification failed.");
+  const normalizedSha = sha256.trim().toLowerCase();
+  const actualArchiveSha = crypto.createHash("sha256").update(archive).digest("hex");
+  if (actualArchiveSha !== normalizedSha) {
+    throw new Error("Update package archive SHA-256 digest does not match expected value.");
+  }
+  // Enforce domain separation ("nifibot-update-v1:<lowercase-sha256>") so
+  // signatures from unrelated contexts cannot be replayed as update packages.
+  const domainPayload = buildUpdateSignaturePayload(normalizedSha);
+  const validDomain = crypto.verify(null, domainPayload, publicKey, signature);
+  if (!validDomain) {
+    throw new Error(
+      `Update package Ed25519 signature verification failed (expected signature over "${UPDATE_SIGNATURE_DOMAIN_PREFIX}<sha256>").`
+    );
   }
 }
 
@@ -967,11 +985,14 @@ export async function prepareSelfUpdate(
       await requireNpmSuccess(["ci", "--ignore-scripts"], stageDir, 10 * 60_000, buildEnv);
     }
 
-    // Invoke TypeScript directly instead of `npm run build` so untrusted
-    // package.json lifecycle scripts (prebuild/build/postbuild) cannot execute.
-    const tscBin = path.join(stageDir, "node_modules", "typescript", "bin", "tsc");
+    // Invoke the current trusted install's TypeScript compiler directly instead
+    // of `npm run build` or untrusted staged binaries so package.json lifecycle
+    // scripts and untrusted staged node_modules code cannot execute during staging.
+    const trustedTscBin = path.join(root, "node_modules", "typescript", "bin", "tsc");
+    const stagedTscBin = path.join(stageDir, "node_modules", "typescript", "bin", "tsc");
+    const tscBin = fs.existsSync(trustedTscBin) ? trustedTscBin : stagedTscBin;
     if (!fs.existsSync(tscBin)) {
-      throw new Error(`Staged TypeScript compiler not found at ${tscBin}`);
+      throw new Error(`TypeScript compiler not found at ${trustedTscBin} or ${stagedTscBin}`);
     }
     await validateStagedTsconfig(stageDir);
     await requireSuccess(process.execPath, [tscBin, "-p", "tsconfig.json"], stageDir, 5 * 60_000, buildEnv);
@@ -1058,7 +1079,7 @@ export async function prepareSelfUpdate(
       ];
 
       const applyEnv: NodeJS.ProcessEnv = { ...sanitizedBuildEnv() };
-      for (const key of ["DISCORD_TOKEN", "DISCORD_CLIENT_ID", "DISCORD_GUILD_ID", "NIFIBOT_WATCHDOG_PID", "NIFIBOT_WATCHDOG_SCRIPT"]) {
+      for (const key of ["DATABASE_URL", "DISCORD_TOKEN", "DISCORD_CLIENT_ID", "DISCORD_GUILD_ID", "NIFIBOT_WATCHDOG_PID", "NIFIBOT_WATCHDOG_SCRIPT"]) {
         if (process.env[key] !== undefined) applyEnv[key] = process.env[key];
       }
       let child: ReturnType<typeof spawn>;

@@ -7,35 +7,36 @@
 
 static void LogCommandLineSummary()
 {
+    const auto ui = GetUiStringsSnapshot();
     if (g_commandLine.customIniPath)
-        Log(g_ui.commandLineIniPathLog.c_str(), g_commandLine.iniPath.c_str());
+        Log(ui->commandLineIniPathLog.c_str(), g_commandLine.iniPath.c_str());
     if (g_commandLine.generateOnce)
-        LogText(g_ui.commandLineModeGenerateOnce);
+        LogText(ui->commandLineModeGenerateOnce);
     if (g_commandLine.exitRequested)
-        LogText(g_ui.commandLineModeExit);
+        LogText(ui->commandLineModeExit);
     if (g_commandLine.forceGenerateOnStartup && !g_commandLine.generateOnce)
-        LogText(g_ui.commandLineModeForceGenerate);
+        LogText(ui->commandLineModeForceGenerate);
     if (g_commandLine.regenerateManifest)
-        LogText(g_ui.commandLineModeRegenerateManifest);
+        LogText(ui->commandLineModeRegenerateManifest);
     if (g_commandLine.noMonitor && !g_commandLine.generateOnce)
-        LogText(g_ui.commandLineModeNoMonitor);
+        LogText(ui->commandLineModeNoMonitor);
     if (g_commandLine.wallpaperSpecified)
-        Log(g_ui.commandLineWallpaperLog.c_str(), g_commandLine.wallpaperPath.c_str());
+        Log(ui->commandLineWallpaperLog.c_str(), g_commandLine.wallpaperPath.c_str());
     if (g_commandLine.appxActivationServer)
     {
         if (!g_commandLine.appxActivationServerName.empty())
-            Log(g_ui.commandLineAppxServerIgnored.c_str(), g_commandLine.appxActivationServerName.c_str());
+            Log(ui->commandLineAppxServerIgnored.c_str(), g_commandLine.appxActivationServerName.c_str());
         else
-            LogText(g_ui.commandLineAppxArgumentIgnored);
+            LogText(ui->commandLineAppxArgumentIgnored);
     }
     if (g_commandLine.launchedFromAppxStub)
-        LogText(g_ui.commandLineLaunchAppxStub);
+        LogText(ui->commandLineLaunchAppxStub);
     if (g_commandLine.launchedFromModeSwitch)
-        LogText(g_ui.commandLineLaunchModeSwitch);
+        LogText(ui->commandLineLaunchModeSwitch);
     if (g_commandLine.waitForPid != 0)
-        Log(g_ui.commandLineParentWaitPid.c_str(), static_cast<unsigned long>(g_commandLine.waitForPid));
+        Log(ui->commandLineParentWaitPid.c_str(), static_cast<unsigned long>(g_commandLine.waitForPid));
 
     for (const auto& entry : g_commandLine.settings)
-        Log(g_ui.commandLineSettingLog.c_str(), entry.section.c_str(), entry.key.c_str(),
+        Log(ui->commandLineSettingLog.c_str(), entry.section.c_str(), entry.key.c_str(),
             aip::content::SensitiveSetting(entry.section, entry.key) ? L"<redacted>" : entry.value.c_str());
 }

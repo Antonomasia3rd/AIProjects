@@ -48,7 +48,7 @@ inline bool Execute(const Configuration& configuration,HWND owner,std::wstring& 
     return false;
 #endif
 }
-inline bool LocalArtworkFile(const std::wstring& path,WIN32_FILE_ATTRIBUTE_DATA* output=nullptr){
+inline bool LocalArtworkFile(const std::wstring& path,WIN32_FILE_ATTRIBUTE_DATA* output=nullptr,bool allowDirectory=false){
     if(!DrivePath(path))return false;const wchar_t root[]={path[0],L':',L'\\',L'\0'};
     const auto drive=GetDriveTypeW(root);if(drive!=DRIVE_FIXED&&drive!=DRIVE_RAMDISK&&drive!=DRIVE_CDROM)return false;
     for(std::size_t end=path.find_first_of(L"\\/",3);end!=std::wstring::npos;end=path.find_first_of(L"\\/",end+1)){
@@ -56,7 +56,8 @@ inline bool LocalArtworkFile(const std::wstring& path,WIN32_FILE_ATTRIBUTE_DATA*
         if(attributes==INVALID_FILE_ATTRIBUTES||(attributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_OFFLINE|0x00400000u)))return false;
     }
     WIN32_FILE_ATTRIBUTE_DATA info{};
-    if(!GetFileAttributesExW(path.c_str(),GetFileExInfoStandard,&info)||(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_OFFLINE|0x00400000u)))return false;
+    const DWORD disallowed=(allowDirectory?0u:FILE_ATTRIBUTE_DIRECTORY)|FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_OFFLINE|0x00400000u;
+    if(!GetFileAttributesExW(path.c_str(),GetFileExInfoStandard,&info)||(info.dwFileAttributes&disallowed))return false;
     if(output)*output=info;return true;
 }
 inline std::wstring ArtworkSource(const Configuration& configuration){
@@ -149,7 +150,13 @@ inline std::unique_ptr<Gdiplus::Bitmap> LoadArtwork(const Configuration& configu
     return testArtwork?testArtwork(configuration):nullptr;
 #else
     using namespace Gdiplus;const auto source=ArtworkSource(configuration);WIN32_FILE_ATTRIBUTE_DATA data{};
-    if(source.empty()||!LocalArtworkFile(source,&data))return {};
+    const bool allowDirectory=configuration.iconMode==L"Auto";
+    if(source.empty()||!LocalArtworkFile(source,&data,allowDirectory))return {};
+    if(data.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY){
+        SHFILEINFOW info{};
+        HICON icon=SHGetFileInfoW(source.c_str(),FILE_ATTRIBUTE_DIRECTORY,&info,sizeof(info),SHGFI_ICON|SHGFI_LARGEICON|SHGFI_USEFILEATTRIBUTES)?info.hIcon:nullptr;
+        auto result=IconBitmap(icon);if(icon)DestroyIcon(icon);return result;
+    }
     const auto dot=source.find_last_of(L'.');const auto extension=dot==std::wstring::npos?std::wstring():Lower(source.substr(dot));
     if(configuration.iconMode==L"Custom"&&(extension==L".png"||extension==L".jpg"||extension==L".jpeg"||extension==L".bmp"||extension==L".gif")){
         if(data.nFileSizeHigh||data.nFileSizeLow>16u*1024*1024)return {};

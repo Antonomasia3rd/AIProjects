@@ -1,4 +1,6 @@
-﻿std::wstring Win32ErrorString(DWORD err)
+﻿#include <set>
+
+std::wstring Win32ErrorString(DWORD err)
 {
     wchar_t* buf = nullptr;
     DWORD flags = FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS;
@@ -126,8 +128,20 @@ bool EnsureIniDefaults()
         }
     }
 
+    std::set<std::pair<std::wstring, std::wstring>> addedKeys;
+    auto makeIniKey = [](const wchar_t* section, const wchar_t* key)
+    {
+        return std::make_pair(
+            ToLowerCopy(section ? section : L""),
+            ToLowerCopy(key ? key : L""));
+    };
+
     for (const auto& d : g_defaults)
     {
+        const auto pairKey = makeIniKey(d.section, d.key);
+        if (addedKeys.count(pairKey) != 0)
+            continue;
+
         std::wstring value;
         if (!haveText || !ReadIniValueFromDoc(doc, d.section, d.key, value))
         {
@@ -136,8 +150,8 @@ bool EnsureIniDefaults()
                 QueueStartupWarning(L"[!] Failed to update INI setting default: [" + std::wstring(d.section ? d.section : L"") + L"] " + std::wstring(d.key ? d.key : L""));
                 return false;
             }
+            addedKeys.insert(pairKey);
             changed = true;
-            doc = ParseIniDocument(iniText);
             haveText = true;
         }
     }
@@ -146,8 +160,10 @@ bool EnsureIniDefaults()
     bool havePowerShellErrorSection = ReadIniSectionFromDoc(doc, POWERSHELL_ERROR_MESSAGES_SECTION, powerShellErrorEntries);
     for (const auto& d : g_powerShellErrorMessageDefaults)
     {
+        const auto pairKey = makeIniKey(d.section, d.key);
         std::wstring existing;
-        if (havePowerShellErrorSection && ReadIniValueFromDoc(doc, d.section, d.key, existing))
+        if (addedKeys.count(pairKey) != 0 ||
+            (havePowerShellErrorSection && ReadIniValueFromDoc(doc, d.section, d.key, existing)))
             continue;
 
         if (!WriteIniValueToText(iniText, d.section, d.key, d.value))
@@ -155,17 +171,18 @@ bool EnsureIniDefaults()
             QueueStartupWarning(L"[!] Failed to update INI PowerShell error default: [" + std::wstring(d.section ? d.section : L"") + L"] " + std::wstring(d.key ? d.key : L""));
             return false;
         }
+        addedKeys.insert(pairKey);
         changed = true;
-        doc = ParseIniDocument(iniText);
-        havePowerShellErrorSection = true;
     }
 
     std::vector<IniEntry> commandLineHelpEntries;
     bool haveCommandLineHelpSection = ReadIniSectionFromDoc(doc, COMMAND_LINE_HELP_SECTION, commandLineHelpEntries);
     for (const auto& d : g_commandLineHelpDefaults)
     {
+        const auto pairKey = makeIniKey(d.section, d.key);
         std::wstring existing;
-        if (haveCommandLineHelpSection && ReadIniValueFromDoc(doc, d.section, d.key, existing))
+        if (addedKeys.count(pairKey) != 0 ||
+            (haveCommandLineHelpSection && ReadIniValueFromDoc(doc, d.section, d.key, existing)))
             continue;
 
         if (!WriteIniValueToText(iniText, d.section, d.key, d.value))
@@ -173,9 +190,8 @@ bool EnsureIniDefaults()
             QueueStartupWarning(L"[!] Failed to update INI command-line help default: [" + std::wstring(d.section ? d.section : L"") + L"] " + std::wstring(d.key ? d.key : L""));
             return false;
         }
+        addedKeys.insert(pairKey);
         changed = true;
-        doc = ParseIniDocument(iniText);
-        haveCommandLineHelpSection = true;
     }
 
     if (changed && !WriteUtf8BomTextFile(g_iniPath, iniText))
@@ -213,18 +229,31 @@ static bool ExtractPrintfSpecifiers(const std::wstring& fmt, std::vector<std::ws
         while (p < fmt.size() && (fmt[p] == L'-' || fmt[p] == L'+' || fmt[p] == L' ' || fmt[p] == L'#' || fmt[p] == L'0'))
             ++p;
 
+        constexpr size_t kMaxPrintfWidthOrPrecision = 4096;
         if (p < fmt.size() && fmt[p] == L'*')
             return false;
+        size_t width = 0;
         while (p < fmt.size() && fmt[p] >= L'0' && fmt[p] <= L'9')
+        {
+            width = width * 10 + static_cast<size_t>(fmt[p] - L'0');
+            if (width > kMaxPrintfWidthOrPrecision)
+                return false;
             ++p;
+        }
 
         if (p < fmt.size() && fmt[p] == L'.')
         {
             ++p;
             if (p < fmt.size() && fmt[p] == L'*')
                 return false;
+            size_t precision = 0;
             while (p < fmt.size() && fmt[p] >= L'0' && fmt[p] <= L'9')
+            {
+                precision = precision * 10 + static_cast<size_t>(fmt[p] - L'0');
+                if (precision > kMaxPrintfWidthOrPrecision)
+                    return false;
                 ++p;
+            }
         }
 
         const size_t lenStart = p;

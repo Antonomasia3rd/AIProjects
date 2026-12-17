@@ -157,6 +157,8 @@ internal static class ManagedPrivilegedPathTrust
         new SecurityIdentifier(
             "S-1-5-80-956008885-3418522649-1831038044-" +
             "1853292631-2271478464");
+    private static readonly SecurityIdentifier CreatorOwnerSid =
+        new SecurityIdentifier(WellKnownSidType.CreatorOwnerSid, null);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct ByHandleFileInformation
@@ -321,12 +323,13 @@ internal static class ManagedPrivilegedPathTrust
                     return false;
                 }
 
+                bool atOrBelowTrustedRoot = IsAtOrBelow(current, trustedRoot);
                 uint dangerous = DeleteAccess | WriteDac | WriteOwner |
                     FileWriteEa | FileWriteAttributes;
                 if (isDirectory)
                 {
                     dangerous |= FileDeleteChild;
-                    if (IsAtOrBelow(current, trustedRoot))
+                    if (atOrBelowTrustedRoot)
                     {
                         dangerous |= FileWriteData | FileAddSubdirectory;
                     }
@@ -341,6 +344,7 @@ internal static class ManagedPrivilegedPathTrust
                     current,
                     safeLabel,
                     dangerous,
+                    isDirectory && atOrBelowTrustedRoot,
                     out error))
                 {
                     handle.Dispose();
@@ -641,6 +645,7 @@ internal static class ManagedPrivilegedPathTrust
         string path,
         string label,
         uint dangerous,
+        bool checkInheritOnly,
         out string error)
     {
         error = null;
@@ -703,7 +708,8 @@ internal static class ManagedPrivilegedPathTrust
 
             foreach (GenericAce ace in raw.DiscretionaryAcl)
             {
-                if ((ace.AceFlags & AceFlags.InheritOnly) != 0 ||
+                bool isInheritOnly = (ace.AceFlags & AceFlags.InheritOnly) != 0;
+                if ((isInheritOnly && !checkInheritOnly) ||
                     !CanGrantAccess(ace.AceType))
                 {
                     continue;
@@ -722,7 +728,8 @@ internal static class ManagedPrivilegedPathTrust
                 {
                     continue;
                 }
-                if (!IsTrustedWriter(known.SecurityIdentifier))
+                if (!IsTrustedWriter(known.SecurityIdentifier) &&
+                    !(isInheritOnly && CreatorOwnerSid.Equals(known.SecurityIdentifier)))
                 {
                     error = "Refusing " + label +
                         " writable by a non-privileged principal: " + path;
@@ -2218,15 +2225,10 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
                     Log("Change detected for " + sid);
                 firstPass = false;
 
-                ProcessAllKeys(baseKey, sid);
-
-                if (!running || watcher.Cancelled)
-                    return;
-
                 using (ManualResetEvent changed = new ManualResetEvent(false))
                 {
-                    // Arm notifications after ProcessAllKeys so self-writes do not
-                    // immediately re-trigger a redundant pass.
+                    // Arm notifications before ProcessAllKeys so subkeys or values
+                    // created during processing cannot be missed.
                     int status = RegisterNotifyChange(
                         baseKey.Handle,
                         true,
@@ -2242,6 +2244,11 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
                             sid + ": " + status);
                         break;
                     }
+
+                    ProcessAllKeys(baseKey, sid);
+
+                    if (!running || watcher.Cancelled)
+                        return;
 
                     int signaled = WaitHandle.WaitAny(
                         new WaitHandle[] { stopEvent, watcher.CancelEvent, changed });

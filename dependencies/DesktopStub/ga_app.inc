@@ -333,27 +333,28 @@ static void MaybeClearLiveTileOnShutdown()
     if (g_relaunchAfterExit.load() == 1||g_relaunchAfterExit.load()==3)
         return;
 
+    const auto ui = GetUiStringsSnapshot();
     ManifestCompatibilityTarget target = ConfiguredManifestCompatibilityTarget();
     if (!CurrentProcessHasPackageIdentity() && target == ManifestCompatibilityTarget::Windows10)
     {
         if (ConfiguredLiveTileUpdateMode() == LiveTileUpdateMode::LiveTile ||
             EffectiveLiveTileUpdateMode() == LiveTileUpdateMode::LiveTile)
         {
-            Log(g_ui.liveTileClearOnShutdownSkipped.c_str(), L"current process has no package identity");
+            Log(ui->liveTileClearOnShutdownSkipped.c_str(), L"current process has no package identity");
         }
         return;
     }
 
-    LogText(g_ui.liveTileClearOnShutdown);
+    LogText(ui->liveTileClearOnShutdown);
     std::wstring failure;
     if (Appx_Clear_Or_Request_LiveTile(failure,TileInstanceModeRequested()))
     {
         SetLiveTileClearedOnShutdown(UseExperimentalLiveTileUpdate()&&TileInstancePrimaryClearsOnShutdown());
-        LogText(g_ui.liveTileClearOnShutdownSuccess);
+        LogText(ui->liveTileClearOnShutdownSuccess);
     }
     else
     {
-        Log(g_ui.liveTileClearOnShutdownSkipped.c_str(), failure.empty() ? g_ui.unknownError.c_str() : failure.c_str());
+        Log(ui->liveTileClearOnShutdownSkipped.c_str(), failure.empty() ? ui->unknownError.c_str() : failure.c_str());
     }
 }
 
@@ -602,22 +603,29 @@ static bool StartUnpackagedProcessViaSafeCmdFallback(
     DWORD* errorOut)
 {
     static const wchar_t kUnsafeExeChars[] = L"%&|<>^!\r\n\"";
-    static const wchar_t kUnsafeArgChars[] = L"%&|<>^()!\r\n";
-    auto hasUnbalancedQuotes = [](const std::wstring& value) -> bool
+    static const wchar_t kUnsafeAlwaysArgChars[] = L"%!\r\n";
+    static const wchar_t kUnsafeUnquotedArgChars[] = L"&|<>^()";
+    auto hasUnsafeArguments = [](const std::wstring& value) -> bool
     {
-        size_t quotes = 0;
+        bool inQuotes = false;
         for (wchar_t ch : value)
         {
             if (ch == L'"')
-                ++quotes;
+            {
+                inQuotes = !inQuotes;
+                continue;
+            }
+            if (wcschr(kUnsafeAlwaysArgChars, ch) != nullptr)
+                return true;
+            if (!inQuotes && wcschr(kUnsafeUnquotedArgChars, ch) != nullptr)
+                return true;
         }
-        return (quotes % 2) != 0;
+        return inQuotes;
     };
 
     if (exePath.empty() ||
         exePath.find_first_of(kUnsafeExeChars) != std::wstring::npos ||
-        arguments.find_first_of(kUnsafeArgChars) != std::wstring::npos ||
-        hasUnbalancedQuotes(arguments))
+        hasUnsafeArguments(arguments))
     {
         if (errorOut && *errorOut == ERROR_SUCCESS)
             *errorOut = ERROR_INVALID_PARAMETER;

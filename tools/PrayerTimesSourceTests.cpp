@@ -36,7 +36,9 @@ int main(){try{
         "ISO serialized in +07 is correlated with London civil clocks, not mistaken for the city's offset");
     Check(TimeText(day.prayers[0].utcSeconds,day.prayers[0].offsetMinutes,true)==L"05:00"&&!day.hijriDate.empty(),"city display and optional Hijri date are correct");
     int nonZeroSecOffset=0;
-    Check(CivilOffset(L"05:00",{2026,10,18},CivilDay({2026,10,18})*86400+5*3600+37-420*60,nonZeroSecOffset)&&nonZeroSecOffset==420,"CivilOffset tolerates non-zero seconds in the UTC instant");
+    Check(CivilOffset(L"05:00",{2026,10,18},CivilDay({2026,10,18})*86400+5*3600+23-420*60,nonZeroSecOffset)&&nonZeroSecOffset==420&&
+        CivilOffset(L"05:00",{2026,10,18},CivilDay({2026,10,18})*86400+5*3600-23-420*60,nonZeroSecOffset)&&nonZeroSecOffset==420,
+        "CivilOffset rounds non-zero seconds to the nearest minute in both directions");
     Check(!ParseDayJson(Fixture({2026,10,18},0,true),Fixture({2026,10,19},0,false),{2026,10,18},day,error),"paired requests must describe the same Gregorian day");
     Check(!ParseDayJson("{broken}",Fixture({2026,10,18},0,false),{2026,10,18},day,error),"malformed API JSON produces no daily schedule");
     std::string incomplete=Fixture({2026,10,18},0,true);const auto name=incomplete.find("\"Fajr\"");incomplete.replace(name,6,"\"Other\"");

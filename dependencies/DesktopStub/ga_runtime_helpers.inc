@@ -202,14 +202,15 @@ static ErrorAction ParseErrorAction(const std::wstring& value)
 
 static const wchar_t* ErrorActionName(ErrorAction action)
 {
+    const auto& ui = GetThreadUiStringsSnapshot();
     switch (action)
     {
-    case ErrorAction::Ignore: return g_ui.singleInstanceActionIgnore.c_str();
-    case ErrorAction::Exit: return g_ui.singleInstanceActionExit.c_str();
-    case ErrorAction::Crash: return g_ui.singleInstanceActionCrash.c_str();
+    case ErrorAction::Ignore: return ui.singleInstanceActionIgnore.c_str();
+    case ErrorAction::Exit: return ui.singleInstanceActionExit.c_str();
+    case ErrorAction::Crash: return ui.singleInstanceActionCrash.c_str();
     case ErrorAction::Warn:
     default:
-        return g_ui.singleInstanceActionWarn.c_str();
+        return ui.singleInstanceActionWarn.c_str();
     }
 }
 
@@ -232,14 +233,15 @@ static AlreadyRunningAction ParseAlreadyRunningAction(const std::wstring& value)
 
 static const wchar_t* AlreadyRunningActionName(AlreadyRunningAction action)
 {
+    const auto& ui = GetThreadUiStringsSnapshot();
     switch (action)
     {
-    case AlreadyRunningAction::Generate: return g_ui.alreadyRunningActionGenerate.c_str();
-    case AlreadyRunningAction::ShowConsole: return g_ui.alreadyRunningActionShowConsole.c_str();
-    case AlreadyRunningAction::Ignore: return g_ui.alreadyRunningActionIgnore.c_str();
+    case AlreadyRunningAction::Generate: return ui.alreadyRunningActionGenerate.c_str();
+    case AlreadyRunningAction::ShowConsole: return ui.alreadyRunningActionShowConsole.c_str();
+    case AlreadyRunningAction::Ignore: return ui.alreadyRunningActionIgnore.c_str();
     case AlreadyRunningAction::ShowTray:
     default:
-        return g_ui.alreadyRunningActionShowTray.c_str();
+        return ui.alreadyRunningActionShowTray.c_str();
     }
 }
 
@@ -466,7 +468,8 @@ static DLGITEMTEMPLATE* AlignDialogItem(WORD*& p)
 
 INT_PTR ShowRenameDialog(HWND parent, std::wstring& path)
 {
-    return ShowTextInputDialog(parent, g_ui.renameDialogTitle, g_ui.renameDialogPrompt, path, false);
+    const auto ui = GetUiStringsSnapshot();
+    return ShowTextInputDialog(parent, ui->renameDialogTitle, ui->renameDialogPrompt, path, false);
 }
 
 #include "ga_paged_text_dialog.inc"

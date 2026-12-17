@@ -12,7 +12,7 @@ inline bool ObjectValueValidated(const std::string& json,Object& out){
     for(;;){aip::notes::detail::SkipWhitespace(json,p);if(p>=json.size())return false;if(json[p]=='}')return true;
         const auto end=aip::JsonStringEnd(json,p);std::string key;if(end==std::string::npos||!aip::DecodeJsonStringUtf8Range(json,p,end,key))return false;
         p=end;aip::notes::detail::SkipWhitespace(json,p);if(p>=json.size()||json[p++]!=':')return false;aip::notes::detail::SkipWhitespace(json,p);
-        const auto valueEnd=aip::JsonValueEnd(json,p);if(valueEnd==std::string::npos||out.size()>=256||!out.emplace(key,json.substr(p,valueEnd-p)).second)return false;
+        const auto valueEnd=aip::JsonValueEnd(json,p);if(valueEnd==std::string::npos||out.size()>=4096||!out.emplace(key,json.substr(p,valueEnd-p)).second)return false;
         p=valueEnd;aip::notes::detail::SkipWhitespace(json,p);if(p<json.size()&&json[p]==',')++p;
     }
 }

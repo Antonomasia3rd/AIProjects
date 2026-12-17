@@ -63,7 +63,7 @@ struct Directory {
         const auto key = Hash(reinterpret_cast<const BYTE*>(identity.data()), identity.size() * sizeof(wchar_t));
         if (key.empty()) return false;
         static std::atomic<unsigned long> sequence{0};
-        auto candidate = std::wstring(temporary.data(), count) + L"AIProjects-SMTC-" + key + L"-" +
+        auto candidate = std::wstring(temporary.data(), count) + L"AIProjects-SMTC-" + key.substr(0, 16) + L"-" +
             std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(++sequence);
         if (!CreateDirectoryW(candidate.c_str(), nullptr)) return false;
         path = std::move(candidate); return true;
@@ -178,7 +178,7 @@ public:
         if (!directory_->Prepare()) { error = L"Could not create the profile's temporary artwork cache."; return {}; }
         auto asset = std::make_shared<SmtcArtworkFile>();
         const auto generation = ++generation_;
-        const auto path = directory_->path + L"\\" + hash + L"-" + std::to_wstring(generation) + (retainEncoded ? L"-icon.img" : L".bmp");
+        const auto path = directory_->path + L"\\" + hash.substr(0, 16) + L"-" + std::to_wstring(generation) + (retainEncoded ? L"-icon.img" : L".bmp");
         const auto temporary = path + L".tmp";
         HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file == INVALID_HANDLE_VALUE) { error = L"Could not create the media artwork file."; return {}; }

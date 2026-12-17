@@ -2412,15 +2412,24 @@ Audit entry: \`${audit.entryId}\``
     }
   });
 
-  const pruneTimer = setInterval(async () => {
-    try {
-      const count = await pruneExpiredMessages();
-      if (count > 0) {
-        log.info({ count }, "Pruned expired message cache rows");
+  let pruneInFlight = false;
+  const pruneTimer = setInterval(() => {
+    if (lifecycleAbort.signal.aborted || pruneInFlight) return;
+    pruneInFlight = true;
+    void (async () => {
+      try {
+        const count = await pruneExpiredMessages();
+        if (!lifecycleAbort.signal.aborted && count > 0) {
+          log.info({ count }, "Pruned expired message cache rows");
+        }
+      } catch (error) {
+        if (!lifecycleAbort.signal.aborted) {
+          log.warn({ err: error }, "Message-cache pruning failed");
+        }
+      } finally {
+        pruneInFlight = false;
       }
-    } catch (error) {
-      log.warn({ err: error }, "Message-cache pruning failed");
-    }
+    })();
   }, 60 * 60 * 1000);
 
   pruneTimer.unref();

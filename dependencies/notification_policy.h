@@ -91,7 +91,7 @@ public:
     bool Next(Progress value, uint64_t now, uint64_t interval, Progress& emitted) {
         auto found = states_.find(value.key);
         const bool first = found == states_.end() || found->second.value.finished;
-        if (!first && !value.finished && now - found->second.emittedAt < interval) return false;
+        if (!first && !value.finished && now >= found->second.emittedAt && now - found->second.emittedAt < interval) return false;
         if (!first && !value.finished && found->second.value.completed == value.completed && found->second.value.total == value.total &&
             found->second.value.status == value.status && found->second.value.title == value.title) return false;
         if (value.total) value.completed = std::min(value.completed, value.total);

@@ -52,9 +52,24 @@ struct ContentDiscordProvider
     std::unique_ptr<aip::discord::Service> service;
     bool started = false, stopping = false;
     std::wstring key, error;
+    bool hasCachedTileText = false;
+    aip::content::Text cachedTileText;
+    aip::discord::Phase lastTilePhase = aip::discord::Phase::Stopped;
+    std::wstring lastTileName, lastTileError;
+    steady_clock::time_point lastTileEmit{};
+    int tilePushMinSeconds = 30;
 #ifdef DESKTOPSTUB_INERT_HARDWARE
     std::function<void(aip::discord::Options&)> configureTestOptions;
 #endif
+    void ResetTileThrottle()
+    {
+        hasCachedTileText = false;
+        cachedTileText = {};
+        lastTilePhase = aip::discord::Phase::Stopped;
+        lastTileName.clear();
+        lastTileError.clear();
+        lastTileEmit = {};
+    }
     void RequestStop()
     {
         stopping = service && !service->Stop(0);
@@ -64,6 +79,7 @@ struct ContentDiscordProvider
     {
         if (stopping) { RequestStop(); if (stopping) return; }
         if (!service) service = std::make_unique<aip::discord::Service>();
+        tilePushMinSeconds = (std::max)(0, (std::min)(3600, IniReadI(L"Discord", L"TilePushMinSeconds", 30)));
         aip::discord::Options options;
         options.experimentalGatewayAcknowledged=gatewayAcknowledged;
         options.sendEnabled = cfg.send; options.clearOnStop = cfg.clearOnStop;
@@ -94,10 +110,12 @@ struct ContentDiscordProvider
         if (started && !service->Read().running) { RequestStop(); if (stopping) return; key.clear(); }
         if (key != requestedKey) {
             key = requestedKey;
+            ResetTileThrottle();
             const bool ok = started ? service->Reload(options, error) : service->Start(options, error);
             if (ok) { started = true; error.clear(); }
             else RequestStop();
         }
+        if (synchronous) ResetTileThrottle();
         if (synchronous && started && error.empty()) {
             const auto deadline = steady_clock::now() + milliseconds(cfg.timeoutMs + 1000);
             for (;;) {
@@ -114,13 +132,44 @@ struct ContentDiscordProvider
     aip::content::Text Read(bool* completed=nullptr,bool* failed=nullptr)
     {
         if(completed)*completed=false;if(failed)*failed=false;
-        if (!error.empty()) {if(completed)*completed=true;if(failed)*failed=true;return {L"Discord source unavailable", L"Error: " + error, L""};}
+        if (!error.empty()) {ResetTileThrottle();if(completed)*completed=true;if(failed)*failed=true;return {L"Discord source unavailable", L"Error: " + error, L""};}
         const auto snapshot=service ? service->Read() : aip::discord::Snapshot{};
         if(completed)*completed=snapshot.phase==aip::discord::Phase::Preview||snapshot.phase==aip::discord::Phase::Active||snapshot.phase==aip::discord::Phase::Error;
         if(failed)*failed=snapshot.phase==aip::discord::Phase::Error;
-        return aip::content::DiscordContent(snapshot);
+        const auto text = aip::content::DiscordContent(snapshot);
+        const auto now = steady_clock::now();
+        const bool steadyState =
+            snapshot.phase == aip::discord::Phase::Active ||
+            snapshot.phase == aip::discord::Phase::Preview;
+        const bool onlyTelemetryChanged =
+            hasCachedTileText &&
+            steadyState &&
+            snapshot.phase == lastTilePhase &&
+            snapshot.name == lastTileName &&
+            snapshot.error == lastTileError;
+        if (onlyTelemetryChanged)
+        {
+            if (text.primary == cachedTileText.primary &&
+                text.secondary == cachedTileText.secondary &&
+                text.badge == cachedTileText.badge)
+            {
+                return cachedTileText;
+            }
+            if (tilePushMinSeconds > 0 &&
+                (now - lastTileEmit) < milliseconds(static_cast<long long>(tilePushMinSeconds) * 1000))
+            {
+                return cachedTileText;
+            }
+        }
+        hasCachedTileText = true;
+        cachedTileText = text;
+        lastTilePhase = snapshot.phase;
+        lastTileName = snapshot.name;
+        lastTileError = snapshot.error;
+        lastTileEmit = now;
+        return text;
     }
-    void Cancel() { key.clear(); error.clear(); RequestStop(); }
+    void Cancel() { key.clear(); error.clear(); ResetTileThrottle(); RequestStop(); }
     void Stop() { Cancel(); if (service && service->Stop(5000)) { service.reset(); stopping = false; } started = false; }
 };
 static ContentDiscordProvider g_contentDiscord;

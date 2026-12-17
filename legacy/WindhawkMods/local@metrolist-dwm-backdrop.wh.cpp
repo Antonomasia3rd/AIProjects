@@ -2189,6 +2189,10 @@ BOOL Wh_ModInit() {
     void* pBlurBehind = reinterpret_cast<void*>(GetProcAddress(hDwmapi, "DwmEnableBlurBehindWindow"));
     if (!pSetAttr || !pExtend || !pBlurBehind) {
         Wh_Log(L"Metrolist DWM Backdrop: required dwmapi.dll exports are unavailable.");
+        if (g_loadedDwmapi) {
+            FreeLibrary(g_loadedDwmapi);
+            g_loadedDwmapi = nullptr;
+        }
         return FALSE;
     }
 
@@ -2205,6 +2209,10 @@ BOOL Wh_ModInit() {
             reinterpret_cast<void*>(DwmEnableBlurBehindWindow_Hook),
             reinterpret_cast<void**>(&g_origDwmEnableBlurBehindWindow))) {
         Wh_Log(L"Metrolist DWM Backdrop: failed to register dwmapi hooks.");
+        if (g_loadedDwmapi) {
+            FreeLibrary(g_loadedDwmapi);
+            g_loadedDwmapi = nullptr;
+        }
         return FALSE;
     }
 
@@ -2218,11 +2226,23 @@ BOOL Wh_ModInit() {
 
 void Wh_ModAfterInit() {
     // Runs after Windhawk has applied all initial hooks from Wh_ModInit.
+    if (g_restoringForUnload.load(std::memory_order_acquire) ||
+        g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
     RefreshAllVisualsAndWindows(false, true);
 }
 
 void Wh_ModSettingsChanged() {
+    if (g_restoringForUnload.load(std::memory_order_acquire) ||
+        g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
     LoadSettings();
+    if (g_restoringForUnload.load(std::memory_order_acquire) ||
+        g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
     RefreshAllVisualsAndWindows(false, true);
 }
 

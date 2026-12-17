@@ -79,13 +79,17 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: legacy/discord-ha-bot-starter/package-lock.json
+          cache-dependency-path: |
+            legacy/Minecraft-Bedrock-AFK/package-lock.json
+            legacy/discord-ha-bot-starter/package-lock.json
 
       - name: Test Minecraft-Bedrock-AFK offline suite
         working-directory: legacy/Minecraft-Bedrock-AFK
         run: |
+          npm ci --ignore-scripts
           npm run check
           npm run test:offline-audit
+          node protocol-smoke-test.js
           node disconnect-blackbox-test.js
           node post-respawn-sync-test.js
           node post-respawn-rearm-test.js
@@ -480,8 +484,8 @@ jobs:
 
   prepare-release-versions:
     name: Prepare reusable release versions
-    needs: [detect-projects, test-portable-layout]
-    if: github.event_name != 'pull_request' && ((vars.AUTO_RELEASE_ENABLED == 'true' && !contains(github.event.head_commit.message, '[ci-artifacts-only]') && github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.desktopstub_draft_beta)) && github.ref == 'refs/heads/main' && needs.detect-projects.outputs.release_project_list != ''
+    needs: [detect-projects, test-portable-layout, test-windows-core, test-windows-content, test-node-projects, test-windhawk-mods]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && ((vars.AUTO_RELEASE_ENABLED == 'true' && !contains(github.event.head_commit.message, '[ci-artifacts-only]') && github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.desktopstub_draft_beta)) && github.ref == 'refs/heads/main' && needs.detect-projects.outputs.release_project_list != '' && needs.detect-projects.result == 'success' && needs.test-portable-layout.result == 'success' && (needs.test-windows-core.result == 'success' || needs.test-windows-core.result == 'skipped') && (needs.test-windows-content.result == 'success' || needs.test-windows-content.result == 'skipped') && (needs.test-node-projects.result == 'success' || needs.test-node-projects.result == 'skipped') && (needs.test-windhawk-mods.result == 'success' || needs.test-windhawk-mods.result == 'skipped') }}
     runs-on: windows-2022
     timeout-minutes: 15
     outputs:

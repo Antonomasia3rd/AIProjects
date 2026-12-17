@@ -87,11 +87,11 @@ static class RegistryNotificationServiceSourceCheck
                 "int status = RegisterNotifyChange(",
                 "bool settingsExist;");
             RequireOrderAfter(
-                "per-user keys are processed before arming notifications to avoid self-triggers",
+                "per-user notifications are armed before processing keys",
                 shared,
                 "private void WatchUserKey(",
-                "ProcessAllKeys(baseKey, sid);",
-                "int status = RegisterNotifyChange(");
+                "int status = RegisterNotifyChange(",
+                "ProcessAllKeys(baseKey, sid);");
             Require(
                 "AllowContent declares its desired DWORD only",
                 allow,

@@ -478,13 +478,6 @@ inline bool FetchEvents(const Configuration& c,aip::datetime::UTC minimum,aip::d
                 if(!detail::FetchCalendar(c,calendar.id,calendar.timeZone,access.value,minimum,maximum,
                     gathered,scanned,error,bounded,hooks,&status))return false;
             }
-            std::map<std::wstring,DYNAMIC_TIME_ZONE_INFORMATION> zones;
-            for(auto& event:gathered){if(detail::Canceled(bounded))return false;if(event.allDay){
-                if(event.calendarTimeZone.empty())event.calendarTimeZone=L"UTC";
-                if(!detail::AllDayUtc(event.startDate,event.calendarTimeZone,zones,event.start)||!detail::AllDayUtc(event.endDate,event.calendarTimeZone,zones,event.end)){
-                    error=L"An all-day Google Calendar event has an unavailable or ambiguous original time zone.";return false;}
-                event.allDayUtcResolved=true;}}
-            std::stable_sort(gathered.begin(),gathered.end(),[](const Event& a,const Event& b){return a.start<b.start;});
         }else{
             const auto calendarId=c.calendarId.empty()?L"primary":c.calendarId;
             if(!detail::FetchCalendar(c,calendarId,L"",access.value,minimum,maximum,gathered,scanned,error,bounded,hooks,&status))return false;
@@ -512,6 +505,13 @@ inline bool FetchEvents(const Configuration& c,aip::datetime::UTC minimum,aip::d
                 for(auto& event:gathered)if(event.allDay&&event.calendarTimeZone.empty())event.calendarTimeZone=originalZone;
             }
         }
+        std::map<std::wstring,DYNAMIC_TIME_ZONE_INFORMATION> zones;
+        for(auto& event:gathered){if(detail::Canceled(bounded))return false;if(event.allDay){
+            if(event.calendarTimeZone.empty())event.calendarTimeZone=L"UTC";
+            if(!detail::AllDayUtc(event.startDate,event.calendarTimeZone,zones,event.start)||!detail::AllDayUtc(event.endDate,event.calendarTimeZone,zones,event.end)){
+                error=L"An all-day Google Calendar event has an unavailable or ambiguous original time zone.";return false;}
+            event.allDayUtcResolved=true;}}
+        std::stable_sort(gathered.begin(),gathered.end(),[](const Event& a,const Event& b){return a.start<b.start;});
         if(detail::Canceled(bounded))return false;output=std::move(gathered);return true;
     };
     unsigned status=0;

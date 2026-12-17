@@ -46,24 +46,6 @@ namespace AIProjects.Dependencies
             return CreateMutex(initiallyOwned, name, machineScoped, false, out createdNew);
         }
 
-        static bool IsCurrentProcessElevated()
-        {
-            try
-            {
-                using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
-                {
-                    if (identity == null) return false;
-                    if (identity.User != null && identity.User.IsWellKnown(WellKnownSidType.LocalSystemSid))
-                        return true;
-                    return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
-                }
-            }
-            catch (Exception)
-            {
-                return false;
-            }
-        }
-
         public static bool IsPrivilegedMutexOwner(Mutex mutex)
         {
             if (mutex == null) return false;
@@ -72,20 +54,11 @@ namespace AIProjects.Dependencies
                 MutexSecurity security = mutex.GetAccessControl();
                 SecurityIdentifier owner = security.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
                 if (owner == null) return false;
-                if (owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) ||
-                    owner.IsWellKnown(WellKnownSidType.LocalSystemSid))
-                {
-                    return true;
-                }
-                if (IsCurrentProcessElevated())
-                {
-                    using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
-                    {
-                        if (identity != null && identity.User != null && owner.Equals(identity.User))
-                            return true;
-                    }
-                }
-                return false;
+                // Under UAC split-token, an unelevated process of the same admin user
+                // shares identity.User and owns objects it creates as identity.User,
+                // whereas elevated admin processes default to BuiltinAdministratorsSid.
+                return owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) ||
+                    owner.IsWellKnown(WellKnownSidType.LocalSystemSid);
             }
             catch (Exception)
             {

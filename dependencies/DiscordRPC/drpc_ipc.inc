@@ -296,7 +296,16 @@ private:
 
             DWORD written = 0;
             BOOL ok = WriteFile(pipe_, bytes + offset, size - offset, &written, &overlapped);
-            if (!ok)
+            if (ok)
+            {
+                if (!GetOverlappedResult(pipe_, &overlapped, &written, FALSE))
+                {
+                    DWORD err = GetLastError();
+                    CloseHandle(overlapped.hEvent);
+                    ThrowLastError("Discord IPC write", err);
+                }
+            }
+            else
             {
                 DWORD err = GetLastError();
                 if (err == ERROR_IO_PENDING)
@@ -350,7 +359,16 @@ private:
 
             DWORD read = 0;
             BOOL ok = ReadFile(pipe_, bytes + offset, size - offset, &read, &overlapped);
-            if (!ok)
+            if (ok)
+            {
+                if (!GetOverlappedResult(pipe_, &overlapped, &read, FALSE))
+                {
+                    DWORD err = GetLastError();
+                    CloseHandle(overlapped.hEvent);
+                    ThrowLastError("Discord IPC read", err);
+                }
+            }
+            else
             {
                 DWORD err = GetLastError();
                 if (err == ERROR_IO_PENDING)

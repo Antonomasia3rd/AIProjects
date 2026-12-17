@@ -10,7 +10,7 @@ Source-only C++ mods for [Windhawk](https://windhawk.net/). Import any `.wh.cpp`
 ## 📂 Mod Catalog
 
 ### Sign-in, Lock Screen & Shell
-- **[LogonUI Tweaks](local@logonui-tweaks.wh.cpp)** (`0.8.38`) — Brings Windows 8.1 sign-in/lock-screen features to Windows 10/11, plus battery/volume controls, custom status screens, split buttons, and scaling.
+- **[LogonUI Tweaks](local@logonui-tweaks.wh.cpp)** (`0.8.39`) — Brings Windows 8.1 sign-in/lock-screen features to Windows 10/11, plus battery/volume controls, custom status screens, split buttons, and scaling.
 - **[Winlogon Tweaks](local@winlogon-tweaks.wh.cpp)** (`0.5.0`) — Centralized `winlogon.exe` / `svchost.exe` / `dwm.exe` hotkeys, ACPI power-button multi-tap actions, native animated Screen Rotation hotkeys (DWM), & key remapping: Screen Off Without Sleep (umpo ALPC or native ScreenOff, with PowerToys Awake override & lid-close support), Genuine Soft Lockscreen, Native Slide to Shutdown, and Winlogon-level Keyboard Manager media/custom remaps—symbol-free offline PE resolution on Win 8–11, Windhawk 1.7+ compatible.
 - **[Windows 10 Tablet Mode restoration](local@windows-10-tablet-mode-restoration.wh.cpp)** (`0.5.22`) — Restores Windows 10 Tablet Mode shell, taskbar, Start, and switching behavior on Windows 11.
 - **[Windows NT Alt+Tab restoration](local@windows-nt-alt-tab-restoration.wh.cpp)** (`0.1.0`) — Restores the classic Windows NT–Windows 11 23H2 Alt+Tab switcher removed from the kernel in Windows 11 24H2.

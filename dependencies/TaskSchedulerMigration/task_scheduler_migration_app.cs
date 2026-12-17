@@ -436,7 +436,7 @@ static class TaskSchedulerMigration
             return "";
         if (value.Any(ch => Char.IsControl(ch)))
             throw new ArgumentException("NewUser contains control characters.");
-        return value;
+        return value.Trim();
     }
 
     static string NormalizeTaskPath(string value)

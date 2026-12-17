@@ -35,6 +35,27 @@ static const wchar_t* kPasswordKdfName = L"PBKDF2-SHA256";
 static const DWORD kPasswordKdfIterations = 210000;
 static const DWORD kPasswordKdfMaxIterations = 5000000;
 
+static std::wstring DefaultSystemDirectory()
+{
+    std::vector<wchar_t> buffer(MAX_PATH);
+    for (;;) {
+        UINT length = GetSystemDirectoryW(buffer.data(), static_cast<UINT>(buffer.size()));
+        if (length == 0) {
+            return L"C:\\Windows\\System32";
+        }
+        if (length < buffer.size()) {
+            std::wstring directory(buffer.data(), length);
+            while (directory.size() > 3 &&
+                (directory[directory.size() - 1] == L'\\' ||
+                 directory[directory.size() - 1] == L'/')) {
+                directory.resize(directory.size() - 1);
+            }
+            return directory;
+        }
+        buffer.resize(static_cast<size_t>(length) + 1);
+    }
+}
+
 struct GateConfig
 {
     std::wstring configPath;
@@ -46,9 +67,9 @@ struct GateConfig
     bool keepLegacySha256Hash = false;
     DWORD maxAttempts = 3;
     DWORD lockoutSeconds = 30;
-    std::wstring launchPath = L"C:\\Windows\\System32\\cmd.exe";
+    std::wstring launchPath = DefaultSystemDirectory() + L"\\cmd.exe";
     std::wstring arguments;
-    std::wstring workingDirectory = L"C:\\Windows\\System32";
+    std::wstring workingDirectory = DefaultSystemDirectory();
     std::wstring desktop = L"WinSta0\\Winlogon";
     int showWindow = SW_SHOWNORMAL;
     bool startMinimized = true;

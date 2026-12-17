@@ -158,6 +158,7 @@ HMODULE g_patchedModule;
 
 std::atomic<bool> g_afterInit;
 std::atomic<bool> g_applyPending;
+std::atomic<bool> g_applyWorkQueued{false};
 std::atomic<bool> g_unloading{false};
 std::atomic<LONG> g_activeHookCalls{0};
 
@@ -728,26 +729,76 @@ bool HandleEpTaskbar(HMODULE module) {
     return hookQueued;
 }
 
-void ApplyHooksWhenAllowed() {
-    // Wh_ApplyHookOperations may only run after Wh_ModInit has returned;
-    // Wh_ModAfterInit applies what was queued before it. Release g_applyLock
-    // before calling Wh_ApplyHookOperations to avoid lock-order inversion
-    // deadlocks with Wh_ModBeforeUninit.
+void ApplyPendingHooksNow() {
+    // Release g_applyLock before calling Wh_ApplyHookOperations to avoid
+    // lock-order inversion deadlocks with Wh_ModBeforeUninit.
     bool shouldApply = false;
     AcquireSRWLockExclusive(&g_applyLock);
-    if (!g_unloading.load(std::memory_order_acquire)) {
-        g_applyPending.store(true, std::memory_order_release);
-        if (g_afterInit.load(std::memory_order_acquire) &&
-            g_applyPending.exchange(false, std::memory_order_acq_rel)) {
-            shouldApply = true;
-        }
+    if (!g_unloading.load(std::memory_order_acquire) &&
+        g_afterInit.load(std::memory_order_acquire) &&
+        g_applyPending.exchange(false, std::memory_order_acq_rel)) {
+        shouldApply = true;
     }
     ReleaseSRWLockExclusive(&g_applyLock);
 
     if (shouldApply && !g_unloading.load(std::memory_order_acquire)) {
         if (!Wh_ApplyHookOperations()) {
-            Wh_Log(L"Wh_ApplyHookOperations failed in ApplyHooksWhenAllowed");
+            Wh_Log(L"Wh_ApplyHookOperations failed in ApplyPendingHooksNow");
         }
+    }
+}
+
+DWORD WINAPI DeferredHookApplyWorkItem(LPVOID /*param*/) {
+    struct Guard {
+        ~Guard() {
+            g_applyWorkQueued.store(false, std::memory_order_release);
+            g_activeHookCalls.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    } guard;
+    if (!g_unloading.load(std::memory_order_acquire)) {
+        ApplyPendingHooksNow();
+    }
+    return 0;
+}
+
+void QueueDeferredHookApply() {
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (g_applyWorkQueued.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    g_activeHookCalls.fetch_add(1, std::memory_order_acq_rel);
+    if (g_unloading.load(std::memory_order_acquire)) {
+        g_applyWorkQueued.store(false, std::memory_order_release);
+        g_activeHookCalls.fetch_sub(1, std::memory_order_acq_rel);
+        return;
+    }
+    if (!QueueUserWorkItem(DeferredHookApplyWorkItem, nullptr, WT_EXECUTEDEFAULT)) {
+        g_applyWorkQueued.store(false, std::memory_order_release);
+        g_activeHookCalls.fetch_sub(1, std::memory_order_acq_rel);
+        Wh_Log(L"QueueUserWorkItem failed for deferred hook apply (%lu)",
+               GetLastError());
+    }
+}
+
+void ApplyHooksWhenAllowed() {
+    // Wh_ApplyHookOperations may only run after Wh_ModInit has returned;
+    // Wh_ModAfterInit applies what was queued before it. Avoid calling
+    // Wh_ApplyHookOperations synchronously inside LoadLibraryExW_Hook; queue a
+    // refcounted worker item instead.
+    bool shouldQueue = false;
+    AcquireSRWLockExclusive(&g_applyLock);
+    if (!g_unloading.load(std::memory_order_acquire)) {
+        g_applyPending.store(true, std::memory_order_release);
+        if (g_afterInit.load(std::memory_order_acquire)) {
+            shouldQueue = true;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_applyLock);
+
+    if (shouldQueue && !g_unloading.load(std::memory_order_acquire)) {
+        QueueDeferredHookApply();
     }
 }
 
@@ -774,6 +825,9 @@ HMODULE WINAPI LoadLibraryExW_Hook(LPCWSTR fileName,
 BOOL Wh_ModInit() {
     Wh_Log(L"Init");
     g_unloading.store(false, std::memory_order_release);
+    g_afterInit.store(false, std::memory_order_release);
+    g_applyPending.store(false, std::memory_order_release);
+    g_applyWorkQueued.store(false, std::memory_order_release);
     g_activeHookCalls.store(0, std::memory_order_release);
 
     HMODULE kernelBase = GetModuleHandleW(L"kernelbase.dll");
@@ -799,20 +853,11 @@ BOOL Wh_ModInit() {
 }
 
 void Wh_ModAfterInit() {
-    bool shouldApply = false;
     AcquireSRWLockExclusive(&g_applyLock);
     g_afterInit.store(true, std::memory_order_release);
-    if (!g_unloading.load(std::memory_order_acquire) &&
-        g_applyPending.exchange(false, std::memory_order_acq_rel)) {
-        shouldApply = true;
-    }
     ReleaseSRWLockExclusive(&g_applyLock);
 
-    if (shouldApply && !g_unloading.load(std::memory_order_acquire)) {
-        if (!Wh_ApplyHookOperations()) {
-            Wh_Log(L"Wh_ApplyHookOperations failed in Wh_ModAfterInit");
-        }
-    }
+    ApplyPendingHooksNow();
 }
 
 void Wh_ModBeforeUninit() {

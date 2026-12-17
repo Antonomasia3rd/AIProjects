@@ -57,6 +57,7 @@ function Test-ReviewScanPathExcluded {
                 $ExclusionPaths = @($prefs.ExclusionPath)
                 $ExclusionExtensions = @($prefs.ExclusionExtension)
             } catch {
+                Write-Warning ("Unable to query Defender exclusions via Get-MpPreference: " + $_.Exception.Message)
                 return $false
             }
         }

@@ -1122,24 +1122,11 @@ static class DNSAutoUpdate
     {
         if (sid == null)
             return false;
-        if (sid.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) ||
-            sid.IsWellKnown(WellKnownSidType.LocalSystemSid))
-            return true;
-        if (IsCurrentProcessElevated())
-        {
-            try
-            {
-                using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
-                {
-                    if (identity != null && identity.User != null && identity.User.Equals(sid))
-                        return true;
-                }
-            }
-            catch
-            {
-            }
-        }
-        return false;
+        // Do not accept identity.User when elevated: an unelevated split-token
+        // process of the same admin user shares identity.User and could squat
+        // the control event before elevation.
+        return sid.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) ||
+            sid.IsWellKnown(WellKnownSidType.LocalSystemSid);
     }
 
     static void VerifyExistingControlEventSecurity(EventWaitHandle handle, string name)

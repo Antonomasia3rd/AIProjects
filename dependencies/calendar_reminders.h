@@ -120,7 +120,7 @@ inline std::vector<Occurrence> Due(const State& state,const std::vector<Occurren
     std::set<std::wstring> unique;
     for(const auto& event:events){if(!ValidOccurrence(event)||(!settings.includeAllDay&&event.allDay)||Expiry(event)<=now)continue;
         const auto key=OccurrenceKey(event);const auto at=event.startUtc-static_cast<UTC>(settings.leadMinutes)*60;
-        const bool inWindow=settings.leadMinutes>0?(now>=at&&now<event.startUtc):(now>=at&&now-at<=90);
+        const bool inWindow=settings.leadMinutes>0?(now>=at&&now<Expiry(event)):(now>=at&&now-at<=180);
         if(!inWindow||Delivered(state,key)||!unique.insert(key).second)continue;
         due.push_back(event);
     }

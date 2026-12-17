@@ -330,6 +330,7 @@ std::atomic<bool> g_msgWindowReady{false};
 HANDLE g_thread = nullptr;
 std::atomic<DWORD> g_threadId{0};
 std::atomic<bool> g_threadTimedOut{false};
+std::atomic<bool> g_hookDrainTimedOut{false};
 HWND g_msgWindow = nullptr;
 std::atomic<HWND> g_msgWindowAtomic{nullptr};
 HANDLE g_ctfmonActiveEvent = nullptr;
@@ -357,6 +358,7 @@ bool g_twinuiHookInstalled = false;
 bool g_twinuiHookGaveUp = false;
 int g_twinuiHookAttempts = 0;
 std::atomic<LONG> g_activeGestureTargetCalls{0};
+std::atomic<LONG> g_activeHookApplies{0};
 
 using PfnQueryUserNotificationState = HRESULT(WINAPI*)(int* state);
 using PfnGetDpiForMonitor = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
@@ -681,13 +683,21 @@ void TryInstallTwinuiSuppressionHook() {
     }
 
     // Release g_twinuiHookLock before Wh_ApplyHookOperations to avoid
-    // lock-order inversion deadlocks with Wh_ModBeforeUninit.
-    const bool shuttingDownBeforeApply =
-        g_shuttingDown.load(std::memory_order_acquire);
-    ReleaseSRWLockExclusive(&g_twinuiHookLock);
-    if (shuttingDownBeforeApply) {
+    // lock-order inversion deadlocks with Wh_ModBeforeUninit, but increment
+    // g_activeHookApplies under the lock so Wh_ModBeforeUninit can fence
+    // against any in-flight Wh_ApplyHookOperations call.
+    if (g_shuttingDown.load(std::memory_order_acquire)) {
+        ReleaseSRWLockExclusive(&g_twinuiHookLock);
         return;
     }
+    g_activeHookApplies.fetch_add(1, std::memory_order_acq_rel);
+    ReleaseSRWLockExclusive(&g_twinuiHookLock);
+
+    struct HookApplyGuard {
+        ~HookApplyGuard() {
+            g_activeHookApplies.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    } hookApplyGuard;
 
     const bool applied =
         !g_shuttingDown.load(std::memory_order_acquire) &&
@@ -1853,6 +1863,8 @@ BOOL Wh_ModInit() {
     }
 
     g_threadTimedOut.store(false, std::memory_order_release);
+    g_hookDrainTimedOut.store(false, std::memory_order_release);
+    g_activeHookApplies.store(0, std::memory_order_release);
     g_msgWindowReady.store(false, std::memory_order_release);
     g_msgWindowAtomic.store(nullptr, std::memory_order_release);
     DWORD threadId = 0;
@@ -1938,21 +1950,25 @@ void StopWorkerThreadBounded(DWORD timeoutMs) {
 
 void DrainActiveGestureTargetCalls(const wchar_t* phase) {
     const ULONGLONG drainDeadline = GetTickCount64() + 2000;
-    while (g_activeGestureTargetCalls.load(std::memory_order_acquire) > 0 &&
+    while ((g_activeGestureTargetCalls.load(std::memory_order_acquire) > 0 ||
+            g_activeHookApplies.load(std::memory_order_acquire) > 0) &&
            GetTickCount64() < drainDeadline) {
         Sleep(1);
     }
 
-    const LONG remaining = g_activeGestureTargetCalls.load(std::memory_order_acquire);
-    if (remaining > 0) {
-        g_threadTimedOut.store(true, std::memory_order_release);
+    const LONG remainingHooks =
+        g_activeGestureTargetCalls.load(std::memory_order_acquire);
+    const LONG remainingApplies =
+        g_activeHookApplies.load(std::memory_order_acquire);
+    if (remainingHooks > 0 || remainingApplies > 0) {
+        g_hookDrainTimedOut.store(true, std::memory_order_release);
         HMODULE pinned = nullptr;
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                 GET_MODULE_HANDLE_EX_FLAG_PIN,
             reinterpret_cast<LPCWSTR>(&DrainActiveGestureTargetCalls), &pinned);
-        Wh_Log(L"%s timed out waiting for %ld GetGestureTarget hook call(s); pinning module.",
-               phase, remaining);
+        Wh_Log(L"%s timed out waiting for %ld GetGestureTarget hook call(s) and %ld hook apply operation(s); pinning module.",
+               phase, remainingHooks, remainingApplies);
     }
 }
 
@@ -1971,7 +1987,8 @@ void Wh_ModUninit() {
     StopWorkerThreadBounded(5000);
     DrainActiveGestureTargetCalls(L"Wh_ModUninit");
 
-    if (!g_threadTimedOut.load(std::memory_order_acquire)) {
+    if (!g_threadTimedOut.load(std::memory_order_acquire) &&
+        !g_hookDrainTimedOut.load(std::memory_order_acquire)) {
         if (g_readyEvent) {
             CloseHandle(g_readyEvent);
             g_readyEvent = nullptr;

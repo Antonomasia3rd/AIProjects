@@ -8,7 +8,22 @@ import { APP_VERSION } from "./version.js";
 import { BUILD_FINGERPRINT } from "./buildFingerprint.js";
 import { getActiveSelfUpdateCommandId, hasActiveSelfUpdate, prepareSelfUpdate } from "./selfUpdate.js";
 
-const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const wait = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 
 function allowedUsers(): Set<string> {
   return new Set(
@@ -46,9 +61,15 @@ function windowsBuildNumber(): number | null {
 function runProcess(
   file: string,
   args: string[],
-  timeoutMs = 20_000
+  timeoutMs = 20_000,
+  signal?: AbortSignal
 ): Promise<{ stdout: string; stderr: string; code: number }> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error(`${file} aborted before start`));
+      return;
+    }
+
     const child = spawn(file, args, {
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"]
@@ -59,12 +80,28 @@ function runProcess(
     let stderr = "";
     let settled = false;
 
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.kill();
+      reject(new Error(`${file} aborted during shutdown`));
+    };
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    };
+
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
+      cleanup();
       child.kill();
       reject(new Error(`${file} timed out after ${timeoutMs} ms`));
     }, timeoutMs);
+
+    signal?.addEventListener("abort", onAbort, { once: true });
 
     child.stdout.on("data", (chunk) => {
       if (stdout.length < maxOutputBytes) {
@@ -80,20 +117,20 @@ function runProcess(
     child.on("error", (error) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      cleanup();
       reject(error);
     });
 
     child.on("close", (code) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      cleanup();
       resolve({ stdout: stdout.trim(), stderr: stderr.trim(), code: code ?? -1 });
     });
   });
 }
 
-async function powershell(script: string): Promise<string> {
+async function powershell(script: string, signal?: AbortSignal): Promise<string> {
   if (process.platform !== "win32") {
     throw new Error("This computer action is currently implemented for Windows only.");
   }
@@ -108,7 +145,9 @@ async function powershell(script: string): Promise<string> {
       "Bypass",
       "-Command",
       script
-    ]
+    ],
+    20_000,
+    signal
   );
 
   if (result.code !== 0) {
@@ -154,12 +193,12 @@ if (-not [NifibotPower]::SetSuspendState($false, $false, $false)) {
   }, 4_000);
 }
 
-async function lockWindows(): Promise<string> {
+async function lockWindows(signal?: AbortSignal): Promise<string> {
   if (process.platform !== "win32") {
     throw new Error("Lock is currently implemented for Windows only.");
   }
 
-  const result = await runProcess("rundll32.exe", ["user32.dll,LockWorkStation"], 10_000);
+  const result = await runProcess("rundll32.exe", ["user32.dll,LockWorkStation"], 10_000, signal);
   if (result.code !== 0) {
     throw new Error(result.stderr || `LockWorkStation exited with ${result.code}`);
   }
@@ -181,7 +220,10 @@ const POWER_MODE_GUIDS: Record<string, { guid: string; label: string }> = {
   }
 };
 
-async function setWindowsPowerMode(payload: Record<string, unknown>): Promise<ActionResult> {
+async function setWindowsPowerMode(
+  payload: Record<string, unknown>,
+  signal?: AbortSignal
+): Promise<ActionResult> {
   if (process.platform !== "win32") {
     throw new Error("Power-mode control is currently implemented for Windows only.");
   }
@@ -231,7 +273,7 @@ ${dc ? "$r=[NifibotPowerMode]::SetDC([ref]$mode); if($r -ne 0){throw \"PowerSetU
 $results -join '; '
 `;
 
-  const output = await powershell(script);
+  const output = await powershell(script, signal);
 
   return {
     summary: `Power mode set to ${mode.label} for ${appliesTo}.`,
@@ -247,7 +289,8 @@ $results -join '; '
 
 async function executeAction(
   command: ComputerCommandRow,
-  onScheduleSleep: () => void
+  onScheduleSleep: () => void,
+  signal?: AbortSignal
 ): Promise<ActionResult> {
   if (command.action === "status") {
     return {
@@ -269,7 +312,7 @@ async function executeAction(
   }
 
   if (command.action === "lock") {
-    return { summary: await lockWindows() };
+    return { summary: await lockWindows(signal) };
   }
 
   if (command.action === "sleep") {
@@ -284,7 +327,7 @@ async function executeAction(
   }
 
   if (command.action === "settings") {
-    return setWindowsPowerMode(command.payload);
+    return setWindowsPowerMode(command.payload, signal);
   }
 
   throw new Error(`Unsupported computer action: ${command.action}`);
@@ -292,6 +335,7 @@ async function executeAction(
 
 export class ComputerAgent {
   private stopping = false;
+  private stopController = new AbortController();
   private loopPromise: Promise<void> | null = null;
   private sleepTimers = new Set<ReturnType<typeof setTimeout>>();
   private cancelHandles = new Set<() => void | Promise<void>>();
@@ -308,6 +352,7 @@ export class ComputerAgent {
     if (!config.COMPUTER_CONTROL_ENABLED || this.loopPromise) return;
 
     this.stopping = false;
+    this.stopController = new AbortController();
     await this.heartbeat();
     this.loopPromise = this.runLoop(Date.now());
 
@@ -319,6 +364,7 @@ export class ComputerAgent {
 
   async stop(): Promise<void> {
     this.stopping = true;
+    this.stopController.abort();
     for (const timer of this.sleepTimers) {
       clearTimeout(timer);
     }
@@ -458,19 +504,53 @@ export class ComputerAgent {
     throw lastError;
   }
 
+  private async refreshClaimedCommand(commandId: string): Promise<void> {
+    if (this.stopping || this.stopController.signal.aborted) return;
+    try {
+      await db.query(
+        `
+        UPDATE computer_commands
+        SET claimed_at = clock_timestamp()
+        WHERE id = $1
+          AND claimed_by = $2
+          AND status = 'claimed'
+        `,
+        [commandId, config.NODE_ID]
+      );
+    } catch (error) {
+      if (!this.stopping && !this.stopController.signal.aborted) {
+        log.warn(
+          { err: error, commandId, node: config.NODE_ID },
+          "Failed to refresh claimed_at lease for active computer command"
+        );
+      }
+    }
+  }
+
   private async releaseClaimed(commandId: string): Promise<void> {
-    await db.query(
-      `
-      UPDATE computer_commands
-      SET status = 'pending',
-          claimed_by = NULL,
-          claimed_at = NULL
-      WHERE id = $1
-        AND claimed_by = $2
-        AND status = 'claimed'
-      `,
-      [commandId, config.NODE_ID]
-    );
+    try {
+      await db.query(
+        `
+        UPDATE computer_commands
+        SET status = 'pending',
+            claimed_by = NULL,
+            claimed_at = NULL
+        WHERE id = $1
+          AND claimed_by = $2
+          AND status = 'claimed'
+        `,
+        [commandId, config.NODE_ID]
+      );
+    } catch (error) {
+      if (this.stopping || this.stopController.signal.aborted) {
+        log.debug(
+          { err: error, commandId, node: config.NODE_ID },
+          "Ignoring DB error while releasing claimed command during shutdown"
+        );
+        return;
+      }
+      throw error;
+    }
   }
 
   private async prepareUpdateAction(command: ComputerCommandRow): Promise<ActionResult> {
@@ -596,13 +676,17 @@ export class ComputerAgent {
       result =
         command.action === "self_update"
           ? await this.prepareUpdateAction(command)
-          : await executeAction(command, () => {
-              if (this.stopping) return;
-              const timer = scheduleWindowsSleep(() => {
-                this.sleepTimers.delete(timer);
-              }, this.onBeforeSleep);
-              this.sleepTimers.add(timer);
-            });
+          : await executeAction(
+              command,
+              () => {
+                if (this.stopping) return;
+                const timer = scheduleWindowsSleep(() => {
+                  this.sleepTimers.delete(timer);
+                }, this.onBeforeSleep);
+                this.sleepTimers.add(timer);
+              },
+              this.stopController.signal
+            );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       await this.complete(command, "failed", {
@@ -658,26 +742,18 @@ export class ComputerAgent {
   private async runLoop(initialHeartbeatAt = 0): Promise<void> {
     let lastHeartbeat = initialHeartbeatAt;
 
-    while (!this.stopping) {
+    while (!this.stopping && !this.stopController.signal.aborted) {
       try {
         if (Date.now() - lastHeartbeat >= config.COMPUTER_AGENT_HEARTBEAT_MS) {
           await this.heartbeat();
           const activeUpdateId = getActiveSelfUpdateCommandId();
           if (activeUpdateId) {
-            await db.query(
-              `
-              UPDATE computer_commands
-              SET claimed_at = clock_timestamp()
-              WHERE id = $1
-                AND claimed_by = $2
-                AND status = 'claimed'
-                AND action = 'self_update'
-              `,
-              [activeUpdateId, config.NODE_ID]
-            ).catch(() => undefined);
+            await this.refreshClaimedCommand(activeUpdateId);
           }
           lastHeartbeat = Date.now();
         }
+
+        if (this.stopping || this.stopController.signal.aborted) break;
 
         await db.query(
           `
@@ -701,17 +777,26 @@ export class ComputerAgent {
           [config.NODE_ID]
         );
 
+        if (this.stopping || this.stopController.signal.aborted) break;
+
         const command = await this.claimNext();
         if (command) {
           const heartbeatTimer = setInterval(() => {
-            if (this.stopping || this.heartbeatInFlight) return;
+            if (this.stopping || this.stopController.signal.aborted || this.heartbeatInFlight) return;
             this.heartbeatInFlight = true;
             void this.heartbeat()
-              .then(() => {
+              .then(async () => {
+                await this.refreshClaimedCommand(command.id);
+                const activeUpdateId = getActiveSelfUpdateCommandId();
+                if (activeUpdateId && activeUpdateId !== command.id) {
+                  await this.refreshClaimedCommand(activeUpdateId);
+                }
                 lastHeartbeat = Date.now();
               })
               .catch((hbError) => {
-                log.warn({ err: hbError, node: config.NODE_ID }, "Periodic heartbeat during command execution failed");
+                if (!this.stopping && !this.stopController.signal.aborted) {
+                  log.warn({ err: hbError, node: config.NODE_ID }, "Periodic heartbeat during command execution failed");
+                }
               })
               .finally(() => {
                 this.heartbeatInFlight = false;
@@ -726,10 +811,12 @@ export class ComputerAgent {
           continue;
         }
       } catch (error) {
-        log.warn({ err: error, node: config.NODE_ID }, "Computer agent poll failed");
+        if (!this.stopping && !this.stopController.signal.aborted) {
+          log.warn({ err: error, node: config.NODE_ID }, "Computer agent poll failed");
+        }
       }
 
-      await wait(config.COMPUTER_AGENT_POLL_MS);
+      await wait(config.COMPUTER_AGENT_POLL_MS, this.stopController.signal);
     }
   }
 }

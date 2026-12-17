@@ -534,11 +534,29 @@ static bool CopyPngFileAtomically(const std::wstring& sourcePath, const std::wst
     return WriteWholeFileBytes(targetPath, bytes);
 }
 
+#include <unordered_set>
+
 static bool DeleteDirectoryTree(const std::wstring& dir)
 {
     const DWORD dirAttrs = GetFileAttributesW(dir.c_str());
-    if (dirAttrs != INVALID_FILE_ATTRIBUTES && (dirAttrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+    if (dirAttrs == INVALID_FILE_ATTRIBUTES)
+    {
+        const DWORD err = GetLastError();
+        return err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND;
+    }
+    if ((dirAttrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
         return RemoveDirectoryW(dir.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND;
+
+    bool allChildrenDeleted = true;
+    DWORD firstChildError = ERROR_SUCCESS;
+    auto recordChildError = [&](DWORD err)
+    {
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
+            return;
+        allChildrenDeleted = false;
+        if (firstChildError == ERROR_SUCCESS)
+            firstChildError = err == ERROR_SUCCESS ? ERROR_GEN_FAILURE : err;
+    };
 
     std::wstring pattern = dir + L"\\*";
     WIN32_FIND_DATAW data{};
@@ -555,21 +573,128 @@ static bool DeleteDirectoryTree(const std::wstring& dir)
             if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
             {
                 if ((data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
-                    RemoveDirectoryW(child.c_str());
+                {
+                    if (!RemoveDirectoryW(child.c_str()))
+                        recordChildError(GetLastError());
+                }
                 else
-                    DeleteDirectoryTree(child);
+                {
+                    if (!DeleteDirectoryTree(child))
+                        recordChildError(GetLastError());
+                }
             }
             else
-                DeleteFileW(child.c_str());
+            {
+                if (!DeleteFileW(child.c_str()))
+                {
+                    DWORD err = GetLastError();
+                    if ((data.dwFileAttributes & FILE_ATTRIBUTE_READONLY) != 0 &&
+                        SetFileAttributesW(child.c_str(), data.dwFileAttributes & ~FILE_ATTRIBUTE_READONLY) &&
+                        DeleteFileW(child.c_str()))
+                    {
+                        err = ERROR_SUCCESS;
+                    }
+                    if (err != ERROR_SUCCESS)
+                        recordChildError(err);
+                }
+            }
         } while (FindNextFileW(find, &data));
 
         FindClose(find);
     }
+    else
+    {
+        const DWORD err = GetLastError();
+        if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND)
+            recordChildError(err);
+    }
 
-    return RemoveDirectoryW(dir.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND;
+    if (!RemoveDirectoryW(dir.c_str()))
+    {
+        const DWORD err = GetLastError();
+        if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND)
+        {
+            SetLastError(err);
+            return false;
+        }
+    }
+
+    if (!allChildrenDeleted)
+    {
+        SetLastError(firstChildError);
+        return false;
+    }
+    return true;
 }
 
 static std::mutex g_assetCacheMutex;
+static std::unordered_set<std::wstring> g_activeAssetCacheStagingDirs;
+
+static std::wstring AssetCacheStagingDirKey(const std::wstring& path)
+{
+    size_t slash = path.find_last_of(L"\\/");
+    return ToLowerCopy(slash == std::wstring::npos ? path : path.substr(slash + 1));
+}
+
+struct ScopedActiveAssetCacheStagingDir
+{
+    std::wstring key;
+
+    explicit ScopedActiveAssetCacheStagingDir(const std::wstring& stagingPath)
+        : key(AssetCacheStagingDirKey(stagingPath))
+    {
+        if (!key.empty())
+        {
+            std::lock_guard<std::mutex> lock(g_assetCacheMutex);
+            g_activeAssetCacheStagingDirs.insert(key);
+        }
+    }
+
+    ~ScopedActiveAssetCacheStagingDir()
+    {
+        if (!key.empty())
+        {
+            std::lock_guard<std::mutex> lock(g_assetCacheMutex);
+            g_activeAssetCacheStagingDirs.erase(key);
+        }
+    }
+
+    ScopedActiveAssetCacheStagingDir(const ScopedActiveAssetCacheStagingDir&) = delete;
+    ScopedActiveAssetCacheStagingDir& operator=(const ScopedActiveAssetCacheStagingDir&) = delete;
+};
+
+struct ScopedAssetCacheProcessMutex
+{
+    HANDLE handle = nullptr;
+    bool locked = false;
+
+    explicit ScopedAssetCacheProcessMutex(const std::wstring& cacheDir)
+    {
+        std::wstring normalized;
+        std::wstring mutexName;
+        if (aip::named_objects::NormalizeFileIdentity(cacheDir, normalized) &&
+            aip::named_objects::CurrentUserScopedName(L"AssetCache", normalized, mutexName))
+        {
+            handle = aip::named_objects::CreateCurrentUserScopedMutex(mutexName, FALSE);
+            if (handle != nullptr)
+            {
+                const DWORD waitResult = WaitForSingleObject(handle, 5000);
+                locked = (waitResult == WAIT_OBJECT_0 || waitResult == WAIT_ABANDONED);
+            }
+        }
+    }
+
+    ~ScopedAssetCacheProcessMutex()
+    {
+        if (locked && handle != nullptr)
+            ReleaseMutex(handle);
+        if (handle != nullptr)
+            CloseHandle(handle);
+    }
+
+    ScopedAssetCacheProcessMutex(const ScopedAssetCacheProcessMutex&) = delete;
+    ScopedAssetCacheProcessMutex& operator=(const ScopedAssetCacheProcessMutex&) = delete;
+};
 
 static void PruneGeneratedAssetCache(const std::wstring& exeDir)
 {
@@ -591,6 +716,11 @@ static void PruneGeneratedAssetCache(const std::wstring& exeDir)
     if (find == INVALID_HANDLE_VALUE)
         return;
 
+    FILETIME nowFt{};
+    GetSystemTimeAsFileTime(&nowFt);
+    const unsigned long long nowTime = FileTimeToUInt64(nowFt);
+    constexpr unsigned long long kTransientGrace100Ns = 60ULL * 10000000ULL;
+
     std::vector<CacheDirCandidate> candidates;
     std::vector<std::wstring> staleTransientDirs;
     do
@@ -604,7 +734,11 @@ static void PruneGeneratedAssetCache(const std::wstring& exeDir)
             name.find(L".save.") != std::wstring::npos ||
             name.find(L".precache.") != std::wstring::npos)
         {
-            staleTransientDirs.push_back(root + L"\\" + name);
+            const std::wstring lowered = ToLowerCopy(name);
+            const unsigned long long writeTime = FileTimeToUInt64(data.ftLastWriteTime);
+            const bool recentlyWritten = (nowTime < writeTime) || ((nowTime - writeTime) < kTransientGrace100Ns);
+            if (g_activeAssetCacheStagingDirs.count(lowered) == 0 && !recentlyWritten)
+                staleTransientDirs.push_back(root + L"\\" + name);
             continue;
         }
 
@@ -844,29 +978,49 @@ static bool PublishGeneratedAssetCacheDir(
     const std::wstring& cacheDir,
     const wchar_t* logContext)
 {
+    ScopedAssetCacheProcessMutex processLock(cacheDir);
     std::wstring retiredCacheDir;
-    if (GetFileAttributesW(cacheDir.c_str()) != INVALID_FILE_ATTRIBUTES)
+
+    for (int attempt = 0; attempt < 2; ++attempt)
     {
-        std::wstring candidate = cacheDir + L".old." + NewUniqueSwapNonce();
-        if (MoveFileExW(cacheDir.c_str(), candidate.c_str(), MOVEFILE_WRITE_THROUGH))
+        if (GetFileAttributesW(cacheDir.c_str()) != INVALID_FILE_ATTRIBUTES)
         {
-            retiredCacheDir = std::move(candidate);
-        }
-        else
-        {
-            LogWin32Failure(L"MoveFileExW(cache retire)");
-            if (!DeleteDirectoryTree(cacheDir) &&
-                GetFileAttributesW(cacheDir.c_str()) != INVALID_FILE_ATTRIBUTES)
+            if (!retiredCacheDir.empty())
             {
-                LogWin32Failure(L"DeleteDirectoryTree(cache retire)");
-                DeleteDirectoryTree(stagingCacheDir);
-                return false;
+                DeleteDirectoryTree(retiredCacheDir);
+                retiredCacheDir.clear();
+            }
+
+            std::wstring candidate = cacheDir + L".old." + NewUniqueSwapNonce();
+            if (MoveFileExW(cacheDir.c_str(), candidate.c_str(), MOVEFILE_WRITE_THROUGH))
+            {
+                retiredCacheDir = std::move(candidate);
+            }
+            else
+            {
+                LogWin32Failure(L"MoveFileExW(cache retire)");
+                if (!DeleteDirectoryTree(cacheDir) &&
+                    GetFileAttributesW(cacheDir.c_str()) != INVALID_FILE_ATTRIBUTES)
+                {
+                    LogWin32Failure(L"DeleteDirectoryTree(cache retire)");
+                    DeleteDirectoryTree(stagingCacheDir);
+                    return false;
+                }
             }
         }
-    }
 
-    if (!MoveFileExW(stagingCacheDir.c_str(), cacheDir.c_str(), MOVEFILE_WRITE_THROUGH))
-    {
+        if (MoveFileExW(stagingCacheDir.c_str(), cacheDir.c_str(), MOVEFILE_WRITE_THROUGH))
+        {
+            if (!retiredCacheDir.empty())
+                DeleteDirectoryTree(retiredCacheDir);
+            return true;
+        }
+
+        const DWORD publishErr = GetLastError();
+        if (publishErr == ERROR_ALREADY_EXISTS && attempt == 0)
+            continue;
+
+        SetLastError(publishErr);
         LogWin32Failure(logContext);
         DeleteDirectoryTree(stagingCacheDir);
         if (!retiredCacheDir.empty())
@@ -883,11 +1037,8 @@ static bool PublishGeneratedAssetCacheDir(
         return false;
     }
 
-    if (!retiredCacheDir.empty())
-    {
-        DeleteDirectoryTree(retiredCacheDir);
-    }
-    return true;
+    DeleteDirectoryTree(stagingCacheDir);
+    return false;
 }
 
 static void SaveGeneratedAssetCache(
@@ -903,6 +1054,7 @@ static void SaveGeneratedAssetCache(
 
     std::wstring cacheDir = GeneratedAssetCacheDir(exeDir, stateKey);
     std::wstring stagingCacheDir = cacheDir + L".save." + NewLiveTileAssetToken();
+    ScopedActiveAssetCacheStagingDir activeStagingGuard(stagingCacheDir);
     DeleteDirectoryTree(stagingCacheDir);
 
     bool savedAny = false;
@@ -1960,6 +2112,7 @@ static bool RenderWallpaperToGeneratedAssetCache(
 
     std::wstring cacheDir = GeneratedAssetCacheDir(exeDir, stateKey);
     std::wstring stagingCacheDir = cacheDir + L".precache." + NewLiveTileAssetToken();
+    ScopedActiveAssetCacheStagingDir activeStagingGuard(stagingCacheDir);
     DeleteDirectoryTree(stagingCacheDir);
 
     WallpaperBitmapLoadInfo wallpaperLoadInfo{};

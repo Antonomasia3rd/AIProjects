@@ -2985,13 +2985,14 @@ async function connectBot () {
     try {
       const events = typeof previousClient.eventNames === 'function' ? previousClient.eventNames() : []
       for (const evt of events) {
-        if (evt !== 'close' && evt !== 'end' && evt !== 'error') {
+        if (evt !== 'error') {
           previousClient.removeAllListeners?.(evt)
         }
       }
-      if (typeof previousClient.listenerCount === 'function' && previousClient.listenerCount('error') === 0) {
-        previousClient.on?.('error', () => {})
-      }
+      previousClient.removeAllListeners?.('close')
+      previousClient.removeAllListeners?.('end')
+      previousClient.removeAllListeners?.('error')
+      previousClient.on?.('error', () => {})
     } catch {}
   }
   resetConnectionState()

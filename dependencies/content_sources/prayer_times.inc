@@ -92,7 +92,7 @@ inline bool CivilOffset(const std::wstring& clock, Date date, UTC instant, int& 
     int hour=0,minute=0; Integer(clock.substr(0,2),hour); Integer(clock.substr(3,2),minute);
     if (hour > 23 || minute > 59) return false;
     const UTC subMinute = ((instant % 60) + 60) % 60;
-    const UTC instantMinute = instant - subMinute;
+    const UTC instantMinute = subMinute >= 30 ? instant + (60 - subMinute) : instant - subMinute;
     const UTC delta = CivilDay(date)*86400 + hour*3600 + minute*60 - instantMinute;
     const UTC sameDay = delta/60, nextDay = sameDay+1440;
     const bool sameValid = sameDay >= -840 && sameDay <= 840, nextValid = allowNextDate && nextDay >= -840 && nextDay <= 840;

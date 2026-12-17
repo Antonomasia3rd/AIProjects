@@ -550,8 +550,8 @@ static bool InitializeSettings(
 
 // ---------------------------------------------------------------------------
 // GUIDs — all verified from CharmBar.exe disassembly.
-// IMPORTANT: QueryService(this, rdx=SID, r8=IID, r9=ppv)
-//            rdx and r8 are the REVERSE of what you might expect from docs.
+// ABI: QueryService(rcx=this, rdx=guidService (SID), r8=riid (IID), r9=ppv)
+//      Matches the standard documented IServiceProvider::QueryService order.
 // ---------------------------------------------------------------------------
 
 // CoCreateInstance: CLSID_ImmersiveShell
