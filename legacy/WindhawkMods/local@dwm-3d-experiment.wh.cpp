@@ -1489,9 +1489,15 @@ HRESULT CAnimatedTransitionVisual_OnStoryboardBegin_hook(CAnimatedTransitionVisu
         {
             return hr;
         }
-        auto& animData = g_transitionVisualMap[pThis];
-        needMatrix = compositor && !animData.matrix;
-        needEffect = compositor && !animData.effect;
+        auto it = g_transitionVisualMap.find(pThis);
+        const bool hasMatrix = (it != g_transitionVisualMap.end() && it->second.matrix != nullptr);
+        const bool hasEffect = (it != g_transitionVisualMap.end() && it->second.effect != nullptr);
+        if (!compositor && (!hasMatrix || !hasEffect))
+        {
+            return hr;
+        }
+        needMatrix = !hasMatrix;
+        needEffect = !hasEffect;
     }
 
     CMatrixTransform3dProxy* newMatrix = nullptr;
@@ -1534,22 +1540,28 @@ HRESULT CAnimatedTransitionVisual_OnStoryboardBegin_hook(CAnimatedTransitionVisu
         std::lock_guard<std::mutex> lock(g_mapsMutex);
         if (!g_unloading.load(std::memory_order_acquire))
         {
-            auto& animData = g_transitionVisualMap[pThis];
-            if (newMatrix && !animData.matrix)
+            auto it = g_transitionVisualMap.find(pThis);
+            const bool haveMatrix = (it != g_transitionVisualMap.end() && it->second.matrix != nullptr) || newMatrix != nullptr;
+            const bool haveEffect = (it != g_transitionVisualMap.end() && it->second.effect != nullptr) || newEffect != nullptr;
+            if (haveMatrix && haveEffect)
             {
-                animData.matrix = newMatrix;
-                newMatrix = nullptr;
+                auto& animData = (it != g_transitionVisualMap.end()) ? it->second : g_transitionVisualMap[pThis];
+                if (newMatrix && !animData.matrix)
+                {
+                    animData.matrix = newMatrix;
+                    newMatrix = nullptr;
+                }
+                if (newEffect && !animData.effect)
+                {
+                    animData.effect = newEffect;
+                    newEffect = nullptr;
+                }
+                animData.startTime = -1.0f;
+                localData = animData;
+                if (localData.matrix) localData.matrix->AddRef();
+                if (localData.effect) localData.effect->AddRef();
+                hasLocalData = true;
             }
-            if (newEffect && !animData.effect)
-            {
-                animData.effect = newEffect;
-                newEffect = nullptr;
-            }
-            animData.startTime = -1.0f;
-            localData = animData;
-            if (localData.matrix) localData.matrix->AddRef();
-            if (localData.effect) localData.effect->AddRef();
-            hasLocalData = true;
         }
     }
     releaseNewProxies();

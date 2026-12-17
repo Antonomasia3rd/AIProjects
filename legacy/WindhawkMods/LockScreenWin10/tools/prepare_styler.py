@@ -189,11 +189,12 @@ void Win10RemoveElement(InstanceHandle);""", 1)
     }
     std::wstring xaml =
         LR"(<ResourceDictionary''', 1)
-    # Acquire the worker reference before launching it; the original fork could
+    # Acquire the worker reference before launching it; older forks could
     # Release on the worker before the creator's AddRef ran.
-    source = source.replace("    HANDLE thread = CreateThread(", "    AddRef();\n    HANDLE thread = CreateThread(", 1)
-    source = source.replace("    if (thread) {\n        AddRef();\n        CloseHandle(thread);\n    }",
-                            "    if (thread) {\n        CloseHandle(thread);\n    } else {\n        Release();\n    }", 1)
+    if "    AddRef();\n    HANDLE thread = CreateThread(" not in source:
+        source = source.replace("    HANDLE thread = CreateThread(", "    AddRef();\n    HANDLE thread = CreateThread(", 1)
+        source = source.replace("    if (thread) {\n        AddRef();\n        CloseHandle(thread);\n    }",
+                                "    if (thread) {\n        CloseHandle(thread);\n    } else {\n        Release();\n    }", 1)
     # The inherited notification-styler statistics job is unrelated to this fork.
     begin = source.index("PTP_TIMER g_statsTimer;")
     end = source.index("BOOL Wh_ModInit()", begin)
