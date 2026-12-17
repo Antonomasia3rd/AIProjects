@@ -636,7 +636,7 @@ interfaces are validated only against the builds used during this project.
     Read-only diagnostic. Logs the window under the cursor on left-button down/up,
     its process/class/title/maximized state, and the first native USER hwndMoveSize
     observed for that target while the button is held. No mouse hook or input injection.
-- restoreLegacyEdgeSwipeGate: true
+- restoreLegacyEdgeSwipeGate: false
   $name: Restore legacy edge-swipe Tablet Mode gate (experimental)
   $description: >-
     Narrow experiment: reports Tablet Mode only to twinui.dll CEdgeUiManager::_LayoutEdgeUiInputs
@@ -751,7 +751,7 @@ interfaces are validated only against the builds used during this project.
     is silent, v0.3.5 uses the already-active CEdgeInvoker raw callbacks as a fallback
     transport for that exact edge input/invoker pair. This is mouse-only; touch and
     pointer handling are unchanged.
-- restoreLegacyTitlebarMouseInvocationGate: true
+- restoreLegacyTitlebarMouseInvocationGate: false
   $name: Restore legacy top-edge titlebar mouse invocation gate (experimental)
   $description: >-
     Build-specific compatibility gate for the native legacy titlebar listener.
@@ -763,7 +763,7 @@ interfaces are validated only against the builds used during this project.
     without modifying the persistent/global WNF state or directly showing/uncloaking
     any HWND. The original titlebar-disable byte is restored when leaving Tablet Mode
     or unloading.
-- restoreTabletTitlebarOverlay: true
+- restoreTabletTitlebarOverlay: false
   $name: Restore Tablet Mode titlebar overlay / hidden close button (experimental)
   $description: >-
     Forces only TitlebarOverlayHelpers::OverlayTitlebarsInTabletMode in twinui.dll and
@@ -5446,11 +5446,12 @@ bool InstallTaskViewDesktopBarHook() {
             Wh_Log(L"[tablet-taskview] hooking Task View's desktops check failed");
             return true;
         }
-        if (!Wh_ApplyHookOperations()) {
-            Wh_RemoveFunctionHook(base + code.desktopsEnabled);
-            Wh_Log(L"[tablet-taskview] Wh_ApplyHookOperations failed for Task View's desktops check");
-            return true;
-        }
+    }
+    if (!Wh_ApplyHookOperations()) {
+        ScopedPostInitHookLock hookLock;
+        Wh_RemoveFunctionHook(base + code.desktopsEnabled);
+        Wh_Log(L"[tablet-taskview] Wh_ApplyHookOperations failed for Task View's desktops check");
+        return true;
     }
     g_switcherHooked.store(true);
     Wh_Log(L"[tablet-taskview] Task View's desktop bar follows Tablet Mode (check %p, cache %p)",
@@ -12945,27 +12946,30 @@ DWORD WINAPI Windows10ThreadProc(void*) {
         if (CurrentProcessOwnsShell(false)) {
             if (!g_appResizeGuardQueued.load(std::memory_order_acquire)) {
                 SymbolCacheScope symbolCache;
-                ScopedPostInitHookLock hookLock;
-                if (!g_unloading.load(std::memory_order_acquire) &&
-                    InstallAppResizeGuardHook()) {
-                    if (!Wh_ApplyHookOperations()) {
-                        Wh_Log(L"[tablet-divider] Wh_ApplyHookOperations failed for divider crash guard");
+                bool queuedGuard = false;
+                {
+                    ScopedPostInitHookLock hookLock;
+                    if (!g_unloading.load(std::memory_order_acquire) &&
+                        InstallAppResizeGuardHook()) {
+                        queuedGuard = true;
                     }
+                }
+                if (queuedGuard && !Wh_ApplyHookOperations()) {
+                    Wh_Log(L"[tablet-divider] Wh_ApplyHookOperations failed for divider crash guard");
                 }
             }
             HMODULE ep = epTried ? nullptr : FindExplorerPatcherTaskbarModule();
             if (ep) {
                 epTried = true;
-                bool epApplied = false;
+                bool epQueued = false;
                 {
                     ScopedPostInitHookLock hookLock;
                     if (!g_unloading.load(std::memory_order_acquire) &&
-                        InstallTabletIconsExplorerPatcherHook(ep) &&
-                        Wh_ApplyHookOperations()) {
-                        epApplied = true;
+                        InstallTabletIconsExplorerPatcherHook(ep)) {
+                        epQueued = true;
                     }
                 }
-                if (epApplied) {
+                if (epQueued && Wh_ApplyHookOperations()) {
                     ListTabletIconsAgain();
                 }
             }

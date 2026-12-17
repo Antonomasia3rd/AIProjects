@@ -484,7 +484,25 @@ void SyncLegacyBatterySaverState(bool restoringStockOnUnload = false) {
     ReleaseSRWLockExclusive(&g_syncLock);
 }
 
+std::atomic<int> g_callbackInFlight{0};
+
+bool DrainPowerSettingCallbacks(DWORD maxWaitMs) {
+    const ULONGLONG deadline = GetTickCount64() + maxWaitMs;
+    while (g_callbackInFlight.load(std::memory_order_acquire) > 0) {
+        if (GetTickCount64() >= deadline) {
+            return false;
+        }
+        Sleep(10);
+    }
+    return true;
+}
+
 ULONG CALLBACK PowerSettingCallback(PVOID /*context*/, ULONG type, PVOID setting) {
+    struct CallbackGuard {
+        CallbackGuard() { g_callbackInFlight.fetch_add(1, std::memory_order_acq_rel); }
+        ~CallbackGuard() { g_callbackInFlight.fetch_sub(1, std::memory_order_acq_rel); }
+    } guard;
+
     if (g_unloading.load(std::memory_order_acquire)) {
         return ERROR_SUCCESS;
     }
@@ -619,9 +637,21 @@ void Wh_ModBeforeUninit() {
 void Wh_ModUninit() {
     g_unloading.store(true, std::memory_order_release);
     UnregisterPowerNotifications();
+    const bool drained = DrainPowerSettingCallbacks(2000);
 
     // Restore stock Windows 11 24H2 legacy state on unload.
     SyncLegacyBatterySaverState(/*restoringStockOnUnload=*/true);
+
+    if (!drained) {
+        HMODULE pinnedModule = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&PowerSettingCallback),
+            &pinnedModule);
+        Wh_Log(L"PowerSettingCallback still in flight during unload; pinning module");
+        return;
+    }
 
     g_powerSettingRegister = nullptr;
     g_powerSettingUnregister = nullptr;
