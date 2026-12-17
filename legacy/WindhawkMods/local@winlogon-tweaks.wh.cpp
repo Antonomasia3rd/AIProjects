@@ -546,6 +546,7 @@ constexpr wchar_t kPipeSddl[] = L"D:(A;;GA;;;SY)";  // LocalSystem only
 constexpr wchar_t kDwmPipePrefix[] = L"\\\\.\\pipe\\WinlogonTweaksDwmPipe_";
 constexpr wchar_t kDwmPipeSddl[] = L"D:(A;;GA;;;SY)(A;;GA;;;OW)";  // LocalSystem + DWM owner
 constexpr UINT32 kMilCmdNotifyRotationModeChange = 0x40000038u;
+constexpr UINT32 kMilCmdNotifyRotationModeChangeWin80 = 0x4000003Eu;
 constexpr ULONGLONG kDwmRotationFailsafeMs = 5000ULL;
 
 constexpr wchar_t kControlWindowClass[] = L"WinlogonTweaks.ControlWindow";
@@ -1754,17 +1755,38 @@ bool ResolveUdwmProcessAsyncDwmMessageFallbackPdb(HMODULE udwmModule,
     return found;
 }
 
+UINT32 ResolveMilCmdNotifyRotationModeChange() {
+    static const UINT32 cmdId = []() -> UINT32 {
+        using RtlGetVersion_t = LONG(NTAPI*)(OSVERSIONINFOW*);
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        if (ntdll) {
+            auto pRtlGetVersion = reinterpret_cast<RtlGetVersion_t>(
+                GetProcAddress(ntdll, "RtlGetVersion"));
+            OSVERSIONINFOW vi{};
+            vi.dwOSVersionInfoSize = sizeof(vi);
+            if (pRtlGetVersion && pRtlGetVersion(&vi) == 0 &&
+                vi.dwMajorVersion == 6 && vi.dwMinorVersion == 2) {
+                // Verified from Windows 8.0 (9200) uDWM!CWindowList::ProcessAsyncDwmMessage
+                // switch table: 0x4000003E (cbData == 8) -> CWindowList::RotationModeChange.
+                return kMilCmdNotifyRotationModeChangeWin80;
+            }
+        }
+        return kMilCmdNotifyRotationModeChange;
+    }();
+    return cmdId;
+}
+
 HRESULT DispatchDwmRotationModeChangeOnDwmThread(void* pWindowList,
                                                  bool entering) {
+    const UINT32 cmdId = ResolveMilCmdNotifyRotationModeChange();
     MilCmdNotifyRotationModeChange msg{};
-    msg.type = kMilCmdNotifyRotationModeChange;
+    msg.type = cmdId;
     msg.fEntering = entering ? 1u : 0u;
     // 5th arg (bFlag / fKernel) MUST be true: kernel-originated DWMCMDs like
-    // MILCMD_DWM_REDIRECTION_NOTIFYROTATIONMODECHANGE (0x40000038) are only
-    // dispatched on the trusted kernel branch; false returns E_NOTIMPL.
+    // MILCMD_DWM_REDIRECTION_NOTIFYROTATIONMODECHANGE are only dispatched on
+    // the trusted kernel branch; false returns E_NOTIMPL.
     return g_pUdwmProcessAsyncOriginal(
-        pWindowList, kMilCmdNotifyRotationModeChange, &msg,
-        static_cast<UINT32>(sizeof(msg)), true);
+        pWindowList, cmdId, &msg, static_cast<UINT32>(sizeof(msg)), true);
 }
 
 void TryRunPendingDwmRotationOnDwmThread(void* fallbackWindowList) {
