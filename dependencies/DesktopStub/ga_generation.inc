@@ -222,6 +222,23 @@ static bool IsHexToken(const std::wstring& value)
     return true;
 }
 
+static std::wstring NewUniqueSwapNonce()
+{
+    static std::atomic<unsigned long long> s_swapCounter{ 0 };
+    LARGE_INTEGER qpc{};
+    QueryPerformanceCounter(&qpc);
+    unsigned long long seq = s_swapCounter.fetch_add(1, std::memory_order_relaxed) + 1;
+    wchar_t token[64];
+    swprintf(
+        token,
+        _countof(token),
+        L"%lu_%016llX_%llX",
+        GetCurrentProcessId(),
+        static_cast<unsigned long long>(qpc.QuadPart),
+        seq);
+    return token;
+}
+
 static std::wstring NewLiveTileAssetToken()
 {
     if (g_renderContent && (g_renderContent->nativeQueue || !g_renderContent->secondaryTileId.empty()))
@@ -575,19 +592,32 @@ static void PruneGeneratedAssetCache(const std::wstring& exeDir)
         return;
 
     std::vector<CacheDirCandidate> candidates;
+    std::vector<std::wstring> staleTransientDirs;
     do
     {
         std::wstring name = data.cFileName;
         if (name == L"." || name == L".." ||
-            (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
-            name.size() != 16 ||
-            !IsHexToken(name))
+            (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0)
+            continue;
+
+        if (name.find(L".old.") != std::wstring::npos ||
+            name.find(L".save.") != std::wstring::npos ||
+            name.find(L".precache.") != std::wstring::npos)
+        {
+            staleTransientDirs.push_back(root + L"\\" + name);
+            continue;
+        }
+
+        if (name.size() != 16 || !IsHexToken(name))
             continue;
 
         candidates.push_back({ root + L"\\" + name, FileTimeToUInt64(data.ftLastWriteTime) });
     } while (FindNextFileW(find, &data));
 
     FindClose(find);
+
+    for (const auto& staleDir : staleTransientDirs)
+        DeleteDirectoryTree(staleDir);
 
     if (candidates.size() <= static_cast<size_t>(maxEntries))
         return;
@@ -817,14 +847,21 @@ static bool PublishGeneratedAssetCacheDir(
     std::wstring retiredCacheDir;
     if (GetFileAttributesW(cacheDir.c_str()) != INVALID_FILE_ATTRIBUTES)
     {
-        std::wstring candidate = cacheDir + L".old." + NewLiveTileAssetToken();
+        std::wstring candidate = cacheDir + L".old." + NewUniqueSwapNonce();
         if (MoveFileExW(cacheDir.c_str(), candidate.c_str(), MOVEFILE_WRITE_THROUGH))
         {
             retiredCacheDir = std::move(candidate);
         }
         else
         {
-            DeleteDirectoryTree(cacheDir);
+            LogWin32Failure(L"MoveFileExW(cache retire)");
+            if (!DeleteDirectoryTree(cacheDir) &&
+                GetFileAttributesW(cacheDir.c_str()) != INVALID_FILE_ATTRIBUTES)
+            {
+                LogWin32Failure(L"DeleteDirectoryTree(cache retire)");
+                DeleteDirectoryTree(stagingCacheDir);
+                return false;
+            }
         }
     }
 

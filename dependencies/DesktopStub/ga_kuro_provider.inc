@@ -76,8 +76,6 @@ struct ContentKuroProvider {
                             static const std::uint64_t kRejectedBackoffMs[]={300000ULL,900000ULL,3600000ULL,21600000ULL};
                             const std::size_t idx=(std::min)(static_cast<std::size_t>(control->rejectedStreak-1),sizeof(kRejectedBackoffMs)/sizeof(kRejectedBackoffMs[0])-1);
                             control->nextRetryAllowedAt=completedAt+kRejectedBackoffMs[idx];
-                        }else{
-                            control->rejectedStreak=0;control->nextRetryAllowedAt=0;
                         }
                     }
                 }return result;

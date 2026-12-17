@@ -394,19 +394,16 @@ private:
         }
 
         uint32_t header[2] = { opcode, static_cast<uint32_t>(payload.size()) };
-        const ULONGLONG writeDeadline = GetTickCount64() + timeoutMs;
+        std::string frame;
+        frame.resize(sizeof(header) + payload.size());
+        std::memcpy(&frame[0], header, sizeof(header));
+        if (!payload.empty())
+        {
+            std::memcpy(&frame[sizeof(header)], payload.data(), payload.size());
+        }
         try
         {
-            WriteExact(header, sizeof(header), timeoutMs);
-            if (!payload.empty())
-            {
-                DWORD remainingWrite = RemainingTimeout(writeDeadline);
-                if (remainingWrite == 0)
-                {
-                    throw std::runtime_error("Discord IPC write timed out.");
-                }
-                WriteExact(payload.data(), static_cast<DWORD>(payload.size()), remainingWrite);
-            }
+            WriteExact(frame.data(), static_cast<DWORD>(frame.size()), timeoutMs);
         }
         catch (...)
         {

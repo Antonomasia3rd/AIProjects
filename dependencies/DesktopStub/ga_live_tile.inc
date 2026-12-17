@@ -247,6 +247,37 @@ static std::wstring MediaAppIconUri(const std::wstring& directory, const aip::co
     if (!gdi.ok()) return {};
     Bitmap source(snapshot.smtcAppIconPath.c_str());
     if (source.GetLastStatus() != Ok || !SavePNG(&source, path.c_str())) return {};
+    // Keep Assets/MediaIndicators bounded so long-running sessions do not grow unboundedly.
+    {
+        const auto mediaDir = ResolveManifestAssetPath(directory, L"Assets/MediaIndicators");
+        WIN32_FIND_DATAW fd{};
+        HANDLE hFind = FindFirstFileW((mediaDir + L"\\Icon-*.png").c_str(), &fd);
+        if (hFind != INVALID_HANDLE_VALUE)
+        {
+            struct IconFile { std::wstring fullPath; unsigned long long writeTime; };
+            std::vector<IconFile> icons;
+            do
+            {
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+                const auto full = mediaDir + L"\\" + fd.cFileName;
+                if (_wcsicmp(full.c_str(), path.c_str()) == 0) continue;
+                ULARGE_INTEGER uli{};
+                uli.LowPart = fd.ftLastWriteTime.dwLowDateTime;
+                uli.HighPart = fd.ftLastWriteTime.dwHighDateTime;
+                icons.push_back({ full, uli.QuadPart });
+            } while (FindNextFileW(hFind, &fd));
+            FindClose(hFind);
+            constexpr size_t kMaxCachedMediaIcons = 63;
+            if (icons.size() > kMaxCachedMediaIcons)
+            {
+                std::sort(icons.begin(), icons.end(), [](const IconFile& a, const IconFile& b) {
+                    return a.writeTime > b.writeTime;
+                });
+                for (size_t i = kMaxCachedMediaIcons; i < icons.size(); ++i)
+                    DeleteFileW(icons[i].fullPath.c_str());
+            }
+        }
+    }
     return aip::tile_visual::PackageUri(relative);
 }
 static std::wstring MediaTopicUri(const std::wstring& topic, const std::wstring& directory)
@@ -2062,6 +2093,12 @@ static bool Appx_Update_LiveTile(
             return true;
         }
         Log(GetUiStringsSnapshot()->liveTileUpdateException.c_str(), static_cast<unsigned int>(e.code().value));
+        if (static_cast<unsigned int>(e.code().value) == 0x8000000Eu)
+        {
+            Log(L"[!] Live Tile WinRT E_ILLEGAL_METHOD_CALL on %ls tile (package=%ls)",
+                (g_renderContent && !g_renderContent->secondaryTileId.empty()) ? g_renderContent->secondaryTileId.c_str() : L"primary",
+                g_packageIdentityActive ? L"active" : L"inactive");
+        }
         if (!std::wstring(e.message().c_str()).empty())
             Log(GetUiStringsSnapshot()->liveTileUpdateMessage.c_str(), e.message().c_str());
         failureMessage = GetUiStringsSnapshot()->liveTileUpdateFailed;
