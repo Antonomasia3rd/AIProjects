@@ -15,11 +15,16 @@ static class ChromeProfileCounter
     const string Section = "Settings";
     internal static Func<bool> ObserveBrowser = DiscoverBrowser;
     internal static Func<Options, ChromeProfileCounterEngine> EngineFactory = options =>
-        new ChromeProfileCounterEngine(options.UserDataDirectory, options.BackupDirectory, ObserveBrowser);
+        new ChromeProfileCounterEngine(
+            options.UserDataDirectory,
+            options.BackupDirectory,
+            () => IsBrowserRunning(options.UserDataDirectory));
     internal static Func<ManagedConfigurationTraySpec, int> TrayRunner = ManagedConfigurationTray.Run;
     internal static Func<string> ReadAnswer = Console.ReadLine;
     internal static Action<string> OpenFolder = path =>
     {
+        if (String.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
+            throw new DirectoryNotFoundException("User Data folder does not exist: " + (path ?? ""));
         string explorerPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.Windows),
             "explorer.exe");
@@ -105,9 +110,45 @@ static class ChromeProfileCounter
         catch (Exception ex) { Console.Error.WriteLine("ERROR: " + ex.Message); return 1; }
     }
 
+    internal static string DetectBrowserProcessName(string userDataDirectory)
+    {
+        if (!String.IsNullOrWhiteSpace(userDataDirectory))
+        {
+            string normalized = userDataDirectory.Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar);
+            string[] segments = normalized.Split(new[] { Path.DirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = segments.Length - 1; i >= 0; --i)
+            {
+                string segment = segments[i];
+                if (Is(segment, "Edge") || Is(segment, "Edge Beta") || Is(segment, "Edge Dev") || Is(segment, "Edge SxS"))
+                    return "msedge";
+                if (Is(segment, "Brave-Browser") || Is(segment, "Brave-Browser-Beta") || Is(segment, "Brave-Browser-Nightly") || Is(segment, "BraveSoftware"))
+                    return "brave";
+                if (Is(segment, "Vivaldi"))
+                    return "vivaldi";
+                if (Is(segment, "Opera Software") || segment.StartsWith("Opera", StringComparison.OrdinalIgnoreCase))
+                    return "opera";
+                if (Is(segment, "Chrome") || Is(segment, "Chrome Beta") || Is(segment, "Chrome SxS"))
+                    return "chrome";
+            }
+        }
+        return "chrome";
+    }
+
+    static bool IsBrowserRunning(string userDataDirectory)
+    {
+        if (ObserveBrowser != null && ObserveBrowser != (Func<bool>)DiscoverBrowser)
+            return ObserveBrowser();
+        return DiscoverBrowserProcess(DetectBrowserProcessName(userDataDirectory));
+    }
+
     static bool DiscoverBrowser()
     {
-        Process[] processes = Process.GetProcessesByName("chrome");
+        return DiscoverBrowserProcess("chrome");
+    }
+
+    static bool DiscoverBrowserProcess(string processName)
+    {
+        Process[] processes = Process.GetProcessesByName(processName);
         try { return processes.Length != 0; }
         finally { foreach (Process process in processes) process.Dispose(); }
     }
@@ -263,7 +304,12 @@ static class ChromeProfileCounter
     }
     static void Repair(ChromeProfileCounterEngine engine, int number, bool automatic, bool confirmed)
     {
-        if (ObserveBrowser()) throw new IOException("Chrome is currently running. Close all Chrome windows before editing the counter.");
+        if (IsBrowserRunning(engine.UserDataDirectory))
+        {
+            string processName = DetectBrowserProcessName(engine.UserDataDirectory);
+            string displayName = Is(processName, "chrome") ? "Chrome" : processName;
+            throw new IOException(displayName + " is currently running. Close all " + displayName + " windows before editing the counter.");
+        }
         string reviewed = engine.ReadStateText();
         int previous = ChromeProfileCounterEngine.GetCounter(reviewed);
         if (automatic) number = engine.GetFirstSafeNumber(reviewed);

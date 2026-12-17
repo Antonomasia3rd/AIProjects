@@ -19,7 +19,7 @@ try {
     $digest = [BitConverter]::ToString($hasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($scope))).Replace('-', '')
 } finally { $hasher.Dispose() }
 $mutexName = $mutexPrefix + $digest
-if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT -and $PSVersionTable.PSEdition -eq 'Desktop') {
     $mutexSecurity = New-Object Security.AccessControl.MutexSecurity
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     try {

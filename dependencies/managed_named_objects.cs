@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -159,9 +160,38 @@ namespace AIProjects.Dependencies
             catch (Exception) { return null; }
         }
 
+        static readonly Guid FolderIdProgramFilesX64 = new Guid("6D809377-6AF0-444B-8957-A3773F02200E");
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        static extern int SHGetKnownFolderPath(
+            [MarshalAs(UnmanagedType.LPStruct)] Guid rfid,
+            uint dwFlags,
+            IntPtr hToken,
+            out IntPtr ppszPath);
+
         static string GetSystemDriveProgramW6432()
         {
-            string candidate = Environment.GetEnvironmentVariable("ProgramW6432");
+            string candidate = null;
+            IntPtr pathPtr = IntPtr.Zero;
+            try
+            {
+                if (SHGetKnownFolderPath(FolderIdProgramFilesX64, 0, IntPtr.Zero, out pathPtr) == 0 &&
+                    pathPtr != IntPtr.Zero)
+                {
+                    candidate = Marshal.PtrToStringUni(pathPtr);
+                }
+            }
+            catch (Exception)
+            {
+                candidate = null;
+            }
+            finally
+            {
+                if (pathPtr != IntPtr.Zero)
+                    Marshal.FreeCoTaskMem(pathPtr);
+            }
+            if (String.IsNullOrWhiteSpace(candidate) && Environment.Is64BitProcess)
+                candidate = SafeGetFolderPath(Environment.SpecialFolder.ProgramFiles);
             if (String.IsNullOrWhiteSpace(candidate)) return null;
             string windowsDir = SafeGetFolderPath(Environment.SpecialFolder.Windows);
             if (String.IsNullOrWhiteSpace(windowsDir))

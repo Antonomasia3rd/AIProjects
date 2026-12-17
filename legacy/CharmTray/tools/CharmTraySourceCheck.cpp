@@ -180,6 +180,21 @@ int main()
             source,
             "HWND hwnd = GetDesktopWindow();");
         RequireContains(
+            "GetImmersiveHWND falls back to g_lastForegroundWindow when valid",
+            source,
+            "if (g_lastForegroundWindow != nullptr && IsWindow(g_lastForegroundWindow))");
+        {
+            ++g_checks;
+            size_t comPos = source.find("CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)");
+            size_t initPos = source.find("if (!InitializeSettings(commandLine, startupWarning))");
+            if (comPos == std::string::npos || initPos == std::string::npos || comPos >= initPos)
+            {
+                std::cerr << "CharmTray source regression: CoInitializeEx must run before InitializeSettings\n";
+                throw std::runtime_error("source regression");
+            }
+            std::cout << "ok - CoInitializeEx runs before InitializeSettings\n";
+        }
+        RequireContains(
             "Search charm uses two-level QueryService",
             source,
             "SID_SearchIntermediate");
