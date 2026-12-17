@@ -85,7 +85,7 @@ static bool WriteGalleryClickRecord(const std::wstring& profile,const aip::galle
     aip::IniWriteMutexGuard guard(path,250);
     if(!guard.IsLocked()||!WriteUtf8BomTextFile(path,text))return false;
     // Prune stale click records so .gallery-clicks does not grow unboundedly.
-    constexpr std::size_t kMaxClickRecords=64;
+    constexpr std::size_t kMaxClickRecords=256;
     struct ClickFileEntry { std::wstring fullPath; ULONGLONG modified=0; };
     std::vector<ClickFileEntry> entries;
     WIN32_FIND_DATAW fd{};

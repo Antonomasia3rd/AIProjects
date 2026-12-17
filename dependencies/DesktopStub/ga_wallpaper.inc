@@ -614,9 +614,11 @@ static aip::capture::Reply CaptureWindowToHandle(const aip::capture::HelperReque
     HBITMAP bitmap = CreateCompatibleBitmap(screenDc, width, height);
     if (!memDc || !bitmap)
     {
+        const DWORD err = GetLastError();
         if (bitmap) DeleteObject(bitmap);
         if (memDc) DeleteDC(memDc);
         ReleaseDC(nullptr, screenDc);
+        reply.error = err ? err : ERROR_NOT_ENOUGH_MEMORY;
         return reply;
     }
 

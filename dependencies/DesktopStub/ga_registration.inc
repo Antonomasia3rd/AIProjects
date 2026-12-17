@@ -545,7 +545,7 @@ static AppxRegistrationResult Appx_Register_COM_OutOfProcess(const std::wstring&
 
     Log(GetUiStringsSnapshot()->comRegistrationHelperStarted.c_str(), pi.dwProcessId);
 
-    DWORD waitMs = timeoutMs > 0 ? static_cast<DWORD>(timeoutMs + 5000) : INFINITE;
+    DWORD waitMs = timeoutMs > 0 ? static_cast<DWORD>(timeoutMs + cancelWaitMs + 5000) : INFINITE;
     DWORD waitResult = WaitForSingleObject(pi.hProcess, waitMs);
     if (waitResult == WAIT_TIMEOUT)
     {

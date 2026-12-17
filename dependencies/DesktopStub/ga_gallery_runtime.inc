@@ -909,7 +909,7 @@ static aip::content::Snapshot GallerySnapshotForFrame(const aip::gallery::runtim
         frame.gallerySlot = source.receipt.slot; frame.gallerySlotCount = source.receipt.count;
         frame.galleryImageId=source.imageId;
         if(source.clickAction==L"Image"){
-            std::wstring profile;{std::lock_guard<std::mutex> lock(g_pathMutex);profile=g_iniPath;}
+            std::wstring profile;{std::lock_guard<std::mutex> lock(g_pathMutex);profile=aip::MakeAbsolutePath(g_iniPath);}
             const auto imageArguments=GalleryClickArguments(frame,profile);if(!imageArguments.empty())frame.activationArguments=imageArguments;
         }
         return frame;
