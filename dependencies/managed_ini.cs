@@ -267,7 +267,7 @@ namespace AIProjects.Dependencies
                         using (var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                         {
                             stream.Write(originalBytes, 0, originalBytes.Length);
-                            stream.Flush();
+                            stream.Flush(true);
                         }
                         if (currentlyExists) ReplaceFileWithRetry(temporaryPath, spec);
                         else File.Move(temporaryPath, spec.FilePath);
@@ -536,7 +536,14 @@ namespace AIProjects.Dependencies
                 ".AIProjects-" + Guid.NewGuid().ToString("N") + ".tmp");
             try
             {
-                File.WriteAllLines(temporaryPath, lines, new UTF8Encoding(true, true));
+                using (var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (var writer = new StreamWriter(stream, new UTF8Encoding(true, true)))
+                {
+                    foreach (string line in lines)
+                        writer.WriteLine(line);
+                    writer.Flush();
+                    stream.Flush(true);
+                }
                 GuardFileSize(spec, temporaryPath);
                 if (ConfiguredFileExists(spec.FilePath))
                     ReplaceFileWithRetry(temporaryPath, spec);
@@ -746,7 +753,7 @@ namespace AIProjects.Dependencies
                 using (var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     stream.Write(bytes, 0, bytes.Length);
-                    stream.Flush();
+                    stream.Flush(true);
                 }
                 if (existed) ReplaceFileWithRetry(temporaryPath, spec);
                 else File.Move(temporaryPath, spec.FilePath);
@@ -762,14 +769,27 @@ namespace AIProjects.Dependencies
         {
             string backupPath = destinationPath + ".AIProjects-" + Guid.NewGuid().ToString("N") + ".bak";
             bool movedOriginal = false;
+            System.Security.AccessControl.FileSecurity originalSecurity = null;
             try
             {
                 if (File.Exists(destinationPath))
                 {
+                    try
+                    {
+                        originalSecurity = File.GetAccessControl(
+                            destinationPath,
+                            System.Security.AccessControl.AccessControlSections.Access);
+                    }
+                    catch { }
                     File.Move(destinationPath, backupPath);
                     movedOriginal = true;
                 }
                 File.Move(temporaryPath, destinationPath);
+                if (originalSecurity != null)
+                {
+                    try { File.SetAccessControl(destinationPath, originalSecurity); }
+                    catch { }
+                }
                 if (movedOriginal)
                 {
                     try { File.Delete(backupPath); }
@@ -789,7 +809,7 @@ namespace AIProjects.Dependencies
 
         static void ReplaceFileWithRetry(string temporaryPath, ManagedIniFileSpec spec)
         {
-            const int maxAttempts = 5;
+            const int maxAttempts = 10;
             for (int attempt = 0; ; ++attempt)
             {
                 try

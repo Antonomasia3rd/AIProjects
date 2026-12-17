@@ -142,7 +142,35 @@ inline std::wstring ResolveConfiguredPowerShellExe(const std::wstring& configure
         usedInvalidOverride = true;
         return fallback;
     }
-    return configured;
+    wchar_t fullBuf[MAX_PATH * 4]{};
+    DWORD fullLen = GetFullPathNameW(configured.c_str(), _countof(fullBuf), fullBuf, nullptr);
+    if (fullLen == 0 || fullLen >= _countof(fullBuf))
+    {
+        usedInvalidOverride = true;
+        return fallback;
+    }
+    std::wstring canonical(fullBuf, fullLen);
+    auto startsWithTrustedDir = [&](const wchar_t* envVar, const wchar_t* subPath) -> bool {
+        wchar_t envBuf[MAX_PATH * 2]{};
+        DWORD envLen = GetEnvironmentVariableW(envVar, envBuf, _countof(envBuf));
+        if (envLen == 0 || envLen >= _countof(envBuf)) return false;
+        std::wstring prefix(envBuf, envLen);
+        if (!prefix.empty() && prefix.back() != L'\\') prefix.push_back(L'\\');
+        prefix += subPath;
+        return canonical.size() > prefix.size() &&
+               _wcsnicmp(canonical.c_str(), prefix.c_str(), prefix.size()) == 0;
+    };
+    const bool trusted =
+        startsWithTrustedDir(L"SystemRoot", L"System32\\WindowsPowerShell\\") ||
+        startsWithTrustedDir(L"SystemRoot", L"SysWOW64\\WindowsPowerShell\\") ||
+        startsWithTrustedDir(L"ProgramFiles", L"PowerShell\\") ||
+        startsWithTrustedDir(L"ProgramFiles(x86)", L"PowerShell\\");
+    if (!trusted)
+    {
+        usedInvalidOverride = true;
+        return fallback;
+    }
+    return canonical;
 }
 
 // Decodes captured process output bytes: BOM-aware text detection first,

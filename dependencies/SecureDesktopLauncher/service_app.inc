@@ -1046,7 +1046,7 @@ static AppConfig LoadConfig()
         L"service configuration",
         configFile,
         validationError,
-        FILE_SHARE_READ | FILE_SHARE_WRITE))
+        FILE_SHARE_READ | FILE_SHARE_DELETE))
     {
         LogServiceWarning(L"Refusing to load configuration: " + validationError);
         return config;

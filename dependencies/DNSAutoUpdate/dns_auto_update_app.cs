@@ -1206,10 +1206,39 @@ static class DNSAutoUpdate
         return security;
     }
 
+    static EventWaitHandleSecurity BuildUserControlEventSecurity()
+    {
+        var security = new EventWaitHandleSecurity();
+        security.SetAccessRuleProtection(true, false);
+        using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+        {
+            if (identity != null && identity.User != null)
+            {
+                security.AddAccessRule(new EventWaitHandleAccessRule(
+                    identity.User,
+                    EventWaitHandleRights.FullControl,
+                    AccessControlType.Allow));
+            }
+        }
+        security.AddAccessRule(new EventWaitHandleAccessRule(
+            new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+            EventWaitHandleRights.FullControl,
+            AccessControlType.Allow));
+        security.AddAccessRule(new EventWaitHandleAccessRule(
+            new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+            EventWaitHandleRights.FullControl,
+            AccessControlType.Allow));
+        return security;
+    }
+
     static EventWaitHandle CreateControlEvent(EventResetMode mode, string name, bool hardenAcl)
     {
         if (!hardenAcl)
-            return new EventWaitHandle(false, mode, name);
+        {
+            EventWaitHandleSecurity userSec = BuildUserControlEventSecurity();
+            bool createdUserNew;
+            return new EventWaitHandle(false, mode, name, out createdUserNew, userSec);
+        }
         EventWaitHandleSecurity security = BuildControlEventSecurity();
         bool createdNew;
         EventWaitHandle handle;
