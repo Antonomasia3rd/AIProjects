@@ -775,7 +775,9 @@ static std::wstring LimitDiscordText(const std::wstring& value, size_t maxLength
 
 static long long BootUnixTime()
 {
-    return static_cast<long long>(std::time(nullptr) - static_cast<time_t>(GetTickCount64() / 1000));
+    static const long long cached =
+        static_cast<long long>(std::time(nullptr) - static_cast<time_t>(GetTickCount64() / 1000));
+    return cached;
 }
 
 static PresencePayload BuildPresencePayload(const TemplateContext* suppliedContext = nullptr)

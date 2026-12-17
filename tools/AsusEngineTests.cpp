@@ -82,7 +82,7 @@ void Patterns() {
     Check(DiskLevel(1) == 1 && DiskLevel(102400) == 1 && DiskLevel(102401) == 2 && DiskLevel(1048576) == 2 &&
         DiskLevel(1048577) == 3 && DiskLevel(10485760) == 3 && DiskLevel(10485761) == 4, "disk activity boundaries match legacy thresholds");
     hdd.durationMs = 300; cfg.events = {hdd}; engine.Reset(cfg, error); engine.Step(0);
-    actions = engine.Step(500); Check(actions.size() == 1 && engine.Read().complete, "timed HDD retains legacy final sample before completion");
+    actions = engine.Step(500); Check(actions.empty() && engine.Read().complete, "timed HDD completes without emitting an extra write after durationMs");
     cfg.events = {Make(Device::Keyboard, {128,129,130,131}, {25,50}, 0)}; engine.Reset(cfg, error);
     std::uint64_t now = 0, random = 7919;
     for (int i = 0; i < 100000; ++i) {

@@ -228,7 +228,9 @@ inline Data Refresh(const Configuration& input, UTC now, const Data& previous = 
             [&](const Day& day) { return day.date != today && day.date != tomorrow && !(keepYesterday && day.date == yesterday); }),data.schedule.days.end());
         std::sort(data.schedule.days.begin(),data.schedule.days.end(),[](const Day& a, const Day& b) { return CivilDay(a.date) < CivilDay(b.date); });
         data.stale = false; data.error.clear(); data.nextRefreshUtc = now + cfg.refreshSeconds;
-        for (const auto& day : data.schedule.days) data.nextRefreshUtc = (std::min)(data.nextRefreshUtc,day.fetchedAtUtc + cfg.refreshSeconds);
+        for (const auto& day : data.schedule.days)
+            if (day.date == today || day.date == tomorrow)
+                data.nextRefreshUtc = (std::min)(data.nextRefreshUtc,day.fetchedAtUtc + cfg.refreshSeconds);
         const auto* ready = FindDay(data,today);
         if (ready) data.nextRefreshUtc = (std::min)(data.nextRefreshUtc,DayEndUtc(*ready));
         data.nextRefreshUtc = (std::max)(now + 1,data.nextRefreshUtc);
