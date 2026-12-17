@@ -8,6 +8,103 @@ their time (0.7.0 moved many settings; see the readme's "Upgrading to
 
 ## Versions
 
+### 0.8.39
+
+- De-bundled `lockScreen.style` into independent granular settings and fixed
+  swipe fade-out across both hosts:
+  - Replaced `lockScreen.style` with `lockScreen.slidingCurtain` (`windows` /
+    `dimmed` [0.2 dim, Windows 8.1 & 10 1507/1511] / `undimmed` [0.0 dim,
+    Windows 8]), `lockScreen.signInBackground` (`windows` default / `accent` /
+    `image` / `customColor`), and `lockScreen.transitions.swipeFade`
+    (`windows` / `none`).
+  - Decoupled `LockScreen::AttachToSignInPage` (`lockScreen.keep.*` no longer
+    auto-forced) and `StatusScreen::LoadSettings` (`statusScreen.squareAvatar`,
+    `spinnerLayout`, `sharpCorners`, etc. no longer overridden by lock screen
+    style).
+  - Fixed LogonUI swipe fade-out by clamping `UIElement::OpacityProperty` on
+    `ListViewItem#LockContainerContentControl` (`connId 11` in
+    `Windows.UI.Logon.dll`'s `SecureLockScreenUserControl::_OnViewChanged`),
+    `StackPanel#LockContainer`, and `Grid#LockScreenContent` (plus `RequireCAD`
+    root), and fixed LockApp across all 9 `MainPage::_OnViewChanged` targets
+    (`TimeAndDatePanel`, `DetailTextPanel`, `LockCreativeOverlay`,
+    `StatusProviderPanel`, `MediaControlsContainer`, `LockBingSearchExperience`,
+    `LockScreenTextBadgeContent`, `LockScreenTextContent`, `LockScreenContent`)
+    with independent `swipeDpCallbacks`/`savedSwipeProps` rollback.
+- Fixed `statusScreen.keepOnLoading` end-to-end (`namespace StatusScreen`):
+  - Attached `StatusScreen`, `XamlStyler`, `LockScreen1511`, and
+    `LockAppElements` in `LateAttachExistingSystemProviderOnUiThread` before the
+    early `PowerOptions` check.
+  - Updated `ShouldForceCredentialPage` and `AbiDisplayStatus_Hook` so
+    `statusScreen.view == windows` with any `keepOnLoading` toggle forces
+    credential-page hosting for fresh desktop status messages (*Restarting*,
+    *Shutting down*, *Preparing security options*), hiding non-kept elements
+    while `g_forcedForKeepOnLoading` is active.
+  - Forced `Visibility::Visible` unconditionally in
+    `ForceElementVisibleWithBinding` to detach OneWay bindings even when already
+    visible, installed a re-collapse `VisibilityProperty` guard revoked first
+    in `RestoreStatusBindings`, monitored parent `LoadOnDemandContentControl`
+    (`credHost`) + `Unloaded` on `CredentialDisplayMessageUserControl`,
+    switched keyframe matching to `prop.find(L"Visibility")` with matching
+    `Visibility` enum vs string boxing, detached wallpaper element bindings when
+    `keepOnLoading.wallpaper` is enabled, and transitioned `reqCred` into
+    `Portrait`/`Landscape` when `activeGrid` is collapsed.
+- Overhauled `lockScreen.showLockAppElements` (`namespace LockAppElements` &
+  `namespace MediaShare`):
+  - Added `lockScreen.showLockAppElements.style` (`auto` / `windows10` /
+    `windows11`) recreating genuine Windows 10 `22H2` (flush bottom-right
+    `360px` card, `#000000` 0.85, `110x110` album art, `48x48` MDL2 buttons,
+    `DetailTextPanel` stacked inside `TimeContainer` with `32/40/96` top margins)
+    and Windows 11 `26H2` (`300x64` Acrylic centered bottom card, `CornerRadius 7`,
+    `44x44` rounded art, `Segoe Fluent Icons` `\uE627`/`\uF8AE`/`\uF5B0`/`\uE628`,
+    bottom-centered `DetailTextPanel`) layouts 1:1.
+  - Bridged premultiplied BGRA album art through `MediaShare::Section` into
+    `WriteableBitmap` via `IBufferByteAccess`, positioned the alarm indicator
+    beside `TimeText` using `TransformToVisual`, and styled Spotlight
+    `InfoHotspot` cards per Win10/11 XBF metrics.
+- Replaced `Samples/windows-11-to-10-lockscreen-styler.yaml` with four
+  binary-verified `LogonUI.exe` sample presets capturing real differences
+  between LogonUI fallback and LockApp lock screens:
+  `windows-10-1507-logonui-lockscreen.yaml`,
+  `windows-10-22h2-logonui-lockscreen.yaml`, `windows-10-lockapp-lockscreen.yaml`,
+  and `windows-11-lockapp-lockscreen.yaml`.
+
+### 0.8.38
+
+- Guarded `MediaBroker` single-instance ownership with a dedicated named mutex
+  (`Local\Windhawk.LogonUITweaks.MediaBroker`) and reused an existing
+  user-owned media section (recovering odd sequence counters) so restarting
+  `explorer.exe` while `LogonUI.exe` holds the section no longer locks out
+  lock-screen media controls.
+- Freed `shlwapi.dll` and `shell32.dll` via RAII in `SecondarySlideshow`, and
+  allowed `Screenshots::MakeFolder` to succeed on existing directories
+  including drive roots.
+
+### 0.8.37
+
+- Cached `IMMDeviceEnumerator` in `VolumeOsd::State` and skipped default-endpoint
+  re-queries on the 30 ms `kRefreshTimer` unless a read fails; applied the
+  same default-endpoint rebind/retry logic to `VolumeOsd::RefreshMic`.
+- Called `StopDecoder()` on partial thread creation failure in
+  `LockScreen::StartDecoder`.
+
+### 0.8.36
+
+- Hardened `LockAppHost` (`GetMsgProc` in-flight call fence on unload and
+  `PM_REMOVE` check to avoid duplicate `RunUiTick` work on `PM_NOREMOVE`).
+- Re-checked the default render endpoint in `VolumeOsd::Refresh` so Bluetooth
+  connect/disconnect switches do not stick to a stale endpoint or drop the
+  first OSD press; checked `RtlUnsubscribeWnfStateChangeNotification` status and
+  freed `SndVolSSO.dll` in `VolumeOsd`; added in-flight call guards to
+  remaining LogonUI hook detours; and skipped `QueryProcessExeBase` in
+  `SecondaryMonitors` when `wantsLockApp` is false.
+
+### 0.8.35
+
+- Subscribed `VolumeOsd` to `WNF_BLTH_BLUETOOTH_AVRCP_VOLUME_CHANGED` for live
+  Bluetooth AVRCP volume display on LogonUI, and added
+  `keyDisplay.startupVolume` (`off` / `bluetooth` / `always`) to optionally port
+  `SndVolSSO.dll`'s startup volume OSD quirk or always show volume on startup.
+
 ### 0.8.34
 
 - Made `lockScreen.wallpaperRenderer` apply globally across all lock screen

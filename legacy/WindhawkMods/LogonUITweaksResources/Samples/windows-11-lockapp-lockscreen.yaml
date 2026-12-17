@@ -1,0 +1,134 @@
+# Windows 11 LockApp Lock Screen Layout (LogonUI.exe XAML Styler Preset)
+#
+# Built 1:1 from genuine Windows 11 26H2 LockApp.exe MainPage.xbf & Styles.xbf
+# and live 1920x1080 visual tree captures, targeting LogonUI.exe's lock screen
+# elements. Captures every real difference between Windows 11 LockApp and
+# Windows 11's fallback LogonUI lock screen:
+#   - Uses `Segoe UI Variable Display` for clock & date (`TimeText` LineHeight=72
+#     on Small rather than 92; `Date` stays 28/36 on XXLarge rather than 40/52).
+#   - Replaces LogonUI's `15* / Auto / 85*` proportional vertical positioning
+#     with LockApp's fixed pixel top margins on `TimeContainer` (`0,110,0,0`,
+#     `0,126,0,0`, `0,138,0,0`).
+#   - Applies LockApp's bottom-right `StatusProviderPanel` margins (`12,32,32,32`
+#     on Small/Medium, `12,12,32,32` on Large..XXLarge) vs LogonUI (`0,0,72,68`),
+#     keeping icon sizing identical (`14/18px` with `32/40px` left spacing).
+#
+# How to apply in Windhawk -> LogonUI Tweaks -> Settings -> Textual mode:
+#   Replace ONLY your existing `styler:` block with the `styler:` block below.
+styler:
+  enabled: 1
+  dumpVisualTree: 0
+  styleConstants: []
+  resourceVariables:
+    - 'LogonFontFamily=Segoe UI Variable Display'
+  controlStyles:
+    - target: 'Grid#LockScreenContent, LogonUX.RequireCADSecureLockScreenUserControl > Grid'
+      styles:
+        - 'RowDefinitions:=<RowDefinitionCollection><RowDefinition Height="*"/></RowDefinitionCollection>'
+    - target: 'Grid#LockRootGrid@* > * > StackPanel#TimeContainer, LogonUX.RequireCADSecureLockScreenUserControl > Grid@* > StackPanel#TimeContainer'
+      styles:
+        - 'Grid.Row=0'
+        - 'Grid.Column=0'
+        - 'Grid.ColumnSpan=2'
+        - 'HorizontalAlignment=Center'
+        - 'VerticalAlignment=Top'
+        - 'Margin@LayoutSmall=0,110,0,0'
+        - 'Margin@LayoutMedium=0,110,0,0'
+        - 'Margin@LayoutLarge=0,126,0,0'
+        - 'Margin@LayoutXLarge=0,138,0,0'
+        - 'Margin@LayoutXXLarge=0,138,0,0'
+    - target: 'Grid#LockRootGrid@* > * > TextBlock#TimeText, LogonUX.RequireCADSecureLockScreenUserControl > Grid@* > * > TextBlock#TimeText'
+      styles:
+        - 'FontFamily=Segoe UI Variable Display'
+        - 'FontWeight=SemiBold'
+        - 'HorizontalAlignment=Center'
+        - 'VerticalAlignment=Top'
+        - 'TextAlignment=Center'
+        - 'IsTextScaleFactorEnabled=False'
+        - 'Margin=0,0,0,0'
+        - 'Foreground=#FFFFFFFF'
+        - 'FontSize@LayoutSmall=72'
+        - 'LineHeight@LayoutSmall=72'
+        - 'FontSize@LayoutMedium=98'
+        - 'LineHeight@LayoutMedium=98'
+        - 'FontSize@LayoutLarge=98'
+        - 'LineHeight@LayoutLarge=98'
+        - 'FontSize@LayoutXLarge=136'
+        - 'LineHeight@LayoutXLarge=136'
+        - 'FontSize@LayoutXXLarge=196'
+        - 'LineHeight@LayoutXXLarge=196'
+    - target: 'Grid#LockRootGrid@* > * > TextBlock#DayOfWeekText, LogonUX.RequireCADSecureLockScreenUserControl > Grid@* > * > TextBlock#DayOfWeekText'
+      styles:
+        - 'FontFamily=Segoe UI Variable Display'
+        - 'FontWeight=SemiBold'
+        - 'HorizontalAlignment=Center'
+        - 'VerticalAlignment=Top'
+        - 'TextAlignment=Center'
+        - 'IsTextScaleFactorEnabled=False'
+        - 'Margin=0,0,0,0'
+        - 'Foreground=#FFFFFFFF'
+        - 'FontSize@LayoutSmall=20'
+        - 'LineHeight@LayoutSmall=28'
+        - 'FontSize@LayoutMedium=20'
+        - 'LineHeight@LayoutMedium=28'
+        - 'FontSize@LayoutLarge=20'
+        - 'LineHeight@LayoutLarge=28'
+        - 'FontSize@LayoutXLarge=28'
+        - 'LineHeight@LayoutXLarge=36'
+        - 'FontSize@LayoutXXLarge=28'
+        - 'LineHeight@LayoutXXLarge=36'
+    - target: 'Grid#LockRootGrid@* > * > TextBlock#UnLockMessageText, LogonUX.RequireCADSecureLockScreenUserControl > Grid@* > * > TextBlock#RequireSecureGestureText'
+      styles:
+        - 'FontFamily=Segoe UI Variable'
+        - 'HorizontalAlignment=Center'
+        - 'TextAlignment=Center'
+        - 'TextWrapping=Wrap'
+        - 'Foreground=#FFFFFFFF'
+        - 'MaxWidth@LayoutSmall=432'
+        - 'MaxWidth@LayoutMedium=500'
+        - 'MaxWidth@LayoutLarge=600'
+        - 'MaxWidth@LayoutXLarge=800'
+        - 'MaxWidth@LayoutXXLarge=1000'
+    - target: 'Grid#LockRootGrid@* > * > StackPanel#StatusIndicatorContainer, LogonUX.RequireCADSecureLockScreenUserControl > Grid@* > StackPanel#StatusIndicatorContainer'
+      styles:
+        - 'Grid.Row=0'
+        - 'Grid.Column=1'
+        - 'HorizontalAlignment=Right'
+        - 'VerticalAlignment=Bottom'
+        - 'Orientation=Horizontal'
+        - 'MinHeight=20'
+        - 'Visibility@LayoutSmall=1'
+        - 'Margin@LayoutSmall=12,32,32,32'
+        - 'Visibility@LayoutMedium=0'
+        - 'Margin@LayoutMedium=12,32,32,32'
+        - 'Visibility@LayoutLarge=0'
+        - 'Margin@LayoutLarge=12,12,32,32'
+        - 'Visibility@LayoutXLarge=0'
+        - 'Margin@LayoutXLarge=12,12,32,32'
+        - 'Visibility@LayoutXXLarge=0'
+        - 'Margin@LayoutXXLarge=12,12,32,32'
+    - target: 'Grid#LockRootGrid@* > * > Grid#NetworkStatusIcon, LogonUX.RequireCADSecureLockScreenUserControl > Grid@* > * > Grid#NetworkStatusIcon, Grid#LockRootGrid@* > * > Image#BatteryStatusIcon, LogonUX.RequireCADSecureLockScreenUserControl > Grid@* > * > Image#BatteryStatusIcon'
+      styles:
+        - 'Margin@LayoutSmall=32,0,0,0'
+        - 'Width@LayoutSmall=14'
+        - 'Height@LayoutSmall=14'
+        - 'Margin@LayoutMedium=32,0,0,0'
+        - 'Width@LayoutMedium=14'
+        - 'Height@LayoutMedium=14'
+        - 'Margin@LayoutLarge=40,0,0,0'
+        - 'Width@LayoutLarge=18'
+        - 'Height@LayoutLarge=18'
+        - 'Margin@LayoutXLarge=40,0,0,0'
+        - 'Width@LayoutXLarge=18'
+        - 'Height@LayoutXLarge=18'
+        - 'Margin@LayoutXXLarge=40,0,0,0'
+        - 'Width@LayoutXXLarge=18'
+        - 'Height@LayoutXXLarge=18'
+    - target: 'Grid#LockRootGrid@* > * > FontIcon#NetworkStatusUnderlayText, Grid#LockRootGrid@* > * > FontIcon#NetworkStatusBaseText, Grid#LockRootGrid@* > * > FontIcon#NetworkStatusOverlayText, LogonUX.RequireCADSecureLockScreenUserControl > Grid@* > * > FontIcon#NetworkStatusUnderlayText, LogonUX.RequireCADSecureLockScreenUserControl > Grid@* > * > FontIcon#NetworkStatusBaseText, LogonUX.RequireCADSecureLockScreenUserControl > Grid@* > * > FontIcon#NetworkStatusOverlayText'
+      styles:
+        - 'FontFamily=Segoe Fluent Icons'
+        - 'FontSize@LayoutSmall=14'
+        - 'FontSize@LayoutMedium=14'
+        - 'FontSize@LayoutLarge=18'
+        - 'FontSize@LayoutXLarge=18'
+        - 'FontSize@LayoutXXLarge=18'

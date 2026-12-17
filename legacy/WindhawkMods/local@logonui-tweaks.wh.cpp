@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.38
+// @version         0.8.39
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         logonui.exe
@@ -50,12 +50,13 @@ centre, for the volume, brightness, airplane mode and the camera.
   is up (as in 8.1), run the Windows lock screen slideshow across all
   secondary monitors (with optional folder override and portrait/multi-photo
   collage layouts), or live-mirror LogonUI / LockApp to secondary monitors.
-- **Windows 10 1507 and 1511 lock screen style**: restores Windows 10's early
-  RTM/1511 lock screen and sign-in behaviour on LogonUI's lock screen — opaque
-  sliding wallpaper curtain with no swipe fade-out, preloaded user list /
-  password box / bottom-right buttons behind the curtain, and a separate
-  un-blurred, un-zoomed sign-in background (dark accent colour, custom image,
-  or custom colour), using Windows' existing stock lock screen elements.
+- **Sliding lock screen curtain & sign-in background**: independently enable the
+  classic opaque sliding lock screen curtain (`dimmed` for Windows 8.1 /
+  10 1507–1511, `undimmed` for Windows 8), choose a separate un-blurred
+  sign-in background (`accent`, `image`, or `customColor`), disable swipe
+  fade-out (`lockScreen.transitions.swipeFade`), and optionally preload the user
+  list, password box, or bottom-right buttons behind the curtain — all using
+  Windows' stock lock screen elements without hardcoded styling overrides.
 - **Status screens and sign-in style**: force full-screen status screens (8.1
   style), keep wallpaper, user list or bottom-right buttons visible behind
   loading/status screens (e.g. Welcome, Shutting down, Preparing security
@@ -189,14 +190,20 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   or 1–3 photo collage layouts. The `duplicateLogonUi`, `duplicateLockApp`, and
   `duplicateBoth` modes live-mirror the primary monitor's active `LogonUI`
   and/or `LockApp` window onto each secondary monitor using DWM thumbnails.
-- Windows 10 1507 and 1511 lock screen style: when enabled, turns LogonUI's
-  and LockApp's `LockScreenContent` into an opaque sliding curtain carrying the
-  stock lock screen elements, removes the later Windows 10/11 swipe fade-out
-  effect, automatically preloads the user list, password box/credential
-  controls, and bottom-right buttons behind the curtain, and places a separate
-  un-blurred, un-zoomed sign-in background behind the credential controls. It
-  does not inject custom clock/date typography overrides; pair it with the
-  `LogonUI` XAML styler sample if you also want Windows 10 lock screen metrics.
+- Sliding lock screen curtain, sign-in background, and swipe fade-out: each
+  behaviour is controlled independently rather than bundled into a single style
+  preset. **Sliding lock screen curtain** (`lockScreen.slidingCurtain`: `dimmed`
+  for Windows 8.1 / 10 1507–1511 with 0.2 dim, or `undimmed` for Windows 8)
+  turns LogonUI's and LockApp's `LockScreenContent` into an opaque sliding
+  curtain over stock lock elements; **Sign-in background**
+  (`lockScreen.signInBackground`: `accent`, `image`, or `customColor`) places a
+  separate un-blurred layer behind credential controls; **Swipe fade-out**
+  (`lockScreen.transitions.swipeFade`: `none`) suppresses the scroll/swipe
+  opacity fade across LogonUI (`LockContainerContentControl`, `LockContainer`,
+  `LockScreenContent`) and LockApp (all 9 fade targets); and **Keep on the
+  lock screen** (`lockScreen.keep.*`) independently preloads the user list,
+  credentials, or buttons. Pair with a `LogonUITweaksResources\Samples` XAML
+  styler preset for matching clock/date/status metrics.
 - Parallel biometrics (Windows 11 26H2+): Windows 11 26H2 (`26100.9818`+)
   adds `Feature_HelloParallelAuth` (`61275938`) and `Feature_TieredModalityUx`
   (`63646574`), which coordinate PIN, Face and Fingerprint through
@@ -290,17 +297,25 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   `SlideshowContentPassword`, and `LockScreenContent.Background`) so LogonUI
   renders through on password locks while keeping soft lock screens working.
   *LockApp* pauses LogonUI's live-video decoder while LockApp is active.
-  Enabling `lockScreen.style` (`windows10_1511`) or *LogonUI* wallpaper
-  rendering attaches to `LockApp.exe` via a `CoreWindow` message hook that
-  leaves `InitializeXamlDiagnosticsEx`-based LockApp stylers untouched.
+  Enabling `lockScreen.slidingCurtain`, `lockScreen.transitions.swipeFade`, or
+  *LogonUI* wallpaper rendering attaches to `LockApp.exe` via a `CoreWindow`
+  message hook that leaves `InitializeXamlDiagnosticsEx`-based LockApp stylers
+  untouched.
 - **LockApp elements on LogonUI's lock screen**: brings detailed status
-  lines (`Detail1`..`3` captured from LockApp), Windows Spotlight photo title
-  and caption (parsed natively from `CreativeJson` under the session user's
-  `Lock Screen\Creative` key), live `MediaBroker` media controls card
-  (Prev/Play-Pause/Next), and the alarm indicator icon to LogonUI's own
-  in-process lock screen. Interactive web AdaptiveCard widgets (`BingSearch` /
-  `VelocityContainedAdaptiveCardHost`) require AppContainer web/WinUI runtimes
-  that do not run on LogonUI's secure desktop and are omitted cleanly.
+  lines (`Detail1`..`3` and weather captured from LockApp), Windows Spotlight
+  `InfoHotspot` caption card (parsed natively from `CreativeJson` under the
+  session user's `Lock Screen\Creative` key), live `MediaBroker` media controls
+  card (with Prev/Play-Pause/Next buttons and real album art decoded into
+  `WriteableBitmap`), and the alarm indicator positioned beside `TimeText` via
+  `TransformToVisual` to LogonUI's own in-process lock screen.
+  `lockScreen.showLockAppElements.style` (`auto` / `windows10` / `windows11`)
+  recreates genuine Windows 10 `22H2` (flush bottom-right `360px` card, MDL2
+  glyphs, `110x110` art, detailed status stacked inside `TimeContainer`) and
+  Windows 11 `26H2` (`300x64` Acrylic centered bottom card, Fluent glyphs,
+  `44x44` rounded art, centered bottom status) layouts 1:1. Interactive web
+  AdaptiveCard widgets (`BingSearch` / `VelocityContainedAdaptiveCardHost`)
+  require AppContainer web/WinUI runtimes that do not run on LogonUI's secure
+  desktop and are omitted cleanly.
 - Lock screen instead of a dark screen: Windows' "When my PC is inactive,
   show the lock screen instead of turning off the screen" only works while
   the slideshow is the lock screen's background; choosing a picture or
@@ -508,14 +523,26 @@ the Public desktop (`%PUBLIC%\Desktop`) unless set otherwise.
   `<RowDefinitionCollection>` / `<ColumnDefinitionCollection>` and are restored
   on unload, and selector type matching covers `RepeatButton`, `ListView`,
   `ListViewBase`, `ListViewItemPresenter`, `FontIcon`, and `IconElement`.
-- Sample preset — Windows 11 to Windows 10 lock screen transformation:
-  `LogonUITweaksResources\Samples\windows-11-to-10-lockscreen-styler.yaml`
-  targets **`LogonUI.exe`** (`Grid#LockRootGrid@*`) from genuine Windows 10
-  `22H2` lock screen XAML metrics across all 5 responsive breakpoints
-  (`LayoutSmall` through `LayoutXXLarge`, tight line bounds, `Segoe UI` Light
-  clock/date, status indicators, and Windows 10 `BioFeedback` margin), using
-  Windhawk Textual-mode `1`/`0` booleans. (For `LockApp.exe` itself, use
-  *Windows 10 LockApp Styler* alongside this sample.)
+- Sample presets — binary-verified lock screen layouts (`LogonUI.exe`): four
+  separate presets under `LogonUITweaksResources\Samples\` capture every
+  genuine layout difference between fallback `LogonUI.exe` lock screens and
+  `LockApp.exe` lock screens using `Grid#LockRootGrid@*` /
+  `RequireCADSecureLockScreenUserControl > Grid@*` rules and Windhawk
+  Textual-mode `1`/`0` booleans (for `LockApp.exe` itself, pair with *Windows
+  10 LockApp Styler*):
+  - `windows-10-1507-logonui-lockscreen.yaml`: Windows 10 `1507`/`1511` fixed
+    bottom-left LogonUI layout (`128/148` Light Tight clock, `56/51` date at
+    `Left=36`, always-visible `24x24` bottom-right icons).
+  - `windows-10-22h2-logonui-lockscreen.yaml`: Windows 10 `22H2` LogonUI
+    fallback responsive layout (`LayoutXLarge` `1920px+` uses `156/180` clock
+    at `72,0,72,176` and status strip at `0,0,72,66`).
+  - `windows-10-lockapp-lockscreen.yaml`: Windows 10 `22H2` LockApp layout
+    targeted to LogonUI (`layout3` spans up to `1920px`, `SemiLight` date with
+    negative top margins, LockApp `66/98/172` and `22/34/68` bottom insets).
+  - `windows-11-lockapp-lockscreen.yaml`: Windows 11 `26H2` LockApp layout
+    targeted to LogonUI (`Segoe UI Variable Display`, fixed top-margin
+    `TimeContainer` `110/126/138`, LockApp `StatusProviderPanel` margins
+    `12,32,32,32` / `12,12,32,32`).
 - Verbose options summary (trimmed from settings descriptions):
   - **Hardware button display**: `keyDisplay.media` plays the locked session's
     playing app title/art/buttons (Windows 10 1809+); media keys still reach the
@@ -636,6 +663,26 @@ it doesn't require mounted F:/E:/K: drives.
 
 ## Recent changes
 
+- 0.8.39: replaces the bundled `lockScreen.style` mega-toggle with independent
+  granular settings (`lockScreen.slidingCurtain` `windows`/`dimmed`/`undimmed`,
+  `lockScreen.signInBackground` `windows`/`accent`/`image`/`customColor`, and
+  `lockScreen.transitions.swipeFade` `windows`/`none`), decouples
+  `lockScreen.keep.*` and `statusScreen.*` (including standalone
+  `statusScreen.squareAvatar`) from style overrides, and fixes swipe fade-out
+  clamping on LogonUI's actual `LockContainerContentControl` / `LockContainer` /
+  `LockScreenContent` targets plus all 9 LockApp targets; fixes
+  `statusScreen.keepOnLoading` end-to-end (late-attach ordering, OneWay
+  `Visibility` binding detachment + re-collapse guard, parent
+  `LoadOnDemandContentControl` monitoring, `view=windows` credential-page
+  forcing from desktop, enum-boxed keyframe rewrites, and wallpaper/state
+  restoration); overhauls `lockScreen.showLockAppElements` (`style`: `auto`/
+  `windows10`/`windows11`) to match genuine Win10 `22H2` and Win11 `26H2`
+  layouts 1:1 with real BGRA `WriteableBitmap` album art, `TransformToVisual`
+  alarm placement, and Win10 `TimeContainer` detailed-status stacking; and
+  replaces the single styler sample with four binary-verified `LogonUI.exe`
+  presets (`windows-10-1507-logonui-lockscreen.yaml`,
+  `windows-10-22h2-logonui-lockscreen.yaml`, `windows-10-lockapp-lockscreen.yaml`,
+  and `windows-11-lockapp-lockscreen.yaml`).
 - 0.8.38: guards `MediaBroker` single-instance ownership with a dedicated
   named mutex (`Local\\Windhawk.LogonUITweaks.MediaBroker`) and reuses an
   existing user-owned media section (recovering any odd sequence counter) so
@@ -1074,8 +1121,7 @@ the mod's source in LogonUITweaksResources.
     $name: Square account pictures (Windows 8 / 8.1 style)
     $description: >-
       Removes circular rounding on account pictures and profile avatars so they
-      render as sharp squares like Windows 8 and 8.1. Also enabled automatically
-      when Lock screen and sign-in style is set to Windows 8 or Windows 8.1.
+      render as sharp squares like Windows 8 and 8.1.
   - keepOnLoading:
     - wallpaper: false
       $name: Wallpaper
@@ -1121,6 +1167,15 @@ the mod's source in LogonUITweaksResources.
     - logonui: LogonUI (hide LockApp wallpaper on password locks)
     - lockapp: LockApp (pause LogonUI video while LockApp shows)
   - showLockAppElements:
+    - style: auto
+      $name: Visual style
+      $description: >-
+        Choose Windows 10 or Windows 11 layout for LockApp elements (Auto
+        follows the sliding curtain or OS).
+      $options:
+      - auto: Auto
+      - windows10: Windows 10
+      - windows11: Windows 11
     - detailedStatus: false
       $name: Detailed status text (calendar, mail, weather snapshot)
     - spotlightCaption: false
@@ -1133,33 +1188,32 @@ the mod's source in LogonUITweaksResources.
     $description: >-
       Shows native LockApp status, Spotlight captions, media controls and
       alarm icon on LogonUI's lock screen.
-  - style: windows
-    $name: Lock screen and sign-in style
+  - slidingCurtain: windows
+    $name: Sliding lock screen curtain
     $description: >-
-      Restores classic sliding lock curtain (no swipe fade), preloaded
-      controls, and separate sign-in background. Windows 8 and Windows 8.1
-      presets also apply sharp controls, square account pictures, dotted
-      ProgressRing, and solid accent status screens when left at defaults.
+      Slides LogonUI's lock screen wallpaper over the sign-in screen instead of
+      dimming it behind.
     $options:
     - windows: Same as Windows
-    - windows10_1511: Windows 10 1507 and 1511
-    - windows81: Windows 8.1
-    - windows8: Windows 8
-  - signInBackground: accent
-    $name: Sign-in background (classic style)
+    - dimmed: Dimmed (Windows 8.1 and 10 1507/1511)
+    - undimmed: Undimmed (Windows 8)
+  - signInBackground: windows
+    $name: Sign-in background
     $description: >-
-      What appears behind the sign-in box under the sliding lock screen curtain.
+      What appears behind the sign-in box (under the lock screen curtain when
+      enabled).
     $options:
+    - windows: Windows default
     - accent: Accent colour (DisableLogonBackgroundImage)
-    - image: Image file below (e.g. Windows 10 Hero wallpaper)
+    - image: Image file below
     - customColor: Custom solid colour below (not Windows behaviour)
   - signInBackgroundImage: ""
-    $name: Sign-in background image path (classic style)
+    $name: Sign-in background image path
     $description: >-
       Full path to an image file when Sign-in background is set to Image file
       below.
   - signInBackgroundColor: "#005A9E"
-    $name: Custom sign-in background colour (classic style)
+    $name: Custom sign-in background colour
     $description: >-
       Hex colour (#RRGGBB) when Sign-in background is set to Custom solid
       colour below.
@@ -1172,8 +1226,8 @@ the mod's source in LogonUITweaksResources.
       $name: Buttons at the bottom right
     $name: Keep on the lock screen
     $description: >-
-      Keeps elements visible under the lock screen (or preloaded behind the
-      Windows 10 1507/1511 curtain).
+      Keeps elements visible on the lock screen instead of waiting for the
+      sign-in screen.
   - transitions:
     - zoom: windows
       $name: Picture zoom
@@ -1209,6 +1263,14 @@ the mod's source in LogonUITweaksResources.
       $options:
       - windows: Windows default
       - instant: Instant
+    - swipeFade: windows
+      $name: Swipe fade-out
+      $description: >-
+        Fades lock screen text and wallpaper while dragging the lock screen up
+        (Off matches Windows 8 to 10 1511).
+      $options:
+      - windows: Windows default
+      - none: "Off"
     $name: Transitions
   - blur:
     - passwordScreen: windows
@@ -1950,6 +2012,7 @@ the mod's source in LogonUITweaksResources.
 #include <winternl.h>
 #include <winioctl.h>
 #include <wbemidl.h>
+#include <robuffer.h>
 #include <windhawk_utils.h>
 
 #include <algorithm>
@@ -2191,6 +2254,9 @@ std::vector<DWORD> SnapshotThreads();
 namespace LockScreen1511 {
 void LoadSettings();
 bool WantsLogonFunctions();
+bool WantsCurtain();
+double ConfiguredCurtainDimOpacity();
+bool WantsSwipeFadeDisable();
 bool WantsPageHook();
 void AttachFromVisualTree(DependencyObject const& root);
 void CleanupOnUiThread();
@@ -21938,6 +22004,14 @@ bool LateAttachExistingSystemProviderOnUiThread() {
         // whichever current-process HWND happens to be largest at this moment.
         RememberXamlThread(currentThreadId, false);
 
+        try {
+            StatusScreen::AttachFromVisualTree(root);
+            XamlStyler::AttachFromVisualTree(root);
+            LockScreen1511::AttachFromVisualTree(root);
+            LockAppElements::AttachFromVisualTree(root);
+        } catch (...) {
+        }
+
         auto powerElement = FindByName(root, L"PowerOptions");
         if (!powerElement) {
             ModLog(L"Late-attach: thread=%lu has a XAML Window but no PowerOptions/SystemProvider tree",
@@ -39359,10 +39433,9 @@ void StartVideoFor(std::shared_ptr<Page> const& page,
     }
 }
 void AttachToSignInPage(Controls::UserControl const& control) {
-    const bool preload1511 = LockScreen1511::WantsLogonFunctions();
-    const bool keepUserList = g_settings.keepUserList || preload1511;
-    const bool keepCredentials = g_settings.keepCredentials || preload1511;
-    const bool keepButtons = g_settings.keepButtons || preload1511;
+    const bool keepUserList = g_settings.keepUserList;
+    const bool keepCredentials = g_settings.keepCredentials;
+    const bool keepButtons = g_settings.keepButtons;
     const bool keep = keepUserList || keepCredentials || keepButtons;
     if (!g_settings.transitions.Any() && !keep && !g_settings.layerOnLock &&
         g_settings.videoFile.empty() && g_settings.blur == Blur::Windows &&
@@ -39727,11 +39800,13 @@ bool ShouldForceFullScreenView(ViewMode mode,
 }
 
 bool ShouldForceCredentialPage(ViewMode mode,
+                               const KeepOnLoadingConfig& keepOnLoading,
                                bool hasForceTarget,
                                bool credentialPageActive,
                                bool alreadyForcedOnRoot) {
-    return mode == ViewMode::kCredentialPage && hasForceTarget &&
-           !credentialPageActive && !alreadyForcedOnRoot;
+    return (mode == ViewMode::kCredentialPage ||
+            (mode == ViewMode::kWindows && keepOnLoading.Any())) &&
+           hasForceTarget && !credentialPageActive && !alreadyForcedOnRoot;
 }
 
 bool ShouldZeroCornerRadiusForOptions(double topLeft,
@@ -40714,25 +40789,6 @@ void LoadSettings() {
     g_settings.keepOnLoading.systemButtons =
         GuardedWhGetIntSetting(L"statusScreen.keepOnLoading.systemButtons") !=
         0;
-
-    // Authentic Windows 8 / 8.1 preset defaults when lockScreen.style selects
-    // windows8 or windows81: sharp controls, square account pictures, dotted
-    // ProgressRing, and solid accent status screens (respecting explicit overrides).
-    PCWSTR lockStyle = GuardedWhGetStringSetting(L"lockScreen.style");
-    const bool isWin8Preset =
-        lockStyle && (_wcsicmp(lockStyle, L"windows8") == 0 ||
-                      _wcsicmp(lockStyle, L"windows81") == 0);
-    GuardedWhFreeStringSetting(lockStyle);
-    if (isWin8Preset) {
-        g_settings.sharpCorners = true;
-        g_settings.squareAvatar = true;
-        if (g_settings.spinnerStyle == SpinnerStyle::kWindows) {
-            g_settings.spinnerStyle = SpinnerStyle::kWindows10;
-        }
-        if (g_settings.background == BackgroundMode::kWindows) {
-            g_settings.background = BackgroundMode::kAccent;
-        }
-    }
 }
 
 bool WantsLogonFunctions() {
@@ -40753,12 +40809,15 @@ bool WantsPageHook() {
 
 SRWLOCK g_stateLock = SRWLOCK_INIT;
 
+// [statusscreen-keeponloading-types begin]
 struct SavedStatusBinding {
     winrt::weak_ref<FrameworkElement> element;
     void* abi = nullptr;
     Data::Binding binding{nullptr};
     IInspectable localValue{nullptr};
     bool hadBinding = false;
+    int64_t visCallbackToken = 0;
+    std::shared_ptr<bool> guardInFlight = std::make_shared<bool>(false);
 };
 
 struct SavedStatusDp {
@@ -40779,13 +40838,18 @@ struct TrackedControl {
     void* identity = nullptr;
     bool fullScreen = false;
     winrt::weak_ref<Controls::UserControl> control;
+    winrt::weak_ref<FrameworkElement> credHost;
     bool loadedAttached = false;
     winrt::event_token loadedToken{};
+    bool unloadedAttached = false;
+    winrt::event_token unloadedToken{};
     int64_t credVisibilityToken = 0;
+    int64_t credHostVisToken = 0;
     SavedSpinnerLayout layout;
     SavedSpinnerStyle style;
     SavedCorners corners;
     std::vector<SavedStatusBinding> loadingBindings;
+    std::vector<SavedStatusDp> loadingDps;
 };
 
 struct TrackedFrame {
@@ -40801,6 +40865,7 @@ struct TrackedFrame {
     std::vector<SavedStatusDp> loadingDps;
     std::vector<SavedStatusBinding> loadingBindings;
 };
+// [statusscreen-keeponloading-types end]
 
 struct TrackedCornerScope {
     DWORD threadId = 0;
@@ -40824,6 +40889,7 @@ struct TrackedThemeVm {
 [[clang::no_destroy]] std::vector<std::shared_ptr<TrackedThemeVm>> g_themeVms;
 
 std::atomic<bool> g_credentialPageLoaded{false};
+std::atomic<bool> g_forcedForKeepOnLoading{false};
 std::atomic<void*> g_lastForcedRootVm{nullptr};
 
 void RememberThread(DWORD threadId) {
@@ -41008,6 +41074,7 @@ void TryApplyFrameBackground(Controls::Page const& frame) {
     }
 }
 
+// [statusscreen-keeponloading begin]
 DependencyObject FindNamedInStatusSubtree(DependencyObject const& root,
                                          PCWSTR name) {
     if (!root || !name) {
@@ -41037,7 +41104,7 @@ FrameworkElement FindClassInStatusSubtree(DependencyObject const& root,
     FrameworkElement found{nullptr};
     VisitSubtree(root, 4096, [&](DependencyObject const& node) {
         try {
-            if (winrt::get_class_name(node) == className) {
+            if (LogonTypes::ClassName(node) == className) {
                 found = node.try_as<FrameworkElement>();
                 if (found) {
                     return false;
@@ -41101,14 +41168,14 @@ void ForceElementVisibleWithBinding(std::vector<SavedStatusBinding>& saved,
         return;
     }
     void* const abi = ComIdentity(fe);
-    bool exists = false;
-    for (const auto& entry : saved) {
-        if (entry.abi == abi) {
-            exists = true;
+    size_t idx = saved.size();
+    for (size_t i = 0; i < saved.size(); ++i) {
+        if (saved[i].abi == abi) {
+            idx = i;
             break;
         }
     }
-    if (!exists) {
+    if (idx == saved.size()) {
         SavedStatusBinding rec;
         rec.element = winrt::make_weak(fe);
         rec.abi = abi;
@@ -41128,8 +41195,46 @@ void ForceElementVisibleWithBinding(std::vector<SavedStatusBinding>& saved,
         }
         saved.push_back(std::move(rec));
     }
+    SavedStatusBinding& entry = saved[idx];
+    if (entry.visCallbackToken == 0) {
+        try {
+            const winrt::weak_ref<FrameworkElement> weakFe =
+                winrt::make_weak(fe);
+            const std::shared_ptr<bool> guard = entry.guardInFlight;
+            entry.visCallbackToken = fe.RegisterPropertyChangedCallback(
+                UIElement::VisibilityProperty(),
+                [weakFe, guard](DependencyObject const&,
+                                DependencyProperty const&) {
+                    if (g_unloading.load(std::memory_order_acquire) ||
+                        !guard || *guard) {
+                        return;
+                    }
+                    try {
+                        if (const auto target = weakFe.get()) {
+                            if (target.Visibility() != Visibility::Visible) {
+                                *guard = true;
+                                struct ResetGuard {
+                                    bool* flag;
+                                    ~ResetGuard() { *flag = false; }
+                                } resetGuard{guard.get()};
+                                target.Visibility(Visibility::Visible);
+                            }
+                        }
+                    } catch (...) {
+                    }
+                });
+        } catch (...) {
+        }
+    }
+    // Always write Visibility::Visible unconditionally so any OneWay binding on
+    // Visibility is detached before XAML re-evaluates and collapses it.
     try {
-        if (fe.Visibility() != Visibility::Visible) {
+        if (entry.guardInFlight && !*entry.guardInFlight) {
+            *entry.guardInFlight = true;
+            struct ResetGuard {
+                bool* flag;
+                ~ResetGuard() { *flag = false; }
+            } resetGuard{entry.guardInFlight.get()};
             fe.Visibility(Visibility::Visible);
         }
     } catch (...) {
@@ -41139,8 +41244,19 @@ void ForceElementVisibleWithBinding(std::vector<SavedStatusBinding>& saved,
 void RestoreStatusBindings(std::vector<SavedStatusBinding>& saved) {
     const IInspectable unset = DependencyProperty::UnsetValue();
     for (auto it = saved.rbegin(); it != saved.rend(); ++it) {
+        const auto fe = it->element.get();
+        if (it->visCallbackToken != 0 && fe) {
+            try {
+                fe.UnregisterPropertyChangedCallback(
+                    UIElement::VisibilityProperty(), it->visCallbackToken);
+            } catch (...) {
+                MarkCallbackRevocationFailure(
+                    L"StatusScreen keepOnLoading Visibility callback");
+            }
+            it->visCallbackToken = 0;
+        }
         try {
-            if (const auto fe = it->element.get()) {
+            if (fe) {
                 if (it->hadBinding && it->binding) {
                     fe.SetBinding(UIElement::VisibilityProperty(), it->binding);
                 } else if (!it->localValue || it->localValue == unset) {
@@ -41238,25 +41354,59 @@ FrameworkElement PickActiveCredGrid(Controls::UserControl const& reqCred,
     return usePortrait ? portraitGrid : landscapeGrid;
 }
 
+FrameworkElement FindCredMessageHost(Controls::UserControl const& control) {
+    if (!control) {
+        return nullptr;
+    }
+    try {
+        DependencyObject cur = Media::VisualTreeHelper::GetParent(control);
+        for (int depth = 0; cur && depth < 6; ++depth) {
+            const auto cls = LogonTypes::ClassName(cur);
+            if (std::wstring_view(cls).find(L"LoadOnDemandContentControl") !=
+                    std::wstring_view::npos ||
+                std::wstring_view(cls).find(L"ContentControl") !=
+                    std::wstring_view::npos) {
+                if (const auto fe = cur.try_as<FrameworkElement>()) {
+                    return fe;
+                }
+            }
+            if (cls == L"LogonUX.RequestCredentialUserControl") {
+                break;
+            }
+            cur = Media::VisualTreeHelper::GetParent(cur);
+        }
+    } catch (...) {
+    }
+    return nullptr;
+}
+
 void ApplyCredKeepOnLoadingState(std::shared_ptr<TrackedControl> const& entry,
                                  Controls::UserControl const& control) {
     if (!entry || !control || g_unloading.load(std::memory_order_acquire)) {
         return;
     }
-    if (!g_settings.keepOnLoading.userList &&
-        !g_settings.keepOnLoading.systemButtons) {
+    if (!g_settings.keepOnLoading.Any()) {
         RestoreStatusBindings(entry->loadingBindings);
+        RestoreStatusDps(entry->loadingDps);
+        g_forcedForKeepOnLoading.store(false, std::memory_order_release);
         return;
     }
     try {
-        if (control.Visibility() != Visibility::Visible) {
+        bool isActive = control.Visibility() == Visibility::Visible;
+        const auto credHost = entry->credHost.get();
+        if (credHost && credHost.Visibility() != Visibility::Visible) {
+            isActive = false;
+        }
+        if (!isActive) {
             RestoreStatusBindings(entry->loadingBindings);
+            RestoreStatusDps(entry->loadingDps);
+            g_forcedForKeepOnLoading.store(false, std::memory_order_release);
             return;
         }
         Controls::UserControl reqCred{nullptr};
         for (DependencyObject cur = control; cur;
              cur = Media::VisualTreeHelper::GetParent(cur)) {
-            if (winrt::get_class_name(cur) ==
+            if (LogonTypes::ClassName(cur) ==
                 L"LogonUX.RequestCredentialUserControl") {
                 reqCred = cur.try_as<Controls::UserControl>();
                 break;
@@ -41265,23 +41415,53 @@ void ApplyCredKeepOnLoadingState(std::shared_ptr<TrackedControl> const& entry,
         if (!reqCred) {
             return;
         }
+        if (g_settings.keepOnLoading.wallpaper) {
+            for (PCWSTR bgName :
+                 {L"LogonBackgroundBackdrop", L"LockLogonImageGrid",
+                  L"LockLogonImage"}) {
+                if (const auto bgEl =
+                        FindNamedInStatusSubtree(reqCred, bgName)
+                            .try_as<FrameworkElement>()) {
+                    ForceElementVisibleWithBinding(entry->loadingBindings,
+                                                   bgEl);
+                }
+            }
+        } else if (g_forcedForKeepOnLoading.load(std::memory_order_acquire)) {
+            for (PCWSTR bgName :
+                 {L"LogonBackgroundBackdrop", L"LockLogonImageGrid"}) {
+                if (const auto bgEl =
+                        FindNamedInStatusSubtree(reqCred, bgName)) {
+                    SaveAndSetStatusDp(entry->loadingDps, bgEl,
+                                       UIElement::OpacityProperty(),
+                                       winrt::box_value(0.0));
+                }
+            }
+        }
+
         const auto activeGrid = PickActiveCredGrid(
             reqCred, reqCred.ActualWidth(), reqCred.ActualHeight(), nullptr);
         if (!activeGrid) {
             return;
         }
+        std::vector<FrameworkElement> kept;
+        kept.push_back(credHost ? credHost : control.as<FrameworkElement>());
         if (g_settings.keepOnLoading.userList) {
             if (const auto listCtrl = FindClassInStatusSubtree(
                     activeGrid, L"LogonUX.UsersListUserControl")) {
                 ForceElementVisibleWithBinding(entry->loadingBindings,
                                                listCtrl);
+                kept.push_back(listCtrl);
             }
         }
         if (g_settings.keepOnLoading.systemButtons) {
             if (const auto sysCtrl = FindClassInStatusSubtree(
                     activeGrid, L"LogonUX.SystemProviderUserControl")) {
                 ForceElementVisibleWithBinding(entry->loadingBindings, sysCtrl);
+                kept.push_back(sysCtrl);
             }
+        }
+        if (g_forcedForKeepOnLoading.load(std::memory_order_acquire)) {
+            HideAllStatusChildrenExcept(activeGrid, kept, entry->loadingDps);
         }
     } catch (...) {
     }
@@ -41317,6 +41497,7 @@ void ApplyFrameKeepOnLoadingState(std::shared_ptr<TrackedFrame> const& entry,
         if (!reqHolder) {
             return;
         }
+        ForceElementVisibleWithBinding(entry->loadingBindings, reqHolder);
         SaveAndSetStatusDp(entry->loadingDps, reqHolder,
                            UIElement::VisibilityProperty(),
                            winrt::box_value(Visibility::Visible));
@@ -41324,7 +41505,7 @@ void ApplyFrameKeepOnLoadingState(std::shared_ptr<TrackedFrame> const& entry,
                            UIElement::IsHitTestVisibleProperty(),
                            winrt::box_value(false));
         const auto reqCred =
-            winrt::get_class_name(reqHolder) ==
+            LogonTypes::ClassName(reqHolder) ==
                     L"LogonUX.RequestCredentialUserControl"
                 ? reqHolder.try_as<Controls::UserControl>()
                 : FindClassInStatusSubtree(
@@ -41333,11 +41514,23 @@ void ApplyFrameKeepOnLoadingState(std::shared_ptr<TrackedFrame> const& entry,
         if (!reqCred) {
             return;
         }
+        ForceElementVisibleWithBinding(entry->loadingBindings, reqCred);
         SaveAndSetStatusDp(entry->loadingDps, reqCred,
                            UIElement::IsHitTestVisibleProperty(),
                            winrt::box_value(false));
 
-        if (!g_settings.keepOnLoading.wallpaper) {
+        if (g_settings.keepOnLoading.wallpaper) {
+            for (PCWSTR bgName :
+                 {L"LogonBackgroundBackdrop", L"LockLogonImageGrid",
+                  L"LockLogonImage"}) {
+                if (const auto bgEl =
+                        FindNamedInStatusSubtree(reqCred, bgName)
+                            .try_as<FrameworkElement>()) {
+                    ForceElementVisibleWithBinding(entry->loadingBindings,
+                                                   bgEl);
+                }
+            }
+        } else {
             for (PCWSTR bgName :
                  {L"LogonBackgroundBackdrop", L"LockLogonImageGrid"}) {
                 if (const auto bgEl =
@@ -41364,6 +41557,14 @@ void ApplyFrameKeepOnLoadingState(std::shared_ptr<TrackedFrame> const& entry,
             return;
         }
 
+        const auto landscapeGrid =
+            FindNamedInStatusSubtree(reqCred,
+                                     L"RequestCredentialUserControlGridLandscape")
+                .try_as<FrameworkElement>();
+        const auto portraitGrid =
+            FindNamedInStatusSubtree(reqCred,
+                                     L"RequestCredentialUserControlGridPortrait")
+                .try_as<FrameworkElement>();
         FrameworkElement otherGrid{nullptr};
         const auto activeGrid = PickActiveCredGrid(
             reqCred, frame.ActualWidth(), frame.ActualHeight(), &otherGrid);
@@ -41373,6 +41574,15 @@ void ApplyFrameKeepOnLoadingState(std::shared_ptr<TrackedFrame> const& entry,
                                winrt::box_value(0.0));
         }
         if (activeGrid) {
+            if (activeGrid.Visibility() != Visibility::Visible) {
+                const bool usePortrait =
+                    portraitGrid &&
+                    ComIdentity(activeGrid) == ComIdentity(portraitGrid);
+                VisualStateManager::GoToState(
+                    reqCred, usePortrait ? L"Portrait" : L"Landscape", false);
+                (void)landscapeGrid;
+            }
+            ForceElementVisibleWithBinding(entry->loadingBindings, activeGrid);
             SaveAndSetStatusDp(entry->loadingDps, activeGrid,
                                UIElement::VisibilityProperty(),
                                winrt::box_value(Visibility::Visible));
@@ -41447,17 +41657,27 @@ void EnsureFrameKeepOnLoadingAttached(std::shared_ptr<TrackedFrame> const& entry
                     const auto prop =
                         Media::Animation::Storyboard::GetTargetProperty(
                             objAnim);
-                    if (prop != L"(FrameworkElement.Visibility)" &&
-                        prop != L"Visibility") {
+                    if (std::wstring_view(prop).find(L"Visibility") ==
+                        std::wstring_view::npos) {
                         continue;
                     }
-                    if (const auto kf = objAnim.KeyFrames().GetAt(0).try_as<
-                            Media::Animation::DiscreteObjectKeyFrame>()) {
-                        entry->loadingKeyFrames.push_back({kf, kf.Value()});
-                        kf.Value(winrt::box_value(L"Visible"));
+                    for (const auto& kfObj : objAnim.KeyFrames()) {
+                        if (const auto kf = kfObj.try_as<
+                                Media::Animation::DiscreteObjectKeyFrame>()) {
+                            const IInspectable origVal = kf.Value();
+                            entry->loadingKeyFrames.push_back({kf, origVal});
+                            const bool isEnum =
+                                origVal &&
+                                origVal.try_as<Visibility>().has_value();
+                            kf.Value(isEnum
+                                         ? winrt::box_value(Visibility::Visible)
+                                         : winrt::box_value(L"Visible"));
+                        }
                     }
                 }
             }
+            ModLog(L"StatusScreen: keepOnLoading attached Frame (%u keyframe(s))",
+                   static_cast<unsigned>(entry->loadingKeyFrames.size()));
         }
         if (!entry->loadingStateAttached) {
             entry->loadingStateAttached = true;
@@ -41493,6 +41713,7 @@ void EnsureFrameKeepOnLoadingAttached(std::shared_ptr<TrackedFrame> const& entry
     } catch (...) {
     }
 }
+// [statusscreen-keeponloading end]
 
 void ApplyToTrackedControl(std::shared_ptr<TrackedControl> const& entry,
                            Controls::UserControl const& control) {
@@ -41510,8 +41731,12 @@ void ApplyToTrackedControl(std::shared_ptr<TrackedControl> const& entry,
         ApplySharpCorners(control, g_settings.sharpCorners,
                           g_settings.squareAvatar, &entry->corners);
     }
-    if (!entry->fullScreen && (g_settings.keepOnLoading.userList ||
-                               g_settings.keepOnLoading.systemButtons)) {
+    if (!entry->fullScreen && g_settings.keepOnLoading.Any()) {
+        if (!entry->credHost.get()) {
+            if (const auto hostFe = FindCredMessageHost(control)) {
+                entry->credHost = winrt::make_weak(hostFe);
+            }
+        }
         if (entry->credVisibilityToken == 0) {
             const std::weak_ptr<TrackedControl> weakEntry = entry;
             const winrt::weak_ref<Controls::UserControl> weakCtrl =
@@ -41529,6 +41754,42 @@ void ApplyToTrackedControl(std::shared_ptr<TrackedControl> const& entry,
                         }
                     }
                 });
+        }
+        if (entry->credHostVisToken == 0) {
+            if (const auto hostFe = entry->credHost.get()) {
+                const std::weak_ptr<TrackedControl> weakEntry = entry;
+                const winrt::weak_ref<Controls::UserControl> weakCtrl =
+                    winrt::make_weak(control);
+                entry->credHostVisToken = hostFe.RegisterPropertyChangedCallback(
+                    UIElement::VisibilityProperty(),
+                    [weakEntry, weakCtrl](DependencyObject const&,
+                                          DependencyProperty const&) {
+                        if (g_unloading.load(std::memory_order_acquire)) {
+                            return;
+                        }
+                        if (const auto locked = weakEntry.lock()) {
+                            if (const auto ctrl = weakCtrl.get()) {
+                                ApplyCredKeepOnLoadingState(locked, ctrl);
+                            }
+                        }
+                    });
+            }
+        }
+        if (!entry->unloadedAttached) {
+            const std::weak_ptr<TrackedControl> weakEntry = entry;
+            entry->unloadedToken = control.Unloaded(
+                [weakEntry](IInspectable const&, RoutedEventArgs const&) {
+                    if (g_unloading.load(std::memory_order_acquire)) {
+                        return;
+                    }
+                    if (const auto locked = weakEntry.lock()) {
+                        RestoreStatusBindings(locked->loadingBindings);
+                        RestoreStatusDps(locked->loadingDps);
+                        g_forcedForKeepOnLoading.store(
+                            false, std::memory_order_release);
+                    }
+                });
+            entry->unloadedAttached = true;
         }
         ApplyCredKeepOnLoadingState(entry, control);
     }
@@ -41754,10 +42015,18 @@ HRESULT __cdecl AbiDisplayStatus_Hook(void* pThis,
     HookCallGuard guard;
     if (!g_unloading.load(std::memory_order_acquire) &&
         ShouldForceCredentialPage(
-            g_settings.view, g_AbiDisplayStatusAndForce != nullptr,
+            g_settings.view, g_settings.keepOnLoading,
+            g_AbiDisplayStatusAndForce != nullptr,
             g_credentialPageLoaded.load(std::memory_order_acquire),
             g_lastForcedRootVm.load(std::memory_order_acquire) == pThis)) {
+        g_forcedForKeepOnLoading.store(
+            g_settings.view == ViewMode::kWindows &&
+                g_settings.keepOnLoading.Any(),
+            std::memory_order_release);
         g_lastForcedRootVm.store(pThis, std::memory_order_release);
+        ModLog(L"StatusScreen: DisplayStatus forcing credential page (%s)",
+               g_settings.view == ViewMode::kWindows ? L"keepOnLoading"
+                                                     : L"credentialPage");
         return g_AbiDisplayStatusAndForce(pThis, 0, 0, nullptr, state, text,
                                           operationComplete);
     }
@@ -41906,7 +42175,9 @@ void Hook(void* displayLogonStatus,
                 reinterpret_cast<void*>(UpdateChildViewVisibility_Hook),
                 reinterpret_cast<void**>(&g_UpdateChildViewVisibility_Original),
                 L"_UpdateChildViewVisibility");
-    } else if (g_settings.view == ViewMode::kCredentialPage) {
+    } else if (g_settings.view == ViewMode::kCredentialPage ||
+               (g_settings.view == ViewMode::kWindows &&
+                g_settings.keepOnLoading.Any())) {
         g_AbiDisplayStatusAndForce =
             reinterpret_cast<AbiDisplayStatusAndForce_t>(
                 abiDisplayStatusAndForce);
@@ -41974,6 +42245,7 @@ void Hook(void* displayLogonStatus,
 void CleanupOnUiThread() {
     const DWORD threadId = GetCurrentThreadId();
     g_lastForcedRootVm.store(nullptr, std::memory_order_release);
+    g_forcedForKeepOnLoading.store(false, std::memory_order_release);
 
     std::vector<std::shared_ptr<TrackedControl>> controls;
     std::vector<std::shared_ptr<TrackedFrame>> frames;
@@ -42030,7 +42302,32 @@ void CleanupOnUiThread() {
             }
             entry->credVisibilityToken = 0;
         }
+        if (entry->credHostVisToken != 0) {
+            try {
+                if (const auto host = entry->credHost.get()) {
+                    host.UnregisterPropertyChangedCallback(
+                        UIElement::VisibilityProperty(),
+                        entry->credHostVisToken);
+                }
+            } catch (...) {
+                MarkCallbackRevocationFailure(
+                    L"StatusScreen credHost Visibility callback");
+            }
+            entry->credHostVisToken = 0;
+        }
         RestoreStatusBindings(entry->loadingBindings);
+        RestoreStatusDps(entry->loadingDps);
+        if (entry->unloadedAttached) {
+            try {
+                if (const auto ctrl = entry->control.get()) {
+                    ctrl.Unloaded(entry->unloadedToken);
+                }
+            } catch (...) {
+                MarkCallbackRevocationFailure(
+                    L"StatusScreen control Unloaded handler");
+            }
+            entry->unloadedAttached = false;
+        }
         if (entry->loadedAttached) {
             try {
                 if (const auto ctrl = entry->control.get()) {
@@ -45063,39 +45360,38 @@ std::vector<DWORD> SnapshotThreads() {
 namespace LockScreen1511 {
 
 // [lockscreen1511-logic begin]
-enum class StyleMode { kWindows, kWindows10_1511, kWindows8, kWindows81 };
-enum class SignInBgMode { kAccent, kImage, kCustomColor };
+enum class CurtainMode { kOff, kDimmed, kUndimmed };
+enum class SignInBgMode { kWindows, kAccent, kImage, kCustomColor };
+enum class SwipeFadeMode { kWindows, kNone };
 
-inline bool IsClassicCurtainStyle(StyleMode style) {
-    return style == StyleMode::kWindows10_1511 ||
-           style == StyleMode::kWindows8 || style == StyleMode::kWindows81;
-}
-
-[[maybe_unused]] inline bool IsWindows8Style(StyleMode style) {
-    return style == StyleMode::kWindows8 || style == StyleMode::kWindows81;
-}
-
-inline StyleMode ParseStyleMode(PCWSTR value) {
-    if (value && _wcsicmp(value, L"windows10_1511") == 0) {
-        return StyleMode::kWindows10_1511;
+inline CurtainMode ParseCurtainMode(PCWSTR value) {
+    if (value && _wcsicmp(value, L"dimmed") == 0) {
+        return CurtainMode::kDimmed;
     }
-    if (value && _wcsicmp(value, L"windows8") == 0) {
-        return StyleMode::kWindows8;
+    if (value && _wcsicmp(value, L"undimmed") == 0) {
+        return CurtainMode::kUndimmed;
     }
-    if (value && _wcsicmp(value, L"windows81") == 0) {
-        return StyleMode::kWindows81;
-    }
-    return StyleMode::kWindows;
+    return CurtainMode::kOff;
 }
 
 inline SignInBgMode ParseSignInBgMode(PCWSTR value) {
+    if (value && _wcsicmp(value, L"accent") == 0) {
+        return SignInBgMode::kAccent;
+    }
     if (value && _wcsicmp(value, L"image") == 0) {
         return SignInBgMode::kImage;
     }
     if (value && _wcsicmp(value, L"customColor") == 0) {
         return SignInBgMode::kCustomColor;
     }
-    return SignInBgMode::kAccent;
+    return SignInBgMode::kWindows;
+}
+
+inline SwipeFadeMode ParseSwipeFadeMode(PCWSTR value) {
+    if (value && _wcsicmp(value, L"none") == 0) {
+        return SwipeFadeMode::kNone;
+    }
+    return SwipeFadeMode::kWindows;
 }
 
 inline bool ParseHexRgb(PCWSTR text, COLORREF* out) {
@@ -45136,28 +45432,37 @@ inline bool ParseHexRgb(PCWSTR text, COLORREF* out) {
     return true;
 }
 
-inline bool ShouldApplySignInBackground(StyleMode style, bool highContrast) {
-    return IsClassicCurtainStyle(style) && !highContrast;
+inline bool ShouldApplySlidingCurtain(CurtainMode curtain, bool highContrast) {
+    return curtain != CurtainMode::kOff && !highContrast;
+}
+
+inline double CurtainDimOpacity(CurtainMode curtain) {
+    return curtain == CurtainMode::kUndimmed ? 0.0 : 0.2;
+}
+
+inline bool ShouldApplySignInBackground(SignInBgMode signInBg,
+                                        bool highContrast) {
+    return signInBg != SignInBgMode::kWindows && !highContrast;
 }
 
 inline bool ShouldShowSignInLayer(bool inLockLayout, bool hasOpaqueCurtain) {
     return !inLockLayout || hasOpaqueCurtain;
 }
 
-inline bool ShouldDisableSwipeFadeOut(StyleMode style) {
-    return IsClassicCurtainStyle(style);
+inline bool ShouldDisableSwipeFadeOut(SwipeFadeMode swipeFade) {
+    return swipeFade == SwipeFadeMode::kNone;
 }
 
-inline bool ShouldPreloadSignInControls(StyleMode style) {
-    return IsClassicCurtainStyle(style);
+inline bool ShouldClampSwipeOpacity(SwipeFadeMode swipeFade, double opacity) {
+    return swipeFade == SwipeFadeMode::kNone && opacity < 0.999;
 }
 
-inline bool ShouldClampSwipeOpacity(StyleMode style, double opacity) {
-    return IsClassicCurtainStyle(style) && opacity < 0.999;
-}
-
-inline double ClassicCurtainDimOpacity(StyleMode style) {
-    return style == StyleMode::kWindows8 ? 0.0 : 0.2;
+inline bool HasAnyLockScreen1511Feature(CurtainMode curtain,
+                                        SignInBgMode signInBg,
+                                        SwipeFadeMode swipeFade) {
+    return curtain != CurtainMode::kOff ||
+           signInBg != SignInBgMode::kWindows ||
+           swipeFade == SwipeFadeMode::kNone;
 }
 // [lockscreen1511-logic end]
 
@@ -45165,10 +45470,15 @@ inline double ClassicCurtainDimOpacity(StyleMode style) {
 using winrt::Windows::Foundation::IInspectable;
 
 struct Config {
-    StyleMode style = StyleMode::kWindows;
-    SignInBgMode signInBg = SignInBgMode::kAccent;
+    CurtainMode curtain = CurtainMode::kOff;
+    SignInBgMode signInBg = SignInBgMode::kWindows;
+    SwipeFadeMode swipeFade = SwipeFadeMode::kWindows;
     std::wstring signInBgImage;
     COLORREF signInBgColor = RGB(0, 90, 158);
+
+    bool Any() const {
+        return HasAnyLockScreen1511Feature(curtain, signInBg, swipeFade);
+    }
 };
 
 struct SavedProp {
@@ -45207,6 +45517,7 @@ struct State {
     std::unordered_set<void*> attachedCredControls;
     std::unordered_set<void*> attachedLockControls;
     std::unordered_set<void*> attachedFrames;
+    std::unordered_set<void*> clampedOpacityTargets;
     winrt::weak_ref<Controls::Image> lockLogonImage;
     std::vector<winrt::weak_ref<Controls::Image>> curtainImages;
     winrt::weak_ref<Controls::Grid> signInBgGrid;
@@ -45548,7 +45859,7 @@ inline void ApplySignInBackground(State& state,
     }
 
     const bool highContrast = IsHighContrastOn();
-    if (!ShouldApplySignInBackground(cfg.style, highContrast)) {
+    if (!ShouldApplySignInBackground(cfg.signInBg, highContrast)) {
         state.attachedCredControls.insert(credId);
         return;
     }
@@ -45612,6 +45923,7 @@ inline void ApplySignInBackground(State& state,
 inline void ApplyLockScreenCurtain(State& state,
                                    Controls::UserControl const& lockCtrl,
                                    bool isRequireCad,
+                                   Config const& cfg,
                                    COLORREF fallbackRgb) {
     if (!lockCtrl) {
         return;
@@ -45635,13 +45947,15 @@ inline void ApplyLockScreenCurtain(State& state,
     }
 
     const bool highContrast = IsHighContrastOn();
-    if (hostGrid && !highContrast) {
+    if (hostGrid && ShouldApplySlidingCurtain(cfg.curtain, highContrast)) {
         Controls::Grid curtain{nullptr};
         if (const auto existing = FindByNameOrTree(
                 hostGrid, L"LogonUITweaks1511Curtain")) {
             curtain = existing.try_as<Controls::Grid>();
         }
         Controls::Image curtainImg{nullptr};
+        Shapes::Rectangle dimRect{nullptr};
+        const double dimOpacity = CurtainDimOpacity(cfg.curtain);
         if (!curtain) {
             curtain = Controls::Grid();
             curtain.Name(L"LogonUITweaks1511Curtain");
@@ -45656,10 +45970,11 @@ inline void ApplyLockScreenCurtain(State& state,
             curtainImg.VerticalAlignment(VerticalAlignment::Stretch);
             curtainImg.IsHitTestVisible(false);
 
-            Shapes::Rectangle dimRect;
+            dimRect = Shapes::Rectangle();
+            dimRect.Name(L"LogonUITweaks1511CurtainDim");
             dimRect.Fill(Media::SolidColorBrush(
                 winrt::Windows::UI::Color{0xFF, 0x00, 0x00, 0x00}));
-            dimRect.Opacity(0.2);
+            dimRect.Opacity(dimOpacity);
             dimRect.IsHitTestVisible(false);
 
             curtain.Children().Append(curtainImg);
@@ -45669,6 +45984,13 @@ inline void ApplyLockScreenCurtain(State& state,
             if (const auto foundImg = FindByNameOrTree(
                     curtain, L"LogonUITweaks1511CurtainImage")) {
                 curtainImg = foundImg.try_as<Controls::Image>();
+            }
+            if (const auto foundDim = FindByNameOrTree(
+                    curtain, L"LogonUITweaks1511CurtainDim")) {
+                dimRect = foundDim.try_as<Shapes::Rectangle>();
+            }
+            if (dimRect) {
+                dimRect.Opacity(dimOpacity);
             }
         }
         SpanFullGrid(curtain, hostGrid);
@@ -45687,40 +46009,70 @@ inline void ApplyLockScreenCurtain(State& state,
         UpdateSignInBgVisibility(state);
     }
 
-    if (ShouldDisableSwipeFadeOut(StyleMode::kWindows10_1511)) {
-        if (hostGrid &&
-            ShouldClampSwipeOpacity(StyleMode::kWindows10_1511,
-                                    hostGrid.Opacity())) {
-            SaveAndSetDp(state, hostGrid, UIElement::OpacityProperty(),
-                         winrt::box_value(1.0));
-        }
-        if (firstAttach && hostGrid) {
-            SaveAndSetDp(state, hostGrid, UIElement::OpacityProperty(),
-                         winrt::box_value(1.0));
-            const winrt::weak_ref<UIElement> weakHost =
-                winrt::make_weak(hostGrid.as<UIElement>());
-            const int64_t opTok = hostGrid.RegisterPropertyChangedCallback(
-                UIElement::OpacityProperty(),
-                [weakHost](DependencyObject const&, DependencyProperty const&) {
-                    if (g_unloading.load(std::memory_order_acquire)) {
-                        return;
-                    }
-                    try {
-                        if (const auto uie = weakHost.get()) {
-                            if (ShouldClampSwipeOpacity(
-                                    StyleMode::kWindows10_1511,
-                                    uie.Opacity())) {
-                                uie.Opacity(1.0);
-                            }
-                        }
-                    } catch (...) {
-                    }
-                });
-            if (opTok != 0) {
-                state.dpCallbacks.push_back(
-                    {winrt::make_weak(hostGrid.as<DependencyObject>()),
-                     UIElement::OpacityProperty(), opTok});
+    if (ShouldDisableSwipeFadeOut(cfg.swipeFade)) {
+        auto attachOpacityClamp = [&](UIElement const& target) {
+            if (!target) {
+                return;
             }
+            void* const targetId = IdentityPtr(target);
+            if (!targetId) {
+                return;
+            }
+            if (ShouldClampSwipeOpacity(SwipeFadeMode::kNone,
+                                        target.Opacity())) {
+                SaveAndSetDp(state, target, UIElement::OpacityProperty(),
+                             winrt::box_value(1.0));
+            }
+            if (state.clampedOpacityTargets.find(targetId) ==
+                state.clampedOpacityTargets.end()) {
+                state.clampedOpacityTargets.insert(targetId);
+                SaveAndSetDp(state, target, UIElement::OpacityProperty(),
+                             winrt::box_value(1.0));
+                const winrt::weak_ref<UIElement> weakTarget =
+                    winrt::make_weak(target);
+                const int64_t opTok = target.RegisterPropertyChangedCallback(
+                    UIElement::OpacityProperty(),
+                    [weakTarget](DependencyObject const&,
+                                 DependencyProperty const&) {
+                        if (g_unloading.load(std::memory_order_acquire)) {
+                            return;
+                        }
+                        try {
+                            if (const auto uie = weakTarget.get()) {
+                                if (ShouldClampSwipeOpacity(
+                                        SwipeFadeMode::kNone, uie.Opacity())) {
+                                    uie.Opacity(1.0);
+                                }
+                            }
+                        } catch (...) {
+                        }
+                    });
+                if (opTok != 0) {
+                    state.dpCallbacks.push_back(
+                        {winrt::make_weak(target.as<DependencyObject>()),
+                         UIElement::OpacityProperty(), opTok});
+                }
+            }
+        };
+
+        // Windows.UI.Logon.dll SecureLockScreenUserControl::_OnViewChanged
+        // fades ListViewItem#LockContainerContentControl directly during swipe.
+        for (PCWSTR targetName :
+             {L"LockContainerContentControl", L"LockContainer",
+              L"LockScreenContent"}) {
+            if (const auto found = FindByNameOrTree(lockCtrl, targetName)) {
+                if (const auto uie = found.try_as<UIElement>()) {
+                    attachOpacityClamp(uie);
+                }
+            }
+        }
+        if (isRequireCad) {
+            if (const auto cadRoot = lockCtrl.Content().try_as<UIElement>()) {
+                attachOpacityClamp(cadRoot);
+            }
+        }
+        if (hostGrid) {
+            attachOpacityClamp(hostGrid);
         }
     }
 
@@ -45748,11 +46100,11 @@ inline void ScanFrameTree(State& state,
                 }
             } else if (cls == L"LogonUX.SecureLockScreenUserControl") {
                 if (const auto uc = node.try_as<Controls::UserControl>()) {
-                    ApplyLockScreenCurtain(state, uc, false, fallbackRgb);
+                    ApplyLockScreenCurtain(state, uc, false, cfg, fallbackRgb);
                 }
             } else if (cls == L"LogonUX.RequireCADSecureLockScreenUserControl") {
                 if (const auto uc = node.try_as<Controls::UserControl>()) {
-                    ApplyLockScreenCurtain(state, uc, true, fallbackRgb);
+                    ApplyLockScreenCurtain(state, uc, true, cfg, fallbackRgb);
                 }
             }
         } catch (...) {
@@ -45765,7 +46117,7 @@ inline void ScanFrameAndAttach(State& state,
                                DependencyObject const& node,
                                Config const& cfg,
                                COLORREF accentDark1Rgb) {
-    if (!node || !IsClassicCurtainStyle(cfg.style) ||
+    if (!node || !cfg.Any() ||
         g_unloading.load(std::memory_order_acquire)) {
         return;
     }
@@ -45887,6 +46239,7 @@ inline bool RestoreState(State& state) {
     state.attachedCredControls.clear();
     state.attachedLockControls.clear();
     state.attachedFrames.clear();
+    state.clampedOpacityTargets.clear();
     state.hasCurtain = false;
     state.inLockLayout = false;
     state.lockLogonImage = {};
@@ -45897,7 +46250,10 @@ inline bool RestoreState(State& state) {
 }
 // [lockscreen1511-xaml end]
 
-std::atomic<StyleMode> g_style{StyleMode::kWindows};
+std::atomic<bool> g_wantsLogon{false};
+std::atomic<bool> g_wantsCurtain{false};
+std::atomic<double> g_curtainDimOpacity{0.2};
+std::atomic<bool> g_wantsSwipeFadeDisable{false};
 SRWLOCK g_configLock = SRWLOCK_INIT;
 Config g_config;
 SRWLOCK g_statesLock = SRWLOCK_INIT;
@@ -45905,9 +46261,10 @@ SRWLOCK g_statesLock = SRWLOCK_INIT;
 
 void LoadSettings() {
     Config cfg;
-    PCWSTR style = GuardedWhGetStringSetting(L"lockScreen.style");
-    cfg.style = ParseStyleMode(style);
-    GuardedWhFreeStringSetting(style);
+    PCWSTR slidingCurtain =
+        GuardedWhGetStringSetting(L"lockScreen.slidingCurtain");
+    cfg.curtain = ParseCurtainMode(slidingCurtain);
+    GuardedWhFreeStringSetting(slidingCurtain);
 
     PCWSTR signInBg = GuardedWhGetStringSetting(L"lockScreen.signInBackground");
     cfg.signInBg = ParseSignInBgMode(signInBg);
@@ -45927,19 +46284,38 @@ void LoadSettings() {
     }
     GuardedWhFreeStringSetting(colorStr);
 
-    g_style.store(cfg.style, std::memory_order_release);
+    PCWSTR swipeFade =
+        GuardedWhGetStringSetting(L"lockScreen.transitions.swipeFade");
+    cfg.swipeFade = ParseSwipeFadeMode(swipeFade);
+    GuardedWhFreeStringSetting(swipeFade);
+
+    g_wantsCurtain.store(cfg.curtain != CurtainMode::kOff,
+                         std::memory_order_release);
+    g_curtainDimOpacity.store(CurtainDimOpacity(cfg.curtain),
+                              std::memory_order_release);
+    g_wantsSwipeFadeDisable.store(ShouldDisableSwipeFadeOut(cfg.swipeFade),
+                                  std::memory_order_release);
+    g_wantsLogon.store(cfg.Any(), std::memory_order_release);
+
     AcquireSRWLockExclusive(&g_configLock);
     g_config = std::move(cfg);
     ReleaseSRWLockExclusive(&g_configLock);
 }
 
-StyleMode GetStyleMode() {
-    return g_style.load(std::memory_order_acquire);
+bool WantsLogonFunctions() {
+    return g_wantsLogon.load(std::memory_order_acquire);
 }
 
-bool WantsLogonFunctions() {
-    return ShouldPreloadSignInControls(
-        g_style.load(std::memory_order_acquire));
+bool WantsCurtain() {
+    return g_wantsCurtain.load(std::memory_order_acquire);
+}
+
+double ConfiguredCurtainDimOpacity() {
+    return g_curtainDimOpacity.load(std::memory_order_acquire);
+}
+
+bool WantsSwipeFadeDisable() {
+    return g_wantsSwipeFadeDisable.load(std::memory_order_acquire);
 }
 
 bool WantsPageHook() {
@@ -45955,7 +46331,7 @@ void AttachFromVisualTree(DependencyObject const& root) {
     AcquireSRWLockShared(&g_configLock);
     cfg = g_config;
     ReleaseSRWLockShared(&g_configLock);
-    if (!IsClassicCurtainStyle(cfg.style)) {
+    if (!cfg.Any()) {
         return;
     }
 
@@ -60210,16 +60586,91 @@ void Stop() {
 
 namespace LockAppElements {
 
+// [lockappelements-logic begin]
+enum class StyleSetting { kAuto, kWindows10, kWindows11 };
+enum class ResolvedStyle { kWindows10, kWindows11 };
+
+struct Win10LayoutMetrics {
+    double marginH = 36.0;
+    double detailTopMargin = 40.0;
+    double detailFontSize = 20.0;
+    double detailLineHeight = 24.0;
+    bool detailSemiLight = false;
+    double alarmSize = 24.0;
+    double alarmMarginLeft = 12.0;
+    double alarmMarginTop = 48.0;
+    double mediaBottomMargin = 98.0;
+};
+
+struct Win11LayoutMetrics {
+    double detailMargin = 32.0;
+    double detailFontSize = 15.0;
+    double alarmSize = 24.0;
+    double alarmMarginLeft = 10.0;
+    double alarmMarginTop = 34.0;
+};
+
+inline StyleSetting ParseStyleSetting(PCWSTR value) {
+    if (value && _wcsicmp(value, L"windows10") == 0) {
+        return StyleSetting::kWindows10;
+    }
+    if (value && _wcsicmp(value, L"windows11") == 0) {
+        return StyleSetting::kWindows11;
+    }
+    return StyleSetting::kAuto;
+}
+
+inline ResolvedStyle ResolveElementStyle(StyleSetting setting,
+                                         bool slidingCurtain,
+                                         bool isWindows11Host) {
+    if (setting == StyleSetting::kWindows10) {
+        return ResolvedStyle::kWindows10;
+    }
+    if (setting == StyleSetting::kWindows11) {
+        return ResolvedStyle::kWindows11;
+    }
+    return (slidingCurtain || !isWindows11Host) ? ResolvedStyle::kWindows10
+                                                : ResolvedStyle::kWindows11;
+}
+
+inline Win10LayoutMetrics Win10MetricsForWidth(double width) {
+    if (width < 601.0) {
+        return {24.0, 32.0, 15.0, 20.0, false, 16.0, 8.0, 27.0, 66.0};
+    }
+    if (width < 1367.0) {
+        return {24.0, 40.0, 20.0, 24.0, false, 16.0, 8.0, 36.0, 66.0};
+    }
+    if (width < 1921.0) {
+        return {36.0, 40.0, 20.0, 24.0, false, 24.0, 12.0, 48.0, 98.0};
+    }
+    return {72.0, 96.0, 24.0, 28.0, true, 24.0, 12.0, 60.0, 172.0};
+}
+
+inline Win11LayoutMetrics Win11MetricsForWidth(double width) {
+    if (width < 601.0) {
+        return {24.0, 15.0, 20.0, 8.0, 22.0};
+    }
+    if (width < 1366.0) {
+        return {32.0, 15.0, 20.0, 8.0, 28.0};
+    }
+    if (width < 1920.0) {
+        return {32.0, 15.0, 24.0, 10.0, 34.0};
+    }
+    return {48.0, 20.0, 24.0, 12.0, 38.0};
+}
+// [lockappelements-logic end]
+
 // [lockappelements-xaml begin]
 namespace Peers = winrt::Windows::UI::Xaml::Automation::Peers;
 using winrt::Windows::Foundation::IInspectable;
 
 struct Config {
+    StyleSetting style = StyleSetting::kAuto;
+    ResolvedStyle resolvedStyle = ResolvedStyle::kWindows11;
     bool detailedStatus = false;
     bool spotlightCaption = false;
     bool mediaControls = false;
     bool alarmIndicator = false;
-    bool align1511BottomLeft = false;
     bool Any() const {
         return detailedStatus || spotlightCaption || mediaControls ||
                alarmIndicator;
@@ -60230,6 +60681,11 @@ struct MediaData {
     bool active = false;
     bool playing = false;
     uint32_t controls = 0;
+    uint32_t artWidth = 0;
+    uint32_t artHeight = 0;
+    uint32_t artBackground = 0;
+    LONG artSeq = 0;
+    std::vector<uint32_t> art;
     std::wstring title;
     std::wstring artist;
 };
@@ -60250,6 +60706,7 @@ struct HostState {
     DWORD threadId = 0;
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);
     winrt::weak_ref<Controls::Panel> hostPanel;
+    winrt::weak_ref<Controls::Panel> detailParent;
     Controls::Grid overlayGrid{nullptr};
     Controls::StackPanel alarmPanel{nullptr};
     Controls::FontIcon alarmGlyph{nullptr};
@@ -60261,15 +60718,29 @@ struct HostState {
     Controls::Border spotlightBorder{nullptr};
     Controls::TextBlock spotlightTitle{nullptr};
     Controls::TextBlock spotlightCaption{nullptr};
-    Controls::Border mediaBorder{nullptr};
-    Controls::TextBlock mediaTitle{nullptr};
-    Controls::TextBlock mediaArtist{nullptr};
-    Controls::Button mediaPrevBtn{nullptr};
-    Controls::Button mediaPlayPauseBtn{nullptr};
-    Controls::Button mediaNextBtn{nullptr};
-    winrt::event_token prevClickToken{};
-    winrt::event_token playPauseClickToken{};
-    winrt::event_token nextClickToken{};
+    Controls::Border mediaBorder10{nullptr};
+    Controls::Border mediaThumbBox10{nullptr};
+    Controls::Image mediaThumbImg10{nullptr};
+    Controls::TextBlock mediaTitle10{nullptr};
+    Controls::TextBlock mediaArtist10{nullptr};
+    Controls::Button mediaPrevBtn10{nullptr};
+    Controls::Button mediaPlayPauseBtn10{nullptr};
+    Controls::Button mediaNextBtn10{nullptr};
+    Controls::Border mediaBorder11{nullptr};
+    Controls::Border mediaThumbBox11{nullptr};
+    Controls::Image mediaThumbImg11{nullptr};
+    Controls::StackPanel mediaTextStack11{nullptr};
+    Controls::TextBlock mediaTitle11{nullptr};
+    Controls::TextBlock mediaArtist11{nullptr};
+    Controls::Button mediaPrevBtn11{nullptr};
+    Controls::Button mediaPlayPauseBtn11{nullptr};
+    Controls::Button mediaNextBtn11{nullptr};
+    winrt::event_token prevClickToken10{};
+    winrt::event_token playPauseClickToken10{};
+    winrt::event_token nextClickToken10{};
+    winrt::event_token prevClickToken11{};
+    winrt::event_token playPauseClickToken11{};
+    winrt::event_token nextClickToken11{};
     winrt::weak_ref<VisualStateGroup> lockStateGroup;
     winrt::event_token lockStateToken{};
     bool lockStateAttached = false;
@@ -60281,6 +60752,10 @@ struct HostState {
     std::function<void(LONG)> mediaCommandFn;
     bool lastMediaPlaying = false;
     uint32_t lastMediaControls = 0;
+    LONG lastArtSeq = -1;
+    uint32_t lastArtWidth = 0;
+    uint32_t lastArtHeight = 0;
+    Media::ImageSource cachedArtSource{nullptr};
 };
 
 template <typename Fn>
@@ -60424,11 +60899,12 @@ inline Controls::Panel FindLockOverlayHost(DependencyObject const& root,
 }
 
 inline Controls::TextBlock MakeStyledTextBlock(
+    PCWSTR fontFamily,
     double fontSize,
     uint8_t alpha,
     winrt::Windows::UI::Text::FontWeight weight = {400}) {
     Controls::TextBlock tb;
-    tb.FontFamily(Media::FontFamily(L"Segoe UI"));
+    tb.FontFamily(Media::FontFamily(fontFamily ? fontFamily : L"Segoe UI"));
     tb.FontSize(fontSize);
     tb.FontWeight(weight);
     tb.Foreground(Media::SolidColorBrush(
@@ -60437,35 +60913,182 @@ inline Controls::TextBlock MakeStyledTextBlock(
     return tb;
 }
 
-inline Controls::Button MakeMediaIconButton(PCWSTR glyph,
+inline Controls::Button MakeMediaIconButton(PCWSTR fontFamily,
+                                            double fontSize,
+                                            PCWSTR glyph,
                                             PCWSTR accessibleName,
-                                            double radius) {
+                                            double width,
+                                            double height,
+                                            Thickness padding,
+                                            winrt::Windows::UI::Color fg) {
     Controls::Button btn;
     Controls::FontIcon icon;
-    icon.FontFamily(Media::FontFamily(L"Segoe MDL2 Assets"));
-    icon.FontSize(15.0);
+    icon.FontFamily(Media::FontFamily(fontFamily));
+    icon.FontSize(fontSize);
     icon.Glyph(glyph);
     btn.Content(icon);
-    btn.Foreground(Media::SolidColorBrush(
-        winrt::Windows::UI::Color{0xFF, 0xFF, 0xFF, 0xFF}));
+    btn.Foreground(Media::SolidColorBrush(fg));
     btn.Background(Media::SolidColorBrush(
-        winrt::Windows::UI::Color{0x24, 0xFF, 0xFF, 0xFF}));
+        winrt::Windows::UI::Color{0x00, 0xFF, 0xFF, 0xFF}));
     btn.BorderBrush(Media::SolidColorBrush(
-        winrt::Windows::UI::Color{0x38, 0xFF, 0xFF, 0xFF}));
-    btn.BorderThickness(Thickness{1.0, 1.0, 1.0, 1.0});
-    btn.CornerRadius(CornerRadius{radius, radius, radius, radius});
-    btn.Width(34.0);
-    btn.Height(30.0);
-    btn.Padding(Thickness{0.0, 0.0, 0.0, 0.0});
+        winrt::Windows::UI::Color{0x00, 0xFF, 0xFF, 0xFF}));
+    btn.BorderThickness(Thickness{0.0, 0.0, 0.0, 0.0});
+    btn.CornerRadius(CornerRadius{0.0, 0.0, 0.0, 0.0});
+    if (width > 0.0) {
+        btn.Width(width);
+    }
+    if (height > 0.0) {
+        btn.Height(height);
+    }
+    btn.MinWidth(0.0);
+    btn.MinHeight(0.0);
+    btn.Padding(padding);
+    btn.UseSystemFocusVisuals(true);
     if (accessibleName) {
         Automation::AutomationProperties::SetName(btn, accessibleName);
     }
     return btn;
 }
 
+inline Media::Imaging::WriteableBitmap CreateAlbumArtBitmap(
+    const MediaData& media) {
+    if (!media.artWidth || !media.artHeight ||
+        media.artWidth > MediaShare::kMaxArt ||
+        media.artHeight > MediaShare::kMaxArt) {
+        return nullptr;
+    }
+    const size_t pixelCount =
+        static_cast<size_t>(media.artWidth) * media.artHeight;
+    if (media.art.size() < pixelCount) {
+        return nullptr;
+    }
+    try {
+        Media::Imaging::WriteableBitmap bmp(
+            static_cast<int32_t>(media.artWidth),
+            static_cast<int32_t>(media.artHeight));
+        const auto buf = bmp.PixelBuffer();
+        winrt::com_ptr<::Windows::Storage::Streams::IBufferByteAccess> access;
+        if (FAILED(winrt::get_unknown(buf)->QueryInterface(
+                IID_PPV_ARGS(access.put())))) {
+            return nullptr;
+        }
+        byte* dst = nullptr;
+        if (FAILED(access->Buffer(&dst)) || !dst) {
+            return nullptr;
+        }
+        memcpy(dst, media.art.data(), pixelCount * sizeof(uint32_t));
+        bmp.Invalidate();
+        return bmp;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+inline Media::Brush BuildWin11MediaAcrylicBrush(bool highContrast) {
+    if (highContrast) {
+        return Media::SolidColorBrush(
+            winrt::Windows::UI::Color{0xFF, 0x00, 0x00, 0x00});
+    }
+    try {
+        Media::AcrylicBrush acrylic;
+        acrylic.BackgroundSource(Media::AcrylicBackgroundSource::Backdrop);
+        acrylic.TintColor(winrt::Windows::UI::Color{0x26, 0x2C, 0x2C, 0x2C});
+        acrylic.TintLuminosityOpacity(
+            winrt::box_value(0.9)
+                .try_as<winrt::Windows::Foundation::IReference<double>>());
+        acrylic.FallbackColor(
+            winrt::Windows::UI::Color{0xFF, 0x24, 0x24, 0x24});
+        return acrylic;
+    } catch (...) {
+        return Media::SolidColorBrush(
+            winrt::Windows::UI::Color{0xDD, 0x24, 0x24, 0x24});
+    }
+}
+
+inline void WireMediaButtonClicks(HostState& state,
+                                  Controls::Button const& prevBtn,
+                                  Controls::Button const& playPauseBtn,
+                                  Controls::Button const& nextBtn,
+                                  winrt::event_token& prevTok,
+                                  winrt::event_token& playPauseTok,
+                                  winrt::event_token& nextTok) {
+    const std::weak_ptr<bool> weakAlive = state.alive;
+    HostState* rawState = &state;
+    prevTok = prevBtn.Click([weakAlive, rawState](auto&&, auto&&) {
+        if (!weakAlive.lock()) {
+            return;
+        }
+        if (rawState->mediaCommandFn) {
+            rawState->mediaCommandFn(APPCOMMAND_MEDIA_PREVIOUSTRACK);
+        }
+    });
+    playPauseTok = playPauseBtn.Click([weakAlive, rawState](auto&&, auto&&) {
+        if (!weakAlive.lock()) {
+            return;
+        }
+        if (rawState->mediaCommandFn) {
+            const uint32_t c = rawState->lastMediaControls;
+            const bool playing = rawState->lastMediaPlaying;
+            const LONG cmd =
+                (c & MediaShare::kToggle) ? APPCOMMAND_MEDIA_PLAY_PAUSE
+                : playing && (c & MediaShare::kPause)
+                    ? APPCOMMAND_MEDIA_PAUSE
+                : !playing && (c & MediaShare::kPlay)
+                    ? APPCOMMAND_MEDIA_PLAY
+                    : APPCOMMAND_MEDIA_PLAY_PAUSE;
+            rawState->mediaCommandFn(cmd);
+        }
+    });
+    nextTok = nextBtn.Click([weakAlive, rawState](auto&&, auto&&) {
+        if (!weakAlive.lock()) {
+            return;
+        }
+        if (rawState->mediaCommandFn) {
+            rawState->mediaCommandFn(APPCOMMAND_MEDIA_NEXTTRACK);
+        }
+    });
+}
+
+inline void MoveDetailPanelToParent(HostState& state,
+                                    Controls::Panel const& newParent,
+                                    bool afterDateBlock) {
+    if (!state.detailPanel || !newParent) {
+        return;
+    }
+    const auto oldParent = state.detailParent.get();
+    if (oldParent == newParent) {
+        return;
+    }
+    try {
+        if (oldParent) {
+            uint32_t idx = 0;
+            if (oldParent.Children().IndexOf(state.detailPanel, idx)) {
+                oldParent.Children().RemoveAt(idx);
+            }
+        }
+    } catch (...) {
+    }
+    try {
+        uint32_t insertIdx = newParent.Children().Size();
+        if (afterDateBlock) {
+            for (uint32_t i = 0; i < newParent.Children().Size(); ++i) {
+                if (const auto fe =
+                        newParent.Children().GetAt(i).try_as<FrameworkElement>()) {
+                    const auto n = fe.Name();
+                    if (n == L"DayOfWeekText" || n == L"Date") {
+                        insertIdx = i + 1;
+                    }
+                }
+            }
+        }
+        newParent.Children().InsertAt(insertIdx, state.detailPanel);
+        state.detailParent = winrt::make_weak(newParent);
+    } catch (...) {
+    }
+}
+
 inline bool EnsureOverlayCreated(HostState& state,
-                                 Controls::Panel const& hostPanel,
-                                 bool alignBottomLeft) {
+                                 Controls::Panel const& hostPanel) {
     if (!hostPanel) {
         return false;
     }
@@ -60474,7 +61097,6 @@ inline bool EnsureOverlayCreated(HostState& state,
         if (currentHost == hostPanel) {
             return true;
         }
-        // Host changed (or torn down): detach cleanly from previous parent first.
         try {
             if (currentHost) {
                 uint32_t idx = 0;
@@ -60486,10 +61108,10 @@ inline bool EnsureOverlayCreated(HostState& state,
         }
         state.hostPanel = winrt::make_weak(hostPanel);
         if (const auto grid = hostPanel.try_as<Controls::Grid>()) {
-            const int32_t cols =
-                std::max<int32_t>(1, static_cast<int32_t>(grid.ColumnDefinitions().Size()));
-            const int32_t rows =
-                std::max<int32_t>(1, static_cast<int32_t>(grid.RowDefinitions().Size()));
+            const int32_t cols = std::max<int32_t>(
+                1, static_cast<int32_t>(grid.ColumnDefinitions().Size()));
+            const int32_t rows = std::max<int32_t>(
+                1, static_cast<int32_t>(grid.RowDefinitions().Size()));
             Controls::Grid::SetColumnSpan(state.overlayGrid, cols);
             Controls::Grid::SetRowSpan(state.overlayGrid, rows);
         }
@@ -60513,152 +61135,254 @@ inline bool EnsureOverlayCreated(HostState& state,
         Controls::Grid::SetRowSpan(overlay, rows);
     }
 
-    // Alarm badge
+    // 1) Alarm badge (placed beside TimeText)
     Controls::StackPanel alarmPanel;
     alarmPanel.Name(L"LogonUiTweaksLockAppAlarmPanel");
     alarmPanel.Orientation(Controls::Orientation::Horizontal);
+    alarmPanel.HorizontalAlignment(HorizontalAlignment::Left);
+    alarmPanel.VerticalAlignment(VerticalAlignment::Top);
     alarmPanel.Visibility(Visibility::Collapsed);
     Controls::FontIcon alarmGlyph;
     alarmGlyph.FontFamily(Media::FontFamily(L"Segoe MDL2 Assets"));
-    alarmGlyph.FontSize(18.0);
+    alarmGlyph.FontSize(24.0);
     alarmGlyph.Glyph(L"\uE823");
     alarmGlyph.Foreground(Media::SolidColorBrush(
         winrt::Windows::UI::Color{0xFF, 0xFF, 0xFF, 0xFF}));
-    alarmGlyph.Margin(Thickness{0.0, 2.0, 8.0, 0.0});
-    Controls::TextBlock alarmText = MakeStyledTextBlock(16.0, 0xEE, {500});
+    Controls::TextBlock alarmText =
+        MakeStyledTextBlock(L"Segoe UI", 16.0, 0xEE, {500});
+    alarmText.Margin(Thickness{6.0, 0.0, 0.0, 0.0});
+    alarmText.VerticalAlignment(VerticalAlignment::Center);
     alarmPanel.Children().Append(alarmGlyph);
     alarmPanel.Children().Append(alarmText);
     overlay.Children().Append(alarmPanel);
 
-    // Detailed status stack (apps + weather + speedbump)
+    // 2) Detailed status stack (Win10 inside TimeContainer; Win11 bottom-centered)
     Controls::StackPanel detailPanel;
     detailPanel.Name(L"LogonUiTweaksLockAppDetailPanel");
-    detailPanel.MaxWidth(520.0);
+    detailPanel.MaxWidth(560.0);
     detailPanel.Visibility(Visibility::Collapsed);
     for (size_t i = 0; i < state.detailLines.size(); ++i) {
-        auto tb = MakeStyledTextBlock(i == 0 ? 18.0 : 15.0,
-                                      i == 0 ? 0xF2 : 0xD8,
-                                      i == 0 ? winrt::Windows::UI::Text::FontWeight{500}
-                                             : winrt::Windows::UI::Text::FontWeight{400});
-        tb.Margin(Thickness{0.0, 2.0, 0.0, 2.0});
+        auto tb = MakeStyledTextBlock(L"Segoe UI", 20.0, 0xFF, {400});
         tb.Visibility(Visibility::Collapsed);
         detailPanel.Children().Append(tb);
         state.detailLines[i] = tb;
     }
     overlay.Children().Append(detailPanel);
+    state.detailParent = winrt::make_weak(overlay.as<Controls::Panel>());
 
-    // Spotlight creative card (top-right)
-    const double radius = alignBottomLeft ? 0.0 : 4.0;
+    // 3) Spotlight creative InfoHotspot card (top-right)
     Controls::Border spotlightBorder;
     spotlightBorder.Name(L"LogonUiTweaksLockAppSpotlightCard");
     spotlightBorder.HorizontalAlignment(HorizontalAlignment::Right);
     spotlightBorder.VerticalAlignment(VerticalAlignment::Top);
     spotlightBorder.Margin(Thickness{0.0, 36.0, 36.0, 0.0});
-    spotlightBorder.MaxWidth(360.0);
-    spotlightBorder.Padding(Thickness{14.0, 10.0, 14.0, 10.0});
+    spotlightBorder.MaxWidth(300.0);
+    spotlightBorder.Padding(Thickness{12.0, 5.0, 12.0, 12.0});
     spotlightBorder.Background(Media::SolidColorBrush(
         winrt::Windows::UI::Color{0x9E, 0x10, 0x10, 0x10}));
     spotlightBorder.BorderBrush(Media::SolidColorBrush(
         winrt::Windows::UI::Color{0x33, 0xFF, 0xFF, 0xFF}));
     spotlightBorder.BorderThickness(Thickness{1.0, 1.0, 1.0, 1.0});
-    spotlightBorder.CornerRadius(CornerRadius{radius, radius, radius, radius});
     spotlightBorder.Visibility(Visibility::Collapsed);
     Controls::StackPanel spotStack;
-    Controls::TextBlock spotTitle = MakeStyledTextBlock(14.0, 0xFF, {600});
-    Controls::TextBlock spotCaption = MakeStyledTextBlock(12.0, 0xD8, {400});
+    Controls::TextBlock spotTitle =
+        MakeStyledTextBlock(L"Segoe UI", 15.0, 0xFF, {600});
+    Controls::TextBlock spotCaption =
+        MakeStyledTextBlock(L"Segoe UI", 13.0, 0xD8, {400});
     spotCaption.Margin(Thickness{0.0, 3.0, 0.0, 0.0});
     spotStack.Children().Append(spotTitle);
     spotStack.Children().Append(spotCaption);
     spotlightBorder.Child(spotStack);
     overlay.Children().Append(spotlightBorder);
 
-    // Media transport card (bottom-right)
-    Controls::Border mediaBorder;
-    mediaBorder.Name(L"LogonUiTweaksLockAppMediaCard");
-    mediaBorder.HorizontalAlignment(HorizontalAlignment::Right);
-    mediaBorder.VerticalAlignment(VerticalAlignment::Bottom);
-    mediaBorder.Margin(Thickness{0.0, 0.0, 36.0, 96.0});
-    mediaBorder.MinWidth(260.0);
-    mediaBorder.MaxWidth(340.0);
-    mediaBorder.Padding(Thickness{14.0, 10.0, 14.0, 10.0});
-    mediaBorder.Background(Media::SolidColorBrush(
-        winrt::Windows::UI::Color{0xB2, 0x14, 0x14, 0x14}));
-    mediaBorder.BorderBrush(Media::SolidColorBrush(
-        winrt::Windows::UI::Color{0x38, 0xFF, 0xFF, 0xFF}));
-    mediaBorder.BorderThickness(Thickness{1.0, 1.0, 1.0, 1.0});
-    const double mediaRadius = alignBottomLeft ? 0.0 : 6.0;
-    mediaBorder.CornerRadius(
-        CornerRadius{mediaRadius, mediaRadius, mediaRadius, mediaRadius});
-    mediaBorder.Visibility(Visibility::Collapsed);
+    // 4a) Windows 10 22H2 DesktopMediaControlsOverlay (flush bottom-right, 360px)
+    Controls::Border mediaBorder10;
+    mediaBorder10.Name(L"LogonUiTweaksLockAppMediaCard");
+    mediaBorder10.HorizontalAlignment(HorizontalAlignment::Right);
+    mediaBorder10.VerticalAlignment(VerticalAlignment::Bottom);
+    mediaBorder10.Margin(Thickness{0.0, 0.0, 0.0, 98.0});
+    mediaBorder10.Width(360.0);
+    mediaBorder10.MinHeight(112.0);
+    Media::SolidColorBrush win10BgBrush(
+        winrt::Windows::UI::Color{0xFF, 0x00, 0x00, 0x00});
+    win10BgBrush.Opacity(0.85);
+    mediaBorder10.Background(win10BgBrush);
+    mediaBorder10.BorderBrush(Media::SolidColorBrush(
+        winrt::Windows::UI::Color{0x00, 0xFF, 0xFF, 0xFF}));
+    mediaBorder10.BorderThickness(Thickness{1.0, 1.0, 1.0, 1.0});
+    mediaBorder10.CornerRadius(CornerRadius{0.0, 0.0, 0.0, 0.0});
+    mediaBorder10.Visibility(Visibility::Collapsed);
 
-    Controls::StackPanel mediaStack;
-    Controls::TextBlock mediaTitle = MakeStyledTextBlock(14.0, 0xFF, {600});
-    mediaTitle.TextWrapping(TextWrapping::NoWrap);
-    mediaTitle.TextTrimming(TextTrimming::CharacterEllipsis);
-    Controls::TextBlock mediaArtist = MakeStyledTextBlock(12.0, 0xCC, {400});
-    mediaArtist.TextWrapping(TextWrapping::NoWrap);
-    mediaArtist.TextTrimming(TextTrimming::CharacterEllipsis);
-    mediaArtist.Margin(Thickness{0.0, 2.0, 0.0, 8.0});
+    Controls::Grid mediaGrid10;
+    Controls::ColumnDefinition col10Art;
+    col10Art.Width(GridLengthHelper::Auto());
+    Controls::ColumnDefinition col10Info;
+    col10Info.Width(GridLengthHelper::FromValueAndType(1.0, GridUnitType::Star));
+    mediaGrid10.ColumnDefinitions().Append(col10Art);
+    mediaGrid10.ColumnDefinitions().Append(col10Info);
 
-    Controls::StackPanel btnRow;
-    btnRow.Orientation(Controls::Orientation::Horizontal);
-    btnRow.HorizontalAlignment(HorizontalAlignment::Left);
-    auto prevBtn =
-        MakeMediaIconButton(L"\uE892", L"Previous track", mediaRadius);
-    prevBtn.Name(L"LogonUiTweaksLockAppMediaPrev");
-    prevBtn.Margin(Thickness{0.0, 0.0, 8.0, 0.0});
-    auto playPauseBtn =
-        MakeMediaIconButton(L"\uE768", L"Play or pause", mediaRadius);
-    playPauseBtn.Name(L"LogonUiTweaksLockAppMediaPlayPause");
-    playPauseBtn.Margin(Thickness{0.0, 0.0, 8.0, 0.0});
-    auto nextBtn = MakeMediaIconButton(L"\uE893", L"Next track", mediaRadius);
-    nextBtn.Name(L"LogonUiTweaksLockAppMediaNext");
-    btnRow.Children().Append(prevBtn);
-    btnRow.Children().Append(playPauseBtn);
-    btnRow.Children().Append(nextBtn);
+    Controls::Border thumbBox10;
+    thumbBox10.Name(L"ThumbnailImageArea");
+    thumbBox10.Width(110.0);
+    thumbBox10.Height(110.0);
+    thumbBox10.VerticalAlignment(VerticalAlignment::Stretch);
+    thumbBox10.HorizontalAlignment(HorizontalAlignment::Stretch);
+    Controls::Image thumbImg10;
+    thumbImg10.Name(L"ThumbnailImage");
+    thumbImg10.Width(110.0);
+    thumbImg10.Height(110.0);
+    thumbImg10.Stretch(Media::Stretch::Uniform);
+    thumbImg10.HorizontalAlignment(HorizontalAlignment::Center);
+    thumbImg10.VerticalAlignment(VerticalAlignment::Center);
+    thumbBox10.Child(thumbImg10);
+    Controls::Grid::SetColumn(thumbBox10, 0);
+    mediaGrid10.Children().Append(thumbBox10);
 
-    mediaStack.Children().Append(mediaTitle);
-    mediaStack.Children().Append(mediaArtist);
-    mediaStack.Children().Append(btnRow);
-    mediaBorder.Child(mediaStack);
-    overlay.Children().Append(mediaBorder);
+    Controls::Grid infoGrid10;
+    infoGrid10.Margin(Thickness{12.0, 8.0, 12.0, 0.0});
+    for (int r = 0; r < 3; ++r) {
+        Controls::RowDefinition rowDef;
+        rowDef.Height(r == 2 ? GridLengthHelper::FromValueAndType(
+                                   1.0, GridUnitType::Star)
+                             : GridLengthHelper::Auto());
+        infoGrid10.RowDefinitions().Append(rowDef);
+    }
+    Controls::TextBlock title10 =
+        MakeStyledTextBlock(L"Segoe UI", 20.0, 0xFF, {400});
+    title10.Margin(Thickness{8.0, 0.0, 0.0, 0.0});
+    title10.TextWrapping(TextWrapping::NoWrap);
+    title10.TextTrimming(TextTrimming::CharacterEllipsis);
+    title10.MaxLines(1);
+    Controls::Grid::SetRow(title10, 0);
+    Controls::TextBlock artist10 =
+        MakeStyledTextBlock(L"Segoe UI", 15.0, 0xFF, {400});
+    artist10.Margin(Thickness{8.0, 0.0, 0.0, 0.0});
+    artist10.TextWrapping(TextWrapping::NoWrap);
+    artist10.TextTrimming(TextTrimming::CharacterEllipsis);
+    artist10.MaxLines(1);
+    Controls::Grid::SetRow(artist10, 1);
 
-    const std::weak_ptr<bool> weakAlive = state.alive;
-    HostState* rawState = &state;
-    state.prevClickToken = prevBtn.Click([weakAlive, rawState](auto&&, auto&&) {
-        if (!weakAlive.lock()) {
-            return;
-        }
-        if (rawState->mediaCommandFn) {
-            rawState->mediaCommandFn(APPCOMMAND_MEDIA_PREVIOUSTRACK);
-        }
-    });
-    state.playPauseClickToken =
-        playPauseBtn.Click([weakAlive, rawState](auto&&, auto&&) {
-            if (!weakAlive.lock()) {
-                return;
-            }
-            if (rawState->mediaCommandFn) {
-                const uint32_t c = rawState->lastMediaControls;
-                const bool playing = rawState->lastMediaPlaying;
-                const LONG cmd =
-                    (c & MediaShare::kToggle) ? APPCOMMAND_MEDIA_PLAY_PAUSE
-                    : playing && (c & MediaShare::kPause)
-                        ? APPCOMMAND_MEDIA_PAUSE
-                    : !playing && (c & MediaShare::kPlay)
-                        ? APPCOMMAND_MEDIA_PLAY
-                        : APPCOMMAND_MEDIA_PLAY_PAUSE;
-                rawState->mediaCommandFn(cmd);
-            }
-        });
-    state.nextClickToken = nextBtn.Click([weakAlive, rawState](auto&&, auto&&) {
-        if (!weakAlive.lock()) {
-            return;
-        }
-        if (rawState->mediaCommandFn) {
-            rawState->mediaCommandFn(APPCOMMAND_MEDIA_NEXTTRACK);
-        }
-    });
+    Controls::StackPanel btnRow10;
+    btnRow10.Orientation(Controls::Orientation::Horizontal);
+    btnRow10.HorizontalAlignment(HorizontalAlignment::Center);
+    btnRow10.VerticalAlignment(VerticalAlignment::Bottom);
+    btnRow10.Margin(Thickness{0.0, 0.0, 0.0, 2.0});
+    Controls::Grid::SetRow(btnRow10, 2);
+    const winrt::Windows::UI::Color whiteColor{0xFF, 0xFF, 0xFF, 0xFF};
+    auto prevBtn10 = MakeMediaIconButton(
+        L"Segoe MDL2 Assets", 20.0, L"\uE892", L"Previous track", 48.0, 48.0,
+        Thickness{0.0, 0.0, 0.0, 0.0}, whiteColor);
+    prevBtn10.Name(L"LogonUiTweaksLockAppMediaPrev10");
+    auto playPauseBtn10 = MakeMediaIconButton(
+        L"Segoe MDL2 Assets", 20.0, L"\uE768", L"Play or pause", 48.0, 48.0,
+        Thickness{0.0, 0.0, 0.0, 0.0}, whiteColor);
+    playPauseBtn10.Name(L"LogonUiTweaksLockAppMediaPlayPause10");
+    playPauseBtn10.Margin(Thickness{12.0, 0.0, 12.0, 0.0});
+    auto nextBtn10 = MakeMediaIconButton(
+        L"Segoe MDL2 Assets", 20.0, L"\uE893", L"Next track", 48.0, 48.0,
+        Thickness{0.0, 0.0, 0.0, 0.0}, whiteColor);
+    nextBtn10.Name(L"LogonUiTweaksLockAppMediaNext10");
+    btnRow10.Children().Append(prevBtn10);
+    btnRow10.Children().Append(playPauseBtn10);
+    btnRow10.Children().Append(nextBtn10);
+
+    infoGrid10.Children().Append(title10);
+    infoGrid10.Children().Append(artist10);
+    infoGrid10.Children().Append(btnRow10);
+    Controls::Grid::SetColumn(infoGrid10, 1);
+    mediaGrid10.Children().Append(infoGrid10);
+    mediaBorder10.Child(mediaGrid10);
+    overlay.Children().Append(mediaBorder10);
+
+    // 4b) Windows 11 26H2 DesktopMediaControlsOverlay (300x64 centered bottom)
+    Controls::Border mediaBorder11;
+    mediaBorder11.Name(L"LogonUiTweaksLockAppMediaCard11");
+    mediaBorder11.HorizontalAlignment(HorizontalAlignment::Center);
+    mediaBorder11.VerticalAlignment(VerticalAlignment::Bottom);
+    mediaBorder11.Margin(Thickness{0.0, 12.0, 0.0, 20.0});
+    mediaBorder11.Width(300.0);
+    mediaBorder11.Height(64.0);
+    mediaBorder11.CornerRadius(CornerRadius{7.0, 7.0, 7.0, 7.0});
+    mediaBorder11.BorderThickness(Thickness{1.0, 1.0, 1.0, 1.0});
+    mediaBorder11.BorderBrush(Media::SolidColorBrush(
+        winrt::Windows::UI::Color{0x66, 0x1C, 0x1C, 0x1C}));
+    mediaBorder11.Background(BuildWin11MediaAcrylicBrush(false));
+    mediaBorder11.Visibility(Visibility::Collapsed);
+
+    Controls::Grid mediaGrid11;
+    for (int c = 0; c < 3; ++c) {
+        Controls::ColumnDefinition col;
+        col.Width(c == 1 ? GridLengthHelper::FromValueAndType(
+                               1.0, GridUnitType::Star)
+                         : GridLengthHelper::Auto());
+        mediaGrid11.ColumnDefinitions().Append(col);
+    }
+    Controls::Border thumbBox11;
+    thumbBox11.Width(44.0);
+    thumbBox11.Height(44.0);
+    thumbBox11.Margin(Thickness{8.0, 0.0, 8.0, 0.0});
+    thumbBox11.CornerRadius(CornerRadius{4.0, 4.0, 4.0, 4.0});
+    thumbBox11.VerticalAlignment(VerticalAlignment::Center);
+    Controls::Image thumbImg11;
+    thumbImg11.Stretch(Media::Stretch::Uniform);
+    thumbImg11.HorizontalAlignment(HorizontalAlignment::Center);
+    thumbImg11.VerticalAlignment(VerticalAlignment::Center);
+    thumbBox11.Child(thumbImg11);
+    Controls::Grid::SetColumn(thumbBox11, 0);
+    mediaGrid11.Children().Append(thumbBox11);
+
+    Controls::StackPanel textStack11;
+    textStack11.VerticalAlignment(VerticalAlignment::Center);
+    textStack11.Margin(Thickness{0.0, 0.0, 4.0, 0.0});
+    Controls::Grid::SetColumn(textStack11, 1);
+    Controls::TextBlock title11 =
+        MakeStyledTextBlock(L"Segoe UI Variable", 14.0, 0xE4, {600});
+    title11.TextWrapping(TextWrapping::NoWrap);
+    title11.TextTrimming(TextTrimming::CharacterEllipsis);
+    title11.MaxLines(1);
+    Controls::TextBlock artist11 =
+        MakeStyledTextBlock(L"Segoe UI Variable", 12.0, 0xE4, {400});
+    artist11.TextWrapping(TextWrapping::NoWrap);
+    artist11.TextTrimming(TextTrimming::CharacterEllipsis);
+    artist11.MaxLines(1);
+    textStack11.Children().Append(title11);
+    textStack11.Children().Append(artist11);
+    mediaGrid11.Children().Append(textStack11);
+
+    Controls::StackPanel btnRow11;
+    btnRow11.Orientation(Controls::Orientation::Horizontal);
+    btnRow11.HorizontalAlignment(HorizontalAlignment::Right);
+    btnRow11.VerticalAlignment(VerticalAlignment::Center);
+    btnRow11.Margin(Thickness{0.0, 0.0, 4.0, 0.0});
+    Controls::Grid::SetColumn(btnRow11, 2);
+    const winrt::Windows::UI::Color fg11{0xE4, 0xFF, 0xFF, 0xFF};
+    auto prevBtn11 = MakeMediaIconButton(
+        L"Segoe Fluent Icons", 16.0, L"\uE627", L"Previous track", 0.0, 0.0,
+        Thickness{4.0, 2.0, 4.0, 2.0}, fg11);
+    prevBtn11.Name(L"LogonUiTweaksLockAppMediaPrev");
+    auto playPauseBtn11 = MakeMediaIconButton(
+        L"Segoe Fluent Icons", 20.0, L"\uF5B0", L"Play or pause", 0.0, 0.0,
+        Thickness{4.0, 2.0, 4.0, 2.0}, fg11);
+    playPauseBtn11.Name(L"LogonUiTweaksLockAppMediaPlayPause");
+    playPauseBtn11.Margin(Thickness{1.0, 0.0, 1.0, 0.0});
+    auto nextBtn11 = MakeMediaIconButton(
+        L"Segoe Fluent Icons", 16.0, L"\uE628", L"Next track", 0.0, 0.0,
+        Thickness{4.0, 2.0, 4.0, 2.0}, fg11);
+    nextBtn11.Name(L"LogonUiTweaksLockAppMediaNext");
+    btnRow11.Children().Append(prevBtn11);
+    btnRow11.Children().Append(playPauseBtn11);
+    btnRow11.Children().Append(nextBtn11);
+    mediaGrid11.Children().Append(btnRow11);
+
+    mediaBorder11.Child(mediaGrid11);
+    overlay.Children().Append(mediaBorder11);
+
+    WireMediaButtonClicks(state, prevBtn10, playPauseBtn10, nextBtn10,
+                          state.prevClickToken10, state.playPauseClickToken10,
+                          state.nextClickToken10);
+    WireMediaButtonClicks(state, prevBtn11, playPauseBtn11, nextBtn11,
+                          state.prevClickToken11, state.playPauseClickToken11,
+                          state.nextClickToken11);
 
     state.overlayGrid = overlay;
     state.hostPanel = winrt::make_weak(hostPanel);
@@ -60669,12 +61393,23 @@ inline bool EnsureOverlayCreated(HostState& state,
     state.spotlightBorder = spotlightBorder;
     state.spotlightTitle = spotTitle;
     state.spotlightCaption = spotCaption;
-    state.mediaBorder = mediaBorder;
-    state.mediaTitle = mediaTitle;
-    state.mediaArtist = mediaArtist;
-    state.mediaPrevBtn = prevBtn;
-    state.mediaPlayPauseBtn = playPauseBtn;
-    state.mediaNextBtn = nextBtn;
+    state.mediaBorder10 = mediaBorder10;
+    state.mediaThumbBox10 = thumbBox10;
+    state.mediaThumbImg10 = thumbImg10;
+    state.mediaTitle10 = title10;
+    state.mediaArtist10 = artist10;
+    state.mediaPrevBtn10 = prevBtn10;
+    state.mediaPlayPauseBtn10 = playPauseBtn10;
+    state.mediaNextBtn10 = nextBtn10;
+    state.mediaBorder11 = mediaBorder11;
+    state.mediaThumbBox11 = thumbBox11;
+    state.mediaThumbImg11 = thumbImg11;
+    state.mediaTextStack11 = textStack11;
+    state.mediaTitle11 = title11;
+    state.mediaArtist11 = artist11;
+    state.mediaPrevBtn11 = prevBtn11;
+    state.mediaPlayPauseBtn11 = playPauseBtn11;
+    state.mediaNextBtn11 = nextBtn11;
 
     hostPanel.Children().Append(overlay);
     return true;
@@ -60688,6 +61423,9 @@ inline void ApplyOrUpdateElements(HostState& state,
     if (!root || !cfg.Any()) {
         if (state.overlayGrid) {
             state.overlayGrid.Visibility(Visibility::Collapsed);
+        }
+        if (state.detailPanel) {
+            state.detailPanel.Visibility(Visibility::Collapsed);
         }
         return;
     }
@@ -60722,6 +61460,10 @@ inline void ApplyOrUpdateElements(HostState& state,
                                 rawState->lockStateActive ? Visibility::Visible
                                                           : Visibility::Collapsed);
                         }
+                        if (rawState->detailPanel && !rawState->lockStateActive) {
+                            rawState->detailPanel.Visibility(
+                                Visibility::Collapsed);
+                        }
                     } catch (...) {
                     }
                 });
@@ -60729,8 +61471,7 @@ inline void ApplyOrUpdateElements(HostState& state,
         }
     }
 
-    const bool bottomLeft = cfg.align1511BottomLeft || !hasTopClock;
-    if (!EnsureOverlayCreated(state, hostPanel, cfg.align1511BottomLeft)) {
+    if (!EnsureOverlayCreated(state, hostPanel)) {
         return;
     }
 
@@ -60740,44 +61481,183 @@ inline void ApplyOrUpdateElements(HostState& state,
     state.overlayGrid.Visibility(lockVisible ? Visibility::Visible
                                              : Visibility::Collapsed);
     if (!lockVisible) {
+        if (state.detailPanel) {
+            state.detailPanel.Visibility(Visibility::Collapsed);
+        }
         return;
     }
 
+    double hostWidth = 1920.0;
+    try {
+        if (state.overlayGrid.ActualWidth() > 0.0) {
+            hostWidth = state.overlayGrid.ActualWidth();
+        } else if (hostPanel.ActualWidth() > 0.0) {
+            hostWidth = hostPanel.ActualWidth();
+        } else if (const auto fe = root.try_as<FrameworkElement>()) {
+            if (fe.ActualWidth() > 0.0) {
+                hostWidth = fe.ActualWidth();
+            }
+        }
+    } catch (...) {
+    }
+
+    const bool isWin10 = (cfg.resolvedStyle == ResolvedStyle::kWindows10);
+    const Win10LayoutMetrics w10 = Win10MetricsForWidth(hostWidth);
+    const Win11LayoutMetrics w11 = Win11MetricsForWidth(hostWidth);
     const auto& snap = input.snapshot;
     const bool validSnap = input.hasSnapshot;
 
-    // Position alarm + detailed status according to clock geometry.
-    if (bottomLeft) {
-        state.alarmPanel.HorizontalAlignment(HorizontalAlignment::Left);
-        state.alarmPanel.VerticalAlignment(VerticalAlignment::Bottom);
-        state.alarmPanel.Margin(Thickness{38.0, 0.0, 32.0, 268.0});
-        state.detailPanel.HorizontalAlignment(HorizontalAlignment::Left);
-        state.detailPanel.VerticalAlignment(VerticalAlignment::Bottom);
-        state.detailPanel.Margin(Thickness{38.0, 0.0, 32.0, 298.0});
-    } else {
-        state.alarmPanel.HorizontalAlignment(HorizontalAlignment::Center);
-        state.alarmPanel.VerticalAlignment(VerticalAlignment::Top);
-        state.alarmPanel.Margin(Thickness{32.0, 212.0, 32.0, 0.0});
-        state.detailPanel.HorizontalAlignment(HorizontalAlignment::Center);
-        state.detailPanel.VerticalAlignment(VerticalAlignment::Top);
-        state.detailPanel.Margin(Thickness{32.0, 244.0, 32.0, 0.0});
-    }
-
-    // 1) Alarm indicator
+    // 1) Alarm indicator placed beside TimeText via TransformToVisual
     const bool showAlarm =
         cfg.alarmIndicator && validSnap &&
         ((snap.flags & LockAppBridge::kSnapshotHasAlarm) != 0);
     if (showAlarm) {
+        state.alarmGlyph.FontFamily(Media::FontFamily(
+            isWin10 ? L"Segoe MDL2 Assets" : L"Segoe Fluent Icons"));
+        state.alarmGlyph.FontSize(isWin10 ? w10.alarmSize : w11.alarmSize);
         state.alarmGlyph.Glyph(snap.alarmGlyph[0] ? snap.alarmGlyph : L"\uE823");
+        state.alarmText.FontFamily(Media::FontFamily(
+            isWin10 ? L"Segoe UI" : L"Segoe UI Variable"));
         state.alarmText.Text(snap.alarmText);
         state.alarmText.Visibility(snap.alarmText[0] ? Visibility::Visible
                                                      : Visibility::Collapsed);
+
+        bool positioned = false;
+        try {
+            const auto timeEl =
+                FindNamedInSubtree(HighestAncestor(root), L"TimeText")
+                    .try_as<FrameworkElement>();
+            if (timeEl && timeEl.ActualWidth() > 0.0 &&
+                state.overlayGrid.ActualWidth() > 0.0) {
+                const auto tx = timeEl.TransformToVisual(state.overlayGrid);
+                const auto pt = tx.TransformPoint(
+                    {static_cast<float>(timeEl.ActualWidth()), 0.0f});
+                const double offX =
+                    isWin10 ? w10.alarmMarginLeft : w11.alarmMarginLeft;
+                const double offY =
+                    isWin10 ? w10.alarmMarginTop : w11.alarmMarginTop;
+                state.alarmPanel.HorizontalAlignment(HorizontalAlignment::Left);
+                state.alarmPanel.VerticalAlignment(VerticalAlignment::Top);
+                state.alarmPanel.Margin(Thickness{
+                    std::max(0.0, pt.X + offX), std::max(0.0, pt.Y + offY),
+                    0.0, 0.0});
+                positioned = true;
+            }
+        } catch (...) {
+        }
+        if (!positioned) {
+            if (isWin10 || !hasTopClock) {
+                state.alarmPanel.HorizontalAlignment(HorizontalAlignment::Left);
+                state.alarmPanel.VerticalAlignment(VerticalAlignment::Bottom);
+                state.alarmPanel.Margin(Thickness{
+                    w10.marginH, 0.0, 0.0, w10.mediaBottomMargin + 190.0});
+            } else {
+                state.alarmPanel.HorizontalAlignment(HorizontalAlignment::Center);
+                state.alarmPanel.VerticalAlignment(VerticalAlignment::Top);
+                state.alarmPanel.Margin(Thickness{0.0, 174.0, 0.0, 0.0});
+            }
+        }
         state.alarmPanel.Visibility(Visibility::Visible);
     } else {
         state.alarmPanel.Visibility(Visibility::Collapsed);
     }
 
-    // 2) Detailed status + weather + speed bump
+    // 2) Media transport controls card (10 vs 11, with real album art)
+    const auto& m = input.media;
+    const bool showMedia = cfg.mediaControls && m.active;
+    if (showMedia) {
+        state.lastMediaPlaying = m.playing;
+        state.lastMediaControls = m.controls;
+
+        const bool artChanged = m.artSeq != state.lastArtSeq ||
+                                m.artWidth != state.lastArtWidth ||
+                                m.artHeight != state.lastArtHeight;
+        if (artChanged) {
+            state.lastArtSeq = m.artSeq;
+            state.lastArtWidth = m.artWidth;
+            state.lastArtHeight = m.artHeight;
+            state.cachedArtSource = CreateAlbumArtBitmap(m);
+        }
+        const bool hasArt = (state.cachedArtSource != nullptr);
+
+        if (isWin10) {
+            state.mediaBorder11.Visibility(Visibility::Collapsed);
+            state.mediaBorder10.Margin(
+                Thickness{0.0, 0.0, 0.0, w10.mediaBottomMargin});
+            state.mediaThumbImg10.Source(state.cachedArtSource);
+            if (m.artBackground != 0) {
+                const uint32_t bg = m.artBackground;
+                const uint8_t a = static_cast<uint8_t>((bg >> 24) & 0xFF);
+                state.mediaThumbBox10.Background(Media::SolidColorBrush(
+                    winrt::Windows::UI::Color{
+                        a ? a : uint8_t{0xFF},
+                        static_cast<uint8_t>(bg & 0xFF),
+                        static_cast<uint8_t>((bg >> 8) & 0xFF),
+                        static_cast<uint8_t>((bg >> 16) & 0xFF)}));
+            } else {
+                state.mediaThumbBox10.Background(nullptr);
+            }
+            state.mediaThumbBox10.Visibility(
+                hasArt ? Visibility::Visible : Visibility::Collapsed);
+            state.mediaTitle10.Text(
+                m.title.empty() ? L"Media playing" : m.title);
+            state.mediaArtist10.Text(m.artist);
+            state.mediaArtist10.Visibility(
+                m.artist.empty() ? Visibility::Collapsed : Visibility::Visible);
+            if (const auto icon = state.mediaPlayPauseBtn10.Content()
+                                      .try_as<Controls::FontIcon>()) {
+                icon.Glyph(m.playing ? L"\uE769" : L"\uE768");
+            }
+            state.mediaPrevBtn10.IsEnabled(
+                (m.controls & MediaShare::kPrevious) != 0);
+            state.mediaPlayPauseBtn10.IsEnabled(
+                (m.controls & (MediaShare::kPlay | MediaShare::kPause |
+                               MediaShare::kToggle)) != 0);
+            state.mediaNextBtn10.IsEnabled((m.controls & MediaShare::kNext) != 0);
+            state.mediaBorder10.Visibility(Visibility::Visible);
+        } else {
+            state.mediaBorder10.Visibility(Visibility::Collapsed);
+            state.mediaThumbImg11.Source(state.cachedArtSource);
+            if (m.artBackground != 0) {
+                const uint32_t bg = m.artBackground;
+                const uint8_t a = static_cast<uint8_t>((bg >> 24) & 0xFF);
+                state.mediaThumbBox11.Background(Media::SolidColorBrush(
+                    winrt::Windows::UI::Color{
+                        a ? a : uint8_t{0xFF},
+                        static_cast<uint8_t>(bg & 0xFF),
+                        static_cast<uint8_t>((bg >> 8) & 0xFF),
+                        static_cast<uint8_t>((bg >> 16) & 0xFF)}));
+            } else {
+                state.mediaThumbBox11.Background(nullptr);
+            }
+            state.mediaThumbBox11.Visibility(
+                hasArt ? Visibility::Visible : Visibility::Collapsed);
+            state.mediaTextStack11.Margin(
+                hasArt ? Thickness{0.0, 0.0, 4.0, 0.0}
+                       : Thickness{12.0, 0.0, 4.0, 0.0});
+            state.mediaTitle11.Text(
+                m.title.empty() ? L"Media playing" : m.title);
+            state.mediaArtist11.Text(m.artist);
+            state.mediaArtist11.Visibility(
+                m.artist.empty() ? Visibility::Collapsed : Visibility::Visible);
+            if (const auto icon = state.mediaPlayPauseBtn11.Content()
+                                      .try_as<Controls::FontIcon>()) {
+                icon.Glyph(m.playing ? L"\uF8AE" : L"\uF5B0");
+            }
+            state.mediaPrevBtn11.IsEnabled(
+                (m.controls & MediaShare::kPrevious) != 0);
+            state.mediaPlayPauseBtn11.IsEnabled(
+                (m.controls & (MediaShare::kPlay | MediaShare::kPause |
+                               MediaShare::kToggle)) != 0);
+            state.mediaNextBtn11.IsEnabled((m.controls & MediaShare::kNext) != 0);
+            state.mediaBorder11.Visibility(Visibility::Visible);
+        }
+    } else {
+        state.mediaBorder10.Visibility(Visibility::Collapsed);
+        state.mediaBorder11.Visibility(Visibility::Collapsed);
+    }
+
+    // 3) Detailed status + weather + speed bump
     std::vector<std::wstring> lines;
     if (cfg.detailedStatus && validSnap) {
         if ((snap.flags & LockAppBridge::kSnapshotHasDetail1) != 0 &&
@@ -60818,11 +61698,64 @@ inline void ApplyOrUpdateElements(HostState& state,
             lines.emplace_back(snap.speedBump);
         }
     }
+
+    if (isWin10) {
+        const auto timeContainer =
+            FindNamedInSubtree(HighestAncestor(root), L"TimeContainer")
+                .try_as<Controls::Panel>();
+        if (timeContainer) {
+            double dateLeftMargin = 0.0;
+            try {
+                if (const auto dayFe =
+                        FindNamedInSubtree(timeContainer, L"DayOfWeekText")
+                            .try_as<FrameworkElement>()) {
+                    dateLeftMargin = std::max(0.0, dayFe.Margin().Left);
+                }
+            } catch (...) {
+            }
+            MoveDetailPanelToParent(state, timeContainer, true);
+            state.detailPanel.HorizontalAlignment(HorizontalAlignment::Left);
+            state.detailPanel.VerticalAlignment(VerticalAlignment::Top);
+            state.detailPanel.Margin(
+                Thickness{dateLeftMargin, w10.detailTopMargin, 0.0, 0.0});
+        } else {
+            MoveDetailPanelToParent(state, state.overlayGrid, false);
+            state.detailPanel.HorizontalAlignment(HorizontalAlignment::Left);
+            state.detailPanel.VerticalAlignment(VerticalAlignment::Bottom);
+            state.detailPanel.Margin(Thickness{
+                w10.marginH, 0.0, w10.marginH, w10.mediaBottomMargin + 24.0});
+        }
+        for (size_t i = 0; i < state.detailLines.size(); ++i) {
+            state.detailLines[i].FontFamily(Media::FontFamily(L"Segoe UI"));
+            state.detailLines[i].FontSize(w10.detailFontSize);
+            state.detailLines[i].LineHeight(w10.detailLineHeight);
+            state.detailLines[i].FontWeight(
+                winrt::Windows::UI::Text::FontWeight{
+                    static_cast<uint16_t>(w10.detailSemiLight ? 350 : 400)});
+            state.detailLines[i].TextAlignment(TextAlignment::Left);
+        }
+    } else {
+        MoveDetailPanelToParent(state, state.overlayGrid, false);
+        state.detailPanel.HorizontalAlignment(HorizontalAlignment::Center);
+        state.detailPanel.VerticalAlignment(VerticalAlignment::Bottom);
+        const double bottomMargin =
+            showMedia ? (w11.detailMargin + 76.0) : w11.detailMargin;
+        state.detailPanel.Margin(Thickness{
+            w11.detailMargin, 0.0, w11.detailMargin, bottomMargin});
+        for (size_t i = 0; i < state.detailLines.size(); ++i) {
+            state.detailLines[i].FontFamily(
+                Media::FontFamily(L"Segoe UI Variable"));
+            state.detailLines[i].FontSize(w11.detailFontSize);
+            state.detailLines[i].LineHeight(0.0);
+            state.detailLines[i].FontWeight(
+                winrt::Windows::UI::Text::FontWeight{400});
+            state.detailLines[i].TextAlignment(TextAlignment::Center);
+        }
+    }
+
     for (size_t i = 0; i < state.detailLines.size(); ++i) {
         if (i < lines.size()) {
             state.detailLines[i].Text(lines[i]);
-            state.detailLines[i].TextAlignment(
-                bottomLeft ? TextAlignment::Left : TextAlignment::Center);
             state.detailLines[i].Visibility(Visibility::Visible);
         } else {
             state.detailLines[i].Visibility(Visibility::Collapsed);
@@ -60831,7 +61764,7 @@ inline void ApplyOrUpdateElements(HostState& state,
     state.detailPanel.Visibility(lines.empty() ? Visibility::Collapsed
                                                : Visibility::Visible);
 
-    // 3) Spotlight creative caption (snapshot preferred, registry fallback)
+    // 4) Spotlight creative InfoHotspot card (top-right)
     std::wstring spotTitle;
     std::wstring spotCap;
     if (cfg.spotlightCaption) {
@@ -60847,9 +61780,27 @@ inline void ApplyOrUpdateElements(HostState& state,
         }
     }
     if (!spotTitle.empty() || !spotCap.empty()) {
-        const double radius = cfg.align1511BottomLeft ? 0.0 : 4.0;
-        state.spotlightBorder.CornerRadius(
-            CornerRadius{radius, radius, radius, radius});
+        if (isWin10) {
+            state.spotlightBorder.Margin(Thickness{0.0, 36.0, 36.0, 0.0});
+            state.spotlightBorder.MaxWidth(300.0);
+            state.spotlightBorder.Padding(Thickness{12.0, 5.0, 12.0, 12.0});
+            state.spotlightBorder.CornerRadius(CornerRadius{0.0, 0.0, 0.0, 0.0});
+            state.spotlightTitle.FontFamily(Media::FontFamily(L"Segoe UI"));
+            state.spotlightTitle.FontSize(15.0);
+            state.spotlightCaption.FontFamily(Media::FontFamily(L"Segoe UI"));
+            state.spotlightCaption.FontSize(13.0);
+        } else {
+            state.spotlightBorder.Margin(Thickness{0.0, 31.0, 31.0, 0.0});
+            state.spotlightBorder.MaxWidth(306.0);
+            state.spotlightBorder.Padding(Thickness{12.0, 8.0, 12.0, 10.0});
+            state.spotlightBorder.CornerRadius(CornerRadius{4.0, 4.0, 4.0, 4.0});
+            state.spotlightTitle.FontFamily(
+                Media::FontFamily(L"Segoe UI Variable"));
+            state.spotlightTitle.FontSize(14.0);
+            state.spotlightCaption.FontFamily(
+                Media::FontFamily(L"Segoe UI Variable"));
+            state.spotlightCaption.FontSize(12.0);
+        }
         state.spotlightTitle.Text(spotTitle);
         state.spotlightTitle.Visibility(
             spotTitle.empty() ? Visibility::Collapsed : Visibility::Visible);
@@ -60859,40 +61810,6 @@ inline void ApplyOrUpdateElements(HostState& state,
         state.spotlightBorder.Visibility(Visibility::Visible);
     } else {
         state.spotlightBorder.Visibility(Visibility::Collapsed);
-    }
-
-    // 4) Interactive media controls card
-    const auto& m = input.media;
-    const bool showMedia = cfg.mediaControls && m.active;
-    if (showMedia) {
-        const double mediaRadius = cfg.align1511BottomLeft ? 0.0 : 6.0;
-        state.mediaBorder.CornerRadius(CornerRadius{
-            mediaRadius, mediaRadius, mediaRadius, mediaRadius});
-        state.mediaPrevBtn.CornerRadius(CornerRadius{
-            mediaRadius, mediaRadius, mediaRadius, mediaRadius});
-        state.mediaPlayPauseBtn.CornerRadius(CornerRadius{
-            mediaRadius, mediaRadius, mediaRadius, mediaRadius});
-        state.mediaNextBtn.CornerRadius(CornerRadius{
-            mediaRadius, mediaRadius, mediaRadius, mediaRadius});
-
-        state.lastMediaPlaying = m.playing;
-        state.lastMediaControls = m.controls;
-        state.mediaTitle.Text(m.title.empty() ? L"Media playing" : m.title);
-        state.mediaArtist.Text(m.artist);
-        state.mediaArtist.Visibility(
-            m.artist.empty() ? Visibility::Collapsed : Visibility::Visible);
-        if (const auto icon =
-                state.mediaPlayPauseBtn.Content().try_as<Controls::FontIcon>()) {
-            icon.Glyph(m.playing ? L"\uE769" : L"\uE768");
-        }
-        state.mediaPrevBtn.IsEnabled((m.controls & MediaShare::kPrevious) != 0);
-        state.mediaPlayPauseBtn.IsEnabled(
-            (m.controls & (MediaShare::kPlay | MediaShare::kPause |
-                           MediaShare::kToggle)) != 0);
-        state.mediaNextBtn.IsEnabled((m.controls & MediaShare::kNext) != 0);
-        state.mediaBorder.Visibility(Visibility::Visible);
-    } else {
-        state.mediaBorder.Visibility(Visibility::Collapsed);
     }
 }
 
@@ -60933,10 +61850,24 @@ inline bool RestoreState(HostState& state) {
             tok = {};
         }
     };
-    revokeButton(state.mediaPrevBtn, state.prevClickToken);
-    revokeButton(state.mediaPlayPauseBtn, state.playPauseClickToken);
-    revokeButton(state.mediaNextBtn, state.nextClickToken);
+    revokeButton(state.mediaPrevBtn10, state.prevClickToken10);
+    revokeButton(state.mediaPlayPauseBtn10, state.playPauseClickToken10);
+    revokeButton(state.mediaNextBtn10, state.nextClickToken10);
+    revokeButton(state.mediaPrevBtn11, state.prevClickToken11);
+    revokeButton(state.mediaPlayPauseBtn11, state.playPauseClickToken11);
+    revokeButton(state.mediaNextBtn11, state.nextClickToken11);
 
+    if (state.detailPanel) {
+        try {
+            if (const auto dp = state.detailParent.get()) {
+                uint32_t idx = 0;
+                if (dp.Children().IndexOf(state.detailPanel, idx)) {
+                    dp.Children().RemoveAt(idx);
+                }
+            }
+        } catch (...) {
+        }
+    }
     if (state.overlayGrid) {
         try {
             const auto host = state.hostPanel.get();
@@ -60952,6 +61883,7 @@ inline bool RestoreState(HostState& state) {
     }
     state.overlayGrid = nullptr;
     state.hostPanel = {};
+    state.detailParent = {};
     state.alarmPanel = nullptr;
     state.alarmGlyph = nullptr;
     state.alarmText = nullptr;
@@ -60962,12 +61894,27 @@ inline bool RestoreState(HostState& state) {
     state.spotlightBorder = nullptr;
     state.spotlightTitle = nullptr;
     state.spotlightCaption = nullptr;
-    state.mediaBorder = nullptr;
-    state.mediaTitle = nullptr;
-    state.mediaArtist = nullptr;
-    state.mediaPrevBtn = nullptr;
-    state.mediaPlayPauseBtn = nullptr;
-    state.mediaNextBtn = nullptr;
+    state.mediaBorder10 = nullptr;
+    state.mediaThumbBox10 = nullptr;
+    state.mediaThumbImg10 = nullptr;
+    state.mediaTitle10 = nullptr;
+    state.mediaArtist10 = nullptr;
+    state.mediaPrevBtn10 = nullptr;
+    state.mediaPlayPauseBtn10 = nullptr;
+    state.mediaNextBtn10 = nullptr;
+    state.mediaBorder11 = nullptr;
+    state.mediaThumbBox11 = nullptr;
+    state.mediaThumbImg11 = nullptr;
+    state.mediaTextStack11 = nullptr;
+    state.mediaTitle11 = nullptr;
+    state.mediaArtist11 = nullptr;
+    state.mediaPrevBtn11 = nullptr;
+    state.mediaPlayPauseBtn11 = nullptr;
+    state.mediaNextBtn11 = nullptr;
+    state.cachedArtSource = nullptr;
+    state.lastArtSeq = -1;
+    state.lastArtWidth = 0;
+    state.lastArtHeight = 0;
     return allRevoked;
 }
 // [lockappelements-xaml end]
@@ -61042,12 +61989,23 @@ bool ReadMediaSection(RuntimeHostState& st) {
         const UINT32 sessions = shared->sessions;
         const UINT32 status = shared->status;
         const UINT32 controls = shared->controls;
+        UINT32 artWidth = shared->artWidth;
+        UINT32 artHeight = shared->artHeight;
+        const UINT32 artBackground = shared->artBackground;
         WCHAR title[MediaShare::kTextLength];
         WCHAR artist[MediaShare::kTextLength];
         memcpy(title, shared->title, sizeof(title));
         memcpy(artist, shared->artist, sizeof(artist));
         title[MediaShare::kTextLength - 1] = L'\0';
         artist[MediaShare::kTextLength - 1] = L'\0';
+        if (!artWidth || !artHeight || artWidth > MediaShare::kMaxArt ||
+            artHeight > MediaShare::kMaxArt) {
+            artWidth = 0;
+            artHeight = 0;
+        }
+        std::vector<uint32_t> art(
+            shared->art,
+            shared->art + static_cast<size_t>(artWidth) * artHeight);
         MemoryBarrier();
         if (InterlockedCompareExchange(&shared->sequence, 0, 0) != before) {
             continue;
@@ -61056,6 +62014,13 @@ bool ReadMediaSection(RuntimeHostState& st) {
         st.cachedMedia.active = (ver == MediaShare::kVersion && sessions != 0);
         st.cachedMedia.playing = (status == MediaShare::kPlaying);
         st.cachedMedia.controls = controls;
+        st.cachedMedia.artWidth = st.cachedMedia.active ? artWidth : 0;
+        st.cachedMedia.artHeight = st.cachedMedia.active ? artHeight : 0;
+        st.cachedMedia.artBackground =
+            (st.cachedMedia.active && artWidth) ? artBackground : 0;
+        st.cachedMedia.artSeq = before;
+        st.cachedMedia.art = st.cachedMedia.active ? std::move(art)
+                                                   : std::vector<uint32_t>{};
         st.cachedMedia.title = title;
         st.cachedMedia.artist = artist;
         return st.cachedMedia.active;
@@ -61116,7 +62081,9 @@ void RefreshRuntimeHost(RuntimeHostState& st, DependencyObject const& root) {
     AcquireSRWLockShared(&g_configLock);
     cfg = g_config;
     ReleaseSRWLockShared(&g_configLock);
-    cfg.align1511BottomLeft = LockScreen1511::WantsLogonFunctions();
+    cfg.resolvedStyle = ResolveElementStyle(
+        cfg.style, LockScreen1511::WantsCurtain(),
+        VolumeOsd::CurrentOsBuild11() >= 22000);
     if (!cfg.Any()) {
         return;
     }
@@ -61161,6 +62128,10 @@ void RefreshRuntimeHost(RuntimeHostState& st, DependencyObject const& root) {
 
 void LoadSettings() {
     Config cfg;
+    PCWSTR styleStr =
+        GuardedWhGetStringSetting(L"lockScreen.showLockAppElements.style");
+    cfg.style = ParseStyleSetting(styleStr);
+    GuardedWhFreeStringSetting(styleStr);
     cfg.detailedStatus =
         GuardedWhGetIntSetting(L"lockScreen.showLockAppElements.detailedStatus") != 0;
     cfg.spotlightCaption =
@@ -61169,7 +62140,9 @@ void LoadSettings() {
         GuardedWhGetIntSetting(L"lockScreen.showLockAppElements.mediaControls") != 0;
     cfg.alarmIndicator =
         GuardedWhGetIntSetting(L"lockScreen.showLockAppElements.alarmIndicator") != 0;
-    cfg.align1511BottomLeft = LockScreen1511::WantsLogonFunctions();
+    cfg.resolvedStyle = ResolveElementStyle(
+        cfg.style, LockScreen1511::WantsCurtain(),
+        VolumeOsd::CurrentOsBuild11() >= 22000);
 
     AcquireSRWLockExclusive(&g_configLock);
     g_config = cfg;
@@ -61401,7 +62374,9 @@ struct RevokableDpCb {
 struct LockAppTreeState {
     std::vector<SavedDp> savedImageProps;
     std::vector<SavedDp> savedLayoutProps;
+    std::vector<SavedDp> savedSwipeProps;
     std::vector<RevokableDpCb> dpCallbacks;
+    std::vector<RevokableDpCb> swipeDpCallbacks;
     std::unordered_set<void*> opacityClampedTargets;
     winrt::weak_ref<Controls::Grid> curtainGrid;
     winrt::weak_ref<Controls::Image> curtainImage;
@@ -61410,7 +62385,8 @@ struct LockAppTreeState {
     void* activeVideoTargetId = nullptr;
     bool videoDenied = false;
     bool lastPasswordLock = true;
-    bool lastEnable1511 = false;
+    bool lastEnableCurtain = false;
+    bool lastDisableSwipeFade = false;
 };
 
 inline bool DetectPasswordLock(DependencyObject const& root) {
@@ -61576,9 +62552,9 @@ inline void ApplyLockAppWallpaperRenderer(
     }
 }
 
-inline bool RevokeLockAppDpCallbacks(LockAppTreeState& state) {
+inline bool RevokeLockAppDpCallbacks(std::vector<RevokableDpCb>& callbacks) {
     bool allRevoked = true;
-    for (const auto& entry : state.dpCallbacks) {
+    for (const auto& entry : callbacks) {
         try {
             if (const auto target = entry.target.get()) {
                 target.UnregisterPropertyChangedCallback(entry.dp, entry.token);
@@ -61587,7 +62563,7 @@ inline bool RevokeLockAppDpCallbacks(LockAppTreeState& state) {
             allRevoked = false;
         }
     }
-    state.dpCallbacks.clear();
+    callbacks.clear();
     return allRevoked;
 }
 
@@ -61634,129 +62610,156 @@ inline void SyncLockApp1511CurtainImage(LockAppTreeState& state,
 
 inline void ApplyLockApp1511Layout(LockAppTreeState& state,
                                    DependencyObject const& root,
-                                   bool enable1511,
+                                   bool enableCurtain,
+                                   double curtainDimOpacity,
+                                   bool disableSwipeFade,
                                    bool isPasswordLock,
                                    bool lockAppClearsPasswordImage) {
     if (!root) {
         return;
     }
-    if (!enable1511) {
+
+    if (!enableCurtain) {
         RemoveLockAppCurtainGrid(state);
-        RevokeLockAppDpCallbacks(state);
-        state.opacityClampedTargets.clear();
+        RevokeLockAppDpCallbacks(state.dpCallbacks);
         if (!state.savedLayoutProps.empty()) {
             RestoreSavedDps(state.savedLayoutProps);
         }
-        state.lastEnable1511 = false;
-        return;
-    }
-    state.lastEnable1511 = true;
-
-    const bool showCurtain = isPasswordLock && !lockAppClearsPasswordImage &&
-                             !LockScreen1511::IsHighContrastOn();
-    if (showCurtain) {
-        if (const auto contentGrid =
-                FindNamedInSubtree(root, L"LockScreenContent")
-                    .try_as<Controls::Grid>()) {
-            Controls::Grid curtain = state.curtainGrid.get();
-            Controls::Image curtainImg = state.curtainImage.get();
-            if (!curtain) {
-                if (const auto existing = FindNamedInSubtree(
-                        contentGrid, L"LogonUITweaks1511LockAppCurtain")) {
-                    curtain = existing.try_as<Controls::Grid>();
-                }
-            }
-            if (!curtain) {
-                curtain = Controls::Grid();
-                curtain.Name(L"LogonUITweaks1511LockAppCurtain");
-                curtain.HorizontalAlignment(HorizontalAlignment::Stretch);
-                curtain.VerticalAlignment(VerticalAlignment::Stretch);
-                curtain.IsHitTestVisible(false);
-
-                curtainImg = Controls::Image();
-                curtainImg.Name(L"LogonUITweaks1511LockAppCurtainImage");
-                curtainImg.Stretch(Media::Stretch::UniformToFill);
-                curtainImg.HorizontalAlignment(HorizontalAlignment::Stretch);
-                curtainImg.VerticalAlignment(VerticalAlignment::Stretch);
-                curtainImg.IsHitTestVisible(false);
-
-                Shapes::Rectangle dimRect;
-                dimRect.Fill(Media::SolidColorBrush(
-                    winrt::Windows::UI::Color{0xFF, 0x00, 0x00, 0x00}));
-                dimRect.Opacity(LockScreen1511::ClassicCurtainDimOpacity(
-                    LockScreen1511::GetStyleMode()));
-                dimRect.IsHitTestVisible(false);
-
-                curtain.Children().Append(curtainImg);
-                curtain.Children().Append(dimRect);
-                contentGrid.Children().InsertAt(0, curtain);
-            } else if (!curtainImg) {
-                if (const auto foundImg = FindNamedInSubtree(
-                        curtain, L"LogonUITweaks1511LockAppCurtainImage")) {
-                    curtainImg = foundImg.try_as<Controls::Image>();
-                }
-            }
-            LockScreen1511::SpanFullGrid(curtain, contentGrid);
-            const COLORREF fallbackRgb = SecondaryMonitors::PreferenceColor(
-                L"ImmersiveSystemAccentDark1", RGB(0, 90, 158), 5);
-            curtain.Background(Media::SolidColorBrush(
-                LockScreen1511::MakeOpaqueColor(fallbackRgb)));
-            curtain.Visibility(Visibility::Visible);
-            state.curtainGrid = winrt::make_weak(curtain);
-            state.curtainImage =
-                curtainImg ? winrt::make_weak(curtainImg)
-                           : winrt::weak_ref<Controls::Image>{};
-
-            if (const auto pwBg =
-                    FindNamedInSubtree(root, L"BackgroundImagePassword")
-                        .try_as<Controls::Image>()) {
-                void* const prevId = IdentityAbi(state.passwordBgImage.get());
-                void* const nextId = IdentityAbi(pwBg);
-                state.passwordBgImage = winrt::make_weak(pwBg);
-                if (nextId && nextId != prevId) {
-                    LockAppTreeState* rawState = &state;
-                    const winrt::weak_ref<DependencyObject> weakRoot =
-                        winrt::make_weak(root);
-                    const int64_t srcTok = pwBg.RegisterPropertyChangedCallback(
-                        Controls::Image::SourceProperty(),
-                        [rawState, weakRoot](DependencyObject const&,
-                                             DependencyProperty const&) {
-                            if (g_unloading.load(std::memory_order_acquire)) {
-                                return;
-                            }
-                            SyncLockApp1511CurtainImage(*rawState,
-                                                        weakRoot.get());
-                        });
-                    if (srcTok != 0) {
-                        state.dpCallbacks.push_back(
-                            {winrt::make_weak(pwBg.as<DependencyObject>()),
-                             Controls::Image::SourceProperty(), srcTok});
+        state.lastEnableCurtain = false;
+    } else {
+        state.lastEnableCurtain = true;
+        const bool showCurtain = isPasswordLock &&
+                                 !lockAppClearsPasswordImage &&
+                                 !LockScreen1511::IsHighContrastOn();
+        if (showCurtain) {
+            if (const auto contentGrid =
+                    FindNamedInSubtree(root, L"LockScreenContent")
+                        .try_as<Controls::Grid>()) {
+                Controls::Grid curtain = state.curtainGrid.get();
+                Controls::Image curtainImg = state.curtainImage.get();
+                if (!curtain) {
+                    if (const auto existing = FindNamedInSubtree(
+                            contentGrid, L"LogonUITweaks1511LockAppCurtain")) {
+                        curtain = existing.try_as<Controls::Grid>();
                     }
                 }
+                Shapes::Rectangle dimRect{nullptr};
+                if (!curtain) {
+                    curtain = Controls::Grid();
+                    curtain.Name(L"LogonUITweaks1511LockAppCurtain");
+                    curtain.HorizontalAlignment(HorizontalAlignment::Stretch);
+                    curtain.VerticalAlignment(VerticalAlignment::Stretch);
+                    curtain.IsHitTestVisible(false);
+
+                    curtainImg = Controls::Image();
+                    curtainImg.Name(L"LogonUITweaks1511LockAppCurtainImage");
+                    curtainImg.Stretch(Media::Stretch::UniformToFill);
+                    curtainImg.HorizontalAlignment(HorizontalAlignment::Stretch);
+                    curtainImg.VerticalAlignment(VerticalAlignment::Stretch);
+                    curtainImg.IsHitTestVisible(false);
+
+                    dimRect = Shapes::Rectangle();
+                    dimRect.Name(L"LogonUITweaks1511LockAppCurtainDim");
+                    dimRect.Fill(Media::SolidColorBrush(
+                        winrt::Windows::UI::Color{0xFF, 0x00, 0x00, 0x00}));
+                    dimRect.Opacity(curtainDimOpacity);
+                    dimRect.IsHitTestVisible(false);
+
+                    curtain.Children().Append(curtainImg);
+                    curtain.Children().Append(dimRect);
+                    contentGrid.Children().InsertAt(0, curtain);
+                } else {
+                    if (!curtainImg) {
+                        if (const auto foundImg = FindNamedInSubtree(
+                                curtain,
+                                L"LogonUITweaks1511LockAppCurtainImage")) {
+                            curtainImg = foundImg.try_as<Controls::Image>();
+                        }
+                    }
+                    if (const auto foundDim = FindNamedInSubtree(
+                            curtain, L"LogonUITweaks1511LockAppCurtainDim")) {
+                        dimRect = foundDim.try_as<Shapes::Rectangle>();
+                    }
+                    if (dimRect) {
+                        dimRect.Opacity(curtainDimOpacity);
+                    }
+                }
+                LockScreen1511::SpanFullGrid(curtain, contentGrid);
+                const COLORREF fallbackRgb = SecondaryMonitors::PreferenceColor(
+                    L"ImmersiveSystemAccentDark1", RGB(0, 90, 158), 5);
+                curtain.Background(Media::SolidColorBrush(
+                    LockScreen1511::MakeOpaqueColor(fallbackRgb)));
+                curtain.Visibility(Visibility::Visible);
+                state.curtainGrid = winrt::make_weak(curtain);
+                state.curtainImage =
+                    curtainImg ? winrt::make_weak(curtainImg)
+                               : winrt::weak_ref<Controls::Image>{};
+
+                if (const auto pwBg =
+                        FindNamedInSubtree(root, L"BackgroundImagePassword")
+                            .try_as<Controls::Image>()) {
+                    void* const prevId = IdentityAbi(state.passwordBgImage.get());
+                    void* const nextId = IdentityAbi(pwBg);
+                    state.passwordBgImage = winrt::make_weak(pwBg);
+                    if (nextId && nextId != prevId) {
+                        LockAppTreeState* rawState = &state;
+                        const winrt::weak_ref<DependencyObject> weakRoot =
+                            winrt::make_weak(root);
+                        const int64_t srcTok = pwBg.RegisterPropertyChangedCallback(
+                            Controls::Image::SourceProperty(),
+                            [rawState, weakRoot](DependencyObject const&,
+                                                 DependencyProperty const&) {
+                                if (g_unloading.load(std::memory_order_acquire)) {
+                                    return;
+                                }
+                                SyncLockApp1511CurtainImage(*rawState,
+                                                            weakRoot.get());
+                            });
+                        if (srcTok != 0) {
+                            state.dpCallbacks.push_back(
+                                {winrt::make_weak(pwBg.as<DependencyObject>()),
+                                 Controls::Image::SourceProperty(), srcTok});
+                        }
+                    }
+                }
+                SyncLockApp1511CurtainImage(state, root);
             }
-            SyncLockApp1511CurtainImage(state, root);
-        }
-        if (const auto pwRoot =
-                FindNamedInSubtree(root, L"LockScreenContentPassword")
-                    .try_as<UIElement>()) {
-            SaveAndSetDp(state.savedLayoutProps, pwRoot,
-                         UIElement::OpacityProperty(), winrt::box_value(0.0));
-        }
-    } else {
-        if (const auto cg = state.curtainGrid.get()) {
-            cg.Visibility(Visibility::Collapsed);
-        }
-        if (!state.savedLayoutProps.empty()) {
-            RestoreSavedDps(state.savedLayoutProps);
+            if (const auto pwRoot =
+                    FindNamedInSubtree(root, L"LockScreenContentPassword")
+                        .try_as<UIElement>()) {
+                SaveAndSetDp(state.savedLayoutProps, pwRoot,
+                             UIElement::OpacityProperty(), winrt::box_value(0.0));
+            }
+        } else {
+            if (const auto cg = state.curtainGrid.get()) {
+                cg.Visibility(Visibility::Collapsed);
+            }
+            if (!state.savedLayoutProps.empty()) {
+                RestoreSavedDps(state.savedLayoutProps);
+            }
         }
     }
+
+    if (!disableSwipeFade) {
+        RevokeLockAppDpCallbacks(state.swipeDpCallbacks);
+        state.opacityClampedTargets.clear();
+        if (!state.savedSwipeProps.empty()) {
+            RestoreSavedDps(state.savedSwipeProps);
+        }
+        state.lastDisableSwipeFade = false;
+        return;
+    }
+    state.lastDisableSwipeFade = true;
 
     const auto sv = FindNamedInSubtree(root, L"LockScrollViewer")
                         .try_as<Controls::ScrollViewer>();
     const winrt::weak_ref<Controls::ScrollViewer> weakSv =
         sv ? winrt::make_weak(sv) : winrt::weak_ref<Controls::ScrollViewer>{};
-    for (PCWSTR name : {L"LockScreenTextContent", L"LockCreativeOverlay",
-                        L"MediaControlsContainer", L"LockScreenContent"}) {
+    for (PCWSTR name :
+         {L"TimeAndDatePanel", L"DetailTextPanel", L"LockCreativeOverlay",
+          L"StatusProviderPanel", L"MediaControlsContainer",
+          L"LockBingSearchExperience", L"LockScreenTextBadgeContent",
+          L"LockScreenTextContent", L"LockScreenContent"}) {
         const auto uie = FindNamedInSubtree(root, name).try_as<UIElement>();
         if (!uie) {
             continue;
@@ -61776,9 +62779,9 @@ inline void ApplyLockApp1511Layout(LockAppTreeState& state,
                     try {
                         const auto s = weakSv.get();
                         const auto target = weakUie.get();
-                        if (target && s && s.VerticalOffset() > 0.0 &&
+                        if (target && (!s || s.VerticalOffset() > 0.0) &&
                             LockScreen1511::ShouldClampSwipeOpacity(
-                                LockScreen1511::StyleMode::kWindows10_1511,
+                                LockScreen1511::SwipeFadeMode::kNone,
                                 target.Opacity())) {
                             target.Opacity(1.0);
                         }
@@ -61786,17 +62789,16 @@ inline void ApplyLockApp1511Layout(LockAppTreeState& state,
                     }
                 });
             if (opTok != 0) {
-                state.dpCallbacks.push_back(
+                state.swipeDpCallbacks.push_back(
                     {winrt::make_weak(uie.as<DependencyObject>()),
                      UIElement::OpacityProperty(), opTok});
             }
         }
         try {
-            if (sv && sv.VerticalOffset() > 0.0 &&
+            if ((!sv || sv.VerticalOffset() > 0.0) &&
                 LockScreen1511::ShouldClampSwipeOpacity(
-                    LockScreen1511::StyleMode::kWindows10_1511,
-                    uie.Opacity())) {
-                SaveAndSetDp(state.savedLayoutProps, uie,
+                    LockScreen1511::SwipeFadeMode::kNone, uie.Opacity())) {
+                SaveAndSetDp(state.savedSwipeProps, uie,
                              UIElement::OpacityProperty(),
                              winrt::box_value(1.0));
             }
@@ -62030,12 +63032,17 @@ inline bool RestoreLockAppState(LockAppTreeState& state) {
     }
     RestoreSavedDps(state.savedImageProps);
     RestoreSavedDps(state.savedLayoutProps);
-    if (!RevokeLockAppDpCallbacks(state)) {
+    RestoreSavedDps(state.savedSwipeProps);
+    if (!RevokeLockAppDpCallbacks(state.dpCallbacks)) {
+        allRevoked = false;
+    }
+    if (!RevokeLockAppDpCallbacks(state.swipeDpCallbacks)) {
         allRevoked = false;
     }
     state.opacityClampedTargets.clear();
     RemoveLockAppCurtainGrid(state);
-    state.lastEnable1511 = false;
+    state.lastEnableCurtain = false;
+    state.lastDisableSwipeFade = false;
     return allRevoked;
 }
 // [lockapphost-xaml end]
@@ -62101,7 +63108,8 @@ void LoadSettings() {
         !GetSystemMetrics(SM_REMOTESESSION);
     const bool active = cfg.wantsSnapshot || hasVideo ||
                         wantsLogonUiRenderer ||
-                        LockScreen1511::WantsLogonFunctions();
+                        LockScreen1511::WantsCurtain() ||
+                        LockScreen1511::WantsSwipeFadeDisable();
 
     AcquireSRWLockExclusive(&g_configLock);
     g_config = std::move(cfg);
@@ -62190,16 +63198,20 @@ void RunUiTick() {
     ApplyLockAppWallpaperRenderer(
         g_treeState, content, decision, LockScreen::ConfiguredVideoLoading(),
         LockScreen::LockAppVideoSource(LockAppMayPlay), isPasswordLock);
-    ApplyLockApp1511Layout(g_treeState, content,
-                           LockScreen1511::WantsLogonFunctions(),
-                           isPasswordLock, decision.lockAppClearsPasswordImage);
+    ApplyLockApp1511Layout(
+        g_treeState, content, LockScreen1511::WantsCurtain(),
+        LockScreen1511::ConfiguredCurtainDimOpacity(),
+        LockScreen1511::WantsSwipeFadeDisable(), isPasswordLock,
+        decision.lockAppClearsPasswordImage);
 
     const bool hasWinRtState =
         g_treeState.activeVideo != nullptr ||
         !g_treeState.savedImageProps.empty() ||
         !g_treeState.savedLayoutProps.empty() ||
+        !g_treeState.savedSwipeProps.empty() ||
         g_treeState.curtainGrid.get() != nullptr ||
-        !g_treeState.dpCallbacks.empty();
+        !g_treeState.dpCallbacks.empty() ||
+        !g_treeState.swipeDpCallbacks.empty();
     g_needsCleanup.store(hasWinRtState, std::memory_order_release);
 
     if (cfg.wantsSnapshot || decision.lockAppPlaysVideo ||
