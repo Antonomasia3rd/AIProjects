@@ -394,8 +394,9 @@ static std::atomic<bool>    g_iamKeyCaptured { false };
 static HANDLE        g_stopEvent      = nullptr;  // manual-reset; set to stop all threads
 static HANDLE        g_threadReadyEvt = nullptr;  // set when WinEvent thread is ready
 static HANDLE        g_wineventThread   = nullptr;
-static std::mutex    g_iamTriggerMtx;
-static HANDLE        g_iamTriggerThread = nullptr;
+static std::mutex        g_iamTriggerMtx;
+static HANDLE            g_iamTriggerThread = nullptr;
+static std::atomic<bool> g_hooksApplied     { false };
 static DWORD         g_wineventTid    = 0;
 static HWINEVENTHOOK    g_wineventHook   = nullptr;
 static std::atomic<HWND> g_dispatchHwnd  { nullptr };  // message-only window, WinEvent thread
@@ -1050,6 +1051,30 @@ static void ReevaluateRules() {
 
 static DWORD WINAPI IAMTriggerThreadProc(LPVOID);
 
+static void TryStartIAMTriggerThread(const wchar_t* reason) {
+    if (!g_hooksApplied.load(std::memory_order_acquire) ||
+        g_iamKeyCaptured.load(std::memory_order_acquire) ||
+        g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+    std::lock_guard<std::mutex> lk(g_iamTriggerMtx);
+    if (g_iamTriggerThread &&
+        WaitForSingleObject(g_iamTriggerThread, 0) == WAIT_OBJECT_0) {
+        CloseHandle(g_iamTriggerThread);
+        g_iamTriggerThread = nullptr;
+    }
+    if (!g_iamTriggerThread &&
+        !g_iamKeyCaptured.load(std::memory_order_acquire) &&
+        !g_unloading.load(std::memory_order_acquire)) {
+        g_iamTriggerThread = CreateThread(nullptr, 0, IAMTriggerThreadProc, nullptr, 0, nullptr);
+        if (g_iamTriggerThread) {
+            Wh_Log(L"[LockBand] Spawned IAM trigger thread (%ls)", reason);
+        } else {
+            Wh_Log(L"[LockBand] CreateThread(IAMTrigger) failed: %u", GetLastError());
+        }
+    }
+}
+
 static LRESULT CALLBACK DispatchWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_LB_REEVALUATE) {
         ReevaluateRules();
@@ -1101,18 +1126,8 @@ static LRESULT CALLBACK DispatchWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 }
             }
         }
-        if (hasActiveProcessRules &&
-            !g_iamKeyCaptured.load(std::memory_order_acquire) &&
-            !g_unloading.load(std::memory_order_acquire)) {
-            std::lock_guard<std::mutex> lk(g_iamTriggerMtx);
-            if (!g_iamTriggerThread && !g_unloading.load(std::memory_order_acquire)) {
-                g_iamTriggerThread = CreateThread(nullptr, 0, IAMTriggerThreadProc, nullptr, 0, nullptr);
-                if (g_iamTriggerThread) {
-                    Wh_Log(L"[LockBand] Spawned IAM trigger thread after process rules became active");
-                } else {
-                    Wh_Log(L"[LockBand] CreateThread(IAMTrigger) failed: %u", GetLastError());
-                }
-            }
+        if (hasActiveProcessRules) {
+            TryStartIAMTriggerThread(L"process rules became active");
         }
 
         ReevaluateRules();
@@ -1188,6 +1203,40 @@ static LRESULT CALLBACK DispatchWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 // WinEvent thread
 // ============================================================================
 
+static bool QueryInitialSessionLockedState() {
+    // Local layout prefix for WTSINFOEXW / WTSINFOEX_LEVEL1_W because
+    // MinGW-w64 wtsapi32.h omits WTSSessionInfoEx (25) and WTS_SESSIONSTATE_LOCK (0).
+    constexpr WTS_INFO_CLASS kWtsSessionInfoEx = static_cast<WTS_INFO_CLASS>(25);
+    constexpr LONG kWtsSessionStateLock = 0;
+    struct WtsInfoExLevel1Header {
+        DWORD level;
+        ULONG sessionId;
+        WTS_CONNECTSTATE_CLASS sessionState;
+        LONG sessionFlags;
+    };
+
+    LPWSTR buf = nullptr;
+    DWORD bytes = 0;
+    if (!WTSQuerySessionInformationW(
+            WTS_CURRENT_SERVER_HANDLE,
+            WTS_CURRENT_SESSION,
+            kWtsSessionInfoEx,
+            &buf,
+            &bytes) ||
+        !buf) {
+        return false;
+    }
+    bool locked = false;
+    if (bytes >= sizeof(WtsInfoExLevel1Header)) {
+        const auto* infoEx = reinterpret_cast<const WtsInfoExLevel1Header*>(buf);
+        if (infoEx->level == 1) {
+            locked = (infoEx->sessionFlags == kWtsSessionStateLock);
+        }
+    }
+    WTSFreeMemory(buf);
+    return locked;
+}
+
 static HINSTANCE GetModInstance() {
     HMODULE mod = nullptr;
     GetModuleHandleExW(
@@ -1222,6 +1271,11 @@ static DWORD WINAPI WinEventThreadProc(LPVOID) {
         Wh_Log(L"[LockBand] Dispatch window creation failed: %u", GetLastError());
     } else if (WTSRegisterSessionNotification(dispatchHwnd, NOTIFY_FOR_THIS_SESSION)) {
         g_sessionNotifyAvailable.store(true, std::memory_order_relaxed);
+        const bool initiallyLocked = QueryInitialSessionLockedState();
+        g_sessionLocked.store(initiallyLocked, std::memory_order_relaxed);
+        if (initiallyLocked) {
+            Wh_Log(L"[LockBand] Initial session state: locked");
+        }
     } else {
         // Not fatal — the `locked` trigger just never activates in this case;
         // every other trigger type is unaffected.
@@ -1726,6 +1780,8 @@ void Wh_ModAfterInit() {
         return;
     }
 
+    g_hooksApplied.store(true, std::memory_order_release);
+
     bool hasActiveProcessRules = false;
     {
         std::lock_guard<std::mutex> lk(g_bandRulesMtx);
@@ -1739,10 +1795,7 @@ void Wh_ModAfterInit() {
 
     // ---- Start IAM trigger thread after hooks are active ----
     if (hasActiveProcessRules) {
-        std::lock_guard<std::mutex> lk(g_iamTriggerMtx);
-        if (!g_iamTriggerThread && !g_unloading.load(std::memory_order_acquire)) {
-            g_iamTriggerThread = CreateThread(nullptr, 0, IAMTriggerThreadProc, nullptr, 0, nullptr);
-        }
+        TryStartIAMTriggerThread(L"after init");
     } else {
         Wh_Log(L"[LockBand] No active process rules configured; skipping synthetic IAM trigger");
     }
@@ -1823,6 +1876,7 @@ static LONG DrainActiveIamHookCalls(const wchar_t* phase) {
 
 void Wh_ModBeforeUninit() {
     g_workerTimedOut.store(false, std::memory_order_release);
+    g_hooksApplied.store(false, std::memory_order_release);
     g_unloading.store(true, std::memory_order_release);
     if (g_stopEvent) SetEvent(g_stopEvent);
 

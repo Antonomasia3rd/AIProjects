@@ -107,8 +107,15 @@ void RunTouchProbe(bool& touchInitialized) {
     // Keep the stationary hold active with UPDATE frames; Win32 specifies
     // repeated updates for a press-and-hold injection sequence.
     bool updatesOk = true;
-    for (DWORD elapsed = 0; elapsed < kHoldMs; elapsed += kFrameMs) {
-        if (WaitForSingleObject(g_stopEvent, kFrameMs) != WAIT_TIMEOUT) {
+    const ULONGLONG startTick = GetTickCount64();
+    for (;;) {
+        const ULONGLONG elapsed = GetTickCount64() - startTick;
+        if (elapsed >= kHoldMs) {
+            break;
+        }
+        const DWORD remaining = static_cast<DWORD>(kHoldMs - elapsed);
+        const DWORD waitMs = (remaining < kFrameMs) ? remaining : kFrameMs;
+        if (WaitForSingleObject(g_stopEvent, waitMs) != WAIT_TIMEOUT) {
             Wh_Log(L"Probe interrupted: mod is stopping");
             break;
         }

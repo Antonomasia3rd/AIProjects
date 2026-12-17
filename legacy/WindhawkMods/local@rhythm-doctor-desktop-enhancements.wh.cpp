@@ -333,6 +333,8 @@ HANDLE g_wallpaperWorker = nullptr;
 HANDLE g_monoPollWorker = nullptr;
 HANDLE g_monoStopEvent = nullptr;
 SRWLOCK g_monoLifecycleLock = SRWLOCK_INIT;
+SRWLOCK g_monoHookOpLock = SRWLOCK_INIT;
+std::atomic<bool> g_unloading{false};
 std::atomic<DWORD> g_monoPollThreadId{0};
 std::atomic<bool> g_monoShuttingDown{false};
 std::atomic<bool> g_monoUnloaded{false};
@@ -1768,20 +1770,44 @@ void mono_jit_cleanup_Hook(MonoDomain* domain) {
 BOOL WINAPI FreeLibrary_Hook(HMODULE hLibModule) {
     ActiveHookGuard activeGuard;
     HMODULE trackedMono = g_monoModule.load(std::memory_order_acquire);
-    if (trackedMono && hLibModule == trackedMono) {
-        StopMonoPollWorkerForUnload(/*markUnloaded=*/true);
-        g_monoModule.store(nullptr, std::memory_order_release);
+    const bool isTrackedMono = (trackedMono && hLibModule == trackedMono);
+    BOOL result = g_FreeLibrary_Original ? g_FreeLibrary_Original(hLibModule) : FALSE;
+    if (isTrackedMono && result) {
+        HMODULE probe = nullptr;
+        const bool stillLoaded =
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                reinterpret_cast<LPCWSTR>(trackedMono), &probe) &&
+            probe == trackedMono;
+        if (!stillLoaded) {
+            StopMonoPollWorkerForUnload(/*markUnloaded=*/true);
+            g_monoModule.compare_exchange_strong(
+                trackedMono, nullptr, std::memory_order_acq_rel);
+        }
     }
-    return g_FreeLibrary_Original ? g_FreeLibrary_Original(hLibModule) : FALSE;
+    return result;
 }
 
 void TryHookMonoJitCleanup(HMODULE mono, bool applyNow) {
     if (!mono || g_monoCleanupHooked.load(std::memory_order_acquire)) return;
+    if (g_unloading.load(std::memory_order_acquire) ||
+        InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0) {
+        return;
+    }
     FARPROC cleanupFn = GetProcAddress(mono, "mono_jit_cleanup");
     if (!cleanupFn) return;
+    AcquireSRWLockExclusive(&g_monoHookOpLock);
+    if (g_unloading.load(std::memory_order_acquire) ||
+        InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0 ||
+        g_monoCleanupHooked.load(std::memory_order_acquire)) {
+        ReleaseSRWLockExclusive(&g_monoHookOpLock);
+        return;
+    }
     bool expected = false;
     if (!g_monoCleanupHooked.compare_exchange_strong(
             expected, true, std::memory_order_acq_rel)) {
+        ReleaseSRWLockExclusive(&g_monoHookOpLock);
         return;
     }
     if (!Wh_SetFunctionHook(
@@ -1790,14 +1816,17 @@ void TryHookMonoJitCleanup(HMODULE mono, bool applyNow) {
             reinterpret_cast<void**>(&g_mono_jit_cleanup_Original))) {
         Wh_Log(L"WALLPAPER: Failed to hook mono_jit_cleanup");
         g_monoCleanupHooked.store(false, std::memory_order_release);
+        ReleaseSRWLockExclusive(&g_monoHookOpLock);
         return;
     }
     if (applyNow && !Wh_ApplyHookOperations()) {
         Wh_Log(L"WALLPAPER: Wh_ApplyHookOperations failed for mono_jit_cleanup");
         Wh_RemoveFunctionHook(reinterpret_cast<void*>(cleanupFn));
         g_monoCleanupHooked.store(false, std::memory_order_release);
+        ReleaseSRWLockExclusive(&g_monoHookOpLock);
         return;
     }
+    ReleaseSRWLockExclusive(&g_monoHookOpLock);
 }
 
 struct GameDesktopState {
@@ -4304,8 +4333,8 @@ private:
             reinterpret_cast<const BYTE*>(GetWindowLongPtrW(worker, 0));
         if (!IsReadableMemory(pObj, 0x90 + sizeof(void*))) return false;
 
-        // Probe known Win11 24H2/25H2 offset (+0x38 -> Composition* -> +0x10 ICompositor*)
-        // with a safe fallback scan across [+0x20..+0x80].
+        // Probe only verified Win11 24H2/25H2 layout (+0x38 -> Composition* -> +0x10 ICompositor*).
+        // Never blindly scan arbitrary offsets with QueryInterface (vtable slot 0 on non-COM objects crashes).
         auto tryCompositorPtr = [&](const void* rawPtr) -> bool {
             if (!IsReadableMemory(rawPtr, sizeof(void*))) return false;
             auto* unk = const_cast<IUnknown*>(
@@ -4331,56 +4360,38 @@ private:
             return false;
         };
 
-        auto probeCompositionAt = [&](size_t off) -> bool {
-            const void* pComp =
-                *reinterpret_cast<const void* const*>(pObj + off);
-            if (!IsReadableMemory(pComp, 0x20)) return false;
+        const void* pComp =
+            *reinterpret_cast<const void* const*>(pObj + 0x38);
+        if (IsReadableMemory(pComp, 0x20)) {
             const auto* compBytes = reinterpret_cast<const BYTE*>(pComp);
             const void* inner =
                 *reinterpret_cast<const void* const*>(compBytes + 0x10);
-            if (tryCompositorPtr(inner)) return true;
-            return tryCompositorPtr(pComp);
-        };
-
-        if (!probeCompositionAt(0x38)) {
-            for (size_t off = 0x20; off <= 0x80; off += sizeof(void*)) {
-                if (off == 0x38) continue;
-                if (probeCompositionAt(off)) break;
-            }
+            tryCompositorPtr(inner);
         }
         if (!m_compositor || !m_compositor2) return false;
 
-        // Probe known root SpriteVisual/ContainerVisual at +0x50, fallback [+0x30..+0x90].
-        auto probeRootAt = [&](size_t off) -> bool {
-            const void* rawPtr =
-                *reinterpret_cast<const void* const*>(pObj + off);
-            if (!IsReadableMemory(rawPtr, sizeof(void*))) return false;
-            const void* vtbl = *reinterpret_cast<const void* const*>(rawPtr);
-            if (!IsValidComVtable(vtbl)) return false;
-            auto* unk = const_cast<IUnknown*>(
-                reinterpret_cast<const IUnknown*>(rawPtr));
-            IWrtSpriteVisual* sprite = nullptr;
-            IWrtContainerVisual* container = nullptr;
-            if (SUCCEEDED(unk->QueryInterface(
-                    kIidISpriteVisual, reinterpret_cast<void**>(&sprite))) &&
-                sprite) {
-                bool ok = SUCCEEDED(sprite->QueryInterface(
-                              kIidIContainerVisual,
-                              reinterpret_cast<void**>(&container))) &&
-                          container != nullptr;
-                sprite->Release();
-                if (ok) {
-                    m_rootContainer = container;
-                    return true;
+        // Probe only verified root SpriteVisual/ContainerVisual at +0x50.
+        const void* rawRoot =
+            *reinterpret_cast<const void* const*>(pObj + 0x50);
+        if (IsReadableMemory(rawRoot, sizeof(void*))) {
+            const void* vtbl = *reinterpret_cast<const void* const*>(rawRoot);
+            if (IsValidComVtable(vtbl)) {
+                auto* unk = const_cast<IUnknown*>(
+                    reinterpret_cast<const IUnknown*>(rawRoot));
+                IWrtSpriteVisual* sprite = nullptr;
+                IWrtContainerVisual* container = nullptr;
+                if (SUCCEEDED(unk->QueryInterface(
+                        kIidISpriteVisual, reinterpret_cast<void**>(&sprite))) &&
+                    sprite) {
+                    bool ok = SUCCEEDED(sprite->QueryInterface(
+                                  kIidIContainerVisual,
+                                  reinterpret_cast<void**>(&container))) &&
+                              container != nullptr;
+                    sprite->Release();
+                    if (ok) {
+                        m_rootContainer = container;
+                    }
                 }
-            }
-            return false;
-        };
-
-        if (!probeRootAt(0x50)) {
-            for (size_t off = 0x30; off <= 0x90; off += sizeof(void*)) {
-                if (off == 0x50) continue;
-                if (probeRootAt(off)) break;
             }
         }
         return m_rootContainer != nullptr;
@@ -5434,12 +5445,16 @@ static void DrainActiveHookCalls(const wchar_t* phase) {
 }
 
 void Wh_ModBeforeUninit() {
+    g_unloading.store(true, std::memory_order_release);
     if (g_isExplorerProcess) {
         explorer_wallpaper::g_explorerHost.Shutdown();
         return;
     }
     // From now on the hooks only pass calls through.
     InterlockedExchange(&g_shuttingDown, 1);
+    // Serialize against any in-flight Wh_ApplyHookOperations in TryHookMonoJitCleanup.
+    AcquireSRWLockExclusive(&g_monoHookOpLock);
+    ReleaseSRWLockExclusive(&g_monoHookOpLock);
     if (g_stopEvent) SetEvent(g_stopEvent);
     if (g_monoStopEvent) SetEvent(g_monoStopEvent);
 
@@ -5451,11 +5466,14 @@ void Wh_ModBeforeUninit() {
 }
 
 void Wh_ModUninit() {
+    g_unloading.store(true, std::memory_order_release);
     if (g_isExplorerProcess) {
         explorer_wallpaper::g_explorerHost.Shutdown();
         return;
     }
     InterlockedExchange(&g_shuttingDown, 1);
+    AcquireSRWLockExclusive(&g_monoHookOpLock);
+    ReleaseSRWLockExclusive(&g_monoHookOpLock);
     if (g_stopEvent) SetEvent(g_stopEvent);
     if (g_monoStopEvent) SetEvent(g_monoStopEvent);
     JoinWorkerThread();

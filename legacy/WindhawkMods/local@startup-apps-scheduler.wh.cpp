@@ -3010,6 +3010,30 @@ static DWORD WINAPI RunStartupAppsThreadProc_Hook(void* pv) {
 // Symbol Fallback (Used Only If Offline Structural PE Resolution Fails)
 // ============================================================================
 
+static bool IsSymbolIdentChar(wchar_t ch) {
+    return (ch >= L'a' && ch <= L'z') ||
+           (ch >= L'A' && ch <= L'Z') ||
+           (ch >= L'0' && ch <= L'9') ||
+           ch == L'_';
+}
+
+static bool SymbolMatchesCandidate(const wchar_t* fullSymbol, const wchar_t* candidate) {
+    if (!fullSymbol || !candidate || !*candidate) {
+        return false;
+    }
+    const size_t candLen = std::wcslen(candidate);
+    const wchar_t* pos = fullSymbol;
+    while ((pos = std::wcsstr(pos, candidate)) != nullptr) {
+        const bool leftOk = (pos == fullSymbol) || !IsSymbolIdentChar(pos[-1]);
+        const bool rightOk = !IsSymbolIdentChar(pos[candLen]);
+        if (leftOk && rightOk) {
+            return true;
+        }
+        ++pos;
+    }
+    return false;
+}
+
 static bool ResolveMissingViaSymbols(HMODULE hExplorer, pe_resolver::ResolvedAddresses& addrs) {
     struct SymTarget {
         const wchar_t* names[2];
@@ -3018,7 +3042,7 @@ static bool ResolveMissingViaSymbols(HMODULE hExplorer, pe_resolver::ResolvedAdd
 
     SymTarget targets[] = {
         {
-            {L"unsigned long __cdecl RunStartupAppsThreadProc(void *)", nullptr},
+            {L"RunStartupAppsThreadProc", nullptr},
             &addrs.runStartupAppsThreadProc,
         },
         {
@@ -3026,15 +3050,15 @@ static bool ResolveMissingViaSymbols(HMODULE hExplorer, pe_resolver::ResolvedAdd
             &addrs.executeRegAppEnumProc,
         },
         {
-            {L"int __cdecl ExecStartupEnumProc(struct IShellFolder *,struct _ITEMID_CHILD *,struct IServiceProvider *,unsigned int,int *)", nullptr},
+            {L"ExecStartupEnumProc", nullptr},
             &addrs.execStartupEnumProc,
         },
         {
-            {L"long __cdecl ProcessPackagedStartupTask(struct IUnknown *,struct Windows::ApplicationModel::Internal::IStartupTaskInternal *)", nullptr},
+            {L"ProcessPackagedStartupTask", nullptr},
             &addrs.processPackagedStartupTask,
         },
         {
-            {L"_ProcessRun6432", nullptr},
+            {L"_ProcessRun6432", L"ProcessRun6432"},
             &addrs.processRun6432,
         },
         {
@@ -3043,21 +3067,25 @@ static bool ResolveMissingViaSymbols(HMODULE hExplorer, pe_resolver::ResolvedAdd
         },
     };
 
-    if (addrs.runStartupAppsThreadProc && addrs.executeRegAppEnumProc && addrs.execStartupEnumProc) {
+    if (addrs.runStartupAppsThreadProc && addrs.executeRegAppEnumProc &&
+        addrs.execStartupEnumProc && addrs.processPackagedStartupTask &&
+        addrs.processRun6432 && addrs.hasRunStuffBeenDone) {
         return true;
     }
 
     Wh_Log(L"Offline structural resolution incomplete; falling back to symbol lookup");
     WH_FIND_SYMBOL sym{};
     HANDLE hFind = Wh_FindFirstSymbol(hExplorer, nullptr, &sym);
-    if (!hFind) return false;
+    if (!hFind) {
+        return addrs.runStartupAppsThreadProc && addrs.executeRegAppEnumProc && addrs.execStartupEnumProc;
+    }
 
     do {
         if (!sym.symbol) continue;
         for (auto& t : targets) {
             if (*t.dest) continue;
             for (const wchar_t* candidate : t.names) {
-                if (candidate && std::wcscmp(candidate, sym.symbol) == 0) {
+                if (candidate && SymbolMatchesCandidate(sym.symbol, candidate)) {
                     *t.dest = sym.address;
                     break;
                 }
@@ -3122,7 +3150,9 @@ BOOL Wh_ModInit() {
            addrs.processRun6432,
            addrs.hasRunStuffBeenDone);
 
-    if (!addrs.runStartupAppsThreadProc || !addrs.executeRegAppEnumProc || !addrs.execStartupEnumProc) {
+    if (!addrs.runStartupAppsThreadProc || !addrs.executeRegAppEnumProc ||
+        !addrs.execStartupEnumProc || !addrs.processPackagedStartupTask ||
+        !addrs.processRun6432 || !addrs.hasRunStuffBeenDone) {
         if (!ResolveMissingViaSymbols(hExplorer, addrs)) {
             Wh_Log(L"Failed to resolve required explorer.exe startup functions");
             cleanupInit();

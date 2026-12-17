@@ -657,17 +657,34 @@ bool HandleEpTaskbar(HMODULE module) {
         ReleaseSRWLockExclusive(&g_epLock);
         return false;
     }
-    g_epHandled.store(true);
-
     WCHAR path[MAX_PATH] = L"";
     GetModuleFileNameW(module, path, ARRAYSIZE(path));
     Wh_Log(L"ExplorerPatcher taskbar: %s", path);
 
     bool hookQueued = false;
+    bool patched = false;
     ModuleImage image;
     if (!GetModuleImage(module, &image)) {
         Wh_Log(L"Not a 64-bit image; left alone");
-        g_epHandled.store(false);
+        ReleaseSRWLockExclusive(&g_epLock);
+        return false;
+    }
+
+    void* handler = FindCameraStateHandler(image);
+    if (!handler) {
+        Wh_Log(L"Camera state handler not found (none or several matches); "
+               L"its crash is not fixed in this version");
+    }
+
+    uint8_t* immediate = FindLockScreenStateImmediate(image);
+    const bool canPatchImmediate =
+        (immediate != nullptr && *immediate == kLockScreenStateEp);
+    if (!immediate) {
+        Wh_Log(L"Show camera state not found (none or several matches); "
+               L"lock screen state left as it is");
+    }
+
+    if (!handler && !canPatchImmediate) {
         ReleaseSRWLockExclusive(&g_epLock);
         return false;
     }
@@ -680,12 +697,11 @@ bool HandleEpTaskbar(HMODULE module) {
                             reinterpret_cast<LPCWSTR>(module), &pinned)) {
         Wh_Log(L"Pinning ExplorerPatcher taskbar failed (%lu); left alone",
                GetLastError());
-        g_epHandled.store(false);
         ReleaseSRWLockExclusive(&g_epLock);
         return false;
     }
 
-    if (void* handler = FindCameraStateHandler(image)) {
+    if (handler) {
         if (Wh_SetFunctionHook(
                 handler, reinterpret_cast<void*>(OnCameraStateChange_Hook),
                 reinterpret_cast<void**>(&g_onCameraStateChangeOriginal))) {
@@ -693,22 +709,19 @@ bool HandleEpTaskbar(HMODULE module) {
         } else {
             Wh_Log(L"Hooking the camera state handler failed");
         }
-    } else {
-        Wh_Log(L"Camera state handler not found (none or several matches); "
-               L"its crash is not fixed in this version");
     }
 
-    if (uint8_t* immediate = FindLockScreenStateImmediate(image)) {
-        if (*immediate == kLockScreenStateEp &&
-            WriteCodeByte(immediate, kLockScreenStateWindows10)) {
-            g_patchedImmediate = immediate;
-            g_patchedModule = module;
-            Wh_Log(L"Lock screen state now %u, as in Windows 10",
-                   kLockScreenStateWindows10);
-        }
-    } else {
-        Wh_Log(L"Show camera state not found (none or several matches); "
-               L"lock screen state left as it is");
+    if (canPatchImmediate &&
+        WriteCodeByte(immediate, kLockScreenStateWindows10)) {
+        g_patchedImmediate = immediate;
+        g_patchedModule = module;
+        patched = true;
+        Wh_Log(L"Lock screen state now %u, as in Windows 10",
+               kLockScreenStateWindows10);
+    }
+
+    if (hookQueued || patched) {
+        g_epHandled.store(true);
     }
 
     ReleaseSRWLockExclusive(&g_epLock);
