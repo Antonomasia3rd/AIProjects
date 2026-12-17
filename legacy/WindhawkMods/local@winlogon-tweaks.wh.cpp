@@ -4384,12 +4384,37 @@ struct ScreenRotationTask {
 };
 
 void ExecuteScreenRotationSync(DWORD targetOrientation, const wchar_t* label) {
+    // Attach this windowless worker thread to the active input desktop
+    // (WinSta0\Default or WinSta0\Winlogon) so win32k permits
+    // ChangeDisplaySettingsExW instead of failing with DISP_CHANGE_FAILED (-1).
+    HDESK inputDesk = OpenInputDesktop(0, FALSE, MAXIMUM_ALLOWED);
+    if (inputDesk) {
+        if (!SetThreadDesktop(inputDesk)) {
+            LogInfo(L"[winlogon] SetThreadDesktop(inputDesk) failed for %s (err=%lu)",
+                    label, GetLastError());
+        }
+        CloseDesktop(inputDesk);
+    }
+
+    const wchar_t* deviceName = nullptr;
+    DISPLAY_DEVICEW dd{};
+    dd.cb = sizeof(dd);
+    for (DWORD devIdx = 0; EnumDisplayDevicesW(nullptr, devIdx, &dd, 0); ++devIdx) {
+        if ((dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) != 0 &&
+            (dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) != 0) {
+            deviceName = dd.DeviceName;
+            break;
+        }
+        ZeroMemory(&dd, sizeof(dd));
+        dd.cb = sizeof(dd);
+    }
+
     DEVMODEW dm{};
     dm.dmSize = sizeof(dm);
-    if (!EnumDisplaySettingsExW(nullptr, ENUM_CURRENT_SETTINGS, &dm, 0)) {
+    if (!EnumDisplaySettingsExW(deviceName, ENUM_CURRENT_SETTINGS, &dm, 0)) {
         LogAlways(
-            L"[winlogon] EnumDisplaySettingsExW failed for %s (err=%lu)", label,
-            GetLastError());
+            L"[winlogon] EnumDisplaySettingsExW failed for %s (dev=%s err=%lu)",
+            label, deviceName ? deviceName : L"<default>", GetLastError());
         return;
     }
 
@@ -4413,11 +4438,14 @@ void ExecuteScreenRotationSync(DWORD targetOrientation, const wchar_t* label) {
     dm.dmFields = DM_DISPLAYORIENTATION | DM_PELSWIDTH | DM_PELSHEIGHT;
 
     const LONG testRes =
-        ChangeDisplaySettingsExW(nullptr, &dm, nullptr, CDS_TEST, nullptr);
+        ChangeDisplaySettingsExW(deviceName, &dm, nullptr, CDS_TEST, nullptr);
     if (testRes != DISP_CHANGE_SUCCESSFUL) {
         LogAlways(
-            L"[winlogon] ChangeDisplaySettingsExW(CDS_TEST, %s) failed: %ld",
-            label, static_cast<long>(testRes));
+            L"[winlogon] ChangeDisplaySettingsExW(CDS_TEST, %s, dev=%s, %lux%lu) failed: %ld",
+            label, deviceName ? deviceName : L"<default>",
+            static_cast<unsigned long>(dm.dmPelsWidth),
+            static_cast<unsigned long>(dm.dmPelsHeight),
+            static_cast<long>(testRes));
         return;
     }
 
@@ -4436,7 +4464,7 @@ void ExecuteScreenRotationSync(DWORD targetOrientation, const wchar_t* label) {
                                ? CDS_UPDATEREGISTRY
                                : 0;
     const LONG applyRes =
-        ChangeDisplaySettingsExW(nullptr, &dm, nullptr, cdsFlags, nullptr);
+        ChangeDisplaySettingsExW(deviceName, &dm, nullptr, cdsFlags, nullptr);
 
     if (enteredDwm) {
         LONG exitHr = 0;
