@@ -13,13 +13,14 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-# v9: request tracing is the default. Use -QuietRequests to suppress it.
-$TraceRequests = $TraceRequests.IsPresent -and -not $QuietRequests.IsPresent
+# v9: request tracing is the default. Use -QuietRequests (or -TraceRequests:$false) to suppress it.
+$explicitTraceOff = $null -ne $InvocationParameters -and $InvocationParameters.Contains('TraceRequests') -and -not [bool]$TraceRequests
+$TraceRequests = (-not $QuietRequests.IsPresent) -and (-not $explicitTraceOff)
 
 $YtmDomain = "https://music.youtube.com"
 $YtmApiKey = "AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30"
 $YtmClientName = "WEB_REMIX"
-$YtmClientVersion = "1.$((Get-Date).ToUniversalTime().ToString('yyyyMMdd')).01.00"
+$YtmClientVersion = "1.$((Get-Date).ToUniversalTime().ToString('yyyyMMdd', [System.Globalization.CultureInfo]::InvariantCulture)).01.00"
 
 
 
@@ -127,21 +128,28 @@ function Write-AtomicUtf8File {
     $tmp = "{0}.{1}.tmp" -f $Path, ([Guid]::NewGuid().ToString("N"))
     $acl = $null
     try {
+        $isDesktopEdition = $PSVersionTable.PSEdition -eq 'Desktop'
         if ($PrivateAcl.IsPresent -and [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
             $acl = New-CurrentUserOnlyFileAcl
             $encoding = New-Object System.Text.UTF8Encoding($false)
-            $stream = [System.IO.File]::Create($tmp, 4096, [System.IO.FileOptions]::None, $acl)
-            try {
-                $writer = New-Object System.IO.StreamWriter($stream, $encoding)
+            if ($isDesktopEdition) {
+                $stream = [System.IO.File]::Create($tmp, 4096, [System.IO.FileOptions]::None, $acl)
                 try {
-                    $writer.Write($Content)
+                    $writer = New-Object System.IO.StreamWriter($stream, $encoding)
+                    try {
+                        $writer.Write($Content)
+                    }
+                    finally {
+                        $writer.Dispose()
+                    }
                 }
                 finally {
-                    $writer.Dispose()
+                    $stream.Dispose()
                 }
             }
-            finally {
-                $stream.Dispose()
+            else {
+                [System.IO.File]::WriteAllText($tmp, $Content, $encoding)
+                Set-Acl -LiteralPath $tmp -AclObject $acl
             }
         }
         else {
@@ -149,15 +157,33 @@ function Write-AtomicUtf8File {
         }
         if (Test-Path -LiteralPath $Path) {
             if ($null -ne $acl) {
-                [System.IO.File]::SetAccessControl($Path, $acl)
+                if ($isDesktopEdition) {
+                    [System.IO.File]::SetAccessControl($Path, $acl)
+                }
+                else {
+                    Set-Acl -LiteralPath $Path -AclObject $acl
+                }
             }
             [System.IO.File]::Replace($tmp, $Path, $null)
             if ($null -ne $acl) {
-                [System.IO.File]::SetAccessControl($Path, $acl)
+                if ($isDesktopEdition) {
+                    [System.IO.File]::SetAccessControl($Path, $acl)
+                }
+                else {
+                    Set-Acl -LiteralPath $Path -AclObject $acl
+                }
             }
         }
         else {
             Move-Item -LiteralPath $tmp -Destination $Path -Force
+            if ($null -ne $acl) {
+                if ($isDesktopEdition) {
+                    [System.IO.File]::SetAccessControl($Path, $acl)
+                }
+                else {
+                    Set-Acl -LiteralPath $Path -AclObject $acl
+                }
+            }
         }
     }
     catch {

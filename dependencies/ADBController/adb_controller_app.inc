@@ -1702,6 +1702,57 @@ void DrainAvailablePipe(
     }
 }
 
+void DrainAvailablePipeToFile(
+    HANDLE pipe,
+    HANDLE targetFile,
+    ULONGLONG deadlineTick,
+    size_t maxBytesPerCall,
+    DWORD& writeError)
+{
+    size_t drained = 0;
+    while (drained < maxBytesPerCall && GetTickCount64() < deadlineTick)
+    {
+        DWORD available = 0;
+        if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr) || available == 0)
+        {
+            return;
+        }
+
+        std::array<BYTE, 16384> buffer = {};
+        DWORD read = 0;
+        size_t remaining = maxBytesPerCall - drained;
+        DWORD requested = static_cast<DWORD>(
+            std::min<size_t>(
+                static_cast<size_t>(available),
+                std::min<size_t>(buffer.size(), remaining)));
+        if (requested == 0 || !ReadFile(pipe, buffer.data(), requested, &read, nullptr) || read == 0)
+        {
+            return;
+        }
+        drained += read;
+
+        if (writeError == ERROR_SUCCESS)
+        {
+            DWORD totalWritten = 0;
+            while (totalWritten < read)
+            {
+                DWORD written = 0;
+                if (!WriteFile(targetFile, buffer.data() + totalWritten, read - totalWritten, &written, nullptr) ||
+                    written == 0)
+                {
+                    writeError = GetLastError();
+                    if (writeError == ERROR_SUCCESS)
+                    {
+                        writeError = ERROR_WRITE_FAULT;
+                    }
+                    break;
+                }
+                totalWritten += written;
+            }
+        }
+    }
+}
+
 CommandResult RunProcessCapture(
     const std::wstring& executable,
     const std::vector<std::wstring>& arguments,
@@ -1717,13 +1768,18 @@ CommandResult RunProcessCapture(
 
     HANDLE pipeRead = nullptr;
     HANDLE pipeWrite = nullptr;
+    HANDLE stdoutPipeRead = nullptr;
+    HANDLE stdoutPipeWrite = nullptr;
     HANDLE nulInput = INVALID_HANDLE_VALUE;
     HANDLE process = nullptr;
     HANDLE thread = nullptr;
+    DWORD stdoutWriteError = ERROR_SUCCESS;
 
     auto cleanup = [&]() {
         if (thread != nullptr) CloseHandle(thread);
         if (process != nullptr) CloseHandle(process);
+        if (stdoutPipeWrite != nullptr) CloseHandle(stdoutPipeWrite);
+        if (stdoutPipeRead != nullptr) CloseHandle(stdoutPipeRead);
         if (pipeWrite != nullptr) CloseHandle(pipeWrite);
         if (pipeRead != nullptr) CloseHandle(pipeRead);
         if (nulInput != INVALID_HANDLE_VALUE) CloseHandle(nulInput);
@@ -1738,6 +1794,20 @@ CommandResult RunProcessCapture(
         return result;
     }
 
+    if (stdoutFile != INVALID_HANDLE_VALUE)
+    {
+        // Route binary stdout (e.g. screencap) through a separate pipe so
+        // adb fork-server never inherits a handle to the destination .tmp file.
+        if (!CreatePipe(&stdoutPipeRead, &stdoutPipeWrite, &security, 0) ||
+            !SetHandleInformation(stdoutPipeRead, HANDLE_FLAG_INHERIT, 0))
+        {
+            result.win32Error = GetLastError();
+            result.output = L"Could not prepare ADB binary stdout capture: " + GetLastErrorMessage(result.win32Error);
+            cleanup();
+            return result;
+        }
+    }
+
     nulInput = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &security, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (nulInput == INVALID_HANDLE_VALUE)
     {
@@ -1749,16 +1819,16 @@ CommandResult RunProcessCapture(
 
     HANDLE inheritedHandles[3] = { nulInput, pipeWrite, nullptr };
     DWORD inheritedHandleCount = 2;
-    if (stdoutFile != INVALID_HANDLE_VALUE && stdoutFile != pipeWrite && stdoutFile != nulInput)
+    if (stdoutPipeWrite != nullptr)
     {
-        inheritedHandles[inheritedHandleCount++] = stdoutFile;
+        inheritedHandles[inheritedHandleCount++] = stdoutPipeWrite;
     }
 
     STARTUPINFOEXW startupEx = {};
     startupEx.StartupInfo.cb = sizeof(startupEx);
     startupEx.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     startupEx.StartupInfo.hStdInput = nulInput;
-    startupEx.StartupInfo.hStdOutput = stdoutFile == INVALID_HANDLE_VALUE ? pipeWrite : stdoutFile;
+    startupEx.StartupInfo.hStdOutput = stdoutPipeWrite != nullptr ? stdoutPipeWrite : pipeWrite;
     startupEx.StartupInfo.hStdError = pipeWrite;
 
     SIZE_T attrListSize = 0;
@@ -1829,10 +1899,17 @@ CommandResult RunProcessCapture(
     result.launched = true;
     CloseHandle(pipeWrite);
     pipeWrite = nullptr;
+    if (stdoutPipeWrite != nullptr)
+    {
+        CloseHandle(stdoutPipeWrite);
+        stdoutPipeWrite = nullptr;
+    }
     CloseHandle(nulInput);
     nulInput = INVALID_HANDLE_VALUE;
 
     constexpr size_t kMaxDrainBytesPerPoll = 64 * 1024;
+    constexpr size_t kMaxStdoutDrainBytesPerPoll = 512 * 1024;
+    constexpr size_t kMaxFinalStdoutDrainBytes = 64 * 1024 * 1024;
     ULONGLONG started = GetTickCount64();
     ULONGLONG deadline = started + timeoutMs;
     for (;;)
@@ -1845,10 +1922,18 @@ CommandResult RunProcessCapture(
             break;
         }
         DrainAvailablePipe(pipeRead, bytes, result.outputTruncated, deadline, kMaxDrainBytesPerPoll);
+        if (stdoutPipeRead != nullptr)
+        {
+            DrainAvailablePipeToFile(stdoutPipeRead, stdoutFile, deadline, kMaxStdoutDrainBytesPerPoll, stdoutWriteError);
+        }
         DWORD wait = WaitForSingleObject(process, 25);
         if (wait == WAIT_OBJECT_0)
         {
             DrainAvailablePipe(pipeRead, bytes, result.outputTruncated, GetTickCount64() + 1000, kMaxCapturedOutputBytes);
+            if (stdoutPipeRead != nullptr)
+            {
+                DrainAvailablePipeToFile(stdoutPipeRead, stdoutFile, GetTickCount64() + 2000, kMaxFinalStdoutDrainBytes, stdoutWriteError);
+            }
             break;
         }
         if (wait == WAIT_FAILED)
@@ -1864,8 +1949,16 @@ CommandResult RunProcessCapture(
             TerminateProcess(process, ERROR_TIMEOUT);
             WaitForSingleObject(process, 5000);
             DrainAvailablePipe(pipeRead, bytes, result.outputTruncated, GetTickCount64() + 1000, kMaxDrainBytesPerPoll);
+            if (stdoutPipeRead != nullptr)
+            {
+                DrainAvailablePipeToFile(stdoutPipeRead, stdoutFile, GetTickCount64() + 1000, kMaxStdoutDrainBytesPerPoll, stdoutWriteError);
+            }
             break;
         }
+    }
+    if (stdoutWriteError != ERROR_SUCCESS && result.win32Error == ERROR_SUCCESS)
+    {
+        result.win32Error = stdoutWriteError;
     }
 
     {
@@ -1891,29 +1984,9 @@ CommandResult RunProcessCapture(
 bool OutputReportsFailure(const std::wstring& output)
 {
     std::wstring lower = aip::ToLower(output);
-    static const wchar_t* transportFailures[] =
-    {
-        L"failed to connect",
-        L"cannot connect to",
-        L"unable to connect to",
-        L"no such device",
-        L"device not found",
-        L"device offline",
-        L"device unauthorized",
-        L"no devices/emulators found",
-        L"more than one device",
-        L"protocol fault",
-        L"adb server didn't ack",
-        L"daemon still not running"
-    };
-    for (const wchar_t* failure : transportFailures)
-    {
-        if (lower.find(failure) != std::wstring::npos)
-        {
-            return true;
-        }
-    }
-
+    // Match only line-anchored ADB/error prefixes so benign stdout returned
+    // with exit code 0 (e.g. package names, filenames, logs) cannot trigger
+    // false-positive transport-failure detection.
     static const wchar_t* linePrefixes[] =
     {
         L"adb: error:",
@@ -1926,7 +1999,13 @@ bool OutputReportsFailure(const std::wstring& output)
         L"error: transport",
         L"error: cannot connect",
         L"error: failed to",
-        L"error: unknown host service"
+        L"error: unknown host service",
+        L"failed to connect",
+        L"cannot connect to",
+        L"unable to connect to",
+        L"adb server didn't ack",
+        L"daemon still not running",
+        L"* daemon still not running"
     };
     size_t lineStart = 0;
     while (lineStart < lower.size())
@@ -2032,14 +2111,11 @@ CommandResult RunScreenshot(const CommandRequest& request)
 
     std::wstring target = BuildScreenshotPath(request.screenshotsDirectory, request.device);
     std::wstring temporary = target + L".tmp." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(GetTickCount64());
-    SECURITY_ATTRIBUTES security = {};
-    security.nLength = sizeof(security);
-    security.bInheritHandle = TRUE;
     HANDLE output = CreateFileW(
         temporary.c_str(),
         GENERIC_WRITE,
-        0,
-        &security,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
         CREATE_NEW,
         FILE_ATTRIBUTE_NORMAL,
         nullptr);

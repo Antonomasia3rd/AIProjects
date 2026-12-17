@@ -515,18 +515,39 @@ static class PhotoCollage
                 {
                     int x = (rendered % o.Cols) * photoW;
                     int y = (rendered / o.Cols) * photoH;
+                    Image img = null;
                     try
                     {
-                        using (Image img = Image.FromFile(files[i]))
+                        img = Image.FromFile(files[i]);
+                    }
+                    catch (Exception ex)
+                    {
+                        if (!IsRecoverableImageDecodeException(ex))
+                            throw;
+                        Log(o, "WARNING: Skipped image that became unreadable during decoding: " + files[i] + " (" + ex.Message + ")");
+                        continue;
+                    }
+                    try
+                    {
+                        using (img)
                         {
                             ApplyExifOrientation(img);
                             DrawImagePreserveAspect(g, img, x, y, photoW, photoH);
                         }
                     }
+                    catch (OutOfMemoryException ex)
+                    {
+                        throw new InvalidOperationException(
+                            "Ran out of memory while rendering '" + files[i] +
+                            "' onto the " + canvasWidth + "x" + canvasHeight +
+                            " canvas. Reduce image count/size or lower MaxCanvasMegapixels (currently " +
+                            o.MaxCanvasMegapixels + ").",
+                            ex);
+                    }
                     catch (Exception ex)
                     {
                         g.FillRectangle(Brushes.White, x, y, photoW, photoH);
-                        if (!IsRecoverableImageException(ex))
+                        if (!IsRecoverableImageDrawException(ex))
                             throw;
                         Log(o, "WARNING: Skipped image that became unreadable during rendering: " + files[i] + " (" + ex.Message + ")");
                         continue;
@@ -562,19 +583,33 @@ static class PhotoCollage
     {
         if (img.Width <= 0 || img.Height <= 0 || tileW <= 0 || tileH <= 0)
             return;
-        if (img.Width == tileW && img.Height == tileH)
+        int drawX = x;
+        int drawY = y;
+        int drawW = tileW;
+        int drawH = tileH;
+        if (img.Width != tileW || img.Height != tileH)
         {
-            g.DrawImage(img, x, y, tileW, tileH);
-            return;
+            double scale = Math.Min((double)tileW / img.Width, (double)tileH / img.Height);
+            drawW = Math.Max(1, (int)Math.Round(img.Width * scale));
+            drawH = Math.Max(1, (int)Math.Round(img.Height * scale));
+            if (drawW > tileW) drawW = tileW;
+            if (drawH > tileH) drawH = tileH;
+            drawX = x + (tileW - drawW) / 2;
+            drawY = y + (tileH - drawH) / 2;
         }
-        double scale = Math.Min((double)tileW / img.Width, (double)tileH / img.Height);
-        int drawW = Math.Max(1, (int)Math.Round(img.Width * scale));
-        int drawH = Math.Max(1, (int)Math.Round(img.Height * scale));
-        if (drawW > tileW) drawW = tileW;
-        if (drawH > tileH) drawH = tileH;
-        int drawX = x + (tileW - drawW) / 2;
-        int drawY = y + (tileH - drawH) / 2;
-        g.DrawImage(img, drawX, drawY, drawW, drawH);
+        using (var attributes = new ImageAttributes())
+        {
+            attributes.SetWrapMode(WrapMode.TileFlipXY);
+            g.DrawImage(
+                img,
+                new Rectangle(drawX, drawY, drawW, drawH),
+                0,
+                0,
+                img.Width,
+                img.Height,
+                GraphicsUnit.Pixel,
+                attributes);
+        }
     }
 
     static string ValidateOutputExtension(string outputFile)
@@ -772,8 +807,9 @@ static class PhotoCollage
                 break;
             try
             {
+                bool validateImageData = selected.Count == 0;
                 using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
-                using (Image probe = Image.FromStream(stream, false, false))
+                using (Image probe = Image.FromStream(stream, false, validateImageData))
                 {
                     int orientedWidth;
                     int orientedHeight;
@@ -790,7 +826,7 @@ static class PhotoCollage
             }
             catch (Exception ex)
             {
-                if (!IsRecoverableImageException(ex) && !(ex is InvalidOperationException))
+                if (!IsRecoverableImageDecodeException(ex) && !(ex is InvalidOperationException))
                     throw;
                 Log(o, "WARNING: Skipped unreadable image: " + path + " (" + ex.Message + ")");
             }
@@ -862,13 +898,21 @@ static class PhotoCollage
         }
     }
 
-    static bool IsRecoverableImageException(Exception ex)
+    static bool IsRecoverableImageDecodeException(Exception ex)
     {
         return ex is ArgumentException ||
             ex is ExternalException ||
             ex is IOException ||
             ex is UnauthorizedAccessException ||
             ex is OutOfMemoryException;
+    }
+
+    static bool IsRecoverableImageDrawException(Exception ex)
+    {
+        return ex is ArgumentException ||
+            ex is ExternalException ||
+            ex is IOException ||
+            ex is UnauthorizedAccessException;
     }
 
     static void Log(Options o, string message)
@@ -882,7 +926,7 @@ static class PhotoCollage
                 LockWaitMilliseconds = 5000,
                 WriteUtf8Bom = true
             },
-            DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + message,
+            DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "  " + message,
             out error))
         {
             Console.Error.WriteLine(

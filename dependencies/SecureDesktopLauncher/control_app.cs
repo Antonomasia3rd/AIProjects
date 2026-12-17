@@ -9,6 +9,7 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 using AIProjects.Dependencies;
 
 internal static class SecureDesktopLauncherControl
@@ -185,12 +186,63 @@ internal static class SecureDesktopLauncherControl
     }
     static readonly Guid FolderIdProgramFilesX64 = new Guid("6D809377-6AF0-444B-8957-A3773F02200E");
 
+    const uint FileReadAttributes = 0x00000080;
+    const uint ReadControl = 0x00020000;
+    const uint FileShareRead = 0x00000001;
+    const uint FileShareWrite = 0x00000002;
+    const uint FileShareDelete = 0x00000004;
+    const uint OpenExisting = 3;
+    const uint FileAttributeDirectory = 0x00000010;
+    const uint FileAttributeReparsePoint = 0x00000400;
+    const uint FileFlagOpenReparsePoint = 0x00200000;
+    const uint FileFlagBackupSemantics = 0x02000000;
+    const uint FileNameNormalized = 0x0;
+    const uint VolumeNameDos = 0x0;
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct ByHandleFileInformation
+    {
+        internal uint FileAttributes;
+        internal System.Runtime.InteropServices.ComTypes.FILETIME CreationTime;
+        internal System.Runtime.InteropServices.ComTypes.FILETIME LastAccessTime;
+        internal System.Runtime.InteropServices.ComTypes.FILETIME LastWriteTime;
+        internal uint VolumeSerialNumber;
+        internal uint FileSizeHigh;
+        internal uint FileSizeLow;
+        internal uint NumberOfLinks;
+        internal uint FileIndexHigh;
+        internal uint FileIndexLow;
+    }
+
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     static extern int SHGetKnownFolderPath(
         [MarshalAs(UnmanagedType.LPStruct)] Guid rfid,
         uint dwFlags,
         IntPtr hToken,
         out IntPtr ppszPath);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFileW(
+        string fileName,
+        uint desiredAccess,
+        uint shareMode,
+        IntPtr securityAttributes,
+        uint creationDisposition,
+        uint flagsAndAttributes,
+        IntPtr templateFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool GetFileInformationByHandle(
+        SafeFileHandle file,
+        out ByHandleFileInformation information);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern uint GetFinalPathNameByHandleW(
+        SafeFileHandle file,
+        StringBuilder path,
+        uint pathLength,
+        uint flags);
 
     static string GetSystemDriveProgramW6432()
     {
@@ -274,7 +326,8 @@ internal static class SecureDesktopLauncherControl
             foreach (AuthorizationRule rawRule in rules)
             {
                 FileSystemAccessRule rule = rawRule as FileSystemAccessRule;
-                if (rule == null || rule.AccessControlType != AccessControlType.Allow) continue;
+                if (rule == null) return false;
+                if (rule.AccessControlType != AccessControlType.Allow) continue;
                 if ((rule.PropagationFlags & PropagationFlags.InheritOnly) != 0) continue;
                 if ((rule.FileSystemRights & dangerousRights) == 0) continue;
                 if (!IsTrustedPrivilegedPrincipal(rule.IdentityReference)) return false;
@@ -300,45 +353,139 @@ internal static class SecureDesktopLauncherControl
             return false;
         }
     }
-    static bool IsUnderTrustedRootWithoutReparse(string fullPath, string root)
+    static string TrimTrailingSeparators(string path)
     {
-        if (String.IsNullOrWhiteSpace(root)) return false;
-        string fullRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        string prefix = fullRoot + Path.DirectorySeparatorChar;
-        if (!fullPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
-        string current = fullPath;
-        while (!String.IsNullOrEmpty(current))
-        {
-            bool isLeaf = Is(current, fullPath);
-            bool exists = isLeaf ? File.Exists(current) : Directory.Exists(current);
-            if (!exists) return false;
-            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
-                return false;
-            if (!HasTrustedOwnerAndDacl(current, !isLeaf))
-                return false;
-            if (Is(current, fullRoot)) return true;
-            string parent = Path.GetDirectoryName(current);
-            if (String.IsNullOrEmpty(parent) || Is(parent, current)) break;
-            current = parent;
-        }
-        return false;
+        if (String.IsNullOrEmpty(path)) return path;
+        while (path.Length > 3 && path[path.Length - 1] == '\')
+            path = path.Substring(0, path.Length - 1);
+        return path;
     }
-    static void ValidateElevatedToolTrust(string tool)
+    static bool TryGetFinalPath(SafeFileHandle handle, out string finalPath)
     {
-        string fullTool = Path.GetFullPath(tool);
+        finalPath = null;
+        uint needed = GetFinalPathNameByHandleW(handle, null, 0, FileNameNormalized | VolumeNameDos);
+        if (needed == 0 || needed > 32768) return false;
+        StringBuilder buffer = new StringBuilder((int)needed + 1);
+        uint written = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Capacity, FileNameNormalized | VolumeNameDos);
+        if (written == 0 || written >= buffer.Capacity) return false;
+        string value = buffer.ToString().Replace('/', '\');
+        if (value.StartsWith("\\?\", StringComparison.Ordinal))
+            value = value.Substring(4);
+        if (value.Length < 3 || !Char.IsLetter(value[0]) || value[1] != ':' || value[2] != '\' || value.IndexOf(':', 2) >= 0)
+            return false;
+        finalPath = value;
+        return true;
+    }
+    static bool TryPinCanonicalComponent(string path, bool isDirectory, out SafeFileHandle handle, out string finalPath)
+    {
+        handle = null;
+        finalPath = null;
+        uint shareMode = isDirectory
+            ? (FileShareRead | FileShareWrite | FileShareDelete)
+            : FileShareRead;
+        uint flags = FileFlagOpenReparsePoint | (isDirectory ? FileFlagBackupSemantics : 0);
+        SafeFileHandle opened = CreateFileW(path, FileReadAttributes | ReadControl, shareMode, IntPtr.Zero, OpenExisting, flags, IntPtr.Zero);
+        if (opened.IsInvalid)
+        {
+            opened.Dispose();
+            return false;
+        }
+        ByHandleFileInformation info;
+        if (!GetFileInformationByHandle(opened, out info) ||
+            (((info.FileAttributes & FileAttributeDirectory) != 0) != isDirectory) ||
+            (info.FileAttributes & FileAttributeReparsePoint) != 0 ||
+            !TryGetFinalPath(opened, out finalPath) ||
+            !Is(TrimTrailingSeparators(finalPath), TrimTrailingSeparators(path)))
+        {
+            opened.Dispose();
+            finalPath = null;
+            return false;
+        }
+        handle = opened;
+        return true;
+    }
+    static void DisposeHandles(List<SafeFileHandle> handles)
+    {
+        if (handles == null) return;
+        for (int index = handles.Count - 1; index >= 0; --index)
+            handles[index].Dispose();
+        handles.Clear();
+    }
+    static bool IsUnderTrustedRootWithoutReparse(string fullPath, string root, out List<SafeFileHandle> pinnedHandles, out string verifiedFinalPath)
+    {
+        pinnedHandles = null;
+        verifiedFinalPath = null;
+        if (String.IsNullOrWhiteSpace(root)) return false;
+        if (fullPath.Length < 3 || !Char.IsLetter(fullPath[0]) || fullPath[1] != ':' || fullPath[2] != '\' || fullPath.IndexOf(':', 2) >= 0)
+            return false;
+        string fullRoot = TrimTrailingSeparators(Path.GetFullPath(root).Replace('/', '\'));
+        string prefix = fullRoot + "\";
+        if (!fullPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+        var handles = new List<SafeFileHandle>();
+        try
+        {
+            string current = fullPath.Substring(0, 3);
+            int cursor = 3;
+            bool reachedTrustedRoot = false;
+            for (;;)
+            {
+                bool isLeaf = Is(current, fullPath);
+                if (Is(TrimTrailingSeparators(current), fullRoot))
+                    reachedTrustedRoot = true;
+                SafeFileHandle handle;
+                string componentFinal;
+                if (!TryPinCanonicalComponent(current, !isLeaf, out handle, out componentFinal))
+                    return false;
+                handles.Add(handle);
+                if (reachedTrustedRoot && !HasTrustedOwnerAndDacl(current, !isLeaf))
+                    return false;
+                if (isLeaf)
+                {
+                    if (!reachedTrustedRoot || !componentFinal.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                        return false;
+                    verifiedFinalPath = componentFinal;
+                    pinnedHandles = handles;
+                    handles = null;
+                    return true;
+                }
+                while (cursor < fullPath.Length && fullPath[cursor] == '\')
+                    ++cursor;
+                int separator = fullPath.IndexOf('\', cursor);
+                cursor = separator < 0 ? fullPath.Length : separator;
+                current = fullPath.Substring(0, cursor);
+            }
+        }
+        finally
+        {
+            DisposeHandles(handles);
+        }
+    }
+    static string ValidateElevatedToolTrust(string tool, out List<SafeFileHandle> pinnedHandles)
+    {
+        pinnedHandles = null;
+        string fullTool = Path.GetFullPath(tool).Replace('/', '\');
         if (!Is(Path.GetExtension(fullTool), ".exe"))
             throw new ArgumentException("Elevated native commands require an .exe executable.");
-        string systemSc = Path.GetFullPath(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "sc.exe"));
-        if (Is(fullTool, systemSc)) return;
+        string systemDir = Environment.GetFolderPath(Environment.SpecialFolder.System);
+        string systemSc = Path.GetFullPath(Path.Combine(systemDir, "sc.exe")).Replace('/', '\');
+        if (Is(fullTool, systemSc))
+        {
+            string scFinal;
+            if (!IsUnderTrustedRootWithoutReparse(fullTool, systemDir, out pinnedHandles, out scFinal))
+                throw new UnauthorizedAccessException("Refusing to elevate system sc.exe through a reparse point or untrusted ACL: " + fullTool);
+            return scFinal;
+        }
         string fileName = Path.GetFileName(fullTool);
         if (!Is(fileName, "SecureDesktopLauncher.exe") && !Is(fileName, "SecureDesktopPasswordLauncher.exe"))
             throw new UnauthorizedAccessException("Refusing to elevate an unrecognized executable: " + fullTool);
+        string verifiedFinal;
         bool trustedRoot =
-            IsUnderTrustedRootWithoutReparse(fullTool, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles)) ||
-            IsUnderTrustedRootWithoutReparse(fullTool, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)) ||
-            IsUnderTrustedRootWithoutReparse(fullTool, GetSystemDriveProgramW6432());
+            IsUnderTrustedRootWithoutReparse(fullTool, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), out pinnedHandles, out verifiedFinal) ||
+            IsUnderTrustedRootWithoutReparse(fullTool, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), out pinnedHandles, out verifiedFinal) ||
+            IsUnderTrustedRootWithoutReparse(fullTool, GetSystemDriveProgramW6432(), out pinnedHandles, out verifiedFinal);
         if (!trustedRoot)
             throw new UnauthorizedAccessException("Refusing to elevate native helper outside trusted Program Files, through a reparse point, or with untrusted owner/ACL: " + fullTool);
+        return verifiedFinal;
     }
     internal static int RunNative(string ini, string action, string passwordOverride)
     {
@@ -395,10 +542,20 @@ internal static class SecureDesktopLauncherControl
     }
     static int LaunchElevated(string tool, string arguments, string mode)
     {
-        ValidateElevatedToolTrust(tool);
-        var info = new ProcessStartInfo(tool, arguments) { UseShellExecute = true, Verb = "runas",
-            WorkingDirectory = Path.GetDirectoryName(tool), WindowStyle = mode == "password" ? ProcessWindowStyle.Normal : ProcessWindowStyle.Hidden };
-        using (var process = Process.Start(info))
+        List<SafeFileHandle> pinnedHandles;
+        string verifiedTool = ValidateElevatedToolTrust(tool, out pinnedHandles);
+        Process process;
+        try
+        {
+            var info = new ProcessStartInfo(verifiedTool, arguments) { UseShellExecute = true, Verb = "runas",
+                WorkingDirectory = Path.GetDirectoryName(verifiedTool), WindowStyle = mode == "password" ? ProcessWindowStyle.Normal : ProcessWindowStyle.Hidden };
+            process = Process.Start(info);
+        }
+        finally
+        {
+            DisposeHandles(pinnedHandles);
+        }
+        using (process)
         { if (process == null) throw new IOException("The native action did not start."); process.WaitForExit(); return process.ExitCode; }
     }
     static void Help()

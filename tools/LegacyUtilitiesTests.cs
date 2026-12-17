@@ -1214,6 +1214,18 @@ static class LegacyUtilitiesTests
         CheckDnsIpNormalization("0xC0A80101", false, "");
         CheckDnsIpNormalization("224.0.0.1", false, "");
         CheckDnsIpNormalization("127.0.0.1", false, "");
+        foreach (string badToken in new[] { "-leading", "host;cmd", "wild*card", "bad..label" })
+        {
+            CheckThrows<ArgumentException>(
+                delegate
+                {
+                    InvokePrivate(
+                        typeof(DNSAutoUpdate),
+                        "ValidateDnsToken",
+                        new object[] { badToken, "ZoneName", false });
+                },
+                "ValidateDnsToken rejects unsafe token: " + badToken);
+        }
     }
 
     static void CheckDnsIpNormalization(string input, bool expected, string normalized)

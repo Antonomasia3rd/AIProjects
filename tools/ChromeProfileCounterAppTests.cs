@@ -184,6 +184,12 @@ static class ChromeProfileCounterAppTests
         Check(ProfileRun() == 0 && opened == data && output.Contains("SUCCESS") && ChromeProfileCounterEngine.GetCounter(File.ReadAllText(state)) == 2, "Compatibility menu lost status/folder/manual/automatic operations.");
         Check(answers.Count == 0, "Compatibility menu did not consume the expected confirmation flow.");
         Check(Directory.GetFiles(data, ".Local State.*.tmp").Length == 0, "Operational commands leaked temporary files.");
+        Check(ChromeProfileCounter.DetectBrowserProcessName(@"C:\Users\Test\AppData\Local\Microsoft\Edge\User Data") == "msedge", "Edge User Data path maps to msedge.");
+        Check(ChromeProfileCounter.DetectBrowserProcessName(@"C:\Users\Test\AppData\Local\BraveSoftware\Brave-Browser\User Data") == "brave", "Brave User Data path maps to brave.");
+        Check(ChromeProfileCounter.DetectBrowserProcessName(@"C:\Users\Test\AppData\Local\Vivaldi\User Data") == "vivaldi", "Vivaldi User Data path maps to vivaldi.");
+        Check(ChromeProfileCounter.DetectBrowserProcessName(@"C:\Users\Test\AppData\Roaming\Opera Software\Opera Stable") == "opera", "Opera User Data path maps to opera.");
+        Check(ChromeProfileCounter.DetectBrowserProcessName(@"C:\Users\Test\AppData\Local\Google\Chrome\User Data") == "chrome", "Chrome User Data path maps to chrome.");
+        Check(ChromeProfileCounter.DetectBrowserProcessName(data) == "chrome", "Generic User Data path falls back to chrome.");
     }
 
     [STAThread]

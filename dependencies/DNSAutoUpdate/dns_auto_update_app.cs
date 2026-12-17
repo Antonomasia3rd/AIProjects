@@ -1164,7 +1164,10 @@ static class DNSAutoUpdate
         foreach (AuthorizationRule rawRule in rules)
         {
             EventWaitHandleAccessRule rule = rawRule as EventWaitHandleAccessRule;
-            if (rule == null || rule.AccessControlType != AccessControlType.Allow)
+            if (rule == null)
+                throw new UnauthorizedAccessException(
+                    "Existing control event '" + name + "' contains an uninspectable access rule.");
+            if (rule.AccessControlType != AccessControlType.Allow)
                 continue;
             if ((rule.EventWaitHandleRights & MutatingRights) == 0)
                 continue;
@@ -1184,8 +1187,11 @@ static class DNSAutoUpdate
             {
                 security.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null));
             }
-            catch
+            catch (Exception ex)
             {
+                throw new UnauthorizedAccessException(
+                    "Could not assign BuiltinAdministrators ownership to the control event security descriptor: " + ex.Message,
+                    ex);
             }
         }
         security.SetAccessRuleProtection(true, false);
@@ -2083,8 +2089,11 @@ static class DNSAutoUpdate
                 if (settings != null)
                     Log(settings, "Log opened from tray.");
             }
+            if (path.IndexOf('"') >= 0 || path.IndexOf('\0') >= 0 ||
+                path.IndexOf('\r') >= 0 || path.IndexOf('\n') >= 0)
+                throw new InvalidOperationException("Refusing to open a path containing unsupported quote or control characters.");
             string notepad = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "notepad.exe");
-            using (Process started = Process.Start(new ProcessStartInfo(notepad, "\"" + path.Replace("\"", "") + "\"") { UseShellExecute = false }))
+            using (Process started = Process.Start(new ProcessStartInfo(notepad, "\"" + path + "\"") { UseShellExecute = false }))
             {
             }
         }
@@ -2853,7 +2862,9 @@ static class DNSAutoUpdate
             throw new ArgumentException(name + " cannot be empty.");
         if (allowRoot && token == "@")
             return;
-        if (token.Any(ch => Char.IsWhiteSpace(ch) || Char.IsControl(ch) || ch == '"' || ch == '/' || ch == '\\'))
+        if (token[0] == '-' ||
+            token.IndexOf("..", StringComparison.Ordinal) >= 0 ||
+            token.Any(ch => Char.IsWhiteSpace(ch) || Char.IsControl(ch) || ch == '"' || ch == '/' || ch == '\\' || ch == ';' || ch == '*'))
             throw new ArgumentException(name + " contains unsupported characters: " + value);
     }
 }

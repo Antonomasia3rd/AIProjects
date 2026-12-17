@@ -753,10 +753,14 @@ static bool GetEdgePlacement(IServiceProvider_* pSP, IUnknown** placement)
     return true;
 }
 
-// func_0x1670 — get immersive shell HWND (GetDesktopWindow fallback, matching CharmBar.exe 0x14000167d)
+// func_0x1670 — get immersive shell HWND (last foreground window fallback, then GetDesktopWindow)
 static HWND GetImmersiveHWND(IServiceProvider_* pSP)
 {
     HWND hwnd = GetDesktopWindow();
+    if (g_lastForegroundWindow != nullptr && IsWindow(g_lastForegroundWindow))
+    {
+        hwnd = g_lastForegroundWindow;
+    }
     if (!pSP) return hwnd;
 
     // Step 1: QueryService(SID=IID=GUID_IShellHostObject) → IShellHostObject
@@ -789,7 +793,7 @@ static HWND GetImmersiveHWND(IServiceProvider_* pSP)
             {
                 s_loggedHostContainerNotFound = true;
                 LogHResult(
-                    L"IShellHostObject::GetHostContainer (falling back to GetDesktopWindow; suppressing repeats)",
+                    L"IShellHostObject::GetHostContainer (falling back to last foreground or desktop window; suppressing repeats)",
                     result);
             }
         }
@@ -1561,9 +1565,20 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int)
         return 1;
     }
 
+    HRESULT comResult = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(comResult))
+    {
+        LogHResult(L"CoInitializeEx", comResult);
+        ShowStartupError(L"Failed to initialize COM.");
+        ReleaseMutex(hMutex);
+        CloseHandle(hMutex);
+        return 1;
+    }
+
     std::wstring startupWarning;
     if (!InitializeSettings(commandLine, startupWarning))
     {
+        CoUninitialize();
         ReleaseMutex(hMutex);
         CloseHandle(hMutex);
         return 1;
@@ -1578,16 +1593,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int)
             MB_OK | MB_ICONWARNING);
     }
     LogLine(L"Starting");
-
-    HRESULT comResult = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    if (FAILED(comResult))
-    {
-        LogHResult(L"CoInitializeEx", comResult);
-        ShowStartupError(L"Failed to initialize COM.");
-        ReleaseMutex(hMutex);
-        CloseHandle(hMutex);
-        return 1;
-    }
 
     g_taskbarCreated = aip::RegisterTaskbarCreatedMessage();
     if (g_taskbarCreated == 0)

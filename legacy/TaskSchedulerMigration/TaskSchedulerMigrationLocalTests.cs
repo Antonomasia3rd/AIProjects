@@ -99,6 +99,13 @@ static class TaskSchedulerMigrationLocalTests
             new object[] { triggerOnlyXml, "S-1-5-21-1" });
         Check(triggerOnlyMatch, "TaskXmlContainsUserId matches LogonTrigger and SessionStateChangeTrigger UserId nodes");
 
+        MethodInfo detailedMatch = PrivateMethod("TryMatchTaskXmlUserId");
+        object[] triggerMatchArgs = new object[] { triggerOnlyXml, "S-1-5-21-1", false, false };
+        bool detailedTrigger = (bool)detailedMatch.Invoke(null, triggerMatchArgs);
+        Check(
+            detailedTrigger && !(bool)triggerMatchArgs[2] && (bool)triggerMatchArgs[3],
+            "TaskXmlContainsUserId tracks trigger-only matches separately from principal matches");
+
         string updatedTriggers = (string)PrivateMethod("UpdateTaskXmlUserId").Invoke(
             null,
             new object[] { triggerOnlyXml, "S-1-5-21-1", "DOMAIN\\MigratedUser" });

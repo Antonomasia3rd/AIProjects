@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -540,11 +541,13 @@ static class TaskSchedulerMigration
                 try
                 {
                     string xml = (string)taskRef.Task.Xml;
-                    if (!TaskXmlContainsUserId(xml, o.OldSID))
+                    bool principalMatched;
+                    bool triggerMatched;
+                    if (!TryMatchTaskXmlUserId(xml, o.OldSID, out principalMatched, out triggerMatched))
                         continue;
 
                     Console.ForegroundColor = ConsoleColor.Yellow;
-                    Console.WriteLine("[MATCH] UserId: " + fullName);
+                    Console.WriteLine((principalMatched ? "[MATCH] UserId: " : "[MATCH] Trigger UserId: ") + fullName);
                     Console.ResetColor();
 
                     int logonType;
@@ -577,7 +580,14 @@ static class TaskSchedulerMigration
                         continue;
                     }
 
-                    if (logonType == TASK_LOGON_S4U)
+                    if (!principalMatched)
+                    {
+                        // Trigger-only matches do not change the task principal; pass
+                        // TASK_LOGON_NONE so RegisterTask keeps the XML principal logon
+                        // type instead of rewriting it.
+                        registrationLogonType = TASK_LOGON_NONE;
+                    }
+                    else if (logonType == TASK_LOGON_S4U)
                     {
                         Console.ForegroundColor = ConsoleColor.Magenta;
                         Console.WriteLine("[WARN] Updating opted-in S4U task: " + fullName);
@@ -585,20 +595,24 @@ static class TaskSchedulerMigration
                     }
 
                     string updatedXml = UpdateTaskXmlUserId(xml, o.OldSID, o.NewUser);
-                    if (!ShouldApply(
-                        o,
-                        fullName,
-                        "Re-register scheduled task with matching UserId values changed to '" +
+                    string actionDescription = principalMatched
+                        ? "Re-register scheduled task with matching UserId values changed to '" +
                             o.NewUser + "', preserving LogonType=" +
                             LogonTypeName(registrationLogonType) +
-                            " and suppressing registration triggers"))
+                            " and suppressing registration triggers"
+                        : "Re-register scheduled task with matching trigger UserId values changed to '" +
+                            o.NewUser + "', preserving existing principal logon type and SDDL" +
+                            " while suppressing registration triggers";
+                    if (!ShouldApply(o, fullName, actionDescription))
                         continue;
 
                     // Request only DACL_SECURITY_INFORMATION (0x4) so RegisterTask does not
                     // fail with E_ACCESSDENIED when rewriting an O: owner SID without SeRestorePrivilege.
                     // Validate the security descriptor and SDDL rewrite before writing a backup file.
                     string existingSddl = (string)taskRef.Task.GetSecurityDescriptor(0x4);
-                    string migratedSddl = RewriteSddlSid(existingSddl, o.OldSID, newUserSid);
+                    string migratedSddl = principalMatched
+                        ? RewriteSddlSid(existingSddl, o.OldSID, newUserSid)
+                        : existingSddl;
 
                     string backupPath = SaveBackupAtomically(
                         o.BackupDirectory,
@@ -825,7 +839,7 @@ static class TaskSchedulerMigration
         return Regex.Replace(sddl, pattern, newSid.Trim(), RegexOptions.IgnoreCase);
     }
 
-    static bool IsMigratableUserIdNode(XmlNode node)
+    static bool IsPrincipalUserIdNode(XmlNode node)
     {
         if (node == null || node.NodeType != XmlNodeType.Element ||
             !String.Equals(node.LocalName, "UserId", StringComparison.Ordinal))
@@ -836,25 +850,58 @@ static class TaskSchedulerMigration
         XmlNode grandParent = parent.ParentNode;
         if (grandParent == null || grandParent.NodeType != XmlNodeType.Element)
             return false;
-        if (String.Equals(parent.LocalName, "Principal", StringComparison.Ordinal) &&
-            String.Equals(grandParent.LocalName, "Principals", StringComparison.Ordinal))
-            return true;
+        return String.Equals(parent.LocalName, "Principal", StringComparison.Ordinal) &&
+            String.Equals(grandParent.LocalName, "Principals", StringComparison.Ordinal);
+    }
+
+    static bool IsTriggerUserIdNode(XmlNode node)
+    {
+        if (node == null || node.NodeType != XmlNodeType.Element ||
+            !String.Equals(node.LocalName, "UserId", StringComparison.Ordinal))
+            return false;
+        XmlNode parent = node.ParentNode;
+        if (parent == null || parent.NodeType != XmlNodeType.Element)
+            return false;
+        XmlNode grandParent = parent.ParentNode;
+        if (grandParent == null || grandParent.NodeType != XmlNodeType.Element)
+            return false;
         return (String.Equals(parent.LocalName, "LogonTrigger", StringComparison.Ordinal) ||
                 String.Equals(parent.LocalName, "SessionStateChangeTrigger", StringComparison.Ordinal)) &&
             String.Equals(grandParent.LocalName, "Triggers", StringComparison.Ordinal);
     }
 
+    static bool IsMigratableUserIdNode(XmlNode node)
+    {
+        return IsPrincipalUserIdNode(node) || IsTriggerUserIdNode(node);
+    }
+
     static bool TaskXmlContainsUserId(string xml, string oldSid)
     {
+        bool principalMatched;
+        bool triggerMatched;
+        return TryMatchTaskXmlUserId(xml, oldSid, out principalMatched, out triggerMatched);
+    }
+
+    static bool TryMatchTaskXmlUserId(
+        string xml,
+        string oldSid,
+        out bool principalMatched,
+        out bool triggerMatched)
+    {
+        principalMatched = false;
+        triggerMatched = false;
         string target = (oldSid ?? "").Trim();
         XmlDocument doc = LoadTaskXml(xml);
         foreach (XmlNode node in doc.GetElementsByTagName("UserId", "*"))
         {
-            if (IsMigratableUserIdNode(node) &&
-                String.Equals((node.InnerText ?? "").Trim(), target, StringComparison.OrdinalIgnoreCase))
-                return true;
+            if (!String.Equals((node.InnerText ?? "").Trim(), target, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (IsPrincipalUserIdNode(node))
+                principalMatched = true;
+            else if (IsTriggerUserIdNode(node))
+                triggerMatched = true;
         }
-        return false;
+        return principalMatched || triggerMatched;
     }
 
     static string UpdateTaskXmlUserId(string xml, string from, string to)
@@ -1107,7 +1154,7 @@ static class TaskSchedulerMigration
             hash = BitConverter.ToString(digest, 0, 8).Replace("-", "").ToLowerInvariant();
         }
 
-        string timestamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff");
+        string timestamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff", CultureInfo.InvariantCulture);
         string nonce = Guid.NewGuid().ToString("N");
         string directory = Path.GetFullPath(backupDirectory);
         string suffix = "-" + hash + "-" + timestamp + "-" + nonce + ".xml";

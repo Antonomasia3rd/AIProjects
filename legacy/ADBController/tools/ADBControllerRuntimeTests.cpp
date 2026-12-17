@@ -94,8 +94,10 @@ void TestConfigurationAndMenus()
         OutputReportsFailure(L"error: device offline"),
         "OutputReportsFailure detects known ADB transport and protocol errors");
     Check(!OutputReportsFailure(L"package:com.example.error:ok") &&
-        !OutputReportsFailure(L"error count: 0"),
-        "OutputReportsFailure does not false-positive on generic error text");
+        !OutputReportsFailure(L"error count: 0") &&
+        !OutputReportsFailure(L"status: device offline (cached)") &&
+        !OutputReportsFailure(L"log: failed to connect earlier, now connected"),
+        "OutputReportsFailure does not false-positive on generic or mid-line benign stdout");
 
     g_devices = {
         { L"Living Room", L"192.168.1.10:5555", L"192.168.1.10:5555", L"Idle" },
