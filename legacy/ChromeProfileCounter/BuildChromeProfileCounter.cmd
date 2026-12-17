@@ -10,7 +10,7 @@ if not exist "%CSC%" (
 )
 if not exist "%OUT_DIR%" mkdir "%OUT_DIR%"
 if errorlevel 1 exit /b %ERRORLEVEL%
-"%CSC%" /nologo /warn:4 /warnaserror+ /optimize+ /target:exe /main:ChromeProfileCounter /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /out:"%OUT_DIR%\ChromeProfileCounter.exe" ^
+"%CSC%" /nologo /warn:4 /warnaserror+ /optimize+ /platform:x64 /target:exe /main:ChromeProfileCounter /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /out:"%OUT_DIR%\ChromeProfileCounter.exe" ^
   "%REPO%\dependencies\managed_named_objects.cs" ^
   "%REPO%\dependencies\managed_ini.cs" ^
   "%REPO%\dependencies\managed_profile.cs" ^

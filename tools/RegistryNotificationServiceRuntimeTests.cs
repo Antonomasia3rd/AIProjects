@@ -86,6 +86,22 @@ static class RegistryNotificationServiceRuntimeTests
             "[Settings]\r\nLoggingEnabled=off\r\n",
             false);
         ExpectLogging(
+            "enabled logging alias with whitespace",
+            "[Settings]\r\nLoggingEnabled=  enabled  \r\n",
+            true);
+        ExpectLogging(
+            "enable logging alias",
+            "[Settings]\r\nLoggingEnabled=Enable\r\n",
+            true);
+        ExpectLogging(
+            "disabled logging alias word",
+            "[Settings]\r\nLoggingEnabled=Disabled\r\n",
+            false);
+        ExpectLogging(
+            "disable logging alias",
+            "[Settings]\r\nLoggingEnabled=  disable  \r\n",
+            false);
+        ExpectLogging(
             "last duplicate logging assignment wins",
             "[Settings]\r\nLoggingEnabled=0\r\nLoggingEnabled=yes\r\n",
             true);

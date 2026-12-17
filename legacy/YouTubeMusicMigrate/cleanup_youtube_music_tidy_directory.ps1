@@ -20,5 +20,9 @@ param(
     [string]$Root = $PSScriptRoot
 )
 
-$implementation = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'dependencies/YouTubeMusicMigrate/cleanup_youtube_music_tidy_directory_app.ps1'
+$implementation = Join-Path $PSScriptRoot 'cleanup_youtube_music_tidy_directory_app.ps1'
+if (-not (Test-Path -LiteralPath $implementation)) { $implementation = Join-Path $PSScriptRoot 'build/cleanup_youtube_music_tidy_directory_app.ps1' }
+if (-not (Test-Path -LiteralPath $implementation)) {
+    $implementation = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'dependencies/YouTubeMusicMigrate/cleanup_youtube_music_tidy_directory_app.ps1'
+}
 & $implementation -Root $Root -Apply:$Apply

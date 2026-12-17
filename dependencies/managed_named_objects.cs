@@ -192,6 +192,11 @@ namespace AIProjects.Dependencies
             }
             if (String.IsNullOrWhiteSpace(candidate) && Environment.Is64BitProcess)
                 candidate = SafeGetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            if (String.IsNullOrWhiteSpace(candidate))
+            {
+                try { candidate = Environment.GetEnvironmentVariable("ProgramW6432"); }
+                catch (Exception) { candidate = null; }
+            }
             if (String.IsNullOrWhiteSpace(candidate)) return null;
             string windowsDir = SafeGetFolderPath(Environment.SpecialFolder.Windows);
             if (String.IsNullOrWhiteSpace(windowsDir))

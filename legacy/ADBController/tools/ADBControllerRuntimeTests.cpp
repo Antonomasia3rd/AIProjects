@@ -110,6 +110,12 @@ void TestConfigurationAndMenus()
         g_devices[2].status == L"Idle",
         "SetDeviceStatus updates every device sharing a serial");
     g_devices.clear();
+
+    Check(SerialForConfiguredEndpoint(L"192.168.1.10") == L"192.168.1.10:5555" &&
+        SerialForConfiguredEndpoint(L"192.168.1.10:5556") == L"192.168.1.10:5556" &&
+        SerialForConfiguredEndpoint(L"[fe80::1]") == L"[fe80::1]:5555" &&
+        SerialForConfiguredEndpoint(L"[fe80::1]:5556") == L"[fe80::1]:5556",
+        "SerialForConfiguredEndpoint appends default port 5555 to portless IPv4 and bracketed IPv6 endpoints");
 }
 
 struct FakeStartup {

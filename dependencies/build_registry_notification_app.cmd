@@ -23,7 +23,7 @@ if not exist "%CSC%" (
 )
 if not exist "%PRODUCT_DIR%\build" mkdir "%PRODUCT_DIR%\build"
 if errorlevel 1 exit /b %ERRORLEVEL%
-"%CSC%" /nologo /warn:4 /warnaserror+ /optimize+ /target:exe ^
+"%CSC%" /nologo /warn:4 /warnaserror+ /optimize+ /platform:x64 /target:exe ^
  /r:System.Core.dll /r:System.ServiceProcess.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll ^
  /out:"%PRODUCT_DIR%\build\%PRODUCT%.exe" ^
  "%DEPS%registry_notification_service.cs" "%DEPS%registry_notification_app.cs" ^

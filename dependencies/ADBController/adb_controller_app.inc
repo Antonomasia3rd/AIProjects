@@ -1512,6 +1512,10 @@ void ShowCommandLineText(const std::wstring& text, bool error)
 
 std::wstring SerialForConfiguredEndpoint(const std::wstring& endpoint)
 {
+    if (!endpoint.empty() && endpoint.front() == L'[')
+    {
+        return endpoint.find(L"]:") == std::wstring::npos ? endpoint + L":5555" : endpoint;
+    }
     return endpoint.find(L':') == std::wstring::npos ? endpoint + L":5555" : endpoint;
 }
 
@@ -3036,7 +3040,7 @@ bool SaveDeviceToConfiguration(
     std::wstring endpoint;
     if (!TryNormalizeDeviceEndpoint(host, endpoint))
     {
-        error = L"Enter a hostname or IPv4 address, optionally followed by :port (1-65535). Port 5555 is used when omitted.";
+        error = L"Enter a hostname, IPv4 address, or bracketed IPv6 address (e.g. [fe80::1]), optionally followed by :port (1-65535). Port 5555 is used when omitted.";
         return false;
     }
     host = endpoint;
@@ -3239,7 +3243,7 @@ LRESULT CALLBACK DeviceEditorProcedure(HWND window, UINT message, WPARAM wParam,
             }
             if (!IsSafeDeviceHost(state->host))
             {
-                MessageBoxW(window, L"Enter a hostname or IPv4 address, optionally followed by :port (1-65535). Port 5555 is used when omitted.", kWindowTitle, MB_OK | MB_ICONWARNING);
+                MessageBoxW(window, L"Enter a hostname, IPv4 address, or bracketed IPv6 address (e.g. [fe80::1]), optionally followed by :port (1-65535). Port 5555 is used when omitted.", kWindowTitle, MB_OK | MB_ICONWARNING);
                 SetFocus(GetDlgItem(window, IdEditorHost));
                 return 0;
             }

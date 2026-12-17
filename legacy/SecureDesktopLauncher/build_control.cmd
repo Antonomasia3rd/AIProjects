@@ -9,7 +9,7 @@ if not exist "%CSC%" (
 )
 if not exist "%ROOT%build" mkdir "%ROOT%build"
 if errorlevel 1 exit /b 1
-"%CSC%" /nologo /warn:4 /warnaserror+ /optimize+ /target:exe /main:SecureDesktopLauncherControl ^
+"%CSC%" /nologo /warn:4 /warnaserror+ /optimize+ /platform:x64 /target:exe /main:SecureDesktopLauncherControl ^
  /r:System.Core.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll ^
  /out:"%ROOT%build\SecureDesktopLauncherControl.exe" ^
  "%REPO%\dependencies\managed_ini.cs" "%REPO%\dependencies\managed_named_objects.cs" ^
