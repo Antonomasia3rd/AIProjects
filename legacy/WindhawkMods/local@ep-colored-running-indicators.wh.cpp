@@ -2,7 +2,7 @@
 // @id              ep-colored-running-indicators
 // @name            Classic taskbar colored running indicators
 // @description     Restores and customizes per-app colored running indicators on ExplorerPatcher and classic taskbars
-// @version         0.13
+// @version         0.14
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         explorer.exe
@@ -126,6 +126,20 @@
   - opacity: 100
     $name: Final alpha multiplier (%)
     $description: Multiplies the final indicator alpha. 100 = unchanged.
+
+- rhythmDoctorSync:
+  - enabled: false
+    $name: Sync with Rhythm Doctor desktop color
+    $description: Opt-in. Reacts globally to Rhythm Doctor's DesktopColor events when the "Rhythm Doctor Desktop Enhancements" mod is active.
+  - mode: transform
+    $name: Reaction mode
+    $description: Transform shifts/tints each indicator's existing color to match the wallpaper mode; Direct blends all indicators toward DesktopColor RGB.
+    $options:
+    - transform: Transform existing indicator color
+    - direct: Direct DesktopColor blend
+  - strength: 100
+    $name: Sync strength (%)
+    $description: How strongly Rhythm Doctor's DesktopColor affects taskbar indicators. 0 = off, 100 = full effect.
 
 - usability:
   - refreshOnSettingsChange: true
@@ -298,6 +312,11 @@ enum class ColorProfile {
     Custom,
 };
 
+enum class RhythmDoctorSyncMode {
+    Transform,
+    Direct,
+};
+
 struct Settings {
     bool enabled = true;
     ColorSource source = ColorSource::Icon;
@@ -334,6 +353,10 @@ struct Settings {
     int finalBrightness = 100;
     int finalContrast = 100;
     int finalOpacity = 100;
+
+    bool rhythmDoctorSyncEnabled = false;
+    RhythmDoctorSyncMode rhythmDoctorSyncMode = RhythmDoctorSyncMode::Transform;
+    int rhythmDoctorSyncStrength = 100;
 
     bool refreshOnSettingsChange = true;
     bool logEverySubstitution = false;
@@ -1257,6 +1280,30 @@ Settings LoadSettingsSnapshot() {
             0,
             100);
 
+    settings.rhythmDoctorSyncEnabled =
+        Wh_GetIntSetting(
+            L"rhythmDoctorSync.enabled") != 0;
+
+    {
+        const std::wstring rdMode =
+            GetStringSettingCopy(
+                L"rhythmDoctorSync.mode");
+        if (_wcsicmp(rdMode.c_str(), L"direct") == 0) {
+            settings.rhythmDoctorSyncMode =
+                RhythmDoctorSyncMode::Direct;
+        } else {
+            settings.rhythmDoctorSyncMode =
+                RhythmDoctorSyncMode::Transform;
+        }
+    }
+
+    settings.rhythmDoctorSyncStrength =
+        ClampSetting(
+            Wh_GetIntSetting(
+                L"rhythmDoctorSync.strength"),
+            0,
+            100);
+
     settings.refreshOnSettingsChange =
         Wh_GetIntSetting(
             L"usability.refreshOnSettingsChange") != 0;
@@ -1280,14 +1327,17 @@ void LoadSettings() {
 
     Wh_Log(
         L"Settings loaded: enabled=%d source=%d strength=%d "
-        L"profile=%d palette=%d/%d final=%d.",
+        L"profile=%d palette=%d/%d final=%d rdSync=%d/%d/%d.",
         settings.enabled,
         static_cast<int>(settings.source),
         settings.strength,
         static_cast<int>(settings.profile),
         settings.paletteEnabled,
         settings.paletteCount,
-        settings.finalOutputEnabled);
+        settings.finalOutputEnabled,
+        settings.rhythmDoctorSyncEnabled,
+        static_cast<int>(settings.rhythmDoctorSyncMode),
+        settings.rhythmDoctorSyncStrength);
 }
 
 Settings GetSettingsCopy() {
@@ -1338,6 +1388,475 @@ void RefreshTaskbars() {
         RefreshTaskbarWindowProc,
         0);
 }
+
+namespace RhythmDoctorSync {
+
+constexpr uint32_t kIpcMagic = 0x52445750u;  // 'RDWP'
+constexpr uint32_t kIpcVersion = 1u;
+constexpr wchar_t kIpcMappingName[] =
+    L"Local\\RhythmDoctorDesktopEnhancements_WallpaperIPC_v1";
+constexpr wchar_t kTaskbarSyncEventName[] =
+    L"Local\\RhythmDoctorDesktopEnhancements_TaskbarSync_v1";
+constexpr ULONGLONG kStaleTimeoutMs = 4000;
+constexpr DWORD kMinRefreshIntervalMs = 33;  // ~30 FPS cap for smooth taskbar repaints
+
+struct WallpaperIpcState {
+    uint32_t magic;
+    uint32_t version;
+    volatile LONG explorerReady;
+    DWORD explorerPid;
+    uint64_t explorerWorkerHwnd;
+
+    // Seqlock: odd = writer in progress, even = stable snapshot
+    volatile LONG seq;
+    DWORD ownerPid;
+    ULONGLONG lastTickMs;
+    int32_t active;
+    int32_t mode;          // 0 = hue, 1 = tint, 2 = overlay
+    int32_t intensityPct;  // 0..100
+    float r;
+    float g;
+    float b;
+    float baseR;
+    float baseG;
+    float baseB;
+};
+
+struct ActiveColorState {
+    bool active = false;
+    int mode = 0;  // 0 = hue, 1 = tint, 2 = overlay
+    RgbColor target = {0.0, 0.0, 0.0};
+    RgbColor base = {0.514, 0.306, 0.592};
+};
+
+SRWLOCK g_lifecycleLock = SRWLOCK_INIT;
+SRWLOCK g_stateLock = SRWLOCK_INIT;
+std::atomic<bool> g_isActive{false};
+ActiveColorState g_cachedState;
+HANDLE g_stopEvent = nullptr;
+HANDLE g_syncEvent = nullptr;
+HANDLE g_thread = nullptr;
+
+bool IsProcessAlive(DWORD pid) {
+    if (pid == 0) {
+        return false;
+    }
+    HANDLE hProc = OpenProcess(
+        PROCESS_QUERY_LIMITED_INFORMATION,
+        FALSE,
+        pid);
+    if (!hProc) {
+        // ERROR_ACCESS_DENIED means the process exists with higher privilege.
+        return GetLastError() == ERROR_ACCESS_DENIED;
+    }
+    DWORD exitCode = 0;
+    const bool alive =
+        GetExitCodeProcess(hProc, &exitCode) &&
+        exitCode == STILL_ACTIVE;
+    CloseHandle(hProc);
+    return alive;
+}
+
+bool ReadIpcSnapshot(
+    const WallpaperIpcState* view,
+    WallpaperIpcState* out) {
+    if (!view || !out) {
+        return false;
+    }
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const LONG s1 = InterlockedCompareExchange(
+            const_cast<volatile LONG*>(&view->seq), 0, 0);
+        if ((s1 & 1) != 0) {
+            YieldProcessor();
+            continue;
+        }
+        MemoryBarrier();
+        *out = *view;
+        MemoryBarrier();
+        const LONG s2 = InterlockedCompareExchange(
+            const_cast<volatile LONG*>(&view->seq), 0, 0);
+        if (s1 == s2) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void PublishCachedState(const ActiveColorState& next) {
+    AcquireSRWLockExclusive(&g_stateLock);
+    g_cachedState = next;
+    ReleaseSRWLockExclusive(&g_stateLock);
+    g_isActive.store(next.active, std::memory_order_release);
+}
+
+bool GetActiveColorState(ActiveColorState* out) {
+    if (!out || !g_isActive.load(std::memory_order_acquire)) {
+        return false;
+    }
+    AcquireSRWLockShared(&g_stateLock);
+    *out = g_cachedState;
+    ReleaseSRWLockShared(&g_stateLock);
+    return out->active;
+}
+
+DWORD WINAPI SyncThreadProc(LPVOID) {
+    HANDLE mapping = nullptr;
+    const WallpaperIpcState* view = nullptr;
+
+    auto closeMapping = [&]() {
+        if (view) {
+            UnmapViewOfFile(view);
+            view = nullptr;
+        }
+        if (mapping) {
+            CloseHandle(mapping);
+            mapping = nullptr;
+        }
+    };
+
+    auto ensureMapping = [&]() -> bool {
+        if (view) {
+            return true;
+        }
+        mapping = OpenFileMappingW(
+            FILE_MAP_READ,
+            FALSE,
+            kIpcMappingName);
+        if (!mapping) {
+            return false;
+        }
+        view = static_cast<const WallpaperIpcState*>(
+            MapViewOfFile(
+                mapping,
+                FILE_MAP_READ,
+                0,
+                0,
+                sizeof(WallpaperIpcState)));
+        if (!view) {
+            CloseHandle(mapping);
+            mapping = nullptr;
+            return false;
+        }
+        return true;
+    };
+
+    bool wasActive = false;
+    bool pendingRefresh = false;
+    ULONGLONG lastRefreshMs = 0;
+    DWORD lastCheckedPid = 0;
+    ULONGLONG lastPidCheckMs = 0;
+    bool lastPidAlive = false;
+    RgbColor lastTarget = {0.0, 0.0, 0.0};
+    int lastMode = -1;
+
+    HANDLE waitHandles[2] = {g_stopEvent, g_syncEvent};
+
+    for (;;) {
+        DWORD timeoutMs = INFINITE;
+        if (pendingRefresh) {
+            const ULONGLONG nowMs = GetTickCount64();
+            const ULONGLONG elapsed = nowMs - lastRefreshMs;
+            timeoutMs = elapsed >= kMinRefreshIntervalMs
+                            ? 0
+                            : static_cast<DWORD>(kMinRefreshIntervalMs - elapsed);
+        } else if (wasActive) {
+            timeoutMs = 500;
+        }
+
+        const DWORD waitRes = WaitForMultipleObjects(
+            2,
+            waitHandles,
+            FALSE,
+            timeoutMs);
+        if (waitRes == WAIT_OBJECT_0) {
+            break;
+        }
+
+        ActiveColorState next{};
+        bool validActive = false;
+
+        if (ensureMapping()) {
+            WallpaperIpcState st{};
+            if (ReadIpcSnapshot(view, &st) &&
+                st.magic == kIpcMagic &&
+                st.version == kIpcVersion &&
+                st.active != 0 &&
+                st.ownerPid != 0) {
+                const ULONGLONG nowMs = GetTickCount64();
+                const bool fresh =
+                    nowMs >= st.lastTickMs &&
+                    (nowMs - st.lastTickMs) <= kStaleTimeoutMs;
+                if (fresh) {
+                    if (st.ownerPid != lastCheckedPid ||
+                        (nowMs - lastPidCheckMs) >= 500) {
+                        lastCheckedPid = st.ownerPid;
+                        lastPidCheckMs = nowMs;
+                        lastPidAlive = IsProcessAlive(st.ownerPid);
+                    }
+                    if (lastPidAlive) {
+                        validActive = true;
+                        next.active = true;
+                        next.mode = st.mode;
+                        next.target = {
+                            Clamp01(static_cast<double>(st.r)),
+                            Clamp01(static_cast<double>(st.g)),
+                            Clamp01(static_cast<double>(st.b)),
+                        };
+                        next.base = {
+                            Clamp01(static_cast<double>(st.baseR)),
+                            Clamp01(static_cast<double>(st.baseG)),
+                            Clamp01(static_cast<double>(st.baseB)),
+                        };
+                    }
+                }
+            }
+        }
+
+        if (!validActive) {
+            if (wasActive) {
+                wasActive = false;
+                pendingRefresh = false;
+                lastCheckedPid = 0;
+                lastPidAlive = false;
+                lastMode = -1;
+                PublishCachedState(ActiveColorState{});
+                closeMapping();
+                RefreshTaskbars();
+                lastRefreshMs = GetTickCount64();
+            } else {
+                closeMapping();
+            }
+            continue;
+        }
+
+        const double dr = next.target.r - lastTarget.r;
+        const double dg = next.target.g - lastTarget.g;
+        const double db = next.target.b - lastTarget.b;
+        const bool colorChanged =
+            !wasActive ||
+            next.mode != lastMode ||
+            (dr * dr + dg * dg + db * db) > (0.002 * 0.002);
+
+        PublishCachedState(next);
+
+        const bool risingEdge = !wasActive;
+        wasActive = true;
+        lastTarget = next.target;
+        lastMode = next.mode;
+
+        const ULONGLONG nowMs = GetTickCount64();
+        if (risingEdge ||
+            ((colorChanged || pendingRefresh) &&
+             (nowMs - lastRefreshMs) >= kMinRefreshIntervalMs)) {
+            RefreshTaskbars();
+            lastRefreshMs = nowMs;
+            pendingRefresh = false;
+        } else if (colorChanged) {
+            pendingRefresh = true;
+        }
+    }
+
+    const bool needRestore = wasActive;
+    PublishCachedState(ActiveColorState{});
+    closeMapping();
+    if (needRestore) {
+        RefreshTaskbars();
+    }
+    return 0;
+}
+
+void StartLocked() {
+    if (g_thread) {
+        return;
+    }
+    g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    g_syncEvent = CreateEventW(nullptr, FALSE, FALSE, kTaskbarSyncEventName);
+    if (!g_stopEvent || !g_syncEvent) {
+        if (g_stopEvent) {
+            CloseHandle(g_stopEvent);
+            g_stopEvent = nullptr;
+        }
+        if (g_syncEvent) {
+            CloseHandle(g_syncEvent);
+            g_syncEvent = nullptr;
+        }
+        Wh_Log(L"RhythmDoctorSync: failed to create sync events.");
+        return;
+    }
+
+    g_thread = CreateThread(
+        nullptr,
+        0,
+        SyncThreadProc,
+        nullptr,
+        0,
+        nullptr);
+    if (!g_thread) {
+        CloseHandle(g_stopEvent);
+        CloseHandle(g_syncEvent);
+        g_stopEvent = nullptr;
+        g_syncEvent = nullptr;
+        Wh_Log(L"RhythmDoctorSync: failed to create listener thread.");
+        return;
+    }
+
+    // Poke once in case Rhythm Doctor is already active when enabled.
+    SetEvent(g_syncEvent);
+    Wh_Log(L"RhythmDoctorSync: listener started.");
+}
+
+void StopLocked(const wchar_t* phase, bool allowRefresh) {
+    HANDLE thread = g_thread;
+    HANDLE stopEvent = g_stopEvent;
+    HANDLE syncEvent = g_syncEvent;
+    g_thread = nullptr;
+    g_stopEvent = nullptr;
+    g_syncEvent = nullptr;
+
+    const bool wasActive = g_isActive.load(std::memory_order_acquire);
+    PublishCachedState(ActiveColorState{});
+
+    if (stopEvent) {
+        SetEvent(stopEvent);
+    }
+    if (thread) {
+        const DWORD waitRes = WaitForSingleObject(thread, 2000);
+        if (waitRes != WAIT_OBJECT_0) {
+            HMODULE pinned = nullptr;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&SyncThreadProc),
+                &pinned);
+            Wh_Log(L"RhythmDoctorSync (%ls): listener stop timed out; pinning module.",
+                   phase);
+        }
+        CloseHandle(thread);
+    }
+    if (syncEvent) {
+        CloseHandle(syncEvent);
+    }
+    if (stopEvent) {
+        CloseHandle(stopEvent);
+    }
+    if (allowRefresh && wasActive) {
+        RefreshTaskbars();
+    }
+}
+
+void SyncWithSettings(bool enabled) {
+    AcquireSRWLockExclusive(&g_lifecycleLock);
+    if (enabled) {
+        StartLocked();
+    } else {
+        StopLocked(L"SettingsChanged", true);
+    }
+    ReleaseSRWLockExclusive(&g_lifecycleLock);
+}
+
+void Shutdown(const wchar_t* phase) {
+    AcquireSRWLockExclusive(&g_lifecycleLock);
+    StopLocked(phase, false);
+    ReleaseSRWLockExclusive(&g_lifecycleLock);
+}
+
+RgbColor ApplyColorSync(
+    const RgbColor& input,
+    const Settings& settings,
+    bool* appliedOut) {
+    if (appliedOut) {
+        *appliedOut = false;
+    }
+    if (!settings.rhythmDoctorSyncEnabled ||
+        settings.rhythmDoctorSyncStrength <= 0) {
+        return input;
+    }
+
+    ActiveColorState st{};
+    if (!GetActiveColorState(&st)) {
+        return input;
+    }
+
+    const double strength =
+        Clamp01(settings.rhythmDoctorSyncStrength / 100.0);
+
+    const double dr = st.target.r - st.base.r;
+    const double dg = st.target.g - st.base.g;
+    const double db = st.target.b - st.base.b;
+    const double distFromBase =
+        std::sqrt(dr * dr + dg * dg + db * db);
+    const double t = Clamp01(distFromBase / 0.15);
+    const double ramp = t * t * (3.0 - 2.0 * t);
+
+    RgbColor result = input;
+    if (settings.rhythmDoctorSyncMode ==
+        RhythmDoctorSyncMode::Direct) {
+        result = BlendRgb(
+            input,
+            st.target,
+            strength * ramp);
+    } else if (st.mode == 1) {
+        // Tint normalized relative to defaultDesktopColor so base == identity.
+        const double relR = std::clamp(
+            st.target.r / std::max(0.08, st.base.r),
+            0.0,
+            2.0);
+        const double relG = std::clamp(
+            st.target.g / std::max(0.08, st.base.g),
+            0.0,
+            2.0);
+        const double relB = std::clamp(
+            st.target.b / std::max(0.08, st.base.b),
+            0.0,
+            2.0);
+        const RgbColor tinted = {
+            Clamp01(input.r * relR),
+            Clamp01(input.g * relG),
+            Clamp01(input.b * relB),
+        };
+        result = BlendRgb(input, tinted, strength);
+    } else if (st.mode == 2) {
+        // Overlay wash ramped smoothly from defaultDesktopColor.
+        result = BlendRgb(
+            input,
+            st.target,
+            0.60 * strength * ramp);
+    } else {
+        // Hue rotation + relative brightness shift (matches wallpaper hue mode).
+        const HslColor targetHsl = RgbToHsl(st.target);
+        const HslColor baseHsl = RgbToHsl(st.base);
+        double deltaH = targetHsl.h - baseHsl.h;
+        while (deltaH > 0.5) deltaH -= 1.0;
+        while (deltaH < -0.5) deltaH += 1.0;
+
+        const double satWeight =
+            std::min(1.0, HsvSaturation(st.target) * 2.5);
+        HslColor inHsl = RgbToHsl(input);
+        inHsl.h += deltaH * satWeight * strength;
+        while (inHsl.h < 0.0) inHsl.h += 1.0;
+        while (inHsl.h >= 1.0) inHsl.h -= 1.0;
+
+        auto lum = [](const RgbColor& c) {
+            return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+        };
+        const double baseLum = std::max(0.08, lum(st.base));
+        const double targetLum = lum(st.target);
+        const double lumRatio = std::clamp(
+            targetLum / baseLum,
+            0.35,
+            1.8);
+        inHsl.l = Clamp01(
+            inHsl.l * (1.0 + (lumRatio - 1.0) * strength));
+        result = HslToRgb(inHsl);
+    }
+
+    if (appliedOut) {
+        *appliedOut = true;
+    }
+    return result;
+}
+
+}  // namespace RhythmDoctorSync
 
 DrawBarOld_t g_DrawBarOld_Original = nullptr;
 DrawBarNew_t g_DrawBarNew_Original = nullptr;
@@ -2795,6 +3314,23 @@ DWORD __fastcall TransformIndicatorColor_Hook(
                     RgbToSourceColor(
                         blended);
 
+                substituted = true;
+            }
+        }
+
+        if (settings.enabled &&
+            settings.rhythmDoctorSyncEnabled &&
+            settings.rhythmDoctorSyncStrength > 0) {
+            bool rdApplied = false;
+            const RgbColor synced =
+                RhythmDoctorSync::ApplyColorSync(
+                    SourceColorToRgb(
+                        sourceColor & 0x00FFFFFF),
+                    settings,
+                    &rdApplied);
+            if (rdApplied) {
+                sourceColor =
+                    RgbToSourceColor(synced);
                 substituted = true;
             }
         }
@@ -7936,32 +8472,52 @@ GetColorFromPreferenceImpl_Hook(
         frame->awaitingMainBarStretch = true;
     }
 
-    if (settings.source == ColorSource::Native ||
-        settings.strength <= 0) {
-        return nativeColor;
-    }
-
-    DWORD blendedSourceRgb = 0;
+    DWORD workingSourceRgb =
+        ColorRefToSourceRgb(nativeColor & 0x00FFFFFF);
+    bool substituted = false;
     DWORD rawIconColor = 0;
     DWORD selectedSourceColor = 0;
     bool usedIconColor = false;
     bool usedFallbackColor = false;
 
-    if (!ComputeReplacementSourceRgb(
-            settings,
-            frame,
-            ColorRefToSourceRgb(nativeColor & 0x00FFFFFF),
-            &blendedSourceRgb,
-            &rawIconColor,
-            &selectedSourceColor,
-            &usedIconColor,
-            &usedFallbackColor)) {
+    if (settings.source != ColorSource::Native &&
+        settings.strength > 0) {
+        DWORD blendedSourceRgb = 0;
+        if (ComputeReplacementSourceRgb(
+                settings,
+                frame,
+                workingSourceRgb,
+                &blendedSourceRgb,
+                &rawIconColor,
+                &selectedSourceColor,
+                &usedIconColor,
+                &usedFallbackColor)) {
+            workingSourceRgb = blendedSourceRgb;
+            substituted = true;
+        }
+    }
+
+    if (settings.rhythmDoctorSyncEnabled &&
+        settings.rhythmDoctorSyncStrength > 0) {
+        bool rdApplied = false;
+        const RgbColor synced =
+            RhythmDoctorSync::ApplyColorSync(
+                SourceColorToRgb(workingSourceRgb),
+                settings,
+                &rdApplied);
+        if (rdApplied) {
+            workingSourceRgb = RgbToSourceColor(synced);
+            substituted = true;
+        }
+    }
+
+    if (!substituted) {
         return nativeColor;
     }
 
     const DWORD replacement =
         (nativeColor & 0xFF000000) |
-        SourceRgbToColorRef(blendedSourceRgb);
+        SourceRgbToColorRef(workingSourceRgb);
 
     bool shouldLog = settings.logEverySubstitution;
     if (!shouldLog) {
@@ -8161,6 +8717,23 @@ ApplyColorHSBThreshold_Hook(
             sourceColor =
                 (nativeSourceColor & 0xFF000000) |
                 SourceRgbToColorRef(blendedSourceRgb);
+            substituted = true;
+        }
+    }
+
+    if (settings.rhythmDoctorSyncEnabled &&
+        settings.rhythmDoctorSyncStrength > 0) {
+        bool rdApplied = false;
+        const RgbColor synced =
+            RhythmDoctorSync::ApplyColorSync(
+                SourceColorToRgb(
+                    ColorRefToSourceRgb(sourceColor & 0x00FFFFFF)),
+                settings,
+                &rdApplied);
+        if (rdApplied) {
+            sourceColor =
+                (sourceColor & 0xFF000000) |
+                SourceRgbToColorRef(RgbToSourceColor(synced));
             substituted = true;
         }
     }
@@ -8445,6 +9018,8 @@ BOOL Wh_ModInit() {
     g_activeHookCalls.store(0, std::memory_order_release);
     ScopedModInitState initState;
     LoadSettings();
+    RhythmDoctorSync::SyncWithSettings(
+        GetSettingsCopy().rhythmDoctorSyncEnabled);
 
     HMODULE kernelBase = GetModuleHandleW(L"kernelbase.dll");
     if (!kernelBase) {
@@ -8553,6 +9128,8 @@ void Wh_ModSettingsChanged() {
     g_firstSubstitutionLogged.store(false);
 
     const Settings settings = GetSettingsCopy();
+    RhythmDoctorSync::SyncWithSettings(
+        settings.rhythmDoctorSyncEnabled);
     if (settings.refreshOnSettingsChange &&
         (g_epHooksApplied.load(std::memory_order_acquire) ||
          NativeWin10::IsHooked())) {
@@ -8587,6 +9164,7 @@ void Wh_ModBeforeUninit() {
         ScopedSrwExclusiveLock applyLock(&g_epHookApplyLock);
         g_unloading.store(true, std::memory_order_release);
     }
+    RhythmDoctorSync::Shutdown(L"Wh_ModBeforeUninit");
     DrainActiveHookCalls(L"Wh_ModBeforeUninit");
 }
 
@@ -8595,6 +9173,7 @@ void Wh_ModUninit() {
         ScopedSrwExclusiveLock applyLock(&g_epHookApplyLock);
         g_unloading.store(true, std::memory_order_release);
     }
+    RhythmDoctorSync::Shutdown(L"Wh_ModUninit");
     // Re-drain after Windhawk removes hooks so any call that entered between
     // Wh_ModBeforeUninit returning and unhooking completing drains safely.
     if (DrainActiveHookCalls(L"Wh_ModUninit")) {
