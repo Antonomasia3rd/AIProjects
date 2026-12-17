@@ -450,7 +450,72 @@ powercfg /setactive SCHEME_CURRENT
     - hibernate: Hibernate
     - shutdown: Shut down
     - bsod: Manual BSoD (0xDEADDEAD)
-  $name: Power Button Multi-Tap (ACPI ETW)
+  - chordEnable: false
+    $name: Enable power button chording (leader key)
+    $description: >-
+      Ideal for laptops whose firmware requires a long-press for the power
+      button (e.g. Lenovo IdeaPad). When an ACPI power button press is detected,
+      opens a chord window and temporarily listens for the configured chord keys
+      below; if no chord key is pressed before the window expires, runs the
+      Single press action. Press Escape to cancel.
+  - chordWindowMs: 3000
+    $name: Chord window (milliseconds)
+    $description: >-
+      How long (500 to 15000 ms, default 3000 ms) to wait for a chord key after
+      the power button press is detected.
+  - chordShowNotification: true
+    $name: Show on-screen notification during chord window
+    $description: >-
+      Display a compact non-activating OSD banner in the bottom-right corner
+      while the chord window is active so you know immediately when to press a
+      chord key.
+  - chords:
+    - - key: L
+        $name: Chord Key
+        $description: >-
+          Key or combo to press during the chord window (e.g. L, S, Space,
+          VolumeUp, VolumeDown, Up, Left, Down, Right, F1, Ctrl+L).
+      - action: softLock
+        $name: Action
+        $options:
+        - none: Do nothing
+        - cancel: Cancel chord window
+        - screenOff: Screen Off
+        - turnOffDisplay: Turn off the display
+        - softLock: Soft Lockscreen
+        - slideToShutdown: Slide to Shutdown
+        - sleep: Sleep
+        - hibernate: Hibernate
+        - shutdown: Shut down
+        - bsod: Manual BSoD (0xDEADDEAD)
+        - rotateLandscape: Rotate Landscape (0 deg)
+        - rotatePortrait: Rotate Portrait (90 deg)
+        - rotateLandscapeFlipped: Rotate Landscape Flipped (180 deg)
+        - rotatePortraitFlipped: Rotate Portrait Flipped (270 deg)
+    - - key: S
+        $name: Chord Key
+      - action: slideToShutdown
+        $name: Action
+        $options:
+        - none: Do nothing
+        - cancel: Cancel chord window
+        - screenOff: Screen Off
+        - turnOffDisplay: Turn off the display
+        - softLock: Soft Lockscreen
+        - slideToShutdown: Slide to Shutdown
+        - sleep: Sleep
+        - hibernate: Hibernate
+        - shutdown: Shut down
+        - bsod: Manual BSoD (0xDEADDEAD)
+        - rotateLandscape: Rotate Landscape (0 deg)
+        - rotatePortrait: Rotate Portrait (90 deg)
+        - rotateLandscapeFlipped: Rotate Landscape Flipped (180 deg)
+        - rotatePortraitFlipped: Rotate Portrait Flipped (270 deg)
+    $name: Power Button Chords
+    $description: >-
+      Key-to-action mappings active during the power button chord window (click
+      + to add more). Escape always cancels unless explicitly rebound.
+  $name: Power Button Multi-Tap & Chording (ACPI ETW)
 - screenRotation:
   - animate: true
     $name: Native DWM rotation animation
@@ -551,10 +616,13 @@ constexpr ULONGLONG kDwmRotationFailsafeMs = 5000ULL;
 
 constexpr wchar_t kControlWindowClass[] = L"WinlogonTweaks.ControlWindow";
 constexpr wchar_t kBlackoutWindowClass[] = L"WinlogonTweaks.BlackoutWindow";
+constexpr wchar_t kChordOsdWindowClass[] = L"WinlogonTweaks.ChordOsdWindow";
 constexpr wchar_t kExternalTriggerMsgName[] =
     L"WindhawkScreenOffNoSleep_Trigger";
 
 constexpr int kHotkeyIdBase = 0x5700;
+constexpr int kChordHotkeyIdBase = 0x5800;
+constexpr int kChordCancelHotkeyId = 0x587F;
 constexpr UINT kMsgReloadSettings = WM_APP + 1;
 constexpr UINT kMsgLockscreenHotkey = WM_APP + 2;
 constexpr UINT kMsgSoftLockState = WM_APP + 3;
@@ -563,6 +631,7 @@ constexpr UINT_PTR kTimerWaitKeyRelease = 1;
 constexpr UINT_PTR kTimerWatchdog = 2;
 constexpr UINT_PTR kTimerPowerButtonTap = 3;
 constexpr UINT_PTR kTimerPowerButtonFlushGrace = 4;
+constexpr UINT_PTR kTimerPowerButtonChord = 5;
 constexpr DWORD kPowerBtnFlushGraceMs = 50;
 
 constexpr USHORT kAcpiEventButtonNotification = 24;
@@ -630,6 +699,19 @@ enum class PowerButtonAction : uint32_t {
     Shutdown = 6,
     Bsod = 7,
     TurnOffDisplay = 8,
+    Cancel = 9,
+    RotateLandscape = 10,
+    RotatePortrait = 11,
+    RotateLandscapeFlipped = 12,
+    RotatePortraitFlipped = 13,
+};
+
+struct PowerButtonChord {
+    int id = 0;
+    UINT mods = 0;
+    UINT vk = 0;
+    std::wstring keyLabel;
+    PowerButtonAction action = PowerButtonAction::None;
 };
 
 struct RegisteredHotkey {
@@ -784,6 +866,15 @@ std::atomic<uint32_t> g_powerButtonDoubleAction{
     static_cast<uint32_t>(PowerButtonAction::SlideToShutdown)};
 std::atomic<uint32_t> g_powerButtonTripleAction{
     static_cast<uint32_t>(PowerButtonAction::None)};
+std::atomic<bool> g_powerButtonChordEnable{false};
+std::atomic<DWORD> g_powerButtonChordWindowMs{3000};
+std::atomic<bool> g_powerButtonChordOsd{true};
+std::vector<PowerButtonChord> g_powerButtonChords;
+std::vector<int> g_activeChordHotkeyIds;
+bool g_powerChordActive = false;
+HWND g_chordOsdHwnd = nullptr;
+std::wstring g_chordOsdTitle;
+std::wstring g_chordOsdHint;
 std::atomic<bool> g_instantBlackout{false};
 std::atomic<DWORD> g_softLockDelaySeconds{300};
 std::atomic<bool> g_softLockApplyAll{false};
@@ -990,6 +1081,20 @@ void LoadCommonSettings() {
         std::memory_order_relaxed);
     g_powerButtonTripleAction.store(
         parsePbAction(L"powerButton.triplePress", PowerButtonAction::None),
+        std::memory_order_relaxed);
+    g_powerButtonChordEnable.store(
+        Wh_GetIntSetting(L"powerButton.chordEnable") != 0,
+        std::memory_order_relaxed);
+    int chordWindowMs = Wh_GetIntSetting(L"powerButton.chordWindowMs");
+    if (chordWindowMs < 500) {
+        chordWindowMs = 500;
+    } else if (chordWindowMs > 15000) {
+        chordWindowMs = 15000;
+    }
+    g_powerButtonChordWindowMs.store(static_cast<DWORD>(chordWindowMs),
+                                     std::memory_order_relaxed);
+    g_powerButtonChordOsd.store(
+        Wh_GetIntSetting(L"powerButton.chordShowNotification") != 0,
         std::memory_order_relaxed);
     g_instantBlackout.store(Wh_GetIntSetting(L"screenOff.instantBlackout") != 0,
                             std::memory_order_relaxed);
@@ -3729,6 +3834,13 @@ void TriggerSuspendState(BOOLEAN hibernate) {
     }
 }
 
+void TriggerScreenRotation(DWORD targetOrientation, const wchar_t* label);
+void HandlePowerButtonChordTap(HWND hwnd);
+void DisarmPowerButtonChord(HWND hwnd);
+void DestroyChordOsd();
+void LoadPowerButtonChordSettings();
+bool HandlePowerButtonChordHotkey(HWND hwnd, int id);
+
 void ExecutePowerButtonAction(HWND hwnd,
                               PowerButtonAction action,
                               const wchar_t* label) {
@@ -3778,6 +3890,19 @@ void ExecutePowerButtonAction(HWND hwnd,
         case PowerButtonAction::Bsod:
             TriggerManualBsod();
             break;
+        case PowerButtonAction::RotateLandscape:
+            TriggerScreenRotation(DMDO_DEFAULT, L"Landscape (0 deg)");
+            break;
+        case PowerButtonAction::RotatePortrait:
+            TriggerScreenRotation(DMDO_90, L"Portrait (90 deg)");
+            break;
+        case PowerButtonAction::RotateLandscapeFlipped:
+            TriggerScreenRotation(DMDO_180, L"Landscape Flipped (180 deg)");
+            break;
+        case PowerButtonAction::RotatePortraitFlipped:
+            TriggerScreenRotation(DMDO_270, L"Portrait Flipped (270 deg)");
+            break;
+        case PowerButtonAction::Cancel:
         case PowerButtonAction::None:
         default:
             break;
@@ -3815,6 +3940,11 @@ void FlushPowerButtonTaps(HWND hwnd) {
 
 void HandlePowerButtonTap(HWND hwnd, ULONGLONG eventTimeMs) {
     if (!g_powerButtonEnable.load(std::memory_order_relaxed)) {
+        return;
+    }
+    if (g_powerButtonChordEnable.load(std::memory_order_relaxed) &&
+        !g_powerButtonChords.empty()) {
+        HandlePowerButtonChordTap(hwnd);
         return;
     }
 
@@ -5152,6 +5282,425 @@ void ApplyAllHotkeySettings(HWND hwnd) {
         RegisterSingleHotkey(hwnd, label, scMods, scKey, HotkeyAction::SendKey,
                              tgtMods, targetVk, !immediate);
     }
+
+    DisarmPowerButtonChord(hwnd);
+    LoadPowerButtonChordSettings();
+}
+
+const wchar_t* PowerButtonActionShortName(PowerButtonAction action) {
+    switch (action) {
+        case PowerButtonAction::ScreenOff:
+            return L"Screen Off";
+        case PowerButtonAction::TurnOffDisplay:
+            return L"Display Off";
+        case PowerButtonAction::SoftLock:
+            return L"Soft Lock";
+        case PowerButtonAction::SlideToShutdown:
+            return L"Slide to Shutdown";
+        case PowerButtonAction::Sleep:
+            return L"Sleep";
+        case PowerButtonAction::Hibernate:
+            return L"Hibernate";
+        case PowerButtonAction::Shutdown:
+            return L"Shut Down";
+        case PowerButtonAction::Bsod:
+            return L"BSoD";
+        case PowerButtonAction::RotateLandscape:
+            return L"Rotate 0°";
+        case PowerButtonAction::RotatePortrait:
+            return L"Rotate 90°";
+        case PowerButtonAction::RotateLandscapeFlipped:
+            return L"Rotate 180°";
+        case PowerButtonAction::RotatePortraitFlipped:
+            return L"Rotate 270°";
+        case PowerButtonAction::Cancel:
+            return L"Cancel";
+        case PowerButtonAction::None:
+        default:
+            return L"None";
+    }
+}
+
+PowerButtonAction ParseChordActionString(PCWSTR val) {
+    if (!val) {
+        return PowerButtonAction::None;
+    }
+    if (_wcsicmp(val, L"cancel") == 0) {
+        return PowerButtonAction::Cancel;
+    }
+    if (_wcsicmp(val, L"screenOff") == 0) {
+        return PowerButtonAction::ScreenOff;
+    }
+    if (_wcsicmp(val, L"turnOffDisplay") == 0) {
+        return PowerButtonAction::TurnOffDisplay;
+    }
+    if (_wcsicmp(val, L"softLock") == 0) {
+        return PowerButtonAction::SoftLock;
+    }
+    if (_wcsicmp(val, L"slideToShutdown") == 0) {
+        return PowerButtonAction::SlideToShutdown;
+    }
+    if (_wcsicmp(val, L"sleep") == 0) {
+        return PowerButtonAction::Sleep;
+    }
+    if (_wcsicmp(val, L"hibernate") == 0) {
+        return PowerButtonAction::Hibernate;
+    }
+    if (_wcsicmp(val, L"shutdown") == 0) {
+        return PowerButtonAction::Shutdown;
+    }
+    if (_wcsicmp(val, L"bsod") == 0) {
+        return PowerButtonAction::Bsod;
+    }
+    if (_wcsicmp(val, L"rotateLandscape") == 0) {
+        return PowerButtonAction::RotateLandscape;
+    }
+    if (_wcsicmp(val, L"rotatePortrait") == 0) {
+        return PowerButtonAction::RotatePortrait;
+    }
+    if (_wcsicmp(val, L"rotateLandscapeFlipped") == 0) {
+        return PowerButtonAction::RotateLandscapeFlipped;
+    }
+    if (_wcsicmp(val, L"rotatePortraitFlipped") == 0) {
+        return PowerButtonAction::RotatePortraitFlipped;
+    }
+    return PowerButtonAction::None;
+}
+
+bool ParseChordKeySpec(const std::wstring& raw,
+                       UINT& outMods,
+                       UINT& outVk,
+                       std::wstring& outLabel) {
+    outMods = 0;
+    outVk = 0;
+    outLabel.clear();
+
+    const std::wstring trimmed = TrimUpper(raw);
+    if (trimmed.empty()) {
+        return false;
+    }
+
+    // Handle literal '+' key directly.
+    if (trimmed == L"+") {
+        if (!ParseKeyToken(L"+", outVk)) {
+            return false;
+        }
+        outLabel = L"+";
+        return true;
+    }
+
+    std::wstring keyPart;
+    size_t start = 0;
+    while (start <= trimmed.size()) {
+        const size_t plus = trimmed.find(L'+', start);
+        const std::wstring part = TrimUpper(
+            plus == std::wstring::npos ? trimmed.substr(start)
+                                       : trimmed.substr(start, plus - start));
+        if (!part.empty()) {
+            if (part == L"WIN" || part == L"LWIN" || part == L"RWIN") {
+                outMods |= MOD_WIN;
+            } else if (part == L"CTRL" || part == L"CONTROL") {
+                outMods |= MOD_CONTROL;
+            } else if (part == L"ALT") {
+                outMods |= MOD_ALT;
+            } else if (part == L"SHIFT") {
+                outMods |= MOD_SHIFT;
+            } else {
+                keyPart = part;
+            }
+        }
+        if (plus == std::wstring::npos) {
+            break;
+        }
+        start = plus + 1;
+    }
+
+    if (keyPart.empty() || !ParseKeyToken(keyPart, outVk)) {
+        return false;
+    }
+    outLabel = FormatHotkeySpec(outMods, keyPart);
+    return true;
+}
+
+void LoadPowerButtonChordSettings() {
+    g_powerButtonChords.clear();
+    for (int i = 0; i < 64; ++i) {
+        wchar_t keySetting[64]{};
+        wchar_t actSetting[64]{};
+        swprintf_s(keySetting, L"powerButton.chords[%d].key", i);
+        swprintf_s(actSetting, L"powerButton.chords[%d].action", i);
+
+        PCWSTR rawKey = Wh_GetStringSetting(keySetting);
+        std::wstring keyStr = rawKey ? rawKey : L"";
+        if (rawKey) {
+            Wh_FreeStringSetting(rawKey);
+        }
+        PCWSTR rawAct = Wh_GetStringSetting(actSetting);
+        PowerButtonAction act = ParseChordActionString(rawAct);
+        if (rawAct) {
+            Wh_FreeStringSetting(rawAct);
+        }
+
+        if (TrimUpper(keyStr).empty() || act == PowerButtonAction::None) {
+            continue;
+        }
+
+        UINT mods = 0;
+        UINT vk = 0;
+        std::wstring label;
+        if (!ParseChordKeySpec(keyStr, mods, vk, label)) {
+            LogAlways(L"[winlogon] Invalid power button chord[%d] key: '%s'", i,
+                      keyStr.c_str());
+            continue;
+        }
+
+        PowerButtonChord chord{};
+        chord.id = kChordHotkeyIdBase + static_cast<int>(g_powerButtonChords.size());
+        chord.mods = mods;
+        chord.vk = vk;
+        chord.keyLabel = std::move(label);
+        chord.action = act;
+        g_powerButtonChords.push_back(std::move(chord));
+    }
+}
+
+LRESULT CALLBACK ChordOsdWndProc(HWND hwnd,
+                                 UINT msg,
+                                 WPARAM wParam,
+                                 LPARAM lParam) {
+    if (msg == WM_ERASEBKGND) {
+        return 1;
+    }
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps{};
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+
+        HBRUSH bgBrush = CreateSolidBrush(RGB(28, 28, 30));
+        FillRect(hdc, &rc, bgBrush);
+        DeleteObject(bgBrush);
+
+        HBRUSH borderBrush = CreateSolidBrush(RGB(78, 78, 84));
+        FrameRect(hdc, &rc, borderBrush);
+        DeleteObject(borderBrush);
+
+        SetBkMode(hdc, TRANSPARENT);
+
+        HFONT titleFont = CreateFontW(
+            -15, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+        HFONT hintFont = CreateFontW(
+            -13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+
+        RECT titleRc = rc;
+        titleRc.left += 14;
+        titleRc.right -= 14;
+        titleRc.top += 10;
+        titleRc.bottom = titleRc.top + 22;
+
+        HGDIOBJ oldFont = SelectObject(hdc, titleFont);
+        SetTextColor(hdc, RGB(245, 245, 247));
+        DrawTextW(hdc, g_chordOsdTitle.c_str(), -1, &titleRc,
+                  DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS |
+                      DT_NOPREFIX);
+
+        RECT hintRc = rc;
+        hintRc.left += 14;
+        hintRc.right -= 14;
+        hintRc.top += 34;
+        hintRc.bottom -= 10;
+
+        SelectObject(hdc, hintFont);
+        SetTextColor(hdc, RGB(196, 196, 204));
+        DrawTextW(hdc, g_chordOsdHint.c_str(), -1, &hintRc,
+                  DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS |
+                      DT_NOPREFIX);
+
+        SelectObject(hdc, oldFont);
+        DeleteObject(titleFont);
+        DeleteObject(hintFont);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+void DestroyChordOsd() {
+    if (g_chordOsdHwnd) {
+        DestroyWindow(g_chordOsdHwnd);
+        g_chordOsdHwnd = nullptr;
+    }
+}
+
+void ShowChordOsd(DWORD windowMs) {
+    if (!g_powerButtonChordOsd.load(std::memory_order_relaxed)) {
+        return;
+    }
+    DestroyChordOsd();
+
+    wchar_t titleBuf[96]{};
+    swprintf_s(titleBuf, L"Power Button Chord (%.1fs)",
+               static_cast<double>(windowMs) / 1000.0);
+    g_chordOsdTitle = titleBuf;
+
+    g_chordOsdHint.clear();
+    bool hasEsc = false;
+    const size_t maxShown = 5;
+    size_t shown = 0;
+    for (const auto& c : g_powerButtonChords) {
+        if (c.mods == 0 && c.vk == VK_ESCAPE) {
+            hasEsc = true;
+        }
+        if (shown < maxShown) {
+            if (!g_chordOsdHint.empty()) {
+                g_chordOsdHint += L"  •  ";
+            }
+            g_chordOsdHint += c.keyLabel;
+            g_chordOsdHint += L": ";
+            g_chordOsdHint += PowerButtonActionShortName(c.action);
+            ++shown;
+        }
+    }
+    if (g_powerButtonChords.size() > maxShown) {
+        g_chordOsdHint += L"  •  ...";
+    }
+    if (!hasEsc) {
+        if (!g_chordOsdHint.empty()) {
+            g_chordOsdHint += L"  •  ";
+        }
+        g_chordOsdHint += L"Esc: Cancel";
+    }
+
+    RECT workArea{};
+    if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0)) {
+        workArea.left = 0;
+        workArea.top = 0;
+        workArea.right = GetSystemMetrics(SM_CXSCREEN);
+        workArea.bottom = GetSystemMetrics(SM_CYSCREEN);
+    }
+
+    int width = 280 + static_cast<int>(g_chordOsdHint.size()) * 6;
+    if (width < 320) {
+        width = 320;
+    } else if (width > 640) {
+        width = 640;
+    }
+    const int maxAvailWidth = (workArea.right - workArea.left) - 32;
+    if (maxAvailWidth > 200 && width > maxAvailWidth) {
+        width = maxAvailWidth;
+    }
+    const int height = 66;
+    const int x = workArea.right - width - 16;
+    const int y = workArea.bottom - height - 16;
+
+    HINSTANCE hInst = GetModuleHandleW(nullptr);
+    g_chordOsdHwnd = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE |
+            WS_EX_TRANSPARENT | WS_EX_LAYERED,
+        kChordOsdWindowClass, L"", WS_POPUP, x, y, width, height, nullptr,
+        nullptr, hInst, nullptr);
+    if (g_chordOsdHwnd) {
+        SetLayeredWindowAttributes(g_chordOsdHwnd, 0, 235, LWA_ALPHA);
+        ShowWindow(g_chordOsdHwnd, SW_SHOWNOACTIVATE);
+        UpdateWindow(g_chordOsdHwnd);
+    }
+}
+
+void DisarmPowerButtonChord(HWND hwnd) {
+    KillTimer(hwnd, kTimerPowerButtonChord);
+    for (int id : g_activeChordHotkeyIds) {
+        UnregisterHotKey(hwnd, id);
+    }
+    g_activeChordHotkeyIds.clear();
+    g_powerChordActive = false;
+    DestroyChordOsd();
+}
+
+void HandlePowerButtonChordTap(HWND hwnd) {
+    if (g_powerChordActive) {
+        // Second power button press during an active chord window: run
+        // doublePress if configured, otherwise commit singlePress immediately.
+        DisarmPowerButtonChord(hwnd);
+        const auto doubleAct = static_cast<PowerButtonAction>(
+            g_powerButtonDoubleAction.load(std::memory_order_relaxed));
+        if (doubleAct != PowerButtonAction::None) {
+            ExecutePowerButtonAction(hwnd, doubleAct,
+                                     L"power button double press");
+        } else {
+            const auto singleAct = static_cast<PowerButtonAction>(
+                g_powerButtonSingleAction.load(std::memory_order_relaxed));
+            ExecutePowerButtonAction(hwnd, singleAct,
+                                     L"power button chord confirm");
+        }
+        return;
+    }
+
+    KillTimer(hwnd, kTimerPowerButtonTap);
+    KillTimer(hwnd, kTimerPowerButtonFlushGrace);
+    g_powerBtnTapCount = 0;
+
+    bool hasExplicitEsc = false;
+    for (const auto& c : g_powerButtonChords) {
+        if (c.mods == 0 && c.vk == VK_ESCAPE) {
+            hasExplicitEsc = true;
+        }
+        if (RegisterHotKey(hwnd, c.id, c.mods | MOD_NOREPEAT, c.vk)) {
+            g_activeChordHotkeyIds.push_back(c.id);
+        } else {
+            LogAlways(
+                L"[winlogon] Failed to arm power chord key '%s' (err=%lu)",
+                c.keyLabel.c_str(), GetLastError());
+        }
+    }
+    if (!hasExplicitEsc &&
+        RegisterHotKey(hwnd, kChordCancelHotkeyId, MOD_NOREPEAT, VK_ESCAPE)) {
+        g_activeChordHotkeyIds.push_back(kChordCancelHotkeyId);
+    }
+
+    const DWORD windowMs =
+        g_powerButtonChordWindowMs.load(std::memory_order_relaxed);
+    g_powerChordActive = true;
+    SetTimer(hwnd, kTimerPowerButtonChord, windowMs, nullptr);
+    ShowChordOsd(windowMs);
+    LogInfo(L"[winlogon] Armed power button chord window (%lu ms, keys=%u)",
+            static_cast<unsigned long>(windowMs),
+            static_cast<unsigned>(g_activeChordHotkeyIds.size()));
+}
+
+bool HandlePowerButtonChordHotkey(HWND hwnd, int id) {
+    if (!g_powerChordActive || id < kChordHotkeyIdBase ||
+        id > kChordCancelHotkeyId) {
+        return false;
+    }
+
+    PowerButtonAction action = PowerButtonAction::Cancel;
+    std::wstring keyLabel = L"Escape";
+    if (id != kChordCancelHotkeyId) {
+        for (const auto& c : g_powerButtonChords) {
+            if (c.id == id) {
+                action = c.action;
+                keyLabel = c.keyLabel;
+                break;
+            }
+        }
+    }
+
+    DisarmPowerButtonChord(hwnd);
+
+    if (action == PowerButtonAction::Cancel ||
+        action == PowerButtonAction::None) {
+        LogInfo(L"[winlogon] Power button chord cancelled (%s)",
+                keyLabel.c_str());
+        return true;
+    }
+
+    std::wstring label = L"power button chord (" + keyLabel + L")";
+    ExecutePowerButtonAction(hwnd, action, label.c_str());
+    return true;
 }
 
 const RegisteredHotkey* FindRegisteredHotkeyById(int id) {
@@ -5475,6 +6024,9 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd,
             break;
 
         case WM_HOTKEY:
+            if (HandlePowerButtonChordHotkey(hwnd, static_cast<int>(wParam))) {
+                return 0;
+            }
             HandleHotkeyTrigger(hwnd, static_cast<int>(wParam), L"WM_HOTKEY");
             return 0;
 
@@ -5530,6 +6082,14 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd,
                 FlushPowerButtonTaps(hwnd);
                 return 0;
             }
+            if (wParam == kTimerPowerButtonChord) {
+                DisarmPowerButtonChord(hwnd);
+                const auto singleAct = static_cast<PowerButtonAction>(
+                    g_powerButtonSingleAction.load(std::memory_order_relaxed));
+                ExecutePowerButtonAction(hwnd, singleAct,
+                                         L"power button chord timeout");
+                return 0;
+            }
 
             break;
 
@@ -5552,6 +6112,7 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd,
             KillTimer(hwnd, kTimerWatchdog);
             KillTimer(hwnd, kTimerPowerButtonTap);
             KillTimer(hwnd, kTimerPowerButtonFlushGrace);
+            DisarmPowerButtonChord(hwnd);
             g_powerBtnTapCount = 0;
             g_hasPendingHotkey = false;
             DestroyBlackoutOverlay();
@@ -5634,6 +6195,13 @@ DWORD WINAPI WinlogonWorkerThread(void*) {
         bwc.lpszClassName = kBlackoutWindowClass;
         ATOM blackoutAtom = RegisterModWindowClass(bwc);
 
+        WNDCLASSEXW owc{};
+        owc.cbSize = sizeof(owc);
+        owc.lpfnWndProc = ChordOsdWndProc;
+        owc.hInstance = hInst;
+        owc.lpszClassName = kChordOsdWindowClass;
+        ATOM osdAtom = RegisterModWindowClass(owc);
+
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = ControlWndProc;
@@ -5649,6 +6217,9 @@ DWORD WINAPI WinlogonWorkerThread(void*) {
                       GetLastError());
             if (ctrlAtom) {
                 UnregisterClassW(kControlWindowClass, hInst);
+            }
+            if (osdAtom) {
+                UnregisterClassW(kChordOsdWindowClass, hInst);
             }
             if (blackoutAtom) {
                 UnregisterClassW(kBlackoutWindowClass, hInst);
@@ -5676,6 +6247,9 @@ DWORD WINAPI WinlogonWorkerThread(void*) {
 
         if (ctrlAtom) {
             UnregisterClassW(kControlWindowClass, hInst);
+        }
+        if (osdAtom) {
+            UnregisterClassW(kChordOsdWindowClass, hInst);
         }
         if (blackoutAtom) {
             UnregisterClassW(kBlackoutWindowClass, hInst);
