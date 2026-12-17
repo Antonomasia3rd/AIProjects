@@ -1,24 +1,19 @@
-# Windows 11 to Windows 10 Lock Screen Transformation (LogonUI.exe XAML Styler Sample)
+# Windows 10 22H2 LogonUI Fallback Lock Screen (LogonUI.exe XAML Styler Preset)
 #
-# Built from scratch from genuine Windows 10 22H2 (10.0.19041) Windows.UI.Logon.pri
-# XBF definitions (#06 SecureLockScreenUserControl, #07 RequireCADSecureLockScreenUserControl,
-# #14 LockScreenStyles.xaml). Targets LogonUI.exe directly — pair with Windhawk's
-# "Windows 10 LockApp Styler" mod for LockApp.exe, or enable LogonUI's own lock
-# screen (`lockScreen.useLogonUi: 1`).
+# Built 1:1 from genuine Windows 10 22H2 (10.0.19041) Windows.UI.Logon.pri XBF
+# definitions (#06 SecureLockScreenUserControl, #07 RequireCADSecureLockScreenUserControl,
+# #14 LockScreenStyles.xaml). Captures the exact differences between 22H2 LogonUI
+# and 1507/22H2 LockApp: responsive Small..XXLarge brackets where 1920px+ enters
+# XLarge (156/180 time, 64/76 Light date, TimeContainer margin 72,0,72,176) and
+# StatusIndicatorContainer sits at (0,0,24,13)/(0,0,36,28)/(0,0,72,66).
 #
 # Requirements:
-#   - LogonUI Tweaks 0.8.34+ (adds `@*` unnamed VisualStateGroup lookup and
-#     FontIcon/IconElement target matching in XamlStyler)
-#   - Enable either `lockScreen.useLogonUi: 1` or `lockScreen.style: windows10_1511`
-#     with `lockScreen.wallpaperRenderer: logonui` so LogonUI's lock screen is visible.
+#   - LogonUI Tweaks 0.8.39+ (for `@*` unnamed VisualStateGroup & FontIcon rules)
+#   - Enable either `lockScreen.useLogonUi: 1` or `lockScreen.slidingCurtain`
+#     with `lockScreen.wallpaperRenderer: logonui` so LogonUI's lock screen shows.
 #
-# How to apply in Windhawk -> LogonUI Tweaks -> Settings:
-#   - Textual mode (Settings -> Textual mode): Windhawk validates booleans as
-#     numbers (`1` / `0`, NOT `true` / `false`). Replace ONLY your existing
-#     `styler:` block with the `styler:` block below so your other LogonUI Tweaks
-#     settings are preserved.
-#   - Form mode: under "XAML styler (not Windows behaviour)", enable the styler
-#     and add the Resource variables and Control styles entries below.
+# How to apply in Windhawk -> LogonUI Tweaks -> Settings -> Textual mode:
+#   Replace ONLY your existing `styler:` block with the `styler:` block below.
 styler:
   enabled: 1
   dumpVisualTree: 0

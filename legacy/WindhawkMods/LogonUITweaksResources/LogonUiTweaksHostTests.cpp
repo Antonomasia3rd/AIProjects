@@ -35,6 +35,9 @@ namespace SecondarySlideshow {
 namespace LockScreen1511 {
 #include "logonui-lockscreen1511-logic-excerpt.inc"
 }
+namespace LockAppElements {
+#include "logonui-lockappelements-logic-excerpt.inc"
+}
 namespace LogonResolve {
 #include "logonui-logonresolve-excerpt.inc"
 }
@@ -615,11 +618,13 @@ void run() {
     check(!ShouldForceFullScreenView(ViewMode::kFullScreen, false, 9), "no force outside dls");
     check(!ShouldForceFullScreenView(ViewMode::kCredentialPage, true, 9), "no force when cred mode");
 
-    check(ShouldForceCredentialPage(ViewMode::kCredentialPage, true, false, false), "force cred from desktop");
-    check(!ShouldForceCredentialPage(ViewMode::kCredentialPage, false, false, false), "no force without target");
-    check(!ShouldForceCredentialPage(ViewMode::kCredentialPage, true, true, false), "no force when cred page active");
-    check(!ShouldForceCredentialPage(ViewMode::kCredentialPage, true, false, true), "no force repeat rootvm");
-    check(!ShouldForceCredentialPage(ViewMode::kWindows, true, false, false), "no force in windows mode");
+    check(ShouldForceCredentialPage(ViewMode::kCredentialPage, KeepOnLoadingConfig{}, true, false, false), "force cred from desktop");
+    check(!ShouldForceCredentialPage(ViewMode::kCredentialPage, KeepOnLoadingConfig{}, false, false, false), "no force without target");
+    check(!ShouldForceCredentialPage(ViewMode::kCredentialPage, KeepOnLoadingConfig{}, true, true, false), "no force when cred page active");
+    check(!ShouldForceCredentialPage(ViewMode::kCredentialPage, KeepOnLoadingConfig{}, true, false, true), "no force repeat rootvm");
+    check(!ShouldForceCredentialPage(ViewMode::kWindows, KeepOnLoadingConfig{}, true, false, false), "no force in windows mode without keepOnLoading");
+    check(ShouldForceCredentialPage(ViewMode::kWindows, KeepOnLoadingConfig{true, false, false}, true, false, false), "force cred in windows mode when keepOnLoading set");
+    check(!ShouldForceCredentialPage(ViewMode::kFullScreen, KeepOnLoadingConfig{true, false, false}, true, false, false), "no force in fullScreen mode even with keepOnLoading");
 
     check(ShouldZeroCornerRadius(4.0, 4.0, 4.0, 4.0), "zero Fluent 4");
     check(ShouldZeroCornerRadius(3.0, 3.0, 3.0, 3.0), "zero Fluent 3");
@@ -1305,31 +1310,40 @@ void run() {
         ++checks;
     };
 
-    check(ParseStyleMode(nullptr) == StyleMode::kWindows,
-          "null style defaults to windows");
-    check(ParseStyleMode(L"windows10_1511") == StyleMode::kWindows10_1511,
-          "windows10_1511 style");
-    check(ParseStyleMode(L"windows8") == StyleMode::kWindows8,
-          "windows8 style");
-    check(ParseStyleMode(L"windows81") == StyleMode::kWindows81,
-          "windows81 style");
-    check(IsWindows8Style(StyleMode::kWindows8) &&
-              IsWindows8Style(StyleMode::kWindows81) &&
-              !IsWindows8Style(StyleMode::kWindows10_1511) &&
-              !IsWindows8Style(StyleMode::kWindows),
-          "IsWindows8Style");
-    check(ShouldPreloadSignInControls(StyleMode::kWindows8) &&
-              ShouldPreloadSignInControls(StyleMode::kWindows81),
-          "Windows 8 / 8.1 preload sign-in controls");
-    check(ClassicCurtainDimOpacity(StyleMode::kWindows8) == 0.0 &&
-              ClassicCurtainDimOpacity(StyleMode::kWindows81) > 0.0,
-          "Windows 8 vs 8.1 curtain dim opacity");
-    check(ParseSignInBgMode(nullptr) == SignInBgMode::kAccent,
-          "null signInBackground defaults to accent");
-    check(ParseSignInBgMode(L"image") == SignInBgMode::kImage,
-          "image signInBackground");
-    check(ParseSignInBgMode(L"customColor") == SignInBgMode::kCustomColor,
-          "customColor signInBackground");
+    check(ParseCurtainMode(nullptr) == CurtainMode::kOff &&
+              ParseCurtainMode(L"windows") == CurtainMode::kOff &&
+              ParseCurtainMode(L"bogus") == CurtainMode::kOff,
+          "null/windows/unknown curtain defaults to kOff");
+    check(ParseCurtainMode(L"dimmed") == CurtainMode::kDimmed &&
+              ParseCurtainMode(L"DIMMED") == CurtainMode::kDimmed,
+          "dimmed curtain mode");
+    check(ParseCurtainMode(L"undimmed") == CurtainMode::kUndimmed &&
+              ParseCurtainMode(L"Undimmed") == CurtainMode::kUndimmed,
+          "undimmed curtain mode");
+    check(CurtainDimOpacity(CurtainMode::kDimmed) == 0.2 &&
+              CurtainDimOpacity(CurtainMode::kUndimmed) == 0.0,
+          "CurtainDimOpacity dimmed=0.2 undimmed=0.0");
+    check(!ShouldApplySlidingCurtain(CurtainMode::kOff, false) &&
+              ShouldApplySlidingCurtain(CurtainMode::kDimmed, false) &&
+              ShouldApplySlidingCurtain(CurtainMode::kUndimmed, false) &&
+              !ShouldApplySlidingCurtain(CurtainMode::kDimmed, true) &&
+              !ShouldApplySlidingCurtain(CurtainMode::kUndimmed, true),
+          "ShouldApplySlidingCurtain");
+
+    check(ParseSignInBgMode(nullptr) == SignInBgMode::kWindows &&
+              ParseSignInBgMode(L"windows") == SignInBgMode::kWindows &&
+              ParseSignInBgMode(L"bogus") == SignInBgMode::kWindows,
+          "null/windows/unknown signInBackground defaults to kWindows");
+    check(ParseSignInBgMode(L"accent") == SignInBgMode::kAccent &&
+              ParseSignInBgMode(L"image") == SignInBgMode::kImage &&
+              ParseSignInBgMode(L"customColor") == SignInBgMode::kCustomColor,
+          "accent/image/customColor signInBackground");
+
+    check(ParseSwipeFadeMode(nullptr) == SwipeFadeMode::kWindows &&
+              ParseSwipeFadeMode(L"windows") == SwipeFadeMode::kWindows &&
+              ParseSwipeFadeMode(L"none") == SwipeFadeMode::kNone &&
+              ParseSwipeFadeMode(L"NONE") == SwipeFadeMode::kNone,
+          "ParseSwipeFadeMode");
 
     COLORREF c = 0;
     check(ParseHexRgb(L"#005A9E", &c) && c == RGB(0x00, 0x5A, 0x9E),
@@ -1340,23 +1354,37 @@ void run() {
               !ParseHexRgb(nullptr, &c),
           "ParseHexRgb invalid rejected");
 
-    check(ShouldDisableSwipeFadeOut(StyleMode::kWindows10_1511) &&
-              !ShouldDisableSwipeFadeOut(StyleMode::kWindows),
+    check(ShouldDisableSwipeFadeOut(SwipeFadeMode::kNone) &&
+              !ShouldDisableSwipeFadeOut(SwipeFadeMode::kWindows),
           "ShouldDisableSwipeFadeOut");
-    check(ShouldPreloadSignInControls(StyleMode::kWindows10_1511) &&
-              !ShouldPreloadSignInControls(StyleMode::kWindows),
-          "ShouldPreloadSignInControls");
-    check(ShouldClampSwipeOpacity(StyleMode::kWindows10_1511, 0.5) &&
-              !ShouldClampSwipeOpacity(StyleMode::kWindows10_1511, 1.0) &&
-              !ShouldClampSwipeOpacity(StyleMode::kWindows, 0.5),
+    check(ShouldClampSwipeOpacity(SwipeFadeMode::kNone, 0.5) &&
+              !ShouldClampSwipeOpacity(SwipeFadeMode::kNone, 1.0) &&
+              !ShouldClampSwipeOpacity(SwipeFadeMode::kWindows, 0.5),
           "ShouldClampSwipeOpacity");
 
-    check(ShouldApplySignInBackground(StyleMode::kWindows10_1511, false),
-          "1511 signInBg applies normally");
-    check(!ShouldApplySignInBackground(StyleMode::kWindows10_1511, true),
-          "High Contrast suppresses 1511 signInBg");
-    check(!ShouldApplySignInBackground(StyleMode::kWindows, false),
-          "Windows style skips 1511 signInBg");
+    check(ShouldApplySignInBackground(SignInBgMode::kAccent, false) &&
+              ShouldApplySignInBackground(SignInBgMode::kImage, false) &&
+              ShouldApplySignInBackground(SignInBgMode::kCustomColor, false),
+          "signInBg applies normally");
+    check(!ShouldApplySignInBackground(SignInBgMode::kAccent, true),
+          "High Contrast suppresses signInBg");
+    check(!ShouldApplySignInBackground(SignInBgMode::kWindows, false),
+          "kWindows skips signInBg");
+
+    check(!HasAnyLockScreen1511Feature(CurtainMode::kOff,
+                                       SignInBgMode::kWindows,
+                                       SwipeFadeMode::kWindows),
+          "HasAnyLockScreen1511Feature false when all off");
+    check(HasAnyLockScreen1511Feature(CurtainMode::kDimmed,
+                                      SignInBgMode::kWindows,
+                                      SwipeFadeMode::kWindows) &&
+              HasAnyLockScreen1511Feature(CurtainMode::kOff,
+                                          SignInBgMode::kAccent,
+                                          SwipeFadeMode::kWindows) &&
+              HasAnyLockScreen1511Feature(CurtainMode::kOff,
+                                          SignInBgMode::kWindows,
+                                          SwipeFadeMode::kNone),
+          "HasAnyLockScreen1511Feature independent toggles");
 
     check(ShouldShowSignInLayer(false, false), "visible outside LockLayout");
     check(!ShouldShowSignInLayer(true, false),
@@ -1365,6 +1393,78 @@ void run() {
           "visible inside LockLayout behind opaque curtain");
 
     std::printf("LockScreen1511 logic: %u checks passed.\n", checks);
+}
+}
+
+namespace LockAppElementsTest {
+void run() {
+    using namespace LockAppElements;
+    unsigned checks = 0;
+    auto check = [&](bool ok, const char* msg) {
+        if (!ok) {
+            throw std::runtime_error(msg);
+        }
+        ++checks;
+    };
+
+    check(ParseStyleSetting(nullptr) == StyleSetting::kAuto &&
+              ParseStyleSetting(L"auto") == StyleSetting::kAuto &&
+              ParseStyleSetting(L"windows10") == StyleSetting::kWindows10 &&
+              ParseStyleSetting(L"WINDOWS11") == StyleSetting::kWindows11 &&
+              ParseStyleSetting(L"bogus") == StyleSetting::kAuto,
+          "ParseStyleSetting");
+
+    check(ResolveElementStyle(StyleSetting::kWindows10, false, true) ==
+                  ResolvedStyle::kWindows10 &&
+              ResolveElementStyle(StyleSetting::kWindows11, true, false) ==
+                  ResolvedStyle::kWindows11 &&
+              ResolveElementStyle(StyleSetting::kAuto, true, true) ==
+                  ResolvedStyle::kWindows10 &&
+              ResolveElementStyle(StyleSetting::kAuto, false, false) ==
+                  ResolvedStyle::kWindows10 &&
+              ResolveElementStyle(StyleSetting::kAuto, false, true) ==
+                  ResolvedStyle::kWindows11,
+          "ResolveElementStyle matrix");
+
+    const auto w10Sm = Win10MetricsForWidth(400.0);
+    const auto w10Md = Win10MetricsForWidth(1024.0);
+    const auto w10Lg = Win10MetricsForWidth(1920.0);
+    const auto w10Xl = Win10MetricsForWidth(1921.0);
+    const auto w10Uhd = Win10MetricsForWidth(3840.0);
+    check(w10Sm.marginH == 24.0 && w10Sm.detailTopMargin == 32.0 &&
+              w10Sm.detailFontSize == 15.0 && w10Sm.alarmSize == 16.0 &&
+              w10Sm.mediaBottomMargin == 66.0,
+          "Win10MetricsForWidth <601");
+    check(w10Md.marginH == 24.0 && w10Md.detailTopMargin == 40.0 &&
+              w10Md.detailFontSize == 20.0 && w10Md.alarmSize == 16.0 &&
+              w10Md.mediaBottomMargin == 66.0,
+          "Win10MetricsForWidth 601..1366");
+    check(w10Lg.marginH == 36.0 && w10Lg.detailTopMargin == 40.0 &&
+              !w10Lg.detailSemiLight && w10Lg.alarmMarginTop == 48.0 &&
+              w10Lg.mediaBottomMargin == 98.0,
+          "Win10MetricsForWidth 1920 stays in layout3");
+    check(w10Xl.marginH == 72.0 && w10Xl.detailTopMargin == 96.0 &&
+              w10Xl.detailSemiLight && w10Xl.alarmMarginTop == 60.0 &&
+              w10Xl.mediaBottomMargin == 172.0 &&
+              w10Uhd.alarmMarginTop == 60.0,
+          "Win10MetricsForWidth >=1921 layout4");
+
+    const auto w11Sm = Win11MetricsForWidth(500.0);
+    const auto w11Md = Win11MetricsForWidth(1024.0);
+    const auto w11Lg = Win11MetricsForWidth(1600.0);
+    const auto w11Xl = Win11MetricsForWidth(1920.0);
+    check(w11Sm.detailMargin == 24.0 && w11Sm.alarmMarginTop == 22.0,
+          "Win11MetricsForWidth <601");
+    check(w11Md.detailMargin == 32.0 && w11Md.alarmMarginTop == 28.0,
+          "Win11MetricsForWidth 601..1365");
+    check(w11Lg.detailMargin == 32.0 && w11Lg.alarmSize == 24.0 &&
+              w11Lg.alarmMarginLeft == 10.0 && w11Lg.alarmMarginTop == 34.0,
+          "Win11MetricsForWidth 1366..1919");
+    check(w11Xl.detailMargin == 48.0 && w11Xl.detailFontSize == 20.0 &&
+              w11Xl.alarmMarginLeft == 12.0 && w11Xl.alarmMarginTop == 38.0,
+          "Win11MetricsForWidth >=1920");
+
+    std::printf("LockAppElements logic: %u checks passed.\n", checks);
 }
 }
 
@@ -1816,6 +1916,7 @@ int wmain(int argc, wchar_t** argv) {
         XamlStylerTest::run();
         SecondarySlideshowTest::run();
         LockScreen1511Test::run();
+        LockAppElementsTest::run();
         LockAppBridgeTest::run();
         LockScreenVideoLogicTest::run();
         if (argc == 2 && wcscmp(argv[1], L"--rollback-only") == 0) {

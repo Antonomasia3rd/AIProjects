@@ -53,6 +53,8 @@ $lockScreen1511Logic = Get-Excerpt '// [lockscreen1511-logic begin]' '// [locksc
 [System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-lockscreen1511-logic-excerpt.inc'), $lockScreen1511Logic, $encoding)
 $lockAppLogic = Get-Excerpt '// [lockapp-logic begin]' '// [lockapp-logic end]'
 [System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-lockapp-logic-excerpt.inc'), $lockAppLogic, $encoding)
+$lockAppElementsLogic = Get-Excerpt '// [lockappelements-logic begin]' '// [lockappelements-logic end]'
+[System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-lockappelements-logic-excerpt.inc'), $lockAppElementsLogic, $encoding)
 $videoLogic = Get-Excerpt '// [lockscreen-video-logic begin]' '// [lockscreen-video-logic end]'
 [System.IO.File]::WriteAllText((Join-Path $OutputDirectory 'logonui-video-logic-excerpt.inc'), $videoLogic, $encoding)
 $logonResolve = Get-Excerpt '// [logonresolve-resolver begin]' '// [logonresolve-resolver end]'
@@ -219,7 +221,8 @@ if ($SkipResolverTests -or $SkipBinaryScan) {
             }
             $index = Get-Content -LiteralPath $winbindexJson -Raw | ConvertFrom-Json -AsHashtable
             $entry = $index.GetEnumerator() | Where-Object {
-                $_.Value.fileInfo.version -eq '10.0.17763.1217' -and
+                ($_.Value.fileInfo.version -eq '10.0.17763.1217' -or
+                 $_.Value.fileInfo.version -like '10.0.17763.1217 (*') -and
                 $_.Value.fileInfo.machineType -eq 34404
             } | Select-Object -First 1
             if (-not $entry) { throw 'Winbindex has no x64 Windows 10 1809 base Windows.UI.Logon.dll entry' }
