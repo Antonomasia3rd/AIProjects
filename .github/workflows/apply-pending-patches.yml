@@ -34,6 +34,7 @@ jobs:
         env:
           HAS_PATCH_BOT_TOKEN: ${{ secrets.PATCH_BOT_TOKEN != '' }}
           EVENT_NAME: ${{ github.event_name }}
+          TRIGGER_ACTOR: ${{ github.actor }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -42,9 +43,20 @@ jobs:
             echo "::warning::PATCH_BOT_TOKEN is not set; falling back to github.token (pushes made with github.token will not trigger downstream workflows)."
           fi
 
-          if [ "${EVENT_NAME:-}" = "push" ] && [ "$(git log -1 --format=%an)" = "github-actions[bot]" ]; then
-            echo "Skipping push triggered by github-actions[bot] commit to prevent self-retriggering loop."
-            exit 0
+          if [ "${EVENT_NAME:-}" = "push" ]; then
+            head_author="$(git log -1 --format=%an)"
+            head_committer="$(git log -1 --format=%cn)"
+            head_author_email="$(git log -1 --format=%ae)"
+            head_committer_email="$(git log -1 --format=%ce)"
+            if [[ "${TRIGGER_ACTOR:-}" == *"[bot]" ]] ||
+               [[ "$head_author" == *"[bot]" ]] ||
+               [[ "$head_committer" == *"[bot]" ]] ||
+               [ "$head_author_email" = "41898282+github-actions[bot]@users.noreply.github.com" ] ||
+               [ "$head_committer_email" = "41898282+github-actions[bot]@users.noreply.github.com" ] ||
+               git log -1 --format=%B | grep -qx 'Applied-By: apply-pending-patches'; then
+              echo "Skipping push triggered by bot/patch-workflow commit (actor=${TRIGGER_ACTOR:-unknown}, author=${head_author}, committer=${head_committer}) to prevent self-retriggering loop."
+              exit 0
+            fi
           fi
 
           git config user.name "github-actions[bot]"
@@ -99,10 +111,9 @@ jobs:
                [[ "$p_lower" == desktopstub/test*.cmd ]] ||
                [[ "$p_lower" == desktopstub/tools ]] ||
                [[ "$p_lower" == desktopstub/tools/* ]] ||
-               [[ "$p_lower" == legacy/*/build*.cmd ]] ||
-               [[ "$p_lower" == legacy/*/test*.cmd ]] ||
-               [[ "$p_lower" == legacy/*/tools ]] ||
-               [[ "$p_lower" == legacy/*/tools/* ]] ||
+               [[ "$p_lower" =~ ^legacy/(.+/)?build[^/]*\.cmd$ ]] ||
+               [[ "$p_lower" =~ ^legacy/(.+/)?test[^/]*\.cmd$ ]] ||
+               [[ "$p_lower" =~ ^legacy/(.+/)?tools(/.*)?$ ]] ||
                [[ "$p_lower" == legacy/windhawkmods/logonuitweaksresources/test*.ps1 ]] ||
                [[ "$p_lower" == legacy/windhawkmods/logonuitweaksresources/build*.ps1 ]]; then
               return 0
@@ -267,10 +278,11 @@ jobs:
               exit 0
             fi
 
+            trailer="Applied-By: apply-pending-patches"
             if [ ${#commit_messages[@]} -eq 0 ]; then
               printf -v joined '%s, ' "${applied[@]}"
               joined="${joined%, }"
-              git commit -m "Apply pending patch: ${joined} [ci-artifacts-only]"
+              git commit -m "Apply pending patch: ${joined} [ci-artifacts-only]" -m "$trailer"
             else
               subject="${commit_messages[0]}"
               if [ ${#patches_without_commit_msg[@]} -gt 0 ] && [[ "$subject" != *"[ci-artifacts-only]"* ]]; then
@@ -284,9 +296,9 @@ jobs:
                 body+="- Apply pending patch: ${unlabeled}"$'\n'
               done
               if [ -n "$body" ]; then
-                git commit -m "$subject" -m "$body"
+                git commit -m "$subject" -m "${body}"$'\n'"${trailer}"
               else
-                git commit -m "$subject"
+                git commit -m "$subject" -m "$trailer"
               fi
             fi
 
