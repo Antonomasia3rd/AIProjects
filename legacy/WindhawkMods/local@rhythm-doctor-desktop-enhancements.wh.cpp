@@ -2,7 +2,7 @@
 // @id              rhythm-doctor-desktop-enhancements
 // @name            Rhythm Doctor Desktop Enhancements
 // @description     Adds per-window taskbar buttons and live wallpaper tint sync for Rhythm Doctor's desktop window-dance mode
-// @version         0.9.2
+// @version         0.9.3
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         Rhythm Doctor.exe
@@ -3132,6 +3132,8 @@ constexpr wchar_t kMsgAttachName[] =
     L"RhythmDoctorDesktopEnhancements_WallpaperAttach_v1";
 constexpr wchar_t kMsgDetachName[] =
     L"RhythmDoctorDesktopEnhancements_WallpaperDetach_v1";
+constexpr wchar_t kTaskbarSyncEventName[] =
+    L"Local\\RhythmDoctorDesktopEnhancements_TaskbarSync_v1";
 constexpr UINT_PTR kSubclassId = 0x52445750u;
 constexpr UINT_PTR kWatchdogTimerId = 0x52445751u;
 
@@ -4883,16 +4885,36 @@ DWORD WINAPI WallpaperWorkerThread(LPVOID) {
         localPrewarmed = true;
     }
 
+    ULONGLONG lastTaskbarEventMissMs = 0;
+    auto notifyTaskbarSync = [&](bool forceProbe) {
+        ULONGLONG nowMs = GetTickCount64();
+        if (!forceProbe && lastTaskbarEventMissMs != 0 &&
+            (nowMs - lastTaskbarEventMissMs) < 500) {
+            return;
+        }
+        HANDLE hEvt = OpenEventW(
+            EVENT_MODIFY_STATE, FALSE,
+            explorer_wallpaper::kTaskbarSyncEventName);
+        if (hEvt) {
+            SetEvent(hEvt);
+            CloseHandle(hEvt);
+            lastTaskbarEventMissMs = 0;
+        } else {
+            lastTaskbarEventMissMs = nowMs;
+        }
+    };
+
     auto clearExplorerEffect = [&]() {
         if (!ipcWasActive) return;
         ipcWasActive = false;
         ipcHasLast = false;
+        ipc.PublishGameState(false, modeInt, g_wallpaperEffectIntensity,
+                             0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
         HWND worker = nullptr;
         if (probeExplorer(worker)) {
-            ipc.PublishGameState(false, modeInt, g_wallpaperEffectIntensity,
-                                 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
             PostMessageW(worker, wmSync, 0, 0);
         }
+        notifyTaskbarSync(true);
     };
 
     void* activeGameInstance = nullptr;
@@ -4954,33 +4976,39 @@ DWORD WINAPI WallpaperWorkerThread(LPVOID) {
                 (state.paused && g_wallpaperClearOnPause)) {
                 renderer.Hide();
                 clearExplorerEffect();
-            } else if (useExplorer) {
-                renderer.Hide();
+            } else {
                 ULONGLONG nowMs = GetTickCount64();
                 bool changed =
                     !ipcWasActive || !ipcHasLast ||
                     ColorDistanceRgb(state.bgColor, ipcLastColor) > 0.0015f ||
                     (nowMs - ipcLastHeartbeatMs) >= 1000;
                 if (changed) {
+                    const bool risingEdge = !ipcWasActive;
                     ipc.PublishGameState(
                         true, modeInt, g_wallpaperEffectIntensity,
                         state.bgColor.r, state.bgColor.g, state.bgColor.b,
                         defaultDesktopColor.r, defaultDesktopColor.g,
                         defaultDesktopColor.b);
-                    PostMessageW(explorerWorker, wmSync, 0, 0);
+                    if (useExplorer) {
+                        PostMessageW(explorerWorker, wmSync, 0, 0);
+                    }
+                    notifyTaskbarSync(risingEdge);
                     ipcWasActive = true;
                     ipcHasLast = true;
                     ipcLastColor = state.bgColor;
                     ipcLastHeartbeatMs = nowMs;
                 }
-            } else {
-                if (!localPrewarmed) {
-                    renderer.Prewarm(g_wallpaperColorMode);
-                    localPrewarmed = true;
+                if (useExplorer) {
+                    renderer.Hide();
+                } else {
+                    if (!localPrewarmed) {
+                        renderer.Prewarm(g_wallpaperColorMode);
+                        localPrewarmed = true;
+                    }
+                    renderer.RenderColor(state.bgColor, defaultDesktopColor,
+                                         g_wallpaperColorMode,
+                                         g_wallpaperEffectIntensity);
                 }
-                renderer.RenderColor(state.bgColor, defaultDesktopColor,
-                                     g_wallpaperColorMode,
-                                     g_wallpaperEffectIntensity);
             }
         } else {
             if (activeGameInstance != nullptr) {
@@ -5051,7 +5079,7 @@ BOOL Wh_ModInit() {
                    int(g_enableWallpaperSync), int(g_useExplorerComposition));
             return TRUE;
         }
-        Wh_Log(L"EXPLORER-WP: Starting v0.9.2 zero-copy Composition host in explorer.exe");
+        Wh_Log(L"EXPLORER-WP: Starting v0.9.3 zero-copy Composition host in explorer.exe");
         explorer_wallpaper::g_explorerHost.Init();
         return TRUE;
     }
@@ -5225,7 +5253,7 @@ BOOL Wh_ModInit() {
         g_monoStopEvent = monoStop;
         ReleaseSRWLockExclusive(&g_monoLifecycleLock);
     }
-    Wh_Log(L"Started v0.9.2: class=%s uniqueIDs=%d style=%d atCreation=%d "
+    Wh_Log(L"Started v0.9.3: class=%s uniqueIDs=%d style=%d atCreation=%d "
            L"refresh=%d addTab=%d hostSuppress=%d hostClass=%s grace=%lu "
            L"interval=%lu activityLog=%d monitorLog=%d deferOffscreen=%d "
            L"hideOffscreen=%d wallpaperSync=%d wpMode=%s wpIntensity=%d wpFps=%d",
