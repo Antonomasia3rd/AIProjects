@@ -759,7 +759,7 @@ jobs:
 
   desktopstub-draft-beta:
     name: Create draft DesktopStub beta release test
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.desktopstub_draft_beta && inputs.project == 'DesktopStub' && needs.build-windows.result == 'success' && needs.attest-build-provenance.result == 'success' && (needs.test-windows-core.result == 'success' || needs.test-windows-core.result == 'skipped') && (needs.test-windows-content.result == 'success' || needs.test-windows-content.result == 'skipped') }}
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.desktopstub_draft_beta && inputs.project == 'DesktopStub' && needs.build-windows.result == 'success' && needs.attest-build-provenance.result == 'success' && (needs.test-windows-core.result == 'success' || needs.test-windows-core.result == 'skipped') && (needs.test-windows-content.result == 'success' || needs.test-windows-content.result == 'skipped') }}
     needs: [build-windows, attest-build-provenance, test-windows-core, test-windows-content]
     runs-on: windows-2022
     timeout-minutes: 20
