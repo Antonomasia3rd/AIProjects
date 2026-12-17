@@ -251,7 +251,8 @@ export async function setMessageRetentionDays(
   const BATCH_SIZE = 5_000;
   const client = await connectLongRunningClient();
   try {
-    await client.query("SET statement_timeout = 0");
+    await client.query("BEGIN");
+    await client.query("SET LOCAL statement_timeout = 0");
     if (days === 0) {
       while (true) {
         const result = await client.query(
@@ -289,6 +290,10 @@ export async function setMessageRetentionDays(
         if ((result.rowCount ?? 0) < BATCH_SIZE) break;
       }
     }
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
   } finally {
     await client.end().catch(() => undefined);
   }

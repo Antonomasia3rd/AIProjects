@@ -18,7 +18,7 @@ function cleanText (value, budget, limit = 2048) {
     .replace(/\beyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*){0,2}/g, '[Redacted JWT]')
     .replace(/\bBearer\s+[^\s,;]+/gi, 'Bearer [Redacted]')
     .replace(/\b(access[_-]?token|refresh[_-]?token|id[_-]?token|password|client[_-]?secret|authorization)\s*[:=]\s*[^\s;&]+/gi, '$1=[Redacted]')
-  budget.characters -= maximum
+  budget.characters = Math.max(0, budget.characters - text.length)
   return text + (value.length > maximum ? '[Truncated]' : '')
 }
 
