@@ -982,7 +982,9 @@ static bool ReadIniSectionCached(const wchar_t* s, std::vector<IniEntry>& out, b
                 const DWORD err = attr == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
                 const bool missing = attr == INVALID_FILE_ATTRIBUTES &&
                     (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND);
-                if (missing || !g_iniCacheLoaded || !sameProfile) return false;
+                // Callers requesting cacheReady build/reuse validated snapshots
+                // and must observe refresh I/O failures instead of stale bytes.
+                if (cacheReady || missing || !g_iniCacheLoaded || !sameProfile) return false;
             } else {
                 SetIniCacheUnlocked(fresh);
             }
