@@ -3,13 +3,14 @@
 static void TestTileIconUriLifetime()
 {
     bool idle = false;
-    { std::lock_guard<std::mutex> lock(g_gdiPlusMutex); idle = g_gdiPlusUseCount == 0; }
+    auto& gdiState = aip::tile_visual::GdiPlusState();
+    { std::lock_guard<std::mutex> lock(gdiState.mutex); idle = gdiState.useCount == 0; }
     Check(idle, "fresh icon URI regression enters with zero GDI+ scope references");
     if (!idle) return;
     const bool savedKeep = g_keepGdiPlusLoaded.exchange(false);
     ReleaseIdleGdiPlusIfAllowed();
-    { std::lock_guard<std::mutex> lock(g_gdiPlusMutex);
-        Check(g_gdiPlusUseCount == 0 && !g_gdiPlusToken, "fresh icon URI regression starts after GDI+ is fully unloaded"); }
+    { std::lock_guard<std::mutex> lock(gdiState.mutex);
+        Check(gdiState.useCount == 0 && !gdiState.token, "fresh icon URI regression starts after GDI+ is fully unloaded"); }
     const auto directory = aip::GetDirectoryName(g_iniPath) + L"\\IconUriLifetime";
     const bool created = CreateDirectoryW(directory.c_str(), nullptr) != FALSE;
     Check(created, "icon URI regression owns a new private output directory");
@@ -22,8 +23,8 @@ static void TestTileIconUriLifetime()
         media.smtcAppIconLease = std::make_shared<int>(0);
         const auto mediaUri = MediaAppIconUri(directory, media);
         Check(!notesUri.empty() && !mediaUri.empty(), "fresh Notes and media app icon URIs are created without an outer GDI+ scope");
-        { std::lock_guard<std::mutex> lock(g_gdiPlusMutex);
-            Check(g_gdiPlusUseCount == 0 && !g_gdiPlusToken, "icon URI helpers release their GDI+ scopes after destroying temporary images"); }
+        { std::lock_guard<std::mutex> lock(gdiState.mutex);
+            Check(gdiState.useCount == 0 && !gdiState.token, "icon URI helpers release their GDI+ scopes after destroying temporary images"); }
         const auto pathFromUri = [&](const std::wstring& uri) {
             const std::wstring prefix = L"ms-appx:///";
             return uri.compare(0, prefix.size(), prefix) == 0 ? ResolveManifestAssetPath(directory, uri.substr(prefix.size())) : std::wstring{};
