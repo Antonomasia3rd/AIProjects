@@ -363,7 +363,7 @@ test('config, selfUpdate, backfill, and discordClient audit regressions remain i
     'startHistoryImport synchronously reserves guild job entry before first await');
 
   const discordClientSrc = readSrc('discordClient.ts');
-  assert.ok(discordClientSrc.includes('void enqueueGuildAuditTask(guild.id, async () => {\n    if (lifecycleAbort.signal.aborted) return;'),
+  assert.ok(discordClientSrc.includes('!lifecycleAbort.signal.aborted') && discordClientSrc.includes('void enqueueGuildAuditTask(guild.id, async () => {\n    if (!isClientActive()) return;'),
     'GuildAuditLogEntryCreate checks lifecycleAbort.signal.aborted at task start');
 
   assert.ok(configSrc.includes('process.env.NODE_TLS_REJECT_UNAUTHORIZED?.trim() !== "0"'),
