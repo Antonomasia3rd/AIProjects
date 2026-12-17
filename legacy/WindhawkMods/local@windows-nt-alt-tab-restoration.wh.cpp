@@ -615,7 +615,7 @@ std::vector<HWND> RemoveNonTaskWindows(const std::vector<HWND>& list,
         // the tool window has no owner; otherwise it's left out.
         HWND root = hwnd;
         bool skip = false;
-        for (;;) {
+        for (int depth = 0; depth < 64; ++depth) {
             if (ExStyle(root) & WS_EX_APPWINDOW) {
                 break;
             }
@@ -650,7 +650,8 @@ std::vector<HWND> RemoveNonTaskWindows(const std::vector<HWND>& list,
         }
 
         HWND task = popup;
-        while (task && !IsTaskWindow(task, hwndCurrent)) {
+        for (int depth = 0; task && !IsTaskWindow(task, hwndCurrent) && depth < 64;
+             ++depth) {
             task = GetWindow(task, GW_OWNER);
         }
 
@@ -862,7 +863,8 @@ void CALLBACK DrawIconCallBack(HWND hwnd,
     }
 
     for (int i = 0; i < p->cTotal; i++) {
-        for (HWND w = p->tasks[i]; w; w = GetWindow(w, GW_OWNER)) {
+        HWND w = p->tasks[i];
+        for (int depth = 0; w && depth < 64; w = GetWindow(w, GW_OWNER), ++depth) {
             if (w != hwnd) {
                 continue;
             }
@@ -945,7 +947,11 @@ void PaintIconsInSwitchWindow(const std::shared_ptr<SwitchInfo>& p,
         if (!icon && IsWindow(hwnd)) {
             // DSW_GetTopLevelCreatorWindow: the root owner gives the icon.
             HWND root = hwnd;
-            for (HWND owner; (owner = GetWindow(root, GW_OWNER));) {
+            for (int depth = 0; depth < 64; ++depth) {
+                HWND owner = GetWindow(root, GW_OWNER);
+                if (!owner) {
+                    break;
+                }
                 root = owner;
             }
 
@@ -955,7 +961,7 @@ void PaintIconsInSwitchWindow(const std::shared_ptr<SwitchInfo>& p,
                 SendMessageCallbackW(root, WM_QUERYDRAGICON, 0, 0,
                                      DrawIconCallBack,
                                      reinterpret_cast<ULONG_PTR>(g_hwndSwitch));
-                if (g_pswi != p || count > p->cShown) {
+                if (g_pswi != p) {
                     break;
                 }
             }

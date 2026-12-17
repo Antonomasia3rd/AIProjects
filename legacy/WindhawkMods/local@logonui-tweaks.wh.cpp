@@ -41881,14 +41881,14 @@ void Hook(void* displayLogonStatus,
           void* credDisplayMessageInit,
           void* backgroundColorSet) {
     ScopedWindhawkHookTransaction hookTxn;
-    bool anyHook = false;
+    std::vector<void*> registeredTargets;
     auto install = [&](void* target, void* detour, void** original,
                        PCWSTR label) {
         if (!target) {
             return;
         }
         if (GuardedWhSetFunctionHook(target, detour, original)) {
-            anyHook = true;
+            registeredTargets.push_back(target);
         } else {
             ModLog(L"StatusScreen: couldn't hook %s", label);
         }
@@ -41957,9 +41957,13 @@ void Hook(void* displayLogonStatus,
         }
     }
 
-    if (anyHook) {
+    if (!registeredTargets.empty()) {
         if (!GuardedWhApplyHookOperations()) {
-            ModLog(L"LogonUI XAML hooks: Wh_ApplyHookOperations failed");
+            for (void* target : registeredTargets) {
+                GuardedWhRemoveFunctionHook(target);
+            }
+            ModLog(L"LogonUI XAML hooks: Wh_ApplyHookOperations failed; rolled back %lu hook(s)",
+                   static_cast<unsigned long>(registeredTargets.size()));
         }
     }
 }
@@ -48383,8 +48387,9 @@ static bool g_allowCompatibleBuildDiscovery = true;
 static bool g_diagnosticLogging = false;
 
 static bool g_dispatchHookReady = false;
-static bool g_xamlHooksRegistered = false;
-static bool g_xamlHookAttempted = false;
+static std::atomic<bool> g_xamlHooksRegistered{false};
+static std::atomic<bool> g_xamlHookAttempted{false};
+static std::atomic<bool> g_deferredLdrHookPending{false};
 static bool g_scaleOverrideActive = false;
 
 static volatile LONG g_observedNativeScalePercent = 100;
@@ -49558,17 +49563,17 @@ static bool StandaloneModLoaded() {
     return false;
 }
 
-static bool InstallXamlHooks() {
-    if (g_xamlHooksRegistered)
+static bool InstallXamlHooks(std::vector<void*>* outTargets = nullptr) {
+    if (g_xamlHooksRegistered.load(std::memory_order_acquire))
         return true;
-    if (g_xamlHookAttempted)
+    if (g_xamlHookAttempted.load(std::memory_order_acquire))
         return false;
 
     HMODULE xaml = GetModuleHandleW(L"Windows.UI.Xaml.dll");
     if (!xaml)
         return false;
 
-    g_xamlHookAttempted = true;
+    g_xamlHookAttempted.store(true, std::memory_order_release);
 
     // All mods are loaded by the time XAML is.
     if (StandaloneModLoaded()) {
@@ -49579,13 +49584,13 @@ static bool InstallXamlHooks() {
     if (!ResolveXamlTargets(xaml))
         return false;
 
+    std::vector<void*> registeredTargets;
     bool ok = true;
 
     // Register the input hook first. If the scale hook registration were ever
-    // to fail afterward, this hook remains pass-through because
-    // g_scaleOverrideActive is still false.
+    // to fail afterward, roll back all queued hooks.
     if (g_enableInputCoordinateFix) {
-        ok &= HookRva(
+        const bool hooked = HookRva(
             xaml,
             L"ButtonBase::IsValidPointerPosition",
             g_buttonIsValidPointerPositionRva,
@@ -49593,10 +49598,15 @@ static bool InstallXamlHooks() {
                 ButtonIsValidPointerPosition_Hook),
             reinterpret_cast<void**>(
                 &ButtonIsValidPointerPosition_Original));
+        if (hooked && g_buttonIsValidPointerPositionRva) {
+            registeredTargets.push_back(
+                reinterpret_cast<BYTE*>(xaml) + g_buttonIsValidPointerPositionRva);
+        }
+        ok &= hooked;
     }
 
     if (g_enableScaleOverride) {
-        ok &= HookRva(
+        const bool hooked = HookRva(
             xaml,
             L"DXamlCore::QueryScalePercentage",
             g_queryScalePercentageRva,
@@ -49604,9 +49614,24 @@ static bool InstallXamlHooks() {
                 QueryScalePercentage_Hook),
             reinterpret_cast<void**>(
                 &QueryScalePercentage_Original));
+        if (hooked && g_queryScalePercentageRva) {
+            registeredTargets.push_back(
+                reinterpret_cast<BYTE*>(xaml) + g_queryScalePercentageRva);
+        }
+        ok &= hooked;
     }
 
-    g_xamlHooksRegistered = ok;
+    if (!ok) {
+        for (void* target : registeredTargets) {
+            GuardedWhRemoveFunctionHook(target);
+        }
+        registeredTargets.clear();
+    }
+
+    g_xamlHooksRegistered.store(ok, std::memory_order_release);
+    if (outTargets) {
+        *outTargets = std::move(registeredTargets);
+    }
 
     if (ok) {
         ModLog(
@@ -49633,7 +49658,46 @@ using LdrLoadDll_t =
         PHANDLE);
 static LdrLoadDll_t LdrLoadDll_Original = nullptr;
 
+static bool NeedsAccountPictureScaleHook();
 static void HookAccountPictureScaleIfLoaded();
+
+static DWORD WINAPI DeferredLdrHookWorkItem(LPVOID) {
+    struct WorkItemGuard {
+        ~WorkItemGuard() {
+            g_deferredLdrHookPending.store(false, std::memory_order_release);
+            g_calls.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    } workGuard;
+
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return 0;
+    }
+
+    if (!g_xamlHooksRegistered.load(std::memory_order_acquire) &&
+        !g_xamlHookAttempted.load(std::memory_order_acquire) &&
+        GetModuleHandleW(L"Windows.UI.Xaml.dll")) {
+        ScopedWindhawkHookTransaction hookTxn;
+        std::vector<void*> hookedTargets;
+        if (InstallXamlHooks(&hookedTargets)) {
+            if (!GuardedWhApplyHookOperations()) {
+                for (void* target : hookedTargets) {
+                    GuardedWhRemoveFunctionHook(target);
+                }
+                g_xamlHooksRegistered.store(false, std::memory_order_release);
+                ModLog(
+                    L"Failed to apply late Windows.UI.Xaml hook operations; rolled back.");
+            }
+        }
+    }
+
+    // LogonUX's account pictures follow the custom scale from its first view
+    // on; run off LdrLoadDll so LoadLibraryExW cannot deadlock on the loader lock.
+    if (!g_unloading.load(std::memory_order_acquire)) {
+        HookAccountPictureScaleIfLoaded();
+    }
+
+    return 0;
+}
 
 static NTSTATUS NTAPI LdrLoadDll_Hook(
     PWSTR pathToFile,
@@ -49649,25 +49713,21 @@ static NTSTATUS NTAPI LdrLoadDll_Hook(
             moduleFileName,
             moduleHandle);
 
-    if (status >= 0 &&
-        !g_xamlHooksRegistered &&
-        GetModuleHandleW(L"Windows.UI.Xaml.dll")) {
-
-        ScopedWindhawkHookTransaction hookTxn;
-        bool registered = InstallXamlHooks();
-        if (registered) {
-            BOOL applied = GuardedWhApplyHookOperations();
-            if (!applied) {
-                ModLog(
-                    L"Failed to apply late Windows.UI.Xaml hook operations.");
+    if (status >= 0 && !g_unloading.load(std::memory_order_acquire)) {
+        const bool needXaml =
+            !g_xamlHooksRegistered.load(std::memory_order_acquire) &&
+            !g_xamlHookAttempted.load(std::memory_order_acquire) &&
+            GetModuleHandleW(L"Windows.UI.Xaml.dll") != nullptr;
+        const bool needAccountPic = NeedsAccountPictureScaleHook();
+        if ((needXaml || needAccountPic) &&
+            !g_deferredLdrHookPending.exchange(true, std::memory_order_acq_rel)) {
+            g_calls.fetch_add(1, std::memory_order_acq_rel);
+            if (!QueueUserWorkItem(DeferredLdrHookWorkItem, nullptr,
+                                   WT_EXECUTEDEFAULT)) {
+                g_deferredLdrHookPending.store(false, std::memory_order_release);
+                g_calls.fetch_sub(1, std::memory_order_acq_rel);
             }
         }
-    }
-
-    // LogonUX's account pictures follow the custom scale from its first view
-    // on; the hook thread may only get to it after the first pictures.
-    if (status >= 0) {
-        HookAccountPictureScaleIfLoaded();
     }
 
     return status;
@@ -50021,6 +50081,11 @@ void HookAccountPictureScale(HMODULE logonUx) {
         return;
     }
     ModLog(L"Custom scale: account pictures follow the custom scale");
+}
+
+static bool NeedsAccountPictureScaleHook() {
+    return !g_accountPictureClaimed.load(std::memory_order_acquire) &&
+           GetModuleHandleW(L"Windows.UI.Logon.dll") != nullptr;
 }
 
 static void HookAccountPictureScaleIfLoaded() {
@@ -62294,12 +62359,15 @@ void Stop() {
     if (g_stopEvent) {
         SetEvent(g_stopEvent);
     }
+    bool watcherExited = true;
     if (g_watcherThread) {
         if (WaitForSingleObject(g_watcherThread, 4000) != WAIT_OBJECT_0) {
+            watcherExited = false;
             MarkCallbackRevocationFailure(L"LockAppHost watcher exit");
+        } else {
+            CloseHandle(g_watcherThread);
+            g_watcherThread = nullptr;
         }
-        CloseHandle(g_watcherThread);
-        g_watcherThread = nullptr;
     }
     const HWND core = g_coreHwnd.load(std::memory_order_acquire);
     const bool hadActiveState =
@@ -62339,13 +62407,16 @@ void Stop() {
     }
     LockScreen::StopVideoPlayer();
     LockScreen::StopPowerWatch();
-    if (g_cleanupDoneEvent) {
-        CloseHandle(g_cleanupDoneEvent);
-        g_cleanupDoneEvent = nullptr;
-    }
-    if (g_stopEvent) {
-        CloseHandle(g_stopEvent);
-        g_stopEvent = nullptr;
+    if (!g_callbackRevocationFailed.load(std::memory_order_acquire) &&
+        watcherExited) {
+        if (g_cleanupDoneEvent) {
+            CloseHandle(g_cleanupDoneEvent);
+            g_cleanupDoneEvent = nullptr;
+        }
+        if (g_stopEvent) {
+            CloseHandle(g_stopEvent);
+            g_stopEvent = nullptr;
+        }
     }
 }
 

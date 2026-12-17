@@ -298,6 +298,7 @@ SkiaPaintSetBlendMode_t g_skiaPaintSetBlendMode = nullptr;
 
 HMODULE g_loadedDcomp = nullptr;
 HMODULE g_loadedDxgi = nullptr;
+HMODULE g_loadedDwmapi = nullptr;
 
 // State & lifecycle synchronization.
 SRWLOCK g_stateLock = SRWLOCK_INIT;
@@ -319,6 +320,7 @@ std::atomic<bool> g_modulePinned{false};
 std::atomic<bool> g_keptLiveDcompObjects{false};
 std::atomic<bool> g_skiaHooksAttempted{false};
 std::atomic<bool> g_skiaHooksActive{false};
+std::atomic<bool> g_skiaInitQueued{false};
 std::atomic<int> g_canvasLogicalWidth{0};
 std::atomic<int> g_canvasLogicalHeight{0};
 
@@ -1072,16 +1074,23 @@ void EnsureWindowSubclassed(HWND root) {
     }
 
     bool alreadySubclassed = false;
-    bool hookAlreadyPending = false;
+    bool reservedHookSlot = false;
     {
         SrwExclusiveGuard guard(g_stateLock);
         alreadySubclassed =
             std::find(g_subclassedWindows.begin(), g_subclassedWindows.end(), root) !=
             g_subclassedWindows.end();
-        for (const auto& entry : g_pendingUiHooks) {
-            if (entry.threadId == tid) {
-                hookAlreadyPending = true;
-                break;
+        if (!alreadySubclassed && !g_unloading.load(std::memory_order_acquire)) {
+            bool hookAlreadyPending = false;
+            for (const auto& entry : g_pendingUiHooks) {
+                if (entry.threadId == tid) {
+                    hookAlreadyPending = true;
+                    break;
+                }
+            }
+            if (!hookAlreadyPending) {
+                g_pendingUiHooks.push_back(PendingThreadHook{tid, nullptr});
+                reservedHookSlot = true;
             }
         }
     }
@@ -1091,29 +1100,27 @@ void EnsureWindowSubclassed(HWND root) {
         return;
     }
 
-    if (!hookAlreadyPending) {
+    if (reservedHookSlot) {
         HHOOK hook = SetWindowsHookExW(WH_GETMESSAGE, OneShotUiAttachGetMsgProc, nullptr, tid);
-        if (hook) {
-            bool keepHook = false;
-            {
-                SrwExclusiveGuard guard(g_stateLock);
-                bool duplicate = false;
-                for (const auto& entry : g_pendingUiHooks) {
-                    if (entry.threadId == tid) {
-                        duplicate = true;
-                        break;
+        bool keepHook = false;
+        {
+            SrwExclusiveGuard guard(g_stateLock);
+            for (auto it = g_pendingUiHooks.begin(); it != g_pendingUiHooks.end(); ++it) {
+                if (it->threadId == tid && it->hook == nullptr) {
+                    if (hook && !g_unloading.load(std::memory_order_acquire)) {
+                        it->hook = hook;
+                        keepHook = true;
+                    } else {
+                        g_pendingUiHooks.erase(it);
                     }
-                }
-                if (!g_unloading.load(std::memory_order_acquire) && !duplicate) {
-                    g_pendingUiHooks.push_back(PendingThreadHook{tid, hook});
-                    keepHook = true;
+                    break;
                 }
             }
-            if (keepHook) {
-                PostMessageW(root, kMsgAttachAndSyncSubclass, 0, 0);
-            } else {
-                UnhookWindowsHookEx(hook);
-            }
+        }
+        if (keepHook) {
+            PostMessageW(root, kMsgAttachAndSyncSubclass, 0, 0);
+        } else if (hook) {
+            UnhookWindowsHookEx(hook);
         }
     }
 }
@@ -1676,6 +1683,35 @@ void TryInitSkiaHooks(bool applyImmediately) {
         finalizerHooked ? 1 : 0);
 }
 
+DWORD WINAPI DeferredSkiaHooksInitWorkItem(LPVOID /*param*/) {
+    struct Guard {
+        ~Guard() {
+            g_skiaInitQueued.store(false, std::memory_order_release);
+            g_activeHookCalls.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    } guard;
+    if (!g_unloading.load(std::memory_order_acquire)) {
+        TryInitSkiaHooks(true);
+    }
+    return 0;
+}
+
+void QueueDeferredSkiaHooksInit() {
+    if (g_skiaHooksActive.load(std::memory_order_acquire) ||
+        g_skiaHooksAttempted.load(std::memory_order_acquire) ||
+        g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (g_skiaInitQueued.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    g_activeHookCalls.fetch_add(1, std::memory_order_acq_rel);
+    if (!QueueUserWorkItem(DeferredSkiaHooksInitWorkItem, nullptr, WT_EXECUTEDEFAULT)) {
+        g_skiaInitQueued.store(false, std::memory_order_release);
+        g_activeHookCalls.fetch_sub(1, std::memory_order_acq_rel);
+    }
+}
+
 void RefreshAllVisualsAndWindows(bool restoring, bool triggerRedraw = true) {
     if (!restoring) {
         TryInitSkiaHooks(true);
@@ -1837,7 +1873,7 @@ HRESULT STDMETHODCALLTYPE DxgiCreateSwapChainForHwnd_Hook(
         self && pDevice && pDesc && ppSwapChain &&
         hWnd && IsWindow(hWnd) && pid == GetCurrentProcessId() &&
         isWindowed) {
-        TryInitSkiaHooks(true);
+        QueueDeferredSkiaHooksInit();
         UpdateCanvasLogicalSize(hWnd);
         const ModSettings settings = GetSettingsSnapshot();
 
@@ -2140,6 +2176,10 @@ BOOL Wh_ModInit() {
 
     HMODULE hDwmapi = GetModuleHandleW(L"dwmapi.dll");
     if (!hDwmapi) {
+        hDwmapi = LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        g_loadedDwmapi = hDwmapi;
+    }
+    if (!hDwmapi) {
         Wh_Log(L"Metrolist DWM Backdrop: dwmapi.dll is unavailable.");
         return FALSE;
     }
@@ -2215,6 +2255,10 @@ void Wh_ModUninit() {
     }
 
     if (!g_modulePinned.load(std::memory_order_acquire)) {
+        if (g_loadedDwmapi) {
+            FreeLibrary(g_loadedDwmapi);
+            g_loadedDwmapi = nullptr;
+        }
         if (g_loadedDxgi) {
             FreeLibrary(g_loadedDxgi);
             g_loadedDxgi = nullptr;

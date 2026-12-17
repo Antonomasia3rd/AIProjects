@@ -361,7 +361,7 @@ powercfg /setactive SCHEME_CURRENT
       Trigger Screen Off using the selected method when the laptop lid closes.
       Requires Windows' native lid-close action to be set to "Do nothing".
   - instantBlackout: false
-    $name: Instant blackout overlay (optional)
+    $name: Instant blackout overlay (non-native)
     $description: >-
       Show a temporary pitch-black topmost overlay during the idle handoff in
       "Native Idle Without Sleep" mode until the panel hardware powers off.
@@ -820,7 +820,16 @@ HANDLE g_workerThread = nullptr;
 // dwm.exe (uDWM.dll) state
 UdwmProcessAsyncDwmMessage_t g_pUdwmProcessAsyncOriginal = nullptr;
 std::atomic<void*> g_pDwmWindowList{nullptr};
+std::atomic<DWORD> g_dwmMessageThreadId{0};
 std::atomic<int> g_dwmHooksInFlight{0};
+SRWLOCK g_dwmMarshalLock = SRWLOCK_INIT;
+struct DwmRotationMarshalState {
+    bool pending = false;
+    bool entering = false;
+    HRESULT hr = E_PENDING;
+    HANDLE doneEvent = nullptr;
+};
+DwmRotationMarshalState g_dwmRotationMarshal{};
 
 // svchost (umpo.dll) state
 UmpoAlpcSendPortMessage_t g_pUmpoAlpcSendPortMessage = nullptr;
@@ -1751,11 +1760,63 @@ HRESULT WINAPI UdwmProcessAsyncDwmMessage_Hook(void* pThis,
     g_dwmHooksInFlight.fetch_add(1, std::memory_order_acq_rel);
     if (pThis) {
         g_pDwmWindowList.store(pThis, std::memory_order_release);
+        g_dwmMessageThreadId.store(GetCurrentThreadId(),
+                                   std::memory_order_release);
     }
     const HRESULT hr =
         g_pUdwmProcessAsyncOriginal(pThis, dwmCmd, pvData, cbData, bFlag);
     g_dwmHooksInFlight.fetch_sub(1, std::memory_order_acq_rel);
     return hr;
+}
+
+HRESULT DispatchDwmRotationModeChangeOnDwmThread(void* pWindowList,
+                                                 bool entering) {
+    MilCmdNotifyRotationModeChange msg{};
+    msg.type = kMilCmdNotifyRotationModeChange;
+    msg.fEntering = entering ? 1u : 0u;
+    // 5th arg (bFlag / fKernel) MUST be true: kernel-originated DWMCMDs like
+    // MILCMD_DWM_REDIRECTION_NOTIFYROTATIONMODECHANGE (0x40000038) are only
+    // dispatched on the trusted kernel branch; false returns E_NOTIMPL.
+    return g_pUdwmProcessAsyncOriginal(
+        pWindowList, kMilCmdNotifyRotationModeChange, &msg,
+        static_cast<UINT32>(sizeof(msg)), true);
+}
+
+// Runs on uDWM's message/composition thread via a one-shot WH_GETMESSAGE
+// hook so CWindowList::ProcessAsyncDwmMessage is never invoked off-thread.
+LRESULT CALLBACK DwmRotationGetMsgProc(int code, WPARAM wParam, LPARAM lParam) {
+    if (code >= 0) {
+        g_dwmHooksInFlight.fetch_add(1, std::memory_order_acq_rel);
+        if (!g_unhooking.load(std::memory_order_acquire)) {
+            bool shouldRun = false;
+            bool entering = false;
+            AcquireSRWLockExclusive(&g_dwmMarshalLock);
+            if (g_dwmRotationMarshal.pending) {
+                g_dwmRotationMarshal.pending = false;
+                entering = g_dwmRotationMarshal.entering;
+                shouldRun = true;
+            }
+            ReleaseSRWLockExclusive(&g_dwmMarshalLock);
+
+            if (shouldRun) {
+                void* pWindowList =
+                    g_pDwmWindowList.load(std::memory_order_acquire);
+                HRESULT hr = E_PENDING;
+                if (pWindowList && g_pUdwmProcessAsyncOriginal) {
+                    hr = DispatchDwmRotationModeChangeOnDwmThread(
+                        pWindowList, entering);
+                }
+                AcquireSRWLockExclusive(&g_dwmMarshalLock);
+                g_dwmRotationMarshal.hr = hr;
+                if (g_dwmRotationMarshal.doneEvent) {
+                    SetEvent(g_dwmRotationMarshal.doneEvent);
+                }
+                ReleaseSRWLockExclusive(&g_dwmMarshalLock);
+            }
+        }
+        g_dwmHooksInFlight.fetch_sub(1, std::memory_order_acq_rel);
+    }
+    return CallNextHookEx(nullptr, code, wParam, lParam);
 }
 
 HRESULT InvokeDwmRotationModeChange(bool entering,
@@ -1774,19 +1835,83 @@ HRESULT InvokeDwmRotationModeChange(bool entering,
         return E_ABORT;
     }
     void* pWindowList = g_pDwmWindowList.load(std::memory_order_acquire);
-    if (!pWindowList || !g_pUdwmProcessAsyncOriginal) {
+    const DWORD dwmTid =
+        g_dwmMessageThreadId.load(std::memory_order_acquire);
+    if (!pWindowList || !g_pUdwmProcessAsyncOriginal || dwmTid == 0) {
         g_dwmHooksInFlight.fetch_sub(1, std::memory_order_acq_rel);
         return E_PENDING;
     }
-    MilCmdNotifyRotationModeChange msg{};
-    msg.type = kMilCmdNotifyRotationModeChange;
-    msg.fEntering = entering ? 1u : 0u;
-    // 5th arg (bFlag / fKernel) MUST be true: kernel-originated DWMCMDs like
-    // MILCMD_DWM_REDIRECTION_NOTIFYROTATIONMODECHANGE (0x40000038) are only
-    // dispatched on the trusted kernel branch; false returns E_NOTIMPL.
-    const HRESULT hr = g_pUdwmProcessAsyncOriginal(
-        pWindowList, kMilCmdNotifyRotationModeChange, &msg,
-        static_cast<UINT32>(sizeof(msg)), true);
+
+    HRESULT hr = E_PENDING;
+    if (GetCurrentThreadId() == dwmTid) {
+        hr = DispatchDwmRotationModeChangeOnDwmThread(pWindowList, entering);
+    } else {
+        HANDLE doneEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!doneEvent) {
+            const DWORD err = GetLastError();
+            g_dwmHooksInFlight.fetch_sub(1, std::memory_order_acq_rel);
+            return HRESULT_FROM_WIN32(err);
+        }
+        AcquireSRWLockExclusive(&g_dwmMarshalLock);
+        g_dwmRotationMarshal.pending = true;
+        g_dwmRotationMarshal.entering = entering;
+        g_dwmRotationMarshal.hr = E_PENDING;
+        g_dwmRotationMarshal.doneEvent = doneEvent;
+        ReleaseSRWLockExclusive(&g_dwmMarshalLock);
+
+        HHOOK hook = SetWindowsHookExW(WH_GETMESSAGE,
+                                       DwmRotationGetMsgProc, nullptr,
+                                       dwmTid);
+        if (!hook) {
+            const DWORD err = GetLastError();
+            AcquireSRWLockExclusive(&g_dwmMarshalLock);
+            g_dwmRotationMarshal.pending = false;
+            g_dwmRotationMarshal.doneEvent = nullptr;
+            ReleaseSRWLockExclusive(&g_dwmMarshalLock);
+            CloseHandle(doneEvent);
+            g_dwmHooksInFlight.fetch_sub(1, std::memory_order_acq_rel);
+            return HRESULT_FROM_WIN32(err);
+        }
+
+        // Wake uDWM's message loop so DwmRotationGetMsgProc runs promptly.
+        EnumThreadWindows(
+            dwmTid,
+            [](HWND hwnd, LPARAM) -> BOOL {
+                PostMessageW(hwnd, WM_NULL, 0, 0);
+                return FALSE;
+            },
+            0);
+        PostThreadMessageW(dwmTid, WM_NULL, 0, 0);
+
+        DWORD waitResult = WAIT_TIMEOUT;
+        if (!allowDuringUnload && g_stopEvent) {
+            HANDLE waits[2] = {g_stopEvent, doneEvent};
+            const DWORD wr = WaitForMultipleObjects(2, waits, FALSE, 1500);
+            if (wr == WAIT_OBJECT_0 + 1) {
+                waitResult = WAIT_OBJECT_0;
+            } else if (wr == WAIT_OBJECT_0) {
+                waitResult = WAIT_ABANDONED;
+            }
+        } else {
+            waitResult = WaitForSingleObject(doneEvent, 1500);
+        }
+
+        UnhookWindowsHookEx(hook);
+
+        AcquireSRWLockExclusive(&g_dwmMarshalLock);
+        g_dwmRotationMarshal.pending = false;
+        if (waitResult == WAIT_OBJECT_0) {
+            hr = g_dwmRotationMarshal.hr;
+        } else if (waitResult == WAIT_ABANDONED) {
+            hr = E_ABORT;
+        } else {
+            hr = HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+        }
+        g_dwmRotationMarshal.doneEvent = nullptr;
+        ReleaseSRWLockExclusive(&g_dwmMarshalLock);
+
+        CloseHandle(doneEvent);
+    }
     g_dwmHooksInFlight.fetch_sub(1, std::memory_order_acq_rel);
     LogInfo(L"[dwm] RotationModeChange(entering=%d) -> 0x%08lX",
             entering ? 1 : 0, static_cast<unsigned long>(hr));
