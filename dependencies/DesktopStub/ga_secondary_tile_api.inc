@@ -632,12 +632,12 @@ static void StartNextLogoRefresh()
                 Log(L"[!] Source tile %ls artwork refresh skipped: %ls", state.id.c_str(), error.c_str()); continue;
             }
             state.expectedLogos = aip::tile_visual::LogoUris(logos);
-            logoRefreshExpected[state.id] = state.expectedLogos;
-            appearanceRefreshExpected[state.id] = state.expectedAppearance;
             const auto before = ReadLogos(state.tile);
             LogLogoMetadata(state.id, before);
             if (aip::tile_visual::SamePublishedLogos(before, state.expectedLogos) &&
                 aip::content::SamePublishedTileAppearance(ReadAppearance(state.tile), state.expectedAppearance)) continue;
+            logoRefreshExpected[state.id] = state.expectedLogos;
+            appearanceRefreshExpected[state.id] = state.expectedAppearance;
             // This is the existing FindAllAsync object. Preserve its ID, name,
             // arguments and current Start placement. Only configured logos,
             // background and branding are refreshed. No pin or

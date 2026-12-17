@@ -141,6 +141,12 @@ class ActualTransport final : public Transport {
     }
 public:
     explicit ActualTransport(GatewayLoginPacer* pacer = nullptr) : pacer_(pacer) {}
+    bool IsHealthy() const override {
+        const auto mode = NormalizeTransportMode(IniReadS(L"general", L"transport_mode", L"ipc"));
+        if (mode == L"gateway") return gateway_ && gateway_->IsConnected();
+        if (mode == L"auto") return (ipc_ && ipc_->IsConnected()) || (gateway_ && gateway_->IsConnected());
+        return ipc_ && ipc_->IsConnected();
+    }
     // Gateway mode and auto-mode Gateway fallback log in here rather than in
     // Send: READY can take longer than the update deadline. The Gateway's
     // own connect, HELLO and READY timeouts bound the login, and Stop or
@@ -202,7 +208,7 @@ public:
             try {
                 gateway_->SetPresence(activity, status);
             } catch (...) {
-                if (gateway_) gateway_->Close();
+                if (gateway_ && !gateway_->IsConnected()) gateway_->Close();
                 throw;
             }
         };
@@ -286,8 +292,25 @@ struct Service::Impl {
     mutable std::mutex lifecycle;
     mutable std::mutex statePointer;
 
+    static bool SameSnapshotContent(const Snapshot& a, const Snapshot& b) {
+        return a.phase == b.phase &&
+            a.running == b.running &&
+            a.sendingEnabled == b.sendingEnabled &&
+            a.name == b.name &&
+            a.details == b.details &&
+            a.state == b.state &&
+            a.status == b.status &&
+            a.error == b.error &&
+            a.activityJson == b.activityJson;
+    }
     static void Publish(const std::shared_ptr<State>& state, Snapshot snapshot) {
         std::lock_guard<std::mutex> lock(state->mutex);
+        snapshot.revision = state->snapshot.revision + 1;
+        state->snapshot = std::move(snapshot);
+    }
+    static void PublishIfChanged(const std::shared_ptr<State>& state, Snapshot snapshot) {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (SameSnapshotContent(state->snapshot, snapshot)) return;
         snapshot.revision = state->snapshot.revision + 1;
         state->snapshot = std::move(snapshot);
     }
@@ -299,6 +322,11 @@ struct Service::Impl {
         Options current;
         std::uint64_t generation = 0;
         Snapshot snapshot;
+        bool hasSentPayload = false;
+        std::string lastSentActivity;
+        std::wstring lastSentStatus;
+        std::chrono::steady_clock::time_point lastSentAt{};
+        constexpr auto kPresenceKeepaliveInterval = std::chrono::seconds(60);
         try {
             for (;;) {
                 if (state->stop.load()) break;
@@ -306,6 +334,9 @@ struct Service::Impl {
                 if (requested != generation) {
                     transport.reset();
                     pacer = GatewayLoginPacer();
+                    hasSentPayload = false;
+                    lastSentActivity.clear();
+                    lastSentStatus.clear();
                     { std::lock_guard<std::mutex> lock(state->mutex); current = state->options; }
                     generation = requested;
                     g_iniPath = current.profilePath;
@@ -327,34 +358,51 @@ struct Service::Impl {
                     if (!current.sendEnabled) {
                         snapshot.phase = Phase::Preview;
                     } else {
-                        snapshot.phase = Phase::Sending;
-                        Publish(state, snapshot);
-                        const Cancel abort = [state, generation] {
-                            return state->stop.load() || state->generation.load() != generation;
-                        };
-                        if (!transport) transport = current.transportFactory ? current.transportFactory() : std::unique_ptr<Transport>(new ActualTransport(&pacer));
-                        if (!transport) throw std::runtime_error("Transport factory returned no transport.");
-                        transport->Prepare(snapshot.activityJson, snapshot.status, abort);
-                        if (abort()) throw std::runtime_error("Presence update cancelled or timed out.");
-                        // The update deadline starts once connection setup is done.
-                        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(current.operationTimeoutMs);
-                        const Cancel cancel = [abort, deadline] {
-                            return abort() || std::chrono::steady_clock::now() >= deadline;
-                        };
-                        transport->Send(snapshot.activityJson, snapshot.status, cancel);
-                        if (cancel()) throw std::runtime_error("Presence update cancelled or timed out.");
+                        const auto now = std::chrono::steady_clock::now();
+                        const bool transportHealthy = transport && transport->IsHealthy();
+                        const bool payloadChanged = !hasSentPayload ||
+                            snapshot.activityJson != lastSentActivity ||
+                            snapshot.status != lastSentStatus;
+                        const bool keepaliveDue = hasSentPayload && (now - lastSentAt) >= kPresenceKeepaliveInterval;
+                        const bool needSend = !transportHealthy || payloadChanged || keepaliveDue;
+                        if (needSend) {
+                            if (!hasSentPayload || !transportHealthy) {
+                                snapshot.phase = Phase::Sending;
+                                PublishIfChanged(state, snapshot);
+                            }
+                            const Cancel abort = [state, generation] {
+                                return state->stop.load() || state->generation.load() != generation;
+                            };
+                            if (!transport) transport = current.transportFactory ? current.transportFactory() : std::unique_ptr<Transport>(new ActualTransport(&pacer));
+                            if (!transport) throw std::runtime_error("Transport factory returned no transport.");
+                            transport->Prepare(snapshot.activityJson, snapshot.status, abort);
+                            if (abort()) throw std::runtime_error("Presence update cancelled or timed out.");
+                            // The update deadline starts once connection setup is done.
+                            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(current.operationTimeoutMs);
+                            const Cancel cancel = [abort, deadline] {
+                                return abort() || std::chrono::steady_clock::now() >= deadline;
+                            };
+                            transport->Send(snapshot.activityJson, snapshot.status, cancel);
+                            if (cancel()) throw std::runtime_error("Presence update cancelled or timed out.");
+                            hasSentPayload = true;
+                            lastSentActivity = snapshot.activityJson;
+                            lastSentStatus = snapshot.status;
+                            lastSentAt = std::chrono::steady_clock::now();
+                        }
                         snapshot.phase = Phase::Active;
                     }
                 } catch (const std::exception& error) {
+                    hasSentPayload = false;
                     snapshot.phase = Phase::Error;
                     snapshot.error = Utf8ToWide(error.what());
                     if (pacer.CredentialRejected()) transport.reset();
                 } catch (...) {
+                    hasSentPayload = false;
                     snapshot.phase = Phase::Error;
                     snapshot.error = L"Unexpected presence provider failure.";
                     transport.reset();
                 }
-                if (state->generation.load() == generation) Publish(state, snapshot);
+                if (state->generation.load() == generation) PublishIfChanged(state, snapshot);
                 std::unique_lock<std::mutex> lock(state->mutex);
                 state->changed.wait_for(lock, std::chrono::milliseconds(current.refreshMs), [&] {
                     return state->stop.load() || state->generation.load() != generation;

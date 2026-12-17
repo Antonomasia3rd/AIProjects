@@ -4,7 +4,7 @@
 #include <mutex>
 struct ContentKuroProvider {
     using HealthConfiguration=aip::source_health::Configuration;
-    struct HealthControl {std::mutex mutex;aip::source_health::Tracker tracker;std::optional<aip::kuro::Snapshot> lastGood,lastFailure;};
+    struct HealthControl {std::mutex mutex;aip::source_health::Tracker tracker;std::optional<aip::kuro::Snapshot> lastGood,lastFailure;unsigned rejectedStreak=0;std::uint64_t nextRetryAllowedAt=0;};
     aip::content::AsyncSource<aip::kuro::Snapshot> source;
     std::wstring key,accountKey,immediateError;bool waitExpired=false;
     std::shared_ptr<std::atomic<std::uint64_t>> sequence=std::make_shared<std::atomic<std::uint64_t>>(0);
@@ -40,7 +40,23 @@ struct ContentKuroProvider {
 #else
         transport=aip::FetchHttpBytes;decoder=aip::kuro::detail::DecodeNativeCredential;
 #endif
-        source.Request(requested,std::chrono::milliseconds(static_cast<long long>((std::max)(30,cfg.refreshSeconds))*1000),
+        long long intervalMs=static_cast<long long>((std::max)(30,cfg.refreshSeconds))*1000LL;
+        {
+            std::lock_guard<std::mutex> lock(health->mutex);
+            if(force){
+                health->rejectedStreak=0;
+                health->nextRetryAllowedAt=0;
+            }else if(health->nextRetryAllowedAt>0){
+                const auto now=Now();
+                if(now<health->nextRetryAllowedAt)return;
+                static const long long kRejectedBackoffMs[]={300000LL,900000LL,3600000LL,21600000LL};
+                const std::size_t idx=health->rejectedStreak>0
+                    ?(std::min)(static_cast<std::size_t>(health->rejectedStreak-1),sizeof(kRejectedBackoffMs)/sizeof(kRejectedBackoffMs[0])-1)
+                    :0;
+                intervalMs=(std::max)(intervalMs,kRejectedBackoffMs[idx]);
+            }
+        }
+        source.Request(requested,std::chrono::milliseconds(intervalMs),
             [cfg,transport,decoder,clock,counter=sequence,control=health](const aip::content::AsyncSource<aip::kuro::Snapshot>::Cancel& canceled){
                 aip::kuro::Snapshot result;
                 try{result=aip::kuro::Fetch(cfg,transport,decoder,[canceled]{return !g_running.load()||canceled();});}
@@ -50,8 +66,20 @@ struct ContentKuroProvider {
                 if(!canceled()&&g_running.load()){
                     const auto outcome=Outcome(result);const auto completedAt=clock();std::lock_guard<std::mutex> lock(control->mutex);
                     control->tracker.Observe(result.refreshSequence,outcome,completedAt);
-                    if(outcome==aip::source_health::Outcome::Success){control->lastGood=result;control->lastFailure.reset();}
-                    else if(outcome!=aip::source_health::Outcome::None)control->lastFailure=result;
+                    if(outcome==aip::source_health::Outcome::Success){
+                        control->lastGood=result;control->lastFailure.reset();
+                        control->rejectedStreak=0;control->nextRetryAllowedAt=0;
+                    }else if(outcome!=aip::source_health::Outcome::None){
+                        control->lastFailure=result;
+                        if(outcome==aip::source_health::Outcome::Rejected){
+                            ++control->rejectedStreak;
+                            static const std::uint64_t kRejectedBackoffMs[]={300000ULL,900000ULL,3600000ULL,21600000ULL};
+                            const std::size_t idx=(std::min)(static_cast<std::size_t>(control->rejectedStreak-1),sizeof(kRejectedBackoffMs)/sizeof(kRejectedBackoffMs[0])-1);
+                            control->nextRetryAllowedAt=completedAt+kRejectedBackoffMs[idx];
+                        }else{
+                            control->rejectedStreak=0;control->nextRetryAllowedAt=0;
+                        }
+                    }
                 }return result;
             },WakePollThread,force);
         if(synchronous&&!source.Wait(requested,std::chrono::milliseconds(static_cast<long long>((std::max)(1,cfg.timeoutSeconds))*1000+1000))){waitExpired=true;source.CancelPending();}

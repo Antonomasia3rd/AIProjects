@@ -129,7 +129,7 @@ struct PendingRequest {
     OVERLAPPED overlapped{};std::array<unsigned char,128> input{},output{};
     ~PendingRequest(){if(overlapped.hEvent)CloseHandle(overlapped.hEvent);}
 };
-struct PendingState {std::mutex mutex;std::array<std::unique_ptr<PendingRequest>,16> requests;};
+struct PendingState {std::mutex mutex;std::array<std::unique_ptr<PendingRequest>,16> requests;std::array<bool,16> reserved{};std::array<std::wstring,16> activePaths;};
 inline PendingState& Pending(){
     // A broken driver may ignore cancellation. Keep its buffers/OVERLAPPED and
     // handle alive until completion (or process teardown), bounded to 16 slots.
@@ -142,18 +142,39 @@ inline void Reap(PendingState& pending){
     }
 }
 inline bool Outstanding(const PendingState& pending,const std::wstring& path){
-    for(const auto& request:pending.requests)if(request&&request->path==path)return true;return false;
+    for(std::size_t i=0;i<pending.requests.size();++i){
+        if(pending.requests[i]&&pending.requests[i]->path==path)return true;
+        if(pending.reserved[i]&&pending.activePaths[i]==path)return true;
+    }
+    return false;
 }
 template<class Input,class Output> bool Query(PendingState& pending,const std::shared_ptr<DeviceHandle>& device,const std::wstring& path,
     DWORD code,const Input& input,Output& output,const CollectOptions& options,std::uint64_t deadline){
     static_assert(sizeof(Input)<=128&&sizeof(Output)<=128,"Battery query buffers are bounded");
     if(Stopped(options,deadline)){SetLastError(Canceled(options)?ERROR_OPERATION_ABORTED:ERROR_TIMEOUT);return false;}
+    std::size_t slotIndex=pending.requests.size();
     {
         std::lock_guard<std::mutex> lock(pending.mutex);
         Reap(pending);
-        const bool hasSlot=std::any_of(pending.requests.begin(),pending.requests.end(),[](const auto& request){return !request;});
-        if(!hasSlot||Outstanding(pending,path)){SetLastError(ERROR_BUSY);return false;}
+        if(Outstanding(pending,path)){SetLastError(ERROR_BUSY);return false;}
+        for(std::size_t i=0;i<pending.requests.size();++i){
+            if(!pending.requests[i]&&!pending.reserved[i]){slotIndex=i;break;}
+        }
+        if(slotIndex>=pending.requests.size()){SetLastError(ERROR_BUSY);return false;}
+        pending.reserved[slotIndex]=true;
+        pending.activePaths[slotIndex]=path;
     }
+    struct SlotGuard {
+        PendingState& state;
+        std::size_t index;
+        bool active=true;
+        ~SlotGuard(){
+            if(!active)return;
+            std::lock_guard<std::mutex> lock(state.mutex);
+            state.reserved[index]=false;
+            state.activePaths[index].clear();
+        }
+    } slotGuard{pending,slotIndex,true};
     auto request=std::make_unique<PendingRequest>();request->device=device;request->path=path;
     request->overlapped.hEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);if(!request->overlapped.hEvent)return false;
     std::memcpy(request->input.data(),&input,sizeof(input));DWORD bytes=0;
@@ -174,10 +195,10 @@ template<class Input,class Output> bool Query(PendingState& pending,const std::s
             CancelIoEx(device->value,&request->overlapped);
             if(!GetOverlappedResult(device->value,&request->overlapped,&bytes,FALSE)&&GetLastError()==ERROR_IO_INCOMPLETE){
                 std::lock_guard<std::mutex> lock(pending.mutex);
-                Reap(pending);
-                auto slot=std::find_if(pending.requests.begin(),pending.requests.end(),[](const auto& r){return !r;});
-                if(slot!=pending.requests.end())*slot=std::move(request);
-                else request.release();
+                pending.requests[slotIndex]=std::move(request);
+                pending.reserved[slotIndex]=false;
+                pending.activePaths[slotIndex].clear();
+                slotGuard.active=false;
             }
             SetLastError(failure);return false;
         }

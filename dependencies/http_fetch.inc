@@ -197,6 +197,7 @@ struct CallbackLease { std::shared_ptr<State> state; };
 inline void CALLBACK Callback(HINTERNET, DWORD_PTR context, DWORD status, void* information, DWORD length) noexcept
 {
     if (!context) return;
+    if (status == WINHTTP_CALLBACK_STATUS_HANDLE_CREATED) return;
     auto* lease = reinterpret_cast<CallbackLease*>(context);
     const auto state = lease->state;
     {

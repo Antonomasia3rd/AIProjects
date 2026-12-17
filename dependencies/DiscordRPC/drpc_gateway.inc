@@ -408,6 +408,7 @@ public:
             }
         }
 
+        closing_ = false;
         lastConnectError_.clear();
         heartbeatIntervalMs_ = 0;
         identified_ = false;
@@ -433,10 +434,10 @@ public:
                     {
                         self->ClearResumeSession();
                     }
-                    self->Close();
+                    self->CloseInternal(!clearResumeOnFailure);
                 }
             }
-        } cleanupGuard{ this, resume };
+        } cleanupGuard{ this, false };
 
         session_ = OpenWinHttpSession(options_.browserUserAgent.c_str());
         if (session_ == nullptr)
@@ -541,8 +542,8 @@ public:
         }
         catch (...)
         {
-            if (resume) ClearResumeSession();
-            Close();
+            CloseInternal(true);
+            cleanupGuard.self = nullptr;
             throw;
         }
 
@@ -550,24 +551,24 @@ public:
                 return heartbeatIntervalMs_.load() > 0 || !connected_.load() || CancellationRequested();
             }, options_.helloTimeoutMs))
         {
-            if (resume) ClearResumeSession();
-            Close();
+            CloseInternal(true);
+            cleanupGuard.self = nullptr;
             throw std::runtime_error("Did not receive Gateway HELLO before timeout.");
         }
         if (CancellationRequested())
         {
-            if (resume) ClearResumeSession();
-            Close();
+            CloseInternal(true);
+            cleanupGuard.self = nullptr;
             throw std::runtime_error("Gateway connection cancelled.");
         }
         if (!connected_.load())
         {
             const std::wstring helloError = GetLastConnectError();
-            if (resume) ClearResumeSession();
-            Close();
+            CloseInternal(true);
+            cleanupGuard.self = nullptr;
             throw std::runtime_error(helloError.empty() ? std::string("Gateway disconnected before HELLO.") : WideToUtf8(helloError));
         }
-        cleanupGuard.clearResumeOnFailure = false;
+        cleanupGuard.clearResumeOnFailure = resume;
 
         try
         {
@@ -692,6 +693,7 @@ public:
 private:
     void CloseInternal(bool preserveResume)
     {
+        closing_ = true;
         connected_ = false;
         identified_ = false;
         heartbeatIntervalMs_ = 0;
@@ -826,7 +828,7 @@ private:
                         std::chrono::milliseconds(drainWaitMs),
                         [this]() { return activeCalls == 0 || closed; });
                 }
-                if (!closed && handle != nullptr)
+                if (activeCalls == 0 && !closed && handle != nullptr)
                 {
                     closed = true;
                     toClose = handle;
@@ -903,6 +905,7 @@ private:
     mutable std::mutex sessionMutex_;
     std::thread reader_;
     std::thread heartbeat_;
+    std::atomic<bool> closing_{ false };
     std::atomic<bool> connected_{ false };
     std::atomic<bool> identified_{ false };
     std::atomic<bool> heartbeatAcked_{ true };
@@ -999,7 +1002,7 @@ private:
                         std::chrono::milliseconds(50),
                         [this]() { return activeCalls == 0 || closed; });
                 }
-                if (!closed && handle != nullptr)
+                if (activeCalls == 0 && !closed && handle != nullptr)
                 {
                     closed = true;
                     toClose = handle;
@@ -1472,7 +1475,7 @@ private:
         }
     }
 
-    void SendText(const std::string& json)
+    void SendText(const std::string& json, bool honorForegroundCancel = true)
     {
         static constexpr size_t kMaxGatewayPayloadBytes = 4096;
         if (json.size() > kMaxGatewayPayloadBytes)
@@ -1482,7 +1485,7 @@ private:
                 std::to_string(json.size()) + " bytes).");
         }
 
-        if (CancellationRequested())
+        if (honorForegroundCancel ? CancellationRequested() : closing_.load())
         {
             throw std::runtime_error("Gateway operation cancelled.");
         }
@@ -1502,7 +1505,7 @@ private:
         HANDLE completed = nullptr;
         std::thread cancellationThread;
         std::atomic<bool> cancelledByWatcher{ false };
-        if (cancellationRequested_)
+        if (honorForegroundCancel && cancellationRequested_)
         {
             completed = CreateEventW(nullptr, TRUE, FALSE, nullptr);
             if (completed != nullptr)
@@ -1547,7 +1550,7 @@ private:
             CloseHandle(completed);
         }
 
-        if (cancelledByWatcher.load() || CancellationRequested())
+        if (cancelledByWatcher.load())
         {
             connected_ = false;
             ws->AbortClose(0);
@@ -1556,6 +1559,10 @@ private:
         if (result != ERROR_SUCCESS)
         {
             throw std::runtime_error(WideToUtf8(L"Gateway send failed: " + GetLastErrorText(result)));
+        }
+        if (honorForegroundCancel ? CancellationRequested() : closing_.load())
+        {
+            throw std::runtime_error("Gateway operation cancelled.");
         }
     }
 
@@ -1582,7 +1589,7 @@ private:
             JsonFieldNumber(payload, first, "d", seq);
         }
         payload.push_back('}');
-        SendText(payload);
+        SendText(payload, false);
         if (verbose_)
         {
             LogDebug(L"Gateway heartbeat sent.");

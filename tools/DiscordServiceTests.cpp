@@ -23,6 +23,7 @@ class FakeTransport final : public Transport {
 public:
     explicit FakeTransport(std::shared_ptr<Traffic> traffic) : traffic_(std::move(traffic)) { ++traffic_->created; }
     ~FakeTransport() override { ++traffic_->destroyed; }
+    bool IsHealthy() const override { return !traffic_->fail; }
     void Send(const std::string& json, const std::wstring&, const Cancel& cancel) override {
         if (json.find("Fixture app") == std::string::npos) throw std::runtime_error("real builder did not produce fixture activity");
         ++traffic_->sent;
@@ -162,6 +163,8 @@ void SendingAndErrors() {
     auto failed = Wait(service, [](const Snapshot& s) { return s.phase == Phase::Error; });
     Check(failed.error == L"fixture transport error" && failed.details == L"ALPHA", "transport errors retain useful preview fields");
     Check(aip::content::DiscordContent(failed).secondary.find(L"Error") == 0 && aip::content::DiscordContent(failed).badge.empty(), "failed service is visible without selecting a counter layout");
+    auto sending = failed; sending.phase = Phase::Sending; sending.error.clear();
+    Check(aip::content::DiscordContent(sending).secondary.find(L"Sending") == 0, "Sending phase displays Sending instead of flickering to Loading");
     traffic->fail = false;
     Wait(service, [](const Snapshot& s) { return s.phase == Phase::Active; });
     Check(service.Stop(2000), "active fake service stops");

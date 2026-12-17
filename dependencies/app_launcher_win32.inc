@@ -7,6 +7,7 @@
 #include <shlobj.h>
 namespace Gdiplus {using std::min;using std::max;}
 #include <gdiplus.h>
+#include "tile_gdiplus_session.inc"
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -88,7 +89,14 @@ inline std::unique_ptr<Gdiplus::Bitmap> IconBitmap(HICON icon){
     }
     BITMAPINFO format{};format.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
     format.bmiHeader.biWidth=width;format.bmiHeader.biHeight=-height;format.bmiHeader.biPlanes=1;format.bmiHeader.biBitCount=32;format.bmiHeader.biCompression=BI_RGB;
-    const auto screen=GetDC(nullptr);if(!screen)return {};std::vector<std::uint32_t> pixels(static_cast<std::size_t>(width)*height,0u);
+    struct ScreenDc{
+        HDC value=nullptr;
+        void Release(){if(value){ReleaseDC(nullptr,value);value=nullptr;}}
+        ~ScreenDc(){Release();}
+    }screenGuard{GetDC(nullptr)};
+    if(!screenGuard.value)return {};
+    const HDC screen=screenGuard.value;
+    std::vector<std::uint32_t> pixels(static_cast<std::size_t>(width)*height,0u);
     bool read=false;
     if(info.hbmColor){
         read=GetDIBits(screen,info.hbmColor,0,height,pixels.data(),&format,DIB_RGB_COLORS)!=0;
@@ -106,21 +114,21 @@ inline std::unique_ptr<Gdiplus::Bitmap> IconBitmap(HICON icon){
         if(dib)DeleteObject(dib);
         if(memDc)DeleteDC(memDc);
     }
-    if(!read){ReleaseDC(nullptr,screen);return {};}
+    if(!read)return {};
     const bool alpha=std::any_of(pixels.begin(),pixels.end(),[](std::uint32_t pixel){return(pixel&0xff000000u)!=0;});
     if(!alpha){
         const int maskHeight=info.hbmColor?height:height*2;
         struct MaskInfo{BITMAPINFOHEADER header;RGBQUAD colors[2];}mask{};mask.header.biSize=sizeof(BITMAPINFOHEADER);mask.header.biWidth=width;
         mask.header.biHeight=-maskHeight;mask.header.biPlanes=1;mask.header.biBitCount=1;mask.header.biCompression=BI_RGB;
         const auto stride=static_cast<std::size_t>((width+31)/32)*4;std::vector<BYTE> bits(stride*static_cast<std::size_t>(maskHeight),0);
-        if(!info.hbmMask||!GetDIBits(screen,info.hbmMask,0,maskHeight,bits.data(),reinterpret_cast<BITMAPINFO*>(&mask),DIB_RGB_COLORS)){ReleaseDC(nullptr,screen);return {};}
+        if(!info.hbmMask||!GetDIBits(screen,info.hbmMask,0,maskHeight,bits.data(),reinterpret_cast<BITMAPINFO*>(&mask),DIB_RGB_COLORS))return {};
         for(int y=0;y<height;++y)for(int x=0;x<width;++x){
             auto& pixel=pixels[static_cast<std::size_t>(y)*width+x];
             if(!(bits[static_cast<std::size_t>(y)*stride+x/8]&(0x80u>>(x%8))))pixel|=0xff000000u;
             else pixel=0u;
         }
     }
-    ReleaseDC(nullptr,screen);
+    screenGuard.Release();
     // A Bitmap constructed over scan0 and then Clone'd can retain that
     // borrowed storage. Own the straight-alpha pixels before this local vector
     // is destroyed; one retained icon is rendered and PNG-encoded repeatedly.
@@ -210,8 +218,8 @@ inline bool EnsureAssets(const Configuration& configuration,const std::wstring& 
     if(!PrepareOwnedArtworkFolder(directory,base.substr(0,base.size()-1),error))return false;
     const std::vector<aip::tile_visual::Asset> plan{{base+L"Medium.png",150,150,!background.colored},{base+L"Wide.png",310,150,!background.colored},
         {base+L"Large.png",310,310,!background.colored},{base+L"Small.png",70,70,!background.colored},{base+L"Logo44.png",44,44,true},{base+L"Logo30.png",30,30,true}};
-    struct Session{ULONG_PTR token=0;~Session(){if(token)GdiplusShutdown(token);}}session;GdiplusStartupInput input;
-    if(GdiplusStartup(&session.token,&input,nullptr)!=Ok){error=L"Windows could not initialize launcher artwork rendering.";return false;}
+    aip::tile_visual::ScopedSharedGdiPlus session;
+    if(!session.ok()){error=L"Windows could not initialize launcher artwork rendering.";return false;}
     UINT count=0,bytes=0;if(GetImageEncodersSize(&count,&bytes)!=Ok||!bytes){error=L"Windows could not query PNG artwork encoders.";return false;}
     std::vector<BYTE> storage(bytes);auto* codecs=reinterpret_cast<ImageCodecInfo*>(storage.data());if(GetImageEncoders(count,bytes,codecs)!=Ok){error=L"Windows could not enumerate PNG artwork encoders.";return false;}
     CLSID png{};bool found=false;for(UINT index=0;index<count;++index)if(codecs[index].MimeType!=nullptr&&wcscmp(codecs[index].MimeType,L"image/png")==0){png=codecs[index].Clsid;found=true;break;}

@@ -104,10 +104,10 @@ inline bool AppendDateTimeTileBinding(std::wstring& xml,const wchar_t* tileTempl
         const auto time=std::wstring(1,date.rightToLeft?L'\x200f':L'\x200e')+date.time;
         if(!p.Active()){
             xml+=L"<text hint-style=\""+std::wstring(ClockTimeStyle(isMedium?150:310,height))+L"\">"+MediaXmlEscape(time)+L"</text>";
-            if(!date.date.empty())xml+=L"<text hint-style=\"captionsubtle\">"+MediaXmlEscape(date.weekday)+L"</text>";
+            if(!date.date.empty()&&!date.weekday.empty())xml+=L"<text hint-style=\"captionSubtle\">"+MediaXmlEscape(date.weekday)+L"</text>";
         }else{
             AppendPrayerClockText(xml,time,ClockTimeStyle(isMedium?150:310,height),1,L"left",p,PrayerFieldRole::Time);
-            if(!date.date.empty())AppendPrayerClockText(xml,date.weekday,L"captionSubtle",1,L"left",p,PrayerFieldRole::Secondary);
+            if(!date.date.empty()&&!date.weekday.empty())AppendPrayerClockText(xml,date.weekday,L"captionSubtle",1,L"left",p,PrayerFieldRole::Secondary);
         }
     } else if(centered) {
         const auto& weekday=isSmall&&!date.shortWeekday.empty()?date.shortWeekday:date.weekday;

@@ -23,7 +23,7 @@ static void TestDateTimeParityBaseHost()
     auto directional=clock;directional.dateTime.rightToLeft=true;std::wstring rtlXml,ltrXml;
     Check(AppendDateTimeTileBinding(rtlXml,L"TileMedium",150,directional)&&AppendDateTimeTileBinding(ltrXml,L"TileMedium",150,clock)&&
         rtlXml.find(L"\x200f" L"11:14 AM")!=std::wstring::npos&&ltrXml.find(L"\x200e" L"11:14 AM")!=std::wstring::npos&&
-        ltrXml.find(L"hint-style=\"captionsubtle\">Friday</text>")!=std::wstring::npos,
+        ltrXml.find(L"hint-style=\"captionSubtle\">Friday</text>")!=std::wstring::npos,
         "native Clock emits its recovered UI-direction marker and subdued full weekday");
     auto mediumStatus=calendar;mediumStatus.dateTime.location=L"Hidden calendar label";mediumStatus.text.secondary=L"No events";
     const auto centeredStatus=TileSnapshotVisibleText(mediumStatus,150,TileStatusLabels{},150);
