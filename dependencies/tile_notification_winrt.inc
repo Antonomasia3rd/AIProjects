@@ -52,10 +52,13 @@ inline bool DeliverWinrt(const std::wstring& transport, std::wstring& error, std
                 updater.Update(badgeFactory.CreateBadgeNotification(document));
             }, badgeError);
     } catch (const winrt::hresult_error& e) {
-        if (!precheck.options.secondaryTileId.empty() &&
-            static_cast<unsigned int>(e.code().value) == 0x8000000Eu) {
-            if (secondaryTileMissing) *secondaryTileMissing = true;
-            error = L"The target secondary tile is no longer pinned.";
+        if (static_cast<unsigned int>(e.code().value) == 0x8000000Eu) {
+            if (!precheck.options.secondaryTileId.empty()) {
+                if (secondaryTileMissing) *secondaryTileMissing = true;
+                error = L"The target secondary tile is no longer pinned.";
+            } else {
+                error = L"The primary Live Tile updater rejected the call (E_ILLEGAL_METHOD_CALL); the tile may not be pinned or the package notification channel is temporarily unavailable.";
+            }
             return false;
         }
         throw;

@@ -117,6 +117,11 @@ void TestModel() {
     input.completed = 40; input.finished = true; input.failed = true;
     Check(tracker.Next(input, 1802, 750, emitted) && emitted.completed == 28 && emitted.failed, "terminal failure preserves severity and bounds");
     for (int n = 0; n < 1000; ++n) { input.key = std::to_wstring(n); Check(tracker.Next(input, 2000+n, 750, emitted), "bounded abandoned operation table accepts new operations"); }
+    ProgressTracker backward;
+    Progress backInput{L"back",L"Pin all",L"Waiting",0,10,false,false};
+    Check(backward.Next(backInput, 1000, 750, emitted), "backward clock fixture initializes");
+    backInput.completed = 1;
+    Check(backward.Next(backInput, 500, 750, emitted) && emitted.sequence == 2, "backward clock step does not underflow progress throttle");
 }
 void TestAdapter() {
     using aip::notifications::Api;

@@ -73,11 +73,10 @@ static void ShutdownGdiPlusForExit()
 {
     auto& state = aip::tile_visual::GdiPlusState();
     std::lock_guard<std::mutex> lk(state.mutex);
-    if (state.token != 0)
+    if (state.token != 0 && state.useCount == 0)
     {
         ULONG_PTR token = state.token;
         state.token = 0;
-        state.useCount = 0;
         GdiplusShutdown(token);
     }
 }

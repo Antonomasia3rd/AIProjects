@@ -87,12 +87,14 @@ void FetchTests(){
         Check(options.url.find(L"singleEvents=true")!=std::wstring::npos&&options.url.find(L"timeMin=")!=std::wstring::npos&&options.url.find(L"timeMax=")!=std::wstring::npos,"event query asks Google to expand recurrence inside bounded time window");
         Reply(response,R"({"timeZone":"UTC","items":[{"id":"timed-1","summary":"Test event","location":null,"start":{"dateTime":"2026-10-24T08:00:00+07:00"},"end":{"dateTime":"2026-10-24T09:00:00+07:00"}},{"id":"all-day","summary":"All day","start":{"date":"2026-10-24"},"end":{"date":"2026-10-25"}},{"id":"deleted","status":"cancelled"}]})");return true;};
     const auto start=aip::datetime::Seconds({2026,10,24});std::vector<Event> events;std::wstring error;
-    Check(FetchEvents(cfg,start,start+7*86400,events,error,{},hooks,&session)&&events.size()==2&&events[0].id==L"timed-1"&&events[0].start==start+3600&&
-        events[1].allDay&&events[1].calendarTimeZone==L"Asia/Jakarta","expanded events preserve stable IDs, timed offsets, canceled exceptions and original all-day calendar timezone");
+    Check(FetchEvents(cfg,start,start+7*86400,events,error,{},hooks,&session)&&events.size()==2&&events[0].allDay&&events[0].allDayUtcResolved&&
+        events[0].calendarTimeZone==L"Asia/Jakarta"&&events[0].start==start-7*3600&&events[1].id==L"timed-1"&&events[1].start==start+3600,
+        "expanded events resolve all-day UTC, sort chronologically, and preserve stable IDs, timed offsets, canceled exceptions and original all-day calendar timezone");
     Check(refreshes==1&&requests==3,"event fetch and all-day timezone lookup reuse one memory-only access token");
     std::vector<CalendarChoice> picker;Check(ListCalendars(cfg,picker,error,{},hooks,&session)&&picker.size()==1&&picker[0].primary&&refreshes==1,"calendar picker returns named calendar choices without extra refresh");
     aip::datetime::Occurrence occurrence;bool zoneSeen=false;
-    Check(ToOccurrence(events[1],[&](const aip::datetime::Civil& civil,const std::wstring& zone,aip::datetime::UTC& result){zoneSeen=zone==L"Asia/Jakarta";result=aip::datetime::Seconds(civil)-7*3600;return true;},occurrence)&&zoneSeen&&occurrence.end-occurrence.start==86400&&occurrence.allDay,
+    auto unresolved=events[0];unresolved.allDayUtcResolved=false;unresolved.start=0;unresolved.end=0;
+    Check(ToOccurrence(unresolved,[&](const aip::datetime::Civil& civil,const std::wstring& zone,aip::datetime::UTC& result){zoneSeen=zone==L"Asia/Jakarta";result=aip::datetime::Seconds(civil)-7*3600;return true;},occurrence)&&zoneSeen&&occurrence.end-occurrence.start==86400&&occurrence.allDay,
         "all-day conversion uses original local calendar dates with exclusive end");
     cfg.ownerKey=L"different-profile";const auto previous=requests;Check(!FetchEvents(cfg,start,start+86400,events,error,{},hooks,&session)&&requests==previous,"cross-profile credential envelope fails before any network request despite session reuse");
     cfg=Config();Check(!FetchEvents(cfg,start,start+33*86400,events,error,{},hooks)&&requests==previous,"overlarge event windows reject before transport");

@@ -676,13 +676,29 @@ static std::shared_ptr<const UiStrings> GetUiStringsSnapshot()
 static void PublishUiStringsSnapshot(UiStrings&& staged)
 {
     auto snapshot = std::make_shared<const UiStrings>(staged);
-    {
-        std::lock_guard<std::mutex> lock(g_uiSnapshotMutex);
-        g_uiSnapshot = std::move(snapshot);
-    }
+    std::lock_guard<std::mutex> lock(g_uiSnapshotMutex);
+    g_uiSnapshot = std::move(snapshot);
     g_ui = std::move(staged);
 }
 
-static const wchar_t* StateEnabled(bool v) { return v ? g_ui.enabledText.c_str() : g_ui.disabledText.c_str(); }
-static const wchar_t* StateOn(bool v) { return v ? g_ui.onText.c_str() : g_ui.offText.c_str(); }
+static const UiStrings& GetThreadUiStringsSnapshot()
+{
+    thread_local std::shared_ptr<const UiStrings> slots[8];
+    thread_local size_t nextSlot = 0;
+    auto& slot = slots[nextSlot++ & 7];
+    slot = GetUiStringsSnapshot();
+    return *slot;
+}
+
+static const wchar_t* StateEnabled(bool v)
+{
+    const auto& ui = GetThreadUiStringsSnapshot();
+    return v ? ui.enabledText.c_str() : ui.disabledText.c_str();
+}
+
+static const wchar_t* StateOn(bool v)
+{
+    const auto& ui = GetThreadUiStringsSnapshot();
+    return v ? ui.onText.c_str() : ui.offText.c_str();
+}
 

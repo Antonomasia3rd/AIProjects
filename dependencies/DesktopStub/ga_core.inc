@@ -631,11 +631,20 @@ static bool ExtractPowerShellStringNode(const std::wstring& text, size_t& pos, s
         size_t open = text.find(L"<S", pos);
         if (open == std::wstring::npos)
             return false;
-        if (open + 2 >= text.size() || text[open + 2] == L'>' || iswspace(text[open + 2]) != 0)
+        const bool selfCloseDirect =
+            open + 3 < text.size() && text[open + 2] == L'/' && text[open + 3] == L'>';
+        if (open + 2 >= text.size() || text[open + 2] == L'>' || selfCloseDirect || iswspace(text[open + 2]) != 0)
         {
             size_t tagEnd = text.find(L'>', open + 2);
             if (tagEnd == std::wstring::npos)
                 return false;
+            if (tagEnd > open + 1 && text[tagEnd - 1] == L'/')
+            {
+                tag = text.substr(open, tagEnd - open + 1);
+                value.clear();
+                pos = tagEnd + 1;
+                return true;
+            }
             size_t close = text.find(L"</S", tagEnd + 1);
             if (close == std::wstring::npos)
                 return false;

@@ -43,9 +43,9 @@ extra the user relies on; turn it into such an option.
 Only the major part of a DesktopStub version ever changes: every version is
 `N.0.0.0`, and a build that needs a new version takes the next unused major.
 Never raise the minor, build or revision part, for betas, local candidates or
-anything else. 27.0.0.1-27.0.0.8 were used before this rule was written down,
-so the next version is 28.0.0.0. `BuildDesktopStub.cmd` refuses any other
-custom version.
+anything else. 27.0.0.1-27.0.0.8 were used before this rule was written down;
+subsequent versions use the next unused major (28.0.0.0, 29.0.0.0, ...).
+`BuildDesktopStub.cmd` refuses any other custom version.
 
 # File search
 

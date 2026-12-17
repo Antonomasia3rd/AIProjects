@@ -341,6 +341,11 @@ inline bool IsTrustedPrivilegedWriterSid(PSID sid)
     return false;
 }
 
+inline bool IsCreatorOwnerSid(PSID sid)
+{
+    return sid && IsValidSid(sid) && IsWellKnownSid(sid, WinCreatorOwnerSid) != FALSE;
+}
+
 inline PSID SidFromAllowedAce(void* ace)
 {
     if (!ace)
@@ -431,6 +436,7 @@ inline bool HasProtectedOwnerAndDacl(
     const std::wstring& path,
     const wchar_t* label,
     ACCESS_MASK dangerous,
+    bool checkInheritOnly,
     std::wstring& error)
 {
     PSID owner = nullptr;
@@ -489,7 +495,8 @@ inline bool HasProtectedOwnerAndDacl(
                 }
 
                 ACE_HEADER* header = static_cast<ACE_HEADER*>(rawAce);
-                if ((header->AceFlags & INHERIT_ONLY_ACE) != 0 ||
+                bool isInheritOnly = (header->AceFlags & INHERIT_ONLY_ACE) != 0;
+                if ((isInheritOnly && !checkInheritOnly) ||
                     !AceCanGrantAccess(header->AceType))
                 {
                     continue;
@@ -514,7 +521,8 @@ inline bool HasProtectedOwnerAndDacl(
                 }
 
                 PSID writer = SidFromAllowedAce(rawAce);
-                if (!IsTrustedPrivilegedWriterSid(writer))
+                if (!IsTrustedPrivilegedWriterSid(writer) &&
+                    !(isInheritOnly && IsCreatorOwnerSid(writer)))
                 {
                     error = std::wstring(L"Refusing ") + SafeLabel(label) +
                         L" writable by a non-privileged principal: " + path;
@@ -636,6 +644,7 @@ inline bool OpenPinnedProtectedPath(
 
         ACCESS_MASK dangerous = DELETE | WRITE_DAC | WRITE_OWNER |
             FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES;
+        bool checkInheritOnly = false;
         if (isDirectory)
         {
             dangerous |= FILE_DELETE_CHILD;
@@ -644,6 +653,7 @@ inline bool OpenPinnedProtectedPath(
                 // Sibling DLLs, plug-ins, and sidecars are part of the
                 // privileged-code boundary once the trusted root is reached.
                 dangerous |= FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY;
+                checkInheritOnly = true;
             }
         }
         if (isLeaf && !isDirectory)
@@ -655,6 +665,7 @@ inline bool OpenPinnedProtectedPath(
             current,
             label,
             dangerous,
+            checkInheritOnly,
             error))
         {
             return false;

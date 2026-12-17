@@ -9122,8 +9122,6 @@ BOOL Wh_ModInit() {
     g_epHookApplyQueued.store(false, std::memory_order_release);
     ScopedModInitState initState;
     LoadSettings();
-    RhythmDoctorSync::SyncWithSettings(
-        GetSettingsCopy().rhythmDoctorSyncEnabled);
 
     HMODULE kernelBase = GetModuleHandleW(L"kernelbase.dll");
     if (!kernelBase) {
@@ -9160,6 +9158,8 @@ BOOL Wh_ModInit() {
                 std::memory_order_release);
         }
         Wh_Log(L"ExplorerPatcher hook operations registered.");
+        RhythmDoctorSync::SyncWithSettings(
+            GetSettingsCopy().rhythmDoctorSyncEnabled);
         return TRUE;
     }
 
@@ -9174,6 +9174,8 @@ BOOL Wh_ModInit() {
         Wh_Log(L"No supported native backend active in this explorer.exe process; waiting for an ExplorerPatcher taskbar late load.");
     }
 
+    RhythmDoctorSync::SyncWithSettings(
+        GetSettingsCopy().rhythmDoctorSyncEnabled);
     return TRUE;
 }
 

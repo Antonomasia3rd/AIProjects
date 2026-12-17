@@ -902,6 +902,7 @@ static void LogHandshakeFailure(
 static SRWLOCK g_unloadLock = SRWLOCK_INIT;
 static std::atomic<bool> g_unloading{false};
 static std::atomic<LONG> g_activeProviderGetNameCalls{0};
+static std::atomic<LONG> g_activeHookApplies{0};
 static std::atomic<bool> g_anyWorkerTimedOut{false};
 
 struct ActiveProviderGetNameGuard {
@@ -2594,12 +2595,22 @@ static bool Install(
         }
     }
 
+    AcquireSRWLockExclusive(&g_unloadLock);
     if (g_unloading.load(std::memory_order_acquire)) {
+        ReleaseSRWLockExclusive(&g_unloadLock);
         if (hookedProviderGetName) {
             Wh_RemoveFunctionHook(hookedProviderGetName);
         }
         return false;
     }
+    g_activeHookApplies.fetch_add(1, std::memory_order_acq_rel);
+    ReleaseSRWLockExclusive(&g_unloadLock);
+
+    struct HookApplyGuard {
+        ~HookApplyGuard() {
+            g_activeHookApplies.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    } hookApplyGuard;
 
     if (!Wh_ApplyHookOperations()) {
         if (hookedProviderGetName) {
@@ -2715,6 +2726,7 @@ LoaderThreadProc(
 BOOL Wh_ModInit() {
     g_unloading.store(false, std::memory_order_release);
     g_activeProviderGetNameCalls.store(0, std::memory_order_release);
+    g_activeHookApplies.store(0, std::memory_order_release);
     g_anyWorkerTimedOut.store(false, std::memory_order_release);
 
     Wh_Log(
@@ -2841,22 +2853,25 @@ static void StopWorkerThreadBounded(HANDLE& thread, const wchar_t* name) {
 
 static void DrainProviderGetNameHookCalls(const wchar_t* phase) {
     const ULONGLONG drainDeadline = GetTickCount64() + 2000;
-    while (g_activeProviderGetNameCalls.load(std::memory_order_acquire) > 0 &&
+    while ((g_activeProviderGetNameCalls.load(std::memory_order_acquire) > 0 ||
+            g_activeHookApplies.load(std::memory_order_acquire) > 0) &&
            GetTickCount64() < drainDeadline) {
         Sleep(1);
     }
 
-    const LONG remaining =
+    const LONG remainingHooks =
         g_activeProviderGetNameCalls.load(std::memory_order_acquire);
-    if (remaining > 0) {
+    const LONG remainingApplies =
+        g_activeHookApplies.load(std::memory_order_acquire);
+    if (remainingHooks > 0 || remainingApplies > 0) {
         g_anyWorkerTimedOut.store(true, std::memory_order_release);
         HMODULE pinned = nullptr;
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                 GET_MODULE_HANDLE_EX_FLAG_PIN,
             reinterpret_cast<LPCWSTR>(&DrainProviderGetNameHookCalls), &pinned);
-        Wh_Log(L"Timed out in %ls waiting for %ld ProviderGetName hook call(s); pinning module",
-               phase, remaining);
+        Wh_Log(L"Timed out in %ls waiting for %ld ProviderGetName hook call(s) and %ld hook apply operation(s); pinning module",
+               phase, remainingHooks, remainingApplies);
     }
 }
 

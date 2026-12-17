@@ -251,10 +251,10 @@ export async function setMessageRetentionDays(
   const BATCH_SIZE = 5_000;
   const client = await connectLongRunningClient();
   try {
-    await client.query("BEGIN");
-    await client.query("SET LOCAL statement_timeout = 0");
     if (days === 0) {
       while (true) {
+        await client.query("BEGIN");
+        await client.query("SET LOCAL statement_timeout = 0");
         const result = await client.query(
           `
           UPDATE message_cache
@@ -269,10 +269,13 @@ export async function setMessageRetentionDays(
           `,
           [guildId, BATCH_SIZE]
         );
+        await client.query("COMMIT");
         if ((result.rowCount ?? 0) < BATCH_SIZE) break;
       }
     } else {
       while (true) {
+        await client.query("BEGIN");
+        await client.query("SET LOCAL statement_timeout = 0");
         const result = await client.query(
           `
           UPDATE message_cache
@@ -287,10 +290,10 @@ export async function setMessageRetentionDays(
           `,
           [guildId, days, BATCH_SIZE]
         );
+        await client.query("COMMIT");
         if ((result.rowCount ?? 0) < BATCH_SIZE) break;
       }
     }
-    await client.query("COMMIT");
   } catch (err) {
     await client.query("ROLLBACK").catch(() => undefined);
     throw err;

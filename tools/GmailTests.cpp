@@ -110,6 +110,8 @@ void Fetch(){
         "multi-part RFC 2047 encoded-words preserve internal word-separating spaces");
     Check(aip::gmail::detail::Header(L"=?UTF-8?Q?=20Lead_=09?= =?UTF-8?Q?Trail=7F=20?=")==L"Lead  Trail",
         "RFC 2047 header decoding sanitizes control chars per word and trims once at header level");
+    Check(aip::gmail::detail::Sender(L"<user@example.invalid>")==L"user@example.invalid",
+        "bare angle-bracketed From addresses strip surrounding brackets");
 }
 void MailLayout(){
     using aip::content::TextMode;aip::content::Snapshot frame;frame.mailSource=true;frame.active=true;frame.secondaryBranding=L"Auto";

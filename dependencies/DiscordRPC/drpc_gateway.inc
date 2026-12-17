@@ -516,6 +516,18 @@ public:
         {
             ThrowWinHttp("WinHttpWebSocketCompleteUpgrade");
         }
+        DWORD receiveTimeoutMs = 0;
+        if (!WinHttpSetOption(
+                rawWebsocket,
+                WINHTTP_OPTION_RECEIVE_TIMEOUT,
+                &receiveTimeoutMs,
+                sizeof(receiveTimeoutMs)))
+        {
+            DWORD error = GetLastError();
+            WinHttpCloseHandle(rawWebsocket);
+            SetLastError(error);
+            ThrowWinHttp("WINHTTP_OPTION_RECEIVE_TIMEOUT");
+        }
         DWORD closeTimeoutMs = static_cast<DWORD>(options_.closeTimeoutMs);
         if (!WinHttpSetOption(
                 rawWebsocket,
@@ -640,7 +652,10 @@ public:
             throw std::runtime_error("Gateway is not connected.");
         }
 
-        FetchAssetIds(clientId_);
+        if (ActivityNeedsAssetIdLookup(activityJson))
+        {
+            FetchAssetIds(clientId_);
+        }
         if (CancellationRequested())
         {
             throw std::runtime_error("Gateway operation cancelled.");
@@ -915,6 +930,8 @@ private:
     std::wstring lastConnectError_;
     std::map<std::wstring, std::wstring, std::less<>> assetIdCache_;
     std::wstring cachedAssetApplicationId_;
+    ULONGLONG assetFetchRetryAfterMs_ = 0;
+    unsigned assetFetchFailures_ = 0;
 
     template <typename Predicate>
     static bool WaitFor(Predicate predicate, int timeoutMs)
@@ -1283,7 +1300,7 @@ private:
 
     void Identify(const std::string& initialActivityJson, const std::wstring& initialStatus)
     {
-        if (!readerOnly_ && !clientId_.empty())
+        if (!readerOnly_ && !clientId_.empty() && ActivityNeedsAssetIdLookup(initialActivityJson))
         {
             FetchAssetIds(clientId_);
         }
@@ -1966,6 +1983,54 @@ private:
         return L"bytes=" + std::to_wstring(json.size()) + L" status=" + ExtractJsonStringValue(json, "status");
     }
 
+    static bool AssetFieldNeedsIdLookup(const std::string& assets, const char* key)
+    {
+        size_t keyPos = 0;
+        size_t valueStart = 0;
+        size_t valueEnd = 0;
+        if (!FindJsonFieldValue(assets, key, keyPos, valueStart, valueEnd) || valueStart >= assets.size() || assets[valueStart] != '"')
+        {
+            return false;
+        }
+
+        std::wstring decoded;
+        if (!DecodeJsonStringRange(assets, valueStart, valueEnd, decoded) || decoded.empty() ||
+            StartsWithI(decoded, L"http://") ||
+            StartsWithI(decoded, L"https://") ||
+            StartsWithI(decoded, L"mp:"))
+        {
+            return false;
+        }
+        return true;
+    }
+
+    static bool ActivityNeedsAssetIdLookup(const std::string& activityJson)
+    {
+        size_t keyPos = 0;
+        size_t valueStart = 0;
+        size_t valueEnd = 0;
+        if (!FindJsonFieldValue(activityJson, "assets", keyPos, valueStart, valueEnd) ||
+            valueStart >= activityJson.size() ||
+            activityJson[valueStart] != '{')
+        {
+            return false;
+        }
+
+        const std::string assets = activityJson.substr(valueStart, valueEnd - valueStart);
+        return AssetFieldNeedsIdLookup(assets, "large_image") || AssetFieldNeedsIdLookup(assets, "small_image");
+    }
+
+    void RecordAssetFetchFailure()
+    {
+        const unsigned shift = std::min<unsigned>(assetFetchFailures_, 4u);
+        const ULONGLONG backoffMs = std::min<ULONGLONG>(30000ULL << shift, 300000ULL);
+        assetFetchRetryAfterMs_ = GetTickCount64() + backoffMs;
+        if (assetFetchFailures_ < 4u)
+        {
+            ++assetFetchFailures_;
+        }
+    }
+
     void FetchAssetIds(const std::wstring& applicationId)
     {
         const std::wstring trimmedId = Trim(applicationId);
@@ -1976,6 +2041,10 @@ private:
         if (!IsValidDiscordApplicationId(trimmedId))
         {
             LogError(L"Invalid Discord application ID for Gateway asset lookup; skipping asset fetch.");
+            return;
+        }
+        if (assetFetchRetryAfterMs_ != 0 && GetTickCount64() < assetFetchRetryAfterMs_)
+        {
             return;
         }
 
@@ -1992,6 +2061,7 @@ private:
             }
             if (search >= response.size() || response[search] != '[')
             {
+                RecordAssetFetchFailure();
                 LogError(L"Gateway asset ID response was not a JSON array; asset IDs were not cached for application " + applicationId + L".");
                 return;
             }
@@ -2045,11 +2115,14 @@ private:
             if (!parsedArray || malformedArray)
             {
                 assetIdCache_.clear();
+                RecordAssetFetchFailure();
                 LogError(L"Gateway asset ID response could not be parsed completely; asset IDs were not cached for application " + applicationId + L".");
                 return;
             }
 
             cachedAssetApplicationId_ = trimmedId;
+            assetFetchRetryAfterMs_ = 0;
+            assetFetchFailures_ = 0;
             LogInfo(L"Gateway asset IDs cached: " + std::to_wstring(assetIdCache_.size()) + L" asset(s) for application " + trimmedId + L".");
         }
         catch (const std::exception& ex)
@@ -2058,6 +2131,7 @@ private:
             {
                 throw;
             }
+            RecordAssetFetchFailure();
             LogError(L"Could not fetch Gateway asset IDs for application " + applicationId + L": " + Utf8ToWide(ex.what()));
         }
     }

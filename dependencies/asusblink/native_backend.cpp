@@ -72,7 +72,10 @@ public:
         BOOL ok = DeviceIoControl(device_->value, ControlCode, data->input.data(), static_cast<DWORD>(data->input.size()), data->output.data(),
             static_cast<DWORD>(data->output.size()), &bytes, &data->overlapped);
         DWORD failure = ok ? ERROR_SUCCESS : GetLastError();
-        if (!ok && failure == ERROR_IO_PENDING) {
+        if (ok) {
+            ok = GetOverlappedResult(device_->value, &data->overlapped, &bytes, FALSE);
+            if (!ok) failure = GetLastError();
+        } else if (failure == ERROR_IO_PENDING) {
             auto parkPending = [&]() noexcept {
                 CancelIoEx(device_->value, &data->overlapped);
                 auto* retained = completion.release();
@@ -114,15 +117,19 @@ public:
                 if (query_) PdhCloseQuery(query_); query_ = nullptr;
                 error = L"Disk activity performance counter is unavailable."; return false;
             }
-            PdhCollectQueryData(query_); lastSample_ = GetTickCount64(); bytes = 0; return true;
+            if (PdhCollectQueryData(query_) != ERROR_SUCCESS) {
+                PdhCloseQuery(query_); query_ = nullptr; disk_ = nullptr;
+                error = L"Disk activity performance counter is unavailable."; return false;
+            }
+            lastSample_ = GetTickCount64(); bytes = 0; return true;
         }
         if (GetTickCount64() - lastSample_ < 200) { bytes = lastBytes_; return true; }
-        lastSample_ = GetTickCount64();
         PDH_FMT_COUNTERVALUE value{};
         if (PdhCollectQueryData(query_) != ERROR_SUCCESS || PdhGetFormattedCounterValue(disk_, PDH_FMT_DOUBLE, nullptr, &value) != ERROR_SUCCESS ||
             (value.CStatus != PDH_CSTATUS_VALID_DATA && value.CStatus != PDH_CSTATUS_NEW_DATA) || !std::isfinite(value.doubleValue) || value.doubleValue < 0) {
             error = L"Disk activity sample failed."; return false;
         }
+        lastSample_ = GetTickCount64();
         lastBytes_ = value.doubleValue >= 18446744073709551616.0 ? std::numeric_limits<std::uint64_t>::max() : static_cast<std::uint64_t>(value.doubleValue);
         bytes = lastBytes_; error.clear(); return true;
     }

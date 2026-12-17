@@ -988,6 +988,7 @@ std::atomic<bool> g_rotationInProgress{false};
 std::atomic<bool> g_unloading{false};
 std::atomic<bool> g_unhooking{false};
 std::atomic<bool> g_workerThreadTimedOut{false};
+std::atomic<bool> g_inFlightDrainTimedOut{false};
 
 HINSTANCE GetModInstance() {
     HMODULE mod = nullptr;
@@ -6436,6 +6437,7 @@ DWORD WINAPI WinlogonWorkerThread(void*) {
 // ---------------------------------------------------------------------------
 
 BOOL Wh_ModInit() {
+    g_inFlightDrainTimedOut.store(false, std::memory_order_release);
     if (IsCurrentProcessName(L"svchost.exe")) {
         HMODULE umpoModule = GetModuleHandleW(L"umpo.dll");
         if (!umpoModule) {
@@ -6670,23 +6672,25 @@ void DrainInFlightOperations(const wchar_t* phase,
          ++i) {
         Sleep(10);
     }
-    if (pinOnTimeout &&
-        (g_winlogonHooksInFlight.load(std::memory_order_acquire) > 0 ||
-         g_sendInputThreadsInFlight.load(std::memory_order_acquire) > 0 ||
-         g_rotationThreadsInFlight.load(std::memory_order_acquire) > 0 ||
-         g_dwmHooksInFlight.load(std::memory_order_acquire) > 0)) {
-        HMODULE pinned = nullptr;
-        GetModuleHandleExW(
-            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                GET_MODULE_HANDLE_EX_FLAG_PIN,
-            reinterpret_cast<LPCWSTR>(&DrainInFlightOperations), &pinned);
-        LogAlways(
-            L"[winlogon] %s: work still in flight (hooks=%d sendInput=%d rotate=%d dwm=%d); pinning module",
-            phase,
-            g_winlogonHooksInFlight.load(std::memory_order_relaxed),
-            g_sendInputThreadsInFlight.load(std::memory_order_relaxed),
-            g_rotationThreadsInFlight.load(std::memory_order_relaxed),
-            g_dwmHooksInFlight.load(std::memory_order_acquire));
+    if (g_winlogonHooksInFlight.load(std::memory_order_acquire) > 0 ||
+        g_sendInputThreadsInFlight.load(std::memory_order_acquire) > 0 ||
+        g_rotationThreadsInFlight.load(std::memory_order_acquire) > 0 ||
+        g_dwmHooksInFlight.load(std::memory_order_acquire) > 0) {
+        g_inFlightDrainTimedOut.store(true, std::memory_order_release);
+        if (pinOnTimeout) {
+            HMODULE pinned = nullptr;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&DrainInFlightOperations), &pinned);
+            LogAlways(
+                L"[winlogon] %s: work still in flight (hooks=%d sendInput=%d rotate=%d dwm=%d); pinning module",
+                phase,
+                g_winlogonHooksInFlight.load(std::memory_order_relaxed),
+                g_sendInputThreadsInFlight.load(std::memory_order_relaxed),
+                g_rotationThreadsInFlight.load(std::memory_order_relaxed),
+                g_dwmHooksInFlight.load(std::memory_order_acquire));
+        }
     }
 }
 
@@ -6728,6 +6732,7 @@ void Wh_ModUninit() {
     DrainInFlightOperations(L"Wh_ModUninit", 50, true);
 
     if (!g_workerThreadTimedOut.load(std::memory_order_acquire) &&
+        !g_inFlightDrainTimedOut.load(std::memory_order_acquire) &&
         g_stopEvent) {
         CloseHandle(g_stopEvent);
         g_stopEvent = nullptr;
@@ -6739,7 +6744,13 @@ void Wh_ModUninit() {
 }
 
 void Wh_ModSettingsChanged() {
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
     LoadCommonSettings();
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
     if (g_role == Role::Winlogon) {
         HWND hwnd = g_controlHwnd.load(std::memory_order_acquire);
         if (hwnd) {

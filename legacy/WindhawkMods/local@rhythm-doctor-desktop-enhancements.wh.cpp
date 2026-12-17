@@ -5066,6 +5066,7 @@ DWORD WINAPI WallpaperWorkerThread(LPVOID) {
 }  // namespace wallpaper_sync
 
 std::atomic<bool> g_workerTimedOut{false};
+std::atomic<bool> g_hookDrainTimedOut{false};
 
 }  // namespace
 
@@ -5115,6 +5116,7 @@ BOOL Wh_ModInit() {
     InterlockedExchange(&g_shuttingDown, 0);
     InterlockedExchange(&g_activeHookCalls, 0);
     g_workerTimedOut.store(false, std::memory_order_release);
+    g_hookDrainTimedOut.store(false, std::memory_order_release);
     g_monoPollThreadId.store(0, std::memory_order_release);
     g_monoShuttingDown.store(false, std::memory_order_release);
     g_monoUnloaded.store(false, std::memory_order_release);
@@ -5434,6 +5436,7 @@ static void DrainActiveHookCalls(const wchar_t* phase) {
 
     const LONG remaining = InterlockedCompareExchange(&g_activeHookCalls, 0, 0);
     if (remaining > 0) {
+        g_hookDrainTimedOut.store(true, std::memory_order_release);
         HMODULE pinned = nullptr;
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
@@ -5481,7 +5484,10 @@ void Wh_ModUninit() {
     // Re-drain after Windhawk removes hooks so any call that entered between
     // Wh_ModBeforeUninit returning and unhooking completing drains safely.
     DrainActiveHookCalls(L"Wh_ModUninit");
-    if (!g_workerTimedOut.load(std::memory_order_acquire)) {
+    const bool anyTimedOut =
+        g_workerTimedOut.load(std::memory_order_acquire) ||
+        g_hookDrainTimedOut.load(std::memory_order_acquire);
+    if (!anyTimedOut) {
         if (g_stopEvent) {
             CloseHandle(g_stopEvent);
             g_stopEvent = nullptr;
@@ -5502,11 +5508,11 @@ void Wh_ModUninit() {
         if (wakeToClose) {
             CloseHandle(wakeToClose);
         }
+        StateLock guard;
+        g_created.clear();
+        g_activity.clear();
+        g_visibility.clear();
     }
-    StateLock guard;
-    g_created.clear();
-    g_activity.clear();
-    g_visibility.clear();
 }
 
 BOOL Wh_ModSettingsChanged(BOOL* reload) {

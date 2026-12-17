@@ -761,16 +761,18 @@ static bool IsLocalSystemProcess(DWORD pid)
     }
 
     DWORD needed = 0;
-    GetTokenInformation(token, TokenUser, nullptr, 0, &needed);
-    std::vector<BYTE> userBuffer(needed);
     bool result = false;
-
-    if (GetTokenInformation(token, TokenUser, userBuffer.data(), needed, &needed)) {
-        BYTE systemSidBuffer[SECURITY_MAX_SID_SIZE] = {};
-        DWORD systemSidSize = sizeof(systemSidBuffer);
-        if (CreateWellKnownSid(WinLocalSystemSid, nullptr, systemSidBuffer, &systemSidSize)) {
-            auto tokenUser = reinterpret_cast<TOKEN_USER*>(userBuffer.data());
-            result = EqualSid(tokenUser->User.Sid, systemSidBuffer) != FALSE;
+    if (!GetTokenInformation(token, TokenUser, nullptr, 0, &needed) &&
+        GetLastError() == ERROR_INSUFFICIENT_BUFFER &&
+        needed > 0) {
+        std::vector<BYTE> userBuffer(needed);
+        if (GetTokenInformation(token, TokenUser, userBuffer.data(), needed, &needed)) {
+            BYTE systemSidBuffer[SECURITY_MAX_SID_SIZE] = {};
+            DWORD systemSidSize = sizeof(systemSidBuffer);
+            if (CreateWellKnownSid(WinLocalSystemSid, nullptr, systemSidBuffer, &systemSidSize)) {
+                auto tokenUser = reinterpret_cast<TOKEN_USER*>(userBuffer.data());
+                result = EqualSid(tokenUser->User.Sid, systemSidBuffer) != FALSE;
+            }
         }
     }
 

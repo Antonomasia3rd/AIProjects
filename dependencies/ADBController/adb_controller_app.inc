@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "../desktop_app_baseline.h"
+#include "../named_objects.inc"
 #include "../startup_shortcut.inc"
 #include "../release_version.inc"
 
@@ -1590,10 +1591,17 @@ bool TrySearchEnvironmentPath(const std::wstring& fileName, std::wstring& fullPa
         {
             directory = aip::Trim(directory.substr(1, directory.size() - 2));
         }
-        // Search only explicitly absolute PATH entries. Generic executable
-        // search also probes the process current directory, which made a
-        // launcher opened from an untrusted folder run that folder's adb.exe.
-        if (!directory.empty() && !PathIsRelativeW(directory.c_str()))
+        // Search only explicitly drive-qualified or UNC PATH entries. Generic
+        // executable search and drive-relative paths (e.g. \foo) depend on the
+        // process current directory/drive.
+        bool hasDriveOrUncPrefix =
+            (directory.size() >= 3 &&
+                ((directory[0] >= L'A' && directory[0] <= L'Z') || (directory[0] >= L'a' && directory[0] <= L'z')) &&
+                directory[1] == L':' &&
+                (directory[2] == L'\\' || directory[2] == L'/')) ||
+            (directory.size() >= 2 &&
+                ((directory[0] == L'\\' && directory[1] == L'\\') || (directory[0] == L'/' && directory[1] == L'/')));
+        if (!directory.empty() && !PathIsRelativeW(directory.c_str()) && hasDriveOrUncPrefix)
         {
             std::wstring candidate = aip::PathJoin(directory, fileName);
             if (TryUseExistingExecutablePath(candidate, fullPath))
@@ -1613,6 +1621,39 @@ bool TrySearchEnvironmentPath(const std::wstring& fileName, std::wstring& fullPa
     return false;
 }
 
+bool IsDriveQualifiedOrUncPath(const std::wstring& path)
+{
+    if (path.size() >= 3 &&
+        ((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) &&
+        path[1] == L':' &&
+        (path[2] == L'\\' || path[2] == L'/'))
+    {
+        return true;
+    }
+    return path.size() >= 2 &&
+        ((path[0] == L'\\' && path[1] == L'\\') || (path[0] == L'/' && path[1] == L'/'));
+}
+
+bool IsDriveRelativePath(const std::wstring& path)
+{
+    if (path.empty())
+    {
+        return false;
+    }
+    if ((path[0] == L'\\' || path[0] == L'/') && !IsDriveQualifiedOrUncPath(path))
+    {
+        return true;
+    }
+    if (path.size() >= 2 &&
+        ((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) &&
+        path[1] == L':' &&
+        !IsDriveQualifiedOrUncPath(path))
+    {
+        return true;
+    }
+    return false;
+}
+
 bool ResolveAdbExecutable(const std::wstring& setting, const std::wstring& executableDirectory, std::wstring& adbPath, std::wstring& error)
 {
     adbPath.clear();
@@ -1620,6 +1661,12 @@ bool ResolveAdbExecutable(const std::wstring& setting, const std::wstring& execu
     if (value.empty() || value.find(L'\"') != std::wstring::npos)
     {
         error = L"[Settings] AdbPath must be a non-empty executable path without quote characters.";
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return false;
+    }
+    if (IsDriveRelativePath(value))
+    {
+        error = L"[Settings] AdbPath must not be a drive-relative path; use a relative path or a full drive/UNC path.";
         SetLastError(ERROR_INVALID_PARAMETER);
         return false;
     }
@@ -1639,9 +1686,9 @@ bool ResolveAdbExecutable(const std::wstring& setting, const std::wstring& execu
     }
     else
     {
-        std::wstring candidate = PathIsRelativeW(value.c_str())
-            ? aip::PathJoin(executableDirectory, value)
-            : value;
+        std::wstring candidate = IsDriveQualifiedOrUncPath(value)
+            ? value
+            : aip::PathJoin(executableDirectory, value);
         if (TryUseExistingExecutablePath(candidate, adbPath))
         {
             return true;
@@ -4886,7 +4933,11 @@ void ConfigureLogger()
 bool InitializeApplication(const CommandLineOptions& options)
 {
     ConfigureLogger();
-    g_instanceMutex = CreateMutexW(nullptr, FALSE, g_instanceIdentity.mutexName.c_str());
+    bool mutexAlreadyExists = false;
+    g_instanceMutex = aip::named_objects::CreateCurrentUserScopedMutex(
+        g_instanceIdentity.mutexName,
+        FALSE,
+        &mutexAlreadyExists);
     DWORD mutexError = GetLastError();
     if (g_instanceMutex == nullptr && mutexError != ERROR_ACCESS_DENIED)
     {
@@ -4894,6 +4945,7 @@ bool InitializeApplication(const CommandLineOptions& options)
         return false;
     }
     if ((g_instanceMutex == nullptr && mutexError == ERROR_ACCESS_DENIED) ||
+        mutexAlreadyExists ||
         mutexError == ERROR_ALREADY_EXISTS)
     {
         InstanceRequest request = options.exit ? InstanceRequest::Exit :

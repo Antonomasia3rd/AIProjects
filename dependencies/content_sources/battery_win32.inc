@@ -180,8 +180,11 @@ template<class Input,class Output> bool Query(PendingState& pending,const std::s
     std::memcpy(request->input.data(),&input,sizeof(input));DWORD bytes=0;
     bool complete=DeviceIoControl(device->value,code,request->input.data(),static_cast<DWORD>(sizeof(input)),request->output.data(),
         static_cast<DWORD>(sizeof(output)),&bytes,&request->overlapped)!=FALSE;
-    if(!complete&&GetLastError()!=ERROR_IO_PENDING)return false;
-    if(!complete){
+    if(complete){
+        if(!GetOverlappedResult(device->value,&request->overlapped,&bytes,FALSE))return false;
+    }else if(GetLastError()!=ERROR_IO_PENDING){
+        return false;
+    }else{
         const auto ioDeadline=(std::min)(deadline,Deadline(GetTickCount64(),(std::max)(1u,options.ioTimeoutMilliseconds)));
         while(!Stopped(options,ioDeadline)){
             const auto now=GetTickCount64();if(now>=ioDeadline)break;

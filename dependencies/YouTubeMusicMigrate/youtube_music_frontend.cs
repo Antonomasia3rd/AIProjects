@@ -6,7 +6,9 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using System.Threading;
 using System.Web.Script.Serialization;
+using System.Windows.Forms;
 using AIProjects.Dependencies;
 
 static class YouTubeMusicMigrate
@@ -27,6 +29,7 @@ static class YouTubeMusicMigrate
     internal static Func<string> DefaultDataRoot = FindDataRoot;
     internal static Func<WorkerRequest, int> WorkerRunner = RunPowerShellWorker;
     internal static Func<ManagedConfigurationTraySpec, int> TrayRunner = ManagedConfigurationTray.Run;
+    static int activeTrayWorker;
     static JavaScriptSerializer Json() { return new JavaScriptSerializer { MaxJsonLength = 1024 * 1024 }; }
     static Dictionary<string, string> Empty() { return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); }
     static bool Is(string a, string b) { return String.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
@@ -131,8 +134,45 @@ static class YouTubeMusicMigrate
     {
         return new ManagedConfigurationCommand { Text = label, Execute = delegate
         {
-            int code = Launch(ini, root, Empty(), new string[0], intent);
-            if (code != 0) throw new IOException("The migration worker exited with code " + code + ".");
+            if (Interlocked.CompareExchange(ref activeTrayWorker, 1, 0) != 0)
+                throw new InvalidOperationException("A migration worker is already running.");
+            if (Application.MessageLoop)
+            {
+                try
+                {
+                    ThreadPool.QueueUserWorkItem(delegate
+                    {
+                        try
+                        {
+                            int code = Launch(ini, root, Empty(), new string[0], intent);
+                            if (code != 0) throw new IOException("The migration worker exited with code " + code + ".");
+                        }
+                        catch (Exception ex)
+                        {
+                            MessageBox.Show(ex.Message, "YouTubeMusicMigrate", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        }
+                        finally
+                        {
+                            Interlocked.Exchange(ref activeTrayWorker, 0);
+                        }
+                    });
+                }
+                catch
+                {
+                    Interlocked.Exchange(ref activeTrayWorker, 0);
+                    throw;
+                }
+                return;
+            }
+            try
+            {
+                int code = Launch(ini, root, Empty(), new string[0], intent);
+                if (code != 0) throw new IOException("The migration worker exited with code " + code + ".");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref activeTrayWorker, 0);
+            }
         } };
     }
     static Dictionary<string, object> ReadRequest(string path)

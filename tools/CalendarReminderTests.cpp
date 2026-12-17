@@ -28,11 +28,20 @@ void DueTests(){
     auto s=Fresh();Settings cfg;cfg.enabled=true;const auto event=Event();
     Check(Due(s,{event},now-1,cfg).empty(),"calendar reminder is not early");
     Check(Due(s,{event},now,cfg).size()==1&&Due(s,{event},now+90,cfg).size()==1&&Due(s,{event},now+91,cfg).size()==1&&Due(s,{event},event.startUtc-1,cfg).size()==1,"overdue reminders still fire while before event start");
-    Check(Due(s,{event},event.startUtc,cfg).empty()&&Due(s,{event},now+3600,cfg).empty(),"startup and unlock do not backfill reminders once an event has started");
+    Check(Due(s,{event},event.startUtc,cfg).size()==1&&Due(s,{event},event.startUtc+1,cfg).size()==1,"ongoing event reminder still fires after waking past start");
+    Check(Due(s,{event},event.endUtc,cfg).empty()&&Due(s,{event},now+3600,cfg).empty(),"startup and unlock do not backfill reminders once an event has ended");
     auto off=cfg;off.enabled=false;Check(Due(s,{event},now,off).empty(),"disabled reminder settings produce no candidate");
     auto allDay=event;allDay.allDay=true;Check(Due(s,{allDay},now,cfg).empty(),"all-day events are excluded by default");
     cfg.includeAllDay=true;Check(Due(s,{allDay},now,cfg).size()==1,"explicit all-day reminder option is honored");
-    cfg.leadMinutes=0;Check(Due(s,{event},event.startUtc,cfg).size()==1&&Due(s,{event},event.startUtc+91,cfg).empty(),"lead zero means at-start with bounded jitter");cfg.leadMinutes=15;
+    cfg.leadMinutes=0;Check(Due(s,{event},event.startUtc,cfg).size()==1&&Due(s,{event},event.startUtc+91,cfg).size()==1&&Due(s,{event},event.startUtc+181,cfg).empty(),"lead zero means at-start with bounded grace window past rate limit");
+    {
+        std::vector<Occurrence> simultaneous;for(int i=0;i<4;++i)simultaneous.push_back(Event(L"sim-"+std::to_wstring(i)));
+        auto simState=Fresh();const auto firstBurst=Due(simState,simultaneous,event.startUtc,cfg);
+        Check(firstBurst.size()==3,"first three simultaneous at-start reminders fire immediately");
+        for(const auto& e:firstBurst)Check(Claim(simState,e,event.startUtc),"simultaneous claim succeeds");
+        Check(Due(simState,simultaneous,event.startUtc+90,cfg).size()==1,"queued simultaneous at-start reminder fires once the 90-second rate-limit window opens");
+    }
+    cfg.leadMinutes=15;
     auto invalid=event;invalid.identity.clear();Check(Due(s,{invalid},now,cfg).empty(),"missing stable event identity cannot produce a reminder");
     invalid=event;invalid.endUtc=invalid.startUtc-1;Check(Due(s,{invalid},now,cfg).empty(),"reversed event timestamps fail closed");
     Check(Due(s,std::vector<Occurrence>(2001,event),now,cfg).empty(),"oversized provider result is rejected without a partial notification storm");

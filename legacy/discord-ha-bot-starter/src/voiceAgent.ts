@@ -136,6 +136,19 @@ export class VoiceHaAgent {
   private yieldCooldownUntil = 0;
   private connectingSince = new Map<string, number>();
   private guardedNetworking = new WeakSet<object>();
+  private teardownInFlight: Promise<void> | null = null;
+
+  private teardownOwnership(): Promise<void> {
+    this.clearOwnership();
+    if (!this.teardownInFlight) {
+      this.teardownInFlight = this.stopVoiceWorkload()
+        .then(() => this.stopClient())
+        .finally(() => {
+          this.teardownInFlight = null;
+        });
+    }
+    return this.teardownInFlight;
+  }
 
   private attachNetworkingErrorHandler(
     state: unknown,
@@ -657,9 +670,7 @@ export class VoiceHaAgent {
       await this.elector.run(async signal => {
         this.owner = true; this.epoch = this.elector!.getEpoch(); this.ownershipSignal = signal;
         signal.addEventListener("abort", () => {
-          this.clearOwnership();
-          void this.stopVoiceWorkload()
-            .then(() => this.stopClient())
+          void this.teardownOwnership()
             .catch(error => log.warn({ err: error }, "Voice expiry cleanup failed"));
         }, { once: true });
         // Decouple initial Discord voice login and channel joins from the
@@ -667,7 +678,7 @@ export class VoiceHaAgent {
         // establish in parallel.
         this.scheduleTargetSync(this.targets, signal);
       }, async () => {
-        this.clearOwnership(); await this.stopVoiceWorkload(); await this.stopClient();
+        await this.teardownOwnership();
       }, async signal => {
         const targets = await configuredTargets();
         if (!this.currentOwner(signal)) throw new Error("Voice ownership expired during target refresh.");
@@ -683,7 +694,7 @@ export class VoiceHaAgent {
         this.scheduleTargetSync(targets, signal);
       });
     } finally {
-      this.clearOwnership(); await this.stopVoiceWorkload(); await this.stopClient();
+      await this.teardownOwnership();
     }
   }
 }

@@ -148,6 +148,10 @@ inline std::wstring Sender(std::wstring text){
     text=Header(std::move(text));const auto address=text.rfind(L'<');
     if(address!=std::wstring::npos&&address>0){auto name=aip::datetime::Trim(text.substr(0,address));
         if(name.size()>1&&name.front()==L'\"'&&name.back()==L'\"')name=name.substr(1,name.size()-2);if(!name.empty())return name;}
+    if(text.size()>2&&text.front()==L'<'&&text.back()==L'>'){
+        auto bare=aip::datetime::Trim(text.substr(1,text.size()-2));
+        if(!bare.empty())return bare;
+    }
     return text;
 }
 inline std::wstring DecodeHtmlEntities(const std::wstring& text){

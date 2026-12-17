@@ -374,19 +374,8 @@ inline bool FetchHttpBytes(const HttpFetchOptions& options, HttpFetchResponse& r
         if (!WinHttpSetOption(request.value, WINHTTP_OPTION_CONTEXT_VALUE, &context, sizeof(context)))
             return Started(FALSE, error);
         lease.release(); // Request handle's final callback owns this reference.
-        const auto isAcceptHeader = [](const std::wstring& name) {
-            if (name.size() != 6) return false;
-            constexpr wchar_t target[] = L"accept";
-            for (size_t i = 0; i < 6; ++i)
-            {
-                const wchar_t ch = name[i];
-                const wchar_t lower = (ch >= L'A' && ch <= L'Z') ? static_cast<wchar_t>(ch - L'A' + L'a') : ch;
-                if (lower != target[i]) return false;
-            }
-            return true;
-        };
         const bool callerHasAccept = std::any_of(options.headers.begin(), options.headers.end(),
-            [&](const std::pair<std::wstring, std::wstring>& item) { return isAcceptHeader(item.first); });
+            [](const std::pair<std::wstring, std::wstring>& item) { return HeaderNameEqualsAsciiI(item.first, L"accept"); });
         if (!callerHasAccept)
         {
             std::wstring acceptHeader = L"Accept: " + options.accept + L"\r\n";
@@ -396,15 +385,21 @@ inline bool FetchHttpBytes(const HttpFetchOptions& options, HttpFetchResponse& r
                 return Started(FALSE, error);
         }
         bool replacedAccept = false;
+        bool replacedUserAgent = false;
         for (const auto& item : options.headers)
         {
             std::wstring line = item.first + L": " + item.second + L"\r\n";
             HeaderScrub scrubLine{line};
             DWORD flags = WINHTTP_ADDREQ_FLAG_ADD;
-            if (callerHasAccept && !replacedAccept && isAcceptHeader(item.first))
+            if (callerHasAccept && !replacedAccept && HeaderNameEqualsAsciiI(item.first, L"accept"))
             {
                 flags |= WINHTTP_ADDREQ_FLAG_REPLACE;
                 replacedAccept = true;
+            }
+            else if (!replacedUserAgent && HeaderNameEqualsAsciiI(item.first, L"user-agent"))
+            {
+                flags |= WINHTTP_ADDREQ_FLAG_REPLACE;
+                replacedUserAgent = true;
             }
             if (!WinHttpAddRequestHeaders(request.value, line.c_str(), static_cast<DWORD>(line.size()), flags))
                 return Started(FALSE, error);

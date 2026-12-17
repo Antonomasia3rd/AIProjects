@@ -3101,6 +3101,7 @@ static bool ResolveMissingViaSymbols(HMODULE hExplorer, pe_resolver::ResolvedAdd
 // Windhawk Mod Lifecycle
 // ============================================================================
 
+static std::atomic<bool> g_unloading{false};
 static std::atomic<bool> g_drainTimedOut{false};
 
 static bool DrainActiveHooksAndPicker() {
@@ -3125,6 +3126,7 @@ static bool DrainActiveHooksAndPicker() {
 
 BOOL Wh_ModInit() {
     Wh_Log(L"Initializing Startup Apps Scheduler v1.3.0");
+    g_unloading.store(false, std::memory_order_release);
     g_drainTimedOut.store(false, std::memory_order_release);
     LoadSettings();
     InitOptionalSystemApis();
@@ -3138,6 +3140,12 @@ BOOL Wh_ModInit() {
         }
         ReleaseOptionalSystemApis();
     };
+
+    if (!g_unloadEvent) {
+        Wh_Log(L"Failed to create unload event (%lu)", GetLastError());
+        cleanupInit();
+        return FALSE;
+    }
 
     HMODULE hExplorer = GetModuleHandleW(nullptr);
     auto addrs = pe_resolver::ResolveOffline(hExplorer);
@@ -3242,10 +3250,14 @@ BOOL Wh_ModInit() {
 }
 
 void Wh_ModSettingsChanged() {
+    if (g_unloading.load(std::memory_order_acquire) || IsUnloading()) {
+        return;
+    }
     LoadSettings();
 }
 
 void Wh_ModBeforeUninit() {
+    g_unloading.store(true, std::memory_order_release);
     if (!DrainActiveHooksAndPicker()) {
         g_drainTimedOut.store(true, std::memory_order_release);
         Wh_Log(L"Warning: active hooks or picker window did not drain in Wh_ModBeforeUninit; pinning module");
@@ -3254,6 +3266,7 @@ void Wh_ModBeforeUninit() {
 }
 
 void Wh_ModUninit() {
+    g_unloading.store(true, std::memory_order_release);
     if (!DrainActiveHooksAndPicker() || g_drainTimedOut.load(std::memory_order_acquire)) {
         g_drainTimedOut.store(true, std::memory_order_release);
         Wh_Log(L"Warning: active hooks or picker window did not drain before unload; pinning module");

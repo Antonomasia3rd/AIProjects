@@ -225,11 +225,12 @@ function Format-ClangStringMacro {
         [string]$Value
     )
 
-    $definition = '-D' + $Name + '=L"' + $Value + '"'
+    $escapedValue = if ($null -eq $Value) { '' } else { $Value.Replace('\', '\\').Replace('"', '\"') }
+    $definition = '-D' + $Name + '=L"' + $escapedValue + '"'
     $nativePassing = Get-Variable -Name 'PSNativeCommandArgumentPassing' -ValueOnly -ErrorAction SilentlyContinue
     $escapeQuotes = $PSVersionTable.PSVersion -lt [version]'7.3' -or $nativePassing -eq 'Legacy'
     if ($escapeQuotes) {
-        return $definition.Replace('"', '\"')
+        return [regex]::Replace($definition, '(\\*)"', '$1$1\"')
     }
     return $definition
 }

@@ -94,6 +94,7 @@ jobs:
               done
               p="$out"
             fi
+            p="${p//\\//}"
             while [[ "$p" == *"//"* ]]; do
               p="${p//\/\//\/}"
             done
@@ -112,15 +113,8 @@ jobs:
             p="$(normalize_patch_path "$1")"
             p_lower="${p,,}"
             if [[ "$p_lower" == *.patch ]] ||
-               [[ "$p_lower" == .github/pending-patches ]] ||
-               [[ "$p_lower" == .github/pending-patches/* ]] ||
-               [[ "$p_lower" == .github/workflows ]] ||
-               [[ "$p_lower" == .github/workflows/* ]] ||
-               [[ "$p_lower" == .github/scripts ]] ||
-               [[ "$p_lower" == .github/scripts/* ]] ||
-               [[ "$p_lower" == .github/tools ]] ||
-               [[ "$p_lower" == .github/tools/* ]] ||
-               [[ "$p_lower" == .github/project-map.json ]] ||
+               [[ "$p_lower" == .github ]] ||
+               [[ "$p_lower" == .github/* ]] ||
                [[ "$p_lower" == tools ]] ||
                [[ "$p_lower" == tools/* ]] ||
                [[ "$p_lower" == desktopstub/builddesktopstub.cmd ]] ||
@@ -130,7 +124,13 @@ jobs:
                [[ "$p_lower" =~ ^legacy/(.+/)?build[^/]*\.cmd$ ]] ||
                [[ "$p_lower" =~ ^legacy/(.+/)?test[^/]*\.cmd$ ]] ||
                [[ "$p_lower" =~ ^legacy/(.+/)?tools(/.*)?$ ]] ||
+               [[ "$p_lower" == cmakelists.txt ]] ||
+               [[ "$p_lower" == */cmakelists.txt ]] ||
+               [[ "$p_lower" == *.cmd ]] ||
+               [[ "$p_lower" == *.bat ]] ||
                [[ "$p_lower" == *.ps1 ]] ||
+               [[ "$p_lower" == *.mjs ]] ||
+               [[ "$p_lower" == *.cjs ]] ||
                [[ "$p_lower" == tests ]] ||
                [[ "$p_lower" == tests/* ]] ||
                [[ "$p_lower" == */tests ]] ||
@@ -319,6 +319,12 @@ jobs:
               git commit -m "Apply pending patch: ${joined} [ci-artifacts-only]" -m "$trailer"
             else
               subject="${commit_messages[0]}"
+              subject_lower="${subject,,}"
+              # Preserve [ci-artifacts-only] by default even when `# commit:` is provided,
+              # unless the commit subject explicitly opts in with [ci-release] or [allow-release].
+              if [[ "$subject_lower" != *"[ci-artifacts-only]"* && "$subject_lower" != *"[ci-release]"* && "$subject_lower" != *"[allow-release]"* ]]; then
+                subject="${subject} [ci-artifacts-only]"
+              fi
               body=""
               for ((i = 1; i < ${#commit_messages[@]}; i++)); do
                 body+="- ${commit_messages[i]}"$'\n'
