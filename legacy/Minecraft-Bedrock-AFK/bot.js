@@ -544,6 +544,7 @@ function resetAiState () {
 
 function startJump () {
   const now = Date.now()
+  if (clientInputLocks.jump || clientInputLocks.move) return false
   if (now < ai.jumpCooldownUntil || ai.jumping || ai.swimming) return false
 
   ai.jumping = true
@@ -1495,7 +1496,8 @@ function calculatePredictedPosition (moveX, moveZ, env) {
 
   // Vertical position uses the velocity that existed at the START of this tick.
   // Gravity/drag is applied afterwards and becomes packet delta / next-tick velocity.
-  let requestedY = ai.verticalVelocity
+  const initialRequestedY = ai.verticalVelocity
+  let requestedY = initialRequestedY
   let verticalCollision = false
 
   if ((!ai.swimming || !env.inWater) && env.onGround && !ai.jumping && requestedY <= 0) {
@@ -1555,7 +1557,7 @@ function calculatePredictedPosition (moveX, moveZ, env) {
 
   // Mirror the canonical ground rule enough for packet flags. A support collision
   // keeps us grounded even though post-tick delta.y contains gravity for next tick.
-  if (verticalCollision && requestedY <= 0) onGround = true
+  if (verticalCollision && initialRequestedY <= 0) onGround = true
   else onGround = false
 
   return {
@@ -1998,23 +2000,33 @@ function sendMovement () {
   const env = getEnvironment()
   updateSwimState(env)
 
-  const walking = ai.mode === 'WALK' || ai.mode === 'FLEE'
+  const moveLocked = Boolean(clientInputLocks.move)
+  const jumpLocked = Boolean(clientInputLocks.jump || moveLocked)
+  if (jumpLocked && ai.jumping) {
+    ai.jumping = false
+    ai.jumpStartSent = false
+    ai.jumpReleasePending = false
+  }
+
+  const walking = !moveLocked && (ai.mode === 'WALK' || ai.mode === 'FLEE')
   const now = Date.now()
   let moveX = 0
   let moveZ = 0
 
-  if (now < ai.strafeUntil && ai.strafeSign !== 0) {
-    moveX = ai.strafeSign * 0.45
-    moveZ = 0.70
-  } else if (walking) {
-    moveZ = 1.0
+  if (!moveLocked) {
+    if (now < ai.strafeUntil && ai.strafeSign !== 0) {
+      moveX = ai.strafeSign * 0.45
+      moveZ = 0.70
+    } else if (walking) {
+      moveZ = 1.0
+    }
   }
 
   const { next, delta, horizontalCollision, verticalCollision } = calculatePredictedPosition(moveX, moveZ, env)
   const inputData = buildInputData({
     walking,
-    jumping: ai.jumping,
-    swimming: ai.swimming,
+    jumping: !jumpLocked && ai.jumping,
+    swimming: !moveLocked && ai.swimming,
     submerged: env.submerged,
     horizontalCollision,
     verticalCollision
@@ -3762,5 +3774,10 @@ process.on('SIGTERM', shutdown)
 
 connectBot().catch(err => {
   console.error('❌ Startup error:', err?.stack || err)
+  if (isPermanentDisconnectReason(err)) {
+    permanentDisconnectReason = extractDisconnectReasonText(err)
+    console.error(`🛑 Auto-reconnect dihentikan karena error permanen: ${permanentDisconnectReason}`)
+    return
+  }
   scheduleReconnect('startup error')
 })
