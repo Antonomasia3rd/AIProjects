@@ -830,6 +830,7 @@ struct DwmRotationMarshalState {
     HANDLE doneEvent = nullptr;
 };
 DwmRotationMarshalState g_dwmRotationMarshal{};
+std::atomic<bool> g_dwmRotationPending{false};
 
 // svchost (umpo.dll) state
 UmpoAlpcSendPortMessage_t g_pUmpoAlpcSendPortMessage = nullptr;
@@ -1752,23 +1753,6 @@ bool ResolveUdwmProcessAsyncDwmMessageFallbackPdb(HMODULE udwmModule,
     return found;
 }
 
-HRESULT WINAPI UdwmProcessAsyncDwmMessage_Hook(void* pThis,
-                                               UINT32 dwmCmd,
-                                               const void* pvData,
-                                               UINT32 cbData,
-                                               bool bFlag) {
-    g_dwmHooksInFlight.fetch_add(1, std::memory_order_acq_rel);
-    if (pThis) {
-        g_pDwmWindowList.store(pThis, std::memory_order_release);
-        g_dwmMessageThreadId.store(GetCurrentThreadId(),
-                                   std::memory_order_release);
-    }
-    const HRESULT hr =
-        g_pUdwmProcessAsyncOriginal(pThis, dwmCmd, pvData, cbData, bFlag);
-    g_dwmHooksInFlight.fetch_sub(1, std::memory_order_acq_rel);
-    return hr;
-}
-
 HRESULT DispatchDwmRotationModeChangeOnDwmThread(void* pWindowList,
                                                  bool entering) {
     MilCmdNotifyRotationModeChange msg{};
@@ -1782,38 +1766,70 @@ HRESULT DispatchDwmRotationModeChangeOnDwmThread(void* pWindowList,
         static_cast<UINT32>(sizeof(msg)), true);
 }
 
-// Runs on uDWM's message/composition thread via a one-shot WH_GETMESSAGE
-// hook so CWindowList::ProcessAsyncDwmMessage is never invoked off-thread.
+void TryRunPendingDwmRotationOnDwmThread(void* fallbackWindowList) {
+    thread_local bool t_inDispatch = false;
+    if (t_inDispatch || g_unhooking.load(std::memory_order_acquire)) {
+        return;
+    }
+    bool shouldRun = false;
+    bool entering = false;
+    AcquireSRWLockExclusive(&g_dwmMarshalLock);
+    if (g_dwmRotationMarshal.pending) {
+        g_dwmRotationMarshal.pending = false;
+        g_dwmRotationPending.store(false, std::memory_order_release);
+        entering = g_dwmRotationMarshal.entering;
+        shouldRun = true;
+    }
+    ReleaseSRWLockExclusive(&g_dwmMarshalLock);
+
+    if (!shouldRun) {
+        return;
+    }
+
+    t_inDispatch = true;
+    void* pWindowList =
+        fallbackWindowList ? fallbackWindowList
+                           : g_pDwmWindowList.load(std::memory_order_acquire);
+    HRESULT hr = E_PENDING;
+    if (pWindowList && g_pUdwmProcessAsyncOriginal) {
+        hr = DispatchDwmRotationModeChangeOnDwmThread(pWindowList, entering);
+    }
+    t_inDispatch = false;
+
+    AcquireSRWLockExclusive(&g_dwmMarshalLock);
+    g_dwmRotationMarshal.hr = hr;
+    if (g_dwmRotationMarshal.doneEvent) {
+        SetEvent(g_dwmRotationMarshal.doneEvent);
+    }
+    ReleaseSRWLockExclusive(&g_dwmMarshalLock);
+}
+
+HRESULT WINAPI UdwmProcessAsyncDwmMessage_Hook(void* pThis,
+                                               UINT32 dwmCmd,
+                                               const void* pvData,
+                                               UINT32 cbData,
+                                               bool bFlag) {
+    g_dwmHooksInFlight.fetch_add(1, std::memory_order_acq_rel);
+    if (pThis) {
+        g_pDwmWindowList.store(pThis, std::memory_order_release);
+        g_dwmMessageThreadId.store(GetCurrentThreadId(),
+                                   std::memory_order_release);
+    }
+    const HRESULT hr =
+        g_pUdwmProcessAsyncOriginal(pThis, dwmCmd, pvData, cbData, bFlag);
+    if (g_dwmRotationPending.load(std::memory_order_acquire)) {
+        TryRunPendingDwmRotationOnDwmThread(pThis);
+    }
+    g_dwmHooksInFlight.fetch_sub(1, std::memory_order_acq_rel);
+    return hr;
+}
+
+// Secondary wake-up path via WH_GETMESSAGE; primary marshalling drains inside
+// UdwmProcessAsyncDwmMessage_Hook directly on uDWM's MIL/ALPC channel thread.
 LRESULT CALLBACK DwmRotationGetMsgProc(int code, WPARAM wParam, LPARAM lParam) {
     if (code >= 0) {
         g_dwmHooksInFlight.fetch_add(1, std::memory_order_acq_rel);
-        if (!g_unhooking.load(std::memory_order_acquire)) {
-            bool shouldRun = false;
-            bool entering = false;
-            AcquireSRWLockExclusive(&g_dwmMarshalLock);
-            if (g_dwmRotationMarshal.pending) {
-                g_dwmRotationMarshal.pending = false;
-                entering = g_dwmRotationMarshal.entering;
-                shouldRun = true;
-            }
-            ReleaseSRWLockExclusive(&g_dwmMarshalLock);
-
-            if (shouldRun) {
-                void* pWindowList =
-                    g_pDwmWindowList.load(std::memory_order_acquire);
-                HRESULT hr = E_PENDING;
-                if (pWindowList && g_pUdwmProcessAsyncOriginal) {
-                    hr = DispatchDwmRotationModeChangeOnDwmThread(
-                        pWindowList, entering);
-                }
-                AcquireSRWLockExclusive(&g_dwmMarshalLock);
-                g_dwmRotationMarshal.hr = hr;
-                if (g_dwmRotationMarshal.doneEvent) {
-                    SetEvent(g_dwmRotationMarshal.doneEvent);
-                }
-                ReleaseSRWLockExclusive(&g_dwmMarshalLock);
-            }
-        }
+        TryRunPendingDwmRotationOnDwmThread(nullptr);
         g_dwmHooksInFlight.fetch_sub(1, std::memory_order_acq_rel);
     }
     return CallNextHookEx(nullptr, code, wParam, lParam);
@@ -1857,31 +1873,24 @@ HRESULT InvokeDwmRotationModeChange(bool entering,
         g_dwmRotationMarshal.entering = entering;
         g_dwmRotationMarshal.hr = E_PENDING;
         g_dwmRotationMarshal.doneEvent = doneEvent;
+        g_dwmRotationPending.store(true, std::memory_order_release);
         ReleaseSRWLockExclusive(&g_dwmMarshalLock);
 
+        // Best-effort WH_GETMESSAGE fallback; uDWM's channel thread usually
+        // waits on MIL/ALPC events and drains via UdwmProcessAsyncDwmMessage_Hook.
         HHOOK hook = SetWindowsHookExW(WH_GETMESSAGE,
                                        DwmRotationGetMsgProc, nullptr,
                                        dwmTid);
-        if (!hook) {
-            const DWORD err = GetLastError();
-            AcquireSRWLockExclusive(&g_dwmMarshalLock);
-            g_dwmRotationMarshal.pending = false;
-            g_dwmRotationMarshal.doneEvent = nullptr;
-            ReleaseSRWLockExclusive(&g_dwmMarshalLock);
-            CloseHandle(doneEvent);
-            g_dwmHooksInFlight.fetch_sub(1, std::memory_order_acq_rel);
-            return HRESULT_FROM_WIN32(err);
+        if (hook) {
+            EnumThreadWindows(
+                dwmTid,
+                [](HWND hwnd, LPARAM) -> BOOL {
+                    PostMessageW(hwnd, WM_NULL, 0, 0);
+                    return FALSE;
+                },
+                0);
+            PostThreadMessageW(dwmTid, WM_NULL, 0, 0);
         }
-
-        // Wake uDWM's message loop so DwmRotationGetMsgProc runs promptly.
-        EnumThreadWindows(
-            dwmTid,
-            [](HWND hwnd, LPARAM) -> BOOL {
-                PostMessageW(hwnd, WM_NULL, 0, 0);
-                return FALSE;
-            },
-            0);
-        PostThreadMessageW(dwmTid, WM_NULL, 0, 0);
 
         DWORD waitResult = WAIT_TIMEOUT;
         if (!allowDuringUnload && g_stopEvent) {
@@ -1896,10 +1905,13 @@ HRESULT InvokeDwmRotationModeChange(bool entering,
             waitResult = WaitForSingleObject(doneEvent, 1500);
         }
 
-        UnhookWindowsHookEx(hook);
+        if (hook) {
+            UnhookWindowsHookEx(hook);
+        }
 
         AcquireSRWLockExclusive(&g_dwmMarshalLock);
         g_dwmRotationMarshal.pending = false;
+        g_dwmRotationPending.store(false, std::memory_order_release);
         if (waitResult == WAIT_OBJECT_0) {
             hr = g_dwmRotationMarshal.hr;
         } else if (waitResult == WAIT_ABANDONED) {
@@ -4352,6 +4364,31 @@ void TriggerSendKey(HWND hwnd, const RegisteredHotkey& hk) {
     }
 }
 
+void NudgeDwmAsyncChannel(HWND nudgeHwnd, BOOL toggle) {
+    if (!nudgeHwnd) {
+        return;
+    }
+    using DwmSetWindowAttribute_t =
+        HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+    static DwmSetWindowAttribute_t pDwmSetWindowAttribute = []() {
+        HMODULE hDwm = GetModuleHandleW(L"dwmapi.dll");
+        if (!hDwm) {
+            hDwm = LoadLibraryW(L"dwmapi.dll");
+        }
+        return hDwm ? reinterpret_cast<DwmSetWindowAttribute_t>(
+                          GetProcAddress(hDwm, "DwmSetWindowAttribute"))
+                    : nullptr;
+    }();
+    if (pDwmSetWindowAttribute) {
+        constexpr DWORD kDwmwaTransitionsForceDisabled = 3;
+        pDwmSetWindowAttribute(nudgeHwnd, kDwmwaTransitionsForceDisabled,
+                               &toggle, sizeof(toggle));
+    }
+    SetWindowPos(nudgeHwnd, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                     SWP_FRAMECHANGED);
+}
+
 bool SendDwmRotationPipe(DwmPipeCmd cmd, LONG& outHr) {
     outHr = E_FAIL;
     wchar_t pipeName[128]{};
@@ -4359,17 +4396,102 @@ bool SendDwmRotationPipe(DwmPipeCmd cmd, LONG& outHr) {
         return false;
     }
 
-    DwmPipeRequest req{static_cast<uint32_t>(cmd)};
-    DwmPipeReply reply{0, E_FAIL};
-    DWORD bytesRead = 0;
-    if (!CallNamedPipeW(pipeName, &req, sizeof(req), &reply, sizeof(reply),
-                        &bytesRead, 1500)) {
+    HANDLE pipe = INVALID_HANDLE_VALUE;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        pipe = CreateFileW(pipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                           OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+        if (pipe != INVALID_HANDLE_VALUE) {
+            break;
+        }
+        const DWORD err = GetLastError();
+        if (err == ERROR_PIPE_BUSY && attempt == 0 &&
+            WaitNamedPipeW(pipeName, 1000)) {
+            continue;
+        }
         LogInfo(
-            L"[winlogon] CallNamedPipeW(%s) failed (err=%lu). Add dwm.exe to Windhawk's Process inclusion list for native rotation animation.",
-            pipeName, GetLastError());
+            L"[winlogon] CreateFileW(%s) failed (err=%lu). Add dwm.exe to Windhawk's Process inclusion list for native rotation animation.",
+            pipeName, err);
         return false;
     }
-    if (bytesRead != sizeof(DwmPipeReply)) {
+
+    DWORD mode = PIPE_READMODE_MESSAGE;
+    SetNamedPipeHandleState(pipe, &mode, nullptr, nullptr);
+
+    HANDLE ioEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!ioEvent) {
+        CloseHandle(pipe);
+        return false;
+    }
+
+    DwmPipeRequest req{static_cast<uint32_t>(cmd)};
+    OVERLAPPED writeOv{};
+    writeOv.hEvent = ioEvent;
+    DWORD bytesWritten = 0;
+    BOOL writeOk =
+        WriteFile(pipe, &req, sizeof(req), &bytesWritten, &writeOv);
+    if (!writeOk && GetLastError() == ERROR_IO_PENDING) {
+        if (WaitForSingleObject(ioEvent, 1000) == WAIT_OBJECT_0) {
+            writeOk = GetOverlappedResult(pipe, &writeOv, &bytesWritten, FALSE);
+        } else {
+            CancelIoEx(pipe, &writeOv);
+            DWORD dummy = 0;
+            GetOverlappedResult(pipe, &writeOv, &dummy, TRUE);
+            writeOk = FALSE;
+        }
+    }
+    if (!writeOk || bytesWritten != sizeof(req)) {
+        CloseHandle(ioEvent);
+        CloseHandle(pipe);
+        return false;
+    }
+
+    ResetEvent(ioEvent);
+    DwmPipeReply reply{0, E_FAIL};
+    OVERLAPPED readOv{};
+    readOv.hEvent = ioEvent;
+    DWORD bytesRead = 0;
+    BOOL readOk = ReadFile(pipe, &reply, sizeof(reply), &bytesRead, &readOv);
+    if (!readOk && GetLastError() == ERROR_IO_PENDING) {
+        // Hidden 0x0 top-level window on the active input desktop so win32k
+        // dispatches an async DWM command to wake uDWM!CWindowList::ProcessAsyncDwmMessage.
+        HWND nudgeHwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"Static", L"", WS_POPUP, 0,
+            0, 0, 0, nullptr, nullptr, nullptr, nullptr);
+
+        const ULONGLONG deadline = GetTickCount64() + 1800ULL;
+        BOOL toggle = TRUE;
+        DWORD wr = WaitForSingleObject(ioEvent, 10);
+        while (wr == WAIT_TIMEOUT) {
+            NudgeDwmAsyncChannel(nudgeHwnd, toggle);
+            toggle = !toggle;
+            const ULONGLONG now = GetTickCount64();
+            if (now >= deadline) {
+                break;
+            }
+            const DWORD slice =
+                static_cast<DWORD>((deadline - now < 40ULL) ? (deadline - now) : 40ULL);
+            wr = WaitForSingleObject(ioEvent, slice);
+        }
+
+        if (nudgeHwnd) {
+            DestroyWindow(nudgeHwnd);
+        }
+
+        if (wr == WAIT_OBJECT_0) {
+            readOk = GetOverlappedResult(pipe, &readOv, &bytesRead, FALSE);
+        } else {
+            CancelIoEx(pipe, &readOv);
+            DWORD dummy = 0;
+            GetOverlappedResult(pipe, &readOv, &dummy, TRUE);
+            readOk = FALSE;
+            outHr = HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+        }
+    }
+
+    CloseHandle(ioEvent);
+    CloseHandle(pipe);
+
+    if (!readOk || bytesRead != sizeof(DwmPipeReply)) {
         return false;
     }
     outHr = reply.hr;
