@@ -138,6 +138,13 @@ jobs:
                [[ "$p_lower" == *-test.js ]] ||
                [[ "$p_lower" == dependencies ]] ||
                [[ "$p_lower" == dependencies/* ]] ||
+               [[ "$p_lower" == legacy/windhawkmods/*.wh.cpp ]] ||
+               [[ "$p_lower" == legacy/discord-ha-bot-starter ]] ||
+               [[ "$p_lower" == legacy/discord-ha-bot-starter/* ]] ||
+               [[ "$p_lower" == legacy/minecraft-bedrock-afk ]] ||
+               [[ "$p_lower" == legacy/minecraft-bedrock-afk/* ]] ||
+               [[ "$p_lower" == .gitmodules ]] ||
+               [[ "$p_lower" == .gitattributes ]] ||
                [[ "$p_lower" == package.json ]] ||
                [[ "$p_lower" == */package.json ]] ||
                [[ "$p_lower" == package-lock.json ]] ||
@@ -312,9 +319,6 @@ jobs:
               git commit -m "Apply pending patch: ${joined} [ci-artifacts-only]" -m "$trailer"
             else
               subject="${commit_messages[0]}"
-              if [ ${#patches_without_commit_msg[@]} -gt 0 ] && [[ "$subject" != *"[ci-artifacts-only]"* ]]; then
-                subject="${subject} [ci-artifacts-only]"
-              fi
               body=""
               for ((i = 1; i < ${#commit_messages[@]}; i++)); do
                 body+="- ${commit_messages[i]}"$'\n'

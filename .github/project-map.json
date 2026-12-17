@@ -265,6 +265,7 @@
       "dependencies/standard_tile_layout.h",
       "dependencies/tile_delivery_policy.h",
       "dependencies/tile_delivery_warning.h",
+      "dependencies/tile_gdiplus_session.inc",
       "dependencies/tile_icon_font_policy.h",
       "dependencies/tile_instance_metadata.h",
       "dependencies/tile_instances.h",
