@@ -13,9 +13,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-# v9: request tracing is the default. Use -QuietRequests (or -TraceRequests:$false) to suppress it.
-$explicitTraceOff = $null -ne $InvocationParameters -and $InvocationParameters.Contains('TraceRequests') -and -not [bool]$TraceRequests
-$TraceRequests = (-not $QuietRequests.IsPresent) -and (-not $explicitTraceOff)
+# v9: request tracing is the default. Use -QuietRequests to suppress it.
+$TraceRequests = $TraceRequests.IsPresent -and -not $QuietRequests.IsPresent
 
 $YtmDomain = "https://music.youtube.com"
 $YtmApiKey = "AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30"
