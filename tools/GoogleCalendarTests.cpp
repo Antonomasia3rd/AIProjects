@@ -84,7 +84,7 @@ void FetchTests(){
         Check(options.method==L"GET"&&options.headers.size()==1&&options.headers[0].second==L"Bearer ACCESS_ONLY_FIXTURE","Calendar API uses read-only GET with access credential only in Authorization header");
         if(options.url.find(L"calendarList")!=std::wstring::npos){Reply(response,calendars);return true;}
         Check(options.url.find(L"singleEvents=true")!=std::wstring::npos&&options.url.find(L"timeMin=")!=std::wstring::npos&&options.url.find(L"timeMax=")!=std::wstring::npos,"event query asks Google to expand recurrence inside bounded time window");
-        Reply(response,R"({"timeZone":"UTC","items":[{"id":"timed-1","summary":"Test event","start":{"dateTime":"2026-10-24T08:00:00+07:00"},"end":{"dateTime":"2026-10-24T09:00:00+07:00"}},{"id":"all-day","summary":"All day","start":{"date":"2026-10-24"},"end":{"date":"2026-10-25"}},{"id":"deleted","status":"cancelled"}]})");return true;};
+        Reply(response,R"({"timeZone":"UTC","items":[{"id":"timed-1","summary":"Test event","location":null,"start":{"dateTime":"2026-10-24T08:00:00+07:00"},"end":{"dateTime":"2026-10-24T09:00:00+07:00"}},{"id":"all-day","summary":"All day","start":{"date":"2026-10-24"},"end":{"date":"2026-10-25"}},{"id":"deleted","status":"cancelled"}]})");return true;};
     const auto start=aip::datetime::Seconds({2026,10,24});std::vector<Event> events;std::wstring error;
     Check(FetchEvents(cfg,start,start+7*86400,events,error,{},hooks,&session)&&events.size()==2&&events[0].id==L"timed-1"&&events[0].start==start+3600&&
         events[1].allDay&&events[1].calendarTimeZone==L"Asia/Jakarta","expanded events preserve stable IDs, timed offsets, canceled exceptions and original all-day calendar timezone");

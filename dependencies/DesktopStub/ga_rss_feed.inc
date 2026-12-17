@@ -392,13 +392,24 @@ static bool RssDecodeFeedBytes(
         return true;
     }
 
+    const bool hasUtf8Bom = bytes.size() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
+    const BYTE* payload = bytes.data() + (hasUtf8Bom ? 3 : 0);
+    const size_t payloadSize = bytes.size() - (hasUtf8Bom ? 3 : 0);
+    if (hasUtf8Bom)
+    {
+        if (payloadSize == 0)
+            return true;
+        if (aip::DecodeCodePageText(CP_UTF8, payload, payloadSize, text, MB_ERR_INVALID_CHARS))
+            return true;
+    }
+
     UINT codePage = RssCharsetCodePage(RssExtractCharset(contentTypeHeader));
     if (codePage == 0)
         codePage = RssCharsetCodePage(RssXmlDeclaredEncoding(bytes));
 
-    if (codePage != 0 && aip::DecodeCodePageText(codePage, bytes.data(), bytes.size(), text, codePage == CP_UTF8 ? MB_ERR_INVALID_CHARS : 0))
+    if (codePage != 0 && aip::DecodeCodePageText(codePage, payload, payloadSize, text, codePage == CP_UTF8 ? MB_ERR_INVALID_CHARS : 0))
         return true;
-    if (aip::DecodeCodePageText(CP_UTF8, bytes.data(), bytes.size(), text, MB_ERR_INVALID_CHARS))
+    if (aip::DecodeCodePageText(CP_UTF8, payload, payloadSize, text, MB_ERR_INVALID_CHARS))
         return true;
     return aip::DecodeCodePageText(1252, bytes.data(), bytes.size(), text, 0);
 }
@@ -504,6 +515,31 @@ static std::wstring RssChildHtmlText(
     return RssStripHtmlTags(RssChildText(node, names));
 }
 
+static std::wstring RssChildTitleText(const winrt::Windows::Data::Xml::Dom::IXmlNode& node)
+{
+    auto children = node.ChildNodes();
+    for (uint32_t i = 0; i < children.Length(); ++i)
+    {
+        auto child = children.Item(i);
+        std::wstring local = RssLocalXmlName(child.NodeName().c_str());
+        if (local == L"title")
+        {
+            std::wstring text = RssCollapseWhitespace(child.InnerText().c_str());
+            if (text.empty())
+                continue;
+            auto element = child.try_as<winrt::Windows::Data::Xml::Dom::IXmlElement>();
+            if (element)
+            {
+                std::wstring type = aip::ToLower(aip::Trim(element.GetAttribute(L"type").c_str()));
+                if (type == L"html")
+                    return RssStripHtmlTags(text);
+            }
+            return text;
+        }
+    }
+    return L"";
+}
+
 static std::wstring RssChildLink(const winrt::Windows::Data::Xml::Dom::IXmlNode& node)
 {
     auto children = node.ChildNodes();
@@ -600,7 +636,7 @@ static RssFeedSnapshot RssParseFeedXml(const std::wstring& xml, const RssFeedSet
         for (const auto& node : items)
         {
             RssFeedItem item;
-            item.title = RssLimitText(RssChildHtmlText(node, { L"title" }), 180);
+            item.title = RssLimitText(RssChildTitleText(node), 180);
             item.summary = RssLimitText(RssChildHtmlText(node, { L"description", L"summary", L"content" }), 240);
             item.date = RssLimitText(RssChildText(node, { L"pubdate", L"published", L"updated", L"date" }), 80);
             item.link = RssChildLink(node);

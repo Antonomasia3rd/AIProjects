@@ -481,21 +481,21 @@ static void AppendTileInstanceSourceSettings(HMENU menu, const aip::content::Til
     case TileInstanceType::Battery: AppendBatteryTileSettings(menu,tile); break;
     case TileInstanceType::Clock: case TileInstanceType::Calendar: {
         const bool clock=tile.type==TileInstanceType::Clock;const auto section=clock?L"Clock.":L"Calendar.";
-        AppendTileInstanceEditable(menu,tile,(std::wstring(section)+L"TimeZone").c_str(),L"Time zone (Local or Windows/IANA zone ID)",L"Local");
-        AppendTileInstanceChoices(menu,tile,(std::wstring(section)+L"TimeFormat").c_str(),L"Time format",{{L"12Hour",L"12-hour (AM/PM)"},{L"24Hour",L"24-hour"},{L"System",L"Windows setting"}},clock?L"System":L"12Hour");
+        AppendTileInstanceEditable(menu,tile,(std::wstring(section)+L"TimeZone").c_str(),clock?L"Time zone (Local or Windows/IANA zone ID)":L"Time zone (Local or Windows/IANA zone ID, non-native)",L"Local");
+        AppendTileInstanceChoices(menu,tile,(std::wstring(section)+L"TimeFormat").c_str(),L"Time format (non-native)",{{L"12Hour",L"12-hour (AM/PM)"},{L"24Hour",L"24-hour"},{L"System",L"Windows setting"}},L"System");
         if(clock){
-            AppendTileInstanceChoices(menu,tile,L"Clock.IconStyle",L"Static icon",{{L"Auto",L"Automatic (local or world clock)"},{L"Clock",L"Clock"},{L"WorldClock",L"World clock"}},L"Auto");
+            AppendTileInstanceChoices(menu,tile,L"Clock.IconStyle",L"Static icon (non-native)",{{L"Auto",L"Automatic (local or world clock)"},{L"Clock",L"Clock"},{L"WorldClock",L"World clock"}},L"Auto");
             AppendTileInstanceEditable(menu,tile,L"Clock.Location",L"Location label (optional)",L"");
-            AppendTileInstanceEditable(menu,tile,L"Clock.ShowDate",L"Show date",L"1",true);
+            AppendTileInstanceEditable(menu,tile,L"Clock.ShowDate",L"Show date (non-native)",L"1",true);
         }else{
             AppendTileInstanceChoices(menu,tile,L"Calendar.Source",L"Calendar source",{{L"Local",L"Local calendar file"},{L"Google",L"Google Calendar"}},L"Local");
             if(tile.calendar.source==L"Google") {
                 AppendTileInstanceCommand(menu,TileInstanceUi(L"GoogleCalendarSetup",L"Google account and calendars..."),{TileInstanceMenuVerb::SignIn,tile.id,L"",L"",L""});
             }else AppendTileInstanceEditable(menu,tile,L"Calendar.FilePath",L"Local calendar file (.ics, optional)",L"");
-            AppendTileInstanceChoices(menu,tile,L"Calendar.EventWindow",L"Events displayed",{{L"TodayAndTomorrow",L"Today and tomorrow"},{L"DaysAhead",L"Custom days ahead"}},L"DaysAhead");
-            if(tile.calendar.eventWindow==L"DaysAhead")AppendTileInstanceEditable(menu,tile,L"Calendar.DaysAhead",tile.calendar.source==L"Google"?L"Look ahead (1-31 days)":L"Look ahead (days)",L"7");
-            AppendTileInstanceEditable(menu,tile,L"Calendar.MaxEvents",L"Upcoming events to keep (1-10)",L"3");
-            AppendTileInstanceEditable(menu,tile,L"Calendar.ShowLocation",L"Show event location",L"1",true);
+            AppendTileInstanceChoices(menu,tile,L"Calendar.EventWindow",L"Events displayed (non-native)",{{L"TodayAndTomorrow",L"Today and tomorrow"},{L"DaysAhead",L"Custom days ahead"}},L"TodayAndTomorrow");
+            if(tile.calendar.eventWindow==L"DaysAhead")AppendTileInstanceEditable(menu,tile,L"Calendar.DaysAhead",tile.calendar.source==L"Google"?L"Look ahead (1-31 days, non-native)":L"Look ahead (days, non-native)",L"7");
+            AppendTileInstanceEditable(menu,tile,L"Calendar.MaxEvents",L"Upcoming events to keep (1-10, non-native)",L"3");
+            AppendTileInstanceEditable(menu,tile,L"Calendar.ShowLocation",L"Show event location (non-native)",L"1",true);
             HMENU advanced=aip::BeginTrayNestedMenu(menu);
             if(tile.calendar.source==L"Google"){
                 AppendTileInstanceEditable(advanced,tile,L"GoogleCalendar.RefreshSeconds",L"Fetch events every (seconds)",L"300");
@@ -619,11 +619,11 @@ static void AppendTileInstanceSourceSettings(HMENU menu, const aip::content::Til
     case TileInstanceType::Mail: {
         AppendTileInstanceCommand(menu,TileInstanceUi(L"GmailSetup",L"Google account for this Mail tile..."),{TileInstanceMenuVerb::SignIn,tile.id,L"",L"",L""});
         AppendTileInstanceChoices(menu,tile,L"Mail.Preview",L"Read access",{{L"Headers",L"Sender and subject only"},{L"Snippet",L"Also read message previews (reconnect required)"}},L"Headers");
-        AppendTileInstanceEditable(menu,tile,L"Mail.UnreadOnly",L"Show only unread Inbox messages",L"1",true);
-        AppendTileInstanceEditable(menu,tile,L"Mail.BadgeEnabled",L"Show unread count badge",L"1",true);
-        AppendTileInstanceEditable(menu,tile,L"Mail.MaxMessages",L"Messages to rotate (1-5)",L"3");
-        AppendTileInstanceChoices(menu,tile,L"Mail.PrimaryField",L"Primary message text",{{L"Sender",L"Sender"},{L"Subject",L"Subject"}},L"Sender");
-        AppendTileInstanceChoices(menu,tile,L"Mail.SecondaryField",L"Secondary message text",{{L"SubjectAndSnippet",L"Subject and permitted preview"},{L"Subject",L"Subject"},{L"Snippet",L"Permitted preview only"}},L"SubjectAndSnippet");
+        AppendTileInstanceEditable(menu,tile,L"Mail.UnreadOnly",L"Show only unread Inbox messages (non-native)",L"1",true);
+        AppendTileInstanceEditable(menu,tile,L"Mail.BadgeEnabled",L"Show unread count badge (non-native)",L"1",true);
+        AppendTileInstanceEditable(menu,tile,L"Mail.MaxMessages",L"Messages to rotate (1-5, non-native)",L"3");
+        AppendTileInstanceChoices(menu,tile,L"Mail.PrimaryField",L"Primary message text (non-native)",{{L"Sender",L"Sender"},{L"Subject",L"Subject"}},L"Sender");
+        AppendTileInstanceChoices(menu,tile,L"Mail.SecondaryField",L"Secondary message text (non-native)",{{L"SubjectAndSnippet",L"Subject and permitted preview"},{L"Subject",L"Subject"},{L"Snippet",L"Permitted preview only"}},L"SubjectAndSnippet");
         HMENU advanced=aip::BeginTrayNestedMenu(menu);
         AppendTileInstanceEditable(advanced,tile,L"Mail.RefreshSeconds",L"Fetch Inbox every (seconds)",L"120");
         AppendTileInstanceEditable(advanced,tile,L"Mail.TimeoutSeconds",L"HTTP timeout (seconds)",L"15");

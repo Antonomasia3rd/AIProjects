@@ -26,6 +26,8 @@ void ParseTests() {
     Check(result.playerId == L"12345" && result.playerName == L"Rover" && result.region == L"Europe", "retain selected role identity");
     result = ParseRoleResponse(RoleDocument(R"({"Id":12345,"Name":"Rover","Energy":240,"MaxEnergy":240})"), role, 1700000000);
     Check(result.state == State::Full && result.recoverySeconds == 0 && result.line2 == L"Full" && result.rows[0].label == L"Waveplates 240/240" && result.rows[0].value == L"Full", "full waveplates do not require a recovery timestamp");
+    result = ParseRoleResponse(RoleDocument(R"({"Id":12345,"Name":"Rover","Energy":240,"MaxEnergy":240,"EnergyRecoverTime":null,"StoreEnergy":480,"MaxStoreEnergy":480,"StoreEnergyRecoverTime":""})"), role, 1700000000);
+    Check(result.state == State::Full && result.recoverySeconds == 0 && result.refinedRecoverySeconds == 0, "null or empty recovery timestamps treat remaining recovery seconds as 0");
     result = ParseRoleResponse(RoleDocument(R"({"Id":12345,"Name":"Rover","Energy":1,"MaxEnergy":240})"), role, 1700000000);
     Check(result.state == State::Ok && result.recoverySeconds == -1 && result.line2 == L"Recovery unavailable" && result.rows[0].value == L"Recovery unavailable", "absent recovery remains unavailable instead of falsely Full");
     result = ParseRoleResponse(RoleDocument(R"({"Id":12345,"Name":"Rover","Energy":1,"MaxEnergy":240,"Liveness":0,"LivenessMaxCount":100,"LivenessUnlock":false})"), role);

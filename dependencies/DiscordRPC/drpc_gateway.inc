@@ -828,7 +828,7 @@ private:
                         std::chrono::milliseconds(drainWaitMs),
                         [this]() { return activeCalls == 0 || closed; });
                 }
-                if (activeCalls == 0 && !closed && handle != nullptr)
+                if (!closed && handle != nullptr)
                 {
                     closed = true;
                     toClose = handle;
@@ -1002,7 +1002,7 @@ private:
                         std::chrono::milliseconds(50),
                         [this]() { return activeCalls == 0 || closed; });
                 }
-                if (activeCalls == 0 && !closed && handle != nullptr)
+                if (!closed && handle != nullptr)
                 {
                     closed = true;
                     toClose = handle;
@@ -2137,7 +2137,10 @@ private:
                     {
                         return;
                     }
-                    WinHttpQueryHeaders(call.handle, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX);
+                    if (!WinHttpQueryHeaders(call.handle, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX))
+                    {
+                        ThrowWinHttp("WinHttpQueryHeaders");
+                    }
                 }
                 if (status < 200 || status >= 300)
                 {

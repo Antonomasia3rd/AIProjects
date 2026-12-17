@@ -239,7 +239,7 @@ public:
                 if (active_ < track.next) break;
                 bool done = track.finished || (event.durationMs == -1
                     ? track.state >= (event.hddActivity ? 1u : event.states.size())
-                    : !event.hddActivity && event.durationMs > 0 && track.state > 0 && active_ - track.started >= static_cast<std::uint64_t>(event.durationMs));
+                    : event.durationMs > 0 && track.state > 0 && active_ - track.started >= static_cast<std::uint64_t>(event.durationMs));
                 if (done) { ++track.event; track.begun = false; continue; }
                 const auto index = event.hddActivity ? std::min(static_cast<std::size_t>(snapshot_.diskLevel), event.states.size() - 1)
                     : track.state % event.states.size();
@@ -251,7 +251,6 @@ public:
                 else if (event.durationMs == 0 && delay == 0) { if (event.states.size() <= 1) track.held = true; delay = 200; }
                 else if (event.durationMs > 0 && delay == 0) delay = 200;
                 if (!track.held) ++track.state;
-                if (event.hddActivity && event.durationMs > 0 && active_ - track.started >= static_cast<std::uint64_t>(event.durationMs)) { track.finished = true; delay = 0; }
                 track.next = AddTime(active_, delay);
                 if (delay > 0) break;
             }

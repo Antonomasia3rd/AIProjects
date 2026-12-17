@@ -181,7 +181,7 @@ inline bool ReadObject(const std::string& json,Object& output) {
     }
 }
 inline bool String(const Object& object,const char* key,std::wstring& value,std::size_t limit=4096,bool optional=false) {
-    const auto found=object.find(key);if(found==object.end()){value.clear();return optional;}std::string bytes;
+    const auto found=object.find(key);if(found==object.end()||(optional&&found->second=="null")){value.clear();return optional;}std::string bytes;
     return aip::DecodeJsonStringUtf8Range(found->second,0,found->second.size(),bytes)&&aip::TryUtf8ToWide(bytes,value)&&value.size()<=limit&&
         value.find(L'\0')==std::wstring::npos;
 }

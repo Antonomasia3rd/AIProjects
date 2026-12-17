@@ -807,6 +807,50 @@ static bool PrepareGeneratedImageAssets(Reuse reuse, Restore restore, Render ren
     return reusedAssets || render();
 }
 
+static bool PublishGeneratedAssetCacheDir(
+    const std::wstring& stagingCacheDir,
+    const std::wstring& cacheDir,
+    const wchar_t* logContext)
+{
+    std::wstring retiredCacheDir;
+    if (GetFileAttributesW(cacheDir.c_str()) != INVALID_FILE_ATTRIBUTES)
+    {
+        std::wstring candidate = cacheDir + L".old." + NewLiveTileAssetToken();
+        if (MoveFileExW(cacheDir.c_str(), candidate.c_str(), MOVEFILE_WRITE_THROUGH))
+        {
+            retiredCacheDir = std::move(candidate);
+        }
+        else
+        {
+            DeleteDirectoryTree(cacheDir);
+        }
+    }
+
+    if (!MoveFileExW(stagingCacheDir.c_str(), cacheDir.c_str(), MOVEFILE_WRITE_THROUGH))
+    {
+        LogWin32Failure(logContext);
+        DeleteDirectoryTree(stagingCacheDir);
+        if (!retiredCacheDir.empty())
+        {
+            if (GetFileAttributesW(cacheDir.c_str()) == INVALID_FILE_ATTRIBUTES)
+            {
+                MoveFileExW(retiredCacheDir.c_str(), cacheDir.c_str(), MOVEFILE_WRITE_THROUGH);
+            }
+            else
+            {
+                DeleteDirectoryTree(retiredCacheDir);
+            }
+        }
+        return false;
+    }
+
+    if (!retiredCacheDir.empty())
+    {
+        DeleteDirectoryTree(retiredCacheDir);
+    }
+    return true;
+}
+
 static void SaveGeneratedAssetCache(
     const std::wstring& exeDir,
     const std::wstring& stateKey,
@@ -848,11 +892,8 @@ static void SaveGeneratedAssetCache(
         bool published = false;
         {
             std::lock_guard<std::mutex> cacheLock(g_assetCacheMutex);
-            DeleteDirectoryTree(cacheDir);
-            if (!MoveFileExW(stagingCacheDir.c_str(), cacheDir.c_str(), MOVEFILE_WRITE_THROUGH))
+            if (!PublishGeneratedAssetCacheDir(stagingCacheDir, cacheDir, L"MoveFileExW(cache publish)"))
             {
-                LogWin32Failure(L"MoveFileExW(cache publish)");
-                DeleteDirectoryTree(stagingCacheDir);
                 return;
             }
             published = true;
@@ -2005,11 +2046,8 @@ static bool RenderWallpaperToGeneratedAssetCache(
                 return false;
             }
 
-            DeleteDirectoryTree(cacheDir);
-            if (!MoveFileExW(stagingCacheDir.c_str(), cacheDir.c_str(), MOVEFILE_WRITE_THROUGH))
+            if (!PublishGeneratedAssetCacheDir(stagingCacheDir, cacheDir, L"MoveFileExW(pre-cache publish)"))
             {
-                LogWin32Failure(L"MoveFileExW(pre-cache publish)");
-                DeleteDirectoryTree(stagingCacheDir);
                 return false;
             }
         }
