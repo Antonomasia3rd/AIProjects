@@ -541,9 +541,12 @@ inline InventoryResult ScanGalleryInventory(const std::wstring& folder, const st
         inventory_native::Handle file;
         // Excluding FILE_SHARE_WRITE ensures the hashed bytes and decoder's
         // input are one coherent read, while rename/delete can still proceed.
-        file.value = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        file.value = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        BY_HANDLE_FILE_INFORMATION handleInfo{};
         InventoryFile actual;
-        if (file.value == INVALID_HANDLE_VALUE || !inventory_native::Metadata(file.value, actual) || !inventory_detail::Same(expected, actual)) return false;
+        if (file.value == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(file.value, &handleInfo) ||
+            (handleInfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+            !inventory_native::Metadata(file.value, actual) || !inventory_detail::Same(expected, actual)) return false;
         bytes.resize(static_cast<std::size_t>(actual.size));
         std::size_t offset = 0;
         while (offset < bytes.size()) {
