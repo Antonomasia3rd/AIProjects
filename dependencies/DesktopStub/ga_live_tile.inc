@@ -2097,7 +2097,7 @@ static bool Appx_Update_LiveTile(
         {
             Log(L"[!] Live Tile WinRT E_ILLEGAL_METHOD_CALL on %ls tile (package=%ls)",
                 (g_renderContent && !g_renderContent->secondaryTileId.empty()) ? g_renderContent->secondaryTileId.c_str() : L"primary",
-                g_packageIdentityActive ? L"active" : L"inactive");
+                CurrentProcessHasPackageIdentity() ? L"active" : L"inactive");
         }
         if (!std::wstring(e.message().c_str()).empty())
             Log(GetUiStringsSnapshot()->liveTileUpdateMessage.c_str(), e.message().c_str());
