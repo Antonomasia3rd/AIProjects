@@ -174,6 +174,7 @@ until you enable the mod.
 
 #include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -918,31 +919,54 @@ struct PeView {
     size_t pdataCount = 0;
 };
 
+static bool IsValidRva(const PeView& v, DWORD rva, size_t len) {
+    return rva < v.imageSize && len <= v.imageSize - rva;
+}
+
 static bool InitPeView(HMODULE hMod, PeView& view) {
     if (!hMod) return false;
     const auto* base = reinterpret_cast<const uint8_t*>(hMod);
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
     if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+    if (dos->e_lfanew < static_cast<LONG>(sizeof(IMAGE_DOS_HEADER)) ||
+        dos->e_lfanew > 0x100000) {
+        return false;
+    }
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+        return false;
+    }
+    const DWORD minImageSize = static_cast<DWORD>(dos->e_lfanew) + static_cast<DWORD>(sizeof(IMAGE_NT_HEADERS64));
+    if (nt->OptionalHeader.SizeOfImage < minImageSize ||
+        nt->OptionalHeader.SizeOfHeaders > nt->OptionalHeader.SizeOfImage) {
         return false;
     }
 
     view.base = base;
     view.imageSize = nt->OptionalHeader.SizeOfImage;
+
+    const size_t secTableOffset =
+        static_cast<size_t>(dos->e_lfanew) +
+        offsetof(IMAGE_NT_HEADERS64, OptionalHeader) +
+        nt->FileHeader.SizeOfOptionalHeader;
+    const size_t secTableBytes =
+        static_cast<size_t>(nt->FileHeader.NumberOfSections) * sizeof(IMAGE_SECTION_HEADER);
+    if (secTableOffset > view.imageSize || secTableBytes > view.imageSize - secTableOffset) {
+        return false;
+    }
     view.sections = IMAGE_FIRST_SECTION(nt);
     view.numSections = nt->FileHeader.NumberOfSections;
 
-    const auto& excDir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
-    if (excDir.VirtualAddress && excDir.Size >= sizeof(RUNTIME_FUNCTION)) {
-        view.pdata = reinterpret_cast<const RUNTIME_FUNCTION*>(base + excDir.VirtualAddress);
-        view.pdataCount = excDir.Size / sizeof(RUNTIME_FUNCTION);
+    if (nt->OptionalHeader.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_EXCEPTION) {
+        const auto& excDir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+        if (excDir.VirtualAddress &&
+            excDir.Size >= sizeof(RUNTIME_FUNCTION) &&
+            IsValidRva(view, excDir.VirtualAddress, excDir.Size)) {
+            view.pdata = reinterpret_cast<const RUNTIME_FUNCTION*>(base + excDir.VirtualAddress);
+            view.pdataCount = excDir.Size / sizeof(RUNTIME_FUNCTION);
+        }
     }
     return view.pdata != nullptr && view.pdataCount > 0;
-}
-
-static bool IsValidRva(const PeView& v, DWORD rva, size_t len) {
-    return rva < v.imageSize && len <= v.imageSize - rva;
 }
 
 static DWORD ResolveRootFunctionRva(const PeView& v, DWORD rva) {
@@ -1042,42 +1066,90 @@ static std::unordered_set<DWORD> FindFunctionsReferencingRvas(
     return funcs;
 }
 
+static bool MatchBoundedAnsiName(const PeView& v, DWORD nameRva, const char* funcName) {
+    if (!v.base || !funcName || nameRva >= v.imageSize) return false;
+    const char* name = reinterpret_cast<const char*>(v.base + nameRva);
+    const size_t maxBytes = v.imageSize - nameRva;
+    size_t i = 0;
+    while (i < maxBytes) {
+        const char a = name[i];
+        const char b = funcName[i];
+        if (a != b) return false;
+        if (a == '\0') return true;
+        ++i;
+    }
+    return false;
+}
+
 static DWORD FindIatSlotRva(const PeView& v, const char* funcName) {
+    if (!v.base || !funcName) return 0;
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(v.base);
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(v.base + dos->e_lfanew);
 
-    const auto& impDir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-    if (impDir.VirtualAddress && impDir.Size) {
-        const auto* desc = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(v.base + impDir.VirtualAddress);
-        for (; desc->Name != 0; ++desc) {
-            const DWORD oftRva = desc->OriginalFirstThunk ? desc->OriginalFirstThunk : desc->FirstThunk;
-            if (!oftRva || !desc->FirstThunk) continue;
-            const auto* origThunk = reinterpret_cast<const IMAGE_THUNK_DATA64*>(v.base + oftRva);
-            for (size_t idx = 0; origThunk[idx].u1.AddressOfData != 0; ++idx) {
-                if (IMAGE_SNAP_BY_ORDINAL64(origThunk[idx].u1.Ordinal)) continue;
-                const DWORD ibnRva = static_cast<DWORD>(origThunk[idx].u1.AddressOfData);
-                if (!IsValidRva(v, ibnRva, sizeof(IMAGE_IMPORT_BY_NAME))) continue;
-                const auto* ibn = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(v.base + ibnRva);
-                if (std::strcmp(reinterpret_cast<const char*>(ibn->Name), funcName) == 0) {
-                    return desc->FirstThunk + static_cast<DWORD>(idx * sizeof(ULONGLONG));
+    if (nt->OptionalHeader.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_IMPORT) {
+        const auto& impDir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+        if (impDir.VirtualAddress &&
+            impDir.Size >= sizeof(IMAGE_IMPORT_DESCRIPTOR) &&
+            IsValidRva(v, impDir.VirtualAddress, impDir.Size)) {
+            const auto* descs = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(v.base + impDir.VirtualAddress);
+            const size_t maxDescs = impDir.Size / sizeof(IMAGE_IMPORT_DESCRIPTOR);
+            for (size_t d = 0; d < maxDescs && descs[d].Name != 0; ++d) {
+                const auto& desc = descs[d];
+                const DWORD oftRva = desc.OriginalFirstThunk ? desc.OriginalFirstThunk : desc.FirstThunk;
+                if (!oftRva || !desc.FirstThunk) continue;
+                if (!IsValidRva(v, oftRva, sizeof(IMAGE_THUNK_DATA64)) ||
+                    !IsValidRva(v, desc.FirstThunk, sizeof(ULONGLONG))) {
+                    continue;
+                }
+                const auto* origThunk = reinterpret_cast<const IMAGE_THUNK_DATA64*>(v.base + oftRva);
+                for (size_t idx = 0;
+                     IsValidRva(v, oftRva, (idx + 1) * sizeof(IMAGE_THUNK_DATA64)) &&
+                     IsValidRva(v, desc.FirstThunk, (idx + 1) * sizeof(ULONGLONG));
+                     ++idx) {
+                    const ULONGLONG entry = origThunk[idx].u1.AddressOfData;
+                    if (entry == 0) break;
+                    if (IMAGE_SNAP_BY_ORDINAL64(origThunk[idx].u1.Ordinal)) continue;
+                    if (entry > 0xFFFFFFFFULL) continue;
+                    const DWORD ibnRva = static_cast<DWORD>(entry);
+                    constexpr DWORD kNameOff = static_cast<DWORD>(offsetof(IMAGE_IMPORT_BY_NAME, Name));
+                    if (!IsValidRva(v, ibnRva, kNameOff + 1)) continue;
+                    if (MatchBoundedAnsiName(v, ibnRva + kNameOff, funcName)) {
+                        return desc.FirstThunk + static_cast<DWORD>(idx * sizeof(ULONGLONG));
+                    }
                 }
             }
         }
     }
 
-    const auto& delayDir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
-    if (delayDir.VirtualAddress && delayDir.Size) {
-        const auto* desc = reinterpret_cast<const IMAGE_DELAYLOAD_DESCRIPTOR*>(v.base + delayDir.VirtualAddress);
-        for (; desc->DllNameRVA != 0; ++desc) {
-            if (!desc->ImportNameTableRVA || !desc->ImportAddressTableRVA) continue;
-            const auto* intTable = reinterpret_cast<const IMAGE_THUNK_DATA64*>(v.base + desc->ImportNameTableRVA);
-            for (size_t idx = 0; intTable[idx].u1.AddressOfData != 0; ++idx) {
-                if (IMAGE_SNAP_BY_ORDINAL64(intTable[idx].u1.Ordinal)) continue;
-                const DWORD ibnRva = static_cast<DWORD>(intTable[idx].u1.AddressOfData);
-                if (!IsValidRva(v, ibnRva, sizeof(IMAGE_IMPORT_BY_NAME))) continue;
-                const auto* ibn = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(v.base + ibnRva);
-                if (std::strcmp(reinterpret_cast<const char*>(ibn->Name), funcName) == 0) {
-                    return desc->ImportAddressTableRVA + static_cast<DWORD>(idx * sizeof(ULONGLONG));
+    if (nt->OptionalHeader.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT) {
+        const auto& delayDir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
+        if (delayDir.VirtualAddress &&
+            delayDir.Size >= sizeof(IMAGE_DELAYLOAD_DESCRIPTOR) &&
+            IsValidRva(v, delayDir.VirtualAddress, delayDir.Size)) {
+            const auto* descs = reinterpret_cast<const IMAGE_DELAYLOAD_DESCRIPTOR*>(v.base + delayDir.VirtualAddress);
+            const size_t maxDescs = delayDir.Size / sizeof(IMAGE_DELAYLOAD_DESCRIPTOR);
+            for (size_t d = 0; d < maxDescs && descs[d].DllNameRVA != 0; ++d) {
+                const auto& desc = descs[d];
+                if (!desc.ImportNameTableRVA || !desc.ImportAddressTableRVA) continue;
+                if (!IsValidRva(v, desc.ImportNameTableRVA, sizeof(IMAGE_THUNK_DATA64)) ||
+                    !IsValidRva(v, desc.ImportAddressTableRVA, sizeof(ULONGLONG))) {
+                    continue;
+                }
+                const auto* intTable = reinterpret_cast<const IMAGE_THUNK_DATA64*>(v.base + desc.ImportNameTableRVA);
+                for (size_t idx = 0;
+                     IsValidRva(v, desc.ImportNameTableRVA, (idx + 1) * sizeof(IMAGE_THUNK_DATA64)) &&
+                     IsValidRva(v, desc.ImportAddressTableRVA, (idx + 1) * sizeof(ULONGLONG));
+                     ++idx) {
+                    const ULONGLONG entry = intTable[idx].u1.AddressOfData;
+                    if (entry == 0) break;
+                    if (IMAGE_SNAP_BY_ORDINAL64(intTable[idx].u1.Ordinal)) continue;
+                    if (entry > 0xFFFFFFFFULL) continue;
+                    const DWORD ibnRva = static_cast<DWORD>(entry);
+                    constexpr DWORD kNameOff = static_cast<DWORD>(offsetof(IMAGE_IMPORT_BY_NAME, Name));
+                    if (!IsValidRva(v, ibnRva, kNameOff + 1)) continue;
+                    if (MatchBoundedAnsiName(v, ibnRva + kNameOff, funcName)) {
+                        return desc.ImportAddressTableRVA + static_cast<DWORD>(idx * sizeof(ULONGLONG));
+                    }
                 }
             }
         }
@@ -3001,12 +3073,43 @@ static bool ResolveMissingViaSymbols(HMODULE hExplorer, pe_resolver::ResolvedAdd
 // Windhawk Mod Lifecycle
 // ============================================================================
 
+static std::atomic<bool> g_drainTimedOut{false};
+
+static bool DrainActiveHooksAndPicker() {
+    if (g_unloadEvent) {
+        SetEvent(g_unloadEvent);
+    }
+    HWND pickerHwnd = g_activePickerHwnd.load(std::memory_order_acquire);
+    if (pickerHwnd && IsWindow(pickerHwnd)) {
+        PostMessageW(pickerHwnd, WM_CLOSE, 0, 0);
+    }
+
+    for (int i = 0; i < 300; ++i) {
+        if (g_activeHookCalls.load(std::memory_order_acquire) == 0 &&
+            g_startupThreadId.load(std::memory_order_acquire) == 0 &&
+            g_activePickerHwnd.load(std::memory_order_acquire) == nullptr) {
+            return true;
+        }
+        Sleep(10);
+    }
+    return false;
+}
+
 BOOL Wh_ModInit() {
     Wh_Log(L"Initializing Startup Apps Scheduler v1.3.0");
+    g_drainTimedOut.store(false, std::memory_order_release);
     LoadSettings();
     InitOptionalSystemApis();
 
     g_unloadEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+
+    auto cleanupInit = []() {
+        if (g_unloadEvent) {
+            CloseHandle(g_unloadEvent);
+            g_unloadEvent = nullptr;
+        }
+        ReleaseOptionalSystemApis();
+    };
 
     HMODULE hExplorer = GetModuleHandleW(nullptr);
     auto addrs = pe_resolver::ResolveOffline(hExplorer);
@@ -3022,8 +3125,7 @@ BOOL Wh_ModInit() {
     if (!addrs.runStartupAppsThreadProc || !addrs.executeRegAppEnumProc || !addrs.execStartupEnumProc) {
         if (!ResolveMissingViaSymbols(hExplorer, addrs)) {
             Wh_Log(L"Failed to resolve required explorer.exe startup functions");
-            if (g_unloadEvent) { CloseHandle(g_unloadEvent); g_unloadEvent = nullptr; }
-            ReleaseOptionalSystemApis();
+            cleanupInit();
             return FALSE;
         }
     }
@@ -3033,6 +3135,7 @@ BOOL Wh_ModInit() {
             reinterpret_cast<void*>(RunStartupAppsThreadProc_Hook),
             reinterpret_cast<void**>(&RunStartupAppsThreadProc_Original))) {
         Wh_Log(L"Failed to hook RunStartupAppsThreadProc");
+        cleanupInit();
         return FALSE;
     }
 
@@ -3041,6 +3144,7 @@ BOOL Wh_ModInit() {
             reinterpret_cast<void*>(ExecuteRegAppEnumProc_Hook),
             reinterpret_cast<void**>(&ExecuteRegAppEnumProc_Original))) {
         Wh_Log(L"Failed to hook ExecuteRegAppEnumProc");
+        cleanupInit();
         return FALSE;
     }
 
@@ -3049,6 +3153,7 @@ BOOL Wh_ModInit() {
             reinterpret_cast<void*>(ExecStartupEnumProc_Hook),
             reinterpret_cast<void**>(&ExecStartupEnumProc_Original))) {
         Wh_Log(L"Failed to hook ExecStartupEnumProc");
+        cleanupInit();
         return FALSE;
     }
 
@@ -3098,30 +3203,16 @@ void Wh_ModSettingsChanged() {
 }
 
 void Wh_ModBeforeUninit() {
-    if (g_unloadEvent) {
-        SetEvent(g_unloadEvent);
-    }
-    HWND pickerHwnd = g_activePickerHwnd.load(std::memory_order_acquire);
-    if (pickerHwnd && IsWindow(pickerHwnd)) {
-        PostMessageW(pickerHwnd, WM_CLOSE, 0, 0);
+    if (!DrainActiveHooksAndPicker()) {
+        g_drainTimedOut.store(true, std::memory_order_release);
+        Wh_Log(L"Warning: active hooks or picker window did not drain in Wh_ModBeforeUninit; pinning module");
+        PinSelfModuleOnce();
     }
 }
 
 void Wh_ModUninit() {
-    Wh_ModBeforeUninit();
-
-    bool drained = false;
-    for (int i = 0; i < 300; ++i) {
-        if (g_activeHookCalls.load(std::memory_order_acquire) == 0 &&
-            g_startupThreadId.load(std::memory_order_acquire) == 0 &&
-            g_activePickerHwnd.load(std::memory_order_acquire) == nullptr) {
-            drained = true;
-            break;
-        }
-        Sleep(10);
-    }
-
-    if (!drained) {
+    if (!DrainActiveHooksAndPicker() || g_drainTimedOut.load(std::memory_order_acquire)) {
+        g_drainTimedOut.store(true, std::memory_order_release);
         Wh_Log(L"Warning: active hooks or picker window did not drain before unload; pinning module");
         PinSelfModuleOnce();
         return;
