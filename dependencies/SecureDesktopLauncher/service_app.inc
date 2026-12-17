@@ -482,6 +482,8 @@ static std::wstring SanitizeExpandedToken(
         }
         switch (ch) {
         case L'"':
+        case L'\'':
+        case L'$':
         case L'%':
         case L'^':
         case L'&':
@@ -1576,12 +1578,13 @@ static void ReconcileSessions()
     DWORD count = 0;
     if (WTSEnumerateSessionsW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &sessions, &count)) {
         for (DWORD i = 0; i < count; ++i) {
-            if (ShouldLaunchState(config, sessions[i].State)) {
-                if (sessions[i].SessionId == consoleSession) {
-                    consoleSessionProcessed = true;
-                }
-                EnsureProgramsForSessionWithConfig(config, sessions[i].SessionId, sessions[i].State);
+            if (sessions[i].SessionId == consoleSession) {
+                consoleSessionProcessed = true;
             }
+            if (!ShouldLaunchState(config, sessions[i].State)) {
+                continue;
+            }
+            EnsureProgramsForSessionWithConfig(config, sessions[i].SessionId, sessions[i].State);
         }
         WTSFreeMemory(sessions);
     }

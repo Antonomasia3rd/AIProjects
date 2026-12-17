@@ -120,11 +120,6 @@ static class TaskSchedulerMigration
         }
     }
 
-    static Options ParseArgs(string[] args)
-    {
-        return BuildOptions(ParseCommandLine(args));
-    }
-
     static ParsedCommand ParseCommandLine(string[] args)
     {
         var parsed = new ParsedCommand();

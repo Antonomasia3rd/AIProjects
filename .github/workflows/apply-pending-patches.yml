@@ -86,8 +86,13 @@ jobs:
             while [[ "$p" == *"//"* ]]; do
               p="${p//\/\//\/}"
             done
-            p="${p#./}"
+            while [[ "$p" == ./* ]]; do
+              p="${p#./}"
+            done
             p="${p#/}"
+            while [[ "$p" == ./* ]]; do
+              p="${p#./}"
+            done
             printf '%s\n' "$p"
           }
 
@@ -115,7 +120,13 @@ jobs:
                [[ "$p_lower" =~ ^legacy/(.+/)?test[^/]*\.cmd$ ]] ||
                [[ "$p_lower" =~ ^legacy/(.+/)?tools(/.*)?$ ]] ||
                [[ "$p_lower" == legacy/windhawkmods/logonuitweaksresources/test*.ps1 ]] ||
-               [[ "$p_lower" == legacy/windhawkmods/logonuitweaksresources/build*.ps1 ]]; then
+               [[ "$p_lower" == legacy/windhawkmods/logonuitweaksresources/build*.ps1 ]] ||
+               [[ "$p_lower" == dependencies/*.cmd ]] ||
+               [[ "$p_lower" == dependencies/*/*.cmd ]] ||
+               [[ "$p_lower" == package.json ]] ||
+               [[ "$p_lower" == */package.json ]] ||
+               [[ "$p_lower" == package-lock.json ]] ||
+               [[ "$p_lower" == */package-lock.json ]]; then
               return 0
             fi
             return 1
@@ -175,8 +186,8 @@ jobs:
               return 1
             fi
 
-            if grep -Eq '(^|[[:space:]])120000([[:space:]]|$)' <<< "$summary"; then
-              echo "::error::Rejected patch creating or modifying symlink (mode 120000): $patch_file"
+            if grep -Eq '(^|[[:space:]])(120000|160000)([[:space:]]|$)' <<< "$summary"; then
+              echo "::error::Rejected patch creating or modifying symlink or submodule gitlink (mode 120000/160000): $patch_file"
               return 1
             fi
 
@@ -211,6 +222,7 @@ jobs:
           for ((attempt = 1; attempt <= max_attempts; attempt++)); do
             git fetch origin main
             git reset --hard origin/main
+            git clean -fd
 
             patches=(*.patch .github/pending-patches/*.patch)
             if [ ${#patches[@]} -eq 0 ]; then
