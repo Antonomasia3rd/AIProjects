@@ -718,13 +718,15 @@ jobs:
 
   auto-release:
     name: Create project releases
-    if: ${{ !cancelled() && ((vars.AUTO_RELEASE_ENABLED == 'true' && !contains(github.event.head_commit.message, '[ci-artifacts-only]') && github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.desktopstub_draft_beta)) && github.ref == 'refs/heads/main' && needs.detect-projects.outputs.release_project_list != '' && needs.build-windows.result == 'success' && needs.attest-build-provenance.result == 'success' && (needs.test-windows-core.result == 'success' || needs.test-windows-core.result == 'skipped') && (needs.test-windows-content.result == 'success' || needs.test-windows-content.result == 'skipped') }}
+    if: ${{ !cancelled() && ((vars.AUTO_RELEASE_ENABLED == 'true' && !contains(github.event.head_commit.message, '[ci-artifacts-only]') && github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.desktopstub_draft_beta)) && github.ref == 'refs/heads/main' && needs.detect-projects.outputs.release_project_list != '' && needs.build-windows.result == 'success' && needs.attest-build-provenance.result == 'success' && (needs.test-windows-core.result == 'success' || needs.test-windows-core.result == 'skipped') && (needs.test-windows-content.result == 'success' || needs.test-windows-content.result == 'skipped') && (needs.test-node-projects.result == 'success' || needs.test-node-projects.result == 'skipped') && (needs.test-windhawk-mods.result == 'success' || needs.test-windhawk-mods.result == 'skipped') }}
     needs:
       - detect-projects
       - build-windows
       - attest-build-provenance
       - test-windows-core
       - test-windows-content
+      - test-node-projects
+      - test-windhawk-mods
     runs-on: windows-2022
     timeout-minutes: 20
     permissions:
