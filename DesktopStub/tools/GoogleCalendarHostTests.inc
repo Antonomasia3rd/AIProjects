@@ -118,8 +118,8 @@ static void TestCalendarStatusPresentationHost()
     const auto profile=std::wstring(L"[Tiles]\r\nInstances=unconnected,date,local-event,connected\r\n")+
         L"[Tile.unconnected]\r\nType=Calendar\r\nName=Date fixture\r\nCalendar.Source=Google\r\nCalendar.TimeZone=UTC\r\nGoogleCalendar.ClientId=123-status.apps.googleusercontent.com\r\n"+
         L"[Tile.date]\r\nType=Calendar\r\nName=Local date fixture\r\nCalendar.Source=Local\r\nCalendar.TimeZone=UTC\r\n"+
-        L"[Tile.local-event]\r\nType=Calendar\r\nName=Local agenda fixture\r\nCalendar.Source=Local\r\nCalendar.TimeZone=UTC\r\nCalendar.FilePath=C:\\inert-calendar-status.ics\r\n"+
-        L"[Tile.connected]\r\nType=Calendar\r\nName=Connected agenda fixture\r\nCalendar.Source=Google\r\nCalendar.TimeZone=UTC\r\nGoogleCalendar.ClientId=123-status.apps.googleusercontent.com\r\nGoogleCalendar.RefreshTokenProtected=dpapi:v1:utf8:STATUS_FIXTURE\r\n";
+        L"[Tile.local-event]\r\nType=Calendar\r\nName=Local agenda fixture\r\nCalendar.Source=Local\r\nCalendar.TimeZone=UTC\r\nCalendar.FilePath=C:\\inert-calendar-status.ics\r\nCalendar.ShowLocation=1\r\n"+
+        L"[Tile.connected]\r\nType=Calendar\r\nName=Connected agenda fixture\r\nCalendar.Source=Google\r\nCalendar.TimeZone=UTC\r\nGoogleCalendar.ClientId=123-status.apps.googleusercontent.com\r\nGoogleCalendar.RefreshTokenProtected=dpapi:v1:utf8:STATUS_FIXTURE\r\nCalendar.ShowLocation=1\r\n";
     Check(WriteContentFixture(profile),"Calendar status composition uses only explicit private fixture sources");
     TileInstanceConfiguration cfg;
     if(!ReadCurrentTileInstances(cfg,error)||cfg.tiles.size()!=4){Check(false,"Calendar status typed fixture parses four independent calendars");restore();return;}
@@ -228,7 +228,7 @@ static void TestGoogleCalendarHost()
     using namespace aip::content;
     const auto cfg=GoogleCalendarHostConfiguration();const auto fixed=aip::datetime::Seconds({2026,10,24,0,30,0});
     aip::datetime::CalendarConfiguration display;display.source=L"Google";display.timeZone=L"SE Asia Standard Time";
-    display.timeFormat=L"24Hour";display.daysAhead=1;display.maxEvents=2;display.showLocation=true;
+    display.timeFormat=L"24Hour";display.eventWindow=L"DaysAhead";display.daysAhead=1;display.maxEvents=2;display.showLocation=true;
     std::atomic<int> calls{0},decrypts{0},refreshes{0},authorizations{0},browsers{0};
     ContentGoogleCalendarProvider provider;
     provider.testHooks.unprotect=[&](const std::wstring&,std::wstring& raw){++decrypts;raw=aip::google_calendar::detail::Envelope(cfg)+L"HOST_REFRESH_FIXTURE";return true;};
