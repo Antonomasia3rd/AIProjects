@@ -428,7 +428,42 @@ void PublishLegacyPowerSavingSetting(bool engaged) {
     }
 }
 
+std::atomic<bool> g_notificationsUnregistered{false};
+thread_local bool t_inSyncLegacyBatterySaver = false;
+
+struct ScopedThreadBool {
+    bool& flag;
+    explicit ScopedThreadBool(bool& f) : flag(f) { flag = true; }
+    ~ScopedThreadBool() { flag = false; }
+    ScopedThreadBool(const ScopedThreadBool&) = delete;
+    ScopedThreadBool& operator=(const ScopedThreadBool&) = delete;
+};
+
+void UnregisterPowerNotifications() {
+    if (g_notificationsUnregistered.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    if (g_powerSettingUnregister) {
+        if (g_energySaverNotify) {
+            g_powerSettingUnregister(g_energySaverNotify);
+            g_energySaverNotify = nullptr;
+        }
+        if (g_powerSavingNotify) {
+            g_powerSettingUnregister(g_powerSavingNotify);
+            g_powerSavingNotify = nullptr;
+        }
+        if (g_acDcNotify) {
+            g_powerSettingUnregister(g_acDcNotify);
+            g_acDcNotify = nullptr;
+        }
+    }
+}
+
 void SyncLegacyBatterySaverState(bool restoringStockOnUnload = false) {
+    if (t_inSyncLegacyBatterySaver) {
+        return;
+    }
+    ScopedThreadBool reentrancyGuard(t_inSyncLegacyBatterySaver);
     AcquireSRWLockExclusive(&g_syncLock);
 
     DWORD stateV2 = 0;
@@ -477,6 +512,7 @@ void LoadSettings() {
 
 BOOL Wh_ModInit() {
     g_unloading.store(false, std::memory_order_release);
+    g_notificationsUnregistered.store(false, std::memory_order_release);
     if (!IsTargetPowerServiceHost()) {
         return FALSE;
     }
@@ -575,23 +611,14 @@ BOOL Wh_ModInit() {
     return TRUE;
 }
 
+void Wh_ModBeforeUninit() {
+    g_unloading.store(true, std::memory_order_release);
+    UnregisterPowerNotifications();
+}
+
 void Wh_ModUninit() {
     g_unloading.store(true, std::memory_order_release);
-
-    if (g_powerSettingUnregister) {
-        if (g_energySaverNotify) {
-            g_powerSettingUnregister(g_energySaverNotify);
-            g_energySaverNotify = nullptr;
-        }
-        if (g_powerSavingNotify) {
-            g_powerSettingUnregister(g_powerSavingNotify);
-            g_powerSavingNotify = nullptr;
-        }
-        if (g_acDcNotify) {
-            g_powerSettingUnregister(g_acDcNotify);
-            g_acDcNotify = nullptr;
-        }
-    }
+    UnregisterPowerNotifications();
 
     // Restore stock Windows 11 24H2 legacy state on unload.
     SyncLegacyBatterySaverState(/*restoringStockOnUnload=*/true);

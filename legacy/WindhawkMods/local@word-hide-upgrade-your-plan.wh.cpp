@@ -2531,6 +2531,17 @@ static bool ResolveAndHookBySymbols(
 static bool Install(
     HMODULE mso) {
 
+    HMODULE pinnedMso = nullptr;
+    if (!GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(mso),
+            &pinnedMso) ||
+        !pinnedMso) {
+        Wh_Log(L"Failed to pin mso.dll (%lu); mod disabled", GetLastError());
+        return false;
+    }
+
     void* hookedProviderGetName = nullptr;
 
     // -----------------------------------------------------------------------

@@ -145,6 +145,7 @@ std::atomic<HWND> g_overlayWindow{nullptr};
 std::atomic<bool> g_settingsDirty{false};
 HFONT g_overlayFont = nullptr;
 UINT g_overlayFontDpi = 0;
+std::atomic<UINT> g_overlayDpi{96};
 
 HWINEVENTHOOK g_objectHook = nullptr;
 HWINEVENTHOOK g_moveSizeHook = nullptr;
@@ -182,6 +183,29 @@ UINT GetWindowDpiCompat(HWND hwnd) {
         }
     }
     return 96;
+}
+
+UINT GetMonitorDpiCompat(HMONITOR monitor, HWND fallbackHwnd) {
+    if (monitor) {
+        HMODULE shcore = GetModuleHandleW(L"shcore.dll");
+        if (!shcore) {
+            shcore = LoadLibraryExW(
+                L"shcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        }
+        if (shcore) {
+            using GetDpiForMonitor_t = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+            auto pGetDpiForMonitor = reinterpret_cast<GetDpiForMonitor_t>(
+                reinterpret_cast<void*>(GetProcAddress(shcore, "GetDpiForMonitor")));
+            if (pGetDpiForMonitor) {
+                UINT dpiX = 0;
+                UINT dpiY = 0;
+                if (SUCCEEDED(pGetDpiForMonitor(monitor, 0, &dpiX, &dpiY)) && dpiX > 0) {
+                    return dpiX;
+                }
+            }
+        }
+    }
+    return GetWindowDpiCompat(fallbackHwnd);
 }
 
 HFONT EnsureOverlayFont(UINT dpi) {
@@ -534,15 +558,6 @@ void UpdateGeometryOverlay(HWND hwnd) {
         return;
     }
 
-    UINT dpi = GetWindowDpiCompat(hwnd);
-    if (dpi == 0) {
-        dpi = GetWindowDpiCompat(overlay);
-    }
-    const int overlayWidth = MulDiv(190, static_cast<int>(dpi), 96);
-    const int overlayHeight = MulDiv(52, static_cast<int>(dpi), 96);
-    const int cursorOffsetX = MulDiv(18, static_cast<int>(dpi), 96);
-    const int cursorOffsetY = MulDiv(24, static_cast<int>(dpi), 96);
-
     POINT cursor;
 
     if (!GetCursorPos(&cursor)) {
@@ -560,6 +575,13 @@ void UpdateGeometryOverlay(HWND hwnd) {
     if (!GetMonitorInfoW(monitor, &mi)) {
         return;
     }
+
+    const UINT dpi = GetMonitorDpiCompat(monitor, overlay);
+    g_overlayDpi.store(dpi, std::memory_order_release);
+    const int overlayWidth = MulDiv(190, static_cast<int>(dpi), 96);
+    const int overlayHeight = MulDiv(52, static_cast<int>(dpi), 96);
+    const int cursorOffsetX = MulDiv(18, static_cast<int>(dpi), 96);
+    const int cursorOffsetY = MulDiv(24, static_cast<int>(dpi), 96);
 
     int x =
         cursor.x + cursorOffsetX;
@@ -763,7 +785,10 @@ LRESULT CALLBACK OverlayWndProc(
                 dc,
                 RGB(245, 245, 245));
 
-            const UINT dpi = GetWindowDpiCompat(hwnd);
+            UINT dpi = g_overlayDpi.load(std::memory_order_acquire);
+            if (dpi == 0) {
+                dpi = GetWindowDpiCompat(hwnd);
+            }
             HFONT scaledFont = EnsureOverlayFont(dpi);
             HFONT oldFont =
                 static_cast<HFONT>(

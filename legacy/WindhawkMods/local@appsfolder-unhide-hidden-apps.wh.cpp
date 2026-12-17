@@ -894,8 +894,14 @@ public:
             return S_OK;
         }
 
-        // Do not delegate unknown IIDs to m_inner: doing so violates COM
-        // identity and lets callers bypass this wrapper.
+        // Forward non-IShellFolder/IShellFolder2 IIDs (e.g. IPersistFolder2,
+        // IPropertyStore, IShellFolderViewCB) to m_inner so Explorer views
+        // continue functioning when this wrapper is active.
+        if (m_inner)
+        {
+            return m_inner->QueryInterface(riid, ppvObject);
+        }
+
         return E_NOINTERFACE;
     }
 
@@ -944,16 +950,58 @@ public:
         IEnumIDList** ppenumIDList) override
     {
         ActiveWrapperCallGuard callGuard;
-        if (!InstallEnumObjectsHookFromFolder(m_inner))
+        const bool hookInstalled = InstallEnumObjectsHookFromFolder(m_inner);
+        if (!hookInstalled)
         {
-            Wh_Log(L"Proxy could not install the real AppsFolder EnumObjects hook.");
+            Wh_Log(L"Proxy could not install the real AppsFolder EnumObjects hook; wrapping directly.");
         }
 
-        return m_inner->EnumObjects(
+        HRESULT hr = m_inner->EnumObjects(
             hwnd,
             grfFlags,
             ppenumIDList
         );
+        if (hookInstalled || g_unloading.load(std::memory_order_acquire) ||
+            FAILED(hr) || !ppenumIDList || !*ppenumIDList)
+        {
+            return hr;
+        }
+
+        auto extras = BuildExtraPidls(m_inner);
+        if (extras.empty())
+        {
+            return hr;
+        }
+
+        IEnumIDList* originalEnum = *ppenumIDList;
+        auto wrapper = new (std::nothrow) EnumIDListWithExtras(
+            m_inner,
+            originalEnum,
+            extras);
+
+        for (auto pidl : extras)
+        {
+            ILFree(pidl);
+        }
+        if (!wrapper || !wrapper->IsValid())
+        {
+            if (wrapper)
+            {
+                wrapper->Release();
+            }
+            Wh_Log(L"Could not allocate AppsFolder fallback enumeration wrapper.");
+            return hr;
+        }
+
+        *ppenumIDList = wrapper;
+        originalEnum->Release();
+
+        Wh_Log(
+            L"Fallback AppsFolder enumeration wrapped with %u extra item(s)",
+            (UINT)extras.size()
+        );
+
+        return hr;
     }
 
     HRESULT STDMETHODCALLTYPE BindToObject(

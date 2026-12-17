@@ -128,6 +128,7 @@ Windows 11's 3- and 4-finger touchscreen gesture engine requires
 #include <cwctype>
 #include <map>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -266,6 +267,8 @@ struct TouchpadDevice {
     double rangeY = 0.0;
     double physX = 0.0;
     double physY = 0.0;
+    bool signedX = false;
+    bool signedY = false;
 };
 
 struct RawContact {
@@ -333,9 +336,13 @@ HANDLE g_ctfmonActiveEvent = nullptr;
 bool g_wtsRegistered = false;
 bool g_rawInputRegistered = false;
 
+struct PendingHidFrame {
+    std::vector<RawContact> contacts;
+    ULONG expected = 0;
+};
+
 std::map<HANDLE, TouchpadDevice> g_devices;
-std::vector<RawContact> g_frame;
-ULONG g_frameExpected = 0;
+std::unordered_map<HANDLE, PendingHidFrame> g_pendingFrames;
 
 PendingGesture g_pending;
 ActiveTouchGesture g_gesture;
@@ -609,8 +616,10 @@ void TryInstallTwinuiSuppressionHook() {
     void* targetAddr = nullptr;
     bool lookupOk = false;
     if (needLookup) {
-        HMODULE twinui = GetModuleHandleW(L"twinui.dll");
-        if (!twinui) {
+        HMODULE twinui = nullptr;
+        if (!GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_PIN, L"twinui.dll", &twinui) ||
+            !twinui) {
             return;
         }
 
@@ -1104,13 +1113,15 @@ void TryCommitPendingGesture(const TouchpadDevice& dev, bool fromTimer) {
     }
 }
 
-void ProcessTouchpadFrame(const TouchpadDevice& dev) {
+void ProcessTouchpadFrame(
+    const TouchpadDevice& dev,
+    const std::vector<RawContact>& frame) {
     double sumX = 0.0;
     double sumY = 0.0;
     UINT32 tipCount = 0;
     UINT32 rawTipCount = 0;
 
-    for (const auto& c : g_frame) {
+    for (const auto& c : frame) {
         if (c.tip) {
             ++rawTipCount;
             if (g_settings.palmRejection && !c.confidence) {
@@ -1292,11 +1303,17 @@ const TouchpadDevice* GetOrInitDevice(HANDLE hDevice) {
                               vc.LinkCollection) == dev.fingerCollections.end()) {
                     dev.fingerCollections.push_back(vc.LinkCollection);
                 }
+                if (vc.LogicalMin < 0) {
+                    dev.signedX = true;
+                }
                 if (dev.rangeX == 0.0) {
                     dev.rangeX = LogicalRange(vc);
                     dev.physX = PhysicalRange(vc);
                 }
             } else if (vc.UsagePage == kPageGeneric && usage == kUsageY) {
+                if (vc.LogicalMin < 0) {
+                    dev.signedY = true;
+                }
                 if (dev.rangeY == 0.0) {
                     dev.rangeY = LogicalRange(vc);
                     dev.physY = PhysicalRange(vc);
@@ -1339,6 +1356,7 @@ const TouchpadDevice* GetOrInitDevice(HANDLE hDevice) {
 void OnHidReport(const TouchpadDevice& dev, PCHAR report, ULONG length) {
     auto preparsed = reinterpret_cast<PHIDP_PREPARSED_DATA>(
         const_cast<BYTE*>(dev.preparsed.data()));
+    PendingHidFrame& frame = g_pendingFrames[dev.hDevice];
 
     if (dev.hasContactCount) {
         ULONG count = 0;
@@ -1347,30 +1365,49 @@ void OnHidReport(const TouchpadDevice& dev, PCHAR report, ULONG length) {
                 kUsageContactCount, &count, preparsed, report, length) ==
                 HIDP_STATUS_SUCCESS) {
             if (count > 0) {
-                g_frame.clear();
-                g_frameExpected = count;
-            } else if (g_frameExpected == 0 &&
+                frame.contacts.clear();
+                frame.expected = count;
+            } else if (frame.expected == 0 &&
                        (g_gesture.active || g_pending.active || g_waitForAllReleased)) {
-                g_frame.clear();
-                ProcessTouchpadFrame(dev);
+                frame.contacts.clear();
+                ProcessTouchpadFrame(dev, frame.contacts);
                 return;
             }
         }
 
-        if (g_frameExpected == 0) {
+        if (frame.expected == 0) {
             return;
         }
     }
 
     for (USHORT collection : dev.fingerCollections) {
-        ULONG x = 0;
-        ULONG y = 0;
-        if (HidP_GetUsageValue(
-                HidP_Input, kPageGeneric, collection, kUsageX, &x, preparsed,
-                report, length) != HIDP_STATUS_SUCCESS ||
-            HidP_GetUsageValue(
-                HidP_Input, kPageGeneric, collection, kUsageY, &y, preparsed,
-                report, length) != HIDP_STATUS_SUCCESS) {
+        LONG xVal = 0;
+        LONG yVal = 0;
+        bool xOk = false;
+        bool yOk = false;
+        if (dev.signedX) {
+            xOk = (HidP_GetScaledUsageValue(
+                       HidP_Input, kPageGeneric, collection, kUsageX, &xVal,
+                       preparsed, report, length) == HIDP_STATUS_SUCCESS);
+        } else {
+            ULONG ux = 0;
+            xOk = (HidP_GetUsageValue(
+                       HidP_Input, kPageGeneric, collection, kUsageX, &ux,
+                       preparsed, report, length) == HIDP_STATUS_SUCCESS);
+            xVal = static_cast<LONG>(ux);
+        }
+        if (dev.signedY) {
+            yOk = (HidP_GetScaledUsageValue(
+                       HidP_Input, kPageGeneric, collection, kUsageY, &yVal,
+                       preparsed, report, length) == HIDP_STATUS_SUCCESS);
+        } else {
+            ULONG uy = 0;
+            yOk = (HidP_GetUsageValue(
+                       HidP_Input, kPageGeneric, collection, kUsageY, &uy,
+                       preparsed, report, length) == HIDP_STATUS_SUCCESS);
+            yVal = static_cast<LONG>(uy);
+        }
+        if (!xOk || !yOk) {
             continue;
         }
 
@@ -1394,13 +1431,13 @@ void OnHidReport(const TouchpadDevice& dev, PCHAR report, ULONG length) {
             }
         }
 
-        g_frame.push_back({id, static_cast<LONG>(x), static_cast<LONG>(y), tip, confidence});
+        frame.contacts.push_back({id, xVal, yVal, tip, confidence});
     }
 
-    if (!dev.hasContactCount || g_frame.size() >= g_frameExpected) {
-        ProcessTouchpadFrame(dev);
-        g_frame.clear();
-        g_frameExpected = 0;
+    if (!dev.hasContactCount || frame.contacts.size() >= frame.expected) {
+        ProcessTouchpadFrame(dev, frame.contacts);
+        frame.contacts.clear();
+        frame.expected = 0;
     }
 }
 
@@ -1458,9 +1495,8 @@ void OnInputDeviceChange(WPARAM change, HANDLE hDevice) {
         CancelPendingGesture();
     }
     g_devices.erase(hDevice);
+    g_pendingFrames.erase(hDevice);
     if (change == GIDC_REMOVAL) {
-        g_frame.clear();
-        g_frameExpected = 0;
         EndTouchGesture(false);
         g_waitForAllReleased = false;
     }
@@ -1529,8 +1565,7 @@ bool SetTouchpadRawInputEnabled(HWND hwnd, bool enable) {
     }
     if (!enable) {
         EndTouchGesture(false);
-        g_frame.clear();
-        g_frameExpected = 0;
+        g_pendingFrames.clear();
         g_waitForAllReleased = false;
     }
     return true;
@@ -1563,8 +1598,7 @@ void SyncExplorerRoleState() {
 
 void ResetGestureState() {
     EndTouchGesture(false);
-    g_frame.clear();
-    g_frameExpected = 0;
+    g_pendingFrames.clear();
     g_waitForAllReleased = false;
 }
 
