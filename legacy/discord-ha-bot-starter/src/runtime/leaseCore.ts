@@ -89,6 +89,7 @@ export class LeaseElectorCore {
         .catch(error => this.log("Lease release failed; server expiry remains authoritative", error));
     }
   }
+  yield(reason = "Leader yielded lease"): void { if (this.isLeader()) this.demote(reason); }
   stop(): void { this.stopSignal.abort(); this.demote("Leader elector stopped"); }
   async waitForLost(): Promise<void> {
     await bounded(this.pendingLost, this.options.operationMs, this.clock)

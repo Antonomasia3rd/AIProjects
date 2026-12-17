@@ -358,6 +358,19 @@ function testProtocolCompat () {
   const compatNewer = resolveRespawnActionCompat({ version: '1.26.60', createSerializer: shiftedSerializer })
   check(compatNewer.token === 'respawn' && compatNewer.mapperShimActive === false && compatNewer.expectedOrdinal === 7,
     'non-2193 versions do not activate the 1.26.51 ordinal-6 shim')
+  let threwOnMissingSerializer = false
+  try {
+    resolveRespawnActionCompat({ version: '1.26.51' })
+  } catch (error) {
+    threwOnMissingSerializer = /protocol 2193/i.test(error.message) && /wire ordinal 7/i.test(error.message)
+  }
+  let hasBedrockSerializer = false
+  try {
+    require.resolve('bedrock-protocol/src/transforms/serializer')
+    hasBedrockSerializer = true
+  } catch {}
+  check(hasBedrockSerializer || threwOnMissingSerializer,
+    'protocol 2193 / 1.26.51 throws a clear error when bedrock-protocol serializer cannot be loaded')
 }
 
 function testSafetyDisabledReinstall () {

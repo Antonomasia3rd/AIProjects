@@ -5,6 +5,7 @@ const path = require('path')
 
 function safeJsonValue (value) {
   try {
+    const seen = new WeakSet()
     return JSON.parse(JSON.stringify(value, (_key, item) => {
       if (typeof item === 'bigint') return item.toString()
       if (item instanceof Error) {
@@ -14,6 +15,10 @@ function safeJsonValue (value) {
           code: item.code,
           stack: item.stack
         }
+      }
+      if (item && typeof item === 'object') {
+        if (seen.has(item)) return '[Circular]'
+        seen.add(item)
       }
       return item
     }))

@@ -1827,11 +1827,26 @@ static class RepoTools
                         throw new InvalidOperationException("Selected DesktopStub binary is missing or empty: " + desktopStubBinaryOverride);
                     continue;
                 }
-                foreach (string artifact in project.artifactPaths ?? new[] { project.artifactPath })
+                foreach (string spec in ProjectArtifactPathSpecs(project))
                 {
-                    string fullPath = Path.Combine(root, artifact.Replace('/', Path.DirectorySeparatorChar));
+                    if (String.IsNullOrWhiteSpace(spec))
+                        continue;
+                    string normalizedSpec = spec.Replace('\', '/');
+                    if (normalizedSpec.EndsWith("/**", StringComparison.Ordinal))
+                    {
+                        string dirRel = normalizedSpec.Substring(0, normalizedSpec.Length - 3);
+                        string dirPath = Path.Combine(root, dirRel.Replace('/', Path.DirectorySeparatorChar));
+                        if (!Directory.Exists(dirPath) || !Directory.EnumerateFiles(dirPath, "*", SearchOption.AllDirectories).Any())
+                            throw new InvalidOperationException("Selected smoke artifact glob matched no files: " + spec);
+                    }
+                }
+                var expandedArtifacts = ExpandProjectArtifactPaths(root, project).ToList();
+                if (expandedArtifacts.Count == 0)
+                    throw new InvalidOperationException("Selected smoke project produced no artifacts: " + project.key);
+                foreach (string fullPath in expandedArtifacts)
+                {
                     if (!File.Exists(fullPath) || new FileInfo(fullPath).Length == 0)
-                        throw new InvalidOperationException("Selected smoke artifact is missing or empty: " + artifact);
+                        throw new InvalidOperationException("Selected smoke artifact is missing or empty: " + Rel(root, fullPath));
                 }
             }
         }

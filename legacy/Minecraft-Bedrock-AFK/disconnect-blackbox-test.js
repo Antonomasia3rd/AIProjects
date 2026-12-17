@@ -48,6 +48,17 @@ assert.strictEqual(report.lastKick.reason.reason, 'server_id_conflict')
   assert.strictEqual(rearmReport.classification, 'local-post-respawn-rearm-timeout')
 }
 
+{
+  const circularBox = new DisconnectBlackBox({ username: 'I/O-TEST', host: 'example', port: 19132 })
+  const circularReason = { code: 'loop', nested: { ok: true } }
+  circularReason.self = circularReason
+  circularBox.recordKick(circularReason)
+  const circularReport = circularBox.buildReport({ dead: false })
+  assert.strictEqual(circularReport.lastKick.reason.code, 'loop')
+  assert.strictEqual(circularReport.lastKick.reason.nested.ok, true)
+  assert.strictEqual(circularReport.lastKick.reason.self, '[Circular]')
+}
+
 console.log('✅ Disconnect black-box unit test OK')
 console.log('   transport error     : classified')
 console.log('   respawn timeout     : distinguished as local')
