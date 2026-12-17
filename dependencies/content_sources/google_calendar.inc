@@ -490,7 +490,7 @@ inline bool FetchEvents(const Configuration& c,aip::datetime::UTC minimum,aip::d
             if(!detail::FetchCalendar(c,calendarId,L"",access.value,minimum,maximum,gathered,scanned,error,bounded,hooks,&status))return false;
             if(std::any_of(gathered.begin(),gathered.end(),[](const Event& e){return e.allDay&&e.calendarTimeZone.empty();})){
                 const auto loweredId=aip::datetime::Lower(calendarId);
-                const auto sessionKey=detail::Envelope(c);
+                const auto sessionKey=ConfigurationKey(c);
                 std::wstring originalZone;
                 if(session){
                     std::lock_guard<std::mutex> lock(session->mutex);

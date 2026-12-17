@@ -375,7 +375,7 @@ test('config, selfUpdate, backfill, and discordClient audit regressions remain i
   assert.ok(voiceAgentSrc.includes('if (signal?.aborted || !client.token) return;'),
     'sendVoiceSystemLog guards against aborted/destroyed clients without a token');
 
-  assert.ok(discordClientSrc.includes('if (signal?.aborted || !client.token) return false;'),
+  assert.ok(discordClientSrc.includes('if (signal?.aborted || !client.isReady() || !client.token) return false;'),
     'sendLog guards against aborted/destroyed clients without a token');
   assert.ok(discordClientSrc.includes('await logLeaderStartup(readyClient, lifecycleAbort.signal)'),
     'logLeaderStartup receives lifecycleAbort.signal');
