@@ -401,13 +401,19 @@ class SmtcWorkerSession {
         }
         const std::weak_ptr<SmtcEventState> weak = state;
         if (!managerEventsAttempted_) {
-            managerEventsAttempted_ = true;
-            try {
-                currentToken_ = manager_.CurrentSessionChanged([weak](const auto&, const auto&) { SmtcEventState::Notify(weak); });
-                managerSubscribed_ = true;
-            } catch (...) { managerSubscribed_ = false; }
-            try{sessionsToken_=manager_.SessionsChanged([weak](const auto&,const auto&){SmtcEventState::Notify(weak);});sessionsSubscribed_=true;}
-            catch(...){sessionsSubscribed_=false;}
+            if (!managerSubscribed_) {
+                try {
+                    currentToken_ = manager_.CurrentSessionChanged([weak](const auto&, const auto&) { SmtcEventState::Notify(weak); });
+                    managerSubscribed_ = true;
+                } catch (...) { managerSubscribed_ = false; }
+            }
+            if (!sessionsSubscribed_) {
+                try {
+                    sessionsToken_ = manager_.SessionsChanged([weak](const auto&, const auto&) { SmtcEventState::Notify(weak); });
+                    sessionsSubscribed_ = true;
+                } catch (...) { sessionsSubscribed_ = false; }
+            }
+            if (managerSubscribed_ && sessionsSubscribed_) managerEventsAttempted_ = true;
         }
         if (watchedSession_ != session) { RevokeSession(); watchedSession_ = session; }
         if (session != nullptr && !sessionEventsAttempted_) {

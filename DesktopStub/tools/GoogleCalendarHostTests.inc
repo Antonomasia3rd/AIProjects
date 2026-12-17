@@ -228,7 +228,7 @@ static void TestGoogleCalendarHost()
     using namespace aip::content;
     const auto cfg=GoogleCalendarHostConfiguration();const auto fixed=aip::datetime::Seconds({2026,10,24,0,30,0});
     aip::datetime::CalendarConfiguration display;display.source=L"Google";display.timeZone=L"SE Asia Standard Time";
-    display.timeFormat=L"24Hour";display.daysAhead=1;display.maxEvents=2;
+    display.timeFormat=L"24Hour";display.daysAhead=1;display.maxEvents=2;display.showLocation=true;
     std::atomic<int> calls{0},decrypts{0},refreshes{0},authorizations{0},browsers{0};
     ContentGoogleCalendarProvider provider;
     provider.testHooks.unprotect=[&](const std::wstring&,std::wstring& raw){++decrypts;raw=aip::google_calendar::detail::Envelope(cfg)+L"HOST_REFRESH_FIXTURE";return true;};
@@ -240,6 +240,8 @@ static void TestGoogleCalendarHost()
         if(options.url==L"https://oauth2.googleapis.com/token"){++refreshes;GoogleCalendarHostReply(response,GoogleCalendarHostTokens);}
         else if(options.url.find(L"calendarList")!=std::wstring::npos)
             GoogleCalendarHostReply(response,R"({"items":[{"id":"calendar@example.invalid","summary":"Host calendar","timeZone":"Asia/Jakarta","primary":true}]})");
+        else if(options.url.find(L"/events")==std::wstring::npos)
+            GoogleCalendarHostReply(response,R"({"id":"calendar@example.invalid","timeZone":"Asia/Jakarta"})");
         else {std::lock_guard<std::mutex> lock(urlMutex);lastUrl=options.url;GoogleCalendarHostReply(response,GoogleCalendarHostEvents);}
         return true;
     };

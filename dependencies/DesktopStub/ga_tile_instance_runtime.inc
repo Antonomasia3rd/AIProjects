@@ -304,7 +304,8 @@ static aip::content::Snapshot ComposeTileInstance(const aip::content::TileInstan
         if(completed)ObserveRssTileAlerts(tile,feed);
         for (std::size_t i = 0; i < (std::min)(feed.items.size(), std::size_t(5)); ++i)
             frame.rssHeadlines.push_back({feed.items[i].title, feed.items[i].summary, L""});
-        const auto selected = (std::min)(static_cast<std::size_t>(entry.rssItem - 1), feed.items.size() - 1);
+        const std::size_t requested = entry.rssItem > 0 ? static_cast<std::size_t>(entry.rssItem - 1) : 0u;
+        const auto selected = (std::min)(requested, feed.items.size() - 1);
         frame.text = {feed.items[selected].title, feed.sourceTitle, feed.items[selected].summary};
         std::wstring url, error;
         if (tile.clickAction == L"source" && ValidateRssFeedUrlSetting(feed.items[selected].link, false, url, error))

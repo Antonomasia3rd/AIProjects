@@ -2,6 +2,7 @@
 // Inert construction; discovery and all endpoint operations stay on the
 // Controller owner worker. Fake discovery/backends exercise this on any OS.
 #include "caps_blink_engine.h"
+#include <chrono>
 #include <set>
 #include <vector>
 
@@ -9,10 +10,14 @@ namespace aip { namespace caps {
 using KeyboardDiscovery = std::function<bool(std::vector<std::wstring>&, const Cancel&, std::wstring&)>;
 using KeyboardBackendFactory = std::function<std::unique_ptr<Backend>(const std::wstring&, bool)>;
 class GroupBackend final : public Backend {
+    static constexpr unsigned kMaxConsecutiveFailures = 3;
+    static constexpr auto kSlotRetryCooldown = std::chrono::seconds(30);
     struct Slot {
         std::unique_ptr<Backend> backend;
-        bool available = false, currentKnown = false, originalKnown = false;
+        bool opened = false, available = false, currentKnown = false, originalKnown = false;
         Indicators current, original;
+        unsigned consecutiveFailures = 0;
+        std::chrono::steady_clock::time_point retryAfter{};
     };
     KeyboardDiscovery discover_;
     KeyboardBackendFactory factory_;
@@ -48,6 +53,7 @@ public:
             slot.backend = factory_ ? factory_(path, automatic) : nullptr;
             std::wstring issue;
             slot.available = slot.backend && slot.backend->Open(path, canceled, issue);
+            slot.opened = slot.available;
             if (!slot.available) lastError_ = issue.empty() ? L"Keyboard backend unavailable" : issue;
             // Even failed/partial acquisition is kept for ordered Close.
             slots_.push_back(std::move(slot));
@@ -60,12 +66,25 @@ public:
     }
     bool ReadIndicators(Indicators& result, const Cancel& canceled, std::wstring& error) override {
         bool any = false;
+        const auto now = std::chrono::steady_clock::now();
         for (auto& slot : slots_) {
-            if (!slot.available) continue;
+            if (!slot.opened) continue;
+            if (!slot.available && now < slot.retryAfter) continue;
             std::wstring issue;
             Indicators current;
             slot.currentKnown = slot.backend->ReadIndicators(current, canceled, issue);
-            if (!slot.currentKnown) { slot.available = false; lastError_ = issue; continue; }
+            if (!slot.currentKnown) {
+                ++slot.consecutiveFailures;
+                lastError_ = issue;
+                if (slot.consecutiveFailures >= kMaxConsecutiveFailures) {
+                    slot.available = false;
+                    slot.retryAfter = now + kSlotRetryCooldown;
+                }
+                continue;
+            }
+            slot.available = true;
+            slot.consecutiveFailures = 0;
+            slot.retryAfter = {};
             slot.current = current;
             if (!slot.originalKnown) { slot.original = current; slot.originalKnown = true; }
             if (!any) result = current;
@@ -87,8 +106,15 @@ public:
             desired.flags = static_cast<std::uint16_t>((desired.flags & ~CapsMask) | (value.flags & CapsMask));
             std::wstring issue;
             if (desired == slot.current || slot.backend->WriteIndicators(desired, canceled, issue)) {
-                slot.current = desired; any = true;
-            } else { slot.available = false; lastError_ = issue; }
+                slot.current = desired; slot.consecutiveFailures = 0; any = true;
+            } else {
+                ++slot.consecutiveFailures;
+                lastError_ = issue;
+                if (slot.consecutiveFailures >= kMaxConsecutiveFailures) {
+                    slot.available = false;
+                    slot.retryAfter = std::chrono::steady_clock::now() + kSlotRetryCooldown;
+                }
+            }
         }
         if (!any) { error = lastError_.empty() ? L"No keyboard indicator update succeeded" : lastError_; return false; }
         error.clear(); return true;

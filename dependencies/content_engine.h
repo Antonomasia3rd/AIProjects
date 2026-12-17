@@ -175,7 +175,7 @@ struct Snapshot {
     BatteryTileText batteryText;
     bool appLauncherSource=false;
     aip::app_launcher::Configuration launcher;
-    bool mailSource=false,mailIncludeLarge=true,mailBadgeEnabled=true;
+    bool mailSource=false,mailIncludeLarge=true,mailBadgeEnabled=false;
     std::vector<Text> mailRows;
     std::size_t mailMessageIndex=0;
     int mailUnreadCount=0;

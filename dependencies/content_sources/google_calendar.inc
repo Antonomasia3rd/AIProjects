@@ -9,6 +9,7 @@
 #include <winsock.h>
 #include <objbase.h>
 #pragma comment(lib,"ws2_32.lib")
+#pragma comment(lib,"ole32.lib")
 
 namespace aip { namespace google_calendar {
 using HttpTransport=std::function<bool(const aip::HttpFetchOptions&,aip::HttpFetchResponse&,std::wstring&)>;
@@ -28,9 +29,9 @@ class Session {
 public:
     // Per-instance, memory-only access token. No static/global account cache.
     std::mutex mutex;
-    std::wstring key,accessToken;
+    std::wstring key,accessToken,cachedCalendarId,cachedCalendarTimeZone;
     ULONGLONG expires=0;
-    void Clear(){std::lock_guard<std::mutex> lock(mutex);if(!accessToken.empty())SecureZeroMemory(&accessToken[0],accessToken.size()*sizeof(wchar_t));accessToken.clear();key.clear();expires=0;}
+    void Clear(){std::lock_guard<std::mutex> lock(mutex);if(!accessToken.empty())SecureZeroMemory(&accessToken[0],accessToken.size()*sizeof(wchar_t));accessToken.clear();key.clear();cachedCalendarId.clear();cachedCalendarTimeZone.clear();expires=0;}
     ~Session(){Clear();}
     Session()=default;Session(const Session&)=delete;Session& operator=(const Session&)=delete;
 };
@@ -152,7 +153,16 @@ inline bool NativeAuthorize(const Configuration& c,const std::wstring&,const std
     redirect=L"http://"+std::wstring(host.begin(),host.end())+std::wstring(path.begin(),path.end());
     if(Canceled(cancel)){error=L"Google sign-in canceled.";return false;}
     const auto url=AuthorizationUrl(c,redirect,challenge,state);
-    const bool opened=hooks.browser?hooks.browser(url):reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",url.c_str(),nullptr,nullptr,SW_SHOWNORMAL))>32;
+    bool opened=false;
+    if(hooks.browser){
+        opened=hooks.browser(url);
+    }else{
+        const HRESULT comHr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED|COINIT_DISABLE_OLE1DDE);
+        if(SUCCEEDED(comHr)||comHr==RPC_E_CHANGED_MODE){
+            opened=reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",url.c_str(),nullptr,nullptr,SW_SHOWNORMAL))>32;
+            if(SUCCEEDED(comHr))CoUninitialize();
+        }
+    }
     if(!opened){error=L"Could not open Google sign-in in your default browser.";return false;}
     const auto deadline=GetTickCount64()+180000;unsigned attempts=0;
     while(!Canceled(cancel)&&GetTickCount64()<deadline&&attempts<64){
@@ -479,15 +489,24 @@ inline bool FetchEvents(const Configuration& c,aip::datetime::UTC minimum,aip::d
             const auto calendarId=c.calendarId.empty()?L"primary":c.calendarId;
             if(!detail::FetchCalendar(c,calendarId,L"",access.value,minimum,maximum,gathered,scanned,error,bounded,hooks,&status))return false;
             if(std::any_of(gathered.begin(),gathered.end(),[](const Event& e){return e.allDay&&e.calendarTimeZone.empty();})){
-                if(!detail::ListReadableCalendars(c,access.value,calendars,error,bounded,hooks,800,true,&status))return false;
                 const auto loweredId=aip::datetime::Lower(calendarId);
-                std::wstring originalZone;for(const auto& calendar:calendars)if(aip::datetime::Lower(calendar.id)==loweredId||(loweredId==L"primary"&&calendar.primary)){originalZone=calendar.timeZone;break;}
+                const auto sessionKey=detail::Envelope(c);
+                std::wstring originalZone;
+                if(session){
+                    std::lock_guard<std::mutex> lock(session->mutex);
+                    if(session->key==sessionKey&&session->cachedCalendarId==loweredId&&!session->cachedCalendarTimeZone.empty())
+                        originalZone=session->cachedCalendarTimeZone;
+                }
                 if(originalZone.empty()){
                     std::string metaJson;std::wstring metaError;unsigned metaStatus=0;
                     if(detail::Request(c,hooks,bounded,L"https://www.googleapis.com/calendar/v3/calendars/"+detail::Query(calendarId),access.value,metaJson,metaError,{},false,&metaStatus)){
                         detail::Object meta;if(detail::ReadObject(metaJson,meta))detail::String(meta,"timeZone",originalZone,128,true);
                     }
                     if(metaStatus==401||metaStatus==403){status=metaStatus;error=metaError;return false;}
+                    if(session&&!originalZone.empty()){
+                        std::lock_guard<std::mutex> lock(session->mutex);
+                        if(session->key==sessionKey){session->cachedCalendarId=loweredId;session->cachedCalendarTimeZone=originalZone;}
+                    }
                 }
                 if(originalZone.empty())originalZone=L"UTC";
                 for(auto& event:gathered)if(event.allDay&&event.calendarTimeZone.empty())event.calendarTimeZone=originalZone;

@@ -204,6 +204,9 @@ void TestPinnedSelectionAndBatches() {
     Check(inventory.Contains(L"AipSource_smtc") && !inventory.RequestDue(30101), "enumeration errors retain confirmed pins and back off");
     inventory.Mutation(L"AipSource_smtc", false); inventory.Mutation(L"AipAction_play", true);
     Check(!inventory.Contains(L"AipSource_smtc") && inventory.Contains(L"AipAction_play"), "own pin acknowledgements immediately amend cached membership");
+    inventory.Invalidate(L"AipAction_play");
+    Check(!inventory.Contains(L"AipAction_play") && inventory.RequestDue(30101), "invalidating an unpinned secondary tile removes it immediately and allows immediate inventory refresh");
+    inventory.Complete(true, {L"AipGallery_g.old"}, 30101);
     SecondaryPinBatch batch; std::vector<std::wstring> requests;
     const auto begin = [&](const auto& request) { requests.push_back(request.first); return request.first != L"bad"; };
     batch.Enqueue({{L"one", L"A"}, {L"two", L"B"}, {L"one", L"duplicate"}, {L"bad", L"C"}, {L"three", L"D"}});

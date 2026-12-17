@@ -456,7 +456,7 @@ inline bool WritePng(const std::vector<std::uint8_t>& encoded, const std::wstrin
     const auto stage = destination + L".stage-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(++sequence);
     bool owned = false, saved = false;
     {
-        Handle file; file.value = CreateFileW(stage.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+        Handle file; file.value = CreateFileW(stage.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file.value != INVALID_HANDLE_VALUE) {
             owned = true; DWORD written = 0;
             saved = WriteFile(file.value, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) &&

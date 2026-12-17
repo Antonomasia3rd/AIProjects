@@ -14,6 +14,9 @@
 #include <memory>
 #pragma comment(lib,"shell32.lib")
 #pragma comment(lib,"advapi32.lib")
+#ifndef DESKTOPSTUB_PRODUCT_NAME
+#define DESKTOPSTUB_PRODUCT_NAME "DesktopStub"
+#endif
 #ifndef DESKTOPSTUB_HOST_EXE_NAME
 #define DESKTOPSTUB_HOST_EXE_NAME "DesktopStub.exe"
 #endif
@@ -28,6 +31,7 @@
 #define AIP_PROFILES_WIDEN(x) AIP_PROFILES_WIDEN2(x)
 #endif
 namespace aip { namespace profiles { namespace native {
+inline constexpr const wchar_t* ProductName = AIP_PROFILES_WIDEN(DESKTOPSTUB_PRODUCT_NAME);
 inline constexpr const wchar_t* HostExeFileName = AIP_PROFILES_WIDEN(DESKTOPSTUB_HOST_EXE_NAME);
 inline constexpr const wchar_t* BrokerExeFileName = AIP_PROFILES_WIDEN(DESKTOPSTUB_BROKER_EXE_NAME);
 inline constexpr const wchar_t* LauncherExeFileName = AIP_PROFILES_WIDEN(DESKTOPSTUB_LAUNCHER_EXE_NAME);
@@ -191,10 +195,13 @@ inline Operations SystemOperations(){
         error=L"The profile command did not finish before its bounded wait. It was not terminated; check that profile before retrying.";return false;}return true;};
     io.close=[](HANDLE handle){if(handle)CloseHandle(handle);};
     io.erase=[](const std::wstring& path,std::wstring& error){if(!PlainPath(path,true,error))return false;if(DeleteFileW(path.c_str()))return true;const auto code=GetLastError();return code==ERROR_FILE_NOT_FOUND||code==ERROR_PATH_NOT_FOUND;};
-    io.window=[](const std::wstring& ini){const auto identity=aip::BuildPathScopedInstanceIdentity(L"DesktopStub",L"DesktopStub.RestoreRunningInstance",L"DesktopStubTrayWnd",L"DesktopStub",ini);return aip::FindInstanceWindow(L"DesktopStubTrayWnd",identity.windowTitle.c_str(),0,0);};
-    io.signal=[](HWND window,WPARAM command){if(!SameUserWindow(window))return false;const auto count=GetWindowTextLengthW(window);if(count<=0||count>1024)return false;
-        std::wstring title(static_cast<std::size_t>(count)+1,L'\0');if(!GetWindowTextW(window,&title[0],count+1))return false;title.resize(static_cast<std::size_t>(count));
-        const auto suffix=title.find_last_of(L'.');if(suffix==std::wstring::npos)return false;const auto message=RegisterWindowMessageW((L"DesktopStub.RestoreRunningInstance"+title.substr(suffix)).c_str());
+    io.window=[](const std::wstring& ini){const std::wstring product(ProductName);const auto identity=aip::BuildPathScopedInstanceIdentity(product,product+L".RestoreRunningInstance",L"DesktopStubTrayWnd",product,ini);return aip::FindInstanceWindow(L"DesktopStubTrayWnd",identity.windowTitle.c_str(),0,0);};
+    io.signal=[](HWND window,WPARAM command){if(!SameUserWindow(window))return false;DWORD_PTR rawCount=0;
+        if(!SendMessageTimeoutW(window,WM_GETTEXTLENGTH,0,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,1000,&rawCount)||rawCount==0||rawCount>1024)return false;
+        const auto count=static_cast<std::size_t>(rawCount);std::wstring title(count+1,L'\0');DWORD_PTR copied=0;
+        if(!SendMessageTimeoutW(window,WM_GETTEXT,static_cast<WPARAM>(count+1),reinterpret_cast<LPARAM>(&title[0]),SMTO_ABORTIFHUNG|SMTO_BLOCK,1000,&copied)||copied==0||copied>count)return false;
+        title.resize(static_cast<std::size_t>(copied));
+        const auto suffix=title.find_last_of(L'.');if(suffix==std::wstring::npos)return false;const auto message=RegisterWindowMessageW((std::wstring(ProductName)+L".RestoreRunningInstance"+title.substr(suffix)).c_str());
         DWORD_PTR result=0;return message&&SendMessageTimeoutW(window,message,command,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,3000,&result)&&result==aip::INSTANCE_REQUEST_HANDLED;
     };return io;
 }
