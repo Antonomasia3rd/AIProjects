@@ -1831,7 +1831,7 @@ static class RepoTools
                 {
                     if (String.IsNullOrWhiteSpace(spec))
                         continue;
-                    string normalizedSpec = spec.Replace('\', '/');
+                    string normalizedSpec = spec.Replace('\\', '/');
                     if (normalizedSpec.EndsWith("/**", StringComparison.Ordinal))
                     {
                         string dirRel = normalizedSpec.Substring(0, normalizedSpec.Length - 3);

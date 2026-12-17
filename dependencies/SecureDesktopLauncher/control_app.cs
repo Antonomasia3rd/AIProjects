@@ -356,7 +356,7 @@ internal static class SecureDesktopLauncherControl
     static string TrimTrailingSeparators(string path)
     {
         if (String.IsNullOrEmpty(path)) return path;
-        while (path.Length > 3 && path[path.Length - 1] == '\')
+        while (path.Length > 3 && path[path.Length - 1] == '\\')
             path = path.Substring(0, path.Length - 1);
         return path;
     }
@@ -368,10 +368,10 @@ internal static class SecureDesktopLauncherControl
         StringBuilder buffer = new StringBuilder((int)needed + 1);
         uint written = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Capacity, FileNameNormalized | VolumeNameDos);
         if (written == 0 || written >= buffer.Capacity) return false;
-        string value = buffer.ToString().Replace('/', '\');
-        if (value.StartsWith("\\?\", StringComparison.Ordinal))
+        string value = buffer.ToString().Replace('/', '\\');
+        if (value.StartsWith(@"\\?\", StringComparison.Ordinal))
             value = value.Substring(4);
-        if (value.Length < 3 || !Char.IsLetter(value[0]) || value[1] != ':' || value[2] != '\' || value.IndexOf(':', 2) >= 0)
+        if (value.Length < 3 || !Char.IsLetter(value[0]) || value[1] != ':' || value[2] != '\\' || value.IndexOf(':', 2) >= 0)
             return false;
         finalPath = value;
         return true;
@@ -416,10 +416,10 @@ internal static class SecureDesktopLauncherControl
         pinnedHandles = null;
         verifiedFinalPath = null;
         if (String.IsNullOrWhiteSpace(root)) return false;
-        if (fullPath.Length < 3 || !Char.IsLetter(fullPath[0]) || fullPath[1] != ':' || fullPath[2] != '\' || fullPath.IndexOf(':', 2) >= 0)
+        if (fullPath.Length < 3 || !Char.IsLetter(fullPath[0]) || fullPath[1] != ':' || fullPath[2] != '\\' || fullPath.IndexOf(':', 2) >= 0)
             return false;
-        string fullRoot = TrimTrailingSeparators(Path.GetFullPath(root).Replace('/', '\'));
-        string prefix = fullRoot + "\";
+        string fullRoot = TrimTrailingSeparators(Path.GetFullPath(root).Replace('/', '\\'));
+        string prefix = fullRoot + "\\";
         if (!fullPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
         var handles = new List<SafeFileHandle>();
         try
@@ -448,9 +448,9 @@ internal static class SecureDesktopLauncherControl
                     handles = null;
                     return true;
                 }
-                while (cursor < fullPath.Length && fullPath[cursor] == '\')
+                while (cursor < fullPath.Length && fullPath[cursor] == '\\')
                     ++cursor;
-                int separator = fullPath.IndexOf('\', cursor);
+                int separator = fullPath.IndexOf('\\', cursor);
                 cursor = separator < 0 ? fullPath.Length : separator;
                 current = fullPath.Substring(0, cursor);
             }
@@ -463,11 +463,11 @@ internal static class SecureDesktopLauncherControl
     static string ValidateElevatedToolTrust(string tool, out List<SafeFileHandle> pinnedHandles)
     {
         pinnedHandles = null;
-        string fullTool = Path.GetFullPath(tool).Replace('/', '\');
+        string fullTool = Path.GetFullPath(tool).Replace('/', '\\');
         if (!Is(Path.GetExtension(fullTool), ".exe"))
             throw new ArgumentException("Elevated native commands require an .exe executable.");
         string systemDir = Environment.GetFolderPath(Environment.SpecialFolder.System);
-        string systemSc = Path.GetFullPath(Path.Combine(systemDir, "sc.exe")).Replace('/', '\');
+        string systemSc = Path.GetFullPath(Path.Combine(systemDir, "sc.exe")).Replace('/', '\\');
         if (Is(fullTool, systemSc))
         {
             string scFinal;
