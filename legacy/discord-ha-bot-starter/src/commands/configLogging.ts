@@ -6,6 +6,7 @@ import {
   SlashCommandBuilder
 } from "discord.js";
 import fs from "node:fs/promises";
+import path from "node:path";
 import type { BotCommand } from "./types.js";
 import {
   addIgnoredMessageUser,
@@ -468,7 +469,7 @@ export const configLoggingCommand: BotCommand = {
             `**Current channel:** ${job.currentChannelId ? `<#${job.currentChannelId}>` : "none"}`,
             `**Raw JSON payload:** ${formatBytes(job.rawBytes)}`,
             `**Compressed local file:** ${job.compressedBytes ? formatBytes(job.compressedBytes) : "not finalized yet"}`,
-            job.stagePath ? `**Local file:** \`${job.stagePath}\`` : null,
+            job.stagePath ? `**Local file:** \`${path.basename(job.stagePath)}\`` : null,
             job.dbBytesBefore !== null ? `**DB size before import:** ${formatBytes(job.dbBytesBefore)}` : null,
             job.dbBytesAfter !== null ? `**DB size after import:** ${formatBytes(job.dbBytesAfter)}` : null,
             job.dbBytesDelta !== null ? `**DB growth:** ${formatBytes(job.dbBytesDelta)}` : null,
@@ -486,7 +487,7 @@ export const configLoggingCommand: BotCommand = {
           `**Channels:** ${stage!.channels}`,
           `**Raw JSON payload:** ${formatBytes(stage!.rawBytes)}`,
           `**Compressed local file:** ${formatBytes(stage!.compressedBytes)}`,
-          `**Local file:** \`${stage!.stagePath}\``,
+          `**Local file:** \`${path.basename(stage!.stagePath)}\``,
           "Nothing from this staged scan has to be uploaded until you explicitly run `/logging history-import confirm:true`."
         ].join("\n")),
         flags: MessageFlags.Ephemeral
@@ -504,6 +505,8 @@ export const configLoggingCommand: BotCommand = {
         return;
       }
 
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
       try {
         const stage = await getLatestHistoryStage(interaction.guildId);
         if (!stage) {
@@ -511,20 +514,18 @@ export const configLoggingCommand: BotCommand = {
         }
 
         await startHistoryImport(interaction.guild);
-        await interaction.reply({
+        await interaction.editReply({
           content: truncReply([
             "⬆️ **Supabase history import started.**",
             `**Messages staged:** ${stage.messages}`,
             `**Raw payload:** ${formatBytes(stage.rawBytes)}`,
             `**Compressed local copy:** ${formatBytes(stage.compressedBytes)}`,
             "Use `/logging history-status` to watch progress and see the actual PostgreSQL size increase when finished."
-          ].join("\n")),
-          flags: MessageFlags.Ephemeral
+          ].join("\n"))
         });
       } catch (error) {
-        await interaction.reply({
-          content: truncReply(`❌ Could not start history import: ${error instanceof Error ? error.message : String(error)}`),
-          flags: MessageFlags.Ephemeral
+        await interaction.editReply({
+          content: truncReply(`❌ Could not start history import: ${error instanceof Error ? error.message : String(error)}`)
         });
       }
       return;
@@ -551,7 +552,7 @@ export const configLoggingCommand: BotCommand = {
         const archivePath = await createGuildMonthArchive(interaction.guildId, month);
         const stat = await fs.stat(archivePath);
 
-        let message = `✅ Archive created: \`${archivePath}\` (${Math.ceil(stat.size / 1024)} KiB).`;
+        let message = `✅ Archive created: \`${path.basename(archivePath)}\` (${Math.ceil(stat.size / 1024)} KiB).`;
 
         if (upload) {
           const settings = await getGuildSettings(interaction.guildId);

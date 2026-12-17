@@ -21,10 +21,21 @@ let shuttingDown = false;
 const EXIT_SELF_UPDATE = 75;
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
-const computerAgent = new ComputerAgent((reason) => {
-  const exitCode = reason.startsWith("self-update ") ? EXIT_SELF_UPDATE : 0;
-  void shutdown(reason, exitCode);
-});
+const computerAgent = new ComputerAgent(
+  (reason) => {
+    const exitCode = reason.startsWith("self-update ") ? EXIT_SELF_UPDATE : 0;
+    void shutdown(reason, exitCode);
+  },
+  async () => {
+    log.info({ node: config.NODE_ID }, "Releasing HA leases before Windows sleep");
+    await Promise.allSettled([
+      config.CLUSTER_ENABLED
+        ? elector.yield("Host entering Windows sleep")
+        : Promise.resolve(),
+      voiceAgent.yieldLease("Host entering Windows sleep")
+    ]);
+  }
+);
 
 async function startDiscord(signal?: AbortSignal): Promise<void> {
   if (discord) return;
@@ -80,7 +91,8 @@ process.on("message", message => {
 process.on("disconnect", () => void shutdown("watchdog-disconnected", 1));
 
 process.on("unhandledRejection", (reason) => {
-  log.error({ err: reason }, "Unhandled promise rejection");
+  log.fatal({ err: reason }, "Unhandled promise rejection");
+  void shutdown("unhandledRejection", 1);
 });
 
 process.on("uncaughtException", (error) => {

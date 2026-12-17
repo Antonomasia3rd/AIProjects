@@ -4,12 +4,11 @@ import {
   PermissionFlagsBits,
   SlashCommandBuilder
 } from "discord.js";
-import { config } from "../config.js";
+import { config, getNodeOnlineWindowMs } from "../config.js";
 import { db } from "../db.js";
 import { verifyUpdateSignature } from "../selfUpdate.js";
 import type { BotCommand } from "./types.js";
 
-const ONLINE_WITHIN_MS = 20_000;
 const MAX_UPDATE_BYTES = 8 * 1024 * 1024;
 
 type ComputerNode = {
@@ -54,7 +53,7 @@ async function listNodes(): Promise<ComputerNode[]> {
     FROM computer_nodes
     ORDER BY last_seen DESC, node_id
     `,
-    [ONLINE_WITHIN_MS]
+    [getNodeOnlineWindowMs()]
   );
   return result.rows;
 }

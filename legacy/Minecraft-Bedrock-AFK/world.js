@@ -348,6 +348,12 @@ class World {
         this.blockOverridesByChunk.delete(chunkKey)
       }
     }
+    for (const key of this.chunkQueues.keys()) {
+      const [cx, cz] = key.split(',').map(Number)
+      if (Math.max(Math.abs(cx - bx), Math.abs(cz - bz)) > radius) {
+        this.chunkQueues.delete(key)
+      }
+    }
   }
 
   stats () {

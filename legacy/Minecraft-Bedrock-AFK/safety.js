@@ -49,9 +49,7 @@ const SAFE_INTERACT_ACTIONS = new Set([
   'mouse_over_entity',
   'leave_vehicle',
   'npc_open',
-  'open_inventory',
-  // Numeric values of the same four actions in the current Bedrock mapper.
-  '3', '4', '5', '6'
+  'open_inventory'
 ])
 
 function normalizedAction (value) {
@@ -91,6 +89,9 @@ function inspectOutboundPacket (name, params = {}) {
   }
 
   if (packetName === 'interact') {
+    if (typeof params.action_id !== 'string') {
+      return { allowed: false, reason: 'numeric/unknown interact action is fail-closed in non-destructive mode' }
+    }
     const action = normalizedAction(params.action_id)
     // The current 1.26.x Interact packet is no longer the normal attack/block
     // interaction path, but unknown future action IDs are rejected fail-closed.
@@ -183,6 +184,7 @@ function installNonDestructiveGuard (client, options = {}) {
     writable: false
   })
 
+  let guardedSendDepth = 0
   for (const methodName of ['queue', 'write']) {
     if (typeof client[methodName] !== 'function') continue
     const original = client[methodName].bind(client)
@@ -202,7 +204,38 @@ function installNonDestructiveGuard (client, options = {}) {
         }
         return false
       }
-      return original(name, params, ...rest)
+      guardedSendDepth++
+      try {
+        return original(name, params, ...rest)
+      } finally {
+        guardedSendDepth--
+      }
+    }
+  }
+
+  if (typeof client.writeRaw === 'function') {
+    const originalWriteRaw = client.writeRaw.bind(client)
+    client.writeRaw = function guardedWriteRaw (nameOrBuffer, params, ...rest) {
+      if (guardedSendDepth > 0) {
+        return originalWriteRaw(nameOrBuffer, params, ...rest)
+      }
+      const decision = typeof nameOrBuffer === 'string'
+        ? inspectOutboundPacket(nameOrBuffer, params)
+        : { allowed: false, reason: 'raw uninspected writeRaw buffer is fail-closed in non-destructive mode' }
+      if (!decision.allowed) {
+        stats.blocked++
+        stats.lastBlocked = {
+          at: Date.now(),
+          method: 'writeRaw',
+          packet: typeof nameOrBuffer === 'string' ? nameOrBuffer : '<raw>',
+          reason: decision.reason
+        }
+        if (logBlocked) {
+          logger(`🛑 SAFETY: outbound writeRaw('${stats.lastBlocked.packet}') diblokir — ${decision.reason}`)
+        }
+        return false
+      }
+      return originalWriteRaw(nameOrBuffer, params, ...rest)
     }
   }
 

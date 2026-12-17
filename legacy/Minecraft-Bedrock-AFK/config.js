@@ -134,8 +134,7 @@ module.exports = {
     turnDegreesPerTick: 3.0,
     jumpVelocity: 0.42,
     gravity: 0.08,
-    verticalDrag: 0.98,
-    swimRisePerTick: 0.055
+    verticalDrag: 0.98
   },
 
   behavior: {
@@ -181,6 +180,7 @@ module.exports = {
     postRespawnSyncMaxMs: 4200,
     postRespawnSyncQuietMs: 350,
     postRespawnRearmMaxRetries: 6,
+    postRespawnRearmDeadlineMs: 45000,
     postRespawnInputLockTimeoutMs: 15000
   },
 
@@ -213,7 +213,8 @@ module.exports = {
 
   reconnect: {
     enabled: true,
-    delaysMs: [2000, 5000, 10000, 20000, 30000]
+    delaysMs: [2000, 5000, 10000, 20000, 30000],
+    maxRetries: finiteNumber(process.env.BOT_RECONNECT_MAX_RETRIES, 0)
   },
 
   safety: {
