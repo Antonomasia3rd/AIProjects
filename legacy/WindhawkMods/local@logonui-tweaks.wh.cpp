@@ -39269,31 +39269,44 @@ HRESULT STDMETHODCALLTYPE StoreGetStream_Hook(void* self, PCWSTR sid,
                                               UINT width, UINT height,
                                               UINT flags, REFIID riid,
                                               void** result) {
-    g_storeCallsInFlight.fetch_add(1, std::memory_order_acq_rel);
+    struct InFlightGuard {
+        InFlightGuard() { g_storeCallsInFlight.fetch_add(1, std::memory_order_acq_rel); }
+        ~InFlightGuard() { g_storeCallsInFlight.fetch_sub(1, std::memory_order_acq_rel); }
+    } inFlightGuard;
+
     HRESULT hr = E_FAIL;
     bool kept = false;
-    if (result && KeepsPictures()) {
-        *result = nullptr;
-        hr = EmptyPictureStream(riid, result);
-        kept = SUCCEEDED(hr);
+    try {
+        if (result && KeepsPictures()) {
+            *result = nullptr;
+            hr = EmptyPictureStream(riid, result);
+            kept = SUCCEEDED(hr);
+        }
+        if (kept) {
+            struct KeptLockGuard {
+                KeptLockGuard() { AcquireSRWLockExclusive(&g_keptLock); }
+                ~KeptLockGuard() { ReleaseSRWLockExclusive(&g_keptLock); }
+            } keptLockGuard;
+            g_keptSid = sid ? sid : L"";
+            g_keptWidth = width;
+            g_keptHeight = height;
+            g_keptFlags = flags;
+        }
+    } catch (...) {
+        kept = false;
+        hr = E_FAIL;
     }
+
     if (kept) {
-        AcquireSRWLockExclusive(&g_keptLock);
-        g_keptSid = sid ? sid : L"";
-        g_keptWidth = width;
-        g_keptHeight = height;
-        g_keptFlags = flags;
-        ReleaseSRWLockExclusive(&g_keptLock);
         if (!g_pictureKept.exchange(true, std::memory_order_acq_rel)) {
             ModLog(L"Live wallpaper: LogonUI's picture (%ux%u) not loaded; the video takes its place",
                    width, height);
         }
-    } else {
-        hr = g_storeGetStream_Original(self, sid, width, height, flags, riid,
-                                       result);
+        return hr;
     }
-    g_storeCallsInFlight.fetch_sub(1, std::memory_order_acq_rel);
-    return hr;
+
+    return g_storeGetStream_Original(self, sid, width, height, flags, riid,
+                                     result);
 }
 
 // Hooks the store's method, found in an instance of its own (COM keeps the

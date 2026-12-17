@@ -3150,8 +3150,21 @@ BOOL Wh_ModInit() {
            addrs.processRun6432,
            addrs.hasRunStuffBeenDone);
 
+    bool needsPackagedStartupTask = true;
+    if (HMODULE ntdll = GetModuleHandleW(L"ntdll.dll")) {
+        using RtlGetVersion_t = LONG(WINAPI*)(OSVERSIONINFOW*);
+        auto rtlGetVersion = reinterpret_cast<RtlGetVersion_t>(
+            GetProcAddress(ntdll, "RtlGetVersion"));
+        OSVERSIONINFOW osvi{};
+        osvi.dwOSVersionInfoSize = sizeof(osvi);
+        if (rtlGetVersion && rtlGetVersion(&osvi) == 0 && osvi.dwMajorVersion < 10) {
+            needsPackagedStartupTask = false;
+        }
+    }
+
     if (!addrs.runStartupAppsThreadProc || !addrs.executeRegAppEnumProc ||
-        !addrs.execStartupEnumProc || !addrs.processPackagedStartupTask ||
+        !addrs.execStartupEnumProc ||
+        (needsPackagedStartupTask && !addrs.processPackagedStartupTask) ||
         !addrs.processRun6432 || !addrs.hasRunStuffBeenDone) {
         if (!ResolveMissingViaSymbols(hExplorer, addrs)) {
             Wh_Log(L"Failed to resolve required explorer.exe startup functions");
