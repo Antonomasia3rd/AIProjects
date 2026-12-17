@@ -92,6 +92,7 @@ const lifecycle = {
   respawnRequestSent: false,
   respawnReadyReceived: false,
   respawnActionSent: false,
+  respawnActionRetries: 0,
   respawnClientReadySent: false,
   respawnSearchingReceived: false,
   respawnAttempts: 0,
@@ -2157,6 +2158,7 @@ function resetLifecycleAfterRespawn () {
   lifecycle.respawnRequestSent = false
   lifecycle.respawnReadyReceived = false
   lifecycle.respawnActionSent = false
+  lifecycle.respawnActionRetries = 0
   lifecycle.respawnClientReadySent = false
   lifecycle.respawnSearchingReceived = false
   lifecycle.respawnAttempts = 0
@@ -2498,10 +2500,23 @@ function sendRespawnPlayerAction (trigger = 'server-ready') {
         if (!hasServerRespawnConfirmation()) {
           lifecycle.finalizePending = false
           lifecycle.respawnActionSent = false
-          console.warn(
-            '⚠️ Respawn grace berakhir tanpa konfirmasi server (health<=0 & belum ada update authoritative); ' +
-            'mengizinkan retry sebelum respawnTimeoutMs'
-          )
+          const maxActionRetries = Math.max(1, Math.min(3, Math.floor(Number(survival.respawnMaxRetries) || 2)))
+          if (lifecycle.respawnActionRetries < maxActionRetries) {
+            lifecycle.respawnActionRetries++
+            console.warn(
+              '⚠️ Respawn grace berakhir tanpa konfirmasi server (health<=0 & belum ada update authoritative); ' +
+              `menjadwalkan retry PlayerAction (${lifecycle.respawnActionRetries}/${maxActionRetries}) sebelum respawnTimeoutMs`
+            )
+            setRespawnTimeout(
+              () => sendRespawnPlayerAction('grace-retry'),
+              Math.max(250, Number(survival.respawnActionDelayMs) || 350)
+            )
+          } else {
+            console.warn(
+              '⚠️ Respawn grace berakhir tanpa konfirmasi server (health<=0 & belum ada update authoritative); ' +
+              'batas retry PlayerAction tercapai, menunggu konfirmasi server atau respawnTimeoutMs'
+            )
+          }
           return
         }
         finishRespawn('final PlayerAction grace elapsed', lifecycle.respawnPosition || pos)

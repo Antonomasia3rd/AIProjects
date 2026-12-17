@@ -13574,6 +13574,10 @@ void ArmStartLayoutSettle() {
 // Start's UI thread, during layout.
 void __cdecl FrameMetrics_SetTileGridHeight_Hook(void* pThis, double value) {
     ActiveHookGuard hookGuard;
+    if (!pThis) {
+        FrameMetrics_SetTileGridHeight_Original(pThis, value);
+        return;
+    }
     const double before = *reinterpret_cast<const double*>(
         static_cast<const BYTE*>(pThis) + kFrameMetricsTileGridHeightOffset);
     FrameMetrics_SetTileGridHeight_Original(pThis, value);

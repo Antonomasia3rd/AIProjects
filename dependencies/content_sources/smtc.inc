@@ -342,12 +342,18 @@ class SmtcWorkerSession {
             appIconKey_ = data.appId; appIconBytes_.clear(); appIconError_.clear(); appIconRetryAfter_ = {};
         }
         if (appIconBytes_.empty() && smtc_detail::Clock::now() >= appIconRetryAfter_) {
+            if (data.appId.empty() || data.appId.find(L'!') == std::wstring::npos) {
+                appIconRetryAfter_ = smtc_detail::Clock::time_point::max();
+                appIconError_ = L"The player's application icon is unavailable; showing playback status.";
+                data.appIconBytes = appIconBytes_; data.appIconError = appIconError_;
+                return;
+            }
             try {
                 if (canceled && canceled()) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_CANCELLED));
                 using namespace winrt::Windows::ApplicationModel;
                 const auto factory = aip::AcquireUncachedActivationFactory<AppInfo, IAppInfoStatics>();
                 const auto app = factory.GetFromAppUserModelId(data.appId);
-                if (app == nullptr) throw winrt::hresult_error(E_FAIL);
+                if (app == nullptr) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_FOUND));
                 const auto logo = app.DisplayInfo().GetLogo({48, 48});
                 const auto stream = smtc_detail::Await(logo.OpenReadAsync(), deadline, canceled);
                 const auto size = stream.Size();
@@ -358,9 +364,16 @@ class SmtcWorkerSession {
                 if (canceled && canceled()) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_CANCELLED));
                 appIconBytes_ = std::move(bytes); appIconError_.clear();
             } catch (const winrt::hresult_error& exception) {
-                if (static_cast<HRESULT>(exception.code()) == HRESULT_FROM_WIN32(ERROR_CANCELLED) ||
-                    static_cast<HRESULT>(exception.code()) == E_ABORT || (canceled && canceled())) throw;
-                appIconRetryAfter_ = smtc_detail::Clock::now() + std::chrono::minutes(5);
+                const HRESULT hr = static_cast<HRESULT>(exception.code());
+                if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) || hr == E_ABORT || (canceled && canceled())) throw;
+                const bool permanentMissing =
+                    hr == E_INVALIDARG ||
+                    hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND) ||
+                    hr == HRESULT_FROM_WIN32(ERROR_NO_MATCH) ||
+                    hr == HRESULT_FROM_WIN32(APPMODEL_ERROR_NO_PACKAGE);
+                appIconRetryAfter_ = permanentMissing
+                    ? smtc_detail::Clock::time_point::max()
+                    : smtc_detail::Clock::now() + std::chrono::minutes(5);
                 appIconError_ = L"The player's application icon is unavailable; showing playback status.";
             } catch (const std::exception&) {
                 if (canceled && canceled()) throw;

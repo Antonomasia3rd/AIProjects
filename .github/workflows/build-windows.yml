@@ -75,7 +75,7 @@ jobs:
         uses: actions/checkout@v6.0.2
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4.4.0
+        uses: actions/setup-node@v6.5.0
         with:
           node-version: '24'
           cache: npm
@@ -216,7 +216,7 @@ jobs:
       - name: Cache Windhawk portable compiler
         if: steps.changes.outputs.should_run == 'true'
         id: wh-cache
-        uses: actions/cache@v4.2.3
+        uses: actions/cache@v5.1.0
         with:
           path: ${{ runner.temp }}\windhawk-portable
           key: windhawk-portable-${{ env.WINDHAWK_VERSION }}-x64-v3
