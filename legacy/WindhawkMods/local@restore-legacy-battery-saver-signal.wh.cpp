@@ -266,13 +266,13 @@ bool QueryEnergySaverV2(DWORD* outState) {
 
 bool IsOnBatteryPower() {
     if (!g_ntPowerInformation) {
-        return true;
+        return false;
     }
     SYSTEM_BATTERY_STATE sbs{};
     LONG status = g_ntPowerInformation(
         kSystemBatteryStateInfoLevel, nullptr, 0, &sbs, sizeof(sbs));
     if (!NtSuccess(status)) {
-        return true;
+        return false;
     }
     return sbs.BatteryPresent && !sbs.AcOnLine;
 }
@@ -476,6 +476,7 @@ void LoadSettings() {
 }  // namespace
 
 BOOL Wh_ModInit() {
+    g_unloading.store(false, std::memory_order_release);
     if (!IsTargetPowerServiceHost()) {
         return FALSE;
     }

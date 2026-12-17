@@ -45,6 +45,7 @@ bool g_bindHookInstalled = false;
 HMODULE g_loadedShell32 = nullptr;
 SRWLOCK g_enumHookLock = SRWLOCK_INIT;
 std::atomic<LONG> g_liveShellFolderWrappers{0};
+std::atomic<bool> g_hookDrainTimedOut{false};
 std::atomic<bool> g_unloading{false};
 std::atomic<LONG> g_activeHookCalls{0};
 std::atomic<LONG> g_activeWrapperCalls{0};
@@ -244,6 +245,7 @@ public:
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override
     {
+        ActiveWrapperCallGuard callGuard;
         if (!ppvObject)
         {
             return E_POINTER;
@@ -264,6 +266,7 @@ public:
 
     ULONG STDMETHODCALLTYPE AddRef() override
     {
+        ActiveWrapperCallGuard callGuard;
         return InterlockedIncrement(&m_ref);
     }
 
@@ -286,6 +289,7 @@ public:
         LPITEMIDLIST* rgelt,
         ULONG* pceltFetched) override
     {
+        ActiveWrapperCallGuard callGuard;
         if (!rgelt || (celt != 1 && !pceltFetched))
         {
             return E_POINTER;
@@ -377,6 +381,7 @@ public:
 
     HRESULT STDMETHODCALLTYPE Skip(ULONG celt) override
     {
+        ActiveWrapperCallGuard callGuard;
         ULONG skipped = 0;
 
         while (skipped < celt)
@@ -409,6 +414,7 @@ public:
 
     HRESULT STDMETHODCALLTYPE Reset() override
     {
+        ActiveWrapperCallGuard callGuard;
         m_extraIndex = 0;
         m_innerDone = false;
         std::fill(
@@ -426,6 +432,7 @@ public:
 
     HRESULT STDMETHODCALLTYPE Clone(IEnumIDList** ppenum) override
     {
+        ActiveWrapperCallGuard callGuard;
         if (!ppenum)
         {
             return E_POINTER;
@@ -864,6 +871,7 @@ public:
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override
     {
+        ActiveWrapperCallGuard callGuard;
         if (!ppvObject)
         {
             return E_POINTER;
@@ -893,6 +901,7 @@ public:
 
     ULONG STDMETHODCALLTYPE AddRef() override
     {
+        ActiveWrapperCallGuard callGuard;
         return InterlockedIncrement(&m_ref);
     }
 
@@ -918,6 +927,7 @@ public:
         PIDLIST_RELATIVE* ppidl,
         ULONG* pdwAttributes) override
     {
+        ActiveWrapperCallGuard callGuard;
         return m_inner->ParseDisplayName(
             hwnd,
             pbc,
@@ -933,6 +943,7 @@ public:
         DWORD grfFlags,
         IEnumIDList** ppenumIDList) override
     {
+        ActiveWrapperCallGuard callGuard;
         if (!InstallEnumObjectsHookFromFolder(m_inner))
         {
             Wh_Log(L"Proxy could not install the real AppsFolder EnumObjects hook.");
@@ -951,6 +962,7 @@ public:
         REFIID riid,
         void** ppv) override
     {
+        ActiveWrapperCallGuard callGuard;
         return m_inner->BindToObject(
             pidl,
             pbc,
@@ -965,6 +977,7 @@ public:
         REFIID riid,
         void** ppv) override
     {
+        ActiveWrapperCallGuard callGuard;
         return m_inner->BindToStorage(
             pidl,
             pbc,
@@ -978,6 +991,7 @@ public:
         PCUIDLIST_RELATIVE pidl1,
         PCUIDLIST_RELATIVE pidl2) override
     {
+        ActiveWrapperCallGuard callGuard;
         return m_inner->CompareIDs(
             lParam,
             pidl1,
@@ -990,6 +1004,7 @@ public:
         REFIID riid,
         void** ppv) override
     {
+        ActiveWrapperCallGuard callGuard;
         Wh_Log(L"Proxy CreateViewObject called; installing real EnumObjects hook");
 
         InstallEnumObjectsHookFromFolder(m_inner);
@@ -1006,6 +1021,7 @@ public:
         PCUITEMID_CHILD_ARRAY apidl,
         SFGAOF* rgfInOut) override
     {
+        ActiveWrapperCallGuard callGuard;
         return m_inner->GetAttributesOf(
             cidl,
             apidl,
@@ -1021,6 +1037,7 @@ public:
         UINT* rgfReserved,
         void** ppv) override
     {
+        ActiveWrapperCallGuard callGuard;
         return m_inner->GetUIObjectOf(
             hwndOwner,
             cidl,
@@ -1036,6 +1053,7 @@ public:
         SHGDNF uFlags,
         STRRET* pName) override
     {
+        ActiveWrapperCallGuard callGuard;
         return m_inner->GetDisplayNameOf(
             pidl,
             uFlags,
@@ -1050,6 +1068,7 @@ public:
         SHGDNF uFlags,
         PITEMID_CHILD* ppidlOut) override
     {
+        ActiveWrapperCallGuard callGuard;
         return m_inner->SetNameOf(
             hwnd,
             pidl,
@@ -1061,6 +1080,7 @@ public:
 
     HRESULT STDMETHODCALLTYPE GetDefaultSearchGUID(GUID* pguid) override
     {
+        ActiveWrapperCallGuard callGuard;
         if (!m_inner2)
         {
             return E_NOTIMPL;
@@ -1071,6 +1091,7 @@ public:
 
     HRESULT STDMETHODCALLTYPE EnumSearches(IEnumExtraSearch** ppenum) override
     {
+        ActiveWrapperCallGuard callGuard;
         if (!m_inner2)
         {
             return E_NOTIMPL;
@@ -1084,6 +1105,7 @@ public:
         ULONG* pSort,
         ULONG* pDisplay) override
     {
+        ActiveWrapperCallGuard callGuard;
         if (!m_inner2)
         {
             return E_NOTIMPL;
@@ -1100,6 +1122,7 @@ public:
         UINT iColumn,
         SHCOLSTATEF* pcsFlags) override
     {
+        ActiveWrapperCallGuard callGuard;
         if (!m_inner2)
         {
             return E_NOTIMPL;
@@ -1116,6 +1139,7 @@ public:
         const SHCOLUMNID* pscid,
         VARIANT* pv) override
     {
+        ActiveWrapperCallGuard callGuard;
         if (!m_inner2)
         {
             return E_NOTIMPL;
@@ -1133,6 +1157,7 @@ public:
         UINT iColumn,
         SHELLDETAILS* psd) override
     {
+        ActiveWrapperCallGuard callGuard;
         if (!m_inner2)
         {
             return E_NOTIMPL;
@@ -1149,6 +1174,7 @@ public:
         UINT iColumn,
         SHCOLUMNID* pscid) override
     {
+        ActiveWrapperCallGuard callGuard;
         if (!m_inner2)
         {
             return E_NOTIMPL;
@@ -1301,11 +1327,12 @@ BOOL Wh_ModInit()
     EnumObjects_Original = nullptr;
     ReleaseSRWLockExclusive(&g_enumHookLock);
     g_activeHookCalls.store(0, std::memory_order_release);
+    g_hookDrainTimedOut.store(false, std::memory_order_release);
 
     return InstallSHBindToObjectHook() ? TRUE : FALSE;
 }
 
-static void DrainActiveHookCalls(const wchar_t* phase)
+static bool DrainActiveHookCalls(const wchar_t* phase)
 {
     const ULONGLONG drainDeadline = GetTickCount64() + 2000;
     while (g_activeHookCalls.load(std::memory_order_acquire) > 0 &&
@@ -1317,6 +1344,7 @@ static void DrainActiveHookCalls(const wchar_t* phase)
     const LONG remaining = g_activeHookCalls.load(std::memory_order_acquire);
     if (remaining > 0)
     {
+        g_hookDrainTimedOut.store(true, std::memory_order_release);
         HMODULE pinnedModule = nullptr;
         static int s_hookPinAnchor = 0;
         GetModuleHandleExW(
@@ -1328,7 +1356,9 @@ static void DrainActiveHookCalls(const wchar_t* phase)
             L"%ls: %ld active hook call(s) still running; pinning module.",
             phase,
             remaining);
+        return false;
     }
+    return true;
 }
 
 void Wh_ModBeforeUninit()
@@ -1348,7 +1378,9 @@ void Wh_ModUninit()
 
     // Re-drain after Windhawk removes hooks so any call that entered between
     // Wh_ModBeforeUninit returning and unhooking completing drains safely.
-    DrainActiveHookCalls(L"Uninit");
+    const bool hooksDrained =
+        DrainActiveHookCalls(L"Uninit") &&
+        !g_hookDrainTimedOut.load(std::memory_order_acquire);
 
     AcquireSRWLockExclusive(&g_enumHookLock);
     g_enumHookQueued = false;
@@ -1358,14 +1390,10 @@ void Wh_ModUninit()
     ReleaseSRWLockExclusive(&g_enumHookLock);
 
     g_bindHookInstalled = false;
-    if (g_loadedShell32)
-    {
-        FreeLibrary(g_loadedShell32);
-        g_loadedShell32 = nullptr;
-    }
 
     const LONG liveWrappers =
         g_liveShellFolderWrappers.load(std::memory_order_acquire);
+    bool wrappersSafeToUnload = false;
     if (liveWrappers > 0)
     {
         HMODULE pinnedModule = nullptr;
@@ -1405,7 +1433,14 @@ void Wh_ModUninit()
         }
         else
         {
+            wrappersSafeToUnload = true;
             Wh_Log(L"Uninit");
         }
+    }
+
+    if (g_loadedShell32 && hooksDrained && liveWrappers == 0 && wrappersSafeToUnload)
+    {
+        FreeLibrary(g_loadedShell32);
+        g_loadedShell32 = nullptr;
     }
 }

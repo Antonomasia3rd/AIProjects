@@ -102,15 +102,27 @@ public:
                                           QS_ALLINPUT, MWMO_INPUTAVAILABLE);
     }
 
-    void Stop() {
+    void Stop(DWORD timeoutMs = 4000) {
         RequestStop();
+        bool timedOut = false;
         if (m_thread) {
-            // Never unload code which its worker can still execute.
-            WaitForSingleObject(m_thread, INFINITE);
+            // Wait with a bounded timeout so unload cannot deadlock; if the
+            // worker does not exit in time, pin the module and keep m_stop
+            // valid so the worker never executes unmapped code.
+            if (WaitForSingleObject(m_thread, timeoutMs) != WAIT_OBJECT_0) {
+                timedOut = true;
+                HMODULE pinnedModule = nullptr;
+                static int s_pinAnchor = 0;
+                GetModuleHandleExW(
+                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                        GET_MODULE_HANDLE_EX_FLAG_PIN,
+                    reinterpret_cast<LPCWSTR>(&s_pinAnchor),
+                    &pinnedModule);
+            }
             CloseHandle(m_thread);
             m_thread = nullptr;
         }
-        if (m_stop) {
+        if (m_stop && !timedOut) {
             CloseHandle(m_stop);
             m_stop = nullptr;
         }

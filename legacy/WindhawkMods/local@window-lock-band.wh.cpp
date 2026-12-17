@@ -1712,10 +1712,23 @@ BOOL Wh_ModInit() {
     }
 
     size_t initialRuleCount = 0;
-    bool hasActiveProcessRules = false;
     {
         std::lock_guard<std::mutex> lk(g_bandRulesMtx);
         initialRuleCount = g_bandRules.size();
+    }
+
+    Wh_Log(L"[LockBand] Initialised. %Iu band rule(s)", initialRuleCount);
+    return TRUE;
+}
+
+void Wh_ModAfterInit() {
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    bool hasActiveProcessRules = false;
+    {
+        std::lock_guard<std::mutex> lk(g_bandRulesMtx);
         for (const auto& r : g_bandRules) {
             if (!r.processPatterns.empty()) {
                 hasActiveProcessRules = true;
@@ -1724,18 +1737,15 @@ BOOL Wh_ModInit() {
         }
     }
 
-    // ---- Start IAM trigger thread only when active process rules exist ----
+    // ---- Start IAM trigger thread after hooks are active ----
     if (hasActiveProcessRules) {
         std::lock_guard<std::mutex> lk(g_iamTriggerMtx);
-        if (!g_iamTriggerThread) {
+        if (!g_iamTriggerThread && !g_unloading.load(std::memory_order_acquire)) {
             g_iamTriggerThread = CreateThread(nullptr, 0, IAMTriggerThreadProc, nullptr, 0, nullptr);
         }
     } else {
         Wh_Log(L"[LockBand] No active process rules configured; skipping synthetic IAM trigger");
     }
-
-    Wh_Log(L"[LockBand] Initialised. %Iu band rule(s)", initialRuleCount);
-    return TRUE;
 }
 
 void Wh_ModSettingsChanged() {
