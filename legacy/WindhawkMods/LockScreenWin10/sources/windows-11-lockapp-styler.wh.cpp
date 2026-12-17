@@ -56,6 +56,7 @@
 #include <xamlom.h>
 
 #include <atomic>
+#include <mutex>
 #include <vector>
 
 #undef GetCurrentTime
@@ -135,6 +136,7 @@ public:
 
     ~VisualTreeWatcher();
 
+    void JoinAdviseThread();
     void UnadviseVisualTreeChange();
 
 private:
@@ -149,6 +151,7 @@ private:
     }
 
     winrt::com_ptr<IXamlDiagnostics> m_XamlDiagnostics = nullptr;
+    std::atomic<HANDLE> m_adviseThread{nullptr};
 };
 
 #pragma endregion  // visualtreewatcher_hpp
@@ -164,35 +167,73 @@ VisualTreeWatcher::VisualTreeWatcher(winrt::com_ptr<IUnknown> site) :
     // Calling AdviseVisualTreeChange from the current thread causes the app to
     // hang in Advising::RunOnUIThread sometimes. Creating a new thread and
     // calling it from there fixes it.
+    AddRef();
     HANDLE thread = CreateThread(
         nullptr, 0,
         [](LPVOID lpParam) -> DWORD {
             auto watcher = reinterpret_cast<VisualTreeWatcher*>(lpParam);
-            HRESULT hr = watcher->m_XamlDiagnostics.as<IVisualTreeService3>()->AdviseVisualTreeChange(watcher);
-            watcher->Release();
+            HRESULT hr = S_OK;
+            try {
+                hr = watcher->m_XamlDiagnostics.as<IVisualTreeService3>()->AdviseVisualTreeChange(watcher);
+            } catch (...) {
+                hr = winrt::to_hresult();
+            }
             if (FAILED(hr)) {
                 Wh_Log(L"Error %08X", hr);
             }
+            watcher->Release();
             return 0;
         },
         this, 0, nullptr);
     if (thread) {
-        AddRef();
-        CloseHandle(thread);
+        m_adviseThread.store(thread, std::memory_order_release);
+    } else {
+        Release();
     }
 }
 
 VisualTreeWatcher::~VisualTreeWatcher()
 {
     Wh_Log(L"Destructing VisualTreeWatcher");
+    JoinAdviseThread();
+}
+
+void VisualTreeWatcher::JoinAdviseThread()
+{
+    HANDLE thread = m_adviseThread.exchange(nullptr, std::memory_order_acq_rel);
+    if (!thread) {
+        return;
+    }
+    if (GetThreadId(thread) != GetCurrentThreadId()) {
+        const DWORD waitResult = WaitForSingleObject(thread, 5000);
+        if (waitResult != WAIT_OBJECT_0) {
+            HMODULE pinnedModule = nullptr;
+            static int s_stylerPinAnchor = 0;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&s_stylerPinAnchor),
+                &pinnedModule);
+            Wh_Log(L"AdviseVisualTreeChange thread did not exit in time (wait=%lu); pinning module",
+                   waitResult);
+        }
+    }
+    CloseHandle(thread);
 }
 
 void VisualTreeWatcher::UnadviseVisualTreeChange()
 {
     Wh_Log(L"UnadviseVisualTreeChange VisualTreeWatcher");
-    HRESULT hr = m_XamlDiagnostics.as<IVisualTreeService3>()->UnadviseVisualTreeChange(this);
-    if (FAILED(hr)) {
-        Wh_Log(L"UnadviseVisualTreeChange failed with error %08X", hr);
+    winrt::com_ptr<VisualTreeWatcher> self;
+    self.copy_from(this);
+    JoinAdviseThread();
+    try {
+        HRESULT hr = m_XamlDiagnostics.as<IVisualTreeService3>()->UnadviseVisualTreeChange(this);
+        if (FAILED(hr)) {
+            Wh_Log(L"UnadviseVisualTreeChange failed with error %08X", hr);
+        }
+    } catch (...) {
+        Wh_Log(L"UnadviseVisualTreeChange threw %08X", winrt::to_hresult());
     }
 }
 
@@ -264,6 +305,7 @@ HRESULT VisualTreeWatcher::OnElementStateChanged(InstanceHandle, VisualElementSt
 
 #include <ocidl.h>
 
+std::mutex g_visualTreeWatcherMutex;
 winrt::com_ptr<VisualTreeWatcher> g_visualTreeWatcher;
 
 // {C85D8CC7-5463-40E8-A432-F5916B6427E5}
@@ -286,10 +328,16 @@ private:
 HRESULT WindhawkTAP::SetSite(IUnknown *pUnkSite) try
 {
     // Only ever 1 VTW at once.
-    if (g_visualTreeWatcher)
     {
-        g_visualTreeWatcher->UnadviseVisualTreeChange();
-        g_visualTreeWatcher = nullptr;
+        winrt::com_ptr<VisualTreeWatcher> oldWatcher;
+        {
+            std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
+            oldWatcher = std::move(g_visualTreeWatcher);
+        }
+        if (oldWatcher)
+        {
+            oldWatcher->UnadviseVisualTreeChange();
+        }
     }
 
     site.copy_from(pUnkSite);
@@ -299,7 +347,9 @@ HRESULT WindhawkTAP::SetSite(IUnknown *pUnkSite) try
         // Decrease refcount increased by InitializeXamlDiagnosticsEx.
         FreeLibrary(GetCurrentModuleHandle());
 
-        g_visualTreeWatcher = winrt::make_self<VisualTreeWatcher>(site);
+        auto newWatcher = winrt::make_self<VisualTreeWatcher>(site);
+        std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
+        g_visualTreeWatcher = std::move(newWatcher);
     }
 
     return S_OK;
@@ -3076,9 +3126,13 @@ void UninitializeForCurrentThread() {
 }
 
 void UninitializeSettingsAndTap() {
-    if (g_visualTreeWatcher) {
-        g_visualTreeWatcher->UnadviseVisualTreeChange();
-        g_visualTreeWatcher = nullptr;
+    winrt::com_ptr<VisualTreeWatcher> watcher;
+    {
+        std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
+        watcher = std::move(g_visualTreeWatcher);
+    }
+    if (watcher) {
+        watcher->UnadviseVisualTreeChange();
     }
 
     g_initialized = false;
@@ -3564,6 +3618,24 @@ void Wh_ModAfterInit() {
 
     if (initialize) {
         InitializeSettingsAndTap();
+    }
+}
+
+void Wh_ModBeforeUninit() {
+    Wh_Log(L">");
+    // Join m_adviseThread on the non-UI uninit thread before marshaling
+    // UnadviseVisualTreeChange onto LockApp's CoreWindow UI thread so
+    // AdviseVisualTreeChange's RunOnUIThread cannot deadlock against the
+    // UI thread waiting on m_adviseThread.
+    {
+        winrt::com_ptr<VisualTreeWatcher> watcher;
+        {
+            std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
+            watcher = g_visualTreeWatcher;
+        }
+        if (watcher) {
+            watcher->JoinAdviseThread();
+        }
     }
 }
 

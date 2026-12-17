@@ -608,7 +608,12 @@ public:
             nullptr, 0,
             [](LPVOID param) -> DWORD {
                 auto watcher = reinterpret_cast<VisualTreeWatcher*>(param);
-                HRESULT hr = watcher->m_visualTreeService->AdviseVisualTreeChange(watcher);
+                HRESULT hr = S_OK;
+                try {
+                    hr = watcher->m_visualTreeService->AdviseVisualTreeChange(watcher);
+                } catch (...) {
+                    hr = winrt::to_hresult();
+                }
                 if (FAILED(hr)) {
                     Wh_Log(L"AdviseVisualTreeChange failed: %08X", hr);
                 }
@@ -618,7 +623,7 @@ public:
             this, 0, nullptr);
 
         if (thread) {
-            CloseHandle(thread);
+            m_adviseThread.store(thread, std::memory_order_release);
         } else {
             Wh_Log(L"CreateThread for AdviseVisualTreeChange failed: %u",
                    GetLastError());
@@ -628,16 +633,46 @@ public:
 
     ~VisualTreeWatcher() {
         StopSnapshotScheduler();
+        JoinAdviseThread();
+    }
+
+    void JoinAdviseThread() {
+        HANDLE thread = m_adviseThread.exchange(nullptr, std::memory_order_acq_rel);
+        if (!thread) {
+            return;
+        }
+        if (GetThreadId(thread) != GetCurrentThreadId()) {
+            const DWORD waitResult = WaitForSingleObject(thread, 5000);
+            if (waitResult != WAIT_OBJECT_0) {
+                HMODULE pinnedModule = nullptr;
+                static int s_dumperPinAnchor = 0;
+                GetModuleHandleExW(
+                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                        GET_MODULE_HANDLE_EX_FLAG_PIN,
+                    reinterpret_cast<LPCWSTR>(&s_dumperPinAnchor),
+                    &pinnedModule);
+                Wh_Log(L"AdviseVisualTreeChange thread did not exit in time (wait=%lu); pinning module",
+                       waitResult);
+            }
+        }
+        CloseHandle(thread);
     }
 
     void UnadviseVisualTreeChange() {
+        winrt::com_ptr<VisualTreeWatcher> self;
+        self.copy_from(this);
         // Stop future snapshot scheduling first. LockApp can suspend as soon as
         // it leaves the visible lock screen, so never rely on post-unlock work.
         StopSnapshotScheduler();
+        JoinAdviseThread();
 
-        HRESULT hr = m_visualTreeService->UnadviseVisualTreeChange(this);
-        if (FAILED(hr)) {
-            Wh_Log(L"UnadviseVisualTreeChange failed: %08X", hr);
+        try {
+            HRESULT hr = m_visualTreeService->UnadviseVisualTreeChange(this);
+            if (FAILED(hr)) {
+                Wh_Log(L"UnadviseVisualTreeChange failed: %08X", hr);
+            }
+        } catch (...) {
+            Wh_Log(L"UnadviseVisualTreeChange threw: %08X", winrt::to_hresult());
         }
     }
 
@@ -1195,6 +1230,7 @@ private:
 
     HANDLE m_stopEvent = nullptr;
     HANDLE m_schedulerThread = nullptr;
+    std::atomic<HANDLE> m_adviseThread{nullptr};
     ULONGLONG m_startedTick = 0;
     std::atomic<ULONGLONG> m_lastMutationTick{0};
     std::atomic<uint64_t> m_mutationGeneration{0};
@@ -1552,8 +1588,9 @@ void Wh_ModAfterInit() {
 }
 
 void Wh_ModBeforeUninit() {
-    // Stop and join the snapshot scheduler before marshaling TAP teardown onto
-    // the UI thread so it cannot contend with or re-enter RunFromWindowThread.
+    // Stop and join the snapshot scheduler and advise thread on the non-UI
+    // uninit thread before marshaling TAP teardown onto the CoreWindow UI
+    // thread so neither can deadlock against or re-enter RunFromWindowThread.
     {
         winrt::com_ptr<VisualTreeWatcher> watcher;
         {
@@ -1562,6 +1599,7 @@ void Wh_ModBeforeUninit() {
         }
         if (watcher) {
             watcher->StopSnapshotScheduler();
+            watcher->JoinAdviseThread();
         }
     }
 

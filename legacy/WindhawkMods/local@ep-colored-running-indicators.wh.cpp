@@ -1945,6 +1945,7 @@ std::atomic<bool> g_epHooksApplied = false;
 std::atomic<bool> g_epHooksQueuedDuringModInit = false;
 std::atomic<bool> g_epApplyDeferredUntilAfterInit = false;
 std::atomic<bool> g_epHookApplyAttempted = false;
+std::atomic<bool> g_epHookApplyQueued = false;
 std::atomic<bool> g_epModulePresent = false;
 std::atomic<bool> g_epHookAttempted = false;
 std::atomic<bool> g_modInitActive = false;
@@ -4028,6 +4029,42 @@ bool ApplyQueuedEpHookOperationsOnce() {
         true,
         std::memory_order_release);
     return true;
+}
+
+DWORD WINAPI DeferredEpHookApplyWorkItem(LPVOID /*param*/) {
+    struct Guard {
+        ~Guard() {
+            g_epHookApplyQueued.store(false, std::memory_order_release);
+            g_activeHookCalls.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    } guard;
+    if (!g_unloading.load(std::memory_order_acquire)) {
+        ApplyQueuedEpHookOperationsOnce();
+    }
+    return 0;
+}
+
+void QueueDeferredEpHookApply() {
+    if (g_epHooksApplied.load(std::memory_order_acquire) ||
+        g_epHookApplyAttempted.load(std::memory_order_acquire) ||
+        g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (g_epHookApplyQueued.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    g_activeHookCalls.fetch_add(1, std::memory_order_acq_rel);
+    if (g_unloading.load(std::memory_order_acquire)) {
+        g_epHookApplyQueued.store(false, std::memory_order_release);
+        g_activeHookCalls.fetch_sub(1, std::memory_order_acq_rel);
+        return;
+    }
+    if (!QueueUserWorkItem(DeferredEpHookApplyWorkItem, nullptr, WT_EXECUTEDEFAULT)) {
+        g_epHookApplyQueued.store(false, std::memory_order_release);
+        g_activeHookCalls.fetch_sub(1, std::memory_order_acq_rel);
+        Wh_Log(L"QueueUserWorkItem failed for deferred ExplorerPatcher hook apply (%lu).",
+               GetLastError());
+    }
 }
 
 
@@ -9045,7 +9082,7 @@ HMODULE WINAPI LoadLibraryExW_Hook(
             hooksQueued) {
             if (g_modAfterInitReached.load(
                     std::memory_order_acquire)) {
-                ApplyQueuedEpHookOperationsOnce();
+                QueueDeferredEpHookApply();
             } else if (g_modInitActive.load(
                            std::memory_order_acquire)) {
                 g_epHooksQueuedDuringModInit.store(
@@ -9062,7 +9099,7 @@ HMODULE WINAPI LoadLibraryExW_Hook(
                     g_epApplyDeferredUntilAfterInit.exchange(
                         false,
                         std::memory_order_acq_rel)) {
-                    ApplyQueuedEpHookOperationsOnce();
+                    QueueDeferredEpHookApply();
                 }
             }
         } else if (!g_epHooked.load()) {
@@ -9082,6 +9119,7 @@ HMODULE WINAPI LoadLibraryExW_Hook(
 BOOL Wh_ModInit() {
     g_unloading.store(false, std::memory_order_release);
     g_activeHookCalls.store(0, std::memory_order_release);
+    g_epHookApplyQueued.store(false, std::memory_order_release);
     ScopedModInitState initState;
     LoadSettings();
     RhythmDoctorSync::SyncWithSettings(

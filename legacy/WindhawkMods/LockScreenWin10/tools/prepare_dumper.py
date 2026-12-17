@@ -153,10 +153,14 @@ This mod does not change XAML properties.""")
         '        RemoveLiveElement(element.Handle);\n        std::lock_guard<std::mutex> lock(m_elementsMutex);\n        m_elements.erase(element.Handle);',1)
     # Append subscriptions only after initial delay. Construction-time adds stay cheap.
     source=source.replace('            RecordAdd(relation, element);','            RecordAdd(relation, element);\n            TrackLiveElement(element.Handle);',1)
-    source=source.replace('        StopSnapshotScheduler();\n\n        HRESULT hr',
-        '        StopSnapshotScheduler();\n        StopLiveCapture();\n\n        HRESULT hr',1)
-    source=source.replace('    ~VisualTreeWatcher() {\n        StopSnapshotScheduler();\n    }',
-        '    ~VisualTreeWatcher() {\n        StopSnapshotScheduler();\n        StopLiveCapture();\n    }',1)
+    if '        StopSnapshotScheduler();\n        JoinAdviseThread();' in source:
+        source=source.replace('        StopSnapshotScheduler();\n        JoinAdviseThread();',
+            '        StopSnapshotScheduler();\n        StopLiveCapture();\n        JoinAdviseThread();',2)
+    else:
+        source=source.replace('        StopSnapshotScheduler();\n\n        HRESULT hr',
+            '        StopSnapshotScheduler();\n        StopLiveCapture();\n\n        HRESULT hr',1)
+        source=source.replace('    ~VisualTreeWatcher() {\n        StopSnapshotScheduler();\n    }',
+            '    ~VisualTreeWatcher() {\n        StopSnapshotScheduler();\n        StopLiveCapture();\n    }',1)
     source=source.replace('        g_writer.WriteBatch(batch);','        g_writer.WriteBatch(std::move(batch));\n        if (!m_snapshotCount) StartLiveCapture(coreWindow);',1)
     source=source.replace('                TakeScheduledSnapshot(generation, reason);','                TakeScheduledSnapshot(generation, reason);\n                if (g_settings.continuousCapture && m_snapshotCount) break;',1)
     source=source.replace('\\"schema\\":4','\\"schema\\":5')

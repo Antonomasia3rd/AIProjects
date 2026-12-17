@@ -39225,7 +39225,8 @@ HRESULT STDMETHODCALLTYPE StoreGetStream_Hook(void* self, PCWSTR sid,
 // Hooks the store's method, found in an instance of its own (COM keeps the
 // code where it is; the module is pinned so that it stays).
 DWORD WINAPI StoreHookThreadProc(void*) {
-    if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {
+    const HRESULT coInitHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(coInitHr) && coInitHr != RPC_E_CHANGED_MODE) {
         return 0;
     }
     {
@@ -39266,7 +39267,9 @@ DWORD WINAPI StoreHookThreadProc(void*) {
             }
         }
     }
-    CoUninitialize();
+    if (SUCCEEDED(coInitHr)) {
+        CoUninitialize();
+    }
     return 0;
 }
 

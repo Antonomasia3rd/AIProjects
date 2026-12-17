@@ -87,11 +87,11 @@ Windows 11's 3- and 4-finger touchscreen gesture engine requires
   $name: Invert vertical swipe direction
   $description: Reverses up/down swipe direction.
 - palmRejection: false
-  $name: Filter low-confidence HID contacts (opt-in)
-  $description: Ignores touchpad contacts flagged as low-confidence/palm by the driver (HID Confidence usage 0x47) so a resting palm does not trigger 3- or 4-finger gestures.
+  $name: Filter low-confidence HID contacts (non-native, opt-in)
+  $description: Not Windows behaviour. Ignores touchpad contacts flagged as low-confidence/palm by the driver (HID Confidence usage 0x47) so a resting palm does not trigger 3- or 4-finger gestures.
 - disableInFullscreen: false
-  $name: Disable over fullscreen apps and games (opt-in)
-  $description: Skips synthetic touch injection while a fullscreen D3D app, game, or presentation is active.
+  $name: Disable over fullscreen apps and games (non-native, opt-in)
+  $description: Not Windows behaviour. Skips synthetic touch injection while a fullscreen D3D app, game, or presentation is active.
 - injectionBackend: synthetic
   $name: Touch injection backend
   $description: Synthetic uses CreateSyntheticPointerDevice (cleanly destroyed on unload, with automatic fallback to legacy). Legacy uses InitializeTouchInjection + InjectTouchInput.
@@ -99,8 +99,8 @@ Windows 11's 3- and 4-finger touchscreen gesture engine requires
   - synthetic: Synthetic pointer device (recommended)
   - legacy: Legacy touch injection (InjectTouchInput)
 - autoEnableTouchGestures: false
-  $name: Auto-enable TouchGestureSetting (opt-in)
-  $description: If enabled, sets HKCU\Control Panel\Desktop\TouchGestureSetting = 1 on startup so Windows 11 enables 3- and 4-finger touch animations even on laptops without a physical touchscreen.
+  $name: Auto-enable TouchGestureSetting (non-native, opt-in)
+  $description: Not Windows behaviour. If enabled, sets HKCU\Control Panel\Desktop\TouchGestureSetting = 1 on startup so Windows 11 enables 3- and 4-finger touch animations even on laptops without a physical touchscreen.
 - debugLogging: false
   $name: Debug logging
   $description: Log detected touchpad devices, gesture start/end, suppressed native swipes, and UIAccess status to Windhawk Logs.
