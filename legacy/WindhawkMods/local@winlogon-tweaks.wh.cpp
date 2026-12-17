@@ -546,7 +546,7 @@ constexpr wchar_t kPipeSddl[] = L"D:(A;;GA;;;SY)";  // LocalSystem only
 constexpr wchar_t kDwmPipePrefix[] = L"\\\\.\\pipe\\WinlogonTweaksDwmPipe_";
 constexpr wchar_t kDwmPipeSddl[] = L"D:(A;;GA;;;SY)(A;;GA;;;OW)";  // LocalSystem + DWM owner
 constexpr UINT32 kMilCmdNotifyRotationModeChange = 0x40000038u;
-constexpr UINT32 kMilCmdNotifyRotationModeChangeWin80 = 0x4000003Eu;
+constexpr UINT32 kMilCmdNotifyRotationModeChangeWin8 = 0x4000003Eu;
 constexpr ULONGLONG kDwmRotationFailsafeMs = 5000ULL;
 
 constexpr wchar_t kControlWindowClass[] = L"WinlogonTweaks.ControlWindow";
@@ -1757,19 +1757,11 @@ bool ResolveUdwmProcessAsyncDwmMessageFallbackPdb(HMODULE udwmModule,
 
 UINT32 ResolveMilCmdNotifyRotationModeChange() {
     static const UINT32 cmdId = []() -> UINT32 {
-        using RtlGetVersion_t = LONG(NTAPI*)(OSVERSIONINFOW*);
-        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-        if (ntdll) {
-            auto pRtlGetVersion = reinterpret_cast<RtlGetVersion_t>(
-                GetProcAddress(ntdll, "RtlGetVersion"));
-            OSVERSIONINFOW vi{};
-            vi.dwOSVersionInfoSize = sizeof(vi);
-            if (pRtlGetVersion && pRtlGetVersion(&vi) == 0 &&
-                vi.dwMajorVersion == 6 && vi.dwMinorVersion == 2) {
-                // Verified from Windows 8.0 (9200) uDWM!CWindowList::ProcessAsyncDwmMessage
-                // switch table: 0x4000003E (cbData == 8) -> CWindowList::RotationModeChange.
-                return kMilCmdNotifyRotationModeChangeWin80;
-            }
+        // Verified from both Windows 8.0 (9200) and Windows 8.1 (9600)
+        // uDWM!CWindowList::ProcessAsyncDwmMessage switch tables:
+        // 0x4000003E (cbData == 8) -> CWindowList::RotationModeChange.
+        if (IsWindows8FamilyOs()) {
+            return kMilCmdNotifyRotationModeChangeWin8;
         }
         return kMilCmdNotifyRotationModeChange;
     }();
