@@ -66,16 +66,27 @@ jobs:
             local p="$1"
             if [[ "$p" == \"*\" && ${#p} -ge 2 ]]; then
               p="${p:1:${#p}-2}"
-              local out="" i=0 len=${#p} ch next
+              local out="" i=0 len=${#p} ch next oct decoded
               while (( i < len )); do
                 ch="${p:i:1}"
                 if [[ "$ch" == '\' && $((i + 1)) -lt len ]]; then
                   next="${p:i+1:1}"
+                  if [[ $((i + 3)) -lt len && "${p:i+1:3}" =~ ^[0-7]{3}$ ]]; then
+                    oct="${p:i+1:3}"
+                    printf -v decoded "\\${oct}"
+                    out+="$decoded"
+                    i=$((i + 4))
+                    continue
+                  fi
                   case "$next" in
                     '"'|'\') out+="$next"; i=$((i + 2)); continue ;;
+                    a) out+=$'\a'; i=$((i + 2)); continue ;;
+                    b) out+=$'\b'; i=$((i + 2)); continue ;;
+                    f) out+=$'\f'; i=$((i + 2)); continue ;;
                     t) out+=$'\t'; i=$((i + 2)); continue ;;
                     n) out+=$'\n'; i=$((i + 2)); continue ;;
                     r) out+=$'\r'; i=$((i + 2)); continue ;;
+                    v) out+=$'\v'; i=$((i + 2)); continue ;;
                   esac
                 fi
                 out+="$ch"
@@ -119,10 +130,14 @@ jobs:
                [[ "$p_lower" =~ ^legacy/(.+/)?build[^/]*\.cmd$ ]] ||
                [[ "$p_lower" =~ ^legacy/(.+/)?test[^/]*\.cmd$ ]] ||
                [[ "$p_lower" =~ ^legacy/(.+/)?tools(/.*)?$ ]] ||
-               [[ "$p_lower" == legacy/windhawkmods/logonuitweaksresources/test*.ps1 ]] ||
-               [[ "$p_lower" == legacy/windhawkmods/logonuitweaksresources/build*.ps1 ]] ||
-               [[ "$p_lower" == dependencies/*.cmd ]] ||
-               [[ "$p_lower" == dependencies/*/*.cmd ]] ||
+               [[ "$p_lower" == *.ps1 ]] ||
+               [[ "$p_lower" == tests ]] ||
+               [[ "$p_lower" == tests/* ]] ||
+               [[ "$p_lower" == */tests ]] ||
+               [[ "$p_lower" == */tests/* ]] ||
+               [[ "$p_lower" == *-test.js ]] ||
+               [[ "$p_lower" == dependencies ]] ||
+               [[ "$p_lower" == dependencies/* ]] ||
                [[ "$p_lower" == package.json ]] ||
                [[ "$p_lower" == */package.json ]] ||
                [[ "$p_lower" == package-lock.json ]] ||

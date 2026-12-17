@@ -33,12 +33,95 @@ function assertPathInsideStage(stageDir: string, candidate: string, label: strin
   }
 }
 
+function stripJsonCommentsAndTrailingCommas(raw: string): string {
+  const input = raw.startsWith("\uFEFF") ? raw.slice(1) : raw;
+  let withoutComments = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    const next = i + 1 < input.length ? input[i + 1] : "";
+    if (inString) {
+      withoutComments += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === "\"") {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === "\"") {
+      inString = true;
+      withoutComments += ch;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < input.length && input[i] !== "\n" && input[i] !== "\r") {
+        i += 1;
+      }
+      if (i < input.length) {
+        withoutComments += input[i];
+      }
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < input.length) {
+        if (input[i] === "*" && i + 1 < input.length && input[i + 1] === "/") {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    withoutComments += ch;
+  }
+
+  let out = "";
+  inString = false;
+  escaped = false;
+  for (let i = 0; i < withoutComments.length; i += 1) {
+    const ch = withoutComments[i];
+    if (inString) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === "\"") {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === "\"") {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === ",") {
+      let j = i + 1;
+      while (j < withoutComments.length && /\s/.test(withoutComments[j])) {
+        j += 1;
+      }
+      if (j < withoutComments.length && (withoutComments[j] === "}" || withoutComments[j] === "]")) {
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
 async function validateStagedTsconfig(stageDir: string): Promise<void> {
   const tsconfigPath = path.join(stageDir, "tsconfig.json");
   const raw = await fsp.readFile(tsconfigPath, "utf8");
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(stripJsonCommentsAndTrailingCommas(raw));
   } catch (error) {
     throw new Error(
       `Staged tsconfig.json is not valid JSON: ${error instanceof Error ? error.message : String(error)}`
@@ -48,14 +131,31 @@ async function validateStagedTsconfig(stageDir: string): Promise<void> {
     throw new Error("Staged tsconfig.json must be a JSON object.");
   }
   const record = parsed as Record<string, unknown>;
-  if (typeof record.extends === "string" && (record.extends.startsWith(".") || path.isAbsolute(record.extends))) {
-    assertPathInsideStage(stageDir, record.extends, "extends");
+  const checkExtendsEntry = (entry: unknown, label: string) => {
+    if (typeof entry !== "string") {
+      throw new Error(`Staged tsconfig.json ${label} must be a string.`);
+    }
+    if (entry.startsWith(".") || path.isAbsolute(entry)) {
+      assertPathInsideStage(stageDir, entry, label);
+    }
+  };
+  if (record.extends !== undefined) {
+    if (typeof record.extends === "string") {
+      checkExtendsEntry(record.extends, "extends");
+    } else if (Array.isArray(record.extends)) {
+      record.extends.forEach((entry, index) => checkExtendsEntry(entry, `extends[${index}]`));
+    } else {
+      throw new Error("Staged tsconfig.json extends must be a string or string array.");
+    }
   }
   const compilerOptions = record.compilerOptions;
   if (compilerOptions && typeof compilerOptions === "object" && !Array.isArray(compilerOptions)) {
     const opts = compilerOptions as Record<string, unknown>;
     if (typeof opts.outDir === "string") {
       assertPathInsideStage(stageDir, opts.outDir, "compilerOptions.outDir");
+    }
+    if (typeof opts.outFile === "string") {
+      assertPathInsideStage(stageDir, opts.outFile, "compilerOptions.outFile");
     }
     if (typeof opts.declarationDir === "string") {
       assertPathInsideStage(stageDir, opts.declarationDir, "compilerOptions.declarationDir");
@@ -941,8 +1041,10 @@ export async function prepareSelfUpdate(
     const delay = Math.min(MAX_APPLY_DELAY_MS, Math.max(0, rawDelay));
     applyTimer = setTimeout(() => {
       applyTimer = null;
-      notifySettled();
-      if (activeSelfUpdateCommandId !== commandId) return;
+      if (activeSelfUpdateCommandId !== commandId) {
+        notifySettled();
+        return;
+      }
       spawned = true;
       const applyArgs = [
         scriptPath,
@@ -971,7 +1073,9 @@ export async function prepareSelfUpdate(
         void fsp.rm(stagedBaseDir, { recursive: true, force: true }).catch(() => undefined);
         void Promise.resolve(
           hooks.onFailed?.(error instanceof Error ? error : new Error(String(error)))
-        ).catch(() => undefined);
+        )
+          .catch(() => undefined)
+          .finally(() => notifySettled());
         return;
       }
       child.unref();
@@ -993,6 +1097,7 @@ export async function prepareSelfUpdate(
       });
 
       const waitForHelperReady = async () => {
+        try {
         const isHelperAlive = () => {
           if (!child.pid) return false;
           try {
@@ -1074,9 +1179,17 @@ export async function prepareSelfUpdate(
         await Promise.resolve(
           hooks.onFailed?.(new Error("Self-update helper did not acknowledge startup within timeout."))
         ).catch(() => undefined);
+        } finally {
+          notifySettled();
+        }
       };
 
-      void waitForHelperReady();
+      void waitForHelperReady().catch((error) => {
+        log.error(
+          { err: error, packageId, version, applyLogPath },
+          "Unexpected error while waiting for self-update helper readiness"
+        );
+      });
     }, delay);
     applyTimer.unref();
     return cancelScheduledApply;

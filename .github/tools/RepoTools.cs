@@ -1082,7 +1082,6 @@ static class RepoTools
         string trimmed = line.Trim();
         var suppressions = new[]
         {
-            Tuple.Create("dependencies/DesktopStub/ga_livetile_broker_app.inc", "Profile storage", "ApplicationData::Current().LocalFolder()"),
             Tuple.Create("dependencies/DNSAutoUpdate/dns_auto_update_app.cs", "Access-control mutation", "handle.SetAccessControl(security);"),
             Tuple.Create("dependencies/YouTubeMusicMigrate/youtube_music_tidy_app.ps1", "Access-control mutation", "New-Object System.Security.AccessControl.FileSecurity"),
             Tuple.Create("dependencies/YouTubeMusicMigrate/youtube_music_tidy_app.ps1", "Access-control mutation", "[System.IO.File]::SetAccessControl($Path, $acl)"),
@@ -1113,6 +1112,7 @@ static class RepoTools
                 part.Equals("build", StringComparison.OrdinalIgnoreCase) ||
                 part.Equals("bin", StringComparison.OrdinalIgnoreCase) ||
                 part.Equals("obj", StringComparison.OrdinalIgnoreCase) ||
+                part.Equals("node_modules", StringComparison.OrdinalIgnoreCase) ||
                 part.Equals("references", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
@@ -1128,8 +1128,7 @@ static class RepoTools
             return true;
         foreach (string part in rel.Split('/'))
         {
-            if (part.Equals("node_modules", StringComparison.OrdinalIgnoreCase) ||
-                part.Equals("third_party", StringComparison.OrdinalIgnoreCase) ||
+            if (part.Equals("third_party", StringComparison.OrdinalIgnoreCase) ||
                 part.Equals("analysis", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
@@ -3234,6 +3233,19 @@ static class RepoTools
                     tag = NextReleaseTag(
                         releaseBase,
                         matchingTags.Concat(releases.Select(r => r.tagName)));
+                }
+            }
+            if (tagPointsAtFullSha)
+            {
+                GitHubReleaseInfo existingAtSha = releases.FirstOrDefault(
+                    r => r.tagName.Equals(tag, StringComparison.OrdinalIgnoreCase));
+                bool isReplaceableAtSha = replaceableRelease != null &&
+                    replaceableRelease.tagName.Equals(tag, StringComparison.OrdinalIgnoreCase);
+                if (existingAtSha != null && !existingAtSha.isDraft && !isReplaceableAtSha)
+                {
+                    Console.WriteLine("Release " + tag + " is already published; leaving it unchanged.");
+                    summary.Add("| " + p.label + " | `" + tag + "` | already published |");
+                    continue;
                 }
             }
             if (embeddedBinaryTag != null &&

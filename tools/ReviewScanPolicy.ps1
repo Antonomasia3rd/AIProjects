@@ -99,18 +99,22 @@ function Get-ReviewScanDecision {
         (Test-ReviewScanRpcUnavailable -ExitCode $InspectionExitCode -FailureText $InspectionError -Source Inspection)
     if ($ScanExitCode -ne 0 -and -not $scanRpc) { return & $block 'Scanner failure is not an allowed RPC outage.' }
     if (-not $InspectionSucceeded -and -not $inspectionRpc) { return & $block 'Fresh threat inspection failed for an unknown reason.' }
-    if ($PathExcluded) { return & $warn 'Defender exclusion covers the scan target.' }
-    # MpCmdRun can exit zero after explicitly skipping an excluded file. Warn
-    # instead of hard-failing local dev folders covered by a Defender exclusion.
-    if (Test-ReviewScanSkipped -ScanOutput $ScanOutput) {
-        return & $warn 'Defender explicitly skipped this scan.'
-    }
     $reportedCodes = @([regex]::Matches($ScanOutput, '(?i)(?<![a-z0-9_\\/.-])0x([0-9a-f]{8})(?![a-z0-9_\\/-]|\.[a-z0-9_])') |
         ForEach-Object { $_.Groups[1].Value.ToLowerInvariant() })
     $unknownCode = @($reportedCodes | Where-Object { $_ -notin @('00000000','800106ba','800706ba') }).Count -gt 0
     if ($ScanExitCode -eq 0 -and -not $scanRpc -and ($unknownCode -or $ScanOutput -match '(?im)^[ \t]*\[Failed\](?:[\[\s:]|$)')) {
         return & $block 'Scanner output reported an unknown failure despite a zero exit code.'
     }
+    # MpCmdRun can exit zero after explicitly skipping an excluded file. Warn
+    # instead of hard-failing local dev folders covered by a Defender exclusion.
+    if (Test-ReviewScanSkipped -ScanOutput $ScanOutput) {
+        return & $warn 'Defender explicitly skipped this scan.'
+    }
+    if ($scanRpc -or $inspectionRpc) {
+        if ($Attempt -eq 3) { return & $block 'Allowed RPC outage persisted through three attempts.' }
+        return [pscustomobject]@{ Action='Retry'; Reason='Defender RPC is temporarily unavailable.'; DelaySeconds=2 }
+    }
+    if ($PathExcluded) { return & $warn 'Defender exclusion covers the scan target.' }
     if ($ScanExitCode -eq 0 -and -not $scanRpc -and $InspectionSucceeded) {
         return [pscustomobject]@{ Action='Pass'; Reason='Successful scan and fresh threat inspection.'; DelaySeconds=0 }
     }
