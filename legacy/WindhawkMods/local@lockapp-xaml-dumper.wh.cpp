@@ -2417,8 +2417,9 @@ void Wh_ModAfterInit() {
 }
 
 void Wh_ModBeforeUninit() {
-    // Stop and join the snapshot scheduler before marshaling TAP teardown onto
-    // the UI thread so it cannot contend with or re-enter RunFromWindowThread.
+    // Stop and join the snapshot scheduler and advise thread on the non-UI
+    // uninit thread before marshaling TAP teardown onto the CoreWindow UI
+    // thread so neither can deadlock against or re-enter RunFromWindowThread.
     {
         winrt::com_ptr<VisualTreeWatcher> watcher;
         {
@@ -2427,6 +2428,7 @@ void Wh_ModBeforeUninit() {
         }
         if (watcher) {
             watcher->StopSnapshotScheduler();
+            watcher->JoinAdviseThread();
         }
     }
 

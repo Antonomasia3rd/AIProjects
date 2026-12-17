@@ -15911,7 +15911,9 @@ HRESULT __cdecl OnSystemKeyPressedComplete_Hook(void* self, UINT view, int key,
                                                 bool handled) {
     ActiveHookGuard hookGuard;
     const HRESULT hr = OnSystemKeyPressedComplete_Original(self, view, key, handled);
-    if (key != kSystemKeyBack) return hr;
+    if (g_unloading.load(std::memory_order_acquire) || key != kSystemKeyBack) {
+        return hr;
+    }
     HWND relay = RelayWindow();
     const bool posted =
         relay && PostMessageW(relay, g_answerMessage, view, handled ? 1 : 0);

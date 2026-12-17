@@ -1157,10 +1157,11 @@ HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAn
         {
             return hr;
         }
-        auto& animData = g_windowMap[pThis];
-        needEmptyEffect = compositor && !animData.emptyEffect;
-        needMatrix = isTrackedAnimation && compositor && !animData.matrix;
-        needEffect = isTrackedAnimation && compositor && !animData.effect;
+        auto it = g_windowMap.find(pThis);
+        const AnimationData* existing = (it != g_windowMap.end()) ? &it->second : nullptr;
+        needEmptyEffect = compositor && (!existing || !existing->emptyEffect);
+        needMatrix = isTrackedAnimation && compositor && (!existing || !existing->matrix);
+        needEffect = isTrackedAnimation && compositor && (!existing || !existing->effect);
     }
 
     // Create any missing DWM proxies outside g_mapsMutex so reentrant DWM
@@ -1221,7 +1222,12 @@ HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAn
         std::lock_guard<std::mutex> lock(g_mapsMutex);
         if (!g_unloading.load(std::memory_order_acquire))
         {
-            auto& animData = g_windowMap[pThis];
+            auto it = g_windowMap.find(pThis);
+            if (it == g_windowMap.end() && !newEmptyEffect && !newMatrix && !newEffect)
+            {
+                return hr;
+            }
+            auto& animData = (it != g_windowMap.end()) ? it->second : g_windowMap[pThis];
             if (newEmptyEffect && !animData.emptyEffect)
             {
                 animData.emptyEffect = newEmptyEffect;
@@ -1325,11 +1331,6 @@ void (*CTopLevelWindow3D_Destructor_orig)(CTopLevelWindow3D *);
 void CTopLevelWindow3D_Destructor_hook(CTopLevelWindow3D *pThis)
 {
     ActiveHookGuard activeGuard;
-    if (g_unloading.load(std::memory_order_acquire) &&
-        g_pendingCompositorCleanup.load(std::memory_order_acquire))
-    {
-        CleanupAllTrackedProxiesOnCompositorThread();
-    }
 	AnimationData removedData{};
 	bool hasRemovedData = false;
 	{
@@ -1346,6 +1347,11 @@ void CTopLevelWindow3D_Destructor_hook(CTopLevelWindow3D *pThis)
 	{
 		ReleaseAnimationDataProxies(removedData);
 	}
+    if (g_unloading.load(std::memory_order_acquire) &&
+        g_pendingCompositorCleanup.load(std::memory_order_acquire))
+    {
+        CleanupAllTrackedProxiesOnCompositorThread();
+    }
     
     CTopLevelWindow3D_Destructor_orig(pThis);
 }
@@ -1718,11 +1724,6 @@ void (*CAnimatedTransitionVisual_Destructor_orig)(CAnimatedTransitionVisual *);
 void CAnimatedTransitionVisual_Destructor_hook(CAnimatedTransitionVisual *pThis)
 {
     ActiveHookGuard activeGuard;
-    if (g_unloading.load(std::memory_order_acquire) &&
-        g_pendingCompositorCleanup.load(std::memory_order_acquire))
-    {
-        CleanupAllTrackedProxiesOnCompositorThread();
-    }
     TransitionAnimationData removedData{};
     bool hasRemovedData = false;
     {
@@ -1738,6 +1739,11 @@ void CAnimatedTransitionVisual_Destructor_hook(CAnimatedTransitionVisual *pThis)
     if (hasRemovedData)
     {
         ReleaseTransitionAnimationDataProxies(removedData);
+    }
+    if (g_unloading.load(std::memory_order_acquire) &&
+        g_pendingCompositorCleanup.load(std::memory_order_acquire))
+    {
+        CleanupAllTrackedProxiesOnCompositorThread();
     }
 
     CAnimatedTransitionVisual_Destructor_orig(pThis);

@@ -158,6 +158,7 @@ public:
 
     ~VisualTreeWatcher();
 
+    void JoinAdviseThread();
     void UnadviseVisualTreeChange();
 
 private:
@@ -170,8 +171,6 @@ private:
         winrt::check_hresult(m_XamlDiagnostics->GetIInspectableFromHandle(handle, reinterpret_cast<::IInspectable**>(winrt::put_abi(obj))));
         return obj;
     }
-
-    void JoinAdviseThread();
 
     winrt::com_ptr<IXamlDiagnostics> m_XamlDiagnostics = nullptr;
     std::atomic<HANDLE> m_adviseThread{nullptr};
@@ -4229,6 +4228,20 @@ void MarshalUninitializeTapToUiThread() {
 
 void Wh_ModBeforeUninit() {
     Wh_Log(L">");
+    // Join m_adviseThread on the non-UI uninit thread before marshaling
+    // UnadviseVisualTreeChange onto LockApp's CoreWindow UI thread so
+    // AdviseVisualTreeChange's RunOnUIThread cannot deadlock against the
+    // UI thread waiting on m_adviseThread.
+    {
+        winrt::com_ptr<VisualTreeWatcher> watcher;
+        {
+            std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
+            watcher = g_visualTreeWatcher;
+        }
+        if (watcher) {
+            watcher->JoinAdviseThread();
+        }
+    }
     // Marshal UnadviseVisualTreeChange onto the CoreWindow UI thread while
     // RunFromWindowThread is still enabled, before setting g_unloading.
     MarshalUninitializeTapToUiThread();
