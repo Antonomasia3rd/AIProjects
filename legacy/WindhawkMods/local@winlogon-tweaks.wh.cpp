@@ -454,10 +454,12 @@ powercfg /setactive SCHEME_CURRENT
     $name: Enable power button chording (leader key)
     $description: >-
       Ideal for laptops whose firmware requires a long-press for the power
-      button (e.g. Lenovo IdeaPad). When an ACPI power button press is detected,
-      opens a chord window and temporarily listens for the configured chord keys
-      below; if no chord key is pressed before the window expires, runs the
-      Single press action. Press Escape to cancel.
+      button (e.g. Lenovo IdeaPad). Tap #1 arms the chord keys immediately while
+      still allowing double/triple presses during the multi-tap window (if
+      multi-tap is enabled). After the multi-tap window expires (or immediately
+      when double/triple press are None), pressing the power button again or
+      Escape cancels the chord; letting the window expire runs the Single press
+      action.
   - chordWindowMs: 3000
     $name: Chord window (milliseconds)
     $description: >-
@@ -470,11 +472,30 @@ powercfg /setactive SCHEME_CURRENT
       while the chord window is active so you know immediately when to press a
       chord key.
   - chords:
-    - - key: L
+    - - key: "*"
         $name: Chord Key
         $description: >-
-          Key or combo to press during the chord window (e.g. L, S, Space,
-          VolumeUp, VolumeDown, Up, Left, Down, Right, F1, Ctrl+L).
+          Key or combo to press during the chord window (e.g. "*", Delete, "/",
+          Up, Left, Down, Right, L, S, Space, VolumeUp, F1, Ctrl+L).
+      - action: screenOff
+        $name: Action
+        $options:
+        - none: Do nothing
+        - cancel: Cancel chord window
+        - screenOff: Screen Off
+        - turnOffDisplay: Turn off the display
+        - softLock: Soft Lockscreen
+        - slideToShutdown: Slide to Shutdown
+        - sleep: Sleep
+        - hibernate: Hibernate
+        - shutdown: Shut down
+        - bsod: Manual BSoD (0xDEADDEAD)
+        - rotateLandscape: Rotate Landscape (0 deg)
+        - rotatePortrait: Rotate Portrait (90 deg)
+        - rotateLandscapeFlipped: Rotate Landscape Flipped (180 deg)
+        - rotatePortraitFlipped: Rotate Portrait Flipped (270 deg)
+    - - key: Delete
+        $name: Chord Key
       - action: softLock
         $name: Action
         $options:
@@ -492,7 +513,7 @@ powercfg /setactive SCHEME_CURRENT
         - rotatePortrait: Rotate Portrait (90 deg)
         - rotateLandscapeFlipped: Rotate Landscape Flipped (180 deg)
         - rotatePortraitFlipped: Rotate Portrait Flipped (270 deg)
-    - - key: S
+    - - key: "/"
         $name: Chord Key
       - action: slideToShutdown
         $name: Action
@@ -511,10 +532,88 @@ powercfg /setactive SCHEME_CURRENT
         - rotatePortrait: Rotate Portrait (90 deg)
         - rotateLandscapeFlipped: Rotate Landscape Flipped (180 deg)
         - rotatePortraitFlipped: Rotate Portrait Flipped (270 deg)
+    - - key: Up
+        $name: Chord Key
+      - action: rotateLandscape
+        $name: Action
+        $options:
+        - none: Do nothing
+        - cancel: Cancel chord window
+        - screenOff: Screen Off
+        - turnOffDisplay: Turn off the display
+        - softLock: Soft Lockscreen
+        - slideToShutdown: Slide to Shutdown
+        - sleep: Sleep
+        - hibernate: Hibernate
+        - shutdown: Shut down
+        - bsod: Manual BSoD (0xDEADDEAD)
+        - rotateLandscape: Rotate Landscape (0 deg)
+        - rotatePortrait: Rotate Portrait (90 deg)
+        - rotateLandscapeFlipped: Rotate Landscape Flipped (180 deg)
+        - rotatePortraitFlipped: Rotate Portrait Flipped (270 deg)
+    - - key: Left
+        $name: Chord Key
+      - action: rotatePortrait
+        $name: Action
+        $options:
+        - none: Do nothing
+        - cancel: Cancel chord window
+        - screenOff: Screen Off
+        - turnOffDisplay: Turn off the display
+        - softLock: Soft Lockscreen
+        - slideToShutdown: Slide to Shutdown
+        - sleep: Sleep
+        - hibernate: Hibernate
+        - shutdown: Shut down
+        - bsod: Manual BSoD (0xDEADDEAD)
+        - rotateLandscape: Rotate Landscape (0 deg)
+        - rotatePortrait: Rotate Portrait (90 deg)
+        - rotateLandscapeFlipped: Rotate Landscape Flipped (180 deg)
+        - rotatePortraitFlipped: Rotate Portrait Flipped (270 deg)
+    - - key: Down
+        $name: Chord Key
+      - action: rotateLandscapeFlipped
+        $name: Action
+        $options:
+        - none: Do nothing
+        - cancel: Cancel chord window
+        - screenOff: Screen Off
+        - turnOffDisplay: Turn off the display
+        - softLock: Soft Lockscreen
+        - slideToShutdown: Slide to Shutdown
+        - sleep: Sleep
+        - hibernate: Hibernate
+        - shutdown: Shut down
+        - bsod: Manual BSoD (0xDEADDEAD)
+        - rotateLandscape: Rotate Landscape (0 deg)
+        - rotatePortrait: Rotate Portrait (90 deg)
+        - rotateLandscapeFlipped: Rotate Landscape Flipped (180 deg)
+        - rotatePortraitFlipped: Rotate Portrait Flipped (270 deg)
+    - - key: Right
+        $name: Chord Key
+      - action: rotatePortraitFlipped
+        $name: Action
+        $options:
+        - none: Do nothing
+        - cancel: Cancel chord window
+        - screenOff: Screen Off
+        - turnOffDisplay: Turn off the display
+        - softLock: Soft Lockscreen
+        - slideToShutdown: Slide to Shutdown
+        - sleep: Sleep
+        - hibernate: Hibernate
+        - shutdown: Shut down
+        - bsod: Manual BSoD (0xDEADDEAD)
+        - rotateLandscape: Rotate Landscape (0 deg)
+        - rotatePortrait: Rotate Portrait (90 deg)
+        - rotateLandscapeFlipped: Rotate Landscape Flipped (180 deg)
+        - rotatePortraitFlipped: Rotate Portrait Flipped (270 deg)
     $name: Power Button Chords
     $description: >-
-      Key-to-action mappings active during the power button chord window (click
-      + to add more). Escape always cancels unless explicitly rebound.
+      Key-to-action mappings active during the power button chord window
+      (defaults mirror the main hotkeys: * Screen Off, Delete Soft Lock, / Slide
+      to Shutdown, Arrow keys Rotate). Escape or a second power button press
+      after the multi-tap window cancels.
   $name: Power Button Multi-Tap & Chording (ACPI ETW)
 - screenRotation:
   - animate: true
@@ -872,6 +971,7 @@ std::atomic<bool> g_powerButtonChordOsd{true};
 std::vector<PowerButtonChord> g_powerButtonChords;
 std::vector<int> g_activeChordHotkeyIds;
 bool g_powerChordActive = false;
+bool g_powerChordInTapPhase = false;
 HWND g_chordOsdHwnd = nullptr;
 std::wstring g_chordOsdTitle;
 std::wstring g_chordOsdHint;
@@ -3835,7 +3935,8 @@ void TriggerSuspendState(BOOLEAN hibernate) {
 }
 
 void TriggerScreenRotation(DWORD targetOrientation, const wchar_t* label);
-void HandlePowerButtonChordTap(HWND hwnd);
+void ArmPowerButtonChord(HWND hwnd);
+void DisarmPowerButtonChord(HWND hwnd);
 void DisarmPowerButtonChord(HWND hwnd);
 void DestroyChordOsd();
 void LoadPowerButtonChordSettings();
@@ -3918,44 +4019,104 @@ void FlushPowerButtonTaps(HWND hwnd) {
         return;
     }
     if (count == 1) {
+        if (g_powerChordActive) {
+            // Multi-tap window expired on a single press: transition to
+            // chord-only phase until chordWindowMs expires (or a chord key /
+            // cancel press arrives).
+            g_powerChordInTapPhase = false;
+            return;
+        }
         ExecutePowerButtonAction(
             hwnd,
             static_cast<PowerButtonAction>(
                 g_powerButtonSingleAction.load(std::memory_order_relaxed)),
-            L"power button single press");
+            L"single press");
     } else if (count == 2) {
         ExecutePowerButtonAction(
             hwnd,
             static_cast<PowerButtonAction>(
                 g_powerButtonDoubleAction.load(std::memory_order_relaxed)),
-            L"power button double press");
+            L"double press");
     } else {
         ExecutePowerButtonAction(
             hwnd,
             static_cast<PowerButtonAction>(
                 g_powerButtonTripleAction.load(std::memory_order_relaxed)),
-            L"power button triple press");
+            L"triple press");
     }
 }
 
 void HandlePowerButtonTap(HWND hwnd, ULONGLONG eventTimeMs) {
-    if (!g_powerButtonEnable.load(std::memory_order_relaxed)) {
-        return;
-    }
-    if (g_powerButtonChordEnable.load(std::memory_order_relaxed) &&
-        !g_powerButtonChords.empty()) {
-        HandlePowerButtonChordTap(hwnd);
+    const bool multiTapEnabled =
+        g_powerButtonEnable.load(std::memory_order_relaxed);
+    const bool chordEnabled =
+        g_powerButtonChordEnable.load(std::memory_order_relaxed) &&
+        !g_powerButtonChords.empty();
+    if (!multiTapEnabled && !chordEnabled) {
         return;
     }
 
     const DWORD windowMs =
         g_powerButtonTapWindowMs.load(std::memory_order_relaxed);
+
+    // If a chord window is currently open:
+    //  - In the chord-only phase (after tapWindowMs or when no double/triple
+    //    press is configured): pressing the power button cancels the chord
+    //    window, just like Escape.
+    //  - Still inside tapWindowMs: if the physical tap arrived after
+    //    tapWindowMs, cancel the chord; otherwise disarm the chord + OSD and
+    //    fall through to normal multi-tap counting (double / triple press).
+    if (g_powerChordActive) {
+        const bool tapWindowElapsed =
+            !g_powerChordInTapPhase ||
+            (eventTimeMs >= g_powerBtnLastTapEventMs &&
+             (eventTimeMs - g_powerBtnLastTapEventMs) > windowMs);
+        if (tapWindowElapsed) {
+            KillTimer(hwnd, kTimerPowerButtonTap);
+            KillTimer(hwnd, kTimerPowerButtonFlushGrace);
+            g_powerBtnTapCount = 0;
+            DisarmPowerButtonChord(hwnd);
+            LogInfo(L"[winlogon] Power button chord cancelled (power button)");
+            return;
+        }
+        DisarmPowerButtonChord(hwnd);
+    }
+
     const auto singleAct = static_cast<PowerButtonAction>(
         g_powerButtonSingleAction.load(std::memory_order_relaxed));
-    const auto doubleAct = static_cast<PowerButtonAction>(
-        g_powerButtonDoubleAction.load(std::memory_order_relaxed));
-    const auto tripleAct = static_cast<PowerButtonAction>(
-        g_powerButtonTripleAction.load(std::memory_order_relaxed));
+    const auto doubleAct =
+        multiTapEnabled
+            ? static_cast<PowerButtonAction>(
+                  g_powerButtonDoubleAction.load(std::memory_order_relaxed))
+            : PowerButtonAction::None;
+    const auto tripleAct =
+        multiTapEnabled
+            ? static_cast<PowerButtonAction>(
+                  g_powerButtonTripleAction.load(std::memory_order_relaxed))
+            : PowerButtonAction::None;
+
+    const bool hasMultiTap =
+        (doubleAct != PowerButtonAction::None ||
+         tripleAct != PowerButtonAction::None);
+
+    // Fresh tap #1 with chording enabled: arm chord keys + OSD immediately.
+    if (chordEnabled && g_powerBtnTapCount == 0) {
+        KillTimer(hwnd, kTimerPowerButtonTap);
+        KillTimer(hwnd, kTimerPowerButtonFlushGrace);
+        ArmPowerButtonChord(hwnd);
+        g_powerBtnLastTapEventMs = eventTimeMs;
+        if (hasMultiTap) {
+            g_powerChordInTapPhase = true;
+            g_powerBtnTapCount = 1;
+            LogInfo(L"[winlogon] ACPI power button tap #1 (chord armed, ts=%I64u ms)",
+                    eventTimeMs);
+            SetTimer(hwnd, kTimerPowerButtonTap, windowMs, nullptr);
+        } else {
+            g_powerChordInTapPhase = false;
+            g_powerBtnTapCount = 0;
+        }
+        return;
+    }
 
     const int maxConfiguredTaps =
         (tripleAct != PowerButtonAction::None)
@@ -4261,11 +4422,14 @@ void SyncPowerButtonTrace(HWND hwnd) {
     const bool unloading =
         g_stopEvent && WaitForSingleObject(g_stopEvent, 0) == WAIT_OBJECT_0;
     const bool wantEnabled =
-        !unloading && g_powerButtonEnable.load(std::memory_order_relaxed);
+        !unloading &&
+        (g_powerButtonEnable.load(std::memory_order_relaxed) ||
+         g_powerButtonChordEnable.load(std::memory_order_relaxed));
     if (!wantEnabled) {
         if (hwnd) {
             KillTimer(hwnd, kTimerPowerButtonTap);
             KillTimer(hwnd, kTimerPowerButtonFlushGrace);
+            DisarmPowerButtonChord(hwnd);
         }
         g_powerBtnTapCount = 0;
         StopPowerButtonTrace();
@@ -5517,8 +5681,7 @@ LRESULT CALLBACK ChordOsdWndProc(HWND hwnd,
         SelectObject(hdc, hintFont);
         SetTextColor(hdc, RGB(196, 196, 204));
         DrawTextW(hdc, g_chordOsdHint.c_str(), -1, &hintRc,
-                  DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS |
-                      DT_NOPREFIX);
+                  DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
 
         SelectObject(hdc, oldFont);
         DeleteObject(titleFont);
@@ -5549,7 +5712,7 @@ void ShowChordOsd(DWORD windowMs) {
 
     g_chordOsdHint.clear();
     bool hasEsc = false;
-    const size_t maxShown = 5;
+    const size_t maxShown = 8;
     size_t shown = 0;
     for (const auto& c : g_powerButtonChords) {
         if (c.mods == 0 && c.vk == VK_ESCAPE) {
@@ -5572,7 +5735,7 @@ void ShowChordOsd(DWORD windowMs) {
         if (!g_chordOsdHint.empty()) {
             g_chordOsdHint += L"  •  ";
         }
-        g_chordOsdHint += L"Esc: Cancel";
+        g_chordOsdHint += L"Esc / Power: Cancel";
     }
 
     RECT workArea{};
@@ -5583,31 +5746,34 @@ void ShowChordOsd(DWORD windowMs) {
         workArea.bottom = GetSystemMetrics(SM_CYSCREEN);
     }
 
-    int width = 280 + static_cast<int>(g_chordOsdHint.size()) * 6;
-    if (width < 320) {
-        width = 320;
-    } else if (width > 640) {
-        width = 640;
+    int width = 260 + static_cast<int>(g_chordOsdHint.size()) * 6;
+    if (width < 340) {
+        width = 340;
+    } else if (width > 560) {
+        width = 560;
     }
     const int maxAvailWidth = (workArea.right - workArea.left) - 32;
     if (maxAvailWidth > 200 && width > maxAvailWidth) {
         width = maxAvailWidth;
     }
-    const int height = 66;
+    const int height = (g_chordOsdHint.size() > 75) ? 84 : 66;
     const int x = workArea.right - width - 16;
     const int y = workArea.bottom - height - 16;
 
-    HINSTANCE hInst = GetModuleHandleW(nullptr);
     g_chordOsdHwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE |
             WS_EX_TRANSPARENT | WS_EX_LAYERED,
         kChordOsdWindowClass, L"", WS_POPUP, x, y, width, height, nullptr,
-        nullptr, hInst, nullptr);
-    if (g_chordOsdHwnd) {
-        SetLayeredWindowAttributes(g_chordOsdHwnd, 0, 235, LWA_ALPHA);
-        ShowWindow(g_chordOsdHwnd, SW_SHOWNOACTIVATE);
-        UpdateWindow(g_chordOsdHwnd);
+        nullptr, GetModInstance(), nullptr);
+    if (!g_chordOsdHwnd) {
+        LogAlways(L"[winlogon] ShowChordOsd CreateWindowExW failed: %lu",
+                  GetLastError());
+        return;
     }
+    SetLayeredWindowAttributes(g_chordOsdHwnd, 0, 235, LWA_ALPHA);
+    SetWindowPos(g_chordOsdHwnd, HWND_TOPMOST, x, y, width, height,
+                 SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    UpdateWindow(g_chordOsdHwnd);
 }
 
 void DisarmPowerButtonChord(HWND hwnd) {
@@ -5617,31 +5783,12 @@ void DisarmPowerButtonChord(HWND hwnd) {
     }
     g_activeChordHotkeyIds.clear();
     g_powerChordActive = false;
+    g_powerChordInTapPhase = false;
     DestroyChordOsd();
 }
 
-void HandlePowerButtonChordTap(HWND hwnd) {
-    if (g_powerChordActive) {
-        // Second power button press during an active chord window: run
-        // doublePress if configured, otherwise commit singlePress immediately.
-        DisarmPowerButtonChord(hwnd);
-        const auto doubleAct = static_cast<PowerButtonAction>(
-            g_powerButtonDoubleAction.load(std::memory_order_relaxed));
-        if (doubleAct != PowerButtonAction::None) {
-            ExecutePowerButtonAction(hwnd, doubleAct,
-                                     L"power button double press");
-        } else {
-            const auto singleAct = static_cast<PowerButtonAction>(
-                g_powerButtonSingleAction.load(std::memory_order_relaxed));
-            ExecutePowerButtonAction(hwnd, singleAct,
-                                     L"power button chord confirm");
-        }
-        return;
-    }
-
-    KillTimer(hwnd, kTimerPowerButtonTap);
-    KillTimer(hwnd, kTimerPowerButtonFlushGrace);
-    g_powerBtnTapCount = 0;
+void ArmPowerButtonChord(HWND hwnd) {
+    DisarmPowerButtonChord(hwnd);
 
     bool hasExplicitEsc = false;
     for (const auto& c : g_powerButtonChords) {
@@ -5689,6 +5836,9 @@ bool HandlePowerButtonChordHotkey(HWND hwnd, int id) {
         }
     }
 
+    KillTimer(hwnd, kTimerPowerButtonTap);
+    KillTimer(hwnd, kTimerPowerButtonFlushGrace);
+    g_powerBtnTapCount = 0;
     DisarmPowerButtonChord(hwnd);
 
     if (action == PowerButtonAction::Cancel ||
@@ -5698,7 +5848,7 @@ bool HandlePowerButtonChordHotkey(HWND hwnd, int id) {
         return true;
     }
 
-    std::wstring label = L"power button chord (" + keyLabel + L")";
+    std::wstring label = L"chord (" + keyLabel + L")";
     ExecutePowerButtonAction(hwnd, action, label.c_str());
     return true;
 }
@@ -6083,11 +6233,13 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd,
                 return 0;
             }
             if (wParam == kTimerPowerButtonChord) {
+                KillTimer(hwnd, kTimerPowerButtonTap);
+                KillTimer(hwnd, kTimerPowerButtonFlushGrace);
+                g_powerBtnTapCount = 0;
                 DisarmPowerButtonChord(hwnd);
                 const auto singleAct = static_cast<PowerButtonAction>(
                     g_powerButtonSingleAction.load(std::memory_order_relaxed));
-                ExecutePowerButtonAction(hwnd, singleAct,
-                                         L"power button chord timeout");
+                ExecutePowerButtonAction(hwnd, singleAct, L"chord timeout");
                 return 0;
             }
 
