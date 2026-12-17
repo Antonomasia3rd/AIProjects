@@ -106,3 +106,7 @@ if (config.VOICE_RENEW_MS >= config.VOICE_FAILSAFE_MS) {
 if (config.VOICE_READY_TIMEOUT_MS >= config.VOICE_FAILSAFE_MS) {
   throw new Error("VOICE_READY_TIMEOUT_MS must be smaller than VOICE_FAILSAFE_MS.");
 }
+
+export function getNodeOnlineWindowMs(): number {
+  return Math.max(config.COMPUTER_AGENT_HEARTBEAT_MS * 3, 15_000);
+}

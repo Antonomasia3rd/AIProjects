@@ -344,10 +344,10 @@ async function sendLog(
   embed: EmbedBuilder,
   signal?: AbortSignal
 ): Promise<boolean> {
-  if (signal?.aborted || !client.token) return false;
+  if (signal?.aborted || !client.isReady() || !client.token) return false;
 
   const settings = await getGuildSettings(guildId);
-  if (signal?.aborted || !client.token || !settings.logging_enabled) return false;
+  if (signal?.aborted || !client.isReady() || !client.token || !settings.logging_enabled) return false;
 
   const channelId =
     category === "members"
@@ -365,7 +365,7 @@ async function sendLog(
   if (!channelId) return false;
 
   const channel = await client.channels.fetch(channelId).catch(() => null);
-  if (signal?.aborted || !client.token || !channel?.isSendable() || channel.isDMBased()) {
+  if (signal?.aborted || !client.isReady() || !client.token || !channel?.isSendable() || channel.isDMBased()) {
     return false;
   }
 
@@ -376,7 +376,7 @@ async function sendLog(
     });
     return true;
   } catch (error) {
-    if (signal?.aborted || !client.token) return false;
+    if (signal?.aborted || !client.isReady() || !client.token) return false;
     log.warn(
       { err: error, guildId, category, channelId },
       "Failed to deliver Discord log embed; continuing DB persistence"
@@ -601,7 +601,16 @@ export function createDiscordClient(): Client {
     for (const [key, expiresAt] of recentBans) {
       if (expiresAt <= now) recentBans.delete(key);
     }
-    recentBans.set(`${guildId}:${userId}`, now + RECENT_BAN_TTL_MS);
+    const key = `${guildId}:${userId}`;
+    if (recentBans.has(key)) {
+      recentBans.delete(key);
+    }
+    while (recentBans.size >= 500) {
+      const oldest = recentBans.keys().next().value;
+      if (!oldest) break;
+      recentBans.delete(oldest);
+    }
+    recentBans.set(key, now + RECENT_BAN_TTL_MS);
   };
   const wasRecentlyBanned = (guildId: string, userId: string): boolean => {
     const key = `${guildId}:${userId}`;
@@ -699,6 +708,8 @@ export function createDiscordClient(): Client {
   });
 
   const lifecycleAbort = new AbortController();
+  const isClientActive = (): boolean =>
+    !lifecycleAbort.signal.aborted && client.isReady() && Boolean(client.token);
 
   client.once(Events.ClientReady, async (readyClient) => {
     log.info(
@@ -732,6 +743,7 @@ export function createDiscordClient(): Client {
   });
 
   client.on(Events.InteractionCreate, async (interaction) => {
+    if (!isClientActive()) return;
     if (interaction.isAutocomplete()) {
       const command = commandMap.get(interaction.commandName);
       if (!command) {
@@ -783,11 +795,11 @@ export function createDiscordClient(): Client {
   });
 
   client.on(Events.MessageCreate, async (message) => {
-    if (!message.guildId) return;
+    if (!isClientActive() || !message.guildId) return;
 
     try {
       const settings = await getGuildSettings(message.guildId);
-      if (!settings.logging_enabled) return;
+      if (!isClientActive() || !settings.logging_enabled) return;
 
       // Log other bots/webhooks, but never feed Nifibot's own output back
       // into the logger. Configured output channels are recursion boundaries.
@@ -801,14 +813,15 @@ export function createDiscordClient(): Client {
   });
 
   client.on(Events.MessageUpdate, async (_oldMessage, newMessage) => {
-    if (!newMessage.guildId) return;
+    if (!isClientActive() || !newMessage.guildId) return;
 
     try {
       const settings = await getGuildSettings(newMessage.guildId);
-      if (!settings.logging_enabled) return;
+      if (!isClientActive() || !settings.logging_enabled) return;
 
       if (newMessage.partial) {
         await newMessage.fetch().catch(() => undefined);
+        if (!isClientActive()) return;
       }
 
       if (!newMessage.author) return;
@@ -959,7 +972,7 @@ export function createDiscordClient(): Client {
         );
       }
 
-      await sendLog(client, newMessage.guildId, "messages", embed);
+      await sendLog(client, newMessage.guildId, "messages", embed, lifecycleAbort.signal);
 
       await recordEvent({
         guildId: newMessage.guildId,
@@ -978,16 +991,17 @@ export function createDiscordClient(): Client {
         }
       });
     } catch (error) {
+      if (!isClientActive()) return;
       log.error({ err: error, messageId: newMessage.id }, "Message edit logger failed");
     }
   });
 
   client.on(Events.MessageDelete, async (message) => {
-    if (!message.guildId) return;
+    if (!isClientActive() || !message.guildId) return;
 
     try {
       const settings = await getGuildSettings(message.guildId);
-      if (!settings.logging_enabled || !settings.log_message_deletes) return;
+      if (!isClientActive() || !settings.logging_enabled || !settings.log_message_deletes) return;
       if (isConfiguredOutputChannel(settings, message.channelId)) return;
       if (isSelfAuthoredMessage(client, message)) return;
 
@@ -1010,7 +1024,7 @@ export function createDiscordClient(): Client {
       }
 
       let deletedBy = null;
-      if (cached && message.guild) {
+      if (cached && message.guild && isClientActive()) {
         const now = Date.now();
         pruneSeenDeleteAudits(now);
         const candidateCounts = new Map<string, number>();
@@ -1067,7 +1081,7 @@ export function createDiscordClient(): Client {
         });
       }
 
-      await sendLog(client, message.guildId, "messages", embed);
+      await sendLog(client, message.guildId, "messages", embed, lifecycleAbort.signal);
 
       await recordEvent({
         guildId: message.guildId,
@@ -1081,17 +1095,19 @@ export function createDiscordClient(): Client {
 
       await markMessageDeleted(message.id);
     } catch (error) {
+      if (!isClientActive()) return;
       log.error({ err: error, messageId: message.id }, "Message delete logger failed");
     }
   });
 
   client.on(Events.MessageBulkDelete, async (messages) => {
+    if (!isClientActive()) return;
     const first = messages.first();
     if (!first?.guildId || !first.guild) return;
 
     try {
       const settings = await getGuildSettings(first.guildId);
-      if (!settings.logging_enabled || !settings.log_message_deletes) return;
+      if (!isClientActive() || !settings.logging_enabled || !settings.log_message_deletes) return;
       if (isConfiguredOutputChannel(settings, first.channelId)) return;
 
       const details: Array<{
@@ -1118,7 +1134,7 @@ export function createDiscordClient(): Client {
         });
       }
 
-      if (!details.length) return;
+      if (!details.length || !isClientActive()) return;
 
       const audit = await findRecentAuditActor(
         first.guild,
@@ -1151,7 +1167,7 @@ export function createDiscordClient(): Client {
         });
       }
 
-      await sendLog(client, first.guildId, "messages", embed);
+      await sendLog(client, first.guildId, "messages", embed, lifecycleAbort.signal);
 
       await recordEvent({
         guildId: first.guildId,
@@ -1161,6 +1177,7 @@ export function createDiscordClient(): Client {
         data: { count: details.length, totalDeleted: messages.size, messages: details, auditActor: audit }
       });
     } catch (error) {
+      if (!isClientActive()) return;
       log.error({ err: error }, "Bulk-delete logger failed");
     }
   });
@@ -1170,14 +1187,16 @@ export function createDiscordClient(): Client {
     rawReaction: ReactionInput,
     rawUser: UserInput
   ) => {
+    if (!isClientActive()) return;
     try {
       if (!rawReaction.message.guildId) return;
       const { reaction, user } = await hydrateReaction(rawReaction, rawUser);
+      if (!isClientActive()) return;
       const message = reaction.message;
       if (!message.guildId || !message.guild) return;
 
       const settings = await getGuildSettings(message.guildId);
-      if (!settings.logging_enabled) return;
+      if (!isClientActive() || !settings.logging_enabled) return;
       if (isConfiguredOutputChannel(settings, message.channelId)) return;
       if (client.user && user.id === client.user.id) return;
       if (isSelfAuthoredMessage(client, message)) return;
@@ -1223,7 +1242,7 @@ export function createDiscordClient(): Client {
         embed.addFields({ name: "Message embeds", value: embedSummary });
       }
 
-      await sendLog(client, message.guildId, "messages", embed);
+      await sendLog(client, message.guildId, "messages", embed, lifecycleAbort.signal);
 
       await recordEvent({
         guildId: message.guildId,
@@ -1240,6 +1259,7 @@ export function createDiscordClient(): Client {
         }
       });
     } catch (error) {
+      if (!isClientActive()) return;
       log.error({ err: error, eventType }, "Reaction logger failed");
     }
   };
@@ -1253,9 +1273,10 @@ export function createDiscordClient(): Client {
   });
 
   client.on(Events.GuildMemberAdd, async (member) => {
+    if (!isClientActive()) return;
     try {
       const settings = await getGuildSettings(member.guild.id);
-      if (!settings.logging_enabled) return;
+      if (!isClientActive() || !settings.logging_enabled) return;
 
       const embed = new EmbedBuilder()
         .setTitle("👋 Member joined")
@@ -1281,7 +1302,7 @@ export function createDiscordClient(): Client {
         )
         .setTimestamp();
 
-      await sendLog(client, member.guild.id, "members", embed);
+      await sendLog(client, member.guild.id, "members", embed, lifecycleAbort.signal);
       await recordEvent({
         guildId: member.guild.id,
         eventType: "member.join",
@@ -1290,17 +1311,20 @@ export function createDiscordClient(): Client {
         data: { tag: member.user.tag, bot: member.user.bot }
       });
     } catch (error) {
+      if (!isClientActive()) return;
       log.error({ err: error }, "Member-join logger failed");
     }
   });
 
   client.on(Events.GuildMemberRemove, async (member) => {
+    if (!isClientActive()) return;
     try {
       const settings = await getGuildSettings(member.guild.id);
-      if (!settings.logging_enabled) return;
+      if (!isClientActive() || !settings.logging_enabled) return;
 
       // Audit-log entries and GuildBanAdd can lag GuildMemberRemove slightly.
       await sleep(500);
+      if (!isClientActive()) return;
       if (wasRecentlyBanned(member.guild.id, member.id)) return;
 
       const kick = await findRecentAuditActor(
@@ -1309,6 +1333,7 @@ export function createDiscordClient(): Client {
         member.id,
         12_000
       );
+      if (!isClientActive()) return;
       if (!kick) {
         const ban = await findRecentAuditActor(
           member.guild,
@@ -1374,7 +1399,8 @@ export function createDiscordClient(): Client {
         client,
         member.guild.id,
         kick ? "moderation" : "members",
-        embed
+        embed,
+        lifecycleAbort.signal
       );
       await recordEvent({
         guildId: member.guild.id,
@@ -1390,14 +1416,16 @@ export function createDiscordClient(): Client {
         }
       });
     } catch (error) {
+      if (!isClientActive()) return;
       log.error({ err: error }, "Member-leave/kick logger failed");
     }
   });
 
   client.on(Events.GuildMemberUpdate, async (oldMember, newMember) => {
+    if (!isClientActive()) return;
     try {
       const settings = await getGuildSettings(newMember.guild.id);
-      if (!settings.logging_enabled) return;
+      if (!isClientActive() || !settings.logging_enabled) return;
 
       if (oldMember.partial) {
         const now = Date.now();
@@ -1458,7 +1486,7 @@ export function createDiscordClient(): Client {
                 ? `<@${audit.id}> (\`${audit.id}\`)${audit.reason ? `\nReason: ${trunc(audit.reason, 500)}` : ""}\nAudit entry: \`${audit.entryId}\``
                 : "*Unknown / no matching audit entry*"
             });
-            await sendLog(client, newMember.guild.id, "members", embed);
+            await sendLog(client, newMember.guild.id, "members", embed, lifecycleAbort.signal);
             await recordEvent({
               guildId: newMember.guild.id,
               eventType: "member.roles",
@@ -1469,6 +1497,7 @@ export function createDiscordClient(): Client {
           }
         }
 
+        if (!isClientActive()) return;
         const nickLogs = await newMember.guild
           .fetchAuditLogs({ type: AuditLogEvent.MemberUpdate, limit: 6 })
           .catch(() => null);
@@ -1512,7 +1541,7 @@ export function createDiscordClient(): Client {
               }
             )
             .setTimestamp();
-          await sendLog(client, newMember.guild.id, "members", embed);
+          await sendLog(client, newMember.guild.id, "members", embed, lifecycleAbort.signal);
           await recordEvent({
             guildId: newMember.guild.id,
             eventType: "member.nickname",
@@ -1561,7 +1590,7 @@ Audit entry: \`${audit.entryId}\``
           )
           .setTimestamp();
 
-        await sendLog(client, newMember.guild.id, "members", embed);
+        await sendLog(client, newMember.guild.id, "members", embed, lifecycleAbort.signal);
 
         await recordEvent({
           guildId: newMember.guild.id,
@@ -1615,7 +1644,7 @@ Audit entry: \`${audit.entryId}\``
           )
           .setTimestamp();
 
-        await sendLog(client, newMember.guild.id, "moderation", embed);
+        await sendLog(client, newMember.guild.id, "moderation", embed, lifecycleAbort.signal);
         await recordEvent({
           guildId: newMember.guild.id,
           eventType: "member.timeout_expired",
@@ -1635,7 +1664,7 @@ Audit entry: \`${audit.entryId}\``
         (id) => !newRoles.has(id) && id !== newMember.guild.id
       );
 
-      if (added.length || removed.length) {
+      if ((added.length || removed.length) && isClientActive()) {
         const audit = await findRecentAuditActor(
           newMember.guild,
           AuditLogEvent.MemberRoleUpdate,
@@ -1677,7 +1706,7 @@ Audit entry: \`${audit.entryId}\``
             : "*Unknown / no matching audit entry*"
         });
 
-        await sendLog(client, newMember.guild.id, "members", embed);
+        await sendLog(client, newMember.guild.id, "members", embed, lifecycleAbort.signal);
 
         await recordEvent({
           guildId: newMember.guild.id,
@@ -1688,6 +1717,7 @@ Audit entry: \`${audit.entryId}\``
         });
       }
     } catch (error) {
+      if (!isClientActive()) return;
       log.error({ err: error }, "Member-update logger failed");
     }
   });
@@ -1700,11 +1730,11 @@ Audit entry: \`${audit.entryId}\``
   // that has never sent a message).
   client.on(Events.GuildAuditLogEntryCreate, (entry, guild) => {
     void enqueueGuildAuditTask(guild.id, async () => {
-    if (lifecycleAbort.signal.aborted) return;
+    if (!isClientActive()) return;
     let claimed = false;
     try {
       const settings = await getGuildSettings(guild.id);
-      if (lifecycleAbort.signal.aborted) return;
+      if (!isClientActive()) return;
       if (!settings.logging_enabled) return;
 
       // Claim every audit entry even if another richer Gateway logger handles
@@ -1752,6 +1782,10 @@ Audit entry: \`${audit.entryId}\``
       const after = parseAuditTimestamp(timeoutChange.new);
       const now = Date.now();
 
+      if (!isClientActive()) {
+        await unclaimAuditEntry(guild.id, entry.id).catch(() => undefined);
+        return;
+      }
       const targetMember = await guild.members.fetch(targetId).catch(() => null);
       const targetUser =
         targetMember?.user ??
@@ -1768,6 +1802,10 @@ Audit entry: \`${audit.entryId}\``
       let timeoutReason = entry.reason ?? null;
       if (!timeoutReason) {
         await sleep(350);
+        if (!isClientActive()) {
+          await unclaimAuditEntry(guild.id, entry.id).catch(() => undefined);
+          return;
+        }
         const fetchedAudit = await guild
           .fetchAuditLogs({
             type: AuditLogEvent.MemberUpdate,
@@ -1860,7 +1898,7 @@ Audit entry: \`${audit.entryId}\``
         await unclaimAuditEntry(guild.id, entry.id).catch(() => undefined);
         return;
       }
-      await sendLog(client, guild.id, "moderation", embed);
+      await sendLog(client, guild.id, "moderation", embed, lifecycleAbort.signal);
       await recordEvent({
         guildId: guild.id,
         eventType:
@@ -1890,12 +1928,14 @@ Audit entry: \`${audit.entryId}\``
   });
 
   client.on(Events.GuildBanAdd, async (ban) => {
+    if (!isClientActive()) return;
     recordRecentBan(ban.guild.id, ban.user.id);
     try {
       const settings = await getGuildSettings(ban.guild.id);
-      if (!settings.logging_enabled) return;
+      if (!isClientActive() || !settings.logging_enabled) return;
 
       await sleep(500);
+      if (!isClientActive()) return;
       const audit = await findRecentAuditActor(
         ban.guild,
         AuditLogEvent.MemberBanAdd,
@@ -1926,7 +1966,7 @@ Audit entry: \`${audit.entryId}\``
         )
         .setTimestamp();
 
-      await sendLog(client, ban.guild.id, "moderation", embed);
+      await sendLog(client, ban.guild.id, "moderation", embed, lifecycleAbort.signal);
       await recordEvent({
         guildId: ban.guild.id,
         eventType: "member.ban",
@@ -1939,16 +1979,19 @@ Audit entry: \`${audit.entryId}\``
         }
       });
     } catch (error) {
+      if (!isClientActive()) return;
       log.error({ err: error }, "Ban logger failed");
     }
   });
 
   client.on(Events.GuildBanRemove, async (ban) => {
+    if (!isClientActive()) return;
     try {
       const settings = await getGuildSettings(ban.guild.id);
-      if (!settings.logging_enabled) return;
+      if (!isClientActive() || !settings.logging_enabled) return;
 
       await sleep(500);
+      if (!isClientActive()) return;
       const audit = await findRecentAuditActor(
         ban.guild,
         AuditLogEvent.MemberBanRemove,
@@ -1975,7 +2018,7 @@ Audit entry: \`${audit.entryId}\``
         )
         .setTimestamp();
 
-      await sendLog(client, ban.guild.id, "moderation", embed);
+      await sendLog(client, ban.guild.id, "moderation", embed, lifecycleAbort.signal);
       await recordEvent({
         guildId: ban.guild.id,
         eventType: "member.unban",
@@ -1988,6 +2031,7 @@ Audit entry: \`${audit.entryId}\``
         }
       });
     } catch (error) {
+      if (!isClientActive()) return;
       log.error({ err: error }, "Unban logger failed");
     }
   });
@@ -1997,6 +2041,7 @@ Audit entry: \`${audit.entryId}\``
   // VOICE_STATE_UPDATE. They are advertised through guild presence activities
   // with Discord's EMBEDDED activity flag, so this requires GuildPresences.
   client.on(Events.PresenceUpdate, async (oldPresence, newPresence) => {
+    if (!isClientActive()) return;
     try {
       // Avoid treating the initial presence snapshot as a user action when this
       // node first comes online.
@@ -2026,7 +2071,7 @@ Audit entry: \`${audit.entryId}\``
       if (!started.length && !stopped.length) return;
 
       const settings = await getGuildSettings(guild.id);
-      if (!settings.logging_enabled) return;
+      if (!isClientActive() || !settings.logging_enabled) return;
 
       const member =
         newPresence.member ??
@@ -2098,7 +2143,7 @@ Audit entry: \`${audit.entryId}\``
           )
           .setTimestamp();
 
-        await sendLog(client, guild.id, "voice", embed);
+        await sendLog(client, guild.id, "voice", embed, lifecycleAbort.signal);
         await recordEvent({
           guildId: guild.id,
           eventType: isLikelyFirstParticipant
@@ -2162,7 +2207,7 @@ Audit entry: \`${audit.entryId}\``
           )
           .setTimestamp();
 
-        await sendLog(client, guild.id, "voice", embed);
+        await sendLog(client, guild.id, "voice", embed, lifecycleAbort.signal);
         await recordEvent({
           guildId: guild.id,
           eventType: likelyEnded
@@ -2182,16 +2227,18 @@ Audit entry: \`${audit.entryId}\``
         });
       }
     } catch (error) {
+      if (!isClientActive()) return;
       log.error({ err: error }, "Embedded-activity logger failed");
     }
   });
 
   client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
+    if (!isClientActive()) return;
     try {
       if ((newState.id || oldState.id) === client.user?.id) return;
       const guild = newState.guild;
       const settings = await getGuildSettings(guild.id);
-      if (!settings.logging_enabled) return;
+      if (!isClientActive() || !settings.logging_enabled) return;
 
       const member = newState.member ?? oldState.member;
       if (!member) return;
@@ -2334,7 +2381,7 @@ Audit entry: \`${audit.entryId}\``
         });
       }
 
-      await sendLog(client, guild.id, "voice", embed);
+      await sendLog(client, guild.id, "voice", embed, lifecycleAbort.signal);
       await recordEvent({
         guildId: guild.id,
         eventType: "voice.state",
@@ -2360,6 +2407,7 @@ Audit entry: \`${audit.entryId}\``
         }
       });
     } catch (error) {
+      if (!isClientActive()) return;
       log.error({ err: error }, "Voice-state logger failed");
     }
   });

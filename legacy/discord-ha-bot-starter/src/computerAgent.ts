@@ -118,7 +118,10 @@ async function powershell(script: string): Promise<string> {
   return result.stdout;
 }
 
-function scheduleWindowsSleep(onDone?: () => void): ReturnType<typeof setTimeout> {
+function scheduleWindowsSleep(
+  onDone?: () => void,
+  onBeforeSleep?: () => Promise<void>
+): ReturnType<typeof setTimeout> {
   return setTimeout(() => {
     onDone?.();
     const script = String.raw`
@@ -136,7 +139,16 @@ if (-not [NifibotPower]::SetSuspendState($false, $false, $false)) {
 }
 `;
 
-    void powershell(script).catch((error) => {
+    void (async () => {
+      if (onBeforeSleep) {
+        try {
+          await onBeforeSleep();
+        } catch (error) {
+          log.warn({ err: error, node: config.NODE_ID }, "Pre-sleep cleanup hook failed; proceeding with sleep");
+        }
+      }
+      await powershell(script);
+    })().catch((error) => {
       log.error({ err: error, node: config.NODE_ID }, "Deferred sleep action failed");
     });
   }, 4_000);
@@ -288,7 +300,8 @@ export class ComputerAgent {
   constructor(
     private readonly requestGracefulRestart: (reason: string) => void = () => {
       process.exit(0);
-    }
+    },
+    private readonly onBeforeSleep?: () => Promise<void>
   ) {}
 
   async start(): Promise<void> {
@@ -587,7 +600,7 @@ export class ComputerAgent {
               if (this.stopping) return;
               const timer = scheduleWindowsSleep(() => {
                 this.sleepTimers.delete(timer);
-              });
+              }, this.onBeforeSleep);
               this.sleepTimers.add(timer);
             });
     } catch (error) {

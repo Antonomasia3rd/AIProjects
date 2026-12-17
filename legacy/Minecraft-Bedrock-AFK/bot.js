@@ -42,6 +42,7 @@ let spawned = false
 let shuttingDown = false
 let reconnectAttempt = 0
 let reconnectTimer = null
+let permanentDisconnectReason = null
 let errorFallbackTimer = null
 let readyHandshakeSent = false
 let movementPacketsSent = 0
@@ -2694,8 +2695,49 @@ function handleRespawn (packet) {
   }
 }
 
+const PERMANENT_DISCONNECT_PATTERNS = [
+  /\bbanned\b|you are banned|disconnectionscreen\.banned|ip[-\s]?ban|blacklisted/i,
+  /not[-\s]?whitelisted|not[-\s]?invited|white[-\s]?list|allow[-\s]?list|disconnectionscreen\.notallowed|not allowed to join/i,
+  /outdated\s*(?:client|server)|incompatible\s*(?:protocol|version)|disconnectionscreen\.outdated(?:client|server)|unsupported\s*protocol|protocol\s*mismatch|disconnectionscreen\.editionmismatch/i,
+  /invalid\s*(?:token|session|credentials|auth)|authentication\s*failed|failed\s*to\s*authenticate|not\s*authenticated|xbox\s*live.*(?:failed|required|error)|disconnectionscreen\.notauthenticated|disconnectionscreen\.invalidtenant|disconnectionscreen\.crossplatformdisabled/i
+]
+
+function extractDisconnectReasonText (value) {
+  if (value === undefined || value === null) return ''
+  if (typeof value === 'string') return value
+  if (value instanceof Error) return value.message || String(value)
+  if (typeof value === 'object') {
+    const parts = []
+    for (const key of ['message', 'reason', 'code', 'status', 'detail']) {
+      if (value[key] !== undefined && value[key] !== null) parts.push(String(value[key]))
+    }
+    if (parts.length) return parts.join(' ')
+    try {
+      return JSON.stringify(value)
+    } catch {
+      return String(value)
+    }
+  }
+  return String(value)
+}
+
+function isPermanentDisconnectReason (value) {
+  const text = extractDisconnectReasonText(value)
+  if (!text) return false
+  return PERMANENT_DISCONNECT_PATTERNS.some(pattern => pattern.test(text))
+}
+
 function scheduleReconnect (why = 'connection closed') {
   if (shuttingDown || !reconnect.enabled || reconnectTimer) return
+  if (permanentDisconnectReason) {
+    console.error(`🛑 Auto-reconnect dihentikan karena alasan permanen: ${permanentDisconnectReason}`)
+    return
+  }
+  const maxRetries = Number(reconnect.maxRetries) || 0
+  if (maxRetries > 0 && reconnectAttempt >= maxRetries) {
+    console.error(`🛑 Reconnect dibatalkan: batas maxRetries (${maxRetries}) tercapai (${why}).`)
+    return
+  }
   const delays = reconnect.delaysMs.length ? reconnect.delaysMs : [5000]
   const delay = delays[Math.min(reconnectAttempt, delays.length - 1)]
   reconnectAttempt++
@@ -2705,6 +2747,11 @@ function scheduleReconnect (why = 'connection closed') {
     reconnectTimer = null
     connectBot().catch(err => {
       console.error('❌ Reconnect gagal:', err?.stack || err)
+      if (isPermanentDisconnectReason(err)) {
+        permanentDisconnectReason = extractDisconnectReasonText(err)
+        console.error(`🛑 Auto-reconnect dihentikan karena error permanen: ${permanentDisconnectReason}`)
+        return
+      }
       scheduleReconnect('reconnect error')
     })
   }, delay)
@@ -2894,6 +2941,7 @@ function disconnectStateSnapshot (thisClient) {
 }
 
 async function connectBot () {
+  permanentDisconnectReason = null
   if (shuttingDown) return
   if (client) {
     const previousClient = client
@@ -3534,10 +3582,14 @@ async function connectBot () {
   thisClient.on('kick', reason => {
     if (client !== thisClient) return
     thisBlackBox?.recordKick(reason)
+    if (isPermanentDisconnectReason(reason)) {
+      permanentDisconnectReason = extractDisconnectReasonText(reason)
+      console.error(`🛑 Kick permanen terdeteksi (${permanentDisconnectReason}); auto-reconnect dinonaktifkan.`)
+    }
     console.error('👢 Bot di-kick:', reason)
     setDisconnectFallbackTimeout(() => {
       if (shuttingDown || client !== thisClient) return
-      console.warn('⏱️ Socket belum tertutup 5000ms setelah kick; paksa tutup & reconnect')
+      console.warn('⏱️ Socket belum tertutup 5000ms setelah kick; paksa tutup')
       const disconnectReport = thisBlackBox?.report(disconnectStateSnapshot(thisClient), ['kick-close-timeout'])
       if (disconnectReport) console.error(`🔎 Disconnect classification: ${disconnectReport.classification}`)
       if (disconnectBlackBox === thisBlackBox) disconnectBlackBox = null
@@ -3571,6 +3623,10 @@ async function connectBot () {
     if (client !== thisClient) return
     thisBlackBox?.recordError(err)
     console.error('❌ Connection error:', err?.stack || err)
+    if (isPermanentDisconnectReason(err)) {
+      permanentDisconnectReason = extractDisconnectReasonText(err)
+      console.error(`🛑 Error permanen terdeteksi (${permanentDisconnectReason}); auto-reconnect dinonaktifkan.`)
+    }
     const shouldForceDisconnect = !spawned || isFatalTransportError(err, thisClient)
     if (!shouldForceDisconnect) {
       console.warn('⚠️ Recoverable post-spawn packet/parse error; keeping healthy connection alive')
@@ -3616,6 +3672,9 @@ async function connectBot () {
     clearDisconnectFallbackTimers()
     clearRuntimeTimers()
     console.log('🔴 Client ditutup')
+    if (!permanentDisconnectReason && closeArgs.some(arg => isPermanentDisconnectReason(arg))) {
+      permanentDisconnectReason = closeArgs.map(extractDisconnectReasonText).filter(Boolean).join(' ')
+    }
     scheduleReconnect('koneksi terputus')
   })
 }

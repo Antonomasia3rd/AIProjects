@@ -1,7 +1,7 @@
 import { MessageFlags, PermissionFlagsBits, SlashCommandBuilder } from "discord.js";
 import os from "node:os";
 import type { BotCommand } from "./types.js";
-import { config } from "../config.js";
+import { config, getNodeOnlineWindowMs } from "../config.js";
 import { db } from "../db.js";
 import { getReconcileState } from "../auditTrail.js";
 import { APP_VERSION } from "../version.js";
@@ -82,7 +82,7 @@ export const statusCommand: BotCommand = {
 
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-    const onlineWindowMs = Math.max(config.COMPUTER_AGENT_HEARTBEAT_MS * 3, 15_000);
+    const onlineWindowMs = getNodeOnlineWindowMs();
     const [leasesResult, nodesResult, reconcile] = await Promise.all([
       db.query<LeaseRow>(
         `SELECT lease_name, holder_id, epoch, lease_until, updated_at,

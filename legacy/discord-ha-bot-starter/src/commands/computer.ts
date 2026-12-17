@@ -5,13 +5,11 @@ import {
   SlashCommandBuilder
 } from "discord.js";
 import { db } from "../db.js";
-import { config } from "../config.js";
+import { config, getNodeOnlineWindowMs } from "../config.js";
 import { getGuildSettings } from "../guildSettings.js";
 import type { BotCommand } from "./types.js";
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-
-const ONLINE_WITHIN_MS = 20_000;
 
 type ComputerNode = {
   node_id: string;
@@ -71,7 +69,7 @@ async function listNodes(): Promise<ComputerNode[]> {
     FROM computer_nodes
     ORDER BY last_seen DESC, node_id
     `,
-    [ONLINE_WITHIN_MS]
+    [getNodeOnlineWindowMs()]
   );
   return result.rows;
 }
@@ -89,7 +87,7 @@ async function resolveTarget(target: string): Promise<ComputerNode | null> {
     ORDER BY (lower(node_id) = lower($1)) DESC, last_seen DESC
     LIMIT 1
     `,
-    [target, ONLINE_WITHIN_MS]
+    [target, getNodeOnlineWindowMs()]
   );
   return result.rows[0] ?? null;
 }

@@ -22,6 +22,7 @@ import { buildPgConnectionOptions } from "./runtime/pgSsl.js";
 const { Pool } = pg;
 const LEASE_NAME = "discord-voice";
 const MAX_CONSECUTIVE_ZERO_READY_SYNCS = 3;
+const VOICE_STUCK_CONNECTING_TIMEOUT_MS = 20_000;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -133,9 +134,36 @@ export class VoiceHaAgent {
   private pendingSync: { targets: VoiceTarget[]; signal: AbortSignal } | null = null;
   private consecutiveZeroReadySyncs = 0;
   private yieldCooldownUntil = 0;
+  private connectingSince = new Map<string, number>();
+  private guardedNetworking = new WeakSet<object>();
+
+  private attachNetworkingErrorHandler(
+    state: unknown,
+    guildId: string,
+    channelId: string
+  ): void {
+    const networking = (
+      state as {
+        networking?: {
+          on?: (event: string, listener: (error: Error) => void) => void;
+        };
+      } | null
+    )?.networking;
+    if (!networking || typeof networking.on !== "function" || this.guardedNetworking.has(networking)) {
+      return;
+    }
+    this.guardedNetworking.add(networking);
+    networking.on("error", (error: Error) => {
+      log.warn(
+        { err: error, node: config.NODE_ID, guildId, channelId },
+        "Voice HA networking error"
+      );
+    });
+  }
 
   private safeDestroyConnection(connection: ReturnType<typeof getVoiceConnection>): void {
     if (!connection) return;
+    this.connectingSince.delete(connection.joinConfig.guildId);
     try {
       if (connection.state.status !== VoiceConnectionStatus.Destroyed) {
         connection.destroy();
@@ -143,6 +171,14 @@ export class VoiceHaAgent {
     } catch (error) {
       log.warn({ err: error, node: config.NODE_ID }, "Voice connection destroy failed");
     }
+  }
+
+  async yieldLease(reason = "Voice HA yielded lease"): Promise<void> {
+    if (!this.elector) return;
+    this.yieldCooldownUntil = monotonicClock.now() + Math.max(config.VOICE_STANDBY_POLL_MS * 2, 5_000);
+    this.elector.yield(reason);
+    await this.elector.waitForLost().catch(() => undefined);
+    await this.elector.waitForRelease().catch(() => undefined);
   }
 
   async start(): Promise<void> {
@@ -341,17 +377,37 @@ export class VoiceHaAgent {
     }
 
     const existing = getVoiceConnection(guild.id);
-    if (
-      existing &&
-      existing.joinConfig.channelId === channel.id &&
-      (
-        existing.state.status === VoiceConnectionStatus.Ready ||
+    if (existing && existing.joinConfig.channelId === channel.id) {
+      if (existing.state.status === VoiceConnectionStatus.Ready) {
+        this.connectingSince.delete(guild.id);
+        this.joinedGuildIds.add(guild.id);
+        return true;
+      }
+      if (
         existing.state.status === VoiceConnectionStatus.Connecting ||
         existing.state.status === VoiceConnectionStatus.Signalling
-      )
-    ) {
-      this.joinedGuildIds.add(guild.id);
-      return true;
+      ) {
+        const now = monotonicClock.now();
+        const startedAt = this.connectingSince.get(guild.id) ?? now;
+        if (!this.connectingSince.has(guild.id)) {
+          this.connectingSince.set(guild.id, startedAt);
+        }
+        if (now - startedAt < VOICE_STUCK_CONNECTING_TIMEOUT_MS) {
+          this.joinedGuildIds.add(guild.id);
+          return false;
+        }
+        log.warn(
+          {
+            node: config.NODE_ID,
+            guildId: guild.id,
+            channelId: channel.id,
+            status: existing.state.status,
+            stuckMs: Math.round(now - startedAt)
+          },
+          "Voice HA connection stuck in connecting/signalling state; destroying and recreating"
+        );
+        this.connectingSince.delete(guild.id);
+      }
     }
 
     if (existing) this.safeDestroyConnection(existing);
@@ -364,6 +420,20 @@ export class VoiceHaAgent {
         adapterCreator: guild.voiceAdapterCreator,
         selfDeaf: true,
         selfMute: false
+      });
+      this.connectingSince.set(guild.id, monotonicClock.now());
+      this.attachNetworkingErrorHandler(connection.state, guild.id, channel.id);
+      connection.on("stateChange", (_oldState, newState) => {
+        this.attachNetworkingErrorHandler(newState, guild.id, channel.id);
+        if (newState.status === VoiceConnectionStatus.Ready || newState.status === VoiceConnectionStatus.Destroyed) {
+          this.connectingSince.delete(guild.id);
+        } else if (
+          (newState.status === VoiceConnectionStatus.Connecting ||
+            newState.status === VoiceConnectionStatus.Signalling) &&
+          !this.connectingSince.has(guild.id)
+        ) {
+          this.connectingSince.set(guild.id, monotonicClock.now());
+        }
       });
       connection.on("error", (error: Error) => {
         log.warn(
@@ -383,6 +453,7 @@ export class VoiceHaAgent {
         VoiceConnectionStatus.Ready,
         config.VOICE_READY_TIMEOUT_MS
       );
+      this.connectingSince.delete(guild.id);
       if (signal.aborted || !this.currentOwner(signal)) {
         this.safeDestroyConnection(connection);
         return false;
@@ -478,6 +549,7 @@ export class VoiceHaAgent {
       this.safeDestroyConnection(getVoiceConnection(guildId));
     }
     this.joinedGuildIds.clear();
+    this.connectingSince.clear();
     if (this.client) {
       for (const guild of this.client.guilds.cache.values()) {
         this.safeDestroyConnection(getVoiceConnection(guild.id));
@@ -491,6 +563,7 @@ export class VoiceHaAgent {
     this.ownershipSignal = null;
     this.pendingSync = null;
     this.consecutiveZeroReadySyncs = 0;
+    this.connectingSince.clear();
   }
 
   private handleUnhealthyTargetSync(reason: string, signal: AbortSignal): void {

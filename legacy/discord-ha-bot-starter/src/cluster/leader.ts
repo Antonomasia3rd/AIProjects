@@ -49,6 +49,11 @@ export class LeaderElector {
   }, undefined, (message, error) => log.warn({ node: config.NODE_ID, err: error }, message));
   isLeader(): boolean { return this.core.isLeader(); }
   getEpoch(): string | null { return this.core.getEpoch(); }
+  async yield(reason = "Leader yielded lease"): Promise<void> {
+    this.core.yield(reason);
+    await this.core.waitForLost().catch(() => undefined);
+    await this.core.waitForRelease().catch(() => undefined);
+  }
   async stop(): Promise<void> { this.core.stop(); await this.core.waitForLost().catch(() => undefined); await this.core.waitForRelease().catch(() => undefined); await leaseDb.end().catch(() => undefined); }
   run(acquired: (signal: AbortSignal) => Promise<void>, lost: () => Promise<void>): Promise<void> {
     return this.core.run(acquired, lost);
