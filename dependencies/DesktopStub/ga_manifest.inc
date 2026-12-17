@@ -1670,12 +1670,61 @@ static bool EnsureAppxManifest(std::wstring& manifestPath, bool& created, DWORD&
                 !IEquals(existingIdentityName, expectedIdentityName) &&
                 ExistingManifestIdentityLooksGeneratedDefault(existingIdentityName, existingExecutable);
 
+            auto parseAppxVersion = [](const std::wstring& text, unsigned int (&parts)[4]) -> bool
+            {
+                parts[0] = parts[1] = parts[2] = parts[3] = 0;
+                std::wstring trimmed = Trim(text);
+                if (trimmed.empty())
+                    return false;
+                size_t pos = 0;
+                for (size_t i = 0; i < 4; ++i)
+                {
+                    size_t dot = trimmed.find(L'.', pos);
+                    if (i < 3 && dot == std::wstring::npos)
+                        return false;
+                    if (i == 3 && dot != std::wstring::npos)
+                        return false;
+                    std::wstring segment = (dot == std::wstring::npos) ? trimmed.substr(pos) : trimmed.substr(pos, dot - pos);
+                    if (segment.empty() || segment.size() > 5)
+                        return false;
+                    unsigned int value = 0;
+                    for (wchar_t ch : segment)
+                    {
+                        if (ch < L'0' || ch > L'9')
+                            return false;
+                        value = value * 10u + static_cast<unsigned int>(ch - L'0');
+                        if (value > 65535u)
+                            return false;
+                    }
+                    parts[i] = value;
+                    if (dot != std::wstring::npos)
+                        pos = dot + 1;
+                }
+                return true;
+            };
+            auto isHigherAppxVersion = [&](const std::wstring& lhs, const std::wstring& rhs) -> bool
+            {
+                unsigned int left[4]{};
+                unsigned int right[4]{};
+                if (!parseAppxVersion(lhs, left) || !parseAppxVersion(rhs, right))
+                    return false;
+                for (size_t i = 0; i < 4; ++i)
+                {
+                    if (left[i] != right[i])
+                        return left[i] > right[i];
+                }
+                return false;
+            };
+
             std::wstring existingPackageVersion;
             std::wstring expectedPackageVersion = EffectiveManifestPackageVersion();
             bool packageVersionMismatch =
                 readExistingXml &&
                 ExtractXmlAttributeFromTag(xml, L"<Identity ", L"Version", existingPackageVersion) &&
                 !IEquals(existingPackageVersion, expectedPackageVersion);
+            bool existingVersionIsHigher =
+                packageVersionMismatch &&
+                isHigherAppxVersion(existingPackageVersion, expectedPackageVersion);
 
             if (!EnsureAppxActivationStubExecutable(error))
                 return false;
@@ -1694,6 +1743,13 @@ static bool EnsureAppxManifest(std::wstring& manifestPath, bool& created, DWORD&
                     if (identityPos != std::wstring::npos)
                         rebuiltManifest.replace(identityPos, generatedIdentity.size(), preservedIdentity);
                 }
+                if (existingVersionIsHigher)
+                {
+                    ReplaceXmlAttributeInFirstTagByLocalName(rebuiltManifest, L"Identity", L"Version", existingPackageVersion);
+                    Log(L"[!] Keeping existing higher AppxManifest.xml package version (%s) instead of downgrading to %s.",
+                        existingPackageVersion.c_str(),
+                        expectedPackageVersion.c_str());
+                }
 
                 if (WriteUtf8BomTextFile(manifestPath, rebuiltManifest))
                 {
@@ -1709,6 +1765,14 @@ static bool EnsureAppxManifest(std::wstring& manifestPath, bool& created, DWORD&
 
             if (packageVersionMismatch)
             {
+                if (existingVersionIsHigher)
+                {
+                    Log(L"[!] Keeping existing higher AppxManifest.xml package version (%s) instead of downgrading to %s.",
+                        existingPackageVersion.c_str(),
+                        expectedPackageVersion.c_str());
+                    return true;
+                }
+
                 std::wstring updatedXml = xml;
                 if (!ReplaceXmlAttributeInFirstTagByLocalName(updatedXml, L"Identity", L"Version", expectedPackageVersion))
                 {

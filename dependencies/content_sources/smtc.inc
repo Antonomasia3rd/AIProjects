@@ -411,7 +411,6 @@ class SmtcWorkerSession {
         }
         if (watchedSession_ != session) { RevokeSession(); watchedSession_ = session; }
         if (session != nullptr && !sessionEventsAttempted_) {
-            sessionEventsAttempted_ = true;
             sessionEpoch_ = std::make_shared<SmtcSessionEventEpoch>(); sessionEpoch_->destination = state;
             const std::weak_ptr<SmtcSessionEventEpoch> sessionWeak = sessionEpoch_;
             try {
@@ -419,9 +418,11 @@ class SmtcWorkerSession {
                 mediaSubscribed_ = true;
                 playbackToken_ = session.PlaybackInfoChanged([sessionWeak](const auto&, const auto&) { SmtcSessionEventEpoch::Notify(sessionWeak); });
                 playbackSubscribed_ = true;
+                sessionEventsAttempted_ = true;
             } catch (...) {
                 if (mediaSubscribed_) { try { session.MediaPropertiesChanged(mediaToken_); } catch (...) {} }
                 mediaSubscribed_ = playbackSubscribed_ = false;
+                sessionEpoch_.reset();
             }
         }
         state->supported = managerSubscribed_ && (!rosterNeeded||sessionsSubscribed_) && (session == nullptr || (mediaSubscribed_ && playbackSubscribed_));

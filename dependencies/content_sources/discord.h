@@ -12,7 +12,7 @@ inline Text DiscordContent(const aip::discord::Snapshot& snapshot) {
     // secondary region. Status belongs in normal text so state/errors survive.
     if (snapshot.phase == aip::discord::Phase::Preview) text.secondary = L"Preview";
     else if (snapshot.phase == aip::discord::Phase::Error) text.secondary = L"Error";
-    else if (snapshot.phase == aip::discord::Phase::Active) text.secondary = L"Sending";
+    else if (snapshot.phase == aip::discord::Phase::Active || snapshot.phase == aip::discord::Phase::Sending) text.secondary = L"Sending";
     else if (snapshot.phase == aip::discord::Phase::Stopping) text.secondary = L"Stopping";
     else if (!snapshot.running) text.secondary = L"Stopped";
     else text.secondary = L"Loading";

@@ -318,8 +318,12 @@ static void HandleSingleInstanceRequest(WPARAM request)
     }
 }
 
+static std::atomic<bool> g_shutdownLiveTileClearCompleted{ false };
+
 static void MaybeClearLiveTileOnShutdown()
 {
+    if (g_shutdownLiveTileClearCompleted.exchange(true))
+        return;
     if (g_relaunchAfterExit.load() == 0) ClearOwnedRegistrationTilesOnShutdown();
     if (!AnyTileInstanceClearsOnShutdown())
         return;
@@ -597,7 +601,7 @@ static bool StartUnpackagedProcessViaSafeCmdFallback(
     DWORD* brokerExitCodeOut,
     DWORD* errorOut)
 {
-    static const wchar_t kUnsafeExeChars[] = L"%&|<>^()!\r\n\"";
+    static const wchar_t kUnsafeExeChars[] = L"%&|<>^!\r\n\"";
     static const wchar_t kUnsafeArgChars[] = L"%&|<>^()!\r\n";
     auto hasUnbalancedQuotes = [](const std::wstring& value) -> bool
     {
@@ -916,7 +920,10 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l)
     if (m == WM_ENDSESSION)
     {
         if (w != FALSE)
+        {
             RequestGracefulShutdown(h);
+            MaybeClearLiveTileOnShutdown();
+        }
         else
             CancelRequestedShutdown(h);
         return 0;

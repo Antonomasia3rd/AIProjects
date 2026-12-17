@@ -4,28 +4,25 @@
 #include "../media_tile_layout.h"
 #include "../prayer_tile_layout.h"
 #include "../rss_tile_layout.h"
-static std::mutex g_gdiPlusMutex;
-static ULONG_PTR g_gdiPlusToken = 0;
-static unsigned int g_gdiPlusUseCount = 0;
+#include "../tile_gdiplus_session.inc"
+
+static bool DesktopStubKeepGdiPlusLoaded()
+{
+    return g_keepGdiPlusLoaded.load();
+}
 
 static bool AcquireGdiPlus()
 {
-    std::lock_guard<std::mutex> lk(g_gdiPlusMutex);
-
-    if (g_gdiPlusToken == 0)
+    auto& state = aip::tile_visual::GdiPlusState();
     {
-        GdiplusStartupInput input{};
-        ULONG_PTR token = 0;
-        Status status = GdiplusStartup(&token, &input, nullptr);
-        if (status != Ok)
-        {
-            LogText(GetUiStringsSnapshot()->gdiPlusStartupFailedMessage);
-            return false;
-        }
-        g_gdiPlusToken = token;
+        std::lock_guard<std::mutex> lk(state.mutex);
+        state.keepLoaded = DesktopStubKeepGdiPlusLoaded;
     }
-
-    ++g_gdiPlusUseCount;
+    if (!aip::tile_visual::AcquireSharedGdiPlus())
+    {
+        LogText(GetUiStringsSnapshot()->gdiPlusStartupFailedMessage);
+        return false;
+    }
     return true;
 }
 
@@ -33,14 +30,16 @@ static void ReleaseGdiPlus()
 {
     bool released = false;
     {
-        std::lock_guard<std::mutex> lk(g_gdiPlusMutex);
-        if (g_gdiPlusUseCount > 0)
-            --g_gdiPlusUseCount;
+        auto& state = aip::tile_visual::GdiPlusState();
+        std::lock_guard<std::mutex> lk(state.mutex);
+        state.keepLoaded = DesktopStubKeepGdiPlusLoaded;
+        if (state.useCount > 0)
+            --state.useCount;
 
-        if (g_gdiPlusUseCount == 0 && g_gdiPlusToken != 0 && !g_keepGdiPlusLoaded.load())
+        if (state.useCount == 0 && state.token != 0 && !g_keepGdiPlusLoaded.load())
         {
-            ULONG_PTR token = g_gdiPlusToken;
-            g_gdiPlusToken = 0;
+            ULONG_PTR token = state.token;
+            state.token = 0;
             GdiplusShutdown(token);
             released = true;
         }
@@ -54,11 +53,13 @@ static void ReleaseIdleGdiPlusIfAllowed()
 {
     bool released = false;
     {
-        std::lock_guard<std::mutex> lk(g_gdiPlusMutex);
-        if (g_gdiPlusUseCount == 0 && g_gdiPlusToken != 0 && !g_keepGdiPlusLoaded.load())
+        auto& state = aip::tile_visual::GdiPlusState();
+        std::lock_guard<std::mutex> lk(state.mutex);
+        state.keepLoaded = DesktopStubKeepGdiPlusLoaded;
+        if (state.useCount == 0 && state.token != 0 && !g_keepGdiPlusLoaded.load())
         {
-            ULONG_PTR token = g_gdiPlusToken;
-            g_gdiPlusToken = 0;
+            ULONG_PTR token = state.token;
+            state.token = 0;
             GdiplusShutdown(token);
             released = true;
         }
@@ -70,12 +71,13 @@ static void ReleaseIdleGdiPlusIfAllowed()
 
 static void ShutdownGdiPlusForExit()
 {
-    std::lock_guard<std::mutex> lk(g_gdiPlusMutex);
-    if (g_gdiPlusToken != 0)
+    auto& state = aip::tile_visual::GdiPlusState();
+    std::lock_guard<std::mutex> lk(state.mutex);
+    if (state.token != 0)
     {
-        ULONG_PTR token = g_gdiPlusToken;
-        g_gdiPlusToken = 0;
-        g_gdiPlusUseCount = 0;
+        ULONG_PTR token = state.token;
+        state.token = 0;
+        state.useCount = 0;
         GdiplusShutdown(token);
     }
 }

@@ -2,6 +2,7 @@
 #define AIP_TILE_VISUAL_ASSETS_INC
 #include "tile_visual_assets.h"
 #include <gdiplus.h>
+#include "tile_gdiplus_session.inc"
 #include <mutex>
 #include <memory>
 #include <algorithm>
@@ -274,9 +275,8 @@ inline bool EnsureTileTopicAssets(const std::wstring& key, const std::wstring& d
         ensured.erase(cachedKey);
     }
     using namespace Gdiplus;
-    struct Session { ULONG_PTR token = 0; ~Session() { if (token) GdiplusShutdown(token); } } session;
-    GdiplusStartupInput startup;
-    if (GdiplusStartup(&session.token, &startup, nullptr) != Ok) { error = L"Could not initialize tile artwork rendering."; return false; }
+    ScopedSharedGdiPlus session;
+    if (!session.ok()) { error = L"Could not initialize tile artwork rendering."; return false; }
     UINT count = 0, bytes = 0;
     if (GetImageEncodersSize(&count, &bytes) != Ok || !bytes) { error = L"PNG encoder unavailable."; return false; }
     auto storage = std::make_unique<BYTE[]>(bytes);

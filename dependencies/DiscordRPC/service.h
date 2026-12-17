@@ -33,6 +33,7 @@ public:
     virtual void Prepare(const std::string& activityJson, const std::wstring& status, const Cancel& abort) {
         (void)activityJson; (void)status; (void)abort;
     }
+    virtual bool IsHealthy() const { return true; }
     virtual void Send(const std::string& activityJson, const std::wstring& status, const Cancel& cancel) = 0;
     virtual void Clear(const std::wstring& status, const Cancel& cancel) = 0;
 };

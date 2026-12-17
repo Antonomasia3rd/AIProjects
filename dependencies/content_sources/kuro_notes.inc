@@ -6,6 +6,7 @@
 #include "kuro_notes_model.h"
 #include "notes.inc"
 #include "../dpapi.inc"
+#include <mutex>
 #include <set>
 #include <thread>
 
@@ -105,6 +106,13 @@ inline std::wstring NewDeviceId() {
     for (int i = 0; i < 16; ++i) { if (i == 4 || i == 6 || i == 8 || i == 10) value += L'-'; value += hex[bytes[i] >> 4]; value += hex[bytes[i] & 15]; }
     return value;
 }
+inline std::wstring FallbackDeviceId() {
+    static std::mutex mutex;
+    static std::wstring cached;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (cached.empty()) cached = NewDeviceId();
+    return cached;
+}
 inline bool DecodeNativeCredential(const std::wstring& protectedValue, std::wstring& value) {
     try { value = aip::UnprotectSecretForCurrentUser(protectedValue, aip::DpapiLegacyEncoding::Utf8); return true; }
     catch (...) { value.clear(); return false; }
@@ -124,7 +132,7 @@ inline bool Resolve(const Configuration& input, Configuration& cfg, std::wstring
         if (!NormalizeSetting(L"GameToken", cfg.gameToken, error)) { WipeWide(cfg.gameToken); return false; }
     }
     if (cfg.gameToken.empty()) { error = L"Configure a Wuthering Waves overseas game access token. HoYoLAB cookies and KuroBBS web tokens are different credentials."; return false; }
-    if (cfg.deviceId.empty()) cfg.deviceId = NewDeviceId();
+    if (cfg.deviceId.empty()) cfg.deviceId = FallbackDeviceId();
     if (cfg.deviceId.empty()) { error = L"A Kuro request device identity could not be created."; return false; }
     return true;
 }

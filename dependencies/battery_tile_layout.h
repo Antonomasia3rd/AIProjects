@@ -63,9 +63,17 @@ inline BatteryTilePlan BuildBatteryTilePlan(const BatteryTileText& text,int widt
     return plan;
 }
 inline std::wstring BatteryXmlEscape(const std::wstring& text) {
-    std::wstring escaped;for(const auto c:text)switch(c){case L'&':escaped+=L"&amp;";break;case L'<':escaped+=L"&lt;";break;
+    std::wstring escaped;escaped.reserve(text.size());
+    for(std::size_t i=0;i<text.size();++i){const auto c=text[i];switch(c){
+        case L'&':escaped+=L"&amp;";break;case L'<':escaped+=L"&lt;";break;
         case L'>':escaped+=L"&gt;";break;case L'\"':escaped+=L"&quot;";break;case L'\'':escaped+=L"&apos;";break;
-        default:if(c==L'\t'||c==L'\n'||c==L'\r'||(c>=0x20&&c!=0xFFFE&&c!=0xFFFF))escaped+=c;break;}return escaped;
+        default:{const auto u=static_cast<std::uint32_t>(c);
+            if(u>=0xD800u&&u<=0xDBFFu){if(i+1<text.size()){const auto low=static_cast<std::uint32_t>(text[i+1]);
+                if(low>=0xDC00u&&low<=0xDFFFu){escaped+=c;escaped+=text[++i];}}}
+            else if(u>=0xDC00u&&u<=0xDFFFu){}
+            else if(c==L'\t'||c==L'\n'||c==L'\r'||(u>=0x20u&&u!=0xFFFEu&&u!=0xFFFFu&&u<=0x10FFFFu))escaped+=c;
+            break;}}}
+    return escaped;
 }
 inline void AppendBatteryPlanText(std::wstring& xml,const BatteryPlanText& field,const TextPresentation& presentation) {
     if(field.text.empty())return;const bool editable=presentation.Active()&&field.role!=BatteryFieldRole::Fixed;
