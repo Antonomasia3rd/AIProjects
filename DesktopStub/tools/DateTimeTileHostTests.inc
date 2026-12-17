@@ -24,9 +24,9 @@ static void TestDateTimeTileHost(const std::wstring& directory,const std::wstrin
     value=L"https://calendar.invalid/private.ics";Check(!NormalizeDesktopStubTypedSetting(L"Tile.calendar",L"Calendar.FilePath",value,error),
         "calendar configuration does not silently fetch a network URL");
     const auto profile=std::wstring(L"[Tiles]\r\nSchemaVersion=1\r\nInstances=utc,jakarta,agenda,wuwa,prayer,feed\r\n")+
-        L"[Tile.utc]\r\nType=Clock\r\nName=UTC clock\r\nClock.TimeZone=UTC\r\nClock.TimeFormat=12Hour\r\nClock.Location=UTC fixture\r\n"+
+        L"[Tile.utc]\r\nType=Clock\r\nName=UTC clock\r\nClock.TimeZone=UTC\r\nClock.TimeFormat=12Hour\r\nClock.Location=UTC fixture\r\nClock.ShowDate=1\r\n"+
         L"[Tile.jakarta]\r\nType=Clock\r\nName=World clock\r\nClock.TimeZone=SE Asia Standard Time\r\nClock.TimeFormat=24Hour\r\nClock.Location=Surabaya fixture\r\nClock.ShowDate=0\r\n"+
-        L"[Tile.agenda]\r\nType=Calendar\r\nName=Calendar fixture\r\nCalendar.TimeZone=UTC\r\nCalendar.MaxEvents=3\r\nCalendar.TimeFormat=12Hour\r\n"+
+        L"[Tile.agenda]\r\nType=Calendar\r\nName=Calendar fixture\r\nCalendar.TimeZone=UTC\r\nCalendar.MaxEvents=3\r\nCalendar.TimeFormat=12Hour\r\nCalendar.ShowLocation=1\r\n"+
         L"[Tile.wuwa]\r\nType=WuWa\r\nName=Rover notes\r\n"+
         L"[Tile.prayer]\r\nType=PrayerTimes\r\nName=Prayer fixture\r\nAlerts.Enabled=1\r\nAlerts.LeadMinutes=20\r\nAlerts.Events=Fajr,Shuruq,Dhuhr\r\n"+
         L"[Tile.feed]\r\nType=RSS\r\nName=Feed fixture\r\nAlerts.MinimumNewItems=3\r\nAlerts.CooldownSeconds=120\r\n"+

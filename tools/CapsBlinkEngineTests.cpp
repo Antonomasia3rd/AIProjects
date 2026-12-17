@@ -338,6 +338,12 @@ void TestAutomaticGroup()
     Check(group.RestoreIndicators(current, {}, true, true, false, notCanceled, restored, wrote, error) &&
         first->indicators == Indicators{11, 1} && second->indicators == Indicators{23, 2},
         "known logical Caps off restores all keyboards without changing their other LEDs");
+    { std::lock_guard<std::mutex> lock(first->mutex); first->failReadAt = first->reads + 1; }
+    Check(group.ReadIndicators(current, notCanceled, error) && group.Warning().find(L"2 of 3") != std::wstring::npos,
+        "a single transient indicator read failure does not permanently disable an opened keyboard slot");
+    Check(group.ReadIndicators(current, notCanceled, error) && group.WriteIndicators(Pattern(current, false), notCanceled, error) &&
+        first->indicators.flags == 5,
+        "transiently failing keyboard slot recovers automatically on the next successful read");
     Check(group.Close(error) && !first->opened && !second->opened && !denied->mapped,
         "group cleanup closes available and partially acquired endpoints");
     paths = {L"second"};

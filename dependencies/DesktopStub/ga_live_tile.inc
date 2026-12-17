@@ -539,8 +539,18 @@ static bool Appx_Update_LiveTileXmlBare(const std::wstring& tileXml, std::wstrin
         WinrtApartmentGuard apartment(winrt::apartment_type::single_threaded);
 
         std::wstring badgeError;
-        const bool delivered=aip::tile_notification::DeliverWinrt(tileXml,failureMessage,&badgeError);
-        if(!badgeError.empty())LogText(L"[!] The tile updated, but Windows could not update its unread badge.");
+        bool secondaryTileMissing = false;
+        const bool delivered = aip::tile_notification::DeliverWinrt(tileXml, failureMessage, &badgeError, &secondaryTileMissing);
+        if (!delivered && secondaryTileMissing) {
+            aip::tile_notification::Payload decoded;
+            std::wstring decodeError;
+            const std::wstring missingId = aip::tile_notification::Decode(tileXml, decoded, decodeError) ? decoded.options.secondaryTileId : std::wstring{};
+            g_secondaryPinInventory.Invalidate(missingId);
+            Log(L"[i] Skipping Live Tile update for unpinned secondary tile: %ls", missingId.c_str());
+            failureMessage.clear();
+            return true;
+        }
+        if (!badgeError.empty()) LogText(L"[!] The tile updated, but Windows could not update its unread badge.");
         return delivered;
     }
     catch (const winrt::hresult_error& e)
@@ -1991,9 +2001,11 @@ static bool Appx_Update_LiveTile(
     const std::wstring& exeDir,
     const ManifestDisplayInfo& manifestInfo,
     const std::vector<LiveTileUpdateAsset>& liveTileAssets,
-    std::wstring& failureMessage)
+    std::wstring& failureMessage,
+    bool* skippedUnpinnedSecondary)
 {
     failureMessage.clear();
+    if (skippedUnpinnedSecondary) *skippedUnpinnedSecondary = false;
 
     std::wstring packageFullName;
     if (!CurrentProcessPackageFullName(packageFullName))
@@ -2018,7 +2030,16 @@ static bool Appx_Update_LiveTile(
         WinrtApartmentGuard apartment(winrt::apartment_type::single_threaded);
 
         std::wstring badgeError;
-        if (!aip::tile_notification::DeliverWinrt(tileXml, failureMessage, &badgeError)) {
+        bool secondaryTileMissing = false;
+        if (!aip::tile_notification::DeliverWinrt(tileXml, failureMessage, &badgeError, &secondaryTileMissing)) {
+            if (secondaryTileMissing) {
+                const std::wstring missingId = g_renderContent ? g_renderContent->secondaryTileId : std::wstring{};
+                g_secondaryPinInventory.Invalidate(missingId);
+                Log(L"[i] Skipping Live Tile update for unpinned secondary tile: %ls", missingId.c_str());
+                failureMessage.clear();
+                if (skippedUnpinnedSecondary) *skippedUnpinnedSecondary = true;
+                return true;
+            }
             LogText(failureMessage);
             return false;
         }
@@ -2031,6 +2052,15 @@ static bool Appx_Update_LiveTile(
     }
     catch (const winrt::hresult_error& e)
     {
+        if (g_renderContent && !g_renderContent->secondaryTileId.empty() &&
+            static_cast<unsigned int>(e.code().value) == 0x8000000Eu)
+        {
+            g_secondaryPinInventory.Invalidate(g_renderContent->secondaryTileId);
+            Log(L"[i] Skipping Live Tile update for unpinned secondary tile: %ls", g_renderContent->secondaryTileId.c_str());
+            failureMessage.clear();
+            if (skippedUnpinnedSecondary) *skippedUnpinnedSecondary = true;
+            return true;
+        }
         Log(GetUiStringsSnapshot()->liveTileUpdateException.c_str(), static_cast<unsigned int>(e.code().value));
         if (!std::wstring(e.message().c_str()).empty())
             Log(GetUiStringsSnapshot()->liveTileUpdateMessage.c_str(), e.message().c_str());
@@ -2205,10 +2235,12 @@ static bool Appx_Update_Or_Request_LiveTile(
     const std::wstring& exeDir,
     const ManifestDisplayInfo& manifestInfo,
     const std::vector<LiveTileUpdateAsset>& liveTileAssets,
-    std::wstring& failureMessage)
+    std::wstring& failureMessage,
+    bool* skippedUnpinnedSecondary)
 {
+    if (skippedUnpinnedSecondary) *skippedUnpinnedSecondary = false;
     if (CurrentProcessHasPackageIdentity())
-        return Appx_Update_LiveTile(exeDir, manifestInfo, liveTileAssets, failureMessage);
+        return Appx_Update_LiveTile(exeDir, manifestInfo, liveTileAssets, failureMessage, skippedUnpinnedSecondary);
 
     ManifestCompatibilityTarget target = ConfiguredManifestCompatibilityTarget();
     if (target == ManifestCompatibilityTarget::Windows81 || target == ManifestCompatibilityTarget::Windows8)
@@ -2217,6 +2249,6 @@ static bool Appx_Update_Or_Request_LiveTile(
         return Appx_Request_LiveTileUpdateViaPackagedActivation(exeDir, manifestInfo, liveTileAssets, failureMessage);
     }
 
-    return Appx_Update_LiveTile(exeDir, manifestInfo, liveTileAssets, failureMessage);
+    return Appx_Update_LiveTile(exeDir, manifestInfo, liveTileAssets, failureMessage, skippedUnpinnedSecondary);
 }
 

@@ -83,6 +83,7 @@ void FetchTests(){
         if(options.url==L"https://oauth2.googleapis.com/token"){++refreshes;Reply(response,tokens);return true;}
         Check(options.method==L"GET"&&options.headers.size()==1&&options.headers[0].second==L"Bearer ACCESS_ONLY_FIXTURE","Calendar API uses read-only GET with access credential only in Authorization header");
         if(options.url.find(L"calendarList")!=std::wstring::npos){Reply(response,calendars);return true;}
+        if(options.url.find(L"/events")==std::wstring::npos){Reply(response,R"({"id":"fixture@example.test","timeZone":"Asia/Jakarta"})");return true;}
         Check(options.url.find(L"singleEvents=true")!=std::wstring::npos&&options.url.find(L"timeMin=")!=std::wstring::npos&&options.url.find(L"timeMax=")!=std::wstring::npos,"event query asks Google to expand recurrence inside bounded time window");
         Reply(response,R"({"timeZone":"UTC","items":[{"id":"timed-1","summary":"Test event","location":null,"start":{"dateTime":"2026-10-24T08:00:00+07:00"},"end":{"dateTime":"2026-10-24T09:00:00+07:00"}},{"id":"all-day","summary":"All day","start":{"date":"2026-10-24"},"end":{"date":"2026-10-25"}},{"id":"deleted","status":"cancelled"}]})");return true;};
     const auto start=aip::datetime::Seconds({2026,10,24});std::vector<Event> events;std::wstring error;
@@ -111,14 +112,18 @@ void FetchTests(){
      std::vector<Event> directEvents;Check(FetchEvents(directCfg,start,start+7*86400,directEvents,error,{},directHooks)&&directEvents.size()==1&&
          directEvents[0].allDay&&directEvents[0].calendarTimeZone==L"Asia/Tokyo"&&listCalls==0,
          "non-UTC events.list top-level timeZone resolves all-day timezone directly without calling calendarList");}
-    {auto caseCfg=Config();caseCfg.calendarId=L"FIXTURE@EXAMPLE.TEST";auto caseHooks=BaseHooks();
+    {auto caseCfg=Config();caseCfg.calendarId=L"FIXTURE@EXAMPLE.TEST";auto caseHooks=BaseHooks();Session caseSession;int listCalls=0,metaCalls=0;
      caseHooks.http=[&](const aip::HttpFetchOptions& options,aip::HttpFetchResponse& response,std::wstring&){
          if(options.url==L"https://oauth2.googleapis.com/token"){Reply(response,tokens);return true;}
-         if(options.url.find(L"calendarList")!=std::wstring::npos){Reply(response,calendars);return true;}
+         if(options.url.find(L"calendarList")!=std::wstring::npos){++listCalls;Reply(response,calendars);return true;}
+         if(options.url.find(L"/events")==std::wstring::npos){++metaCalls;Reply(response,R"({"id":"fixture@example.test","timeZone":"Asia/Jakarta"})");return true;}
          Reply(response,R"({"timeZone":"UTC","items":[{"id":"ad-2","summary":"Fallback all day","start":{"date":"2026-10-24"},"end":{"date":"2026-10-25"}}]})");return true;};
-     std::vector<Event> caseEvents;Check(FetchEvents(caseCfg,start,start+7*86400,caseEvents,error,{},caseHooks)&&caseEvents.size()==1&&
-         caseEvents[0].allDay&&caseEvents[0].calendarTimeZone==L"Asia/Jakarta",
-         "calendarList fallback compares calendar.id case-insensitively");}
+     std::vector<Event> caseEvents;Check(FetchEvents(caseCfg,start,start+7*86400,caseEvents,error,{},caseHooks,&caseSession)&&caseEvents.size()==1&&
+         caseEvents[0].allDay&&caseEvents[0].calendarTimeZone==L"Asia/Jakarta"&&listCalls==0&&metaCalls==1,
+         "single-calendar all-day timezone lookup queries /calendars/{id} directly without calling calendarList");
+     Check(FetchEvents(caseCfg,start,start+7*86400,caseEvents,error,{},caseHooks,&caseSession)&&caseEvents.size()==1&&
+         caseEvents[0].calendarTimeZone==L"Asia/Jakarta"&&listCalls==0&&metaCalls==1,
+         "subsequent single-calendar refresh reuses cached calendar timezone from session");}
     {auto pubCfg=Config();pubCfg.calendarId=L"public@group.calendar.google.com";auto pubHooks=BaseHooks();int metaCalls=0;
      pubHooks.http=[&](const aip::HttpFetchOptions& options,aip::HttpFetchResponse& response,std::wstring&){
          if(options.url==L"https://oauth2.googleapis.com/token"){Reply(response,tokens);return true;}

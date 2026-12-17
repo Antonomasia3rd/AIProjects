@@ -49,8 +49,8 @@ struct Transport {
     }
 };
 void Model(){
-    Configuration cfg;std::wstring error;Check(ReadConfiguration([](const wchar_t*,const wchar_t* fallback){return std::wstring(fallback);},cfg,error)&&cfg.preview==L"Headers"&&cfg.unreadOnly&&cfg.badgeEnabled&&cfg.maxMessages==3&&cfg.account.refreshSeconds==120,"Mail defaults request headers only with an unread badge and bounded independent polling cadence");
-    auto disabled=cfg;disabled.badgeEnabled=false;Check(ConfigurationKey(disabled)!=ConfigurationKey(cfg),"badge enablement participates in the per-tile immutable configuration");
+    Configuration cfg;std::wstring error;Check(ReadConfiguration([](const wchar_t*,const wchar_t* fallback){return std::wstring(fallback);},cfg,error)&&cfg.preview==L"Headers"&&!cfg.unreadOnly&&!cfg.badgeEnabled&&cfg.maxMessages==3&&cfg.account.refreshSeconds==120,"Mail defaults request headers only with non-native unread-only filter and badge off and bounded independent polling cadence");
+    auto enabled=cfg;enabled.badgeEnabled=true;Check(ConfigurationKey(enabled)!=ConfigurationKey(cfg),"badge enablement participates in the per-tile immutable configuration");
     for(const auto& field:Settings){auto value=std::wstring(field.fallback);Check(NormalizeSetting(field.key,value,error),"Mail factory field validates");}
     for(const auto& bad:std::vector<std::pair<std::wstring,std::wstring>>{{L"Preview",L"Raw"},{L"UnreadOnly",L"maybe"},{L"MaxMessages",L"0"},{L"MaxMessages",L"6"},
         {L"RefreshToken",L"BAD TOKEN"},{L"RefreshTokenProtected",L"PLAIN-REFRESH"},{L"ClientId",L"other-client"},{L"PrimaryField",L"Html"},{L"SecondaryField",L"RawBody"},{L"BadgeEnabled",L"sometimes"}}){auto value=bad.second;Check(!NormalizeSetting(bad.first,value,error),"unsafe/unsupported Mail input fails before use");}
@@ -84,7 +84,7 @@ void Fetch(){
             "Snippet mode tolerates >100 MIME headers and >8 KiB irrelevant headers without failing refresh or clearing the OAuth session");
         t.messages[L"m2"]=savedM2;
     }
-    t.cfg.unreadOnly=false;Check(FetchInbox(t.cfg,result,error,{},hooks),"per-tile all-Inbox selection removes only the UNREAD label restriction");
+    t.cfg.unreadOnly=true;Check(FetchInbox(t.cfg,result,error,{},hooks),"per-tile unread-only selection adds only the UNREAD label restriction");
     t=Transport();hooks=t.Make();t.list=R"({})";t.label=R"({"id":"INBOX"})";
     Check(FetchInbox(t.cfg,result,error,{},hooks)&&result.messages.empty()&&result.unreadMessages==0,"empty Inbox and protobuf-omitted zero counts are ordinary successful data");
     t=Transport();hooks=t.Make();t.cfg.account.maximumBytes=1024;Check(FetchInbox(t.cfg,result,error,{},hooks),"minimum aggregate budget works for a genuinely small bounded response set");

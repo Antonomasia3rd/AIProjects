@@ -285,10 +285,25 @@ static void AppendActivationLog(const std::wstring& message)
     if (!TryWideToUtf8(line, bytes) || bytes.empty())
         return;
 
+    static constexpr ULONGLONG kMaxActivationLogBytes = 10ULL * 1024ULL * 1024ULL;
     auto appendToPath = [&](const std::wstring& path) -> bool
     {
         if (path.empty())
             return false;
+
+        WIN32_FILE_ATTRIBUTE_DATA attrs{};
+        if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attrs))
+        {
+            const ULONGLONG currentSize =
+                (static_cast<ULONGLONG>(attrs.nFileSizeHigh) << 32) |
+                static_cast<ULONGLONG>(attrs.nFileSizeLow);
+            if (currentSize >= kMaxActivationLogBytes)
+            {
+                const std::wstring rotatedPath = path + L".1";
+                if (!MoveFileExW(path.c_str(), rotatedPath.c_str(), MOVEFILE_REPLACE_EXISTING))
+                    DeleteFileW(path.c_str());
+            }
+        }
 
         HANDLE h = CreateFileW(path.c_str(), FILE_APPEND_DATA | FILE_READ_ATTRIBUTES,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -669,8 +684,21 @@ static bool UpdateLiveTileFromPendingXml(std::wstring& failure)
                 return false;
             }
         }
-        if (!aip::tile_notification::DeliverWinrt(xmlText, failure))
+        bool secondaryTileMissing = false;
+        if (!aip::tile_notification::DeliverWinrt(xmlText, failure, nullptr, &secondaryTileMissing))
         {
+            if (secondaryTileMissing)
+            {
+                AppendActivationLog(L"Skipped Live Tile update for unpinned secondary tile: " + parsedPayload.options.secondaryTileId);
+                failure.clear();
+                if (claimed)
+                    DeleteFileW(claimedPath.c_str());
+                else if (PendingFileStampMatches(sourcePath, readStamp))
+                    DeleteFileW(sourcePath.c_str());
+                if (consumedLocal && modulePendingStamp.valid && PendingFileStampMatches(modulePending, modulePendingStamp))
+                    DeleteFileW(modulePending.c_str());
+                return true;
+            }
             if (claimed)
                 RestoreOrDiscardClaimedFile(claimedPath, sourcePath);
             return false;

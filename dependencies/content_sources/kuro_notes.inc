@@ -172,7 +172,7 @@ inline bool Timestamp(const std::string& raw, std::int64_t& epoch) {
 }
 inline bool RecoverySeconds(const Members& object, const char* key, std::int64_t now, int& seconds) {
     const auto found = object.find(key); if (found == object.end()) { seconds = -1; return true; }
-    if (found->second == "null" || found->second == """") { seconds = 0; return true; }
+    if (found->second == "null" || found->second == "\"\"") { seconds = 0; return true; }
     std::int64_t epoch = 0; if (!Timestamp(found->second, epoch)) return false;
     const auto delta = epoch > now ? epoch - now : 0;
     seconds = static_cast<int>((std::min)(delta, static_cast<std::int64_t>(INT_MAX) - 59)); return true;

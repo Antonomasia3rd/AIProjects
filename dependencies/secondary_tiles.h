@@ -85,6 +85,11 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         if (pinned) ids_.insert(id); else ids_.erase(id);
     }
+    void Invalidate(const std::wstring& id = {}) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!id.empty()) ids_.erase(id);
+        retryAfter_ = 0;
+    }
 };
 struct SecondaryTileDescriptor {
     const wchar_t* id;

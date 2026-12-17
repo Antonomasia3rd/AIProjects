@@ -167,12 +167,14 @@ static bool Appx_Update_LiveTile(
     const std::wstring& exeDir,
     const ManifestDisplayInfo& manifestInfo,
     const std::vector<LiveTileUpdateAsset>& liveTileAssets,
-    std::wstring& failureMessage);
+    std::wstring& failureMessage,
+    bool* skippedUnpinnedSecondary = nullptr);
 static bool Appx_Update_Or_Request_LiveTile(
     const std::wstring& exeDir,
     const ManifestDisplayInfo& manifestInfo,
     const std::vector<LiveTileUpdateAsset>& liveTileAssets,
-    std::wstring& failureMessage);
+    std::wstring& failureMessage,
+    bool* skippedUnpinnedSecondary = nullptr);
 static bool Appx_Clear_Or_Request_LiveTile(std::wstring& failureMessage);
 static std::wstring ResolveManifestAssetPath(const std::wstring& exeDir, const std::wstring& assetPath);
 static std::wstring ManifestAssetPathForTile(const ManifestDisplayInfo& info, const Tile& tile);
@@ -2950,6 +2952,7 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
     std::wstring appUpdateFailureMessage;
     bool appUpdateFailureIsLiveTile = false;
     bool deferLiveTileUpdateUntilPackagedRelaunch = false;
+    bool skippedUnpinnedSecondary = false;
 
     if (!manifestReady)
     {
@@ -3008,7 +3011,7 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
                 }
                 else
                 {
-                    appUpdateOk = Appx_Update_Or_Request_LiveTile(exeDir, manifestInfo, liveTileUpdateAssets, appUpdateFailureMessage);
+                    appUpdateOk = Appx_Update_Or_Request_LiveTile(exeDir, manifestInfo, liveTileUpdateAssets, appUpdateFailureMessage, &skippedUnpinnedSecondary);
                     if (!appUpdateOk)
                     {
                         appUpdateFailureIsLiveTile = true;
@@ -3022,7 +3025,7 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
     else if (useLiveTileUpdateForThisRun)
     {
         if (contentScope.snapshot.galleryFrame && !ContentGalleryFrameCurrent(contentScope.snapshot)) return false;
-        appUpdateOk = Appx_Update_Or_Request_LiveTile(exeDir, manifestInfo, liveTileUpdateAssets, appUpdateFailureMessage);
+        appUpdateOk = Appx_Update_Or_Request_LiveTile(exeDir, manifestInfo, liveTileUpdateAssets, appUpdateFailureMessage, &skippedUnpinnedSecondary);
         appUpdateFailureIsLiveTile = !appUpdateOk;
         if (!appUpdateOk && appUpdateFailureMessage.empty())
             appUpdateFailureMessage = GetUiStringsSnapshot()->liveTileUpdateFailed;
@@ -3051,7 +3054,11 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
             Log(GetUiStringsSnapshot()->missingManifestAssets.c_str(), missingManifestAssets.c_str());
     }
 
-    if (ok)
+    if (ok && skippedUnpinnedSecondary)
+    {
+        WakePollThread();
+    }
+    else if (ok)
     {
         if (liveTileUpdateMode)
         {

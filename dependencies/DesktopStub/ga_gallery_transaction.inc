@@ -44,8 +44,13 @@ static bool RecoverLockedGalleryTransaction(const std::wstring& profile, const s
     aip::IniWriteMutexGuard lock(ledgerPath, CurrentIniWriteLockWaitMs());
     if (!lock.IsLocked()) { error = L"The gallery ledger is busy; retry recovery shortly."; return false; }
     aip::gallery::Ledger ledger; std::string currentLedger;
-    if (ReadGalleryLedgerNative(ledgerPath, ledger, error) != aip::gallery::runtime::ReadResult::Ok ||
-        !aip::gallery::SerializeLedger(ledger, currentLedger, error)) return false;
+    const auto ledgerStatus = ReadGalleryLedgerNative(ledgerPath, ledger, error);
+    if (ledgerStatus != aip::gallery::runtime::ReadResult::Ok) {
+        if (ledgerStatus == aip::gallery::runtime::ReadResult::Missing || error.empty())
+            error = L"The gallery ownership ledger is missing while a gallery recovery record exists. The recovery record was kept and gallery publication remains paused.";
+        return false;
+    }
+    if (!aip::gallery::SerializeLedger(ledger, currentLedger, error)) return false;
     const auto decision = aip::gallery::transaction::Decide(record, currentConfiguration, currentLedger, error);
     if (decision == aip::gallery::transaction::Recovery::Conflict) return false;
     if (decision == aip::gallery::transaction::Recovery::Restore &&

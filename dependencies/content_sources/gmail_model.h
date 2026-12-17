@@ -6,15 +6,15 @@ struct Configuration {
     aip::google_calendar::Configuration account;
     std::wstring preview=L"Headers";
     std::wstring primaryField=L"Sender",secondaryField=L"SubjectAndSnippet";
-    bool unreadOnly=true,badgeEnabled=true;int maxMessages=3;
+    bool unreadOnly=false,badgeEnabled=false;int maxMessages=3;
     Configuration(){account.refreshSeconds=120;}
 };
 struct Message {std::wstring id,sender,subject,snippet;aip::datetime::UTC receivedUtc=0;};
 struct Snapshot {bool ok=false;int unreadMessages=0,unreadThreads=0;std::vector<Message> messages;std::wstring error,mailboxAddress;};
 inline constexpr aip::datetime::Setting Settings[]={
     {L"ClientId",L""},{L"ClientSecret",L""},{L"RefreshToken",L""},{L"RefreshTokenProtected",L""},{L"Preview",L"Headers"},
-    {L"UnreadOnly",L"1"},{L"MaxMessages",L"3"},{L"RefreshSeconds",L"120"},{L"TimeoutSeconds",L"15"},{L"MaximumBytes",L"2097152"}
-    ,{L"PrimaryField",L"Sender"},{L"SecondaryField",L"SubjectAndSnippet"},{L"BadgeEnabled",L"1"}
+    {L"UnreadOnly",L"0"},{L"MaxMessages",L"3"},{L"RefreshSeconds",L"120"},{L"TimeoutSeconds",L"15"},{L"MaximumBytes",L"2097152"}
+    ,{L"PrimaryField",L"Sender"},{L"SecondaryField",L"SubjectAndSnippet"},{L"BadgeEnabled",L"0"}
 };
 inline bool NormalizeSetting(std::wstring key,std::wstring& value,std::wstring& error){
     const auto lower=aip::datetime::Lower(key);const aip::datetime::Setting* known=nullptr;
